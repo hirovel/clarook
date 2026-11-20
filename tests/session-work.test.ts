@@ -250,6 +250,43 @@ describe("SessionWork", () => {
       active = false;
       await expect(cancelling.submit("inactive", options)).rejects.toThrow("inactive");
       expect(users(log)).toHaveLength(2);
+
+      // 变换可整体替换图片:后续处理器与最终消息只看到新图片;文件头与声明不符按处理器错误对待。
+      const png =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+      const seen: number[] = [];
+      const swap = (mimeType: "image/png" | "image/jpeg") =>
+        new SessionWork({
+          agent,
+          inputHandlers: [
+            {
+              source: "swap",
+              handler: ({ text }) => ({
+                action: "transform",
+                text,
+                images: [{ mimeType, data: png }],
+              }),
+            },
+            {
+              source: "see",
+              handler: ({ images }) => {
+                seen.push(images.length);
+                return undefined;
+              },
+            },
+          ],
+        });
+      const swapped = await swap("image/png").submit("with image", options);
+      if (swapped.status === "accepted" && !swapped.queued) await swapped.completion;
+      expect(seen).toEqual([1]);
+      expect(log.events.filter((event) => event.type === "user/message").at(-1)).toMatchObject({
+        text: "with image",
+        images: [{ mimeType: "image/png", data: png }],
+      });
+      await expect(swap("image/jpeg").submit("mislabelled", options)).rejects.toThrow(
+        "Invalid image MIME or signature",
+      );
+      expect(users(log)).toHaveLength(3);
     } finally {
       await loaded.dispose();
     }

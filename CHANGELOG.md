@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- An extension `onInput` transform can return `images` to replace the attached images. Replacements are checked against their file signature.
 - `autoRetry` setting (on by default). Turn it off to end a turn at the first transient provider error; RPC clients switch it with `set_auto_retry` and cancel a pending retry wait with `abort_retry`.
 - Control a session from another process with `clarook rpc`. Commands receive an admission response while stream updates, journal events and the final activity outcome remain available on stdout.
 - RPC clients can read a session they did not watch from the start: `get_messages`, `get_last_assistant_text`, `get_session_stats` and `get_entries` (with a `since` count), plus `set_session_name`. `get_state` now also reports the session id and name, thinking level, queue modes and message count.

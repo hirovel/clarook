@@ -284,7 +284,7 @@ export default (ctx) => {
 
 直接非交互调用时，`dist/cli/extensions.js` 的 `commandContext({ cwd, log })` 提供确定的 noUI 值。`once` 不解释斜杠命令。已加载命令使用自己的会话 context，注入另一个 context 不会借到别的会话 UI。
 
-扩展还可返回同步或 Promise 形式的 `onInput(event, { signal })`。`event` 包含 `text`、只读 `images`、`source`（`interactive` 或 `once`）和起始 `mode`（`idle`、`steer` 或 `followUp`）。处理器按扩展加载顺序执行。返回 `undefined` 或 `{ action: "continue" }` 保持文字；`{ action: "transform", text }` 将新文字传给下一处理器；`{ action: "handled" }` 立即结束，不增加用户消息或请求模型。原工具槽仍沿用覆盖规则。
+扩展还可返回同步或 Promise 形式的 `onInput(event, { signal })`。`event` 包含 `text`、只读 `images`、`source`（`interactive`、`once` 或 `rpc`）和起始 `mode`（`idle`、`steer` 或 `followUp`）。处理器按扩展加载顺序执行。返回 `undefined` 或 `{ action: "continue" }` 保持文字；`{ action: "transform", text }` 将新文字传给下一处理器（附带 `images` 则整体替换已附图片，每张须与声明的 MIME 类型一致）；`{ action: "handled" }` 立即结束，不增加用户消息或请求模型。原工具槽仍沿用覆盖规则。
 
 ```js
 export default () => ({

@@ -41,3 +41,20 @@ export function imageMimeType(bytes: Uint8Array): ImageInput["mimeType"] | undef
     return "image/webp";
   return undefined;
 }
+
+/** 外部给出的图片:MIME 必须与文件头一致,不信任声明值。 */
+export function checkedImages(value: unknown): ImageInput[] {
+  if (!Array.isArray(value)) throw new Error("images must be an array.");
+  return value.map((image) => {
+    if (typeof image?.data !== "string")
+      throw new Error("Expected an image with base64 data and a mimeType.");
+    const mimeType = imageMimeType(Buffer.from(image.data.slice(0, 24), "base64"));
+    if (!mimeType || mimeType !== image.mimeType)
+      throw new Error("Invalid image MIME or signature.");
+    return {
+      mimeType,
+      data: image.data,
+      ...(typeof image.name === "string" && { name: image.name }),
+    };
+  });
+}

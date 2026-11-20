@@ -2,7 +2,7 @@ import type { Agent, DeliverAs } from "./agent.js";
 import type { SuppliedBranchSummary } from "./branch-summary.js";
 import { type CompactionPayload, validateCompactionPayload } from "./compaction.js";
 import { history } from "./history.js";
-import type { ImageInput } from "./images.js";
+import { checkedImages, type ImageInput } from "./images.js";
 import { jsonSnapshot } from "./json-snapshot.js";
 import type { EventLog } from "./log.js";
 import type { BeforeCompaction, TurnOutcome } from "./loop.js";
@@ -17,7 +17,7 @@ export type InputEvent = Readonly<{
 }>;
 export type InputResult =
   | { action: "continue" }
-  | { action: "transform"; text: string }
+  | { action: "transform"; text: string; images?: readonly ImageInput[] }
   | { action: "handled" };
 export type InputHandler = (
   input: InputEvent,
@@ -241,8 +241,9 @@ export class SessionWork {
     const paused =
       wasStopping || origin?.phase === "finalizing" || origin?.purpose === "branch-summary";
     const policy = this.inputErrorPolicy;
-    const images = (options.images ?? []).map((image) => Object.freeze({ ...image }));
-    Object.freeze(images);
+    const frozen = (list: readonly ImageInput[]) =>
+      Object.freeze(list.map((image) => Object.freeze({ ...image })));
+    let images = frozen(options.images ?? []);
     return this.prepare<InputAdmission>("input", async ({ signal, valid, release, cancel }) => {
       if (origin && !wasStopping) {
         origin.signal.addEventListener("abort", cancel, { once: true });
@@ -255,6 +256,7 @@ export class SessionWork {
         for (const loaded of this.options.inputHandlers ?? []) {
           if (!valid()) return { status: "cancelled" };
           let result: InputResult | undefined;
+          let replacement: readonly Readonly<ImageInput>[] | undefined;
           try {
             result = await cancellable(() => {
               if (!valid()) throw new Error("Input preparation cancelled");
@@ -270,6 +272,10 @@ export class SessionWork {
             }, signal);
             if (result?.action === "transform" && typeof result.text !== "string")
               throw new Error("Input transform must return text");
+            replacement =
+              result?.action === "transform" && result.images !== undefined
+                ? frozen(checkedImages(result.images))
+                : undefined;
             if (result && !["continue", "transform", "handled"].includes(result.action))
               throw new Error("Input handler must return continue, transform or handled");
           } catch (error) {
@@ -288,6 +294,8 @@ export class SessionWork {
           }
           if (result?.action === "transform") {
             text = result.text;
+            // 给出 images 即整体替换;后续处理器与最终消息都只看到替换后的图片。
+            if (replacement) images = replacement;
             transformed = true;
           }
         }

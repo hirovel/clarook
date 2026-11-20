@@ -283,7 +283,7 @@ Commands may provide `getArgumentCompletions(prefix)`, returning `{ value, label
 
 For direct noninteractive calls, `commandContext({ cwd, log })` from `dist/cli/extensions.js` supplies deterministic noUI values. The `once` CLI does not interpret slash commands. Loaded commands use their owning session's context; injecting another context cannot borrow a different session's UI.
 
-Extensions can also return `onInput(event, { signal })`, synchronously or through a Promise. `event` contains `text`, read-only `images`, `source` (`interactive` or `once`) and the initial `mode` (`idle`, `steer` or `followUp`). Handlers run in extension load order. Return `undefined` or `{ action: "continue" }` to keep the text, `{ action: "transform", text }` to pass new text to the next handler, or `{ action: "handled" }` to end the chain without a user message or model request. Tool slots keep their existing replacement rules.
+Extensions can also return `onInput(event, { signal })`, synchronously or through a Promise. `event` contains `text`, read-only `images`, `source` (`interactive`, `once` or `rpc`) and the initial `mode` (`idle`, `steer` or `followUp`). Handlers run in extension load order. Return `undefined` or `{ action: "continue" }` to keep the text, `{ action: "transform", text }` to pass new text to the next handler (add `images` to replace the attached images; each must match its declared MIME type), or `{ action: "handled" }` to end the chain without a user message or model request. Tool slots keep their existing replacement rules.
 
 ```js
 export default () => ({

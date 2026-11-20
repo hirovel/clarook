@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import type { Readable, Writable } from "node:stream";
-import { type ImageInput, imageMimeType } from "../src/images.js";
+import { checkedImages, type ImageInput } from "../src/images.js";
 import type { TurnOutcome } from "../src/loop.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { InputAdmission } from "../src/session-work.js";
@@ -30,15 +30,9 @@ type RpcConnection = {
 
 function inputImages(value: unknown): ImageInput[] | undefined {
   if (value === undefined) return;
-  if (!Array.isArray(value)) throw new Error("images must be an array.");
-  return value.map((image) => {
-    if (image?.type !== "image" || typeof image.data !== "string")
-      throw new Error("Expected an image with base64 data and a mimeType.");
-    const mimeType = imageMimeType(Buffer.from(image.data.slice(0, 24), "base64"));
-    if (!mimeType || mimeType !== image.mimeType)
-      throw new Error("Invalid image MIME or signature.");
-    return { mimeType, data: image.data };
-  });
+  if (Array.isArray(value) && value.some((image) => image?.type !== "image"))
+    throw new Error("Expected an image with base64 data and a mimeType.");
+  return checkedImages(value).map(({ mimeType, data }) => ({ mimeType, data }));
 }
 
 // 只在 LF 处分帧，setEncoding 会保留跨数据块的 UTF-8 字符；JSON 可含 U+2028 和 U+2029。
