@@ -45,6 +45,13 @@ export function sessionCommands(session: {
   setAutoCompaction(enabled: boolean): void;
   /** 能经 prompt 调用的扩展命令、模板与技能。 */
   invocations(): Invocation[];
+  /** 把连接换到另一会话;false 表示被扩展否决。 */
+  replace(
+    target:
+      | { kind: "new" }
+      | { kind: "resume"; file: string }
+      | { kind: "copy"; position?: number },
+  ): Promise<boolean>;
   /** 用户 shell:占用一次本地活动。 */
   shell(command: string, excludeFromContext: boolean): ReturnType<typeof runShellCommand>;
 }): RpcCommands {
@@ -257,6 +264,26 @@ export function sessionCommands(session: {
     abort_bash() {
       if (agent.localRunning) agent.interrupt();
       return undefined;
+    },
+    new_session: async () => ({ cancelled: !(await session.replace({ kind: "new" })) }),
+    async switch_session({ sessionPath }) {
+      if (typeof sessionPath !== "string" || !sessionPath.trim())
+        throw new Error("sessionPath must be a non-empty string.");
+      return { cancelled: !(await session.replace({ kind: "resume", file: sessionPath })) };
+    },
+    clone: async () => ({ cancelled: !(await session.replace({ kind: "copy" })) }),
+    async fork({ position }) {
+      const event = Number.isInteger(position) ? log.events[position as number] : undefined;
+      if (event?.type !== "user/message")
+        throw new Error("position must be a user message from get_fork_messages.");
+      // 新会话含分叉点之前的路线;该条输入的文本交回客户端重新编辑。
+      const before = history(log.events)
+        .positions()
+        .find((candidate) => candidate.event === position)?.parent;
+      if (before === undefined)
+        throw new Error("This message has no earlier history to fork from.");
+      const replaced = await session.replace({ kind: "copy", position: before });
+      return { text: event.text, cancelled: !replaced };
     },
     async export_html({ outputPath }) {
       if (outputPath !== undefined && typeof outputPath !== "string")

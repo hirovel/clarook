@@ -548,6 +548,12 @@ Responses 适配器提供可选的 `provider.compact(input, options)` 和 `compa
 | `get_tree` | | `positions`（含 `event`、`parent`、`current`、`onRoute`）与 `head` |
 | `get_fork_messages` | | 当前路线上的用户输入，给出 `position` 与 `text` |
 | `export_html` | `outputPath`（可选） | 把会话树写入新的本地 HTML 文件并返回 `path`。已存在的文件不会被覆盖 |
+| `new_session` | | 在同一连接上开始新会话，沿用当前模型、思考级别和队列模式。回执给出 `cancelled` |
+| `switch_session` | `sessionPath` | 按该会话记录的设置继续一个已有会话文件。文件不存在时当前会话保持不变 |
+| `fork` | `position`（取自 `get_fork_messages`） | 打开一个新会话，包含该条输入之前的路线，并返回该输入的 `text` 供重新编辑 |
+| `clone` | | 把当前路线复制成新会话并切换过去 |
+
+这四个会话命令要求会话空闲且没有后台任务，请先发 `abort` 并等待结束。`cancelled: true` 表示扩展否决了这次变更。切换后事件来自新会话，更早的历史用 `get_entries` 读取。旧会话已释放而新会话无法准备时，命令失败，RPC 进程以退出码 1 结束。
 | `get_commands` | | 可在 `prompt` 里用 `/名称 参数` 调用的扩展命令、模板与技能 |
 
 `once` 与 `rpc` 对 `/模板` 和 `/技能` 的展开方式与终端界面一致。在 `rpc` 下，`prompt` 调用扩展命令时会在空闲状态执行，并以 `disposition: "handled"` 回执。

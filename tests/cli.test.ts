@@ -262,6 +262,8 @@ describe("真实入口(子进程)", () => {
       await expect(response("busy-compact")).resolves.toMatchObject({ success: false });
       send("busy-shell", "bash", { command: "echo not-run" });
       await expect(response("busy-shell")).resolves.toMatchObject({ success: false });
+      send("busy-new", "new_session");
+      await expect(response("busy-new")).resolves.toMatchObject({ success: false });
       send("clear", "clear_queue");
       expect((await response("clear")).data).toEqual({
         steering: ["Check the config"],
@@ -360,6 +362,36 @@ describe("真实入口(子进程)", () => {
         autoCompactionEnabled: false,
         pendingMessageCount: 0,
       });
+
+      // 同一连接换会话:新建沿用当前模型与思考级别,切回读到原历史,分叉只含分叉点之前并交回文本。
+      const original = String(state.data?.sessionFile);
+      const where = async (id: string) => {
+        send(id, "get_state");
+        return (await response(id)).data as { sessionFile: string; thinkingLevel?: string };
+      };
+      send("new", "new_session");
+      expect((await response("new")).data).toEqual({ cancelled: false });
+      const fresh = await where("fresh");
+      expect(fresh.sessionFile).not.toBe(original);
+      expect(fresh.thinkingLevel).toBe("high");
+      send("back", "switch_session", { sessionPath: original });
+      expect((await response("back")).data).toEqual({ cancelled: false });
+      expect((await where("returned")).sessionFile).toBe(original);
+      send("branch", "fork", { position: forks[1]?.position });
+      expect((await response("branch")).data).toEqual({
+        text: "Wait until cancelled",
+        cancelled: false,
+      });
+      const branch = await where("branched");
+      send("branch-users", "get_fork_messages");
+      expect((await response("branch-users")).data).toEqual({
+        messages: [expect.objectContaining({ text: "Reject this request" })],
+      });
+      send("missing", "switch_session", { sessionPath: join(tmp, "missing.jsonl") });
+      await expect(response("missing")).resolves.toMatchObject({ success: false });
+      expect((await where("kept")).sessionFile).toBe(branch.sessionFile);
+      send("home", "switch_session", { sessionPath: original });
+      await expect(response("home")).resolves.toMatchObject({ data: { cancelled: false } });
 
       send("end", "prompt", { message: "Close at EOF" });
       await expect(response("end")).resolves.toMatchObject({ data: { disposition: "started" } });

@@ -547,6 +547,12 @@ These commands change the running session. They are recorded in the session jour
 | `get_tree` | | `positions` with `event`, `parent`, `current` and `onRoute`, plus `head` |
 | `get_fork_messages` | | User inputs on the current route as `position` and `text` |
 | `export_html` | `outputPath` (optional) | Writes the session tree to a new local HTML file and returns its `path`. An existing file is never overwritten |
+| `new_session` | | Starts a new session on the same connection, keeping the current model, thinking level and queue modes. Responds with `cancelled` |
+| `switch_session` | `sessionPath` | Continues an existing session file with its recorded settings. A missing file leaves the current session untouched |
+| `fork` | `position` from `get_fork_messages` | Opens a new session holding the route before that input, and returns the input `text` for editing |
+| `clone` | | Copies the current route into a new session and switches to it |
+
+The four session commands need an idle session with no background tasks; send `abort` and wait first. `cancelled: true` means an extension vetoed the change. After a switch, events come from the new session; use `get_entries` to load its earlier history. If the old session has been released and the new one cannot be prepared, the command fails and the RPC process exits with code 1.
 | `get_commands` | | Extension commands, prompt templates and skills that a `prompt` can invoke as `/name arguments` |
 
 `once` and `rpc` expand `/template` and `/skill` invocations the same way the terminal does. In `rpc`, a `prompt` that invokes an extension command runs it while idle and responds with `disposition: "handled"`.

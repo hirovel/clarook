@@ -1,12 +1,14 @@
+import { resolve } from "node:path";
 import { Writable } from "node:stream";
 import { Agent } from "../src/agent.js";
 import { policyApprove } from "../src/approval.js";
 import { usageTotals } from "../src/cost.js";
 import { type AgentEvent, now } from "../src/events.js";
+import { history } from "../src/history.js";
 import type { CompactionConfig, TurnOutcome } from "../src/loop.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { SessionLogOwner } from "../src/session-log-owner.js";
-import type { InputAdmission } from "../src/session-work.js";
+import type { BeforeOperationEvent, InputAdmission } from "../src/session-work.js";
 import { SessionWork } from "../src/session-work.js";
 import { getSetting, PRESET_SETTINGS, setSetting } from "../src/settings.js";
 import { setupSnapshot } from "../src/setup.js";
@@ -39,6 +41,7 @@ import { runRpcProtocol } from "./rpc-protocol.js";
 import { sessionCommands } from "./rpc-session.js";
 import { prepareSessionRuntime } from "./session-runtime.js";
 import { recordSessionSetup, withResumedSetup } from "./session-setup.js";
+import { copySession, resolveSessionFile } from "./sessions.js";
 import { runShellCommand } from "./user-shell.js";
 
 export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
@@ -86,12 +89,14 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     process.exit(2);
   }
   let choice: ReturnType<typeof boot.choose>;
-  const session = openSession(args, sessionsDir(boot.config));
-  const { log, sessionFile } = session;
+  let session = openSession(args, sessionsDir(boot.config));
+  let { log, sessionFile } = session;
   // 恢复:显式参数 > 会话记录 > 默认值。准备阶段会按同一规则重新解析 argv。
-  const resolveArgs: typeof boot.resolve = session.resumed
-    ? (input) => boot.resolve(withResumedSetup(input, boot.config.presets, log.events).args)
-    : boot.resolve;
+  // 换会话时改写 inherit:切到已有会话取其记录,新建与复制沿用当前运行值。
+  let inherit: (input: typeof args) => typeof args = session.resumed
+    ? (input) => withResumedSetup(input, boot.config.presets, session.log.events).args
+    : (input) => input;
+  const resolveArgs: typeof boot.resolve = (input) => boot.resolve(inherit(input));
   if (session.resumed) {
     try {
       const resumed = withResumedSetup(explicit, boot.config.presets, log.events);
@@ -103,7 +108,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       process.exit(2);
     }
   }
-  const sessions = new TaskSessions(log);
+  let sessions = new TaskSessions(log);
   // 事件流输出(--events):每条事件一行 JSON,与会话文件逐字节相同;给外部程序订阅内核的全部状态变化。
   if (!rpc && args.events) log.subscribe((e) => process.stdout.write(`${JSON.stringify(e)}\n`));
   const reportSkillError = (e: AgentEvent) => {
@@ -112,7 +117,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   };
   // 初稿发现发生在订阅之前;只补显示本次新建的诊断,不重印恢复历史。
   if (!session.resumed) for (const event of log.events) reportSkillError(event);
-  log.subscribe(reportSkillError);
+  let offSkillErrors = log.subscribe(reportSkillError);
   let runtime: NonNullable<Awaited<ReturnType<typeof prepareSessionRuntime>>>;
   let agent: Agent;
   let compaction: CompactionConfig | undefined;
@@ -267,127 +272,9 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       continuationFailure ??= error;
       console.error(`Continuation failed: ${detailOf(error)}`);
     };
-    preparation = prepareSessionRuntime({
-      reportExtensionError: (message) => console.error(message),
-      startup: (perform) => {
-        if (!work) throw new Error("Session is not ready for resource discovery.");
-        return work.runStartup(perform);
-      },
-      onContinuationError: reportContinuation,
-      active: () => !fatalDetail && !closing && !interruption,
-      onProviderChanged: (next) => {
-        choice = next;
-        if (compaction) compaction.window = next.contextWindow;
-      },
-      boot: {
-        ...boot,
-        resolve: resolveArgs,
-        choose(model, providers) {
-          try {
-            return boot.choose(model, providers);
-          } catch (error) {
-            failureCode = 1;
-            throw error;
-          }
-        },
-      },
-      args,
-      argv: { values: process.argv.slice(2), mode },
-      ...(!session.resumed && { directory: process.cwd() }),
-      ...(preparedExtensions && { preparedExtensions }),
-      ...session,
-      sessions,
-      slots: () => agent.slots,
-      current: () =>
-        agent && {
-          model: prepareChoice(choice, compaction),
-          choice,
-          tools: agent.tools,
-          agent,
-        },
-      lifecycleErrorPolicy: () =>
-        work?.lifecycleErrorPolicy ?? args.lifecycleErrorPolicy ?? "continue",
-      onLog: watchSaving,
-    }).then((prepared) => {
-      if (prepared) runtime = prepared;
-      return prepared;
-    });
-    const prepared = await preparation;
-    if (!prepared) throw new Error("Session preparation cancelled.");
-    args = prepared.args;
-    choice = prepared.choice;
-    const prompt = args.rest.join(" ").trim();
-    if (!rpc && !prompt) throw new Error(USAGE);
-    if (interruption) throw new Error("Run was interrupted during preparation.");
-    if (fatalDetail || shutdown.signal.aborted) return;
-    runtime.activate();
-    failureCode = 1;
-    if (fatalDetail) return;
-    const approvalCfg = resolveApproval(args, boot.config);
-    const resolvedSettings = settingsFromArgs(args);
-    let values = setupSnapshot(PRESET_SETTINGS, (def) => getSetting(resolvedSettings, def.key));
-    values.model = `${runtime.choice.providerName}/${runtime.choice.model}`;
-    values.extensions = [...args.extensions];
-    if (typeof approvalCfg === "object") values.approval = structuredClone(approvalCfg);
-    if (args.systemPromptFile) values.systemPromptFile = args.systemPromptFile;
-    if (args.appendSystemPromptFile) values.appendSystemPromptFile = args.appendSystemPromptFile;
-    const recordSetup = () =>
-      recordSessionSetup(log, {
-        values,
-        tools: runtime.tools.map((tool) => tool.name),
-        descriptions: structuredClone(runtime.toolPrompts.descriptions ?? {}),
-      });
-    recordSetup();
-    const model = runtime.model;
-    compaction = model.compaction;
-    agent = new Agent({
-      onContinuationError: reportContinuation,
-      active: () => !fatalDetail && !closing && !interruption,
-      tasks: sessions,
-      backgroundReady: () => !work?.preparing,
-      log,
-      provider: model.provider,
-      resolveModel: runtime.resolveModel,
-      tools: () => runtime.tools.filter((tool) => !args.disabledTools?.includes(tool.name)),
-      ...(compaction && { compaction }),
-      beforeCompaction: runtime.beforeCompaction,
-      onCompaction(notice) {
-        compacting = notice.phase === "start";
-        return runtime.onCompaction(notice);
-      },
-      onRun: runtime.onRun,
-      ...(args.steeringMode && { steeringMode: args.steeringMode }),
-      ...(args.followUpMode && { followUpMode: args.followUpMode }),
-      ...(args.facts && { facts: args.facts }),
-      ...(args.planReminder !== undefined && { planReminder: args.planReminder }),
-      slots: {
-        ...runtime.slots,
-        ...(args.approve === "ask" && {
-          approve: () => ({
-            allowed: false,
-            reason: rpc
-              ? "RPC mode has no interactive approval handler"
-              : "one-shot mode with --approve ask; no one to ask",
-          }),
-        }),
-        ...(typeof approvalCfg === "object" && {
-          approve: policyApprove(approvalCfg, undefined, runtime.cwd),
-        }),
-      },
-      ...(args.effort && { effort: args.effort }),
-      ...(rpc
-        ? { onStream: (update) => emitRpc?.({ type: "stream", update }) }
-        : !args.json &&
-          !args.events && {
-            onStream: (update) => {
-              if (!fatalDetail && update.type === "text/delta") process.stdout.write(update.delta);
-            },
-          }),
-    });
-
-    runtime.bindAgent(agent);
-
-    if (fatalDetail) return;
+    let values: ReturnType<typeof setupSnapshot> = {};
+    let recordSetup = () => {};
+    let prompt = "";
     const invocable = () => ({
       templates: runtime.templates.items,
       skills: runtime.skills.items,
@@ -396,18 +283,144 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     // 只有原始输入能调用模板或技能;扩展变换过的正文不再解释。
     const invoked = (source: string, text: string, transformed: boolean) =>
       transformed ? text : (expandInvocation(source, invocable()) ?? text);
-    work = new SessionWork({
-      agent,
-      changed: () => agent.backgroundChanged(),
-      inputHandlers: runtime.inputHandlers,
-      beforeOperationHandlers: runtime.beforeOperationHandlers,
-      onOperation: runtime.onOperation,
-      ...(args.lifecycleErrorPolicy && { lifecycleErrorPolicy: args.lifecycleErrorPolicy }),
-      ...(args.inputErrorPolicy && { inputErrorPolicy: args.inputErrorPolicy }),
-      report: (message) => console.error(message),
-    });
+    /** 为当前 session 建立运行绑定;换会话时在同一组变量上重建。返回 false 表示已在退出。 */
+    const bind = async (directory = process.cwd()): Promise<boolean> => {
+      preparation = prepareSessionRuntime({
+        reportExtensionError: (message) => console.error(message),
+        startup: (perform) => {
+          if (!work) throw new Error("Session is not ready for resource discovery.");
+          return work.runStartup(perform);
+        },
+        onContinuationError: reportContinuation,
+        active: () => !fatalDetail && !closing && !interruption,
+        onProviderChanged: (next) => {
+          choice = next;
+          if (compaction) compaction.window = next.contextWindow;
+        },
+        boot: {
+          ...boot,
+          resolve: resolveArgs,
+          choose(model, providers) {
+            try {
+              return boot.choose(model, providers);
+            } catch (error) {
+              failureCode = 1;
+              throw error;
+            }
+          },
+        },
+        args,
+        argv: { values: process.argv.slice(2), mode },
+        ...(!session.resumed && { directory }),
+        ...(preparedExtensions && { preparedExtensions }),
+        ...session,
+        sessions,
+        slots: () => agent.slots,
+        current: () =>
+          agent && {
+            model: prepareChoice(choice, compaction),
+            choice,
+            tools: agent.tools,
+            agent,
+          },
+        lifecycleErrorPolicy: () =>
+          work?.lifecycleErrorPolicy ?? args.lifecycleErrorPolicy ?? "continue",
+        onLog: watchSaving,
+      }).then((prepared) => {
+        if (prepared) runtime = prepared;
+        return prepared;
+      });
+      const prepared = await preparation;
+      if (!prepared) throw new Error("Session preparation cancelled.");
+      args = prepared.args;
+      choice = prepared.choice;
+      prompt = args.rest.join(" ").trim();
+      if (!rpc && !prompt) throw new Error(USAGE);
+      if (interruption) throw new Error("Run was interrupted during preparation.");
+      if (fatalDetail || shutdown.signal.aborted) return false;
+      runtime.activate();
+      failureCode = 1;
+      if (fatalDetail) return false;
+      const approvalCfg = resolveApproval(args, boot.config);
+      const resolvedSettings = settingsFromArgs(args);
+      values = setupSnapshot(PRESET_SETTINGS, (def) => getSetting(resolvedSettings, def.key));
+      values.model = `${runtime.choice.providerName}/${runtime.choice.model}`;
+      values.extensions = [...args.extensions];
+      if (typeof approvalCfg === "object") values.approval = structuredClone(approvalCfg);
+      if (args.systemPromptFile) values.systemPromptFile = args.systemPromptFile;
+      if (args.appendSystemPromptFile) values.appendSystemPromptFile = args.appendSystemPromptFile;
+      recordSetup = () =>
+        recordSessionSetup(log, {
+          values,
+          tools: runtime.tools.map((tool) => tool.name),
+          descriptions: structuredClone(runtime.toolPrompts.descriptions ?? {}),
+        });
+      recordSetup();
+      const model = runtime.model;
+      compaction = model.compaction;
+      agent = new Agent({
+        onContinuationError: reportContinuation,
+        active: () => !fatalDetail && !closing && !interruption,
+        tasks: sessions,
+        backgroundReady: () => !work?.preparing,
+        log,
+        provider: model.provider,
+        resolveModel: runtime.resolveModel,
+        tools: () => runtime.tools.filter((tool) => !args.disabledTools?.includes(tool.name)),
+        ...(compaction && { compaction }),
+        beforeCompaction: runtime.beforeCompaction,
+        onCompaction(notice) {
+          compacting = notice.phase === "start";
+          return runtime.onCompaction(notice);
+        },
+        onRun: runtime.onRun,
+        ...(args.steeringMode && { steeringMode: args.steeringMode }),
+        ...(args.followUpMode && { followUpMode: args.followUpMode }),
+        ...(args.facts && { facts: args.facts }),
+        ...(args.planReminder !== undefined && { planReminder: args.planReminder }),
+        slots: {
+          ...runtime.slots,
+          ...(args.approve === "ask" && {
+            approve: () => ({
+              allowed: false,
+              reason: rpc
+                ? "RPC mode has no interactive approval handler"
+                : "one-shot mode with --approve ask; no one to ask",
+            }),
+          }),
+          ...(typeof approvalCfg === "object" && {
+            approve: policyApprove(approvalCfg, undefined, runtime.cwd),
+          }),
+        },
+        ...(args.effort && { effort: args.effort }),
+        ...(rpc
+          ? { onStream: (update) => emitRpc?.({ type: "stream", update }) }
+          : !args.json &&
+            !args.events && {
+              onStream: (update) => {
+                if (!fatalDetail && update.type === "text/delta")
+                  process.stdout.write(update.delta);
+              },
+            }),
+      });
+
+      runtime.bindAgent(agent);
+
+      if (fatalDetail) return false;
+      work = new SessionWork({
+        agent,
+        changed: () => agent.backgroundChanged(),
+        inputHandlers: runtime.inputHandlers,
+        beforeOperationHandlers: runtime.beforeOperationHandlers,
+        onOperation: runtime.onOperation,
+        ...(args.lifecycleErrorPolicy && { lifecycleErrorPolicy: args.lifecycleErrorPolicy }),
+        ...(args.inputErrorPolicy && { inputErrorPolicy: args.inputErrorPolicy }),
+        report: (message) => console.error(message),
+      });
+      return true;
+    };
+    if (!(await bind()) || !work) return;
     if (rpc && wire) {
-      const input = work;
       const remoteUI = rpcExtensionUI((record) => emitRpc?.(record));
       const extensionCommand = (message: string) => {
         if (!message.startsWith("/")) return undefined;
@@ -415,61 +428,129 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
         const entry = commandCatalogue(invocable()).find((candidate) => candidate.name === name);
         return entry?.kind === "extension" ? { entry, arg } : undefined;
       };
-      const ready = runtime.waitForStartup().then(() => {
-        if (!closing && !shutdown.signal.aborted) recordSetup();
-      });
-      // 宿主退役会取消挂起的启动通知；在 startup 完成前就监听 EOF 和 abort。
-      await runRpcProtocol({
-        input: process.stdin,
-        output: wire,
-        signal: shutdown.signal,
-        subscribe(emit) {
-          emitRpc = emit;
-          const off = log.subscribe(emit);
-          // 一个连接一份界面适配器;断开后未答复的对话按取消结算。
-          const detach = runtime.extensionHost?.attach(() => remoteUI.bind());
-          return () => {
-            detach?.();
-            off();
-            emitRpc = undefined;
+      const current = () => work as SessionWork;
+      const started = () =>
+        runtime.waitForStartup().then(() => {
+          if (!closing && !shutdown.signal.aborted) recordSetup();
+        });
+      let ready = started();
+      const whenReady = async () => {
+        await ready;
+        if (closing || shutdown.signal.aborted) throw new Error("RPC session is closing.");
+      };
+      // 连接只有一份;日志订阅与界面适配器随会话替换重挂。
+      let offLog: (() => void) | undefined;
+      let detachUI: (() => void) | undefined;
+      const attach = () => {
+        if (!emitRpc) return;
+        offLog = log.subscribe(emitRpc);
+        detachUI = runtime.extensionHost?.attach(() => remoteUI.bind());
+      };
+      const detach = () => {
+        detachUI?.();
+        offLog?.();
+        detachUI = offLog = undefined;
+      };
+      /** 空闲时把连接换到另一会话:目标先打开,旧绑定后释放,再在同一组变量上重建。 */
+      const replaceSession = async (
+        target:
+          | { kind: "new" }
+          | { kind: "resume"; file: string }
+          | { kind: "copy"; position?: number },
+      ): Promise<boolean> => {
+        await whenReady();
+        const source = current();
+        if (source.busy || sessions.busy)
+          throw new Error(
+            "Work or background tasks are running; send abort and wait before changing sessions.",
+          );
+        const dir = sessionsDir(boot.config);
+        const here = { file: resolve(sessionFile), cwd: runtime.cwd };
+        let file: string | undefined;
+        let event: BeforeOperationEvent;
+        if (target.kind === "copy") {
+          const scope = {
+            kind: "route" as const,
+            ...(target.position !== undefined && { position: target.position }),
           };
-        },
-        uiResponse: (record) => remoteUI.respond(record),
-        async submit(type, message, streamingBehavior, images): Promise<InputAdmission> {
-          await ready;
-          if (closing || shutdown.signal.aborted) throw new Error("RPC session is closing.");
-          const command = type === "prompt" ? extensionCommand(message) : undefined;
-          if (command) {
-            if (input.busy) throw new Error("Work is running; the extension command was not run.");
-            agent.allowExtensionWork();
-            const host = remoteUI.bind();
-            try {
-              await command.entry.extension.handler(
-                command.arg,
-                commandContext({ cwd: runtime.cwd, log }, host.ui),
-              );
-            } finally {
-              host.dispose();
-            }
-            return { status: "handled" };
-          }
-          const deliverAs =
-            type === "steer" ? "steer" : type === "follow_up" ? "followUp" : streamingBehavior;
-          return input.submit(message, {
-            source: "rpc",
-            ...(deliverAs && { deliverAs }),
-            ...(type !== "prompt" && { queueOnly: true }),
-            ...(images && { images }),
-            prepare(text, transformed) {
-              if (type === "prompt" && agent.running && !streamingBehavior)
-                throw new Error(
-                  "Agent is streaming. Specify streamingBehavior to steer or follow up.",
-                );
-              return expandFileRefs(message, runtime.cwd, invoked(message, text, transformed)).text;
+          event = { action: "copy", current: here, target: scope };
+          const copied = await source.runOperation(event, {
+            validate(checked) {
+              if (checked.target.kind === "route" && checked.target.position !== undefined)
+                history(log.events).assertPosition(checked.target.position);
             },
+            accept: (checked) => copySession(log.events, checked.target, dir, log.recording),
           });
-        },
-        commands: sessionCommands({
+          if (copied.status !== "accepted") return false;
+          file = copied.value.file;
+        } else {
+          if (target.kind === "resume") {
+            file = resolve(resolveSessionFile(target.file, dir));
+            if (file === here.file) return true;
+          }
+          event =
+            file === undefined
+              ? { action: "new", current: here, target: { source: "current" } }
+              : { action: "resume", current: here, target: { file, source: "history" } };
+          const gate = await source.runOperation(event, { validate() {}, accept: () => true });
+          if (gate.status !== "accepted") return false;
+        }
+        // 打开失败时旧会话原样保留。
+        const next = openSession(
+          file === undefined ? { continue: false } : { resume: file, continue: false },
+          dir,
+        );
+        const carried = {
+          model: `${choice.providerName}/${choice.model}`,
+          ...(agent.effort && { effort: agent.effort }),
+          steeringMode: agent.steeringMode,
+          followUpMode: agent.followUpMode,
+        };
+        const directory = runtime.cwd;
+        try {
+          detach();
+          sessions.stopAll();
+          await sessions.waitForIdle();
+          await agent.waitForIdle();
+          const retired = runtime;
+          runtime = undefined as never;
+          agent = undefined as never;
+          work = undefined;
+          preparation = undefined;
+          compacting = false;
+          await retired.dispose();
+          offSkillErrors();
+          sessionLogs.release(log);
+          session = next;
+          ({ log, sessionFile } = next);
+          sessions = new TaskSessions(log);
+          offSkillErrors = log.subscribe(reportSkillError);
+          watchSaving(log);
+          inherit =
+            target.kind === "resume"
+              ? (input) => withResumedSetup(input, boot.config.presets, next.log.events).args
+              : (input) => ({ ...input, ...carried });
+          args = resolveArgs(explicit);
+          if (!(await bind(directory))) throw new Error("Session preparation was cancelled.");
+          ready = started();
+          commands = buildCommands();
+          attach();
+        } catch (error) {
+          // 旧绑定已释放而新绑定不可用:没有会话可继续,结束连接。
+          failureCode = 1;
+          process.exitCode = 1;
+          shutdown.abort();
+          throw error;
+        }
+        try {
+          await runtime.onOperation?.(event);
+        } catch (error) {
+          console.error(`Operation notification failed: ${detailOf(error)}`);
+        }
+        return true;
+      };
+      const buildCommands = () =>
+        sessionCommands({
           log,
           agent,
           sessionFile,
@@ -479,11 +560,9 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           priceFor,
           effortLevels: () => choice.effortLevels,
           models: () => runtime.settings.listModels(),
-          async ready() {
-            await ready;
-            if (closing || shutdown.signal.aborted) throw new Error("RPC session is closing.");
-          },
-          busy: () => input.busy,
+          ready: whenReady,
+          replace: replaceSession,
+          busy: () => current().busy,
           setModel(name) {
             const next = runtime.settings.switchModel(name);
             if (next.unavailable) throw new Error(next.unavailable);
@@ -516,9 +595,62 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           invocations: () => invocations(invocable()),
           shell: (command, excludeFromContext) =>
             runShellCommand(agent, log, { command, cwd: runtime.cwd, excludeFromContext }),
-        }),
+        });
+      let commands = buildCommands();
+      // 宿主退役会取消挂起的启动通知；在 startup 完成前就监听 EOF 和 abort。
+      await runRpcProtocol({
+        input: process.stdin,
+        output: wire,
+        signal: shutdown.signal,
+        subscribe(emit) {
+          emitRpc = emit;
+          // 一个连接一份界面适配器;断开后未答复的对话按取消结算。
+          attach();
+          return () => {
+            detach();
+            emitRpc = undefined;
+          };
+        },
+        uiResponse: (record) => remoteUI.respond(record),
+        async submit(type, message, streamingBehavior, images): Promise<InputAdmission> {
+          await whenReady();
+          const command = type === "prompt" ? extensionCommand(message) : undefined;
+          if (command) {
+            if (current().busy)
+              throw new Error("Work is running; the extension command was not run.");
+            agent.allowExtensionWork();
+            const host = remoteUI.bind();
+            try {
+              await command.entry.extension.handler(
+                command.arg,
+                commandContext({ cwd: runtime.cwd, log }, host.ui),
+              );
+            } finally {
+              host.dispose();
+            }
+            return { status: "handled" };
+          }
+          const deliverAs =
+            type === "steer" ? "steer" : type === "follow_up" ? "followUp" : streamingBehavior;
+          return current().submit(message, {
+            source: "rpc",
+            ...(deliverAs && { deliverAs }),
+            ...(type !== "prompt" && { queueOnly: true }),
+            ...(images && { images }),
+            prepare(text, transformed) {
+              if (type === "prompt" && agent.running && !streamingBehavior)
+                throw new Error(
+                  "Agent is streaming. Specify streamingBehavior to steer or follow up.",
+                );
+              return expandFileRefs(message, runtime.cwd, invoked(message, text, transformed)).text;
+            },
+          });
+        },
+        get commands() {
+          return commands;
+        },
         async abort() {
-          input.interrupt();
+          current().interrupt();
           await agent.waitForIdle();
         },
         settled: settle,
