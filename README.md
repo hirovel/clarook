@@ -291,6 +291,8 @@ Return `onProviderRequest({ url, headers, body }, signal)` to rewrite every prov
 
 Return `onStream(update)` to observe generation as it happens: `attempt/start`, `attempt/end`, `text/delta`, `reasoning/delta`, and `tool/start`, `tool/delta`, `tool/end` for tool arguments. These are the same updates the host receives. Committed results still arrive through `onEvent`. A model reply cannot be replaced as it ends; use a context edit, which keeps the original in the journal.
 
+Return `onContext(messages, { events })` to transform the messages of each ordinary request, system message included. Handlers run in load order and each receives the previous result; return a new array to replace it or `undefined` to leave it. The change affects only the request: the journal is untouched and the inspector still reconstructs what was sent. Handlers are synchronous, because request preparation and the compaction budget must see the same input; prepare anything asynchronous in the `agent_start` lifecycle notification, which is awaited before the run. A handler that throws fails that request.
+
 A tool's `execute(args, ctx)` can call another tool with `ctx.invokeTool(name, args, signal?)`. The nested call goes through the same validation, approval and recording as a call from the model, and is attributed to the calling tool.
 
 ```js

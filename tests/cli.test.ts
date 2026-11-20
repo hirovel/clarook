@@ -117,6 +117,7 @@ describe("真实入口(子进程)", () => {
         if (event.source === "rpc" && event.text === "local\u2028处理") return {action:"handled"};
       },
       onStream(update) { if (update.type === "text/delta") deltas++; },
+      onContext(messages) { return [...messages, { role: "user", content: "FIXTURE REMINDER" }]; },
       onProviderRequest({ headers, body }) {
         return { headers: { ...headers, "x-fixture-extension": "seen" }, body: { ...body, fixture_note: "rewritten" } };
       },
@@ -153,6 +154,7 @@ describe("真实入口(子进程)", () => {
     writeFileSync(join(tmp, "prompts", "wait.md"), "Wait until $ARGUMENTS\n");
     let calls = 0;
     let rewritten = 0;
+    let reminded = 0;
     const server = http.createServer((req, res) => {
       let body = "";
       req.setEncoding("utf8").on("data", (chunk) => {
@@ -164,6 +166,7 @@ describe("真实入口(子进程)", () => {
           body.includes('"fixture_note":"rewritten"')
         )
           rewritten++;
+        if (body.includes("FIXTURE REMINDER")) reminded++;
         if (body.includes("context summarization assistant")) {
           res.writeHead(200, { "content-type": "text/event-stream" });
           res.end(
@@ -484,6 +487,9 @@ describe("真实入口(子进程)", () => {
       expect((await closed)[0], stderr).toBe(0);
       // 扩展的请求改写对主请求与摘要请求都生效。
       expect(rewritten).toBeGreaterThanOrEqual(calls + 2);
+      // 上下文变换进入每次主请求,日志与投影不变。
+      expect(reminded).toBe(calls);
+      expect(JSON.stringify(messages)).not.toContain("FIXTURE REMINDER");
       expect(stderr).toContain("RPC extension diagnostic");
       expect(records.filter((r) => r.id === "f")).toHaveLength(1);
       expect(records.filter((r) => r.type === "agent_settled")).toHaveLength(3);

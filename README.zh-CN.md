@@ -292,6 +292,8 @@ export default (ctx) => {
 
 返回 `onStream(update)` 可观察生成过程：`attempt/start`、`attempt/end`、`text/delta`、`reasoning/delta`，以及工具参数的 `tool/start`、`tool/delta`、`tool/end`。这些与宿主收到的更新相同。已提交的结果仍经 `onEvent` 送达。模型回答在结束时不能被替换；需要时请用上下文编辑，它会在日志里保留原文。
 
+返回 `onContext(messages, { events })` 可变换每次普通请求的消息，包括 system 消息。处理器按加载顺序执行，后一个收到前一个的结果；返回新数组即替换，返回 `undefined` 保持不变。变换只影响请求：日志不变，检视器仍能还原实际发出的内容。处理器必须同步，因为请求准备和压缩预算要看到同一份输入；需要异步准备的内容请放在 `agent_start` 生命周期通知里，它会在运行开始前被等待。处理器抛错时该次请求失败。
+
 工具的 `execute(args, ctx)` 可以用 `ctx.invokeTool(name, args, signal?)` 调用另一个工具。嵌套调用与模型发起的调用走同一套校验、审批和记录，并归属到发起它的工具调用。
 
 ```js

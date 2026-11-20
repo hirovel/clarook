@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Extensions can chain `onContext` handlers to transform each request's messages without changing the journal.
 - Extensions can observe generation deltas with `onStream`.
 - Extensions can rewrite provider requests with `onProviderRequest` and observe responses with `onProviderResponse`. Credential headers stay out of reach, and recordings show the body actually sent.
 - Extensions can register and withdraw tools while a session runs, and exchange in-process signals through `ctx.events`.

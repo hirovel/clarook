@@ -7,6 +7,7 @@ export type { ExtensionUI } from "./extension-ui-types.js";
 import { type AgentEvent, now } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
 import type { TurnDeps, TurnOutcome } from "../src/loop.js";
+import { deriveMessages, type Message } from "../src/messages.js";
 import type {
   EffortLevel,
   GenerationUpdate,
@@ -628,6 +629,11 @@ export type Extension = {
   onProviderResponse?: (response: ProviderResponseInfo) => void;
   /** 观察生成中的文字、思考与工具参数增量;与宿主收到的相同。 */
   onStream?: (update: GenerationUpdate) => void;
+  /** 每次主请求准备时同步变换将要发出的消息(含系统消息);只影响请求,不改日志。 */
+  onContext?: (
+    messages: Message[],
+    context: Readonly<{ events: readonly AgentEvent[] }>,
+  ) => Message[] | undefined;
   onBeforeOperation?: BeforeOperationHandler;
   /** 释放此工厂实例持有的资源;共享资源由扩展自己管理其引用。 */
   dispose?: () => void | Promise<void>;
@@ -655,6 +661,7 @@ export async function loadExtensions(
     | "onProviderRequest"
     | "onProviderResponse"
     | "onStream"
+    | "onContext"
   > & {
     host: ExtensionHost;
     extensionFlags: LoadedExtensionFlag[];
@@ -682,6 +689,7 @@ export async function loadExtensions(
   const rewrites: { source: string; handler: ProviderRequestRewrite }[] = [];
   const observers: ((response: ProviderResponseInfo) => void)[] = [];
   const streams: ((update: GenerationUpdate) => void)[] = [];
+  const contexts: { source: string; handler: NonNullable<Extension["onContext"]> }[] = [];
   const merged: Extension & {
     host: ExtensionHost;
     extensionFlags: LoadedExtensionFlag[];
@@ -779,6 +787,7 @@ export async function loadExtensions(
       if (ext.onProviderRequest) rewrites.push({ source: p, handler: ext.onProviderRequest });
       if (ext.onProviderResponse) observers.push(ext.onProviderResponse);
       if (ext.onStream) streams.push(ext.onStream);
+      if (ext.onContext) contexts.push({ source: p, handler: ext.onContext });
       if (ext.onBeforeOperation)
         merged.beforeOperationHandlers.push({ source: p, handler: ext.onBeforeOperation });
       if (ext.onEvent) cleanup.push(ctx.log.subscribe(ext.onEvent));
@@ -803,6 +812,24 @@ export async function loadExtensions(
           return { headers, body };
         },
       };
+    if (contexts.length) {
+      // 同步链:请求准备与预算判断消费同一份结果,中间不能等待。
+      const base = merged.slots?.assemble;
+      merged.slots = {
+        ...merged.slots,
+        assemble(events) {
+          let messages = base ? base(events) : deriveMessages(events);
+          for (const { source, handler } of contexts) {
+            const next = handler([...messages], Object.freeze({ events }));
+            if (next === undefined) continue;
+            if (!Array.isArray(next))
+              throw new Error(`${source}: onContext must return a message array synchronously`);
+            messages = next;
+          }
+          return messages;
+        },
+      };
+    }
     if (streams.length)
       merged.slots = {
         ...merged.slots,
