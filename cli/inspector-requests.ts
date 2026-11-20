@@ -850,29 +850,6 @@ export function writtenLines(
   return lines;
 }
 
-/** 事件视图的一行:下标、时间、类型、大小、可见性、压缩状态。 */
-export function eventRow(events: readonly AgentEvent[], i: number, selected: boolean): string {
-  const e = events[i];
-  if (!e) return "";
-  const state = compactionState(events);
-  const ed = editState(events);
-  let flag = "";
-  if (ed.dropped.has(i)) flag = "  dropped";
-  else if (ed.edits.has(i)) flag = `  edited (${Object.keys(ed.edits.get(i) ?? {}).join(",")})`;
-  else if (e.type === "tool/result" && state.cleared.has(i)) flag = "  cleared → placeholder";
-  else if (state.summary && i >= state.coversFrom && i < state.coversUpTo)
-    flag = "  covered by summary";
-  const size = JSON.stringify(e).length;
-  const body = `${`#${i}`.padEnd(5)} ${clock(e.at)}  ${e.type.padEnd(18)} ${String(size).padStart(7)} chars  ${visibility(e, events)}${flag}`;
-  const mark = selected ? selectedText(G.cursor) : " ";
-  const tone = selected
-    ? selectedText(body)
-    : isProjected(e, events)
-      ? c.soft(body)
-      : c.faint(body);
-  return `${mark} ${tone}`;
-}
-
 /** 单条事件的原样 JSON 视图。 */
 export function eventLines(events: readonly AgentEvent[], i: number): string[] {
   const e = events[i];

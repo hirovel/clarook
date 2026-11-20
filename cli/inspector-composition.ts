@@ -1,6 +1,5 @@
 // 组装视图与上下文面板的动作:模型下一步会看到的每条消息从哪来、经过了什么、落在线路的第几条;
 // 选中一条消息能做什么,每项带后果。
-import { truncateToWidth } from "@earendil-works/pi-tui";
 import { type ContextAction as ChangeAction, contextView } from "../src/context-edit.js";
 import type { AgentEvent } from "../src/events.js";
 import type { Composition, Message } from "../src/messages.js";
@@ -9,7 +8,7 @@ import { errorMessage } from "../src/providers/errors.js";
 import { contentText } from "../src/tool-result.js";
 import { thinkingReplayCounts } from "./cards.js";
 import { firstLine, fmtTok, indent, messageTokens, roleLabel } from "./inspector-format.js";
-import { c, G, selectedText } from "./theme.js";
+import { c } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
 
 // ---------- 组装视图:模型下一步会看到的每条消息从哪来、经过了什么、落在线路的第几条 ----------
@@ -48,22 +47,6 @@ export function compositionRows(
     stages: comp.provenance[k]?.stages ?? [],
   }));
   return { rows, omitted: comp.omitted, ...(comp.native && { native: comp.native }) };
-}
-
-export function compositionRow(r: CompositionRow, selected: boolean): string {
-  const m = r.message;
-  const tok = messageTokens(m);
-  const brief = visibleSourceText(
-    m.role === "assistant" && !m.content && m.toolCalls.length > 0
-      ? `» ${m.toolCalls.map((t) => t.name).join(" ")}`
-      : firstLine(contentText(m.content, { images: true })),
-  );
-  const wire = r.wire === undefined ? "  ?" : r.wire < 0 ? "top" : String(r.wire).padStart(3);
-  const stages = r.stages.length > 0 ? r.stages.join(" ") : "";
-  const body = `${String(r.i).padStart(3)}  ${`#${r.event}`.padEnd(5)} ${wire}  ${roleLabel(m).padEnd(14)} ${String(tok).padStart(6)}  ${stages.padEnd(22)} ${truncateToWidth(brief, 60, "…")}`;
-  const mark = selected ? selectedText(G.cursor) : " ";
-  const tone = selected ? selectedText(body) : r.stages.length > 0 ? c.jin(body) : c.soft(body);
-  return `${mark} ${tone}`;
 }
 
 /** 组装视图里一条消息的全文与来历。 */

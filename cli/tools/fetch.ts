@@ -351,5 +351,3 @@ export function createFetchTool(opts: FetchToolOptions = {}) {
     },
   });
 }
-
-export const fetchTool = createFetchTool();

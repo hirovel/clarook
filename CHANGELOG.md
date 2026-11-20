@@ -8,6 +8,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 ### Added
 
 - Control a session from another process with `clarook rpc`. Commands receive an admission response while stream updates, journal events and the final activity outcome remain available on stdout.
+- RPC clients can read a session they did not watch from the start: `get_messages`, `get_last_assistant_text`, `get_session_stats` and `get_entries` (with a `since` count), plus `set_session_name`. `get_state` now also reports the session id and name, thinking level, queue modes and message count.
 - Edit an unsent draft with Ctrl+G in the configured external editor. Attached images stay with the draft.
 - Press `e` on a context message to edit it directly. Saving or cancelling keeps the context inspector open at the selected message or text-block list.
 
@@ -173,6 +174,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- A provider that answers with an error status and then never finishes the response body no longer hangs the request. The body read now follows the same stall timeout as the stream.
 - Emit the final failure summary on one JSON line in `once --events --json`, including when saving the journal fails.
 
 - Keep ordinary documentation in registered skill directories from taking the name of a declared skill.

@@ -515,6 +515,19 @@ Responses 适配器提供可选的 `provider.compact(input, options)` 和 `compa
 
 成功接纳输入后，回执的 `data.disposition` 为 `started`（已开始）、`queued`（已入队）或 `handled`（扩展已处理）。已启动的活动另发 `agent_settled` 事件，结束状态有 `completed`、`aborted`、`stopped` 或 `error`。排队消息由实际接收它的活动统一结算。回执之间也会收到会话事件和流式更新。运行期间可用带 `message` 的 `steer` 插话或 `follow_up` 追加任务，可发 `abort` 取消，或用 `get_state` 查询。需要等待完整回答时请保持标准输入开启。EOF 会触发停止和日志保存。
 
+接上已恢复的会话或中途重连的客户端，可以读取订阅之前发生的内容：
+
+| 命令 | 字段 | 回执 data |
+|---|---|---|
+| `get_state` | | `isStreaming`、`isCompacting`、`sessionFile`、`sessionId`、`sessionName`、`model`、`thinkingLevel`、`steeringMode`、`followUpMode`、`messageCount`、`pendingMessageCount` |
+| `get_messages` | | `messages`：下一次请求将发送的上下文 |
+| `get_last_assistant_text` | | `text`；没有带正文的回答时为 `null` |
+| `get_session_stats` | | 消息与工具计数、`tokens`、`costStatus`；全部请求都有用量和价格时给出 `cost` |
+| `get_entries` | `since`：已持有的条数 | 该条数之后的 `entries`、`total`，以及 `head`（当前路线叶子的下标） |
+| `set_session_name` | `name`；空串表示清除 | |
+
+`sessionId`、`sessionName`、`thinkingLevel` 未设置时省略。`userMessages` 只数用户输入，`totalMessages` 数模型上下文中的全部消息。
+
 ## 嵌入式 TypeScript SDK
 
 从包根导入无界面宿主，由应用提供模型、工具与事件日志。

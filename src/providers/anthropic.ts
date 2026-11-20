@@ -15,10 +15,10 @@ import {
   type WireOptions,
 } from "../provider.js";
 import { contentText } from "../tool-result.js";
-import { ProviderError, parseRetryAfter } from "./errors.js";
-import { fetchModelIds, linkedAbort, recordedFetch } from "./http.js";
+import { ProviderError } from "./errors.js";
+import { fetchModelIds, postEvents } from "./http.js";
 import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
-import { sseEvents, streamError } from "./sse.js";
+import { streamError } from "./sse.js";
 import { withStreamAttempt } from "./stream.js";
 
 /** 流式事件的最小类型,只声明用到的字段。 */
@@ -646,38 +646,18 @@ export function anthropic(opts: AnthropicOptions): Provider {
         () =>
           withStreamAttempt(onStream, signal, async (emit) => {
             const acc = newAnthropicAcc();
-            const ac = linkedAbort(signal);
-            let saved: Promise<void> | undefined;
+            const stream = postEvents(`${baseUrl}/v1/messages`, {
+              headers,
+              body,
+              signal,
+              record,
+              onRequest,
+              onRaw,
+              stallTimeoutMs: opts.stallTimeoutMs,
+            });
             let turn: AssistantTurn;
             try {
-              onRequest?.(body);
-              const captured = await recordedFetch(
-                `${baseUrl}/v1/messages`,
-                {
-                  method: "POST",
-                  headers,
-                  body,
-                  signal: ac.signal,
-                },
-                record,
-              );
-              const res = captured.response;
-              saved = captured.saved;
-              if (!res.ok || !res.body) {
-                const text = await res.text();
-                const retryAfterMs = parseRetryAfter(res.headers);
-                throw new ProviderError(`provider ${res.status}: ${text}`, {
-                  status: res.status,
-                  body: text,
-                  ...(retryAfterMs !== undefined && { retryAfterMs }),
-                });
-              }
-              const events = sseEvents(res.body as AsyncIterable<Uint8Array>, {
-                ...(onRaw && { onRaw }),
-                ...(opts.stallTimeoutMs !== undefined && { stallTimeoutMs: opts.stallTimeoutMs }),
-                onStall: () => ac.abort(),
-              });
-              for await (const ev of events) {
+              for await (const ev of stream.events) {
                 feedAnthropicEvent(acc, ev as AnthropicEvent, emit);
               }
               if (acc.error) {
@@ -693,7 +673,7 @@ export function anthropic(opts: AnthropicOptions): Provider {
               else
                 throw streamError(err, Boolean(acc.text || thinkingText(acc)), anthropicUsage(acc));
             } finally {
-              await saved;
+              await stream.saved();
             }
             if (turn.stopReason !== "aborted") {
               for (const [index, slot] of acc.blocks) {

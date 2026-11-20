@@ -297,8 +297,6 @@ export function createWriteTool(cwd = process.cwd()) {
   });
 }
 
-export const writeTool = createWriteTool();
-
 export function createEditTool(cwd = process.cwd()) {
   const directory = resolve(cwd);
   return defineTool({

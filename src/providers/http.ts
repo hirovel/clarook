@@ -1,4 +1,5 @@
-import { errorMessage, ProviderError } from "./errors.js";
+import { errorMessage, ProviderError, parseRetryAfter } from "./errors.js";
+import { readTextBody, type SseOptions, sseEvents } from "./sse.js";
 
 // 记录发生在协议解析之前。三个适配器共用,正文错误与流中断也留下实际收到的部分。
 export type HttpRecord = {
@@ -86,6 +87,60 @@ export async function recordedFetch(
     await saved;
     throw error;
   }
+}
+
+/** 非 2xx 响应连同正文与 retry-after 归一成 ProviderError。 */
+export function responseError(res: Response, text: string): ProviderError {
+  const retryAfterMs = parseRetryAfter(res.headers);
+  return new ProviderError(`provider ${res.status}: ${text}`, {
+    status: res.status,
+    body: text,
+    ...(retryAfterMs !== undefined && { retryAfterMs }),
+  });
+}
+
+/**
+ * 三种流式协议共用的一次 POST:发出请求、拒绝非 2xx、逐个产出 SSE 事件。
+ * 错误正文与事件流受同一停滞计时约束;saved 由调用方在 finally 里等,失败路径也留下录制。
+ */
+export function postEvents(
+  url: string,
+  request: {
+    headers: Record<string, string>;
+    body: string;
+    signal?: AbortSignal | undefined;
+    record?: HttpRecorder | undefined;
+    onRequest?: ((body: string) => void) | undefined;
+    onRaw?: SseOptions["onRaw"] | undefined;
+    stallTimeoutMs?: number | undefined;
+  },
+): { events: AsyncGenerator<unknown>; saved(): Promise<void> } {
+  let saved: Promise<void> = Promise.resolve();
+  async function* events(): AsyncGenerator<unknown> {
+    const ac = linkedAbort(request.signal);
+    const stall = {
+      ...(request.stallTimeoutMs !== undefined && { stallTimeoutMs: request.stallTimeoutMs }),
+      onStall: () => ac.abort(),
+    };
+    request.onRequest?.(request.body);
+    const captured = await recordedFetch(
+      url,
+      { method: "POST", headers: request.headers, body: request.body, signal: ac.signal },
+      request.record,
+    );
+    saved = captured.saved;
+    const res = captured.response;
+    if (!res.ok || !res.body)
+      throw responseError(
+        res,
+        res.body ? await readTextBody(res.body as AsyncIterable<Uint8Array>, stall) : "",
+      );
+    yield* sseEvents(res.body as AsyncIterable<Uint8Array>, {
+      ...stall,
+      ...(request.onRaw && { onRaw: request.onRaw }),
+    });
+  }
+  return { events: events(), saved: () => saved };
 }
 
 /** 所有适配器共用的 GET /models:返回 data[].id。 */

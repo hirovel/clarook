@@ -20,10 +20,10 @@ import {
   type WireOptions,
 } from "../provider.js";
 import { contentText } from "../tool-result.js";
-import { ProviderError, parseRetryAfter } from "./errors.js";
-import { fetchModelIds, linkedAbort, recordedFetch } from "./http.js";
+import { ProviderError } from "./errors.js";
+import { fetchModelIds, linkedAbort, postEvents, recordedFetch, responseError } from "./http.js";
 import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
-import { readTextBody, sseEvents, streamError } from "./sse.js";
+import { readTextBody, streamError } from "./sse.js";
 import { withStreamAttempt } from "./stream.js";
 
 /** 回传的推理项。id 与 encrypted_content 都原样带回;summary 只是给人看的。 */
@@ -645,14 +645,7 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
                   onStall: () => ac.abort(),
                 })
               : "";
-            if (!res.ok) {
-              const retryAfterMs = parseRetryAfter(res.headers);
-              throw new ProviderError(`provider ${res.status}: ${text}`, {
-                status: res.status,
-                body: text,
-                ...(retryAfterMs !== undefined && { retryAfterMs }),
-              });
-            }
+            if (!res.ok) throw responseError(res, text);
             let result: { output?: unknown; usage?: ResponsesUsage } & Record<string, unknown>;
             try {
               result = JSON.parse(text);
@@ -710,38 +703,18 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
         () =>
           withStreamAttempt(onStream, signal, async (emit) => {
             const acc = newResponsesAcc();
-            const ac = linkedAbort(signal);
-            let saved: Promise<void> | undefined;
+            const stream = postEvents(`${baseUrl}/responses`, {
+              headers,
+              body,
+              signal,
+              record,
+              onRequest,
+              onRaw,
+              stallTimeoutMs: opts.stallTimeoutMs,
+            });
             let turn: AssistantTurn;
             try {
-              onRequest?.(body);
-              const captured = await recordedFetch(
-                `${baseUrl}/responses`,
-                {
-                  method: "POST",
-                  headers,
-                  body,
-                  signal: ac.signal,
-                },
-                record,
-              );
-              const res = captured.response;
-              saved = captured.saved;
-              if (!res.ok || !res.body) {
-                const text = await res.text();
-                const retryAfterMs = parseRetryAfter(res.headers);
-                throw new ProviderError(`provider ${res.status}: ${text}`, {
-                  status: res.status,
-                  body: text,
-                  ...(retryAfterMs !== undefined && { retryAfterMs }),
-                });
-              }
-              const events = sseEvents(res.body as AsyncIterable<Uint8Array>, {
-                ...(onRaw && { onRaw }),
-                ...(opts.stallTimeoutMs !== undefined && { stallTimeoutMs: opts.stallTimeoutMs }),
-                onStall: () => ac.abort(),
-              });
-              for await (const ev of events) {
+              for await (const ev of stream.events) {
                 feedResponsesEvent(acc, ev as ResponsesEvent, emit);
               }
               if (acc.error) {
@@ -760,7 +733,7 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
               if (signal?.aborted) turn = finishResponsesAcc(acc, true, opts.model);
               else throw streamError(err, acc.items.size > 0, acc.usage);
             } finally {
-              await saved;
+              await stream.saved();
             }
             if (turn.stopReason !== "aborted") {
               for (const [index, slot] of acc.items) {

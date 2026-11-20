@@ -3,7 +3,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createBashTool } from "../cli/tools/bash.js";
 import { editTool, readTool } from "../cli/tools/fs.js";
 import { grepTool } from "../cli/tools/search.js";
@@ -14,6 +14,7 @@ import { EventLog } from "../src/log.js";
 import { recordingProvider } from "../src/loop.js";
 import { toAnthropicWire } from "../src/providers/anthropic.js";
 import { classifyError, isRetryable, ProviderError } from "../src/providers/errors.js";
+import { postEvents } from "../src/providers/http.js";
 import { feedChunk, finishAcc, newAcc } from "../src/providers/openai-chat.js";
 import { StreamStall, sseData, sseEvents, streamError } from "../src/providers/sse.js";
 import { contentText } from "../src/tool-result.js";
@@ -97,6 +98,35 @@ describe("SSE 读流", () => {
     );
     await expect(p).rejects.toBeInstanceOf(StreamStall);
     expect(stalled).toBe(1);
+    // 错误状态的正文同样可能只来响应头:它也受停滞计时约束,不无限等待。
+    // 假 fetch 与真实实现一样:请求被撤销时让挂起的读取失败。
+    let aborted = false;
+    vi.stubGlobal(
+      "fetch",
+      async (_url: string, init: RequestInit) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              init.signal?.addEventListener("abort", () => {
+                aborted = true;
+                controller.error(init.signal?.reason);
+              });
+            },
+          }),
+          { status: 503 },
+        ),
+    );
+    try {
+      const rejected = postEvents("http://fixture", {
+        headers: {},
+        body: "{}",
+        stallTimeoutMs: 20,
+      });
+      await expect(collect(rejected.events)).rejects.toBeInstanceOf(StreamStall);
+      expect(aborted).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
     const socket = new TypeError("terminated", { cause: { code: "UND_ERR_SOCKET" } });
     const overloaded = new ProviderError("provider stream error: overloaded", {
       retryable: true,

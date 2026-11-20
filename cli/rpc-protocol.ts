@@ -4,6 +4,7 @@ import { type ImageInput, imageMimeType } from "../src/images.js";
 import type { TurnOutcome } from "../src/loop.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { InputAdmission } from "../src/session-work.js";
+import type { RpcCommands } from "./rpc-session.js";
 
 type RpcInput = "prompt" | "steer" | "follow_up";
 
@@ -19,7 +20,8 @@ type RpcConnection = {
     images?: ImageInput[],
   ): Promise<InputAdmission>;
   abort(): Promise<void>;
-  getState(): object;
+  /** 不启动活动的会话命令；返回值即 response.data。 */
+  commands: RpcCommands;
   settled(completion: Promise<TurnOutcome>): Promise<TurnOutcome>;
   close(): Promise<void>;
 };
@@ -87,8 +89,6 @@ export async function runRpcProtocol(connection: RpcConnection): Promise<void> {
       const response = (data?: object) =>
         emit({ type: "response", id, command, success: true, data });
       switch (command) {
-        case "get_state":
-          return response(connection.getState());
         case "abort":
           await connection.abort();
           return response();
@@ -123,8 +123,11 @@ export async function runRpcProtocol(connection: RpcConnection): Promise<void> {
           }
           return;
         }
-        default:
-          throw new Error(`Unknown RPC command: ${command}`);
+        default: {
+          const run = Object.hasOwn(connection.commands, command) && connection.commands[command];
+          if (!run) throw new Error(`Unknown RPC command: ${command}`);
+          return response(run(record));
+        }
       }
     } catch (error) {
       emit({ type: "response", id, command, success: false, error: errorMessage(error) });

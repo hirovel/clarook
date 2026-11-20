@@ -514,6 +514,19 @@ Run `clarook rpc` to control one session from an IDE or another process. Write o
 
 A successful input response has `data.disposition` of `started`, `queued`, or `handled` (consumed by an extension). A started activity later emits an `agent_settled` event with status `completed`, `aborted`, `stopped`, or `error`. Queued messages share the activity that delivers them. Journal events and stream updates arrive alongside responses. While working, the client can send `steer` or `follow_up` with a `message`, send `abort`, or query `get_state`. Keep stdin open until you want to stop the session. EOF initiates shutdown and journal saving.
 
+A client that connects to a resumed session, or reconnects mid-session, can read what happened before it subscribed:
+
+| Command | Fields | Response data |
+|---|---|---|
+| `get_state` | | `isStreaming`, `isCompacting`, `sessionFile`, `sessionId`, `sessionName`, `model`, `thinkingLevel`, `steeringMode`, `followUpMode`, `messageCount`, `pendingMessageCount` |
+| `get_messages` | | `messages`: the context the next request would send |
+| `get_last_assistant_text` | | `text`, or `null` when no reply has text |
+| `get_session_stats` | | message and tool counts, `tokens`, `costStatus`, and `cost` when every request has usage and a price |
+| `get_entries` | `since`: number of entries you already hold | `entries` after that count, `total`, and `head` (the index of the current route's leaf) |
+| `set_session_name` | `name`; an empty string clears it | |
+
+`sessionId`, `sessionName` and `thinkingLevel` are omitted when unset. `userMessages` counts typed inputs; `totalMessages` counts every message in the model context.
+
 ## Embedded TypeScript SDK
 
 The package root exports a headless host. Supply the model provider, tools and event log from your application.

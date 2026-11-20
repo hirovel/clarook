@@ -251,13 +251,6 @@ export function clearToolResults(
 
 // ---------- 策略二:LLM 滚动摘要(有损,默认策略) ----------
 
-export const SUMMARY_PROMPTS = {
-  /** 七节结构化版;与设置页和运行模板使用同一份文本。 */
-  structuredFull: summaryPrompt("clarook-detailed"),
-  /** 不固定章节的简洁版。 */
-  minimal: summaryPrompt("minimal"),
-} as const;
-
 function finishedSummary(turn: AssistantTurn): string {
   if (turn.stopReason !== "end")
     throw new Error(`Summary did not finish (${turn.stopReason}); original context retained.`);

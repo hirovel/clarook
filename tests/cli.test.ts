@@ -23,6 +23,7 @@ import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { deriveMessages } from "../src/messages.js";
 import { directoryAt } from "../src/session-directory.js";
+import { sessionName } from "../src/session-name.js";
 import { expectedSessionIdentity } from "./helpers/session-copy.js";
 
 const TSX = resolve("node_modules/tsx/dist/cli.mjs");
@@ -222,6 +223,35 @@ describe("真实入口(子进程)", () => {
           records.some((r) => r.type === "agent_settled" && r.status === "aborted"),
       );
 
+      // 查询读的是同一份日志与投影:重连或恢复的客户端靠它补齐连接前的历史。
+      send("all", "get_entries");
+      const all = (await response("all")).data as { entries: unknown[]; total: number };
+      expect(all.entries).toHaveLength(all.total);
+      send("tail", "get_entries", { since: all.total - 1 });
+      expect((await response("tail")).data).toMatchObject({ entries: all.entries.slice(-1) });
+      send("beyond", "get_entries", { since: all.total + 1 });
+      await expect(response("beyond")).resolves.toMatchObject({ success: false });
+      send("messages", "get_messages");
+      const messages = (await response("messages")).data?.messages as { role: string }[];
+      expect(messages).toContainEqual({ role: "user", content: "Wait until cancelled" });
+      send("text", "get_last_assistant_text");
+      expect((await response("text")).data).toEqual({ text: "holding" });
+      send("name", "set_session_name", { name: "rpc run" });
+      await expect(response("name")).resolves.toMatchObject({ success: true });
+      send("named", "get_state");
+      expect((await response("named")).data).toMatchObject({
+        isStreaming: false,
+        sessionName: "rpc run",
+        messageCount: messages.length,
+        steeringMode: "one-at-a-time",
+      });
+      send("stats", "get_session_stats");
+      expect((await response("stats")).data).toMatchObject({
+        userMessages: 2,
+        totalMessages: messages.length,
+        costStatus: expect.any(String),
+      });
+
       send("end", "prompt", { message: "Close at EOF" });
       await expect(response("end")).resolves.toMatchObject({ data: { disposition: "started" } });
       await readUntil((r) => r.type === "stream" && r.update?.type === "text/delta");
@@ -232,6 +262,8 @@ describe("真实入口(子进程)", () => {
       expect(records.filter((r) => r.id === "f")).toHaveLength(1);
       expect(records.filter((r) => r.type === "agent_settled")).toHaveLength(3);
       const log = EventLog.load(String(state.data?.sessionFile));
+      expect(log.events.slice(0, all.total)).toEqual(all.entries);
+      expect(sessionName(log.events)).toBe("rpc run");
       expect(log.events.some((e) => e.type === "user/message" && e.text === "Close at EOF")).toBe(
         true,
       );

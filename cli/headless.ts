@@ -1,4 +1,3 @@
-import { resolve } from "node:path";
 import { Writable } from "node:stream";
 import { Agent } from "../src/agent.js";
 import { policyApprove } from "../src/approval.js";
@@ -26,6 +25,7 @@ import { extensionOptionsHelp, resolveExtensionArgs } from "./extension-options.
 import { importExtensionModules, type LoadedExtensionModule } from "./extensions.js";
 import { prepareChoice } from "./model-settings.js";
 import { runRpcProtocol } from "./rpc-protocol.js";
+import { sessionCommands } from "./rpc-session.js";
 import { prepareSessionRuntime } from "./session-runtime.js";
 import { recordSessionSetup } from "./session-setup.js";
 
@@ -406,12 +406,13 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
             },
           });
         },
-        getState: () => ({
-          isStreaming: agent.running,
-          isCompacting: compacting,
-          sessionFile: resolve(sessionFile),
-          model: { id: choice.model, provider: choice.providerName },
-          pendingMessageCount: agent.queued,
+        commands: sessionCommands({
+          log,
+          agent,
+          sessionFile,
+          model: () => ({ id: choice.model, provider: choice.providerName }),
+          compacting: () => compacting,
+          priceFor,
         }),
         async abort() {
           input.interrupt();
@@ -450,6 +451,13 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       if (typeof outcome === "object") console.error(`[loop stopped: ${outcome.stopped}]`);
       console.error(`[session: ${sessionFile}]`);
     }
+  }
+
+  /** 日志里的模型名不带供应商前缀；当前模型按所选供应商查价。 */
+  function priceFor(model: string) {
+    return runtime.settings.priceFor?.(
+      model === runtime.choice.model ? `${runtime.choice.providerName}/${model}` : model,
+    );
   }
 
   async function settle(completion: Promise<TurnOutcome>): Promise<TurnOutcome> {
@@ -544,14 +552,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
         toolCalls += e.toolCalls.length;
       }
     }
-    const totals = usageTotals(
-      events,
-      (model) =>
-        runtime.settings.priceFor?.(
-          model === runtime.choice.model ? `${runtime.choice.providerName}/${model}` : model,
-        ),
-      startIndex,
-    );
+    const totals = usageTotals(events, priceFor, startIndex);
     let actual: Extract<AgentEvent, { type: "request" }> | undefined;
     for (let index = events.length - 1; index >= 0; index--) {
       const event = events[index];
