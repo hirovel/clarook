@@ -960,6 +960,16 @@ export const SETTINGS: readonly SettingDef[] = [
     builtin: true,
     scope: "next start",
   },
+  {
+    target: "preset",
+    key: "offline",
+    group: "display",
+    type: "bool",
+    values: onOff,
+    note: "no automatic network activity: skips the release check and the daily model catalog refresh",
+    builtin: false,
+    scope: "next start",
+  },
   // ---------- recording ----------
   {
     target: "preset",

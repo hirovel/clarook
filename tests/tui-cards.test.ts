@@ -391,7 +391,11 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
         readFileSync(exported, "utf8").match(
           /<script id="session-data" type="application\/json">([^<]*)<\/script>/,
         )?.[1] ?? "{}",
-      ) as { views: Record<string, string[]> };
+      ) as { views: Record<string, string[]>; callViews: Record<string, string[]> };
+      expect(Object.values(data.callViews).map((lines) => lines.map(stripAnsi))).toEqual([
+        ["CUSTOM CALL first"],
+        ["CUSTOM CALL second"],
+      ]);
       const results = facts.flatMap((event, index) =>
         event.type === "tool/result" ? [index] : [],
       );

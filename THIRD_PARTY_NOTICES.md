@@ -65,3 +65,7 @@ Copyright (c) 2025 Mario Zechner. License: MIT. See [licenses/pi-MIT.txt](licens
 The runtime depends on `quickjs-wasi` version `3.6.2` ([vercel-labs/quickjs-wasi](https://github.com/vercel-labs/quickjs-wasi)), distributed under the MIT License. See [licenses/quickjs-wasi-MIT.txt](licenses/quickjs-wasi-MIT.txt) for its included copyright and license notice. This is a QuickJS VM heap limit, not a process-wide memory or external-side-effect guarantee.
 
 The bundled QuickJS-NG engine retains its own MIT notice in [licenses/quickjs-ng-MIT.txt](licenses/quickjs-ng-MIT.txt). The `quickjs-wasi@3.6.2` source tag points to commit `5a7a0eeda87c99542f8cf3095b6d61ecfa755977`, whose `quickjs-ng` submodule is fixed at `6d46d07d04041b40f4f49eaa7fdebe44c314c699`. The wrapper's license does not replace the engine's original authorship notice.
+
+## Session export viewer
+
+Exported session pages embed `assets/highlight.min.js`, the browser build of highlight.js version `11.11.1` ([highlightjs/highlight.js](https://github.com/highlightjs/highlight.js)), unmodified. Copyright (c) 2006 Ivan Sagalaev and contributors. Licensed under the BSD 3-Clause License; see [licenses/highlight.js-BSD-3-Clause.txt](licenses/highlight.js-BSD-3-Clause.txt).

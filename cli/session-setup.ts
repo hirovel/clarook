@@ -20,6 +20,7 @@ export const DISPLAY_KEYS = new Set([
   "results",
   "notify",
   "checkUpdates",
+  "offline",
 ]);
 export const WORK_SETTINGS = PRESET_SETTINGS.filter((def) => !DISPLAY_KEYS.has(def.key));
 export type SessionSetup = {

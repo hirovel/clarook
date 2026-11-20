@@ -75,6 +75,8 @@ export const BASE_PROMPT =
 export type Bootstrap = {
   config: KernelConfig;
   configCreated: boolean;
+  /** 允许模型目录联网刷新并在后台开始一次;offline 时宿主不调用。 */
+  refreshCatalog(): void;
   choose(name?: string, providers?: Record<string, ProviderConfig>): ModelChoice;
   /** 同 choose,但缺 key 时返回占位选择(unavailable 带原因)而不是抛错。 */
   chooseOrNone(name?: string, providers?: Record<string, ProviderConfig>): ModelChoice;
@@ -262,22 +264,28 @@ export function bootstrap(): Bootstrap {
   const settings = settingsFor((name) => {
     resolveModel(config, name);
   });
-  // 启动先用缓存或内置快照,后台检查 24 小时有效期;本次启动只请求一次,失败沿用旧数据。
+  // 启动先用缓存或内置快照。宿主解析完参数后调用 refreshCatalog 才联网:后台检查 24 小时有效期,
+  // 本次启动只请求一次,失败沿用旧数据。offline 时宿主不调用,这里就始终用本地数据。
   let registryNow: Registry = loadRegistrySync();
   let registryOnce: Promise<Registry | undefined> | undefined;
+  let online = false;
   const registry = () => {
+    if (!online) return Promise.resolve(registryNow);
     registryOnce ??= fetchRegistry().then((r) => {
       if (r) registryNow = r;
       return registryNow;
     });
     return registryOnce;
   };
-  void registry();
   return {
     get config() {
       return config;
     },
     configCreated: loaded.created,
+    refreshCatalog: () => {
+      online = true;
+      void registry();
+    },
     choose,
     chooseOrNone,
     settings,

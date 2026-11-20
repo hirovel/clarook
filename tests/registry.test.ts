@@ -21,6 +21,7 @@ import {
   loadRegistrySync,
   lookupModel,
   type Registry,
+  refreshRegistry,
   registryProviderId,
   resolveCapabilities,
   SNAPSHOT,
@@ -332,6 +333,14 @@ describe("缓存", () => {
     expect(await fetchRegistry({ cachePath: none, fetchImpl: failing })).toBeUndefined();
     writeFileSync(none, "{not json");
     expect(await fetchRegistry({ cachePath: none, fetchImpl: failing })).toBeUndefined();
+    // 显式刷新不看有效期;取不到时返回空且缓存保持原样。
+    utimesSync(path, new Date(), new Date());
+    expect(await refreshRegistry({ cachePath: path, fetchImpl })).toEqual({
+      fresh: { models: {} },
+    });
+    expect(calls).toBe(2);
+    expect(await refreshRegistry({ cachePath: path, fetchImpl: failing })).toBeUndefined();
+    expect(loadRegistrySync(path)).toEqual({ fresh: { models: {} } });
   });
 });
 
@@ -414,7 +423,20 @@ describe("扩展 Provider 作用域", () => {
       }),
     );
     writeFileSync(join(dir, "models.dev.json"), "{}");
+    // 目录过期也不自己联网:宿主放行(非 offline)之后才取一次。
+    const stale = new Date(Date.now() - 2 * 24 * 3600 * 1000);
+    utimesSync(join(dir, "models.dev.json"), stale, stale);
+    let catalogFetches = 0;
+    vi.stubGlobal("fetch", async () => {
+      catalogFetches += 1;
+      throw new Error("no network in tests");
+    });
     const boot = bootstrap();
+    await Promise.resolve();
+    expect(catalogFetches).toBe(0);
+    boot.refreshCatalog();
+    expect(catalogFetches).toBe(1);
+    vi.unstubAllGlobals();
     const scope = new ProviderRegistry(boot);
     try {
       await run(scope, boot, dir);

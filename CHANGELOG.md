@@ -9,7 +9,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 - `clarook update` updates Clarook itself to the latest stable release with a pinned version, or declared packages with `--packages`, a source, or `--all`; `selfUpdateCommand` in the config replaces the npm command for other package managers.
 - Inline images: tool-result and user-message images are drawn in the transcript on terminals with the Kitty or iTerm2 image protocol; `inlineImages` and `imageWidthCells` control it.
-- HTML export colors fenced code for common language families, and TUI exports include each extension tool renderer's output as an "Extension view" under the recorded result.
+- HTML export colors fenced code with an embedded copy of highlight.js, and TUI exports include each extension tool renderer's output for calls and results.
+- `offline` setting and `--offline` flag stop the release check and the daily model catalog refresh; `clarook update --models` refreshes the catalog on request.
 - Project packages: `clarook packages install --local` declares a package in `./.clarook/packages.json`; it loads after the project directory is trusted, and a project entry replaces a personal entry for the same package.
 - Configurable keys: a `keybindings` map in the config rebinds or disables the 15 application actions and the editor's `tui.*` actions; `/help keys` lists current bindings, on-screen hints follow them, and invalid maps stop startup with a message.
 - Themes: a `theme` setting with built-in `dark`, `light` and `auto`, and custom palettes in `~/.clarook/themes/NAME.json`.

@@ -83,6 +83,7 @@ export type CommonArgs = {
   statusStyle?: Preset["statusStyle"];
   theme?: string;
   inlineImages?: Preset["inlineImages"];
+  offline?: boolean;
   imageWidthCells?: number;
   statusWidgets?: string[];
   showCostEstimate?: boolean;
@@ -369,6 +370,9 @@ export function parseCommonArgs(
         break;
       case "--no-check-updates":
         out.checkUpdates = false;
+        break;
+      case "--offline":
+        out.offline = true;
         break;
       case "--screen": {
         const v = argv[++i];
@@ -697,6 +701,7 @@ Options
   --external-editor COMMAND     edit the current draft with Ctrl+G (uses VISUAL or EDITOR by default)
   --notify unfocused|always|off  desktop notification when a turn ends or approval is needed (default: only while the terminal is unfocused)
   --check-updates | --no-check-updates  check for a newer release at TUI startup (default: on); never installs automatically
+  --offline                      no automatic network activity: no release check, no model catalog refresh
   --json                         one-shot mode: print a structured result
   --events                       one-shot mode: write every event to stdout as a JSON line
   -h, --help
@@ -788,6 +793,7 @@ export function applyPreset(
     if (out.statusStyle === undefined && layer.statusStyle !== undefined)
       out.statusStyle = layer.statusStyle;
     if (out.theme === undefined && layer.theme !== undefined) out.theme = layer.theme;
+    if (out.offline === undefined && layer.offline !== undefined) out.offline = layer.offline;
     if (out.inlineImages === undefined && layer.inlineImages !== undefined)
       out.inlineImages = layer.inlineImages;
     if (out.imageWidthCells === undefined && layer.imageWidthCells !== undefined)

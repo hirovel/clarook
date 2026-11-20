@@ -13,8 +13,14 @@ export function defaultSessionHtmlPath(sourceFile: string | undefined, cwd: stri
   return join(dirname(file), `${basename(file, extension)}.html`);
 }
 
-/** 扩展对工具结果的显示:事件下标到终端行。只是数据,查看脚本不把它当 HTML。 */
-export type ExportViews = Readonly<Record<number, readonly string[]>>;
+/**
+ * 扩展对工具的显示,都是终端行,查看脚本不把它们当 HTML。
+ * results 按结果事件下标;calls 按"发起调用的事件下标:调用 id"。
+ */
+export type ExportViews = {
+  readonly results?: Readonly<Record<number, readonly string[]>>;
+  readonly calls?: Readonly<Record<string, readonly string[]>>;
+};
 
 export async function writeSessionHtml(
   events: readonly AgentEvent[],
@@ -41,7 +47,8 @@ export function sessionHtml(events: readonly AgentEvent[], views: ExportViews = 
     positions: route.positions(),
     current: route.position,
     head: route.head,
-    views,
+    views: views.results ?? {},
+    callViews: views.calls ?? {},
   }).replace(
     /[<>&\u2028\u2029]/g,
     (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
@@ -53,6 +60,19 @@ export function sessionHtml(events: readonly AgentEvent[], views: ExportViews = 
     /^\/\/# sourceMappingURL=.*$/m,
     "",
   );
+  // 高亮库是随包携带的浏览器构建;源码运行与 dist 运行相对仓库根的层数不同。
+  const highlightScript = ["../assets/highlight.min.js", "../../assets/highlight.min.js"]
+    .map((path) => new URL(path, import.meta.url))
+    .flatMap((url) => {
+      try {
+        // 内联脚本里的 "<!--" 会改变 HTML 对脚本结束标签的判断;它只出现在正则字面量里,转义后含义不变。
+        return [readFileSync(url, "utf8").replaceAll("<!--", "<\\x21--")];
+      } catch {
+        return [];
+      }
+    })[0];
+  if (highlightScript === undefined)
+    throw new Error("highlight.min.js is missing from the installation.");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
@@ -63,7 +83,7 @@ export function sessionHtml(events: readonly AgentEvent[], views: ExportViews = 
 <p id="status" class="note" aria-live="polite"></p></header><div id="messages"></div>
 <details id="journal"><summary id="journal-title">All saved events</summary><div id="journal-events"></div></details>
 <footer>Browsing changes this page only. No network, tools, external attachments, or model requests.</footer></main>
-<script id="session-data" type="application/json">${data}</script><script>/*${markedLicense}*/\n${markedScript}\n${viewerScript}</script></body></html>`;
+<script id="session-data" type="application/json">${data}</script><script>/*${markedLicense}*/\n${markedScript}\n${highlightScript}\n${viewerScript}</script></body></html>`;
 }
 
 const viewerStyle = `
@@ -78,7 +98,7 @@ article{padding:24px 0;border-top:1px solid var(--line);min-width:0}h2{font-size
 pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font:14px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;margin:10px 0}
 .markdown{overflow-wrap:anywhere}.markdown p{margin:.55em 0}.markdown h3,.markdown h4,.markdown h5,.markdown h6{font-weight:650;line-height:1.35;color:var(--ink);margin:1em 0 .35em}.markdown h3{font-size:1.35em}.markdown h4{font-size:1.15em}
 .markdown blockquote{border-left:3px solid var(--line);margin:1em 0;padding-left:1em}.markdown pre{background:#f1ece3;padding:12px;white-space:pre;overflow:auto;border-radius:4px}.markdown :not(pre)>code{background:#f1ece3;padding:.1em .3em;border-radius:3px}.markdown .table-scroll{overflow:auto}.markdown table{border-collapse:collapse}.markdown td,.markdown th{padding:.3em .65em;border:1px solid var(--line);text-align:start}
-.t-c{color:#8a8073;font-style:italic}.t-s{color:#5c7a32}.t-n{color:#96592a}.t-k{color:#8a4a2c;font-weight:600}.t-add{color:#3f7a35}.t-del{color:#b0483c}
+.hljs-comment,.hljs-quote{color:#8a8073;font-style:italic}.hljs-string,.hljs-regexp,.hljs-symbol,.hljs-char{color:#5c7a32}.hljs-number,.hljs-literal{color:#96592a}.hljs-keyword,.hljs-selector-tag,.hljs-built_in{color:#8a4a2c;font-weight:600}.hljs-title,.hljs-section,.hljs-name{color:#3d5f8a}.hljs-type,.hljs-attr,.hljs-attribute,.hljs-variable,.hljs-template-variable{color:#7a5a8c}.hljs-meta{color:#786e64}.hljs-addition{color:#3f7a35}.hljs-deletion{color:#b0483c}.hljs-emphasis{font-style:italic}.hljs-strong{font-weight:650}
 pre.terminal{background:#262220;color:#e9e3d8;padding:12px;border-radius:4px;white-space:pre;overflow:auto;font-size:13px}
 figure{margin:16px 0}img{max-width:100%;height:auto;border:1px solid var(--line);border-radius:4px}figcaption{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 details{margin-top:14px}summary{cursor:pointer;font-size:12px;color:var(--muted);overflow-wrap:anywhere}details pre{font-size:12px}#journal{border-top:1px solid var(--line);padding-top:20px}footer{margin-top:40px}
@@ -106,52 +126,17 @@ const viewerScript = String.raw`
     return element;
   }
   function json(value) { return JSON.stringify(value, null, 2); }
-  // 词法着色只造节点:文字经textContent写入,不认识的语言保持纯文本。
-  const words = text => new Set(text.split(" "));
-  const C_LIKE = "abstract as async await bool boolean break byte case catch char class const continue default defer delete do double else enum export extends extern final finally float fn for func function go goto if impl implements import in instanceof int interface internal let long loop match mod mut namespace new nil null operator override package private protected pub public readonly ref return self short signed sizeof static struct super switch template this throw throws trait try type typedef typeof union unsafe unsigned use using var virtual void volatile where while yield true false undefined";
-  const SLASH = "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/";
-  const HASH = "#[^\\n]*";
-  const QUOTED = "\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'";
-  const TICKED = "\\x60(?:\\\\[\\s\\S]|[^\\x60\\\\])*\\x60";
-  const TRIPLE = "\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''";
-  const LANGS = {
-    js: { comment: SLASH, string: QUOTED + "|" + TICKED, kw: words(C_LIKE + " from of satisfies declare keyof infer never unknown any string number object symbol") },
-    c: { comment: SLASH, string: QUOTED, kw: words(C_LIKE) },
-    py: { comment: HASH, string: TRIPLE + "|" + QUOTED, kw: words("and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield True False None self") },
-    sh: { comment: HASH, string: QUOTED, kw: words("if then else elif fi for while until do done case esac function in return local export readonly set unset cd exit echo source") },
-    sql: { comment: "--[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/", string: QUOTED, fold: true, kw: words("select from where and or not null is in like between join inner left right outer on as group by order having limit offset insert into values update set delete create table index view drop alter add primary key foreign references unique default distinct union all case when then else end with") },
-    conf: { comment: HASH, string: QUOTED, kw: words("true false null yes no on off") },
-    json: { comment: "", string: QUOTED, kw: words("true false null") },
-  };
-  const ALIASES = { javascript:"js", jsx:"js", ts:"js", tsx:"js", typescript:"js", mjs:"js", cjs:"js",
-    java:"c", cpp:"c", "c++":"c", h:"c", hpp:"c", cs:"c", csharp:"c", go:"c", golang:"c", rust:"c", rs:"c", kotlin:"c", swift:"c", php:"c", dart:"c", scala:"c", zig:"c",
-    python:"py", py3:"py", bash:"sh", shell:"sh", zsh:"sh", console:"sh", yaml:"conf", yml:"conf", toml:"conf", ini:"conf", jsonc:"js", json5:"js" };
+  // 代码着色交给随页携带的 highlight.js:它的输出是已转义的标记,只有这一处写 innerHTML。
   function highlight(code, text, name) {
     const lang = String(name || "").trim().split(/\s+/)[0].toLowerCase();
-    if (text.length > 200000) { code.textContent = text; return; }
-    if (lang === "diff" || lang === "patch") {
-      for (const [i, line] of text.split("\n").entries()) {
-        if (i) code.append(document.createTextNode("\n"));
-        const kind = /^@@/.test(line) ? "t-k" : /^\+/.test(line) ? "t-add" : /^-/.test(line) ? "t-del" : undefined;
-        code.append(kind ? node("span", line, kind) : document.createTextNode(line));
-      }
-      return;
+    if (lang && text.length <= 200000 && hljs.getLanguage(lang)) {
+      try {
+        code.innerHTML = hljs.highlight(text, { language: lang, ignoreIllegals: true }).value;
+        code.className = "hljs";
+        return;
+      } catch {}
     }
-    const spec = Object.hasOwn(LANGS, lang) ? LANGS[lang] : Object.hasOwn(ALIASES, lang) ? LANGS[ALIASES[lang]] : undefined;
-    if (!spec) { code.textContent = text; return; }
-    spec.re = spec.re || new RegExp((spec.comment ? "(?<c>" + spec.comment + ")|" : "") +
-      "(?<s>" + spec.string + ")|(?<n>\\b\\d[\\w.]*)|(?<w>[A-Za-z_$][\\w$]*)", "g");
-    let last = 0;
-    for (const match of text.matchAll(spec.re)) {
-      const g = match.groups;
-      const kind = g.c !== undefined ? "t-c" : g.s !== undefined ? "t-s" : g.n !== undefined ? "t-n" :
-        spec.kw.has(spec.fold ? match[0].toLowerCase() : match[0]) ? "t-k" : undefined;
-      if (!kind) continue;
-      if (match.index > last) code.append(document.createTextNode(text.slice(last, match.index)));
-      code.append(node("span", match[0], kind));
-      last = match.index + match[0].length;
-    }
-    if (last < text.length) code.append(document.createTextNode(text.slice(last)));
+    code.textContent = text;
   }
   // 扩展视图是终端行:只认颜色与粗斜体序列,其余转义丢弃,文字照旧经textContent。
   const BASIC = ["#3b3632","#c0564b","#5d8a4a","#b08a3c","#4f7fb3","#96609c","#3f8f8f","#cfc8bd","#7a726a","#e0766b","#84b36f","#d3ad5c","#74a3d6","#b785be","#62b3b3","#f3eee6"];
@@ -334,6 +319,8 @@ const viewerScript = String.raw`
       for (const call of event.toolCalls || []) {
         article.append(node("h3", "Tool call · " + call.name));
         raw(article, "Original arguments", call.args);
+        const callView = data.callViews ? data.callViews[index + ":" + call.id] : undefined;
+        if (Array.isArray(callView) && callView.length) terminal(article, callView);
       }
     } else if (event.type === "task/report" || event.type === "task/start" || event.type === "task/end") {
       article.append(node("p", event.id + " · " + event.run + (event.status ? " · " + event.status : ""), "note"));

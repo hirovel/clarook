@@ -129,6 +129,7 @@ describe("开关登记表", () => {
       followUpMode: "all",
       notify: "off",
       checkUpdates: false,
+      offline: true,
       effort: "high",
       model: "p/m",
     };
@@ -198,6 +199,7 @@ describe("开关登记表", () => {
       followUpMode: args.followUpMode,
       notify: args.notify,
       checkUpdates: args.checkUpdates,
+      offline: args.offline,
       effort: args.effort,
       model: args.model,
     };

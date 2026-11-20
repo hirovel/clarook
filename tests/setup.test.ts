@@ -809,6 +809,7 @@ describe("setup data and persistence", () => {
     const boot: Bootstrap = {
       config,
       configCreated: false,
+      refreshCatalog: () => {},
       settingsFor() {
         return this.settings;
       },
@@ -1195,6 +1196,7 @@ describe("setup data and persistence", () => {
         const boot: Bootstrap = {
           config,
           configCreated: false,
+          refreshCatalog: () => {},
           settingsFor() {
             return this.settings;
           },
@@ -1444,6 +1446,7 @@ describe("setup data and persistence", () => {
     const boot: Bootstrap = {
       config,
       configCreated: false,
+      refreshCatalog: () => {},
       settingsFor() {
         return this.settings;
       },

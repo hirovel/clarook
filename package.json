@@ -29,6 +29,7 @@
     "bin",
     "dist",
     "assets/clarook-setup.png",
+    "assets/highlight.min.js",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "licenses",

@@ -49,16 +49,26 @@ export async function fetchRegistry(
   const ttl = opts.ttlMs ?? REGISTRY_TTL_MS;
   const cached = readCache(path);
   if (cached && Date.now() - cached.mtime < ttl) return cached.data;
+  return (await refreshRegistry(opts)) ?? cached?.data;
+}
+
+/** 立即联网取一次并写缓存,不看有效期;取不到返回 undefined,缓存保持原样。 */
+export async function refreshRegistry(
+  opts: { cachePath?: string; timeoutMs?: number; fetchImpl?: typeof fetch } = {},
+): Promise<Registry | undefined> {
+  const path = opts.cachePath ?? registryCachePath();
   try {
     const f = opts.fetchImpl ?? fetch;
     const res = await f(REGISTRY_URL, { signal: AbortSignal.timeout(opts.timeoutMs ?? 4000) });
     if (!res.ok) throw new Error(`models.dev ${res.status}`);
     const data = (await res.json()) as Registry;
+    if (!data || typeof data !== "object" || Array.isArray(data))
+      throw new Error("models.dev returned an unexpected body");
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, JSON.stringify(data), "utf8");
     return data;
   } catch {
-    return cached?.data;
+    return undefined;
   }
 }
 

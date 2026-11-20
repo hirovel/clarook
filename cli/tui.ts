@@ -93,6 +93,7 @@ try {
   const boot = bootstrap();
   let preparedExtensions: readonly LoadedExtensionModule[] | undefined;
   args = boot.resolve(args);
+  if (!args.offline) boot.refreshCatalog();
   if (args.help) {
     preparedExtensions = await importExtensionModules(args.extensions, process.cwd());
     args = resolveExtensionArgs(
@@ -132,7 +133,7 @@ try {
   if (interrupted) {
     await controller.close();
     exit();
-  } else if (args.checkUpdates ?? true) {
+  } else if ((args.checkUpdates ?? true) && !args.offline) {
     void checkForUpdate({ signal: updateCheck.signal }).then((release) => {
       if (release && !updateCheck.signal.aborted)
         controller

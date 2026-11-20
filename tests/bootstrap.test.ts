@@ -352,6 +352,7 @@ describe("会话恢复", () => {
     const boot: Bootstrap = {
       config: { default: "plugin/x", providers: {} },
       configCreated: false,
+      refreshCatalog: () => {},
       settingsFor: () => boot.settings,
       choose() {
         throw new Error("Base chooser cannot select extension provider");
@@ -482,6 +483,7 @@ describe("会话恢复", () => {
     const boot: Bootstrap = {
       config: { default: "p/m", providers: {} },
       configCreated: false,
+      refreshCatalog: () => {},
       settingsFor() {
         return this.settings;
       },

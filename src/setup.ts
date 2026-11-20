@@ -445,6 +445,14 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
       "Leave the command empty to use VISUAL or EDITOR. Set it here to choose a different editor for Clarook.",
     example: "code --wait",
   },
+  offline: {
+    title: "Offline",
+    effect:
+      "Stops the two things Clarook fetches on its own: the release check at startup and the daily refresh of the model catalog from models.dev. Model requests, tools you run and commands such as clarook update still use the network.",
+    reason:
+      "Leave it off to keep model limits and prices current. Turn it on for a machine that must not make unrequested connections; the cached or built-in catalog is used instead.",
+    example: "true",
+  },
   inlineImages: {
     title: "Inline images",
     effect:

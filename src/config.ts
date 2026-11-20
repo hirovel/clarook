@@ -180,6 +180,8 @@ export type Preset = {
   externalEditor?: string;
   /** 界面色板:dark、light、auto,或 themes 目录下的自定义名称。 */
   theme?: string;
+  /** 不做自动联网:启动时不查新版本,不刷新模型目录。显式执行的命令和模型请求不受影响。 */
+  offline?: boolean;
   /** 主屏内显示图片所用的终端协议;auto 按环境探测,off 只留文字摘要。 */
   inlineImages?: "auto" | "kitty" | "iterm2" | "off";
   /** 内嵌图片的最大宽度,单位是终端列。 */

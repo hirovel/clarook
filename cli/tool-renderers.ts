@@ -148,7 +148,10 @@ export class ToolRenderRow {
 
 export const TOOL_DISPLAY_FALLBACK = "Custom display failed; showing recorded content.";
 
-/** 导出用:把每个成功结果的自定义显示渲染成终端行。失败或没有渲染器的结果不出现在返回值里。 */
+/**
+ * 导出用:把自定义显示渲染成终端行。成功结果按结果事件下标,调用按"发起事件下标:调用 id"。
+ * 失败或没有渲染器的不出现在返回值里。
+ */
 export function renderToolViews(
   events: readonly AgentEvent[],
   renderers: ToolRenderers,
@@ -156,33 +159,57 @@ export function renderToolViews(
   cwd: string,
   width = 100,
   maxLines = 400,
-): Record<number, string[]> {
-  const views: Record<number, string[]> = {};
-  for (const [index, event] of events.entries()) {
-    if (event.type !== "tool/result" || event.isError || event.outcome === "unknown") continue;
-    const renderer = renderers[event.name];
-    if (!renderer) continue;
-    const row = new ToolRenderRow(view, cwd);
-    try {
-      const input = toolResultInput(events, index);
-      // 两阶段共享 state:调用阶段先走一遍,只取结果阶段的行。
-      if (input.call)
-        row.render(
-          renderer,
-          Object.freeze({ phase: "call", call: input.call }),
-          width,
-          true,
-          () => {},
-        );
-      const { lines } = row.render(renderer, input, width, true, () => {});
-      // 组件按列宽补的行尾空白对导出没有意义。
-      if (lines?.length)
-        views[index] = lines.slice(0, maxLines).map((line) => line.replace(/ +$/, ""));
-    } catch {
-      // 旧记录缺引用时找不到调用;这一条按原始内容显示。
-    } finally {
-      row.dispose();
+): { results: Record<number, string[]>; calls: Record<string, string[]> } {
+  const results: Record<number, string[]> = {};
+  const calls: Record<string, string[]> = {};
+  // 组件按列宽补的行尾空白对导出没有意义。
+  const kept = (lines: readonly string[] | undefined) =>
+    lines?.length ? lines.slice(0, maxLines).map((line) => line.replace(/ +$/, "")) : undefined;
+  const rows = new Map<string, ToolRenderRow>();
+  // 同一次调用的两阶段共享一行的 state,与界面里相同。
+  const rowFor = (key: string) => {
+    let row = rows.get(key);
+    if (!row) {
+      row = new ToolRenderRow(view, cwd);
+      rows.set(key, row);
     }
+    return row;
+  };
+  try {
+    for (const [index, event] of events.entries()) {
+      if (event.type === "assistant/message") {
+        for (const call of event.toolCalls) {
+          const renderer = renderers[call.name];
+          if (!renderer) continue;
+          const key = `${index}:${call.id}`;
+          const lines = kept(
+            rowFor(key).render(
+              renderer,
+              Object.freeze({ phase: "call", call }),
+              width,
+              true,
+              () => {},
+            ).lines,
+          );
+          if (lines) calls[key] = lines;
+        }
+        continue;
+      }
+      if (event.type !== "tool/result" || event.isError || event.outcome === "unknown") continue;
+      const renderer = renderers[event.name];
+      if (!renderer) continue;
+      try {
+        const row = rowFor(`${event.callEvent ?? `orphan-${index}`}:${event.callId}`);
+        const lines = kept(
+          row.render(renderer, toolResultInput(events, index), width, true, () => {}).lines,
+        );
+        if (lines) results[index] = lines;
+      } catch {
+        // 旧记录缺引用时找不到调用;这一条按原始内容显示。
+      }
+    }
+  } finally {
+    for (const row of rows.values()) row.dispose();
   }
-  return views;
+  return { results, calls };
 }

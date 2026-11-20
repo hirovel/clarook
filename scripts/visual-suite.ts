@@ -744,7 +744,7 @@ for (const [width, height] of [[60, 24], [120, 36]] as const) {
       }
       return { text: "The current setup is ready. You can change the model, tools and strategies independently.", toolCalls: [], stopReason: "end" as const };
     } } });
-  const boot: Bootstrap = { config, configCreated: false, choose, chooseOrNone: choose,
+  const boot: Bootstrap = { config, configCreated: false, refreshCatalog() {}, choose, chooseOrNone: choose,
     settingsFor() { return this.settings; },
     resolve: (args) => applyPreset(args, config), settings: { listModels: () => [config.default], switchModel: choose, setKey() {}, setDefault() {},
       saveSetting(key, value) { config.defaults = setSetting(config.defaults, key, value); } } };

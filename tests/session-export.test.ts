@@ -6,6 +6,7 @@ import { expect, it } from "vitest";
 import { defaultSessionHtmlPath, sessionHtml, writeSessionHtml } from "../cli/session-export.js";
 import type { AgentEvent } from "../src/events.js";
 
+const htmlSinks: string[] = [];
 // 只模拟查看器使用的DOM合同;禁止HTML注入入口,实际布局交给浏览器验收。
 class Element {
   children: Element[] = [];
@@ -23,8 +24,11 @@ class Element {
   get textContent(): string {
     return this.text + this.children.map((child) => child.textContent).join("");
   }
-  set innerHTML(_value: string) {
-    throw new Error("Untrusted HTML sink");
+  html: string | undefined;
+  // 只有高亮库的输出可以走这里;用例逐条核对它除了着色标签之外没有任何标记。
+  set innerHTML(value: string) {
+    this.html = value;
+    htmlSinks.push(value);
   }
   append(...children: Element[]) {
     for (const child of children)
@@ -157,7 +161,12 @@ it("离线全树保留原坐标、分支和修订事实,安全呈现顺序内容
   const original = JSON.stringify(events);
   // 扩展视图是终端行:颜色序列成为样式,链接序列与夹带的标签不成为页面结构。
   const html = sessionHtml(events, {
-    8: [`\x1b[38;2;200;100;50mVIEW ${attack}\x1b[0m plain \x1b]8;;https://invalid.test/x\x07link`],
+    calls: { "6:reused": ["\x1b[1mCALL VIEW\x1b[0m"] },
+    results: {
+      8: [
+        `\x1b[38;2;200;100;50mVIEW ${attack}\x1b[0m plain \x1b]8;;https://invalid.test/x\x07link`,
+      ],
+    },
   });
   const dataText = html.match(
     /<script id="session-data" type="application\/json">([^<]*)<\/script>/,
@@ -210,7 +219,11 @@ it("离线全树保留原坐标、分支和修订事实,安全呈现顺序内容
   ]);
   expect(rendered?.children[1]?.children[0]?.children.at(-1)?.tag).toBe("strong");
   expect(rendered?.children[2]?.children[0]?.tag).toBe("table");
-  expect(rendered?.children[3]?.children[0]?.textContent).toBe(attack);
+  // 代码块交给高亮库:攻击串在它的输出里是转义后的文字。
+  const attacked = rendered?.children[3]?.children[0]?.html ?? "";
+  expect(attacked).toContain("&lt;");
+  expect(attacked).not.toContain("<img");
+  expect(attacked).not.toContain("</script");
   expect(rendered?.children[4]?.children[0]?.tag).toBe("text");
   const final = route.children.find(
     (article) => article.children[0]?.textContent === "Final model result",
@@ -228,20 +241,19 @@ it("离线全树保留原坐标、分支和修订事实,安全呈现顺序内容
     [" plain ", undefined],
     ["link", undefined],
   ]);
-  // 认识的语言按词法着色,文字拼回与原文相同;不认识的语言(上面的 html 块)保持一个文本节点。
   const code = route.children
     .find((article) => article.children[0]?.textContent === "Compaction")
     ?.children.find((child) => child.className === "markdown")?.children[1]?.children[0];
-  expect(code?.textContent).toBe('const label = "a // b"; // note 42\nreturn 7;');
-  expect(
-    code?.children.filter((child) => child.className).map((c) => [c.className, c.textContent]),
-  ).toEqual([
-    ["t-k", "const"],
-    ["t-s", '"a // b"'],
-    ["t-c", "// note 42"],
-    ["t-k", "return"],
-    ["t-n", "7"],
-  ]);
+  expect(code?.html).toContain('<span class="hljs-keyword">const</span>');
+  expect(code?.html).toContain('<span class="hljs-comment">// note 42</span>');
+  // 写入 innerHTML 的内容除了着色标签之外不含任何标记。
+  expect(htmlSinks.length).toBeGreaterThan(1);
+  for (const sink of htmlSinks)
+    expect(sink.replace(/<span class="[\w -]+">|<\/span>/g, "")).not.toContain("<");
+  const assistant = route.children.find((a) => a.children[0]?.textContent === "Assistant");
+  expect(assistant?.children.find((child) => child.className === "terminal")?.textContent).toBe(
+    "CALL VIEW",
+  );
   const reference = final?.children.find((child) =>
     child.textContent.startsWith("Referenced original execution"),
   );

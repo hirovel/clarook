@@ -3,13 +3,15 @@ import { spawnSync } from "node:child_process";
 import { loadConfig } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { updateDeclaredPackages } from "./packages.js";
+import { refreshRegistry } from "./registry.js";
 import { selfUpdate } from "./update-check.js";
 
 const USAGE = `Usage:
   clarook update [--force]          update Clarook itself when npm has a newer stable release
   clarook update --packages         update every declared package
   clarook update SOURCE             update one declared package
-  clarook update --all [--force]    Clarook, then every declared package
+  clarook update --models           refresh the model catalog from models.dev now
+  clarook update --all [--force]    Clarook, every declared package and the model catalog
 
 --force runs the update command even when the installed version is current.
 Clarook is updated with: npm install -g clarook@VERSION
@@ -20,7 +22,7 @@ Placeholders: {packageName}, {version}, {installSpec}.`;
 const argv = process.argv.slice(2);
 const flags = new Set(argv.filter((arg) => arg.startsWith("-")));
 const sources = argv.filter((arg) => !arg.startsWith("-"));
-const known = ["--force", "--packages", "--all"];
+const known = ["--force", "--packages", "--all", "--models"];
 
 try {
   if (
@@ -28,13 +30,29 @@ try {
     flags.has("-h") ||
     [...flags].some((flag) => !known.includes(flag)) ||
     sources.length > 1 ||
-    (sources.length === 1 && (flags.has("--packages") || flags.has("--all")))
+    (sources.length === 1 &&
+      (flags.has("--packages") || flags.has("--all") || flags.has("--models")))
   ) {
     console.log(USAGE);
     process.exit(flags.has("--help") || flags.has("-h") ? 0 : 2);
   }
   let ok = true;
-  if (!sources.length && !flags.has("--packages")) {
+  if (flags.has("--models") || flags.has("--all")) {
+    // 目录取不到时旧缓存保持原样。
+    const refreshed = await refreshRegistry({ timeoutMs: 15000 });
+    if (refreshed)
+      console.log(`Model catalog refreshed: ${Object.keys(refreshed).length} providers.`);
+    else
+      console.error(
+        "Could not refresh the model catalog from models.dev. The cached catalog is unchanged.",
+      );
+    ok = Boolean(refreshed);
+  }
+  if (
+    !sources.length &&
+    !flags.has("--packages") &&
+    !(flags.has("--models") && !flags.has("--all"))
+  ) {
     const command = loadConfig().config.selfUpdateCommand;
     const result = await selfUpdate({
       force: flags.has("--force"),
@@ -43,7 +61,7 @@ try {
       run: (program, args) => spawnSync(program, args, { stdio: "inherit" }).status,
     });
     (result.ok ? console.log : console.error)(result.message);
-    ok = result.ok;
+    ok = result.ok && ok;
   }
   if (sources.length || flags.has("--packages") || flags.has("--all"))
     ok = updateDeclaredPackages(process.cwd(), sources[0]) && ok;

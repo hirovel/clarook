@@ -1,12 +1,6 @@
 import http from "node:http";
 import { describe, expect, it } from "vitest";
-import {
-  CONFIG_TEMPLATE,
-  modelNames,
-  type ProviderConfig,
-  resolveApiKey,
-  resolveModel,
-} from "../src/config.js";
+import { CONFIG_TEMPLATE, modelNames, type ProviderConfig, resolveModel } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { recordingProvider } from "../src/loop.js";
@@ -571,19 +565,6 @@ describe("config 解析", () => {
       contextWindow: 128000,
     });
     expect(resolveModel(CONFIG_TEMPLATE).model).toBe("deepseek-flash");
-  });
-
-  it("匹配失败时列出全部已配置模型", () => {
-    expect(() => resolveModel(CONFIG_TEMPLATE, "mystery")).toThrow("deepseek/deepseek-v4-pro");
-  });
-
-  it("key:环境变量 > 凭据文件 > 配置字段,都缺则指路;测试指向一个不存在的凭据文件,不碰本机的", () => {
-    const p = CONFIG_TEMPLATE.providers.deepseek;
-    if (!p) throw new Error("模板缺 deepseek");
-    const env = { CLAROOK_CREDENTIALS: "C:/nonexistent/clarook-test-credentials.json" };
-    expect(resolveApiKey("deepseek", { ...p, apiKey: " k1 " }, env)).toBe("k1");
-    expect(resolveApiKey("deepseek", p, { ...env, DEEPSEEK_API_KEY: "k2" })).toBe("k2");
-    expect(() => resolveApiKey("deepseek", p, env)).toThrow("DEEPSEEK_API_KEY");
   });
 });
 

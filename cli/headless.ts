@@ -66,6 +66,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   let preparedExtensions: readonly LoadedExtensionModule[] | undefined;
   try {
     args = boot.resolve(args);
+    if (!args.offline) boot.refreshCatalog();
     if (args.help) {
       preparedExtensions = await importExtensionModules(args.extensions, process.cwd());
       args = resolveExtensionArgs(

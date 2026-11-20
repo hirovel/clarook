@@ -696,6 +696,7 @@ export async function startTuiSession(options: {
         try {
           const preparedBoot = reloading ? bootstrap() : boot;
           let args = argsFor(values, preparedBoot);
+          if (reloading && !args.offline) preparedBoot.refreshCatalog();
           const creating = !session;
           if (!session) {
             session = open(args);
