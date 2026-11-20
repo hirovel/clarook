@@ -297,6 +297,26 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           choice = next;
           if (compaction) compaction.window = next.contextWindow;
         },
+        // 工具函数每次请求读取 args,改这里即对下一请求生效;记录沿用界面的 tools 槽事实。
+        setActiveTools(names) {
+          const off = runtime.tools
+            .map((tool) => tool.name)
+            .filter((name) => !names.includes(name));
+          args = { ...args, disabledTools: off };
+          log.append({
+            type: "session/slot",
+            at: now(),
+            slot: "tools",
+            value: off.length ? `off: ${off.join(" ")}` : "all",
+          });
+        },
+        requestShutdown() {
+          if (rpc) shutdown.abort();
+          else {
+            work?.cancelPreparation();
+            agent?.interrupt();
+          }
+        },
         boot: {
           ...boot,
           resolve: resolveArgs,

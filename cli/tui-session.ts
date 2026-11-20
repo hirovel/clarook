@@ -407,6 +407,8 @@ export async function startTuiSession(options: {
       onProviderChanged: (choice) => {
         binding.view?.refreshModel(choice);
       },
+      setActiveTools: (names) => binding.view?.setActiveTools(names),
+      requestShutdown: () => binding.view?.requestExit(),
       onContinuationError: (error) => {
         const message = `Session ${session.sessionFile}: continuation failed: ${errorMessage(error)}`;
         if (!closed && current?.view) current.view.note(message);

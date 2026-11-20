@@ -290,7 +290,7 @@ export default (ctx) => {
 
 返回 `onProviderRequest({ url, headers, body }, signal)` 可在每次供应商请求发出前改写它：普通回合、摘要和原生压缩，三种协议都经过。返回要使用的 `headers` 和（或）已解析的 `body`；处理器按加载顺序执行，后一个看到前一个的结果。`authorization`、`x-api-key` 等凭据头不会交给处理器，也不能被替换；要换凭据请注册供应商。检视器与录制显示的是改写后的正文，也就是实际发出的内容。处理器抛错时请求失败，不发出也不重试。`onProviderResponse({ url, status, headers })` 在响应头到达时观察每次响应。
 
-返回 `onStream(update)` 可观察生成过程：`attempt/start`、`attempt/end`、`text/delta`、`reasoning/delta`，以及工具参数的 `tool/start`、`tool/delta`、`tool/end`。这些与宿主收到的更新相同。已提交的结果仍经 `onEvent` 送达。模型回答在结束时不能被替换；需要时请用上下文编辑，它会在日志里保留原文。
+返回 `onStream(update)` 可观察生成过程：`attempt/start`、`attempt/end`、`text/delta`、`reasoning/delta`，以及工具参数的 `tool/start`、`tool/delta`、`tool/end`。这些与宿主收到的更新相同。已提交的结果仍经 `onEvent` 送达。要在回答结束时替换它，请在 `onEvent` 里调用 `ctx.session.editMessage`；原文仍保留在日志里。
 
 返回 `transformMarkdown(text, { surface })` 可改变助手回答在终端里的显示，发生在 Markdown 渲染之前；`surface` 为 `"assistant"`。变换按加载顺序执行，只影响显示：日志、复制的文本和模型上下文保持原文。抛错的变换会被跳过。
 
@@ -359,7 +359,7 @@ export default () => ({
 
 想在一轮结束前让它继续，可在 `onEvent` 里等最终回答（不带工具调用的 `assistant/message`），然后调用 `ctx.sendMessage(message, { deliverAs: "followUp", triggerTurn: true })`。这一轮会在回合边界交付它并继续运行。请用自己的标记控制续跑次数。
 
-`ctx.session` 读取并控制当前会话。`isIdle()`、`hasPendingMessages()`、`signal()`、`getModel()`、`getThinkingLevel()`、`getSessionName()`、`getActiveTools()`、`getAllTools()`、`getCommands()`、`getSystemPrompt()`、`getContextUsage()` 读取已有状态。`waitForIdle()` 在工作结束时完成，`abort()` 中断当前工作，`compact(instructions?)` 在空闲时执行一次手动压缩。`setModel(provider, id)`（仅根会话，且需空闲）、`setThinkingLevel(level)`、`setSessionName(name)`、`setLabel(position, label)` 留下与终端界面相同的日志记录，可用 `onEvent` 观察。`sendUserMessage(text, { deliverAs? })` 代用户发言：运行中进入队列，必须给出 `deliverAs: "steer"` 或 `"followUp"`；空闲时按 `triggerTurn` 的同一规则开始一轮。日志会记下是哪个扩展发送的。文本按字面发送，不展开模板或技能。扩展所属会话结束后这些调用会抛错。
+`ctx.session` 读取并控制当前会话。`isIdle()`、`hasPendingMessages()`、`signal()`、`getModel()`、`getThinkingLevel()`、`getSessionName()`、`getActiveTools()`、`getAllTools()`、`getCommands()`、`getSystemPrompt()`、`getContextUsage()`、`getSettings()`（会话准备时生效的设置）读取已有状态。`waitForIdle()` 在工作结束时完成，`abort()` 中断当前工作，`compact(instructions?)` 在空闲时执行一次手动压缩。`setModel(provider, id)`（仅根会话，且需空闲）、`setThinkingLevel(level)`、`setSessionName(name)`、`setLabel(position, label)` 留下与终端界面相同的日志记录，可用 `onEvent` 观察。`setActiveTools(names)`（仅根会话）通过宿主自己的工具开关只保留这些工具，`shutdown()` 请求宿主正常退出。`editMessage(position, text)` 按终端里上下文编辑的方式改写一条消息：原文留在日志，下一次请求使用新文本。在 `onEvent` 里对 `assistant/message` 调用它，就能在回答结束时替换它。`sendUserMessage(text, { deliverAs? })` 代用户发言：运行中进入队列，必须给出 `deliverAs: "steer"` 或 `"followUp"`；空闲时按 `triggerTurn` 的同一规则开始一轮。日志会记下是哪个扩展发送的。文本按字面发送，不展开模板或技能。扩展所属会话结束后这些调用会抛错。
 
 `ctx.registerTool(tool)` 在会话准备完成后新增或更新该扩展自己的工具，`ctx.unregisterTool(name)` 将其撤回；模型在下一次请求看到变化。与内置工具或其他来源同名的登记会被拒绝，扩展释放时它登记的工具自动撤回。启动时就有的工具仍从工厂返回。`ctx.events.emit(channel, data)` 与 `ctx.events.on(channel, handler)`（返回取消订阅函数）在同一会话的扩展之间传递进程内信号。这些信号不写日志；出错的订阅者会被记录，不影响其他订阅者。
 

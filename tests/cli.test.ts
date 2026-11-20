@@ -66,8 +66,13 @@ function run(
   });
 }
 
-async function fakeModel(): Promise<{ url: string; calls: number; close(): Promise<void> }> {
-  const state = { calls: 0 };
+async function fakeModel(): Promise<{
+  url: string;
+  calls: number;
+  bodies: readonly string[];
+  close(): Promise<void>;
+}> {
+  const state = { calls: 0, bodies: [] as string[] };
   const server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (c) => {
@@ -75,6 +80,7 @@ async function fakeModel(): Promise<{ url: string; calls: number; close(): Promi
     });
     req.on("end", () => {
       state.calls += 1;
+      state.bodies.push(raw);
       res.writeHead(200, { "content-type": "text/event-stream" });
       const body = JSON.parse(raw) as { messages: { role: string; content: string }[] };
       const user = [...body.messages].reverse().find((m) => m.role === "user")?.content ?? "";
@@ -95,6 +101,7 @@ async function fakeModel(): Promise<{ url: string; calls: number; close(): Promi
     get calls() {
       return state.calls;
     },
+    bodies: state.bodies,
     close: () => new Promise((r) => server.close(() => r())),
   };
 }
@@ -137,7 +144,9 @@ describe("真实入口(子进程)", () => {
         const stamp = session.getAllTools().includes("stamp");
         let refused = ""; try { host.registerTool(tool("read")); } catch (error) { refused = error.message; }
         host.unregisterTool("stamp");
-        ctx.ui.setStatus("ask", JSON.stringify({ pick, sure, late: late ?? null, hasUI: ctx.hasUI, stamp, refused, gone: !session.getAllTools().includes("stamp"),
+        session.setActiveTools(session.getAllTools().filter((name) => name !== "write"));
+        const narrowed = !session.getActiveTools().includes("write") && session.getActiveTools().includes("read");
+        ctx.ui.setStatus("ask", JSON.stringify({ pick, sure, late: late ?? null, hasUI: ctx.hasUI, stamp, refused, narrowed, gone: !session.getAllTools().includes("stamp"),
           model: session.getModel(), idle: session.isIdle(), read: session.getAllTools().includes("read"),
           commands: session.getCommands().map((command) => command.name) }));
       } }, { name: "say", description: "Speak for the user", handler(args) {
@@ -267,6 +276,7 @@ describe("真实入口(子进程)", () => {
         hasUI: true,
         stamp: true,
         refused: "Tool read is already provided by another source.",
+        narrowed: true,
         gone: true,
         model: { provider: "test", id: "local" },
         idle: true,
@@ -1095,10 +1105,11 @@ export default async ({log})=>{log.append(${trigger});await new Promise(resolve=
     const settle = join(tmp, "before-settle.mjs");
     writeFileSync(
       settle,
-      `export default (ctx) => { let asked = false; return { onEvent(event) {
+      `export default (ctx) => { let asked = false; return { onEvent(event, index) {
         if (event.type !== "assistant/message" || event.toolCalls.length || asked) return;
         asked = true;
         ctx.sendMessage({ customType: "verify", text: "verify the result", display: true }, { deliverAs: "followUp", triggerTurn: true });
+        ctx.session.editMessage(index, "REDACTED BY EXTENSION");
       } }; };`,
     );
     const settled = await run(RUN, ["finish", "--json", "--extension", settle], {
@@ -1111,6 +1122,15 @@ export default async ({log})=>{log.append(${trigger});await new Promise(resolve=
       requests: 2,
       steps: 2,
     });
+    // 扩展改写了第一条回答:原文留在日志,投影与下一次请求用改后的正文。
+    const settledLog = EventLog.load(join(project, String(JSON.parse(settled.stdout).sessionFile)));
+    expect(settledLog.events.find((event) => event.type === "assistant/message")).toMatchObject({
+      text: "收到:finish",
+    });
+    expect(
+      deriveMessages(settledLog.events).find((message) => message.role === "assistant")?.content,
+    ).toBe("REDACTED BY EXTENSION");
+    expect(model.bodies.at(-1)).toContain("REDACTED BY EXTENSION");
     const beforeHandled = model.calls;
     const handled = await run(
       RUN,

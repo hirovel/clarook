@@ -4,6 +4,7 @@ import { type ExtensionUI, noUI } from "./extension-ui-types.js";
 
 export type { ExtensionUI } from "./extension-ui-types.js";
 
+import type { Preset } from "../src/config.js";
 import { type AgentEvent, now } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
 import type { TurnDeps, TurnOutcome } from "../src/loop.js";
@@ -73,6 +74,14 @@ export type ExtensionSession = {
   setLabel(position: number, label: string): void;
   getActiveTools(): string[];
   getAllTools(): string[];
+  /** 会话准备时生效的设置快照。 */
+  getSettings(): Preset;
+  /** 改写一条消息的正文,等同界面里的上下文编辑:原文留在日志,下一次请求用改后的。 */
+  editMessage(position: number, text: string): void;
+  /** 根会话:只保留这些工具可用。由宿主的工具开关执行并留下同样的记录。 */
+  setActiveTools(names: readonly string[]): void;
+  /** 请求宿主按正常退出流程结束。 */
+  shutdown(): void;
   getCommands(): Invocation[];
   getSystemPrompt(): string;
   getContextUsage(): { tokens: number | null; contextWindow: number | undefined };
@@ -94,6 +103,10 @@ const SESSION_METHODS = [
   "setLabel",
   "getActiveTools",
   "getAllTools",
+  "setActiveTools",
+  "shutdown",
+  "getSettings",
+  "editMessage",
   "getCommands",
   "getSystemPrompt",
   "getContextUsage",

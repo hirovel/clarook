@@ -281,6 +281,10 @@ export type TuiApp = {
   modelChoice(): ModelChoice;
   preparedModel(): PreparedModel;
   refreshModel(choice: ModelChoice): void;
+  /** 扩展请求只保留这些工具;走界面自己的工具开关与记录。 */
+  setActiveTools(names: readonly string[]): void;
+  /** 扩展请求退出;等同用户确认退出。 */
+  requestExit(): void;
   choose(title: string, rows: { label: string; note?: string }[]): Promise<string | undefined>;
   input(title: string, note: string, value: string): Promise<string | undefined>;
   reviewSetup(setup: SessionSetup, missing: string[]): Promise<SessionSetup | undefined>;
@@ -1405,6 +1409,15 @@ export function createTuiApp(
         refreshAutocomplete();
         if (choice.unavailable) ctx.note(c.zhu(choice.unavailable));
       },
+      setActiveTools(names) {
+        if (!ctx.active()) return;
+        const off = ctx.slots.disabledTools;
+        off.clear();
+        for (const tool of ctx.tools) if (!names.includes(tool.name)) off.add(tool.name);
+        applyTools(ctx);
+        ctx.updateStatus();
+      },
+      requestExit: () => ctx.exit(),
       modelLocator: () => `${ctx.model.info.providerName}/${ctx.model.info.model}`,
       choose: (heading, rows) =>
         openDialog<string>(

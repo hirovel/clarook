@@ -25,7 +25,7 @@ import {
 } from "../src/subagent.js";
 import { createToolSearch, invalidateToolSelection } from "../src/tool-discovery.js";
 import type { Tool } from "../src/tools.js";
-import type { CommonArgs } from "./args.js";
+import { type CommonArgs, settingsFromArgs } from "./args.js";
 import {
   type bootstrap,
   buildCompaction,
@@ -101,6 +101,10 @@ export async function prepareSessionRuntime(options: {
   startup?: (perform: (signal: AbortSignal) => Promise<void>) => Promise<void>;
   onResourcesChanged?: () => void;
   onProviderChanged?: (choice: ModelChoice) => void;
+  /** 扩展请求只保留这些工具;宿主用自己的工具开关执行并记录。 */
+  setActiveTools?: (names: readonly string[]) => void;
+  /** 扩展请求退出;宿主走自己的正常退出流程。 */
+  requestShutdown?: () => void;
   retainedChoice?: ModelChoice;
   /** 新建时与初稿共享同次发现;恢复时按保存的配置重新准备能力。 */
   skillDiscovery?: ResourceDiscovery<Skill>;
@@ -225,7 +229,7 @@ export async function prepareSessionRuntime(options: {
     const sessionActions = (
       source: string,
       target: EventLog,
-      state: { agent: Agent | undefined; closed: boolean },
+      state: { agent: Agent | undefined; closed: boolean; tools: Tool[] | undefined },
       commands: () => readonly ExtensionCommand[],
     ): ExtensionSession => {
       const bound = () => {
@@ -289,6 +293,30 @@ export async function prepareSessionRuntime(options: {
         setLabel: (position, label) => setHistoryLabel(target, position, label),
         getActiveTools: () => bound().tools.map((tool) => tool.name),
         getAllTools: () => bound().declaredTools.map((tool) => tool.name),
+        setActiveTools(names) {
+          if (target !== log || !options.setActiveTools)
+            throw new Error("Tool switching is not available in this session.");
+          const known = state.tools?.map((tool) => tool.name) ?? [];
+          const unknown = names.find((name) => !known.includes(name));
+          if (unknown !== undefined) throw new Error(`Unknown tool "${unknown}"`);
+          bound();
+          options.setActiveTools([...names]);
+        },
+        getSettings: () => structuredClone(settingsFromArgs(args)),
+        editMessage(position, text) {
+          if (typeof text !== "string") throw new Error("Edited text must be a string");
+          changeContext(target, {
+            type: "edit",
+            target: position,
+            value: text,
+            note: `extension ${source}`,
+          });
+        },
+        shutdown() {
+          if (!options.requestShutdown) throw new Error("Shutdown is not available in this host.");
+          bound();
+          options.requestShutdown();
+        },
         getCommands: () =>
           invocations({ templates: templates.items, skills: skills.items, commands: commands() }),
         getSystemPrompt: () =>
