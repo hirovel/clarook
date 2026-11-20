@@ -13,16 +13,20 @@ export function defaultSessionHtmlPath(sourceFile: string | undefined, cwd: stri
   return join(dirname(file), `${basename(file, extension)}.html`);
 }
 
+/** 扩展对工具结果的显示:事件下标到终端行。只是数据,查看脚本不把它当 HTML。 */
+export type ExportViews = Readonly<Record<number, readonly string[]>>;
+
 export async function writeSessionHtml(
   events: readonly AgentEvent[],
   outputFile: string,
+  views?: ExportViews,
 ): Promise<string> {
-  const html = sessionHtml(events);
+  const html = sessionHtml(events, views);
   await writeFile(outputFile, html, { encoding: "utf8", flag: "wx", mode: 0o600 });
   return outputFile;
 }
 
-export function sessionHtml(events: readonly AgentEvent[]): string {
+export function sessionHtml(events: readonly AgentEvent[], views: ExportViews = {}): string {
   const route = history(events);
   // history已校验导航事实;原始父链只用于保留非语义事件,导航仍取positions合同。
   const parents: number[] = [];
@@ -37,6 +41,7 @@ export function sessionHtml(events: readonly AgentEvent[]): string {
     positions: route.positions(),
     current: route.position,
     head: route.head,
+    views,
   }).replace(
     /[<>&\u2028\u2029]/g,
     (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
@@ -73,6 +78,8 @@ article{padding:24px 0;border-top:1px solid var(--line);min-width:0}h2{font-size
 pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font:14px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;margin:10px 0}
 .markdown{overflow-wrap:anywhere}.markdown p{margin:.55em 0}.markdown h3,.markdown h4,.markdown h5,.markdown h6{font-weight:650;line-height:1.35;color:var(--ink);margin:1em 0 .35em}.markdown h3{font-size:1.35em}.markdown h4{font-size:1.15em}
 .markdown blockquote{border-left:3px solid var(--line);margin:1em 0;padding-left:1em}.markdown pre{background:#f1ece3;padding:12px;white-space:pre;overflow:auto;border-radius:4px}.markdown :not(pre)>code{background:#f1ece3;padding:.1em .3em;border-radius:3px}.markdown .table-scroll{overflow:auto}.markdown table{border-collapse:collapse}.markdown td,.markdown th{padding:.3em .65em;border:1px solid var(--line);text-align:start}
+.t-c{color:#8a8073;font-style:italic}.t-s{color:#5c7a32}.t-n{color:#96592a}.t-k{color:#8a4a2c;font-weight:600}.t-add{color:#3f7a35}.t-del{color:#b0483c}
+pre.terminal{background:#262220;color:#e9e3d8;padding:12px;border-radius:4px;white-space:pre;overflow:auto;font-size:13px}
 figure{margin:16px 0}img{max-width:100%;height:auto;border:1px solid var(--line);border-radius:4px}figcaption{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 details{margin-top:14px}summary{cursor:pointer;font-size:12px;color:var(--muted);overflow-wrap:anywhere}details pre{font-size:12px}#journal{border-top:1px solid var(--line);padding-top:20px}footer{margin-top:40px}
 @media(max-width:540px){main{padding:24px 16px}.navigation label{width:100%}.navigation select{flex-basis:100%}.time{display:block;margin:4px 0 0}h1{font-size:25px}}
@@ -99,6 +106,100 @@ const viewerScript = String.raw`
     return element;
   }
   function json(value) { return JSON.stringify(value, null, 2); }
+  // 词法着色只造节点:文字经textContent写入,不认识的语言保持纯文本。
+  const words = text => new Set(text.split(" "));
+  const C_LIKE = "abstract as async await bool boolean break byte case catch char class const continue default defer delete do double else enum export extends extern final finally float fn for func function go goto if impl implements import in instanceof int interface internal let long loop match mod mut namespace new nil null operator override package private protected pub public readonly ref return self short signed sizeof static struct super switch template this throw throws trait try type typedef typeof union unsafe unsigned use using var virtual void volatile where while yield true false undefined";
+  const SLASH = "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/";
+  const HASH = "#[^\\n]*";
+  const QUOTED = "\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'";
+  const TICKED = "\\x60(?:\\\\[\\s\\S]|[^\\x60\\\\])*\\x60";
+  const TRIPLE = "\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''";
+  const LANGS = {
+    js: { comment: SLASH, string: QUOTED + "|" + TICKED, kw: words(C_LIKE + " from of satisfies declare keyof infer never unknown any string number object symbol") },
+    c: { comment: SLASH, string: QUOTED, kw: words(C_LIKE) },
+    py: { comment: HASH, string: TRIPLE + "|" + QUOTED, kw: words("and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield True False None self") },
+    sh: { comment: HASH, string: QUOTED, kw: words("if then else elif fi for while until do done case esac function in return local export readonly set unset cd exit echo source") },
+    sql: { comment: "--[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/", string: QUOTED, fold: true, kw: words("select from where and or not null is in like between join inner left right outer on as group by order having limit offset insert into values update set delete create table index view drop alter add primary key foreign references unique default distinct union all case when then else end with") },
+    conf: { comment: HASH, string: QUOTED, kw: words("true false null yes no on off") },
+    json: { comment: "", string: QUOTED, kw: words("true false null") },
+  };
+  const ALIASES = { javascript:"js", jsx:"js", ts:"js", tsx:"js", typescript:"js", mjs:"js", cjs:"js",
+    java:"c", cpp:"c", "c++":"c", h:"c", hpp:"c", cs:"c", csharp:"c", go:"c", golang:"c", rust:"c", rs:"c", kotlin:"c", swift:"c", php:"c", dart:"c", scala:"c", zig:"c",
+    python:"py", py3:"py", bash:"sh", shell:"sh", zsh:"sh", console:"sh", yaml:"conf", yml:"conf", toml:"conf", ini:"conf", jsonc:"js", json5:"js" };
+  function highlight(code, text, name) {
+    const lang = String(name || "").trim().split(/\s+/)[0].toLowerCase();
+    if (text.length > 200000) { code.textContent = text; return; }
+    if (lang === "diff" || lang === "patch") {
+      for (const [i, line] of text.split("\n").entries()) {
+        if (i) code.append(document.createTextNode("\n"));
+        const kind = /^@@/.test(line) ? "t-k" : /^\+/.test(line) ? "t-add" : /^-/.test(line) ? "t-del" : undefined;
+        code.append(kind ? node("span", line, kind) : document.createTextNode(line));
+      }
+      return;
+    }
+    const spec = Object.hasOwn(LANGS, lang) ? LANGS[lang] : Object.hasOwn(ALIASES, lang) ? LANGS[ALIASES[lang]] : undefined;
+    if (!spec) { code.textContent = text; return; }
+    spec.re = spec.re || new RegExp((spec.comment ? "(?<c>" + spec.comment + ")|" : "") +
+      "(?<s>" + spec.string + ")|(?<n>\\b\\d[\\w.]*)|(?<w>[A-Za-z_$][\\w$]*)", "g");
+    let last = 0;
+    for (const match of text.matchAll(spec.re)) {
+      const g = match.groups;
+      const kind = g.c !== undefined ? "t-c" : g.s !== undefined ? "t-s" : g.n !== undefined ? "t-n" :
+        spec.kw.has(spec.fold ? match[0].toLowerCase() : match[0]) ? "t-k" : undefined;
+      if (!kind) continue;
+      if (match.index > last) code.append(document.createTextNode(text.slice(last, match.index)));
+      code.append(node("span", match[0], kind));
+      last = match.index + match[0].length;
+    }
+    if (last < text.length) code.append(document.createTextNode(text.slice(last)));
+  }
+  // 扩展视图是终端行:只认颜色与粗斜体序列,其余转义丢弃,文字照旧经textContent。
+  const BASIC = ["#3b3632","#c0564b","#5d8a4a","#b08a3c","#4f7fb3","#96609c","#3f8f8f","#cfc8bd","#7a726a","#e0766b","#84b36f","#d3ad5c","#74a3d6","#b785be","#62b3b3","#f3eee6"];
+  function terminal(parent, lines) {
+    const pre = node("pre", undefined, "terminal");
+    let style = {};
+    for (const [i, line] of lines.entries()) {
+      if (i) pre.append(document.createTextNode("\n"));
+      let last = 0;
+      const flush = end => {
+        if (end <= last) return;
+        const text = String(line).slice(last, end).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+        if (!text) return;
+        const span = node("span", text);
+        if (style.color) span.style.color = style.color;
+        if (style.bold) span.style.fontWeight = "650";
+        if (style.dim) span.style.opacity = ".65";
+        if (style.italic) span.style.fontStyle = "italic";
+        if (style.underline) span.style.textDecoration = "underline";
+        pre.append(span);
+      };
+      for (const match of String(line).matchAll(/\x1b(?:\[([0-9;:?<=>]*)[ -\/]*([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g)) {
+        flush(match.index);
+        last = match.index + match[0].length;
+        if (match[2] !== "m") continue;
+        const codes = (match[1] || "0").split(";").map(Number);
+        for (let k = 0; k < codes.length; k++) {
+          const code = codes[k];
+          if (code === 0) style = {};
+          else if (code === 1) style.bold = true; else if (code === 2) style.dim = true;
+          else if (code === 3) style.italic = true; else if (code === 4) style.underline = true;
+          else if (code === 22) { style.bold = false; style.dim = false; }
+          else if (code === 23) style.italic = false; else if (code === 24) style.underline = false;
+          else if (code === 39) style.color = undefined;
+          else if (code >= 30 && code <= 37) style.color = BASIC[code - 30];
+          else if (code >= 90 && code <= 97) style.color = BASIC[code - 82];
+          else if (code === 38 || code === 48) {
+            const rgb = codes[k + 1] === 2 ? codes.slice(k + 2, k + 5) : undefined;
+            k += codes[k + 1] === 2 ? 4 : codes[k + 1] === 5 ? 2 : 0;
+            if (code === 38 && rgb && rgb.length === 3 && rgb.every(v => Number.isInteger(v) && v >= 0 && v <= 255))
+              style.color = "rgb(" + rgb.join(",") + ")";
+          }
+        }
+      }
+      flush(String(line).length);
+    }
+    parent.append(pre);
+  }
   function raw(parent, title, value) {
     const details = node("details");
     details.append(node("summary", title));
@@ -136,7 +237,8 @@ const viewerScript = String.raw`
         case "space": break;
         case "br": case "hr": parent.append(node(t.type)); break;
         case "code": {
-          const pre = node("pre"); pre.append(node("code", t.text)); parent.append(pre); break;
+          const pre = node("pre"); const code = node("code");
+          highlight(code, t.text, t.lang); pre.append(code); parent.append(pre); break;
         }
         case "codespan": parent.append(node("code", t.text)); break;
         case "checkbox": parent.append(node("span", t.checked ? "☑ " : "☐ ")); break;
@@ -243,6 +345,11 @@ const viewerScript = String.raw`
       article.append(node("p", event.name, "note"));
       content(article, event.content);
       executionStatus(article, event);
+      const view = event.type === "tool/result" && data.views ? data.views[index] : undefined;
+      if (Array.isArray(view) && view.length) {
+        article.append(node("h3", "Extension view"));
+        terminal(article, view);
+      }
       if (event.type === "tool/executed" && event.details !== undefined) raw(article, "Original execution details", event.details);
       if (event.type === "tool/result" && event.executionEvent !== undefined) {
         const original = events[event.executionEvent];

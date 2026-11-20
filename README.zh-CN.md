@@ -491,7 +491,7 @@ clarook packages remove npm:@example/tools
 
 脚本使用 `clarook sessions extract FILE [POSITION] [--dir D]` 或 `clarook sessions duplicate FILE [--dir D]`。POSITION 是详情中从零起的原事件号，表示该事件之后；省略时提取完整当前路线，包含晚到的用量和录制事实。默认输出到源文件所在目录。源文件保持不变，按输出路径明确恢复新文件。`/session select POSITION` 和 `/session stop-and-switch POSITION` 提供对应导航动作。旧 fork 命令已移除。
 
-使用 `/session export [FILE.html]` 或 `clarook sessions export FILE [OUTPUT.html]`，把整棵已记录会话树导出为本地独立 HTML 查看器。TUI 未指定目标时先显示路径输入；CLI 默认在源文件旁生成 `.html`。内存会话也能导出。已有文件不会被覆盖，父目录须存在。无需供应商 key，可在工作运行时截取一个已提交前缀，不停止当前任务。页面默认打开已选路线，可浏览其他分支、标签、原始消息、上下文修订与顺序图文；原执行详情和最终模型结果分开，错误及未知状态保持可见。其他元数据和原事件按需展开。用户、助手消息和摘要按 Markdown 显示列表、表格和代码块，工具输出、内嵌 HTML 及外部图片引用保留字面内容。页面不请求外部资源，不上传内容。产物可能包含已保存指令、文件正文和命令输出；它是查看副本，不是可恢复备份或供应商请求重建。不会读取录制正文旁车或运行自定义终端 renderer。要保留可恢复 JSONL 及其录制正文，使用 `duplicate`。
+使用 `/session export [FILE.html]` 或 `clarook sessions export FILE [OUTPUT.html]`，把整棵已记录会话树导出为本地独立 HTML 查看器。TUI 未指定目标时先显示路径输入；CLI 默认在源文件旁生成 `.html`。内存会话也能导出。已有文件不会被覆盖，父目录须存在。无需供应商 key，可在工作运行时截取一个已提交前缀，不停止当前任务。页面默认打开已选路线，可浏览其他分支、标签、原始消息、上下文修订与顺序图文；原执行详情和最终模型结果分开，错误及未知状态保持可见。其他元数据和原事件按需展开。用户、助手消息和摘要按 Markdown 显示列表、表格和代码块；标明为 JavaScript 或 TypeScript、Python、Shell、C 系语言、JSON、SQL、YAML 或 TOML、diff 的代码块会着色，其他语言保持纯文本。工具输出、内嵌 HTML 及外部图片引用保留字面内容。页面不请求外部资源，不上传内容。产物可能包含已保存指令、文件正文和命令输出；它是查看副本，不是可恢复备份或供应商请求重建。不会读取录制正文旁车。从 TUI 导出时，带扩展 renderer 的工具会在已记录结果下多一块"Extension view"：renderer 按 100 列渲染出的终端行，保留颜色，作为文字写入。CLI 与 RPC 导出不运行 renderer。要保留可恢复 JSONL 及其录制正文，使用 `duplicate`。
 
 内置 `edit` 接收 `path` 和非空 `edits` 数组，每项包含 `oldText`、`newText` 及可选的 `replaceAll`。每项都匹配同一份原文件；匹配失败、多义或重叠时整组不写。默认要求唯一命中，该项显式设置 `replaceAll: true` 才全量替换。全部检查通过后统一写入。旧顶层 `oldText`/`newText`/`replaceAll` 参数被拒绝。工具预览逐项显示请求的替换与范围，历史参数仍可阅读。
 

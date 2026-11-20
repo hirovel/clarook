@@ -35,7 +35,7 @@ import { expandFileRefs } from "./attachments.js";
 import { SESSIONS_DIR } from "./bootstrap.js";
 import { firstLine, thesisLines } from "./cards.js";
 import { commandCatalogue, commandParts, expandEntry } from "./command-catalogue.js";
-import { commandUI } from "./extension-ui.js";
+import { commandUI, extensionView } from "./extension-ui.js";
 import { commandContext, resolveExtensionOptions } from "./extensions.js";
 import { appBindingRows, keyLabel, pairLabel } from "./keybindings.js";
 import { describeStatus } from "./mcp/bridge.js";
@@ -50,6 +50,7 @@ import { SetupView } from "./setup-view.js";
 import { TasksView } from "./task-view.js";
 import { copySequence } from "./terminal-extras.js";
 import { c } from "./theme.js";
+import { renderToolViews } from "./tool-renderers.js";
 import { clearMemory, forgetMemory, memoryEntries } from "./tools/memory.js";
 import type { TuiContext } from "./tui-context.js";
 import {
@@ -1489,7 +1490,11 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
       if (!destination.trim()) throw new Error("Export path is empty.");
       const file = resolve(ctx.cwd, destination);
       // 在实际写入前固定已提交前缀;随后到达的事件属于下一份导出。
-      await writeSessionHtml(ctx.log.events, file);
+      const events = ctx.log.events;
+      const views = ctx.deps.toolRenderers
+        ? renderToolViews(events, ctx.deps.toolRenderers, extensionView(ctx), ctx.cwd)
+        : undefined;
+      await writeSessionHtml(events, file, views);
       if (ctx.active())
         ctx.note(
           c.soft(`Exported HTML: ${plainDisplayText(file)} · full recorded tree · no upload`),

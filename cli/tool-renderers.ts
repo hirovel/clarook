@@ -147,3 +147,42 @@ export class ToolRenderRow {
 }
 
 export const TOOL_DISPLAY_FALLBACK = "Custom display failed; showing recorded content.";
+
+/** 导出用:把每个成功结果的自定义显示渲染成终端行。失败或没有渲染器的结果不出现在返回值里。 */
+export function renderToolViews(
+  events: readonly AgentEvent[],
+  renderers: ToolRenderers,
+  view: ExtensionView,
+  cwd: string,
+  width = 100,
+  maxLines = 400,
+): Record<number, string[]> {
+  const views: Record<number, string[]> = {};
+  for (const [index, event] of events.entries()) {
+    if (event.type !== "tool/result" || event.isError || event.outcome === "unknown") continue;
+    const renderer = renderers[event.name];
+    if (!renderer) continue;
+    const row = new ToolRenderRow(view, cwd);
+    try {
+      const input = toolResultInput(events, index);
+      // 两阶段共享 state:调用阶段先走一遍,只取结果阶段的行。
+      if (input.call)
+        row.render(
+          renderer,
+          Object.freeze({ phase: "call", call: input.call }),
+          width,
+          true,
+          () => {},
+        );
+      const { lines } = row.render(renderer, input, width, true, () => {});
+      // 组件按列宽补的行尾空白对导出没有意义。
+      if (lines?.length)
+        views[index] = lines.slice(0, maxLines).map((line) => line.replace(/ +$/, ""));
+    } catch {
+      // 旧记录缺引用时找不到调用;这一条按原始内容显示。
+    } finally {
+      row.dispose();
+    }
+  }
+  return views;
+}

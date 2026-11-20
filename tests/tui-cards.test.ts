@@ -1,6 +1,7 @@
 // 界面:直印的对话流。完整 turn、结果可见度与折叠、思考、diff 预览、错误行、打断、
 // 少见事件与流式思考、变化说明与缓存说明、文本小工具。
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +21,7 @@ import { type SystemPrompt, systemText } from "../src/system-prompt.js";
 import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool, type Tool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
+import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 function scripted(turns: AssistantTurn[]): Provider {
@@ -382,6 +384,24 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
       ).app;
       expect(doc(replay)).toContain("CUSTOM first expanded");
       expect(doc(replay)).toContain("CUSTOM second expanded");
+      // 导出带上同一个渲染器的结果:终端行作为数据,固定 100 列,不随当前屏宽。
+      const exported = join(testDirectory("export-views-"), "session.html");
+      await replay.command(`/session export ${exported}`);
+      const data = JSON.parse(
+        readFileSync(exported, "utf8").match(
+          /<script id="session-data" type="application\/json">([^<]*)<\/script>/,
+        )?.[1] ?? "{}",
+      ) as { views: Record<string, string[]> };
+      const results = facts.flatMap((event, index) =>
+        event.type === "tool/result" ? [index] : [],
+      );
+      expect(Object.keys(data.views).map(Number)).toEqual(results);
+      expect(data.views[String(results[0])]?.map(stripAnsi)).toEqual([
+        "CUSTOM first expanded",
+        "original=raw:first",
+        "model=model:first",
+        "columns=100",
+      ]);
     } finally {
       replay?.stop();
       custom.app.stop();

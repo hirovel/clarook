@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- HTML export colors fenced code for common language families, and TUI exports include each extension tool renderer's output as an "Extension view" under the recorded result.
 - Project packages: `clarook packages install --local` declares a package in `./.clarook/packages.json`; it loads after the project directory is trusted, and a project entry replaces a personal entry for the same package.
 - Configurable keys: a `keybindings` map in the config rebinds or disables the 15 application actions and the editor's `tui.*` actions; `/help keys` lists current bindings, on-screen hints follow them, and invalid maps stop startup with a message.
 - Themes: a `theme` setting with built-in `dark`, `light` and `auto`, and custom palettes in `~/.clarook/themes/NAME.json`.

@@ -12,6 +12,8 @@ class Element {
   listeners = new Map<string, () => void>();
   value = "";
   open = false;
+  className = "";
+  style: Record<string, string> = {};
   private text = "";
   constructor(readonly tag: string) {}
   set textContent(value: string) {
@@ -127,7 +129,13 @@ it("离线全树保留原坐标、分支和修订事实,安全呈现顺序内容
       durationMs: 5,
     },
     { type: "context/edit", at: "", target: 1, field: "text", value: "EDITED SHARED" },
-    { type: "compaction", at: "", summary: "SUMMARY", coversFrom: 1, coversUpTo: 9 },
+    {
+      type: "compaction",
+      at: "",
+      summary: 'SUMMARY\n\n```ts\nconst label = "a // b"; // note 42\nreturn 7;\n```',
+      coversFrom: 1,
+      coversUpTo: 9,
+    },
     {
       type: "user/shell",
       at: "",
@@ -147,7 +155,10 @@ it("离线全树保留原坐标、分支和修订事实,安全呈现顺序内容
     { type: "session/name", at: "", name: `Final name ${attack}` },
   ];
   const original = JSON.stringify(events);
-  const html = sessionHtml(events);
+  // 扩展视图是终端行:颜色序列成为样式,链接序列与夹带的标签不成为页面结构。
+  const html = sessionHtml(events, {
+    8: [`\x1b[38;2;200;100;50mVIEW ${attack}\x1b[0m plain \x1b]8;;https://invalid.test/x\x07link`],
+  });
   const dataText = html.match(
     /<script id="session-data" type="application\/json">([^<]*)<\/script>/,
   )?.[1];
@@ -209,8 +220,28 @@ it("离线全树保留原坐标、分支和修订事实,安全呈现顺序内容
     final?.children
       .filter((child) => child.tag === "pre" || child.tag === "figure")
       .map((child) => child.tag),
-  ).toEqual(["pre", "figure", "pre"]);
+  ).toEqual(["pre", "figure", "pre", "pre"]);
   expect(final?.textContent).toContain("Outcome unknown · 3 ms");
+  const view = final?.children.find((child) => child.className === "terminal");
+  expect(view?.children.map((child) => [child.textContent, child.style.color])).toEqual([
+    [`VIEW ${attack}`, "rgb(200,100,50)"],
+    [" plain ", undefined],
+    ["link", undefined],
+  ]);
+  // 认识的语言按词法着色,文字拼回与原文相同;不认识的语言(上面的 html 块)保持一个文本节点。
+  const code = route.children
+    .find((article) => article.children[0]?.textContent === "Compaction")
+    ?.children.find((child) => child.className === "markdown")?.children[1]?.children[0];
+  expect(code?.textContent).toBe('const label = "a // b"; // note 42\nreturn 7;');
+  expect(
+    code?.children.filter((child) => child.className).map((c) => [c.className, c.textContent]),
+  ).toEqual([
+    ["t-k", "const"],
+    ["t-s", '"a // b"'],
+    ["t-c", "// note 42"],
+    ["t-k", "return"],
+    ["t-n", "7"],
+  ]);
   const reference = final?.children.find((child) =>
     child.textContent.startsWith("Referenced original execution"),
   );
