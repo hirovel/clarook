@@ -1724,7 +1724,7 @@ function keyActionsText(): string {
         `  ${c.ink(keys.padEnd(width))}  ${c.soft(id)} ${c.faint(`· ${description}`)}`,
     ),
     c.faint(
-      'Rebind under "keybindings" in the config: { "app.inspector": "ctrl+y" }. A list binds several keys; an empty list disables the action. tui.* editor actions use the same map. Applied at the next start.',
+      'Rebind under "keybindings" in the config: { "app.inspector": "ctrl+y" }. A list binds several keys; an empty list disables the action. tui.* editor actions use the same map. Applied by /reload or at the next start.',
     ),
   ].join("\n");
 }

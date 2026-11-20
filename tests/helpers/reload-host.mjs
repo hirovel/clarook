@@ -270,6 +270,14 @@ try {
         releaseStart = resolve;
       });
     };
+    // 配置里的按键在 reload 时重读:原键失效,新键打开检视器。
+    writeFileSync(
+      configFile,
+      JSON.stringify({
+        ...config,
+        keybindings: { "app.inspector": "ctrl+y" },
+      }),
+    );
     const reloading = host.app().command("/reload");
     await waitFor(() => Boolean(release), "candidate prepared");
     host.app().setDraft("Latest draft edited during preparation");
@@ -364,6 +372,11 @@ try {
           event.payload.connection === "reused",
       ),
     );
+    terminal.feed("\x12");
+    assert.equal(host.app().inspector.isOpen(), false, "old inspector key must be unbound");
+    terminal.feed("\x19");
+    assert.equal(host.app().inspector.isOpen(), true, "reloaded inspector key must work");
+    terminal.feed("\x19");
     assert.equal(state.requests, 0);
     assert.equal(state.network, 0);
     await log.checkpoint();
@@ -381,6 +394,7 @@ try {
         startupAfterActivation: true,
         newSkillAvailableWithoutSystemRewrite: true,
         mcpReused: true,
+        keybindingsReloaded: true,
         modelRequests: 0,
         networkRequests: 0,
       }),

@@ -2180,6 +2180,7 @@ describe("setup data and persistence", () => {
         startupAfterActivation: true,
         newSkillAvailableWithoutSystemRewrite: true,
         mcpReused: true,
+        keybindingsReloaded: true,
         modelRequests: 0,
         networkRequests: 0,
       });

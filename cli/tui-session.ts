@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import type { Terminal } from "@earendil-works/pi-tui";
 import { DEFAULT_APPROVAL } from "../src/approval.js";
-import type { Preset } from "../src/config.js";
+import { loadConfig, type Preset } from "../src/config.js";
 import { changeContext, contextView } from "../src/context-edit.js";
 import { now } from "../src/events.js";
 import { history as sessionHistory } from "../src/history.js";
@@ -27,6 +27,7 @@ import {
 } from "./bootstrap.js";
 import type { ProjectExtensionReview } from "./extension-discovery.js";
 import type { LoadedExtensionModule } from "./extensions.js";
+import { applyKeybindings, resolveKeybindings } from "./keybindings.js";
 import { McpConnections } from "./mcp/connections.js";
 import type { ProjectMcpReview } from "./mcp/trust.js";
 import { type ModelChoice, prepareChoice } from "./model-settings.js";
@@ -567,6 +568,13 @@ export async function startTuiSession(options: {
       view.inputReading
     )
       return;
+    // 重载时重读配置里的按键:新界面在创建时按新绑定检查扩展快捷键。配置有错就保留原绑定并说明。
+    if (reloading)
+      try {
+        applyKeybindings(resolveKeybindings(loadConfig().config.keybindings));
+      } catch (error) {
+        view.note(`Keybindings not reloaded: ${errorMessage(error)}`);
+      }
     const position = sessionHistory(old.session.log.events).position;
     const source = reloading
       ? "current"
