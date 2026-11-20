@@ -419,6 +419,18 @@ For your own colors, save `~/.clarook/themes/NAME.json` and set `theme` to `NAME
 
 The roles are `ink`, `soft` and `faint` for three levels of text, `zhu` for tool actions and errors, `jin` for the brand, changes and the selected item, `green` for added diff lines, and the backgrounds `band`, `addBg` and `delBg`. `seal` takes four values for the working indicator. An unknown role, a malformed color or an unknown theme name is an error at startup.
 
+### Rebind keys
+
+Application keys are named actions. `/help keys` lists every action with its current keys. To change one, add a `keybindings` map to your config:
+
+```json
+{ "keybindings": { "app.inspector": "ctrl+y", "app.clipboard.pasteImage": ["alt+v"], "app.images": [] } }
+```
+
+A value replaces the default for that action. A list binds several keys and an empty list disables the action. Write keys as `modifier+key` with `ctrl`, `shift`, `alt` or `super`, for example `ctrl+shift+x`, `alt+enter`, `shift+pageUp` or `f5`. The editor's own `tui.*` actions, such as `tui.editor.undo` or `tui.input.newLine`, use the same map. Hints on screen follow your bindings; setting notes and `--help` text name the default keys.
+
+Clarook checks the map at startup and exits with a message when an action id is unknown, a key is malformed, two application actions share a key, or `app.quit` or `app.interrupt` has no key. Changes apply at the next start. Keys inside menus, the inspector and the context workbench are fixed.
+
 ### Install packages
 
 A package bundles extensions, skills and prompt templates so they can be installed, updated and removed as one unit.

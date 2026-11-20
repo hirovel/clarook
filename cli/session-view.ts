@@ -1,4 +1,5 @@
 // 延续组装工作台的行式布局:来源、值和操作分开,长列表不挤走底部动作。
+
 import {
   type Component,
   Editor,
@@ -18,6 +19,7 @@ import {
   setSetting,
 } from "../src/settings.js";
 import { SETUP_SECTIONS } from "../src/setup.js";
+import { keyLabel } from "./keybindings.js";
 import { type SessionSetup, WORK_SETTINGS } from "./session-setup.js";
 import { c, editorTheme, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
@@ -65,7 +67,7 @@ export function exitReview(ctx: TuiContext, state: ExitState): Component {
           log.recording?.error
             ? [
                 `Saving failed: ${log.recording.error}`,
-                "Waiting to save session records. Ctrl+S retries; force exit may lose unsaved data.",
+                `Waiting to save session records. ${keyLabel("app.save")} retries; force exit may lose unsaved data.`,
                 "",
               ]
             : [],

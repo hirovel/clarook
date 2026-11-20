@@ -21,41 +21,19 @@ import {
   type TerminalInputHandler,
   type ViewFactory,
 } from "./extension-ui-types.js";
+import { extensionKeys } from "./keybindings.js";
 import { c, editorTheme } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { cleanPasteText, plainDisplayText } from "./tui-format.js";
 import { ListPicker } from "./tui-login.js";
 import { choose, confirmChoice, inputLine } from "./tui-menu.js";
 
-export const EXTENSION_KEYS = {
-  quit: [Key.ctrl("c"), Key.ctrl("d")],
-  save: [Key.ctrl("s")],
-  palette: [Key.ctrl("k")],
-  externalEditor: [Key.ctrl("g")],
-  inspect: [Key.ctrl("r"), Key.ctrl("e")],
-  tools: [Key.ctrl("o")],
-  thinking: [Key.ctrl("t")],
-  paste: [Key.ctrl("v"), Key.alt("v"), Key.alt("i")],
-  navigate: [
-    Key.escape,
-    Key.enter,
-    Key.shift("enter"),
-    Key.alt("enter"),
-    Key.ctrl("up"),
-    Key.ctrl("down"),
-    Key.ctrl("l"),
-    Key.ctrl("p"),
-    Key.ctrl("n"),
-    Key.ctrlShift("f"),
-  ],
-} as const;
-
 export function extensionView(ctx: TuiContext, usable = () => ctx.active()): ExtensionView {
   return {
     tui: ctx.tui,
     theme: c,
     editorTheme,
-    keybindings: EXTENSION_KEYS,
+    keybindings: extensionKeys(),
     requestRender: () => {
       if (usable()) ctx.tui.requestRender();
     },

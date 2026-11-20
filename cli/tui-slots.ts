@@ -1,5 +1,6 @@
 // 策略槽在会话中切换:每次切换记 session/slot,下一次 turn 起生效。
 // 审批槽的三种形态与审批提示组件也在这里:它是唯一需要界面参与的槽。
+
 import {
   type Component,
   Key,
@@ -28,6 +29,7 @@ import {
 } from "../src/loop.js";
 import { parseSetting, settingDef } from "../src/settings.js";
 import { isCompactionTrigger, parsePreservation } from "./bootstrap.js";
+import { keyLabel } from "./keybindings.js";
 import { buildCompaction } from "./strategies.js";
 import { c, G, selectedText } from "./theme.js";
 import {
@@ -327,7 +329,9 @@ export function presentApproval(ctx: TuiContext, request: ApprovalRequest): Appr
       () => ctx.tui.requestRender(),
       () => ctx.deps.terminal.rows,
       request.cwd,
-      request.origin ? "Ctrl+K tasks / sessions; this approval stays pending" : undefined,
+      request.origin
+        ? `${keyLabel("app.palette")} tasks / sessions; this approval stays pending`
+        : undefined,
     );
     a.prompt = prompt;
     if (request.origin) a.origin = request.origin;
@@ -666,7 +670,7 @@ function toolPromptsSlot(ctx: TuiContext, v: string): string {
       return done(
         "toolPrompts",
         `${sub} ${name} (${Math.ceil(t.description.length / 4)} tok)`,
-        "takes effect from the next request; /tools shows the first line, Ctrl+R → tool definitions the full text",
+        `takes effect from the next request; /tools shows the first line, ${keyLabel("app.inspector")} → tool definitions the full text`,
       );
     };
     if (sub === "reset") {

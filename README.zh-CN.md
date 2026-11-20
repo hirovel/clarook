@@ -420,6 +420,18 @@ export default () => ({
 
 角色有：`ink`、`soft`、`faint` 三档文字，`zhu` 用于工具动作与错误，`jin` 用于品牌、变化与选中项，`green` 用于 diff 增行，以及底色 `band`、`addBg`、`delBg`。`seal` 取四个值，用于运行指示。未知角色、格式不对的颜色或未知主题名会在启动时报错。
 
+### 改绑按键
+
+应用按键是具名动作。`/help keys` 列出每个动作和它当前的键。要改某一个，在配置里加 `keybindings`：
+
+```json
+{ "keybindings": { "app.inspector": "ctrl+y", "app.clipboard.pasteImage": ["alt+v"], "app.images": [] } }
+```
+
+写了的值整体替换该动作的默认键。列表可以绑多个键，空列表停用这个动作。键写成 `修饰键+键`，修饰键有 `ctrl`、`shift`、`alt`、`super`，例如 `ctrl+shift+x`、`alt+enter`、`shift+pageUp`、`f5`。编辑器自己的 `tui.*` 动作（如 `tui.editor.undo`、`tui.input.newLine`）用同一张表。界面上的按键提示跟随你的绑定；设置项说明和 `--help` 文字写的是默认键。
+
+Clarook 在启动时检查这张表，遇到未知动作、写法不对的键、两个应用动作共用一个键，或 `app.quit`、`app.interrupt` 没有键，会给出说明并退出。改动在下次启动时生效。菜单、检视器和上下文工作台内部的按键是固定的。
+
 ### 安装包
 
 包把扩展、技能和提示词模板打成一个单元，可以整体安装、更新和移除。

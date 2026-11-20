@@ -37,6 +37,7 @@ import { firstLine, thesisLines } from "./cards.js";
 import { commandCatalogue, commandParts, expandEntry } from "./command-catalogue.js";
 import { commandUI } from "./extension-ui.js";
 import { commandContext, resolveExtensionOptions } from "./extensions.js";
+import { appBindingRows, keyLabel, pairLabel } from "./keybindings.js";
 import { describeStatus } from "./mcp/bridge.js";
 import { skillSizeHint, skillSources } from "./prompt.js";
 import { describeInferred } from "./registry.js";
@@ -77,7 +78,7 @@ import {
   parseTyped,
   switchModel,
 } from "./tui-settings.js";
-import { enterShell, runUserShell, SHELL_HELP, shellDraft } from "./tui-shell.js";
+import { enterShell, runUserShell, shellDraft, shellHelp } from "./tui-shell.js";
 import { slotCommand, slotsList } from "./tui-slots.js";
 import { openShortcutHelp } from "./tui-status.js";
 import { TextEditor } from "./tui-text-editor.js";
@@ -265,6 +266,7 @@ function helpText(ctx: TuiContext): string {
       .filter((entry) => entry.kind === "command")
       .map((x) => row(`/${x.name}`, x.description)),
     row("/help update", "installed version and manual update instructions"),
+    row("/help keys", "every key action, its current keys and how to rebind"),
     ...(extensions.length > 0 ? [c.soft("Extensions")] : []),
     ...extensions.map((entry) => row(`/${entry.name}`, entry.description)),
     ...(ctx.deps.shortcuts?.length ? [c.soft("Extension keys")] : []),
@@ -276,19 +278,25 @@ function helpText(ctx: TuiContext): string {
       row(`--${flag.name}`, `${flag.description ?? flag.type} · ${flag.source}`),
     ),
     c.soft("User shell"),
-    c.soft(SHELL_HELP),
+    c.soft(shellHelp()),
     ...(templates.length > 0 ? [c.soft("Templates")] : []),
     ...templates.map((t) => row(`/${t.name}`, t.description)),
     ...(skills.length > 0 ? [c.soft("Skills")] : []),
     ...skills.map((s) => row(`/${s.name}`, s.description || "(no description)")),
     c.soft("Keys"),
-    row("Ctrl+K", "search everything: commands, models, skills, templates"),
-    row("Ctrl+R", "inspector · Ctrl+E context · Ctrl+O results · Ctrl+T thinking"),
+    row(keyLabel("app.palette"), "search everything: commands, models, skills, templates"),
+    row(
+      keyLabel("app.inspector"),
+      `inspector · ${keyLabel("app.context")} context · ${keyLabel("app.tools.expand")} results · ${keyLabel("app.thinking.toggle")} thinking`,
+    ),
     row(
       "PgUp PgDn",
-      "page in fullscreen · Shift+PgUp/PgDn select request · Enter fold/unfold · Esc live",
+      `page in fullscreen · ${pairLabel("app.request.previous", "app.request.next")} select request · Enter fold/unfold · ${keyLabel("app.interrupt")} live`,
     ),
-    row("Alt+Enter", "queue a follow-up for after the current turn · @path attaches a file"),
+    row(
+      keyLabel("app.message.followUp"),
+      "queue a follow-up for after the current turn · @path attaches a file",
+    ),
     row("?", "every key"),
   ].join("\n");
 }
@@ -360,7 +368,9 @@ function skillsList(ctx: TuiContext): string {
   });
   return [
     `${c.soft("Skills")} ${c.ink(`${skills.length}`)}  ${c.faint(`Mode: ${mode} · /<name> args to run one now; /settings to change the automatic range`)}`,
-    c.faint("Prepared text sizes; ~tok is a rough estimate. Current input is shown in Ctrl+E."),
+    c.faint(
+      `Prepared text sizes; ~tok is a rough estimate. Current input is shown in ${keyLabel("app.context")}.`,
+    ),
     c.faint("Body sizes exclude invocation text, arguments and referenced files."),
     c.faint("Tool permissions follow the current session's approval rules."),
     ...sources,
@@ -478,7 +488,7 @@ function renderPrompt(ctx: TuiContext): string {
   }
   lines.push(
     c.faint(
-      `  memory: ${ctx.deps.memory ? "on (remember tool available)" : "off (--memory enables it; the memory section of AGENTS.md is not injected)"}  · full text in Ctrl+R → sent`,
+      `  memory: ${ctx.deps.memory ? "on (remember tool available)" : "off (--memory enables it; the memory section of AGENTS.md is not injected)"}  · full text in ${keyLabel("app.inspector")} → sent`,
     ),
   );
   return lines.join("\n");
@@ -519,7 +529,7 @@ export function renderContext(ctx: TuiContext): string {
             ? `main session cost estimate ${fmtCost(totals.cost)} · excludes child sessions · reported tokens × configured/catalog rates, not a bill`
             : totals.knownCost !== undefined
               ? `main session known cost subtotal ${fmtCost(totals.knownCost)} (${totals.costStatus}) · excludes child sessions · missing amounts are not estimated`
-              : `main session cost estimate unavailable (${totals.costStatus}) · excludes child sessions · see Ctrl+R for per-request usage`,
+              : `main session cost estimate unavailable (${totals.costStatus}) · excludes child sessions · see ${keyLabel("app.inspector")} for per-request usage`,
         ),
       );
   }
@@ -674,8 +684,14 @@ async function inspectCommand(ctx: TuiContext, arg: string): Promise<void> {
   const count = (t: string) => log.events.filter((e) => e.type === t).length;
   const edits = count("context/edit") + count("context/drop");
   const rows: PickRow[] = [
-    { label: "requests", note: `every request as sent and received · ${ctx.req.count} · Ctrl+R` },
-    { label: "context", note: `every message the model sees next, with actions · Ctrl+E` },
+    {
+      label: "requests",
+      note: `every request as sent and received · ${ctx.req.count} · ${keyLabel("app.inspector")}`,
+    },
+    {
+      label: "context",
+      note: `every message the model sees next, with actions · ${keyLabel("app.context")}`,
+    },
     { label: "usage", note: "tokens per part, the session total, the window" },
     { label: "events", note: `the whole event array, one JSON per event · ${log.events.length}` },
     { label: "compactions", note: `which span became which summary · ${count("compaction")}` },
@@ -967,7 +983,7 @@ async function editDispatch(ctx: TuiContext, arg: string): Promise<void> {
       [
         {
           label: "context",
-          note: "pick a message, then view, edit, compare, restore, drop or rewind · Ctrl+E",
+          note: `pick a message, then view, edit, compare, restore, drop or rewind · ${keyLabel("app.context")}`,
         },
         {
           label: "retry",
@@ -1692,6 +1708,22 @@ async function copyCommand(ctx: TuiContext, arg: string): Promise<void> {
 
 // ---------- 面板 ----------
 
+/** /help keys:每个应用动作、它当前的键和改法。 */
+function keyActionsText(): string {
+  const rows = appBindingRows();
+  const width = Math.max(...rows.map(({ keys }) => keys.length));
+  return [
+    c.soft("Key actions"),
+    ...rows.map(
+      ({ id, keys, description }) =>
+        `  ${c.ink(keys.padEnd(width))}  ${c.soft(id)} ${c.faint(`· ${description}`)}`,
+    ),
+    c.faint(
+      'Rebind under "keybindings" in the config: { "app.inspector": "ctrl+y" }. A list binds several keys; an empty list disables the action. tui.* editor actions use the same map. Applied at the next start.',
+    ),
+  ].join("\n");
+}
+
 /** Ctrl+K:命令面板。条目来自命令表、配置里的模型、技能、模板、每个供应商的登录。 */
 export function openPalette(ctx: TuiContext): void {
   try {
@@ -2116,9 +2148,11 @@ async function dispatch(
       break;
     case "help":
       ctx.note(
-        arg === "update"
-          ? `Clarook ${installedVersion() ?? "(version unavailable)"}\nExit Clarook, then update:\n${UPDATE_COMMAND}\nCheck at startup: /settings checkUpdates (saved defaults, next start).\nUpdates are never installed automatically. Your config and sessions stay outside the installation. For source checkouts, update the checkout instead.`
-          : helpText(ctx),
+        arg === "keys"
+          ? keyActionsText()
+          : arg === "update"
+            ? `Clarook ${installedVersion() ?? "(version unavailable)"}\nExit Clarook, then update:\n${UPDATE_COMMAND}\nCheck at startup: /settings checkUpdates (saved defaults, next start).\nUpdates are never installed automatically. Your config and sessions stay outside the installation. For source checkouts, update the checkout instead.`
+            : helpText(ctx),
       );
       break;
     case "quit":
@@ -2219,7 +2253,7 @@ async function dispatch(
     default:
       ctx.note(
         c.zhu(`unknown command /${cmd}`) +
-          c.faint("  /help lists the commands · Ctrl+K searches everything"),
+          c.faint(`  /help lists the commands · ${keyLabel("app.palette")} searches everything`),
       );
   }
 }

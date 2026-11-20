@@ -1,4 +1,5 @@
 // 运行界面的固定状态与输入提示。只投影已有事件与状态,不改变 Agent 的执行策略。
+
 import {
   type Component,
   Key,
@@ -14,6 +15,7 @@ import { DEFAULT_STATUS_WIDGETS, type StatusStyle, type StatusWidget } from "../
 import { isActiveTask } from "../src/subagent.js";
 import { shortcutLines } from "./cards.js";
 import { fmtTok } from "./inspector-format.js";
+import { keyLabel, pairLabel } from "./keybindings.js";
 import { renderStatusLayout } from "./status-layout.js";
 import { c, G } from "./theme.js";
 import { currentDispatch, displayContextWindow, type TuiContext } from "./tui-context.js";
@@ -290,17 +292,18 @@ export class RuntimeStatus implements Component {
     );
     const saving = unsaved
       ? unsaved.recording?.full
-        ? `${agent.running ? "Stopping" : "Work paused"} · recording buffer full · Ctrl+S retry`
-        : "Not saved · Ctrl+S retry · auto retry active"
+        ? `${agent.running ? "Stopping" : "Work paused"} · recording buffer full · ${keyLabel("app.save")} retry`
+        : `Not saved · ${keyLabel("app.save")} retry · auto retry active`
       : gaps
-        ? `${gaps} recording gap(s) · Ctrl+R details`
+        ? `${gaps} recording gap(s) · ${keyLabel("app.inspector")} details`
         : undefined;
     const important = [
       ...first.map((line) => ` ${line}`),
       ...(busy && this.waitingForTask
-        ? wrapTextWithAnsi(c.faint("Esc cancels this wait · /tasks stops the task"), inner).map(
-            (line) => ` ${line}`,
-          )
+        ? wrapTextWithAnsi(
+            c.faint(`${keyLabel("app.interrupt")} cancels this wait · /tasks stops the task`),
+            inner,
+          ).map((line) => ` ${line}`)
         : []),
       ...(background.length || reports
         ? wrapTextWithAnsi(
@@ -356,7 +359,7 @@ export class RuntimeStatus implements Component {
               truncateToWidth(
                 unsaved
                   ? `${unsaved.recording?.full ? "Buffer full" : "Not saved"} · Ctrl+S retry`
-                  : "Recording gaps · Ctrl+R details",
+                  : `Recording gaps · ${keyLabel("app.inspector")} details`,
                 inner,
               ),
             )}`,
@@ -405,7 +408,7 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
         ? "Checking operation · draft kept"
         : "Preparing input · draft kept"
       : ctx.agent.localRunning
-        ? "Wait or Esc first · draft kept"
+        ? `Wait or ${keyLabel("app.interrupt")} first · draft kept`
         : text.startsWith("/")
           ? "Enter command"
           : ctx.agent.running
@@ -417,8 +420,8 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
       shell.excludeFromContext === excluded ? c.jin(c.bold(`[${label}]`)) : c.soft(label);
     // 按完整操作换行,窄屏不能把按键和作用拆开。
     const actions = ctx.work.busy
-      ? ["Wait / Esc interrupt", "draft kept"]
-      : ["Enter run", "Shift+Tab scope", "Esc chat"];
+      ? [`Wait / ${keyLabel("app.interrupt")} interrupt`, "draft kept"]
+      : ["Enter run", `${keyLabel("app.shell.scope")} scope`, `${keyLabel("app.interrupt")} chat`];
     const actionLines: string[] = [];
     for (const action of actions) {
       const previous = actionLines.at(-1);
@@ -442,13 +445,13 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
   else if (ctx.work.preparing)
     parts = [
       ctx.work.preparingResources
-        ? "Esc cancel loading"
+        ? `${keyLabel("app.interrupt")} cancel loading`
         : ctx.work.preparingOperation
-          ? "Esc cancel check"
-          : "Esc cancel input",
+          ? `${keyLabel("app.interrupt")} cancel check`
+          : `${keyLabel("app.interrupt")} cancel input`,
       send,
     ];
-  else if (ctx.agent.localRunning) parts = ["Esc interrupt shell", send];
+  else if (ctx.agent.localRunning) parts = [`${keyLabel("app.interrupt")} interrupt shell`, send];
   else if (history)
     parts = [
       text || ctx.draftImages.length
@@ -456,30 +459,36 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
         : step
           ? `Enter ${step.folded ? "expand" : "collapse"}`
           : "",
-      "Esc return live",
+      `${keyLabel("app.interrupt")} return live`,
       "PgUp/PgDn page",
-      ...(step ? ["Ctrl+R received"] : []),
-      ...(ctx.steps.length ? ["Shift+PgUp/PgDn request"] : []),
+      ...(step ? [`${keyLabel("app.inspector")} received`] : []),
+      ...(ctx.steps.length
+        ? [`${pairLabel("app.request.previous", "app.request.next")} request`]
+        : []),
     ];
   else if (ctx.view.shellAsText && shellInput(text)) parts = ["Chat text", send, "/shell to run"];
-  else if (text.startsWith("/")) parts = [send, "Ctrl+K palette"];
+  else if (text.startsWith("/")) parts = [send, `${keyLabel("app.palette")} palette`];
   else if (ctx.agent.running) {
     parts = [
-      ctx.status.waitingForTask ? "Esc cancel wait" : "Esc interrupt",
+      ctx.status.waitingForTask
+        ? `${keyLabel("app.interrupt")} cancel wait`
+        : `${keyLabel("app.interrupt")} interrupt`,
       send,
-      "Alt+Enter follow-up",
+      `${keyLabel("app.message.followUp")} follow-up`,
     ];
   } else
     parts = [
       send,
-      ctx.agent.queued || ctx.deps.inputs?.error ? "/session inputs" : "Ctrl+K palette",
-      "Ctrl+R requests",
+      ctx.agent.queued || ctx.deps.inputs?.error
+        ? "/session inputs"
+        : `${keyLabel("app.palette")} palette`,
+      `${keyLabel("app.inspector")} requests`,
       "/help",
     ];
   const attachments = ctx.inputReading
     ? "Preparing paste…"
     : ctx.draftImages.length
-      ? `${ctx.draftImages.length} image(s) ${shell ? "kept for chat · not sent to shell" : "attached · Alt+I inspect/remove · Enter sends"}`
+      ? `${ctx.draftImages.length} image(s) ${shell ? "kept for chat · not sent to shell" : `attached · ${keyLabel("app.images")} inspect/remove · Enter sends`}`
       : "";
   return [
     ...(attachments ? [` ${c.jin(truncateToWidth(attachments, Math.max(1, width - 2)))}`] : []),

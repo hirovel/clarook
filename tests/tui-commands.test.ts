@@ -20,6 +20,7 @@ import {
   importExtensionModules,
   loadExtensions,
 } from "../cli/extensions.js";
+import { applyKeybindings, resolveKeybindings } from "../cli/keybindings.js";
 import type { ModelSettings } from "../cli/model-settings.js";
 import { discoverSkills } from "../cli/prompt.js";
 import { SessionInputs } from "../cli/session-inputs.js";
@@ -868,6 +869,33 @@ export default () => ({ commands: [{
     expect(app.inspector.isOpen()).toBe(true);
     expect(app.inspector.lines(100).map(stripAnsi).join("\n")).toContain("Events");
     app.inspector.close();
+    // 改绑后新键生效、原键回到编辑器,提示跟着显示新键;有错的配置在进入界面前被拒。
+    try {
+      applyKeybindings(resolveKeybindings({ "app.inspector": "ctrl+y", "app.images": [] }));
+      term.feed("\x12");
+      expect(app.inspector.isOpen()).toBe(false);
+      term.feed("\x19"); // Ctrl+Y
+      expect(app.inspector.isOpen()).toBe(true);
+      term.feed("\x19");
+      expect(app.inspector.isOpen()).toBe(false);
+      await app.command("/help keys");
+      const keys = app.lines(140).map(stripAnsi).join("\n");
+      expect(keys).toMatch(/Ctrl\+Y\s+app\.inspector/);
+      expect(keys).toMatch(/unbound\s+app\.images/);
+    } finally {
+      applyKeybindings(resolveKeybindings());
+    }
+    for (const [config, message] of [
+      [{ "app.unknown": "ctrl+y" }, "Unknown keybinding action app.unknown"],
+      [{ "app.inspector": "ctrl+ctrl+y" }, "Invalid key"],
+      [{ "app.inspector": "hyper+y" }, "Invalid key"],
+      [{ "app.inspector": "ctrl+e" }, "bound to both app.inspector and app.context"],
+      [{ "app.quit": [] }, "app.quit needs at least one key"],
+    ] as const)
+      expect(() => resolveKeybindings(config)).toThrow(message);
+    expect(
+      resolveKeybindings({ "tui.editor.undo": "ctrl+shift+z", "app.save": "ctrl++" }),
+    ).toBeDefined();
     await app.command("/inspect compactions");
     expect(app.inspector.lines(100).map(stripAnsi).join("\n")).toContain("Compactions");
     app.inspector.close();

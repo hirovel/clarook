@@ -1,6 +1,7 @@
 // 事件视图:同一条流,每种事件一句人读的话。类型词退到淡色一列,右侧一列写这件事现在在模型眼里的状态
 // (sent · kernel · covered · cleared · dropped · edited);request 是章节,前面空一行。
 // 筛选是数字页签;详情先给按字段排版的一页,JSON 在第二页,第三页写它在投影里后来怎么了。全部纯函数。
+
 import { join } from "node:path";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { estimateTokens, eventTokens } from "../src/context.js";
@@ -28,6 +29,7 @@ import {
   modelOperationLabel,
   pctOf,
 } from "./inspector-format.js";
+import { keyLabel } from "./keybindings.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
 
@@ -751,7 +753,9 @@ export function eventViewLines(
         );
       out.push(
         "",
-        c.faint("the full body is in Ctrl+R → the request's sent and wire JSON sections"),
+        c.faint(
+          `the full body is in ${keyLabel("app.inspector")} → the request's sent and wire JSON sections`,
+        ),
       );
       break;
     case "request/usage":
@@ -1001,8 +1005,8 @@ export function projectionLines(
         "",
         c.soft(
           e.body
-            ? "Its body is the saved request input witness; Ctrl+R rebuilds it from that witness."
-            : "Its body is the projection of every event before it; Ctrl+R rebuilds it byte for byte.",
+            ? `Its body is the saved request input witness; ${keyLabel("app.inspector")} rebuilds it from that witness.`
+            : `Its body is the projection of every event before it; ${keyLabel("app.inspector")} rebuilds it byte for byte.`,
         ),
       );
     }
@@ -1060,6 +1064,11 @@ export function projectionLines(
       out.push(
         `${c.soft("edit".padEnd(12))} ${c.ink(`#${k2} · ${x.field} · ${estimateTokens(x.field === "system" ? systemText(x.value) : x.value)} tok${x.note ? ` · ${x.note}` : ""}`)}`,
       );
-  out.push("", c.faint("The event itself never changes; Ctrl+E shows the projection it feeds."));
+  out.push(
+    "",
+    c.faint(
+      `The event itself never changes; ${keyLabel("app.context")} shows the projection it feeds.`,
+    ),
+  );
   return out;
 }

@@ -246,6 +246,8 @@ export type KernelConfig = {
   projectExtensionTrust?: Record<string, true>;
   /** 已声明的包:来源字符串,或带按类型筛选的对象。内容由 clarook packages 安装。 */
   packages?: PackageDeclaration[];
+  /** 按键:动作标识映射到一个键或一组键,空列表停用。动作表在 cli/keybindings.ts。 */
+  keybindings?: Record<string, string | string[]>;
   /** fetch 工具的请求预算:超时、字节上限、重定向次数。 */
   fetch?: {
     timeoutMs?: number;

@@ -6,6 +6,7 @@ import { errorMessage } from "../src/providers/errors.js";
 import { bootstrap, DEFAULT_CONFIG_PATH, parseCommonArgs, USAGE } from "./bootstrap.js";
 import { extensionOptionsHelp, resolveExtensionArgs } from "./extension-options.js";
 import { importExtensionModules, type LoadedExtensionModule } from "./extensions.js";
+import { applyKeybindings, resolveKeybindings } from "./keybindings.js";
 import { applyTheme, resolveTheme } from "./theme.js";
 import { startTuiSession } from "./tui-session.js";
 import { checkForUpdate, UPDATE_COMMAND } from "./update-check.js";
@@ -106,9 +107,10 @@ try {
     }
   }
   if (boot.configCreated) console.log(`config template created: ${DEFAULT_CONFIG_PATH}`);
-  // 色板在画出第一行之前定下;名称未知时在进入界面前报错。
+  // 色板与按键在画出第一行之前定下;配置有错时在进入界面前报错。
   try {
     applyTheme(resolveTheme(args.theme ?? "dark", join(clarookHome(), "themes")));
+    applyKeybindings(resolveKeybindings(boot.config.keybindings));
   } catch (error) {
     console.error(errorMessage(error));
     process.exit(2);

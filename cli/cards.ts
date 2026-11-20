@@ -1,4 +1,5 @@
 import { contentText } from "../src/tool-result.js";
+import { actionKeys, keyLabel, pairLabel } from "./keybindings.js";
 // 主屏的文字:直印的对话流。原则是"安静的流,响的变化":用户消息、回复、调用、结果直接印,记账不进正文;
 // 只有上下文发生了别的工具看不见的事(前缀被重算、压缩、消息被编辑、缓存命中率掉、窗口是假设值)才多出一行说明。
 // 版式:两列标记列(› 用户,» 调用,└ 结果,· 思考与说明,≈ 上下文变化,✎ 编辑,✗ 失败,≡ 折起的步),
@@ -33,7 +34,7 @@ export function compactionDecisionText(
     "input-changed": "summary input changed while waiting",
     failed: `post-turn summary failed${e.error ? `: ${e.error}` : ""}`,
   }[e.reason];
-  return `compact unchanged: ${reason} · ${e.images ? "images kept, visual tokens unknown · Ctrl+E edit" : "context kept"}`;
+  return `compact unchanged: ${reason} · ${e.images ? `images kept, visual tokens unknown · ${keyLabel("app.context")} edit` : "context kept"}`;
 }
 
 export function firstLine(s: string, max = 60): string {
@@ -231,7 +232,7 @@ export function changeNote(input: ChangeInput): string | undefined {
     note(
       edited.length > 0 ? c.jin(G.edited) : c.jin(G.compact),
       c.jin(parts.join(" · ")),
-      `→ ${recomputed} after prefix · unchanged ≈${fmtTok(tokensOf(messages, keep))} tok · Ctrl+E`,
+      `→ ${recomputed} after prefix · unchanged ≈${fmtTok(tokensOf(messages, keep))} tok · ${keyLabel("app.context")}`,
     ),
   );
   return lines.join("\n");
@@ -392,7 +393,7 @@ export function errorCardLines(
 export function firstRunLines(): string[] {
   return [
     c.faint(
-      "Ask anything · @path attaches a file · /settings agent setup · Ctrl+K palette · /help",
+      `Ask anything · @path attaches a file · /settings agent setup · ${keyLabel("app.palette")} palette · /help`,
     ),
   ];
 }
@@ -411,23 +412,36 @@ export function shortcutLines(): string[] {
   return [
     c.soft("Shortcuts"),
     k("Enter", "send; while running, queue as steering"),
-    k("Alt+Enter", "follow-up after the current turn"),
+    k(keyLabel("app.message.followUp"), "follow-up after the current turn"),
     k("Shift+Enter", "new line"),
-    k("Alt+V", "paste clipboard image; Ctrl+V if terminal forwards it"),
-    k("Alt+I", "inspect or remove draft images"),
-    k("Esc", "close view / return live / interrupt"),
+    k(
+      actionKeys("app.clipboard.pasteImage").length > 1
+        ? keyLabel("app.clipboard.pasteImage", 1)
+        : keyLabel("app.clipboard.pasteImage"),
+      actionKeys("app.clipboard.pasteImage").length > 1
+        ? `paste clipboard image; ${keyLabel("app.clipboard.pasteImage")} if terminal forwards it`
+        : "paste clipboard image",
+    ),
+    k(keyLabel("app.images"), "inspect or remove draft images"),
+    k(keyLabel("app.interrupt"), "close view / return live / interrupt"),
     k("↑↓ / Enter", "select and confirm menu actions; numbers select only"),
     k("←→", "select settings actions or inspector sessions and sections"),
-    k("Ctrl+K", "search commands, models, skills and templates"),
+    k(keyLabel("app.palette"), "search commands, models, skills and templates"),
     k("PgUp PgDn", "page through transcript in fullscreen mode"),
-    k("Shift+PgUp PgDn", "select request · Enter folds or unfolds"),
+    k(
+      pairLabel("app.request.previous", "app.request.next", " "),
+      "select request · Enter folds or unfolds",
+    ),
     k("Ctrl+↑ ↓", "jump between user prompts"),
-    k("Ctrl+G", "edit draft in external editor"),
-    k("Ctrl+E", "context workbench · inspect or edit messages"),
-    k("Ctrl+R", "selected request's received content, or request list · Tab switches views"),
-    k("Ctrl+O", "fold results · cycle sub-agent views"),
-    k("Ctrl+T", "expand or collapse thinking"),
-    k("Ctrl+C", "confirm exit"),
+    k(keyLabel("app.editor.external"), "edit draft in external editor"),
+    k(keyLabel("app.context"), "context workbench · inspect or edit messages"),
+    k(
+      keyLabel("app.inspector"),
+      "selected request's received content, or request list · Tab switches views",
+    ),
+    k(keyLabel("app.tools.expand"), "fold results · cycle sub-agent views"),
+    k(keyLabel("app.thinking.toggle"), "expand or collapse thinking"),
+    k(keyLabel("app.quit"), "confirm exit"),
     k("@path", "attach a file to the message"),
     k("/help", "all commands"),
   ];

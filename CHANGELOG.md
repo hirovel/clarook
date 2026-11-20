@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Configurable keys: a `keybindings` map in the config rebinds or disables the 15 application actions and the editor's `tui.*` actions; `/help keys` lists current bindings, on-screen hints follow them, and invalid maps stop startup with a message.
 - Themes: a `theme` setting with built-in `dark`, `light` and `auto`, and custom palettes in `~/.clarook/themes/NAME.json`.
 - Packages: `clarook packages install|remove|list|update` installs extensions, skills and prompt templates as one unit from npm, git or a local directory.
 - `ctx.session` gains `setActiveTools`, `shutdown`, `getSettings` and `editMessage`. An extension can replace a reply as it ends while the journal keeps the original.

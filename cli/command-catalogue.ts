@@ -67,8 +67,8 @@ export const COMMANDS: Command[] = [
     name: "shell",
     description: "Prepare a shell command; choose whether its output enters context",
   },
-  { name: "stop", description: "Interrupt the running turn (Esc does the same)" },
-  { name: "quit", description: "Quit (Ctrl+C asks first)" },
+  { name: "stop", description: "Interrupt the running turn" },
+  { name: "quit", description: "Quit" },
 ];
 
 export type CommandEntry = Command &

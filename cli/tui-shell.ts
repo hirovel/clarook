@@ -1,4 +1,5 @@
 // 用户终端入口:只解释前缀,不展开技能、附件或 @路径。执行和原始输出沿既有管线。
+import { keyLabel } from "./keybindings.js";
 import { c } from "./theme.js";
 import { DEFAULT_TIMEOUT_S } from "./tools/bash.js";
 import { Block } from "./tui-block.js";
@@ -117,4 +118,5 @@ export async function runUserShell(
   }
 }
 
-export const SHELL_HELP = `!command: include command and result in the next context; !!command: show and save without adding to context. /shell prepares Shell input. Halfwidth ! and fullwidth ！ prefixes both work, including pasted commands. Shift+Tab switches scope; idle Esc keeps the text and returns to chat. Enter runs while idle, without an API request. Esc interrupts running work; timeout ${DEFAULT_TIMEOUT_S}s. Each command starts fresh from the project directory; cd applies only to that command. Interactive programs requiring terminal input are not supported.`;
+export const shellHelp = () =>
+  `!command: include command and result in the next context; !!command: show and save without adding to context. /shell prepares Shell input. Halfwidth ! and fullwidth ！ prefixes both work, including pasted commands. ${keyLabel("app.shell.scope")} switches scope; idle ${keyLabel("app.interrupt")} keeps the text and returns to chat. Enter runs while idle, without an API request. ${keyLabel("app.interrupt")} interrupts running work; timeout ${DEFAULT_TIMEOUT_S}s. Each command starts fresh from the project directory; cd applies only to that command. Interactive programs requiring terminal input are not supported.`;

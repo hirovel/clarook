@@ -2,6 +2,7 @@
 // 系统提示词与工具定义是前两行;摘要后面折一行"被覆盖的消息";被丢弃的消息淡显在原位;
 // 上次请求相同前缀到哪一条,就在那条下面画一条线,改动发生在线上方时线上移变金。
 // 全部是纯函数:输入是事件、上次发出的消息、工具定义;没有自己的状态,每次事件到达重画一遍。
+
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import {
   type ContextSize,
@@ -29,6 +30,7 @@ import { compactionChanges, compactionSourceLines } from "./inspector-compaction
 import { type CompositionRow, compositionRows } from "./inspector-composition.js";
 import { eventSummary } from "./inspector-events.js";
 import { fmtTok } from "./inspector-format.js";
+import { keyLabel } from "./keybindings.js";
 import { SECTION_LABELS } from "./prompt.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
@@ -588,7 +590,7 @@ export function coveredLines(
 ): string[] {
   const out: string[] = [
     c.faint(
-      `${r.count} effective messages (≈${fmtTok(r.tok)} text tok) were replaced by compaction #${r.compaction}. Raw originals remain in Events; Ctrl+R → compactions compares input and summary.`,
+      `${r.count} effective messages (≈${fmtTok(r.tok)} text tok) were replaced by compaction #${r.compaction}. Raw originals remain in Events; ${keyLabel("app.inspector")} → compactions compares input and summary.`,
     ),
     "",
   ];

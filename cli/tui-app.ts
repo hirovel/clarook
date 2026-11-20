@@ -55,7 +55,7 @@ import { DEFAULT_RESULT_VIEWS, firstRunLines, thinkingLines } from "./cards.js";
 import { type ClipboardInput, imageFromPath, readClipboardInput } from "./clipboard-input.js";
 import { commandCatalogue } from "./command-catalogue.js";
 import { ExtensionEditor } from "./extension-editor.js";
-import { EXTENSION_KEYS, ExtensionUIHost } from "./extension-ui.js";
+import { ExtensionUIHost } from "./extension-ui.js";
 import {
   commandContext,
   type EntryRenderer,
@@ -68,6 +68,7 @@ import {
 import { editDraftExternally } from "./external-editor.js";
 import { RequestInspector, type SessionSource } from "./inspector.js";
 import { fmtTok } from "./inspector-format.js";
+import { extensionKeys, pressed } from "./keybindings.js";
 import type { McpServerStatus } from "./mcp/bridge.js";
 import type { McpPolicyAccess } from "./mcp/policy.js";
 import { type ModelChoice, type ModelSettings, prepareChoice } from "./model-settings.js";
@@ -936,7 +937,7 @@ export function createTuiApp(
   try {
     const shortcutKeys = new Set<string>();
     const reserved = new Set(
-      Object.values(EXTENSION_KEYS)
+      Object.values(extensionKeys())
         .flat()
         .map((key) => key.toLowerCase()),
     );
@@ -1113,10 +1114,10 @@ export function createTuiApp(
         !approval.overlay &&
         !quitPrompt &&
         !exiting &&
-        !matchesKey(data, Key.ctrl("c")) &&
-        !matchesKey(data, Key.ctrl("s"))
+        !pressed(data, "app.quit") &&
+        !pressed(data, "app.save")
       ) {
-        const protectedInput = Object.values(EXTENSION_KEYS)
+        const protectedInput = Object.values(extensionKeys())
           .flat()
           .some((key) => matchesKey(data, key));
         const result =
@@ -1137,11 +1138,11 @@ export function createTuiApp(
         !approval.overlay &&
         !ctx.dialog.overlay
       ) {
-        if (!ctx.extensionUI?.hasDialog && matchesKey(data, Key.ctrl("g"))) {
+        if (!ctx.extensionUI?.hasDialog && pressed(data, "app.editor.external")) {
           void editDraft();
           return { consume: true };
         }
-        if (matchesKey(data, Key.ctrl("v")) || matchesKey(data, Key.alt("v"))) {
+        if (pressed(data, "app.clipboard.pasteImage")) {
           void pasteInput(deps.readClipboard ?? readClipboardInput);
           return { consume: true };
         }
@@ -1153,7 +1154,7 @@ export function createTuiApp(
           }
           return { data: `\x1b[200~${cleanPasteText(pasted)}\x1b[201~` };
         }
-        if (matchesKey(data, Key.alt("i"))) {
+        if (pressed(data, "app.images")) {
           let selected = 0;
           ctx.dialog.open({
             invalidate() {},
@@ -1192,7 +1193,7 @@ export function createTuiApp(
           return { consume: true };
         }
       }
-      if (matchesKey(data, Key.ctrl("s"))) {
+      if (pressed(data, "app.save")) {
         if (!exiting && !quitPrompt && ctx.dialog.component instanceof LoginDialog) {
           ctx.dialog.component.handleInput(data);
           return { consume: true };
@@ -1201,7 +1202,7 @@ export function createTuiApp(
         tui.requestRender();
         return { consume: true };
       }
-      if (matchesKey(data, Key.ctrl("c"))) {
+      if (pressed(data, "app.quit")) {
         // 已开始收尾时复用宿主的幂等关闭请求,不另开确认或强退。
         if (exiting) ctx.exit();
         else askToQuit();
@@ -1224,13 +1225,13 @@ export function createTuiApp(
         ctx.dialog.component.handleInput(data);
         return { consume: true };
       }
-      if (matchesKey(data, Key.ctrl("k"))) {
+      if (pressed(data, "app.palette")) {
         if (ctx.inspector.overlay || (approval.overlay && !approval.origin)) return undefined;
         if (ctx.dialog.overlay) ctx.dialog.close();
         else openPalette(ctx);
         return { consume: true };
       }
-      if (matchesKey(data, Key.ctrl("r"))) {
+      if (pressed(data, "app.inspector")) {
         if (approval.overlay || ctx.dialog.overlay) return undefined;
         if (ctx.inspector.overlay) ctx.inspector.close();
         else {
@@ -1242,7 +1243,7 @@ export function createTuiApp(
         }
         return { consume: true };
       }
-      if (matchesKey(data, Key.ctrl("e"))) {
+      if (pressed(data, "app.context")) {
         if (approval.overlay || ctx.dialog.overlay) return undefined;
         // Ctrl+E:上下文工作台。账簿光标停在某一步时,落在那一步的消息上;再按一次关。
         if (ctx.inspector.overlay && inspector.currentMode === "composition") {
@@ -1267,12 +1268,12 @@ export function createTuiApp(
         editor.onSubmit?.(editor.getExpandedText());
         return { consume: true };
       }
-      if (matchesKey(data, "shift+tab") && shellDraft(ctx)) {
+      if (pressed(data, "app.shell.scope") && shellDraft(ctx)) {
         toggleShellScope(ctx);
         return { consume: true };
       }
       if (
-        matchesKey(data, Key.escape) &&
+        pressed(data, "app.interrupt") &&
         !work.busy &&
         !editor.isShowingAutocomplete() &&
         shellDraft(ctx)
@@ -1281,7 +1282,7 @@ export function createTuiApp(
         tui.requestRender();
         return { consume: true };
       }
-      if (matchesKey(data, Key.alt("enter"))) {
+      if (pressed(data, "app.message.followUp")) {
         if (ctx.inputReading) {
           ctx.note(c.soft("Preparing paste; send after it appears."));
           return { consume: true };
@@ -1295,13 +1296,13 @@ export function createTuiApp(
         } else void submit(ctx, text, { deliverAs: "followUp" });
         return { consume: true };
       }
-      if (matchesKey(data, Key.ctrl("o"))) {
+      if (pressed(data, "app.tools.expand")) {
         toggleFold(ctx);
         return { consume: true };
       }
       // 翻页归终端引擎;请求选择使用修饰键,不覆盖正文阅读或菜单翻页。
-      if (matchesKey(data, "shift+pageUp") || matchesKey(data, "shift+pageDown")) {
-        selectStep(ctx, matchesKey(data, "shift+pageUp") ? -1 : 1);
+      if (pressed(data, "app.request.previous") || pressed(data, "app.request.next")) {
+        selectStep(ctx, pressed(data, "app.request.previous") ? -1 : 1);
         return { consume: true };
       }
       if (
@@ -1315,7 +1316,7 @@ export function createTuiApp(
         return { consume: true };
       }
       if (
-        matchesKey(data, Key.escape) &&
+        pressed(data, "app.interrupt") &&
         !editor.isShowingAutocomplete() &&
         (ctx.view.selectedStep !== undefined || (scroll && !scroll.isFollowingEnd))
       ) {
@@ -1324,11 +1325,11 @@ export function createTuiApp(
         tui.requestRender();
         return { consume: true };
       }
-      if (matchesKey(data, Key.ctrl("t"))) {
+      if (pressed(data, "app.thinking.toggle")) {
         toggleReasoning(ctx);
         return { consume: true };
       }
-      if (matchesKey(data, Key.escape) && work.busy && !editor.isShowingAutocomplete()) {
+      if (pressed(data, "app.interrupt") && work.busy && !editor.isShowingAutocomplete()) {
         work.interrupt();
         return { consume: true };
       }

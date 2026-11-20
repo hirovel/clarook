@@ -1,6 +1,7 @@
 // 呈现:UI 是事件流的订阅者。每条事件到屏幕的映射都在 render 里;历史回放与新事件走同一个函数。
 // 对话流直印:用户、回复、调用、结果;记账不进正文,只在上下文发生了别的工具看不见的事时多一行说明。
 // 这里还有子 agent 视图、流式回复与思考的增量绘制、折叠/展开两个显示开关。
+
 import { type Component, Container, Markdown, Spacer } from "@earendil-works/pi-tui";
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
 import { history } from "../src/history.js";
@@ -36,6 +37,7 @@ import { extensionView } from "./extension-ui.js";
 import type { ExtensionComponent } from "./extension-ui-types.js";
 import { compareInputs, requestSnapshot, unchangedTextPrefix } from "./input-comparison.js";
 import { fmtMs, fmtTok, modelOperationLabel } from "./inspector-format.js";
+import { keyLabel } from "./keybindings.js";
 import { PROMPT_MARK } from "./terminal-extras.js";
 import { c, G, markdownTheme } from "./theme.js";
 import {
@@ -140,7 +142,9 @@ export function toggleFold(ctx: TuiContext): void {
       ? `; sub-agents: ${v.childMode === "tail" ? "tail" : v.childMode === "all" ? "all" : "progress only"}`
       : "";
   ctx.note(
-    c.faint(`· tool results ${v.foldResults ? "folded (Ctrl+O to unfold)" : "unfolded"}${kids}`),
+    c.faint(
+      `· tool results ${v.foldResults ? `folded (${keyLabel("app.tools.expand")} to unfold)` : "unfolded"}${kids}`,
+    ),
   );
 }
 
@@ -150,7 +154,11 @@ export function toggleReasoning(ctx: TuiContext): void {
   for (const r of v.reasoningNodes) r.node.setText(ctx.renderReasoning(r.text, r.kind));
   if (v.reasoningView) v.reasoningView.setText(ctx.renderReasoning(v.reasoningBuffer));
   ctx.note(
-    c.faint(v.showReasoning ? "· thinking expanded" : "· thinking collapsed to one line (Ctrl+T)"),
+    c.faint(
+      v.showReasoning
+        ? "· thinking expanded"
+        : `· thinking collapsed to one line (${keyLabel("app.thinking.toggle")})`,
+    ),
   );
 }
 
@@ -350,7 +358,11 @@ export class ChildView {
     this.progress.setText(guide() + head);
     let body: string;
     if (mode === "progress" || (!this.running && mode !== "all")) {
-      body = guide() + c.faint(`sub-session ${this.lines.length} lines · Ctrl+O to expand`);
+      body =
+        guide() +
+        c.faint(
+          `sub-session ${this.lines.length} lines · ${keyLabel("app.tools.expand")} to expand`,
+        );
     } else if (mode === "all") {
       const context =
         original?.scope === "taskOnly"
@@ -377,7 +389,7 @@ export class ChildView {
         ...details.map((line) => guide() + c.faint(plainDisplayText(line).replace(/[\n\t]/g, " "))),
         guide() +
           c.faint(
-            "Scope names can be customized. Ctrl+R inspects actual requests; select this sub-session.",
+            `Scope names can be customized. ${keyLabel("app.inspector")} inspects actual requests; select this sub-session.`,
           ),
         this.lines.length > 0 ? this.lines.join("\n") : guide() + c.faint("(no output yet)"),
       ].join("\n");
@@ -387,7 +399,12 @@ export class ChildView {
       const tail = this.lines.slice(-CHILD_TAIL);
       const more =
         this.lines.length > CHILD_TAIL
-          ? [guide() + c.faint(`… ${this.lines.length} lines in the sub-session · Ctrl+O for all`)]
+          ? [
+              guide() +
+                c.faint(
+                  `… ${this.lines.length} lines in the sub-session · ${keyLabel("app.tools.expand")} for all`,
+                ),
+            ]
           : [];
       body = [...tail, ...more].join("\n") || guide() + c.faint("(no output yet)");
     }
@@ -983,7 +1000,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
         new Block(
           c.faint("  ↳ ") +
             callLine(e.call.name, formatArgs(e.call.args, { cwd })) +
-            c.faint(" · nested · Ctrl+O output"),
+            c.faint(` · nested · ${keyLabel("app.tools.expand")} output`),
         ),
       );
       break;
@@ -1063,7 +1080,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       ctx.note(
         c.soft(
           `· edited event #${e.target}.${e.field}${e.field === "content" && e.block !== undefined ? `[${e.block}]` : ""} (${(e.field === "system" ? systemText(e.value) : e.value).length} chars)`,
-        ) + c.faint("\n  original kept · Ctrl+E current context"),
+        ) + c.faint(`\n  original kept · ${keyLabel("app.context")} current context`),
       );
       break;
     case "context/drop": {
@@ -1074,7 +1091,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
           : "";
       ctx.note(
         c.soft(`· dropped event #${e.target}${results}`) +
-          c.faint("\n  original kept · Ctrl+E current context"),
+          c.faint(`\n  original kept · ${keyLabel("app.context")} current context`),
       );
       break;
     }

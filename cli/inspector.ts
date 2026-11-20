@@ -6,6 +6,7 @@
 //   会话切换  通过可见操作切换主会话与子 agent 会话,以上视图作用在选中的数组上
 // 行数爆炸由视口与按键控制,不靠删内容:任何一字节都能翻到。
 // 本文件只剩覆盖层组件 RequestInspector:模式、选中、滚动、按键、行缓存;各视图的行由上面的模块算。
+
 import {
   type Component,
   Key,
@@ -87,6 +88,7 @@ import {
   workbenchHeader,
   workbenchLine,
 } from "./inspector-workbench.js";
+import { keyLabel } from "./keybindings.js";
 import type { RecordingSection, RequestRecording } from "./session-records.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
@@ -1058,7 +1060,7 @@ export class RequestInspector implements Component {
     const windowStart = (sel: number, total: number, viewport: number) =>
       Math.max(0, Math.min(sel - Math.floor(viewport / 2), total - viewport));
     const sessionLine = this.sessionLine();
-    const focusLine = pad(c.jin("Inspector · Ctrl+R returns to draft"));
+    const focusLine = pad(c.jin(`Inspector · ${keyLabel("app.inspector")} returns to draft`));
     const withSession = (head: string[]) => [
       head[0] as string,
       focusLine,
@@ -1202,7 +1204,7 @@ export class RequestInspector implements Component {
         pad(
           group
             ? c.soft("Log record · not in current input")
-            : c.jin("Inspector · Ctrl+R returns to draft"),
+            : c.jin(`Inspector · ${keyLabel("app.inspector")} returns to draft`),
         ),
         pad(this.tabs(EVENT_SECTIONS, this.eventSection, inner)),
         pad(rule),
