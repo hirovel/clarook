@@ -530,6 +530,8 @@ Responses 适配器提供可选的 `provider.compact(input, options)` 和 `compa
 
 下列命令会改变运行中的会话。改动记入会话日志，不改写已保存的默认配置。
 
+`clarook rpc --resume FILE` 与 `clarook once --resume FILE` 沿用该会话记录的模型、思考级别和队列模式。命令行给出的值，或命令行指定的预设里的值优先；实际恢复了哪些项会写到标准错误。审批设置和扩展清单不从日志恢复。
+
 | 命令 | 字段 | 说明 |
 |---|---|---|
 | `get_available_models` | | `models`：`provider` 与 `id` |

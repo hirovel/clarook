@@ -27,7 +27,7 @@ import { prepareChoice } from "./model-settings.js";
 import { runRpcProtocol } from "./rpc-protocol.js";
 import { sessionCommands } from "./rpc-session.js";
 import { prepareSessionRuntime } from "./session-runtime.js";
-import { recordSessionSetup } from "./session-setup.js";
+import { recordSessionSetup, withResumedSetup } from "./session-setup.js";
 
 export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   const rpc = mode === "rpc";
@@ -47,6 +47,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   // 协议单独持有原 stdout 写入；扩展在模块导入或工具执行时打印的诊断走 stderr。
   const wire = rpc ? rpcOutput() : undefined;
   const boot = bootstrap();
+  const explicit = args;
   let preparedExtensions: readonly LoadedExtensionModule[] | undefined;
   try {
     args = boot.resolve(args);
@@ -75,6 +76,21 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   let choice: ReturnType<typeof boot.choose>;
   const session = openSession(args, sessionsDir(boot.config));
   const { log, sessionFile } = session;
+  // 恢复:显式参数 > 会话记录 > 默认值。准备阶段会按同一规则重新解析 argv。
+  const resolveArgs: typeof boot.resolve = session.resumed
+    ? (input) => boot.resolve(withResumedSetup(input, boot.config.presets, log.events).args)
+    : boot.resolve;
+  if (session.resumed) {
+    try {
+      const resumed = withResumedSetup(explicit, boot.config.presets, log.events);
+      args = boot.resolve(resumed.args);
+      if (resumed.restored.length)
+        console.error(`Restored from session: ${resumed.restored.join(", ")}`);
+    } catch (err) {
+      console.error(errorMessage(err));
+      process.exit(2);
+    }
+  }
   const sessions = new TaskSessions(log);
   // 事件流输出(--events):每条事件一行 JSON,与会话文件逐字节相同;给外部程序订阅内核的全部状态变化。
   if (!rpc && args.events) log.subscribe((e) => process.stdout.write(`${JSON.stringify(e)}\n`));
@@ -253,6 +269,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       },
       boot: {
         ...boot,
+        resolve: resolveArgs,
         choose(model, providers) {
           try {
             return boot.choose(model, providers);

@@ -99,3 +99,29 @@ export function withCurrentDisplay(values: Preset, current: Preset): Preset {
   for (const key of DISPLAY_KEYS) values = setSetting(values, key, getSetting(current, key));
   return values;
 }
+
+const RESUMED_KEYS = ["model", "effort", "steeringMode", "followUpMode"] as const;
+
+/**
+ * 无界面恢复时把会话记下的模型、思考级别与队列模式补进尚未指定的参数。
+ * 命令行与显式预设优先;只取这四项,不从日志恢复审批、扩展清单等带权限含义的设置。
+ */
+export function withResumedSetup<
+  A extends { preset?: string } & { [K in (typeof RESUMED_KEYS)[number]]?: unknown },
+>(
+  args: A,
+  presets: Record<string, Preset> | undefined,
+  events: readonly AgentEvent[],
+): { args: A; restored: string[] } {
+  const saved = restoreSessionSetup(events, {}).setup.values;
+  const preset = args.preset ? presets?.[args.preset] : undefined;
+  const out = { ...args };
+  const restored: string[] = [];
+  for (const key of RESUMED_KEYS) {
+    const value = getSetting(saved, key);
+    if (args[key] !== undefined || preset?.[key] !== undefined || value == null) continue;
+    (out as Record<string, unknown>)[key] = value;
+    restored.push(`${key} ${String(value)}`);
+  }
+  return { args: out, restored };
+}

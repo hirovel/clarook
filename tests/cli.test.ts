@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
-import { restoreSessionSetup, withCurrentDisplay } from "../cli/session-setup.js";
+import { restoreSessionSetup, withCurrentDisplay, withResumedSetup } from "../cli/session-setup.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { deriveMessages } from "../src/messages.js";
@@ -803,6 +803,41 @@ export default async ({log})=>{log.append(${trigger});await new Promise(resolve=
       false,
     );
     expect(restored.setup.tools).toContain("read");
+
+    // 恢复:未指定的思考级别取会话记录,命令行给出的仍然优先;审批等带权限含义的设置不从日志取。
+    const lastEffort = () =>
+      EventLog.load(sessionFile)
+        .events.filter((event) => event.type === "request")
+        .at(-1)?.effort;
+    for (const [flags, effort] of [
+      [[], "low"],
+      [["--effort", "high"], "high"],
+    ] as const) {
+      const resumed = await run(RUN, ["继续", "--json", "--resume", sessionFile, ...flags], {
+        cwd: project,
+        env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
+      });
+      expect(resumed.code, resumed.stderr).toBe(0);
+      expect(resumed.stderr.includes("effort low")).toBe(effort === "low");
+      expect(lastEffort()).toBe(effort);
+    }
+    expect(
+      withResumedSetup({ preset: "careful" }, { careful: { effort: "max" } }, [
+        ...events,
+        {
+          type: "ext/event",
+          at: "t",
+          source: "setup",
+          kind: "setting",
+          payload: { key: "approve", value: "all", scope: "session" },
+        },
+      ]).args,
+    ).toEqual({
+      preset: "careful",
+      model: "fake/m",
+      steeringMode: "one-at-a-time",
+      followUpMode: "one-at-a-time",
+    });
 
     const firstInput = join(tmp, "first-input.mjs");
     const secondInput = join(tmp, "second-input.mjs");

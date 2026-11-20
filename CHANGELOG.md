@@ -116,6 +116,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- `once --resume` and `rpc --resume` now continue with the model, thinking level and queue modes recorded in the session. Command-line values and an explicitly named preset still win. Previously these runs used only the command line and saved defaults.
 - Limit generated remote MCP tool names to 64 characters using the existing stable hash suffix; preserve legal short names, original remote filters and saved history. Literal rules using old long generated names need updating. Replace the typed `/inspect mcp` section with the canonical `/mcp` command. Share lossless JSON snapshot validation between router state and MCP registration.
 
 - Separate Agent queue admission from activity completion: make `prompt` idle-only, reject old queue options and use synchronous `enqueue` acknowledgements. Require `onContinuationError` for automatic successor failures, including initialization before the first message. Keep the initial activity's original rejection while eligible pending work starts a new activity; preserve cancellation and paused-input rules. Migrate callers without compatibility aliases.
