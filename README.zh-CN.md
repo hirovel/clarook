@@ -355,6 +355,8 @@ export default () => ({
 
 `ctx.sendMessage({ customType, text, display, images?, details? }, options)` 接纳发往现有事件日志的自定义消息；文字和图片投影为 user 内容，显示详情不进入模型。缺省发送**不启动模型回合**，只有显式 `{ triggerTurn: true }` 才请求运行，可配 `deliverAs: "steer" | "followUp" | "nextTurn"`。`ctx.appendEntry(kind, payload)` 只记录扩展元数据，不进入模型。返回按 `customType` 索引的 `messageRenderers`、按 `kind` 索引的 `entryRenderers` 可把这些事实画成组件；消息 renderer 同样有 state、原组件与主动重画。恢复后未知自定义消息仍显示默认正文，`display: false` 只隐藏界面行。纯 UI setter 不增加消息事实。 工作运行中，消息只在完整工具交换的安全边界写成事实。待投递扩展消息不属于用户草稿，重启不会补投。`nextTurn` 即使带 `triggerTurn: true` 也等待下一次明确输入。停止、限制、导航和来源实例释放会取消其未投递消息。
 
+想在一轮结束前让它继续，可在 `onEvent` 里等最终回答（不带工具调用的 `assistant/message`），然后调用 `ctx.sendMessage(message, { deliverAs: "followUp", triggerTurn: true })`。这一轮会在回合边界交付它并继续运行。请用自己的标记控制续跑次数。
+
 `ctx.session` 读取并控制当前会话。`isIdle()`、`hasPendingMessages()`、`signal()`、`getModel()`、`getThinkingLevel()`、`getSessionName()`、`getActiveTools()`、`getAllTools()`、`getCommands()`、`getSystemPrompt()`、`getContextUsage()` 读取已有状态。`waitForIdle()` 在工作结束时完成，`abort()` 中断当前工作，`compact(instructions?)` 在空闲时执行一次手动压缩。`setModel(provider, id)`（仅根会话，且需空闲）、`setThinkingLevel(level)`、`setSessionName(name)`、`setLabel(position, label)` 留下与终端界面相同的日志记录，可用 `onEvent` 观察。`sendUserMessage(text, { deliverAs? })` 代用户发言：运行中进入队列，必须给出 `deliverAs: "steer"` 或 `"followUp"`；空闲时按 `triggerTurn` 的同一规则开始一轮。日志会记下是哪个扩展发送的。文本按字面发送，不展开模板或技能。扩展所属会话结束后这些调用会抛错。
 
 `ctx.registerTool(tool)` 在会话准备完成后新增或更新该扩展自己的工具，`ctx.unregisterTool(name)` 将其撤回；模型在下一次请求看到变化。与内置工具或其他来源同名的登记会被拒绝，扩展释放时它登记的工具自动撤回。启动时就有的工具仍从工厂返回。`ctx.events.emit(channel, data)` 与 `ctx.events.on(channel, handler)`（返回取消订阅函数）在同一会话的扩展之间传递进程内信号。这些信号不写日志；出错的订阅者会被记录，不影响其他订阅者。

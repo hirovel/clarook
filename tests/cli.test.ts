@@ -1091,6 +1091,26 @@ export default async ({log})=>{log.append(${trigger});await new Promise(resolve=
       text: "收到:input FIRST SECOND",
       requests: 1,
     });
+    // 收尾前续跑:扩展看到不带工具调用的回答时排入一条要求继续的跟进消息,同一轮在回合边界接着处理它。
+    const settle = join(tmp, "before-settle.mjs");
+    writeFileSync(
+      settle,
+      `export default (ctx) => { let asked = false; return { onEvent(event) {
+        if (event.type !== "assistant/message" || event.toolCalls.length || asked) return;
+        asked = true;
+        ctx.sendMessage({ customType: "verify", text: "verify the result", display: true }, { deliverAs: "followUp", triggerTurn: true });
+      } }; };`,
+    );
+    const settled = await run(RUN, ["finish", "--json", "--extension", settle], {
+      cwd: project,
+      env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
+    });
+    expect(settled.code, settled.stderr).toBe(0);
+    expect(JSON.parse(settled.stdout)).toMatchObject({
+      text: expect.stringMatching(/Extension message: "verify"[\s\S]*verify the result$/),
+      requests: 2,
+      steps: 2,
+    });
     const beforeHandled = model.calls;
     const handled = await run(
       RUN,
