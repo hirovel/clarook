@@ -527,6 +527,18 @@ A client that connects to a resumed session, or reconnects mid-session, can read
 
 `sessionId`, `sessionName` and `thinkingLevel` are omitted when unset. `userMessages` counts typed inputs; `totalMessages` counts every message in the model context.
 
+These commands change the running session. They are recorded in the session journal and never rewrite your saved defaults.
+
+| Command | Fields | Notes |
+|---|---|---|
+| `get_available_models` | | `models`: `provider` and `id` pairs |
+| `set_model` | `provider`, `modelId` | Rejected while work is running, for a model outside the list, or when the provider has no key |
+| `get_available_thinking_levels` | | `levels` the current model declares, or all six when it declares none |
+| `set_thinking_level` | `level`: `off`, `low`, `medium`, `high`, `xhigh`, `max`, or `auto` to stop sending one | Applies from the next request |
+| `set_steering_mode`, `set_follow_up_mode` | `mode`: `all` or `one-at-a-time` | |
+| `clear_queue` | | Returns the removed `steering` and `followUp` texts. Messages queued by extensions stay |
+| `compact` | `customInstructions` (optional) | Rejected while work is running; send `abort` first. Responds when compaction ends with `summary`, `tokensBefore`, `coversFrom`, `coversUpTo` and `strategy`. A session too short to compact gets `success: false` |
+
 ## Embedded TypeScript SDK
 
 The package root exports a headless host. Supply the model provider, tools and event log from your application.

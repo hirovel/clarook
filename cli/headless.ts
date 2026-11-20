@@ -2,13 +2,13 @@ import { Writable } from "node:stream";
 import { Agent } from "../src/agent.js";
 import { policyApprove } from "../src/approval.js";
 import { usageTotals } from "../src/cost.js";
-import type { AgentEvent } from "../src/events.js";
+import { type AgentEvent, now } from "../src/events.js";
 import type { CompactionConfig, TurnOutcome } from "../src/loop.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { SessionLogOwner } from "../src/session-log-owner.js";
 import type { InputAdmission } from "../src/session-work.js";
 import { SessionWork } from "../src/session-work.js";
-import { getSetting, PRESET_SETTINGS } from "../src/settings.js";
+import { getSetting, PRESET_SETTINGS, setSetting } from "../src/settings.js";
 import { setupSnapshot } from "../src/setup.js";
 import { TaskSessions } from "../src/subagent.js";
 import { expandFileRefs } from "./attachments.js";
@@ -296,7 +296,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     if (fatalDetail) return;
     const approvalCfg = resolveApproval(args, boot.config);
     const resolvedSettings = settingsFromArgs(args);
-    const values = setupSnapshot(PRESET_SETTINGS, (def) => getSetting(resolvedSettings, def.key));
+    let values = setupSnapshot(PRESET_SETTINGS, (def) => getSetting(resolvedSettings, def.key));
     values.model = `${runtime.choice.providerName}/${runtime.choice.model}`;
     values.extensions = [...args.extensions];
     if (typeof approvalCfg === "object") values.approval = structuredClone(approvalCfg);
@@ -413,6 +413,37 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           model: () => ({ id: choice.model, provider: choice.providerName }),
           compacting: () => compacting,
           priceFor,
+          effortLevels: () => choice.effortLevels,
+          models: () => runtime.settings.listModels(),
+          async ready() {
+            await ready;
+            if (closing || shutdown.signal.aborted) throw new Error("RPC session is closing.");
+          },
+          busy: () => input.busy,
+          setModel(name) {
+            const next = runtime.settings.switchModel(name);
+            if (next.unavailable) throw new Error(next.unavailable);
+            agent.setProvider(next.provider);
+            choice = next;
+            if (compaction) compaction.window = next.contextWindow;
+            return {
+              id: next.model,
+              provider: next.providerName,
+              contextWindow: next.contextWindow,
+            };
+          },
+          changed(key, value) {
+            values = setSetting(values, key, value ?? null);
+            log.append({
+              type: "ext/event",
+              at: now(),
+              source: "setup",
+              kind: "setting",
+              payload: { key, value, scope: "session" },
+            });
+            recordSetup();
+          },
+          compact: (instructions) => settle(agent.compact(instructions)),
         }),
         async abort() {
           input.interrupt();

@@ -126,7 +126,7 @@ export async function runRpcProtocol(connection: RpcConnection): Promise<void> {
         default: {
           const run = Object.hasOwn(connection.commands, command) && connection.commands[command];
           if (!run) throw new Error(`Unknown RPC command: ${command}`);
-          return response(run(record));
+          return response(await run(record));
         }
       }
     } catch (error) {

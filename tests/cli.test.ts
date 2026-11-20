@@ -120,9 +120,17 @@ describe("真实入口(子进程)", () => {
     );
     let calls = 0;
     const server = http.createServer((req, res) => {
-      req.resume();
+      let body = "";
+      req.setEncoding("utf8").on("data", (chunk) => {
+        body += chunk;
+      });
       req.on("end", () => {
-        if (++calls === 1) {
+        if (body.includes("context summarization assistant")) {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.end(
+            'data: {"choices":[{"delta":{"content":"## Goal\\nSaved summary"},"finish_reason":null}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+          );
+        } else if (++calls === 1) {
           res.writeHead(400, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: { message: "rejected by test provider" } }));
         } else {
@@ -137,7 +145,7 @@ describe("真实入口(子进程)", () => {
       config,
       JSON.stringify({
         default: "local",
-        defaults: { extensions: [extension], extensionDiscovery: "off" },
+        defaults: { extensions: [extension], extensionDiscovery: "off", preservation: "tokens 1" },
         providers: {
           test: {
             protocol: "openai",
@@ -216,6 +224,16 @@ describe("真实入口(子进程)", () => {
       send("state", "get_state");
       const state = await response("state");
       expect(state.data).toMatchObject({ isStreaming: true, pendingMessageCount: 2 });
+      // 会打断或改写运行中工作的命令在忙时被拒,连接继续;清队列只交回用户输入。
+      send("busy-model", "set_model", { provider: "test", modelId: "local" });
+      await expect(response("busy-model")).resolves.toMatchObject({ success: false });
+      send("busy-compact", "compact");
+      await expect(response("busy-compact")).resolves.toMatchObject({ success: false });
+      send("clear", "clear_queue");
+      expect((await response("clear")).data).toEqual({
+        steering: ["Check the config"],
+        followUp: ["Then add tests"],
+      });
       send("stop", "abort");
       await readUntil(
         () =>
@@ -252,6 +270,25 @@ describe("真实入口(子进程)", () => {
         costStatus: expect.any(String),
       });
 
+      // 设置只改本会话,并留下与界面相同的事实;压缩回执取自日志里新增的那条 compaction。
+      send("level", "set_thinking_level", { level: "high" });
+      await expect(response("level")).resolves.toMatchObject({ success: true });
+      send("mode", "set_steering_mode", { mode: "all" });
+      await expect(response("mode")).resolves.toMatchObject({ success: true });
+      send("typo", "set_model", { provider: "test", modelId: "missing" });
+      await expect(response("typo")).resolves.toMatchObject({ success: false });
+      send("model", "set_model", { provider: "test", modelId: "local" });
+      await expect(response("model")).resolves.toMatchObject({ data: { id: "local" } });
+      send("compact", "compact", { customInstructions: "Keep file names" });
+      const compacted = await response("compact");
+      expect(compacted.data?.summary).toContain("Saved summary");
+      send("changed", "get_state");
+      expect((await response("changed")).data).toMatchObject({
+        thinkingLevel: "high",
+        steeringMode: "all",
+        pendingMessageCount: 0,
+      });
+
       send("end", "prompt", { message: "Close at EOF" });
       await expect(response("end")).resolves.toMatchObject({ data: { disposition: "started" } });
       await readUntil((r) => r.type === "stream" && r.update?.type === "text/delta");
@@ -264,6 +301,18 @@ describe("真实入口(子进程)", () => {
       const log = EventLog.load(String(state.data?.sessionFile));
       expect(log.events.slice(0, all.total)).toEqual(all.entries);
       expect(sessionName(log.events)).toBe("rpc run");
+      expect(
+        log.events.flatMap((e) =>
+          e.type === "ext/event" && e.source === "setup" && e.kind === "setting" ? [e.payload] : [],
+        ),
+      ).toEqual([
+        { key: "effort", value: "high", scope: "session" },
+        { key: "steeringMode", value: "all", scope: "session" },
+        { key: "model", value: "test/local", scope: "session" },
+      ]);
+      expect(log.events.find((e) => e.type === "compaction")).toMatchObject({
+        summary: compacted.data?.summary,
+      });
       expect(log.events.some((e) => e.type === "user/message" && e.text === "Close at EOF")).toBe(
         true,
       );

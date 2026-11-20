@@ -528,6 +528,18 @@ Responses 适配器提供可选的 `provider.compact(input, options)` 和 `compa
 
 `sessionId`、`sessionName`、`thinkingLevel` 未设置时省略。`userMessages` 只数用户输入，`totalMessages` 数模型上下文中的全部消息。
 
+下列命令会改变运行中的会话。改动记入会话日志，不改写已保存的默认配置。
+
+| 命令 | 字段 | 说明 |
+|---|---|---|
+| `get_available_models` | | `models`：`provider` 与 `id` |
+| `set_model` | `provider`、`modelId` | 运行中、模型不在列表内或供应商缺少 key 时拒绝 |
+| `get_available_thinking_levels` | | 当前模型声明的 `levels`；未声明时给出全部六级 |
+| `set_thinking_level` | `level`：`off`、`low`、`medium`、`high`、`xhigh`、`max`，或用 `auto` 表示不再发送 | 下一次请求生效 |
+| `set_steering_mode`、`set_follow_up_mode` | `mode`：`all` 或 `one-at-a-time` | |
+| `clear_queue` | | 返回被清掉的 `steering` 与 `followUp` 文本。扩展排入的消息保留 |
+| `compact` | `customInstructions`（可选） | 运行中拒绝，请先发 `abort`。压缩结束后回执，含 `summary`、`tokensBefore`、`coversFrom`、`coversUpTo`、`strategy`。会话太短无可压缩时 `success` 为 false |
+
 ## 嵌入式 TypeScript SDK
 
 从包根导入无界面宿主，由应用提供模型、工具与事件日志。
