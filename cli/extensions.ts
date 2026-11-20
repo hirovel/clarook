@@ -7,7 +7,7 @@ export type { ExtensionUI } from "./extension-ui-types.js";
 import { type AgentEvent, now } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
 import type { TurnDeps, TurnOutcome } from "../src/loop.js";
-import type { EffortLevel } from "../src/provider.js";
+import type { EffortLevel, ProviderRequestRewrite, ProviderResponseInfo } from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { Tool } from "../src/tools.js";
 import { parseCommonArgs, UnknownOptionError } from "./args.js";
@@ -617,6 +617,10 @@ export type Extension = {
   onInput?: InputHandler;
   /** 用户自己的 shell 命令(终端里的 ! 与 RPC 的 bash)执行前询问。 */
   onUserShell?: UserShellHandler;
+  /** 每次供应商请求发出前改写 headers 与 body;凭据头不可见也不可改。出错则请求失败。 */
+  onProviderRequest?: ProviderRequestRewrite;
+  /** 收到响应头后观察 url、状态码与响应头。 */
+  onProviderResponse?: (response: ProviderResponseInfo) => void;
   onBeforeOperation?: BeforeOperationHandler;
   /** 释放此工厂实例持有的资源;共享资源由扩展自己管理其引用。 */
   dispose?: () => void | Promise<void>;
@@ -634,7 +638,16 @@ export async function loadExtensions(
     actions?: (source: string) => ExtensionActions;
   } = {},
 ): Promise<
-  Omit<Extension, "dispose" | "commands" | "onInput" | "onUserShell" | "onBeforeOperation"> & {
+  Omit<
+    Extension,
+    | "dispose"
+    | "commands"
+    | "onInput"
+    | "onUserShell"
+    | "onBeforeOperation"
+    | "onProviderRequest"
+    | "onProviderResponse"
+  > & {
     host: ExtensionHost;
     extensionFlags: LoadedExtensionFlag[];
     shortcuts: LoadedExtensionShortcut[];
@@ -658,6 +671,8 @@ export async function loadExtensions(
     options.extensionOptions,
   );
   const host = new ExtensionHost(ctx, values, options.actions);
+  const rewrites: { source: string; handler: ProviderRequestRewrite }[] = [];
+  const observers: ((response: ProviderResponseInfo) => void)[] = [];
   const merged: Extension & {
     host: ExtensionHost;
     extensionFlags: LoadedExtensionFlag[];
@@ -752,11 +767,39 @@ export async function loadExtensions(
       merged.slots = { ...merged.slots, ...ext.slots };
       if (ext.onInput) merged.inputHandlers.push({ source: p, handler: ext.onInput });
       if (ext.onUserShell) merged.userShellHandlers.push({ source: p, handler: ext.onUserShell });
+      if (ext.onProviderRequest) rewrites.push({ source: p, handler: ext.onProviderRequest });
+      if (ext.onProviderResponse) observers.push(ext.onProviderResponse);
       if (ext.onBeforeOperation)
         merged.beforeOperationHandlers.push({ source: p, handler: ext.onBeforeOperation });
       if (ext.onEvent) cleanup.push(ctx.log.subscribe(ext.onEvent));
     }
     commandCatalogue({ templates: [], skills: [], commands: merged.commands });
+    // 改写按装载顺序串联,后一个看到前一个的结果;观察者逐个通知。
+    if (rewrites.length)
+      merged.slots = {
+        ...merged.slots,
+        async providerRequest(request, signal) {
+          let { headers, body } = request;
+          for (const { source, handler } of rewrites) {
+            let next: Awaited<ReturnType<ProviderRequestRewrite>>;
+            try {
+              next = await handler({ url: request.url, headers: { ...headers }, body }, signal);
+            } catch (error) {
+              throw new Error(`${source}: ${errorMessage(error)}`);
+            }
+            if (next?.headers !== undefined) headers = next.headers;
+            if (next?.body !== undefined) body = next.body;
+          }
+          return { headers, body };
+        },
+      };
+    if (observers.length)
+      merged.slots = {
+        ...merged.slots,
+        providerResponse(response) {
+          for (const observe of observers) observe(response);
+        },
+      };
   } catch (error) {
     try {
       await dispose();

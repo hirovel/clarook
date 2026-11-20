@@ -116,6 +116,9 @@ describe("真实入口(子进程)", () => {
       onInput(event) {
         if (event.source === "rpc" && event.text === "local\u2028处理") return {action:"handled"};
       },
+      onProviderRequest({ headers, body }) {
+        return { headers: { ...headers, "x-fixture-extension": "seen" }, body: { ...body, fixture_note: "rewritten" } };
+      },
       onUserShell({ command }) {
         if (command === "deploy now") return { action: "handled", result: { content: "sent to the remote runner", isError: false, status: "Remote" } };
       },
@@ -146,12 +149,18 @@ describe("真实入口(子进程)", () => {
     mkdirSync(join(tmp, "prompts"));
     writeFileSync(join(tmp, "prompts", "wait.md"), "Wait until $ARGUMENTS\n");
     let calls = 0;
+    let rewritten = 0;
     const server = http.createServer((req, res) => {
       let body = "";
       req.setEncoding("utf8").on("data", (chunk) => {
         body += chunk;
       });
       req.on("end", () => {
+        if (
+          req.headers["x-fixture-extension"] === "seen" &&
+          body.includes('"fixture_note":"rewritten"')
+        )
+          rewritten++;
         if (body.includes("context summarization assistant")) {
           res.writeHead(200, { "content-type": "text/event-stream" });
           res.end(
@@ -460,6 +469,8 @@ describe("真实入口(子进程)", () => {
       child.stdin.end();
       await readUntil((r) => r.type === "agent_settled" && r.status === "aborted");
       expect((await closed)[0], stderr).toBe(0);
+      // 扩展的请求改写对主请求与摘要请求都生效。
+      expect(rewritten).toBeGreaterThanOrEqual(calls + 2);
       expect(stderr).toContain("RPC extension diagnostic");
       expect(records.filter((r) => r.id === "f")).toHaveLength(1);
       expect(records.filter((r) => r.type === "agent_settled")).toHaveLength(3);

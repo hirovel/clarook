@@ -118,10 +118,32 @@ export type CompleteOptions = WireOptions & {
   onRaw?: (line: string) => void;
   /** 每次 HTTP 尝试前交出同一份序列化正文;不含 URL、鉴权头,不证明服务器已接收。 */
   onRequest?: (body: string) => void;
+  /** 发出前改写请求;返回值里给出的 headers 与 body 替换原值。出错则本次请求失败。 */
+  rewrite?: ProviderRequestRewrite;
+  /** 收到响应头后观察状态;不能改变后续解析。 */
+  onResponse?: (response: ProviderResponseInfo) => void;
 };
 
+/** 交给改写器的请求:headers 不含凭据头,body 是已解析的 JSON。 */
+export type ProviderRequestDraft = {
+  url: string;
+  headers: Record<string, string>;
+  body: unknown;
+};
+export type ProviderRequestRewrite = (
+  request: ProviderRequestDraft,
+  signal?: AbortSignal,
+) =>
+  | Partial<Pick<ProviderRequestDraft, "headers" | "body">>
+  | undefined
+  | Promise<Partial<Pick<ProviderRequestDraft, "headers" | "body">> | undefined>;
+export type ProviderResponseInfo = { url: string; status: number; headers: Record<string, string> };
+
 /** 独立压缩没有文字生成的effort、工具和输出上限参数。 */
-export type CompactOptions = Pick<CompleteOptions, "record" | "signal" | "onRetry" | "onRequest">;
+export type CompactOptions = Pick<
+  CompleteOptions,
+  "record" | "signal" | "onRetry" | "onRequest" | "rewrite" | "onResponse"
+>;
 
 /**
  * 字段清单:这个适配器往请求里放哪些字段、从响应里读哪些、明知存在但不读哪些。

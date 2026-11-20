@@ -288,6 +288,8 @@ export default (ctx) => {
 
 返回 `onUserShell({ command, cwd, excludeFromContext }, { signal })` 可接管用户自己的 shell 命令（终端里的 `!command`、RPC 的 `bash`）。返回 `{ action: "handled", result: { content, isError, status } }` 时记录该结果，本机不执行；返回 `undefined` 或 `{ action: "continue" }` 则放行。处理器抛错或结果不成形时，该命令记为失败，同样不在本机执行。日志会记下是哪个扩展给出的结果。
 
+返回 `onProviderRequest({ url, headers, body }, signal)` 可在每次供应商请求发出前改写它：普通回合、摘要和原生压缩，三种协议都经过。返回要使用的 `headers` 和（或）已解析的 `body`；处理器按加载顺序执行，后一个看到前一个的结果。`authorization`、`x-api-key` 等凭据头不会交给处理器，也不能被替换；要换凭据请注册供应商。检视器与录制显示的是改写后的正文，也就是实际发出的内容。处理器抛错时请求失败，不发出也不重试。`onProviderResponse({ url, status, headers })` 在响应头到达时观察每次响应。
+
 工具的 `execute(args, ctx)` 可以用 `ctx.invokeTool(name, args, signal?)` 调用另一个工具。嵌套调用与模型发起的调用走同一套校验、审批和记录，并归属到发起它的工具调用。
 
 ```js

@@ -419,6 +419,8 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
         maxTokens,
         purpose,
         maxRetries,
+        rewrite,
+        onResponse,
       } = {},
     ) {
       const body = JSON.stringify(
@@ -441,6 +443,8 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
               onRequest,
               onRaw,
               stallTimeoutMs: opts.stallTimeoutMs,
+              rewrite,
+              onResponse,
             });
             let turn: AssistantTurn;
             try {

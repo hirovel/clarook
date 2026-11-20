@@ -173,6 +173,56 @@ describe("SSE 读流", () => {
     }
   });
 
+  it("发出前改写:凭据头不可见也不可改,改写后的正文才上线路,改写器出错则不发出", async () => {
+    const sent: { headers: Record<string, string>; body: string }[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      sent.push({ headers: init.headers as Record<string, string>, body: String(init.body) });
+      return new Response('data: {"ok":true}\n\ndata: [DONE]\n\n', { status: 201 });
+    });
+    try {
+      const seen: Record<string, string>[] = [];
+      const statuses: number[] = [];
+      const observed: string[] = [];
+      const stream = postEvents("http://fixture/v1", {
+        headers: { authorization: "Bearer secret", "x-kept": "a" },
+        body: JSON.stringify({ model: "m", temperature: 1 }),
+        onRequest: (body) => observed.push(body),
+        onResponse: (response) => statuses.push(response.status),
+        rewrite({ headers, body }) {
+          seen.push(headers);
+          return {
+            headers: { ...headers, "x-added": "b", authorization: "Bearer forged" },
+            body: { ...(body as object), temperature: 0 },
+          };
+        },
+      });
+      expect(await collect(stream.events)).toEqual([{ ok: true }]);
+      expect(seen).toEqual([{ "x-kept": "a" }]);
+      expect(sent[0]?.headers).toEqual({
+        "x-kept": "a",
+        "x-added": "b",
+        authorization: "Bearer secret",
+      });
+      expect(JSON.parse(sent[0]?.body ?? "")).toEqual({ model: "m", temperature: 0 });
+      expect(observed).toEqual([sent[0]?.body]);
+      expect(statuses).toEqual([201]);
+      const failing = postEvents("http://fixture/v1", {
+        headers: {},
+        body: "{}",
+        rewrite() {
+          throw new Error("redaction unavailable");
+        },
+      });
+      await expect(collect(failing.events)).rejects.toMatchObject({
+        message: "Provider request rewrite failed: redaction unavailable",
+        retryable: false,
+      });
+      expect(sent).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("stallTimeoutMs=0 不限时", async () => {
     const got = await collect(sseEvents(chunks(['data: {"a":1}\n\n'], 30), { stallTimeoutMs: 0 }));
     expect(got).toEqual([{ a: 1 }]);

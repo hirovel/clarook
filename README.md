@@ -287,6 +287,8 @@ Extensions can also return `onInput(event, { signal })`, synchronously or throug
 
 Return `onUserShell({ command, cwd, excludeFromContext }, { signal })` to take over the user's own shell commands (`!command` in the terminal, `bash` over RPC). `{ action: "handled", result: { content, isError, status } }` records that result and nothing runs locally; `undefined` or `{ action: "continue" }` passes the command on. If a handler throws or returns a malformed result, the command is recorded as failed and is not run locally either. The journal records which extension supplied a result.
 
+Return `onProviderRequest({ url, headers, body }, signal)` to rewrite every provider request before it is sent: ordinary turns, summaries and native compaction, for all three protocols. Return the `headers` and/or parsed `body` to use; handlers run in load order and each sees the previous result. Credential headers such as `authorization` and `x-api-key` are not passed to the handler and cannot be replaced; register a provider to use different credentials. The inspector and recordings show the rewritten body, the one actually sent. If a handler throws, the request fails and is not sent or retried. `onProviderResponse({ url, status, headers })` observes each response as its headers arrive.
+
 A tool's `execute(args, ctx)` can call another tool with `ctx.invokeTool(name, args, signal?)`. The nested call goes through the same validation, approval and recording as a call from the model, and is attributed to the calling tool.
 
 ```js

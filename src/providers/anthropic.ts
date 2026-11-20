@@ -643,6 +643,8 @@ export function anthropic(opts: AnthropicOptions): Provider {
         maxTokens,
         purpose,
         maxRetries,
+        rewrite,
+        onResponse,
       } = {},
     ) {
       const body = JSON.stringify(
@@ -665,6 +667,8 @@ export function anthropic(opts: AnthropicOptions): Provider {
               onRequest,
               onRaw,
               stallTimeoutMs: opts.stallTimeoutMs,
+              rewrite,
+              onResponse,
             });
             let turn: AssistantTurn;
             try {

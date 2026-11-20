@@ -17,6 +17,7 @@ import type { ImageInput } from "./images.js";
 import type { EventLog } from "./log.js";
 import {
   type ManualCompactionAdmission,
+  providerHooks,
   runTurn,
   type TerminalTurnFailure,
   type TurnDeps,
@@ -433,6 +434,7 @@ export class Agent {
         ...(validate && { validate }),
         ...(admission && { admission }),
         ...(direction && { direction }),
+        ...providerHooks(this.opts.slots),
       }),
     );
   }

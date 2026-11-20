@@ -38,6 +38,8 @@ import type {
   EffortLevel,
   PreparedInput,
   Provider,
+  ProviderRequestRewrite,
+  ProviderResponseInfo,
 } from "./provider.js";
 import { errorMessage, isContextOverflow } from "./providers/errors.js";
 import { captureToolDefinitions } from "./tool-definitions.js";
@@ -215,6 +217,9 @@ export type TurnDeps = {
      * 差异部分记进 request.body(前缀投影 + 尾部),检视器仍能逐字节重建。扩展可在末尾追加一条提醒之类。
      */
     assemble?: (events: readonly AgentEvent[]) => Message[];
+    /** 每次供应商请求发出前的改写与收到响应头后的观察;主请求与摘要请求都经过。 */
+    providerRequest?: ProviderRequestRewrite;
+    providerResponse?: (response: ProviderResponseInfo) => void;
   };
   /** 后台报告只在完整工具批之外进入原历史;返回是否需要沿当前预算继续。 */
   drainTasks?: () => number;
@@ -297,6 +302,16 @@ const defaultIsOverflow = (err: Error): boolean => isContextOverflow(err);
  * (以及其间的 retry / request/error)。摘要请求把整段上下文发给了模型,和正常步一样必须可见。
  * 响应不是 assistant/message —— 它不进投影;随后的 compaction 事件就是它的结果。
  */
+/** 槽里的供应商钩子转成一次调用的选项。 */
+export function providerHooks(
+  slots: TurnDeps["slots"],
+): Pick<CompleteOptions, "rewrite" | "onResponse"> {
+  return {
+    ...(slots?.providerRequest && { rewrite: slots.providerRequest }),
+    ...(slots?.providerResponse && { onResponse: slots.providerResponse }),
+  };
+}
+
 export function recordingProvider(
   log: EventLog,
   source: Provider | (() => Provider),
@@ -307,6 +322,7 @@ export function recordingProvider(
     onRequest?: (body: string) => void;
     model?: ResolvedModel;
     onRequestModel?: TurnDeps["onRequestModel"];
+    hooks?: Pick<CompleteOptions, "rewrite" | "onResponse">;
   } = {},
 ): Provider {
   const current = () => (typeof source === "function" ? source() : source);
@@ -335,6 +351,7 @@ export function recordingProvider(
     return compactRecorded(log, request, provider, input, {
       ...callOpts,
       ...(opts.onRequest && { onRequest: opts.onRequest }),
+      ...opts.hooks,
     });
   };
   const wire: NonNullable<Provider["wire"]> = (input, _tools, options = {}) => {
@@ -379,6 +396,7 @@ export function recordingProvider(
           purpose: "summary",
           ...(opts.onRaw && { onRaw: opts.onRaw }),
           ...(opts.onRequest && { onRequest: opts.onRequest }),
+          ...opts.hooks,
         });
       },
     } satisfies Provider,
@@ -518,6 +536,7 @@ async function compactContext(
               ...(effort !== undefined && { effort }),
               ...(deps.onRaw && { onRaw: deps.onRaw }),
               ...(deps.onRequest && { onRequest: deps.onRequest }),
+              hooks: providerHooks(deps.slots),
             }),
           });
     if (result?.action === "replace" && payload) validateCompactionPayload(events, payload);
@@ -822,6 +841,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
           ...(deps.onRequest && { onRequest: deps.onRequest }),
           ...(effort && { effort }),
           ...(deps.autoRetry === false && { maxRetries: 0 }),
+          ...providerHooks(deps.slots),
         },
         (failure) => {
           requestFailure = failure;

@@ -1,3 +1,4 @@
+import type { ProviderRequestRewrite, ProviderResponseInfo } from "../provider.js";
 import { errorMessage, ProviderError, parseRetryAfter } from "./errors.js";
 import { readTextBody, type SseOptions, sseEvents } from "./sse.js";
 
@@ -99,6 +100,66 @@ export function responseError(res: Response, text: string): ProviderError {
   });
 }
 
+const CREDENTIAL_HEADER = /^(authorization|proxy-authorization|x-api-key|api-key|cookie)$/i;
+
+/**
+ * 发出前改写:凭据头不交给改写器,也不接受它返回的同名头。
+ * 改写器出错按不可重试的请求失败处理,不照原样发出。
+ */
+export async function rewrittenRequest(
+  url: string,
+  headers: Record<string, string>,
+  body: string,
+  rewrite?: ProviderRequestRewrite,
+  signal?: AbortSignal,
+): Promise<{ headers: Record<string, string>; body: string }> {
+  if (!rewrite) return { headers, body };
+  const visible = Object.fromEntries(
+    Object.entries(headers).filter(([name]) => !CREDENTIAL_HEADER.test(name)),
+  );
+  let next: Awaited<ReturnType<ProviderRequestRewrite>>;
+  try {
+    next = await rewrite({ url, headers: { ...visible }, body: JSON.parse(body) }, signal);
+    if (next?.headers !== undefined) {
+      if (
+        !next.headers ||
+        typeof next.headers !== "object" ||
+        Object.values(next.headers).some((value) => typeof value !== "string")
+      )
+        throw new Error("Rewritten headers must be a record of strings");
+    }
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw new ProviderError(`Provider request rewrite failed: ${errorMessage(error)}`, {
+      retryable: false,
+    });
+  }
+  const credentials = Object.fromEntries(
+    Object.entries(headers).filter(([name]) => CREDENTIAL_HEADER.test(name)),
+  );
+  const replaced = Object.fromEntries(
+    Object.entries(next?.headers ?? visible).filter(([name]) => !CREDENTIAL_HEADER.test(name)),
+  );
+  return {
+    headers: { ...replaced, ...credentials },
+    body: next?.body === undefined ? body : JSON.stringify(next.body),
+  };
+}
+
+/** 响应头到达后通知观察者;观察者出错不影响请求。 */
+export function reportResponse(
+  url: string,
+  res: Response,
+  onResponse?: (response: ProviderResponseInfo) => void,
+): void {
+  if (!onResponse) return;
+  try {
+    onResponse({ url, status: res.status, headers: Object.fromEntries(res.headers) });
+  } catch {
+    // 观察者自己的错误不属于这次请求。
+  }
+}
+
 /**
  * 三种流式协议共用的一次 POST:发出请求、拒绝非 2xx、逐个产出 SSE 事件。
  * 错误正文与事件流受同一停滞计时约束;saved 由调用方在 finally 里等,失败路径也留下录制。
@@ -113,6 +174,8 @@ export function postEvents(
     onRequest?: ((body: string) => void) | undefined;
     onRaw?: SseOptions["onRaw"] | undefined;
     stallTimeoutMs?: number | undefined;
+    rewrite?: ProviderRequestRewrite | undefined;
+    onResponse?: ((response: ProviderResponseInfo) => void) | undefined;
   },
 ): { events: AsyncGenerator<unknown>; saved(): Promise<void> } {
   let saved: Promise<void> = Promise.resolve();
@@ -122,14 +185,22 @@ export function postEvents(
       ...(request.stallTimeoutMs !== undefined && { stallTimeoutMs: request.stallTimeoutMs }),
       onStall: () => ac.abort(),
     };
-    request.onRequest?.(request.body);
+    const { headers, body } = await rewrittenRequest(
+      url,
+      request.headers,
+      request.body,
+      request.rewrite,
+      ac.signal,
+    );
+    request.onRequest?.(body);
     const captured = await recordedFetch(
       url,
-      { method: "POST", headers: request.headers, body: request.body, signal: ac.signal },
+      { method: "POST", headers, body, signal: ac.signal },
       request.record,
     );
     saved = captured.saved;
     const res = captured.response;
+    reportResponse(url, res, request.onResponse);
     if (!res.ok || !res.body)
       throw responseError(
         res,

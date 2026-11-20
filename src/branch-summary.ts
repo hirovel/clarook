@@ -74,7 +74,10 @@ export async function summarizeBranch(
   log: EventLog,
   provider: Provider,
   target: number,
-  options: Pick<CompleteOptions, "signal" | "effort" | "onRaw" | "onRequest"> & {
+  options: Pick<
+    CompleteOptions,
+    "signal" | "effort" | "onRaw" | "onRequest" | "rewrite" | "onResponse"
+  > & {
     tools: () => readonly Tool[];
     routeProvider?: () => Provider | undefined;
     window?: number;
@@ -244,6 +247,8 @@ export async function summarizeBranch(
       ...(effort !== undefined && { effort }),
       ...(options.onRaw && { onRaw: options.onRaw }),
       ...(options.onRequest && { onRequest: options.onRequest }),
+      ...(options.rewrite && { rewrite: options.rewrite }),
+      ...(options.onResponse && { onResponse: options.onResponse }),
       purpose: "summary",
     });
     returned = true;

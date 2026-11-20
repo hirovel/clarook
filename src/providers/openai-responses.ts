@@ -21,7 +21,15 @@ import {
 } from "../provider.js";
 import { contentText } from "../tool-result.js";
 import { ProviderError } from "./errors.js";
-import { fetchModelIds, linkedAbort, postEvents, recordedFetch, responseError } from "./http.js";
+import {
+  fetchModelIds,
+  linkedAbort,
+  postEvents,
+  recordedFetch,
+  reportResponse,
+  responseError,
+  rewrittenRequest,
+} from "./http.js";
 import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
 import { readTextBody, streamError } from "./sse.js";
 import { withStreamAttempt } from "./stream.js";
@@ -624,19 +632,25 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
     compactWire,
     wireMap: (input) => prepare(input).map,
     listModels: (signal) => fetchModelIds(`${baseUrl}/models`, headers, signal),
-    async compact(input, { signal, onRetry, onRequest, record }: CompactOptions = {}) {
-      const body = JSON.stringify(compactWire(input));
+    async compact(
+      input,
+      { signal, onRetry, onRequest, record, rewrite, onResponse }: CompactOptions = {},
+    ) {
+      const original = JSON.stringify(compactWire(input));
       return withRetry(
         async () => {
           const ac = linkedAbort(signal);
           let saved: Promise<void> | undefined;
           try {
-            onRequest?.(body);
+            const url = `${baseUrl}/responses/compact`;
+            const sent = await rewrittenRequest(url, headers, original, rewrite, ac.signal);
+            onRequest?.(sent.body);
             const captured = await recordedFetch(
-              `${baseUrl}/responses/compact`,
-              { method: "POST", headers, body, signal: ac.signal },
+              url,
+              { method: "POST", headers: sent.headers, body: sent.body, signal: ac.signal },
               record,
             );
+            reportResponse(url, captured.response, onResponse);
             saved = captured.saved;
             const res = captured.response;
             const text = res.body
@@ -701,6 +715,8 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
         maxTokens,
         purpose,
         maxRetries,
+        rewrite,
+        onResponse,
       } = {},
     ) {
       const body = JSON.stringify(
@@ -722,6 +738,8 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
               onRequest,
               onRaw,
               stallTimeoutMs: opts.stallTimeoutMs,
+              rewrite,
+              onResponse,
             });
             let turn: AssistantTurn;
             try {
