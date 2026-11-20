@@ -9,6 +9,19 @@
   },
   "homepage": "https://github.com/hirovel/clarook#readme",
   "type": "module",
+  "main": "./dist/src/sdk.js",
+  "types": "./dist/src/sdk.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/sdk.d.ts",
+      "import": "./dist/src/sdk.js"
+    },
+    "./dist/cli/extensions.js": "./dist/cli/extensions.js",
+    "./dist/src/agent.js": "./dist/src/agent.js",
+    "./dist/src/log.js": "./dist/src/log.js",
+    "./dist/src/model.js": "./dist/src/model.js",
+    "./dist/src/subagent.js": "./dist/src/subagent.js"
+  },
   "bin": {
     "clarook": "bin/clarook.js"
   },
@@ -59,9 +72,14 @@
     "@earendil-works/pi-tui": "^0.84.4",
     "@sinclair/typebox": "^0.34.52",
     "@vscode/ripgrep": "^1.18.0",
+    "ignore": "7.0.8",
     "marked": "18.0.5",
     "proper-lockfile": "4.1.2",
+    "quickjs-wasi": "3.6.2",
     "semver": "^7.8.5",
     "yaml": "^2.9.1"
-  }
+  },
+  "bundleDependencies": [
+    "quickjs-wasi"
+  ]
 }

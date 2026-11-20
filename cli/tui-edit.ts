@@ -1,5 +1,5 @@
 // 编辑上下文:改的是投影,不是历史。每个动作都是追加一条 context/edit 或 context/drop 事件,
-// 原文永远留在数组里。/edit /drop /compare /restore /rewind /retry /edits /fork,以及上下文面板的动作菜单。
+// 原文永远留在数组里。/edit /drop /compare /restore /rewind /retry /edits,以及上下文面板的动作菜单。
 
 import {
   type ContextAccess,
@@ -11,18 +11,18 @@ import {
 } from "../src/context-edit.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { type SystemPrompt, systemAt, systemParts, systemText } from "../src/system-prompt.js";
-import { forkSession, SESSIONS_DIR } from "./bootstrap.js";
 import type { CompositionRow, ContextAction } from "./inspector-composition.js";
 import { c, G } from "./theme.js";
 import { diffLines } from "./tools/diff.js";
 import type { TuiContext } from "./tui-context.js";
 import { plainDisplayText, textDiff } from "./tui-format.js";
+import { saveSessionCopy } from "./tui-history.js";
 import { TextEditor } from "./tui-text-editor.js";
 
 /** 运行与只读属于宿主,每次读视图和提交都取当前值。 */
 function access(ctx: TuiContext): ContextAccess {
   return {
-    running: ctx.agent.running,
+    running: ctx.work.busy,
     ...(ctx.deps.readOnlyReason && { readOnlyReason: ctx.deps.readOnlyReason }),
   };
 }
@@ -64,6 +64,7 @@ function editContext(
   field?: EditField,
   value?: string,
   section?: string,
+  block?: number,
 ): string {
   const view = contextView(ctx.log.events, selected, access(ctx));
   const target = view.target;
@@ -81,11 +82,25 @@ function editContext(
     ctx.inspector.open({ keep: true });
     return "";
   }
-  const spec = system
-    ? view.fields.find((item) => item.field === "system" && item.section === section)
-    : field
-      ? view.fields.find((item) => item.field === field)
-      : view.fields[0];
+  const blocks = view.fields.filter((item) => item.block !== undefined);
+  if ((!field || field === "content") && !system && block === undefined && blocks.length > 1) {
+    if (value !== undefined)
+      throw new Error(
+        `event #${target} has multiple content blocks; choose a text block in the inspector before editing`,
+      );
+    if (target === undefined) throw new Error("Choose a tool result to edit");
+    ctx.inspector.view.showBlocks(target);
+    ctx.inspector.open({ keep: true });
+    return "";
+  }
+  const spec =
+    block !== undefined
+      ? view.fields.find((item) => item.field === "content" && item.block === block)
+      : system
+        ? view.fields.find((item) => item.field === "system" && item.section === section)
+        : field
+          ? view.fields.find((item) => item.field === field)
+          : view.fields[0];
   if (system && !spec)
     throw new Error(
       `event #${target} has no system section ${section}; sections: ${view.fields
@@ -115,16 +130,19 @@ function editContext(
         field: spec.field,
         value: text,
         ...(spec.section && { section: spec.section }),
+        ...(spec.block !== undefined && { block: spec.block }),
       },
       access(ctx),
     );
+    if (typeof selected === "object" && ctx.inspector.view.currentMode === "composition")
+      ctx.inspector.view.showComposition(target);
     return consequenceLines(ctx, effect).join("\n");
   };
   if (value !== undefined) return apply(value);
   ctx.dialog.open(
     new TextEditor(
       ctx,
-      `Edit context · Event #${target} · ${spec.field}${spec.section ? ` · ${spec.section}` : ""}`,
+      `Edit context · Event #${target} · ${spec.field}${spec.section ? ` · ${spec.section}` : spec.block !== undefined ? ` · block ${spec.block + 1}` : ""}`,
       "Changes future requests. Original stays in history.",
       spec.current,
       apply,
@@ -208,7 +226,7 @@ export function compareCommand(ctx: TuiContext, arg: string): string {
     const { field, original: before, current: value } = comparison;
     out.push(
       c.soft(
-        `· #${target}.${field}  original ${before.length} chars → current ${value.length} chars`,
+        `· #${target}.${field}${comparison.block !== undefined ? `[${comparison.block}]` : ""}  original ${before.length} chars → current ${value.length} chars`,
       ),
     );
     const difference = textDiff(before, value);
@@ -297,27 +315,19 @@ export function editsList(ctx: TuiContext): string {
   return rows
     .map(({ e, i }) =>
       e.type === "context/edit"
-        ? `  ${c.ink(`#${i}`)} ${c.ink(`edit #${e.target}.${e.field}`)} ${c.faint(`${(e.field === "system" ? systemText(e.value) : e.value).length} chars ${e.at.slice(11, 19)}`)}`
+        ? `  ${c.ink(`#${i}`)} ${c.ink(`edit #${e.target}.${e.field}${e.field === "content" && e.block !== undefined ? `[${e.block}]` : ""}`)} ${c.faint(`${(e.field === "system" ? systemText(e.value) : e.value).length} chars ${e.at.slice(11, 19)}`)}`
         : `  ${c.ink(`#${i}`)} ${c.ink(`drop #${(e as { target: number }).target}`)} ${c.faint(e.at.slice(11, 19))}`,
     )
     .join("\n");
 }
 
-/** /fork:复制事件前缀到新文件。事件即真相,分叉就是复制前缀,原文件不动。 */
-export function forkCommand(ctx: TuiContext, arg: string): string {
-  const { log } = ctx;
-  let upTo: number;
-  if (arg) {
-    upTo = Number(arg);
-    if (!Number.isInteger(upTo) || upTo < 1)
-      return c.zhu("Usage: /fork or /fork N (first N events)");
-  } else {
-    const lastUser = [...log.events].reverse().findIndex((e) => e.type === "user/message");
-    upTo = lastUser < 0 ? log.events.length : log.events.length - 1 - lastUser;
-    if (upTo < 1) return c.faint("nothing to fork yet");
+/** 块身份来自原结果;图片行不能转成正文写回。 */
+export function contentBlockAction(ctx: TuiContext, target: number, block: number): void {
+  try {
+    editContext(ctx, target, "content", undefined, undefined, block);
+  } catch (error) {
+    ctx.note(c.zhu(errorMessage(error)));
   }
-  const r = forkSession(log.events, upTo, ctx.deps.sessionsDir ?? SESSIONS_DIR, log.recording);
-  return `${c.soft(`· forked: first ${r.events} events → ${r.file}`)}\n${c.faint(`  pnpm tui -- --resume ${r.file}   continues from there; this session is untouched`)}`;
 }
 
 /** 段编辑与开关都交给同一上下文 module,不从全文还原段身份。 */
@@ -331,9 +341,8 @@ export function systemSectionAction(
     if (action === "add") {
       const view = contextView(ctx.log.events, target, access(ctx));
       if (view.restrictions.edit) throw new Error(view.restrictions.edit);
-      ctx.inspector.close();
       if (view.fields.some((item) => item.section === "custom")) {
-        ctx.note(editContext(ctx, target, "system", undefined, "custom"));
+        editContext(ctx, target, "system", undefined, "custom");
         return;
       }
       ctx.dialog.open(
@@ -361,8 +370,7 @@ export function systemSectionAction(
       return;
     }
     if (action === "edit") {
-      ctx.inspector.close();
-      ctx.note(editContext(ctx, target, "system", undefined, section));
+      editContext(ctx, target, "system", undefined, section);
       return;
     }
     changeContext(ctx.log, { type: "toggle-section", target, section }, access(ctx));
@@ -390,16 +398,15 @@ export async function contextAction(
   row: CompositionRow,
 ): Promise<void> {
   if (action === "view") return;
-  ctx.inspector.close();
   const target = { message: row.i - 1 };
   try {
+    // 编辑框叠在原列表上，关闭时终端自己把焦点交回原组件。
+    if (action === "edit" || action === "edit-reasoning") {
+      editContext(ctx, target, action === "edit-reasoning" ? "reasoning" : undefined);
+      return;
+    }
+    ctx.inspector.close();
     switch (action) {
-      case "edit":
-        ctx.note(editContext(ctx, target));
-        break;
-      case "edit-reasoning":
-        ctx.note(editContext(ctx, target, "reasoning"));
-        break;
       case "compare":
         ctx.note(compareCommand(ctx, String(row.event)));
         break;
@@ -419,8 +426,8 @@ export async function contextAction(
         ctx.inspector.view.showSections(row.event);
         ctx.inspector.open({ keep: true });
         break;
-      case "fork":
-        ctx.note(forkCommand(ctx, String(row.event + 1)));
+      case "extract":
+        await saveSessionCopy(ctx, { kind: "route", position: row.event });
         break;
     }
   } catch (error) {

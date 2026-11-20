@@ -9,6 +9,7 @@ import {
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import {
+  CHECKPOINT_PROMPTS,
   COMPACTION_REFERENCES,
   DEFAULT_COMPACTION_SETTINGS,
   SUMMARY_TEMPLATES,
@@ -18,8 +19,9 @@ import {
   DEFAULT_SKILL_SOURCES,
   defaultPreset,
   formatSetting,
+  MCP_SERVER_SETTINGS,
+  PRESET_SETTINGS,
   parseSetting,
-  SETTINGS,
   type SettingDef,
   setSetting,
   settingDef,
@@ -34,11 +36,11 @@ import {
   setupValue,
 } from "../src/setup.js";
 import { STATUS_WIDGETS, type StatusStyle } from "../src/status-bar.js";
-import { skillSources } from "./prompt.js";
+import { skillSizeHint, skillSources } from "./prompt.js";
 import { loadSummaryPrompt } from "./strategies.js";
 import { c, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
-import { printableInput } from "./tui-format.js";
+import { plainDisplayText, printableInput } from "./tui-format.js";
 import {
   changeCompactionReference,
   type SettingChange,
@@ -68,7 +70,14 @@ type Mode =
   | { kind: "presets" }
   | { kind: "presetReview"; name: string; values: Preset; offset: number };
 
-type Row = { title: string; value?: string; note?: string; def?: SettingDef; run: () => void };
+type Row = {
+  title: string;
+  value?: string;
+  note?: string;
+  def?: SettingDef;
+  target?: "mcp-server";
+  run: () => void;
+};
 export type SetupViewDeps = {
   ctx: TuiContext;
   set(def: SettingDef, value: unknown, scope: SetupScope): Promise<SettingChange>;
@@ -112,7 +121,7 @@ export class SetupView implements Component {
     if (!name) return "New skills join when preparing a new session from these settings.";
     const skill = this.deps.ctx.skills.find((s) => s.name === name);
     return skill
-      ? `${skill.description || "No description"}\n${skill.path}${skill.disableModelInvocation ? "\nMarked disable-model-invocation by the skill author." : ""}`
+      ? `${skill.description || "No description"}\n${skillSizeHint(skill)}\nPrepared body; excludes invocation text, arguments and references.\n${skill.path}${skill.disableModelInvocation ? "\nMarked disable-model-invocation by the skill author." : ""}`
       : "Not discovered. The saved name is kept for future starts.";
   }
   private value(def: SettingDef): string {
@@ -146,6 +155,39 @@ export class SetupView implements Component {
     return { title: setupGuide(def).title, value: this.value(def), def, run: () => this.edit(def) };
   }
 
+  private mcpRows(): Row[] {
+    const servers = this.deps.ctx.deps.mcpPolicy?.entries() ?? [];
+    if (!servers.length)
+      return [
+        {
+          title: "MCP tool exposure",
+          target: "mcp-server",
+          value: "No prepared servers",
+          note: "Server exposure and per-tool rules live with their original configuration.",
+          run: () => {
+            this.deps.onClose();
+            this.deps.open("/settings mcp");
+          },
+        },
+      ];
+    return servers.flatMap((server) =>
+      MCP_SERVER_SETTINGS.map((def) => ({
+        title: `MCP ${plainDisplayText(server.name)} · ${def.field}`,
+        target: "mcp-server" as const,
+        value: plainDisplayText(
+          def.field === "exposure"
+            ? setupValue(def, server.exposure)
+            : formatSetting(def, server.toolExposure),
+        ),
+        note: `${def.note} · Source: ${plainDisplayText(server.source)}${!server.editable ? " · read only" : server.overriddenFields?.includes(def.field) ? " · startup flag" : ""}`,
+        run: () => {
+          this.deps.onClose();
+          this.deps.open(`/settings mcp ${encodeURIComponent(server.name)} ${def.field}`);
+        },
+      })),
+    );
+  }
+
   private currentReference(): (typeof COMPACTION_REFERENCES)[number] | undefined {
     return COMPACTION_REFERENCES.find((reference) =>
       Object.keys(DEFAULT_COMPACTION_SETTINGS).every((key) => {
@@ -168,7 +210,9 @@ export class SetupView implements Component {
       case "model":
         return `${value("model")} · effort ${value("effort")}`;
       case "instructions":
-        return `Skills ${value("prompt.skills.mode")} · memory ${value("prompt.memory")}`;
+        return `${value("prompt.sections")} · memory ${value("prompt.memory")}`;
+      case "skills":
+        return `${value("prompt.skills.mode")} · ${value("prompt.skills.load")}`;
       case "tools":
         return `${this.scope === "session" ? `${this.deps.ctx.defs().length} offered` : value("tools.disable")} · delegation ${value("subagent")}`;
       case "context":
@@ -343,11 +387,16 @@ export class SetupView implements Component {
     if (m.kind === "info") return [];
     if (this.searching || this.query) {
       const terms = this.query.toLowerCase().split(/\s+/).filter(Boolean);
-      return SETTINGS.filter((def) =>
-        terms.every((term) =>
-          `${def.key} ${setupGuide(def).title} ${def.note}`.toLowerCase().includes(term),
+      return [
+        ...PRESET_SETTINGS.filter((def) =>
+          terms.every((term) =>
+            `${def.key} ${setupGuide(def).title} ${def.note}`.toLowerCase().includes(term),
+          ),
+        ).map((def) => this.settingRow(def)),
+        ...this.mcpRows().filter((row) =>
+          terms.every((term) => `${row.title} ${row.note}`.toLowerCase().includes(term)),
         ),
-      ).map((def) => this.settingRow(def));
+      ];
     }
     if (this.section === undefined)
       return [
@@ -400,6 +449,7 @@ export class SetupView implements Component {
         const def = settingDef(key);
         return def ? [this.settingRow(def)] : [];
       }),
+      ...(section.id === "tools" ? this.mcpRows() : []),
       ...(section.action
         ? [
             {
@@ -628,7 +678,7 @@ export class SetupView implements Component {
       const name = m.text.trim();
       const settings = this.deps.ctx.deps.settings;
       if (!settings?.savePreset) throw new Error("Saving presets is not available here.");
-      const values = setupSnapshot(SETTINGS, (def) => this.read(def));
+      const values = setupSnapshot(PRESET_SETTINGS, (def) => this.read(def));
       // 模型只记录名字;凭据始终留在登录入口。
       const model =
         this.scope === "session"
@@ -798,13 +848,47 @@ export class SetupView implements Component {
     this.deps.onChange();
   }
 
-  private templateDetail(value: string, fileText?: string): string[] {
+  private templateDetail(
+    value: string,
+    fileText?: string,
+    strategy = String(this.read(settingDef("compaction") as SettingDef)),
+  ): string[] {
+    if (strategy === "native")
+      return [
+        c.faint("Text summary templates are not used by native compaction."),
+        c.soft(
+          "The standalone /responses/compact endpoint returns the complete next window; preservation and summary output limits do not trim it.",
+        ),
+      ];
     const template = Object.hasOwn(SUMMARY_TEMPLATES, value)
       ? SUMMARY_TEMPLATES[value as keyof typeof SUMMARY_TEMPLATES]
       : undefined;
     const lines = (text: string) => text.split("\n").map((line) => c.soft(line));
+    const system =
+      strategy === "summary"
+        ? ["", c.bold(c.ink("Summarizer system instruction")), ...lines(CHECKPOINT_PROMPTS.system)]
+        : [];
+    if (strategy === "summary" && value === "checkpoint")
+      return [
+        ...system,
+        ...(
+          [
+            ["First checkpoint", CHECKPOINT_PROMPTS.initial],
+            ["Update previous checkpoint", CHECKPOINT_PROMPTS.update],
+            ["Earlier part of the active turn", CHECKPOINT_PROMPTS.turnPrefix],
+          ] as const
+        ).flatMap(([title, text]) => ["", c.bold(c.ink(title)), ...lines(text)]),
+        "",
+        c.soft(
+          "History and the active-turn prefix are summarized separately, using at most two requests.",
+        ),
+        c.soft(
+          "A custom template replaces each user instruction above, with the same system instruction.",
+        ),
+      ];
     if (template)
       return [
+        ...system,
         "",
         c.bold(c.ink("Prompt sent to summarizer")),
         ...lines(template.instructions),
@@ -813,6 +897,7 @@ export class SetupView implements Component {
         ...(template.format ? lines(template.format) : [c.soft("No fixed headings.")]),
       ];
     return [
+      ...system,
       "",
       c.bold(c.ink("Prompt sent to summarizer")),
       c.faint(`File: ${value}`),
@@ -848,7 +933,11 @@ export class SetupView implements Component {
             : "Applies while idle, to the next compaction check. No request sent.",
         ),
         c.soft("You can change each part afterwards. Original history stays available."),
-        ...this.templateDetail(reference.values.compactionPrompt),
+        ...this.templateDetail(
+          reference.values.compactionPrompt,
+          undefined,
+          reference.values.compaction,
+        ),
         "",
         c.bold(c.ink("Reference and differences")),
         ...(reference.source ? [c.faint(reference.source)] : []),
@@ -856,6 +945,21 @@ export class SetupView implements Component {
       ];
     }
     const def = "def" in m ? m.def : row?.def;
+    if (row?.target === "mcp-server")
+      return [
+        c.bold(c.ink(row.title)),
+        "",
+        c.soft(row.note ?? ""),
+        "",
+        c.jin("Saved to the original server source, separately from defaults."),
+        c.soft(
+          "Project changes require review before activation. Extension-owned declarations and startup-flag overrides are read only.",
+        ),
+        "",
+        c.faint(
+          "Enter opens the source-aware MCP editor. Declarations apply from the next request.",
+        ),
+      ];
     if (def) {
       const guide = setupGuide(def);
       const current = setupRead(ctx, def, "session");
@@ -990,11 +1094,11 @@ export class SetupView implements Component {
       const target = (def: SettingDef) =>
         configuredValue(def, m.values) ??
         (def.key === "model" ? ctx.deps.settings?.defaultModel?.() : undefined);
-      const changed = SETTINGS.filter(
+      const changed = PRESET_SETTINGS.filter(
         (def) => !sameSetting(setupRead(ctx, def, "defaults"), target(def)),
       );
       let additional = m.values;
-      for (const def of SETTINGS) additional = setSetting(additional, def.key, undefined);
+      for (const def of PRESET_SETTINGS) additional = setSetting(additional, def.key, undefined);
       return [
         c.bold(c.ink(`Load ${m.name}`)),
         "",
@@ -1082,6 +1186,7 @@ export class SetupView implements Component {
     this.index = Math.max(0, Math.min(this.index, Math.max(0, rows.length - 1)));
     const m = this.mode;
     const section = this.section === undefined ? undefined : SETUP_SECTIONS[this.section];
+    const serverTarget = rows[this.index]?.target === "mcp-server";
     const trail = this.searching
       ? "Search"
       : m.kind === "references" || (m.kind === "info" && m.from.kind === "references")
@@ -1097,17 +1202,21 @@ export class SetupView implements Component {
       ),
       ...wrap(
         [
-          m.kind === "presets" || m.kind === "presetReview"
-            ? c.jin("Saved defaults · preview only until you confirm")
-            : `${this.scope === "session" ? c.bold(c.jin("[This session]")) : c.soft("This session")}   ${this.scope === "defaults" ? c.bold(c.jin("[Saved defaults]")) : c.soft("Saved defaults")}  ${m.kind === "browse" ? c.faint("Tab to switch") : ""}`,
+          serverTarget
+            ? c.jin("Original server configuration · /settings mcp")
+            : m.kind === "presets" || m.kind === "presetReview"
+              ? c.jin("Saved defaults · preview only until you confirm")
+              : `${this.scope === "session" ? c.bold(c.jin("[This session]")) : c.soft("This session")}   ${this.scope === "defaults" ? c.bold(c.jin("[Saved defaults]")) : c.soft("Saved defaults")}  ${m.kind === "browse" ? c.faint("Tab to switch") : ""}`,
         ],
         inner,
       ).map(pad),
       pad(
         c.faint(
-          this.scope === "session" && m.kind !== "presets" && m.kind !== "presetReview"
-            ? `${ctx.model.info.model} · ${ctx.agent.running ? "Running" : "Idle"} · temporary changes`
-            : "Future starts only · current session stays unchanged",
+          serverTarget
+            ? "Saved at its source · declarations apply from the next request"
+            : this.scope === "session" && m.kind !== "presets" && m.kind !== "presetReview"
+              ? `${ctx.model.info.model} · ${ctx.agent.running ? "Running" : "Idle"} · temporary changes`
+              : "Future starts only · current session stays unchanged",
         ),
       ),
       pad(c.faint("─".repeat(inner))),

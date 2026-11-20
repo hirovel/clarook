@@ -4,7 +4,9 @@ import { truncateToWidth } from "@earendil-works/pi-tui";
 import { type ContextAction as ChangeAction, contextView } from "../src/context-edit.js";
 import type { AgentEvent } from "../src/events.js";
 import type { Composition, Message } from "../src/messages.js";
-import type { Provider } from "../src/provider.js";
+import type { NativeWindow, Provider } from "../src/provider.js";
+import { errorMessage } from "../src/providers/errors.js";
+import { contentText } from "../src/tool-result.js";
 import { thinkingReplayCounts } from "./cards.js";
 import { firstLine, fmtTok, indent, messageTokens, roleLabel } from "./inspector-format.js";
 import { c, G, selectedText } from "./theme.js";
@@ -19,6 +21,7 @@ export type CompositionRow = {
   event: number;
   /** 线路正文里的下标;-1 = 不在数组里(顶层 system);undefined = provider 未实现映射。 */
   wire: number | undefined;
+  wireError?: string;
   message: Message;
   stages: string[];
 };
@@ -26,17 +29,25 @@ export type CompositionRow = {
 export function compositionRows(
   events: readonly AgentEvent[],
   provider?: Provider,
-): { rows: CompositionRow[]; omitted: Composition["omitted"] } {
+): { rows: CompositionRow[]; omitted: Composition["omitted"]; native?: NativeWindow } {
   const comp = contextView(events).composition;
-  const map = provider?.wireMap?.(comp.messages);
+  let map: number[] | undefined;
+  let wireError: string | undefined;
+  try {
+    map = provider?.wireMap?.(comp);
+  } catch (error) {
+    // 来源不兼容时仍可检查原上下文,但不能伪造线路下标。
+    wireError = errorMessage(error);
+  }
   const rows = comp.messages.map((message, k) => ({
     i: k + 1,
     event: comp.provenance[k]?.event ?? -1,
     wire: map ? map[k] : undefined,
+    ...(wireError && { wireError }),
     message,
     stages: comp.provenance[k]?.stages ?? [],
   }));
-  return { rows, omitted: comp.omitted };
+  return { rows, omitted: comp.omitted, ...(comp.native && { native: comp.native }) };
 }
 
 export function compositionRow(r: CompositionRow, selected: boolean): string {
@@ -45,7 +56,7 @@ export function compositionRow(r: CompositionRow, selected: boolean): string {
   const brief = visibleSourceText(
     m.role === "assistant" && !m.content && m.toolCalls.length > 0
       ? `» ${m.toolCalls.map((t) => t.name).join(" ")}`
-      : firstLine(m.content),
+      : firstLine(contentText(m.content, { images: true })),
   );
   const wire = r.wire === undefined ? "  ?" : r.wire < 0 ? "top" : String(r.wire).padStart(3);
   const stages = r.stages.length > 0 ? r.stages.join(" ") : "";
@@ -63,7 +74,7 @@ export function compositionLines(events: readonly AgentEvent[], r: CompositionRo
   const lines = [
     `${c.soft("projection".padEnd(12))} ${c.ink(`#${r.i} of ${view.composition.messages.length}`)}`,
     `${c.soft("source".padEnd(12))} ${c.ink(`event #${r.event} ${src?.type ?? ""}`)}`,
-    `${c.soft("wire".padEnd(12))} ${c.ink(r.wire === undefined ? "provider has no wireMap" : r.wire < 0 ? "top-level field (system)" : `messages[${r.wire}]`)}`,
+    `${c.soft("wire".padEnd(12))} ${c.ink(r.wire === undefined ? (r.wireError ?? "provider has no wireMap") : r.wire < 0 ? "top-level field (system)" : `messages[${r.wire}]`)}`,
     `${c.soft("stages".padEnd(12))} ${c.ink(r.stages.length > 0 ? r.stages.join(" → ") : "projection only (verbatim from the event)")}`,
     `${c.soft("tokens".padEnd(12))} ${c.ink(`≈${messageTokens(m)}`)}`,
     "",
@@ -79,7 +90,7 @@ export function compositionLines(events: readonly AgentEvent[], r: CompositionRo
   lines.push(c.bold(c.soft("content")));
   lines.push(
     ...(m.content
-      ? indent(visibleSourceText(m.content)).map((l) => c.ink(l))
+      ? indent(visibleSourceText(contentText(m.content, { images: true }))).map((l) => c.ink(l))
       : [c.faint("    (empty)")]),
   );
   if (m.role === "assistant" && m.toolCalls.length > 0) {
@@ -105,12 +116,22 @@ export function compositionLines(events: readonly AgentEvent[], r: CompositionRo
 
 // ---------- 上下文面板的动作:选中一条消息,Enter 列出能做什么,每项带后果 ----------
 
-export type ContextAction = ChangeAction | "view" | "fork";
+export type ContextAction = ChangeAction | "view" | "extract";
 
 export type ActionItem = { action: ContextAction; label: string; hint: string };
 
+/** 动作与全文页沿用所选内容作标题,不用技术编号辨认消息。 */
+export function contextTitle(row: CompositionRow): string {
+  const message = row.message;
+  const preview =
+    message.role === "assistant" && !message.content
+      ? message.toolCalls.map((call) => call.name).join(" · ")
+      : firstLine(contentText(message.content, { images: true }));
+  return `${roleLabel(message)}${preview ? ` · ${visibleSourceText(preview)}` : ""}`;
+}
+
 /** 这里只把内核给出的动作翻成菜单文案。 */
-export function contextActionItem(action: ContextAction, target: number): ActionItem {
+export function contextActionItem(action: ContextAction): ActionItem {
   const text: Record<ContextAction, [string, string]> = {
     view: ["View full message", "content, thinking, tool calls, provenance"],
     edit: ["Edit content", "edit here; the original stays in history"],
@@ -118,10 +139,13 @@ export function contextActionItem(action: ContextAction, target: number): Action
     compare: ["Compare with original", "line diff, original vs current"],
     restore: ["Restore original text", "recorded as another edit; nothing is deleted"],
     drop: ["Exclude from input", "exclude this message; assistant tool results follow it"],
-    rewind: ["Keep input through here", `exclude later messages from input; keep event #${target}`],
+    rewind: ["Keep input through here", "exclude later messages from input; keep this message"],
     retry: ["Retry latest reply", "retry the latest assistant reply, regardless of selection"],
     "toggle-section": ["System sections", "choose a section to edit or toggle"],
-    fork: ["Fork new session here", `copy events up to #${target} into a new session file`],
+    extract: [
+      "Extract route here",
+      "save the selected route through this message to a new session file",
+    ],
   };
   const [label, hint] = text[action];
   return { action, label, hint };
@@ -137,10 +161,10 @@ export function consequenceOf(
   if (action === "view" || action === "compare") return "read-only · nothing changes";
   if (action === "toggle-section")
     return "Choose a section to edit its text or toggle it for the next request.";
-  if (action === "fork")
+  if (action === "extract")
     return [
       "Applies: saves a session file; no API request",
-      `Creates: new session with the first ${r.event + 1} events`,
+      "Creates: new session with history through the selected message",
       "Current session and files unchanged",
     ].join("\n");
   const effect = view.effects[action];
@@ -163,7 +187,7 @@ export function consequenceOf(
     after.length > 0
       ? `Later input: ${plural(after.length, "message")} (${fmtTok(afterTok)} tok)`
       : "No later messages in input",
-    `Cache: input changes from #${effect.target}; hit impact unknown`,
+    "Cache: text changes from this message; hit impact unknown",
     ...(thinking > 0 ? [`Anthropic drops ${plural(thinking, "thinking block")}`] : []),
   ];
   switch (action) {
@@ -179,7 +203,7 @@ export function consequenceOf(
       const results = effect.removed.filter(({ message }) => message.role === "tool").length;
       return [
         "Applies: next message you send",
-        `Input: exclude #${effect.target}${results > 0 ? ` with its ${plural(results, "tool result")}` : ""}`,
+        `Input: exclude this message${results > 0 ? ` with its ${plural(results, "tool result")}` : ""}`,
         "History: original records kept; files unchanged",
         ...fromHere,
       ].join("\n");
@@ -188,7 +212,7 @@ export function consequenceOf(
       const tok = effect.removed.reduce((sum, { message }) => sum + messageTokens(message), 0);
       return [
         "Applies: next message you send",
-        `Input: keep through #${effect.target}; exclude ${plural(effect.removed.length, "message")} after it (${fmtTok(tok)} tok)`,
+        `Input: keep through this message; exclude ${plural(effect.removed.length, "message")} after it (${fmtTok(tok)} tok)`,
         ...(effect.removed.length < after.length ? ["Other later input remains unchanged"] : []),
         "History: original records kept; files unchanged",
       ].join("\n");

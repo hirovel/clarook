@@ -10,6 +10,7 @@ import { decodeEntities, htmlToText } from "../cli/tools/html.js";
 import { decide } from "../src/approval.js";
 import { toolOutput } from "../src/exchange.js";
 import { EventLog } from "../src/log.js";
+import { contentText } from "../src/tool-result.js";
 
 const ctx = { signal: new AbortController().signal } as never;
 let server: Server;
@@ -109,7 +110,7 @@ describe("fetch 工具", () => {
   });
 
   it("HTML → 文本,头行带状态与大小;同主机重定向自动跟", async () => {
-    const out = await tool.execute({ url: `${base}/hop` }, ctx);
+    const out = contentText((await tool.execute({ url: `${base}/hop` }, ctx)).content);
     expect(out).toContain(`${base}/hop → ${base}/page · 200 · text/html`);
     expect(out).toContain("title: Docs & Notes");
     expect(out).toContain("# Hello");
@@ -120,12 +121,12 @@ describe("fetch 工具", () => {
     expect(out).toContain("| a | b |");
     expect(out).not.toContain("skip me");
     expect(out).not.toContain("footer text");
-    const raw = await tool.execute({ url: `${base}/page`, raw: true }, ctx);
+    const raw = contentText((await tool.execute({ url: `${base}/page`, raw: true }, ctx)).content);
     expect(raw).toContain("<title>");
   });
 
   it("跨主机重定向不跟,交给模型;超过字节上限停下并注明;二进制拒绝;404 照常返回正文", async () => {
-    expect(await tool.execute({ url: `${base}/away` }, ctx)).toContain(
+    expect(contentText((await tool.execute({ url: `${base}/away` }, ctx)).content)).toContain(
       "redirected to https://example.com/elsewhere (another host, not followed)",
     );
     const dir = mkdtempSync(join(tmpdir(), "kernel-fetch-prefix-"));
@@ -133,9 +134,13 @@ describe("fetch 工具", () => {
     try {
       const output = toolOutput(log, "big", "fetch");
       if (!output) throw new Error("Recording output unavailable");
-      const big = await tool.execute(
-        { url: `${base}/big` },
-        { signal: new AbortController().signal, output },
+      const big = contentText(
+        (
+          await tool.execute(
+            { url: `${base}/big` },
+            { signal: new AbortController().signal, output },
+          )
+        ).content,
       );
       await log.checkpoint();
       expect(big).toContain("download may be incomplete: stopped at the 10000-byte limit");
@@ -143,41 +148,55 @@ describe("fetch 工具", () => {
       expect(readFileSync(output.path, "utf8")).not.toContain("y");
       const completeOutput = toolOutput(log, "big-retry", "fetch");
       if (!completeOutput) throw new Error("Recording output unavailable");
-      const complete = await tool.execute(
-        { url: `${base}/big`, maxBytes: 25000 },
-        { signal: new AbortController().signal, output: completeOutput },
+      const complete = contentText(
+        (
+          await tool.execute(
+            { url: `${base}/big`, maxBytes: 25000 },
+            { signal: new AbortController().signal, output: completeOutput },
+          )
+        ).content,
       );
       await log.checkpoint();
       expect(complete).not.toContain("download may be incomplete");
       expect(readFileSync(completeOutput.path, "utf8")).toContain("y".repeat(8000));
       expect(hits.big).toBe(2);
-      expect(await tool.execute({ url: `${base}/big`, offset: 1 }, ctx)).toContain("cached");
+      expect(
+        contentText((await tool.execute({ url: `${base}/big`, offset: 1 }, ctx)).content),
+      ).toContain("cached");
       expect(hits.big).toBe(2);
     } finally {
       log.recording?.dispose();
       rmSync(dir, { recursive: true, force: true });
     }
     await expect(tool.execute({ url: `${base}/bin` }, ctx)).rejects.toThrow(/binary content/);
-    expect(await tool.execute({ url: `${base}/missing` }, ctx)).toContain("· 404 ·");
+    expect(contentText((await tool.execute({ url: `${base}/missing` }, ctx)).content)).toContain(
+      "· 404 ·",
+    );
   });
 
   it("offset/limit 续读;charset 解码;超时;只许 http(s)", async () => {
-    const page = await tool.execute({ url: `${base}/lines`, offset: 10, limit: 3 }, ctx);
+    const page = contentText(
+      (await tool.execute({ url: `${base}/lines`, offset: 10, limit: 3 }, ctx)).content,
+    );
     expect(page).toContain("L10\nL11\nL12");
     expect(page).toContain("continue with offset=13");
-    const finalPage = await tool.execute({ url: `${base}/lines`, offset: 49, limit: 10 }, ctx);
+    const finalPage = contentText(
+      (await tool.execute({ url: `${base}/lines`, offset: 49, limit: 10 }, ctx)).content,
+    );
     expect(finalPage).toContain("L49\nL50");
     expect(finalPage).not.toContain("continue with offset=");
     await expect(tool.execute({ url: `${base}/lines`, offset: 51, limit: 1 }, ctx)).rejects.toThrow(
       /beyond the end/,
     );
-    expect(await tool.execute({ url: `${base}/gbk` }, ctx)).toContain("你好");
+    expect(contentText((await tool.execute({ url: `${base}/gbk` }, ctx)).content)).toContain(
+      "你好",
+    );
     await expect(tool.execute({ url: `${base}/slow` }, ctx)).rejects.toThrow();
     await expect(tool.execute({ url: "ftp://x/y" }, ctx)).rejects.toThrow(/only http and https/);
   });
 
   it("转换质量:粗斜体、嵌套与有序列表、带分隔行的表格、带语言的代码块", async () => {
-    const out = await tool.execute({ url: `${base}/rich` }, ctx);
+    const out = contentText((await tool.execute({ url: `${base}/rich` }, ctx)).content);
     expect(out).toContain("Use **bold** and *soft* words.");
     expect(out).toContain("- one\n  - one-a\n  - one-b\n- two");
     expect(out).toContain("1. first\n2. second");
@@ -188,8 +207,12 @@ describe("fetch 工具", () => {
   it("缓存:同一 URL 15 分钟内不重下,分页命中缓存;GitHub blob 改写成 raw;JSON 美化;JS 页面提示", async () => {
     const fresh = createFetchTool();
     const before = hits.rich ?? 0;
-    const a = await fresh.execute({ url: `${base}/rich`, offset: 1, limit: 2 }, ctx);
-    const b = await fresh.execute({ url: `${base}/rich`, offset: 3, limit: 2 }, ctx);
+    const a = contentText(
+      (await fresh.execute({ url: `${base}/rich`, offset: 1, limit: 2 }, ctx)).content,
+    );
+    const b = contentText(
+      (await fresh.execute({ url: `${base}/rich`, offset: 3, limit: 2 }, ctx)).content,
+    );
     expect(hits.rich).toBe(before + 1);
     expect(a).not.toContain("(cached)");
     expect(b).toContain("(cached)");
@@ -200,16 +223,16 @@ describe("fetch 工具", () => {
       "https://gist.githubusercontent.com/u/0123abcd/raw",
     );
     expect(rewriteUrl(new URL("https://github.com/o/r")).note).toBeUndefined();
-    expect(await tool.execute({ url: `${base}/json` }, ctx)).toContain(
+    expect(contentText((await tool.execute({ url: `${base}/json` }, ctx)).content)).toContain(
       '{\n  "a": 1,\n  "b": [\n    1,\n    2\n  ]\n}',
     );
-    expect(await tool.execute({ url: `${base}/spa` }, ctx)).toContain(
+    expect(contentText((await tool.execute({ url: `${base}/spa` }, ctx)).content)).toContain(
       "probably rendered by JavaScript",
     );
   });
 
   it("Cloudflare 403 换浏览器 UA 重试一次", async () => {
-    const out = await tool.execute({ url: `${base}/cf` }, ctx);
+    const out = contentText((await tool.execute({ url: `${base}/cf` }, ctx)).content);
     expect(out).toContain("welcome browser");
     expect(out).toContain("retried with a browser User-Agent");
     expect(hits.cf).toBe(2);

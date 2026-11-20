@@ -61,6 +61,7 @@ try {
   const cli = (args, cwd = projectA) => npm(["exec", "--offline", "--", "clarook", ...args], cwd);
   const [packed] = JSON.parse(await npm(["pack", "--json", "--pack-destination", root], repository));
   assert(!packed.files.some(({ path }) => /^(docs|\.preview|src|cli|tests)\//.test(path)), "Package contains internal files.");
+  assert(!packed.files.some(({ path }) => path.startsWith("patches/")), "Package contains obsolete runtime patches.");
   const compiled = packed.files.filter(({ path }) => path.startsWith("dist/"));
   assert(compiled.length > 0, "Package has no compiled files.");
   const built = readdirSync(join(repository, "dist"), { recursive: true, withFileTypes: true })
@@ -73,8 +74,147 @@ try {
   for (const [index, { path }] of compiled.entries()) {
     assert(readFileSync(join(consumer, "node_modules", "clarook", path)).equals(compiledBytes[index]), `Installed file differs: ${path}`);
   }
+  const installedDependencies = join(consumer, "node_modules", "clarook", "node_modules");
+  const installedPackage = JSON.parse(readFileSync(join(consumer, "node_modules", "clarook", "package.json"), "utf8"));
+  assert(!installedPackage.dependencies["@earendil-works/pi-codemode"], "Package still depends on the upstream runtime.");
+  assert(compiled.some(({ path }) => path === "dist/src/codemode-worker.js"), "Package omitted its owned Worker.");
+  assert(readFileSync(join(installedDependencies, "quickjs-wasi", "quickjs.wasm")).equals(readFileSync(join(repository, "node_modules", "quickjs-wasi", "quickjs.wasm"))), "Installed WASM differs from the fixed engine.");
   assert((await cli(["--help"])).includes("Usage"), "Installed TUI help failed.");
   assert((await cli(["once", "--help"])).includes("Usage"), "Installed once help failed.");
+
+  const skillRoot = join(projectA, "release-check");
+  mkdirSync(skillRoot);
+  writeFileSync(join(skillRoot, "SKILL.md"), "---\nname: release-check\ndescription: Release checks\n---\nRun all checks.\n");
+  writeFileSync(join(projectA, "release-review.md"), "Review the current release.");
+  writeFileSync(join(projectA, "sdk-extension.mjs"), `
+import { Type } from "@sinclair/typebox";
+
+export default ({ log }) => {
+  let firstSelection = true;
+  const note = (kind) => log.append({ type: "ext/event", at: "t", source: "package-check", kind, payload: {} });
+  return {
+    tools: [{
+      name: "release_check", description: "Check the release.", parameters: Type.Object({}),
+      async execute() { return { content: [{ type: "text", text: "Release verified" }] }; },
+    }],
+    onLifecycle(event) {
+      if (event.type === "session_start" || event.type === "session_shutdown") note(event.type);
+    },
+    onResourcesDiscover() {
+      note("discover");
+      return { skillPaths: ["release-check"], promptPaths: ["release-review.md"] };
+    },
+    onBeforeOperation(event) {
+      if (event.action === "select" && firstSelection) {
+        firstSelection = false;
+        return { action: "veto" };
+      }
+    },
+    dispose() { note("dispose"); },
+  };
+};
+`);
+  // 编译器来自构建工具链；模块和声明只能从仓外 consumer 的安装目录解析。
+  writeFileSync(join(consumer, "sdk.mts"), `
+import { createSessionHost, EventLog, type Provider, TaskSessions } from "clarook";
+
+const provider: Provider = {
+  model: "local",
+  async complete(input, tools, options) {
+    options?.onStream?.({ type: "text/delta", delta: "SDK" });
+    if (!input.messages.some(m => m.role === "user" && m.content === "Run the SDK")) {
+      throw new Error("SDK prompt missing");
+    }
+    if (!input.messages.some(m => m.role === "system" && m.content === "Keep my saved instructions.")) throw new Error("Project startup overwrote the saved system");
+    if (!tools.some(tool => tool.name === "release_check")) throw new Error("Missing project tool");
+    const result = input.messages.find(m => m.role === "tool");
+    if (!result) return { text: "", stopReason: "tool", toolCalls: [{ id: "release-check", name: "release_check", args: {} }] };
+    if (!JSON.stringify(result.content).includes("Release verified")) throw new Error("Project tool failed");
+    return { text: "SDK complete", stopReason: "end", toolCalls: [] };
+  },
+};
+const log = new EventLog();
+const initial = log.append({ type: "session/start", at: "t", model: "local", system: "Initial instructions" });
+log.append({ type: "context/edit", at: "t", target: initial, field: "system", value: "Keep my saved instructions." });
+const notices: string[] = [];
+const host = await createSessionHost({
+  log, tasks: new TaskSessions(log), provider, tools: [], onContinuationError(error) { throw error; },
+  extensions: { cwd: ${JSON.stringify(projectA)}, paths: ["./sdk-extension.mjs"] },
+  compaction: { window: 100000, strategy: async () => { throw new Error("Vetoed strategy ran"); } },
+  beforeOperationHandlers: [{ source: "review", handler(event) {
+    if (event.action === "summarize") return { action: "replace", summary: { text: "SDK review complete." } };
+  } }],
+  beforeCompaction(input) { return input.boundary === "manual" ? { action: "veto" } : undefined; },
+  onCompaction(notice) { if (notice.phase === "end") notices.push(notice.status); },
+  onRun(notice) { if (notice.phase === "end") notices.push(notice.purpose); },
+  onStream(update) { if (update.type === "text/delta") notices.push(update.delta); },
+});
+let reply: string | undefined;
+const unsubscribe = host.subscribe(event => {
+  if (event.type === "assistant/message") reply = event.text;
+});
+try {
+  if (!host.resources.skills.some(skill => skill.name === "release-check") || !host.resources.templates.some(template => template.name === "release-review")) throw new Error("Startup returned before resource discovery finished");
+  await host.prompt("Run the SDK");
+  if (reply !== "SDK complete") throw new Error("SDK response missing");
+  await host.compact("Keep the decision");
+  if (!["SDK", "turn", "compact", "vetoed"].every(value => notices.includes(value))) throw new Error("Missing SDK lifecycle notification: " + notices.join(", "));
+  const position = host.historyPositions().find(node => node.current);
+  if (!position) throw new Error("SDK history position missing");
+  host.setHistoryLabel(position.event, "Verified reply");
+  const start = host.historyPositions()[0];
+  if (!start) throw new Error("SDK route origin missing");
+  const { input } = host.previewHistory(start.event);
+  if (input.messages.some(message => message.role === "assistant")) throw new Error("Wrong SDK preview");
+  const summary = await host.summarizeHistory(start.event);
+  const saved = host.events.at(-1);
+  if (summary.status !== "accepted" || saved?.type !== "context/branch" || saved.extensionSource !== "review" || saved.summary !== "SDK review complete.") throw new Error("SDK extension summary missing");
+  const veto = await host.selectHistory(start.event);
+  if (veto.status !== "vetoed" || !veto.source.endsWith("sdk-extension.mjs")) throw new Error("Project navigation veto missing");
+  const selected = await host.selectHistory(start.event);
+  if (selected.status !== "accepted") throw new Error("SDK selection was not accepted");
+  if (!host.historyPositions().some(node => node.current && node.event === start.event)) throw new Error("SDK route selection missing");
+  const nextFile = ${JSON.stringify(join(projectB, "sdk-target.jsonl"))};
+  const targetLog = EventLog.create([{ type: "session/start", at: "t", model: "second", system: "Use project B" }], { filePath: nextFile });
+  await targetLog.checkpoint();
+  targetLog.recording?.dispose();
+  const switched = await host.switchSession(nextFile, (opened, signal) => {
+    if (opened.path !== nextFile || signal.aborted) throw new Error("Wrong destination");
+    return {
+      tools: [], onContinuationError(error) { throw error; },
+      provider: {model:"second", async complete(input, tools) {
+        if (tools.length || !input.messages.some(m => m.role === "system" && m.content === "Use project B"))
+          throw new Error("Wrong target tools or system");
+        return {text:"Destination reply",stopReason:"end",toolCalls:[]};
+      }},
+    };
+  });
+  if (switched.status !== "accepted" || host.resources.skills.length) throw new Error("SDK switch failed");
+  await host.prompt("Check project B");
+  if (String(reply) !== "Destination reply") throw new Error("SDK subscription did not move");
+} finally {
+  unsubscribe();
+  await host.close();
+}
+await host.close();
+const lifecycle = log.events.flatMap(event => event.type === "ext/event" && event.source === "package-check" ? [event.kind] : []);
+if (lifecycle.join(",") !== "session_start,discover,session_shutdown,dispose") throw new Error("Incorrect project lifecycle: " + lifecycle.join(","));
+`);
+  writeFileSync(join(consumer, "tsconfig.json"), JSON.stringify({
+    compilerOptions: { strict: true, module: "NodeNext", target: "ES2022", types: [] },
+    files: ["sdk.mts"],
+  }));
+  await execute(process.execPath, [join(repository, "node_modules/typescript/bin/tsc"),
+    "-p", "tsconfig.json"], { cwd: consumer, env });
+  await execute(process.execPath, ["sdk.mjs"], { cwd: consumer, env });
+  // 已有低层集成通过原子路径加载，新增根入口后仍可按原方式使用。
+  await execute(process.execPath, ["--input-type=module", "-e", `
+    import { commandContext } from "clarook/dist/cli/extensions.js";
+    import { Agent } from "clarook/dist/src/agent.js";
+    import { EventLog } from "clarook/dist/src/log.js";
+    import { prepareModel } from "clarook/dist/src/model.js";
+    import { inProcessRunner, TaskSessions } from "clarook/dist/src/subagent.js";
+  `], { cwd: consumer, env });
 
   const markerA = "PACKAGE_ROOT_A_MARKER";
   const markerB = "PACKAGE_ATTACHMENT_B_MARKER";
@@ -90,14 +230,18 @@ try {
       const step = requests.length;
       const calls = step === 1
         ? [{ name: "read", args: { path: "a.txt" } }, { name: "grep", args: { pattern: markerB } }]
-        : step === 3 ? [{ name: "read", args: { path: "a.txt" } }] : [];
-      assert(step <= 4, "Unexpected extra model request.");
+        : step === 3 ? [{ name: "read", args: { path: "a.txt" } }]
+          : step === 5 ? [{ name: "codemode", args: { code: 'const value = await tools.read({path:"a.txt"}); store("__proto__",{selected:value.includes("PACKAGE_ROOT_A_MARKER"),phase:1}); text(load("__proto__"));' } }]
+            : step === 7 ? [{ name: "codemode", args: { code: 'const prior=load("__proto__"); if(prior?.phase!==1||prior.selected!==true)throw new Error("Saved store missing"); store("__proto__",{...prior,phase:2}); text(load("__proto__"));' } }]
+              : step === 9 ? [{ name: "codemode", args: { code: 'const prior=load("__proto__"); store("__proto__",undefined); text({deleted:load("__proto__")===undefined,prior});' } }]
+                : step === 11 ? [{ name: "codemode", args: { code: 'text({missing:load("__proto__")===undefined});' } }] : [];
+      assert(step <= 12, "Unexpected extra model request.");
       const delta = calls.length ? {
         tool_calls: calls.map((call, index) => ({
           index, id: `package-${step}-${index}`, type: "function",
           function: { name: call.name, arguments: JSON.stringify(call.args) },
         })),
-      } : { content: step === 2 ? "PACKAGE_FIRST_DONE" : "PACKAGE_RESUME_DONE" };
+      } : { content: step === 2 ? "PACKAGE_FIRST_DONE" : step === 4 ? "PACKAGE_RESUME_DONE" : "PACKAGE_CODEMODE_DONE" };
       const frames = [
         { choices: [{ index: 0, delta, finish_reason: null }] },
         { choices: [{ index: 0, delta: {}, finish_reason: calls.length ? "tool_calls" : "stop" }],
@@ -127,6 +271,13 @@ try {
       tools: { disable: ["write", "edit", "bash", "glob", "fetch"] },
     },
   }));
+  const rpc = execute(process.execPath, [join(consumer, "node_modules", "clarook", "bin", "clarook.js"), "rpc"], {
+    cwd: projectA, env, timeout: 30_000,
+  });
+  rpc.child.stdin.end('{"type":"get_state","id":"installed"}\n');
+  const rpcLines = (await rpc).stdout.trim().split("\n").map((line) => JSON.parse(line));
+  const state = rpcLines.find((line) => line.type === "response" && line.id === "installed");
+  assert(state?.success && state.data.model.id === "smoke" && !state.data.isStreaming, "Installed RPC state query failed.");
   const first = JSON.parse(await cli(["once", "Read and search @a.txt @b.txt", "--json"]));
   assert(first.ok && first.text === "PACKAGE_FIRST_DONE" && first.requests === 2 && first.toolCalls === 2, "Installed read/grep turn failed.");
   const prefix = readFileSync(first.sessionFile);
@@ -148,11 +299,37 @@ try {
   assert(requests[2].messages.some((message) => message.content === "PACKAGE_FIRST_DONE"), "Saved model history was not restored.");
   const replay = await cli(["replay", first.sessionFile, "--messages"], projectB);
   assert(replay.includes(markerA) && replay.includes(`b.txt:1:${markerB}`) && replay.includes("PACKAGE_RESUME_DONE"), "Installed replay omitted saved results.");
+  // 只有安装后的真实执行能证明依赖Worker与WASM随发布制品可定位。
+  const scripted = JSON.parse(await cli(["once", "Select the recorded marker using code.", "--codemode-availability", "on", "--json"]));
+  assert(scripted.ok && scripted.text === "PACKAGE_CODEMODE_DONE", "Installed codemode turn failed.");
+  assert(requests.length === 6, "Expected two further local codemode requests.");
+  const codeDefinition = requests[4].tools.find((tool) => tool.function.name === "codemode")?.function;
+  assert(codeDefinition?.parameters?.properties?.code && codeDefinition.description.includes("tools.<name>"), "Installed provider did not receive code instructions.");
+  const codeResults = requests[5].messages.filter((message) => message.role === "tool");
+  assert(codeResults.length === 1 && JSON.parse(codeResults[0].content).selected === true, "Nested output leaked as extra provider tool messages.");
+  const scriptedEvents = readFileSync(scripted.sessionFile, "utf8").trim().split("\n").map(JSON.parse);
+  assert(scriptedEvents.some((event) => event.type === "tool/call" && event.call.name === "read"), "Installed nested origin missing.");
+  assert(scriptedEvents.filter((event) => event.type === "tool/executed").length === 2, "Installed nested execution evidence missing.");
+  // 分进程续聊同时验证snapshot输入和成功写集输出的特殊键,而非只检查打包字节。
+  for (const [expectedRequests, expectedValue] of [
+    [8, { selected: true, phase: 2 }],
+    [10, { deleted: true, prior: { selected: true, phase: 2 } }],
+    [12, { missing: true }],
+  ]) {
+    const continued = JSON.parse(await cli(["once", "Continue the saved code store check.", "--resume", scripted.sessionFile, "--codemode-availability", "on", "--json"], projectB));
+    assert(continued.ok && continued.text === "PACKAGE_CODEMODE_DONE" && continued.sessionFile === scripted.sessionFile, "Installed code store resume failed.");
+    assert(requests.length === expectedRequests, "Unexpected code store request count.");
+    const lastResult = requests.at(-1).messages.filter((message) => message.role === "tool").at(-1);
+    assert.deepEqual(JSON.parse(lastResult.content), expectedValue, "Installed code store did not survive the expected set/load/delete transition.");
+  }
+  const storeWrites = readFileSync(scripted.sessionFile, "utf8").trim().split("\n").map(JSON.parse).filter((event) => event.type === "codemode/store");
+  assert(storeWrites.length === 3 && Object.hasOwn(storeWrites[0].set, "__proto__") && Object.hasOwn(storeWrites[1].set, "__proto__"), "Installed store write facts lost a special key.");
+  assert.deepEqual(storeWrites[2].delete, ["__proto__"], "Installed store delete was not saved.");
   summary = {
     pass: true, node: process.version, platform: process.platform, arch: process.arch,
     packageFileCount: packed.files.length, packageBytes: packed.size, compiledFiles: compiled.length,
     localHttpRequests: requests.length, externalModelRequests: 0, costUsd: 0,
-    results: ["installed-help", "installed-dist-bytes", "two-attachments", "read-native-grep", "saved-prefix", "resume-saved-root", "compiled-replay"],
+    results: ["installed-sdk-nodenext", "installed-sdk-esm-turn", "installed-sdk-navigation", "installed-sdk-lifecycle", "installed-sdk-project-resources", "installed-sdk-switch-session", "installed-core-imports", "installed-help", "installed-rpc-state", "installed-dist-bytes", "installed-owned-runtime", "installed-fixed-wasm", "two-attachments", "read-native-grep", "saved-prefix", "resume-saved-root", "compiled-replay", "installed-worker-wasm", "nested-execution-evidence", "outer-only-model-result", "special-key-store-resume", "store-set-load-delete"],
   };
 } finally {
   try {

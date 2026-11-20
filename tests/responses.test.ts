@@ -1,3 +1,4 @@
+import { textResult } from "../src/tool-result.js";
 // OpenAI Responses 适配器:推理项(摘要给人看、密文回传)、input 项翻译、流式累积、假服务器全链路;
 // 推理来源标记(full / summary)与字段清单表。
 
@@ -10,13 +11,15 @@ import { createProvider, loadConfig } from "../src/config.js";
 import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
 import { deriveMessages } from "../src/messages.js";
-import type { GenerationUpdate } from "../src/provider.js";
+import type { GenerationUpdate, NativeWindow, PreparedInput } from "../src/provider.js";
 import {
   ANTHROPIC_FIELDS,
   feedAnthropicEvent,
   finishAnthropicAcc,
   newAnthropicAcc,
 } from "../src/providers/anthropic.js";
+import { ProviderError } from "../src/providers/errors.js";
+import type { HttpRecorder } from "../src/providers/http.js";
 import {
   feedChunk,
   finishAcc,
@@ -141,7 +144,7 @@ describe("Responses 流式累积", () => {
           usage: {
             input_tokens: 100,
             output_tokens: 40,
-            input_tokens_details: { cached_tokens: 60 },
+            input_tokens_details: { cached_tokens: 60, cache_write_tokens: 15 },
             output_tokens_details: { reasoning_tokens: 30 },
           },
         },
@@ -166,7 +169,13 @@ describe("Responses 流式累积", () => {
       text: "好I cannot help with that request. I can explain safer alternatives.",
       toolCalls: [{ id: "call_1", name: "ls", args: { path: "." } }],
       stopReason: "tool",
-      usage: { inputTokens: 100, outputTokens: 40, cacheReadTokens: 60, reasoningTokens: 30 },
+      usage: {
+        inputTokens: 100,
+        outputTokens: 40,
+        cacheReadTokens: 60,
+        cacheWriteTokens: 15,
+        reasoningTokens: 30,
+      },
       reasoning: "先看目录,再读文件",
       reasoningKind: "summary",
       opaque: {
@@ -246,7 +255,13 @@ describe("Responses input 翻译", () => {
         toolCalls: [{ id: "c1", name: "ls", args: { path: "." } }],
         opaque,
       },
-      { role: "tool" as const, callId: "c1", name: "ls", content: "", isError: false },
+      {
+        role: "tool" as const,
+        callId: "c1",
+        name: "ls",
+        content: textResult("").content,
+        isError: false,
+      },
     ];
     const same = toResponsesInput(msgs, { model: "gpt-5.6" });
     expect(same.instructions).toBe("S");
@@ -257,7 +272,11 @@ describe("Responses input 翻译", () => {
       "function_call",
       "function_call_output",
     ]);
-    expect(same.input[4]).toEqual({ type: "function_call_output", call_id: "c1", output: "(空)" });
+    expect(same.input[4]).toEqual({
+      type: "function_call_output",
+      call_id: "c1",
+      output: "(empty)",
+    });
     const other = toResponsesInput(msgs, { model: "gpt-6.0" });
     expect(other.input.map((i) => i.type)).toEqual([
       "message",
@@ -273,9 +292,10 @@ describe("Responses input 翻译", () => {
       model: "gpt-5.5",
       maxTokens: 500,
       effortLevels: ["low", "high"],
+      extraBody: { reasoning: { effort: "high", summary: "concise" } },
     });
     const body = p.wire?.(
-      [{ role: "user", content: "hi" }],
+      { messages: [{ role: "user", content: "hi" }] },
       [{ name: "ls", description: "d", parameters: { type: "object" } }],
       {
         effort: "medium",
@@ -286,10 +306,13 @@ describe("Responses input 翻译", () => {
     ]);
     expect(body.store).toBe(false);
     // medium 不在支持集合里,向下回退到 low。
-    expect(body.reasoning).toEqual({ effort: "low", summary: "auto" });
+    expect(body.reasoning).toEqual({ effort: "low", summary: "concise" });
+    expect(p.wire?.({ messages: [] }, [])).toMatchObject({
+      reasoning: { effort: "high", summary: "concise" },
+    });
     expect(body.max_output_tokens).toBe(500);
     const none = openaiResponses({ apiKey: "k", model: "m", reasoningSummary: "none" }).wire?.(
-      [],
+      { messages: [] },
       [],
     ) as Record<string, unknown>;
     expect(none.reasoning).toBeUndefined();
@@ -508,7 +531,7 @@ describe("Responses 假服务器全链路", () => {
       parameters: Type.Object({ s: Type.String() }),
       async execute(a) {
         executions++;
-        return a.s;
+        return textResult(a.s);
       },
     });
     const log = new EventLog();
@@ -581,5 +604,264 @@ describe("Responses 假服务器全链路", () => {
       reasoningKind: "summary",
       usage: { reasoningTokens: 5 },
     });
+  });
+});
+
+describe("Responses 独立原生压缩", () => {
+  it("实际HTTP保留完整窗口及录制,同源续做与再压缩只追加新tail,异源在发送前拒绝", async () => {
+    const output = [
+      { type: "message", role: "user", id: "kept", content: "original", extra: { keep: true } },
+      { type: "function_call", call_id: "old", name: "read", arguments: "{}" },
+      { type: "function_call_output", call_id: "old", output: "old result" },
+      { type: "compaction", id: "cmp", encrypted_content: "ENC✓", unknown: [1, { x: 2 }] },
+      { type: "future_item", data: { opaque: "preserved" } },
+    ];
+    const calls: { path: string; raw: string; body: Record<string, unknown> }[] = [];
+    const captures: { request: string; chunks: Uint8Array[]; end?: string }[] = [];
+    const record: HttpRecorder = async (request) => {
+      const capture = { request, chunks: [] as Uint8Array[], end: "" };
+      captures.push(capture);
+      return {
+        response: () => {},
+        chunk: async (chunk) => {
+          capture.chunks.push(chunk);
+        },
+        end: async (state) => {
+          capture.end = state;
+        },
+      };
+    };
+    const server = http.createServer(async (req, res) => {
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      calls.push({ path: req.url ?? "", raw, body: JSON.parse(raw) });
+      if (calls.length === 1) {
+        res.writeHead(503, { "retry-after-ms": "0" });
+        res.end("temporarily unavailable");
+      } else if (req.url === "/responses/compact") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            object: "response.compaction",
+            id: "compact",
+            output,
+            usage: {
+              input_tokens: 100,
+              output_tokens: 10,
+              input_tokens_details: { cached_tokens: 30, cache_write_tokens: 20 },
+              output_tokens_details: { reasoning_tokens: 4 },
+            },
+            extra: "metadata",
+          }),
+        );
+      } else {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(
+          `data: ${JSON.stringify({
+            type: "response.completed",
+            response: {
+              status: "completed",
+              output: [{ type: "message", content: [{ type: "output_text", text: "continued" }] }],
+            },
+          })}\n\n`,
+        );
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const provider = openaiResponses({
+      apiKey: "fixture",
+      model: "m",
+      providerName: "configured",
+      baseUrl: `${baseUrl}/`,
+      maxTokens: 80,
+      retry: { maxRetries: 1, sleep: async () => {} },
+      extraBody: {
+        model: "wrong",
+        input: [],
+        instructions: "wrong",
+        stream: false,
+        store: true,
+        previous_response_id: "old",
+        conversation: "old",
+        prompt: { id: "old" },
+        context_management: [{ type: "compaction" }],
+        background: true,
+        text: { format: { type: "text" } },
+        prompt_cache_key: "ordinary-cache",
+      },
+    });
+    const initial: PreparedInput = {
+      messages: [
+        { role: "system", content: "current system" },
+        { role: "user", content: "original" },
+      ],
+    };
+    let retries = 0;
+    try {
+      const result = await provider.compact?.(initial, {
+        record,
+        onRetry: () => {
+          retries++;
+        },
+      });
+      expect(result).toMatchObject({
+        window: { protocol: "openai-responses", provider: "configured", model: "m", output },
+        usage: {
+          inputTokens: 100,
+          outputTokens: 10,
+          cacheReadTokens: 30,
+          cacheWriteTokens: 20,
+          reasoningTokens: 4,
+        },
+        extras: { id: "compact", extra: "metadata" },
+      });
+      const window = result?.window as NativeWindow;
+      expect(window.endpoint).toMatch(/^[a-f0-9]{64}$/);
+      expect(retries).toBe(1);
+      const input: PreparedInput = {
+        native: window,
+        messages: [
+          { role: "system", content: "current system" },
+          { role: "user", content: "next" },
+          {
+            role: "assistant",
+            content: "checking",
+            toolCalls: [{ id: "new", name: "read", args: {} }],
+          },
+          {
+            role: "tool",
+            callId: "new",
+            name: "read",
+            content: textResult("new result").content,
+            isError: false,
+          },
+        ],
+      };
+      const tools = [{ name: "read", description: "Read", parameters: { type: "object" } }];
+      const wire = provider.wire?.(input, tools) as Record<string, unknown>;
+      expect(wire).toMatchObject({
+        model: "m",
+        instructions: "current system",
+        stream: true,
+        store: false,
+        text: { format: { type: "text" } },
+        prompt_cache_key: "ordinary-cache",
+        tools,
+      });
+      for (const key of [
+        "previous_response_id",
+        "conversation",
+        "prompt",
+        "context_management",
+        "background",
+      ])
+        expect(wire).not.toHaveProperty(key);
+      const expected = [...output, ...toResponsesInput(input.messages).input];
+      expect(wire.input).toEqual(expected);
+      expect(provider.wireMap?.(input)).toEqual([-1, 5, 6, 8]);
+      expect(await provider.complete(input, tools, { record })).toMatchObject({
+        text: "continued",
+        stopReason: "end",
+      });
+      expect((await provider.compact?.(input, { record }))?.window.output).toEqual(output);
+      expect(calls.map((call) => call.path)).toEqual([
+        "/responses/compact",
+        "/responses/compact",
+        "/responses",
+        "/responses/compact",
+      ]);
+      expect(calls[0]?.body).toEqual({
+        model: "m",
+        input: toResponsesInput(initial.messages).input,
+      });
+      expect(calls[1]?.raw).toBe(calls[0]?.raw);
+      expect(calls[2]?.body).toEqual(wire);
+      expect(calls[3]?.body).toEqual({ model: "m", input: expected });
+      expect(captures.map((capture) => capture.request)).toEqual(calls.map((call) => call.raw));
+      expect(captures.every((capture) => capture.end === "complete")).toBe(true);
+      expect(JSON.parse(Buffer.concat(captures[1]?.chunks ?? []).toString()).output).toEqual(
+        output,
+      );
+      for (const key of ["protocol", "provider", "endpoint", "model"] as const) {
+        const foreign = { ...input, native: { ...window, [key]: "different" } as NativeWindow };
+        expect(() => provider.wire?.(foreign, tools)).toThrow("different provider");
+        expect(() => provider.wireMap?.(foreign)).toThrow("different provider");
+        expect(() => provider.compactWire?.(foreign)).toThrow("different provider");
+        await expect(provider.complete(foreign, tools)).rejects.toThrow("different provider");
+        await expect(provider.compact?.(foreign)).rejects.toThrow("different provider");
+      }
+      expect(calls).toHaveLength(4);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("无效200保留已返回用量,HTTP错误不降级,取消和JSON停滞均结束实际读流", async () => {
+    const usage = { input_tokens: 40, output_tokens: 5 };
+    let response: unknown = { output: [], usage };
+    let status = 200;
+    let waiting: (() => void) | undefined;
+    let requests = 0;
+    let hang = false;
+    const server = http.createServer(async (req, res) => {
+      for await (const _chunk of req) {
+        /* 完整接收本次请求后再触发取消。 */
+      }
+      requests++;
+      res.writeHead(status, { "content-type": "application/json" });
+      if (hang) {
+        res.write('{"output":');
+        waiting?.();
+      } else res.end(JSON.stringify(response));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const options = {
+      apiKey: "fixture",
+      model: "m",
+      baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+      retry: { maxRetries: 0 },
+    };
+    const provider = openaiResponses(options);
+    const input: PreparedInput = { messages: [{ role: "user", content: "go" }] };
+    try {
+      for (const output of [
+        [],
+        [{ type: "message" }],
+        [null, { type: "compaction", encrypted_content: "E" }],
+      ]) {
+        response = { output, usage };
+        await expect(provider.compact?.(input)).rejects.toMatchObject({
+          name: "ProviderError",
+          status: 200,
+          retryable: false,
+          usage: { inputTokens: 40, outputTokens: 5 },
+        });
+      }
+      status = 404;
+      response = { error: { message: "unknown route" } };
+      await expect(provider.compact?.(input)).rejects.toMatchObject({
+        status: 404,
+        retryable: false,
+      });
+      status = 200;
+      hang = true;
+      const ac = new AbortController();
+      const reached = new Promise<void>((resolve) => {
+        waiting = resolve;
+      });
+      const pending = provider.compact?.(input, { signal: ac.signal });
+      await reached;
+      ac.abort();
+      await expect(pending).rejects.toHaveProperty("name", "AbortError");
+      await expect(
+        openaiResponses({ ...options, stallTimeoutMs: 10 }).compact?.(input),
+      ).rejects.toBeInstanceOf(ProviderError);
+      expect(requests).toBe(6);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

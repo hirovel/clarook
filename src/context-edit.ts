@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { type AgentEvent, now } from "./events.js";
+import { history } from "./history.js";
+import { imageBytes, imageDescription } from "./images.js";
 import type { EventLog } from "./log.js";
 import {
   type Composition,
@@ -10,6 +12,7 @@ import {
   userShellText,
 } from "./messages.js";
 import { type SystemPrompt, type SystemSection, systemParts } from "./system-prompt.js";
+import { contentBlocks } from "./tool-result.js";
 
 export type EditField = Extract<AgentEvent, { type: "context/edit" }>["field"];
 /** 数字指原事件;message 指当前投影的下标,合成摘要的操作语义由本 module 解释。 */
@@ -31,13 +34,15 @@ export type ContextField = {
   edited: boolean;
   readOnlyReason?: string;
   section?: string;
+  block?: number;
   name?: string;
+  preview?: string;
   enabled?: boolean;
   source?: string;
 };
 export type ContextComparison =
   | { field: "system"; original: SystemPrompt; current: SystemPrompt }
-  | { field: Exclude<EditField, "system">; original: string; current: string };
+  | { field: Exclude<EditField, "system">; block?: number; original: string; current: string };
 export type ContextEffect = {
   target: number;
   fields: EditField[];
@@ -65,6 +70,7 @@ export type ContextOperation =
       target: ContextTarget;
       field?: EditField;
       section?: string;
+      block?: number;
       value: string;
       note?: string;
     }
@@ -81,7 +87,13 @@ type Plan = { writes: Change[]; effect: ContextEffect };
 /** 字段事实不出 module;调用者不必认识不同事件正文与思考的持久表达。 */
 function contextFields(
   event: AgentEvent | undefined,
-  edits: Partial<{ system: SystemPrompt; text: string; reasoning: string; content: string }> = {},
+  edits: Partial<{
+    system: SystemPrompt;
+    text: string;
+    reasoning: string;
+    content: string;
+    blocks: Map<number, string>;
+  }> = {},
 ): ContextField[] {
   const field = (
     name: Exclude<EditField, "system">,
@@ -118,12 +130,44 @@ function contextFields(
         ),
       ];
     case "user/message":
+    case "custom/message":
       return [field("content", event.text)];
+    case "task/report":
+      return [field("content", event.text)];
+    case "context/branch":
+      return [field("content", event.summary)];
     case "user/shell":
       return event.excludeFromContext ? [] : [field("content", userShellText(event))];
-    case "tool/result":
     case "tool/unresolved":
       return [field("content", event.content)];
+    case "tool/result": {
+      if (typeof event.content === "string") return [field("content", event.content)];
+      let image = 0;
+      return contentBlocks(event.content).map((block, index) => {
+        if (block.type === "image") {
+          const description = imageDescription(block, image++);
+          return {
+            field: "content",
+            block: index,
+            name: "Image",
+            preview: `${block.mimeType} · ${imageBytes(block)} bytes${block.name ? ` · ${block.name}` : ""}`,
+            original: description,
+            current: description,
+            edited: false,
+            readOnlyReason: "Images are read-only; choose a text block to edit.",
+          };
+        }
+        const current = edits.blocks?.get(index) ?? (index === 0 ? edits.content : undefined);
+        return {
+          field: "content",
+          block: index,
+          name: "Text",
+          original: block.text,
+          current: current ?? block.text,
+          edited: current !== undefined,
+        };
+      });
+    }
     case "session/start": {
       const original = systemParts(event.system);
       return systemParts(edits.system ?? event.system).map((section) => ({
@@ -145,6 +189,9 @@ function contextFields(
 function droppable(event: AgentEvent | undefined): boolean {
   return (
     event?.type === "user/message" ||
+    event?.type === "custom/message" ||
+    event?.type === "task/report" ||
+    event?.type === "context/branch" ||
     event?.type === "assistant/message" ||
     (event?.type === "user/shell" && !event.excludeFromContext)
   );
@@ -181,7 +228,14 @@ function evaluate(
       ? [{ field: "system", original: event.system, current: edits.system }]
       : fields.flatMap((field): ContextComparison[] =>
           field.field !== "system" && field.edited
-            ? [{ field: field.field, original: field.original, current: field.current }]
+            ? [
+                {
+                  field: field.field,
+                  ...(field.block !== undefined && { block: field.block }),
+                  original: field.original,
+                  current: field.current,
+                },
+              ]
             : [],
         );
   const view: ContextView = {
@@ -202,10 +256,15 @@ function evaluate(
       : undefined;
   const omitted = composition.omitted.find((item) => item.event === target);
   const projected = composition.provenance.some((item) => item.event === target);
+  const otherRoute =
+    target !== undefined && event?.type !== "session/directory" && !history(events).has(target)
+      ? `event #${target} belongs to another history route; select that route before changing it`
+      : undefined;
   const restriction =
     missing ||
+    otherRoute ||
     (omitted?.reason === "covered"
-      ? `event #${target} is in compacted history; changing its original does not change the summary`
+      ? `event #${target} is in compacted history; changing its original does not change the compacted context`
       : omitted?.reason === "dropped"
         ? `event #${target} is excluded from current input; its original stays in history`
         : composition.provenance.some(
@@ -266,10 +325,17 @@ function evaluate(
       ]);
     if (!field || field.field === "system") return undefined;
     return makePlan(target, [
-      { type: "context/edit", at: "", target, field: field.field, value: field.current },
+      {
+        type: "context/edit",
+        at: "",
+        target,
+        field: field.field,
+        value: field.current,
+        ...(field.block !== undefined && { block: field.block }),
+      },
     ]);
   };
-  const main = fields[0];
+  const main = fields.find((field) => !field.readOnlyReason) ?? fields[0];
   offer(
     "edit",
     mutationRestriction ||
@@ -327,6 +393,7 @@ function evaluate(
                           target,
                           field: field.field,
                           value: field.original,
+                          ...(field.block !== undefined && { block: field.block }),
                           note: "restore",
                         },
                       ],
@@ -347,12 +414,13 @@ function evaluate(
   const rewindRestriction =
     unavailable ||
     missing ||
+    otherRoute ||
     (row?.stages.some((stage) => stage.startsWith("summary")) &&
       "cannot rewind to a summary row: its source event follows retained messages") ||
-    (compacted.summary &&
+    ((compacted.summary || compacted.native) &&
       target !== undefined &&
       target < compacted.coversUpTo - 1 &&
-      `cannot rewind to event #${target}: compacted history includes later messages; the summary is kept`);
+      `cannot rewind to event #${target}: compacted history includes later messages; the compacted context is kept`);
   // 只排除当前投影中的消息;目录事实、已覆盖与已排除内容不会被重复写成 drop。
   const victims = composition.provenance
     .map((item) => item.event)
@@ -422,12 +490,27 @@ export function changeContext(
         ? "edit"
         : operation.type;
   let plan = plans[action];
+  let selectedField: ContextField | undefined;
   if (operation.type === "edit") {
-    const field = operation.section
-      ? view.fields.find((item) => item.field === "system" && item.section === operation.section)
-      : operation.field
-        ? view.fields.find((item) => item.field === operation.field)
-        : view.fields[0];
+    const field =
+      operation.block !== undefined
+        ? view.fields.find((item) => item.field === "content" && item.block === operation.block)
+        : operation.section
+          ? view.fields.find(
+              (item) => item.field === "system" && item.section === operation.section,
+            )
+          : operation.field
+            ? view.fields.find((item) => item.field === operation.field)
+            : view.fields[0];
+    if (
+      operation.block === undefined &&
+      (!operation.field || operation.field === "content") &&
+      view.fields.filter((item) => item.block !== undefined).length > 1
+    )
+      throw new Error(
+        `event #${view.target} has multiple content blocks; choose a text block to edit`,
+      );
+    selectedField = field;
     if (!field && view.fields.length)
       throw new Error(
         operation.section
@@ -508,7 +591,12 @@ export function changeContext(
       ...plan,
       writes: plan.writes.map((item) =>
         item.type === "context/edit" && item.field !== "system"
-          ? { ...item, value: operation.value, ...(operation.note && { note: operation.note }) }
+          ? {
+              ...item,
+              value: operation.value,
+              ...(selectedField?.block !== undefined && { block: selectedField.block }),
+              ...(operation.note && { note: operation.note }),
+            }
           : item,
       ),
     };

@@ -18,6 +18,7 @@ import {
 import { createTuiApp } from "../cli/tui-app.js";
 import { EventLog } from "../src/log.js";
 import { systemParts, systemText } from "../src/system-prompt.js";
+import { contentText } from "../src/tool-result.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 let tmp: string | undefined;
@@ -85,7 +86,7 @@ describe("记忆节:AGENTS.md 里由工具写入的一节", () => {
     const user = join(tmp, "home", "AGENTS.md");
     const tool = createRememberTool({ project, user });
     const out = await tool.execute({ text: "用 pnpm", kind: "project-fact" }, ctx);
-    expect(out).toContain(project);
+    expect(contentText(out.content)).toContain(project);
     await tool.execute({ text: "喜欢简短", kind: "preference", scope: "user" }, ctx);
     expect(memoryEntries(readFileSync(project, "utf8"))).toHaveLength(1);
     expect(memoryEntries(readFileSync(user, "utf8"))[0]).toContain("喜欢简短");

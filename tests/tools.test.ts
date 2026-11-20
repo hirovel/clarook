@@ -1,8 +1,15 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, ftruncateSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
-import { createEditTool, createReadTool, createWriteTool, editTool } from "../cli/tools/fs.js";
+import {
+  createEditTool,
+  createReadTool,
+  createWriteTool,
+  editTool,
+  MAX_READ_BYTES,
+} from "../cli/tools/fs.js";
+import { contentText } from "../src/tool-result.js";
 import { prepareArgs, validateArgs } from "../src/tools.js";
 import { testDirectory } from "./helpers/setup.js";
 
@@ -22,6 +29,20 @@ describe("validateArgs", () => {
       value: { value: "123" },
     });
     expect(prepareArgs(Type.Date(), "2026-11-10T00:00:00Z").ok).toBe(false);
+    const union = Type.Object({
+      value: Type.Union([Type.Object({ n: Type.Number() }), Type.String()]),
+    });
+    const input = JSON.parse('{"value":{"n":"5","__proto__":{"keep":true}}}');
+    expect(prepareArgs(union, input)).toEqual({
+      ok: true,
+      value: JSON.parse('{"value":{"n":5,"__proto__":{"keep":true}}}'),
+    });
+    expect(input.value.n).toBe("5");
+    expect(
+      prepareArgs(Type.Object({ value: Type.Union([Type.Array(Type.Number()), Type.Boolean()]) }), {
+        value: "1",
+      }),
+    ).toEqual({ ok: true, value: { value: [1] } });
   });
 
   it("缺字段→错误含路径与收到的参数原文", () => {
@@ -78,6 +99,50 @@ describe("文件工具", () => {
     return path;
   }
 
+  it("图片按文件头保留原字节,拒绝行范围和超整读预算;扩展名不放行其他二进制", async () => {
+    const root = testDirectory("kernel-images-");
+    const read = createReadTool({ cwd: root });
+    const formats = [
+      ["image/png", Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 255])],
+      ["image/jpeg", Buffer.from([255, 216, 255, 224, 0, 255])],
+      ["image/gif", Buffer.from("GIF89a\0original")],
+      [
+        "image/webp",
+        Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBPoriginal")]),
+      ],
+    ] as const;
+    for (const [mimeType, bytes] of formats) {
+      const path = `${mimeType.split("/")[1]}.bin`;
+      writeFileSync(join(root, path), bytes);
+      const result = await read.execute({ path }, ctx);
+      expect(result.content[1]).toEqual({
+        type: "image",
+        mimeType,
+        data: bytes.toString("base64"),
+        name: path,
+      });
+    }
+    for (const range of [{ offset: 1 }, { limit: 1 }])
+      await expect(read.execute({ path: "png.bin", ...range }, ctx)).rejects.toThrow(
+        "not supported for images",
+      );
+    const fd = openSync(join(root, "png.bin"), "r+");
+    try {
+      ftruncateSync(fd, MAX_READ_BYTES);
+      const boundary = await read.execute({ path: "png.bin" }, ctx);
+      const image = boundary.content[1];
+      expect(image?.type === "image" && Buffer.byteLength(image.data, "base64")).toBe(
+        MAX_READ_BYTES,
+      );
+      ftruncateSync(fd, MAX_READ_BYTES + 1);
+      await expect(read.execute({ path: "png.bin" }, ctx)).rejects.toThrow("maximum is");
+    } finally {
+      closeSync(fd);
+    }
+    writeFileSync(join(root, "pretend.png"), Buffer.from([0, 1, 2]));
+    await expect(read.execute({ path: "pretend.png" }, ctx)).rejects.toThrow("binary file");
+  });
+
   it("读写和唯一替换使用显式根,绝对路径仍可访问根外文件", async () => {
     const root = testDirectory("kernel-files-");
     const relative = `${basename(root)}.txt`;
@@ -96,8 +161,8 @@ describe("文件工具", () => {
         ];
         for (const items of [edits, [...edits].reverse()]) {
           await write.execute({ path, content: "aaa bbb ccc" }, ctx);
-          expect(await read.execute({ path }, ctx)).toBe("1\taaa bbb ccc");
-          const result = await edit.execute({ path, edits: items }, ctx);
+          expect(contentText((await read.execute({ path }, ctx)).content)).toBe("1\taaa bbb ccc");
+          const result = contentText((await edit.execute({ path, edits: items }, ctx)).content);
           expect(result).toBe(`applied 2 edits with 2 replacements in ${path}.`);
           expect(readFileSync(actual, "utf8")).toBe("aaa ccc CCC");
         }
@@ -187,15 +252,19 @@ describe("文件工具", () => {
 
   it("replaceAll 只替换原文非重叠命中并保留替换字面量;没有命中仍失败", async () => {
     const path = tempFile("foo(a); foo(b);\nbar();");
-    const out = await editTool.execute(
-      {
-        path,
-        edits: [
-          { oldText: "foo(", newText: "$&$`$'$$foo(", replaceAll: true },
-          { oldText: "bar();", newText: "" },
-        ],
-      },
-      ctx,
+    const out = contentText(
+      (
+        await editTool.execute(
+          {
+            path,
+            edits: [
+              { oldText: "foo(", newText: "$&$`$'$$foo(", replaceAll: true },
+              { oldText: "bar();", newText: "" },
+            ],
+          },
+          ctx,
+        )
+      ).content,
     );
     expect(out).toBe(`applied 2 edits with 3 replacements in ${path}.`);
     expect(readFileSync(path, "utf8")).toBe("$&$`$'$$foo(a); $&$`$'$$foo(b);\n");

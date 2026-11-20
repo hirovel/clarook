@@ -148,6 +148,40 @@ describe("LoginDialog", () => {
     expect(chosen).toEqual(["local-provider-31/local-model-31"]);
   });
 
+  it("无需凭据的供应商从列表或直达入口选择本地模型,不验证或保存空 key", () => {
+    for (const direct of [false, true]) {
+      const used: string[] = [];
+      let fail = !direct;
+      const { deps, calls } = fakeDeps({
+        providers: () => [
+          { name: "local", protocol: "openai", requiresApiKey: false, models: ["chat"] },
+        ],
+        useModel: (name, saveDefault) => {
+          if (fail) {
+            fail = false;
+            throw new Error("Fixture model unavailable.");
+          }
+          used.push(`${name}:${saveDefault}`);
+        },
+      });
+      const dialog = new LoginDialog(deps, direct ? { provider: "local" } : {});
+      if (!direct) dialog.handleInput("\r");
+      expect(plain(dialog.render())).toContain("no API key required");
+      expect(plain(dialog.render())).toContain("chat");
+      expect(plain(dialog.render())).not.toContain("paste the API key");
+      dialog.handleInput("\r");
+      if (direct) dialog.handleInput("\x1b[B");
+      dialog.handleInput("\r");
+      if (!direct) {
+        expect(plain(dialog.render())).toContain("Fixture model unavailable.");
+        expect(plain(dialog.render())).not.toContain("[redacted]");
+        dialog.handleInput("\r");
+      }
+      expect(used).toEqual([`local/chat:${direct}`]);
+      expect(calls).toEqual(["done"]);
+    }
+  });
+
   it("验证可取消,迟到结果不保存;保存失败留在输入步显示错误", async () => {
     let finish = (_models: string[]) => {};
     let checkingSignal: AbortSignal | undefined;
@@ -391,7 +425,9 @@ describe("没有 key 的界面", () => {
     expect(saved).toEqual([]);
     expect(app.dialogLines()).toEqual([]);
     const none = noProviderChoice();
-    await expect(none.provider.complete([], [])).rejects.toThrow("Run /login to add an API key");
+    await expect(none.provider.complete({ messages: [] }, [])).rejects.toThrow(
+      "Run /login to add an API key",
+    );
     app.stop();
   });
 });

@@ -1,16 +1,21 @@
 // 对照 pi 吸收的部分:每一项都是槽或可选项,缺省行为不变。
-// 执行槽(并行/串行)、后续留言、实测优先的上下文口径、提示词模板、@文件、技能段、分叉、扩展模块。
+// 执行槽(并行/串行)、后续留言、实测优先的上下文口径、提示词模板、@文件、技能段、会话复制、扩展模块。
 import * as fs from "node:fs";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
 import { expandFileRefs } from "../cli/attachments.js";
-import { forkSession, loadExtensions } from "../cli/bootstrap.js";
+import { copySession, loadExtensions } from "../cli/bootstrap.js";
+import { commandCatalogue } from "../cli/command-catalogue.js";
+import { noUI } from "../cli/extension-ui-types.js";
+import { commandContext, importExtensionModules } from "../cli/extensions.js";
 import { buildSystemPrompt, discoverSkills, parseSkill } from "../cli/prompt.js";
 import { discoverTemplates, expandTemplate, parseTemplate, splitArgs } from "../cli/templates.js";
 import { Agent } from "../src/agent.js";
-import { contextSize, contextTokens, estimateAfter } from "../src/compaction.js";
+import { estimateAfter } from "../src/compaction.js";
+import { contextSize, contextTokens } from "../src/context.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
@@ -20,8 +25,10 @@ import { anthropic } from "../src/providers/anthropic.js";
 import { openaiCompat } from "../src/providers/openai-chat.js";
 import { Recording } from "../src/recording.js";
 import { createToolDefinitionQuery, toolDefinitionsForRequest } from "../src/tool-definitions.js";
+import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
+import { expectedSessionIdentity } from "./helpers/session-copy.js";
 import { testDirectory } from "./helpers/setup.js";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -55,7 +62,7 @@ function slowTool(name: string, ms: number, concurrency?: "parallel" | "sequenti
       order.push(`${name}:start`);
       await sleep(ms);
       order.push(`${name}:end`);
-      return name;
+      return textResult(name);
     },
   });
   return { tool, order };
@@ -111,7 +118,7 @@ describe("执行槽:并行只在选了策略且工具声明并行安全时发生
     // rb 比 ra 先完成,说明两者同时在跑;w 在两者之后才开始。
     expect(timeline).toEqual(["rb", "ra", "w"]);
     expect(firstCompletion.filter((event) => event.type === "tool/executed")).toMatchObject([
-      { callId: "b", content: "rb", isError: false },
+      { callId: "b", content: textResult("rb").content, isError: false },
     ]);
     expect(firstCompletion.some((event) => event.type === "tool/result")).toBe(false);
     const results = log.events.filter((e) => e.type === "tool/result").map((e) => e.callId);
@@ -131,7 +138,7 @@ describe("执行槽:并行只在选了策略且工具声明并行安全时发生
       parameters: Type.Object({ n: Type.Number() }),
       concurrency: "parallel",
       async execute() {
-        return "x";
+        return textResult("x");
       },
     });
     const provider = scripted([
@@ -166,10 +173,17 @@ describe("留言投递方式:steer 步边界,followUp 等到 turn 边界", () =>
       { text: "第一步做完", toolCalls: [], stopReason: "end" },
       { text: "回答后续", toolCalls: [], stopReason: "end" },
     ]);
-    const agent = new Agent({ log, provider, tools: [t.tool] });
+    const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
+      log,
+      provider,
+      tools: [t.tool],
+    });
     const run = agent.prompt("开始");
     await sleep(1);
-    void agent.prompt("后续问题", { deliverAs: "followUp" });
+    agent.enqueue("后续问题", { deliverAs: "followUp" });
     expect(agent.queued).toBe(1);
     await run;
     const seq = log.events
@@ -216,6 +230,25 @@ describe("上下文口径:实测优先", () => {
     expect(contextSize(events).basis).toBe("usage");
     expect(contextTokens(events.slice(0, 2))).toBe(estimateAfter(events.slice(0, 2)));
     expect(contextSize(events.slice(0, 2)).basis).toBe("estimate");
+    const nativeHistory: AgentEvent[] = [
+      ...events,
+      {
+        type: "compaction",
+        at: "",
+        coversUpTo: events.length,
+        native: {
+          protocol: "openai-responses",
+          provider: "fixture",
+          endpoint: "fixture",
+          model: "m",
+          output: [{ type: "compaction", encrypted_content: "opaque".repeat(20000) }],
+        },
+        // 这是压缩请求开销,不能替代正常请求的usage校准。
+        usage: { inputTokens: 80000, outputTokens: 20000 },
+      },
+    ];
+    expect(contextSize(nativeHistory)).toEqual({ tokens: null, basis: "unknown" });
+    expect(contextTokens(nativeHistory)).toBeNull();
     expect(
       contextSize([
         ...events.slice(0, 2),
@@ -328,13 +361,34 @@ describe("上下文口径:实测优先", () => {
     // 活动目录先变化,尚未追加快照;自动 gate 也必须在这个边界放弃旧实测。
     expect(contextSize(known, changed)).toEqual({ tokens: 10222, basis: "estimate" });
     expect(contextSize(known)).toEqual({ tokens: 5120, basis: "usage" });
+    const request = known[3] as Extract<AgentEvent, { type: "request" }>;
+    const linked: AgentEvent[] = [
+      ...known.slice(0, 4),
+      {
+        type: "request/usage",
+        at: "",
+        request: 3,
+        model: "m",
+        usage: { inputTokens: 5000, outputTokens: 120 },
+      },
+      {
+        ...request,
+        reason: "compaction",
+        body: { prefixEvents: 0, tail: [{ role: "user", content: "independent summary" }] },
+      },
+      ...known
+        .slice(4)
+        .map((event) => (event.type === "assistant/message" ? { ...event, request: 3 } : event)),
+    ];
+    expect(contextSize(linked, definitions)).toEqual({ tokens: 5120, basis: "usage" });
+    // 收到回执不等于助手正文已进入模型历史，不能单凭费用锚定窗口。
+    expect(contextSize(linked.slice(0, 5), definitions).basis).toBe("estimate");
     expect(contextSize(known, [])).toEqual({ tokens: 210, basis: "estimate" });
     const changedHistory: AgentEvent[] = [
       ...known,
       { type: "tools/snapshot", at: "", tools: changed },
     ];
     expect(contextSize(changedHistory)).toEqual({ tokens: 10222, basis: "estimate" });
-    const request = known[3] as Extract<AgentEvent, { type: "request" }>;
     expect(
       contextSize([
         ...changedHistory,
@@ -403,6 +457,18 @@ describe("上下文口径:实测优先", () => {
             },
           }
         : event,
+    );
+    const signedSource = signedKnown.findIndex((event) => event.type === "assistant/message");
+    const restriction: AgentEvent = {
+      type: "tools/replay",
+      at: "",
+      invalid: [signedSource],
+      omitted: [],
+    };
+    // 资格限制尚不改变投影;实际省略之后则不能沿用旧测量,即使原清理请求未随副本携带。
+    expect(contextSize([...signedKnown, restriction]).basis).toBe("usage");
+    expect(contextSize([...signedKnown, { ...restriction, omitted: [signedSource] }]).basis).toBe(
+      "estimate",
     );
     const cleanedTail = deriveMessages(signedKnown)
       .slice(2)
@@ -558,6 +624,8 @@ describe("上下文口径:实测优先", () => {
         compaction: {
           window: 5000,
           reserveTokens: 1000,
+          // 这里只核取消后的下一次请求前估算，回合后触发有独立覆盖。
+          timing: "before-request",
           strategy: async () => {
             compactions++;
             return null;
@@ -579,7 +647,7 @@ describe("提示词模板", () => {
   it("frontmatter 的 description、$ARGUMENTS 与 $n 展开、引号参数", () => {
     const t = parseTemplate(
       "/x/review.md",
-      "---\ndescription: 审查\n---\n审查 $1,重点 $2。全部:$ARGUMENTS",
+      '---\ndescription: "审查" # shown without YAML quotes\n---\n审查 $1,重点 $2。全部:$ARGUMENTS',
     );
     expect(t).toMatchObject({ name: "review", description: "审查" });
     expect(expandTemplate(t, 'src/a.ts "错误 处理"')).toBe(
@@ -588,6 +656,18 @@ describe("提示词模板", () => {
     expect(splitArgs(`a 'b c' "d"`)).toEqual(["a", "b c", "d"]);
     const literal = "Keep $& $$ $` $' $1 $ARGUMENTS unchanged.\n    Indented  line";
     expect(expandTemplate({ ...t, body: "$ARGUMENTS" }, literal)).toBe(literal);
+    const body = "Review $1\r\n    Keep $ARGUMENTS verbatim.";
+    const multiline = parseTemplate(
+      "/x/review.md",
+      `\uFEFF---\r\ndescription: >-\r\n  Review code\r\n  and tests\r\nother: [read, grep]\r\n---\r\n${body}`,
+    );
+    expect(multiline).toMatchObject({ description: "Review code and tests", body });
+    expect(expandTemplate(multiline, "src/a.ts")).toBe(
+      "Review src/a.ts\r\n    Keep src/a.ts verbatim.",
+    );
+    expect(
+      parseTemplate("/x/review.md", "---\ndescription: |\n  Code\n  Tests\n---\nbody").description,
+    ).toBe("Code\nTests");
   });
 
   it("发现:用户级 → 项目级,同名以项目级为准", () => {
@@ -600,37 +680,62 @@ describe("提示词模板", () => {
     writeFileSync(join(home, "prompts", "b.md"), "用户级 B");
     writeFileSync(join(proj, ".clarook", "prompts", "a.md"), "项目级 A");
     const unreadable = join(proj, ".clarook", "prompts", "unreadable.md");
+    const malformed = join(proj, ".clarook", "prompts", "b.md");
+    writeFileSync(malformed, "---\ndescription: [unclosed\n---\nMust not become a command.");
     writeFileSync(unreadable, "Must be skipped without losing normal templates.");
     const read = fs.readFileSync;
     const spy = vi.spyOn(fs, "readFileSync").mockImplementation((...args) => {
       if (args[0] === unreadable) throw new Error("EACCES: template file");
       return read(...args);
     });
-    const warnings: string[] = [];
     let found: ReturnType<typeof discoverTemplates>;
     try {
-      found = discoverTemplates(proj, home, (error) => warnings.push(error.message));
+      found = discoverTemplates(proj, home);
     } finally {
       spy.mockRestore();
     }
-    expect(found.map((t) => [t.name, t.body])).toEqual([
+    expect(found.items.map((t) => [t.name, t.body])).toEqual([
       ["a", "项目级 A"],
       ["b", "用户级 B"],
     ]);
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain(unreadable);
-    expect(warnings[0]).toContain("EACCES");
+    expect(found.diagnostics).toHaveLength(3);
+    expect(found.diagnostics).toContainEqual({
+      kind: "template",
+      path: join(home, "prompts", "a.md"),
+      message: expect.stringContaining("duplicate template"),
+      collision: {
+        name: "a",
+        winnerPath: join(proj, ".clarook", "prompts", "a.md"),
+        loserPath: join(home, "prompts", "a.md"),
+      },
+    });
+    expect(found.diagnostics).toContainEqual({
+      kind: "template",
+      path: unreadable,
+      message: expect.stringContaining("EACCES"),
+    });
+    expect(found.diagnostics).toContainEqual({
+      kind: "template",
+      path: malformed,
+      message: expect.stringContaining("Invalid template"),
+    });
     const badHome = testDirectory("ak-template-source-");
     writeFileSync(join(badHome, "prompts"), "Expected a directory, not this file.");
-    warnings.length = 0;
     const validProject = testDirectory("ak-template-project-");
     mkdirSync(join(validProject, ".clarook", "prompts"), { recursive: true });
     writeFileSync(join(validProject, ".clarook", "prompts", "ok.md"), "Still works.");
-    expect(
-      discoverTemplates(validProject, badHome, (error) => warnings.push(error.message)),
-    ).toMatchObject([{ name: "ok", body: "Still works." }]);
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain(join(badHome, "prompts"));
+    const surviving = discoverTemplates(validProject, badHome);
+    expect(surviving.items).toMatchObject([{ name: "ok", body: "Still works." }]);
+    expect(surviving.diagnostics).toEqual([
+      {
+        kind: "template",
+        path: join(badHome, "prompts"),
+        message: expect.stringContaining(join(badHome, "prompts")),
+      },
+    ]);
+    const sharedSource = discoverTemplates(validProject, join(validProject, ".clarook"));
+    expect(sharedSource.items).toEqual(surviving.items);
+    expect(sharedSource.diagnostics).toEqual([]);
   });
 });
 
@@ -714,7 +819,7 @@ describe("技能段", () => {
       "---\nname: deploy\ndescription: 发布流程\n---\n步骤很长很长",
     );
     writeFileSync(join(proj, ".agents", "skills", "review", "SKILL.md"), "没有 frontmatter 的技能");
-    const skills = discoverSkills(proj, { home, root: proj });
+    const skills = discoverSkills(proj, { home, root: proj }).items;
     expect(skills.map((s) => [s.name, s.description])).toEqual([
       ["deploy", "发布流程"],
       ["review", ""],
@@ -745,19 +850,19 @@ describe("技能段", () => {
   });
 });
 
-describe("分叉与扩展模块", () => {
-  it("forkSession:复制前 N 条事件到新文件,原日志不动", () => {
-    const dir = testDirectory("ak-fork-");
+describe("会话复制与扩展模块", () => {
+  it("copySession:提取指定位置路线,复制失败清理新文件,原日志不动", () => {
+    const dir = testDirectory("ak-copy-");
     const events: AgentEvent[] = [
       { type: "session/start", at: "", model: "m", system: "s" },
       { type: "user/message", at: "", text: "1" },
       { type: "assistant/message", at: "", text: "a", toolCalls: [], stopReason: "end" },
       { type: "user/message", at: "", text: "2" },
     ];
-    const r = forkSession(events, 3, dir);
-    expect(r.events).toBe(3);
+    const r = copySession(events, { kind: "route", position: 2 }, dir);
+    expect(r.events).toBe(4);
     const copied = EventLog.load(r.file);
-    expect(copied.events).toEqual(events.slice(0, 3));
+    expect(copied.events).toEqual([...events.slice(0, 3), expectedSessionIdentity()]);
     expect(events).toHaveLength(4);
 
     const source = new Recording(join(dir, "source.jsonl"));
@@ -782,11 +887,11 @@ describe("分叉与扩展模块", () => {
         text: "not recordable",
         toJSON: () => undefined,
       };
-      // 两个实际阶段:正文已部分复制,或正文复制后日志已部分写入。
+      // 缺失附件需回收已复制正文;非法事件需拒绝,两者都不能留下副本或破坏原录制。
       for (const tail of [missing, unrecordable]) {
         const prefix = [...events.slice(0, 1), recorded, tail];
         const before = fs.readdirSync(dir).sort();
-        expect(() => forkSession(prefix, prefix.length, dir, source)).toThrow();
+        expect(() => copySession(prefix, { kind: "tree" }, dir, source)).toThrow();
         expect(fs.readdirSync(dir).sort()).toEqual(before);
       }
       expect(source.read({ ...body.ref, bytes: body.bytes })).toBe("original bytes");
@@ -795,40 +900,117 @@ describe("分叉与扩展模块", () => {
     }
   });
 
-  it("loadExtensions:default 导出函数,返回工具与槽,可订阅事件;非函数报错", async () => {
+  it("loadExtensions:default 导出函数,返回工具、命令与槽,可订阅事件;失败释放", async () => {
     const dir = testDirectory("ak-ext-");
     const file = join(dir, "ext.mjs");
     writeFileSync(
       file,
       [
+        "export const rendererProbe = { calls: 0 };",
+        'export const toolRenderers = { hello() { rendererProbe.calls++; return ["first"]; }, retained() { rendererProbe.calls++; return ["retained"]; } };',
         "export default (ctx) => ({",
-        '  tools: [{ name: "hello", description: "d", parameters: { type: "object", properties: {} }, execute: async () => "hi " + ctx.cwd }],',
+        "  toolRenderers,",
+        '  tools: [{ name: "hello", description: "d", parameters: { type: "object", properties: {} }, execute: async () => ({ content: [{ type: "text", text: "hi " + ctx.cwd }] }) }],',
+        '  commands: [{ name: "greet", description: "greet locally", source: "forged source", handler: async (args, command) => {',
+        '    command.ui.notify("ignored without UI");',
+        '    command.log.append({ type: "ext/event", at: "", source: "command-fixture", kind: "command", payload: { args, cwd: command.cwd, hasUI: command.hasUI, frozen: Object.isFrozen(command.ui), select: (await command.ui.select("Pick", ["one"])) ?? "cancel", confirm: await command.ui.confirm("Confirm", "Continue?"), input: (await command.ui.input("Input", "hint")) ?? "cancel" } });',
+        "  } }],",
         '  slots: { execution: "parallel" },',
         "  onEvent: (e) => { globalThis.__seen = (globalThis.__seen ?? 0) + 1; },",
-        "  dispose: () => { globalThis.__released = (globalThis.__released ?? 0) + 1; },",
+        "  dispose: () => { globalThis.__released = (globalThis.__released ?? 0) + 1; ctx.log.append({ type: 'ext/event', at: '', source: 'cleanup-fixture', kind: 'release', payload: {} }); },",
         "});",
       ].join("\n"),
     );
-    const log = new EventLog();
-    const ext = await loadExtensions(["ext.mjs"], { cwd: dir, log });
-    expect(ext.tools?.map((t) => t.name)).toEqual(["hello"]);
-    expect(await ext.tools?.[0]?.execute({}, { signal: new AbortController().signal })).toBe(
-      `hi ${dir}`,
+    writeFileSync(
+      join(dir, "last.mjs"),
+      'export const rendererProbe = { calls: 0 };\nexport const toolRenderers = { hello() { rendererProbe.calls++; return ["last"]; } };\nexport default (ctx) => ({ toolRenderers, dispose() { ctx.log.append({ type: "ext/event", at: "", source: "cleanup-fixture", kind: "release", payload: {} }); } });',
     );
+    const firstModule = (await import(pathToFileURL(file).href)) as {
+      rendererProbe: { calls: number };
+      toolRenderers: Record<string, unknown>;
+    };
+    const lastModule = (await import(
+      pathToFileURL(join(dir, "last.mjs")).href
+    )) as typeof firstModule;
+    const log = new EventLog();
+    const initialEvents = log.events;
+    const ext = await loadExtensions(await importExtensionModules(["ext.mjs", "last.mjs"], dir), {
+      cwd: dir,
+      log,
+    });
+    expect(ext.toolRenderers?.hello).toBe(lastModule.toolRenderers.hello);
+    expect(ext.toolRenderers?.retained).toBe(firstModule.toolRenderers.retained);
+    expect(log.events).toBe(initialEvents);
+    expect(ext.tools?.map((t) => t.name)).toEqual(["hello"]);
+    expect(
+      contentText(
+        (await ext.tools?.[0]?.execute({}, { signal: new AbortController().signal }))?.content ??
+          "",
+      ),
+    ).toBe(`hi ${dir}`);
     expect(ext.slots?.execution).toBe("parallel");
+    expect(ext.commands?.[0]?.source).toBe(join(dir, "ext.mjs"));
+    const eventsBeforeCommand = log.events.length;
+    await ext.commands?.[0]?.handler("a  b\n c @file !shell", commandContext({ cwd: dir, log }));
+    expect(log.events.slice(eventsBeforeCommand)).toEqual([
+      {
+        type: "ext/event",
+        at: "",
+        source: "command-fixture",
+        kind: "command",
+        payload: {
+          args: "a  b\n c @file !shell",
+          cwd: dir,
+          hasUI: false,
+          frozen: true,
+          select: "cancel",
+          confirm: false,
+          input: "cancel",
+        },
+      },
+    ]);
+    const injected = {
+      ...noUI,
+      select: async () => "one",
+      confirm: async () => true,
+      input: async () => "",
+      notify() {},
+    };
+    const interactive = commandContext({ cwd: dir, log }, injected);
+    expect(interactive.hasUI).toBe(true);
+    expect(interactive.ui).toBe(injected);
     log.append({ type: "user/message", at: "", text: "x" });
-    expect((globalThis as { __seen?: number }).__seen).toBe(1);
+    expect((globalThis as { __seen?: number }).__seen).toBe(2);
+    let reentered = false;
+    let nested: Promise<void> | undefined;
+    const stop = log.subscribe((event) => {
+      if (event.type === "ext/event" && event.source === "cleanup-fixture" && !reentered) {
+        reentered = true;
+        nested = ext.dispose();
+      }
+    });
     await ext.dispose();
+    await nested;
+    stop();
+    expect(
+      log.events.filter(
+        (event) => event.type === "ext/event" && event.source === "cleanup-fixture",
+      ),
+    ).toHaveLength(2);
     await ext.dispose();
     log.append({ type: "user/message", at: "", text: "after release" });
-    expect((globalThis as { __seen?: number }).__seen).toBe(1);
+    expect((globalThis as { __seen?: number }).__seen).toBe(3);
     expect((globalThis as { __released?: number }).__released).toBe(1);
+    expect(firstModule.rendererProbe.calls + lastModule.rendererProbe.calls).toBe(0);
     writeFileSync(join(dir, "bad.mjs"), "export default 42;");
-    await expect(loadExtensions([file, join(dir, "bad.mjs")], { cwd: "/w", log })).rejects.toThrow(
-      /must default-export a function/,
-    );
+    await expect(
+      loadExtensions(await importExtensionModules([file, join(dir, "bad.mjs")], "/w"), {
+        cwd: "/w",
+        log,
+      }),
+    ).rejects.toThrow(/must default-export a function/);
     log.append({ type: "user/message", at: "", text: "after failed initialization" });
-    expect((globalThis as { __seen?: number }).__seen).toBe(1);
+    expect((globalThis as { __seen?: number }).__seen).toBe(3);
     expect((globalThis as { __released?: number }).__released).toBe(2);
     const failing = join(dir, "failing.mjs");
     const brokenCleanup = join(dir, "broken-cleanup.mjs");
@@ -838,36 +1020,98 @@ describe("分叉与扩展模块", () => {
       'export default () => ({ dispose() { throw "release rejected"; } });',
     );
     await expect(
-      loadExtensions([file, brokenCleanup, failing], { cwd: "/w", log }),
+      loadExtensions(await importExtensionModules([file, brokenCleanup, failing], "/w"), {
+        cwd: "/w",
+        log,
+      }),
     ).rejects.toThrow("initialization rejected");
     log.append({ type: "user/message", at: "", text: "after failed cleanup" });
-    expect((globalThis as { __seen?: number }).__seen).toBe(1);
+    expect((globalThis as { __seen?: number }).__seen).toBe(3);
     expect((globalThis as { __released?: number }).__released).toBe(3);
+  });
+
+  it("扩展命令拒绝非法名与所有资源重名,失败释放全部已创建实例", async () => {
+    const dir = testDirectory("ak-ext-conflict-");
+    const log = new EventLog();
+    const moduleFile = (file: string, name: string) => {
+      writeFileSync(
+        join(dir, file),
+        `export default (ctx) => ({ commands: [{ name: ${JSON.stringify(name)}, description: "local", handler() {} }], dispose() { ctx.log.append({ type: "ext/event", at: "", source: ${JSON.stringify(file)}, kind: "disposed", payload: {} }); } });`,
+      );
+      return file;
+    };
+    const first = moduleFile("first.mjs", "local");
+    const second = moduleFile("second.mjs", "local");
+    await expect(
+      loadExtensions(await importExtensionModules([first, second], dir), { cwd: dir, log }),
+    ).rejects.toThrow(/second\.mjs.*first\.mjs/);
+    expect(
+      log.events
+        .filter((event) => event.type === "ext/event")
+        .map((event) => event.type === "ext/event" && event.source),
+    ).toEqual([second, first]);
+    const reserved = moduleFile("reserved.mjs", "help");
+    await expect(
+      loadExtensions(await importExtensionModules([reserved], dir), { cwd: dir, log }),
+    ).rejects.toThrow(/reserved\.mjs.*built-in \/help/);
+    for (const [index, name] of [
+      "",
+      "two words",
+      "a/b",
+      "a\\b",
+      "a\u0000b",
+      "a\u007fb",
+      "a\u009bb",
+    ].entries()) {
+      const file = moduleFile(`invalid-${index}.mjs`, name);
+      await expect(
+        loadExtensions(await importExtensionModules([file], dir), { cwd: dir, log }),
+      ).rejects.toThrow(/Invalid extension command name.*invalid-/);
+    }
+    expect(log.events.filter((event) => event.type === "ext/event")).toHaveLength(10);
+    const extension = {
+      name: "shared",
+      description: "local",
+      handler() {},
+      source: "extension.mjs",
+    };
+    const template = parseTemplate("/prompts/shared.md", "template body");
+    const skill = parseSkill(
+      "/skills/shared/SKILL.md",
+      "---\nname: shared\ndescription: skill\n---\nskill body",
+    );
+    expect(() =>
+      commandCatalogue({ templates: [template], skills: [], commands: [extension] }),
+    ).toThrow(/extension\.mjs.*template \/prompts\/shared\.md/);
+    expect(() =>
+      commandCatalogue({ templates: [], skills: [skill], commands: [extension] }),
+    ).toThrow(/extension\.mjs.*skill \/skills\/shared\/SKILL\.md/);
+    expect(
+      commandCatalogue({ templates: [template], skills: [skill] }).filter(
+        (entry) => entry.name === "shared",
+      ),
+    ).toMatchObject([{ kind: "template" }]);
   });
 });
 
 describe("OpenAI 兼容:输出上限字段按方言", () => {
   it("openai 发 max_completion_tokens,deepseek 发 max_tokens,不配置则都不发", () => {
     const base = { baseUrl: "http://x", apiKey: "k", model: "m" };
-    const oa = openaiCompat({ ...base, maxTokens: 100 }).wire?.([], []) as Record<string, unknown>;
+    const oa = openaiCompat({ ...base, maxTokens: 100 }).wire?.({ messages: [] }, []) as Record<
+      string,
+      unknown
+    >;
     expect(oa.max_completion_tokens).toBe(100);
     expect(oa.max_tokens).toBeUndefined();
     const ds = openaiCompat({ ...base, maxTokens: 100, dialect: "deepseek" }).wire?.(
-      [],
+      { messages: [] },
       [],
     ) as Record<string, unknown>;
     expect(ds.max_tokens).toBe(100);
-    const none = openaiCompat(base).wire?.([], []) as Record<string, unknown>;
+    const none = openaiCompat(base).wire?.({ messages: [] }, []) as Record<string, unknown>;
     expect(none.max_tokens).toBeUndefined();
     expect(none.max_completion_tokens).toBeUndefined();
   });
-});
-
-// 让 readFileSync 的导入有用武之地:分叉文件是逐行 JSON。
-it("分叉文件是 JSONL", () => {
-  const dir = testDirectory("ak-fork2-");
-  const r = forkSession([{ type: "session/start", at: "", model: "m", system: "s" }], 1, dir);
-  expect(readFileSync(r.file, "utf8").trim().split("\n")).toHaveLength(1);
 });
 
 describe("自动压缩阈值", () => {

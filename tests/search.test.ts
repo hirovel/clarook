@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { diffLines, hunks } from "../cli/tools/diff.js";
 import { createGlobTool, createGrepTool, globTool } from "../cli/tools/search.js";
+import { contentText } from "../src/tool-result.js";
 
 let tmp: string | undefined;
 afterEach(() => {
@@ -29,24 +30,49 @@ describe("只读工具", () => {
     writeFileSync(join(root, ".hidden.ts"), "export {};");
     writeFileSync(join(root, ".gitignore"), "src/a.ts\n");
     expect(
-      await glob.execute({ pattern: "src/**/*.ts" }, { signal: new AbortController().signal }),
+      contentText(
+        (await glob.execute({ pattern: "src/**/*.ts" }, { signal: new AbortController().signal }))
+          .content,
+      ),
     ).toBe("src/a.ts\nsrc/deep/b.ts");
     expect(
-      await glob.execute({ pattern: "*.ts", path: "." }, { signal: new AbortController().signal }),
+      contentText(
+        (
+          await glob.execute(
+            { pattern: "*.ts", path: "." },
+            { signal: new AbortController().signal },
+          )
+        ).content,
+      ),
     ).toBe(".hidden.ts");
     expect(
-      await glob.execute(
-        { pattern: "**/*.js", path: root },
-        { signal: new AbortController().signal },
+      contentText(
+        (
+          await glob.execute(
+            { pattern: "**/*.js", path: root },
+            { signal: new AbortController().signal },
+          )
+        ).content,
       ),
     ).toBe("(no matches)");
     expect(
-      await glob.execute({ pattern: "**", path: root }, { signal: new AbortController().signal }),
+      contentText(
+        (
+          await glob.execute(
+            { pattern: "**", path: root },
+            { signal: new AbortController().signal },
+          )
+        ).content,
+      ),
     ).toBe(".gitignore\n.hidden.ts\nREADME.md\nsrc/a.ts\nsrc/deep/b.ts");
     expect(
-      await glob.execute(
-        { pattern: "**/*.ts", path: "src" },
-        { signal: new AbortController().signal },
+      contentText(
+        (
+          await glob.execute(
+            { pattern: "**/*.ts", path: "src" },
+            { signal: new AbortController().signal },
+          )
+        ).content,
       ),
     ).toBe("a.ts\ndeep/b.ts");
   });
@@ -54,29 +80,45 @@ describe("只读工具", () => {
   it("grep 返回可交给 read 的路径,支持文件过滤和大小写选项", async () => {
     const root = project();
     const grep = createGrepTool({ cwd: root });
-    const out = await grep.execute(
-      { pattern: "alpha", glob: "*.ts", ignoreCase: true },
-      { signal: new AbortController().signal },
+    const out = contentText(
+      (
+        await grep.execute(
+          { pattern: "alpha", glob: "*.ts", ignoreCase: true },
+          { signal: new AbortController().signal },
+        )
+      ).content,
     );
     expect(out).toContain("src/a.ts:1:export const alpha");
     expect(out).toContain("src/deep/b.ts:1:const Alpha");
     expect(out).not.toContain("README.md");
     expect(out).not.toContain("node_modules");
     expect(
-      await grep.execute(
-        { pattern: "alpha", path: root, glob: "*.js" },
-        { signal: new AbortController().signal },
+      contentText(
+        (
+          await grep.execute(
+            { pattern: "alpha", path: root, glob: "*.js" },
+            { signal: new AbortController().signal },
+          )
+        ).content,
       ),
     ).toBe("(no matches)");
     expect(
-      await grep.execute(
-        { pattern: "beta", path: "src/a.ts" },
-        { signal: new AbortController().signal },
+      contentText(
+        (
+          await grep.execute(
+            { pattern: "beta", path: "src/a.ts" },
+            { signal: new AbortController().signal },
+          )
+        ).content,
       ),
     ).toBe("src/a.ts:2:function beta() {}");
-    const absolute = await grep.execute(
-      { pattern: "alpha", path: join(root, "README.md") },
-      { signal: new AbortController().signal },
+    const absolute = contentText(
+      (
+        await grep.execute(
+          { pattern: "alpha", path: join(root, "README.md") },
+          { signal: new AbortController().signal },
+        )
+      ).content,
     );
     expect(absolute).toBe(`${root.split("\\").join("/")}/README.md:1:alpha in docs`);
     await expect(
@@ -102,9 +144,13 @@ describe("只读工具", () => {
       join(root, "src", "deep", "loop"),
       process.platform === "win32" ? "junction" : "dir",
     );
-    const files = await globTool.execute(
-      { pattern: "src/**/*.ts", path: root },
-      { signal: new AbortController().signal },
+    const files = contentText(
+      (
+        await globTool.execute(
+          { pattern: "src/**/*.ts", path: root },
+          { signal: new AbortController().signal },
+        )
+      ).content,
     );
     expect(files).toBe("src/a.ts\nsrc/deep/b.ts");
   });

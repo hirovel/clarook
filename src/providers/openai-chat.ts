@@ -8,10 +8,12 @@ import {
   clampEffort,
   type EffortLevel,
   type FieldTable,
+  type PreparedInput,
   type Provider,
   type ToolDef,
   type WireOptions,
 } from "../provider.js";
+import { contentText } from "../tool-result.js";
 import { ProviderError, parseRetryAfter } from "./errors.js";
 import { fetchModelIds, linkedAbort, recordedFetch } from "./http.js";
 import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
@@ -195,7 +197,8 @@ export const OPENAI_COMPAT_FIELDS: FieldTable = {
     "tools[{type: function, function{name, description, parameters}}]",
     "reasoning_effort(openai 方言;off → none)/ thinking{type} + reasoning_effort(deepseek 方言)",
     "max_completion_tokens(openai 方言)/ max_tokens(其余):配置了 maxTokens 才发",
-    "extraBody merged unchanged; explicit per-call maxTokens overrides both output-limit fields using the current dialect",
+    "extraBody passes through for ordinary requests; explicit effort and maxTokens take priority",
+    "summary requests fix model/messages/stream, omit tool registration and explicit cache policies; output format settings remain",
   ],
   reads: [
     "choices[0].delta.content / refusal → text",
@@ -225,7 +228,10 @@ function safeParse(s: string): unknown {
  * 内部消息 → OpenAI wire。reasoningField 给了(如 DeepSeek 的 reasoning_content)就在每条
  * assistant 消息上带出推理内容 —— 该家带工具的多轮要求每条都有,缺失即 400。
  */
-export function toWire(m: Message, reasoningField?: string): Record<string, unknown> {
+function messageToWire(
+  m: Exclude<Message, { role: "tool" }>,
+  reasoningField?: string,
+): Record<string, unknown> {
   switch (m.role) {
     case "system":
       return { role: "system", content: m.content };
@@ -255,9 +261,57 @@ export function toWire(m: Message, reasoningField?: string): Record<string, unkn
           })),
         }),
       };
-    case "tool":
-      return { role: "tool", tool_call_id: m.callId, content: m.content };
   }
+}
+
+/** 连续工具应答必须完整送出,图片才可另起wire user;map与实际序列同源。 */
+export function toWire(
+  messages: Message[],
+  reasoningField?: string,
+): { messages: Record<string, unknown>[]; map: number[] } {
+  const out: Record<string, unknown>[] = [];
+  const map: number[] = [];
+  let attachments: Record<string, unknown>[] = [];
+  const flush = () => {
+    if (attachments.length) out.push({ role: "user", content: attachments });
+    attachments = [];
+  };
+  for (const m of messages) {
+    if (m.role !== "tool") {
+      flush();
+      map.push(out.length);
+      out.push(messageToWire(m, reasoningField));
+      continue;
+    }
+    map.push(out.length);
+    const hasImages = m.content.some((block) => block.type === "image");
+    const text = hasImages
+      ? m.content
+          .map((block, index) =>
+            block.type === "text"
+              ? block.text
+              : `[Image at content block ${index + 1} attached below]`,
+          )
+          .join("\n")
+      : contentText(m.content);
+    out.push({
+      role: "tool",
+      tool_call_id: m.callId,
+      content: text.trim() ? text : "(no tool output)",
+    });
+    m.content.forEach((block, index) => {
+      if (block.type !== "image") return;
+      attachments.push(
+        {
+          type: "text",
+          text: `Image from tool ${m.name} (${m.callId}), content block ${index + 1}:`,
+        },
+        { type: "image_url", image_url: { url: imageDataUrl(block) } },
+      );
+    });
+  }
+  flush();
+  return { messages: out, map };
 }
 
 export type OpenAICompatOptions = {
@@ -284,27 +338,35 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
   const dialect = opts.dialect ?? "openai";
   const headers = {
     "content-type": "application/json",
-    authorization: `Bearer ${opts.apiKey}`,
+    ...(opts.apiKey && { authorization: `Bearer ${opts.apiKey}` }),
     ...opts.extraHeaders,
   };
-  const wire = (messages: Message[], tools: ToolDef[], w: WireOptions = {}) => {
+  const wire = (input: PreparedInput, tools: ToolDef[], w: WireOptions = {}) => {
+    if (input.native) throw new Error("Chat Completions cannot replay a native Responses window.");
+    // 官方这个Chat专用模型始终先搜索,无法在同模型内履行无工具摘要合同。
+    if (w.purpose === "summary" && opts.model === "gpt-5-search-api")
+      throw new Error(
+        "This Chat model always searches and cannot provide a tool-free summary. Select a general-purpose model or use Responses.",
+      );
+    const { messages } = toWire(input.messages, opts.reasoningField);
     const body: Record<string, unknown> = {
       model: opts.model,
-      messages: messages.map((m) => toWire(m, opts.reasoningField)),
-      ...(tools.length > 0 && {
-        tools: tools.map((t) => ({
-          type: "function",
-          function: { name: t.name, description: t.description, parameters: t.parameters },
-        })),
-      }),
+      messages,
+      ...(w.purpose !== "summary" &&
+        tools.length > 0 && {
+          tools: tools.map((t) => ({
+            type: "function",
+            function: { name: t.name, description: t.description, parameters: t.parameters },
+          })),
+        }),
       stream: true,
       stream_options: { include_usage: true },
       ...(opts.maxTokens !== undefined &&
         (dialect === "openai"
           ? { max_completion_tokens: opts.maxTokens }
           : { max_tokens: opts.maxTokens })),
-      ...openaiEffortParams(w.effort && clampEffort(w.effort, opts.effortLevels), dialect),
       ...opts.extraBody,
+      ...openaiEffortParams(w.effort && clampEffort(w.effort, opts.effortLevels), dialect),
     };
     if (w.maxTokens !== undefined) {
       // 每次调用的显式额度优先;只发当前方言的一个字段,不影响下一次请求。
@@ -312,22 +374,45 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
       delete body.max_completion_tokens;
       body[dialect === "openai" ? "max_completion_tokens" : "max_tokens"] = w.maxTokens;
     }
+    if (w.purpose === "summary") {
+      body.model = opts.model;
+      body.messages = messages;
+      body.stream = true;
+      body.stream_options = { include_usage: true };
+      for (const key of [
+        "tools",
+        "tool_choice",
+        "functions",
+        "function_call",
+        "web_search_options",
+        "parallel_tool_calls",
+        "cache_control",
+        "prompt_cache_key",
+        "prompt_cache_retention",
+        "prompt_cache_options",
+      ])
+        delete body[key];
+    }
     return body;
   };
   return {
     model: opts.model,
     fields: OPENAI_COMPAT_FIELDS,
     wire,
-    // chat completions 一条投影消息就是一条 wire 消息,顺序不变。
-    wireMap: (messages) => messages.map((_, i) => i),
+    wireMap: (input) => {
+      if (input.native)
+        throw new Error("Chat Completions cannot replay a native Responses window.");
+      return toWire(input.messages, opts.reasoningField).map;
+    },
     listModels: (signal) => fetchModelIds(`${baseUrl}/models`, headers, signal),
     async complete(
-      messages,
+      input,
       tools,
-      { onStream, signal, onRetry, onRaw, onRequest, record, effort, maxTokens } = {},
+      { onStream, signal, onRetry, onRaw, onRequest, record, effort, maxTokens, purpose } = {},
     ) {
       const body = JSON.stringify(
-        wire(messages, tools, {
+        wire(input, tools, {
+          ...(purpose && { purpose }),
           ...(effort && { effort }),
           ...(maxTokens !== undefined && { maxTokens }),
         }),
@@ -376,7 +461,7 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
             } catch (err) {
               // 打断:已流出的部分作为 aborted turn 返回,由循环记入日志,不丢真相。
               if (signal?.aborted) turn = finishAcc(acc, true);
-              else throw streamError(err, Boolean(acc.text || acc.reasoning));
+              else throw streamError(err, Boolean(acc.text || acc.reasoning), acc.usage);
             } finally {
               await saved;
             }

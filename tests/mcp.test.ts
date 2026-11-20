@@ -1,4 +1,4 @@
-// MCP 客户端与桥接:双时代探测、分页、命名、白黑名单、isError 与协议错误、图片落盘、stderr 事件、
+// MCP 客户端与桥接:双时代探测、分页、命名、白黑名单、isError 与协议错误、图片内嵌、stderr 事件、
 // list_changed 刷新、启动失败与 required、HTTP 传输、审批规则、配置合并与变量展开。
 import { spawnSync } from "node:child_process";
 import {
@@ -14,34 +14,47 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eventViewLines } from "../cli/inspector-events.js";
 import {
   bridgedName,
-  connectMcpServers,
-  contentToText,
+  type ConnectOptions,
+  contentToResult,
+  createMcpBridge,
   type McpEvent,
   mcpEvent,
+  resourceToolName,
   toolAllowed,
 } from "../cli/mcp/bridge.js";
 import type { JsonRpcMessage, McpClientOptions } from "../cli/mcp/client.js";
 import { McpClient } from "../cli/mcp/client.js";
-import { expandVars, loadMcpServers, type ResolvedServer } from "../cli/mcp/config.js";
-import { McpConnections } from "../cli/mcp/connections.js";
+import {
+  expandVars,
+  loadMcpServers,
+  type ResolvedServer,
+  resolveToolExposure,
+} from "../cli/mcp/config.js";
+import { McpConnections, mcpServerKey } from "../cli/mcp/connections.js";
 import { projectMcpReview, projectMcpTrusted, trustProjectMcp } from "../cli/mcp/trust.js";
-import { forkSession } from "../cli/sessions.js";
+import { copySession } from "../cli/sessions.js";
 import { Agent } from "../src/agent.js";
-import { decide } from "../src/approval.js";
+import { decide, subjectOf } from "../src/approval.js";
+import { renderToolOutputType } from "../src/codemode-declarations.js";
 import type { AgentEvent } from "../src/events.js";
 import { toolOutput } from "../src/exchange.js";
 import { priorFailures } from "../src/facts.js";
 import { EventLog } from "../src/log.js";
 import type { ToolDef } from "../src/provider.js";
+import { anthropic } from "../src/providers/anthropic.js";
+import { openaiCompat } from "../src/providers/openai-chat.js";
+import { openaiResponses } from "../src/providers/openai-responses.js";
 import { Recording } from "../src/recording.js";
 import { recordUnresolvedCalls, unresolvedCalls } from "../src/recovery.js";
-import type { Tool } from "../src/tools.js";
+import { createToolSearch, invalidateToolSelection } from "../src/tool-discovery.js";
+import { contentText } from "../src/tool-result.js";
+import { type Tool, ToolOutcomeUnknownError } from "../src/tools.js";
 import { createLogic } from "./helpers/mcp-server.mjs";
 
 const helper = resolve("tests/helpers/mcp-server.mjs");
@@ -73,7 +86,279 @@ function stdioServer(
 
 const find = (tools: Tool[], name: string) => tools.find((t) => t.name === name) as Tool;
 
+async function prepareMcpBridge(servers: readonly ResolvedServer[], opts: ConnectOptions) {
+  const bridge = createMcpBridge(servers, opts);
+  await bridge.ready();
+  return bridge;
+}
+
 describe("stdio · modern", () => {
+  it("资源按独立域显式列页/模板/读取,无工具能力不误列工具,共享连接仍各归原日志", async () => {
+    for (const era of ["modern", "legacy"]) {
+      const dir = mkdtempSync(join(tmpdir(), "clarook-mcp-resources-"));
+      tempDirs.push(dir);
+      const log = new EventLog(join(dir, "parent.jsonl"));
+      const childLog = new EventLog(join(dir, "child.jsonl"));
+      recordedLogs.push(log, childLog);
+      const tools: Tool[] = [];
+      const childTools: Tool[] = [];
+      const connections = new McpConnections();
+      const server = stdioServer("docs", ["--era", era, "--resources", "--slow", "30"], {
+        enabledTools: ["read"],
+        disabledTools: ["resources/*"],
+        exposure: "deferred",
+        toolExposure: { read: "direct", "resources/*": "hidden" },
+      });
+      const bridge = await prepareMcpBridge(
+        [
+          server,
+          stdioServer("resources-only", ["--era", era, "--resources", "--no-tools"], {
+            exposure: "hidden",
+            toolExposure: { read: "direct" },
+          }),
+          stdioServer("empty", ["--era", era, "--no-tools"]),
+        ],
+        { log, tools, connections },
+      );
+      const child = await prepareMcpBridge(
+        [
+          {
+            ...server,
+            config: { ...server.config, exposure: "direct", toolExposure: { read: "deferred" } },
+          },
+        ],
+        {
+          log: childLog,
+          tools: childTools,
+          connections,
+          activate: false,
+        },
+      );
+      try {
+        expect(
+          bridge.statuses().map((status) => [status.name, status.phase, status.toolCount]),
+        ).toEqual([
+          ["docs", "ready", 4],
+          ["resources-only", "ready", 3],
+          ["empty", "ready", 0],
+        ]);
+        expect(child.statuses()[0]?.connection).toBe("reused");
+        expect(find(tools, "mcp__docs__read").exposure).toBe("direct");
+        expect(find(tools, "mcp_resource__docs__read").exposure).toBe("deferred");
+        expect(find(childTools, "mcp__docs__read").exposure).toBe("deferred");
+        expect(find(childTools, "mcp_resource__docs__read").exposure).toBe("direct");
+        expect(find(tools, "mcp_resource__resources-only__read").exposure).toBe("hidden");
+        const readDeclaration = renderToolOutputType(
+          find(tools, "mcp_resource__docs__read").outputSchema,
+        );
+        expect(readDeclaration).toContain("contents:");
+        expect(readDeclaration).toContain("server: string");
+        expect(readDeclaration).not.toContain("structuredContent:");
+        const startup = mcpEvents(log.events);
+        expect(
+          startup.some((event) => event.kind === "rpc" && event.method?.startsWith("resources/")),
+        ).toBe(false);
+        expect(
+          startup.flatMap((event) =>
+            event.kind === "rpc" && event.direction === "send" && event.method === "tools/list"
+              ? [event.server]
+              : [],
+          ),
+        ).toEqual(["docs"]);
+        expect(tools.some((tool) => tool.name === "mcp__docs__resources_read")).toBe(false);
+        expect(contentText((await find(tools, "mcp__docs__read").execute({}, ctx)).content)).toBe(
+          "remote read",
+        );
+        const names = bridge.toolNames();
+        expect(names).toContain("mcp_resource__docs__read");
+        expect(names).toContain("mcp__docs__read");
+        const list = find(tools, "mcp_resource__docs__list");
+        const first = await list.execute({}, ctx);
+        expect(first.structuredContent).toMatchObject({ server: "docs", nextCursor: "" });
+        const second = await list.execute({ cursor: "" }, ctx);
+        expect(second.structuredContent).toMatchObject({ nextCursor: " padded " });
+        const last = await list.execute({ cursor: " padded " }, ctx);
+        expect(last.structuredContent).not.toHaveProperty("nextCursor");
+        expect(
+          (await find(tools, "mcp_resource__docs__templates").execute({}, ctx)).structuredContent,
+        ).toMatchObject({
+          resourceTemplates: [{ uriTemplate: "fixture://{name}" }],
+        });
+        const read = find(tools, "mcp_resource__docs__read");
+        const output = toolOutput(log, "resource-read", read.name);
+        if (!output) throw new Error("Recording output unavailable");
+        const result = await read.execute(
+          { uri: "fixture://mixed" },
+          { signal: new AbortController().signal, output },
+        );
+        expect(result.content.map((part) => part.type)).toEqual([
+          "text",
+          "text",
+          "image",
+          "text",
+          "text",
+        ]);
+        expect(contentText(result.content)).toContain(
+          "application/pdf, 4 bytes, binary not inlined",
+        );
+        expect(contentText(result.content)).toContain("Resource text after image");
+        expect(result.structuredContent).toMatchObject({
+          server: "docs",
+          uri: "fixture://mixed",
+          contents: expect.any(Array),
+        });
+        expect(result.details).toEqual({
+          server: "docs",
+          method: "resources/read",
+          uri: "fixture://mixed",
+        });
+        await log.checkpoint();
+        expect(JSON.parse(readFileSync(output.path, "utf8")).contents[1].blob).toBeDefined();
+        expect(readdirSync(dir).some((file) => file.endsWith(".mcp"))).toBe(false);
+        await expect(read.execute({ uri: "fixture://missing" }, ctx)).rejects.toThrow(
+          "resource not found",
+        );
+        await expect(read.execute({ uri: "fixture://invalid" }, ctx)).rejects.toThrow(
+          "invalid resources/read result",
+        );
+        await expect(read.execute({ uri: "fixture://interaction" }, ctx)).rejects.toThrow(
+          "unsupported additional interaction",
+        );
+        const beforeParent = log.events.length;
+        const beforeChild = childLog.events.length;
+        await Promise.all([
+          read.execute({ uri: "fixture://parent" }, ctx),
+          find(childTools, read.name).execute({ uri: "fixture://child" }, ctx),
+        ]);
+        for (const [source, start, own, other] of [
+          [log, beforeParent, "fixture://parent", "fixture://child"],
+          [childLog, beforeChild, "fixture://child", "fixture://parent"],
+        ] as const) {
+          const rpc = mcpEvents(source.events.slice(start)).filter((event) => event.kind === "rpc");
+          expect(rpc).toHaveLength(2);
+          expect(JSON.stringify(rpc)).toContain(own);
+          expect(JSON.stringify(rpc)).not.toContain(other);
+        }
+        const cancel = new AbortController();
+        const cancelStart = log.events.length;
+        const childCancelStart = childLog.events.length;
+        const interrupted = read.execute({ uri: "fixture://cancelled" }, { signal: cancel.signal });
+        const rejected = expect(interrupted).rejects.toThrow("resources/read aborted");
+        child.activate();
+        cancel.abort();
+        await rejected;
+        expect(
+          mcpEvents(log.events.slice(cancelStart)).filter(
+            (event) => event.kind === "rpc" && event.method === "notifications/cancelled",
+          ),
+        ).toHaveLength(1);
+        expect(childLog.events).toHaveLength(childCancelStart);
+        const afterCancel = log.events.length;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(log.events).toHaveLength(afterCancel);
+        await bridge.close();
+        await expect(read.execute({ uri: "fixture://closed" }, ctx)).rejects.toThrow(
+          "session is closed",
+        );
+        expect(
+          contentText(
+            (await find(childTools, read.name).execute({ uri: "fixture://still-open" }, ctx))
+              .content,
+          ),
+        ).toContain("Resource text before image");
+      } finally {
+        await child.close();
+        await bridge.close();
+        log.recording?.dispose();
+        childLog.recording?.dispose();
+      }
+    }
+  });
+  it("deferred选择在真实撤下与服务器替换时失效,定义刷新和释放资源保留选择", async () => {
+    const log = new EventLog();
+    const tools: Tool[] = [];
+    const server = stdioServer("selected", [], { exposure: "deferred" });
+    let offered = true;
+    let notify: McpClientOptions["onNotification"];
+    const bridge = await prepareMcpBridge([server], {
+      log,
+      tools,
+      onToolsRemoved: (names) => invalidateToolSelection(log, names),
+      createClient: (_server, options) => {
+        notify = options?.onNotification;
+        return {
+          async connect() {
+            return { era: "modern", protocolVersion: "2026-07-28", capabilities: { tools: {} } };
+          },
+          async listTools() {
+            return offered
+              ? [{ name: "echo", description: "Echo a message", inputSchema: { type: "object" } }]
+              : [];
+          },
+          async callTool() {
+            return { content: [{ type: "text", text: "echo" }] };
+          },
+          async close() {},
+        } as unknown as McpClient;
+      },
+    });
+    tools.unshift(createToolSearch({ log, tools: () => tools }));
+    let discover = false;
+    const name = "mcp__selected__echo";
+    const agent = new Agent({
+      log,
+      tools,
+      onContinuationError(error) {
+        throw error;
+      },
+      provider: {
+        model: "fixture",
+        async complete() {
+          if (discover) {
+            discover = false;
+            return {
+              text: "",
+              stopReason: "tool",
+              toolCalls: [{ id: "search", name: "tool_search", args: { query: name, limit: 1 } }],
+            };
+          }
+          return { text: "done", stopReason: "end", toolCalls: [] };
+        },
+      },
+    });
+    const loaded = () => agent.declaredTools.some((tool) => tool.name === name);
+    const load = async () => {
+      discover = true;
+      await agent.prompt("Find echo");
+      expect(loaded()).toBe(true);
+    };
+    const refresh = async () => {
+      notify?.("notifications/tools/list_changed", {});
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    };
+    try {
+      expect(loaded()).toBe(false);
+      await load();
+      await refresh();
+      expect(loaded()).toBe(true);
+      offered = false;
+      await refresh();
+      offered = true;
+      await refresh();
+      expect(loaded()).toBe(false);
+      await load();
+      bridge.updateServers([{ ...server, config: { ...server.config, command: "replacement" } }]);
+      await bridge.waitForPending();
+      expect(loaded()).toBe(false);
+      await load();
+      const selections = log.events.filter((event) => event.type === "tools/selection");
+      await bridge.close();
+      expect(log.events.filter((event) => event.type === "tools/selection")).toEqual(selections);
+    } finally {
+      await bridge.close();
+    }
+  });
+
   it("最后引用释放后不再复用,关闭失败的连接仍可重试清理", async () => {
     for (const failClose of [false, true]) {
       let finishClose!: () => void;
@@ -81,13 +366,14 @@ describe("stdio · modern", () => {
         finishClose = resolve;
       });
       const clients: { closed: boolean; closes: number }[] = [];
+      let reenterClose: (() => void) | undefined;
       const createClient = () => {
         const state = { closed: false, closes: 0 };
         clients.push(state);
         const id = clients.length;
         return {
           async connect() {
-            return { era: "modern", protocolVersion: "2026-07-28" };
+            return { era: "modern", protocolVersion: "2026-07-28", capabilities: { tools: {} } };
           },
           async listTools() {
             return [{ name: "echo", inputSchema: { type: "object" } }];
@@ -100,6 +386,7 @@ describe("stdio · modern", () => {
             state.closed = true;
             state.closes++;
             if (id === 1 && state.closes === 1) {
+              reenterClose?.();
               await gate;
               if (failClose) throw new Error("first close failed");
             }
@@ -107,10 +394,10 @@ describe("stdio · modern", () => {
         } as unknown as McpClient;
       };
       const pool = new McpConnections();
-      const bridges: Awaited<ReturnType<typeof connectMcpServers>>[] = [];
+      const bridges: Awaited<ReturnType<typeof prepareMcpBridge>>[] = [];
       const servers = [stdioServer("cleanup", [])];
       const connect = async (tools: Tool[]) => {
-        const bridge = await connectMcpServers(servers, {
+        const bridge = await prepareMcpBridge(servers, {
           log: new EventLog(),
           tools,
           connections: pool,
@@ -121,6 +408,7 @@ describe("stdio · modern", () => {
       };
       try {
         const first = await connect([]);
+        reenterClose = () => void first.close().catch(() => {});
         const closing = first.close().then(
           () => undefined,
           (error: Error) => error,
@@ -128,7 +416,9 @@ describe("stdio · modern", () => {
         const nextTools: Tool[] = [];
         const next = await connect(nextTools);
         expect(next.statuses()[0]?.connection).toBe("new");
-        expect(await find(nextTools, "mcp__cleanup__echo").execute({}, ctx)).toBe("client 2");
+        expect(
+          contentText((await find(nextTools, "mcp__cleanup__echo").execute({}, ctx)).content),
+        ).toBe("client 2");
         finishClose();
         const closeError = await closing;
         if (failClose) {
@@ -138,13 +428,17 @@ describe("stdio · modern", () => {
           ]);
         } else expect(closeError).toBeUndefined();
         expect(next.statuses()[0]?.phase).toBe("ready");
-        expect(await find(nextTools, "mcp__cleanup__echo").execute({}, ctx)).toBe("client 2");
+        expect(
+          contentText((await find(nextTools, "mcp__cleanup__echo").execute({}, ctx)).content),
+        ).toBe("client 2");
 
         const sharedTools: Tool[] = [];
         const shared = await connect(sharedTools);
         expect(shared.statuses()[0]?.connection).toBe("reused");
         await next.close();
-        expect(await find(sharedTools, "mcp__cleanup__echo").execute({}, ctx)).toBe("client 2");
+        expect(
+          contentText((await find(sharedTools, "mcp__cleanup__echo").execute({}, ctx)).content),
+        ).toBe("client 2");
         await shared.close();
         await expect(pool.close()).resolves.toBeUndefined();
         expect(clients.map((client) => client.closes)).toEqual([failClose ? 2 : 1, 1]);
@@ -166,14 +460,252 @@ describe("stdio · modern", () => {
       },
     } as unknown as McpClient;
     const pending = new McpConnections();
-    await expect(
-      pending.acquire(stdioServer("startup", []), {
-        log: new EventLog(),
-        createClient: () => failedStartup,
-      }),
-    ).rejects.toThrow(/startup cleanup failed/);
+    const startup = pending.acquire(stdioServer("startup", []), {
+      log: new EventLog(),
+      createClient: () => failedStartup,
+    });
+    await expect(startup.ready).rejects.toThrow("startup failed");
+    await expect(pending.release(startup.connection)).rejects.toThrow("startup cleanup failed");
     await expect(pending.close()).resolves.toBeUndefined();
     expect(startupStops).toBe(2);
+
+    // 动态登记沿同一个连接池,以真实工具入口验证退休、共享与opening所有权。
+    let finishOpening!: () => void;
+    const openingGate = new Promise<void>((resolve) => {
+      finishOpening = resolve;
+    });
+    let finishCall!: () => void;
+    const callGate = new Promise<void>((resolve) => {
+      finishCall = resolve;
+    });
+    let holdCall = false;
+    const attempts: { command: string; closes: number }[] = [];
+    const dispatched: string[] = [];
+    const dynamicLog = new EventLog();
+    const dynamicTools: Tool[] = [];
+    const dynamicPool = new McpConnections();
+    const initial = stdioServer("dynamic", [], { command: "initial", env: { A: "a", B: "b" } });
+    const dynamicClient = (server: ResolvedServer, options?: McpClientOptions) => {
+      const command = server.config.command ?? "";
+      const attempt = { command, closes: 0 };
+      attempts.push(attempt);
+      return {
+        async connect() {
+          if (command === "opening") {
+            await openingGate;
+            options?.onLog?.("late preparation must be discarded");
+          }
+          if (command === "broken") throw new Error("runtime connection failed");
+          return {
+            era: "modern",
+            protocolVersion: "2026-07-28",
+            capabilities: { tools: {}, resources: {} },
+          };
+        },
+        async listTools() {
+          return (command === "duplicate" ? ["echo", "echo"] : ["echo"]).map((name) => ({
+            name,
+            inputSchema: { type: "object" },
+          }));
+        },
+        async callTool(name: string) {
+          dispatched.push(`${command}:${name}`);
+          if (holdCall) await callGate;
+          return { content: [{ type: "text", text: `${command}:${name}` }] };
+        },
+        async listResources() {
+          dispatched.push(`${command}:resources`);
+          return { resources: [] };
+        },
+        async close() {
+          attempt.closes++;
+        },
+      } as unknown as McpClient;
+    };
+    const dynamic = await prepareMcpBridge([], {
+      log: dynamicLog,
+      tools: dynamicTools,
+      connections: dynamicPool,
+      createClient: dynamicClient,
+    });
+    const peerTools: Tool[] = [];
+    let peer: Awaited<ReturnType<typeof prepareMcpBridge>> | undefined;
+    try {
+      dynamic.updateServers([initial]);
+      expect(dynamic.statuses()[0]?.phase).toBe("starting");
+      await dynamic.waitForPending();
+      const captured = find(dynamicTools, "mcp__dynamic__echo");
+      const capturedResource = find(dynamicTools, resourceToolName("dynamic", "list"));
+      dynamic.updateServers([
+        {
+          ...initial,
+          source: "replacement-source",
+          config: {
+            env: { B: "b", A: "a" },
+            command: "initial",
+            args: [...(initial.config.args ?? [])],
+          },
+        },
+      ]);
+      await dynamic.waitForPending();
+      expect(attempts).toHaveLength(1);
+      expect(dynamic.statuses()[0]?.source).toBe("replacement-source");
+      expect(find(dynamicTools, captured.name)).toBe(captured);
+      peer = await prepareMcpBridge([initial], {
+        log: new EventLog(),
+        tools: peerTools,
+        connections: dynamicPool,
+        createClient: dynamicClient,
+      });
+      expect(peer.statuses()[0]?.connection).toBe("reused");
+      holdCall = true;
+      const inFlight = captured.execute({}, ctx);
+      holdCall = false;
+      dynamic.updateServers([stdioServer("dynamic", [], { command: "opening" })]);
+      expect(dynamicTools).toHaveLength(0);
+      await expect(captured.execute({}, ctx)).rejects.toThrow(/unavailable/);
+      await expect(capturedResource.execute({}, ctx)).rejects.toThrow(/unavailable/);
+      await expect.poll(() => attempts.some((attempt) => attempt.command === "opening")).toBe(true);
+      dynamic.updateServers([stdioServer("dynamic", [], { command: "latest" })]);
+      await expect.poll(() => dynamic.statuses()[0]?.phase).toBe("ready");
+      finishCall();
+      expect(contentText((await inFlight).content)).toBe("initial:echo");
+      expect(contentText((await find(peerTools, captured.name).execute({}, ctx)).content)).toBe(
+        "initial:echo",
+      );
+      expect(contentText((await find(dynamicTools, captured.name).execute({}, ctx)).content)).toBe(
+        "latest:echo",
+      );
+      finishOpening();
+      await dynamic.waitForPending();
+      expect(JSON.stringify(dynamicLog.events)).not.toContain("late preparation");
+      expect(attempts.find((attempt) => attempt.command === "opening")?.closes).toBe(1);
+      expect(dispatched).toEqual(["initial:echo", "initial:echo", "latest:echo"]);
+      await expect(
+        prepareMcpBridge(
+          [
+            stdioServer("required", [], { command: "broken", required: true }),
+            stdioServer("must-not-start", [], { command: "forbidden-after-required" }),
+          ],
+          { log: new EventLog(), tools: [], connections: dynamicPool, createClient: dynamicClient },
+        ),
+      ).rejects.toThrow(/required but failed/);
+      expect(attempts.some((attempt) => attempt.command === "forbidden-after-required")).toBe(
+        false,
+      );
+      await expect(
+        prepareMcpBridge([stdioServer("duplicate", [], { command: "duplicate" })], {
+          log: new EventLog(),
+          tools: [],
+          connections: dynamicPool,
+          createClient: dynamicClient,
+        }),
+      ).rejects.toThrow(/duplicate tool name/);
+      dynamic.updateServers([stdioServer("dynamic", [], { command: "duplicate" })]);
+      await expect(dynamic.waitForPending()).resolves.toBeUndefined();
+      expect(dynamic.statuses()[0]).toMatchObject({
+        phase: "failed",
+        error: expect.stringContaining("duplicate tool name"),
+      });
+      // onEvent可同步重入登记;退休A时的新C必须盖过外层尚未接纳的B。
+      dynamic.updateServers([stdioServer("dynamic", [], { command: "reentrant-A" })]);
+      await dynamic.waitForPending();
+      let reentered = false;
+      const unsubscribe = dynamicLog.subscribe((event) => {
+        const change = mcpEvent(event);
+        if (reentered || change?.kind !== "server" || change.phase !== "closed") return;
+        reentered = true;
+        dynamic.updateServers([stdioServer("dynamic", [], { command: "reentrant-C" })]);
+      });
+      try {
+        dynamic.updateServers([stdioServer("dynamic", [], { command: "reentrant-B" })]);
+        await dynamic.waitForPending();
+        expect(
+          contentText((await find(dynamicTools, captured.name).execute({}, ctx)).content),
+        ).toBe("reentrant-C:echo");
+        expect(attempts.some((attempt) => attempt.command === "reentrant-B")).toBe(false);
+      } finally {
+        unsubscribe();
+      }
+      dynamic.updateServers([stdioServer("dynamic", [], { command: "broken", required: true })]);
+      await expect(dynamic.waitForPending()).resolves.toBeUndefined();
+      expect(dynamic.statuses()[0]).toMatchObject({
+        phase: "failed",
+        error: "runtime connection failed",
+      });
+      expect(dynamicTools).toHaveLength(0);
+      dynamic.updateServers([]);
+      expect(dynamic.statuses()[0]?.phase).toBe("closed");
+      await dynamic.waitForPending();
+      expect(peer.statuses()[0]?.phase).toBe("ready");
+    } finally {
+      finishOpening();
+      finishCall();
+      await Promise.allSettled([dynamic.close(), peer?.close()]);
+      await dynamicPool.close();
+    }
+
+    // close等待已开始的opening,迟到结果不能恢复工具或写日志。
+    let finishLate!: () => void;
+    const lateGate = new Promise<void>((resolve) => {
+      finishLate = resolve;
+    });
+    let stopped = false;
+    let lateStops = 0;
+    let lateStarted = false;
+    const lateLog = new EventLog();
+    const lateTools: Tool[] = [];
+    const late = await prepareMcpBridge([], {
+      log: lateLog,
+      tools: lateTools,
+      createClient: (_server, options) =>
+        ({
+          async connect() {
+            lateStarted = true;
+            await lateGate;
+            options?.onLog?.("late after scope retirement");
+            return { era: "modern", protocolVersion: "2026-07-28" };
+          },
+          async close() {
+            stopped = true;
+            if (++lateStops === 1) throw new Error("opening cleanup failed");
+          },
+        }) as unknown as McpClient,
+    });
+    try {
+      late.updateServers([stdioServer("late", [])]);
+      await expect.poll(() => lateStarted).toBe(true);
+      let finished = false;
+      const closing = late.close().then(
+        () => {
+          finished = true;
+        },
+        (error: Error) => {
+          finished = true;
+          return error;
+        },
+      );
+      await expect.poll(() => stopped).toBe(true);
+      expect(finished).toBe(false);
+      const count = lateLog.events.length;
+      finishLate();
+      expect(await closing).toBeInstanceOf(AggregateError);
+      expect(late.statuses()[0]).toMatchObject({
+        phase: "failed",
+        source: "test",
+        error: "cleanup failed: opening cleanup failed",
+      });
+      expect(lateLog.events).toHaveLength(count);
+      expect(lateTools).toHaveLength(0);
+      expect(lateStops).toBe(1);
+      await expect(late.close()).resolves.toBeUndefined();
+      expect(late.statuses()[0]?.phase).toBe("closed");
+      expect(lateStops).toBe(2);
+      expect(() => late.updateServers([])).toThrow(/closed/);
+    } finally {
+      finishLate();
+      await late.close();
+    }
   });
 
   it.skipIf(process.platform !== "win32")(
@@ -303,7 +835,7 @@ console.log("closed");
     recordedLogs.push(log);
     const tools: Tool[] = [];
     const connections = new McpConnections();
-    const bridge = await connectMcpServers(
+    const bridge = await prepareMcpBridge(
       [stdioServer("fake", ["--era", "modern", "--tools", "3", "--page", "2", "--stderr-noise"])],
       { log, tools, artifactsDir: artifacts, connections },
     );
@@ -331,16 +863,22 @@ console.log("closed");
       toolCount: 7,
     });
 
-    expect(await find(tools, "mcp__fake__echo").execute({ text: "hi" }, ctx)).toBe("echo: hi");
+    expect(
+      contentText((await find(tools, "mcp__fake__echo").execute({ text: "hi" }, ctx)).content),
+    ).toBe("echo: hi");
     const captureDir = mkdtempSync(join(tmpdir(), "clarook-mcp-output-"));
     tempDirs.push(captureDir);
     const captureLog = new EventLog(join(captureDir, "session.jsonl"));
     try {
       const output = toolOutput(captureLog, "long-echo", "mcp__fake__echo");
       if (!output) throw new Error("Recording output unavailable");
-      const long = await find(tools, "mcp__fake__echo").execute(
-        { text: `${"x".repeat(100010)}END_SENTINEL` },
-        { signal: new AbortController().signal, output },
+      const long = contentText(
+        (
+          await find(tools, "mcp__fake__echo").execute(
+            { text: `${"x".repeat(100010)}END_SENTINEL` },
+            { signal: new AbortController().signal, output },
+          )
+        ).content,
       );
       await captureLog.checkpoint();
       expect(long).toContain(`full raw MCP result: ${output.path}`);
@@ -364,48 +902,30 @@ console.log("closed");
       expect(eventViewLines(log.events, index, log.recording.directory).join("\n")).toContain(
         join(log.recording.directory, rpc.bodyRef.file),
       );
-      const fork = forkSession(log.events, log.events.length, dir, log.recording);
-      expect(new Recording(fork.file).read(rpc.bodyRef)).toContain("END_SENTINEL");
+      const copy = copySession(log.events, { kind: "tree" }, dir, log.recording);
+      expect(new Recording(copy.file).read(rpc.bodyRef)).toContain("END_SENTINEL");
     } finally {
       captureLog.recording?.dispose();
     }
-    await expect(find(tools, "mcp__fake__boom").execute({}, ctx)).rejects.toThrow(
-      "boom failed on purpose",
-    );
+    const failed = await find(tools, "mcp__fake__boom").execute({}, ctx);
+    expect(failed.isError).toBe(true);
+    expect(contentText(failed.content)).toBe("boom failed on purpose");
     await expect(find(tools, "mcp__fake__proto").execute({}, ctx)).rejects.toThrow(
       /bad params for proto/,
     );
     const img = await find(tools, "mcp__fake__image").execute({}, ctx);
-    expect(img).toContain("here is a picture");
-    expect(img).toContain("saved to");
-    const imagePath = /saved to (.+)\]/.exec(img)?.[1];
-    if (!imagePath) throw new Error("MCP image path missing");
-    expect(dirname(imagePath)).toBe(artifacts);
-    expect(readFileSync(imagePath, "utf8")).toBe("PNG");
-    const repeated = await find(tools, "mcp__fake__image").execute({}, ctx);
-    const repeatedPath = /saved to (.+)\]/.exec(repeated)?.[1];
-    if (!repeatedPath) throw new Error("MCP image path missing");
-    expect(repeatedPath).not.toBe(imagePath);
-    expect(readFileSync(repeatedPath, "utf8")).toBe("PNG");
-    const nestedId = await find(tools, "mcp__fake__image").execute(
-      {},
-      {
-        signal: new AbortController().signal,
-        callId: "../escaped",
-      },
-    );
-    const nestedIdPath = /saved to (.+)\]/.exec(nestedId)?.[1];
-    if (!nestedIdPath) throw new Error("MCP image path missing");
-    expect(dirname(nestedIdPath)).toBe(artifacts);
-    expect(existsSync(join(dir, "escaped-1.png"))).toBe(false);
-    expect(readdirSync(artifacts).filter((name) => name.endsWith(".png"))).toHaveLength(3);
-    expect(readFileSync(imagePath, "utf8")).toBe("PNG");
+    expect(img.content).toEqual([
+      { type: "text", text: "here is a picture" },
+      { type: "image", mimeType: "image/png", data: Buffer.from("PNG").toString("base64") },
+    ]);
+    expect(img.details).toEqual({ server: "fake", tool: "image" });
+    expect(existsSync(artifacts)).toBe(false);
     const nextLog = new EventLog();
     const nextTools: Tool[] = [];
     const servers = [
       stdioServer("fake", ["--era", "modern", "--tools", "3", "--page", "2", "--stderr-noise"]),
     ];
-    const next = await connectMcpServers(servers, {
+    const next = await prepareMcpBridge(servers, {
       log: nextLog,
       tools: nextTools,
       artifactsDir: join(dir, "next"),
@@ -414,7 +934,7 @@ console.log("closed");
     });
     expect(next.statuses()[0]?.connection).toBe("reused");
     await expect(
-      connectMcpServers(
+      prepareMcpBridge(
         [
           ...servers,
           {
@@ -427,19 +947,21 @@ console.log("closed");
         { log: new EventLog(), tools: [], connections, activate: false },
       ),
     ).rejects.toThrow(/required but failed/);
-    expect(await find(tools, "mcp__fake__echo").execute({ text: "still alive" }, ctx)).toBe(
-      "echo: still alive",
-    );
+    expect(
+      contentText(
+        (await find(tools, "mcp__fake__echo").execute({ text: "still alive" }, ctx)).content,
+      ),
+    ).toBe("echo: still alive");
     next.activate();
     await bridge.close();
     expect(bridge.statuses()[0]?.phase).toBe("closed");
     const oldCount = log.events.length;
-    expect(await find(nextTools, "mcp__fake__image").execute({}, ctx)).toContain(join(dir, "next"));
+    expect((await find(nextTools, "mcp__fake__image").execute({}, ctx)).content).toEqual(
+      img.content,
+    );
     expect(log.events).toHaveLength(oldCount);
-    const nextImages = readdirSync(join(dir, "next"));
-    expect(nextImages).toHaveLength(1);
-    expect(readFileSync(join(dir, "next", nextImages[0] as string), "utf8")).toBe("PNG");
-    const separate = await connectMcpServers(servers, {
+    expect(existsSync(join(dir, "next"))).toBe(false);
+    const separate = await prepareMcpBridge(servers, {
       log: new EventLog(),
       tools: [],
       connections,
@@ -447,11 +969,99 @@ console.log("closed");
     });
     expect(separate.statuses()[0]?.connection).toBe("reconnected");
     await separate.close();
-    expect(await find(nextTools, "mcp__fake__echo").execute({ text: "independent" }, ctx)).toBe(
-      "echo: independent",
-    );
+    expect(
+      contentText(
+        (await find(nextTools, "mcp__fake__echo").execute({ text: "independent" }, ctx)).content,
+      ),
+    ).toBe("echo: independent");
     await next.close();
     await connections.close();
+  });
+
+  it("错误图像保持原顺序和字节,文本预算不裁图;原始JSON完整而程序结果去掉_meta", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "clarook-mcp-rich-"));
+    tempDirs.push(dir);
+    const log = new EventLog(join(dir, "session.jsonl"));
+    recordedLogs.push(log);
+    const tools: Tool[] = [];
+    const image = { type: "image", data: "AAAA", mimeType: "image/png" };
+    const backend = {
+      content: [
+        { type: "text", text: "ab😀tail" },
+        image,
+        { type: "text", text: "AFTER" },
+        { ...image, data: "BBBB" },
+      ],
+      structuredContent: { secretProgramValue: 7 },
+      isError: true,
+      _meta: { trace: "raw-only" },
+    };
+    const bridge = await prepareMcpBridge([stdioServer("rich", [])], {
+      log,
+      tools,
+      mcp: { maxResultChars: 3 },
+      createClient: () =>
+        ({
+          async connect() {
+            return { era: "modern", protocolVersion: "2026-07-28", capabilities: { tools: {} } };
+          },
+          async listTools() {
+            return [
+              {
+                name: "inspect",
+                inputSchema: { type: "object" },
+                outputSchema: {
+                  type: "object",
+                  properties: {
+                    secretProgramValue: { $ref: "#/$defs/value" },
+                    literal: { const: { $ref: "#not-a-reference" } },
+                    $ref: { type: "string" },
+                  },
+                  required: ["secretProgramValue"],
+                  $defs: { value: { type: "number" } },
+                },
+              },
+            ];
+          },
+          async callTool() {
+            return backend;
+          },
+          async close() {},
+        }) as unknown as McpClient,
+    });
+    try {
+      const output = toolOutput(log, "rich-call", "mcp__rich__inspect");
+      if (!output) throw new Error("Recording output unavailable");
+      const result = await find(tools, "mcp__rich__inspect").execute(
+        {},
+        { signal: new AbortController().signal, output },
+      );
+      expect(find(tools, "mcp__rich__inspect").exposure).toBe("codemode");
+      const declaration = renderToolOutputType(find(tools, "mcp__rich__inspect").outputSchema);
+      expect(declaration).toContain("secretProgramValue: number");
+      expect(declaration).toContain("structuredContent?");
+      expect(declaration).toContain("content:");
+      expect(declaration).toContain("#not-a-reference");
+      expect(declaration).toContain("$ref?: string");
+      expect(result.isError).toBe(true);
+      expect(result.content.slice(0, 4)).toEqual([
+        { type: "text", text: "ab" },
+        image,
+        { type: "text", text: "" },
+        { ...image, data: "BBBB" },
+      ]);
+      expect(contentText(result.content)).toContain("truncated text");
+      expect(contentText(result.content)).not.toContain("secretProgramValue");
+      expect(result.structuredContent).toEqual({
+        content: backend.content,
+        structuredContent: backend.structuredContent,
+        isError: true,
+      });
+      await log.checkpoint();
+      expect(JSON.parse(readFileSync(output.path, "utf8"))).toEqual(backend);
+    } finally {
+      await bridge.close();
+    }
   });
 
   it("legacy:initialize 握手;list_changed 刷新目录,分页失败保留旧工具", async () => {
@@ -485,17 +1095,23 @@ createInterface({ input: process.stdin }).on("line", line => {
     );
     const log = new EventLog();
     const tools: Tool[] = [];
-    const bridge = await connectMcpServers([stdioServer("old", [], { args: [script] })], {
-      log,
-      tools,
-    });
+    const bridge = await prepareMcpBridge(
+      [stdioServer("old", [], { args: [script], exposure: "direct" })],
+      {
+        log,
+        tools,
+      },
+    );
     let sent: string[] = [];
     const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
       log,
       tools: () => tools,
       provider: {
         model: "fake",
-        async complete(_messages, definitions) {
+        async complete({ messages: _messages }, definitions) {
           sent = definitions.map((definition) => definition.name);
           return { text: "done", toolCalls: [], stopReason: "end" };
         },
@@ -509,7 +1125,9 @@ createInterface({ input: process.stdin }).on("line", line => {
     expect(mcpEvents(log.events).some((m) => m.kind === "rpc" && m.method === "initialize")).toBe(
       true,
     );
-    expect(await find(tools, "mcp__old__t1").execute({ x: 1 }, ctx)).toBe('t1 got {"x":1}');
+    expect(contentText((await find(tools, "mcp__old__t1").execute({ x: 1 }, ctx)).content)).toBe(
+      't1 got {"x":1}',
+    );
     for (let i = 0; i < 50 && !tools.some((t) => t.name === "mcp__old__t_new"); i++)
       await new Promise((r) => setTimeout(r, 20));
     expect(tools.some((t) => t.name === "mcp__old__t_new")).toBe(true);
@@ -550,7 +1168,7 @@ createInterface({ input: process.stdin }).on("line", line => {
     const log = new EventLog();
     const tools: Tool[] = [];
     const connections = new McpConnections();
-    const bridge = await connectMcpServers(
+    const bridge = await prepareMcpBridge(
       [
         stdioServer("f", ["--era", "modern", "--tools", "3"], {
           enabledTools: ["t*"],
@@ -579,7 +1197,7 @@ createInterface({ input: process.stdin }).on("line", line => {
       ),
     ).toMatchObject({ warning: "unset variables kept as-is: TOKEN" });
     const nextTools: Tool[] = [];
-    const next = await connectMcpServers(
+    const next = await prepareMcpBridge(
       [stdioServer("crash", ["--era", "modern", "--tools", "1", "--crash-after", "1"])],
       { log, tools: nextTools, connections, activate: false },
     );
@@ -610,7 +1228,7 @@ createInterface({ input: process.stdin }).on("line", line => {
     }
 
     await expect(
-      connectMcpServers(
+      prepareMcpBridge(
         [
           {
             name: "must",
@@ -665,7 +1283,7 @@ describe("Streamable HTTP · modern", () => {
   it("POST 每条消息;头带版本与方法;JSON 与 SSE 两种响应都能读;Authorization 不进事件", async () => {
     const log = new EventLog();
     const tools: Tool[] = [];
-    const bridge = await connectMcpServers(
+    const bridge = await prepareMcpBridge(
       [
         {
           name: "web",
@@ -681,9 +1299,9 @@ describe("Streamable HTTP · modern", () => {
       transport: "http",
       era: "modern",
     });
-    expect(await find(tools, "mcp__web__echo").execute({ text: "via http" }, ctx)).toBe(
-      "echo: via http",
-    );
+    expect(
+      contentText((await find(tools, "mcp__web__echo").execute({ text: "via http" }, ctx)).content),
+    ).toBe("echo: via http");
     const callsBeforeAbort = seen.filter((h) => h["mcp-method"] === "tools/call").length;
     await expect(
       find(tools, "mcp__web__echo").execute(
@@ -741,7 +1359,12 @@ describe("Streamable HTTP · modern", () => {
   it("远端执行后超时、取消或断线:结果未知回喂,Esc 停止;释放 HTTP 等待且迟到结果不串会话", async () => {
     const connections = new McpConnections();
     const servers: ResolvedServer[] = [
-      { name: "uncertain", config: { url, toolTimeoutMs: 500 }, missing: [], source: "test" },
+      {
+        name: "uncertain",
+        config: { url, toolTimeoutMs: 500, exposure: "direct" },
+        missing: [],
+        source: "test",
+      },
     ];
     try {
       for (const mode of ["timeout", "cancel", "disconnect"] as const) {
@@ -777,19 +1400,22 @@ describe("Streamable HTTP · modern", () => {
         };
         const log = new EventLog();
         const tools: Tool[] = [];
-        const bridge = await connectMcpServers(servers, { log, tools, connections });
+        const bridge = await prepareMcpBridge(servers, { log, tools, connections });
         let requests = 0;
         const call = { id: mode, name: "mcp__uncertain__echo", args: { text: mode } };
         const agent = new Agent({
+          onContinuationError: (error) => {
+            throw error;
+          },
           log,
           tools,
           provider: {
             model: "fake",
-            async complete(messages) {
+            async complete({ messages }) {
               if (requests++ === 0) return { text: "", toolCalls: [call], stopReason: "tool" };
               const response = messages.find((m) => m.role === "tool");
-              expect(response?.content).toContain("Execution outcome unknown:");
-              expect(response?.content).toContain("Check the actual state");
+              expect(contentText(response?.content ?? [])).toContain("Execution outcome unknown:");
+              expect(contentText(response?.content ?? [])).toContain("Check the actual state");
               return {
                 text: "I will check the actual state before retrying.",
                 toolCalls: [],
@@ -807,7 +1433,7 @@ describe("Streamable HTTP · modern", () => {
         expect(executions).toBe(1);
         const result = log.events.find((e) => e.type === "tool/result");
         expect(result).toMatchObject({ callId: mode, outcome: "unknown", isError: true });
-        expect(result?.content).toContain(
+        expect(contentText(result?.content ?? [])).toContain(
           mode === "timeout" ? "timed out" : mode === "cancel" ? "aborted" : "fetch failed",
         );
         expect(priorFailures(log.events, call)).toBe(0);
@@ -818,20 +1444,151 @@ describe("Streamable HTTP · modern", () => {
         ]);
         const nextLog = new EventLog();
         const nextTools: Tool[] = [];
-        const next = await connectMcpServers(servers, {
+        const next = await prepareMcpBridge(servers, {
           log: nextLog,
           tools: nextTools,
           connections,
         });
         const oldLength = log.events.length;
         replyLate();
-        expect(await find(nextTools, call.name).execute({ text: "next session" }, ctx)).toBe(
-          "echo: next session",
-        );
+        expect(
+          contentText(
+            (await find(nextTools, call.name).execute({ text: "next session" }, ctx)).content,
+          ),
+        ).toBe("echo: next session");
         expect(log.events).toHaveLength(oldLength);
         expect(JSON.stringify(nextLog.events)).not.toContain("late remote completion");
         await bridge.close();
         await next.close();
+      }
+
+      // 真HTTP验证共享在途请求归原scope,最后holder释放才沿unknown终结。
+      const originLog = new EventLog();
+      const sharedLog = new EventLog();
+      const originTools: Tool[] = [];
+      const sharedTools: Tool[] = [];
+      const origin = await prepareMcpBridge(servers, {
+        log: originLog,
+        tools: originTools,
+        connections,
+      });
+      const shared = await prepareMcpBridge(servers, {
+        log: sharedLog,
+        tools: sharedTools,
+        connections,
+      });
+      let arrived!: () => void;
+      let arrival = new Promise<void>((resolve) => {
+        arrived = resolve;
+      });
+      let respond = () => {};
+      let executions = 0;
+      intercept = (message, response) => {
+        if (message.method !== "tools/call") return false;
+        executions++;
+        respond = () => {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: { content: [{ type: "text", text: "original dispatched result" }] },
+            }),
+          );
+        };
+        arrived();
+        return true;
+      };
+      try {
+        const captured = find(originTools, "mcp__uncertain__echo");
+        const inFlight = captured.execute({ text: "original" }, ctx);
+        await arrival;
+        origin.updateServers([
+          {
+            ...(servers[0] as ResolvedServer),
+            config: { url: `${url}?replacement=1`, toolTimeoutMs: 500 },
+          },
+        ]);
+        await expect(captured.execute({ text: "retired" }, ctx)).rejects.toThrow(/unavailable/);
+        await origin.waitForPending();
+        const beforeShared = sharedLog.events.length;
+        respond();
+        expect(contentText((await inFlight).content)).toBe("original dispatched result");
+        expect(sharedLog.events).toHaveLength(beforeShared);
+        expect(JSON.stringify(originLog.events)).toContain("original dispatched result");
+        expect(executions).toBe(1);
+        await shared.close();
+        arrival = new Promise<void>((resolve) => {
+          arrived = resolve;
+        });
+        const lastCall = find(originTools, captured.name).execute({ text: "last holder" }, ctx);
+        const unknown = expect(lastCall).rejects.toBeInstanceOf(ToolOutcomeUnknownError);
+        await arrival;
+        origin.updateServers([]);
+        await unknown;
+        await origin.waitForPending();
+        expect(executions).toBe(2);
+
+        // 模型批次在审批时已捕获旧Tool;批准后也必须拒绝退休入口。
+        intercept = undefined;
+        origin.updateServers(servers);
+        await origin.waitForPending();
+        const approvedTools = [...originTools];
+        let requestedApproval!: () => void;
+        const waitingApproval = new Promise<void>((resolve) => {
+          requestedApproval = resolve;
+        });
+        let approve!: (allowed: boolean) => void;
+        const approval = new Promise<boolean>((resolve) => {
+          approve = resolve;
+        });
+        let steps = 0;
+        const beforeCalls = seen.filter((headers) => headers["mcp-method"] === "tools/call").length;
+        const approved = new Agent({
+          log: originLog,
+          tools: approvedTools,
+          onContinuationError: (error) => {
+            throw error;
+          },
+          slots: {
+            approve: () => {
+              requestedApproval();
+              return approval;
+            },
+          },
+          provider: {
+            model: "fake",
+            async complete({ messages }) {
+              if (steps++ === 0)
+                return {
+                  text: "",
+                  toolCalls: [
+                    {
+                      id: "retired-after-approval",
+                      name: captured.name,
+                      args: { text: "never dispatched" },
+                    },
+                  ],
+                  stopReason: "tool",
+                };
+              expect(
+                contentText(messages.find((message) => message.role === "tool")?.content ?? []),
+              ).toContain("unavailable");
+              return { text: "done", toolCalls: [], stopReason: "end" };
+            },
+          },
+        });
+        const run = approved.prompt("Call the remote tool after approval.");
+        await waitingApproval;
+        origin.updateServers([]);
+        approve(true);
+        await run;
+        expect(seen.filter((headers) => headers["mcp-method"] === "tools/call")).toHaveLength(
+          beforeCalls,
+        );
+      } finally {
+        intercept = undefined;
+        await Promise.allSettled([origin.close(), shared.close()]);
       }
     } finally {
       intercept = undefined;
@@ -914,23 +1671,130 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
     expect(() => trustProjectMcp(first)).toThrow(/changed during review/);
   });
 
-  it("bridgedName 稳定消歧;刷新保留请求顺序,真实增删与定义更新生效;toolAllowed;contentToText 各类型", async () => {
+  it("bridgedName 稳定消歧;刷新保留请求顺序,真实增删与定义更新生效;toolAllowed;contentToResult 各类型", async () => {
     const long = bridgedName("s", "x".repeat(200));
-    expect(long).toHaveLength(128);
+    expect(long).toHaveLength(64);
+    expect(bridgedName("s", "x".repeat(56))).toBe(`mcp__s__${"x".repeat(56)}`);
+    expect(bridgedName("s", "x".repeat(57))).toHaveLength(64);
+    expect(bridgedName("s", `${"x".repeat(199)}y`)).not.toBe(long);
     expect(long).toMatch(/_[0-9a-f]{12}$/);
+    const rawRemote = "x".repeat(57);
+    const remoteTools: Tool[] = [];
+    const remote = await prepareMcpBridge(
+      [stdioServer("long", [], { enabledTools: [rawRemote] })],
+      {
+        log: new EventLog(),
+        tools: remoteTools,
+        createClient: () =>
+          ({
+            async connect() {
+              return { era: "modern", protocolVersion: "2026-07-28", capabilities: { tools: {} } };
+            },
+            async listTools() {
+              return [{ name: rawRemote, inputSchema: { type: "object" } }, { name: "blocked" }];
+            },
+            async callTool(name: string) {
+              return { content: [{ type: "text", text: name }] };
+            },
+            async close() {},
+          }) as unknown as McpClient,
+      },
+    );
+    try {
+      const name = bridgedName("long", rawRemote);
+      expect(remote.toolNames()).toEqual([name]);
+      const options = { apiKey: "", model: "fake", baseUrl: "http://unused" };
+      for (const provider of [
+        openaiCompat(options),
+        openaiResponses(options),
+        anthropic(options),
+      ]) {
+        const wire = provider.wire?.(
+          { messages: [] },
+          remoteTools as unknown as ToolDef[],
+        ) as Record<string, unknown>;
+        expect(wire?.tools).toEqual([
+          expect.objectContaining(
+            provider.fields?.protocol === "openai(chat completions)"
+              ? { function: expect.objectContaining({ name }) }
+              : { name },
+          ),
+        ]);
+      }
+      expect(name).toHaveLength(64);
+      expect(contentText((await find(remoteTools, name).execute({}, ctx)).content)).toBe(rawRemote);
+      expect(decide({ id: "long", name, args: {} }, { allow: [name] }, "/tmp").verdict).toBe(
+        "allow",
+      );
+      expect(decide({ id: "long", name, args: {} }, { deny: [name] }, "/tmp").verdict).toBe("deny");
+    } finally {
+      await remote.close();
+    }
+    const longResource = resourceToolName("s".repeat(200), "templates");
+    expect(longResource).toHaveLength(64);
+    expect(resourceToolName("docs", "read")).not.toBe(bridgedName("docs", "read"));
+    const resourceOperations = ["list", "templates", "read"] as const;
+    const wideResources = resourceOperations.map((operation) =>
+      resourceToolName("s".repeat(50), operation),
+    );
+    expect(wideResources.every((name) => name.length <= 64)).toBe(true);
+    const segments = wideResources.map((name) => name.split("__")[1]);
+    expect(new Set(segments).size).toBe(1);
+    expect(wideResources.map((name) => subjectOf({ id: "name", name, args: {} }))).toEqual(
+      resourceOperations.map((operation) => `${segments[0]}:${operation}`),
+    );
+    for (const server of ["a__b_", "__"])
+      expect(subjectOf({ id: "name", name: resourceToolName(server, "read"), args: {} })).toMatch(
+        /^[^:]+:read$/,
+      );
+    const exposureRules = {
+      exposure: "hidden" as const,
+      toolExposure: {
+        "get_*": "deferred" as const,
+        "*delete*": "hidden" as const,
+        get_me: "direct" as const,
+        "literal?*": "direct" as const,
+      },
+    };
+    expect(resolveToolExposure(exposureRules, "get_me")).toBe("direct");
+    expect(resolveToolExposure(exposureRules, "get_delete_hint")).toBe("deferred");
+    expect(resolveToolExposure(exposureRules, "delete_page")).toBe("hidden");
+    expect(resolveToolExposure(exposureRules, "literal?name")).toBe("direct");
+    expect(resolveToolExposure(exposureRules, "literalXname")).toBe("hidden");
+    expect(resolveToolExposure({}, "unmatched")).toBe("codemode");
     expect(toolAllowed("get_x", ["get_*"], ["get_x"])).toBe(false);
     expect(toolAllowed("get_y", ["get_*"], ["get_x"])).toBe(true);
     expect(toolAllowed("anything", undefined, undefined)).toBe(true);
-    expect(
-      contentToText([
+    const content = [
+      { type: "text", text: "a" },
+      { type: "resource", resource: { uri: "file:///x", text: "body" } },
+      { type: "resource_link", uri: "https://x", name: "n" },
+      { type: "image", data: "AAAA", mimeType: "image/png" },
+      { type: "audio", data: "AAAA", mimeType: "audio/wav" },
+    ];
+    expect(contentToResult({ content })).toEqual({
+      content: [
         { type: "text", text: "a" },
-        { type: "resource", resource: { uri: "file:///x", text: "body" } },
-        { type: "resource_link", uri: "https://x", name: "n" },
+        { type: "text", text: "[resource file:///x]\nbody" },
+        { type: "text", text: "[resource link n https://x]" },
         { type: "image", data: "AAAA", mimeType: "image/png" },
-      ]),
-    ).toBe(
-      "a\n[resource file:///x]\nbody\n[resource link n https://x]\n[image image/png, 3 bytes, not saved]",
-    );
+        { type: "text", text: "[audio audio/wav, 3 bytes, not saved]" },
+      ],
+      structuredContent: { content },
+    });
+    expect(contentToResult({ content: [], structuredContent: [{ n: 1 }] }).content).toEqual([
+      { type: "text", text: '[\n  {\n    "n": 1\n  }\n]' },
+    ]);
+    const audioDir = mkdtempSync(join(tmpdir(), "clarook-mcp-audio-"));
+    tempDirs.push(audioDir);
+    const audioResult = { content: [{ type: "audio", data: "AAAA", mimeType: "audio/wav" }] };
+    const audio = contentToResult(audioResult, { dir: audioDir });
+    const audioAgain = contentToResult(audioResult, { dir: audioDir });
+    const audioPath = /saved to (.+)\]/.exec(contentText(audio.content))?.[1];
+    const secondPath = /saved to (.+)\]/.exec(contentText(audioAgain.content))?.[1];
+    if (!audioPath || !secondPath) throw new Error("MCP audio path missing");
+    expect(secondPath).not.toBe(audioPath);
+    expect(readFileSync(audioPath, "base64")).toBe("AAAA");
     const definitions = new Map([
       ["a.b", ["a.b", "a_b"]],
       ["a_b", ["a.b", "a_b"]],
@@ -943,16 +1807,18 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
     let failList = false;
     const tools: Tool[] = [];
     const log = new EventLog();
-    const bridge = await connectMcpServers(
-      [...definitions.keys()].map((name) => stdioServer(name, [])),
+    const sharedConnections = new McpConnections();
+    const bridge = await prepareMcpBridge(
+      [...definitions.keys()].map((name) => stdioServer(name, [], { exposure: "direct" })),
       {
         log,
         tools,
+        connections: sharedConnections,
         createClient: (server, options) => {
           callbacks.set(server.name, options ?? {});
           return {
             async connect() {
-              return { era: "modern", protocolVersion: "2026-07-28" };
+              return { era: "modern", protocolVersion: "2026-07-28", capabilities: { tools: {} } };
             },
             listTools() {
               if (server.name === "a.b" && failList) {
@@ -995,11 +1861,14 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       let step = 0;
       let sent: ToolDef[] = [];
       const agent = new Agent({
+        onContinuationError: (error) => {
+          throw error;
+        },
         log: new EventLog(),
         tools,
         provider: {
           model: "fake",
-          async complete(messages, toolDefinitions) {
+          async complete({ messages }, toolDefinitions) {
             sent = toolDefinitions;
             if (step++ === 0)
               return {
@@ -1011,7 +1880,7 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
               expect(
                 messages
                   .filter((message) => message.role === "tool")
-                  .map((message) => message.content),
+                  .map((message) => contentText(message.content)),
               ).toEqual(tools.map((tool) => tool.description));
             return { text: "done", toolCalls: [], stopReason: "end" };
           },
@@ -1030,7 +1899,9 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       await agent.prompt("Use the catalog after the server reordered its response.");
       expect(sent).toEqual(initialDefinitions);
       expect(bridge.toolNames()).toEqual(expectedNames);
-      expect(await find(tools, bridgedName("a_b", "a_b")).execute({}, ctx)).toBe("a_b/a_b");
+      expect(
+        contentText((await find(tools, bridgedName("a_b", "a_b")).execute({}, ctx)).content),
+      ).toBe("a_b/a_b");
       updated = true;
       definitions.set("a.b", ["new", "a_b"]);
       callbacks.get("a.b")?.onNotification?.("notifications/tools/list_changed", {});
@@ -1052,9 +1923,11 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
           required: ["value"],
         },
       });
-      expect(await find(tools, bridgedName("a.b", "a_b")).execute({ value: 7 }, ctx)).toBe(
-        'a.b/a_b updated {"value":7}',
-      );
+      expect(
+        contentText(
+          (await find(tools, bridgedName("a.b", "a_b")).execute({ value: 7 }, ctx)).content,
+        ),
+      ).toBe('a.b/a_b updated {"value":7}');
       const changedDefinitions = sent;
       definitions.set("a.b", ["a_b", "a_b"]);
       callbacks.get("a.b")?.onNotification?.("notifications/tools/list_changed", {});
@@ -1086,7 +1959,7 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
         const latestNames = [...changedNames.slice(0, -1), latest];
         expect(sent.map((definition) => definition.name)).toEqual(latestNames);
         expect(bridge.toolNames()).toEqual(latestNames);
-        expect(await find(tools, latest).execute({ value: 11 }, ctx)).toBe(
+        expect(contentText((await find(tools, latest).execute({ value: 11 }, ctx)).content)).toBe(
           'a.b/latest updated {"value":11}',
         );
       } finally {
@@ -1107,8 +1980,66 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
         ...changedNames.slice(0, -1),
         bridgedName("a.b", "recovered"),
       ]);
+
+      // 本地工具占用只影响所属会话,共享连接的其他会话仍能发布新目录。
+      const blocked = bridgedName("a.b", "blocked");
+      const occupiedTools: Tool[] = [{ ...find(tools, bridgedName("a.b", "a_b")), name: blocked }];
+      const occupiedLog = new EventLog();
+      const healthyTools: Tool[] = [];
+      const healthyLog = new EventLog();
+      const share = (tools: Tool[], log: EventLog) =>
+        prepareMcpBridge([stdioServer("a.b", [], { exposure: "direct" })], {
+          tools,
+          log,
+          connections: sharedConnections,
+          createClient: () => {
+            throw new Error("Shared catalog must reuse its existing connection");
+          },
+        });
+      const occupied = await share(occupiedTools, occupiedLog);
+      const healthy = await share(healthyTools, healthyLog);
+      try {
+        expect([occupied, healthy].map((scope) => scope.statuses()[0]?.connection)).toEqual([
+          "reused",
+          "reused",
+        ]);
+        const previous = occupied.toolNames();
+        definitions.set("a.b", ["blocked"]);
+        callbacks.get("a.b")?.onNotification?.("notifications/tools/list_changed", {});
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(occupied.toolNames()).toEqual(previous);
+        expect(healthy.toolNames()).toEqual([blocked]);
+        expect(
+          contentText((await find(healthyTools, blocked).execute({ value: 5 }, ctx)).content),
+        ).toBe('a.b/blocked updated {"value":5}');
+        expect(
+          mcpEvents(occupiedLog.events).some(
+            (event) => event.kind === "log" && event.line.includes("duplicate tool name"),
+          ),
+        ).toBe(true);
+        expect(mcpEvents(healthyLog.events).some((event) => event.kind === "log")).toBe(false);
+        agent.setTools(healthyTools);
+        await agent.prompt("Use the shared catalog after another session rejected its update.");
+        expect(sent.map((definition) => definition.name)).toEqual([blocked]);
+
+        definitions.set("a.b", ["restored"]);
+        callbacks.get("a.b")?.onNotification?.("notifications/tools/list_changed", {});
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(occupied.toolNames()).toEqual([bridgedName("a.b", "restored")]);
+        await occupied.close();
+        const retiredEvents = occupiedLog.events.length;
+        definitions.set("a.b", ["after-close"]);
+        callbacks.get("a.b")?.onNotification?.("notifications/tools/list_changed", {});
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(healthy.toolNames()).toEqual([bridgedName("a.b", "after-close")]);
+        expect(occupiedTools.map((tool) => tool.name)).toEqual([blocked]);
+        expect(occupiedLog.events).toHaveLength(retiredEvents);
+      } finally {
+        await Promise.all([occupied.close(), healthy.close()]);
+      }
     } finally {
       await bridge.close();
+      await sharedConnections.close();
     }
     expect(bridgedName("my server", "get/issue")).toMatch(
       /^mcp__my_server__get_issue_[0-9a-f]{12}$/,
@@ -1120,6 +2051,16 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
     const cfg = { default: "ask" as const, allow: ["mcp:github:get_*"], deny: ["mcp:*:delete_*"] };
     expect(decide(call("mcp__github__get_issue"), cfg, "C:/w").verdict).toBe("allow");
     expect(decide(call("mcp__github__delete_repo"), cfg, "C:/w").verdict).toBe("deny");
+    const resource = call("mcp_resource__github__read");
+    expect(
+      decide(resource, { default: "ask", allow: ["mcp:github:*"], deny: ["mcp"] }, "C:/w"),
+    ).toEqual({ verdict: "ask", reason: "no rule for mcp_resource__github__read" });
+    expect(
+      decide(resource, { default: "ask", allow: ["mcp_resource:github:read"] }, "C:/w").verdict,
+    ).toBe("allow");
+    expect(
+      decide(resource, { default: "ask", deny: ["mcp_resource:github:read"] }, "C:/w").verdict,
+    ).toBe("deny");
     expect(decide(call("mcp__github__create_issue"), cfg, "C:/w")).toEqual({
       verdict: "ask",
       reason: "no rule for mcp__github__create_issue",
@@ -1160,5 +2101,55 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
     });
     expect(expandVars("${MISSING}/x", {})).toEqual({ value: "${MISSING}/x", missing: ["MISSING"] });
     expect(existsSync(join(dir, ".mcp.json"))).toBe(true);
+    const overridden = loadMcpServers(
+      {
+        servers: { b: { url: "https://b2", exposure: "hidden", toolExposure: { "*": "hidden" } } },
+      },
+      dir,
+      {},
+      null,
+      [],
+      { b: { exposure: "deferred", toolExposure: { read: "direct" } } },
+    );
+    expect(overridden[0]?.config).toEqual({
+      url: "https://b2",
+      exposure: "deferred",
+      toolExposure: { read: "direct" },
+    });
+    for (const config of [
+      { command: "x", exposure: "unsupported" },
+      { command: "x", toolExposure: { "*": "unsupported" } },
+      { command: "x", toolExposure: [] },
+    ])
+      expect(() => loadMcpServers({ servers: { bad: config as never } }, dir, {}, null)).toThrow();
+    expect(
+      loadMcpServers(
+        {
+          servers: {
+            code: { command: "x", exposure: "codemode", toolExposure: { "read*": "codemode" } },
+          },
+        },
+        dir,
+        {},
+        null,
+      )[0]?.config.exposure,
+    ).toBe("codemode");
+    const ordered = {
+      name: "b",
+      source: "config.json",
+      missing: [],
+      config: {
+        url: "https://b2",
+        toolExposure: { "read*": "direct" as const, "*": "hidden" as const },
+      },
+    };
+    const reordered = {
+      ...ordered,
+      config: {
+        url: "https://b2",
+        toolExposure: { "*": "hidden" as const, "read*": "direct" as const },
+      },
+    };
+    expect(mcpServerKey(ordered)).not.toBe(mcpServerKey(reordered));
   });
 });

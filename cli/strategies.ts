@@ -3,8 +3,10 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   type CompactionStrategy,
+  checkpointSummary,
   clearToolResults,
   llmSummarize,
+  nativeCompact,
   pipeline,
 } from "../src/compaction.js";
 import { DEFAULT_COMPACTION_SETTINGS, summaryPrompt } from "../src/compaction-presets.js";
@@ -21,6 +23,8 @@ export const BUILTIN_STRATEGIES: Record<string, (options?: SummaryOptions) => Co
     llm: (options) => llmSummarize(options),
     clear: () => clearToolResults(),
     pipeline: (options) => pipeline(clearToolResults(), llmSummarize(options)),
+    summary: (options) => checkpointSummary(options),
+    native: () => nativeCompact(),
   };
 
 /** 保存配置只验证名称语法,不能为检查模块路径提前执行用户脚本。 */
@@ -37,9 +41,11 @@ export type CompactionSettings = Pick<
   | "compactionReserve"
   | "compactionRatio"
   | "compactionTrigger"
+  | "compactionTiming"
   | "compactionPrompt"
   | "compactionMaxTokens"
   | "compactionAcceptance"
+  | "compactionAppendCallPaths"
   | "preservation"
 >;
 
@@ -86,24 +92,29 @@ export async function buildCompaction(
   cwd = process.cwd(),
 ): Promise<CompactionConfig> {
   const settings = { ...DEFAULT_COMPACTION_SETTINGS, ...values };
-  const summaryOptions =
-    settings.compaction === "llm" || settings.compaction === "pipeline"
-      ? {
-          prompt: await loadSummaryPrompt(settings.compactionPrompt, cwd),
-          maxTokens: settings.compactionMaxTokens,
-          acceptance: settings.compactionAcceptance,
-        }
-      : undefined;
+  const summaryOptions = ["llm", "pipeline", "summary"].includes(settings.compaction)
+    ? {
+        ...(settings.compaction === "summary" && settings.compactionPrompt === "checkpoint"
+          ? {}
+          : { prompt: await loadSummaryPrompt(settings.compactionPrompt, cwd) }),
+        maxTokens: settings.compactionMaxTokens,
+        acceptance: settings.compactionAcceptance,
+        ...(settings.compaction === "summary"
+          ? {}
+          : { appendCallPaths: settings.compactionAppendCallPaths }),
+      }
+    : undefined;
   return {
     strategy: await loadCompactionStrategy(settings.compaction, summaryOptions, cwd),
     window,
     reserveTokens: settings.compactionReserve,
     ratio: settings.compactionRatio,
     trigger: settings.compactionTrigger,
+    timing: settings.compactionTiming,
     acceptance: settings.compactionAcceptance,
     preservation: parsePreservation(
       settings.preservation ?? DEFAULT_COMPACTION_SETTINGS.preservation,
-      window,
+      settings.compaction,
     ).policy,
   };
 }

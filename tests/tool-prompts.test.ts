@@ -13,6 +13,7 @@ import { createTuiApp } from "../cli/tui-app.js";
 import { decide } from "../src/approval.js";
 import { EventLog } from "../src/log.js";
 import type { Provider } from "../src/provider.js";
+import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
 
@@ -26,7 +27,7 @@ function fakeRead() {
     description: "Read core. Guide.",
     parameters: Type.Object({ path: Type.String() }),
     async execute() {
-      return "";
+      return textResult("");
     },
   });
 }
@@ -39,7 +40,7 @@ describe("applyToolPrompts", () => {
       description: "mine",
       parameters: Type.Object({}),
       async execute() {
-        return "";
+        return textResult("");
       },
     });
     const tools = [read, other];

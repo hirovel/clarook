@@ -1,15 +1,29 @@
 // 界面:按键、提交与每条命令。/model、检视器入口、/set effort、/model list、--approve ask、
 // 附件与排队、命令的用法与错误分支、槽命令、审批理由输入、编辑器驱动的工具描述编辑。
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ClipboardInput } from "../cli/clipboard-input.js";
+import {
+  type ExtensionCommand,
+  importExtensionModules,
+  loadExtensions,
+} from "../cli/extensions.js";
 import type { ModelSettings } from "../cli/model-settings.js";
 import { discoverSkills } from "../cli/prompt.js";
 import { SessionInputs } from "../cli/session-inputs.js";
-import { forkSession } from "../cli/sessions.js";
+import { copySession } from "../cli/sessions.js";
 import { appendMemory } from "../cli/tools/memory.js";
 import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
 import type { SessionTarget } from "../cli/tui-context.js";
@@ -22,15 +36,18 @@ import { deriveMessages } from "../src/messages.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { openaiCompat } from "../src/providers/openai-chat.js";
 import { Recording } from "../src/recording.js";
+import type { InputResult } from "../src/session-work.js";
+import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
+import { expectedSessionIdentity } from "./helpers/session-copy.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 function scripted(turns: AssistantTurn[]): Provider {
   let i = 0;
   return {
     model: "fake-model",
-    async complete(_m, _t, opts) {
+    async complete({ messages: _m }, _t, opts) {
       const t = turns[i++];
       if (!t) throw new Error("脚本越界");
       if (t.text) opts?.onStream?.({ type: "text/delta", delta: t.text }); // 模拟流式:整段作为一次增量
@@ -44,7 +61,7 @@ const echo = defineTool({
   description: "回显",
   parameters: Type.Object({ text: Type.String() }),
   async execute(args) {
-    return `echo:${args.text}`;
+    return textResult(`echo:${args.text}`);
   },
 });
 
@@ -79,7 +96,7 @@ function scriptedB(turns: AssistantTurn[], extra: Partial<Provider> = {}): Provi
   let i = 0;
   return {
     model: "m",
-    async complete(_m, _t, opts) {
+    async complete({ messages: _m }, _t, opts) {
       const t = turns[i++] ?? { text: "done", toolCalls: [], stopReason: "end" };
       if (t.reasoning)
         opts?.onStream?.({ type: "reasoning/delta", delta: t.reasoning.slice(0, 2) });
@@ -94,7 +111,7 @@ const echoB = defineTool({
   description: "Echo.",
   parameters: Type.Object({ text: Type.String() }),
   async execute(a) {
-    return a.text;
+    return textResult(a.text);
   },
 });
 
@@ -124,6 +141,335 @@ function bootB(provider: Provider, over: Partial<TuiAppDeps> = {}, log = new Eve
 }
 
 describe("命令:帮助、设置、检视器入口、强度、模型、审批", () => {
+  it("Ctrl+G 外编后保留图片，失败保留草稿，终端恢复输入", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-draft-edit-"));
+    const program = join(tmp, "edit draft.mjs");
+    const record = join(tmp, "observed.json");
+    writeFileSync(
+      program,
+      String.raw`
+      import { readFileSync, writeFileSync } from "node:fs";
+      const file = process.argv.at(-1);
+      const text = readFileSync(file, "utf8");
+      writeFileSync("observed.json", JSON.stringify({file,text}));
+      if (text === "Keep this") process.exit(3);
+      writeFileSync(file, "\uFEFFFirst\nSecond\n");
+    `,
+    );
+    const { app, term, log } = bootB(scripted([]), {
+      cwd: tmp,
+      readClipboard: async () => ({ image: testImage }),
+      externalEditor: `"${process.execPath}" "${program}"`,
+    });
+    try {
+      term.feed("\x16");
+      await vi.waitFor(() => expect(doc(app)).toContain("1 image(s) attached"));
+      const initial = log.events;
+      app.setDraft("Original\nDraft");
+      term.feed("\x07");
+      await vi.waitFor(() => expect(app.draft()).toBe("First\nSecond"));
+      const observed = JSON.parse(readFileSync(record, "utf8"));
+      expect(observed.text).toBe("Original\nDraft");
+      expect(existsSync(observed.file)).toBe(false);
+      expect(doc(app)).toContain("1 image(s) attached");
+      app.setDraft("Keep this");
+      term.feed("\x07");
+      await vi.waitFor(() => expect(doc(app)).toContain("code 3"));
+      term.feed("!");
+      expect(app.draft()).toBe("Keep this!");
+      expect(log.events).toBe(initial);
+    } finally {
+      app.stop();
+    }
+  });
+
+  it("真实扩展参数补全由Tab只改草稿,失败与迟到结果不覆盖当前输入", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-command-completion-"));
+    const extension = join(tmp, "completion.mjs");
+    writeFileSync(
+      extension,
+      `export const state = { prefixes: [], handlers: 0, release: undefined, rejectSlow: undefined };
+export default () => ({ commands: [{
+  name: "deploy", description: "Deploy locally",
+  getArgumentCompletions(prefix) {
+    state.prefixes.push(prefix);
+    if (prefix === "sync-error") throw new Error("Completion failed");
+    if (prefix === "reject-error") return Promise.reject(new Error("Completion rejected"));
+    if (prefix === "invalid") return [{ value: "bad", label: null }];
+    if (prefix === "slow") return new Promise((_, reject) => {
+      state.rejectSlow = () => reject(new Error("Late completion rejected"));
+    });
+    if (prefix.startsWith("late")) return new Promise(resolve => {
+      state.release = () => resolve([{ value: "LATE_RESULT", label: "LATE_RESULT" }]);
+    });
+    return Object.freeze([{ value: "region staging", label: "Staging", description: "Deploy target" }]);
+  },
+  handler() { state.handlers++; }
+}] });`,
+    );
+    const { state } = (await import(pathToFileURL(extension).href)) as {
+      state: {
+        prefixes: string[];
+        handlers: number;
+        release: (() => void) | undefined;
+        rejectSlow: (() => void) | undefined;
+      };
+    };
+    const log = new EventLog();
+    const loaded = await loadExtensions(await importExtensionModules([extension], tmp), {
+      cwd: tmp,
+      log,
+    });
+    const complete = vi.fn();
+    const { app, term } = bootB(scriptedB([], { complete }), { commands: loaded.commands }, log);
+    try {
+      const before = [...log.events];
+      app.setDraft("/deploy region st");
+      term.feed("\t");
+      await vi.waitFor(() => expect(app.draft()).toBe("/deploy region staging"));
+      expect(state.prefixes).toEqual(["region st"]);
+
+      for (const prefix of ["sync-error", "reject-error", "invalid"]) {
+        app.setDraft(`/deploy ${prefix}`);
+        term.feed("\t");
+        await vi.waitFor(() => expect(state.prefixes).toContain(prefix));
+        await tick();
+        expect(app.draft()).toBe(`/deploy ${prefix}`);
+      }
+
+      app.setDraft("/deploy slow");
+      term.feed("\t");
+      await vi.waitFor(() => expect(state.rejectSlow).toBeDefined());
+      app.setDraft("/deploy fast");
+      term.feed("\t");
+      await vi.waitFor(() => expect(app.draft()).toBe("/deploy region staging"));
+      expect(state.prefixes).toContain("fast");
+      state.rejectSlow?.();
+      await tick();
+      expect(app.draft()).toBe("/deploy region staging");
+
+      app.setDraft("/deploy late");
+      term.feed("\t");
+      await vi.waitFor(() => expect(state.release).toBeDefined());
+      app.setDraft("New user draft");
+      state.release?.();
+      await tick();
+      expect(app.draft()).toBe("New user draft");
+      expect(doc(app)).not.toContain("LATE_RESULT");
+
+      app.setDraft("/deploy late-stop");
+      term.feed("\t");
+      await vi.waitFor(() => expect(state.prefixes).toContain("late-stop"));
+      app.stop();
+      state.release?.();
+      await tick();
+      expect(app.draft()).toBe("/deploy late-stop");
+      expect(doc(app)).not.toContain("LATE_RESULT");
+      expect(state.handlers).toBe(0);
+      expect(complete).not.toHaveBeenCalled();
+      expect(log.events).toEqual(before);
+    } finally {
+      state.rejectSlow?.();
+      state.release?.();
+      app.stop();
+      await loaded.dispose();
+    }
+  });
+
+  it("扩展命令用真实按键串起选择、默认No、空串输入与通知,不发请求或写会话", async () => {
+    const complete = vi.fn(async () => ({
+      text: "unused",
+      toolCalls: [],
+      stopReason: "end" as const,
+    }));
+    const results: unknown[][] = [];
+    let finishedUI: Parameters<ExtensionCommand["handler"]>[1]["ui"] | undefined;
+    const { app, log } = bootB(scriptedB([], { complete }), {
+      commands: [
+        {
+          name: "dialog-flow",
+          description: "Extension dialog flow",
+          async handler(args, ctx) {
+            const picked = await ctx.ui.select("Choose a target", ["First", "Second"]);
+            const accepted = await ctx.ui.confirm("Keep target?", "Choose whether to continue.");
+            const value = await ctx.ui.input("Optional label", "Leave empty to keep the default.");
+            ctx.ui.notify("Extension finished locally", "warning");
+            finishedUI = ctx.ui;
+            results.push([args, picked, accepted, value]);
+          },
+        },
+      ],
+    });
+    try {
+      const before = [...log.events];
+      const args = "@missing.txt  keep  spaces\n!printf DO_NOT_EXECUTE";
+      const invocation = `/dialog-flow ${args}`;
+      app.setDraft(invocation);
+      await app.command(invocation);
+      expect(app.draft()).toBe("");
+      app.setDraft("Next user draft");
+      expect(plain(app.dialogLines().join("\n"))).toContain("Choose a target");
+      app.dialogInput("\x1b[B");
+      app.dialogInput("\r");
+      await vi.waitFor(() => expect(plain(app.dialogLines().join("\n"))).toContain("Keep target?"));
+      app.dialogInput("\r");
+      await vi.waitFor(() =>
+        expect(plain(app.dialogLines().join("\n"))).toContain("Optional label"),
+      );
+      app.dialogInput("\r");
+      await vi.waitFor(() => expect(results).toEqual([[args, "Second", false, ""]]));
+      expect(app.dialogLines()).toEqual([]);
+      expect(app.draft()).toBe("Next user draft");
+      expect(doc(app)).toContain("Extension finished locally");
+      expect(complete).not.toHaveBeenCalled();
+      expect(log.events).toEqual(before);
+      expect(finishedUI).toBeDefined();
+      await expect(finishedUI?.select("After completion", ["Forbidden"])).resolves.toBeUndefined();
+      await expect(finishedUI?.input("After completion")).resolves.toBeUndefined();
+      await expect(finishedUI?.confirm("After completion", "Forbidden")).resolves.toBe(false);
+      finishedUI?.notify("AFTER_COMPLETION_MUST_NOT_APPEAR");
+      expect(app.dialogLines()).toEqual([]);
+      expect(doc(app)).not.toContain("AFTER_COMPLETION_MUST_NOT_APPEAR");
+    } finally {
+      app.stop();
+    }
+  });
+
+  it("扩展UI在Esc、替换、忙时与旧宿主关闭后失活,迟到续体不覆盖新输入框", async () => {
+    const results: unknown[][] = [];
+    let releaseCommand = () => {};
+    let releaseModel: (() => void) | undefined;
+    let calls = 0;
+    let modelCalls = 0;
+    const commands: ExtensionCommand[] = [
+      {
+        name: "delayed-dialog",
+        description: "Delayed extension dialog",
+        async handler(args, ctx) {
+          calls++;
+          if (args === "delayed")
+            await new Promise<void>((resolve) => {
+              releaseCommand = resolve;
+            });
+          const first =
+            args === "input"
+              ? await ctx.ui.input("Extension input")
+              : args === "confirm"
+                ? await ctx.ui.confirm("Extension confirmation", "Cancel this confirmation")
+                : await ctx.ui.select("Extension choice", ["First"]);
+          const next = await ctx.ui.input("Late extension input");
+          const confirmed = await ctx.ui.confirm("Late confirmation", "Must stay cancelled");
+          ctx.ui.notify("CANCELLED_EXTENSION_MUST_NOT_APPEAR");
+          results.push([first, next, confirmed]);
+        },
+      },
+    ];
+    const { app, log } = bootB(
+      scriptedB([], {
+        async complete() {
+          modelCalls++;
+          if (modelCalls === 1)
+            await new Promise<void>((resolve) => {
+              releaseModel = resolve;
+            });
+          return { text: "done", toolCalls: [], stopReason: "end" };
+        },
+      }),
+      { commands },
+    );
+    try {
+      const before = [...log.events];
+      app.setDraft("Keep the draft");
+      for (const kind of ["select", "confirm", "input"]) {
+        const count = results.length;
+        await app.command(`/delayed-dialog ${kind}`);
+        app.dialogInput("\x1b");
+        await vi.waitFor(() => expect(results).toHaveLength(count + 1));
+        expect(results.at(-1)).toEqual([kind === "confirm" ? false : undefined, undefined, false]);
+        expect(app.dialogLines()).toEqual([]);
+      }
+
+      await app.command("/delayed-dialog");
+      const replacement = app.input("Current session input", "Still owned by the user", "");
+      await vi.waitFor(() => expect(results).toHaveLength(4));
+      expect(plain(app.dialogLines().join("\n"))).toContain("Current session input");
+      app.dialogInput("retained input");
+      app.dialogInput("\r");
+      await expect(replacement).resolves.toBe("retained input");
+      expect(app.draft()).toBe("Keep the draft");
+      expect(log.events).toEqual(before);
+
+      await app.command("/delayed-dialog");
+      app.dialogInput("\r");
+      const newOwner = app.input("New owner after selection", "Keep the newer input", "new value");
+      await vi.waitFor(() => expect(results).toHaveLength(5));
+      expect(results.at(-1)).toEqual([undefined, undefined, false]);
+      expect(plain(app.dialogLines().join("\n"))).toContain("New owner after selection");
+      app.dialogInput("\r");
+      await expect(newOwner).resolves.toBe("new value");
+      expect(app.draft()).toBe("Keep the draft");
+
+      const delayed = app.command("/delayed-dialog delayed");
+      const model = app.submit("Start the model");
+      await vi.waitFor(() => expect(releaseModel).toBeDefined());
+      expect(app.agent.running).toBe(true);
+      app.setDraft("/delayed-dialog");
+      await app.command("/delayed-dialog");
+      expect(calls).toBe(6);
+      expect(app.draft()).toBe("/delayed-dialog");
+      releaseCommand();
+      await delayed;
+      expect(results).toHaveLength(6);
+      expect(app.dialogLines()).toEqual([]);
+      releaseModel?.();
+      await model;
+
+      const stopped = app.command("/delayed-dialog delayed");
+      app.stop();
+      releaseCommand();
+      await stopped;
+      expect(results).toHaveLength(7);
+      expect(
+        results.every(
+          (result) =>
+            (result[0] === undefined || result[0] === false) &&
+            result[1] === undefined &&
+            result[2] === false,
+        ),
+      ).toBe(true);
+      expect(app.dialogLines()).toEqual([]);
+      expect(doc(app)).not.toContain("CANCELLED_EXTENSION_MUST_NOT_APPEAR");
+      const stoppedEvents = [...log.events];
+      const stoppedDraft = app.draft();
+      await expect(app.submit("Stopped view must not send this")).rejects.toThrow("inactive");
+      await expect(app.command("/session name Stopped view must not rename")).rejects.toThrow(
+        "inactive",
+      );
+      await expect(app.command("/quit")).rejects.toThrow("inactive");
+      expect(log.events).toEqual(stoppedEvents);
+      expect(app.draft()).toBe(stoppedDraft);
+      expect(modelCalls).toBe(1);
+      expect(calls).toBe(7);
+    } finally {
+      releaseModel?.();
+      releaseCommand();
+      app.stop();
+    }
+    const readOnly = bootB(scriptedB([]), { commands, readOnlyReason: "Read-only fixture" });
+    try {
+      const before = [...readOnly.log.events];
+      readOnly.app.setDraft("/delayed-dialog");
+      await readOnly.app.command("/delayed-dialog");
+      expect(calls).toBe(7);
+      expect(readOnly.app.draft()).toBe("/delayed-dialog");
+      expect(readOnly.app.dialogLines()).toEqual([]);
+      expect(doc(readOnly.app)).toContain("Read-only fixture");
+      expect(readOnly.log.events).toEqual(before);
+    } finally {
+      readOnly.app.stop();
+    }
+  });
+
   it("用户终端入口:真实命令无 API,范围进入实际请求,忙时保留输入,取消与恢复不重跑", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-user-shell-"));
     mkdirSync(join(tmp, "child"));
@@ -187,7 +533,9 @@ describe("命令:帮助、设置、检视器入口、强度、模型、审批", 
         expect(result).toMatchObject({ excludeFromContext: true });
         expect(result?.content).toContain("WIDE_LOCAL");
       });
-      expect(deriveMessages(log.events).some((m) => m.content.includes("WIDE_LOCAL"))).toBe(false);
+      expect(
+        deriveMessages(log.events).some((m) => contentText(m.content).includes("WIDE_LOCAL")),
+      ).toBe(false);
       await app.command("/shell");
       expect(app.draft()).toBe("!");
       expect(doc(app)).toContain("[Include context]");
@@ -296,12 +644,14 @@ describe("命令:帮助、设置、检视器入口、强度、模型、审批", 
       expect(doc(app)).toContain("1 image(s) attached");
       expect(sent).toHaveLength(2);
       await app.command(`/edit drop ${target}`);
-      expect(deriveMessages(log.events).some((m) => m.content.includes("INCLUDED @missing"))).toBe(
-        false,
-      );
-      const fork = forkSession(log.events, log.events.length, tmp, log.recording);
+      expect(
+        deriveMessages(log.events).some((m) =>
+          contentText(m.content).includes("INCLUDED @missing"),
+        ),
+      ).toBe(false);
+      const copy = copySession(log.events, { kind: "tree" }, tmp, log.recording);
       const source = new Recording(file);
-      const copied = new Recording(fork.file);
+      const copied = new Recording(copy.file);
       for (const event of log.events) {
         if (event.type === "ext/event" && event.source === "shell" && event.payload.output) {
           const ref = event.payload.output as { file: string; label: string };
@@ -328,9 +678,13 @@ describe("命令:帮助、设置、检视器入口、强度、模型、审批", 
   it("/compact 在运行状态显示进度,Esc 通过普通任务入口取消", async () => {
     const instructions = "Keep this structure:\n  first  item\n\n\tsecond item";
     let received = "";
+    let vetoCompact = true;
     const switchSession = vi.fn();
     const { app, term, log } = bootB(scriptedB([]), {
       switchSession,
+      beforeOperationHandlers: [
+        { source: "compact-check", handler: () => ({ action: vetoCompact ? "veto" : "continue" }) },
+      ],
       compaction: {
         strategy: async ({ signal, instructions }) => {
           received = instructions ?? "";
@@ -344,6 +698,13 @@ describe("命令:帮助、设置、检视器入口、强度、模型、审批", 
         reserveTokens: 1000,
       },
     });
+    await app.command(`/compact ${instructions}`);
+    expect(received).toBe("");
+    expect(app.agent.running).toBe(false);
+    expect(
+      log.events.some((event) => event.type === "request" || event.type === "compaction"),
+    ).toBe(false);
+    vetoCompact = false;
     const running = app.command(`/compact ${instructions}`);
     await tick();
     expect(received).toBe(instructions);
@@ -457,9 +818,9 @@ describe("命令:帮助、设置、检视器入口、强度、模型、审批", 
       coversUpTo: older + 1,
     });
     expect(deriveMessages(log.events).some((m) => m.content === recent)).toBe(true);
-    expect(deriveMessages(log.events).some((m) => m.content.includes("Older findings."))).toBe(
-      false,
-    );
+    expect(
+      deriveMessages(log.events).some((m) => contentText(m.content).includes("Older findings.")),
+    ).toBe(false);
     app.stop();
   });
 
@@ -517,7 +878,7 @@ describe("命令:帮助、设置、检视器入口、强度、模型、审批", 
     const seen: (string | undefined)[] = [];
     const provider: Provider = {
       model: "fake-model",
-      async complete(_m, _t, opts) {
+      async complete({ messages: _m }, _t, opts) {
         seen.push(opts?.effort);
         return { text: "ok", toolCalls: [], stopReason: "end" };
       },
@@ -758,7 +1119,7 @@ describe("命令:帮助、设置、检视器入口、强度、模型、审批", 
     expect(doc).toContain("· approve: denied echo");
     expect(doc).toContain("· approve: allowed echo (not asked again this session)");
     const results = log.events.filter((e) => e.type === "tool/result");
-    expect(results.map((r) => r.type === "tool/result" && r.content)).toEqual([
+    expect(results.map((r) => r.type === "tool/result" && contentText(r.content))).toEqual([
       "echo:one",
       "The user denied this call.",
       "echo:three",
@@ -941,7 +1302,90 @@ describe("提交", () => {
       restored.app.stop();
     }
   });
-  it("模板与技能只生成消息,附件由本次用户输入决定", async () => {
+  it("异步准备期间编辑文字或图片及第二Send保留草稿,晚输入的队列和事实不吞保存的B", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-async-draft-"));
+    for (const edit of ["text", "images", "unchanged"] as const) {
+      const file = join(tmp, `${edit}.jsonl`);
+      const inputs = new SessionInputs(file, true);
+      let releaseModel!: () => void;
+      const model = new Promise<void>((resolve) => {
+        releaseModel = resolve;
+      });
+      let calls = 0;
+      let preparing: Promise<InputResult> | undefined;
+      let releasePreparation!: (result: InputResult) => void;
+      let image = testImage;
+      const { app, term, log } = bootB(
+        {
+          model: "m",
+          async complete() {
+            if (++calls === 1) await model;
+            return { text: "done", toolCalls: [], stopReason: "end" };
+          },
+        },
+        {
+          inputs,
+          readClipboard: async () => ({ image }),
+          inputHandlers: [{ source: "fixture", handler: () => preparing }],
+        },
+      );
+      try {
+        const background = app.submit("background");
+        await vi.waitFor(() => expect(app.agent.running).toBe(true));
+        app.setDraft("A");
+        term.feed("\x1bv");
+        await vi.waitFor(() => expect(doc(app)).toContain("1 image(s) attached"));
+        const id = inputs.draftId;
+        preparing = new Promise((resolve) => {
+          releasePreparation = resolve;
+        });
+        const sendA = app.submit("A");
+        await vi.waitFor(() => expect(app.work.preparing).toBe(true));
+        if (edit === "text") app.setDraft("B");
+        if (edit === "images") {
+          image = { ...testImage, name: "second.png" };
+          term.feed("\x1bv");
+          await vi.waitFor(() => expect(doc(app)).toContain("2 image(s) attached"));
+        }
+        const draft = app.draft();
+        if (edit !== "unchanged") {
+          await app.submit(draft);
+          expect(app.draft()).toBe(draft);
+          expect(app.agent.pending).toEqual([]);
+        }
+        releasePreparation({ action: "transform", text: "prepared A" });
+        await sendA;
+        expect(app.agent.pending).toMatchObject([{ text: "prepared A", images: [testImage] }]);
+        expect(app.agent.pending[0]?.id === id).toBe(edit === "unchanged");
+        app.flushInputs();
+        const saved = new SessionInputs(file, true).read(log.events);
+        expect(saved.draft.text).toBe(edit === "unchanged" ? "" : draft);
+        expect(saved.draft.images ?? []).toHaveLength(
+          edit === "images" ? 2 : edit === "text" ? 1 : 0,
+        );
+        expect(app.draft()).toBe(edit === "unchanged" ? "" : draft);
+        releaseModel();
+        await background;
+        app.flushInputs();
+        const reopened = new SessionInputs(file, true).read(log.events);
+        if (edit === "unchanged") {
+          expect(reopened.draft.text).toBe("");
+          expect(reopened.draft.images ?? []).toEqual([]);
+        } else expect(reopened.draft).toEqual(saved.draft);
+        expect(reopened.pending).toEqual([]);
+        expect(log.events.filter((event) => event.type === "user/message").at(-1)).toMatchObject({
+          text: "prepared A",
+          images: [testImage],
+        });
+        expect(calls).toBe(2);
+      } finally {
+        releaseModel();
+        app.stop();
+      }
+    }
+  });
+
+  it("命令目录按内置、模板、技能去重;模板与技能只生成消息,附件由本次用户输入决定", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-input-source-"));
     writeFileSync(join(tmp, "used.txt"), "USER_FILE @nested.txt");
     writeFileSync(join(tmp, "unused.txt"), "UNUSED_ARGUMENT_FILE");
@@ -950,9 +1394,11 @@ describe("提交", () => {
     writeFileSync(join(tmp, "report notes.txt"), "QUOTED_PATH_FILE");
     const inputs = new SessionInputs(join(tmp, "input.jsonl"), true);
     const submitted: Message[][] = [];
+    const extensionHandler = vi.fn();
+    let inputResult: InputResult = { action: "continue" };
     const { app, log, term } = bootB(
       scriptedB([], {
-        async complete(messages) {
+        async complete({ messages }) {
           submitted.push(structuredClone(messages));
           return { text: "done", toolCalls: [], stopReason: "end" };
         },
@@ -960,9 +1406,19 @@ describe("提交", () => {
       {
         cwd: tmp,
         inputs,
+        inputHandlers: [{ source: "routing", handler: async () => inputResult }],
         facts: { date: false },
         readClipboard: async () => ({ image: testImage }),
+        commands: [
+          { name: "local-info", description: "Local extension info", handler: extensionHandler },
+        ],
         templates: [
+          {
+            name: "help",
+            description: "HIDDEN_HELP_TEMPLATE",
+            body: "Hidden help template",
+            path: "help.md",
+          },
           {
             name: "literal",
             description: "Literal text",
@@ -984,6 +1440,22 @@ describe("提交", () => {
         ],
         skills: [
           {
+            name: "help",
+            description: "HIDDEN_HELP_SKILL",
+            body: "Hidden help skill",
+            path: "help/SKILL.md",
+            dir: "help",
+            disableModelInvocation: false,
+          },
+          {
+            name: "first",
+            description: "HIDDEN_FIRST_SKILL",
+            body: "Hidden first skill",
+            path: "first/SKILL.md",
+            dir: "first",
+            disableModelInvocation: false,
+          },
+          {
             name: "audit",
             description: "Audit",
             body: "Read @template.txt; keep $1 literal.",
@@ -995,6 +1467,36 @@ describe("提交", () => {
       },
     );
     try {
+      await app.command("/help");
+      const help = doc(app);
+      expect(help).toContain("Commands and keys on one screen");
+      expect(help.match(/\/first\b/g)).toHaveLength(1);
+      expect(help).toContain("First argument");
+      expect(help).toContain("Audit");
+      expect(help.match(/\/local-info\b/g)).toHaveLength(1);
+      expect(help).toContain("Local extension info");
+      for (const hidden of ["HIDDEN_HELP_TEMPLATE", "HIDDEN_HELP_SKILL", "HIDDEN_FIRST_SKILL"])
+        expect(help).not.toContain(hidden);
+      expect(submitted).toEqual([]);
+
+      term.feed("\x0b");
+      term.feed("/first");
+      const palette = plain(app.dialogLines().join("\n"));
+      expect(palette.match(/\/first\s+(?:tmpl|skill)\b/g)).toHaveLength(1);
+      expect(palette).toContain("First argument");
+      expect(palette).not.toContain("HIDDEN_FIRST_SKILL");
+      term.feed("\r");
+      expect(app.draft()).toBe("/first ");
+      expect(submitted).toEqual([]);
+
+      term.feed("\x0b");
+      term.feed("/local-info");
+      expect(plain(app.dialogLines().join("\n"))).toContain("Local extension info");
+      term.feed("\r");
+      expect(extensionHandler).toHaveBeenCalledOnce();
+      expect(app.draft()).toBe("/first ");
+      expect(submitted).toEqual([]);
+
       app.setDraft("@nest");
       term.feed("\t");
       await vi.waitFor(() => expect(app.draft()).toBe("@nested.txt "));
@@ -1022,7 +1524,7 @@ describe("提交", () => {
       expect(submitted.at(-1)?.at(-1)).toMatchObject({ content: "Review @used.txt" });
 
       await app.command("/audit @used.txt @used.txt");
-      const skill = submitted.at(-1)?.at(-1)?.content ?? "";
+      const skill = contentText(submitted.at(-1)?.at(-1)?.content ?? "");
       expect(skill).toContain("Read @template.txt; keep $1 literal.");
       expect(skill.match(/<file name="used.txt">/g)).toHaveLength(1);
       expect(skill).not.toContain("TEMPLATE_FILE");
@@ -1043,6 +1545,21 @@ describe("提交", () => {
       });
       expect(app.draft()).toBe("");
       await vi.waitFor(() => expect(app.agent.running).toBe(false));
+      inputResult = { action: "transform", text: "/local-info !printf TRANSFORM @template.txt" };
+      await app.command("/first @used.txt");
+      const transformed = contentText(submitted.at(-1)?.at(-1)?.content ?? "");
+      expect(transformed).toContain("/local-info !printf TRANSFORM @template.txt");
+      expect(transformed).toContain("USER_FILE @nested.txt");
+      expect(transformed).not.toContain("Review");
+      expect(transformed).not.toContain("TEMPLATE_FILE");
+      expect(extensionHandler).toHaveBeenCalledOnce();
+      expect(log.events.some((event) => event.type === "user/shell")).toBe(false);
+      const beforeHandled = JSON.stringify(log.events);
+      inputResult = { action: "handled" };
+      app.setDraft("/audit @used.txt");
+      await app.command(app.draft());
+      expect(app.draft()).toBe("");
+      expect(JSON.stringify(log.events)).toBe(beforeHandled);
     } finally {
       app.stop();
     }
@@ -1061,7 +1578,7 @@ describe("提交", () => {
       let sent: Message[] | undefined;
       const { app, log } = bootB({
         ...scriptedB([]),
-        async complete(messages) {
+        async complete({ messages }) {
           sent = messages;
           return { text: "ok", toolCalls: [], stopReason: "end" };
         },
@@ -1206,7 +1723,7 @@ describe("命令的分支", () => {
     await app.command("/inspect sessions");
     expect(doc(app)).toContain("1 most recent in");
     expect(doc(app)).toContain("2026-09-01 00:00");
-    await app.command("/inspect mcp");
+    await app.command("/mcp");
     const d = doc(app);
     expect(d).toContain("MCP 2 servers");
     expect(d).toContain("✓ s1");
@@ -1222,12 +1739,12 @@ describe("命令的分支", () => {
     app.stop();
   });
 
-  it("没有 settings 时 /model 与 /model default 说明;/model list 供应商不支持;/inspect mcp 无服务器;/inspect fields 无表", async () => {
+  it("没有 settings 时 /model 与 /model default 说明;/model list 供应商不支持;/mcp 无服务器;/inspect fields 无表", async () => {
     const { app } = bootB(scriptedB([]));
     await app.command("/model");
     await app.command("/model default");
     await app.command("/model list");
-    await app.command("/inspect mcp");
+    await app.command("/mcp");
     await app.command("/inspect fields");
     const d = doc(app);
     expect(d.match(/settings interface not configured/g)?.length).toBe(2);
@@ -1237,7 +1754,7 @@ describe("命令的分支", () => {
     app.stop();
   });
 
-  it("/prompt 段构成与 instructions-as user 的提示;/compact 失败;/fork 的三种参数;未知命令与模板", async () => {
+  it("/prompt 段构成与 instructions-as user 的提示;/compact 失败;路线提取、整树复制与HTML导出不切换;未知命令与模板", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-tui-"));
     const sources = { "project-agents": "on" } as const;
     const skill = join(tmp, ".agents", "skills", "directory-review");
@@ -1246,6 +1763,7 @@ describe("命令的分支", () => {
     const saveSetting = vi.fn();
     const resumed: string[] = [];
     const switches: SessionTarget[] = [];
+    let vetoCopy = false;
     const log = new EventLog();
     log.append({
       type: "session/start",
@@ -1261,6 +1779,14 @@ describe("命令的分支", () => {
       scriptedB([]),
       {
         cwd: tmp,
+        beforeOperationHandlers: [
+          {
+            source: "copy-check",
+            handler: (event) => ({
+              action: event.action === "copy" && vetoCopy ? "veto" : "continue",
+            }),
+          },
+        ],
         sessionsDir: tmp,
         startupSettings: { prompt: { skills: { sources } } },
         settings: {
@@ -1285,7 +1811,7 @@ describe("命令的分支", () => {
         },
         templates: [{ name: "greet", description: "say hi", body: "Hi $ARGUMENTS", path: "t.md" }],
         skills: [
-          ...discoverSkills(tmp, { sources }),
+          ...discoverSkills(tmp, { sources }).items,
           {
             name: "review",
             description: "review text",
@@ -1307,13 +1833,67 @@ describe("命令的分支", () => {
     expect(d).toContain("memory: off");
     await app.command("/compact");
     expect(doc(app)).toContain("✗ no summary today");
-    await app.command("/session fork 0");
-    expect(doc(app)).toContain("Usage: /session fork [N]");
+    const sourceEvents = [...log.events];
+    const directory = tmp;
+    const savedFiles = () => readdirSync(directory).filter((file) => file.endsWith(".jsonl"));
+    await app.command("/session extract -1");
+    expect(doc(app)).toContain("Usage: /session extract [POSITION]");
+    expect(savedFiles()).toEqual([]);
+    vetoCopy = true;
+    await app.command("/session extract");
+    await app.command("/session duplicate");
+    expect(savedFiles()).toEqual([]);
+    expect(log.events).toEqual(sourceEvents);
+    vetoCopy = false;
+    await app.command("/session extract");
+    const currentRoute = savedFiles();
+    expect(currentRoute).toHaveLength(1);
+    expect(EventLog.load(join(directory, currentRoute[0] ?? "")).events).toEqual([
+      ...sourceEvents,
+      expectedSessionIdentity(),
+    ]);
+    await app.command("/session extract 1");
+    const selectedRoute = savedFiles().filter((file) => !currentRoute.includes(file));
+    expect(selectedRoute).toHaveLength(1);
+    expect(EventLog.load(join(directory, selectedRoute[0] ?? "")).events).toEqual([
+      ...sourceEvents.slice(0, 2),
+      expectedSessionIdentity(),
+    ]);
+    await app.command("/session duplicate");
+    const wholeTree = savedFiles().filter(
+      (file) => !currentRoute.includes(file) && !selectedRoute.includes(file),
+    );
+    expect(wholeTree).toHaveLength(1);
+    expect(EventLog.load(join(directory, wholeTree[0] ?? "")).events).toEqual([
+      ...sourceEvents,
+      expectedSessionIdentity(),
+    ]);
+    expect(log.events).toEqual(sourceEvents);
+    expect(switches).toEqual([]);
+    app.setDraft("unsent draft");
+    const output = join(directory, "report with spaces.html");
+    await app.command(`/session export ${output}`);
+    const exported = readFileSync(output, "utf8");
+    expect(exported).toContain("ROLE");
+    expect(doc(app)).toContain("Exported HTML:");
+    await app.command(`/session export ${output}`);
+    expect(doc(app)).toContain("EEXIST");
+    expect(readFileSync(output, "utf8")).toBe(exported);
+    const cancelledExport = app.command("/session export");
+    expect(plain(app.dialogLines().join("\n"))).toContain(join(directory, "clarook-session.html"));
+    term.feed("\x1b");
+    await cancelledExport;
+    expect(readdirSync(directory).filter((file) => file.endsWith(".html"))).toEqual([
+      "report with spaces.html",
+    ]);
+    expect(app.draft()).toBe("unsent draft");
+    expect(log.events).toEqual(sourceEvents);
+    expect(switches).toEqual([]);
     await app.command("/session fork");
-    d = doc(app);
-    expect(d).toContain("forked: first 1 events");
-    await app.command("/session fork 2");
-    expect(doc(app)).toContain("forked: first 2 events");
+    expect(doc(app)).toContain("unknown session action fork");
+    await app.command("/fork");
+    expect(doc(app)).toContain("unknown command /fork");
+    expect(savedFiles()).toHaveLength(3);
     await app.command("/nothing");
     expect(doc(app)).toContain("unknown command /nothing");
     await app.command("/greet world");
@@ -1346,7 +1926,13 @@ describe("命令的分支", () => {
     expect(switches.at(-1)).toEqual({ kind: "directory" });
     await app.command("/session");
     expect(app.dialogLines().map(plain).join("\n")).toContain(tmp);
-    term.feed("4");
+    const directoryKey = app
+      .dialogLines()
+      .map(plain)
+      .join("\n")
+      .match(/([1-9])\. directory\b/)?.[1];
+    if (!directoryKey) throw new Error("Directory menu item missing");
+    term.feed(directoryKey);
     term.feed("\r");
     await tick();
     expect(switches.at(-1)).toEqual({ kind: "directory" });
@@ -1393,9 +1979,11 @@ describe("命令的分支", () => {
     await app.command("/set preservation tokens 1");
     const summary = vi.spyOn(app.agent.provider, "complete");
     await app.command("/compact");
-    expect(summary.mock.calls.at(-1)?.[0].some((message) => message.content.includes(prompt))).toBe(
-      true,
-    );
+    expect(
+      summary.mock.calls
+        .at(-1)?.[0]
+        .messages.some((message) => contentText(message.content).includes(prompt)),
+    ).toBe(true);
     summary.mockRestore();
     app.stop();
   });
@@ -1441,7 +2029,10 @@ describe("槽命令的分支", () => {
         { text: "Incomplete summary", toolCalls: [], stopReason: "length" },
         { text: "Earlier findings summarized.", toolCalls: [], stopReason: "end" },
       ]),
-      { compaction: { strategy: llmSummarize(), window: 100000, reserveTokens: 1000 } },
+      {
+        compactionName: "llm",
+        compaction: { strategy: llmSummarize(), window: 100000, reserveTokens: 1000 },
+      },
     );
     await app.command("/set preservation tokens 500");
     expect(doc(app)).toContain("preservation → tokens 500");
@@ -1474,9 +2065,11 @@ describe("槽命令的分支", () => {
     expect(log.events.filter((e) => e.type === "request")).toHaveLength(1);
     await app.command("/compact");
     const messages = deriveMessages(log.events);
-    expect(messages.some((m) => m.content.includes("Earlier findings summarized."))).toBe(true);
+    expect(
+      messages.some((m) => contentText(m.content).includes("Earlier findings summarized.")),
+    ).toBe(true);
     expect(messages.some((m) => m.content === "Keep this recent request verbatim.")).toBe(true);
-    expect(messages.some((m) => m.content.includes("More old findings."))).toBe(false);
+    expect(messages.some((m) => contentText(m.content).includes("More old findings."))).toBe(false);
     expect(
       log.events.some(
         (e) => e.type === "assistant/message" && e.text.includes("More old findings."),
@@ -1522,7 +2115,7 @@ describe("槽命令的分支", () => {
       description: "guided read",
       parameters: Type.Object({ path: Type.String() }),
       async execute() {
-        return "";
+        return textResult("");
       },
     });
     const { app, log } = bootB(scriptedB([]), { tools: [read], toolPrompts: { style: "brief" } });

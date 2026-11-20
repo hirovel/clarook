@@ -1,9 +1,16 @@
 import { resolve } from "node:path";
 import { type ApprovalConfig, DEFAULT_APPROVAL } from "../src/approval.js";
-import { keepRatio, keepRecentTokens, type PreservationPolicy } from "../src/compaction.js";
-import { SUMMARY_TEMPLATES } from "../src/compaction-presets.js";
+import {
+  keepCheckpointRatio,
+  keepCheckpointTokens,
+  keepRatio,
+  keepRecentTokens,
+  type PreservationPolicy,
+} from "../src/compaction.js";
+import { DEFAULT_COMPACTION_SETTINGS, SUMMARY_TEMPLATES } from "../src/compaction-presets.js";
 import {
   DEFAULT_CONFIG_PATH,
+  type ExtensionOptions,
   type KernelConfig,
   type Preset,
   type PromptSectionName,
@@ -11,15 +18,23 @@ import {
   type ToolPromptStyle,
   type ToolPromptsConfig,
 } from "../src/config.js";
-import { COMPACTION_TRIGGERS, type CompactionTrigger, type ExecutionPolicy } from "../src/loop.js";
+import {
+  COMPACTION_TRIGGERS,
+  type CompactionTiming,
+  type CompactionTrigger,
+  type ExecutionPolicy,
+} from "../src/loop.js";
 import { EFFORT_LEVELS, type EffortLevel, parseEffort } from "../src/provider.js";
 import {
+  type McpSettingValues,
+  PRESET_SETTINGS,
+  parseExtensionOptions,
   parseSetting,
   parseSkillSources,
-  SETTINGS,
   setSetting,
   settingDef,
 } from "../src/settings.js";
+import type { LoadedExtensionFlag } from "./extensions.js";
 import { isToolPromptStyle } from "./tool-prompts.js";
 
 function parseRegisteredSetting(key: string, value: string): unknown {
@@ -38,9 +53,13 @@ export const PROMPT_SECTION_NAMES: PromptSectionName[] = [
 ];
 
 export type CommonArgs = {
+  /** 代码执行设置按字段合并,显式 CLI 值优先。 */
+  codemode?: Preset["codemode"];
   model?: string;
+  inputErrorPolicy?: "stop" | "continue";
+  lifecycleErrorPolicy?: "stop" | "continue";
   effort?: EffortLevel;
-  /** 内置名 llm | clear | pipeline,或一个导出 CompactionStrategy 的模块路径(.mjs/.js/.ts)。 */
+  /** 内置名 summary | llm | clear | pipeline | native,或一个导出 CompactionStrategy 的模块路径(.mjs/.js/.ts)。 */
   compaction: string;
   subagent: boolean;
   fold: boolean;
@@ -58,6 +77,7 @@ export type CommonArgs = {
   planReminder?: number;
   /** 账簿保持展开的最新步数(配置 foldSteps)。 */
   foldSteps?: number;
+  externalEditor?: string;
   statusStyle?: Preset["statusStyle"];
   statusWidgets?: string[];
   showCostEstimate?: boolean;
@@ -75,6 +95,8 @@ export type CommonArgs = {
   maxSteps?: number;
   subagentMaxSteps?: number | null;
   subagentDepth?: number;
+  subagentMaxConcurrent?: number;
+  subagentCompletion?: "continue" | "notify";
   json: boolean;
   help: boolean;
   /** 审批槽:all(缺省)= 不问;policy = 按规则裁决,ask 的才问人;ask = 每个调用都问。 */
@@ -83,10 +105,14 @@ export type CommonArgs = {
   toolPrompts?: ToolPromptStyle;
   /** 插话槽:step 缺省;turn = 留言等到模型停止调用工具。 */
   steering?: "step" | "turn";
+  steeringMode?: Preset["steeringMode"];
+  followUpMode?: Preset["followUpMode"];
   /** 保留策略:auto、"tokens N" 或 "ratio X";不给用内置缺省。 */
   preservation?: string;
   /** 压缩触发:threshold / manual / remind;不给用内置缺省 threshold。 */
   compactionTrigger?: CompactionTrigger;
+  /** 仅threshold自动检查;缺省请求前加自然回合后。 */
+  compactionTiming?: CompactionTiming;
   /** 自动压缩余量(token);不给用内置缺省 16384。 */
   compactionReserve?: number;
   /** 提早压缩的窗口比例;0 关闭,开启建议 0.8。 */
@@ -94,6 +120,7 @@ export type CommonArgs = {
   compactionPrompt?: string;
   compactionMaxTokens?: number;
   compactionAcceptance?: NonNullable<Preset["compactionAcceptance"]>;
+  compactionAppendCallPaths?: boolean;
   /** 预设里的审批规则;没有就用配置的,再没有就用内置缺省。 */
   approval?: ApprovalConfig;
   /** 预设名:从配置 presets 取缺省参数;显式给的参数优先。 */
@@ -113,7 +140,11 @@ export type CommonArgs = {
   execution?: ExecutionPolicy;
   /** 扩展模块路径(可多个):default 导出一个函数,返回要加的工具与槽实现。 */
   extensions: string[];
+  extensionDiscovery?: Preset["extensionDiscovery"];
+  extensionOptions?: ExtensionOptions;
   mcpReconnect?: string[];
+  /** CLI 对合并后的原服务器声明作临时覆盖,不保存另一层配置。 */
+  mcpOverrides?: Record<string, Partial<McpSettingValues>>;
   saveInputs?: boolean;
   /** 一次性模式:把每条事件以 JSON 行写到 stdout(事件流输出)。 */
   events: boolean;
@@ -133,6 +164,8 @@ export function settingsFromArgs(args: CommonArgs): Preset {
     ...args,
     "subagents.maxSteps": args.subagentMaxSteps,
     "subagents.depth": args.subagentDepth,
+    "subagents.maxConcurrent": args.subagentMaxConcurrent,
+    "subagents.completion": args.subagentCompletion,
     "tools.disable": args.disabledTools,
     "facts.repeats": args.facts?.repeats,
     "facts.slow": args.facts?.slow,
@@ -146,19 +179,27 @@ export function settingsFromArgs(args: CommonArgs): Preset {
     "prompt.skills.sources": args.skillsSources,
   };
   let snapshot: Preset = {};
-  for (const def of SETTINGS)
-    snapshot = setSetting(snapshot, def.key, values[def.key] ?? def.builtin);
+  for (const def of PRESET_SETTINGS)
+    snapshot = setSetting(
+      snapshot,
+      def.key,
+      (def.key.startsWith("codemode.")
+        ? args.codemode?.[def.key.slice(9) as keyof NonNullable<Preset["codemode"]>]
+        : values[def.key]) ?? def.builtin,
+    );
   return snapshot;
 }
 
 /** 保留策略的文字形态 → 实现与显示名:配置、预设、命令行、/preservation 共用一种写法。 */
 export function parsePreservation(
   spec: string,
-  window = Number.POSITIVE_INFINITY,
+  strategy = DEFAULT_COMPACTION_SETTINGS.compaction,
 ): { policy: PreservationPolicy; label: string } {
+  const tokens = strategy === "summary" ? keepCheckpointTokens : keepRecentTokens;
+  const ratio = strategy === "summary" ? keepCheckpointRatio : keepRatio;
   if (spec === "auto")
     return {
-      policy: keepRecentTokens(Math.min(20000, Math.floor(window / 4))),
+      policy: (events, window) => tokens(Math.min(20000, Math.floor(window / 4)))(events, window),
       label: "Automatic token tail",
     };
   const m = spec.trim().match(/^(tokens|ratio)\s+([\d.]+)$/);
@@ -167,10 +208,16 @@ export function parsePreservation(
   if (!Number.isFinite(n)) throw new Error(`preservation ${m[1]} must be a finite number`);
   if (m[1] === "tokens") {
     if (!(n > 0)) throw new Error("preservation tokens must be positive");
-    return { policy: keepRecentTokens(n), label: `keepRecentTokens(${n})` };
+    return {
+      policy: tokens(n),
+      label: `${strategy === "summary" ? "keepCheckpointTokens" : "keepRecentTokens"}(${n})`,
+    };
   }
   if (n <= 0 || n >= 1) throw new Error("preservation ratio must be between 0 and 1");
-  return { policy: keepRatio(n), label: `keepRatio(${n})` };
+  return {
+    policy: ratio(n),
+    label: `${strategy === "summary" ? "keepCheckpointRatio" : "keepRatio"}(${n})`,
+  };
 }
 
 /** 审批槽的启动形态:all / ask 原样;policy = 预设规则 → 配置规则 → 内置缺省。 */
@@ -199,9 +246,22 @@ export function isCompactionModulePath(name: string): boolean {
   return /[\\/]|\.(m?js|ts)$/.test(name);
 }
 
-export function parseCommonArgs(argv: string[]): CommonArgs {
+export class UnknownOptionError extends Error {
+  constructor(option: string) {
+    super(`unknown option ${option}`);
+  }
+}
+
+export function parseCommonArgs(
+  argv: string[],
+  extensionParsing: {
+    deferUnknown?: boolean;
+    flags?: readonly LoadedExtensionFlag[];
+    cwd?: string;
+  } = {},
+): CommonArgs {
   const out: CommonArgs = {
-    compaction: "llm",
+    compaction: DEFAULT_COMPACTION_SETTINGS.compaction,
     subagent: false,
     fold: true,
     continue: false,
@@ -220,6 +280,9 @@ export function parseCommonArgs(argv: string[]): CommonArgs {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i] as string;
     switch (a) {
+      case "--":
+        out.rest.push(...argv.slice(i + 1));
+        return out;
       case "--model":
         out.model = takeValue(i++, a);
         break;
@@ -265,6 +328,18 @@ export function parseCommonArgs(argv: string[]): CommonArgs {
       case "--subagent-depth":
         out.subagentDepth = parseRegisteredSetting("subagents.depth", takeValue(i++, a)) as number;
         break;
+      case "--subagent-max-concurrent":
+        out.subagentMaxConcurrent = parseRegisteredSetting(
+          "subagents.maxConcurrent",
+          takeValue(i++, a),
+        ) as number;
+        break;
+      case "--subagent-completion":
+        out.subagentCompletion = parseRegisteredSetting(
+          "subagents.completion",
+          takeValue(i++, a),
+        ) as "continue" | "notify";
+        break;
       case "--subagent":
         out.subagent = true;
         out.subagentExplicit = true;
@@ -296,6 +371,9 @@ export function parseCommonArgs(argv: string[]): CommonArgs {
         out.screen = v;
         break;
       }
+      case "--external-editor":
+        out.externalEditor = takeValue(i++, a);
+        break;
       case "--notify": {
         const v = argv[++i];
         if (v !== "unfocused" && v !== "always" && v !== "off")
@@ -310,6 +388,16 @@ export function parseCommonArgs(argv: string[]): CommonArgs {
         out.steering = v;
         break;
       }
+      case "--steering-mode":
+        out.steeringMode = parseRegisteredSetting("steeringMode", takeValue(i++, a)) as NonNullable<
+          Preset["steeringMode"]
+        >;
+        break;
+      case "--follow-up-mode":
+        out.followUpMode = parseRegisteredSetting("followUpMode", takeValue(i++, a)) as NonNullable<
+          Preset["followUpMode"]
+        >;
+        break;
       case "--preservation": {
         const v = takeValue(i++, a);
         parsePreservation(v);
@@ -323,6 +411,12 @@ export function parseCommonArgs(argv: string[]): CommonArgs {
         out.compactionTrigger = v;
         break;
       }
+      case "--compaction-timing":
+        out.compactionTiming = parseRegisteredSetting(
+          "compactionTiming",
+          takeValue(i++, a),
+        ) as CompactionTiming;
+        break;
       case "--compaction-ratio": {
         out.compactionRatio = parseRegisteredSetting(
           "compactionRatio",
@@ -341,6 +435,12 @@ export function parseCommonArgs(argv: string[]): CommonArgs {
           "compactionMaxTokens",
           takeValue(i++, a),
         ) as number;
+        break;
+      case "--compaction-append-call-paths":
+        out.compactionAppendCallPaths = parseRegisteredSetting(
+          "compactionAppendCallPaths",
+          takeValue(i++, a),
+        ) as boolean;
         break;
       case "--compaction-acceptance":
         out.compactionAcceptance = parseRegisteredSetting(
@@ -364,6 +464,20 @@ export function parseCommonArgs(argv: string[]): CommonArgs {
           throw new Error(`--approve accepts all, ask or policy, got "${v}"`);
         out.approve = v;
         out.approveExplicit = true;
+        break;
+      }
+      case "--lifecycle-error-policy": {
+        const v = takeValue(i++, a);
+        if (v !== "stop" && v !== "continue")
+          throw new Error(`--lifecycle-error-policy accepts stop or continue, got "${v}"`);
+        out.lifecycleErrorPolicy = v;
+        break;
+      }
+      case "--input-error-policy": {
+        const v = takeValue(i++, a);
+        if (v !== "stop" && v !== "continue")
+          throw new Error(`--input-error-policy accepts stop or continue, got "${v}"`);
+        out.inputErrorPolicy = v;
         break;
       }
       case "--tool-prompts": {
@@ -417,8 +531,50 @@ export function parseCommonArgs(argv: string[]): CommonArgs {
         break;
       }
       case "--extension":
-        out.extensions.push(resolve(takeValue(i++, a)));
+        out.extensions.push(resolve(extensionParsing.cwd ?? process.cwd(), takeValue(i++, a)));
         break;
+      case "--extension-discovery":
+        out.extensionDiscovery = parseRegisteredSetting(
+          "extensionDiscovery",
+          takeValue(i++, a),
+        ) as Preset["extensionDiscovery"];
+        break;
+      case "--mcp-exposure":
+      case "--mcp-tool-exposure": {
+        const value = takeValue(i++, a);
+        const separator = value.indexOf("=");
+        const server = value.slice(0, separator).trim();
+        const text = value.slice(separator + 1).trim();
+        if (separator < 1 || !server || !text)
+          throw new Error(`${a} requires a nonempty server=value pair`);
+        const field = a === "--mcp-exposure" ? "exposure" : "toolExposure";
+        const parsed = parseRegisteredSetting(`mcp.servers.*.${field}`, text);
+        const previous = Object.hasOwn(out.mcpOverrides ?? {}, server)
+          ? out.mcpOverrides?.[server]
+          : undefined;
+        out.mcpOverrides = {
+          ...out.mcpOverrides,
+          [server]: { ...previous, [field]: parsed },
+        };
+        break;
+      }
+      case "--codemode-availability":
+      case "--codemode-mode":
+      case "--codemode-store":
+      case "--codemode-memory-limit-mib":
+      case "--codemode-timeout-ms":
+      case "--codemode-max-workers":
+      case "--codemode-queue-timeout-ms":
+      case "--codemode-max-output-tokens":
+      case "--codemode-inline-budget": {
+        const field = a.slice(11).replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
+        const key = field === "memoryLimitMib" ? "memoryLimitMiB" : field;
+        out.codemode = {
+          ...out.codemode,
+          [key]: parseRegisteredSetting(`codemode.${key}`, takeValue(i++, a)),
+        };
+        break;
+      }
       case "--mcp-reconnect":
         out.mcpReconnect = takeValue(i++, a)
           .split(",")
@@ -439,7 +595,35 @@ export function parseCommonArgs(argv: string[]): CommonArgs {
         out.rest.push(takeValue(i++, a));
         break;
       default:
-        if (a.startsWith("--")) throw new Error(`unknown option ${a}`);
+        if (a.startsWith("--")) {
+          const separator = a.indexOf("=");
+          const name = a.slice(2, separator < 0 ? undefined : separator);
+          const flag = extensionParsing.flags?.find((definition) => definition.name === name);
+          if (flag) {
+            const explicit = separator < 0 ? undefined : a.slice(separator + 1);
+            let value: boolean | string;
+            if (flag.type === "boolean") {
+              if (explicit !== undefined && explicit !== "true" && explicit !== "false")
+                throw new Error(`Extension flag --${name} in ${flag.source} takes true or false.`);
+              value = explicit === undefined || explicit === "true";
+            } else {
+              if (
+                explicit === undefined &&
+                (argv[i + 1] === undefined || argv[i + 1]?.startsWith("--"))
+              )
+                throw new Error(`Extension flag --${name} in ${flag.source} requires a value.`);
+              value = explicit ?? (argv[++i] as string);
+            }
+            out.extensionOptions ??= {};
+            out.extensionOptions[flag.source] = {
+              ...out.extensionOptions[flag.source],
+              [name]: value,
+            };
+            break;
+          }
+          if (extensionParsing.deferUnknown) break;
+          throw new UnknownOptionError(a);
+        }
         out.rest.push(a);
     }
   }
@@ -448,16 +632,23 @@ export function parseCommonArgs(argv: string[]): CommonArgs {
 
 export const USAGE = `Usage
   clarook [options]                      interactive UI          (from source: pnpm tui -- [options])
+  clarook rpc [options]                  bidirectional JSONL control over stdin/stdout
   clarook once "task" [options]          one-shot mode: run one turn and exit; stdout is the reply
   clarook replay <session.jsonl> [--request N] [--compaction N [--json]] [--messages]
 
 Options
   --model provider/model         default: the config's default model
   --effort off|low|medium|high|xhigh|max   default: not sent, provider default applies
-  --compaction llm|clear|pipeline|./strategy.mjs   default llm
-  --resume <session file> | --continue   resume a session and keep appending to the same file
+  --compaction ${settingDef("compaction")
+    ?.values?.map((choice) => choice.label)
+    .join(
+      "|",
+    )}|./strategy.mjs   default ${DEFAULT_COMPACTION_SETTINGS.compaction}; summary uses separate history and active-turn checkpoints
+  --resume <file or unique filename prefix> | --continue   resume and append to the same file
   --system-prompt <file> | --append-system-prompt <file>
   --approve all|policy|ask       all (default) = never ask; policy = allow/deny rules from config, ask when no rule matches; ask = every call
+  --lifecycle-error-policy continue|stop  explicit session check failures (default continue); veto always stops
+  --input-error-policy stop|continue  extension input failures (default stop); cancellation always stops
   --tool-prompts brief|explain|rules   tool description level (default explain); edit single descriptions with /toolprompts edit <tool>
   --preset name                  apply the parameter set presets.name from config; explicit flags still win
   --memory | --no-memory         cross-session memory (memory section in AGENTS.md + remember tool); default off
@@ -465,22 +656,40 @@ Options
   --instructions-as system|user  put project instructions and memory in system (default) or in the first user message
   --execution sequential|parallel  tool execution slot: default one at a time; parallel = adjacent read-only calls run together
   --steering step|turn           steering slot: step (default) injects queued messages at the next step; turn waits until the model stops calling tools
+  --steering-mode one-at-a-time|all   steering messages per eligible boundary (default: one-at-a-time)
+  --follow-up-mode one-at-a-time|all  follow-ups per eligible turn boundary (default: one-at-a-time)
   --preservation "auto|tokens N|ratio X"   recent history kept verbatim; default tokens 20000
   --compaction-trigger threshold|manual|remind   threshold (default) compacts when usage passes window - reserve; manual only on /compact; remind only shows a hint
+  --compaction-timing before-request|before-and-after-turn   automatic checks before requests and, by default, after natural turn completion
   --compaction-reserve N         tokens kept free below the window (default 16384)
   --compaction-ratio X           early compaction by window fraction; 0 off, 0.8 suggested; reserve may trigger earlier
-  --compaction-prompt name|file.md   summary template: pi (default), codex, zcode, opencode, clarook-detailed, minimal
-  --compaction-max-tokens N      summary output limit (default 13107); 0 uses provider configuration
+  --compaction-prompt name|file.md   summary template: checkpoint (default), codex, zcode, opencode, clarook-detailed, minimal
+  --compaction-max-tokens N      summary output limit (default ${DEFAULT_COMPACTION_SETTINGS.compactionMaxTokens}); 0 uses provider configuration
   --compaction-acceptance complete|smaller|reduced   apply complete summaries (default), or require size reduction
+  --compaction-append-call-paths true|false   append original file-call paths to llm/pipeline summaries (default false); summary keeps its own inventory
   --extension <module.mjs>       load an extension module (repeatable): add tools, replace slot implementations
+  --extension-discovery all|user|off   automatic extension sources (default: personal and trusted project)
   --max-steps N|none             model steps per main turn (default: no limit)
   --subagent                     add the task tool (sub-agents)
   --subagent-max-steps N|inherit  steps per child run; a type may override (default: inherit parent)
   --subagent-depth N             child generations from main; 1 means children cannot delegate (default: 1)
+  --subagent-max-concurrent N    active child runs across the session tree (default: 20)
+  --subagent-completion MODE     continue or notify when background work finishes (default: continue)
+  --mcp-exposure server=direct|deferred|codemode|hidden  override one merged MCP server for this start; default codemode
+  --mcp-tool-exposure 'server={"read_*":"deferred"}'  raw-tool rules: exact name, then first matching * pattern
+  --codemode-availability auto|on|off  enable code automatically for code-mode tools; default auto
+  --codemode-mode on|only             keep direct tools or route them through code; default on
+  --codemode-memory-limit-mib N       worker heap limit; default 256
+  --codemode-timeout-ms N             script deadline; default 0 (unlimited)
+  --codemode-max-workers N            process-wide simultaneous workers; default 2
+  --codemode-queue-timeout-ms N        worker admission wait; default 60000
+  --codemode-max-output-tokens N       explicit script output budget; default 10000
+  --codemode-inline-budget N          inline tool declaration budget; default 3000
   --no-save-inputs               disable local draft and pending-input saving (default: on)
   --fold                         tool results start folded (the default; config fold: false starts unfolded; Ctrl+O toggles)
   --show-cost-estimate           show a token-based estimate, not the provider bill (default: off)
   --screen alt|main              alt (default): fixed header and status, own scrolling, mouse, search; main keeps the terminal scrollback
+  --external-editor COMMAND     edit the current draft with Ctrl+G (uses VISUAL or EDITOR by default)
   --notify unfocused|always|off  desktop notification when a turn ends or approval is needed (default: only while the terminal is unfocused)
   --check-updates | --no-check-updates  check for a newer release at TUI startup (default: on); never installs automatically
   --json                         one-shot mode: print a structured result
@@ -490,7 +699,8 @@ Options
 Config
   ${DEFAULT_CONFIG_PATH}
   CLAROOK_CONFIG overrides the path; keys come from the env var named by apiKeyEnv, or /login in the UI
-  every option above has a config counterpart: defaults.<name> is the global default, presets.<name>.<option> a named set; flags > preset > defaults > built-in
+  preset settings use defaults.<name> and presets.<name>.<option>; flags > preset > defaults > built-in
+  MCP exposure settings use mcp.servers.<server>.exposure and toolExposure; flags override the merged server declaration
   clarook sessions [--dir D]        list session files; clarook sessions prune --older-than 30d | --keep N [--yes]
   session files default to ./sessions/; override with sessionsDir in config or CLAROOK_SESSIONS
   prompt templates: ~/.clarook/prompts/*.md and <git root>/.clarook/prompts/*.md; /name args in the UI
@@ -498,7 +708,11 @@ Config
   each location loads direct <name>/SKILL.md; invoke with /name args (manual by default); /inspect skills shows sources
   automatic skills: enable in /settings; selected catalogs go in the system prompt (read mode) or the skill tool definition (tool mode)`;
 
-export function applyPreset(args: CommonArgs, config: KernelConfig): CommonArgs {
+export function applyPreset(
+  args: CommonArgs,
+  config: KernelConfig,
+  cwd = process.cwd(),
+): CommonArgs {
   const out: CommonArgs = { ...args };
   const preset = args.preset ? config.presets?.[args.preset] : undefined;
   if (args.preset && !preset) {
@@ -510,6 +724,13 @@ export function applyPreset(args: CommonArgs, config: KernelConfig): CommonArgs 
   const settled = new Set<string>();
   const open = (field: string, explicit: boolean | undefined) => !explicit && !settled.has(field);
   const applyLayer = (layer: Preset, label: string) => {
+    if (layer.codemode) {
+      for (const [key, value] of Object.entries(layer.codemode)) {
+        const parsed = parseRegisteredSetting(`codemode.${key}`, String(value));
+        if (out.codemode?.[key as keyof NonNullable<Preset["codemode"]>] === undefined)
+          out.codemode = { ...out.codemode, [key]: parsed };
+      }
+    }
     if (out.model === undefined && !settled.has("model") && layer.model !== undefined) {
       if (layer.model !== null) out.model = layer.model;
       settled.add("model");
@@ -553,6 +774,8 @@ export function applyPreset(args: CommonArgs, config: KernelConfig): CommonArgs 
       out.planReminder = layer.planReminder;
     if (out.foldSteps === undefined && layer.foldSteps !== undefined)
       out.foldSteps = layer.foldSteps;
+    if (out.externalEditor === undefined && layer.externalEditor !== undefined)
+      out.externalEditor = layer.externalEditor;
     if (out.statusStyle === undefined && layer.statusStyle !== undefined)
       out.statusStyle = layer.statusStyle;
     if (out.statusWidgets === undefined && layer.statusWidgets !== undefined)
@@ -563,6 +786,10 @@ export function applyPreset(args: CommonArgs, config: KernelConfig): CommonArgs 
     if (out.notify === undefined && layer.notify !== undefined) out.notify = layer.notify;
     if (out.checkUpdates === undefined && layer.checkUpdates !== undefined)
       out.checkUpdates = layer.checkUpdates;
+    if (out.lifecycleErrorPolicy === undefined && layer.lifecycleErrorPolicy !== undefined)
+      out.lifecycleErrorPolicy = layer.lifecycleErrorPolicy;
+    if (out.inputErrorPolicy === undefined && layer.inputErrorPolicy !== undefined)
+      out.inputErrorPolicy = layer.inputErrorPolicy;
     if (out.toolPrompts === undefined && layer.toolPrompts) out.toolPrompts = layer.toolPrompts;
     if (out.approval === undefined && layer.approval) out.approval = layer.approval;
     if (out.systemPromptFile === undefined && layer.systemPromptFile)
@@ -591,8 +818,26 @@ export function applyPreset(args: CommonArgs, config: KernelConfig): CommonArgs 
         "subagents.depth",
         String(layer.subagents.depth),
       ) as number;
+    if (out.subagentMaxConcurrent === undefined && layer.subagents?.maxConcurrent !== undefined)
+      out.subagentMaxConcurrent = parseRegisteredSetting(
+        "subagents.maxConcurrent",
+        String(layer.subagents.maxConcurrent),
+      ) as number;
+    if (out.subagentCompletion === undefined && layer.subagents?.completion !== undefined)
+      out.subagentCompletion = parseRegisteredSetting(
+        "subagents.completion",
+        layer.subagents.completion,
+      ) as "continue" | "notify";
     if (out.execution === undefined && layer.execution) out.execution = layer.execution;
     if (out.steering === undefined && layer.steering) out.steering = layer.steering;
+    if (out.steeringMode === undefined && layer.steeringMode !== undefined)
+      out.steeringMode = parseRegisteredSetting("steeringMode", layer.steeringMode) as NonNullable<
+        Preset["steeringMode"]
+      >;
+    if (out.followUpMode === undefined && layer.followUpMode !== undefined)
+      out.followUpMode = parseRegisteredSetting("followUpMode", layer.followUpMode) as NonNullable<
+        Preset["followUpMode"]
+      >;
     if (
       out.preservation === undefined &&
       !settled.has("preservation") &&
@@ -606,6 +851,11 @@ export function applyPreset(args: CommonArgs, config: KernelConfig): CommonArgs 
     }
     if (out.compactionTrigger === undefined && layer.compactionTrigger)
       out.compactionTrigger = layer.compactionTrigger;
+    if (out.compactionTiming === undefined && layer.compactionTiming !== undefined)
+      out.compactionTiming = parseRegisteredSetting(
+        "compactionTiming",
+        layer.compactionTiming,
+      ) as CompactionTiming;
     if (out.compactionReserve === undefined && layer.compactionReserve !== undefined)
       out.compactionReserve = layer.compactionReserve;
     if (out.compactionRatio === undefined && layer.compactionRatio !== undefined)
@@ -623,12 +873,40 @@ export function applyPreset(args: CommonArgs, config: KernelConfig): CommonArgs 
         "compactionMaxTokens",
         String(layer.compactionMaxTokens),
       ) as number;
+    if (
+      out.compactionAppendCallPaths === undefined &&
+      layer.compactionAppendCallPaths !== undefined
+    )
+      out.compactionAppendCallPaths = parseRegisteredSetting(
+        "compactionAppendCallPaths",
+        String(layer.compactionAppendCallPaths),
+      ) as boolean;
     if (out.compactionAcceptance === undefined && layer.compactionAcceptance !== undefined)
       out.compactionAcceptance = parseRegisteredSetting(
         "compactionAcceptance",
         layer.compactionAcceptance,
       ) as NonNullable<Preset["compactionAcceptance"]>;
     if (out.extensions.length === 0 && layer.extensions) out.extensions = [...layer.extensions];
+    if (out.extensionDiscovery === undefined && layer.extensionDiscovery !== undefined)
+      out.extensionDiscovery = parseRegisteredSetting(
+        "extensionDiscovery",
+        layer.extensionDiscovery,
+      ) as Preset["extensionDiscovery"];
+    if (layer.extensionOptions !== undefined) {
+      const lower = Object.fromEntries(
+        Object.entries(parseExtensionOptions(layer.extensionOptions)).map(([source, values]) => [
+          resolve(cwd, source),
+          values,
+        ]),
+      );
+      const higher = out.extensionOptions ?? {};
+      out.extensionOptions = Object.fromEntries(
+        [...new Set([...Object.keys(lower), ...Object.keys(higher)])].map((source) => [
+          source,
+          { ...lower[source], ...higher[source] },
+        ]),
+      );
+    }
   };
   if (preset) applyLayer(preset, `preset ${args.preset}`);
   if (config.defaults) applyLayer(config.defaults, "config defaults");

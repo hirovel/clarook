@@ -1,13 +1,15 @@
 import { estimateTokens, messageTokens } from "../src/context.js";
 import type { AgentEvent } from "../src/events.js";
 import { composeContext, type Message, type Provenance } from "../src/messages.js";
+import type { NativeWindow } from "../src/provider.js";
+import { contentText } from "../src/tool-result.js";
 import { clock, fmtMs, fmtTok, indent, roleLabel } from "./inspector-format.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
 
 type CompactionEvent = Extract<AgentEvent, { type: "compaction" }>;
 
-export const COMPACTION_SECTIONS = ["compare", "original", "summary", "cleared"] as const;
+export const COMPACTION_SECTIONS = ["compare", "original", "replacement", "cleared"] as const;
 export type CompactionSection = 1 | 2 | 3 | 4;
 
 // ---------- 压缩对照:哪一大段变成了什么 ----------
@@ -19,6 +21,7 @@ type CompactionChanges = {
   coveredTokens: number;
   cleared: CompactionSource[];
   clearedTokens: number;
+  priorNative?: NativeWindow;
 };
 
 export type CompactionRecord = {
@@ -38,7 +41,7 @@ export function compactionChanges(events: readonly AgentEvent[], index: number):
     const before = composeContext(events, index);
     // 核心可保留覆盖范围内的执行事实;阅读层只列实际被替换的来源,不复制豁免规则。
     const retained =
-      event.summary === undefined
+      event.summary === undefined && !event.native
         ? undefined
         : new Set(composeContext(events, index + 1).provenance.map((source) => source.event));
     const clear = new Set(event.cleared);
@@ -52,7 +55,15 @@ export function compactionChanges(events: readonly AgentEvent[], index: number):
   }
   const tokens = (sources: CompactionSource[]) =>
     sources.reduce((n, source) => n + messageTokens(source.message), 0);
-  return { covered, coveredTokens: tokens(covered), cleared, clearedTokens: tokens(cleared) };
+  const priorNative =
+    event?.type === "compaction" && event.native ? composeContext(events, index).native : undefined;
+  return {
+    covered,
+    coveredTokens: tokens(covered),
+    cleared,
+    clearedTokens: tokens(cleared),
+    ...(priorNative && { priorNative }),
+  };
 }
 
 /** 把每次压缩与当时被替换的有效输入配对。 */
@@ -79,7 +90,11 @@ export function compactionRow(
   const rec = { ...record, ...compactionChanges(events, record.index) };
   const e = rec.event;
   const parts: string[] = [];
-  if (rec.covered.length > 0) {
+  if (e.native) {
+    parts.push(
+      `known text ${fmtTok(rec.coveredTokens)} tok → native window ${e.native.output.length} items · size unknown`,
+    );
+  } else if (rec.covered.length > 0) {
     const ratio =
       rec.coveredTokens > 0 ? Math.round((rec.summaryTokens / rec.coveredTokens) * 100) : 0;
     parts.push(
@@ -102,7 +117,11 @@ export function compactionSourceLines(sources: readonly CompactionSource[]): str
     );
     if (message.role === "assistant" && message.reasoning)
       lines.push(...indent(visibleSourceText(message.reasoning)).map((l) => c.faint(c.italic(l))));
-    lines.push(...indent(visibleSourceText(message.content)).map((l) => c.ink(l)));
+    lines.push(
+      ...indent(visibleSourceText(contentText(message.content, { images: true }))).map((l) =>
+        c.ink(l),
+      ),
+    );
     if (message.role === "assistant")
       for (const call of message.toolCalls)
         lines.push(
@@ -127,7 +146,14 @@ export function compactionLines(
       const row = (k: string, v: string) =>
         `${c.soft(k.padEnd(12))} ${c.ink(visibleSourceText(v))}`;
       const lines = [row("time", e.at), row("strategy", e.strategy ?? "unnamed")];
-      if (rec.covered.length > 0) {
+      if (e.native) {
+        lines.push(
+          row("replacement", `native window · ${e.native.output.length} items · size unknown`),
+          row("source", `${e.native.protocol} · ${e.native.provider} · ${e.native.model}`),
+          row("endpoint", e.native.endpoint),
+          row("known text", `${rec.coveredTokens} tok; excludes prior native window`),
+        );
+      } else if (rec.covered.length > 0) {
         const ratio = rec.coveredTokens > 0 ? rec.summaryTokens / rec.coveredTokens : 0;
         lines.push(
           row(
@@ -147,7 +173,7 @@ export function compactionLines(
           ),
         );
       }
-      if (e.tokensBefore !== undefined) lines.push(row("before", `${e.tokensBefore} tok`));
+      if (e.tokensBefore !== undefined) lines.push(row("before", `${fmtTok(e.tokensBefore)} tok`));
       if (e.usage)
         lines.push(
           row(
@@ -156,7 +182,7 @@ export function compactionLines(
           ),
         );
       lines.push("");
-      if (rec.covered.length > 0) {
+      if (!e.native && rec.covered.length > 0) {
         const max = Math.max(rec.coveredTokens, rec.summaryTokens, 1);
         const bar = (n: number) => "█".repeat(Math.max(1, Math.round((n / max) * 30))).padEnd(30);
         lines.push(
@@ -169,16 +195,16 @@ export function compactionLines(
       }
       lines.push(
         c.faint(
-          "Section 2 is context before this compaction, 3 summary, 4 results before clearing. Pipeline stages can change the summary request; inspect that request separately. Raw originals remain in Events.",
+          "Section 2 is context before this compaction, 3 replacement, 4 results before clearing. Pipeline stages can change the summary request; inspect that request separately. Raw originals remain in Events.",
         ),
       );
       return lines;
     }
     case 2: {
-      if (rec.covered.length === 0)
+      if (rec.covered.length === 0 && !rec.priorNative)
         return [
           c.faint(
-            e.summary === undefined
+            e.summary === undefined && !e.native
               ? "This compaction has no summary (clear only)."
               : "No effective messages in this covered range.",
           ),
@@ -192,10 +218,26 @@ export function compactionLines(
         ),
         "",
       ];
+      if (rec.priorNative)
+        lines.push(
+          c.jin("Previous native window (complete input items)"),
+          ...JSON.stringify(rec.priorNative, null, 2)
+            .split("\n")
+            .map((line) => c.ink(visibleSourceText(line))),
+          "",
+        );
       lines.push(...compactionSourceLines(rec.covered));
       return lines;
     }
     case 3: {
+      if (e.native)
+        return [
+          c.jin("Native replacement window · size unknown; complete output is replayed unchanged."),
+          "",
+          ...JSON.stringify(e.native, null, 2)
+            .split("\n")
+            .map((line) => c.ink(visibleSourceText(line))),
+        ];
       if (e.summary === undefined) return [c.faint("This compaction has no summary.")];
       return [
         c.faint(

@@ -1,3 +1,4 @@
+import { textResult } from "../src/tool-result.js";
 // 视觉专项:脚本化 provider 驱动界面,每个场景一份 HTML,浏览器里逐张核对。
 // 用法:FORCE_COLOR=1 pnpm exec tsx scripts/visual-suite.ts [输出目录,缺省 .preview/visual]
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -15,9 +16,11 @@ import type { KernelConfig } from "../src/config.js";
 import { setSetting } from "../src/settings.js";
 import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
 import { llmSummarize } from "../src/compaction.js";
+import { MODEL_SUMMARY_REFERENCE } from "../src/compaction-presets.js";
+import { CHECKPOINT_PROMPTS } from "../src/compaction-presets.js";
 import { EventLog } from "../src/log.js";
-import type { AssistantTurn, CompleteOptions, Provider } from "../src/provider.js";
-import type { Message } from "../src/messages.js";
+import { prepareModel } from "../src/model.js";
+import type { PreparedInput, AssistantTurn, CompleteOptions, Provider } from "../src/provider.js";
 import { ProviderError } from "../src/providers/errors.js";
 import { TaskSessions } from "../src/subagent.js";
 import { defineTool, type Tool } from "../src/tools.js";
@@ -46,16 +49,20 @@ function scripted(steps: Step[], model = "fake-agent"): Provider {
   let i = 0;
   return {
     model,
-    wire: (messages, tools) => ({
+    wire: ({ messages }, tools) => ({
       model,
       messages,
       tools: tools.map((t) => ({ type: "function", function: t })),
       stream: true,
     }),
-    wireMap: (messages) => messages.map((_, i) => i),
-    async complete(messages, _tools, opts: CompleteOptions = {}) {
+    wireMap: ({ messages }) => messages.map((_, i) => i),
+    async complete({ messages }, _tools, opts: CompleteOptions = {}) {
       const last = messages.at(-1);
-      if (last?.role === "user" && /Summarize only the conversation before this instruction\./.test(last.content)) {
+      if (last?.role === "user" && (
+        /Summarize only the conversation before this instruction\./.test(last.content) ||
+        last.content.includes(CHECKPOINT_PROMPTS.initial) ||
+        messages.some((message) => message.role === "system" && message.content === CHECKPOINT_PROMPTS.system)
+      )) {
         return {
           text: "## Task and intent\nInspect the repository and report.\n## Files and code state\nsrc/loop.ts read.\n## Next steps\nContinue with the third task.",
           toolCalls: [],
@@ -90,20 +97,20 @@ function emit(t: AssistantTurn, opts: CompleteOptions): AssistantTurn {
 const bash: Tool = {
   ...createBashTool(),
   async execute() {
-    return " ✓ tests/loop.test.ts (10 tests) 9ms\n ✗ tests/agent.test.ts (3 tests | 1 failed) 12ms\n Test Files  1 failed | 9 passed (10)";
+    return textResult(" ✓ tests/loop.test.ts (10 tests) 9ms\n ✗ tests/agent.test.ts (3 tests | 1 failed) 12ms\n Test Files  1 failed | 9 passed (10)");
   },
 };
 const read: Tool = {
   ...readTool,
   async execute() {
-    return "60\texport async function runTurn(deps: TurnDeps) {\n61\t  const termination = deps.slots?.termination ?? untilIdle;";
+    return textResult("60\texport async function runTurn(deps: TurnDeps) {\n61\t  const termination = deps.slots?.termination ?? untilIdle;");
   },
 };
 /** 大结果:让压缩有东西可覆盖。 */
 const bigRead: Tool = {
   ...readTool,
   async execute() {
-    return Array.from({ length: 300 }, (_, i) => `${i + 1}\t// line ${i + 1} of a long README about the clarook kernel and its event log`).join("\n");
+    return textResult(Array.from({ length: 300 }, (_, i) => `${i + 1}\t// line ${i + 1} of a long README about the clarook kernel and its event log`).join("\n"));
   },
 };
 /** 等打断的工具:子在它里面被 Esc 打断,得到 partial。 */
@@ -123,7 +130,7 @@ const echo = defineTool({
   description: "Echo text back",
   parameters: Type.Object({ text: Type.String() }),
   async execute(args) {
-    return `echo:${args.text}`;
+    return textResult(`echo:${args.text}`);
   },
 });
 
@@ -212,8 +219,8 @@ scene = "2";
   const log = new EventLog();
   let app: TuiApp | undefined;
   const sessions = new TaskSessions(log);
-  const task = sessions.tool({
-    provider,
+  const task = sessions.tool({ onContinuationError: (error) => { throw error; },
+    model: prepareModel({ provider, modelLocator: provider.model, contextWindow: 131072 }),
     tools: [echo],
     slots: () => app?.slots(),
     onChild: (child) => app?.attachChild(child),
@@ -242,7 +249,7 @@ scene = "2";
   shots.push(...divider("the task call asks"), ...app.approvalLines());
   app.approvalInput("1"); app.approvalInput("\r");
   await waitPrompt(app);
-  shots.push(...divider("the sub-agent's call asks through the parent, labelled sub-1"), ...app.approvalLines());
+  shots.push(...divider("the sub-agent's call asks through the parent with its execution id"), ...app.approvalLines());
   app.approvalInput("1"); app.approvalInput("\r");
   await run;
   shots.push(...divider("main screen after both approvals"), ...app.lines(W));
@@ -258,13 +265,14 @@ scene = "2";
 scene = "3";
 // ---------- 3 子 agent 四态与续聊 ----------
 {
+  const resumeArgs = { task: "Finish now and summarise.", resume: "" };
   const provider = scripted([
     { text: "Delegating an endless task.", toolCalls: [{ id: "t1", name: "task", args: { task: "Keep echoing until told to stop.", type: "research" } }], stopReason: "tool", usage: { inputTokens: 1000, outputTokens: 12 } },
     // child: two steps, stopped by maxSteps 2
     { text: "step one", toolCalls: [{ id: "k1", name: "echo", args: { text: "1" } }], stopReason: "tool", usage: { inputTokens: 300, outputTokens: 5 } },
     { text: "step two", toolCalls: [{ id: "k2", name: "echo", args: { text: "2" } }], stopReason: "tool", usage: { inputTokens: 420, outputTokens: 5 } },
     // parent resumes
-    { text: "Resuming the same sub-agent.", toolCalls: [{ id: "t2", name: "task", args: { task: "Finish now and summarise.", resume: "sub-1" } }], stopReason: "tool", usage: { inputTokens: 1300, outputTokens: 12 } },
+    { text: "Resuming the same sub-agent.", toolCalls: [{ id: "t2", name: "task", args: resumeArgs }], stopReason: "tool", usage: { inputTokens: 1300, outputTokens: 12 } },
     // child resumed: finishes
     { text: "Finished: echoed 1 and 2.", toolCalls: [], stopReason: "end", usage: { inputTokens: 700, outputTokens: 8 } },
     // parent: turn ends here; the next user message starts the interrupted delegation
@@ -276,13 +284,16 @@ scene = "3";
   const log = new EventLog();
   let app: TuiApp | undefined;
   const sessions = new TaskSessions(log);
-  const task = sessions.tool({
-    provider,
+  const task = sessions.tool({ onContinuationError: (error) => { throw error; },
+    model: prepareModel({ provider, modelLocator: provider.model, contextWindow: 131072 }),
     tools: [echo, slow],
     slots: () => app?.slots(),
     maxSteps: 2,
     types: { research: { description: "read-only investigation", tools: ["echo"] } },
-    onChild: (child) => app?.attachChild(child),
+    onChild: (child) => {
+      if (!resumeArgs.resume) resumeArgs.resume = child.id;
+      app?.attachChild(child);
+    },
     onLog: (childLog) => app?.watchLog(childLog),
   });
   app = createTuiApp({
@@ -326,6 +337,7 @@ scene = "4";
     compaction: { strategy: llmSummarize(), window: 8000, reserveTokens: 1000, trigger: "remind" },
     reserveTokens: 1000,
     compactionName: "llm",
+    startupSettings: MODEL_SUMMARY_REFERENCE.values,
   });
   const shots: string[] = [];
   await app.command("/set preservation tokens 500");
@@ -559,6 +571,10 @@ scene = "10";
   log.append({ type: "session/start", at: new Date().toISOString(), model: "fake-agent", system: p.system });
   const { app } = boot(provider, {
 
+    skills: [
+      { name: "release", description: "Prepare a release after validation.", path: "/demo/skills/release/SKILL.md", dir: "/demo/skills/release", body: "Run pnpm check before preparing a release.\nRead references/release-policy.md for the approval conditions.", disableModelInvocation: false },
+      { name: "research", description: "Investigate a question against primary sources.", path: "/demo/skills/research/SKILL.md", dir: "/demo/skills/research", body: "Read primary sources, record their versions, and explain the limits of the evidence.", disableModelInvocation: false },
+    ],
     settings: {
       listModels: () => ["local-fake/fake-agent"],
       switchModel: () => { throw new Error("n/a"); },
@@ -574,9 +590,10 @@ scene = "10";
   app.inspector.openComposition();
   shots.push(...divider("Ctrl+E: the next request in order, token ruler, cache line, preview of the selected row"), ...app.inspector.lines(W));
   app.inspector.close();
-  await app.command("/edit 3 text Reading the loop first; the limit is in loop.ts.");
-  app.inspector.openComposition(3);
-  shots.push(...divider("after editing #3: ✎ on the row, the cache line moves up and turns gold"), ...app.inspector.lines(W));
+  const firstAssistant = log.events.findIndex((event) => event.type === "assistant/message");
+  await app.command(`/edit ${firstAssistant} text Reading the loop first; the limit is in loop.ts.`);
+  app.inspector.openComposition(firstAssistant);
+  shots.push(...divider(`after editing #${firstAssistant}: ✎ on the row, the cache line moves up and turns gold`), ...app.inspector.lines(W));
   app.inspector.key("\r");
   shots.push(...divider("Enter on a message: numbered actions with the consequence line"), ...app.inspector.lines(W));
   app.inspector.key("\x1b");
@@ -613,6 +630,20 @@ scene = "10";
   shots.push(...divider("status contents: each reading has a checkbox and a live preview"), ...app.dialogLines());
   app.dialogInput("\x1b");
   app.dialogInput("\x1b");
+  await app.command("/settings prompt.skills.sources");
+  const skillShots = [...divider("Skills: discovery, invocation, automatic range and loading share one section"), ...app.dialogLines()];
+  app.dialogInput("\x1b");
+  app.dialogInput("\x1b");
+  await app.command("/settings prompt.skills.include");
+  app.dialogInput("\t");
+  app.dialogInput("\r");
+  app.dialogInput("\x1b[B");
+  skillShots.push(...divider("Saved automatic range: highlighted skill shows prepared body size, not active context"), ...app.dialogLines());
+  app.dialogInput("\x1b");
+  app.dialogInput("\x1b");
+  await app.command("/inspect skills");
+  skillShots.push(...divider("Prepared skills: character counts and separate description/body token estimates"), ...app.lines(W).slice(-24));
+  save("10-skills", "10 Skills: configuration categories and prepared text sizes", skillShots);
   app.stop();
   save("10-workbench", "10 Context workbench, events and settings", shots);
 }
@@ -626,7 +657,7 @@ for (const [width, height] of [[60, 24], [120, 36]] as const) {
   let requests = 0;
   const provider: Provider = {
     model: "local-fake",
-    async complete(_messages, _tools, opts) {
+    async complete({ messages: _messages }, _tools, opts) {
       if (fail) throw new ProviderError("The local fixture is unavailable.", { status: 503 });
       if (++requests > 1) return { text: "The update is complete. The execution boundary is unchanged.", toolCalls: [], stopReason: "end", usage: { inputTokens: 1800, outputTokens: 32 } };
       opts?.onStream?.({ type: "reasoning/delta", delta: "Reviewing the current execution boundary before proposing a change." });
@@ -635,7 +666,7 @@ for (const [width, height] of [[60, 24], [120, 36]] as const) {
       return { text: "The proposed status component keeps actions visible at narrow widths.", toolCalls: [{ id: "preview-write", name: "write", args: { path: "cli/runtime.ts", content: Array.from({ length: 35 }, (_, n) => `// Proposed layout line ${n + 1}`).join("\n") } }], stopReason: "tool", usage: { inputTokens: 1600, outputTokens: 60 } };
     },
   };
-  const write = defineTool({ name: "write", description: "Local preview fixture; no file writes.", parameters: Type.Object({ path: Type.String(), content: Type.String() }), async execute() { return "Preview change accepted."; } });
+  const write = defineTool({ name: "write", description: "Local preview fixture; no file writes.", parameters: Type.Object({ path: Type.String(), content: Type.String() }), async execute() { return textResult("Preview change accepted."); } });
   const app = createTuiApp({ terminal: term, log: new EventLog(), provider, tools: [write], compaction: { strategy: async () => null, window: 128000, reserveTokens: 32000 }, reserveTokens: 32000, info: { model: "local-fake", providerName: "demo", sessionFile: "sessions/long-project-name/runtime-design-session.jsonl" }, systemPrompt: "Local visual fixture.", approve: "ask", onExit: () => {} });
   const capture = async (state: string) => {
     app.tui.renderNow(true);
@@ -704,7 +735,7 @@ for (const [width, height] of [[60, 24], [120, 36]] as const) {
     });
   });
   const choose = () => ({ model: "local-fake", providerName: "demo", contextWindow: 128000,
-    provider: { model: "local-fake", async complete(_messages: Message[], _tools: unknown, opts?: CompleteOptions) {
+    provider: { model: "local-fake", async complete({ messages: _messages }: PreparedInput, _tools: unknown, opts?: CompleteOptions) {
       if (hold) { await new Promise<void>((resolve) => opts?.signal?.addEventListener("abort", () => resolve(), { once: true })); return { text: "", toolCalls: [], stopReason: "aborted" as const }; }
       if (exitMode) return { text: "Waiting for the local demo extension.", toolCalls: [{ id: "release-check", name: "demo_wait", args: { task: "Review release preparation" } }], stopReason: "tool" as const };
       if (remoteMode) {
@@ -714,6 +745,7 @@ for (const [width, height] of [[60, 24], [120, 36]] as const) {
       return { text: "The current setup is ready. You can change the model, tools and strategies independently.", toolCalls: [], stopReason: "end" as const };
     } } });
   const boot: Bootstrap = { config, configCreated: false, choose, chooseOrNone: choose,
+    settingsFor() { return this.settings; },
     resolve: (args) => applyPreset(args, config), settings: { listModels: () => [config.default], switchModel: choose, setKey() {}, setDefault() {},
       saveSetting(key, value) { config.defaults = setSetting(config.defaults, key, value); } } };
   let term = new VirtualTerminal(width, height);
@@ -739,7 +771,7 @@ for (const [width, height] of [[60, 24], [120, 36]] as const) {
     legacy.append({ type: "user/message", at: "", text: "Review the session architecture and preserve my choices." });
     await legacy.checkpoint();
     legacy.recording?.dispose();
-    const restoring = host.switchSession({ kind: "resume", file: legacyFile });
+    const restoring = host.switchSession({ kind: "resume", file: legacyFile, directory: process.cwd() });
     await tick();
     await capture("restore-review");
     host.app().dialogInput("\r");
@@ -762,8 +794,8 @@ for (const [width, height] of [[60, 24], [120, 36]] as const) {
     hold = true;
     const running = host.app().submit("Review the input recovery changes.");
     await tick();
-    void host.app().agent.prompt("Check the recovery path before changing the execution policy.");
-    void host.app().agent.prompt("Then summarize the changes and verification evidence.", { deliverAs: "followUp" });
+    host.app().agent.enqueue("Check the recovery path before changing the execution policy.");
+    host.app().agent.enqueue("Then summarize the changes and verification evidence.", { deliverAs: "followUp" });
     host.app().setDraft("Keep this unsent draft.\nDo not replay external actions.");
     host.app().agent.interrupt();
     await running;
@@ -832,7 +864,7 @@ for (const [width, height] of [[60, 24], [120, 36]] as const) {
       export const reset = () => { started = false; cleaning = false; };
       export default () => ({
         tools: [{ name: "demo_wait", description: "A local shutdown fixture", parameters: { type: "object" },
-          execute() { started = true; return new Promise(resolve => { finishTool = () => resolve("Demo work finished."); }); } }],
+          execute() { started = true; return new Promise(resolve => { finishTool = () => resolve({ content: [{ type: "text", text: "Demo work finished." }] }); }); } }],
         dispose() { cleaning = true; return new Promise(resolve => { finishCleanup = resolve; }); }
       });
     `);
@@ -845,7 +877,7 @@ for (const [width, height] of [[60, 24], [120, 36]] as const) {
       await host.switchSession({ kind: "new", source: "defaults" });
       const exitingWork = host.app().submit("Finish the release checks.");
       while (!exitControl.started) await tick();
-      void host.app().agent.prompt("Keep the verification notes for later.");
+      host.app().agent.enqueue("Keep the verification notes for later.");
       host.app().setDraft("Preserve my next question.");
       await host.app().command("/quit");
       await capture("exit-wait");
@@ -867,7 +899,7 @@ for (const [width, height] of [[60, 24], [120, 36]] as const) {
       host = await startTuiSession({ boot, args: boot.resolve(parseCommonArgs([])), terminal: () => { term = new VirtualTerminal(width, height); return term; }, onExit() {} });
       const fatalWork = host.app().submit("Finish the release checks.");
       while (!exitControl.started) await tick();
-      void host.app().agent.prompt("Keep the verification notes for later.");
+      host.app().agent.enqueue("Keep the verification notes for later.");
       host.app().setDraft("Preserve my question after the failure.");
       const fatalSnapshot = host.file().replace(/\.jsonl$/, ".inputs.json");
       rmSync(fatalSnapshot, { force: true });
@@ -891,6 +923,63 @@ for (const [width, height] of [[60, 24], [120, 36]] as const) {
     remote.closeAllConnections();
     await new Promise<void>((resolve) => remote.close(() => resolve()));
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ---------- 后台任务:父空闲、子仍执行,列表与结果分层 ----------
+scene = "background-tasks";
+for (const width of [110, 60]) {
+  const terminal = new VirtualTerminal(width, 30);
+  const log = new EventLog();
+  const sessions = new TaskSessions(log);
+  sessions.configure({ completion: "notify" });
+  let calls = 0;
+  const provider: Provider = {
+    model: "local-fake",
+    async complete() {
+      calls++;
+      return calls === 1
+        ? { text: "I will investigate both areas independently.", stopReason: "tool", toolCalls: [
+            { id: "cancel", name: "task", args: { task: "Inspect cancellation and resource cleanup", background: true } },
+            { id: "context", name: "task", args: { task: "Review context projection and route delivery", background: true } },
+          ] }
+        : { text: "Both investigations are running. You can keep working here.", stopReason: "end", toolCalls: [] };
+    },
+  };
+  const releases: (() => void)[] = [];
+  let app: TuiApp | undefined;
+  const task = sessions.tool({
+    model: prepareModel({ provider, modelLocator: provider.model, contextWindow: 131072 }), tools: [], onContinuationError(error) { throw error; },
+    onChild: (child) => app?.attachChild(child),
+    runner: async (request) => {
+      request.log.append({ type: "assistant/message", at: new Date().toISOString(),
+        text: "The relevant execution paths have been identified. Checking the result.", toolCalls: [], stopReason: "end" });
+      await new Promise<void>((resolve) => {
+        releases.push(resolve);
+        request.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return { text: "Cancellation must preserve the original execution evidence. Parent delivery belongs to its selected route.",
+        status: request.signal.aborted ? "partial" : "completed" };
+    },
+  });
+  app = createTuiApp({ terminal, log, tasks: sessions, sessionLogs: () => sessions.logs(),
+    provider, tools: [task], compaction: { strategy: async () => null, window: 131072 }, reserveTokens: 32000,
+    info: { model: "local-fake", providerName: "offline", sessionFile: "sessions/release-review.jsonl" },
+    systemPrompt: "You are a coding assistant.", onExit() {} });
+  try {
+    await app.submit("Investigate cancellation and context handling in the background.");
+    save(`background-${width}-main`, `Background tasks: parent ready (${width} columns)`, app.lines(width));
+    await app.command("/tasks");
+    save(`background-${width}-tasks`, `Tasks: live state and stop controls (${width} columns)`, app.dialogLines());
+    releases[0]?.();
+    while (sessions.runs()[0]?.status === "running") await tick();
+    app.dialogInput("\r");
+    save(`background-${width}-result`, `Task result and source (${width} columns)`, app.dialogLines());
+  } finally {
+    sessions.stopAll();
+    for (const release of releases) release();
+    await sessions.waitForIdle();
+    app.stop();
   }
 }
 

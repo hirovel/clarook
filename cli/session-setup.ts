@@ -2,7 +2,7 @@
 import type { Preset } from "../src/config.js";
 import { type AgentEvent, now } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
-import { getSetting, SETTINGS, setSetting } from "../src/settings.js";
+import { getSetting, PRESET_SETTINGS, setSetting } from "../src/settings.js";
 
 export const DISPLAY_KEYS = new Set([
   "saveInputs",
@@ -10,6 +10,7 @@ export const DISPLAY_KEYS = new Set([
   "fold",
   "foldLines",
   "foldSteps",
+  "externalEditor",
   "statusStyle",
   "statusWidgets",
   "showCostEstimate",
@@ -17,7 +18,7 @@ export const DISPLAY_KEYS = new Set([
   "notify",
   "checkUpdates",
 ]);
-export const WORK_SETTINGS = SETTINGS.filter((def) => !DISPLAY_KEYS.has(def.key));
+export const WORK_SETTINGS = PRESET_SETTINGS.filter((def) => !DISPLAY_KEYS.has(def.key));
 export type SessionSetup = {
   values: Preset;
   tools: string[];
@@ -65,7 +66,7 @@ export function restoreSessionSetup(
     } else if (event.type === "session/slot") {
       const { slot, value } = event;
       if (slot === "execution" || slot === "steering") values = setSetting(values, slot, value);
-      else if (slot === "compaction" || slot === "compactionTrigger")
+      else if (slot === "compaction" || slot === "compactionTrigger" || slot === "compactionTiming")
         values = setSetting(values, slot, value);
       else if (slot === "tools")
         values = setSetting(

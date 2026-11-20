@@ -7,15 +7,16 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { contextSize } from "../src/compaction.js";
+import { contextSize } from "../src/context.js";
 import { fmtCostApprox } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { DEFAULT_STATUS_WIDGETS, type StatusStyle, type StatusWidget } from "../src/status-bar.js";
+import { isActiveTask } from "../src/subagent.js";
 import { shortcutLines } from "./cards.js";
 import { fmtTok } from "./inspector-format.js";
 import { renderStatusLayout } from "./status-layout.js";
 import { c, G } from "./theme.js";
-import type { TuiContext } from "./tui-context.js";
+import { currentDispatch, displayContextWindow, type TuiContext } from "./tui-context.js";
 import { shellDraft, shellInput } from "./tui-shell.js";
 
 /** 按优先级取完整片段;次要信息放不下就留在检视器,不截出半个操作。 */
@@ -40,9 +41,18 @@ function capacityMeter(used: number, window: number): string {
 
 export class RuntimeStatus implements Component {
   private phase = "Ready";
+  private working: {
+    message?: string | undefined;
+    visible?: boolean;
+    indicator?: { frames?: readonly string[]; intervalMs?: number } | undefined;
+  } = {};
+  setWorking(value: typeof this.working): void {
+    this.working = { ...this.working, ...value };
+  }
   private work: string | undefined;
   private outcome: "failed" | "local-failed" | "interrupted" | undefined;
   private pending = new Map<string, string>();
+  private waitCalls = new Set<string>();
   private unknown = 0;
   constructor(private readonly context: () => TuiContext) {}
 
@@ -51,10 +61,15 @@ export class RuntimeStatus implements Component {
     this.phase = message === "thinking" ? "Waiting for model" : message;
     this.outcome = undefined;
     this.pending.clear();
+    this.waitCalls.clear();
     this.unknown = 0;
   }
   end(): void {
     this.work = undefined;
+  }
+
+  get waitingForTask(): boolean {
+    return this.waitCalls.size > 0;
   }
 
   observe(e: AgentEvent): void {
@@ -64,16 +79,35 @@ export class RuntimeStatus implements Component {
         break;
       case "request":
         this.unknown = 0;
-        this.phase = e.reason === "compaction" ? "Compacting context" : "Waiting for model";
+        this.phase =
+          e.reason === "branch-summary"
+            ? "Summarizing departing route"
+            : e.reason === "compaction"
+              ? "Compacting context"
+              : "Waiting for model";
         this.pending.clear();
+        this.waitCalls.clear();
         this.outcome = undefined;
         break;
       case "assistant/message":
         this.pending = new Map(e.toolCalls.map((t) => [t.id, t.name]));
+        this.waitCalls = new Set(
+          e.toolCalls
+            .filter(
+              (call) =>
+                call.name === "task" &&
+                typeof call.args === "object" &&
+                call.args !== null &&
+                "action" in call.args &&
+                call.args.action === "wait",
+            )
+            .map((call) => call.id),
+        );
         if (e.stopReason === "aborted") this.outcome = "interrupted";
         break;
       case "tool/result":
         this.pending.delete(e.callId);
+        this.waitCalls.delete(e.callId);
         if (e.outcome === "unknown") this.unknown++;
         break;
       case "user/shell":
@@ -90,6 +124,7 @@ export class RuntimeStatus implements Component {
         this.outcome = "interrupted";
         break;
       case "tool/unresolved":
+        this.waitCalls.delete(e.callId);
         this.unknown++;
         break;
     }
@@ -103,34 +138,67 @@ export class RuntimeStatus implements Component {
     const logs = ctx.logs();
     const unsaved =
       logs.find((log) => log.recording?.full) ?? logs.find((log) => log.recording?.error);
-    const busy = agent.running || this.work !== undefined;
+    const busy = ctx.work.busy || this.work !== undefined;
     let label = "Ready";
     if (!busy && this.unknown)
       label = `${this.outcome === "interrupted" ? "Interrupted · " : ""}${this.unknown} ${this.unknown === 1 ? "result" : "results"} unknown`;
     else if (this.outcome === "failed") label = "Request failed";
     else if (this.outcome === "local-failed") label = "Shell failed";
     else if (this.outcome === "interrupted") label = agent.running ? "Interrupting" : "Interrupted";
-    else if (ctx.approval.prompt) label = "Waiting for approval";
+    else if (ctx.approval.prompt && !ctx.approval.origin) label = "Waiting for approval";
+    else if (ctx.work.preparing && !agent.running)
+      label = ctx.work.preparingResources
+        ? "Loading extension resources"
+        : ctx.work.preparingOperation
+          ? "Checking session operation"
+          : "Preparing input";
     else if (busy) {
       const names = [...new Set(this.pending.values())];
-      label = names.length
-        ? `Tools · ${names.join(", ")} (${this.pending.size} pending)`
-        : view.streaming
-          ? "Receiving reply"
-          : view.reasoningView
-            ? "Receiving thinking"
-            : this.phase;
+      label = this.waitingForTask
+        ? "Waiting for task result"
+        : names.length
+          ? `Tools · ${names.join(", ")} (${this.pending.size} pending)`
+          : view.streaming
+            ? "Receiving reply"
+            : view.reasoningView
+              ? "Receiving thinking"
+              : this.phase;
     }
     const urgent = Boolean(
-      this.outcome === "failed" || this.outcome === "local-failed" || ctx.approval.prompt,
+      this.outcome === "failed" ||
+        this.outcome === "local-failed" ||
+        (ctx.approval.prompt && !ctx.approval.origin),
     );
-    const mark = busy ? G.running : G.idle;
-    const state = (urgent ? c.zhu : busy ? c.ink : c.soft)(`${mark} ${label}`);
+    if (busy && !urgent && this.working.message !== undefined) label = this.working.message;
+    const frames = this.working.indicator?.frames;
+    const mark =
+      busy && frames
+        ? (frames[
+            Math.floor(Date.now() / Math.max(1, this.working.indicator?.intervalMs ?? 500)) %
+              frames.length
+          ] ?? "")
+        : busy
+          ? G.running
+          : G.idle;
+    const state =
+      busy && !urgent && this.working.visible === false
+        ? ""
+        : (urgent ? c.zhu : busy ? c.ink : c.soft)(`${mark} ${label}`);
     const elapsed =
       busy && view.turnStartedAt !== undefined
         ? `${Math.round((Date.now() - view.turnStartedAt) / 1000)}s`
         : "";
-    const children = ctx.children.views.filter((v) => v.running).length;
+    const runs = ctx.deps.tasks?.runs();
+    const children = runs
+      ? runs.filter((run) => isActiveTask(run)).length
+      : ctx.children.views.filter((v) => v.running).length;
+    const background = runs?.filter((run) => run.background && isActiveTask(run)) ?? [];
+    const approvalCount = background.filter((run) => ctx.approval.origin === run.id).length;
+    const reports =
+      runs?.filter(
+        (run) => run.background && !isActiveTask(run) && run.status !== "unknown" && !run.reported,
+      ).length ?? 0;
+    const other = ctx.deps.backgroundInOtherSessions?.() ?? 0;
     const selected =
       view.selectedStep !== undefined
         ? `request ${view.selectedStep + 1}/${ctx.steps.length}`
@@ -149,26 +217,32 @@ export class RuntimeStatus implements Component {
       inner,
     );
     const total = ctx.usage.totals();
-    const size = contextSize(ctx.log.events, ctx.agent.tools);
+    const size = contextSize(ctx.log.events, ctx.agent.declaredTools);
     const used = size.tokens;
+    const actual = currentDispatch(ctx);
+    const window = displayContextWindow(ctx);
     const threshold = Math.max(1, ctx.threshold());
     const trigger = ctx.compaction.trigger ?? "threshold";
     // 带用量基准仍是估算;窗口与压缩触发点是两件事,不把手动模式写成自动倒计时。
     const context =
-      size.basis === "usage"
-        ? `Context ~${fmtTok(used)}/${fmtTok(ctx.model.contextWindow)}`
-        : `Text + tools ~${fmtTok(used)} · total unmeasured`;
+      size.basis === "unknown"
+        ? "Native context size unknown"
+        : size.basis === "usage"
+          ? `Context ~${fmtTok(used)}/${fmtTok(window)}`
+          : `Text + tools ~${fmtTok(used)} · total unmeasured`;
     let contextMeter = "";
-    if (size.basis === "usage" && inner >= 90 && ctx.model.contextWindow > 0) {
-      contextMeter = capacityMeter(used, ctx.model.contextWindow);
+    if (used !== null && size.basis === "usage" && inner >= 90 && window > 0) {
+      contextMeter = capacityMeter(used, window);
     }
-    let compaction =
-      trigger === "threshold"
+    let compaction = !window
+      ? "budget after model selection"
+      : trigger === "threshold"
         ? `auto-compact ~${fmtTok(threshold)}`
         : trigger === "manual"
           ? "compact manual"
           : `remind ~${fmtTok(threshold)}`;
-    if (used >= threshold && trigger !== "threshold") compaction = "/compact suggested";
+    if (window > 0 && used !== null && used >= threshold && trigger !== "threshold")
+      compaction = "/compact suggested";
     const pulse =
       view.pulse.length > 1
         ? view.pulse
@@ -187,8 +261,12 @@ export class RuntimeStatus implements Component {
     const widgets = preview?.widgets ?? ctx.deps.statusWidgets ?? DEFAULT_STATUS_WIDGETS;
     const values: Partial<Record<StatusWidget, string>> = {
       context: `${context}${style === "classic" && contextMeter ? ` · ${contextMeter}` : ""}`,
-      model: `model ${ctx.model.info.model}`,
-      effort: `effort ${agent.effort ?? "Auto (omitted)"}`,
+      model: actual
+        ? `model ${ctx.model.info.model} → ${actual.provider ? `${actual.provider}/` : ""}${actual.model}`
+        : `model ${ctx.model.info.model}`,
+      effort: actual
+        ? `effort ${agent.effort ?? "Auto (omitted)"} → ${actual.effort ?? "Auto (omitted)"}`
+        : `effort ${agent.effort ?? "Auto (omitted)"}`,
       ...(cache && { cache }),
       ...(compaction && { compaction }),
       ...(total.requests && {
@@ -219,6 +297,31 @@ export class RuntimeStatus implements Component {
         : undefined;
     const important = [
       ...first.map((line) => ` ${line}`),
+      ...(busy && this.waitingForTask
+        ? wrapTextWithAnsi(c.faint("Esc cancels this wait · /tasks stops the task"), inner).map(
+            (line) => ` ${line}`,
+          )
+        : []),
+      ...(background.length || reports
+        ? wrapTextWithAnsi(
+            (approvalCount ? c.zhu : c.soft)(
+              `Background: ${[
+                ...(background.length - approvalCount
+                  ? [`${background.length - approvalCount} active`]
+                  : []),
+                ...(approvalCount ? [`${approvalCount} waiting for approval`] : []),
+                ...(reports ? [`${reports} reports pending`] : []),
+                "/tasks to view or stop",
+              ].join(" · ")}`,
+            ),
+            inner,
+          ).map((line) => ` ${line}`)
+        : []),
+      ...(other
+        ? wrapTextWithAnsi(c.faint(`Other sessions: ${other} active background tasks`), inner).map(
+            (line) => ` ${line}`,
+          )
+        : []),
       ...(saving ? wrapTextWithAnsi(c.zhu(saving), inner).map((line) => ` ${line}`) : []),
     ];
     const cost = ctx.deps.showCostEstimate
@@ -226,7 +329,9 @@ export class RuntimeStatus implements Component {
           c.faint(
             total.cost !== undefined
               ? `main cost est. ${fmtCostApprox(total.cost)}`
-              : `main cost est. unavailable (${total.costStatus})`,
+              : total.knownCost !== undefined
+                ? `main known subtotal ${fmtCostApprox(total.knownCost)} (${total.costStatus})`
+                : `main cost est. unavailable (${total.costStatus})`,
           ),
           inner,
         ).map((line) => ` ${line}`)
@@ -293,19 +398,25 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
   const history = ctx.view.selectedStep !== undefined || (ctx.scroll && !ctx.scroll.isFollowingEnd);
   const step = ctx.steps[ctx.view.selectedStep ?? -1];
   const boundary = ctx.slots.state.steering === "turn" ? "after turn" : "next step";
-  const send = ctx.agent.localRunning
-    ? "Wait or Esc first · draft kept"
-    : text.startsWith("/")
-      ? "Enter command"
-      : ctx.agent.running
-        ? `Enter ${boundary}`
-        : "Enter send";
+  const send = ctx.work.preparingResources
+    ? "Loading resources · draft kept"
+    : ctx.work.preparing
+      ? ctx.work.preparingOperation
+        ? "Checking operation · draft kept"
+        : "Preparing input · draft kept"
+      : ctx.agent.localRunning
+        ? "Wait or Esc first · draft kept"
+        : text.startsWith("/")
+          ? "Enter command"
+          : ctx.agent.running
+            ? `Enter ${boundary}`
+            : "Enter send";
   let parts: string[];
   if (shell) {
     const selected = (label: string, excluded: boolean) =>
       shell.excludeFromContext === excluded ? c.jin(c.bold(`[${label}]`)) : c.soft(label);
     // 按完整操作换行,窄屏不能把按键和作用拆开。
-    const actions = ctx.agent.running
+    const actions = ctx.work.busy
       ? ["Wait / Esc interrupt", "draft kept"]
       : ["Enter run", "Shift+Tab scope", "Esc chat"];
     const actionLines: string[] = [];
@@ -328,6 +439,15 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
     return lines;
   } else if (ctx.editor.isShowingAutocomplete())
     parts = ["↑↓ choose", "Tab complete", "Esc dismiss"];
+  else if (ctx.work.preparing)
+    parts = [
+      ctx.work.preparingResources
+        ? "Esc cancel loading"
+        : ctx.work.preparingOperation
+          ? "Esc cancel check"
+          : "Esc cancel input",
+      send,
+    ];
   else if (ctx.agent.localRunning) parts = ["Esc interrupt shell", send];
   else if (history)
     parts = [
@@ -344,7 +464,11 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
   else if (ctx.view.shellAsText && shellInput(text)) parts = ["Chat text", send, "/shell to run"];
   else if (text.startsWith("/")) parts = [send, "Ctrl+K palette"];
   else if (ctx.agent.running) {
-    parts = ["Esc interrupt", send, "Alt+Enter follow-up"];
+    parts = [
+      ctx.status.waitingForTask ? "Esc cancel wait" : "Esc interrupt",
+      send,
+      "Alt+Enter follow-up",
+    ];
   } else
     parts = [
       send,

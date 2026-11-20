@@ -74,6 +74,31 @@ function events(): AgentEvent[] {
 
 describe("事件一句话", () => {
   it("每种事件的摘要与记号", () => {
+    const terminalControl = "\u001b]52;c;dGVzdA==\u0007";
+    const metadata: AgentEvent[] = [
+      { type: "session/name", at, name: `Safe${terminalControl}` },
+      { type: "context/label", at, target: 0, label: `Safe${terminalControl}` },
+      { type: "context/label", at, target: 0, label: "" },
+    ];
+    expect(eventSummary(metadata, 0).text).not.toContain(terminalControl);
+    expect(eventViewLines(metadata, 0).join("\n")).not.toContain(terminalControl);
+    expect(modelSees(metadata, 0).text).toBe("kernel");
+    const labelSummary = eventSummary(metadata, 1);
+    expect(labelSummary.text).toContain("label #0 → Safe\\u001b");
+    expect(labelSummary.text).not.toContain(terminalControl);
+    expect(labelSummary.tok).toBeUndefined();
+    const labelView = eventViewLines(metadata, 1).map(stripAnsi).join("\n");
+    expect(labelView).toContain("target       #0 · session/name");
+    expect(labelView).toContain("label        Safe\\u001b");
+    expect(labelView).not.toContain(terminalControl);
+    expect(modelSees(metadata, 1).text).toBe("kernel");
+    expect(projectionLines(metadata, 1).map(stripAnsi).join("\n")).toContain(
+      "never reaches the model",
+    );
+    expect(eventSummary(metadata, 2).text).toContain("label #0 → (cleared)");
+    expect(eventViewLines(metadata, 2).map(stripAnsi).join("\n")).toContain(
+      "label        (cleared)",
+    );
     const e = events();
     const s = (i: number) => stripAnsi(eventSummary(e, i).text);
     expect(s(0)).toContain("system prompt · m · 1 sections");
@@ -125,6 +150,42 @@ describe("事件一句话", () => {
     expect(s(13)).toContain("execution outcome unknown · call from #4 · 5ms");
     expect(eventSummary(e, 13).tok).toBeUndefined();
     expect(modelSees(e, 13).text).toBe("kernel");
+    const request =
+      e.push({
+        type: "request",
+        at,
+        model: "m",
+        messages: 1,
+        tools: [],
+        estimatedTokens: 5,
+        reason: "branch-summary",
+        body: { prefixEvents: 0, tail: [{ role: "user", content: "departing route" }] },
+      }) - 1;
+    const branch =
+      e.push({
+        type: "context/branch",
+        at,
+        target: 1,
+        request,
+        summary: "A finding from another route",
+        source: { session: "/old/source.jsonl", position: 999 },
+      }) - 1;
+    expect(eventSummary(e, request).text).toContain("branch summary request");
+    expect(eventSummary(e, branch).text).toContain("Conversation branch summary");
+    expect(eventPasses(e[branch] as AgentEvent, 2)).toBe(true);
+    expect(eventPasses(e[branch] as AgentEvent, 4)).toBe(true);
+    expect(modelSees(e, branch).text).toBe("not sent yet");
+    const branchView = eventViewLines(e, branch).map(stripAnsi).join("\n");
+    expect(branchView).toContain("after #1 · user/message");
+    expect(branchView).toContain("original event #999");
+    expect(branchView).toContain("/old/source.jsonl");
+    expect(branchView).toContain(`event #${request}`);
+    expect(projectionLines(e, branch).map(stripAnsi).join("\n")).toContain(
+      "user message on the target route",
+    );
+    expect(projectionLines(e, request).map(stripAnsi).join("\n")).toContain(
+      "saved request input witness",
+    );
   });
 
   it("模型眼里的状态:sent · kernel · covered · cleared · dropped · edited · not sent yet", () => {
@@ -172,6 +233,10 @@ describe("事件一句话", () => {
     expect(filteredIndices(e, 3)).toEqual([2, 3, 6, 7, 12, 13]);
     expect(filteredIndices(e, 4)).toEqual([8, 9, 10]);
     expect(filteredIndices(e, 5)).toEqual([11]);
+    e.push({ type: "context/label", at, target: 1, label: "Marked" });
+    expect(filteredIndices(e, 2)).not.toContain(14);
+    expect(filteredIndices(e, 3)).toEqual([2, 3, 6, 7, 12, 13, 14]);
+    expect(filteredIndices(e, 4)).toEqual([8, 9, 10, 14]);
     expect(eventPasses(e[2] as AgentEvent, 1)).toBe(true);
   });
 

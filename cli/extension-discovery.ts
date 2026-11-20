@@ -1,0 +1,141 @@
+import { type Dirent, readdirSync, realpathSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { clarookHome, loadConfig, type Preset, updateConfig } from "../src/config.js";
+import type { ResourceDiscovery } from "./resource-discovery.js";
+
+export type ExtensionCandidate = {
+  path: string;
+  source: "user" | "project" | "explicit";
+};
+
+export type ProjectExtensionReview = {
+  cwd: string;
+  root: string;
+  paths: string[];
+};
+
+const extensions = [".ts", ".js", ".mjs"] as const;
+const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === "ENOENT";
+const message = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+const pathKey = (path: string): string =>
+  process.platform === "win32" ? path.toLowerCase() : path;
+const canonicalKey = (path: string): string => pathKey(realpathSync(path));
+
+/** 只读路径与来源;发现不执行模块,自动候选也不写入显式选择列表。 */
+export function discoverExtensions(
+  cwd: string,
+  options: {
+    mode?: Preset["extensionDiscovery"];
+    explicit: readonly string[];
+    entryCwd?: string;
+  },
+): ResourceDiscovery<ExtensionCandidate> {
+  const items: ExtensionCandidate[] = [];
+  const diagnostics: ResourceDiscovery<ExtensionCandidate>["diagnostics"] = [];
+  const explicit = options.explicit.map((path) => resolve(options.entryCwd ?? cwd, path));
+  const explicitKeys = new Set(
+    explicit.map((path) => {
+      try {
+        return canonicalKey(path);
+      } catch {
+        // 显式模块的装载错误仍由原loader报告,此处只排除自动重复项。
+        return pathKey(path);
+      }
+    }),
+  );
+  const seen = new Map<string, string>();
+  const diagnostic = (path: string, text: string) =>
+    diagnostics.push({ kind: "extension", path, message: text });
+
+  const add = (path: string, source: "user" | "project") => {
+    try {
+      const key = canonicalKey(path);
+      if (explicitKeys.has(key)) {
+        diagnostic(path, "Automatic extension skipped; the same file is selected explicitly.");
+      } else if (seen.has(key)) {
+        diagnostic(
+          path,
+          `Automatic extension skipped; the same file was selected from ${seen.get(key)}.`,
+        );
+      } else {
+        seen.set(key, path);
+        items.push({ path, source });
+      }
+    } catch (error) {
+      diagnostic(path, message(error));
+    }
+  };
+
+  const scan = (directory: string, source: "user" | "project") => {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(directory, { withFileTypes: true });
+    } catch (error) {
+      if (!missing(error)) diagnostic(directory, message(error));
+      return;
+    }
+    const paths: string[] = [];
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      const path = join(directory, entry.name);
+      try {
+        const stat = entry.isSymbolicLink() ? statSync(path) : entry;
+        if (stat.isFile() && extensions.some((extension) => entry.name.endsWith(extension))) {
+          paths.push(path);
+        } else if (stat.isDirectory()) {
+          for (const extension of extensions) {
+            const index = join(path, `index${extension}`);
+            try {
+              if (!statSync(index).isFile()) continue;
+              paths.push(index);
+              break;
+            } catch (error) {
+              if (!missing(error)) diagnostic(index, message(error));
+            }
+          }
+        }
+      } catch (error) {
+        diagnostic(path, message(error));
+      }
+    }
+    for (const path of paths.sort()) add(path, source);
+  };
+
+  if (options.mode !== "off") scan(resolve(clarookHome(), "extensions"), "user");
+  if ((options.mode ?? "all") === "all") scan(resolve(cwd, ".clarook", "extensions"), "project");
+  items.push(...explicit.map((path) => ({ path, source: "explicit" as const })));
+  return { items, diagnostics };
+}
+
+export function projectExtensionReview(
+  cwd: string,
+  candidates: readonly ExtensionCandidate[],
+): ProjectExtensionReview | undefined {
+  const paths = candidates
+    .filter((candidate) => candidate.source === "project")
+    .map(({ path }) => path);
+  if (paths.length === 0) return undefined;
+  return { cwd, root: canonicalKey(cwd), paths };
+}
+
+export function projectExtensionsTrusted(review: ProjectExtensionReview): boolean {
+  assertReviewRoot(review);
+  return loadConfig().config.projectExtensionTrust?.[review.root] === true;
+}
+
+function assertReviewRoot(review: ProjectExtensionReview): void {
+  if (canonicalKey(review.cwd) !== review.root)
+    throw new Error(
+      "Project directory changed during review; inspect it again before loading extensions.",
+    );
+}
+
+/** 许可针对明确根的未来代码,不替代MCP按配置版本的审核。 */
+export function trustProjectExtensions(review: ProjectExtensionReview): void {
+  assertReviewRoot(review);
+  updateConfig((current) => ({
+    ...current,
+    projectExtensionTrust: { ...current.projectExtensionTrust, [review.root]: true },
+  }));
+}

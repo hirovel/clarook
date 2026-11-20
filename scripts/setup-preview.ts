@@ -1,3 +1,4 @@
+import { textResult } from "../src/tool-result.js";
 // 用实际组件与按键生成组装工作台的多尺寸预览,不启动供应商、不读用户配置。
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,7 +22,7 @@ for (const [width, height] of [[120, 40], [80, 30], [60, 24]] as const) {
   let defaults: Preset = defaultPreset();
   const presets = [{ name: "focused", values: { ...defaultPreset(), subagent: true, execution: "parallel" as const, foldSteps: 1 } }];
   const provider: Provider = { model: "local-fake", async complete() { return { text: "Ready.", toolCalls: [], stopReason: "end" }; } };
-  const tools = ["read", "edit", "write", "bash", "grep", "glob", "fetch"].map((name) => defineTool({ name, description: `${name} (preview fixture)`, parameters: Type.Object({}), async execute() { return "preview fixture"; } }));
+  const tools = ["read", "edit", "write", "bash", "grep", "glob", "fetch"].map((name) => defineTool({ name, description: `${name} (preview fixture)`, parameters: Type.Object({}), async execute() { return textResult("preview fixture"); } }));
   const app = createTuiApp({ terminal: new VirtualTerminal(width, height), log: new EventLog(), provider, tools: [...tools, planTool], compaction: { strategy: async () => null, window: 128000, reserveTokens: 32000 }, reserveTokens: 32000, info: { model: provider.model, providerName: "demo", sessionFile: "preview.jsonl" }, systemPrompt: "Preview fixture.", settings: {
     listModels: () => ["demo/local-fake", "demo/comparison-model"], defaultModel: () => "demo/local-fake",
     switchModel: () => ({ provider, providerName: "demo", model: provider.model, contextWindow: 128000 }), setKey: () => {}, setDefault: () => {},

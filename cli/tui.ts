@@ -2,6 +2,8 @@
 import { ProcessTerminal } from "@earendil-works/pi-tui";
 import { errorMessage } from "../src/providers/errors.js";
 import { bootstrap, DEFAULT_CONFIG_PATH, parseCommonArgs, USAGE } from "./bootstrap.js";
+import { extensionOptionsHelp, resolveExtensionArgs } from "./extension-options.js";
+import { importExtensionModules, type LoadedExtensionModule } from "./extensions.js";
 import { startTuiSession } from "./tui-session.js";
 import { checkForUpdate, UPDATE_COMMAND } from "./update-check.js";
 
@@ -9,6 +11,7 @@ let controller: Awaited<ReturnType<typeof startTuiSession>> | undefined;
 let terminal: ProcessTerminal | undefined;
 let exitCode = 0;
 let fatalDetail: string | undefined;
+let interrupted = false;
 const updateCheck = new AbortController();
 const detailOf = (error: unknown) => (error as Error)?.stack ?? String(error);
 const exit = () => {
@@ -65,25 +68,56 @@ const crash = (kind: string) => (error: unknown) => {
 };
 process.on("uncaughtException", crash("uncaught exception"));
 process.on("unhandledRejection", crash("unhandled promise rejection"));
+for (const [signal, code] of [
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+] as const)
+  process.on(signal, () => {
+    // 前台编辑器与宿主同属终端进程组。Ctrl+C 先由接管终端的编辑器处理。
+    if (interrupted || (signal === "SIGINT" && controller?.app().editingExternally)) return;
+    interrupted = true;
+    exitCode = code;
+    updateCheck.abort();
+    if (controller) void controller.close().then(exit, emergency);
+  });
 try {
-  let args = parseCommonArgs(process.argv.slice(2));
-  if (args.help) {
+  let args = parseCommonArgs(process.argv.slice(2), { deferUnknown: true });
+  if (args.help && !args.extensions.length) {
     console.log(USAGE);
     process.exit(0);
   }
   const boot = bootstrap();
+  let preparedExtensions: readonly LoadedExtensionModule[] | undefined;
   args = boot.resolve(args);
+  if (args.help) {
+    preparedExtensions = await importExtensionModules(args.extensions, process.cwd());
+    args = resolveExtensionArgs(
+      process.argv.slice(2),
+      boot.resolve,
+      process.cwd(),
+      preparedExtensions,
+    );
+    if (args.help) {
+      console.log(`${USAGE}${extensionOptionsHelp(preparedExtensions)}`);
+      process.exit(0);
+    }
+  }
   if (boot.configCreated) console.log(`config template created: ${DEFAULT_CONFIG_PATH}`);
   controller = await startTuiSession({
     boot,
     args,
+    argv: process.argv.slice(2),
+    ...(preparedExtensions && { preparedExtensions }),
     terminal: () => {
       terminal = new ProcessTerminal();
       return terminal;
     },
     onExit: exit,
   });
-  if (args.checkUpdates ?? true) {
+  if (interrupted) {
+    await controller.close();
+    exit();
+  } else if (args.checkUpdates ?? true) {
     void checkForUpdate({ signal: updateCheck.signal }).then((release) => {
       if (release && !updateCheck.signal.aborted)
         controller

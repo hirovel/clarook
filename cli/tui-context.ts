@@ -4,7 +4,6 @@
 import type {
   Component,
   Container,
-  Editor,
   OverlayHandle,
   ScrollView,
   Text,
@@ -20,11 +19,16 @@ import type { EventLog } from "../src/log.js";
 import type { CompactionConfig } from "../src/loop.js";
 import type { Message } from "../src/messages.js";
 import type { EffortLevel, Provider, ToolDef } from "../src/provider.js";
+import type { SessionWork } from "../src/session-work.js";
 import type { Tool } from "../src/tools.js";
+import type { ExtensionEditor } from "./extension-editor.js";
+import type { ExtensionUIHost } from "./extension-ui.js";
+import type { ExtensionCommand, LoadedExtensionShortcut } from "./extensions.js";
 import type { RequestInspector } from "./inspector.js";
 import type { Skill } from "./prompt.js";
 import type { PromptTemplate } from "./templates.js";
 import { c } from "./theme.js";
+import type { ToolRenderRow } from "./tool-renderers.js";
 import type { TuiAppDeps } from "./tui-app.js";
 import type { Block } from "./tui-block.js";
 import type { ChildView, ReplyMarkdown } from "./tui-render.js";
@@ -100,7 +104,7 @@ export type ViewState = {
   reasoningBuffer: string;
   /** 工作行的用时刷新计时器。 */
   loaderTimer: ReturnType<typeof setInterval> | undefined;
-  resultNodes: ({ node: Block } & ResultRecord)[];
+  toolNodes: Block[];
   reasoningNodes: { node: Block; text: string; kind?: "full" | "summary" }[];
   lastUsage: Usage | undefined;
 };
@@ -129,6 +133,8 @@ export type ApprovalState = {
   alwaysAllow: Set<string>;
   overlay: OverlayHandle | undefined;
   prompt: ApprovalPrompt | undefined;
+  /** 当前可见审批的真实子来源;规则状态仍归发起会话。 */
+  origin?: string;
 };
 
 /** 策略槽的当前配置;显示说明派生,每次切换记 session/slot。 */
@@ -141,25 +147,26 @@ export type SlotState = {
 };
 
 /** 会话准备的目标;目录变更复用入口的准备与激活,不在当前视图改根。 */
-export type SessionTarget = (
-  | { kind: "new" }
-  | { kind: "resume"; file: string; directory?: string }
-  | { kind: "directory"; directory?: string }
-) & {
-  source?: "current" | "defaults" | "history";
-};
+export type SessionTarget =
+  | { kind: "reload" }
+  | ((
+      | { kind: "new" }
+      | { kind: "resume"; file: string; directory?: string }
+      | { kind: "directory"; directory?: string }
+    ) & { source?: "current" | "defaults" | "history" });
 
 export type TuiContext = {
   deps: TuiAppDeps;
   /** 当前视图及其执行资源共同使用的固定目录。 */
   readonly cwd: string;
-  /** 当前实例的配置基底;技能即时修改在此提交,待重启项仍保留启动值。 */
+  /** 当前实例的设置基底;资源重载保留选择值,新默认需明确重新组装。 */
   setupBase: Preset;
   log: EventLog;
   logs(): readonly EventLog[];
   tools: Tool[];
   compaction: CompactionConfig;
   agent: Agent;
+  work: SessionWork;
   tui: TUI;
   header: Block;
   /** 对话流的根容器:步容器与用户消息都挂在它上面。 */
@@ -171,10 +178,15 @@ export type TuiContext = {
   steps: StepView[];
   live: Container;
   status: RuntimeStatus;
-  editor: Editor;
+  editor: ExtensionEditor;
+  extensionUI?: ExtensionUIHost;
+  toolRenderRows: Map<string, ToolRenderRow>;
+  extensionComponents: Set<{ dispose(): void }>;
   draftImages: ImageInput[];
   inputReading: boolean;
   templates: PromptTemplate[];
+  commands: ExtensionCommand[];
+  runShortcut(shortcut: LoadedExtensionShortcut): void;
   skills: Skill[];
   model: { info: TuiInfo; effortLevels: EffortLevel[] | undefined; contextWindow: number };
   view: ViewState;
@@ -219,5 +231,25 @@ export type TuiContext = {
   defs(): ToolDef[];
   renderReasoning(s: string, kind?: "full" | "summary"): string;
   exit(): void;
+  /** 读取现有宿主生命周期;异步等待后不得向已释放的视图提交操作。 */
+  active(): boolean;
   stop(): void;
 };
+
+/** 虚拟选择的实际显示从原请求事实派生,不另存一份路由结果。 */
+export function currentDispatch(
+  ctx: TuiContext,
+): Extract<AgentEvent, { type: "request" }> | undefined {
+  if (!ctx.model.info.virtual) return undefined;
+  const event = ctx.log.events[ctx.req.lastTurnIndex];
+  return event?.type === "request" &&
+    event.selectedModel === `${ctx.model.info.providerName}/${ctx.model.info.model}`
+    ? event
+    : undefined;
+}
+
+export function displayContextWindow(ctx: TuiContext): number {
+  return ctx.model.info.virtual
+    ? (currentDispatch(ctx)?.contextWindow ?? 0)
+    : ctx.model.contextWindow;
+}

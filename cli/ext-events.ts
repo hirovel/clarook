@@ -8,6 +8,7 @@ export type ExtLine = { tone: "jin" | "zhu" | "faint"; text: string };
 type Renderer = (e: Extract<AgentEvent, { type: "ext/event" }>) => ExtLine | undefined;
 
 const renderers: Record<string, Renderer> = {
+  "model-router": () => undefined,
   shell: (event) =>
     event.kind === "start"
       ? {
@@ -32,6 +33,8 @@ const renderers: Record<string, Renderer> = {
 /** 值得给人看的一行;undefined = 这条只进日志,不上屏(如每次 RPC 往返)。 */
 export function renderExtEvent(e: AgentEvent): ExtLine | undefined {
   if (e.type !== "ext/event") return undefined;
+  if (e.kind === "lifecycle-error" && typeof e.payload.message === "string")
+    return { tone: "zhu", text: e.payload.message };
   const r = renderers[e.source];
   if (r) return r(e);
   return { tone: "faint", text: `· ${e.source}/${e.kind}` };

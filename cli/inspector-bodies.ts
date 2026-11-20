@@ -1,10 +1,13 @@
+import { contentText } from "../src/tool-result.js";
 // 请求正文格式器:将输入、响应和已读取的证据转成内容块;选择与展开归正文浏览模块。
+
 import type { Message } from "../src/messages.js";
+import type { NativeWindow } from "../src/provider.js";
 import type { SystemPrompt } from "../src/system-prompt.js";
 import type { BodyBlock } from "./body-browser.js";
 import { compareInputs, textDifferenceLabel } from "./input-comparison.js";
 import { firstLine, fmtMs, messageTokens, pctOf, roleLabel } from "./inspector-format.js";
-import { messageBodyLines, type RequestRecord } from "./inspector-requests.js";
+import { messageBodyLines, type RequestRecord, requestUsage } from "./inspector-requests.js";
 import type { RecordedBody, RequestRecording } from "./session-records.js";
 import { editPreviewItems, toolCallDetail, visibleSourceText } from "./tui-format.js";
 
@@ -49,6 +52,15 @@ function recordedBlock(
   };
 }
 
+export function nativeInputBlock(window: NativeWindow): BodyBlock {
+  return textBlock(
+    "native-window",
+    "Native window · full canonical input",
+    JSON.stringify(window, null, 2),
+    `${window.output.length} items · token size unknown`,
+  );
+}
+
 export function inputBlocks(
   messages: Message[],
   prompt?: SystemPrompt,
@@ -79,7 +91,7 @@ export function inputBlocks(
     title: `${i + 1}. ${roleLabel(message)}`,
     meta: `~${tokens[i]} text tok · ${pctOf(tokens[i] as number, total)}${message.role === "user" && message.images?.length ? ` · ${message.images.length} image(s), tokens unestimated` : ""}${previous ? (i < keep ? " · unchanged text prefix" : " · after text prefix") : ""}${message.edited ? " · edited" : ""}${comparison.text.first?.message === i ? ` · ${textDifferenceLabel(comparison.text.first)}` : ""}`,
     preview:
-      firstLine(visibleSourceText(message.content.slice(0, 512))) ||
+      firstLine(visibleSourceText(contentText(message.content, { images: true }).slice(0, 512))) ||
       (message.role === "assistant" ? `${message.toolCalls.length} tool calls` : "(empty)"),
     // 共用消息格式器,不再维护另一套思考、opaque、工具参数的正文格式。
     lines: () => messageBodyLines(message, false, prompt),
@@ -94,13 +106,23 @@ export function receivedBlocks(rec: RequestRecord, saved?: RequestRecording): Bo
       textBlock("error", `Request failed${detail ? ` · ${detail}` : ""}`, rec.error.error),
     );
   }
-  if (rec.compaction)
+  if (rec.compaction?.native) blocks.push(nativeInputBlock(rec.compaction.native));
+  else if (rec.compaction)
     blocks.push(
       textBlock(
         "summary",
         "Compaction summary",
         rec.compaction.summary ?? "(none)",
         "available to later requests",
+      ),
+    );
+  if (rec.branch)
+    blocks.push(
+      textBlock(
+        "branch-summary",
+        "Conversation branch summary",
+        rec.branch.summary,
+        "user context on the target route",
       ),
     );
   const reply = rec.response;
@@ -157,11 +179,20 @@ export function receivedBlocks(rec: RequestRecord, saved?: RequestRecording): Bo
         ...textBlock(
           `execution-${callId}`,
           `${group ? "Execution result" : `${execution.event.name} · execution result`} · ${state}`,
-          execution.event.content,
+          contentText(execution.event.content, { images: true }),
           `${callId} · ${state} · ${fmtMs(execution.event.durationMs)} · execution #${execution.index} · call event #${execution.event.callEvent}${pending ? " · model result pending" : ""}`,
         ),
         ...(group && { group }),
       });
+      if (execution.event.details !== undefined)
+        blocks.push({
+          ...textBlock(
+            `details-${callId}`,
+            "Execution details",
+            JSON.stringify(execution.event.details, null, 2),
+          ),
+          ...(group && { group }),
+        });
       executions.delete(callId);
     }
     const output = outputs.get(callId);
@@ -184,7 +215,7 @@ export function receivedBlocks(rec: RequestRecord, saved?: RequestRecording): Bo
       ...textBlock(
         `model-${result.callId}`,
         `${group ? "Result for model" : `${result.name} · model result`} · ${state}`,
-        result.content,
+        contentText(result.content, { images: true }),
         `${result.callId} · ${state} · available to later requests${result.executionEvent === undefined ? " · No execution reference recorded" : ` · execution #${result.executionEvent}`}`,
       ),
       ...(group && { group }),
@@ -290,7 +321,7 @@ export function receivedBlocks(rec: RequestRecord, saved?: RequestRecording): Bo
         `capture ${attempt.state}`,
       ),
     );
-  const usage = reply?.usage ?? rec.compaction?.usage;
+  const usage = requestUsage(rec);
   if (usage)
     blocks.push(
       textBlock(
@@ -298,6 +329,23 @@ export function receivedBlocks(rec: RequestRecord, saved?: RequestRecording): Bo
         "Usage · reported by provider",
         JSON.stringify(usage, null, 2),
         `${usage.inputTokens} input · ${usage.outputTokens} output tokens`,
+      ),
+    );
+  if (rec.usage && !usage)
+    blocks.push(
+      textBlock(
+        "usage-missing",
+        "Individual usage not provided",
+        "The provider returned without usage for this request.",
+      ),
+    );
+  if (rec.compaction?.usage)
+    blocks.push(
+      textBlock(
+        "operation-usage",
+        "Compaction operation total (known usage)",
+        JSON.stringify(rec.compaction.usage, null, 2),
+        "Combined known operation usage; not the usage of this individual request.",
       ),
     );
   if (!saved?.attempts?.length)

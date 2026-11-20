@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { createTuiApp } from "../cli/tui-app.js";
 import { createProvider, loadConfig, resolveApiKey, resolveModel } from "../src/config.js";
 import { llmSummarize } from "../src/compaction.js";
+import { MODEL_SUMMARY_REFERENCE } from "../src/compaction-presets.js";
 import { EventLog } from "../src/log.js";
 import { ansiToHtmlDocument } from "../tests/helpers/ansi-html.js";
 import { VirtualTerminal } from "../tests/helpers/virtual-terminal.js";
@@ -44,6 +45,8 @@ try {
     provider,
     tools: buildTools(),
     compaction,
+    compactionName: "llm",
+    startupSettings: MODEL_SUMMARY_REFERENCE.values,
     reserveTokens: RESERVE,
     info: { model: r.model, providerName: r.providerName, sessionFile },
     systemPrompt: "你是一个在用户机器上工作的编程助手。工作目录即当前目录。",

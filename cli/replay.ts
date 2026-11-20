@@ -7,7 +7,7 @@
 
 import { contextBreakdown } from "../src/context.js";
 import { EventLog } from "../src/log.js";
-import { deriveMessages, requestMessages } from "../src/messages.js";
+import { deriveMessages, requestInput } from "../src/messages.js";
 import { systemAt } from "../src/system-prompt.js";
 import {
   COMPACTION_SECTIONS,
@@ -57,8 +57,13 @@ if (requestFlag >= 0) {
   console.log(
     `\n${saved?.input ? "saved adapter input" : "input reconstructed from events"} for request #${n}:`,
   );
+  const input = saved?.input ?? requestInput(log.events, rec.index);
+  if (input.native)
+    console.log(
+      `Native window · ${input.native.output.length} items · token size unknown\n${JSON.stringify(input.native, null, 2)}`,
+    );
   for (const l of sentLines(
-    saved?.input?.messages ?? requestMessages(log.events, rec.index),
+    input.messages,
     false,
     systemAt(
       log.events,
@@ -90,8 +95,13 @@ if (compactionFlag >= 0) {
           at: rec.event.at,
           coveredIndices: changes.covered.map((source) => source.event),
           coveredTokens: changes.coveredTokens,
-          summaryTokens: rec.summaryTokens,
-          ratio: changes.coveredTokens > 0 ? rec.summaryTokens / changes.coveredTokens : null,
+          summaryTokens: rec.event.native ? null : rec.summaryTokens,
+          ratio:
+            !rec.event.native && changes.coveredTokens > 0
+              ? rec.summaryTokens / changes.coveredTokens
+              : null,
+          native: rec.event.native ?? null,
+          priorNative: changes.priorNative ?? null,
           covered: changes.covered.map((source) => source.message),
           summary: rec.event.summary ?? null,
           clearedIndices: changes.cleared.map((source) => source.event),
@@ -121,8 +131,11 @@ if (flags.includes("--messages")) {
 
 console.log(`\n${"─".repeat(72)}`);
 const b = contextBreakdown(log.events, Number(process.env.CLAROOK_CONTEXT_WINDOW ?? 131072));
+if (b.size.basis === "unknown") console.log("Native context size unknown");
 console.log(
-  `known message text (est. ${b.estimatedTokens} tok, ${Math.round(b.usedShare * 100)}% of window):`,
+  b.nativeItems !== undefined
+    ? `known message text (est. ${b.estimatedTokens} tok; opaque native window excluded):`
+    : `known message text (est. ${b.estimatedTokens} tok, ${Math.round(b.usedShare * 100)}% of window):`,
 );
 console.log(
   "Tool definitions unavailable for the current projection. Images, opaque blocks and provider framing are not estimated.",

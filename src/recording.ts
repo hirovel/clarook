@@ -347,8 +347,20 @@ export class Recording {
   /** 新分叉只复制继承事件引用的正文;不读取无关文件,不改事件中的引用或下标。 */
   copyAttachments(events: readonly AgentEvent[], source?: Recording): void {
     const refs = new Map<string, ContentRef>();
+    const gaps = new Map<string, number>();
+    const remember = (ref: ContentRef | undefined) => {
+      if (ref) refs.set(ref.file, { ...refs.get(ref.file), ...ref });
+    };
     for (const event of events) {
+      if (event.type === "tool/executed" && event.output)
+        remember({ label: `${event.name} original output`, ...event.output });
       if (event.type !== "ext/event") continue;
+      if (event.source === "recording" && event.kind === "body/gap") {
+        const ref = event.payload.ref as ContentRef | undefined;
+        remember(ref);
+        if (ref?.missingFrom !== undefined)
+          gaps.set(ref.file, Math.min(gaps.get(ref.file) ?? Infinity, ref.missingFrom));
+      }
       const keys =
         event.source === "recording"
           ? ["input", "sent", "received", "output"]
@@ -359,12 +371,15 @@ export class Recording {
               : [];
       for (const key of keys) {
         const ref = event.payload[key] as ContentRef | undefined;
-        if (ref) refs.set(ref.file, ref);
+        remember(ref);
       }
     }
     if (refs.size && !source)
-      throw new Error("Forking recorded history requires its source recording");
-    for (const ref of refs.values()) source?.copy(ref, this);
+      throw new Error("Copying recorded history requires its source recording");
+    for (const ref of refs.values()) {
+      const missingFrom = Math.min(ref.missingFrom ?? Infinity, gaps.get(ref.file) ?? Infinity);
+      source?.copy(missingFrom === Infinity ? ref : { ...ref, missingFrom }, this);
+    }
     this.flush();
     if (this.error) throw new Error(this.error);
   }

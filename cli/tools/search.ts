@@ -5,6 +5,7 @@ import { basename, dirname, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { Type } from "@sinclair/typebox";
 import { rgPath } from "@vscode/ripgrep";
+import { textResult } from "../../src/tool-result.js";
 import { defineTool, described } from "../../src/tools.js";
 import { capLineLength } from "./truncate.js";
 
@@ -177,10 +178,10 @@ export function createGrepTool(opts: { maxResults?: number; cwd?: string } = {})
           return true;
         },
       );
-      if (shown.length === 0) return "(no matches)";
-      return (
+      if (shown.length === 0) return textResult("(no matches)");
+      return textResult(
         shown.join("\n") +
-        (more ? `\n[showing first ${maxResults} results; more exist; narrow the search]` : "")
+          (more ? `\n[showing first ${maxResults} results; more exist; narrow the search]` : ""),
       );
     },
   });
@@ -213,7 +214,9 @@ export function createGlobTool(cwd = process.cwd()) {
       const files = paths.filter((path) => re.test(path));
       files.sort();
       if (files.length === 0)
-        return scanLimited ? "(no matches in first 20000 files; scan incomplete)" : "(no matches)";
+        return textResult(
+          scanLimited ? "(no matches in first 20000 files; scan incomplete)" : "(no matches)",
+        );
       const shown = files.slice(0, 500);
       if (files.length > 500) ctx.output?.write(files.join("\n"));
       const saved = ctx.output?.path
@@ -221,12 +224,12 @@ export function createGlobTool(cwd = process.cwd()) {
           ? `; recorded ${files.length} scanned matches: ${ctx.output.path}`
           : `; recording incomplete from byte ${ctx.output.ref.missingFrom}: ${ctx.output.path}`
         : "; narrow the pattern to see more";
-      return (
+      return textResult(
         shown.join("\n") +
-        (files.length > 500
-          ? `\n[showing first 500 of ${files.length} scanned matches${saved}]`
-          : "") +
-        (scanLimited ? "\n[scan stopped at 20000 files; results may be incomplete]" : "")
+          (files.length > 500
+            ? `\n[showing first 500 of ${files.length} scanned matches${saved}]`
+            : "") +
+          (scanLimited ? "\n[scan stopped at 20000 files; results may be incomplete]" : ""),
       );
     },
   });

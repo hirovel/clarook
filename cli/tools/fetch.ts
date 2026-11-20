@@ -2,6 +2,7 @@
 // 不用小模型摘要:模型看到的就是页面,结果按 read 同一套截断策略分页。
 // 会话内缓存 15 分钟(分页续读不重下);GitHub blob 改写成 raw;Cloudflare 403 用浏览器 UA 重试一次。
 import { Type } from "@sinclair/typebox";
+import { textResult } from "../../src/tool-result.js";
 import { defineTool, described } from "../../src/tools.js";
 import { htmlToText } from "./html.js";
 import { capLineLength, keepHead, type TruncationPolicy } from "./truncate.js";
@@ -284,7 +285,7 @@ export function createFetchTool(opts: FetchToolOptions = {}) {
         if (fetched.status < 400 && !fetched.cut) cachePut(key, fetched);
       }
       if (cached || fetched.notes.includes("cross-host redirect")) ctx.output?.write(fetched.text);
-      if (fetched.notes.includes("cross-host redirect")) return fetched.text;
+      if (fetched.notes.includes("cross-host redirect")) return textResult(fetched.text);
 
       let body: string;
       if (args.raw) body = fetched.text;
@@ -342,9 +343,11 @@ export function createFetchTool(opts: FetchToolOptions = {}) {
           ? `\n[${sourceLabel}: ${ctx.output.path}]`
           : "";
       if (!t.truncated && start - 1 + slice.length >= lines.length)
-        return `${head}\n\n${t.text}${source}`;
+        return textResult(`${head}\n\n${t.text}${source}`);
       const shown = t.text.split("\n").length;
-      return `${head}\n\n${t.text}\n[${t.note ?? "truncated"}; page has ${lines.length} lines, continue with offset=${start + shown}]${source}`;
+      return textResult(
+        `${head}\n\n${t.text}\n[${t.note ?? "truncated"}; page has ${lines.length} lines, continue with offset=${start + shown}]${source}`,
+      );
     },
   });
 }

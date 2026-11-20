@@ -6,6 +6,8 @@
 //   --slow MS             每次 tools/call 延迟
 //   --list-changed        legacy:第一次 tools/call 后推送 notifications/tools/list_changed,之后多一个工具 t_new
 //   --crash-after N       第 N 次 tools/call 后退出进程
+//   --resources           声明资源,提供列表、模板、图文与错误结果
+//   --no-tools            不声明工具,tools/list 返回 method-not-found
 // 同一套逻辑也给 HTTP 测试用:import { createLogic } 后自己挂 node:http。
 import { createInterface } from "node:readline";
 
@@ -36,6 +38,13 @@ export function createLogic(opts = {}) {
       description: "Protocol error",
       inputSchema: { type: "object", properties: {} },
     },
+    ...(opts.resources
+      ? ["read", "resources_read"].map((name) => ({
+          name,
+          description: `Remote ${name}`,
+          inputSchema: { type: "object" },
+        }))
+      : []),
     ...(extra
       ? [
           {
@@ -64,7 +73,10 @@ export function createLogic(opts = {}) {
       return [
         ok(id, {
           supportedVersions: [MODERN],
-          capabilities: { tools: {} },
+          capabilities: {
+            ...(!opts.noTools && { tools: {} }),
+            ...(opts.resources && { resources: {} }),
+          },
           instructions: "fake server",
           _meta: { "io.modelcontextprotocol/serverInfo": { name: "fake", version: "1.0" } },
         }),
@@ -75,7 +87,10 @@ export function createLogic(opts = {}) {
       return [
         ok(id, {
           protocolVersion: LEGACY,
-          capabilities: { tools: { listChanged: true } },
+          capabilities: {
+            ...(!opts.noTools && { tools: { listChanged: true } }),
+            ...(opts.resources && { resources: {} }),
+          },
           serverInfo: { name: "fake-legacy", version: "0.9" },
         }),
       ];
@@ -84,12 +99,54 @@ export function createLogic(opts = {}) {
     if (era === "modern" && meta(params) !== MODERN)
       return [err(id, -32602, "missing or wrong _meta protocolVersion")];
     if (method === "tools/list") {
+      if (opts.noTools) return [err(id, -32601, "tools not supported")];
       const all = tools();
       if (!page) return [ok(id, { tools: all })];
       const start = Number(params?.cursor ?? 0);
       const slice = all.slice(start, start + page);
       const next = start + page < all.length ? String(start + page) : undefined;
       return [ok(id, { tools: slice, ...(next !== undefined && { nextCursor: next }) })];
+    }
+    if (opts.resources && method === "resources/list") {
+      const cursor = params?.cursor;
+      if (cursor !== undefined && cursor !== "" && cursor !== " padded ")
+        return [err(id, -32602, "cursor was changed")];
+      const pageName = cursor === undefined ? "first" : cursor === "" ? "second" : "last";
+      return [
+        ok(id, {
+          resources: [{ uri: `fixture://${pageName}`, name: pageName }],
+          ...(cursor === undefined
+            ? { nextCursor: "" }
+            : cursor === ""
+              ? { nextCursor: " padded " }
+              : {}),
+        }),
+      ];
+    }
+    if (opts.resources && method === "resources/templates/list")
+      return [
+        ok(id, { resourceTemplates: [{ uriTemplate: "fixture://{name}", name: "By name" }] }),
+      ];
+    if (opts.resources && method === "resources/read") {
+      const uri = params?.uri;
+      if (uri === "fixture://missing") return [err(id, -32602, "resource not found")];
+      if (uri === "fixture://interaction")
+        return [ok(id, { resultType: "input_required", inputRequests: [] })];
+      if (uri === "fixture://invalid") return [ok(id, { contents: [{ uri, text: 42 }] })];
+      return [
+        ok(id, {
+          contents: [
+            { uri, text: "Resource text before image" },
+            {
+              uri: `${uri}/image`,
+              mimeType: "image/png",
+              blob: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGk0AAAAASUVORK5CYII=",
+            },
+            { uri: `${uri}/pdf`, mimeType: "application/pdf", blob: "JVBERg==" },
+            { uri, text: "Resource text after image" },
+          ],
+        }),
+      ];
     }
     if (method === "tools/call") {
       calls++;
@@ -119,6 +176,8 @@ export function createLogic(opts = {}) {
         });
       if (name === "echo")
         return respond({ content: [{ type: "text", text: `echo: ${args.text}` }] });
+      if (opts.resources && (name === "read" || name === "resources_read"))
+        return respond({ content: [{ type: "text", text: `remote ${name}` }] });
       if (/^t\d+$|^t_new$/.test(name))
         return respond({
           content: [{ type: "text", text: `${name} got ${JSON.stringify(args)}` }],
@@ -141,6 +200,8 @@ function parseArgs(argv) {
     else if (a === "--slow") o.slow = Number(argv[++i]);
     else if (a === "--list-changed") o.listChanged = true;
     else if (a === "--crash-after") o.crashAfter = Number(argv[++i]);
+    else if (a === "--resources") o.resources = true;
+    else if (a === "--no-tools") o.noTools = true;
   }
   return o;
 }
@@ -165,7 +226,8 @@ if (process.argv[1] && /mcp-server\.mjs$/.test(process.argv[1])) {
     const reply = () => {
       for (const m of handle(msg, send)) send(m);
     };
-    if (opts.slow && msg.method === "tools/call") setTimeout(reply, opts.slow);
+    if (opts.slow && (msg.method === "tools/call" || msg.method === "resources/read"))
+      setTimeout(reply, opts.slow);
     else reply();
   });
   rl.on("close", () => process.exit(0));

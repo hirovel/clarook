@@ -1,26 +1,40 @@
-// subagent:可选装能力。内核任何模块都不引用本文件;组装者按需 import 并挂成一个工具。
+// subagent:可选装能力。组装者按需挂task工具;Agent用类型引用连接同一个运行owner。
 // 子 agent = 同一内核的递归实例化:独立事件日志、独立会话文件,replay 与构成投影零改动可用。
-import { existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readdirSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { type Static, type TSchema, Type } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
-import { Agent } from "./agent.js";
+import { Agent, type AgentOptions, type QueueMode } from "./agent.js";
 import { outsideCwd, ruleMatches } from "./approval.js";
-import { changeContext } from "./context-edit.js";
 import { type AgentEvent, now } from "./events.js";
+import { history } from "./history.js";
+import { jsonSnapshot } from "./json-snapshot.js";
 import { EventLog } from "./log.js";
 import {
   type ApprovePolicy,
   allowAll,
-  type CompactionConfig,
+  HOOK_CANCELLED,
   maxSteps,
   type TurnDeps,
+  waitForHook,
 } from "./loop.js";
-import { editState } from "./messages.js";
-import type { Provider } from "./provider.js";
+import { composeContext, editState } from "./messages.js";
+import {
+  assertNativeSource,
+  type ModelResolveRequest,
+  type PreparedModel,
+  prepareModel,
+  type ResolvedModel,
+} from "./model.js";
+import { EFFORT_LEVELS, type EffortLevel } from "./provider.js";
 import { errorMessage } from "./providers/errors.js";
 import { recordUnresolvedCalls } from "./recovery.js";
+import { identifyNewSession } from "./session-identity.js";
+import type { SessionLogOwner } from "./session-log-owner.js";
 import { type SystemPrompt, systemAt } from "./system-prompt.js";
 import type { AfterToolCall, BeforeToolCall } from "./tool-execution.js";
+import { contentText, type ToolResult, textResult } from "./tool-result.js";
 import {
   composeDescription,
   type DescriptionParts,
@@ -34,6 +48,7 @@ import {
 export type ParentSnapshot = {
   events: readonly AgentEvent[];
   system: SystemPrompt;
+  /** 发起 task 调用的父实际模型,尚未解析的子模型不进入scope。 */
   model: string;
 };
 
@@ -59,8 +74,8 @@ export function taskOnly(system?: SystemPrompt): ContextScope {
 export function fork(): ContextScope {
   return ({ events }) => {
     let cut = events.length;
-    for (let i = events.length - 1; i >= 0; i--) {
-      if (events[i]?.type === "assistant/message") {
+    for (const [i, event] of history(events).entries(true)) {
+      if (event.type === "assistant/message") {
         cut = i;
         break;
       }
@@ -77,7 +92,7 @@ export function userMessagesOnly(): ContextScope {
   return ({ events, system }) => {
     const { edits, dropped } = editState(events);
     const inherited: AgentEvent[] = [];
-    for (const [index, event] of events.entries()) {
+    for (const [index, event] of history(events).entries()) {
       if (event.type === "session/start") inherited.push({ ...event, system });
       else if (event.type === "user/message" && !dropped.has(index))
         inherited.push({ ...event, text: edits.get(index)?.content ?? event.text });
@@ -117,7 +132,7 @@ export type SubagentType = {
   system?: string;
   /** 工具子集(按名);不给就是父的全部工具。 */
   tools?: string[];
-  /** 模型名;不给就用父的。需要组装者提供 providerFor。 */
+  /** 模型名;不给就用父的。需要组装者提供 modelFor。 */
   model?: string;
   /** 缺省范围;父模型调用时传 scope 可覆盖。 */
   scope?: string;
@@ -165,16 +180,27 @@ export function childApprove(
 // ---------- 运行方式槽:子怎么跑 ----------
 
 export type SubagentRequest = {
+  bindAgent?: (agent: Agent, resumed: boolean) => void;
+  resumed?: boolean;
+  beforeCompaction?: AgentOptions["beforeCompaction"];
+  onCompaction?: AgentOptions["onCompaction"];
+  onRun?: AgentOptions["onRun"];
+  steeringMode?: QueueMode;
+  followUpMode?: QueueMode;
+  onContinuationError: (error: unknown) => void;
+  active?: () => boolean;
   task: string;
   /** 调用方准备并持有的子日志;runner只借用,不创建或释放。 */
   log: EventLog;
-  provider: Provider;
+  model: PreparedModel;
+  effort?: EffortLevel;
   tools: Tool[];
   signal: AbortSignal;
   slots?: TurnDeps["slots"];
-  compaction?: CompactionConfig;
   /** 子的名字(审批提示与日志显示用)。 */
   agent?: string;
+  /** 任务树由外层持有,runner只借用。 */
+  sessions?: TaskSessions;
   /** 子日志一创建就交出去(界面据此实时订阅)。runner 实现应在开跑前调用。 */
   onLog?: (log: EventLog) => void;
 };
@@ -185,7 +211,7 @@ export type ChildStatus = "running" | "completed" | "partial" | "stopped";
 /** 交给界面的子 agent 信息:子只是另一个数组,界面拿到日志即可订阅。 */
 export type ChildInfo = {
   log: EventLog;
-  /** 子的 id(sub-N),续聊与会话文件名都用它。 */
+  /** 子的独立身份,续聊与会话文件名共用;不承担显示序号。 */
   id: string;
   task: string;
   /** 首次派发的上下文来源;续聊不重新应用范围槽。 */
@@ -199,6 +225,8 @@ export type ChildInfo = {
   index: number;
   /** 运行状态,由 task 工具在结束时更新;界面按它画头部。 */
   state: { status: ChildStatus; reason?: string };
+  run?: string;
+  background?: boolean;
 };
 
 /** 返回契约:最终文本 + 完成状态 + 深挖句柄。所有 runner 实现必须产出同一形态。 */
@@ -215,30 +243,79 @@ export type SubagentRunner = (req: SubagentRequest) => Promise<SubagentResult>;
 /** 进程内递归实例化:子就是另一个 Agent。 */
 export const inProcessRunner: SubagentRunner = async (req) => {
   const log = req.log;
+  if (req.model.virtual)
+    throw new Error(`Sub-agent model ${req.model.modelLocator} must be resolved before execution.`);
   req.onLog?.(log);
   if (req.signal.aborted)
     return { text: "", status: "partial", ...(log.path && { sessionPath: log.path }) };
 
+  const continuationFailures: unknown[] = [];
   const agent = new Agent({
+    ...(req.sessions && { tasks: req.sessions }),
+    onContinuationError: (error) => {
+      continuationFailures.push(error);
+      req.onContinuationError(error);
+    },
+    active: () => !req.signal.aborted && req.active?.() !== false,
     log,
-    provider: req.provider,
+    provider: req.model.provider,
+    resolveModel: () => ({
+      ...req.model,
+      ...(req.effort !== undefined && { effort: req.effort }),
+    }),
+    ...(req.effort !== undefined && { effort: req.effort }),
     tools: req.tools,
     ...(req.slots && { slots: req.slots }),
-    ...(req.compaction && { compaction: req.compaction }),
+    ...(req.model.compaction && { compaction: req.model.compaction }),
+    ...(req.beforeCompaction && { beforeCompaction: req.beforeCompaction }),
+    ...(req.onCompaction && { onCompaction: req.onCompaction }),
+    ...(req.onRun && { onRun: req.onRun }),
+    ...(req.steeringMode && { steeringMode: req.steeringMode }),
+    ...(req.followUpMode && { followUpMode: req.followUpMode }),
     ...(req.agent && { agent: req.agent }),
   });
   const onAbort = () => agent.interrupt();
   req.signal.addEventListener("abort", onAbort, { once: true });
+  let failed = false;
+  let primaryError: unknown;
+  let result!: Omit<SubagentResult, "text">;
   try {
+    req.bindAgent?.(agent, req.resumed ?? false);
     const outcome = await agent.prompt(req.task);
-    const text = lastAssistantText(log.events);
     const path = log.path ? { sessionPath: log.path } : {};
-    if (outcome === "idle") return { text, status: "completed", ...path };
-    if (outcome === "aborted") return { text, status: "partial", ...path };
-    return { text, status: "stopped", reason: outcome.stopped, ...path };
+    result =
+      outcome === "idle"
+        ? { status: "completed", ...path }
+        : outcome === "aborted"
+          ? { status: "partial", ...path }
+          : { status: "stopped", reason: outcome.stopped, ...path };
+  } catch (error) {
+    failed = true;
+    primaryError = error;
+  }
+  try {
+    await agent.waitForIdle();
+    await req.sessions?.waitForIdle();
+  } catch (error) {
+    if (failed && error !== primaryError)
+      primaryError = new AggregateError(
+        [primaryError, error],
+        "Sub-agent execution and cleanup failed",
+      );
+    else if (!failed) primaryError = error;
+    failed = true;
   } finally {
     req.signal.removeEventListener("abort", onAbort);
   }
+  for (const error of continuationFailures) {
+    if (!failed) {
+      failed = true;
+      primaryError = error;
+    } else if (error !== primaryError)
+      primaryError = new AggregateError([primaryError, error], "Sub-agent activities failed");
+  }
+  if (failed) throw primaryError;
+  return { ...result, text: lastAssistantText(log.events) };
 };
 
 function lastAssistantText(events: readonly AgentEvent[]): string {
@@ -252,9 +329,12 @@ function lastAssistantText(events: readonly AgentEvent[]): string {
 // ---------- task 工具:把上面的槽组装成一个模型可调用的能力 ----------
 
 export type TaskToolOptions = {
-  provider: Provider | (() => Provider);
-  /** 可重新解析的实际模型定位符;多供应商宿主须提供 provider/model,不能只给裸模型名。 */
-  modelLocator?: string | (() => string);
+  steeringMode?: QueueMode | (() => QueueMode);
+  followUpMode?: QueueMode | (() => QueueMode);
+  onContinuationError: (error: unknown) => void;
+  active?: () => boolean;
+  /** 可重新解析的模型定位符与本次实际执行预算一起交付。 */
+  model: ResolvedModel | (() => ResolvedModel);
   /** 每次派发装配自己的资源,结束时释放。数组适用于无状态的内核工具。 */
   tools: Tool[] | ((log: EventLog) => Promise<ChildTools>);
   runner?: SubagentRunner;
@@ -264,7 +344,10 @@ export type TaskToolOptions = {
   types?: SubagentTypeRegistry;
   defaultType?: string;
   /** 解析模型选择与实际定位符;续聊用首次定位符查找,不能再按裸模型名改选供应商。 */
-  providerFor?: (model: string) => { provider: Provider; modelLocator: string };
+  modelFor?: (
+    model: string,
+    request: ModelResolveRequest,
+  ) => ResolvedModel | Promise<ResolvedModel>;
   /** 给了就要求子以符合此 schema 的 JSON 收尾,并校验后随结果返回。 */
   outputSchema?: TSchema;
   /** 嵌套深度:1(缺省)= 子没有 task 工具;2 = 子有,孙没有。续聊保留首次剩余层数,当前不足则报错。 */
@@ -281,7 +364,6 @@ export type TaskToolOptions = {
   cwd?: string;
   /** 子每次运行的步数上限缺省;类型可覆盖,再沿用父的数值限制。不是累计预算。 */
   maxSteps?: number;
-  compaction?: CompactionConfig;
   /** 子 agent 一开跑就通知:界面订阅子日志,实时显示。 */
   onChild?: (child: ChildInfo) => void;
   /** 观察所有层已准备好的日志;日志寿命仍归TaskSessions,不依赖界面是否展示。 */
@@ -290,6 +372,10 @@ export type TaskToolOptions = {
 
 export type ChildTools = {
   tools: Tool[];
+  bindAgent?: (agent: Agent, resumed: boolean) => void;
+  beforeCompaction?: AgentOptions["beforeCompaction"];
+  onCompaction?: AgentOptions["onCompaction"];
+  onRun?: AgentOptions["onRun"];
   /** 工厂为这个子日志创建的前置函数;缺省表示该实例没有,不回退父工厂闭包。 */
   beforeToolCall?: BeforeToolCall;
   /** 后置函数与工具共用本实例资源;缺省同样不能回退父工厂闭包。 */
@@ -307,17 +393,22 @@ const IDENTITY_SCHEMA = Type.Object({
   type: Type.String(),
   scope: Type.String(),
   model: Type.String({ pattern: "\\S" }),
+  effort: Type.Optional(Type.Union(EFFORT_LEVELS.map((effort) => Type.Literal(effort)))),
   tools: Type.Array(Type.String(), { uniqueItems: true }),
   maxSteps: Type.Union([Type.Number(), Type.Null()]),
   remainingDepth: Type.Integer({ minimum: 0 }),
 });
-type ChildIdentity = Static<typeof IDENTITY_SCHEMA>;
+export type ChildIdentity = Static<typeof IDENTITY_SCHEMA>;
 
 function isIdentity(event: AgentEvent): event is Extract<AgentEvent, { type: "ext/event" }> {
   return event.type === "ext/event" && event.source === "subagent" && event.kind === "identity";
 }
 
-function childIdentity(log: EventLog, id: string): ChildIdentity {
+export function isSubagentLog(log: EventLog): boolean {
+  return log.events.some((event) => isIdentity(event) && event.payload?.inherited !== true);
+}
+
+export function childIdentity(log: EventLog, id: string): ChildIdentity {
   const own = log.events.filter((event) => isIdentity(event) && event.payload?.inherited !== true);
   const event = own[0];
   if (own.length !== 1 || !event || !isIdentity(event))
@@ -336,29 +427,346 @@ function childIdentity(log: EventLog, id: string): ChildIdentity {
 const DESCRIPTION: Omit<DescriptionParts, "suffix"> = {
   core:
     "Delegate a bounded subtask to a sub-agent that runs in its own context and returns only its final reply; its intermediate steps stay out of this conversation. " +
+    "Foreground runs wait for the final reply. Set background:true to keep working while it runs; its acknowledgement is not the result. The final report arrives automatically, so do not repeatedly poll. Use action status, wait or cancel with the exact run id only when needed. " +
     "The reply ends with the sub-agent id and its session log path; call task again with resume set to that id to give the same sub-agent a follow-up. " +
     "Follow-ups keep its original type, model, tool allowlist, delegation depth and per-run step limit; unavailable original resources cause an error. " +
     "A sub-agent stopped by a step limit returns its work so far and can be resumed the same way.",
   guidance:
     "Good for research, search and verification that reads a lot; not for edits that depend on decisions being made here. " +
     "The brief must state the goal, the expected output format, which tools and sources to use, and the boundary of the task; ask for large results to be written to a file and the path returned. " +
-    "Read the session log when you need details. The user does not see the sub-agent's reply: summarise what matters.",
+    "Read the session log when you need details. The user can inspect tasks and their replies; still summarise what matters in your final response.",
   rules:
     "NEVER delegate a lookup you can do with one read or grep call. NEVER redo work you delegated; use the result. " +
     "ALWAYS state in the brief whether the sub-agent should change files or only investigate.",
 };
 
+export type TaskRun = {
+  run: string;
+  id: string;
+  task: string;
+  scope: string;
+  type: string;
+  background: boolean;
+  /** 从父原事实派生,不是第二份投递状态。 */
+  reported: boolean;
+  status:
+    | "preparing"
+    | "running"
+    | "finalizing"
+    | "stopping"
+    | "completed"
+    | "partial"
+    | "stopped"
+    | "failed"
+    | "unknown";
+  startedAt: string;
+  endedAt?: string;
+  durationMs?: number;
+  reason?: string;
+  text?: string;
+  sessionPath?: string;
+  parentPath?: string;
+};
+
+/** 准备、执行和资源收尾都尚未交付终态;所有宿主共用这一分类。 */
+export function isActiveTask(run: Pick<TaskRun, "status">): boolean {
+  return ["preparing", "running", "finalizing", "stopping"].includes(run.status);
+}
+
+type OwnedRun = {
+  snapshot: TaskRun;
+  origin: number;
+  controller: AbortController;
+  completion: Promise<void>;
+  settled: boolean;
+  accepted: boolean;
+  child?: TaskSessions;
+  outcome?: SubagentResult["status"];
+};
+
 /** 一份会话及其子孙日志的持有者,跨工具重建复用;最终保存和释放由宿主政策决定。 */
 export class TaskSessions {
   private children = new Map<string, TaskSessions>();
+  private archived = new Map<string, TaskSessions>();
   private preparing = new Set<string>();
+  /** 仅供当前持有者展示;身份不由计数分配,重建持有者也不重新分配身份。 */
   private counter = 0;
+  private displayIndex = 0;
   private running = false;
+  private readonly root: TaskSessions;
+  private readonly runningTasks = new Map<string, OwnedRun>();
+  private readonly listeners = new Set<() => void>();
+  private maximum = 20;
+  private mode: "continue" | "notify" = "continue";
+  private attached?: { agent: Agent; ready?: () => boolean };
 
   constructor(
     readonly log: EventLog,
-    private retained?: (path: string) => EventLog | undefined,
-  ) {}
+    private retained?: Pick<SessionLogOwner, "findRetired" | "adopt" | "release">,
+    root?: TaskSessions,
+    private sourcePath: string | undefined = log.path,
+  ) {
+    this.root = root ?? this;
+    // 恢复只取得已有事实的持有权;绝不据start重跑任务。
+    if (!this.sourcePath) return;
+    const prefix = `${basename(this.sourcePath).replace(/\.jsonl$/, "")}-`;
+    let files: string[];
+    try {
+      files = readdirSync(dirname(this.sourcePath));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    for (const file of files) {
+      if (!file.startsWith(prefix) || !file.endsWith(".jsonl")) continue;
+      const id = file.slice(prefix.length, -6);
+      if (!/^sub-(?:\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(id)) continue;
+      const path = join(dirname(this.sourcePath), file);
+      const held = retained?.findRetired(path);
+      if (held) this.children.set(id, new TaskSessions(held, retained, this.root, path));
+      else this.archived.set(id, new TaskSessions(EventLog.load(path), retained, this.root, path));
+    }
+  }
+
+  configure(options: { maxConcurrent?: number; completion?: "continue" | "notify" }): void {
+    if (options.maxConcurrent !== undefined) {
+      if (!Number.isInteger(options.maxConcurrent) || options.maxConcurrent < 1)
+        throw new Error("Sub-agent concurrency must be a positive integer");
+      this.root.maximum = options.maxConcurrent;
+    }
+    if (options.completion !== undefined) this.root.mode = options.completion;
+    this.changed();
+  }
+
+  get completion(): "continue" | "notify" {
+    return this.root.mode;
+  }
+
+  get maxConcurrent(): number {
+    return this.root.maximum;
+  }
+
+  logFor(run: string): EventLog | undefined {
+    const live = this.find(run);
+    if (live?.child) return live.child.log;
+    return this.allKnown().find((owner) =>
+      owner.log.events.some((event) => event.type === "task/start" && event.run === run),
+    )?.log;
+  }
+
+  attach(agent: Agent, options: { ready?: () => boolean } = {}): void {
+    this.attached = { agent, ...options };
+  }
+
+  get ready(): boolean {
+    return this.attached?.ready?.() !== false;
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.root.listeners.add(listener);
+    return () => this.root.listeners.delete(listener);
+  }
+
+  private all(): TaskSessions[] {
+    return [this, ...Array.from(this.children.values()).flatMap((child) => child.all())];
+  }
+
+  private allKnown(): TaskSessions[] {
+    const children = new Map([...this.archived, ...this.children]);
+    return [this, ...Array.from(children.values()).flatMap((child) => child.allKnown())];
+  }
+
+  private changed(): void {
+    // 收尾、订阅和模型回调可能同步重入;唤醒在现有活动完成提交后再检查。
+    queueMicrotask(() => {
+      for (const owner of this.root.all()) owner.attached?.agent.backgroundChanged();
+      for (const listener of this.root.listeners) listener();
+    });
+  }
+
+  get busy(): boolean {
+    return this.all().some((owner) => [...owner.runningTasks.values()].some((run) => !run.settled));
+  }
+
+  get pendingReports(): boolean {
+    return this.all().some((owner) => owner.reportCandidates().length > 0);
+  }
+
+  runs(): TaskRun[] {
+    const runs = new Map<string, TaskRun>();
+    for (const owner of this.allKnown()) {
+      if (owner !== this) {
+        let identity: ChildIdentity;
+        try {
+          const event = owner.log.events.find(
+            (event) => isIdentity(event) && event.payload.inherited !== true,
+          );
+          if (!event || !isIdentity(event)) continue;
+          identity = childIdentity(owner.log, String(event.payload.id));
+        } catch {
+          continue;
+        }
+        for (const event of owner.log.events) {
+          if (event.type === "task/start" && event.id === identity.id) {
+            runs.set(event.run, {
+              run: event.run,
+              id: event.id,
+              task: event.task,
+              scope: event.scope,
+              type: event.agentType,
+              background: event.background,
+              reported: this.allKnown().some((parent) => parent.wasDelivered(event.run)),
+              status: "unknown",
+              startedAt: event.at,
+              ...(owner.sourcePath && { sessionPath: owner.sourcePath }),
+              ...(event.parentPath && { parentPath: event.parentPath }),
+              reason:
+                "No recorded outcome is available in this log snapshot. The task may have been interrupted or may be running elsewhere; no automatic retry was performed.",
+            });
+          } else if (event.type === "task/end" && event.id === identity.id) {
+            const run = runs.get(event.run);
+            if (run) {
+              const { reason: _old, ...base } = run;
+              runs.set(event.run, {
+                ...base,
+                status: event.status,
+                text: event.text,
+                endedAt: event.at,
+                durationMs: event.durationMs,
+                ...(event.reason && { reason: event.reason }),
+              });
+            }
+          }
+        }
+      }
+    }
+    // 先投影所有日志,最后覆盖尚由本进程持有的活动,不能把活run的start当旧unknown。
+    for (const owner of this.all())
+      for (const run of owner.runningTasks.values())
+        runs.set(run.snapshot.run, {
+          ...run.snapshot,
+          reported: owner.wasDelivered(run.snapshot.run),
+        });
+    return [...runs.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  }
+
+  private find(run: string): OwnedRun | undefined {
+    for (const owner of this.all()) {
+      const found = owner.runningTasks.get(run);
+      if (found) return found;
+    }
+  }
+
+  cancel(run: string): void {
+    const owned = this.find(run);
+    if (!owned) {
+      if (this.runs().some((item) => item.run === run)) return;
+      throw new Error(`Unknown task run "${run}"`);
+    }
+    if (owned.settled || owned.controller.signal.aborted) return;
+    owned.snapshot.status = "stopping";
+    owned.controller.abort();
+    owned.child?.stopAll();
+    this.changed();
+  }
+
+  stopAll(): void {
+    this.attached?.agent.pauseBackground();
+    for (const owner of this.all()) {
+      owner.attached?.agent.pauseBackground();
+      for (const run of owner.runningTasks.values()) this.cancel(run.snapshot.run);
+    }
+  }
+
+  async waitForIdle(): Promise<void> {
+    const failures: unknown[] = [];
+    while (true) {
+      const work = this.all().flatMap((owner) =>
+        [...owner.runningTasks.values()].filter((run) => !run.settled).map((run) => run.completion),
+      );
+      if (work.length) await Promise.all(work);
+      for (const owner of this.all()) {
+        try {
+          await owner.attached?.agent.waitForIdle();
+        } catch (error) {
+          if (!failures.includes(error)) failures.push(error);
+        }
+      }
+      // 等旧completion的期间仍可能登记父自动后继;子已结束不代表整树已空闲。
+      if (!this.busy && this.all().every((owner) => !owner.attached?.agent.running)) break;
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, "Task tree activities failed");
+  }
+
+  private wasDelivered(run: string): boolean {
+    return this.log.events.some((event, index) => {
+      if (event.type === "task/report") return event.run === run;
+      if (
+        event.type !== "tool/result" ||
+        event.name !== "task" ||
+        event.executionEvent === undefined ||
+        event.executionEvent >= index
+      )
+        return false;
+      const execution = this.log.events[event.executionEvent];
+      return (
+        execution?.type === "tool/executed" &&
+        execution.name === event.name &&
+        execution.callId === event.callId &&
+        execution.callEvent === event.callEvent &&
+        execution.details !== null &&
+        typeof execution.details === "object" &&
+        !Array.isArray(execution.details) &&
+        execution.details.importedRun === run
+      );
+    });
+  }
+
+  private reportCandidates(): OwnedRun[] {
+    return [...this.runningTasks.values()].filter(
+      (run) =>
+        run.snapshot.background &&
+        run.accepted &&
+        run.settled &&
+        !this.wasDelivered(run.snapshot.run),
+    );
+  }
+
+  /** 只在父自己的安全位置调用。执行终态不能直接改变父路线。 */
+  deliver(agent: Agent): number {
+    if (this.attached?.agent !== agent || !agent.active || !this.ready || agent.storagePaused)
+      return 0;
+    const route = history(this.log.events);
+    const dropped = editState(this.log.events).dropped;
+    let count = 0;
+    for (const run of this.reportCandidates()) {
+      if (!route.has(run.origin) || dropped.has(run.origin)) continue;
+      const snapshot = run.snapshot;
+      if (
+        snapshot.status === "unknown" ||
+        snapshot.status === "preparing" ||
+        snapshot.status === "running" ||
+        snapshot.status === "finalizing" ||
+        snapshot.status === "stopping"
+      )
+        continue;
+      this.log.append({
+        type: "task/report",
+        at: now(),
+        run: snapshot.run,
+        id: snapshot.id,
+        status: snapshot.status,
+        text: snapshot.reason
+          ? `${snapshot.reason}\n\nOutput so far:\n${snapshot.text || "No final reply was produced."}`
+          : snapshot.text || "No final reply was produced.",
+        ...(snapshot.sessionPath && { sessionPath: snapshot.sessionPath }),
+      });
+      count++;
+    }
+    if (count) this.changed();
+    return count;
+  }
 
   logs(): EventLog[] {
     return [this.log, ...Array.from(this.children.values()).flatMap((child) => child.logs())];
@@ -395,12 +803,30 @@ export class TaskSessions {
     const describe: DescriptionParts = { ...DESCRIPTION, suffix: registryText };
     const tool = defineTool({
       name: "task",
+      modelOnly: true,
       description: composeDescription(describe, "explain"),
       parameters: Type.Object({
-        task: Type.String({
-          description:
-            "The brief: goal, output format, tools and sources to use, boundary of the task",
-        }),
+        task: Type.Optional(
+          Type.String({
+            description:
+              "The brief: goal, output format, tools and sources to use, boundary of the task. Required for a new run or follow-up.",
+          }),
+        ),
+        background: Type.Optional(
+          Type.Boolean({
+            description:
+              "Return after preparation and keep this run working independently. Its final report is delivered automatically; do not repeatedly poll.",
+          }),
+        ),
+        action: Type.Optional(
+          Type.Union([Type.Literal("status"), Type.Literal("wait"), Type.Literal("cancel")]),
+        ),
+        run: Type.Optional(
+          Type.String({
+            description:
+              "Exact run id from a task acknowledgement; required for status, wait and cancel.",
+          }),
+        ),
         type: Type.Optional(
           Type.Union(
             typeNames.map((n) => Type.Literal(n)),
@@ -420,336 +846,622 @@ export class TaskSessions {
         resume: Type.Optional(
           Type.String({
             description:
-              "Id of a finished sub-agent (sub-N) to continue with this brief as a follow-up, keeping its history",
+              "Exact sub-agent id from an earlier task result; continue with this brief as a follow-up, keeping its history",
           }),
         ),
       }),
       async execute(args, ctx) {
-        const parentPath = parent.path;
-        const pathFor = (id: string) =>
-          parentPath ? `${parentPath.replace(/\.jsonl$/, "")}-${id}.jsonl` : undefined;
-        let id: string;
-        let log: EventLog | undefined;
-        let child: TaskSessions | undefined;
-        let opened = false;
-        const resumed = !!args.resume;
-        if (args.resume) {
-          id = args.resume;
-          if (preparing.has(id))
-            throw new Error(`Sub-agent ${id} is still preparing; wait for its result.`);
-          const known = children.get(id);
-          if (known?.running)
-            throw new Error(`Sub-agent ${id} is still running; wait for its result.`);
-          if (known) {
-            child = known;
-            log = known.log;
-          } else {
-            const path = pathFor(id);
-            if (!/^sub-\d+$/.test(id) || !path)
-              throw new Error(
-                `Unknown sub-agent id "${id}". Ids come from earlier task results in this session.`,
-              );
-            log = sessions.retained?.(path);
-            if (!log) {
-              if (!existsSync(path))
+        if (args.action) {
+          if (!args.run) throw new Error("An exact task run is required for this action");
+          if (args.action === "cancel") sessions.cancel(args.run);
+          const live = sessions.find(args.run);
+          if (args.action === "wait" && live && !live.settled)
+            await waitForRun(live.completion, ctx.signal);
+          const run = sessions.runs().find((run) => run.run === args.run);
+          if (!run) throw new Error(`Unknown task run "${args.run}"`);
+          const imported = args.action === "wait" && !isActiveTask(run) && run.status !== "unknown";
+          return {
+            ...textResult(taskStatusText(run, imported)),
+            ...(imported && { details: { importedRun: run.run } }),
+            ...(run.status === "failed" && { isError: true }),
+          };
+        }
+        const brief = args.task;
+        if (!brief?.trim()) throw new Error("A task brief is required");
+        if (args.run)
+          throw new Error("Use action with an exact run, or resume with a sub-agent id");
+        if (ctx.signal.aborted) throw new Error("Task preparation was interrupted");
+        const used = sessions.root
+          .all()
+          .reduce(
+            (count, owner) =>
+              count + [...owner.runningTasks.values()].filter((run) => !run.settled).length,
+            0,
+          );
+        if (used >= sessions.root.maximum)
+          throw new Error(
+            `Concurrent sub-agent limit reached (${sessions.root.maximum}); wait for an existing run to finish before starting another. Do not repeatedly retry.`,
+          );
+        const controller = new AbortController();
+        const parentAbort = () => controller.abort(ctx.signal.reason);
+        ctx.signal.addEventListener("abort", parentAbort, { once: true });
+        let resolveStarted!: () => void;
+        let rejectStarted!: (error: unknown) => void;
+        let resolveCompletion!: () => void;
+        const ready = new Promise<void>((resolve, reject) => {
+          resolveStarted = resolve;
+          rejectStarted = reject;
+        });
+        // 前台调用也可能准备失败,两个等待分支都明确接收错误。
+        void ready.catch(() => {});
+        let started = false;
+        const owned: OwnedRun = {
+          snapshot: {
+            run: `run-${randomUUID()}`,
+            id: args.resume ?? `sub-${randomUUID()}`,
+            task: brief,
+            scope: args.scope ?? defaultScope,
+            type: args.type ?? defaultType,
+            background: args.background === true,
+            reported: false,
+            status: "preparing",
+            startedAt: now(),
+            ...(parent.path && { parentPath: parent.path }),
+          },
+          origin: ctx.callEvent ?? history(parent.events).position,
+          controller,
+          completion: new Promise<void>((resolve) => {
+            resolveCompletion = resolve;
+          }),
+          settled: false,
+          accepted: false,
+        };
+        sessions.runningTasks.set(owned.snapshot.run, owned);
+        sessions.changed();
+        let value: ToolResult | undefined;
+        let failed = false;
+        let failure: unknown;
+        const perform = async (): Promise<ToolResult> => {
+          const parentPath = parent.path;
+          const pathFor = (id: string) =>
+            parentPath ? `${parentPath.replace(/\.jsonl$/, "")}-${id}.jsonl` : undefined;
+          let id: string;
+          let log: EventLog | undefined;
+          let child: TaskSessions | undefined;
+          let opened = false;
+          const resumed = !!args.resume;
+          if (args.resume) {
+            id = args.resume;
+            if (preparing.has(id))
+              throw new Error(`Sub-agent ${id} is still preparing; wait for its result.`);
+            const known = children.get(id);
+            if (known?.running)
+              throw new Error(`Sub-agent ${id} is still running; wait for its result.`);
+            if (known) {
+              child = known;
+              log = known.log;
+            } else {
+              const path = pathFor(id);
+              if (!/^sub-(?:\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(id) || !path)
                 throw new Error(
                   `Unknown sub-agent id "${id}". Ids come from earlier task results in this session.`,
                 );
-              log = EventLog.load(path, { attach: true });
-              opened = true;
+              log = sessions.retained?.findRetired(path);
+              if (!log) {
+                if (!existsSync(path))
+                  throw new Error(
+                    `Unknown sub-agent id "${id}". Ids come from earlier task results in this session.`,
+                  );
+                log = EventLog.load(path, { attach: true });
+                opened = true;
+              }
             }
-          }
-        } else {
-          // 会话恢复会重建工具实例,内存计数不能覆盖已经存在的子日志。
-          let path: string | undefined;
-          do {
-            sessions.counter += 1;
-            id = `sub-${sessions.counter}`;
-            path = pathFor(id);
-          } while (children.has(id) || (path && (existsSync(path) || sessions.retained?.(path))));
-        }
-
-        let resources: ChildTools | undefined;
-        let info: ChildInfo | undefined;
-        let record: TaskSessions | undefined;
-        let res: SubagentResult;
-        preparing.add(id);
-        try {
-          if (log) {
-            child ??= new TaskSessions(log, sessions.retained);
-            children.set(id, child);
-          }
-          const identity = resumed && log ? childIdentity(log, id) : undefined;
-          if (identity && args.type !== undefined && args.type !== identity.type)
-            throw new Error(
-              `Sub-agent ${id} was created with type "${identity.type}"; it cannot resume as "${args.type}".`,
-            );
-          const typeName = identity?.type ?? args.type ?? defaultType;
-          const type = identity ? undefined : types[typeName];
-          if (!identity && !type)
-            throw new Error(
-              `Unknown sub-agent type "${typeName}"; one of: ${typeNames.join(", ")}`,
-            );
-          const scopeName = identity?.scope ?? args.scope ?? type?.scope ?? defaultScope;
-          const entry = scopes[scopeName];
-          if (!identity && !entry)
-            throw new Error(`Unknown scope "${scopeName}"; one of: ${scopeNames.join(", ")}`);
-
-          let provider = typeof opts.provider === "function" ? opts.provider() : opts.provider;
-          let modelLocator =
-            (typeof opts.modelLocator === "function" ? opts.modelLocator() : opts.modelLocator) ??
-            provider.model;
-          const requestedModel = identity?.model ?? type?.model;
-          if (requestedModel !== undefined) {
-            if (opts.providerFor) {
-              const selected = opts.providerFor(requestedModel);
-              if (identity && selected.modelLocator !== requestedModel)
-                throw new Error(
-                  `Sub-agent ${id} requires model ${requestedModel}, but lookup returned ${selected.modelLocator}.`,
-                );
-              provider = selected.provider;
-              modelLocator = selected.modelLocator;
-            } else if (requestedModel !== modelLocator) {
-              if (identity)
-                throw new Error(
-                  `Sub-agent ${id} requires model ${requestedModel}, but it is unavailable.`,
-                );
-              if (requestedModel !== provider.model)
-                throw new Error(
-                  `Sub-agent type "${typeName}" asks for model ${requestedModel}, but no provider lookup is configured.`,
-                );
-            }
-          }
-          if (!modelLocator.trim())
-            throw new Error(`Sub-agent ${id} requires a non-empty model locator.`);
-          if (!Number.isFinite(depth) || !Number.isFinite(level))
-            throw new Error(`Sub-agent ${id} requires a finite delegation depth.`);
-          // 递归每次递增一层;ceil 保留有限小数 depth 的原有 level < depth 行为。
-          const availableDepth = Math.max(0, Math.ceil(depth - level));
-          if (identity && identity.remainingDepth > availableDepth)
-            throw new Error(
-              `Sub-agent ${id} requires delegation depth ${identity.remainingDepth}, but only ${availableDepth} is available.`,
-            );
-          const inherited = parentSlots() ?? {};
-          const limit = identity
-            ? identity.maxSteps
-            : (type?.maxSteps ?? opts.maxSteps ?? inherited.termination?.maxSteps ?? null);
-          if (limit !== null && !Number.isFinite(limit))
-            throw new Error(
-              `Sub-agent ${id} requires a finite step limit; received ${String(limit)}.`,
-            );
-          const slots: NonNullable<TurnDeps["slots"]> = {
-            ...inherited,
-            approve: childApprove(opts.approval, inherited.approve, cwd),
-            ...(limit !== null && { termination: maxSteps(limit) }),
-            // 首轮无数值限制时,续聊不能从新父模型重新继承一个步数限制。
-            ...(identity &&
-              limit === null &&
-              inherited.termination?.maxSteps !== undefined && {
-                termination: () => null,
-              }),
-          };
-          const compaction = opts.compaction && { ...opts.compaction };
-          if (!log) {
-            const start = (entry as ScopeEntry)
-              .scope({
-                events: parent.events,
-                system: systemAt(parent.events) ?? "",
-                model: provider.model,
-              })
-              .map((event) =>
-                // 保留下标与上下文引用,只标记复制来的身份,不把祖先当成本子。
-                isIdentity(event)
-                  ? { ...event, payload: { ...event.payload, inherited: true } }
-                  : event,
-              );
-            const path = pathFor(id);
-            log = EventLog.create(start, {
-              ...(path && { filePath: path }),
-              ...(parent.recording && { sourceRecording: parent.recording }),
-            });
-            opened = true;
-            child = new TaskSessions(log, sessions.retained);
-            children.set(id, child);
-            const systemTarget = log.events.findIndex((event) => event.type === "session/start");
-            if (type?.system !== undefined && systemTarget >= 0)
-              changeContext(log, {
-                type: "set-system",
-                target: systemTarget,
-                value: type.system,
-              });
-          }
-          const childLog = log;
-          resources = Array.isArray(opts.tools)
-            ? { tools: opts.tools, dispose: async () => {} }
-            : await opts.tools(childLog);
-          if (!Array.isArray(opts.tools)) {
-            delete slots.beforeToolCall;
-            delete slots.afterToolCall;
-            if (resources.beforeToolCall) slots.beforeToolCall = resources.beforeToolCall;
-            if (resources.afterToolCall) slots.afterToolCall = resources.afterToolCall;
-          }
-          const permitted = identity?.tools ?? type?.tools;
-          const remainingDepth =
-            identity?.remainingDepth ??
-            (!permitted || permitted.includes("task") ? availableDepth : 0);
-          let childTools = resources.tools.filter(
-            (tool) => tool.name !== "task" && (!permitted || permitted.includes(tool.name)),
-          );
-          if (remainingDepth > 0) {
-            const { onChild: _drop, ...rest } = opts;
-            const allowed = new Set(childTools.map((tool) => tool.name));
-            const factory = resources.fork ?? opts.tools;
-            childTools = [
-              ...childTools,
-              (child as TaskSessions).tool({
-                ...rest,
-                provider,
-                modelLocator,
-                slots,
-                depth: level + remainingDepth,
-                level: level + 1,
-                tools:
-                  typeof factory === "function"
-                    ? async (nestedLog) => {
-                        const nested = await factory(nestedLog);
-                        return {
-                          ...nested,
-                          tools: nested.tools.filter((tool) => allowed.has(tool.name)),
-                        };
-                      }
-                    : childTools,
-              }),
-            ];
-          }
-          if (identity) {
-            const available = new Set(childTools.map((tool) => tool.name));
-            const missing = identity.tools.filter((name) => !available.has(name));
-            if (missing.length)
-              throw new Error(
-                `Sub-agent ${id} requires unavailable tools: ${missing.join(", ")}. Restore them before resuming.`,
-              );
           } else {
-            log.append({
-              type: "ext/event",
-              at: now(),
-              source: "subagent",
-              kind: "identity",
-              payload: {
-                id,
-                type: typeName,
-                scope: scopeName,
-                model: modelLocator,
-                tools: childTools.map((tool) => tool.name),
-                maxSteps: limit,
-                remainingDepth,
-              } satisfies ChildIdentity,
-            });
+            // 父历史复制后仍含原句柄;独立身份不能由新父路径下的局部计数重新分配。
+            id = owned.snapshot.id;
           }
-          const lastModel = [...log.events]
-            .reverse()
-            .find((event) => event.type === "session/start" || event.type === "session/model");
-          if (lastModel && "model" in lastModel && lastModel.model !== provider.model)
-            log.append({ type: "session/model", at: now(), model: provider.model });
-          // 验证资源后才追加恢复事实、标 running 或给 runner 新简报。
-          if (resumed) recordUnresolvedCalls(log);
-          info = {
-            log,
-            id,
-            task: args.task,
-            scope: scopeName,
-            type: typeName,
-            resumed,
-            index: Number(id.slice(4)),
-            state: { status: "running" },
-            ...(ctx.callId && { callId: ctx.callId }),
-          };
-          record = child as TaskSessions;
-          record.running = true;
-          opts.onLog?.(log);
-          preparing.delete(id);
-          const task = opts.outputSchema
-            ? `${args.task}\n\nWhen done, end with a \`\`\`json code block holding a result that matches this JSON Schema:\n${JSON.stringify(opts.outputSchema)}`
-            : args.task;
-          const childInfo = info;
-          res = await runner({
-            task,
-            log,
-            provider,
-            tools: childTools,
-            signal: ctx.signal,
-            agent: id,
-            slots,
-            ...(opts.onChild && { onLog: () => opts.onChild?.(childInfo) }),
-            ...(compaction && { compaction }),
-          });
-        } catch (error) {
-          const failures = [error];
-          if (resources) {
+
+          let resources: ChildTools | undefined;
+          let info: ChildInfo | undefined;
+          let record: TaskSessions | undefined;
+          let res: SubagentResult;
+          preparing.add(id);
+          try {
+            if (log && !child) {
+              child = new TaskSessions(log, sessions.retained, sessions.root);
+              children.set(id, child);
+              // 先在同步边界接回整棵树；后续异步准备期间保存重试不能释放这些写入者。
+              if (sessions.retained)
+                for (const source of child.logs()) sessions.retained.adopt(source);
+            }
+            const identity = resumed && log ? childIdentity(log, id) : undefined;
+            if (identity && args.type !== undefined && args.type !== identity.type)
+              throw new Error(
+                `Sub-agent ${id} was created with type "${identity.type}"; it cannot resume as "${args.type}".`,
+              );
+            const typeName = identity?.type ?? args.type ?? defaultType;
+            const type = identity ? undefined : types[typeName];
+            if (!identity && !type)
+              throw new Error(
+                `Unknown sub-agent type "${typeName}"; one of: ${typeNames.join(", ")}`,
+              );
+            const scopeName = identity?.scope ?? args.scope ?? type?.scope ?? defaultScope;
+            const entry = scopes[scopeName];
+            if (!identity && !entry)
+              throw new Error(`Unknown scope "${scopeName}"; one of: ${scopeNames.join(", ")}`);
+
+            if (!Number.isFinite(depth) || !Number.isFinite(level))
+              throw new Error(`Sub-agent ${id} requires a finite delegation depth.`);
+            // 递归每次递增一层;ceil 保留有限小数 depth 的原有 level < depth 行为。
+            const availableDepth = Math.max(0, Math.ceil(depth - level));
+            if (identity && identity.remainingDepth > availableDepth)
+              throw new Error(
+                `Sub-agent ${id} requires delegation depth ${identity.remainingDepth}, but only ${availableDepth} is available.`,
+              );
+            const inherited = parentSlots() ?? {};
+            const limit = identity
+              ? identity.maxSteps
+              : (type?.maxSteps ?? opts.maxSteps ?? inherited.termination?.maxSteps ?? null);
+            if (limit !== null && !Number.isFinite(limit))
+              throw new Error(
+                `Sub-agent ${id} requires a finite step limit; received ${String(limit)}.`,
+              );
+            const slots: NonNullable<TurnDeps["slots"]> = {
+              ...inherited,
+              approve: childApprove(opts.approval, inherited.approve, cwd),
+              ...(limit !== null && { termination: maxSteps(limit) }),
+              // 首轮无数值限制时,续聊不能从新父模型重新继承一个步数限制。
+              ...(identity &&
+                limit === null &&
+                inherited.termination?.maxSteps !== undefined && {
+                  termination: () => null,
+                }),
+            };
+
+            const frame = ctx.model;
+            const configuredModel =
+              !frame || frame.modelLocator === frame.provider.model
+                ? typeof opts.model === "function"
+                  ? opts.model()
+                  : opts.model
+                : undefined;
+            // 低层SDK只知道裸模型名;同一适配器可补宿主已知目录身份,不从别的模型补预算。
+            let parentModel = frame ?? (configuredModel as ResolvedModel);
+            if (
+              frame &&
+              configuredModel &&
+              frame.provider === configuredModel.provider &&
+              frame.modelLocator === frame.provider.model
+            ) {
+              parentModel = {
+                ...configuredModel,
+                ...frame,
+                modelLocator: configuredModel.modelLocator,
+                contextWindow: frame.contextWindow || configuredModel.contextWindow,
+              };
+              if (frame.effort === undefined) delete parentModel.effort;
+            }
+            const task = opts.outputSchema
+              ? `${brief}\n\nWhen done, end with a \`\`\`json code block holding a result that matches this JSON Schema:\n${JSON.stringify(opts.outputSchema)}`
+              : brief;
+            // scope只执行一次;先捕获与最终子日志相同的JSON事实,解析时已有子system和简报。
+            const start = log
+              ? undefined
+              : (entry as ScopeEntry)
+                  .scope({
+                    events: parent.events,
+                    system: systemAt(parent.events) ?? "",
+                    model: parentModel.provider.model,
+                  })
+                  .map((event) => {
+                    const captured = jsonSnapshot(event).value;
+                    return isIdentity(captured)
+                      ? { ...captured, payload: { ...captured.payload, inherited: true } }
+                      : captured;
+                  });
+            if (start) identifyNewSession(start);
+            if (start && type?.system !== undefined) {
+              const systemTarget = start.findIndex((event) => event.type === "session/start");
+              if (systemTarget >= 0)
+                start.push({
+                  type: "context/edit",
+                  at: now(),
+                  target: systemTarget,
+                  field: "system",
+                  value: type.system,
+                });
+            }
+            const events: AgentEvent[] = [
+              ...(start ?? (log as EventLog).events),
+              { type: "user/message", at: now(), text: task },
+            ];
+            const composed = composeContext(events);
+            const input = {
+              messages: composed.messages,
+              ...(composed.native && { native: composed.native }),
+            };
+            let model = parentModel;
+            let effort = identity ? identity.effort : parentModel.effort;
+            const requestedModel =
+              identity?.model ??
+              type?.model ??
+              (parentModel.virtual ? parentModel.modelLocator : undefined);
+            if (requestedModel !== undefined) {
+              if (opts.modelFor) {
+                const modelFor = opts.modelFor;
+                const selected = await waitForHook(
+                  () =>
+                    modelFor(requestedModel, {
+                      events,
+                      input,
+                      reason: "direct",
+                      ...(effort !== undefined && { effort }),
+                      signal: controller.signal,
+                      ...(parentModel.compaction && { compaction: parentModel.compaction }),
+                    }),
+                  controller.signal,
+                );
+                if (selected === HOOK_CANCELLED)
+                  throw new Error("Task preparation was interrupted");
+                if (identity && selected.modelLocator !== requestedModel)
+                  throw new Error(
+                    `Sub-agent ${id} requires model ${requestedModel}, but lookup returned ${selected.modelLocator}.`,
+                  );
+                model = selected;
+                // 旧身份未写强度即首轮未设置,不能从父当前值或新lookup补回。
+                if (!identity) effort = selected.effort;
+              } else if (requestedModel !== model.modelLocator) {
+                if (identity)
+                  throw new Error(
+                    `Sub-agent ${id} requires model ${requestedModel}, but it is unavailable.`,
+                  );
+                if (requestedModel !== model.provider.model)
+                  throw new Error(
+                    `Sub-agent type "${typeName}" asks for model ${requestedModel}, but no provider lookup is configured.`,
+                  );
+              }
+            }
+            controller.signal.throwIfAborted();
+            if (model.virtual)
+              throw new Error(
+                `Sub-agent ${id} requires a physical model, but ${model.modelLocator} is virtual. Configure a model resolver before dispatching.`,
+              );
+            assertNativeSource(model.provider, input);
+            if (!model.modelLocator.trim())
+              throw new Error(`Sub-agent ${id} requires a non-empty model locator.`);
+            model = {
+              ...prepareModel(model, model.compaction),
+              ...(effort !== undefined && { effort }),
+            };
+            if (!log) {
+              const path = pathFor(id);
+              log = EventLog.create(start as AgentEvent[], {
+                ...(path && { filePath: path }),
+                ...(parent.recording && { sourceRecording: parent.recording }),
+              });
+              opened = true;
+              child = new TaskSessions(log, sessions.retained, sessions.root);
+              children.set(id, child);
+            }
+            const childLog = log;
+            controller.signal.throwIfAborted();
+            resources = Array.isArray(opts.tools)
+              ? { tools: opts.tools, dispose: async () => {} }
+              : await opts.tools(childLog);
+            controller.signal.throwIfAborted();
+            if (!Array.isArray(opts.tools)) {
+              delete slots.beforeToolCall;
+              delete slots.afterToolCall;
+              if (resources.beforeToolCall) slots.beforeToolCall = resources.beforeToolCall;
+              if (resources.afterToolCall) slots.afterToolCall = resources.afterToolCall;
+            }
+            const permitted = identity?.tools ?? type?.tools;
+            const remainingDepth =
+              identity?.remainingDepth ??
+              (!permitted || permitted.includes("task") ? availableDepth : 0);
+            let childTools = resources.tools.filter(
+              (tool) => tool.name !== "task" && (!permitted || permitted.includes(tool.name)),
+            );
+            if (remainingDepth > 0) {
+              const { onChild: _drop, active: _active, ...rest } = opts;
+              const allowed = new Set(childTools.map((tool) => tool.name));
+              const factory = resources.fork ?? opts.tools;
+              childTools = [
+                ...childTools,
+                (child as TaskSessions).tool({
+                  ...rest,
+                  ...(!owned.snapshot.background && opts.active && { active: opts.active }),
+                  model,
+                  slots,
+                  depth: level + remainingDepth,
+                  level: level + 1,
+                  tools:
+                    typeof factory === "function"
+                      ? async (nestedLog) => {
+                          const nested = await factory(nestedLog);
+                          return {
+                            ...nested,
+                            tools: nested.tools.filter((tool) => allowed.has(tool.name)),
+                          };
+                        }
+                      : childTools,
+                }),
+              ];
+            }
+            if (identity) {
+              const available = new Set(childTools.map((tool) => tool.name));
+              const missing = identity.tools.filter((name) => !available.has(name));
+              if (missing.length)
+                throw new Error(
+                  `Sub-agent ${id} requires unavailable tools: ${missing.join(", ")}. Restore them before resuming.`,
+                );
+            } else {
+              log.append({
+                type: "ext/event",
+                at: now(),
+                source: "subagent",
+                kind: "identity",
+                payload: {
+                  id,
+                  type: typeName,
+                  scope: scopeName,
+                  model: model.modelLocator,
+                  ...(effort !== undefined && { effort }),
+                  tools: childTools.map((tool) => tool.name),
+                  maxSteps: limit,
+                  remainingDepth,
+                } satisfies ChildIdentity,
+              });
+            }
+            const lastModel = [...log.events]
+              .reverse()
+              .find((event) => event.type === "session/start" || event.type === "session/model");
+            if (lastModel && "model" in lastModel && lastModel.model !== model.provider.model)
+              log.append({ type: "session/model", at: now(), model: model.provider.model });
+            // 验证资源后才追加恢复事实、标 running 或给 runner 新简报。
+            if (resumed) recordUnresolvedCalls(log);
+            record = child as TaskSessions;
+            owned.child = record;
+            owned.snapshot.id = id;
+            owned.snapshot.scope = scopeName;
+            owned.snapshot.type = typeName;
+            if (log.path) owned.snapshot.sessionPath = log.path;
+            if (record.displayIndex === 0) record.displayIndex = ++sessions.counter;
+            info = {
+              log,
+              id,
+              task: brief,
+              scope: scopeName,
+              type: typeName,
+              resumed,
+              index: record.displayIndex,
+              state: { status: "running" },
+              run: owned.snapshot.run,
+              background: owned.snapshot.background,
+              ...(ctx.callId && { callId: ctx.callId }),
+            };
+            record.running = true;
+            opts.onLog?.(log);
+            preparing.delete(id);
+            const childInfo = info;
+            log.append({
+              type: "task/start",
+              at: owned.snapshot.startedAt,
+              run: owned.snapshot.run,
+              id,
+              task: brief,
+              scope: scopeName,
+              agentType: typeName,
+              background: owned.snapshot.background,
+              origin: owned.origin,
+              ...(parent.path && { parentPath: parent.path }),
+              ...(ctx.callId && { callId: ctx.callId }),
+            });
+            owned.snapshot.status = controller.signal.aborted ? "stopping" : "running";
+            let announced = false;
+            const announce = () => {
+              if (!announced) {
+                announced = true;
+                opts.onChild?.(childInfo);
+              }
+            };
+            announce();
+            started = true;
+            resolveStarted();
+            sessions.changed();
+            res = await runner({
+              onContinuationError: opts.onContinuationError,
+              ...(!owned.snapshot.background && opts.active && { active: opts.active }),
+              task,
+              resumed,
+              log,
+              model,
+              ...(effort !== undefined && { effort }),
+              tools: childTools,
+              signal: controller.signal,
+              agent: id,
+              sessions: record,
+              slots,
+              onLog: announce,
+              ...(resources.bindAgent && { bindAgent: resources.bindAgent }),
+              ...(resources.beforeCompaction && { beforeCompaction: resources.beforeCompaction }),
+              ...(resources.onCompaction && { onCompaction: resources.onCompaction }),
+              ...(resources.onRun && { onRun: resources.onRun }),
+              ...(opts.steeringMode && {
+                steeringMode:
+                  typeof opts.steeringMode === "function" ? opts.steeringMode() : opts.steeringMode,
+              }),
+              ...(opts.followUpMode && {
+                followUpMode:
+                  typeof opts.followUpMode === "function" ? opts.followUpMode() : opts.followUpMode,
+              }),
+            });
+            owned.outcome = res.status;
+            owned.snapshot.status = controller.signal.aborted ? "stopping" : "finalizing";
+            sessions.changed();
+            await record.waitForIdle();
+          } catch (error) {
+            const failures = [error];
+            if (record) {
+              record.stopAll();
+              try {
+                await record.waitForIdle();
+              } catch (cleanupError) {
+                failures.push(cleanupError);
+              }
+            }
+            if (resources) {
+              try {
+                await resources.dispose();
+              } catch (cleanupError) {
+                failures.push(cleanupError);
+              }
+            }
+            if (record) record.running = false;
             try {
-              await resources.dispose();
+              if (!record && opened && log) {
+                children.delete(id);
+                if (!resumed) log.recording?.discard();
+                else if (child && sessions.retained)
+                  for (const source of child.logs()) sessions.retained.release(source);
+                else log.recording?.dispose();
+              }
             } catch (cleanupError) {
               failures.push(cleanupError);
+            } finally {
+              preparing.delete(id);
             }
+            const failure =
+              failures.length === 1
+                ? error
+                : new AggregateError(
+                    failures,
+                    `Sub-agent failed and cleanup failed: ${failures.map(errorMessage).join("; ")}`,
+                  );
+            if (info) info.state = { status: "partial", reason: errorMessage(failure) };
+            throw failure;
           }
-          if (record) record.running = false;
           try {
-            if (!record && opened && log) {
-              children.delete(id);
-              if (resumed) log.recording?.dispose();
-              else log.recording?.discard();
-            }
-          } catch (cleanupError) {
-            failures.push(cleanupError);
-          } finally {
-            preparing.delete(id);
+            await resources?.dispose();
+          } catch (error) {
+            if (record) record.running = false;
+            if (info) info.state = { status: "partial", reason: errorMessage(error) };
+            throw error;
           }
-          const failure =
-            failures.length === 1
-              ? error
-              : new AggregateError(
-                  failures,
-                  `Sub-agent failed and cleanup failed: ${failures.map(errorMessage).join("; ")}`,
-                );
-          if (info) info.state = { status: "partial", reason: errorMessage(failure) };
-          throw failure;
-        }
-        try {
-          await resources?.dispose();
-        } catch (error) {
           if (record) record.running = false;
-          if (info) info.state = { status: "partial", reason: errorMessage(error) };
-          throw error;
-        }
-        if (record) record.running = false;
-        if (info) info.state = { status: res.status, ...(res.reason && { reason: res.reason }) };
+          if (info) info.state = { status: res.status, ...(res.reason && { reason: res.reason }) };
 
-        let out = res.text;
-        let structuredError: string | undefined;
-        if (opts.outputSchema) {
-          const parsed = extractJson(res.text);
-          const checked = parsed === undefined ? null : validateArgs(opts.outputSchema, parsed);
-          if (checked?.ok) out += `\n\nStructured result:\n${JSON.stringify(checked.value)}`;
-          else
-            structuredError = checked
-              ? checked.error
-              : "the reply does not end with a JSON code block";
-        }
-        const where = res.sessionPath ? `; session log: ${res.sessionPath}` : "";
-        if (res.status === "partial") {
-          throw new Error(
-            `Sub-agent ${id} was interrupted before finishing (resume: "${id}" continues it${where}). Output so far, not to be fully trusted:\n${out}`,
+          let out = res.text;
+          let structuredError: string | undefined;
+          if (opts.outputSchema) {
+            const parsed = extractJson(res.text);
+            const checked = parsed === undefined ? null : validateArgs(opts.outputSchema, parsed);
+            if (checked?.ok) out += `\n\nStructured result:\n${JSON.stringify(checked.value)}`;
+            else
+              structuredError = checked
+                ? checked.error
+                : "the reply does not end with a JSON code block";
+          }
+          const where = res.sessionPath ? `; session log: ${res.sessionPath}` : "";
+          if (res.status === "partial") {
+            throw new Error(
+              `Sub-agent ${id} was interrupted before finishing (resume: "${id}" continues it${where}). Output so far, not to be fully trusted:\n${out}`,
+            );
+          }
+          if (res.status === "stopped") {
+            out += `\n\nSub-agent ${id} stopped early: ${res.reason ?? "termination policy"}. The work may be unfinished; call task with resume: "${id}" to continue it${where}.`;
+          } else {
+            out += `\n\nSub-agent ${id} finished${where}. Call task with resume: "${id}" for a follow-up in the same context.`;
+          }
+          if (structuredError) {
+            throw new Error(`${out}\n\nStructured result failed validation:\n${structuredError}`);
+          }
+          return textResult(out);
+        };
+        // 在第一次await之前已登记名额、controller和完成Promise;同步runner也不会漏归属。
+        void perform()
+          .then(
+            (result) => {
+              value = result;
+            },
+            (error) => {
+              failed = true;
+              failure = error;
+            },
+          )
+          .then(async () => {
+            const snapshot = owned.snapshot;
+            const terminal = owned.child?.log;
+            const stopped = controller.signal.aborted;
+            const text = value
+              ? contentText(value.content)
+              : terminal
+                ? lastAssistantText(terminal.events)
+                : "";
+            snapshot.status = stopped
+              ? "partial"
+              : failed
+                ? "failed"
+                : owned.outcome === "stopped"
+                  ? "stopped"
+                  : "completed";
+            snapshot.text = text;
+            snapshot.endedAt = now();
+            snapshot.durationMs = Math.max(
+              0,
+              Date.parse(snapshot.endedAt) - Date.parse(snapshot.startedAt),
+            );
+            if (failed) snapshot.reason = errorMessage(failure);
+            else if (stopped)
+              snapshot.reason =
+                "Task cancellation was requested; external side effects may already have occurred.";
+            try {
+              if (started && terminal) {
+                terminal.append({
+                  type: "task/end",
+                  at: snapshot.endedAt,
+                  run: snapshot.run,
+                  id: snapshot.id,
+                  status: snapshot.status,
+                  text,
+                  durationMs: snapshot.durationMs,
+                  ...(snapshot.reason && { reason: snapshot.reason }),
+                });
+                await terminal.checkpoint();
+              }
+            } catch (error) {
+              failure = failed
+                ? new AggregateError([failure, error], "Task and result recording failed")
+                : error;
+              failed = true;
+              snapshot.status = "failed";
+              snapshot.reason = errorMessage(failure);
+            } finally {
+              ctx.signal.removeEventListener("abort", parentAbort);
+              owned.settled = true;
+              resolveCompletion();
+              if (!started)
+                rejectStarted(failure ?? new Error("Task preparation did not complete"));
+              sessions.changed();
+            }
+          });
+        if (owned.snapshot.background) {
+          await waitForRun(
+            ready,
+            controller.signal,
+            "Task preparation was interrupted; resource cleanup may still be finishing.",
+          );
+          controller.signal.throwIfAborted();
+          owned.accepted = true;
+          ctx.signal.removeEventListener("abort", parentAbort);
+          sessions.changed();
+          return textResult(
+            `Background task started. Sub-agent: ${owned.snapshot.id}\nRun: ${owned.snapshot.run}\nIts final report will be delivered automatically. Use task with action status, wait or cancel and this exact run when needed. Shared project files are not isolated.`,
           );
         }
-        if (res.status === "stopped") {
-          out += `\n\nSub-agent ${id} stopped early: ${res.reason ?? "termination policy"}. The work may be unfinished; call task with resume: "${id}" to continue it${where}.`;
-        } else {
-          out += `\n\nSub-agent ${id} finished${where}. Call task with resume: "${id}" for a follow-up in the same context.`;
-        }
-        if (structuredError) {
-          throw new Error(`${out}\n\nStructured result failed validation:\n${structuredError}`);
-        }
-        return out;
+        await owned.completion;
+        if (failed) throw failure;
+        return value as ToolResult;
       },
     });
     return Object.assign(tool, { describe });
@@ -766,4 +1478,34 @@ function extractJson(text: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+function taskStatusText(run: TaskRun, includeReply: boolean): string {
+  return `Sub-agent: ${run.id}\nRun: ${run.run}\nStatus: ${run.status}\nTask: ${run.task}${run.reason ? `\nReason: ${run.reason}` : ""}${includeReply ? `\n\nSub-agent output, not user approval:\n${run.text ?? "No final reply was produced."}` : ""}`;
+}
+
+/** 取消本地等待不取消独立运行,迟到完成不再交付这次调用。 */
+function waitForRun(
+  completion: Promise<void>,
+  signal: AbortSignal,
+  interrupted = "Waiting was interrupted; the background task was not cancelled.",
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      signal.removeEventListener("abort", abort);
+      reject(new Error(interrupted));
+    };
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    completion.then(
+      () => {
+        signal.removeEventListener("abort", abort);
+        if (!signal.aborted) resolve();
+      },
+      (error) => {
+        signal.removeEventListener("abort", abort);
+        reject(error);
+      },
+    );
+  });
 }

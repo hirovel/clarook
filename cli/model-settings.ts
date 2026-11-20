@@ -1,24 +1,39 @@
 // 启动与模型配置的宿主契约;不依赖终端组件或应用组装。
 import type { ModelConfig, Preset } from "../src/config.js";
 import type { Price } from "../src/cost.js";
-import type { EffortLevel, Provider } from "../src/provider.js";
-import type { SettingLayers } from "../src/settings.js";
+import type { CompactionConfig } from "../src/loop.js";
+import { type PreparedModel, prepareModel } from "../src/model.js";
+import type { McpSettingField, SettingLayers } from "../src/settings.js";
 import type { CapabilitySource, Inferred } from "./registry.js";
 
-export type ModelChoice = {
-  provider: Provider;
+export type ModelChoice = Pick<
+  PreparedModel,
+  "provider" | "contextWindow" | "effortLevels" | "price"
+> & {
   model: string;
   providerName: string;
-  contextWindow: number;
-  /** 该模型声明支持的强度级别;不声明 = 不校验。 */
-  effortLevels?: EffortLevel[];
-  /** 价格数据(配置里给了才有),只用于显示费用。 */
-  price?: Price;
+  /** 虚拟目录项只提供选择身份;实际执行由路由解析。 */
+  virtual?: boolean;
   /** 窗口数据的出处:config / models.dev / assumed。 */
   capabilitySource?: CapabilitySource;
   /** 拿不到 provider 的原因(缺 key);界面据此打开登录对话框,发消息时提示。 */
   unavailable?: string;
 };
+
+/** 选择元数据只在这里转成实际执行值;压缩模板已加载,此处不读文件。 */
+export function prepareChoice(choice: ModelChoice, compaction?: CompactionConfig): PreparedModel {
+  return prepareModel(
+    {
+      provider: choice.provider,
+      modelLocator: `${choice.providerName}/${choice.model}`,
+      contextWindow: choice.contextWindow,
+      ...(choice.virtual && { virtual: true }),
+      ...(choice.effortLevels && { effortLevels: choice.effortLevels }),
+      ...(choice.price && { price: choice.price }),
+    },
+    compaction,
+  );
+}
 
 export type ModelSettings = {
   /** "供应商/模型" 列表,供 /model 与补全使用。 */
@@ -49,6 +64,8 @@ export type ModelSettings = {
   saveSetting?(key: string, value: unknown): void;
   /** 一次保存组合中的多个设置，避免部分写入。 */
   saveSettings?(values: Partial<Preset>): void;
+  /** 修改用户配置中已有服务器的字段；不创建遮蔽项目或扩展的新声明。 */
+  saveMcpSetting?(server: string, field: McpSettingField, value: unknown): void;
   /** 只包含方案,不暴露供应商连接或凭据。 */
   listPresets?(): { name: string; values: Preset }[];
   savePreset?(name: string, values: Preset): void;
@@ -59,10 +76,14 @@ export type ModelSettings = {
 export type ProviderSummary = {
   name: string;
   protocol: string;
+  /** false 表示明确无需凭据,登录直接选择目录模型。 */
+  requiresApiKey?: boolean;
   /** 存放 key 的环境变量名(配置里给了才有)。 */
   env?: string;
   /** key 现在从哪来;没有就是缺。 */
   keySource?: "env" | "credentials" | "config";
   /** 配置里列出的模型名。 */
   models: string[];
+  /** 同一供应商下无需独立凭据的虚拟目录项。 */
+  virtualModels?: string[];
 };

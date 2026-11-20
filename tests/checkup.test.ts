@@ -170,6 +170,19 @@ describe("会话对照", () => {
         "1 request with",
       );
     }
+    const unknownEstimate = clean();
+    (unknownEstimate[5] as Extract<AgentEvent, { type: "request" }>).estimatedTokens = null;
+    const unknownReport = analyze(unknownEstimate);
+    expect(unknownReport.estimationGaps.samples).toBe(3);
+    expect(unknownReport.rows[1]?.comparable).toBe(false);
+    expect(
+      reportLines(
+        "native.jsonl",
+        unknownEstimate.length,
+        unknownReport,
+        usageTotals(unknownEstimate),
+      ).join("\n"),
+    ).not.toContain("NaN");
     const truncated = clean();
     (truncated[12] as Extract<AgentEvent, { type: "assistant/message" }>).stopReason = "length";
     expect(analyze(truncated).estimationGaps.samples).toBe(4);
@@ -252,6 +265,41 @@ describe("会话对照", () => {
     expect(byId(reviewed("complete")).E?.detail).toContain("complete permits");
     expect(byId(reviewed("smaller")).E).toMatchObject({ status: "fail" });
     expect(byId(growing).E).toMatchObject({ status: "skip" });
+
+    // 请求统计只使用单次事实，不能把双摘要的操作合计归给最后一次请求。
+    const metered: AgentEvent[] = [
+      ...events.slice(0, 5),
+      request(4, 100, "compaction"),
+      {
+        type: "request/usage",
+        at,
+        request: 5,
+        model: "m",
+        usage: { inputTokens: 100, outputTokens: 10 },
+      },
+      request(4, 200, "compaction"),
+      {
+        type: "request/usage",
+        at,
+        request: 7,
+        model: "m",
+        usage: { inputTokens: 200, outputTokens: 20 },
+      },
+      {
+        type: "compaction",
+        at,
+        summary: "key facts",
+        coversFrom: 2,
+        coversUpTo: 5,
+        usage: { inputTokens: 300, outputTokens: 30 },
+        latencyMs: 999,
+      },
+    ];
+    const summaries = analyze(metered).rows.filter((row) => row.reason === "compaction");
+    expect(summaries.map((row) => [row.inTok, row.out, row.latencyMs])).toEqual([
+      [100, 10, undefined],
+      [200, 20, undefined],
+    ]);
   });
 
   it("有毛病的会话:估算差额跳变、压缩无进展、失败没恢复、工具错误率高", () => {

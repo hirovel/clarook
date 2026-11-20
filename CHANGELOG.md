@@ -7,9 +7,106 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Control a session from another process with `clarook rpc`. Commands receive an admission response while stream updates, journal events and the final activity outcome remain available on stdout.
+- Edit an unsent draft with Ctrl+G in the configured external editor. Attached images stay with the draft.
+- Press `e` on a context message to edit it directly. Saving or cancelling keeps the context inspector open at the selected message or text-block list.
+
+- Resume another journal from the same SDK host with `switchSession(file, prepare)`. Subscribers follow the destination after a successful switch, while background tasks finish against their original journals.
+
+- Load explicitly selected project extensions in the TypeScript SDK. The host awaits startup and skill/template discovery, exposes the resource catalog, and owns shutdown and disposal. A journal save retry reuses the completed shutdown.
+
+- Browse and label session routes through the TypeScript SDK, preview their projected input and tools, and switch with an optional explicit branch summary. Both SDK navigation methods now await extension checks and return an explicit result. Applications can send the next prompt after an accepted switch or identify the extension that vetoed it. Selections survive closing and reopening the journal. The SDK also supports manual compaction and the existing run, streaming and compaction hooks.
+
+- Export a headless TypeScript session host from the package root. A failed journal save rejects the current close attempt with the affected path. The host retains the writer so the application can repair storage and retry the save.
+
+- Give sessions and independent copies stable UUIDs, record the immediate parent file on copies, and add threaded browsing and synchronous `re:` regular-expression search to the resume list.
+
+- Render Markdown in user and assistant messages and summaries in standalone session HTML exports, including fenced code, lists and tables.
+
+- Expose OpenAI Images generation and reference editing in root codemode when the official OpenAI endpoint has credentials. Share classification scheduling and cancellation, record modality usage in the original journal, and preserve explicitly displayed images through session export and restore.
+
+- Expose native OpenAI Decisions classification in root codemode sessions with official OpenAI credentials. Resolve trusted models in the host and record each classification outcome and usage in the original session, including late receipts after cancellation.
+
+- Maintain codemode execution, source parsing and declaration rendering inside Clarook, referencing fixed Pi behavior without importing its implementation package. Remove the runtime patch and concentrate original-call identity checks in history; share route derivation when preparing script state. Retain the existing tool contract, cancellation, JSON limits and branch facts.
+
+- Preserve successful codemode JSON write sets in the original branch journal across scripts, compaction, recovery and copies. Register `codemode.store` with default `branch` and optional `ephemeral`; preserve fork isolation, explicit commit boundaries and last-commit-wins concurrency. Preserve special string keys in JSON snapshots and bundle the exact WASM dependency for installed consumers.
+
+- Add isolated JavaScript code execution through a locally maintained Worker/QuickJS runtime, one shared direct/nested tool gateway, original parent-linked call facts, ordered text/images and explicit unknown outcomes. Preserve approvals, hooks, child tool limits, history recovery and copies; show source code and nested progress in the TUI. Register code-execution settings and default MCP exposure to codemode while retaining direct, deferred and hidden choices. Add runtime-only read/bash/MCP values without duplicating structured data in the event log. Keep non-chat models, durable workflows and native raw-code transport separate.
+
+- Add per-server direct/deferred/codemode/hidden MCP exposure and ordered remote-name rules, local BM25 `tool_search`, next-request declarations and branch-local active selection facts. Preserve selections through copies, compaction and restoration; remove withdrawn/hidden entries and discard unresolved restored names at the first request. Share declaration projection across execution, estimates and inspection, retain child first-tool limits and isolate prepared MCP sources per scope.
+- Register MCP policy fields in the settings catalogue with their original server targets. Add source-aware settings/command-palette entries, user/project edits with project digest review, extension read-only ownership and CLI field overrides. Show declared/discoverable/hidden counts without changing execution approvals; OAuth remains separate.
+
+- Add extension-owned temporary MCP server registration with live connect/replace/withdraw, configuration precedence, scoped child snapshots, persistent first-tool limits and current source/status inspection through `/mcp` and `/resources`. Use synchronously owned bridge and connection leases before readiness, cancel opening attempts, reject stale entry points and retain failed cleanup responsibility. Rebuild registrations on idle-tree reload without adding settings or persistent connection definitions.
+
+- Add extension-owned virtual model registration and cancellable per-request routing. Preserve the selected alias while budgets, usage, costs and request inspection follow the actual physical model and effort. Save optional branch-local JSON routing state in the original journal, isolate direct summaries, and preserve native-window provenance. Bind child tasks to their first actual model and effort using a single prepared scope; retain the physical execution frame through tools, continuation and nested tasks. Show selected → actual targets and unknown initial budgets in the terminal and actual targets in once JSON.
+
+- Add complete `PreparedModel` execution preparation shared by CLI model choices and task dispatch. Task tools and runners now take `model`; `modelFor` returns the full prepared result for explicit child models and restoration. Bind independent compaction budgets to the actual child model, preserve them through nested dispatch, and evaluate automatic preservation against the current window instead of a captured parent window. Migrate all callers without legacy argument aliases; reuse loaded strategies and remove redundant TUI policy rebuilding.
+
+- Add extension-owned configuration and native Provider registration before initial model selection. Share the scoped catalogue with model settings, login and resource inspection; support explicit key-free services. Rebuild registrations on reload, restore configured bases on unregister and roll back failed live adapter preparation. Refresh subsequent requests and model metadata immediately while preserving in-flight requests, selected effort and dispatched children. Retain removed model selections explicitly, and capture request-time prices for live cost estimates without persisting Provider definitions.
+
+- Add ordered, cancellable `onResourcesDiscover` callbacks after root-session startup. Load explicit skill/template paths with session-relative and file-URL resolution, source-aware base-first merging, recursive skill ignore rules and shallow templates. Refresh slash completion and skill tools; complete only an untouched fresh Skills section while preserving edited/restored/reloaded systems, drafts, queued input, current tool descriptions and child catalogues. Reuse the original startup Promise and input-preparation owner in TUI and once mode.
+
+- Add explicit `/reload` for an idle session task tree, using native Node hooks to refresh local ESM entries and their local-path dependencies. Preserve the original session/context, current choices, text/image drafts and paused user input; prepare a candidate before replacing the host. Keep trust and MCP review independent, report CommonJS/package restart limits, notify root startup only after activation and invalidate retired host actions. Release candidate hooks on failures without publishing them or adding a persistent state store.
+
+- Discover personal and exact-session-root extensions with registered `extensionDiscovery` controls, deterministic ordering and physical-file deduplication for automatic sources. Review project modules before their first import; remember only explicitly approved roots, keep MCP approval independent and reject untrusted project modules in once mode. Preserve automatic source identity across preparation without saving it as explicit authorization; show sources and skipped diagnostics in `/resources`. Share imported declarations while instantiating root and child extensions separately. Keep help limited to explicitly selected extensions.
+
+- Add read-only `/resources` inspection through the shared command catalogue. Show prepared resource sources, slash-command precedence, captured discovery diagnostics, MCP connection phases and saved instruction sources without rediscovery, module loading, model calls or session mutations. Preserve drafts and allow history-only review with explicit unknown/unprepared states.
+
+- Preserve source paths and duplicate-skill selection evidence in typed discovery results. Pass resources and diagnostics together through startup, restoration and explicit prompt rebuilding; keep host-owned reporting and existing resource precedence.
+
+- Add independent `steeringMode` and `followUpMode` quantity settings with default `one-at-a-time` and optional `all`, preserving steering timing and steer-before-follow-up priority across the existing queue.
+
+- Add explicit in-process background tasks with exact-run status, waiting and cancellation, shared session-tree concurrency, original child constraints and recorded execution/report facts. Deliver automated reports at complete tool exchanges; preserve history edits, exclusions and compaction without automatic reinjection. Support configurable continuation or notification, `/tasks` inspection and cancellation, cross-session resource and approval ownership, graceful tree shutdown and one final noninteractive result.
+
+- Show each child’s original recorded context constraints in its existing Ctrl+O expanded card, reusing strict identity validation. Distinguish built-in scope descriptions from customizable names, preserve read-only Ctrl+R inspection and leave missing or invalid identities unavailable for resume.
+
+- Extend ordered, cancellable `onBeforeOperation` checks to eight explicit TUI actions and all four compaction boundaries. Support validated replacement compaction or branch summaries without a summary-model request; retain the last valid candidate until veto or cancellation. Keep independent `lifecycleErrorPolicy` (`continue` by default, optional `stop`) and one existing preparation/activity owner. Add source-owned startup, shutdown, committed-operation, agent-run and compaction notifications; report notification failures without rolling back completed work.
+
+- Add cancellable extension `onInput` chains to TUI and once mode, with ordered transforms, local handling and `inputErrorPolicy` (`stop` by default, optional `continue`). Keep one preparation, preserve edited text/images through saved drafts, retain original command/attachment permissions and use existing steering and paused-input policies.
+
+- Add per-server MCP resource lists, URI templates and reads under the independent `mcp_resource` namespace. Preserve opaque cursors and ordered text/supported images; describe other binary content without adding an artifact library. Keep remote-tool filters and approval namespaces separate.
+
+- Add Ctrl+D permanent deletion in the resume selector with a default Keep confirmation. Share pruning’s writer lock and sidecar cleanup, check live root/child/candidate/unsaved ownership, preserve independent tasks and project files, and keep search, filters, drafts and the current session. Refresh actual files after a failed partial deletion without adding trash, undo or persistent state.
+
+- Search all recorded user and assistant text in the resume selector, including older routes and originals later edited or excluded. Match words across separate fields, support quoted phrases, keep long text/file matching literal and rank names first in Relevance without changing Recent/Created ordering. Build the normalized text only for the open resume list, reuse palette navigation, and leave reasoning, tools, replacement text and model context untouched.
+
+- Add transient folder and named-session filters plus Recent, Created and Relevance sorting to resume search, reusing recorded directory and conversation timestamps. Keep search text and drafts, exclude the current file across relative/absolute paths, and preserve existing list/prune/continue ordering. Resolve exact filenames and unique filename prefixes through the same CLI/TUI locator; reject ambiguous prefixes without opening a session.
+
+- Add extension-command argument completion through the existing editor. Preserve full-prefix replacement, cursor suffixes and attachment precedence; keep empty results empty, catch callback failures and end cancelled local waits so slow callbacks cannot block later Tab requests.
+- Add `/session export [FILE.html]` and `clarook sessions export FILE [OUTPUT.html]` for a self-contained local viewer of the full recorded tree. Preserve the selected route, branch labels, original text/images, context revisions and independent execution/model results. Escape embedded data, render text without interpreting HTML, load no external resources, and reject existing destinations without changing source sessions, drafts or running work.
+
+- Add session-owned extension UI with deterministic noUI values, nested and asynchronous custom components, widgets/status/header/footer slots, replaceable editors, terminal-input and autocomplete hooks, working indicators and tool expansion. Preserve drafts/images and host submission, settle pending UI on detach, dispose components once and isolate late callbacks and component errors.
+
+- Upgrade root-TUI `toolRenderers` to stateful components without a string-array compatibility layer. Pair execution and final model facts by recorded references, share state within the actual call/result pair, preserve host-owned status and recorded error/unknown reasons, and fall back on factory or subsequent component failures. Add custom-message and metadata-entry component renderers without persisting UI state.
+
+- Add extension commands, argument completion and local shortcuts to help and Ctrl+K. Reject name/key conflicts, preserve source ownership and reserve host controls. Declare typed CLI flags as static module exports, resolve their values before one factory invocation, and expose next-session defaults through the registered `extensionOptions` setting.
+
+- Add extension `sendMessage` and `appendEntry` through the existing event log. Custom text/images participate in model context while display details and metadata entries do not; require explicit `triggerTurn: true` to start a model turn. Preserve messages across recording, recovery and navigation without a second UI message store.
+
+- Add session-tree view filters for all nodes, nodes without tool results, user messages, and labeled nodes. Preserve original node actions and traverse descendants of hidden nodes without changing session facts.
+
+- Add explicit **Summarize and switch** for session-tree navigation. Summarize the departing route with current model/effort, honor edits and exclusions, commit target plus summary as one fact, and retain request receipts across restoration and route/tree copies. Keep ordinary selection free of model calls and preserve the source route on failure or cancellation.
+
+- Add shared history-node labels in the original event log. Edit or clear labels through the session tree and search them across routes without changing model input or navigation eligibility. Route copies retain current labels only for copied targets and remap references; whole-tree copies keep all label facts. Preserve historical requests and independent copies.
+
+- Add session display names stored in the original event log. Set or clear them through `/session name` and `clarook sessions name FILE [NAME]`; show them in the header, session list, resume search and event inspection. Keep names global across routes and outside model input. Copies inherit the current name, including older-position extraction, and can be renamed independently without moving files or creating a separate index.
+
+- Add ordered text/image tool results across execution, MCP, file reads and all three provider protocols. Keep inline image bytes through save, restore and session copying; inspect execution details and edit individual text blocks without moving images.
+
+- Add `/session tree` with searchable semantic positions, read-only input preview, idle selection and explicit Stop and switch. Keep current runtime resources and paused input; validate complete tool exchanges and current-provider replay before committing selection. Add separate route extraction and whole-tree duplication in the TUI and `clarook sessions` CLI. Save independent files without switching the current session. Preserve recorded bytes, signature restrictions, request usage and typed references; reject unsupported extraction before allocating a target. Remove the old fork commands without aliases.
+- Add original-coordinate history queries and idle `Agent.selectHistory` with persistent route selection. Keep message/system edits, exclusions, compaction, plans, date anchors and child inheritance local to the selected route; preserve historical request inputs and current runtime choices. Share tool ownership through explicit result `callEvent` references and original-route lookup. Keep unconfirmed shell execution visible globally without injecting another route's command into current context.
+
+- Add standalone Responses `Provider.compact` and `compactWire` transport. Replay complete canonical windows through `PreparedInput.native`, bind them to provider configuration, endpoint fingerprint and exact model, and reject cross-protocol replay. Preserve known usage on invalid successful compaction responses. Connect the opt-in `native` session strategy through original-log window facts, request reconstruction and inspection. Preserve unknown occupancy until ordinary usage recalibrates it; retain one-time overflow recovery without automatic text fallback.
+
+- Add `compactionTiming` with `before-request` and default `before-and-after-turn` options throughout settings, presets, CLI and session recovery. Post-turn checks run only after natural completion in Automatic mode; failures preserve completed work and queued input keeps its steering rules.
+- Persist `request/usage` for ordinary and summary calls at return, including known usage on final errors. Link assistant replies to their original request, price from that request’s model, and count receipts once. Preserve usage when a fork excludes the dispatch reply, retain unknown amounts, and distinguish compaction operation totals from individual calls.
+
+- Add the optional `summary` compaction strategy and **Structured summary** composition: fixed-source initial/update/split-turn checkpoints, legal recent tool exchanges, clipped tool transcripts and cumulative file-call paths derived from the original log. Keep generic `llm` available as an option; show actual checkpoint instructions and implementation differences in setup details.
+
+- Persist portable `tools/replay` facts for signed-thinking restrictions. Distinguish invalid blocks from context omissions, retain restrictions after failed requests and prefix copies, preserve earlier request inputs, and expose the facts in event inspection.
 - Add `npm run check:package` to verify the built tarball in an isolated consumer through the installed CLI, native search and session recovery. Run package checks on Linux, macOS and Windows with a local fake model, including the minimum Node version on Linux.
 - Add `EventLog.create` for one-time initialization from independently captured events. Copy referenced bodies before journal writes and reject invalid initial JSON before writer allocation; keep live append and recovery behavior.
-- Add `slots.afterToolCall` for explicit model-result text and error-flag replacement after immutable execution recording. Preserve unknown outcomes, distinguish post-processing failures from execution failures, stop local hook waits on cancellation, discard late patches, and keep factory-created child hooks bound to their own session.
+- Add `slots.afterToolCall` for explicit ordered model-content, paired program JSON and error-flag replacement after immutable execution recording. Preserve unknown outcomes, distinguish post-processing failures from execution failures, stop local hook waits on cancellation, discard late patches, and keep factory-created child hooks bound to their own session.
 - Record executor returns and errors as native `tool/executed` facts before ordered model-result publication, including SDK sessions without Recording. Link final results to their execution facts and inspect execution values independently of original output bytes and model results. Replace recording completion events without automatically retrying or reconstructing missing final results.
 - Add `slots.beforeToolCall` for explicit argument replacement before final validation and approval. Preserve raw model calls, record final prepared parameters in `tool/arguments`, and expose both values in request and event inspection without requiring body attachments. Give approval immutable parameters and execution a private copy; keep factory-created child hooks bound to their own session.
 - Save session directory bindings in the event history. Resume from another launch directory without changing the project root; explicitly choose and remember a directory for older sessions or moved projects through `/session directory` and `clarook sessions directory FILE DIRECTORY`. Keep current environment facts through compaction while preserving original history and saved instructions.
@@ -17,6 +114,46 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- Limit generated remote MCP tool names to 64 characters using the existing stable hash suffix; preserve legal short names, original remote filters and saved history. Literal rules using old long generated names need updating. Replace the typed `/inspect mcp` section with the canonical `/mcp` command. Share lossless JSON snapshot validation between router state and MCP registration.
+
+- Separate Agent queue admission from activity completion: make `prompt` idle-only, reject old queue options and use synchronous `enqueue` acknowledgements. Require `onContinuationError` for automatic successor failures, including initialization before the first message. Keep the initial activity's original rejection while eligible pending work starts a new activity; preserve cancellation and paused-input rules. Migrate callers without compatibility aliases.
+
+- Require `ToolResult` from tool executors instead of strings. Keep `structuredContent` runtime-only, save `details` with original execution, and discard stale program JSON when a post hook replaces content without paired data. Change Chat `toWire` to accept the message batch and return its wire messages and position map. Historical text facts remain readable without rewriting saved logs.
+
+- Report decoded image byte counts consistently in request inspection and text replay, including padded base64 input.
+
+- Give new child tasks independent UUID-based resume IDs, preventing copied parent history from reassigning old handles. Keep display numbers separate, show short `sub #N` headers, and resolve existing numeric handles only to their actual logs with the original identity checks.
+
+- Fix one-shot JSON and event-stream usage summaries for new and resumed sessions. Preserve original request indices when counting the current invocation, and use the price snapshot of the prepared runtime.
+
+- Preserve provider-reported usage when streams fail, including rejected output and interrupted SSE parsing. Keep error metadata and classification so failed summary calls retain their known costs.
+
+- Count late summary usage by its original request after compaction failure or cancellation. Keep incomplete costs marked as unknown, prevent duplicate charges, and preserve settlement across session reloads.
+
+- Publish extension and MCP cleanup operations before invoking release callbacks, preventing reentrant double disposal. Preserve the preparation error and cleanup failure, release candidate logs and allow another session switch when both preparation and cleanup fail.
+
+- Preserve literal JSON property names and TypeBox schema metadata when capturing request tools and converting arguments. Keep tool declarations and approved execution inputs consistent for fields such as `__proto__`.
+
+- Use Structured summary as the built-in compaction default: separate initial/update and split-turn checkpoints, a 2,000-character prefix per old tool result, a 20,000-token recent tail and provider output limits. Keep explicit saved choices and the named Model summary SDK defaults. Centralize startup and settings defaults on the selected composition.
+
+- Explain full tool input, the structured checkpoint's 2,000-character prefix limit and conditional clear-then-summary behavior in compaction method details.
+
+- Make the extra file-call appendix optional for Model summary and Pipeline with `compactionAppendCallPaths` (default off). Keep model-generated paths and original session history; Structured summary retains its cumulative inventory. Setting changes apply to future compactions only.
+
+- Preserve unknown execution outcomes and possible-side-effects warnings when clearing old tool output. Check cancellation before and after text-summary and native-compaction provider calls, including direct strategy use. Disclose the structured summary's 2,000-character tool-result prefix limit in settings and reference details.
+
+- Record independent summary inputs directly when they share no current message prefix, avoiding repeated historical projection during long-session compaction. Preserve exact request reconstruction and ordinary prefix reuse.
+
+- Identify context rows by role and content instead of sparse event numbers. Use semantic labels in previews, prefix markers and action explanations; keep source references in message details and raw Events.
+
+- Centralize context budget helpers in `src/context.ts`. Native totals and recorded request estimates can be `null`; consumers must distinguish unknown occupancy from zero. Use `requestInput` for complete prepared-input reconstruction; `requestMessages` returns readable messages only.
+
+- Inherit session effort for built-in summaries and apply explicit per-call effort after passthrough settings. Add `purpose: "summary"` to provider call options: built-in adapters fix summary model/input, remove tool and remote-context entry points, and omit active cache-write configuration while preserving ordinary passthrough and output-format settings. Reject documented search-only Chat models for tool-free summaries and conflicting thinking/output budgets in summaries.
+
+- Rename the summary template identifier `pi` to `checkpoint` without an alias, and its ordinary composition to **Checkpoint template**. Use the fixed `7d073328` initial prompt; update custom configuration using the former identifier.
+
+- Require `PreparedInput` in `Provider.complete`, `wire` and `wireMap`, and in recorded requests. Pass `{ messages }` instead of a message array; update custom providers to read `input.messages`. Ordinary HTTP bodies and recorded JSON remain unchanged.
+- Generate settings categories from the shared registry, with a dedicated Skills section. Show prepared skill body character counts and separate description/body token estimates in inspection and skill details; distinguish them from current model input.
 - Replace `createTaskTool` with `TaskSessions.tool()`. Keep task logs and child identities across tool and runtime generations; require an existing `log` in `inProcessRunner` instead of accepting `startEvents` or an input `sessionPath`.
 - Replace separate text and reasoning callbacks with one typed `onStream` interface across Provider, Agent and the turn loop. Include per-attempt lifecycle and tool argument updates, and show temporary tool generation progress in the TUI. Clear unfinished tool previews on retry, cancellation and failure; execute only from the complete response through existing validation and approval.
 - Group single-file text replacements in the built-in `edit` tool's nonempty `edits` array. Match every item against the original file, reject overlapping targets, preserve per-item `replaceAll`, and write only after all checks pass. Reject the former top-level replacement arguments.
@@ -36,6 +173,53 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- Emit the final failure summary on one JSON line in `once --events --json`, including when saving the journal fails.
+
+- Keep ordinary documentation in registered skill directories from taking the name of a declared skill.
+
+- Closing a terminal session while a lifecycle-only extension is waiting in its startup notification now releases the startup wait and prevents later startup handlers from running on the retired session.
+
+- Validate the origin of saved native compaction windows before handing them to directly injected providers. Route previews use the deferred tools selected on the target route.
+
+- Release the original session’s journal lock when closing the TUI after switching away from a background task. Report unsaved session data as a failure in the once CLI’s final result and exit status.
+
+- Let root sessions with codemode finish shutdown after a resource reload, even when the status line renders after the model registry is released.
+
+- Read advertised Linux clipboard formats for text and images, and keep a filtered command or session picker open when Enter has no match.
+
+- Preserve confirmed HTTP failures and provider request IDs for codemode classification and image generation when the response body is interrupted. Clarify the model instructions for classification fields and editing local reference images.
+
+- Isolate MCP tool-catalog publication failures per session on shared connections. Preserve the conflicting session’s previous tools and record its own diagnostic while healthy sessions update; retain initial-install failure and connection-release behavior.
+
+- Preserve selected and shadowed source paths for duplicate prompt templates without changing project-over-personal precedence. Keep valid personal templates when a project override is invalid, and scan identical personal/project template directories once.
+
+- Share YAML frontmatter decoding between skills and prompt templates. Decode quoted and multiline template descriptions, handle BOM/CRLF headers without leaking metadata into messages, and diagnose malformed templates without losing valid siblings. Preserve skill validation, resource precedence and body line endings.
+
+- Reject Continue during Agent finalization before unpausing input. Keep the pending-input panel open with a visible wait message; Continue during working and after finalization retains its existing behavior.
+
+- Clean up owned and still-preparing once runtimes after fatal observer errors through one shared close path. Preserve fatal exit code 1 and preparation-error stderr/code 2; stop new success output after a known fatal error without changing observer errors to nonfatal.
+
+- Honor server tool capabilities during MCP initialization and refresh. Keep externally cancelled request notifications with their originating session. Limit new resource tool names to 64 characters while preserving stable server and operation segments, and separate registered tool counts from remote directory counts.
+
+- Reject public TUI submit and command calls after the view stops, preserving drafts, history and provider state. Keep `/quit` available while a live view is closing.
+
+- Keep session discovery available after non-event JSON lines and continue reading later valid messages without rewriting files. Render CLI session dates, models, names and message previews as plain single-line text so recorded terminal control sequences cannot execute. Strict session recovery still rejects invalid event records.
+
+- Unify callable command names across help, slash completion, Ctrl+K and dispatch. Preserve built-in > template > skill precedence, hide shadowed entries consistently, and include callable skills in completion. Reuse the existing history-position query when extracting a route.
+
+- Reject invalid, blank, negative, fractional and unsafe `sessions prune --keep` counts before selecting or deleting files. Preserve explicit `--keep 0` and preview behavior; apply the same validation to programmatic pruning.
+
+- Use one prepared request for automatic budget checks, request records and dispatch; rebuild after real compaction waits, including rejected or empty candidates. Count custom assembly at each preparation boundary without persisting temporary text into compaction history.
+- Roll back model changes rejected by the event log while preserving successful observer reentry. Keep summary request timestamps from hiding date updates, and derive compaction help choices from the settings registry.
+
+- Map intermediate compaction pipeline positions back to the original history so a waiting stage cannot cover newly appended input. Keep a single native replacement, add known stage usage instead of overwriting it, and identify known operation totals separately from complete billing estimates.
+
+- Preserve usage returned after cancellation or failure, count individual summary requests correctly, and prevent aggregate operation usage from being counted again or attributed to the final request. Keep missing usage and prices explicit.
+
+- Reject a compaction candidate when the original effective input changes during its wait. Preserve edits, exclusions and newer checkpoints, keep appended messages outside the candidate, and compare size reduction against the same current context. Record the skipped application reason for inspection and recovery.
+
+- Reject summary responses that still request tools, even when the provider reports a normal end. Keep the original context without applying a checkpoint.
+- Record explicit reasoning-effort overrides on compaction request events, matching the options already sent to the provider. Preserve built-in summary effort behavior.
 - Keep the TUI running when the optional system link opener cannot start. Pass Windows URLs directly to the system handler instead of a command interpreter.
 - Compare repeated tool failures using the final prepared arguments shared by approval and execution. Preserve original model calls and final model-result error semantics.
 - Avoid losing MCP tool-list change notifications during refresh completion. Keep refreshes serial and preserve the last usable catalog on discovery failure.
@@ -53,12 +237,12 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - Approve the argument values that tools actually execute, closing mismatches caused by local scalar conversion while preserving raw history. Return locally rejected arguments as tool errors without prompting for approval.
 - End OpenAI-compatible SSE consumption at `[DONE]` instead of waiting for physical response EOF. Preserve preceding usage, release the reader and keep incomplete completion reasons on the error path.
 - Preserve reported array type errors in built-in tool arguments instead of converting single objects into arrays. Keep existing scalar conversion and raw argument history.
-- Register Agent activity before publishing startup events or pending-input callbacks. Keep reentrant prompts queued and cancellation attached to the only active run across new input, pending continuation and retry.
+- Register Agent activity before publishing startup events or pending-input callbacks. Use `enqueue` for reentrant input and keep cancellation attached to the only active run across new input, pending continuation and retry.
 - Expose immutable event-array snapshots to readers. Appending creates the next snapshot; external array mutations cannot reorder in-memory history or change event indices.
 - Apply current user-message edits and exclusions to `userMessagesOnly` child contexts while retaining early requirements covered by compaction. Preserve images and the recorded system document.
 - Reject model changes in the Agent interface while work is running, before changing selection or recording a model fact. Keep the existing idle-only model-switch behavior across callers.
 - Exclude messages that survive a compaction from its replaced-message comparison and totals. Use the actual context projection so protected directory facts remain consistent across the workbench, inspector and replay.
-- Pause all undelivered input when an activity ends, including step-limit and provider-aborted results. Keep paused follow-ups out of new questions until explicitly continued.
+- Pause undelivered input on cancellation, step limits, provider-aborted results and terminal failures that cannot hand off to new work. Keep previously paused follow-ups out of new questions until explicitly continued.
 - Bind file and search tools, attachments, completion, skills, memory, approval, extensions, subagents and MCP processes to the session directory. Resolve explicit CLI resource files at launch and saved relative resources at the session root. Commit directory changes after the target view and resources are ready; cancellation or preparation failure keeps the previous binding and draft.
 - Record a fresh complete tool snapshot after incomplete request history, even when its declarations equal an older snapshot. Newly generated replies then follow the existing known-change replay rules; unknown older blocks remain unchanged. Distinguish ordinary empty catalogs from temporary summary tools.
 - Reconstruct compaction comparisons from the effective context at that historical boundary. Apply edits, exclusions, previous summaries and cleared results consistently in inspectors and replay; render source control characters as visible escapes. Replay compaction JSON now exports effective messages with their source event indices.
@@ -206,7 +390,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 - Run the default Vitest suite with at most two worker processes. Keep all tests and existing timing limits; reduce contention between rendering measurements and subprocess checks.
 
-- Pause undelivered input after a failed turn, requiring explicit continuation in `/session inputs`. Keep unapplied pending-message edits when the original message has already been delivered; the main draft stays intact.
+- Pause undelivered input after cancellation or a terminal failure that does not qualify for a new activity, requiring explicit continuation in `/session inputs`. Keep unapplied pending-message edits when the original message has already been delivered; the main draft stays intact.
 
 - Preserve internal line breaks, indentation and repeated spaces in command text, including skill requests, templates, inline context edits and compaction instructions. Keep repeated spaces in session paths and approval rules. Expand template placeholders in one pass without reinterpreting the supplied text.
 

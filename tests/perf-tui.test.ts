@@ -94,7 +94,8 @@ describe("用量累计", () => {
     const acc = new UsageAccumulator(priceFor);
     for (const e of log.events) acc.add(e);
     expect(acc.totals()).toEqual(usageTotals(log.events, priceFor));
-    expect(acc.totals().requests).toBe(21);
+    expect(acc.totals().requests).toBe(20);
+    expect(acc.totals()).toMatchObject({ inputTokens: 114500, outputTokens: 450 });
     expect(new UsageAccumulator().totals().cost).toBeUndefined();
   });
 });
@@ -105,7 +106,7 @@ describe("界面运行与回放", () => {
     let took = 0;
     const provider: Provider = {
       model: "m",
-      async complete(_messages, _tools, opts) {
+      async complete({ messages: _messages }, _tools, opts) {
         took = ms(() => {
           for (let i = 0; i < 5000; i++)
             opts?.onStream?.({ type: "reasoning/delta", delta: "Reasoning 中文 0123456789.\n" });
@@ -146,7 +147,7 @@ describe("界面运行与回放", () => {
     const log = bigSession(700);
     const provider: Provider = {
       model: "m",
-      wire: (messages, tools) => ({ model: "m", messages, tools }),
+      wire: ({ messages }, tools) => ({ model: "m", messages, tools }),
       async complete() {
         throw new Error("x");
       },

@@ -8,6 +8,12 @@ export class EventLog {
   private entries: readonly AgentEvent[] = Object.freeze([]);
   private listeners = new Set<(e: AgentEvent, index: number) => void>();
   readonly recording?: Recording;
+  private loaded = false;
+
+  /** 用实际读取日志的入口区分恢复与带初始历史的新建。 */
+  get restored(): boolean {
+    return this.loaded;
+  }
 
   constructor(filePath?: string, recordingBufferBytes?: number) {
     if (filePath) {
@@ -102,6 +108,7 @@ export class EventLog {
     try {
       const events = (log.recording ?? new Recording(filePath)).loadEvents(opts.attach);
       log.entries = Object.freeze(events.map((event) => freezeJson(event)));
+      log.loaded = true;
       return log;
     } catch (error) {
       log.recording?.dispose();

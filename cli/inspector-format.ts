@@ -1,10 +1,19 @@
 import { eventTokens, messageTokens as tokensOf } from "../src/context.js";
-import type { Usage } from "../src/events.js";
+import type { ModelOperation, Usage } from "../src/events.js";
 import type { Message } from "../src/messages.js";
 
 // ---------- 纯格式化 ----------
 
-export function fmtTok(n: number | undefined): string {
+export function modelOperationLabel(operation?: ModelOperation): string {
+  return operation === "classify"
+    ? "Classification"
+    : operation === "generateImages"
+      ? "Image generation"
+      : "Model operation";
+}
+
+export function fmtTok(n: number | null | undefined): string {
+  if (n === null) return "unknown";
   if (n === undefined) return "—";
   if (n >= 1000000) return `${(n / 1000000).toFixed(n < 10000000 ? 1 : 0)}M`;
   if (n < 1000) return String(n);

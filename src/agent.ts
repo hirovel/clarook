@@ -1,19 +1,48 @@
 import { randomUUID } from "node:crypto";
+import { type BranchSummaryAdmission, summarizeBranch } from "./branch-summary.js";
 import { type ContextAccess, changeContext } from "./context-edit.js";
-import { now } from "./events.js";
+import { type AgentEvent, now } from "./events.js";
+import { history } from "./history.js";
+import {
+  type HistoryPreview,
+  previewHistory,
+  selectedHistory,
+  validateHistoryInput,
+} from "./history-input.js";
 import type { ImageInput } from "./images.js";
 import type { EventLog } from "./log.js";
-import { runTurn, type TurnDeps, type TurnOutcome } from "./loop.js";
+import {
+  type ManualCompactionAdmission,
+  runTurn,
+  type TerminalTurnFailure,
+  type TurnDeps,
+  type TurnOutcome,
+  waitForHook,
+} from "./loop.js";
+import type { ModelResolver } from "./model.js";
 import type { CompleteOptions, EffortLevel, Provider } from "./provider.js";
+import { errorMessage } from "./providers/errors.js";
 import { RECORDING_FULL } from "./recording.js";
+import type { TaskSessions } from "./subagent.js";
+import { declaredTools } from "./tool-discovery.js";
 import type { Tool } from "./tools.js";
 
 export type AgentOptions = {
+  tasks?: TaskSessions;
+  /** 异步输入或会话动作准备期间不自动开父回合。 */
+  backgroundReady?: () => boolean;
   log: EventLog;
   provider: Provider;
+  resolveModel?: ModelResolver;
+  /** 虚拟选择在下一次请求才有实际供应商，导航不能触发路由。 */
+  virtualModel?: () => boolean;
+  onRequestModel?: TurnDeps["onRequestModel"];
   tools: Tool[] | (() => readonly Tool[]);
   slots?: TurnDeps["slots"];
   compaction?: TurnDeps["compaction"];
+  beforeCompaction?: TurnDeps["beforeCompaction"];
+  onCompaction?: TurnDeps["onCompaction"];
+  onRun?: (notice: AgentRunNotice) => void | Promise<void>;
   onStream?: CompleteOptions["onStream"];
   onRaw?: (line: string) => void;
   onRequest?: (body: string) => void;
@@ -23,12 +52,51 @@ export type AgentOptions = {
   agent?: string;
   facts?: TurnDeps["facts"];
   planReminder?: number;
+  steeringMode?: QueueMode;
+  followUpMode?: QueueMode;
   pending?: readonly PendingInput[];
   onPendingChange?: (pending: readonly PendingInput[]) => void;
+  /** 自动后继活动没有prompt调用者,其最终错误必须交回宿主诊断。 */
+  onContinuationError: (error: unknown) => void;
+  /** 只限制自动后继登记与派发,不打断已经运行的活动。 */
+  active?: () => boolean;
 };
 
 /** 留言的投递方式:steer = 下一个步边界就注入(缺省);followUp = 等模型把手头的事做完再给。 */
 export type DeliverAs = "steer" | "followUp";
+export type QueueMode = "one-at-a-time" | "all";
+export type AgentRunSource =
+  | "user"
+  | "retry"
+  | "queued"
+  | "provider-continuation"
+  | "background"
+  | "extension"
+  | "manual-compaction"
+  | "branch-summary"
+  | "local";
+export type AgentRunNotice = Readonly<{
+  phase: "start" | "end";
+  id: string;
+  source: AgentRunSource;
+  purpose: ActivityReceipt["purpose"];
+  signal: AbortSignal;
+  outcome?: TurnOutcome;
+  error?: unknown;
+}>;
+export type CustomMessage = Omit<
+  Extract<AgentEvent, { type: "custom/message" }>,
+  "type" | "at" | "inputId" | "run"
+>;
+
+export type ActivityReceipt = Readonly<{
+  id: string;
+  source: AgentRunSource;
+  purpose: "turn" | "compact" | "branch-summary" | "local";
+  phase: "working" | "finalizing";
+  signal: AbortSignal;
+  completion: Promise<TurnOutcome>;
+}>;
 
 export type PendingInput = {
   id: string;
@@ -36,6 +104,10 @@ export type PendingInput = {
   deliverAs: DeliverAs;
   paused: boolean;
   images?: ImageInput[];
+  custom?: Pick<CustomMessage, "source" | "customType" | "display" | "details">;
+  triggerTurn?: boolean;
+  nextTurn?: boolean;
+  origin?: number;
 };
 
 /**
@@ -44,27 +116,150 @@ export type PendingInput = {
  */
 export class Agent {
   private queue: PendingInput[] = [];
-  private ac: AbortController | undefined;
-  private active: Promise<TurnOutcome> | undefined;
-  private activity: "model" | "local" | undefined;
+  /** 初建只收通知;显式工作才可续跑;停止后拒收迟到的扩展消息。 */
+  private backgroundPermission: "initial" | "active" | "stopped" = "initial";
+  private taskWakeScheduled = false;
+  private activity:
+    | {
+        id: string;
+        source: AgentRunSource;
+        purpose: ActivityReceipt["purpose"];
+        phase: ActivityReceipt["phase"];
+        controller: AbortController;
+        completion: Promise<TurnOutcome>;
+        terminalFailure?: TerminalTurnFailure;
+        reportFailure?: AggregateError;
+      }
+    | undefined;
 
   constructor(private opts: AgentOptions) {
-    this.queue = (opts.pending ?? []).map((item) => ({
-      ...item,
-      ...(item.images && { images: item.images.map((image) => ({ ...image })) }),
-      paused: true,
-    }));
+    if (typeof opts.onContinuationError !== "function")
+      throw new Error("Agent requires a synchronous onContinuationError handler");
+    this.queue = (opts.pending ?? [])
+      .filter((item) => !item.custom)
+      .map((item) => ({
+        ...item,
+        ...(item.images && { images: item.images.map((image) => ({ ...image })) }),
+        paused: true,
+      }));
+    opts.tasks?.attach(this, { ...(opts.backgroundReady && { ready: opts.backgroundReady }) });
+  }
+
+  /** 用户停止、导航和上限撤销自动接续许可;下一明确工作重新授予。 */
+  pauseBackground(): void {
+    this.backgroundPermission = "stopped";
+    this.queue = this.queue.filter((item) => !item.custom);
+  }
+
+  /** 任务owner只通知变化,登记新活动仍归同一个Agent。 */
+  backgroundChanged(): void {
+    if (this.taskWakeScheduled) return;
+    this.taskWakeScheduled = true;
+    queueMicrotask(() => {
+      this.taskWakeScheduled = false;
+      const tasks = this.opts.tasks;
+      if (
+        !tasks ||
+        this.running ||
+        this.backgroundPermission !== "active" ||
+        !this.active ||
+        !tasks.ready ||
+        this.storagePaused
+      )
+        return;
+      try {
+        const delivered = tasks.deliver(this);
+        if (
+          delivered &&
+          tasks.completion === "continue" &&
+          !this.running &&
+          this.backgroundPermission === "active" &&
+          this.active
+        )
+          this.run(undefined, undefined, true, undefined, "background");
+      } catch (error) {
+        this.backgroundPermission = "stopped";
+        this.opts.onContinuationError(error);
+      }
+    });
   }
 
   get pending(): readonly PendingInput[] {
     return this.queue.map((item) => ({
       ...item,
       ...(item.images && { images: item.images.map((image) => ({ ...image })) }),
+      ...(item.custom && { custom: structuredClone(item.custom) }),
     }));
   }
 
   private changed(): void {
     this.opts.onPendingChange?.(this.pending);
+  }
+
+  /** 两类留言独立限量;自然边界仍先处理纠正消息,不把后续任务混进同一批。 */
+  private selectPending(boundary: "step" | "turn"): PendingInput[] {
+    this.discardStaleMessages();
+    let selected = this.queue.filter(
+      (item) => !item.paused && !item.nextTurn && item.deliverAs === "steer",
+    );
+    let mode = this.steeringMode;
+    if (selected.length === 0 && boundary === "turn") {
+      selected = this.queue.filter(
+        (item) => !item.paused && !item.nextTurn && item.deliverAs === "followUp",
+      );
+      mode = this.followUpMode;
+    }
+    return mode === "all" ? selected : selected.slice(0, 1);
+  }
+
+  private appendPending(items: readonly PendingInput[]): void {
+    for (const item of items) {
+      if (this.stopping || item.paused) break;
+      if (!this.queue.includes(item)) continue;
+      const content = {
+        at: now(),
+        text: item.text,
+        inputId: item.id,
+        ...(item.images?.length && { images: item.images }),
+      };
+      this.opts.log.append(
+        item.custom
+          ? {
+              type: "custom/message",
+              ...content,
+              ...item.custom,
+              ...(this.activity && { run: this.activity.id }),
+            }
+          : { type: "user/message", ...content },
+      );
+    }
+  }
+
+  private discardStaleMessages(): void {
+    if (!this.queue.some((item) => item.custom)) return;
+    if (!this.active || this.backgroundPermission === "stopped") {
+      this.queue = this.queue.filter((item) => !item.custom);
+      return;
+    }
+    const route = history(this.opts.log.events);
+    this.queue = this.queue.filter(
+      (item) => !item.custom || (item.origin !== undefined && route.has(item.origin)),
+    );
+  }
+
+  cancelExtensionMessages(source?: string): void {
+    const retained = this.queue.filter(
+      (item) => !item.custom || (source !== undefined && item.custom.source !== source),
+    );
+    if (retained.length === this.queue.length) return;
+    this.queue = retained;
+    this.changed();
+  }
+
+  allowExtensionWork(): void {
+    if (this.stopping || !this.active)
+      throw new Error("Extension work is unavailable while stopping or inactive");
+    this.backgroundPermission = "active";
   }
 
   removePending(id: string): void {
@@ -84,37 +279,59 @@ export class Agent {
     if (this.localRunning) throw new Error("User shell is running; wait or press Esc first");
     if (!this.queue.length) return;
     if (this.stopping) throw new Error("cannot continue pending while stopping; wait for idle");
+    if (this.activity?.phase === "finalizing")
+      throw new Error("cannot continue pending while finalizing; wait for idle");
+    if (this.activity?.purpose === "branch-summary")
+      throw new Error("Cannot continue pending during a branch summary; wait for idle.");
     this.ensureStorage();
-    if (this.active) {
+    if (this.activity?.completion) {
       for (const item of this.queue) item.paused = false;
       this.changed();
-      return this.active;
+      return this.activity?.completion;
     }
-    const first = this.queue[0];
-    if (!first) return;
-    return this.run(() => {
-      // 先解除已有留言的暂停;投递回调中的取消或新输入不能被后续批量改写。
-      for (const item of this.queue) item.paused = false;
-      this.opts.log.append({
-        type: "user/message",
-        at: now(),
-        text: first.text,
-        inputId: first.id,
-        ...(first.images?.length && { images: first.images }),
-      });
-    });
+    return this.run(
+      () => {
+        // 先解除已有留言的暂停;投递回调中的取消或新输入不能被后续批量改写。
+        for (const item of this.queue) item.paused = false;
+        this.appendPending(this.selectPending("turn"));
+      },
+      undefined,
+      false,
+      undefined,
+      "queued",
+    );
+  }
+
+  /** 快照只描述这次活动;Promise沿用原周期身份,不另建运行表。 */
+  get activityReceipt(): ActivityReceipt | undefined {
+    const activity = this.activity;
+    return (
+      activity &&
+      Object.freeze({
+        id: activity.id,
+        source: activity.source,
+        purpose: activity.purpose,
+        phase: activity.phase,
+        signal: activity.controller.signal,
+        completion: activity.completion,
+      })
+    );
+  }
+
+  get active(): boolean {
+    return this.opts.active?.() !== false;
   }
 
   get running(): boolean {
-    return this.active !== undefined;
+    return this.activity?.completion !== undefined;
   }
 
   get localRunning(): boolean {
-    return this.activity === "local";
+    return this.activity?.purpose === "local";
   }
 
   get stopping(): boolean {
-    return this.running && (this.ac?.signal.aborted ?? false);
+    return this.running && (this.activity?.controller.signal.aborted ?? false);
   }
 
   get storagePaused(): boolean {
@@ -129,7 +346,88 @@ export class Agent {
   }
 
   async waitForIdle(): Promise<void> {
-    await this.active;
+    let failed = false;
+    let firstError: unknown;
+    while (this.activity) {
+      try {
+        await this.activity.completion;
+      } catch (error) {
+        if (!failed) firstError = error;
+        failed = true;
+      }
+    }
+    if (failed) throw firstError;
+  }
+
+  previewHistory(position: number): HistoryPreview {
+    return previewHistory(selectedHistory(this.opts.log.events, position), this.tools);
+  }
+
+  private get historyProvider(): Provider | undefined {
+    return this.opts.virtualModel?.() ? undefined : this.provider;
+  }
+
+  /** 校验位置与线路后返回实际叶子，供选择提交判断是否需要写日志。 */
+  assertHistoryTarget(position: number): number {
+    const route = history(this.opts.log.events);
+    route.assertPosition(position);
+    const provider = this.historyProvider;
+    if (provider)
+      validateHistoryInput(
+        selectedHistory(this.opts.log.events, position),
+        provider,
+        this.tools,
+        this.effort,
+      );
+    return route.head;
+  }
+
+  /** 只选择已完成的历史位置;资源选择保持当前值,未发送输入不自动投递。 */
+  selectHistory(position: number): void {
+    if (this.running)
+      throw new Error("Cannot select history while running; wait or press Esc first");
+    this.ensureStorage();
+    if (this.assertHistoryTarget(position) === position) return;
+    this.pauseBackground();
+    this.opts.log.append({ type: "context/select", at: now(), target: position });
+  }
+
+  /** 显式分支摘要复用现有运行归属;生成时不投递留言,成功后单事实切换。 */
+  async summarizeHistory(
+    position: number,
+    validate?: () => void,
+    admission?: BranchSummaryAdmission,
+  ): Promise<TurnOutcome> {
+    if (this.running) throw new Error("Cannot summarize active work; wait or press Esc first");
+    this.ensureStorage();
+    const events = this.opts.log.events;
+    const route = history(events);
+    if (route.head === position && (!admission || admission.events === events)) {
+      route.assertPosition(position);
+      validate?.();
+      return "idle";
+    }
+    this.pauseBackground();
+    return this.runActivity("branch-summary", (signal) =>
+      summarizeBranch(this.opts.log, this.opts.provider, position, {
+        signal,
+        tools: () => this.tools,
+        routeProvider: () => this.historyProvider,
+        ...(this.opts.resolveModel && { resolveModel: this.opts.resolveModel }),
+        ...(this.opts.onRequestModel && { onRequestModel: this.opts.onRequestModel }),
+        ...(this.opts.effort !== undefined && { effort: this.opts.effort }),
+        ...(this.opts.compaction && {
+          window: this.opts.compaction.window,
+          ...(this.opts.compaction.reserveTokens !== undefined && {
+            reserveTokens: this.opts.compaction.reserveTokens,
+          }),
+        }),
+        ...(this.opts.onRaw && { onRaw: this.opts.onRaw }),
+        ...(this.opts.onRequest && { onRequest: this.opts.onRequest }),
+        ...(validate && { validate }),
+        ...(admission && { admission }),
+      }),
+    );
   }
 
   /** 等待注入的留言条数(UI 状态栏用)。 */
@@ -143,6 +441,11 @@ export class Agent {
 
   get tools(): readonly Tool[] {
     return typeof this.opts.tools === "function" ? this.opts.tools() : this.opts.tools;
+  }
+
+  /** 当前模型声明与请求准备共用投影;全集继续供子首次身份和目录诊断。 */
+  get declaredTools(): readonly Tool[] {
+    return declaredTools(this.tools, this.opts.log.events);
   }
 
   get effort(): EffortLevel | undefined {
@@ -179,10 +482,25 @@ export class Agent {
     this.opts.tools = tools;
   }
 
-  /** 会话中改事实附注与计划复述的设置(/settings);下一次 turn 起生效。 */
-  configure(next: { facts?: TurnDeps["facts"]; planReminder?: number }): void {
+  /** 数量策略下次选取生效;事实附注与计划复述下一次 turn 起生效。 */
+  configure(next: {
+    facts?: TurnDeps["facts"];
+    planReminder?: number;
+    steeringMode?: QueueMode;
+    followUpMode?: QueueMode;
+  }): void {
     if (next.facts !== undefined) this.opts.facts = next.facts;
     if (next.planReminder !== undefined) this.opts.planReminder = next.planReminder;
+    if (next.steeringMode !== undefined) this.opts.steeringMode = next.steeringMode;
+    if (next.followUpMode !== undefined) this.opts.followUpMode = next.followUpMode;
+  }
+
+  get steeringMode(): QueueMode {
+    return this.opts.steeringMode ?? "one-at-a-time";
+  }
+
+  get followUpMode(): QueueMode {
+    return this.opts.followUpMode ?? "one-at-a-time";
   }
 
   get facts(): TurnDeps["facts"] | undefined {
@@ -193,48 +511,155 @@ export class Agent {
     return this.opts.planReminder;
   }
 
-  /** 空闲时切换模型并记录事实;运行中的 turn 保留其启动时捕获的模型。 */
+  /** 手动切换模型只在空闲时进行,并记录选择事实。 */
   setProvider(provider: Provider): void {
     if (this.running) throw new Error("cannot switch models while running; press Esc first");
+    const previous = this.opts.provider;
     this.opts.provider = provider;
-    this.opts.log.append({ type: "session/model", at: now(), model: provider.model });
+    try {
+      this.opts.log.append({ type: "session/model", at: now(), model: provider.model });
+    } catch (error) {
+      // 同步拒收没有形成model事实;恢复原运行值,成功订阅重入仍保留最后一次切换。
+      this.opts.provider = previous;
+      throw error;
+    }
   }
 
-  /**
-   * 空闲时:入日志并开跑。运行中:进留言队列,注入时点由 steering 槽与投递方式共同决定:
-   * steer 在步边界排空,followUp 只在 turn 边界(模型不再调工具时)排空。
-   */
-  async prompt(
+  /** 同一模型的运行时登记可立即更新;已发请求仍持有自己的适配器。 */
+  refreshProvider(provider: Provider): void {
+    if (provider.model !== this.provider.model)
+      throw new Error("Provider refresh must preserve the selected model");
+    this.opts.provider = provider;
+  }
+
+  /** 只确认入原队列;执行结果由实际活动的receipt负责。 */
+  enqueue(
     text: string,
-    opts: { deliverAs?: DeliverAs; inputId?: string; images?: ImageInput[] } = {},
-  ): Promise<TurnOutcome> {
+    opts: {
+      deliverAs?: DeliverAs;
+      inputId?: string;
+      images?: ImageInput[];
+      paused?: boolean;
+      /** 显式 steer/follow_up 在空闲时只入队，下一次任务开始后按原边界交付。 */
+      waitForPrompt?: boolean;
+    } = {},
+  ): { id: string; paused: boolean } {
     if (this.localRunning) throw new Error("User shell is running; wait or press Esc first");
     this.ensureStorage();
-    const log = this.opts.log;
-    const inputId = opts.inputId;
-    const images = opts.images?.length ? structuredClone(opts.images) : undefined;
-    if (this.active) {
-      this.queue.push({
-        id: inputId ?? randomUUID(),
-        text,
-        deliverAs: opts.deliverAs ?? "steer",
-        paused: this.stopping,
-        ...(images && { images }),
-      });
-      this.changed();
-      return this.active;
+    const item: PendingInput = {
+      id: opts.inputId ?? randomUUID(),
+      text,
+      deliverAs: opts.deliverAs ?? "steer",
+      paused:
+        opts.paused === true ||
+        (!this.activity && !opts.waitForPrompt) ||
+        this.stopping ||
+        this.activity?.phase === "finalizing" ||
+        this.activity?.purpose === "branch-summary",
+      ...(opts.images?.length && { images: structuredClone(opts.images) }),
+    };
+    this.queue.push(item);
+    this.changed();
+    return { id: item.id, paused: item.paused };
+  }
+
+  /** 仅确认接纳;扩展正文与用户输入共用原队列,实际交付才成为会话事实。 */
+  sendMessage(
+    message: CustomMessage,
+    opts: { triggerTurn?: boolean; deliverAs?: DeliverAs | "nextTurn" } = {},
+  ): { id: string; paused: boolean } {
+    if (!message.source.trim() || !message.customType.trim())
+      throw new Error("Custom messages require a source and customType");
+    if (
+      (this.localRunning && this.activity?.phase !== "finalizing") ||
+      this.stopping ||
+      this.backgroundPermission === "stopped" ||
+      !this.active
+    )
+      throw new Error("Custom messages are unavailable while stopping, local work, or inactive");
+    this.ensureStorage();
+    const triggerTurn = opts.triggerTurn ?? false;
+    const nextTurn = opts.deliverAs === "nextTurn";
+    if (
+      triggerTurn &&
+      (this.backgroundPermission !== "active" || this.opts.backgroundReady?.() === false)
+    )
+      throw new Error("Extension work requires an explicit active command or user turn");
+    const item: PendingInput = {
+      id: randomUUID(),
+      text: message.text,
+      ...(message.images?.length && { images: structuredClone(message.images) }),
+      custom: structuredClone({
+        source: message.source,
+        customType: message.customType,
+        display: message.display,
+        ...(message.details !== undefined && { details: message.details }),
+      }),
+      deliverAs: opts.deliverAs === "followUp" ? "followUp" : "steer",
+      paused: false,
+      triggerTurn,
+      nextTurn,
+      origin: history(this.opts.log.events).position,
+    };
+    this.queue.push(item);
+    this.changed();
+    if (!this.queue.includes(item)) return { id: item.id, paused: true };
+    if (!nextTurn && (!this.activity || (this.activity.phase === "finalizing" && !triggerTurn))) {
+      if (!triggerTurn) {
+        try {
+          this.appendPending([item]);
+        } catch (error) {
+          this.queue = this.queue.filter((candidate) => candidate !== item);
+          this.changed();
+          throw error;
+        }
+        this.queue = this.queue.filter((candidate) => candidate !== item);
+        this.changed();
+      } else {
+        this.run(
+          () => this.appendPending(this.selectPending("turn")),
+          undefined,
+          true,
+          undefined,
+          "extension",
+        );
+      }
     }
-    return this.run(() => {
-      // 空闲队列只含恢复或上一轮收尾暂停的留言,必须显式继续。
+    return { id: item.id, paused: item.paused };
+  }
+
+  /** 空闲时开始一项工作;运行中调用必须明确改用enqueue。 */
+  async prompt(
+    text: string,
+    opts: { inputId?: string; images?: ImageInput[] } = {},
+  ): Promise<TurnOutcome> {
+    return (await this.startPrompt(text, opts)).completion;
+  }
+
+  /** 入库后才交付启动回执。活动的原始结束或失败继续由 completion 表示。 */
+  async startPrompt(
+    text: string,
+    opts: { inputId?: string; images?: ImageInput[] } = {},
+  ): Promise<{ completion: Promise<TurnOutcome> }> {
+    if ("deliverAs" in opts || "paused" in opts)
+      throw new Error("prompt no longer accepts deliverAs or paused; use enqueue instead");
+    if (this.running) throw new Error("Work is running; use enqueue or wait for idle");
+    this.ensureStorage();
+    const images = opts.images?.length ? structuredClone(opts.images) : undefined;
+    let committed = false;
+    const completion = this.run(() => {
       this.changed();
-      log.append({
+      this.opts.log.append({
         type: "user/message",
         at: now(),
         text,
-        ...(inputId && { inputId }),
+        ...(opts.inputId && { inputId: opts.inputId }),
         ...(images && { images }),
       });
+      committed = true;
     });
+    if (!committed) await completion;
+    return { completion };
   }
 
   /**
@@ -244,39 +669,73 @@ export class Agent {
   async retry(access: ContextAccess = {}): Promise<TurnOutcome> {
     this.ensureStorage();
     const contextAccess = { ...access, running: this.running || access.running === true };
-    return this.run(() => changeContext(this.opts.log, { type: "retry" }, contextAccess));
+    return this.run(
+      () => changeContext(this.opts.log, { type: "retry" }, contextAccess),
+      undefined,
+      false,
+      undefined,
+      "retry",
+    );
   }
 
   /** 手动压缩也占用同一个运行周期:Esc、退出等待和排队输入与普通 turn 一致。 */
-  async compact(instructions = ""): Promise<TurnOutcome> {
-    if (this.active) throw new Error("cannot compact while running; interrupt first");
+  async compact(instructions = "", admission?: ManualCompactionAdmission): Promise<TurnOutcome> {
+    if (this.activity?.completion) throw new Error("cannot compact while running; interrupt first");
     if (!this.opts.compaction) throw new Error("Compaction is not configured");
     this.ensureStorage();
-    return this.run(undefined, instructions);
+    return this.run(undefined, instructions, false, admission, "manual-compaction");
   }
 
-  private async run(initialize?: () => void, manualCompaction?: string): Promise<TurnOutcome> {
+  private run(
+    initialize?: () => void,
+    manualCompaction?: string,
+    automatic = false,
+    manualCompactionAdmission?: ManualCompactionAdmission,
+    source: AgentRunSource = "user",
+  ): Promise<TurnOutcome> {
     const log = this.opts.log;
+    const agent = this;
+    if (!automatic && manualCompaction === undefined) this.backgroundPermission = "active";
     return this.runActivity(
-      "model",
+      manualCompaction === undefined ? "turn" : "compact",
       (signal) =>
         runTurn({
           log,
-          provider: this.opts.provider,
+          get provider() {
+            return agent.provider;
+          },
+          onTerminalFailure: (failure) => {
+            if (this.activity?.controller.signal === signal)
+              this.activity.terminalFailure = failure;
+          },
           tools: () => this.tools,
+          ...(this.opts.resolveModel && { resolveModel: this.opts.resolveModel }),
+          ...(this.opts.onRequestModel && { onRequestModel: this.opts.onRequestModel }),
           signal,
-          drainQueue: (boundary) => {
-            const take = (q: PendingInput) =>
-              !q.paused && (boundary === "turn" || q.deliverAs === "steer");
-            return this.queue.filter(take).map((q) => ({
+          drainTasks: () => {
+            if (this.backgroundPermission !== "active" || signal.aborted) return 0;
+            const count = this.opts.tasks?.deliver(this) ?? 0;
+            return this.opts.tasks?.completion === "notify" ? 0 : count;
+          },
+          drainQueue: (boundary) =>
+            this.selectPending(boundary).map((q) => ({
               text: q.text,
               inputId: q.id,
+              canDeliver: () =>
+                this.queue.includes(q) && !q.paused && !this.stopping && (!q.custom || this.active),
               ...(q.images?.length && { images: q.images }),
-            }));
-          },
+              ...(q.custom && {
+                custom: q.custom,
+                triggerTurn: q.triggerTurn === true,
+                ...(this.activity && { run: this.activity.id }),
+              }),
+            })),
           ...(this.opts.slots && { slots: this.opts.slots }),
           ...(this.opts.compaction && { compaction: this.opts.compaction }),
+          ...(this.opts.beforeCompaction && { beforeCompaction: this.opts.beforeCompaction }),
+          ...(this.opts.onCompaction && { onCompaction: this.opts.onCompaction }),
           ...(manualCompaction !== undefined && { manualCompaction }),
+          ...(manualCompactionAdmission && { manualCompactionAdmission }),
           ...(this.opts.onStream && { onStream: this.opts.onStream }),
           ...(this.opts.onRaw && { onRaw: this.opts.onRaw }),
           ...(this.opts.onRequest && { onRequest: this.opts.onRequest }),
@@ -285,7 +744,17 @@ export class Agent {
           ...(this.opts.facts && { facts: this.opts.facts }),
           ...(this.opts.planReminder !== undefined && { planReminder: this.opts.planReminder }),
         }),
-      initialize,
+      () => {
+        initialize?.();
+        if (!automatic && manualCompaction === undefined) {
+          this.discardStaleMessages();
+          const nextTurn = this.queue.filter((item) => item.custom && item.nextTurn);
+          for (const item of nextTurn) item.paused = false;
+          this.appendPending(nextTurn);
+        }
+      },
+      automatic,
+      source,
     );
   }
 
@@ -299,76 +768,281 @@ export class Agent {
   }
 
   private runActivity(
-    kind: "model" | "local",
+    purpose: ActivityReceipt["purpose"],
     operation: (signal: AbortSignal) => Promise<TurnOutcome>,
     initialize?: () => void,
+    automatic = false,
+    source: AgentRunSource = purpose === "branch-summary" ? "branch-summary" : "local",
   ): Promise<TurnOutcome> {
-    if (this.active) throw new Error("Work is running; wait or press Esc first");
+    if (this.activity) throw new Error("Work is running; wait or press Esc first");
     const log = this.opts.log;
     const controller = new AbortController();
-    this.ac = controller;
-    this.activity = kind;
+    let resolveCompletion!: (outcome: TurnOutcome) => void;
+    let rejectCompletion!: (error: unknown) => void;
+    const completion = new Promise<TurnOutcome>((resolve, reject) => {
+      resolveCompletion = resolve;
+      rejectCompletion = reject;
+    });
+    const activity: NonNullable<Agent["activity"]> = {
+      id: randomUUID(),
+      source,
+      purpose,
+      phase: "working",
+      controller,
+      completion,
+    };
+    // 自动活动在任何初始化回调前已有错误归属;只有报告器自身故障交现宿主fatal。
+    if (automatic)
+      void completion.catch(() => {
+        if (activity.reportFailure) throw activity.reportFailure;
+      });
+    this.activity = activity;
+    let stopWatching: (() => void) | undefined;
+    let unsubscribe: (() => void) | undefined;
+    const pause = () => {
+      for (const item of this.queue) item.paused = true;
+    };
     const stopIfFull = () => {
       if (!log.recording?.full || controller.signal.aborted) return;
-      for (const item of this.queue) item.paused = true;
+      pause();
       controller.abort(RECORDING_FULL);
       this.changed();
     };
-    let stopWatching: (() => void) | undefined;
-    let unsubscribe: (() => void) | undefined;
+    type Result = { ok: true; outcome: TurnOutcome } | { ok: false; error: unknown };
+    let started = false;
+    const notify = async (phase: AgentRunNotice["phase"], result?: Result) => {
+      if (!this.opts.onRun) return;
+      const signal = controller.signal;
+      try {
+        await waitForHook(
+          () =>
+            this.opts.onRun?.({
+              phase,
+              id: activity.id,
+              source: activity.source,
+              purpose,
+              signal,
+              ...(result && (result.ok ? { outcome: result.outcome } : { error: result.error })),
+            }),
+          signal,
+        );
+      } catch (error) {
+        // 通知失败只记诊断,不重写已完成工作的结果或触发provider错误接续。
+        try {
+          log.append({
+            type: "ext/event",
+            at: now(),
+            source: "agent",
+            kind: "run/notification-error",
+            payload: { phase, error: errorMessage(error) },
+          });
+        } catch {
+          /* 保存失败仍由原checkpoint或宿主诊断负责。 */
+        }
+      }
+    };
+    const finish = async (initial: Result): Promise<void> => {
+      let result = initial;
+      let finalizationFailed = false;
+      const fail = (error: unknown) => {
+        result = result.ok
+          ? { ok: false, error }
+          : {
+              ok: false,
+              error: new AggregateError([result.error, error], "Activity and finalization failed"),
+            };
+        finalizationFailed = true;
+      };
+      // provider失败仍可接后继;先落不续跑的通知,防止它们挡住后方真正的工作。
+      if (
+        !result.ok &&
+        activity.terminalFailure?.error === result.error &&
+        !controller.signal.aborted
+      ) {
+        try {
+          if (this.active && !this.storagePaused) {
+            for (;;) {
+              const batch = this.selectPending("turn");
+              if (batch.length === 0 || batch.some((item) => !item.custom || item.triggerTurn))
+                break;
+              this.appendPending(batch);
+              if (controller.signal.aborted) break;
+            }
+          }
+        } catch (error) {
+          fail(error);
+        }
+      }
+      activity.phase = "finalizing";
+      try {
+        if (controller.signal.reason === RECORDING_FULL)
+          log.append({
+            type: "ext/event",
+            at: now(),
+            source: "recording",
+            kind: "buffer/full",
+            payload: { pendingBytes: log.recording?.pendingBytes },
+          });
+      } catch (error) {
+        fail(error);
+      }
+      try {
+        await log.checkpoint();
+      } catch (error) {
+        fail(error);
+      }
+      const completed = log.events;
+      try {
+        if (
+          finalizationFailed ||
+          controller.signal.aborted ||
+          this.storagePaused ||
+          !this.active ||
+          (result.ok
+            ? result.outcome !== "idle"
+            : purpose !== "turn" || activity.terminalFailure?.error !== result.error)
+        )
+          this.pauseBackground();
+      } catch (error) {
+        fail(error);
+        this.pauseBackground();
+      }
+      if (started) await notify("end", result);
+      if (log.events !== completed) {
+        try {
+          await log.checkpoint();
+        } catch (error) {
+          fail(error);
+        }
+      }
+      for (const release of [stopWatching, unsubscribe]) {
+        try {
+          release?.();
+        } catch (error) {
+          fail(error);
+        }
+      }
+      const eligible = () => {
+        if (
+          finalizationFailed ||
+          (result.ok
+            ? result.outcome !== "idle" ||
+              !this.queue.some(
+                (item) => item.custom && item.triggerTurn && !item.paused && !item.nextTurn,
+              )
+            : purpose !== "turn" || activity.terminalFailure?.error !== result.error) ||
+          controller.signal.aborted ||
+          this.storagePaused
+        )
+          return false;
+        try {
+          return this.active;
+        } catch (error) {
+          fail(error);
+          return false;
+        }
+      };
+      if (!eligible()) pause();
+      try {
+        this.changed();
+      } catch (error) {
+        fail(error);
+        pause();
+      }
+      if (automatic && !result.ok) {
+        try {
+          const returned: unknown = this.opts.onContinuationError(result.error);
+          if (
+            returned &&
+            (typeof returned === "object" || typeof returned === "function") &&
+            "then" in returned
+          ) {
+            // 已判定同步合同错误;只回收迟到拒绝,不等待错误的异步诊断。
+            void Promise.resolve(returned).catch(() => {});
+            throw new Error("onContinuationError must be synchronous");
+          }
+        } catch (error) {
+          activity.reportFailure = new AggregateError(
+            [result.error, error],
+            "Continuation reporting failed",
+          );
+          result = { ok: false, error: activity.reportFailure };
+          finalizationFailed = true;
+          pause();
+        }
+      }
+      const handingOff = eligible();
+      if (purpose === "turn" && (!result.ok || result.outcome !== "idle") && !handingOff)
+        this.pauseBackground();
+      if (!handingOff) pause();
+      const next = handingOff ? this.selectPending("turn") : [];
+      if (purpose === "turn" && (!result.ok || result.outcome !== "idle") && next.length === 0)
+        this.pauseBackground();
+      // 旧completion先结算;无await或通知窗口暴露两活动之间的空闲状态。
+      if (result.ok) resolveCompletion(result.outcome);
+      else rejectCompletion(result.error);
+      if (this.activity === activity) this.activity = undefined;
+      if (next.length) {
+        this.backgroundPermission = "active";
+        this.run(
+          () => {
+            this.changed();
+            this.appendPending(next);
+          },
+          undefined,
+          true,
+          undefined,
+          result.ok ? "extension" : "provider-continuation",
+        );
+      }
+      this.backgroundChanged();
+    };
     let resolveReady!: () => void;
-    let rejectReady!: (reason: unknown) => void;
+    let rejectReady!: (error: unknown) => void;
     const ready = new Promise<void>((resolve, reject) => {
       resolveReady = resolve;
       rejectReady = reject;
     });
-    // 同步接纳输入供宿主确认;观察回调前已有活动周期,模型请求仍异步启动。
-    this.active = ready
-      .then(() => operation(controller.signal))
-      .finally(async () => {
-        try {
-          if (controller.signal.reason === RECORDING_FULL)
-            log.append({
-              type: "ext/event",
-              at: now(),
-              source: "recording",
-              kind: "buffer/full",
-              payload: { pendingBytes: log.recording?.pendingBytes },
-            });
-          await log.checkpoint();
-        } finally {
-          stopWatching?.();
-          unsubscribe?.();
-          // 终结时尚未投递的留言一律等待明确继续,不夹带进下一条新问题。
-          for (const item of this.queue) item.paused = true;
-          this.active = undefined;
-          this.ac = undefined;
-          this.activity = undefined;
-          this.changed();
-        }
-      });
+    void ready
+      .then(async () => {
+        if (automatic && !this.active) return "aborted" as const;
+        started = true;
+        await notify("start");
+        return operation(controller.signal);
+      })
+      .then(
+        (outcome) => finish({ ok: true, outcome }),
+        (error) => finish({ ok: false, error }),
+      );
     try {
       stopWatching = log.recording?.subscribe(stopIfFull);
       stopIfFull();
       unsubscribe = log.subscribe((event) => {
-        if (event.type !== "user/message" || !event.inputId) return;
+        if ((event.type !== "user/message" && event.type !== "custom/message") || !event.inputId)
+          return;
         this.queue = this.queue.filter((item) => item.id !== event.inputId);
         this.changed();
       });
-      initialize?.();
-      resolveReady();
+      if (automatic && !this.active) {
+        controller.abort();
+        rejectReady(new Error("Session is inactive; continuation was not started"));
+      } else {
+        initialize?.();
+        resolveReady();
+      }
     } catch (error) {
       rejectReady(error);
     }
-    return this.active;
+    return completion;
   }
 
   /** 即时打断:interrupt 事件只给人看,模型看到的是打断的后果。 */
   interrupt(): void {
-    if (!this.running || this.ac?.signal.aborted) return;
+    this.pauseBackground();
+    if (!this.running || this.activity?.controller.signal.aborted) return;
     for (const item of this.queue) item.paused = true;
     // 先提交取消状态,回调重入直接返回;通知或记录失败也不能撤销取消。
-    this.ac?.abort();
+    this.activity?.controller.abort();
     this.changed();
     this.opts.log.append({ type: "session/interrupt", at: now() });
   }

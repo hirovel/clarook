@@ -1,16 +1,16 @@
 // 只读历史附件。失败是可见的证据缺口,不退回当前配置冒充旧请求。
-import type { AgentEvent } from "../src/events.js";
+import { type AgentEvent, isConversationRequest } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
-import type { Message } from "../src/messages.js";
-import type { ToolDef } from "../src/provider.js";
+import type { PreparedInput, ToolDef } from "../src/provider.js";
 import { type ContentRef, Recording } from "../src/recording.js";
+import { collectRequests } from "./inspector-requests.js";
 
 export type RecordedBody = { bytes?: number | undefined; read(): string };
 export type RequestRecording = {
   bodies: string[];
   error?: string | undefined;
   unsaved?: boolean;
-  input?: { messages: Message[]; tools: ToolDef[] };
+  input?: PreparedInput & { tools: ToolDef[] };
   attempts?: { n: number; status?: number; state: string; response: string; body?: RecordedBody }[];
   outputs?: {
     callId: string;
@@ -95,11 +95,75 @@ export function readRequestRecording(
   const starts = records.filter((e) => e.kind === "http/start" && e.payload.request === request);
   const next = events.findIndex((e, i) => i > request && e.type === "request");
   const end = next < 0 ? events.length : next;
-  const after = events.slice(request + 1, end);
-  const outputs = after.filter(
-    (e): e is Extract<AgentEvent, { type: "ext/event" }> =>
-      e.type === "ext/event" && e.source === "recording" && e.kind === "tool/output",
-  );
+  const requestRecords = collectRequests(events);
+  const owner = requestRecords.find((record) => record.index === request);
+  // 文件与原调用一起决定归属;固定请求可跨时间窗口,独立回答仍只认原窗口。
+  const executions = new Map<
+    string,
+    {
+      index: number;
+      event: Extract<AgentEvent, { type: "tool/executed" }>;
+      request: number;
+      linked: boolean;
+    }
+  >();
+  for (const record of requestRecords)
+    for (const execution of record.executions ?? [])
+      if (execution.event.output)
+        executions.set(execution.event.output.file, {
+          ...execution,
+          request: record.index,
+          linked: record.response?.request !== undefined,
+        });
+  const startedOutputs = new Map<string, { request: number; linked: boolean; name: string }>();
+  const responseOwners = new Map(requestRecords.map((record) => [record.responseIndex, record]));
+  events.forEach((event, index) => {
+    if (event.type !== "ext/event" || event.source !== "recording" || event.kind !== "tool/start")
+      return;
+    const output = events[index - 1];
+    const argumentIndex = event.payload.argumentsEvent;
+    const prepared = typeof argumentIndex === "number" ? events[argumentIndex] : undefined;
+    if (
+      output?.type !== "ext/event" ||
+      output.source !== "recording" ||
+      output.kind !== "tool/output" ||
+      output.payload.callId !== event.payload.callId ||
+      prepared?.type !== "tool/arguments" ||
+      typeof argumentIndex !== "number" ||
+      argumentIndex >= index - 1 ||
+      prepared.callEvent >= argumentIndex ||
+      prepared.callId !== event.payload.callId ||
+      prepared.name !== event.payload.name
+    )
+      return;
+    const origin = responseOwners.get(prepared.callEvent);
+    if (
+      !origin?.response?.toolCalls.some(
+        (call) => call.id === prepared.callId && call.name === prepared.name,
+      )
+    )
+      return;
+    startedOutputs.set((output.payload.output as ContentRef).file, {
+      request: origin.index,
+      linked: origin.response.request !== undefined,
+      name: prepared.name,
+    });
+  });
+  const outputs = events.filter((e, index): e is Extract<AgentEvent, { type: "ext/event" }> => {
+    if (e.type !== "ext/event" || e.source !== "recording" || e.kind !== "tool/output")
+      return false;
+    const file = (e.payload.output as ContentRef).file;
+    const execution = executions.get(file);
+    const started = startedOutputs.get(file);
+    const inWindow = index > request && index < end;
+    return execution
+      ? execution.request === request &&
+          execution.event.callId === e.payload.callId &&
+          (execution.linked || inWindow)
+      : started
+        ? started.request === request && (started.linked || inWindow)
+        : inWindow && (!owner || isConversationRequest(owner.request));
+  });
   if (!input && !starts.length && !outputs.length) return undefined;
   const result: RequestRecording = {
     bodies: [],
@@ -160,28 +224,14 @@ export function readRequestRecording(
       ...(section === "received" && { body: responseBody }),
     });
   }
-  // 完整性摘要只认文件身份和原调用;同一 callId 以后可以再次出现。
-  const executions = new Map<
-    string,
-    { index: number; event: Extract<AgentEvent, { type: "tool/executed" }> }
-  >();
-  events.forEach((event, index) => {
-    if (event.type !== "tool/executed" || !event.output) return;
-    if (event.callEvent <= request || event.callEvent >= end || index <= event.callEvent) return;
-    const call = events[event.callEvent];
-    if (
-      call?.type === "assistant/message" &&
-      call.toolCalls.some((tool) => tool.id === event.callId && tool.name === event.name)
-    )
-      executions.set(event.output.file, { index, event });
-  });
-  const responseOffset = after.findIndex((event) => event.type === "assistant/message");
-  const response = after[responseOffset];
+  const response = owner?.response;
+  const responseIndex = owner?.responseIndex;
   for (const e of outputs) {
     const callId = e.payload.callId;
     const ref = e.payload.output as ContentRef;
     const captured = executions.get(ref.file);
-    const execution = captured?.event.callId === callId ? captured : undefined;
+    const execution =
+      captured?.request === request && captured.event.callId === callId ? captured : undefined;
     const call =
       response?.type === "assistant/message"
         ? response.toolCalls.find((call) => call.id === callId)
@@ -196,7 +246,8 @@ export function readRequestRecording(
             r.executionEvent === execution.index
           : r.executionEvent === undefined &&
             call?.name === r.name &&
-            index > request + 1 + responseOffset &&
+            responseIndex !== undefined &&
+            index > responseIndex &&
             index < end),
     );
     const source = records.find(
@@ -214,6 +265,7 @@ export function readRequestRecording(
       callId: String(callId),
       name:
         execution?.event.name ??
+        startedOutputs.get(ref.file)?.name ??
         (returned?.type === "tool/result" ? returned.name : String(callId)),
       original: !section ? originalBody.read() : "",
       ...(section === "received" && { body: originalBody }),

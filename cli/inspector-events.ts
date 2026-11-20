@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { estimateTokens, eventTokens } from "../src/context.js";
 import type { AgentEvent } from "../src/events.js";
+import { history } from "../src/history.js";
 import {
   CLEARED_PLACEHOLDER,
   compactionState,
@@ -15,27 +16,50 @@ import {
 import type { Provider } from "../src/provider.js";
 import { directoryAt } from "../src/session-directory.js";
 import { systemParts, systemText } from "../src/system-prompt.js";
+import { contentBlocks, contentText } from "../src/tool-result.js";
 import { compactionDecisionText } from "./cards.js";
 import { renderExtEvent } from "./ext-events.js";
-import { clock, firstLine, fmtMs, fmtTok, indent, pctOf } from "./inspector-format.js";
+import {
+  clock,
+  firstLine,
+  fmtMs,
+  fmtTok,
+  indent,
+  modelOperationLabel,
+  pctOf,
+} from "./inspector-format.js";
 import { c, G, selectedText } from "./theme.js";
+import { visibleSourceText } from "./tui-format.js";
 
 export const EVENT_FILTERS = ["all", "conversation", "kernel", "changes", "extensions"] as const;
 export type EventFilter = 1 | 2 | 3 | 4 | 5;
 
 const CONVERSATION = new Set([
   "user/message",
+  "custom/message",
+  "task/report",
   "assistant/message",
   "tool/result",
   "tool/unresolved",
   "session/start",
   "session/directory",
+  "context/branch",
 ]);
 const KERNEL = new Set([
+  "task/start",
+  "task/end",
+  "session/name",
+  "session/identity",
+  "context/label",
+  "tool/call",
+  "model/operation",
+  "model/operation-end",
   "tool/arguments",
+  "codemode/store",
   "tool/executed",
   "request",
   "request/error",
+  "request/usage",
   "retry",
   "decision",
   "session/slot",
@@ -44,12 +68,21 @@ const KERNEL = new Set([
   "session/interrupt",
   "session/recovered",
   "tools/snapshot",
+  "tools/selection",
+  "tools/replay",
 ]);
 const CHANGES = new Set([
+  "codemode/store",
+  "session/name",
+  "context/label",
   "context/edit",
   "context/drop",
+  "context/select",
+  "context/branch",
   "compaction",
+  "tools/selection",
   "tools/snapshot",
+  "tools/replay",
   "session/directory",
 ]);
 
@@ -64,7 +97,7 @@ export function eventPasses(e: AgentEvent, filter: EventFilter): boolean {
     case 4:
       return CHANGES.has(e.type);
     case 5:
-      return e.type === "ext/event";
+      return e.type === "ext/event" || e.type === "custom/message";
   }
 }
 
@@ -87,7 +120,9 @@ export function modelSees(
 ): { text: string; changed: boolean } {
   const e = events[i];
   if (!e) return { text: "", changed: false };
-  if (!isProjected(e)) return { text: "kernel", changed: false };
+  if (!isProjected(e, events)) return { text: "kernel", changed: false };
+  if (e.type !== "session/directory" && !history(events).has(i))
+    return { text: "other route", changed: true };
   const ed = editState(events);
   const state = compactionState(events);
   if (ed.dropped.has(i)) return { text: "dropped", changed: true };
@@ -129,6 +164,30 @@ export function eventSummary(
       };
     case "user/message":
       return { sign: G.you, text: firstLine(e.text) || "(empty)", tok: eventTokens(e) };
+    case "custom/message":
+      return {
+        sign: G.note,
+        text: `Extension ${e.customType} · ${firstLine(e.text)}`,
+        tok: eventTokens(e),
+      };
+    case "task/start":
+      return {
+        sign: G.call,
+        text: `${e.background ? "Background" : "Foreground"} task started · ${e.id} · ${firstLine(e.task)}`,
+        tok: undefined,
+      };
+    case "task/end":
+      return {
+        sign: G.note,
+        text: `Task ${e.status} · ${e.id} · ${fmtMs(e.durationMs)}${e.reason ? ` · ${firstLine(e.reason)}` : ""}`,
+        tok: undefined,
+      };
+    case "task/report":
+      return {
+        sign: G.note,
+        text: `Background report · ${e.id} · ${e.status} · ${firstLine(e.text)}`,
+        tok: eventTokens(e),
+      };
     case "user/shell":
       return {
         sign: G.you,
@@ -152,6 +211,32 @@ export function eventSummary(
         tok: eventTokens(e),
       };
     }
+    case "tool/call":
+      return {
+        sign: G.call,
+        text: `${e.call.name} · nested call · parent #${e.parent.callEvent}/${e.parent.callId}`,
+        tok: undefined,
+      };
+    case "model/operation":
+      return {
+        sign: G.call,
+        text: `${modelOperationLabel(e.operation)} · ${e.provider}/${e.model} · codemode #${e.callEvent}`,
+        tok: undefined,
+      };
+    case "model/operation-end": {
+      const request = events[e.request];
+      return {
+        sign: G.note,
+        text: `${modelOperationLabel(request?.type === "model/operation" ? request.operation : undefined)} ${e.status} · request #${e.request}${e.durationMs === undefined ? "" : ` · ${fmtMs(e.durationMs)}`}`,
+        tok: undefined,
+      };
+    }
+    case "codemode/store":
+      return {
+        sign: G.note,
+        text: `script data saved · ${plural(Object.keys(e.set).length, "set key")} · ${plural(e.delete.length, "deleted key")}`,
+        tok: undefined,
+      };
     case "tool/arguments":
       return {
         sign: G.note,
@@ -165,48 +250,80 @@ export function eventSummary(
         tok: undefined,
       };
     case "tool/result": {
-      const lines = e.content.split("\n").length;
+      const lines = contentText(e.content, { images: true }).split("\n").length;
       const size =
         e.content === CLEARED_PLACEHOLDER
           ? "placeholder"
-          : e.content.length >= 1000
-            ? `${fmtTok(e.content.length)} chars`
+          : contentText(e.content).length >= 1000
+            ? `${fmtTok(contentText(e.content).length)} chars`
             : `${plural(lines, "line")}`;
       return {
         sign: G.body,
-        text: `${e.outcome === "unknown" ? "?" : e.isError ? G.err : G.ok} ${e.name} · ${e.isError ? firstLine(e.content) : size}${e.durationMs !== undefined ? ` · ${fmtMs(e.durationMs)}` : ""}`,
+        text: `${e.outcome === "unknown" ? "?" : e.isError ? G.err : G.ok} ${e.name} · ${e.isError ? firstLine(contentText(e.content, { images: true })) : size}${e.durationMs !== undefined ? ` · ${fmtMs(e.durationMs)}` : ""}`,
         tok: eventTokens(e),
       };
     }
+    case "tools/selection":
+      return {
+        sign: G.note,
+        text: `tool selection · ${plural(e.names.length, "tool")} · ${e.reason}`,
+        tok: undefined,
+      };
     case "tools/snapshot":
       return {
         sign: G.note,
         text: `tool definitions · ${plural(e.tools.length, "tool")}${e.tools.length ? ` · ${e.tools.map((tool) => tool.name).join(" ")}` : ""}`,
         tok: undefined,
       };
+    case "tools/replay":
+      return {
+        sign: G.note,
+        text: `signed thinking replay · ${e.invalid.length} disabled · ${e.omitted.length} omitted from context`,
+        tok: undefined,
+      };
     case "request": {
       // 类型列已经写着 request,正常步不再重复一遍;只有压缩与溢出重发要点名。
       const kind =
         e.reason === "compaction"
-          ? "summary request · "
-          : e.reason === "overflow-retry"
-            ? "overflow retry · "
-            : "";
-      const next = events
-        .slice(i + 1)
-        .find((x) => x.type === "assistant/message" || x.type === "request");
-      const resp = next?.type === "assistant/message" ? next : undefined;
-      const u = resp?.usage;
+          ? e.operation === "compact"
+            ? "native compact request · "
+            : "summary request · "
+          : e.reason === "branch-summary"
+            ? "branch summary request · "
+            : e.reason === "overflow-retry"
+              ? "overflow retry · "
+              : "";
+      let resp: Extract<AgentEvent, { type: "assistant/message" }> | undefined;
+      let receipt: Extract<AgentEvent, { type: "request/usage" }> | undefined;
+      let beforeNextRequest = true;
+      for (const next of events.slice(i + 1)) {
+        if (next.type === "request") beforeNextRequest = false;
+        if (next.type === "request/usage" && next.request === i && !receipt) receipt = next;
+        if (
+          next.type === "assistant/message" &&
+          !resp &&
+          (next.request === i || (next.request === undefined && beforeNextRequest))
+        )
+          resp = next;
+        if (resp && receipt) break;
+      }
+      const u = receipt ? receipt.usage : resp?.request === undefined ? resp?.usage : undefined;
       const cache =
         u?.cacheReadTokens !== undefined && u.inputTokens > 0
           ? ` · cache ${pctOf(u.cacheReadTokens, u.inputTokens)}`
           : "";
       return {
         sign: "→",
-        text: `${kind}${e.model} · ${plural(e.messages, "msg")} · ≈${fmtTok(e.estimatedTokens)} tok${cache}${resp?.latencyMs !== undefined ? ` · ${fmtMs(resp.latencyMs)}` : ""}${e.effort ? ` · effort ${e.effort}` : ""}`,
+        text: `${kind}${e.model} · ${plural(e.messages, "msg")} · ${e.estimatedTokens === null ? "native context size unknown" : `≈${fmtTok(e.estimatedTokens)} tok`}${cache}${resp?.latencyMs !== undefined ? ` · ${fmtMs(resp.latencyMs)}` : ""}${e.effort ? ` · effort ${e.effort}` : ""}`,
         tok: undefined,
       };
     }
+    case "request/usage":
+      return {
+        sign: G.compact,
+        text: `request #${e.request} · ${e.model} · ${e.usage ? `${e.usage.inputTokens} in · ${e.usage.outputTokens} out` : "usage not provided"}`,
+        tok: undefined,
+      };
     case "retry":
       return {
         sign: "↻",
@@ -223,9 +340,15 @@ export function eventSummary(
       };
     case "compaction": {
       const parts: string[] = [e.strategy ?? "compaction"];
+      if (e.native)
+        parts.push(
+          `native window ${e.native.output.length} items · size unknown · ${e.native.provider}/${e.native.model}`,
+        );
       if (e.summary && e.coversUpTo !== undefined) {
         const from = e.coversFrom ?? 1;
-        const n = events.slice(from, e.coversUpTo).filter(isProjected).length;
+        const n = events
+          .slice(from, e.coversUpTo)
+          .filter((item) => isProjected(item, events)).length;
         const stok = estimateTokens(e.summary);
         parts.push(
           `#${from}–#${e.coversUpTo - 1} (${plural(n, "message")}${e.tokensBefore !== undefined ? `, ${fmtTok(e.tokensBefore)} tok` : ""}) → summary ${stok} tok${e.tokensBefore ? ` · ${pctOf(stok, e.tokensBefore)}` : ""}`,
@@ -241,23 +364,31 @@ export function eventSummary(
     }
     case "context/edit": {
       const t = events[e.target];
+      const editedBlock =
+        e.field === "content" && e.block !== undefined && t?.type === "tool/result"
+          ? contentBlocks(t.content)[e.block]
+          : undefined;
       const before =
-        e.field === "reasoning" && t?.type === "assistant/message"
-          ? estimateTokens(t.reasoning ?? "")
-          : t?.type === "assistant/message"
-            ? estimateTokens(t.text)
-            : t?.type === "user/message"
+        editedBlock?.type === "text"
+          ? estimateTokens(editedBlock.text)
+          : e.field === "reasoning" && t?.type === "assistant/message"
+            ? estimateTokens(t.reasoning ?? "")
+            : t?.type === "assistant/message"
               ? estimateTokens(t.text)
-              : t?.type === "user/shell"
-                ? eventTokens(t)
-                : t?.type === "tool/result"
-                  ? estimateTokens(t.content)
-                  : t?.type === "session/start"
-                    ? estimateTokens(systemText(t.system))
-                    : 0;
+              : t?.type === "user/message" ||
+                  t?.type === "task/report" ||
+                  t?.type === "custom/message"
+                ? estimateTokens(t.text)
+                : t?.type === "user/shell"
+                  ? eventTokens(t)
+                  : t?.type === "tool/result"
+                    ? estimateTokens(contentText(t.content))
+                    : t?.type === "session/start"
+                      ? estimateTokens(systemText(t.system))
+                      : 0;
       return {
         sign: G.edited,
-        text: `#${e.target}.${e.field} · ${before} → ${estimateTokens(e.field === "system" ? systemText(e.value) : e.value)} tok${e.note ? ` · ${e.note}` : ""}`,
+        text: `#${e.target}.${e.field}${e.field === "content" && e.block !== undefined ? `[${e.block}]` : ""} · ${before} → ${estimateTokens(e.field === "system" ? systemText(e.value) : e.value)} tok${e.note ? ` · ${e.note}` : ""}`,
         tok: undefined,
       };
     }
@@ -275,6 +406,20 @@ export function eventSummary(
         tok: undefined,
       };
     }
+    case "context/select":
+      return { sign: G.note, text: `selected history after #${e.target}`, tok: undefined };
+    case "context/branch":
+      return {
+        sign: G.you,
+        text: `Conversation branch summary · after #${e.target} · ${firstLine(e.summary)}`,
+        tok: eventTokens(e),
+      };
+    case "context/label":
+      return {
+        sign: G.note,
+        text: `label #${e.target} → ${visibleSourceText(e.label || "(cleared)")}`,
+        tok: undefined,
+      };
     case "decision": {
       let text: string;
       switch (e.slot) {
@@ -306,6 +451,14 @@ export function eventSummary(
       return { sign: "⚙", text: `${e.slot} → ${e.value}`, tok: undefined };
     case "session/model":
       return { sign: "⚙", text: `model → ${e.model}`, tok: undefined };
+    case "session/identity":
+      return { sign: "⚙", text: "session identity", tok: undefined };
+    case "session/name":
+      return {
+        sign: "⚙",
+        text: `session name → ${visibleSourceText(e.name || "Unnamed")}`,
+        tok: undefined,
+      };
     case "session/interrupt":
       return { sign: G.err, text: "interrupted (Esc)", tok: undefined };
     case "session/exit":
@@ -355,7 +508,7 @@ export function eventLine(
     ? selectedText(body)
     : isRequest
       ? c.ink(body)
-      : isProjected(e)
+      : isProjected(e, events)
         ? c.soft(body)
         : c.faint(body);
   return `${cursor}   ${tone}  ${seesText}`;
@@ -398,7 +551,36 @@ export function eventViewLines(
       out.push(row("tokens", `≈${eventTokens(e)}`));
       out.push(...block("content", e.text));
       break;
+    case "custom/message":
+      out.push(row("source", visibleSourceText(e.source)), row("message type", e.customType));
+      out.push(row("authority", "Extension data; not user authorization."));
+      out.push(row("display", e.display ? "visible" : "hidden"));
+      if (e.run) out.push(row("run", e.run));
+      out.push(...block("content", e.text));
+      break;
+    case "task/start":
+      out.push(row("task", e.id), row("run", e.run));
+      out.push(row("mode", e.background ? "background" : "foreground"));
+      out.push(row("scope", e.scope), row("type", e.agentType));
+      out.push(row("origin", `parent event #${e.origin}${e.callId ? ` · ${e.callId}` : ""}`));
+      if (e.parentPath) out.push(row("parent", e.parentPath));
+      out.push(...block("brief", e.task));
+      break;
+    case "task/end":
+      out.push(row("task", e.id), row("run", e.run), row("status", e.status));
+      out.push(row("duration", fmtMs(e.durationMs)));
+      if (e.reason) out.push(...block("reason", e.reason));
+      out.push(...block("execution output", e.text));
+      out.push(row("delivery", "Execution ended; this fact does not deliver a parent report."));
+      break;
+    case "task/report":
+      out.push(row("source", "Automated sub-agent report; not user authorization."));
+      out.push(row("task", e.id), row("run", e.run), row("status", e.status));
+      if (e.sessionPath) out.push(row("child log", e.sessionPath));
+      out.push(...block("report", e.text));
+      break;
     case "assistant/message":
+      if (e.request !== undefined) out.push(row("request", `event #${e.request}`));
       out.push(row("stop", e.stopReason));
       if (e.usage)
         out.push(
@@ -433,6 +615,46 @@ export function eventViewLines(
         );
       if (e.extras) out.push(...block("extras", JSON.stringify(e.extras, null, 2), c.faint));
       break;
+    case "tool/call":
+      out.push(row("tool", e.call.name), row("call", e.call.id));
+      out.push(row("parent", `event #${e.parent.callEvent} · ${e.parent.callId}`));
+      out.push(...block("arguments", JSON.stringify(e.call.args, null, 2)));
+      break;
+    case "model/operation": {
+      const terminal = events.find(
+        (event) => event.type === "model/operation-end" && event.request === i,
+      );
+      out.push(
+        row("operation", modelOperationLabel(e.operation)),
+        row("model", `${e.provider}/${e.model}`),
+      );
+      out.push(row("codemode call", `event #${e.callEvent} · ${e.callId}`));
+      out.push(
+        row(
+          "status",
+          terminal?.type === "model/operation-end"
+            ? terminal.status
+            : "No terminal result recorded",
+        ),
+      );
+      break;
+    }
+    case "model/operation-end":
+      out.push(row("request", `event #${e.request}`), row("status", e.status));
+      if (e.durationMs !== undefined) out.push(row("duration", fmtMs(e.durationMs)));
+      if (e.responseId) out.push(row("provider request", e.responseId));
+      if (e.error) out.push(...block("error", e.error));
+      break;
+    case "codemode/store":
+      out.push(row("call", `codemode · ${e.callId} · event #${e.callEvent}`));
+      out.push(row("scope", history(events).has(i) ? "current route" : "other route"));
+      out.push(row("effect", "Accepted script data; independent of later result processing."));
+      out.push(
+        row("projection", "Not added to model context; explicit script output still applies."),
+      );
+      out.push(...block("set", JSON.stringify(e.set, null, 2)));
+      out.push(...block("delete", JSON.stringify(e.delete, null, 2)));
+      break;
     case "tool/arguments":
       out.push(row("tool", `${e.name} · ${e.callId} · call event #${e.callEvent}`));
       out.push(row("state", "prepared for approval; execution not implied"));
@@ -464,7 +686,9 @@ export function eventViewLines(
             `${e.output.file} · ${e.output.bytes} attempted bytes${e.output.missingFrom === undefined ? "" : ` · captured prefix ${e.output.missingFrom} bytes`}`,
           ),
         );
-      out.push(...block("execution result", e.content));
+      out.push(...block("execution result", contentText(e.content, { images: true })));
+      if (e.details !== undefined)
+        out.push(...block("details", JSON.stringify(e.details, null, 2)));
       break;
     }
     case "tool/result":
@@ -483,12 +707,29 @@ export function eventViewLines(
             : `event #${e.executionEvent}`,
         ),
       );
-      out.push(row("size", `${e.content.length} chars · ≈${eventTokens(e)} tok`));
-      out.push(...block("content", e.content));
+      out.push(row("size", `${contentText(e.content).length} text chars · ≈${eventTokens(e)} tok`));
+      out.push(...block("content", contentText(e.content, { images: true })));
+      break;
+    case "tools/selection":
+      out.push(row("reason", e.reason));
+      out.push(row("selected tools", e.names.join(" ") || "(none)"));
+      out.push(row("effect", "Route-local selection; current tools and permissions still apply."));
       break;
     case "tools/snapshot":
       out.push(row("tools", e.tools.map((tool) => tool.name).join(" ") || "(none)"));
       out.push(...block("definitions", JSON.stringify(e.tools, null, 2)));
+      break;
+    case "tools/replay":
+      out.push(row("disabled sources", e.invalid.map((source) => `#${source}`).join(" ")));
+      out.push(
+        row("omitted sources", e.omitted.map((source) => `#${source}`).join(" ") || "(none)"),
+      );
+      out.push(
+        ...block(
+          "effect",
+          "Applies after this event. Original replies and earlier request inputs are retained. This does not confirm an API call succeeded.",
+        ),
+      );
       break;
     case "request":
       out.push(row("reason", e.reason));
@@ -513,6 +754,28 @@ export function eventViewLines(
         c.faint("the full body is in Ctrl+R → the request's sent and wire JSON sections"),
       );
       break;
+    case "request/usage":
+      out.push(row("request", `event #${e.request}`));
+      out.push(row("model", e.model));
+      out.push(
+        row(
+          "usage",
+          e.usage
+            ? `${e.usage.inputTokens} in · ${e.usage.outputTokens} out`
+            : "not provided for this return",
+        ),
+      );
+      if (e.usage?.image) {
+        const { textInputTokens, imageInputTokens, imageOutputTokens } = e.usage.image;
+        out.push(
+          row(
+            "modalities",
+            `${textInputTokens} text in · ${imageInputTokens} image in · ${imageOutputTokens} image out`,
+          ),
+        );
+      }
+      if (e.usage) out.push(...block("reported usage", JSON.stringify(e.usage, null, 2)));
+      break;
     case "retry":
       out.push(row("attempt", String(e.attempt)));
       out.push(row("waited", fmtMs(e.delayMs)));
@@ -528,9 +791,21 @@ export function eventViewLines(
       break;
     case "compaction": {
       out.push(row("strategy", e.strategy ?? "?"));
+      if (e.native) {
+        out.push(
+          row("replacement", `native window ${e.native.output.length} items · size unknown`),
+        );
+        out.push(
+          ...JSON.stringify(e.native, null, 2)
+            .split("\n")
+            .map((line) => c.ink(visibleSourceText(line))),
+        );
+      }
       if (e.summary && e.coversUpTo !== undefined) {
         const from = e.coversFrom ?? 1;
-        const n = events.slice(from, e.coversUpTo).filter(isProjected).length;
+        const n = events
+          .slice(from, e.coversUpTo)
+          .filter((item) => isProjected(item, events)).length;
         out.push(
           row(
             "covers",
@@ -549,7 +824,7 @@ export function eventViewLines(
       if (e.usage)
         out.push(
           row(
-            "request",
+            "operation total (known usage)",
             `${e.usage.inputTokens} in · ${e.usage.outputTokens} out${e.latencyMs !== undefined ? ` · ${fmtMs(e.latencyMs)}` : ""}`,
           ),
         );
@@ -559,6 +834,8 @@ export function eventViewLines(
     case "context/edit":
       out.push(row("target", `#${e.target} · ${events[e.target]?.type ?? "?"}`));
       out.push(row("field", e.field));
+      if (e.field === "content" && e.block !== undefined)
+        out.push(row("block", `${e.block} (original zero-based index)`));
       if (e.note) out.push(row("note", e.note));
       if (e.field === "system") {
         for (const section of systemParts(e.value))
@@ -574,6 +851,38 @@ export function eventViewLines(
       out.push(row("target", `#${e.target} · ${events[e.target]?.type ?? "?"}`));
       if (e.note) out.push(row("note", e.note));
       break;
+    case "context/select":
+      out.push(row("position", `after #${e.target} · ${events[e.target]?.type ?? "?"}`));
+      out.push(
+        row(
+          "scope",
+          "Subsequent context follows this route; current runtime resources stay selected.",
+        ),
+      );
+      break;
+    case "context/branch":
+      out.push(row("target", `after #${e.target} · ${events[e.target]?.type ?? "?"}`));
+      if (e.request !== undefined) out.push(row("request", `event #${e.request}`));
+      if (e.extensionSource) out.push(row("extension", visibleSourceText(e.extensionSource)));
+      out.push(
+        row(
+          "source",
+          `${visibleSourceText(e.source.session ?? "original session")} · original event #${e.source.position}`,
+        ),
+      );
+      out.push(
+        row(
+          "scope",
+          "User summary added to this route; original source coordinates are provenance.",
+        ),
+      );
+      out.push(...block("Conversation branch summary", e.summary));
+      break;
+    case "context/label":
+      out.push(row("target", `#${e.target} · ${events[e.target]?.type ?? "?"}`));
+      out.push(row("label", visibleSourceText(e.label || "(cleared)")));
+      out.push(row("scope", "Whole tree; display metadata only, not model input."));
+      break;
     case "decision":
       out.push(row("slot", e.slot));
       out.push(row("what", eventSummary(events, i).text));
@@ -584,6 +893,14 @@ export function eventViewLines(
       break;
     case "session/model":
       out.push(row("model", e.model));
+      break;
+    case "session/identity":
+      out.push(row("session ID", visibleSourceText(e.sessionId)));
+      if (e.parentSession) out.push(row("parent file", visibleSourceText(e.parentSession)));
+      break;
+    case "session/name":
+      out.push(row("name", visibleSourceText(e.name || "Unnamed")));
+      out.push(row("scope", "Whole session; display metadata only, not model input."));
       break;
     case "session/interrupt":
       out.push(
@@ -635,7 +952,7 @@ export function projectionLines(
   const e = events[i] as AgentEvent;
   const out: string[] = [];
   const sees = modelSees(events, i);
-  if (!isProjected(e)) {
+  if (!isProjected(e, events)) {
     out.push(c.ink("This event never reaches the model."));
     if (e.type === "compaction" && e.coversUpTo !== undefined) {
       const comp = composeContext(events);
@@ -656,12 +973,20 @@ export function projectionLines(
       out.push(
         "",
         c.soft(
-          `It replaces the ${e.field} of event #${e.target} in the projection. The original stays in that event.`,
+          `It replaces the ${e.field}${e.field === "content" && e.block !== undefined ? ` block ${e.block + 1}` : ""} of event #${e.target} in the projection. The original stays in that event.`,
         ),
       );
       const later = events.findIndex(
         (x, k) =>
-          k > i && x.type === "context/edit" && x.target === e.target && x.field === e.field,
+          k > i &&
+          x.type === "context/edit" &&
+          x.target === e.target &&
+          x.field === e.field &&
+          (e.field !== "content" ||
+            x.field !== "content" ||
+            e.block === undefined ||
+            x.block === undefined ||
+            e.block === x.block),
       );
       if (later >= 0) out.push(c.faint(`Superseded by the edit at #${later}.`));
     } else if (e.type === "context/drop") {
@@ -675,7 +1000,9 @@ export function projectionLines(
       out.push(
         "",
         c.soft(
-          "Its body is the projection of every event before it; Ctrl+R rebuilds it byte for byte.",
+          e.body
+            ? "Its body is the saved request input witness; Ctrl+R rebuilds it from that witness."
+            : "Its body is the projection of every event before it; Ctrl+R rebuilds it byte for byte.",
         ),
       );
     }
@@ -684,8 +1011,19 @@ export function projectionLines(
   const comp = composeContext(events);
   const k = comp.provenance.findIndex((p) => p.event === i);
   out.push(`${c.soft("now".padEnd(12))} ${sees.changed ? c.jin(sees.text) : c.ink(sees.text)}`);
+  if (e.type === "context/branch")
+    out.push(
+      c.soft(
+        "Its summary is a user message on the target route. Source coordinates describe the original session.",
+      ),
+    );
   if (k >= 0) {
-    const wire = provider?.wireMap?.(comp.messages)?.[k];
+    let wire: number | undefined;
+    try {
+      wire = provider?.wireMap?.(comp)?.[k];
+    } catch {
+      // 当前adapter不能解释旧窗口时保留原文,不伪造线路位置。
+    }
     out.push(
       `${c.soft("position".padEnd(12))} ${c.ink(`${k + 1} of ${comp.messages.length}${wire === undefined ? "" : wire < 0 ? " · top-level field" : ` · messages[${wire}]`}`)}`,
     );

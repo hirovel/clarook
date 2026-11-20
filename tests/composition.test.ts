@@ -1,21 +1,34 @@
 // 上下文组装:composeContext 的来历与省略、三家 wireMap、组装槽记 body、检视器组装视图。
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
 import { RequestInspector } from "../cli/inspector.js";
 import { compositionLines, compositionRows } from "../cli/inspector-composition.js";
 import { eventSummary, eventViewLines, modelSees } from "../cli/inspector-events.js";
-import { legalizeCut } from "../src/compaction.js";
-import { estimateTokens, eventTokens } from "../src/context.js";
+import { type CompactionStrategy, legalizeCut } from "../src/compaction.js";
+import { estimateInput, estimateTokens, eventTokens } from "../src/context.js";
 import { changeContext, contextView } from "../src/context-edit.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { describeRequestBody, runTurn } from "../src/loop.js";
-import { composeContext, deriveMessages, requestMessages } from "../src/messages.js";
-import type { AssistantTurn, Provider } from "../src/provider.js";
+import {
+  compactionState,
+  composeContext,
+  deriveMessages,
+  prepareToolReplay,
+  requestInput,
+  requestMessages,
+} from "../src/messages.js";
+import type { AssistantTurn, NativeWindow, Provider } from "../src/provider.js";
 import { anthropic } from "../src/providers/anthropic.js";
 import { openaiCompat } from "../src/providers/openai-chat.js";
 import { openaiResponses } from "../src/providers/openai-responses.js";
-import { recordUnresolvedCalls } from "../src/recovery.js";
+import { pendingUserShells, recordUnresolvedCalls } from "../src/recovery.js";
 import { directoryAt, recordSessionDirectory } from "../src/session-directory.js";
+import { contentText, textResult } from "../src/tool-result.js";
+import { defineTool } from "../src/tools.js";
+import { testDirectory } from "./helpers/setup.js";
 
 const ansi = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
 const plain = (s: string) => s.replace(ansi, "");
@@ -45,6 +58,188 @@ function sample(): AgentEvent[] {
 }
 
 describe("composeContext", () => {
+  it("原生窗口完整保存并替换旧历史,新尾部与历史请求按原边界重建", async () => {
+    const temp = testDirectory("native-composition-");
+    const file = join(temp, "session.jsonl");
+    const log = new EventLog(file);
+    let copied: EventLog | undefined;
+    try {
+      for (const event of sample().slice(0, 6)) log.append(event);
+      recordSessionDirectory(log, "/project/A");
+      const oldDirectory = log.events.length - 1;
+      const before = composeContext(log.events);
+      const oldRequest = log.append({
+        type: "request",
+        at: "",
+        model: "m",
+        messages: before.messages.length,
+        tools: [],
+        estimatedTokens: 100,
+        reason: "turn",
+      });
+      const retained = {
+        type: "message",
+        role: "user",
+        content: "Retained by the provider.",
+        future: { version: 1, values: ["中", { opaque: true }] },
+      };
+      const window: NativeWindow = {
+        protocol: "openai-responses",
+        provider: "fixture",
+        endpoint: "fixture-endpoint",
+        model: "m",
+        output: [retained, { type: "compaction", encrypted_content: "E".repeat(70 * 1024) }],
+      };
+      const nativePosition = log.append({
+        type: "compaction",
+        at: "",
+        native: window,
+        coversFrom: 1,
+        coversUpTo: log.events.length,
+        tokensBefore: 100,
+      });
+      const native = composeContext(log.events).native;
+      if (!native) throw new Error("Expected an active native window");
+      retained.future.version = 9;
+      expect(native.output[0]?.future).toEqual({
+        version: 1,
+        values: ["中", { opaque: true }],
+      });
+      expect(composeContext(log.events).messages).toEqual([{ role: "system", content: "S" }]);
+      expect(composeContext(log.events).omitted).toContainEqual({
+        event: oldDirectory,
+        reason: "covered",
+      });
+      expect(requestInput(log.events, oldRequest)).toEqual({ messages: before.messages });
+
+      const user = log.append({ type: "user/message", at: "", text: "New task." });
+      recordSessionDirectory(log, "/project/B");
+      changeContext(log, { type: "edit", target: user, value: "Revised new task." });
+      const current = composeContext(log.events);
+      expect(current.messages.map((message) => message.content)).toEqual([
+        "S",
+        "Revised new task.",
+        directoryAt(log.events)?.environment,
+      ]);
+      const prepared = prepareToolReplay(log.events, () => [
+        current.messages[0] as (typeof current.messages)[number],
+        { role: "user", content: "Assembled tail." },
+      ]);
+      expect(prepared.native).toEqual(native);
+      expect(prepared.messages.map((message) => message.content)).toEqual(["S", "Assembled tail."]);
+
+      const requestBase = {
+        type: "request" as const,
+        at: "",
+        model: "m",
+        messages: 2,
+        tools: [],
+        estimatedTokens: null,
+      };
+      const customRequest = log.append({
+        ...requestBase,
+        reason: "turn",
+        body: { prefixEvents: 0, tail: prepared.messages },
+      });
+      expect(requestInput(log.events, customRequest)).toEqual({
+        messages: prepared.messages,
+        native,
+      });
+      const compactRequest = log.append({
+        ...requestBase,
+        reason: "compaction",
+        operation: "compact",
+      });
+      const compactInput = requestInput(log.events, compactRequest);
+      expect(compactInput).toEqual({ messages: current.messages, native });
+      const textRequest = log.append({
+        ...requestBase,
+        reason: "compaction",
+        body: { prefixEvents: 0, tail: [{ role: "user", content: "Summarize these messages." }] },
+      });
+      expect(requestInput(log.events, textRequest)).toEqual({
+        messages: [{ role: "user", content: "Summarize these messages." }],
+      });
+      expect(contextView(log.events, 1).actions).not.toContain("edit");
+      expect(contextView(log.events, 1).restrictions.rewind).toContain("compacted history");
+      changeContext(log, { type: "set-system", target: 0, value: "Current system." });
+      changeContext(log, { type: "drop", target: user });
+      expect(composeContext(log.events).messages.map((message) => message.content)).toEqual([
+        "Current system.",
+        directoryAt(log.events)?.environment,
+      ]);
+      expect(composeContext(log.events).native).toEqual(native);
+      expect(requestInput(log.events, compactRequest)).toEqual(compactInput);
+      expect(requestInput(log.events, oldRequest)).toEqual({ messages: before.messages });
+
+      await log.checkpoint();
+      log.recording?.dispose();
+      const restored = EventLog.load(file);
+      expect(restored.events).toEqual(log.events);
+      expect(composeContext(restored.events)).toEqual(composeContext(log.events));
+      expect(requestInput(restored.events, compactRequest)).toEqual(compactInput);
+      copied = EventLog.create(restored.events.slice(0, compactRequest + 1), {
+        filePath: join(temp, "copy.jsonl"),
+      });
+      await copied.checkpoint();
+      expect(requestInput(copied.events, compactRequest)).toEqual(compactInput);
+
+      const replacementBoundary = restored.events.length;
+      restored.append({
+        type: "compaction",
+        at: "",
+        summary: "A later text replacement.",
+        coversFrom: 1,
+        coversUpTo: replacementBoundary,
+      });
+      expect(compactionState(restored.events).native).toBeUndefined();
+      expect(composeContext(restored.events).messages[1]?.content).toContain(
+        "A later text replacement.",
+      );
+      restored.append({
+        type: "compaction",
+        at: "",
+        native,
+        coversFrom: 1,
+        coversUpTo: replacementBoundary,
+      });
+      expect(compactionState(restored.events).summary).toBeUndefined();
+      expect(composeContext(restored.events).native).toEqual(native);
+
+      // 原请求按自己的物理边界和原tail重建,后来选路不改写已发送输入。
+      const customInput = requestInput(restored.events, customRequest);
+      restored.append({ type: "context/select", at: "", target: 1 });
+      changeContext(restored, { type: "set-system", target: 0, value: "Sibling system" });
+      const sibling = restored.append({ type: "user/message", at: "", text: "Sibling task" });
+      const tail = [{ role: "user" as const, content: "Actual assembled sibling tail" }];
+      const siblingRequest = restored.append({
+        ...requestBase,
+        reason: "turn",
+        body: { prefixEvents: 2, tail },
+      });
+      const siblingInput = {
+        messages: [...before.messages.slice(0, 2), ...tail],
+      };
+      expect(requestInput(restored.events, siblingRequest)).toEqual(siblingInput);
+      expect(composeContext(restored.events).native).toBeUndefined();
+      changeContext(restored, { type: "edit", target: sibling, value: "Later sibling revision" });
+      restored.append({ type: "context/select", at: "", target: nativePosition });
+      expect(composeContext(restored.events).native).toEqual(native);
+      expect(composeContext(restored.events).messages[0]?.content).toBe("S");
+      expect(
+        composeContext(restored.events).messages.some((message) =>
+          contentText(message.content).includes("Sibling"),
+        ),
+      ).toBe(false);
+      expect(requestInput(restored.events, siblingRequest)).toEqual(siblingInput);
+      expect(requestInput(restored.events, customRequest)).toEqual(customInput);
+      expect(requestInput(restored.events, oldRequest)).toEqual({ messages: before.messages });
+    } finally {
+      copied?.recording?.dispose();
+      log.recording?.dispose();
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
   it("目录追加保留历史前缀与请求边界,当前执行根不被摘要、编辑或排除隐藏", () => {
     const log = new EventLog();
     for (const event of sample().slice(0, 6)) log.append(event);
@@ -207,14 +402,16 @@ describe("composeContext", () => {
       "user",
     ]);
     expect(recovered.messages[4]).toMatchObject({ role: "tool", callId: "b", isError: true });
-    expect(recovered.messages[4]?.content).toContain("execution outcome is unknown");
+    expect(contentText(recovered.messages[4]?.content ?? "")).toContain(
+      "execution outcome is unknown",
+    );
     expect(recovered.provenance[4]).toEqual({ event: 4, stages: ["unknown-result"] });
     changeContext(log, {
       type: "edit",
       target: 4,
       value: "Verified separately by the user.",
     });
-    expect(composeContext(log.events).messages[4]?.content).toBe(
+    expect(contentText(composeContext(log.events).messages[4]?.content ?? "")).toBe(
       "Verified separately by the user.",
     );
     const effect = changeContext(log, { type: "drop", target: 2 });
@@ -234,7 +431,13 @@ describe("composeContext", () => {
     expect(
       composeContext(late.events).messages.filter((m) => m.role === "tool" && m.callId === "b"),
     ).toEqual([
-      { role: "tool", callId: "b", name: "r", content: "actual late result", isError: false },
+      {
+        role: "tool",
+        callId: "b",
+        name: "r",
+        content: textResult("actual late result").content,
+        isError: false,
+      },
     ]);
     const remote = new EventLog();
     for (const e of sample().slice(0, 4)) remote.append(e);
@@ -272,9 +475,43 @@ describe("composeContext", () => {
       (message) => message.role === "tool" && message.callId === "b",
     );
     expect(pending).toHaveLength(1);
-    expect(pending[0]?.content).toContain("An execution result was recorded");
-    expect(pending[0]?.content).toContain("no final result for the model");
-    expect(pending[0]?.content).not.toContain("Execution content must not replace");
+    expect(contentText(pending[0]?.content ?? "")).toContain("An execution result was recorded");
+    expect(contentText(pending[0]?.content ?? "")).toContain("no final result for the model");
+    expect(contentText(pending[0]?.content ?? "")).not.toContain(
+      "Execution content must not replace",
+    );
+
+    const branchedShell = new EventLog();
+    branchedShell.append({ type: "session/start", at: "", model: "m", system: "S" });
+    branchedShell.append({ type: "user/message", at: "", text: "ROOT" });
+    branchedShell.append({
+      type: "ext/event",
+      at: "",
+      source: "shell",
+      kind: "start",
+      payload: {
+        id: "shell-1",
+        command: "old branch command",
+        cwd: "/fixture",
+        excludeFromContext: false,
+      },
+    });
+    const currentShell = EventLog.create(branchedShell.events);
+    branchedShell.append({ type: "context/select", at: "", target: 1 });
+    const beforeRecovery = branchedShell.events;
+    expect([...pendingUserShells(branchedShell.events).keys()]).toEqual(["shell-1"]);
+    recordUnresolvedCalls(branchedShell);
+    expect(branchedShell.events).toBe(beforeRecovery);
+    expect(deriveMessages(branchedShell.events).map((message) => message.content)).toEqual([
+      "S",
+      "ROOT",
+    ]);
+    recordUnresolvedCalls(currentShell);
+    expect(pendingUserShells(currentShell.events).size).toBe(0);
+    expect(currentShell.events.at(-1)).toMatchObject({ type: "user/shell", outcome: "unknown" });
+    const recoveredShell = currentShell.events;
+    recordUnresolvedCalls(currentShell);
+    expect(currentShell.events).toBe(recoveredShell);
   });
   it("丢弃旧调用时保留后续轮次复用同一 ID 的工具结果", () => {
     const events: AgentEvent[] = [
@@ -297,16 +534,28 @@ describe("composeContext", () => {
         stopReason: "tool",
       },
       { type: "tool/result", at: "", callId: "reused", name: "r", content: "new", isError: false },
+      {
+        type: "tool/result",
+        at: "",
+        callEvent: 2,
+        callId: "reused",
+        name: "r",
+        content: "late old result",
+        isError: false,
+      },
     ];
     const log = new EventLog();
     for (const event of events) log.append(event);
     const preview = contextView(log.events, 2).effects.drop;
     const effect = changeContext(log, { type: "drop", target: 2 });
     expect(effect).toEqual(preview);
-    expect(effect.removed.map((item) => item.event)).toEqual([2, 3]);
+    expect(effect.removed.map((item) => item.event)).toEqual([2, 3, 7]);
     const comp = composeContext(log.events);
-    expect(comp.messages.filter((m) => m.role === "tool").map((m) => m.content)).toEqual(["new"]);
+    expect(
+      comp.messages.filter((m) => m.role === "tool").map((m) => contentText(m.content)),
+    ).toEqual(["new"]);
     expect(comp.omitted).toContainEqual({ event: 3, reason: "dropped" });
+    expect(comp.omitted).toContainEqual({ event: 7, reason: "dropped" });
     expect(comp.omitted).not.toContainEqual({ event: 6, reason: "dropped" });
   });
   it("每条消息带来源事件与阶段;摘要、清除、编辑、丢弃各有名字;省略列出原因;deriveMessages 只是它的一列", () => {
@@ -341,22 +590,135 @@ describe("composeContext", () => {
     expect(byEvent.get(3)).toEqual(["cleared"]);
     expect(byEvent.get(2)).toEqual(["edited:text", "opaque-dropped"]);
   });
+
+  it("独立签名限制先约束请求准备,明确省略后改变投影且不改写旧请求或未知来源", () => {
+    const log = EventLog.create([
+      { type: "session/start", at: "", model: "m", system: "S" },
+      { type: "user/message", at: "", text: "Continue the retained work." },
+      ...["restricted", "unknown"].map(
+        (signature): AgentEvent => ({
+          type: "assistant/message",
+          at: "",
+          text: signature,
+          toolCalls: [],
+          stopReason: "end",
+          opaque: {
+            kind: "anthropic-thinking",
+            model: "m",
+            blocks: [{ type: "thinking", thinking: "reason", signature }],
+          },
+        }),
+      ),
+    ]);
+    const original = composeContext(log.events);
+    const oldRequest = log.append({
+      type: "request",
+      at: "",
+      model: "m",
+      messages: original.messages.length,
+      tools: ["legacy"],
+      estimatedTokens: 1,
+      reason: "turn",
+    });
+    const historic = JSON.stringify(log.events);
+    log.append({ type: "tools/replay", at: "", invalid: [2], omitted: [] });
+
+    // 旧请求可能仍带失效原块;无 body 的快路径也必须把其已知生成者的后代判为脏输入。
+    const dirty = EventLog.create(log.events);
+    dirty.append({
+      type: "tools/snapshot",
+      at: "",
+      tools: [{ name: "echo", description: "Echo.", parameters: { type: "object" } }],
+    });
+    const dirtyRequest = dirty.append({
+      type: "request",
+      at: "",
+      model: "m",
+      messages: original.messages.length,
+      tools: ["echo"],
+      estimatedTokens: 1,
+      reason: "turn",
+    });
+    dirty.append({
+      type: "assistant/message",
+      at: "",
+      text: "dirty descendant",
+      toolCalls: [],
+      stopReason: "end",
+      opaque: {
+        kind: "anthropic-thinking",
+        model: "m",
+        blocks: [{ type: "thinking", thinking: "reason", signature: "descendant" }],
+      },
+    });
+    expect(requestMessages(dirty.events, dirtyRequest)).toEqual(original.messages);
+    const dirtyPrepared = prepareToolReplay(dirty.events).messages;
+    expect(dirtyPrepared[2]).not.toHaveProperty("opaque");
+    expect(dirtyPrepared[3]).toEqual(original.messages[3]);
+    expect(dirtyPrepared.at(-1)).toMatchObject({ role: "assistant", content: "dirty descendant" });
+    expect(dirtyPrepared.at(-1)).not.toHaveProperty("opaque");
+
+    // 来源没有生成请求和工具目录;独立事实也不能把另一个未知来源一并判失效。
+    expect(composeContext(log.events)).toEqual(original);
+    const prepared = prepareToolReplay(log.events);
+    expect(prepared.messages[2]).not.toHaveProperty("opaque");
+    expect(prepared.messages[3]).toEqual(original.messages[3]);
+    expect(composeContext(log.events)).toEqual(original);
+    if (!prepared.replay) throw new Error("Expected a recorded omission decision");
+    const omissionBoundary = log.events.length;
+    log.append({ type: "tools/replay", at: "", ...prepared.replay });
+
+    const omitted = composeContext(log.events);
+    expect(omitted.messages).toEqual(prepared.messages);
+    expect(omitted.provenance[2]).toEqual({ event: 2, stages: ["opaque-dropped:tools"] });
+    expect(omitted.messages[3]).toEqual(original.messages[3]);
+    expect(composeContext(log.events, omissionBoundary)).toEqual(original);
+    expect(requestMessages(log.events, oldRequest)).toEqual(original.messages);
+    expect(JSON.stringify(log.events.slice(0, oldRequest + 1))).toBe(historic);
+
+    // 自定义正文明确重带原回传物,仍受已经落盘的限制;临时附加消息不进入标准投影。
+    const reinjected = prepareToolReplay(log.events, () => [
+      ...original.messages,
+      { role: "user", content: "Only for this request." },
+    ]);
+    expect(reinjected.messages[2]).not.toHaveProperty("opaque");
+    expect(reinjected.messages[3]).toEqual(original.messages[3]);
+    expect(composeContext(log.events)).toEqual(omitted);
+  });
+
+  it("签名限制读入口拒绝未来或非助手来源,不能静默误清上下文", () => {
+    for (const source of [0, 2]) {
+      const events: AgentEvent[] = [
+        { type: "user/message", at: "", text: "Keep this request." },
+        { type: "tools/replay", at: "", invalid: [source], omitted: [source] },
+        {
+          type: "assistant/message",
+          at: "",
+          text: "future answer",
+          toolCalls: [],
+          stopReason: "end",
+          opaque: { kind: "anthropic-thinking", model: "m", blocks: [] },
+        },
+      ];
+      expect(() => prepareToolReplay(events)).toThrow(/Invalid tools\/replay source/);
+    }
+  });
 });
 
 describe("wireMap", () => {
   const msgs = deriveMessages(sample());
   it("chat completions 恒等;Anthropic 抽 system 并合并连续工具结果;Responses 抽 instructions", () => {
-    expect(openaiCompat({ baseUrl: "http://x", apiKey: "k", model: "m" }).wireMap?.(msgs)).toEqual([
-      0, 1, 2, 3, 4, 5, 6, 7, 8,
-    ]);
+    expect(
+      openaiCompat({ baseUrl: "http://x", apiKey: "k", model: "m" }).wireMap?.({ messages: msgs }),
+    ).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
     // system -1;u1→0;assistant→1;两条工具结果合并成 wire[2];a1→3;u2→4;a2→5;u3→6
-    expect(anthropic({ apiKey: "k", model: "m" }).wireMap?.(msgs)).toEqual([
+    expect(anthropic({ apiKey: "k", model: "m" }).wireMap?.({ messages: msgs })).toEqual([
       -1, 0, 1, 2, 2, 3, 4, 5, 6,
     ]);
     // system -1;u1→0;assistant(两个 function_call)→1;RA→3;RB→4;a1→5;u2→6;a2→7;u3→8
-    expect(openaiResponses({ apiKey: "k", model: "gpt-5.5" }).wireMap?.(msgs)).toEqual([
-      -1, 0, 1, 3, 4, 5, 6, 7, 8,
-    ]);
+    expect(
+      openaiResponses({ apiKey: "k", model: "gpt-5.5" }).wireMap?.({ messages: msgs }),
+    ).toEqual([-1, 0, 1, 3, 4, 5, 6, 7, 8]);
   });
 });
 
@@ -366,11 +728,11 @@ describe("组装槽", () => {
       const log = new EventLog();
       log.append({ type: "session/start", at: "", model: "m", system: "S" });
       log.append({ type: "user/message", at: "", text: "hi" });
-      const inputs = [1000, mode === "append" ? 11000 : 2, 500, 500];
+      const inputs = [mode === "append" ? 1000 : 10000, mode === "append" ? 11000 : 2, 500, 500];
       let seen: unknown[] = [];
       const provider: Provider = {
         model: "m",
-        async complete(messages): Promise<AssistantTurn> {
+        async complete({ messages }): Promise<AssistantTurn> {
           seen = messages;
           const inputTokens = inputs.shift();
           if (inputTokens === undefined) throw new Error("unexpected provider request");
@@ -390,6 +752,7 @@ describe("组装槽", () => {
         compaction: {
           window: 5000,
           reserveTokens: 1000,
+          timing: "before-request" as const,
           strategy: async () => {
             compactions++;
             return null;
@@ -444,9 +807,91 @@ describe("组装槽", () => {
       expect(identity?.body).toBeUndefined();
       if (!identity) throw new Error("Expected identity request");
       expect(requestMessages(log.events, log.events.indexOf(identity))).toEqual(seen);
-      expect(assemblies).toBe(2);
-      expect(compactions).toBe(0);
+      expect(assemblies).toBe(mode === "append" ? 3 : 2);
+      expect(compactions).toBe(mode === "append" ? 1 : 0);
     }
+    // 收尾是独立的准备边界，动态组装在回答后变大也要触发自动检查。
+    const postLog = EventLog.create([
+      { type: "session/start", at: "", model: "m", system: "S" },
+      { type: "user/message", at: "", text: "hi" },
+    ]);
+    let postAssemblies = 0;
+    let postCompactions = 0;
+    await runTurn({
+      log: postLog,
+      tools: [],
+      facts: { date: false },
+      compaction: {
+        window: 1000,
+        reserveTokens: 0,
+        strategy: async () => {
+          postCompactions++;
+          return null;
+        },
+      },
+      slots: {
+        assemble: (events) => {
+          postAssemblies++;
+          const messages = deriveMessages(events);
+          return messages.some((message) => message.role === "assistant")
+            ? [...messages, { role: "user", content: "r".repeat(8000) }]
+            : messages;
+        },
+      },
+      provider: {
+        model: "m",
+        async complete({ messages }) {
+          expect(messages).toHaveLength(2);
+          return { text: "ok", toolCalls: [], stopReason: "end" };
+        },
+      },
+    });
+    expect(postAssemblies).toBe(2);
+    expect(postCompactions).toBe(1);
+
+    // 即使组装回调同步追加正文，本次请求仍重建为它实际收到的固定前缀。
+    const log = EventLog.create([
+      { type: "session/start", at: "", model: "m", system: "S" },
+      { type: "user/message", at: "", text: "Before assembly." },
+    ]);
+    let assemblies = 0;
+    let actual: unknown;
+    await runTurn({
+      log,
+      tools: [],
+      facts: { date: false },
+      compaction: {
+        window: 10000,
+        timing: "before-request",
+        strategy: async () => {
+          throw new Error("Unexpected compaction");
+        },
+      },
+      slots: {
+        assemble: (events) => {
+          assemblies++;
+          log.append({ type: "user/message", at: "", text: "After assembly." });
+          return deriveMessages(events);
+        },
+      },
+      provider: {
+        model: "m",
+        async complete(input) {
+          actual = input;
+          expect(input.messages.some((message) => message.content === "After assembly.")).toBe(
+            false,
+          );
+          return { text: "ok", toolCalls: [], stopReason: "end" };
+        },
+      },
+    });
+    const index = log.events.findIndex((event) => event.type === "request");
+    expect(assemblies).toBe(1);
+    expect(requestInput(log.events, index)).toEqual(actual);
+    expect(
+      deriveMessages(log.events).some((message) => message.content === "After assembly."),
+    ).toBe(true);
+
     // 首差异之前有后来的编辑,候选前缀必须验证后回退,不能假设投影随事件单调增长。
     const edited: AgentEvent[] = [
       ...sample(),
@@ -471,6 +916,85 @@ describe("组装槽", () => {
       body,
     };
     expect(requestMessages([...edited, request], edited.length)).toEqual(cleaned);
+  });
+
+  it("压缩等待后按新正文和工具重建请求,未采用候选也不复用旧输入", async () => {
+    for (const applied of [true, false]) {
+      const log = EventLog.create([
+        { type: "session/start", at: "", model: "m", system: "S" },
+        { type: "user/message", at: "", text: "x".repeat(4000) },
+      ]);
+      const tool = defineTool({
+        name: "read",
+        description: "Original definition.",
+        parameters: Type.Object({}),
+        async execute() {
+          return textResult("ok");
+        },
+      });
+      let tools = [tool];
+      let assemblies = 0;
+      let compactions = 0;
+      const strategy: CompactionStrategy = async ({ events }) => {
+        compactions++;
+        expect(
+          deriveMessages(events).some((message) =>
+            contentText(message.content).startsWith("Assembly "),
+          ),
+        ).toBe(false);
+        await Promise.resolve();
+        log.append({ type: "user/message", at: "", text: "Arrived while compacting." });
+        tools = [{ ...tool, description: "Refreshed definition." }];
+        return applied
+          ? { summary: "Earlier work.", coversFrom: 1, coversUpTo: events.length }
+          : null;
+      };
+      let actual: unknown;
+      await runTurn({
+        log,
+        tools: () => tools,
+        facts: { date: false },
+        compaction: { window: 1000, reserveTokens: 0, timing: "before-request", strategy },
+        slots: {
+          assemble: (events) => {
+            assemblies++;
+            return [
+              ...deriveMessages(events),
+              { role: "user", content: `Assembly ${assemblies}.` },
+            ];
+          },
+        },
+        provider: {
+          model: "m",
+          async complete(input, definitions) {
+            actual = input;
+            expect(definitions[0]?.description).toBe("Refreshed definition.");
+            expect(input.messages.at(-1)?.content).toBe("Assembly 2.");
+            expect(
+              input.messages.some((message) => message.content === "Arrived while compacting."),
+            ).toBe(true);
+            const request = log.events.filter((event) => event.type === "request").at(-1);
+            expect(request).toMatchObject({
+              estimatedTokens: estimateInput(input.messages, definitions),
+            });
+            return { text: "ok", toolCalls: [], stopReason: "end" };
+          },
+        },
+      });
+      expect(compactions).toBe(1);
+      expect(assemblies).toBe(2);
+      expect(
+        requestInput(
+          log.events,
+          log.events.findIndex((event) => event.type === "request"),
+        ),
+      ).toEqual(actual);
+      expect(
+        deriveMessages(log.events).some((message) =>
+          contentText(message.content).startsWith("Assembly "),
+        ),
+      ).toBe(false);
+    }
   });
 });
 
@@ -507,13 +1031,13 @@ describe("检视器组装视图", () => {
     const screen = insp.render(120).map(plain).join("\n");
     expect(screen).toContain("Context · Current projection");
     // 前两行是系统提示词与工具定义;摘要行带 ≈,它下面折一行被覆盖的消息
-    expect(screen).toMatch(/#0\s+system/);
+    expect(screen).toMatch(/system\s+Custom/);
     expect(screen).toMatch(/tools\s+0 definitions/);
-    expect(screen).toMatch(/≈ #9\s+summary\s+SUM/);
-    expect(screen).toContain("#2–#5  4 messages · ");
+    expect(screen).toMatch(/≈\s+summary\s+SUM/);
+    expect(screen).toContain("4 earlier messages · ");
     expect(screen).toContain("→ summary · Enter shows them");
-    // 底部预览:最后一条的来历
-    expect(screen).toContain("projected messages[4] · from event user/message");
+    // 默认预览显示内容与状态,显式详情才给来源和线路位置。
+    expect(screen).toMatch(/user\s+not sent yet/);
     expect(screen).toContain("not sent yet");
     // Enter 先开动作菜单,第一项"View full message"再 Enter 才进全文
     insp.handleInput("\r");
@@ -523,6 +1047,8 @@ describe("检视器组装视图", () => {
     insp.handleInput("\r");
     expect(insp.currentMode).toBe("message");
     expect(insp.render(120).map(plain).join("\n")).toContain("message 6 of 6");
+    expect(insp.render(120).map(plain).join("\n")).toContain("messages[4]");
+    expect(insp.render(120).map(plain).join("\n")).toContain("event #8 user/message");
     insp.handleInput("\t");
     insp.handleInput("\x1b");
     expect(insp.currentMode).toBe("composition");

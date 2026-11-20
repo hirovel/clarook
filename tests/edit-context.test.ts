@@ -8,6 +8,8 @@ import type { AssistantTurn, Provider } from "../src/provider.js";
 import { anthropic, toAnthropicWire } from "../src/providers/anthropic.js";
 import { openaiCompat } from "../src/providers/openai-chat.js";
 import { type SystemSection, systemAt } from "../src/system-prompt.js";
+import { contentText } from "../src/tool-result.js";
+import { testImage } from "./helpers/image.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 const thinking = (model: string) => ({
@@ -56,6 +58,62 @@ function sample(): EventLog {
 }
 
 describe("投影应用编辑", () => {
+  it("同一旧点的C/D修订、排除与摘要各属自己的路线,回选和再派生不混入兄弟正文", () => {
+    const log = sample();
+    const original = log.events;
+    const originalMessages = deriveMessages(original);
+    changeContext(log, { type: "set-system", target: 0, value: "System C" });
+    changeContext(log, { type: "edit", target: 1, value: "Task C" });
+    changeContext(log, { type: "drop", target: 4 });
+    const c = log.events.length - 1;
+    const messagesC = deriveMessages(log.events);
+    expect(messagesC.map((message) => contentText(message.content))).toEqual([
+      "System C",
+      "Task C",
+      "a1",
+      "R1",
+      "u2",
+    ]);
+    log.append({ type: "context/select", at: "", target: 5 });
+    expect(deriveMessages(log.events)).toEqual(originalMessages);
+    changeContext(log, { type: "set-system", target: 0, value: "System D" });
+    changeContext(log, { type: "edit", target: 1, value: "Task D" });
+    changeContext(log, { type: "drop", target: 5 });
+    const d = log.append({
+      type: "compaction",
+      at: "",
+      summary: "Summary D",
+      coversFrom: 2,
+      coversUpTo: 5,
+    });
+    const messagesD = deriveMessages(log.events);
+    expect(messagesD.map((message) => contentText(message.content))).toEqual([
+      "System D",
+      "Task D",
+      "[Earlier conversation was compacted; summary follows]\nSummary D",
+    ]);
+    log.append({ type: "context/select", at: "", target: c });
+    expect(deriveMessages(log.events)).toEqual(messagesC);
+    expect(contextView(log.events, 1).fields[0]?.current).toBe("Task C");
+    const childC = log.append({ type: "user/message", at: "", text: "C continuation" });
+    const childMessagesC = deriveMessages(log.events);
+    log.append({ type: "context/select", at: "", target: d });
+    expect(deriveMessages(log.events)).toEqual(messagesD);
+    const childD = log.append({ type: "user/message", at: "", text: "D continuation" });
+    expect(deriveMessages(log.events).at(-1)?.content).toBe("D continuation");
+    const beforeRewind = log.events;
+    expect(() => changeContext(log, { type: "rewind", target: childC })).toThrow();
+    expect(log.events).toBe(beforeRewind);
+    log.append({ type: "context/select", at: "", target: childC });
+    expect(deriveMessages(log.events)).toEqual(childMessagesC);
+    expect(deriveMessages(original)).toEqual(originalMessages);
+    const before = log.events;
+    expect(() =>
+      changeContext(log, { type: "edit", target: childD, value: "wrong route" }),
+    ).toThrow();
+    expect(log.events).toBe(before);
+  });
+
   it("edit 换字段、标 edited、丢该消息的回传物;最后一次编辑生效;原事件不变", () => {
     const log = sample();
     const before = contextView(log.events, 2);
@@ -90,7 +148,11 @@ describe("投影应用编辑", () => {
       edited: true,
     });
     expect(msgs[2]).not.toHaveProperty("opaque");
-    expect(msgs[3]).toMatchObject({ role: "tool", content: "R1 改", edited: true });
+    expect(msgs[3]).toMatchObject({
+      role: "tool",
+      content: [{ type: "text", text: "R1 改" }],
+      edited: true,
+    });
     // 没被改的助手消息仍带回传物。
     expect(msgs[4]).toHaveProperty("opaque");
     const e2 = log.events[2];
@@ -106,6 +168,64 @@ describe("投影应用编辑", () => {
     expect(changeContext(log, { type: "restore", target: 2 }).fields).toEqual(["reasoning"]);
     expect(contextView(log.events, 2).fields[1]?.current).toBe("想法一");
     expect(deriveMessages(log.events)[2]).not.toHaveProperty("opaque");
+  });
+
+  it("工具文字块按原位置修订,图片只读,比较/恢复及路线切换保留其他块", () => {
+    const log = sample();
+    const result = log.append({
+      type: "tool/result",
+      at: "",
+      callId: "c1",
+      name: "r",
+      isError: false,
+      content: [
+        { type: "image", ...testImage },
+        { type: "text", text: "first" },
+        { type: "image", ...testImage },
+        { type: "text", text: "second" },
+      ],
+    });
+    const original = log.events[result];
+    const view = contextView(log.events, result);
+    expect(view.actions).toContain("edit");
+    expect(view.fields.map((field) => field.block)).toEqual([0, 1, 2, 3]);
+    expect(view.fields[0]?.readOnlyReason).toContain("Images are read-only");
+    const count = log.events.length;
+    expect(() => changeContext(log, { type: "edit", target: result, value: "whole" })).toThrow(
+      "choose a text block",
+    );
+    expect(() =>
+      changeContext(log, { type: "edit", target: result, block: 0, value: "image" }),
+    ).toThrow("read-only");
+    expect(log.events).toHaveLength(count);
+    changeContext(log, { type: "edit", target: result, block: 3, value: "second edited" });
+    expect(log.events.at(-1)).toMatchObject({
+      type: "context/edit",
+      target: result,
+      field: "content",
+      block: 3,
+    });
+    expect(contextView(log.events, result).comparisons).toEqual([
+      { field: "content", block: 3, original: "second", current: "second edited" },
+    ]);
+    changeContext(log, { type: "edit", target: result, block: 1, value: "first edited" });
+    const editedRoute = log.events.length - 1;
+    const projected = () =>
+      deriveMessages(log.events)
+        .reverse()
+        .find((message) => message.role === "tool");
+    expect(projected()?.content).toEqual([
+      { type: "image", ...testImage },
+      { type: "text", text: "first edited" },
+      { type: "image", ...testImage },
+      { type: "text", text: "second edited" },
+    ]);
+    log.append({ type: "context/select", at: "", target: result });
+    expect(projected()?.content).toEqual(original?.type === "tool/result" ? original.content : []);
+    log.append({ type: "context/select", at: "", target: editedRoute });
+    changeContext(log, { type: "restore", target: result });
+    expect(projected()?.content).toEqual(original?.type === "tool/result" ? original.content : []);
+    expect(log.events[result]).toBe(original);
   });
 
   it("drop 只移除目标与所属工具结果,Anthropic 仅丢后继思考块,Chat reasoning 与旧请求保持", () => {
@@ -126,7 +246,9 @@ describe("投影应用编辑", () => {
     for (const e of events.slice(2)) log.append(e);
     const provider = anthropic({ apiKey: "", model: "m", promptCache: false });
     const wire = (messages: Message[]) =>
-      provider.wire?.(messages, []) as { messages: ReturnType<typeof toAnthropicWire>["messages"] };
+      provider.wire?.({ messages }, []) as {
+        messages: ReturnType<typeof toAnthropicWire>["messages"];
+      };
     const assistantBlocks = (messages: Message[]) =>
       wire(messages)
         .messages.filter((m) => m.role === "assistant")
@@ -169,10 +291,10 @@ describe("投影应用编辑", () => {
       const preview = contextView(dropped.events, target).effects.drop;
       expect(changeContext(dropped, { type: "drop", target })).toEqual(preview);
       const current = composeContext(dropped.events);
-      expect(current.messages.map((m) => m.content)).toEqual(contents);
+      expect(current.messages.map((m) => contentText(m.content))).toEqual(contents);
       expect(assistantBlocks(current.messages)).toEqual(blocks);
       expect(current.messages.some((m) => m.edited)).toBe(false);
-      const chatWire = chat.wire?.(current.messages, []) as {
+      const chatWire = chat.wire?.({ messages: current.messages }, []) as {
         messages: { role: string; reasoning_content?: string }[];
       };
       expect(
@@ -431,7 +553,7 @@ describe("界面命令", () => {
     const provider: Provider = {
       model: "m",
       fields: { protocol: "anthropic(messages)", sends: [], reads: [], ignores: [] },
-      async complete(messages): Promise<AssistantTurn> {
+      async complete({ messages }): Promise<AssistantTurn> {
         sent.push(structuredClone(messages));
         return { text: "", toolCalls: [], stopReason: "end" };
       },

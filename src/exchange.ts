@@ -1,35 +1,131 @@
 import { join } from "node:path";
-import { now } from "./events.js";
+import { now, type Usage } from "./events.js";
 import type { EventLog } from "./log.js";
-import type { Message } from "./messages.js";
-import type { AssistantTurn, CompleteOptions, Provider, ToolDef } from "./provider.js";
+import type {
+  AssistantTurn,
+  CompactOptions,
+  CompactResult,
+  CompleteOptions,
+  PreparedInput,
+  Provider,
+  ToolDef,
+} from "./provider.js";
 import { classifyError, errorMessage, ProviderError, providerMessage } from "./providers/errors.js";
 import type { HttpRecorder } from "./providers/http.js";
 import type { ContentRef } from "./recording.js";
+
+export type RecordedFailure = Readonly<{ source: "provider" | "host"; error: unknown }>;
 
 /** 调用者交付已追加请求的固定下标;这里负责请求与记录,不从后续可变尾部推断身份。 */
 export async function completeRecorded(
   log: EventLog,
   request: number,
   provider: Provider,
-  messages: Message[],
+  input: PreparedInput,
   tools: ToolDef[],
   opts: CompleteOptions = {},
+  onFailure?: (failure: RecordedFailure) => void,
 ): Promise<AssistantTurn> {
+  return recordedRequest(
+    log,
+    request,
+    input,
+    tools,
+    opts,
+    (options) => provider.complete(input, tools, options),
+    onFailure,
+  );
+}
+
+/** 原生与文字请求共用录制和用量事实,调用方负责是否提交返回的窗口。 */
+export async function compactRecorded(
+  log: EventLog,
+  request: number,
+  provider: Provider,
+  input: PreparedInput,
+  opts: CompactOptions = {},
+): Promise<CompactResult> {
+  return recordedRequest(log, request, input, [], opts, (options) => {
+    if (!provider.compact) throw new Error("This provider has no native compaction support.");
+    return provider.compact(input, options);
+  });
+}
+
+async function recordedRequest<T extends { usage?: Usage }>(
+  log: EventLog,
+  request: number,
+  input: PreparedInput,
+  tools: ToolDef[],
+  opts: CompleteOptions,
+  run: (options: CompleteOptions) => Promise<T>,
+  onFailure?: (failure: RecordedFailure) => void,
+): Promise<T> {
+  let invocationFailed = false;
+  let hostFailed = false;
+  const host =
+    <A extends unknown[], R>(fn: (...args: A) => R) =>
+    (...args: A): R => {
+      try {
+        return fn(...args);
+      } catch (error) {
+        hostFailed = true;
+        throw error;
+      }
+    };
+  const hostAsync =
+    <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
+    async (...args: A): Promise<R> => {
+      try {
+        return await fn(...args);
+      } catch (error) {
+        hostFailed = true;
+        throw error;
+      }
+    };
+  const returnedUsage = (usage?: Usage) => {
+    const requested = log.events[request];
+    if (requested?.type === "request")
+      log.append({
+        type: "request/usage",
+        at: now(),
+        request,
+        model: requested.model,
+        ...(requested.provider && { provider: requested.provider }),
+        ...(requested.selectedModel && { selectedModel: requested.selectedModel }),
+        ...(requested.contextWindow !== undefined && { contextWindow: requested.contextWindow }),
+        ...(usage && { usage }),
+      });
+  };
   try {
     if (log.recording) {
-      const input = log.recording.open("Adapter input: messages and tools");
-      input.write(JSON.stringify({ messages, tools }));
+      const captured = log.recording.open("Adapter input: prepared input and tools");
+      captured.write(JSON.stringify({ ...input, tools }));
       await log.checkpoint(opts.signal);
-      recordEvent(log, "request/input", { request, input: { ...input.ref, bytes: input.bytes } });
+      recordEvent(log, "request/input", {
+        request,
+        input: { ...captured.ref, bytes: captured.bytes },
+      });
     }
     await log.checkpoint(opts.signal);
     opts.signal?.throwIfAborted();
-    const record = exchangeRecorder(log, request, opts.signal);
-    return await provider.complete(messages, tools, {
+    const recorder = exchangeRecorder(log, request, opts.signal) ?? opts.record;
+    const record =
+      recorder &&
+      hostAsync(async (body: string) => {
+        const captured = await recorder(body);
+        return {
+          response: host(captured.response.bind(captured)),
+          chunk: hostAsync(captured.chunk.bind(captured)),
+          end: hostAsync(captured.end.bind(captured)),
+        };
+      });
+    const options: CompleteOptions = {
       ...opts,
       ...(record && { record }),
-      onRetry: (info) => {
+      ...(opts.onStream && { onStream: host(opts.onStream) }),
+      ...(opts.onRaw && { onRaw: host(opts.onRaw) }),
+      ...(opts.onRequest && { onRequest: host(opts.onRequest) }),
+      onRetry: host((info) => {
         opts.onRetry?.(info);
         const status = info.error instanceof ProviderError ? info.error.status : undefined;
         log.append({
@@ -40,9 +136,19 @@ export async function completeRecorded(
           error: errorMessage(info.error),
           ...(status !== undefined && { status }),
         });
-      },
-    });
+      }),
+    };
+    let result: T;
+    try {
+      result = await run(options);
+    } catch (error) {
+      invocationFailed = true;
+      throw error;
+    }
+    returnedUsage(result.usage);
+    return result;
   } catch (err) {
+    if (err instanceof ProviderError && err.usage) returnedUsage(err.usage);
     const status = err instanceof ProviderError ? err.status : undefined;
     const provider = providerMessage(err);
     const body = err instanceof ProviderError ? err.body?.slice(0, 4096) : undefined;
@@ -55,6 +161,7 @@ export async function completeRecorded(
       ...(provider && { provider }),
       ...(body && { body }),
     });
+    onFailure?.({ source: invocationFailed && !hostFailed ? "provider" : "host", error: err });
     throw err;
   }
 }

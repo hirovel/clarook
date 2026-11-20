@@ -1,12 +1,14 @@
 // 真实入口:用子进程跑 cli/run.ts,配置从临时文件读(CLAROOK_CONFIG),模型是本机假服务器。
 // 覆盖 bootstrap → 配置 → 供应商 → 会话文件 → 输出的整条链路;没有 key、要帮助、正常一跑三种情形。
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -14,14 +16,19 @@ import {
 import * as http from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
 import { restoreSessionSetup, withCurrentDisplay } from "../cli/session-setup.js";
 import type { AgentEvent } from "../src/events.js";
+import { EventLog } from "../src/log.js";
+import { deriveMessages } from "../src/messages.js";
 import { directoryAt } from "../src/session-directory.js";
+import { expectedSessionIdentity } from "./helpers/session-copy.js";
 
 const TSX = resolve("node_modules/tsx/dist/cli.mjs");
 const RUN = resolve("cli/run.ts");
 const TUI = resolve("cli/tui.ts");
+const MAIN = resolve("cli/main.ts");
 
 function run(
   entry: string,
@@ -98,7 +105,357 @@ afterEach(() => {
 });
 
 describe("真实入口(子进程)", () => {
-  it("致命异常的真实入口:正常收尾与手动强退均退出 70,渲染再次失败仍尝试保存并恢复终端", async () => {
+  it("RPC 的接纳回执、最终事件、运行中控制与 EOF 经真实双向管道交付", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-rpc-cli-"));
+    const config = join(tmp, "config.json");
+    const extension = join(tmp, "local.mjs");
+    writeFileSync(
+      extension,
+      `console.log("RPC extension diagnostic"); export default () => ({
+      onInput(event) {
+        if (event.source === "rpc" && event.text === "local\u2028处理") return {action:"handled"};
+      },
+    });`,
+    );
+    let calls = 0;
+    const server = http.createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        if (++calls === 1) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "rejected by test provider" } }));
+        } else {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.write('data: {"choices":[{"delta":{"content":"holding"},"finish_reason":null}]}\n\n');
+        }
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const addr = server.address() as { port: number };
+    writeFileSync(
+      config,
+      JSON.stringify({
+        default: "local",
+        defaults: { extensions: [extension], extensionDiscovery: "off" },
+        providers: {
+          test: {
+            protocol: "openai",
+            baseUrl: `http://127.0.0.1:${addr.port}`,
+            apiKey: "fixture",
+            models: ["local"],
+          },
+        },
+      }),
+    );
+    const child = spawn(process.execPath, [TSX, MAIN, "rpc"], {
+      cwd: tmp,
+      env: {
+        ...process.env,
+        CLAROOK_HOME: tmp,
+        CLAROOK_CONFIG: config,
+        CLAROOK_CREDENTIALS: join(tmp, "absent"),
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const closed = once(child, "close");
+    const timer = setTimeout(() => child.kill("SIGKILL"), 12000);
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    type RecordLine = {
+      type: string;
+      id?: string;
+      command?: string;
+      status?: string;
+      success?: boolean;
+      data?: Record<string, unknown>;
+      update?: { type?: string };
+    };
+    const records: RecordLine[] = [];
+    const readUntil = async (match: (r: RecordLine) => boolean) => {
+      for (;;) {
+        const next = await lines.next();
+        if (next.done) throw new Error(`RPC closed before the expected record: ${stderr}`);
+        const record = JSON.parse(next.value) as RecordLine;
+        records.push(record);
+        if (match(record)) return record;
+      }
+    };
+    const send = (id: string, type: string, fields = {}) =>
+      child.stdin.write(`${JSON.stringify({ id, type, ...fields })}\r\n`);
+    const response = (id: string) => readUntil((r) => r.type === "response" && r.id === id);
+    try {
+      child.stdin.write("bad JSON\n");
+      await expect(readUntil((r) => r.command === "parse")).resolves.toMatchObject({
+        success: false,
+      });
+      send("h", "prompt", { message: "local\u2028处理" });
+      await expect(response("h")).resolves.toMatchObject({
+        success: true,
+        data: { disposition: "handled" },
+      });
+      send("f", "prompt", { message: "Reject this request" });
+      await expect(response("f")).resolves.toMatchObject({
+        success: true,
+        data: { disposition: "started" },
+      });
+      await expect(readUntil((r) => r.type === "agent_settled")).resolves.toMatchObject({
+        status: "error",
+      });
+
+      send("p", "prompt", { message: "Wait until cancelled" });
+      await expect(response("p")).resolves.toMatchObject({ data: { disposition: "started" } });
+      await readUntil((r) => r.type === "stream" && r.update?.type === "text/delta");
+      send("s", "steer", { message: "Check the config" });
+      await expect(response("s")).resolves.toMatchObject({ data: { disposition: "queued" } });
+      send("q", "follow_up", { message: "Then add tests" });
+      await expect(response("q")).resolves.toMatchObject({ data: { disposition: "queued" } });
+      send("state", "get_state");
+      const state = await response("state");
+      expect(state.data).toMatchObject({ isStreaming: true, pendingMessageCount: 2 });
+      send("stop", "abort");
+      await readUntil(
+        () =>
+          records.some((r) => r.id === "stop" && r.success) &&
+          records.some((r) => r.type === "agent_settled" && r.status === "aborted"),
+      );
+
+      send("end", "prompt", { message: "Close at EOF" });
+      await expect(response("end")).resolves.toMatchObject({ data: { disposition: "started" } });
+      await readUntil((r) => r.type === "stream" && r.update?.type === "text/delta");
+      child.stdin.end();
+      await readUntil((r) => r.type === "agent_settled" && r.status === "aborted");
+      expect((await closed)[0], stderr).toBe(0);
+      expect(stderr).toContain("RPC extension diagnostic");
+      expect(records.filter((r) => r.id === "f")).toHaveLength(1);
+      expect(records.filter((r) => r.type === "agent_settled")).toHaveLength(3);
+      const log = EventLog.load(String(state.data?.sessionFile));
+      expect(log.events.some((e) => e.type === "user/message" && e.text === "Close at EOF")).toBe(
+        true,
+      );
+    } finally {
+      clearTimeout(timer);
+      child.kill("SIGKILL");
+      await closed;
+      server.closeAllConnections();
+      await new Promise<void>((done) => server.close(() => done()));
+    }
+  }, 20000);
+  it("自动扩展真实入口:未信任不导入,help不发现,恢复用保存根,flag与off生效且改版沿许可", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-auto-extension-cli-"));
+    const root = join(tmp, "saved-root");
+    const entry = join(tmp, "entry-root");
+    const home = join(tmp, "home");
+    const module = join(root, ".clarook", "extensions", "auto.mjs");
+    const marker = join(tmp, "root-execution.json");
+    const wrongMarker = join(tmp, "wrong-root-executed");
+    const userMarker = join(tmp, "user-executed");
+    const explicitMarker = join(tmp, "help-explicit-executed");
+    mkdirSync(join(root, ".clarook", "extensions"), { recursive: true });
+    mkdirSync(join(entry, ".clarook", "extensions"), { recursive: true });
+    mkdirSync(join(home, "extensions"), { recursive: true });
+    const writeVersion = (version: number) =>
+      writeFileSync(
+        module,
+        `import { writeFileSync } from "node:fs";
+        export const flags = { "auto-mode": { type: "string", default: "normal" } };
+        export default (ctx) => { writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ version: ${version}, cwd: ctx.cwd, flag: ctx.getFlag("auto-mode") })); return {}; };`,
+      );
+    writeVersion(1);
+    writeFileSync(
+      join(entry, ".clarook", "extensions", "wrong.mjs"),
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(wrongMarker)}, "executed"); export default () => ({});`,
+    );
+    writeFileSync(
+      join(home, "extensions", "user.mjs"),
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(userMarker)}, "executed"); export default () => ({});`,
+    );
+    const explicit = join(tmp, "explicit-help.mjs");
+    writeFileSync(
+      explicit,
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(explicitMarker)}, "executed"); export const flags = { "explicit-help": { type: "boolean" } }; export default () => { throw new Error("Help must not run a factory"); };`,
+    );
+    const session = join(tmp, "saved.jsonl");
+    const log = new EventLog(session);
+    log.append({ type: "session/start", at: "t", model: "m", system: "Saved instructions" });
+    log.append({ type: "session/directory", at: "t", cwd: root, environment: "Saved environment" });
+    await log.checkpoint();
+    log.recording?.dispose();
+    const model = await fakeModel();
+    const configFile = join(tmp, "config.json");
+    const config = {
+      default: "p/m",
+      providers: {
+        p: { protocol: "openai", baseUrl: model.url, apiKey: "fixture", models: ["m"] },
+      },
+      sessionsDir: join(tmp, "sessions"),
+      defaults: { checkUpdates: false, prompt: { sections: [] } },
+      projectExtensionTrust: {} as Record<string, true>,
+    };
+    writeFileSync(configFile, JSON.stringify(config));
+    const env = {
+      CLAROOK_CONFIG: configFile,
+      CLAROOK_HOME: home,
+      CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json"),
+    };
+    try {
+      for (const command of [RUN, TUI]) {
+        const help = await run(command, ["--help"], { cwd: root, env });
+        expect(help.code, help.stderr).toBe(0);
+        expect(existsSync(marker)).toBe(false);
+        expect(existsSync(userMarker)).toBe(false);
+        const selectedHelp = await run(command, ["--help", "--extension", explicit], {
+          cwd: root,
+          env,
+        });
+        expect(selectedHelp.code, selectedHelp.stderr).toBe(0);
+        expect(selectedHelp.stdout).toContain("--explicit-help");
+        expect(existsSync(explicitMarker)).toBe(true);
+        expect(existsSync(marker)).toBe(false);
+        expect(existsSync(userMarker)).toBe(false);
+      }
+      const denied = await run(
+        RUN,
+        ["--resume", session, "--auto-mode", "verified", "finish task"],
+        { cwd: entry, env },
+      );
+      expect(denied.code).toBe(2);
+      expect(denied.stderr).toContain("Project extensions are not trusted:");
+      expect(denied.stderr).toContain(root);
+      expect(existsSync(marker)).toBe(false);
+      expect(existsSync(wrongMarker)).toBe(false);
+      expect(model.calls).toBe(0);
+      config.projectExtensionTrust[realpathSync(root)] = true;
+      writeFileSync(configFile, JSON.stringify(config));
+      for (const option of ["--system-prompt", "--model"]) {
+        const malformed = await run(
+          RUN,
+          ["--auto-mode", option, "missing-source", "invalid task"],
+          { cwd: root, env },
+        );
+        expect(malformed.code).toBe(2);
+        expect(malformed.stderr).toContain("requires a value");
+        expect(malformed.stderr).not.toContain("ENOENT");
+        expect(existsSync(marker)).toBe(false);
+        expect(model.calls).toBe(0);
+      }
+      const hyphenModule = join(tmp, "hyphen-label.mjs");
+      const hyphenMarker = join(tmp, "hyphen-label.json");
+      writeFileSync(
+        hyphenModule,
+        `import { writeFileSync } from "node:fs";
+        export const flags = { "explicit-label": { type: "string" } };
+        export default (ctx) => { writeFileSync(${JSON.stringify(hyphenMarker)}, JSON.stringify({ label: ctx.getFlag("explicit-label"), cwd: ctx.cwd })); return {}; };`,
+      );
+      const hyphen = await run(
+        RUN,
+        ["--extension", hyphenModule, "--explicit-label", "-h", "finish with hyphen label"],
+        { cwd: root, env },
+      );
+      expect(hyphen.code, hyphen.stderr).toBe(0);
+      expect(hyphen.stdout).toContain("收到:finish with hyphen label");
+      expect(JSON.parse(readFileSync(hyphenMarker, "utf8"))).toEqual({ label: "-h", cwd: root });
+      const accepted = await run(
+        RUN,
+        ["--resume", session, "--auto-mode", "verified", "finish task"],
+        { cwd: entry, env },
+      );
+      expect(accepted.code, accepted.stderr).toBe(0);
+      expect(accepted.stdout).toContain("收到:finish task");
+      expect(JSON.parse(readFileSync(marker, "utf8"))).toEqual({
+        version: 1,
+        cwd: root,
+        flag: "verified",
+      });
+      expect(existsSync(wrongMarker)).toBe(false);
+      expect(
+        restoreSessionSetup(EventLog.load(session).events, {}).setup.values.extensions,
+      ).toEqual([]);
+      const beforeOff = readFileSync(marker, "utf8");
+      const off = await run(
+        RUN,
+        ["--resume", session, "--extension-discovery", "off", "continue without automatic modules"],
+        { cwd: entry, env },
+      );
+      expect(off.code, off.stderr).toBe(0);
+      expect(readFileSync(marker, "utf8")).toBe(beforeOff);
+      expect(existsSync(wrongMarker)).toBe(false);
+      writeVersion(2);
+      const updated = await run(
+        RUN,
+        ["--resume", session, "--auto-mode", "updated", "use updated code"],
+        { cwd: entry, env },
+      );
+      expect(updated.code, updated.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(marker, "utf8"))).toEqual({
+        version: 2,
+        cwd: root,
+        flag: "updated",
+      });
+      expect(existsSync(wrongMarker)).toBe(false);
+      expect(model.calls).toBe(4);
+    } finally {
+      await model.close();
+    }
+  }, 60000);
+
+  it("sessions真实分发:省略位置提取当前路线,指定原位置提取旧路线,整树复制保兄弟且源文件不变", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-copy-cli-"));
+    const source = join(tmp, "source with spaces.jsonl");
+    const destination = join(tmp, "copies with spaces");
+    const events: AgentEvent[] = [
+      { type: "session/start", at: "t", model: "m", system: "sys" },
+      { type: "user/message", at: "t", text: "Shared question" },
+      { type: "assistant/message", at: "t", text: "OLD_ROUTE", toolCalls: [], stopReason: "end" },
+      { type: "context/select", at: "t", target: 1 },
+      {
+        type: "assistant/message",
+        at: "t",
+        text: "CURRENT_ROUTE",
+        toolCalls: [],
+        stopReason: "end",
+      },
+    ];
+    const original = `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
+    writeFileSync(source, original);
+    const env = {
+      CLAROOK_CONFIG: join(tmp, "unused-config.json"),
+      CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json"),
+    };
+    for (const [action, position, expected] of [
+      ["extract", undefined, "CURRENT_ROUTE"],
+      ["extract", "2", "OLD_ROUTE"],
+      ["duplicate", undefined, "CURRENT_ROUTE"],
+    ] as const) {
+      const result = await run(
+        MAIN,
+        ["sessions", action, source, ...(position ? [position] : []), "--dir", destination],
+        { cwd: tmp, env },
+      );
+      expect(result.code, result.stderr).toBe(0);
+      const file = result.stdout.match(/^Session file: (.+)$/m)?.[1];
+      if (!file) throw new Error(`Missing copied session path: ${result.stdout}`);
+      const copied = EventLog.load(file);
+      expect(deriveMessages(copied.events).at(-1)?.content).toBe(expected);
+      if (action === "duplicate")
+        expect(copied.events).toEqual([...events, expectedSessionIdentity(source)]);
+      else expect(copied.events.some((event) => event.type === "context/select")).toBe(false);
+      expect(readFileSync(source, "utf8")).toBe(original);
+    }
+    expect(readdirSync(destination).filter((file) => file.endsWith(".jsonl"))).toHaveLength(3);
+    expect(existsSync(env.CLAROOK_CONFIG)).toBe(false);
+    const removed = await run(MAIN, ["sessions", "fork", source, "--dir", destination], {
+      cwd: tmp,
+      env,
+    });
+    expect(removed.code).toBe(2);
+    expect(removed.stderr).toContain('unknown sessions command "fork"');
+    expect(readdirSync(destination).filter((file) => file.endsWith(".jsonl"))).toHaveLength(3);
+  }, 60000);
+
+  it("致命异常的真实入口:TUI退出70并恢复终端;once退出1并清理已拥有与正在准备的资源", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-fatal-"));
     for (const mode of ["graceful", "force", "render-error"] as const) {
       const extension = join(tmp, `${mode}.mjs`);
@@ -178,6 +535,89 @@ describe("真实入口(子进程)", () => {
         expect(forced).toBe(mode === "force");
       }
     }
+    for (const stage of ["input", "preparing"] as const) {
+      const directory = join(tmp, `once-${stage}`);
+      mkdirSync(directory);
+      const disposed = join(directory, "disposed.txt");
+      const neighbor = join(directory, "neighbor.json");
+      const preparationDisposed = join(directory, "preparation-disposed.txt");
+      const observer = join(directory, "observer.mjs");
+      const next = join(directory, "neighbor.mjs");
+      const preparing = join(directory, "preparing.mjs");
+      const trigger = '{type:"ext/event",at:"t",source:"fatal-fixture",kind:"trigger",payload:{}}';
+      writeFileSync(
+        observer,
+        `import {appendFileSync,writeFileSync} from "node:fs";
+export default ({log})=>({
+  onInput(){writeFileSync(${JSON.stringify(join(directory, "input-started.txt"))},"true");log.append(${trigger});return {action:"handled"}},
+  onEvent(event){if(event.type==="ext/event"&&event.source==="fatal-fixture")throw new Error("Once observer fatal");},
+  dispose(){appendFileSync(${JSON.stringify(disposed)},"disposed\\n");}
+});`,
+      );
+      writeFileSync(
+        next,
+        `import {writeFileSync} from "node:fs";export default ({log})=>({onEvent(event,index){if(event.type==="ext/event"&&event.source==="fatal-fixture")writeFileSync(${JSON.stringify(neighbor)},JSON.stringify({committed:log.events[index]===event}));}});`,
+      );
+      writeFileSync(
+        preparing,
+        `import {appendFileSync,writeFileSync} from "node:fs";
+export default async ({log})=>{log.append(${trigger});await new Promise(resolve=>setImmediate(resolve));writeFileSync(${JSON.stringify(join(directory, "prepared.txt"))},"true");return {dispose(){appendFileSync(${JSON.stringify(preparationDisposed)},"disposed\\n");}};};`,
+      );
+      const config = join(directory, "config.json");
+      const sessions = join(directory, "sessions");
+      writeFileSync(
+        config,
+        JSON.stringify({
+          default: "m",
+          sessionsDir: sessions,
+          providers: {
+            fake: {
+              protocol: "openai",
+              baseUrl: "http://127.0.0.1:9",
+              apiKey: "fixture",
+              models: ["m"],
+            },
+          },
+          defaults: {
+            extensions: [observer, next, ...(stage === "preparing" ? [preparing] : [])],
+            prompt: { sections: [] },
+          },
+        }),
+      );
+      const result = await run(RUN, ["handled without model", "--json"], {
+        cwd: directory,
+        env: {
+          CLAROOK_CONFIG: config,
+          CLAROOK_CREDENTIALS: join(directory, "no-credentials.json"),
+        },
+        input: () => {},
+      });
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("Once observer fatal");
+      expect(result.stdout).not.toContain('"ok": true');
+      expect(readFileSync(disposed, "utf8")).toBe("disposed\n");
+      expect(JSON.parse(readFileSync(neighbor, "utf8"))).toEqual({ committed: true });
+      const file = readdirSync(sessions).find((file) => file.endsWith(".jsonl"));
+      expect(file).toBeDefined();
+      const events = readFileSync(join(sessions, file as string), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as AgentEvent);
+      expect(
+        events.filter((event) => event.type === "ext/event" && event.source === "fatal-fixture"),
+      ).toHaveLength(1);
+      expect(
+        events.filter((event) => event.type === "request" || event.type === "user/message"),
+      ).toEqual([]);
+      if (stage === "preparing") {
+        expect(readFileSync(join(directory, "prepared.txt"), "utf8")).toBe("true");
+        expect(readFileSync(preparationDisposed, "utf8")).toBe("disposed\n");
+        expect(existsSync(join(directory, "input-started.txt"))).toBe(false);
+        expect(events.some((event) => event.type === "ext/event" && event.source === "setup")).toBe(
+          false,
+        );
+      }
+    }
   }, 60000);
   it("--help 打印用法并以 0 退出;两个入口都认", async () => {
     tmp = mkdtempSync(join(tmpdir(), "ak-cli-"));
@@ -222,10 +662,17 @@ describe("真实入口(子进程)", () => {
       JSON.stringify({
         default: "m",
         defaults: { prompt: { instructionsAs: "user" } },
-        providers: { fake: { protocol: "openai", baseUrl: model.url, apiKey: "k", models: ["m"] } },
+        providers: {
+          fake: {
+            protocol: "openai",
+            baseUrl: model.url,
+            apiKey: "k",
+            models: [{ name: "m", price: { input: 2, output: 4 } }],
+          },
+        },
       }),
     );
-    const ok = await run(RUN, ["你好", "--json", "--effort", "low"], {
+    const ok = await run(RUN, ["你好", "--json", "--effort", "low", "--show-cost-estimate"], {
       cwd: project,
       env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
     });
@@ -234,6 +681,17 @@ describe("真实入口(子进程)", () => {
     expect(ok.stderr.match(/Skipped skill /g)).toHaveLength(1);
     const out = JSON.parse(ok.stdout) as Record<string, unknown>;
     expect(out).toMatchObject({ ok: true, model: "m", text: "收到:你好", steps: 1, requests: 1 });
+    const expectedUsage = {
+      inputTokens: 42,
+      outputTokens: 7,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    };
+    expect(out).toMatchObject({
+      usage: expectedUsage,
+      estimatedCostUsd: 0.000112,
+      estimatedCostStatus: "estimated",
+    });
     expect(model.calls).toBe(1);
     const sessions = readdirSync(join(project, "sessions")).filter((f) => f.endsWith(".jsonl"));
     expect(sessions).toHaveLength(1);
@@ -265,6 +723,73 @@ describe("真实入口(子进程)", () => {
     );
     expect(restored.setup.tools).toContain("read");
 
+    const firstInput = join(tmp, "first-input.mjs");
+    const secondInput = join(tmp, "second-input.mjs");
+    writeFileSync(
+      firstInput,
+      `export default () => ({ onInput: async ({text}) => text === "ping" ? {action:"handled"} : {action:"transform",text:text+" FIRST"} });`,
+    );
+    writeFileSync(
+      secondInput,
+      `export default () => ({ onInput: async ({text}) => ({action:"transform",text:text+" SECOND"}) });`,
+    );
+    const transformed = await run(
+      RUN,
+      ["input", "--json", "--extension", firstInput, "--extension", secondInput],
+      {
+        cwd: project,
+        env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
+      },
+    );
+    expect(transformed.code, transformed.stderr).toBe(0);
+    expect(JSON.parse(transformed.stdout)).toMatchObject({
+      text: "收到:input FIRST SECOND",
+      requests: 1,
+    });
+    const beforeHandled = model.calls;
+    const handled = await run(
+      RUN,
+      ["ping", "--json", "--extension", firstInput, "--extension", secondInput],
+      {
+        cwd: project,
+        env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
+      },
+    );
+    expect(handled.code, handled.stderr).toBe(0);
+    expect(JSON.parse(handled.stdout)).toMatchObject({ ok: true, text: "", requests: 0, steps: 0 });
+    expect(model.calls).toBe(beforeHandled);
+
+    const blockedSave = join(tmp, "blocked-save.mjs");
+    writeFileSync(
+      blockedSave,
+      `import { mkdirSync, renameSync } from "node:fs";
+      export default ({log}) => ({ dispose() {
+        renameSync(log.path, log.path + ".original");
+        mkdirSync(log.path);
+        log.append({type:"ext/event",at:"t",source:"fixture",kind:"close",payload:{}});
+      } });`,
+    );
+    const unsaved = await run(
+      RUN,
+      ["ping", "--events", "--json", "--extension", firstInput, "--extension", blockedSave],
+      {
+        cwd: project,
+        env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
+      },
+    );
+    const failure = unsaved.stdout
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .at(-1);
+    expect(unsaved.code, unsaved.stderr).toBe(1);
+    expect(failure).toMatchObject({
+      type: "summary",
+      ok: false,
+      error: expect.stringContaining(failure.sessionFile),
+    });
+    expect(model.calls).toBe(beforeHandled);
+
     const bad = await run(RUN, ["你好", "--effort", "ultra"], {
       cwd: project,
       env: { CLAROOK_CONFIG: cfg },
@@ -284,11 +809,20 @@ describe("真实入口(子进程)", () => {
       writeFileSync(join(project, name), `original-${name}`);
       writeFileSync(join(launch, name), `wrong-${name}`);
     }
-    const resumed = await run(RUN, ["--resume", sessionFile, "Compare @a.txt @b.txt", "--json"], {
-      cwd: launch,
-      env: { CLAROOK_CONFIG: cfg },
-    });
+    const resumed = await run(
+      RUN,
+      ["--resume", sessionFile, "Compare @a.txt @b.txt", "--json", "--show-cost-estimate"],
+      {
+        cwd: launch,
+        env: { CLAROOK_CONFIG: cfg },
+      },
+    );
     expect(resumed.code, resumed.stderr).toBe(0);
+    expect(JSON.parse(resumed.stdout)).toMatchObject({
+      usage: expectedUsage,
+      estimatedCostUsd: 0.000112,
+      estimatedCostStatus: "estimated",
+    });
     expect(JSON.parse(resumed.stdout).text).toContain("original-a.txt");
     expect(JSON.parse(resumed.stdout).text).toContain("original-b.txt");
     expect(JSON.parse(resumed.stdout).text).not.toContain("wrong-");
@@ -315,6 +849,7 @@ describe("真实入口(子进程)", () => {
       env: { CLAROOK_CONFIG: cfg },
     });
     expect(continued.code, continued.stderr).toBe(0);
+    expect(JSON.parse(continued.stdout).usage).toEqual(expectedUsage);
     expect(JSON.parse(continued.stdout).text).toContain("moved-a.txt");
     expect(JSON.parse(continued.stdout).text).toContain("moved-b.txt");
     const reboundEvents = readFileSync(movedFile, "utf8")

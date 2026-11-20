@@ -4,6 +4,7 @@ const [sub, ...rest] = process.argv.slice(2);
 const entries: Record<string, string> = {
   tui: "./tui.js",
   once: "./run.js",
+  rpc: "./rpc.js",
   run: "./run.js",
   replay: "./replay.js",
   sessions: "./sessions-cli.js",

@@ -1,6 +1,8 @@
 // SSE 读流:按空行分帧、逐行旁路(trace)、停滞超时;供应商适配器再解释 data 中的 JSON。
 // 网络层的三种失败在这里归一成 ProviderError:停滞(可重试)、烂 JSON(不可重试)、打断(交给调用方判定)。
-import { errorMessage, isRetryable, ProviderError } from "./errors.js";
+
+import type { Usage } from "../events.js";
+import { classifyError, errorMessage, isRetryable, ProviderError } from "./errors.js";
 
 export const DEFAULT_STALL_MS = 90_000;
 
@@ -20,20 +22,48 @@ export type SseOptions = {
   onStall?: () => void;
 };
 
+/** JSON与SSE共用字节停滞及释放逻辑,不把录制落盘等待计入网络停滞。 */
+export async function* bodyChunks(
+  body: AsyncIterable<Uint8Array>,
+  opts: Pick<SseOptions, "stallTimeoutMs" | "onStall"> = {},
+): AsyncGenerator<Uint8Array> {
+  const it = body[Symbol.asyncIterator]();
+  try {
+    while (true) {
+      const step = await nextChunk(it, opts.stallTimeoutMs ?? DEFAULT_STALL_MS, opts.onStall);
+      if (step.done) return;
+      yield step.value;
+    }
+  } finally {
+    await it.return?.(undefined);
+  }
+}
+
+export async function readTextBody(
+  body: AsyncIterable<Uint8Array>,
+  opts: Pick<SseOptions, "stallTimeoutMs" | "onStall"> = {},
+): Promise<string> {
+  const decoder = new TextDecoder();
+  const parts: string[] = [];
+  for await (const chunk of bodyChunks(body, opts))
+    parts.push(decoder.decode(chunk, { stream: true }));
+  parts.push(decoder.decode());
+  return parts.join("");
+}
+
 /** 只解释 SSE 分帧;同一事件的 data 行以换行拼接,未收到空行的尾部不派发。 */
 export async function* sseData(
   body: AsyncIterable<Uint8Array>,
   opts: SseOptions = {},
 ): AsyncGenerator<string> {
-  const stallMs = opts.stallTimeoutMs ?? DEFAULT_STALL_MS;
   const decoder = new TextDecoder();
-  const it = body[Symbol.asyncIterator]();
+  const it = bodyChunks(body, opts);
   try {
     let line = "";
     let skipLf = false;
     let data: string[] = [];
     while (true) {
-      const step = await nextChunk(it, stallMs, opts.onStall);
+      const step = await it.next();
       if (step.done) break;
       const text = decoder.decode(step.value, { stream: true });
       let start = 0;
@@ -67,7 +97,7 @@ export async function* sseData(
     line += decoder.decode();
     if (opts.onRaw && line.trim()) opts.onRaw(line);
   } finally {
-    await it.return?.();
+    await it.return?.(undefined);
   }
 }
 
@@ -104,8 +134,9 @@ async function nextChunk(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const stall = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      onStall?.();
       reject(new StreamStall(stallMs));
+      // 先确定停滞归属,再中止底层;否则fetch的AbortError可能抢先遮掉停滞原因。
+      onStall?.();
     }, stallMs);
   });
   try {
@@ -115,14 +146,25 @@ async function nextChunk(
   }
 }
 
-/** 已向界面输出内容后,停滞、断连或流内错误都不能自动重试(会重复输出)。 */
-export function streamError(err: unknown, streamed: boolean): unknown {
-  if (streamed && isRetryable(err)) {
+/** 已流出内容就禁止自动重试;失败时仍保留已收到的用量与错误归属。 */
+export function streamError(err: unknown, streamed: boolean, usage?: Usage): unknown {
+  const original = err instanceof ProviderError ? err : undefined;
+  const retryable = isRetryable(err);
+  const stopRetry = streamed && retryable;
+  const reportedUsage = original?.usage ?? usage;
+  if (stopRetry || (usage && !original?.usage)) {
     const error = new ProviderError(
-      err instanceof StreamStall
-        ? err.message
+      !stopRetry || err instanceof StreamStall
+        ? errorMessage(err)
         : `provider stream interrupted: ${errorMessage(err)}`,
-      { retryable: false, ...(err instanceof ProviderError && err.body && { body: err.body }) },
+      {
+        retryable: !stopRetry && retryable,
+        ...(!stopRetry && { kind: classifyError(err) }),
+        ...(original?.status !== undefined && { status: original.status }),
+        ...(original?.retryAfterMs !== undefined && { retryAfterMs: original.retryAfterMs }),
+        ...(original?.body !== undefined && { body: original.body }),
+        ...(reportedUsage && { usage: reportedUsage }),
+      },
     );
     error.cause = err;
     return error;

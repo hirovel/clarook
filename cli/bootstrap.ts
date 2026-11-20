@@ -12,10 +12,10 @@ import {
   type KernelConfig,
   loadConfig,
   modelNames,
+  type ProviderConfig,
   resolveApiKey,
   resolveModel,
   setApiKey,
-  setDefaultModel,
   type ToolPromptsConfig,
   updateConfig,
 } from "../src/config.js";
@@ -23,7 +23,8 @@ import { now } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
 import { planTool } from "../src/plan.js";
 import { recordSessionDirectory } from "../src/session-directory.js";
-import { defaultPreset, setSetting } from "../src/settings.js";
+import { newSessionIdentity } from "../src/session-identity.js";
+import { defaultPreset, parseMcpSetting, setSetting } from "../src/settings.js";
 import { replaceSetup } from "../src/setup.js";
 import type { SystemSection } from "../src/system-prompt.js";
 import type { Tool } from "../src/tools.js";
@@ -44,6 +45,7 @@ import {
   type Registry,
   resolveCapabilities,
 } from "./registry.js";
+import type { ResourceDiscovery } from "./resource-discovery.js";
 import { openSession, SESSIONS_DIR } from "./sessions.js";
 import { applyToolPrompts } from "./tool-prompts.js";
 import { createBashTool } from "./tools/bash.js";
@@ -56,7 +58,7 @@ import { createSkillTool } from "./tools/skill.js";
 export * from "./args.js";
 export * from "./extensions.js";
 export {
-  forkSession,
+  copySession,
   latestSession,
   newSessionPath,
   openSession,
@@ -73,10 +75,12 @@ export const BASE_PROMPT =
 export type Bootstrap = {
   config: KernelConfig;
   configCreated: boolean;
-  choose(name?: string): ModelChoice;
+  choose(name?: string, providers?: Record<string, ProviderConfig>): ModelChoice;
   /** 同 choose,但缺 key 时返回占位选择(unavailable 带原因)而不是抛错。 */
-  chooseOrNone(name?: string): ModelChoice;
+  chooseOrNone(name?: string, providers?: Record<string, ProviderConfig>): ModelChoice;
   settings: ModelSettings;
+  /** 注册作用域仅替换模型验证,持久设置仍共用配置写入者。 */
+  settingsFor(validateModel: (name: string) => void): ModelSettings;
   /** 把预设与配置缺省并进参数:显式参数 > 预设 > 配置 prompt 缺省 > 内置缺省。 */
   resolve(args: CommonArgs): CommonArgs;
 };
@@ -102,8 +106,8 @@ export function bootstrap(): Bootstrap {
   const loaded = loadConfig();
   let config = loaded.config;
   // 能力数据:模型对象里明写的 > models.dev > 供应商级配置 > 假设;出处随选择一起带到界面。
-  const choose = (name?: string): ModelChoice => {
-    const r = resolveModel(config, name);
+  const choose = (name?: string, providers?: Record<string, ProviderConfig>): ModelChoice => {
+    const r = resolveModel(providers ? { ...config, providers } : config, name);
     const caps = resolveCapabilities(r.providerName, r.provider, r.model, registryNow);
     const apiKey = resolveApiKey(r.providerName, r.provider);
     const resolved = {
@@ -124,16 +128,16 @@ export function bootstrap(): Bootstrap {
     };
   };
   /** 没有 key 也要进界面:拿不到 provider 时返回占位,界面据此打开登录对话框。 */
-  const chooseOrNone = (name?: string): ModelChoice => {
+  const chooseOrNone = (name?: string, providers?: Record<string, ProviderConfig>): ModelChoice => {
     try {
-      return choose(name);
+      return choose(name, providers);
     } catch (err) {
       const message = (err as Error).message;
       if (!/no API key/.test(message)) throw err;
       return { ...noProviderChoice(), unavailable: message };
     }
   };
-  const settings: ModelSettings = {
+  const settingsFor = (validateModel: (name: string) => void): ModelSettings => ({
     defaultModel: () => config.default,
     priceFor: (model) => {
       try {
@@ -152,6 +156,7 @@ export function bootstrap(): Bootstrap {
       Object.entries(config.providers).map(([name, p]) => ({
         name,
         protocol: p.protocol,
+        ...(p.requiresApiKey !== undefined && { requiresApiKey: p.requiresApiKey }),
         ...(p.apiKeyEnv && { env: p.apiKeyEnv }),
         ...(() => {
           const found = findApiKey(name, p);
@@ -168,7 +173,8 @@ export function bootstrap(): Bootstrap {
       return provider.listModels(signal);
     },
     setDefault: (model) => {
-      config = setDefaultModel(model);
+      validateModel(model);
+      config = updateConfig((current) => ({ ...current, default: model }));
     },
     // 配置里没有的模型:models.dev 命中只写名字(数据保持活的)→ 抄最像的 → 只写名字按假设。
     describeModel: async (providerName, modelId) => {
@@ -182,7 +188,7 @@ export function bootstrap(): Bootstrap {
     // /settings:只改 defaults 下的那一个键,其余原样落盘。
     saveSetting: (key, value) => {
       config = updateConfig((current) => {
-        if (key === "model" && value != null) resolveModel(current, String(value));
+        if (key === "model" && value != null) validateModel(String(value));
         return { ...current, defaults: setSetting(current.defaults, key, value) };
       });
     },
@@ -190,10 +196,25 @@ export function bootstrap(): Bootstrap {
       config = updateConfig((current) => {
         let defaults = current.defaults ?? {};
         for (const [key, value] of Object.entries(values)) {
-          if (key === "model" && value != null) resolveModel(current, String(value));
+          if (key === "model" && value != null) validateModel(String(value));
           defaults = setSetting(defaults, key, value);
         }
         return { ...current, defaults };
+      });
+    },
+    saveMcpSetting: (server, field, value) => {
+      const parsed = parseMcpSetting(field, value);
+      config = updateConfig((current) => {
+        const servers = current.mcp?.servers as Record<string, Record<string, unknown>> | undefined;
+        if (!servers || !Object.hasOwn(servers, server) || !servers[server])
+          throw new Error(`User MCP server ${server} is no longer configured.`);
+        return {
+          ...current,
+          mcp: {
+            ...current.mcp,
+            servers: { ...servers, [server]: { ...servers[server], [field]: parsed } },
+          },
+        };
       });
     },
     listPresets: () =>
@@ -218,7 +239,7 @@ export function bootstrap(): Bootstrap {
           presets: { ...current.presets, [name]: structuredClone(values) },
         };
         const args = applyPreset(parseCommonArgs(["--preset", name]), next);
-        if (args.model) resolveModel(next, args.model);
+        if (args.model) validateModel(args.model);
         return next;
       });
     },
@@ -228,7 +249,7 @@ export function bootstrap(): Bootstrap {
         if (!values) throw new Error(`No preset named ${name}.`);
         const next = { ...current, defaults: replaceSetup(current.defaults, values) };
         const args = applyPreset(parseCommonArgs([]), next);
-        if (args.model) resolveModel(next, args.model);
+        if (args.model) validateModel(args.model);
         return next;
       });
     },
@@ -237,7 +258,10 @@ export function bootstrap(): Bootstrap {
       if (!p) return "";
       return capabilityNote(await registry(), providerName, p, modelId);
     },
-  };
+  });
+  const settings = settingsFor((name) => {
+    resolveModel(config, name);
+  });
   // 启动先用缓存或内置快照,后台检查 24 小时有效期;本次启动只请求一次,失败沿用旧数据。
   let registryNow: Registry = loadRegistrySync();
   let registryOnce: Promise<Registry | undefined> | undefined;
@@ -257,6 +281,7 @@ export function bootstrap(): Bootstrap {
     choose,
     chooseOrNone,
     settings,
+    settingsFor,
     resolve: (args) => applyPreset(args, config),
   };
 }
@@ -314,25 +339,22 @@ export function systemPromptFor(
   args: PromptArgs,
   cwd = process.cwd(),
   /** 已准备的技能可直接用于明确重建;目录覆盖用于隔离来源。 */
-  sources: DiscoverOptions & { skills?: Skill[] } = {},
+  sources: DiscoverOptions & { skillDiscovery?: ResourceDiscovery<Skill> } = {},
 ): {
   system: SystemSection[];
   /** 改放首条 user 消息的段(--instructions-as user)。 */
   preamble: { name: string; text: string }[];
-  skills: Skill[];
-  warnings: string[];
+  skillDiscovery: ResourceDiscovery<Skill>;
 } {
   const read = (p: string | undefined) => (p ? readFileSync(resolve(cwd, p), "utf8") : undefined);
   const replace = read(args.systemPromptFile);
   const append = read(args.appendSystemPromptFile);
-  const warnings: string[] = [];
-  const skills =
-    sources.skills ??
+  const skillDiscovery =
+    sources.skillDiscovery ??
     discoverSkills(cwd, {
       ...(args.skillsSources && { sources: args.skillsSources }),
       ...(sources.home && { home: sources.home }),
       ...(sources.root && { root: sources.root }),
-      onError: (error) => warnings.push(error.message),
     });
   const built = buildSystemPrompt({
     base: BASE_PROMPT,
@@ -343,7 +365,7 @@ export function systemPromptFor(
     ...(args.promptSections && { sections: args.promptSections }),
     memory: args.memory ?? false,
     ...(args.instructionsAs && { instructionsAs: args.instructionsAs }),
-    catalog: skills,
+    catalog: skillDiscovery.items,
     skills: {
       ...(args.skillsMode && { mode: args.skillsMode }),
       ...(args.skillsInclude !== undefined && { include: args.skillsInclude }),
@@ -354,8 +376,50 @@ export function systemPromptFor(
   return {
     system: built.sections,
     preamble: built.preamble.map((s) => ({ name: s.name, text: s.text })),
-    skills,
-    warnings,
+    skillDiscovery,
+  };
+}
+
+/** 已取得日志后才初始化正文;命令行路径需先完成扩展参数解析。 */
+export function initializeSession(
+  session: { log: EventLog; resumed: boolean },
+  args: PromptArgs,
+  choice: Pick<ModelChoice, "model">,
+  cwd: string,
+  commitDirectory = () => recordSessionDirectory(session.log, resolve(cwd)),
+  skillDiscovery?: ResourceDiscovery<Skill>,
+): { skillDiscovery?: ResourceDiscovery<Skill>; preambleTarget?: number } {
+  const { log } = session;
+  if (session.resumed) {
+    const last = [...log.events]
+      .reverse()
+      .find((event) => event.type === "session/start" || event.type === "session/model");
+    if (last && "model" in last && last.model !== choice.model)
+      log.append({ type: "session/model", at: now(), model: choice.model });
+    return {};
+  }
+  const prompt = systemPromptFor(args, cwd, { ...(skillDiscovery && { skillDiscovery }) });
+  log.append({ type: "session/start", at: now(), model: choice.model, system: prompt.system });
+  log.append(newSessionIdentity());
+  commitDirectory();
+  let preambleTarget: number | undefined;
+  if (prompt.preamble.length)
+    preambleTarget = log.append({
+      type: "user/message",
+      at: now(),
+      text: prompt.preamble.map((part) => part.text).join("\n\n"),
+    });
+  for (const { message } of prompt.skillDiscovery.diagnostics)
+    log.append({
+      type: "ext/event",
+      at: now(),
+      source: "skills",
+      kind: "load-error",
+      payload: { message },
+    });
+  return {
+    skillDiscovery: prompt.skillDiscovery,
+    ...(preambleTarget !== undefined && { preambleTarget }),
   };
 }
 
@@ -372,44 +436,9 @@ export function beginSession(
   log: EventLog;
   sessionFile: string;
   resumed: boolean;
-  skills?: Skill[];
+  skillDiscovery?: ResourceDiscovery<Skill>;
   preambleTarget?: number;
 } {
   const s = openSession(args, dir);
-  if (!s.resumed) {
-    const p = systemPromptFor(args, cwd);
-    s.log.append({
-      type: "session/start",
-      at: now(),
-      model: choice.model,
-      system: p.system,
-    });
-    recordSessionDirectory(s.log, resolve(cwd));
-    let preambleTarget: number | undefined;
-    if (p.preamble.length) {
-      preambleTarget = s.log.append({
-        type: "user/message",
-        at: now(),
-        text: p.preamble.map((part) => part.text).join("\n\n"),
-      });
-    }
-    for (const message of p.warnings)
-      s.log.append({
-        type: "ext/event",
-        at: now(),
-        source: "skills",
-        kind: "load-error",
-        payload: { message },
-      });
-    // 仅传给本次运行准备,不写入会话事实或跨重启缓存。
-    // 前导已入日志,交接位置即可;重试不保存第二份正文或再猜来源。
-    return { ...s, skills: p.skills, ...(preambleTarget !== undefined && { preambleTarget }) };
-  }
-  const last = [...s.log.events]
-    .reverse()
-    .find((e) => e.type === "session/start" || e.type === "session/model");
-  if (last && "model" in last && last.model !== choice.model) {
-    s.log.append({ type: "session/model", at: now(), model: choice.model });
-  }
-  return s;
+  return { ...s, ...initializeSession(s, args, choice, cwd) };
 }

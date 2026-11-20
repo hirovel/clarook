@@ -2,15 +2,22 @@
 // 对话流直印:用户、回复、调用、结果;记账不进正文,只在上下文发生了别的工具看不见的事时多一行说明。
 // 这里还有子 agent 视图、流式回复与思考的增量绘制、折叠/展开两个显示开关。
 import { type Component, Container, Markdown, Spacer } from "@earendil-works/pi-tui";
-import type { AgentEvent } from "../src/events.js";
+import { type AgentEvent, isConversationRequest } from "../src/events.js";
+import { history } from "../src/history.js";
 import { imageSummary } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
-import { composeContext, requestMessages } from "../src/messages.js";
+import { compactionState, composeContext, requestMessages } from "../src/messages.js";
 import type { GenerationUpdate } from "../src/provider.js";
-import { classifyError, type ErrorKind, hintFor } from "../src/providers/errors.js";
-import type { ChildInfo } from "../src/subagent.js";
+import { classifyError, type ErrorKind, errorMessage, hintFor } from "../src/providers/errors.js";
+import {
+  type ChildIdentity,
+  type ChildInfo,
+  childIdentity,
+  isActiveTask,
+} from "../src/subagent.js";
 import { systemText } from "../src/system-prompt.js";
 import { sameReplayShape } from "../src/tool-replay.js";
+import { contentText } from "../src/tool-result.js";
 import {
   cacheNote,
   callLine,
@@ -24,10 +31,20 @@ import {
   userLine,
 } from "./cards.js";
 import { renderExtEvent } from "./ext-events.js";
+import { GuardedComponent, isExtensionComponent } from "./extension-component.js";
+import { extensionView } from "./extension-ui.js";
+import type { ExtensionComponent } from "./extension-ui-types.js";
 import { compareInputs, requestSnapshot, unchangedTextPrefix } from "./input-comparison.js";
-import { fmtMs, fmtTok } from "./inspector-format.js";
+import { fmtMs, fmtTok, modelOperationLabel } from "./inspector-format.js";
 import { PROMPT_MARK } from "./terminal-extras.js";
 import { c, G, markdownTheme } from "./theme.js";
+import {
+  TOOL_DISPLAY_FALLBACK,
+  type ToolRenderer,
+  type ToolRenderInput,
+  ToolRenderRow,
+  toolResultInput,
+} from "./tool-renderers.js";
 import { Block } from "./tui-block.js";
 import {
   CHILD_TAIL,
@@ -71,12 +88,16 @@ export function followHistory(
 }
 
 /** 工具结果的屏幕文本。折叠只是显示状态,内容原封不动留在节点里。 */
-export function resultText(ctx: TuiContext, r: ResultRecord): string {
-  return resultLines(r, {
-    folded: ctx.view.foldResults,
-    head: ctx.view.foldLines,
-    view: resultView(ctx.view.results, r.name),
-  }).join("\n");
+function resultText(ctx: TuiContext, r: ResultRecord, customBody?: readonly string[]): string {
+  return resultLines(
+    r,
+    {
+      folded: ctx.view.foldResults,
+      head: ctx.view.foldLines,
+      view: resultView(ctx.view.results, r.name),
+    },
+    customBody,
+  ).join("\n");
 }
 
 /** 回复的 Markdown:从正文列起,行宽封顶 PROSE_WIDTH。流式回复与回放都用它;setText 换正文。 */
@@ -105,7 +126,7 @@ export class ReplyMarkdown implements Component {
 export function toggleFold(ctx: TuiContext): void {
   const v = ctx.view;
   v.foldResults = !v.foldResults;
-  for (const r of v.resultNodes) r.node.setText(resultText(ctx, r));
+  for (const node of v.toolNodes) node.invalidate();
   const order: ChildMode[] = ["tail", "all", "progress"];
   v.childMode = order[(order.indexOf(v.childMode) + 1) % order.length] as ChildMode;
   for (const view of ctx.children.views) view.refresh();
@@ -231,7 +252,7 @@ export class ChildView {
   private steps = 0;
   private toolsUsed = 0;
   private tokens = 0;
-  private readonly startedAt = Date.now();
+  private readonly startedAt: number;
   private finishedAt: number | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
   private unsubscribe: (() => void) | undefined;
@@ -240,6 +261,8 @@ export class ChildView {
     private readonly ctx: TuiContext,
     readonly info: ChildInfo,
   ) {
+    const run = info.run ? ctx.deps.tasks?.runs().find((item) => item.run === info.run) : undefined;
+    this.startedAt = run ? Date.parse(run.startedAt) : Date.now();
     this.block.addChild(this.progress);
     this.block.addChild(this.body);
     // 起始事件(继承的父上下文、任务简报)不重画:父屏幕上已经有它们;只画子自己产生的。
@@ -249,6 +272,7 @@ export class ChildView {
     this.unsubscribe = followHistory(info.log, info.log.events.length, (e) => {
       if (e.type === "session/directory") directory = e.cwd;
       this.absorb(e, directory);
+      if (e.type === "task/end" && e.run === info.run) this.finish(Date.parse(e.at));
       this.refresh();
     });
     this.timer = setInterval(() => this.refresh(), 1000);
@@ -256,7 +280,10 @@ export class ChildView {
   }
 
   get running(): boolean {
-    return this.finishedAt === undefined;
+    const run = this.info.run
+      ? this.ctx.deps.tasks?.runs().find((item) => item.run === this.info.run)
+      : undefined;
+    return this.finishedAt === undefined && isActiveTask(run ?? this.info.state);
   }
 
   private absorb(e: AgentEvent, cwd: string | undefined): void {
@@ -268,8 +295,8 @@ export class ChildView {
     this.lines.push(...childEventLines(e, cwd, this.info.log.events).map((l) => GUIDE + l));
   }
 
-  finish(): void {
-    this.finishedAt = Date.now();
+  finish(at = Date.now()): void {
+    this.finishedAt ??= at;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     if (this.timer) clearInterval(this.timer);
@@ -285,26 +312,70 @@ export class ChildView {
   }
 
   refresh(): void {
+    const run = this.info.run
+      ? this.ctx.deps.tasks?.runs().find((item) => item.run === this.info.run)
+      : undefined;
+    if (run?.endedAt && this.finishedAt === undefined) {
+      this.finish(Date.parse(run.endedAt));
+      return;
+    }
     const mode = this.ctx.view.childMode;
     const elapsed = fmtMs((this.finishedAt ?? Date.now()) - this.startedAt);
     const stats = `${this.steps} steps · ${this.toolsUsed} tool calls · ${elapsed}${this.tokens ? ` · last input ${fmtTok(this.tokens)}` : ""}`;
     const who = plainDisplayText(
-      `${this.info.id}${this.info.type !== "default" ? ` ${this.info.type}` : ""}${this.info.resumed ? " resumed" : ""}`,
+      `sub #${this.info.index}${this.info.type !== "default" ? ` ${this.info.type}` : ""}${this.info.resumed ? " resumed" : ""}${this.info.background ? " · background" : ""}`,
     );
-    const status = this.info.state.status;
+    const status = run ? run.status : this.info.state.status;
+    let original: ChildIdentity | undefined;
+    let unavailable = "";
+    if (mode === "all" || status === "stopped") {
+      try {
+        original = childIdentity(this.info.log, this.info.id);
+      } catch (error) {
+        unavailable = errorMessage(error);
+      }
+    }
     const head = this.running
-      ? `${c.zhu("●")} ${c.soft(`${who} · running · ${stats}`)}`
+      ? `${c.zhu("●")} ${c.soft(`${who} · ${status} · ${stats}`)}`
       : status === "completed"
         ? `${c.soft(G.ok)} ${c.soft(`${who} · done · ${stats}`)}`
         : status === "stopped"
-          ? `${c.soft(G.note)} ${c.soft(`${who} · stopped (${plainDisplayText(this.info.state.reason ?? "termination policy")}) · resumable · ${stats}`)}`
-          : `${c.zhu("✗")} ${c.soft(`${who} · partial · ${stats}`)}`;
+          ? `${c.soft(G.note)} ${c.soft(`${who} · stopped (${plainDisplayText(this.info.state.reason ?? "termination policy")})${original ? " · resumable" : ""} · ${stats}`)}`
+          : `${c.zhu("✗")} ${c.soft(`${who} · ${status} · ${stats}`)}`;
     this.progress.setText(GUIDE + head);
     let body: string;
     if (mode === "progress" || (!this.running && mode !== "all")) {
       body = GUIDE + c.faint(`sub-session ${this.lines.length} lines · Ctrl+O to expand`);
     } else if (mode === "all") {
-      body = this.lines.length > 0 ? this.lines.join("\n") : GUIDE + c.faint("(no output yet)");
+      const context =
+        original?.scope === "taskOnly"
+          ? "Built-in meaning: system prompt + brief; no parent conversation."
+          : original?.scope === "fork"
+            ? "Built-in meaning: parent conversation snapshot at dispatch + brief."
+            : original?.scope === "userMessagesOnly"
+              ? "Built-in meaning: effective user requirements at dispatch + system prompt + brief."
+              : "Custom scope; inspect the child log for its initial context.";
+      const details = original
+        ? [
+            `Task id: ${original.id}`,
+            `Initial context: ${original.scope} · ${context}`,
+            `Original type: ${original.type}`,
+            `Original model: ${original.model}`,
+            `Original effort: ${original.effort ?? "Auto (omitted)"}`,
+            `Original tools (${original.tools.length}): ${original.tools.join(", ") || "(none)"}`,
+            `Steps per run: ${original.maxSteps === null ? "No numeric limit" : original.maxSteps}`,
+            `Delegation depth left: ${original.remainingDepth}`,
+          ]
+        : [`Original constraints: unrecorded or invalid. ${unavailable}`];
+      // 只读首次身份;不从fork祖先或当前父设置推测,终端协议不进入元数据行。
+      body = [
+        ...details.map((line) => GUIDE + c.faint(plainDisplayText(line).replace(/[\n\t]/g, " "))),
+        GUIDE +
+          c.faint(
+            "Scope names can be customized. Ctrl+R inspects actual requests; select this sub-session.",
+          ),
+        this.lines.length > 0 ? this.lines.join("\n") : GUIDE + c.faint("(no output yet)"),
+      ].join("\n");
       if (this.info.log.path)
         body += `\n${GUIDE}${c.faint(`Log: ${plainDisplayText(this.info.log.path)}`)}`;
     } else {
@@ -365,13 +436,21 @@ export function childEventLines(
       if (e.stopReason === "aborted") lines.push(c.faint("— interrupted —"));
       return lines;
     }
+    case "tool/call":
+      return [
+        c.faint("  ↳ ") +
+          callLine(e.call.name, formatArgs(e.call.args, { cwd })) +
+          c.faint(" · nested"),
+      ];
     case "tool/arguments": {
       const line = preparedLine(events ?? [], e, cwd);
       return line ? [line] : [];
     }
     case "tool/result": {
       const mark = e.outcome === "unknown" ? c.jin("?") : e.isError ? c.zhu(G.err) : c.soft(G.ok);
-      const body = plainDisplayText(e.content).trim().split("\n");
+      const body = plainDisplayText(contentText(e.content, { images: true }))
+        .trim()
+        .split("\n");
       const meta = [
         ...(body.length > 1 ? [`${body.length} lines`] : []),
         ...(e.durationMs !== undefined ? [fmtMs(e.durationMs)] : []),
@@ -385,7 +464,7 @@ export function childEventLines(
       return [
         c.soft(`User shell · ${shellScope(e.excludeFromContext)} · ${e.status}`),
         c.soft(plainDisplayText(e.command)),
-        ...plainDisplayText(e.content)
+        ...plainDisplayText(contentText(e.content, { images: true }))
           .trim()
           .split("\n")
           .map((line) => c.faint(`  ${line}`)),
@@ -400,6 +479,13 @@ export function childEventLines(
       return [c.zhu(`✗ request failed: ${plainDisplayText(e.error).split("\n")[0]}`)];
     case "compaction":
       return [c.jin(`≈ compacted${e.strategy ? ` (${plainDisplayText(e.strategy)})` : ""}`)];
+    case "context/branch":
+      return [
+        c.soft("· Conversation branch summary"),
+        ...plainDisplayText(e.summary)
+          .split("\n")
+          .map((line) => c.soft(line)),
+      ];
     default:
       return [];
   }
@@ -415,7 +501,9 @@ function preparedLine(
   const call =
     owner?.type === "assistant/message"
       ? owner.toolCalls.find((call) => call.id === e.callId && call.name === e.name)
-      : undefined;
+      : owner?.type === "tool/call" && owner.call.id === e.callId && owner.call.name === e.name
+        ? owner.call
+        : undefined;
   if (!call || JSON.stringify(call.args) === JSON.stringify(e.args)) return undefined;
   return c.faint(
     `· prepared ${plainDisplayText(e.name)} ${formatArgs(e.args, { cwd })} · execution not implied`,
@@ -479,10 +567,21 @@ function finishStream(
   }
 }
 
+function toolRenderRow(ctx: TuiContext, event: number, callId: string): ToolRenderRow {
+  const key = JSON.stringify([event, callId]);
+  let row = ctx.toolRenderRows.get(key);
+  if (!row) {
+    row = new ToolRenderRow(extensionView(ctx), ctx.cwd);
+    ctx.toolRenderRows.set(key, row);
+  }
+  return row;
+}
+
 function renderAssistant(
   ctx: TuiContext,
   e: Extract<AgentEvent, { type: "assistant/message" }>,
   cwd: string | undefined,
+  index: number,
 ): void {
   finishStream(ctx, e);
   const { view: v, transcript, req } = ctx;
@@ -496,16 +595,41 @@ function renderAssistant(
     transcript.addChild(new Block(callLine(tc.name, formatArgs(tc.args, { cwd }))));
     // edit/write 的改动内容直接可见:diff 从参数算出,不进日志。代码不折行,超宽截断。
     const detail = toolCallDetail(tc.name, tc.args);
-    if (detail) {
-      transcript.addChild(
-        new Block(
-          detail
-            .split("\n")
-            .map((l) => CONTENT + l)
-            .join("\n"),
-          { truncate: true },
-        ),
+    const renderer = ctx.deps.toolRenderers?.[tc.name];
+    if (detail || renderer) {
+      const input = Object.freeze({ phase: "call" as const, call: tc });
+      const row = toolRenderRow(ctx, index, tc.id);
+      const node = new Block(
+        (width) => {
+          const body =
+            renderer && ctx.active()
+              ? row.render(
+                  renderer,
+                  input,
+                  Math.max(1, width - CONTENT.length),
+                  !v.foldResults || resultView(v.results, tc.name) === "all",
+                  () => {
+                    node.invalidate();
+                    ctx.tui.requestRender();
+                  },
+                )
+              : {};
+          return [
+            ...(body.lines ??
+              (tc.name === "codemode"
+                ? toolCallDetail(tc.name, tc.args, v.foldResults ? "preview" : "full").split("\n")
+                : detail
+                  ? detail.split("\n")
+                  : [])),
+            ...(body.failed ? [c.faint(TOOL_DISPLAY_FALLBACK)] : []),
+          ]
+            .map((line) => CONTENT + line)
+            .join("\n");
+        },
+        { truncate: true },
       );
+      v.toolNodes.push(node);
+      transcript.addChild(node);
     }
     // task 调用行下面留一个槽,子 agent 开跑时把它的块挂进来。
     if (tc.name === "task") {
@@ -525,23 +649,97 @@ function renderAssistant(
     );
 }
 
-function renderToolResult(ctx: TuiContext, e: Extract<AgentEvent, { type: "tool/result" }>): void {
+function renderToolResult(
+  ctx: TuiContext,
+  e: Extract<AgentEvent, { type: "tool/result" }>,
+  index: number,
+): void {
   // 可见度按工具定(配置 results);Ctrl+O 切换折叠,内容仍在节点里。工具输出不折行,超宽截断。
-  const rec: ResultRecord = {
-    name: e.name,
-    content: e.content,
-    isError: e.isError,
-    ...(e.outcome && { outcome: e.outcome }),
-    ...(e.durationMs !== undefined && { durationMs: e.durationMs }),
-  };
-  addResult(ctx, rec);
+  const renderer =
+    !e.isError && e.outcome !== "unknown" ? ctx.deps.toolRenderers?.[e.name] : undefined;
+  // 只缩短已核对run与原派发位置的后台启动ACK;控制操作和模型原文不改。
+  const backgroundAck =
+    !renderer &&
+    !e.isError &&
+    e.name === "task" &&
+    e.callEvent !== undefined &&
+    ctx.deps.tasks
+      ?.runs()
+      .some(
+        (run) =>
+          run.background &&
+          ctx.deps.tasks
+            ?.logFor(run.run)
+            ?.events.some(
+              (event) =>
+                event.type === "task/start" &&
+                event.run === run.run &&
+                event.origin === e.callEvent &&
+                event.callId === e.callId,
+            ),
+      );
+  addResult(
+    ctx,
+    e,
+    renderer
+      ? {
+          renderer,
+          input: toolResultInput(ctx.log.events, index),
+          row: toolRenderRow(
+            ctx,
+            e.callEvent ?? history(ctx.log.events, index + 1).callOwner(index) ?? index,
+            e.callId,
+          ),
+        }
+      : undefined,
+    backgroundAck
+      ? ["Background task started · /tasks"]
+      : e.callEvent !== undefined &&
+          ctx.log.events[e.callEvent]?.type === "tool/call" &&
+          !e.isError &&
+          e.outcome !== "unknown"
+        ? []
+        : undefined,
+  );
   const child = ctx.children.views.find((v) => v.info.callId === e.callId && v.running);
-  if (child) child.finish();
+  if (child && !child.info.background) child.finish();
 }
 
-function addResult(ctx: TuiContext, rec: ResultRecord): void {
-  const node = new Block(resultText(ctx, rec), { truncate: true });
-  ctx.view.resultNodes.push({ node, ...rec });
+function addResult(
+  ctx: TuiContext,
+  rec: ResultRecord,
+  custom?: { renderer: ToolRenderer; input: ToolRenderInput; row: ToolRenderRow },
+  collapsedBody?: readonly string[],
+): void {
+  const node = new Block(
+    (width) => {
+      const body =
+        custom && ctx.active()
+          ? custom.row.render(
+              custom.renderer,
+              custom.input,
+              Math.max(1, width - CONTENT.length),
+              !ctx.view.foldResults || resultView(ctx.view.results, rec.name) === "all",
+              () => {
+                node.invalidate();
+                ctx.tui.requestRender();
+              },
+            )
+          : {};
+      return (
+        resultText(
+          ctx,
+          rec,
+          body.lines ??
+            (ctx.view.foldResults && resultView(ctx.view.results, rec.name) !== "all"
+              ? collapsedBody
+              : undefined),
+        ) + (body.failed ? `\n${CONTENT}${c.faint(TOOL_DISPLAY_FALLBACK)}` : "")
+      );
+    },
+    { truncate: true },
+  );
+  ctx.view.toolNodes.push(node);
   ctx.transcript.addChild(node);
 }
 
@@ -557,20 +755,23 @@ function renderRequest(
   const { log, agent, req } = ctx;
   req.count += 1;
   req.lastIndex = index;
-  req.providersAt.set(req.lastIndex, agent.provider);
+  if (!req.providersAt.has(req.lastIndex)) req.providersAt.set(req.lastIndex, agent.provider);
+  const actualProvider = req.providersAt.get(req.lastIndex) ?? agent.provider;
   // 账簿:这次请求是新的一步;更早的步按 foldSteps 折起。脉搏记下这次的占用比。
   const step = beginStep(ctx, req.count, req.lastIndex);
   autoFold(ctx);
   const threshold = e.threshold ?? ctx.threshold();
-  ctx.view.pulse.push(threshold > 0 ? e.estimatedTokens / threshold : 0);
+  if (e.estimatedTokens !== null)
+    ctx.view.pulse.push(threshold > 0 ? e.estimatedTokens / threshold : 0);
   if (ctx.view.pulse.length > PULSE_STEPS) ctx.view.pulse.shift();
   const transcript = ctx.transcript;
   // 步与步之间一个空行;用户消息前面已经有了。
   if (!ctx.view.afterUser) transcript.addChild(new Spacer(1));
   ctx.view.afterUser = false;
   transcript.addChild(step.summary);
-  const messages = requestMessages(log.events, req.lastIndex);
   const comp = composeContext(log.events, req.lastIndex);
+  // 普通请求的正文与来源来自同一次投影,不为两列各重建整段历史。
+  const messages = e.body ? requestMessages(log.events, req.lastIndex) : comp.messages;
   // 仅去签名 opaque 的实际输入仍与标准投影逐条同形,可沿用来源。
   const aligned = !e.body || sameReplayShape(messages, comp.messages);
   const provenance = aligned ? comp.provenance : undefined;
@@ -578,6 +779,9 @@ function renderRequest(
     const source = log.events[event];
     return source?.type === "assistant/message" ? source.opaque : undefined;
   });
+  const previousNative = req.lastSent
+    ? compactionState(log.events, req.lastTurnIndex).native
+    : undefined;
   const note = changeNote({
     n: req.count,
     request: e,
@@ -585,16 +789,26 @@ function renderRequest(
     ...(req.lastSent && { previous: req.lastSent }),
     ...(req.lastSent && {
       comparison: compareInputs(
-        { ...requestSnapshot(log.events, req.lastTurnIndex), messages: req.lastSent },
-        { ...requestSnapshot(log.events, index), messages },
+        requestSnapshot(log.events, req.lastTurnIndex, {
+          origin: "history-projection",
+          messages: req.lastSent,
+          ...(previousNative && { native: previousNative }),
+        }),
+        requestSnapshot(log.events, index, {
+          origin: "history-projection",
+          messages,
+          ...(comp.native && (isConversationRequest(e) || e.operation === "compact")
+            ? { native: comp.native }
+            : {}),
+        }),
       ),
     }),
     ...(provenance && { provenance }),
-    ...(agent.provider.fields?.protocol.startsWith("anthropic") && {
+    ...(actualProvider.fields?.protocol.startsWith("anthropic") && {
       droppedThinking: thinkingReplayCounts(messages, e.model, originalOpaque).dropped,
     }),
     ...(ctx.model.info.capabilitySource && { limitSource: ctx.model.info.capabilitySource }),
-    contextWindow: ctx.model.contextWindow,
+    contextWindow: e.contextWindow ?? ctx.model.contextWindow,
   });
   if (note) transcript.addChild(new Block(note));
   req.predictedAt.set(
@@ -602,7 +816,7 @@ function renderRequest(
     predictedCache(req.lastSent, messages, unchangedTextPrefix(req.lastSent, messages)),
   );
   if (e.reason === "compaction") req.lastCompactionIndex = req.lastIndex;
-  else {
+  else if (isConversationRequest(e)) {
     req.lastTurnIndex = req.lastIndex;
     req.lastSent = messages;
   }
@@ -634,27 +848,116 @@ function renderRequestError(
 
 function renderCompaction(ctx: TuiContext, e: Extract<AgentEvent, { type: "compaction" }>): void {
   const parts: string[] = [];
+  if (e.native) parts.push(`native window ${e.native.output.length} items; context size unknown`);
   if (e.summary !== undefined)
     parts.push(`summary covers events ${e.coversFrom ?? 1}-${e.coversUpTo}`);
   if (e.cleared?.length) parts.push(`cleared ${e.cleared.length} tool results`);
   const cost = e.usage
-    ? `  summary request · ${fmtTok(e.usage.inputTokens)}→${fmtTok(e.usage.outputTokens)} tok · ${fmtMs(e.latencyMs)}`
+    ? `  operation total (known usage) · ${fmtTok(e.usage.inputTokens)}→${fmtTok(e.usage.outputTokens)} tok · ${fmtMs(e.latencyMs)}`
     : "";
   const who = e.strategy ? ` (${plainDisplayText(e.strategy)})` : "";
   ctx.note(
-    `${c.jin(`≈ compacted${who}: ${parts.join(", ")}`)}${c.faint(`${cost}  /compactions to compare original and summary`)}`,
+    `${c.jin(`≈ compacted${who}: ${parts.join(", ")}`)}${c.faint(`${cost}  /compactions to compare input and replacement`)}`,
   );
+}
+
+function renderExtensionBody(
+  ctx: TuiContext,
+  renderer: (
+    view: import("./extension-ui-types.js").MessageRenderContext,
+  ) => ExtensionComponent | undefined,
+  fallback: () => string[],
+): void {
+  let current: GuardedComponent | undefined;
+  const state: Record<string, unknown> = Object.create(null);
+  let alive = true;
+  const resource = {
+    dispose() {
+      alive = false;
+      current?.dispose();
+      current = undefined;
+    },
+  };
+  ctx.extensionComponents.add(resource);
+  const node = new Block((width) => {
+    if (!alive || !ctx.active()) return fallback().join("\n");
+    try {
+      let owner: GuardedComponent | undefined;
+      const value = renderer({
+        ...extensionView(ctx),
+        expanded: !ctx.view.foldResults,
+        state,
+        lastComponent: current?.component,
+        invalidate() {
+          if (alive && owner && current === owner) {
+            node.invalidate();
+            ctx.tui.requestRender();
+          }
+        },
+      });
+      if (value === undefined) {
+        current?.dispose();
+        current = undefined;
+        return fallback().join("\n");
+      }
+      if (!isExtensionComponent(value)) {
+        if (value && typeof value === "object" && "then" in value)
+          void Promise.resolve(value).catch(() => {});
+        throw new Error("Message renderer must return a Component or undefined");
+      }
+      if (current?.component !== value) {
+        current?.dispose();
+        current = new GuardedComponent(value, () => {}, fallback);
+      }
+      owner = current;
+      current.invalidate();
+      return current.render(width).join("\n");
+    } catch {
+      current?.dispose();
+      current = undefined;
+      return fallback().join("\n");
+    }
+  });
+  ctx.view.toolNodes.push(node);
+  ctx.transcript.addChild(node);
 }
 
 /** 一条事件 → 屏幕。历史回放与实时订阅都走这里。 */
 export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: string): void {
   ctx.usage.add(e);
   switch (e.type) {
+    case "session/name":
+      ctx.updateHeader();
+      break;
     case "session/directory":
       ctx.note(c.soft(`· Session directory: ${plainDisplayText(e.cwd)}`));
       break;
     case "user/message":
       renderUser(ctx, [e.text, imageSummary(e.images)].filter(Boolean).join("\n"));
+      break;
+    case "custom/message": {
+      if (!e.display) break;
+      const renderer = ctx.deps.messageRenderers?.[e.customType];
+      const fallback = () => [
+        c.soft(plainDisplayText(e.customType)),
+        ...[e.text, imageSummary(e.images)]
+          .filter(Boolean)
+          .join("\n")
+          .split("\n")
+          .map(plainDisplayText),
+      ];
+      if (renderer) renderExtensionBody(ctx, (view) => renderer(e, view), fallback);
+      else ctx.transcript.addChild(new Block(fallback().join("\n")));
+      break;
+    }
+    case "task/report":
+      ctx.transcript = ctx.root;
+      ctx.note(c.soft(`Background result · ${plainDisplayText(e.id)} · ${e.status}`));
+      addResult(ctx, {
+        name: "Background report",
+        content: e.text,
+        isError: e.status === "failed",
+      });
       break;
     case "user/shell":
       ctx.transcript = ctx.root;
@@ -668,15 +971,48 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       });
       break;
     case "assistant/message":
-      renderAssistant(ctx, e, cwd);
+      renderAssistant(ctx, e, cwd, index);
       break;
+    case "tool/call": {
+      ctx.transcript.addChild(
+        new Block(
+          c.faint("  ↳ ") +
+            callLine(e.call.name, formatArgs(e.call.args, { cwd })) +
+            c.faint(" · nested · Ctrl+O output"),
+        ),
+      );
+      break;
+    }
+    case "model/operation":
+      ctx.transcript.addChild(
+        new Block(
+          c.faint(
+            `  ↳ ${modelOperationLabel(e.operation)} · ${plainDisplayText(`${e.provider}/${e.model}`)}`,
+          ),
+        ),
+      );
+      ctx.tui.requestRender();
+      break;
+    case "model/operation-end": {
+      const request = ctx.log.events[e.request];
+      if (request?.type !== "model/operation") break;
+      const mark =
+        e.status === "unknown" ? c.jin("?") : e.status === "error" ? c.zhu(G.err) : c.soft(G.ok);
+      ctx.transcript.addChild(
+        new Block(
+          `  ${mark} ${c.soft(`${modelOperationLabel(request.operation)} ${e.status} · ${plainDisplayText(request.model)}`)}${e.durationMs === undefined ? "" : c.faint(` · ${fmtMs(e.durationMs)}`)}`,
+        ),
+      );
+      ctx.tui.requestRender();
+      break;
+    }
     case "tool/arguments": {
       const line = preparedLine(ctx.log.events, e, cwd);
       if (line) ctx.note(line);
       break;
     }
     case "tool/result":
-      renderToolResult(ctx, e);
+      renderToolResult(ctx, e, index);
       break;
     case "request":
       renderRequest(ctx, e, index);
@@ -721,7 +1057,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
     case "context/edit":
       ctx.note(
         c.soft(
-          `· edited event #${e.target}.${e.field} (${(e.field === "system" ? systemText(e.value) : e.value).length} chars)`,
+          `· edited event #${e.target}.${e.field}${e.field === "content" && e.block !== undefined ? `[${e.block}]` : ""} (${(e.field === "system" ? systemText(e.value) : e.value).length} chars)`,
         ) + c.faint("\n  original kept · Ctrl+E current context"),
       );
       break;
@@ -737,6 +1073,14 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       );
       break;
     }
+    case "context/select":
+      ctx.note(c.soft(`· history selected after #${e.target}`));
+      break;
+    case "context/branch":
+      finishStream(ctx, { text: "", reasoning: "" });
+      ctx.note(c.soft("· Conversation branch summary · route selected"));
+      renderUser(ctx, e.summary);
+      break;
     case "session/model":
       ctx.note(c.soft(`· model switched to ${e.model}`));
       break;
@@ -751,6 +1095,18 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       );
       break;
     case "ext/event": {
+      const renderer = ctx.deps.entryRenderers?.[e.kind];
+      if (renderer) {
+        renderExtensionBody(
+          ctx,
+          (view) => renderer(e, view),
+          () => [
+            plainDisplayText(`${e.source}: ${e.kind}`),
+            plainDisplayText(JSON.stringify(e.payload)),
+          ],
+        );
+        break;
+      }
       if (e.source === "shell" && e.kind === "start") {
         renderUser(
           ctx,
@@ -786,7 +1142,11 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
   const step = ctx.steps.at(-1);
   if (
     step?.folded &&
-    (e.type === "assistant/message" || e.type === "request/error" || e.type === "compaction")
+    (e.type === "assistant/message" ||
+      e.type === "request/error" ||
+      e.type === "compaction" ||
+      e.type === "context/branch" ||
+      e.type === "request/usage")
   )
     refreshStep(ctx, step);
   ctx.updateStatus();

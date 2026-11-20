@@ -7,14 +7,16 @@ import { describe, expect, it } from "vitest";
 import { createBashTool } from "../cli/tools/bash.js";
 import { editTool, readTool } from "../cli/tools/fs.js";
 import { grepTool } from "../cli/tools/search.js";
-import { costOf, fmtCost, usageTotals } from "../src/cost.js";
+import { costOf, fmtCost, UsageAccumulator, usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { toolOutput } from "../src/exchange.js";
 import { EventLog } from "../src/log.js";
+import { recordingProvider } from "../src/loop.js";
 import { toAnthropicWire } from "../src/providers/anthropic.js";
-import { isRetryable, ProviderError } from "../src/providers/errors.js";
+import { classifyError, isRetryable, ProviderError } from "../src/providers/errors.js";
 import { feedChunk, finishAcc, newAcc } from "../src/providers/openai-chat.js";
 import { StreamStall, sseData, sseEvents, streamError } from "../src/providers/sse.js";
+import { contentText } from "../src/tool-result.js";
 import { ToolOutcomeUnknownError } from "../src/tools.js";
 import { testDirectory } from "./helpers/setup.js";
 
@@ -111,6 +113,34 @@ describe("SSE 读流", () => {
     expect(streamError(overloaded, true)).toMatchObject({ body: "overloaded" });
     const invalid = new ProviderError("provider stream: malformed data", { retryable: false });
     expect(streamError(invalid, true)).toBe(invalid);
+    const usage = { inputTokens: 100, outputTokens: 10 };
+    const failed = new ProviderError("provider stream error", {
+      status: 429,
+      retryable: true,
+      retryAfterMs: 123,
+      body: "fixture",
+    });
+    for (const streamed of [false, true]) {
+      const enriched = streamError(failed, streamed, usage);
+      expect(enriched).toMatchObject({
+        status: 429,
+        retryable: !streamed,
+        retryAfterMs: 123,
+        body: "fixture",
+        usage,
+        cause: failed,
+      });
+      expect(classifyError(enriched)).toBe("rate_limit");
+    }
+    for (const error of [
+      socket,
+      new DOMException("interrupted", "AbortError"),
+      new Error("host"),
+    ]) {
+      const enriched = streamError(error, false, usage);
+      expect(classifyError(enriched)).toBe(classifyError(error));
+      expect(enriched).toMatchObject({ usage, cause: error });
+    }
   });
 
   it("stallTimeoutMs=0 不限时", async () => {
@@ -169,9 +199,9 @@ describe("Anthropic 线路", () => {
   it("空工具结果用占位文本,不发空内容块", () => {
     const wire = toAnthropicWire([
       { role: "assistant", content: "", toolCalls: [{ id: "a", name: "read", args: {} }] },
-      { role: "tool", callId: "a", name: "read", content: "", isError: false },
+      { role: "tool", callId: "a", name: "read", content: [], isError: false },
     ]);
-    expect(wire.messages[1]?.content[0]).toMatchObject({ type: "tool_result", content: "(空)" });
+    expect(wire.messages[1]?.content[0]).toMatchObject({ type: "tool_result", content: "(empty)" });
   });
 });
 
@@ -199,10 +229,10 @@ describe("bash 工具的边界", () => {
         { signal: ctx.signal, output },
       );
       await log.checkpoint();
-      expect(shown).toContain("END_SENTINEL");
-      expect(shown).toContain("Exit code: 0");
-      expect(shown).toContain(`Full output: ${output.path}`);
-      expect(Buffer.byteLength(shown)).toBeLessThan(60 * 1024);
+      expect(contentText(shown.content)).toContain("END_SENTINEL");
+      expect(contentText(shown.content)).toContain("Exit code: 0");
+      expect(contentText(shown.content)).toContain(`Full output: ${output.path}`);
+      expect(Buffer.byteLength(contentText(shown.content))).toBeLessThan(60 * 1024);
       expect(statSync(output.path).size).toBeGreaterThan(10 * 1024 * 1024);
       expect(readFileSync(output.path, "utf8")).toContain("END_SENTINEL");
     } finally {
@@ -213,7 +243,7 @@ describe("bash 工具的边界", () => {
 
   it("timeout 参数覆盖缺省", async () => {
     const out = await createBashTool().execute({ command: "echo ok", timeout: 30 }, ctx);
-    expect(out).toBe("ok");
+    expect(contentText(out.content)).toBe("ok");
   });
 });
 
@@ -303,14 +333,16 @@ describe("文件工具的边界", () => {
     mkdirSync(join(sub, "deep"), { recursive: true });
     writeFileSync(join(sub, "a.txt"), "abc");
     const listing = await readTool.execute({ path: sub }, ctx);
-    expect(listing.split("\n")).toEqual(["deep/", "a.txt  3 B"]);
-    expect(await readTool.execute({ path: join(sub, "deep") }, ctx)).toBe("(empty directory)");
+    expect(contentText(listing.content).split("\n")).toEqual(["deep/", "a.txt  3 B"]);
+    expect(contentText((await readTool.execute({ path: join(sub, "deep") }, ctx)).content)).toBe(
+      "(empty directory)",
+    );
   });
 
   it("read:空文件正常返回", async () => {
     const file = join(dir, "empty.txt");
     writeFileSync(file, "");
-    expect(await readTool.execute({ path: file }, ctx)).toBe("1\t");
+    expect(contentText((await readTool.execute({ path: file }, ctx)).content)).toBe("1\t");
   });
 
   it("grep:搜索根不是工作目录时,路径带上相对前缀", async () => {
@@ -320,10 +352,10 @@ describe("文件工具的边界", () => {
     // 给模型的路径 = 用户给的 path + rg 输出的相对路径,原样可再喂给 read。
     const out = await grepTool.execute({ pattern: "needle", path: sub }, ctx);
     const expected = `${sub.split("\\").join("/")}/hit.txt`;
-    expect(out).toContain(`${expected}:1:needle here`);
+    expect(contentText(out.content)).toContain(`${expected}:1:needle here`);
     const rel = relative(process.cwd(), sub).split("\\").join("/");
     const out2 = await grepTool.execute({ pattern: "needle", path: rel }, ctx);
-    expect(out2).toContain(`${rel}/hit.txt:1:needle here`);
+    expect(contentText(out2.content)).toContain(`${rel}/hit.txt:1:needle here`);
   });
 });
 
@@ -344,33 +376,281 @@ describe("费用汇总", () => {
     expect(usd).toBeCloseTo(1.2 + 0.15 + 0.375 + 1.5, 6);
   });
 
-  it("usageTotals:正常步与压缩摘要请求都计入;没价格就没 cost", () => {
-    const events: AgentEvent[] = [
-      { type: "session/start", at: "", model: "m", system: "" },
-      { type: "user/message", at: "", text: "hi" },
+  it("usageTotals:逐次摘要事实独立计费,操作合计不双计;缺失与取消有终态", async () => {
+    const request = (model = "m"): AgentEvent => ({
+      type: "request",
+      at: "",
+      model,
+      messages: 2,
+      tools: [],
+      estimatedTokens: 100,
+      reason: "compaction",
+    });
+    const first = { inputTokens: 100, outputTokens: 10 };
+    const second = { inputTokens: 50, outputTokens: 5 };
+    const log = new EventLog();
+    log.append({ type: "session/start", at: "", model: "m", system: "" });
+    for (const [model, usage] of [
+      ["m", first],
+      ["other", second],
+    ] as const) {
+      await recordingProvider(log, {
+        model,
+        async complete() {
+          return { text: "s", toolCalls: [], stopReason: "end", usage };
+        },
+      }).complete({ messages: [] }, []);
+    }
+    log.append({
+      type: "compaction",
+      at: "",
+      summary: "s",
+      usage: { inputTokens: 150, outputTokens: 15 },
+    });
+    const events = [...log.events];
+    const priceFor = (model: string) => (model === "m" ? price : { input: 1, output: 2 });
+    const t = usageTotals(events, priceFor);
+    expect(t).toMatchObject({
+      requests: 2,
+      inputTokens: 150,
+      outputTokens: 15,
+      costStatus: "estimated",
+    });
+    expect(t.cost).toBeCloseTo(costOf(first, price) + costOf(second, { input: 1, output: 2 }), 9);
+    expect(usageTotals(events).costStatus).toBe("missing price");
+    expect(usageTotals(events, (model) => (model === "m" ? price : undefined))).toMatchObject({
+      costStatus: "missing price",
+      knownCost: costOf(first, price),
+    });
+    const continued: AgentEvent[] = [
+      ...events,
+      { ...request(), reason: "turn" } as AgentEvent,
       {
         type: "assistant/message",
         at: "",
-        text: "",
+        text: "done",
         toolCalls: [],
         stopReason: "end",
-        usage: { inputTokens: 100, outputTokens: 10 },
+        usage: { inputTokens: 20, outputTokens: 2 },
       },
-      { type: "compaction", at: "", summary: "s", usage: { inputTokens: 50, outputTokens: 5 } },
     ];
-    const t = usageTotals(events, () => price);
-    expect(t).toMatchObject({ requests: 2, inputTokens: 150, outputTokens: 15 });
-    expect(t.cost).toBeCloseTo((150 * 3 + 15 * 15) / 1e6, 9);
-    expect(usageTotals(events).cost).toBeUndefined();
+    expect(usageTotals(continued, () => price)).toMatchObject({
+      requests: 3,
+      inputTokens: 170,
+      outputTokens: 17,
+      costStatus: "estimated",
+    });
     expect(
       usageTotals(
         [
-          ...events,
-          { type: "assistant/message", at: "", text: "done", toolCalls: [], stopReason: "end" },
+          ...continued,
+          { type: "assistant/message", at: "", text: "unknown", toolCalls: [], stopReason: "end" },
         ],
         () => price,
       ).cost,
     ).toBeUndefined();
+
+    // 同名provider在请求中途调价,原请求仍按开始时的估价结算;后续请求采用新价。
+    const changingPrice = { ...price };
+    const repriced = new UsageAccumulator(() => changingPrice);
+    repriced.add(request());
+    Object.assign(changingPrice, { input: price.input * 2, output: price.output * 2 });
+    repriced.add({ type: "request/usage", at: "", request: 0, model: "m", usage: first });
+    repriced.add(request());
+    repriced.add({ type: "request/usage", at: "", request: 2, model: "m", usage: second });
+    expect(repriced.totals().cost).toBeCloseTo(
+      costOf(first, price) + costOf(second, changingPrice),
+      9,
+    );
+    let listed = false;
+    const unpriced = new UsageAccumulator(() => (listed ? price : undefined));
+    unpriced.add(request());
+    listed = true;
+    unpriced.add({ type: "request/usage", at: "", request: 0, model: "m", usage: first });
+    expect(unpriced.totals()).toMatchObject({ costStatus: "missing price" });
+    expect(unpriced.totals().cost).toBeUndefined();
+
+    // 第一份返回已计入,后续失败、取消、拒绝收益都不能抹掉它或永久挂起。
+    for (const ending of [
+      { type: "request/error", at: "", error: "failed" },
+      { type: "session/interrupt", at: "" },
+      { type: "session/exit", at: "", phase: "stopping" },
+      { type: "decision", at: "", slot: "compaction", reason: "no-gain", images: false },
+    ] satisfies AgentEvent[]) {
+      const acc = new UsageAccumulator(() => price);
+      for (const e of [...events.slice(0, 3), request(), ending]) acc.add(e);
+      expect(acc.totals()).toMatchObject({
+        requests: 1,
+        inputTokens: 100,
+        outputTokens: 10,
+        costStatus: "missing usage",
+        knownCost: costOf(first, price),
+      });
+      expect(acc.totals().cost).toBeUndefined();
+      // 操作先结束,adapter随后仍能返回已知用量;结束不能抹掉请求身份。
+      acc.add({ type: "request/usage", at: "", request: 3, model: "m", usage: second });
+      expect(acc.totals()).toMatchObject({
+        requests: 2,
+        inputTokens: 150,
+        outputTokens: 15,
+        costStatus: "estimated",
+        knownCost: costOf(first, price) + costOf(second, price),
+      });
+      expect(acc.totals().cost).toBeCloseTo(costOf(first, price) + costOf(second, price), 9);
+    }
+    // 旧操作的晚返回不能污染新操作的合计判断,同一引用也不能重复计费。
+    const late: AgentEvent = {
+      type: "request/usage",
+      at: "",
+      request: 3,
+      model: "m",
+      usage: second,
+    };
+    const afterFailure: AgentEvent[] = [
+      ...events.slice(0, 3),
+      request(),
+      { type: "decision", at: "", slot: "compaction", reason: "failed", images: false },
+      request("other"),
+      late,
+      { type: "compaction", at: "", summary: "new", usage: second },
+      late,
+    ];
+    const mixedPrices = usageTotals(afterFailure, priceFor);
+    expect(mixedPrices).toMatchObject({
+      requests: 2,
+      inputTokens: 200,
+      outputTokens: 20,
+      costStatus: "estimated",
+    });
+    expect(mixedPrices.cost).toBeCloseTo(
+      costOf(first, price) + costOf(second, price) + costOf(second, { input: 1, output: 2 }),
+      9,
+    );
+    // 普通回答可先于回执到达；不能先按回答计费，再把迟到回执加一遍。
+    const ordinary = new EventLog();
+    ordinary.append({ type: "session/start", at: "", model: "m", system: "" });
+    const original = ordinary.append({ ...request(), reason: "turn" } as AgentEvent);
+    ordinary.append({ type: "session/model", at: "", model: "other" });
+    ordinary.append({
+      type: "assistant/message",
+      at: "",
+      request: original,
+      text: "done",
+      toolCalls: [],
+      stopReason: "end",
+      usage: first,
+    });
+    expect(usageTotals(ordinary.events, priceFor)).toMatchObject({
+      requests: 0,
+      inputTokens: 0,
+      costStatus: "missing usage",
+    });
+    const next = ordinary.append({ ...request("other"), reason: "turn" } as AgentEvent);
+    const lateOrdinary: AgentEvent = {
+      type: "request/usage",
+      at: "",
+      request: original,
+      model: "other",
+      usage: first,
+    };
+    ordinary.append(lateOrdinary);
+    ordinary.append({
+      type: "request/usage",
+      at: "",
+      request: next,
+      model: "other",
+      usage: second,
+    });
+    ordinary.append({
+      type: "assistant/message",
+      at: "",
+      request: next,
+      text: "next",
+      toolCalls: [],
+      stopReason: "end",
+      usage: second,
+    });
+    ordinary.append(lateOrdinary);
+    const ordinaryTotal = usageTotals(ordinary.events, priceFor);
+    expect(ordinaryTotal).toMatchObject({
+      requests: 2,
+      inputTokens: 150,
+      outputTokens: 15,
+      costStatus: "estimated",
+    });
+    expect(ordinaryTotal.cost).toBeCloseTo(t.cost as number, 9);
+    const incremental = new UsageAccumulator(priceFor);
+    for (const [index, event] of ordinary.events.entries()) {
+      incremental.add(event);
+      expect(incremental.totals()).toEqual(
+        usageTotals(ordinary.events.slice(0, index + 1), priceFor),
+      );
+    }
+    // 本轮统计不能重编号引用，也不能把旧轮未知费用带进来。
+    const history = new EventLog();
+    history.append({ type: "session/start", at: "", model: "m", system: "" });
+    history.append({
+      type: "assistant/message",
+      at: "",
+      text: "old unknown",
+      toolCalls: [],
+      stopReason: "end",
+    });
+    const startIndex = history.events.length;
+    const scopedRequest = history.append({ ...request(), reason: "turn" } as AgentEvent);
+    const scopedReceipt: AgentEvent = {
+      type: "request/usage",
+      at: "",
+      request: scopedRequest,
+      model: "m",
+      usage: first,
+    };
+    history.append(scopedReceipt);
+    history.append({
+      type: "assistant/message",
+      at: "",
+      request: scopedRequest,
+      text: "new",
+      toolCalls: [],
+      stopReason: "end",
+      usage: first,
+    });
+    history.append(scopedReceipt);
+    expect(usageTotals(history.events, priceFor).costStatus).toBe("missing usage");
+    const current = history.events.slice(startIndex);
+    const scoped = usageTotals(current, priceFor, startIndex);
+    expect(scoped).toMatchObject({
+      requests: 1,
+      inputTokens: 100,
+      outputTokens: 10,
+      costStatus: "estimated",
+      cost: costOf(first, price),
+    });
+    const scopedIncremental = new UsageAccumulator(priceFor, startIndex);
+    for (const [index, event] of current.entries()) {
+      scopedIncremental.add(event);
+      expect(scopedIncremental.totals()).toEqual(
+        usageTotals(current.slice(0, index + 1), priceFor, startIndex),
+      );
+    }
+    expect(
+      usageTotals(
+        [
+          ...events.slice(0, 3),
+          request(),
+          { type: "request/usage", at: "", request: 3, model: "m" },
+          events[5] as AgentEvent,
+        ],
+        () => price,
+      ),
+    ).toMatchObject({ requests: 1, inputTokens: 100, costStatus: "missing usage" });
+    // 只有操作合计的策略仍可报告已知金额,不能编造每次请求的分布或数量。
+    expect(
+      usageTotals(
+        [events[0] as AgentEvent, request(), request(), events[5] as AgentEvent],
+        () => price,
+      ),
+    ).toMatchObject({ requests: 0, inputTokens: 150, outputTokens: 15, costStatus: "estimated" });
   });
 
   it("fmtCost 按量级取位", () => {

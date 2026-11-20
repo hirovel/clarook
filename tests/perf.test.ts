@@ -6,6 +6,7 @@ import { collectRequests } from "../cli/inspector-requests.js";
 import { estimateAfter } from "../src/compaction.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
+import { describeRequestBody } from "../src/loop.js";
 import { deriveMessages } from "../src/messages.js";
 import type { Provider } from "../src/provider.js";
 
@@ -60,7 +61,7 @@ describe("性能:2000 事件的会话", () => {
   const log = bigSession(700); // 2 + 700 × 3 = 2102 条事件,约 1.4 MB 文本
   const provider: Provider = {
     model: "m",
-    wire: (messages, tools) => ({ model: "m", messages, tools }),
+    wire: ({ messages }, tools) => ({ model: "m", messages, tools }),
     async complete() {
       throw new Error("x");
     },
@@ -69,6 +70,19 @@ describe("性能:2000 事件的会话", () => {
   it("投影与估算:单次 100ms 内", () => {
     expect(ms(() => deriveMessages(log.events))).toBeLessThan(100 * slack);
     expect(ms(() => estimateAfter(log.events))).toBeLessThan(100 * slack);
+    // 独立摘要的首条消息不同,记录准备不能退化成逐前缀重建。
+    const messages = [
+      { role: "system" as const, content: "Independent summary instructions." },
+      { role: "user" as const, content: "Summarize the existing history." },
+    ];
+    expect(
+      ms(() => {
+        expect(describeRequestBody(log.events, messages)).toEqual({
+          prefixEvents: 0,
+          tail: messages,
+        });
+      }),
+    ).toBeLessThan(100 * slack);
   });
 
   it("按请求切段:100ms 内", () => {

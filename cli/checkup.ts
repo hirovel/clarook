@@ -5,13 +5,13 @@
 
 import { estimateAfter } from "../src/compaction.js";
 import type { UsageTotals } from "../src/cost.js";
-import type { AgentEvent } from "../src/events.js";
-import { type Message, requestMessages } from "../src/messages.js";
+import { type AgentEvent, isConversationRequest } from "../src/events.js";
+import { composeContext, type Message, requestMessages } from "../src/messages.js";
 import { predictedCache } from "./cards.js";
 import { unchangedTextPrefix } from "./input-comparison.js";
 import { collectCompactions } from "./inspector-compactions.js";
 import { fmtMs, fmtTok } from "./inspector-format.js";
-import { collectRequests } from "./inspector-requests.js";
+import { collectRequests, requestUsage } from "./inspector-requests.js";
 import { restoreSessionSetup } from "./session-setup.js";
 
 export type CheckupRow = {
@@ -20,7 +20,7 @@ export type CheckupRow = {
   model: string;
   msgs: number;
   /** 发送前保存的已知输入估算,可含工具声明或以供应商用量为基准;旧记录范围可能不同。 */
-  est: number;
+  est: number | null;
   /** 上一请求有可靠正输入回报,且模型、工具名和上下文范围未切换;仅用于漂移启发式。 */
   comparable: boolean;
   /** 供应商实测。 */
@@ -99,7 +99,7 @@ export function analyze(events: readonly AgentEvent[], recording?: ResponseCover
     const keep = unchangedTextPrefix(lastSent, messages);
     // 新图片的供应商视觉用量无法由本地文字估算推得;下一轮已有实测基准,仍可比较。
     const newImage = messages.slice(keep).some((m) => m.role === "user" && m.images?.length);
-    const usage = rec.response?.usage ?? rec.compaction?.usage;
+    const usage = requestUsage(rec);
     // 策略自己发的请求(摘要)不是纯投影:请求事件记了差异部分,按它重建。
     const rebuilt = messages.length;
     rows.push({
@@ -109,7 +109,8 @@ export function analyze(events: readonly AgentEvent[], recording?: ResponseCover
       msgs: rec.request.messages,
       est: rec.request.estimatedTokens,
       comparable: Boolean(
-        previous &&
+        rec.request.estimatedTokens !== null &&
+          previous &&
           previousRow &&
           hasMeasuredInput(previousRow) &&
           previous.request.reason === "turn" &&
@@ -139,7 +140,7 @@ export function analyze(events: readonly AgentEvent[], recording?: ResponseCover
       changedBefore: rec.before.some(
         (e) => e.type === "context/edit" || e.type === "context/drop" || e.type === "compaction",
       ),
-      latencyMs: rec.response?.latencyMs ?? rec.compaction?.latencyMs,
+      latencyMs: rec.response?.latencyMs,
       retries: rec.retries.length,
       stop: rec.response?.stopReason,
       error: rec.error ? `${rec.error.kind ?? ""} ${rec.error.status ?? ""}`.trim() : undefined,
@@ -147,7 +148,7 @@ export function analyze(events: readonly AgentEvent[], recording?: ResponseCover
       tools: rec.request.tools.join(","),
     });
     // 与界面同一条规则:摘要请求不更新"上一次发出的消息"。
-    if (rec.request.reason !== "compaction") lastSent = messages;
+    if (isConversationRequest(rec.request)) lastSent = messages;
   }
 
   const checks: Check[] = [];
@@ -189,7 +190,7 @@ export function analyze(events: readonly AgentEvent[], recording?: ResponseCover
   {
     const groups = new Map<string, CheckupRow[]>();
     for (const r of rows) {
-      if (!hasMeasuredInput(r) || !r.comparable) continue;
+      if (!hasMeasuredInput(r) || !r.comparable || r.est === null) continue;
       const key = JSON.stringify([r.model, r.tools]);
       const g = groups.get(key) ?? [];
       g.push(r);
@@ -200,7 +201,7 @@ export function analyze(events: readonly AgentEvent[], recording?: ResponseCover
     let judged = 0;
     for (const g of groups.values()) {
       const tools = g[0]?.tools ?? "";
-      const m = median(g.map((r) => (r.inTok as number) - r.est));
+      const m = median(g.map((r) => (r.inTok as number) - (r.est as number)));
       if (g.length < 3) {
         notes.push(
           `${g.length} request${g.length === 1 ? "" : "s"} with ${tools.split(",").filter(Boolean).length} tools: gap ≈${fmtTok(Math.round(m))} (too few to judge)`,
@@ -213,7 +214,7 @@ export function analyze(events: readonly AgentEvent[], recording?: ResponseCover
         `${g.length} comparable requests (${g[0]?.model}, ${count} tool names): gap ≈${fmtTok(Math.round(m))}`,
       );
       for (const r of g) {
-        const gap = (r.inTok as number) - r.est;
+        const gap = (r.inTok as number) - (r.est as number);
         if (Math.abs(gap - m) > Math.max(500, Math.abs(m) * 0.3)) {
           outliers.push(`#${r.n} (gap ${fmtTok(gap)} vs ≈${fmtTok(Math.round(m))})`);
         }
@@ -253,6 +254,13 @@ export function analyze(events: readonly AgentEvent[], recording?: ResponseCover
   {
     const pairs = compactions.map((cmp) => {
       const prefix = events.slice(0, cmp.index);
+      if (cmp.event.native || composeContext(prefix).native)
+        return {
+          before: null,
+          after: null,
+          status: "skip",
+          note: " (native window occupancy unknown; no text-size comparison)",
+        };
       const before = estimateAfter(prefix);
       const after = estimateAfter(events.slice(0, cmp.index + 1));
       if (after < before) return { before, after, status: "pass", note: "" };
@@ -361,7 +369,7 @@ export function analyze(events: readonly AgentEvent[], recording?: ResponseCover
   let absolutePercent = 0;
   let largestUnderestimate = 0;
   for (const r of rows) {
-    if (!hasMeasuredInput(r) || !Number.isFinite(r.est)) continue;
+    if (!hasMeasuredInput(r) || r.est === null || !Number.isFinite(r.est)) continue;
     samples += 1;
     const gap = r.inTok - r.est;
     absoluteTokens += Math.abs(gap);
@@ -406,7 +414,7 @@ export function reportLines(
     `  ${"─".repeat(88)}`,
   ];
   for (const r of c.rows) {
-    const gap = r.inTok === undefined ? "—" : fmtTok(r.inTok - r.est);
+    const gap = r.inTok === undefined || r.est === null ? "—" : fmtTok(r.inTok - r.est);
     const cache =
       r.cacheRead === undefined
         ? `— (${fmtTok(r.predicted)})`

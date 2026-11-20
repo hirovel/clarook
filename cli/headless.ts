@@ -1,0 +1,613 @@
+import { resolve } from "node:path";
+import { Writable } from "node:stream";
+import { Agent } from "../src/agent.js";
+import { policyApprove } from "../src/approval.js";
+import { usageTotals } from "../src/cost.js";
+import type { AgentEvent } from "../src/events.js";
+import type { CompactionConfig, TurnOutcome } from "../src/loop.js";
+import { errorMessage } from "../src/providers/errors.js";
+import { SessionLogOwner } from "../src/session-log-owner.js";
+import type { InputAdmission } from "../src/session-work.js";
+import { SessionWork } from "../src/session-work.js";
+import { getSetting, PRESET_SETTINGS } from "../src/settings.js";
+import { setupSnapshot } from "../src/setup.js";
+import { TaskSessions } from "../src/subagent.js";
+import { expandFileRefs } from "./attachments.js";
+import {
+  bootstrap,
+  openSession,
+  parseCommonArgs,
+  resolveApproval,
+  sessionsDir,
+  settingsFromArgs,
+  USAGE,
+} from "./bootstrap.js";
+import { extensionOptionsHelp, resolveExtensionArgs } from "./extension-options.js";
+import { importExtensionModules, type LoadedExtensionModule } from "./extensions.js";
+import { prepareChoice } from "./model-settings.js";
+import { runRpcProtocol } from "./rpc-protocol.js";
+import { prepareSessionRuntime } from "./session-runtime.js";
+import { recordSessionSetup } from "./session-setup.js";
+
+export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
+  const rpc = mode === "rpc";
+  const shutdown = new AbortController();
+  let emitRpc: ((event: object) => void) | undefined;
+  let args: ReturnType<typeof parseCommonArgs>;
+  try {
+    args = parseCommonArgs(process.argv.slice(2), { deferUnknown: true });
+  } catch (err) {
+    console.error(errorMessage(err));
+    process.exit(2);
+  }
+  if (args.help && !args.extensions.length) {
+    console.log(USAGE);
+    process.exit(0);
+  }
+  // 协议单独持有原 stdout 写入；扩展在模块导入或工具执行时打印的诊断走 stderr。
+  const wire = rpc ? rpcOutput() : undefined;
+  const boot = bootstrap();
+  let preparedExtensions: readonly LoadedExtensionModule[] | undefined;
+  try {
+    args = boot.resolve(args);
+    if (args.help) {
+      preparedExtensions = await importExtensionModules(args.extensions, process.cwd());
+      args = resolveExtensionArgs(
+        process.argv.slice(2),
+        boot.resolve,
+        process.cwd(),
+        preparedExtensions,
+      );
+      if (args.help) {
+        const help = `${USAGE}${extensionOptionsHelp(preparedExtensions)}`;
+        if (wire)
+          await new Promise<void>((done, fail) =>
+            wire.write(`${help}\n`, (error) => (error ? fail(error) : done())),
+          );
+        else console.log(help);
+        process.exit(0);
+      }
+    }
+  } catch (err) {
+    console.error(errorMessage(err));
+    process.exit(2);
+  }
+  let choice: ReturnType<typeof boot.choose>;
+  const session = openSession(args, sessionsDir(boot.config));
+  const { log, sessionFile } = session;
+  const sessions = new TaskSessions(log);
+  // 事件流输出(--events):每条事件一行 JSON,与会话文件逐字节相同;给外部程序订阅内核的全部状态变化。
+  if (!rpc && args.events) log.subscribe((e) => process.stdout.write(`${JSON.stringify(e)}\n`));
+  const reportSkillError = (e: AgentEvent) => {
+    if (e.type === "ext/event" && e.source === "skills" && e.kind === "load-error")
+      console.error(String(e.payload.message));
+  };
+  // 初稿发现发生在订阅之前;只补显示本次新建的诊断,不重印恢复历史。
+  if (!session.resumed) for (const event of log.events) reportSkillError(event);
+  log.subscribe(reportSkillError);
+  let runtime: NonNullable<Awaited<ReturnType<typeof prepareSessionRuntime>>>;
+  let agent: Agent;
+  let compaction: CompactionConfig | undefined;
+  let compacting = false;
+  let work: SessionWork | undefined;
+  let preparation: ReturnType<typeof prepareSessionRuntime> | undefined;
+  let closing: Promise<void> | undefined;
+  let fatalDetail: string | undefined;
+  let failureCode = 2;
+  let continuationFailure: unknown;
+  let emitResult: (() => void) | undefined;
+  function printSummary(summary: object): void {
+    console.log(
+      args.events
+        ? JSON.stringify({ type: "summary", ...summary })
+        : JSON.stringify(summary, null, 2),
+    );
+  }
+  let interruption: { signal: string; code: number } | undefined;
+  const sessionLogs = new SessionLogOwner();
+  const recordingOffs = new Map<typeof log, () => void>();
+  const watchSaving = (source: typeof log) => {
+    sessionLogs.adopt(source);
+    const recording = source.recording;
+    if (!recording || recordingOffs.has(source)) return;
+    let shownError: string | undefined;
+    let shownFull = false;
+    const off = recording.subscribe(() => {
+      if (!recording.error) {
+        shownError = undefined;
+        shownFull = false;
+      } else if (recording.full && !shownFull) {
+        console.error(
+          `Recording buffer full (${source.path}); stopping current work. Fix saving before starting new work.`,
+        );
+        shownFull = true;
+      } else if (!recording.full && recording.error !== shownError)
+        console.error(
+          `Saving failed (${source.path}): ${recording.error}. Work continues; retrying storage every second. Unsaved data may be lost on exit.`,
+        );
+      shownError = recording.error;
+    });
+    recordingOffs.set(source, off);
+  };
+  watchSaving(log);
+  const detailOf = (error: unknown): string =>
+    error instanceof AggregateError
+      ? `${error.message}\n${error.errors.map(detailOf).join("\n")}`
+      : errorMessage(error);
+
+  /** 正常和致命退出共用资源所有者;先占位,释放回调重入不会再开第二轮。 */
+  const close = (): Promise<void> =>
+    (closing ??= Promise.resolve().then(async () => {
+      const errors: unknown[] = [];
+      try {
+        await preparation;
+      } catch (error) {
+        if (fatalDetail) errors.push(error);
+      }
+      if (rpc) work?.interrupt();
+      sessions.stopAll();
+      try {
+        await sessions.waitForIdle();
+      } catch (error) {
+        errors.push(error);
+      }
+      try {
+        await agent?.waitForIdle();
+      } catch (error) {
+        if (fatalDetail) errors.push(error);
+      }
+      try {
+        await runtime?.dispose();
+      } catch (error) {
+        errors.push(error);
+      }
+      try {
+        sessionLogs.close();
+      } catch (error) {
+        errors.push(error);
+      }
+      for (const off of recordingOffs.values()) {
+        try {
+          off();
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length === 1) throw errors[0];
+      if (errors.length) throw new AggregateError(errors, "Session cleanup failed");
+    }));
+
+  const crash = (kind: string) => (error: unknown) => {
+    process.exitCode = 1;
+    const detail = `${kind}: ${detailOf(error)}`;
+    if (fatalDetail) {
+      console.error(detail);
+      return;
+    }
+    // 先失效普通输出,再取消;观察者重入不能恢复正常入口或覆盖原始fatal原因。
+    fatalDetail = detail;
+    for (const stop of [
+      () => work?.cancelPreparation(),
+      () => agent?.interrupt(),
+      () => sessions.stopAll(),
+    ]) {
+      try {
+        stop();
+      } catch (error) {
+        console.error(`Cancellation failed: ${detailOf(error)}`);
+      }
+    }
+    void close().then(
+      () => {
+        console.error(fatalDetail);
+        process.exit(1);
+      },
+      (error) => {
+        console.error(`${fatalDetail}\nShutdown failed: ${detailOf(error)}`);
+        process.exit(1);
+      },
+    );
+  };
+  process.on("uncaughtException", crash("uncaught exception"));
+  process.on("unhandledRejection", crash("unhandled promise rejection"));
+  for (const [signal, code] of [
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+    ...(rpc ? [["SIGHUP", 129] as const] : []),
+  ] as const)
+    process.on(signal, () => {
+      if (rpc) {
+        if (shutdown.signal.aborted) process.exit(code);
+        shutdown.abort();
+      } else interruption ??= { signal, code };
+      failureCode = 1;
+      for (const stop of [
+        () => work?.cancelPreparation(),
+        () => agent?.interrupt(),
+        () => sessions.stopAll(),
+      ]) {
+        try {
+          stop();
+        } catch (error) {
+          console.error(`Cancellation failed: ${detailOf(error)}`);
+        }
+      }
+    });
+
+  async function run(): Promise<void> {
+    const reportContinuation = (error: unknown) => {
+      continuationFailure ??= error;
+      console.error(`Continuation failed: ${detailOf(error)}`);
+    };
+    preparation = prepareSessionRuntime({
+      reportExtensionError: (message) => console.error(message),
+      startup: (perform) => {
+        if (!work) throw new Error("Session is not ready for resource discovery.");
+        return work.runStartup(perform);
+      },
+      onContinuationError: reportContinuation,
+      active: () => !fatalDetail && !closing && !interruption,
+      onProviderChanged: (next) => {
+        choice = next;
+        if (compaction) compaction.window = next.contextWindow;
+      },
+      boot: {
+        ...boot,
+        choose(model, providers) {
+          try {
+            return boot.choose(model, providers);
+          } catch (error) {
+            failureCode = 1;
+            throw error;
+          }
+        },
+      },
+      args,
+      argv: { values: process.argv.slice(2), mode },
+      ...(!session.resumed && { directory: process.cwd() }),
+      ...(preparedExtensions && { preparedExtensions }),
+      ...session,
+      sessions,
+      slots: () => agent.slots,
+      current: () =>
+        agent && {
+          model: prepareChoice(choice, compaction),
+          choice,
+          tools: agent.tools,
+          agent,
+        },
+      lifecycleErrorPolicy: () =>
+        work?.lifecycleErrorPolicy ?? args.lifecycleErrorPolicy ?? "continue",
+      onLog: watchSaving,
+    }).then((prepared) => {
+      if (prepared) runtime = prepared;
+      return prepared;
+    });
+    const prepared = await preparation;
+    if (!prepared) throw new Error("Session preparation cancelled.");
+    args = prepared.args;
+    choice = prepared.choice;
+    const prompt = args.rest.join(" ").trim();
+    if (!rpc && !prompt) throw new Error(USAGE);
+    if (interruption) throw new Error("Run was interrupted during preparation.");
+    if (fatalDetail || shutdown.signal.aborted) return;
+    runtime.activate();
+    failureCode = 1;
+    if (fatalDetail) return;
+    const approvalCfg = resolveApproval(args, boot.config);
+    const resolvedSettings = settingsFromArgs(args);
+    const values = setupSnapshot(PRESET_SETTINGS, (def) => getSetting(resolvedSettings, def.key));
+    values.model = `${runtime.choice.providerName}/${runtime.choice.model}`;
+    values.extensions = [...args.extensions];
+    if (typeof approvalCfg === "object") values.approval = structuredClone(approvalCfg);
+    if (args.systemPromptFile) values.systemPromptFile = args.systemPromptFile;
+    if (args.appendSystemPromptFile) values.appendSystemPromptFile = args.appendSystemPromptFile;
+    const recordSetup = () =>
+      recordSessionSetup(log, {
+        values,
+        tools: runtime.tools.map((tool) => tool.name),
+        descriptions: structuredClone(runtime.toolPrompts.descriptions ?? {}),
+      });
+    recordSetup();
+    const model = runtime.model;
+    compaction = model.compaction;
+    agent = new Agent({
+      onContinuationError: reportContinuation,
+      active: () => !fatalDetail && !closing && !interruption,
+      tasks: sessions,
+      backgroundReady: () => !work?.preparing,
+      log,
+      provider: model.provider,
+      resolveModel: runtime.resolveModel,
+      tools: () => runtime.tools.filter((tool) => !args.disabledTools?.includes(tool.name)),
+      ...(compaction && { compaction }),
+      beforeCompaction: runtime.beforeCompaction,
+      onCompaction(notice) {
+        compacting = notice.phase === "start";
+        return runtime.onCompaction(notice);
+      },
+      onRun: runtime.onRun,
+      ...(args.steeringMode && { steeringMode: args.steeringMode }),
+      ...(args.followUpMode && { followUpMode: args.followUpMode }),
+      ...(args.facts && { facts: args.facts }),
+      ...(args.planReminder !== undefined && { planReminder: args.planReminder }),
+      slots: {
+        ...runtime.slots,
+        ...(args.approve === "ask" && {
+          approve: () => ({
+            allowed: false,
+            reason: rpc
+              ? "RPC mode has no interactive approval handler"
+              : "one-shot mode with --approve ask; no one to ask",
+          }),
+        }),
+        ...(typeof approvalCfg === "object" && {
+          approve: policyApprove(approvalCfg, undefined, runtime.cwd),
+        }),
+      },
+      ...(args.effort && { effort: args.effort }),
+      ...(rpc
+        ? { onStream: (update) => emitRpc?.({ type: "stream", update }) }
+        : !args.json &&
+          !args.events && {
+            onStream: (update) => {
+              if (!fatalDetail && update.type === "text/delta") process.stdout.write(update.delta);
+            },
+          }),
+    });
+
+    runtime.bindAgent(agent);
+
+    if (fatalDetail) return;
+    work = new SessionWork({
+      agent,
+      changed: () => agent.backgroundChanged(),
+      inputHandlers: runtime.inputHandlers,
+      beforeOperationHandlers: runtime.beforeOperationHandlers,
+      onOperation: runtime.onOperation,
+      ...(args.lifecycleErrorPolicy && { lifecycleErrorPolicy: args.lifecycleErrorPolicy }),
+      ...(args.inputErrorPolicy && { inputErrorPolicy: args.inputErrorPolicy }),
+      report: (message) => console.error(message),
+    });
+    if (rpc && wire) {
+      const input = work;
+      const ready = runtime.waitForStartup().then(() => {
+        if (!closing && !shutdown.signal.aborted) recordSetup();
+      });
+      // 宿主退役会取消挂起的启动通知；在 startup 完成前就监听 EOF 和 abort。
+      await runRpcProtocol({
+        input: process.stdin,
+        output: wire,
+        signal: shutdown.signal,
+        subscribe(emit) {
+          emitRpc = emit;
+          const off = log.subscribe(emit);
+          return () => {
+            off();
+            emitRpc = undefined;
+          };
+        },
+        async submit(type, message, streamingBehavior, images): Promise<InputAdmission> {
+          await ready;
+          if (closing || shutdown.signal.aborted) throw new Error("RPC session is closing.");
+          const deliverAs =
+            type === "steer" ? "steer" : type === "follow_up" ? "followUp" : streamingBehavior;
+          return input.submit(message, {
+            source: "rpc",
+            ...(deliverAs && { deliverAs }),
+            ...(type !== "prompt" && { queueOnly: true }),
+            ...(images && { images }),
+            prepare(text) {
+              if (type === "prompt" && agent.running && !streamingBehavior)
+                throw new Error(
+                  "Agent is streaming. Specify streamingBehavior to steer or follow up.",
+                );
+              return expandFileRefs(message, runtime.cwd, text).text;
+            },
+          });
+        },
+        getState: () => ({
+          isStreaming: agent.running,
+          isCompacting: compacting,
+          sessionFile: resolve(sessionFile),
+          model: { id: choice.model, provider: choice.providerName },
+          pendingMessageCount: agent.queued,
+        }),
+        async abort() {
+          input.interrupt();
+          await agent.waitForIdle();
+        },
+        settled: settle,
+        close,
+      });
+      return;
+    }
+    await runtime.waitForStartup();
+    if (interruption) throw new Error("Run was interrupted during resource discovery.");
+    if (fatalDetail) return;
+    recordSetup();
+    const startIndex = log.events.length;
+    const admission = await work.submit(prompt, {
+      source: "once",
+      prepare: (text) => expandFileRefs(prompt, runtime.cwd, text).text,
+    });
+    if (admission.status === "accepted" && admission.queued)
+      throw new Error("One-shot input was queued without starting a turn");
+    let outcome: Awaited<ReturnType<Agent["prompt"]>> = "idle";
+    if (admission.status === "accepted") outcome = await settle(admission.completion);
+    else await settle(Promise.resolve(outcome));
+    if (fatalDetail) return;
+    const fresh = log.events.slice(startIndex);
+    const last = [...fresh].reverse().find((e) => e.type === "assistant/message");
+    const text = last?.type === "assistant/message" ? last.text : "";
+    if (args.json) {
+      const summary = summarize(fresh, startIndex, text, outcome, sessionFile, choice.model);
+      emitResult = () => printSummary(summary);
+    } else if (args.events) {
+      console.error(`[session: ${sessionFile}]`);
+    } else {
+      if (!text.endsWith("\n")) process.stdout.write("\n");
+      if (typeof outcome === "object") console.error(`[loop stopped: ${outcome.stopped}]`);
+      console.error(`[session: ${sessionFile}]`);
+    }
+  }
+
+  async function settle(completion: Promise<TurnOutcome>): Promise<TurnOutcome> {
+    const failures: unknown[] = [];
+    let outcome: TurnOutcome = "idle";
+    try {
+      outcome = await completion;
+    } catch (error) {
+      failures.push(error);
+    }
+    // TaskSessions.waitForIdle 等待根活动、整棵子树及已允许的父后继。
+    try {
+      await sessions.waitForIdle();
+    } catch (error) {
+      if (!failures.includes(error)) failures.push(error);
+    }
+    if (continuationFailure !== undefined && !failures.includes(continuationFailure))
+      failures.push(continuationFailure);
+    continuationFailure = undefined;
+    if (failures.length)
+      throw failures.length === 1
+        ? failures[0]
+        : new AggregateError(failures, failures.map(detailOf).join("\n"));
+    return outcome;
+  }
+
+  let finalFailure: unknown;
+  try {
+    await run();
+  } catch (error) {
+    if (!fatalDetail) {
+      finalFailure = error;
+    }
+    process.exitCode = fatalDetail ? 1 : failureCode;
+  } finally {
+    try {
+      await close();
+    } catch (error) {
+      process.exitCode ||= 1;
+      if (!fatalDetail && finalFailure !== error)
+        finalFailure =
+          finalFailure === undefined
+            ? error
+            : new AggregateError(
+                [finalFailure, error],
+                `${detailOf(finalFailure)}\nShutdown failed: ${detailOf(error)}`,
+              );
+    }
+  }
+  if (!fatalDetail) {
+    if (interruption) {
+      const error = new Error(`Run interrupted by ${interruption.signal}`);
+      finalFailure =
+        finalFailure === undefined
+          ? error
+          : new AggregateError(
+              [finalFailure, error],
+              `${detailOf(finalFailure)}\n${error.message}`,
+            );
+      process.exitCode = interruption.code;
+    }
+    if (finalFailure !== undefined) {
+      if (!rpc && failureCode === 1 && args.json)
+        printSummary({
+          ok: false,
+          error: detailOf(finalFailure),
+          sessionFile,
+          tasks: sessions.runs(),
+        });
+      else
+        console.error(
+          failureCode === 2 ? detailOf(finalFailure) : `request failed: ${detailOf(finalFailure)}`,
+        );
+    } else emitResult?.();
+  }
+
+  function summarize(
+    events: AgentEvent[],
+    startIndex: number,
+    text: string,
+    outcome: Awaited<ReturnType<Agent["prompt"]>>,
+    file: string,
+    model: string,
+  ) {
+    let steps = 0;
+    let requests = 0;
+    let toolCalls = 0;
+    for (const e of events) {
+      if (e.type === "request" || e.type === "model/operation") requests++;
+      if (e.type === "assistant/message") {
+        steps++;
+        toolCalls += e.toolCalls.length;
+      }
+    }
+    const totals = usageTotals(
+      events,
+      (model) =>
+        runtime.settings.priceFor?.(
+          model === runtime.choice.model ? `${runtime.choice.providerName}/${model}` : model,
+        ),
+      startIndex,
+    );
+    let actual: Extract<AgentEvent, { type: "request" }> | undefined;
+    for (let index = events.length - 1; index >= 0; index--) {
+      const event = events[index];
+      if (
+        event?.type === "request" &&
+        event.reason !== "compaction" &&
+        event.reason !== "branch-summary"
+      ) {
+        actual = event;
+        break;
+      }
+    }
+    return {
+      ok: true,
+      model: actual?.type === "request" ? actual.model : model,
+      ...(actual?.type === "request" && actual.provider && { provider: actual.provider }),
+      ...(actual?.type === "request" &&
+        actual.selectedModel && { selectedModel: actual.selectedModel }),
+      outcome: typeof outcome === "string" ? outcome : `stopped:${outcome.stopped}`,
+      steps,
+      requests,
+      toolCalls,
+      retries: events.filter((e) => e.type === "retry").length,
+      compactions: events.filter((e) => e.type === "compaction").length,
+      usage: {
+        inputTokens: totals.inputTokens,
+        outputTokens: totals.outputTokens,
+        cacheReadTokens: totals.cacheReadTokens,
+        cacheWriteTokens: totals.cacheWriteTokens,
+      },
+      ...(args.showCostEstimate &&
+        totals.cost !== undefined && {
+          estimatedCostUsd: Number(totals.cost.toFixed(6)),
+        }),
+      ...(args.showCostEstimate &&
+        totals.knownCost !== undefined && {
+          knownEstimatedCostUsd: Number(totals.knownCost.toFixed(6)),
+        }),
+      ...(args.showCostEstimate && { estimatedCostStatus: totals.costStatus }),
+      text,
+      sessionFile: file,
+      tasks: sessions.runs(),
+    };
+  }
+}
+
+/** 仅 CLI 的 RPC 入口接管全局 stdout；子进程内的 console 和直接 write 都不会破坏协议帧。 */
+function rpcOutput(): Writable {
+  const raw = process.stdout.write.bind(process.stdout);
+  process.stdout.write = process.stderr.write.bind(process.stderr);
+  const wire = new Writable({
+    write(chunk: Buffer, _encoding, callback) {
+      raw(chunk, callback);
+    },
+  });
+  // 客户端断开读端时，Node 同时通知写回调和底层 stdout。统一走协议收尾。
+  process.stdout.on("error", (error) => wire.destroy(error));
+  return wire;
+}

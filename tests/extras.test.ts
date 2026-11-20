@@ -16,6 +16,7 @@ import {
   finishResponsesAcc,
   newResponsesAcc,
 } from "../src/providers/openai-responses.js";
+import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
 
@@ -94,7 +95,7 @@ describe("raw 缺省开;/raw N;/tools", () => {
       parameters: Type.Object({ text: Type.String() }),
       concurrency: "parallel",
       async execute(a) {
-        return a.text;
+        return textResult(a.text);
       },
     });
     const provider: Provider = {

@@ -3,27 +3,39 @@ import { ValueErrorType } from "@sinclair/typebox/errors";
 import { Value } from "@sinclair/typebox/value";
 import type { ToolOutput } from "./exchange.js";
 import { jsonSnapshot } from "./json-snapshot.js";
+import type { ResolvedModel } from "./model.js";
+import type { ToolExecutionResult } from "./tool-execution.js";
+import type { ToolContent, ToolResult } from "./tool-result.js";
+import { cloneToolValue, convertToolValue } from "./tool-values.js";
 
 /**
  * 可执行工具:ToolDef(wire 层纯描述)加 execute。
- * 契约:返回纯文本;失败一律 throw,由循环捕获转成 tool/result{isError:true}。
+ * 契约:返回一个有序富结果;可明确返回isError,抛错也由执行器转为错误结果。
  * ctx.signal 必须被长任务工具响应,否则即时打断到不了子进程。
  */
 export type ToolContext = {
   signal: AbortSignal;
+  /** 产出本批工具调用的实际模型与强度,不读取宿主当前选择。 */
+  model?: ResolvedModel;
   /** 本次调用在模型响应里的 id;工具据此把自己派生的东西(如子 agent 会话)关联回调用行。 */
   callId?: string;
+  /** 原助手事件的精确坐标;同一会话可能复用callId。 */
+  callEvent?: number;
+  /** 宿主绑定的间接调用入口;离开本次execute后失效,可选signal只能收紧父取消。 */
+  invokeTool?: (name: string, args: unknown, signal?: AbortSignal) => Promise<ToolExecutionResult>;
   /** 在截断、转义、格式转换之前写入实际输出;不改变工具的读取与执行范围。 */
   output?: ToolOutput;
 };
 
 /** 本地等待结束不等于外部执行失败。适配器仅在缺少结果证据时抛出。 */
 export class ToolOutcomeUnknownError extends Error {
-  constructor(reason: string, options?: ErrorOptions) {
+  readonly partial: ToolContent[] | undefined;
+  constructor(reason: string, options?: ErrorOptions & { partial?: ToolContent[] }) {
     super(
       `Execution outcome unknown: ${reason}\nThe tool may have produced side effects or may still be running. No automatic retry was performed. Check the actual state before deciding whether to retry or continue, using the existing tool permissions.`,
       options,
     );
+    this.partial = options?.partial;
   }
 }
 
@@ -57,14 +69,27 @@ export function described(parts: DescriptionParts): {
   return { describe: parts, description: composeDescription(parts, "explain") };
 }
 
+export type ToolExposure = "direct" | "deferred" | "codemode" | "hidden";
+export type ToolNamespace = { name: string; description?: string; instructions?: string };
+
 export type Tool<S extends TSchema = TSchema> = {
   name: string;
   description: string;
+  /** 缺省 direct;只影响模型声明,不扩大宿主已有工具许可。 */
+  exposure?: ToolExposure;
+  /** 检索元数据,不作为额外模型提示段。 */
+  namespace?: ToolNamespace;
   /** 分段的描述;给了它,风格槽按层拼接,description 只是缺省档(explain)的拼接结果。 */
   describe?: DescriptionParts;
   /** TypeBox schema,本身就是 JSON Schema 对象,原样进 wire 请求。 */
   parameters: S;
-  execute(args: Static<S>, ctx: ToolContext): Promise<string>;
+  /** 程序返回值的描述,不增加执行期强制输出校验。 */
+  outputSchema?: TSchema;
+  /** 只允许模型直接调用,脚本目录和间接gateway均不可调用。 */
+  modelOnly?: boolean;
+  /** 协调器等待子调用时不占宿主工具执行锁。 */
+  coordinator?: boolean;
+  execute(args: Static<S>, ctx: ToolContext): Promise<ToolResult>;
   /**
    * 并行安全声明:parallel = 与同批其它并行安全的调用可同时跑(只读工具);
    * 缺省 sequential = 必须独占(写文件、跑命令)。只在执行槽选了并行策略时有意义。
@@ -108,7 +133,7 @@ export function validateArgs(schema: TSchema, raw: unknown): ValidationResult {
   const rawErrors = [...Value.Errors(schema, raw)];
   const arrayMismatch = rawErrors.some((error) => error.type === ValueErrorType.Array);
   // Clone:raw 已作为事件入日志,Convert 不许碰历史。
-  const converted = arrayMismatch ? raw : Value.Convert(schema, Value.Clone(raw));
+  const converted = arrayMismatch ? raw : convertToolValue(schema, cloneToolValue(raw));
   if (Value.Check(schema, converted)) return { ok: true, value: converted };
 
   const lines = (arrayMismatch ? rawErrors : [...Value.Errors(schema, converted)]).map(

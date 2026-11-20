@@ -1,6 +1,15 @@
 // Agent 组成的说明数据。终端与未来客户端共用;不执行策略,不保存另一份运行状态。
 import type { Preset } from "./config.js";
-import { defaultPreset, getSetting, SETTINGS, type SettingDef, setSetting } from "./settings.js";
+import {
+  defaultPreset,
+  getSetting,
+  MCP_EXPOSURE_LABELS,
+  type McpExposure,
+  PRESET_SETTINGS,
+  SETTING_GROUPS,
+  type SettingDef,
+  setSetting,
+} from "./settings.js";
 import { STATUS_STYLES } from "./status-bar.js";
 
 export type SetupSection = {
@@ -11,104 +20,98 @@ export type SetupSection = {
   action?: { label: string; command: string };
 };
 
-export const SETUP_SECTIONS: readonly SetupSection[] = [
-  {
-    id: "model",
-    title: "Model",
-    description: "The model that reasons and chooses actions.",
-    keys: ["model", "effort"],
-    action: { label: "Manage provider login", command: "/login" },
-  },
-  {
-    id: "instructions",
-    title: "Instructions & memory",
-    description: "What the model is told before the conversation.",
-    keys: [
-      "prompt.sections",
-      "prompt.instructionsAs",
-      "prompt.memory",
-      "prompt.skills.mode",
-      "prompt.skills.sources",
-      "prompt.skills.include",
-      "prompt.skills.load",
-    ],
-    action: { label: "Inspect current context", command: "/inspect context" },
-  },
-  {
-    id: "tools",
-    title: "Tools & delegation",
-    description: "What the model can do, and how each tool is described.",
-    keys: [
-      "tools.disable",
-      "toolPrompts",
-      "plan",
-      "subagent",
-      "subagents.maxSteps",
-      "subagents.depth",
-      "mcpReconnect",
-    ],
-    action: { label: "Inspect tool definitions", command: "/inspect tools" },
-  },
-  {
-    id: "context",
-    title: "Context management",
-    description: "When history is shortened and what is preserved.",
-    keys: [
-      "compaction",
-      "compactionTrigger",
-      "compactionRatio",
-      "compactionReserve",
-      "preservation",
-      "compactionPrompt",
-      "compactionMaxTokens",
-      "compactionAcceptance",
-      "planReminder",
-    ],
-    action: { label: "Open context workbench", command: "/inspect context" },
-  },
-  {
-    id: "execution",
-    title: "Execution & control",
-    description: "How calls run, when you can steer, and when approval is needed.",
-    keys: [
-      "approve",
-      "execution",
-      "steering",
-      "maxSteps",
-      "facts.repeats",
-      "facts.slow",
-      "facts.date",
-    ],
-    action: { label: "Inspect approval rules", command: "/set approve" },
-  },
-  {
-    id: "display",
-    title: "Display & notifications",
-    description: "How work appears on screen. These choices do not change model context.",
-    keys: [
-      "screen",
-      "statusStyle",
-      "statusWidgets",
-      "fold",
-      "foldLines",
-      "foldSteps",
-      "results",
-      "showCostEstimate",
-      "notify",
-      "checkUpdates",
-    ],
-  },
-  {
-    id: "recording",
-    title: "Drafts & input saving",
-    description: "Save unsent work locally. API and tool recording is separate and stays enabled.",
-    keys: ["saveInputs"],
-    action: { label: "Open request inspector", command: "/inspect requests" },
-  },
-];
+export const SETUP_SECTIONS: readonly SetupSection[] = SETTING_GROUPS.map((group) => ({
+  ...group,
+  keys: PRESET_SETTINGS.filter((def) => def.group === group.id).map((def) => def.key),
+}));
 
 type Guide = { title: string; effect: string; reason: string; example?: string };
 export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
+  "codemode.availability": {
+    title: "Code execution",
+    effect:
+      "Auto enables code when allowed tools request code-mode exposure. On always enables it. Off leaves it unavailable. Changes apply on the next start.",
+    reason:
+      "Scripts call the same approved tools. The worker has no direct filesystem, network, provider, or credential access.",
+  },
+  "codemode.mode": {
+    title: "Code tool declarations",
+    effect:
+      "On keeps direct tools alongside code. Only routes ordinary tools through code while keeping model-only entry tools.",
+    reason:
+      "Only reduces direct tool declarations. It does not expand the tools available to scripts.",
+  },
+  "codemode.store": {
+    title: "Code saved data",
+    effect:
+      "Branch preserves successful store/load JSON across scripts, compaction and restart on the selected route. Ephemeral keeps data within one script. Applies on the next start.",
+    reason:
+      "Saved changes use the original session journal. Concurrent scripts read separate snapshots; the last committed change wins for the same key. This is not transactional storage.",
+  },
+  "codemode.memoryLimitMiB": {
+    title: "Code worker memory",
+    effect: "Caps each worker's QuickJS heap in MiB. Applies on the next start.",
+    reason: "Bounds script memory while host tools keep their own resource limits.",
+  },
+  "codemode.timeoutMs": {
+    title: "Code deadline",
+    effect:
+      "Sets the default script deadline in milliseconds. Zero allows unlimited execution time. A script may set a deadline; a configured finite limit remains the cap.",
+    reason: "A finite deadline bounds work. Cancellation also stops CPU execution in the worker.",
+  },
+  "codemode.maxWorkers": {
+    title: "Concurrent code workers",
+    effect:
+      "Caps simultaneous code workers across the process. Additional runs wait for a slot. Applies on the next start.",
+    reason: "A shared cap bounds CPU and memory use across main and child sessions.",
+  },
+  "codemode.queueTimeoutMs": {
+    title: "Code worker queue timeout",
+    effect: "Bounds the wait for a worker slot in milliseconds. Applies on the next start.",
+    reason: "Stops a queued run from waiting indefinitely when workers remain occupied.",
+  },
+  "codemode.maxOutputTokens": {
+    title: "Code output budget",
+    effect:
+      "Sets the default token budget for explicit script output. Scripts can request a different output budget.",
+    reason:
+      "Tools return complete runtime values to scripts. Explicit output determines what reaches model context.",
+  },
+  "codemode.inlineBudget": {
+    title: "Inline code tool declarations",
+    effect:
+      "Sets the estimated token budget for tool declarations in the code description. Other tools remain discoverable.",
+    reason:
+      "A smaller declaration keeps model requests compact while preserving runtime discovery.",
+  },
+  extensionDiscovery: {
+    title: "Automatic extensions",
+    effect:
+      "Selects personal and project extensions, personal extensions only, or no automatic extensions for future session preparation. Explicitly selected modules remain enabled.",
+    reason:
+      "Project modules require approval for the exact session directory before their flag definitions or code are loaded. Remembered approval permits future versions in that directory; parent directory approval is not inherited.",
+  },
+  extensionOptions: {
+    title: "Extension flag defaults",
+    effect:
+      "Stores boolean and string flag values under each extension module path. Command-line flags override configured values; a declaration default applies when neither is set. Changes apply on the next start.",
+    reason:
+      "Keeping values with their extension source prevents one extension from reading another extension's options. Loaded declarations validate flag names and types before the factory runs.",
+    example: '{"./extension.mjs":{"enabled":false,"label":"review"}}',
+  },
+  lifecycleErrorPolicy: {
+    title: "Session operation check errors",
+    effect:
+      "Continue reports a failed before-operation handler and runs the remaining checks. Stop rejects the operation on an error. An explicit veto, cancellation or an inactive session always stops.",
+    reason:
+      "Continue keeps an optional check failure from blocking navigation. Choose Stop when every check must succeed. Each operation keeps its starting policy.",
+  },
+  inputErrorPolicy: {
+    title: "Input handler errors",
+    effect:
+      "Stop keeps the unsent draft. Continue reports a failed handler and runs the remaining handlers with the last successful text. Cancellation or an inactive session always stops preparation.",
+    reason: "Stop is the default. Each preparation keeps the policy selected when it started.",
+  },
   saveInputs: {
     title: "Save unsent inputs",
     effect:
@@ -131,7 +134,7 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
   effort: {
     title: "Reasoning effort",
     effect:
-      "Requests a reasoning level from the selected model. Supported levels depend on that model.",
+      "Requests a reasoning level for ordinary turns and built-in summary calls. Unset follows provider settings. Supported levels depend on the model.",
     reason:
       "Leave effort unset to use the model's default. More effort can cost more time and tokens; quality must be compared on your tasks.",
   },
@@ -165,7 +168,7 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
       "Manual: /review check this patch. Auto: ask to review the patch; the model decides whether to load review.",
   },
   "prompt.skills.sources": {
-    title: "Skill sources",
+    title: "Skill discovery",
     effect:
       "Choose which directories are scanned for manual commands and automatic catalogs. Add or remove custom directories. Direct <name>/SKILL.md only; first name wins.",
     reason:
@@ -218,6 +221,23 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     reason:
       "Off initially. Delegation adds model calls and coordination; enable it when your task benefits from independent work.",
   },
+  "subagents.completion": {
+    title: "Background completion",
+    effect:
+      "Continue processes completed background reports when the parent is naturally idle. Notify shows results without starting a parent reply. Stops, step limits, inactive sessions and unrelated routes still block automatic continuation.",
+    reason:
+      "Continue finishes delegated work without another prompt. Notify gives you control over the next model request and its cost.",
+    example:
+      "Delegate a review in the background. Continue can summarize the finished review; Notify waits for your next action.",
+  },
+  "subagents.maxConcurrent": {
+    title: "Concurrent child runs",
+    effect:
+      "Limits active child runs across this session tree, including preparation, cleanup and resumed runs. Full capacity refuses new work. Lowering the limit leaves existing work running.",
+    reason:
+      "A shared limit bounds parallel model and tool work without adding a waiting queue. Increase it when more independent tasks should run at once.",
+    example: "At 4, a fifth child is refused until an existing run has finished cleanup.",
+  },
   "subagents.maxSteps": {
     title: "Child step limit",
     effect:
@@ -237,12 +257,12 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
   },
   compaction: {
     example:
-      "A command returned 2,000 lines. Clear replaces old output in model context with a placeholder; the original remains in the session. Summary uses a model call to condense older history.",
+      "An older tool result has 6,000 characters and an exception near the end. Model summary receives the full visible result; Structured summary receives only its first 2,000 characters. Clear removes older result text. Pipeline summarizes only if clearing is not enough. The original log stays complete.",
     title: "Compaction method",
     effect:
-      "Summary replaces older history in context with model-written text. Clear replaces old tool output with placeholders. Pipeline clears first, then summarizes if needed. Original events remain available.",
+      "Native uses the standalone Responses /responses/compact endpoint and retains its complete window. Its total size stays unknown until ordinary usage is available; text templates and generation settings do not control it. Model summary uses one request, keeps the first user message and sends covered visible tool text without an extra prefix limit. Structured summary sends only the first 2,000 characters per old tool result, using separate history/update and active-turn checkpoints with up to two requests; the first user message can be summarized. Clear replaces old tool output with placeholders. Pipeline clears first, then uses Model summary if needed. Original events remain available.",
     reason:
-      "Summary can retain intent beyond raw tool output, but is lossy. Inspect the original and summary to judge what survived.",
+      "Full tool text costs more input tokens and may exceed the model window. A fixed prefix limit saves input but can remove a critical exception before the summarizer sees it. Both summary methods are lossy. Inspect the original and summary to judge what survived.",
   },
   compactionTrigger: {
     title: "Compaction trigger",
@@ -250,6 +270,13 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
       "Automatic runs past the threshold. Manual waits for /compact. Remind shows a notice. Overflow recovery can compact in all three modes.",
     reason:
       "Automatic keeps long conversations moving without requiring you to watch the budget. Manual gives you direct timing control.",
+  },
+  compactionTiming: {
+    title: "Automatic check timing",
+    effect:
+      "Automatic checks always run before requests. The default also checks after a naturally completed turn with no delivered message waiting. Manual and Notify only keep their existing behavior. Cancelled, length-limited and step-limited turns do not start this extra check.",
+    reason:
+      "Checking after completion prepares the next turn sooner and may add a summary request. A failed summary preserves the completed answer and does not run it again. Choose Before requests only to defer the check until another request.",
   },
   compactionRatio: {
     title: "Early compaction ratio",
@@ -281,18 +308,27 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     effect:
       "The instruction sent with older history to produce a continuation summary. Choose a built-in template or a UTF-8 .md file. Details show the full text.",
     reason:
-      "A concise handoff costs fewer tokens; structured sections can retain more task state. Neither guarantees that every detail survives. Applies to Summary and Pipeline.",
+      "A concise handoff costs fewer tokens; structured sections can retain more task state. Neither guarantees that every detail survives. Applies to Model summary, Structured summary and Pipeline.",
     example:
-      "Choose Pi checkpoint for six sections, Codex handoff for brief content guidance, or ./summary.md for your own instruction and format.",
+      "Choose Structured checkpoint for six sections, Codex handoff for brief content guidance, or ./summary.md for your own instructions. Structured summary uses separate built-in initial, update and active-turn instructions; a custom template replaces all three.",
   },
   compactionMaxTokens: {
     title: "Summary output limit",
     effect:
-      "Overrides the output token limit only for summary calls. Zero uses the provider configuration. The request inspector shows the actual limit sent.",
+      "Overrides the output token limit only for summary calls. Zero uses the provider configuration. The request inspector shows the actual limit sent. Summary calls inherit the current session reasoning effort; leaving it unset does not disable thinking.",
     reason:
       "A larger allowance can retain more detail but consumes context and generation time. Choose a limit supported by your model. Truncated responses are never applied.",
     example:
-      "13,107 is the Pi reference allowance. It is independent of context reserve. Ordinary replies keep their existing limit.",
+      "The Checkpoint template composition allows 13,107 output tokens. Structured summary uses the provider limit by default. This setting is independent of context reserve. Ordinary replies keep their existing limit.",
+  },
+  compactionAppendCallPaths: {
+    title: "Append file-call paths",
+    effect:
+      "Adds the covered read and write/edit call paths after the model's summary. Off by default. Applies to Model summary and Pipeline only; Structured summary always keeps its cumulative inventory.",
+    reason:
+      "Off saves space and lets the summary retain important paths. The model may omit a path. On lists all referenced paths from original call arguments, including denied or unresolved calls; it does not prove execution success.",
+    example:
+      "After reading src/pay.ts and 60 diagnostic logs, Off keeps the model's summary as returned. On also appends the full call-path list. Changes affect the next compaction, not an existing summary. Original history stays in the session log.",
   },
   compactionAcceptance: {
     title: "Summary application",
@@ -340,6 +376,20 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     example:
       "20 permits up to 20 loop steps in one turn; none removes the cap. A response containing three tool calls still counts as one step.",
   },
+  steeringMode: {
+    title: "Steering batch size",
+    effect:
+      "One at a time delivers one eligible steering message per boundary. All delivers the eligible steering messages together. Follow-ups have their own batch size.",
+    reason:
+      "One at a time gives each new instruction a model response before the next one. All combines queued instructions in one request.",
+  },
+  followUpMode: {
+    title: "Follow-up batch size",
+    effect:
+      "One at a time delivers one eligible follow-up after the current response. All delivers the eligible follow-ups together. Paused inputs remain paused.",
+    reason:
+      "One at a time preserves separate responses to queued follow-ups. All combines their requirements in one request.",
+  },
   "facts.repeats": {
     title: "Repeated-error note",
     effect:
@@ -379,6 +429,14 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     title: "Expanded recent steps",
     effect: "Older requests fold to one line. Zero keeps all steps expanded.",
     reason: "Keep the newest three steps open while preserving access to earlier work.",
+  },
+  externalEditor: {
+    title: "External draft editor",
+    effect:
+      "Ctrl+G opens the current draft in this editor. Saving and exiting returns its text to the input box.",
+    reason:
+      "Leave the command empty to use VISUAL or EDITOR. Set it here to choose a different editor for Clarook.",
+    example: "code --wait",
   },
   statusStyle: {
     title: "Status-bar style",
@@ -437,6 +495,9 @@ export function setupGuide(def: SettingDef): Guide {
 
 /** 展示名称只用于 UI;配置与命令仍使用同一组稳定的键和值。 */
 export function setupValue(def: SettingDef, value: unknown): string {
+  if (def.target === "mcp-server" && def.field === "exposure")
+    return MCP_EXPOSURE_LABELS[value as McpExposure] ?? String(value);
+  if (def.key === "codemode.timeoutMs" && value === 0) return "No deadline";
   if (def.key === "compactionRatio")
     return value ? `${Math.round(Number(value) * 1000) / 10}% of window` : "Off";
   if (def.key === "prompt.skills.sources") {
@@ -451,6 +512,7 @@ export function setupValue(def: SettingDef, value: unknown): string {
   if (def.key === "subagents.depth") return `${value} generation${value === 1 ? "" : "s"}`;
   if (def.key === "preservation" && value === undefined) return "Automatic";
   if (def.key === "effort" && value === undefined) return "Model default";
+  if (def.key === "compactionMaxTokens" && value === 0) return "Provider default";
   if (def.key === "prompt.skills.include" && value === "all") return "All (including new skills)";
   if (def.key === "statusWidgets") return `${Array.isArray(value) ? value.length : 0} shown`;
   if (def.key === "statusStyle")
@@ -462,15 +524,26 @@ export function setupValue(def: SettingDef, value: unknown): string {
       ] ?? String(value)
     );
   const labels: Record<string, Record<string, string>> = {
+    extensionDiscovery: { all: "Personal and project", user: "Personal only", off: "Disabled" },
+    "codemode.availability": { auto: "Automatic", on: "Enabled", off: "Disabled" },
+    "codemode.mode": { on: "Alongside direct tools", only: "Code only" },
+    "codemode.store": { branch: "Save on this branch", ephemeral: "This script only" },
     "prompt.skills.mode": { manual: "Manual", auto: "Automatic" },
     compaction: {
       llm: "Model summary",
       clear: "Clear tool results",
       pipeline: "Clear then summarize",
+      summary: "Structured summary",
+    },
+    compactionTiming: {
+      "before-and-after-turn": "Before requests and after turns",
+      "before-request": "Before requests only",
     },
     compactionTrigger: { threshold: "Automatic", manual: "Manual", remind: "Notify only" },
     execution: { sequential: "One at a time", parallel: "Parallel safe calls" },
     steering: { step: "After each step", turn: "After the turn" },
+    steeringMode: { "one-at-a-time": "One at a time", all: "All eligible messages" },
+    followUpMode: { "one-at-a-time": "One at a time", all: "All eligible messages" },
     toolPrompts: { brief: "Brief", explain: "With guidance", rules: "With strict rules" },
     screen: { alt: "Alternate screen", main: "Terminal scrollback" },
   };
@@ -512,6 +585,7 @@ export function setupSnapshot(
 ): Preset {
   let preset: Preset = {};
   for (const def of defs) {
+    if (def.target !== "preset") continue;
     const value = read(def);
     // JSON 会丢弃 undefined;快照要保留“无限制/自动”,不能在下次启动继承后来改的 defaults。
     preset = setSetting(
@@ -526,7 +600,7 @@ export function setupSnapshot(
 /** 方案替换登记的设置,未纳入组装界面的配置细节继续保留。 */
 export function replaceSetup(base: Preset | undefined, values: Preset): Preset {
   let remaining = base ?? {};
-  for (const def of SETTINGS) remaining = setSetting(remaining, def.key, undefined);
+  for (const def of PRESET_SETTINGS) remaining = setSetting(remaining, def.key, undefined);
   return mergeSetup(remaining, mergeSetup(defaultPreset(), values));
 }
 

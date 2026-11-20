@@ -1,16 +1,18 @@
 // 比较只解释已有证据,不准备请求、不推断服务端缓存,也不改变 adapter 的回传规则。
 import { isDeepStrictEqual } from "node:util";
 import type { AgentEvent } from "../src/events.js";
-import { type Message, requestMessages } from "../src/messages.js";
-import type { ToolDef } from "../src/provider.js";
+import { type Message, requestInput } from "../src/messages.js";
+import type { NativeWindow, ToolDef } from "../src/provider.js";
 import { type SystemPrompt, systemAt, systemParts, systemText } from "../src/system-prompt.js";
 import { modelToolDefinitions, toolDefinitionsForRequest } from "../src/tool-definitions.js";
+import { contentBlocks, contentText } from "../src/tool-result.js";
 
 export type ChangeStatus = "same" | "changed" | "unknown";
 
 export type InputSnapshot = {
   origin: "recorded-input" | "history-projection" | "current-candidate";
   messages: readonly Message[];
+  native?: NativeWindow;
   /** 未提供表示缺证据;显式 undefined 表示已知没有 system 文档。 */
   system?: SystemPrompt | undefined;
   tools?: readonly ToolDef[] | undefined;
@@ -24,6 +26,7 @@ export type TextDifference = {
   oldChars: number;
   newChars: number;
   section?: { name: string; char: number };
+  block?: number;
 };
 
 export type InputComparison = {
@@ -40,20 +43,37 @@ export type InputComparison = {
 export function requestSnapshot(
   events: readonly AgentEvent[],
   index: number,
-  saved?: { messages: readonly Message[]; tools: readonly ToolDef[] },
+  provided?: { messages: readonly Message[]; native?: NativeWindow } & (
+    | { origin: "recorded-input"; tools: readonly ToolDef[] }
+    | { origin: "history-projection" }
+  ),
   wire?: InputSnapshot["wire"],
 ): InputSnapshot {
   const request = events[index];
+  const input = provided ?? requestInput(events, index);
   return {
-    origin: saved ? "recorded-input" : "history-projection",
-    messages: saved?.messages ?? requestMessages(events, index),
+    origin: provided?.origin ?? "history-projection",
+    messages: input.messages,
+    ...(input.native && { native: input.native }),
     ...(request?.type === "request" && {
       model: request.model,
       system: systemAt(events, request.body?.prefixEvents ?? index),
-      tools: saved?.tools ?? toolDefinitionsForRequest(events, index),
+      tools:
+        provided?.origin === "recorded-input"
+          ? provided.tools
+          : toolDefinitionsForRequest(events, index),
     }),
     ...(wire && { wire }),
   };
+}
+
+/** 保留文字块的原位置,避免把图片变化误记为文字差异。 */
+function readableContent(message: Message): unknown {
+  return message.role === "tool"
+    ? contentBlocks(message.content).flatMap((block, index) =>
+        block.type === "text" ? [{ block: index, text: block.text }] : [],
+      )
+    : message.content;
 }
 
 /** 可读正文与调用参数的比较;来源标记、图片与私有回传状态另列,不能冒充 wire 等价。 */
@@ -64,7 +84,7 @@ function messageText(message: Message): unknown {
     case "tool":
       return {
         role: message.role,
-        content: message.content,
+        content: readableContent(message),
         name: message.name,
         callId: message.callId,
         isError: message.isError,
@@ -99,6 +119,11 @@ function replayState(message: Message): unknown {
       opaque: message.opaque,
     }),
     ...(message.role === "user" && { images: message.images }),
+    ...(message.role === "tool" && {
+      images: contentBlocks(message.content).flatMap((block, index) =>
+        block.type === "image" ? [{ block: index, image: block }] : [],
+      ),
+    }),
   };
 }
 
@@ -142,7 +167,8 @@ export function compareInputs(
           ? "same"
           : "changed",
     providerState: before
-      ? before.messages.every((message, i) => {
+      ? isDeepStrictEqual(before.native, after.native) &&
+        before.messages.every((message, i) => {
           const next = after.messages[i];
           return next && isDeepStrictEqual(replayState(message), replayState(next));
         })
@@ -154,10 +180,36 @@ export function compareInputs(
   if (!before) return result;
   const old = before.messages[sameMessages];
   const next = after.messages[sameMessages];
-  if (old && next && old.role === next.role && old.content !== next.content) {
+  if (
+    old &&
+    next &&
+    old.role === next.role &&
+    !isDeepStrictEqual(readableContent(old), readableContent(next))
+  ) {
+    let beforeText = contentText(old.content);
+    let afterText = contentText(next.content);
+    let block: number | undefined;
+    if (old.role === "tool" && next.role === "tool") {
+      const beforeBlocks = contentBlocks(old.content);
+      const afterBlocks = contentBlocks(next.content);
+      block = Array.from(
+        { length: Math.max(beforeBlocks.length, afterBlocks.length) },
+        (_, index) => index,
+      ).find(
+        (index) =>
+          (beforeBlocks[index]?.type === "text" || afterBlocks[index]?.type === "text") &&
+          !isDeepStrictEqual(beforeBlocks[index], afterBlocks[index]),
+      );
+      if (block !== undefined) {
+        const beforeBlock = beforeBlocks[block];
+        const afterBlock = afterBlocks[block];
+        beforeText = beforeBlock?.type === "text" ? beforeBlock.text : "";
+        afterText = afterBlock?.type === "text" ? afterBlock.text : "";
+      } else block = undefined;
+    }
     let sameChars = 0;
-    while (sameChars < Math.min(old.content.length, next.content.length)) {
-      if (old.content[sameChars] !== next.content[sameChars]) break;
+    while (sameChars < Math.min(beforeText.length, afterText.length)) {
+      if (beforeText[sameChars] !== afterText[sameChars]) break;
       sameChars++;
     }
     // 前后都能对应各自文档时,字符位置才有可信段身份;assemble 替换不能归给保存段。
@@ -168,8 +220,9 @@ export function compareInputs(
     result.text.first = {
       message: sameMessages,
       sameChars,
-      oldChars: old.content.length,
-      newChars: next.content.length,
+      oldChars: beforeText.length,
+      newChars: afterText.length,
+      ...(block !== undefined && { block }),
       ...(section && { section }),
     };
   }
@@ -198,7 +251,7 @@ export function compareInputs(
 }
 
 export function textDifferenceLabel(difference: TextDifference): string {
-  return `${difference.sameChars} of ${difference.oldChars} chars unchanged before first difference${difference.section ? ` · ${difference.section.name} char ${difference.section.char}` : ""}`;
+  return `${difference.sameChars} of ${difference.oldChars} chars unchanged before first difference${difference.section ? ` · ${difference.section.name} char ${difference.section.char}` : difference.block !== undefined ? ` · block ${difference.block + 1}` : ""}`;
 }
 
 /** 所有阅读入口共用范围说明,实际 usage 始终由调用方另行展示。 */

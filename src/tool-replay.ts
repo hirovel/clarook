@@ -1,11 +1,16 @@
 import { isDeepStrictEqual } from "node:util";
-import type { AgentEvent } from "./events.js";
+import { type AgentEvent, isConversationRequest } from "./events.js";
 import type { Composition, Message } from "./messages.js";
 import type { ToolDef } from "./provider.js";
 import { matchingToolDefinitions } from "./tool-definitions.js";
+import { recordedToolMessage } from "./tool-result.js";
 
 type BaseComposition = (upTo: number) => Composition;
-type Replay = { invalid: Set<number>; omittedAt: Map<number, number> };
+type Replay = {
+  invalid: Set<number>;
+  omittedAt: Map<number, number>;
+  recorded: { invalid: Set<number>; omitted: Set<number> };
+};
 
 /** 这里只识别回传物的种类;签名、模型与块编码仍归供应商。 */
 function signedOpaque(opaque: unknown): boolean {
@@ -21,7 +26,7 @@ function signed(message: Message): boolean {
 }
 
 function withoutSigned(message: Message): Message {
-  if (!signed(message) || message.role !== "assistant") return message;
+  if (!signed(message) || message.role !== "assistant") return recordedToolMessage(message);
   const clean = { ...message };
   delete clean.opaque;
   return clean;
@@ -55,7 +60,7 @@ export function applyToolOmissions(
 }
 
 /**
- * 只从已有工具声明与实际请求输入派生。内部只调用基准投影,不会递归重建资格。
+ * 从已有工具声明、实际请求输入和独立限制事实派生。内部只调用基准投影,不会递归重建资格。
  * 未解决的旧块清掉后,无 body 的稳定请求无需再重建历史输入。
  */
 export function toolReplay(
@@ -66,6 +71,7 @@ export function toolReplay(
   const invalid = new Set<number>();
   const unresolved = new Set<number>();
   const omittedAt = new Map<number, number>();
+  const recorded = { invalid: new Set<number>(), omitted: new Set<number>() };
   const sources: number[] = [];
   let definitions: readonly ToolDef[] | undefined;
   let lastKnown: readonly ToolDef[] | undefined;
@@ -87,17 +93,45 @@ export function toolReplay(
     if (!event) continue;
     if (event.type === "tools/snapshot") {
       change(event.tools);
+    } else if (event.type === "tools/replay") {
+      // 事实自身就是可携带的依据;不要求副本仍有原请求或生成目录,但不能引用未来/非签名来源。
+      if (!Array.isArray(event.invalid) || !Array.isArray(event.omitted))
+        throw new Error(`Invalid tools/replay sources at event #${index}`);
+      const declared = new Set(event.invalid);
+      if (event.omitted.some((source) => !declared.has(source)))
+        throw new Error(`Invalid tools/replay omitted sources at event #${index}`);
+      for (const source of event.invalid) {
+        const original = events[source];
+        if (
+          !Number.isInteger(source) ||
+          source >= index ||
+          original?.type !== "assistant/message" ||
+          !signedOpaque(original.opaque)
+        )
+          throw new Error(`Invalid tools/replay source #${source} at event #${index}`);
+        invalid.add(source);
+        if (!omittedAt.has(source)) unresolved.add(source);
+        recorded.invalid.add(source);
+      }
+      for (const source of event.omitted) {
+        if (!omittedAt.has(source)) omittedAt.set(source, index);
+        unresolved.delete(source);
+        recorded.omitted.add(source);
+      }
     } else if (event.type === "request") {
       dirty = false;
       producerKnown = false;
-      if (event.reason === "compaction") continue;
+      if (!isConversationRequest(event)) continue;
       if (event.tools.length === 0) change([]);
       else definitions = matchingToolDefinitions(event, definitions);
       producerKnown = definitions !== undefined;
       if (invalid.size === 0 || (!event.body && unresolved.size === 0)) continue;
       const standard = projected(index);
       const actual = event.body
-        ? [...projected(event.body.prefixEvents).messages, ...event.body.tail]
+        ? [
+            ...projected(event.body.prefixEvents).messages,
+            ...event.body.tail.map(recordedToolMessage),
+          ]
         : standard.messages;
       if (sameReplayShape(standard.messages, actual)) {
         for (let item = 0; item < actual.length; item++) {
@@ -141,7 +175,7 @@ export function toolReplay(
       }
     }
   }
-  return { invalid, omittedAt };
+  return { invalid, omittedAt, recorded };
 }
 
 /** 当前组装可改正文,但只能清掉与已知失效源相同的 Anthropic 回传物。 */

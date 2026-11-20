@@ -68,7 +68,7 @@ export class SessionInputs {
     const delivered = new Set(
       events.flatMap((e) => (e.type === "user/message" && e.inputId ? [e.inputId] : [])),
     );
-    this.state.pending = this.state.pending.filter((p) => !delivered.has(p.id));
+    this.state.pending = this.state.pending.filter((p) => !p.custom && !delivered.has(p.id));
     if (
       delivered.has(this.state.draft.id) ||
       this.state.pending.some((p) => p.id === this.state.draft.id)
@@ -107,11 +107,13 @@ export class SessionInputs {
     this.timer = setTimeout(() => this.saveQuietly(), 200);
   }
   setPending(pending: readonly PendingInput[]): void {
-    this.state.pending = pending.map((p) => ({
-      ...p,
-      ...(p.images && { images: p.images.map((image) => ({ ...image })) }),
-    }));
-    if (pending.some((p) => p.id === this.state.draft.id))
+    this.state.pending = pending
+      .filter((p) => !p.custom)
+      .map((p) => ({
+        ...p,
+        ...(p.images && { images: p.images.map((image) => ({ ...image })) }),
+      }));
+    if (this.state.pending.some((p) => p.id === this.state.draft.id))
       this.state.draft = { id: randomUUID(), text: "" };
     this.dirty = true;
     this.saveQuietly();

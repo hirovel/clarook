@@ -1,11 +1,16 @@
 // 开关登记表:配置模板的 defaults 就是它;命令行解析认得表里的每个键(防失步);打字形态与显示;来源判定。
+
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { applyPreset, parseCommonArgs } from "../cli/args.js";
+import { applyPreset, parseCommonArgs, settingsFromArgs } from "../cli/args.js";
 import { CONFIG_TEMPLATE, type KernelConfig, type Preset } from "../src/config.js";
 import {
   defaultPreset,
   formatSetting,
   getSetting,
+  MCP_SERVER_SETTINGS,
+  MCP_SERVER_TEMPLATE,
+  PRESET_SETTINGS,
   parseSetting,
   SETTINGS,
   setSetting,
@@ -22,31 +27,67 @@ const config = (defaults: Preset): KernelConfig => ({
 describe("开关登记表", () => {
   it("模板的 defaults 从表生成;每个键唯一;每组都有开关", () => {
     expect(CONFIG_TEMPLATE.defaults).toEqual(defaultPreset());
+    expect(defaultPreset()).toMatchObject({ compaction: "summary", compactionMaxTokens: 0 });
+    expect(parseCommonArgs([]).compaction).toBe("summary");
+    expect(defaultPreset().inputErrorPolicy).toBe("stop");
+    expect(defaultPreset().lifecycleErrorPolicy).toBe("continue");
+    expect(defaultPreset().steeringMode).toBe("one-at-a-time");
+    expect(defaultPreset().followUpMode).toBe("one-at-a-time");
+    expect(defaultPreset().extensionDiscovery).toBe("all");
+    expect(parseCommonArgs(["--extension-discovery", "user"]).extensionDiscovery).toBe("user");
+    expect(() => parseCommonArgs(["--extension-discovery", "project"])).toThrow();
+    expect(parseCommonArgs(["--lifecycle-error-policy", "stop"]).lifecycleErrorPolicy).toBe("stop");
+    expect(() => parseCommonArgs(["--lifecycle-error-policy", "ignore"])).toThrow(
+      "accepts stop or continue",
+    );
+    expect(parseCommonArgs(["--input-error-policy", "continue"]).inputErrorPolicy).toBe("continue");
+    expect(() => parseCommonArgs(["--input-error-policy", "ignore"])).toThrow(
+      "accepts stop or continue",
+    );
+    expect(applyPreset(parseCommonArgs([]), config({ compaction: "llm" })).compaction).toBe("llm");
+    expect(parseCommonArgs(["--compaction", "llm"]).compaction).toBe("llm");
     const keys = SETTINGS.map((s) => s.key);
     expect(new Set(keys).size).toBe(keys.length);
+    expect(getSetting(defaultPreset(), "compactionTiming")).toBe("before-and-after-turn");
+    expect(getSetting(defaultPreset(), "compactionAppendCallPaths")).toBe(false);
     expect(getSetting(defaultPreset(), "facts.repeats")).toBe(true);
     expect(getSetting(defaultPreset(), "prompt.skills.load")).toBe("read");
     expect(getSetting(defaultPreset(), "tools.disable")).toBeUndefined();
     expect(getSetting(defaultPreset(), "subagents.maxSteps")).toBeNull();
     expect(getSetting(defaultPreset(), "subagents.depth")).toBe(1);
+    expect(getSetting(defaultPreset(), "subagents.maxConcurrent")).toBe(20);
+    expect(getSetting(defaultPreset(), "subagents.completion")).toBe("continue");
+    expect(getSetting(defaultPreset(), "codemode.store")).toBe("branch");
   });
 
   it("命令行解析认得表里的每个键:写进 defaults 的非缺省值都到了参数里", () => {
     // 每个键给一个与内置不同的值,经 applyPreset 后必须能在 CommonArgs 里找到。
     const probe: Record<string, unknown> = {
+      "codemode.availability": "on",
+      "codemode.mode": "only",
+      "codemode.store": "ephemeral",
+      "codemode.memoryLimitMiB": 128,
+      "codemode.timeoutMs": 500,
+      "codemode.maxWorkers": 3,
+      "codemode.queueTimeoutMs": 400,
+      "codemode.maxOutputTokens": 5000,
+      "codemode.inlineBudget": 2000,
       screen: "main",
       fold: false,
       foldLines: 7,
       foldSteps: 9,
+      externalEditor: "vim -f",
       statusStyle: "tiles",
       statusWidgets: ["model", "queue"],
       showCostEstimate: true,
       results: { bash: "all" },
       compactionReserve: 12345,
       compactionRatio: 0.8,
+      compactionTiming: "before-request",
       compactionPrompt: "minimal",
       compactionMaxTokens: 0,
       compactionAcceptance: "smaller",
+      compactionAppendCallPaths: true,
       "facts.repeats": false,
       "facts.slow": false,
       "facts.date": false,
@@ -64,39 +105,54 @@ describe("开关登记表", () => {
       mcpReconnect: ["browser"],
       saveInputs: false,
       toolPrompts: "rules",
+      inputErrorPolicy: "continue",
+      lifecycleErrorPolicy: "stop",
+      extensionOptions: { [resolve("extension.mjs")]: { enabled: false, label: "review" } },
+      extensionDiscovery: "off",
       subagent: true,
       maxSteps: 42,
       "subagents.maxSteps": 12,
       "subagents.depth": 3,
+      "subagents.maxConcurrent": 4,
+      "subagents.completion": "notify",
       approve: "ask",
-      compaction: "clear",
+      compaction: "native",
       compactionTrigger: "manual",
       preservation: "tokens 5000",
       execution: "parallel",
       steering: "turn",
+      steeringMode: "all",
+      followUpMode: "all",
       notify: "off",
       checkUpdates: false,
       effort: "high",
       model: "p/m",
     };
-    for (const s of SETTINGS) expect(probe, `probe value for ${s.key}`).toHaveProperty(s.key);
+    for (const s of PRESET_SETTINGS)
+      expect(probe, `probe value for ${s.key}`).toHaveProperty(s.key);
     let defaults: Preset = {};
     for (const [k, v] of Object.entries(probe)) defaults = setSetting(defaults, k, v);
     const args = applyPreset(parseCommonArgs([]), config(defaults));
     const seen: Record<string, unknown> = {
+      ...Object.fromEntries(
+        Object.entries(args.codemode ?? {}).map(([key, value]) => [`codemode.${key}`, value]),
+      ),
       screen: args.screen,
       fold: args.fold,
       foldLines: args.foldLines,
       foldSteps: args.foldSteps,
+      externalEditor: args.externalEditor,
       statusStyle: args.statusStyle,
       statusWidgets: args.statusWidgets,
       showCostEstimate: args.showCostEstimate,
       results: args.results,
       compactionReserve: args.compactionReserve,
       compactionRatio: args.compactionRatio,
+      compactionTiming: args.compactionTiming,
       compactionPrompt: args.compactionPrompt,
       compactionMaxTokens: args.compactionMaxTokens,
       compactionAcceptance: args.compactionAcceptance,
+      compactionAppendCallPaths: args.compactionAppendCallPaths,
       "facts.repeats": args.facts?.repeats,
       "facts.slow": args.facts?.slow,
       "facts.date": args.facts?.date,
@@ -114,22 +170,38 @@ describe("开关登记表", () => {
       mcpReconnect: args.mcpReconnect,
       saveInputs: args.saveInputs,
       toolPrompts: args.toolPrompts,
+      inputErrorPolicy: args.inputErrorPolicy,
+      lifecycleErrorPolicy: args.lifecycleErrorPolicy,
+      extensionOptions: args.extensionOptions,
+      extensionDiscovery: args.extensionDiscovery,
       subagent: args.subagent,
       maxSteps: args.maxSteps,
       "subagents.maxSteps": args.subagentMaxSteps,
       "subagents.depth": args.subagentDepth,
+      "subagents.maxConcurrent": args.subagentMaxConcurrent,
+      "subagents.completion": args.subagentCompletion,
       approve: args.approve,
       compaction: args.compaction,
       compactionTrigger: args.compactionTrigger,
       preservation: args.preservation,
       execution: args.execution,
       steering: args.steering,
+      steeringMode: args.steeringMode,
+      followUpMode: args.followUpMode,
       notify: args.notify,
       checkUpdates: args.checkUpdates,
       effort: args.effort,
       model: args.model,
     };
-    for (const s of SETTINGS) expect(seen[s.key], s.key).toEqual(probe[s.key]);
+    for (const s of PRESET_SETTINGS) expect(seen[s.key], s.key).toEqual(probe[s.key]);
+    expect(
+      applyPreset(
+        parseCommonArgs(["--steering-mode", "one-at-a-time", "--follow-up-mode", "all"]),
+        config({ steeringMode: "all", followUpMode: "one-at-a-time" }),
+      ),
+    ).toMatchObject({ steeringMode: "one-at-a-time", followUpMode: "all" });
+    expect(() => parseCommonArgs(["--steering-mode", "batch"])).toThrow("steeringMode takes");
+    expect(() => parseCommonArgs(["--follow-up-mode", "batch"])).toThrow("followUpMode takes");
     const explicitLimits = applyPreset(
       parseCommonArgs([
         "--max-steps",
@@ -144,6 +216,13 @@ describe("开关登记表", () => {
     expect(explicitLimits.maxSteps).toBeUndefined();
     expect(explicitLimits).toMatchObject({ subagentMaxSteps: null, subagentDepth: 2 });
     expect(() => parseCommonArgs(["--max-steps", "0"])).toThrow("positive whole number");
+    expect(
+      parseCommonArgs(["--subagent-max-concurrent", "8", "--subagent-completion", "notify"]),
+    ).toMatchObject({ subagentMaxConcurrent: 8, subagentCompletion: "notify" });
+    expect(() => parseCommonArgs(["--subagent-max-concurrent", "0"])).toThrow(
+      "positive whole number",
+    );
+    expect(() => parseCommonArgs(["--subagent-completion", "auto"])).toThrow();
     expect(
       applyPreset(
         { ...parseCommonArgs([]), preset: "nested" },
@@ -179,28 +258,185 @@ describe("开关登记表", () => {
     expect(
       applyPreset(
         parseCommonArgs([
+          "--compaction-timing",
+          "before-and-after-turn",
           "--compaction-prompt",
           "codex",
           "--compaction-max-tokens",
           "0",
+          "--compaction-append-call-paths",
+          "false",
           "--compaction-acceptance",
           "complete",
         ]),
         config({
+          compactionTiming: "before-request",
           compactionPrompt: "zcode",
           compactionMaxTokens: 20000,
           compactionAcceptance: "reduced",
+          compactionAppendCallPaths: true,
         }),
       ),
     ).toMatchObject({
+      compactionTiming: "before-and-after-turn",
       compactionPrompt: "codex",
       compactionMaxTokens: 0,
       compactionAcceptance: "complete",
+      compactionAppendCallPaths: false,
     });
+    expect(() => parseCommonArgs(["--compaction-append-call-paths", "maybe"])).toThrow(
+      "compactionAppendCallPaths",
+    );
+    expect(
+      applyPreset(parseCommonArgs(["--preset", "without-paths"]), {
+        ...config({ compactionAppendCallPaths: true }),
+        presets: { "without-paths": { compactionAppendCallPaths: false } },
+      }).compactionAppendCallPaths,
+    ).toBe(false);
+    expect(() => parseCommonArgs(["--compaction-timing", "after-request"])).toThrow(
+      "compactionTiming",
+    );
+    expect(() =>
+      applyPreset(parseCommonArgs([]), config({ compactionTiming: "invalid" as never })),
+    ).toThrow("compactionTiming");
+    expect(
+      applyPreset(parseCommonArgs(["--preset", "before"]), {
+        ...config({ compactionTiming: "before-and-after-turn" }),
+        presets: { before: { compactionTiming: "before-request" } },
+      }).compactionTiming,
+    ).toBe("before-request");
     for (const value of [-0.1, 1, Number.NaN])
       expect(() => applyPreset(parseCommonArgs([]), config({ compactionRatio: value }))).toThrow(
         "compactionRatio",
       );
+  });
+
+  it("MCP动态目标经CLI校验原服务器字段,不进入defaults或会话方案", () => {
+    expect(PRESET_SETTINGS.length + MCP_SERVER_SETTINGS.length).toBe(SETTINGS.length);
+    const args = parseCommonArgs([
+      "--mcp-exposure",
+      "docs.v2=deferred",
+      "--mcp-tool-exposure",
+      'docs.v2={"read_*":"direct","delete_*":"hidden"}',
+      "--mcp-exposure",
+      "__proto__=hidden",
+      "--mcp-tool-exposure",
+      '__proto__={"__proto__":"direct"}',
+      "--mcp-exposure",
+      "constructor=direct",
+    ]);
+    for (const def of MCP_SERVER_SETTINGS) {
+      const expected =
+        def.field === "exposure" ? "deferred" : { "read_*": "direct", "delete_*": "hidden" };
+      expect(args.mcpOverrides?.["docs.v2"]?.[def.field], def.key).toEqual(expected);
+    }
+    expect(Object.hasOwn(args.mcpOverrides ?? {}, "__proto__")).toBe(true);
+    const prototypeServer = Object.getOwnPropertyDescriptor(args.mcpOverrides, "__proto__")?.value;
+    expect(prototypeServer).toEqual({
+      exposure: "hidden",
+      toolExposure: JSON.parse('{"__proto__":"direct"}'),
+    });
+    expect(args.mcpOverrides?.constructor).toEqual({ exposure: "direct" });
+    expect(Object.getPrototypeOf(args.mcpOverrides)).toBe(Object.prototype);
+    expect(Object.getPrototypeOf(prototypeServer.toolExposure)).toBe(Object.prototype);
+    expect(MCP_SERVER_TEMPLATE).toEqual({ exposure: "codemode", toolExposure: {} });
+    expect(parseCommonArgs(["--mcp-exposure", "docs=codemode"]).mcpOverrides?.docs?.exposure).toBe(
+      "codemode",
+    );
+    expect(defaultPreset()).not.toHaveProperty("mcp");
+    expect(settingsFromArgs(args)).not.toHaveProperty("mcp");
+    expect(applyPreset(args, config({})).mcpOverrides).toEqual(args.mcpOverrides);
+    for (const [flag, bad] of [
+      ["--mcp-exposure", ""],
+      ["--mcp-exposure", "=direct"],
+      ["--mcp-exposure", "docs="],
+      ["--mcp-exposure", "docs=codemode-deferred"],
+      ["--mcp-tool-exposure", 'docs={"read":"all"}'],
+      ["--mcp-tool-exposure", 'docs={" ":"hidden"}'],
+      ["--mcp-tool-exposure", "docs=null"],
+      ["--mcp-tool-exposure", "docs=[]"],
+      ["--mcp-tool-exposure", "docs={"],
+    ])
+      expect(() => parseCommonArgs([flag as string, bad as string])).toThrow();
+    expect(() => parseCommonArgs(["--mcp-exposure"])).toThrow("requires a value");
+    expect(
+      parseCommonArgs(["--mcp-tool-exposure", "docs={}"]).mcpOverrides?.docs?.toolExposure,
+    ).toEqual({});
+  });
+
+  it("代码设置逐字段继承,CLI覆盖且启动快照保留;资源边界在入口拒绝", () => {
+    const flags = [
+      "--codemode-availability",
+      "on",
+      "--codemode-mode",
+      "only",
+      "--codemode-store",
+      "ephemeral",
+      "--codemode-memory-limit-mib",
+      "128",
+      "--codemode-timeout-ms",
+      "0",
+      "--codemode-max-workers",
+      "3",
+      "--codemode-queue-timeout-ms",
+      "400",
+      "--codemode-max-output-tokens",
+      "5000",
+      "--codemode-inline-budget",
+      "2000",
+    ];
+    const cli = parseCommonArgs(flags);
+    expect(cli.codemode).toEqual({
+      availability: "on",
+      mode: "only",
+      store: "ephemeral",
+      memoryLimitMiB: 128,
+      timeoutMs: 0,
+      maxWorkers: 3,
+      queueTimeoutMs: 400,
+      maxOutputTokens: 5000,
+      inlineBudget: 2000,
+    });
+    const layered = applyPreset(
+      parseCommonArgs(["--preset", "code", "--codemode-timeout-ms", "0"]),
+      {
+        ...config({ codemode: { availability: "off", memoryLimitMiB: 128, timeoutMs: 20 } }),
+        presets: { code: { codemode: { availability: "on", maxWorkers: 3, timeoutMs: 10 } } },
+      },
+    );
+    expect(layered.codemode).toEqual({
+      availability: "on",
+      memoryLimitMiB: 128,
+      timeoutMs: 0,
+      maxWorkers: 3,
+    });
+    expect(settingsFromArgs(layered).codemode).toMatchObject({
+      ...layered.codemode,
+      queueTimeoutMs: 60000,
+      maxOutputTokens: 10000,
+      inlineBudget: 3000,
+    });
+    for (const [flag, value] of [
+      ["availability", "always"],
+      ["mode", "off"],
+      ["store", "global"],
+      ["memory-limit-mib", "0"],
+      ["max-workers", "0"],
+      ["timeout-ms", "-1"],
+      ["queue-timeout-ms", "1.5"],
+      ["max-output-tokens", "Infinity"],
+      ["inline-budget", ""],
+      ["queue-timeout-ms", "2147483648"],
+    ])
+      expect(() => parseCommonArgs([`--codemode-${flag}`, value as string])).toThrow();
+    expect(() => applyPreset(parseCommonArgs([]), config({ codemode: { maxWorkers: 0 } }))).toThrow(
+      "positive whole number",
+    );
+    expect(
+      PRESET_SETTINGS.filter((def) => def.key.startsWith("codemode.")).every(
+        (def) => def.scope === "next start",
+      ),
+    ).toBe(true);
   });
 
   it("按路径读写:写 undefined 删项,空对象一并删;不改原对象", () => {
@@ -217,6 +453,13 @@ describe("开关登记表", () => {
   it("打字形态 → 值,值 → 显示;错值的话是给人看的一句", () => {
     const def = (k: string) => settingDef(k) as NonNullable<ReturnType<typeof settingDef>>;
     expect(parseSetting(def("fold"), "off")).toBe(false);
+    expect(parseSetting(def("mcp.servers.*.exposure"), "hidden")).toBe("hidden");
+    expect(parseSetting(def("mcp.servers.*.toolExposure"), '{"get_*":"deferred"}')).toEqual({
+      "get_*": "deferred",
+    });
+    expect(formatSetting(def("mcp.servers.*.toolExposure"), { "get_*": "deferred" })).toBe(
+      '{"get_*":"deferred"}',
+    );
     expect(parseSetting(def("foldSteps"), "12")).toBe(12);
     expect(parseSetting(def("compactionRatio"), "0.8")).toBe(0.8);
     for (const bad of ["-0.1", "1", "many", "none", ""])

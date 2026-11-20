@@ -1,0 +1,120 @@
+import type { ExtensionCommand } from "./extensions.js";
+import type { Skill } from "./prompt.js";
+import type { PromptTemplate } from "./templates.js";
+
+export type Command = {
+  name: string;
+  description: string;
+  /** 有次级选项:无参数时弹选单。 */
+  picks?: boolean;
+};
+
+export const COMMANDS: Command[] = [
+  { name: "help", description: "Commands and keys on one screen" },
+  { name: "mcp", description: "View MCP connection status, tools and sources" },
+  {
+    name: "resources",
+    description: "View prepared resource sources, saved instructions and diagnostics",
+  },
+  {
+    name: "reload",
+    description: "Reload resources and local ESM extensions while the session task tree is idle",
+  },
+  {
+    name: "inspect",
+    description: "Look inside: requests, events, context, usage, prompt, tools, slots, sessions",
+    picks: true,
+  },
+  {
+    name: "set",
+    description: "Change a slot: approval, compaction, execution, steering, effort, tool prompts",
+    picks: true,
+  },
+  {
+    name: "settings",
+    description:
+      "Assemble your agent: current session, saved defaults, recommended values and presets",
+    picks: true,
+  },
+  {
+    name: "edit",
+    description:
+      "Edit the context: pick a message, then view, edit, compare, restore, drop, rewind",
+    picks: true,
+  },
+  { name: "model", description: "Switch model; the list can ask the provider", picks: true },
+  {
+    name: "login",
+    description: "Add a provider key: pick the provider, paste, checked, saved",
+    picks: true,
+  },
+  { name: "tools", description: "Turn tools on or off for this session", picks: true },
+  {
+    name: "tasks",
+    description: "View task progress, results, logs and stop controls",
+    picks: true,
+  },
+  {
+    name: "session",
+    description:
+      "Name a session, browse routes, extract, duplicate, export, resume or change directory",
+    picks: true,
+  },
+  { name: "memory", description: "Cross-session memory: show, forget one, clear", picks: true },
+  { name: "compact", description: "Compact the context now; words after it are instructions" },
+  { name: "copy", description: "Copy the last reply or one of its code blocks", picks: true },
+  {
+    name: "shell",
+    description: "Prepare a shell command; choose whether its output enters context",
+  },
+  { name: "stop", description: "Interrupt the running turn (Esc does the same)" },
+  { name: "quit", description: "Quit (Ctrl+C asks first)" },
+];
+
+export type CommandEntry = Command &
+  (
+    | { kind: "command" }
+    | { kind: "extension"; extension: ExtensionCommand }
+    | { kind: "template"; template: PromptTemplate }
+    | { kind: "skill"; skill: Skill }
+  );
+
+/** 展示与执行共用同一优先级;这里只投影现有资源,不另存注册状态。 */
+export function commandCatalogue(resources: {
+  templates: readonly PromptTemplate[];
+  skills: readonly Skill[];
+  commands?: readonly ExtensionCommand[];
+}): CommandEntry[] {
+  const sources = new Map<string, string>();
+  for (const command of COMMANDS) sources.set(command.name, `built-in /${command.name}`);
+  for (const template of resources.templates)
+    if (!sources.has(template.name)) sources.set(template.name, `template ${template.path}`);
+  for (const skill of resources.skills)
+    if (!sources.has(skill.name)) sources.set(skill.name, `skill ${skill.path}`);
+  for (const command of resources.commands ?? []) {
+    const source = `extension ${command.source ?? "(unknown module)"}`;
+    if (typeof command.name !== "string" || !command.name || /[\s/\\\p{Cc}]/u.test(command.name))
+      throw new Error(
+        `Invalid extension command name ${JSON.stringify(command.name)} from ${source}`,
+      );
+    const previous = sources.get(command.name);
+    if (previous)
+      throw new Error(`Command /${command.name} from ${source} conflicts with ${previous}`);
+    sources.set(command.name, source);
+  }
+  const entries: CommandEntry[] = [];
+  const seen = new Set<string>();
+  const add = (entry: CommandEntry) => {
+    if (seen.has(entry.name)) return;
+    seen.add(entry.name);
+    entries.push(entry);
+  };
+  for (const command of COMMANDS) add({ ...command, kind: "command" });
+  for (const extension of resources.commands ?? [])
+    add({ name: extension.name, description: extension.description, kind: "extension", extension });
+  for (const template of resources.templates)
+    add({ name: template.name, description: template.description, kind: "template", template });
+  for (const skill of resources.skills)
+    add({ name: skill.name, description: skill.description, kind: "skill", skill });
+  return entries;
+}

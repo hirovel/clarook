@@ -19,7 +19,7 @@ export type ApprovalConfig = {
 /** 内置缺省:只读工具放行,其余问人,cwd 之外必问。 */
 export const DEFAULT_APPROVAL: ApprovalConfig = {
   default: "ask",
-  allow: ["read", "grep", "glob", "skill", "task", "remember"],
+  allow: ["read", "grep", "glob", "skill", "tool_search", "task", "remember"],
   deny: [],
   outsideCwd: "ask",
 };

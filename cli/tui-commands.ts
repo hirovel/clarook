@@ -1,11 +1,14 @@
-// 输入:提交用户消息与 / 命令。十三个命令,次级选项不打字,选:无参数的命令弹选单,一层层选到落地。
+// 输入:提交用户消息与 / 命令。无参数的内置命令按需要弹选单。
 // 打字形态(/set approve ask)仍然认,给脚本、测试与熟手,帮助里不列。
-// 命令表 COMMANDS 同时供补全、面板与 /help 使用;分发在 command 里,每条命令的实现是接 ctx 的小函数
+// COMMANDS保存内置条目;commandCatalogue统一补全、面板、帮助和分发的名称优先级。
 // (查看类在下半部分,编辑类在 tui-edit,槽类在 tui-slots,选单在 tui-menu)。
+
 import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { Key, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
 import { Marked } from "marked";
 import type { DeliverAs } from "../src/agent.js";
+import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction-presets.js";
 import type { ModelConfig } from "../src/config.js";
 import { contextBreakdown, estimateTokens, toolDefinitionTokens } from "../src/context.js";
 import { fmtCost } from "../src/cost.js";
@@ -13,18 +16,37 @@ import { now } from "../src/events.js";
 import { EFFORT_LEVELS, parseEffort } from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { unresolvedCalls } from "../src/recovery.js";
-import { SETTINGS, type SettingDef, settingDef } from "../src/settings.js";
+import { sessionName, setSessionName } from "../src/session-name.js";
+import {
+  getSetting,
+  MCP_EXPOSURE_LABELS,
+  MCP_SERVER_SETTINGS,
+  type McpExposure,
+  PRESET_SETTINGS,
+  parseSetting,
+  SETTING_GROUPS,
+  type SettingDef,
+  settingDef,
+} from "../src/settings.js";
 import { setupGuide } from "../src/setup.js";
 import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
+import { contentText } from "../src/tool-result.js";
 import { expandFileRefs } from "./attachments.js";
 import { SESSIONS_DIR } from "./bootstrap.js";
 import { firstLine, thesisLines } from "./cards.js";
+import { commandCatalogue } from "./command-catalogue.js";
+import { commandUI } from "./extension-ui.js";
+import { commandContext, resolveExtensionOptions } from "./extensions.js";
 import { describeStatus } from "./mcp/bridge.js";
-import { expandSkill, skillSources } from "./prompt.js";
+import { expandSkill, skillSizeHint, skillSources } from "./prompt.js";
 import { describeInferred } from "./registry.js";
+import { resourcesText } from "./resources.js";
+import { defaultSessionHtmlPath, writeSessionHtml } from "./session-export.js";
+import { SessionSelector } from "./session-selector.js";
 import { PendingInputsView, textReview } from "./session-view.js";
-import { forkSession, listSessions, sessionRows } from "./sessions.js";
+import { deleteSession, listSessions, resolveSessionFile, sessionRows } from "./sessions.js";
 import { SetupView } from "./setup-view.js";
+import { TasksView } from "./task-view.js";
 import { expandTemplate } from "./templates.js";
 import { copySequence } from "./terminal-extras.js";
 import { c } from "./theme.js";
@@ -40,8 +62,9 @@ import {
   rewindCommand,
 } from "./tui-edit.js";
 import { pct, plainDisplayText } from "./tui-format.js";
+import { openHistoryTree, saveSessionCopy, selectRoute } from "./tui-history.js";
 import { LoginDialog, modelUseRows, type PickRow, SAVE_MODEL_DEFAULT } from "./tui-login.js";
-import { choose, confirm, HINT, title, valueRows } from "./tui-menu.js";
+import { choose, confirm, HINT, inputLine, title, valueRows } from "./tui-menu.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
 import {
   applySettingNow,
@@ -53,66 +76,25 @@ import {
 import { enterShell, runUserShell, SHELL_HELP, shellDraft } from "./tui-shell.js";
 import { slotCommand, slotsList } from "./tui-slots.js";
 import { openShortcutHelp } from "./tui-status.js";
+import { TextEditor } from "./tui-text-editor.js";
 import { installedVersion, UPDATE_COMMAND } from "./update-check.js";
-
-export type Command = {
-  name: string;
-  description: string;
-  /** 有次级选项:无参数时弹选单。 */
-  picks?: boolean;
-};
-
-export const COMMANDS: Command[] = [
-  { name: "help", description: "Commands and keys on one screen" },
-  {
-    name: "inspect",
-    description: "Look inside: requests, events, context, usage, prompt, tools, slots, sessions",
-    picks: true,
-  },
-  {
-    name: "set",
-    description: "Change a slot: approval, compaction, execution, steering, effort, tool prompts",
-    picks: true,
-  },
-  {
-    name: "settings",
-    description:
-      "Assemble your agent: current session, saved defaults, recommended values and presets",
-    picks: true,
-  },
-  {
-    name: "edit",
-    description:
-      "Edit the context: pick a message, then view, edit, compare, restore, drop, rewind",
-    picks: true,
-  },
-  { name: "model", description: "Switch model; the list can ask the provider", picks: true },
-  {
-    name: "login",
-    description: "Add a provider key: pick the provider, paste, checked, saved",
-    picks: true,
-  },
-  { name: "tools", description: "Turn tools on or off for this session", picks: true },
-  {
-    name: "session",
-    description: "New session, fork from here, resume another, change directory",
-    picks: true,
-  },
-  { name: "memory", description: "Cross-session memory: show, forget one, clear", picks: true },
-  { name: "compact", description: "Compact the context now; words after it are instructions" },
-  { name: "copy", description: "Copy the last reply or one of its code blocks", picks: true },
-  {
-    name: "shell",
-    description: "Prepare a shell command; choose whether its output enters context",
-  },
-  { name: "stop", description: "Interrupt the running turn (Esc does the same)" },
-  { name: "quit", description: "Quit (Ctrl+C asks first)" },
-];
 
 // ---------- 提交 ----------
 
 /** 原始输入与生成消息共用接纳条件,读取附件前就拒绝不可接纳的提交。 */
 function inputBlocked(ctx: TuiContext): boolean {
+  if (ctx.work.preparing) {
+    ctx.note(
+      c.soft(
+        ctx.work.preparingResources
+          ? "Extension resources are loading; your draft is kept."
+          : ctx.work.preparingOperation
+            ? "A session operation is preparing; your draft is kept."
+            : "Input is already preparing; your draft is kept.",
+      ),
+    );
+    return true;
+  }
   if (ctx.inputReading) {
     ctx.note(c.soft("Preparing paste; send after it appears."));
     return true;
@@ -144,12 +126,13 @@ export async function submit(
   await submitMessage(ctx, raw, raw, opts);
 }
 
-/** source 是用户本次调用,决定附件与草稿归属;text 是送给模型的正文。 */
+/** source 决定附件与草稿身份;延迟展开只负责原命令,变换不重新选路。 */
 async function submitMessage(
   ctx: TuiContext,
   text: string,
   source: string,
   opts: { deliverAs?: DeliverAs },
+  expand?: () => string,
 ): Promise<void> {
   if (inputBlocked(ctx)) return;
   const { agent } = ctx;
@@ -162,53 +145,82 @@ async function submitMessage(
     openLogin(ctx, {});
     return;
   }
-  // 附件来自原始调用,与模板采用哪些参数无关;正文及文件内容不再次解释。
-  const expanded = expandFileRefs(source, ctx.cwd, text);
-  for (const a of expanded.attachments) {
-    ctx.note(
-      a.skipped
-        ? c.zhu(`· @${a.ref}: ${a.skipped}`)
-        : c.faint(`· attached @${a.ref} (${a.bytes} bytes)`),
-    );
-  }
-  const message = expanded.text;
+  const draft = ctx.editor.getExpandedText();
+  const fromEditor = draft.trim() === source.trim();
+  const images = fromEditor ? ctx.draftImages.map((image) => ({ ...image })) : [];
   const inputId = ctx.deps.inputs?.draftId;
-  const fromEditor = ctx.editor.getExpandedText().trim() === source.trim();
-  const images = fromEditor ? ctx.draftImages : [];
-  const clearAcceptedDraft = () => {
-    if (
-      fromEditor &&
-      (!inputId ||
-        agent.pending.some((p) => p.id === inputId) ||
-        ctx.log.events.some((e) => e.type === "user/message" && e.inputId === inputId))
-    ) {
-      ctx.draftImages = [];
-      ctx.editor.setText("");
-      ctx.deps.inputs?.setDraft("", []);
+  // 非空编辑沿用原draftId;晚A只有仍匹配快照时才可消费该身份,避免吞掉保存的B。
+  const sameDraft = () =>
+    fromEditor &&
+    ctx.editor.getExpandedText() === draft &&
+    ctx.draftImages.length === images.length &&
+    images.every((image, index) => {
+      const current = ctx.draftImages[index];
+      return (
+        current?.data === image.data &&
+        current.mimeType === image.mimeType &&
+        current.name === image.name
+      );
+    });
+  const send = async () => {
+    const admission = await ctx.work.submit(text, {
+      source: "interactive",
+      ...opts,
+      images,
+      inputId: () => (sameDraft() ? inputId : undefined),
+      prepare: (body, transformed) => {
+        const expanded = expandFileRefs(source, ctx.cwd, transformed ? body : (expand?.() ?? body));
+        for (const a of expanded.attachments) {
+          ctx.note(
+            a.skipped
+              ? c.zhu(`· @${a.ref}: ${a.skipped}`)
+              : c.faint(`· attached @${a.ref} (${a.bytes} bytes)`),
+          );
+        }
+        return expanded.text;
+      },
+      accepted: (result) => {
+        if (result.status === "accepted" && result.queued) {
+          ctx.note(
+            c.faint(
+              result.paused || agent.stopping
+                ? "· paused: continue manually after the turn ends"
+                : opts.deliverAs === "followUp"
+                  ? "· queued as follow-up: delivered after the current turn"
+                  : `· queued as steering: delivered ${ctx.slots.state.steering === "turn" ? "after the current turn" : "at the next step boundary"}`,
+            ),
+          );
+          ctx.updateStatus();
+        }
+        if (
+          sameDraft() &&
+          (result.status === "handled" ||
+            !inputId ||
+            agent.pending.some((item) => item.id === inputId) ||
+            ctx.log.events.some(
+              (event) => event.type === "user/message" && event.inputId === inputId,
+            ))
+        ) {
+          ctx.draftImages = [];
+          ctx.editor.setText("");
+          ctx.deps.inputs?.setDraft("", []);
+        }
+      },
+    });
+    if (admission.status !== "accepted") return;
+    if (admission.queued) {
+      return;
     }
+    return admission.completion;
   };
   if (agent.running) {
-    void agent
-      .prompt(message, { ...opts, images, ...(fromEditor && inputId && { inputId }) })
-      .catch(() => {});
-    clearAcceptedDraft();
-    ctx.note(
-      c.faint(
-        agent.stopping
-          ? "· paused while stopping: continue manually after the turn ends"
-          : opts.deliverAs === "followUp"
-            ? "· queued as follow-up: delivered after the current turn"
-            : `· queued as steering: delivered ${ctx.slots.state.steering === "turn" ? "after the current turn" : "at the next step boundary"}`,
-      ),
-    );
+    try {
+      await send();
+    } catch (error) {
+      ctx.note(c.zhu(`✗ ${errorMessage(error)}`));
+    }
     ctx.updateStatus();
-    return;
-  }
-  await runInput(ctx, () => {
-    const pending = agent.prompt(message, { images, ...(fromEditor && inputId && { inputId }) });
-    clearAcceptedDraft();
-    return pending;
-  });
+  } else await runInput(ctx, send, ctx.deps.inputHandlers?.length ? "preparing input" : "thinking");
 }
 
 async function runInput(
@@ -236,19 +248,35 @@ async function runInput(
 // ---------- 帮助 ----------
 
 function helpText(ctx: TuiContext): string {
+  const entries = commandCatalogue(ctx);
+  const extensions = entries.filter((entry) => entry.kind === "extension");
+  const templates = entries.filter((entry) => entry.kind === "template");
+  const skills = entries.filter((entry) => entry.kind === "skill");
   const row = (name: string, what: string) => `  ${c.ink(name.padEnd(10))} ${c.soft(what)}`;
   return [
     ...thesisLines(),
     "",
     c.soft("Commands") + c.faint("  a command with choices opens a list; ↑↓ Enter Esc"),
-    ...COMMANDS.map((x) => row(`/${x.name}`, x.description)),
+    ...entries
+      .filter((entry) => entry.kind === "command")
+      .map((x) => row(`/${x.name}`, x.description)),
     row("/help update", "installed version and manual update instructions"),
+    ...(extensions.length > 0 ? [c.soft("Extensions")] : []),
+    ...extensions.map((entry) => row(`/${entry.name}`, entry.description)),
+    ...(ctx.deps.shortcuts?.length ? [c.soft("Extension keys")] : []),
+    ...(ctx.deps.shortcuts ?? []).map((shortcut) =>
+      row(shortcut.key, `${shortcut.description ?? "Extension action"} · ${shortcut.source}`),
+    ),
+    ...(ctx.deps.extensionFlags?.length ? [c.soft("Extension flags")] : []),
+    ...(ctx.deps.extensionFlags ?? []).map((flag) =>
+      row(`--${flag.name}`, `${flag.description ?? flag.type} · ${flag.source}`),
+    ),
     c.soft("User shell"),
     c.soft(SHELL_HELP),
-    ...(ctx.templates.length > 0 ? [c.soft("Templates")] : []),
-    ...ctx.templates.map((t) => row(`/${t.name}`, t.description)),
-    ...(ctx.skills.length > 0 ? [c.soft("Skills")] : []),
-    ...ctx.skills.map((s) => row(`/${s.name}`, s.description || "(no description)")),
+    ...(templates.length > 0 ? [c.soft("Templates")] : []),
+    ...templates.map((t) => row(`/${t.name}`, t.description)),
+    ...(skills.length > 0 ? [c.soft("Skills")] : []),
+    ...skills.map((s) => row(`/${s.name}`, s.description || "(no description)")),
     c.soft("Keys"),
     row("Ctrl+K", "search everything: commands, models, skills, templates"),
     row("Ctrl+R", "inspector · Ctrl+E context · Ctrl+O results · Ctrl+T thinking"),
@@ -265,22 +293,30 @@ function helpText(ctx: TuiContext): string {
 
 function toolsList(ctx: TuiContext): string {
   const off = ctx.slots.disabledTools;
-  const total = toolDefinitionTokens(ctx.agent.tools);
+  const declared = new Set(ctx.agent.declaredTools.map((tool) => tool.name));
+  const total = toolDefinitionTokens(ctx.agent.declaredTools);
   const rows = ctx.tools.map((t) => {
     const params = Object.keys(
       (t.parameters as { properties?: Record<string, unknown> }).properties ?? {},
     );
-    const state = off.has(t.name) ? c.zhu("off       ") : c.faint("on        ");
+    const state = off.has(t.name)
+      ? c.zhu("off       ")
+      : t.exposure === "hidden"
+        ? c.faint("hidden    ")
+        : declared.has(t.name)
+          ? c.soft("declared  ")
+          : c.faint("discover  ");
     return `  ${c.ink(t.name.padEnd(10))} ${c.soft(String(toolDefinitionTokens([t])).padStart(5))} ${c.faint("tok")}  ${state} ${c.faint((t.concurrency === "parallel" ? "parallel" : "sequential").padEnd(10))} ${c.ink(t.description.split("\n")[0]?.slice(0, 60) ?? "")}\n${" ".repeat(13)}${c.faint(`params: ${params.join(", ") || "(none)"}`)}`;
   });
   return [
-    `${c.soft("Tools")} ${c.ink(`${ctx.tools.length - off.size} on`)}  ${c.faint(`≈${total} tok of definitions sent with every request · level ${ctx.slots.state.toolPrompts} (/set) · /tools switches · full JSON in Ctrl+R → tool definitions`)}`,
+    `${c.soft("Tools")} ${c.ink(`${declared.size} declared / ${ctx.tools.length} registered`)}  ${c.faint(`≈${total} tok of current definitions · level ${ctx.slots.state.toolPrompts} (/set) · /tools switches · full JSON in Ctrl+R → tool definitions`)}`,
     ...rows,
   ].join("\n");
 }
 
 function skillsList(ctx: TuiContext): string {
   const { skills } = ctx;
+  const commands = commandCatalogue(ctx);
   const mode = effectiveSetting(ctx, settingDef("prompt.skills.mode") as SettingDef);
   const include = effectiveSetting(ctx, settingDef("prompt.skills.include") as SettingDef);
   const sources = [
@@ -301,8 +337,7 @@ function skillsList(ctx: TuiContext): string {
     ].join("\n");
   }
   const rows = skills.map((s) => {
-    const desc = estimateTokens(s.description);
-    const body = estimateTokens(s.body);
+    const winner = commands.find((command) => command.name === s.name);
     const flags = [
       s.disableModelInvocation
         ? "user-only"
@@ -311,14 +346,18 @@ function skillsList(ctx: TuiContext): string {
           ? "in automatic range + manual"
           : "manual invocation",
       ...(s.argumentHint ? [`args: ${s.argumentHint}`] : []),
-      ...(COMMANDS.some((command) => command.name === s.name)
-        ? ["manual /name unavailable: reserved built-in command; read the skill path instead"]
+      ...(winner?.kind !== "skill"
+        ? [
+            `manual /name unavailable: ${winner?.kind === "command" ? "reserved built-in command" : "a template has priority"}; read the skill path instead`,
+          ]
         : []),
     ].join(" · ");
-    return `  ${c.ink(`/${s.name}`.padEnd(16))} ${c.ink(s.description || "(no description)")}\n${" ".repeat(19)}${c.faint(`${s.path} · description ~${desc} tok · body ~${body} tok · ${flags}`)}`;
+    return `  ${c.ink(`/${s.name}`.padEnd(16))} ${c.ink(s.description || "(no description)")}\n${" ".repeat(19)}${c.soft(skillSizeHint(s))}\n${" ".repeat(19)}${c.faint(`${s.path} · ${flags}`)}`;
   });
   return [
     `${c.soft("Skills")} ${c.ink(`${skills.length}`)}  ${c.faint(`Mode: ${mode} · /<name> args to run one now; /settings to change the automatic range`)}`,
+    c.faint("Prepared text sizes; ~tok is a rough estimate. Current input is shown in Ctrl+E."),
+    c.faint("Body sizes exclude invocation text, arguments and referenced files."),
     c.faint("Tool permissions follow the current session's approval rules."),
     ...sources,
     "",
@@ -331,21 +370,59 @@ function sessionsList(ctx: TuiContext): string {
   const list = listSessions(dir).slice(0, 15);
   if (list.length === 0) return c.faint(`No sessions in ${dir}/.`);
   return [
-    `${c.soft("Sessions")} ${c.ink(`${list.length} most recent in ${dir}/`)}  ${c.faint("/session resumes or forks; prune: clarook sessions prune --older-than 30d --yes")}`,
+    `${c.soft("Sessions")} ${c.ink(`${list.length} most recent in ${dir}/`)}  ${c.faint("/session opens history and saved sessions; prune: clarook sessions prune --older-than 30d --yes")}`,
     ...sessionRows(list).map((l) => `  ${c.ink(l)}`),
   ].join("\n");
 }
 
 function mcpList(ctx: TuiContext): string {
-  const list = ctx.deps.mcp?.statuses() ?? [];
-  if (list.length === 0)
+  const skipped = ctx.deps.resources?.mcp.filter((server) => server.skipped) ?? [];
+  const list = (ctx.deps.mcp?.statuses() ?? []).filter(
+    (server) => !skipped.some((entry) => entry.name === server.name),
+  );
+  const policies = ctx.deps.mcpPolicy?.entries() ?? [];
+  const declared = new Set(ctx.agent.declaredTools.map((tool) => tool.name));
+  if (list.length + skipped.length === 0)
     return c.faint(
-      "No MCP servers. Configure mcp.servers in ~/.clarook/config.json or mcpServers in ./.mcp.json.",
+      "No MCP servers. Configure mcp.servers in ~/.clarook/config.json, mcpServers in ./.mcp.json, or register a server from an extension.",
     );
   return [
-    `${c.soft("MCP")} ${c.ink(`${list.length} servers`)}  ${c.faint("tools are named mcp__<server>__<tool>; approval rules mcp:<server>:<tool>; every RPC is an ext/event with source mcp")}`,
-    ...list.map(
-      (s) => `  ${s.phase === "ready" ? c.soft("✓") : c.zhu("✗")} ${c.ink(describeStatus(s))}`,
+    `${c.soft("MCP")} ${c.ink(`${list.length + skipped.length} servers`)}  ${c.faint("tools are named mcp__<server>__<tool>; approval rules mcp:<server>:<tool>; every RPC is an ext/event with source mcp")}`,
+    ...list.flatMap((s) => {
+      const mark =
+        s.phase === "ready"
+          ? c.soft("✓")
+          : s.phase === "starting"
+            ? c.faint("◌")
+            : s.phase === "closed"
+              ? c.faint("·")
+              : c.zhu("✗");
+      const source =
+        ctx.deps.resources?.mcp.find((server) => server.name === s.name)?.source ?? s.source;
+      const tools = ctx.agent.tools.filter(
+        (tool) =>
+          tool.namespace?.name === s.name &&
+          (tool.name.startsWith("mcp__") || tool.name.startsWith("mcp_resource__")),
+      );
+      const shown = tools.filter((tool) => declared.has(tool.name)).length;
+      const hidden = tools.filter((tool) => tool.exposure === "hidden").length;
+      const deferred = tools.filter(
+        (tool) =>
+          (tool.exposure === "deferred" || tool.exposure === "codemode") &&
+          !declared.has(tool.name),
+      ).length;
+      return [
+        `  ${mark} ${c.ink(plainDisplayText(describeStatus(s)))}`,
+        `    ${c.soft(`${shown} declared`)} · ${c.faint(`${deferred} discoverable · ${hidden} hidden · ${tools.length} catalog tools`)}`,
+        ...(source ? [`    ${c.faint(`Source: ${plainDisplayText(source)}`)}`] : []),
+      ];
+    }),
+    ...skipped.flatMap((server) => [
+      `  ${c.faint("·")} ${c.soft(plainDisplayText(server.name))} ${c.faint(policies.find((entry) => entry.name === server.name)?.enabled === false ? "Disabled" : "Skipped")}`,
+      `    ${c.faint(`Source: ${plainDisplayText(server.source)} · 0 declared`)}`,
+    ]),
+    c.faint(
+      "/settings mcp manages exposure and per-tool rules. Loading tools never authorizes their execution.",
     ),
   ].join("\n");
 }
@@ -405,20 +482,30 @@ function renderPrompt(ctx: TuiContext): string {
 
 export function renderContext(ctx: TuiContext): string {
   const { log } = ctx;
-  const b = contextBreakdown(log.events, ctx.model.contextWindow, ctx.agent.tools);
+  const b = contextBreakdown(log.events, ctx.model.contextWindow, ctx.agent.declaredTools);
   const lines = [
-    `${c.soft("Context")}  ${c.ink(`estimated ${b.estimatedTokens} tok`)} ${c.faint(`/ window ${b.window} · ${pct(b.usedShare)}`)}`,
+    b.size.basis === "unknown"
+      ? c.jin("Native context size unknown")
+      : b.nativeItems !== undefined
+        ? `${c.soft("Context")} ${c.ink(`~${b.size.tokens} tok`)} ${c.faint(`/ window ${b.window}; usage-calibrated`)}`
+        : `${c.soft("Context")}  ${c.ink(`estimated ${b.estimatedTokens} tok`)} ${c.faint(`/ window ${b.window} · ${pct(b.usedShare)}`)}`,
     c.faint(
       "Known message text + current tool definitions (chars/4); total unmeasured. Images, opaque blocks and provider framing are not estimated.",
     ),
   ];
+  if (b.nativeItems !== undefined)
+    lines.push(
+      c.faint(
+        `Native window: ${b.nativeItems} items; known text below excludes the opaque window.`,
+      ),
+    );
   if (b.measuredTokens !== undefined)
     lines.push(c.faint(`last request measured ${b.measuredTokens} tok in`));
   const totals = ctx.usage.totals();
   if (ctx.req.count > 0) {
     lines.push(
       c.faint(
-        `main session total: ${ctx.req.count} requests (${totals.requests} with usage) · in ${totals.inputTokens} · out ${totals.outputTokens} · cache read ${totals.cacheReadTokens} · cache write ${totals.cacheWriteTokens}`,
+        `main session total: ${ctx.req.count} requests (${totals.requests} with individual usage) · in ${totals.inputTokens} · out ${totals.outputTokens} · cache read ${totals.cacheReadTokens} · cache write ${totals.cacheWriteTokens}`,
       ),
     );
     if (ctx.deps.showCostEstimate)
@@ -426,7 +513,9 @@ export function renderContext(ctx: TuiContext): string {
         c.faint(
           totals.cost !== undefined
             ? `main session cost estimate ${fmtCost(totals.cost)} · excludes child sessions · reported tokens × configured/catalog rates, not a bill`
-            : `main session cost estimate unavailable (${totals.costStatus}) · excludes child sessions · see Ctrl+R for per-request usage`,
+            : totals.knownCost !== undefined
+              ? `main session known cost subtotal ${fmtCost(totals.knownCost)} (${totals.costStatus}) · excludes child sessions · missing amounts are not estimated`
+              : `main session cost estimate unavailable (${totals.costStatus}) · excludes child sessions · see Ctrl+R for per-request usage`,
         ),
       );
   }
@@ -484,7 +573,6 @@ const INSPECT_SECTIONS = [
   "tools",
   "slots",
   "skills",
-  "mcp",
   "fields",
   "edits",
   "sessions",
@@ -521,9 +609,6 @@ async function inspectSection(ctx: TuiContext, section: InspectSection, arg = ""
       break;
     case "skills":
       note(skillsList(ctx));
-      break;
-    case "mcp":
-      note(mcpList(ctx));
       break;
     case "fields":
       note(renderFields(ctx));
@@ -604,7 +689,9 @@ async function inspectCommand(ctx: TuiContext, arg: string): Promise<void> {
     { label: "raw", note: "the raw stream of one request, as received" },
   ];
   const picked = await choose(ctx, title("Inspect", "what do you want to see"), rows);
-  if (picked && isInspectSection(picked.row.label)) await inspectSection(ctx, picked.row.label);
+  if (picked?.row.label === "mcp") ctx.note(mcpList(ctx));
+  else if (picked && isInspectSection(picked.row.label))
+    await inspectSection(ctx, picked.row.label);
 }
 
 // ---------- 槽(/set) ----------
@@ -635,11 +722,7 @@ function slotValues(ctx: TuiContext, slot: SlotName): { label: string; note?: st
         { label: "policy", note: "rules decide; ask only where the rules say so" },
       ];
     case "compaction":
-      return [
-        { label: "llm", note: "the model writes a summary of the older part" },
-        { label: "clear", note: "drop old tool results, keep the conversation" },
-        { label: "pipeline", note: "clear first, then summarise" },
-      ];
+      return settingDef("compaction")?.values?.map((choice) => ({ ...choice })) ?? [];
     case "trigger":
       return [
         { label: "threshold", note: "compact automatically past the threshold" },
@@ -692,7 +775,7 @@ function slotCurrent(ctx: TuiContext, slot: SlotName): string {
     case "approve":
       return ctx.approval.mode;
     case "compaction":
-      return st.compaction ?? "llm";
+      return st.compaction ?? DEFAULT_COMPACTION_SETTINGS.compaction;
     case "trigger":
       return ctx.compaction.trigger ?? "threshold";
     case "preservation":
@@ -989,10 +1072,11 @@ async function modelCommand(ctx: TuiContext, arg: string): Promise<void> {
     label: m,
     ...(m === current && { current: true, note: "current" }),
   }));
-  rows.push({
-    label: ASK_PROVIDER,
-    note: `${model.info.providerName} lists what it serves; new ones get added to the config`,
-  });
+  if (!model.info.virtual)
+    rows.push({
+      label: ASK_PROVIDER,
+      note: `${model.info.providerName} lists what it serves; new ones get added to the config`,
+    });
   const picked = await choose(
     ctx,
     title("Model", "configured models"),
@@ -1011,6 +1095,10 @@ async function listRemoteModels(ctx: TuiContext): Promise<void> {
   const { providerName, model: currentModel } = ctx.model.info;
   if (providerName === "none") {
     openLogin(ctx, {});
+    return;
+  }
+  if (ctx.model.info.virtual) {
+    await modelCommand(ctx, "");
     return;
   }
   if (!p.listModels) {
@@ -1050,9 +1138,14 @@ async function listRemoteModels(ctx: TuiContext): Promise<void> {
       rows.push({
         label: m,
         ...(m === currentModel && { current: true }),
-        note: remote.includes(m)
-          ? [m === currentModel ? "current" : "", note].filter(Boolean).join(" · ")
-          : `${c.zhu("✗")} not on the server; possibly retired${note ? ` · ${note}` : ""}`,
+        note: s
+          ?.providers?.()
+          .find((provider) => provider.name === providerName)
+          ?.virtualModels?.includes(m)
+          ? `virtual${note ? ` · ${note}` : ""}`
+          : remote.includes(m)
+            ? [m === currentModel ? "current" : "", note].filter(Boolean).join(" · ")
+            : `${c.zhu("✗")} not on the server; possibly retired${note ? ` · ${note}` : ""}`,
       });
     }
     // 新模型只在选中后写入配置;异步查能力期间保持取消入口。
@@ -1220,28 +1313,32 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
     return !!sw;
   };
   const running = (): boolean => {
-    if (ctx.agent.running) ctx.note(c.zhu("cannot switch sessions while running; press Esc first"));
-    return ctx.agent.running;
-  };
-  const lastUser = () => {
-    const events = ctx.log.events;
-    // 复制到最后一条用户消息之前:分叉出去的会话从那个提问重新开始。
-    for (let i = events.length - 1; i >= 0; i--)
-      if (events[i]?.type === "user/message") return Math.max(1, i);
-    return events.length;
+    if (ctx.work.busy) ctx.note(c.zhu("cannot switch sessions while running; press Esc first"));
+    return ctx.work.busy;
   };
   switch (sub) {
     case "": {
       const picked = await choose(
         ctx,
-        title("Session", ctx.deps.info.sessionFile),
+        title(
+          "Session",
+          plainDisplayText(
+            [sessionName(ctx.log.events), ctx.deps.info.sessionFile].filter(Boolean).join(" · "),
+          ),
+        ),
         [
           { label: "new", note: "a fresh log with the same model and config" },
+          { label: "tree", note: "browse routes, preview input, select or stop and switch" },
+          { label: "extract", note: "save the current route to a new file; stay here" },
+          { label: "duplicate", note: "save all routes to a new file; stay here" },
+          { label: "export", note: "save all routes as an offline HTML viewer; no upload" },
+          { label: "resume", note: "search recorded conversations by text, name, model or path" },
           {
-            label: "fork",
-            note: "copy this session up to the last message into a new file and continue there",
+            label: "name",
+            note: plainDisplayText(
+              sessionName(ctx.log.events) ?? "add a display name; leave empty to clear",
+            ),
           },
-          { label: "resume", note: "search saved sessions by task, model or path" },
           { label: "directory", note: `working directory: ${ctx.cwd}` },
           { label: "list", note: "recent session files" },
           { label: "inputs", note: `${ctx.agent.queued} pending · continue, edit or remove` },
@@ -1252,6 +1349,31 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
       if (picked) await sessionCommand(ctx, picked.row.label, true);
       return;
     }
+    case "name": {
+      if (ctx.deps.readOnlyReason) {
+        ctx.note(c.zhu(ctx.deps.readOnlyReason));
+        return;
+      }
+      const apply = (value: string) => {
+        if (!ctx.active()) throw new Error("This session is no longer active.");
+        setSessionName(ctx.log, value);
+        return c.soft(
+          `Session name: ${plainDisplayText(sessionName(ctx.log.events) ?? "Unnamed")}`,
+        );
+      };
+      if (restArg) ctx.note(apply(restArg));
+      else
+        ctx.dialog.open(
+          new TextEditor(
+            ctx,
+            "Session name",
+            "Display only. Leave empty to clear. The session file stays in place.",
+            plainDisplayText(sessionName(ctx.log.events) ?? ""),
+            apply,
+          ),
+        );
+      return;
+    }
     case "recovery": {
       const calls = unresolvedCalls(ctx.log.events).filter((item) => item.recovery || item.result);
       const body = [
@@ -1260,7 +1382,7 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
           : "No tool calls with unknown outcomes are recorded.",
         ...calls.map(
           ({ call, event, recovery, result }) =>
-            `\n${call.name} · ${call.id} · event #${event}\n${(result ?? recovery)?.content}\n\nArguments\n${JSON.stringify(call.args, null, 2)}`,
+            `\n${call.name} · ${call.id} · event #${event}\n${contentText((result ?? recovery)?.content ?? "", { images: true })}\n\nArguments\n${JSON.stringify(call.args, null, 2)}`,
         ),
       ].join("\n\n");
       ctx.dialog.open(
@@ -1278,14 +1400,16 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
       ctx.dialog.open(
         new PendingInputsView(ctx, () => {
           if (!ctx.agent.queued) return;
+          if (ctx.work.preparing) {
+            ctx.note(c.zhu("Input is preparing; wait or press Esc first."));
+            return;
+          }
           if (ctx.deps.readOnlyReason || ctx.model.info.providerName === "none") {
             ctx.note(c.zhu(ctx.deps.readOnlyReason ?? "Add a provider key before continuing."));
             return;
           }
-          if (ctx.agent.stopping) {
-            ctx.note(c.zhu("Wait for the current turn to stop before continuing pending input."));
-            return;
-          }
+          if (ctx.agent.stopping || ctx.agent.activityReceipt?.phase === "finalizing")
+            throw new Error("Wait for the current turn to finish before continuing pending input.");
           ctx.dialog.close();
           if (ctx.agent.running)
             void ctx.agent
@@ -1308,24 +1432,48 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
       sw?.({ kind: "new", ...(selected && { source: selected }) });
       return;
     }
-    case "fork": {
-      // 分叉就是复制前缀到一个新文件;有入口支持就接着切过去,没有(无头、测试)就只留下文件。
-      if (running()) return;
-      const n = restArg ? Number(restArg) : lastUser();
-      if (!Number.isInteger(n) || n < 1) {
-        ctx.note(c.zhu("Usage: /session fork [N]  (N = how many events to copy)"));
+    case "tree":
+      openHistoryTree(ctx);
+      return;
+    case "select":
+    case "stop-and-switch": {
+      if (!/^\d+$/.test(restArg)) {
+        ctx.note(c.zhu(`Usage: /session ${sub} POSITION`));
         return;
       }
-      const selected = await source(true);
-      if (selectSource && !selected) return;
-      const forked = forkSession(
-        ctx.log.events,
-        n,
-        ctx.deps.sessionsDir ?? SESSIONS_DIR,
-        ctx.log.recording,
-      );
-      ctx.note(c.soft(`· forked: first ${forked.events} events → ${forked.file}`));
-      sw?.({ kind: "resume", file: forked.file, ...(selected && { source: selected }) });
+      await selectRoute(ctx, Number(restArg), sub === "stop-and-switch");
+      return;
+    }
+    case "extract": {
+      if (restArg && !/^\d+$/.test(restArg)) {
+        ctx.note(c.zhu("Usage: /session extract [POSITION]"));
+        return;
+      }
+      await saveSessionCopy(ctx, { kind: "route", ...(restArg && { position: Number(restArg) }) });
+      return;
+    }
+    case "duplicate":
+      if (restArg) ctx.note(c.zhu("Usage: /session duplicate"));
+      else await saveSessionCopy(ctx, { kind: "tree" });
+      return;
+    case "export": {
+      const destination =
+        restArg ||
+        (await inputLine(
+          ctx,
+          "Export session HTML",
+          "Full recorded tree. Creates a new file; existing files are kept. No upload.",
+          defaultSessionHtmlPath(ctx.log.path, ctx.cwd),
+        ));
+      if (destination === undefined || !ctx.active()) return;
+      if (!destination.trim()) throw new Error("Export path is empty.");
+      const file = resolve(ctx.cwd, destination);
+      // 在实际写入前固定已提交前缀;随后到达的事件属于下一份导出。
+      await writeSessionHtml(ctx.log.events, file);
+      if (ctx.active())
+        ctx.note(
+          c.soft(`Exported HTML: ${plainDisplayText(file)} · full recorded tree · no upload`),
+        );
       return;
     }
     case "resume": {
@@ -1336,37 +1484,45 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
         sw?.({ kind: "resume", file, ...(selected && { source: selected }) });
       };
       if (restArg) {
-        await resume(restArg);
+        await resume(resolveSessionFile(restArg, ctx.deps.sessionsDir ?? SESSIONS_DIR, ctx.cwd));
         return;
       }
       const dir = ctx.deps.sessionsDir ?? SESSIONS_DIR;
-      const list = listSessions(dir).filter((s) => s.file !== ctx.deps.info.sessionFile);
+      const currentFile = ctx.log.path ?? ctx.deps.info.sessionFile;
+      const sessions = () =>
+        listSessions(dir, { includeMessages: true }).filter(
+          (s) => !currentFile || resolve(s.file) !== resolve(currentFile),
+        );
+      const list = sessions();
       if (list.length === 0) {
         ctx.note(c.faint(`No other sessions in ${dir}/.`));
         return;
       }
       selectSource = true;
-      const items: PaletteItem[] = list.map((session) => ({
-        kind: "session",
-        label: plainDisplayText(session.lastUser ?? "No user message")
-          .replace(/\s+/g, " ")
-          .trim(),
-        note: plainDisplayText(
-          `${session.startedAt.slice(0, 16).replace("T", " ")} · ${session.model ?? "Unknown model"} · ${session.requests} requests${session.fork ? " · fork" : ""}\n${session.file}`,
-        ),
-        // 回调捕获真实路径;相同任务摘要也不会恢复到另一个文件。
-        run: () =>
-          void resume(session.file).catch((error) => ctx.note(c.zhu(`✗ ${errorMessage(error)}`))),
-      }));
-      ctx.dialog.open(
-        new Palette(
-          items,
-          () => ctx.dialog.close(),
-          () => ctx.tui.requestRender(),
-          () => ctx.deps.terminal.rows,
-          { heading: `Resume · ${list.length} sessions · type to filter`, action: "choose setup" },
-        ),
+      const selector = new SessionSelector(
+        list,
+        ctx.cwd,
+        (file) => void resume(file).catch((error) => ctx.note(c.zhu(`✗ ${errorMessage(error)}`))),
+        () => ctx.dialog.close(),
+        () => ctx.tui.requestRender(),
+        () => ctx.deps.terminal.rows,
+        (file) => {
+          if (!ctx.active() || ctx.dialog.component !== selector)
+            throw new Error("This session list is no longer active.");
+          const protectedFiles = [
+            ...(currentFile ? [currentFile] : []),
+            ...ctx.logs().flatMap((log) => (log.path ? [log.path] : [])),
+            ...(ctx.deps.sessionFilesInUse?.() ?? []),
+          ];
+          try {
+            deleteSession(file, protectedFiles);
+          } finally {
+            // 失败可能已经删掉部分旁车;只展示实际仍在磁盘上的会话。
+            selector.setSessions(sessions());
+          }
+        },
       );
+      ctx.dialog.open(selector);
       return;
     }
     case "list":
@@ -1375,7 +1531,9 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
     default:
       ctx.note(
         c.zhu(`unknown session action ${sub}`) +
-          c.faint("  new · fork [N] · resume [file] · directory [path] · list · inputs"),
+          c.faint(
+            "  new · name [NAME] · tree · extract [POSITION] · duplicate · export [FILE.html] · select POSITION · stop-and-switch POSITION · resume [file] · directory [path] · list · inputs",
+          ),
       );
   }
 }
@@ -1533,6 +1691,7 @@ async function copyCommand(ctx: TuiContext, arg: string): Promise<void> {
 /** Ctrl+K:命令面板。条目来自命令表、配置里的模型、技能、模板、每个供应商的登录。 */
 export function openPalette(ctx: TuiContext): void {
   try {
+    const commands = commandCatalogue(ctx);
     const items: PaletteItem[] = [
       {
         kind: "command",
@@ -1560,24 +1719,61 @@ export function openPalette(ctx: TuiContext): void {
         ctx.note(c.zhu(`✗ ${errorMessage(error)}`));
       }
     };
-    for (const cmd of COMMANDS) {
+    for (const cmd of commands.filter(
+      (entry) => entry.kind === "command" || entry.kind === "extension",
+    )) {
       items.push({
         kind: "command",
         label: `/${cmd.name}`,
-        note: cmd.description,
+        note: cmd.kind === "extension" ? `extension · ${cmd.description}` : cmd.description,
         run: () => {
           if (cmd.name === "compact") void fill("/compact ");
           else void command(ctx, `/${cmd.name}`);
         },
       });
     }
-    for (const def of SETTINGS) {
+    for (const shortcut of ctx.deps.shortcuts ?? [])
+      items.push({
+        kind: "command",
+        label: `${shortcut.key} ${shortcut.description ?? "Extension action"}`,
+        note: `extension shortcut · ${shortcut.source}`,
+        run: () => ctx.runShortcut(shortcut),
+      });
+    for (const flag of ctx.deps.extensionFlags ?? [])
+      items.push({
+        kind: "setting",
+        label: `extension --${flag.name}`,
+        note: `${flag.description ?? flag.type} · ${flag.source} · next session`,
+        run: () =>
+          void extensionFlagSetting(ctx, flag).catch((error) =>
+            ctx.note(c.zhu(errorMessage(error))),
+          ),
+      });
+    for (const def of PRESET_SETTINGS) {
       items.push({
         kind: "setting",
         label: `settings ${def.key}`,
-        note: `${setupGuide(def).title} · ${def.note}`,
+        note: `${SETTING_GROUPS.find((group) => group.id === def.group)?.title} · ${setupGuide(def).title} · ${def.note}`,
         run: () => void command(ctx, `/settings ${def.key}`),
       });
+    }
+    for (const def of MCP_SERVER_SETTINGS) {
+      const servers = ctx.deps.mcpPolicy?.entries() ?? [];
+      for (const server of servers)
+        items.push({
+          kind: "setting",
+          label: `MCP ${plainDisplayText(server.name)} · ${def.field}`,
+          note: `${def.note} · ${plainDisplayText(server.source)}`,
+          run: () =>
+            void command(ctx, `/settings mcp ${encodeURIComponent(server.name)} ${def.field}`),
+        });
+      if (!servers.length)
+        items.push({
+          kind: "setting",
+          label: `settings ${def.key}`,
+          note: def.note,
+          run: () => void command(ctx, `/settings ${def.key}`),
+        });
     }
     const s = ctx.deps.settings;
     for (const name of s?.listModels() ?? []) {
@@ -1599,22 +1795,14 @@ export function openPalette(ctx: TuiContext): void {
         run: () => openLogin(ctx, { provider: p.name }),
       });
     }
-    for (const sk of ctx.skills) {
-      if (COMMANDS.some((command) => command.name === sk.name)) continue;
+    for (const entry of commands.filter(
+      (command) => command.kind === "template" || command.kind === "skill",
+    )) {
       items.push({
-        kind: "skill",
-        label: `/${sk.name}`,
-        note: sk.description,
-        run: () => void fill(`/${sk.name} `),
-      });
-    }
-    for (const t of ctx.templates) {
-      if (COMMANDS.some((command) => command.name === t.name)) continue;
-      items.push({
-        kind: "template",
-        label: `/${t.name}`,
-        note: t.description,
-        run: () => void fill(`/${t.name} `),
+        kind: entry.kind,
+        label: `/${entry.name}`,
+        note: entry.description,
+        run: () => void fill(`/${entry.name} `),
       });
     }
     const palette = new Palette(
@@ -1638,8 +1826,165 @@ async function setSetting(ctx: TuiContext, def: SettingDef, value: unknown): Pro
 }
 
 /** /settings:无参数开全屏设置表;/settings key 定位到那一行;/settings key value 直接落。 */
+async function extensionFlagSetting(
+  ctx: TuiContext,
+  flag: import("./extensions.js").LoadedExtensionFlag,
+): Promise<void> {
+  const def = settingDef("extensionOptions");
+  if (!def || !ctx.deps.settings) {
+    ctx.note(c.zhu("Settings interface is unavailable."));
+    return;
+  }
+  const configured = resolveExtensionOptions(
+    [...new Set((ctx.deps.extensionFlags ?? []).map((definition) => definition.source))],
+    ctx.cwd,
+    ctx.deps.extensionFlags ?? [],
+    (getSetting(ctx.deps.settings.settingLayers?.().defaults ?? {}, "extensionOptions") ??
+      {}) as import("./extensions.js").ExtensionOptions,
+  );
+  const source = resolve(ctx.cwd, flag.source);
+  const value = configured[source]?.[flag.name] ?? flag.default;
+  const selected =
+    flag.type === "boolean"
+      ? (
+          await choose(ctx, `Extension --${flag.name} · next session`, [
+            { label: "true", current: value === true },
+            { label: "false", current: value === false },
+          ])
+        )?.row.label
+      : await inputLine(
+          ctx,
+          `Extension --${flag.name}`,
+          "Saved for the next session",
+          String(value ?? ""),
+        );
+  if (selected === undefined) return;
+  const next = {
+    ...configured,
+    [source]: {
+      ...configured[source],
+      [flag.name]: flag.type === "boolean" ? selected === "true" : selected,
+    },
+  };
+  const result = await changeSetting(ctx, def, next, "defaults");
+  ctx.note(result.ok ? c.soft(result.message) : c.zhu(result.message));
+}
+
+async function mcpSettingsCommand(
+  ctx: TuiContext,
+  arg: string,
+  requestedField?: string,
+): Promise<void> {
+  const access = ctx.deps.mcpPolicy;
+  const entries = access?.entries() ?? [];
+  if (!access || !entries.length) {
+    ctx.note(c.faint("No prepared MCP servers. Configure a server, then reload resources."));
+    return;
+  }
+  const match = /^(\S+)?\s*(\S+)?\s*([\s\S]*)$/.exec(arg.trim());
+  let server = match?.[1] ? decodeURIComponent(match[1]) : undefined;
+  let field = requestedField ?? match?.[2];
+  const supplied = match?.[3]?.trim();
+  if (!server) {
+    const rows: PickRow[] = entries.map((entry) => ({
+      label: plainDisplayText(entry.name),
+      note: `${MCP_EXPOSURE_LABELS[entry.exposure]} · ${plainDisplayText(entry.source)}${entry.editable ? "" : " · extension-owned, read only"}`,
+    }));
+    const picked = await choose(ctx, "MCP settings · configuration source", rows);
+    server = picked ? entries[rows.indexOf(picked.row)]?.name : undefined;
+    if (!server) return;
+  }
+  const entry = entries.find((item) => item.name === server);
+  if (!entry) throw new Error(`No prepared MCP server: ${server}`);
+  if (!field) {
+    const picked = await choose(
+      ctx,
+      `MCP ${plainDisplayText(server)} · saved in ${plainDisplayText(entry.source)}`,
+      MCP_SERVER_SETTINGS.map((def) => ({
+        label: def.field,
+        note: `${def.note} · ${def.field === "exposure" ? MCP_EXPOSURE_LABELS[entry.exposure] : JSON.stringify(entry.toolExposure)}`,
+      })),
+    );
+    field = picked?.row.label;
+    if (!field) return;
+  }
+  const def = MCP_SERVER_SETTINGS.find((item) => item.field === field);
+  if (!def) throw new Error("MCP settings accept exposure or toolExposure.");
+  if (!entry.editable) {
+    ctx.note(
+      c.faint("This server is owned by an extension. Update its registration in that extension."),
+    );
+    return;
+  }
+  if (entry.overriddenFields?.includes(def.field)) {
+    ctx.note(
+      c.faint(
+        `A startup flag overrides ${def.field}. Restart without that flag to change this field.`,
+      ),
+    );
+    return;
+  }
+  let value = supplied;
+  if (!value) {
+    if (def.type === "enum") {
+      const picked = await choose(
+        ctx,
+        `MCP ${plainDisplayText(server)} · ${def.field}`,
+        (def.values ?? []).map((choice) => ({
+          label: MCP_EXPOSURE_LABELS[choice.label as McpExposure],
+          note: `${choice.note ?? ""}${choice.label === entry.exposure ? " · current" : ""}`,
+          current: choice.label === entry.exposure,
+        })),
+      );
+      value = def.values?.find(
+        (choice) => MCP_EXPOSURE_LABELS[choice.label as McpExposure] === picked?.row.label,
+      )?.label;
+    } else {
+      value = await inputLine(
+        ctx,
+        `MCP ${plainDisplayText(server)} · per-tool rules`,
+        "JSON object: exact remote names win, then the first matching * pattern. Resource tools follow server exposure.",
+        JSON.stringify(entry.toolExposure),
+      );
+    }
+    if (value === undefined) return;
+  }
+  const parsed = parseSetting(def, value);
+  await access.update(server, def.field, parsed);
+  if (!ctx.active()) return;
+  ctx.note(
+    c.soft(
+      `MCP ${plainDisplayText(server)} · ${def.field} saved to ${plainDisplayText(entry.source)}. Tool declarations apply from the next request.`,
+    ),
+  );
+  ctx.updateStatus();
+}
+
 async function settingsCommand(ctx: TuiContext, arg: string): Promise<void> {
   const [key = "", ...rest] = arg.trim().split(/\s+/);
+  if (key === "mcp") {
+    await mcpSettingsCommand(ctx, arg.trim().slice(3).trim());
+    return;
+  }
+  const dynamic = settingDef(key);
+  if (dynamic?.target === "mcp-server") {
+    await mcpSettingsCommand(ctx, "", dynamic.field);
+    return;
+  }
+  if (key === "extensionOptions" && !rest.length && ctx.deps.extensionFlags?.length) {
+    const picked = await choose(
+      ctx,
+      "Extension flags · next session",
+      ctx.deps.extensionFlags.map((flag) => ({
+        label: `--${flag.name}`,
+        note: `${flag.description ?? flag.type} · ${flag.source}`,
+      })),
+    );
+    const selected =
+      picked && ctx.deps.extensionFlags.find((flag) => `--${flag.name}` === picked.row.label);
+    if (selected) await extensionFlagSetting(ctx, selected);
+    return;
+  }
   if (key && rest.length > 0) {
     const parsed = parseTyped(arg);
     if (typeof parsed === "string") {
@@ -1680,7 +2025,9 @@ export async function command(
     ctx.dialog.onOpen = resolve;
   });
   const flow = dispatch(ctx, text, opts)
-    .finally(() => ctx.persistSetup())
+    .finally(() => {
+      if (ctx.active()) ctx.persistSetup();
+    })
     .catch((err: unknown) => ctx.note(c.zhu(`✗ ${errorMessage(err)}`)));
   try {
     await Promise.race([flow, opened]);
@@ -1703,29 +2050,72 @@ async function dispatch(
   const [cmd, arg] = commandParts(text.replace(/^\//, ""));
   if (
     ctx.deps.readOnlyReason &&
-    !["help", "quit", "stop", "inspect", "session", "copy", "login"].includes(cmd)
+    !["help", "resources", "quit", "stop", "inspect", "session", "tasks", "copy", "login"].includes(
+      cmd,
+    )
   ) {
     ctx.note(c.zhu(ctx.deps.readOnlyReason));
     return;
   }
   // 自定义命令保留原始调用,供消息接纳后清理草稿;内置命令仍立即接管输入。
-  if (!COMMANDS.some((entry) => entry.name === cmd)) {
-    const template = ctx.templates.find((entry) => entry.name === cmd);
-    const skill = template ? undefined : ctx.skills.find((entry) => entry.name === cmd);
-    const prompt = template
-      ? { kind: "template", path: template.path, text: expandTemplate(template, arg) }
-      : skill
-        ? { kind: "skill", path: skill.path, text: expandSkill(skill, arg) }
-        : undefined;
-    if (prompt) {
-      ctx.note(c.faint(`· ${prompt.kind} /${cmd}  ${prompt.path}`));
-      await submitMessage(ctx, prompt.text, text, opts);
+  const entry = commandCatalogue(ctx).find((entry) => entry.name === cmd);
+  if (entry?.kind === "extension") {
+    if (!ctx.active()) return;
+    if (ctx.work.busy) {
+      ctx.note(c.soft("Work is running. Wait or press Esc first; your draft is kept."));
       return;
     }
+    if (ctx.editor.getExpandedText().trim() === text.trim()) ctx.editor.setText("");
+    ctx.agent.allowExtensionWork();
+    const host = commandUI(ctx);
+    try {
+      await entry.extension.handler(arg, commandContext({ cwd: ctx.cwd, log: ctx.log }, host.ui));
+    } finally {
+      host.dispose();
+    }
+    return;
+  }
+  if (entry?.kind === "template" || entry?.kind === "skill") {
+    const path = entry.kind === "template" ? entry.template.path : entry.skill.path;
+    ctx.note(c.faint(`· ${entry.kind} /${cmd}  ${path}`));
+    await submitMessage(ctx, text, text, opts, () =>
+      entry.kind === "template"
+        ? expandTemplate(entry.template, arg)
+        : expandSkill(entry.skill, arg),
+    );
+    return;
   }
   if (cmd !== "shell" && ctx.editor.getExpandedText().trim() === text.trim())
     ctx.editor.setText("");
   switch (cmd) {
+    case "mcp":
+      if (arg) ctx.note(c.zhu("Usage: /mcp"));
+      else ctx.note(mcpList(ctx));
+      break;
+    case "reload":
+      if (arg) ctx.note(c.zhu("Usage: /reload"));
+      else if (!ctx.deps.switchSession)
+        ctx.note(c.faint("Resource reload is not available in this host."));
+      else await ctx.deps.switchSession({ kind: "reload" });
+      break;
+    case "resources":
+      ctx.dialog.open(
+        textReview(
+          "Session resources",
+          resourcesText({
+            events: ctx.log.events,
+            skills: ctx.skills,
+            templates: ctx.templates,
+            commands: ctx.commands,
+            ...(ctx.deps.resources && { prepared: ctx.deps.resources }),
+            ...(ctx.deps.mcp && { statuses: ctx.deps.mcp.statuses() }),
+          }),
+          () => ctx.deps.terminal.rows,
+          () => ctx.dialog.close(),
+          () => ctx.tui.requestRender(),
+        ),
+      );
+      break;
     case "help":
       ctx.note(
         arg === "update"
@@ -1737,7 +2127,10 @@ async function dispatch(
       ctx.exit();
       break;
     case "stop":
-      ctx.agent.interrupt();
+      ctx.work.interrupt();
+      break;
+    case "tasks":
+      ctx.dialog.open(new TasksView(ctx));
       break;
     case "inspect":
       await inspectCommand(ctx, arg);
@@ -1767,11 +2160,57 @@ async function dispatch(
       await memoryCommand(ctx, arg);
       break;
     case "compact":
-      if (ctx.agent.running) {
+      if (ctx.work.busy) {
         ctx.note(c.zhu("cannot compact while running; press Esc first"));
         break;
       }
-      await runInput(ctx, () => ctx.agent.compact(arg), "compacting");
+      await runInput(
+        ctx,
+        async () => {
+          const log = ctx.log;
+          const events = log.events;
+          const checked = await ctx.work.runOperation(
+            {
+              action: "compact",
+              current: { file: ctx.deps.info.sessionFile, cwd: ctx.cwd },
+              target: { instructions: arg },
+              preparation: {
+                events,
+                window: ctx.compaction.window,
+                targetTokens: ctx.threshold(),
+                reason: "manual",
+                boundary: "manual",
+                willRetry: false,
+                ...(ctx.compaction.preservation && { preservation: ctx.compaction.preservation }),
+              },
+            },
+            {
+              validate() {
+                if (!ctx.active() || ctx.log !== log || log.events !== events)
+                  throw new Error("The session changed; no compaction was started.");
+              },
+              accept(event, replacement) {
+                return ctx.agent.compact(event.target.instructions, {
+                  events,
+                  result:
+                    replacement?.kind === "compaction"
+                      ? {
+                          action: "replace",
+                          compaction: replacement.value,
+                          source: replacement.source,
+                        }
+                      : undefined,
+                });
+              },
+            },
+          );
+          if (checked.status === "accepted") return checked.value;
+          if (checked.status === "vetoed")
+            ctx.note(c.soft(`Session operation vetoed by ${checked.source}.`));
+          return undefined;
+        },
+        "compacting",
+      );
       break;
     case "copy":
       await copyCommand(ctx, arg);

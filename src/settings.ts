@@ -1,16 +1,65 @@
 // 开关登记表:每个可选项一行,键名、分组、类型、可选值、一句说明、内置缺省、生效范围。
 // 配置模板的 defaults、/settings 屏、Ctrl+K 的条目都从这一张表生成;命令行解析仍是手写的,
 // 由测试逐项核对它认得表里的每个键(tests/settings.test.ts)。加一个开关就是加一行,屏上不会漏。
-// 键名是 defaults 下的路径:foldSteps、facts.repeats、prompt.sections、tools.disable。
+// target 区分 defaults 路径与 MCP 原服务器字段;动态目标只登记元数据,不保存第二份值。
+
+import { DEFAULT_CODEMODE_SETTINGS } from "./codemode.js";
 import { DEFAULT_COMPACTION_SETTINGS, SUMMARY_TEMPLATES } from "./compaction-presets.js";
-import type { Preset } from "./config.js";
+import type { ExtensionOptions, Preset } from "./config.js";
 import { DEFAULT_STATUS_WIDGETS, STATUS_STYLES, STATUS_WIDGETS } from "./status-bar.js";
 
-export type SettingGroup = "display" | "context" | "tools" | "strategy" | "notifications" | "model";
+export type SettingGroup =
+  | "model"
+  | "instructions"
+  | "skills"
+  | "tools"
+  | "context"
+  | "execution"
+  | "display"
+  | "recording";
 
 export type SettingType = "bool" | "enum" | "number" | "text" | "list" | "map";
 
 export type SettingValue = { label: string; note?: string };
+
+export const MCP_EXPOSURES = ["direct", "deferred", "codemode", "hidden"] as const;
+export type McpExposure = (typeof MCP_EXPOSURES)[number];
+export const MCP_EXPOSURE_LABELS: Record<McpExposure, string> = {
+  direct: "Direct",
+  deferred: "Deferred",
+  codemode: "Code mode",
+  hidden: "Hidden",
+};
+export type McpSettingValues = {
+  exposure: McpExposure;
+  toolExposure: Record<string, McpExposure>;
+};
+export type McpSettingField = keyof McpSettingValues;
+
+/** 设置、CLI 与服务器声明共用值校验;不把动态目标写进 defaults。 */
+export function parseMcpSetting<F extends McpSettingField>(
+  field: F,
+  value: unknown,
+): McpSettingValues[F] {
+  const exposure = (candidate: unknown): candidate is McpExposure =>
+    typeof candidate === "string" && MCP_EXPOSURES.includes(candidate as McpExposure);
+  const expected = `Expected ${MCP_EXPOSURES.join(", ")}.`;
+  if (field === "exposure") {
+    if (!exposure(value))
+      throw new Error(`Unsupported MCP exposure: ${String(value)}. ${expected}`);
+  } else {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      throw new Error(
+        "MCP toolExposure must be an object of tool names or patterns and exposure values.",
+      );
+    for (const [name, mode] of Object.entries(value)) {
+      if (!name.trim()) throw new Error("MCP toolExposure needs nonempty tool names or patterns.");
+      if (!exposure(mode))
+        throw new Error(`Unsupported MCP toolExposure for ${name}: ${String(mode)}. ${expected}`);
+    }
+  }
+  return value as McpSettingValues[F];
+}
 
 export type SettingDef = {
   key: string;
@@ -26,15 +75,66 @@ export type SettingDef = {
   builtin: unknown;
   /** now = 改完当场生效;next start = 下次启动才生效。 */
   scope: "now" | "next start";
-};
+} & (
+  | { target: "preset" }
+  /** MCP 动态目标的原服务器字段,名称不拆成配置路径。 */
+  | { target: "mcp-server"; field: McpSettingField }
+);
 
-export const GROUP_ORDER: readonly SettingGroup[] = [
-  "display",
-  "context",
-  "tools",
-  "strategy",
-  "notifications",
-  "model",
+/** 设置页与命令搜索共用分组;每项的归属只在 SETTINGS 登记。 */
+export const SETTING_GROUPS: readonly {
+  id: SettingGroup;
+  title: string;
+  description: string;
+  action?: { label: string; command: string };
+}[] = [
+  {
+    id: "model",
+    title: "Model",
+    description: "The model that reasons and chooses actions.",
+    action: { label: "Manage provider login", command: "/login" },
+  },
+  {
+    id: "instructions",
+    title: "Instructions & memory",
+    description: "What the model is told before the conversation.",
+    action: { label: "Inspect current context", command: "/inspect context" },
+  },
+  {
+    id: "skills",
+    title: "Skills",
+    description: "Discovery, invocation and loading for future session preparation.",
+    action: { label: "Inspect prepared skill sizes", command: "/inspect skills" },
+  },
+  {
+    id: "tools",
+    title: "Tools & delegation",
+    description: "What the model can do, and how each tool is described.",
+    action: { label: "Inspect tool definitions", command: "/inspect tools" },
+  },
+  {
+    id: "context",
+    title: "Context management",
+    description: "When history is shortened and what is preserved.",
+    action: { label: "Open context workbench", command: "/inspect context" },
+  },
+  {
+    id: "execution",
+    title: "Execution & control",
+    description: "How calls run, when you can steer, and when approval is needed.",
+    action: { label: "Inspect approval rules", command: "/set approve" },
+  },
+  {
+    id: "display",
+    title: "Display & notifications",
+    description: "How work appears on screen. These choices do not change model context.",
+  },
+  {
+    id: "recording",
+    title: "Drafts & input saving",
+    description: "Save unsent work locally. API and tool recording is separate and stays enabled.",
+    action: { label: "Open request inspector", command: "/inspect requests" },
+  },
 ];
 
 const onOff: readonly SettingValue[] = [{ label: "on" }, { label: "off" }];
@@ -55,18 +155,631 @@ export function parseSkillSources(value: unknown): Record<string, "on" | "off"> 
   return value as Record<string, "on" | "off">;
 }
 
+export function parseExtensionOptions(value: unknown): ExtensionOptions {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("Extension options must be an object of module paths and flag values.");
+  for (const [source, flags] of Object.entries(value)) {
+    if (!source.trim() || !flags || typeof flags !== "object" || Array.isArray(flags))
+      throw new Error(`Extension options for ${source || "(empty source)"} must be an object.`);
+    for (const [name, option] of Object.entries(flags))
+      if (!name.trim() || (typeof option !== "boolean" && typeof option !== "string"))
+        throw new Error(`Extension option ${source}: ${name} must be boolean or string.`);
+  }
+  return value as ExtensionOptions;
+}
+
 export const SETTINGS: readonly SettingDef[] = [
   {
-    key: "saveInputs",
+    target: "preset",
+    key: "extensionDiscovery",
+    group: "execution",
+    type: "enum",
+    values: [
+      { label: "all", note: "personal and trusted project extensions" },
+      { label: "user", note: "personal extensions only" },
+      { label: "off", note: "explicitly selected extensions only" },
+    ],
+    note: "automatic extension sources for future session preparation",
+    builtin: "all",
+    scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "extensionOptions",
+    group: "execution",
+    type: "map",
+    note: "extension flag defaults by module path; command-line flags override these values",
+    builtin: {},
+    scope: "next start",
+  },
+  // ---------- model ----------
+  {
+    target: "preset",
+    key: "model",
+    group: "model",
+    type: "text",
+    note: "provider/model to use; unset follows the configured default model",
+    builtin: undefined,
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "effort",
+    group: "model",
+    type: "enum",
+    values: [
+      { label: "off" },
+      { label: "low" },
+      { label: "medium" },
+      { label: "high" },
+      { label: "xhigh" },
+      { label: "max" },
+    ],
+    note: "reasoning effort at start · the model may support fewer levels",
+    builtin: undefined,
+    scope: "now",
+  },
+  // ---------- instructions ----------
+  {
+    target: "preset",
+    key: "prompt.sections",
+    group: "instructions",
+    type: "list",
+    items: ["role", "env", "instructions", "memory", "skills", "append"],
+    note: "system prompt sections, in order · Ctrl+E on the system row flips one for this session",
+    builtin: ["role", "env", "instructions", "memory", "skills", "append"],
+    scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "prompt.instructionsAs",
+    group: "instructions",
+    type: "enum",
+    values: [
+      { label: "system", note: "project instructions and memory in the system prompt" },
+      { label: "user", note: "in the first user message" },
+    ],
+    note: "where project instructions go",
+    builtin: "system",
+    scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "prompt.memory",
+    group: "instructions",
+    type: "bool",
+    values: onOff,
+    note: "cross-session memory: the memory section of AGENTS.md and the remember tool",
+    builtin: false,
+    scope: "next start",
+  },
+  // ---------- skills ----------
+  {
+    target: "preset",
+    key: "prompt.skills.sources",
+    group: "skills",
+    type: "map",
+    values: onOff,
+    note: "skill discovery directories; enable, add or remove sources",
+    builtin: DEFAULT_SKILL_SOURCES,
+    scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "prompt.skills.mode",
+    group: "skills",
+    type: "enum",
+    values: [
+      { label: "manual", note: "invoke /name yourself; no skill catalog in requests" },
+      { label: "auto", note: "the model can choose from the offered catalog; adds context" },
+    ],
+    note: "who chooses when to load a skill",
+    builtin: "manual",
+    scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "prompt.skills.include",
+    group: "skills",
+    type: "list",
+    note: "automatic skill range: all includes future discoveries; a list fixes the names",
+    builtin: "all",
+    scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "prompt.skills.load",
+    group: "skills",
+    type: "enum",
+    values: [
+      { label: "read", note: "catalog in system prompt; instructions arrive in a read result" },
+      {
+        label: "tool",
+        note: "catalog in skill tool definition; instructions arrive in its result",
+      },
+    ],
+    note: "how the model loads a skill it picked",
+    builtin: "read",
+    scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "inputErrorPolicy",
+    group: "tools",
+    type: "enum",
+    values: [
+      { label: "stop", note: "keep the draft when an input handler fails" },
+      { label: "continue", note: "report the error and run the remaining input handlers" },
+    ],
+    note: "extension input handler failures · cancellation always stops",
+    builtin: "stop",
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "lifecycleErrorPolicy",
+    group: "tools",
+    type: "enum",
+    values: [
+      { label: "continue", note: "report an error and run the remaining operation checks" },
+      { label: "stop", note: "keep the current session when an operation check fails" },
+    ],
+    note: "explicit session operation check failures · veto and cancellation always stop",
+    builtin: "continue",
+    scope: "now",
+  },
+  // ---------- tools ----------
+  ...(
+    [
+      [
+        "availability",
+        "enum",
+        "enable code execution automatically for code-mode tools, always, or never",
+        ["auto", "on", "off"],
+      ],
+      [
+        "mode",
+        "enum",
+        "offer code alongside direct tools, or use code as their only entry",
+        ["on", "only"],
+      ],
+      [
+        "store",
+        "enum",
+        "save successful script JSON on the current branch, or keep it within one script",
+        ["branch", "ephemeral"],
+      ],
+      ["memoryLimitMiB", "number", "QuickJS heap limit per worker in MiB"],
+      ["timeoutMs", "number", "default script deadline in milliseconds; 0 allows unlimited time"],
+      ["maxWorkers", "number", "maximum simultaneous code workers shared by this process"],
+      ["queueTimeoutMs", "number", "maximum wait for a worker in milliseconds"],
+      ["maxOutputTokens", "number", "default budget for explicit script output"],
+      ["inlineBudget", "number", "estimated token budget for inline tool declarations"],
+    ] as const
+  ).map(([field, type, note, values]) => ({
+    target: "preset" as const,
+    key: `codemode.${field}`,
+    group: "tools" as const,
+    type,
+    ...(values && { values: values.map((label) => ({ label })) }),
+    note,
+    builtin: DEFAULT_CODEMODE_SETTINGS[field],
+    scope: "next start" as const,
+  })),
+  {
+    target: "mcp-server",
+    field: "exposure",
+    key: "mcp.servers.*.exposure",
+    group: "tools",
+    type: "enum",
+    values: MCP_EXPOSURES.map((label) => ({
+      label,
+      note: {
+        direct: "declare allowed tools in model requests",
+        deferred: "discover and load tools with tool_search",
+        codemode: "call tools from isolated JavaScript with code",
+        hidden: "exclude tools from model requests and discovery",
+      }[label],
+    })),
+    note: "server tool exposure; per-tool rules override this mode",
+    builtin: "codemode",
+    scope: "now",
+  },
+  {
+    target: "mcp-server",
+    field: "toolExposure",
+    key: "mcp.servers.*.toolExposure",
+    group: "tools",
+    type: "map",
+    values: MCP_EXPOSURES.map((label) => ({ label })),
+    note: "raw tool names: exact match first, then the first matching * pattern in object order",
+    builtin: {},
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "tools.disable",
+    group: "tools",
+    type: "list",
+    note: "built-in tools not offered · /tools flips them for a session",
+    builtin: undefined,
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "toolPrompts",
+    group: "tools",
+    type: "enum",
+    values: [
+      { label: "brief", note: "core sentence only" },
+      { label: "explain", note: "core and guidance" },
+      { label: "rules", note: "core, guidance and ALWAYS / NEVER rules" },
+    ],
+    note: "how much of each tool description the model sees",
+    builtin: "explain",
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "plan",
+    group: "tools",
+    type: "bool",
+    values: onOff,
+    note: "the plan tool is offered · off saves 170–250 tok per request",
+    builtin: true,
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "subagent",
+    group: "tools",
+    type: "bool",
+    values: onOff,
+    note: "the task tool is offered (sub-agents)",
+    builtin: false,
+    scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "subagents.completion",
+    group: "tools",
+    type: "enum",
+    values: [
+      { label: "continue", note: "automatically process background reports when naturally idle" },
+      { label: "notify", note: "show completed work; wait for your next action before replying" },
+    ],
+    note: "what happens when background work finishes; never overrides a stop or step limit",
+    builtin: "continue",
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "subagents.maxConcurrent",
+    group: "tools",
+    type: "number",
+    values: [{ label: "4" }, { label: "8" }, { label: "20" }],
+    note: "active child runs across this session tree, including preparation and cleanup; full means refused",
+    builtin: 20,
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "subagents.maxSteps",
+    group: "tools",
+    type: "number",
+    values: [
+      {
+        label: "inherit",
+        note: "use the parent's step limit; unlimited when the parent is unlimited",
+      },
+      { label: "20" },
+      { label: "50" },
+      { label: "100" },
+    ],
+    note: "steps per child run; types may override; existing children keep their first limit",
+    builtin: null,
+    scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "subagents.depth",
+    group: "tools",
+    type: "number",
+    values: [
+      { label: "1", note: "main can delegate; children cannot delegate" },
+      { label: "2", note: "children can delegate; grandchildren cannot" },
+      { label: "3", note: "one more generation; potentially more model work" },
+    ],
+    note: "delegation generations from the main agent; existing children keep their original depth",
+    builtin: 1,
+    scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "mcpReconnect",
+    group: "tools",
+    type: "list",
+    builtin: [],
+    scope: "now",
+    note: "MCP servers to reconnect when switching sessions; other healthy connections are reused.",
+  },
+  // ---------- context ----------
+  {
+    target: "preset",
+    key: "compaction",
+    group: "context",
+    type: "text",
+    values: [
+      {
+        label: "summary",
+        note: "Structured checkpoints; only the first 2,000 characters per old tool result enter the summary. Recent retained exchanges stay complete.",
+      },
+      {
+        label: "llm",
+        note: "Summarize older history with a model call; keep recent history verbatim.",
+      },
+      {
+        label: "clear",
+        note: "Remove old tool output from context; keep the original history. No model call.",
+      },
+      {
+        label: "pipeline",
+        note: "Clear old tool output first; summarize if the context is still above the target.",
+      },
+      {
+        label: "native",
+        note: "Use standalone Responses /responses/compact; preserve its complete window. No automatic fallback.",
+      },
+    ],
+    note: "compaction strategy at start",
+    builtin: DEFAULT_COMPACTION_SETTINGS.compaction,
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "compactionTrigger",
+    group: "context",
+    type: "enum",
+    values: [
+      { label: "threshold", note: "automatically past the threshold" },
+      { label: "manual", note: "only on /compact" },
+      { label: "remind", note: "the status line says when you are past it" },
+    ],
+    note: "when compaction runs",
+    builtin: "threshold",
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "compactionTiming",
+    group: "context",
+    type: "enum",
+    values: [
+      { label: "before-and-after-turn", note: "before requests and after natural turn completion" },
+      { label: "before-request", note: "before requests only" },
+    ],
+    note: "when automatic threshold checks run; manual and remind keep their existing behavior",
+    builtin: DEFAULT_COMPACTION_SETTINGS.compactionTiming,
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "compactionRatio",
+    group: "context",
+    type: "number",
+    values: [
+      { label: "0", note: "off; use the context reserve" },
+      { label: "0.8", note: "suggested when enabled; start by 80% of the window" },
+      { label: "0.6", note: "earlier summaries; more frequent and potentially lossy" },
+      { label: "0.9", note: "keep more original context before summarizing" },
+    ],
+    note: "optional early compaction at a fraction of the model window; 0 disables it",
+    builtin: 0,
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "compactionReserve",
+    group: "context",
+    type: "number",
+    values: [{ label: "8000" }, { label: "16384" }, { label: "32000" }, { label: "64000" }],
+    note: "compact when the context is this many tokens from the window",
+    builtin: DEFAULT_COMPACTION_SETTINGS.compactionReserve,
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "preservation",
+    group: "context",
+    type: "text",
+    values: [
+      { label: "auto", note: "20k tokens, capped at one quarter of the window" },
+      { label: "tokens 20000" },
+      { label: "tokens 50000" },
+      { label: "ratio 0.3" },
+      { label: "ratio 0.5" },
+    ],
+    note: "how much recent context compaction keeps verbatim",
+    builtin: DEFAULT_COMPACTION_SETTINGS.preservation,
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "compactionPrompt",
+    group: "context",
+    type: "text",
+    values: Object.entries(SUMMARY_TEMPLATES).map(([label, template]) => ({
+      label,
+      note: template.label,
+    })),
+    note: "summary instructions and expected format; built-in name or Markdown file",
+    builtin: DEFAULT_COMPACTION_SETTINGS.compactionPrompt,
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "compactionMaxTokens",
+    group: "context",
+    type: "number",
+    values: [
+      { label: "0", note: "inherit provider output setting" },
+      { label: "4096" },
+      { label: "13107" },
+      { label: "20000" },
+    ],
+    note: "output token limit for summary requests only; 0 inherits provider settings",
+    builtin: DEFAULT_COMPACTION_SETTINGS.compactionMaxTokens,
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "compactionAppendCallPaths",
     group: "context",
     type: "bool",
     values: onOff,
+    note: "append original file-call paths to Model summary and Pipeline; not execution success",
+    builtin: DEFAULT_COMPACTION_SETTINGS.compactionAppendCallPaths,
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "compactionAcceptance",
+    group: "context",
+    type: "enum",
+    values: [
+      { label: "complete", note: "apply a complete nonempty summary; size may increase" },
+      { label: "smaller", note: "apply only when the projected context becomes smaller" },
+      { label: "reduced", note: "require more than 10% summary reduction and a smaller context" },
+    ],
+    note: "when a completed summary replaces older context",
+    builtin: DEFAULT_COMPACTION_SETTINGS.compactionAcceptance,
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "planReminder",
+    group: "context",
+    type: "number",
+    values: [
+      { label: "0", note: "off; recovery after compaction is separate" },
+      { label: "4" },
+      { label: "8" },
+      { label: "16" },
+    ],
+    note: "restate the plan after this many steps without an update · 0 never",
+    builtin: 0,
+    scope: "now",
+  },
+  // ---------- execution ----------
+  {
+    target: "preset",
+    key: "approve",
+    group: "execution",
+    type: "enum",
+    values: [
+      { label: "all", note: "never ask" },
+      { label: "ask", note: "ask before every tool call" },
+      { label: "policy", note: "rules decide" },
+    ],
+    note: "approval at start · /set changes this session",
+    builtin: "all",
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "execution",
+    group: "execution",
+    type: "enum",
+    values: [
+      { label: "sequential", note: "one tool call at a time" },
+      { label: "parallel", note: "adjacent read-only calls together" },
+    ],
+    note: "how a batch of tool calls runs",
+    builtin: "sequential",
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "steering",
+    group: "execution",
+    type: "enum",
+    values: [
+      { label: "step", note: "a queued message goes in at the next step" },
+      { label: "turn", note: "after the model stops calling tools" },
+    ],
+    note: "when a queued message reaches the model",
+    builtin: "step",
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "steeringMode",
+    group: "execution",
+    type: "enum",
+    values: [
+      { label: "one-at-a-time", note: "one steering message per eligible boundary" },
+      { label: "all", note: "all eligible steering messages together" },
+    ],
+    note: "how many steering messages reach each eligible boundary",
+    builtin: "one-at-a-time",
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "followUpMode",
+    group: "execution",
+    type: "enum",
+    values: [
+      { label: "one-at-a-time", note: "one follow-up after the current response" },
+      { label: "all", note: "all eligible follow-ups together" },
+    ],
+    note: "how many follow-ups reach each eligible turn boundary",
+    builtin: "one-at-a-time",
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "maxSteps",
+    group: "execution",
+    type: "number",
+    values: [{ label: "20" }, { label: "50" }, { label: "100" }],
+    note: "model steps per main turn; none is unlimited; a low limit can stop unfinished work",
+    builtin: undefined,
+    scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "facts.repeats",
+    group: "execution",
+    type: "bool",
+    values: onOff,
+    note: "a tool result notes an earlier failure with the same arguments",
     builtin: true,
     scope: "now",
-    note: "save drafts and pending inputs locally; restored inputs wait for you",
+  },
+  {
+    target: "preset",
+    key: "facts.slow",
+    group: "execution",
+    type: "bool",
+    values: onOff,
+    note: "a tool result notes a call far slower than this session's median",
+    builtin: true,
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "facts.date",
+    group: "execution",
+    type: "bool",
+    values: onOff,
+    note: "a date change is appended as one line before the next request",
+    builtin: true,
+    scope: "now",
   },
   // ---------- display ----------
   {
+    target: "preset",
     key: "screen",
     group: "display",
     type: "enum",
@@ -79,6 +792,36 @@ export const SETTINGS: readonly SettingDef[] = [
     scope: "next start",
   },
   {
+    target: "preset",
+    key: "externalEditor",
+    group: "display",
+    type: "text",
+    note: "editor command for Ctrl+G; empty uses VISUAL, EDITOR, then the platform default",
+    builtin: "",
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "statusStyle",
+    group: "display",
+    type: "enum",
+    values: STATUS_STYLES.map(({ label, note }) => ({ label, note })),
+    note: "status-bar layout; preview each choice before applying",
+    builtin: "rail",
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "statusWidgets",
+    group: "display",
+    type: "list",
+    items: STATUS_WIDGETS.map(({ id }) => id),
+    note: "status-bar readings; errors and recording failures always remain visible",
+    builtin: DEFAULT_STATUS_WIDGETS,
+    scope: "now",
+  },
+  {
+    target: "preset",
     key: "fold",
     group: "display",
     type: "bool",
@@ -88,6 +831,7 @@ export const SETTINGS: readonly SettingDef[] = [
     scope: "now",
   },
   {
+    target: "preset",
     key: "foldLines",
     group: "display",
     type: "number",
@@ -97,6 +841,7 @@ export const SETTINGS: readonly SettingDef[] = [
     scope: "now",
   },
   {
+    target: "preset",
     key: "foldSteps",
     group: "display",
     type: "number",
@@ -111,33 +856,7 @@ export const SETTINGS: readonly SettingDef[] = [
     scope: "now",
   },
   {
-    key: "statusStyle",
-    group: "display",
-    type: "enum",
-    values: STATUS_STYLES.map(({ label, note }) => ({ label, note })),
-    note: "status-bar layout; preview each choice before applying",
-    builtin: "rail",
-    scope: "now",
-  },
-  {
-    key: "statusWidgets",
-    group: "display",
-    type: "list",
-    items: STATUS_WIDGETS.map(({ id }) => id),
-    note: "status-bar readings; errors and recording failures always remain visible",
-    builtin: DEFAULT_STATUS_WIDGETS,
-    scope: "now",
-  },
-  {
-    key: "showCostEstimate",
-    group: "display",
-    type: "bool",
-    values: onOff,
-    note: "estimate main-session cost from tokens; excludes child sessions; incomplete usage hides the amount",
-    builtin: false,
-    scope: "now",
-  },
-  {
+    target: "preset",
     key: "results",
     group: "display",
     type: "map",
@@ -158,372 +877,20 @@ export const SETTINGS: readonly SettingDef[] = [
     },
     scope: "now",
   },
-  // ---------- context ----------
   {
-    key: "compactionRatio",
-    group: "context",
-    type: "number",
-    values: [
-      { label: "0", note: "off; use the context reserve" },
-      { label: "0.8", note: "suggested when enabled; start by 80% of the window" },
-      { label: "0.6", note: "earlier summaries; more frequent and potentially lossy" },
-      { label: "0.9", note: "keep more original context before summarizing" },
-    ],
-    note: "optional early compaction at a fraction of the model window; 0 disables it",
-    builtin: 0,
-    scope: "now",
-  },
-  {
-    key: "compactionReserve",
-    group: "context",
-    type: "number",
-    values: [{ label: "8000" }, { label: "16384" }, { label: "32000" }, { label: "64000" }],
-    note: "compact when the context is this many tokens from the window",
-    builtin: DEFAULT_COMPACTION_SETTINGS.compactionReserve,
-    scope: "now",
-  },
-  {
-    key: "compactionPrompt",
-    group: "context",
-    type: "text",
-    values: Object.entries(SUMMARY_TEMPLATES).map(([label, template]) => ({
-      label,
-      note: template.label,
-    })),
-    note: "summary instructions and expected format; built-in name or Markdown file",
-    builtin: DEFAULT_COMPACTION_SETTINGS.compactionPrompt,
-    scope: "now",
-  },
-  {
-    key: "compactionMaxTokens",
-    group: "context",
-    type: "number",
-    values: [
-      { label: "0", note: "inherit provider output setting" },
-      { label: "4096" },
-      { label: "13107" },
-      { label: "20000" },
-    ],
-    note: "output token limit for summary requests only; 0 inherits provider settings",
-    builtin: DEFAULT_COMPACTION_SETTINGS.compactionMaxTokens,
-    scope: "now",
-  },
-  {
-    key: "compactionAcceptance",
-    group: "context",
-    type: "enum",
-    values: [
-      { label: "complete", note: "apply a complete nonempty summary; size may increase" },
-      { label: "smaller", note: "apply only when the projected context becomes smaller" },
-      { label: "reduced", note: "require more than 10% summary reduction and a smaller context" },
-    ],
-    note: "when a completed summary replaces older context",
-    builtin: DEFAULT_COMPACTION_SETTINGS.compactionAcceptance,
-    scope: "now",
-  },
-  {
-    key: "facts.repeats",
-    group: "context",
+    target: "preset",
+    key: "showCostEstimate",
+    group: "display",
     type: "bool",
     values: onOff,
-    note: "a tool result notes an earlier failure with the same arguments",
-    builtin: true,
-    scope: "now",
-  },
-  {
-    key: "facts.slow",
-    group: "context",
-    type: "bool",
-    values: onOff,
-    note: "a tool result notes a call far slower than this session's median",
-    builtin: true,
-    scope: "now",
-  },
-  {
-    key: "facts.date",
-    group: "context",
-    type: "bool",
-    values: onOff,
-    note: "a date change is appended as one line before the next request",
-    builtin: true,
-    scope: "now",
-  },
-  {
-    key: "plan",
-    group: "context",
-    type: "bool",
-    values: onOff,
-    note: "the plan tool is offered · off saves 170–250 tok per request",
-    builtin: true,
-    scope: "now",
-  },
-  {
-    key: "planReminder",
-    group: "context",
-    type: "number",
-    values: [
-      { label: "0", note: "off; recovery after compaction is separate" },
-      { label: "4" },
-      { label: "8" },
-      { label: "16" },
-    ],
-    note: "restate the plan after this many steps without an update · 0 never",
-    builtin: 0,
-    scope: "now",
-  },
-  {
-    key: "prompt.sections",
-    group: "context",
-    type: "list",
-    items: ["role", "env", "instructions", "memory", "skills", "append"],
-    note: "system prompt sections, in order · Ctrl+E on the system row flips one for this session",
-    builtin: ["role", "env", "instructions", "memory", "skills", "append"],
-    scope: "next start",
-  },
-  {
-    key: "prompt.instructionsAs",
-    group: "context",
-    type: "enum",
-    values: [
-      { label: "system", note: "project instructions and memory in the system prompt" },
-      { label: "user", note: "in the first user message" },
-    ],
-    note: "where project instructions go",
-    builtin: "system",
-    scope: "next start",
-  },
-  {
-    key: "prompt.memory",
-    group: "context",
-    type: "bool",
-    values: onOff,
-    note: "cross-session memory: the memory section of AGENTS.md and the remember tool",
+    note: "estimate main-session cost from tokens; excludes child sessions; incomplete usage hides the amount",
     builtin: false,
-    scope: "next start",
-  },
-  {
-    key: "prompt.skills.mode",
-    group: "context",
-    type: "enum",
-    values: [
-      { label: "manual", note: "invoke /name yourself; no skill catalog in requests" },
-      { label: "auto", note: "the model can choose from the offered catalog; adds context" },
-    ],
-    note: "who chooses when to load a skill",
-    builtin: "manual",
-    scope: "next start",
-  },
-  {
-    key: "prompt.skills.sources",
-    group: "context",
-    type: "map",
-    values: onOff,
-    note: "skill discovery directories; enable, add or remove sources",
-    builtin: DEFAULT_SKILL_SOURCES,
-    scope: "next start",
-  },
-  {
-    key: "prompt.skills.include",
-    group: "context",
-    type: "list",
-    note: "automatic skill range: all includes future discoveries; a list fixes the names",
-    builtin: "all",
-    scope: "next start",
-  },
-  {
-    key: "prompt.skills.load",
-    group: "context",
-    type: "enum",
-    values: [
-      { label: "read", note: "catalog in system prompt; instructions arrive in a read result" },
-      {
-        label: "tool",
-        note: "catalog in skill tool definition; instructions arrive in its result",
-      },
-    ],
-    note: "how the model loads a skill it picked",
-    builtin: "read",
-    scope: "next start",
-  },
-  // ---------- tools ----------
-  {
-    key: "tools.disable",
-    group: "tools",
-    type: "list",
-    note: "built-in tools not offered · /tools flips them for a session",
-    builtin: undefined,
     scope: "now",
   },
   {
-    key: "toolPrompts",
-    group: "tools",
-    type: "enum",
-    values: [
-      { label: "brief", note: "core sentence only" },
-      { label: "explain", note: "core and guidance" },
-      { label: "rules", note: "core, guidance and ALWAYS / NEVER rules" },
-    ],
-    note: "how much of each tool description the model sees",
-    builtin: "explain",
-    scope: "now",
-  },
-  {
-    key: "mcpReconnect",
-    group: "tools",
-    type: "list",
-    builtin: [],
-    scope: "now",
-    note: "MCP servers to reconnect when switching sessions; other healthy connections are reused.",
-  },
-  {
-    key: "subagent",
-    group: "tools",
-    type: "bool",
-    values: onOff,
-    note: "the task tool is offered (sub-agents)",
-    builtin: false,
-    scope: "next start",
-  },
-  {
-    key: "maxSteps",
-    group: "tools",
-    type: "number",
-    values: [{ label: "20" }, { label: "50" }, { label: "100" }],
-    note: "model steps per main turn; none is unlimited; a low limit can stop unfinished work",
-    builtin: undefined,
-    scope: "next start",
-  },
-  {
-    key: "subagents.maxSteps",
-    group: "tools",
-    type: "number",
-    values: [
-      {
-        label: "inherit",
-        note: "use the parent's step limit; unlimited when the parent is unlimited",
-      },
-      { label: "20" },
-      { label: "50" },
-      { label: "100" },
-    ],
-    note: "steps per child run; types may override; existing children keep their first limit",
-    builtin: null,
-    scope: "next start",
-  },
-  {
-    key: "subagents.depth",
-    group: "tools",
-    type: "number",
-    values: [
-      { label: "1", note: "main can delegate; children cannot delegate" },
-      { label: "2", note: "children can delegate; grandchildren cannot" },
-      { label: "3", note: "one more generation; potentially more model work" },
-    ],
-    note: "delegation generations from the main agent; existing children keep their original depth",
-    builtin: 1,
-    scope: "next start",
-  },
-  // ---------- strategy (start values of the slots; /set changes this session) ----------
-  {
-    key: "approve",
-    group: "strategy",
-    type: "enum",
-    values: [
-      { label: "all", note: "never ask" },
-      { label: "ask", note: "ask before every tool call" },
-      { label: "policy", note: "rules decide" },
-    ],
-    note: "approval at start · /set changes this session",
-    builtin: "all",
-    scope: "now",
-  },
-  {
-    key: "compaction",
-    group: "strategy",
-    type: "text",
-    values: [
-      {
-        label: "llm",
-        note: "Summarize older history with a model call; keep recent history verbatim.",
-      },
-      {
-        label: "clear",
-        note: "Remove old tool output from context; keep the original history. No model call.",
-      },
-      {
-        label: "pipeline",
-        note: "Clear old tool output first; summarize if the context is still above the target.",
-      },
-    ],
-    note: "compaction strategy at start",
-    builtin: "llm",
-    scope: "now",
-  },
-  {
-    key: "compactionTrigger",
-    group: "strategy",
-    type: "enum",
-    values: [
-      { label: "threshold", note: "automatically past the threshold" },
-      { label: "manual", note: "only on /compact" },
-      { label: "remind", note: "the status line says when you are past it" },
-    ],
-    note: "when compaction runs",
-    builtin: "threshold",
-    scope: "now",
-  },
-  {
-    key: "preservation",
-    group: "strategy",
-    type: "text",
-    values: [
-      { label: "auto", note: "20k tokens, capped at one quarter of the window" },
-      { label: "tokens 20000" },
-      { label: "tokens 50000" },
-      { label: "ratio 0.3" },
-      { label: "ratio 0.5" },
-    ],
-    note: "how much recent context compaction keeps verbatim",
-    builtin: DEFAULT_COMPACTION_SETTINGS.preservation,
-    scope: "now",
-  },
-  {
-    key: "execution",
-    group: "strategy",
-    type: "enum",
-    values: [
-      { label: "sequential", note: "one tool call at a time" },
-      { label: "parallel", note: "adjacent read-only calls together" },
-    ],
-    note: "how a batch of tool calls runs",
-    builtin: "sequential",
-    scope: "now",
-  },
-  {
-    key: "steering",
-    group: "strategy",
-    type: "enum",
-    values: [
-      { label: "step", note: "a queued message goes in at the next step" },
-      { label: "turn", note: "after the model stops calling tools" },
-    ],
-    note: "when a queued message reaches the model",
-    builtin: "step",
-    scope: "now",
-  },
-  // ---------- notifications ----------
-  {
-    key: "checkUpdates",
-    group: "notifications",
-    type: "bool",
-    values: onOff,
-    note: "check for a newer release at startup; network request only, no automatic installation",
-    builtin: true,
-    scope: "next start",
-  },
-  {
+    target: "preset",
     key: "notify",
-    group: "notifications",
+    group: "display",
     type: "enum",
     values: [
       { label: "unfocused", note: "only while the terminal is not focused" },
@@ -534,32 +901,36 @@ export const SETTINGS: readonly SettingDef[] = [
     builtin: "unfocused",
     scope: "now",
   },
-  // ---------- model ----------
   {
-    key: "model",
-    group: "model",
-    type: "text",
-    note: "provider/model to use; unset follows the configured default model",
-    builtin: undefined,
-    scope: "now",
+    target: "preset",
+    key: "checkUpdates",
+    group: "display",
+    type: "bool",
+    values: onOff,
+    note: "check for a newer release at startup; network request only, no automatic installation",
+    builtin: true,
+    scope: "next start",
   },
+  // ---------- recording ----------
   {
-    key: "effort",
-    group: "model",
-    type: "enum",
-    values: [
-      { label: "off" },
-      { label: "low" },
-      { label: "medium" },
-      { label: "high" },
-      { label: "xhigh" },
-      { label: "max" },
-    ],
-    note: "reasoning effort at start · the model may support fewer levels",
-    builtin: undefined,
+    target: "preset",
+    key: "saveInputs",
+    group: "recording",
+    type: "bool",
+    values: onOff,
+    builtin: true,
     scope: "now",
+    note: "save drafts and pending inputs locally; restored inputs wait for you",
   },
 ];
+
+/** 两类目标仍来自同一张登记表;defaults 与会话方案只读 preset 目标。 */
+export const PRESET_SETTINGS = SETTINGS.filter((def) => def.target === "preset");
+export const MCP_SERVER_SETTINGS = SETTINGS.filter((def) => def.target === "mcp-server");
+/** 供配置示例与编辑器呈现原字段;不自动增加服务器或 defaults 值。 */
+export const MCP_SERVER_TEMPLATE = Object.fromEntries(
+  MCP_SERVER_SETTINGS.map((def) => [def.field, structuredClone(def.builtin)]),
+) as McpSettingValues;
 
 export function settingDef(key: string): SettingDef | undefined {
   return SETTINGS.find((s) => s.key === key);
@@ -597,7 +968,8 @@ export function setSetting(preset: Preset | undefined, key: string, value: unkno
 /** 内置缺省组成的预设:配置模板的 defaults 就是它。 */
 export function defaultPreset(): Preset {
   let out: Preset = {};
-  for (const s of SETTINGS) if (s.builtin !== undefined) out = setSetting(out, s.key, s.builtin);
+  for (const s of PRESET_SETTINGS)
+    if (s.builtin !== undefined) out = setSetting(out, s.key, s.builtin);
   return out;
 }
 
@@ -611,6 +983,8 @@ export function positiveIntegerSetting(key: string, value: unknown): number {
 /** 打字形态 → 值。抛错的话信息就是给人看的那一句。 */
 export function parseSetting(def: SettingDef, text: string): unknown {
   const t = text.trim();
+  if (def.target === "mcp-server" && def.field)
+    return parseMcpSetting(def.field, def.type === "map" ? JSON.parse(t) : t);
   switch (def.type) {
     case "bool":
       if (/^(on|true|yes|1)$/i.test(t)) return true;
@@ -618,9 +992,26 @@ export function parseSetting(def: SettingDef, text: string): unknown {
       throw new Error(`${def.key} takes on or off`);
     case "number": {
       const n = Number(t);
+      if (def.key.startsWith("codemode.")) {
+        const positive = def.key === "codemode.memoryLimitMiB" || def.key === "codemode.maxWorkers";
+        if (!t || !Number.isSafeInteger(n) || n < (positive ? 1 : 0))
+          throw new Error(
+            `${def.key} takes a ${positive ? "positive" : "nonnegative"} whole number`,
+          );
+        if (
+          (def.key === "codemode.timeoutMs" || def.key === "codemode.queueTimeoutMs") &&
+          n > 2_147_483_647
+        )
+          throw new Error(`${def.key} cannot exceed 2147483647 milliseconds`);
+        return n;
+      }
       if (def.key === "subagents.maxSteps" && t === "inherit") return null;
       if (def.key === "maxSteps" && /^(none|unset|-)$/i.test(t)) return undefined;
-      if (["maxSteps", "subagents.maxSteps", "subagents.depth"].includes(def.key))
+      if (
+        ["maxSteps", "subagents.maxSteps", "subagents.depth", "subagents.maxConcurrent"].includes(
+          def.key,
+        )
+      )
         return positiveIntegerSetting(def.key, n);
       if (def.key === "compactionRatio") {
         if (!t || !Number.isFinite(n) || n < 0 || n >= 1)
@@ -656,6 +1047,8 @@ export function parseSetting(def: SettingDef, text: string): unknown {
       return items;
     }
     case "map": {
+      if (def.key === "extensionOptions")
+        return parseExtensionOptions(/^(none|unset|-)$/i.test(t) ? {} : JSON.parse(t));
       if (def.key === "prompt.skills.sources") return parseSkillSources(JSON.parse(t));
       // "read count bash tail" 或 "read=count"
       if (/^(none|unset|-)$/i.test(t)) return undefined;
@@ -677,6 +1070,8 @@ export function parseSetting(def: SettingDef, text: string): unknown {
 
 /** 值 → 屏上的一小段。 */
 export function formatSetting(def: SettingDef, value: unknown): string {
+  if (def.key === "extensionOptions" || (def.target === "mcp-server" && def.type === "map"))
+    return JSON.stringify(value ?? {});
   if (def.key === "subagents.maxSteps" && (value === undefined || value === null)) return "inherit";
   if (value === undefined || value === null) return def.type === "bool" ? "off" : "none";
   switch (def.type) {

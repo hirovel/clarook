@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { promisify } from "node:util";
-import type { ImageInput } from "../src/images.js";
+import { type ImageInput, imageMimeType } from "../src/images.js";
 
 export type ClipboardInput = { text?: string; image?: ImageInput };
 const run = promisify(execFile);
@@ -23,15 +23,7 @@ export async function imageFromPath(
   if (info.size > 48 * 1024 * 1024)
     throw new Error("Image exceeds the 48 MiB attachment read limit");
   const bytes = await readFile(path);
-  const mimeType = bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-    ? "image/png"
-    : bytes[0] === 255 && bytes[1] === 216
-      ? "image/jpeg"
-      : /^GIF8[79]a/.test(bytes.subarray(0, 6).toString("ascii"))
-        ? "image/gif"
-        : bytes.subarray(0, 4).toString() === "RIFF" && bytes.subarray(8, 12).toString() === "WEBP"
-          ? "image/webp"
-          : undefined;
+  const mimeType = imageMimeType(bytes);
   if (!mimeType) throw new Error("Unsupported or invalid image signature");
   return { mimeType, data: bytes.toString("base64"), name: basename(file) };
 }
@@ -60,22 +52,38 @@ if ($null -ne $img) {
     return JSON.parse(result.stdout.replace(/^\uFEFF/, "").trim()) as ClipboardInput;
   }
   if (process.platform === "linux") {
-    const command = process.env.WAYLAND_DISPLAY ? "wl-paste" : "xclip";
-    const args = process.env.WAYLAND_DISPLAY
-      ? ["--type", "image/png"]
-      : ["-selection", "clipboard", "-t", "image/png", "-o"];
-    const result = await run(command, args, {
+    const wayland = Boolean(process.env.WAYLAND_DISPLAY);
+    const command = wayland ? "wl-paste" : "xclip";
+    const args = (type: string) =>
+      wayland ? ["--no-newline", "--type", type] : ["-selection", "clipboard", "-t", type, "-o"];
+    const listing = await run(command, wayland ? ["--list-types"] : args("TARGETS"), {
+      timeout: 5000,
+      encoding: "utf8",
+    });
+    const offered = listing.stdout.trim().split(/\r?\n/);
+    const priorities = [
+      "image/png",
+      "image/jpeg",
+      "image/gif",
+      "image/webp",
+      "utf8_string",
+      "text/plain;charset=utf-8",
+      "text/plain",
+      "string",
+    ];
+    const normalized = offered.map((type) => type.toLowerCase().replace(/\s/g, ""));
+    const selected = priorities.find((type) => normalized.includes(type));
+    if (!selected) return {};
+    const result = await run(command, args(offered[normalized.indexOf(selected)] as string), {
       encoding: "buffer",
       timeout: 5000,
       maxBuffer: 48 * 1024 * 1024,
     });
-    return {
-      image: {
-        mimeType: "image/png",
-        data: result.stdout.toString("base64"),
-        name: "Clipboard image",
-      },
-    };
+    if (!selected.startsWith("image/"))
+      return { text: result.stdout.toString(selected === "string" ? "latin1" : "utf8") };
+    const mimeType = imageMimeType(result.stdout);
+    if (mimeType !== selected || !mimeType) throw new Error("Invalid clipboard image signature");
+    return { image: { mimeType, data: result.stdout.toString("base64"), name: "Clipboard image" } };
   }
   throw new Error(
     "Image clipboard is supported on Windows and Linux. Paste an image file path instead.",

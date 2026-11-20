@@ -42,13 +42,13 @@ export function hangLine(line: string, width: number): string[] {
 }
 
 export class Block implements Component {
-  private text: string;
+  private text: string | ((width: number) => string);
   private cachedWidth = -1;
-  private cachedText = "";
+  private cachedText: Block["text"] = "";
   private cachedLines: string[] = [];
 
   constructor(
-    text = "",
+    text: string | ((width: number) => string) = "",
     private readonly opts: { bg?: (s: string) => string; padX?: number; truncate?: boolean } = {},
   ) {
     this.text = text;
@@ -66,10 +66,12 @@ export class Block implements Component {
     if (this.cachedWidth === width && this.cachedText === this.text) return this.cachedLines;
     const padX = this.opts.padX ?? 1;
     const inner = Math.max(1, width - padX * 2);
+    // 惰性正文复用原有宽度缓存;折叠与设置变化由宿主invalidate。
+    const text = typeof this.text === "function" ? this.text(inner) : this.text;
     const margin = " ".repeat(padX);
     const out: string[] = [];
-    if (this.text.trim()) {
-      for (const raw of this.text.replace(/\t/g, "   ").split("\n")) {
+    if (text.trim()) {
+      for (const raw of text.replace(/\t/g, "   ").split("\n")) {
         // 提示标记(OSC 133;A)要在整行最前面,备用屏按它跳步;剥下来,折行后再贴回首行。
         const marked = raw.startsWith(PROMPT_MARK);
         const body = marked ? raw.slice(PROMPT_MARK.length) : raw;

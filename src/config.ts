@@ -15,14 +15,15 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ApprovalConfig } from "./approval.js";
+import type { CodemodeSettings } from "./codemode.js";
 import type { CompactionAcceptance } from "./compaction-presets.js";
 import { lockFile } from "./file-lock.js";
-import type { CompactionTrigger } from "./loop.js";
+import type { CompactionTiming, CompactionTrigger } from "./loop.js";
 import type { EffortLevel, Provider } from "./provider.js";
 import { anthropic, type ThinkingMode } from "./providers/anthropic.js";
 import { type OpenAIDialect, openaiCompat } from "./providers/openai-chat.js";
 import { openaiResponses } from "./providers/openai-responses.js";
-import { defaultPreset, positiveIntegerSetting } from "./settings.js";
+import { defaultPreset, parseSetting, positiveIntegerSetting, settingDef } from "./settings.js";
 import type { StatusStyle } from "./status-bar.js";
 import type { SubagentApproval, SubagentType } from "./subagent.js";
 import type { DescriptionLevel } from "./tools.js";
@@ -61,6 +62,8 @@ export type ProviderConfig = {
   baseUrl: string;
   /** 直接写在配置里的 key:演示与脚本用;正常用法是 /login 写进凭据文件,或 apiKeyEnv。 */
   apiKey?: string;
+  /** 本地或匿名接口可显式无需凭据;省略仍要求 key。 */
+  requiresApiKey?: boolean;
   /** 存放 key 的环境变量名。 */
   apiKeyEnv?: string;
   /** 该家的模型;字符串或带能力数据的对象。用于按模型名匹配供应商。 */
@@ -118,7 +121,11 @@ export type PromptConfig = {
  * 预设:一组命名好的启动参数,`--preset 名`。命令行显式给的参数仍然优先。
  * 指令文件在这里当"预设指令器":不同预设指向不同的 system-prompt / append 文件与段组合。
  */
+export type ExtensionOptions = Record<string, Record<string, boolean | string>>;
+
 export type Preset = {
+  /** 代码执行资源在启动时固定,保存设置不重建已有系统提示词。 */
+  codemode?: Partial<CodemodeSettings>;
   /** null 显式使用内置选择,不继承较低层 defaults;省略则继承。 */
   model?: string | null;
   effort?: string | null;
@@ -131,10 +138,15 @@ export type Preset = {
   execution?: "sequential" | "parallel";
   /** 插话槽:step(缺省,下一步就注入)| turn(等模型停止调用工具)。 */
   steering?: "step" | "turn";
+  /** 每次合格边界的投递数量；两类输入独立计数。 */
+  steeringMode?: "one-at-a-time" | "all";
+  followUpMode?: "one-at-a-time" | "all";
   /** 保留策略:"tokens 20000" 或 "ratio 0.3";缺省 keepRecentTokens(min(20000, window/4))。 */
   preservation?: string | null;
   /** 压缩触发:threshold(缺省,到阈值自动压)| manual(只在 /compact)| remind(到阈值只提示)。 */
   compactionTrigger?: CompactionTrigger;
+  /** 自动模式检查时机;缺省请求前加自然回合后。 */
+  compactionTiming?: CompactionTiming;
   /** 自动压缩阈值 = 窗口 − 这个余量;缺省 32000。 */
   compactionReserve?: number;
   /** 提早触发压缩的窗口比例;0 = 关闭,开启建议 0.8。 */
@@ -145,6 +157,8 @@ export type Preset = {
   compactionMaxTokens?: number;
   /** 完整摘要的应用规则;取消、截断与空结果始终不能应用。 */
   compactionAcceptance?: CompactionAcceptance;
+  /** 普通摘要额外追加原调用路径;仅影响后续压缩,固定参考清单不变。 */
+  compactionAppendCallPaths?: boolean;
   /** 工具结果初始折叠;缺省 true,Ctrl+O 切换。 */
   fold?: boolean;
   /** 折叠时保留的结果行数;缺省 5。 */
@@ -161,6 +175,7 @@ export type Preset = {
   planReminder?: number;
   /** 账簿:保持展开的最新步数,更早的折成一行;缺省 3,0 = 从不自动折。 */
   foldSteps?: number;
+  externalEditor?: string;
   statusStyle?: StatusStyle;
   statusWidgets?: string[];
   /** 是否显示基于已报告 token 和目录单价的估算金额;缺省关闭,不代表账单。 */
@@ -173,15 +188,26 @@ export type Preset = {
   checkUpdates?: boolean;
   /** 扩展模块路径列表。 */
   extensions?: string[];
+  /** 自动扩展来源;显式模块不受此设置影响。 */
+  extensionDiscovery?: "all" | "user" | "off";
+  /** 按模块来源隔离的静态flag默认值；CLI覆盖同一来源同名flag。 */
+  extensionOptions?: ExtensionOptions;
   /** 切换会话时重新连接的 MCP 服务器名;其它正常连接默认复用。 */
   mcpReconnect?: string[];
   saveInputs?: boolean;
+  inputErrorPolicy?: "stop" | "continue";
+  lifecycleErrorPolicy?: "stop" | "continue";
   systemPromptFile?: string;
   appendSystemPromptFile?: string;
   subagent?: boolean;
   maxSteps?: number | null;
   /** null 表示继承父步数上限;类型仍可单独指定上限。 */
-  subagents?: { maxSteps?: number | null; depth?: number };
+  subagents?: {
+    maxSteps?: number | null;
+    depth?: number;
+    maxConcurrent?: number;
+    completion?: "continue" | "notify";
+  };
   prompt?: PromptConfig;
   /** 工具描述风格。 */
   toolPrompts?: ToolPromptStyle;
@@ -196,7 +222,7 @@ export type KernelConfig = {
   /** 系统提示词组装的全局缺省。 */
   prompt?: PromptConfig;
   /**
-   * 全局缺省:与预设同形,每个可选项都能写在这里。解析顺序 命令行 > --preset 指的预设 > defaults > 内置缺省。
+   * 全局缺省:与预设同形,只收 settings.ts 的 preset 目标。解析顺序 命令行 > --preset 指的预设 > defaults > 内置缺省。
    * 模板把每个旋钮的内置缺省值都列出来,改哪个就改哪个。
    */
   defaults?: Preset;
@@ -210,8 +236,10 @@ export type KernelConfig = {
   toolPrompts?: ToolPromptsConfig;
   /** 子 agent(task 工具)的设置;开关本身在 defaults.subagent / --subagent。 */
   subagents?: SubagentsConfig;
-  /** MCP 桥接的配置。内核不解释它;形状归 cli/mcp/config.ts。 */
+  /** MCP 原服务器声明;动态设置目标直接读写这里,不进入 defaults。形状归 cli/mcp/config.ts。 */
   mcp?: Record<string, unknown>;
+  /** 明确批准的会话根;只保存正向目录许可,与MCP配置摘要独立。 */
+  projectExtensionTrust?: Record<string, true>;
   /** fetch 工具的请求预算:超时、字节上限、重定向次数。 */
   fetch?: {
     timeoutMs?: number;
@@ -293,7 +321,7 @@ export const CONFIG_TEMPLATE: KernelConfig = {
 };
 
 /** 模型名列表(兼容字符串与对象两种写法)。 */
-export function modelNames(p: ProviderConfig): string[] {
+export function modelNames(p: Pick<ProviderConfig, "models">): string[] {
   return p.models.map((m) => (typeof m === "string" ? m : m.name));
 }
 
@@ -411,7 +439,7 @@ export type KeySource = "env" | "credentials" | "config";
 /** key 从哪来:环境变量 > 凭据文件 > 配置里的 apiKey(演示与脚本用)。没有返回 undefined。 */
 export function findApiKey(
   name: string,
-  p: ProviderConfig,
+  p: Pick<ProviderConfig, "apiKey" | "apiKeyEnv">,
   env = process.env,
   credentials?: Credentials,
 ): { key: string; source: KeySource } | undefined {
@@ -477,6 +505,17 @@ function validate(raw: unknown, path: string): KernelConfig {
       "subagents.maxSteps and subagents.depth moved to defaults.subagents; remove the old top-level fields.",
     );
   for (const values of [c.defaults, ...Object.values(c.presets ?? {})]) {
+    if (values?.codemode !== undefined) {
+      if (!values.codemode || typeof values.codemode !== "object" || Array.isArray(values.codemode))
+        throw new Error("codemode must be an object of code execution settings");
+      for (const [key, value] of Object.entries(values.codemode)) {
+        const def = settingDef(`codemode.${key}`);
+        if (!def) throw new Error(`Unknown setting codemode.${key}`);
+        if (typeof value !== (def.type === "enum" ? "string" : "number"))
+          throw new Error(`${def.key} takes a ${def.type === "enum" ? "string" : "number"}`);
+        parseSetting(def, String(value));
+      }
+    }
     if (values && "trace" in values)
       throw new Error(
         "Remove obsolete trace from defaults/presets; session recording is now always enabled",
@@ -487,6 +526,13 @@ function validate(raw: unknown, path: string): KernelConfig {
       positiveIntegerSetting("subagents.maxSteps", values.subagents.maxSteps);
     if (values?.subagents?.depth !== undefined)
       positiveIntegerSetting("subagents.depth", values.subagents.depth);
+    if (values?.subagents?.maxConcurrent !== undefined)
+      positiveIntegerSetting("subagents.maxConcurrent", values.subagents.maxConcurrent);
+    if (
+      values?.subagents?.completion !== undefined &&
+      !["continue", "notify"].includes(values.subagents.completion)
+    )
+      throw new Error("subagents.completion takes continue or notify");
   }
   for (const [name, p] of Object.entries(c.providers)) {
     if (
@@ -572,9 +618,14 @@ export function resolveModel(config: KernelConfig, requested?: string): Resolved
 }
 
 /** 取 key:沿用 findApiKey 的环境变量、凭据文件、配置字段顺序;缺失时指出填写入口。 */
-export function resolveApiKey(name: string, p: ProviderConfig, env = process.env): string {
+export function resolveApiKey(
+  name: string,
+  p: Pick<ProviderConfig, "apiKey" | "apiKeyEnv" | "requiresApiKey">,
+  env = process.env,
+): string {
   const found = findApiKey(name, p, env);
   if (found) return found.key;
+  if (p.requiresApiKey === false) return "";
   const where = p.apiKeyEnv ? `set env var ${p.apiKeyEnv}, ` : "";
   throw new Error(
     `no API key for provider ${name}. Run /login in the TUI, ${where}or add it to ${credentialsPath(env)}`,
@@ -607,6 +658,7 @@ export function createProvider(r: Resolved, apiKey: string): Provider {
   }
   if (r.provider.protocol === "openai-responses") {
     return openaiResponses({
+      providerName: r.providerName,
       baseUrl: r.provider.baseUrl,
       ...shared,
       ...(r.provider.reasoningSummary && { reasoningSummary: r.provider.reasoningSummary }),

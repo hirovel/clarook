@@ -3,7 +3,9 @@
 // 贴在事件上的附注只出现在新增的那条消息里,前缀一个字不动。
 // 三种事实:同一工具同样参数此前失败过几次;这次调用比本会话该工具的中位耗时慢得多;日期变了。
 // 每种都能在配置里关掉(defaults.facts)。
-import type { AgentEvent, ToolCall } from "./events.js";
+import { type AgentEvent, isConversationRequest, type ToolCall } from "./events.js";
+import { history } from "./history.js";
+import type { ToolContent } from "./tool-result.js";
 
 export type FactsConfig = { repeats?: boolean; slow?: boolean; date?: boolean };
 export const DEFAULT_FACTS: Required<FactsConfig> = { repeats: true, slow: true, date: true };
@@ -19,14 +21,21 @@ const argsKey = (args: unknown): string => JSON.stringify(args ?? null);
 export function priorFailures(events: readonly AgentEvent[], call: ToolCall): number {
   const key = argsKey(call.args);
   const calls = new Map<string, { name: string; key: string }>();
+  const route = history(events);
   let n = 0;
-  for (const e of events) {
+  for (const [index, e] of route.entries()) {
     if (e.type === "assistant/message") {
-      for (const tc of e.toolCalls) calls.set(tc.id, { name: tc.name, key: argsKey(tc.args) });
+      for (const tc of e.toolCalls)
+        calls.set(`${index}:${tc.id}`, { name: tc.name, key: argsKey(tc.args) });
+    } else if (e.type === "tool/call" && route.callRoot(index) !== undefined) {
+      calls.set(`${index}:${e.call.id}`, { name: e.call.name, key: argsKey(e.call.args) });
     } else if (e.type === "tool/arguments") {
-      calls.set(e.callId, { name: e.name, key: argsKey(e.args) });
+      const owner = route.callOwner(index);
+      if (owner !== undefined)
+        calls.set(`${owner}:${e.callId}`, { name: e.name, key: argsKey(e.args) });
     } else if (e.type === "tool/result" && e.isError && e.outcome !== "unknown") {
-      const c = calls.get(e.callId);
+      const owner = route.callOwner(index);
+      const c = owner === undefined ? undefined : calls.get(`${owner}:${e.callId}`);
       if (c && c.name === call.name && c.key === key) n += 1;
     }
   }
@@ -58,9 +67,9 @@ export function slowNote(
 export function annotateResult(
   events: readonly AgentEvent[],
   call: ToolCall,
-  result: { content: string; isError: boolean; durationMs?: number },
+  result: { content: ToolContent[]; isError: boolean; durationMs?: number },
   cfg: FactsConfig = DEFAULT_FACTS,
-): string {
+): ToolContent[] {
   const notes: string[] = [];
   if (cfg.repeats && result.isError) {
     const n = priorFailures(events, call);
@@ -73,13 +82,30 @@ export function annotateResult(
     const s = slowNote(events, call.name, result.durationMs);
     if (s) notes.push(s);
   }
-  return notes.length > 0 ? `${result.content}\n\n[note: ${notes.join("; ")}]` : result.content;
+  return notes.length > 0
+    ? [...result.content, { type: "text", text: `\n[note: ${notes.join("; ")}]` }]
+    : result.content;
 }
 
-/** 日期变了(相对上一次请求)时的一句话;第一次请求或同一天 undefined。 */
+/** 普通请求或已附入的日期提示才证明任务已见日期;摘要请求不改变这个锚。 */
 export function dateNote(events: readonly AgentEvent[], now = new Date()): string | undefined {
   let last: string | undefined;
-  for (const e of events) if (e.type === "request") last = e.at;
+  let noticeDate: string | undefined;
+  for (const [, e] of history(events).entries()) {
+    if (e.type === "request" && isConversationRequest(e)) {
+      last = e.at;
+      noticeDate = undefined;
+    } else if (e.type === "decision" && e.slot === "facts" && e.note === "date") {
+      noticeDate = e.at.slice(0, 10);
+    } else if (
+      e.type === "user/message" &&
+      noticeDate &&
+      e.text === `The date is now ${noticeDate}.`
+    ) {
+      last = e.at;
+      noticeDate = undefined;
+    }
+  }
   if (!last) return undefined;
   const today = now.toISOString().slice(0, 10);
   return last.slice(0, 10) === today ? undefined : `The date is now ${today}.`;

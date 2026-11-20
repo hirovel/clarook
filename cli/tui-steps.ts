@@ -56,16 +56,32 @@ export function stepSummary(ctx: TuiContext, step: StepView): string {
   let reply = "";
   let failed: string | undefined;
   let compacted = false;
+  let branched = false;
+  let returned = false;
   for (let i = step.requestIndex + 1; i < events.length; i++) {
     const e = events[i] as AgentEvent;
     if (e.type === "request") break;
-    if (e.type === "assistant/message") {
+    if (e.type === "request/usage" && e.request === step.requestIndex) {
+      returned = true;
+      if (e.usage) {
+        input = e.usage.inputTokens;
+        output = e.usage.outputTokens;
+        cacheRead = e.usage.cacheReadTokens;
+      }
+    } else if (e.type === "context/branch" && e.request === step.requestIndex) {
+      branched = true;
+      reply = firstLine(e.summary, 50);
+    } else if (
+      e.type === "assistant/message" &&
+      req?.type === "request" &&
+      req.reason !== "branch-summary"
+    ) {
       stop = e.stopReason;
       calls += e.toolCalls.length;
       const tc = e.toolCalls[0];
       if (tc && !firstCall)
         firstCall = `${G.call} ${tc.name} ${firstLine(formatArgs(tc.args), 40)}`;
-      if (e.usage) {
+      if (e.usage && e.request === undefined) {
         input += e.usage.inputTokens;
         output += e.usage.outputTokens;
         if (e.usage.cacheReadTokens !== undefined)
@@ -73,19 +89,22 @@ export function stepSummary(ctx: TuiContext, step: StepView): string {
       }
       if (e.text && !reply) reply = firstLine(e.text, 50);
     } else if (e.type === "request/error") failed = e.kind ?? "error";
+    else if (e.type === "session/interrupt") returned = true;
     else if (e.type === "compaction") compacted = true;
   }
   const kind =
-    req?.type === "request" && req.reason === "compaction"
-      ? "summary"
-      : stop
-        ? {
-            end: "replied",
-            tool: "tools requested",
-            aborted: "interrupted",
-            length: "output limit",
-          }[stop]
-        : "waiting";
+    req?.type === "request" && req.reason === "branch-summary"
+      ? `branch summary${branched ? " applied" : returned ? " · source route kept" : " · generating"}`
+      : req?.type === "request" && req.reason === "compaction"
+        ? "summary"
+        : stop
+          ? {
+              end: "replied",
+              tool: "tools requested",
+              aborted: "interrupted",
+              length: "output limit",
+            }[stop]
+          : "waiting";
   const parts = [
     failed ? c.zhu(`✗ ${failed}`) : kind,
     ...(calls > 0 ? [`${calls} call${calls === 1 ? "" : "s"}`] : []),
@@ -103,7 +122,7 @@ function openHeading(ctx: TuiContext, n: number, index: number, selected: boolea
   const request = ctx.log.events[index];
   const detail =
     request?.type === "request"
-      ? ` · ${request.model}${request.reason === "compaction" ? " · compaction" : ""}`
+      ? ` · ${request.selectedModel ? `${request.selectedModel} → ` : ""}${request.provider ? `${request.provider}/` : ""}${request.model}${request.reason === "compaction" ? " · compaction" : request.reason === "branch-summary" ? " · branch summary" : ""}`
       : "";
   const head = `Request #${n}`;
   return selected

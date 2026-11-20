@@ -4,6 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { Type } from "@sinclair/typebox";
+import { textResult } from "../../src/tool-result.js";
 import { defineTool } from "../../src/tools.js";
 
 export const MEMORY_HEADING = "## Memory (written by agent)";
@@ -133,7 +134,9 @@ export function createRememberTool(files: MemoryFiles) {
       const scope = args.scope ?? (files.project ? "project" : "user");
       const file = scope === "project" && files.project ? files.project : files.user;
       const r = appendMemory(file, args.kind, args.text);
-      return `recorded in ${file} (entry ${r.entries}); takes effect at the next session.`;
+      return textResult(
+        `recorded in ${file} (entry ${r.entries}); takes effect at the next session.`,
+      );
     },
   });
 }

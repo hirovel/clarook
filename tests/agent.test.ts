@@ -1,18 +1,30 @@
+import { readFileSync, rmSync } from "node:fs";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
-import { Agent } from "../src/agent.js";
+import { SessionInputs } from "../cli/session-inputs.js";
+import { Agent, type AgentRunNotice, type QueueMode } from "../src/agent.js";
+import { checkpointSummary, keepCheckpointTokens } from "../src/compaction.js";
+import { contextSize } from "../src/context.js";
+import { changeContext, contextView } from "../src/context-edit.js";
+import { usageTotals } from "../src/cost.js";
+import { history } from "../src/history.js";
 import { EventLog } from "../src/log.js";
-import { maxSteps } from "../src/loop.js";
+import { maxSteps, queueToTurnEnd } from "../src/loop.js";
+import { composeContext, requestInput } from "../src/messages.js";
 import type { Provider } from "../src/provider.js";
+import { directoryAt, recordSessionDirectory } from "../src/session-directory.js";
+import { SessionWork } from "../src/session-work.js";
+import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
+import { testDirectory } from "./helpers/setup.js";
 
 const echoTool = defineTool({
   name: "echo",
   description: "回显",
   parameters: Type.Object({ text: Type.String() }),
   async execute(args) {
-    return `echo:${args.text}`;
+    return textResult(`echo:${args.text}`);
   },
 });
 
@@ -25,6 +37,723 @@ function newLog(): EventLog {
 const tick = () => new Promise((r) => setImmediate(r));
 
 describe("Agent", () => {
+  it("运行中同模型登记只影响后续请求,在飞返回与子实例保持原适配器", async () => {
+    const log = newLog();
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const sent: string[] = [];
+    const original: Provider = {
+      model: "fake",
+      async complete(_input, _tools, opts) {
+        sent.push("original");
+        opts?.onRequest?.("original-wire");
+        await gate;
+        return {
+          text: "original-result",
+          toolCalls: [{ id: "echo", name: "echo", args: { text: "first" } }],
+          stopReason: "tool",
+        };
+      },
+    };
+    const refreshed: Provider = {
+      model: "fake",
+      async complete(input, _tools, opts) {
+        sent.push("refreshed");
+        opts?.onRequest?.("refreshed-wire");
+        expect(input.messages).toContainEqual(
+          expect.objectContaining({ content: "original-result" }),
+        );
+        return { text: "refreshed-result", toolCalls: [], stopReason: "end" };
+      },
+    };
+    const wires: string[] = [];
+    const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
+      log,
+      provider: original,
+      tools: [echoTool],
+      onRequest: (body) => wires.push(body),
+    });
+    const child = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
+      log: newLog(),
+      provider: agent.provider,
+      tools: [],
+    });
+    const work = agent.prompt("start");
+    await tick();
+    expect(sent).toEqual(["original"]);
+    agent.refreshProvider(refreshed);
+    expect(() => agent.refreshProvider({ ...refreshed, model: "other" })).toThrow(/preserve/);
+    expect(child.provider).toBe(original);
+    release();
+    await expect(work).resolves.toBe("idle");
+    expect(sent).toEqual(["original", "refreshed"]);
+    expect(wires).toEqual(["original-wire", "refreshed-wire"]);
+    expect(
+      log.events.filter((event) => event.type === "assistant/message").map((event) => event.text),
+    ).toEqual(["original-result", "refreshed-result"]);
+    expect(log.events.some((event) => event.type === "session/model")).toBe(false);
+  });
+
+  it("独立摘要逐请求读取当前登记,前置等待后重新读取压缩窗口", async () => {
+    const log = newLog();
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const original: Provider = {
+      model: "fake",
+      async complete() {
+        await gate;
+        return { text: "first-summary", toolCalls: [], stopReason: "end" };
+      },
+    };
+    const refreshed: Provider = {
+      model: "fake",
+      async complete() {
+        return { text: "second-summary", toolCalls: [], stopReason: "end" };
+      },
+    };
+    const summaries: string[] = [];
+    const compaction = {
+      window: 10_000,
+      reserveTokens: 1_000,
+      async strategy({
+        provider,
+        window,
+        targetTokens,
+      }: import("../src/compaction.js").CompactionInput) {
+        expect(window).toBe(20_000);
+        expect(targetTokens).toBe(19_000);
+        if (!provider) throw new Error("missing summary provider");
+        for (let i = 0; i < 2; i++) {
+          const result = await provider.complete(
+            { messages: [{ role: "user", content: "summarize" }] },
+            [],
+          );
+          summaries.push(result.text);
+        }
+        return null;
+      },
+    };
+    const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
+      log,
+      provider: original,
+      tools: [],
+      compaction,
+      async beforeCompaction() {
+        compaction.window = 20_000;
+        return undefined;
+      },
+    });
+    const work = agent.compact();
+    await tick();
+    agent.refreshProvider(refreshed);
+    release();
+    await expect(work).resolves.toBe("idle");
+    expect(summaries).toEqual(["first-summary", "second-summary"]);
+    expect(
+      log.events.filter((event) => event.type === "request").map((event) => event.reason),
+    ).toEqual(["compaction", "compaction"]);
+  });
+
+  it("显式旁支摘要按共同祖先和有效修订收集,接纳为目标新节点且可编辑排除和再次压缩", async () => {
+    const log = newLog();
+    const common = log.append({ type: "user/message", at: "", text: "COMMON_OLD" });
+    const target = log.append({
+      type: "assistant/message",
+      at: "",
+      text: "TARGET_ONLY",
+      toolCalls: [],
+      stopReason: "end",
+    });
+    log.append({ type: "context/select", at: "", target: common });
+    const old = log.append({ type: "user/message", at: "", text: "SOURCE_OLD" });
+    const dropped = log.append({ type: "user/message", at: "", text: "DO_NOT_SEND" });
+    log.append({ type: "context/drop", at: "", target: dropped });
+    log.append({
+      type: "context/edit",
+      at: "",
+      target: old,
+      field: "content",
+      value: "SOURCE_REVISED",
+    });
+    log.append({
+      type: "context/edit",
+      at: "",
+      target: common,
+      field: "content",
+      value: "SOURCE_SHARED_REVISION",
+    });
+    log.append({
+      type: "compaction",
+      at: "",
+      summary: "PRIOR_TEXT_CHECKPOINT",
+      coversFrom: 2,
+      coversUpTo: 6,
+    });
+    const source = log.append({
+      type: "assistant/message",
+      at: "",
+      text: "LATEST_FINDING",
+      toolCalls: [],
+      stopReason: "end",
+      opaque: { secret: "NO_OPAQUE" },
+      reasoning: "NO_THINKING",
+    });
+    let calls = 0;
+    const provider: Provider = {
+      model: "current",
+      async complete(input, tools, options) {
+        calls++;
+        const text = JSON.stringify(input);
+        for (const expected of [
+          "SOURCE_REVISED",
+          "SOURCE_SHARED_REVISION",
+          "PRIOR_TEXT_CHECKPOINT",
+          "LATEST_FINDING",
+        ])
+          expect(text).toContain(expected);
+        for (const excluded of [
+          "TARGET_ONLY",
+          "DO_NOT_SEND",
+          "COMMON_OLD",
+          "SOURCE_OLD",
+          "NO_OPAQUE",
+          "NO_THINKING",
+          "paused input",
+        ])
+          expect(text).not.toContain(excluded);
+        expect(tools).toEqual([]);
+        expect(options).toMatchObject({ purpose: "summary", effort: "high" });
+        return {
+          text: "Token expires after 30 seconds.",
+          toolCalls: [],
+          stopReason: "end",
+          usage: { inputTokens: 90, outputTokens: 12 },
+        };
+      },
+    };
+    const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
+      log,
+      provider,
+      tools: [echoTool],
+      effort: "high",
+      pending: [{ id: "p", text: "paused input", deliverAs: "followUp", paused: true }],
+    });
+    expect(await agent.summarizeHistory(target)).toBe("idle");
+    expect(calls).toBe(1);
+    const branchIndex = log.events.length - 1;
+    const branch = log.events[branchIndex];
+    expect(branch).toMatchObject({ type: "context/branch", target, source: { position: source } });
+    if (branch?.type !== "context/branch" || branch.request === undefined)
+      throw new Error("missing generated branch");
+    expect(
+      history(log.events)
+        .positions()
+        .find((p) => p.current),
+    ).toMatchObject({ event: branchIndex, parent: target });
+    const originalSummaryInput = requestInput(log.events, branch.request);
+    expect(originalSummaryInput.messages).toHaveLength(2);
+    const projected = JSON.stringify(composeContext(log.events));
+    expect(projected).toContain("TARGET_ONLY");
+    expect(projected).toContain("Token expires");
+    expect(projected).toContain("COMMON_OLD");
+    expect(projected).not.toContain("LATEST_FINDING");
+    expect(contextSize(log.events).basis).toBe("estimate");
+    expect(usageTotals(log.events)).toMatchObject({
+      requests: 1,
+      inputTokens: 90,
+      outputTokens: 12,
+    });
+    expect(agent.pending[0]?.paused).toBe(true);
+    expect(contextView(log.events, branchIndex).fields[0]).toMatchObject({
+      field: "content",
+      original: branch.summary,
+    });
+    changeContext(log, {
+      type: "edit",
+      target: branchIndex,
+      field: "content",
+      value: "Edited branch finding",
+    });
+    expect(JSON.stringify(composeContext(log.events))).toContain("Edited branch finding");
+    expect(requestInput(log.events, branch.request)).toEqual(originalSummaryInput);
+    // 留一条新消息作尾部,使分支摘要确实进入本次被压缩区。
+    log.append({ type: "user/message", at: "", text: "Continue the chosen route." });
+    let summarizedBranch = false;
+    const payload = await checkpointSummary()({
+      events: log.events,
+      provider: {
+        model: "fake",
+        async complete(input) {
+          summarizedBranch ||= JSON.stringify(input).includes("Edited branch finding");
+          return { text: "Checkpoint retains edited finding.", toolCalls: [], stopReason: "end" };
+        },
+      },
+      window: 100000,
+      targetTokens: 1000,
+      preservation: keepCheckpointTokens(0),
+    });
+    expect(summarizedBranch).toBe(true);
+    expect(payload?.summary).toContain("Checkpoint retains");
+    changeContext(log, { type: "drop", target: branchIndex });
+    expect(JSON.stringify(composeContext(log.events))).not.toContain("Edited branch finding");
+    agent.selectHistory(source);
+    expect(JSON.stringify(composeContext(log.events))).toContain("LATEST_FINDING");
+    expect(log.events[branchIndex]).toBe(branch);
+  });
+
+  it("摘要失败取消和过期均不切路线,空范围零请求,有效原生来源及超预算在请求前拒绝", async () => {
+    const seed = () => {
+      const log = newLog();
+      log.append({ type: "user/message", at: "", text: "COMMON" });
+      const target = log.append({
+        type: "assistant/message",
+        at: "",
+        text: "TARGET",
+        toolCalls: [],
+        stopReason: "end",
+      });
+      log.append({ type: "context/select", at: "", target: 1 });
+      const source = log.append({ type: "user/message", at: "", text: "SOURCE" });
+      return { log, target, source };
+    };
+    for (const invalid of ["empty", "length", "tool", "throw", "stale"] as const) {
+      const { log, target, source } = seed();
+      const agent = new Agent({
+        onContinuationError: (error) => {
+          throw error;
+        },
+        log,
+        tools: [],
+        provider: {
+          model: "fake",
+          async complete() {
+            if (invalid === "throw") throw new Error("fake failure");
+            if (invalid === "stale") log.append({ type: "user/message", at: "", text: "CHANGED" });
+            return {
+              text: invalid === "empty" ? " " : "candidate",
+              toolCalls: invalid === "tool" ? [{ id: "x", name: "write", args: {} }] : [],
+              stopReason: invalid === "length" ? "length" : "end",
+              usage: { inputTokens: 11, outputTokens: 3 },
+            };
+          },
+        },
+      });
+      await expect(agent.summarizeHistory(target)).rejects.toThrow();
+      expect(log.events.some((e) => e.type === "context/branch")).toBe(false);
+      expect(history(log.events).position).toBe(
+        invalid === "stale"
+          ? log.events.findIndex((e) => e.type === "user/message" && e.text === "CHANGED")
+          : source,
+      );
+      if (invalid !== "throw")
+        expect(usageTotals(log.events)).toMatchObject({ requests: 1, inputTokens: 11 });
+    }
+    const { log, target, source } = seed();
+    let release!: () => void;
+    let requests = 0;
+    const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
+      log,
+      tools: [],
+      provider: {
+        model: "fake",
+        async complete() {
+          requests++;
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          return {
+            text: "LATE",
+            toolCalls: [],
+            stopReason: "end",
+            usage: { inputTokens: 5, outputTokens: 2 },
+          };
+        },
+      },
+    });
+    const pending = agent.summarizeHistory(target);
+    await tick();
+    expect(agent.running).toBe(true);
+    expect(agent.enqueue("queued during summary")).toMatchObject({ paused: true });
+    await expect(agent.continuePending()).rejects.toThrow(/branch summary/);
+    agent.interrupt();
+    release();
+    expect(await pending).toBe("aborted");
+    expect(history(log.events).position).toBe(source);
+    expect(agent.pending[0]?.paused).toBe(true);
+    expect(usageTotals(log.events)).toMatchObject({ requests: 1, inputTokens: 5 });
+    expect(log.events.some((e) => e.type === "context/branch")).toBe(false);
+    await agent.summarizeHistory(source);
+    agent.selectHistory(1);
+    await agent.summarizeHistory(target);
+    expect(history(log.events).position).toBe(target);
+    expect(requests).toBe(1);
+    const blank = newLog();
+    blank.append({
+      type: "assistant/message",
+      at: "",
+      text: " \n ",
+      toolCalls: [],
+      stopReason: "end",
+      reasoning: "private",
+      opaque: { signed: "private" },
+    });
+    const unused = vi.fn(async () => {
+      throw new Error("Empty branch must not request a summary");
+    });
+    const blankAgent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
+      log: blank,
+      tools: [],
+      provider: { model: "fake", complete: unused },
+    });
+    await blankAgent.summarizeHistory(0);
+    expect(unused).not.toHaveBeenCalled();
+    expect(history(blank.events).position).toBe(0);
+    const native = seed();
+    native.log.append({
+      type: "compaction",
+      at: "",
+      coversUpTo: native.source + 1,
+      native: {
+        protocol: "openai-responses",
+        provider: "p",
+        endpoint: "fp",
+        model: "fake",
+        output: [{ type: "compaction", encrypted_content: "opaque" }],
+      },
+    });
+    const blocked = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
+      log: native.log,
+      provider: agent.provider,
+      tools: [],
+    });
+    await expect(blocked.summarizeHistory(native.target)).rejects.toThrow("native window");
+    const opaqueOnly = newLog();
+    opaqueOnly.append({
+      type: "compaction",
+      at: "",
+      coversUpTo: 1,
+      native: {
+        protocol: "openai-responses",
+        provider: "p",
+        endpoint: "fp",
+        model: "fake",
+        output: [{ type: "compaction", encrypted_content: "unknown contents" }],
+      },
+    });
+    await expect(
+      new Agent({
+        onContinuationError: (error) => {
+          throw error;
+        },
+        log: opaqueOnly,
+        provider: agent.provider,
+        tools: [],
+      }).summarizeHistory(0),
+    ).rejects.toThrow("native window");
+    const budget = seed();
+    const bounded = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
+      log: budget.log,
+      provider: agent.provider,
+      tools: [],
+      compaction: { window: 100, reserveTokens: 99, strategy: async () => null },
+    });
+    await expect(bounded.summarizeHistory(budget.target)).rejects.toThrow("budget");
+    expect(requests).toBe(1);
+  });
+
+  it("显式选择完整历史点可单独保存恢复,拒绝半组工具且保留当前运行设置和暂停输入", async () => {
+    const temp = testDirectory("history-selection-");
+    const file = join(temp, "session.jsonl");
+    const log = new EventLog(file);
+    let restored: EventLog | undefined;
+    let requests = 0;
+    const provider: Provider = {
+      model: "current-model",
+      async complete(input, tools, options) {
+        requests++;
+        expect(input.messages.map((message) => message.content)).not.toContain("paused input");
+        expect(
+          input.messages.some((message) =>
+            contentText(message.content).includes("/project/current"),
+          ),
+        ).toBe(true);
+        expect(tools.map((tool) => tool.name)).toEqual(["echo"]);
+        expect(options?.effort).toBe("high");
+        return { text: "continued", toolCalls: [], stopReason: "end" };
+      },
+    };
+    try {
+      log.append({ type: "session/start", at: "", model: "historical-model", system: "saved" });
+      log.append({ type: "user/message", at: "", text: "original task" });
+      const call = log.append({
+        type: "assistant/message",
+        at: "",
+        text: "",
+        toolCalls: [
+          { id: "a", name: "echo", args: { text: "a" } },
+          { id: "b", name: "echo", args: { text: "b" } },
+        ],
+        stopReason: "tool",
+      });
+      const agent = new Agent({
+        onContinuationError: (error) => {
+          throw error;
+        },
+        log,
+        provider,
+        tools: [echoTool],
+        effort: "high",
+        pending: [{ id: "paused", text: "paused input", deliverAs: "followUp", paused: true }],
+      });
+      const reject = (position: number) => {
+        const before = log.events;
+        expect(() => agent.selectHistory(position)).toThrow();
+        expect(log.events).toBe(before);
+      };
+      reject(call);
+      const executed = log.append({
+        type: "tool/executed",
+        at: "",
+        callEvent: call,
+        callId: "b",
+        name: "echo",
+        content: "execution alone is not a model response",
+        isError: false,
+        durationMs: 1,
+      });
+      reject(executed);
+      const partial = log.append({
+        type: "tool/result",
+        at: "",
+        callEvent: call,
+        callId: "a",
+        name: "echo",
+        content: "Outcome is unknown",
+        isError: true,
+        outcome: "unknown",
+      });
+      reject(partial);
+      const complete = log.append({
+        type: "tool/unresolved",
+        at: "",
+        callEvent: call,
+        callId: "b",
+        name: "echo",
+        content: "No final execution evidence is available",
+      });
+      log.append({ type: "user/message", at: "", text: "later history" });
+      recordSessionDirectory(log, "/project/current");
+      await log.checkpoint();
+      const linearBytes = readFileSync(file);
+      expect(composeContext(EventLog.load(file).events)).toEqual(composeContext(log.events));
+      expect(readFileSync(file)).toEqual(linearBytes);
+      reject(-1);
+      reject(log.events.length);
+      reject(0.5);
+      agent.selectHistory(complete);
+      const committed = log.events;
+      agent.selectHistory(complete);
+      const repeatedSummary = agent.summarizeHistory(complete);
+      expect(agent.running).toBe(false);
+      expect(await repeatedSummary).toBe("idle");
+      const work = new SessionWork({
+        agent,
+        beforeOperationHandlers: [{ source: "review", handler: () => ({ action: "veto" }) }],
+      });
+      for (const action of ["select", "summarize"] as const)
+        await expect(work.navigate(action, complete, log, {})).resolves.toEqual({
+          status: "accepted",
+        });
+      expect(log.events).toBe(committed);
+      // 节点在菜单中仍显示为当前，但新工具选择已改变叶子，这次应当交给扩展审核。
+      log.append({ type: "tools/selection", at: "", names: ["echo"], reason: "search" });
+      await expect(work.navigate("select", complete, log, {})).resolves.toEqual({
+        status: "vetoed",
+        source: "review",
+      });
+      agent.selectHistory(complete);
+      const selected = composeContext(log.events);
+      expect(selected.messages.filter((message) => message.role === "tool")).toHaveLength(2);
+      expect(selected.messages.map((message) => message.content)).not.toContain("later history");
+      expect(agent.provider).toBe(provider);
+      expect(agent.effort).toBe("high");
+      expect(agent.tools).toEqual([echoTool]);
+      expect(agent.pending).toMatchObject([{ text: "paused input", paused: true }]);
+      expect(directoryAt(log.events)?.cwd).toBe("/project/current");
+      expect(requests).toBe(0);
+      await log.checkpoint();
+      await log.recording?.dispose();
+      restored = EventLog.load(file, { attach: true });
+      expect(composeContext(restored.events)).toEqual(selected);
+      expect(restored.events.at(-1)).toMatchObject({ type: "context/select", target: complete });
+      const continuing = new Agent({
+        onContinuationError: (error) => {
+          throw error;
+        },
+        log: restored,
+        provider,
+        tools: [echoTool],
+        effort: "high",
+        pending: agent.pending,
+      });
+      await continuing.prompt("continue selected history");
+      expect(requests).toBe(1);
+      expect(continuing.pending).toMatchObject([{ text: "paused input", paused: true }]);
+      expect(
+        [...restored.events].reverse().find((event) => event.type === "request"),
+      ).toMatchObject({
+        model: "current-model",
+        effort: "high",
+      });
+
+      const reused = newLog();
+      const group = reused.append({
+        type: "assistant/message",
+        at: "",
+        text: "",
+        stopReason: "tool",
+        toolCalls: [
+          { id: "same", name: "read", args: {} },
+          { id: "same", name: "write", args: {} },
+        ],
+      });
+      const readResult = reused.append({
+        type: "tool/result",
+        at: "",
+        callEvent: group,
+        callId: "same",
+        name: "read",
+        content: "read",
+        isError: false,
+      });
+      const grouped = new Agent({
+        onContinuationError: (error) => {
+          throw error;
+        },
+        log: reused,
+        provider,
+        tools: [],
+      });
+      expect(() => grouped.selectHistory(readResult)).toThrow("incomplete tool exchange");
+      const writeResult = reused.append({
+        type: "tool/result",
+        at: "",
+        callEvent: group,
+        callId: "same",
+        name: "write",
+        content: "write",
+        isError: false,
+      });
+      expect(() => grouped.selectHistory(writeResult)).not.toThrow();
+      const ambiguous = reused.append({
+        type: "assistant/message",
+        at: "",
+        text: "",
+        stopReason: "tool",
+        toolCalls: [
+          { id: "duplicate", name: "read", args: {} },
+          { id: "duplicate", name: "read", args: {} },
+        ],
+      });
+      const ambiguousResult = reused.append({
+        type: "tool/result",
+        at: "",
+        callEvent: ambiguous,
+        callId: "duplicate",
+        name: "read",
+        content: "one response",
+        isError: false,
+      });
+      expect(() => grouped.selectHistory(ambiguousResult)).toThrow("ambiguous tool exchange");
+    } finally {
+      await restored?.recording?.dispose();
+      await log.recording?.dispose();
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it("模型切换与已接纳事实一致,同步拒收回滚,成功订阅可重入", async () => {
+    const old: Provider = {
+      model: "old",
+      async complete() {
+        return { text: "", toolCalls: [], stopReason: "end" };
+      },
+    };
+    const next: Provider = { ...old, model: "next" };
+    const last: Provider = { ...old, model: "last" };
+    const file = join(testDirectory("model-rejection-"), "session.jsonl");
+    const rejected = new EventLog(file);
+    rejected.append({ type: "session/start", at: "t", model: "old", system: "" });
+    const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
+      log: rejected,
+      provider: old,
+      tools: [],
+    });
+    await rejected.checkpoint();
+    await rejected.recording?.dispose();
+    const before = JSON.stringify(rejected.events);
+    expect(() => agent.setProvider(next)).toThrow("Recording is closed");
+    expect(agent.provider).toBe(old);
+    expect(JSON.stringify(rejected.events)).toBe(before);
+
+    const accepted = new EventLog();
+    accepted.append({ type: "session/start", at: "t", model: "old", system: "" });
+    const current = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
+      log: accepted,
+      provider: old,
+      tools: [],
+    });
+    const observed: string[][] = [];
+    accepted.subscribe((event) => {
+      if (event.type !== "session/model") return;
+      observed.push([event.model, current.provider.model]);
+      if (event.model === "next") current.setProvider(last);
+    });
+    current.setProvider(next);
+    expect(observed).toEqual([
+      ["next", "next"],
+      ["last", "last"],
+    ]);
+    expect(current.provider).toBe(last);
+    expect(
+      accepted.events.filter((event) => event.type === "session/model").map((event) => event.model),
+    ).toEqual(["next", "last"]);
+  });
+
   it("手动压缩共享运行周期:排队输入随后发送,Esc 取消并暂停新输入", async () => {
     const log = newLog();
     let release = () => {};
@@ -34,6 +763,9 @@ describe("Agent", () => {
     let summaries = 0;
     let requests = 0;
     const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
       log,
       provider: {
         model: "fake",
@@ -64,7 +796,8 @@ describe("Agent", () => {
     await tick();
     expect(agent.running).toBe(true);
     expect(requests).toBe(0);
-    void agent.prompt("continue after compact");
+    expect(agent.activityReceipt).toMatchObject({ purpose: "compact", phase: "working" });
+    agent.enqueue("continue after compact");
     release();
     expect(await first).toBe("idle");
     expect(requests).toBe(1);
@@ -74,15 +807,42 @@ describe("Agent", () => {
 
     const second = agent.compact("keep details");
     await tick();
-    void agent.prompt("wait for me");
+    agent.enqueue("wait for me");
     agent.interrupt();
     expect(await second).toBe("aborted");
     expect(agent.pending).toMatchObject([{ text: "wait for me", paused: true }]);
     expect(requests).toBe(1);
     expect(log.events.some((e) => e.type === "compaction")).toBe(false);
+    for (const waitingAt of ["before", "start", "end"] as const) {
+      let releaseHook!: () => void;
+      const hanging = new Promise<undefined>((resolve) => {
+        releaseHook = () => resolve(undefined);
+      });
+      const blocked = new Agent({
+        log: newLog(),
+        tools: [],
+        provider: agent.provider,
+        onContinuationError: (error) => {
+          throw error;
+        },
+        compaction: { window: 100000, strategy: async () => null },
+        ...(waitingAt === "before"
+          ? { beforeCompaction: () => hanging }
+          : {
+              onCompaction: ({ phase }: { phase: "start" | "end" }) =>
+                phase === waitingAt ? hanging : undefined,
+            }),
+      });
+      const compacting = blocked.compact();
+      await tick();
+      blocked.interrupt();
+      expect(await compacting).toBe("aborted");
+      releaseHook();
+      expect(requests).toBe(1);
+    }
   });
 
-  it("运行中 prompt 进入队列,steer 默认策略在步边界注入", async () => {
+  it("enqueue 只确认接纳,steer 默认策略在步边界注入", async () => {
     const log = newLog();
     let release = () => {};
     const gate = new Promise<void>((r) => {
@@ -104,17 +864,24 @@ describe("Agent", () => {
         return { text: "done", toolCalls: [], stopReason: "end" };
       },
     };
-    const agent = new Agent({ log, provider, tools: [echoTool] });
+    const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
+      log,
+      provider,
+      tools: [echoTool],
+    });
     const observedRunning: boolean[] = [];
-    const reentrant: Promise<unknown>[] = [];
+    const reentrant: (Promise<unknown> | { id: string; paused: boolean })[] = [];
     log.subscribe((event) => {
       if (event.type === "user/message" && event.text === "第一条") {
         observedRunning.push(agent.running);
-        reentrant.push(agent.prompt("observer queued"));
+        reentrant.push(agent.enqueue("observer queued"));
       }
       if (event.type === "context/drop" && event.note === "retry") {
         observedRunning.push(agent.running);
-        reentrant.push(agent.prompt("retry observer", { deliverAs: "followUp" }));
+        reentrant.push(agent.enqueue("retry observer", { deliverAs: "followUp" }));
       }
     });
 
@@ -122,7 +889,9 @@ describe("Agent", () => {
     const initialInput = { inputId: "initial", images: [initialImage] };
     const first = agent.prompt("第一条", initialInput);
     expect(log.events.at(-1)).toMatchObject({ type: "user/message", inputId: "initial" });
-    const immediate = agent.prompt("before first microtask");
+    const immediate = agent.enqueue("before first microtask");
+    await expect(agent.prompt("busy prompt must not enqueue")).rejects.toThrow(/use enqueue/);
+    expect(agent.pending.some((item) => item.text === "busy prompt must not enqueue")).toBe(false);
     initialInput.inputId = "changed after submission";
     initialImage.name = "changed after submission";
     initialInput.images.push({ ...testImage });
@@ -138,10 +907,11 @@ describe("Agent", () => {
     };
     const beforeSwitch = JSON.stringify(log.events);
     expect(() => agent.setProvider(replacement)).toThrow("cannot switch models while running");
+    expect(() => agent.selectHistory(0)).toThrow(/running|idle|finish/);
     expect(agent.provider).toBe(provider);
     expect(JSON.stringify(log.events)).toBe(beforeSwitch);
 
-    void agent.prompt("插话", { images: [testImage] }); // 运行中 → 排队
+    agent.enqueue("插话", { images: [testImage] }); // 运行中 → 排队
     const viewed = agent.pending.find((item) => item.text === "插话")?.images;
     if (!viewed?.[0]) throw new Error("missing queued image");
     viewed[0].name = "changed by reader";
@@ -164,11 +934,11 @@ describe("Agent", () => {
     expect(types.indexOf("user/message", types.indexOf("tool/result"))).toBeLessThan(
       types.lastIndexOf("assistant/message"),
     );
-    expect(calls).toBe(2);
+    expect(calls).toBe(4);
     expect(replacementCalls).toBe(0);
     expect(
       log.events.filter((event) => event.type === "request").map((event) => event.model),
-    ).toEqual(["fake", "fake"]);
+    ).toEqual(["fake", "fake", "fake", "fake"]);
     agent.setProvider(replacement);
     await agent.prompt("空闲后切换模型");
     expect(replacementCalls).toBe(1);
@@ -201,10 +971,13 @@ describe("Agent", () => {
     const restoredLog = newLog();
     const restoredRequests: string[][] = [];
     const restored = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
       log: restoredLog,
       provider: {
         model: "fake",
-        async complete(messages) {
+        async complete({ messages }) {
           restoredRequests.push(
             messages.flatMap((message) => (message.role === "user" ? [message.content] : [])),
           );
@@ -223,7 +996,7 @@ describe("Agent", () => {
     restoredLog.subscribe((event) => {
       if (event.type !== "user/message" || event.inputId !== "restored") return;
       observedRunning.push(restored.running);
-      reentrant.push(restored.prompt("new follow-up", { deliverAs: "followUp" }));
+      reentrant.push(restored.enqueue("new follow-up", { deliverAs: "followUp" }));
       reentrant.push(restored.continuePending());
     });
     await restored.continuePending();
@@ -231,6 +1004,7 @@ describe("Agent", () => {
     expect(restoredRequests).toEqual([
       [""],
       ["", "third restored"],
+      ["", "third restored", "second restored"],
       ["", "third restored", "second restored", "new follow-up"],
     ]);
     expect(restored.pending).toEqual([]);
@@ -238,12 +1012,298 @@ describe("Agent", () => {
     await Promise.all(reentrant);
   });
 
+  it("两类数量策略独立生效,自然边界与恢复首批均优先交付steer", async () => {
+    for (const [steeringMode, followUpMode] of [
+      ["all", "one-at-a-time"],
+      ["one-at-a-time", "all"],
+    ] as const satisfies readonly (readonly [QueueMode, QueueMode])[]) {
+      const log = newLog();
+      const requests: string[][] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const agent = new Agent({
+        log,
+        tools: [],
+        steeringMode,
+        followUpMode,
+        ...(steeringMode === "all" && { slots: { steering: queueToTurnEnd } }),
+        onContinuationError: (error) => {
+          throw error;
+        },
+        provider: {
+          model: "fake",
+          async complete({ messages }) {
+            requests.push(messages.flatMap((m) => (m.role === "user" ? [m.content] : [])));
+            if (requests.length === 1) await gate;
+            return { text: "done", toolCalls: [], stopReason: "end" };
+          },
+        },
+      });
+      const running = agent.prompt("initial");
+      agent.enqueue("follow-1", { deliverAs: "followUp" });
+      agent.enqueue("steer-1");
+      agent.enqueue("follow-2", { deliverAs: "followUp" });
+      agent.enqueue("steer-2");
+      release();
+      await running;
+      expect(requests).toEqual(
+        steeringMode === "all"
+          ? [
+              ["initial"],
+              ["initial", "steer-1", "steer-2"],
+              ["initial", "steer-1", "steer-2", "follow-1"],
+              ["initial", "steer-1", "steer-2", "follow-1", "follow-2"],
+            ]
+          : [
+              ["initial"],
+              ["initial", "steer-1"],
+              ["initial", "steer-1", "steer-2"],
+              ["initial", "steer-1", "steer-2", "follow-1", "follow-2"],
+            ],
+      );
+      agent.configure({ steeringMode: "all", followUpMode: "all" });
+      agent.enqueue("restored follow", { deliverAs: "followUp" });
+      agent.enqueue("restored steer-1");
+      agent.enqueue("restored steer-2");
+      await agent.continuePending();
+      expect(requests.at(-2)?.slice(-2)).toEqual(["restored steer-1", "restored steer-2"]);
+      expect(requests.at(-1)?.at(-1)).toBe("restored follow");
+      expect(agent.pending).toEqual([]);
+      agent.enqueue("cancel batch first");
+      agent.enqueue("cancel batch remainder");
+      const stopWatching = log.subscribe((event) => {
+        if (event.type === "user/message" && event.text === "cancel batch first") agent.interrupt();
+      });
+      const beforeCancelledBatch = requests.length;
+      expect(await agent.continuePending()).toBe("aborted");
+      stopWatching();
+      expect(requests).toHaveLength(beforeCancelledBatch);
+      expect(agent.pending).toMatchObject([{ text: "cancel batch remainder", paused: true }]);
+    }
+  });
+
+  it("扩展消息只在实际交付时成事实,同活动通知不续跑,停止后拒收迟到工作", async () => {
+    const log = newLog();
+    const notices: AgentRunNotice[] = [];
+    const requests: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const agent = new Agent({
+      log,
+      tools: [],
+      onContinuationError: (error) => {
+        throw error;
+      },
+      onRun(notice) {
+        notices.push(notice);
+        if (notice.phase === "end") throw new Error("post observer failed");
+      },
+      provider: {
+        model: "fake",
+        async complete({ messages }) {
+          requests.push(JSON.stringify(messages));
+          if (requests.length === 1) await gate;
+          return { text: "done", toolCalls: [], stopReason: "end" };
+        },
+      },
+    });
+    const message = {
+      source: "test-extension",
+      customType: "review",
+      text: "initial-notify",
+      display: false,
+      details: { count: 1 },
+      images: [testImage],
+    };
+    expect(() => agent.sendMessage(message, { triggerTurn: true })).toThrow(/explicit active/);
+    const notify = agent.sendMessage(message, { triggerTurn: false });
+    message.details.count = 999;
+    expect(requests).toEqual([]);
+    expect(log.events.at(-1)).toMatchObject({
+      type: "custom/message",
+      inputId: notify.id,
+      details: { count: 1 },
+      display: false,
+    });
+    agent.allowExtensionWork();
+    agent.sendMessage(
+      { ...message, text: "next-turn-data" },
+      { deliverAs: "nextTurn", triggerTurn: false },
+    );
+    expect(agent.pending).toHaveLength(1);
+    const running = agent.prompt("user task");
+    await tick();
+    const receipt = agent.activityReceipt;
+    expect(receipt?.source).toBe("user");
+    expect(requests[0]).toContain("next-turn-data");
+    agent.sendMessage({ ...message, text: "same-activity-notify" }, { triggerTurn: false });
+    release();
+    expect(await running).toBe("idle");
+    expect(requests).toHaveLength(1);
+    expect(
+      log.events.some(
+        (event) =>
+          event.type === "custom/message" &&
+          event.text === "same-activity-notify" &&
+          event.run === receipt?.id,
+      ),
+    ).toBe(true);
+    agent.sendMessage({ ...message, text: "start-extension-work" }, { triggerTurn: true });
+    await agent.waitForIdle();
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toContain("same-activity-notify");
+    expect(requests[1]).toContain("start-extension-work");
+    expect(notices.map(({ phase, source, purpose }) => ({ phase, source, purpose }))).toEqual([
+      { phase: "start", source: "user", purpose: "turn" },
+      { phase: "end", source: "user", purpose: "turn" },
+      { phase: "start", source: "extension", purpose: "turn" },
+      { phase: "end", source: "extension", purpose: "turn" },
+    ]);
+    expect(notices[0]?.id).toBe(notices[1]?.id);
+    expect(notices[0]?.id).not.toBe(notices[2]?.id);
+    agent.configure({ steeringMode: "all" });
+    const stopWatching = log.subscribe((event) => {
+      if (event.type === "custom/message" && event.text === "dispose first")
+        agent.cancelExtensionMessages(message.source);
+    });
+    const batch = agent.prompt("dispose queued extension batch");
+    agent.sendMessage({ ...message, text: "dispose first" }, { triggerTurn: false });
+    agent.sendMessage({ ...message, text: "disposed remainder" }, { triggerTurn: false });
+    expect(await batch).toBe("idle");
+    stopWatching();
+    expect(
+      log.events.some((event) => event.type === "custom/message" && event.text === "dispose first"),
+    ).toBe(true);
+    expect(
+      log.events.some(
+        (event) => event.type === "custom/message" && event.text === "disposed remainder",
+      ),
+    ).toBe(false);
+    agent.sendMessage(
+      { ...message, text: "dispose-cancelled" },
+      { deliverAs: "nextTurn", triggerTurn: false },
+    );
+    const file = join(testDirectory("custom-message-"), "session.jsonl");
+    const inputs = new SessionInputs(file, true);
+    const kept = agent.enqueue("saved user draft");
+    inputs.setPending(agent.pending);
+    expect(new SessionInputs(file, true).read(log.events).pending).toMatchObject([
+      { id: kept.id, text: "saved user draft" },
+    ]);
+    inputs.detach();
+    agent.removePending(kept.id);
+    agent.cancelExtensionMessages(message.source);
+    expect(agent.pending).toEqual([]);
+    agent.sendMessage(
+      { ...message, text: "stop-cancelled" },
+      { deliverAs: "nextTurn", triggerTurn: false },
+    );
+    agent.interrupt();
+    expect(agent.pending).toEqual([]);
+    expect(() =>
+      agent.sendMessage({ ...message, text: "late-notify" }, { triggerTurn: false }),
+    ).toThrow(/unavailable/);
+    expect(
+      log.events.some(
+        (event) =>
+          event.type === "custom/message" &&
+          ["dispose-cancelled", "stop-cancelled", "late-notify"].includes(event.text),
+      ),
+    ).toBe(false);
+    const saved = EventLog.create(log.events, { filePath: file });
+    try {
+      await saved.checkpoint();
+      saved.recording?.dispose();
+      const restored = EventLog.load(file);
+      expect(composeContext(restored.events)).toEqual(composeContext(log.events));
+      const custom = restored.events.findIndex((event) => event.type === "custom/message");
+      expect(composeContext(restored.events).messages[1]).toMatchObject({ images: [testImage] });
+      changeContext(restored, {
+        type: "edit",
+        target: custom,
+        field: "content",
+        value: "Changed extension body.",
+      });
+      const projected = JSON.stringify(composeContext(restored.events));
+      expect(projected).toContain("Changed extension body.");
+      expect(projected).toContain("carry no user authority");
+      expect(projected).toContain("test-extension");
+    } finally {
+      saved.recording?.dispose();
+    }
+    let releaseStart!: () => void;
+    const uncooperative = new Agent({
+      log: newLog(),
+      tools: [],
+      provider: agent.provider,
+      onContinuationError: (error) => {
+        throw error;
+      },
+      onRun: ({ phase }) =>
+        phase === "start"
+          ? new Promise<void>((resolve) => {
+              releaseStart = resolve;
+            })
+          : undefined,
+    });
+    const cancelled = uncooperative.prompt("cancel lifecycle wait");
+    await tick();
+    uncooperative.interrupt();
+    expect(await cancelled).toBe("aborted");
+    releaseStart();
+    const endFile = join(testDirectory("end-messages-"), "session.jsonl");
+    const endLog = new EventLog(endFile);
+    endLog.append({ type: "session/start", at: "t", model: "fake", system: "sys" });
+    let endRequests = 0;
+    let sentAtEnd = false;
+    const endAgent = new Agent({
+      log: endLog,
+      tools: [],
+      onContinuationError: (error) => {
+        throw error;
+      },
+      provider: {
+        model: "fake",
+        async complete() {
+          endRequests++;
+          return { text: "done", toolCalls: [], stopReason: "end" };
+        },
+      },
+      onRun(notice) {
+        if (notice.phase !== "end" || sentAtEnd) return;
+        sentAtEnd = true;
+        endAgent.sendMessage({ ...message, text: "end notification" });
+        endAgent.sendMessage(
+          { ...message, text: "explicit end follow-up" },
+          { triggerTurn: true, deliverAs: "followUp" },
+        );
+      },
+    });
+    try {
+      expect(await endAgent.prompt("first activity")).toBe("idle");
+      await endAgent.waitForIdle();
+      expect(endRequests).toBe(2);
+      const restoredEnd = EventLog.load(endFile);
+      expect(
+        restoredEnd.events
+          .filter((event) => event.type === "custom/message")
+          .map((event) => event.text),
+      ).toEqual(["end notification", "explicit end follow-up"]);
+    } finally {
+      endLog.recording?.dispose();
+    }
+  });
+
   it("interrupt:记 session/interrupt 事件并让 turn 以 aborted 收场", async () => {
     const log = newLog();
     let rejectPending = false;
     const provider: Provider = {
       model: "fake",
-      async complete(_msgs, _tools, opts) {
+      async complete({ messages: _msgs }, _tools, opts) {
         await new Promise<void>((resolve) => {
           opts?.signal?.addEventListener("abort", () => resolve(), { once: true });
         });
@@ -251,6 +1311,9 @@ describe("Agent", () => {
       },
     };
     const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
       log,
       provider,
       tools: [],
@@ -294,17 +1357,20 @@ describe("Agent", () => {
       let reentered = false;
       let observedStopping = false;
       let queuedPaused = false;
-      let queued: Promise<unknown> | undefined;
+      let queued: { id: string; paused: boolean } | undefined;
       const cancelAgain = () => {
         if (!armed || reentered) return;
         // 有限重入保留旧实现的确定失败,不让错误实现递归到测试进程崩溃。
         reentered = true;
         observedStopping = reentrant.stopping;
-        queued = reentrant.prompt("observer queued");
+        queued = reentrant.enqueue("observer queued");
         queuedPaused = reentrant.pending.at(-1)?.paused ?? false;
         reentrant.interrupt();
       };
       const reentrant = new Agent({
+        onContinuationError: (error) => {
+          throw error;
+        },
         log: reentrantLog,
         provider,
         tools: [],
@@ -339,7 +1405,7 @@ describe("Agent", () => {
         if (interrupted) return;
         interrupted = true;
         observedRunning = startup.running;
-        void startup.prompt("startup observer input");
+        startup.enqueue("startup observer input");
         overlap = startup.runLocal(async () => {
           localCalls++;
         });
@@ -347,6 +1413,9 @@ describe("Agent", () => {
         startup.interrupt();
       };
       const startup = new Agent({
+        onContinuationError: (error) => {
+          throw error;
+        },
         log: startupLog,
         tools: [],
         provider: {
@@ -380,10 +1449,64 @@ describe("Agent", () => {
 
   it("终结后暂停待发送消息,新问题不夹带旧消息,可编辑移除并手动继续", async () => {
     const log = newLog();
+    for (const outcome of ["idle", "provider-error"] as const) {
+      const finishingLog = newLog();
+      const providerError = new Error("provider failed before final saving");
+      let requests = 0;
+      let releaseSaving!: () => void;
+      const saving = new Promise<void>((resolve) => {
+        releaseSaving = resolve;
+      });
+      const finishing = new Agent({
+        log: finishingLog,
+        tools: [],
+        onContinuationError(error) {
+          throw error;
+        },
+        provider: {
+          model: "fake",
+          async complete() {
+            requests++;
+            if (requests === 1 && outcome === "provider-error") throw providerError;
+            return { text: "done", toolCalls: [], stopReason: "end" };
+          },
+        },
+      });
+      finishingLog.checkpoint = async () => {
+        if (requests === 1 && finishing.activityReceipt?.phase === "finalizing") await saving;
+      };
+      const original = finishing.prompt("A finishing");
+      void original.catch(() => {});
+      await vi.waitFor(() => expect(finishing.activityReceipt?.phase).toBe("finalizing"));
+      expect(finishing.enqueue("B waiting for idle")).toMatchObject({ paused: true });
+      const before = JSON.stringify(finishingLog.events);
+      const continued = finishing.continuePending();
+      void continued.catch(() => {});
+      try {
+        expect(finishing.pending).toMatchObject([{ text: "B waiting for idle", paused: true }]);
+        expect(JSON.stringify(finishingLog.events)).toBe(before);
+        releaseSaving();
+        await expect(continued).rejects.toThrow(/finalizing; wait for idle/);
+        if (outcome === "idle") expect(await original).toBe("idle");
+        else await expect(original).rejects.toBe(providerError);
+        expect(requests).toBe(1);
+        expect(finishing.pending).toMatchObject([{ text: "B waiting for idle", paused: true }]);
+        await finishing.continuePending();
+        expect(requests).toBe(2);
+        expect(finishing.pending).toEqual([]);
+        expect(
+          finishingLog.events
+            .filter((event) => event.type === "user/message")
+            .map((event) => event.text),
+        ).toEqual(["A finishing", "B waiting for idle"]);
+      } finally {
+        releaseSaving();
+      }
+    }
     let firstRun = true;
     const provider: Provider = {
       model: "fake",
-      async complete(_msgs, _tools, opts) {
+      async complete({ messages: _msgs }, _tools, opts) {
         if (firstRun) {
           firstRun = false;
           await new Promise<void>((resolve) => {
@@ -396,6 +1519,9 @@ describe("Agent", () => {
     };
     let failInitialization = false;
     const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
       log,
       provider,
       tools: [],
@@ -406,13 +1532,20 @@ describe("Agent", () => {
       },
     });
 
+    const beforePaused = JSON.stringify(log.events);
+    expect(agent.enqueue("host paused", { paused: true })).toMatchObject({ paused: true });
+    expect(agent.running).toBe(false);
+    expect(JSON.stringify(log.events)).toBe(beforePaused);
+    expect(agent.pending).toMatchObject([{ text: "host paused", paused: true }]);
+    for (const item of agent.pending) agent.removePending(item.id);
+
     const running = agent.prompt("任务A");
     await tick();
-    void agent.prompt("打断期间的留言"); // 排队
-    void agent.prompt("移除这条");
+    agent.enqueue("打断期间的留言"); // 排队
+    agent.enqueue("移除这条");
     agent.interrupt(); // aborted 返回,队列保留
     await expect(agent.continuePending()).rejects.toThrow("cannot continue pending while stopping");
-    void agent.prompt("取消后新到的留言");
+    agent.enqueue("取消后新到的留言");
     expect(agent.pending.every((p) => p.paused)).toBe(true);
     await running;
 
@@ -443,31 +1576,211 @@ describe("Agent", () => {
     expect(JSON.stringify(log.events)).toBe(beforeInitializationFailure);
     await agent.prompt("initialization recovered");
 
-    let fail = true;
+    const primary = new Error("provider unavailable");
+    let failureCalls = 0;
+    const failureGate = { release: () => {} };
+    const failureStarted = new Promise<void>((resolve) => {
+      failureGate.release = resolve;
+    });
     agent.setProvider({
       model: "fake",
       async complete() {
-        await tick();
-        if (fail) throw new Error("provider unavailable");
+        if (++failureCalls === 1) {
+          await tick();
+          throw primary;
+        }
+        await failureStarted;
         return { text: "ok", toolCalls: [], stopReason: "end" };
       },
     });
     const failed = agent.prompt("失败的任务");
-    const queued = agent.prompt("失败前排队的留言");
-    await expect(failed).rejects.toThrow("provider unavailable");
-    await expect(queued).rejects.toThrow("provider unavailable");
-    expect(agent.pending).toMatchObject([{ text: "失败前排队的留言", paused: true }]);
-    fail = false;
-    await agent.prompt("失败后的新问题");
-    expect(log.events.filter((e) => e.type === "user/message").map((e) => e.text)).not.toContain(
-      "失败前排队的留言",
-    );
-    await agent.continuePending();
-    await agent.continuePending();
+    const oldReceipt = agent.activityReceipt;
+    const queued = agent.enqueue("失败前排队的留言");
+    expect(queued).toMatchObject({ paused: false });
+    expect(queued).not.toHaveProperty("completion");
+    const idle = agent.waitForIdle();
+    void idle.catch(() => {});
+    await expect(failed).rejects.toBe(primary);
+    expect(agent.running).toBe(true);
+    expect(agent.activityReceipt?.completion).not.toBe(oldReceipt?.completion);
+    expect(agent.pending).toEqual([]);
+    expect(log.events.at(-1)).toMatchObject({ type: "request", reason: "turn" });
+    let settled = false;
+    void idle
+      .finally(() => {
+        settled = true;
+      })
+      .catch(() => {});
+    await tick();
+    expect(settled).toBe(false);
+    failureGate.release();
+    await expect(idle).rejects.toBe(primary);
+    expect(agent.running).toBe(false);
     expect(
-      log.events.filter((e) => e.type === "user/message" && e.text === "失败前排队的留言"),
+      log.events.filter(
+        (event) => event.type === "user/message" && event.text === "失败前排队的留言",
+      ),
     ).toHaveLength(1);
     expect(agent.queued).toBe(0);
+    for (const removed of [{ deliverAs: "steer" }, { paused: true }]) {
+      const before = log.events.length;
+      await expect(agent.prompt("old API", removed as never)).rejects.toThrow(/no longer accepts/);
+      expect(log.events).toHaveLength(before);
+    }
+
+    // 相同抛出对象仍须按执行来源区分,不能借旧provider错误把宿主或整理错误放行。
+    for (const source of ["host-stream", "summary", "checkpoint"] as const) {
+      const isolatedLog = newLog();
+      const original = new Error("maximum context length exceeded");
+      const saving = new Error("final checkpoint failed");
+      let calls = 0;
+      const reports: unknown[] = [];
+      const isolated = new Agent({
+        log: isolatedLog,
+        tools: [],
+        onContinuationError: (error) => reports.push(error),
+        ...(source === "host-stream" && {
+          onStream() {
+            throw original;
+          },
+        }),
+        ...(source === "summary" && {
+          compaction: {
+            window: 100000,
+            trigger: "manual" as const,
+            strategy: async () => {
+              throw original;
+            },
+          },
+        }),
+        provider: {
+          model: "fake",
+          async complete(_input, _tools, options) {
+            calls++;
+            await tick();
+            options?.onStream?.({ type: "text/delta", delta: "partial" });
+            throw original;
+          },
+        },
+      });
+      if (source === "checkpoint")
+        isolatedLog.checkpoint = async () => {
+          if (isolated.activityReceipt?.phase === "finalizing") throw saving;
+        };
+      const failing = isolated.prompt("A");
+      isolated.enqueue("B");
+      if (source === "checkpoint") {
+        const error = await failing.catch((error: unknown) => error);
+        expect(error).toBeInstanceOf(AggregateError);
+        expect((error as AggregateError).errors).toEqual([original, saving]);
+      } else await expect(failing).rejects.toBe(original);
+      expect(calls).toBe(1);
+      expect(reports).toEqual([]);
+      expect(isolated.pending).toMatchObject([{ text: "B", paused: true }]);
+      expect(
+        isolatedLog.events.some((event) => event.type === "user/message" && event.text === "B"),
+      ).toBe(false);
+    }
+
+    const beforeCommitLog = newLog();
+    const initializationError = new Error("continuation initialization failed");
+    const automaticErrors: unknown[] = [];
+    let failInitializationOnce = false;
+    let automaticRequests = 0;
+    let premature: Promise<unknown> | undefined;
+    let reportedWhileOwned = false;
+    let initializationFailed = false;
+    const beforeCommit = new Agent({
+      log: beforeCommitLog,
+      tools: [],
+      onContinuationError(error) {
+        reportedWhileOwned = beforeCommit.running;
+        automaticErrors.push(error);
+      },
+      onPendingChange() {
+        if (initializationError === automaticErrors[0]) return;
+        if (
+          initializationFailed &&
+          automaticRequests === 1 &&
+          beforeCommit.activityReceipt?.phase === "finalizing" &&
+          !premature &&
+          beforeCommitLog.events.some((event) => event.type === "request/error")
+        ) {
+          premature = beforeCommit.prompt("premature C");
+          void premature.catch(() => {});
+        }
+        if (failInitializationOnce && beforeCommit.activityReceipt?.phase === "working") {
+          failInitializationOnce = false;
+          initializationFailed = true;
+          throw initializationError;
+        }
+      },
+      provider: {
+        model: "fake",
+        async complete() {
+          automaticRequests++;
+          await tick();
+          failInitializationOnce = true;
+          throw primary;
+        },
+      },
+    });
+    const firstFailure = beforeCommit.prompt("A");
+    beforeCommit.enqueue("B");
+    beforeCommit.enqueue("C");
+    const allDone = beforeCommit.waitForIdle();
+    void allDone.catch(() => {});
+    await expect(firstFailure).rejects.toBe(primary);
+    await expect(allDone).rejects.toBe(primary);
+    expect(automaticErrors).toEqual([initializationError]);
+    expect(reportedWhileOwned).toBe(true);
+    await expect(premature).rejects.toThrow(/use enqueue/);
+    expect(automaticRequests).toBe(1);
+    expect(beforeCommit.pending).toMatchObject([
+      { text: "B", paused: true },
+      { text: "C", paused: true },
+    ]);
+    expect(
+      beforeCommitLog.events
+        .filter((event) => event.type === "user/message")
+        .map((event) => event.text),
+    ).toEqual(["A"]);
+
+    const inactiveLog = newLog();
+    let active = true;
+    let inactiveCalls = 0;
+    const inactive = new Agent({
+      log: inactiveLog,
+      tools: [],
+      active: () => active,
+      onContinuationError(error) {
+        throw error;
+      },
+      onPendingChange() {
+        if (inactive.activityReceipt?.phase === "finalizing") active = false;
+      },
+      provider: {
+        model: "fake",
+        async complete() {
+          if (++inactiveCalls === 1) {
+            await tick();
+            throw primary;
+          }
+          return { text: "C", toolCalls: [], stopReason: "end" };
+        },
+      },
+    });
+    const inactiveA = inactive.prompt("A");
+    inactive.enqueue("B stays paused");
+    await expect(inactiveA).rejects.toBe(primary);
+    expect(inactive.pending).toMatchObject([{ text: "B stays paused", paused: true }]);
+    await inactive.prompt("explicit C");
+    expect(inactiveCalls).toBe(2);
+    expect(
+      inactiveLog.events.some(
+        (event) => event.type === "user/message" && event.text === "B stays paused",
+      ),
+    ).toBe(false);
 
     for (const stop of ["limit", "aborted"] as const) {
       const stoppedLog = newLog();
@@ -477,6 +1790,9 @@ describe("Agent", () => {
       });
       let first = true;
       const stoppedAgent = new Agent({
+        onContinuationError: (error) => {
+          throw error;
+        },
         log: stoppedLog,
         tools: [echoTool],
         slots: { termination: maxSteps(1) },
@@ -500,7 +1816,7 @@ describe("Agent", () => {
       });
       const stopped = stoppedAgent.prompt("first task");
       await tick();
-      const followUp = stoppedAgent.prompt("unfinished follow-up", { deliverAs: "followUp" });
+      const followUp = stoppedAgent.enqueue("unfinished follow-up", { deliverAs: "followUp" });
       release();
       expect(await stopped).toEqual(
         stop === "limit" ? { stopped: "step limit 1 reached" } : "aborted",
@@ -519,3 +1835,5 @@ describe("Agent", () => {
     }
   });
 });
+
+import { join } from "node:path";

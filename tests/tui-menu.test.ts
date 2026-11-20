@@ -1,18 +1,22 @@
+import { textResult } from "../src/tool-result.js";
 // 命令的选单:次级选项不打字,选。每个命令无参数时弹选单,选中即落地;Esc 回去;
 // 打字形态仍然认;帮助只列十四个命令;未知命令给去处。/tools 的开关真的改随请求发出的工具集。
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "@sinclair/typebox";
-import { describe, expect, it } from "vitest";
-import { createTuiApp, type TuiAppDeps } from "../cli/tui-app.js";
-import { COMMANDS } from "../cli/tui-commands.js";
+import { describe, expect, it, vi } from "vitest";
+import { COMMANDS } from "../cli/command-catalogue.js";
+import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
 import type { SessionTarget, TuiContext } from "../cli/tui-context.js";
 import { choose } from "../cli/tui-menu.js";
+import { history, setHistoryLabel } from "../src/history.js";
 import { EventLog } from "../src/log.js";
+import { composeContext } from "../src/messages.js";
 import type { AssistantTurn, Provider, ToolDef } from "../src/provider.js";
+import { sessionName } from "../src/session-name.js";
 import { defineTool } from "../src/tools.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
@@ -23,7 +27,7 @@ const echo = defineTool({
   description: "Echo the text back.",
   parameters: Type.Object({ text: Type.String() }),
   async execute(a) {
-    return a.text;
+    return textResult(a.text);
   },
 });
 const shout = defineTool({
@@ -31,14 +35,14 @@ const shout = defineTool({
   description: "Echo the text in capitals.",
   parameters: Type.Object({ text: Type.String() }),
   async execute(a) {
-    return a.text.toUpperCase();
+    return textResult(a.text.toUpperCase());
   },
 });
 
 function boot(over: Partial<TuiAppDeps> = {}, seen: ToolDef[][] = []) {
   const provider: Provider = {
     model: "m",
-    async complete(_m, tools): Promise<AssistantTurn> {
+    async complete({ messages: _m }, tools): Promise<AssistantTurn> {
       seen.push(tools);
       return { text: "ok", toolCalls: [], stopReason: "end" };
     },
@@ -61,29 +65,492 @@ function boot(over: Partial<TuiAppDeps> = {}, seen: ToolDef[][] = []) {
   return { app, term, doc, menu };
 }
 
+function routeLog(): EventLog {
+  return EventLog.create([
+    { type: "session/start", at: "t", model: "historical", system: "sys" },
+    { type: "user/message", at: "t", text: "Shared question" },
+    { type: "assistant/message", at: "t", text: "LEFT_ROUTE", toolCalls: [], stopReason: "end" },
+    { type: "context/select", at: "t", target: 1 },
+    { type: "assistant/message", at: "t", text: "RIGHT_ROUTE", toolCalls: [], stopReason: "end" },
+  ]);
+}
+
+/** 用真实搜索框选原事件,再从真实动作菜单按标签选择。 */
+async function routeAction(app: TuiApp, query: string, action: string): Promise<void> {
+  await app.command("/session tree");
+  app.dialogInput(query);
+  app.dialogInput("\r");
+  await tick();
+  const menu = app.dialogLines().map(stripAnsi).join("\n");
+  const row = menu
+    .split("\n")
+    .find((line) => line.includes(action))
+    ?.match(/([1-9])\./)?.[1];
+  if (!row) throw new Error(`History action missing: ${action}\n${menu}`);
+  app.dialogInput(row);
+  app.dialogInput("\r");
+  await tick();
+}
+
+async function filterTree(app: TuiApp, mode: string): Promise<void> {
+  await app.command("/session tree");
+  app.dialogInput("Filter view");
+  app.dialogInput("\r");
+  await tick();
+  const row = app
+    .dialogLines()
+    .map(stripAnsi)
+    .find((line) => line.includes(mode))
+    ?.match(/([1-4])\./)?.[1];
+  if (!row) throw new Error(`History filter missing: ${mode}`);
+  app.dialogInput(row);
+  app.dialogInput("\r");
+  await tick();
+}
+
+function deferredProvider() {
+  let calls = 0;
+  let signal: AbortSignal | undefined;
+  let finish = (_turn?: AssistantTurn) => {};
+  const provider: Provider = {
+    model: "current-model",
+    async complete(_input, _tools, options) {
+      calls++;
+      signal = options?.signal;
+      return new Promise<AssistantTurn>((resolveTurn) => {
+        finish = (turn) => resolveTurn(turn ?? { text: "", toolCalls: [], stopReason: "aborted" });
+      });
+    },
+  };
+  return {
+    provider,
+    calls: () => calls,
+    aborted: () => signal?.aborted ?? false,
+    finish: (turn?: AssistantTurn) => finish(turn),
+  };
+}
+
 describe("命令选单", () => {
+  it("历史树标签可跨路线搜索、修改和清除;半组可标记、只读禁改,原路线资格和运行资源保持", async () => {
+    const log = routeLog();
+    const seen: ToolDef[][] = [];
+    const { app, doc, menu } = boot({ log, cwd: "/current-root", effort: "high" }, seen);
+    const provider = app.agent.provider;
+    const setup = app.setup();
+    app.setDraft("Keep the draft");
+    try {
+      const label = `${"Shared label ".repeat(8)}FIND_LABEL_TAIL`;
+      await routeAction(app, "Assistant LEFT_ROUTE", "Edit label");
+      app.dialogInput(label);
+      app.dialogInput("\t");
+      app.dialogInput("\r");
+      expect(history(log.events).label(2)).toBe(label);
+      const labeled = [...log.events];
+      await routeAction(app, "FIND_LABEL_TAIL", "Edit label");
+      app.dialogInput("cancelled change");
+      app.dialogInput("\x1b");
+      expect(log.events).toEqual(labeled);
+      await routeAction(app, "Assistant RIGHT_ROUTE", "Edit label");
+      app.dialogInput(label);
+      app.dialogInput("\t");
+      app.dialogInput("\r");
+      expect(history(log.events).label(4)).toBe(label);
+      // 长标签末尾也能查到旁路;两个同名结果仍操作各自原节点。
+      await app.command("/session tree");
+      app.dialogInput("FIND_LABEL_TAIL");
+      expect(menu()).toContain("Selected 1/2");
+      expect(menu()).toContain("LEFT_ROUTE");
+      app.dialogInput("\x1b");
+      await routeAction(app, "Assistant LEFT_ROUTE", "Select route");
+      await vi.waitFor(() =>
+        expect(log.events.at(-1)).toMatchObject({ type: "context/select", target: 2 }),
+      );
+      expect(history(log.events).has(2)).toBe(true);
+      expect(history(log.events).has(4)).toBe(false);
+      await routeAction(app, "Assistant RIGHT_ROUTE", "Edit label");
+      app.dialogInput("\x01");
+      app.dialogInput("\x0b");
+      app.dialogInput("\t");
+      app.dialogInput("\r");
+      expect(history(log.events).label(2)).toBe(label);
+      expect(history(log.events).label(4)).toBeUndefined();
+      const terminalControl = "\u001b]52;c;dGVzdA==\u0007";
+      setHistoryLabel(log, 2, `Safe${terminalControl}`);
+      const beforeViewing = [...log.events];
+      await app.command("/session tree");
+      expect(app.dialogLines().join("\n")).not.toContain(terminalControl);
+      app.dialogInput("\x1b");
+      await routeAction(app, "Assistant LEFT_ROUTE", "Edit label");
+      expect(app.dialogLines().join("\n")).not.toContain(terminalControl);
+      app.dialogInput("\t");
+      app.dialogInput("\r");
+      expect(log.events).toEqual(beforeViewing);
+      expect(seen).toEqual([]);
+      await routeAction(app, "Assistant RIGHT_ROUTE", "Summarize and switch");
+      await vi.waitFor(() =>
+        expect(log.events.at(-1)).toMatchObject({
+          type: "context/branch",
+          target: 4,
+          summary: "ok",
+        }),
+      );
+      const branch = log.events.at(-1);
+      if (branch?.type !== "context/branch") throw new Error("missing branch summary");
+      if (branch.request === undefined) throw new Error("missing branch-summary request");
+      expect(log.events[branch.request]).toMatchObject({ reason: "branch-summary", tools: [] });
+      expect(composeContext(log.events).messages.at(-1)).toMatchObject({
+        role: "user",
+        content: expect.stringContaining("ok"),
+      });
+      expect(seen).toEqual([[]]);
+      await app.command("/session tree");
+      expect(menu()).toContain("Conversation branch summary");
+      app.dialogInput("\x1b");
+      provider.wire = () => {
+        throw new Error("Target cannot continue with current provider");
+      };
+      const beforeRejected = [...log.events];
+      await routeAction(app, "Assistant LEFT_ROUTE", "Summarize and switch");
+      expect(doc()).toContain("Target cannot continue with current provider");
+      expect(log.events).toEqual(beforeRejected);
+      expect(seen).toEqual([[]]);
+      delete provider.wire;
+      await routeAction(app, "Assistant LEFT_ROUTE", "Select route");
+      const half = log.append({
+        type: "assistant/message",
+        at: "t",
+        text: "HALF_EXCHANGE",
+        toolCalls: [{ id: "pending", name: "echo", args: { text: "x" } }],
+        stopReason: "tool",
+      });
+      const before = [...log.events];
+      await app.command(`/session select ${half}`);
+      expect(log.events).toEqual(before);
+      expect(doc()).toContain("incomplete tool exchange");
+      expect(log.events.filter((event) => event.type === "context/select").at(-1)).toMatchObject({
+        target: 2,
+      });
+      await app.command("/session tree");
+      app.dialogInput("HALF_EXCHANGE");
+      app.dialogInput("\r");
+      await tick();
+      expect(menu()).not.toContain("Summarize and switch");
+      app.dialogInput("\x1b");
+      await routeAction(app, "HALF_EXCHANGE", "Edit label");
+      app.dialogInput("Pending tool work");
+      app.dialogInput("\t");
+      app.dialogInput("\r");
+      expect(history(log.events).label(half)).toBe("Pending tool work");
+      const readOnly = boot({ log, readOnlyReason: "Review only" });
+      const beforeReadOnly = [...log.events];
+      try {
+        await readOnly.app.command("/session tree");
+        readOnly.app.dialogInput("HALF_EXCHANGE");
+        readOnly.app.dialogInput("\r");
+        await tick();
+        expect(readOnly.menu()).toContain("Preview input");
+        expect(readOnly.menu()).not.toContain("Edit label");
+        expect(readOnly.menu()).not.toContain("Summarize and switch");
+        expect(log.events).toEqual(beforeReadOnly);
+      } finally {
+        readOnly.app.stop();
+      }
+      expect(app.agent.provider).toBe(provider);
+      expect(app.agent.effort).toBe("high");
+      expect(app.agent.tools.map((tool) => tool.name)).toEqual(["echo", "shout"]);
+      expect(app.setup()).toEqual(setup);
+      expect(app.draft()).toBe("Keep the draft");
+      expect(seen).toEqual([[]]);
+    } finally {
+      app.stop();
+    }
+    const filteredLog = routeLog();
+    filteredLog.append({ type: "user/message", at: "t", text: "BRANCH_USER" });
+    filteredLog.append({
+      type: "assistant/message",
+      at: "t",
+      text: "TOOL_PARENT",
+      toolCalls: [{ id: "result", name: "echo", args: { text: "x" } }],
+      stopReason: "tool",
+    });
+    const result = filteredLog.append({
+      type: "tool/result",
+      at: "t",
+      callEvent: 6,
+      callId: "result",
+      name: "echo",
+      content: "RESULT_ONLY",
+      isError: false,
+    });
+    const descendant = filteredLog.append({
+      type: "user/message",
+      at: "t",
+      text: "AFTER_TOOL_USER",
+    });
+    const incomplete = filteredLog.append({
+      type: "assistant/message",
+      at: "t",
+      text: "UNKNOWN_PARENT",
+      toolCalls: [{ id: "unknown", name: "echo", args: {} }],
+      stopReason: "tool",
+    });
+    filteredLog.append({
+      type: "tool/unresolved",
+      at: "t",
+      callEvent: incomplete,
+      callId: "unknown",
+      name: "echo",
+      content: "unknown",
+    });
+    filteredLog.append({ type: "user/message", at: "t", text: "AFTER_UNKNOWN_USER" });
+    const shell = {
+      type: "user/shell",
+      at: "t",
+      id: "shell",
+      command: "INCLUDED_SHELL",
+      cwd: "/tmp",
+      content: "ok",
+      excludeFromContext: false,
+      isError: false,
+      status: "done",
+    } as const;
+    filteredLog.append(shell);
+    filteredLog.append({
+      ...shell,
+      id: "local",
+      command: "EXCLUDED_SHELL",
+      excludeFromContext: true,
+    });
+    const request = filteredLog.append({
+      type: "request",
+      at: "t",
+      model: "m",
+      reason: "branch-summary",
+      tools: [],
+      messages: 1,
+      estimatedTokens: 1,
+    });
+    filteredLog.append({
+      type: "context/branch",
+      at: "t",
+      target: 2,
+      request,
+      summary: "SYNTHETIC_ONLY",
+      source: { position: 12 },
+    });
+    setHistoryLabel(filteredLog, 2, "Pinned left");
+    setHistoryLabel(filteredLog, result, "Pinned result");
+    setHistoryLabel(filteredLog, incomplete, "Pinned incomplete");
+    setHistoryLabel(filteredLog, 6, "Cleared parent");
+    setHistoryLabel(filteredLog, 6, "");
+    const filteredCalls: ToolDef[][] = [];
+    const filtered = boot({ log: filteredLog }, filteredCalls);
+    const beforeFilters = [...filteredLog.events];
+    try {
+      await filterTree(filtered.app, "User messages");
+      expect(filtered.menu()).toContain("Session tree · User messages");
+      expect(filtered.menu()).toContain("Selected 1/6");
+      for (const text of ["BRANCH_USER", "AFTER_TOOL_USER", "AFTER_UNKNOWN_USER", "INCLUDED_SHELL"])
+        expect(filtered.menu()).toContain(text);
+      for (const text of [
+        "LEFT_ROUTE",
+        "UNKNOWN_PARENT",
+        "Conversation branch summary",
+        "EXCLUDED_SHELL",
+      ])
+        expect(filtered.menu()).not.toContain(text);
+      filtered.app.dialogInput("\x1b");
+      await filtered.app.command("/session tree");
+      expect(filtered.menu()).toContain("Session tree · All nodes");
+      filtered.app.dialogInput("echo result");
+      expect(filtered.menu()).toContain("RESULT_ONLY");
+      expect(filtered.menu()).toContain("echo result · unknown");
+      filtered.app.dialogInput("\x1b");
+      await filterTree(filtered.app, "Without tool results");
+      filtered.app.dialogInput("echo result");
+      expect(filtered.menu()).not.toContain("RESULT_ONLY");
+      expect(filtered.menu()).not.toContain("echo result · unknown");
+      filtered.app.dialogInput("\x1b");
+      await filterTree(filtered.app, "Without tool results");
+      filtered.app.dialogInput("AFTER_TOOL_USER");
+      expect(filtered.menu()).toContain(`source event #${descendant}`);
+      filtered.app.dialogInput("\r");
+      await tick();
+      expect(filtered.menu()).toContain("Select route");
+      filtered.app.dialogInput("1");
+      filtered.app.dialogInput("\r");
+      await tick();
+      expect(filtered.menu()).toContain(`Source event #${descendant}`);
+      filtered.app.dialogInput("\x1b");
+      await filterTree(filtered.app, "Labeled nodes");
+      expect(filtered.menu()).toContain("Selected 1/4");
+      expect(filtered.menu()).toContain("Pinned left");
+      expect(filtered.menu()).toContain("Pinned result");
+      expect(filtered.menu()).toContain("Pinned incomplete");
+      expect(filtered.menu()).not.toContain("Cleared parent");
+      filtered.app.dialogInput("Pinned incomplete");
+      filtered.app.dialogInput("\r");
+      await tick();
+      expect(filtered.menu()).toContain("incomplete tool exchange");
+      expect(filtered.menu()).not.toContain("Select route");
+      expect(filtered.menu()).not.toContain("Summarize and switch");
+      filtered.app.dialogInput("\x1b");
+      await filterTree(filtered.app, "Labeled nodes");
+      filtered.app.dialogInput("Filter view");
+      filtered.app.dialogInput("\r");
+      await tick();
+      filtered.app.dialogInput("\x1b");
+      await tick();
+      expect(filtered.menu()).toContain("Session tree · Labeled nodes");
+      expect(filteredLog.events).toEqual(beforeFilters);
+      expect(filteredCalls).toEqual([]);
+    } finally {
+      filtered.app.stop();
+    }
+  });
+
+  it("运行中树预览不写事实也不停止;Stop and switch等待延迟收尾,保当前资源和暂停输入", async () => {
+    const log = routeLog();
+    const deferred = deferredProvider();
+    let vetoSelect = true;
+    let vetoSummary = true;
+    const { app, menu, term } = boot({
+      log,
+      provider: deferred.provider,
+      cwd: "/current-root",
+      effort: "high",
+      beforeOperationHandlers: [
+        {
+          source: "route-check",
+          handler: (event) => ({
+            action:
+              (event.action === "select" && vetoSelect) ||
+              (event.action === "summarize" && vetoSummary)
+                ? "veto"
+                : "continue",
+          }),
+        },
+      ],
+    });
+    const setup = app.setup();
+    const running = app.submit("Active request");
+    try {
+      await vi.waitFor(() => expect(deferred.calls()).toBe(1));
+      await app.command("/session tree");
+      app.dialogInput("Assistant LEFT_ROUTE");
+      app.dialogInput("\r");
+      await tick();
+      expect(menu()).not.toContain("Summarize and switch");
+      app.dialogInput("\x1b");
+      const before = [...log.events];
+      await routeAction(app, "Assistant LEFT_ROUTE", "Preview input");
+      expect(menu()).toContain("Route input preview");
+      expect(menu()).toContain("LEFT_ROUTE");
+      expect(menu()).not.toContain("RIGHT_ROUTE");
+      expect(log.events).toEqual(before);
+      expect(deferred.aborted()).toBe(false);
+      expect(app.agent.running).toBe(true);
+      expect(deferred.calls()).toBe(1);
+      app.dialogInput("\x1b");
+      await routeAction(app, "Assistant LEFT_ROUTE", "Edit label");
+      app.dialogInput("Wait for idle");
+      app.dialogInput("\t");
+      app.dialogInput("\r");
+      expect(menu()).toContain("Cannot apply while running");
+      expect(log.events).toEqual(before);
+      expect(deferred.aborted()).toBe(false);
+      app.dialogInput("\x1b");
+      app.agent.enqueue("Pending stays paused", { deliverAs: "followUp" });
+      await routeAction(app, "Assistant LEFT_ROUTE", "Stop and switch");
+      expect(deferred.aborted()).toBe(true);
+      expect(app.agent.running).toBe(true);
+      expect(log.events.filter((event) => event.type === "context/select")).toHaveLength(1);
+      deferred.finish();
+      await running;
+      await vi.waitFor(() => expect(app.work.preparing).toBe(false));
+      expect(log.events.filter((event) => event.type === "context/select")).toHaveLength(1);
+      expect(log.events.some((event) => event.type === "session/interrupt")).toBe(true);
+      expect(deferred.calls()).toBe(1);
+      vetoSelect = false;
+      await app.command("/session select 2");
+      await vi.waitFor(() =>
+        expect(log.events.at(-1)).toMatchObject({ type: "context/select", target: 2 }),
+      );
+      expect(app.agent.pending).toMatchObject([{ text: "Pending stays paused", paused: true }]);
+      expect(app.agent.provider).toBe(deferred.provider);
+      expect(app.agent.effort).toBe("high");
+      expect(app.agent.tools.map((tool) => tool.name)).toEqual(["echo", "shout"]);
+      expect(app.setup()).toEqual(setup);
+      expect(deferred.calls()).toBe(1);
+      await routeAction(app, "Assistant RIGHT_ROUTE", "Summarize and switch");
+      await vi.waitFor(() => expect(app.work.preparing).toBe(false));
+      expect(deferred.calls()).toBe(1);
+      expect(log.events.some((event) => event.type === "context/branch")).toBe(false);
+      vetoSummary = false;
+      await routeAction(app, "Assistant RIGHT_ROUTE", "Summarize and switch");
+      await vi.waitFor(() => expect(deferred.calls()).toBe(2));
+      expect(app.agent.running).toBe(true);
+      expect(app.lines(110).map(stripAnsi).join("\n")).toContain("Summarizing departing route");
+      term.feed("\x1b");
+      expect(deferred.aborted()).toBe(true);
+      deferred.finish();
+      await app.agent.waitForIdle();
+      await tick();
+      expect(log.events.some((event) => event.type === "context/branch")).toBe(false);
+      expect(history(log.events).has(2)).toBe(true);
+      expect(app.agent.pending).toMatchObject([{ text: "Pending stays paused", paused: true }]);
+    } finally {
+      deferred.finish();
+      await running;
+      app.stop();
+    }
+  });
+
+  it("直接Stop and switch等待时宿主关闭,迟到收尾不能再记录选择", async () => {
+    const log = routeLog();
+    const deferred = deferredProvider();
+    const { app } = boot({ log, provider: deferred.provider });
+    const running = app.submit("Active request");
+    try {
+      await vi.waitFor(() => expect(deferred.calls()).toBe(1));
+      const changing = app.command("/session stop-and-switch 2");
+      await tick();
+      expect(deferred.aborted()).toBe(true);
+      expect(log.events.filter((event) => event.type === "context/select")).toHaveLength(1);
+      app.stop();
+      deferred.finish();
+      await Promise.all([running, changing]);
+      expect(log.events.filter((event) => event.type === "context/select")).toHaveLength(1);
+      expect(deferred.calls()).toBe(1);
+    } finally {
+      deferred.finish();
+      await running;
+      app.stop();
+    }
+    const summaryLog = routeLog();
+    const late = deferredProvider();
+    const summary = boot({ log: summaryLog, provider: late.provider });
+    try {
+      await routeAction(summary.app, "Assistant LEFT_ROUTE", "Summarize and switch");
+      await vi.waitFor(() => expect(late.calls()).toBe(1));
+      summary.app.stop();
+      late.finish({ text: "LATE_BRANCH_SUMMARY", toolCalls: [], stopReason: "end" });
+      await expect(summary.app.agent.waitForIdle()).rejects.toThrow("The session changed");
+      await tick();
+      expect(summaryLog.events.some((event) => event.type === "context/branch")).toBe(false);
+      expect(history(summaryLog.events).has(4)).toBe(true);
+    } finally {
+      late.finish();
+      await summary.app.agent.waitForIdle();
+      summary.app.stop();
+    }
+  });
+
   it("帮助列出内置命令,按组;未知命令说去哪找", async () => {
     const { app, doc } = boot();
-    expect(COMMANDS.map((c) => c.name)).toEqual([
-      "help",
-      "inspect",
-      "set",
-      "settings",
-      "edit",
-      "model",
-      "login",
-      "tools",
-      "session",
-      "memory",
-      "compact",
-      "copy",
-      "shell",
-      "stop",
-      "quit",
-    ]);
     await app.command("/help");
     const d = doc();
-    expect(d).toContain("/inspect");
+    for (const command of COMMANDS) expect(d).toContain(`/${command.name}`);
     expect(d).toContain("Keys");
     expect(d).not.toContain("/toolprompts");
     expect(d).not.toContain("/approve");
@@ -108,6 +575,7 @@ describe("命令选单", () => {
     // 关闭真实命令选单也必须结束等待,不能留下悬空的命令流程。
     let cancel = () => {};
     const context = {
+      active: () => true,
       tui: { requestRender() {} },
       deps: { terminal: { rows: 24 } },
       dialog: {
@@ -248,7 +716,13 @@ describe("命令选单", () => {
 
   it("/session 选单:new 与历史来源正确;搜索能恢复第15项以外的会话,取消保留草稿", async () => {
     const targets: SessionTarget[] = [];
-    const { app, menu } = boot({ switchSession: (t) => targets.push(t) });
+    const log = new EventLog();
+    const { app, menu } = boot({
+      log,
+      switchSession: (target) => {
+        targets.push(target);
+      },
+    });
     await app.command("/session");
     expect(menu()).toContain("fresh log");
     app.dialogInput("\r"); // new
@@ -260,6 +734,44 @@ describe("命令选单", () => {
     app.dialogInput("\r");
     await tick();
     expect(targets).toEqual([{ kind: "new", source: "current" }]);
+    const modelInput = composeContext(log.events);
+    await app.command("/session name 登录重构");
+    expect(sessionName(log.events)).toBe("登录重构");
+    expect(stripAnsi(app.lines(110)[0] ?? "")).toContain("登录重构");
+    app.setDraft("Keep my draft");
+    await app.command("/session name");
+    expect(menu()).toContain("Display only");
+    app.dialogInput("\x01");
+    app.dialogInput("\x0b");
+    app.dialogInput("cancelled");
+    app.dialogInput("\x1b");
+    expect(sessionName(log.events)).toBe("登录重构");
+    await app.command("/session name");
+    app.dialogInput("\x01");
+    app.dialogInput("\x0b");
+    app.dialogInput("\t");
+    app.dialogInput("\r");
+    expect(sessionName(log.events)).toBeUndefined();
+    expect(composeContext(log.events)).toEqual(modelInput);
+    expect(app.draft()).toBe("Keep my draft");
+    const terminalControl = "\u001b]52;c;dGVzdA==\u0007";
+    await app.command(`/session name Safe${terminalControl}`);
+    const beforeViewing = log.events.length;
+    await app.command("/session");
+    expect(app.dialogLines().join("\n")).not.toContain(terminalControl);
+    app.dialogInput("\x1b");
+    await app.command("/session name");
+    expect(app.dialogLines().join("\n")).not.toContain(terminalControl);
+    app.dialogInput("\t");
+    app.dialogInput("\r");
+    expect(log.events).toHaveLength(beforeViewing);
+    expect(sessionName(log.events)).toBe(`Safe${terminalControl}`);
+    const readOnlyLog = new EventLog();
+    const readOnly = boot({ log: readOnlyLog, readOnlyReason: "Review only" });
+    await readOnly.app.command("/session name forbidden");
+    expect(sessionName(readOnlyLog.events)).toBeUndefined();
+    expect(readOnly.doc()).toContain("Review only");
+    readOnly.app.stop();
     const bare = boot();
     await bare.app.command("/session new");
     expect(bare.doc()).toContain("switching sessions is not available here");
@@ -274,7 +786,13 @@ describe("命令选单", () => {
       writeFileSync(
         file,
         `${[
-          { type: "session/start", at: "2026-10-01T10:00:00Z", model: "p/m", system: "sys" },
+          {
+            type: "session/start",
+            at: `2026-10-${String(i + 1).padStart(2, "0")}T10:00:00Z`,
+            model: "p/m",
+            system: "sys",
+          },
+          { type: "session/name", at: "t", name: "Shared name" },
           {
             type: "user/message",
             at: "t",
@@ -285,14 +803,33 @@ describe("命令选单", () => {
           .join("\n")}\n`,
       );
     }
-    const next = boot({
-      terminal: narrow,
-      sessionsDir: dir,
-      switchSession: (target) => restored.push(target),
-    });
+    const nextLog = new EventLog();
+    const seen: ToolDef[][] = [];
+    let filesInUse: string[] = [];
+    const next = boot(
+      {
+        log: nextLog,
+        terminal: narrow,
+        sessionsDir: dir,
+        cwd: dir,
+        info: {
+          model: "m",
+          providerName: "p",
+          sessionFile: relative(process.cwd(), join(dir, "23.jsonl")),
+        },
+        switchSession: (target) => {
+          restored.push(target);
+        },
+        sessionFilesInUse: () => filesInUse,
+      },
+      seen,
+    );
     try {
       next.app.setDraft("Keep my draft");
       await next.app.command("/session resume");
+      narrow.feed("Shared name");
+      expect(next.menu()).toContain("Shared name");
+      for (const _char of "Shared name") narrow.feed("\x7f");
       narrow.feed("\x1b[200~checkout 404\x1b[201~");
       const found = next.app.dialogLines();
       expect(found.map(stripAnsi).join("\n")).toContain("修复 checkout 404 🙂");
@@ -310,14 +847,128 @@ describe("命令选单", () => {
       await tick();
       expect(restored).toEqual([{ kind: "resume", file: older, source: "history" }]);
       expect(next.app.draft()).toBe("Keep my draft");
+      // 同一套真实面板验证视图与选择接线,不另写纯筛选的重复测试。
+      writeFileSync(
+        older,
+        readFileSync(older, "utf8") +
+          [
+            { type: "session/directory", cwd: dir, at: "2026-11-01T00:00:00Z" },
+            {
+              type: "assistant/message",
+              at: "2026-11-02T00:00:00Z",
+              text: "Latest response: earlier finding about cache\n\nTTL",
+              reasoning: "THINKING_ONLY",
+            },
+          ]
+            .map((event) => JSON.stringify(event))
+            .join("\n") +
+          "\n",
+      );
+      const unnamed = join(dir, "01.jsonl");
+      writeFileSync(
+        unnamed,
+        readFileSync(unnamed, "utf8") +
+          [
+            { type: "session/directory", cwd: dir, at: "2026-11-01T00:00:00Z" },
+            { type: "session/name", at: "2026-11-03T00:00:00Z", name: "" },
+          ]
+            .map((event) => JSON.stringify(event))
+            .join("\n") +
+          "\n",
+      );
+      const unchanged = [...nextLog.events];
       await next.app.command("/session resume");
+      expect(next.menu()).toContain("Selected 1/23");
+      narrow.feed("\r");
+      await tick();
+      narrow.feed("\r");
+      await tick();
+      // 老会话的新回答排最前;另一个会话更晚的改名不算对话活动。
+      expect(restored.at(-1)).toEqual({ kind: "resume", file: older, source: "history" });
+      await next.app.command("/session resume");
+      narrow.feed("\x0f"); // Created 不沿用 Recent,选择创建时间最新的非当前会话。
+      narrow.feed("\r");
+      await tick();
+      narrow.feed("\r");
+      await tick();
+      expect(restored.at(-1)).toEqual({
+        kind: "resume",
+        file: join(dir, "22.jsonl"),
+        source: "history",
+      });
+      await next.app.command("/session resume");
+      narrow.feed("checkout 404");
+      narrow.feed("\x17"); // Ctrl+W: 只显示已明确绑定当前目录的两个会话。
+      expect(next.menu()).toContain("Selected 1/2");
+      narrow.feed("\x0e"); // Ctrl+N: 排除已清空显示名的会话,保留搜索文字。
+      expect(next.menu()).toContain("Selected 1/1");
+      expect(next.menu()).toContain("› checkout 404");
+      narrow.feed("\x0f");
+      narrow.feed("\x0f");
+      narrow.feed("\r");
+      await tick();
+      narrow.feed("\r");
+      await tick();
+      expect(restored.at(-1)).toEqual({ kind: "resume", file: older, source: "history" });
+      expect(nextLog.events).toEqual(unchanged);
+      expect(seen).toEqual([]);
+      expect(next.app.draft()).toBe("Keep my draft");
+      const savedBytes = readFileSync(older);
+      await next.app.command("/session resume");
+      narrow.feed('"CACHE TTL"');
+      expect(next.menu()).toContain("Selected 1/1");
+      narrow.feed("\x1b");
+      await next.app.command("/session resume");
+      narrow.feed("THINKING_ONLY");
+      expect(next.menu()).toContain("no match");
+      narrow.feed("\x1b");
+      expect(readFileSync(older)).toEqual(savedBytes);
+      await next.app.command("/session resume 00-old");
+      expect(restored.at(-1)).toEqual({ kind: "resume", file: older });
+      const restoredCount = restored.length;
+      await next.app.command("/session resume 0");
+      expect(next.doc()).toContain("Ambiguous session file prefix");
+      expect(restored).toHaveLength(restoredCount);
+      await next.app.command("/session resume");
+      expect(next.menu()).toContain("All folders");
       narrow.feed("absent query");
       expect(next.menu()).toContain("no match");
       narrow.feed("\x7f");
       narrow.feed("\x1b");
       expect(next.app.dialogLines()).toEqual([]);
-      expect(restored).toHaveLength(1);
+      expect(restored).toHaveLength(restoredCount);
       expect(next.app.draft()).toBe("Keep my draft");
+      // 同一恢复列表确认删除,缺省与Esc保留,执行前才读取owner名单。
+      await next.app.command("/session resume");
+      narrow.feed("00-old session");
+      narrow.feed("\x04");
+      expect(next.menu()).toContain("Delete session permanently?");
+      expect(next.menu()).toContain("Keep session");
+      narrow.feed("\r");
+      expect(next.menu()).toContain("› 00-old session");
+      expect(readFileSync(older)).toEqual(savedBytes);
+      narrow.feed("\x04");
+      narrow.feed("\x1b");
+      expect(next.menu()).toContain("› 00-old session");
+      narrow.feed("\x04");
+      filesInUse = [older];
+      narrow.feed("\x1b[B");
+      narrow.feed("\r");
+      expect(next.menu()).toContain("held by this app");
+      expect(readFileSync(older)).toEqual(savedBytes);
+      narrow.feed("\x1b");
+      expect(next.menu()).toContain("› 00-old session");
+      filesInUse = [];
+      narrow.feed("\x04");
+      narrow.feed("\x1b[B");
+      narrow.feed("\r");
+      expect(existsSync(older)).toBe(false);
+      expect(next.menu()).toContain("› 00-old session");
+      expect(next.menu()).toContain("no match");
+      expect(nextLog.events).toEqual(unchanged);
+      expect(restored).toHaveLength(restoredCount);
+      expect(next.app.draft()).toBe("Keep my draft");
+      narrow.feed("\x1b");
     } finally {
       next.app.stop();
       rmSync(dir, { recursive: true, force: true });

@@ -18,7 +18,15 @@ import {
 import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction-presets.js";
 import { DEFAULT_CONFIG_PATH, type Preset, updateConfig } from "../src/config.js";
 import { now, type ToolCall } from "../src/events.js";
-import { type ApprovePolicy, allowAll, queueToTurnEnd, steer } from "../src/loop.js";
+import {
+  type ApproveOrigin,
+  type ApprovePolicy,
+  allowAll,
+  type CompactionTiming,
+  queueToTurnEnd,
+  steer,
+} from "../src/loop.js";
+import { parseSetting, settingDef } from "../src/settings.js";
 import { isCompactionTrigger, parsePreservation } from "./bootstrap.js";
 import { buildCompaction } from "./strategies.js";
 import { c, G, selectedText } from "./theme.js";
@@ -38,6 +46,21 @@ import { TextEditor } from "./tui-text-editor.js";
 // ---------- 审批 ----------
 
 type ApprovalChoice = { kind: "allow" | "deny" | "allow-session"; reason?: string };
+
+/** 规则归原会话,显示归当前终端;切会话不把旧请求交给新会话的权限。 */
+export type ApprovalRequest = {
+  call: ToolCall;
+  why: string;
+  signal?: AbortSignal;
+  rules: ApprovalState;
+  cwd: string;
+  origin?: string;
+};
+export type ApprovalPresentation = {
+  completion: Promise<ApproveDecision | undefined>;
+  /** 换视图只撤下呈现,undefined要求宿主在新视图继续同一请求。 */
+  detach(): void;
+};
 
 /** 审批的四个选项,顺序固定:允许一次、允许并记住(作用域写在文案里)、拒绝并说明、拒绝。 */
 type ApprovalOption = { kind: ApprovalChoice["kind"] | "reason"; label: string };
@@ -72,6 +95,7 @@ export class ApprovalPrompt implements Component {
     private readonly onChange: () => void = () => {},
     private readonly height: () => number = () => 30,
     private readonly cwd?: string,
+    private readonly extraHint?: string,
   ) {}
 
   render(width = 120): string[] {
@@ -135,7 +159,11 @@ export class ApprovalPrompt implements Component {
       const text = i === this.index ? selectedText(label) : c.ink(label);
       return `  ${cursor} ${c.faint(`${i + 1}.`)} ${text}${o.kind === "deny" ? c.faint("  Esc") : ""}`;
     });
-    return layout([...rows, c.faint("  ↑↓ or 1–4 choose · Enter confirm · Esc deny")]);
+    return layout([
+      ...rows,
+      c.faint("  ↑↓ or 1–4 choose · Enter confirm · Esc deny"),
+      ...(this.extraHint ? [c.faint(`  ${this.extraHint}`)] : []),
+    ]);
   }
 
   private choose(o: ApprovalOption): void {
@@ -215,13 +243,42 @@ export function askApproval(
   call: ToolCall,
   why = "asked for every call",
   signal?: AbortSignal,
+  request?: ApprovalRequest,
+  origin?: string,
 ): Promise<ApproveDecision> {
   const a = ctx.approval;
+  const rules = request?.rules ?? a;
   if (signal?.aborted) return Promise.resolve(false);
-  if (a.alwaysAllow.has(call.name)) return Promise.resolve(true);
-  return new Promise((resolve) => {
+  if (rules.alwaysAllow.has(call.name)) return Promise.resolve(true);
+  if (!request && ctx.deps.requestApproval)
+    return ctx.deps.requestApproval({
+      call,
+      why,
+      rules,
+      cwd: ctx.cwd,
+      ...(signal && { signal }),
+      ...(origin && { origin }),
+    });
+  return presentApproval(
+    ctx,
+    request ?? {
+      call,
+      why,
+      rules,
+      cwd: ctx.cwd,
+      ...(signal && { signal }),
+      ...(origin && { origin }),
+    },
+  ).completion.then((decision) => decision ?? false);
+}
+
+export function presentApproval(ctx: TuiContext, request: ApprovalRequest): ApprovalPresentation {
+  const { call, why, signal, rules } = request;
+  const a = ctx.approval;
+  let detach = () => {};
+  const completion = new Promise<ApproveDecision | undefined>((resolve) => {
     let settled = false;
-    const finish = (decision?: ApprovalChoice) => {
+    const finish = (decision?: ApprovalChoice, transfer = false) => {
       if (settled) return;
       settled = true;
       signal?.removeEventListener("abort", onAbort);
@@ -229,8 +286,15 @@ export function askApproval(
         a.overlay?.hide();
         a.overlay = undefined;
         a.prompt = undefined;
+        delete a.origin;
         ctx.updateStatus();
-        ctx.tui.setFocus(ctx.editor);
+        if (ctx.dialog.overlay) ctx.dialog.overlay.focus();
+        else if (ctx.inspector.overlay) ctx.inspector.overlay.focus();
+        else ctx.tui.setFocus(ctx.editor);
+      }
+      if (transfer) {
+        resolve(undefined);
+        return;
       }
       if (!decision) {
         ctx.note(c.faint(`· approve: cancelled ${call.name}; not executed`));
@@ -238,10 +302,10 @@ export function askApproval(
         return;
       }
       if (decision.kind === "allow-session") {
-        a.alwaysAllow.add(call.name);
+        rules.alwaysAllow.add(call.name);
         // 同时写进规则,/approve 能看到本会话放行了什么。
-        a.cfg.allow = a.cfg.allow ?? [];
-        if (!a.cfg.allow.includes(call.name)) a.cfg.allow.push(call.name);
+        rules.cfg.allow = rules.cfg.allow ?? [];
+        if (!rules.cfg.allow.includes(call.name)) rules.cfg.allow.push(call.name);
       }
       const allowed = decision.kind !== "deny";
       ctx.note(
@@ -262,28 +326,43 @@ export function askApproval(
       finish,
       () => ctx.tui.requestRender(),
       () => ctx.deps.terminal.rows,
-      ctx.cwd,
+      request.cwd,
+      request.origin ? "Ctrl+K tasks / sessions; this approval stays pending" : undefined,
     );
     a.prompt = prompt;
+    if (request.origin) a.origin = request.origin;
+    else delete a.origin;
     a.overlay = ctx.tui.showOverlay(prompt, { width: "100%", anchor: "bottom-left" });
     signal?.addEventListener("abort", onAbort, { once: true });
     ctx.updateStatus();
     ctx.notify(`approval needed: ${call.name}`);
+    detach = () => finish(undefined, true);
   });
+  return { completion, detach: () => detach() };
 }
 
 /** 审批槽的三种形态:all 不问;ask 每个调用都问;policy 按规则裁决,ask 的才问。 */
 export function approveImpl(ctx: TuiContext): ApprovePolicy {
   const a = ctx.approval;
   if (a.mode === "all") return allowAll;
-  const label = (why: string, origin?: { agent: string }) =>
-    origin ? `${origin.agent} · ${why}` : why;
+  const label = (why: string, origin?: ApproveOrigin) =>
+    [origin?.agent, origin?.parent ? `via ${origin.parent.name}` : undefined, why]
+      .filter(Boolean)
+      .join(" · ");
   if (a.mode === "ask")
     return (call, origin, signal) =>
-      askApproval(ctx, call, label("asked for every call", origin), signal);
+      askApproval(
+        ctx,
+        call,
+        label("asked for every call", origin),
+        signal,
+        undefined,
+        origin?.agent,
+      );
   return policyApprove(
     a.cfg,
-    (call, why, origin, signal) => askApproval(ctx, call, label(why, origin), signal),
+    (call, why, origin, signal) =>
+      askApproval(ctx, call, label(why, origin), signal, undefined, origin?.agent),
     ctx.cwd,
   );
 }
@@ -300,7 +379,7 @@ export function initialSlotState(
   approval: ApprovalState,
 ): Record<string, string> {
   return {
-    compaction: deps.compactionName ?? "llm",
+    compaction: deps.compactionName ?? DEFAULT_COMPACTION_SETTINGS.compaction,
     preservation: deps.preservationSpec ?? "",
     execution: deps.slots?.execution ?? "sequential",
     steering:
@@ -311,8 +390,8 @@ export function initialSlotState(
 }
 
 export function recordSlot(ctx: TuiContext, slot: string, value: string): void {
-  // 触发时机由 compaction.trigger 持有,不另存一份运行值。
-  if (slot !== "compactionTrigger") ctx.slots.state[slot] = value;
+  // 触发模式与时机由 compaction 持有,不另存一份运行值。
+  if (slot !== "compactionTrigger" && slot !== "compactionTiming") ctx.slots.state[slot] = value;
   ctx.log.append({ type: "session/slot", at: now(), slot, value });
 }
 
@@ -322,6 +401,7 @@ export function currentCompactionSettings(ctx: TuiContext): Preset {
   return {
     compaction: ctx.slots.state.compaction ?? initial.compaction,
     compactionTrigger: ctx.compaction.trigger ?? initial.compactionTrigger,
+    compactionTiming: ctx.compaction.timing ?? initial.compactionTiming,
     compactionReserve: ctx.compaction.reserveTokens ?? initial.compactionReserve,
     compactionRatio: ctx.compaction.ratio ?? initial.compactionRatio,
     preservation:
@@ -334,27 +414,33 @@ export function currentCompactionSettings(ctx: TuiContext): Preset {
         ? initial.compactionMaxTokens
         : Number(ctx.slots.state.compactionMaxTokens),
     compactionAcceptance: ctx.compaction.acceptance ?? initial.compactionAcceptance,
+    compactionAppendCallPaths:
+      ctx.slots.state.compactionAppendCallPaths === undefined
+        ? initial.compactionAppendCallPaths
+        : ctx.slots.state.compactionAppendCallPaths === "true",
   };
 }
 
 /** 设置与命令共用实际修改;失败抛异常,不把显示文案当作结果协议。 */
 export async function applySlotValue(ctx: TuiContext, slot: string, value: string): Promise<void> {
-  if (ctx.agent.running) throw new Error("Cannot switch a slot while running; press Esc first.");
+  if (ctx.work.busy) throw new Error("Cannot switch a slot while running; press Esc first.");
   switch (slot) {
     case "compaction":
     case "compactionPrompt":
     case "compactionMaxTokens":
-    case "compactionAcceptance": {
+    case "compactionAcceptance":
+    case "compactionAppendCallPaths": {
+      const def = settingDef(slot);
+      if (!def) throw new Error(`Unknown compaction setting: ${slot}`);
       const next = await buildCompaction(
         {
           ...currentCompactionSettings(ctx),
-          [slot]: slot === "compactionMaxTokens" ? Number(value) : value,
+          [slot]: def.type === "text" ? value : parseSetting(def, value),
         },
         ctx.compaction.window,
         ctx.cwd,
       );
-      if (ctx.agent.running)
-        throw new Error("Cannot switch a slot while running; press Esc first.");
+      if (ctx.work.busy) throw new Error("Cannot switch a slot while running; press Esc first.");
       delete ctx.compaction.preservation;
       Object.assign(ctx.compaction, next);
       break;
@@ -363,8 +449,17 @@ export async function applySlotValue(ctx: TuiContext, slot: string, value: strin
       if (!isCompactionTrigger(value)) throw new Error("Unknown compaction trigger");
       ctx.compaction.trigger = value;
       break;
+    case "compactionTiming": {
+      const def = settingDef("compactionTiming");
+      if (!def) throw new Error("Compaction timing setting is missing");
+      ctx.compaction.timing = parseSetting(def, value) as CompactionTiming;
+      break;
+    }
     case "preservation":
-      ctx.compaction.preservation = parsePreservation(value, ctx.compaction.window).policy;
+      ctx.compaction.preservation = parsePreservation(
+        value,
+        currentCompactionSettings(ctx).compaction,
+      ).policy;
       break;
     case "execution":
       if (value !== "sequential" && value !== "parallel")
@@ -404,7 +499,7 @@ function slotDescription(ctx: TuiContext, slot: string, value: string): string {
   if (slot === "preservation")
     return parsePreservation(
       value || DEFAULT_COMPACTION_SETTINGS.preservation,
-      ctx.compaction.window,
+      currentCompactionSettings(ctx).compaction,
     ).label;
   return value;
 }
@@ -427,7 +522,9 @@ const done = (slot: string, value: string, when = "takes effect from the next tu
 async function compactionSlot(ctx: TuiContext, v: string): Promise<string> {
   if (!v)
     return c.faint(
-      `compaction is ${ctx.slots.state.compaction}. Usage: /compaction llm|clear|pipeline|./strategy.mjs (strategy) · /compaction threshold|manual|remind (trigger)`,
+      `compaction is ${ctx.slots.state.compaction}. Usage: /compaction ${settingDef("compaction")
+        ?.values?.map((choice) => choice.label)
+        .join("|")}|./strategy.mjs (strategy) · /compaction threshold|manual|remind (trigger)`,
     );
   if (isCompactionTrigger(v)) {
     await applySlotValue(ctx, "compactionTrigger", v);
@@ -610,7 +707,7 @@ function toolPromptsSlot(ctx: TuiContext, v: string): string {
 
 /** 一个槽命令:返回要打到屏幕上的文本。运行中拒绝切换。 */
 export async function slotCommand(ctx: TuiContext, slot: string, arg: string): Promise<string> {
-  if (ctx.agent.running) return c.zhu("Cannot switch a slot while running; press Esc first.");
+  if (ctx.work.busy) return c.zhu("Cannot switch a slot while running; press Esc first.");
   const v = arg.trim();
   switch (slot) {
     case "compaction":

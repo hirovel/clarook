@@ -1,3 +1,4 @@
+import { contentText } from "../src/tool-result.js";
 // 内核与工具的低分支(重构块 7):配置文件的每种坏形态与写回、模型解析的猜测与报错、key 的三条路;
 // bash 的 shell 不可用 / 打断 / 非零退出 / 截断落盘;搜索结果上限;参数解析的每个开关。
 
@@ -258,26 +259,35 @@ describe("bash 工具的其它边界", () => {
     await expect(broken.execute({ command: "echo hi" }, ctx())).rejects.toThrow();
     delete process.env.CLAROOK_SHELL;
     const tool = createBashTool({ truncate: keepTail({ maxLines: 3 }) });
-    await expect(tool.execute({ command: "echo out; exit 3" }, ctx())).rejects.toThrow(
-      /out[\s\S]*exited with code 3/,
+    const failed = await tool.execute({ command: "echo out; exit 3" }, ctx());
+    expect(failed.isError).toBe(true);
+    expect(contentText(failed.content)).toMatch(/out[\s\S]*exited with code 3/);
+    expect(failed.structuredContent).toMatchObject({
+      output: "out\n",
+      exit_code: 3,
+      truncated: false,
+    });
+    expect(contentText((await tool.execute({ command: "true" }, ctx())).content)).toBe(
+      "(no output)",
     );
-    expect(await tool.execute({ command: "true" }, ctx())).toBe("(no output)");
     const spilled = await tool.execute({ command: "printf 'a\\nb\\nc\\nd\\n'" }, ctx());
-    expect(spilled).toContain("c\nd");
-    expect(spilled).not.toContain("a\nb");
-    const file = spilled.match(/Full output: (.+)\]/)?.[1];
+    expect(contentText(spilled.content)).toContain("c\nd");
+    expect(contentText(spilled.content)).not.toContain("a\nb");
+    const file = contentText(spilled.content).match(/Full output: (.+)\]/)?.[1];
     expect(file && readFileSync(file, "utf8")).toBe("a\nb\nc\nd\n");
     const large = await tool.execute(
       { command: "yes X | head -c 70000; printf '\\nDIRECT_END\\n'" },
       ctx(),
     );
-    const largeFile = large.match(/Full output: (.+)\]/)?.[1];
-    expect(large).toContain("DIRECT_END");
+    const largeFile = contentText(large.content).match(/Full output: (.+)\]/)?.[1];
+    expect(contentText(large.content)).toContain("DIRECT_END");
     expect(largeFile && readFileSync(largeFile, "utf8")).toContain("DIRECT_END");
     expect(largeFile && readFileSync(largeFile).length).toBeGreaterThan(70000);
     if (file) rmSync(dirname(file), { recursive: true, force: true });
     if (largeFile) rmSync(dirname(largeFile), { recursive: true, force: true });
-    expect(await tool.execute({ command: "echo unlimited", timeout: 0 }, ctx())).toBe("unlimited");
+    expect(
+      contentText((await tool.execute({ command: "echo unlimited", timeout: 0 }, ctx())).content),
+    ).toBe("unlimited");
   }, 20000);
 
   it("打断:请求停止不依赖 PATH,及时结束本地等待并保留已产出的输出", async () => {
@@ -358,17 +368,19 @@ describe("搜索工具的上限", () => {
     writeFileSync(join(tmp, "src", "a.ts"), "Needle here\nneedle again");
     const grep = createGrepTool({ maxResults: 1 });
     const capped = await grep.execute({ pattern: "needle", path: tmp, ignoreCase: true }, ctx());
-    expect(capped).toContain("a.ts:1:Needle here");
-    expect(capped).toContain("showing first 1 results");
-    expect(capped).not.toContain("needle again");
+    expect(contentText(capped.content)).toContain("a.ts:1:Needle here");
+    expect(contentText(capped.content)).toContain("showing first 1 results");
+    expect(contentText(capped.content)).not.toContain("needle again");
     const inFile = await grep.execute({ pattern: "again", path: join(tmp, "src", "a.ts") }, ctx());
-    expect(inFile).toContain(":2:needle again");
+    expect(contentText(inFile.content)).toContain(":2:needle again");
   });
 
   it("glob 工具:无匹配说明;超过 500 条截断", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-glob-"));
     for (let i = 0; i < 501; i++) writeFileSync(join(tmp, `f${i}.txt`), "");
-    expect(await globTool.execute({ pattern: "*.md", path: tmp }, ctx())).toBe("(no matches)");
+    expect(
+      contentText((await globTool.execute({ pattern: "*.md", path: tmp }, ctx())).content),
+    ).toBe("(no matches)");
     let recorded = "";
     const out = await globTool.execute({ pattern: "*.txt", path: tmp }, {
       signal: new AbortController().signal,
@@ -380,11 +392,11 @@ describe("搜索工具的上限", () => {
         },
       },
     } as Parameters<typeof globTool.execute>[1]);
-    expect(out).toContain(
+    expect(contentText(out.content)).toContain(
       "[showing first 500 of 501 scanned matches; recorded 501 scanned matches: saved-list.body]",
     );
-    expect(out.split("\n")).toHaveLength(501);
-    expect(out).not.toContain("f99.txt");
+    expect(contentText(out.content).split("\n")).toHaveLength(501);
+    expect(contentText(out.content)).not.toContain("f99.txt");
     expect(recorded).toContain("f99.txt");
   });
 });

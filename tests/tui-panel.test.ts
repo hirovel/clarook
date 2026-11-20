@@ -1,5 +1,5 @@
 // 界面:上下文面板(Ctrl+E)。动作按消息类型增减与后果预告;Enter 出菜单再执行;
-// compare / restore / rewind / edit-reasoning / drop / fork / retry 落到事件;编辑在终端内完成。
+// compare / restore / rewind / edit-reasoning / drop / retry 落到事件;extract另存路线,编辑在终端内完成。
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +13,9 @@ import { EventLog } from "../src/log.js";
 import { deriveMessages, type Message } from "../src/messages.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { recordUnresolvedCalls } from "../src/recovery.js";
+import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
+import { testImage } from "./helpers/image.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 const plain = (s: string) => stripAnsi(s);
@@ -50,7 +52,7 @@ function pick(app: TuiApp, label: string): void {
     "Exclude from input",
     "Keep input through here",
     "Retry latest reply",
-    "Fork new session here",
+    "Extract route here",
   ];
   const present = labels.filter((l) => lines.some((x) => x.includes(l)));
   const idx = present.indexOf(label);
@@ -63,7 +65,7 @@ function scriptedB(turns: AssistantTurn[], extra: Partial<Provider> = {}): Provi
   let i = 0;
   return {
     model: "m",
-    async complete(_m, _t, opts) {
+    async complete({ messages: _m }, _t, opts) {
       const t = turns[i++] ?? { text: "done", toolCalls: [], stopReason: "end" };
       if (t.reasoning)
         opts?.onStream?.({ type: "reasoning/delta", delta: t.reasoning.slice(0, 2) });
@@ -78,7 +80,7 @@ const echoB = defineTool({
   description: "Echo.",
   parameters: Type.Object({ text: Type.String() }),
   async execute(a) {
-    return a.text;
+    return textResult(a.text);
   },
 });
 
@@ -113,7 +115,7 @@ describe("上下文面板的动作与后果", () => {
       description: "Echo.",
       parameters: Type.Object({ text: Type.String() }),
       async execute(a) {
-        return a.text;
+        return textResult(a.text);
       },
     });
     const log = new EventLog();
@@ -133,6 +135,9 @@ describe("上下文面板的动作与后果", () => {
     expect(doc).toContain("/help");
     await app.submit("first");
     await app.submit("second");
+    const firstMessage = log.events.findIndex(
+      (e) => e.type === "user/message" && e.text === "first",
+    );
     doc = plain(app.lines(120).join("\n"));
     expect(doc).not.toContain("Ask anything");
     expect(doc).toContain("› second");
@@ -140,26 +145,32 @@ describe("上下文面板的动作与后果", () => {
     expect(doc).toContain("Request #2");
     expect(doc).not.toContain("recomputed");
 
-    // 命令:编辑 #1 的 content,再 compare 与 restore;rewind 到 #1 丢掉之后的三条。
-    await app.command("/edit 1 content first (edited)");
-    await app.command("/edit compare 1");
+    // 按原事件位置编辑第一条用户消息，再验证恢复和回退。
+    await app.command(`/edit ${firstMessage} content first (edited)`);
+    await app.command(`/edit compare ${firstMessage}`);
     doc = plain(app.lines(120).join("\n"));
-    expect(doc).toContain("#1.content  original 5 chars → current 14 chars");
+    expect(doc).toContain(`#${firstMessage}.content  original 5 chars → current 14 chars`);
     expect(doc).toContain("- first");
     expect(doc).toContain("+ first (edited)");
-    await app.command("/edit restore 1");
+    await app.command(`/edit restore ${firstMessage}`);
     const restore = log.events.at(-1);
     expect(restore?.type).toBe("context/edit");
     expect((restore as { value: string }).value).toBe("first");
-    await app.command("/edit rewind 1");
+    const rewindTargets = log.events.flatMap((event, index) =>
+      event.type === "assistant/message" ||
+      (event.type === "user/message" && event.text === "second")
+        ? [index]
+        : [],
+    );
+    await app.command(`/edit rewind ${firstMessage}`);
     const drops = log.events.filter((e) => e.type === "context/drop");
-    expect(drops.map((e) => (e as { target: number }).target)).toEqual([4, 5, 7]);
+    expect(drops.map((e) => (e as { target: number }).target)).toEqual(rewindTargets);
     expect(deriveMessages(log.events).map((message) => [message.role, message.content])).toEqual([
       ["system", "s"],
       ["user", "first"],
     ]);
     doc = plain(app.lines(120).join("\n"));
-    expect(doc).toContain("rewound to event #1: dropped 3 messages");
+    expect(doc).toContain(`rewound to event #${firstMessage}: dropped 3 messages`);
     app.stop();
   });
 });
@@ -171,7 +182,7 @@ describe("面板动作菜单", () => {
     const provider: Provider = {
       model: "m",
       fields: { protocol: "anthropic", sends: [], reads: [], ignores: [] },
-      async complete(messages) {
+      async complete({ messages }) {
         lastInput = messages;
         return {
           text: "answer",
@@ -211,7 +222,10 @@ describe("面板动作菜单", () => {
     });
     await app.submit("first");
     await app.submit("second");
-    await app.command("/edit 1 content first (edited)");
+    const firstMessage = log.events.findIndex(
+      (e) => e.type === "user/message" && e.text === "first",
+    );
+    await app.command(`/edit ${firstMessage} content first (edited)`);
 
     // 找到编辑过的那一行(菜单里有 Compare),依次 compare、restore
     app.inspector.openComposition();
@@ -219,13 +233,13 @@ describe("面板动作菜单", () => {
     pick(app, "Compare with original");
     await tick();
     expect(app.inspector.isOpen()).toBe(false);
-    expect(doc(app)).toContain("#1.content  original 5 chars → current 14 chars");
+    expect(doc(app)).toContain(`#${firstMessage}.content  original 5 chars → current 14 chars`);
 
     app.inspector.openComposition();
     expect(findRowWith(app, "Restore original text")).toBe(true);
     pick(app, "Restore original text");
     await tick();
-    expect(doc(app)).toContain("restored event #1");
+    expect(doc(app)).toContain(`restored event #${firstMessage}`);
 
     // 全文思考的助手行:Enter 只换行,动作需要切换焦点,草稿不被覆盖或发送。
     terminal.feed("unsent draft");
@@ -273,22 +287,28 @@ describe("面板动作菜单", () => {
     expect(log.events).toHaveLength(before + 1);
     expect(app.draft()).toBe("unsent draft");
     expect(doc(app)).toContain(".reasoning (");
+    expect(app.inspector.isOpen()).toBe(true);
+    terminal.feed("\x1b");
 
     // 取消、不改动应用都不写事件;清空是有效编辑,不能当取消。
-    await app.command("/edit 1 content");
+    await app.command(`/edit ${firstMessage} content`);
     terminal.feed("discard me");
     terminal.feed("\x1b");
     expect(log.events).toHaveLength(before + 1);
-    await app.command("/edit 1 content");
+    await app.command(`/edit ${firstMessage} content`);
     terminal.feed("\t");
     terminal.feed("\r");
     expect(log.events).toHaveLength(before + 1);
-    await app.command("/edit 1 content");
+    await app.command(`/edit ${firstMessage} content`);
     terminal.feed("\x15");
     terminal.feed("\t");
     terminal.feed("\r");
-    expect(log.events.at(-1)).toMatchObject({ type: "context/edit", target: 1, value: "" });
-    expect(log.events[1]).toMatchObject({ type: "user/message", text: "first" });
+    expect(log.events.at(-1)).toMatchObject({
+      type: "context/edit",
+      target: firstMessage,
+      value: "",
+    });
+    expect(log.events[firstMessage]).toMatchObject({ type: "user/message", text: "first" });
     expect(app.draft()).toBe("unsent draft");
 
     // Ctrl+K 归文字编辑;异步粘贴可继续打字,应用等待读取,重复按键不重复读取。
@@ -297,7 +317,7 @@ describe("面板动作菜单", () => {
       new Promise((resolve) => {
         finishPaste = resolve;
       });
-    await app.command("/edit 1 content");
+    await app.command(`/edit ${firstMessage} content`);
     terminal.feed("keep remove");
     terminal.feed("\x01");
     for (let i = 0; i < 5; i++) terminal.feed("\x1b[C");
@@ -319,7 +339,7 @@ describe("面板动作菜单", () => {
     expect(app.draft()).toBe("unsent draft");
 
     // 失败和纯图片不修改文本;更换面板后晚到结果不能进入新面板或草稿。
-    await app.command("/edit 1 content");
+    await app.command(`/edit ${firstMessage} content`);
     clipboard = async () => {
       throw "fixture unavailable";
     };
@@ -343,7 +363,7 @@ describe("面板动作菜单", () => {
       });
     terminal.feed("\x16");
     terminal.feed("\x1b");
-    await app.command("/edit 1 content");
+    await app.command(`/edit ${firstMessage} content`);
     finishPaste({ text: "late clipboard" });
     await tick();
     expect(plain(app.dialogLines().join("\n"))).not.toContain("late clipboard");
@@ -380,9 +400,9 @@ describe("面板动作菜单", () => {
     expect(doc(app)).toContain("rewound to event #");
     expect(log.events.filter((e) => e.type === "context/drop").length).toBeGreaterThan(0);
     // 编辑器打开后的投影变化仍须重新检查,不能把旧字段许可当作保存授权。
-    await app.command("/edit 1 content");
+    await app.command(`/edit ${firstMessage} content`);
     terminal.feed("stale editor value");
-    changeContext(log, { type: "drop", target: 1 });
+    changeContext(log, { type: "drop", target: firstMessage });
     const afterDrop = log.events.length;
     terminal.feed("\t");
     terminal.feed("\r");
@@ -393,8 +413,8 @@ describe("面板动作菜单", () => {
   });
 });
 
-describe("/retry 与面板的 drop、fork", () => {
-  it("/retry:运行中拒绝;空闲时丢掉最后一步重问;上下文面板的 drop 与 fork 动作", async () => {
+describe("/retry 与面板的 drop、extract", () => {
+  it("/retry:运行中拒绝;空闲时丢掉最后一步重问;上下文面板的 drop 与 extract 动作", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-tui-"));
     const { app, log, term } = bootB(
       scriptedB([
@@ -420,22 +440,21 @@ describe("/retry 与面板的 drop、fork", () => {
     await tick();
     expect(app.inspector.isOpen()).toBe(false);
     expect(doc(app)).toContain("dropped event #");
-    // 再开面板,菜单最后一项是 Fork
+    // 再开面板,选中另存路线动作。
     app.inspector.openComposition();
     app.inspector.key("\r");
     ins = plain(app.inspector.lines(120).join("\n"));
     const items = ins
       .split("\n")
       .filter((l) =>
-        /Fork new session here|Retry latest reply|Exclude from input|Edit content|View full message/.test(
+        /Extract route here|Retry latest reply|Exclude from input|Edit content|View full message/.test(
           l,
         ),
       );
     expect(items.length).toBeGreaterThan(2);
-    for (let i = 0; i < 6; i++) app.inspector.key("\x1b[B");
-    app.inspector.key("\r");
+    pick(app, "Extract route here");
     await tick();
-    expect(doc(app)).toContain("forked: first");
+    expect(doc(app)).toContain("extracted:");
     // 恢复后的未知结果与普通结果共用编辑入口;编辑不执行工具,也不改执行状态。
     log.append({
       type: "assistant/message",
@@ -459,7 +478,7 @@ describe("/retry 与面板的 drop、fork", () => {
     term.feed("discard this");
     term.feed("\x1b");
     expect(log.events).toHaveLength(beforeEdit);
-    expect(current()?.content).toBe(original.content);
+    expect(contentText(current()?.content ?? "")).toBe(original.content);
     app.inspector.openComposition();
     app.inspector.key("\r");
     pick(app, "Edit content");
@@ -468,7 +487,7 @@ describe("/retry 与面板的 drop、fork", () => {
     term.feed(" User checked separately.");
     term.feed("\t");
     term.feed("\r");
-    expect(current()?.content).toContain("User checked separately.");
+    expect(contentText(current()?.content ?? "")).toContain("User checked separately.");
     expect(current()).toMatchObject({ isError: true });
     const menuEdit = log.events.at(-1);
     const menuProjection = deriveMessages(log.events);
@@ -481,7 +500,7 @@ describe("/retry 与面板的 drop、fork", () => {
     app.inspector.key("\r");
     pick(app, "Restore original text");
     await tick();
-    expect(current()?.content).toBe(original.content);
+    expect(contentText(current()?.content ?? "")).toBe(original.content);
     expect(log.events[target]).toBe(original);
     expect(log.events.slice(beforeEdit).map((e) => e.type)).toEqual([
       "context/edit",
@@ -493,8 +512,32 @@ describe("/retry 与面板的 drop、fork", () => {
     expect(commandEdit).toEqual({ ...menuEdit, at: commandEdit?.at });
     expect(deriveMessages(log.events)).toEqual(menuProjection);
     await app.command(`/edit restore ${target}`);
-    expect(current()?.content).toBe(original.content);
+    expect(contentText(current()?.content ?? "")).toBe(original.content);
     expect(app.draft()).toBe("keep my draft");
+    // 已有真实unknown结果优先于恢复占位;树与恢复入口不能把富正文变成对象串。
+    log.append({
+      type: "tool/result",
+      at: now(),
+      callEvent: original.callEvent,
+      callId: "unknown",
+      name: "echo",
+      isError: true,
+      outcome: "unknown",
+      content: [
+        { type: "text", text: "Unknown remote task state" },
+        { type: "image", ...testImage },
+      ],
+    });
+    await app.command("/session recovery");
+    const recovery = app.dialogLines().map(stripAnsi).join("\n");
+    expect(recovery).toContain("Unknown remote task state");
+    expect(recovery).toContain("68 bytes");
+    expect(recovery).not.toContain(testImage.data);
+    term.feed("\x1b");
+    await app.command("/session tree");
+    const tree = app.dialogLines().map(stripAnsi).join("\n");
+    expect(tree).toContain("Unknown remote task state");
+    expect(tree).not.toContain("[object Object]");
     app.stop();
   });
 });

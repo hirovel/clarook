@@ -1,3 +1,4 @@
+import { contentText, textResult } from "../src/tool-result.js";
 // 验证用户能完成的调整流程:作用域、真实请求、恢复、错误、窄屏与长列表。
 
 import { randomUUID } from "node:crypto";
@@ -6,9 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
+import type { McpPolicyEntry } from "../cli/mcp/policy.js";
 import { SessionInputs } from "../cli/session-inputs.js";
 import { restoreSessionSetup } from "../cli/session-setup.js";
 import { renderStatusLayout } from "../cli/status-layout.js";
+import { buildCompaction } from "../cli/strategies.js";
 import { createTuiApp, type TuiAppDeps } from "../cli/tui-app.js";
 import {
   COMPACTION_REFERENCES,
@@ -23,7 +26,8 @@ import { planTool } from "../src/plan.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { setSetting } from "../src/settings.js";
 import { STATUS_WIDGETS } from "../src/status-bar.js";
-import { defineTool } from "../src/tools.js";
+import { createToolSearch } from "../src/tool-discovery.js";
+import { defineTool, type Tool } from "../src/tools.js";
 import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
@@ -37,7 +41,7 @@ const echo = defineTool({
   description: "Echo the text back.",
   parameters: Type.Object({ text: Type.String() }),
   async execute(a) {
-    return a.text;
+    return textResult(a.text);
   },
 });
 
@@ -48,7 +52,7 @@ function boot(over: Partial<TuiAppDeps> = {}, size = [120, 40]) {
   const requests: string[][] = [];
   const provider: Provider = {
     model: "m",
-    async complete(_messages, tools): Promise<AssistantTurn> {
+    async complete({ messages: _messages }, tools): Promise<AssistantTurn> {
       requests.push(tools.map((t) => t.name));
       return { text: "ok", toolCalls: [], stopReason: "end" };
     },
@@ -100,36 +104,138 @@ function boot(over: Partial<TuiAppDeps> = {}, size = [120, 40]) {
 }
 
 describe("Agent setup", () => {
+  it("MCP设置使用原服务器目标，不写defaults；声明、发现和只读来源可区分", async () => {
+    const policy: McpPolicyEntry = {
+      name: "docs.v1",
+      source: "config.json",
+      editable: true,
+      exposure: "deferred",
+      toolExposure: {},
+    };
+    const updates: string[] = [];
+    const log = new EventLog();
+    const deferred = {
+      ...echo,
+      name: "mcp__docs_v1__echo",
+      exposure: "deferred" as const,
+      namespace: { name: policy.name },
+    };
+    const tools: Tool[] = [echo, deferred];
+    tools.push(createToolSearch({ log, tools: () => tools }));
+    const { app, doc, menu, saved, requests } = boot(
+      {
+        log,
+        tools,
+        resources: {
+          extensions: [],
+          diagnostics: [],
+          mcp: [{ name: "offline", source: "config.json", skipped: true }],
+        },
+        mcp: {
+          statuses: () => [
+            {
+              name: policy.name,
+              source: policy.source,
+              exposure: policy.exposure,
+              phase: "ready",
+              transport: "stdio",
+              toolCount: 1,
+              ms: 1,
+              missingVars: [],
+            },
+          ],
+        },
+        mcpPolicy: {
+          entries: () => [policy, { ...policy, name: "offline", enabled: false }],
+          async update(name, field, value) {
+            expect(name).toBe(policy.name);
+            updates.push(field);
+            Object.assign(policy, { [field]: value });
+          },
+        },
+      },
+      [60, 30],
+    );
+    app.setDraft("Keep this draft.");
+    try {
+      await app.command("/mcp");
+      expect(doc()).toContain("1 discoverable");
+      expect(doc()).toContain("Disabled");
+      await app.command("/settings tools.disable");
+      app.dialogInput("/");
+      app.dialogInput("MCP docs.v1");
+      expect(menu().replace(/\s+/g, " ")).toContain("Source: config.json");
+      expect(menu()).toContain("Original server configuration");
+      expect(menu()).not.toContain("temporary changes");
+      app.dialogInput(ESC);
+      app.dialogInput(ESC);
+      await app.command("/settings mcp docs.v1 exposure");
+      expect(menu()).toContain("Deferred");
+      app.dialogInput("\x1b[A");
+      app.dialogInput(ENTER);
+      await tick();
+      expect(policy.exposure).toBe("direct");
+      await app.command('/settings mcp docs.v1 toolExposure {"delete_*":"hidden"}');
+      expect(policy.toolExposure).toEqual({ "delete_*": "hidden" });
+      policy.overriddenFields = ["exposure"];
+      await app.command("/settings mcp docs.v1 exposure hidden");
+      expect(policy.exposure).toBe("direct");
+      policy.overriddenFields = [];
+      policy.editable = false;
+      await app.command("/settings mcp docs.v1 exposure hidden");
+      expect(updates).toEqual(["exposure", "toolExposure"]);
+      expect(saved).toEqual([]);
+      expect(requests).toEqual([]);
+      expect(app.draft()).toBe("Keep this draft.");
+    } finally {
+      app.stop();
+    }
+  });
   it("参考组合只修改压缩设置，预览零请求，单项调整控制实际摘要并保存恢复", async () => {
     const calls: { messages: Message[]; maxTokens?: number }[] = [];
     const provider: Provider = {
       model: "m",
-      async complete(messages, _tools, opts) {
+      async complete({ messages }, _tools, opts) {
         calls.push({
           messages: structuredClone(messages),
           ...(opts?.maxTokens === undefined ? {} : { maxTokens: opts.maxTokens }),
         });
+        if (calls.length === 2)
+          return {
+            text: "",
+            toolCalls: [{ id: "file", name: "read", args: { path: "src/pay.ts" } }],
+            stopReason: "tool",
+          };
         return { text: "Summary ready.", toolCalls: [], stopReason: "end" };
       },
     };
-    const { app, menu, defaults, log } = boot({ provider });
+    const read = defineTool({
+      name: "read",
+      description: "Read a fixture file.",
+      parameters: Type.Object({ path: Type.String() }),
+      async execute() {
+        return textResult("Verified fixture content.");
+      },
+    });
+    const { app, menu, defaults, log } = boot({ provider, tools: [echo, planTool, read] });
     try {
       app.setDraft("Keep my working draft.");
       await app.command("/settings compaction");
       app.dialogInput("\x1b[A");
       app.dialogInput(ENTER);
-      expect(menu()).toContain("Pi reference");
+      expect(menu()).toContain("Structured summary");
       expect(calls).toEqual([]);
       app.dialogInput(ENTER);
       await tick();
       for (const [key, value] of Object.entries(DEFAULT_COMPACTION_SETTINGS))
         expect(app.setup().values[key as keyof Preset]).toEqual(value);
       expect(app.agent.provider.model).toBe("m");
-      expect(app.setup().tools).toEqual(["echo", "plan"]);
+      expect(app.setup().tools).toEqual(["echo", "plan", "read"]);
       expect(defaults()).toEqual({ foldSteps: 5 });
       expect(app.draft()).toBe("Keep my working draft.");
       app.dialogInput(TAB);
       app.dialogInput(ENTER);
+      app.dialogInput(DOWN);
       app.dialogInput(DOWN);
       app.dialogInput(ENTER);
       await tick();
@@ -138,10 +244,12 @@ describe("Agent setup", () => {
       for (const [key, value] of Object.entries(codex.values))
         expect(defaults()[key as keyof Preset]).toEqual(value);
       expect(defaults().foldSteps).toBe(5);
-      expect(app.setup().values.compactionPrompt).toBe("pi");
+      expect(app.setup().values.compactionPrompt).toBe("checkpoint");
       expect(calls).toEqual([]);
+      await app.command("/settings compaction llm");
       await app.command("/settings compactionPrompt minimal");
       await app.command("/settings compactionMaxTokens 222");
+      await app.command("/settings compactionAppendCallPaths on");
       await app.command("/set preservation tokens 1");
       expect(app.setup().values.compactionPrompt).toBe("minimal");
       expect(restoreSessionSetup(log.events, {}).setup.values.compactionPrompt).toBe("minimal");
@@ -153,13 +261,33 @@ describe("Agent setup", () => {
       await app.submit("Keep this first request.");
       await app.submit("Record this subsequent request and verified work.");
       await app.command("/compact");
-      expect(calls).toHaveLength(3);
+      expect(calls).toHaveLength(4);
       expect(calls.at(-1)?.maxTokens).toBe(222);
       expect(
         calls
           .at(-1)
-          ?.messages.some((message) => message.content.includes(summaryPrompt("minimal"))),
+          ?.messages.some((message) =>
+            contentText(message.content).includes(summaryPrompt("minimal")),
+          ),
       ).toBe(true);
+      const compacted = structuredClone(log.events.filter((event) => event.type === "compaction"));
+      expect(compacted.at(-1)?.summary).toContain("Read call paths: src/pay.ts");
+      expect(restoreSessionSetup(log.events, {}).setup.values.compactionAppendCallPaths).toBe(true);
+      await app.command("/settings compactionAppendCallPaths off");
+      expect(app.setup().values.compactionAppendCallPaths).toBe(false);
+      expect(log.events.filter((event) => event.type === "compaction")).toEqual(compacted);
+      const restored = restoreSessionSetup(log.events, { compactionAppendCallPaths: true });
+      expect(restored.setup.values.compactionAppendCallPaths).toBe(false);
+      // 恢复后的 false 必须进入实际策略,不能被字符串 "false" 当成 true。
+      const next = await buildCompaction(restored.setup.values, 100000);
+      const result = await next.strategy({
+        events: log.events.filter((event) => event.type !== "compaction"),
+        window: 100000,
+        targetTokens: 50000,
+        provider,
+        ...(next.preservation && { preservation: next.preservation }),
+      });
+      expect(result?.summary).toBe("Summary ready.");
     } finally {
       app.stop();
     }
@@ -199,7 +327,7 @@ describe("Agent setup", () => {
       app.dialogInput(ENTER);
       app.dialogInput(ENTER);
       await tick();
-      expect(defaults().compactionPrompt).toBe("pi");
+      expect(defaults().compactionPrompt).toBe("checkpoint");
       expect(app.setup().values).toEqual(before);
     } finally {
       finish?.();
@@ -225,12 +353,14 @@ describe("Agent setup", () => {
         app.dialogInput("\x1b[6~");
       }
       const text = pages.join("\n").replace(/\s+/g, " ");
-      expect(text).toContain("Prompt sent to summarizer");
-      expect(text).toContain("Summary format (model instructions)");
+      expect(text).toContain("Summarizer system instruction");
+      expect(text).toContain("First checkpoint");
+      expect(text).toContain("Update previous checkpoint");
+      expect(text).toContain("Earlier part of the active turn");
       expect(text).toContain("## Critical Context");
       expect(text).toContain(COMPACTION_REFERENCES[0]?.differences[0]);
       app.dialogInput(ESC);
-      expect(menu()).toMatch(/›\s+Pi reference/);
+      expect(menu()).toMatch(/›\s+Structured summary/);
       app.tui.renderNow(true);
       expect((await term.screen()).slice(-24).join("\n")).toContain("Esc back");
       app.dialogInput(ESC);
@@ -338,7 +468,7 @@ describe("Agent setup", () => {
       compaction: {
         window: 100000,
         strategy: async (input) => {
-          cuts.push(input.preservation?.(history) ?? -1);
+          cuts.push(input.preservation?.(history, input.window) ?? -1);
           return null;
         },
       },
@@ -369,7 +499,7 @@ describe("Agent setup", () => {
     });
     await app.command("/settings preservation auto");
     await app.command("/compact");
-    expect(cuts).toEqual([2]);
+    expect(cuts).toEqual([1]);
     await app.command("/settings model");
     app.dialogInput(ENTER);
     app.dialogInput("3");
@@ -387,7 +517,7 @@ describe("Agent setup", () => {
     expect(defaults.model).toBe("p/m");
     expect(menu()).toContain("this session unchanged");
     await app.command("/compact");
-    expect(cuts).toEqual([2, 3]);
+    expect(cuts).toEqual([1, 2]);
     app.stop();
   });
   it("按组成导航,搜索后可以修改当前会话,不偷偷保存", async () => {
@@ -397,6 +527,7 @@ describe("Agent setup", () => {
     for (const name of [
       "Model",
       "Instructions & memory",
+      "Skills",
       "Tools & delegation",
       "Context management",
       "Execution & control",
@@ -404,7 +535,8 @@ describe("Agent setup", () => {
     ])
       expect(menu()).toContain(name);
     expect(menu()).toContain("p/m · effort Model default");
-    expect(menu()).toContain("Skills Manual · memory Off");
+    expect(menu()).toContain("Manual · read");
+    expect(menu()).toContain("memory Off");
     const unchanged = menu();
     for (const key of ["e", "E", "i", "I", "r", "R"]) app.dialogInput(key);
     expect(menu()).toBe(unchanged);
@@ -476,7 +608,38 @@ describe("Agent setup", () => {
     await tick();
     expect(app.setup().values.compactionRatio).toBe(0.8);
     expect(restoreSessionSetup(log.events, {}).setup.values.compactionRatio).toBe(0.8);
+    await app.command("/settings compactionTiming");
+    app.dialogInput(TAB);
+    app.dialogInput(ENTER);
+    app.dialogInput("2");
+    app.dialogInput(ENTER);
+    await tick();
+    expect(defaults().compactionTiming).toBe("before-request");
+    expect(app.setup().values.compactionTiming).toBe("before-and-after-turn");
+    app.dialogInput(TAB);
+    app.dialogInput(ENTER);
+    app.dialogInput("2");
+    app.dialogInput(ENTER);
+    await tick();
+    expect(app.setup().values.compactionTiming).toBe("before-request");
+    const restored = restoreSessionSetup(log.events, DEFAULT_COMPACTION_SETTINGS).setup;
     app.stop();
+    const restarted = boot({
+      startupSettings: restored.values,
+      compaction: await buildCompaction(restored.values, 100000),
+    });
+    try {
+      expect(restarted.app.setup().values.compactionTiming).toBe("before-request");
+      await restarted.app.command("/settings compactionTiming");
+      restarted.app.dialogInput(ENTER);
+      restarted.app.dialogInput("1");
+      restarted.app.dialogInput(ENTER);
+      await tick();
+      expect(restarted.app.setup().values.compactionTiming).toBe("before-and-after-turn");
+      expect(restarted.saved).toEqual([]);
+    } finally {
+      restarted.app.stop();
+    }
   });
 
   it("工具显示 Enabled/Disabled,开关改变下一轮实际发送的工具,并保留未知工具配置", async () => {
@@ -560,6 +723,8 @@ describe("Agent setup", () => {
     const pending = app.submit("wait");
     await tick();
     await app.command("/settings execution parallel");
+    await app.command("/settings compactionTiming before-request");
+    expect(app.setup().values.compactionTiming).toBe("before-and-after-turn");
     expect(doc()).toContain("cannot change mid-turn");
     expect(saved).toEqual([]);
     await app.command("/settings foldLines 9");
@@ -614,7 +779,8 @@ describe("Agent setup", () => {
   it("方案保存包含当前注册设置与模型,加载先预览再修改默认值", async () => {
     const { app, menu, presets } = boot();
     await app.command("/settings");
-    app.dialogInput("8");
+    app.dialogInput("\x1b[F");
+    app.dialogInput("\x1b[A");
     app.dialogInput(ENTER);
     app.dialogInput("my-agent");
     app.dialogInput(ENTER);
@@ -622,7 +788,7 @@ describe("Agent setup", () => {
     expect(presets[0]?.name).toBe("my-agent");
     expect(presets[0]?.values.model).toBe("p/m");
     expect(presets[0]?.values.planReminder).toBe(0);
-    app.dialogInput("9");
+    app.dialogInput("\x1b[F");
     app.dialogInput(ENTER);
     app.dialogInput(DOWN);
     app.dialogInput(ENTER);
@@ -644,13 +810,13 @@ describe("Agent setup", () => {
     app.setDraft("unrelated draft");
     await app.command("/settings");
     // 分隔线不占导航项;翻页、跳到末尾及返回仍指向正确的模块或操作。
-    expect(menu()).toContain("1–2 of 9");
+    expect(menu()).toContain("1–2 of 10");
     app.dialogInput("\x1b[6~");
-    expect(menu()).toMatch(/›\s+Tools & delegation/);
+    expect(menu()).toMatch(/›\s+Skills/);
     app.dialogInput(ENTER);
-    expect(menu()).toContain("Agent setup / Tools & delegation");
+    expect(menu()).toContain("Agent setup / Skills");
     app.dialogInput(ESC);
-    expect(menu()).toMatch(/›\s+Tools & delegation/);
+    expect(menu()).toMatch(/›\s+Skills/);
     app.dialogInput("\x1b[5~");
     expect(menu()).toMatch(/›\s+Model/);
     app.dialogInput("\x1b[F");
@@ -680,9 +846,10 @@ describe("Agent setup", () => {
     await app.command("/settings compaction");
     app.dialogInput(ENTER);
     app.dialogInput(DOWN);
+    app.dialogInput(DOWN);
     expect(menu()).toContain("No model call.");
-    expect(menu()).toContain("Current: Model summary");
-    expect(menu()).toContain("Saved default: Model summary");
+    expect(menu()).toContain("Current: Structured summary");
+    expect(menu()).toContain("Saved default: Structured summary");
     app.dialogInput("\x1b[D");
     app.dialogInput(ENTER);
     expect(menu()).toContain("Clear tool results");
@@ -690,14 +857,14 @@ describe("Agent setup", () => {
     app.dialogInput("\x1b[6~");
     app.dialogInput(ESC);
     expect(menu()).toMatch(/›\s+Clear tool results/);
-    expect(menu()).toContain("Current: Model summary");
+    expect(menu()).toContain("Current: Structured summary");
     expect(saved).toEqual([]);
     app.dialogInput(ENTER);
     await tick();
     app.dialogInput("\x1b[C");
     app.dialogInput(ENTER);
     expect(menu()).toContain("Current: Clear tool results (clear)");
-    expect(menu()).toContain("Saved default: Model summary (llm)");
+    expect(menu()).toContain("Saved default: Structured summary (summary)");
     await app.command("/settings prompt.skills.sources");
     app.dialogInput(TAB);
     app.dialogInput(ENTER);
@@ -722,6 +889,13 @@ describe("Agent setup", () => {
 
   it("打字入口保留应用并保存语义,错误与恢复都明确", async () => {
     const { app, doc, saved, log, defaults, menu } = boot();
+    expect(app.setup().values.lifecycleErrorPolicy).toBe("continue");
+    await app.command("/settings lifecycleErrorPolicy stop");
+    expect(app.work.lifecycleErrorPolicy).toBe("stop");
+    expect(saved.at(-1)).toEqual(["lifecycleErrorPolicy", "stop"]);
+    await app.command("/settings lifecycleErrorPolicy continue");
+    expect(app.work.lifecycleErrorPolicy).toBe("continue");
+    expect(restoreSessionSetup(log.events, {}).setup.values.lifecycleErrorPolicy).toBe("continue");
     await app.command("/settings foldLines 9");
     expect(saved.at(-1)).toEqual(["foldLines", 9]);
     await app.command("/settings screen main");
@@ -742,7 +916,7 @@ describe("Agent setup", () => {
     await app.command("/settings compactionPrompt constructor");
     expect(saved).toEqual(savedBeforeFailure);
     expect(app.agent.provider.model).toBe("m");
-    expect(app.setup().values.compaction).toBe("llm");
+    expect(app.setup().values.compaction).toBe("summary");
     expect(log.events.slice(eventsBeforeFailure).some((e) => e.type === "ext/event")).toBe(false);
     await app.command("/settings execution parallel");
     expect(app.agent.slots.execution).toBe("parallel");
@@ -756,10 +930,10 @@ describe("Agent setup", () => {
     const beforeInvalidPrompt = [...saved];
     await app.command("/settings compactionPrompt invalid-template");
     expect(saved).toEqual(beforeInvalidPrompt);
-    expect(app.setup().values.compactionPrompt).toBe("pi");
+    expect(app.setup().values.compactionPrompt).toBe("checkpoint");
     expect(
       restoreSessionSetup(log.events, DEFAULT_COMPACTION_SETTINGS).setup.values.compactionPrompt,
-    ).toBe("pi");
+    ).toBe("checkpoint");
     await app.command("/set compaction llm");
     expect(app.setup().values.compaction).toBe("llm");
 

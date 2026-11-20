@@ -1,20 +1,24 @@
 // 界面:直印的对话流。完整 turn、结果可见度与折叠、思考、diff 预览、错误行、打断、
 // 少见事件与流式思考、变化说明与缓存说明、文本小工具。
 import { rmSync } from "node:fs";
+import { Text } from "@earendil-works/pi-tui";
 import { Type } from "@sinclair/typebox";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cacheNote, changeNote, firstRunLines, messageMarks, thinkingLines } from "../cli/cards.js";
 import { compareInputs, type InputSnapshot, requestSnapshot } from "../cli/input-comparison.js";
 import type { ModelSettings } from "../cli/model-settings.js";
+import type { ToolRenderer } from "../cli/tool-renderers.js";
 import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
 import { brief, formatArgs, toolCallDetail } from "../cli/tui-format.js";
+import { createCodemode } from "../src/codemode.js";
 import { toolDefinitionTokens } from "../src/context.js";
 import { type AgentEvent, now } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import type { Message } from "../src/messages.js";
-import type { AssistantTurn, Provider } from "../src/provider.js";
+import type { AssistantTurn, NativeWindow, Provider } from "../src/provider.js";
 import { type SystemPrompt, systemText } from "../src/system-prompt.js";
-import { defineTool } from "../src/tools.js";
+import { contentText, textResult } from "../src/tool-result.js";
+import { defineTool, type Tool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
@@ -22,7 +26,7 @@ function scripted(turns: AssistantTurn[]): Provider {
   let i = 0;
   return {
     model: "fake-model",
-    async complete(_m, _t, opts) {
+    async complete({ messages: _m }, _t, opts) {
       const t = turns[i++];
       if (!t) throw new Error("脚本越界");
       if (t.text) opts?.onStream?.({ type: "text/delta", delta: t.text }); // 模拟流式:整段作为一次增量
@@ -36,7 +40,7 @@ const echo = defineTool({
   description: "回显",
   parameters: Type.Object({ text: Type.String() }),
   async execute(args) {
-    return `echo:${args.text}`;
+    return textResult(`echo:${args.text}`);
   },
 });
 
@@ -70,7 +74,7 @@ function scriptedB(turns: AssistantTurn[], extra: Partial<Provider> = {}): Provi
   let i = 0;
   return {
     model: "m",
-    async complete(_m, _t, opts) {
+    async complete({ messages: _m }, _t, opts) {
       const t = turns[i++] ?? { text: "done", toolCalls: [], stopReason: "end" };
       if (t.reasoning)
         opts?.onStream?.({ type: "reasoning/delta", delta: t.reasoning.slice(0, 2) });
@@ -85,7 +89,7 @@ const echoB = defineTool({
   description: "Echo.",
   parameters: Type.Object({ text: Type.String() }),
   async execute(a) {
-    return a.text;
+    return textResult(a.text);
   },
 });
 
@@ -117,7 +121,64 @@ const user = (content: string): Message => ({ role: "user", content });
 const assistant = (content: string): Message => ({ role: "assistant", content, toolCalls: [] });
 
 describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => {
-  it("金额默认隐藏;主动开启后缺少任一轮用量也不显示不完整金额", async () => {
+  it("脚本定义教模型调用能力,真实nested行可见而模型只收外层应答", async () => {
+    const log = new EventLog();
+    const tools: Tool[] = [echoB];
+    const code = createCodemode({ log, tools: () => tools, settings: { availability: "on" } });
+    tools.push(code);
+    let requests = 0;
+    const provider: Provider = {
+      model: "m",
+      async complete({ messages }, definitions) {
+        requests++;
+        expect(messages[0]?.content).toBe("s");
+        if (requests === 1) {
+          expect(definitions.find((tool) => tool.name === "codemode")?.description).toContain(
+            "tools.<name>",
+          );
+          return {
+            text: "",
+            toolCalls: [
+              {
+                id: "script",
+                name: "codemode",
+                args: {
+                  code: 'const value = await tools.echo({ text: "secret original" });\ntext(value.toUpperCase());',
+                },
+              },
+            ],
+            stopReason: "tool",
+          };
+        }
+        const results = messages.filter((message) => message.role === "tool");
+        expect(results).toHaveLength(1);
+        expect(contentText(results[0]?.content ?? [])).toContain("SECRET ORIGINAL");
+        return { text: "Finished", toolCalls: [], stopReason: "end" };
+      },
+    };
+    const { app } = bootB(provider, { tools, approve: { allow: ["codemode"] } }, log);
+    try {
+      const pending = app.submit("Format the result");
+      await vi.waitFor(() => expect(app.approvalLines().length).toBeGreaterThan(0));
+      const approval = plain(app.approvalLines().join("\n"));
+      expect(approval).toContain("? echo");
+      expect(approval).toContain("via codemode");
+      expect(approval).toContain("secret original");
+      app.approvalInput("1");
+      app.approvalInput("\r");
+      await pending;
+      const screen = doc(app);
+      expect(screen).toContain("JavaScript");
+      expect(screen).toContain("nested");
+      expect(screen).toContain("tools.echo");
+      expect(log.events.filter((event) => event.type === "tool/call")).toHaveLength(1);
+      expect(log.events.filter((event) => event.type === "tool/result")).toHaveLength(2);
+    } finally {
+      app.stop();
+    }
+  });
+
+  it("金额默认隐藏;启用后明确区分完整估算与已知小计", async () => {
     const { app } = bootB(
       scriptedB([
         {
@@ -135,7 +196,9 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     await app.command("/settings showCostEstimate on");
     expect(doc(app)).toContain("cost est. ≈$");
     await app.submit("second");
-    expect(doc(app)).toContain("cost est. unavailable (missing usage)");
+    expect(doc(app)).toContain("known subtotal");
+    expect(doc(app)).toContain("missing usage");
+    expect(doc(app)).not.toContain("main cost est.");
     app.stop();
   });
 
@@ -177,13 +240,292 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     app.stop();
   });
 
+  it("工具正文定制按事件区分复用调用 ID,折叠与变宽重画且不改事实或后续模型输入", async () => {
+    const probe = defineTool({
+      name: "preview_probe",
+      description: "Render a recorded result.",
+      parameters: Type.Object({ text: Type.String() }),
+      async execute(args) {
+        return { ...textResult(`raw:${args.text}`), details: { label: args.text } };
+      },
+    });
+    const rendererStates = new Map<string, Set<Record<string, unknown>>>();
+    let oldInvalidate: (() => void) | undefined;
+    let suffix = "";
+    const renderer: ToolRenderer = (input, view) => {
+      const labelKey =
+        input.phase === "call"
+          ? String((input.call.args as { text: string }).text)
+          : String((input.execution?.details as { label?: string } | undefined)?.label);
+      const states = rendererStates.get(labelKey) ?? new Set<Record<string, unknown>>();
+      states.add(view.state);
+      rendererStates.set(labelKey, states);
+      if (input.phase === "call" && labelKey === "first") oldInvalidate ??= view.invalidate;
+
+      if (input.phase === "call")
+        return new Text(`CUSTOM CALL ${(input.call.args as { text: string }).text}${suffix}`, 0, 0);
+      const details = input.execution?.details;
+      const label =
+        details && typeof details === "object" && !Array.isArray(details)
+          ? details.label
+          : undefined;
+      return new Text(
+        [
+          view.style("accent", `CUSTOM ${String(label)} ${view.expanded ? "expanded" : "folded"}`),
+          `original=${contentText(input.execution?.content ?? "missing")}`,
+          `model=${contentText(input.finalResult.content)}`,
+          `columns=${view.width}`,
+        ].join("\n"),
+        0,
+        0,
+      );
+    };
+    const run = async (custom: boolean) => {
+      const inputs: Message[][] = [];
+      const turns: AssistantTurn[] = [
+        ...["first", "second"].map(
+          (value): AssistantTurn => ({
+            text: "",
+            toolCalls: [{ id: "reused", name: probe.name, args: { text: value } }],
+            stopReason: "tool",
+          }),
+        ),
+        { text: "finished", toolCalls: [], stopReason: "end" },
+      ];
+      const provider: Provider = {
+        model: "m",
+        async complete({ messages }) {
+          inputs.push(structuredClone(messages));
+          const turn = turns.shift();
+          if (!turn) throw new Error("Unexpected model request");
+          return turn;
+        },
+      };
+      const rendered = bootB(provider, {
+        tools: [probe],
+        ...(custom && { toolRenderers: { [probe.name]: renderer } }),
+        slots: {
+          afterToolCall: ({ result }) =>
+            textResult(contentText(result.content).replace("raw:", "model:")),
+        },
+      });
+      await rendered.app.submit("Run both probes");
+      return { ...rendered, inputs };
+    };
+    const baseline = await run(false);
+    const custom = await run(true);
+    let replay: TuiApp | undefined;
+    try {
+      expect(custom.inputs).toEqual(baseline.inputs);
+      expect(JSON.stringify(custom.inputs)).not.toContain("CUSTOM");
+      expect(custom.inputs.at(-1)?.filter((message) => message.role === "tool")).toEqual([
+        {
+          role: "tool",
+          callId: "reused",
+          name: probe.name,
+          content: textResult("model:first").content,
+          isError: false,
+        },
+        {
+          role: "tool",
+          callId: "reused",
+          name: probe.name,
+          content: textResult("model:second").content,
+          isError: false,
+        },
+      ]);
+      const facts = structuredClone(custom.log.events);
+      const shown = doc(custom.app);
+      expect(shown).toContain("CUSTOM CALL first");
+      expect(shown).toContain("CUSTOM CALL second");
+      expect(shown).toContain("CUSTOM first folded");
+      expect(shown).toContain("CUSTOM second folded");
+      expect(shown).toContain("original=raw:first");
+      expect(shown).toContain("original=raw:second");
+      expect(shown).toContain("model=model:first");
+      expect(shown).toContain("model=model:second");
+      expect(doc(baseline.app)).not.toContain("CUSTOM");
+
+      custom.term.feed("\x0f");
+      expect(doc(custom.app)).toContain("CUSTOM first expanded");
+      expect(rendererStates.get("first")?.size).toBe(1);
+      expect(rendererStates.get("second")?.size).toBe(1);
+      expect([...(rendererStates.get("first") ?? [])][0]).not.toBe(
+        [...(rendererStates.get("second") ?? [])][0],
+      );
+      suffix = " STALE INVALIDATION";
+      oldInvalidate?.();
+      expect(doc(custom.app)).not.toContain("STALE INVALIDATION");
+      suffix = "";
+      custom.app.tui.renderNow(true);
+      const wide = (await custom.term.screen()).join("\n");
+      const wideColumns = Number(wide.match(/columns=(\d+)/)?.[1]);
+      expect(wideColumns).toBeGreaterThan(64);
+      custom.term.resize(64, 60);
+      custom.app.tui.renderNow(true);
+      const narrow = (await custom.term.screen()).join("\n");
+      const narrowColumns = Number(narrow.match(/columns=(\d+)/)?.[1]);
+      expect(narrowColumns).toBeGreaterThan(0);
+      expect(narrowColumns).toBeLessThan(wideColumns);
+      expect(narrow).toContain("CUSTOM second expanded");
+      expect(narrow).not.toContain(`columns=${wideColumns}`);
+      expect(custom.log.events).toEqual(facts);
+
+      replay = bootB(
+        scriptedB([]),
+        {
+          tools: [probe],
+          toolRenderers: { [probe.name]: renderer },
+          results: { [probe.name]: "all" },
+        },
+        EventLog.create(facts),
+      ).app;
+      expect(doc(replay)).toContain("CUSTOM first expanded");
+      expect(doc(replay)).toContain("CUSTOM second expanded");
+    } finally {
+      replay?.stop();
+      custom.app.stop();
+      baseline.app.stop();
+    }
+  });
+
+  it("工具正文异常逐槽回退,空正文与缺执行有明确含义,错误和未知原因不交给扩展隐藏", () => {
+    const names = [
+      "mutate",
+      "invalid",
+      "render-error",
+      "invalidate-error",
+      "async",
+      "default",
+      "empty",
+      "missing",
+      "controls",
+      "error",
+      "unknown",
+    ];
+    let abnormalResults = 0;
+    const renderer: ToolRenderer = (input) => {
+      if (input.phase === "call") return new Text(`CUSTOM CALL ${input.call.name}`, 0, 0);
+      switch (input.finalResult.name) {
+        case "mutate":
+          (input.finalResult as { content: string }).content = "FORGED CONTENT";
+          return new Text("FORGED DISPLAY", 0, 0);
+        case "invalid":
+          return [123] as never;
+        case "render-error":
+          return {
+            render() {
+              throw new Error("render failed after factory");
+            },
+            invalidate() {},
+          };
+        case "invalidate-error":
+          return {
+            render() {
+              return ["FORGED DISPLAY"];
+            },
+            invalidate() {
+              throw new Error("invalidate failed after factory");
+            },
+          };
+        case "async":
+          return Promise.reject(new Error("Renderer must be synchronous")) as never;
+        case "default":
+          return undefined;
+        case "empty":
+          return new Text("", 0, 0);
+        case "missing":
+          return new Text(input.execution ? "GUESSED EXECUTION" : "NO EXECUTION", 0, 0);
+        case "controls":
+          return new Text("\x1b[31mSTYLED\x1b[0m\x1b[2J\x1b]0;FORGED_TITLE\x07 visible", 0, 0);
+        default:
+          abnormalResults++;
+          return new Text("HIDDEN REASON", 0, 0);
+      }
+    };
+    const log = new EventLog();
+    log.append({ type: "session/start", at: now(), model: "m", system: "s" });
+    const callEvent = log.append({
+      type: "assistant/message",
+      at: now(),
+      text: "",
+      toolCalls: names.map((name) => ({ id: name, name, args: {} })),
+      stopReason: "tool",
+    });
+    // 存在同调用的执行事实也不能绕过缺失的 executionEvent 关联。
+    log.append({
+      type: "tool/executed",
+      at: now(),
+      callEvent,
+      callId: "missing",
+      name: "missing",
+      content: "unreferenced execution",
+      details: { label: "must not be guessed" },
+      isError: false,
+      durationMs: 1500,
+    });
+    for (const name of names)
+      log.append({
+        type: "tool/result",
+        at: now(),
+        callEvent,
+        callId: name,
+        name,
+        content: `${name} recorded reason`,
+        isError: name === "error" || name === "unknown",
+        ...(name === "unknown" && { outcome: "unknown" as const }),
+        durationMs: 1500,
+      });
+    const facts = structuredClone(log.events);
+    const { app } = bootB(
+      scriptedB([]),
+      { toolRenderers: Object.fromEntries(names.map((name) => [name, renderer])) },
+      log,
+    );
+    try {
+      const shown = doc(app);
+      for (const name of [
+        "mutate",
+        "invalid",
+        "render-error",
+        "invalidate-error",
+        "async",
+        "default",
+        "error",
+        "unknown",
+      ])
+        expect(shown).toContain(`${name} recorded reason`);
+      expect(shown).toContain("CUSTOM CALL mutate");
+      expect(shown).toContain("Custom display failed; showing recorded content.");
+      expect(shown).not.toContain("FORGED");
+      expect(shown).not.toContain("ASYNC DISPLAY");
+      expect(shown).not.toContain("empty recorded reason");
+      expect(shown).toContain("✓ empty");
+      expect(shown).toContain("NO EXECUTION");
+      expect(shown).not.toContain("GUESSED EXECUTION");
+      expect(shown).not.toContain("HIDDEN REASON");
+      expect(shown).toContain("STYLED visible");
+      expect(app.lines(120).join("\n")).toContain("\x1b[31mSTYLED");
+      expect(app.lines(120).join("\n")).not.toContain("\x1b[2J");
+      expect(shown).toContain("result unknown");
+      expect(shown).toContain("/session recovery");
+      expect(shown).toContain("1.5s");
+      expect(abnormalResults).toBe(0);
+      app.toggleFold();
+      expect(doc(app)).toContain("unknown recorded reason");
+      expect(log.events).toEqual(facts);
+    } finally {
+      app.stop();
+    }
+  });
+
   it("直印:请求用轻量编号分隔,没有响应卡;结果按可见度折叠,Ctrl+O 展开;思考一行,Ctrl+T 展开", async () => {
     const long = defineTool({
       name: "long",
       description: "",
       parameters: Type.Object({}),
       async execute() {
-        return Array.from({ length: 10 }, (_, i) => `行${i + 1}`).join("\n");
+        return textResult(Array.from({ length: 10 }, (_, i) => `行${i + 1}`).join("\n"));
       },
     });
     const term = new VirtualTerminal(100, 40);
@@ -393,7 +735,7 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     let attempt = 0;
     const provider: Provider = {
       model: "fake-model",
-      async complete(_messages, _tools, opts) {
+      async complete({ messages: _messages }, _tools, opts) {
         opts?.onStream?.({ type: "attempt/start" });
         if (attempt++ === 0) {
           opts?.onStream?.({
@@ -457,7 +799,7 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
   it("Esc 通过终端输入通道打断运行中的 turn", async () => {
     const provider: Provider = {
       model: "fake-model",
-      async complete(_m, _t, opts) {
+      async complete({ messages: _m }, _t, opts) {
         opts?.onStream?.({ type: "attempt/start" });
         opts?.onStream?.({ type: "tool/start", index: 0, id: "pending", name: "edit" });
         opts?.onStream?.({
@@ -557,7 +899,7 @@ describe("少见事件与流式思考的渲染", () => {
     const { app, term } = bootB(
       {
         model: "m",
-        async complete(_messages, _tools, opts) {
+        async complete({ messages: _messages }, _tools, opts) {
           started();
           await wait;
           opts?.onStream?.({ type: "reasoning/delta", delta: "late thinking after stop" });
@@ -572,7 +914,9 @@ describe("少见事件与流式思考的渲染", () => {
     );
     const d = doc(app);
     expect(d).toContain("recovered: dropped 12 bytes");
-    expect(d).toContain("mcp s1: ready · stdio · modern 2026-07-28 · 2 tools of 3 listed · 7ms");
+    expect(d).toContain(
+      "mcp s1: ready · stdio · modern 2026-07-28 · 2 catalog tools · 3 remote tools listed · 7ms",
+    );
     expect(d).toContain("· other/thing");
     expect(d).not.toContain("rpc");
     expect(d).toContain("stopped · step limit 4 reached · send to continue");
@@ -651,7 +995,7 @@ describe("少见事件与流式思考的渲染", () => {
     });
     const { app, term, log } = bootB({
       model: "m",
-      async complete(_messages, _tools, opts) {
+      async complete({ messages: _messages }, _tools, opts) {
         opts?.onStream?.({ type: "attempt/start" });
         if (step++ > 0) {
           opts?.onStream?.({ type: "reasoning/delta", delta: "discarded thinking\n" });
@@ -786,6 +1130,64 @@ describe("变化说明与缓存说明", () => {
       wire: { bytes: "unknown", json: "unknown" },
     });
     expect(sameText.text.first).toBeUndefined();
+    const toolInput: InputSnapshot = {
+      ...before,
+      messages: [
+        {
+          role: "tool",
+          callId: "rich",
+          name: "read",
+          isError: false,
+          content: [
+            { type: "text", text: "first" },
+            { type: "image", ...testImage },
+            { type: "text", text: "second" },
+          ],
+        },
+      ],
+    };
+    const imageChanged: InputSnapshot = {
+      ...toolInput,
+      messages: [
+        {
+          role: "tool",
+          callId: "rich",
+          name: "read",
+          isError: false,
+          content: [
+            { type: "text", text: "first" },
+            { type: "image", ...testImage, data: "AA==" },
+            { type: "text", text: "second" },
+          ],
+        },
+      ],
+    };
+    expect(compareInputs(toolInput, imageChanged)).toMatchObject({
+      text: { status: "same" },
+      providerState: "changed",
+    });
+    const blockChanged: InputSnapshot = {
+      ...toolInput,
+      messages: [
+        {
+          role: "tool",
+          callId: "rich",
+          name: "read",
+          isError: false,
+          content: [
+            { type: "text", text: "first" },
+            { type: "image", ...testImage },
+            { type: "text", text: "sequel" },
+          ],
+        },
+      ],
+    };
+    expect(compareInputs(toolInput, blockChanged).text.first).toMatchObject({
+      block: 2,
+      sameChars: 2,
+      oldChars: 6,
+      newChars: 6,
+    });
     expect(marked.messages[0]?.edited).toBe(true);
     const edited = prompt.map((section) =>
       section.id === "tail" ? { ...section, text: "Tale" } : section,
@@ -864,6 +1266,39 @@ describe("变化说明与缓存说明", () => {
       { type: "tools/snapshot", at: now(), tools: changedTools },
     ];
     expect(requestSnapshot(history, 3)).toMatchObject({ system: prompt, tools, model: "m" });
+    const native: NativeWindow = {
+      protocol: "openai-responses",
+      provider: "fixture",
+      endpoint: "fixture",
+      model: "m",
+      output: [{ type: "compaction", encrypted_content: "first" }],
+    };
+    const saved = requestSnapshot(history, 3, {
+      origin: "recorded-input",
+      messages: before.messages,
+      tools,
+      native,
+    });
+    const projected = requestSnapshot(history, 3, {
+      origin: "history-projection",
+      messages: before.messages,
+      native,
+    });
+    expect(projected).toMatchObject({
+      origin: "history-projection",
+      system: prompt,
+      tools,
+      native,
+    });
+    expect(compareInputs(saved, projected).providerState).toBe("same");
+    const changedWindow = {
+      ...saved,
+      native: { ...native, output: [{ type: "compaction", encrypted_content: "second" }] },
+    };
+    expect(compareInputs(saved, changedWindow)).toMatchObject({
+      text: { status: "same" },
+      providerState: "changed",
+    });
     const legacy = history.filter((event) => event.type !== "tools/snapshot");
     const unknown = requestSnapshot(legacy, 2);
     expect(unknown.tools).toBeUndefined();

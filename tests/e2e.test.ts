@@ -13,6 +13,7 @@ import { createProvider } from "../src/config.js";
 import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
 import { deriveMessages } from "../src/messages.js";
+import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
@@ -85,8 +86,8 @@ const big = defineTool({
   description: "返回一大段文本",
   parameters: Type.Object({ n: Type.Number() }),
   async execute(args) {
-    return Array.from({ length: args.n }, (_, i) => `第 ${i + 1} 行:${"内容".repeat(20)}`).join(
-      "\n",
+    return textResult(
+      Array.from({ length: args.n }, (_, i) => `第 ${i + 1} 行:${"内容".repeat(20)}`).join("\n"),
     );
   },
 });
@@ -219,7 +220,7 @@ describe("端到端(假服务器)", () => {
     // 屏幕视角
     expect(doc).toContain("· retry 1: 429");
     expect(doc).toContain("✓ big");
-    expect(doc).toContain("≈ compacted (llmSummarize(pi, replay)): summary covers events");
+    expect(doc).toContain("≈ compacted (llmSummarize(checkpoint, replay)): summary covers events");
     expect(doc).toContain("完成:文件已看过");
     // 直印:失败的请求一行 ✗,溢出重发一行 ≈;用量不进正文(命中 67% 不低,不出声)
     expect(doc).toContain("✗ request #2 failed  overflow · HTTP 400");
@@ -233,7 +234,16 @@ describe("端到端(假服务器)", () => {
     let insp = app.inspector.lines(110).map(stripAnsi).join("\n");
     expect(insp).toContain("4 requests");
     expect(insp).toContain("compaction");
-    expect(insp).toContain("summary");
+    const summaryRequest = log.events.findIndex(
+      (event) => event.type === "request" && event.reason === "compaction",
+    );
+    expect(
+      log.events.find(
+        (event) => event.type === "request/usage" && event.request === summaryRequest,
+      ),
+    ).toMatchObject({
+      usage: { inputTokens: 2000, outputTokens: 30 },
+    });
     expect(insp).toContain("overflow retry");
     app.inspector.key("\r");
     app.inspector.key("6");

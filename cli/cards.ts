@@ -1,3 +1,4 @@
+import { contentText } from "../src/tool-result.js";
 // 主屏的文字:直印的对话流。原则是"安静的流,响的变化":用户消息、回复、调用、结果直接印,记账不进正文;
 // 只有上下文发生了别的工具看不见的事(前缀被重算、压缩、消息被编辑、缓存命中率掉、窗口是假设值)才多出一行说明。
 // 版式:两列标记列(› 用户,» 调用,└ 结果,· 思考与说明,≈ 上下文变化,✎ 编辑,✗ 失败,≡ 折起的步),
@@ -26,8 +27,12 @@ type Usage = NonNullable<Extract<AgentEvent, { type: "assistant/message" }>["usa
 export function compactionDecisionText(
   e: Extract<AgentEvent, { type: "decision"; slot: "compaction" }>,
 ): string {
-  const reason =
-    e.reason === "no-result" ? "strategy returned no change" : "candidate did not reduce text";
+  const reason = {
+    "no-result": "strategy returned no change",
+    "no-gain": "candidate did not reduce text",
+    "input-changed": "summary input changed while waiting",
+    failed: `post-turn summary failed${e.error ? `: ${e.error}` : ""}`,
+  }[e.reason];
   return `compact unchanged: ${reason} · ${e.images ? "images kept, visual tokens unknown · Ctrl+E edit" : "context kept"}`;
 }
 
@@ -149,10 +154,22 @@ export function changeNote(input: ChangeInput): string | undefined {
   const { request: r, messages } = input;
   const note = (sign: string, head: string, tail?: string) =>
     `${sign} ${head}${tail ? `  ${c.faint(tail)}` : ""}`;
+  if (r.reason === "branch-summary")
+    return note(
+      c.soft(G.note),
+      c.faint(
+        `branch summary request · ${messages.length} messages · ≈${fmtTok(tokensOf(messages))} tok`,
+      ),
+      "departing route only; target changes after success",
+    );
   if (r.reason === "compaction")
     return note(
       c.jin(G.compact),
-      c.faint(`summary request · ${messages.length} messages · ≈${fmtTok(tokensOf(messages))} tok`),
+      c.faint(
+        r.operation === "compact"
+          ? `native compaction request · ${messages.length} readable messages · ${r.estimatedTokens === null ? "context size unknown" : `≈${fmtTok(r.estimatedTokens)} tok`}`
+          : `summary request · ${messages.length} messages · ≈${fmtTok(tokensOf(messages))} tok`,
+      ),
     );
   if (r.reason === "overflow-retry")
     return note(
@@ -301,16 +318,20 @@ export function resultLines(
     "name" | "content" | "isError" | "durationMs" | "outcome"
   >,
   opts: { folded: boolean; head: number; view: ResultView },
+  customBody?: readonly string[],
 ): string[] {
   const unknown = r.outcome === "unknown";
   const abnormal = r.isError || unknown;
   // 静成功、响失败:✓ 是次要色,只有 ✗ 用朱。
   const mark = unknown ? c.jin("?") : r.isError ? c.zhu(G.err) : c.soft(G.ok);
-  const trimmed = plainDisplayText(r.content).trim();
-  const all = trimmed ? trimmed.split("\n") : [];
+  const trimmed = plainDisplayText(contentText(r.content, { images: true })).trim();
+  const recorded = trimmed ? trimmed.split("\n") : [];
+  const all = customBody ?? recorded;
   const meta = [
     ...(unknown ? ["result unknown"] : []),
-    all.length > 0 ? `${all.length} line${all.length === 1 ? "" : "s"}` : "no output",
+    recorded.length > 0
+      ? `${recorded.length} line${recorded.length === 1 ? "" : "s"}`
+      : "no output",
     ...(r.durationMs !== undefined ? [fmtMs(r.durationMs)] : []),
     ...(r.isError && !unknown ? ["error"] : []),
   ];
@@ -322,7 +343,7 @@ export function resultLines(
   ];
   if (all.length === 0) return lines;
   const tone = abnormal ? c.soft : c.faint;
-  const body = (l: string) => `  ${tone(l)}`;
+  const body = (l: string) => `  ${customBody ? l : tone(l)}`;
   const more = (n: number, where: string) => `  ${c.soft(`… +${n} lines${where} · Ctrl+O`)}`;
   const view = abnormal ? "head" : opts.view;
   const head = abnormal ? Math.max(opts.head, ERROR_LINES) : opts.head;
@@ -401,6 +422,7 @@ export function shortcutLines(): string[] {
     k("PgUp PgDn", "page through transcript in fullscreen mode"),
     k("Shift+PgUp PgDn", "select request · Enter folds or unfolds"),
     k("Ctrl+↑ ↓", "jump between user prompts"),
+    k("Ctrl+G", "edit draft in external editor"),
     k("Ctrl+E", "context workbench · inspect or edit messages"),
     k("Ctrl+R", "selected request's received content, or request list · Tab switches views"),
     k("Ctrl+O", "fold results · cycle sub-agent views"),

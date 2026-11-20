@@ -2,11 +2,12 @@
 // 截断策略可换:默认保尾,自定义策略经 createBashTool 注入。
 // 每条命令从构造目录开始;cd 只影响本条命令,不从输出恢复运行状态。
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdtempSync, openSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import type { ToolOutput } from "../../src/exchange.js";
+import { textResult } from "../../src/tool-result.js";
 import type { ToolContext } from "../../src/tools.js";
 import { defineTool, described, ToolOutcomeUnknownError } from "../../src/tools.js";
 import { stopProcessTree } from "../process-tree.js";
@@ -15,6 +16,7 @@ import { keepTail, type TruncationPolicy } from "./truncate.js";
 /** 缺省超时与模型可见的输出尾部预算。完整原文流式写入 Recording。 */
 export const DEFAULT_TIMEOUT_S = 120;
 const PREVIEW_BYTES = 50 * 1024;
+const PROGRAM_BYTES = 1024 * 1024;
 
 /** 用户命令从显式目录开始,不读取或改变模型工具实例的工作目录。 */
 export async function executeUserShell(
@@ -55,6 +57,13 @@ export function createBashTool(
   const cwd = opts.cwd ?? process.cwd();
   return defineTool({
     name: "bash",
+    outputSchema: Type.Object({
+      output: Type.String({ description: "Combined stdout and stderr, at most 1 MiB." }),
+      truncated: Type.Boolean(),
+      full_output_path: Type.Optional(Type.String()),
+      exit_code: Type.Number(),
+      wall_time_seconds: Type.Number(),
+    }),
     ...described({
       core:
         "Run a bash command; returns stdout and stderr combined. Each call starts in the configured working directory; " +
@@ -84,14 +93,26 @@ export function createBashTool(
       }
       const timeoutS = args.timeout ?? defaultTimeout;
       const recording = ctx.output;
+      const startedAt = performance.now();
       const r = await run(shell, args.command, ctx.signal, {
         timeoutMs: timeoutS > 0 ? timeoutS * 1000 : 0,
         cwd,
         truncate,
         ...(recording && { output: recording }),
       });
-      if (r.exitCode !== 0) throw new Error(`${r.output}\ncommand exited with code ${r.exitCode}`);
-      return r.output || "(no output)";
+      return {
+        ...textResult(
+          r.exitCode !== 0
+            ? `${r.output}\ncommand exited with code ${r.exitCode}`
+            : r.output || "(no output)",
+        ),
+        ...(r.exitCode !== 0 && { isError: true }),
+        structuredContent: {
+          ...r.program,
+          exit_code: r.exitCode,
+          wall_time_seconds: Math.round((performance.now() - startedAt) / 100) / 10,
+        },
+      };
     },
   });
 }
@@ -138,6 +159,7 @@ function findBash(): string | null {
 type RunResult = {
   output: string;
   exitCode: number;
+  program: { output: string; truncated: boolean; full_output_path?: string };
 };
 
 function run(
@@ -291,7 +313,33 @@ function run(
       if (captureError) return rejectPromise(captureError);
       const exitCode = code ?? -1;
       try {
-        resolvePromise({ output: formatOutput(exitCode), exitCode });
+        const path = limits.output?.path ?? outputPath;
+        let programText = tail.toString("utf8");
+        let truncated = omitted;
+        if (path) {
+          // 只读取本工具已经捕获的原输出;单次程序值与pi一样最多1MiB。
+          const fd = openSync(path, "r");
+          try {
+            const buffer = Buffer.alloc(Math.min(bytes, PROGRAM_BYTES) + 1);
+            const length = readSync(fd, buffer, 0, buffer.length, 0);
+            truncated = length > PROGRAM_BYTES || bytes > length;
+            programText = new TextDecoder().decode(
+              buffer.subarray(0, Math.min(length, PROGRAM_BYTES)),
+              { stream: truncated },
+            );
+          } finally {
+            closeSync(fd);
+          }
+        }
+        resolvePromise({
+          output: formatOutput(exitCode),
+          exitCode,
+          program: {
+            output: programText,
+            truncated,
+            ...(truncated && path ? { full_output_path: path } : {}),
+          },
+        });
       } catch (error) {
         rejectPromise(error);
       }

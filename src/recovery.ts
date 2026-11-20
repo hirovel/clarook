@@ -1,11 +1,14 @@
+import { codemodeStore } from "./codemode-store.js";
 import { type AgentEvent, now, type ToolCall } from "./events.js";
+import { history } from "./history.js";
 import type { EventLog } from "./log.js";
+import type { RecordedToolContent } from "./tool-result.js";
 
 type UnresolvedCall = {
   event: number;
   call: ToolCall;
   recovery?: { event: number; content: string };
-  result?: { event: number; content: string };
+  result?: { event: number; content: RecordedToolContent };
   execution?: number;
 };
 
@@ -15,21 +18,22 @@ export function unresolvedCalls(
   upTo = events.length,
 ): UnresolvedCall[] {
   const pending = new Map<string, UnresolvedCall>();
-  const latest = new Map<string, string>();
-  for (let i = 0; i < upTo; i++) {
-    const e = events[i];
-    if (e?.type === "assistant/message") {
+  const route = history(events, upTo);
+  for (const [i, e] of route.entries()) {
+    if (e.type === "assistant/message") {
       for (const call of e.toolCalls) {
         const key = `${i}:${call.id}`;
         pending.set(key, { event: i, call });
-        latest.set(call.id, key);
       }
+    } else if (e.type === "tool/call" && route.callRoot(i) !== undefined) {
+      pending.set(`${i}:${e.call.id}`, { event: i, call: e.call });
     } else if (e?.type === "tool/executed") {
       const item = pending.get(`${e.callEvent}:${e.callId}`);
       if (item?.call.name === e.name) item.execution = i;
     } else if (e?.type === "tool/result") {
-      const key = latest.get(e.callId);
-      if (key) {
+      const owner = route.callOwner(i);
+      if (owner !== undefined) {
+        const key = `${owner}:${e.callId}`;
         const item = pending.get(key);
         if (e.outcome === "unknown" && item) item.result = { event: i, content: e.content };
         else pending.delete(key);
@@ -55,6 +59,8 @@ export function pendingUserShells(events: readonly AgentEvent[]) {
 
 /** 显式恢复或强制退出时记录事实,不触发模型或工具;已有说明不重复追加。 */
 export function recordUnresolvedCalls(log: EventLog, reason: "restore" | "exit" = "restore"): void {
+  // 先核持久程序事实,不能补完未知应答后才发现已保存状态来源损坏。
+  codemodeStore(log.events);
   for (const { event, call, recovery, result, execution } of unresolvedCalls(log.events)) {
     if (recovery || result) continue;
     log.append({
@@ -71,8 +77,26 @@ export function recordUnresolvedCalls(log: EventLog, reason: "restore" | "exit" 
   }
   // 强制退出保留开始记录,恢复时才补未知结果;退出保存期间晚到的真实结果不会重复投影。
   if (reason === "exit") return;
+  // 恢复时停止显示为运行中;原请求仍可关联已有用量,不会重新派发。
+  const operations = new Set<number>();
+  log.events.forEach((event, index) => {
+    if (event.type === "model/operation") operations.add(index);
+    else if (event.type === "model/operation-end") operations.delete(event.request);
+  });
+  for (const request of operations) {
+    log.append({
+      type: "model/operation-end",
+      at: now(),
+      request,
+      status: "unknown",
+      error: "No model operation result was recorded before this session was restored.",
+    });
+  }
   // 用户命令同样不能因恢复而重跑;开始记录与最终结果在同一数组内配对。
+  const route = history(log.events);
   for (const [id, event] of pendingUserShells(log.events)) {
+    // 兄弟命令仍是全局未终态证据,不能作为新正文注入当前选择。
+    if (!route.has(log.events.indexOf(event))) continue;
     const output = event.payload.output as { file?: string } | undefined;
     const path =
       output?.file && log.recording ? `${log.recording.directory}/${output.file}` : undefined;

@@ -230,9 +230,7 @@ export class LoginDialog implements Component {
     this.intro = opts.intro;
     const list = deps.providers();
     const provider = list.find((p) => p.name === opts.provider);
-    this.step = provider
-      ? { kind: "key", provider, buffer: "" }
-      : this.providerStep(undefined, list);
+    this.step = provider ? this.providerEntry(provider) : this.providerStep(undefined, list);
   }
 
   private readonly intro: string | undefined;
@@ -368,12 +366,12 @@ export class LoginDialog implements Component {
         providers.map((p) => ({
           label: p.name,
           current: p.name === current,
-          note: `${p.protocol}   ${p.keySource ? `key: ${p.keySource}` : "no key"}${p.env ? `   ${p.env}` : ""}`,
+          note: `${p.protocol}   ${p.requiresApiKey === false ? "no API key required" : p.keySource ? `key: ${p.keySource}` : "no key"}${p.env ? `   ${p.env}` : ""}`,
         })),
         "↑↓ choose · Enter continue · Esc close (/login opens this again)",
         (row) => {
           const provider = providers.find((p) => p.name === row.label);
-          if (provider) this.step = { kind: "key", provider, buffer: "" };
+          if (provider) this.step = this.providerEntry(provider);
           this.deps.onChange();
         },
         () => this.deps.onDone(),
@@ -381,6 +379,16 @@ export class LoginDialog implements Component {
         () => this.deps.height?.() ?? 24,
       ),
     };
+  }
+
+  private providerEntry(provider: ProviderSummary): Step {
+    return provider.requiresApiKey === false
+      ? this.modelStep(
+          provider,
+          `${c.bold(c.ink(provider.name))}  ${c.soft("no API key required")}`,
+          provider.models.map((label) => ({ label })),
+        )
+      : { kind: "key", provider, buffer: "" };
   }
 
   private async check(provider: ProviderSummary, key: string): Promise<void> {
@@ -400,7 +408,11 @@ export class LoginDialog implements Component {
       verified = true;
       const rows: PickRow[] = provider.models.map((m) => ({
         label: m,
-        ...(remote.includes(m) ? {} : { note: "not on the server" }),
+        ...(provider.virtualModels?.includes(m)
+          ? { note: "virtual" }
+          : remote.includes(m)
+            ? {}
+            : { note: "not on the server" }),
       }));
       // 服务器上多出来的:能推出配置就可选,行上写窗口、价格与出处;推不出就只列出。
       const inferred = new Map<string, ModelConfig>();
@@ -455,8 +467,24 @@ export class LoginDialog implements Component {
     const verified = verifiedModels !== undefined;
     this.deps.setKey(provider.name, key, verified);
     const status = verified ? `${verifiedModels} models on the server` : "not verified";
-    const picker = new ListPicker(
+    this.step = this.modelStep(
+      provider,
       `${c.bold(c.ink(provider.name))}  ${c.soft("key saved")} · ${verified ? c.soft(status) : c.zhu(status)}`,
+      rows,
+      key,
+      inferred,
+    );
+  }
+
+  private modelStep(
+    provider: ProviderSummary,
+    title: string,
+    rows: PickRow[],
+    key?: string,
+    inferred = new Map<string, ModelConfig>(),
+  ): Step {
+    const picker = new ListPicker(
+      title,
       rows,
       "↑↓ choose · Enter actions · Esc done",
       (row) => {
@@ -475,7 +503,9 @@ export class LoginDialog implements Component {
               this.deps.onDone();
             } catch (error) {
               const message = errorMessage(error);
-              actions.showError(cleanPasteText(message.replaceAll(key, "[redacted]")));
+              actions.showError(
+                cleanPasteText(key ? message.replaceAll(key, "[redacted]") : message),
+              );
             }
           },
           () => {
@@ -492,6 +522,6 @@ export class LoginDialog implements Component {
       () => this.deps.onChange(),
       () => this.deps.height?.() ?? 24,
     );
-    this.step = { kind: "models", picker };
+    return { kind: "models", picker };
   }
 }

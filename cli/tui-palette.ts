@@ -25,6 +25,8 @@ export type PaletteItem = {
   kind: PaletteKind;
   label: string;
   note?: string;
+  /** 仅在选中行的详情区显示。 */
+  details?: string;
   /** 选中后做什么。 */
   run(): void;
 };
@@ -44,30 +46,47 @@ const PALETTE_ROWS = 10;
 
 export class Palette implements Component {
   private query = "";
-  private index = 0;
+  protected index = 0;
+  protected emptyMessage = "no match";
   private detailOffset = 0;
   private detailPage = 1;
   private detailTotal = 0;
 
   constructor(
-    private readonly items: PaletteItem[],
+    protected readonly items: PaletteItem[],
     private readonly onClose: () => void,
     private readonly onChange: () => void = () => {},
     private readonly height: () => number = () => 24,
-    private readonly options: { heading?: string; action?: string } = {},
-  ) {}
+    private readonly options: {
+      heading?: string;
+      action?: string;
+      initialIndex?: number;
+      hint?: string;
+    } = {},
+  ) {
+    this.index = options.initialIndex ?? 0;
+  }
 
   invalidate(): void {}
 
+  /** 查询范围改变后,保留搜索文字,从第一条匹配重新浏览。 */
+  protected resetSelection(): void {
+    this.index = 0;
+    this.detailOffset = 0;
+  }
+
   /** 当前匹配的行,按质量排序,导航保留全部结果。 */
   matches(): PaletteItem[] {
-    const q = this.query.trim();
-    if (!q) return this.items;
+    return this.matchItems(this.items, this.query.trim());
+  }
+
+  protected matchItems(items: PaletteItem[], q: string): PaletteItem[] {
+    if (!q) return items;
     const text = (item: PaletteItem) => `${item.label} ${item.note ?? ""}`;
     const normalized = q.toLowerCase();
     const exact = (item: PaletteItem) => text(item).toLowerCase().includes(normalized);
     // 连续命中的名称优先,避免路径与时间的零散字符盖过完整搜索文字。
-    return fuzzyFilter(this.items, q, text).sort((a, b) => Number(exact(b)) - Number(exact(a)));
+    return fuzzyFilter(items, q, text).sort((a, b) => Number(exact(b)) - Number(exact(a)));
   }
 
   render(width = 80): string[] {
@@ -79,12 +98,15 @@ export class Palette implements Component {
     const wrap = (text: string) =>
       text.split("\n").flatMap((part) => wrapTextWithAnsi(part, inner));
     const action = `Enter ${this.options.action ?? "run"}`;
-    const hint = `type to filter · ↑↓ choose · ${action} · Esc close`;
+    const hint = `type to filter · ↑↓ choose · ${action} · Esc close${this.options.hint ? `\n${this.options.hint}` : ""}`;
     const hints = wrap(height < 12 ? `↑↓ choose · ${action} · Esc close` : hint);
     if (height < 7 + hints.length)
-      return [line(selected?.label ?? "No match"), line(`${action} · Esc close`)].slice(0, height);
+      return [line(selected?.label ?? this.emptyMessage), line(`${action} · Esc close`)].slice(
+        0,
+        height,
+      );
     const details = selected
-      ? wrap([selected.label, selected.note].filter(Boolean).join("\n"))
+      ? wrap([selected.label, selected.note, selected.details].filter(Boolean).join("\n"))
       : [];
     this.detailTotal = details.length;
     const bodyHeight = Math.max(2, height - 5 - hints.length);
@@ -106,7 +128,7 @@ export class Palette implements Component {
           `  ${cursor} ${text}  ${c.faint(KIND_TAG[r.kind])}${r.note ? `  ${c.faint(r.note.replace(/\s+/g, " "))}` : ""}`,
         );
       }),
-      ...(rows.length === 0 ? [line(c.faint("  no match"))] : []),
+      ...(rows.length === 0 ? [line(c.faint(`  ${this.emptyMessage}`))] : []),
       line(
         c.faint(
           `Selected ${rows.length ? this.index + 1 : 0}/${rows.length}${this.query ? ` · ${this.items.length} total` : ""}`,
@@ -126,7 +148,6 @@ export class Palette implements Component {
   }
 
   handleInput(data: string): void {
-    const rows = this.matches();
     const previousIndex = this.index;
     const previousQuery = this.query;
     if (matchesKey(data, Key.escape)) {
@@ -134,16 +155,17 @@ export class Palette implements Component {
       return;
     }
     if (matchesKey(data, Key.enter)) {
-      const row = rows[this.index];
+      const row = this.matches()[this.index];
+      if (!row) return;
       this.onClose();
-      row?.run();
+      row.run();
       return;
     }
-    if (matchesKey(data, Key.up))
-      this.index = rows.length ? (this.index + rows.length - 1) % rows.length : 0;
-    else if (matchesKey(data, Key.down))
-      this.index = rows.length ? (this.index + 1) % rows.length : 0;
-    else if (matchesKey(data, Key.pageUp))
+    const up = matchesKey(data, Key.up);
+    if (up || matchesKey(data, Key.down)) {
+      const count = this.matches().length;
+      this.index = count ? (this.index + (up ? count - 1 : 1)) % count : 0;
+    } else if (matchesKey(data, Key.pageUp))
       this.detailOffset = Math.max(0, this.detailOffset - this.detailPage);
     else if (matchesKey(data, Key.pageDown))
       this.detailOffset = Math.min(

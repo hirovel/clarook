@@ -1,6 +1,7 @@
 // skill 工具(skills.load = tool 时装上):模型点名一个技能,正文作为工具结果返回。
 // 与缺省的 read 路线相比,多一个工具定义占 token,少一次"猜路径"的往返;哪种更好留给对照实验。
 import { Type } from "@sinclair/typebox";
+import { textResult } from "../../src/tool-result.js";
 import { defineTool, type Tool } from "../../src/tools.js";
 import { expandSkill, type Skill } from "../prompt.js";
 
@@ -31,7 +32,7 @@ export function createSkillTool(skills: Skill[]) {
       async execute(a) {
         const s = usable.find((x) => x.name === a.name);
         if (!s) throw new Error(`unknown skill "${a.name}"; available: ${names.join(", ")}`);
-        return expandSkill(s, a.args ?? "");
+        return textResult(expandSkill(s, a.args ?? ""));
       },
     }),
     { [catalog]: usable },

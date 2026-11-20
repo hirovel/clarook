@@ -1,3 +1,4 @@
+import { textResult } from "../src/tool-result.js";
 // 生成 TUI 观感预览:用脚本化 provider 跑一段有代表性的对话,把渲染结果转成 HTML。
 // 用法:pnpm exec tsx scripts/tui-preview.ts <输出.html>
 import { writeFileSync } from "node:fs";
@@ -50,14 +51,14 @@ const turns: AssistantTurn[] = [
 let i = 0;
 const provider: Provider = {
   model: "deepseek-v4-pro",
-  wire: (messages, tools) => ({
+  wire: ({ messages }, tools) => ({
     model: "deepseek-v4-pro",
     messages,
     tools: tools.map((t) => ({ type: "function", function: t })),
     stream: true,
     stream_options: { include_usage: true },
   }),
-  async complete(_m, _t, opts) {
+  async complete({ messages: _m }, _t, opts) {
     const t = turns[i++];
     if (!t) throw new Error("脚本越界");
     if (i === 1) {
@@ -75,13 +76,13 @@ const bash = defineTool({
   description: "",
   parameters: Type.Object({ command: Type.String() }),
   async execute() {
-    return [
+    return textResult([
       " ✓ tests/loop.test.ts (10 tests) 9ms",
       " ✗ tests/agent.test.ts (3 tests | 1 failed) 12ms",
       "   × queue 模式:插话等到 turn 末才注入",
       " Test Files  1 failed | 9 passed (10)",
       "      Tests  1 failed | 71 passed (72)",
-    ].join("\n");
+    ].join("\n"));
   },
 });
 const read = defineTool({
@@ -89,12 +90,12 @@ const read = defineTool({
   description: "",
   parameters: Type.Object({ path: Type.String(), offset: Type.Optional(Type.Number()), limit: Type.Optional(Type.Number()) }),
   async execute() {
-    return [
+    return textResult([
       "60\texport async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {",
       "61\t  const { log, provider, tools, signal, onStream } = deps;",
       "62\t  const termination = deps.slots?.termination ?? untilIdle;",
       "63\t  const steering = deps.slots?.steering ?? steer;",
-    ].join("\n");
+    ].join("\n"));
   },
 });
 

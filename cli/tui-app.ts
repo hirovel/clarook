@@ -10,7 +10,6 @@
 // 本文件只做:建组件树、建 Agent、建 ctx、接检视器与按键、回放历史、返回 TuiApp 接口。
 import { resolve } from "node:path";
 import {
-  type Component,
   Container,
   Editor,
   Input,
@@ -27,7 +26,7 @@ import {
   truncateToWidth,
   VStack,
 } from "@earendil-works/pi-tui";
-import { Agent, type DeliverAs } from "../src/agent.js";
+import { Agent, type AgentOptions, type DeliverAs, type QueueMode } from "../src/agent.js";
 import type { ApprovalConfig } from "../src/approval.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
 import { type Price, UsageAccumulator } from "../src/cost.js";
@@ -35,17 +34,43 @@ import { now } from "../src/events.js";
 import { imageBytes } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
 import { type CompactionConfig, compactionThreshold, type TurnDeps } from "../src/loop.js";
+import type { ModelResolver, PreparedModel } from "../src/model.js";
 import type { EffortLevel, Provider, ToolDef } from "../src/provider.js";
+import { errorMessage } from "../src/providers/errors.js";
+import { newSessionIdentity } from "../src/session-identity.js";
+import { sessionName } from "../src/session-name.js";
+import {
+  type BeforeOperationEvent,
+  type InputErrorPolicy,
+  type LifecycleErrorPolicy,
+  type LoadedBeforeOperationHandler,
+  type LoadedInputHandler,
+  SessionWork,
+} from "../src/session-work.js";
 import { mergeSetup } from "../src/setup.js";
-import type { ChildInfo } from "../src/subagent.js";
+import type { ChildInfo, TaskSessions } from "../src/subagent.js";
 import type { Tool } from "../src/tools.js";
 import { createAutocompleteProvider } from "./autocomplete.js";
 import { DEFAULT_RESULT_VIEWS, firstRunLines, thinkingLines } from "./cards.js";
 import { type ClipboardInput, imageFromPath, readClipboardInput } from "./clipboard-input.js";
+import { commandCatalogue } from "./command-catalogue.js";
+import { ExtensionEditor } from "./extension-editor.js";
+import { EXTENSION_KEYS, ExtensionUIHost } from "./extension-ui.js";
+import {
+  commandContext,
+  type EntryRenderer,
+  type ExtensionCommand,
+  type ExtensionHost,
+  type LoadedExtensionFlag,
+  type LoadedExtensionShortcut,
+  type MessageRenderer,
+} from "./extensions.js";
+import { editDraftExternally } from "./external-editor.js";
 import { RequestInspector, type SessionSource } from "./inspector.js";
 import { fmtTok } from "./inspector-format.js";
 import type { McpServerStatus } from "./mcp/bridge.js";
-import type { ModelSettings } from "./model-settings.js";
+import type { McpPolicyAccess } from "./mcp/policy.js";
+import { type ModelChoice, type ModelSettings, prepareChoice } from "./model-settings.js";
 import type { Skill } from "./prompt.js";
 import type { CapabilitySource } from "./registry.js";
 import type { SessionInputs } from "./session-inputs.js";
@@ -68,25 +93,40 @@ import {
   withFocusTracking,
 } from "./terminal-extras.js";
 import { c, editorTheme, G, selectedText } from "./theme.js";
+import type { ToolRenderers } from "./tool-renderers.js";
 import type { MemoryFiles } from "./tools/memory.js";
 import { Block } from "./tui-block.js";
-import { applyTools, COMMANDS, command, openLogin, openPalette, submit } from "./tui-commands.js";
-import { FOLD_HEAD, type SessionTarget, type TuiContext } from "./tui-context.js";
-import { contextAction, systemSectionAction } from "./tui-edit.js";
-import { brief, cleanPasteText } from "./tui-format.js";
+import { applyTools, command, openLogin, openPalette, submit } from "./tui-commands.js";
+import {
+  currentDispatch,
+  displayContextWindow,
+  FOLD_HEAD,
+  type SessionTarget,
+  type TuiContext,
+} from "./tui-context.js";
+import { contentBlockAction, contextAction, systemSectionAction } from "./tui-edit.js";
+import { brief, cleanPasteText, plainDisplayText } from "./tui-format.js";
 import { ListPicker, LoginDialog } from "./tui-login.js";
+import { inputLine, openDialog } from "./tui-menu.js";
 import {
   attachChild,
   followHistory,
   render,
-  resultText,
   streamUpdate,
   toggleFold,
   toggleReasoning,
 } from "./tui-render.js";
-import { captureSessionSetup } from "./tui-settings.js";
+import { applyModelChoice, captureSessionSetup } from "./tui-settings.js";
 import { shellDraft, shellInput, toggleShellScope } from "./tui-shell.js";
-import { approveImpl, initialApproval, initialSlotState } from "./tui-slots.js";
+import {
+  type ApprovalPresentation,
+  type ApprovalRequest,
+  approveImpl,
+  type askApproval,
+  initialApproval,
+  initialSlotState,
+  presentApproval,
+} from "./tui-slots.js";
 import { InputHints, RuntimeStatus } from "./tui-status.js";
 import { clearStepSelection, FOLD_STEPS, selectStep, toggleSelectedStep } from "./tui-steps.js";
 import { TextEditor } from "./tui-text-editor.js";
@@ -95,13 +135,23 @@ export { toolCallDetail } from "./tui-format.js";
 export { childEventLines } from "./tui-render.js";
 
 export type TuiAppDeps = {
+  /** 本次执行资源的来源与诊断;正文仍由原字段/日志持有。 */
+  resources?: import("./resources.js").PreparedResourceInfo;
   /** 会话准备阶段固定的执行目录;独立界面调用缺省使用构造时目录。 */
   cwd?: string;
   terminal: Terminal;
   log: EventLog;
   /** 宿主持有的完整日志树;独立界面缺省观察根日志与已挂接子日志。 */
   sessionLogs?: () => readonly EventLog[];
+  /** 当前树之外仍被宿主持有的候选、未保存日志也必须阻止删除;每次执行时读取。 */
+  sessionFilesInUse?: () => readonly string[];
+  /** 后台树的唯一所有者;视图只订阅,关闭视图不停止任务。 */
+  tasks?: TaskSessions;
+  /** 跨会话审批显示在当前终端,继续使用发起会话的规则。 */
+  requestApproval?: (request: ApprovalRequest) => ReturnType<typeof askApproval>;
+  backgroundInOtherSessions?: () => number;
   provider: Provider;
+  resolveModel?: ModelResolver;
   tools: Tool[];
   compaction: CompactionConfig;
   reserveTokens: number;
@@ -113,6 +163,7 @@ export type TuiAppDeps = {
     /** 窗口与出处,头部显示;假设值标红。 */
     contextWindow?: number;
     capabilitySource?: CapabilitySource;
+    virtual?: boolean;
   };
   settings?: ModelSettings;
   /** 启动时已解析的设置快照;用于区分当前值与后来保存的默认值。 */
@@ -132,6 +183,7 @@ export type TuiAppDeps = {
   planReminder?: number;
   /** 账簿保持展开的最新步数;缺省 3,0 = 从不自动折。 */
   foldSteps?: number;
+  externalEditor?: string;
   statusStyle?: Preset["statusStyle"];
   statusWidgets?: string[];
   showCostEstimate?: boolean;
@@ -157,18 +209,39 @@ export type TuiAppDeps = {
   approve?: "all" | "ask" | ApprovalConfig;
   /** 跨会话记忆已打开时的两个文件,供 /memory 看与删。 */
   memory?: MemoryFiles;
-  /** 启动时的压缩策略名(llm / clear / pipeline / 模块路径),/slots 显示用;缺省 llm。 */
+  /** 启动时的压缩策略名(summary / llm / clear / pipeline / native / 模块路径),/slots 显示用;缺省采用内置默认组合。 */
   compactionName?: string;
   /** 策略槽实现(执行策略、扩展模块换上的槽等)。approve=ask 时界面的审批实现覆盖这里的 approve。 */
   slots?: TurnDeps["slots"];
   /** 提示词模板:/名 参数 展开成一条用户消息。 */
   templates?: PromptTemplate[];
+  /** 当前资源实例提供的扩展命令,执行时才注入宿主UI。 */
+  commands?: ExtensionCommand[];
+  extensionHost?: ExtensionHost;
+  extensionFlags?: readonly LoadedExtensionFlag[];
+  shortcuts?: readonly LoadedExtensionShortcut[];
+  messageRenderers?: Readonly<Record<string, MessageRenderer>>;
+  entryRenderers?: Readonly<Record<string, EntryRenderer>>;
+  inputHandlers?: readonly LoadedInputHandler[];
+  inputErrorPolicy?: InputErrorPolicy;
+  beforeOperationHandlers?: readonly LoadedBeforeOperationHandler[];
+  lifecycleErrorPolicy?: LifecycleErrorPolicy;
+  steeringMode?: QueueMode;
+  followUpMode?: QueueMode;
+  beforeCompaction?: AgentOptions["beforeCompaction"];
+  onCompaction?: AgentOptions["onCompaction"];
+  onRun?: AgentOptions["onRun"];
+  onOperation?: (event: BeforeOperationEvent) => void | Promise<void>;
+  bindAgent?: (agent: Agent) => void;
+  /** 当前root资源的工具呈现;子任务继续使用其默认transcript。 */
+  toolRenderers?: ToolRenderers;
   /** 技能:/名 参数 触发;/inspect skills 列出。 */
   skills?: Skill[];
-  /** 会话目录,/fork 的新文件写到这里。 */
+  /** 独立会话副本的保存目录。 */
   sessionsDir?: string;
   /** MCP 桥接:/mcp 列状态。工具本身已在 tools 里。 */
   mcp?: { statuses(): McpServerStatus[] };
+  mcpPolicy?: McpPolicyAccess;
   /** 工具描述风格槽的启动形态;/toolprompts 会话中切换与逐条编辑。 */
   toolPrompts?: ToolPromptsConfig;
   /** 启动时的保留策略原值(tokens N / ratio X);缺省内置。 */
@@ -183,22 +256,33 @@ export type TuiAppDeps = {
   inputs?: SessionInputs;
   saveInputs?: boolean;
   /** 会话操作由入口准备并激活目标运行环境。 */
-  switchSession?: (target: SessionTarget) => void;
+  switchSession?: (target: SessionTarget) => void | Promise<void>;
 };
 
 export type TuiApp = {
+  readonly inputReading: boolean;
   setExitState(state?: ExitState): void;
   flushInputs(): void;
+  /** 资源启动共用原准备预约,保留草稿并允许Esc取消。 */
+  prepareResources(perform: (signal: AbortSignal) => Promise<void>): Promise<void>;
+  /** 当代已准备目录变化时重建补全入口,不重建上下文或记录工具切换。 */
+  refreshResources(): void;
+  readonly editingExternally: boolean;
   draft(): string;
   setDraft(text: string): void;
   setup(): SessionSetup;
   modelLocator(): string;
+  modelChoice(): ModelChoice;
+  preparedModel(): PreparedModel;
+  refreshModel(choice: ModelChoice): void;
   choose(title: string, rows: { label: string; note?: string }[]): Promise<string | undefined>;
   input(title: string, note: string, value: string): Promise<string | undefined>;
   reviewSetup(setup: SessionSetup, missing: string[]): Promise<SessionSetup | undefined>;
   showText(title: string, text: string): Promise<void>;
+  presentApproval(request: ApprovalRequest): ApprovalPresentation["completion"];
   tui: TUI;
   agent: Agent;
+  work: SessionWork;
   /** 提交一条用户消息;运行中时 deliverAs 决定是步边界插话(缺省)还是等模型做完再给。 */
   submit(text: string, opts?: { deliverAs?: DeliverAs }): Promise<void>;
   command(text: string): Promise<void>;
@@ -221,6 +305,7 @@ export type TuiApp = {
   /** 保存观察独立于是否创建子任务卡片。 */
   watchLog(log: EventLog): void;
   children(): ChildInfo[];
+  refreshTasks(): void;
   /** 当前策略槽实现;task 工具派活时取,子沿用父此刻的审批与执行策略。 */
   slots(): TurnDeps["slots"];
   /** 正在等待回答的审批提示的渲染行;没有时为空。离线验证用(覆盖层不在 lines() 里)。 */
@@ -254,7 +339,11 @@ export function createTuiApp(
   const { log, tools, compaction } = deps;
   const cwd = resolve(deps.cwd ?? process.cwd());
   let stopped = false;
+  let externalEdit: AbortController | undefined;
   let unsubscribeLog: (() => void) | undefined;
+  let unsubscribeTasks: (() => void) | undefined;
+  let detachExtensions: (() => void) | undefined;
+  let approvalPresentation: ApprovalPresentation | undefined;
   let cancelDialog: (() => void) | undefined;
   let exiting = false;
   // 确认独立覆盖当前视图,取消后保留编辑面板、审批与原焦点。
@@ -282,32 +371,76 @@ export function createTuiApp(
   const live = new Container();
   const status = new RuntimeStatus(() => ctx);
   const inputHints = new InputHints(() => ctx);
-  const editor = new Editor(tui, editorTheme, { paddingX: 1 });
-  const templates = deps.templates ?? [];
-  editor.setAutocompleteProvider(
-    createAutocompleteProvider(
-      [
-        ...COMMANDS,
-        ...templates
-          .filter((t) => !COMMANDS.some((command) => command.name === t.name))
-          .map((t) => ({ name: t.name, description: `template: ${t.description}` })),
-      ],
-      cwd,
-    ),
+  const originalEditor = new Editor(tui, editorTheme, { paddingX: 1 });
+  const editor = new ExtensionEditor(originalEditor, (error) =>
+    ctx.note(c.zhu(`Extension editor error: ${errorMessage(error)}`)),
   );
+  const headerRoot = new Container();
+  headerRoot.addChild(header);
+  const aboveEditor = new Container();
+  const belowEditor = new Container();
+  const editorSlot = new Container();
+  editorSlot.addChild(editor);
+  const originalFooter = new Container();
+  originalFooter.addChild(status);
+  originalFooter.addChild(inputHints);
+  const footer = new Container();
+  footer.addChild(originalFooter);
+  const templates = deps.templates ?? [];
+  const refreshAutocomplete = () =>
+    editor.setAutocompleteProvider(
+      createAutocompleteProvider(
+        commandCatalogue({
+          templates,
+          skills: deps.skills ?? [],
+          commands: deps.commands ?? [],
+        }).map((entry) => ({
+          name: entry.name,
+          description:
+            entry.kind === "command" ? entry.description : `${entry.kind}: ${entry.description}`,
+          ...(entry.kind === "extension" &&
+            entry.extension.getArgumentCompletions && {
+              async getArgumentCompletions(argumentPrefix: string) {
+                if (stopped || exiting) return null;
+                try {
+                  const items = await entry.extension.getArgumentCompletions?.(argumentPrefix);
+                  if (stopped || exiting || !Array.isArray(items)) return null;
+                  const completions = [...items];
+                  for (const item of completions) {
+                    if (
+                      typeof item !== "object" ||
+                      item === null ||
+                      typeof item.value !== "string" ||
+                      typeof item.label !== "string" ||
+                      (item.description !== undefined && typeof item.description !== "string")
+                    )
+                      return null;
+                  }
+                  return completions;
+                } catch {
+                  return null;
+                }
+              },
+            }),
+        })),
+        cwd,
+      ),
+    );
+  refreshAutocomplete();
   // 底部组件只组装一次;两种屏幕模式与离线导出复用同一顺序。
   const bottom = new Container();
   bottom.addChild(new Spacer(1));
-  bottom.addChild(editor);
-  bottom.addChild(status);
-  bottom.addChild(inputHints);
+  bottom.addChild(aboveEditor);
+  bottom.addChild(editorSlot);
+  bottom.addChild(belowEditor);
+  bottom.addChild(footer);
   let scroll: ScrollView | undefined;
   if (isViewportTUI(tui)) {
     const body = new Container();
     body.addChild(transcript);
     body.addChild(live);
     const top = new Container();
-    top.addChild(header);
+    top.addChild(headerRoot);
     top.addChild(new Spacer(1));
     scroll = new ScrollView(body, { follow: "end", primary: true, overscroll: "chain" });
     tui.setLayoutRoot(
@@ -318,7 +451,7 @@ export function createTuiApp(
       ]),
     );
   } else {
-    tui.addChild(header);
+    tui.addChild(headerRoot);
     tui.addChild(new Spacer(1));
     tui.addChild(transcript);
     tui.addChild(live);
@@ -329,13 +462,30 @@ export function createTuiApp(
   // 关掉的工具(配置 tools.disable、/tools)不随请求发出;全表仍在 ctx.tools 里,开关随时可翻。
   const disabledTools = new Set(deps.disabledTools ?? []);
   const agent = new Agent({
+    ...(deps.steeringMode && { steeringMode: deps.steeringMode }),
+    ...(deps.followUpMode && { followUpMode: deps.followUpMode }),
+    ...(deps.beforeCompaction && { beforeCompaction: deps.beforeCompaction }),
+    ...(deps.onCompaction && { onCompaction: deps.onCompaction }),
+    ...(deps.onRun && { onRun: deps.onRun }),
+    active: () => ctx.active(),
+    ...(deps.tasks && { tasks: deps.tasks }),
+    backgroundReady: () => !ctx.work.preparing,
+    onContinuationError: (error) => {
+      const message = `Continuation failed: ${errorMessage(error)}`;
+      if (ctx.active()) ctx.note(c.zhu(message));
+      else console.error(message);
+    },
     ...(savedInputs && { pending: savedInputs.pending }),
     onPendingChange: (pending) => {
       deps.inputs?.setPending(pending);
-      ctx.updateStatus();
+      // pending通知仍在Agent所有权内;界面在同栈收尾后读取真实运行状态。
+      queueMicrotask(() => ctx.updateStatus());
     },
     log,
     provider: deps.provider,
+    virtualModel: () => ctx.model.info.virtual === true,
+    ...(deps.resolveModel && { resolveModel: deps.resolveModel }),
+    onRequestModel: (model, index) => ctx.req.providersAt.set(index, model.provider),
     tools: () => tools.filter((t) => !disabledTools.has(t.name)),
     compaction,
     ...(deps.effort && { effort: deps.effort }),
@@ -347,11 +497,28 @@ export function createTuiApp(
     },
   });
 
+  const work = new SessionWork({
+    ...(deps.onOperation && { onOperation: deps.onOperation }),
+    agent,
+    ...(deps.inputHandlers && { inputHandlers: deps.inputHandlers }),
+    ...(deps.inputErrorPolicy && { inputErrorPolicy: deps.inputErrorPolicy }),
+    ...(deps.lifecycleErrorPolicy && { lifecycleErrorPolicy: deps.lifecycleErrorPolicy }),
+    ...(deps.beforeOperationHandlers && { beforeOperationHandlers: deps.beforeOperationHandlers }),
+    active: () => ctx.active(),
+    report: (message) => ctx.note(c.zhu(message)),
+    changed: () => {
+      ctx.updateStatus();
+      agent.backgroundChanged();
+    },
+  });
+
   // ---------- 检视器 ----------
   const defs = (): ToolDef[] =>
-    tools
-      .filter((t) => !ctx.slots.disabledTools.has(t.name))
-      .map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
+    agent.declaredTools.map((t) => ({
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    }));
   const readRecording = recordingReader();
   const sessions = (): SessionSource[] => [
     {
@@ -383,17 +550,24 @@ export function createTuiApp(
       const known = ctx.req.providersAt.get(i);
       if (known) return known;
       const e = log.events[i];
-      return e?.type === "request" && e.model === agent.provider.model ? agent.provider : undefined;
+      return e?.type === "request" &&
+        e.model === agent.provider.model &&
+        !ctx.model.info.virtual &&
+        (!e.provider || e.provider === ctx.model.info.providerName)
+        ? agent.provider
+        : undefined;
     },
     currentProvider: () => agent.provider,
+    currentModelLocator: () => `${ctx.model.info.providerName}/${ctx.model.info.model}`,
     tools: defs,
     rows: () => deps.terminal.rows,
     lastSent: () => ctx.req.lastSent,
-    contextWindow: () => ctx.model.contextWindow,
-    running: () => agent.running,
+    contextWindow: () => displayContextWindow(ctx),
+    running: () => work.busy,
     readOnlyReason: () => deps.readOnlyReason,
     onClose: () => ctx.inspector.close(),
     onAction: (action, row) => void contextAction(ctx, action, row),
+    onBlock: (target, block) => contentBlockAction(ctx, target, block),
     onSection: (target, section, action) => systemSectionAction(ctx, target, section, action),
     onTools: () => {
       ctx.inspector.close();
@@ -418,6 +592,7 @@ export function createTuiApp(
     tools,
     compaction,
     agent,
+    work,
     tui,
     header,
     root: transcript,
@@ -428,6 +603,10 @@ export function createTuiApp(
     status,
     editor,
     templates,
+    commands: deps.commands ?? [],
+    runShortcut,
+    toolRenderRows: new Map(),
+    extensionComponents: new Set(),
     skills: deps.skills ?? [],
     model: { info: deps.info, effortLevels: deps.effortLevels, contextWindow: compaction.window },
     draftImages: savedInputs?.draft.images ?? [],
@@ -454,7 +633,7 @@ export function createTuiApp(
       reasoningView: undefined,
       reasoningBuffer: "",
       loaderTimer: undefined,
-      resultNodes: [],
+      toolNodes: [],
       reasoningNodes: [],
       lastUsage: undefined,
     },
@@ -529,24 +708,41 @@ export function createTuiApp(
       tui.requestRender();
     },
     redrawResults() {
-      for (const r of ctx.view.resultNodes) r.node.setText(resultText(ctx, r));
+      for (const node of ctx.view.toolNodes) node.invalidate();
       tui.requestRender();
     },
     applyTools: () => applyTools(ctx),
     notify(text) {
       const mode = deps.notify ?? "unfocused";
-      if (mode === "off") return;
+      if (externalEdit || mode === "off") return;
       if (mode === "unfocused" && ctx.view.focused) return;
       deps.terminal.write(notifySequence("clarook", text));
     },
     // 朱印呼吸:模型工作时印章按四个相位缓慢明暗,两秒一息;空闲时定在最亮。
     updateHeader() {
       const { info } = ctx.model;
+      const actual = currentDispatch(ctx);
+      const actualName = actual
+        ? `${actual.provider ? `${actual.provider}/` : ""}${actual.model}`
+        : undefined;
+      const window = displayContextWindow(ctx);
+      const modelLabel = info.virtual
+        ? `${info.model} → ${actualName ?? "selecting model"}`
+        : info.model;
+      const windowLabel = info.virtual
+        ? window
+          ? c.faint(`${fmtTok(window)} ctx (actual)`)
+          : c.faint("target window unknown")
+        : contextTag(info);
+      const name = sessionName(log.events);
+      const location = [name ? plainDisplayText(name) : undefined, info.sessionFile]
+        .filter(Boolean)
+        .join(" · ");
       const tone = c.seal[ctx.view.sealFrame % c.seal.length] ?? c.zhu;
       header.setText(
         info.providerName === "none"
-          ? `${tone(G.seal)} ${c.bold(c.jin("clarook"))}  ${c.zhu("no model")}  ${c.faint(`/login to add an API key · ${info.sessionFile}`)}`
-          : `${tone(G.seal)} ${c.bold(c.jin("clarook"))}  ${c.ink(info.model)}  ${[c.faint(info.providerName), contextTag(info), c.faint(info.sessionFile)].filter(Boolean).join(c.faint(" · "))}`,
+          ? `${tone(G.seal)} ${c.bold(c.jin("clarook"))}  ${c.zhu("no model")}  ${c.faint(`/login to add an API key · ${location}`)}`
+          : `${tone(G.seal)} ${c.bold(c.jin("clarook"))}  ${c.ink(modelLabel)}  ${[c.faint(info.providerName), windowLabel, c.faint(location)].filter(Boolean).join(c.faint(" · "))}`,
       );
     },
     updateStatus,
@@ -576,18 +772,25 @@ export function createTuiApp(
     },
     threshold: () =>
       compactionThreshold(
-        ctx.model.contextWindow,
+        displayContextWindow(ctx),
         ctx.compaction.reserveTokens,
         ctx.compaction.ratio,
       ),
     // 当前模型的价格:配置接口优先,其次启动时带来的。
     priceFor: (model) =>
-      deps.settings?.priceFor?.(model) ?? (model === ctx.model.info.model ? deps.price : undefined),
+      deps.settings?.priceFor?.(
+        model === ctx.model.info.model ? `${ctx.model.info.providerName}/${model}` : model,
+      ) ?? (model === ctx.model.info.model ? deps.price : undefined),
     defs,
     renderReasoning: (s, kind) =>
-      thinkingLines(s, kind, ctx.view.showReasoning, Math.max(20, deps.terminal.columns - 24)).join(
-        "\n",
-      ),
+      !ctx.view.showReasoning && ctx.extensionUI?.hiddenThinkingLabel !== undefined
+        ? c.faint(ctx.extensionUI.hiddenThinkingLabel)
+        : thinkingLines(
+            s,
+            kind,
+            ctx.view.showReasoning,
+            Math.max(20, deps.terminal.columns - 24),
+          ).join("\n"),
     exit:
       deps.onExit ??
       (() => {
@@ -596,8 +799,13 @@ export function createTuiApp(
       }),
     // 构造与回放只准备界面;启动成功后才允许保存所选配置。
     persistSetup() {},
+    active: () => !stopped && !exiting,
     stop() {
       stopped = true;
+      externalEdit?.abort();
+      approvalPresentation?.detach();
+      approvalPresentation = undefined;
+      work.cancelPreparation();
       if (ctx.view.streamTimer) clearTimeout(ctx.view.streamTimer);
       ctx.view.streamTimer = undefined;
       closeQuitPrompt();
@@ -611,27 +819,69 @@ export function createTuiApp(
         // 停止的界面不再消费日志;旧连接的迟到事件不能重新驱动它渲染。
         unsubscribeLog?.();
         unsubscribeLog = undefined;
+        unsubscribeTasks?.();
+        unsubscribeTasks = undefined;
         try {
+          detachExtensions?.();
+          detachExtensions = undefined;
+          ctx.extensionUI?.dispose();
+          for (const row of ctx.toolRenderRows.values()) row.dispose();
+          ctx.toolRenderRows.clear();
+          for (const component of ctx.extensionComponents) component.dispose();
+          ctx.extensionComponents.clear();
           ctx.dialog.close();
           ctx.hideLoader();
           for (const v of ctx.children.views) v.dispose();
-          deps.terminal.write(FOCUS_OFF);
+          if (!externalEdit) deps.terminal.write(FOCUS_OFF);
         } finally {
-          tui.stop();
+          if (!externalEdit) tui.stop();
         }
       }
     },
   };
+  const extensionUIHost = new ExtensionUIHost(ctx, {
+    header: headerRoot,
+    originalHeader: header,
+    above: aboveEditor,
+    below: belowEditor,
+    editorSlot,
+    editor,
+    footer,
+    originalFooter,
+  });
+  ctx.extensionUI = extensionUIHost;
+  const runningShortcuts = new Set<string>();
+  function runShortcut(shortcut: LoadedExtensionShortcut): void {
+    if (
+      !ctx.active() ||
+      ctx.dialog.overlay ||
+      ctx.inspector.overlay ||
+      approval.overlay ||
+      ctx.extensionUI?.hasDialog ||
+      runningShortcuts.has(shortcut.key)
+    )
+      return;
+    runningShortcuts.add(shortcut.key);
+    void Promise.resolve()
+      .then(() => {
+        ctx.agent.allowExtensionWork();
+        return shortcut.handler(commandContext({ cwd, log }));
+      })
+      .catch((error) => ctx.note(c.zhu(`Extension shortcut error: ${errorMessage(error)}`)))
+      .finally(() => runningShortcuts.delete(shortcut.key));
+  }
+
   // 审批实现闭包引用 ctx,只能在 ctx 建好后装上;all 模式不装,内核缺省就是放行。
   if (approval.mode !== "all") agent.setSlot("approve", approveImpl(ctx));
 
   /** 终端标题跟状态:运行中带用时,空闲带模型名。 */
   function updateTitle(): void {
+    if (externalEdit) return;
     const started = ctx.view.turnStartedAt;
     const title = agent.running
       ? `clarook · running ${started ? `${Math.round((Date.now() - started) / 1000)}s` : ""}`.trim()
       : `clarook · ${ctx.model.info.model}`;
-    deps.terminal.setTitle(title);
+    deps.terminal.setTitle(ctx.extensionUI?.title ?? title);
   }
 
   let wasRunning = false;
@@ -673,9 +923,27 @@ export function createTuiApp(
     quitPrompt = undefined;
   }
   try {
+    const shortcutKeys = new Set<string>();
+    const reserved = new Set(
+      Object.values(EXTENSION_KEYS)
+        .flat()
+        .map((key) => key.toLowerCase()),
+    );
+    for (const shortcut of deps.shortcuts ?? []) {
+      const key = shortcut.key.toLowerCase();
+      if (reserved.has(key) || shortcutKeys.has(key))
+        throw new Error(
+          `Extension shortcut ${shortcut.key} in ${shortcut.source} conflicts with another shortcut`,
+        );
+      shortcutKeys.add(key);
+    }
     // 焦点事件:通知只在终端失焦时发。
     deps.terminal.write(FOCUS_ON);
     for (const source of ctx.logs()) watchRecording(source);
+    unsubscribeTasks = deps.tasks?.subscribe(() => {
+      for (const child of ctx.children.views) child.refresh();
+      ctx.updateStatus();
+    });
 
     // ---------- 历史回放与订阅:屏幕即历史,历史与新事件长得一样 ----------
     let directory: string | undefined;
@@ -697,6 +965,7 @@ export function createTuiApp(
         model: deps.info.model,
         system: deps.systemPrompt ?? "",
       });
+      log.append(newSessionIdentity());
     }
     if (!log.events.some((e) => e.type === "user/message" || e.type === "user/shell")) {
       // 首屏一行占位;没 key 时连这一行也不要,屏幕上只有头部与登录对话框。
@@ -735,6 +1004,34 @@ export function createTuiApp(
       if (!editor.getExpandedText()) ctx.view.shellAsText = false;
       deps.inputs?.setDraft(editor.getExpandedText(), ctx.draftImages);
     };
+
+    async function editDraft(): Promise<void> {
+      if (externalEdit) return;
+      externalEdit = new AbortController();
+      const text = editor.getExpandedText();
+      try {
+        terminal.write(FOCUS_OFF);
+        tui.stop();
+        const edited = await editDraftExternally(
+          deps.externalEditor,
+          text,
+          ctx.cwd,
+          externalEdit.signal,
+        );
+        // 等待期间会话或草稿可能被其他宿主操作更新。只替换仍对应原输入的文字。
+        if (ctx.active() && editor.getExpandedText() === text) editor.setText(edited);
+      } catch (error) {
+        if (!stopped) ctx.note(c.zhu(`External editor: ${errorMessage(error)}`));
+      } finally {
+        externalEdit = undefined;
+        if (!stopped) {
+          tui.start();
+          terminal.write(FOCUS_ON);
+          updateTitle();
+          tui.requestRender(true);
+        }
+      }
+    }
 
     function askToQuit(): void {
       if (exiting || quitPrompt) return;
@@ -796,6 +1093,32 @@ export function createTuiApp(
     };
 
     tui.addInputListener((data) => {
+      const originalData = data;
+      // 终止/保存等宿主按键先处理;扩展不能绕过已有审批与登录焦点。
+      if (
+        ctx.active() &&
+        !ctx.dialog.overlay &&
+        !ctx.inspector.overlay &&
+        !approval.overlay &&
+        !quitPrompt &&
+        !exiting &&
+        !matchesKey(data, Key.ctrl("c")) &&
+        !matchesKey(data, Key.ctrl("s"))
+      ) {
+        const protectedInput = Object.values(EXTENSION_KEYS)
+          .flat()
+          .some((key) => matchesKey(data, key));
+        const result =
+          ctx.extensionUI?.hasDialog || !protectedInput ? ctx.extensionUI?.input(data) : false;
+        if (result === true) return { consume: true };
+        if (result && typeof result === "object") data = result.data;
+        if (!ctx.extensionUI?.hasDialog)
+          for (const shortcut of deps.shortcuts ?? [])
+            if (matchesKey(data, shortcut.key)) {
+              ctx.runShortcut(shortcut);
+              return { consume: true };
+            }
+      }
       if (
         !exiting &&
         !quitPrompt &&
@@ -803,6 +1126,10 @@ export function createTuiApp(
         !approval.overlay &&
         !ctx.dialog.overlay
       ) {
+        if (!ctx.extensionUI?.hasDialog && matchesKey(data, Key.ctrl("g"))) {
+          void editDraft();
+          return { consume: true };
+        }
         if (matchesKey(data, Key.ctrl("v")) || matchesKey(data, Key.alt("v"))) {
           void pasteInput(deps.readClipboard ?? readClipboardInput);
           return { consume: true };
@@ -887,7 +1214,7 @@ export function createTuiApp(
         return { consume: true };
       }
       if (matchesKey(data, Key.ctrl("k"))) {
-        if (ctx.inspector.overlay || approval.overlay) return undefined;
+        if (ctx.inspector.overlay || (approval.overlay && !approval.origin)) return undefined;
         if (ctx.dialog.overlay) ctx.dialog.close();
         else openPalette(ctx);
         return { consume: true };
@@ -935,7 +1262,7 @@ export function createTuiApp(
       }
       if (
         matchesKey(data, Key.escape) &&
-        !agent.running &&
+        !work.busy &&
         !editor.isShowingAutocomplete() &&
         shellDraft(ctx)
       ) {
@@ -990,38 +1317,64 @@ export function createTuiApp(
         toggleReasoning(ctx);
         return { consume: true };
       }
-      if (matchesKey(data, Key.escape) && agent.running && !editor.isShowingAutocomplete()) {
-        agent.interrupt();
+      if (matchesKey(data, Key.escape) && work.busy && !editor.isShowingAutocomplete()) {
+        work.interrupt();
         return { consume: true };
       }
-      return undefined;
+      return data === originalData ? undefined : { data };
     });
 
     tui.setFocus(editor);
     tui.start();
+    detachExtensions = deps.extensionHost?.attach((source) => extensionUIHost.bind(source));
+    deps.bindAgent?.(agent);
     // 没 key:屏幕上只留头部与对话框;原因已在头部(no model),不再另打一行。
     if (deps.unavailable) openLogin(ctx, {});
     ctx.persistSetup = () => deps.onSetupChange?.(captureSessionSetup(ctx));
     ctx.persistSetup();
-
-    function sessionDialog<T>(
-      build: (done: (value?: T) => void) => Component,
-    ): Promise<T | undefined> {
-      return new Promise((resolve) => {
-        ctx.dialog.open(
-          build((value) => {
-            resolve(value);
-            ctx.dialog.close();
-          }),
-          () => resolve(undefined),
-        );
-      });
-    }
+    const currentModelChoice = (): ModelChoice => ({
+      provider: agent.provider,
+      model: ctx.model.info.model,
+      providerName: ctx.model.info.providerName,
+      contextWindow: ctx.model.contextWindow,
+      ...(ctx.model.effortLevels && { effortLevels: ctx.model.effortLevels }),
+      ...(deps.price && { price: deps.price }),
+      ...(ctx.model.info.capabilitySource && {
+        capabilitySource: ctx.model.info.capabilitySource,
+      }),
+      ...(deps.unavailable && { unavailable: deps.unavailable }),
+      ...(ctx.model.info.virtual && { virtual: true }),
+    });
 
     return {
+      get inputReading() {
+        return ctx.inputReading;
+      },
       tui,
       flushInputs: () => deps.inputs?.flush(),
+      async prepareResources(perform) {
+        ctx.showLoader("Loading extension resources…");
+        try {
+          await work.runStartup(perform);
+        } finally {
+          if (ctx.active()) {
+            if (!work.busy) ctx.hideLoader();
+            ctx.updateStatus();
+          }
+        }
+      },
+      refreshResources() {
+        if (!ctx.active()) return;
+        refreshAutocomplete();
+        ctx.updateHeader();
+        ctx.updateStatus();
+        ctx.persistSetup();
+      },
       agent,
+      work,
+      get editingExternally() {
+        return externalEdit !== undefined;
+      },
       draft: () => editor.getExpandedText(),
       setDraft: (text) => {
         editor.setText(text);
@@ -1029,6 +1382,7 @@ export function createTuiApp(
       },
       setExitState(state) {
         exiting = Boolean(state);
+        if (state) work.cancelPreparation();
         if (state) {
           closeQuitPrompt();
           ctx.inspector.close();
@@ -1036,9 +1390,18 @@ export function createTuiApp(
         } else ctx.dialog.close();
       },
       setup: () => captureSessionSetup(ctx),
+      preparedModel: () => prepareChoice(currentModelChoice(), ctx.compaction),
+      modelChoice: currentModelChoice,
+      refreshModel(choice) {
+        if (!ctx.active()) return;
+        applyModelChoice(ctx, choice);
+        refreshAutocomplete();
+        if (choice.unavailable) ctx.note(c.zhu(choice.unavailable));
+      },
       modelLocator: () => `${ctx.model.info.providerName}/${ctx.model.info.model}`,
       choose: (heading, rows) =>
-        sessionDialog<string>(
+        openDialog<string>(
+          ctx,
           (done) =>
             new ListPicker(
               heading,
@@ -1050,35 +1413,10 @@ export function createTuiApp(
               () => deps.terminal.rows,
             ),
         ),
-      input: (heading, note, value) =>
-        sessionDialog<string>((done) => {
-          const intro = new Text(`${c.bold(c.ink(heading))}\n${c.faint(note)}`, 0, 0);
-          const input = new (class extends Input {
-            override render(width: number): string[] {
-              const height = Math.max(1, deps.terminal.rows);
-              const controls = [
-                ...super.render(width),
-                truncateToWidth(c.faint("Enter confirm · Esc cancel"), width),
-              ].slice(0, height);
-              return [
-                ...intro.render(width).slice(0, Math.max(0, height - controls.length)),
-                ...controls,
-              ];
-            }
-
-            override handleInput(data: string): void {
-              super.handleInput(data);
-              tui.requestRender();
-            }
-          })();
-          input.setValue(value);
-          input.handleInput("\x05");
-          input.onSubmit = done;
-          input.onEscape = () => done();
-          return input;
-        }),
+      input: (heading, note, value) => inputLine(ctx, heading, note, value),
       reviewSetup: (setup, missing) =>
-        sessionDialog<SessionSetup>(
+        openDialog<SessionSetup>(
+          ctx,
           (done) =>
             new SessionSetupReview(
               setup,
@@ -1089,7 +1427,7 @@ export function createTuiApp(
             ),
         ),
       showText: (heading, text) =>
-        sessionDialog<void>((done) =>
+        openDialog<void>(ctx, (done) =>
           textReview(
             heading,
             text,
@@ -1098,19 +1436,23 @@ export function createTuiApp(
             () => tui.requestRender(),
           ),
         ),
+      presentApproval: (request) => {
+        approvalPresentation = presentApproval(ctx, request);
+        return approvalPresentation.completion;
+      },
       submit: (text, opts) =>
-        exiting
-          ? Promise.reject(new Error("Session is closing; new input was not submitted."))
+        !ctx.active()
+          ? Promise.reject(new Error("Session is inactive; new input was not submitted."))
           : submit(ctx, text, opts),
       command: (text) =>
-        exiting && text.trim() !== "/quit"
-          ? Promise.reject(new Error("Session is closing; command was not run."))
+        !ctx.active() && (stopped || text.trim() !== "/quit")
+          ? Promise.reject(new Error("Session is inactive; command was not run."))
           : command(ctx, text),
       // 离线验证与预览用的整份文档:两种屏幕模式都按同一顺序拼,备用屏的滚动区不经布局不出行。
       lines: (width = deps.terminal.columns) =>
         isViewportTUI(tui)
           ? [
-              ...header.render(width),
+              ...headerRoot.render(width),
               "",
               ...transcript.render(width),
               ...live.render(width),
@@ -1143,6 +1485,10 @@ export function createTuiApp(
       },
       watchLog: watchRecording,
       children: () => ctx.children.views.map((v) => v.info),
+      refreshTasks: () => {
+        for (const child of ctx.children.views) child.refresh();
+        ctx.updateStatus();
+      },
       slots: () => ctx.agent.slots,
       approvalLines: () => approval.prompt?.render(deps.terminal.columns) ?? [],
       approvalInput: (data) => approval.prompt?.handleInput(data),

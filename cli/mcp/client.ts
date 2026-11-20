@@ -1,7 +1,9 @@
 // MCP 客户端:JSON-RPC 2.0 over stdio(一行一条)或 Streamable HTTP(一条消息一个 POST)。
 // 双时代:先按 2026-07-28 发 server/discover(每个请求自带 _meta 版本与能力,没有握手);
-// 服务器不认就回退 2025-06-18 的 initialize 握手。只做 tools/list、tools/call 与取消,不做 OAuth、resources、prompts。
+// 服务器不认就回退 2025-06-18 的 initialize 握手。工具、资源和取消共用请求归属;不做 OAuth 或 prompts。
 // 每条收发的消息都交给 onRpc,检视器据此可见;stderr 逐行交给 onLog,不当错误。
+
+import { AsyncLocalStorage } from "node:async_hooks";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { sseData } from "../../src/providers/sse.js";
@@ -33,6 +35,7 @@ export type McpToolDef = {
   title?: string;
   description?: string;
   inputSchema: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
 };
 
 export type McpContent =
@@ -49,11 +52,37 @@ export type McpCallResult = {
   structuredContent?: unknown;
 };
 
+export type McpCapabilities = {
+  tools?: { listChanged?: boolean };
+  resources?: { listChanged?: boolean; subscribe?: boolean };
+  [key: string]: unknown;
+};
+
+export type McpResource = {
+  uri: string;
+  name: string;
+  [key: string]: unknown;
+};
+export type McpResourceTemplate = {
+  uriTemplate: string;
+  name: string;
+  [key: string]: unknown;
+};
+export type McpResourceContent = {
+  uri: string;
+  mimeType?: string;
+} & ({ text: string } | { blob: string });
+export type McpResourcePage = { resources: McpResource[]; nextCursor?: string };
+export type McpTemplatePage = { resourceTemplates: McpResourceTemplate[]; nextCursor?: string };
+export type McpReadResult = { contents: McpResourceContent[] };
+type RequestOptions = { signal?: AbortSignal; timeoutMs?: number };
+
 export type McpConnectInfo = {
   era: "modern" | "legacy";
   protocolVersion: string;
   serverInfo?: { name?: string; version?: string };
   instructions?: string;
+  capabilities?: McpCapabilities;
 };
 
 export class McpProtocolError extends Error {
@@ -157,6 +186,7 @@ export class McpClient {
     const d = discover as {
       supportedVersions?: string[];
       instructions?: string;
+      capabilities?: McpCapabilities;
       _meta?: Record<string, unknown>;
     };
     const supported = d.supportedVersions ?? [];
@@ -168,6 +198,7 @@ export class McpClient {
       protocolVersion: this.version,
       ...(serverInfo && { serverInfo }),
       ...(d.instructions && { instructions: d.instructions }),
+      ...(d.capabilities && { capabilities: d.capabilities }),
     };
   }
 
@@ -186,6 +217,7 @@ export class McpClient {
       protocolVersion?: string;
       serverInfo?: McpConnectInfo["serverInfo"];
       instructions?: string;
+      capabilities?: McpCapabilities;
     };
     // 服务器回的版本不在我们清单里也先接受并记下:tools 的形状在这几版之间没变。
     if (result.protocolVersion) this.version = result.protocolVersion;
@@ -195,6 +227,7 @@ export class McpClient {
       protocolVersion: this.version,
       ...(result.serverInfo && { serverInfo: result.serverInfo }),
       ...(result.instructions && { instructions: result.instructions }),
+      ...(result.capabilities && { capabilities: result.capabilities }),
     };
   }
 
@@ -230,6 +263,70 @@ export class McpClient {
       name,
     )) as McpCallResult;
     return { ...r, content: Array.isArray(r.content) ? r.content : [] };
+  }
+
+  async listResources(
+    cursor: string | undefined,
+    opts: RequestOptions = {},
+  ): Promise<McpResourcePage> {
+    return (await this.resourceRequest(
+      "resources/list",
+      cursor === undefined ? {} : { cursor },
+      "resources",
+      (item) => typeof item.uri === "string" && typeof item.name === "string",
+      opts,
+    )) as McpResourcePage;
+  }
+
+  async listResourceTemplates(
+    cursor: string | undefined,
+    opts: RequestOptions = {},
+  ): Promise<McpTemplatePage> {
+    return (await this.resourceRequest(
+      "resources/templates/list",
+      cursor === undefined ? {} : { cursor },
+      "resourceTemplates",
+      (item) => typeof item.uriTemplate === "string" && typeof item.name === "string",
+      opts,
+    )) as McpTemplatePage;
+  }
+
+  async readResource(uri: string, opts: RequestOptions = {}): Promise<McpReadResult> {
+    return (await this.resourceRequest(
+      "resources/read",
+      { uri },
+      "contents",
+      (item) =>
+        typeof item.uri === "string" &&
+        (typeof item.text === "string" || typeof item.blob === "string") &&
+        (item.mimeType === undefined || typeof item.mimeType === "string"),
+      opts,
+    )) as McpReadResult;
+  }
+
+  private async resourceRequest(
+    method: string,
+    params: unknown,
+    field: string,
+    validItem: (item: Record<string, unknown>) => boolean,
+    opts: RequestOptions,
+  ): Promise<unknown> {
+    const value = await this.request(method, params, opts.timeoutMs, opts.signal);
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      throw new Error(`mcp ${this.name}: invalid ${method} result`);
+    const result = value as Record<string, unknown>;
+    if (result.resultType !== undefined && result.resultType !== "complete")
+      throw new Error(`mcp ${this.name}: ${method} requires unsupported additional interaction`);
+    const items = result[field];
+    if (
+      !Array.isArray(items) ||
+      !items.every(
+        (item) => item && typeof item === "object" && !Array.isArray(item) && validItem(item),
+      ) ||
+      (result.nextCursor !== undefined && typeof result.nextCursor !== "string")
+    )
+      throw new Error(`mcp ${this.name}: invalid ${method} result`);
+    return value;
   }
 
   private params(p: unknown): unknown {
@@ -273,7 +370,8 @@ export class McpClient {
         if (dispatched)
           void this.notify("notifications/cancelled", { requestId: id, reason }).catch(() => {});
       };
-      const onAbort = () => cancel("aborted");
+      // 外部 signal 的触发位置可能已换会话;取消通知仍归创建请求时的异步作用域。
+      const onAbort = AsyncLocalStorage.bind(() => cancel("aborted"));
       const timer = setTimeout(() => cancel(`timed out after ${timeoutMs}ms`), timeoutMs);
       this.pending.set(id, {
         resolve: (v) => {

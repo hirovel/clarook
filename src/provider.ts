@@ -9,6 +9,30 @@ export type ToolDef = {
   parameters: Record<string, unknown>;
 };
 
+/** 已准备的模型上下文;调用、线路预览与录制共用这一份输入。 */
+export type PreparedInput = {
+  /** 原生窗口存在时,这里只放当前system和窗口之后的新消息。 */
+  messages: Message[];
+  native?: NativeWindow;
+};
+
+/** 原生窗口不能按普通消息编辑、裁剪或跨来源回传。output保留供应商未知字段。 */
+export type NativeWindow = {
+  protocol: "openai-responses";
+  provider: string;
+  /** endpoint的SHA-256指纹;不把可能带敏感参数的URL写入会话。 */
+  endpoint: string;
+  model: string;
+  output: Record<string, unknown>[];
+};
+
+export type CompactResult = {
+  window: NativeWindow;
+  /** 压缩请求开销,不表示压缩后窗口的token大小。 */
+  usage?: Usage;
+  extras?: Record<string, unknown>;
+};
+
 export type AssistantTurn = {
   text: string;
   toolCalls: ToolCall[];
@@ -56,7 +80,14 @@ export function clampEffort(level: EffortLevel, supported?: readonly EffortLevel
   return lowest ?? level;
 }
 
-export type WireOptions = { effort?: EffortLevel; maxTokens?: number };
+export type WireOptions = {
+  /** 摘要用途固定本次请求结构,不继承普通请求的工具、远端上下文或主动缓存策略。 */
+  purpose?: "summary";
+  /** 本次请求的强度级别;缺省不传。 */
+  effort?: EffortLevel;
+  /** 本次请求的输出上限;不修改 provider 的后续默认值。 */
+  maxTokens?: number;
+};
 
 /**
  * 一次请求尝试的临时生成流,不进入会话事实。start/end 包住每次尝试,重试重新 start。
@@ -73,7 +104,7 @@ export type GenerationUpdate =
   | { type: "tool/delta"; index: number; id: string; name: string; delta: string }
   | { type: "tool/end"; index: number; id: string; name: string; input: string };
 
-export type CompleteOptions = {
+export type CompleteOptions = WireOptions & {
   /** 宿主提供的会话记录,独立于 UI 与调试观察回调。 */
   record?: HttpRecorder;
   /** 同一入口接收尝试生命周期及文本、思考、工具参数增量;日志只记最终事实。 */
@@ -85,11 +116,10 @@ export type CompleteOptions = {
   onRaw?: (line: string) => void;
   /** 每次 HTTP 尝试前交出同一份序列化正文;不含 URL、鉴权头,不证明服务器已接收。 */
   onRequest?: (body: string) => void;
-  /** 本次请求的强度级别;缺省不传。 */
-  effort?: EffortLevel;
-  /** 本次请求的输出上限;不修改 provider 的后续默认值。 */
-  maxTokens?: number;
 };
+
+/** 独立压缩没有文字生成的effort、工具和输出上限参数。 */
+export type CompactOptions = Pick<CompleteOptions, "record" | "signal" | "onRetry" | "onRequest">;
 
 /**
  * 字段清单:这个适配器往请求里放哪些字段、从响应里读哪些、明知存在但不读哪些。
@@ -104,19 +134,28 @@ export type FieldTable = {
 
 export interface Provider {
   readonly model: string;
+  /** 原生窗口的非敏感来源,供执行准备验证;缺省表示不能证明原生回传相容。 */
+  readonly nativeSource?: Omit<NativeWindow, "output">;
   /** 字段清单(可选但建议实现):让"到底发了什么、读了什么"一条命令可查。 */
   readonly fields?: FieldTable;
-  complete(messages: Message[], tools: ToolDef[], opts?: CompleteOptions): Promise<AssistantTurn>;
+  complete(input: PreparedInput, tools: ToolDef[], opts?: CompleteOptions): Promise<AssistantTurn>;
   /**
-   * 给定消息与工具,返回将要发出的请求正文(不含鉴权头)。纯函数,与 complete 实际发送的逐字节一致。
+   * 独立原生压缩非system历史;当前system留给后续普通请求,不发送给compact。
+   * 缺方法表示本地适配器不支持,HTTP失败仍走错误通道。
+   */
+  compact?(input: PreparedInput, opts?: CompactOptions): Promise<CompactResult>;
+  /** 独立压缩的真实请求正文,与compact发送内容共用准备。 */
+  compactWire?(input: PreparedInput): unknown;
+  /**
+   * 给定准备输入与工具,返回将要发出的请求正文(不含鉴权头)。纯函数,与 complete 实际发送的逐字节一致。
    * 检视器用它把"模型到底收到了什么"展示到 wire 层;不实现的 provider 只能看到内核层的消息投影。
    */
-  wire?(messages: Message[], tools: ToolDef[], opts?: WireOptions): unknown;
+  wire?(input: PreparedInput, tools: ToolDef[], opts?: WireOptions): unknown;
   /**
-   * 投影下标 → 线路正文里的下标:第 i 条消息落在 wire 消息数组的第几条;-1 = 不在数组里(如抽到顶层的 system)。
+   * input.messages 下标 → 线路正文下标;-1 = 不在数组里(如抽到顶层的 system)。
    * Anthropic 合并连续工具结果、Responses 把一条助手消息拆成几项,组装视图据此标每条"落在哪"。
    */
-  wireMap?(messages: Message[]): number[];
+  wireMap?(input: PreparedInput): number[];
   /** 向供应商查询当前可用的模型名(GET /models)。发现模型下线与新模型靠这个,不靠猜。 */
   listModels?(signal?: AbortSignal): Promise<string[]>;
 }

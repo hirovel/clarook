@@ -101,11 +101,26 @@ describe("文件补全路径规则", () => {
     expect((await latest)?.items.map((item) => item.value)).toEqual(["@beta.txt"]);
   });
 
-  it("命令与普通路径仍从同一个公开补全接口选择", async () => {
+  it("命令、完整参数与普通路径共用公开补全接口,附件仍优先", async () => {
     const root = testDirectory("completion-ordinary-");
     mkdirSync(join(root, "src"));
     writeFileSync(join(root, "src", "notes.txt"), "");
-    const provider = createAutocompleteProvider([{ name: "help" }], root);
+    const prefixes: string[] = [];
+    const provider = createAutocompleteProvider(
+      [
+        { name: "help" },
+        {
+          name: "deploy",
+          async getArgumentCompletions(prefix) {
+            prefixes.push(prefix);
+            if (prefix === "./src/") return [];
+            if (prefix === "./src/no") return null;
+            return [{ value: "region  staging", label: "Staging", description: "Deploy target" }];
+          },
+        },
+      ],
+      root,
+    );
     const options = { signal: new AbortController().signal };
     for (const [input, expected] of [
       ["/he", "/help "],
@@ -121,5 +136,46 @@ describe("文件补全路径规则", () => {
         cursorCol: expected.length,
       });
     }
+    const beforeCursor = "/deploy region  st";
+    const line = `${beforeCursor} tail`;
+    const suggestions = await provider.getSuggestions([line], 0, beforeCursor.length, options);
+    expect(suggestions).toEqual({
+      prefix: "region  st",
+      items: [{ value: "region  staging", label: "Staging", description: "Deploy target" }],
+    });
+    if (!suggestions?.items[0]) throw new Error("Missing argument completion");
+    expect(
+      provider.applyCompletion(
+        [line],
+        0,
+        beforeCursor.length,
+        suggestions.items[0],
+        suggestions.prefix,
+      ),
+    ).toEqual({
+      lines: ["/deploy region  staging tail"],
+      cursorLine: 0,
+      cursorCol: "/deploy region  staging".length,
+    });
+    for (const input of ["/deploy ./src/", "/deploy ./src/no"])
+      expect(
+        await provider.getSuggestions([input], 0, input.length, { ...options, force: true }),
+      ).toBeNull();
+    const withoutCallback = "/help ./src/no";
+    expect(
+      (
+        await provider.getSuggestions([withoutCallback], 0, withoutCallback.length, {
+          ...options,
+          force: true,
+        })
+      )?.items.map((item) => item.value),
+    ).toEqual(["./src/notes.txt"]);
+    const attachment = "/deploy @./src/no";
+    expect(
+      (await provider.getSuggestions([attachment], 0, attachment.length, options))?.items.map(
+        (item) => item.value,
+      ),
+    ).toEqual(["@./src/notes.txt"]);
+    expect(prefixes).toEqual(["region  st", "./src/", "./src/no"]);
   });
 });

@@ -16,14 +16,20 @@ import {
 } from "@earendil-works/pi-tui";
 import { estimateTokens } from "../src/context.js";
 import { contextView } from "../src/context-edit.js";
-import type { AgentEvent } from "../src/events.js";
-import { type Message, requestMessages } from "../src/messages.js";
+import { type AgentEvent, isConversationRequest } from "../src/events.js";
+import { type Message, requestInput, requestMessages } from "../src/messages.js";
 import type { Provider, ToolDef } from "../src/provider.js";
 import { systemAt, systemText } from "../src/system-prompt.js";
 import { modelToolDefinitions, toolDefinitionsForRequest } from "../src/tool-definitions.js";
+import { contentBlocks } from "../src/tool-result.js";
 import { BodyBrowser } from "./body-browser.js";
 import { compareInputs, inputComparisonLines, requestSnapshot } from "./input-comparison.js";
-import { inputBlocks, receivedBlocks, recordingErrorBlock } from "./inspector-bodies.js";
+import {
+  inputBlocks,
+  nativeInputBlock,
+  receivedBlocks,
+  recordingErrorBlock,
+} from "./inspector-bodies.js";
 import {
   COMPACTION_SECTIONS,
   type CompactionRecord,
@@ -40,6 +46,7 @@ import {
   compositionRows,
   consequenceOf,
   contextActionItem,
+  contextTitle,
 } from "./inspector-composition.js";
 import {
   EVENT_FILTERS,
@@ -52,14 +59,7 @@ import {
   filteredIndices,
   projectionLines,
 } from "./inspector-events.js";
-import {
-  cacheUsageLines,
-  clock,
-  fmtTok,
-  messageTokens,
-  pctOf,
-  roleLabel,
-} from "./inspector-format.js";
+import { cacheUsageLines, clock, fmtTok, messageTokens, pctOf } from "./inspector-format.js";
 import {
   collectRequests,
   decisionLines,
@@ -68,6 +68,7 @@ import {
   listRow,
   narrowListRows,
   type RequestRecord,
+  requestUsage,
   SECTIONS,
   type Section,
   sentLines,
@@ -106,6 +107,8 @@ export type InspectorDeps = {
   providerFor: (requestIndex: number) => Provider | undefined;
   /** 当前 provider:子会话或恢复的会话在模型名相同时用它重建线路正文。 */
   currentProvider?: () => Provider | undefined;
+  /** 已知供应商身份时才能借当前适配器重建同名子模型。 */
+  currentModelLocator?: () => string;
   tools: () => ToolDef[];
   /** 可用行数(终端高度)。 */
   rows: () => number;
@@ -121,6 +124,8 @@ export type InspectorDeps = {
   onAction?: (action: ContextAction, row: CompositionRow) => void;
   /** 工作台的 system 行:明确段身份后交给宿主编辑或切换。 */
   onSection?: (target: number, section: string, action: "toggle" | "edit" | "add") => void;
+  /** 工具结果按原块下标编辑文字。 */
+  onBlock?: (target: number, block: number) => void;
   /** 工作台的 tools 行:开 /tools 选单(界面层关掉检视器再开)。 */
   onTools?: () => void;
   onClose: () => void;
@@ -170,6 +175,7 @@ export class RequestInspector implements Component {
   private lastViewport = 10;
   private sectionSelected = 0;
   private systemTarget = 0;
+  private contentBlocks = false;
   /** 运行中按了会改上下文的键:在预览区说一句,不开动作单。 */
   private busyNote: string | undefined;
   private recCache:
@@ -180,6 +186,8 @@ export class RequestInspector implements Component {
     | undefined;
   /** 已按宽度换行的分区内容缓存;键含会话与事件数,日志一变自然失效。生产级会话动辄上千事件,不能每个按键都重算。 */
   private lineCache = new Map<string, string[]>();
+  private cacheProvider: Provider | undefined;
+  private cacheModelLocator: string | undefined;
 
   constructor(private deps: InspectorDeps) {}
 
@@ -222,7 +230,7 @@ export class RequestInspector implements Component {
     return true;
   }
 
-  /** 直接进入工作台(Ctrl+E)。at = 事件下标:光标落在从它起的第一条消息上;不给就落在最后一条。 */
+  /** 按来源定位最近消息;摘要的显示位置不代表其事件顺序。不给目标则落在最后一条。 */
   showComposition(at?: number): void {
     this.mode = "composition";
     this.scroll = 0;
@@ -230,9 +238,17 @@ export class RequestInspector implements Component {
     const rows = this.workbench().rows;
     let pick = -1;
     if (at !== undefined) {
-      pick = rows.findIndex(
-        (r) => (r.kind === "message" || r.kind === "system") && r.row.event >= at,
-      );
+      let nextEvent = Number.POSITIVE_INFINITY;
+      rows.forEach((row, index) => {
+        if (
+          (row.kind === "message" || row.kind === "system") &&
+          row.row.event >= at &&
+          row.row.event < nextEvent
+        ) {
+          pick = index;
+          nextEvent = row.row.event;
+        }
+      });
     }
     if (pick < 0) {
       for (let i = rows.length - 1; i >= 0; i--) {
@@ -250,8 +266,15 @@ export class RequestInspector implements Component {
     this.sessionIndex = 0;
     this.showComposition(target);
     this.mode = "sections";
+    this.contentBlocks = false;
     this.systemTarget = target;
     this.sectionSelected = 0;
+  }
+
+  /** 工具正文复用字段清单,原块下标不随筛选改变。 */
+  showBlocks(target: number): void {
+    this.showSections(target);
+    this.contentBlocks = true;
   }
 
   composition(): ReturnType<typeof compositionRows> {
@@ -269,7 +292,7 @@ export class RequestInspector implements Component {
     const lastSent = main ? this.deps.lastSent?.() : undefined;
     const records = this.records();
     const prior =
-      records[lastIndexWhere(records, (record) => record.request.reason !== "compaction")];
+      records[lastIndexWhere(records, (record) => isConversationRequest(record.request))];
     const saved = prior
       ? this.sessions()[this.sessionIndex]?.recordingFor?.(prior.index, "input")
       : undefined;
@@ -287,7 +310,13 @@ export class RequestInspector implements Component {
       this.wbCache.len !== events.length ||
       this.wbCache.key !== key
     ) {
-      const previous = prior ? requestSnapshot(events, prior.index, saved?.input) : undefined;
+      const previous = prior
+        ? requestSnapshot(
+            events,
+            prior.index,
+            saved?.input && { origin: "recorded-input", ...saved.input },
+          )
+        : undefined;
       const wb = workbench({
         events,
         provider: main ? this.deps.currentProvider?.() : undefined,
@@ -439,18 +468,36 @@ export class RequestInspector implements Component {
             }
           : undefined;
       const comparison = compareInputs(
-        prior ? requestSnapshot(events, prior.index, priorInput, captured(priorWire)) : undefined,
-        requestSnapshot(events, rec.index, saved?.input, captured(wire)),
+        prior
+          ? requestSnapshot(
+              events,
+              prior.index,
+              priorInput && { origin: "recorded-input", ...priorInput },
+              captured(priorWire),
+            )
+          : undefined,
+        requestSnapshot(
+          events,
+          rec.index,
+          saved?.input && { origin: "recorded-input", ...saved.input },
+          captured(wire),
+        ),
       );
       this.bodyEvidence += `\n${inputComparisonLines(comparison).join("\n")}`;
     }
     const blocks =
       this.section === 3
-        ? inputBlocks(
-            saved?.input?.messages ?? requestMessages(events, rec.index),
-            systemAt(events, rec.request.body?.prefixEvents ?? rec.index),
-            previous,
-          )
+        ? (() => {
+            const input = saved?.input ?? requestInput(events, rec.index);
+            return [
+              ...(input.native ? [nativeInputBlock(input.native)] : []),
+              ...inputBlocks(
+                input.messages,
+                systemAt(events, rec.request.body?.prefixEvents ?? rec.index),
+                previous,
+              ),
+            ];
+          })()
         : receivedBlocks(rec, saved);
     if (this.section === 3 && blocks[0]) {
       const changed = rec.before.filter(
@@ -496,9 +543,9 @@ export class RequestInspector implements Component {
     const actions: ContextAction[] = [
       "view",
       ...(interactive ? view.actions : []),
-      ...(interactive ? ["fork" as const] : []),
+      ...(interactive ? ["extract" as const] : []),
     ];
-    return { view, items: actions.map((action) => contextActionItem(action, row.event)) };
+    return { view, items: actions.map((action) => contextActionItem(action)) };
   }
 
   private sections(): ReturnType<typeof contextView> {
@@ -670,6 +717,11 @@ export class RequestInspector implements Component {
         } else if (matchesKey(data, Key.end)) {
           this.messageSelected = this.workbench().rows.length - 1;
           this.moveRow(0);
+        } else if (data === "e" && row?.kind === "message") {
+          const { view } = this.contextMenu(row.row);
+          const reason = this.contextReadOnlyReason() ?? view.restrictions.edit;
+          if (reason) this.busyNote = reason;
+          else if (view.actions.includes("edit")) this.deps.onAction?.("edit", row.row);
         } else if (matchesKey(data, Key.enter) && row) this.enterRow(row);
         break;
       }
@@ -733,13 +785,17 @@ export class RequestInspector implements Component {
         else if (matchesKey(data, Key.home)) this.sectionSelected = 0;
         else if (matchesKey(data, Key.end)) this.sectionSelected = Math.max(0, n - 1);
         else if (/^[1-9]$/.test(data) && Number(data) <= n) this.sectionSelected = Number(data) - 1;
-        else if (data === "a") {
+        else if (data === "a" && !this.contentBlocks) {
           if (view.restrictions.edit) this.busyNote = view.restrictions.edit;
           else this.deps.onSection?.(this.systemTarget, "custom", "add");
         } else if (matchesKey(data, Key.enter) || data === "e") {
           const section = view.fields[this.sectionSelected];
-          const reason = view.restrictions[data === "e" ? "edit" : "toggle-section"];
+          const reason = this.contentBlocks
+            ? (section?.readOnlyReason ?? view.restrictions.edit)
+            : view.restrictions[data === "e" ? "edit" : "toggle-section"];
           if (reason) this.busyNote = reason;
+          else if (this.contentBlocks && section?.block !== undefined)
+            this.deps.onBlock?.(this.systemTarget, section.block);
           else if (section?.section)
             this.deps.onSection?.(
               this.systemTarget,
@@ -837,6 +893,7 @@ export class RequestInspector implements Component {
           return;
         }
         this.mode = "sections";
+        this.contentBlocks = false;
         this.systemTarget = row.row.event;
         this.sectionSelected = 0;
         this.busyNote = undefined;
@@ -865,7 +922,12 @@ export class RequestInspector implements Component {
     if (this.sessionIndex === 0) return this.deps.providerFor(requestIndex);
     const e = this.events()[requestIndex];
     const cur = this.deps.currentProvider?.();
-    return e?.type === "request" && cur && e.model === cur.model ? cur : undefined;
+    return e?.type === "request" &&
+      cur &&
+      e.model === cur.model &&
+      (!e.provider || this.deps.currentModelLocator?.() === `${e.provider}/${e.model}`)
+      ? cur
+      : undefined;
   }
 
   /** 当前分区的完整内容行(未按视口裁切),测试与预览用。 */
@@ -875,7 +937,8 @@ export class RequestInspector implements Component {
       rec.index,
       section === 4 || section === 5 ? "wire" : section === 1 ? "summary" : "input",
     );
-    const messages = recording?.input?.messages ?? requestMessages(events, rec.index);
+    const input = recording?.input ?? requestInput(events, rec.index);
+    const messages = input.messages;
     const defs = recording?.input?.tools ?? toolDefinitionsForRequest(events, rec.index);
     const missing = rec.request.tools.filter((name) => !defs?.some((d) => d.name === name));
     const previous = this.records()[rec.n - 2];
@@ -896,6 +959,17 @@ export class RequestInspector implements Component {
         const prompt = systemAt(events, rec.request.body?.prefixEvents ?? rec.index);
         return [
           ...(recording?.error ? [c.zhu(recording.error)] : []),
+          ...(input.native
+            ? [
+                c.jin(
+                  `Native window · ${input.native.output.length} items · complete JSON in 5 HTTP body`,
+                ),
+                ...JSON.stringify(input.native, null, 2)
+                  .split("\n")
+                  .map((line) => c.ink(visibleSourceText(line))),
+                "",
+              ]
+            : []),
           ...sentLines(messages, false, prompt, prior, Boolean(recording?.input)),
         ];
       }
@@ -904,12 +978,17 @@ export class RequestInspector implements Component {
       case 5:
         return wireLines(
           this.providerFor(rec.index),
-          messages,
+          input,
           defs,
           rec.request.effort,
           recording,
           missing,
           rec.request.maxTokens,
+          rec.request.operation === "compact"
+            ? "compact"
+            : !isConversationRequest(rec.request)
+              ? "summary"
+              : undefined,
         );
       case 6:
         return []; // 正文浏览器负责此分区。
@@ -958,6 +1037,14 @@ export class RequestInspector implements Component {
   }
 
   render(width: number): string[] {
+    const provider = this.deps.currentProvider?.();
+    const locator = this.deps.currentModelLocator?.();
+    if (provider !== this.cacheProvider || locator !== this.cacheModelLocator) {
+      this.lineCache.clear();
+      this.wbCache = undefined;
+      this.cacheProvider = provider;
+      this.cacheModelLocator = locator;
+    }
     const w = Math.max(20, width);
     const inner = w - 2;
     const rows = Math.max(8, this.deps.rows());
@@ -1183,14 +1270,26 @@ export class RequestInspector implements Component {
       const wb = this.workbench();
       const hasImages = wb.rows.some(
         (r) =>
-          r.kind === "message" && r.row.message.role === "user" && !!r.row.message.images?.length,
+          r.kind === "message" &&
+          (r.row.message.role === "user"
+            ? !!r.row.message.images?.length
+            : r.row.message.role === "tool" &&
+              contentBlocks(r.row.message.content).some((block) => block.type === "image")),
       );
       const main = events === this.deps.events();
       const window = main ? this.deps.contextWindow?.() : undefined;
-      const size = `≈${fmtTok(wb.total)}${hasImages ? " text tok" : " tok"}${window ? ` of ${fmtTok(window)} · ${pctOf(wb.total, window)}${hasImages ? " text only" : ""}` : ""}`;
+      const native = wb.rows.some((row) => {
+        const event = row.kind === "covered" ? events[row.compaction] : undefined;
+        return event?.type === "compaction" && Boolean(event.native);
+      });
+      const size = native
+        ? wb.size.basis === "unknown"
+          ? "Native context size unknown"
+          : `Context ~${fmtTok(wb.size.tokens)}${window ? ` of ${fmtTok(window)}` : ""} · usage-calibrated`
+        : `≈${fmtTok(wb.total)}${hasImages ? " text tok" : " tok"}${window ? ` of ${fmtTok(window)} · ${pctOf(wb.total, window)}${hasImages ? " text only" : ""}` : ""}`;
       const row = this.selectedRow();
       const reason = this.busyNote ?? this.contextReadOnlyReason();
-      let action = "Enter actions";
+      let action = row?.kind === "message" && !reason ? "e edit · Enter actions" : "Enter actions";
       switch (row?.kind) {
         case "system":
           action = reason ? "Enter view" : "Enter sections";
@@ -1272,11 +1371,11 @@ export class RequestInspector implements Component {
           ),
         ),
         pad(c.faint("Images, opaque blocks and provider framing are not estimated")),
-        pad(c.faint("⋯ Log rows explain event gaps; not extra input")),
+        pad(c.faint("⋯ Log records are grouped separately; not extra input")),
         ...(sessionLine ? [pad(sessionLine)] : []),
       ].slice(0, headLimit);
       const last = this.records().at(-1);
-      const measured = last?.response?.usage ?? last?.compaction?.usage;
+      const measured = last && requestUsage(last);
       const stats = last
         ? [
             measured
@@ -1348,7 +1447,7 @@ export class RequestInspector implements Component {
       this.actionSelected = items[sel]?.action ?? "view";
       const m = r.message;
       const edited = view.fields.some((field) => field.edited);
-      const title = `${c.bold(c.ink(`#${r.event} ${roleLabel(m)}`))}  ${c.soft(`≈${messageTokens(m)} tok${edited ? ` · ${c.jin("edited")}` : ""}${r.stages.includes("unknown-result") ? " · result unknown" : ""}`)}`;
+      const title = `${c.bold(c.ink(truncateToWidth(contextTitle(r), Math.max(12, inner - 30), "…")))}  ${c.soft(`≈${messageTokens(m)} tok${edited ? ` · ${c.jin("edited")}` : ""}${r.stages.includes("unknown-result") ? " · result unknown" : ""}`)}`;
       const head = rows < 12 ? [pad(title), pad(rule)] : [pad(title), focusLine, pad(rule)];
       const chosen = items[sel] as ActionItem;
       const foot = [
@@ -1405,7 +1504,7 @@ export class RequestInspector implements Component {
         return this.render(width);
       }
       const crows = this.composition().rows;
-      const title = `${c.bold(c.ink(`#${r.event} ${roleLabel(r.message)}`))}  ${c.faint(`message ${r.i} of ${crows.length}`)}`;
+      const title = `${c.bold(c.ink(truncateToWidth(contextTitle(r), Math.max(12, inner - 24), "…")))}  ${c.faint(`message ${r.i} of ${crows.length}`)}`;
       const head = [pad(title), focusLine, pad(rule)];
       const content = this.cached(cacheKey(`message:${r.event}:${r.i}`), () =>
         compositionLines(events, r).flatMap((l) => wrapTextWithAnsi(l, inner)),
@@ -1423,13 +1522,16 @@ export class RequestInspector implements Component {
     if (this.mode === "sections") {
       const view = this.sections();
       const list = view.fields;
-      const total = estimateTokens(systemText(systemAt(events)));
-      const title = `${c.bold(c.ink("System prompt"))}  ${c.soft(`${list.length} sections · ≈${total} text tok`)}`;
+      const title = this.contentBlocks
+        ? `${c.bold(c.ink("Content blocks"))}  ${c.soft(`event #${this.systemTarget} · ${list.length} blocks`)}`
+        : `${c.bold(c.ink("System prompt"))}  ${c.soft(`${list.length} sections · ≈${estimateTokens(systemText(systemAt(events)))} text tok`)}`;
       const head = [pad(title), focusLine, pad(rule)];
       const foot = [
         pad(rule),
         ...controls(
-          `Enter toggle · e edit text · a ${list.some((section) => section.section === "custom") ? "edit" : "add"} custom · Esc back · ↑↓ or 1–9 choose · PgUp/PgDn page`,
+          this.contentBlocks
+            ? "Enter / e edit selected text block · images read-only · Esc back · ↑↓ choose"
+            : `Enter toggle · e edit text · a ${list.some((section) => section.section === "custom") ? "edit" : "add"} custom · Esc back · ↑↓ or 1–9 choose · PgUp/PgDn page`,
         ),
       ];
       const reason = this.busyNote ?? this.contextReadOnlyReason();
@@ -1437,7 +1539,9 @@ export class RequestInspector implements Component {
         reason
           ? c.jin(reason)
           : c.faint(
-              "Changes this session's next input · /edit N system <section-id> edits a section",
+              this.contentBlocks
+                ? "Changes only the selected text block. Images and other blocks stay in place."
+                : "Changes this session's next input · /edit N system <section-id> edits a section",
             ),
         inner,
       ).map(pad);
@@ -1449,22 +1553,28 @@ export class RequestInspector implements Component {
       const body: string[] = [];
       list.slice(offset, offset + viewport).forEach((section, k) => {
         const i = offset + k;
-        const tok = estimateTokens(section.current);
         const first =
+          section.preview ??
           section.current
             .split("\n")
             .find((line) => line.trim())
             ?.trim() ??
           section.source ??
           "";
-        const state = section.enabled ? "on " : "off";
-        const label = `${section.name ?? section.section} [${section.section}]`;
-        const line = `${i + 1}  ${label.padEnd(28)} ${state}  ${`≈${tok}`.padStart(6)}   ${truncateToWidth(first, Math.max(10, inner - 50), "…")}`;
+        let line: string;
+        if (this.contentBlocks) {
+          line = `${i + 1}  ${section.name} · ${section.readOnlyReason ? "read-only" : "editable"} · ${truncateToWidth(first, Math.max(1, inner - 29), "…")}`;
+        } else {
+          const tok = estimateTokens(section.current);
+          const state = section.enabled ? "on " : "off";
+          const label = `${section.name ?? section.section} [${section.section}]`;
+          line = `${i + 1}  ${label.padEnd(28)} ${state}  ${`≈${tok}`.padStart(6)}   ${truncateToWidth(first, Math.max(10, inner - 50), "…")}`;
+        }
         body.push(
           pad(
             i === this.sectionSelected
               ? `  ${selectedText(`${G.cursor} ${line}`)}`
-              : `    ${section.enabled ? c.soft(line) : c.faint(line)}`,
+              : `    ${(this.contentBlocks ? !section.readOnlyReason : section.enabled) ? c.soft(line) : c.faint(line)}`,
           ),
         );
       });
@@ -1478,7 +1588,7 @@ export class RequestInspector implements Component {
         this.mode = "composition";
         return this.render(width);
       }
-      const title = `${c.bold(c.ink(`Covered #${row.from}–#${row.upTo - 1}`))}  ${c.soft(`${row.count} messages · ≈${fmtTok(row.tok)} tok`)}  ${c.faint(`replaced by the summary #${row.summary}`)}`;
+      const title = `${c.bold(c.ink("Earlier context"))}  ${c.soft(`${row.count} messages · ≈${fmtTok(row.tok)} tok`)}  ${c.faint("originals kept after compaction")}`;
       const head = [pad(title), focusLine, pad(rule)];
       const content = this.cached(cacheKey(`covered:${row.from}:${row.upTo}`), () =>
         coveredLines(events, row).flatMap((l) => wrapTextWithAnsi(l, inner)),
@@ -1544,7 +1654,7 @@ export class RequestInspector implements Component {
       const evidence = wrapTextWithAnsi(c.soft(context), inner).map(pad);
       const cache =
         this.section === 3
-          ? cacheUsageLines(rec.response?.usage ?? rec.compaction?.usage, inner)
+          ? cacheUsageLines(requestUsage(rec), inner)
               .flatMap((line) => wrapTextWithAnsi(c.soft(line), inner))
               .map(pad)
           : [];
@@ -1591,7 +1701,11 @@ export class RequestInspector implements Component {
       this.sectionLines(rec, this.section).flatMap((l) => wrapTextWithAnsi(l, inner));
     // 旁路流在请求完成前持续变化,不一定追加内核事件。仅正在查看的实录分区跳过缓存。
     const streaming =
-      !rec.response && !rec.error && !rec.compaction && [1, 4, 5, 6].includes(this.section);
+      !rec.response &&
+      !rec.error &&
+      !rec.usage &&
+      !rec.compaction &&
+      [1, 4, 5, 6].includes(this.section);
     const content = streaming
       ? build()
       : this.cached(cacheKey(`detail:${rec.index}:${this.section}`), build);

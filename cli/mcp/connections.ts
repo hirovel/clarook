@@ -3,7 +3,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { now } from "../../src/events.js";
 import type { EventLog } from "../../src/log.js";
 import type { McpEvent, McpServerStatus } from "./bridge.js";
-import { McpClient, type McpClientOptions, type McpToolDef } from "./client.js";
+import {
+  type McpCapabilities,
+  McpClient,
+  type McpClientOptions,
+  type McpToolDef,
+} from "./client.js";
 import type { McpConfig, ResolvedServer } from "./config.js";
 
 export type ConnectionOptions = {
@@ -17,14 +22,17 @@ export class Connection {
   readonly status: McpServerStatus;
   readonly client: McpClient;
   definitions: McpToolDef[] = [];
+  capabilities: McpCapabilities = {};
   readonly listeners = new Set<() => void>();
   references = 0;
   private active: { log: EventLog; owner: object } | undefined;
+  private readonly owners = new Map<object, EventLog>();
   private readonly scope = new AsyncLocalStorage<EventLog>();
   private readonly requests = new Map<number | string, EventLog>();
   private closing: Promise<void> | undefined;
   private refreshing = false;
   private refreshAgain = false;
+  private preparationCancelled = false;
 
   constructor(
     readonly key: string,
@@ -34,7 +42,7 @@ export class Connection {
     this.active = { log: opts.log, owner: this };
     this.status = {
       name: server.name,
-      phase: "failed",
+      phase: "starting",
       transport: server.config.url ? "http" : "stdio",
       toolCount: 0,
       ms: 0,
@@ -94,7 +102,8 @@ export class Connection {
       onRequestSettled: (id) => this.requests.delete(id),
       onLog: (line) => this.emit({ kind: "log", server: server.name, line }),
       onNotification: (method) => {
-        if (method === "notifications/tools/list_changed") void this.refreshTools();
+        if (method === "notifications/tools/list_changed" && this.capabilities.tools)
+          void this.refreshTools();
       },
       onExit: (code, signal) => {
         if (this.status.phase !== "ready") return;
@@ -124,11 +133,23 @@ export class Connection {
 
   /** 激活归属是 bridge 生命周期;同一日志的新旧 bridge 不能互相解除。 */
   activate(owner: object, log: EventLog): void {
+    this.owners.delete(owner);
+    this.owners.set(owner, log);
     this.active = { owner, log };
   }
 
   deactivate(owner: object): void {
-    if (this.active?.owner === owner) this.active = undefined;
+    this.owners.delete(owner);
+    if (this.active?.owner !== owner) return;
+    const last = [...this.owners].at(-1);
+    this.active = last ? { owner: last[0], log: last[1] } : undefined;
+  }
+
+  /** 尚未接纳的准备取消后,迟到响应与stderr都不能再写入退休scope。 */
+  cancelPreparation(): void {
+    this.preparationCancelled = true;
+    this.active = undefined;
+    this.requests.clear();
   }
 
   emit(event: McpEvent, log = this.active?.log): void {
@@ -137,6 +158,7 @@ export class Connection {
   }
 
   async connect(): Promise<void> {
+    if (this.preparationCancelled) throw new Error("MCP connection preparation cancelled");
     const started = Date.now();
     const { name, config, missing } = this.server;
     this.emit({
@@ -150,13 +172,17 @@ export class Connection {
       if (!config.url && !config.command)
         throw new Error("server needs either command (stdio) or url (http)");
       const info = await this.client.connect(config.startupTimeoutMs ?? 10000);
-      this.definitions = await this.client.listTools();
+      if (this.preparationCancelled) throw new Error("MCP connection preparation cancelled");
+      this.capabilities = info.capabilities ?? {};
+      this.definitions = this.capabilities.tools ? await this.client.listTools() : [];
+      if (this.preparationCancelled) throw new Error("MCP connection preparation cancelled");
       Object.assign(this.status, info, {
         phase: "ready",
         toolCount: this.definitions.length,
         ms: Date.now() - started,
       });
     } catch (error) {
+      this.status.phase = "failed";
       this.status.error = (error as Error).message;
       this.status.ms = Date.now() - started;
       this.emit({
@@ -167,14 +193,6 @@ export class Connection {
         error: this.status.error,
         ms: this.status.ms,
       });
-      try {
-        await this.close();
-      } catch (cleanupError) {
-        throw new AggregateError(
-          [error, cleanupError],
-          `mcp ${name}: initialization and cleanup both failed: ${(error as Error).message}; ${(cleanupError as Error).message}`,
-        );
-      }
       throw error;
     }
   }
@@ -209,49 +227,97 @@ export class Connection {
     return this.scope.run(log, () => this.client.callTool(name, args, { signal, timeoutMs }));
   }
 
+  listResources(log: EventLog, cursor: string | undefined, signal: AbortSignal, timeoutMs: number) {
+    return this.scope.run(log, () => this.client.listResources(cursor, { signal, timeoutMs }));
+  }
+
+  listResourceTemplates(
+    log: EventLog,
+    cursor: string | undefined,
+    signal: AbortSignal,
+    timeoutMs: number,
+  ) {
+    return this.scope.run(log, () =>
+      this.client.listResourceTemplates(cursor, { signal, timeoutMs }),
+    );
+  }
+
+  readResource(log: EventLog, uri: string, signal: AbortSignal, timeoutMs: number) {
+    return this.scope.run(log, () => this.client.readResource(uri, { signal, timeoutMs }));
+  }
+
   close(): Promise<void> {
-    this.closing ??= (async () => {
-      await this.client.close();
-      this.status.phase = "closed";
-      delete this.status.error;
-      this.requests.clear();
-      this.active = undefined;
-      this.listeners.clear();
-    })().catch((error) => {
-      this.status.phase = "failed";
-      this.status.error = `cleanup failed: ${(error as Error).message}`;
-      this.requests.clear();
-      this.active = undefined;
-      this.listeners.clear();
-      this.closing = undefined;
-      throw error;
-    });
+    // 引用已由调用方同步释放；先持有关闭操作，再进入客户端回调。
+    this.closing ??= Promise.resolve()
+      .then(async () => {
+        await this.client.close();
+        this.status.phase = "closed";
+        delete this.status.error;
+        this.requests.clear();
+        this.active = undefined;
+        this.owners.clear();
+        this.listeners.clear();
+      })
+      .catch((error) => {
+        this.status.phase = "failed";
+        this.status.error = `cleanup failed: ${(error as Error).message}`;
+        this.requests.clear();
+        this.active = undefined;
+        this.owners.clear();
+        this.listeners.clear();
+        this.closing = undefined;
+        throw error;
+      });
     return this.closing;
   }
 }
 
-/** 仅缓存仍被会话持有的连接;未激活的候选会话也持有引用,可以安全回滚。 */
+function canonical(value: unknown): unknown {
+  return Array.isArray(value)
+    ? value.map(canonical)
+    : value && typeof value === "object"
+      ? Object.fromEntries(
+          Object.entries(value)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([key, item]) => [key, canonical(item)]),
+        )
+      : value;
+}
+
+/** 比较有效定义,不把对象键顺序当作连接变化。 */
+export function mcpServerKey(server: ResolvedServer): string {
+  const { toolExposure, ...config } = server.config;
+  return JSON.stringify(
+    canonical({
+      name: server.name,
+      config,
+      ...(toolExposure && { toolExposure: Object.entries(toolExposure) }),
+    }),
+  );
+}
+
+/** 池持有opening与清理失败的引用;ready才可借出,归零后只保留清理责任。 */
 export class McpConnections {
   private readonly entries = new Set<Connection>();
+  private readonly opening = new Set<Promise<unknown>>();
   private closed = false;
-  async acquire(server: ResolvedServer, opts: ConnectionOptions, reconnect = false) {
+
+  acquire(
+    server: ResolvedServer,
+    opts: ConnectionOptions,
+    reconnect = false,
+    signal?: AbortSignal,
+  ) {
     if (this.closed) throw new Error("MCP connections are closed");
+    signal?.throwIfAborted();
     const {
       enabledTools: _enabled,
       disabledTools: _disabled,
       required: _required,
+      exposure: _exposure,
+      toolExposure: _toolExposure,
       ...identity
     } = server.config;
-    const canonical = (value: unknown): unknown =>
-      Array.isArray(value)
-        ? value.map(canonical)
-        : value && typeof value === "object"
-          ? Object.fromEntries(
-              Object.entries(value)
-                .sort(([a], [b]) => a.localeCompare(b))
-                .map(([k, v]) => [k, canonical(v)]),
-            )
-          : value;
     const key = JSON.stringify(
       canonical({
         name: server.name,
@@ -261,42 +327,48 @@ export class McpConnections {
         clientVersion: opts.clientVersion,
       }),
     );
-    // 归零对象仍由池持有以便重试清理,但不能再次借出。
     const existing =
       !reconnect &&
       [...this.entries].find(
-        (c) => c.key === key && c.references > 0 && c.status.phase === "ready",
+        (connection) =>
+          connection.key === key &&
+          connection.references > 0 &&
+          connection.status.phase === "ready",
       );
     if (existing) {
       existing.references++;
-      return { connection: existing, reused: true };
+      return { connection: existing, reused: true, ready: Promise.resolve() };
     }
     const connection = new Connection(key, server, opts);
-    try {
-      await connection.connect();
-    } catch (error) {
-      if (connection.status.phase !== "closed") this.entries.add(connection);
-      throw error;
-    }
-    if (this.closed) {
-      try {
-        await connection.close();
-      } catch (error) {
-        this.entries.add(connection);
-        throw new AggregateError(
-          [new Error("MCP connections closed during preparation"), error],
-          `MCP connections closed during preparation; cleanup failed: ${(error as Error).message}`,
-        );
-      }
-      throw new Error("MCP connections closed during preparation");
-    }
     connection.references = 1;
     this.entries.add(connection);
-    return { connection, reused: false };
+    // holder先拿到lease再开始准备;失败与取消的清理仍归这个holder释放。
+    const cancel = () => {
+      connection.cancelPreparation();
+      void connection.close().catch(() => {});
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
+    const ready = Promise.resolve().then(async () => {
+      try {
+        await connection.connect();
+        if (this.closed || signal?.aborted) {
+          connection.cancelPreparation();
+          throw new Error("MCP connection preparation cancelled");
+        }
+      } finally {
+        signal?.removeEventListener("abort", cancel);
+      }
+    });
+    this.opening.add(ready);
+    void ready.then(
+      () => this.opening.delete(ready),
+      () => this.opening.delete(ready),
+    );
+    return { connection, reused: false, ready };
   }
 
   async release(connection: Connection): Promise<void> {
-    connection.references--;
+    connection.references = Math.max(0, connection.references - 1);
     if (connection.references > 0) return;
     await connection.close();
     this.entries.delete(connection);
@@ -305,11 +377,16 @@ export class McpConnections {
   async close(): Promise<void> {
     this.closed = true;
     const entries = [...this.entries];
-    const results = await Promise.allSettled(entries.map((c) => c.close()));
+    for (const connection of entries)
+      if (connection.status.phase === "starting") connection.cancelPreparation();
+    const results = await Promise.allSettled(entries.map((connection) => connection.close()));
+    await Promise.allSettled([...this.opening]);
     results.forEach((result, index) => {
       if (result.status === "fulfilled") this.entries.delete(entries[index] as Connection);
     });
-    const errors = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
+    const errors = results.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
     if (errors.length) throw new AggregateError(errors, "MCP connection cleanup failed");
   }
 }

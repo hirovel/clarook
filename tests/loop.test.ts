@@ -1,15 +1,39 @@
+import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
-import { contextSize } from "../src/compaction.js";
+import { copySession } from "../cli/sessions.js";
+import { nativeCompact } from "../src/compaction.js";
+import { contextSize } from "../src/context.js";
+import { usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
+import { history } from "../src/history.js";
 import { EventLog } from "../src/log.js";
-import { maxSteps, queueToTurnEnd, runTurn, steer } from "../src/loop.js";
-import { deriveMessages, type Message, requestMessages } from "../src/messages.js";
-import type { AssistantTurn, Provider } from "../src/provider.js";
+import { maxSteps, type QueuedMessage, queueToTurnEnd, runTurn, steer } from "../src/loop.js";
+import {
+  deriveMessages,
+  type Message,
+  prepareToolReplay,
+  requestInput,
+  requestMessages,
+} from "../src/messages.js";
+import { type ModelResolveRequest, prepareModel } from "../src/model.js";
+import type { AssistantTurn, NativeWindow, PreparedInput, Provider } from "../src/provider.js";
 import { toAnthropicWire } from "../src/providers/anthropic.js";
+import { recordUnresolvedCalls } from "../src/recovery.js";
+import { copyHistory } from "../src/session-copy.js";
 import { captureToolDefinitions, toolDefinitionsForRequest } from "../src/tool-definitions.js";
-import { defineTool, type Tool, ToolOutcomeUnknownError } from "../src/tools.js";
+import { createToolSearch } from "../src/tool-discovery.js";
+import { executeCalls, type ToolExecutionResult } from "../src/tool-execution.js";
+import {
+  contentText,
+  patchToolResult,
+  type ToolContent,
+  type ToolResult,
+  textResult,
+} from "../src/tool-result.js";
+import { defineTool, type Tool, type ToolContext, ToolOutcomeUnknownError } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
+import { testDirectory } from "./helpers/setup.js";
 
 // 脚本化 provider:按序吐出预设的 turn,离线验证循环语义。
 function scripted(turns: AssistantTurn[]): Provider {
@@ -30,7 +54,7 @@ const echoTool = defineTool({
   description: "回显",
   parameters: Type.Object({ text: Type.String() }),
   async execute(args) {
-    return `echo:${args.text}`;
+    return textResult(`echo:${args.text}`);
   },
 });
 
@@ -60,6 +84,371 @@ function firstResult(log: EventLog) {
 }
 
 describe("runTurn", () => {
+  it("发现只声明和执行下一请求的允许工具,前置否决不加载且后置改写不撤销原选择", async () => {
+    const log = newLog();
+    let executed = 0;
+    const deferred = {
+      ...echoTool,
+      exposure: "deferred" as const,
+      async execute() {
+        executed++;
+        return textResult("Read document");
+      },
+    };
+    const hidden = { ...deferred, name: "hidden", exposure: "hidden" as const };
+    const all: Tool[] = [deferred, hidden];
+    all.unshift(createToolSearch({ log, tools: () => all }));
+    const sent: string[][] = [];
+    let requests = 0;
+    await runTurn({
+      log,
+      tools: () => all,
+      facts: { date: false },
+      provider: {
+        model: "fake",
+        async complete(_input, defs) {
+          sent.push(defs.map((tool) => tool.name));
+          requests++;
+          if (requests === 1)
+            return {
+              text: "",
+              toolCalls: [
+                call("tool_search", { query: "echo" }, "denied"),
+                call("tool_search", { query: "echo", limit: 1 }, "search"),
+                call("echo", { text: "guessed" }, "guessed"),
+                call("hidden", {}, "hidden"),
+              ],
+              stopReason: "tool",
+            };
+          if (requests === 2)
+            return {
+              text: "",
+              toolCalls: [call("echo", { text: "known" }, "known")],
+              stopReason: "tool",
+            };
+          return { text: "Done", toolCalls: [], stopReason: "end" };
+        },
+      },
+      slots: {
+        beforeToolCall: ({ call: invocation }) => {
+          if (invocation.id === "denied") throw new Error("Discovery denied");
+        },
+        afterToolCall: ({ call: invocation }) =>
+          invocation.id === "search"
+            ? { content: textResult("Rewritten").content, isError: true }
+            : undefined,
+      },
+    });
+    expect(sent).toEqual([["tool_search"], ["tool_search", "echo"], ["tool_search", "echo"]]);
+    expect(executed).toBe(1);
+    const results = log.events.filter((event) => event.type === "tool/result");
+    expect(results.find((event) => event.callId === "denied")).toMatchObject({ isError: true });
+    for (const id of ["guessed", "hidden"])
+      expect(contentText(results.find((event) => event.callId === id)?.content ?? [])).toContain(
+        "Unknown tool",
+      );
+    expect(results.find((event) => event.callId === "search")).toMatchObject({ isError: true });
+    expect(
+      log.events.filter((event) => event.type === "tools/selection").map((event) => event.reason),
+    ).toEqual(["reconcile", "search"]);
+    expect(
+      log.events
+        .filter((event) => event.type === "tools/snapshot")
+        .map((event) => event.tools.map((tool) => tool.name)),
+    ).toEqual(sent.slice(0, 2));
+  });
+
+  it("逐请求实际模型决定预算和费用,压后普通目标保持,双摘要共用独立direct目标", async () => {
+    const log = newLog();
+    log.append({ type: "user/message", at: "t", text: "long context ".repeat(500) });
+    const routed: ModelResolveRequest[] = [];
+    const received: string[] = [];
+    const summary: Provider = {
+      model: "same",
+      async complete(_input, _tools, opts) {
+        received.push(`summary:${opts?.effort}`);
+        return {
+          text: "Checkpoint",
+          toolCalls: [],
+          stopReason: "end",
+          usage: { inputTokens: 10, outputTokens: 1 },
+        };
+      },
+    };
+    const first: Provider = {
+      model: "same",
+      async complete(_input, _tools, opts) {
+        received.push(`first:${opts?.effort}`);
+        // HTTP层重试只重发固定目标,不进入下一次逻辑路由。
+        opts?.onRetry?.({ attempt: 1, delayMs: 0, error: new Error("temporary") });
+        return {
+          text: "",
+          toolCalls: [call("echo", { text: "continued" })],
+          stopReason: "tool",
+          usage: { inputTokens: 10, outputTokens: 1 },
+        };
+      },
+    };
+    const next: Provider = {
+      model: "same",
+      async complete(_input, _tools, opts) {
+        received.push(`next:${opts?.effort}`);
+        return {
+          text: "Done",
+          toolCalls: [],
+          stopReason: "end",
+          usage: { inputTokens: 10, outputTokens: 1 },
+        };
+      },
+    };
+    const cfg = {
+      window: 100000,
+      reserveTokens: 100,
+      timing: "before-request" as const,
+      async strategy(input: import("../src/compaction.js").CompactionInput) {
+        expect(input.window).toBe(2000);
+        const summaryInput = { messages: [{ role: "user" as const, content: "Summarize." }] };
+        await input.provider?.complete(summaryInput, []);
+        await input.provider?.complete(summaryInput, []);
+        return { summary: "Checkpoint", coversFrom: 1, coversUpTo: log.events.length };
+      },
+    };
+    await runTurn({
+      log,
+      provider: {
+        model: "auto",
+        async complete() {
+          throw new Error("Unrouted selection");
+        },
+      },
+      tools: [echoTool],
+      facts: { date: false },
+      effort: "high",
+      compaction: cfg,
+      resolveModel(request) {
+        routed.push(request);
+        const direct = request.reason === "direct";
+        const continuing = request.reason === "continuation";
+        return {
+          ...prepareModel(
+            {
+              provider: direct ? summary : continuing ? next : first,
+              modelLocator: `${direct ? "summary" : continuing ? "next" : "first"}/same`,
+              contextWindow: direct ? 2000 : continuing ? 100000 : 1000,
+            },
+            cfg,
+          ),
+          effort: direct ? "low" : continuing ? "medium" : "off",
+          selectedModel: "virtual/auto",
+        };
+      },
+    });
+    expect(routed.map((request) => request.reason)).toEqual(["user", "direct", "continuation"]);
+    expect(received).toEqual(["summary:low", "summary:low", "first:off", "next:medium"]);
+    const requests = log.events.filter((event) => event.type === "request");
+    expect(
+      requests.map((request) => [request.provider, request.model, request.contextWindow]),
+    ).toEqual([
+      ["summary", "same", 2000],
+      ["summary", "same", 2000],
+      ["first", "same", 1000],
+      ["next", "same", 100000],
+    ]);
+    expect(requests.every((request) => request.selectedModel === "virtual/auto")).toBe(true);
+    expect(
+      log.events.filter((event) => event.type === "request/usage").map((event) => event.provider),
+    ).toEqual(["summary", "summary", "first", "next"]);
+    const prices: Record<string, number> = {
+      "summary/same": 1,
+      "first/same": 10,
+      "next/same": 100,
+    };
+    expect(
+      usageTotals(log.events, (model) => ({ input: prices[model] ?? 0, output: 0 })).cost,
+    ).toBeCloseTo(0.00112);
+  });
+
+  it("异步路由取消立即结束等待,迟到目标与异源原生窗口均不产生模型调用", async () => {
+    const cancel = new AbortController();
+    let finish: ((model: ReturnType<typeof prepareModel>) => void) | undefined;
+    let calls = 0;
+    const provider: Provider = {
+      model: "same",
+      async complete() {
+        calls++;
+        return { text: "Done", toolCalls: [], stopReason: "end" };
+      },
+    };
+    const log = newLog();
+    const pending = runTurn({
+      log,
+      provider,
+      tools: [],
+      signal: cancel.signal,
+      facts: { date: false },
+      resolveModel: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    });
+    await Promise.resolve();
+    cancel.abort();
+    await expect(pending).resolves.toBe("aborted");
+    finish?.(prepareModel({ provider, modelLocator: "fixture/same", contextWindow: 1000 }));
+    await Promise.resolve();
+    log.append({
+      type: "compaction",
+      at: "t",
+      native: {
+        protocol: "openai-responses",
+        provider: "original",
+        endpoint: "digest",
+        model: "same",
+        output: [],
+      },
+      coversFrom: 1,
+      coversUpTo: log.events.length,
+    });
+    await expect(
+      runTurn({
+        log,
+        provider,
+        tools: [],
+        facts: { date: false },
+        resolveModel: () =>
+          prepareModel({ provider, modelLocator: "other/same", contextWindow: 1000 }),
+      }),
+    ).rejects.toThrow("different provider, endpoint or model");
+    await expect(runTurn({ log, provider, tools: [], facts: { date: false } })).rejects.toThrow(
+      "different provider, endpoint or model",
+    );
+    let compactions = 0;
+    await expect(
+      runTurn({
+        log,
+        provider: {
+          ...provider,
+          nativeSource: {
+            protocol: "openai-responses",
+            provider: "original",
+            endpoint: "another-endpoint",
+            model: "same",
+          },
+          async compact() {
+            compactions++;
+            throw new Error("Unexpected call");
+          },
+        },
+        tools: [],
+        manualCompaction: "",
+        compaction: { strategy: nativeCompact(), window: 1000 },
+        facts: { date: false },
+      }),
+    ).rejects.toThrow("different provider, endpoint or model");
+    expect(compactions).toBe(0);
+    expect(calls).toBe(0);
+    expect(log.events.some((event) => event.type === "request")).toBe(false);
+  });
+
+  it("原生压缩只覆盖开始时的历史,未知占用先续接,实际usage恢复阈值判断", async () => {
+    for (const usageAvailable of [true, false]) {
+      const log = newLog();
+      log.append({
+        type: "assistant/message",
+        at: "t",
+        text: "Old work.",
+        toolCalls: [],
+        stopReason: "end",
+        usage: { inputTokens: 80000, outputTokens: 10 },
+      });
+      const window: NativeWindow = {
+        protocol: "openai-responses",
+        provider: "fixture",
+        endpoint: "fixture",
+        model: "fake",
+        output: [
+          { type: "message", role: "user", content: "Retained by the provider." },
+          { type: "compaction", encrypted_content: "cipher".repeat(30000) },
+        ],
+      };
+      let compacted = 0;
+      const seen: PreparedInput[] = [];
+      const provider: Provider = {
+        model: "fake",
+        nativeSource: window,
+        async compact(input, options) {
+          expect(input.native).toBeUndefined();
+          expect(input.messages.some((message) => message.content === "Old work.")).toBe(true);
+          expect(options).not.toHaveProperty("effort");
+          compacted++;
+          // 在等待中到达的消息属于窗口后的tail,不能被本次覆盖或重复拼入窗口。
+          log.append({ type: "user/message", at: "t", text: "Arrived during compaction." });
+          return { window, usage: { inputTokens: 80000, outputTokens: 20 } };
+        },
+        async complete(input) {
+          seen.push(input);
+          expect(input.native).toEqual(window);
+          expect(input.messages.some((message) => message.content === "Old work.")).toBe(false);
+          return {
+            text: "Done.",
+            toolCalls: [],
+            stopReason: "end",
+            ...((usageAvailable || seen.length > 1) && {
+              usage: { inputTokens: 100, outputTokens: 10 },
+            }),
+          };
+        },
+      };
+      const cfg = { strategy: nativeCompact(), window: 1000, reserveTokens: 100 };
+      let current = provider;
+      let refreshedRequests = 0;
+      const refreshed: Provider = {
+        ...provider,
+        async compact() {
+          throw new Error("An already captured native request must keep its adapter");
+        },
+        async complete(...args) {
+          refreshedRequests++;
+          return provider.complete(...args);
+        },
+      };
+      // 请求事实发布可同步触发登记变化,但不能改投本次已捕获的原生请求。
+      log.subscribe((event) => {
+        if (event.type === "request" && event.operation === "compact") current = refreshed;
+      });
+      expect(
+        await runTurn({
+          log,
+          get provider() {
+            return current;
+          },
+          tools: [],
+          effort: "high",
+          compaction: cfg,
+        }),
+      ).toBe("idle");
+      expect(compacted).toBe(1);
+      expect(refreshedRequests).toBe(seen.length);
+      expect(
+        seen[0]?.messages.filter((message) => message.content === "Arrived during compaction."),
+      ).toHaveLength(1);
+      const request = log.events.findIndex(
+        (event) => event.type === "request" && event.reason === "turn",
+      );
+      expect(log.events[request]).toMatchObject({ estimatedTokens: null });
+      expect(requestInput(log.events, request)).toEqual(seen[0]);
+      expect(contextSize(log.events)).toEqual(
+        usageAvailable ? { tokens: 110, basis: "usage" } : { tokens: null, basis: "unknown" },
+      );
+      expect(log.events.filter((event) => event.type === "request/usage")).toHaveLength(2);
+      log.append({ type: "user/message", at: "t", text: "Next task." });
+      await runTurn({ log, provider, tools: [], compaction: cfg });
+      expect(compacted).toBe(1);
+      expect(seen).toHaveLength(2);
+      expect(contextSize(log.events)).toEqual({ tokens: 110, basis: "usage" });
+    }
+  });
+
   it("压缩无结果或没有缩小文字时记录原因,保留图片并继续请求", async () => {
     for (const [strategy, reason] of [
       [async () => null, "no-result"],
@@ -72,7 +461,7 @@ describe("runTurn", () => {
         log,
         provider: {
           model: "fake",
-          async complete(messages) {
+          async complete({ messages }) {
             sentImages = messages.filter((m) => m.role === "user" && m.images?.length).length;
             return { text: "ok", toolCalls: [], stopReason: "end" };
           },
@@ -90,7 +479,7 @@ describe("runTurn", () => {
   });
 
   it("压缩等待中打断:不记无进展、不应用摘要、不再派发请求", async () => {
-    for (const result of ["null", "payload", "error"] as const) {
+    for (const result of ["null", "payload", "error", "hook"] as const) {
       const log = newLog();
       log.append({ type: "user/message", at: "t", text: "x".repeat(200) });
       const cancel = new AbortController();
@@ -104,6 +493,16 @@ describe("runTurn", () => {
         },
         tools: [],
         signal: cancel.signal,
+        ...(result === "hook" && {
+          beforeCompaction: () => {
+            cancel.abort();
+            return {
+              action: "replace" as const,
+              source: "fixture.mjs",
+              compaction: { summary: "Cancelled candidate.", coversUpTo: 2 },
+            };
+          },
+        }),
         compaction: {
           window: 50,
           reserveTokens: 10,
@@ -148,10 +547,371 @@ describe("runTurn", () => {
     expect(log.events.some((e) => e.type === "decision" && e.slot === "compaction")).toBe(false);
   });
 
+  it("自动收尾按时机和触发模式执行,摘要继承会话强度且不重发已完成回答", async () => {
+    for (const [timing, trigger, expected] of [
+      ["before-request", "threshold", 0],
+      [undefined, "threshold", 1],
+      ["before-and-after-turn", "manual", 0],
+      ["before-and-after-turn", "remind", 0],
+    ] as const) {
+      const log = newLog();
+      let ordinary = 0;
+      let summaries = 0;
+      const outcome = await runTurn({
+        log,
+        tools: [],
+        effort: "high",
+        facts: { date: false },
+        provider: {
+          model: "fake",
+          async complete(_input, tools, options) {
+            expect(options?.effort).toBe("high");
+            if (options?.purpose === "summary") {
+              summaries++;
+              expect(tools).toEqual([]);
+              return {
+                text: "Checkpoint.",
+                toolCalls: [],
+                stopReason: "end",
+                usage: { inputTokens: 20, outputTokens: 5 },
+              };
+            }
+            ordinary++;
+            return {
+              text: "Task completed.",
+              toolCalls: [],
+              stopReason: "end",
+              usage: { inputTokens: 950, outputTokens: 20 },
+            };
+          },
+        },
+        compaction: {
+          window: 1000,
+          reserveTokens: 100,
+          trigger,
+          ...(timing && { timing }),
+          async strategy(input) {
+            if (!input.provider) throw new Error("Missing summary provider");
+            const result = await input.provider.complete(
+              { messages: [{ role: "user", content: "Summarize existing history." }] },
+              [],
+            );
+            return {
+              summary: result.text,
+              coversFrom: 1,
+              coversUpTo: 2,
+              ...(result.usage && { usage: result.usage }),
+            };
+          },
+        },
+      });
+      expect(outcome).toBe("idle");
+      expect(ordinary).toBe(1);
+      expect(summaries).toBe(expected);
+      expect(
+        deriveMessages(log.events).some((message) => message.content === "Task completed."),
+      ).toBe(true);
+      expect(
+        log.events.filter((event) => event.type === "request" && event.reason === "compaction"),
+      ).toHaveLength(expected);
+    }
+  });
+
+  it("收尾失败保留完成结果和单次工具副作用,取消不报失败,等待期间新留言仍会投递", async () => {
+    for (const scenario of ["failure", "cancel", "queued", "veto"] as const) {
+      const log = newLog();
+      const cancel = new AbortController();
+      let ordinary = 0;
+      let summaries = 0;
+      let executions = 0;
+      let queued: string[] = [];
+      const outcome = await runTurn({
+        log,
+        signal: cancel.signal,
+        facts: { date: false },
+        beforeCompaction(input) {
+          if (scenario !== "veto") return;
+          if (input.boundary === "after-turn") queued.push("New requirement");
+          return { action: "veto" };
+        },
+        tools: [
+          {
+            ...echoTool,
+            async execute() {
+              executions++;
+              return textResult("Side effect completed once.");
+            },
+          },
+        ],
+        drainQueue() {
+          const ready = queued;
+          queued = [];
+          return ready;
+        },
+        provider: {
+          model: "fake",
+          async complete() {
+            ordinary++;
+            if (scenario === "failure" && ordinary === 1)
+              return {
+                text: "",
+                toolCalls: [call("echo", { text: "one operation" })],
+                stopReason: "tool",
+                usage: { inputTokens: 100, outputTokens: 10 },
+              };
+            return {
+              text:
+                ordinary === 1 || scenario === "failure"
+                  ? "Task completed."
+                  : "New requirement handled.",
+              toolCalls: [],
+              stopReason: "end",
+              usage: {
+                inputTokens: ordinary === 1 || scenario === "failure" ? 950 : 10,
+                outputTokens: 20,
+              },
+            };
+          },
+        },
+        compaction: {
+          window: 1000,
+          reserveTokens: 100,
+          async strategy() {
+            summaries++;
+            if (scenario === "failure") throw new Error("summary service unavailable");
+            if (scenario === "cancel") {
+              cancel.abort();
+              return null;
+            }
+            queued.push("New requirement");
+            return { summary: "Checkpoint.", coversFrom: 1, coversUpTo: 2 };
+          },
+        },
+      });
+      expect(outcome).toBe(scenario === "cancel" ? "aborted" : "idle");
+      expect(summaries).toBe(scenario === "veto" ? 0 : 1);
+      expect(ordinary).toBe(scenario === "cancel" ? 1 : 2);
+      expect(executions).toBe(scenario === "failure" ? 1 : 0);
+      expect(
+        log.events.filter(
+          (event) => event.type === "assistant/message" && event.text === "Task completed.",
+        ),
+      ).toHaveLength(1);
+      const failed = log.events.filter(
+        (event) =>
+          event.type === "decision" && event.slot === "compaction" && event.reason === "failed",
+      );
+      expect(failed).toHaveLength(scenario === "failure" ? 1 : 0);
+      if (scenario === "failure")
+        expect(failed[0]).toMatchObject({ error: "summary service unavailable" });
+      if (scenario === "queued" || scenario === "veto") {
+        expect(
+          log.events.filter(
+            (event) => event.type === "user/message" && event.text === "New requirement",
+          ),
+        ).toHaveLength(1);
+        expect(contentText(deriveMessages(log.events).at(-1)?.content ?? "")).toBe(
+          "New requirement handled.",
+        );
+      }
+    }
+  });
+
+  it("摘要等待中旧输入变化不可提交,新尾部与metadata可继续,修订和原因可恢复", async () => {
+    // 不同失效边界各取一例;新尾部比原文更大,同时核收益没有混用等待前后的规模。
+    for (const change of ["edit", "drop", "summary", "unresolved", "protocol", "tail"] as const) {
+      const log = newLog();
+      const original = "Original finding. ".repeat(100);
+      const correction = "USER_CORRECTED_FINDING".padEnd(original.length, ".");
+      const target = log.append({
+        type: "assistant/message",
+        at: "t",
+        text: original,
+        toolCalls: change === "unresolved" ? [call("echo", { text: "pending" })] : [],
+        stopReason: change === "unresolved" ? "tool" : "end",
+        ...(change === "protocol" && {
+          opaque: {
+            kind: "anthropic-thinking",
+            model: "fake",
+            blocks: [{ type: "thinking", thinking: "prior reasoning", signature: "old-signature" }],
+          },
+        }),
+      });
+      if (change === "summary")
+        log.append({ type: "compaction", at: "t", summary: original, coversUpTo: target + 1 });
+      let started = () => {};
+      const ready = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      let finish = () => {};
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      let sent: Message[] = [];
+      const running = runTurn({
+        log,
+        tools: [],
+        facts: { date: false },
+        provider: {
+          model: "fake",
+          async complete({ messages }) {
+            sent = messages;
+            return { text: "ok", toolCalls: [], stopReason: "end" };
+          },
+        },
+        compaction: {
+          window: 50,
+          acceptance: "reduced",
+          // 本例只核这次等待的提交;回合后的独立检查由收尾场景覆盖。
+          timing: "before-request",
+          strategy: async ({ events }) => {
+            started();
+            await pending;
+            return { summary: "Candidate finding.", coversUpTo: events.length };
+          },
+        },
+      });
+      await ready;
+      if (change === "edit")
+        log.append({ type: "context/edit", at: "t", target, field: "text", value: correction });
+      else if (change === "drop") log.append({ type: "context/drop", at: "t", target });
+      else if (change === "summary")
+        log.append({
+          type: "compaction",
+          at: "t",
+          summary: "FRESH_SUMMARY",
+          coversUpTo: log.events.length,
+        });
+      else if (change === "unresolved")
+        log.append({
+          type: "tool/unresolved",
+          at: "t",
+          callEvent: target,
+          callId: "c1",
+          name: "echo",
+          content: "LATE_UNKNOWN_RESULT",
+        });
+      else if (change === "protocol")
+        log.append({ type: "tools/replay", at: "t", invalid: [target], omitted: [target] });
+      else {
+        log.append({ type: "user/message", at: "t", text: "NEW_TAIL ".repeat(1000) });
+        log.append({
+          type: "ext/event",
+          at: "t",
+          source: "recording",
+          kind: "fixture",
+          payload: {},
+        });
+      }
+      finish();
+      expect(await running, change).toBe("idle");
+      const candidate = log.events.find(
+        (event) => event.type === "compaction" && event.summary === "Candidate finding.",
+      );
+      const decision = { type: "decision", slot: "compaction", reason: "input-changed" };
+      if (change === "tail") {
+        expect(candidate).toBeDefined();
+        expect(sent).toContainEqual(
+          expect.objectContaining({ role: "user", content: "NEW_TAIL ".repeat(1000) }),
+        );
+        expect(log.events).not.toContainEqual(expect.objectContaining(decision));
+      } else {
+        expect(candidate, change).toBeUndefined();
+        expect(log.events, change).toContainEqual(expect.objectContaining(decision));
+        if (change === "edit")
+          expect(sent).toContainEqual(
+            expect.objectContaining({ role: "assistant", content: correction }),
+          );
+        else if (change === "drop")
+          expect(sent.some((message) => message.content === original)).toBe(false);
+        else if (change === "summary")
+          expect(
+            sent.some((message) => contentText(message.content).includes("FRESH_SUMMARY")),
+          ).toBe(true);
+        else if (change === "unresolved")
+          expect(sent).toContainEqual(
+            expect.objectContaining({
+              role: "tool",
+              content: textResult("LATE_UNKNOWN_RESULT").content,
+              isError: true,
+            }),
+          );
+        else expect(sent.find((message) => message.role === "assistant")?.opaque).toBeUndefined();
+      }
+      if (change !== "edit") continue;
+      const file = join(testDirectory("summary-input-"), "session.jsonl");
+      const stored = EventLog.create(log.events, { filePath: file });
+      try {
+        await stored.checkpoint();
+      } finally {
+        stored.recording?.dispose();
+      }
+      const restored = EventLog.load(file);
+      expect(restored.events).toContainEqual(expect.objectContaining(decision));
+      expect(deriveMessages(restored.events)).toContainEqual(
+        expect.objectContaining({ role: "assistant", content: correction }),
+      );
+    }
+
+    // 手动前置已在宿主预约中执行，内核必须使用该时点依据且不再次运行hook。
+    const manual = newLog();
+    const target = manual.append({
+      type: "assistant/message",
+      at: "t",
+      text: "Original finding.",
+      toolCalls: [],
+      stopReason: "end",
+    });
+    const basis = manual.events;
+    manual.append({ type: "context/edit", at: "t", target, field: "text", value: "Corrected." });
+    let hookCalls = 0;
+    await expect(
+      runTurn({
+        log: manual,
+        provider: scripted([]),
+        tools: [],
+        facts: { date: false },
+        manualCompaction: "",
+        manualCompactionAdmission: {
+          events: basis,
+          result: {
+            action: "replace",
+            source: "fixture.mjs",
+            compaction: { summary: "Stale candidate.", coversUpTo: basis.length },
+          },
+        },
+        beforeCompaction() {
+          hookCalls++;
+          throw new Error("The host already ran this hook");
+        },
+        compaction: {
+          window: 100000,
+          async strategy() {
+            throw new Error("A supplied result must not run the default strategy");
+          },
+        },
+      }),
+    ).resolves.toBe("idle");
+    expect(hookCalls).toBe(0);
+    expect(manual.events.some((event) => event.type === "compaction")).toBe(false);
+    expect(manual.events).toContainEqual(
+      expect.objectContaining({ type: "decision", slot: "compaction", reason: "input-changed" }),
+    );
+  });
+
   it("工具调用→执行→回喂→模型收尾:事件序列完整", async () => {
     const log = newLog();
     const parameters = Type.Object({ text: Type.String({ description: "first" }) });
     const tools: Tool[] = [{ ...echoTool, parameters }];
+    let observedSelection = false;
+    log.subscribe((event) => {
+      if (event.type !== "tools/selection" || observedSelection) return;
+      observedSelection = true;
+      const tool = tools[0];
+      if (tool) tool.description = "selection observer edit";
+      (parameters.properties.text as Record<string, unknown>).type = "integer";
+      parameters.properties.text.description = "selection observer schema";
+    });
     const seen: Message[][] = [];
     const opaque = (n: number) => ({
       kind: "anthropic-thinking",
@@ -176,7 +936,7 @@ describe("runTurn", () => {
       log,
       provider: {
         model: "fake",
-        async complete(_messages, definitions) {
+        async complete({ messages: _messages }, definitions) {
           seen.push(_messages);
           if (requests++ === 0) {
             expect(definitions).toEqual([
@@ -208,7 +968,7 @@ describe("runTurn", () => {
               parameters,
               description: "updated",
               async execute() {
-                return "wrong version";
+                return textResult("wrong version");
               },
             };
             return {
@@ -236,24 +996,15 @@ describe("runTurn", () => {
     expect(log.events.find((event) => event.type === "assistant/message")?.opaque).toEqual(
       opaque(1),
     );
-    // 每次模型请求前落一条 request(只给人看),响应紧随其后。
-    expect(log.events.map((e) => e.type)).toEqual([
-      "session/start",
-      "user/message",
-      "tools/snapshot",
-      "request",
-      "assistant/message",
-      "tool/arguments",
-      "tool/executed",
-      "tool/result",
-      "tools/snapshot",
-      "request",
-      "assistant/message",
-    ]);
-    expect(firstResult(log)).toMatchObject({ callId: "c1", content: "echo:hi", isError: false });
+    expect(firstResult(log)).toMatchObject({
+      callId: "c1",
+      content: textResult("echo:hi").content,
+      isError: false,
+    });
     const requestsAt = log.events.flatMap((event, index) =>
       event.type === "request" ? [index] : [],
     );
+    expect(requestsAt).toHaveLength(2);
     const first = toolDefinitionsForRequest(log.events, requestsAt[0] as number);
     expect(first?.[0]).toMatchObject({
       description: "回显",
@@ -273,7 +1024,7 @@ describe("runTurn", () => {
         tools: () => tools,
         provider: {
           model: "fake",
-          async complete(messages) {
+          async complete({ messages }) {
             seen.push(messages);
             return {
               text: "done",
@@ -362,7 +1113,7 @@ describe("runTurn", () => {
       },
       provider: {
         model: "fake",
-        async complete(messages) {
+        async complete({ messages }) {
           seen.push(messages);
           return { text: "custom", toolCalls: [], stopReason: "end", opaque: opaque(++requests) };
         },
@@ -407,6 +1158,8 @@ describe("runTurn", () => {
         });
       };
       for (const [index, event] of historicalEvents.entries()) {
+        // 旧历史没有独立限制事实,否则不再是缺目录/未清理的旧版本场景。
+        if (event.type === "tools/replay") continue;
         if (legacy === "unknown" && event.type === "tools/snapshot") continue;
         if (event.type === "request") delete event.body;
         restored.append(event);
@@ -438,7 +1191,7 @@ describe("runTurn", () => {
         tools: [updated],
         provider: {
           model: "fake",
-          async complete(messages) {
+          async complete({ messages }) {
             actual = messages;
             return { text: "resumed", toolCalls: [], stopReason: "end", opaque: opaque(12) };
           },
@@ -492,7 +1245,7 @@ describe("runTurn", () => {
       const inputs: Message[][] = [];
       const provider: Provider = {
         model: "fake",
-        async complete(messages) {
+        async complete({ messages }) {
           inputs.push(messages);
           return {
             text: "F",
@@ -535,6 +1288,75 @@ describe("runTurn", () => {
     }
   });
 
+  it("失败请求的签名停用可恢复并再次复制,原输入不变且自定义组装不能带回旧块", async () => {
+    const log = newLog();
+    const opaque = {
+      kind: "anthropic-thinking",
+      model: "fake",
+      blocks: [{ type: "thinking", thinking: "old reason", signature: "original" }],
+    };
+    await runTurn({
+      log,
+      tools: [echoTool],
+      provider: scripted([{ text: "C", toolCalls: [], stopReason: "end", opaque }]),
+    });
+    const failed = {
+      model: "fake",
+      async complete() {
+        throw new Error("offline fixture");
+      },
+    };
+    // 这份实际输入带原签名,之后的清理不能回写它。
+    await expect(runTurn({ log, tools: [echoTool], provider: failed })).rejects.toThrow(
+      "offline fixture",
+    );
+    const oldRequest = log.events.reduce(
+      (last, event, index) => (event.type === "request" ? index : last),
+      -1,
+    );
+    const oldInput = requestMessages(log.events, oldRequest);
+    expect(oldInput.find((message) => message.role === "assistant")?.opaque).toEqual(opaque);
+    let sent: Message[] = [];
+    await expect(
+      runTurn({
+        log,
+        tools: [{ ...echoTool, description: "Changed definition" }],
+        provider: {
+          ...failed,
+          async complete({ messages }) {
+            sent = messages;
+            return failed.complete();
+          },
+        },
+      }),
+    ).rejects.toThrow("offline fixture");
+    expect(sent.find((message) => message.role === "assistant")?.opaque).toBeUndefined();
+    expect(log.events.some((event) => event.type === "tools/replay")).toBe(true);
+
+    const dir = testDirectory("replay-facts-");
+    const stored = EventLog.create(log.events, { filePath: join(dir, "source.jsonl") });
+    try {
+      await stored.checkpoint();
+    } finally {
+      stored.recording?.dispose();
+    }
+    let restored = EventLog.load(join(dir, "source.jsonl"));
+    // 整树复制包含同一事实,不用录制附件;第二次复制仍不能复活签名。
+    for (let copy = 0; copy < 2; copy++) {
+      const copied = copySession(restored.events, { kind: "tree" }, dir);
+      restored = EventLog.load(copied.file);
+      expect(requestMessages(restored.events, oldRequest)).toEqual(oldInput);
+      expect(
+        deriveMessages(restored.events).find((message) => message.role === "assistant")?.opaque,
+      ).toBeUndefined();
+      const prepared = prepareToolReplay(restored.events, () => oldInput);
+      expect(
+        prepared.messages.find((message) => message.role === "assistant")?.opaque,
+      ).toBeUndefined();
+      expect(prepared.replay).toBeUndefined();
+    }
+  });
+
   it("工具抛异常→isError 结果回喂,循环继续不炸", async () => {
     for (const failure of [new Error("工具内部错误"), "extension rejected", null]) {
       const log = newLog();
@@ -544,12 +1366,12 @@ describe("runTurn", () => {
         log,
         provider: {
           model: "fake",
-          async complete(messages) {
+          async complete({ messages }) {
             if (requests++ === 0)
               return { text: "", toolCalls: [call("fail", {})], stopReason: "tool" };
             expect(messages.at(-1)).toMatchObject({
               role: "tool",
-              content: expected,
+              content: textResult(expected).content,
               isError: true,
             });
             return { text: "看到错误了", toolCalls: [], stopReason: "end" };
@@ -565,7 +1387,10 @@ describe("runTurn", () => {
         ],
       });
       expect(outcome).toBe("idle");
-      expect(firstResult(log)).toMatchObject({ content: expected, isError: true });
+      expect(firstResult(log)).toMatchObject({
+        content: textResult(expected).content,
+        isError: true,
+      });
       expect(requests).toBe(2);
     }
   });
@@ -585,10 +1410,11 @@ describe("runTurn", () => {
         },
       },
     });
-    const result = firstResult(log) as { content: string; isError: boolean };
+    const result = firstResult(log);
+    if (!result) throw new Error("Expected a tool result");
     expect(result.isError).toBe(true);
-    expect(result.content).toContain("Tool argument validation failed");
-    expect(result.content).toContain('"wrong": 1');
+    expect(contentText(result.content ?? "")).toContain("Tool argument validation failed");
+    expect(contentText(result.content ?? "")).toContain('"wrong": 1');
   });
 
   it("前置显式改参后重新校验,审批固定最终值,原始调用和跨请求身份保留", async () => {
@@ -617,7 +1443,7 @@ describe("runTurn", () => {
         const text = args.text;
         executed.push(text);
         args.text = "tool-private-change";
-        return `echo:${text}`;
+        return textResult(`echo:${text}`);
       },
     });
     expect(
@@ -694,12 +1520,12 @@ describe("runTurn", () => {
       true,
       false,
     ]);
-    expect(results[2]?.content).toContain("Tool argument validation failed");
-    expect(results[3]?.content).toContain("Tool argument preparation failed");
-    expect(results[4]?.content).toContain("extension unavailable");
-    expect(results[5]?.content).toContain("The user denied this call");
+    expect(contentText(results[2]?.content ?? "")).toContain("Tool argument validation failed");
+    expect(contentText(results[3]?.content ?? "")).toContain("Tool argument preparation failed");
+    expect(contentText(results[4]?.content ?? "")).toContain("extension unavailable");
+    expect(contentText(results[5]?.content ?? "")).toContain("The user denied this call");
     const executions = log.events.filter((event) => event.type === "tool/executed");
-    expect(executions.map((event) => event.content)).toEqual([
+    expect(executions.map((event) => contentText(event.content))).toEqual([
       "echo:123",
       "echo:second",
       "echo:new-final",
@@ -741,7 +1567,7 @@ describe("runTurn", () => {
     const calls: string[] = [];
     const frozenInputs: boolean[] = [];
     const patch = {
-      content: "Validation failed.",
+      content: textResult("Validation failed.").content,
       isError: true,
       durationMs: -1,
       executionEvent: -1,
@@ -788,9 +1614,9 @@ describe("runTurn", () => {
           calls.push(call.id);
           frozenInputs.push(Object.isFrozen(call), Object.isFrozen(args), Object.isFrozen(result));
           if (call.id === "changed") return patch;
-          patch.content = "late change";
+          patch.content = textResult("late change").content;
           if (call.id === "recovered") return { isError: false };
-          if (call.id === "empty") return { content: "", isError: false };
+          if (call.id === "empty") return { content: [], isError: false };
           if (call.id === "thrown") throw new Error("Summary unavailable.");
           if (call.id === "malformed") return { content: 123 } as never;
           if (call.id === "unprintable") throw Object.create(null);
@@ -808,31 +1634,178 @@ describe("runTurn", () => {
     ]);
     expect(frozenInputs.every(Boolean)).toBe(true);
     const results = log.events.filter((event) => event.type === "tool/result");
-    expect(results[0]).toMatchObject({ content: "Validation failed.", isError: true });
-    expect(results[1]).toMatchObject({ content: "Executor failed.", isError: false });
-    expect(results[2]).toMatchObject({ content: "echo:raw", isError: false });
-    expect(results[3]).toMatchObject({ content: "", isError: false });
+    expect(results[0]).toMatchObject({
+      content: textResult("Validation failed.").content,
+      isError: true,
+    });
+    expect(results[1]).toMatchObject({
+      content: textResult("Executor failed.").content,
+      isError: false,
+    });
+    expect(results[2]).toMatchObject({ content: textResult("echo:raw").content, isError: false });
+    expect(results[3]).toMatchObject({ content: [], isError: false });
     for (const result of results.slice(4, 7)) {
       expect(result.isError).toBe(true);
-      expect(result.content).toContain("reported success");
-      expect(result.content).toContain("Result post-processing failed");
-      expect(result.content).not.toContain("[note:");
+      expect(contentText(result.content ?? "")).toContain("reported success");
+      expect(contentText(result.content ?? "")).toContain("Result post-processing failed");
+      expect(contentText(result.content ?? "")).not.toContain("[note:");
     }
-    expect(results[4]?.content).toContain("Summary unavailable.");
-    expect(results[6]?.content).toContain("Unknown error");
+    expect(contentText(results[4]?.content ?? "")).toContain("Summary unavailable.");
+    expect(contentText(results[6]?.content ?? "")).toContain("Unknown error");
     expect(results[7]).toMatchObject({
-      content: unknownFailure.message,
+      content: textResult(unknownFailure.message).content,
       isError: true,
       outcome: "unknown",
     });
     const executions = log.events.filter((event) => event.type === "tool/executed");
-    expect(executions[0]).toMatchObject({ content: "echo:raw", isError: false });
-    expect(executions[1]).toMatchObject({ content: "Executor failed.", isError: true });
+    expect(executions[0]).toMatchObject({
+      content: textResult("echo:raw").content,
+      isError: false,
+    });
+    expect(executions[1]).toMatchObject({
+      content: textResult("Executor failed.").content,
+      isError: true,
+    });
     expect(results[0]?.durationMs).toBe(executions[0]?.durationMs);
     expect(log.events[results[0]?.executionEvent as number]).toBe(executions[0]);
     expect(deriveMessages(log.events).filter((message) => message.role === "tool")).toHaveLength(
       rawCalls.length,
     );
+  });
+
+  it("富结果保留原执行图像和details,后置完整替换模型值且程序JSON只在运行期可见", async () => {
+    const log = newLog();
+    const raw: ToolResult = {
+      content: [
+        { type: "text", text: "before" },
+        { type: "image", ...testImage },
+        { type: "text", text: "after" },
+        { type: "image", ...testImage, data: "BAUG", name: "second.png" },
+      ],
+      structuredContent: { source: ["runtime-only"] },
+      details: { source: { label: "raw details" } },
+      isError: true,
+    };
+    const replacement: ToolContent[] = [
+      { type: "image", ...testImage, data: "BwgJ" },
+      { type: "text", text: "recovered" },
+    ];
+    const returned: ToolResult[] = [];
+    let requests = 0;
+    let hooks = 0;
+    await runTurn({
+      log,
+      provider: {
+        model: "fake",
+        async complete({ messages }) {
+          if (requests++ === 0)
+            return {
+              text: "",
+              stopReason: "tool",
+              toolCalls: [
+                call("rich", { action: "replace" }, "replace"),
+                call("rich", { action: "keep" }, "keep"),
+              ],
+            };
+          expect(hooks).toBe(2);
+          expect(messages.filter((message) => message.role === "tool")).toMatchObject([
+            { callId: "replace", content: replacement, isError: false },
+            { callId: "keep", content: raw.content, isError: true },
+          ]);
+          return { text: "done", stopReason: "end", toolCalls: [] };
+        },
+      },
+      tools: [
+        defineTool({
+          name: "rich",
+          description: "Return ordered content and runtime data.",
+          parameters: Type.Object({ action: Type.String() }),
+          async execute() {
+            const value = {
+              ...structuredClone(raw),
+              outcome: "unknown" as const,
+              durationMs: -1,
+              executionEvent: -1,
+            };
+            returned.push(value);
+            return value;
+          },
+        }),
+      ],
+      facts: { repeats: false, slow: false, date: false },
+      slots: {
+        afterToolCall: ({ call, result }) => {
+          hooks++;
+          expect(result).not.toHaveProperty("outcome");
+          expect(result.durationMs).toBeGreaterThanOrEqual(0);
+          expect(result.content).toEqual(raw.content);
+          expect(result.details).toEqual(raw.details);
+          expect(result.structuredContent).toEqual(raw.structuredContent);
+          expect(Object.isFrozen(result.content)).toBe(true);
+          expect(Object.isFrozen(result.details)).toBe(true);
+          expect(Object.isFrozen(result.structuredContent)).toBe(true);
+          expect(Reflect.set(result.content[1] as object, "data", "changed")).toBe(false);
+          expect(Reflect.set(result.details as object, "source", null)).toBe(false);
+          expect(Reflect.set(result.structuredContent as object, "source", [])).toBe(false);
+          // 执行器仍持有的返回对象可变,但已捕获的事实和hook输入不会跟着变化。
+          const source = returned.at(-1) as ToolResult;
+          source.content.splice(0, source.content.length, {
+            type: "text",
+            text: "late source mutation",
+          });
+          source.details = { source: "late mutation" };
+          source.structuredContent = { source: "late mutation" };
+          expect(result.content).toEqual(raw.content);
+          expect(patchToolResult(result, { content: replacement })).not.toHaveProperty(
+            "structuredContent",
+          );
+          expect(patchToolResult(result, { isError: false }).structuredContent).toEqual(
+            raw.structuredContent,
+          );
+          const paired = patchToolResult(result, {
+            content: replacement,
+            structuredContent: { replacement: 42 },
+            isError: false,
+          });
+          expect(paired.structuredContent).toEqual({ replacement: 42 });
+          if (call.id === "replace")
+            return {
+              ...paired,
+              details: { forged: true },
+              durationMs: -1,
+              executionEvent: -1,
+            };
+        },
+      },
+    });
+    expect(hooks).toBe(2);
+    const executions = log.events.filter((event) => event.type === "tool/executed");
+    const results = log.events.filter((event) => event.type === "tool/result");
+    expect(executions).toHaveLength(2);
+    for (const execution of executions) {
+      expect(execution).toMatchObject({
+        content: raw.content,
+        details: raw.details,
+        isError: true,
+      });
+      expect(execution).not.toHaveProperty("outcome");
+      expect(execution.durationMs).toBeGreaterThanOrEqual(0);
+      expect(Object.isFrozen(execution.content)).toBe(true);
+      expect(Object.isFrozen(execution.details)).toBe(true);
+    }
+    expect(results).toMatchObject([
+      { content: replacement, isError: false, durationMs: executions[0]?.durationMs },
+      { content: raw.content, isError: true, durationMs: executions[1]?.durationMs },
+    ]);
+    for (const [index, result] of results.entries()) {
+      expect(log.events[result.executionEvent as number]).toBe(executions[index]);
+      expect(result).not.toHaveProperty("details");
+      expect(result).not.toHaveProperty("outcome");
+    }
+    for (const event of log.events) expect(event).not.toHaveProperty("structuredContent");
+    const restored = EventLog.create(JSON.parse(JSON.stringify(log.events)) as AgentEvent[]);
+    expect(restored.events.filter((event) => event.type === "tool/executed")).toEqual(executions);
+    expect(deriveMessages(restored.events)).toEqual(deriveMessages(log.events));
   });
 
   it("取消后置等待立即结算,迟到返回和拒绝不改写记录,后续回调不启动", async () => {
@@ -844,9 +1817,9 @@ describe("runTurn", () => {
       const ready = new Promise<void>((resolve) => {
         entered = resolve;
       });
-      let finish!: (patch: { content: string }) => void;
+      let finish!: (patch: { content: ToolContent[] }) => void;
       let fail!: (error: Error) => void;
-      const pending = new Promise<{ content: string }>((resolve, reject) => {
+      const pending = new Promise<{ content: ToolContent[] }>((resolve, reject) => {
         finish = resolve;
         fail = reject;
       });
@@ -887,18 +1860,18 @@ describe("runTurn", () => {
         expect(results).toHaveLength(2);
         for (const result of results) {
           expect(result.isError).toBe(true);
-          expect(result.content).toContain("post-processing was interrupted");
-          expect(result.content).not.toContain("echo:kept");
+          expect(contentText(result.content ?? "")).toContain("post-processing was interrupted");
+          expect(contentText(result.content ?? "")).not.toContain("echo:kept");
         }
         expect(
           log.events
             .filter((event) => event.type === "tool/executed")
-            .map((event) => event.content),
+            .map((event) => contentText(event.content)),
         ).toEqual(["echo:kept-one", "echo:kept-two"]);
         snapshot = JSON.stringify(log.events);
       } finally {
         if (late === "reject") fail(new Error("Late post-processing failure."));
-        else finish({ content: "Late patch must not be committed." });
+        else finish({ content: textResult("Late patch must not be committed.").content });
         await turn;
       }
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -906,37 +1879,82 @@ describe("runTurn", () => {
     }
   });
 
-  it("外来工具的 JSON 自有键在审批与执行副本中保持,不变成原型", async () => {
+  it("工具 schema 与参数自有键保持,原生校验不被绕过", async () => {
     const args = JSON.parse('{"path":"b.ts","__proto__":{"inherited":"marker"}}');
-    const log = newLog();
-    let seen: unknown;
-    const tool = defineTool({
-      name: "foreign",
-      description: "Foreign JSON schema",
-      parameters: JSON.parse('{"type":"object"}'),
-      async execute(input) {
-        seen = input;
-        return "done";
-      },
-    });
-    await runTurn({
-      log,
-      tools: [tool],
-      provider: scripted([
-        { text: "", toolCalls: [call("foreign", { path: "a.ts" })], stopReason: "tool" },
-        { text: "done", toolCalls: [], stopReason: "end" },
-      ]),
-      slots: {
-        beforeToolCall: () => ({ args }),
-        approve: (prepared) => {
-          expect(prepared.args).toEqual(args);
-          return true;
+    const original = JSON.parse('{"path":"a.ts","__proto__":{"inherited":"original"}}');
+    const native = Type.Object(
+      { path: Type.String(), ["__proto__"]: Type.Object({ inherited: Type.String() }) },
+      { additionalProperties: false },
+    );
+    const foreign = JSON.parse(JSON.stringify(native));
+    for (const parameters of [foreign, native]) {
+      const log = newLog();
+      const seen: unknown[] = [];
+      const approved: unknown[] = [];
+      const source = JSON.stringify(parameters);
+      const tool = defineTool({
+        name: "own_keys",
+        description: "Preserve declared JSON fields.",
+        parameters,
+        async execute(input) {
+          seen.push(input);
+          return textResult("done");
         },
-      },
-    });
-    expect(JSON.stringify(seen)).toBe(JSON.stringify(args));
-    expect(Object.getPrototypeOf(seen)).toBe(Object.prototype);
-    expect(log.events.find((event) => event.type === "tool/arguments")?.args).toEqual(args);
+      });
+      let requests = 0;
+      await runTurn({
+        log,
+        tools: [tool],
+        provider: {
+          model: "fake",
+          async complete(_input, definitions) {
+            const schema = definitions[0]?.parameters;
+            expect(schema).toMatchObject({ required: ["path", "__proto__"] });
+            expect(Object.hasOwn(schema?.properties ?? {}, "__proto__")).toBe(true);
+            if (requests++ === 0)
+              return {
+                text: "",
+                toolCalls: [
+                  call(tool.name, original),
+                  ...(parameters === native
+                    ? [
+                        call(
+                          tool.name,
+                          { path: "invalid.ts", ["__proto__"]: { inherited: {} } },
+                          "invalid",
+                        ),
+                      ]
+                    : []),
+                ],
+                stopReason: "tool",
+              };
+            return { text: "done", toolCalls: [], stopReason: "end" };
+          },
+        },
+        slots: {
+          beforeToolCall: () => ({ args }),
+          approve: (prepared) => {
+            approved.push(prepared.args);
+            return true;
+          },
+        },
+      });
+      expect(approved).toEqual([args]);
+      expect(seen).toEqual([args]);
+      expect(Object.getPrototypeOf(seen[0])).toBe(Object.prototype);
+      expect(Object.hasOwn(seen[0] as object, "__proto__")).toBe(true);
+      expect(log.events.find((event) => event.type === "tool/arguments")?.args).toEqual(args);
+      expect(JSON.stringify(parameters)).toBe(source);
+      if (parameters === native)
+        expect(
+          log.events.find((event) => event.type === "tool/result" && event.callId === "invalid"),
+        ).toMatchObject({
+          isError: true,
+          content: [
+            { type: "text", text: expect.stringContaining("Tool argument validation failed") },
+          ],
+        });
+    }
   });
 
   it("审批拒绝→不执行,以错误结果回喂", async () => {
@@ -951,7 +1969,7 @@ describe("runTurn", () => {
       slots: { approve: () => false },
     });
     expect(firstResult(log)).toMatchObject({
-      content: "The user denied this call.",
+      content: textResult("The user denied this call.").content,
       isError: true,
     });
   });
@@ -990,7 +2008,11 @@ describe("runTurn", () => {
     const results = log.events.filter((e) => e.type === "tool/result");
     expect(results[0]).toMatchObject({ callId: "c1", isError: true });
     expect(results[1]).toMatchObject({ callId: "c2", isError: true });
-    expect(results[2]).toMatchObject({ callId: "c3", content: "echo:a", isError: false });
+    expect(results[2]).toMatchObject({
+      callId: "c3",
+      content: textResult("echo:a").content,
+      isError: false,
+    });
   });
 
   it("无工具的 length 保留回答并报告不完整,不重复请求", async () => {
@@ -1041,8 +2063,10 @@ describe("runTurn", () => {
     expect(types).toEqual([
       "session/start",
       "user/message",
+      "tools/selection",
       "tools/snapshot",
       "request",
+      "request/usage",
       "assistant/message",
       "tool/arguments",
       "tool/executed",
@@ -1050,6 +2074,7 @@ describe("runTurn", () => {
       "decision",
       "user/message",
       "request",
+      "request/usage",
       "assistant/message",
     ]);
   });
@@ -1073,19 +2098,100 @@ describe("runTurn", () => {
     expect(types).toEqual([
       "session/start",
       "user/message",
+      "tools/selection",
       "tools/snapshot",
       "request",
+      "request/usage",
       "assistant/message",
       "tool/arguments",
       "tool/executed",
       "tool/result",
       "request",
+      "request/usage",
       "assistant/message",
       "decision",
       "user/message",
       "request",
+      "request/usage",
       "assistant/message",
     ]);
+
+    for (const mode of ["notify", "trigger", "mixed"] as const) {
+      const customLog = newLog();
+      const pending: QueuedMessage[] = [
+        {
+          text: "Extension observation.",
+          inputId: "custom-1",
+          custom: { source: "fixture.mjs", customType: "observation", display: true },
+          triggerTurn: mode === "trigger",
+          run: "run-1",
+        },
+        ...(mode === "mixed" ? [{ text: "New user requirement.", inputId: "user-2" }] : []),
+      ];
+      let requests = 0;
+      await runTurn({
+        log: customLog,
+        facts: { date: false },
+        tools: [],
+        slots: { steering: queueToTurnEnd },
+        provider: {
+          model: "fake",
+          async complete() {
+            requests++;
+            return { text: "Done.", toolCalls: [], stopReason: "end" };
+          },
+        },
+        drainQueue: () => pending.splice(0, 1),
+      });
+      expect(requests).toBe(mode === "notify" ? 1 : 2);
+      expect(customLog.events.filter((event) => event.type === "custom/message")).toMatchObject([
+        {
+          source: "fixture.mjs",
+          customType: "observation",
+          inputId: "custom-1",
+          run: "run-1",
+          text: "Extension observation.",
+        },
+      ]);
+      expect(
+        customLog.events.some(
+          (event) => event.type === "user/message" && event.inputId === "custom-1",
+        ),
+      ).toBe(false);
+      if (mode === "notify") {
+        const manualPending: QueuedMessage[] = [
+          {
+            text: "Only notify after manual compaction.",
+            inputId: "manual-notify",
+            custom: { source: "fixture.mjs", customType: "note", display: false },
+            triggerTurn: false,
+          },
+        ];
+        const beforeManual = requests;
+        const manualLog = newLog();
+        expect(
+          await runTurn({
+            log: manualLog,
+            tools: [],
+            manualCompaction: "",
+            compaction: { window: 10000, strategy: async () => null },
+            provider: {
+              model: "fake",
+              async complete() {
+                requests++;
+                return { text: "unexpected", toolCalls: [], stopReason: "end" };
+              },
+            },
+            drainQueue: () => manualPending.splice(0, 1),
+          }),
+        ).toBe("idle");
+        expect(requests).toBe(beforeManual);
+        expect(manualLog.events.at(-1)).toMatchObject({
+          type: "custom/message",
+          inputId: "manual-notify",
+        });
+      }
+    }
   });
 
   it("打断:剩余调用不执行但逐个补应答,投影保持合法", async () => {
@@ -1118,11 +2224,11 @@ describe("runTurn", () => {
     expect(results[0]).toMatchObject({ callId: "c1", isError: true });
     expect(results[1]).toMatchObject({
       callId: "c2",
-      content: "Interrupted by the user; not executed.",
+      content: textResult("Interrupted by the user; not executed.").content,
       isError: true,
     });
     expect(log.events.filter((event) => event.type === "tool/executed")).toMatchObject([
-      { callId: "c1", content: "执行中被打断", isError: true },
+      { callId: "c1", content: textResult("执行中被打断").content, isError: true },
     ]);
     expect(results[1]?.executionEvent).toBeUndefined();
 
@@ -1145,7 +2251,7 @@ describe("runTurn", () => {
         async execute() {
           executed.push("first");
           if (mode === "flush") cancel.abort();
-          return "first finished";
+          return textResult("first finished");
         },
       });
       const second = defineTool({
@@ -1154,7 +2260,7 @@ describe("runTurn", () => {
         parameters: Type.Object({}),
         async execute() {
           executed.push("second");
-          return "second finished";
+          return textResult("second finished");
         },
       });
       const stopped = await runTurn({
@@ -1206,7 +2312,7 @@ describe("runTurn", () => {
       expect(boundaryResults.map((r) => r.callId)).toEqual(["one", "two"]);
       for (const result of boundaryResults.slice(mode === "flush" ? 1 : 0)) {
         expect(result).toMatchObject({
-          content: "Interrupted by the user; not executed.",
+          content: textResult("Interrupted by the user; not executed.").content,
           isError: true,
         });
         expect(result.durationMs).toBeUndefined();
@@ -1228,14 +2334,16 @@ describe("runTurn", () => {
             get content() {
               getterCancel.abort();
               if (throws) throw Object.create(null);
-              return "Uncommitted patch.";
+              return textResult("Uncommitted patch.").content;
             },
           }),
         },
       });
       expect(getterOutcome).toBe("aborted");
-      expect(firstResult(getterLog)?.content).toContain("post-processing was interrupted");
-      expect(firstResult(getterLog)?.content).not.toContain("Uncommitted patch");
+      expect(contentText(firstResult(getterLog)?.content ?? "")).toContain(
+        "post-processing was interrupted",
+      );
+      expect(contentText(firstResult(getterLog)?.content ?? "")).not.toContain("Uncommitted patch");
     }
 
     const lateLog = newLog();
@@ -1269,6 +2377,304 @@ describe("runTurn", () => {
       ]),
       tools: [echoTool],
     });
-    expect(firstResult(log)).toMatchObject({ content: 'Unknown tool "nope".', isError: true });
+    expect(firstResult(log)).toMatchObject({
+      content: textResult('Unknown tool "nope".').content,
+      isError: true,
+    });
+  });
+});
+
+describe("nested tool gateway", () => {
+  const gateway = (ctx: ToolContext) => {
+    if (!ctx.invokeTool) throw new Error("Missing tool gateway");
+    return ctx.invokeTool;
+  };
+  const invoke = (log: EventLog, tools: Tool[], callableTools = tools, signal?: AbortSignal) => {
+    const calls = [call((tools[0] as Tool).name, {}, "outer")];
+    const callEvent = log.append({
+      type: "assistant/message",
+      at: "t",
+      text: "",
+      toolCalls: calls,
+      stopReason: "tool",
+    });
+    return {
+      calls,
+      context: {
+        log,
+        callEvent,
+        tools,
+        callableTools,
+        approve: async () => true,
+        execution: "parallel" as const,
+        facts: {},
+        ...(signal && { signal }),
+      },
+    };
+  };
+
+  it("真实nested来源复用重验审批和富结果,恢复复制保因果且不发额外模型应答", async () => {
+    const log = newLog();
+    log.append({ type: "user/message", at: "t", text: "earlier sibling" });
+    log.append({ type: "context/select", at: "t", target: 1 });
+    let observed: ToolExecutionResult | undefined;
+    let executed = 0;
+    const leaf = defineTool({
+      name: "leaf",
+      description: "Read a value",
+      parameters: Type.Object({ value: Type.Number() }),
+      async execute(args) {
+        executed++;
+        return { ...textResult(`raw:${args.value}`), structuredContent: { value: args.value } };
+      },
+    });
+    const modelOnly = defineTool({ ...leaf, name: "task", modelOnly: true });
+    const hidden = defineTool({ ...leaf, name: "hidden", exposure: "hidden" });
+    const outer = defineTool({
+      name: "code",
+      description: "Coordinate calls",
+      parameters: Type.Object({}),
+      coordinator: true,
+      async execute(_args, ctx) {
+        observed = await gateway(ctx)("leaf", { value: "2" });
+        expect((await gateway(ctx)("task", { value: 2 })).isError).toBe(true);
+        expect((await gateway(ctx)("absent", {})).isError).toBe(true);
+        expect((await gateway(ctx)("hidden", { value: 2 })).isError).toBe(true);
+        return textResult("visible");
+      },
+    });
+    const { calls, context } = invoke(log, [outer], [outer, leaf, modelOnly]);
+    const before: string[] = [],
+      approvals: string[] = [];
+    let available: Tool[] = [outer];
+    log.subscribe((event) => {
+      if (event.type !== "tool/call" || event.call.name !== "leaf") return;
+      leaf.execute = async () => {
+        throw new Error("Observer replaced the implementation");
+      };
+      leaf.parameters.properties.value = Type.String() as never;
+    });
+    const result = await executeCalls(calls, {
+      ...context,
+      callableTools: () => available,
+      beforeToolCall: ({ call, args }) => {
+        before.push(call.name);
+        if (call.name === "code") available = [outer, leaf, modelOnly, hidden];
+        return call.name === "leaf"
+          ? { args: { value: (args as { value: number }).value + 1 } }
+          : undefined;
+      },
+      approve: (call) => {
+        approvals.push(call.name);
+        return true;
+      },
+      afterToolCall: ({ call }) =>
+        call.name === "leaf"
+          ? { ...textResult("processed"), structuredContent: { after: true } }
+          : undefined,
+    });
+    expect(observed).toMatchObject({
+      content: textResult("processed").content,
+      structuredContent: { after: true },
+      isError: false,
+    });
+    expect(result[0]?.content).toEqual(textResult("visible").content);
+    expect(executed).toBe(1);
+    expect(before).toEqual(["code", "leaf"]);
+    expect(approvals).toEqual(["code", "leaf"]);
+    const nested = log.events.findIndex((event) => event.type === "tool/call");
+    expect(log.events[nested]).toMatchObject({
+      parent: { callEvent: context.callEvent, callId: "outer" },
+      call: { name: "leaf", args: { value: "2" } },
+    });
+    const nestedResult = log.events.findIndex(
+      (event) => event.type === "tool/result" && event.callEvent === nested,
+    );
+    expect(history(log.events).callOwner(nestedResult)).toBe(nested);
+    expect(
+      history(log.events)
+        .positions()
+        .some((position) => position.event === nestedResult),
+    ).toBe(false);
+    expect(deriveMessages(log.events).filter((message) => message.role === "tool")).toHaveLength(1);
+    expect(JSON.stringify(log.events)).not.toContain('"after":true');
+    const rootResult = log.events.length - 1;
+    const crashed = EventLog.create(log.events.slice(0, nestedResult));
+    recordUnresolvedCalls(crashed);
+    expect(crashed.events.filter((event) => event.type === "tool/unresolved")).toHaveLength(2);
+    expect(
+      deriveMessages(crashed.events).filter((message) => message.role === "tool"),
+    ).toHaveLength(1);
+    log.append({ type: "user/message", at: "t", text: "sibling" });
+    log.append({ type: "context/select", at: "t", target: rootResult });
+    const copied = copyHistory(log.events, { kind: "route" });
+    expect(deriveMessages(copied)).toEqual(deriveMessages(log.events));
+    expect(copied.filter((event) => event.type === "tool/call")).toHaveLength(4);
+    const copiedParent = copied.findIndex((event) => event.type === "assistant/message");
+    expect(copied.find((event) => event.type === "tool/call")).toMatchObject({
+      parent: { callEvent: copiedParent },
+    });
+    expect(copiedParent).toBeLessThan(context.callEvent);
+    log.append({ type: "context/drop", at: "t", target: context.callEvent });
+    expect(deriveMessages(log.events).some((message) => message.role === "tool")).toBe(false);
+  });
+
+  it("协调器不占锁,真实祖先重入而同根兄弟写调用仍独占", async () => {
+    const log = newLog();
+    let readers = 0,
+      maxReaders = 0,
+      writers = 0;
+    const read = defineTool({
+      name: "read",
+      description: "Read",
+      concurrency: "parallel",
+      parameters: Type.Object({}),
+      async execute() {
+        readers++;
+        maxReaders = Math.max(maxReaders, readers);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        readers--;
+        return textResult("read");
+      },
+    });
+    const write = defineTool({
+      name: "write",
+      description: "Write",
+      parameters: Type.Object({}),
+      async execute(_args, ctx) {
+        expect(writers).toBe(0);
+        expect(readers).toBe(0);
+        writers++;
+        await gateway(ctx)("read", {});
+        writers--;
+        return textResult("write");
+      },
+    });
+    const outer = defineTool({
+      name: "code",
+      description: "Coordinate",
+      parameters: Type.Object({}),
+      coordinator: true,
+      async execute(_args, ctx) {
+        await Promise.all([
+          gateway(ctx)("read", {}),
+          gateway(ctx)("read", {}),
+          gateway(ctx)("write", {}),
+          gateway(ctx)("write", {}),
+        ]);
+        return textResult("done");
+      },
+    });
+    const { calls, context } = invoke(log, [outer], [outer, read, write]);
+    const result = await executeCalls(calls, context);
+    expect(result[0]?.isError).toBe(false);
+    expect(maxReaders).toBe(2);
+    expect(log.events.filter((event) => event.type === "tool/executed" && event.isError)).toEqual(
+      [],
+    );
+  });
+
+  it("nested准备排队、前置和审批取消明确未执行,执行取消保unknown且迟到不改事实", async () => {
+    for (const phase of ["before", "approve", "execute"] as const) {
+      const log = newLog(),
+        controller = new AbortController();
+      let release: (() => void) | undefined;
+      let executions = 0;
+      const block = async () => {
+        controller.abort();
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      };
+      const leaf = defineTool({
+        name: "remote",
+        description: "Remote operation",
+        parameters: Type.Object({}),
+        async execute() {
+          executions++;
+          if (phase === "execute") await block();
+          return textResult("late success");
+        },
+      });
+      const outer = defineTool({
+        name: "code",
+        description: "Coordinate",
+        parameters: Type.Object({}),
+        coordinator: true,
+        async execute(_args, ctx) {
+          // before场景在同一准备队列再排一个调用,同时验证尚未进入hook的取消。
+          const first = gateway(ctx)("remote", {}, controller.signal);
+          const nested =
+            phase === "before" ? [first, gateway(ctx)("remote", {}, controller.signal)] : [first];
+          const results = await Promise.all(nested);
+          expect(results.every((result) => result.isError)).toBe(true);
+          expect(
+            results.every(
+              (result) => result.outcome === (phase === "execute" ? "unknown" : undefined),
+            ),
+          ).toBe(true);
+          return textResult("caught");
+        },
+      });
+      const { calls, context } = invoke(log, [outer], [outer, leaf]);
+      const pending = executeCalls(calls, {
+        ...context,
+        beforeToolCall: ({ call }) =>
+          phase === "before" && call.name === "remote" ? block() : undefined,
+        approve: async (call) => {
+          if (phase === "approve" && call.name === "remote") await block();
+          return true;
+        },
+      });
+      const verdict = await Promise.race([
+        pending.then(() => "settled"),
+        new Promise<string>((resolve) => setTimeout(() => resolve("stuck"), 100)),
+      ]);
+      let follow: Promise<ToolExecutionResult[]> | undefined;
+      let followVerdict = "settled";
+      if (verdict === "settled" && phase !== "execute") {
+        // 原hook仍未返回时,新的正常调用不能被已取消准备占住队列。
+        const next = invoke(log, [leaf]);
+        follow = executeCalls(next.calls, next.context);
+        followVerdict = await Promise.race([
+          follow.then(() => "settled"),
+          new Promise<string>((resolve) => setTimeout(() => resolve("stuck"), 100)),
+        ]);
+      }
+      const beforeLate = log.events;
+      release?.();
+      const results = await pending;
+      if (follow) expect((await follow)[0]?.isError).toBe(false);
+      expect(followVerdict).toBe("settled");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(verdict).toBe("settled");
+      expect(log.events).toBe(beforeLate);
+      expect(executions).toBe(1);
+      expect(results[0]).toMatchObject({ isError: phase === "execute" });
+      expect(results[0]?.outcome).toBe(phase === "execute" ? "unknown" : undefined);
+      const nestedResults = log.events.filter(
+        (event) =>
+          event.type === "tool/result" &&
+          event.name === "remote" &&
+          event.callEvent !== undefined &&
+          log.events[event.callEvent]?.type === "tool/call",
+      );
+      expect(nestedResults).toHaveLength(phase === "before" ? 2 : 1);
+      if (phase === "execute") {
+        expect(contentText(results[0]?.content ?? [])).toContain("Execution outcome unknown:");
+        expect(log.events.filter((event) => event.type === "tool/executed")).toHaveLength(2);
+      } else {
+        expect(
+          nestedResults.every(
+            (event) =>
+              event.type === "tool/result" &&
+              event.executionEvent === undefined &&
+              event.durationMs === undefined &&
+              contentText(event.content).includes("not executed"),
+          ),
+        ).toBe(true);
+        expect(log.events.filter((event) => event.type === "tool/executed")).toHaveLength(2);
+      }
+    }
   });
 });

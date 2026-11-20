@@ -1,9 +1,15 @@
 // 模型登记簿:能力数据的顺序(模型配置 > models.dev > 供应商配置 > 假设)、三级推导、缓存与超时、内置快照、
 // 行注与出处;登录对话框里服务器多出来的模型可选并写进配置。
-import { readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { bootstrap } from "../cli/bootstrap.js";
+import {
+  ProviderRegistry,
+  type VirtualModelDefinition,
+  type VirtualModelRouteRequest,
+} from "../cli/provider-registry.js";
 import {
   ASSUMED_CONTEXT,
   capabilityNote,
@@ -24,9 +30,13 @@ import { checkForUpdate, installedVersion } from "../cli/update-check.js";
 import {
   addModel,
   CONFIG_TEMPLATE,
+  DEFAULT_CONFIG_PATH,
   type KernelConfig,
   type ProviderConfig,
 } from "../src/config.js";
+import { EventLog } from "../src/log.js";
+import { composeContext } from "../src/messages.js";
+import type { ModelResolveRequest } from "../src/model.js";
 import { openaiCompat } from "../src/providers/openai-chat.js";
 import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi } from "./helpers/virtual-terminal.js";
@@ -153,7 +163,7 @@ describe("能力数据的顺序", () => {
       dialect: "deepseek",
       ...(vis.effortLevels && { effortLevels: vis.effortLevels }),
     });
-    expect(provider.wire?.([], [], { effort: "off" })).toMatchObject({
+    expect(provider.wire?.({ messages: [] }, [], { effort: "off" })).toMatchObject({
       thinking: { type: "disabled" },
     });
     const model = lookupModel(REG, "deepseek", "deepseek-v4-flash-vision-exp");
@@ -332,5 +342,401 @@ describe("写进配置", () => {
       "use:deepseek/deepseek-v4-flash-vision-exp",
       "done",
     ]);
+  });
+});
+
+// 这两类风险放在注册表主层:覆盖归属/生命周期,以及选择与持久设置隔离。
+describe("扩展 Provider 作用域", () => {
+  async function withScope(
+    run: (
+      scope: ProviderRegistry,
+      boot: ReturnType<typeof bootstrap>,
+      dir: string,
+    ) => Promise<void>,
+  ) {
+    const dir = testDirectory("provider-scope-");
+    const previous = existsSync(DEFAULT_CONFIG_PATH)
+      ? readFileSync(DEFAULT_CONFIG_PATH, "utf8")
+      : undefined;
+    vi.stubEnv("CLAROOK_HOME", dir);
+    vi.stubEnv("CLAROOK_CREDENTIALS", join(dir, "credentials.json"));
+    mkdirSync(dirname(DEFAULT_CONFIG_PATH), { recursive: true });
+    writeFileSync(
+      DEFAULT_CONFIG_PATH,
+      JSON.stringify({
+        default: "base/old",
+        providers: {
+          base: {
+            protocol: "openai",
+            baseUrl: "http://unused.test",
+            apiKey: "fixture-only",
+            models: [{ name: "old", contextWindow: 1000 }],
+          },
+        },
+      }),
+    );
+    writeFileSync(join(dir, "models.dev.json"), "{}");
+    const boot = bootstrap();
+    const scope = new ProviderRegistry(boot);
+    try {
+      await run(scope, boot, dir);
+    } finally {
+      scope.dispose();
+      if (previous === undefined) rmSync(DEFAULT_CONFIG_PATH, { force: true });
+      else writeFileSync(DEFAULT_CONFIG_PATH, previous);
+      vi.unstubAllEnvs();
+    }
+  }
+
+  it("明确字段合并、模型替换、归属冲突与子代注销不污染父表或配置底座", async () => {
+    await withScope(async (scope, boot) => {
+      scope.register("first", "base", { contextWindow: 8000 });
+      scope.register("first", "base", { models: ["new"] });
+      expect(scope.choose("base/new").contextWindow).toBe(8000);
+      expect(scope.settings.listModels()).toEqual(["base/new"]);
+      expect(() => scope.register("second", "base", { models: [] })).toThrow(/first.*second/);
+      expect(() => scope.unregister("second", "base")).toThrow(/first/);
+      expect(() => scope.register("first", "bad", { models: [] })).toThrow(/protocol/);
+      const child = scope.fork();
+      child.unregister("first", "base");
+      expect(child.settings.listModels()).toEqual(["base/old"]);
+      expect(scope.settings.listModels()).toEqual(["base/new"]);
+      child.dispose();
+      expect(() => child.choose("base/old")).toThrow(/disposed/);
+      scope.unregister("first", "base");
+      expect(scope.choose("base/old").contextWindow).toBe(1000);
+      expect(boot.config.providers.base?.models).toEqual([{ name: "old", contextWindow: 1000 }]);
+      const dynamic = new ProviderRegistry(boot, () => {
+        dynamic.choose("base/old");
+      });
+      dynamic.register("first", "base", { models: ["new"] });
+      expect(() =>
+        dynamic.register("first", "base", {
+          models: ["bad"],
+          requiresApiKey: false,
+          create() {
+            throw new Error("broken factory");
+          },
+        }),
+      ).toThrow("broken factory");
+      expect(dynamic.settings.listModels()).toEqual(["base/new"]);
+      expect(dynamic.choose("base/old").provider.model).toBe("old");
+      dynamic.register("first", "base", { models: ["repaired"] });
+      expect(dynamic.settings.listModels()).toEqual(["base/repaired"]);
+      dynamic.dispose();
+    });
+  });
+
+  it("原生选择、登录与默认设置共用作用域,移除目录保元数据,移除服务明确不可用", async () => {
+    await withScope(async (scope, boot, dir) => {
+      let version = "v1";
+      const create = (model: string, key?: string) => ({
+        model,
+        async complete() {
+          return {
+            text: `${version}:${key ?? "no-key"}`,
+            toolCalls: [],
+            stopReason: "end" as const,
+          };
+        },
+        async listModels() {
+          return ["remote"];
+        },
+      });
+      scope.register("plugin", "native", {
+        models: [{ name: "chat", contextWindow: 9000 }],
+        create,
+        requiresApiKey: false,
+      });
+      const original = scope.choose("native/chat");
+      expect((await original.provider.complete({ messages: [] }, [])).text).toBe("v1:no-key");
+      scope.settings.setDefault("native/chat");
+      scope.settings.saveSetting?.("model", "native/chat");
+      expect(boot.config.default).toBe("native/chat");
+      expect(
+        JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).providers.native,
+      ).toBeUndefined();
+      expect(await scope.settings.verifyKey?.("native", "fixture-login")).toEqual(["remote"]);
+      scope.settings.setKey("native", "fixture-login");
+      expect(readFileSync(join(dir, "credentials.json"), "utf8")).toContain("fixture-login");
+      scope.register("plugin", "native", { models: [], create, requiresApiKey: false });
+      version = "v2";
+      const retained = scope.choose("native/chat", original);
+      expect(retained.contextWindow).toBe(9000);
+      expect((await retained.provider.complete({ messages: [] }, [])).text).toBe(
+        "v2:fixture-login",
+      );
+      expect(scope.summaries().find((p) => p.name === "native")).toEqual({
+        name: "native",
+        source: "plugin",
+        protocol: "custom",
+        models: [],
+      });
+      scope.unregister("plugin", "native");
+      expect(() => scope.choose("native/chat")).toThrow(/unknown provider/i);
+      const missing = scope.choose("native/chat", retained);
+      expect(missing.model).toBe("chat");
+      await expect(missing.provider.complete({ messages: [] }, [])).rejects.toThrow(
+        /no longer registered/,
+      );
+      scope.register("plugin", "private", { models: ["chat"], create });
+      scope.register("plugin", "local", {
+        protocol: "openai",
+        baseUrl: "http://localhost.invalid",
+        models: ["chat"],
+        requiresApiKey: false,
+      });
+      expect(scope.choose("local/chat").provider.model).toBe("chat");
+      expect(
+        scope.settings.providers?.().find((provider) => provider.name === "local")?.requiresApiKey,
+      ).toBe(false);
+      const needsKey = scope.chooseOrNone("private/chat");
+      expect(needsKey.providerName).toBe("private");
+      expect(needsKey.model).toBe("chat");
+      expect(needsKey.unavailable).toMatch(/no API key/);
+    });
+  });
+
+  it("虚拟目录无凭据与执行适配器,归属、物理冲突及子代撤销保持原子", async () => {
+    await withScope(async (scope, boot) => {
+      const definition: VirtualModelDefinition = {
+        provider: "auto",
+        id: "router",
+        route: () => ({ model: "base/old" }),
+      };
+      scope.registerVirtualModel("router-plugin", definition);
+      const selected = scope.choose("auto/router");
+      expect(selected).toMatchObject({ virtual: true, contextWindow: 0 });
+      await expect(selected.provider.complete({ messages: [] }, [])).rejects.toThrow(/resolved/);
+      expect(scope.settings.providers?.().find((p) => p.name === "auto")).toEqual({
+        name: "auto",
+        protocol: "virtual",
+        models: ["router"],
+        virtualModels: ["router"],
+        requiresApiKey: false,
+      });
+      scope.settings.setDefault("auto/router");
+      expect(boot.config.default).toBe("auto/router");
+      expect(boot.config.providers.auto).toBeUndefined();
+      expect(() => scope.registerVirtualModel("other", definition)).toThrow(/router-plugin.*other/);
+      expect(() => scope.unregisterVirtualModel("other", "auto", "router")).toThrow(
+        /router-plugin/,
+      );
+      expect(() =>
+        scope.registerVirtualModel("router-plugin", { ...definition, provider: "base", id: "old" }),
+      ).toThrow(/conflicts/);
+      expect(() =>
+        scope.register("physical", "auto", {
+          models: ["router"],
+          requiresApiKey: false,
+          create: (model) => ({
+            model,
+            complete: async () => ({ text: "", toolCalls: [], stopReason: "end" }),
+          }),
+        }),
+      ).toThrow(/conflicts/);
+      expect(scope.settings.listModels()).toEqual(["base/old", "auto/router"]);
+      const fork = scope.fork();
+      fork.unregisterVirtualModel("router-plugin", "auto", "router");
+      expect(fork.choose("auto/router", selected).unavailable).toMatch(/no longer registered/);
+      expect(scope.choose("auto/router").virtual).toBe(true);
+      fork.dispose();
+      scope.unregisterVirtualModel("router-plugin", "auto", "router");
+      expect(scope.choose("auto/router", selected).model).toBe("router");
+    });
+  });
+
+  it("路由状态按当前分支恢复,同值不重复写;direct隔离状态且失败目标不能推进阶段", async () => {
+    await withScope(async (scope) => {
+      scope.register("physical", "local", {
+        models: [{ name: "chat", contextWindow: 7777, effortLevels: ["low", "high"] }],
+        requiresApiKey: false,
+        create: (model) => ({
+          model,
+          complete: async () => {
+            throw new Error("physical failure");
+          },
+        }),
+      });
+      let log = new EventLog();
+      log.append({ type: "user/message", at: "now", text: "first" });
+      const previousRequest = log.append({
+        type: "request",
+        at: "now",
+        provider: "local",
+        model: "chat",
+        messages: 1,
+        tools: [],
+        estimatedTokens: 1,
+        reason: "turn",
+        effort: "high",
+      });
+      log.append({
+        type: "assistant/message",
+        at: "now",
+        request: previousRequest,
+        text: "planned",
+        toolCalls: [],
+        stopReason: "end",
+      });
+      const seen: VirtualModelRouteRequest[] = [];
+      let result: Awaited<ReturnType<VirtualModelDefinition["route"]>> = {
+        model: "local/chat",
+        state: { phase: "plan" },
+      };
+      scope.registerVirtualModel("router-plugin", {
+        provider: "auto",
+        id: "router",
+        route: (request) => {
+          seen.push(request);
+          return result;
+        },
+      });
+      const resolve = (reason: ModelResolveRequest["reason"] = "user") =>
+        scope.resolveModel(
+          "auto/router",
+          { events: log.events, input: composeContext(log.events), reason, effort: "max" },
+          log,
+        );
+      const first = await resolve();
+      expect(first).toMatchObject({
+        modelLocator: "local/chat",
+        selectedModel: "auto/router",
+        effort: "high",
+        contextWindow: 7777,
+      });
+      expect(Object.isFrozen(seen[0]?.messages)).toBe(true);
+      expect(seen[0]?.previous).toEqual({ modelLocator: "local/chat", effort: "high" });
+      await expect(first.provider.complete({ messages: [] }, [])).rejects.toThrow(
+        "physical failure",
+      );
+      const afterFirst = log.events.length;
+      log = EventLog.create(JSON.parse(JSON.stringify(log.events)));
+      await resolve();
+      expect(seen.at(-1)?.state).toEqual({ phase: "plan" });
+      expect(log.events.length).toBe(afterFirst);
+      result = { model: "local/chat", state: undefined };
+      await resolve();
+      expect(seen.at(-1)?.state).toEqual({ phase: "plan" });
+      expect(log.events.length).toBe(afterFirst);
+      log.append({ type: "user/message", at: "now", text: "second" });
+      const branch = log.events.length - 1;
+      result = { model: "local/chat", state: { phase: "build" } };
+      await resolve();
+      log.append({ type: "context/select", at: "now", target: branch });
+      result = { model: "local/chat" };
+      await resolve();
+      expect(seen.at(-1)?.state).toEqual({ phase: "plan" });
+      const beforeDirect = log.events.length;
+      result = { model: "local/chat", state: { phase: "direct" } };
+      await resolve("direct");
+      expect(seen.at(-1)?.state).toBeUndefined();
+      expect(log.events.length).toBe(beforeDirect);
+      result = { model: "local/not-in-directory", state: null };
+      await expect(resolve()).rejects.toThrow(/registered physical/);
+      expect(log.events.length).toBe(beforeDirect);
+      result = { model: "auto/router", state: null };
+      await expect(resolve()).rejects.toThrow(/registered physical/);
+      expect(log.events.length).toBe(beforeDirect);
+      result = { model: "local/chat", state: { hidden: undefined } as never };
+      await expect(resolve()).rejects.toThrow(/lossless JSON/);
+      expect(log.events.length).toBe(beforeDirect);
+      result = { model: "local/chat", state: null };
+      await resolve();
+      result = { model: "local/chat" };
+      await resolve();
+      expect(seen.at(-1)?.state).toBeNull();
+    });
+  });
+
+  it("异步路由取消立即结束,输入或选择失效及旧代结果不写状态;native目标先核精确来源", async () => {
+    await withScope(async (scope) => {
+      const log = new EventLog();
+      log.append({ type: "user/message", at: "now", text: "input" });
+      let release: ((value: { model: string; state: string }) => void) | undefined;
+      const started: (() => void)[] = [];
+      scope.registerVirtualModel("router-plugin", {
+        provider: "auto",
+        id: "router",
+        route: () =>
+          new Promise((resolve) => {
+            release = resolve;
+            started.shift()?.();
+          }),
+      });
+      const begin = async (signal?: AbortSignal, selection?: () => boolean) => {
+        const ready = new Promise<void>((resolve) => started.push(resolve));
+        const pending = scope.resolveModel(
+          "auto/router",
+          {
+            events: log.events,
+            input: composeContext(log.events),
+            reason: "user",
+            ...(signal && { signal }),
+          },
+          log,
+          selection,
+        );
+        await ready;
+        return { pending };
+      };
+      const controller = new AbortController();
+      const aborted = await begin(controller.signal);
+      controller.abort(new Error("stopped"));
+      await expect(aborted.pending).rejects.toThrow("stopped");
+      release?.({ model: "base/old", state: "late" });
+      expect(log.events).toHaveLength(1);
+      const changed = await begin();
+      log.append({ type: "user/message", at: "now", text: "new input" });
+      release?.({ model: "base/old", state: "late" });
+      await expect(changed.pending).rejects.toThrow(/context changed/);
+      let current = true;
+      const unselected = await begin(undefined, () => current);
+      current = false;
+      release?.({ model: "base/old", state: "late" });
+      await expect(unselected.pending).rejects.toThrow(/selection changed/);
+      const native = {
+        protocol: "openai-responses" as const,
+        provider: "base",
+        endpoint: "fingerprint",
+        model: "old",
+        output: [],
+      };
+      scope.registerVirtualModel("router-plugin", {
+        provider: "auto",
+        id: "router",
+        route: (request) => {
+          expect(request.nativeSource).toEqual({
+            protocol: native.protocol,
+            provider: native.provider,
+            endpoint: native.endpoint,
+            model: native.model,
+          });
+          return { model: "base/old", state: "bad-native" };
+        },
+      });
+      await expect(
+        scope.resolveModel(
+          "auto/router",
+          { events: log.events, input: { messages: [], native }, reason: "user" },
+          log,
+        ),
+      ).rejects.toThrow(/Native context/);
+      expect(log.events).toHaveLength(2);
+      scope.registerVirtualModel("router-plugin", {
+        provider: "auto",
+        id: "router",
+        route: () =>
+          new Promise((resolve) => {
+            release = resolve;
+            started.shift()?.();
+          }),
+      });
+      const disposed = await begin();
+      scope.dispose();
+      release?.({ model: "base/old", state: "late" });
+      await expect(disposed.pending).rejects.toThrow(/disposed/);
+      expect(log.events).toHaveLength(2);
+    });
   });
 });

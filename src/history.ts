@@ -1,0 +1,299 @@
+import type { AgentEvent, ToolCall } from "./events.js";
+import { now } from "./events.js";
+import type { EventLog } from "./log.js";
+
+export type HistoryPosition = {
+  event: number;
+  parent?: number;
+  current: boolean;
+  onRoute: boolean;
+  label?: string;
+};
+
+function isPosition(event: AgentEvent | undefined, events: readonly AgentEvent[]): boolean {
+  if (
+    (event?.type === "tool/result" || event?.type === "tool/unresolved") &&
+    event.callEvent !== undefined &&
+    events[event.callEvent]?.type === "tool/call"
+  )
+    return false;
+  return (
+    event?.type === "session/start" ||
+    event?.type === "user/message" ||
+    event?.type === "custom/message" ||
+    event?.type === "task/report" ||
+    (event?.type === "user/shell" && !event.excludeFromContext) ||
+    event?.type === "assistant/message" ||
+    event?.type === "tool/result" ||
+    event?.type === "tool/unresolved" ||
+    event?.type === "context/edit" ||
+    event?.type === "context/drop" ||
+    event?.type === "context/branch" ||
+    event?.type === "compaction"
+  );
+}
+
+function originalCalls(events: readonly AgentEvent[], source: number): readonly ToolCall[] {
+  if (!Number.isInteger(source) || source < 0) return [];
+  const original = events[source];
+  return original?.type === "assistant/message"
+    ? original.toolCalls
+    : original?.type === "tool/call"
+      ? [original.call]
+      : [];
+}
+
+function hasCallParent(events: readonly AgentEvent[], source: number): boolean {
+  const original = events[source];
+  if (original?.type === "tool/call") {
+    const parent = original.parent.callEvent;
+    if (!Number.isInteger(parent) || parent < 0 || parent >= source) return false;
+    return originalCall(events, parent, original.parent.callId) !== undefined;
+  }
+  return original?.type === "assistant/message";
+}
+
+/** 精确原坐标内唯一的调用;核nested父链,不派生路线或推断近邻来源。 */
+export function originalCall(
+  events: readonly AgentEvent[],
+  source: number,
+  callId: string,
+): ToolCall | undefined {
+  const matches = originalCalls(events, source).filter((call) => call.id === callId);
+  return matches.length === 1 && hasCallParent(events, source) ? matches[0] : undefined;
+}
+
+/**
+ * 固定事件版本上的只读关系。事件号始终是原数组位置;导航不成为内容祖先。
+ * 旧线性日志不分配关系表;有选择时才派生父链与当前路线,不持久化第二份历史。
+ */
+class History {
+  readonly before: number;
+  readonly head: number;
+  private readonly parents: number[] | undefined;
+  private readonly path: ReadonlySet<number> | undefined;
+  private readonly labelsByTarget = new Map<
+    number,
+    Extract<AgentEvent, { type: "context/label" }>
+  >();
+
+  constructor(
+    private readonly events: readonly AgentEvent[],
+    before: number,
+  ) {
+    this.before = Math.min(before, events.length);
+    let head = -1;
+    let parents: number[] | undefined;
+    for (let index = 0; index < this.before; index++) {
+      const event = events[index];
+      if (event?.type === "context/label") this.labelsByTarget.set(event.target, event);
+      if (event?.type === "context/select" || event?.type === "context/branch") {
+        if (
+          !Number.isInteger(event.target) ||
+          event.target >= index ||
+          !isPosition(events[event.target], events)
+        )
+          throw new Error(`Invalid history selection #${event.target} at event #${index}`);
+        parents ??= Array.from({ length: index }, (_, position) => position - 1);
+        if (event.type === "context/branch") parents[index] = event.target;
+        head = event.type === "context/branch" ? index : event.target;
+      } else {
+        if (parents) parents[index] = head;
+        head = index;
+      }
+    }
+    this.head = head;
+    this.parents = parents;
+    if (parents) {
+      const path = new Set<number>();
+      for (let index = head; index >= 0; index = parents[index] ?? -1) path.add(index);
+      this.path = path;
+    }
+  }
+
+  has(index: number): boolean {
+    return (
+      Number.isInteger(index) &&
+      index >= 0 &&
+      index < this.before &&
+      (this.path?.has(index) ?? true)
+    );
+  }
+
+  *entries(reverse = false): IterableIterator<[number, AgentEvent]> {
+    if (reverse) {
+      for (let index = this.head; index >= 0; index = this.parent(index)) {
+        const event = this.events[index];
+        if (event) yield [index, event];
+      }
+    } else {
+      for (let index = 0; index < this.before; index++) {
+        const event = this.events[index];
+        if (event && (!this.path || this.path.has(index))) yield [index, event];
+      }
+    }
+  }
+
+  private parent(index: number): number {
+    return this.parents ? (this.parents[index] ?? -1) : index - 1;
+  }
+
+  /** 标签读当前事件版本内全树最新值,不受当前路线影响;clear事实仍供复制收尾解释。 */
+  label(target: number): string | undefined {
+    return this.labelsByTarget.get(target)?.label || undefined;
+  }
+
+  labels(): IterableIterator<Extract<AgentEvent, { type: "context/label" }>> {
+    return this.labelsByTarget.values();
+  }
+
+  /** 展示语义节点及其最近语义父节点;完整交换资格在选择时核对,浏览不写事实。 */
+  get position(): number {
+    let current = this.head;
+    while (current >= 0 && !isPosition(this.events[current], this.events))
+      current = this.parent(current);
+    return current;
+  }
+
+  /** 旧路线至共同祖先的独有事实;导航关系用原坐标解释,不能用数组连续切片。 */
+  departed(target: number): ReadonlySet<number> {
+    this.assertPosition(target);
+    let common = target;
+    while (common >= 0 && !this.has(common)) common = this.parent(common);
+    const departed = new Set<number>();
+    for (let index = this.head; index >= 0 && index !== common; index = this.parent(index))
+      departed.add(index);
+    return departed;
+  }
+
+  positions(): HistoryPosition[] {
+    const current = this.position;
+    const positions: HistoryPosition[] = [];
+    for (let index = 0; index < this.before; index++) {
+      if (!isPosition(this.events[index], this.events)) continue;
+      let parent = this.parent(index);
+      while (parent >= 0 && !isPosition(this.events[parent], this.events))
+        parent = this.parent(parent);
+      const label = this.label(index);
+      positions.push({
+        event: index,
+        ...(parent >= 0 && { parent }),
+        current: index === current,
+        onRoute: this.has(index),
+        ...(label && { label }),
+      });
+    }
+    return positions;
+  }
+
+  private matches(source: number, callId: string, name: string): boolean {
+    // 旧工具日志按(id,name)回溯;不能因新入口要求唯一id而丢掉旧应答。
+    return (
+      source < this.before &&
+      originalCalls(this.events, source).some((call) => call.id === callId && call.name === name) &&
+      hasCallParent(this.events, source)
+    );
+  }
+
+  /** 先在原位置解因果,不能在过滤后的数组上把同名callId接到另一条路线。 */
+  callOwner(index: number): number | undefined {
+    const event = this.events[index];
+    if (!event || index < 0 || index >= this.before || !("callId" in event)) return;
+    const name =
+      event.type === "codemode/store" || event.type === "model/operation"
+        ? "codemode"
+        : "name" in event
+          ? event.name
+          : undefined;
+    if (name === undefined) return;
+    let owner = "callEvent" in event ? event.callEvent : undefined;
+    if (event.type === "tool/result" && owner === undefined && event.executionEvent !== undefined) {
+      const execution = this.events[event.executionEvent];
+      if (
+        execution?.type !== "tool/executed" ||
+        event.executionEvent >= index ||
+        execution.callId !== event.callId ||
+        execution.name !== event.name
+      )
+        return undefined;
+      owner = execution.callEvent;
+    }
+    if (event.type === "model/operation")
+      return Number.isInteger(event.callEvent) &&
+        event.callEvent < index &&
+        originalCall(this.events, event.callEvent, event.callId)?.name === "codemode"
+        ? event.callEvent
+        : undefined;
+    if (owner !== undefined)
+      return Number.isInteger(owner) && owner < index && this.matches(owner, event.callId, name)
+        ? owner
+        : undefined;
+    // 新写集必须有精确来源,不能使用旧工具日志的近邻推断。
+    if (event.type === "codemode/store") return;
+    for (let source = this.parent(index); source >= 0; source = this.parent(source))
+      if (this.matches(source, event.callId, name)) return source;
+    return undefined;
+  }
+
+  /** 沿真实nested来源找到模型调用,用于排除、显示与路线归属。 */
+  callRoot(index: number): number | undefined {
+    let owner = this.events[index]?.type === "tool/call" ? index : this.callOwner(index);
+    while (owner !== undefined) {
+      const event = this.events[owner];
+      if (event?.type !== "tool/call")
+        return event?.type === "assistant/message" ? owner : undefined;
+      if (!this.matches(owner, event.call.id, event.call.name)) return;
+      owner = event.parent.callEvent;
+    }
+    return;
+  }
+
+  /** 位置是该事件之后;执行事实未交付模型不算完整交换,unknown应答仍保持未知。 */
+  assertPosition(position: number): void {
+    if (
+      !Number.isInteger(position) ||
+      position < 0 ||
+      position >= this.before ||
+      !isPosition(this.events[position], this.events)
+    )
+      throw new Error(`Unknown history position #${position}`);
+    const pending = new Map<number, Set<string>>();
+    const route: number[] = [];
+    for (let index = position; index >= 0; index = this.parent(index)) route.push(index);
+    for (let index = route.length - 1; index >= 0; index--) {
+      const source = route[index] as number;
+      const event = this.events[source];
+      if (event?.type === "assistant/message" && event.toolCalls.length) {
+        const calls = new Set(event.toolCalls.map((call) => JSON.stringify([call.id, call.name])));
+        if (calls.size !== event.toolCalls.length)
+          throw new Error(`History position #${position} has an ambiguous tool exchange`);
+        pending.set(source, calls);
+      } else if (event?.type === "tool/call") {
+        if (!this.matches(source, event.call.id, event.call.name))
+          throw new Error(`History position #${position} has an invalid nested tool exchange`);
+        pending.set(source, new Set([JSON.stringify([event.call.id, event.call.name])]));
+      } else if (event?.type === "tool/result" || event?.type === "tool/unresolved") {
+        const owner = this.callOwner(source);
+        if (owner === undefined) continue;
+        const calls = pending.get(owner);
+        calls?.delete(JSON.stringify([event.callId, event.name]));
+        if (calls?.size === 0) pending.delete(owner);
+      }
+    }
+    if (pending.size)
+      throw new Error(`History position #${position} has an incomplete tool exchange`);
+  }
+}
+
+export function history(events: readonly AgentEvent[], before = events.length): History {
+  return new History(events, before);
+}
+
+/** 只核节点身份,不要求工具交换闭合;标签不赋予从该点继续会话的资格。 */
+export function setHistoryLabel(log: EventLog, target: number, value: string): void {
+  if (!Number.isInteger(target) || target < 0 || !isPosition(log.events[target], log.events))
+    throw new Error(`Unknown history position #${target}`);
+  const label = value.replace(/[\r\n]+/g, " ").trim();
+  if ((label || undefined) === history(log.events).label(target)) return;
+  log.append({ type: "context/label", at: now(), target, label });
+}

@@ -1,10 +1,11 @@
 // 事件即真相:凡是进入模型请求的内容,必须可以从事件日志重建。
-// 模型看到的消息永远是 deriveMessages(events) 的投影,没有第二份状态。
+// 模型请求从 composeContext(events) 准备;可读消息与原生窗口共用同一投影,没有第二份状态。
 
 import type { ImageInput } from "./images.js";
 import type { Message } from "./messages.js";
-import type { ToolDef } from "./provider.js";
+import type { NativeWindow, ToolDef } from "./provider.js";
 import type { SystemPrompt } from "./system-prompt.js";
+import type { JsonValue, RecordedToolContent } from "./tool-result.js";
 
 export type ToolCall = {
   id: string;
@@ -23,6 +24,8 @@ export type Usage = {
   cacheWriteTokens?: number;
   /** 输出中属于推理(thinking)的部分。 */
   reasoningTokens?: number;
+  /** Images API 可确认的图文分量，合计仍以上面的 input/output 为准。 */
+  image?: { textInputTokens: number; imageInputTokens: number; imageOutputTokens: number };
 };
 
 export type StopReason =
@@ -30,6 +33,8 @@ export type StopReason =
   | "tool" // 模型请求了工具调用,循环继续
   | "aborted" // 用户或存储边界打断:已流出的半截文本仍然入日志,不丢真相
   | "length"; // 输出被 token 上限截断:工具调用一律不执行,回喂重发指令
+
+export type ModelOperation = "classify" | "generateImages";
 
 export type AgentEvent =
   | {
@@ -41,7 +46,58 @@ export type AgentEvent =
     }
   /** 明确绑定的会话执行根;环境说明在发生位置投影,最新目录不被摘要或上下文操作隐藏。 */
   | { type: "session/directory"; at: string; cwd: string; environment: string }
+  /** 独立会话身份与直接来源文件，供本地管理，不进入模型。 */
+  | { type: "session/identity"; at: string; sessionId: string; parentSession?: string }
+  /** 全会话显示元数据,不进入模型;空名称清除之前的名称。 */
+  | { type: "session/name"; at: string; name: string }
   | { type: "user/message"; at: string; text: string; inputId?: string; images?: ImageInput[] }
+  /** 扩展来源是应用数据,不冒充用户输入或批准;仅实际交付时入库。 */
+  | {
+      type: "custom/message";
+      at: string;
+      inputId: string;
+      source: string;
+      customType: string;
+      text: string;
+      images?: ImageInput[];
+      display: boolean;
+      details?: JsonValue;
+      run?: string;
+    }
+  /** 子运行与父路线交付分开留证;运行事实不自动进入任何父上下文。 */
+  | {
+      type: "task/start";
+      at: string;
+      run: string;
+      id: string;
+      task: string;
+      scope: string;
+      agentType: string;
+      background: boolean;
+      parentPath?: string;
+      origin: number;
+      callId?: string;
+    }
+  | {
+      type: "task/end";
+      at: string;
+      run: string;
+      id: string;
+      status: "completed" | "partial" | "stopped" | "failed";
+      text: string;
+      reason?: string;
+      durationMs: number;
+    }
+  /** 自动报告是路线内普通内容;原始运行及原task应答不改写。 */
+  | {
+      type: "task/report";
+      at: string;
+      run: string;
+      id: string;
+      text: string;
+      status: "completed" | "partial" | "stopped" | "failed";
+      sessionPath?: string;
+    }
   /** 用户直接执行的命令;不冒充模型工具调用。content 保留命令结果,投影时与命令一起组成用户消息。 */
   | {
       type: "user/shell";
@@ -60,6 +116,8 @@ export type AgentEvent =
   | {
       type: "assistant/message";
       at: string;
+      /** 产生本回答的固定请求;有引用时费用由独立request/usage结算。独立消息可缺省。 */
+      request?: number;
       text: string;
       toolCalls: ToolCall[];
       stopReason: StopReason;
@@ -88,6 +146,41 @@ export type AgentEvent =
        */
       extras?: Record<string, unknown>;
     }
+  /** 脚本发起的真实调用;parent精确指向本日志中的原调用,不伪造助手消息。 */
+  | {
+      type: "tool/call";
+      at: string;
+      call: ToolCall;
+      parent: { callEvent: number; callId: string };
+    }
+  /** 脚本模型操作有自己的坐标;与聊天请求并行也不改变聊天投影。 */
+  | {
+      type: "model/operation";
+      at: string;
+      operation: ModelOperation;
+      provider: string;
+      model: string;
+      callEvent: number;
+      callId: string;
+    }
+  | {
+      type: "model/operation-end";
+      at: string;
+      request: number;
+      status: "success" | "error" | "unknown";
+      durationMs?: number;
+      error?: string;
+      responseId?: string;
+    }
+  /** 成功脚本接受的分支 JSON 写集;不依赖后续模型结果,也不进入模型正文。 */
+  | {
+      type: "codemode/store";
+      at: string;
+      callEvent: number;
+      callId: string;
+      set: Record<string, JsonValue>;
+      delete: string[];
+    }
   /** 待审批的最终参数,不表示已批准或执行;原始模型调用仍在 callEvent。 */
   | {
       type: "tool/arguments";
@@ -104,7 +197,9 @@ export type AgentEvent =
       callId: string;
       name: string;
       /** 执行器返回或抛错的原结果,不包含后续模型结果处理。 */
-      content: string;
+      content: RecordedToolContent;
+      /** 工具界面细节只归原执行事实;程序structuredContent不另存事件。 */
+      details?: JsonValue;
       isError: boolean;
       durationMs: number;
       outcome?: "unknown";
@@ -114,9 +209,11 @@ export type AgentEvent =
   | {
       type: "tool/result";
       at: string;
+      /** 发起调用的assistant/message或tool/call事件;新结果始终保存,旧结果按原路线解析。 */
+      callEvent?: number;
       callId: string;
       name: string;
-      content: string;
+      content: RecordedToolContent;
       /** 错误也是结果:校验失败/执行异常/被打断,一律以 result 回喂,不抛出循环。 */
       isError: boolean;
       /** 本地调用已结束,外部执行结果未确认。缺省不表示没有副作用。 */
@@ -164,6 +261,19 @@ export type AgentEvent =
   | { type: "session/slot"; at: string; slot: string; value: string }
   /** 普通请求首次观察或完整声明变化时的有序目录;不投影成消息。空列表表示已知无工具。 */
   | { type: "tools/snapshot"; at: string; tools: ToolDef[] }
+  /** 当前路线选择的完整工具名;不从声明快照或工具结果文字恢复。 */
+  | {
+      type: "tools/selection";
+      at: string;
+      names: string[];
+      reason: "search" | "reconcile" | "invalidate";
+    }
+  /**
+   * 可独立携带的旧签名限制。invalid 禁止再发送;omitted 还从本事实之后的标准投影省略。
+   * 两者引用先前 assistant 原下标,omitted 是 invalid 的子集;不改原回传物或旧请求。
+   * 记录的是已准备输入的决定,不表示 API 已发出或成功。
+   */
+  | { type: "tools/replay"; at: string; invalid: number[]; omitted: number[] }
   /**
    * 一次模型请求即将发出。只给人看。紧随其后的 assistant/message 就是它的响应
    * (中间可能夹 retry 事件;失败则以 request/error 收尾)。
@@ -173,16 +283,21 @@ export type AgentEvent =
       type: "request";
       at: string;
       model: string;
+      provider?: string;
+      selectedModel?: string;
+      contextWindow?: number;
       /** 投影出的消息条数。 */
       messages: number;
       /** 随请求发出的工具名。 */
       tools: string[];
-      /** 发送前的估算 token(与自动压缩检查同一口径)。 */
-      estimatedTokens: number;
+      /** 发送前的占用(与自动压缩检查同一口径);原生窗口尚无普通usage时为null。 */
+      estimatedTokens: number | null;
       /** 自动压缩阈值;未配置压缩时缺省。 */
       threshold?: number;
-      /** turn = 正常步;overflow-retry = 溢出压缩后的那一次重发;compaction = 压缩策略发出的摘要请求。 */
-      reason: "turn" | "overflow-retry" | "compaction";
+      /** turn = 正常步;overflow-retry = 溢出后重发;compaction = 本线压缩;branch-summary = 显式旁支摘要。 */
+      reason: "turn" | "overflow-retry" | "compaction" | "branch-summary";
+      /** 独立原生endpoint;不带此字段的请求由complete执行。 */
+      operation?: "compact";
       /** 请求的强度级别;未设置时缺省,请求里也没有强度参数。 */
       effort?: string;
       /** 本次调用显式覆盖的输出上限;未设置时沿用 provider 配置。 */
@@ -192,6 +307,17 @@ export type AgentEvent =
        * 记下差异部分:前 prefixEvents 条事件的投影 + tail 里的消息 = 实际发出的全部消息。
        */
       body?: { prefixEvents: number; tail: Message[] };
+    }
+  /** 逻辑模型调用的单次返回事实;不依赖回答或候选是否提交。缺省usage表示供应商没有提供。 */
+  | {
+      type: "request/usage";
+      at: string;
+      request: number;
+      model: string;
+      provider?: string;
+      selectedModel?: string;
+      contextWindow?: number;
+      usage?: Usage;
     }
   /** 同一请求内的一次重试(退避等待之前记录)。只给人看。 */
   | {
@@ -240,8 +366,10 @@ export type AgentEvent =
       type: "decision";
       at: string;
       slot: "compaction";
-      reason: "no-result" | "no-gain";
+      reason: "no-result" | "no-gain" | "input-changed" | "failed";
       images: boolean;
+      /** 回合已完成后的摘要失败;不把原回答改成失败或自动重跑。 */
+      error?: string;
     }
   /**
    * 编辑上下文:追加事件,不改写历史。投影把目标事件的某个字段换成新值;原文永远留在数组里。
@@ -256,28 +384,49 @@ export type AgentEvent =
       note?: string;
     } & (
       | { field: "system"; value: SystemPrompt }
-      | { field: "text" | "reasoning" | "content"; value: string }
+      | { field: "text" | "reasoning"; value: string }
+      | { field: "content"; value: string; block?: number }
     ))
   /** 丢弃一条消息:user/message,或 assistant/message 连同它的全部工具结果。投影跳过它们。 */
   | { type: "context/drop"; at: string; target: number; note?: string }
+  /** 明确选择该原事件之后的路线;本事实不成为正文祖先,也不切换运行资源。 */
+  | { type: "context/select"; at: string; target: number }
+  /** 选择目标并附加旁支摘要是一次提交;source仅说明原日志来源,不是当前数组引用。 */
+  | {
+      type: "context/branch";
+      at: string;
+      target: number;
+      summary: string;
+      request?: number;
+      extensionSource?: string;
+      details?: JsonValue;
+      reportedUsage?: Usage;
+      source: { session?: string; position: number };
+    }
+  /** 全树共享的导航元数据;target为原语义节点,空标签清除,不进入模型。 */
+  | { type: "context/label"; at: string; target: number; label: string }
   | {
       /**
        * 压缩:追加事件,永不改写历史。投影读取它决定跳过什么、注入什么。
-       * summary+coversFrom/coversUpTo = 摘要覆盖一段事件;cleared = 这些下标的工具结果换成占位文本。
-       * 两组字段可以同时出现(pipeline 策略的产物)。
+       * summary/native+coversFrom/coversUpTo = 替换一段历史;cleared = 指定工具结果换成占位文本。
+       * 文字摘要与clear可以同时出现(pipeline 策略的产物),原生窗口始终完整保留。
        */
       type: "compaction";
+      extensionSource?: string;
+      reportedUsage?: Usage;
       at: string;
+      /** 完整原生下一窗口,与summary互斥;只替换历史,当前system独立保留。 */
+      native?: NativeWindow;
       summary?: string;
       /** 覆盖起点(含)。默认 1;首条用户消息豁免时为其下标+1。 */
       coversFrom?: number;
-      /** 覆盖终点(不含)。events[coversFrom, coversUpTo) 被摘要取代。 */
+      /** 覆盖终点(不含)。原生从1开始覆盖,文字从coversFrom开始覆盖。 */
       coversUpTo?: number;
       /** 被清除的 tool/result 事件下标。 */
       cleared?: number[];
       /** 压缩前的估算 token,审计用。 */
-      tokensBefore?: number;
-      /** 摘要请求的用量与耗时(有 LLM 调用的策略才有)。只给人看。 */
+      tokensBefore?: number | null;
+      /** 整个压缩操作的已知用量合计与耗时;不代表某个单次请求,已有单次事实时不再计费。 */
       usage?: Usage;
       latencyMs?: number;
       /** 是哪个策略、什么参数做的这次压缩,如 llmSummarize(structuredFull, replay)。只给人看。 */
@@ -286,4 +435,11 @@ export type AgentEvent =
 
 export function now(): string {
   return new Date().toISOString();
+}
+
+/** 只有普通任务请求能校准任务上下文、工具目录和最近对话锚。 */
+export function isConversationRequest(request: {
+  reason: Extract<AgentEvent, { type: "request" }>["reason"];
+}): boolean {
+  return request.reason === "turn" || request.reason === "overflow-retry";
 }

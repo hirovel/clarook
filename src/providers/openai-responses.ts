@@ -2,22 +2,28 @@
 // 与 chat completions 的差异全部封在这里:消息是 input 项列表、工具定义扁平、system 走 instructions、
 // 推理是独立的 reasoning 项(summary 给人看,encrypted_content 必须原样回传且只在同模型族有效)。
 // 无状态模式(store: false):服务端不存对话,每次请求都发全部历史,与"事件数组即真相"一致。
+import { createHash } from "node:crypto";
 import type { StopReason, ToolCall, Usage } from "../events.js";
+import { imageDataUrl } from "../images.js";
 import type { Message } from "../messages.js";
 import {
   type AssistantTurn,
+  type CompactOptions,
   type CompleteOptions,
   clampEffort,
   type EffortLevel,
   type FieldTable,
+  type NativeWindow,
+  type PreparedInput,
   type Provider,
   type ToolDef,
   type WireOptions,
 } from "../provider.js";
+import { contentText } from "../tool-result.js";
 import { ProviderError, parseRetryAfter } from "./errors.js";
 import { fetchModelIds, linkedAbort, recordedFetch } from "./http.js";
 import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
-import { sseEvents, streamError } from "./sse.js";
+import { readTextBody, sseEvents, streamError } from "./sse.js";
 import { withStreamAttempt } from "./stream.js";
 
 /** 回传的推理项。id 与 encrypted_content 都原样带回;summary 只是给人看的。 */
@@ -54,6 +60,28 @@ type OutputItem = {
   content?: { type: string; text?: string; refusal?: string }[];
 };
 
+type ResponsesUsage = {
+  input_tokens?: number;
+  output_tokens?: number;
+  input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+  output_tokens_details?: { reasoning_tokens?: number };
+};
+
+/** 普通回答和独立压缩共用计费口径;压缩用量不表示新窗口大小。 */
+function responseUsage(u: ResponsesUsage | undefined): Usage | undefined {
+  if (!u) return undefined;
+  const cached = u.input_tokens_details?.cached_tokens;
+  const written = u.input_tokens_details?.cache_write_tokens;
+  const reasoning = u.output_tokens_details?.reasoning_tokens;
+  return {
+    inputTokens: u.input_tokens ?? 0,
+    outputTokens: u.output_tokens ?? 0,
+    ...(cached !== undefined && { cacheReadTokens: cached }),
+    ...(written !== undefined && { cacheWriteTokens: written }),
+    ...(reasoning !== undefined && { reasoningTokens: reasoning }),
+  };
+}
+
 /** 流式事件的最小类型,只声明用到的字段。 */
 export type ResponsesEvent = {
   type: string;
@@ -70,12 +98,7 @@ export type ResponsesEvent = {
     output?: OutputItem[];
     incomplete_details?: { reason?: string };
     error?: { message?: string; code?: string };
-    usage?: {
-      input_tokens?: number;
-      output_tokens?: number;
-      input_tokens_details?: { cached_tokens?: number };
-      output_tokens_details?: { reasoning_tokens?: number };
-    };
+    usage?: ResponsesUsage;
   };
   error?: { message?: string; code?: string };
   message?: string;
@@ -268,17 +291,8 @@ export function feedResponsesEvent(
         acc.incompleteReason !== "max_output_tokens"
       )
         acc.error = `response incomplete: ${acc.incompleteReason ?? "no reason provided"}`;
-      const u = r?.usage;
-      if (u) {
-        const cached = u.input_tokens_details?.cached_tokens;
-        const reasoning = u.output_tokens_details?.reasoning_tokens;
-        acc.usage = {
-          inputTokens: u.input_tokens ?? 0,
-          outputTokens: u.output_tokens ?? 0,
-          ...(cached !== undefined && { cacheReadTokens: cached }),
-          ...(reasoning !== undefined && { reasoningTokens: reasoning }),
-        };
-      }
+      const usage = responseUsage(r?.usage);
+      if (usage) acc.usage = usage;
       return r?.output?.map((item, index) => finishItem(acc, index, item, onStream)).join("") ?? "";
     }
     case "error":
@@ -352,7 +366,16 @@ type InputItem =
   | { type: "message"; role: "user" | "assistant"; content: unknown }
   | { type: "reasoning"; id: string; summary: unknown[]; encrypted_content?: string }
   | { type: "function_call"; call_id: string; name: string; arguments: string }
-  | { type: "function_call_output"; call_id: string; output: string };
+  | {
+      type: "function_call_output";
+      call_id: string;
+      output:
+        | string
+        | (
+            | { type: "input_text"; text: string }
+            | { type: "input_image"; image_url: string; detail: "auto" }
+          )[];
+    };
 
 /**
  * 内部消息 → Responses 的 input 项。system 抽到 instructions;assistant 拆成 推理项 → 文本项 → 调用项;
@@ -388,7 +411,7 @@ export function toResponsesInput(
                   detail: "auto",
                 })),
               ]
-            : m.content || "(空)",
+            : m.content || "(empty)",
         });
         break;
       case "assistant": {
@@ -419,7 +442,17 @@ export function toResponsesInput(
         input.push({
           type: "function_call_output",
           call_id: m.callId,
-          output: m.content || "(空)",
+          output: m.content.some((block) => block.type === "image")
+            ? m.content.map((block) =>
+                block.type === "text"
+                  ? { type: "input_text" as const, text: block.text || "(empty)" }
+                  : {
+                      type: "input_image" as const,
+                      image_url: imageDataUrl(block),
+                      detail: "auto" as const,
+                    },
+              )
+            : contentText(m.content) || "(empty)",
         });
         break;
     }
@@ -431,6 +464,8 @@ export type ReasoningSummary = "auto" | "concise" | "detailed";
 
 export type OpenAIResponsesOptions = {
   baseUrl?: string;
+  /** 配置身份只用于原生窗口绑定,不写入线路正文。 */
+  providerName?: string;
   apiKey: string;
   model: string;
   maxTokens?: number;
@@ -454,7 +489,10 @@ export const OPENAI_RESPONSES_FIELDS: FieldTable = {
     "tools[{type: function, name, description, parameters}](扁平,不套 function 层)",
     "reasoning{effort, summary}:强度级别(off → none)与摘要档位;缺省只发 summary",
     "max_output_tokens:配置了 maxTokens 才发",
-    "extraBody merged unchanged; explicit per-call maxTokens overrides max_output_tokens",
+    "extraBody passes through for ordinary requests; explicit effort and maxTokens take priority",
+    "summary requests fix model/input/instructions/stream/store, omit tools, remote context and explicit cache policies; output format settings remain",
+    "native windows: replay complete output before the new tail; validate exact provider/endpoint/model source and fix model/input/instructions/stream/store without remote history",
+    "POST /responses/compact: model/input only; current system remains separate for ordinary response instructions",
   ],
   reads: [
     "response.output_item.added / done:item.type = message | function_call | reasoning;done 时以 item 全量为准",
@@ -466,6 +504,7 @@ export const OPENAI_RESPONSES_FIELDS: FieldTable = {
     "response.completed / incomplete / failed:usage.input_tokens / output_tokens / input_tokens_details.cached_tokens / output_tokens_details.reasoning_tokens;incomplete_details.reason = max_output_tokens → 截断",
     "error → 流内错误",
     "response.id · response.model · status · incomplete_details → extras(不解释,原样存)",
+    "response.compaction: complete output including retained items and unknown fields; usage includes cache reads/writes and reasoning",
   ],
   ignores: [
     "response.created / in_progress、content_part 事件、annotations、web_search 等内置工具项",
@@ -474,31 +513,65 @@ export const OPENAI_RESPONSES_FIELDS: FieldTable = {
 };
 
 export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
-  const baseUrl = (opts.baseUrl ?? "https://api.openai.com/v1").replace(/\/$/, "");
+  const baseUrl = (opts.baseUrl ?? "https://api.openai.com/v1").replace(/\/+$/, "");
   const headers = {
     "content-type": "application/json",
-    authorization: `Bearer ${opts.apiKey}`,
+    ...(opts.apiKey && { authorization: `Bearer ${opts.apiKey}` }),
     ...opts.extraHeaders,
   };
   const summary = opts.reasoningSummary ?? "auto";
-  const wire = (messages: Message[], tools: ToolDef[], w: WireOptions = {}) => {
-    const body = toResponsesInput(messages, { model: opts.model });
+  const source: Omit<NativeWindow, "output"> = {
+    protocol: "openai-responses",
+    provider: opts.providerName ?? "openai-responses",
+    endpoint: createHash("sha256").update(baseUrl).digest("hex"),
+    model: opts.model,
+  };
+  const prepare = (input: PreparedInput) => {
+    const native = input.native;
+    if (
+      native &&
+      (native.protocol !== source.protocol ||
+        native.provider !== source.provider ||
+        native.endpoint !== source.endpoint ||
+        native.model !== source.model)
+    )
+      throw new ProviderError(
+        "Native context belongs to a different provider, endpoint or model.",
+        {
+          retryable: false,
+        },
+      );
+    const body = toResponsesInput(input.messages, { model: opts.model });
+    return native
+      ? {
+          instructions: body.instructions,
+          input: [...native.output, ...body.input],
+          map: body.map.map((index) => (index < 0 ? index : index + native.output.length)),
+        }
+      : body;
+  };
+  const compactWire = (input: PreparedInput) => ({
+    model: opts.model,
+    input: prepare(input).input,
+  });
+  const wire = (input: PreparedInput, tools: ToolDef[], w: WireOptions = {}) => {
+    const body = prepare(input);
     const level = w.effort && clampEffort(w.effort, opts.effortLevels);
     const reasoning: Record<string, unknown> = {};
-    if (level) reasoning.effort = level === "off" ? "none" : level;
     if (summary !== "none") reasoning.summary = summary;
-    return {
+    const request: Record<string, unknown> = {
       model: opts.model,
       ...(body.instructions && { instructions: body.instructions }),
       input: body.input,
-      ...(tools.length > 0 && {
-        tools: tools.map((t) => ({
-          type: "function",
-          name: t.name,
-          description: t.description,
-          parameters: t.parameters,
-        })),
-      }),
+      ...(w.purpose !== "summary" &&
+        tools.length > 0 && {
+          tools: tools.map((t) => ({
+            type: "function",
+            name: t.name,
+            description: t.description,
+            parameters: t.parameters,
+          })),
+        }),
       stream: true,
       store: false,
       ...(Object.keys(reasoning).length > 0 && { reasoning }),
@@ -506,20 +579,129 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
       ...opts.extraBody,
       ...(w.maxTokens !== undefined && { max_output_tokens: w.maxTokens }),
     };
+    if (level) {
+      request.reasoning = {
+        ...(request.reasoning as Record<string, unknown>),
+        effort: level === "off" ? "none" : level,
+      };
+    }
+    if (w.purpose === "summary" || input.native) {
+      request.model = opts.model;
+      request.input = body.input;
+      if (body.instructions) request.instructions = body.instructions;
+      else delete request.instructions;
+      request.stream = true;
+      request.store = false;
+      for (const key of [
+        "previous_response_id",
+        "conversation",
+        "prompt",
+        "context_management",
+        "background",
+      ])
+        delete request[key];
+    }
+    if (w.purpose === "summary") {
+      for (const key of [
+        "tools",
+        "tool_choice",
+        "parallel_tool_calls",
+        "max_tool_calls",
+        "cache_control",
+        "prompt_cache_key",
+        "prompt_cache_retention",
+        "prompt_cache_options",
+      ])
+        delete request[key];
+    }
+    return request;
   };
   return {
     model: opts.model,
+    nativeSource: Object.freeze(source),
     fields: OPENAI_RESPONSES_FIELDS,
     wire,
-    wireMap: (messages) => toResponsesInput(messages, { model: opts.model }).map,
+    compactWire,
+    wireMap: (input) => prepare(input).map,
     listModels: (signal) => fetchModelIds(`${baseUrl}/models`, headers, signal),
+    async compact(input, { signal, onRetry, onRequest, record }: CompactOptions = {}) {
+      const body = JSON.stringify(compactWire(input));
+      return withRetry(
+        async () => {
+          const ac = linkedAbort(signal);
+          let saved: Promise<void> | undefined;
+          try {
+            onRequest?.(body);
+            const captured = await recordedFetch(
+              `${baseUrl}/responses/compact`,
+              { method: "POST", headers, body, signal: ac.signal },
+              record,
+            );
+            saved = captured.saved;
+            const res = captured.response;
+            const text = res.body
+              ? await readTextBody(res.body as AsyncIterable<Uint8Array>, {
+                  ...(opts.stallTimeoutMs !== undefined && { stallTimeoutMs: opts.stallTimeoutMs }),
+                  onStall: () => ac.abort(),
+                })
+              : "";
+            if (!res.ok) {
+              const retryAfterMs = parseRetryAfter(res.headers);
+              throw new ProviderError(`provider ${res.status}: ${text}`, {
+                status: res.status,
+                body: text,
+                ...(retryAfterMs !== undefined && { retryAfterMs }),
+              });
+            }
+            let result: { output?: unknown; usage?: ResponsesUsage } & Record<string, unknown>;
+            try {
+              result = JSON.parse(text);
+            } catch {
+              throw new ProviderError("Invalid compact response: expected JSON.", {
+                status: res.status,
+                body: text,
+                retryable: false,
+              });
+            }
+            const usage = responseUsage(result?.usage);
+            const output = result?.output;
+            if (
+              !Array.isArray(output) ||
+              output.length === 0 ||
+              !output.every((item) => item && typeof item === "object" && !Array.isArray(item)) ||
+              !output.some(
+                (item) =>
+                  item.type === "compaction" &&
+                  typeof item.encrypted_content === "string" &&
+                  item.encrypted_content.length > 0,
+              )
+            )
+              throw new ProviderError(
+                "Invalid compact response: expected a complete native window.",
+                {
+                  status: res.status,
+                  body: text,
+                  retryable: false,
+                  ...(usage && { usage }),
+                },
+              );
+            const { output: _output, usage: _usage, ...extras } = result;
+            return { window: { ...source, output }, ...(usage && { usage }), extras };
+          } finally {
+            await saved;
+          }
+        },
+        mergeRetry(opts.retry, { ...(signal && { signal }), ...(onRetry && { onRetry }) }),
+      );
+    },
     async complete(
-      messages,
+      input,
       tools,
-      { onStream, signal, onRetry, onRaw, onRequest, record, effort, maxTokens } = {},
+      { onStream, signal, onRetry, onRaw, onRequest, record, effort, maxTokens, purpose } = {},
     ) {
       const body = JSON.stringify(
-        wire(messages, tools, {
+        wire(input, tools, {
+          ...(purpose && { purpose }),
           ...(effort && { effort }),
           ...(maxTokens !== undefined && { maxTokens }),
         }),
@@ -576,7 +758,7 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
               turn = finishResponsesAcc(acc, Boolean(signal?.aborted), opts.model);
             } catch (err) {
               if (signal?.aborted) turn = finishResponsesAcc(acc, true, opts.model);
-              else throw streamError(err, acc.items.size > 0);
+              else throw streamError(err, acc.items.size > 0, acc.usage);
             } finally {
               await saved;
             }

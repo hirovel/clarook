@@ -25,6 +25,7 @@ import { deriveMessages } from "../src/messages.js";
 import type { Provider } from "../src/provider.js";
 import { DEFAULT_SKILL_SOURCES, setSetting } from "../src/settings.js";
 import { systemAt, systemText } from "../src/system-prompt.js";
+import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { testDirectory } from "./helpers/setup.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
@@ -113,7 +114,6 @@ describe("SKILL.md 解析与发现", () => {
     const broken = join(home, "skills", "broken", "SKILL.md");
     mkdirSync(join(home, "skills", "broken"), { recursive: true });
     writeFileSync(broken, "---\nname: [unclosed\n---\nbody");
-    const warnings: string[] = [];
     const deniedDirectory = join(dirname(home), ".claude", "skills");
     const deniedFile = join(proj, ".agents", "skills", "unreadable", "SKILL.md");
     const duplicate = join(proj, ".agents", "skills", "deploy", "SKILL.md");
@@ -132,25 +132,39 @@ describe("SKILL.md 解析与发现", () => {
       if (args[0] === deniedDirectory) throw new Error("EACCES: skill directory");
       return readDirectory(...args);
     });
-    let skills: ReturnType<typeof discoverSkills>;
+    let discovery: ReturnType<typeof discoverSkills>;
     try {
-      skills = discoverSkills(proj, {
+      discovery = discoverSkills(proj, {
         home,
         root: proj,
-        onError: (error) => warnings.push(error.message),
       });
     } finally {
       statSpy.mockRestore();
       directorySpy.mockRestore();
     }
-    expect(warnings).toHaveLength(4);
-    expect(warnings[0]).toContain(broken);
-    expect(warnings[0]).toContain("Invalid skill");
-    expect(warnings.some((w) => w.includes(deniedDirectory) && w.includes("EACCES"))).toBe(true);
-    expect(warnings.some((w) => w.includes(deniedFile) && w.includes("EACCES"))).toBe(true);
-    expect(
-      warnings.some((w) => w.includes(duplicate) && w.includes(join(home, "skills", "deploy"))),
-    ).toBe(true);
+    const { items: skills, diagnostics } = discovery;
+    expect(diagnostics).toHaveLength(4);
+    expect(diagnostics[0]).toMatchObject({
+      kind: "skill",
+      path: broken,
+      message: expect.stringContaining("Invalid skill"),
+    });
+    for (const path of [deniedDirectory, deniedFile])
+      expect(diagnostics).toContainEqual({
+        kind: "skill",
+        path,
+        message: expect.stringContaining("EACCES"),
+      });
+    expect(diagnostics).toContainEqual({
+      kind: "skill",
+      path: duplicate,
+      message: `Skipped duplicate skill "deploy" at ${duplicate}; using ${join(home, "skills", "deploy", "SKILL.md")}.`,
+      collision: {
+        name: "deploy",
+        winnerPath: join(home, "skills", "deploy", "SKILL.md"),
+        loserPath: duplicate,
+      },
+    });
     expect(skills.map((x) => [x.name, x.disableModelInvocation])).toEqual([
       ["deploy", false],
       ["secret", true],
@@ -183,12 +197,11 @@ describe("SKILL.md 解析与发现", () => {
       home,
       root: proj,
       sources,
-      onError: (error) => warnings.push(error.message),
     });
-    expect(customSkills.find((skill) => skill.name === "deploy")?.body).toBe(
+    expect(customSkills.items.find((skill) => skill.name === "deploy")?.body).toBe(
       "Custom deployment instructions.",
     );
-    expect(discoverSkills(proj, { home, root: proj, sources: {} })).toEqual([]);
+    expect(discoverSkills(proj, { home, root: proj, sources: {} }).items).toEqual([]);
   });
 
   it("技能正文不作模板替换,带来源并完整保留用户要求,无参数时只加载正文", () => {
@@ -213,13 +226,17 @@ describe("SKILL.md 解析与发现", () => {
 
   it("skill 工具:只列 model 可调的,返回正文;buildTools 在 load = tool 时装上", async () => {
     const { home, proj } = project();
-    const skills = discoverSkills(proj, { home, root: proj });
+    const skills = discoverSkills(proj, { home, root: proj }).items;
     const tool = createSkillTool(skills);
     expect(tool.description).toContain("deploy");
     expect(tool.description).not.toContain("secret");
-    const out = await tool.execute(
-      { name: "deploy", args: "prod" },
-      { signal: new AbortController().signal },
+    const out = contentText(
+      (
+        await tool.execute(
+          { name: "deploy", args: "prod" },
+          { signal: new AbortController().signal },
+        )
+      ).content,
     );
     expect(out).toContain("Deploy to $1. Full args: $ARGUMENTS");
     expect(out).toContain("User request:\nprod");
@@ -249,7 +266,7 @@ describe("SKILL.md 解析与发现", () => {
     const path = join(proj, ".agents", "skills", "review", "SKILL.md");
     mkdirSync(join(proj, ".agents", "skills", "review"), { recursive: true });
     writeFileSync(path, "---\nname: review\ndescription: Review a patch\n---\nCheck the patch.");
-    const refreshed = discoverSkills(proj, { home, root: proj });
+    const refreshed = discoverSkills(proj, { home, root: proj }).items;
     expect(automaticSkills(refreshed, { mode: "auto", include: "all" }).map((s) => s.name)).toEqual(
       ["deploy", "review"],
     );
@@ -288,7 +305,7 @@ describe("SKILL.md 解析与发现", () => {
 describe("界面里的技能", () => {
   it("技能设置只保存到以后会话,手改与关闭正文保留,已准备的 read/tool 仍可加载", async () => {
     const { home, proj } = project();
-    const skills = discoverSkills(proj, { home, root: proj });
+    const skills = discoverSkills(proj, { home, root: proj }).items;
     skills.push({
       ...parseSkill("/x/review/SKILL.md", DEPLOY),
       name: "review",
@@ -329,7 +346,7 @@ describe("界面里的技能", () => {
       tools: preparedTools,
       provider: {
         model: "m",
-        async complete(messages, tools) {
+        async complete({ messages }, tools) {
           requests.push({
             system: String(messages.find((m) => m.role === "system")?.content),
             tools: tools.map((t) => t.name),
@@ -355,7 +372,7 @@ describe("界面里的技能", () => {
             };
           }
           if (last?.role === "tool")
-            expect(last.content).toContain("Deploy to $1. Full args: $ARGUMENTS");
+            expect(contentText(last.content)).toContain("Deploy to $1. Full args: $ARGUMENTS");
           return { text: "ok", toolCalls: [], stopReason: "end" };
         },
       },
@@ -488,7 +505,7 @@ describe("界面里的技能", () => {
   });
   it("技能正文及排队要求进入实际请求,工具统一审批且保留明确的本会话放行", async () => {
     const { home, proj } = project();
-    const skills = discoverSkills(proj, { home, root: proj });
+    const skills = discoverSkills(proj, { home, root: proj }).items;
     let bashRuns = 0;
     let otherRuns = 0;
     const bash = defineTool({
@@ -497,7 +514,7 @@ describe("界面里的技能", () => {
       parameters: Type.Object({ command: Type.String() }),
       async execute() {
         bashRuns++;
-        return "ran";
+        return textResult("ran");
       },
     });
     const other = defineTool({
@@ -506,13 +523,13 @@ describe("界面里的技能", () => {
       parameters: Type.Object({}),
       async execute() {
         otherRuns++;
-        return "x";
+        return textResult("x");
       },
     });
     let step = 0;
     const provider: Provider = {
       model: "m",
-      async complete(messages) {
+      async complete({ messages }) {
         step += 1;
         if (step === 1) {
           // 第一步:技能正文与用户要求都真实投递,而非仅显示在界面里。
@@ -586,7 +603,7 @@ describe("界面里的技能", () => {
       expect(log.events.filter((e) => e.type === "tool/result")).toMatchObject([
         { name: "bash", isError: true },
         { name: "other", isError: false },
-        { name: "bash", isError: false, content: "ran" },
+        { name: "bash", isError: false, content: [{ type: "text", text: "ran" }] },
         { name: "other", isError: false },
       ]);
       const user = log.events.find((e) => e.type === "user/message");

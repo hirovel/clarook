@@ -320,7 +320,7 @@ describe("通知、标题、剪贴板、链接", () => {
       current.app.approvalInput("\r");
       await running;
       expect(live.events.find((event) => event.type === "tool/result")).toMatchObject({
-        content: "1\tSESSION_ROOT",
+        content: [{ type: "text", text: "1\tSESSION_ROOT" }],
         isError: false,
       });
     } finally {
@@ -337,7 +337,7 @@ describe("合帧", () => {
     const log = new EventLog();
     const provider: Provider = {
       model: "m",
-      async complete(_m, _t, opts) {
+      async complete({ messages: _m }, _t, opts) {
         for (const piece of ["a", "b", "c", "d"])
           opts?.onStream?.({ type: "text/delta", delta: piece });
         return { text: "abcd", toolCalls: [], stopReason: "end" };
@@ -363,7 +363,7 @@ describe("合帧", () => {
 });
 
 describe("文件补全", () => {
-  it("真实输入补全两个 @ 文件和带空格路径,选择只更新草稿", async () => {
+  it("真实输入共用命令优先级并补全技能、两个 @ 文件和带空格路径,选择只更新草稿", async () => {
     const root = testDirectory("tui-completion-");
     writeFileSync(join(root, "alpha.txt"), "FILE_BODY");
     writeFileSync(join(root, "report notes.txt"), "SECOND_BODY");
@@ -371,8 +371,53 @@ describe("文件补全", () => {
     process.chdir(root);
     vi.stubEnv("CLAROOK_CREDENTIALS", join(root, "missing-credentials.json"));
     const term = new VirtualTerminal(100, 24);
-    const { app, log } = boot(term);
+    const extensionHandler = vi.fn();
+    const { app, log } = boot(term, {
+      commands: [
+        { name: "local-info", description: "VISIBLE_EXTENSION", handler: extensionHandler },
+      ],
+      templates: [
+        { name: "review", description: "WINNING_TEMPLATE", body: "$ARGUMENTS", path: "t.md" },
+        { name: "help", description: "HIDDEN_HELP_TEMPLATE", body: "hidden", path: "help.md" },
+      ],
+      skills: [
+        {
+          name: "audit",
+          description: "VISIBLE_SKILL",
+          body: "Audit the request.",
+          path: "audit/SKILL.md",
+          dir: "audit",
+          disableModelInvocation: false,
+        },
+        {
+          name: "review",
+          description: "HIDDEN_REVIEW_SKILL",
+          body: "hidden",
+          path: "review/SKILL.md",
+          dir: "review",
+          disableModelInvocation: false,
+        },
+      ],
+    });
     try {
+      for (const [prefix, completion, description, hidden] of [
+        ["/au", "/audit ", "VISIBLE_SKILL", ""],
+        ["/rev", "/review ", "WINNING_TEMPLATE", "HIDDEN_REVIEW_SKILL"],
+        ["/hel", "/help ", "Commands and keys", "HIDDEN_HELP_TEMPLATE"],
+        ["/local-i", "/local-info ", "VISIBLE_EXTENSION", ""],
+      ] as const) {
+        app.setDraft("");
+        for (const char of prefix) term.feed(char);
+        await vi.waitFor(async () => {
+          app.tui.renderNow(true);
+          const screen = (await term.screen()).join("\n");
+          expect(screen).toContain(description);
+          if (hidden) expect(screen).not.toContain(hidden);
+        });
+        term.feed("\t");
+        expect(app.draft()).toBe(completion);
+      }
+      app.setDraft("");
       for (const char of "@alpha") term.feed(char);
       await vi.waitFor(async () => {
         app.tui.renderNow(true);
@@ -388,6 +433,7 @@ describe("文件补全", () => {
       term.feed("\t");
       expect(app.draft()).toBe('@alpha.txt @"report notes.txt" ');
       expect(log.events.some((event) => event.type === "user/message")).toBe(false);
+      expect(extensionHandler).not.toHaveBeenCalled();
       expect(app.lines(100).map(stripAnsi).join("\n")).not.toContain("FILE_BODY");
     } finally {
       app.stop();

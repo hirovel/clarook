@@ -1,8 +1,11 @@
 // 命令面板:Ctrl+K 打开,模糊过滤,Enter 跑命令或填输入框,模型条目切模型,Esc 关。
 
+import { resolve } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import type { ModelSettings } from "../cli/model-settings.js";
+import { SessionSelector } from "../cli/session-selector.js";
+import type { SessionSummary } from "../cli/sessions.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { Palette, type PaletteItem } from "../cli/tui-palette.js";
 import { EventLog } from "../src/log.js";
@@ -12,6 +15,144 @@ import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 const plain = (lines: string[]) => lines.map(stripAnsi).join("\n");
 
 describe("Palette 组件", () => {
+  it("会话搜索逐词跨字段AND,短语保词序,长正文不散字符匹配,相关性不覆盖时间排序", () => {
+    const make = (
+      file: string,
+      displayName: string,
+      conversationText: string,
+      day: number,
+    ): SessionSummary => ({
+      file: `/sessions/${file}.jsonl`,
+      name: `${file}.jsonl`,
+      displayName,
+      conversationText,
+      messageTexts: [conversationText],
+      bytes: 0,
+      startedAt: `2026-01-0${5 - day}T00:00:00Z`,
+      modifiedAt: `2026-01-0${day}T00:00:00Z`,
+      cwd: "/projects/work",
+      model: "provider/model",
+      events: 1,
+      userMessages: 1,
+      requests: 0,
+      sidecars: [],
+      fork: false,
+    });
+    const selected: string[] = [];
+    const close = vi.fn();
+    const selector = new SessionSelector(
+      [
+        make("older", "Cache investigation", "node cve and finished migration", 1),
+        {
+          ...make("body", "Fuzzy", "cache near the start; node cve deep conclusion", 3),
+          messageTexts: ["Cache near the start;", "Node cve\nDeep conclusion"],
+          sessionId: "b39c45ca-e38f-4ac9-abea-101ac2897c7b",
+        },
+        make("scattered", "c a c h e", "unrelated text", 4),
+        make("noise", "Elsewhere", "c a c h e and n o d e c v e", 2),
+      ],
+      "/projects/work",
+      (file) => selected.push(file),
+      close,
+      () => {},
+      () => 30,
+    );
+    let query = "";
+    const search = (value: string) => {
+      for (const _character of query) selector.handleInput("\x7f");
+      selector.handleInput(value);
+      query = value;
+      return selector.matches().map((item) => item.label);
+    };
+    expect(search("cache")).toEqual(["c a c h e", "Fuzzy", "Cache investigation"]);
+    selector.handleInput("\x0f"); // Created: 创建顺序与活动顺序相反。
+    expect(selector.matches().map((item) => item.label)).toEqual([
+      "Cache investigation",
+      "Fuzzy",
+      "c a c h e",
+    ]);
+    selector.handleInput("\x0f"); // Relevance: 名称连续、正文连续、名称模糊。
+    expect(selector.matches().map((item) => item.label)).toEqual([
+      "Cache investigation",
+      "Fuzzy",
+      "c a c h e",
+    ]);
+    expect(search("Fuzzy conclusion")).toEqual(["Fuzzy"]);
+    expect(search("conclusion Fuzzy")).toEqual(["Fuzzy"]);
+    expect(search("Fuzzy absent")).toEqual([]);
+    selector.handleInput("\r");
+    expect(close).not.toHaveBeenCalled();
+    expect(search("zzycache")).toEqual([]);
+    expect(search('"Fuzzy cache"')).toEqual([]);
+    expect(search('"NODE   CVE"')).toEqual(["Fuzzy", "Cache investigation"]);
+    expect(search('"cve node"')).toEqual([]);
+    expect(search('"node cve')).toEqual([]);
+    expect(search("ncv")).toEqual([]);
+    expect(search("odr")).toEqual([]); // 文件older不能仅靠分散字母匹配。
+    expect(search("provider/model")).toHaveLength(4);
+    expect(search("re:\\bcache\\b")).toEqual(["Cache investigation", "Fuzzy"]);
+    expect(search("re:^node cve\\ndeep conclusion$")).toEqual(["Fuzzy"]);
+    expect(search("re:start;\\s+node")).toEqual([]);
+    expect(search("re:101ac2897c7b$")).toEqual(["Fuzzy"]);
+    expect(search("101ac2897c7b")).toEqual(["Fuzzy"]);
+    expect(search("re:")).toEqual([]);
+    expect(search("re:(")).toEqual([]);
+    selector.handleInput("\r");
+    expect(close).not.toHaveBeenCalled();
+    expect(search("cache")).toHaveLength(3);
+    selector.handleInput("\r");
+    expect(selected).toEqual(["/sessions/older.jsonl"]);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("跨文件排序按后代的最近活动排列，父文件移走后仍可选择原副本", () => {
+    const file = (name: string) => `sessions/${name}.jsonl`;
+    const row = (name: string, day: number, parent?: string): SessionSummary => ({
+      name,
+      file: file(name),
+      displayName: name,
+      startedAt: "2026-11-01",
+      modifiedAt: `2026-11-0${day}`,
+      ...(parent && { parentSession: resolve(file(parent)) }),
+      bytes: 0,
+      events: 0,
+      requests: 0,
+      userMessages: 0,
+      sidecars: [],
+      fork: Boolean(parent),
+    });
+    const sessions = [
+      row("root", 1),
+      row("other", 7),
+      row("child", 2, "root"),
+      row("sibling", 5, "root"),
+      row("grandchild", 8, "child"),
+      row("orphan", 4, "moved"),
+    ];
+    const select = vi.fn();
+    const selector = new SessionSelector(
+      sessions,
+      ".",
+      select,
+      () => {},
+      () => {},
+      () => 32,
+    );
+    for (let i = 0; i < 3; i++) selector.handleInput("\x0f");
+    expect(selector.matches().map(({ label }) => label)).toEqual([
+      "root",
+      "↳ child",
+      "  ↳ grandchild",
+      "↳ sibling",
+      "other",
+      "orphan",
+    ]);
+    selector.handleInput("orphan");
+    expect(plain(selector.render(110))).toContain("Parent (not in list)");
+    selector.handleInput("\r");
+    expect(select).toHaveBeenCalledWith(file("orphan"));
+  });
+
   it("模糊过滤、光标环绕、Enter 跑选中项并关闭、Esc 只关闭", () => {
     const ran: string[] = [];
     let closed = 0;

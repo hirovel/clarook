@@ -72,7 +72,7 @@ export async function runUserShell(
     );
     return;
   }
-  if (ctx.agent.running) {
+  if (ctx.work.busy) {
     ctx.note(c.soft("Work is running. Wait or press Esc first; this command is kept, not queued."));
     return;
   }

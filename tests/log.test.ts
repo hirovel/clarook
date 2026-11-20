@@ -15,12 +15,14 @@ import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
 import { readRequestRecording } from "../cli/session-records.js";
-import { forkSession } from "../cli/sessions.js";
+import { copySession } from "../cli/sessions.js";
 import { Agent } from "../src/agent.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { deriveMessages } from "../src/messages.js";
 import { Recording } from "../src/recording.js";
+import { textResult } from "../src/tool-result.js";
+import { expectedSessionIdentity } from "./helpers/session-copy.js";
 
 const START: AgentEvent = {
   type: "session/start",
@@ -40,7 +42,14 @@ const SESSION: AgentEvent[] = [
     toolCalls: [{ id: "c1", name: "read", args: { path: "a.txt" } }],
     stopReason: "tool",
   },
-  { type: "tool/result", at: "t3", callId: "c1", name: "read", content: "hello", isError: false },
+  {
+    type: "tool/result",
+    at: "t3",
+    callId: "c1",
+    name: "read",
+    content: textResult("hello").content,
+    isError: false,
+  },
   { type: "assistant/message", at: "t4", text: "内容是 hello。", toolCalls: [], stopReason: "end" },
 ];
 
@@ -139,7 +148,7 @@ describe("EventLog", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-  it("保存失败仍完成任务;修复后自动补写且不重跑工具;分叉独立保留原始输出", async () => {
+  it("保存失败仍完成任务;修复后自动补写且不重跑工具;整树复制独立保留原始输出", async () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-record-gate-"));
     const file = join(dir, "s.jsonl");
     const backup = join(dir, "backup");
@@ -163,10 +172,13 @@ describe("EventLog", () => {
     writeFileSync(store.directory, "blocked");
     const bodies: string[] = [];
     const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
       log,
       provider: {
         model: "m",
-        async complete(messages, tools, opts) {
+        async complete({ messages }, tools, opts) {
           requests++;
           const body = JSON.stringify({ messages, tools });
           bodies.push(body);
@@ -196,7 +208,7 @@ describe("EventLog", () => {
               kind: "executed",
               payload: {},
             });
-            return "short result";
+            return textResult("short result");
           },
         },
       ],
@@ -208,12 +220,12 @@ describe("EventLog", () => {
       expect(requests).toBe(2);
       expect(executions).toBe(1);
       expect(agent.running).toBe(false);
-      const bufferedFork = forkSession(log.events, log.events.length, dir, store);
-      const forkEvents = EventLog.load(bufferedFork.file).events;
-      expect(forkEvents).toEqual(log.events);
-      const request = forkEvents.findIndex((event) => event.type === "request");
+      const bufferedCopy = copySession(log.events, { kind: "tree" }, dir, store);
+      const copiedEvents = EventLog.load(bufferedCopy.file).events;
+      expect(copiedEvents).toEqual([...log.events, expectedSessionIdentity(file)]);
+      const request = copiedEvents.findIndex((event) => event.type === "request");
       expect(
-        readRequestRecording(bufferedFork.file, forkEvents, request)?.outputs?.[0],
+        readRequestRecording(bufferedCopy.file, copiedEvents, request)?.outputs?.[0],
       ).toMatchObject({
         original: "original text that the model does not receive",
       });
@@ -258,15 +270,15 @@ describe("EventLog", () => {
       });
       expect(
         deriveMessages(loaded.events).find((message) => message.role === "tool")?.content,
-      ).toBe("short result");
-      const fork = forkSession(loaded.events, loaded.events.length, dir, new Recording(file));
+      ).toEqual(textResult("short result").content);
+      const copy = copySession(loaded.events, { kind: "tree" }, dir, new Recording(file));
       rmSync(store.directory, { recursive: true });
       expect(
-        readRequestRecording(bufferedFork.file, EventLog.load(bufferedFork.file).events, index)
+        readRequestRecording(bufferedCopy.file, EventLog.load(bufferedCopy.file).events, index)
           ?.outputs,
       ).toEqual(saved?.outputs);
       expect(
-        readRequestRecording(fork.file, EventLog.load(fork.file).events, index)?.outputs,
+        readRequestRecording(copy.file, EventLog.load(copy.file).events, index)?.outputs,
       ).toEqual(saved?.outputs);
       expect(
         readRequestRecording(capturedFile, EventLog.load(capturedFile).events, index)?.outputs,
@@ -277,8 +289,8 @@ describe("EventLog", () => {
       );
       if (outputEvent?.type !== "ext/event") throw new Error("missing output reference");
       const ref = outputEvent.payload.output as { file: string };
-      truncateSync(join(fork.file.replace(/\.jsonl$/, ".records"), ref.file), 2);
-      expect(readRequestRecording(fork.file, loaded.events, index)?.error).toContain(
+      truncateSync(join(copy.file.replace(/\.jsonl$/, ".records"), ref.file), 2);
+      expect(readRequestRecording(copy.file, loaded.events, index)?.error).toContain(
         "size mismatch",
       );
     } finally {
@@ -309,6 +321,9 @@ describe("EventLog", () => {
     renameSync(file, backup);
     mkdirSync(file);
     const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
       log,
       provider: {
         model: "m",
@@ -336,7 +351,7 @@ describe("EventLog", () => {
             ctx.output?.write(Buffer.alloc(4096, 97));
             ctx.output?.write(Buffer.alloc(4096, 98));
             if (ctx.signal.aborted) throw new Error("cancelled; external outcome not confirmed");
-            return "unexpected";
+            return textResult("unexpected");
           },
         },
       ],
@@ -582,7 +597,13 @@ describe("deriveMessages", () => {
         content: "",
         toolCalls: [{ id: "c1", name: "read", args: { path: "a.txt" } }],
       },
-      { role: "tool", callId: "c1", name: "read", content: "hello", isError: false },
+      {
+        role: "tool",
+        callId: "c1",
+        name: "read",
+        content: textResult("hello").content,
+        isError: false,
+      },
       { role: "assistant", content: "内容是 hello。", toolCalls: [] },
     ]);
   });
@@ -600,6 +621,23 @@ describe("deriveMessages", () => {
   });
 
   it("同一日志投影不受读取者修改影响,显式编辑仍生效", () => {
+    for (const rich of [false, true]) {
+      const log = new EventLog();
+      for (const event of SESSION)
+        log.append(
+          event.type === "tool/result" && rich ? { ...event, ...textResult("hello") } : event,
+        );
+      const original = JSON.stringify(log.events);
+      const message = deriveMessages(log.events).find((item) => item.role === "tool");
+      if (message?.role !== "tool") throw new Error("missing projected result");
+      expect(() => message.content.push({ type: "text", text: "unrecorded" })).toThrow(TypeError);
+      expect(() => Object.assign(message.content[0] ?? {}, { text: "unrecorded" })).toThrow(
+        TypeError,
+      );
+      expect(deriveMessages(log.events).find((item) => item.role === "tool")).toBe(message);
+      expect(message.content).toEqual(textResult("hello").content);
+      expect(JSON.stringify(log.events)).toBe(original);
+    }
     const log = new EventLog();
     for (const event of SESSION) log.append(event);
     const first = deriveMessages(log.events);

@@ -1,28 +1,55 @@
-import { Value } from "@sinclair/typebox/value";
+import { isDeepStrictEqual } from "node:util";
 import type { ApproveDecision } from "./approval.js";
 import {
+  type CompactionInput,
+  type CompactionPayload,
   type CompactionStrategy,
-  contextTokens,
+  contextPosition,
   estimateAfter,
   type PreservationPolicy,
+  validateCompactionPayload,
 } from "./compaction.js";
 import { type CompactionAcceptance, DEFAULT_COMPACTION_SETTINGS } from "./compaction-presets.js";
-import { estimateInput } from "./context.js";
+import { contextTokens, estimateInput } from "./context.js";
 import { type AgentEvent, now, type ToolCall } from "./events.js";
-import { completeRecorded } from "./exchange.js";
+import { compactRecorded, completeRecorded, type RecordedFailure } from "./exchange.js";
 import { DEFAULT_FACTS, dateNote, type FactsConfig } from "./facts.js";
+import { history } from "./history.js";
+import { jsonSnapshot } from "./json-snapshot.js";
 import type { EventLog } from "./log.js";
-import { composeContext, deriveMessages, type Message, prepareToolReplay } from "./messages.js";
+import {
+  type Composition,
+  composeContext,
+  deriveMessages,
+  type Message,
+  prepareToolReplay,
+} from "./messages.js";
+import {
+  assertNativeSource,
+  type ModelResolveRequest,
+  type ModelResolver,
+  modelRequestFacts,
+  type ResolvedModel,
+} from "./model.js";
 import { DEFAULT_PLAN_REMINDER, planOpen, planState, planText, stepsSincePlan } from "./plan.js";
-import type { AssistantTurn, CompleteOptions, EffortLevel, Provider } from "./provider.js";
-import { isContextOverflow } from "./providers/errors.js";
+import type {
+  AssistantTurn,
+  CompleteOptions,
+  EffortLevel,
+  PreparedInput,
+  Provider,
+} from "./provider.js";
+import { errorMessage, isContextOverflow } from "./providers/errors.js";
 import { captureToolDefinitions } from "./tool-definitions.js";
+import { declaredTools, reconcileToolSelection } from "./tool-discovery.js";
 import {
   type AfterToolCall,
   appendResult,
   type BeforeToolCall,
   executeCalls,
 } from "./tool-execution.js";
+import { type JsonValue, textResult } from "./tool-result.js";
+import { cloneToolValue } from "./tool-values.js";
 import type { Tool } from "./tools.js";
 
 // ---------- 策略槽(全部是开放接口,内置实现无特权,自定义实现从外部注入) ----------
@@ -54,7 +81,10 @@ export const steer: SteeringPolicy = () => true;
 export const queueToTurnEnd: SteeringPolicy = (boundary) => boundary === "turn";
 
 /** 谁在问:子 agent 的调用带上自己的名字,审批提示据此标明来源。主会话不带。 */
-export type ApproveOrigin = { agent: string };
+export type ApproveOrigin = Readonly<{
+  agent?: string;
+  parent?: Readonly<{ name: string; callEvent: number; callId: string }>;
+}>;
 
 /** 审批策略:询问校验后的实际执行参数;拒绝以错误结果回喂。异步交互使用当前轮信号取消等待。 */
 export type ApprovePolicy = (
@@ -76,10 +106,100 @@ export type ExecutionPolicy = "sequential" | "parallel";
 // ---------- runTurn(会话编排;换循环形态 = 用同一批原语另写一个函数) ----------
 
 export type TurnOutcome = "idle" | "aborted" | { stopped: string };
+export type TerminalTurnFailure = Readonly<{ source: "provider"; error: unknown }>;
+export const HOOK_CANCELLED = Symbol("hook cancelled");
+
+/** 只取消本地等待;通知仍交给宿主,迟到结果与拒绝均有接收者。 */
+export function waitForHook<T>(
+  invoke: () => T | Promise<T>,
+  signal?: AbortSignal,
+): Promise<T | typeof HOOK_CANCELLED> {
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      signal?.removeEventListener("abort", cancel);
+      resolve(HOOK_CANCELLED);
+    };
+    if (!signal?.aborted) signal?.addEventListener("abort", cancel, { once: true });
+    Promise.resolve()
+      .then(invoke)
+      .then(
+        (value) => {
+          signal?.removeEventListener("abort", cancel);
+          resolve(signal?.aborted ? HOOK_CANCELLED : value);
+        },
+        (error) => {
+          signal?.removeEventListener("abort", cancel);
+          if (signal?.aborted) resolve(HOOK_CANCELLED);
+          else reject(error);
+        },
+      );
+    if (signal?.aborted) resolve(HOOK_CANCELLED);
+  });
+}
+/** 用户与扩展共用原投递队列，正文身份在真正接纳时写入各自事实。 */
+export type QueuedMessage =
+  | string
+  | {
+      text: string;
+      inputId: string;
+      images?: import("./images.js").ImageInput[];
+      custom?: { source: string; customType: string; display: boolean; details?: JsonValue };
+      triggerTurn?: boolean;
+      run?: string;
+      canDeliver?: () => boolean;
+    };
+
+export type CompactionReason = "manual" | "threshold" | "overflow";
+export type CompactionBoundary = "manual" | "before-request" | "after-turn" | "overflow";
+export type BeforeCompactionResult =
+  | undefined
+  | { action: "continue" }
+  | { action: "veto" }
+  | { action: "replace"; compaction: CompactionPayload; source: string };
+export type BeforeCompaction = (
+  input: Readonly<Omit<CompactionInput, "provider">> &
+    Readonly<{
+      reason: CompactionReason;
+      boundary: CompactionBoundary;
+      willRetry: boolean;
+    }>,
+) => BeforeCompactionResult | Promise<BeforeCompactionResult>;
+/** 手动前置仍归宿主单预约，携带检查前依据，避免再次触发或接受过期候选。 */
+export type ManualCompactionAdmission = Readonly<{
+  events: readonly AgentEvent[];
+  result: BeforeCompactionResult;
+}>;
+type CompactionNoticeBase = Readonly<{
+  reason: CompactionReason;
+  boundary: CompactionBoundary;
+  willRetry: boolean;
+}>;
+export type CompactionNotice = CompactionNoticeBase &
+  (
+    | Readonly<{ phase: "start" }>
+    | Readonly<{
+        phase: "end";
+        status:
+          | "applied"
+          | "vetoed"
+          | "no-result"
+          | "no-gain"
+          | "input-changed"
+          | "aborted"
+          | "failed";
+        fromExtension: boolean;
+        extensionSource?: string;
+        event?: number;
+        error?: string;
+      }>
+  );
 
 export type TurnDeps = {
   log: EventLog;
   provider: Provider;
+  resolveModel?: ModelResolver;
+  /** 复用宿主原有request适配器证据表;不形成会话状态。 */
+  onRequestModel?: (model: ResolvedModel, request: number) => void;
   tools: Tool[] | (() => readonly Tool[]);
   slots?: {
     termination?: TerminationPolicy;
@@ -96,10 +216,10 @@ export type TurnDeps = {
      */
     assemble?: (events: readonly AgentEvent[]) => Message[];
   };
+  /** 后台报告只在完整工具批之外进入原历史;返回是否需要沿当前预算继续。 */
+  drainTasks?: () => number;
   /** 排空留言队列,返回待注入的用户消息。注入时点由 steering 决定;边界告诉队列该放哪些。 */
-  drainQueue?: (
-    boundary: "step" | "turn",
-  ) => (string | { text: string; inputId: string; images?: import("./images.js").ImageInput[] })[];
+  drainQueue?: (boundary: "step" | "turn") => QueuedMessage[];
   signal?: AbortSignal;
   onStream?: CompleteOptions["onStream"];
   /** 非空 SSE 行的实时观察回调;完整响应独立保存到会话附件。 */
@@ -111,16 +231,23 @@ export type TurnDeps = {
   compaction?: CompactionConfig;
   /** 只执行一次手动压缩;若期间有新输入排队,压缩后沿同一 turn 继续处理。 */
   manualCompaction?: string;
+  manualCompactionAdmission?: ManualCompactionAdmission;
+  beforeCompaction?: BeforeCompaction;
+  /** 已提交结果的通知不能回滚事实；宿主将扩展错误交诊断渠道。 */
+  onCompaction?: (notice: CompactionNotice) => void | Promise<void>;
   /** 运行这个 turn 的 agent 名(子 agent 用);审批提示据此标明是谁在问。主会话不填。 */
   agent?: string;
   /** 事实附注的开关(重复失败、慢调用、日期变化);缺省全开。 */
   facts?: FactsConfig;
   /** 计划复述:连续这么多步没碰计划且还有未完成项就复述一次;0 = 关闭超时复述(缺省)。 */
   planReminder?: number;
+  /** 仅主请求不再恢复、即将原错退出时报告来源;整理和宿主错误不授接续资格。 */
+  onTerminalFailure?: (failure: TerminalTurnFailure) => void;
 };
 
 export type CompactionTrigger = "threshold" | "manual" | "remind";
 export const COMPACTION_TRIGGERS: CompactionTrigger[] = ["threshold", "manual", "remind"];
+export type CompactionTiming = "before-request" | "before-and-after-turn";
 
 export type CompactionConfig = {
   strategy: CompactionStrategy;
@@ -140,6 +267,8 @@ export type CompactionConfig = {
    * remind = 不自动压,界面到阈值提示一行。三档下溢出恢复都会强制压缩一次。
    */
   trigger?: CompactionTrigger;
+  /** 自动检查的边界;手动/提醒模式不因该设置增加自动请求。 */
+  timing?: CompactionTiming;
   /** 识别 provider 的上下文溢出错误。默认按常见错误文案匹配。 */
   isOverflow?: (err: Error) => boolean;
 };
@@ -168,92 +297,389 @@ const defaultIsOverflow = (err: Error): boolean => isContextOverflow(err);
  */
 export function recordingProvider(
   log: EventLog,
-  provider: Provider,
+  source: Provider | (() => Provider),
   opts: {
     threshold?: number;
+    effort?: EffortLevel;
     onRaw?: (line: string) => void;
     onRequest?: (body: string) => void;
+    model?: ResolvedModel;
+    onRequestModel?: TurnDeps["onRequestModel"];
   } = {},
 ): Provider {
-  return {
-    model: provider.model,
-    ...(provider.wire && { wire: provider.wire.bind(provider) }),
-    async complete(messages, tools, callOpts = {}) {
-      const request = log.append({
-        type: "request",
-        at: now(),
-        model: provider.model,
-        messages: messages.length,
-        tools: tools.map((t) => t.name),
-        estimatedTokens: estimateInput(messages, tools),
-        ...(opts.threshold !== undefined && { threshold: opts.threshold }),
-        reason: "compaction",
-        ...(callOpts.maxTokens !== undefined && { maxTokens: callOpts.maxTokens }),
-        body: describeRequestBody(log.events, messages),
-      });
-      return completeRecorded(log, request, provider, messages, tools, {
-        ...callOpts,
-        ...(opts.onRaw && { onRaw: opts.onRaw }),
-        ...(opts.onRequest && { onRequest: opts.onRequest }),
-      });
-    },
+  const current = () => (typeof source === "function" ? source() : source);
+  // 登记可能在准备或重试期间改变，含原生窗口的输入只交给本次实际取得的适配器。
+  const providerFor = (input: PreparedInput) => {
+    const provider = current();
+    assertNativeSource(provider, input);
+    return provider;
   };
+  const compact: NonNullable<Provider["compact"]> = async (input, callOpts = {}) => {
+    const provider = providerFor(input);
+    if (opts.model) opts.onRequestModel?.(opts.model, log.events.length);
+    const request = log.append({
+      type: "request",
+      at: now(),
+      model: provider.model,
+      ...(opts.model && modelRequestFacts(opts.model)),
+      messages: input.messages.length,
+      tools: [],
+      estimatedTokens: input.native ? null : estimateInput(input.messages),
+      ...(opts.threshold !== undefined && { threshold: opts.threshold }),
+      reason: "compaction",
+      operation: "compact",
+      body: describeRequestBody(log.events, input.messages),
+    });
+    return compactRecorded(log, request, provider, input, {
+      ...callOpts,
+      ...(opts.onRequest && { onRequest: opts.onRequest }),
+    });
+  };
+  const wire: NonNullable<Provider["wire"]> = (input, _tools, options = {}) => {
+    const { effort: requestedEffort, ...rest } = options;
+    const effort = opts.model ? opts.model.effort : (requestedEffort ?? opts.effort);
+    return providerFor(input).wire?.(input, [], {
+      ...rest,
+      ...(effort !== undefined && { effort }),
+      purpose: "summary",
+    });
+  };
+  const compactWire: NonNullable<Provider["compactWire"]> = (input) =>
+    providerFor(input).compactWire?.(input);
+  return Object.defineProperties(
+    {
+      get model() {
+        return current().model;
+      },
+      async complete(input, _tools, callOpts = {}) {
+        const provider = providerFor(input);
+        const { messages } = input;
+        const { effort: requestedEffort, ...rest } = callOpts;
+        const effort = opts.model ? opts.model.effort : (requestedEffort ?? opts.effort);
+        if (opts.model) opts.onRequestModel?.(opts.model, log.events.length);
+        const request = log.append({
+          type: "request",
+          at: now(),
+          model: provider.model,
+          ...(opts.model && modelRequestFacts(opts.model)),
+          messages: messages.length,
+          tools: [],
+          estimatedTokens: estimateInput(messages),
+          ...(opts.threshold !== undefined && { threshold: opts.threshold }),
+          reason: "compaction",
+          ...(effort !== undefined && { effort }),
+          ...(callOpts.maxTokens !== undefined && { maxTokens: callOpts.maxTokens }),
+          body: describeRequestBody(log.events, messages),
+        });
+        return completeRecorded(log, request, provider, input, [], {
+          ...rest,
+          ...(effort !== undefined && { effort }),
+          purpose: "summary",
+          ...(opts.onRaw && { onRaw: opts.onRaw }),
+          ...(opts.onRequest && { onRequest: opts.onRequest }),
+        });
+      },
+    } satisfies Provider,
+    {
+      // 能力检查读取当前登记,实际调用再捕获一次;不让旧登记决定下一请求是否支持原生压缩。
+      compact: { get: () => (current().compact ? compact : undefined) },
+      compactWire: { get: () => (current().compactWire ? compactWire : undefined) },
+      wire: { get: () => (current().wire ? wire : undefined) },
+    },
+  );
 }
 
-type CompactionOutcome = { applied: boolean; reduced: boolean };
+type CompactionOutcome = { applied: boolean; retryable: boolean };
 
-/** 应用摘要和腾出空间是两件事;溢出恢复只能依赖后者。 */
-async function compactIfNeeded(
+/** 新尾部不改变摘要依据;晚到的未知结果仍归属于原调用,必须一起核对。 */
+function compactionInputUnchanged(
+  original: Composition,
+  current: Composition,
+  events: readonly AgentEvent[],
+  boundary: number,
+): boolean {
+  if (!isDeepStrictEqual(original.native, current.native)) return false;
+  let originalIndex = 0;
+  for (const [index, message] of current.messages.entries()) {
+    const source = current.provenance[index]?.event;
+    if (source === undefined) return false;
+    if (contextPosition(events, source) >= boundary) continue;
+    if (
+      original.provenance[originalIndex]?.event !== source ||
+      !isDeepStrictEqual(original.messages[originalIndex], message)
+    )
+      return false;
+    originalIndex++;
+  }
+  return originalIndex === original.messages.length;
+}
+
+/** 原生接受完整替换,文字仍需已知收益;两者都只授予现有一次溢出重发资格。 */
+async function compactContext(
   deps: TurnDeps,
   cfg: CompactionConfig,
-  force: boolean,
+  boundary: CompactionBoundary,
   instructions?: string,
+  executed?: ResolvedModel,
 ): Promise<CompactionOutcome> {
-  const threshold = compactionThreshold(cfg.window, cfg.reserveTokens, cfg.ratio);
-  // 触发用实测优先的口径;进展门两边都用估算,口径一致才可比。
-  if (!force) {
-    const tools = typeof deps.tools === "function" ? deps.tools() : deps.tools;
-    if (contextTokens(deps.log.events, tools) <= threshold)
-      return { applied: false, reduced: false };
-  }
-  const before = estimateAfter(deps.log.events);
-  const noProgress = (reason: "no-result" | "no-gain") => {
-    deps.log.append({
-      type: "decision",
-      at: now(),
-      slot: "compaction",
-      reason,
-      images: deriveMessages(deps.log.events).some((m) => m.role === "user" && !!m.images?.length),
-    });
-    return { applied: false, reduced: false };
+  const admission = boundary === "manual" ? deps.manualCompactionAdmission : undefined;
+  const events = admission?.events ?? deps.log.events;
+  const original = composeContext(events);
+  const reason: CompactionReason =
+    boundary === "manual" ? "manual" : boundary === "overflow" ? "overflow" : "threshold";
+  const base = { reason, boundary, willRetry: boundary === "overflow" };
+  let fromExtension = false;
+  let extensionSource: string | undefined;
+  const notify = async (notice: CompactionNotice) => {
+    try {
+      await waitForHook(() => deps.onCompaction?.(Object.freeze(notice)), deps.signal);
+    } catch (error) {
+      // 通知失败只能留下诊断，不能改写已提交的压缩或授予第二次执行。
+      if (!deps.signal?.aborted)
+        deps.log.append({
+          type: "ext/event",
+          at: now(),
+          source: "extension",
+          kind: "lifecycle-error",
+          payload: { operation: "compaction", phase: notice.phase, error: errorMessage(error) },
+        });
+    }
   };
-  let payload: Awaited<ReturnType<CompactionStrategy>>;
+  const finish = async (
+    status: Extract<CompactionNotice, { phase: "end" }>["status"],
+    outcome: CompactionOutcome,
+    extra: { event?: number; error?: string } = {},
+  ) => {
+    await notify({
+      ...base,
+      phase: "end",
+      status,
+      willRetry: outcome.retryable && base.willRetry,
+      fromExtension,
+      ...(extensionSource && { extensionSource }),
+      ...extra,
+    });
+    return outcome;
+  };
+  const unchanged = { applied: false, retryable: false };
+  if (deps.signal?.aborted) return unchanged;
+  await notify({ ...base, phase: "start" });
+  let threshold = compactionThreshold(cfg.window, cfg.reserveTokens, cfg.ratio);
+  let effort = typeof deps.effort === "function" ? deps.effort() : deps.effort;
   try {
-    payload = await cfg.strategy({
-      events: deps.log.events,
+    if (deps.signal?.aborted) return finish("aborted", unchanged);
+    const input = {
+      events,
       window: cfg.window,
       targetTokens: threshold,
-      provider: recordingProvider(deps.log, deps.provider, {
-        threshold,
-        ...(deps.onRaw && { onRaw: deps.onRaw }),
-        ...(deps.onRequest && { onRequest: deps.onRequest }),
-      }),
       ...(cfg.preservation && { preservation: cfg.preservation }),
       ...(instructions && { instructions }),
       ...(deps.signal && { signal: deps.signal }),
+    };
+    const result = admission
+      ? admission.result
+      : await waitForHook(
+          () => deps.beforeCompaction?.(Object.freeze({ ...input, ...base })),
+          deps.signal,
+        );
+    if (result === HOOK_CANCELLED || deps.signal?.aborted) return finish("aborted", unchanged);
+    if (result?.action === "veto") return finish("vetoed", unchanged);
+    fromExtension = result?.action === "replace";
+    if (result?.action === "replace") extensionSource = result.source;
+    const model =
+      result?.action === "replace" || cfg.strategy.usesModel === false
+        ? undefined
+        : cfg.strategy.native && executed
+          ? executed
+          : await resolveFor(deps, original, "direct");
+    if (deps.signal?.aborted) return finish("aborted", unchanged);
+    // 原生压缩沿本次普通目标;文字摘要拥有独立窗口和保留预算。
+    const summaryCfg = !cfg.strategy.native && model ? (model.compaction ?? cfg) : cfg;
+    const window = model?.contextWindow ?? cfg.window;
+    if (model) {
+      assertNativeSource(model.provider, original);
+      effort = model.effort;
+    }
+    threshold = compactionThreshold(window, summaryCfg.reserveTokens, summaryCfg.ratio);
+    const payload =
+      result?.action === "replace"
+        ? jsonSnapshot(result.compaction).value
+        : await cfg.strategy({
+            ...input,
+            window,
+            targetTokens: threshold,
+            ...(summaryCfg.preservation && { preservation: summaryCfg.preservation }),
+            provider: recordingProvider(deps.log, model?.provider ?? (() => deps.provider), {
+              threshold,
+              ...(model && { model }),
+              ...(deps.onRequestModel && { onRequestModel: deps.onRequestModel }),
+              ...(effort !== undefined && { effort }),
+              ...(deps.onRaw && { onRaw: deps.onRaw }),
+              ...(deps.onRequest && { onRequest: deps.onRequest }),
+            }),
+          });
+    if (result?.action === "replace" && payload) validateCompactionPayload(events, payload);
+    if (deps.signal?.aborted) return finish("aborted", unchanged);
+    const currentEvents = deps.log.events;
+    const current = currentEvents === events ? original : composeContext(currentEvents);
+    const noProgress = async (reason: "no-result" | "no-gain" | "input-changed") => {
+      deps.log.append({
+        type: "decision",
+        at: now(),
+        slot: "compaction",
+        reason,
+        images: current.messages.some((m) => m.role === "user" && !!m.images?.length),
+      });
+      return finish(reason, unchanged);
+    };
+    if (!payload) return noProgress("no-result");
+    const originalHead = history(events).head;
+    if (
+      (originalHead >= 0 && !history(currentEvents).has(originalHead)) ||
+      !compactionInputUnchanged(original, current, currentEvents, events.length)
+    )
+      return noProgress("input-changed");
+    const reduced = estimateAfter(currentEvents, payload) < estimateInput(current.messages);
+    if (
+      !payload.native &&
+      !reduced &&
+      (!payload.summary?.trim() || (cfg.acceptance ?? "complete") !== "complete")
+    )
+      return noProgress("no-gain");
+    // 扩展报告的外部用量没有本地request身份，不能按当前provider猜测费用。
+    const { usage, ...suppliedPayload } = payload;
+    const event = deps.log.append({
+      type: "compaction",
+      at: now(),
+      ...(fromExtension ? { ...suppliedPayload, ...(usage && { reportedUsage: usage }) } : payload),
+      ...(extensionSource && { extensionSource }),
     });
+    await deps.log.checkpoint(deps.signal);
+    return finish(
+      "applied",
+      { applied: true, retryable: Boolean(payload.native) || reduced },
+      { event },
+    );
   } catch (err) {
-    if (deps.signal?.aborted) return { applied: false, reduced: false };
+    if (deps.signal?.aborted) return finish("aborted", unchanged);
+    await finish("failed", unchanged, { error: errorMessage(err) });
     throw err;
   }
-  if (deps.signal?.aborted) return { applied: false, reduced: false };
-  if (!payload) return noProgress("no-result");
-  const reduced = estimateAfter(deps.log.events, payload) < before;
-  if (!reduced && (!payload.summary?.trim() || (cfg.acceptance ?? "complete") !== "complete"))
-    return noProgress("no-gain");
-  deps.log.append({ type: "compaction", at: now(), ...payload });
-  await deps.log.checkpoint(deps.signal);
-  return { applied: true, reduced };
+}
+
+/** 日期附注属于本次输入，必须在准备和阈值判断之前接纳。 */
+function injectDate(deps: TurnDeps): void {
+  if (!(deps.facts?.date ?? DEFAULT_FACTS.date)) return;
+  const note = dateNote(deps.log.events);
+  if (!note) return;
+  deps.log.append({ type: "decision", at: now(), slot: "facts", note: "date" });
+  deps.log.append({ type: "user/message", at: now(), text: note });
+}
+
+/** 一次请求边界的临时快照；只在实际发送后提交回传限制。 */
+function buildRequestContext(deps: TurnDeps, model?: ResolvedModel) {
+  const { log } = deps;
+  const allowed = typeof deps.tools === "function" ? deps.tools() : deps.tools;
+  const tools = declaredTools(allowed, log.events).map((tool) => ({
+    ...tool,
+    parameters: cloneToolValue(tool.parameters),
+  }));
+  // 选择事实的同步观察者也能改目录,先固定本请求版本再广播事实。
+  reconcileToolSelection(log, allowed);
+  // 新目录先成为已观察事实，回传资格与实际发送采用相同版本。
+  const defs = captureToolDefinitions(log, tools);
+  const events = log.events;
+  const assemble = deps.slots?.assemble;
+  const prepared = prepareToolReplay(events, assemble);
+  const input = {
+    messages: prepared.messages,
+    ...(prepared.native && { native: prepared.native }),
+  };
+  const description =
+    assemble || prepared.changed ? describeRequestBody(events, input.messages) : undefined;
+  // 同步回调追加正文也不能倒灌已准备输入，空tail仍可固定原前缀边界。
+  const body =
+    description &&
+    (description.tail.length > 0 ||
+      description.prefixEvents !== events.length ||
+      log.events !== events)
+      ? description
+      : undefined;
+  const baseCfg = model?.compaction ?? deps.compaction;
+  const cfg = baseCfg && model ? { ...baseCfg, window: model.contextWindow } : baseCfg;
+  return {
+    tools,
+    defs,
+    input,
+    body,
+    replay: prepared.replay,
+    estimatedTokens: body
+      ? input.native
+        ? null
+        : estimateInput(input.messages, defs)
+      : contextTokens(events, defs),
+    threshold: cfg ? compactionThreshold(cfg.window, cfg.reserveTokens, cfg.ratio) : undefined,
+    effort: model ? model.effort : typeof deps.effort === "function" ? deps.effort() : deps.effort,
+  };
+}
+
+/** 活动取消只结束本地等待;路由器负责接纳前核对登记和输入仍有效。 */
+async function resolveFor(
+  deps: TurnDeps,
+  input: import("./provider.js").PreparedInput,
+  reason: ModelResolveRequest["reason"],
+  failed?: ModelResolveRequest["failed"],
+): Promise<ResolvedModel | undefined> {
+  if (!deps.resolveModel) return undefined;
+  const effort = typeof deps.effort === "function" ? deps.effort() : deps.effort;
+  const resolved = await waitForHook(
+    () =>
+      deps.resolveModel?.({
+        events: deps.log.events,
+        input,
+        reason,
+        ...(effort !== undefined && { effort }),
+        ...(deps.signal && { signal: deps.signal }),
+        ...(deps.compaction && { compaction: deps.compaction }),
+        ...(failed && { failed }),
+      }),
+    deps.signal,
+  );
+  if (resolved === HOOK_CANCELLED || deps.signal?.aborted) return undefined;
+  if (!resolved) throw new Error("Model resolver returned no physical model.");
+  if (resolved.virtual) throw new Error("Model resolver returned a virtual model.");
+  assertNativeSource(resolved.provider, input);
+  return resolved;
+}
+
+function exceedsThreshold(prepared: ReturnType<typeof buildRequestContext>): boolean {
+  return (
+    prepared.estimatedTokens !== null &&
+    prepared.threshold !== undefined &&
+    prepared.estimatedTokens > prepared.threshold
+  );
+}
+
+function routeReason(events: readonly AgentEvent[]): "user" | "continuation" {
+  for (const [index, event] of history(events).entries(true)) {
+    if (event.type === "user/message") {
+      const before = events[index - 1];
+      if (before?.type === "decision" && (before.slot === "facts" || before.slot === "plan"))
+        continue;
+      return "user";
+    }
+    if (
+      event.type === "assistant/message" ||
+      event.type === "custom/message" ||
+      event.type === "tool/result" ||
+      event.type === "task/report" ||
+      (event.type === "request" &&
+        event.reason !== "compaction" &&
+        event.reason !== "branch-summary")
+    )
+      return "continuation";
+  }
+  return "continuation";
 }
 
 const LENGTH_NOTICE =
@@ -264,7 +690,7 @@ const LENGTH_NOTICE =
  * 被打断、或终止策略叫停。所有状态变化都以事件落盘,函数本身不持有状态。
  */
 export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
-  const { log, provider, signal, onStream } = deps;
+  const { log, signal, onStream } = deps;
   const termination = deps.slots?.termination ?? untilIdle;
   const steering = deps.slots?.steering ?? steer;
   const approve = deps.slots?.approve ?? allowAll;
@@ -272,6 +698,18 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
   const beforeToolCall = deps.slots?.beforeToolCall;
   const afterToolCall = deps.slots?.afterToolCall;
   const drainQueue = deps.drainQueue ?? (() => []);
+  // 纯通知只落事实,不占一次模型回答;继续取同边界直到遇到真实工作或队列为空。
+  const drain = (boundary: "step" | "turn"): number => {
+    while (!signal?.aborted) {
+      const batch = drainQueue(boundary);
+      if (batch.length === 0) return 0;
+      if (batch.every((entry) => typeof entry !== "string" && entry.canDeliver?.() === false))
+        return 0;
+      const continuing = inject(log, boundary, batch);
+      if (continuing > 0) return continuing;
+    }
+    return 0;
+  };
   const facts = { ...DEFAULT_FACTS, ...deps.facts };
   const planReminder = deps.planReminder ?? DEFAULT_PLAN_REMINDER;
   let steps = 0;
@@ -280,99 +718,135 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
   if (deps.manualCompaction !== undefined) {
     if (!deps.compaction) throw new Error("Compaction is not configured");
     if (signal?.aborted) return "aborted";
-    const compacted = await compactIfNeeded(deps, deps.compaction, true, deps.manualCompaction);
+    const compacted = await compactContext(deps, deps.compaction, "manual", deps.manualCompaction);
     if (signal?.aborted) return "aborted";
     if (compacted.applied) restatePlan(log, "compacted", steps);
-    const queued = drainQueue("turn");
-    if (queued.length === 0) return "idle";
-    inject(log, "turn", queued);
+    if (drain("turn") === 0) return signal?.aborted ? "aborted" : "idle";
     skipAutoCompaction = true;
   }
 
   let overflowRecovered = false;
   let requestReason: "turn" | "overflow-retry" = "turn";
+  let failed: ModelResolveRequest["failed"];
   while (true) {
     if (signal?.aborted) return "aborted";
-    // 自动压缩检查:每次模型请求前,占用超阈值即压;manual 与 remind 不在这里动手,溢出时另有兜底。
+    deps.drainTasks?.();
+    if (signal?.aborted) return "aborted";
+    injectDate(deps);
+    let prepared = buildRequestContext(deps);
+    const model = await resolveFor(
+      deps,
+      prepared.input,
+      requestReason === "overflow-retry" ? "retry" : routeReason(log.events),
+      requestReason === "overflow-retry" ? failed : undefined,
+    );
+    if (signal?.aborted) return "aborted";
+    if (model) {
+      const actualCfg = model.compaction ?? deps.compaction;
+      prepared = {
+        ...prepared,
+        threshold: actualCfg
+          ? compactionThreshold(model.contextWindow, actualCfg.reserveTokens, actualCfg.ratio)
+          : undefined,
+        effort: model.effort,
+      };
+    }
+    const baseCfg = model?.compaction ?? deps.compaction;
+    const cfg = baseCfg && model ? { ...baseCfg, window: model.contextWindow } : baseCfg;
+    // 预算与发送消费同一份准备。未执行压缩时不让异步空检查拆开这个边界。
     if (
       !skipAutoCompaction &&
-      deps.compaction &&
-      (deps.compaction.trigger ?? "threshold") === "threshold"
+      cfg &&
+      (cfg.trigger ?? "threshold") === "threshold" &&
+      exceedsThreshold(prepared)
     ) {
-      const compacted = await compactIfNeeded(deps, deps.compaction, false);
+      const compacted = await compactContext(deps, cfg, "before-request", undefined, model);
       if (signal?.aborted) return "aborted";
       if (compacted.applied) restatePlan(log, "compacted", steps);
+      // 无结果或过时候选也曾等待，期间的新正文和工具必须重新准备。
+      injectDate(deps);
+      prepared = buildRequestContext(deps, model);
     }
     skipAutoCompaction = false;
-    // 日期变了就说一句;和其它注入一样只追加到末尾。
-    if (facts.date) {
-      const note = dateNote(log.events);
-      if (note) {
-        log.append({ type: "decision", at: now(), slot: "facts", note: "date" });
-        log.append({ type: "user/message", at: now(), text: note });
-      }
-    }
-
-    // 请求事件:正文不落盘,它就是此刻的投影;记下规模与口径,检视器按需原样重建。
-    // 组装槽换了投影时,差异部分记进 body,重建仍然逐字节。
-    // 压缩期间清单可能刷新,此处再取实际可用工具;请求定义与执行器共用这份快照。
-    const tools = (typeof deps.tools === "function" ? deps.tools() : deps.tools).map((tool) => ({
-      ...tool,
-      parameters: Value.Clone(tool.parameters),
-    }));
-    const defs = captureToolDefinitions(log, tools);
-    const assemble = deps.slots?.assemble;
-    const projected = assemble ? assemble(log.events) : deriveMessages(log.events);
-    const messages = prepareToolReplay(log.events, projected);
-    const assembled =
-      assemble || messages !== projected ? describeRequestBody(log.events, messages) : undefined;
-    const body =
-      assembled && (assembled.tail.length > 0 || assembled.prefixEvents !== log.events.length)
-        ? assembled
-        : undefined;
-    const cfg = deps.compaction;
-    const effort = typeof deps.effort === "function" ? deps.effort() : deps.effort;
+    const { tools, defs, input, body, effort } = prepared;
+    // 路由目标贯穿预算和压缩;物理低层仍在发送时捕获自己的适配器。
+    const provider = model?.provider ?? deps.provider;
+    // SDK物理调用也须继承本次实际强度;目录外的窗口与定位符不能凭空补全。
+    const executionModel: ResolvedModel = model ?? {
+      provider,
+      modelLocator: provider.model,
+      contextWindow: cfg?.window ?? 0,
+      ...(cfg && { compaction: { ...cfg } }),
+      ...(effort !== undefined && { effort }),
+    };
+    assertNativeSource(provider, input);
+    if (model) deps.onRequestModel?.(model, log.events.length);
     const request = log.append({
       type: "request",
       at: now(),
       model: provider.model,
-      messages: messages.length,
+      ...(model && modelRequestFacts(model)),
+      messages: input.messages.length,
       tools: defs.map((d) => d.name),
-      estimatedTokens: body ? estimateInput(messages, defs) : contextTokens(log.events, defs),
-      ...(cfg && { threshold: compactionThreshold(cfg.window, cfg.reserveTokens, cfg.ratio) }),
+      estimatedTokens: prepared.estimatedTokens,
+      ...(prepared.threshold !== undefined && { threshold: prepared.threshold }),
       reason: requestReason,
       ...(effort && { effort }),
       ...(body && { body }),
     });
+    if (prepared.replay) log.append({ type: "tools/replay", at: now(), ...prepared.replay });
     requestReason = "turn";
+    failed = undefined;
     const startedAt = Date.now();
 
     let turn: AssistantTurn;
+    let requestFailure: RecordedFailure | undefined;
+    const terminal = (error: unknown): never => {
+      if (requestFailure?.source === "provider" && requestFailure.error === error)
+        deps.onTerminalFailure?.({ source: "provider", error });
+      throw error;
+    };
     try {
-      turn = await completeRecorded(log, request, provider, messages, defs, {
-        ...(onStream && { onStream }),
-        ...(signal && { signal }),
-        ...(deps.onRaw && { onRaw: deps.onRaw }),
-        ...(deps.onRequest && { onRequest: deps.onRequest }),
-        ...(effort && { effort }),
-      });
+      turn = await completeRecorded(
+        log,
+        request,
+        provider,
+        input,
+        defs,
+        {
+          ...(onStream && { onStream }),
+          ...(signal && { signal }),
+          ...(deps.onRaw && { onRaw: deps.onRaw }),
+          ...(deps.onRequest && { onRequest: deps.onRequest }),
+          ...(effort && { effort }),
+        },
+        (failure) => {
+          requestFailure = failure;
+        },
+      );
     } catch (err) {
       if (signal?.aborted) return "aborted";
       // 溢出恢复:压缩取得进展才许重试,且只重试一次。
       const overflow = cfg && (cfg.isOverflow ?? defaultIsOverflow)(err as Error);
-      if (!overflow || overflowRecovered) throw err;
+      if (!cfg || !overflow || overflowRecovered) return terminal(err);
       overflowRecovered = true;
-      const progressed = await compactIfNeeded(deps, cfg, true);
+      const progressed = await compactContext(deps, cfg, "overflow", undefined, model);
       if (signal?.aborted) return "aborted";
-      if (!progressed.reduced) throw err;
+      if (!progressed.retryable) terminal(err);
       restatePlan(log, "compacted", steps);
       requestReason = "overflow-retry";
+      failed = {
+        modelLocator: model?.modelLocator ?? provider.model,
+        ...(effort && { effort }),
+        error: err,
+      };
       continue;
     }
     const callEvent = log.append({
       type: "assistant/message",
       at: now(),
       ...turn,
+      request,
       latencyMs: Date.now() - startedAt,
     });
     await log.checkpoint(signal?.aborted ? undefined : signal);
@@ -384,7 +858,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
     if (turn.stopReason === "length") {
       // 截断响应的调用一个都不执行,逐个补错误应答(协议要求每个 call 有应答)。
       for (const call of turn.toolCalls)
-        appendResult(log, call, { content: LENGTH_NOTICE, isError: true });
+        appendResult(log, callEvent, call, { ...textResult(LENGTH_NOTICE), isError: true });
       if (turn.toolCalls.length === 0) {
         // 无调用时没有可回喂结果;保留不完整回答后停止,避免裸重发同一助手末消息。
         const reason = "Response incomplete: generation reached the token or context limit.";
@@ -397,9 +871,11 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
         log,
         callEvent,
         tools,
+        callableTools: () => (typeof deps.tools === "function" ? deps.tools() : deps.tools),
         approve,
         execution,
         facts,
+        model: executionModel,
         ...(beforeToolCall && { beforeToolCall }),
         ...(afterToolCall && { afterToolCall }),
         ...(signal && { signal }),
@@ -410,7 +886,8 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
 
     // step 边界。审批等待发生在上面的执行阶段,此处才排队列 —— 留言永不落进确认窗口(硬规矩)。
     // 计划久未更新且还有未完成项:复述一次,算作这一步边界的注入。
-    let injected = steering("step") ? inject(log, "step", drainQueue("step")) : 0;
+    let injected = (deps.drainTasks?.() ?? 0) + (steering("step") ? drain("step") : 0);
+    if (signal?.aborted) return "aborted";
     if (
       turn.stopReason === "tool" &&
       planReminder > 0 &&
@@ -420,7 +897,40 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       injected += 1;
 
     if (turn.stopReason === "end") {
-      if (injected === 0 && steering("turn")) injected = inject(log, "turn", drainQueue("turn"));
+      if (injected === 0 && steering("turn")) injected = drain("turn");
+      if (signal?.aborted) return "aborted";
+      if (
+        injected === 0 &&
+        cfg &&
+        (cfg.trigger ?? "threshold") === "threshold" &&
+        (cfg.timing ?? "before-and-after-turn") === "before-and-after-turn"
+      ) {
+        try {
+          const next = buildRequestContext(deps, model);
+          if (exceedsThreshold(next)) {
+            const compacted = await compactContext(deps, cfg, "after-turn", undefined, model);
+            if (compacted.applied) restatePlan(log, "compacted", steps);
+          }
+        } catch (err) {
+          if (signal?.aborted) return "aborted";
+          // 回答已保存;整理失败只报告本次整理，不把任务或工具再跑一次。
+          log.append({
+            type: "decision",
+            at: now(),
+            slot: "compaction",
+            reason: "failed",
+            error: errorMessage(err),
+            images: deriveMessages(log.events).some(
+              (message) => message.role === "user" && !!message.images?.length,
+            ),
+          });
+        }
+        if (signal?.aborted) return "aborted";
+        // 整理的await期间仍可收到新留言，不能直接以idle结束并把它们遗留在队列。
+        injected = (deps.drainTasks?.() ?? 0) + (steering("step") ? drain("step") : 0);
+        if (injected === 0 && steering("turn")) injected = drain("turn");
+        if (signal?.aborted) return "aborted";
+      }
       if (injected === 0) return "idle"; // 无事可欠,turn 结束
     }
 
@@ -442,28 +952,44 @@ function restatePlan(log: EventLog, reason: "compacted" | "stale", steps: number
 }
 
 /** 注入留言。决定先于内容落盘:检视器读到 decision 就知道随后几条 user/message 是插话而非新 turn。 */
-function inject(
-  log: EventLog,
-  boundary: "step" | "turn",
-  texts: (
-    | string
-    | { text: string; inputId: string; images?: import("./images.js").ImageInput[] }
-  )[],
-): number {
+function inject(log: EventLog, boundary: "step" | "turn", texts: QueuedMessage[]): number {
   if (texts.length === 0) return 0;
   log.append({ type: "decision", at: now(), slot: "steering", boundary, injected: texts.length });
-  for (const text of texts)
-    log.append({
-      type: "user/message",
-      at: now(),
-      ...(typeof text === "string" ? { text } : text),
-    });
-  return texts.length;
+  let continuing = 0;
+  for (const entry of texts) {
+    if (typeof entry !== "string" && entry.canDeliver?.() === false) continue;
+    if (typeof entry !== "string" && entry.custom) {
+      log.append({
+        type: "custom/message",
+        at: now(),
+        text: entry.text,
+        inputId: entry.inputId,
+        ...entry.custom,
+        ...(entry.images?.length && { images: entry.images }),
+        ...(entry.run && { run: entry.run }),
+      });
+      if (entry.triggerTurn === true) continuing++;
+    } else {
+      log.append({
+        type: "user/message",
+        at: now(),
+        ...(typeof entry === "string"
+          ? { text: entry }
+          : {
+              text: entry.text,
+              inputId: entry.inputId,
+              ...(entry.images?.length && { images: entry.images }),
+            }),
+      });
+      continuing++;
+    }
+  }
+  return continuing;
 }
 
 /**
- * 把一次请求的消息表示成"前缀投影 + 尾部":找最长的事件前缀,其投影是 messages 的前缀,
- * 剩下的消息原样记为 tail。正常步的 tail 为空;压缩摘要请求的 tail 是那条摘要指示。
+ * 把一次请求的消息表示成"前缀投影 + 尾部":优先复用当前有效投影,
+ * 独立输入首条已不同时完整存为 tail,不为偶合旧版本回扫历史。普通追加指示只存新增尾部。
  * 紧凑描述用于投影比较;实际适配器输入另存附件,不依赖未来投影实现重建。
  */
 export function describeRequestBody(
@@ -472,6 +998,7 @@ export function describeRequestBody(
 ): { prefixEvents: number; tail: Message[] } {
   const same = (a: Message, b: Message) => a === b || JSON.stringify(a) === JSON.stringify(b);
   const current = composeContext(events);
+  const route = history(events);
   if (
     current.messages.length <= messages.length &&
     current.messages.every((message, index) => same(message, messages[index] as Message))
@@ -480,6 +1007,7 @@ export function describeRequestBody(
   const first = current.messages.findIndex(
     (message, index) => !same(message, messages[index] as Message),
   );
+  if (first === 0) return { prefixEvents: 0, tail: messages };
   const opaqueOnly =
     current.messages.length === messages.length &&
     current.messages.every((message, index) => {
@@ -495,7 +1023,7 @@ export function describeRequestBody(
     });
   const candidate = current.provenance[first]?.event;
   if (opaqueOnly && candidate !== undefined && candidate >= 0) {
-    const prefix = deriveMessages(events.slice(0, candidate));
+    const prefix = composeContext(events, candidate).messages;
     if (
       prefix.length <= messages.length &&
       prefix.every((message, index) => same(message, messages[index] as Message))
@@ -503,7 +1031,9 @@ export function describeRequestBody(
       return { prefixEvents: candidate, tail: messages.slice(prefix.length) };
   }
   for (let k = events.length; k >= 0; k--) {
-    const derived = deriveMessages(events.slice(0, k));
+    const head = history(events, k).head;
+    if (head >= 0 && !route.has(head)) continue;
+    const derived = composeContext(events, k).messages;
     if (derived.length > messages.length) continue;
     if (derived.every((m, i) => same(m, messages[i] as Message))) {
       return { prefixEvents: k, tail: messages.slice(derived.length) };

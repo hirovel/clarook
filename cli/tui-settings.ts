@@ -1,3 +1,5 @@
+import type { QueueMode } from "../src/agent.js";
+import type { ModelChoice } from "./model-settings.js";
 import type { SessionSetup } from "./session-setup.js";
 
 // 设置的读写语义与终端布局分离。运行值来自现有状态;保存值来自配置;变化进入事件日志。
@@ -11,9 +13,9 @@ import { errorMessage } from "../src/providers/errors.js";
 import {
   formatSetting,
   getSetting,
+  PRESET_SETTINGS,
   parseSetting,
   parseSkillSources,
-  SETTINGS,
   type SettingDef,
   type SettingLayers,
   settingDef,
@@ -28,21 +30,31 @@ import { applySlotValue, currentCompactionSettings } from "./tui-slots.js";
 
 /** 模型切换只更新实际运行值;显示和保存默认值由各入口负责。 */
 export function switchModel(ctx: TuiContext, name: string): void {
+  if (ctx.work.busy) throw new Error("cannot switch models while running; press Esc first");
   if (!ctx.deps.settings) throw new Error("settings interface not configured");
   const choice = ctx.deps.settings.switchModel(name);
   ctx.agent.setProvider(choice.provider);
+  applyModelChoice(ctx, choice);
+}
+
+/** 注册刷新与手动切换共用显示更新,不改变当前 effort 或再次设置适配器。 */
+export function applyModelChoice(ctx: TuiContext, choice: ModelChoice): void {
+  const { capabilitySource: _source, virtual: _virtual, ...info } = ctx.model.info;
   ctx.model.info = {
-    ...ctx.model.info,
+    ...info,
     model: choice.model,
     providerName: choice.providerName,
     contextWindow: choice.contextWindow,
     ...(choice.capabilitySource && { capabilitySource: choice.capabilitySource }),
+    ...(choice.virtual && { virtual: true }),
   };
+  if (choice.price) ctx.deps.price = choice.price;
+  else delete ctx.deps.price;
+  if (choice.unavailable) ctx.deps.unavailable = choice.unavailable;
+  else delete ctx.deps.unavailable;
   ctx.model.effortLevels = choice.effortLevels;
   ctx.model.contextWindow = choice.contextWindow;
   ctx.compaction.window = choice.contextWindow;
-  if (currentCompactionSettings(ctx).preservation === "auto")
-    ctx.compaction.preservation = parsePreservation("auto", choice.contextWindow).policy;
   ctx.updateHeader();
   ctx.updateStatus();
 }
@@ -52,6 +64,14 @@ export function effectiveSetting(ctx: TuiContext, def: SettingDef): unknown {
   if (Object.hasOwn(DEFAULT_COMPACTION_SETTINGS, def.key))
     return getSetting(currentCompactionSettings(ctx), def.key);
   switch (def.key) {
+    case "subagents.completion":
+      return ctx.deps.tasks?.completion ?? baseValue();
+    case "subagents.maxConcurrent":
+      return ctx.deps.tasks?.maxConcurrent ?? baseValue();
+    case "lifecycleErrorPolicy":
+      return ctx.work.lifecycleErrorPolicy;
+    case "inputErrorPolicy":
+      return ctx.work.inputErrorPolicy;
     case "saveInputs":
       return ctx.deps.inputs?.saving ?? ctx.deps.saveInputs ?? true;
     case "model":
@@ -66,6 +86,8 @@ export function effectiveSetting(ctx: TuiContext, def: SettingDef): unknown {
       return ctx.view.foldLines;
     case "foldSteps":
       return ctx.view.foldSteps;
+    case "externalEditor":
+      return ctx.deps.externalEditor ?? "";
     case "statusStyle":
       return ctx.deps.statusStyle ?? "rail";
     case "statusWidgets":
@@ -98,6 +120,10 @@ export function effectiveSetting(ctx: TuiContext, def: SettingDef): unknown {
       return ctx.agent.slots.execution ?? "sequential";
     case "steering":
       return ctx.slots.state.steering ?? "step";
+    case "steeringMode":
+      return ctx.agent.steeringMode;
+    case "followUpMode":
+      return ctx.agent.followUpMode;
     case "effort":
       return ctx.agent.effort;
     default:
@@ -141,18 +167,23 @@ const SLOT_SETTINGS = new Set([
   "approve",
   "compaction",
   "compactionTrigger",
+  "compactionTiming",
   "compactionPrompt",
   "compactionMaxTokens",
   "compactionAcceptance",
+  "compactionAppendCallPaths",
   "preservation",
   "execution",
   "steering",
+  "steeringMode",
+  "followUpMode",
   "toolPrompts",
 ]);
 const DISPLAY_SETTINGS = new Set([
   "fold",
   "foldLines",
   "foldSteps",
+  "externalEditor",
   "statusStyle",
   "statusWidgets",
   "results",
@@ -176,19 +207,25 @@ export function settingTiming(ctx: TuiContext, def: SettingDef, scope: SetupScop
       : "Requires a restart. Switch to Saved defaults to change it.";
   if (def.key === "plan" && !ctx.tools.some((t) => t.name === "plan"))
     return "Plan tool is not loaded. Enable it in Saved defaults and restart.";
-  if (ctx.agent.running && SLOT_SETTINGS.has(def.key))
+  if (ctx.work.busy && SLOT_SETTINGS.has(def.key))
     return "This strategy cannot change mid-turn. Wait, or close setup and press Esc to interrupt.";
   if (DISPLAY_SETTINGS.has(def.key)) return "Changes the interface immediately.";
   if (def.key === "effort") return "Used by the next model request.";
+  if (def.key === "subagents.maxConcurrent")
+    return "Applies to new tasks and resumes. Existing tasks keep running when lowered.";
+  if (def.key === "subagents.completion")
+    return "Applies to future background completions. Browsing tasks does not call the model.";
   if (
     [
       "compaction",
       "compactionTrigger",
+      "compactionTiming",
       "compactionReserve",
       "compactionRatio",
       "compactionPrompt",
       "compactionMaxTokens",
       "compactionAcceptance",
+      "compactionAppendCallPaths",
       "preservation",
     ].includes(def.key)
   )
@@ -204,6 +241,22 @@ export async function applySettingNow(
 ): Promise<void> {
   const { view } = ctx;
   switch (def.key) {
+    case "subagents.completion":
+    case "subagents.maxConcurrent":
+      if (!ctx.deps.tasks) throw new Error("Task management is not available in this view.");
+      ctx.deps.tasks.configure(
+        def.key === "subagents.completion"
+          ? { completion: value as "continue" | "notify" }
+          : { maxConcurrent: value as number },
+      );
+      ctx.updateStatus();
+      return;
+    case "lifecycleErrorPolicy":
+      ctx.work.lifecycleErrorPolicy = value as "stop" | "continue";
+      return;
+    case "inputErrorPolicy":
+      ctx.work.inputErrorPolicy = value as "stop" | "continue";
+      return;
     case "saveInputs":
       ctx.deps.inputs?.configure(value as boolean);
       ctx.deps.saveInputs = value as boolean;
@@ -228,6 +281,9 @@ export async function applySettingNow(
       return;
     case "foldSteps":
       view.foldSteps = value as number;
+      return;
+    case "externalEditor":
+      ctx.deps.externalEditor = String(value ?? "");
       return;
     case "statusStyle":
       ctx.deps.statusStyle = value as "rail" | "capsules" | "tiles" | "classic";
@@ -287,7 +343,9 @@ export async function applySettingNow(
     case "compactionPrompt":
     case "compactionMaxTokens":
     case "compactionAcceptance":
+    case "compactionAppendCallPaths":
     case "compactionTrigger":
+    case "compactionTiming":
     case "execution":
     case "steering":
       return applySlotValue(ctx, def.key, String(value));
@@ -298,6 +356,11 @@ export async function applySettingNow(
         return;
       }
       return applySlotValue(ctx, def.key, String(value));
+    case "steeringMode":
+    case "followUpMode":
+      ctx.agent.configure({ [def.key]: value as QueueMode });
+      ctx.updateStatus();
+      return;
     case "effort":
       ctx.agent.setEffort(value as EffortLevel | undefined);
       ctx.updateStatus();
@@ -309,7 +372,7 @@ export async function applySettingNow(
 
 export type SettingChange = { ok: boolean; message: string };
 
-/** 先准备完整策略再替换八个组成项,避免组合只切换了一半。 */
+/** 先准备完整策略再替换全部组成项,避免组合只切换了一半。 */
 export async function changeCompactionReference(
   ctx: TuiContext,
   values: Preset,
@@ -317,7 +380,7 @@ export async function changeCompactionReference(
 ): Promise<SettingChange> {
   try {
     const ensureIdle = () => {
-      if (scope === "session" && ctx.agent.running)
+      if (scope === "session" && ctx.work.busy)
         throw new Error(
           "This composition cannot change mid-turn. Wait, or press Esc to interrupt.",
         );
@@ -339,7 +402,13 @@ export async function changeCompactionReference(
     } else {
       delete ctx.compaction.preservation;
       Object.assign(ctx.compaction, next);
-      for (const key of ["compaction", "compactionPrompt", "compactionMaxTokens", "preservation"])
+      for (const key of [
+        "compaction",
+        "compactionPrompt",
+        "compactionMaxTokens",
+        "compactionAppendCallPaths",
+        "preservation",
+      ])
         ctx.slots.state[key] = String(getSetting(values, key) ?? "");
       ctx.updateStatus();
     }
@@ -431,7 +500,7 @@ export async function changeSetting(
       await save(def.key, value);
       return { ok: true, message: describeChange(def, value, undefined, true) };
     }
-    if (ctx.agent.running && SLOT_SETTINGS.has(def.key))
+    if (ctx.work.busy && SLOT_SETTINGS.has(def.key))
       throw new Error(settingTiming(ctx, def, "session"));
     await applySettingNow(ctx, def, value ?? def.builtin);
     ctx.log.append({
@@ -494,7 +563,7 @@ export function describeChange(
 export type { Preset };
 
 export function captureSessionSetup(ctx: TuiContext): SessionSetup {
-  const values = setupSnapshot(SETTINGS, (def) => effectiveSetting(ctx, def));
+  const values = setupSnapshot(PRESET_SETTINGS, (def) => effectiveSetting(ctx, def));
   values.extensions = [...(ctx.setupBase.extensions ?? [])];
   values.approval = structuredClone(ctx.approval.cfg);
   if (ctx.setupBase.systemPromptFile) values.systemPromptFile = ctx.setupBase.systemPromptFile;
@@ -502,7 +571,7 @@ export function captureSessionSetup(ctx: TuiContext): SessionSetup {
     values.appendSystemPromptFile = ctx.setupBase.appendSystemPromptFile;
   return {
     values,
-    tools: ctx.defs().map((tool) => tool.name),
+    tools: ctx.agent.tools.map((tool) => tool.name),
     descriptions: structuredClone(ctx.slots.toolPrompts.descriptions ?? {}),
   };
 }

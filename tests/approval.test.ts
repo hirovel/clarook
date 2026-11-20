@@ -12,6 +12,7 @@ import { Agent } from "../src/agent.js";
 import { DEFAULT_APPROVAL, decide, describeApproval, policyApprove } from "../src/approval.js";
 import { EventLog } from "../src/log.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
+import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { testDirectory } from "./helpers/setup.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
@@ -29,6 +30,10 @@ const call = (name: string, args: unknown) => ({ id: "c", name, args });
 describe("规则裁决", () => {
   it("缺省:只读放行、其余问人;deny 优先;bash 模式匹配整条命令;路径模式匹配相对路径", () => {
     expect(decide(call("read", { path: "a.ts" }), DEFAULT_APPROVAL, cwd).verdict).toBe("allow");
+    expect(decide(call("tool_search", { query: "docs" }), DEFAULT_APPROVAL, cwd).verdict).toBe(
+      "allow",
+    );
+    expect(decide(call("mcp__docs__read", {}), DEFAULT_APPROVAL, cwd).verdict).toBe("ask");
     expect(decide(call("bash", { command: "git status" }), DEFAULT_APPROVAL, cwd)).toEqual({
       verdict: "ask",
       reason: "no rule for bash",
@@ -106,11 +111,14 @@ describe("规则裁决", () => {
       description: "run",
       parameters: Type.Object({ command: Type.String() }),
       async execute() {
-        return "ran";
+        return textResult("ran");
       },
     });
     const log = new EventLog();
     const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
       log,
       provider,
       tools: [bash],
@@ -119,7 +127,7 @@ describe("规则裁决", () => {
     await agent.prompt("go");
     const result = log.events.find((e) => e.type === "tool/result");
     expect(result).toMatchObject({ isError: true });
-    expect((result as { content: string }).content).toContain(
+    expect(contentText(result?.type === "tool/result" ? result.content : "")).toContain(
       "The user denied this call: approval policy: no rule for bash",
     );
 
@@ -135,6 +143,9 @@ describe("规则裁决", () => {
     let reads = 0;
     const readLog = new EventLog();
     const reader = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
       log: readLog,
       tools: [createReadTool({ cwd: directory })],
       slots: {
@@ -142,12 +153,12 @@ describe("规则裁决", () => {
       },
       provider: {
         model: "m",
-        async complete(messages) {
+        async complete({ messages }) {
           if (reads++ === 0) return { text: "", toolCalls: rawCalls, stopReason: "tool" };
           const results = messages.filter((message) => message.role === "tool");
           expect(results.map((message) => message.isError)).toEqual([true, true, false]);
           expect(JSON.stringify(results)).not.toContain("denied file marker");
-          expect(results[2]?.content).toContain("allowed file marker");
+          expect(contentText(results[2]?.content ?? "")).toContain("allowed file marker");
           return { text: "done", toolCalls: [], stopReason: "end" };
         },
       },
@@ -225,7 +236,7 @@ describe("界面:策略提示、选择理由、/approve 规则", () => {
       description: "Echo.",
       parameters: Type.Object({ text: Type.String() }),
       async execute(a) {
-        return a.text;
+        return textResult(a.text);
       },
     });
     const log = new EventLog();
@@ -276,7 +287,9 @@ describe("界面:策略提示、选择理由、/approve 规则", () => {
     app.approvalInput("\r");
     await pending;
     const denied = log.events.find((e) => e.type === "tool/result");
-    expect((denied as { content: string }).content).toBe("The user denied this call: not now");
+    expect(contentText(denied?.type === "tool/result" ? denied.content : "")).toBe(
+      "The user denied this call: not now",
+    );
     expect(plain(app.lines(120).join("\n"))).toContain("· approve: denied echo: not now");
 
     await app.command("/set approve allow echo");
@@ -302,7 +315,7 @@ describe("界面:策略提示、选择理由、/approve 规则", () => {
       expect(app.draft()).toBe("Keep this draft");
       expect(log.events.filter((e) => e.type === "tool/result").at(-1)).toMatchObject({
         isError: true,
-        content: "Interrupted by the user; not executed.",
+        content: textResult("Interrupted by the user; not executed.").content,
       });
       expect(n).toBe(5);
     } finally {

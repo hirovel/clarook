@@ -1,6 +1,7 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   applyPreset,
@@ -14,12 +15,16 @@ import {
   parsePreservation,
   systemPromptFor,
 } from "../cli/bootstrap.js";
+import { commandContext } from "../cli/extensions.js";
 import { prepareSessionRuntime } from "../cli/session-runtime.js";
 import { createTuiApp } from "../cli/tui-app.js";
+import { Agent } from "../src/agent.js";
+import { CHECKPOINT_PROMPTS, COMPACTION_REFERENCES } from "../src/compaction-presets.js";
 import { EventLog } from "../src/log.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { TaskSessions } from "../src/subagent.js";
 import { systemText } from "../src/system-prompt.js";
+import { contentText } from "../src/tool-result.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 let tmp: string | undefined;
@@ -32,7 +37,7 @@ function scripted(model: string, turns: AssistantTurn[]): Provider {
   let i = 0;
   return {
     model,
-    wire: (messages, tools) => ({ model, messages, tools }),
+    wire: ({ messages }, tools) => ({ model, messages, tools }),
     async complete() {
       const t = turns[i++];
       if (!t) throw new Error("脚本越界");
@@ -91,6 +96,23 @@ describe("入口参数与会话文件", () => {
     expect(opened.log.events).toHaveLength(1);
     opened.log.append({ type: "user/message", at: "t", text: "继续" });
     expect(readFileSync(file, "utf8").trim().split("\n")).toHaveLength(2);
+    opened.log.recording?.dispose();
+    const source = readFileSync(file);
+    writeFileSync(join(tmp, "s-extra.jsonl"), "");
+    for (const reference of ["s", "s.jsonl", "2026-09-01"]) {
+      const selected = openSession({ resume: reference, continue: false }, tmp);
+      expect(selected.sessionFile).toBe(
+        reference.startsWith("2026") ? join(tmp, "2026-09-01T01.jsonl") : file,
+      );
+      selected.log.recording?.dispose();
+    }
+    const ambiguous = () => openSession({ resume: "2026-09", continue: false }, tmp);
+    expect(ambiguous).toThrow("Ambiguous session file prefix");
+    expect(ambiguous).toThrow("2026-09-01T01.jsonl");
+    expect(ambiguous).toThrow("2026-09-02T02.jsonl");
+    expect(() => openSession({ resume: "2026-09-03", continue: false }, tmp)).toThrow("not found");
+    expect(() => openSession({ resume: "", continue: false }, tmp)).toThrow("prefix is empty");
+    expect(readFileSync(file)).toEqual(source);
     expect(() => openSession({ resume: join(tmp ?? "", "nope.jsonl"), continue: false })).toThrow(
       "session file not found",
     );
@@ -152,6 +174,9 @@ describe("会话恢复", () => {
     const lines = readFileSync(file, "utf8").trim().split("\n");
     expect(lines.length).toBeGreaterThan(before);
     expect(JSON.parse(lines[0] as string).system).toBe("原始系统提示词");
+    const identity = log.events.find((event) => event.type === "session/identity");
+    expect(identity?.sessionId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(identity?.parentSession).toBeUndefined();
 
     // 旧请求的线路正文:模型相同,用当前 provider 重建
     app2.inspector.open();
@@ -174,6 +199,7 @@ describe("会话恢复", () => {
     // 同模型恢复不多记
     const s4 = beginSession({ resume: file, continue: false }, { model: "m2" });
     expect(s4.log.events.filter((e) => e.type === "session/model")).toHaveLength(1);
+    expect(s4.log.events.filter((event) => event.type === "session/identity")).toEqual([identity]);
     s4.log.recording?.dispose();
   });
 
@@ -192,11 +218,18 @@ describe("会话恢复", () => {
         compaction: "clear",
         compactionReserve: 100,
         compactionTrigger: "remind",
+        compactionTiming: "before-request",
         compactionRatio: 0.8,
       },
       1000,
     );
-    expect(cfg).toMatchObject({ window: 1000, reserveTokens: 100, trigger: "remind", ratio: 0.8 });
+    expect(cfg).toMatchObject({
+      window: 1000,
+      reserveTokens: 100,
+      trigger: "remind",
+      ratio: 0.8,
+      timing: "before-request",
+    });
     await expect(loadCompactionStrategy("zip")).rejects.toThrow("unknown compaction strategy");
     writeFileSync(join(tmp, "bad.mjs"), "export const nothing = 1;\n");
     await expect(loadCompactionStrategy(join(tmp, "bad.mjs"))).rejects.toThrow(
@@ -207,10 +240,20 @@ describe("会话恢复", () => {
     const instructions = "Keep exact paths.\n\n## Next action\nWrite the next step.";
     writeFileSync(template, instructions);
     const configured = await buildCompaction(
-      { compactionPrompt: "summary.md", compactionMaxTokens: 73, preservation: "tokens 1" },
+      {
+        compaction: "llm",
+        compactionPrompt: "summary.md",
+        compactionMaxTokens: 73,
+        preservation: "tokens 1",
+      },
       100000,
       tmp,
     );
+    expect(configured.timing).toBe("before-and-after-turn");
+    for (const reference of COMPACTION_REFERENCES)
+      expect((await buildCompaction(reference.values, 100000)).timing).toBe(
+        "before-and-after-turn",
+      );
     const log = new EventLog();
     log.append({ type: "session/start", at: "t", model: "m", system: "Work on code." });
     log.append({ type: "user/message", at: "t", text: "Keep the goal." });
@@ -219,8 +262,8 @@ describe("会话恢复", () => {
     log.append({ type: "user/message", at: "t", text: "Continue." });
     const provider: Provider = {
       model: "m",
-      wire: (messages) => ({ messages }),
-      async complete(messages, tools, opts) {
+      wire: ({ messages }) => ({ messages }),
+      async complete({ messages }, tools, opts) {
         expect(messages.at(-1)).toEqual({ role: "user", content: instructions });
         expect(tools).toEqual([]);
         expect(opts?.maxTokens).toBe(73);
@@ -236,6 +279,36 @@ describe("会话恢复", () => {
         provider,
       }),
     ).toMatchObject({ summary: "Next: verify the code." });
+    // 真正summary组合须接入独立切点与更新协议，不能仅更换llm的显示名。
+    const reference = COMPACTION_REFERENCES.find((item) => item.id === "structured-summary");
+    if (!reference) throw new Error("Structured summary composition is missing");
+    const summary = await buildCompaction({ preservation: "tokens 1" }, 100000);
+    const captured: string[] = [];
+    expect(
+      await summary.strategy({
+        events: log.events,
+        window: summary.window,
+        targetTokens: 50000,
+        ...(summary.preservation && { preservation: summary.preservation }),
+        provider: {
+          model: "m",
+          async complete({ messages }, tools, opts) {
+            expect(messages[0]?.content).toBe(CHECKPOINT_PROMPTS.system);
+            expect(tools).toEqual([]);
+            expect(opts?.maxTokens).toBeUndefined();
+            captured.push(contentText(messages[1]?.content ?? ""));
+            return { text: "Structured handoff.", toolCalls: [], stopReason: "end" };
+          },
+        },
+      }),
+    ).toMatchObject({ summary: "Structured handoff.", coversFrom: 1, coversUpTo: 4 });
+    expect(captured).toHaveLength(1);
+    expect(captured[0]).toContain("[User]: Keep the goal.");
+    expect(captured[0]).toContain(CHECKPOINT_PROMPTS.initial);
+    expect(captured[0]).not.toContain("[User]: Continue.");
+    await expect(buildCompaction({ compactionPrompt: "pi" }, 100000)).rejects.toThrow(
+      "Unknown summary template",
+    );
     writeFileSync(template, " ");
     await expect(buildCompaction({ compactionPrompt: template }, 100000)).rejects.toThrow("empty");
     await expect(buildCompaction({ compactionPrompt: "typo" }, 100000)).rejects.toThrow(
@@ -244,6 +317,127 @@ describe("会话恢复", () => {
     await expect(
       buildCompaction({ compaction: "clear", compactionPrompt: "missing.md" }, 100000),
     ).resolves.toHaveProperty("strategy");
+  });
+
+  it("工厂先注册模型再初始化,即时更新同一选择,退役后不能修改新宿主", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "ak-provider-host-"));
+    const extension = join(tmp, "provider.mjs");
+    writeFileSync(
+      extension,
+      `
+      export const probe = { factories: 0, disposed: 0, context: undefined };
+      export default (ctx) => {
+        probe.factories++; probe.context = ctx;
+        const register = (version, models = [{ name: "x", contextWindow: 64000 }]) =>
+          ctx.registerProvider("plugin", { models, requiresApiKey: false,
+            create(model) { return { model, async complete() {
+              return { text: version, toolCalls: [], stopReason: "end" };
+            } }; }
+          });
+        register("first");
+        return { commands: [{ name: "update-provider", description: "Update provider",
+          handler() { register("second", [{ name: "y", contextWindow: 128000 }]); }
+        }, { name: "remove-provider", description: "Remove provider",
+          handler() { ctx.unregisterProvider("plugin"); }
+        }], dispose() { probe.disposed++; } };
+      };
+    `,
+    );
+    const { probe } = await import(pathToFileURL(extension).href);
+    const args = {
+      ...parseCommonArgs(["--extension", extension, "--model", "plugin/x"]),
+      subagent: false,
+    };
+    const log = new EventLog();
+    const boot: Bootstrap = {
+      config: { default: "plugin/x", providers: {} },
+      configCreated: false,
+      settingsFor: () => boot.settings,
+      choose() {
+        throw new Error("Base chooser cannot select extension provider");
+      },
+      chooseOrNone() {
+        throw new Error("Base chooser cannot select extension provider");
+      },
+      resolve: (value) => value,
+      settings: {
+        listModels: () => [],
+        switchModel() {
+          throw new Error("No base provider");
+        },
+        setKey() {},
+        setDefault() {},
+      },
+    };
+    const refreshed: string[] = [];
+    const runtime = await prepareSessionRuntime({
+      onContinuationError(error) {
+        throw error;
+      },
+      boot,
+      args,
+      sessions: new TaskSessions(log),
+      sessionFile: join(tmp, "session.jsonl"),
+      entryCwd: tmp,
+      argv: { values: ["--extension", extension, "--model", "plugin/x"], mode: "interactive" },
+      onProviderChanged: (choice) => refreshed.push(choice.model),
+    });
+    if (!runtime) throw new Error("Expected a prepared runtime");
+    const agent = new Agent({
+      log,
+      provider: runtime.choice.provider,
+      tools: [],
+      onContinuationError(error) {
+        throw error;
+      },
+    });
+    try {
+      expect(probe.factories).toBe(1);
+      expect(log.events.find((event) => event.type === "session/start")).toMatchObject({
+        model: "x",
+      });
+      expect(runtime.settings.listModels()).toContain("plugin/x");
+      runtime.activate();
+      runtime.bindAgent(agent);
+      await agent.prompt("First");
+      await runtime.commands
+        .find((command) => command.name === "update-provider")
+        ?.handler("", commandContext({ cwd: tmp, log }));
+      expect(runtime.choice).toMatchObject({ model: "x", contextWindow: 64000 });
+      expect(runtime.settings.listModels()).toContain("plugin/y");
+      await agent.prompt("Second");
+      const answers = log.events.filter((event) => event.type === "assistant/message");
+      expect(JSON.stringify(answers)).toContain("first");
+      expect(JSON.stringify(answers)).toContain("second");
+      await runtime.commands
+        .find((command) => command.name === "remove-provider")
+        ?.handler("", commandContext({ cwd: tmp, log }));
+      expect(runtime.choice.model).toBe("x");
+      expect(runtime.choice.unavailable).toBeTruthy();
+      await expect(agent.prompt("Unavailable")).rejects.toThrow(/provider/i);
+      expect(refreshed).toEqual(["x", "x"]);
+    } finally {
+      await runtime.dispose();
+    }
+    expect(probe.disposed).toBe(1);
+    expect(() => probe.context.registerProvider("late", {})).toThrow(/inactive/);
+    const rejected = new EventLog();
+    await expect(
+      prepareSessionRuntime({
+        onContinuationError(error) {
+          throw error;
+        },
+        boot,
+        args: { ...args, model: "missing/x" },
+        sessions: new TaskSessions(rejected),
+        sessionFile: join(tmp, "rejected.jsonl"),
+        entryCwd: tmp,
+      }),
+    ).rejects.toThrow();
+    expect(probe.factories).toBe(2);
+    expect(probe.disposed).toBe(2);
+    expect(rejected.events.some((event) => event.type === "session/start")).toBe(false);
+    expect(() => probe.context.unregisterProvider("plugin")).toThrow(/inactive/);
   });
 
   it("新会话保存具名正文,初稿与能力共用发现结果,恢复不重建正文", async () => {
@@ -255,7 +449,30 @@ describe("会话恢复", () => {
     const file = join(tmp, ".agents", "skills", "proof", "SKILL.md");
     mkdirSync(join(tmp, ".agents", "skills", "proof"), { recursive: true });
     writeFileSync(file, "---\nname: proof\ndescription: Original catalog\n---\nOriginal body");
-    const args = { ...parseCommonArgs([]), skillsMode: "auto" as const, subagent: false };
+    const extension = join(tmp, "runtime.mjs");
+    writeFileSync(
+      extension,
+      `export const control = { name: "runtime-probe", disposed: 0, renders: 0, results: [] };
+      export const toolRenderers = { read() { control.renders++; return ["runtime renderer"]; } };
+      export default ({ cwd, log }) => ({
+        toolRenderers,
+        commands: [{ name: control.name, description: "Inspect command context",
+          handler(args, ctx) {
+            control.results.push({ args, cwd: ctx.cwd, ownLog: ctx.log === log, hasUI: ctx.hasUI });
+          }
+        }],
+        dispose() { control.disposed++; }
+      });`,
+    );
+    const { control, toolRenderers } = (await import(pathToFileURL(extension).href)) as {
+      control: { name: string; disposed: number; renders: number; results: unknown[] };
+      toolRenderers: Record<string, unknown>;
+    };
+    const args = {
+      ...parseCommonArgs(["--extension", extension]),
+      skillsMode: "auto" as const,
+      subagent: false,
+    };
     const choice = {
       model: "m",
       providerName: "p",
@@ -265,6 +482,9 @@ describe("会话恢复", () => {
     const boot: Bootstrap = {
       config: { default: "p/m", providers: {} },
       configCreated: false,
+      settingsFor() {
+        return this.settings;
+      },
       choose: () => choice,
       chooseOrNone: () => choice,
       resolve: (value) => value,
@@ -278,6 +498,9 @@ describe("会话恢复", () => {
     const session = beginSession(args, choice, tmp, join(tmp, "sessions"));
     writeFileSync(file, "---\nname: proof\ndescription: Changed catalog\n---\nChanged body");
     const runtime = await prepareSessionRuntime({
+      onContinuationError: (error) => {
+        throw error;
+      },
       boot,
       args,
       ...session,
@@ -285,14 +508,34 @@ describe("会话恢复", () => {
     });
     if (!runtime) throw new Error("Expected a prepared runtime");
     try {
-      expect(runtime.skills.find((skill) => skill.name === "proof")?.body).toBe("Original body");
+      expect(runtime.toolRenderers?.read).toBe(toolRenderers.read);
+      expect(control.renders).toBe(0);
+      const command = runtime.commands.find((item) => item.name === "runtime-probe");
+      if (!command) throw new Error("Expected the loaded extension command");
+      const before = [...session.log.events];
+      await command.handler(
+        "raw  arguments",
+        commandContext({ cwd: runtime.cwd, log: session.log }),
+      );
+      expect(control.results).toEqual([
+        {
+          args: "raw  arguments",
+          cwd: tmp,
+          ownLog: true,
+          hasUI: false,
+        },
+      ]);
+      expect(session.log.events).toEqual(before);
+      expect(runtime.skills.items.find((skill) => skill.name === "proof")?.body).toBe(
+        "Original body",
+      );
       const start = session.log.events[0];
       expect(start?.type === "session/start" && systemText(start.system)).toContain(
         "Original catalog",
       );
-      expect(systemText(systemPromptFor(args, tmp, { skills: runtime.skills }).system)).toContain(
-        "Original catalog",
-      );
+      expect(
+        systemText(systemPromptFor(args, tmp, { skillDiscovery: runtime.skills }).system),
+      ).toContain("Original catalog");
     } finally {
       await runtime.dispose();
       await session.log.checkpoint();
@@ -300,8 +543,36 @@ describe("会话恢复", () => {
     }
     const restored = beginSession({ ...args, resume: session.sessionFile }, choice, tmp);
     try {
-      expect(restored.skills).toBeUndefined();
+      expect(restored.skillDiscovery).toBeUndefined();
       expect(restored.log.events).toEqual(session.log.events);
+      expect(control.disposed).toBe(1);
+      expect(control.renders).toBe(0);
+      control.name = "proof";
+      const marker = join(tmp, "mcp-started");
+      const server = join(tmp, "mcp.mjs");
+      writeFileSync(
+        server,
+        `import { writeFileSync } from "node:fs";
+        writeFileSync(${JSON.stringify(marker)}, "started");
+        await import(${JSON.stringify(pathToFileURL(resolve("tests/helpers/mcp-server.mjs")).href)});`,
+      );
+      boot.config.mcp = {
+        servers: { conflict: { command: process.execPath, args: [server], required: true } },
+      };
+      await expect(
+        prepareSessionRuntime({
+          onContinuationError: (error) => {
+            throw error;
+          },
+          boot,
+          args,
+          ...restored,
+          sessions: new TaskSessions(restored.log),
+        }),
+      ).rejects.toThrow(/proof/);
+      expect(control.disposed).toBe(2);
+      expect(control.renders).toBe(0);
+      expect(existsSync(marker)).toBe(false);
     } finally {
       restored.log.recording?.dispose();
     }
@@ -375,8 +646,9 @@ describe("配置里的可选项:命令行 > 预设 > defaults > 内置缺省", (
       applyPreset(parseCommonArgs([]), { ...config, defaults: { preservation: "lots" } }),
     ).toThrow("preservation must be");
     expect(() => parseCommonArgs(["--steering", "sideways"])).toThrow("--steering accepts");
-    expect(parsePreservation("tokens 5000").label).toBe("keepRecentTokens(5000)");
-    expect(parsePreservation("ratio 0.25").label).toBe("keepRatio(0.25)");
+    expect(parsePreservation("tokens 5000").label).toBe("keepCheckpointTokens(5000)");
+    expect(parsePreservation("tokens 5000", "llm").label).toBe("keepRecentTokens(5000)");
+    expect(parsePreservation("ratio 0.25").label).toBe("keepCheckpointRatio(0.25)");
     expect(() => parsePreservation("ratio 3")).toThrow("between 0 and 1");
     for (const spec of ["ratio .", "ratio 0.0.1", `tokens ${"9".repeat(310)}`])
       expect(() => parseCommonArgs(["--preservation", spec])).toThrow("finite number");

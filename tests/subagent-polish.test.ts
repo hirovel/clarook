@@ -1,5 +1,5 @@
 // 子 agent 打磨项:审批继承与收紧、步数上限与续聊、类型注册表、嵌套深度、描述的注册表段。
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
@@ -9,11 +9,21 @@ import type { EventLog } from "../src/log.js";
 import { EventLog as Log } from "../src/log.js";
 import { type ApproveOrigin, maxSteps, type TurnDeps } from "../src/loop.js";
 import { deriveMessages, type Message } from "../src/messages.js";
-import type { Provider, ToolDef } from "../src/provider.js";
-import { type ChildTools, TaskSessions, type TaskToolOptions } from "../src/subagent.js";
+import { type PreparedModel, prepareModel, type ResolvedModel } from "../src/model.js";
+import type { PreparedInput, Provider, ToolDef } from "../src/provider.js";
+import {
+  type ChildInfo,
+  type ChildTools,
+  fork,
+  inProcessRunner,
+  TaskSessions,
+  type TaskToolOptions,
+} from "../src/subagent.js";
 import { systemAt } from "../src/system-prompt.js";
+import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
+import { testModel } from "./helpers/model.js";
 
 function parentLog(): EventLog {
   const log = new Log();
@@ -27,7 +37,7 @@ const echo = defineTool({
   description: "",
   parameters: Type.Object({ text: Type.String() }),
   async execute(args) {
-    return `echo:${args.text}`;
+    return textResult(`echo:${args.text}`);
   },
 });
 const other = defineTool({
@@ -35,7 +45,7 @@ const other = defineTool({
   description: "",
   parameters: Type.Object({}),
   async execute() {
-    return "other";
+    return textResult("other");
   },
 });
 
@@ -48,7 +58,7 @@ function childProvider(model = "fake"): Provider & { tools: string[][]; seen: nu
     model,
     tools,
     seen,
-    async complete(messages: unknown[], defs: ToolDef[]) {
+    async complete({ messages }: PreparedInput, defs: ToolDef[]) {
       tools.push(defs.map((t) => t.name));
       seen.push(messages.length);
       step += 1;
@@ -71,7 +81,7 @@ function loopingProvider(model = "fake"): Provider & { tools: string[][] } {
   return {
     model,
     tools,
-    async complete(_messages, definitions) {
+    async complete({ messages: _messages }, definitions) {
       tools.push(definitions.map((tool) => tool.name));
       n += 1;
       return {
@@ -83,20 +93,41 @@ function loopingProvider(model = "fake"): Provider & { tools: string[][] } {
   };
 }
 
+function childId(log: EventLog | undefined): string {
+  const identity = log?.events.find(
+    (event) =>
+      event.type === "ext/event" &&
+      event.source === "subagent" &&
+      event.kind === "identity" &&
+      !event.payload?.inherited,
+  );
+  if (identity?.type !== "ext/event" || typeof identity.payload?.id !== "string")
+    throw new Error("missing child identity");
+  return identity.payload.id;
+}
+
 /** task 工具加一个子日志收集器:每次派活(含续聊)把子日志按顺序记下。 */
 function mk({
   parent = parentLog(),
   ...opts
-}: Omit<TaskToolOptions, "onChild"> & { parent?: EventLog }) {
+}: Omit<TaskToolOptions, "onChild" | "onContinuationError"> & { parent?: EventLog }) {
   const logs: EventLog[] = [];
+  const children: ChildInfo[] = [];
   const sessions = new TaskSessions(parent);
   const tool = sessions.tool({
+    onContinuationError: (error) => {
+      throw error;
+    },
     ...opts,
-    onChild: (child) => logs.push(child.log),
+    onChild: (child) => {
+      logs.push(child.log);
+      children.push(child);
+    },
   });
   return {
     tool,
     logs,
+    children,
     sessions,
     firstResult: (nth = 1) => logs[nth - 1]?.events.find((e) => e.type === "tool/result"),
   };
@@ -116,21 +147,27 @@ describe("子的审批", () => {
       },
       afterToolCall: ({ result }) => {
         inheritedAfterHooks += 1;
-        return { content: `static-after:${result.content}` };
+        return { content: textResult(`static-after:${contentText(result.content)}`).content };
       },
       approve: (call, origin) => {
         asked.push({ call, ...(origin && { origin }) });
         return true;
       },
     };
-    const { tool, firstResult } = mk({ provider: childProvider(), tools: [echo], slots });
+    const { tool, logs, firstResult } = mk({
+      model: testModel(childProvider()),
+      tools: [echo],
+      slots,
+    });
     const out = await tool.execute({ task: "go" }, ctx());
-    expect(out).toContain("child done 2");
+    expect(contentText(out.content)).toContain("child done 2");
     expect(asked).toHaveLength(1);
     expect(asked[0]?.call.name).toBe("echo");
-    expect(asked[0]?.origin).toEqual({ agent: "sub-1" });
+    expect(asked[0]?.origin).toEqual({ agent: childId(logs[0]) });
     expect(asked[0]?.call.args).toEqual({ text: "static-inherited" });
-    expect(firstResult()).toMatchObject({ content: "static-after:echo:static-inherited" });
+    expect(firstResult()).toMatchObject({
+      content: textResult("static-after:echo:static-inherited").content,
+    });
     expect(inheritedHooks).toBe(1);
     expect(inheritedAfterHooks).toBe(1);
 
@@ -139,7 +176,7 @@ describe("子的审批", () => {
       const parent = parentLog();
       const child = mk({
         parent,
-        provider: childProvider(),
+        model: testModel(childProvider()),
         slots,
         tools: async (log): Promise<ChildTools> => {
           const resources: ChildTools = { tools: [echo], dispose: async () => {} };
@@ -162,7 +199,7 @@ describe("子的审批", () => {
                 kind: "after",
                 payload: {},
               });
-              return { content: `child-after:${result.content}` };
+              return { content: textResult(`child-after:${contentText(result.content)}`).content };
             };
           }
           return resources;
@@ -172,7 +209,7 @@ describe("子的审批", () => {
       expect(inheritedHooks).toBe(1);
       expect(inheritedAfterHooks).toBe(1);
       expect(child.firstResult()).toMatchObject({
-        content: local ? "child-after:echo:child-local" : "echo:x",
+        content: textResult(local ? "child-after:echo:child-local" : "echo:x").content,
       });
       expect(
         child.logs[0]?.events.filter(
@@ -187,21 +224,28 @@ describe("子的审批", () => {
 
   it("父拒绝则子也被拒;allow 档让子绕过父的审批", async () => {
     const denyAll: TurnDeps["slots"] = { approve: () => ({ allowed: false, reason: "no" }) };
-    const inherit = mk({ provider: childProvider(), tools: [echo], slots: denyAll });
+    const inherit = mk({
+      model: testModel(childProvider()),
+      tools: [echo],
+      slots: denyAll,
+    });
     await inherit.tool.execute({ task: "go" }, ctx());
     expect(inherit.firstResult()).toMatchObject({
       isError: true,
-      content: "The user denied this call: no",
+      content: textResult("The user denied this call: no").content,
     });
 
     const allow = mk({
-      provider: childProvider(),
+      model: testModel(childProvider()),
       tools: [echo],
       slots: denyAll,
       approval: "allow",
     });
     await allow.tool.execute({ task: "go" }, ctx());
-    expect(allow.firstResult()).toMatchObject({ isError: false, content: "echo:x" });
+    expect(allow.firstResult()).toMatchObject({
+      isError: false,
+      content: textResult("echo:x").content,
+    });
   });
 
   it("规则对象只能收紧:命中 deny 直接拒,其余交给父", async () => {
@@ -213,7 +257,7 @@ describe("子的审批", () => {
       },
     };
     const { tool, firstResult } = mk({
-      provider: childProvider(),
+      model: testModel(childProvider()),
       tools: [echo],
       slots,
       approval: { deny: ["echo"] },
@@ -222,14 +266,14 @@ describe("子的审批", () => {
     await tool.execute({ task: "go" }, ctx());
     expect(firstResult()).toMatchObject({
       isError: true,
-      content: "The user denied this call: sub-agent policy: deny rule echo",
+      content: textResult("The user denied this call: sub-agent policy: deny rule echo").content,
     });
     expect(parentAsked).toBe(0);
     const cancel = new AbortController();
     let waiting = false;
     let release = () => {};
     const forwarded = mk({
-      provider: childProvider(),
+      model: testModel(childProvider()),
       tools: [echo],
       slots: {
         approve: (_call, _origin, signal) =>
@@ -256,7 +300,7 @@ describe("子的审批", () => {
       expect(outcome).toBeInstanceOf(Error);
       expect((outcome as Error).message).toContain("interrupted");
       expect(forwarded.firstResult()).toMatchObject({
-        content: "Interrupted by the user; not executed.",
+        content: textResult("Interrupted by the user; not executed.").content,
         isError: true,
       });
     } finally {
@@ -268,7 +312,7 @@ describe("子的审批", () => {
   it("槽给函数:会话中切换审批对之后派出的子生效", async () => {
     let current: TurnDeps["slots"] = { approve: () => true };
     const { tool, firstResult } = mk({
-      provider: childProvider(),
+      model: testModel(childProvider()),
       tools: [echo],
       slots: () => current,
     });
@@ -282,10 +326,14 @@ describe("子的审批", () => {
 
 describe("步数上限与续聊", () => {
   it("到上限:结果不是错误,附 stopped 说明与 resume 提示;子日志有 termination 决定", async () => {
-    const { tool, logs } = mk({ provider: loopingProvider(), tools: [echo], maxSteps: 2 });
+    const { tool, logs } = mk({
+      model: testModel(loopingProvider()),
+      tools: [echo],
+      maxSteps: 2,
+    });
     const out = await tool.execute({ task: "endless" }, ctx());
-    expect(out).toContain("Sub-agent sub-1 stopped early");
-    expect(out).toContain('resume: "sub-1"');
+    expect(contentText(out.content)).toContain(`Sub-agent ${childId(logs[0])} stopped early`);
+    expect(contentText(out.content)).toContain(`resume: "${childId(logs[0])}"`);
     const log = logs[0];
     expect(log?.events.some((e) => e.type === "decision" && e.slot === "termination")).toBe(true);
     expect(log?.events.filter((e) => e.type === "assistant/message")).toHaveLength(2);
@@ -293,19 +341,83 @@ describe("步数上限与续聊", () => {
 
   it("非默认类型省略 type 续聊仍沿用首次模型、工具和每轮步数上限", async () => {
     const cheap = loopingProvider("cheap");
+    const parentModel = testModel(childProvider("parent"), {
+      strategy: async () => null,
+      window: 100000,
+      ratio: 0.7,
+    });
+    const selected = prepareModel(
+      { provider: cheap, modelLocator: "cheap", contextWindow: 9000 },
+      parentModel.compaction,
+    );
+    const executions: PreparedModel[] = [];
+    const lookups: string[] = [];
+    let scoped = 0;
     const { tool, logs } = mk({
-      provider: childProvider("parent"),
-      providerFor: () => ({ provider: cheap, modelLocator: "cheap" }),
+      model: parentModel,
+      modelFor: async (locator, request) => {
+        lookups.push(locator);
+        expect(request.reason).toBe("direct");
+        expect(request.input.messages[0]).toMatchObject({ content: "child system" });
+        expect(request.input.messages.at(-1)).toMatchObject({
+          content: lookups.length === 1 ? "endless" : "follow-up",
+        });
+        expect(request.effort).toBe(lookups.length === 1 ? "high" : "low");
+        await Promise.resolve();
+        return { ...selected, effort: "low" };
+      },
+      scopes: {
+        captured: {
+          description: "Parent actual scope",
+          scope: (snapshot) => {
+            scoped++;
+            expect(snapshot.model).toBe("parent-actual");
+            return [{ type: "session/start", at: "t", model: snapshot.model, system: "base" }];
+          },
+        },
+      },
+      runner: async (request) => {
+        expect(request.model.provider).toBe(cheap);
+        expect(request.effort).toBe("low");
+        expect(request.model.contextWindow).toBe(9000);
+        expect(request.model.compaction?.window).toBe(9000);
+        expect(request.model.compaction?.ratio).toBe(0.7);
+        executions.push(request.model);
+        if (request.model.compaction) request.model.compaction.ratio = 0.9;
+        return inProcessRunner(request);
+      },
       tools: [echo, other],
       maxSteps: 5,
       types: {
-        quick: { description: "one step", model: "cheap", tools: ["echo"], maxSteps: 1 },
+        quick: {
+          description: "one step",
+          model: "virtual/quick",
+          system: "child system",
+          scope: "captured",
+          tools: ["echo"],
+          maxSteps: 1,
+        },
       },
     });
-    await tool.execute({ task: "endless", type: "quick" }, ctx());
+    await tool.execute(
+      { task: "endless", type: "quick" },
+      {
+        ...ctx(),
+        model: { ...testModel(childProvider("parent-actual")), effort: "high" },
+      },
+    );
     expect(logs[0]?.events.filter((e) => e.type === "assistant/message")).toHaveLength(1);
-    await tool.execute({ task: "follow-up", resume: "sub-1" }, ctx("c2"));
+    await tool.execute({ task: "follow-up", resume: childId(logs[0]) }, ctx("c2"));
+    expect(lookups).toEqual(["virtual/quick", "cheap"]);
+    expect(scoped).toBe(1);
+    expect(logs[0]?.events.find((event) => event.type === "ext/event")).toMatchObject({
+      payload: { model: "cheap", effort: "low" },
+    });
     expect(cheap.tools).toEqual([["echo"], ["echo"]]);
+    expect(executions).toHaveLength(2);
+    expect(executions[0]?.compaction).not.toBe(executions[1]?.compaction);
+    expect(selected.compaction?.ratio).toBe(0.7);
+    expect(parentModel.compaction).toMatchObject({ window: 100000, ratio: 0.7 });
     expect(logs[1]).toBe(logs[0]);
     expect(logs[0]?.events.filter((e) => e.type === "assistant/message")).toHaveLength(2);
   });
@@ -313,16 +425,21 @@ describe("步数上限与续聊", () => {
   it("续聊:同一子日志上追加简报再跑;未知 id 报错;运行中的不许续", async () => {
     const provider = childProvider();
     let slots: TurnDeps["slots"] = {};
-    const { tool, logs } = mk({ provider, tools: [echo], slots: () => slots });
+    const { tool, logs, children } = mk({
+      model: testModel(provider),
+      tools: [echo],
+      slots: () => slots,
+    });
     const first = await tool.execute({ task: "first" }, ctx());
-    expect(first).toContain("Sub-agent sub-1 finished");
+    expect(contentText(first.content)).toContain(`Sub-agent ${childId(logs[0])} finished`);
     const log = logs[0];
     const before = log?.events.length ?? 0;
 
     slots = { termination: maxSteps(1) };
-    const second = await tool.execute({ task: "follow-up", resume: "sub-1" }, ctx("c2"));
-    expect(second).toContain("child done 4");
+    const second = await tool.execute({ task: "follow-up", resume: childId(logs[0]) }, ctx("c2"));
+    expect(contentText(second.content)).toContain("child done 4");
     expect(logs[1]).toBe(log);
+    expect(children.map((child) => child.index)).toEqual([1, 1]);
     const texts = log?.events.filter((e) => e.type === "user/message").map((e) => e.text);
     expect(texts).toEqual(["first", "follow-up"]);
     expect(log?.events.length).toBeGreaterThan(before);
@@ -332,15 +449,19 @@ describe("步数上限与续聊", () => {
     await expect(tool.execute({ task: "x", resume: "sub-9" }, ctx())).rejects.toThrow(
       'Unknown sub-agent id "sub-9"',
     );
+    await expect(tool.execute({ task: "x", resume: "../source" }, ctx())).rejects.toThrow(
+      "Unknown sub-agent id",
+    );
 
     // 重建工具等价于恢复父会话:新子不能把自己的起始事件写进旧子的文件。
     const dir = mkdtempSync(join(tmpdir(), "clarook-child-resume-"));
     try {
       const parent = new Log(join(dir, "parent.jsonl"));
       for (const event of parentLog().events) parent.append(event);
-      const initial = mk({ parent, provider: childProvider(), tools: [echo] });
+      const initial = mk({ parent, model: testModel(childProvider()), tools: [echo] });
       await initial.tool.execute({ task: "original child" }, ctx());
-      const childPath = join(dir, "parent-sub-1.jsonl");
+      const childPath = initial.logs[0]?.path;
+      if (!childPath) throw new Error("missing child path");
       const original = readFileSync(childPath, "utf8");
       parent.recording?.flush();
       parent.recording?.dispose();
@@ -358,26 +479,34 @@ describe("步数上限与续聊", () => {
             ...echo,
             execute: async () => {
               toolCalls++;
-              return "unexpected replay";
+              return textResult("unexpected replay");
             },
           },
         ],
-        provider: {
+        model: testModel({
           model: "fake",
-          async complete(messages, definitions) {
+          async complete({ messages }, definitions) {
             if (messages.at(-1)?.content !== "new child")
               expect(definitions.map((tool) => tool.name)).toEqual(["echo"]);
             if (messages.some((m) => m.role === "tool" && m.callId === "unfinished")) {
               expect(
                 messages.find((m) => m.role === "tool" && m.callId === "unfinished"),
-              ).toMatchObject({ content: expect.stringContaining("execution outcome is unknown") });
+              ).toMatchObject({
+                content: [
+                  { type: "text", text: expect.stringContaining("execution outcome is unknown") },
+                ],
+              });
               missingResultSeen++;
             }
             return { text: "checked", toolCalls: [], stopReason: "end" };
           },
-        },
+        }),
       });
-      expect(await restored.tool.execute({ task: "new child" }, ctx())).toContain("sub-2 finished");
+      const freshResult = await restored.tool.execute({ task: "new child" }, ctx());
+      expect(contentText(freshResult.content)).toContain(
+        `Sub-agent ${childId(restored.logs[0])} finished`,
+      );
+      expect(childId(restored.logs[0])).not.toBe(childId(initial.logs[0]));
       expect(readFileSync(childPath, "utf8")).toBe(original);
       const interrupted = Log.load(childPath, { attach: true });
       interrupted.append({
@@ -389,13 +518,128 @@ describe("步数上限与续聊", () => {
       });
       interrupted.recording?.flush();
       interrupted.recording?.dispose();
-      await restored.tool.execute({ task: "check actual state", resume: "sub-1" }, ctx());
-      await restored.tool.execute({ task: "follow-up", resume: "sub-1" }, ctx());
+      await restored.tool.execute(
+        { task: "check actual state", resume: childId(initial.logs[0]) },
+        ctx(),
+      );
+      await restored.tool.execute({ task: "follow-up", resume: childId(initial.logs[0]) }, ctx());
       expect(missingResultSeen).toBe(2);
       expect(toolCalls).toBe(0);
       const recovered = Log.load(childPath);
       expect(recovered.events.filter((e) => e.type === "tool/unresolved")).toHaveLength(1);
       expect(recovered.events.filter((e) => e.type === "session/start")).toHaveLength(1);
+
+      // 旧身份原名续聊;复制父历史到新路径时,新孩子不能接管历史里的旧句柄。
+      const legacy = Log.create(
+        [
+          { type: "session/start", at: "t", model: "fake", system: "parent system" },
+          {
+            type: "ext/event",
+            at: "t",
+            source: "subagent",
+            kind: "identity",
+            payload: {
+              id: "sub-1",
+              type: "default",
+              scope: "taskOnly",
+              model: "fake",
+              tools: ["echo"],
+              maxSteps: null,
+              remainingDepth: 0,
+            },
+          },
+          { type: "user/message", at: "t", text: "legacy child" },
+          {
+            type: "assistant/message",
+            at: "t",
+            text: "legacy result",
+            toolCalls: [],
+            stopReason: "end",
+          },
+        ],
+        { filePath: join(dir, "parent-sub-1.jsonl") },
+      );
+      legacy.recording?.flush();
+      legacy.recording?.dispose();
+      await restored.tool.execute(
+        { task: "legacy follow-up", resume: "sub-1" },
+        { ...ctx(), model: { ...testModel(childProvider()), effort: "high" } },
+      );
+      const legacyResumed = restored.logs.at(-1);
+      expect(childId(legacyResumed)).toBe("sub-1");
+      expect(
+        legacyResumed?.events.filter((event) => event.type === "request").at(-1),
+      ).not.toHaveProperty("effort");
+      expect(
+        legacyResumed?.events
+          .filter((event) => event.type === "user/message")
+          .map((event) => event.text),
+      ).toEqual(["legacy child", "legacy follow-up"]);
+      const copiedParent = restored.sessions.log;
+      copiedParent.append({
+        type: "assistant/message",
+        at: "t",
+        text: "",
+        toolCalls: [{ id: "legacy-task", name: "task", args: { task: "legacy child" } }],
+        stopReason: "tool",
+      });
+      copiedParent.append({
+        type: "tool/result",
+        at: "t",
+        callId: "legacy-task",
+        name: "task",
+        content: 'Legacy result. Call task with resume: "sub-1".',
+        isError: false,
+      });
+      copiedParent.append({ type: "user/message", at: "t", text: "Fork this history" });
+      copiedParent.append({
+        type: "assistant/message",
+        at: "t",
+        text: "",
+        toolCalls: [{ id: "fork-task", name: "task", args: { task: "new child", scope: "fork" } }],
+        stopReason: "tool",
+      });
+      const copied = Log.create(
+        fork()({ events: copiedParent.events, system: "parent system", model: "fake" }),
+        { filePath: join(dir, "copied.jsonl") },
+      );
+      const copiedOwner = new TaskSessions(copied);
+      let runs = 0;
+      const copiedTool = copiedOwner.tool({
+        onContinuationError: (error) => {
+          throw error;
+        },
+        model: testModel(childProvider()),
+        tools: [],
+        runner: async (request) => {
+          runs++;
+          request.log.append({ type: "user/message", at: "t", text: request.task });
+          return { text: "new result", status: "completed" };
+        },
+      });
+      try {
+        expect(
+          copied.events.some(
+            (event) =>
+              event.type === "tool/result" &&
+              contentText(event.content).includes('resume: "sub-1"'),
+          ),
+        ).toBe(true);
+        await expect(
+          copiedTool.execute({ task: "old follow-up", resume: "sub-1" }, ctx()),
+        ).rejects.toThrow("Unknown sub-agent id");
+        await copiedTool.execute({ task: "new child" }, ctx());
+        expect(childId(copiedOwner.logs()[1])).toMatch(
+          /^sub-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+        );
+        await expect(
+          copiedTool.execute({ task: "old follow-up", resume: "sub-1" }, ctx()),
+        ).rejects.toThrow("Unknown sub-agent id");
+        expect(runs).toBe(1);
+      } finally {
+        for (const log of copiedOwner.logs()) log.recording?.dispose();
+        for (const log of restored.sessions.logs()) log.recording?.dispose();
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -407,13 +651,13 @@ describe("步数上限与续聊", () => {
     let release = () => {};
     let entered = () => {};
     const { tool, logs } = mk({
-      provider: {
+      model: testModel({
         model: "fake",
         async complete() {
           requests++;
           return { text: "done", toolCalls: [], stopReason: "end" };
         },
-      },
+      }),
       tools: async () => {
         entered();
         await blocked;
@@ -427,9 +671,9 @@ describe("步数上限与续聊", () => {
     const preparing = new Promise<void>((resolve) => {
       entered = resolve;
     });
-    const firstResume = tool.execute({ task: "follow-up", resume: "sub-1" }, ctx());
+    const firstResume = tool.execute({ task: "follow-up", resume: childId(logs[0]) }, ctx());
     await preparing;
-    const overlap = tool.execute({ task: "duplicate", resume: "sub-1" }, ctx());
+    const overlap = tool.execute({ task: "duplicate", resume: childId(logs[0]) }, ctx());
     release();
     const results = await Promise.allSettled([firstResume, overlap]);
     expect(results[0]?.status).toBe("fulfilled");
@@ -443,6 +687,79 @@ describe("步数上限与续聊", () => {
     ).toEqual(["first", "follow-up"]);
   });
 
+  it("SDK虚拟默认先direct解析,取消等待及迟到结果都不创建子日志", async () => {
+    let enter!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let routes = 0;
+    let requests = 0;
+    const actual = testModel(
+      {
+        model: "physical",
+        async complete(_input, _tools, options) {
+          requests++;
+          expect(options?.effort).toBe("medium");
+          return { text: "done", toolCalls: [], stopReason: "end" };
+        },
+      },
+      undefined,
+      "p/physical",
+    );
+    const parent = parentLog();
+    const { tool, logs, sessions } = mk({
+      parent,
+      model: {
+        ...testModel(
+          {
+            model: "auto",
+            async complete() {
+              throw new Error("A virtual placeholder cannot execute");
+            },
+          },
+          undefined,
+          "v/auto",
+        ),
+        virtual: true,
+      },
+      tools: [],
+      modelFor: async (locator, request) => {
+        routes++;
+        expect(locator).toBe("v/auto");
+        expect(request.reason).toBe("direct");
+        expect(request.input.messages.at(-1)).toMatchObject({
+          content: routes === 1 ? "cancelled brief" : "accepted brief",
+        });
+        if (routes === 1) {
+          enter();
+          await held;
+        }
+        return { ...actual, effort: "medium" };
+      },
+    });
+    const controller = new AbortController();
+    const pending = tool.execute({ task: "cancelled brief" }, { signal: controller.signal });
+    await entered;
+    controller.abort();
+    await expect(pending).rejects.toThrow("Task preparation was interrupted");
+    expect(logs).toEqual([]);
+    expect(sessions.logs()).toEqual([parent]);
+    release();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(requests).toBe(0);
+    expect(sessions.logs()).toEqual([parent]);
+    await tool.execute({ task: "accepted brief" }, ctx());
+    expect(routes).toBe(2);
+    expect(requests).toBe(1);
+    expect(logs[0]?.events.find((event) => event.type === "ext/event")).toMatchObject({
+      payload: { model: "p/physical", effort: "medium" },
+    });
+  });
+
   it("首次约束或资源准备失败不发布子任务或新简报,清掉候选日志后仍可派发", async () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-child-preparation-"));
     const parent = new Log(join(dir, "parent.jsonl"));
@@ -454,22 +771,23 @@ describe("步数上限与续聊", () => {
     let modelLocator = " ";
     let failedPath: string | undefined;
     let fail = false;
+    const provider: Provider = {
+      model: "fake",
+      async complete({ messages }) {
+        requests++;
+        if (messages.at(-1)?.role === "user")
+          return {
+            text: "",
+            toolCalls: [{ id: "prepared-echo", name: "echo", args: { text: "ready" } }],
+            stopReason: "tool",
+          };
+        return { text: "done", toolCalls: [], stopReason: "end" };
+      },
+    };
     const { tool, logs, sessions } = mk({
       parent,
-      provider: {
-        model: "fake",
-        async complete(messages) {
-          requests++;
-          if (messages.at(-1)?.role === "user")
-            return {
-              text: "",
-              toolCalls: [{ id: "prepared-echo", name: "echo", args: { text: "ready" } }],
-              stopReason: "tool",
-            };
-          return { text: "done", toolCalls: [], stopReason: "end" };
-        },
-      },
-      modelLocator: () => modelLocator,
+      model: () => testModel(provider, undefined, modelLocator),
+
       slots: () => ({
         termination: maxSteps(limit),
         afterToolCall: () => {
@@ -493,15 +811,24 @@ describe("步数上限与续聊", () => {
           tools: [echo],
           afterToolCall: ({ result }) => {
             postprocessed++;
-            return { content: `prepared-after:${result.content}` };
+            return { content: textResult(`prepared-after:${contentText(result.content)}`).content };
           },
           dispose: async () => {},
         };
       },
     });
     try {
+      parent.recording?.flush();
+      const source = parent.events;
+      const sourceBytes = readFileSync(parent.path as string, "utf8");
+      const originalDirectory = readdirSync(dir, { recursive: true }).sort();
       const nonfiniteProvider = loopingProvider();
-      const invalidDepth = mk({ parent, provider: nonfiniteProvider, tools: [], depth: Infinity });
+      const invalidDepth = mk({
+        parent,
+        model: testModel(nonfiniteProvider),
+        tools: [],
+        depth: Infinity,
+      });
       await expect(invalidDepth.tool.execute({ task: "invalid depth" }, ctx())).rejects.toThrow(
         "finite delegation depth",
       );
@@ -535,15 +862,20 @@ describe("步数上限与续聊", () => {
       const candidatePath = failedPath;
       expect(existsSync(candidatePath)).toBe(false);
       expect(existsSync(candidatePath.replace(/\.jsonl$/, ".records"))).toBe(false);
-      const candidate = new Log(candidatePath);
-      candidate.recording?.dispose();
+      expect(readdirSync(dir, { recursive: true }).sort()).toEqual(originalDirectory);
+      expect(parent.events).toBe(source);
+      expect(readFileSync(parent.path as string, "utf8")).toBe(sourceBytes);
+      const candidate = Log.create(parentLog().events, { filePath: candidatePath });
+      candidate.recording?.discard();
       fail = false;
       limit = 2;
-      expect(await tool.execute({ task: "start" }, ctx())).toContain("finished");
+      expect(contentText((await tool.execute({ task: "start" }, ctx())).content)).toContain(
+        "finished",
+      );
       expect(requests).toBe(2);
       expect(postprocessed).toBe(1);
       expect(logs[0]?.events.find((event) => event.type === "tool/result")).toMatchObject({
-        content: "prepared-after:echo:ready",
+        content: textResult("prepared-after:echo:ready").content,
       });
       expect(
         logs[0]?.events.filter((event) => event.type === "user/message").map((event) => event.text),
@@ -580,8 +912,8 @@ describe("步数上限与续聊", () => {
       const original = loopingProvider("same");
       const initial = mk({
         parent,
-        provider: childProvider("parent"),
-        modelLocator: "q/parent",
+        model: testModel(childProvider("parent"), undefined, "q/parent"),
+
         tools: [echo, other],
         depth: 2,
         slots: { termination: maxSteps(2) },
@@ -593,9 +925,9 @@ describe("步数上限与续聊", () => {
             scope: "fork",
           },
         },
-        providerFor: (model) => {
+        modelFor: (model) => {
           expect(model).toBe("alias");
-          return { provider: original, modelLocator: "p/same" };
+          return { ...testModel(original, undefined, "p/same"), effort: "low" };
         },
       });
       await initial.tool.execute({ task: "first", type: "research" }, ctx());
@@ -624,7 +956,15 @@ describe("步数上限与续聊", () => {
             !event.payload.inherited,
         ),
       ).toMatchObject([
-        { payload: { id: "sub-1", type: "research", model: "p/same", remainingDepth: 1 } },
+        {
+          payload: {
+            id: childId(child),
+            type: "research",
+            model: "p/same",
+            effort: "low",
+            remainingDepth: 1,
+          },
+        },
       ]);
       child.append({ type: "context/edit", at: "t", target: 0, field: "system", value: "CHILD" });
       for (const log of opened) {
@@ -633,13 +973,29 @@ describe("步数上限与续聊", () => {
       }
 
       const requests: { tools: string[]; system: string }[] = [];
+      const executedModels: ResolvedModel[] = [];
       const lookups: string[] = [];
       const restoredParent = Log.load(parent.path as string, { attach: true });
       opened.push(restoredParent);
       const restored = mk({
         parent: restoredParent,
-        provider: childProvider("same"),
-        modelLocator: "q/same",
+        model: testModel(
+          childProvider("same"),
+          {
+            strategy: async () => null,
+            window: 100000,
+          },
+          "q/same",
+        ),
+        runner: async (request) => {
+          expect(request.effort).toBe("low");
+          executedModels.push({
+            ...request.model,
+            ...(request.effort && { effort: request.effort }),
+          });
+          return inProcessRunner(request);
+        },
+
         tools: async (target) => {
           opened.push(target);
           return { tools: [echo, other], dispose: async () => {} };
@@ -656,14 +1012,14 @@ describe("步数上限与续聊", () => {
             scope: "taskOnly",
           },
         },
-        providerFor: (model) => {
+        modelFor: (model, request) => {
+          expect(request.effort).toBe("low");
           lookups.push(model);
           if (model !== "p/same") throw new Error(`unavailable model ${model}`);
-          return {
-            modelLocator: "p/same",
-            provider: {
+          return testModel(
+            {
               model: "same",
-              async complete(messages, definitions) {
+              async complete({ messages }, definitions) {
                 requests.push({
                   tools: definitions.map((tool) => tool.name),
                   system: messages.find((message) => message.role === "system")?.content ?? "",
@@ -682,12 +1038,25 @@ describe("步数上限与续聊", () => {
                 };
               },
             },
-          };
+            { strategy: async () => null, window: 9000 },
+            "p/same",
+          );
         },
       });
-      await restored.tool.execute({ task: "follow-up", resume: "sub-1", scope: "taskOnly" }, ctx());
+      await restored.tool.execute(
+        { task: "follow-up", resume: childId(child), scope: "taskOnly" },
+        { ...ctx(), model: { ...testModel(childProvider("new-parent")), effort: "high" } },
+      );
       opened.push(...restored.logs);
       expect(lookups).toEqual(["p/same"]);
+      expect(executedModels).toHaveLength(2);
+      for (const model of executedModels) {
+        expect(model.modelLocator).toBe("p/same");
+        expect(model.contextWindow).toBe(9000);
+        expect(model.compaction?.window).toBe(9000);
+      }
+      expect(executedModels[0]?.provider).toBe(executedModels[1]?.provider);
+      expect(executedModels[0]?.compaction).not.toBe(executedModels[1]?.compaction);
       expect(requests).toEqual([
         { tools: ["echo", "task"], system: "CHILD" },
         { tools: ["echo"], system: "CHILD" },
@@ -698,7 +1067,7 @@ describe("步数上限与续聊", () => {
       ).toHaveLength(4);
       const beforeConflict = requests.length;
       await expect(
-        restored.tool.execute({ task: "switch", resume: "sub-1", type: "default" }, ctx()),
+        restored.tool.execute({ task: "switch", resume: childId(child), type: "default" }, ctx()),
       ).rejects.toThrow('cannot resume as "default"');
       expect(requests).toHaveLength(beforeConflict);
       expect(
@@ -721,8 +1090,8 @@ describe("步数上限与续聊", () => {
       for (const event of parentLog().events) parent.append(event);
       const initial = mk({
         parent,
-        provider: childProvider("same"),
-        modelLocator: "p/same",
+        model: testModel(childProvider("same"), undefined, "p/same"),
+
         tools: [echo],
         depth: 2,
       });
@@ -732,7 +1101,8 @@ describe("步数上限与续聊", () => {
         log.recording?.flush();
         log.recording?.dispose();
       }
-      const childPath = join(dir, "parent-sub-1.jsonl");
+      const childPath = initial.logs[0]?.path;
+      if (!childPath) throw new Error("missing child path");
       const original = readFileSync(childPath, "utf8");
       const originalMessages = deriveMessages(Log.load(childPath).events);
       const resumedProvider = childProvider("same");
@@ -742,13 +1112,16 @@ describe("步数上限与续聊", () => {
       opened.push(restoredParent);
       const shallow = mk({
         parent: restoredParent,
-        provider: resumedProvider,
-        modelLocator: "p/same",
+        model: testModel(resumedProvider, undefined, "p/same"),
+
         tools: [echo],
         depth: 1,
       });
       await expect(
-        shallow.tool.execute({ task: "insufficient depth", resume: "sub-1" }, ctx()),
+        shallow.tool.execute(
+          { task: "insufficient depth", resume: childId(initial.logs[0]) },
+          ctx(),
+        ),
       ).rejects.toThrow("requires delegation depth 1, but only 0 is available");
       expect(resumedProvider.tools).toEqual([]);
       expect(shallow.logs).toEqual([]);
@@ -758,16 +1131,17 @@ describe("步数上限与续聊", () => {
       afterShallow.recording?.dispose();
       const restored = mk({
         parent: restoredParent,
-        provider: childProvider("same"),
-        modelLocator: "q/same",
+        model: testModel(childProvider("same"), undefined, "q/same"),
+
         depth: 2,
-        providerFor: (model) => {
+        modelFor: (model) => {
           expect(model).toBe("p/same");
           if (mode === "offline") throw new Error("Model p/same is offline");
-          return {
-            provider: resumedProvider,
-            modelLocator: mode === "wrong-provider" ? "q/same" : "p/same",
-          };
+          return testModel(
+            resumedProvider,
+            undefined,
+            mode === "wrong-provider" ? "q/same" : "p/same",
+          );
         },
         tools: async (log) => {
           log.append({
@@ -792,7 +1166,7 @@ describe("步数上限与续聊", () => {
       ] as const) {
         mode = next;
         await expect(
-          restored.tool.execute({ task: "must not run", resume: "sub-1" }, ctx()),
+          restored.tool.execute({ task: "must not run", resume: childId(initial.logs[0]) }, ctx()),
         ).rejects.toThrow(error);
         expect(resumedProvider.tools).toEqual([]);
         expect(restored.logs).toEqual([]);
@@ -809,7 +1183,7 @@ describe("步数上限与续聊", () => {
       }
       expect(disposed).toBe(1);
       mode = "available";
-      await restored.tool.execute({ task: "follow-up", resume: "sub-1" }, ctx());
+      await restored.tool.execute({ task: "follow-up", resume: childId(initial.logs[0]) }, ctx());
       opened.push(...restored.logs);
       expect(resumedProvider.tools).toEqual([
         ["echo", "task"],
@@ -837,6 +1211,7 @@ describe("步数上限与续聊", () => {
       ]);
       inspectedLegacy.recording?.dispose();
       for (const [index, invalid] of [
+        { id: "sub-other" },
         { maxSteps: "1" },
         { model: " " },
         { remainingDepth: 1 },
@@ -888,7 +1263,7 @@ describe("类型注册表与嵌套", () => {
   it("类型决定工具子集、模型、系统提示词与缺省范围;枚举进参数;描述带注册表段", async () => {
     const cheap = childProvider("cheap");
     const { tool, logs } = mk({
-      provider: childProvider(),
+      model: testModel(childProvider()),
       tools: [echo, other],
       types: {
         research: {
@@ -899,9 +1274,9 @@ describe("类型注册表与嵌套", () => {
           scope: "userMessagesOnly",
         },
       },
-      providerFor: (model) => {
+      modelFor: (model) => {
         expect(model).toBe("cheap");
-        return { provider: cheap, modelLocator: "cheap" };
+        return testModel(cheap, undefined, "cheap");
       },
     });
     const schema = tool.parameters as unknown as {
@@ -1020,14 +1395,14 @@ describe("类型注册表与嵌套", () => {
         types: {
           custom: { description: "custom", ...(override !== undefined && { system: override }) },
         },
-        provider: {
+        model: testModel({
           model: "fake",
-          async complete(messages) {
+          async complete({ messages }) {
             requests.push(structuredClone(messages));
             seen.push(messages.find((m) => m.role === "system")?.content ?? "MISSING");
             return { text: "done", toolCalls: [], stopReason: "end" };
           },
-        },
+        }),
       });
       await tool.execute({ task: "inspect", scope, type: "custom" }, ctx("dispatch"));
       expect(seen).toEqual([override ?? "CURRENT"]);
@@ -1052,7 +1427,7 @@ describe("类型注册表与嵌套", () => {
         field: "system",
         value: "PARENT_CHANGED",
       });
-      await tool.execute({ task: "continue", type: "custom", resume: "sub-1" }, ctx());
+      await tool.execute({ task: "continue", type: "custom", resume: childId(logs[0]) }, ctx());
       expect(seen).toEqual([override ?? "CURRENT", "CHILD"]);
       if (scope === "userMessagesOnly") {
         expect(requests[1]?.filter((message) => message.role === "user")).toEqual([
@@ -1064,9 +1439,9 @@ describe("类型注册表与嵌套", () => {
     }
   });
 
-  it("类型要的模型没有 providerFor 时报错回喂", async () => {
+  it("类型要的模型没有 modelFor 时报错回喂", async () => {
     const { tool } = mk({
-      provider: childProvider(),
+      model: testModel(childProvider()),
       tools: [echo],
       types: { far: { description: "x", model: "elsewhere" } },
     });
@@ -1084,7 +1459,8 @@ describe("类型注册表与嵌套", () => {
     let n = 0;
     const provider: Provider = {
       model: "fake",
-      async complete(messages, defs: ToolDef[]) {
+      async complete({ messages }, defs: ToolDef[], options) {
+        expect(options?.effort).toBe("high");
         seen.push(defs.map((t) => t.name));
         n += 1;
         // 子的第一步派一个孙;孙执行自己的工具后收尾;子第二步收尾。
@@ -1105,7 +1481,11 @@ describe("类型注册表与嵌套", () => {
           return {
             text: "",
             toolCalls: [
-              { id: "g2", name: "task", args: { task: "grandchild follow-up", resume: "sub-1" } },
+              {
+                id: "g2",
+                name: "task",
+                args: { task: "grandchild follow-up", resume: childId(owned[1]) },
+              },
             ],
             stopReason: "tool",
           };
@@ -1138,7 +1518,7 @@ describe("类型注册表与嵌套", () => {
             kind: "after",
             payload: { tool: call.name },
           });
-          return { content: `local-after:${result.content}` };
+          return { content: textResult(`local-after:${contentText(result.content)}`).content };
         },
         dispose: async () => {},
         fork: factory,
@@ -1146,7 +1526,7 @@ describe("类型注册表与嵌套", () => {
     };
     const { tool, sessions } = mk({
       parent,
-      provider,
+      model: testModel(provider),
       tools: factory,
       slots: {
         beforeToolCall: () => {
@@ -1160,8 +1540,11 @@ describe("类型注册表与嵌套", () => {
       types: { limited: { description: "restricted tools", tools: ["echo", "task"] } },
     });
     try {
-      const out = await tool.execute({ task: "child", type: "limited" }, ctx());
-      expect(out).toContain("done 4");
+      const out = await tool.execute(
+        { task: "child", type: "limited" },
+        { ...ctx(), model: { ...testModel(provider), effort: "high" } },
+      );
+      expect(contentText(out.content)).toContain("done 4");
       expect(seen[0]).toEqual(["echo", "task"]);
       expect(seen[1]).toEqual(["echo"]);
       expect(owned).toHaveLength(2);
@@ -1180,10 +1563,14 @@ describe("类型注册表与嵌套", () => {
       const grandchild = owned[1];
       if (!grandchild) throw new Error("missing grandchild log");
       expect(grandchild.events.find((event) => event.type === "tool/result")).toMatchObject({
-        content: "local-after:echo:grandchild-local",
+        content: textResult("local-after:echo:grandchild-local").content,
       });
       const before = grandchild.events;
-      expect(await tool.execute({ task: "follow-up", resume: "sub-1" }, ctx())).toContain("done 7");
+      expect(
+        contentText(
+          (await tool.execute({ task: "follow-up", resume: childId(owned[0]) }, ctx())).content,
+        ),
+      ).toContain("done 7");
       expect(seen[4]).toEqual(["echo", "task"]);
       expect(seen[5]).toEqual(["echo"]);
       expect(sessions.logs().find((log) => log.path === grandchild.path)).toBe(grandchild);

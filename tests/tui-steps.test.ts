@@ -189,7 +189,7 @@ describe("账簿折叠", () => {
       log: liveLog,
       provider: {
         model: "m",
-        async complete(_messages, _tools, options) {
+        async complete({ messages: _messages }, _tools, options) {
           enter();
           await release;
           options?.onStream?.({ type: "text/delta", delta: text });
@@ -246,6 +246,13 @@ describe("账簿折叠", () => {
     expect(earlier).toContain("Commands");
     term.feed("\x1b[6~");
     app.tui.renderNow(true);
+    const later = (await term.screen()).join("\n");
+    expect(later).not.toBe(earlier);
+    // 阅读状态多占一行,翻页的可视高度会变化;需要时再翻一页,仍须回到原屏。
+    if (later !== bottom) {
+      term.feed("\x1b[6~");
+      app.tui.renderNow(true);
+    }
     expect((await term.screen()).join("\n")).toBe(bottom);
     expect(app.draft()).toBe("keep draft");
     expect(log.events.some((e) => e.type === "user/message")).toBe(false);

@@ -17,6 +17,7 @@ import { readRequestRecording } from "../cli/session-records.js";
 import { analyze, reportLines } from "../cli/checkup.js";
 import { buildTools, RESERVE } from "../cli/bootstrap.js";
 import { llmSummarize } from "../src/compaction.js";
+import { MODEL_SUMMARY_REFERENCE } from "../src/compaction-presets.js";
 import { createProvider, loadConfig, resolveApiKey, resolveModel } from "../src/config.js";
 import { EventLog } from "../src/log.js";
 import { usageTotals } from "../src/cost.js";
@@ -63,6 +64,8 @@ function boot(name: string, window: number) {
     provider,
     tools: buildTools(),
     compaction,
+    compactionName: "llm",
+    startupSettings: MODEL_SUMMARY_REFERENCE.values,
     reserveTokens: compaction.reserveTokens,
     info: { model: resolved.model, providerName: resolved.providerName, sessionFile, contextWindow: window },
     systemPrompt: "You are a coding assistant working in the user's repository.",

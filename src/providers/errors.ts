@@ -1,4 +1,5 @@
 // provider 错误归一:各家 status/body 形态不同,这里统一成一个可判定"能否重试 / 是否溢出"的错误对象。
+import type { Usage } from "../events.js";
 
 /** 保留原文,只补充规范错误码;不展开原因中的正文、地址或请求对象。 */
 export function errorMessage(error: unknown): string {
@@ -41,10 +42,21 @@ export class ProviderError extends Error {
   readonly retryable: boolean;
   readonly retryAfterMs: number | undefined;
   readonly body: string | undefined;
+  /** 只补用量的包装保留原分类,避免把网络或宿主错误误报成流错误。 */
+  readonly kind: ErrorKind | undefined;
+  /** 供应商已返回的用量;输出失败也要让调用者保留已知开销。 */
+  readonly usage: Usage | undefined;
 
   constructor(
     message: string,
-    opts: { status?: number; retryable?: boolean; retryAfterMs?: number; body?: string } = {},
+    opts: {
+      status?: number;
+      retryable?: boolean;
+      retryAfterMs?: number;
+      body?: string;
+      kind?: ErrorKind;
+      usage?: Usage;
+    } = {},
   ) {
     super(message);
     this.name = "ProviderError";
@@ -52,6 +64,8 @@ export class ProviderError extends Error {
     this.retryable = opts.retryable ?? (opts.status !== undefined && retryableStatus(opts.status));
     this.retryAfterMs = opts.retryAfterMs;
     this.body = opts.body;
+    this.kind = opts.kind;
+    this.usage = opts.usage;
   }
 }
 
@@ -131,6 +145,7 @@ export type ErrorKind =
 
 export function classifyError(err: unknown): ErrorKind {
   if (!(err instanceof Error)) return "unknown";
+  if (err instanceof ProviderError && err.kind) return err.kind;
   if (err.name === "AbortError") return "aborted";
   if (isContextOverflow(err)) return "overflow";
   if (err instanceof ProviderError) {

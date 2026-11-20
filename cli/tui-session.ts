@@ -4,25 +4,32 @@ import { DEFAULT_APPROVAL } from "../src/approval.js";
 import type { Preset } from "../src/config.js";
 import { changeContext, contextView } from "../src/context-edit.js";
 import { now } from "../src/events.js";
+import { history as sessionHistory } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
 import { deriveMessages } from "../src/messages.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { recordUnresolvedCalls } from "../src/recovery.js";
 import { directoryAt } from "../src/session-directory.js";
-import { TaskSessions } from "../src/subagent.js";
+import { SessionLogOwner } from "../src/session-log-owner.js";
+import type { BeforeOperationEvent } from "../src/session-work.js";
+import { isActiveTask, TaskSessions } from "../src/subagent.js";
+import { contentText } from "../src/tool-result.js";
 import { applyPreset, type CommonArgs, parseCommonArgs, settingsFromArgs } from "./args.js";
 import {
   type Bootstrap,
-  beginSession,
+  bootstrap,
+  noProviderChoice,
   openSession,
   RESERVE,
   resolveApproval,
   sessionsDir,
   systemPromptFor,
 } from "./bootstrap.js";
+import type { ProjectExtensionReview } from "./extension-discovery.js";
+import type { LoadedExtensionModule } from "./extensions.js";
 import { McpConnections } from "./mcp/connections.js";
 import type { ProjectMcpReview } from "./mcp/trust.js";
-import type { Skill } from "./prompt.js";
+import { type ModelChoice, prepareChoice } from "./model-settings.js";
 import type { DirectoryIssue } from "./session-directory.js";
 import { SessionInputs } from "./session-inputs.js";
 import { prepareSessionRuntime } from "./session-runtime.js";
@@ -33,9 +40,10 @@ import {
   withCurrentDisplay,
 } from "./session-setup.js";
 import type { ExitState } from "./session-view.js";
-import { discoverTemplates } from "./templates.js";
 import { createTuiApp, type TuiApp } from "./tui-app.js";
 import type { SessionTarget } from "./tui-context.js";
+import { plainDisplayText } from "./tui-format.js";
+import type { ApprovalRequest } from "./tui-slots.js";
 
 type Session = ReturnType<typeof openSession> & { sessions: TaskSessions };
 type Runtime = NonNullable<Awaited<ReturnType<typeof prepareSessionRuntime>>>;
@@ -43,38 +51,47 @@ type Runtime = NonNullable<Awaited<ReturnType<typeof prepareSessionRuntime>>>;
 export async function startTuiSession(options: {
   boot: Bootstrap;
   args: CommonArgs;
+  argv?: readonly string[];
+  preparedExtensions?: readonly LoadedExtensionModule[];
+  session?: ReturnType<typeof openSession>;
   terminal: () => Terminal;
   onExit: () => void;
 }) {
-  const { boot } = options;
+  let boot = options.boot;
+  const { preparedExtensions } = options;
+  let startupArgv = options.argv;
   const entryCwd = process.cwd();
   const dir = resolve(entryCwd, sessionsDir(boot.config));
   const connections = new McpConnections();
   const inputs = new Map<string, SessionInputs>();
-  // 离开的会话只有尚未保存时留在这里;恢复写盘即释放,重开时复用同一个写入者。
-  const unsaved = new Map<string, EventLog>();
-  const retainUnsaved = (log: EventLog) => {
-    const store = log.recording;
-    if (!store?.error || !log.path) return;
-    const key = resolve(log.path);
-    if (unsaved.has(key)) return;
-    unsaved.set(key, log);
-    const off = store.subscribe(() => {
-      if (!store.error) {
-        unsaved.delete(key);
-        off();
-        if (!isCurrentLog(log)) store.dispose();
-      }
-    });
-  };
+  // 只有后台执行或未投递报告依赖的旧会话保留所有者;旧root资源在树空闲后释放。
+  const retained = new Map<
+    string,
+    { session: Session; resources: Set<Runtime>; off?: () => void }
+  >();
+  const retirements = new Set<Promise<void>>();
+  const savingObservers = new Map<EventLog, () => void>();
+  let approvals = Promise.resolve();
+  const logOwner = new SessionLogOwner((log) => {
+    savingObservers.get(log)?.();
+    savingObservers.delete(log);
+  });
   const releaseSessionLog = (log: EventLog) => {
-    if (isCurrentLog(log)) return;
-    log.recording?.flush();
-    retainUnsaved(log);
-    if (!log.recording?.error) log.recording?.dispose();
+    if (!isCurrentLog(log)) logOwner.release(log);
+  };
+  const watchSaving = (log: EventLog) => {
+    if (savingObservers.has(log) || !log.recording) return;
+    let previous: string | undefined;
+    const off = log.recording.subscribe(() => {
+      const error = log.recording?.error;
+      if (error && error !== previous)
+        current?.view.note(`Saving failed (${log.path ?? "in memory"}): ${error}`);
+      previous = error;
+    });
+    savingObservers.set(log, off);
   };
 
-  const first = boot.chooseOrNone(options.args.model);
+  const first = noProviderChoice();
   let switching = false;
   let closed = false;
   let closing: Promise<void> | undefined;
@@ -97,18 +114,98 @@ export async function startTuiSession(options: {
   let candidate: Session | undefined;
   const isCurrentLog = (log: EventLog) =>
     (current?.session.sessions.logs().includes(log) ?? false) ||
-    (candidate?.sessions.logs().includes(log) ?? false);
+    (candidate?.sessions.logs().includes(log) ?? false) ||
+    [...retained.values()].some(({ session }) => session.sessions.logs().includes(log));
   const withSessions = (session: ReturnType<typeof openSession>): Session => ({
     ...session,
     sessions:
       session.log === current?.session.log
         ? current.session.sessions
-        : new TaskSessions(session.log, (path) => unsaved.get(resolve(path))),
+        : (retained.get(resolve(session.sessionFile))?.session.sessions ??
+          new TaskSessions(session.log, logOwner)),
   });
+  const open = (args: Pick<CommonArgs, "resume" | "continue">): Session => {
+    const opened = openSession(args, dir);
+    try {
+      return withSessions(opened);
+    } catch (error) {
+      opened.log.recording?.dispose();
+      throw error;
+    }
+  };
+  const adoptSession = (session: Session) => {
+    for (const log of session.sessions.logs()) logOwner.adopt(log);
+  };
+  const requestApproval = (session: Session, request: ApprovalRequest) => {
+    const pending = approvals.then(async () => {
+      while (!closed && !request.signal?.aborted) {
+        if (request.rules.alwaysAllow.has(request.call.name)) return true;
+        const decision = await current.view.presentApproval({
+          ...request,
+          why: `Session ${plainDisplayText(session.sessionFile)}\n${request.why}`,
+        });
+        if (decision !== undefined) return decision;
+      }
+      return false;
+    });
+    // 这里只串行使用唯一审批窗口;任何失败仍交原工具,不转成自动批准。
+    approvals = pending.then(
+      () => {},
+      () => {},
+    );
+    return pending;
+  };
+  const releaseRetired = (key: string) => {
+    const entry = retained.get(key);
+    if (!entry || entry.session.sessions.busy) return;
+    const resources = [...entry.resources];
+    entry.resources.clear();
+    const completion = Promise.allSettled(resources.map((runtime) => runtime.dispose())).then(
+      (results) => {
+        for (const result of results)
+          if (result.status === "rejected")
+            current.view.note(`Background resource cleanup failed: ${errorMessage(result.reason)}`);
+        if (entry.session.sessions.busy || entry.session.sessions.pendingReports) return;
+        if (retained.get(key) !== entry) return;
+        retained.delete(key);
+        entry.off?.();
+        for (const log of entry.session.sessions.logs()) releaseSessionLog(log);
+      },
+    );
+    retirements.add(completion);
+    void completion.finally(() => retirements.delete(completion));
+  };
+  const retire = async (old: typeof current) => {
+    if (!old.runtime) {
+      for (const log of old.session.sessions.logs()) releaseSessionLog(log);
+      return;
+    }
+    if (!old.session.sessions.busy && !old.session.sessions.pendingReports) {
+      try {
+        await old.runtime.dispose();
+      } finally {
+        for (const log of old.session.sessions.logs()) releaseSessionLog(log);
+      }
+      return;
+    }
+    const key = resolve(old.session.sessionFile);
+    let entry = retained.get(key);
+    if (!entry) {
+      entry = { session: old.session, resources: new Set() };
+      retained.set(key, entry);
+      entry.off = old.session.sessions.subscribe(() => {
+        current.view.refreshTasks();
+        releaseRetired(key);
+      });
+    }
+    entry.resources.add(old.runtime);
+    for (const log of old.session.sessions.logs()) watchSaving(log);
+    releaseRetired(key);
+  };
   let trustView: TuiApp | undefined;
-  const argsFor = (values: Preset) =>
+  const argsFor = (values: Preset, sourceBoot = boot) =>
     applyPreset(parseCommonArgs([]), {
-      ...boot.config,
+      ...sourceBoot.config,
       defaults: values,
       presets: {},
       prompt: values.prompt ?? {},
@@ -123,12 +220,15 @@ export async function startTuiSession(options: {
     };
     return { values, tools: [], descriptions: boot.config.toolPrompts?.descriptions ?? {} };
   };
-  const prepareView = (session: Session, args: CommonArgs, runtime?: Runtime): (() => TuiApp) => {
+  const prepareView = (
+    session: Session,
+    args: CommonArgs,
+    runtime?: Runtime,
+    viewBoot = boot,
+  ): (() => TuiApp) => {
     const choice = runtime?.choice ?? first;
-    const templateErrors: string[] = [];
-    const templates = runtime
-      ? discoverTemplates(runtime.cwd, undefined, (error) => templateErrors.push(error.message))
-      : [];
+    const model = runtime?.model ?? prepareChoice(choice);
+    const templates = runtime?.templates.items ?? [];
     let savedInputs: SessionInputs | undefined;
     if (runtime) {
       savedInputs = inputs.get(session.sessionFile);
@@ -149,12 +249,31 @@ export async function startTuiSession(options: {
           cwd: runtime?.cwd ?? directoryAt(session.log.events)?.cwd ?? entryCwd,
           log: session.log,
           sessionLogs: () => session.sessions.logs(),
-          provider: choice.provider,
+          tasks: session.sessions,
+          requestApproval: (request) => requestApproval(session, request),
+          backgroundInOtherSessions: () =>
+            [...retained.values()]
+              .filter((entry) => entry.session.sessions !== session.sessions)
+              .reduce(
+                (count, entry) =>
+                  count +
+                  entry.session.sessions.runs().filter((run) => run.background && isActiveTask(run))
+                    .length,
+                0,
+              ),
+          sessionFilesInUse: () =>
+            [...logOwner.logs(), ...(candidate?.sessions.logs() ?? [])].flatMap((log) =>
+              log.path ? [log.path] : [],
+            ),
+          provider: model.provider,
+          ...(runtime && { resolveModel: runtime.resolveModel }),
           tools: runtime?.tools ?? [],
-          compaction: runtime?.compaction ?? {
+          compaction: model.compaction ?? {
             strategy: async () => null,
             window: choice.contextWindow,
           },
+          ...(args.steeringMode && { steeringMode: args.steeringMode }),
+          ...(args.followUpMode && { followUpMode: args.followUpMode }),
           reserveTokens: args.compactionReserve ?? RESERVE,
           info: {
             model: choice.model,
@@ -163,8 +282,12 @@ export async function startTuiSession(options: {
             resumed: session.resumed,
             contextWindow: choice.contextWindow,
             ...(choice.capabilitySource && { capabilitySource: choice.capabilitySource }),
+            ...(choice.virtual && { virtual: true }),
           },
-          settings: { ...boot.settings, settingLayers: () => ({ defaults: boot.config.defaults }) },
+          settings: {
+            ...(runtime?.settings ?? viewBoot.settings),
+            settingLayers: () => ({ defaults: viewBoot.config.defaults }),
+          },
           startupSettings: {
             ...settingsFromArgs(args),
             extensions: args.extensions,
@@ -174,9 +297,12 @@ export async function startTuiSession(options: {
             }),
           },
           fold: args.fold,
+          ...(args.inputErrorPolicy && { inputErrorPolicy: args.inputErrorPolicy }),
+          ...(args.lifecycleErrorPolicy && { lifecycleErrorPolicy: args.lifecycleErrorPolicy }),
 
           ...(args.foldLines !== undefined && { foldLines: args.foldLines }),
           ...(args.foldSteps !== undefined && { foldSteps: args.foldSteps }),
+          ...(args.externalEditor && { externalEditor: args.externalEditor }),
           ...(args.statusStyle && { statusStyle: args.statusStyle }),
           ...(args.statusWidgets && { statusWidgets: args.statusWidgets }),
           showCostEstimate: args.showCostEstimate ?? false,
@@ -187,7 +313,7 @@ export async function startTuiSession(options: {
           ...(args.mcpReconnect && { mcpReconnect: args.mcpReconnect }),
           ...(args.screen && { screen: args.screen }),
           ...(args.notify && { notify: args.notify }),
-          approve: resolveApproval(args, boot.config),
+          approve: resolveApproval(args, viewBoot.config),
           compactionName: args.compaction,
           ...(args.preservation && { preservationSpec: args.preservation }),
           ...(args.effort && { effort: args.effort }),
@@ -197,7 +323,23 @@ export async function startTuiSession(options: {
             ? {
                 slots: runtime.slots,
                 mcp: runtime.mcp,
-                skills: runtime.skills,
+                mcpPolicy: runtime.mcpPolicy,
+                skills: runtime.skills.items,
+                resources: runtime.resources,
+                commands: runtime.commands,
+                inputHandlers: runtime.inputHandlers,
+                beforeOperationHandlers: runtime.beforeOperationHandlers,
+                beforeCompaction: runtime.beforeCompaction,
+                onCompaction: runtime.onCompaction,
+                onRun: runtime.onRun,
+                onOperation: runtime.onOperation,
+                bindAgent: runtime.bindAgent,
+                extensionHost: runtime.extensionHost,
+                extensionFlags: runtime.extensionFlags,
+                shortcuts: runtime.shortcuts,
+                messageRenderers: runtime.messageRenderers,
+                entryRenderers: runtime.entryRenderers,
+                toolRenderers: runtime.toolRenderers,
                 toolPrompts: runtime.toolPrompts,
                 ...(runtime.memory && { memory: runtime.memory }),
                 ...(choice.unavailable && { unavailable: choice.unavailable }),
@@ -209,11 +351,10 @@ export async function startTuiSession(options: {
               }),
           templates,
           sessionsDir: dir,
-          switchSession: (target) => {
-            void switchSession(target).catch((error) =>
-              current.view.note(`Session switch failed: ${errorMessage(error)}`),
-            );
-          },
+          switchSession: (target) =>
+            switchSession(target).catch((error) =>
+              current.view.note(`Session operation failed: ${errorMessage(error)}`),
+            ),
           onExit: () => {
             if (exitRequested) return;
             exitRequested = true;
@@ -227,7 +368,7 @@ export async function startTuiSession(options: {
         },
         snapshot,
       );
-      for (const error of templateErrors) view.note(error);
+      for (const { message } of runtime?.templates.diagnostics ?? []) view.note(message);
       return view;
     };
   };
@@ -236,28 +377,53 @@ export async function startTuiSession(options: {
     args: CommonArgs,
     options: {
       setup?: SessionSetup;
+      boot?: Bootstrap;
+      reload?: boolean;
       allowUnavailable?: boolean;
+      retainedChoice?: ModelChoice;
       directory?: string;
-      skills?: Skill[];
+      argv?: { values: readonly string[]; mode: "interactive" | "history" };
     } = {},
   ) {
-    const { setup, allowUnavailable = false, directory, skills } = options;
+    const { setup, allowUnavailable = false, directory } = options;
+    const preparedBoot = options.boot ?? boot;
     const binding: { view?: TuiApp } = {};
     const reviewView = () => {
       if (current?.view) return current.view;
-      trustView = prepareView(session, args)();
+      trustView = prepareView(session, args, undefined, preparedBoot)();
       current = { session, args, view: trustView };
       return trustView;
     };
     const runtime = await prepareSessionRuntime({
-      boot,
+      active: () => binding.view?.agent.active ?? false,
+      startup: (perform) => {
+        if (!binding.view) throw new Error("Session view is not ready for resource discovery.");
+        return binding.view.prepareResources(perform);
+      },
+      onResourcesChanged: () => binding.view?.refreshResources(),
+      onProviderChanged: (choice) => {
+        binding.view?.refreshModel(choice);
+      },
+      onContinuationError: (error) => {
+        const message = `Session ${session.sessionFile}: continuation failed: ${errorMessage(error)}`;
+        if (!closed && current?.view) current.view.note(message);
+        else console.error(message);
+      },
+      boot: preparedBoot,
       args,
+      ...(options.reload && { reload: true }),
+      ...(options.retainedChoice && { retainedChoice: options.retainedChoice }),
+      ...(options.argv && { argv: options.argv }),
+      ...(options.argv && preparedExtensions && { preparedExtensions }),
       ...session,
-      ...(skills && { skills }),
       connections,
       allowUnavailable,
       entryCwd: current?.runtime?.cwd ?? entryCwd,
       ...(directory !== undefined && { directory }),
+      ...(!session.resumed &&
+        directory === undefined && {
+          directory: current?.runtime?.cwd ?? entryCwd,
+        }),
       chooseDirectory: (issue: DirectoryIssue) =>
         reviewView().input(
           "Choose session directory",
@@ -271,16 +437,50 @@ export async function startTuiSession(options: {
           ].join("\n"),
           issue.suggested,
         ),
-      onChild: (child) => binding.view?.attachChild(child),
-      onLog: (log) => binding.view?.watchLog(log),
+      onChild: (child) => {
+        if (binding.view?.agent.active) binding.view.attachChild(child);
+      },
+      onLog: (log) => {
+        logOwner.adopt(log);
+        watchSaving(log);
+        if (binding.view?.agent.active) binding.view.watchLog(log);
+      },
       slots: () => binding.view?.slots(),
+      lifecycleErrorPolicy: () =>
+        binding.view?.work.lifecycleErrorPolicy ?? args.lifecycleErrorPolicy ?? "continue",
       current: () =>
         binding.view && {
-          provider: binding.view.agent.provider,
-          modelLocator: binding.view.modelLocator(),
+          model: binding.view.preparedModel(),
+          choice: binding.view.modelChoice(),
           tools: binding.view.agent.tools,
+          agent: binding.view.agent,
         },
       ...(setup?.descriptions && { descriptions: setup.descriptions }),
+      confirmProjectExtensions: async (review: ProjectExtensionReview) => {
+        const view = reviewView();
+        await view.showText(
+          "Project extensions",
+          [
+            `Root: ${review.cwd}`,
+            "These modules run with Clarook process permissions, including while reading their flag definitions.",
+            "Remembering this directory permits its future extension code versions. Parent directory trust is not inherited.",
+            "This does not approve project MCP configuration.",
+            "",
+            ...review.paths.map((path) => `Path: ${path}`),
+          ].join("\n"),
+        );
+        if (closed) return undefined;
+        const chosen = await view.choose("Load project extensions?", [
+          { label: "Trust and remember", note: "allow this directory and future versions" },
+          { label: "Skip project extensions", note: "skip automatic project modules this time" },
+          { label: "Cancel", note: "keep the current session" },
+        ]);
+        return chosen === "Trust and remember"
+          ? "trust"
+          : chosen === "Skip project extensions"
+            ? "skip"
+            : undefined;
+      },
       confirmProjectMcp: async (review: ProjectMcpReview) => {
         const view = reviewView();
         await view.showText(
@@ -316,47 +516,154 @@ export async function startTuiSession(options: {
     return { runtime, binding };
   }
   async function switchSession(target: SessionTarget): Promise<void> {
-    if (switching || closed) return;
-    if (current.view.agent.running) {
-      current.view.note("Interrupt the current turn before switching sessions.");
+    if (closed) return;
+    const old = current;
+    const view = old.view;
+    const reloading = target.kind === "reload";
+    if (
+      switching ||
+      view.work.busy ||
+      view.inputReading ||
+      (reloading && old.session.sessions.busy)
+    ) {
+      view.note(
+        reloading
+          ? "Reload requires the session and its task tree to be idle."
+          : view.inputReading
+            ? "Finish pasting input before switching sessions."
+            : "Interrupt the current turn before switching sessions.",
+      );
       return;
     }
-    switching = true;
-    const old = current;
+    if (reloading && !old.runtime) {
+      view.note("Resume this session before reloading resources.");
+      return;
+    }
+    const origin = old.runtime?.cwd ?? entryCwd;
+    let directory =
+      target.kind === "directory" || target.kind === "resume" ? target.directory : undefined;
+    if (target.kind === "directory" && directory === undefined) {
+      directory = await view.input(
+        "Change session directory",
+        "Save a new directory for this session. History and saved instructions stay unchanged.",
+        origin,
+      );
+      if (directory === undefined) return;
+    }
+    if (
+      closed ||
+      current !== old ||
+      old.view !== view ||
+      switching ||
+      view.work.busy ||
+      view.inputReading
+    )
+      return;
+    const position = sessionHistory(old.session.log.events).position;
+    const source = reloading
+      ? "current"
+      : (target.source ?? (target.kind === "new" ? "current" : "history"));
+    const base = { current: { file: old.session.sessionFile, cwd: origin } };
+    const event: Extract<
+      BeforeOperationEvent,
+      { action: "new" | "resume" | "directory" | "reload" }
+    > =
+      target.kind === "reload"
+        ? { ...base, action: "reload", target: { source: "current" } }
+        : target.kind === "new"
+          ? { ...base, action: "new", target: { source } }
+          : target.kind === "directory"
+            ? {
+                ...base,
+                action: "directory",
+                target: { directory: resolve(origin, directory ?? ""), source },
+              }
+            : {
+                ...base,
+                action: "resume",
+                target: {
+                  file: resolve(origin, target.file),
+                  source,
+                  ...(directory !== undefined && { directory: resolve(origin, directory) }),
+                },
+              };
+    const checked = await view.work.runOperation(event, {
+      validate() {
+        if (
+          closed ||
+          current !== old ||
+          old.view !== view ||
+          switching ||
+          view.inputReading ||
+          sessionHistory(old.session.log.events).position !== position ||
+          (reloading && old.session.sessions.busy)
+        )
+          throw new Error("The current session changed; no session switch was applied.");
+      },
+      accept(selected) {
+        // 同步接走预约;此后只有原switching/candidate流程持有资源准备。
+        // 与历史导航相同:明确接受导航即撤回旧父自动续跑许可,资源准备不是新工作。
+        old.view.agent.pauseBackground();
+        switching = true;
+        return prepareSwitch(old, selected);
+      },
+    });
+    if (checked.status === "accepted") await checked.value;
+    else if (checked.status === "vetoed")
+      view.note(`Session operation vetoed by ${checked.source}.`);
+  }
+
+  async function prepareSwitch(
+    old: typeof current,
+    selected: Extract<BeforeOperationEvent, { action: "new" | "resume" | "directory" | "reload" }>,
+  ): Promise<void> {
+    // hook等待期间的新稿在这里成为基线;原准备阶段的变化检查保持不变。
     const draft = old.view.draft();
     const originalSetup = old.view.setup();
-    const originalValues = JSON.stringify(originalSetup.values);
+    const setupBefore = JSON.stringify(originalSetup);
+    const position = sessionHistory(old.session.log.events).position;
+    const source = selected.target.source;
+    const reloading = selected.action === "reload";
+    const directory =
+      selected.action === "directory" || selected.action === "resume"
+        ? selected.target.directory
+        : undefined;
+    const argv = startupArgv;
+    startupArgv = undefined;
+    const target: SessionTarget =
+      selected.action === "reload"
+        ? { kind: "reload" }
+        : selected.action === "new"
+          ? { kind: "new", source }
+          : selected.action === "directory"
+            ? { kind: "directory", source, directory: selected.target.directory }
+            : {
+                kind: "resume",
+                source,
+                file: selected.target.file,
+                ...(directory !== undefined && { directory }),
+              };
     let prepared: Awaited<ReturnType<typeof prepare>> | undefined;
     try {
-      const origin = old.runtime?.cwd ?? entryCwd;
-      let directory = target.kind === "new" ? undefined : target.directory;
-      if (target.kind === "directory" && directory === undefined) {
-        directory = await old.view.input(
-          "Change session directory",
-          "Save a new directory for this session. History and saved instructions stay unchanged.",
-          origin,
-        );
-        if (directory === undefined) return;
-      }
       const saved = defaults();
       let session =
         target.kind !== "new"
           ? (() => {
               const file =
-                target.kind === "directory"
+                target.kind === "directory" || target.kind === "reload"
                   ? old.session.sessionFile
-                  : resolve(origin, target.file);
+                  : target.file;
               const live =
-                file === resolve(old.session.sessionFile) ? old.session.log : unsaved.get(file);
-              return withSessions(
-                live
-                  ? { log: live, sessionFile: file, resumed: true }
-                  : openSession({ resume: file, continue: false }, dir),
-              );
+                file === resolve(old.session.sessionFile)
+                  ? old.session.log
+                  : (retained.get(file)?.session.log ?? logOwner.findRetired(file));
+              return live
+                ? withSessions({ log: live, sessionFile: file, resumed: true })
+                : open({ resume: file, continue: false });
             })()
           : undefined;
       candidate = session;
-      const source = target.source ?? (target.kind === "new" ? "current" : "history");
+      if (session) adoptSession(session);
       const history =
         source === "history" && session
           ? restoreSessionSetup(session.log.events, saved.values)
@@ -371,37 +678,46 @@ export async function startTuiSession(options: {
       while (!closed) {
         const values = withCurrentDisplay(setup.values, originalSetup.values);
         try {
-          const args = argsFor(values);
+          const preparedBoot = reloading ? bootstrap() : boot;
+          let args = argsFor(values, preparedBoot);
           const creating = !session;
-          let skills: Skill[] | undefined;
           if (!session) {
-            const {
-              skills: discovered,
-              preambleTarget,
-              ...opened
-            } = beginSession(args, boot.choose(args.model), origin, dir);
-            skills = discovered;
-            initialPreambleTarget = preambleTarget;
-            session = withSessions(opened);
+            session = open(args);
+            adoptSession(session);
           }
           candidate = session;
-          old.view.note("Preparing session… Your current session remains available.");
+          old.view.note(
+            reloading
+              ? "Reloading resources… Your current session remains available."
+              : "Preparing session… Your current session remains available.",
+          );
           prepared = await prepare(session, args, {
             setup,
+            boot: preparedBoot,
+            ...(reloading && { reload: true, retainedChoice: old.view.modelChoice() }),
             ...(directory !== undefined && { directory }),
-            ...(skills && { skills }),
+            ...(argv && {
+              argv: { values: argv, mode: source === "history" ? "history" : "interactive" },
+            }),
           });
           if (!prepared) return;
+          args = prepared.runtime.args;
+          initialPreambleTarget ??= prepared.runtime.preambleTarget;
           // 所有可能失败的文件读取都发生在切换之前,不改目标的模型上下文。
           const prompt =
-            !creating && source !== "history"
-              ? systemPromptFor(args, prepared.runtime.cwd, { skills: prepared.runtime.skills })
+            !reloading && !creating && source !== "history"
+              ? systemPromptFor(args, prepared.runtime.cwd, {
+                  skillDiscovery: prepared.runtime.skills,
+                })
               : undefined;
-          const missingTools = setup.tools.filter(
+          const removedTools = setup.tools.filter(
             (name) =>
               !args.disabledTools?.includes(name) &&
               !prepared?.runtime.tools.some((tool) => tool.name === name),
           );
+          if (reloading && removedTools.length)
+            old.view.note(`Removed capabilities: ${removedTools.join(", ")}`);
+          const missingTools = reloading ? [] : removedTools;
           const failed = prepared.runtime.mcp
             .statuses()
             .filter((status) => status.phase !== "ready");
@@ -442,36 +758,43 @@ export async function startTuiSession(options: {
           }
           if (
             closed ||
-            old.view.agent.running ||
-            old.view.draft() !== draft ||
-            JSON.stringify(old.view.setup().values) !== originalValues
+            old.view.work.busy ||
+            old.view.inputReading ||
+            (!reloading && old.view.draft() !== draft) ||
+            JSON.stringify(old.view.setup()) !== setupBefore ||
+            (reloading &&
+              (old.session.sessions.busy ||
+                current !== old ||
+                sessionHistory(session.log.events).position !== position))
           ) {
             old.view.note(
               "The current session changed during preparation. Keep working here and retry the switch when ready.",
             );
             return;
           }
-          const showView = prepareView(session, args, prepared.runtime);
           old.view.flushInputs();
-          for (const log of [...old.session.sessions.logs(), session.log]) {
-            log.recording?.flush();
-            retainUnsaved(log);
-          }
+          const showView = prepareView(session, args, prepared.runtime, preparedBoot);
+          for (const log of [...old.session.sessions.logs(), session.log]) log.recording?.flush();
           old.view.stop();
           let view: TuiApp | undefined;
+          const previousBoot = boot;
           try {
             view = showView();
-            prepared.runtime.activate();
             prepared.binding.view = view;
             current = { session, args, view, runtime: prepared.runtime, binding: prepared.binding };
+            prepared.runtime.activate();
+            boot = preparedBoot;
           } catch (error) {
             view?.stop();
-            old.runtime?.activate();
-            old.view = prepareView(old.session, old.args, old.runtime)();
+            current = old;
+            boot = previousBoot;
+            old.view = prepareView(old.session, old.args, old.runtime, previousBoot)();
             if (old.binding) old.binding.view = old.view;
-            old.view.setDraft(draft);
+            old.runtime?.activate();
+            if (!old.runtime) old.view.setDraft(draft);
             throw error;
           }
+          const activatedRuntime = prepared.runtime;
           prepared = undefined;
           try {
             if (prompt) {
@@ -509,22 +832,49 @@ export async function startTuiSession(options: {
               `Session is active, but prompt regeneration failed: ${errorMessage(error)}`,
             );
           }
-          await old.runtime
-            ?.dispose()
+          // 先撤回旧宿主入口,再等待新代通知;通知中的异步等待不能延长旧权限。
+          const retirement = retire(old).catch((error) =>
+            current.view.note(`Previous session cleanup failed: ${errorMessage(error)}`),
+          );
+          retirements.add(retirement);
+          void retirement.finally(() => retirements.delete(retirement));
+          await activatedRuntime
+            .onOperation(selected)
             .catch((error) =>
-              current.view.note(`Previous session cleanup failed: ${errorMessage(error)}`),
+              current.view.note(`Operation notification failed: ${errorMessage(error)}`),
             );
-          for (const log of old.session.sessions.logs()) {
-            releaseSessionLog(log);
-          }
+          await retirement;
+          if (reloading)
+            current.view.note(
+              "Resources and local ESM extensions reloaded. CommonJS and package dependency changes require restart. Restart also releases old ESM records.",
+            );
           return;
         } catch (error) {
-          await prepared?.runtime.dispose();
+          // 新候选尚未接收用户提交;初始化可能已留前导,即使prepare尚未返回也按原事实找回编辑目标。
+          if (target.kind === "new" && initialPreambleTarget === undefined) {
+            const index = session?.log.events.findIndex((event) => event.type === "user/message");
+            if (index !== undefined && index >= 0) initialPreambleTarget = index;
+          }
+          // 清理拒绝也要进入原错误界面，候选日志由外层 finally 释放。
+          const failed = prepared;
           prepared = undefined;
+          let preparationError = error;
+          try {
+            await failed?.runtime.dispose();
+          } catch (cleanupError) {
+            preparationError = new AggregateError(
+              [error, cleanupError],
+              `${errorMessage(error)}; cleanup failed: ${errorMessage(cleanupError)}`,
+            );
+          }
+          if (reloading) {
+            old.view.note(`Reload failed: ${errorMessage(preparationError)}`);
+            return;
+          }
           let picked: string | undefined;
           do {
             picked = await old.view.choose("Session preparation failed", [
-              { label: "View error", note: errorMessage(error) },
+              { label: "View error", note: errorMessage(preparationError) },
               { label: "Retry", note: "try the selected setup again" },
               { label: "Adjust setup", note: "repair or replace unavailable components" },
               ...(session
@@ -534,12 +884,12 @@ export async function startTuiSession(options: {
             ]);
             if (!picked || picked === "Cancel") return;
             if (picked === "View error")
-              await old.view.showText("Preparation error", errorMessage(error));
+              await old.view.showText("Preparation error", errorMessage(preparationError));
             if (picked === "View history" && session)
               await old.view.showText(
                 "Session history · read only",
                 deriveMessages(session.log.events)
-                  .map((m) => `${m.role}\n${m.content}`)
+                  .map((m) => `${m.role}\n${contentText(m.content, { images: true })}`)
                   .join("\n\n"),
               );
           } while ((picked === "View history" || picked === "View error") && !closed);
@@ -551,11 +901,18 @@ export async function startTuiSession(options: {
         }
       }
     } finally {
-      await prepared?.runtime.dispose();
-      const abandoned = candidate;
-      candidate = undefined;
-      if (abandoned) for (const log of abandoned.sessions.logs()) releaseSessionLog(log);
-      switching = false;
+      // 资源、日志和切换标志各自收尾，一项失败不能跳过后面的释放。
+      try {
+        try {
+          await prepared?.runtime.dispose();
+        } finally {
+          const abandoned = candidate;
+          candidate = undefined;
+          if (abandoned) for (const log of abandoned.sessions.logs()) releaseSessionLog(log);
+        }
+      } finally {
+        switching = false;
+      }
     }
   }
   function close(reason?: string): Promise<void> {
@@ -570,7 +927,13 @@ export async function startTuiSession(options: {
     if (closed) return Promise.resolve();
     closed = true;
     const { view, session, runtime } = current;
-    const logs = () => [...new Set([...session.sessions.logs(), ...unsaved.values()])];
+    const owners = () => [
+      ...new Set([
+        session.sessions,
+        ...[...retained.values()].map((entry) => entry.session.sessions),
+      ]),
+    ];
+    const logs = () => logOwner.logs();
     let forced = false;
     let finishForce!: () => void;
     const forceDone = new Promise<void>((resolve) => {
@@ -638,12 +1001,14 @@ export async function startTuiSession(options: {
     const graceful = Promise.resolve().then(async () => {
       await persist(() => {
         // interrupt 即使写入失败也投递取消;此后才能等待磁盘修复。
-        view.agent.interrupt();
+        view.work.interrupt();
+        for (const owner of owners()) owner.stopAll();
         view.flushInputs();
       });
       if (forced) return;
       view.setExitState(state);
-      await view.agent.waitForIdle().catch(() => {});
+      await view.work.waitForIdle().catch(() => {});
+      await Promise.allSettled(owners().map((owner) => owner.waitForIdle()));
       if (forced) return;
       await persist(() => view.flushInputs());
       if (forced) return;
@@ -651,17 +1016,18 @@ export async function startTuiSession(options: {
       delete state.error;
       view.setExitState(state);
       // 扩展清理卡住时,连接清理仍可独立完成;界面保持可操作。
-      const results = await Promise.allSettled([runtime?.dispose(), connections.close()]);
+      const resources = new Set([
+        ...(runtime ? [runtime] : []),
+        ...[...retained.values()].flatMap((entry) => [...entry.resources]),
+      ]);
+      const results = await Promise.allSettled([
+        ...[...resources].map((resource) => resource.dispose()),
+        ...retirements,
+      ]);
+      const connectionResult = await Promise.allSettled([connections.close()]);
+      results.push(...connectionResult);
       if (forced) return;
-      await persist(() => {
-        for (const log of logs()) {
-          log.recording?.flush();
-          if (log.recording?.error)
-            throw new Error(
-              `Unsaved session records: ${log.path}: ${log.recording.error}. Retry saving or force exit.`,
-            );
-        }
-      }, true);
+      await persist(() => logOwner.flush(), true);
       if (forced) return;
       const errors = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
       try {
@@ -675,7 +1041,11 @@ export async function startTuiSession(options: {
           throw new AggregateError(errors, errors.map(detail).join("\n"));
         }
         view.stop();
-        for (const log of logs()) log.recording?.dispose();
+        for (const entry of retained.values()) entry.off?.();
+        retained.clear();
+        for (const off of savingObservers.values()) off();
+        savingObservers.clear();
+        logOwner.close();
       } catch (error) {
         state.error = errorMessage(error);
         view.setExitState(state);
@@ -693,20 +1063,30 @@ export async function startTuiSession(options: {
     });
     return closing;
   }
-  const opened: ReturnType<typeof beginSession> =
-    options.args.resume || options.args.continue
-      ? openSession(options.args, dir)
-      : beginSession(options.args, first, entryCwd, dir);
-  const { skills, preambleTarget: _preambleTarget, ...initial } = opened;
-  const session = withSessions(initial);
+  const session = options.session ? withSessions(options.session) : open(options.args);
   if (session.resumed) {
-    current = { session, args: options.args, view: prepareView(session, options.args)() };
+    try {
+      current = { session, args: options.args, view: prepareView(session, options.args)() };
+    } catch (error) {
+      if (!options.session) session.log.recording?.dispose();
+      throw error;
+    }
+    adoptSession(session);
     void switchSession({ kind: "resume", file: session.sessionFile }).catch((error) =>
       current.view.note(errorMessage(error)),
     );
   } else {
-    const failStartup = async (error: unknown, runtime?: Runtime): Promise<never> => {
+    const failStartup = async (
+      error: unknown,
+      runtime?: Runtime,
+      view?: TuiApp,
+    ): Promise<never> => {
       const cleanupErrors: unknown[] = [];
+      try {
+        view?.stop();
+      } catch (cleanupError) {
+        cleanupErrors.push(cleanupError);
+      }
       try {
         trustView?.stop();
       } catch (cleanupError) {
@@ -724,7 +1104,9 @@ export async function startTuiSession(options: {
       } catch (cleanupError) {
         cleanupErrors.push(cleanupError);
       }
-      for (const log of session.sessions.logs()) log.recording?.dispose();
+      for (const log of session.sessions.logs()) {
+        if (log !== options.session?.log) log.recording?.dispose();
+      }
       if (cleanupErrors.length)
         throw new AggregateError([error, ...cleanupErrors], "Session startup and cleanup failed");
       throw error;
@@ -733,27 +1115,30 @@ export async function startTuiSession(options: {
     try {
       ready = await prepare(session, options.args, {
         allowUnavailable: true,
-        ...(skills && { skills }),
+        ...(startupArgv && { argv: { values: startupArgv, mode: "interactive" } }),
       });
       if (!ready) throw new Error("Session preparation cancelled.");
     } catch (error) {
       return failStartup(error);
     }
+    let view: TuiApp | undefined;
     try {
       trustView?.stop();
-      if (closed) throw new Error("Session closed during MCP review");
-      const view = prepareView(session, options.args, ready.runtime)();
-      ready.runtime.activate();
+      if (closed) throw new Error("Session closed during resource preparation");
+      startupArgv = undefined;
+      view = prepareView(session, ready.runtime.args, ready.runtime)();
       ready.binding.view = view;
       current = {
         session,
-        args: options.args,
+        args: ready.runtime.args,
         view,
         runtime: ready.runtime,
         binding: ready.binding,
       };
+      ready.runtime.activate();
+      adoptSession(session);
     } catch (error) {
-      return failStartup(error, ready.runtime);
+      return failStartup(error, ready.runtime, view);
     }
   }
   return { app: () => current.view, switchSession, close, file: () => current.session.sessionFile };

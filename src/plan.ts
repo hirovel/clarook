@@ -3,6 +3,8 @@
 // 复述是追加一条用户消息,旧的留着;前缀不动,缓存不伤。状态本身就是事件日志的一个投影。
 import { Type } from "@sinclair/typebox";
 import type { AgentEvent } from "./events.js";
+import { history } from "./history.js";
+import { textResult } from "./tool-result.js";
 import { defineTool, described } from "./tools.js";
 
 export const PLAN_STATUSES = ["pending", "in_progress", "done", "cancelled"] as const;
@@ -43,7 +45,7 @@ export const planTool = defineTool({
   }),
   async execute(args) {
     const items = normalize(args.items);
-    return `plan: ${summary(items)}`;
+    return textResult(`plan: ${summary(items)}`);
   },
 });
 
@@ -64,18 +66,19 @@ export function summary(items: PlanItem[]): string {
 
 /** 当前生效的计划:最后一次执行成功的 plan 调用的参数。没有就是 undefined。 */
 export function planState(events: readonly AgentEvent[]): PlanItem[] | undefined {
-  const calls = new Map<string, { id?: string; text: string; status: PlanStatus }[]>();
   let plan: PlanItem[] | undefined;
-  for (const e of events) {
-    if (e.type === "assistant/message") {
-      for (const tc of e.toolCalls) {
-        if (tc.name !== "plan") continue;
-        const items = (tc.args as { items?: unknown } | undefined)?.items;
-        if (Array.isArray(items)) calls.set(tc.id, items as { text: string; status: PlanStatus }[]);
-      }
-    } else if (e.type === "tool/result" && e.name === "plan" && !e.isError) {
-      const items = calls.get(e.callId);
-      if (items) plan = normalize(items);
+  const route = history(events);
+  for (const [index, e] of route.entries()) {
+    if (e.type === "tool/result" && e.name === "plan" && !e.isError) {
+      const owner = route.callOwner(index);
+      const call = owner === undefined ? undefined : events[owner];
+      const items =
+        call?.type === "assistant/message"
+          ? call.toolCalls.find((item) => item.id === e.callId && item.name === e.name)?.args
+          : undefined;
+      const planned = (items as { items?: unknown } | undefined)?.items;
+      if (Array.isArray(planned))
+        plan = normalize(planned as { text: string; status: PlanStatus }[]);
     }
   }
   return plan;
@@ -96,7 +99,7 @@ export function planText(items: PlanItem[]): string {
 /** 自上次 plan 调用或上次复述以来过了几步(助手消息数)。 */
 export function stepsSincePlan(events: readonly AgentEvent[]): number {
   let steps = 0;
-  for (const e of events) {
+  for (const [, e] of history(events).entries()) {
     if (e.type === "assistant/message") {
       steps += 1;
       if (e.toolCalls.some((tc) => tc.name === "plan")) steps = 0;

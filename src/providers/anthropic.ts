@@ -9,10 +9,12 @@ import {
   clampEffort,
   type EffortLevel,
   type FieldTable,
+  type PreparedInput,
   type Provider,
   type ToolDef,
   type WireOptions,
 } from "../provider.js";
+import { contentText } from "../tool-result.js";
 import { ProviderError, parseRetryAfter } from "./errors.js";
 import { fetchModelIds, linkedAbort, recordedFetch } from "./http.js";
 import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
@@ -208,6 +210,17 @@ export function feedAnthropicEvent(
   }
 }
 
+function anthropicUsage(acc: AnthropicAcc): Usage | undefined {
+  return acc.inputTokens !== undefined || acc.outputTokens !== undefined
+    ? {
+        inputTokens: acc.inputTokens ?? 0,
+        outputTokens: acc.outputTokens ?? 0,
+        ...(acc.cacheReadTokens !== undefined && { cacheReadTokens: acc.cacheReadTokens }),
+        ...(acc.cacheWriteTokens !== undefined && { cacheWriteTokens: acc.cacheWriteTokens }),
+      }
+    : undefined;
+}
+
 export function finishAnthropicAcc(
   acc: AnthropicAcc,
   aborted: boolean,
@@ -257,15 +270,7 @@ export function finishAnthropicAcc(
   const toolCalls: ToolCall[] = [...acc.blocks.entries()]
     .sort(([a], [b]) => a - b)
     .map(([, b]) => ({ id: b.id, name: b.name, args: safeParse(b.argsJson) }));
-  const usage: Usage | undefined =
-    acc.inputTokens !== undefined || acc.outputTokens !== undefined
-      ? {
-          inputTokens: acc.inputTokens ?? 0,
-          outputTokens: acc.outputTokens ?? 0,
-          ...(acc.cacheReadTokens !== undefined && { cacheReadTokens: acc.cacheReadTokens }),
-          ...(acc.cacheWriteTokens !== undefined && { cacheWriteTokens: acc.cacheWriteTokens }),
-        }
-      : undefined;
+  const usage = anthropicUsage(acc);
   const reasoning = thinkingText(acc);
   // 打断的半截思考块没有签名,回传必 400,只留可读文本。
   const blocks = aborted
@@ -297,7 +302,8 @@ export const ANTHROPIC_FIELDS: FieldTable = {
     "messages[].content 块:text / tool_use{id, name, input} / tool_result{tool_use_id, content, is_error};最后一块挂 cache_control",
     "tools[{name, description, input_schema}]",
     "thinking{type: adaptive|enabled+budget_tokens|disabled} + output_config.effort:按强度级别与 thinkingMode",
-    "extraBody merged unchanged; explicit per-call maxTokens overrides max_tokens without changing extraBody.thinking",
+    "extraBody passes through for ordinary requests; explicit effort and maxTokens take priority, thinking budget uses the final output limit",
+    "summary requests fix model/messages/system/stream, omit tools, remote context and explicit cache policies; output format settings remain",
   ],
   reads: [
     "message_start.message.usage:input_tokens + cache_creation_input_tokens + cache_read_input_tokens → inputTokens;后两项单列",
@@ -325,12 +331,20 @@ function safeParse(s: string): unknown {
 
 type CacheControl = { cache_control: { type: "ephemeral" } };
 
-type WireBlock = (
+type WireContent =
   | { type: "image"; source: { type: "base64"; media_type: string; data: string } }
+  | { type: "text"; text: string };
+
+type WireBlock = (
+  | WireContent
   | ThinkingBlock
-  | { type: "text"; text: string }
   | { type: "tool_use"; id: string; name: string; input: unknown }
-  | { type: "tool_result"; tool_use_id: string; content: string; is_error?: boolean }
+  | {
+      type: "tool_result";
+      tool_use_id: string;
+      content: string | WireContent[];
+      is_error?: boolean;
+    }
 ) &
   Partial<CacheControl>;
 
@@ -358,7 +372,14 @@ export function toAnthropicWire(
   let prefixChanged = false;
   // 前缀首次变化之前的那条 wire 消息下标:缓存断点挂在它上面。
   let editBoundary = -1;
+  let errorImages: WireContent[] = [];
+  const flushErrorImages = () => {
+    // 错误结果不允许嵌图;必须等完整工具组结束,避免图像插入两条tool_result之间。
+    if (errorImages.length) out.at(-1)?.content.push(...errorImages);
+    errorImages = [];
+  };
   for (const m of messages) {
+    if (m.role !== "tool") flushErrorImages();
     if ((m.edited || m.prefixChanged) && !prefixChanged) {
       editBoundary = out.length - 1;
       prefixChanged = true;
@@ -397,16 +418,49 @@ export function toAnthropicWire(
         for (const tc of m.toolCalls) {
           content.push({ type: "tool_use", id: tc.id, name: tc.name, input: tc.args ?? {} });
         }
-        if (!m.content && m.toolCalls.length === 0) content.push({ type: "text", text: "(空)" });
+        if (!m.content && m.toolCalls.length === 0) content.push({ type: "text", text: "(empty)" });
         out.push({ role: "assistant", content });
         break;
       }
       case "tool": {
+        const hasImages = m.content.some((part) => part.type === "image");
+        const content: string | WireContent[] =
+          hasImages && !m.isError
+            ? m.content.map((part) =>
+                part.type === "text"
+                  ? { type: "text", text: part.text || "(empty)" }
+                  : {
+                      type: "image",
+                      source: { type: "base64", media_type: part.mimeType, data: part.data },
+                    },
+              )
+            : (hasImages
+                ? m.content
+                    .map((part, index) =>
+                      part.type === "text"
+                        ? part.text
+                        : `[Image at content block ${index + 1} attached below]`,
+                    )
+                    .join("\n")
+                : contentText(m.content)) || "(empty)";
+        if (m.isError)
+          m.content.forEach((part, index) => {
+            if (part.type !== "image") return;
+            errorImages.push(
+              {
+                type: "text",
+                text: `Image from tool ${m.name} (${m.callId}), content block ${index + 1}:`,
+              },
+              {
+                type: "image",
+                source: { type: "base64", media_type: part.mimeType, data: part.data },
+              },
+            );
+          });
         const block: WireBlock = {
           type: "tool_result",
           tool_use_id: m.callId,
-          // 空内容块会被拒绝;空结果也是结果,用占位文本表示。
-          content: m.content || "(空)",
+          content,
           ...(m.isError && { is_error: true }),
         };
         const last = out.at(-1);
@@ -421,6 +475,7 @@ export function toAnthropicWire(
       }
     }
   }
+  flushErrorImages();
   const system: WireSystem | undefined =
     systemText === undefined ? undefined : [{ type: "text", text: systemText }];
   if (opts.cache) {
@@ -492,49 +547,96 @@ export function anthropic(opts: AnthropicOptions): Provider {
   const cache = opts.promptCache ?? true;
   const headers = {
     "content-type": "application/json",
-    "x-api-key": opts.apiKey,
+    ...(opts.apiKey && { "x-api-key": opts.apiKey }),
     "anthropic-version": "2023-06-01",
     ...opts.extraHeaders,
   };
-  const wire = (messages: Message[], tools: ToolDef[], w: WireOptions = {}) => {
-    const body = toAnthropicWire(messages, { model: opts.model, cache });
+  const wire = (input: PreparedInput, tools: ToolDef[], w: WireOptions = {}) => {
+    if (input.native) throw new Error("Anthropic cannot replay a native Responses window.");
+    const body = toAnthropicWire(input.messages, {
+      model: opts.model,
+      cache: w.purpose === "summary" ? false : cache,
+    });
     const outputTokens = w.maxTokens ?? maxTokens;
-    return {
+    const request: Record<string, unknown> = {
       model: opts.model,
       max_tokens: outputTokens,
       ...(body.system && { system: body.system }),
       messages: body.messages,
-      ...(tools.length > 0 && {
-        tools: tools.map((t) => ({
-          name: t.name,
-          description: t.description,
-          input_schema: t.parameters,
-        })),
-      }),
+      ...(w.purpose !== "summary" &&
+        tools.length > 0 && {
+          tools: tools.map((t) => ({
+            name: t.name,
+            description: t.description,
+            input_schema: t.parameters,
+          })),
+        }),
       stream: true,
-      ...anthropicEffortParams(
-        w.effort && clampEffort(w.effort, opts.effortLevels),
-        opts.thinkingMode ?? "adaptive",
-        outputTokens,
-      ),
       ...opts.extraBody,
       ...(w.maxTokens !== undefined && { max_tokens: w.maxTokens }),
     };
+    if (w.effort) {
+      // 按最终输出额度换算 budget,防止 extraBody 覆盖显式选择。
+      const effort = anthropicEffortParams(
+        clampEffort(w.effort, opts.effortLevels),
+        opts.thinkingMode ?? "adaptive",
+        request.max_tokens as number,
+      );
+      if (effort.output_config) {
+        effort.output_config = {
+          ...(request.output_config as Record<string, unknown>),
+          ...(effort.output_config as Record<string, unknown>),
+        };
+      }
+      Object.assign(request, effort);
+    }
+    if (w.purpose === "summary") {
+      const thinking = request.thinking as { type?: string; budget_tokens?: number } | undefined;
+      if (
+        thinking?.type === "enabled" &&
+        (thinking.budget_tokens ?? 0) >= Number(request.max_tokens)
+      )
+        throw new Error(
+          "Summary output limit must exceed the thinking budget (minimum 1024 tokens). Increase the output limit or choose a compatible thinking setting.",
+        );
+      request.model = opts.model;
+      request.messages = body.messages;
+      if (body.system) request.system = body.system;
+      else delete request.system;
+      request.stream = true;
+      for (const key of [
+        "tools",
+        "tool_choice",
+        "mcp_servers",
+        "container",
+        "context_management",
+        "cache_control",
+        "prompt_cache_key",
+        "prompt_cache_retention",
+        "prompt_cache_options",
+      ])
+        delete request[key];
+    }
+    return request;
   };
   const mode = opts.thinkingMode ?? "adaptive";
   return {
     model: opts.model,
     fields: ANTHROPIC_FIELDS,
     wire,
-    wireMap: (messages) => toAnthropicWire(messages, { model: opts.model }).map,
+    wireMap: (input) => {
+      if (input.native) throw new Error("Anthropic cannot replay a native Responses window.");
+      return toAnthropicWire(input.messages, { model: opts.model }).map;
+    },
     listModels: (signal) => fetchModelIds(`${baseUrl}/v1/models`, headers, signal),
     async complete(
-      messages: Message[],
+      input: PreparedInput,
       tools: ToolDef[],
-      { onStream, signal, onRetry, onRaw, onRequest, record, effort, maxTokens } = {},
+      { onStream, signal, onRetry, onRaw, onRequest, record, effort, maxTokens, purpose } = {},
     ) {
       const body = JSON.stringify(
-        wire(messages, tools, {
+        wire(input, tools, {
+          ...(purpose && { purpose }),
           ...(effort && { effort }),
           ...(maxTokens !== undefined && { maxTokens }),
         }),
@@ -588,7 +690,8 @@ export function anthropic(opts: AnthropicOptions): Provider {
               turn = finishAnthropicAcc(acc, Boolean(signal?.aborted), opts.model, { mode });
             } catch (err) {
               if (signal?.aborted) turn = finishAnthropicAcc(acc, true, opts.model, { mode });
-              else throw streamError(err, Boolean(acc.text || thinkingText(acc)));
+              else
+                throw streamError(err, Boolean(acc.text || thinkingText(acc)), anthropicUsage(acc));
             } finally {
               await saved;
             }

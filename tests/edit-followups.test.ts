@@ -170,12 +170,19 @@ describe("/retry", () => {
     const seen: number[] = [];
     const provider: Provider = {
       model: "m",
-      async complete(messages): Promise<AssistantTurn> {
+      async complete({ messages }): Promise<AssistantTurn> {
         seen.push(messages.length);
         return { text: "重来", toolCalls: [], stopReason: "end" };
       },
     };
-    const agent = new Agent({ log, provider, tools: [] });
+    const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
+      log,
+      provider,
+      tools: [],
+    });
     expect(await agent.retry()).toBe("idle");
     const drop = log.events.find((e) => e.type === "context/drop");
     expect(drop).toMatchObject({ target: 6, note: "retry" });
@@ -186,11 +193,15 @@ describe("/retry", () => {
     expect(msgs.at(-1)).toMatchObject({ role: "assistant", content: "重来" });
     expect(log.events.filter((e) => e.type === "user/message")).toHaveLength(2);
     // 再 retry 一次:跳过已丢弃的,丢新的那条。
+    const retried = log.events.reduce(
+      (last, event, index) => (event.type === "assistant/message" ? index : last),
+      -1,
+    );
     await agent.retry();
     const drops = log.events
       .filter((e) => e.type === "context/drop")
       .map((e) => (e as { target: number }).target);
-    expect(drops[1]).toBe(log.events.length - 4);
+    expect(drops[1]).toBe(retried);
   });
 
   it("当前投影没有助手消息时拒绝重试,不重新发送被摘要覆盖的回答", async () => {
@@ -205,6 +216,9 @@ describe("/retry", () => {
       for (const event of history) log.append(event);
       let calls = 0;
       const agent = new Agent({
+        onContinuationError: (error) => {
+          throw error;
+        },
         log,
         provider: {
           model: "m",

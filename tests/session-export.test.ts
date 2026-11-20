@@ -1,0 +1,280 @@
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runInNewContext } from "node:vm";
+import { expect, it } from "vitest";
+import { defaultSessionHtmlPath, sessionHtml, writeSessionHtml } from "../cli/session-export.js";
+import type { AgentEvent } from "../src/events.js";
+
+// 只模拟查看器使用的DOM合同;禁止HTML注入入口,实际布局交给浏览器验收。
+class Element {
+  children: Element[] = [];
+  listeners = new Map<string, () => void>();
+  value = "";
+  open = false;
+  private text = "";
+  constructor(readonly tag: string) {}
+  set textContent(value: string) {
+    this.text = value;
+    this.children = [];
+  }
+  get textContent(): string {
+    return this.text + this.children.map((child) => child.textContent).join("");
+  }
+  set innerHTML(_value: string) {
+    throw new Error("Untrusted HTML sink");
+  }
+  append(...children: Element[]) {
+    for (const child of children)
+      if (child.tag === "fragment") this.children.push(...child.children);
+      else this.children.push(child);
+  }
+  replaceChildren() {
+    this.children = [];
+    this.text = "";
+  }
+  addEventListener(type: string, listener: () => void) {
+    this.listeners.set(type, listener);
+  }
+  dispatch(type: string) {
+    this.listeners.get(type)?.();
+  }
+  expand() {
+    this.open = true;
+    this.dispatch("toggle");
+  }
+}
+
+it("离线全树保留原坐标、分支和修订事实,安全呈现顺序内容并按执行引用区分结果", () => {
+  const attack =
+    '</script><img src="https://invalid.test/x" onerror="globalThis.compromised=true">';
+  const events: AgentEvent[] = [
+    { type: "session/start", at: "", model: "m", system: "ORIGINAL SYSTEM" },
+    { type: "user/message", at: "", text: "SHARED" },
+    {
+      type: "assistant/message",
+      at: "",
+      text: "BRANCH A",
+      toolCalls: [{ id: "reused", name: "tool", args: {} }],
+      stopReason: "tool",
+    },
+    {
+      type: "tool/executed",
+      at: "",
+      callEvent: 2,
+      callId: "reused",
+      name: "tool",
+      content: "OTHER BRANCH EXECUTION",
+      durationMs: 1,
+      isError: false,
+    },
+    {
+      type: "tool/result",
+      at: "",
+      callEvent: 2,
+      executionEvent: 3,
+      callId: "reused",
+      name: "tool",
+      content: "OTHER BRANCH RESULT",
+      isError: false,
+    },
+    { type: "context/select", at: "", target: 1 },
+    {
+      type: "assistant/message",
+      at: "",
+      text: `# BRANCH B\n\n1. Review **code**\n\n| Input | Result |\n|---|---|\n| a | b |\n\n\`\`\`html\n${attack}\n\`\`\`\n\n![external](https://invalid.test/img)\n\n${attack}`,
+      toolCalls: [{ id: "reused", name: "tool", args: { input: attack } }],
+      stopReason: "tool",
+    },
+    {
+      type: "tool/executed",
+      at: "",
+      callEvent: 6,
+      callId: "reused",
+      name: "tool",
+      content: "ORIGINAL EXECUTION",
+      details: { original: attack },
+      durationMs: 2,
+      outcome: "unknown",
+      isError: false,
+    },
+    {
+      type: "tool/result",
+      at: "",
+      callEvent: 6,
+      executionEvent: 7,
+      callId: "reused",
+      name: "tool",
+      content: [
+        { type: "text", text: "FINAL BEFORE" },
+        { type: "image", mimeType: "image/png", data: "aGVsbG8=", name: attack },
+        { type: "text", text: "FINAL AFTER" },
+      ],
+      isError: false,
+      durationMs: 3,
+      outcome: "unknown",
+    },
+    {
+      type: "tool/result",
+      at: "",
+      callEvent: 6,
+      executionEvent: 3,
+      callId: "reused",
+      name: "tool",
+      content: "INVALID CROSS-CALL REFERENCE",
+      isError: true,
+      outcome: "unknown",
+      durationMs: 5,
+    },
+    { type: "context/edit", at: "", target: 1, field: "text", value: "EDITED SHARED" },
+    { type: "compaction", at: "", summary: "SUMMARY", coversFrom: 1, coversUpTo: 9 },
+    {
+      type: "user/shell",
+      at: "",
+      id: "shell",
+      command: "check",
+      cwd: "/tmp",
+      content: "SHELL OUTPUT",
+      excludeFromContext: true,
+      isError: false,
+      status: "stopped",
+      outcome: "unknown",
+      durationMs: 7,
+    },
+    { type: "request/error", at: "", error: "REQUEST FAILED" },
+    { type: "context/label", at: "", target: 2, label: `A LABEL ${attack}` },
+    { type: "session/name", at: "", name: "Old name" },
+    { type: "session/name", at: "", name: `Final name ${attack}` },
+  ];
+  const original = JSON.stringify(events);
+  const html = sessionHtml(events);
+  const dataText = html.match(
+    /<script id="session-data" type="application\/json">([^<]*)<\/script>/,
+  )?.[1];
+  expect(dataText).toBeDefined();
+  expect(html).not.toContain(attack);
+  expect(JSON.parse(dataText ?? "{}").events).toEqual(events);
+  expect(html).toContain("connect-src 'none'");
+  const script = html.match(/<script>([\s\S]*)<\/script>/)?.[1];
+  expect(script).toBeDefined();
+  const elements = new Map<string, Element>();
+  const get = (id: string): Element => {
+    let element = elements.get(id);
+    if (!element) {
+      element = new Element(id);
+      elements.set(id, element);
+    }
+    return element;
+  };
+  get("session-data").textContent = dataText ?? "";
+  const context = {
+    document: {
+      getElementById: get,
+      createElement: (tag: string) => new Element(tag),
+      createTextNode: (value: string) => {
+        const text = new Element("text");
+        text.textContent = value;
+        return text;
+      },
+      createDocumentFragment: () => new Element("fragment"),
+    },
+    compromised: false,
+  };
+  runInNewContext(script ?? "", context, { timeout: 1000 });
+  expect(get("title").textContent).toBe(`Final name ${attack}`);
+  const route = get("messages");
+  expect(route.textContent).toContain("SHARED");
+  expect(route.textContent).toContain("EDITED SHARED");
+  expect(route.textContent).toContain("SUMMARY");
+  expect(route.textContent).not.toContain("BRANCH A");
+  const rendered = route.children.find((a) => a.children[0]?.textContent === "Assistant")
+    ?.children[1];
+  expect(rendered?.children.map((child) => child.tag)).toEqual([
+    "h3",
+    "ol",
+    "div",
+    "pre",
+    "p",
+    "p",
+  ]);
+  expect(rendered?.children[1]?.children[0]?.children.at(-1)?.tag).toBe("strong");
+  expect(rendered?.children[2]?.children[0]?.tag).toBe("table");
+  expect(rendered?.children[3]?.children[0]?.textContent).toBe(attack);
+  expect(rendered?.children[4]?.children[0]?.tag).toBe("text");
+  const final = route.children.find(
+    (article) => article.children[0]?.textContent === "Final model result",
+  );
+  expect(final).toBeDefined();
+  expect(
+    final?.children
+      .filter((child) => child.tag === "pre" || child.tag === "figure")
+      .map((child) => child.tag),
+  ).toEqual(["pre", "figure", "pre"]);
+  expect(final?.textContent).toContain("Outcome unknown · 3 ms");
+  const reference = final?.children.find((child) =>
+    child.textContent.startsWith("Referenced original execution"),
+  );
+  reference?.expand();
+  expect(reference?.textContent).toContain("ORIGINAL EXECUTION");
+  expect(reference?.textContent).toContain('"original"');
+  expect(reference?.textContent).not.toContain("FINAL BEFORE");
+  expect(reference?.textContent).not.toContain("OTHER BRANCH EXECUTION");
+  const badReference = route.children.find((article) =>
+    article.textContent.includes("INVALID CROSS-CALL REFERENCE"),
+  );
+  expect(badReference?.textContent).toContain("Original execution reference is unavailable.");
+  expect(badReference?.textContent).toContain("Outcome unknown · Error · 5 ms");
+  const execution = route.children.find(
+    (article) => article.children[0]?.textContent === "Original tool execution",
+  );
+  expect(execution?.textContent).toContain("Outcome unknown · 2 ms");
+  const shell = route.children.find((article) => article.children[0]?.textContent === "User shell");
+  expect(shell?.textContent).toContain("Outcome unknown · 7 ms · stopped");
+  expect(route.textContent).toContain("REQUEST FAILED");
+  const select = get("route");
+  expect(select.children.map((option) => option.value)).toEqual(["4", "11"]);
+  select.value = "4";
+  select.dispatch("change");
+  expect(route.textContent).toContain("BRANCH A");
+  expect(route.textContent).toContain(`A LABEL ${attack}`);
+  expect(route.textContent).not.toContain("BRANCH B");
+  get("parent").dispatch("click");
+  expect(select.value).toBe("2");
+  get("parent").dispatch("click");
+  expect(select.value).toBe("1");
+  expect(select.children.map((option) => option.value)).toEqual(["4", "11", "1"]);
+  get("current").dispatch("click");
+  expect(route.textContent).toContain("BRANCH B");
+  get("journal").expand();
+  expect(get("journal-events").children).toHaveLength(events.length);
+  expect(get("journal-events").children[5]?.textContent).toContain("context/select");
+  expect(context.compromised).toBe(false);
+  expect(JSON.stringify(events)).toBe(original);
+});
+
+it("排他私有写入,目标失败不改源事件或已有文件,默认路径不创建目录", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "clarook-html-export-"));
+  try {
+    const source = join(dir, "source.jsonl");
+    const events: AgentEvent[] = [{ type: "user/message", at: "", text: "Saved text" }];
+    const original = JSON.stringify(events);
+    await writeFile(source, original);
+    const output = defaultSessionHtmlPath(source, dir);
+    expect(output).toBe(join(dir, "source.html"));
+    expect(defaultSessionHtmlPath(undefined, dir)).toBe(join(dir, "clarook-session.html"));
+    expect(await writeSessionHtml(events, output)).toBe(output);
+    const html = await readFile(output, "utf8");
+    expect(html).toContain("Saved text");
+    if (process.platform !== "win32") expect((await stat(output)).mode & 0o777).toBe(0o600);
+    await expect(writeSessionHtml(events, output)).rejects.toMatchObject({ code: "EEXIST" });
+    await expect(writeSessionHtml(events, source)).rejects.toMatchObject({ code: "EEXIST" });
+    await expect(writeSessionHtml(events, join(dir, "missing", "out.html"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(await readFile(output, "utf8")).toBe(html);
+    expect(await readFile(source, "utf8")).toBe(original);
+    expect(JSON.stringify(events)).toBe(original);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

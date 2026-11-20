@@ -1,18 +1,27 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
+import { analyze } from "../cli/checkup.js";
 import { RequestInspector } from "../cli/inspector.js";
+import { receivedBlocks } from "../cli/inspector-bodies.js";
+import { collectCompactions, compactionLines } from "../cli/inspector-compactions.js";
+import { eventSummary, projectionLines } from "../cli/inspector-events.js";
 import { cacheUsageLines, fmtMs, fmtTok } from "../cli/inspector-format.js";
-import type { RequestRecording } from "../cli/session-records.js";
+import { collectRequests, messageBodyLines, requestUsage } from "../cli/inspector-requests.js";
+import { type RequestRecording, readRequestRecording } from "../cli/session-records.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
 import { deriveMessages, requestMessages } from "../src/messages.js";
-import type { AssistantTurn, Provider, ToolDef } from "../src/provider.js";
+import type { AssistantTurn, NativeWindow, Provider, ToolDef } from "../src/provider.js";
 import { anthropic } from "../src/providers/anthropic.js";
+import { openaiResponses } from "../src/providers/openai-responses.js";
+import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
+import { testImage } from "./helpers/image.js";
 import { stripAnsi } from "./helpers/virtual-terminal.js";
 
 const echo = defineTool({
@@ -20,7 +29,7 @@ const echo = defineTool({
   description: "回显文本",
   parameters: Type.Object({ text: Type.String() }),
   async execute(args) {
-    return `echo:${args.text}`;
+    return textResult(`echo:${args.text}`);
   },
 });
 const defs: ToolDef[] = [
@@ -31,7 +40,7 @@ function scripted(turns: AssistantTurn[]): Provider {
   let i = 0;
   return {
     model: "fake",
-    wire: (messages, tools) => ({ model: "fake", messages, tools, stream: true }),
+    wire: ({ messages }, tools) => ({ model: "fake", messages, tools, stream: true }),
     async complete() {
       const t = turns[i++];
       if (!t) throw new Error("脚本越界");
@@ -106,7 +115,97 @@ function build(log: EventLog, provider: Provider, rows = 30, currentDefs = defs)
 }
 
 describe("请求检视器", () => {
-  it("格式化:token 与耗时", () => {
+  it("格式化:token、耗时与图片实际字节数", () => {
+    const imageBody = messageBodyLines(
+      { role: "user", content: "Inspect this image", images: [testImage] },
+      false,
+    )
+      .map(stripAnsi)
+      .join("\n");
+    expect(Buffer.from(testImage.data, "base64")).toHaveLength(68);
+    expect(imageBody).toContain("68 bytes");
+    const rich = [
+      { type: "text" as const, text: "before image" },
+      { type: "image" as const, ...testImage },
+      { type: "text" as const, text: "after image" },
+    ];
+    const toolBody = messageBodyLines(
+      { role: "tool", name: "read", callId: "rich", isError: false, content: rich },
+      false,
+    )
+      .map(stripAnsi)
+      .join("\n");
+    expect(toolBody.indexOf("before image")).toBeLessThan(toolBody.indexOf("68 bytes"));
+    expect(toolBody.indexOf("68 bytes")).toBeLessThan(toolBody.indexOf("after image"));
+    expect(toolBody).not.toContain(testImage.data);
+    const edits: AgentEvent[] = [
+      { type: "context/edit", at: "", target: 9, field: "content", block: 0, value: "first" },
+      { type: "context/edit", at: "", target: 9, field: "content", block: 2, value: "second" },
+    ];
+    expect(projectionLines(edits, 0).map(stripAnsi).join("\n")).not.toContain("Superseded");
+    edits.push({
+      type: "context/edit",
+      at: "",
+      target: 9,
+      field: "content",
+      block: 0,
+      value: "first again",
+    });
+    expect(projectionLines(edits, 0).map(stripAnsi).join("\n")).toContain(
+      "Superseded by the edit at #2",
+    );
+    const executionLog = new EventLog();
+    executionLog.append({
+      type: "request",
+      at: "",
+      model: "m",
+      messages: 0,
+      tools: [],
+      estimatedTokens: 0,
+      reason: "turn",
+    });
+    executionLog.append({
+      type: "assistant/message",
+      at: "",
+      text: "",
+      stopReason: "tool",
+      toolCalls: [{ id: "rich", name: "read", args: {} }],
+    });
+    const executionEvent = executionLog.append({
+      type: "tool/executed",
+      at: "",
+      callId: "rich",
+      name: "read",
+      callEvent: 1,
+      content: rich,
+      durationMs: 1,
+      isError: false,
+      details: { view: "raw only" },
+    });
+    executionLog.append({
+      type: "tool/result",
+      at: "",
+      callId: "rich",
+      name: "read",
+      content: rich,
+      isError: false,
+      executionEvent,
+    });
+    const received = receivedBlocks(
+      collectRequests(executionLog.events)[0] as ReturnType<typeof collectRequests>[number],
+    );
+    expect(
+      received
+        .find((block) => block.id === "details-rich")
+        ?.lines()
+        .join("\n"),
+    ).toContain('"view": "raw only"');
+    expect(
+      received
+        .find((block) => block.id === "model-rich")
+        ?.lines()
+        .join("\n"),
+    ).not.toContain("raw only");
     expect(fmtTok(999)).toBe("999");
     expect(fmtTok(1200)).toBe("1.2k");
     expect(fmtTok(48200)).toBe("48k");
@@ -286,7 +385,7 @@ describe("请求检视器", () => {
           description: "replacement description",
           parameters: Type.Object({ replacement: Type.Boolean() }),
           async execute() {
-            return "unused";
+            return textResult("unused");
           },
         }),
       ],
@@ -313,10 +412,10 @@ describe("请求检视器", () => {
       const thinkingLog = new EventLog();
       thinkingLog.append({ type: "session/start", at: "t", model: "m", system: "S" });
       const adapter = anthropic({ apiKey: "", model: "m", promptCache: false });
-      const inputs: Parameters<Provider["complete"]>[0][] = [];
+      const inputs: Parameters<Provider["complete"]>[0]["messages"][] = [];
       const thinkingProvider: Provider = {
         model: "m",
-        async complete(messages) {
+        async complete({ messages }) {
           inputs.push(structuredClone(messages));
           const signature = `sig-${inputs.length}`;
           return {
@@ -414,6 +513,150 @@ describe("请求检视器", () => {
       if (!latest) throw new Error("Expected stable tool request");
       expect(stripAnsi(captured.sectionLines(latest, 3).join("\n"))).toContain("captured-dirty");
       expect(stripAnsi(captured.sectionLines(latest, 5).join("\n"))).toContain("captured-dirty");
+
+      // 摘要插入后才返回的调用,原输出仍按固定请求及文件身份读取。
+      const attachedFile = join(directory, "interleaved.jsonl");
+      const attached = new EventLog(attachedFile);
+      try {
+        const store = attached.recording;
+        if (!store) throw new Error("缺少附件记录器");
+        const output = store.open("ordinary original output");
+        output.write("ordinary original bytes");
+        const ordinary = attached.append({
+          type: "request",
+          at: "t",
+          model: "fake",
+          reason: "turn",
+          messages: 1,
+          tools: ["echo"],
+          estimatedTokens: 1,
+        });
+        const summary = attached.append({
+          type: "request",
+          at: "t",
+          model: "fake",
+          reason: "compaction",
+          messages: 1,
+          tools: [],
+          estimatedTokens: 1,
+        });
+        const call = attached.append({
+          type: "assistant/message",
+          at: "t",
+          request: ordinary,
+          text: "",
+          toolCalls: [{ id: "same", name: "echo", args: {} }],
+          stopReason: "tool",
+        });
+        const prepared = attached.append({
+          type: "tool/arguments",
+          at: "t",
+          callEvent: call,
+          callId: "same",
+          name: "echo",
+          args: {},
+        });
+        attached.append({
+          type: "ext/event",
+          at: "t",
+          source: "recording",
+          kind: "tool/output",
+          payload: { callId: "same", output: { ...output.ref, bytes: output.bytes } },
+        });
+        expect(
+          readRequestRecording(attachedFile, attached.events, summary, "received", store)
+            ?.outputs ?? [],
+        ).toEqual([]);
+        attached.append({
+          type: "ext/event",
+          at: "t",
+          source: "recording",
+          kind: "tool/start",
+          payload: { callId: "same", name: "echo", argumentsEvent: prepared },
+        });
+        const running = readRequestRecording(
+          attachedFile,
+          attached.events,
+          ordinary,
+          "received",
+          store,
+        );
+        expect(running?.outputs?.[0]?.name).toBe("echo");
+        expect(running?.outputs?.[0]?.body?.read()).toBe("ordinary original bytes");
+        expect(
+          readRequestRecording(attachedFile, attached.events, summary, "received", store)
+            ?.outputs ?? [],
+        ).toEqual([]);
+        const execution = attached.append({
+          type: "tool/executed",
+          at: "t",
+          callEvent: call,
+          callId: "same",
+          name: "echo",
+          content: "ordinary model text",
+          isError: false,
+          durationMs: 1,
+          output: { ...output.ref, bytes: output.bytes },
+        });
+        attached.append({
+          type: "tool/result",
+          at: "t",
+          callId: "same",
+          name: "echo",
+          content: "ordinary model text",
+          isError: false,
+          executionEvent: execution,
+        });
+        const ordinaryEvent = attached.events[ordinary];
+        if (ordinaryEvent?.type !== "request") throw new Error("缺少原请求");
+        const independent = attached.append(ordinaryEvent);
+        const secondOutput = store.open("independent original output");
+        secondOutput.write("independent original bytes");
+        const secondCall = attached.append({
+          type: "assistant/message",
+          at: "t",
+          text: "",
+          toolCalls: [{ id: "same", name: "echo", args: {} }],
+          stopReason: "tool",
+        });
+        attached.append({
+          type: "ext/event",
+          at: "t",
+          source: "recording",
+          kind: "tool/output",
+          payload: { callId: "same", output: { ...secondOutput.ref, bytes: secondOutput.bytes } },
+        });
+        attached.append({
+          type: "tool/executed",
+          at: "t",
+          callEvent: secondCall,
+          callId: "same",
+          name: "echo",
+          content: "independent model text",
+          isError: false,
+          durationMs: 1,
+          output: { ...secondOutput.ref, bytes: secondOutput.bytes },
+        });
+        await attached.checkpoint();
+        const restoredEvents = EventLog.load(attachedFile).events;
+        expect(readRequestRecording(attachedFile, restoredEvents, ordinary)?.outputs).toEqual([
+          expect.objectContaining({
+            original: "ordinary original bytes",
+            state: "model result recorded",
+          }),
+        ]);
+        expect(readRequestRecording(attachedFile, restoredEvents, summary)?.outputs ?? []).toEqual(
+          [],
+        );
+        expect(readRequestRecording(attachedFile, restoredEvents, independent)?.outputs).toEqual([
+          expect.objectContaining({
+            original: "independent original bytes",
+            state: "execution recorded; model result pending",
+          }),
+        ]);
+      } finally {
+        attached.recording?.dispose();
+      }
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -450,11 +693,14 @@ describe("请求检视器", () => {
     insp.handleInput("7");
     const doc = text();
     expect(doc).toContain("[7 written]");
+    expect(doc).toContain("request/usage");
     expect(doc).toContain("assistant/message");
-    expect(doc).toContain("tool/result");
     expect(doc).toContain('"callId": "c1"');
     expect(doc).toContain("model-visible");
     expect(doc).not.toContain('"text": "完成"'); // 那是下一次请求的写入
+    insp.handleInput("\x1b[6~");
+    expect(text()).toContain("tool/result");
+    expect(text()).not.toContain('"text": "完成"');
   });
 
   it("事件视图(Tab):内核维护的全部事件,逐条大小与可见性;Enter 看原样 JSON", async () => {
@@ -505,7 +751,7 @@ describe("请求检视器", () => {
     expect(insp.currentMode).toBe("list");
   });
 
-  it("压缩请求的发送分区显示真实发出的消息(前缀 + 摘要指示),线路 JSON 同源", () => {
+  it("摘要和普通返回按原请求归属,发送输入同源,已知用量不覆盖失败", () => {
     const events: AgentEvent[] = [
       {
         type: "session/start",
@@ -535,9 +781,35 @@ describe("请求检视器", () => {
         body: { prefixEvents: 3, tail: [{ role: "user", content: "请压缩以上对话" }] },
       },
       {
+        type: "request",
+        at: "t",
+        model: "fake",
+        messages: 1,
+        tools: [],
+        estimatedTokens: 10,
+        reason: "compaction",
+        body: { prefixEvents: 0, tail: [{ role: "user", content: "prefix" }] },
+      },
+      // 第一份返回故意晚到,必须按引用归属,不能偷配最近请求。
+      {
+        type: "request/usage",
+        at: "t",
+        request: 6,
+        model: "fake",
+        usage: { inputTokens: 90, outputTokens: 9 },
+      },
+      {
+        type: "request/usage",
+        at: "t",
+        request: 7,
+        model: "fake",
+        usage: { inputTokens: 20, outputTokens: 2 },
+      },
+      {
         type: "compaction",
         at: "t",
         summary: "摘要",
+        usage: { inputTokens: 110, outputTokens: 11 },
         coversFrom: 2,
         coversUpTo: 3,
         strategy: "llmSummarize(structuredFull, replay)",
@@ -548,11 +820,22 @@ describe("请求检视器", () => {
     const { insp, text } = build(log, scripted([]));
     const first = insp.records()[0];
     if (!first) throw new Error("missing request");
+    expect(first.usage?.usage?.inputTokens).toBe(90);
+    expect(insp.records()[1]?.usage?.usage?.inputTokens).toBe(20);
+    const summary = insp.sectionLines(first, 1).map(stripAnsi).join("\n");
+    expect(summary).toContain("90 tok (900% of estimate)");
+    expect(summary).toContain("operation total");
+    expect(summary).toContain("110 in · 11 out");
+    const received = receivedBlocks(first)
+      .flatMap((block) => [block.title, ...block.lines()])
+      .map(stripAnsi)
+      .join("\n");
+    expect(received).toContain("Compaction operation total");
+    expect(received).toContain('"inputTokens": 90');
     const historical = insp.sectionLines(first, 3).map(stripAnsi).join("\n");
     expect(historical).toContain("Original [original]");
     expect(historical).not.toContain("Later [later]");
-    insp.handleInput("\r");
-    insp.handleInput("3");
+    insp.showRequest(1, 3);
     const doc = text();
     expect(doc).toContain("请压缩以上对话");
     expect(doc).toContain("A1");
@@ -574,11 +857,257 @@ describe("请求检视器", () => {
       estimatedTokens: 10,
       reason: "compaction",
     });
-    insp.showRequest(2, 4);
+    insp.showRequest(3, 4);
     expect(text()).toContain("Historical tool definitions are unavailable");
     expect(text()).not.toContain("回显文本");
     insp.handleInput("5");
     expect(text()).toContain("Cannot reconstruct");
+
+    const ordinaryRequest: Extract<AgentEvent, { type: "request" }> = {
+      type: "request",
+      at: "t",
+      model: "fake",
+      messages: 2,
+      tools: [],
+      estimatedTokens: 10,
+      reason: "turn",
+    };
+    const a = log.events.length;
+    log.append(ordinaryRequest);
+    const b = log.events.length;
+    log.append(ordinaryRequest);
+    const interleavedSummary = log.events.length;
+    log.append({ ...ordinaryRequest, reason: "compaction" });
+    log.append({
+      type: "assistant/message",
+      at: "t",
+      request: interleavedSummary,
+      text: "Invalid summary response reference",
+      toolCalls: [],
+      stopReason: "end",
+    });
+    log.append({
+      type: "assistant/message",
+      at: "t",
+      request: a,
+      text: "A returned after B started",
+      toolCalls: [{ id: "rejected", name: "echo", args: {} }],
+      stopReason: "end",
+      usage: { inputTokens: 999, outputTokens: 999 },
+    });
+    log.append({
+      type: "tool/result",
+      at: "t",
+      callId: "rejected",
+      name: "echo",
+      content: "Invalid arguments",
+      isError: true,
+    });
+    const awaitingReceipt = insp.records().find((rec) => rec.index === a);
+    if (!awaitingReceipt) throw new Error("缺少请求A");
+    expect(requestUsage(awaitingReceipt)).toBeUndefined();
+    log.append({
+      type: "request/usage",
+      at: "t",
+      request: a,
+      model: "fake",
+      usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 50 },
+    });
+    log.append({
+      type: "request/usage",
+      at: "t",
+      request: a,
+      model: "fake",
+      usage: { inputTokens: 888, outputTokens: 888 },
+    });
+    log.append({ type: "request/usage", at: "t", request: b, model: "fake" });
+    log.append({
+      type: "assistant/message",
+      at: "t",
+      request: a + 3,
+      text: "Invalid reference must not claim B",
+      toolCalls: [],
+      stopReason: "end",
+    });
+    log.append({
+      type: "assistant/message",
+      at: "t",
+      request: b,
+      text: "B omitted usage",
+      toolCalls: [],
+      stopReason: "end",
+      usage: { inputTokens: 777, outputTokens: 777 },
+    });
+    const failure = log.events.length;
+    log.append(ordinaryRequest);
+    log.append({
+      type: "request/usage",
+      at: "t",
+      request: failure,
+      model: "fake",
+      usage: { inputTokens: 200, outputTokens: 20 },
+    });
+    log.append({
+      type: "request/error",
+      at: "t",
+      error: "Provider blocked response",
+      kind: "unknown",
+    });
+    const ordinaryA = insp.records().find((rec) => rec.index === a);
+    const ordinaryB = insp.records().find((rec) => rec.index === b);
+    const failed = insp.records().find((rec) => rec.index === failure);
+    if (!ordinaryA || !ordinaryB || !failed) throw new Error("缺少普通请求记录");
+    expect(ordinaryA.response?.text).toBe("A returned after B started");
+    expect(ordinaryB.response?.text).toBe("B omitted usage");
+    expect(ordinaryA.results.map((result) => result.content)).toEqual(["Invalid arguments"]);
+    expect(
+      insp.records().find((rec) => rec.index === interleavedSummary)?.response,
+    ).toBeUndefined();
+    expect(insp.records().find((rec) => rec.index === interleavedSummary)?.results).toEqual([]);
+    expect(requestUsage(ordinaryA)?.inputTokens).toBe(100);
+    expect(requestUsage(ordinaryB)).toBeUndefined();
+    expect(eventSummary(log.events, a).text).toContain("cache 50%");
+    expect(
+      receivedBlocks(ordinaryA)
+        .find((block) => block.id === "usage")
+        ?.lines()
+        .join("\n"),
+    ).toContain('"inputTokens": 100');
+    expect(receivedBlocks(ordinaryB).some((block) => block.id === "usage-missing")).toBe(true);
+    expect(receivedBlocks(failed).map((block) => block.id)).toEqual(
+      expect.arrayContaining(["error", "usage"]),
+    );
+    const rows = analyze(log.events).rows.filter((row) =>
+      [ordinaryA.n, ordinaryB.n, failed.n].includes(row.n),
+    );
+    expect(rows.map((row) => row.inTok)).toEqual([100, undefined, 200]);
+    expect(rows[2]?.error).toBe("unknown");
+    insp.reset();
+    expect(text(110)).toContain("Provider blocked response");
+    expect(text(60)).toContain("Provider blocked response");
+    expect(
+      text(60)
+        .split("\n")
+        .find((line) => line.includes("Provider blocked response")),
+    ).not.toContain("returned");
+    const compactions = collectCompactions(log.events).length;
+    const branchRequest = log.append({
+      ...ordinaryRequest,
+      reason: "branch-summary",
+      body: { prefixEvents: 0, tail: [{ role: "user", content: "LEFT_BRANCH_INPUT" }] },
+    });
+    log.append({
+      type: "request/usage",
+      at: "t",
+      request: branchRequest,
+      model: "fake",
+      usage: { inputTokens: 33, outputTokens: 7 },
+    });
+    log.append({
+      type: "context/branch",
+      at: "t",
+      target: 1,
+      request: branchRequest,
+      summary: "LEFT_BRANCH_FINDING",
+      source: { position: 3 },
+    });
+    const branch = insp.records().find((record) => record.index === branchRequest);
+    if (!branch) throw new Error("missing branch request");
+    expect(branch.response).toBeUndefined();
+    expect(branch.compaction).toBeUndefined();
+    expect(branch.ended).toBe("branch summary applied");
+    expect(requestUsage(branch)?.inputTokens).toBe(33);
+    expect(collectCompactions(log.events)).toHaveLength(compactions);
+    expect(
+      receivedBlocks(branch)
+        .find((block) => block.id === "branch-summary")
+        ?.lines()
+        .join("\n"),
+    ).toContain("LEFT_BRANCH_FINDING");
+    insp.showRequest(branch.n, 1);
+    expect(text()).toContain("branch summary request");
+    expect(text()).toContain("branch summary applied");
+    insp.showRequest(branch.n, 3);
+    expect(text()).toContain("LEFT_BRANCH_INPUT");
+    expect(text()).not.toContain("U2");
+    insp.reset();
+    expect(text()).toContain("branch summary");
+    expect(text()).not.toContain("in progress");
+  });
+
+  it("原生窗口无需Recording也能重建完整线路,未知占用不当作零,原生请求不套文字摘要参数", () => {
+    const baseUrl = "http://unused";
+    const native: NativeWindow = {
+      protocol: "openai-responses",
+      provider: "fixture",
+      endpoint: createHash("sha256").update(baseUrl).digest("hex"),
+      model: "fixture",
+      output: [
+        { type: "message", role: "user", content: "retained original" },
+        { type: "compaction", encrypted_content: "opaque", extra: "unknown field kept" },
+      ],
+    };
+    const log = new EventLog();
+    const at = "2026-11-11T00:00:00Z";
+    for (const event of [
+      { type: "session/start", at, model: "fixture", system: "Current rules" },
+      { type: "user/message", at, text: "old task" },
+      {
+        type: "request",
+        at,
+        model: "fixture",
+        messages: 2,
+        tools: [],
+        estimatedTokens: 5,
+        reason: "compaction",
+        operation: "compact",
+      },
+      { type: "compaction", at, native, coversFrom: 1, coversUpTo: 2, strategy: "native" },
+      { type: "user/message", at, text: "new task" },
+      {
+        type: "request",
+        at,
+        model: "fixture",
+        messages: 2,
+        tools: [],
+        estimatedTokens: null,
+        threshold: 5000,
+        reason: "turn",
+      },
+    ] satisfies AgentEvent[])
+      log.append(event);
+    const provider = openaiResponses({
+      apiKey: "fixture",
+      baseUrl,
+      providerName: "fixture",
+      model: "fixture",
+    });
+    const { insp, text } = build(log, provider, 30, []);
+    const records = collectRequests(log.events);
+    const first = records[0],
+      second = records[1];
+    if (!first || !second) throw new Error("应有两次请求");
+    const compactWire = stripAnsi(insp.sectionLines(first, 5).join("\n"));
+    expect(compactWire).toContain("old task");
+    expect(compactWire).not.toContain('"stream"');
+    const continuedWire = stripAnsi(insp.sectionLines(second, 5).join("\n"));
+    expect(continuedWire).toContain("retained original");
+    expect(continuedWire).toContain("unknown field kept");
+    expect(continuedWire).toContain("new task");
+    expect(continuedWire).not.toContain("old task");
+    expect(stripAnsi(insp.sectionLines(second, 1).join("\n"))).toContain(
+      "native context size unknown",
+    );
+    expect(stripAnsi(insp.sectionLines(second, 2).join("\n"))).not.toContain("below threshold");
+    insp.showRequest(2, 3);
+    expect(text()).toContain("Native window");
+    insp.handleInput("\r");
+    expect(text()).toContain("full canonical input");
+    const replacement = collectCompactions(log.events)[0];
+    if (!replacement) throw new Error("应有原生替换记录");
+    expect(stripAnsi(compactionLines(log.events, replacement, 3).join("\n"))).toContain(
+      "unknown field kept",
+    );
   });
 
   it("没有请求时给出提示而不崩", () => {
@@ -614,7 +1143,9 @@ describe("请求检视器", () => {
     expect(missing.text()).toContain("Cannot reconstruct");
 
     // 请求尚未返回时,旁路记录会变化而事件数不变;不能让缓存一直显示未捕获。
-    const events = legacy.events.slice(0, 3);
+    const requestEnd = legacy.events.findIndex((event) => event.type === "request") + 1;
+    expect(requestEnd).toBeGreaterThan(0);
+    const events = legacy.events.slice(0, requestEnd);
     const trace: RequestRecording = { bodies: [], attempts: [] };
     const live = new RequestInspector({
       events: () => events,

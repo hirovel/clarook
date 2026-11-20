@@ -5,10 +5,13 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { release, type } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { parse } from "yaml";
 import { clarookHome, type PromptSectionName, type SkillsConfig } from "../src/config.js";
+import { estimateTokens } from "../src/context.js";
+import type { Skill } from "../src/resource-types.js";
 import { DEFAULT_SKILL_SOURCES, parseSkillSources } from "../src/settings.js";
 import type { SystemSection } from "../src/system-prompt.js";
+import { parseFrontmatter } from "./frontmatter.js";
+import type { ResourceDiagnostic, ResourceDiscovery } from "./resource-discovery.js";
 import { splitMemory } from "./tools/memory.js";
 
 export type PromptSection = {
@@ -37,55 +40,45 @@ export const SECTION_LABELS: Record<PromptSectionName, string> = {
   append: "Appended",
 };
 
-/**
- * 技能:一个目录一个 SKILL.md。frontmatter 读取 name、description、
- * disable-model-invocation(只许用户 /名 触发,不进系统提示词)、
- * argument-hint(补全提示)。正文按需进入上下文,不预先占 token。
- */
-export type Skill = {
-  name: string;
-  description: string;
-  /** SKILL.md 的路径。 */
-  path: string;
-  /** 技能目录;正文里的相对路径相对于它。 */
-  dir: string;
-  /** frontmatter 之后的正文。 */
-  body: string;
-  disableModelInvocation: boolean;
-  argumentHint?: string;
-};
+export type { Skill } from "../src/resource-types.js";
+
+/** 准备文本的体积,不代表会话中编辑后的正文或实际请求占用。 */
+export function skillSizeHint(skill: Skill): string {
+  return `Description ~${estimateTokens(skill.description)} tok · body ${Array.from(skill.body).length} chars (~${estimateTokens(skill.body)} tok)`;
+}
 
 /** 解析 SKILL.md;没有 name 就用目录名。 */
-export function parseSkill(path: string, raw: string): Skill {
+export function parseSkill(path: string, raw: string): Skill;
+export function parseSkill(
+  path: string,
+  raw: string,
+  requireDeclaration: boolean,
+): Skill | undefined;
+export function parseSkill(
+  path: string,
+  raw: string,
+  requireDeclaration = false,
+): Skill | undefined {
   const dir = dirname(path);
   try {
-    let body = raw;
-    let metadata: Record<string, unknown> = {};
-    // 正则只识别文件头边界;YAML 语法交给解析库,不改写 Markdown 正文。
-    const start = raw.match(/^\uFEFF?---[ \t]*\r?\n/);
-    if (start) {
-      const rest = raw.slice(start[0].length);
-      const end = rest.match(/^---[ \t]*(?:\r?\n|$)/m);
-      if (!end) throw new Error("Unclosed YAML frontmatter; expected a closing --- line.");
-      const parsed: unknown = parse(rest.slice(0, end.index));
-      if (parsed != null && (typeof parsed !== "object" || Array.isArray(parsed)))
-        throw new Error("YAML frontmatter must be a mapping.");
-      metadata = (parsed ?? {}) as Record<string, unknown>;
-      body = rest.slice((end.index ?? 0) + end[0].length);
-    }
+    const { metadata, body } = parseFrontmatter(raw);
     const field = (key: string): string | undefined => {
       const value = metadata[key];
       if (value == null) return undefined;
       if (typeof value !== "string") throw new Error(`${key} must be a string.`);
       return value.trim();
     };
+    const name = field("name");
+    const description = field("description");
+    // 只有目录枚举得到的散文件需要声明用途，普通说明不应占用目录名。
+    if (requireDeclaration && !name && !description) return undefined;
     const manual = metadata["disable-model-invocation"];
     if (manual != null && typeof manual !== "boolean")
       throw new Error("disable-model-invocation must be a YAML boolean (true or false).");
     const hint = field("argument-hint");
     return {
-      name: field("name") || basename(dir),
-      description: field("description") || "",
+      name: name || basename(dir),
+      description: description || "",
       path,
       dir,
       body: body.trim(),
@@ -148,17 +141,13 @@ export function discoverSkills(
     home?: string;
     root?: string;
     sources?: SkillsConfig["sources"];
-    onError?: (error: Error) => void;
   } = {},
-): Skill[] {
+): ResourceDiscovery<Skill> {
   const absent = (error: unknown) => {
     const code = (error as NodeJS.ErrnoException).code;
     return code === "ENOENT" || code === "ENOTDIR";
   };
-  const warn = (message: string) => {
-    if (opts.onError) opts.onError(new Error(message));
-    else console.warn(message);
-  };
+  const diagnostics: ResourceDiagnostic[] = [];
   const byName = new Map<string, Skill>();
   for (const dir of skillDirectories(cwd, opts)) {
     let names: string[];
@@ -167,7 +156,11 @@ export function discoverSkills(
       names = readdirSync(dir).sort();
     } catch (error) {
       if (absent(error)) continue;
-      warn(`Skipped skill directory ${dir}: ${(error as Error).message}`);
+      diagnostics.push({
+        kind: "skill",
+        path: dir,
+        message: `Skipped skill directory ${dir}: ${(error as Error).message}`,
+      });
       continue;
     }
     for (const name of names) {
@@ -177,17 +170,26 @@ export function discoverSkills(
         const s = parseSkill(file, readFileSync(file, "utf8"));
         const existing = byName.get(s.name);
         if (existing) {
-          warn(`Skipped duplicate skill "${s.name}" at ${file}; using ${existing.path}.`);
+          diagnostics.push({
+            kind: "skill",
+            path: file,
+            message: `Skipped duplicate skill "${s.name}" at ${file}; using ${existing.path}.`,
+            collision: { name: s.name, winnerPath: existing.path, loserPath: file },
+          });
           continue;
         }
         byName.set(s.name, s);
       } catch (error) {
         if (absent(error)) continue;
-        warn(`Skipped skill ${file}: ${(error as Error).message}`);
+        diagnostics.push({
+          kind: "skill",
+          path: file,
+          message: `Skipped skill ${file}: ${(error as Error).message}`,
+        });
       }
     }
   }
-  return [...byName.values()];
+  return { items: [...byName.values()], diagnostics };
 }
 
 /** 系统提示词里的技能清单:只放名字、描述、路径;只许用户触发的技能不列。 */

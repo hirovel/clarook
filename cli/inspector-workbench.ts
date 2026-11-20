@@ -4,15 +4,18 @@
 // 全部是纯函数:输入是事件、上次发出的消息、工具定义;没有自己的状态,每次事件到达重画一遍。
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import {
+  type ContextSize,
+  contextSize,
   estimateTokens,
   eventTokens,
   messageTokens,
   toolDefinitionTokens,
 } from "../src/context.js";
-import type { AgentEvent } from "../src/events.js";
+import { type AgentEvent, isConversationRequest } from "../src/events.js";
 import { compactionState, editState, type Message } from "../src/messages.js";
 import type { Provider, ToolDef } from "../src/provider.js";
 import { systemAt, systemParts } from "../src/system-prompt.js";
+import { contentText } from "../src/tool-result.js";
 import { firstLine } from "./cards.js";
 import {
   type ChangeStatus,
@@ -28,12 +31,13 @@ import { eventSummary } from "./inspector-events.js";
 import { fmtTok } from "./inspector-format.js";
 import { SECTION_LABELS } from "./prompt.js";
 import { c, G, selectedText } from "./theme.js";
+import { visibleSourceText } from "./tui-format.js";
 
 export type WorkbenchRow =
   | { kind: "system"; row: CompositionRow; tok: number; sections: string[]; edited: boolean }
   | { kind: "tools"; count: number; names: string[]; tok: number; change?: ChangeStatus }
   | { kind: "message"; row: CompositionRow; tok: number }
-  | { kind: "covered"; from: number; upTo: number; count: number; tok: number; summary: number }
+  | { kind: "covered"; from: number; upTo: number; count: number; tok: number; compaction: number }
   | { kind: "dropped"; event: number; tok: number; by: number | undefined; role: string }
   | { kind: "records"; from: number; upTo: number; tok: 0 }
   | {
@@ -43,7 +47,7 @@ export type WorkbenchRow =
       tok: number;
       /** 上次发过的前缀断了(编辑、丢弃、压缩)。 */
       broken: boolean;
-      /** 断在哪:"the edit at #20"。 */
+      /** 变化原因,不要求用户把事件号映回消息。 */
       reason?: string;
     };
 
@@ -51,6 +55,7 @@ export type Workbench = {
   rows: WorkbenchRow[];
   /** 已知消息文本与当前工具声明的粗估;媒体、私有回传物与协议封装未计入。 */
   total: number;
+  size: ContextSize;
   /** 相同前缀的估算 token(上次前缀里未变的部分)。 */
   prefixTokens: number | undefined;
   /** 前缀断了。 */
@@ -79,25 +84,31 @@ export function shortSection(name: string): string {
 export function workbench(input: WorkbenchInput): Workbench {
   const { events } = input;
   const tools = input.tools ?? [];
-  const { rows: crows, omitted } = compositionRows(events, input.provider);
+  const { rows: crows, omitted, native } = compositionRows(events, input.provider);
   const messages = crows.map((r) => r.message);
   const lastNormalRequest = events.reduce(
     (last, event, index) =>
-      event.type === "request" && event.reason !== "compaction" ? index : last,
+      event.type === "request" && isConversationRequest(event) ? index : last,
     -1,
   );
+  const previousNative =
+    !input.previous && input.lastSent
+      ? compactionState(events, lastNormalRequest).native
+      : undefined;
   const previous =
     input.previous ??
     (input.lastSent
-      ? {
-          ...requestSnapshot(events, lastNormalRequest),
+      ? requestSnapshot(events, lastNormalRequest, {
+          origin: "history-projection",
           messages: input.lastSent,
-        }
+          ...(previousNative && { native: previousNative }),
+        })
       : undefined);
   const comparison = previous
     ? compareInputs(previous, {
         origin: "current-candidate",
         messages,
+        ...(native && { native }),
         system: systemAt(events),
         tools: input.tools,
         model: input.provider?.model,
@@ -133,7 +144,7 @@ export function workbench(input: WorkbenchInput): Workbench {
         event,
         tok: e ? eventTokens(e) : 0,
         by: droppedBy.get(event),
-        role: e?.type === "user/message" ? "user" : "assistant",
+        role: e?.type === "user/message" || e?.type === "context/branch" ? "user" : "assistant",
       });
     }
   };
@@ -151,7 +162,7 @@ export function workbench(input: WorkbenchInput): Workbench {
           : next.stages.includes("cleared")
             ? "the cleared result"
             : "the change";
-      changeReason = `${what} at #${next.event}`;
+      changeReason = what;
     }
     rows.push({
       kind: "prefix",
@@ -194,11 +205,29 @@ export function workbench(input: WorkbenchInput): Workbench {
         upTo: state.coversUpTo,
         count: before.covered.length,
         tok: before.coveredTokens,
-        summary: r.event,
+        compaction: r.event,
       });
     }
     pushCache(k + 1);
   });
+  if (native) {
+    let index = events.length - 1;
+    for (; index >= 0; index--) {
+      const event = events[index];
+      if (event?.type === "compaction" && event.native && event.coversUpTo === state.coversUpTo)
+        break;
+    }
+    const before = compactionChanges(events, index);
+    const firstTail = rows.findIndex((row) => row.kind !== "system" && row.kind !== "tools");
+    rows.splice(firstTail < 0 ? rows.length : firstTail, 0, {
+      kind: "covered",
+      from: state.coversFrom,
+      upTo: state.coversUpTo,
+      count: before.covered.length,
+      tok: before.coveredTokens,
+      compaction: index,
+    });
+  }
   pushDropped(Number.MAX_SAFE_INTEGER);
   if (keep === 0) {
     broken = (previous?.messages.length ?? 0) > 0;
@@ -211,6 +240,7 @@ export function workbench(input: WorkbenchInput): Workbench {
       covered.map((o) => o.event),
     ),
     total,
+    size: contextSize(events, input.tools),
     prefixTokens: keep === undefined ? undefined : prefixTokens,
     broken,
     lastRequest,
@@ -286,7 +316,10 @@ function describe(
       return {
         sign: r.edited ? G.edited : "·",
         role: "system",
-        text: r.sections.length > 0 ? r.sections.join(" · ") : firstLine(r.row.message.content, 70),
+        text:
+          r.sections.length > 0
+            ? r.sections.join(" · ")
+            : firstLine(contentText(r.row.message.content, { images: true }), 70),
         faint: false,
         ...(r.edited && { gold: true }),
       };
@@ -302,14 +335,19 @@ function describe(
       return {
         sign: G.compact,
         role: "",
-        text: `#${r.from}–#${r.upTo - 1}  ${r.count} message${r.count === 1 ? "" : "s"} · ${fmtTok(r.tok)} → summary · Enter shows them`,
+        text: (() => {
+          const event = events[r.compaction];
+          return event?.type === "compaction" && event.native
+            ? `Native window · ${event.native.output.length} items · size unknown · Enter inspect`
+            : `${r.count} earlier message${r.count === 1 ? "" : "s"} · ${fmtTok(r.tok)} → summary · Enter shows them`;
+        })(),
         faint: true,
       };
     case "dropped":
       return {
         sign: "–",
         role: r.role,
-        text: `dropped${r.by !== undefined ? ` by #${r.by}` : ""} · was ${fmtTok(r.tok)} tok`,
+        text: `excluded from input · was ${fmtTok(r.tok)} tok`,
         faint: true,
       };
     case "prefix":
@@ -322,7 +360,7 @@ function describe(
         return {
           sign: G.compact,
           role: "summary",
-          text: summaryPreview(m.content),
+          text: summaryPreview(contentText(m.content, { images: true })),
           faint: false,
           gold: true,
         };
@@ -345,12 +383,12 @@ function describe(
             faint: true,
           };
         }
-        const lines = m.content.split("\n").length;
+        const lines = contentText(m.content, { images: true }).split("\n").length;
         return {
           sign: edited ? G.edited : G.body,
           role: "result",
           text: m.isError
-            ? `${G.err} ${m.name} · ${firstLine(m.content, 60)}`
+            ? `${G.err} ${m.name} · ${firstLine(contentText(m.content, { images: true }), 60)}`
             : `${m.name} · ${lines} line${lines === 1 ? "" : "s"}`,
           faint: false,
           ...(edited && { gold: true }),
@@ -359,7 +397,7 @@ function describe(
       if (m.role === "assistant") {
         const calls = m.toolCalls.map((t) => t.name).join(" ");
         const text = m.content
-          ? `${firstLine(m.content, 60)}${calls ? `  ${G.call} ${calls}` : ""}`
+          ? `${firstLine(contentText(m.content, { images: true }), 60)}${calls ? `  ${G.call} ${calls}` : ""}`
           : `${G.call} ${calls}`;
         return {
           sign: edited ? G.edited : m.content ? " " : G.call,
@@ -381,12 +419,12 @@ function describe(
 }
 
 const BAR = 10;
-const FIXED_WIDTH = 2 + 2 + 6 + 11 + 1 + 6 + 2 + BAR;
+const FIXED_WIDTH = 2 + 2 + 11 + 1 + 6 + 2 + BAR;
 
 /** 表头与内容共用列宽,窄屏仍能看见数字的含义。 */
 export function workbenchHeader(width: number): string {
   const previewWidth = Math.max(10, width - FIXED_WIDTH);
-  return `    ${"Event".padEnd(6)}${"Content".padEnd(11 + previewWidth + 1)}${"≈tok".padStart(5)}  Relative`;
+  return `    ${"Content".padEnd(11 + previewWidth + 1)}${"≈tok".padStart(5)}  Relative`;
 }
 
 /** 摘要的预览:跳过开头的方括号提示行,取正文第一行。 */
@@ -398,7 +436,7 @@ function summaryPreview(content: string): string {
   return line ? firstLine(line, 80) : firstLine(content, 80);
 }
 
-/** 一行:光标、记号、事件号、角色、预览、token、尺。prefix 行是一条线。 */
+/** 默认行展示内容与占用;事件引用只供操作定位和显式诊断。 */
 export function workbenchLine(
   events: readonly AgentEvent[],
   r: WorkbenchRow,
@@ -406,15 +444,12 @@ export function workbenchLine(
 ): string {
   const { selected, width } = opts;
   if (r.kind === "records") {
-    const range = r.upTo === r.from + 1 ? `#${r.from}` : `#${r.from}–#${r.upTo - 1}`;
     const count = r.upTo - r.from;
-    const text = `⋯ ${range} · ${count} log record${count === 1 ? "" : "s"} · Enter inspect`;
+    const text = `⋯ ${count} log record${count === 1 ? "" : "s"} · Enter inspect`;
     return `${selected ? selectedText(G.cursor) : " "}   ${(selected ? selectedText : c.faint)(truncateToWidth(text, width - 4, "…"))}`;
   }
   if (r.kind === "prefix") {
-    const text = r.broken
-      ? `same prefix through ${r.through === undefined ? "nothing" : `#${r.through}`} · text ≈${fmtTok(r.tok)}${r.reason ? ` · ${r.reason} changes text below` : ""}`
-      : `same prefix through #${r.through ?? 0} vs previous input · text ≈${fmtTok(r.tok)}`;
+    const text = `${r.through === undefined ? "no unchanged text prefix" : "same text prefix above"} · ≈${fmtTok(r.tok)} text tok${r.broken && r.reason ? ` · ${r.reason} changes text below` : ""}`;
     const side = Math.max(2, Math.floor((width - text.length - 2) / 2));
     const line = `${"┈".repeat(side)} ${text} ${"┈".repeat(Math.max(2, width - side - text.length - 2))}`;
     return (r.broken ? c.jin : c.faint)(truncateToWidth(line, width, "…"));
@@ -428,14 +463,8 @@ export function workbenchLine(
       : "▮".repeat(
           Math.min(BAR, Math.max(1, Math.round((r.tok / Math.max(1, opts.maxTok)) * BAR))),
         );
-  const num =
-    r.kind === "message" || r.kind === "system"
-      ? `#${r.row.event}`
-      : r.kind === "dropped"
-        ? `#${r.event}`
-        : "";
   const previewWidth = Math.max(10, width - FIXED_WIDTH);
-  const body = `${num.padEnd(5)} ${d.role.padEnd(10)} ${truncateToWidth(d.text, previewWidth, "…", true)} ${tok.padStart(5)}  ${bar}`;
+  const body = `${d.role.padEnd(10)} ${truncateToWidth(d.text, previewWidth, "…", true)} ${tok.padStart(5)}  ${bar}`;
   const sign = d.gold ? c.jin(d.sign) : d.faint ? c.faint(d.sign) : c.soft(d.sign);
   const tone = selected ? selectedText(body) : d.faint ? c.faint(body) : c.soft(body);
   return `${cursor} ${sign.padEnd(1)} ${tone}`;
@@ -458,22 +487,22 @@ export function previewLines(
   const out: string[] = [];
   switch (r.kind) {
     case "records":
-      out.push(head(`Events #${r.from}–#${r.upTo - 1}`, "log records · not in current input"));
+      out.push(head("Log records", "not in current input · Enter inspects originals"));
       for (let i = r.from; i < Math.min(r.upTo, r.from + opts.lines); i++)
-        out.push(c.soft(`  #${i} ${eventSummary(events, i).text}`));
+        out.push(c.soft(`  ${eventSummary(events, i).text}`));
       break;
     case "system": {
       const secs = r.sections.length;
       out.push(
         head(
-          `#${r.row.event} system`,
+          "system",
           `${secs > 0 ? `${secs} section${secs === 1 ? "" : "s"} · ` : ""}≈${r.tok} tok${r.edited ? ` · ${c.jin("edited")}` : ""} · Enter shows the sections${secs > 0 ? " and flips one for this session" : ""}`,
         ),
       );
       const difference = wb.comparison?.text.first;
       if (difference && r.row.message.role === "system" && difference.message === r.row.i - 1)
         out.push(c.jin(`  System text: ${textDifferenceLabel(difference)}`));
-      out.push(...body(r.row.message.content));
+      out.push(...body(contentText(r.row.message.content, { images: true })));
       break;
     }
     case "tools":
@@ -485,23 +514,21 @@ export function previewLines(
       );
       out.push(...body(r.names.join("  ")));
       break;
-    case "covered":
+    case "covered": {
+      const event = events[r.compaction];
       out.push(
         head(
-          `#${r.from}–#${r.upTo - 1}`,
-          `${r.count} messages · ≈${fmtTok(r.tok)} tok replaced by the summary #${r.summary} · originals kept · Enter shows them`,
+          "Earlier context",
+          `${r.count} messages · ≈${fmtTok(r.tok)} tok replaced by ${event?.type === "compaction" && event.native ? "native compaction" : "summary"} · originals kept · Enter shows them`,
         ),
       );
       break;
+    }
     case "dropped": {
       const e = events[r.event];
-      out.push(
-        head(
-          `#${r.event} ${r.role}`,
-          `dropped${r.by !== undefined ? ` by event #${r.by}` : ""} · was ${r.tok} tok · the original stays in the event`,
-        ),
-      );
+      out.push(head(r.role, `excluded from input · was ${r.tok} tok · original text kept`));
       if (e?.type === "user/message" || e?.type === "assistant/message") out.push(...body(e.text));
+      else if (e?.type === "context/branch") out.push(...body(e.summary));
       break;
     }
     case "message": {
@@ -515,9 +542,11 @@ export function previewLines(
             ? estimateTokens(src.text)
             : src?.type === "user/message"
               ? estimateTokens(src.text)
-              : src?.type === "tool/result"
-                ? estimateTokens(src.content)
-                : 0;
+              : src?.type === "context/branch"
+                ? estimateTokens(src.summary)
+                : src?.type === "tool/result"
+                  ? estimateTokens(contentText(src.content))
+                  : 0;
         meta.push(
           c.jin(
             `${edits.map((s) => s.replace("edited:", "edited ")).join(" ")} · original ${orig} tok`,
@@ -531,15 +560,7 @@ export function previewLines(
         meta.push("placeholder · the original stays in the event");
       if (r.row.event > wb.lastRequest) meta.push("not sent yet");
       meta.push(`≈${r.tok} tok`);
-      meta.push(
-        r.row.wire === undefined
-          ? "position unknown"
-          : r.row.wire < 0
-            ? "top-level field"
-            : `projected messages[${r.row.wire}]`,
-      );
-      if (src) meta.push(`from event ${src.type}`);
-      out.push(head(`#${r.row.event} ${roleOf(m)}`, meta.join(" · ")));
+      out.push(head(roleOf(m), meta.join(" · ")));
       if (m.role === "assistant" && !m.content && m.toolCalls.length > 0)
         out.push(
           ...m.toolCalls.map((t) =>
@@ -548,7 +569,7 @@ export function previewLines(
             ),
           ),
         );
-      else out.push(...body(m.content));
+      else out.push(...body(contentText(m.content, { images: true })));
       if (m.role === "assistant" && m.content && m.toolCalls.length > 0)
         out.push(c.soft(`  ${G.call} ${m.toolCalls.map((t) => t.name).join("  ")}`));
       break;
@@ -567,10 +588,19 @@ export function coveredLines(
 ): string[] {
   const out: string[] = [
     c.faint(
-      `${r.count} effective messages (≈${fmtTok(r.tok)} text tok) were replaced by summary #${r.summary}. Raw originals remain in Events; Ctrl+R → compactions compares input and summary.`,
+      `${r.count} effective messages (≈${fmtTok(r.tok)} text tok) were replaced by compaction #${r.compaction}. Raw originals remain in Events; Ctrl+R → compactions compares input and summary.`,
     ),
     "",
   ];
-  out.push(...compactionSourceLines(compactionChanges(events, r.summary).covered));
+  const event = events[r.compaction];
+  if (event?.type === "compaction" && event.native)
+    out.push(
+      c.jin("Native window · complete canonical replacement; token size unknown"),
+      ...JSON.stringify(event.native, null, 2)
+        .split("\n")
+        .map((line) => c.ink(visibleSourceText(line))),
+      "",
+    );
+  out.push(...compactionSourceLines(compactionChanges(events, r.compaction).covered));
   return out;
 }

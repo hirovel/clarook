@@ -1,4 +1,5 @@
 import type { AgentEvent } from "./events.js";
+import { history } from "./history.js";
 
 /** 段身份与正文一起入日志;渲染出的全文不再反过来承担来源身份。 */
 export type SystemSection = {
@@ -34,9 +35,8 @@ export function systemAt(
 ): SystemPrompt | undefined {
   let target = -1;
   let prompt: SystemPrompt | undefined;
-  for (let i = 0; i < Math.min(upTo, events.length); i++) {
-    const event = events[i];
-    if (event?.type === "session/start" && target < 0) {
+  for (const [i, event] of history(events, upTo).entries()) {
+    if (event.type === "session/start" && target < 0) {
       target = i;
       prompt = event.system;
     } else if (

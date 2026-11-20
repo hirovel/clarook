@@ -335,6 +335,7 @@ export class SessionSetupReview implements Component {
       );
     }),
     {
+      target: "preset",
       key: "extensions",
       group: "tools",
       type: "list",
@@ -343,8 +344,9 @@ export class SessionSetupReview implements Component {
       note: "Extension module paths",
     },
     {
+      target: "preset",
       key: "approval",
-      group: "strategy",
+      group: "execution",
       type: "text",
       builtin: {},
       scope: "now",

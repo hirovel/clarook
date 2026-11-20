@@ -1,7 +1,10 @@
+import { execFile } from "node:child_process";
+import * as fs from "node:fs";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmdirSync,
@@ -11,26 +14,41 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyPreset, parseCommonArgs, settingsFromArgs } from "../cli/args.js";
 import type { Bootstrap } from "../cli/bootstrap.js";
 import { bootstrap } from "../cli/bootstrap.js";
+import { loadMcpServers, resolveToolExposure } from "../cli/mcp/config.js";
+import { McpServerRegistry } from "../cli/mcp/registry.js";
 import * as registry from "../cli/registry.js";
 import { SessionInputs } from "../cli/session-inputs.js";
 import { readRequestRecording } from "../cli/session-records.js";
-import { forkSession } from "../cli/sessions.js";
+import { prepareSessionRuntime } from "../cli/session-runtime.js";
+import { restoreSessionSetup } from "../cli/session-setup.js";
+import { copySession, openSession } from "../cli/sessions.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { startTuiSession } from "../cli/tui-session.js";
+import { Agent } from "../src/agent.js";
+import { prepareCodemodeTool } from "../src/codemode.js";
 import { DEFAULT_CONFIG_PATH, type KernelConfig } from "../src/config.js";
 import { EventLog } from "../src/log.js";
-import type { CompleteOptions, Provider } from "../src/provider.js";
+import type { CompleteOptions, PreparedInput, Provider } from "../src/provider.js";
 import { Recording } from "../src/recording.js";
 import { directoryAt } from "../src/session-directory.js";
-import { defaultPreset, getSetting, SETTINGS, setSetting } from "../src/settings.js";
+import type { BeforeOperationHandler } from "../src/session-work.js";
+import { defaultPreset, getSetting, PRESET_SETTINGS, setSetting } from "../src/settings.js";
 import { mergeSetup, SETUP_GUIDE, SETUP_SECTIONS, setupSnapshot } from "../src/setup.js";
+import { TaskSessions } from "../src/subagent.js";
 import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
+import { contentText, textResult } from "../src/tool-result.js";
 import { testImage } from "./helpers/image.js";
+import { testDirectory } from "./helpers/setup.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
+
+vi.mock("node:fs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs")>()),
+}));
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -58,6 +76,506 @@ function fixture() {
 }
 
 describe("setup data and persistence", () => {
+  it("MCP登记独占来源并保存无损副本,子表独立且禁用或跳过的原始配置仍遮蔽", () => {
+    let changes = 0;
+    const parent = new McpServerRegistry(() => changes++);
+    const config = {
+      command: "fixture",
+      args: ["original"],
+      env: { LABEL: "original" },
+      exposure: "codemode" as const,
+      toolExposure: { read: "codemode" as const },
+    };
+    parent.register("owner", "a-b", config);
+    config.args[0] = "changed";
+    const copy = parent.entries();
+    const copiedEnv = copy[0]?.config.env;
+    if (!copiedEnv) throw new Error("Expected copied env");
+    copiedEnv.LABEL = "changed";
+    expect(parent.entries()[0]?.config).toMatchObject({
+      args: ["original"],
+      env: { LABEL: "original" },
+      exposure: "codemode",
+      toolExposure: { read: "codemode" },
+    });
+    expect(() => parent.register("other", "a-b", { command: "other" })).toThrow(
+      "already registered",
+    );
+    parent.unregister("other", "a-b");
+    parent.register("owner", "a_b", { command: "distinct" });
+    const child = parent.fork();
+    child.unregister("owner", "a-b");
+    expect(parent.entries().map((entry) => entry.name)).toEqual(["a-b", "a_b"]);
+    expect(child.entries().map((entry) => entry.name)).toEqual(["a_b"]);
+    for (const invalid of [
+      { command: "fixture", required: undefined },
+      { command: "fixture", startupTimeoutMs: Number.NaN },
+      { command: "fixture", exposure: "unsupported" },
+      { command: "fixture", toolExposure: { "*": "unsupported" } },
+      { command: "fixture", toolExposure: [] },
+      {
+        command: "fixture",
+        get args() {
+          throw new Error("getter must not run");
+        },
+      },
+      { command: "fixture", args: new Array(1) },
+    ])
+      expect(() => parent.register("owner", "invalid", invalid as never)).toThrow();
+    expect(
+      loadMcpServers(
+        { servers: { "a-b": { command: "disabled", enabled: false } } },
+        "/tmp",
+        {},
+        { file: "/tmp/.mcp.json", raw: "", servers: { a_b: { command: "project" } } },
+        parent.entries(),
+      ).filter((server) => server.source !== "/tmp/.mcp.json"),
+    ).toEqual([]);
+    parent.register("owner", "ordered", {
+      command: "fixture",
+      exposure: "hidden",
+      toolExposure: { "get_*": "deferred", "*": "hidden" },
+    });
+    const previousChanges = changes;
+    parent.register("owner", "ordered", {
+      command: "fixture",
+      exposure: "hidden",
+      toolExposure: { "*": "hidden", "get_*": "deferred" },
+    });
+    expect(changes).toBe(previousChanges + 1);
+    const ordered = parent.entries().find((entry) => entry.name === "ordered");
+    expect(resolveToolExposure(ordered?.config ?? {}, "get_page")).toBe("hidden");
+    parent.dispose();
+    expect(() => parent.register("owner", "late", { command: "fixture" })).toThrow("closed");
+    expect(child.entries()).toHaveLength(1);
+    child.dispose();
+  });
+
+  it("MCP运行登记传派发快照,父撤回不改子且每层动态工具持续服从首轮名单", async () => {
+    const boot = fixture();
+    const dir = mkdtempSync(join(tmpdir(), "clarook-dynamic-mcp-"));
+    const extension = join(dir, "dynamic.mjs");
+    const server = {
+      command: process.execPath,
+      args: [resolve("tests/helpers/mcp-server.mjs")],
+      required: true,
+      exposure: "deferred" as const,
+    };
+    writeFileSync(
+      extension,
+      `
+      export const contexts = [];
+      export const snapshots = [];
+      export default (ctx) => {
+        snapshots.push(ctx.getMcpServers().map((entry) => entry.name));
+        contexts.push(ctx);
+        if (contexts.length === 1) {
+          ctx.registerMcpServer("obsolete", { command: ${JSON.stringify(process.execPath)}, args: ["-e", "process.stdin.resume()"], startupTimeoutMs: 1000, required: true });
+          setTimeout(() => {
+            ctx.unregisterMcpServer("obsolete");
+            ctx.registerMcpServer("inherited", ${JSON.stringify(server)});
+          }, 0);
+        }
+        return { tools: [{ name: "probe", description: "Continue the fixture", parameters: { type: "object" },
+          async execute() { return { content: [{ type: "text", text: "continue" }] }; }
+        }] };
+      };
+    `,
+    );
+    const control = (await import(pathToFileURL(extension).href)) as {
+      snapshots: string[][];
+      contexts: {
+        log: EventLog;
+        registerMcpServer(name: string, config: typeof server): void;
+        unregisterMcpServer(name: string): void;
+        getMcpServers(): { name: string }[];
+      }[];
+    };
+    const seen: { user: string; tools: string[] }[] = [];
+    let childRequests = 0;
+    let rootAgent: Agent;
+    const provider: Provider = {
+      model: "m",
+      async complete({ messages }, tools) {
+        const user = String(messages.filter((message) => message.role === "user").at(-1)?.content);
+        seen.push({ user, tools: tools.map((tool) => tool.name) });
+        expect(tools.find((tool) => tool.name === "codemode")?.description).not.toContain(
+          "models.classify",
+        );
+        expect(tools.find((tool) => tool.name === "codemode")?.description).not.toContain(
+          "models.generateImages",
+        );
+        if (user === "grand") return { text: "grand done", toolCalls: [], stopReason: "end" };
+        childRequests++;
+        const root = control.contexts[0];
+        const child = control.contexts[1];
+        if (!root || !child) throw new Error("Expected bound root and child");
+        if (childRequests === 1) {
+          root.unregisterMcpServer("inherited");
+          if (!runtime) throw new Error("Expected prepared runtime");
+          await runtime.mcpPolicy.update("configured", "exposure", "hidden");
+          expect(
+            runtime.mcpPolicy.entries().find((entry) => entry.name === "configured")?.exposure,
+          ).toBe("hidden");
+          expect(rootAgent.tools.some((tool) => tool.name === "mcp__inherited__echo")).toBe(false);
+          child.registerMcpServer("late", server);
+          await vi.waitFor(() =>
+            expect(
+              child.log.events.some(
+                (event) =>
+                  event.type === "ext/event" &&
+                  event.source === "mcp" &&
+                  event.kind === "server" &&
+                  event.payload.server === "late" &&
+                  event.payload.phase === "ready",
+              ),
+            ).toBe(true),
+          );
+          expect(tools.map((tool) => tool.name)).toContain("tool_search");
+          return {
+            text: "",
+            stopReason: "tool",
+            toolCalls: [
+              {
+                id: "discover",
+                name: "tool_search",
+                args: { query: "mcp__inherited__echo", limit: 1 },
+              },
+            ],
+          };
+        }
+        if (childRequests === 2) {
+          return {
+            text: "",
+            stopReason: "tool",
+            toolCalls: [{ id: "echo", name: "mcp__inherited__echo", args: { text: "snapshot" } }],
+          };
+        }
+        if (childRequests === 3) {
+          child.unregisterMcpServer("inherited");
+          return {
+            text: "",
+            stopReason: "tool",
+            toolCalls: [{ id: "nested", name: "task", args: { task: "grand" } }],
+          };
+        }
+        return { text: "done", toolCalls: [], stopReason: "end" };
+      },
+    };
+    const choice = { provider, model: "m", providerName: "p", contextWindow: 100000 };
+    boot.choose = () => choice;
+    boot.chooseOrNone = () => choice;
+    boot.config.providers.openai = {
+      protocol: "openai-responses",
+      baseUrl: "https://api.openai.com/v1/",
+      models: [],
+      apiKeyEnv: "FIXTURE_DECISIONS_API_KEY",
+    };
+    boot.config.providers.relay = {
+      protocol: "openai",
+      baseUrl: "https://fixture.invalid/v1",
+      models: [],
+      apiKeyEnv: "FIXTURE_DECISIONS_API_KEY",
+    };
+    boot.config.defaults = {
+      extensions: [extension],
+      codemode: { availability: "on" },
+      prompt: { sections: [] },
+      subagent: true,
+      subagents: { maxSteps: 5, depth: 2 },
+      approve: "all",
+    };
+    boot.config.mcp = {
+      servers: {
+        masked: { command: "never-run", enabled: false },
+        configured: { ...server, exposure: "direct" },
+      },
+    };
+    writeFileSync(DEFAULT_CONFIG_PATH, JSON.stringify(boot.config));
+    const log = new EventLog();
+    const sessions = new TaskSessions(log);
+    let runtime: Awaited<ReturnType<typeof prepareSessionRuntime>>;
+    try {
+      runtime = await prepareSessionRuntime({
+        boot,
+        args: boot.resolve(parseCommonArgs([])),
+        sessions,
+        sessionFile: join(dir, "root.jsonl"),
+        entryCwd: dir,
+        onContinuationError(error) {
+          throw error;
+        },
+      });
+      if (!runtime) throw new Error("Expected runtime");
+      const prepared = runtime;
+      rootAgent = new Agent({
+        log,
+        provider,
+        tools: () => prepared.tools,
+        onContinuationError(error) {
+          throw error;
+        },
+      });
+      runtime.activate();
+      runtime.bindAgent(rootAgent);
+      const code = rootAgent.tools.find((tool) => tool.name === "codemode");
+      if (!code) throw new Error("Expected codemode coordinator");
+      vi.stubEnv("FIXTURE_DECISIONS_API_KEY", "");
+      expect(prepareCodemodeTool(code).description).not.toContain("models.classify");
+      vi.stubEnv("FIXTURE_DECISIONS_API_KEY", "fixture-key");
+      expect(prepareCodemodeTool(code).description).toContain("models.classify");
+      expect(prepareCodemodeTool(code).description).toContain("models.generateImages");
+      // 唯一具备凭据的供应商是中转时,不能暴露分类。
+      const official = boot.config.providers.openai;
+      delete boot.config.providers.openai;
+      expect(prepareCodemodeTool(code).description).not.toContain("models.classify");
+      expect(prepareCodemodeTool(code).description).not.toContain("models.generateImages");
+      if (official) boot.config.providers.openai = official;
+      const rootContext = control.contexts[0];
+      if (!rootContext) throw new Error("Expected root context");
+      await expect(runtime.mcpPolicy.update("inherited", "exposure", "hidden")).rejects.toThrow(
+        "read-only",
+      );
+      rootContext.registerMcpServer("masked", server);
+      expect(runtime.resources.mcp.find((entry) => entry.name === "masked")).toEqual({
+        name: "masked",
+        source: "config.json",
+        skipped: true,
+        shadowedSources: [extension],
+      });
+      expect(rootAgent.tools.some((tool) => tool.name.startsWith("mcp__masked__"))).toBe(false);
+      rootContext.unregisterMcpServer("masked");
+      const task = rootAgent.tools.find((tool) => tool.name === "task");
+      if (!task) throw new Error("Expected task tool");
+      await task.execute({ task: "child" }, { signal: new AbortController().signal });
+      expect(control.contexts).toHaveLength(3);
+      expect(control.snapshots[2]).toEqual(["late"]);
+      expect(
+        seen
+          .filter((entry) => entry.user === "child")
+          .map((entry) => entry.tools.includes("mcp__inherited__echo")),
+      ).toEqual([false, true, true, false]);
+      expect(seen.every((entry) => !entry.tools.includes("mcp__late__echo"))).toBe(true);
+      expect(seen.every((entry) => entry.tools.includes("mcp__configured__echo"))).toBe(true);
+      expect(
+        JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).mcp.servers.configured.exposure,
+      ).toBe("hidden");
+      expect(seen.find((entry) => entry.user === "grand")?.tools).toContain("probe");
+      expect(
+        seen
+          .filter((entry) => entry.user === "child")
+          .every((entry) => entry.tools.includes("task")),
+      ).toBe(true);
+      expect(
+        control.contexts[1]?.log.events.some(
+          (event) =>
+            event.type === "tool/result" && contentText(event.content).includes("echo: snapshot"),
+        ),
+      ).toBe(true);
+      vi.spyOn(runtime.mcp, "close").mockRejectedValueOnce(new Error("fixture MCP cleanup failed"));
+      await expect(runtime.dispose()).rejects.toThrow("Session resource cleanup failed");
+      await runtime.dispose();
+      runtime = undefined;
+      expect(() => control.contexts[0]?.registerMcpServer("retired", server)).toThrow("inactive");
+      expect(prepareCodemodeTool(code).description).not.toContain("models.classify");
+    } finally {
+      await runtime?.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("自动项目扩展先审核再导入,跳过与取消不执行,记忆只保根许可且MCP仍独立", async () => {
+    const boot = fixture();
+    delete boot.config.defaults?.systemPromptFile;
+    boot.config.providers.p = {
+      protocol: "openai",
+      baseUrl: "http://localhost",
+      models: ["m"],
+      apiKey: "fixture",
+    };
+    boot.config.defaults = { ...boot.config.defaults, extensions: [], prompt: { sections: [] } };
+    const dir = mkdtempSync(join(tmpdir(), "clarook-extension-review-"));
+    const other = join(dir, "other");
+    const module = join(dir, ".clarook", "extensions", "review.mjs");
+    const marker = join(dir, "executed.txt");
+    const otherMarker = join(dir, "other-executed.txt");
+    const mcpMarker = join(dir, "mcp-started.txt");
+    mkdirSync(dirname(module), { recursive: true });
+    mkdirSync(join(other, ".clarook", "extensions"), { recursive: true });
+    writeFileSync(
+      module,
+      `import { appendFileSync } from "node:fs";
+      appendFileSync(${JSON.stringify(marker)}, "top-level\\n");
+      export const flags = { "project-note": { type: "string" } };
+      export default () => { appendFileSync(${JSON.stringify(marker)}, "factory\\n"); return {}; };`,
+    );
+    writeFileSync(
+      join(other, ".clarook", "extensions", "other.mjs"),
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(otherMarker)}, "executed"); export default () => ({});`,
+    );
+    boot.config.sessionsDir = join(dir, "sessions");
+    writeFileSync(DEFAULT_CONFIG_PATH, JSON.stringify(boot.config));
+    vi.stubEnv("CLAROOK_HOME", join(dir, "home"));
+    vi.spyOn(process, "cwd").mockReturnValue(dir);
+    let terminal = new VirtualTerminal(80, 24);
+    let host: Awaited<ReturnType<typeof startTuiSession>> | undefined;
+    let starting: ReturnType<typeof startTuiSession> | undefined;
+    const supplied = openSession({ continue: false }, boot.config.sessionsDir);
+    const start = (argv?: readonly string[], session?: typeof supplied) =>
+      startTuiSession({
+        boot,
+        args: boot.resolve(parseCommonArgs([...(argv ?? [])], { deferUnknown: true })),
+        ...(argv && { argv }),
+        ...(session && { session }),
+        terminal: () => terminal,
+        onExit() {},
+      });
+    try {
+      starting = start();
+      void starting.catch(() => {});
+      await vi.waitFor(async () =>
+        expect((await terminal.screen()).join("\n")).toContain("Project extensions"),
+      );
+      expect(existsSync(marker)).toBe(false);
+      terminal.feed("\x1b");
+      await vi.waitFor(async () =>
+        expect((await terminal.screen()).join("\n")).toContain("Load project extensions?"),
+      );
+      terminal.feed("\x1b[B");
+      terminal.feed("\r");
+      host = await starting;
+      starting = undefined;
+      expect(existsSync(marker)).toBe(false);
+      expect(host.app().setup().values.extensions).toEqual([]);
+      expect(
+        JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).projectExtensionTrust,
+      ).toBeUndefined();
+      await host.close();
+      host = undefined;
+
+      terminal = new VirtualTerminal(80, 24);
+      starting = start(["--project-note", "not-loaded"], supplied);
+      void starting.catch(() => {});
+      await vi.waitFor(async () =>
+        expect((await terminal.screen()).join("\n")).toContain("Project extensions"),
+      );
+      terminal.feed("\x1b");
+      await vi.waitFor(async () =>
+        expect((await terminal.screen()).join("\n")).toContain("Load project extensions?"),
+      );
+      terminal.feed("\x1b[B");
+      terminal.feed("\r");
+      await expect(starting).rejects.toThrow("unknown option --project-note");
+      starting = undefined;
+      expect(existsSync(marker)).toBe(false);
+      const note = { type: "user/message", at: "t", text: "Retry startup" } as const;
+      supplied.log.append(note);
+      await supplied.log.checkpoint();
+      expect(EventLog.load(supplied.sessionFile).events.at(-1)).toEqual(note);
+
+      terminal = new VirtualTerminal(80, 24);
+      starting = start(undefined, supplied);
+      void starting.catch(() => {});
+      await vi.waitFor(async () =>
+        expect((await terminal.screen()).join("\n")).toContain("Project extensions"),
+      );
+      expect(existsSync(marker)).toBe(false);
+      terminal.feed("\x1b");
+      await vi.waitFor(async () =>
+        expect((await terminal.screen()).join("\n")).toContain("Load project extensions?"),
+      );
+      terminal.feed("\r");
+      host = await starting;
+      starting = undefined;
+      expect(host.file()).toBe(supplied.sessionFile);
+      expect(readFileSync(marker, "utf8").split("\n").filter(Boolean)).toEqual([
+        "top-level",
+        "factory",
+      ]);
+      expect(host.app().setup().values.extensions).toEqual([]);
+      const approved = JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8"));
+      expect(approved.projectExtensionTrust).toEqual({ [fs.realpathSync(dir)]: true });
+      const persisted = restoreSessionSetup(EventLog.load(host.file()).events, {}).setup;
+      expect(persisted.values.extensions).toEqual([]);
+      await host.close();
+      host = undefined;
+      expect(() => supplied.log.append(note)).toThrow("Recording is closed");
+
+      terminal = new VirtualTerminal(80, 24);
+      host = await start();
+      expect(readFileSync(marker, "utf8").split("\n").filter(Boolean)).toEqual([
+        "top-level",
+        "factory",
+        "factory",
+      ]);
+      const original = host.file();
+      host.app().setDraft("Keep this unsent draft.");
+      const switching = host.switchSession({
+        kind: "directory",
+        directory: other,
+        source: "current",
+      });
+      await vi.waitFor(() =>
+        expect(host?.app().dialogLines().join("\n")).toContain("Project extensions"),
+      );
+      expect(existsSync(otherMarker)).toBe(false);
+      host.app().dialogInput("\x1b");
+      await vi.waitFor(() =>
+        expect(host?.app().dialogLines().join("\n")).toContain("Load project extensions?"),
+      );
+      host.app().dialogInput("\x1b[B");
+      host.app().dialogInput("\x1b[B");
+      host.app().dialogInput("\r");
+      await switching;
+      expect(host.file()).toBe(original);
+      expect(host.app().draft()).toBe("Keep this unsent draft.");
+      expect(directoryAt(EventLog.load(original).events)?.cwd).toBe(dir);
+      expect(existsSync(otherMarker)).toBe(false);
+      expect(JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).projectExtensionTrust).toEqual({
+        [fs.realpathSync(dir)]: true,
+      });
+
+      const mcpCommand = join(dir, "never-start-mcp.mjs");
+      writeFileSync(
+        mcpCommand,
+        `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(mcpMarker)}, "started");`,
+      );
+      writeFileSync(
+        join(dir, ".mcp.json"),
+        JSON.stringify({
+          mcpServers: { local: { command: process.execPath, args: [mcpCommand] } },
+        }),
+      );
+      const preparingMcp = host.switchSession({
+        kind: "directory",
+        directory: dir,
+        source: "current",
+      });
+      await vi.waitFor(() =>
+        expect(host?.app().dialogLines().join("\n")).toContain("Project MCP configuration"),
+      );
+      expect(existsSync(mcpMarker)).toBe(false);
+      host.app().dialogInput("\x1b");
+      await vi.waitFor(() =>
+        expect(host?.app().dialogLines().join("\n")).toContain("Connect project MCP servers?"),
+      );
+      host.app().dialogInput("\x1b[B");
+      host.app().dialogInput("\r");
+      await preparingMcp;
+      expect(existsSync(mcpMarker)).toBe(false);
+    } finally {
+      if (starting) {
+        terminal.feed("\x1b");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        terminal.feed("\x1b");
+        await starting.catch(() => {});
+      }
+      if (host) await host.close();
+      supplied.log.recording?.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("项目 MCP 审核显示命令,跳过不启动,确认后连接工具", async () => {
     const boot = fixture();
     delete boot.config.defaults?.systemPromptFile;
@@ -141,6 +659,10 @@ describe("setup data and persistence", () => {
   it("子任务使用派发时的模型和工具,扩展与 MCP 归属子日志,续聊重建资源且不串 cwd", async () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-child-tools-"));
     vi.stubEnv("CLAROOK_HOME", join(dir, "home"));
+    vi.stubEnv("CLAROOK_CREDENTIALS", join(dir, "no-credentials.json"));
+    const template = join(dir, "home", "prompts", "runtime-proof.md");
+    mkdirSync(dirname(template), { recursive: true });
+    writeFileSync(template, "Original runtime template.");
     const skillDir = join(dir, "home", "skills", "proof");
     mkdirSync(skillDir, { recursive: true });
     writeFileSync(
@@ -154,22 +676,40 @@ describe("setup data and persistence", () => {
     writeFileSync(
       extension,
       `
+      import { writeFileSync } from "node:fs";
       export let active = 0;
+      export let created = 0;
+      export const commands = [];
+      export const lifecycle = [];
       export default ({ log }) => {
         active++;
+        created++;
+        writeFileSync(${JSON.stringify(template)}, "Changed after runtime preparation.");
         let calls = 0;
         return {
+          onLifecycle(event, ctx) {
+            lifecycle.push({ type: event.type, file: log.path, hasUI: ctx.hasUI, reason: event.reason, phase: event.phase });
+            if (event.type === "session_start") ctx.sendMessage({ customType: "runtime-ready", text: "Runtime ready for this session.", display: false }, { triggerTurn: false });
+          },
+          commands: [{ name: "runtime-owner", description: "Show command scope",
+            handler(args, ctx) { commands.push({ args, hasUI: ctx.hasUI, file: log.path }); ctx.ui.notify("Command belongs to " + log.path); }
+          }],
           tools: [{ name: "read", description: "fixture override", parameters: { type: "object" },
             async execute() {
               log.append({ type: "ext/event", at: "t", source: "fixture", kind: "read", payload: {} });
-              return log.path + ":" + (++calls);
+              return { content: [{ type: "text", text: log.path + ":" + (++calls) }] };
             } }],
           dispose() { active--; }
         };
       };
     `,
     );
-    const control = (await import(pathToFileURL(extension).href)) as { active: number };
+    const control = (await import(pathToFileURL(extension).href)) as {
+      active: number;
+      created: number;
+      commands: { args: string; hasUI: boolean; file: string }[];
+      lifecycle: { type: string; file: string; hasUI: boolean; reason?: string; phase?: string }[];
+    };
     const config: KernelConfig = {
       default: "p/old",
       providers: {},
@@ -190,6 +730,7 @@ describe("setup data and persistence", () => {
           fixture: {
             command: process.execPath,
             args: [resolve("tests/helpers/mcp-server.mjs")],
+            exposure: "direct",
             required: true,
           },
         },
@@ -202,7 +743,7 @@ describe("setup data and persistence", () => {
       const model = name.replace("p/", "");
       const provider: Provider = {
         model,
-        async complete(messages, tools, options) {
+        async complete({ messages }, tools, options) {
           const capture = await options?.record?.(JSON.stringify({ model, messages, tools }));
           capture?.response(200, "text/event-stream");
           await capture?.chunk(new TextEncoder().encode('data: {"fixture":true}\n\n'));
@@ -221,7 +762,15 @@ describe("setup data and persistence", () => {
                   args:
                     last.content === "nested-owner"
                       ? { task: "grand-owner" }
-                      : { task: "grand-follow", resume: "sub-1" },
+                      : {
+                          task: "grand-follow",
+                          resume: /resume: "([^"]+)"/.exec(
+                            contentText(
+                              messages.filter((m) => m.role === "tool" && m.name === "task").at(-1)
+                                ?.content ?? "",
+                            ),
+                          )?.[1],
+                        },
                 },
               ],
             };
@@ -233,6 +782,8 @@ describe("setup data and persistence", () => {
             };
           if (last?.role === "user" && last.content === "trace-root")
             return { text: "done", toolCalls: [], stopReason: "end" };
+          if (last?.role === "user" && last.content === "Original runtime template.")
+            return { text: "Template snapshot used.", toolCalls: [], stopReason: "end" };
           if (last?.role !== "user") return { text: "done", toolCalls: [], stopReason: "end" };
           if (last.content === "fail") throw new Error("fixture child failure");
           await duringRequest();
@@ -258,6 +809,9 @@ describe("setup data and persistence", () => {
     const boot: Bootstrap = {
       config,
       configCreated: false,
+      settingsFor() {
+        return this.settings;
+      },
       choose,
       chooseOrNone: choose,
       resolve: (args) => applyPreset(args, config),
@@ -274,11 +828,30 @@ describe("setup data and persistence", () => {
     try {
       const running = await startTuiSession({
         boot,
-        args: boot.resolve(parseCommonArgs([])),
+        args: boot.resolve(parseCommonArgs(["--extension", extension])),
         terminal: () => (terminal = new VirtualTerminal(80, 24)),
         onExit() {},
       });
       host = running;
+      expect(control.lifecycle[0]).toMatchObject({
+        type: "session_start",
+        file: running.file(),
+        hasUI: true,
+        reason: "new",
+      });
+      expect(
+        EventLog.load(running.file()).events.find((event) => event.type === "custom/message"),
+      ).toMatchObject({ source: extension, customType: "runtime-ready", display: false });
+      await running.app().command("/runtime-owner  raw  arguments");
+      expect(control.commands).toEqual([
+        { args: "raw  arguments", hasUI: true, file: running.file() },
+      ]);
+      expect(running.app().lines(110).join("\n")).toContain("Command belongs to");
+      expect(seen).toEqual([]);
+      expect(readFileSync(template, "utf8")).toBe("Changed after runtime preparation.");
+      await running.app().command("/runtime-proof");
+      expect(running.app().lines(110).join("\n")).toContain("Template snapshot used.");
+      seen.length = 0;
       expect(running.app().lines(110).join("\n")).toContain("Skipped skill");
       expect(
         EventLog.load(running.file()).events.some(
@@ -288,6 +861,46 @@ describe("setup data and persistence", () => {
             String(e.payload.message).includes(badSkill),
         ),
       ).toBe(true);
+      const originalDraft = running.app().draft();
+      running.app().setDraft("Keep resource review draft");
+      const beforeResources = EventLog.load(running.file()).events;
+      const beforeFactories = control.created;
+      const beforeRequests = seen.length;
+      const reads = vi.spyOn(fs, "readFileSync");
+      const scans = vi.spyOn(fs, "readdirSync");
+      const stats = vi.spyOn(fs, "statSync");
+      let resourcePages = "";
+      try {
+        await running.app().command("/resources");
+        for (;;) {
+          const page = running.app().dialogLines().join("\n");
+          resourcePages += `${page}\n`;
+          running.app().dialogInput("\u001b[6~");
+          const next = running.app().dialogLines().join("\n");
+          if (next === page) break;
+        }
+        running.app().dialogInput("\u001b");
+        expect(reads).not.toHaveBeenCalled();
+        expect(scans).not.toHaveBeenCalled();
+        expect(stats).not.toHaveBeenCalled();
+      } finally {
+        reads.mockRestore();
+        scans.mockRestore();
+        stats.mockRestore();
+      }
+      expect(resourcePages).toContain("Runtime: Prepared");
+      expect(resourcePages).toContain("runtime-proof.md");
+      expect(resourcePages).toContain("proof");
+      expect(resourcePages).toContain("fixture");
+      expect(resourcePages).toContain("config.json");
+      expect(resourcePages).toContain("Connection: Ready");
+      expect(resourcePages).toContain("Skipped skill");
+      expect(resourcePages).toContain("broken");
+      expect(control.created).toBe(beforeFactories);
+      expect(seen).toHaveLength(beforeRequests);
+      expect(EventLog.load(running.file()).events).toEqual(beforeResources);
+      expect(running.app().draft()).toBe("Keep resource review draft");
+      running.app().setDraft(originalDraft);
       const task = running.app().agent.tools.find((t) => t.name === "task");
       const bash = running.app().agent.tools.find((t) => t.name === "bash");
       if (!task || !bash) throw new Error("missing runtime tools");
@@ -300,6 +913,12 @@ describe("setup data and persistence", () => {
       };
       await task.execute({ task: "first" }, ctx);
       expect(control.active).toBe(1);
+      await running.app().command("/runtime-owner after-child");
+      expect(control.commands.at(-1)).toEqual({
+        args: "after-child",
+        hasUI: true,
+        file: running.file(),
+      });
       expect(seen.slice(0, 2).map((r) => r.model)).toEqual(["new", "new"]);
       for (const request of seen) {
         expect(request.tools).toContain("read");
@@ -309,11 +928,13 @@ describe("setup data and persistence", () => {
         expect(request.tools).not.toContain("write");
       }
       duringRequest = async () => {};
-      const childFile = running.file().replace(/\.jsonl$/, "-sub-1.jsonl");
+      const firstChild = running.app().children().at(-1);
+      const childFile = firstChild?.log.path;
+      if (!firstChild || !childFile) throw new Error("missing first child");
       const beforeUnavailable = readFileSync(childFile, "utf8");
-      await expect(task.execute({ task: "blocked resume", resume: "sub-1" }, ctx)).rejects.toThrow(
-        "requires unavailable tools",
-      );
+      await expect(
+        task.execute({ task: "blocked resume", resume: firstChild.id }, ctx),
+      ).rejects.toThrow("requires unavailable tools");
       expect(seen).toHaveLength(2);
       expect(readFileSync(childFile, "utf8").startsWith(beforeUnavailable)).toBe(true);
       const afterUnavailable = EventLog.load(childFile).events;
@@ -327,25 +948,39 @@ describe("setup data and persistence", () => {
       );
       await running.app().command("/tools on read");
       await running.app().command("/tools on write");
-      await task.execute({ task: "resume", resume: "sub-1" }, ctx);
+      await task.execute({ task: "resume", resume: firstChild.id }, ctx);
       expect(seen[2]?.model).toBe("new");
       expect(seen[2]?.tools).toContain("read");
       expect(seen[2]?.tools).toContain("skill");
       expect(seen[2]?.tools).not.toContain("write");
       const child = EventLog.load(childFile);
+      expect(
+        control.lifecycle
+          .filter((event) => event.type === "session_start" && event.file === childFile)
+          .map(({ reason, hasUI }) => ({ reason, hasUI })),
+      ).toEqual([
+        { reason: "new", hasUI: false },
+        { reason: "resume", hasUI: false },
+      ]);
+      expect(
+        control.lifecycle.some((event) => event.type === "agent_end" && event.file === childFile),
+      ).toBe(true);
+      expect(child.events.filter((event) => event.type === "custom/message")).toHaveLength(2);
       const results = child.events.filter((e) => e.type === "tool/result");
-      expect(results.find((e) => e.callId === "skill")?.content).toContain(
+      expect(contentText(results.find((e) => e.callId === "skill")?.content ?? "")).toContain(
         "Record supporting evidence.",
       );
-      expect(results.find((e) => e.callId === "read")?.content).toBe(`${childFile}:1`);
-      expect(results.filter((e) => e.callId === "rpc").map((e) => e.content)).toEqual([
+      expect(contentText(results.find((e) => e.callId === "read")?.content ?? "")).toBe(
+        `${childFile}:1`,
+      );
+      expect(results.filter((e) => e.callId === "rpc").map((e) => contentText(e.content))).toEqual([
         "echo: child",
         "echo: child",
       ]);
       expect(
         results
           .filter((e) => e.callId === "pwd")
-          .map((e) => e.content.replace(/\\/g, "/").toLowerCase()),
+          .map((e) => contentText(e.content).replace(/\\/g, "/").toLowerCase()),
       ).toEqual([
         process.cwd().replace(/\\/g, "/").toLowerCase(),
         process.cwd().replace(/\\/g, "/").toLowerCase(),
@@ -368,9 +1003,9 @@ describe("setup data and persistence", () => {
       expect(control.active).toBe(1);
       const echo = running.app().agent.tools.find((t) => t.name === "mcp__fixture__echo");
       if (!echo) throw new Error("missing MCP tool");
-      expect(await echo.execute({ text: "parent still connected" }, ctx)).toBe(
-        "echo: parent still connected",
-      );
+      expect(
+        contentText((await echo.execute({ text: "parent still connected" }, ctx)).content),
+      ).toBe("echo: parent still connected");
       // 父、子各写各的旁路文件;重新打开读取也不依赖当前工具或 provider。
       await running.app().submit("trace-root");
       const parentLog = EventLog.load(running.file());
@@ -388,13 +1023,23 @@ describe("setup data and persistence", () => {
       );
       running.app().inspector.close();
       const beforeBounded = seen.length;
-      expect(await task.execute({ task: "bounded-probe" }, ctx)).toContain("step limit 2 reached");
+      expect(contentText((await task.execute({ task: "bounded-probe" }, ctx)).content)).toContain(
+        "step limit 2 reached",
+      );
       expect(seen).toHaveLength(beforeBounded + 2);
       // 日志持有不依赖界面卡片:孙日志在同根runtime重建与切走保存故障后都能继续。
       await task.execute({ task: "nested-owner" }, ctx);
-      const nestedFile = running.app().children().at(-1)?.log.path;
-      if (!nestedFile) throw new Error("missing nested child log");
-      const grandFile = nestedFile.replace(/\.jsonl$/, "-sub-1.jsonl");
+      const nestedChild = running.app().children().at(-1);
+      const nestedFile = nestedChild?.log.path;
+      if (!nestedChild || !nestedFile) throw new Error("missing nested child log");
+      const grandResult = nestedChild.log.events
+        .filter((e) => e.type === "tool/result" && e.name === "task")
+        .at(-1);
+      const grandId = /resume: "([^"]+)"/.exec(
+        grandResult?.type === "tool/result" ? contentText(grandResult.content) : "",
+      )?.[1];
+      if (!grandId) throw new Error("missing grandchild handle");
+      const grandFile = nestedFile.replace(/\.jsonl$/, `-${grandId}.jsonl`);
       expect(
         EventLog.load(grandFile).events.some(
           (e) => e.type === "user/message" && e.text === "grand-owner",
@@ -403,7 +1048,7 @@ describe("setup data and persistence", () => {
       await running.switchSession({ kind: "resume", file: running.file() });
       const rebuilt = running.app().agent.tools.find((t) => t.name === "task");
       if (!rebuilt) throw new Error("missing rebuilt task");
-      const nestedId = /-(sub-\d+)\.jsonl$/.exec(nestedFile)?.[1];
+      const nestedId = nestedChild.id;
       await rebuilt.execute({ task: "nested-again", resume: nestedId }, ctx);
       renameSync(grandFile, `${grandFile}.hold`);
       mkdirSync(grandFile);
@@ -429,6 +1074,7 @@ describe("setup data and persistence", () => {
       const history = createTuiApp({
         terminal: new VirtualTerminal(60, 30),
         log: parentLog,
+        readOnlyReason: "History is open for review.",
         provider: running.app().agent.provider,
         tools: [],
         info: { model: "old", providerName: "fixture", sessionFile: running.file() },
@@ -438,6 +1084,15 @@ describe("setup data and persistence", () => {
         onExit() {},
       });
       try {
+        const beforeHistoryReview = parentLog.events;
+        history.setDraft("Keep history draft");
+        await history.command("/resources");
+        expect(history.dialogLines().join("\n")).toContain("Runtime: Not prepared");
+        history.dialogInput("\u001b[6~");
+        expect(history.dialogLines().join("\n")).toContain("Saved system instructions");
+        history.dialogInput("\u001b");
+        expect(history.draft()).toBe("Keep history draft");
+        expect(parentLog.events).toBe(beforeHistoryReview);
         history.inspector.open();
         history.inspector.key("\r");
         history.inspector.key("5");
@@ -462,7 +1117,9 @@ describe("setup data and persistence", () => {
         .app()
         .agent.tools.find((t) => t.name === "task")
         ?.execute({ task: "trace-root" }, ctx);
-      expect(existsSync(host.file().replace(/\.jsonl$/, "-sub-1.records"))).toBe(true);
+      const traceChild = host.app().children().at(-1)?.log.recording;
+      if (!traceChild) throw new Error("missing recorded child");
+      expect(existsSync(traceChild.directory)).toBe(true);
       await host.switchSession({ kind: "resume", file: running.file(), source: "current" });
       host.app().inspector.open();
       host.app().inspector.key("\r");
@@ -496,7 +1153,7 @@ describe("setup data and persistence", () => {
           export let finishCleanup = () => {};
           export default () => ({
             tools: [{ name: "stuck", description: "A cancellable test boundary.", parameters: { type: "object" },
-              execute() { started = true; return new Promise(resolve => { finishTool = () => resolve("done"); }); } }],
+              execute() { started = true; return new Promise(resolve => { finishTool = () => resolve({ content: [{ type: "text", text: "done" }] }); }); } }],
             dispose() { cleaning = true; ${mode === "cleanup" ? "return new Promise(resolve => { finishCleanup = resolve; });" : mode === "cleanup-error" ? 'throw new Error("Fixture cleanup rejected");' : ""} }
           });
         `,
@@ -538,6 +1195,9 @@ describe("setup data and persistence", () => {
         const boot: Bootstrap = {
           config,
           configCreated: false,
+          settingsFor() {
+            return this.settings;
+          },
           choose,
           chooseOrNone: choose,
           resolve: (args) => applyPreset(args, config),
@@ -563,7 +1223,7 @@ describe("setup data and persistence", () => {
           if (mode === "approval") {
             await vi.waitFor(() => expect(host.app().approvalLines().length).toBeGreaterThan(0));
             host.app().setDraft("Keep this draft.");
-            void host.app().agent.prompt("Keep this pending message.");
+            host.app().agent.enqueue("Keep this pending message.");
             term.feed("3");
             term.feed("\r");
             term.feed("Keep this reason until I decide.");
@@ -581,7 +1241,10 @@ describe("setup data and persistence", () => {
             expect(host.app().approvalLines()).toEqual([]);
             const events = EventLog.load(host.file()).events;
             expect(events.filter((e) => e.type === "tool/result")).toMatchObject([
-              { content: "Interrupted by the user; not executed.", isError: true },
+              {
+                content: textResult("Interrupted by the user; not executed.").content,
+                isError: true,
+              },
             ]);
             expect(events.some((e) => e.type === "tool/unresolved")).toBe(false);
             const inputs = new SessionInputs(host.file(), true).read(events);
@@ -592,7 +1255,7 @@ describe("setup data and persistence", () => {
             continue;
           }
           await vi.waitFor(() => expect(control.started).toBe(true));
-          void host.app().agent.prompt("Keep this pending message.");
+          host.app().agent.enqueue("Keep this pending message.");
           host.app().setDraft("Keep this draft.");
           const snapshot = host.file().replace(/\.jsonl$/, ".inputs.json");
           if (mode === "record-save") {
@@ -727,7 +1390,7 @@ describe("setup data and persistence", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-  it("实际会话切换:新建取当前组合,分叉取历史前缀,显示偏好保持,初始化失败保留会话与草稿", async () => {
+  it("实际会话切换:新建取当前组合,提取取历史前缀,显示偏好保持,初始化失败保留会话与草稿", async () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-switch-"));
     vi.spyOn(process, "cwd").mockReturnValue(dir);
     writeFileSync(join(dir, "AGENTS.md"), "UNIQUE PROJECT INSTRUCTION");
@@ -735,12 +1398,16 @@ describe("setup data and persistence", () => {
     writeFileSync(
       preparingExtension,
       `
-      export const control = { prepare: async () => {} };
-      export default async ({ log }) => { await control.prepare(log); return {}; };
+      export const control = { prepare: async () => {}, dispose: () => {}, before: async () => ({action:"continue"}) };
+      export default async ({ log }) => { await control.prepare(log); return { onBeforeOperation(event,ctx) { return control.before(event,ctx); }, dispose() { return control.dispose(log); } }; };
     `,
     );
     const { control: preparation } = (await import(pathToFileURL(preparingExtension).href)) as {
-      control: { prepare(log: EventLog): Promise<void> };
+      control: {
+        prepare(log: EventLog): Promise<void>;
+        dispose(log: EventLog): void;
+        before: BeforeOperationHandler;
+      };
     };
     const config: KernelConfig = {
       default: "p/m",
@@ -759,11 +1426,7 @@ describe("setup data and persistence", () => {
       contextWindow: 100000,
       provider: {
         model: name.replace(/^p\//, ""),
-        async complete(
-          messages: Parameters<Provider["complete"]>[0],
-          _tools: unknown,
-          opts?: CompleteOptions,
-        ) {
+        async complete({ messages }: PreparedInput, _tools: unknown, opts?: CompleteOptions) {
           requests++;
           receivedUsers.push(
             messages.filter((message) => message.role === "user").map((message) => message.content),
@@ -781,6 +1444,9 @@ describe("setup data and persistence", () => {
     const boot: Bootstrap = {
       config,
       configCreated: false,
+      settingsFor() {
+        return this.settings;
+      },
       choose,
       chooseOrNone: choose,
       resolve: (args) => applyPreset(args, config),
@@ -814,6 +1480,57 @@ describe("setup data and persistence", () => {
     try {
       const original = host.file();
       host.app().setDraft("Draft stays with its session\n第二行");
+      const vetoTarget = join(dir, "veto-target.jsonl");
+      const targetLog = new EventLog(vetoTarget);
+      targetLog.append({ type: "session/start", at: "t", model: "m", system: "sys" });
+      targetLog.append({
+        type: "assistant/message",
+        at: "t",
+        text: "",
+        toolCalls: [{ id: "unfinished", name: "read", args: { path: "x" } }],
+        stopReason: "tool",
+      });
+      await targetLog.checkpoint();
+      targetLog.recording?.dispose();
+      const targetBytes = readFileSync(vetoTarget, "utf8");
+      const originalBytes = readFileSync(original, "utf8");
+      const files = readdirSync(dir)
+        .filter((file) => file.endsWith(".jsonl"))
+        .sort();
+      preparation.before = async () => ({ action: "veto" });
+      await host.switchSession({ kind: "new" });
+      await host.switchSession({ kind: "resume", file: vetoTarget });
+      await host.switchSession({ kind: "directory", directory: dir });
+      expect(host.file()).toBe(original);
+      expect(host.app().draft()).toBe("Draft stays with its session\n第二行");
+      expect(
+        readdirSync(dir)
+          .filter((file) => file.endsWith(".jsonl"))
+          .sort(),
+      ).toEqual(files);
+      expect(readFileSync(vetoTarget, "utf8")).toBe(targetBytes);
+      expect(readFileSync(original, "utf8")).toBe(originalBytes);
+      expect(requests).toBe(0);
+      let releaseHook!: () => void;
+      preparation.before = async () => {
+        await new Promise<void>((resolve) => {
+          releaseHook = resolve;
+        });
+        return { action: "continue" };
+      };
+      const checkedSwitch = host.switchSession({ kind: "new" });
+      await vi.waitFor(() => expect(releaseHook).toBeDefined());
+      host.app().setDraft("B edited while checking");
+      await host.app().submit("second send rejected");
+      expect(host.app().draft()).toBe("B edited while checking");
+      expect(requests).toBe(0);
+      releaseHook();
+      await checkedSwitch;
+      expect(host.file()).not.toBe(original);
+      preparation.before = async () => ({ action: "continue" });
+      await host.switchSession({ kind: "resume", file: original });
+      expect(host.app().draft()).toBe("B edited while checking");
+      host.app().setDraft("Draft stays with its session\n第二行");
       const prefix = EventLog.load(original).events.length;
       await host.app().command("/settings execution parallel");
       await host.app().command("/settings fold off");
@@ -823,13 +1540,13 @@ describe("setup data and persistence", () => {
       expect(host.file()).not.toBe(original);
       expect(host.app().setup().values.execution).toBe("parallel");
       expect(host.app().setup().values.fold).toBe(false);
-      const fork = forkSession(
-        EventLog.load(original).events,
-        prefix,
+      const copied = copySession(
+        EventLog.load(original).events.slice(0, prefix),
+        { kind: "route" },
         dir,
         new Recording(original),
       );
-      await host.switchSession({ kind: "resume", file: fork.file });
+      await host.switchSession({ kind: "resume", file: copied.file });
       expect(host.app().setup().values.execution).toBe("sequential");
       expect(host.app().setup().values.fold).toBe(false);
       await host.switchSession({ kind: "resume", file: original });
@@ -869,8 +1586,8 @@ describe("setup data and persistence", () => {
       block = true;
       const running = host.app().submit("long task");
       await vi.waitFor(() => expect(host.app().agent.running).toBe(true));
-      void host.app().agent.prompt("first pending");
-      void host.app().agent.prompt("remove pending");
+      host.app().agent.enqueue("first pending");
+      host.app().agent.enqueue("remove pending");
       host.app().setDraft("a recovered draft");
       host.app().agent.interrupt();
       await running;
@@ -969,20 +1686,35 @@ describe("setup data and persistence", () => {
       }
       config.defaults = {
         ...config.defaults,
+        extensions: [],
         prompt: {
           sections: ["instructions", "skills"],
           instructionsAs: "user",
           skills: { mode: "auto", sources: { [alpha]: "on" } },
         },
       };
-      const repair = vi.spyOn(view, "reviewSetup").mockImplementation(async (setup) => ({
-        ...setup,
-        values: setSetting({ ...setup.values, extensions: [] }, "prompt.skills.sources", {
-          [beta]: "on",
-        }),
-      }));
+      // 必须在首次指令前导已入库后失败,调整后续用同一候选时不能重复追加前导。
+      config.mcp = {
+        servers: {
+          required: {
+            command: process.execPath,
+            args: ["-e", "process.exit(1)"],
+            required: true,
+          },
+        },
+      };
+      const repair = vi.spyOn(view, "reviewSetup").mockImplementation(async (setup) => {
+        delete config.mcp;
+        return {
+          ...setup,
+          values: setSetting({ ...setup.values, extensions: [] }, "prompt.skills.sources", {
+            [beta]: "on",
+          }),
+        };
+      });
       const adjusted = host.switchSession({ kind: "new", source: "defaults" });
       await vi.waitFor(() => expect(view.dialogLines().join("\n")).toContain("preparation failed"));
+      expect(view.dialogLines().join("\n")).toContain("required");
       view.dialogInput("\x1b[B");
       view.dialogInput("\x1b[B");
       view.dialogInput("\r");
@@ -1019,6 +1751,40 @@ describe("setup data and persistence", () => {
       }
       expect(host.app()).toBe(view);
       expect(view.draft()).toBe("keep this draft");
+      let rejectedCandidate: EventLog | undefined;
+      config.defaults = { ...config.defaults, extensions: [preparingExtension] };
+      preparation.dispose = (log) => {
+        if (log.path === original) return;
+        rejectedCandidate = log;
+        throw new Error("Candidate cleanup rejected");
+      };
+      failTerminalStart = true;
+      const cleanupRejected = host.switchSession({ kind: "new", source: "defaults" });
+      try {
+        await vi.waitFor(() => {
+          const message = host.app().dialogLines().join("\n").replace(/\s+/g, " ");
+          expect(message).toContain("Terminal start failed");
+          expect(message).toContain("cleanup failed");
+        });
+      } finally {
+        host.app().dialogInput("\x1b");
+        await cleanupRejected;
+        preparation.dispose = () => {};
+      }
+      view = host.app();
+      expect(host.file()).toBe(original);
+      expect(view.draft()).toBe("keep this draft");
+      if (!rejectedCandidate?.path) throw new Error("Expected the prepared candidate log");
+      const candidateWriter = new Recording(rejectedCandidate.path);
+      try {
+        expect(() => candidateWriter.claim()).not.toThrow();
+      } finally {
+        candidateWriter.dispose();
+      }
+      await host.switchSession({ kind: "new", source: "defaults" });
+      expect(host.file()).not.toBe(original);
+      await host.switchSession({ kind: "resume", file: original });
+      view = host.app();
       config.defaults = { ...config.defaults, extensions: [], planReminder: 5 };
       const legacyFile = join(dir, "legacy.jsonl");
       const legacy = new EventLog(legacyFile);
@@ -1027,6 +1793,12 @@ describe("setup data and persistence", () => {
       legacy.recording?.dispose();
       const legacyInputs = legacyFile.replace(/\.jsonl$/, ".inputs.json");
       const unchangedHistory = readFileSync(legacyFile, "utf8");
+      const badChild = join(dir, "legacy-sub-1.jsonl");
+      writeFileSync(badChild, "{}\n");
+      await expect(host.switchSession({ kind: "resume", file: legacyFile })).rejects.toThrow(
+        "Invalid event record",
+      );
+      rmSync(badChild);
       writeFileSync(legacyInputs, "{ broken input snapshot");
       const corruptRestore = host.switchSession({
         kind: "resume",
@@ -1202,7 +1974,7 @@ describe("setup data and persistence", () => {
 
   it("每个登记的设置恰好属于一个组成部分,有作用说明和推荐理由", () => {
     const keys = SETUP_SECTIONS.flatMap((s) => [...s.keys]);
-    expect(keys.slice().sort()).toEqual(SETTINGS.map((d) => d.key).sort());
+    expect(keys.slice().sort()).toEqual(PRESET_SETTINGS.map((d) => d.key).sort());
     expect(new Set(keys).size).toBe(keys.length);
     expect(Object.keys(SETUP_GUIDE).sort()).toEqual(keys.slice().sort());
     expect(defaultPreset().planReminder).toBe(0);
@@ -1216,6 +1988,7 @@ describe("setup data and persistence", () => {
         prompt: { sections: [] },
         facts: { slow: false },
         planReminder: 4,
+        steeringMode: "all",
         model: "p/m",
         subagents: { maxSteps: 8, depth: 2 },
       },
@@ -1226,9 +1999,16 @@ describe("setup data and persistence", () => {
     expect(snapshot.prompt?.sections).toEqual([]);
     expect(snapshot.facts?.slow).toBe(false);
     expect(snapshot.planReminder).toBe(4);
+    expect(snapshot.steeringMode).toBe("all");
+    expect(snapshot.followUpMode).toBe("one-at-a-time");
     expect(snapshot.model).toBe("p/m");
-    expect(snapshot.subagents).toEqual({ maxSteps: 8, depth: 2 });
-    for (const def of SETTINGS)
+    expect(snapshot.subagents).toEqual({
+      maxSteps: 8,
+      depth: 2,
+      maxConcurrent: 20,
+      completion: "continue",
+    });
+    for (const def of PRESET_SETTINGS)
       expect(
         getSetting(snapshot, def.key) === undefined ||
           typeof getSetting(snapshot, def.key) !== "function",
@@ -1237,7 +2017,7 @@ describe("setup data and persistence", () => {
 
   it("方案快照只取注册字段;对象合并保留显式关闭和空列表", () => {
     const source = { ...defaultPreset(), providers: { private: {} }, apiKey: "fixture-only" };
-    const snapshot = setupSnapshot(SETTINGS, (def) => getSetting(source, def.key));
+    const snapshot = setupSnapshot(PRESET_SETTINGS, (def) => getSetting(source, def.key));
     expect(snapshot).not.toHaveProperty("providers");
     expect(snapshot).not.toHaveProperty("apiKey");
     expect(
@@ -1291,7 +2071,7 @@ describe("setup data and persistence", () => {
 
   it("保存的无上限和自动选项在 --preset 与界面载入中一致,显式命令行仍优先", () => {
     const boot = fixture();
-    const snapshot = setupSnapshot(SETTINGS, (def) => getSetting(defaultPreset(), def.key));
+    const snapshot = setupSnapshot(PRESET_SETTINGS, (def) => getSetting(defaultPreset(), def.key));
     snapshot.preservation = "auto";
     boot.settings.savePreset?.("automatic", snapshot);
     boot.settings.saveSetting?.("maxSteps", 21);
@@ -1366,4 +2146,148 @@ describe("setup data and persistence", () => {
     boot.settings.saveSetting?.("planReminder", 0);
     expect(boot.config.defaults?.planReminder).toBe(0);
   });
+  it("reload真实宿主保留正文、路线、图文输入与选择,新依赖和资源生效且旧入口失活", async () => {
+    const dir = testDirectory("reload-success-");
+    try {
+      const result = await promisify(execFile)(
+        process.execPath,
+        [
+          "--import",
+          resolve("node_modules/tsx/dist/loader.mjs"),
+          resolve("tests/helpers/reload-host.mjs"),
+          "success",
+          dir,
+        ],
+        {
+          timeout: 15000,
+          env: {
+            ...process.env,
+            CLAROOK_HOME: join(dir, "home"),
+            CLAROOK_CONFIG: join(dir, "config.json"),
+            CLAROOK_CREDENTIALS: join(dir, "no-credentials.json"),
+          },
+        },
+      );
+      expect(JSON.parse(result.stdout.trim())).toEqual({
+        mode: "success",
+        localHelperRefreshed: true,
+        sameSession: true,
+        savedContextPreserved: true,
+        currentChoicesPreserved: true,
+        latestDraftImagesPreserved: true,
+        pendingImagesPaused: true,
+        oldHostEntriesStale: true,
+        startupAfterActivation: true,
+        newSkillAvailableWithoutSystemRewrite: true,
+        mcpReused: true,
+        modelRequests: 0,
+        networkRequests: 0,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20000);
+
+  it("reload真实宿主失败保旧且不发启动通知,忙前台及本树拒绝,其他会话后台继续", async () => {
+    const dir = testDirectory("reload-failure-");
+    try {
+      const result = await promisify(execFile)(
+        process.execPath,
+        [
+          "--import",
+          resolve("node_modules/tsx/dist/loader.mjs"),
+          resolve("tests/helpers/reload-host.mjs"),
+          "failure",
+          dir,
+        ],
+        {
+          timeout: 15000,
+          env: {
+            ...process.env,
+            CLAROOK_HOME: join(dir, "home"),
+            CLAROOK_CONFIG: join(dir, "config.json"),
+            CLAROOK_CREDENTIALS: join(dir, "no-credentials.json"),
+          },
+        },
+      );
+      expect(JSON.parse(result.stdout.trim())).toEqual({
+        mode: "failure",
+        failedCandidatePreservedOldHost: true,
+        failedCandidateNoStart: true,
+        concurrentDescriptionChangeRetained: true,
+        inFlightPasteRetained: true,
+        foregroundReloadRejected: true,
+        currentChildTreeReloadRejected: true,
+        otherSessionBackgroundUnaffected: true,
+        originalModelRequests: 2,
+        networkRequests: 0,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20000);
+  it.each([
+    {
+      risk: "关闭期间停止等待仅含生命周期通知的扩展，保留正常关闭通知",
+      mode: "close",
+      expected: { mode: "close", networkRequests: 0 },
+    },
+    {
+      risk: "首请求和资源目录同步,恢复与reload保正文,子任务固定目录",
+      mode: "success",
+      expected: {
+        mode: "success",
+        firstRequestReady: true,
+        otherInstructionsReadOnce: true,
+        slashAndSources: true,
+        savedSystemPreserved: true,
+        reloadRemovesResources: true,
+        toolAndChildCatalogFixed: true,
+        networkRequests: 0,
+      },
+    },
+    {
+      risk: "前项错误继续,取消后丢弃迟到资源,保手改正文及图文输入",
+      mode: "cancel",
+      expected: {
+        mode: "cancel",
+        priorErrorsContinue: true,
+        canceledLateResultsDiscarded: true,
+        sameGenerationNotRetried: true,
+        editedSystemPreserved: true,
+        draftImagesAndPausedInputPreserved: true,
+        networkRequests: 0,
+      },
+    },
+  ])(
+    "resources真实宿主:$risk",
+    async ({ mode, expected }) => {
+      const dir = testDirectory(`resources-${mode}-`);
+      try {
+        const result = await promisify(execFile)(
+          process.execPath,
+          [
+            "--import",
+            resolve("node_modules/tsx/dist/loader.mjs"),
+            resolve("tests/helpers/resources-host.mjs"),
+            mode,
+            dir,
+          ],
+          {
+            timeout: 15000,
+            env: {
+              ...process.env,
+              CLAROOK_HOME: join(dir, "home"),
+              CLAROOK_CONFIG: join(dir, "config.json"),
+              CLAROOK_CREDENTIALS: join(dir, "no-credentials.json"),
+            },
+          },
+        );
+        expect(JSON.parse(result.stdout.trim())).toEqual(expected);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    20000,
+  );
 });

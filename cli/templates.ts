@@ -4,46 +4,37 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { clarookHome } from "../src/config.js";
+import type { PromptTemplate } from "../src/resource-types.js";
+import { parseFrontmatter } from "./frontmatter.js";
 import { findGitRoot } from "./prompt.js";
+import type { ResourceDiagnostic, ResourceDiscovery } from "./resource-discovery.js";
 
-export type PromptTemplate = {
-  name: string;
-  description: string;
-  body: string;
-  path: string;
-};
+export type { PromptTemplate } from "../src/resource-types.js";
 
 export function parseTemplate(path: string, raw: string): PromptTemplate {
   const name = basename(path).replace(/\.md$/i, "");
-  const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
-  let description = "";
-  let body = raw;
-  if (m) {
-    body = raw.slice(m[0].length);
-    const d = m[1]?.match(/^description:\s*(.+)$/m);
-    if (d?.[1]) description = d[1].trim();
+  try {
+    const { metadata, body } = parseFrontmatter(raw);
+    const description = typeof metadata.description === "string" ? metadata.description.trim() : "";
+    return { name, description: description || `template ${name}`, body: body.trim(), path };
+  } catch (error) {
+    throw new Error(`Invalid template ${path}: ${(error as Error).message}`, { cause: error });
   }
-  return { name, description: description || `template ${name}`, body: body.trim(), path };
 }
 
 /** 发现顺序:用户级 → 项目级;同名以项目级为准。 */
 export function discoverTemplates(
   cwd = process.cwd(),
   home = clarookHome(),
-  onError?: (error: Error) => void,
-): PromptTemplate[] {
-  const dirs = [join(home, "prompts")];
+): ResourceDiscovery<PromptTemplate> {
   const root = findGitRoot(cwd) ?? cwd;
-  dirs.push(join(root, ".clarook", "prompts"));
+  const dirs = new Set([join(home, "prompts"), join(root, ".clarook", "prompts")]);
   const byName = new Map<string, PromptTemplate>();
   const absent = (error: unknown) => {
     const code = (error as NodeJS.ErrnoException).code;
     return code === "ENOENT" || code === "ENOTDIR";
   };
-  const warn = (message: string) => {
-    if (onError) onError(new Error(message));
-    else console.warn(message);
-  };
+  const diagnostics: ResourceDiagnostic[] = [];
   for (const dir of dirs) {
     let names: string[];
     try {
@@ -51,7 +42,11 @@ export function discoverTemplates(
       names = readdirSync(dir).sort();
     } catch (error) {
       if (absent(error)) continue;
-      warn(`Skipped template directory ${dir}: ${(error as Error).message}`);
+      diagnostics.push({
+        kind: "template",
+        path: dir,
+        message: `Skipped template directory ${dir}: ${(error as Error).message}`,
+      });
       continue;
     }
     for (const f of names) {
@@ -60,14 +55,26 @@ export function discoverTemplates(
       try {
         if (!statSync(p).isFile()) throw new Error("Expected a file.");
         const t = parseTemplate(p, readFileSync(p, "utf8"));
+        const existing = byName.get(t.name);
+        if (existing)
+          diagnostics.push({
+            kind: "template",
+            path: existing.path,
+            message: `Skipped duplicate template "${t.name}" at ${existing.path}; using ${t.path}.`,
+            collision: { name: t.name, winnerPath: t.path, loserPath: existing.path },
+          });
         byName.set(t.name, t);
       } catch (error) {
         if (absent(error)) continue;
-        warn(`Skipped template ${p}: ${(error as Error).message}`);
+        diagnostics.push({
+          kind: "template",
+          path: p,
+          message: `Skipped template ${p}: ${(error as Error).message}`,
+        });
       }
     }
   }
-  return [...byName.values()];
+  return { items: [...byName.values()], diagnostics };
 }
 
 /** 参数切分:引号中的空格属于同一参数;@文件引用也保留完整路径。 */

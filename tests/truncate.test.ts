@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createReadTool } from "../cli/tools/fs.js";
 import { capLineLength, keepHead, keepTail } from "../cli/tools/truncate.js";
+import { contentText } from "../src/tool-result.js";
 
 const lines = (n: number) => Array.from({ length: n }, (_, i) => `line-${i + 1}`).join("\n");
 
@@ -71,7 +72,7 @@ describe("readTool 截断行为", () => {
   it("超长行被压扁(压缩产物不再吃穿字节预算)", async () => {
     const path = tempFile(`a\n${"z".repeat(5000)}\nb`);
     const read = createReadTool({ maxLineChars: 100 });
-    const out = await read.execute({ path }, ctx);
+    const out = contentText((await read.execute({ path }, ctx)).content);
     expect(out).toContain("…[line truncated to 100 chars]");
     expect(out.split("\n")[1]?.length).toBeLessThan(200);
     expect(out).toContain("raise maxOutputBytes to see more of each line");
@@ -79,7 +80,7 @@ describe("readTool 截断行为", () => {
 
     const oneLine = tempFile("z".repeat(500));
     const byteLimited = createReadTool({ truncate: keepHead({ maxBytes: 100 }) });
-    const partial = await byteLimited.execute({ path: oneLine }, ctx);
+    const partial = contentText((await byteLimited.execute({ path: oneLine }, ctx)).content);
     expect(partial).toContain("current line is incomplete");
     expect(partial).not.toContain("continue with offset=2");
 
@@ -87,7 +88,7 @@ describe("readTool 截断行为", () => {
       maxLineChars: 100,
       truncate: keepHead({ maxLines: 2 }),
     });
-    const mixed = await clippedAndPaged.execute({ path }, ctx);
+    const mixed = contentText((await clippedAndPaged.execute({ path }, ctx)).content);
     expect(mixed).toContain("selected lines are shortened");
     expect(mixed).not.toContain("continue with offset=");
   });
@@ -95,7 +96,7 @@ describe("readTool 截断行为", () => {
   it("行数截断时给出具体的续读 offset", async () => {
     const path = tempFile(Array.from({ length: 10 }, (_, i) => `L${i + 1}`).join("\n"));
     const read = createReadTool({ truncate: keepHead({ maxLines: 3 }) });
-    const out = await read.execute({ path }, ctx);
+    const out = contentText((await read.execute({ path }, ctx)).content);
     expect(out).toContain("continue with offset=4");
   });
 
@@ -105,14 +106,18 @@ describe("readTool 截断行为", () => {
     for (const name of ["a", "b", "c"]) writeFileSync(join(dir, name), "x");
     let recorded = "";
     const read = createReadTool({ truncate: keepHead({ maxLines: 2 }) });
-    const out = await read.execute({ path: dir }, {
-      ...ctx,
-      output: {
-        write: (text: string | Uint8Array) => {
-          recorded += text;
-        },
-      },
-    } as Parameters<typeof read.execute>[1]);
+    const out = contentText(
+      (
+        await read.execute({ path: dir }, {
+          ...ctx,
+          output: {
+            write: (text: string | Uint8Array) => {
+              recorded += text;
+            },
+          },
+        } as Parameters<typeof read.execute>[1])
+      ).content,
+    );
     expect(out).toContain("use glob to narrow");
     expect(out).not.toContain("c  1 B");
     expect(recorded).toContain("c  1 B");
@@ -124,21 +129,27 @@ describe("readTool 截断行为", () => {
     const read = createReadTool();
     await expect(read.execute({ path }, ctx)).rejects.toThrow(/specify offset and limit/);
     let recorded = "";
-    const tail = await read.execute({ path, offset: 20482, limit: 1 }, {
-      ...ctx,
-      output: {
-        write: (text: string | Uint8Array) => {
-          recorded += text;
-        },
-      },
-    } as Parameters<typeof read.execute>[1]);
+    const tail = contentText(
+      (
+        await read.execute({ path, offset: 20482, limit: 1 }, {
+          ...ctx,
+          output: {
+            write: (text: string | Uint8Array) => {
+              recorded += text;
+            },
+          },
+        } as Parameters<typeof read.execute>[1])
+      ).content,
+    );
     expect(tail).toContain("20482\t");
     expect(tail).toContain("line truncated to 2000 chars");
     expect(recorded).toBe(originalLine);
 
     const dense = tempFile(Array.from({ length: 80 }, () => "a".repeat(1000)).join("\n"));
-    const usual = await read.execute({ path: dense }, ctx);
-    const raised = await read.execute({ path: dense, maxOutputBytes: 100000 }, ctx);
+    const usual = contentText((await read.execute({ path: dense }, ctx)).content);
+    const raised = contentText(
+      (await read.execute({ path: dense, maxOutputBytes: 100000 }, ctx)).content,
+    );
     expect(usual).toContain("continue with offset=");
     expect(raised).toContain("80\t");
     expect(raised).not.toContain("continue with offset=");

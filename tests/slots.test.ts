@@ -1,3 +1,4 @@
+import { textResult } from "../src/tool-result.js";
 // 会话中切换策略槽:命令改变下一次 turn 的行为,每次切换记 session/slot,/slots 显示当前。
 
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -37,7 +38,7 @@ function boot(provider: Provider) {
     concurrency: "parallel",
     async execute() {
       await sleep(5);
-      return "ok";
+      return textResult("ok");
     },
   });
   const app = createTuiApp({

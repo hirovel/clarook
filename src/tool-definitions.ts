@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { type AgentEvent, now } from "./events.js";
+import { type AgentEvent, isConversationRequest, now } from "./events.js";
 import type { EventLog } from "./log.js";
 import type { ToolDef } from "./provider.js";
 
@@ -22,7 +22,7 @@ export function captureToolDefinitions(log: EventLog, tools: readonly ToolDef[])
   // 旧快照后的普通请求可能失去目录证据,也可能明确切到空目录;真实新观测不能被 raw 值去重丢掉。
   for (let index = snapshotIndex + 1; index < log.events.length; index++) {
     const event = log.events[index];
-    if (event?.type === "request" && event.reason !== "compaction")
+    if (event?.type === "request" && isConversationRequest(event))
       previous = matchingToolDefinitions(event, previous);
   }
   // 对象键序不改变声明,目录及 schema 中的数组顺序仍是实际请求的一部分。
@@ -47,7 +47,7 @@ export function matchingToolDefinitions(
 ): readonly ToolDef[] | undefined {
   if (request.tools.length === 0) return [];
   // 摘要请求有自己的工具输入;普通目录不能证明它当时用了哪些完整声明。
-  if (request.reason === "compaction" || definitions === undefined) return undefined;
+  if (!isConversationRequest(request) || definitions === undefined) return undefined;
   if (request.tools.length !== definitions.length) return undefined;
   for (let index = 0; index < definitions.length; index++)
     if (request.tools[index] !== definitions[index]?.name) return undefined;
@@ -62,7 +62,7 @@ export function createToolDefinitionQuery(events: readonly AgentEvent[]) {
     if (!Number.isInteger(requestIndex)) return undefined;
     const request = events[requestIndex];
     if (request?.type !== "request") return undefined;
-    if (request.tools.length === 0 || request.reason === "compaction")
+    if (request.tools.length === 0 || !isConversationRequest(request))
       return matchingToolDefinitions(request, undefined);
     if (requestIndex > previousIndex || snapshotIndex >= requestIndex)
       snapshotIndex = snapshotBefore(events, requestIndex);

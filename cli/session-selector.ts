@@ -1,0 +1,209 @@
+import { resolve } from "node:path";
+import { Key, matchesKey } from "@earendil-works/pi-tui";
+import { errorMessage } from "../src/providers/errors.js";
+import { parseSessionSearch, scoreSessionSearch } from "./session-search.js";
+import type { SessionSummary } from "./sessions.js";
+import { plainDisplayText } from "./tui-format.js";
+import { ListPicker } from "./tui-login.js";
+import { Palette, type PaletteItem } from "./tui-palette.js";
+
+type SessionItem = PaletteItem & { session: SessionSummary };
+const ORDERS = ["Recent", "Created", "Relevance", "Threaded"] as const;
+
+function pathKey(file: string): string {
+  const absolute = resolve(file);
+  return process.platform === "win32" ? absolute.toLowerCase() : absolute;
+}
+
+// 输入按最近活动降序。每次把尚未展示的祖先链加入已有父节点，兄弟自然按整棵子树的最新活动排序。
+function threadedItems(recent: SessionItem[]): SessionItem[] {
+  type Node = { item: SessionItem; children: Node[] };
+  const nodes = new Map<string, Node>();
+  for (const item of recent) nodes.set(pathKey(item.session.file), { item, children: [] });
+  const roots: Node[] = [];
+  const placed = new Set<Node>();
+  for (const node of nodes.values()) {
+    if (placed.has(node)) continue;
+    const chain: Node[] = [];
+    let ancestor: Node | undefined = node;
+    while (ancestor && !placed.has(ancestor)) {
+      placed.add(ancestor);
+      chain.push(ancestor);
+      const parent: string | undefined = ancestor.item.session.parentSession;
+      ancestor = parent ? nodes.get(pathKey(parent)) : undefined;
+    }
+    // 文件被手工替换时可能形成环，从本次链上断开一次以保留所有可选文件。
+    let siblings = ancestor && !chain.includes(ancestor) ? ancestor.children : roots;
+    for (const entry of chain.reverse()) {
+      siblings.push(entry);
+      siblings = entry.children;
+    }
+  }
+
+  const result: SessionItem[] = [];
+  const stack = roots.reverse().map((node) => ({ node, depth: 0 }));
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    const { node, depth } = next;
+    const prefix = depth ? `${"  ".repeat(Math.min(depth - 1, 8))}↳ ` : "";
+    result.push(prefix ? { ...node.item, label: prefix + node.item.label } : node.item);
+    for (const child of node.children.reverse()) stack.push({ node: child, depth: depth + 1 });
+  }
+  return result;
+}
+
+function sessionItems(
+  sessions: readonly SessionSummary[],
+  select: (file: string) => void,
+): SessionItem[] {
+  const listed = new Set(sessions.map((session) => pathKey(session.file)));
+  return sessions.map((session) => ({
+    kind: "session",
+    session,
+    label: plainDisplayText(session.displayName ?? session.lastUser ?? "No user message")
+      .replace(/\s+/g, " ")
+      .trim(),
+    note: plainDisplayText(
+      [
+        `Last activity ${session.modifiedAt.slice(0, 16).replace("T", " ")} · ${session.model ?? "Unknown model"} · ${session.requests} requests${session.fork ? " · copy" : ""}`,
+        `Directory: ${session.cwd ?? "Unknown"}`,
+        session.displayName && session.lastUser,
+        session.file,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    ),
+    details: plainDisplayText(
+      [
+        session.parentSession &&
+          `Parent${listed.has(pathKey(session.parentSession)) ? "" : " (not in list)"}: ${session.parentSession}`,
+        session.sessionId && `Session ID: ${session.sessionId}`,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    ),
+    run: () => select(session.file),
+  }));
+}
+
+/** 一次查询的视图;不保存筛选偏好,不复制日志或模型上下文。 */
+export class SessionSelector extends Palette {
+  private readonly view: { current: boolean; named: boolean; order: number };
+  private confirmation: ListPicker | undefined;
+
+  constructor(
+    sessions: readonly SessionSummary[],
+    private readonly cwd: string,
+    private readonly select: (file: string) => void,
+    close: () => void,
+    private readonly changed: () => void,
+    private readonly dialogHeight: () => number,
+    private readonly remove?: (file: string) => void,
+  ) {
+    const view = { current: false, named: false, order: 0 };
+    super(sessionItems(sessions, select), close, changed, dialogHeight, {
+      get heading() {
+        return `Resume · ${view.current ? "Current folder" : "All folders"} · ${view.named ? "Named only" : "All names"} · ${ORDERS[view.order]}`;
+      },
+      action: "choose setup",
+      hint: `Ctrl+W folder · Ctrl+N named · Ctrl+O sort${remove ? " · Ctrl+D delete" : ""}\nOriginal user/assistant text · "phrase" · re:<pattern>`,
+    });
+    this.view = view;
+  }
+
+  /** 删除尝试后读取磁盘实际状态;搜索与视图仍属于同一个选择器。 */
+  setSessions(sessions: readonly SessionSummary[]): void {
+    this.items.splice(0, this.items.length, ...sessionItems(sessions, this.select));
+    this.resetSelection();
+  }
+
+  override render(width = 80): string[] {
+    return this.confirmation?.render(width) ?? super.render(width);
+  }
+
+  private confirmDeletion(file: string): void {
+    const back = () => {
+      this.confirmation = undefined;
+      this.changed();
+    };
+    const path = plainDisplayText(file);
+    const picker = new ListPicker(
+      "Delete session permanently?",
+      [
+        { label: "Keep session", note: path, current: true },
+        {
+          label: "Delete permanently",
+          note: `${path}\nDelete this log and its trace, MCP, recording and input sidecars.\nIndependent tasks and project files stay. This cannot be undone.`,
+        },
+      ],
+      "↑↓ choose · Enter confirm · Esc keep session",
+      (row) => {
+        if (row.label === "Keep session") {
+          back();
+          return;
+        }
+        try {
+          this.remove?.(file);
+          back();
+        } catch (error) {
+          picker.showError(plainDisplayText(errorMessage(error)));
+        }
+      },
+      back,
+      this.changed,
+      this.dialogHeight,
+    );
+    this.confirmation = picker;
+    this.changed();
+  }
+
+  protected override matchItems(items: PaletteItem[], query: string): SessionItem[] {
+    const parsed = parseSessionSearch(query);
+    if ("error" in parsed) {
+      this.emptyMessage = plainDisplayText(parsed.error);
+      return [];
+    }
+    this.emptyMessage = "no match";
+    const rows = (items as SessionItem[]).filter(
+      ({ session }) =>
+        (!this.view.named || Boolean(session.displayName?.trim())) &&
+        (!this.view.current ||
+          (session.cwd !== undefined && resolve(session.cwd) === resolve(this.cwd))),
+    );
+    const scored = rows.flatMap((item) => {
+      const score = scoreSessionSearch(item.session, parsed);
+      return score === undefined ? [] : [{ item, score }];
+    });
+    const order = ORDERS[this.view.order];
+    const field = order === "Created" ? "startedAt" : "modifiedAt";
+    scored.sort(
+      (a, b) =>
+        (order === "Relevance" || order === "Threaded" ? a.score - b.score : 0) ||
+        (Date.parse(b.item.session[field]) || 0) - (Date.parse(a.item.session[field]) || 0) ||
+        a.item.session.file.localeCompare(b.item.session.file),
+    );
+    const sorted = scored.map(({ item }) => item);
+    return order === "Threaded" && !query.trim() ? threadedItems(sorted) : sorted;
+  }
+
+  override handleInput(data: string): void {
+    if (this.confirmation) {
+      this.confirmation.handleInput(data);
+      return;
+    }
+    if (this.remove && matchesKey(data, Key.ctrl("d"))) {
+      const selected = this.matches()[this.index] as SessionItem | undefined;
+      if (selected) this.confirmDeletion(selected.session.file);
+      return;
+    }
+    if (matchesKey(data, Key.ctrl("w"))) this.view.current = !this.view.current;
+    else if (matchesKey(data, Key.ctrl("n"))) this.view.named = !this.view.named;
+    else if (matchesKey(data, Key.ctrl("o")))
+      this.view.order = (this.view.order + 1) % ORDERS.length;
+    else {
+      super.handleInput(data);
+      return;
+    }
+    this.resetSelection();
+    this.changed();
+  }
+}

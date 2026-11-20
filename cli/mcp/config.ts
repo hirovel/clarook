@@ -2,6 +2,9 @@
 // 同名以 config.json 为准且整条覆盖。${VAR} 与 ${VAR:-default} 展开;缺失的变量原样保留并报出来。
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { type McpExposure, parseMcpSetting } from "../../src/settings.js";
+
+export type { McpExposure } from "../../src/settings.js";
 /** 一台 MCP 服务器。command 走 stdio,url 走 Streamable HTTP。 */
 export type McpServerConfig = {
   command?: string;
@@ -14,6 +17,10 @@ export type McpServerConfig = {
   /** 白名单先应用,黑名单后应用;通配 * ?。 */
   enabledTools?: string[];
   disabledTools?: string[];
+  /** 只控制模型声明与发现,不扩大原工具过滤。 */
+  exposure?: McpExposure;
+  /** 原始业务工具名;精确项优先,再按声明顺序取首个 * 匹配。 */
+  toolExposure?: Record<string, McpExposure>;
   startupTimeoutMs?: number;
   toolTimeoutMs?: number;
   /** true = 连不上就启动失败;缺省 false,只记事件。 */
@@ -32,6 +39,23 @@ export type McpConfig = {
 /** 配置文件里的 mcp 键对内核是不透明对象;这里给它形状。 */
 export function mcpConfigOf(raw: unknown): McpConfig | undefined {
   return raw && typeof raw === "object" ? (raw as McpConfig) : undefined;
+}
+
+/** 文件配置与扩展登记共用同一曝光值域。 */
+export function validateMcpExposure(config: McpServerConfig): void {
+  if (config.exposure !== undefined) parseMcpSetting("exposure", config.exposure);
+  if (config.toolExposure !== undefined) parseMcpSetting("toolExposure", config.toolExposure);
+}
+
+export function resolveToolExposure(config: McpServerConfig, name: string): McpExposure {
+  const rules = config.toolExposure ?? {};
+  if (Object.hasOwn(rules, name)) return rules[name] as McpExposure;
+  for (const [pattern, exposure] of Object.entries(rules)) {
+    if (!pattern.includes("*")) continue;
+    const expression = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+    if (new RegExp(`^${expression}$`).test(name)) return exposure;
+  }
+  return config.exposure ?? "codemode";
 }
 
 /** 展开 ${VAR} / ${VAR:-default};缺失且无缺省值的原样保留。 */
@@ -101,14 +125,15 @@ export function readProjectMcpFile(cwd: string): ProjectMcpFile | undefined {
   }
 }
 
-/** 合并两处来源并展开变量。 */
-export function loadMcpServers(
+/** 原始声明的唯一合并处;禁用项仍保留其来源与遮蔽权。 */
+export function mcpServerDeclarations(
   mcp: McpConfig | undefined,
-  cwd: string,
-  env: Record<string, string | undefined> = process.env,
-  project: ProjectMcpFile | null = readProjectMcpFile(cwd) ?? null,
-): ResolvedServer[] {
+  project: ProjectMcpFile | null,
+  registered: readonly { name: string; source: string; config: McpServerConfig }[] = [],
+): { name: string; source: string; config: McpServerConfig }[] {
   const merged = new Map<string, { config: McpServerConfig; source: string }>();
+  // 先放扩展原始声明,文件的禁用项也能整条遮蔽,不能从已过滤的连接反推名称。
+  for (const { name, source, config } of registered) merged.set(name, { config, source });
   if (project) {
     for (const [name, c] of Object.entries(project.servers)) {
       const { type, ...rest } = c;
@@ -118,8 +143,23 @@ export function loadMcpServers(
   }
   for (const [name, c] of Object.entries(mcp?.servers ?? {}))
     merged.set(name, { config: c, source: "config.json" });
+  return [...merged].map(([name, entry]) => ({ name, ...entry }));
+}
+
+/** 合并两处来源并展开变量。 */
+export function loadMcpServers(
+  mcp: McpConfig | undefined,
+  cwd: string,
+  env: Record<string, string | undefined> = process.env,
+  project: ProjectMcpFile | null = readProjectMcpFile(cwd) ?? null,
+  registered: readonly { name: string; source: string; config: McpServerConfig }[] = [],
+  overrides: Readonly<Record<string, Pick<McpServerConfig, "exposure" | "toolExposure">>> = {},
+): ResolvedServer[] {
   const out: ResolvedServer[] = [];
-  for (const [name, { config, source }] of merged) {
+  for (const { name, ...entry } of mcpServerDeclarations(mcp, project, registered)) {
+    const { source } = entry;
+    const config = { ...entry.config, ...overrides[name] };
+    validateMcpExposure(config);
     if (config.enabled === false) continue;
     const missing: string[] = [];
     const resolved: McpServerConfig = { ...config };

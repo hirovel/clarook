@@ -1,3 +1,4 @@
+import http from "node:http";
 import { describe, expect, it } from "vitest";
 import {
   CONFIG_TEMPLATE,
@@ -7,8 +8,16 @@ import {
   resolveModel,
 } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
+import { EventLog } from "../src/log.js";
+import { recordingProvider } from "../src/loop.js";
 import { deriveMessages, type Message } from "../src/messages.js";
-import { clampEffort, type GenerationUpdate, parseEffort } from "../src/provider.js";
+import {
+  clampEffort,
+  type GenerationUpdate,
+  type PreparedInput,
+  parseEffort,
+  type WireOptions,
+} from "../src/provider.js";
 import {
   type AnthropicEvent,
   anthropic,
@@ -19,7 +28,426 @@ import {
   thinkingText,
   toAnthropicWire,
 } from "../src/providers/anthropic.js";
+import { ProviderError } from "../src/providers/errors.js";
 import { openaiCompat, openaiEffortParams } from "../src/providers/openai-chat.js";
+import { openaiResponses } from "../src/providers/openai-responses.js";
+import { textResult } from "../src/tool-result.js";
+
+it("其他协议拒绝原生窗口,不能只发送窗口后的消息", async () => {
+  const input: PreparedInput = {
+    messages: [{ role: "user", content: "new input" }],
+    native: {
+      protocol: "openai-responses",
+      provider: "fixture",
+      endpoint: "fixture",
+      model: "fixture",
+      output: [{ type: "compaction", encrypted_content: "opaque" }],
+    },
+  };
+  for (const provider of [
+    openaiCompat({ apiKey: "fixture", baseUrl: "http://unused", model: "fixture" }),
+    anthropic({ apiKey: "fixture", baseUrl: "http://unused", model: "fixture" }),
+  ]) {
+    expect(() => provider.wire?.(input, [])).toThrow("cannot replay");
+    expect(() => provider.wireMap?.(input)).toThrow("cannot replay");
+    await expect(provider.complete(input, [])).rejects.toThrow("cannot replay");
+    expect(provider.compact).toBeUndefined();
+  }
+});
+
+describe("摘要请求隔离", () => {
+  it("三个协议的 complete/实录使用相同富工具投影,摘要隔离与失败用量保留", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    let fail = false;
+    const headers: http.IncomingHttpHeaders[] = [];
+    const server = http.createServer((req, res) => {
+      headers.push(req.headers);
+      let raw = "";
+      req.on("data", (chunk) => {
+        raw += chunk;
+      });
+      req.on("end", () => {
+        bodies.push(JSON.parse(raw));
+        const events = fail
+          ? req.url?.startsWith("/chat/")
+            ? [
+                {
+                  choices: [{ delta: {}, finish_reason: "content_filter" }],
+                  usage: { prompt_tokens: 100, completion_tokens: 10 },
+                },
+              ]
+            : req.url?.startsWith("/responses/")
+              ? [
+                  {
+                    type: "response.failed",
+                    response: { status: "failed", usage: { input_tokens: 100, output_tokens: 10 } },
+                  },
+                ]
+              : [
+                  {
+                    type: "message_start",
+                    message: { usage: { input_tokens: 100, output_tokens: 10 } },
+                  },
+                  {
+                    type: "error",
+                    error: { type: "invalid_request_error", message: "fixture failure" },
+                  },
+                ]
+          : req.url?.startsWith("/chat/")
+            ? [{ choices: [{ delta: { content: "summary" }, finish_reason: "stop" }] }]
+            : req.url?.startsWith("/responses/")
+              ? [
+                  {
+                    type: "response.output_item.done",
+                    output_index: 0,
+                    item: { type: "message", content: [{ type: "output_text", text: "summary" }] },
+                  },
+                  { type: "response.completed", response: { status: "completed" } },
+                ]
+              : [
+                  {
+                    type: "content_block_delta",
+                    index: 0,
+                    delta: { type: "text_delta", text: "summary" },
+                  },
+                  { type: "message_delta", delta: { stop_reason: "end_turn" } },
+                  { type: "message_stop" },
+                ];
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        for (const event of events) res.write(`data: ${JSON.stringify(event)}\n\n`);
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as { port: number };
+    try {
+      for (const protocol of ["chat", "responses", "anthropic"] as const) {
+        const options = {
+          baseUrl: `http://127.0.0.1:${port}/${protocol}`,
+          apiKey: "",
+          model: "actual",
+          extraBody: { model: "injected", stream: false, tools: [{ name: "injected" }] },
+        };
+        const provider =
+          protocol === "chat"
+            ? openaiCompat(options)
+            : protocol === "responses"
+              ? openaiResponses(options)
+              : anthropic(options);
+        const turn = await provider.complete(
+          { messages: [{ role: "user", content: "history" }] },
+          [],
+          { purpose: "summary" },
+        );
+        expect(turn.text).toBe("summary");
+        expect(headers.at(-1)).not.toHaveProperty("authorization");
+        expect(headers.at(-1)).not.toHaveProperty("x-api-key");
+        expect(bodies.at(-1)).toMatchObject({ model: "actual", stream: true });
+        expect(bodies.at(-1)).not.toHaveProperty("tools");
+        // 一次真实本机HTTP同时验证协议顺序、位置映射和实录正文接线。
+        const image = { type: "image" as const, mimeType: "image/png" as const, data: "AQID" };
+        const input: PreparedInput = {
+          messages: [
+            { role: "system", content: "S" },
+            { role: "user", content: "U", images: [image] },
+            {
+              role: "assistant",
+              content: "",
+              toolCalls: [
+                { id: "a", name: "read", args: {} },
+                { id: "b", name: "read", args: {} },
+                { id: "c", name: "bash", args: {} },
+              ],
+            },
+            {
+              role: "tool",
+              callId: "a",
+              name: "read",
+              isError: true,
+              content: [{ type: "text", text: "before" }, image, { type: "text", text: "after" }],
+            },
+            {
+              role: "tool",
+              callId: "b",
+              name: "read",
+              isError: false,
+              content: [image, { type: "text", text: "middle" }, { ...image, data: "BAUG" }],
+            },
+            { role: "tool", callId: "c", name: "bash", isError: false, content: [] },
+            { role: "assistant", content: "done", toolCalls: [] },
+          ],
+        };
+        const original = structuredClone(input);
+        let recorded = "";
+        const rich = await provider.complete(input, [], {
+          record: async (body) => {
+            recorded = body;
+            return { response() {}, async chunk() {}, async end() {} };
+          },
+        });
+        expect(rich.text).toBe("summary");
+        expect(JSON.parse(recorded)).toEqual(provider.wire?.(input, []));
+        expect(bodies.at(-1)).toEqual(JSON.parse(recorded));
+        expect(input).toEqual(original);
+        const body = bodies.at(-1) as {
+          messages: { role: string; content: unknown }[];
+          input: unknown[];
+        };
+        if (protocol === "chat") {
+          expect(body.messages.map((m) => m.role)).toEqual([
+            "system",
+            "user",
+            "assistant",
+            "tool",
+            "tool",
+            "tool",
+            "user",
+            "assistant",
+          ]);
+          expect(provider.wireMap?.(input)).toEqual([0, 1, 2, 3, 4, 5, 7]);
+          expect(body.messages[3]).toMatchObject({
+            content: "before\n[Image at content block 2 attached below]\nafter",
+          });
+          expect(body.messages[5]).toMatchObject({ content: "(no tool output)" });
+          expect(body.messages[6]?.content).toEqual([
+            { type: "text", text: "Image from tool read (a), content block 2:" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AQID" } },
+            { type: "text", text: "Image from tool read (b), content block 1:" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AQID" } },
+            { type: "text", text: "Image from tool read (b), content block 3:" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,BAUG" } },
+          ]);
+        } else if (protocol === "responses") {
+          expect(provider.wireMap?.(input)).toEqual([-1, 0, 1, 4, 5, 6, 7]);
+          expect(body.input[4]).toEqual({
+            type: "function_call_output",
+            call_id: "a",
+            output: [
+              { type: "input_text", text: "before" },
+              { type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" },
+              { type: "input_text", text: "after" },
+            ],
+          });
+          expect(body.input[5]).toEqual({
+            type: "function_call_output",
+            call_id: "b",
+            output: [
+              { type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" },
+              { type: "input_text", text: "middle" },
+              { type: "input_image", image_url: "data:image/png;base64,BAUG", detail: "auto" },
+            ],
+          });
+          expect(body.input[6]).toMatchObject({ output: "(empty)" });
+        } else {
+          expect(provider.wireMap?.(input)).toEqual([-1, 0, 1, 2, 2, 2, 3]);
+          const blocks = body.messages[2]?.content as { type: string; content?: unknown }[];
+          expect(blocks.map((b) => b.type)).toEqual([
+            "tool_result",
+            "tool_result",
+            "tool_result",
+            "text",
+            "image",
+          ]);
+          expect(blocks[0]).toEqual({
+            type: "tool_result",
+            tool_use_id: "a",
+            is_error: true,
+            content: "before\n[Image at content block 2 attached below]\nafter",
+          });
+          expect(blocks[1]?.content).toEqual([
+            { type: "image", source: { type: "base64", media_type: "image/png", data: "AQID" } },
+            { type: "text", text: "middle" },
+            { type: "image", source: { type: "base64", media_type: "image/png", data: "BAUG" } },
+          ]);
+          expect(blocks[2]).toMatchObject({ content: "(empty)" });
+        }
+        // 输出失败不等于没有开销；已有摘要事实必须保住供应商已返回的用量。
+        fail = true;
+        const log = new EventLog();
+        let failure: unknown;
+        try {
+          await recordingProvider(log, provider).complete(
+            { messages: [{ role: "user", content: "history" }] },
+            [],
+          );
+        } catch (error) {
+          failure = error;
+        }
+        expect(failure).toBeInstanceOf(ProviderError);
+        expect((failure as ProviderError).usage).toEqual({ inputTokens: 100, outputTokens: 10 });
+        expect(log.events.find((event) => event.type === "request/usage")).toMatchObject({
+          request: 0,
+          model: "actual",
+          usage: { inputTokens: 100, outputTokens: 10 },
+        });
+        expect(log.events.at(-1)?.type).toBe("request/error");
+        expect(log.events.some((event) => event.type === "assistant/message")).toBe(false);
+        fail = false;
+      }
+      expect(bodies).toHaveLength(9);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+  });
+
+  it.each(["chat", "responses", "anthropic"] as const)(
+    "%s:摘要只用本次投影和模型,普通请求仍透传 extraBody,历史工具业务参数保留",
+    (protocol) => {
+      const extraBody = {
+        model: "injected",
+        stream: false,
+        messages: [{ role: "user", content: "injected" }],
+        input: "injected",
+        system: "injected",
+        instructions: "injected",
+        tools: [{ type: "web_search" }],
+        tool_choice: "required",
+        parallel_tool_calls: true,
+        max_tool_calls: 5,
+        functions: [{ name: "injected" }],
+        function_call: { name: "injected" },
+        previous_response_id: "remote-response",
+        conversation: "remote-conversation",
+        prompt: { id: "remote-prompt" },
+        store: true,
+        context_management: [{ type: "compaction" }],
+        background: true,
+        mcp_servers: [{ name: "remote", type: "url", url: "https://example.invalid" }],
+        container: "remote-container",
+        cache_control: { type: "ephemeral" },
+        prompt_cache_key: "shared-key",
+        prompt_cache_retention: "24h",
+        prompt_cache_options: { prewarm: true },
+        web_search_options: { search_context_size: "low" },
+        temperature: 0.2,
+        response_format: { type: "json_object" },
+        text: { format: { type: "json_object" } },
+        modalities: ["text"],
+      };
+      const options = { apiKey: "fixture", model: "actual", extraBody };
+      const provider =
+        protocol === "chat"
+          ? openaiCompat({ ...options, baseUrl: "http://unused" })
+          : protocol === "responses"
+            ? openaiResponses(options)
+            : anthropic(options);
+      const business = { cache_control: "business", prompt_cache_options: { prewarm: "business" } };
+      const messages: Message[] = [
+        { role: "system", content: "summary system" },
+        { role: "user", content: "history" },
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [{ id: "call", name: "read", args: business }],
+        },
+        {
+          role: "tool",
+          callId: "call",
+          name: "read",
+          content: textResult("result").content,
+          isError: false,
+        },
+      ];
+      const original = structuredClone(messages);
+      const purpose = { purpose: "summary" } satisfies WireOptions;
+      const body = provider.wire?.(
+        { messages },
+        [{ name: "read", description: "", parameters: { type: "object" } }],
+        purpose,
+      ) as Record<string, unknown>;
+      expect(body).toMatchObject({
+        model: "actual",
+        stream: true,
+        temperature: 0.2,
+        response_format: { type: "json_object" },
+        text: { format: { type: "json_object" } },
+        modalities: ["text"],
+      });
+      const removed = [
+        "tools",
+        "tool_choice",
+        "cache_control",
+        "prompt_cache_key",
+        "prompt_cache_retention",
+        "prompt_cache_options",
+        ...(protocol === "chat" ? ["functions", "function_call", "parallel_tool_calls"] : []),
+        ...(protocol === "responses"
+          ? [
+              "previous_response_id",
+              "conversation",
+              "prompt",
+              "context_management",
+              "background",
+              "parallel_tool_calls",
+              "max_tool_calls",
+            ]
+          : []),
+        ...(protocol === "anthropic" ? ["mcp_servers", "container", "context_management"] : []),
+      ];
+      for (const key of removed) expect(body).not.toHaveProperty(key);
+      if (protocol === "chat") {
+        expect(body).not.toHaveProperty("web_search_options");
+        const search = openaiCompat({
+          apiKey: "fixture",
+          model: "gpt-5-search-api",
+          baseUrl: "http://unused",
+        });
+        expect(() => search.wire?.({ messages }, [], purpose)).toThrow("always searches");
+        expect(search.wire?.({ messages }, [])).toMatchObject({ model: "gpt-5-search-api" });
+        expect(body.messages).toMatchObject([
+          { role: "system", content: "summary system" },
+          { role: "user", content: "history" },
+          { tool_calls: [{ function: { arguments: JSON.stringify(business) } }] },
+          { content: "result" },
+        ]);
+      } else if (protocol === "responses") {
+        expect(body).toMatchObject({
+          instructions: "summary system",
+          store: false,
+          input: [
+            { type: "message", content: "history" },
+            { type: "function_call", arguments: JSON.stringify(business) },
+            { type: "function_call_output", output: "result" },
+          ],
+        });
+        expect(provider.wire?.({ messages: [] }, [], purpose)).not.toHaveProperty("instructions");
+      } else {
+        expect(body.system).toEqual([{ type: "text", text: "summary system" }]);
+        expect(body.messages).toEqual([
+          { role: "user", content: [{ type: "text", text: "history" }] },
+          {
+            role: "assistant",
+            content: [{ type: "tool_use", id: "call", name: "read", input: business }],
+          },
+          {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "call", content: "result" }],
+          },
+        ]);
+        expect(provider.wire?.({ messages: [] }, [], purpose)).not.toHaveProperty("system");
+        // 无工具摘要不能使用交错思考例外，预算必须给最终正文留出空间。
+        const budget = anthropic({
+          apiKey: "fixture",
+          model: "budget-model",
+          thinkingMode: "budget",
+        });
+        expect(() =>
+          budget.wire?.({ messages }, [], { ...purpose, effort: "high", maxTokens: 1024 }),
+        ).toThrow("Summary output limit");
+        expect(
+          budget.wire?.({ messages }, [], { ...purpose, effort: "high", maxTokens: 1025 }),
+        ).toMatchObject({
+          max_tokens: 1025,
+          thinking: { type: "enabled", budget_tokens: 1024 },
+        });
+      }
+      expect(messages).toEqual(original);
+      expect(provider.wire?.({ messages }, [])).toMatchObject(extraBody);
+    },
+  );
+});
 
 describe("Anthropic 流式累积", () => {
   it("文本 + 工具调用分块累积,usage 来自 message_start 与 message_delta", () => {
@@ -115,8 +543,8 @@ describe("toAnthropicWire", () => {
           { id: "b", name: "bash", args: { command: "ls" } },
         ],
       },
-      { role: "tool", callId: "a", name: "read", content: "R", isError: false },
-      { role: "tool", callId: "b", name: "bash", content: "E", isError: true },
+      { role: "tool", callId: "a", name: "read", content: textResult("R").content, isError: false },
+      { role: "tool", callId: "b", name: "bash", content: textResult("E").content, isError: true },
       { role: "assistant", content: "", toolCalls: [] },
     ]);
     expect(wire.system).toEqual([{ type: "text", text: "S" }]);
@@ -127,7 +555,7 @@ describe("toAnthropicWire", () => {
       { type: "tool_result", tool_use_id: "a", content: "R" },
       { type: "tool_result", tool_use_id: "b", content: "E", is_error: true },
     ]);
-    expect(wire.messages[3]?.content).toEqual([{ type: "text", text: "(空)" }]);
+    expect(wire.messages[3]?.content).toEqual([{ type: "text", text: "(empty)" }]);
   });
 });
 
@@ -218,35 +646,59 @@ describe("按模型的能力数据与强度映射", () => {
       model: "m",
       maxTokens: 8192,
       thinkingMode: "budget",
+      extraBody: { max_tokens: 4096, thinking: { type: "disabled" } },
     });
-    expect(provider.wire?.([], [], { effort: "high", maxTokens: 2048 })).toMatchObject({
+    expect(
+      provider.wire?.({ messages: [] }, [], { effort: "high", maxTokens: 2048 }),
+    ).toMatchObject({
       max_tokens: 2048,
       thinking: { type: "enabled", budget_tokens: 2047 },
     });
-    expect(provider.wire?.([], [], { effort: "high" })).toMatchObject({
-      max_tokens: 8192,
-      thinking: { type: "enabled", budget_tokens: 8191 },
+    expect(provider.wire?.({ messages: [] }, [], { effort: "high" })).toMatchObject({
+      max_tokens: 4096,
+      thinking: { type: "enabled", budget_tokens: 4095 },
+    });
+    expect(provider.wire?.({ messages: [] }, [])).toMatchObject({ thinking: { type: "disabled" } });
+    const adaptive = anthropic({
+      apiKey: "fixture",
+      model: "m",
+      extraBody: {
+        thinking: { type: "disabled" },
+        output_config: { effort: "low", format: "kept" },
+      },
+    });
+    expect(adaptive.wire?.({ messages: [] }, [], { effort: "high" })).toMatchObject({
+      thinking: { type: "adaptive" },
+      output_config: { effort: "high", format: "kept" },
+    });
+    expect(adaptive.wire?.({ messages: [] }, [])).toMatchObject({
+      thinking: { type: "disabled" },
+      output_config: { effort: "low", format: "kept" },
     });
   });
 
-  it("wire 层:强度参数与 extraBody 进入正文,extraBody 最后合并可覆盖一切", () => {
+  it("wire 层:显式强度与输出额度优先于 extraBody,未选择时保留供应商配置", () => {
     const p = openaiCompat({
       baseUrl: "http://x",
       apiKey: "k",
       model: "m",
       dialect: "deepseek",
       effortLevels: ["off", "low", "high", "max"],
-      extraBody: { temperature: 0.2 },
+      extraBody: { temperature: 0.2, reasoning_effort: "low", thinking: { type: "disabled" } },
     });
-    const body = p.wire?.([{ role: "user", content: "hi" }], [], { effort: "xhigh" }) as Record<
+    const body = p.wire?.({ messages: [{ role: "user", content: "hi" }] }, [], {
+      effort: "xhigh",
+    }) as Record<string, unknown>;
+    expect(body.reasoning_effort).toBe("high"); // xhigh 向下回退到 high
+    expect(body.thinking).toEqual({ type: "enabled" });
+    expect(body.temperature).toBe(0.2);
+    const bare = p.wire?.({ messages: [{ role: "user", content: "hi" }] }, []) as Record<
       string,
       unknown
     >;
-    expect(body.reasoning_effort).toBe("high"); // xhigh 向下回退到 high
-    expect(body.temperature).toBe(0.2);
-    const bare = p.wire?.([{ role: "user", content: "hi" }], []) as Record<string, unknown>;
-    expect("reasoning_effort" in bare).toBe(false);
-    const summary = p.wire?.([], [], { maxTokens: 321 }) as Record<string, unknown>;
+    expect(bare.reasoning_effort).toBe("low");
+    expect(bare.thinking).toEqual({ type: "disabled" });
+    const summary = p.wire?.({ messages: [] }, [], { maxTokens: 321 }) as Record<string, unknown>;
     expect(summary.max_tokens).toBe(321);
     expect(summary.max_completion_tokens).toBeUndefined();
     expect(bare.max_tokens).toBeUndefined();
@@ -309,7 +761,7 @@ describe("Anthropic thinking 块", () => {
     const messages: Message[] = [
       { role: "user", content: "U" },
       { role: "assistant", content: "A", toolCalls: [{ id: "x", name: "read", args: {} }], opaque },
-      { role: "tool", callId: "x", name: "read", content: "R", isError: false },
+      { role: "tool", callId: "x", name: "read", content: textResult("R").content, isError: false },
     ];
     const same = toAnthropicWire(messages, { model: "claude-sonnet-5" });
     expect(same.messages[1]?.content.map((b) => b.type)).toEqual(["thinking", "text", "tool_use"]);

@@ -1,13 +1,42 @@
 // 会话列表与清理:概要读首尾事件;清理按时间或条数,旁车同删,不加 apply 只算计划;子进程入口 clarook sessions。
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { type DirectoryIssue, prepareSessionDirectory } from "../cli/session-directory.js";
-import { listSessions, parseAge, pruneSessions, sessionRows } from "../cli/sessions.js";
+import { readRequestRecording } from "../cli/session-records.js";
+import {
+  copySession,
+  deleteSession,
+  listSessions,
+  parseAge,
+  pruneSessions,
+  sessionRows,
+} from "../cli/sessions.js";
+import { createReadTool } from "../cli/tools/fs.js";
+import { codemodeStore, prepareCodemodeStore } from "../src/codemode-store.js";
+import type { AgentEvent } from "../src/events.js";
+import { history, setHistoryLabel } from "../src/history.js";
 import { EventLog } from "../src/log.js";
+import { composeContext, prepareToolReplay, requestInput } from "../src/messages.js";
+import { Recording } from "../src/recording.js";
+import { recordUnresolvedCalls, unresolvedCalls } from "../src/recovery.js";
+import { copyHistory } from "../src/session-copy.js";
 import { directoryAt, recordSessionDirectory } from "../src/session-directory.js";
+import { sessionName, setSessionName } from "../src/session-name.js";
+import { fork, taskOnly, userMessagesOnly } from "../src/subagent.js";
+import { toolDefinitionsForRequest } from "../src/tool-definitions.js";
+import type { JsonValue } from "../src/tool-result.js";
+import { expectedSessionIdentity } from "./helpers/session-copy.js";
 
 let tmp: string | undefined;
 afterEach(() => {
@@ -40,6 +69,1112 @@ function session(
 }
 
 describe("listSessions / pruneSessions", () => {
+  it("脚本数据按路线隔离,摘要与排除不撤销,复制和fork继承各自真实值", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-store-route-"));
+    const log = new EventLog(join(tmp, "source.jsonl"));
+    try {
+      log.append({ type: "session/start", at: "", model: "m", system: "system" });
+      log.append({ type: "user/message", at: "", text: "Review the files" });
+      let lateClassification: number | undefined;
+      const complete = (set: Record<string, JsonValue>) => {
+        const callEvent = log.append({
+          type: "assistant/message",
+          at: "",
+          text: "",
+          stopReason: "tool",
+          toolCalls: [
+            { id: "code", name: "codemode", args: { code: `return ${JSON.stringify(set)}` } },
+          ],
+        });
+        const request = log.append({
+          type: "model/operation",
+          at: "",
+          operation: set.right ? "generateImages" : "classify",
+          callEvent,
+          callId: "code",
+          provider: "openai",
+          model: set.right ? "gpt-image-2.6-flare" : "gpt-6-luna",
+        });
+        log.append({
+          type: "model/operation-end",
+          at: "",
+          request,
+          status: "success",
+          durationMs: 15,
+        });
+        if (set.left) lateClassification = request;
+        else
+          log.append({
+            type: "request/usage",
+            at: "",
+            request,
+            model: set.right ? "gpt-image-2.6-flare" : "gpt-6-luna",
+            provider: "openai",
+            usage: set.right
+              ? {
+                  inputTokens: 10,
+                  outputTokens: 50,
+                  image: { textInputTokens: 2, imageInputTokens: 8, imageOutputTokens: 50 },
+                }
+              : { inputTokens: 10, outputTokens: 0 },
+          });
+        log.append({ type: "codemode/store", at: "", callEvent, callId: "code", set, delete: [] });
+        return log.append({
+          type: "tool/result",
+          at: "",
+          callEvent,
+          callId: "code",
+          name: "codemode",
+          content: "Saved",
+          isError: false,
+        });
+      };
+      const root = complete({ count: 0 });
+      const left = complete({ count: 1, left: true });
+      log.append({ type: "context/select", at: "", target: root });
+      const right = complete({ count: 2, right: true });
+      if (lateClassification === undefined) throw new Error("Expected pending classification");
+      log.append({
+        type: "request/usage",
+        at: "",
+        request: lateClassification,
+        model: "gpt-6-luna",
+        provider: "openai",
+        usage: { inputTokens: 25, outputTokens: 0 },
+      });
+      const leftCopy = copyHistory(
+        [...log.events, { type: "context/select", at: "", target: left }],
+        { kind: "route" },
+      );
+      expect(
+        leftCopy.filter((e) => e.type === "request/usage").map((e) => e.usage?.inputTokens),
+      ).toEqual([10, 25]);
+      log.append({ type: "context/drop", at: "", target: right });
+      log.append({
+        type: "compaction",
+        at: "",
+        summary: "Review in progress",
+        coversFrom: 1,
+        coversUpTo: right + 1,
+        cleared: [right],
+      });
+      const expected = { count: 2, right: true };
+      expect(codemodeStore(log.events)).toEqual(expected);
+      const route = history(log.events);
+      expect(prepareCodemodeStore(log.events, route.callOwner(right), "code")).toEqual(expected);
+      expect(() => prepareCodemodeStore(log.events, route.callOwner(left), "code")).toThrow(
+        "matching original call event",
+      );
+      expect(JSON.stringify(composeContext(log.events).messages)).not.toContain('"count"');
+      const writes = log.events.flatMap((e, i) => (e.type === "codemode/store" ? [i] : []));
+      expect(
+        history(log.events)
+          .positions()
+          .some((p) => writes.includes(p.event)),
+      ).toBe(false);
+      await log.checkpoint();
+      for (const kind of ["route", "tree"] as const) {
+        const copied = copySession(log.events, { kind }, tmp, log.recording);
+        const restored = EventLog.load(copied.file);
+        expect(codemodeStore(restored.events)).toEqual(expected);
+        const copiedWrite = [...restored.events].reverse().find((e) => e.type === "codemode/store");
+        expect(copiedWrite?.type).toBe("codemode/store");
+        if (copiedWrite?.type !== "codemode/store") throw new Error("Missing script write");
+        expect(restored.events[copiedWrite.callEvent]).toMatchObject({
+          type: "assistant/message",
+          toolCalls: [
+            { id: "code", name: "codemode", args: { code: `return ${JSON.stringify(expected)}` } },
+          ],
+        });
+        if (kind === "route") {
+          expect(restored.events.filter((e) => e.type === "codemode/store")).toHaveLength(2);
+          const operations = restored.events.flatMap((e, index) =>
+            e.type === "model/operation" ? [index] : [],
+          );
+          expect(operations).toHaveLength(2);
+          for (const type of ["model/operation-end", "request/usage"] as const)
+            expect(restored.events.flatMap((e) => (e.type === type ? [e.request] : []))).toEqual(
+              operations,
+            );
+          expect(
+            restored.events.find((e) => e.type === "request/usage" && e.request === operations[1]),
+          ).toMatchObject({
+            model: "gpt-image-2.6-flare",
+            usage: { image: { textInputTokens: 2, imageInputTokens: 8, imageOutputTokens: 50 } },
+          });
+          expect(history(restored.events).callOwner(operations[1] as number)).toBe(
+            copiedWrite.callEvent,
+          );
+        } else {
+          expect(
+            codemodeStore([...restored.events, { type: "context/select", at: "", target: left }]),
+          ).toEqual({ count: 1, left: true });
+        }
+      }
+      const parent = {
+        events: [
+          ...log.events,
+          {
+            type: "assistant/message",
+            at: "",
+            text: "",
+            stopReason: "tool",
+            toolCalls: [{ id: "task", name: "task", args: {} }],
+          } as AgentEvent,
+        ],
+        system: "system",
+        model: "m",
+      };
+      const child = EventLog.create(fork()(parent));
+      expect(codemodeStore(child.events)).toEqual(expected);
+      const owner = child.append({
+        type: "assistant/message",
+        at: "",
+        text: "",
+        stopReason: "tool",
+        toolCalls: [{ id: "child", name: "codemode", args: {} }],
+      });
+      child.append({
+        type: "codemode/store",
+        at: "",
+        callEvent: owner,
+        callId: "child",
+        set: { count: 9 },
+        delete: [],
+      });
+      expect(codemodeStore(child.events).count).toBe(9);
+      expect(codemodeStore(log.events)).toEqual(expected);
+      expect(codemodeStore(taskOnly()(parent))).toEqual({});
+      expect(codemodeStore(userMessagesOnly()(parent))).toEqual({});
+    } finally {
+      log.recording?.dispose();
+    }
+  });
+
+  it("恢复已保存写集但缺最终应答时保值与未知证据,不视作调用完成", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-store-recovery-"));
+    const file = join(tmp, "source.jsonl");
+    const log = new EventLog(file);
+    try {
+      log.append({ type: "session/start", at: "", model: "m", system: "system" });
+      const callEvent = log.append({
+        type: "assistant/message",
+        at: "",
+        text: "",
+        stopReason: "tool",
+        toolCalls: [{ id: "save", name: "codemode", args: {} }],
+      });
+      log.append({
+        type: "codemode/store",
+        at: "",
+        callEvent,
+        callId: "save",
+        set: { cursor: 7 },
+        delete: [],
+      });
+      const classification = log.append({
+        type: "model/operation",
+        at: "",
+        operation: "classify",
+        callEvent,
+        callId: "save",
+        provider: "openai",
+        model: "gpt-6-luna",
+      });
+      log.append({
+        type: "request/usage",
+        at: "",
+        request: classification,
+        provider: "openai",
+        model: "gpt-6-luna",
+        usage: { inputTokens: 7, outputTokens: 0 },
+      });
+      await log.checkpoint();
+    } finally {
+      log.recording?.dispose();
+    }
+    const restored = EventLog.load(file, { attach: true });
+    try {
+      expect(codemodeStore(restored.events)).toEqual({ cursor: 7 });
+      expect(unresolvedCalls(restored.events)).toHaveLength(1);
+      recordUnresolvedCalls(restored);
+      recordUnresolvedCalls(restored);
+      expect(restored.events.filter((e) => e.type === "model/operation-end")).toMatchObject([
+        { status: "unknown", request: 3 },
+      ]);
+      expect(restored.events.filter((e) => e.type === "request/usage")).toHaveLength(1);
+      expect(restored.events.filter((e) => e.type === "tool/unresolved")).toHaveLength(1);
+      expect(
+        restored.events.some((e) => e.type === "tool/result" || e.type === "tool/executed"),
+      ).toBe(false);
+      expect(codemodeStore(copyHistory(restored.events, { kind: "route" }))).toEqual({ cursor: 7 });
+      expect(
+        history(restored.events)
+          .positions()
+          .some((p) => p.event === 2),
+      ).toBe(false);
+      await restored.checkpoint();
+      expect(codemodeStore(EventLog.load(file).events)).toEqual({ cursor: 7 });
+      // 损坏的因果不能补上恢复应答,否则会掩盖真实已保存状态错误。
+      for (const reference of [0, undefined]) {
+        const broken = EventLog.create(
+          restored.events.map((e) => {
+            if (e.type !== "codemode/store") return e;
+            const fact = { ...e };
+            if (reference === undefined) Reflect.deleteProperty(fact, "callEvent");
+            else fact.callEvent = reference;
+            return fact;
+          }),
+        );
+        const count = broken.events.length;
+        expect(() => recordUnresolvedCalls(broken)).toThrow(
+          "Invalid codemode store fact at event #2",
+        );
+        expect(broken.events).toHaveLength(count);
+      }
+      // 同事件内复用id不能成为新写集身份;旧日志按名称回溯的解释仍保留。
+      const ambiguous = restored.events.map((event) =>
+        event.type === "assistant/message"
+          ? {
+              ...event,
+              toolCalls: [...event.toolCalls, { id: "save", name: "other", args: {} }],
+            }
+          : event,
+      );
+      expect(history(ambiguous).callOwner(2)).toBe(1);
+      expect(() => prepareCodemodeStore(ambiguous, 1, "save")).toThrow(
+        "matching original call event",
+      );
+      expect(() => codemodeStore(ambiguous)).toThrow("Invalid codemode store fact at event #2");
+    } finally {
+      restored.recording?.dispose();
+    }
+  });
+
+  it("节点标签跨路线共享,复制只携保留目标当前值并重映射,旧请求与源文件不变", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-node-label-"));
+    const file = join(tmp, "source.jsonl");
+    const log = new EventLog(file);
+    try {
+      log.append({ type: "session/start", at: "", model: "m", system: "sys" });
+      log.append({ type: "user/message", at: "", text: "ABANDONED" });
+      log.append({
+        type: "assistant/message",
+        at: "",
+        text: "Old answer",
+        toolCalls: [],
+        stopReason: "end",
+      });
+      log.append({ type: "context/select", at: "", target: 0 });
+      const shared = log.append({ type: "user/message", at: "", text: "Shared question" });
+      const request = log.append({
+        type: "request",
+        at: "",
+        model: "m",
+        tools: [],
+        messages: 2,
+        estimatedTokens: 1,
+        reason: "turn",
+      });
+      const left = log.append({
+        type: "assistant/message",
+        at: "",
+        request,
+        text: "LEFT",
+        toolCalls: [],
+        stopReason: "end",
+      });
+      const originalInput = requestInput(log.events, request);
+      setHistoryLabel(log, left, "  Original\r\nlabel  ");
+      expect(history(log.events).label(left)).toBe("Original label");
+      log.append({ type: "context/select", at: "", target: shared });
+      const right = log.append({
+        type: "assistant/message",
+        at: "",
+        text: "RIGHT_ROUTE",
+        toolCalls: [],
+        stopReason: "end",
+      });
+      setHistoryLabel(log, right, "Right only");
+      setHistoryLabel(log, left, "Latest label");
+      log.append({ type: "context/select", at: "", target: left });
+      // 标签事实在当前路线,目标在旁支;复制不能用target把旁支拉回。
+      setHistoryLabel(log, right, "Right updated");
+      expect(
+        history(log.events)
+          .positions()
+          .find((position) => position.current)?.event,
+      ).toBe(left);
+      expect(
+        history(log.events)
+          .positions()
+          .find((position) => position.event === left)?.label,
+      ).toBe("Latest label");
+      const projected = composeContext(log.events);
+      const beforeRepeat = log.events.length;
+      setHistoryLabel(log, left, "Latest label");
+      expect(log.events).toHaveLength(beforeRepeat);
+      for (const invalid of [-1, request])
+        expect(() => setHistoryLabel(log, invalid, "no")).toThrow("Unknown history position");
+      expect(log.events).toHaveLength(beforeRepeat);
+      expect(requestInput(log.events, request)).toEqual(originalInput);
+      await log.checkpoint();
+      expect(history(EventLog.load(file).events).label(left)).toBe("Latest label");
+      const originalBytes = readFileSync(file);
+      for (const scope of [
+        { kind: "route" },
+        { kind: "route", position: left },
+        { kind: "tree" },
+      ] as const) {
+        const result = copySession(log.events, scope, tmp, log.recording);
+        const copy = EventLog.load(result.file, { attach: true });
+        try {
+          const target = copy.events.findIndex(
+            (event) => event.type === "assistant/message" && event.text === "LEFT",
+          );
+          expect(history(copy.events).label(target)).toBe("Latest label");
+          expect(composeContext(copy.events).messages).toEqual(projected.messages);
+          const copiedRequest = copy.events.findIndex((event) => event.type === "request");
+          expect(requestInput(copy.events, copiedRequest)).toEqual(originalInput);
+          if (scope.kind === "route") {
+            expect(target).not.toBe(left);
+            expect(JSON.stringify(copy.events)).not.toContain("RIGHT_ROUTE");
+            expect(
+              [...history(copy.events).labels()].every((event) => event.target === target),
+            ).toBe(true);
+            expect(copyHistory(copy.events, { kind: "route" })).toEqual(copy.events);
+          } else expect(copy.events).toEqual([...log.events, expectedSessionIdentity(file)]);
+          setHistoryLabel(copy, target, "Independent");
+          await copy.checkpoint();
+          expect(history(log.events).label(left)).toBe("Latest label");
+        } finally {
+          copy.recording?.dispose();
+        }
+      }
+      expect(readFileSync(file)).toEqual(originalBytes);
+      setHistoryLabel(log, left, "");
+      const clearedRoute = copyHistory(log.events, { kind: "route", position: left });
+      const clearedTarget = clearedRoute.findIndex(
+        (event) => event.type === "assistant/message" && event.text === "LEFT",
+      );
+      expect(history(clearedRoute).label(clearedTarget)).toBeUndefined();
+      expect(composeContext(log.events)).toEqual(projected);
+      await log.checkpoint();
+      expect(history(EventLog.load(file).events).label(left)).toBeUndefined();
+      const half = log.append({
+        type: "assistant/message",
+        at: "",
+        text: "Incomplete",
+        toolCalls: [{ id: "pending", name: "read", args: {} }],
+        stopReason: "tool",
+      });
+      setHistoryLabel(log, half, "Investigate later");
+      expect(history(log.events).label(half)).toBe("Investigate later");
+      expect(() => history(log.events).assertPosition(half)).toThrow("incomplete tool exchange");
+    } finally {
+      log.recording?.dispose();
+    }
+
+    // 线性快捷路径也要补全旧点之后的标签修改/clear,同时保留原引用坐标。
+    const linear = EventLog.create([
+      { type: "session/start", at: "", model: "m", system: "sys" },
+      { type: "user/message", at: "", text: "Linear task" },
+      { type: "assistant/message", at: "", text: "Answer", toolCalls: [], stopReason: "end" },
+    ]);
+    setHistoryLabel(linear, 2, "Old label");
+    const end = linear.append({ type: "user/message", at: "", text: "Continue" });
+    const original = composeContext(linear.events);
+    setHistoryLabel(linear, 2, "Current label");
+    const named = copyHistory(linear.events, { kind: "route", position: end });
+    expect(history(named).label(2)).toBe("Current label");
+    expect(composeContext(named)).toEqual(original);
+    setHistoryLabel(linear, 2, "");
+    const cleared = copyHistory(linear.events, { kind: "route", position: end });
+    expect(history(cleared).label(2)).toBeUndefined();
+    expect(composeContext(cleared)).toEqual(original);
+  });
+
+  it("显示名全文件共享且不进模型,重开与旧点复制继承当前值并独立改名", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-session-name-"));
+    const file = join(tmp, "original.jsonl");
+    const log = new EventLog(file);
+    try {
+      log.append({ type: "session/start", at: "", model: "m", system: "sys" });
+      setSessionName(log, "  Original\r\nname  ");
+      expect(sessionName(log.events)).toBe("Original name");
+      const user = log.append({ type: "user/message", at: "", text: "Task" });
+      const request = log.append({
+        type: "request",
+        at: "",
+        model: "m",
+        tools: [],
+        messages: 2,
+        estimatedTokens: 1,
+        reason: "turn",
+      });
+      const left = log.append({
+        type: "assistant/message",
+        at: "",
+        text: "LEFT",
+        toolCalls: [],
+        stopReason: "end",
+      });
+      const originalInput = requestInput(log.events, request);
+      log.append({ type: "context/select", at: "", target: user });
+      log.append({ type: "user/message", at: "", text: "RIGHT" });
+      setSessionName(log, "  登录重构  ");
+      log.append({ type: "context/select", at: "", target: left });
+      const projected = composeContext(log.events);
+      const count = log.events.length;
+      setSessionName(log, "登录重构");
+      expect(log.events).toHaveLength(count);
+      expect(sessionName(log.events)).toBe("登录重构");
+      expect(requestInput(log.events, request)).toEqual(originalInput);
+      await log.checkpoint();
+      const source = readFileSync(file);
+      expect(sessionName(EventLog.load(file).events)).toBe("登录重构");
+      expect(listSessions(tmp)[0]).toMatchObject({
+        file,
+        name: "original.jsonl",
+        displayName: "登录重构",
+      });
+      for (const scope of [
+        { kind: "tree" },
+        { kind: "route" },
+        { kind: "route", position: left },
+      ] as const) {
+        const copy = copySession(log.events, scope, tmp, log.recording);
+        const restored = EventLog.load(copy.file, { attach: true });
+        try {
+          expect(sessionName(restored.events)).toBe("登录重构");
+          expect(composeContext(restored.events).messages).toEqual(projected.messages);
+          const identity = restored.events.find((event) => event.type === "session/identity");
+          expect(identity).toEqual(expectedSessionIdentity(file));
+          if (scope.kind === "tree") {
+            const next = copySession(restored.events, scope, tmp, restored.recording);
+            const identities = EventLog.load(next.file).events.filter(
+              (event) => event.type === "session/identity",
+            );
+            expect(identities).toEqual([expectedSessionIdentity(copy.file)]);
+            expect(identities[0]?.sessionId).not.toBe(identity?.sessionId);
+          }
+          const copiedRequest = restored.events.findIndex((event) => event.type === "request");
+          expect(requestInput(restored.events, copiedRequest)).toEqual(originalInput);
+          setSessionName(restored, "Independent copy");
+          await restored.checkpoint();
+          expect(sessionName(log.events)).toBe("登录重构");
+        } finally {
+          restored.recording?.dispose();
+        }
+      }
+      expect(readFileSync(file)).toEqual(source);
+      setSessionName(log, " ");
+      expect(sessionName(log.events)).toBeUndefined();
+      expect(composeContext(log.events)).toEqual(projected);
+      expect(
+        sessionName(copyHistory(log.events, { kind: "route", position: left })),
+      ).toBeUndefined();
+      await log.checkpoint();
+      expect(sessionName(EventLog.load(file).events)).toBeUndefined();
+      expect(listSessions(tmp).find((entry) => entry.file === file)).not.toHaveProperty(
+        "displayName",
+      );
+    } finally {
+      log.recording?.dispose();
+    }
+  });
+
+  it("双scope保路线请求与工具附件,整树保兄弟及选择,再次提取不改变输入", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-copy-"));
+    expect(() => copySession([], { kind: "tree" }, tmp)).toThrow("empty session log");
+    expect(readdirSync(tmp)).toEqual([]);
+    const file = join(tmp, "source.jsonl");
+    const imagePath = join(tmp, "original.png");
+    const imageBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+afoQAAAAASUVORK5CYII=",
+      "base64",
+    );
+    writeFileSync(imagePath, imageBytes);
+    const imageResult = await createReadTool({ cwd: tmp }).execute(
+      { path: "original.png" },
+      { signal: new AbortController().signal },
+    );
+    rmSync(imagePath);
+    const log = new EventLog(file);
+    try {
+      const store = log.recording as Recording;
+      log.append({ type: "session/start", at: "", model: "p/m", system: "system" });
+      recordSessionDirectory(log, tmp);
+      const tools = [{ name: "read", description: "original", parameters: { type: "object" } }];
+      log.append({ type: "tools/snapshot", at: "", tools });
+      log.append({ type: "user/message", at: "", text: "ABANDONED PREFIX" });
+      log.append({
+        type: "assistant/message",
+        at: "",
+        text: "old answer",
+        toolCalls: [],
+        stopReason: "end",
+      });
+      log.append({ type: "context/select", at: "", target: 0 });
+      const user = log.append({ type: "user/message", at: "", text: "selected ask" });
+      const request = log.append({
+        type: "request",
+        at: "",
+        model: "p/m",
+        messages: 3,
+        tools: ["read"],
+        estimatedTokens: 10,
+        reason: "turn",
+      });
+      const input = store.open("adapter input");
+      input.write(JSON.stringify({ ...requestInput(log.events, request), tools }));
+      log.append({
+        type: "ext/event",
+        at: "",
+        source: "recording",
+        kind: "request/input",
+        payload: { request, input: { ...input.ref, bytes: input.bytes } },
+      });
+      const assistant = log.append({
+        type: "assistant/message",
+        at: "",
+        request,
+        text: "read selected",
+        stopReason: "tool",
+        toolCalls: [{ id: "reused", name: "read", args: { target: request, offset: 999 } }],
+        opaque: { kind: "anthropic-thinking", payload: "signed original" },
+      });
+      const args = log.append({
+        type: "tool/arguments",
+        at: "",
+        callEvent: assistant,
+        callId: "reused",
+        name: "read",
+        args: { target: request },
+      });
+      const output = store.open("original output");
+      output.write("captured-prefix");
+      const ref = { ...output.ref, bytes: output.bytes + 10, missingFrom: output.bytes };
+      log.append({
+        type: "ext/event",
+        at: "",
+        source: "recording",
+        kind: "tool/output",
+        payload: { callId: "reused", output: { ...output.ref, bytes: ref.bytes } },
+      });
+      log.append({
+        type: "ext/event",
+        at: "",
+        source: "recording",
+        kind: "tool/start",
+        payload: { callId: "reused", name: "read", argumentsEvent: args },
+      });
+      const execution = log.append({
+        type: "tool/executed",
+        at: "",
+        callEvent: assistant,
+        callId: "reused",
+        name: "read",
+        content: imageResult.content,
+        details: { source: "original.png" },
+        isError: false,
+        durationMs: 1,
+        output: { file: ref.file, bytes: ref.bytes },
+      });
+      const result = log.append({
+        type: "tool/result",
+        at: "",
+        callEvent: assistant,
+        executionEvent: execution,
+        callId: "reused",
+        name: "read",
+        content: [...imageResult.content, { type: "text", text: "tail original" }],
+        isError: false,
+        outcome: "unknown",
+      });
+      log.append({
+        type: "context/edit",
+        at: "",
+        target: result,
+        field: "content",
+        block: 2,
+        value: "tail revised",
+      });
+      const richRequest = log.append({
+        type: "request",
+        at: "",
+        model: "p/m",
+        messages: 5,
+        tools: ["read"],
+        estimatedTokens: 10,
+        reason: "turn",
+      });
+      const richInput = store.open("rich adapter input");
+      richInput.write(JSON.stringify({ ...requestInput(log.events, richRequest), tools }));
+      log.append({
+        type: "ext/event",
+        at: "",
+        source: "recording",
+        kind: "request/input",
+        payload: { request: richRequest, input: { ...richInput.ref, bytes: richInput.bytes } },
+      });
+      const richAnswer = log.append({
+        type: "assistant/message",
+        at: "",
+        request: richRequest,
+        text: "reviewed image",
+        toolCalls: [],
+        stopReason: "end",
+      });
+      log.append({ type: "context/select", at: "", target: user });
+      log.append({
+        type: "tools/snapshot",
+        at: "",
+        tools: [{ ...tools[0], description: "sibling" }] as typeof tools,
+      });
+      log.append({ type: "user/message", at: "", text: "SIBLING BODY MUST STAY OUT" });
+      const siblingRequest = log.append({
+        type: "request",
+        at: "",
+        model: "p/m",
+        messages: 4,
+        tools: ["read"],
+        estimatedTokens: 20,
+        reason: "turn",
+      });
+      const sibling = log.append({
+        type: "assistant/message",
+        at: "",
+        request: siblingRequest,
+        text: "sibling answer",
+        toolCalls: [],
+        stopReason: "end",
+        opaque: { kind: "anthropic-thinking", payload: "sibling signed" },
+      });
+      log.append({
+        type: "request/usage",
+        at: "",
+        request,
+        model: "p/m",
+        usage: { inputTokens: 33, outputTokens: 7 },
+      });
+      log.append({
+        type: "ext/event",
+        at: "",
+        source: "recording",
+        kind: "body/gap",
+        payload: { ref },
+      });
+      log.append({ type: "context/select", at: "", target: richAnswer });
+      log.append({ type: "tools/snapshot", at: "", tools });
+      log.append({
+        type: "tools/replay",
+        at: "",
+        invalid: [assistant, sibling],
+        omitted: [assistant],
+      });
+      log.append({
+        type: "context/edit",
+        at: "",
+        target: user,
+        field: "content",
+        value: "revised ask",
+      });
+      log.append({
+        type: "compaction",
+        at: "",
+        summary: "selected summary",
+        coversFrom: user,
+        coversUpTo: result + 1,
+        cleared: [result],
+      });
+      log.append({ type: "user/message", at: "", text: "continue selected" });
+      const finalRequest = log.append({
+        type: "request",
+        at: "",
+        model: "p/m",
+        messages: 4,
+        tools: ["read"],
+        estimatedTokens: 20,
+        reason: "turn",
+      });
+      log.append({
+        type: "assistant/message",
+        at: "",
+        request: finalRequest,
+        text: "selected final",
+        toolCalls: [],
+        stopReason: "end",
+      });
+      log.append({
+        type: "ext/event",
+        at: "",
+        source: "unknown",
+        kind: "numbers",
+        payload: { target: sibling, request: siblingRequest, opaque: { callEvent: 999 } },
+      });
+      log.append({ type: "session/model", at: "", model: "p/current" });
+      log.append({ type: "session/slot", at: "", slot: "preservation", value: "keep" });
+      store.flush();
+      const originalBytes = readFileSync(file);
+      const source = log.events;
+      const copied = copyHistory(source, { kind: "route" });
+      const copiedRequest = copied.findIndex((event) => event.type === "request");
+      const copiedAssistant = copied.findIndex((event) => event.type === "assistant/message");
+      expect(JSON.stringify(copied)).not.toContain("SIBLING BODY MUST STAY OUT");
+      expect(JSON.stringify(copied)).not.toContain("ABANDONED PREFIX");
+      expect(copied.some((event) => event.type === "context/select")).toBe(false);
+      expect(composeContext(copied).messages).toEqual(composeContext(source).messages);
+      expect(prepareToolReplay(copied).messages).toEqual(prepareToolReplay(source).messages);
+      expect(copied.find((event) => event.type === "request/usage")).toMatchObject({
+        request: copiedRequest,
+        usage: { inputTokens: 33, outputTokens: 7 },
+      });
+      expect(copied.find((event) => event.type === "tools/replay")).toMatchObject({
+        invalid: [copiedAssistant],
+        omitted: [copiedAssistant],
+      });
+      expect(copied.find((event) => event.type === "tool/arguments")).toMatchObject({
+        callEvent: copiedAssistant,
+        args: { target: request },
+      });
+      expect(copied.at(-3)).toEqual(source.at(-3));
+      const originalRequests = source.filter(
+        (event) => event.type === "request" && event !== source[siblingRequest],
+      );
+      const requests = copied.flatMap((event, index) => (event.type === "request" ? [index] : []));
+      for (const [n, index] of requests.entries()) {
+        const original = source.indexOf(originalRequests[n] as AgentEvent);
+        expect(requestInput(copied, index)).toEqual(requestInput(source, original));
+        expect(toolDefinitionsForRequest(copied, index)).toEqual(
+          toolDefinitionsForRequest(source, original),
+        );
+      }
+      expect(copyHistory(copied, { kind: "route" })).toEqual(copied);
+      const routeCopy = copySession(source, { kind: "route" }, tmp, store);
+      const treeCopy = copySession(source, { kind: "tree" }, tmp, store);
+      expect(EventLog.load(treeCopy.file).events).toEqual([
+        ...source,
+        expectedSessionIdentity(file),
+      ]);
+      expect(EventLog.load(routeCopy.file).events).toEqual([
+        ...copied,
+        expectedSessionIdentity(file),
+      ]);
+      const copiedExecution = copied.findIndex((event) => event.type === "tool/executed");
+      const copiedResult = copied.find((event) => event.type === "tool/result");
+      expect(copiedResult?.executionEvent).toBe(copiedExecution);
+      expect(copied[copiedExecution]).toMatchObject({
+        content: imageResult.content,
+        details: { source: "original.png" },
+      });
+      expect(
+        copied.find(
+          (event) =>
+            event.type === "context/edit" && event.field === "content" && event.block === 2,
+        ),
+      ).toMatchObject({
+        target: copied.indexOf(copiedResult as AgentEvent),
+        block: 2,
+        value: "tail revised",
+      });
+      expect(readFileSync(file)).toEqual(originalBytes);
+      store.dispose();
+      rmSync(file);
+      rmSync(store.directory, { recursive: true });
+      const recording = readRequestRecording(routeCopy.file, copied, copiedRequest);
+      expect(recording?.input?.messages).toEqual(requestInput(copied, copiedRequest).messages);
+      expect(recording?.outputs?.[0]?.original).toBe("captured-prefix");
+      expect(recording?.error).toContain("Recording gap");
+      expect(new Recording(treeCopy.file).read(ref)).toBe("captured-prefix");
+      const copiedRichRequest = requests[1];
+      if (copiedRichRequest === undefined)
+        throw new Error("Rich request missing from copied route");
+      const richRecording = readRequestRecording(routeCopy.file, copied, copiedRichRequest);
+      const richTool = richRecording?.input?.messages.find((message) => message.role === "tool");
+      expect(richTool?.content).toEqual([
+        ...imageResult.content,
+        { type: "text", text: "tail revised" },
+      ]);
+      expect(existsSync(imagePath)).toBe(false);
+    } finally {
+      log.recording?.dispose();
+    }
+  });
+
+  it("分支摘要复制保独立请求与录制,来源坐标不拉回旁支,旧点和原生目标均可再次提取", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-branch-copy-"));
+    const file = join(tmp, "source.jsonl");
+    const log = new EventLog(file);
+    try {
+      const store = log.recording as Recording;
+      log.append({ type: "session/start", at: "", model: "p/m", system: "system" });
+      const summarize = (position: number, target: number, summary: string) => {
+        const source = log.events[position];
+        if (source?.type !== "user/message") throw new Error("Source message missing");
+        const request = log.append({
+          type: "request",
+          at: "",
+          model: "p/m",
+          messages: 1,
+          tools: [],
+          estimatedTokens: 10,
+          reason: "branch-summary",
+          body: {
+            prefixEvents: 0,
+            tail: [{ role: "user", content: `Summarize this branch:\n${source.text}` }],
+          },
+        });
+        const input = store.open("branch input");
+        input.write(JSON.stringify({ ...requestInput(log.events, request), tools: [] }));
+        log.append({
+          type: "ext/event",
+          at: "",
+          source: "recording",
+          kind: "request/input",
+          payload: { request, input: { ...input.ref, bytes: input.bytes } },
+        });
+        log.append({
+          type: "request/usage",
+          at: "",
+          request,
+          model: "p/m",
+          usage: { inputTokens: 10, outputTokens: 3 },
+        });
+        const branch = log.append({
+          type: "context/branch",
+          at: "",
+          target,
+          request,
+          summary,
+          source: { session: file, position },
+        });
+        return { request, branch };
+      };
+      const abandoned = log.append({ type: "user/message", at: "", text: "FIRST SIDE BODY" });
+      const first = summarize(abandoned, 0, "First findings");
+      const firstInput = requestInput(log.events, first.request);
+      const firstContext = composeContext(log.events);
+      setHistoryLabel(log, first.branch, "Carried findings");
+      const native = log.append({
+        type: "compaction",
+        at: "",
+        coversUpTo: first.branch + 1,
+        native: {
+          protocol: "openai-responses",
+          provider: "p",
+          model: "p/m",
+          endpoint: "test-endpoint",
+          output: [{ type: "compaction", encrypted_content: "cipher" }],
+        },
+      });
+      log.append({ type: "context/select", at: "", target: 0 });
+      const leaving = log.append({ type: "user/message", at: "", text: "SECOND SIDE BODY" });
+      const second = summarize(leaving, native, "Second findings");
+      const secondInput = requestInput(log.events, second.request);
+      log.append({ type: "user/message", at: "", text: "Continue target" });
+      await log.checkpoint();
+      store.flush();
+      const sourceBytes = readFileSync(file);
+      const old = copyHistory(log.events, { kind: "route", position: first.branch });
+      const copied = copyHistory(log.events, { kind: "route" });
+      const branches = copied.filter((event) => event.type === "context/branch");
+      expect(branches).toHaveLength(2);
+      expect(
+        [...copied, ...old].some(
+          (event) => event.type === "user/message" && event.text.includes("SIDE BODY"),
+        ),
+      ).toBe(false);
+      expect(composeContext(old).messages).toEqual(firstContext.messages);
+      expect(composeContext(copied).messages).toEqual(composeContext(log.events).messages);
+      expect(composeContext(copied).native).toEqual(composeContext(log.events).native);
+      expect(old.filter((event) => event.type === "context/branch")).toHaveLength(1);
+      for (const [index, branch] of branches.entries()) {
+        if (branch.request === undefined)
+          throw new Error("Expected a model-generated branch summary");
+        const original = index === 0 ? first : second;
+        expect(branch.request).not.toBe(original.request);
+        expect(branch.source).toEqual({
+          session: file,
+          position: index === 0 ? abandoned : leaving,
+        });
+        expect(requestInput(copied, branch.request)).toEqual(
+          index === 0 ? firstInput : secondInput,
+        );
+        expect(toolDefinitionsForRequest(copied, branch.request)).toEqual([]);
+        expect(
+          copied.find(
+            (event) => event.type === "request/usage" && event.request === branch.request,
+          ),
+        ).toMatchObject({ usage: { inputTokens: 10, outputTokens: 3 } });
+      }
+      const copiedFirst = copied.indexOf(branches[0] as AgentEvent);
+      expect(history(copied).label(copiedFirst)).toBe("Carried findings");
+      expect(branches[1]?.target).toBe(copied.findIndex((event) => event.type === "compaction"));
+      expect(copyHistory(old, { kind: "route" })).toEqual(old);
+      expect(copyHistory(copied, { kind: "route" })).toEqual(copied);
+      const extracted = copySession(log.events, { kind: "route" }, tmp, store);
+      const tree = copySession(log.events, { kind: "tree" }, tmp, store);
+      expect(EventLog.load(extracted.file).events).toEqual([
+        ...copied,
+        expectedSessionIdentity(file),
+      ]);
+      expect(EventLog.load(tree.file).events).toEqual([
+        ...log.events,
+        expectedSessionIdentity(file),
+      ]);
+      expect(readFileSync(file)).toEqual(sourceBytes);
+      store.dispose();
+      rmSync(file);
+      rmSync(store.directory, { recursive: true });
+      for (const branch of branches) {
+        if (branch.request === undefined)
+          throw new Error("Expected a recorded branch-summary request");
+        const recorded = readRequestRecording(extracted.file, copied, branch.request);
+        expect(recorded?.input?.messages).toEqual(requestInput(copied, branch.request).messages);
+        expect(recorded?.input?.tools).toEqual([]);
+      }
+    } finally {
+      log.recording?.dispose();
+    }
+  });
+
+  it("路线拒绝半组与跨兄弟历史输入,显式旧点有界且native和未知数字完整保留", () => {
+    const source: AgentEvent[] = [
+      { type: "session/start", at: "", model: "p/m", system: "s" },
+      { type: "user/message", at: "", text: "root ask" },
+      { type: "assistant/message", at: "", text: "sibling", toolCalls: [], stopReason: "end" },
+      { type: "context/select", at: "", target: 1 },
+      { type: "user/message", at: "", text: "selected" },
+      {
+        type: "request",
+        at: "",
+        model: "p/m",
+        messages: 3,
+        tools: [],
+        estimatedTokens: 1,
+        reason: "turn",
+        body: { prefixEvents: 3, tail: [] },
+      },
+      {
+        type: "assistant/message",
+        at: "",
+        request: 5,
+        text: "answer",
+        toolCalls: [],
+        stopReason: "end",
+      },
+    ];
+    expect(() => copyHistory(source, { kind: "route" })).toThrow("request #5");
+    const tail = [...source];
+    tail[5] = {
+      ...(source[5] as Extract<AgentEvent, { type: "request" }>),
+      body: { prefixEvents: 2, tail: [{ role: "user", content: "sibling" }] },
+    };
+    expect(() => copyHistory(tail, { kind: "route" })).toThrow("nonstandard input");
+    expect(copyHistory(source, { kind: "tree" })).toEqual(source);
+    expect(copyHistory(source, { kind: "route", position: 1 })).toEqual(source.slice(0, 2));
+    expect(() => copyHistory(source, { kind: "route", position: 100 })).toThrow(
+      "Unknown history position",
+    );
+    const partial: AgentEvent[] = [
+      ...source.slice(0, 2),
+      {
+        type: "assistant/message",
+        at: "",
+        text: "call",
+        toolCalls: [{ id: "c", name: "read", args: { request: 42 } }],
+        stopReason: "tool",
+      },
+    ];
+    partial.push({
+      type: "tool/executed",
+      at: "",
+      callEvent: 2,
+      callId: "c",
+      name: "read",
+      content: "executed without final model result",
+      isError: false,
+      durationMs: 1,
+    });
+    expect(() => copyHistory(partial, { kind: "route" })).toThrow("incomplete tool exchange");
+    expect(copyHistory(partial, { kind: "tree" })).toEqual(partial);
+    const native: AgentEvent[] = [
+      ...source.slice(0, 2),
+      {
+        type: "compaction",
+        at: "",
+        coversUpTo: 2,
+        native: {
+          protocol: "openai-responses",
+          provider: "p",
+          model: "p/m",
+          endpoint: "test-endpoint",
+          output: [{ type: "compaction", encrypted_content: "cipher", target: 999 }],
+        },
+      },
+      {
+        type: "ext/event",
+        at: "",
+        source: "unknown",
+        kind: "numbers",
+        payload: { request: 99, target: 88 },
+      },
+    ];
+    const copy = copyHistory(native, { kind: "route" });
+    expect(copy).toEqual(native);
+    expect(copy).not.toBe(native);
+    expect(composeContext(copy).native).toEqual(composeContext(native).native);
+
+    // 旧省略曾由被丢弃请求的真实输入证明;副本必须把限制放在该见证之后。
+    const tools = (description: string) => [{ name: "read", description, parameters: {} }];
+    const request: Extract<AgentEvent, { type: "request" }> = {
+      type: "request",
+      at: "",
+      model: "p/m",
+      messages: 3,
+      tools: ["read"],
+      estimatedTokens: 1,
+      reason: "turn",
+    };
+    const signed = (text: string, request: number): AgentEvent => ({
+      type: "assistant/message",
+      at: "",
+      request,
+      text,
+      toolCalls: [],
+      stopReason: "end",
+      opaque: { kind: "anthropic-thinking", blocks: [{ signature: text }] },
+    });
+    const legacy: AgentEvent[] = [
+      ...source.slice(0, 2),
+      { type: "tools/snapshot", at: "", tools: tools("A") },
+      request,
+      signed("retained signature", 3),
+      { type: "tools/snapshot", at: "", tools: tools("B") },
+      { type: "user/message", at: "", text: "excluded brother" },
+    ];
+    const cleaned = prepareToolReplay(legacy).messages;
+    legacy.push(
+      { ...request, body: { prefixEvents: 0, tail: cleaned } },
+      signed("excluded signed", 7),
+      { type: "context/select", at: "", target: 4 },
+      { type: "tools/snapshot", at: "", tools: tools("A") },
+      request,
+      signed("clean descendant", 11),
+    );
+    const portable = copyHistory(legacy, { kind: "route" });
+    expect(JSON.stringify(portable)).not.toContain("excluded brother");
+    expect(composeContext(portable).messages).toEqual(composeContext(legacy).messages);
+    const lastRequest = portable.map((event) => event.type).lastIndexOf("request");
+    expect(requestInput(portable, lastRequest)).toEqual(requestInput(legacy, 11));
+    expect(copyHistory(portable, { kind: "route" })).toEqual(portable);
+    expect(portable.find((event) => event.type === "tools/replay")).toMatchObject({
+      invalid: [4],
+      omitted: [4],
+    });
+  });
+
   it("旧日志与搬迁共用目录选择,取消不写,提交后恢复记住新根且保留历史", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-sessions-"));
     const entryCwd = tmp;
@@ -133,7 +1268,53 @@ describe("listSessions / pruneSessions", () => {
 
   it("列表新的在前,概要含模型、请求数、最后一条用户消息、旁车;坏行跳过", () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-sessions-"));
-    session(tmp, "2026-09-01T10-00-00-000Z", "2026-09-01T10:00:00.000Z", { trace: true });
+    const older = session(tmp, "2026-09-01T10-00-00-000Z", "2026-09-01T10:00:00.000Z", {
+      trace: true,
+    });
+    const original = readFileSync(older, "utf8");
+    writeFileSync(
+      older,
+      original +
+        'null\n[]\ntrue\n42\n"str"\n{}\n' +
+        [
+          { type: "session/directory", cwd: join(tmp, "old"), at: "2026-09-01T10:00:00Z" },
+          { type: "session/directory", cwd: join(tmp, "moved"), at: "2026-09-01T10:01:00Z" },
+          {
+            type: "assistant/message",
+            at: "2026-09-04T10:00:00Z",
+            text: "Resumed DEEP_ASSISTANT\n\ncache TTL",
+            reasoning: "REASONING_ONLY",
+          },
+          { type: "user/message", at: "invalid", text: "   \n" },
+          { type: "assistant/message", at: "2026-09-02T10:00:00Z", text: "Clock moved backwards" },
+          {
+            type: "context/edit",
+            at: "invalid",
+            target: 1,
+            field: "text",
+            value: "REPLACEMENT_ONLY",
+          },
+          { type: "context/drop", at: "invalid", target: 1 },
+          { type: "context/select", at: "invalid", target: 0 },
+          { type: "tool/result", at: "invalid", content: "TOOL_ONLY" },
+          {
+            type: "user/shell",
+            at: "invalid",
+            id: "shell",
+            command: "SHELL_COMMAND_ONLY",
+            cwd: tmp,
+            content: "SHELL_OUTPUT_ONLY",
+            excludeFromContext: false,
+            isError: false,
+            status: "completed",
+          },
+          { type: "user/message", at: "invalid", text: "Untimed input" },
+          { type: "session/name", at: "2026-09-05T10:00:00Z", name: "Renamed" },
+        ]
+          .map((event) => JSON.stringify(event))
+          .join("\n") +
+        "\n",
+    );
     session(tmp, "2026-09-03T10-00-00-000Z-fork", "2026-09-03T10:00:00.000Z", { mcp: true });
     const list = listSessions(tmp);
     expect(list.map((s) => s.name)).toEqual([
@@ -150,10 +1331,51 @@ describe("listSessions / pruneSessions", () => {
     });
     expect(list[0]?.sidecars.some((p) => p.endsWith(".mcp"))).toBe(true);
     expect(list[1]?.sidecars.some((p) => p.endsWith(".trace.jsonl"))).toBe(true);
+    expect(list[1]).toMatchObject({
+      cwd: join(tmp, "moved"),
+      modifiedAt: "2026-09-04T10:00:00Z",
+      displayName: "Renamed",
+    });
+    expect(list[0]).not.toHaveProperty("cwd");
+    expect(list[0]?.modifiedAt).toBe("2026-09-03T10:00:00.000Z");
+    expect(list[1]).not.toHaveProperty("conversationText");
+    const originalBytes = readFileSync(older);
+    const searchable = listSessions(tmp, { includeMessages: true })[1];
+    expect(searchable?.messageTexts).toContain("Resumed DEEP_ASSISTANT\n\ncache TTL");
+    expect(list[1]).not.toHaveProperty("messageTexts");
+    expect(searchable?.conversationText).toContain("first ask second line");
+    expect(searchable?.conversationText).toContain(
+      "deep_assistant cache ttl clock moved backwards",
+    );
+    for (const excluded of [
+      "reasoning_only",
+      "replacement_only",
+      "tool_only",
+      "renamed",
+      "shell_command_only",
+      "shell_output_only",
+    ])
+      expect(searchable?.conversationText).not.toContain(excluded);
+    expect(readFileSync(older)).toEqual(originalBytes);
     const rows = sessionRows(list);
     expect(rows[0]).toContain("2026-09-03 10:00");
-    expect(rows[0]).toContain("[fork mcp]");
+    expect(rows[0]).toContain("[copy mcp]");
     expect(rows[0]).toContain("second ask");
+    const controlled = sessionRows(
+      list.slice(0, 1).map((summary) => ({
+        ...summary,
+        startedAt: "\u001b[2J2026-09-03T10:00:00Z",
+        model: "p/\u001b[2Jm",
+        displayName: "\u001b[2JNamed\nnext",
+        lastUser: "hello\u001b[2Jinjected\nnext",
+      })),
+      200,
+    );
+    expect(controlled[0]).toContain("2026-09-03 10:00");
+    expect(controlled[0]).toContain("p/m");
+    expect(controlled[0]).toContain("Named next · helloinjected next");
+    expect(controlled[0]).not.toMatch(/\p{Cc}/u);
+    expect(readFileSync(older)).toEqual(originalBytes);
     expect(listSessions(join(tmp, "nope"))).toEqual([]);
   });
 
@@ -172,6 +1394,14 @@ describe("listSessions / pruneSessions", () => {
     expect(plan.kept).toBe(2);
     expect(existsSync(old)).toBe(true);
     expect(plan.bytes).toBeGreaterThan(8192);
+    // 无效计数不得把删除范围扩大成全表,CLI和程序入口共用这条规则。
+    const beforeInvalid = readdirSync(tmp).sort();
+    for (const keep of [Number.NaN, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() => pruneSessions(tmp as string, { keep, apply: true, now })).toThrow("keep");
+      expect(readdirSync(tmp).sort()).toEqual(beforeInvalid);
+      expect(existsSync(join(tmp, "a-old.records", "fixture.body"))).toBe(true);
+    }
+    expect(pruneSessions(tmp, { keep: 0, apply: false, now }).removed).toHaveLength(3);
     const byCount = pruneSessions(tmp, { keep: 1, apply: false, now });
     expect(byCount.removed.map((s) => s.file).sort()).toEqual([old, mid].sort());
     const active = EventLog.load(old, { attach: true });
@@ -195,6 +1425,17 @@ describe("listSessions / pruneSessions", () => {
     expect(existsSync(join(tmp, "a-old.records"))).toBe(false);
     expect(existsSync(mid)).toBe(true);
     expect(existsSync(fresh)).toBe(true);
+    const independentTask = session(tmp, "b-mid-task-independent", now.toISOString());
+    const projectFile = join(tmp, "project.txt");
+    writeFileSync(projectFile, "Independent project content");
+    const retained = readFileSync(mid);
+    expect(() => deleteSession(mid, [relative(process.cwd(), mid)])).toThrow("held by this app");
+    expect(readFileSync(mid)).toEqual(retained);
+    deleteSession(mid);
+    expect(existsSync(mid)).toBe(false);
+    expect(readFileSync(projectFile, "utf8")).toBe("Independent project content");
+    expect(existsSync(independentTask)).toBe(true);
+    expect(existsSync(fresh)).toBe(true);
     expect(parseAge("30d")).toBe(30);
     expect(parseAge("12h")).toBe(0.5);
     expect(parseAge("7")).toBe(7);
@@ -212,7 +1453,15 @@ describe("listSessions / pruneSessions", () => {
         const child = spawn(
           process.execPath,
           [resolve("node_modules/tsx/dist/cli.mjs"), resolve("cli/sessions-cli.ts"), ...args],
-          { cwd: tmp, env: { ...process.env, NO_COLOR: "1" }, stdio: ["ignore", "pipe", "pipe"] },
+          {
+            cwd: tmp,
+            env: {
+              ...process.env,
+              NO_COLOR: "1",
+              CLAROOK_CREDENTIALS: join(tmp as string, "missing-credentials.json"),
+            },
+            stdio: ["ignore", "pipe", "pipe"],
+          },
         );
         let out = "";
         child.stdout.on("data", (d) => {
@@ -227,10 +1476,40 @@ describe("listSessions / pruneSessions", () => {
     expect(list.code, list.out).toBe(0);
     expect(list.out).toContain("2 sessions in");
     expect(list.out).toContain("clarook --resume");
+    const namedFile = join(tmp, "s1.jsonl");
+    const oldInput = composeContext(EventLog.load(namedFile).events);
+    const named = await run(["name", namedFile, "登录重构"]);
+    expect(named.code, named.out).toBe(0);
+    expect(named.out).toContain("登录重构");
+    expect((await run(["name", namedFile])).out).toContain("登录重构");
+    expect((await run(["--dir", tmp])).out).toContain("登录重构");
+    expect(composeContext(EventLog.load(namedFile).events)).toEqual(oldInput);
+    expect((await run(["name", namedFile, ""])).code).toBe(0);
+    expect(sessionName(EventLog.load(namedFile).events)).toBeUndefined();
+    const sourceBytes = readFileSync(namedFile);
+    const exportedFile = join(tmp, "export with spaces.html");
+    const exported = await run(["export", namedFile, exportedFile]);
+    expect(exported.code, exported.out).toBe(0);
+    expect(exported.out).toContain(exportedFile);
+    const html = readFileSync(exportedFile);
+    expect(html.toString()).toContain("first ask");
+    const refused = await run(["export", namedFile, exportedFile]);
+    expect(refused.code, refused.out).toBe(2);
+    expect(readFileSync(exportedFile)).toEqual(html);
+    expect((await run(["export", namedFile])).code).toBe(0);
+    expect(readFileSync(join(tmp, "s1.html"))).toEqual(html);
+    expect(readFileSync(namedFile)).toEqual(sourceBytes);
     const plan = await run(["prune", "--older-than", "30d", "--dir", tmp as string]);
     expect(plan.code, plan.out).toBe(0);
     expect(plan.out).toContain("would delete 1 sessions");
     expect(existsSync(join(tmp as string, "s1.jsonl"))).toBe(true);
+    const beforeInvalid = readdirSync(tmp).sort();
+    for (const keep of ["invalid", " "]) {
+      const rejected = await run(["prune", "--keep", keep, "--yes", "--dir", tmp as string]);
+      expect(rejected.code, rejected.out).toBe(2);
+      expect(rejected.out).toContain("keep");
+      expect(readdirSync(tmp).sort()).toEqual(beforeInvalid);
+    }
     const bad = await run(["prune", "--dir", tmp as string]);
     expect(bad.code).toBe(2);
     expect(bad.out).toContain("prune needs");

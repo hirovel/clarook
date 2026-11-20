@@ -17,7 +17,33 @@ export function createAutocompleteProvider(
     async getSuggestions(lines, cursorLine, cursorCol, options) {
       const beforeCursor = (lines[cursorLine] ?? "").slice(0, cursorCol);
       const prefix = /(?:^|\s)(@(?:"[^"]*|'[^']*|[^\s@"'`<>]*))$/.exec(beforeCursor)?.[1];
-      if (!prefix) return ordinary.getSuggestions(lines, cursorLine, cursorCol, options);
+      if (!prefix) {
+        const commandName = /^\/([^ ]+) /.exec(beforeCursor)?.[1];
+        // 编辑器把参数Tab当作强制文件补全;提供回调的命令仍须遵守参数回调的空结果。
+        const commandArguments =
+          commandName !== undefined &&
+          commands.some(
+            (command) =>
+              command.name === commandName && command.getArgumentCompletions !== undefined,
+          );
+        if (!commandArguments)
+          return ordinary.getSuggestions(lines, cursorLine, cursorCol, options);
+        if (options.signal.aborted) return null;
+        // 参数回调没有signal合同;停止本地等待,让编辑器可继续处理后续查询。
+        let cancel = () => {};
+        const cancelled = new Promise<null>((resolve) => {
+          cancel = () => resolve(null);
+        });
+        options.signal.addEventListener("abort", cancel, { once: true });
+        try {
+          return await Promise.race([
+            ordinary.getSuggestions(lines, cursorLine, cursorCol, { ...options, force: false }),
+            cancelled,
+          ]);
+        } finally {
+          options.signal.removeEventListener("abort", cancel);
+        }
+      }
       try {
         const quote = prefix[1] === '"' || prefix[1] === "'" ? prefix[1] : "";
         const raw = prefix.slice(quote ? 2 : 1);

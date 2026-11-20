@@ -237,7 +237,9 @@ it("原生生成流隔离尝试、分片工具与最终权威参数;取消不交
       attempt = 0;
       cancelling = false;
       const updates: GenerationUpdate[] = [];
-      const turn = await provider.complete([], [], { onStream: (update) => updates.push(update) });
+      const turn = await provider.complete({ messages: [] }, [], {
+        onStream: (update) => updates.push(update),
+      });
       expect(turn.toolCalls).toEqual([{ id: "c1", name: "echo", args: { text: "你好" } }]);
       expect(attempt).toBe(2);
       expect(updates.filter((update) => update.type === "attempt/start")).toHaveLength(2);
@@ -259,7 +261,7 @@ it("原生生成流隔离尝试、分片工具与最终权威参数;取消不交
         const cancelled: GenerationUpdate[] = [];
         attempt = 0;
         cancelling = true;
-        const stopped = await provider.complete([], [], {
+        const stopped = await provider.complete({ messages: [] }, [], {
           signal: controller.signal,
           onStream(update) {
             cancelled.push(update);
@@ -434,14 +436,17 @@ describe("推理内容与用量归一(OpenAI 兼容)", () => {
 
   it("toWire:给了 reasoningField 才回传推理,且每条 assistant 都带(缺失补空串)", () => {
     const withReasoning = toWire(
-      { role: "assistant", content: "a", toolCalls: [], reasoning: "r" },
+      [{ role: "assistant", content: "a", toolCalls: [], reasoning: "r" }],
       "reasoning_content",
     );
-    expect(withReasoning).toMatchObject({ reasoning_content: "r" });
-    const missing = toWire({ role: "assistant", content: "a", toolCalls: [] }, "reasoning_content");
-    expect(missing).toMatchObject({ reasoning_content: "" });
-    const plain = toWire({ role: "assistant", content: "a", toolCalls: [], reasoning: "r" });
-    expect("reasoning_content" in plain).toBe(false);
+    expect(withReasoning.messages[0]).toMatchObject({ reasoning_content: "r" });
+    const missing = toWire(
+      [{ role: "assistant", content: "a", toolCalls: [] }],
+      "reasoning_content",
+    );
+    expect(missing.messages[0]).toMatchObject({ reasoning_content: "" });
+    const plain = toWire([{ role: "assistant", content: "a", toolCalls: [], reasoning: "r" }]);
+    expect(plain.messages[0]).not.toHaveProperty("reasoning_content");
   });
 });
 

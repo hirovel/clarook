@@ -172,7 +172,7 @@ export class TextEditor implements Component {
         return;
       }
       try {
-        if (this.ctx.agent.running)
+        if (this.ctx.work.busy)
           throw new Error("Cannot apply while running; wait for this turn to finish.");
         const result = this.apply(this.editor.getExpandedText());
         this.ctx.dialog.close();

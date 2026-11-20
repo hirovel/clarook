@@ -1,43 +1,99 @@
 // 会话与子任务共用资源装配;只共享连接,不共享工具闭包和日志包装。
 
+import { isDeepStrictEqual } from "node:util";
+import type { Agent, AgentOptions } from "../src/agent.js";
+import { createCodemode } from "../src/codemode.js";
+import { changeContext } from "../src/context-edit.js";
 import { now } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
-import { maxSteps, queueToTurnEnd, type TurnDeps } from "../src/loop.js";
-import type { Provider } from "../src/provider.js";
+import { maxSteps, queueToTurnEnd, type TurnDeps, waitForHook } from "../src/loop.js";
+import type { PreparedModel } from "../src/model.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { recordSessionDirectory } from "../src/session-directory.js";
-import type { ChildInfo, ChildTools, TaskSessions } from "../src/subagent.js";
+import { beforeOperation, cancellable, type LifecycleErrorPolicy } from "../src/session-work.js";
+import { parseMcpSetting } from "../src/settings.js";
+import {
+  type ChildInfo,
+  type ChildTools,
+  isSubagentLog,
+  type TaskSessions,
+} from "../src/subagent.js";
+import { createToolSearch, invalidateToolSelection } from "../src/tool-discovery.js";
 import type { Tool } from "../src/tools.js";
 import type { CommonArgs } from "./args.js";
 import {
   type bootstrap,
   buildCompaction,
   buildTools,
+  initializeSession,
   loadExtensions,
   memoryFiles,
   resolveToolPrompts,
 } from "./bootstrap.js";
-import { connectMcpServers, type McpBridge } from "./mcp/bridge.js";
-import { loadMcpServers, mcpConfigOf } from "./mcp/config.js";
+import { commandCatalogue } from "./command-catalogue.js";
+import { acquireExtensionCode } from "./extension-code.js";
+import {
+  discoverExtensions,
+  type ProjectExtensionReview,
+  projectExtensionReview,
+  projectExtensionsTrusted,
+  trustProjectExtensions,
+} from "./extension-discovery.js";
+import { notifyLifecycle } from "./extension-lifecycle.js";
+import { resolveExtensionArgs } from "./extension-options.js";
+import { importExtensionModules, type LoadedExtensionModule } from "./extensions.js";
+import { createMcpBridge, type McpBridge } from "./mcp/bridge.js";
+import {
+  loadMcpServers,
+  type McpConfig,
+  mcpConfigOf,
+  mcpServerDeclarations,
+  type ProjectMcpFile,
+} from "./mcp/config.js";
 import { McpConnections } from "./mcp/connections.js";
+import { type McpPolicyAccess, saveProjectMcpSetting } from "./mcp/policy.js";
+import { McpServerRegistry, type RegisteredMcpServer } from "./mcp/registry.js";
 import {
   type ProjectMcpReview,
   projectMcpReview,
   projectMcpTrusted,
   trustProjectMcp,
 } from "./mcp/trust.js";
-import { automaticSkills, discoverSkills, type Skill } from "./prompt.js";
+import { type ModelChoice, prepareChoice } from "./model-settings.js";
+import {
+  automaticSkills,
+  DEFAULT_SECTION_ORDER,
+  discoverSkills,
+  type Skill,
+  skillsSection,
+} from "./prompt.js";
+import { ProviderRegistry } from "./provider-registry.js";
+import type { ResourceDiscovery } from "./resource-discovery.js";
+import { discoverExtensionResources } from "./resource-paths.js";
+import type { PreparedResourceInfo } from "./resources.js";
 import { type DirectoryIssue, prepareSessionDirectory } from "./session-directory.js";
+import { discoverTemplates } from "./templates.js";
 import { applyToolPrompts } from "./tool-prompts.js";
 import { createSkillTool, skillCatalog } from "./tools/skill.js";
 
 export async function prepareSessionRuntime(options: {
+  onContinuationError: (error: unknown) => void;
+  active?: () => boolean;
   boot: ReturnType<typeof bootstrap>;
   args: CommonArgs;
+  /** 只在首次命令行启动时解析;历史恢复只校验参数,不覆盖选中的setup。 */
+  argv?: { values: readonly string[]; mode: "interactive" | "once" | "rpc" | "history" };
+  preparedExtensions?: readonly LoadedExtensionModule[];
   sessions: TaskSessions;
   sessionFile: string;
+  resumed?: boolean;
+  reload?: boolean;
+  startup?: (perform: (signal: AbortSignal) => Promise<void>) => Promise<void>;
+  onResourcesChanged?: () => void;
+  onProviderChanged?: (choice: ModelChoice) => void;
+  retainedChoice?: ModelChoice;
   /** 新建时与初稿共享同次发现;恢复时按保存的配置重新准备能力。 */
-  skills?: Skill[];
+  skillDiscovery?: ResourceDiscovery<Skill>;
   entryCwd?: string;
   directory?: string;
   chooseDirectory?: (issue: DirectoryIssue) => Promise<string | undefined>;
@@ -45,129 +101,956 @@ export async function prepareSessionRuntime(options: {
   onChild?: (child: ChildInfo) => void;
   onLog?: (log: EventLog) => void;
   slots?: () => TurnDeps["slots"];
-  current?: () => { provider: Provider; modelLocator: string; tools: readonly Tool[] } | undefined;
+  current?: () =>
+    | {
+        model: PreparedModel;
+        tools: readonly Tool[];
+        agent?: Agent;
+        choice?: ModelChoice;
+      }
+    | undefined;
   allowUnavailable?: boolean;
+  lifecycleErrorPolicy?: () => LifecycleErrorPolicy;
+  reportExtensionError?: (message: string) => void;
   descriptions?: Record<string, string>;
   confirmProjectMcp?: (review: ProjectMcpReview) => Promise<boolean>;
+  confirmProjectExtensions?: (
+    review: ProjectExtensionReview,
+  ) => Promise<"trust" | "skip" | undefined>;
 }) {
-  const { boot, args, sessions } = options;
+  const { boot, sessions } = options;
+  let args = options.args;
   const log = sessions.log;
   const directory = await prepareSessionDirectory(log, {
     entryCwd: options.entryCwd ?? process.cwd(),
-    ...(options.directory !== undefined && { directory: options.directory }),
+    ...((options.directory !== undefined ||
+      (!options.resumed && !log.events.some((event) => event.type === "session/start"))) && {
+      directory: options.directory ?? options.entryCwd ?? process.cwd(),
+    }),
     ...(options.chooseDirectory && { chooseDirectory: options.chooseDirectory }),
   });
   if (!directory) return undefined;
   const { cwd } = directory;
-  const choice = options.allowUnavailable ? boot.chooseOrNone(args.model) : boot.choose(args.model);
-  const compaction = await buildCompaction(args, choice.contextWindow, cwd);
-  const memory = args.memory ? memoryFiles(cwd) : undefined;
-  const skills =
-    options.skills ??
-    discoverSkills(cwd, {
-      ...(args.skillsSources && { sources: args.skillsSources }),
-      onError: (error) =>
+  const explicitCwd =
+    options.argv && options.argv.mode !== "history" ? (options.entryCwd ?? process.cwd()) : cwd;
+  const extensions = discoverExtensions(cwd, {
+    mode: args.extensionDiscovery,
+    explicit: args.extensions,
+    entryCwd: explicitCwd,
+  });
+  const extensionReview = projectExtensionReview(cwd, extensions.items);
+  let useProjectExtensions = true;
+  if (extensionReview && !projectExtensionsTrusted(extensionReview)) {
+    if (!options.confirmProjectExtensions)
+      throw new Error(
+        `Project extensions are not trusted: ${cwd}. Open Clarook TUI to review and approve them; no automatic project extension was imported.`,
+      );
+    const decision = await options.confirmProjectExtensions(extensionReview);
+    if (decision === undefined) return undefined;
+    useProjectExtensions = decision === "trust";
+    if (useProjectExtensions) trustProjectExtensions(extensionReview);
+  }
+  const selectedExtensions = extensions.items.filter(
+    (candidate) => useProjectExtensions || candidate.source !== "project",
+  );
+  if (
+    extensionReview &&
+    useProjectExtensions &&
+    projectExtensionReview(cwd, extensions.items)?.root !== extensionReview.root
+  )
+    throw new Error(
+      "Project directory changed during preparation; inspect it again before loading extensions.",
+    );
+  const code = acquireExtensionCode(options.reload ?? false);
+  let disposePrepared: (() => Promise<void>) | undefined;
+  try {
+    // 这里是项目模块首次执行的位置;schema读取同样需要先完成许可。
+    const extensionModules = await importExtensionModules(
+      selectedExtensions.map(({ path }) => path),
+      cwd,
+      options.reload ? [] : options.preparedExtensions,
+      code,
+    );
+    if (options.argv) {
+      const selectedSetup = args;
+      const parsed = resolveExtensionArgs(
+        options.argv.values,
+        options.argv.mode === "history"
+          ? (input) => {
+              const { resume: _resume, extensionOptions: _options, ...saved } = selectedSetup;
+              return {
+                ...saved,
+                continue: input.continue,
+                ...(input.resume !== undefined && { resume: input.resume }),
+                ...(input.extensionOptions && { extensionOptions: input.extensionOptions }),
+              };
+            }
+          : boot.resolve,
+        explicitCwd,
+        extensionModules,
+      );
+      if (options.argv.mode !== "history") args = parsed;
+      if (options.argv.mode === "rpc" && (args.rest.length || args.events || args.json))
+        throw new Error(
+          "RPC reads commands from stdin; omit positional prompts, --json and --events.",
+        );
+      if (options.argv.mode === "once" && !args.rest.join(" ").trim())
+        throw new Error("A task is required in once mode.");
+    }
+    sessions.configure({
+      completion: args.subagentCompletion ?? "continue",
+      maxConcurrent: args.subagentMaxConcurrent ?? 20,
+    });
+    // 正文资源在工厂执行前取得同批快照,扩展副作用不改本次已准备的模板与目录。
+    const skills =
+      options.skillDiscovery ??
+      discoverSkills(cwd, {
+        ...(args.skillsSources && { sources: args.skillsSources }),
+      });
+    const templates = discoverTemplates(cwd);
+    let refreshProvider = (_name: string) => {};
+    const registry = new ProviderRegistry(boot, (name) => refreshProvider(name));
+    // 工厂先登记能力再选择模型;不绑定Agent,也不提前发启动事件。
+    async function prepareExtensions(
+      target: EventLog,
+      providers: ProviderRegistry,
+      seed: readonly RegisteredMcpServer[] = [],
+    ) {
+      const state = {
+        agent: undefined as Agent | undefined,
+        closed: false,
+        activated: target !== log,
+        lifetime: new AbortController(),
+        mcpChanged: () => {},
+      };
+      const mcpRegistry = new McpServerRegistry(() => state.mcpChanged(), seed);
+      let ext: Awaited<ReturnType<typeof loadExtensions>>;
+      try {
+        ext = await loadExtensions(
+          extensionModules,
+          { cwd, log: target },
+          {
+            ...(args.extensionOptions && { extensionOptions: args.extensionOptions }),
+            actions: (source) => ({
+              sendMessage(message, delivery) {
+                if (!state.agent || state.closed)
+                  throw new Error("Extension session is not accepting messages.");
+                return state.agent.sendMessage({ ...message, source }, delivery);
+              },
+              appendEntry(kind, payload) {
+                if (state.closed) throw new Error("Extension session is closed.");
+                target.append({ type: "ext/event", at: now(), source, kind, payload });
+              },
+              registerMcpServer(name, config) {
+                if (state.closed) throw new Error("Extension session is closed.");
+                mcpRegistry.register(source, name, config);
+              },
+              unregisterMcpServer(name) {
+                if (state.closed) throw new Error("Extension session is closed.");
+                mcpRegistry.unregister(source, name);
+              },
+              getMcpServers: () => mcpRegistry.entries(),
+              registerProvider(name, definition) {
+                if (state.closed) throw new Error("Extension session is closed.");
+                providers.register(source, name, definition);
+              },
+              unregisterProvider(name) {
+                if (state.closed) throw new Error("Extension session is closed.");
+                providers.unregister(source, name);
+              },
+              registerVirtualModel(definition) {
+                if (state.closed) throw new Error("Extension session is closed.");
+                providers.registerVirtualModel(source, definition);
+              },
+              unregisterVirtualModel(provider, id) {
+                if (state.closed) throw new Error("Extension session is closed.");
+                providers.unregisterVirtualModel(source, provider, id);
+              },
+              dispose: () => state.agent?.cancelExtensionMessages(source),
+            }),
+          },
+        );
+      } catch (error) {
+        state.closed = true;
+        state.lifetime.abort();
+        mcpRegistry.dispose();
+        providers.dispose();
+        throw error;
+      }
+      let disposing: Promise<void> | undefined;
+      return {
+        ext,
+        state,
+        registry: providers,
+        mcpRegistry,
+        mcpInputs: undefined as
+          | {
+              config: McpConfig | undefined;
+              project: ProjectMcpFile | null;
+              useProject: boolean;
+              overrides: CommonArgs["mcpOverrides"];
+            }
+          | undefined,
+        dispose: () =>
+          (disposing ??= (async () => {
+            state.closed = true;
+            state.lifetime.abort();
+            mcpRegistry.dispose();
+            try {
+              await ext.dispose();
+            } finally {
+              providers.dispose();
+            }
+          })()),
+      };
+    }
+    const rootExtensions = await prepareExtensions(log, registry);
+    disposePrepared = rootExtensions.dispose;
+    let choice = options.allowUnavailable
+      ? registry.chooseOrNone(args.model, options.retainedChoice)
+      : registry.choose(args.model, options.retainedChoice);
+    const hasInitialSystem = log.events.some((event) => event.type === "session/start");
+    const initialized =
+      !hasInitialSystem || (options.resumed && options.argv)
+        ? initializeSession(
+            { log, resumed: hasInitialSystem && (options.resumed ?? false) },
+            args,
+            choice,
+            cwd,
+            directory.commit,
+            skills,
+          )
+        : {};
+    const skillDiscovery = options.skillDiscovery ?? initialized.skillDiscovery;
+    const compaction = await buildCompaction(args, choice.contextWindow, cwd);
+    const memory = args.memory ? memoryFiles(cwd) : undefined;
+    if (!skillDiscovery)
+      for (const { message } of skills.diagnostics)
         log.append({
           type: "ext/event",
           at: now(),
           source: "skills",
           kind: "load-error",
-          payload: { message: error.message },
-        }),
-    });
-  const toolPrompts = resolveToolPrompts(args, boot.config);
-  if (options.descriptions) toolPrompts.descriptions = options.descriptions;
-  const connections = options.connections ?? new McpConnections();
-  const config = mcpConfigOf(boot.config.mcp);
-  const projectReview = projectMcpReview(cwd);
-  const allServers = loadMcpServers(config, cwd, process.env, projectReview?.snapshot ?? null);
-  const projectNames = new Set(
-    allServers
-      .filter((server) => server.source === projectReview?.file)
-      .map((server) => server.name),
-  );
-  const review = projectReview && {
-    ...projectReview,
-    servers: projectReview.servers.filter((server) => projectNames.has(server.name)),
-  };
-  let useProjectMcp = true;
-  if (review?.servers.length && !projectMcpTrusted(review)) {
-    if (!options.confirmProjectMcp)
+          payload: { message },
+        });
+    const toolPrompts = resolveToolPrompts(args, boot.config);
+    if (options.descriptions)
+      toolPrompts.descriptions = { ...toolPrompts.descriptions, ...options.descriptions };
+    const connections = options.connections ?? new McpConnections();
+    const config = mcpConfigOf(boot.config.mcp);
+    const projectReview = projectMcpReview(cwd);
+    const allServers = loadMcpServers(
+      config,
+      cwd,
+      process.env,
+      projectReview?.snapshot ?? null,
+      [],
+      args.mcpOverrides,
+    );
+    const projectNames = new Set(
+      allServers
+        .filter((server) => server.source === projectReview?.file)
+        .map((server) => server.name),
+    );
+    const review = projectReview && {
+      ...projectReview,
+      servers: projectReview.servers.filter((server) => projectNames.has(server.name)),
+    };
+    let useProjectMcp = true;
+    if (review?.servers.length && !projectMcpTrusted(review)) {
+      if (!options.confirmProjectMcp)
+        throw new Error(
+          `Project MCP is not trusted: ${review.file}. Open Clarook TUI to review and approve it; no project MCP command was started.`,
+        );
+      useProjectMcp = await options.confirmProjectMcp(review);
+      if (useProjectMcp) {
+        trustProjectMcp(review);
+        log.append({
+          type: "ext/event",
+          at: now(),
+          source: "mcp",
+          kind: "project-trusted",
+          payload: { file: review.file },
+        });
+      }
+    }
+    rootExtensions.mcpInputs = {
+      config: structuredClone(config),
+      project: structuredClone(projectReview?.snapshot ?? null),
+      useProject: useProjectMcp,
+      overrides: structuredClone(args.mcpOverrides),
+    };
+    const scopeServers = (scope: typeof rootExtensions, inputs = scope.mcpInputs) => {
+      if (!inputs) throw new Error("MCP scope inputs are not prepared.");
+      return loadMcpServers(
+        inputs.config,
+        cwd,
+        process.env,
+        inputs.project,
+        scope.mcpRegistry.entries(),
+        inputs.overrides,
+      ).filter((server) => inputs.useProject || server.source !== inputs.project?.file);
+    };
+    if (review && projectMcpReview(cwd)?.digest !== review.digest)
       throw new Error(
-        `Project MCP is not trusted: ${review.file}. Open Clarook TUI to review and approve it; no project MCP command was started.`,
+        `${review.file} changed during preparation; inspect it again before connecting`,
       );
-    useProjectMcp = await options.confirmProjectMcp(review);
-    if (useProjectMcp) {
-      trustProjectMcp(review);
+    if (review?.servers.length && !useProjectMcp)
       log.append({
         type: "ext/event",
         at: now(),
         source: "mcp",
-        kind: "project-trusted",
+        kind: "project-skipped",
         payload: { file: review.file },
       });
-    }
-  }
-  const servers = allServers.filter((server) => useProjectMcp || server.source !== review?.file);
-  if (review && projectMcpReview(cwd)?.digest !== review.digest)
-    throw new Error(
-      `${review.file} changed during preparation; inspect it again before connecting`,
-    );
-  if (review?.servers.length && !useProjectMcp)
-    log.append({
-      type: "ext/event",
-      at: now(),
-      source: "mcp",
-      kind: "project-skipped",
-      payload: { file: review.file },
-    });
 
-  async function assemble(target: EventLog, reconnect = false) {
-    const ext = await loadExtensions(args.extensions, { cwd, log: target });
-    let mcp: McpBridge | undefined;
-    let disposing: Promise<void> | undefined;
-    const dispose = (): Promise<void> =>
-      (disposing ??= (async () => {
-        const results = await Promise.allSettled([
-          ext.dispose(),
-          mcp?.close() ?? Promise.resolve(),
-        ]);
-        const errors = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
-        if (errors.length) throw new AggregateError(errors, "Session resource cleanup failed");
-      })());
-    try {
-      const base = buildTools({
-        cwd,
-        ...(memory && { memory }),
-        ...(args.skillsLoad === "tool" && {
-          skills: automaticSkills(skills, {
-            ...(args.skillsMode && { mode: args.skillsMode }),
-            ...(args.skillsInclude !== undefined && { include: args.skillsInclude }),
+    const resourceInfo = {
+      get providers() {
+        return registry.summaries();
+      },
+      get selection() {
+        const selected = options.current?.()?.choice ?? choice;
+        return {
+          provider: selected.providerName,
+          model: selected.model,
+          ...(selected.unavailable && { unavailable: selected.unavailable }),
+        };
+      },
+      extensions: selectedExtensions,
+      diagnostics: [
+        ...skills.diagnostics,
+        ...templates.diagnostics,
+        ...extensions.diagnostics,
+        ...(!useProjectExtensions
+          ? extensions.items
+              .filter(({ source }) => source === "project")
+              .map(({ path }) => ({
+                kind: "extension" as const,
+                path,
+                message: "Project extension skipped for this preparation.",
+              }))
+          : []),
+      ],
+      get mcp() {
+        const registered = rootExtensions.mcpRegistry.entries();
+        const inputs = rootExtensions.mcpInputs;
+        return mcpServerDeclarations(inputs?.config, inputs?.project ?? null, registered).map(
+          ({ name, source, config }) => ({
+            name,
+            source,
+            skipped:
+              config.enabled === false || (!inputs?.useProject && source === inputs?.project?.file),
+            ...(registered.some((entry) => entry.name === name && entry.source !== source) && {
+              shadowedSources: registered
+                .filter((entry) => entry.name === name && entry.source !== source)
+                .map((entry) => entry.source),
+            }),
           }),
-        }),
-        ...(boot.config.fetch && { fetchConfig: boot.config.fetch }),
-        toolPrompts,
-        plan: args.plan ?? true,
+        );
+      },
+    } satisfies PreparedResourceInfo;
+    const initialSystem = log.events.findIndex((event) => event.type === "session/start");
+    const completeInitialSkills = () => {
+      if (options.resumed || options.reload || initialSystem < 0) return;
+      if (log.events.some((event) => event.type === "context/edit" && event.field === "system"))
+        return;
+      const initial = log.events[initialSystem];
+      if (initial?.type !== "session/start" || !Array.isArray(initial.system)) return;
+      const order = args.promptSections ?? DEFAULT_SECTION_ORDER;
+      if (!order.includes("skills")) return;
+      const section = skillsSection(skills.items, {
+        ...(args.skillsMode && { mode: args.skillsMode }),
+        ...(args.skillsInclude !== undefined && { include: args.skillsInclude }),
+        ...(args.skillsLoad && { load: args.skillsLoad }),
       });
-      const tools = [
-        ...base.filter((t) => !ext.tools?.some((e) => e.name === t.name)),
-        ...(ext.tools ?? []),
-      ];
-      mcp = await connectMcpServers(servers, {
-        log: target,
-        tools,
-        connections,
-        activate: false,
-        ...(target.path && { artifactsDir: target.path.replace(/\.jsonl$/, ".mcp") }),
-        ...(config && { mcp: config }),
-        ...(reconnect && args.mcpReconnect && { reconnect: args.mcpReconnect }),
+      if (!section) return;
+      const next = initial.system.filter((part) => part.id !== "skills");
+      const position = initial.system.findIndex((part) => part.id === "skills");
+      const insertion =
+        position >= 0
+          ? position
+          : next.findIndex((part) =>
+              order.slice(order.indexOf("skills") + 1).some((id) => id === part.id),
+            );
+      next.splice(insertion < 0 ? next.length : insertion, 0, {
+        id: "skills",
+        ...section,
+        enabled: true,
       });
-      // 子任务可独立恢复;只在其资源准备成功后记录实际使用的同一根。
-      if (target !== log) recordSessionDirectory(target, cwd);
-      return { tools, mcp, slots: ext.slots, dispose };
-    } catch (error) {
+      if (!isDeepStrictEqual(initial.system, next))
+        changeContext(log, { type: "set-system", target: initialSystem, value: next });
+    };
+
+    async function assemble(target: EventLog, reconnect = false, parent = rootExtensions) {
+      const inheritedMcpInputs = target === log ? undefined : structuredClone(parent.mcpInputs);
+      const scope =
+        target === log
+          ? rootExtensions
+          : await prepareExtensions(target, parent.registry.fork(), parent.mcpRegistry.entries());
+      if (target !== log) scope.mcpInputs = inheritedMcpInputs;
+      const { ext, state } = scope;
+      let started: Promise<void> | undefined;
+      let resumedSession = options.resumed ?? false;
+      const tools: Tool[] = [];
+      const location = { file: target.path ?? "", cwd };
+      const report = (message: string) => {
+        target.append({
+          type: "ext/event",
+          at: now(),
+          source: "extensions",
+          kind: "lifecycle-error",
+          payload: { message },
+        });
+        options.reportExtensionError?.(message);
+      };
+      const notify = async (event: Parameters<typeof notifyLifecycle>[1]) => {
+        await started;
+        await notifyLifecycle(
+          ext.lifecycleHandlers,
+          event,
+          state.agent?.activityReceipt?.signal,
+          options.reportExtensionError,
+        );
+      };
+      const start = () => {
+        if (!state.agent || !state.activated || state.closed || started) return;
+        const emitStart = async (signal = state.lifetime.signal) => {
+          if (!ext.lifecycleHandlers.length) return;
+          // 首个通知同步进入；退役只结束本地等待，迟到的处理器不会触发下一项。
+          const notice = notifyLifecycle(
+            ext.lifecycleHandlers,
+            {
+              type: "session_start",
+              reason:
+                target === log && options.reload ? "reload" : resumedSession ? "resume" : "new",
+              current: location,
+            },
+            signal,
+            options.reportExtensionError,
+          );
+          await waitForHook(() => notice, signal);
+        };
+        const discover = async (signal: AbortSignal) => {
+          await emitStart(signal);
+          const added = await discoverExtensionResources(
+            { skills, templates },
+            ext,
+            {
+              type: "resources_discover",
+              cwd,
+              reason: options.reload ? "reload" : "startup",
+              signal,
+            },
+            (diagnostic) => {
+              resourceInfo.diagnostics.push(diagnostic);
+              report(diagnostic.message);
+            },
+          );
+          signal.throwIfAborted();
+          skills.items.push(...added.skills.items);
+          templates.items.push(...added.templates.items);
+          skills.diagnostics.push(...added.skills.diagnostics);
+          templates.diagnostics.push(...added.templates.diagnostics);
+          const diagnostics = [...added.skills.diagnostics, ...added.templates.diagnostics];
+          resourceInfo.diagnostics.push(...diagnostics);
+          for (const { message } of diagnostics) report(message);
+          // 内置目录可替换;同名扩展工具仍由扩展拥有。
+          if (args.skillsLoad === "tool" && !ext.tools?.some((tool) => tool.name === "skill")) {
+            const index = tools.findIndex((tool) => skillCatalog(tool) !== undefined);
+            const selected = automaticSkills(skills.items, {
+              ...(args.skillsMode && { mode: args.skillsMode }),
+              ...(args.skillsInclude !== undefined && { include: args.skillsInclude }),
+            });
+            if (index >= 0) tools.splice(index, 1);
+            if (selected.length) {
+              const tool = createSkillTool(selected);
+              applyToolPrompts([tool], toolPrompts);
+              tools.splice(index < 0 ? tools.length : index, 0, tool);
+            }
+          }
+          completeInitialSkills();
+          options.onResourcesChanged?.();
+        };
+        const rootStart = async () => {
+          if (state.closed) return;
+          if (!ext.resourcesDiscoverHandlers.length) return emitStart();
+          let startupSignal = state.lifetime.signal;
+          const perform = (signal: AbortSignal) => {
+            startupSignal = AbortSignal.any([signal, state.lifetime.signal]);
+            return discover(startupSignal);
+          };
+          try {
+            if (options.startup) await options.startup(perform);
+            else await perform(state.lifetime.signal);
+          } catch (error) {
+            if (!startupSignal.aborted) report(`Resource startup failed: ${errorMessage(error)}`);
+          }
+        };
+        // 先让宿主同步退役旧root入口,再发新root通知;child在实际运行bind时直接通知。
+        started = target === log ? Promise.resolve().then(rootStart) : emitStart();
+      };
+      const bindAgent = (bound: Agent, resumed = options.resumed ?? false) => {
+        if (state.closed) throw new Error("Extension session is closed.");
+        if (state.agent && state.agent !== bound && (state.agent.running || state.agent.active))
+          throw new Error("Extension resources already belong to an agent.");
+        state.agent = bound;
+        resumedSession = resumed;
+        start();
+      };
+      const activate = () => {
+        if (state.closed) throw new Error("Extension session is closed.");
+        state.activated = true;
+        start();
+      };
+      const beforeCompaction: NonNullable<AgentOptions["beforeCompaction"]> = async (
+        preparation,
+      ) => {
+        const signal = preparation.signal;
+        if (!signal || state.closed) return { action: "veto" };
+        const result = await beforeOperation(
+          ext.beforeOperationHandlers,
+          {
+            action: "compact",
+            current: location,
+            target: { instructions: preparation.instructions ?? "" },
+            preparation,
+          },
+          {
+            signal,
+            policy: options.lifecycleErrorPolicy?.() ?? args.lifecycleErrorPolicy ?? "continue",
+            report,
+          },
+        );
+        if (result.veto) return { action: "veto" };
+        const replacement = result.replacement;
+        return replacement?.kind === "compaction"
+          ? { action: "replace", compaction: replacement.value, source: replacement.source }
+          : undefined;
+      };
+      const onCompaction: NonNullable<AgentOptions["onCompaction"]> = (notice) =>
+        notify({
+          ...notice,
+          type: notice.phase === "start" ? "compaction_start" : "compaction_end",
+        });
+      const onRun: NonNullable<AgentOptions["onRun"]> = (notice) =>
+        notify({ ...notice, type: notice.phase === "start" ? "agent_start" : "agent_end" });
+      let mcp: McpBridge | undefined;
+      let shutdownNotified = false;
+      let disposing: Promise<void> | undefined;
+      const dispose = (): Promise<void> =>
+        (disposing ??= (async () => {
+          state.closed = true;
+          state.lifetime.abort();
+          const errors: unknown[] = [];
+          try {
+            if (started && !shutdownNotified) {
+              shutdownNotified = true;
+              await notify({ type: "session_shutdown", reason: "dispose", current: location });
+            }
+          } catch (error) {
+            errors.push(error);
+          }
+          const results = await Promise.allSettled([
+            scope.dispose(),
+            mcp?.close() ?? Promise.resolve(),
+          ]);
+          errors.push(...results.flatMap((r) => (r.status === "rejected" ? [r.reason] : [])));
+          if (errors.length) throw new AggregateError(errors, "Session resource cleanup failed");
+        })().catch((error) => {
+          disposing = undefined;
+          throw error;
+        }));
+      try {
+        commandCatalogue({
+          templates: templates.items,
+          skills: skills.items,
+          commands: ext.commands,
+        });
+        const base = buildTools({
+          cwd,
+          ...(memory && { memory }),
+          ...(args.skillsLoad === "tool" && {
+            skills: automaticSkills(skills.items, {
+              ...(args.skillsMode && { mode: args.skillsMode }),
+              ...(args.skillsInclude !== undefined && { include: args.skillsInclude }),
+            }),
+          }),
+          ...(boot.config.fetch && { fetchConfig: boot.config.fetch }),
+          toolPrompts,
+          plan: args.plan ?? true,
+        });
+        // 两个入口共用同scope目录与MCP就绪等待,不另外持有工具或会话状态。
+        const scopeTools = () =>
+          state.agent?.tools ?? tools.filter((tool) => !args.disabledTools?.includes(tool.name));
+        const resourcesReady = async (signal: AbortSignal) => {
+          await cancellable(() => mcp?.waitForPending() ?? Promise.resolve(), signal);
+        };
+        const scopeActive = () => state.activated && !state.closed;
+        base.push(
+          createCodemode({
+            log: target,
+            tools: scopeTools,
+            ready: resourcesReady,
+            active: scopeActive,
+            ...(target === log &&
+              !isSubagentLog(target) && {
+                // 退出期间状态栏仍会投影工具说明；已关闭的会话没有可用模型操作。
+                models: (provider) => (state.closed ? [] : scope.registry.codemodeModels(provider)),
+              }),
+            ...(args.codemode && { settings: args.codemode }),
+          }),
+          createToolSearch({
+            log: target,
+            tools: scopeTools,
+            ready: resourcesReady,
+            active: scopeActive,
+          }),
+        );
+        tools.push(
+          ...base.filter((t) => !ext.tools?.some((e) => e.name === t.name)),
+          ...(ext.tools ?? []),
+        );
+        const bridge = createMcpBridge(scopeServers(scope), {
+          signal: state.lifetime.signal,
+          log: target,
+          tools,
+          connections,
+          activate: false,
+          onToolsRemoved: (names) => {
+            if (state.activated && !state.closed) invalidateToolSelection(target, names);
+          },
+          ...(target.path && { artifactsDir: target.path.replace(/\.jsonl$/, ".mcp") }),
+          ...(config && { mcp: config }),
+          ...(reconnect && args.mcpReconnect && { reconnect: args.mcpReconnect }),
+        });
+        mcp = bridge;
+        state.mcpChanged = () => {
+          if (state.closed) return;
+          bridge.updateServers(scopeServers(scope));
+          options.onResourcesChanged?.();
+        };
+        await bridge.ready();
+        // 子任务可独立恢复;只在其资源准备成功后记录实际使用的同一根。
+        if (target !== log) recordSessionDirectory(target, cwd);
+        return {
+          scope,
+          tools,
+          mcp: bridge,
+          slots: ext.slots,
+          commands: ext.commands,
+          inputHandlers: ext.inputHandlers,
+          beforeOperationHandlers: ext.beforeOperationHandlers,
+          beforeCompaction,
+          onCompaction,
+          onRun,
+          onOperation: (operation: Parameters<typeof beforeOperation>[1]) =>
+            notify({ type: "operation_end", operation }),
+          bindAgent,
+          activate,
+          waitForStartup: () => started ?? Promise.resolve(),
+          extensionHost: ext.host,
+          extensionFlags: ext.extensionFlags,
+          shortcuts: ext.shortcuts,
+          messageRenderers: ext.messageRenderers,
+          entryRenderers: ext.entryRenderers,
+          toolRenderers: ext.toolRenderers,
+          dispose,
+        };
+      } catch (error) {
+        try {
+          await dispose();
+        } catch (cleanupError) {
+          throw new AggregateError(
+            [error, cleanupError],
+            `Session initialization failed: ${errorMessage(error)}`,
+          );
+        }
+        throw error;
+      }
+    }
+    const disposeOwned = async (dispose: () => Promise<void>): Promise<void> => {
+      const errors: unknown[] = [];
       try {
         await dispose();
+      } catch (error) {
+        errors.push(error);
+      }
+      if (!options.connections) {
+        try {
+          await connections.close();
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length) throw new AggregateError(errors, "Session resource cleanup failed");
+      code.dispose();
+    };
+    let root: Awaited<ReturnType<typeof assemble>>;
+    try {
+      root = await assemble(log, true);
+      disposePrepared = undefined;
+    } catch (error) {
+      if (!options.connections) {
+        try {
+          await connections.close();
+        } catch (cleanupError) {
+          throw new AggregateError(
+            [error, cleanupError],
+            "Session initialization and cleanup failed",
+          );
+        }
+      }
+      throw error;
+    }
+    try {
+      const slots: TurnDeps["slots"] = {
+        ...root.slots,
+        ...(args.maxSteps !== undefined && { termination: maxSteps(args.maxSteps) }),
+        ...(args.execution && { execution: args.execution }),
+        ...(args.steering === "turn" && { steering: queueToTurnEnd }),
+      };
+      refreshProvider = (name) => {
+        if (!rootExtensions.state.activated || rootExtensions.state.closed) return;
+        const retained = options.current?.()?.choice ?? choice;
+        if (retained.providerName !== name) {
+          options.onResourcesChanged?.();
+          return;
+        }
+        const next = registry.chooseOrNone(`${retained.providerName}/${retained.model}`, retained);
+        choice = next;
+        compaction.window = next.contextWindow;
+        rootExtensions.state.agent?.refreshProvider(next.provider);
+        options.onProviderChanged?.(next);
+        options.onResourcesChanged?.();
+      };
+      const current = () =>
+        options.current?.() ?? {
+          model: prepareChoice(choice, compaction),
+          tools: root.tools.filter((t) => !args.disabledTools?.includes(t.name)),
+        };
+      if (args.subagent && !root.tools.some((t) => t.name === "task")) {
+        const task = sessions.tool({
+          onContinuationError: options.onContinuationError,
+          ...boot.config.subagents,
+          ...(args.subagentMaxSteps != null && { maxSteps: args.subagentMaxSteps }),
+          ...(args.subagentDepth !== undefined && { depth: args.subagentDepth }),
+          steeringMode: () =>
+            options.current?.()?.agent?.steeringMode ?? args.steeringMode ?? "one-at-a-time",
+          followUpMode: () =>
+            options.current?.()?.agent?.followUpMode ?? args.followUpMode ?? "one-at-a-time",
+          cwd,
+          model: () => current().model,
+          tools: (childLog) => {
+            // 初始化前固定名称与描述;执行闭包由 assemble 重新创建。
+            const enabled = current().tools.filter((tool) => tool.exposure !== "hidden");
+            const selected = new Map(enabled.map((t) => [t.name, t.description]));
+            const selectedSkill = enabled.find((t) => t.name === "skill");
+            const catalog = selectedSkill && skillCatalog(selectedSkill);
+            const fork = async (target: EventLog, parent = rootExtensions): Promise<ChildTools> => {
+              const resources = await assemble(target, false, parent);
+              // 目录与说明随派发固定;连接工具持续读取当前子scope,再受首次名单约束。
+              const available = () => {
+                const tools = resources.tools.filter((t) => !skillCatalog(t));
+                if (catalog) tools.push(createSkillTool([...catalog]));
+                return tools
+                  .filter((t) => selected.has(t.name))
+                  .map((t) => ({
+                    ...t,
+                    description: selected.get(t.name) ?? t.description,
+                  }));
+              };
+              return {
+                tools: available(),
+                dispose: resources.dispose,
+                fork: (nestedLog) => fork(nestedLog, resources.scope),
+                bindAgent(bound, resumed) {
+                  // bind发生在identity/type/depth筛选和嵌套task装配之后,这里才是最终允许集合。
+                  const allowed = new Set(bound.tools.map((tool) => tool.name));
+                  const task = bound.tools.find((tool) => tool.name === "task");
+                  bound.setTools(() => [
+                    ...available().filter((tool) => tool.name !== "task" && allowed.has(tool.name)),
+                    ...(task ? [task] : []),
+                  ]);
+                  resources.bindAgent(bound, resumed);
+                },
+                beforeCompaction: resources.beforeCompaction,
+                onCompaction: resources.onCompaction,
+                onRun: resources.onRun,
+                ...(resources.slots?.beforeToolCall && {
+                  beforeToolCall: resources.slots.beforeToolCall,
+                }),
+                ...(resources.slots?.afterToolCall && {
+                  afterToolCall: resources.slots.afterToolCall,
+                }),
+              };
+            };
+            return fork(childLog);
+          },
+          modelFor: (model, request) =>
+            registry.resolveModel(model, {
+              ...request,
+              ...((request.compaction ?? current().model.compaction) && {
+                compaction: request.compaction ?? current().model.compaction,
+              }),
+            }),
+          ...(options.onChild && { onChild: options.onChild }),
+          ...(options.onLog && { onLog: options.onLog }),
+          slots: () => options.slots?.() ?? slots,
+        });
+        applyToolPrompts([task], toolPrompts);
+        root.tools.push(task);
+      }
+      const mcpPolicy: McpPolicyAccess = {
+        entries() {
+          const inputs = rootExtensions.mcpInputs;
+          return mcpServerDeclarations(
+            inputs?.config,
+            inputs?.project ?? null,
+            rootExtensions.mcpRegistry.entries(),
+          ).map(({ name, source, config }) => {
+            const override = inputs?.overrides?.[name];
+            return {
+              name,
+              source,
+              exposure: override?.exposure ?? config.exposure ?? "codemode",
+              toolExposure: structuredClone(override?.toolExposure ?? config.toolExposure ?? {}),
+              editable: source === "config.json" || source === inputs?.project?.file,
+              enabled: config.enabled !== false,
+              overriddenFields: Object.keys(override ?? {}) as ("exposure" | "toolExposure")[],
+            };
+          });
+        },
+        async update(name, field, value) {
+          if (!rootExtensions.state.activated || rootExtensions.state.closed)
+            throw new Error("This MCP session is inactive.");
+          const entry = mcpPolicy.entries().find((entry) => entry.name === name);
+          if (!entry) throw new Error(`MCP server ${name} is not configured.`);
+          if (!entry.editable)
+            throw new Error(`MCP server ${name} is registered by an extension and is read-only.`);
+          if (entry.overriddenFields?.includes(field))
+            throw new Error(
+              `MCP ${field} for ${name} is overridden by a startup flag. Restart without the corresponding flag to edit it.`,
+            );
+          const parsed = parseMcpSetting(field, value);
+          const previous = rootExtensions.mcpInputs;
+          if (!previous) throw new Error("MCP scope inputs are not prepared.");
+          const next = structuredClone(previous);
+          if (entry.source === "config.json") {
+            if (!boot.settings.saveMcpSetting)
+              throw new Error("User MCP settings are read-only in this host.");
+            boot.settings.saveMcpSetting(name, field, parsed);
+            const saved = mcpConfigOf(boot.config.mcp)?.servers?.[name];
+            if (!saved) throw new Error(`User MCP server ${name} is no longer configured.`);
+            next.config = {
+              ...next.config,
+              servers: { ...next.config?.servers, [name]: structuredClone(saved) },
+            };
+          } else {
+            saveProjectMcpSetting(cwd, name, field, parsed);
+            const candidate = projectMcpReview(cwd);
+            if (!candidate)
+              throw new Error(
+                "Project MCP settings were saved but the file is no longer available.",
+              );
+            if (!projectMcpTrusted(candidate)) {
+              if (!options.confirmProjectMcp || !(await options.confirmProjectMcp(candidate)))
+                throw new Error(
+                  "Project MCP settings were saved but were not approved; current connections were retained.",
+                );
+              if (projectMcpReview(cwd)?.digest !== candidate.digest)
+                throw new Error(
+                  "Project MCP settings changed during review; current connections were retained.",
+                );
+              trustProjectMcp(candidate);
+            }
+            next.project = candidate.snapshot;
+            next.useProject = true;
+          }
+          if (rootExtensions.state.closed)
+            throw new Error("MCP settings were saved but the session is closed.");
+          const servers = scopeServers(rootExtensions, next);
+          rootExtensions.mcpInputs = next;
+          root.mcp.updateServers(servers);
+          const mcpNames = new Set(root.mcp.toolNames());
+          invalidateToolSelection(
+            log,
+            root.tools
+              .filter(
+                (tool) =>
+                  mcpNames.has(tool.name) &&
+                  tool.namespace?.name === name &&
+                  tool.exposure !== "direct",
+              )
+              .map((tool) => tool.name),
+          );
+          await root.mcp.waitForPending();
+          options.onResourcesChanged?.();
+        },
+      };
+      return {
+        args,
+        sessions,
+        cwd,
+        get choice() {
+          return options.current?.()?.choice ?? choice;
+        },
+        ...(initialized.preambleTarget !== undefined && {
+          preambleTarget: initialized.preambleTarget,
+        }),
+        registry,
+        settings: registry.settings,
+        get model() {
+          return options.current?.()?.model ?? prepareChoice(choice, compaction);
+        },
+        resolveModel: (request: import("../src/model.js").ModelResolveRequest) => {
+          const selected = options.current?.()?.choice ?? choice;
+          if (selected.unavailable) throw new Error(selected.unavailable);
+          const locator = `${selected.providerName}/${selected.model}`;
+          return registry.resolveModel(locator, request, log, () => {
+            const current = options.current?.()?.choice ?? choice;
+            return (
+              !rootExtensions.state.closed &&
+              locator === `${current.providerName}/${current.model}` &&
+              !current.unavailable
+            );
+          });
+        },
+        tools: root.tools,
+        slots,
+        mcp: root.mcp,
+        mcpPolicy,
+        memory,
+        skills,
+        commands: root.commands,
+        inputHandlers: root.inputHandlers,
+        beforeOperationHandlers: root.beforeOperationHandlers,
+        beforeCompaction: root.beforeCompaction,
+        onCompaction: root.onCompaction,
+        onRun: root.onRun,
+        onOperation: root.onOperation,
+        bindAgent: root.bindAgent,
+        waitForStartup: root.waitForStartup,
+        extensionHost: root.extensionHost,
+        extensionFlags: root.extensionFlags,
+        shortcuts: root.shortcuts,
+        messageRenderers: root.messageRenderers,
+        entryRenderers: root.entryRenderers,
+        toolRenderers: root.toolRenderers,
+        templates,
+        resources: resourceInfo,
+        toolPrompts,
+        activate: () => {
+          root.mcp.activate();
+          directory.commit();
+          code.activate();
+          root.activate();
+        },
+        // runtime只是这一代执行资源;日志节点由Session跨代持有,宿主最后保存释放。
+        dispose: () => disposeOwned(root.dispose),
+      };
+    } catch (error) {
+      try {
+        await disposeOwned(root.dispose);
       } catch (cleanupError) {
         throw new AggregateError(
           [error, cleanupError],
@@ -176,131 +1059,13 @@ export async function prepareSessionRuntime(options: {
       }
       throw error;
     }
-  }
-  const disposeOwned = async (dispose: () => Promise<void>): Promise<void> => {
-    const errors: unknown[] = [];
-    try {
-      await dispose();
-    } catch (error) {
-      errors.push(error);
-    }
-    if (!options.connections) {
-      try {
-        await connections.close();
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    if (errors.length) throw new AggregateError(errors, "Session resource cleanup failed");
-  };
-  let root: Awaited<ReturnType<typeof assemble>>;
-  try {
-    root = await assemble(log, true);
-  } catch (error) {
-    if (!options.connections) {
-      try {
-        await connections.close();
-      } catch (cleanupError) {
-        throw new AggregateError(
-          [error, cleanupError],
-          "Session initialization and cleanup failed",
-        );
-      }
-    }
-    throw error;
-  }
-  try {
-    const slots: TurnDeps["slots"] = {
-      ...root.slots,
-      ...(args.maxSteps !== undefined && { termination: maxSteps(args.maxSteps) }),
-      ...(args.execution && { execution: args.execution }),
-      ...(args.steering === "turn" && { steering: queueToTurnEnd }),
-    };
-    const current = () =>
-      options.current?.() ?? {
-        provider: choice.provider,
-        modelLocator: `${choice.providerName}/${choice.model}`,
-        tools: root.tools.filter((t) => !args.disabledTools?.includes(t.name)),
-      };
-    if (args.subagent && !root.tools.some((t) => t.name === "task")) {
-      const task = sessions.tool({
-        ...boot.config.subagents,
-        ...(args.subagentMaxSteps != null && { maxSteps: args.subagentMaxSteps }),
-        ...(args.subagentDepth !== undefined && { depth: args.subagentDepth }),
-        cwd,
-        provider: () => current().provider,
-        modelLocator: () => current().modelLocator,
-        tools: (childLog) => {
-          // 初始化前固定名称与描述;执行闭包由 assemble 重新创建。
-          const enabled = current().tools;
-          const selected = new Map(enabled.map((t) => [t.name, t.description]));
-          const selectedSkill = enabled.find((t) => t.name === "skill");
-          const catalog = selectedSkill && skillCatalog(selectedSkill);
-          const fork = async (target: EventLog): Promise<ChildTools> => {
-            const resources = await assemble(target);
-            // 目录也随派发固定;不能用父会话启动时的旧范围重新装配。
-            const tools = resources.tools.filter((t) => !skillCatalog(t));
-            if (catalog) tools.push(createSkillTool([...catalog]));
-            return {
-              tools: tools
-                .filter((t) => selected.has(t.name))
-                .map((t) => ({
-                  ...t,
-                  description: selected.get(t.name) ?? t.description,
-                })),
-              dispose: resources.dispose,
-              fork,
-              ...(resources.slots?.beforeToolCall && {
-                beforeToolCall: resources.slots.beforeToolCall,
-              }),
-              ...(resources.slots?.afterToolCall && {
-                afterToolCall: resources.slots.afterToolCall,
-              }),
-            };
-          };
-          return fork(childLog);
-        },
-        compaction,
-        providerFor: (model) => {
-          const selected = boot.choose(model);
-          return {
-            provider: selected.provider,
-            modelLocator: `${selected.providerName}/${selected.model}`,
-          };
-        },
-        ...(options.onChild && { onChild: options.onChild }),
-        ...(options.onLog && { onLog: options.onLog }),
-        slots: () => options.slots?.() ?? slots,
-      });
-      applyToolPrompts([task], toolPrompts);
-      root.tools.push(task);
-    }
-    return {
-      sessions,
-      cwd,
-      choice,
-      compaction,
-      tools: root.tools,
-      slots,
-      mcp: root.mcp,
-      memory,
-      skills,
-      toolPrompts,
-      activate: () => {
-        root.mcp.activate();
-        directory.commit();
-      },
-      // runtime只是这一代执行资源;日志节点由Session跨代持有,宿主最后保存释放。
-      dispose: () => disposeOwned(root.dispose),
-    };
   } catch (error) {
     try {
-      await disposeOwned(root.dispose);
+      await disposePrepared?.();
     } catch (cleanupError) {
-      throw new AggregateError(
-        [error, cleanupError],
-        `Session initialization failed: ${errorMessage(error)}`,
-      );
+      throw new AggregateError([error, cleanupError], "Session initialization and cleanup failed");
+    } finally {
+      code.dispose();
     }
     throw error;
   }

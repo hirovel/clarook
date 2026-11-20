@@ -3,9 +3,9 @@ import http from "node:http";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
+import { COMMANDS } from "../cli/command-catalogue.js";
 import { readRequestRecording } from "../cli/session-records.js";
 import { createTuiApp } from "../cli/tui-app.js";
-import { COMMANDS } from "../cli/tui-commands.js";
 import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
 import { anthropic } from "../src/providers/anthropic.js";
@@ -18,6 +18,7 @@ import {
 } from "../src/providers/errors.js";
 import { openaiCompat } from "../src/providers/openai-chat.js";
 import { StreamStall } from "../src/providers/sse.js";
+import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { testDirectory } from "./helpers/setup.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
@@ -263,7 +264,7 @@ describe("request/error 事件与错误卡", () => {
           parameters: Type.Object({}),
           async execute() {
             executed++;
-            return "counted";
+            return textResult("counted");
           },
         });
         try {

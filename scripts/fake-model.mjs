@@ -62,7 +62,7 @@ const server = createServer((req, res) => {
     }
     rateLimited = false;
     // 摘要请求(压缩策略发的)直接给一段摘要。
-    if (/Summarize only the conversation before this instruction\./.test(lastUser)) {
+    if (/Summarize only the conversation before this instruction\.|Create a structured context checkpoint summary|# Instructions\nThe messages above are earlier context|NEW conversation messages to incorporate/.test(lastUser)) {
       sse(res, [...textChunks("## Goal\nInspect the directory and summarize the README.\n## Next Steps\nContinue answering the user."), finish("stop", promptTokens, 30)]);
       return;
     }

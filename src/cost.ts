@@ -1,5 +1,5 @@
-// 费用与用量汇总:全部是事件数组上的纯函数。价格是配置数据,内核不内置任何价目。
-import type { AgentEvent, Usage } from "./events.js";
+// 费用与用量汇总:聊天用目录单价,固定原生操作按供应商该操作费率。
+import type { AgentEvent, ModelOperation, Usage } from "./events.js";
 
 export type Price = {
   input: number;
@@ -26,20 +26,28 @@ export function costOf(u: Usage, price: Price): number {
   );
 }
 
+/** OpenAI 官方全球 Decisions Standard 基础估价,2026-11-17 核对。 */
+function decisionsPrice(inputTokens: number): Price {
+  const factor = inputTokens > 272_000 ? 2 : 1;
+  return { input: 0.1 * factor, cacheRead: 0.01 * factor, cacheWrite: 0.125 * factor, output: 0 };
+}
+
 export type UsageTotals = {
   requests: number;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
-  /** 有价格时的累计费用;没有价格为 undefined。 */
+  /** 全部用量与价格齐全时的累计估算。 */
   cost?: number;
+  /** 已知且有价格部分的小计;缺失部分不估算。 */
+  knownCost?: number;
   costStatus: "estimated" | "pending" | "missing usage" | "missing price" | "no usage";
 };
 
 /**
  * 会话累计的增量形态:界面每收到一条事件喂一次,状态栏读 totals() 是 O(1)。
- * 正常步的 assistant 用量 + 压缩摘要请求的用量,两者都花钱;价格按用量发生时的模型取。
+ * 返回事实按原请求结算;无请求引用的独立消息及只有合计的摘要仍按其已有证据累计。
  */
 export class UsageAccumulator {
   private readonly t: Omit<UsageTotals, "cost" | "costStatus"> = {
@@ -53,69 +61,214 @@ export class UsageAccumulator {
   private priced = false;
   private missingUsage = false;
   private missingPrice = false;
-  private pending = false;
+  private index: number;
+  private readonly requests = new Map<
+    number,
+    {
+      model: string;
+      reason: "compaction" | "ordinary" | ModelOperation;
+      settled: boolean;
+      price: Price | undefined;
+    }
+  >();
+  private readonly pending = new Set<number>();
+  private readonly operations = new Set<number>();
+  private settled = 0;
+  private stopped = false;
+  private summaryHasUsage = false;
+  private summaryModel: string | undefined;
+  private summaryActive = false;
   private model = "";
 
-  constructor(private readonly priceFor?: (model: string) => Price | undefined) {}
+  /** 连续片段从原日志startIndex开始；整日志及普通增量流从0开始。 */
+  constructor(
+    private readonly priceFor?: (model: string) => Price | undefined,
+    startIndex = 0,
+  ) {
+    this.index = startIndex;
+  }
 
-  add(e: AgentEvent): void {
-    if (e.type === "session/start" || e.type === "session/model") this.model = e.model;
-    if (e.type === "request") {
-      if (this.pending) this.missingUsage = true;
-      this.pending = true;
-      this.model = e.model;
-      return;
+  private finishSummary(): void {
+    for (const index of this.pending) {
+      if (this.requests.get(index)?.reason !== "compaction") continue;
+      // 操作已结束不代表请求不会返回;保留身份,晚到用量仍按原请求结算。
+      this.pending.delete(index);
     }
-    if (e.type === "request/error") {
-      if (this.pending) this.missingUsage = true;
-      this.pending = false;
-      return;
-    }
-    const u = e.type === "assistant/message" || e.type === "compaction" ? e.usage : undefined;
-    if (e.type !== "assistant/message" && e.type !== "compaction") return;
-    // 不发请求的 clear 压缩没有费用;有请求但无用量的回复不能凑出完整金额。
-    if (e.type === "compaction" && !this.pending && !u) return;
-    this.pending = false;
+    this.summaryActive = false;
+    this.summaryHasUsage = false;
+    this.summaryModel = undefined;
+  }
+
+  private settle(index: number): void {
+    const request = this.requests.get(index);
+    if (!request || request.settled) return;
+    this.pending.delete(index);
+    this.operations.delete(index);
+    request.settled = true;
+    this.settled += 1;
+  }
+
+  private accumulate(
+    u: Usage | undefined,
+    price: Price | undefined,
+    individual: boolean,
+    operation?: "generateImages",
+  ): void {
     if (!u) {
       this.missingUsage = true;
       return;
     }
-    this.t.requests += 1;
+    if (individual) this.t.requests += 1;
     this.t.inputTokens += u.inputTokens;
     this.t.outputTokens += u.outputTokens;
     this.t.cacheReadTokens += u.cacheReadTokens ?? 0;
     this.t.cacheWriteTokens += u.cacheWriteTokens ?? 0;
-    const price = this.priceFor?.(this.model);
-    if (price) {
+    // Flare 直连 PNG 标准费率，按已证实的输入与输出分量估价。
+    const amount =
+      operation === "generateImages"
+        ? u.image &&
+          (u.image.textInputTokens * 5 +
+            u.image.imageInputTokens * 8 +
+            u.image.imageOutputTokens * 30) /
+            1_000_000
+        : price && costOf(u, price);
+    if (amount === undefined) this.missingPrice = true;
+    else {
       this.priced = true;
-      this.cost += costOf(u, price);
-    } else this.missingPrice = true;
+      this.cost += amount;
+    }
+  }
+
+  add(e: AgentEvent): void {
+    const index = this.index++;
+    if (e.type === "session/start" || e.type === "session/model") this.model = e.model;
+    if (e.type === "request") {
+      const model = e.provider ? `${e.provider}/${e.model}` : e.model;
+      if (this.stopped) {
+        this.finishSummary();
+        this.pending.clear();
+        this.stopped = false;
+      }
+      if (e.reason === "compaction") {
+        this.summaryModel = !this.summaryActive
+          ? model
+          : this.summaryModel === model
+            ? model
+            : undefined;
+        this.summaryActive = true;
+      } else {
+        this.finishSummary();
+        this.pending.clear();
+      }
+      const price = this.priceFor?.(model);
+      this.requests.set(index, {
+        model,
+        reason: e.reason === "compaction" ? "compaction" : "ordinary",
+        settled: false,
+        // 同名登记可能在返回前调价;增量展示沿用请求开始时的估价,恢复仍用配置估算。
+        price: price && { ...price },
+      });
+      this.pending.add(index);
+      this.model = model;
+      return;
+    }
+    if (e.type === "model/operation") {
+      this.requests.set(index, {
+        model: `${e.provider}/${e.model}`,
+        reason: e.operation,
+        settled: false,
+        price: undefined,
+      });
+      this.operations.add(index);
+      return;
+    }
+    if (e.type === "model/operation-end") {
+      this.operations.delete(e.request);
+      return;
+    }
+    if (e.type === "request/usage") {
+      // 固定引用防止晚到事实被算给最近请求,重复引用也不能重复计费。
+      const request = this.requests.get(e.request);
+      if (!request || request.settled) return;
+      if (this.pending.has(e.request) && request.reason === "compaction")
+        this.summaryHasUsage = true;
+      this.settle(e.request);
+      // Decisions 的计价独立于同名聊天模型,按已返回的完整输入决定长上下文档。
+      const price =
+        request.reason === "classify" && e.usage
+          ? decisionsPrice(e.usage.inputTokens)
+          : request.price;
+      this.accumulate(
+        e.usage,
+        price,
+        true,
+        request.reason === "generateImages" ? request.reason : undefined,
+      );
+      return;
+    }
+    if (e.type === "compaction") {
+      if (!this.summaryHasUsage && e.usage) {
+        const model = this.summaryActive ? this.summaryModel : this.model;
+        this.accumulate(e.usage, model === undefined ? undefined : this.priceFor?.(model), false);
+        for (const index of this.pending)
+          if (this.requests.get(index)?.reason === "compaction") this.settle(index);
+      }
+      this.finishSummary();
+      return;
+    }
+    if (e.type === "assistant/message") {
+      this.finishSummary();
+      if (e.request !== undefined) {
+        const request = this.requests.get(e.request);
+        if (request?.reason !== "ordinary") this.missingUsage = true;
+        this.pending.delete(e.request);
+      } else {
+        let model = this.model;
+        for (const index of this.pending) {
+          model = this.requests.get(index)?.model ?? model;
+          this.settle(index);
+        }
+        this.accumulate(e.usage, this.priceFor?.(model), true);
+      }
+      return;
+    }
+    if (e.type === "request/error" || e.type === "session/interrupt" || e.type === "session/exit") {
+      // 宿主先写打断,适配器随后才返回usage;这里只结束等待展示,保留请求身份供结算。
+      this.stopped = true;
+      return;
+    }
+    if (e.type === "decision" && e.slot === "compaction") {
+      this.finishSummary();
+    }
   }
 
   totals(): UsageTotals {
-    const costStatus: UsageTotals["costStatus"] = this.pending
-      ? "pending"
-      : this.missingUsage
-        ? "missing usage"
-        : this.missingPrice
-          ? "missing price"
-          : this.priced
-            ? "estimated"
-            : "no usage";
+    const costStatus: UsageTotals["costStatus"] =
+      (this.pending.size > 0 && !this.stopped) || this.operations.size > 0
+        ? "pending"
+        : this.missingUsage || this.requests.size > this.settled
+          ? "missing usage"
+          : this.missingPrice
+            ? "missing price"
+            : this.priced
+              ? "estimated"
+              : "no usage";
     return {
       ...this.t,
       costStatus,
+      ...(this.priced && { knownCost: this.cost }),
       ...(costStatus === "estimated" && { cost: this.cost }),
     };
   }
 }
 
-/** 会话累计的一次性形态:扫一遍全部事件。回放与一次性模式用;界面用增量的 UsageAccumulator。 */
+/** 扫连续事件一次；片段须携原startIndex，且待统计的请求在片段内。界面用增量形态。 */
 export function usageTotals(
   events: readonly AgentEvent[],
   priceFor?: (model: string) => Price | undefined,
+  startIndex = 0,
 ): UsageTotals {
-  const acc = new UsageAccumulator(priceFor);
+  const acc = new UsageAccumulator(priceFor, startIndex);
   for (const e of events) acc.add(e);
   return acc.totals();
 }

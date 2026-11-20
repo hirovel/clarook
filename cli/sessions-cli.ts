@@ -2,12 +2,16 @@
 // 用法:clarook sessions [--dir D]
 //       clarook sessions prune (--older-than 30d | --keep 20) [--dir D] [--yes]
 
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { loadConfig } from "../src/config.js";
 import { EventLog } from "../src/log.js";
+import { Recording } from "../src/recording.js";
+import { sessionName, setSessionName } from "../src/session-name.js";
 import { SESSIONS_DIR, sessionsDir } from "./bootstrap.js";
 import { prepareSessionDirectory } from "./session-directory.js";
-import { listSessions, parseAge, pruneSessions, sessionRows } from "./sessions.js";
+import { defaultSessionHtmlPath, writeSessionHtml } from "./session-export.js";
+import { copySession, listSessions, parseAge, pruneSessions, sessionRows } from "./sessions.js";
+import { plainDisplayText } from "./tui-format.js";
 
 const argv = process.argv.slice(2);
 const USAGE_SESSIONS = `Usage
@@ -15,6 +19,10 @@ const USAGE_SESSIONS = `Usage
   clarook sessions prune --older-than 30d [--dir D] [--yes]  delete sessions started more than 30 days ago (12h = hours)
   clarook sessions prune --keep 20 [--dir D] [--yes]         keep only the 20 most recent
   clarook sessions directory FILE DIRECTORY                bind a session to this directory
+  clarook sessions name FILE [NAME]                        show or set a display name; an empty NAME clears it
+  clarook sessions extract FILE [POSITION] [--dir D]        extract one route; POSITION is after an original event
+  clarook sessions duplicate FILE [--dir D]                 duplicate all routes and the saved selection
+  clarook sessions export FILE [OUTPUT.html]               export the full session tree to a new local HTML file
   Without --yes, prune only prints what it would delete. Trace files and .mcp folders go with their session.`;
 
 function flag(name: string): string | undefined {
@@ -28,6 +36,77 @@ function flag(name: string): string | undefined {
 try {
   if (argv.includes("--help") || argv.includes("-h")) {
     console.log(USAGE_SESSIONS);
+    process.exit(0);
+  }
+  if (argv[0] === "export") {
+    if (!argv[1] || argv.length > 3)
+      throw new Error("Usage: clarook sessions export FILE [OUTPUT.html]");
+    const file = resolve(argv[1]);
+    const log = EventLog.load(file);
+    const output = resolve(argv[2] ?? defaultSessionHtmlPath(file, process.cwd()));
+    await writeSessionHtml(log.events, output);
+    console.log(
+      `Exported HTML: ${plainDisplayText(output)}\nSource unchanged: ${plainDisplayText(file)}`,
+    );
+    process.exit(0);
+  }
+  if (argv[0] === "name") {
+    if (!argv[1]) throw new Error("Usage: clarook sessions name FILE [NAME]");
+    const log = EventLog.load(resolve(argv[1]), { attach: argv.length > 2 });
+    try {
+      if (argv.length > 2) {
+        setSessionName(log, argv.slice(2).join(" "));
+        await log.checkpoint();
+        if (log.recording?.error) throw new Error(`Saving failed: ${log.recording.error}`);
+      }
+      console.log(
+        `Session name: ${plainDisplayText(sessionName(log.events) ?? "Unnamed")}\nSession file: ${log.path ?? resolve(argv[1])}`,
+      );
+    } finally {
+      log.recording?.dispose();
+    }
+    process.exit(0);
+  }
+  if (argv[0] === "extract" || argv[0] === "duplicate") {
+    const scope = argv[0];
+    const positional: string[] = [];
+    for (let index = 1; index < argv.length; index++) {
+      const value = argv[index] as string;
+      if (value === "--dir") {
+        flag("--dir");
+        index++;
+      } else if (value.startsWith("--")) throw new Error(`Unknown copy option ${value}`);
+      else positional.push(value);
+    }
+    if (
+      !positional[0] ||
+      positional.length > (scope === "extract" ? 2 : 1) ||
+      (positional[1] !== undefined && !/^\d+$/.test(positional[1]))
+    )
+      throw new Error(
+        `Usage: clarook sessions ${scope} FILE${scope === "extract" ? " [POSITION]" : ""} [--dir D]`,
+      );
+    const file = resolve(positional[0]);
+    const log = EventLog.load(file);
+    const source = new Recording(file);
+    try {
+      const copied = copySession(
+        log.events,
+        scope === "duplicate"
+          ? { kind: "tree" }
+          : {
+              kind: "route",
+              ...(positional[1] !== undefined && { position: Number(positional[1]) }),
+            },
+        flag("--dir") ?? dirname(file),
+        source,
+      );
+      console.log(
+        `${scope === "extract" ? "Extracted route" : "Duplicated session tree"}: ${copied.events} events\nSession file: ${copied.file}\nSource unchanged: ${file}`,
+      );
+    } finally {
+      source.dispose();
+    }
     process.exit(0);
   }
   if (argv[0] === "directory") {
@@ -66,7 +145,7 @@ try {
     const apply = argv.includes("--yes");
     const r = pruneSessions(dir, {
       ...(older !== undefined && { olderThanDays: parseAge(older) }),
-      ...(keep !== undefined && { keep: Number(keep) }),
+      ...(keep !== undefined && { keep: keep.trim() ? Number(keep) : Number.NaN }),
       apply,
     });
     if (r.removed.length === 0) {

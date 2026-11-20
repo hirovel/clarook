@@ -44,6 +44,7 @@ export function formatArgs(args: unknown, location?: { cwd: string | undefined }
   const a = (args ?? {}) as Record<string, unknown>;
   let s: string;
   if (typeof a.command === "string") s = a.command;
+  else if (typeof a.code === "string") s = `JavaScript · ${a.code.split("\n").length} lines`;
   else if (typeof a.path === "string") {
     const range =
       typeof a.offset === "number" || typeof a.limit === "number"
@@ -124,7 +125,12 @@ export function toolCallDetail(
 ): string {
   const a = (args ?? {}) as Record<string, unknown>;
   let lines: string[] = [];
-  if (name === "edit") {
+  if (name === "codemode" && typeof a.code === "string") {
+    const all = plainDisplayText(a.code).split("\n");
+    lines = (view === "full" ? all : all.slice(0, 10)).map((line) => c.ink(line));
+    if (view === "preview" && all.length > 10)
+      lines.push(c.faint(`… ${all.length - 10} more lines · Ctrl+O`));
+  } else if (name === "edit") {
     const edits = editPreviewItems(args);
     if (edits.length) {
       lines = [

@@ -1,0 +1,204 @@
+// 任务面板只读运行所有者与原日志;浏览不投递报告、不恢复任务、不调用模型。
+import {
+  type Component,
+  Key,
+  matchesKey,
+  truncateToWidth,
+  wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
+import { isActiveTask, type TaskRun } from "../src/subagent.js";
+import { c, G, selectedText } from "./theme.js";
+import type { TuiContext } from "./tui-context.js";
+import { plainDisplayText } from "./tui-format.js";
+
+export function taskStatus(ctx: TuiContext, run: TaskRun): string {
+  if (isActiveTask(run) && ctx.approval.origin === run.id) return "Waiting for approval";
+  return run.status[0]?.toUpperCase() + run.status.slice(1);
+}
+
+function elapsed(run: TaskRun): string {
+  const milliseconds = run.durationMs ?? Date.now() - Date.parse(run.startedAt);
+  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+function reportState(run: TaskRun): string {
+  if (!run.background || isActiveTask(run)) return "";
+  if (run.status === "unknown") return "Interrupted · no final result";
+  return run.reported ? "Reported" : "Report pending";
+}
+
+function progress(ctx: TuiContext, run: TaskRun): string {
+  const events = ctx.deps.tasks?.logFor(run.run)?.events ?? [];
+  let start = -1;
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if (event?.type === "task/start" && event.run === run.run) {
+      start = index;
+      break;
+    }
+  }
+  const end = events.findIndex((event) => event.type === "task/end" && event.run === run.run);
+  const own = start >= 0 ? events.slice(start + 1, end >= 0 ? end : undefined) : [];
+  const steps = own.filter((event) => event.type === "assistant/message").length;
+  const tools = own.filter((event) => event.type === "tool/result").length;
+  return `${steps} ${steps === 1 ? "step" : "steps"} · ${tools} ${tools === 1 ? "tool" : "tools"}`;
+}
+
+/** 单一列表/详情状态;实时重画从TaskSessions取得新快照,不复制运行状态。 */
+export class TasksView implements Component {
+  private selected = 0;
+  private mode: "list" | "result" | "log" | "stop-all" = "list";
+  private offset = 0;
+  private page = 1;
+
+  constructor(private readonly ctx: TuiContext) {}
+
+  invalidate(): void {}
+
+  render(width: number): string[] {
+    const inner = Math.max(1, width - 2);
+    const height = Math.max(4, this.ctx.deps.terminal.rows - 2);
+    const wrap = (value: string) =>
+      plainDisplayText(value)
+        .split("\n")
+        .flatMap((line) => wrapTextWithAnsi(line, inner));
+    const line = (value: string) => truncateToWidth(value, inner, "…");
+    const runs = this.ctx.deps.tasks?.runs() ?? [];
+    this.selected = Math.min(this.selected, Math.max(0, runs.length - 1));
+    const run = runs[this.selected];
+    const running = runs.filter((item) => isActiveTask(item)).length;
+    const pending = runs.filter((item) => reportState(item) === "Report pending").length;
+    const heading = [
+      c.bold(c.ink("Tasks · current session")),
+      c.faint(line(`${running} active · ${pending} reports pending · ${runs.length} total`)),
+    ];
+    if (this.mode === "stop-all")
+      return [
+        ...heading,
+        "",
+        ...wrap("Stop the foreground work and all child tasks in this session?"),
+        ...wrap("Other sessions keep running. Task output already received is preserved."),
+        "",
+        c.zhu("Enter stop all · Esc back"),
+      ].slice(0, height);
+    if (this.mode !== "list" && run) {
+      const state = reportState(run);
+      const metadata = [
+        `${taskStatus(this.ctx, run)} · ${run.background ? "Background" : "Foreground"} · ${elapsed(run)}`,
+        run.task,
+        `Task: ${run.id}`,
+        `Run: ${run.run}`,
+        `Source session: ${run.parentPath ?? this.ctx.deps.info.sessionFile}`,
+        `Context: ${run.scope} · type: ${run.type}`,
+        `Log: ${run.sessionPath ?? "In memory"}`,
+        ...(state ? [state] : []),
+        ...(run.reason ? [`Reason: ${run.reason}`] : []),
+        "",
+      ];
+      const events = this.ctx.deps.tasks?.logFor(run.run)?.events;
+      const content =
+        this.mode === "log"
+          ? (events?.map((event) => JSON.stringify(event)).join("\n") ??
+            "Log is not open in this process.")
+          : run.text ||
+            (isActiveTask(run)
+              ? "No final result yet. The task is still active."
+              : "No output was recorded.");
+      const body = [...metadata, content].flatMap(wrap);
+      const controls = wrap("↑↓ scroll · l log/result · x Stop task · Esc list");
+      this.page = Math.max(1, height - heading.length - controls.length - 2);
+      this.offset = Math.min(this.offset, Math.max(0, body.length - this.page));
+      return [
+        ...heading,
+        "",
+        ...body.slice(this.offset, this.offset + this.page),
+        ...controls.map(c.faint),
+      ];
+    }
+    const controls = [
+      ...wrap("↑↓ choose · Enter result · l log · x Stop task"),
+      ...wrap("S Stop all tasks in this session · Esc back"),
+    ];
+    const perRun = width >= 90 ? 2 : 3;
+    const page = Math.max(1, Math.floor((height - heading.length - controls.length - 2) / perRun));
+    const start = Math.max(0, Math.min(this.selected - Math.floor(page / 2), runs.length - page));
+    const rows = runs.slice(start, start + page).flatMap((item, offset) => {
+      const index = start + offset;
+      const selected = index === this.selected;
+      const state = taskStatus(this.ctx, item);
+      const title = `${item.background ? "BG" : "FG"} ${index + 1} · ${state} · ${elapsed(item)}`;
+      const mark =
+        item.status === "completed"
+          ? G.ok
+          : isActiveTask(item)
+            ? G.running
+            : item.status === "unknown"
+              ? "?"
+              : item.status === "stopped"
+                ? G.note
+                : "✗";
+      const paint =
+        item.status === "completed"
+          ? c.soft
+          : item.status === "failed" || item.status === "partial"
+            ? c.zhu
+            : item.status === "unknown" || item.status === "stopped"
+              ? c.jin
+              : c.ink;
+      const first = `${selected ? selectedText(G.cursor) : " "} ${selected ? selectedText(`${mark} ${title}`) : paint(`${mark} ${title}`)}`;
+      const note = [progress(this.ctx, item), reportState(item)].filter(Boolean).join(" · ");
+      return [
+        line(first + (width >= 90 ? `  ${c.soft(plainDisplayText(item.task))}` : "")),
+        ...(width < 90 ? [line(`  ${c.soft(plainDisplayText(item.task))}`)] : []),
+        line(`  ${c.faint(note)}`),
+      ];
+    });
+    return [
+      ...heading,
+      "",
+      ...(rows.length ? rows : [c.soft("No tasks in this session yet.")]),
+      c.faint(
+        line(
+          `Selected ${runs.length ? this.selected + 1 : 0}/${runs.length} · Enter shows full source and result`,
+        ),
+      ),
+      ...controls.map(c.faint),
+    ].slice(0, height);
+  }
+
+  handleInput(data: string): void {
+    const runs = this.ctx.deps.tasks?.runs() ?? [];
+    const run = runs[this.selected];
+    if (matchesKey(data, Key.escape)) {
+      if (this.mode === "list") this.ctx.dialog.close();
+      else this.mode = "list";
+    } else if (this.mode === "stop-all") {
+      if (matchesKey(data, Key.enter)) {
+        this.ctx.work.interrupt();
+        this.ctx.deps.tasks?.stopAll();
+        this.mode = "list";
+        this.ctx.updateStatus();
+      }
+    } else if (data === "S") this.mode = "stop-all";
+    else if (data === "x" && run && isActiveTask(run)) {
+      this.ctx.deps.tasks?.cancel(run.run);
+      this.ctx.updateStatus();
+    } else if (this.mode !== "list") {
+      if (data === "l") {
+        this.mode = this.mode === "log" ? "result" : "log";
+        this.offset = 0;
+      } else if (matchesKey(data, Key.up)) this.offset = Math.max(0, this.offset - 1);
+      else if (matchesKey(data, Key.down)) this.offset += 1;
+      else if (matchesKey(data, "pageUp")) this.offset = Math.max(0, this.offset - this.page);
+      else if (matchesKey(data, "pageDown")) this.offset += this.page;
+    } else if (matchesKey(data, Key.up)) this.selected = Math.max(0, this.selected - 1);
+    else if (matchesKey(data, Key.down))
+      this.selected = Math.min(runs.length - 1, this.selected + 1);
+    else if (run && (matchesKey(data, Key.enter) || data === "l")) {
+      this.mode = data === "l" ? "log" : "result";
+      this.offset = 0;
+    }
+    this.ctx.tui.requestRender();
+  }
+}

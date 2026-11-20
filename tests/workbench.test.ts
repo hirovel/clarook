@@ -16,6 +16,7 @@ import { EventLog } from "../src/log.js";
 import { deriveMessages, requestMessages } from "../src/messages.js";
 import type { AssistantTurn, Provider, ToolDef } from "../src/provider.js";
 import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
+import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
@@ -171,7 +172,7 @@ describe("工作台的行", () => {
       kind: "prefix",
       through: 1,
       broken: true,
-      reason: "the edit at #3",
+      reason: "the edit",
     });
     expect(wb.broken).toBe(true);
     const recorded = (value: ReturnType<typeof workbench>) =>
@@ -191,7 +192,7 @@ describe("工作台的行", () => {
     const kinds = wb2.rows.map((r) => r.kind);
     expect(kinds).toContain("covered");
     const covered = wb2.rows.find((r) => r.kind === "covered");
-    expect(covered).toMatchObject({ kind: "covered", from: 1, upTo: 5, summary: 8 });
+    expect(covered).toMatchObject({ kind: "covered", from: 1, upTo: 5, compaction: 8 });
     expect(recorded(wb2)).toEqual([2, 5]); // 被摘要覆盖的原消息仍归原文折叠页,请求记录不消失。
     const edited = [
       ...events,
@@ -207,6 +208,31 @@ describe("工作台的行", () => {
     expect(original).not.toContain("q2");
     edited.push({ type: "context/edit", at, target: 3, field: "text", value: "LATER_CHANGE" });
     expect(coveredLines(edited, editedCovered).map(stripAnsi).join("\n")).toBe(original);
+    const nativeHistory: AgentEvent[] = [
+      ...sample(),
+      {
+        type: "compaction",
+        at,
+        coversFrom: 1,
+        coversUpTo: 5,
+        native: {
+          protocol: "openai-responses",
+          provider: "fixture",
+          endpoint: "fixture",
+          model: "fixture",
+          output: [{ type: "compaction", encrypted_content: "opaque", extra: "preserved" }],
+        },
+      },
+    ];
+    const nativeWorkbench = workbench({ events: nativeHistory, tools: [] });
+    const nativeRow = nativeWorkbench.rows.find((row) => row.kind === "covered");
+    if (nativeRow?.kind !== "covered") throw new Error("应有原生窗口行");
+    expect(
+      stripAnsi(
+        workbenchLine(nativeHistory, nativeRow, { selected: false, width: 100, maxTok: 100 }),
+      ),
+    ).toContain("Native window");
+    expect(coveredLines(nativeHistory, nativeRow).map(stripAnsi).join("\n")).toContain("preserved");
     const directoryHistory: AgentEvent[] = [
       { type: "session/start", at, model: "m", system: "sys" },
       { type: "session/directory", at, cwd: "/A", environment: "CURRENT_DIR_A" },
@@ -271,7 +297,16 @@ describe("工作台的行", () => {
     expect(inspector.render(60).map(stripAnsi).join("\n")).toContain("Event #2");
     inspector.handleInput("\x1b");
     inspector.handleInput("\x1b");
-    expect(inspector.render(60).map(stripAnsi).join("\n")).toMatch(/›\s+⋯ #2/);
+    expect(inspector.render(60).map(stripAnsi).join("\n")).toMatch(/›\s+⋯ \d+ log record/);
+    // 摘要事件号更晚却排在前面;直接定位和从请求跳转都不能误选摘要。
+    for (const target of [5, 6]) {
+      inspector.showComposition(target);
+      inspector.handleInput("\r");
+      inspector.handleInput("\r");
+      expect(inspector.render(60).map(stripAnsi).join("\n")).toContain(
+        "event #6 assistant/message",
+      );
+    }
   });
 });
 
@@ -283,7 +318,7 @@ describe("工作台的界面", () => {
         description: "Echo.",
         parameters: Type.Object({ text: Type.String() }),
         async execute(a) {
-          return a.text;
+          return textResult(a.text);
         },
       }),
     ],
@@ -344,23 +379,25 @@ describe("工作台的界面", () => {
 
   it("头行有总量与缓存;预览随光标;Enter 在消息上出编号动作单;Ctrl+E 再按关闭", async () => {
     const { app, log, ins, term } = boot();
-    await app.submit("first");
-    await app.submit("second");
+    await app.submit("same task");
+    await app.submit("same task");
     app.setDraft("未发送的草稿\nsecond line");
     const count = log.events.length;
+    const secondUser = log.events.reduce(
+      (last, event, index) => (event.type === "user/message" ? index : last),
+      -1,
+    );
     term.feed("\x05");
     await tick();
     expect(app.inspector.isOpen()).toBe(true);
     let s = ins();
     expect(s).toContain("Context · Current projection");
     expect(s).toMatch(/≈\d+ tok of 100k/);
-    expect(s).toMatch(/#0\s+system\s+role · env/);
+    expect(s).toMatch(/system\s+role · env/);
     expect(s).toMatch(/tools\s+1 definition · unchanged\s+echo/);
-    expect(s).toContain("same prefix through #");
-    // 光标在最后一条:助手回复,预览写来历
-    expect(s).toMatch(/›\s+#\d+\s+assistant\s+reply/);
-    expect(s).toContain("from event assistant/message");
-    expect(s).toContain("position unknown"); // 这个 provider 没有 wireMap
+    expect(s).toContain("same text prefix above");
+    // 默认用内容辨认;重复正文的选择仍绑定真实事件,不从显示标签反解目标。
+    expect(s).toMatch(/›\s+assistant\s+reply/);
     app.inspector.key("\x1b[A");
     s = ins();
     expect(s).toContain("Enter inspect log");
@@ -369,8 +406,13 @@ describe("工作台的界面", () => {
     app.inspector.key("\r");
     expect(ins()).toContain("Log record · not in current input");
     expect(ins()).toContain("request");
-    app.inspector.key("]"); // 单条分组不能跨到模型消息。
+    app.inspector.key("]"); // 分组内可看receipt,不能跨到下一条模型消息。
     app.inspector.key("2");
+    expect(ins()).toContain('"type": "request/usage"');
+    app.inspector.key("]");
+    expect(ins()).toContain('"type": "request/usage"');
+    app.inspector.key("[");
+    app.inspector.key("[");
     expect(ins()).toContain('"type": "request"');
     expect(app.draft()).toBe("未发送的草稿\nsecond line");
     expect(log.events).toHaveLength(count);
@@ -380,12 +422,14 @@ describe("工作台的界面", () => {
     expect(ins()).toContain("Enter inspect log");
     app.inspector.key("\x1b[A");
     s = ins();
-    expect(s).toMatch(/› ›\s+#\d+\s+user\s+second/);
+    expect(s).toMatch(/› ›\s+user\s+same task/);
     app.inspector.key("\r");
     s = ins();
     expect(s).toContain("1  View full message");
     expect(s).toContain("read-only · nothing changes");
     app.inspector.key("\r");
+    expect(ins()).toContain(`event #${secondUser} user/message`);
+    expect(ins()).toContain("provider has no wireMap");
     app.inspector.key("\x1b[6~");
     expect(app.draft()).toBe("未发送的草稿\nsecond line");
     expect(log.events).toHaveLength(count);
@@ -394,6 +438,107 @@ describe("工作台的界面", () => {
     await tick();
     expect(app.inspector.isOpen()).toBe(false);
     expect(app.draft()).toBe("未发送的草稿\nsecond line");
+    app.stop();
+  });
+
+  it("Ctrl+E 编辑所选文字块,图片只读且命令须选择块,单文字块直接编辑", async () => {
+    const { app, log, ins, term, doc } = boot();
+    log.append({ type: "user/message", at, text: "inspect output" });
+    log.append({
+      type: "assistant/message",
+      at,
+      text: "",
+      stopReason: "tool",
+      toolCalls: [{ id: "rich", name: "echo", args: {} }],
+    });
+    const target = log.append({
+      type: "tool/result",
+      at,
+      callId: "rich",
+      name: "echo",
+      isError: false,
+      content: [
+        { type: "text", text: "first" },
+        { type: "image", ...testImage },
+        { type: "text", text: "second" },
+      ],
+    });
+    app.setDraft("keep draft");
+    app.inspector.openComposition(target);
+    expect(ins()).toContain("Image tokens unknown before next request");
+    term.feed("e");
+    expect(ins()).toContain("Content blocks");
+    expect(ins()).toContain("Image · read-only");
+    expect(ins()).not.toContain(testImage.data);
+    app.inspector.key("2");
+    const count = log.events.length;
+    app.inspector.key("e");
+    expect(ins()).toContain("Images are read-only");
+    expect(app.inspector.isOpen()).toBe(true);
+    expect(log.events).toHaveLength(count);
+    app.inspector.key("3");
+    app.inspector.key("e");
+    expect(app.inspector.isOpen()).toBe(true);
+    term.feed("\r");
+    term.feed("UI_EDIT");
+    term.feed("\t");
+    term.feed("\r");
+    expect(log.events.at(-1)).toMatchObject({
+      type: "context/edit",
+      target,
+      field: "content",
+      block: 2,
+      value: "second\nUI_EDIT",
+    });
+    expect(deriveMessages(log.events).at(-1)?.content).toEqual([
+      { type: "text", text: "first" },
+      { type: "image", ...testImage },
+      { type: "text", text: "second\nUI_EDIT" },
+    ]);
+    expect(app.draft()).toBe("keep draft");
+    const editedCount = log.events.length;
+    expect(ins()).toContain("Content blocks");
+    // 应用与取消后按键都回到原块列表，可以直接继续选择另一块。
+    term.feed("1");
+    term.feed("e");
+    term.feed("DISCARD");
+    term.feed("\x1b");
+    expect(log.events).toHaveLength(editedCount);
+    expect(app.draft()).toBe("keep draft");
+    expect(ins()).toContain("Content blocks");
+    app.inspector.close();
+    await app.submit("Continue the review");
+    const request = log.events.reduce(
+      (last, event, index) => (event.type === "request" ? index : last),
+      -1,
+    );
+    expect(requestMessages(log.events, request).find((m) => m.role === "tool")?.content).toEqual([
+      { type: "text", text: "first" },
+      { type: "image", ...testImage },
+      { type: "text", text: "second\nUI_EDIT" },
+    ]);
+    const afterRequest = log.events.length;
+    await app.command(`/edit ${target} content ambiguous replacement`);
+    expect(log.events).toHaveLength(afterRequest);
+    expect(doc()).toContain("choose a text block");
+    await app.command(`/edit ${target} content`);
+    expect(ins()).toContain("Content blocks");
+    app.inspector.close();
+    const single = log.append({
+      type: "tool/result",
+      at,
+      callId: "rich",
+      name: "echo",
+      isError: false,
+      content: [{ type: "text", text: "single" }],
+    });
+    await app.command(`/edit ${single} content replacement`);
+    expect(log.events.at(-1)).toMatchObject({
+      type: "context/edit",
+      target: single,
+      block: 0,
+      value: "replacement",
+    });
     app.stop();
   });
 
@@ -421,8 +566,8 @@ describe("工作台的界面", () => {
     });
     expect(log.events.at(-1)).toMatchObject({ type: "context/edit", target: 0, field: "system" });
     app.inspector.key("\x1b");
-    expect(ins()).toMatch(/✎\s+#0\s+system/);
-    expect(ins()).toContain("same prefix through nothing");
+    expect(ins()).toMatch(/✎\s+system/);
+    expect(ins()).toContain("no unchanged text prefix");
     const toggled = await compare();
     expect(toggled).toContain("- State: on");
     expect(toggled).toContain("+ State: off");
@@ -433,7 +578,7 @@ describe("工作台的界面", () => {
     await app.command("/edit 0 system");
     app.inspector.key("1");
     app.inspector.key("e");
-    expect(app.inspector.isOpen()).toBe(false);
+    expect(app.inspector.isOpen()).toBe(true);
     term.feed("\r");
     term.feed("MANUAL_REQUIREMENT_KEEP");
     term.feed("\t");
@@ -487,7 +632,7 @@ describe("工作台的界面", () => {
     await app.command("/edit 0");
     expect(app.inspector.isOpen()).toBe(true);
     app.inspector.key("a");
-    expect(app.inspector.isOpen()).toBe(false);
+    expect(app.inspector.isOpen()).toBe(true);
     term.feed("Personal instructions");
     term.feed("\t");
     term.feed("\r");
@@ -635,7 +780,7 @@ describe("工作台的界面", () => {
     screen(); // 工作台本身也不能超出短窗口,不能只保证动作菜单适配。
     inspector.handleInput("\r");
     inspector.handleInput("9");
-    expect(screen()).toContain("› 9  Fork new session here");
+    expect(screen()).toContain("› 9  Extract route here");
     inspector.handleInput("2");
     expect(screen()).toContain("› 2  Edit content");
     expect(screen()).toContain("Applies: next message you send");
@@ -655,7 +800,7 @@ describe("工作台的界面", () => {
     running = false;
     inspector.showComposition(3);
     inspector.handleInput("\r");
-    inspector.handleInput("3"); // 原来是Edit thinking,只读筛选后第三项会成为Fork。
+    inspector.handleInput("3"); // 原来是Edit thinking,只读筛选后第三项会成为Extract。
     readOnly = "Fixture session is read-only.";
     inspector.handleInput("\r");
     expect(actions).toEqual([]);

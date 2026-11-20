@@ -15,19 +15,21 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { Type } from "@sinclair/typebox";
+import { imageMimeType } from "../../src/images.js";
+import { textResult } from "../../src/tool-result.js";
 import { defineTool, described } from "../../src/tools.js";
 import { capLineLength, keepHead, type TruncationPolicy } from "./truncate.js";
 
 /** 整读上限;大文件走按行流式读取,不把整个文件拉进内存。 */
 export const MAX_READ_BYTES = 20 * 1024 * 1024;
 
-/** 头部采样里出现 NUL 即视为二进制;文本文件不会有它。 */
-export function looksBinary(path: string): boolean {
+/** 同一份头部采样同时判断支持的图片与其他二进制,避免重复打开文件。 */
+function readFileHead(path: string): Buffer {
   const fd = openSync(path, "r");
   try {
     const buf = Buffer.alloc(8192);
     const n = readSync(fd, buf, 0, buf.length, 0);
-    return buf.subarray(0, n).includes(0);
+    return buf.subarray(0, n);
   } finally {
     closeSync(fd);
   }
@@ -89,6 +91,11 @@ async function readLargeRange(
   return { lines, more: false, total: line - 1, clipped: anyClipped };
 }
 
+/** 模型仍看到原正文;程序取得同一已批准范围的值,不额外读取全文。 */
+function readText(text: string) {
+  return { ...textResult(text), structuredContent: text };
+}
+
 export function createReadTool(
   opts: { truncate?: TruncationPolicy; maxLineChars?: number; cwd?: string } = {},
 ) {
@@ -96,17 +103,28 @@ export function createReadTool(
   const truncate = opts.truncate ?? keepHead();
   return defineTool({
     name: "read",
+    outputSchema: Type.Union([
+      Type.String({
+        description: "The selected text or directory listing, including truncation notes.",
+      }),
+      Type.Object({
+        type: Type.Literal("image"),
+        data: Type.String(),
+        mimeType: Type.String(),
+        note: Type.Optional(Type.String()),
+      }),
+    ]),
     ...described({
       core:
         "Read a text file as numbered lines, or list a directory (one entry per line; directories end with /, files show their size). " +
         "Output defaults to 2000 lines / 50 KiB; maxOutputBytes can raise the byte budget for one call. " +
         "Output past the limit is shortened; the note gives a next-line offset only when displayed lines are complete. Overlong lines can be recovered with a larger maxOutputBytes. " +
-        "Text only: binary files and images are refused.",
+        "PNG, JPEG, GIF and WebP images are returned as original image bytes, up to 20 MiB; offset and limit do not apply to images. Other binary files are refused.",
       guidance:
         "Use offset and limit to read only the part you need, and read several files in one turn when you know which ones. " +
         "No need to read a file again right after editing it; the edit result already confirms the change.",
       rules:
-        "ALWAYS read only the part you need with offset and limit. NEVER re-read a file right after editing it.",
+        "ALWAYS read only the text range you need with offset and limit. NEVER re-read a file right after editing it.",
     }),
     parameters: Type.Object({
       path: Type.String({ description: "file or directory path, relative or absolute" }),
@@ -135,9 +153,33 @@ export function createReadTool(
           listing,
           args.maxOutputBytes ? { maxBytes: args.maxOutputBytes } : undefined,
         );
-        return shown.truncated
-          ? `${shown.text}\n[${shown.note ?? "directory listing truncated"}; use glob to narrow the list]`
-          : shown.text;
+        return readText(
+          shown.truncated
+            ? `${shown.text}\n[${shown.note ?? "directory listing truncated"}; use glob to narrow the list]`
+            : shown.text,
+        );
+      }
+      const head = readFileHead(path);
+      const mimeType = imageMimeType(head);
+      if (mimeType) {
+        if (args.offset !== undefined || args.limit !== undefined)
+          throw new Error("offset and limit are not supported for images.");
+        if (st.size > MAX_READ_BYTES)
+          throw new Error(
+            `image is ${st.size} bytes; maximum is ${MAX_READ_BYTES} bytes (20 MiB).`,
+          );
+        const bytes = readFileSync(path);
+        if (bytes.length > MAX_READ_BYTES)
+          throw new Error(`image exceeds the ${MAX_READ_BYTES}-byte limit (20 MiB).`);
+        const note = `Read image ${args.path} (${mimeType}, ${bytes.length} bytes).`;
+        const image = { type: "image" as const, mimeType, data: bytes.toString("base64") };
+        return {
+          content: [
+            { type: "text", text: note },
+            { ...image, name: args.path },
+          ],
+          structuredContent: { ...image, note },
+        };
       }
       const start = args.offset ?? 1;
       const limit = args.limit;
@@ -153,9 +195,9 @@ export function createReadTool(
           `file is ${Math.round(st.size / 1024 / 1024)} MB; specify offset and limit to read a range without loading the whole file.`,
         );
       }
-      if (st.size > 0 && looksBinary(path)) {
+      if (head.includes(0)) {
         throw new Error(
-          `${args.path} is a binary file (${st.size} bytes); read only handles text.`,
+          `${args.path} is a binary file (${st.size} bytes); supported images are PNG, JPEG, GIF and WebP.`,
         );
       }
       const maxLineChars = Math.max(
@@ -199,7 +241,7 @@ export function createReadTool(
         !range?.more &&
         (allLines === undefined || start - 1 + slice.length >= allLines.length)
       )
-        return t.text + lineNote;
+        return readText(t.text + lineNote);
       const shownLines = t.text.split("\n");
       const completeLines =
         !lineClipped && shownLines.every((line, i) => line === numberedLines[i]);
@@ -209,7 +251,9 @@ export function createReadTool(
         : lineClipped
           ? `one or more selected lines are shortened; raise maxOutputBytes or read fewer lines${source}`
           : `current line is incomplete; raise maxOutputBytes or read fewer lines${source}`;
-      return `${t.text}\n[${t.note ?? "more lines available"}${total === undefined ? "" : `; file has ${total} lines`}; ${next}]`;
+      return readText(
+        `${t.text}\n[${t.note ?? "more lines available"}${total === undefined ? "" : `; file has ${total} lines`}; ${next}]`,
+      );
     },
   });
 }
@@ -248,7 +292,7 @@ export function createWriteTool(cwd = process.cwd()) {
       const path = resolve(directory, args.path);
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, args.content, "utf8");
-      return `wrote ${Buffer.byteLength(args.content, "utf8")} bytes to ${args.path}`;
+      return textResult(`wrote ${Buffer.byteLength(args.content, "utf8")} bytes to ${args.path}`);
     },
   });
 }
@@ -361,7 +405,9 @@ export function createEditTool(cwd = process.cwd()) {
         );
       }
       writeFileSync(path, crlf ? next.replaceAll("\n", "\r\n") : next, "utf8");
-      return `applied ${args.edits.length} edit${args.edits.length === 1 ? "" : "s"} with ${matches.length} replacement${matches.length === 1 ? "" : "s"} in ${args.path}.`;
+      return textResult(
+        `applied ${args.edits.length} edit${args.edits.length === 1 ? "" : "s"} with ${matches.length} replacement${matches.length === 1 ? "" : "s"} in ${args.path}.`,
+      );
     },
   });
 }

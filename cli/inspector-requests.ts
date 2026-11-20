@@ -2,10 +2,20 @@
 // 以及事件视图的行与详情。消息按请求边界重建;HTTP 正文优先读取实录,否则明确标记为当前适配器重建。
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { toolDefinitionTokens } from "../src/context.js";
-import type { AgentEvent } from "../src/events.js";
+import { type AgentEvent, isConversationRequest } from "../src/events.js";
+import { history } from "../src/history.js";
+import { imageBytes } from "../src/images.js";
 import { compactionState, editState, isProjected, type Message } from "../src/messages.js";
-import { type Provider, parseEffort, type ToolDef } from "../src/provider.js";
+import {
+  type PreparedInput,
+  type Provider,
+  parseEffort,
+  type ToolDef,
+  type WireOptions,
+} from "../src/provider.js";
+import { errorMessage } from "../src/providers/errors.js";
 import { type SystemPrompt, systemParts, systemText } from "../src/system-prompt.js";
+import { contentText } from "../src/tool-result.js";
 import { compactionDecisionText } from "./cards.js";
 import { renderExtEvent } from "./ext-events.js";
 import { unchangedTextPrefix } from "./input-comparison.js";
@@ -45,25 +55,55 @@ export type RequestRecord = {
   /** 本次回复后产生的工具结果;未执行的调用也有结果,不依赖原文附件。 */
   results: Extract<AgentEvent, { type: "tool/result" }>[];
   error?: RequestErrorEvent;
-  /** 摘要请求(reason=compaction)的结果:随后落盘的压缩事件。 */
+  /** 单次返回只按原请求下标关联,缺省usage不是零。 */
+  usage?: Extract<AgentEvent, { type: "request/usage" }>;
+  ended?: string;
+  /** 整次摘要操作的结果与参与请求,合计不属于任何单次请求。 */
+  compactionRequests?: number[];
   compaction?: CompactionEvent;
+  branch?: Extract<AgentEvent, { type: "context/branch" }>;
   retries: RetryEvent[];
   /** 上一请求收尾之后、本请求发出之前发生的事:压缩、插话注入、终止、打断、切换模型。 */
   before: AgentEvent[];
 };
+
+/** 返回事实是请求用量证据;已声明归属的回答不能补齐缺失receipt。 */
+export function requestUsage(rec: RequestRecord) {
+  return rec.usage
+    ? rec.usage.usage
+    : rec.response?.request === undefined
+      ? rec.response?.usage
+      : undefined;
+}
 
 /** 把事件流按请求切段。纯函数。 */
 export function collectRequests(events: readonly AgentEvent[]): RequestRecord[] {
   const out: RequestRecord[] = [];
   let pending: AgentEvent[] = [];
   let current: RequestRecord | undefined;
+  const requests = new Map<number, RequestRecord>();
+  let summary: RequestRecord[] = [];
+  const finishSummary = (state: string, compaction?: CompactionEvent) => {
+    const indices = summary.map((record) => record.index);
+    for (const record of summary) {
+      record.ended = state;
+      if (compaction) {
+        record.compaction = compaction;
+        record.compactionRequests = indices;
+      }
+    }
+    summary = [];
+  };
   const responses = new Map<number, RequestRecord>();
-  const executions = new Map<number, RequestRecord>();
+  const relations = history(events);
   for (let i = 0; i < events.length; i++) {
     const e = events[i];
     if (!e) continue;
     switch (e.type) {
       case "request":
+        if (e.reason !== "compaction") finishSummary("ended without a recorded operation result");
+        if (current?.request.reason === "branch-summary")
+          current.ended ??= "summary not applied; source route kept";
         current = {
           n: out.length + 1,
           index: i,
@@ -76,20 +116,38 @@ export function collectRequests(events: readonly AgentEvent[]): RequestRecord[] 
         };
         pending = [];
         out.push(current);
+        requests.set(i, current);
+        if (e.reason === "compaction") summary.push(current);
         break;
+      case "request/usage": {
+        const owner = requests.get(e.request);
+        if (owner && !owner.usage) owner.usage = e;
+        if (owner?.request.reason === "branch-summary")
+          owner.ended ??= "summary returned; source route kept";
+        break;
+      }
       case "retry":
         current?.retries.push(e);
         break;
       case "request/error":
         if (current && !current.response) current.error = e;
+        finishSummary("operation failed");
         break;
-      case "assistant/message":
-        if (current && !current.response && !current.error) {
-          current.response = e;
-          current.responseIndex = i;
-          responses.set(i, current);
+      case "assistant/message": {
+        const owner = e.request === undefined ? current : requests.get(e.request);
+        if (
+          owner &&
+          !owner.response &&
+          owner.request.reason !== "branch-summary" &&
+          (e.request === undefined || isConversationRequest(owner.request)) &&
+          (e.request !== undefined || !owner.error)
+        ) {
+          owner.response = e;
+          owner.responseIndex = i;
+          responses.set(i, owner);
         }
         break;
+      }
       case "tool/arguments":
         responses.get(e.callEvent)?.prepared?.push(e);
         break;
@@ -99,37 +157,56 @@ export function collectRequests(events: readonly AgentEvent[]): RequestRecord[] 
           owner?.response?.toolCalls.some((call) => call.id === e.callId && call.name === e.name)
         ) {
           owner.executions?.push({ index: i, event: e });
-          executions.set(i, owner);
         }
         break;
       }
       case "tool/result": {
-        const execution = e.executionEvent === undefined ? undefined : events[e.executionEvent];
+        const callEvent = relations.callOwner(i);
         const owner =
-          execution?.type === "tool/executed" &&
-          e.executionEvent !== undefined &&
-          execution.callId === e.callId &&
-          execution.name === e.name
-            ? executions.get(e.executionEvent)
-            : undefined;
-        (owner ?? current)?.results.push(e);
+          callEvent !== undefined
+            ? responses.get(callEvent)
+            : e.callEvent === undefined &&
+                e.executionEvent === undefined &&
+                current &&
+                isConversationRequest(current.request) &&
+                history(events, i).has(current?.index ?? -1)
+              ? current
+              : undefined;
+        owner?.results.push(e);
         break;
       }
       case "compaction":
-        // 既是摘要请求的结果,也是下一请求之前发生的决定。
-        if (current?.request.reason === "compaction" && !current.compaction && !current.error) {
-          current.compaction = e;
+        finishSummary("operation completed", e);
+        pending.push(e);
+        break;
+      case "context/branch": {
+        const owner = e.request === undefined ? undefined : requests.get(e.request);
+        if (owner?.request.reason === "branch-summary") {
+          owner.branch = e;
+          owner.ended = "branch summary applied";
         }
         pending.push(e);
         break;
+      }
       case "decision":
+        if (e.slot === "compaction") finishSummary(e.reason);
+        pending.push(e);
+        break;
       case "session/interrupt":
+      case "session/exit":
+        finishSummary("interrupted");
+        if (current?.request.reason === "branch-summary")
+          current.ended = "interrupted; source route kept";
+        pending.push(e);
+        break;
       case "session/recovered":
       case "session/model":
       case "session/slot":
       case "tools/snapshot":
+      case "tools/replay":
       case "context/edit":
       case "context/drop":
+      case "context/select":
         pending.push(e);
         break;
       case "ext/event":
@@ -157,20 +234,23 @@ export type Section = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
 function listParts(rec: RequestRecord): { head: string; tail: string } {
   const head = `#${rec.n}`.padEnd(4);
-  const model = rec.request.model;
-  const sent = `${rec.request.messages} msgs  ≈${fmtTok(rec.request.estimatedTokens)}`;
+  const model = `${rec.request.selectedModel ? `${rec.request.selectedModel} → ` : ""}${rec.request.provider ? `${rec.request.provider}/` : ""}${rec.request.model}`;
+  const sent = `${rec.request.messages} msgs  ${rec.request.estimatedTokens === null ? "native context size unknown" : `≈${fmtTok(rec.request.estimatedTokens)}`}`;
+  const u = requestUsage(rec);
+  const measured = u
+    ? `→ ${fmtTok(u.inputTokens)}${u.cacheReadTokens !== undefined ? ` (cache ${fmtTok(u.cacheReadTokens)})` : ""}  +${fmtTok(u.outputTokens)}`
+    : "→ no usage";
   let tail: string;
-  if (rec.response) {
-    const u = rec.response.usage;
-    const measured = u
-      ? `→ ${fmtTok(u.inputTokens)}${u.cacheReadTokens !== undefined ? ` (cache ${fmtTok(u.cacheReadTokens)})` : ""}  +${fmtTok(u.outputTokens)}`
-      : "→ no usage";
+  if (rec.error) {
+    tail = `${c.zhu(`✗ ${rec.error.status ?? ""} ${firstLine(rec.error.error)}`.trim())}${rec.usage ? `  ${measured}` : ""}`;
+  } else if (rec.response) {
     tail = `${measured}  ${fmtMs(rec.response.latencyMs)}  ${rec.response.stopReason}`;
+  } else if (rec.usage) {
+    tail = `${u ? measured : "→ usage not provided"}  returned${rec.ended ? ` · ${rec.ended}` : ""}`;
   } else if (rec.compaction) {
-    const u = rec.compaction.usage;
-    tail = `→ ${u ? `${fmtTok(u.inputTokens)}  +${fmtTok(u.outputTokens)}` : "no usage"}  ${fmtMs(rec.compaction.latencyMs)}  summary ${rec.compaction.summary?.length ?? 0} chars`;
-  } else if (rec.error) {
-    tail = c.zhu(`✗ ${rec.error.status ?? ""} ${firstLine(rec.error.error)}`.trim());
+    tail = "→ operation completed · individual usage unavailable";
+  } else if (rec.ended) {
+    tail = rec.ended;
   } else {
     tail = rec.request.reason === "compaction" ? "… no result" : "… in progress";
   }
@@ -181,7 +261,9 @@ function listParts(rec: RequestRecord): { head: string; tail: string } {
       ? "overflow retry  "
       : rec.request.reason === "compaction"
         ? "compaction  "
-        : "";
+        : rec.request.reason === "branch-summary"
+          ? "branch summary  "
+          : "";
   return {
     head: `${head} ${clock(rec.request.at)}  ${model}  ${kind}${sent}`,
     tail: `${tail}${retry}`,
@@ -228,12 +310,12 @@ export function exchangeLines(
         : "First request: no earlier input to compare",
     ),
     c.ink(
-      `Response: ${rec.error ? "request failed" : rec.response ? `${rec.response.stopReason} · ${rec.response.toolCalls.length} tool calls` : rec.compaction ? "compaction result recorded" : "no result recorded yet"}`,
+      `Response: ${rec.error ? "request failed" : rec.response ? `${rec.response.stopReason} · ${rec.response.toolCalls.length} tool calls` : (rec.ended ?? (rec.usage ? "request returned" : "no result recorded yet"))}`,
     ),
     c.soft(
       `After response: ${rec.results.length} tool results · ${unknown} unknown · ${next < 0 ? "no next request recorded" : `next input is #${rec.n + 1}`}`,
     ),
-    ...cacheUsageLines(rec.response?.usage ?? rec.compaction?.usage).map(c.soft),
+    ...cacheUsageLines(requestUsage(rec)).map(c.soft),
     c.faint(
       `HTTP body: ${recording?.attempts?.length ? `${recording.attempts.length} attempt(s) recorded before dispatch; open 5 to read` : "not captured; 5 shows reconstruction when possible"}`,
     ),
@@ -252,7 +334,7 @@ export function exchangeLines(
 
 export function summaryLines(rec: RequestRecord, messages: Message[]): string[] {
   const r = rec.request;
-  const u = rec.response?.usage ?? rec.compaction?.usage;
+  const u = requestUsage(rec);
   const total = messages.reduce((n, m) => n + messageTokens(m), 0);
   const row = (k: string, v: string) => `${c.soft(k.padEnd(12))} ${c.ink(v)}`;
   const REASONS = {
@@ -260,18 +342,24 @@ export function summaryLines(rec: RequestRecord, messages: Message[]): string[] 
     "overflow-retry": "resend after overflow compaction",
     compaction:
       "summary request from the compaction strategy (the context is sent in exchange for a summary)",
+    "branch-summary": "branch summary request (departing route only; explicit history navigation)",
   } as const;
   const lines = [
     row("time", `${r.at}`),
     row("model", r.model),
-    row("reason", REASONS[r.reason]),
-    row("effort", r.effort ?? "not set (omitted; provider default)"),
+    row("reason", r.operation === "compact" ? "native compact request" : REASONS[r.reason]),
+    row(
+      "effort",
+      r.operation === "compact"
+        ? "not applicable to native compact"
+        : (r.effort ?? "not set (omitted; provider default)"),
+    ),
     ...(r.maxTokens !== undefined
       ? [row("output limit", `${r.maxTokens} tokens (this request)`)]
       : []),
     row(
       "sent",
-      `${r.messages} messages · ${r.tools.length} tools · estimated ${r.estimatedTokens} tok`,
+      `${r.messages} messages · ${r.tools.length} tools · ${r.estimatedTokens === null ? "native context size unknown" : `estimated ${r.estimatedTokens} tok`}`,
     ),
     row(
       "estimate",
@@ -279,7 +367,19 @@ export function summaryLines(rec: RequestRecord, messages: Message[]): string[] 
     ),
   ];
   if (rec.compaction?.strategy) lines.push(row("strategy", rec.compaction.strategy));
-  if (r.threshold !== undefined) {
+  if (rec.usage && !rec.usage.usage) lines.push(row("usage", "not provided for this return"));
+  else if (!u && r.reason === "compaction")
+    lines.push(row("usage", "individual usage unavailable"));
+  if (rec.ended) lines.push(row("operation", rec.ended));
+  if (rec.compaction?.usage)
+    lines.push(
+      row(
+        "operation total (known usage)",
+        `${rec.compaction.usage.inputTokens} in · ${rec.compaction.usage.outputTokens} out · requests ${(rec.compactionRequests ?? []).map((index) => `#${index}`).join(", ")} (event indices)`,
+      ),
+    );
+
+  if (r.threshold !== undefined && r.estimatedTokens !== null) {
     const room = r.threshold - r.estimatedTokens;
     lines.push(
       row(
@@ -291,11 +391,12 @@ export function summaryLines(rec: RequestRecord, messages: Message[]): string[] 
     );
   }
   if (u) {
-    const drift = r.estimatedTokens > 0 ? u.inputTokens / r.estimatedTokens : 0;
+    const drift =
+      r.estimatedTokens !== null && r.estimatedTokens > 0 ? u.inputTokens / r.estimatedTokens : 0;
     lines.push(
       row(
         "measured in",
-        `${u.inputTokens} tok (${Math.round(drift * 100)}% of estimate)${u.cacheReadTokens !== undefined ? ` · cache hit ${u.cacheReadTokens} tok (${pctOf(u.cacheReadTokens, u.inputTokens)})` : ""}`,
+        `${u.inputTokens} tok${r.estimatedTokens === null ? " (prior estimate unknown)" : ` (${Math.round(drift * 100)}% of estimate)`}${u.cacheReadTokens !== undefined ? ` · cache hit ${u.cacheReadTokens} tok (${pctOf(u.cacheReadTokens, u.inputTokens)})` : ""}`,
       ),
     );
     lines.push(
@@ -314,7 +415,7 @@ export function summaryLines(rec: RequestRecord, messages: Message[]): string[] 
     lines.push(row("failed", c.zhu(`${rec.error.status ?? ""} ${rec.error.error}`.trim())));
   lines.push(row("retries", rec.retries.length === 0 ? "none" : `${rec.retries.length}`));
   lines.push("");
-  lines.push(c.soft("share by role (estimated)"));
+  lines.push(c.soft("share of known message text by role (estimated)"));
   const byRole = new Map<string, number>();
   for (const m of messages) {
     const k = m.role === "tool" ? `tool result ${m.name}` : m.role;
@@ -330,9 +431,13 @@ export function summaryLines(rec: RequestRecord, messages: Message[]): string[] 
 export function decisionLines(rec: RequestRecord): string[] {
   const lines: string[] = [];
   const auto = rec.request.threshold;
-  if (auto !== undefined) {
+  if (auto !== undefined && rec.request.estimatedTokens === null) {
     lines.push(
-      rec.request.estimatedTokens > auto
+      c.faint("Native context size unknown; continue before recalibrating from ordinary usage."),
+    );
+  } else if (auto !== undefined) {
+    lines.push(
+      rec.request.estimatedTokens !== null && rec.request.estimatedTokens > auto
         ? `${c.soft("·")} recorded threshold: estimated ${rec.request.estimatedTokens} > ${auto}; above threshold`
         : `${c.faint("·")} recorded threshold: estimated ${rec.request.estimatedTokens} ≤ ${auto}; below threshold`,
     );
@@ -346,9 +451,12 @@ export function decisionLines(rec: RequestRecord): string[] {
         if (e.summary !== undefined)
           parts.push(`summary covers events ${e.coversFrom ?? 1}-${e.coversUpTo}`);
         if (e.cleared?.length) parts.push(`cleared ${e.cleared.length} tool results`);
-        if (e.tokensBefore !== undefined) parts.push(`${e.tokensBefore} tok before`);
+        if (e.tokensBefore !== undefined) parts.push(`${fmtTok(e.tokensBefore)} tok before`);
+        if (e.native) parts.push(`native window ${e.native.output.length} items; size unknown`);
         if (e.usage)
-          parts.push(`summary request ${e.usage.inputTokens}→${e.usage.outputTokens} tok`);
+          parts.push(
+            `operation total (known usage) ${e.usage.inputTokens}→${e.usage.outputTokens} tok`,
+          );
         lines.push(
           `${c.jin("≈")} compaction${e.strategy ? ` (${e.strategy})` : ""}: ${parts.join(", ")}`,
         );
@@ -391,15 +499,26 @@ export function decisionLines(rec: RequestRecord): string[] {
       case "tools/snapshot":
         lines.push(`${c.soft("·")} tool definitions captured: ${e.tools.length} tools`);
         break;
+      case "tools/replay":
+        lines.push(
+          `${c.soft("·")} signed thinking replay: ${e.invalid.length} disabled, ${e.omitted.length} omitted from context`,
+        );
+        break;
       case "context/edit":
         lines.push(
-          `${c.zhu("·")} the user edited event #${e.target}.${e.field} (${(e.field === "system" ? systemText(e.value) : e.value).length} chars${e.note ? `; ${e.note}` : ""})`,
+          `${c.zhu("·")} the user edited event #${e.target}.${e.field}${e.field === "content" && e.block !== undefined ? `[${e.block}]` : ""} (${(e.field === "system" ? systemText(e.value) : e.value).length} chars${e.note ? `; ${e.note}` : ""})`,
         );
         break;
       case "context/drop":
         lines.push(
           `${c.zhu("·")} the user dropped event #${e.target}${e.note ? ` (${e.note})` : ""}`,
         );
+        break;
+      case "context/select":
+        lines.push(`${c.soft("·")} history selected after #${e.target}`);
+        break;
+      case "context/branch":
+        lines.push(`${c.soft("·")} Conversation branch summary added after #${e.target}`);
         break;
       default:
         break;
@@ -460,12 +579,12 @@ export function sentLines(
 /** 输入正文的单一格式器;列表和文本回放共用。 */
 export function messageBodyLines(m: Message, folded: boolean, prompt?: SystemPrompt): string[] {
   const lines: string[] = [];
-  const content = visibleSourceText(m.content);
+  const content = visibleSourceText(contentText(m.content, { images: true }));
   if (m.role === "user" && m.images?.length)
     lines.push(
       ...m.images.map((image, i) =>
         c.soft(
-          `Image ${i + 1}: ${visibleSourceText(image.name ?? image.mimeType)} · ${Math.floor((image.data.length * 3) / 4)} bytes · full data in HTTP JSON`,
+          `Image ${i + 1}: ${visibleSourceText(image.name ?? image.mimeType)} · ${imageBytes(image)} bytes · full data in HTTP JSON`,
         ),
       ),
     );
@@ -603,12 +722,13 @@ export function toolLines(
 
 export function wireLines(
   provider: Provider | undefined,
-  messages: Message[],
+  input: PreparedInput,
   defs: readonly ToolDef[] | undefined,
   effort?: string,
   recording?: RequestRecording,
   missing: string[] = [],
   maxTokens?: number,
+  purpose?: WireOptions["purpose"] | "compact",
 ): string[] {
   const warnings = recording?.error ? [c.zhu(recording.error)] : [];
   if (recording?.bodies.length)
@@ -638,7 +758,7 @@ export function wireLines(
         }
       }),
     ];
-  if (defs === undefined || missing.length)
+  if (purpose !== "compact" && (defs === undefined || missing.length))
     return [
       ...warnings,
       c.zhu(
@@ -646,19 +766,32 @@ export function wireLines(
       ),
       c.faint("3 sent still shows messages reconstructed from the log."),
     ];
-  if (!provider?.wire) {
+  if (purpose === "compact" ? !provider?.compactWire : !provider?.wire) {
     return [
       ...warnings,
       c.faint(
-        "This provider has no wire(); the wire body cannot be rebuilt. The sent section shows the kernel projection.",
+        `This provider has no ${purpose === "compact" ? "compactWire" : "wire"}(); the wire body cannot be rebuilt. The sent section shows the kernel projection.`,
       ),
     ];
   }
   const level = effort ? parseEffort(effort) : undefined;
-  const body = provider.wire(messages, [...defs], {
-    ...(level && { effort: level }),
-    ...(maxTokens !== undefined && { maxTokens }),
-  });
+  let body: unknown;
+  try {
+    body =
+      purpose === "compact"
+        ? provider?.compactWire?.(recording?.input ?? input)
+        : provider?.wire?.(recording?.input ?? input, [...(defs ?? [])], {
+            ...(level && { effort: level }),
+            ...(maxTokens !== undefined && { maxTokens }),
+            ...(purpose === "summary" && { purpose }),
+          });
+  } catch (error) {
+    return [
+      ...warnings,
+      c.zhu(`Cannot reconstruct: ${visibleSourceText(errorMessage(error))}`),
+      c.faint("Current adapter settings may differ from this request's original settings."),
+    ];
+  }
   const json = JSON.stringify(body, null, 2);
   return [
     ...warnings,
@@ -677,8 +810,8 @@ export function wireLines(
 
 const SHAPES = new Set(["compaction", "context/edit", "context/drop"]);
 
-function visibility(e: AgentEvent): string {
-  if (isProjected(e)) return "model-visible";
+function visibility(e: AgentEvent, events: readonly AgentEvent[]): string {
+  if (isProjected(e, events)) return "model-visible";
   if (SHAPES.has(e.type)) return "shapes projection";
   return "people only";
 }
@@ -709,7 +842,7 @@ export function writtenLines(
     const e = events[i];
     if (!e) continue;
     lines.push(
-      `${c.ink(`#${i}`)} ${c.ink(e.type)}  ${c.soft(`${JSON.stringify(e).length} chars · ${visibility(e)}`)}`,
+      `${c.ink(`#${i}`)} ${c.ink(e.type)}  ${c.soft(`${JSON.stringify(e).length} chars · ${visibility(e, events)}`)}`,
     );
     lines.push(...jsonLines(e, "    ").map((l) => c.faint(l)));
     lines.push("");
@@ -730,9 +863,13 @@ export function eventRow(events: readonly AgentEvent[], i: number, selected: boo
   else if (state.summary && i >= state.coversFrom && i < state.coversUpTo)
     flag = "  covered by summary";
   const size = JSON.stringify(e).length;
-  const body = `${`#${i}`.padEnd(5)} ${clock(e.at)}  ${e.type.padEnd(18)} ${String(size).padStart(7)} chars  ${visibility(e)}${flag}`;
+  const body = `${`#${i}`.padEnd(5)} ${clock(e.at)}  ${e.type.padEnd(18)} ${String(size).padStart(7)} chars  ${visibility(e, events)}${flag}`;
   const mark = selected ? selectedText(G.cursor) : " ";
-  const tone = selected ? selectedText(body) : isProjected(e) ? c.soft(body) : c.faint(body);
+  const tone = selected
+    ? selectedText(body)
+    : isProjected(e, events)
+      ? c.soft(body)
+      : c.faint(body);
   return `${mark} ${tone}`;
 }
 
@@ -742,7 +879,7 @@ export function eventLines(events: readonly AgentEvent[], i: number): string[] {
   if (!e) return [c.faint("(no such event)")];
   const state = compactionState(events);
   const ed = editState(events);
-  const notes: string[] = [visibility(e)];
+  const notes: string[] = [visibility(e, events)];
   if (ed.dropped.has(i)) notes.push("dropped from the projection (original kept here)");
   else if (ed.edits.has(i)) {
     notes.push(

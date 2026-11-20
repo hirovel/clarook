@@ -13,6 +13,7 @@ import { runTurn } from "../src/loop.js";
 import { deriveMessages, type Message } from "../src/messages.js";
 import { planState, planText, planTool, stepsSincePlan } from "../src/plan.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
+import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { testDirectory } from "./helpers/setup.js";
 
@@ -42,7 +43,7 @@ const echoTool = defineTool({
   description: "echo",
   parameters: Type.Object({ text: Type.String() }),
   async execute(a) {
-    return a.text;
+    return textResult(a.text);
   },
 });
 
@@ -79,11 +80,15 @@ describe("事实附注", () => {
       tools: [failTool],
     });
     const results = log.events.filter((e) => e.type === "tool/result");
-    expect(results[0]?.type === "tool/result" && results[0].content).not.toContain("[note:");
-    expect(results[1]?.type === "tool/result" && results[1].content).toContain(
+    expect(results[0]?.type === "tool/result" && contentText(results[0].content)).not.toContain(
+      "[note:",
+    );
+    expect(results[1]?.type === "tool/result" && contentText(results[1].content)).toContain(
       "[note: fail failed with exactly these arguments 1 time before in this session]",
     );
-    expect(results[2]?.type === "tool/result" && results[2].content).not.toContain("[note:");
+    expect(results[2]?.type === "tool/result" && contentText(results[2].content)).not.toContain(
+      "[note:",
+    );
     // 关掉就没有
     const log2 = newLog();
     await runTurn({
@@ -92,9 +97,11 @@ describe("事实附注", () => {
       tools: [failTool],
       facts: { repeats: false },
     });
-    expect(log2.events.some((e) => e.type === "tool/result" && e.content.includes("[note:"))).toBe(
-      false,
-    );
+    expect(
+      log2.events.some(
+        (e) => e.type === "tool/result" && contentText(e.content).includes("[note:"),
+      ),
+    ).toBe(false);
     expect(priorFailures(log.events, call("fail", { path: "a.txt" }, "x"))).toBe(2);
 
     // 附注必须与实际参数一致,包括扩展改参和无扩展的标量转换。
@@ -112,7 +119,7 @@ describe("事实附注", () => {
         log: current,
         provider: {
           model: "fake",
-          async complete(messages) {
+          async complete({ messages }) {
             input = messages;
             const index = step++;
             return index < scenario.raw.length
@@ -141,10 +148,12 @@ describe("事实附注", () => {
       });
       expect(executed).toEqual(scenario.prepared ?? ["123", "123"]);
       const delivered = input.filter((message) => message.role === "tool");
-      expect(delivered[0]?.content).not.toContain("[note:");
-      expect(delivered[1]?.content.includes("failed with exactly these arguments 1 time")).toBe(
-        scenario.repeated,
-      );
+      expect(contentText(delivered[0]?.content ?? "")).not.toContain("[note:");
+      expect(
+        contentText(delivered[1]?.content ?? "").includes(
+          "failed with exactly these arguments 1 time",
+        ),
+      ).toBe(scenario.repeated);
     }
   });
 
@@ -171,11 +180,13 @@ describe("事实附注", () => {
     expect(slowNote(events.slice(0, 3), "bash", 45_000)).toBeUndefined(); // 样本不够
     expect(slowNote(events, "read", 45_000)).toBeUndefined();
     expect(
-      annotateResult(events, call("bash", { command: "x" }, "c"), {
-        content: "out",
-        isError: false,
-        durationMs: 45_000,
-      }),
+      contentText(
+        annotateResult(events, call("bash", { command: "x" }, "c"), {
+          content: textResult("out").content,
+          isError: false,
+          durationMs: 45_000,
+        }),
+      ),
     ).toBe("out\n\n[note: this bash call took 45s; the median for bash in this session is 0.3s]");
 
     expect(dateNote(events, new Date("2026-09-07T01:00:00Z"))).toBeUndefined(); // 还没有请求
@@ -194,6 +205,48 @@ describe("事实附注", () => {
     expect(dateNote(withRequest, new Date("2026-09-06T23:00:00Z"))).toBeUndefined();
     expect(dateNote(withRequest, new Date("2026-09-07T01:00:00Z"))).toBe(
       "The date is now 2026-09-07.",
+    );
+    withRequest.push({
+      type: "assistant/message",
+      at,
+      text: "Yesterday reply",
+      toolCalls: [],
+      stopReason: "end",
+    });
+    const summaryToday: AgentEvent[] = [
+      ...withRequest,
+      {
+        type: "request",
+        at: "2026-09-07T00:01:00Z",
+        model: "m",
+        messages: 1,
+        tools: [],
+        estimatedTokens: 1,
+        reason: "compaction",
+      },
+      { type: "decision", at: "2026-09-07T00:02:00Z", slot: "facts", note: "date" },
+    ];
+    // 摘要时间或尚未附入正文的决策都不能假装任务模型已经见到今日日期。
+    expect(dateNote(summaryToday, new Date("2026-09-07T01:00:00Z"))).toBe(
+      "The date is now 2026-09-07.",
+    );
+    summaryToday.push({
+      type: "user/message",
+      at: "2026-09-07T00:02:00Z",
+      text: "The date is now 2026-09-07.",
+    });
+    expect(dateNote(summaryToday, new Date("2026-09-07T01:00:00Z"))).toBeUndefined();
+    expect(dateNote(summaryToday, new Date("2026-09-08T01:00:00Z"))).toBe(
+      "The date is now 2026-09-08.",
+    );
+    const branch: AgentEvent[] = [
+      ...summaryToday,
+      { type: "context/select", at, target: withRequest.length - 1 },
+    ];
+    // 兄弟路线已附入的日期提示不能代替当前路线真正见过日期。
+    expect(dateNote(branch, new Date("2026-09-07T01:00:00Z"))).toBe("The date is now 2026-09-07.");
+    expect(slowNote(branch, "bash", 45_000)).toBe(
+      "this bash call took 45s; the median for bash in this session is 0.3s",
     );
   });
 
@@ -228,7 +281,9 @@ describe("事实附注", () => {
     expect(next?.type === "user/message" && next.text).toMatch(
       /^The date is now \d{4}-\d{2}-\d{2}\.$/,
     );
-    const request = log.events.slice(i + 2).find((event) => event.type !== "tools/snapshot");
+    const request = log.events
+      .slice(i + 2)
+      .find((event) => event.type !== "tools/snapshot" && event.type !== "tools/selection");
     expect(request?.type).toBe("request");
   });
 
@@ -243,13 +298,15 @@ describe("事实附注", () => {
       { command: `cd "${target.replace(/\\/g, "/")}" && (${pwd})` },
       { signal },
     );
-    expect(normalize(moved)).toBe(normalize(target));
-    expect(normalize(await tool.execute({ command: pwd }, { signal }))).toBe(normalize(root));
+    expect(normalize(contentText(moved.content))).toBe(normalize(target));
+    expect(normalize(contentText((await tool.execute({ command: pwd }, { signal })).content))).toBe(
+      normalize(root),
+    );
     const defaultTool = buildTools().find((t) => t.name === "bash");
     if (!defaultTool) throw new Error("missing bash tool");
-    expect(normalize(await defaultTool.execute({ command: pwd }, { signal }))).toBe(
-      normalize(process.cwd()),
-    );
+    expect(
+      normalize(contentText((await defaultTool.execute({ command: pwd }, { signal })).content)),
+    ).toBe(normalize(process.cwd()));
   });
 });
 
@@ -311,6 +368,45 @@ describe("计划复述", () => {
       tools: [planTool, echoTool],
     });
     expect(log2.events.some((e) => e.type === "decision" && e.slot === "plan")).toBe(false);
+    const selected = log2.events.length - 1;
+    log2.append({ type: "context/select", at: "t", target: 1 });
+    await runTurn({
+      log: log2,
+      provider: scripted([
+        plan("p1", [{ text: "other route", status: "done" }]),
+        { text: "other finished", toolCalls: [], stopReason: "end" },
+      ]),
+      tools: [planTool],
+      facts: { date: false },
+    });
+    expect(planState(log2.events)?.[0]).toMatchObject({ text: "other route", status: "done" });
+    log2.append({ type: "context/select", at: "t", target: selected });
+    expect(planState(log2.events)?.[0]).toMatchObject({
+      text: "keep working",
+      status: "in_progress",
+    });
+    expect(stepsSincePlan(log2.events)).toBe(13);
+    // 回到旧路线后真的跑压缩，复述也只能来自该路线的未完成计划。
+    const boundary = log2.events.length;
+    await runTurn({
+      log: log2,
+      provider: scripted([{ text: "unused", toolCalls: [], stopReason: "end" }]),
+      tools: [planTool],
+      manualCompaction: "",
+      compaction: {
+        strategy: async ({ events }) => ({
+          summary: "Selected route",
+          coversFrom: 1,
+          coversUpTo: events.length,
+        }),
+        window: 1000,
+        reserveTokens: 100,
+      },
+      facts: { date: false },
+    });
+    const restatement = log2.events.slice(boundary).find((event) => event.type === "user/message");
+    expect(restatement?.type === "user/message" && restatement.text).toContain("keep working");
+    expect(restatement?.type === "user/message" && restatement.text).not.toContain("other route");
   });
 
   it("压缩之后立刻复述有未完成项的计划", async () => {
@@ -367,7 +463,7 @@ describe("计划复述", () => {
         log: manualLog,
         provider: {
           model: "fake",
-          async complete(messages) {
+          async complete({ messages }) {
             nextInput = messages;
             return { text: "ok", toolCalls: [], stopReason: "end" };
           },
@@ -377,7 +473,7 @@ describe("计划复述", () => {
       });
       expect(
         nextInput
-          .filter((message) => message.content.startsWith("[plan]"))
+          .filter((message) => contentText(message.content).startsWith("[plan]"))
           .map((message) => message.content),
       ).toEqual(
         withPlan
@@ -417,7 +513,13 @@ describe("前缀不变量与注入方式的代价", () => {
     const status = (n: number): Message => ({ role: "user", content: `[status] step ${n} of 30` });
     const step = (n: number): Message[] => [
       { role: "assistant", content: "", toolCalls: [call("echo", { text: `s${n}` }, `c${n}`)] },
-      { role: "tool", callId: `c${n}`, name: "echo", content: `s${n} ok`, isError: false },
+      {
+        role: "tool",
+        callId: `c${n}`,
+        name: "echo",
+        content: textResult(`s${n} ok`).content,
+        isError: false,
+      },
     ];
     const base: Message[] = [
       { role: "system", content: "sys" },

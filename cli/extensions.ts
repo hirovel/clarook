@@ -1,16 +1,471 @@
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import type { KeyId } from "@earendil-works/pi-tui";
+import { type ExtensionUI, noUI } from "./extension-ui-types.js";
+
+export type { ExtensionUI } from "./extension-ui-types.js";
+
 import type { AgentEvent } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
 import type { TurnDeps } from "../src/loop.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { Tool } from "../src/tools.js";
+import { parseCommonArgs, UnknownOptionError } from "./args.js";
+import { commandCatalogue } from "./command-catalogue.js";
+import { acquireExtensionCode, type ExtensionCode } from "./extension-code.js";
+import type { McpServerConfig } from "./mcp/config.js";
+import type { RegisteredMcpServer } from "./mcp/registry.js";
+import type { ProviderRegistration, VirtualModelDefinition } from "./provider-registry.js";
 
-/** 扩展模块的返回形态:要加的工具、要换的槽实现、要订阅事件的回调。都可选。 */
+export type { McpServerConfig } from "./mcp/config.js";
+export type { RegisteredMcpServer } from "./mcp/registry.js";
+
+import type {
+  BeforeOperationHandler,
+  InputHandler,
+  LoadedBeforeOperationHandler,
+  LoadedInputHandler,
+} from "../src/session-work.js";
+import type { ToolRenderers } from "./tool-renderers.js";
+
+export type {
+  BeforeOperationEvent,
+  BeforeOperationHandler,
+  InputEvent,
+  InputHandler,
+  InputResult,
+} from "../src/session-work.js";
+
+export type {
+  ToolRenderContext,
+  ToolRenderer,
+  ToolRenderers,
+  ToolRenderInput,
+} from "./tool-renderers.js";
+
+export type ExtensionActions = {
+  sendMessage(
+    message: Omit<
+      Extract<AgentEvent, { type: "custom/message" }>,
+      "type" | "at" | "inputId" | "run" | "source"
+    >,
+    options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
+  ): { id: string; paused: boolean };
+  appendEntry(kind: string, payload: Record<string, unknown>): void;
+  registerProvider(name: string, definition: ProviderRegistration): void;
+  unregisterProvider(name: string): void;
+  registerVirtualModel(definition: VirtualModelDefinition): void;
+  unregisterVirtualModel(provider: string, id: string): void;
+  registerMcpServer(name: string, config: McpServerConfig): void;
+  unregisterMcpServer(name: string): void;
+  getMcpServers(): RegisteredMcpServer[];
+  dispose?(): void;
+};
+export type ExtensionContext = Pick<
+  ExtensionActions,
+  | "sendMessage"
+  | "appendEntry"
+  | "registerProvider"
+  | "unregisterProvider"
+  | "registerVirtualModel"
+  | "unregisterVirtualModel"
+  | "registerMcpServer"
+  | "unregisterMcpServer"
+  | "getMcpServers"
+> & {
+  cwd: string;
+  log: EventLog;
+  readonly hasUI: boolean;
+  readonly ui: ExtensionUI;
+  getFlag(name: string): boolean | string | undefined;
+};
+export type ExtensionCommandContext = ExtensionContext;
+
+export type ResourcesDiscoverEvent = Readonly<{
+  type: "resources_discover";
+  cwd: string;
+  reason: "startup" | "reload";
+  signal: AbortSignal;
+}>;
+export type ResourcesDiscoverResult = {
+  skillPaths?: readonly string[];
+  promptPaths?: readonly string[];
+};
+// biome-ignore lint/suspicious/noConfusingVoidType: 扩展回调允许不返回资源。
+type OptionalResourcesDiscoverResult = ResourcesDiscoverResult | void;
+export type ResourcesDiscoverHandler = (
+  event: ResourcesDiscoverEvent,
+  context: ExtensionContext,
+) => OptionalResourcesDiscoverResult | Promise<OptionalResourcesDiscoverResult>;
+export type LoadedResourcesDiscoverHandler = {
+  source: string;
+  handler: ResourcesDiscoverHandler;
+  context: ExtensionContext;
+};
+
+export type ExtensionFlag =
+  | { type: "string"; default?: string; description?: string }
+  | { type: "boolean"; default?: boolean; description?: string };
+export type ExtensionFlags = Readonly<Record<string, ExtensionFlag>>;
+export type ExtensionOptions = Readonly<Record<string, Readonly<Record<string, boolean | string>>>>;
+export type LoadedExtensionFlag = ExtensionFlag & { name: string; source: string };
+export type ExtensionShortcut = {
+  key: KeyId;
+  description?: string;
+  handler(ctx: ExtensionContext): void | Promise<void>;
+};
+export type LoadedExtensionShortcut = ExtensionShortcut & { source: string };
+
+import type { LifecycleHandler, LoadedLifecycleHandler } from "./extension-lifecycle.js";
+
+export type {
+  LifecycleEvent,
+  LifecycleHandler,
+  LoadedLifecycleHandler,
+} from "./extension-lifecycle.js";
+export type MessageRenderer = import("./extension-ui-types.js").MessageRenderer;
+export type EntryRenderer = import("./extension-ui-types.js").EntryRenderer;
+
+/** 实例只持有当前UI连接;切换视图不改扩展与会话资源的所有权。 */
+export class ExtensionHost {
+  private readonly bindings: {
+    source: string;
+    context: ExtensionContext;
+    adapter?: { ui: ExtensionUI; dispose(): void } | undefined;
+  }[] = [];
+  private detached: (() => void) | undefined;
+  private closed = false;
+  private readonly actionOwners: ExtensionActions[] = [];
+  constructor(
+    private readonly base: { cwd: string; log: EventLog },
+    private readonly extensionOptions: ExtensionOptions = {},
+    private readonly actions?: (source: string) => ExtensionActions,
+  ) {}
+  context(source: string): ExtensionContext {
+    const existing = this.bindings.find((binding) => binding.source === source);
+    if (existing) return existing.context;
+    const actions = this.actions?.(source);
+    if (actions) this.actionOwners.push(actions);
+    const facade = Object.freeze(
+      Object.fromEntries(
+        Object.keys(noUI).map((key) => [
+          key,
+          (...args: unknown[]) => {
+            const ui = binding.adapter?.ui ?? noUI;
+            const method = Reflect.get(ui, key) as (...values: unknown[]) => unknown;
+            return method.apply(ui, args);
+          },
+        ]),
+      ),
+    ) as ExtensionUI;
+    const binding: {
+      source: string;
+      context: ExtensionContext;
+      adapter?: { ui: ExtensionUI; dispose(): void } | undefined;
+    } = {
+      source,
+      context: {
+        ...this.base,
+        get hasUI() {
+          return binding.adapter !== undefined;
+        },
+        ui: facade,
+        getFlag: (name) => this.extensionOptions[resolve(this.base.cwd, source)]?.[name],
+        sendMessage: (message, options) => {
+          if (this.closed || !actions)
+            throw new Error("Extension session is inactive; message was not sent.");
+          return actions.sendMessage(message, options);
+        },
+        appendEntry: (kind, payload) => {
+          if (this.closed || !actions)
+            throw new Error("Extension session is inactive; entry was not appended.");
+          actions.appendEntry(kind, payload);
+        },
+        registerProvider: (name, definition) => {
+          if (this.closed || !actions)
+            throw new Error("Extension session is inactive; provider was not registered.");
+          actions.registerProvider(name, definition);
+        },
+        unregisterProvider: (name) => {
+          if (this.closed || !actions)
+            throw new Error("Extension session is inactive; provider was not unregistered.");
+          actions.unregisterProvider(name);
+        },
+        registerVirtualModel: (definition) => {
+          if (this.closed || !actions)
+            throw new Error("Extension session is inactive; virtual model was not registered.");
+          actions.registerVirtualModel(definition);
+        },
+        unregisterVirtualModel: (provider, id) => {
+          if (this.closed || !actions)
+            throw new Error("Extension session is inactive; virtual model was not unregistered.");
+          actions.unregisterVirtualModel(provider, id);
+        },
+        registerMcpServer: (name, config) => {
+          if (this.closed || !actions)
+            throw new Error("Extension session is inactive; MCP server was not registered.");
+          actions.registerMcpServer(name, config);
+        },
+        unregisterMcpServer: (name) => {
+          if (this.closed || !actions)
+            throw new Error("Extension session is inactive; MCP server was not unregistered.");
+          actions.unregisterMcpServer(name);
+        },
+        getMcpServers: () => {
+          if (this.closed || !actions)
+            throw new Error("Extension session is inactive; MCP registrations are unavailable.");
+          return actions.getMcpServers();
+        },
+      },
+    };
+    this.bindings.push(binding);
+    return binding.context;
+  }
+  attach(bind: (source: string) => { ui: ExtensionUI; dispose(): void }): () => void {
+    this.detached?.();
+    if (this.closed) return () => {};
+    const attached: typeof this.bindings = [];
+    const detach = () => {
+      if (this.detached !== detach) return;
+      this.detached = undefined;
+      const errors: unknown[] = [];
+      for (const binding of attached.reverse()) {
+        const adapter = binding.adapter;
+        binding.adapter = undefined;
+        try {
+          adapter?.dispose();
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length) throw new AggregateError(errors, "Extension UI cleanup failed");
+    };
+    this.detached = detach;
+    try {
+      for (const binding of this.bindings) {
+        binding.adapter = bind(binding.source);
+        attached.push(binding);
+      }
+    } catch (error) {
+      detach();
+      throw error;
+    }
+    return detach;
+  }
+  dispose(): void {
+    if (this.closed) return;
+    this.closed = true;
+    const errors: unknown[] = [];
+    try {
+      this.detached?.();
+    } catch (error) {
+      errors.push(error);
+    }
+    for (const actions of this.actionOwners.reverse())
+      try {
+        actions.dispose?.();
+      } catch (error) {
+        errors.push(error);
+      }
+    if (errors.length) throw new AggregateError(errors, "Extension host cleanup failed");
+  }
+}
+
+export type LoadedExtensionModule = Readonly<{
+  source: string;
+  flags: readonly LoadedExtensionFlag[];
+  factory: unknown;
+}>;
+
+/** 内置parser自己判定保留名称,使CLI和保存设置经过同一校验。 */
+function builtinFlag(name: string): boolean {
+  try {
+    parseCommonArgs([`--${name}`]);
+    return true;
+  } catch (error) {
+    return !(error instanceof UnknownOptionError);
+  }
+}
+
+/** 调用方先决定来源许可;这里是唯一模块导入入口,尚不创建会话实例。 */
+export async function importExtensionModules(
+  paths: readonly string[],
+  cwd: string,
+  prepared: readonly LoadedExtensionModule[] = [],
+  code?: ExtensionCode,
+): Promise<LoadedExtensionModule[]> {
+  const importer = code ?? acquireExtensionCode();
+  try {
+    const modules: LoadedExtensionModule[] = [];
+    const seen = new Set<string>();
+    const sources = new Set<string>();
+    for (const path of paths) {
+      const source = resolve(cwd, path);
+      if (sources.has(source)) throw new Error(`Duplicate extension module ${source}`);
+      sources.add(source);
+      // 显式帮助可能在完整解析后继续运行;复用这次准备已有的声明,不重读getter。
+      const existing = prepared.find((module) => module.source === source);
+      const mod = existing
+        ? undefined
+        : ((await importer.import(source)) as {
+            flags?: ExtensionFlags;
+            default?: unknown;
+          });
+      const declarations = existing
+        ? existing.flags.map((flag) => [flag.name, flag] as const)
+        : Object.entries(mod?.flags ?? {});
+      const flags: LoadedExtensionFlag[] = [];
+      for (const [name, flag] of declarations) {
+        if (!/^[a-z][a-z0-9-]*$/.test(name) || seen.has(name))
+          throw new Error(`Invalid or duplicate extension flag --${name} in ${source}`);
+        if (
+          !flag ||
+          (flag.type !== "boolean" && flag.type !== "string") ||
+          (flag.default !== undefined && typeof flag.default !== flag.type) ||
+          (flag.description !== undefined && typeof flag.description !== "string")
+        )
+          throw new Error(`Invalid extension flag --${name} in ${source}`);
+        if (builtinFlag(name))
+          throw new Error(
+            `Extension flag --${name} in ${source} conflicts with a built-in option.`,
+          );
+        seen.add(name);
+        flags.push({ ...flag, name, source });
+      }
+      modules.push({ source, flags, factory: existing ? existing.factory : mod?.default });
+    }
+    return modules;
+  } finally {
+    if (!code) importer.dispose();
+  }
+}
+
+/** 帮助、参数解析和根/子实例消费同次声明,不再触发模块执行。 */
+export function extensionFlagDefinitions(
+  modules: readonly LoadedExtensionModule[],
+): LoadedExtensionFlag[] {
+  return modules.flatMap((module) => module.flags);
+}
+
+export type ExtensionCommandCompletion = {
+  value: string;
+  label: string;
+  description?: string;
+};
+
+export type ExtensionCommand = {
+  name: string;
+  description: string;
+  /** 替换首空格后至光标的完整参数前缀,不执行命令。 */
+  getArgumentCompletions?(
+    argumentPrefix: string,
+  ):
+    | readonly ExtensionCommandCompletion[]
+    | null
+    | Promise<readonly ExtensionCommandCompletion[] | null>;
+  handler(args: string, ctx: ExtensionCommandContext): void | Promise<void>;
+  /** 装载器写入模块路径,用于命令冲突诊断。 */
+  source?: string;
+};
+
+/** UI 只属于本次显式命令调用;工厂与其他扩展回调不绑定宿主。 */
+export function commandContext(
+  ctx: { cwd: string; log: EventLog },
+  ui?: ExtensionUI,
+): ExtensionCommandContext {
+  return {
+    cwd: ctx.cwd,
+    log: ctx.log,
+    hasUI: ui !== undefined,
+    ui: ui ?? noUI,
+    getFlag: () => undefined,
+    sendMessage() {
+      throw new Error("Extension messages require a session host");
+    },
+    appendEntry() {
+      throw new Error("Extension entries require a session host");
+    },
+    registerProvider() {
+      throw new Error("Provider registration requires a session host");
+    },
+    unregisterProvider() {
+      throw new Error("Provider registration requires a session host");
+    },
+    registerVirtualModel() {
+      throw new Error("Virtual model registration requires a session host");
+    },
+    unregisterVirtualModel() {
+      throw new Error("Virtual model registration requires a session host");
+    },
+    registerMcpServer() {
+      throw new Error("MCP registration requires a session host");
+    },
+    unregisterMcpServer() {
+      throw new Error("MCP registration requires a session host");
+    },
+    getMcpServers() {
+      throw new Error("MCP registration requires a session host");
+    },
+  };
+}
+
+/** CLI与所有恢复/子会话在同一Interface解析schema、默认值与来源。 */
+export function resolveExtensionOptions(
+  paths: readonly string[],
+  cwd: string,
+  definitions: readonly LoadedExtensionFlag[],
+  options: ExtensionOptions = {},
+): ExtensionOptions {
+  const configured = new Map<string, Readonly<Record<string, boolean | string>>>();
+  for (const [source, values] of Object.entries(options)) {
+    const absolute = resolve(cwd, source);
+    if (configured.has(absolute)) throw new Error(`Duplicate extension options for ${absolute}`);
+    if (!values || typeof values !== "object" || Array.isArray(values))
+      throw new Error(`Invalid extension options for ${absolute}`);
+    configured.set(absolute, values);
+  }
+  for (const path of paths) {
+    const source = resolve(cwd, path);
+    for (const [name, value] of Object.entries(configured.get(source) ?? {})) {
+      const definition = definitions.find(
+        (flag) => resolve(cwd, flag.source) === source && flag.name === name,
+      );
+      if (!definition) throw new Error(`Unknown extension option --${name} in ${source}`);
+      if (typeof value !== definition.type)
+        throw new Error(
+          `Invalid extension option --${name} in ${source}: expected ${definition.type}`,
+        );
+    }
+  }
+
+  const values: Record<string, Record<string, boolean | string>> = Object.fromEntries(
+    [...configured].map(([source, values]) => [source, { ...values }]),
+  );
+  for (const flag of definitions) {
+    const source = resolve(cwd, flag.source);
+    const resolved = configured.get(source)?.[flag.name] ?? flag.default;
+    if (resolved !== undefined) {
+      values[source] ??= {};
+      values[source][flag.name] = resolved;
+    }
+  }
+  return values;
+}
+
+/** 扩展模块的返回形态:工具、命令、只读呈现、槽实现与事件回调。都可选。 */
 export type Extension = {
   tools?: Tool[];
+  shortcuts?: ExtensionShortcut[];
+  messageRenderers?: Readonly<Record<string, MessageRenderer>>;
+  entryRenderers?: Readonly<Record<string, EntryRenderer>>;
+  onLifecycle?: LifecycleHandler;
+  onResourcesDiscover?: ResourcesDiscoverHandler;
+  commands?: ExtensionCommand[];
+  /** 根会话工具的只读行内正文;不改变工具执行或模型结果。 */
+  toolRenderers?: ToolRenderers;
   slots?: TurnDeps["slots"];
   onEvent?: (e: AgentEvent, index: number) => void;
+  onInput?: InputHandler;
+  onBeforeOperation?: BeforeOperationHandler;
   /** 释放此工厂实例持有的资源;共享资源由扩展自己管理其引用。 */
   dispose?: () => void | Promise<void>;
 };
@@ -20,15 +475,74 @@ export type Extension = {
  * 多个模块按顺序合并,后者的槽覆盖前者;工具重名以后者为准。
  */
 export async function loadExtensions(
-  paths: string[],
+  modules: readonly LoadedExtensionModule[],
   ctx: { cwd: string; log: EventLog },
-): Promise<Extension & { dispose(): Promise<void> }> {
-  const merged: Extension = { tools: [], slots: {} };
+  options: {
+    extensionOptions?: ExtensionOptions;
+    actions?: (source: string) => ExtensionActions;
+  } = {},
+): Promise<
+  Omit<Extension, "dispose" | "commands" | "onInput" | "onBeforeOperation"> & {
+    host: ExtensionHost;
+    extensionFlags: LoadedExtensionFlag[];
+    shortcuts: LoadedExtensionShortcut[];
+    lifecycleHandlers: LoadedLifecycleHandler[];
+    resourcesDiscoverHandlers: LoadedResourcesDiscoverHandler[];
+    messageRenderers: Record<string, MessageRenderer>;
+    entryRenderers: Record<string, EntryRenderer>;
+    inputHandlers: LoadedInputHandler[];
+    beforeOperationHandlers: LoadedBeforeOperationHandler[];
+    commands: ExtensionCommand[];
+    toolRenderers: ToolRenderers;
+    dispose(): Promise<void>;
+  }
+> {
+  const definitions = extensionFlagDefinitions(modules);
+  const values = resolveExtensionOptions(
+    modules.map((module) => module.source),
+    ctx.cwd,
+    definitions,
+    options.extensionOptions,
+  );
+  const host = new ExtensionHost(ctx, values, options.actions);
+  const merged: Extension & {
+    host: ExtensionHost;
+    extensionFlags: LoadedExtensionFlag[];
+    shortcuts: LoadedExtensionShortcut[];
+    lifecycleHandlers: LoadedLifecycleHandler[];
+    resourcesDiscoverHandlers: LoadedResourcesDiscoverHandler[];
+    messageRenderers: Record<string, MessageRenderer>;
+    entryRenderers: Record<string, EntryRenderer>;
+    inputHandlers: LoadedInputHandler[];
+    beforeOperationHandlers: LoadedBeforeOperationHandler[];
+    commands: ExtensionCommand[];
+    toolRenderers: Record<string, ToolRenderers[string]>;
+  } = {
+    host,
+    extensionFlags: definitions,
+    shortcuts: [],
+    lifecycleHandlers: [],
+    resourcesDiscoverHandlers: [],
+    messageRenderers: Object.create(null),
+    entryRenderers: Object.create(null),
+    inputHandlers: [],
+    beforeOperationHandlers: [],
+    tools: [],
+    commands: [],
+    toolRenderers: Object.create(null),
+    slots: {},
+  };
   const cleanup: (() => void | Promise<void>)[] = [];
   let disposing: Promise<void> | undefined;
+  // 先保存关闭操作，再调用扩展回调，避免同步重入重复释放同一实例。
   const dispose = (): Promise<void> =>
-    (disposing ??= (async () => {
+    (disposing ??= Promise.resolve().then(async () => {
       const errors: unknown[] = [];
+      try {
+        host.dispose();
+      } catch (error) {
+        errors.push(error);
+      }
       for (const release of cleanup.reverse()) {
         try {
           await release();
@@ -37,25 +551,54 @@ export async function loadExtensions(
         }
       }
       if (errors.length) throw new AggregateError(errors, "Extension cleanup failed");
-    })());
+    }));
   try {
-    for (const p of paths) {
-      const mod = (await import(pathToFileURL(resolve(ctx.cwd, p)).href)) as { default?: unknown };
-      if (typeof mod.default !== "function") {
+    for (const { source: p, factory } of modules) {
+      if (typeof factory !== "function") {
         throw new Error(
-          `extension module ${p} must default-export a function (ctx) => ({ tools?, slots?, onEvent? })`,
+          `extension module ${p} must default-export a function (ctx) => ({ tools?, commands?, toolRenderers?, slots?, onEvent?, onInput?, onBeforeOperation? })`,
         );
       }
-      const ext = (await (mod.default as (c: typeof ctx) => Extension | Promise<Extension>)(
-        ctx,
+      const context = host.context(p);
+      const ext = (await (factory as (c: ExtensionContext) => Extension | Promise<Extension>)(
+        context,
       )) as Extension;
       if (ext.dispose) cleanup.push(() => ext.dispose?.());
       for (const t of ext.tools ?? []) {
         merged.tools = [...(merged.tools ?? []).filter((x) => x.name !== t.name), t];
       }
+      merged.commands.push(
+        ...(ext.commands ?? []).map((command) => ({
+          ...command,
+          source: p,
+          handler: (args: string) => command.handler(args, context),
+        })),
+      );
+      merged.shortcuts.push(
+        ...(ext.shortcuts ?? []).map((shortcut) => ({
+          ...shortcut,
+          source: p,
+          handler: () => shortcut.handler(context),
+        })),
+      );
+      if (ext.onLifecycle)
+        merged.lifecycleHandlers.push({ source: p, handler: ext.onLifecycle, context });
+      if (ext.onResourcesDiscover)
+        merged.resourcesDiscoverHandlers.push({
+          source: p,
+          handler: ext.onResourcesDiscover,
+          context,
+        });
+      Object.assign(merged.messageRenderers, ext.messageRenderers);
+      Object.assign(merged.entryRenderers, ext.entryRenderers);
+      Object.assign(merged.toolRenderers, ext.toolRenderers);
       merged.slots = { ...merged.slots, ...ext.slots };
+      if (ext.onInput) merged.inputHandlers.push({ source: p, handler: ext.onInput });
+      if (ext.onBeforeOperation)
+        merged.beforeOperationHandlers.push({ source: p, handler: ext.onBeforeOperation });
       if (ext.onEvent) cleanup.push(ctx.log.subscribe(ext.onEvent));
     }
+    commandCatalogue({ templates: [], skills: [], commands: merged.commands });
   } catch (error) {
     try {
       await dispose();

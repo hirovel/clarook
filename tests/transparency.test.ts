@@ -11,18 +11,19 @@ import { collectRequests, eventLines, toolLines, wireLines } from "../cli/inspec
 import { readRequestRecording } from "../cli/session-records.js";
 import { ReplyMarkdown } from "../cli/tui-render.js";
 import { clearToolResults, keepRecentTokens, llmSummarize } from "../src/compaction.js";
-import { DEFAULT_COMPACTION_SETTINGS, summaryPrompt } from "../src/compaction-presets.js";
+import { summaryPrompt } from "../src/compaction-presets.js";
 import type { AgentEvent } from "../src/events.js";
 import { exchangeRecorder } from "../src/exchange.js";
 import { EventLog } from "../src/log.js";
 import { describeRequestBody, maxSteps, recordingProvider, runTurn } from "../src/loop.js";
-import { deriveMessages } from "../src/messages.js";
+import { deriveMessages, requestMessages } from "../src/messages.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { anthropic } from "../src/providers/anthropic.js";
 import { ProviderError } from "../src/providers/errors.js";
 import { recordedFetch } from "../src/providers/http.js";
 import { openaiCompat } from "../src/providers/openai-chat.js";
 import { openaiResponses } from "../src/providers/openai-responses.js";
+import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
 import { testDirectory } from "./helpers/setup.js";
@@ -33,7 +34,7 @@ const echo = defineTool({
   description: "回显",
   parameters: Type.Object({ text: Type.String() }),
   async execute(args) {
-    return `echo:${args.text}`;
+    return textResult(`echo:${args.text}`);
   },
 });
 
@@ -44,7 +45,7 @@ function scripted(
   let i = 0;
   return {
     model: "fake",
-    async complete(_m, _t, opts) {
+    async complete({ messages: _m }, _t, opts) {
       hook?.(opts);
       const t = turns[i++];
       if (!t) throw new Error("脚本越界");
@@ -81,13 +82,16 @@ describe("请求层记录", () => {
     expect(types(log)).toEqual([
       "session/start",
       "user/message",
+      "tools/selection",
       "tools/snapshot",
       "request",
+      "request/usage",
       "assistant/message",
       "tool/arguments",
       "tool/executed",
       "tool/result",
       "request",
+      "request/usage",
       "assistant/message",
     ]);
     const [first, next] = collectRequests(log.events);
@@ -136,7 +140,9 @@ describe("请求层记录", () => {
     expect(results[0] && "durationMs" in results[0] && typeof results[0].durationMs).toBe("number");
     expect(results[1] && "durationMs" in results[1]).toBe(false);
     expect(results).toHaveLength(4);
-    expect(results[2]?.content).toBe("The user denied this call: Run tests first");
+    expect(contentText(results[2]?.content ?? "")).toBe(
+      "The user denied this call: Run tests first",
+    );
     expect(results[3]?.isError).toBe(true);
     const records = collectRequests(log.events);
     const first = records[0];
@@ -171,7 +177,7 @@ describe("请求层记录", () => {
     );
     const displayed = receivedBlocks(first).filter((block) => block.id.startsWith("model-"));
     expect(displayed.map((block) => block.lines().join("\n"))).toEqual(
-      results.map((result) => result.content),
+      results.map((result) => contentText(result.content)),
     );
     expect(displayed.map((block) => block.meta)).toEqual([
       expect.stringContaining("c1 · success"),
@@ -508,9 +514,9 @@ describe("请求层记录", () => {
     const recorded = new EventLog(file);
     const outputTool = defineTool({
       ...echo,
-      execute(args, context) {
+      async execute(args, context) {
         context.output?.write(`original ${args.text}`);
-        return Promise.resolve(`summary ${args.text}`);
+        return textResult(await Promise.resolve(`summary ${args.text}`));
       },
     });
     try {
@@ -561,7 +567,7 @@ describe("请求层记录", () => {
         throw new Error("missing late recording evidence");
       const lateRecording: AgentEvent[] = [
         originalRequest.request,
-        originalRequest.response,
+        { ...originalRequest.response, request: 0 },
         {
           type: "ext/event",
           at: "t",
@@ -570,7 +576,7 @@ describe("请求层记录", () => {
           payload: { callId: "same", output: { file: nativeOutput.file, label: "first output" } },
         },
         nextRequest.request,
-        nextRequest.response,
+        { ...nextRequest.response, request: 3 },
         {
           type: "ext/event",
           at: "t",
@@ -659,9 +665,11 @@ describe("请求层记录", () => {
     expect(types(log)).toEqual([
       "session/start",
       "user/message",
+      "tools/selection",
       "tools/snapshot",
       "request",
       "retry",
+      "request/usage",
       "assistant/message",
     ]);
     const retry = log.events.find((event) => event.type === "retry");
@@ -673,7 +681,10 @@ describe("请求层记录", () => {
   });
 
   it("请求最终失败记 request/error 后再抛出", async () => {
-    const failure = new ProviderError("provider 500: boom", { status: 500 });
+    const failure = new ProviderError("provider 500: boom", {
+      status: 500,
+      usage: { inputTokens: 100, outputTokens: 10 },
+    });
     let calls = 0;
     const provider: Provider = {
       model: "fake",
@@ -687,13 +698,14 @@ describe("请求层记录", () => {
       const result =
         reason === "turn"
           ? runTurn({ log, provider, tools: [] })
-          : recordingProvider(log, provider).complete(deriveMessages(log.events), []);
+          : recordingProvider(log, provider).complete({ messages: deriveMessages(log.events) }, []);
       await expect(result).rejects.toBe(failure);
       expect(types(log)).toEqual([
         "session/start",
         "user/message",
-        ...(reason === "turn" ? ["tools/snapshot"] : []),
+        ...(reason === "turn" ? ["tools/selection", "tools/snapshot"] : []),
         "request",
+        "request/usage",
         "request/error",
       ]);
       const [request] = collectRequests(log.events);
@@ -701,6 +713,11 @@ describe("请求层记录", () => {
       const err = request?.error;
       if (err?.type !== "request/error") throw new Error("应为 request/error");
       expect(err.status).toBe(500);
+      expect(log.events.find((event) => event.type === "request/usage")).toMatchObject({
+        request: request?.index,
+        usage: failure.usage,
+        model: "fake",
+      });
     }
     expect(calls).toBe(2);
   });
@@ -837,6 +854,25 @@ describe("策略请求的真实正文与策略名", () => {
       prefixEvents: 0,
       tail: standalone,
     });
+
+    // 独立输入恰好沿用旧system,也不能为省几行正文回扫整段历史。
+    const originalSystem = plain[0];
+    if (originalSystem?.role !== "system") throw new Error("缺少初始system");
+    log.append({ type: "context/edit", at: "t", target: 0, field: "system", value: "New rules" });
+    const independent = [originalSystem, { role: "user" as const, content: "Independent task." }];
+    const body = describeRequestBody(log.events, independent);
+    expect(body).toEqual({ prefixEvents: 0, tail: independent });
+    const request = log.append({
+      type: "request",
+      at: "t",
+      model: "fake",
+      messages: independent.length,
+      tools: [],
+      estimatedTokens: 10,
+      reason: "compaction",
+      body,
+    });
+    expect(requestMessages(JSON.parse(JSON.stringify(log.events)), request)).toEqual(independent);
   });
 
   it("recordingProvider 把摘要请求的真实正文记进 request.body;压缩事件带策略名", async () => {
@@ -866,7 +902,7 @@ describe("策略请求的真实正文与策略名", () => {
     const captured: string[] = [];
     const summarizer: Provider = {
       model: "fake",
-      async complete(messages, _tools, opts) {
+      async complete({ messages }, _tools, opts) {
         opts?.onRequest?.(JSON.stringify(messages));
         return {
           text: "摘要正文",
@@ -885,19 +921,42 @@ describe("策略请求的真实正文与策略名", () => {
       preservation: keepRecentTokens(10),
       instructions: "x".repeat(40000),
     });
-    expect(payload?.strategy).toBe("llmSummarize(pi, replay)");
+    expect(payload?.strategy).toBe("llmSummarize(checkpoint, replay)");
+    expect(log.recording).toBeUndefined();
+    const usage = log.events.find((event) => event.type === "request/usage");
+    expect(usage).toEqual({
+      type: "request/usage",
+      at: expect.any(String),
+      request: log.events.findIndex((event) => event.type === "request"),
+      model: "fake",
+      usage: { inputTokens: 900, outputTokens: 10 },
+    });
+
     const req = log.events.find((e) => e.type === "request");
     if (req?.type !== "request") throw new Error("应记 request");
     expect(req.reason).toBe("compaction");
     expect(req.estimatedTokens).toBeGreaterThan(11000);
-    expect(req.maxTokens).toBe(DEFAULT_COMPACTION_SETTINGS.compactionMaxTokens);
+    expect(req.maxTokens).toBe(13107);
     const body = req.body;
     if (!body) throw new Error("应记 body");
     expect(body.tail).toHaveLength(1);
     expect(body.tail[0]?.role).toBe("user");
-    expect((body.tail[0] as { content: string }).content).toContain(summaryPrompt("pi"));
+    expect((body.tail[0] as { content: string }).content).toContain(summaryPrompt("checkpoint"));
     expect((body.tail[0] as { content: string }).content).toContain("x".repeat(40000));
     expect(body.prefixEvents).toBeGreaterThan(0);
+    for (const stopReason of ["aborted", "length"] as const) {
+      const returned = await recordingProvider(
+        log,
+        scripted([{ text: "partial", toolCalls: [], stopReason }]),
+      ).complete({ messages: [] }, []);
+      expect(returned.stopReason).toBe(stopReason);
+      expect(log.events.at(-1)).toEqual({
+        type: "request/usage",
+        at: expect.any(String),
+        request: log.events.length - 2,
+        model: "fake",
+      });
+    }
     expect(captured).toHaveLength(1);
     expect(JSON.parse(captured[0] ?? "[]").at(-1)).toEqual(body.tail[0]);
 
@@ -973,10 +1032,10 @@ describe("wire 层与实际发送一致", () => {
     expect(inspected).not.toContain("\u009b");
     expect(JSON.stringify(messages)).toBe(originalMessages);
     const tools = [{ name: "echo", description: controls, parameters: { type: "object" } }];
-    const body = JSON.stringify(p.wire?.(messages, tools));
+    const body = JSON.stringify(p.wire?.({ messages }, tools));
     for (const lines of [
-      wireLines(p, messages, tools),
-      wireLines(p, messages, tools, undefined, { bodies: [body], outputs: [] }),
+      wireLines(p, { messages }, tools),
+      wireLines(p, { messages }, tools, undefined, { bodies: [body], outputs: [] }),
       toolLines(tools),
       toolLines(tools, undefined, { bodies: [body], outputs: [] }),
       eventLines(events, 2),
@@ -984,15 +1043,35 @@ describe("wire 层与实际发送一致", () => {
       expect(lines.join("\n")).toContain("\\u009b31m");
       expect(lines.join("\n")).not.toContain("\u009b");
     }
+    // 正文相同也不能丢掉实录窗口;协议不兼容时显示缺口,不能重建成只含正文的假请求。
+    const rejected = stripAnsi(
+      wireLines(p, { messages }, tools, undefined, {
+        bodies: [],
+        input: {
+          messages,
+          tools,
+          native: {
+            protocol: "openai-responses",
+            provider: "fixture",
+            endpoint: "fixture",
+            model: "fixture",
+            output: [{ type: "compaction", encrypted_content: "opaque" }],
+          },
+        },
+      }).join("\n"),
+    );
+    expect(rejected).toContain("Cannot reconstruct");
+    expect(rejected).toContain("cannot replay");
+    expect(rejected).not.toContain("Reconstructed preview");
     const raw: string[] = [];
     const captured: string[] = [];
-    const turn = await p.complete(messages, tools, {
+    const turn = await p.complete({ messages }, tools, {
       onRaw: (l) => raw.push(l),
       onRequest: (body) => captured.push(body),
     });
     expect(turn.text).toBe("hi");
-    expect(JSON.parse(sentBody)).toEqual(p.wire?.(messages, tools));
-    expect(sentBody).toBe(JSON.stringify(p.wire?.(messages, tools)));
+    expect(JSON.parse(sentBody)).toEqual(p.wire?.({ messages }, tools));
+    expect(sentBody).toBe(JSON.stringify(p.wire?.({ messages }, tools)));
     expect(JSON.parse(sentBody).messages[1].content[0].text).toBe(userInput);
     expect(JSON.parse(sentBody).messages[2].content).toBe(assistantInput);
     expect(JSON.parse(sentBody).messages[3].content).toBe(toolInput);
@@ -1047,8 +1126,9 @@ describe("wire 层与实际发送一致", () => {
             });
         });
         const retries: number[] = [];
-        await recordingProvider(log, provider).complete(messages, tools, {
+        const returned = await recordingProvider(log, provider).complete({ messages }, tools, {
           maxTokens: 321,
+          effort: "low",
           onRequest: (body) => captures.push(body),
           onRetry: (info) => retries.push(info.attempt),
         });
@@ -1056,10 +1136,22 @@ describe("wire 层与实际发送一致", () => {
         const [request] = collectRequests(events);
         if (!request) throw new Error("应有 request");
         const saved = readRequestRecording(file, events, request.index);
+        expect(events.filter((event) => event.type === "request/usage")).toEqual([
+          {
+            type: "request/usage",
+            at: expect.any(String),
+            request: request.index,
+            model: "m",
+            ...(returned.usage && { usage: returned.usage }),
+          },
+        ]);
+        expect(request.usage).toEqual(events.find((event) => event.type === "request/usage"));
+
         expect(request.request).toMatchObject({
           type: "request",
           reason: "compaction",
           maxTokens: 321,
+          effort: "low",
         });
         expect(events.filter((e) => e.type === "retry")).toEqual([
           expect.objectContaining({ attempt: 1, status: 503 }),
@@ -1068,13 +1160,16 @@ describe("wire 层与实际发送一致", () => {
         expect(
           events.some((e) => e.type === "assistant/message" || e.type === "request/error"),
         ).toBe(false);
-        expect(saved?.input).toEqual({ messages, tools });
+        expect(saved?.input).toEqual({ messages, tools: [] });
         expect(saved?.bodies).toEqual(sent);
         const wire = JSON.parse(sent[1] ?? "{}");
         expect(wire[outputKey]).toBe(321);
+        if (create === openaiResponses) expect(wire.reasoning.effort).toBe("low");
+        else if (create === anthropic) expect(wire.output_config.effort).toBe("low");
+        else expect(wire.reasoning_effort).toBe("low");
         if (create === openaiCompat) expect(wire.max_tokens).toBeUndefined();
         const reconstructed = stripAnsi(
-          wireLines(provider, messages, tools, undefined, undefined, [], 321).join("\n"),
+          wireLines(provider, { messages }, tools, "low", undefined, [], 321).join("\n"),
         );
         expect(reconstructed).toContain(`"${outputKey}": 321`);
         // 协议结构可以不同,每一条正文的字符必须保持原样,不能用 UI 文本替换。
@@ -1161,13 +1256,15 @@ describe("wire 层与实际发送一致", () => {
       expect(captures).toEqual(sent);
       expect(captures).toHaveLength(create === openaiCompat ? 3 : 2);
       expect(captures[0]).toBe(
-        JSON.stringify(provider.wire?.(messages, tools, { maxTokens: 321 })),
+        JSON.stringify(
+          provider.wire?.({ messages }, [], { maxTokens: 321, effort: "low", purpose: "summary" }),
+        ),
       );
       expect(captures.join("\n")).not.toContain("fixture-auth-token");
       const next = sent.length;
-      await provider.complete(messages, tools);
+      await provider.complete({ messages }, tools);
       expect(JSON.parse(sent[next] ?? "{}")[outputKey]).toBe(4000);
-      expect(sent[next]).toBe(JSON.stringify(provider.wire?.(messages, tools)));
+      expect(sent[next]).toBe(JSON.stringify(provider.wire?.({ messages }, tools)));
     }
   });
 
@@ -1214,9 +1311,11 @@ describe("wire 层与实际发送一致", () => {
             stallTimeoutMs: 10,
           });
           if (mode === "malformed")
-            await expect(provider.complete([], [], { record })).rejects.toThrow("invalid JSON");
+            await expect(provider.complete({ messages: [] }, [], { record })).rejects.toThrow(
+              "invalid JSON",
+            );
           else {
-            const result = await provider.complete([], [], {
+            const result = await provider.complete({ messages: [] }, [], {
               record: async (body) => {
                 const capture = await record(body);
                 return {
