@@ -4,7 +4,7 @@ import { type ExtensionUI, noUI } from "./extension-ui-types.js";
 
 export type { ExtensionUI } from "./extension-ui-types.js";
 
-import type { AgentEvent } from "../src/events.js";
+import { type AgentEvent, now } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
 import type { TurnDeps, TurnOutcome } from "../src/loop.js";
 import type { EffortLevel } from "../src/provider.js";
@@ -106,8 +106,17 @@ function sessionFacade(resolve: () => ExtensionSession): ExtensionSession {
   ) as ExtensionSession;
 }
 
+/** 同一会话作用域内扩展之间的临时信号;不写日志。 */
+export type ExtensionEvents = {
+  emit(channel: string, data?: unknown): void;
+  on(channel: string, handler: (data: unknown) => void): () => void;
+};
+
 export type ExtensionActions = {
   session: ExtensionSession;
+  /** 会话准备完成后登记或更新自己的工具;与内置或他人的工具同名时拒绝。 */
+  registerTool(tool: Tool): void;
+  unregisterTool(name: string): void;
   sendMessage(
     message: Omit<
       Extract<AgentEvent, { type: "custom/message" }>,
@@ -137,7 +146,10 @@ export type ExtensionContext = Pick<
   | "unregisterMcpServer"
   | "getMcpServers"
   | "session"
+  | "registerTool"
+  | "unregisterTool"
 > & {
+  events: ExtensionEvents;
   cwd: string;
   log: EventLog;
   readonly hasUI: boolean;
@@ -213,6 +225,33 @@ export class ExtensionHost {
   private detached: (() => void) | undefined;
   private closed = false;
   private readonly actionOwners: ExtensionActions[] = [];
+  private readonly channels = new Map<string, Set<(data: unknown) => void>>();
+  /** 分发给登记时刻的快照;订阅者出错只记事实,不影响其余订阅者。 */
+  private readonly events: ExtensionEvents = {
+    emit: (channel, data) => {
+      if (this.closed) throw new Error("Extension session is inactive; event was not sent.");
+      for (const handler of [...(this.channels.get(channel) ?? [])]) {
+        try {
+          handler(data);
+        } catch (error) {
+          this.base.log.append({
+            type: "ext/event",
+            at: now(),
+            source: "extensions",
+            kind: "event-error",
+            payload: { channel, message: errorMessage(error) },
+          });
+        }
+      }
+    },
+    on: (channel, handler) => {
+      if (this.closed) throw new Error("Extension session is inactive; cannot subscribe.");
+      const handlers = this.channels.get(channel) ?? new Set();
+      this.channels.set(channel, handlers);
+      handlers.add(handler);
+      return () => handlers.delete(handler);
+    },
+  };
   constructor(
     private readonly base: { cwd: string; log: EventLog },
     private readonly extensionOptions: ExtensionOptions = {},
@@ -247,6 +286,17 @@ export class ExtensionHost {
           return binding.adapter !== undefined;
         },
         ui: facade,
+        events: this.events,
+        registerTool: (tool) => {
+          if (this.closed || !actions)
+            throw new Error("Extension session is inactive; tool was not registered.");
+          actions.registerTool(tool);
+        },
+        unregisterTool: (name) => {
+          if (this.closed || !actions)
+            throw new Error("Extension session is inactive; tool was not unregistered.");
+          actions.unregisterTool(name);
+        },
         session: sessionFacade(() => {
           if (this.closed || !actions)
             throw new Error("Extension session is inactive; session state is unavailable.");
@@ -337,6 +387,7 @@ export class ExtensionHost {
   dispose(): void {
     if (this.closed) return;
     this.closed = true;
+    this.channels.clear();
     const errors: unknown[] = [];
     try {
       this.detached?.();
@@ -490,6 +541,9 @@ export function commandContext(
     hasUI: ui !== undefined,
     ui: ui ?? noUI,
     getFlag: () => undefined,
+    events: { emit: refuse("Extension events"), on: refuse("Extension events") },
+    registerTool: refuse("Tool registration"),
+    unregisterTool: refuse("Tool registration"),
     session: sessionFacade(refuse("Session state")),
     sendMessage: refuse("Extension messages"),
     appendEntry: refuse("Extension entries"),

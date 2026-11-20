@@ -351,6 +351,8 @@ export default () => ({
 
 `ctx.session` 读取并控制当前会话。`isIdle()`、`hasPendingMessages()`、`signal()`、`getModel()`、`getThinkingLevel()`、`getSessionName()`、`getActiveTools()`、`getAllTools()`、`getCommands()`、`getSystemPrompt()`、`getContextUsage()` 读取已有状态。`waitForIdle()` 在工作结束时完成，`abort()` 中断当前工作，`compact(instructions?)` 在空闲时执行一次手动压缩。`setModel(provider, id)`（仅根会话，且需空闲）、`setThinkingLevel(level)`、`setSessionName(name)`、`setLabel(position, label)` 留下与终端界面相同的日志记录，可用 `onEvent` 观察。`sendUserMessage(text, { deliverAs? })` 代用户发言：运行中进入队列，必须给出 `deliverAs: "steer"` 或 `"followUp"`；空闲时按 `triggerTurn` 的同一规则开始一轮。日志会记下是哪个扩展发送的。文本按字面发送，不展开模板或技能。扩展所属会话结束后这些调用会抛错。
 
+`ctx.registerTool(tool)` 在会话准备完成后新增或更新该扩展自己的工具，`ctx.unregisterTool(name)` 将其撤回；模型在下一次请求看到变化。与内置工具或其他来源同名的登记会被拒绝，扩展释放时它登记的工具自动撤回。启动时就有的工具仍从工厂返回。`ctx.events.emit(channel, data)` 与 `ctx.events.on(channel, handler)`（返回取消订阅函数）在同一会话的扩展之间传递进程内信号。这些信号不写日志；出错的订阅者会被记录，不影响其他订阅者。
+
 命令处理器拿到的是该扩展自己的 context，另加会话控制：`newSession()`、`switchSession(file)`、`fork(position)`（取用户消息的位置，新会话包含它之前的路线）、`navigateTree(position, { summarize? })` 和 `reload()`。除 `reload()` 外都以 `{ cancelled }` 完成。它们走宿主自己的切换入口，扩展否决与忙闲检查照常生效。`reload()` 仅终端界面可用。切换成功后旧会话的扩展实例已释放，不要再使用旧 context。
 
 中断先设置本轮取消信号，再通知待发送输入或事件的观察者。对同一停止中任务重入中断会直接返回，取消期间加入的输入保持暂停。

@@ -127,7 +127,12 @@ describe("真实入口(子进程)", () => {
         const session = host.session;
         session.setSessionName("named by extension");
         session.setThinkingLevel("low");
-        ctx.ui.setStatus("ask", JSON.stringify({ pick, sure, late: late ?? null, hasUI: ctx.hasUI,
+        const tool = (name) => ({ name, description: "Fixture tool", parameters: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text", text: "ok" }] }; } });
+        host.registerTool(tool("stamp"));
+        const stamp = session.getAllTools().includes("stamp");
+        let refused = ""; try { host.registerTool(tool("read")); } catch (error) { refused = error.message; }
+        host.unregisterTool("stamp");
+        ctx.ui.setStatus("ask", JSON.stringify({ pick, sure, late: late ?? null, hasUI: ctx.hasUI, stamp, refused, gone: !session.getAllTools().includes("stamp"),
           model: session.getModel(), idle: session.isIdle(), read: session.getAllTools().includes("read"),
           commands: session.getCommands().map((command) => command.name) }));
       } }, { name: "say", description: "Speak for the user", handler(args) {
@@ -245,6 +250,9 @@ describe("真实入口(子进程)", () => {
         sure: true,
         late: null,
         hasUI: true,
+        stamp: true,
+        refused: "Tool read is already provided by another source.",
+        gone: true,
         model: { provider: "test", id: "local" },
         idle: true,
         read: true,

@@ -311,6 +311,21 @@ export async function prepareSessionRuntime(options: {
         activated: target !== log,
         lifetime: new AbortController(),
         mcpChanged: () => {},
+        /** 作用域工具数组;准备完成后才可运行期登记。 */
+        tools: undefined as Tool[] | undefined,
+        registered: new Map<string, string>(),
+      };
+      const withdraw = (names: readonly string[]) => {
+        if (!state.tools || !names.length) return;
+        for (const name of names) {
+          const index = state.tools.findIndex((tool) => tool.name === name);
+          if (index >= 0) state.tools.splice(index, 1);
+          state.registered.delete(name);
+        }
+        if (state.activated && !state.closed) {
+          invalidateToolSelection(target, names);
+          options.onResourcesChanged?.();
+        }
       };
       const mcpRegistry = new McpServerRegistry(() => state.mcpChanged(), seed);
       let ext: Awaited<ReturnType<typeof loadExtensions>>;
@@ -322,6 +337,35 @@ export async function prepareSessionRuntime(options: {
             ...(args.extensionOptions && { extensionOptions: args.extensionOptions }),
             actions: (source) => ({
               session: sessionActions(source, target, state, () => ext?.commands ?? []),
+              registerTool(tool) {
+                if (state.closed) throw new Error("Extension session is closed.");
+                if (!state.tools)
+                  throw new Error(
+                    "Tools can be registered once the session is prepared; return startup tools from the factory.",
+                  );
+                if (
+                  typeof tool?.name !== "string" ||
+                  !tool.name ||
+                  typeof tool.description !== "string" ||
+                  typeof tool.execute !== "function" ||
+                  !tool.parameters ||
+                  typeof tool.parameters !== "object"
+                )
+                  throw new Error("A tool needs a name, description, parameters and execute.");
+                const index = state.tools.findIndex((existing) => existing.name === tool.name);
+                if (index >= 0 && state.registered.get(tool.name) !== source)
+                  throw new Error(`Tool ${tool.name} is already provided by another source.`);
+                if (index >= 0) state.tools[index] = tool;
+                else state.tools.push(tool);
+                state.registered.set(tool.name, source);
+                if (state.activated) options.onResourcesChanged?.();
+              },
+              unregisterTool(name) {
+                if (state.closed) throw new Error("Extension session is closed.");
+                if (state.registered.get(name) !== source)
+                  throw new Error(`Tool ${name} was not registered by this extension.`);
+                withdraw([name]);
+              },
               sendMessage(message, delivery) {
                 if (!state.agent || state.closed)
                   throw new Error("Extension session is not accepting messages.");
@@ -356,7 +400,14 @@ export async function prepareSessionRuntime(options: {
                 if (state.closed) throw new Error("Extension session is closed.");
                 providers.unregisterVirtualModel(source, provider, id);
               },
-              dispose: () => state.agent?.cancelExtensionMessages(source),
+              dispose() {
+                state.agent?.cancelExtensionMessages(source);
+                withdraw(
+                  [...state.registered].flatMap(([name, owner]) =>
+                    owner === source ? [name] : [],
+                  ),
+                );
+              },
             }),
           },
         );
@@ -582,6 +633,7 @@ export async function prepareSessionRuntime(options: {
       let started: Promise<void> | undefined;
       let resumedSession = options.resumed ?? false;
       const tools: Tool[] = [];
+      state.tools = tools;
       const location = { file: target.path ?? "", cwd };
       const report = (message: string) => {
         target.append({

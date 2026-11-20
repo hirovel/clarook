@@ -10,7 +10,7 @@ import { expandFileRefs } from "../cli/attachments.js";
 import { copySession, loadExtensions } from "../cli/bootstrap.js";
 import { commandCatalogue } from "../cli/command-catalogue.js";
 import { noUI } from "../cli/extension-ui-types.js";
-import { commandContext, importExtensionModules } from "../cli/extensions.js";
+import { commandContext, ExtensionHost, importExtensionModules } from "../cli/extensions.js";
 import { buildSystemPrompt, discoverSkills, parseSkill } from "../cli/prompt.js";
 import { discoverTemplates, expandTemplate, parseTemplate, splitArgs } from "../cli/templates.js";
 import { Agent } from "../src/agent.js";
@@ -1014,6 +1014,27 @@ describe("会话复制与扩展模块", () => {
       ),
     ).toHaveLength(2);
     await ext.dispose();
+    // 扩展间事件:按登记顺序分发,取消后不再收到,出错的订阅者不阻断后者并留下事实;释放后拒绝。
+    const busLog = new EventLog();
+    const bus = new ExtensionHost({ cwd: dir, log: busLog });
+    const one = bus.context("one.mjs").events;
+    const two = bus.context("two.mjs").events;
+    const heard: string[] = [];
+    const off = one.on("build", (data) => heard.push(`first:${String(data)}`));
+    two.on("build", () => {
+      throw new Error("subscriber broke");
+    });
+    two.on("build", (data) => heard.push(`last:${String(data)}`));
+    one.emit("build", "a");
+    off();
+    two.emit("build", "b");
+    expect(heard).toEqual(["first:a", "last:a", "last:b"]);
+    expect(busLog.events.map((event) => event.type === "ext/event" && event.kind)).toEqual([
+      "event-error",
+      "event-error",
+    ]);
+    bus.dispose();
+    expect(() => one.emit("build", "c")).toThrow("inactive");
     log.append({ type: "user/message", at: "", text: "after release" });
     expect((globalThis as { __seen?: number }).__seen).toBe(4);
     expect((globalThis as { __released?: number }).__released).toBe(1);

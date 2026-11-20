@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Extensions can register and withdraw tools while a session runs, and exchange in-process signals through `ctx.events`.
 - Extensions can take over the user's shell commands with `onUserShell`. A handler failure never falls back to running the command locally.
 - An extension can steer a branch summary without writing it: return `{ action: "direct", instructions, replaceInstructions, label }` from `onBeforeOperation` for `summarize`.
 - Extension commands can start a new session, switch, fork, navigate the history tree and reload resources through their context.
