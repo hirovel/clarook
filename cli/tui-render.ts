@@ -2,10 +2,17 @@
 // 对话流直印:用户、回复、调用、结果;记账不进正文,只在上下文发生了别的工具看不见的事时多一行说明。
 // 这里还有子 agent 视图、流式回复与思考的增量绘制、折叠/展开两个显示开关。
 
-import { type Component, Container, Markdown, Spacer } from "@earendil-works/pi-tui";
+import {
+  type Component,
+  Container,
+  getCapabilities,
+  Image,
+  Markdown,
+  Spacer,
+} from "@earendil-works/pi-tui";
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
 import { history } from "../src/history.js";
-import { imageSummary } from "../src/images.js";
+import { type ImageInput, imageSummary } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
 import { compactionState, composeContext, requestMessages } from "../src/messages.js";
 import type { GenerationUpdate } from "../src/provider.js";
@@ -534,6 +541,23 @@ function preparedLine(
 
 // ---------- 主屏:一条事件一段屏幕 ----------
 
+/** 终端有图片协议时把图片画进正文;没有时不加组件,文字摘要已经说明了图片。 */
+function addImages(ctx: TuiContext, images: readonly ImageInput[] | undefined): void {
+  if (!images?.length || !getCapabilities().images) return;
+  for (const image of images)
+    ctx.transcript.addChild(
+      new Image(
+        image.data,
+        image.mimeType,
+        { fallbackColor: c.faint },
+        {
+          maxWidthCells: ctx.deps.imageWidthCells ?? 60,
+          ...(image.name && { filename: image.name }),
+        },
+      ),
+    );
+}
+
 function renderUser(ctx: TuiContext, text: string): void {
   // 用户消息不属于任何一步:挂在根上,折叠永远不碰它。
   ctx.transcript = ctx.root;
@@ -723,6 +747,11 @@ function renderToolResult(
         ? []
         : undefined,
   );
+  if (typeof e.content !== "string")
+    addImages(
+      ctx,
+      e.content.filter((block) => block.type === "image"),
+    );
   const child = ctx.children.views.find((v) => v.info.callId === e.callId && v.running);
   if (child && !child.info.background) child.finish();
 }
@@ -956,6 +985,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       break;
     case "user/message":
       renderUser(ctx, [e.text, imageSummary(e.images)].filter(Boolean).join("\n"));
+      addImages(ctx, e.images);
       break;
     case "custom/message": {
       if (!e.display) break;

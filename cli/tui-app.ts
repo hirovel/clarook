@@ -177,6 +177,8 @@ export type TuiAppDeps = {
   fold?: boolean;
   /** 折叠时保留的结果行数;缺省 5。 */
   foldLines?: number;
+  /** 内嵌图片的最大列宽;缺省 60。 */
+  imageWidthCells?: number;
   /** 每个工具的结果可见度;没写的按 DEFAULT_RESULT_VIEWS,再没有按 head。 */
   results?: Record<string, ResultView>;
   /** 事实附注开关;缺省全开。 */

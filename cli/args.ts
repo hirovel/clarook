@@ -82,6 +82,8 @@ export type CommonArgs = {
   externalEditor?: string;
   statusStyle?: Preset["statusStyle"];
   theme?: string;
+  inlineImages?: Preset["inlineImages"];
+  imageWidthCells?: number;
   statusWidgets?: string[];
   showCostEstimate?: boolean;
   /** 屏幕模式(--screen / 配置 screen)。 */
@@ -784,6 +786,10 @@ export function applyPreset(
     if (out.statusStyle === undefined && layer.statusStyle !== undefined)
       out.statusStyle = layer.statusStyle;
     if (out.theme === undefined && layer.theme !== undefined) out.theme = layer.theme;
+    if (out.inlineImages === undefined && layer.inlineImages !== undefined)
+      out.inlineImages = layer.inlineImages;
+    if (out.imageWidthCells === undefined && layer.imageWidthCells !== undefined)
+      out.imageWidthCells = layer.imageWidthCells;
     if (out.statusWidgets === undefined && layer.statusWidgets !== undefined)
       out.statusWidgets = [...layer.statusWidgets];
     if (out.showCostEstimate === undefined && layer.showCostEstimate !== undefined)

@@ -180,6 +180,10 @@ export type Preset = {
   externalEditor?: string;
   /** 界面色板:dark、light、auto,或 themes 目录下的自定义名称。 */
   theme?: string;
+  /** 主屏内显示图片所用的终端协议;auto 按环境探测,off 只留文字摘要。 */
+  inlineImages?: "auto" | "kitty" | "iterm2" | "off";
+  /** 内嵌图片的最大宽度,单位是终端列。 */
+  imageWidthCells?: number;
   statusStyle?: StatusStyle;
   statusWidgets?: string[];
   /** 是否显示基于已报告 token 和目录单价的估算金额;缺省关闭,不代表账单。 */

@@ -1,6 +1,6 @@
 // TUI 入口只解析参数并启动会话控制器;资源与切换不再散落在全局闭包中。
 import { join } from "node:path";
-import { ProcessTerminal } from "@earendil-works/pi-tui";
+import { ProcessTerminal, setCapabilityOverrides } from "@earendil-works/pi-tui";
 import { clarookHome } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { bootstrap, DEFAULT_CONFIG_PATH, parseCommonArgs, USAGE } from "./bootstrap.js";
@@ -111,6 +111,9 @@ try {
   try {
     applyTheme(resolveTheme(args.theme ?? "dark", join(clarookHome(), "themes")));
     applyKeybindings(resolveKeybindings(boot.config.keybindings));
+    // auto 交给 pi-tui 按环境探测;其余三种覆盖探测结果。
+    if (args.inlineImages && args.inlineImages !== "auto")
+      setCapabilityOverrides({ images: args.inlineImages === "off" ? null : args.inlineImages });
   } catch (error) {
     console.error(errorMessage(error));
     process.exit(2);

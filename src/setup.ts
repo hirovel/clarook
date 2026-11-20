@@ -445,6 +445,21 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
       "Leave the command empty to use VISUAL or EDITOR. Set it here to choose a different editor for Clarook.",
     example: "code --wait",
   },
+  inlineImages: {
+    title: "Inline images",
+    effect:
+      "Draws images from tool results and your own messages inside the transcript when the terminal supports the Kitty or iTerm2 image protocol. The text summary line stays either way.",
+    reason:
+      "Auto follows what the terminal reports. Force a protocol when a multiplexer hides it, or turn it off if images disturb scrolling in your terminal.",
+    example: "kitty",
+  },
+  imageWidthCells: {
+    title: "Inline image width",
+    effect:
+      "Limits how wide an inline image is drawn, in terminal columns. Height follows the image's proportions.",
+    reason: "60 columns keeps a screenshot readable without filling a wide terminal.",
+    example: "80",
+  },
   theme: {
     title: "Theme",
     effect:

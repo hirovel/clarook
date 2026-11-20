@@ -2,7 +2,7 @@
 // 少见事件与流式思考、变化说明与缓存说明、文本小工具。
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { Text } from "@earendil-works/pi-tui";
+import { setCapabilityOverrides, Text } from "@earendil-works/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cacheNote, changeNote, firstRunLines, messageMarks, thinkingLines } from "../cli/cards.js";
@@ -908,6 +908,45 @@ describe("少见事件与流式思考的渲染", () => {
     const starting = bootB(scriptedB([]), {}, fresh);
     expect(doc(starting.app)).not.toContain("resumed:");
     starting.app.stop();
+    // 终端有图片协议时图片画进正文,文字摘要仍在;没有协议时输出里没有图片序列。
+    try {
+      setCapabilityOverrides({ images: "kitty" });
+      const shown = bootB(
+        scriptedB([]),
+        { imageWidthCells: 20 },
+        EventLog.create([
+          ...log.events,
+          {
+            type: "assistant/message",
+            at: "",
+            text: "",
+            toolCalls: [{ id: "shot", name: "read", args: { path: "pixel.png" } }],
+            stopReason: "tool",
+          },
+          {
+            type: "tool/result",
+            at: "",
+            callId: "shot",
+            name: "read",
+            content: [{ type: "image", ...testImage }],
+            isError: false,
+          },
+        ]),
+      );
+      const raw = shown.app.lines(100).join("\n");
+      // 用户消息一张,工具结果一张。
+      expect(raw.split("\x1b_G")).toHaveLength(3);
+      expect(raw).toContain("pixel.png");
+      shown.app.stop();
+      setCapabilityOverrides({ images: null });
+      const hidden = bootB(scriptedB([]), {}, EventLog.create(log.events));
+      const text = hidden.app.lines(100).join("\n");
+      expect(text).not.toContain("\x1b_G");
+      expect(text).toContain("pixel.png");
+      hidden.app.stop();
+    } finally {
+      setCapabilityOverrides({});
+    }
     let release!: () => void;
     let started!: () => void;
     const ready = new Promise<void>((resolve) => {

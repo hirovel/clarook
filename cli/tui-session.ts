@@ -301,6 +301,7 @@ export async function startTuiSession(options: {
           ...(args.lifecycleErrorPolicy && { lifecycleErrorPolicy: args.lifecycleErrorPolicy }),
 
           ...(args.foldLines !== undefined && { foldLines: args.foldLines }),
+          ...(args.imageWidthCells !== undefined && { imageWidthCells: args.imageWidthCells }),
           ...(args.foldSteps !== undefined && { foldSteps: args.foldSteps }),
           ...(args.externalEditor && { externalEditor: args.externalEditor }),
           ...(args.statusStyle && { statusStyle: args.statusStyle }),

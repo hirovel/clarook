@@ -13,6 +13,8 @@ export const DISPLAY_KEYS = new Set([
   "externalEditor",
   "statusStyle",
   "theme",
+  "inlineImages",
+  "imageWidthCells",
   "statusWidgets",
   "showCostEstimate",
   "results",
