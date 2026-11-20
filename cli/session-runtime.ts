@@ -3,6 +3,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Agent, AgentOptions } from "../src/agent.js";
 import { createCodemode } from "../src/codemode.js";
+import type { PackageDeclaration } from "../src/config.js";
 import { contextSize } from "../src/context.js";
 import { changeContext } from "../src/context-edit.js";
 import { now } from "../src/events.js";
@@ -70,7 +71,7 @@ import {
   trustProjectMcp,
 } from "./mcp/trust.js";
 import { type ModelChoice, prepareChoice } from "./model-settings.js";
-import { resolvePackages } from "./packages.js";
+import { readProjectPackages, resolvePackages } from "./packages.js";
 import {
   automaticSkills,
   DEFAULT_SECTION_ORDER,
@@ -153,20 +154,37 @@ export async function prepareSessionRuntime(options: {
     explicit: args.extensions,
     entryCwd: explicitCwd,
   });
-  const extensionReview = projectExtensionReview(cwd, extensions.items);
+  // 项目声明的包能带扩展代码,与项目扩展同属一份按目录记住的许可。
+  // 写坏的项目文件只留诊断,不挡住会话启动。
+  let projectPackages: PackageDeclaration[] = [];
+  let projectPackagesError: string | undefined;
+  if ((args.extensionDiscovery ?? "all") === "all")
+    try {
+      projectPackages = readProjectPackages(cwd);
+    } catch (error) {
+      projectPackagesError = errorMessage(error);
+    }
+  const projectPackageSources = projectPackages.map((declared) =>
+    typeof declared === "string" ? declared : declared.source,
+  );
+  const extensionReview = projectExtensionReview(cwd, extensions.items, projectPackageSources);
   let useProjectExtensions = true;
   if (extensionReview && !projectExtensionsTrusted(extensionReview)) {
     if (!options.confirmProjectExtensions)
       throw new Error(
-        `Project extensions are not trusted: ${cwd}. Open Clarook TUI to review and approve them; no automatic project extension was imported.`,
+        `Project extensions are not trusted: ${cwd}. Open Clarook TUI to review and approve them; no automatic project extension or project package was imported.`,
       );
     const decision = await options.confirmProjectExtensions(extensionReview);
     if (decision === undefined) return undefined;
     useProjectExtensions = decision === "trust";
     if (useProjectExtensions) trustProjectExtensions(extensionReview);
   }
-  // 已安装的包是用户明确声明的;它的扩展入口排在其余候选之后,同一文件不重复导入。
-  const packaged = resolvePackages(boot.config.packages);
+  // 已安装的包来自用户声明或已受信项目的声明;它的扩展入口排在其余候选之后,同一文件不重复导入。
+  const packaged = resolvePackages(
+    boot.config.packages,
+    undefined,
+    useProjectExtensions ? { declarations: projectPackages, base: cwd } : undefined,
+  );
   const selectedExtensions = extensions.items.filter(
     (candidate) => useProjectExtensions || candidate.source !== "project",
   );
@@ -176,7 +194,8 @@ export async function prepareSessionRuntime(options: {
   if (
     extensionReview &&
     useProjectExtensions &&
-    projectExtensionReview(cwd, extensions.items)?.root !== extensionReview.root
+    projectExtensionReview(cwd, extensions.items, projectPackageSources)?.root !==
+      extensionReview.root
   )
     throw new Error(
       "Project directory changed during preparation; inspect it again before loading extensions.",
@@ -246,6 +265,9 @@ export async function prepareSessionRuntime(options: {
       templates.diagnostics.length,
       ...withPackages.templates.diagnostics,
       ...packaged.diagnostics,
+      ...(projectPackagesError
+        ? [{ kind: "extension" as const, path: cwd, message: projectPackagesError }]
+        : []),
     );
     let refreshProvider = (_name: string) => {};
     const registry = new ProviderRegistry(boot, (name) => refreshProvider(name));

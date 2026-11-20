@@ -1,6 +1,6 @@
 // 包:来源与身份、清单与筛选是纯逻辑;安装、更新、移除与会话加载经真实命令和真实的 git、npm 走一遍。
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -138,7 +138,7 @@ describe("packages", () => {
       config,
       JSON.stringify({
         default: "m",
-        defaults: { extensionDiscovery: "off", prompt: { sections: [] } },
+        defaults: { prompt: { sections: [] } },
         providers: {
           p: {
             protocol: "openai",
@@ -240,6 +240,37 @@ describe("packages", () => {
     expect(await cli("packages", "install", `git:${repo}@main`)).toMatchObject({ code: 0 });
     expect((await cli("packages", "update", `git:${repo}`)).out).toContain("updated");
     expect(await once("/plan again")).toContain("Plan two: again");
+
+    // 项目声明:写进 .clarook/packages.json,本地路径存相对写法;未受信时无界面运行拒绝,不加载。
+    const shared = join(work, "shared-pack");
+    write(join(shared, "prompts", "team.md"), "Team rule: $ARGUMENTS\n");
+    write(join(shared, "prompts", "extra.md"), "Extra: $ARGUMENTS\n");
+    expect(await cli("packages", "install", "--local", shared)).toMatchObject({ code: 0 });
+    const projectFile = join(work, ".clarook", "packages.json");
+    expect(JSON.parse(readFileSync(projectFile, "utf8"))).toEqual(["./shared-pack"]);
+    expect((await cli("packages", "list")).out).toContain(`./shared-pack (project)`);
+    const refused = await cli("once", "/team x", "--json");
+    expect(refused.code).not.toBe(0);
+    expect(refused.out).toContain("Project extensions are not trusted");
+    expect((await cli("packages", "update")).out).toContain("Project packages skipped");
+    // 受信后加载;同一身份在两处都有时取项目条目,它的筛选替换用户条目。
+    const stored = JSON.parse(readFileSync(config, "utf8")) as Record<string, unknown>;
+    writeFileSync(
+      config,
+      JSON.stringify({ ...stored, projectExtensionTrust: { [realpathSync(work)]: true } }),
+    );
+    expect(await once("/team first")).toContain("Team rule: first");
+    expect(await cli("packages", "install", shared)).toMatchObject({ code: 0 });
+    writeFileSync(projectFile, JSON.stringify([{ source: "./shared-pack", prompts: [] }]));
+    expect(await once("/team second")).toContain("/team second");
+    // 移除项目声明:用户仍声明,内容保留并回到用户条目;写坏的项目文件只留诊断。
+    expect((await cli("packages", "remove", "-l", shared)).out).toContain("installed files kept");
+    expect(existsSync(projectFile)).toBe(false);
+    expect(await once("/extra fourth")).toContain("Extra: fourth");
+    write(projectFile, "{ not json");
+    expect(await once("/team fifth")).toContain("Team rule: fifth");
+    rmSync(projectFile);
+    expect(await cli("packages", "remove", shared)).toMatchObject({ code: 0 });
 
     // 移除:声明与已装内容一起消失,模板调用回到字面输入。
     for (const source of [local, `git:${repo}`, `npm:${tarball}`])

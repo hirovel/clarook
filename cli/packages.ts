@@ -1,5 +1,6 @@
 // 包:把扩展、技能与提示词模板作为一个单元安装、更新与加载。
-// 声明在用户配置的 packages 里;安装目录在 ~/.clarook/packages。启动时只读已安装内容,不联网、不自动安装。
+// 声明在用户配置的 packages 里,或项目的 .clarook/packages.json 里;安装目录在 ~/.clarook/packages。
+// 启动时只读已安装内容,不联网、不自动安装。项目声明的加载许可由项目扩展审核管。
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -291,20 +292,73 @@ export function selectResources(
 }
 
 /** 配置里声明的全部包的可加载资源,绝对路径。未安装或清单有误的包只留诊断,不影响其余。 */
+export type PackageScope = "user" | "project";
+export const projectPackagesFile = (cwd: string): string => join(cwd, ".clarook", "packages.json");
+
+/** 项目声明:与用户配置 packages 同形的数组。文件不存在是空;写坏了报错,不当作空。 */
+export function readProjectPackages(cwd: string): PackageDeclaration[] {
+  const file = projectPackagesFile(cwd);
+  if (!existsSync(file)) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new Error(`${file} is not valid JSON: ${errorMessage(error)}`);
+  }
+  const valid = (entry: unknown) =>
+    typeof entry === "string" ||
+    (!!entry &&
+      typeof entry === "object" &&
+      typeof (entry as { source?: unknown }).source === "string");
+  if (!Array.isArray(parsed) || !parsed.every(valid))
+    throw new Error(`${file} must be an array of package sources or { "source": ... } objects.`);
+  return parsed as PackageDeclaration[];
+}
+
+export function writeProjectPackages(
+  cwd: string,
+  declarations: readonly PackageDeclaration[],
+): void {
+  const file = projectPackagesFile(cwd);
+  if (!declarations.length) {
+    rmSync(file, { force: true });
+    return;
+  }
+  mkdirSync(join(cwd, ".clarook"), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(declarations, null, 2)}\n`);
+}
+
 export function resolvePackages(
   declarations: readonly PackageDeclaration[] | undefined,
   home = clarookHome(),
+  project?: { declarations: readonly PackageDeclaration[]; base: string },
 ): {
-  packages: { source: string; identity: string; root: string; resources: PackageResources }[];
+  packages: {
+    source: string;
+    identity: string;
+    root: string;
+    resources: PackageResources;
+    scope: PackageScope;
+  }[];
   diagnostics: ResourceDiagnostic[];
 } {
   const packages: ReturnType<typeof resolvePackages>["packages"] = [];
   const diagnostics: ResourceDiagnostic[] = [];
   const seen = new Set<string>();
-  for (const declared of declarations ?? []) {
+  // 项目条目在前:同一身份只取项目那条,它的筛选替换用户条目。
+  const entries = [
+    ...(project?.declarations ?? []).map((declared) => ({
+      declared,
+      base: project?.base ?? home,
+      scope: "project" as const,
+    })),
+    ...(declarations ?? []).map((declared) => ({ declared, base: home, scope: "user" as const })),
+  ];
+  for (const { declared, base, scope } of entries) {
     const text = declarationSource(declared);
+    const flag = scope === "project" ? " --local" : "";
     try {
-      const source = parsePackageSource(text, home);
+      const source = parsePackageSource(text, base);
       if (seen.has(source.identity)) continue;
       seen.add(source.identity);
       const root = packageRoot(source, home);
@@ -312,7 +366,7 @@ export function resolvePackages(
         diagnostics.push({
           kind: "extension",
           path: text,
-          message: `Package ${text} is not installed; run: clarook packages install ${text}`,
+          message: `Package ${text} is not installed; run: clarook packages install${flag} ${text}`,
         });
         continue;
       }
@@ -322,7 +376,7 @@ export function resolvePackages(
       const resources = { extensions: [], skills: [], prompts: [] } as PackageResources;
       for (const kind of KINDS)
         resources[kind] = selectResources(all[kind], filters[kind]).map((path) => join(root, path));
-      packages.push({ source: text, identity: source.identity, root, resources });
+      packages.push({ source: text, identity: source.identity, root, resources, scope });
     } catch (error) {
       diagnostics.push({
         kind: "extension",
@@ -339,9 +393,15 @@ export function withPackage(
   declarations: readonly PackageDeclaration[] | undefined,
   source: string,
   base: string,
+  relativeLocal = false,
 ): PackageDeclaration[] {
   const parsed = parsePackageSource(source, base);
-  const stored = parsed.kind === "local" ? parsed.path : source.trim();
+  const stored =
+    parsed.kind !== "local"
+      ? source.trim()
+      : relativeLocal
+        ? `./${relative(base, parsed.path).split(sep).join("/")}`
+        : parsed.path;
   return [...withoutPackage(declarations, source, base).kept, stored];
 }
 

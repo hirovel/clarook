@@ -458,7 +458,9 @@ To load only part of a package, use the object form in config. Omit a type to lo
 
 A package is identified by its npm name, its git address without the ref, or its absolute local path, so the same package is not loaded twice. Exact npm versions and git tags or commits are pinned: `update` leaves them alone and moves only branches and version ranges. Local packages are used in place, not copied.
 
-Packages can run extension code; review one before installing it. npm installs run with `--ignore-scripts`, so package code runs only when loaded as an extension. Clarook never downloads at startup: a declared package that is not installed is skipped with a message naming the install command. Packages are declared per user; project-level declarations and themes are not supported yet.
+Packages can run extension code; review one before installing it. npm installs run with `--ignore-scripts`, so package code runs only when loaded as an extension. Clarook never downloads at startup: a declared package that is not installed is skipped with a message naming the install command.
+
+To share packages with everyone working in a project, add `--local` (`-l`): `clarook packages install --local SOURCE` writes the declaration to `./.clarook/packages.json`, and local paths are stored relative to the project. Project packages load only after you trust the project directory in the TUI, in the same review that covers `.clarook/extensions`; headless runs refuse an untrusted project. When your config and the project declare the same package, the project entry is used. `clarook packages update` leaves project packages alone until the directory is trusted. Removing one declaration keeps the installed files while the other still declares the package. Themes in packages are not supported yet.
 
 ### Work and resume
 

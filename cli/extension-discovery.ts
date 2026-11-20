@@ -12,6 +12,8 @@ export type ProjectExtensionReview = {
   cwd: string;
   root: string;
   paths: string[];
+  /** 项目 .clarook/packages.json 里声明的包来源;与扩展文件同属这一份许可。 */
+  packages: string[];
 };
 
 const extensions = [".ts", ".js", ".mjs"] as const;
@@ -111,12 +113,13 @@ export function discoverExtensions(
 export function projectExtensionReview(
   cwd: string,
   candidates: readonly ExtensionCandidate[],
+  packages: readonly string[] = [],
 ): ProjectExtensionReview | undefined {
   const paths = candidates
     .filter((candidate) => candidate.source === "project")
     .map(({ path }) => path);
-  if (paths.length === 0) return undefined;
-  return { cwd, root: canonicalKey(cwd), paths };
+  if (paths.length === 0 && packages.length === 0) return undefined;
+  return { cwd, root: canonicalKey(cwd), paths, packages: [...packages] };
 }
 
 export function projectExtensionsTrusted(review: ProjectExtensionReview): boolean {

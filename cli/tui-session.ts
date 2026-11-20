@@ -468,10 +468,12 @@ export async function startTuiSession(options: {
           [
             `Root: ${review.cwd}`,
             "These modules run with Clarook process permissions, including while reading their flag definitions.",
-            "Remembering this directory permits its future extension code versions. Parent directory trust is not inherited.",
+            "Packages declared in .clarook/packages.json load under the same permission; they can carry extension code.",
+            "Remembering this directory permits its future extension code versions and package declarations. Parent directory trust is not inherited.",
             "This does not approve project MCP configuration.",
             "",
             ...review.paths.map((path) => `Path: ${path}`),
+            ...review.packages.map((source) => `Package: ${source}`),
           ].join("\n"),
         );
         if (closed) return undefined;
