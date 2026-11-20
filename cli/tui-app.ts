@@ -130,6 +130,7 @@ import {
 import { InputHints, RuntimeStatus } from "./tui-status.js";
 import { clearStepSelection, FOLD_STEPS, selectStep, toggleSelectedStep } from "./tui-steps.js";
 import { TextEditor } from "./tui-text-editor.js";
+import type { LoadedUserShellHandler } from "./user-shell.js";
 
 export { toolCallDetail } from "./tui-format.js";
 export { childEventLines } from "./tui-render.js";
@@ -225,6 +226,7 @@ export type TuiAppDeps = {
   messageRenderers?: Readonly<Record<string, MessageRenderer>>;
   entryRenderers?: Readonly<Record<string, EntryRenderer>>;
   inputHandlers?: readonly LoadedInputHandler[];
+  userShellHandlers?: readonly LoadedUserShellHandler[];
   inputErrorPolicy?: InputErrorPolicy;
   beforeOperationHandlers?: readonly LoadedBeforeOperationHandler[];
   lifecycleErrorPolicy?: LifecycleErrorPolicy;

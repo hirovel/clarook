@@ -595,7 +595,13 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           },
           invocations: () => invocations(invocable()),
           shell: (command, excludeFromContext) =>
-            runShellCommand(agent, log, { command, cwd: runtime.cwd, excludeFromContext }),
+            runShellCommand(
+              agent,
+              log,
+              { command, cwd: runtime.cwd, excludeFromContext },
+              {},
+              runtime.userShellHandlers,
+            ),
         });
       let commands = buildCommands();
       // 宿主退役会取消挂起的启动通知；在 startup 完成前就监听 EOF 和 abort。

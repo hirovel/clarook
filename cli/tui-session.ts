@@ -329,6 +329,7 @@ export async function startTuiSession(options: {
                 resources: runtime.resources,
                 commands: runtime.commands,
                 inputHandlers: runtime.inputHandlers,
+                userShellHandlers: runtime.userShellHandlers,
                 beforeOperationHandlers: runtime.beforeOperationHandlers,
                 beforeCompaction: runtime.beforeCompaction,
                 onCompaction: runtime.onCompaction,

@@ -9,12 +9,24 @@ import { ToolOutcomeUnknownError } from "../src/tools.js";
 import { executeUserShell } from "./tools/bash.js";
 
 export type UserShellEvent = Extract<AgentEvent, { type: "user/shell" }>;
+type ShellResult = { content: string; isError: boolean; status: string };
+/** 扩展可接管一条用户命令:给出 handled 与结果时不在本机执行。 */
+export type UserShellHandler = (
+  event: Readonly<{ command: string; cwd: string; excludeFromContext: boolean }>,
+  context: Readonly<{ signal: AbortSignal }>,
+) =>
+  | { action: "continue" }
+  | { action: "handled"; result: ShellResult }
+  | undefined
+  | Promise<{ action: "continue" } | { action: "handled"; result: ShellResult } | undefined>;
+export type LoadedUserShellHandler = { source: string; handler: UserShellHandler };
 
 export async function runShellCommand(
   agent: Agent,
   log: EventLog,
   input: { command: string; cwd: string; excludeFromContext: boolean },
   ui: { started?(): void; preview?(text: string): void; ended?(): void } = {},
+  handlers: readonly LoadedUserShellHandler[] = [],
 ): Promise<{ outcome: TurnOutcome; event?: UserShellEvent }> {
   const id = randomUUID();
   let event: UserShellEvent | undefined;
@@ -33,12 +45,46 @@ export async function runShellCommand(
     try {
       await log.checkpoint(signal);
       signal.throwIfAborted();
-      result = await executeUserShell(
-        input.command,
-        input.cwd,
-        { signal, ...(output && { output }) },
-        ui.preview,
-      );
+      // 处理器出错或结果不成形时不退回本机执行;由下面的 catch 记为执行错误。
+      let supplied: (ShellResult & { source: string }) | undefined;
+      for (const { source, handler } of handlers) {
+        let answer: Awaited<ReturnType<UserShellHandler>>;
+        try {
+          answer = await handler(Object.freeze({ ...input }), Object.freeze({ signal }));
+          if (answer?.action === "handled") {
+            const { content, isError, status } = answer.result ?? {};
+            if (
+              typeof content !== "string" ||
+              typeof isError !== "boolean" ||
+              typeof status !== "string"
+            )
+              throw new Error("A handled command needs content, isError and status");
+            supplied = { content, isError, status, source };
+          } else if (answer !== undefined && answer.action !== "continue")
+            throw new Error("User shell handler must return continue or handled");
+        } catch (error) {
+          throw new Error(`User shell handler ${source} failed: ${(error as Error).message}`);
+        }
+        signal.throwIfAborted();
+        if (supplied) break;
+      }
+      if (supplied) {
+        const { source, ...given } = supplied;
+        log.append({
+          type: "ext/event",
+          at: now(),
+          source: "shell",
+          kind: "handled",
+          payload: { id, by: source },
+        });
+        result = given;
+      } else
+        result = await executeUserShell(
+          input.command,
+          input.cwd,
+          { signal, ...(output && { output }) },
+          ui.preview,
+        );
     } catch (error) {
       result = {
         content: (error as Error).message,

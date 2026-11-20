@@ -285,6 +285,10 @@ For direct noninteractive calls, `commandContext({ cwd, log })` from `dist/cli/e
 
 Extensions can also return `onInput(event, { signal })`, synchronously or through a Promise. `event` contains `text`, read-only `images`, `source` (`interactive`, `once` or `rpc`) and the initial `mode` (`idle`, `steer` or `followUp`). Handlers run in extension load order. Return `undefined` or `{ action: "continue" }` to keep the text, `{ action: "transform", text }` to pass new text to the next handler (add `images` to replace the attached images; each must match its declared MIME type), or `{ action: "handled" }` to end the chain without a user message or model request. Tool slots keep their existing replacement rules.
 
+Return `onUserShell({ command, cwd, excludeFromContext }, { signal })` to take over the user's own shell commands (`!command` in the terminal, `bash` over RPC). `{ action: "handled", result: { content, isError, status } }` records that result and nothing runs locally; `undefined` or `{ action: "continue" }` passes the command on. If a handler throws or returns a malformed result, the command is recorded as failed and is not run locally either. The journal records which extension supplied a result.
+
+A tool's `execute(args, ctx)` can call another tool with `ctx.invokeTool(name, args, signal?)`. The nested call goes through the same validation, approval and recording as a call from the model, and is attributed to the calling tool.
+
 ```js
 export default () => ({
   async onInput({ text }, { signal }) {

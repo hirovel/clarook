@@ -27,6 +27,7 @@ import type {
   LoadedInputHandler,
 } from "../src/session-work.js";
 import type { ToolRenderers } from "./tool-renderers.js";
+import type { LoadedUserShellHandler, UserShellHandler } from "./user-shell.js";
 
 export type {
   BeforeOperationEvent,
@@ -35,13 +36,13 @@ export type {
   InputHandler,
   InputResult,
 } from "../src/session-work.js";
-
 export type {
   ToolRenderContext,
   ToolRenderer,
   ToolRenderers,
   ToolRenderInput,
 } from "./tool-renderers.js";
+export type { UserShellHandler } from "./user-shell.js";
 
 /** 当前会话的读取与控制。读取来自既有投影;写入留下与界面操作相同的事实。 */
 export type ExtensionSession = {
@@ -560,6 +561,8 @@ export type Extension = {
   slots?: TurnDeps["slots"];
   onEvent?: (e: AgentEvent, index: number) => void;
   onInput?: InputHandler;
+  /** 用户自己的 shell 命令(终端里的 ! 与 RPC 的 bash)执行前询问。 */
+  onUserShell?: UserShellHandler;
   onBeforeOperation?: BeforeOperationHandler;
   /** 释放此工厂实例持有的资源;共享资源由扩展自己管理其引用。 */
   dispose?: () => void | Promise<void>;
@@ -577,7 +580,7 @@ export async function loadExtensions(
     actions?: (source: string) => ExtensionActions;
   } = {},
 ): Promise<
-  Omit<Extension, "dispose" | "commands" | "onInput" | "onBeforeOperation"> & {
+  Omit<Extension, "dispose" | "commands" | "onInput" | "onUserShell" | "onBeforeOperation"> & {
     host: ExtensionHost;
     extensionFlags: LoadedExtensionFlag[];
     shortcuts: LoadedExtensionShortcut[];
@@ -586,6 +589,7 @@ export async function loadExtensions(
     messageRenderers: Record<string, MessageRenderer>;
     entryRenderers: Record<string, EntryRenderer>;
     inputHandlers: LoadedInputHandler[];
+    userShellHandlers: LoadedUserShellHandler[];
     beforeOperationHandlers: LoadedBeforeOperationHandler[];
     commands: ExtensionCommand[];
     toolRenderers: ToolRenderers;
@@ -609,6 +613,7 @@ export async function loadExtensions(
     messageRenderers: Record<string, MessageRenderer>;
     entryRenderers: Record<string, EntryRenderer>;
     inputHandlers: LoadedInputHandler[];
+    userShellHandlers: LoadedUserShellHandler[];
     beforeOperationHandlers: LoadedBeforeOperationHandler[];
     commands: ExtensionCommand[];
     toolRenderers: Record<string, ToolRenderers[string]>;
@@ -621,6 +626,7 @@ export async function loadExtensions(
     messageRenderers: Object.create(null),
     entryRenderers: Object.create(null),
     inputHandlers: [],
+    userShellHandlers: [],
     beforeOperationHandlers: [],
     tools: [],
     commands: [],
@@ -691,6 +697,7 @@ export async function loadExtensions(
       Object.assign(merged.toolRenderers, ext.toolRenderers);
       merged.slots = { ...merged.slots, ...ext.slots };
       if (ext.onInput) merged.inputHandlers.push({ source: p, handler: ext.onInput });
+      if (ext.onUserShell) merged.userShellHandlers.push({ source: p, handler: ext.onUserShell });
       if (ext.onBeforeOperation)
         merged.beforeOperationHandlers.push({ source: p, handler: ext.onBeforeOperation });
       if (ext.onEvent) cleanup.push(ctx.log.subscribe(ext.onEvent));

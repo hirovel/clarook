@@ -105,6 +105,7 @@ export async function runUserShell(
         },
         ended: () => ctx.transcript.removeChild(preview),
       },
+      ctx.deps.userShellHandlers,
     );
     ctx.updateStatus();
     await pending;

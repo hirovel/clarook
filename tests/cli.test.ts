@@ -116,6 +116,9 @@ describe("真实入口(子进程)", () => {
       onInput(event) {
         if (event.source === "rpc" && event.text === "local\u2028处理") return {action:"handled"};
       },
+      onUserShell({ command }) {
+        if (command === "deploy now") return { action: "handled", result: { content: "sent to the remote runner", isError: false, status: "Remote" } };
+      },
       commands: [{ name: "ask", description: "Ask the client", async handler(args, ctx) {
         ctx.ui.notify("asking " + args, "warning");
         const pick = await ctx.ui.select("Pick one", ["first", "second"]);
@@ -362,6 +365,12 @@ describe("真实入口(子进程)", () => {
         content: expect.stringContaining("rpc-shell"),
         isError: false,
       });
+      // 扩展接管的命令不在本机执行,回执就是扩展给的结果,日志记下是谁给的。
+      send("remote", "bash", { command: "deploy now", excludeFromContext: true });
+      expect((await response("remote")).data).toMatchObject({
+        content: "sent to the remote runner",
+        status: "Remote",
+      });
       send("html", "export_html", { outputPath: "rpc-export.html" });
       const exported = (await response("html")).data as { path: string };
       expect(readFileSync(exported.path, "utf8")).toContain("Wait until cancelled");
@@ -469,6 +478,14 @@ describe("真实入口(子进程)", () => {
           source: extension,
           kind: "user-message",
           payload: { inputId: said?.type === "user/message" ? said.inputId : undefined },
+        }),
+      );
+      expect(log.events).toContainEqual(
+        expect.objectContaining({
+          type: "ext/event",
+          source: "shell",
+          kind: "handled",
+          payload: expect.objectContaining({ by: extension }),
         }),
       );
       expect(log.events.find((e) => e.type === "user/shell")).toMatchObject({

@@ -286,6 +286,10 @@ export default (ctx) => {
 
 扩展还可返回同步或 Promise 形式的 `onInput(event, { signal })`。`event` 包含 `text`、只读 `images`、`source`（`interactive`、`once` 或 `rpc`）和起始 `mode`（`idle`、`steer` 或 `followUp`）。处理器按扩展加载顺序执行。返回 `undefined` 或 `{ action: "continue" }` 保持文字；`{ action: "transform", text }` 将新文字传给下一处理器（附带 `images` 则整体替换已附图片，每张须与声明的 MIME 类型一致）；`{ action: "handled" }` 立即结束，不增加用户消息或请求模型。原工具槽仍沿用覆盖规则。
 
+返回 `onUserShell({ command, cwd, excludeFromContext }, { signal })` 可接管用户自己的 shell 命令（终端里的 `!command`、RPC 的 `bash`）。返回 `{ action: "handled", result: { content, isError, status } }` 时记录该结果，本机不执行；返回 `undefined` 或 `{ action: "continue" }` 则放行。处理器抛错或结果不成形时，该命令记为失败，同样不在本机执行。日志会记下是哪个扩展给出的结果。
+
+工具的 `execute(args, ctx)` 可以用 `ctx.invokeTool(name, args, signal?)` 调用另一个工具。嵌套调用与模型发起的调用走同一套校验、审批和记录，并归属到发起它的工具调用。
+
 ```js
 export default () => ({
   async onInput({ text }, { signal }) {
