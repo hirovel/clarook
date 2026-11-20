@@ -543,6 +543,8 @@ Responses 适配器提供可选的 `provider.compact(input, options)` 和 `compa
 | `compact` | `customInstructions`（可选） | 运行中拒绝，请先发 `abort`。压缩结束后回执，含 `summary`、`tokensBefore`、`coversFrom`、`coversUpTo`、`strategy`。会话太短无可压缩时 `success` 为 false |
 | `cycle_model`、`cycle_thinking_level` | | 切到下一个可选项。没有可轮换项时 `model` 或 `level` 为 `null` |
 | `set_auto_compaction` | `enabled` | 在自动压缩与仅手动压缩之间切换 |
+| `set_auto_retry` | `enabled` | 开关主请求的自动重试（即 `autoRetry` 设置） |
+| `abort_retry` | | 取消下一次重试前的等待并结束本轮。没有重试在等待时不做任何事 |
 | `bash` | `command`、`excludeFromContext`（可选） | 执行你自己的 shell 命令，等同终端里的 `!command`。运行中拒绝。回执含 `content`、`isError`、`status`、`durationMs` |
 | `abort_bash` | | 只停止正在执行的 shell 命令 |
 | `get_tree` | | `positions`（含 `event`、`parent`、`current`、`onRoute`）与 `head` |

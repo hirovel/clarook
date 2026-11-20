@@ -108,6 +108,8 @@ export function effectiveSetting(ctx: TuiContext, def: SettingDef): unknown {
       return ctx.tools.some((t) => t.name === "plan") && !ctx.slots.disabledTools.has("plan");
     case "planReminder":
       return ctx.agent.planReminder ?? DEFAULT_PLAN_REMINDER;
+    case "autoRetry":
+      return ctx.agent.autoRetry;
     case "tools.disable": {
       const off = [...ctx.slots.disabledTools].filter((n) => n !== "plan");
       return off.length > 0 ? off : undefined;
@@ -319,6 +321,9 @@ export async function applySettingNow(
       return;
     case "planReminder":
       ctx.agent.configure({ planReminder: value as number });
+      return;
+    case "autoRetry":
+      ctx.agent.configure({ autoRetry: value as boolean });
       return;
     case "plan":
       if (!ctx.tools.some((t) => t.name === "plan"))

@@ -376,6 +376,13 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     example:
       "20 permits up to 20 loop steps in one turn; none removes the cap. A response containing three tool calls still counts as one step.",
   },
+  autoRetry: {
+    title: "Automatic retry",
+    effect:
+      "On retries a turn's request after rate limits, overload, server errors and dropped connections, within the provider's retry limit. Off ends the turn at the first such error. Summary requests keep their own retries.",
+    reason:
+      "On by default: most transient errors clear within seconds. Turn it off when a caller handles failures itself and needs the first error immediately.",
+  },
   steeringMode: {
     title: "Steering batch size",
     effect:

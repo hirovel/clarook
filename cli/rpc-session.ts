@@ -95,6 +95,7 @@ export function sessionCommands(session: {
       steeringMode: agent.steeringMode,
       followUpMode: agent.followUpMode,
       autoCompactionEnabled: session.autoCompaction(),
+      autoRetryEnabled: agent.autoRetry,
       messageCount: deriveMessages(log.events).length,
       pendingMessageCount: agent.queued,
     }),
@@ -229,6 +230,18 @@ export function sessionCommands(session: {
       await session.ready();
       session.setAutoCompaction(enabled);
       session.changed("compactionTrigger", enabled ? "threshold" : "manual");
+      return undefined;
+    },
+    async set_auto_retry({ enabled }) {
+      if (typeof enabled !== "boolean") throw new Error("enabled must be true or false.");
+      await session.ready();
+      agent.configure({ autoRetry: enabled });
+      session.changed("autoRetry", enabled);
+      return undefined;
+    },
+    abort_retry() {
+      // 只取消重试前的等待;新一次尝试已经发出后由 abort 处理。
+      if (agent.running && log.events.at(-1)?.type === "retry") agent.interrupt();
       return undefined;
     },
     get_tree() {

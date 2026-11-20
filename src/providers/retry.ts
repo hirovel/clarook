@@ -42,11 +42,22 @@ export async function withRetry<T>(fn: () => Promise<T>, opts: RetryOptions = {}
 /** 把 CompleteOptions 里的 onRetry 并进适配器自己的重试配置,两边都收到通知。 */
 export function mergeRetry(
   base: RetryOptions | undefined,
-  opts: Pick<CompleteOptions, "signal" | "onRetry">,
+  opts: {
+    signal?: CompleteOptions["signal"] | undefined;
+    onRetry?: CompleteOptions["onRetry"] | undefined;
+    maxRetries?: number | undefined;
+  },
 ): RetryOptions {
   const onRetry: RetryOptions["onRetry"] = (info) => {
     base?.onRetry?.(info);
     opts.onRetry?.(info);
   };
-  return { ...base, onRetry, ...(opts.signal && { signal: opts.signal }) };
+  return {
+    ...base,
+    onRetry,
+    ...(opts.signal && { signal: opts.signal }),
+    ...(opts.maxRetries !== undefined && {
+      maxRetries: Math.min(base?.maxRetries ?? 2, opts.maxRetries),
+    }),
+  };
 }

@@ -241,6 +241,8 @@ export type TurnDeps = {
   facts?: FactsConfig;
   /** 计划复述:连续这么多步没碰计划且还有未完成项就复述一次;0 = 关闭超时复述(缺省)。 */
   planReminder?: number;
+  /** 主请求遇到瞬时错误是否自动重试;缺省开。关闭后首个错误直接结束本轮。 */
+  autoRetry?: boolean;
   /** 仅主请求不再恢复、即将原错退出时报告来源;整理和宿主错误不授接续资格。 */
   onTerminalFailure?: (failure: TerminalTurnFailure) => void;
 };
@@ -819,6 +821,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
           ...(deps.onRaw && { onRaw: deps.onRaw }),
           ...(deps.onRequest && { onRequest: deps.onRequest }),
           ...(effort && { effort }),
+          ...(deps.autoRetry === false && { maxRetries: 0 }),
         },
         (failure) => {
           requestFailure = failure;

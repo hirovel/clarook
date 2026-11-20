@@ -309,6 +309,7 @@ export async function startTuiSession(options: {
           ...(args.results && { results: args.results }),
           ...(args.facts && { facts: args.facts }),
           ...(args.planReminder !== undefined && { planReminder: args.planReminder }),
+          ...(args.autoRetry !== undefined && { autoRetry: args.autoRetry }),
           ...(args.disabledTools && { disabledTools: args.disabledTools }),
           ...(args.mcpReconnect && { mcpReconnect: args.mcpReconnect }),
           ...(args.screen && { screen: args.screen }),

@@ -342,6 +342,10 @@ describe("真实入口(子进程)", () => {
       expect((await response("cycle")).data).toEqual({ level: "off" });
       send("auto", "set_auto_compaction", { enabled: false });
       await expect(response("auto")).resolves.toMatchObject({ success: true });
+      send("no-retry", "set_auto_retry", { enabled: false });
+      await expect(response("no-retry")).resolves.toMatchObject({ success: true });
+      send("idle-retry", "abort_retry");
+      await expect(response("idle-retry")).resolves.toMatchObject({ success: true });
 
       // 设置只改本会话,并留下与界面相同的事实;压缩回执取自日志里新增的那条 compaction。
       send("level", "set_thinking_level", { level: "high" });
@@ -360,6 +364,7 @@ describe("真实入口(子进程)", () => {
         thinkingLevel: "high",
         steeringMode: "all",
         autoCompactionEnabled: false,
+        autoRetryEnabled: false,
         pendingMessageCount: 0,
       });
 
@@ -412,6 +417,7 @@ describe("真实入口(子进程)", () => {
       ).toEqual([
         { key: "effort", value: "off", scope: "session" },
         { key: "compactionTrigger", value: "manual", scope: "session" },
+        { key: "autoRetry", value: false, scope: "session" },
         { key: "effort", value: "high", scope: "session" },
         { key: "steeringMode", value: "all", scope: "session" },
         { key: "model", value: "test/local", scope: "session" },

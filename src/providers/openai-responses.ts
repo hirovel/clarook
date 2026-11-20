@@ -684,13 +684,24 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
             await saved;
           }
         },
-        mergeRetry(opts.retry, { ...(signal && { signal }), ...(onRetry && { onRetry }) }),
+        mergeRetry(opts.retry, { signal, onRetry }),
       );
     },
     async complete(
       input,
       tools,
-      { onStream, signal, onRetry, onRaw, onRequest, record, effort, maxTokens, purpose } = {},
+      {
+        onStream,
+        signal,
+        onRetry,
+        onRaw,
+        onRequest,
+        record,
+        effort,
+        maxTokens,
+        purpose,
+        maxRetries,
+      } = {},
     ) {
       const body = JSON.stringify(
         wire(input, tools, {
@@ -752,7 +763,7 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
               turn = finishResponsesAcc(acc, true, opts.model);
             return turn;
           }),
-        mergeRetry(opts.retry, { ...(signal && { signal }), ...(onRetry && { onRetry }) }),
+        mergeRetry(opts.retry, { signal, onRetry, maxRetries }),
       );
     },
   };

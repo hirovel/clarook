@@ -408,7 +408,18 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
     async complete(
       input,
       tools,
-      { onStream, signal, onRetry, onRaw, onRequest, record, effort, maxTokens, purpose } = {},
+      {
+        onStream,
+        signal,
+        onRetry,
+        onRaw,
+        onRequest,
+        record,
+        effort,
+        maxTokens,
+        purpose,
+        maxRetries,
+      } = {},
     ) {
       const body = JSON.stringify(
         wire(input, tools, {
@@ -460,7 +471,7 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
             if (signal?.aborted && turn.stopReason !== "aborted") turn = finishAcc(acc, true);
             return turn;
           }),
-        mergeRetry(opts.retry, { ...(signal && { signal }), ...(onRetry && { onRetry }) }),
+        mergeRetry(opts.retry, { signal, onRetry, maxRetries }),
       );
     },
   };

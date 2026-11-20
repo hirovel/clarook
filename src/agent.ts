@@ -52,6 +52,7 @@ export type AgentOptions = {
   agent?: string;
   facts?: TurnDeps["facts"];
   planReminder?: number;
+  autoRetry?: boolean;
   steeringMode?: QueueMode;
   followUpMode?: QueueMode;
   pending?: readonly PendingInput[];
@@ -486,11 +487,13 @@ export class Agent {
   configure(next: {
     facts?: TurnDeps["facts"];
     planReminder?: number;
+    autoRetry?: boolean;
     steeringMode?: QueueMode;
     followUpMode?: QueueMode;
   }): void {
     if (next.facts !== undefined) this.opts.facts = next.facts;
     if (next.planReminder !== undefined) this.opts.planReminder = next.planReminder;
+    if (next.autoRetry !== undefined) this.opts.autoRetry = next.autoRetry;
     if (next.steeringMode !== undefined) this.opts.steeringMode = next.steeringMode;
     if (next.followUpMode !== undefined) this.opts.followUpMode = next.followUpMode;
   }
@@ -509,6 +512,10 @@ export class Agent {
 
   get planReminder(): number | undefined {
     return this.opts.planReminder;
+  }
+
+  get autoRetry(): boolean {
+    return this.opts.autoRetry ?? true;
   }
 
   /** 手动切换模型只在空闲时进行,并记录选择事实。 */
@@ -743,6 +750,7 @@ export class Agent {
           ...(this.opts.agent && { agent: this.opts.agent }),
           ...(this.opts.facts && { facts: this.opts.facts }),
           ...(this.opts.planReminder !== undefined && { planReminder: this.opts.planReminder }),
+          ...(this.opts.autoRetry === false && { autoRetry: false }),
         }),
       () => {
         initialize?.();

@@ -542,6 +542,8 @@ These commands change the running session. They are recorded in the session jour
 | `compact` | `customInstructions` (optional) | Rejected while work is running; send `abort` first. Responds when compaction ends with `summary`, `tokensBefore`, `coversFrom`, `coversUpTo` and `strategy`. A session too short to compact gets `success: false` |
 | `cycle_model`, `cycle_thinking_level` | | Move to the next choice. `model` or `level` is `null` when there is nothing to cycle to |
 | `set_auto_compaction` | `enabled` | Switches between automatic and manual-only compaction |
+| `set_auto_retry` | `enabled` | Turns automatic retry of a turn's request on or off (the `autoRetry` setting) |
+| `abort_retry` | | Cancels the wait before the next retry and ends the turn. Does nothing when no retry is waiting |
 | `bash` | `command`, `excludeFromContext` (optional) | Runs your own shell command, like `!command` in the terminal. Rejected while work is running. Responds with `content`, `isError`, `status` and `durationMs` |
 | `abort_bash` | | Stops the running shell command only |
 | `get_tree` | | `positions` with `event`, `parent`, `current` and `onRoute`, plus `head` |

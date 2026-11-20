@@ -181,6 +181,8 @@ export type TuiAppDeps = {
   facts?: { repeats?: boolean; slow?: boolean; date?: boolean };
   /** 计划复述的步数;缺省 8,0 = 从不。 */
   planReminder?: number;
+  /** 主请求的瞬时错误是否自动重试;缺省开。 */
+  autoRetry?: boolean;
   /** 账簿保持展开的最新步数;缺省 3,0 = 从不自动折。 */
   foldSteps?: number;
   externalEditor?: string;
@@ -491,6 +493,7 @@ export function createTuiApp(
     ...(deps.effort && { effort: deps.effort }),
     ...(deps.facts && { facts: deps.facts }),
     ...(deps.planReminder !== undefined && { planReminder: deps.planReminder }),
+    ...(deps.autoRetry !== undefined && { autoRetry: deps.autoRetry }),
     slots: { ...deps.slots },
     onStream: (update) => {
       if (!stopped) streamUpdate(ctx, update);

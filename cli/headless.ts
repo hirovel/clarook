@@ -378,6 +378,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
         ...(args.followUpMode && { followUpMode: args.followUpMode }),
         ...(args.facts && { facts: args.facts }),
         ...(args.planReminder !== undefined && { planReminder: args.planReminder }),
+        ...(args.autoRetry !== undefined && { autoRetry: args.autoRetry }),
         slots: {
           ...runtime.slots,
           ...(args.approve === "ask" && {

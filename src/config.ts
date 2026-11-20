@@ -173,6 +173,8 @@ export type Preset = {
   tools?: { disable?: string[] };
   /** 计划复述:连续这么多步没碰 plan 且还有未完成项就把计划贴到末尾;0 = 关闭计步复述。缺省 0。 */
   planReminder?: number;
+  /** 主请求遇到瞬时错误是否自动重试;缺省 true。 */
+  autoRetry?: boolean;
   /** 账簿:保持展开的最新步数,更早的折成一行;缺省 3,0 = 从不自动折。 */
   foldSteps?: number;
   externalEditor?: string;

@@ -713,6 +713,16 @@ export const SETTINGS: readonly SettingDef[] = [
   },
   {
     target: "preset",
+    key: "autoRetry",
+    group: "execution",
+    type: "bool",
+    values: onOff,
+    note: "retry a turn's request after a transient provider error",
+    builtin: true,
+    scope: "now",
+  },
+  {
+    target: "preset",
     key: "steeringMode",
     group: "execution",
     type: "enum",

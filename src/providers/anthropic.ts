@@ -632,7 +632,18 @@ export function anthropic(opts: AnthropicOptions): Provider {
     async complete(
       input: PreparedInput,
       tools: ToolDef[],
-      { onStream, signal, onRetry, onRaw, onRequest, record, effort, maxTokens, purpose } = {},
+      {
+        onStream,
+        signal,
+        onRetry,
+        onRaw,
+        onRequest,
+        record,
+        effort,
+        maxTokens,
+        purpose,
+        maxRetries,
+      } = {},
     ) {
       const body = JSON.stringify(
         wire(input, tools, {
@@ -691,7 +702,7 @@ export function anthropic(opts: AnthropicOptions): Provider {
               turn = finishAnthropicAcc(acc, true, opts.model, { mode });
             return turn;
           }),
-        mergeRetry(opts.retry, { ...(signal && { signal }), ...(onRetry && { onRetry }) }),
+        mergeRetry(opts.retry, { signal, onRetry, maxRetries }),
       );
     },
   };

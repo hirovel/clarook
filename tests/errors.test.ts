@@ -387,17 +387,23 @@ describe("request/error 事件与错误卡", () => {
       expect(app.inspector.isOpen()).toBe(true);
       app.stop();
 
-      for (const scenario of ["before", "empty", "partial"] as const) {
+      // 末项关掉自动重试:同样的连接失败在第一次就结束本轮。
+      for (const [scenario, autoRetry] of [
+        ["before", true],
+        ["empty", true],
+        ["partial", true],
+        ["before", false],
+      ] as const) {
         disconnected = scenario;
         networkCalls = 0;
-        const attempts = scenario === "partial" ? 1 : 3;
+        const attempts = scenario === "partial" || !autoRetry ? 1 : 3;
         const message =
           scenario === "before"
             ? "fetch failed [UND_ERR_SOCKET]"
             : scenario === "empty"
               ? "terminated [UND_ERR_SOCKET]"
               : "provider stream interrupted: terminated [UND_ERR_SOCKET]";
-        const file = join(directory, `${scenario}.jsonl`);
+        const file = join(directory, `${scenario}-${autoRetry}.jsonl`);
         const networkLog = new EventLog(file);
         const networkApp = createTuiApp({
           terminal: new VirtualTerminal(60, 30),
@@ -405,6 +411,7 @@ describe("request/error 事件与错误卡", () => {
           provider,
           tools: [],
           reserveTokens: 1000,
+          autoRetry,
           compaction: { strategy: async () => null, window: 100000, reserveTokens: 1000 },
           info: { model: "m", providerName: "local", sessionFile: file },
           systemPrompt: "s",
