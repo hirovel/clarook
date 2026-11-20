@@ -3,13 +3,18 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Agent, AgentOptions } from "../src/agent.js";
 import { createCodemode } from "../src/codemode.js";
+import { contextSize } from "../src/context.js";
 import { changeContext } from "../src/context-edit.js";
 import { now } from "../src/events.js";
+import { setHistoryLabel } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
 import { maxSteps, queueToTurnEnd, type TurnDeps, waitForHook } from "../src/loop.js";
+import { deriveMessages } from "../src/messages.js";
 import type { PreparedModel } from "../src/model.js";
+import { parseEffort } from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { recordSessionDirectory } from "../src/session-directory.js";
+import { sessionName, setSessionName } from "../src/session-name.js";
 import { beforeOperation, cancellable, type LifecycleErrorPolicy } from "../src/session-work.js";
 import { parseMcpSetting } from "../src/settings.js";
 import {
@@ -30,7 +35,7 @@ import {
   memoryFiles,
   resolveToolPrompts,
 } from "./bootstrap.js";
-import { commandCatalogue } from "./command-catalogue.js";
+import { commandCatalogue, invocations } from "./command-catalogue.js";
 import { acquireExtensionCode } from "./extension-code.js";
 import {
   discoverExtensions,
@@ -41,7 +46,12 @@ import {
 } from "./extension-discovery.js";
 import { notifyLifecycle } from "./extension-lifecycle.js";
 import { resolveExtensionArgs } from "./extension-options.js";
-import { importExtensionModules, type LoadedExtensionModule } from "./extensions.js";
+import {
+  type ExtensionCommand,
+  type ExtensionSession,
+  importExtensionModules,
+  type LoadedExtensionModule,
+} from "./extensions.js";
 import { createMcpBridge, type McpBridge } from "./mcp/bridge.js";
 import {
   loadMcpServers,
@@ -211,6 +221,85 @@ export async function prepareSessionRuntime(options: {
     let refreshProvider = (_name: string) => {};
     const registry = new ProviderRegistry(boot, (name) => refreshProvider(name));
     // 工厂先登记能力再选择模型;不绑定Agent,也不提前发启动事件。
+    /** 扩展可见的会话状态:读取既有投影,写入留下与界面操作相同的事实。 */
+    const sessionActions = (
+      source: string,
+      target: EventLog,
+      state: { agent: Agent | undefined; closed: boolean },
+      commands: () => readonly ExtensionCommand[],
+    ): ExtensionSession => {
+      const bound = () => {
+        if (!state.agent || state.closed) throw new Error("Extension session is not active.");
+        return state.agent;
+      };
+      const setting = (key: string, value: unknown) =>
+        target.append({
+          type: "ext/event",
+          at: now(),
+          source: "setup",
+          kind: "setting",
+          payload: { key, value, scope: "session" },
+        });
+      const selected = () => options.current?.()?.choice ?? choice;
+      return {
+        isIdle: () => !bound().running,
+        hasPendingMessages: () => bound().queued > 0,
+        waitForIdle: () => bound().waitForIdle(),
+        signal: () => bound().activityReceipt?.signal,
+        abort: () => bound().interrupt(),
+        sendUserMessage(text, delivery) {
+          const receipt = bound().sendUserMessage(text, delivery);
+          // 这条用户消息与手打的同形;另记是哪个扩展发的。
+          target.append({
+            type: "ext/event",
+            at: now(),
+            source,
+            kind: "user-message",
+            payload: { inputId: receipt.id },
+          });
+          return receipt;
+        },
+        getModel: () => ({
+          provider: target === log ? selected().providerName : undefined,
+          id: bound().provider.model,
+        }),
+        setModel(provider, id) {
+          if (target !== log)
+            throw new Error("Model switching is available in the root session only.");
+          const name = `${provider}/${id}`;
+          if (!registry.settings.listModels().includes(name))
+            throw new Error(`Model not found: ${name}`);
+          const next = registry.choose(name);
+          if (next.unavailable) throw new Error(next.unavailable);
+          bound().setProvider(next.provider);
+          choice = next;
+          compaction.window = next.contextWindow;
+          setting("model", name);
+          options.onProviderChanged?.(next);
+        },
+        getThinkingLevel: () => bound().effort,
+        setThinkingLevel(level) {
+          if (level !== undefined && !parseEffort(level))
+            throw new Error(`Unknown thinking level "${level}"`);
+          bound().setEffort(level);
+          setting("effort", level);
+        },
+        getSessionName: () => sessionName(target.events),
+        setSessionName: (name) => setSessionName(target, name),
+        setLabel: (position, label) => setHistoryLabel(target, position, label),
+        getActiveTools: () => bound().tools.map((tool) => tool.name),
+        getAllTools: () => bound().declaredTools.map((tool) => tool.name),
+        getCommands: () =>
+          invocations({ templates: templates.items, skills: skills.items, commands: commands() }),
+        getSystemPrompt: () =>
+          deriveMessages(target.events).find((message) => message.role === "system")?.content ?? "",
+        getContextUsage: () => ({
+          tokens: contextSize(target.events, bound().tools).tokens,
+          contextWindow: target === log ? selected().contextWindow : undefined,
+        }),
+        compact: (instructions) => bound().compact(instructions),
+      };
+    };
     async function prepareExtensions(
       target: EventLog,
       providers: ProviderRegistry,
@@ -232,6 +321,7 @@ export async function prepareSessionRuntime(options: {
           {
             ...(args.extensionOptions && { extensionOptions: args.extensionOptions }),
             actions: (source) => ({
+              session: sessionActions(source, target, state, () => ext?.commands ?? []),
               sendMessage(message, delivery) {
                 if (!state.agent || state.closed)
                   throw new Error("Extension session is not accepting messages.");

@@ -635,6 +635,38 @@ export class Agent {
     return { id: item.id, paused: item.paused };
   }
 
+  /** 扩展代用户发言。运行中入原队列;空闲时须在已获准的扩展工作内,并开始一轮。 */
+  sendUserMessage(
+    text: string,
+    opts: { deliverAs?: DeliverAs } = {},
+  ): { id: string; paused: boolean } {
+    if (!text.trim()) throw new Error("User message cannot be empty");
+    if (this.activity) {
+      if (!opts.deliverAs)
+        throw new Error("Work is running; specify deliverAs to steer or follow up.");
+      return this.enqueue(text, { deliverAs: opts.deliverAs });
+    }
+    if (
+      this.stopping ||
+      !this.active ||
+      this.backgroundPermission !== "active" ||
+      this.opts.backgroundReady?.() === false
+    )
+      throw new Error("Extension work requires an explicit active command or user turn");
+    this.ensureStorage();
+    const id = randomUUID();
+    this.run(
+      () => {
+        this.opts.log.append({ type: "user/message", at: now(), text, inputId: id });
+      },
+      undefined,
+      true,
+      undefined,
+      "extension",
+    );
+    return { id, paused: false };
+  }
+
   /** 空闲时开始一项工作;运行中调用必须明确改用enqueue。 */
   async prompt(
     text: string,

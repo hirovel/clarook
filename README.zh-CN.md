@@ -345,6 +345,8 @@ export default () => ({
 
 `ctx.sendMessage({ customType, text, display, images?, details? }, options)` 接纳发往现有事件日志的自定义消息；文字和图片投影为 user 内容，显示详情不进入模型。缺省发送**不启动模型回合**，只有显式 `{ triggerTurn: true }` 才请求运行，可配 `deliverAs: "steer" | "followUp" | "nextTurn"`。`ctx.appendEntry(kind, payload)` 只记录扩展元数据，不进入模型。返回按 `customType` 索引的 `messageRenderers`、按 `kind` 索引的 `entryRenderers` 可把这些事实画成组件；消息 renderer 同样有 state、原组件与主动重画。恢复后未知自定义消息仍显示默认正文，`display: false` 只隐藏界面行。纯 UI setter 不增加消息事实。 工作运行中，消息只在完整工具交换的安全边界写成事实。待投递扩展消息不属于用户草稿，重启不会补投。`nextTurn` 即使带 `triggerTurn: true` 也等待下一次明确输入。停止、限制、导航和来源实例释放会取消其未投递消息。
 
+`ctx.session` 读取并控制当前会话。`isIdle()`、`hasPendingMessages()`、`signal()`、`getModel()`、`getThinkingLevel()`、`getSessionName()`、`getActiveTools()`、`getAllTools()`、`getCommands()`、`getSystemPrompt()`、`getContextUsage()` 读取已有状态。`waitForIdle()` 在工作结束时完成，`abort()` 中断当前工作，`compact(instructions?)` 在空闲时执行一次手动压缩。`setModel(provider, id)`（仅根会话，且需空闲）、`setThinkingLevel(level)`、`setSessionName(name)`、`setLabel(position, label)` 留下与终端界面相同的日志记录，可用 `onEvent` 观察。`sendUserMessage(text, { deliverAs? })` 代用户发言：运行中进入队列，必须给出 `deliverAs: "steer"` 或 `"followUp"`；空闲时按 `triggerTurn` 的同一规则开始一轮。日志会记下是哪个扩展发送的。文本按字面发送，不展开模板或技能。扩展所属会话结束后这些调用会抛错。
+
 中断先设置本轮取消信号，再通知待发送输入或事件的观察者。对同一停止中任务重入中断会直接返回，取消期间加入的输入保持暂停。
 
 上下文管理提供两条文字摘要流程。**Structured summary**（`summary`，内置默认）移植 pi `7d073328` 的摘要核心：按合法消息边界保留近期内容，区分首次与更新提示；长任务中途切分时最多请求两次，首次用户消息也可被摘要。默认保留约 20,000 个近期 token、预留 16,384 个上下文 token，并沿用供应商输出上限。**Model summary**（`llm`）继续可选，使用一次请求并保留首次用户消息。在 `/settings` 选择 **Structured summary** 组合，可一起应用全部设置。显式参数、已保存设置和恢复会话的选择仍优先于内置默认。内置协议使用 `checkpoint` 模板，旧 `pi` 模板标识直接报错；自定义 `.md` 模板会替换历史与任务前半段的摘要指令。

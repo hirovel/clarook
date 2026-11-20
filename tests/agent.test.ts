@@ -1120,6 +1120,8 @@ describe("Agent", () => {
       images: [testImage],
     };
     expect(() => agent.sendMessage(message, { triggerTurn: true })).toThrow(/explicit active/);
+    // 扩展代用户发言沿用同一许可;运行中必须说明插话还是追加。
+    expect(() => agent.sendUserMessage("as the user")).toThrow(/explicit active/);
     const notify = agent.sendMessage(message, { triggerTurn: false });
     message.details.count = 999;
     expect(requests).toEqual([]);
@@ -1140,6 +1142,7 @@ describe("Agent", () => {
     const receipt = agent.activityReceipt;
     expect(receipt?.source).toBe("user");
     expect(requests[0]).toContain("next-turn-data");
+    expect(() => agent.sendUserMessage("mid-run")).toThrow(/deliverAs/);
     agent.sendMessage({ ...message, text: "same-activity-notify" }, { triggerTurn: false });
     release();
     expect(await running).toBe("idle");

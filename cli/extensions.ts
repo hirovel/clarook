@@ -6,11 +6,12 @@ export type { ExtensionUI } from "./extension-ui-types.js";
 
 import type { AgentEvent } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
-import type { TurnDeps } from "../src/loop.js";
+import type { TurnDeps, TurnOutcome } from "../src/loop.js";
+import type { EffortLevel } from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { Tool } from "../src/tools.js";
 import { parseCommonArgs, UnknownOptionError } from "./args.js";
-import { commandCatalogue } from "./command-catalogue.js";
+import { commandCatalogue, type Invocation } from "./command-catalogue.js";
 import { acquireExtensionCode, type ExtensionCode } from "./extension-code.js";
 import type { McpServerConfig } from "./mcp/config.js";
 import type { RegisteredMcpServer } from "./mcp/registry.js";
@@ -42,7 +43,70 @@ export type {
   ToolRenderInput,
 } from "./tool-renderers.js";
 
+/** 当前会话的读取与控制。读取来自既有投影;写入留下与界面操作相同的事实。 */
+export type ExtensionSession = {
+  isIdle(): boolean;
+  hasPendingMessages(): boolean;
+  waitForIdle(): Promise<void>;
+  /** 当前活动的取消信号;空闲时为 undefined。 */
+  signal(): AbortSignal | undefined;
+  abort(): void;
+  /** 代用户发一条消息。运行中必须给 deliverAs;空闲时开始一轮。 */
+  sendUserMessage(
+    text: string,
+    options?: { deliverAs?: "steer" | "followUp" },
+  ): { id: string; paused: boolean };
+  getModel(): { provider: string | undefined; id: string };
+  /** 空闲时切换根会话的模型。 */
+  setModel(provider: string, id: string): void;
+  getThinkingLevel(): EffortLevel | undefined;
+  setThinkingLevel(level: EffortLevel | undefined): void;
+  getSessionName(): string | undefined;
+  setSessionName(name: string): void;
+  setLabel(position: number, label: string): void;
+  getActiveTools(): string[];
+  getAllTools(): string[];
+  getCommands(): Invocation[];
+  getSystemPrompt(): string;
+  getContextUsage(): { tokens: number | null; contextWindow: number | undefined };
+  compact(instructions?: string): Promise<TurnOutcome>;
+};
+const SESSION_METHODS = [
+  "isIdle",
+  "hasPendingMessages",
+  "waitForIdle",
+  "signal",
+  "abort",
+  "sendUserMessage",
+  "getModel",
+  "setModel",
+  "getThinkingLevel",
+  "setThinkingLevel",
+  "getSessionName",
+  "setSessionName",
+  "setLabel",
+  "getActiveTools",
+  "getAllTools",
+  "getCommands",
+  "getSystemPrompt",
+  "getContextUsage",
+  "compact",
+] as const satisfies readonly (keyof ExtensionSession)[];
+
+/** 每个方法先过可用性检查再转给宿主实现;没有宿主时统一拒绝。 */
+function sessionFacade(resolve: () => ExtensionSession): ExtensionSession {
+  return Object.freeze(
+    Object.fromEntries(
+      SESSION_METHODS.map((key) => [
+        key,
+        (...args: unknown[]) => (resolve()[key] as (...values: unknown[]) => unknown)(...args),
+      ]),
+    ),
+  ) as ExtensionSession;
+}
+
 export type ExtensionActions = {
+  session: ExtensionSession;
   sendMessage(
     message: Omit<
       Extract<AgentEvent, { type: "custom/message" }>,
@@ -71,6 +135,7 @@ export type ExtensionContext = Pick<
   | "registerMcpServer"
   | "unregisterMcpServer"
   | "getMcpServers"
+  | "session"
 > & {
   cwd: string;
   log: EventLog;
@@ -169,6 +234,11 @@ export class ExtensionHost {
           return binding.adapter !== undefined;
         },
         ui: facade,
+        session: sessionFacade(() => {
+          if (this.closed || !actions)
+            throw new Error("Extension session is inactive; session state is unavailable.");
+          return actions.session;
+        }),
         getFlag: (name) => this.extensionOptions[resolve(this.base.cwd, source)]?.[name],
         sendMessage: (message, options) => {
           if (this.closed || !actions)
@@ -378,6 +448,9 @@ export function commandContext(
     hasUI: ui !== undefined,
     ui: ui ?? noUI,
     getFlag: () => undefined,
+    session: sessionFacade(() => {
+      throw new Error("Session state requires a session host");
+    }),
     sendMessage() {
       throw new Error("Extension messages require a session host");
     },

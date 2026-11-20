@@ -112,7 +112,7 @@ describe("真实入口(子进程)", () => {
     const extension = join(tmp, "local.mjs");
     writeFileSync(
       extension,
-      `console.log("RPC extension diagnostic"); export default () => ({
+      `console.log("RPC extension diagnostic"); export default (host) => ({
       onInput(event) {
         if (event.source === "rpc" && event.text === "local\u2028处理") return {action:"handled"};
       },
@@ -121,7 +121,14 @@ describe("真实入口(子进程)", () => {
         const pick = await ctx.ui.select("Pick one", ["first", "second"]);
         const sure = await ctx.ui.confirm("Sure?", "Use " + pick);
         const late = await ctx.ui.input("Unanswered", undefined, { timeout: 20 });
-        ctx.ui.setStatus("ask", JSON.stringify({ pick, sure, late: late ?? null, hasUI: ctx.hasUI }));
+        const session = host.session;
+        session.setSessionName("named by extension");
+        session.setThinkingLevel("low");
+        ctx.ui.setStatus("ask", JSON.stringify({ pick, sure, late: late ?? null, hasUI: ctx.hasUI,
+          model: session.getModel(), idle: session.isIdle(), read: session.getAllTools().includes("read"),
+          commands: session.getCommands().map((command) => command.name) }));
+      } }, { name: "say", description: "Speak for the user", handler(args) {
+        host.session.sendUserMessage(args);
       } }],
     });`,
     );
@@ -233,9 +240,18 @@ describe("真实入口(子进程)", () => {
         sure: true,
         late: null,
         hasUI: true,
+        model: { provider: "test", id: "local" },
+        idle: true,
+        read: true,
+        commands: ["ask", "say", "wait"],
       });
       answer(unanswered.id, { value: "too late" });
       await expect(response("ask")).resolves.toMatchObject({ data: { disposition: "handled" } });
+      send("by-extension", "get_state");
+      expect((await response("by-extension")).data).toMatchObject({
+        sessionName: "named by extension",
+        thinkingLevel: "low",
+      });
       send("f", "prompt", { message: "Reject this request" });
       await expect(response("f")).resolves.toMatchObject({
         success: true,
@@ -305,11 +321,22 @@ describe("真实入口(子进程)", () => {
         costStatus: expect.any(String),
       });
 
+      // 扩展代用户发言:空闲时开始一轮,消息与手打同形,另有一条该扩展来源的事实指向它。
+      send("say", "prompt", { message: "/say Wait again" });
+      await expect(response("say")).resolves.toMatchObject({ data: { disposition: "handled" } });
+      await readUntil((r) => r.type === "stream" && r.update?.type === "text/delta");
+      send("stop-said", "abort");
+      await response("stop-said");
+
       // 位置就是日志下标;用户 shell 的回执与 user/shell 事实是同一份结果。
       send("fork", "get_fork_messages");
       const forks = (await response("fork")).data?.messages as { position: number; text: string }[];
-      expect(forks.map((m) => m.text)).toEqual(["Reject this request", "Wait until cancelled"]);
-      expect(forks.map((m) => (all.entries[m.position] as AgentEvent).type)).toEqual([
+      expect(forks.map((m) => m.text)).toEqual([
+        "Reject this request",
+        "Wait until cancelled",
+        "Wait again",
+      ]);
+      expect(forks.slice(0, 2).map((m) => (all.entries[m.position] as AgentEvent).type)).toEqual([
         "user/message",
         "user/message",
       ]);
@@ -322,6 +349,7 @@ describe("真实入口(子进程)", () => {
       expect((await response("commands")).data).toMatchObject({
         commands: [
           { name: "ask", source: "extension" },
+          { name: "say", source: "extension" },
           { name: "wait", source: "prompt" },
         ],
       });
@@ -339,7 +367,7 @@ describe("真实入口(子进程)", () => {
       send("one-model", "cycle_model");
       expect((await response("one-model")).data).toEqual({ model: null });
       send("cycle", "cycle_thinking_level");
-      expect((await response("cycle")).data).toEqual({ level: "off" });
+      expect((await response("cycle")).data).toEqual({ level: "medium" });
       send("auto", "set_auto_compaction", { enabled: false });
       await expect(response("auto")).resolves.toMatchObject({ success: true });
       send("no-retry", "set_auto_retry", { enabled: false });
@@ -415,13 +443,23 @@ describe("真实入口(子进程)", () => {
           e.type === "ext/event" && e.source === "setup" && e.kind === "setting" ? [e.payload] : [],
         ),
       ).toEqual([
-        { key: "effort", value: "off", scope: "session" },
+        { key: "effort", value: "low", scope: "session" },
+        { key: "effort", value: "medium", scope: "session" },
         { key: "compactionTrigger", value: "manual", scope: "session" },
         { key: "autoRetry", value: false, scope: "session" },
         { key: "effort", value: "high", scope: "session" },
         { key: "steeringMode", value: "all", scope: "session" },
         { key: "model", value: "test/local", scope: "session" },
       ]);
+      const said = log.events.find((e) => e.type === "user/message" && e.text === "Wait again");
+      expect(log.events).toContainEqual(
+        expect.objectContaining({
+          type: "ext/event",
+          source: extension,
+          kind: "user-message",
+          payload: { inputId: said?.type === "user/message" ? said.inputId : undefined },
+        }),
+      );
       expect(log.events.find((e) => e.type === "user/shell")).toMatchObject({
         ...shell,
         excludeFromContext: true,
