@@ -473,6 +473,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           log,
           agent,
           sessionFile,
+          cwd: () => runtime.cwd,
           model: () => ({ id: choice.model, provider: choice.providerName }),
           compacting: () => compacting,
           priceFor,

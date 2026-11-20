@@ -547,6 +547,7 @@ Responses 适配器提供可选的 `provider.compact(input, options)` 和 `compa
 | `abort_bash` | | 只停止正在执行的 shell 命令 |
 | `get_tree` | | `positions`（含 `event`、`parent`、`current`、`onRoute`）与 `head` |
 | `get_fork_messages` | | 当前路线上的用户输入，给出 `position` 与 `text` |
+| `export_html` | `outputPath`（可选） | 把会话树写入新的本地 HTML 文件并返回 `path`。已存在的文件不会被覆盖 |
 | `get_commands` | | 可在 `prompt` 里用 `/名称 参数` 调用的扩展命令、模板与技能 |
 
 `once` 与 `rpc` 对 `/模板` 和 `/技能` 的展开方式与终端界面一致。在 `rpc` 下，`prompt` 调用扩展命令时会在空闲状态执行，并以 `disposition: "handled"` 回执。

@@ -8,6 +8,7 @@ import { composeContext, deriveMessages } from "../src/messages.js";
 import { EFFORT_LEVELS, type EffortLevel, parseEffort } from "../src/provider.js";
 import { sessionName, setSessionName } from "../src/session-name.js";
 import type { Invocation } from "./command-catalogue.js";
+import { defaultSessionHtmlPath, writeSessionHtml } from "./session-export.js";
 import type { runShellCommand } from "./user-shell.js";
 
 type Reply = object | undefined;
@@ -24,6 +25,7 @@ export function sessionCommands(session: {
   log: EventLog;
   agent: Agent;
   sessionFile: string;
+  cwd(): string;
   model(): { id: string; provider: string };
   compacting(): boolean;
   priceFor(model: string): Price | undefined;
@@ -255,6 +257,16 @@ export function sessionCommands(session: {
     abort_bash() {
       if (agent.localRunning) agent.interrupt();
       return undefined;
+    },
+    async export_html({ outputPath }) {
+      if (outputPath !== undefined && typeof outputPath !== "string")
+        throw new Error("outputPath must be a string.");
+      // 与 sessions export 相同:只写新文件,已存在则失败,不覆盖。
+      const path = resolve(
+        session.cwd(),
+        outputPath ?? defaultSessionHtmlPath(session.sessionFile, session.cwd()),
+      );
+      return { path: await writeSessionHtml(log.events, path) };
     },
     set_session_name({ name }) {
       if (typeof name !== "string") throw new Error("name must be a string.");

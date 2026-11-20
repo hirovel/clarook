@@ -546,6 +546,7 @@ These commands change the running session. They are recorded in the session jour
 | `abort_bash` | | Stops the running shell command only |
 | `get_tree` | | `positions` with `event`, `parent`, `current` and `onRoute`, plus `head` |
 | `get_fork_messages` | | User inputs on the current route as `position` and `text` |
+| `export_html` | `outputPath` (optional) | Writes the session tree to a new local HTML file and returns its `path`. An existing file is never overwritten |
 | `get_commands` | | Extension commands, prompt templates and skills that a `prompt` can invoke as `/name arguments` |
 
 `once` and `rpc` expand `/template` and `/skill` invocations the same way the terminal does. In `rpc`, a `prompt` that invokes an extension command runs it while idle and responds with `disposition: "handled"`.

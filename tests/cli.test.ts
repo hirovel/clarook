@@ -329,6 +329,11 @@ describe("真实入口(子进程)", () => {
         content: expect.stringContaining("rpc-shell"),
         isError: false,
       });
+      send("html", "export_html", { outputPath: "rpc-export.html" });
+      const exported = (await response("html")).data as { path: string };
+      expect(readFileSync(exported.path, "utf8")).toContain("Wait until cancelled");
+      send("again", "export_html", { outputPath: "rpc-export.html" });
+      await expect(response("again")).resolves.toMatchObject({ success: false });
       send("one-model", "cycle_model");
       expect((await response("one-model")).data).toEqual({ model: null });
       send("cycle", "cycle_thinking_level");
