@@ -1,4 +1,4 @@
-// 统一入口:`clarook` 开界面;`clarook once "任务"` 一次性模式;`clarook replay 文件`;`clarook sessions` 列表与清理;其余参数原样交给对应入口。
+// 统一入口:`clarook` 开界面;`clarook once "任务"` 一次性模式;`clarook replay 文件`;`clarook sessions` 列表与清理;`clarook packages` 安装与管理包;其余参数原样交给对应入口。
 // 子命令词从 argv 里摘掉,各入口仍按自己的方式解析剩下的参数。
 const [sub, ...rest] = process.argv.slice(2);
 const entries: Record<string, string> = {
@@ -8,6 +8,7 @@ const entries: Record<string, string> = {
   run: "./run.js",
   replay: "./replay.js",
   sessions: "./sessions-cli.js",
+  packages: "./packages-cli.js",
 };
 const target = sub !== undefined && sub in entries ? entries[sub] : undefined;
 if (target) {

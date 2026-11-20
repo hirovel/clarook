@@ -408,6 +408,35 @@ export default () => ({
 
 新会话仅在首次准备、system 尚未修改时补全 Skills 段，沿用普通上下文编辑记录，不重读其他指令。首个模型请求使用补全后的正文。手改 system、恢复与 `/reload` 保留保存指令，新资源仍可从斜杠命令和检视页使用。工具加载模式会刷新实际 skill 工具，并保留当前工具描述编辑。子任务沿用派发时的目录和原权限，不另运行资源发现回调。
 
+### 安装包
+
+包把扩展、技能和提示词模板打成一个单元，可以整体安装、更新和移除。
+
+```bash
+clarook packages install npm:@example/tools@1.0.0
+clarook packages install git:github.com/example/tools@v1
+clarook packages install ./local-package
+clarook packages list
+clarook packages update
+clarook packages remove npm:@example/tools
+```
+
+已安装的包记在配置的 `packages` 里，下次会话启动时加载。包就是普通目录或 npm 包。没有清单时，Clarook 加载 `extensions/`（代码文件与 `名称/index.*`）、`skills/` 和 `prompts/`。要指定别的路径，在 `package.json` 里加 `clarook` 键；条目相对包根，支持 `*`、`**`、`?` 和 `!排除`：
+
+```json
+{ "name": "my-tools", "clarook": { "extensions": ["./src/extension.mjs"], "prompts": ["./docs/prompts/*.md"] } }
+```
+
+只想加载包的一部分时，在配置里用对象形式。省略某类表示全部加载，`[]` 表示不加载，模式表示只保留匹配项，`!模式` 排除，`+路径` 与 `-路径` 精确增减。筛选只能收窄包自己声明的内容。
+
+```json
+{ "packages": [{ "source": "npm:@example/tools", "skills": [], "prompts": ["prompts/review.md"] }] }
+```
+
+包的身份取 npm 包名、去掉 ref 的 git 地址或本地绝对路径，同一个包不会加载两次。精确的 npm 版本以及 git 标签或提交是固定的：`update` 不动它们，只推进分支和版本范围。本地包原地使用，不复制。
+
+包可以运行扩展代码，安装前请先审阅。npm 安装带 `--ignore-scripts`，包里的代码只在作为扩展被加载时运行。Clarook 启动时从不下载：已声明但未安装的包会被跳过，并给出安装命令。包按用户声明；项目级声明和主题暂不支持。
+
 ### 执行任务与恢复会话
 
 内置文件读取、写入、编辑、命令执行、内容搜索、路径搜索和网页读取工具。Agent 持续调用工具，直到模型结束回复。全屏模式中，PgUp/PgDn 翻阅正文；Shift+PgUp/PgDn 选择请求，输入为空时按 Enter 折叠或展开。Esc 先关闭视图或返回实时位置，再中断正在运行的当前轮。`/session` 新建、恢复、浏览路线和复制会话。在恢复列表输入文字，按原始用户及助手正文、名称、模型、目录或路径搜索全部已保存会话。历史、API 正文及原始工具输出保存在本地。

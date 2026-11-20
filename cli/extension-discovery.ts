@@ -5,7 +5,7 @@ import type { ResourceDiscovery } from "./resource-discovery.js";
 
 export type ExtensionCandidate = {
   path: string;
-  source: "user" | "project" | "explicit";
+  source: "user" | "project" | "explicit" | "package";
 };
 
 export type ProjectExtensionReview = {

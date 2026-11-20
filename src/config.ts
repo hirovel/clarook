@@ -242,6 +242,8 @@ export type KernelConfig = {
   mcp?: Record<string, unknown>;
   /** 明确批准的会话根;只保存正向目录许可,与MCP配置摘要独立。 */
   projectExtensionTrust?: Record<string, true>;
+  /** 已声明的包:来源字符串,或带按类型筛选的对象。内容由 clarook packages 安装。 */
+  packages?: PackageDeclaration[];
   /** fetch 工具的请求预算:超时、字节上限、重定向次数。 */
   fetch?: {
     timeoutMs?: number;
@@ -252,6 +254,10 @@ export type KernelConfig = {
     cacheTtlMs?: number;
   };
 };
+
+export type PackageDeclaration =
+  | string
+  | { source: string; extensions?: string[]; skills?: string[]; prompts?: string[] };
 
 export type SubagentsConfig = {
   /** 子的工具调用怎么过审:inherit(缺省)沿用父的;allow 不问;{ deny: [...] } 在父的基础上再收紧。 */

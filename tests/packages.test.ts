@@ -1,0 +1,252 @@
+// 包:来源与身份、清单与筛选是纯逻辑;安装、更新、移除与会话加载经真实命令和真实的 git、npm 走一遍。
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import * as http from "node:http";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  declaredResources,
+  parsePackageSource,
+  resolvePackages,
+  selectResources,
+} from "../cli/packages.js";
+import { testDirectory } from "./helpers/setup.js";
+
+const ROOT = join(import.meta.dirname, "..");
+const TSX = join(ROOT, "node_modules", "tsx", "dist", "cli.mjs");
+const MAIN = join(ROOT, "cli", "main.ts");
+const write = (path: string, text: string) => {
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, text);
+};
+
+let server: http.Server | undefined;
+afterEach(async () => {
+  server?.closeAllConnections();
+  await new Promise<void>((done) => (server ? server.close(() => done()) : done()));
+  server = undefined;
+});
+
+describe("packages", () => {
+  it("身份不随版本与 ref 变化;清单的 glob 与排除、声明里的筛选只收窄;未安装只留诊断", () => {
+    expect(parsePackageSource("npm:@scope/tools@1.2.3")).toMatchObject({
+      identity: "npm:@scope/tools",
+      pinned: true,
+    });
+    expect(parsePackageSource("npm:@scope/tools@^1")).toMatchObject({ pinned: false });
+    expect(parsePackageSource("npm:tools")).toMatchObject({ identity: "npm:tools", spec: "tools" });
+    expect(parsePackageSource("git:github.com/acme/tools@v2")).toEqual({
+      kind: "git",
+      identity: "git:https://github.com/acme/tools",
+      url: "https://github.com/acme/tools",
+      ref: "v2",
+    });
+    expect(parsePackageSource("git@github.com:acme/tools.git").identity).toBe(
+      "git:git@github.com:acme/tools",
+    );
+    expect(parsePackageSource("./tools", "/work")).toMatchObject({
+      kind: "local",
+      identity: "local:/work/tools",
+    });
+
+    const dir = testDirectory("packages-manifest-");
+    const conventional = join(dir, "conventional");
+    write(join(conventional, "extensions", "a.mjs"), "export default () => ({});");
+    write(join(conventional, "extensions", "nested", "index.js"), "export default () => ({});");
+    write(join(conventional, "extensions", "notes.md"), "not code");
+    write(join(conventional, "prompts", "review.md"), "Review $ARGUMENTS");
+    expect(declaredResources(conventional)).toEqual({
+      extensions: ["extensions/a.mjs", "extensions/nested/index.js"],
+      skills: [],
+      prompts: ["prompts"],
+    });
+
+    const explicit = join(dir, "explicit");
+    write(
+      join(explicit, "package.json"),
+      JSON.stringify({
+        name: "explicit",
+        clarook: { extensions: ["./src/*.mjs", "!src/legacy.mjs"], prompts: ["docs/**/*.md"] },
+      }),
+    );
+    for (const name of ["main.mjs", "legacy.mjs", "helper.txt"])
+      write(join(explicit, "src", name), "export default () => ({});");
+    write(join(explicit, "docs", "deep", "plan.md"), "Plan");
+    write(join(explicit, "extensions", "ignored.mjs"), "export default () => ({});");
+    expect(declaredResources(explicit)).toEqual({
+      extensions: ["src/main.mjs"],
+      skills: [],
+      prompts: ["docs/deep/plan.md"],
+    });
+
+    const all = ["a/one.md", "a/two.md", "b/three.md"];
+    expect(selectResources(all, undefined)).toEqual(all);
+    expect(selectResources(all, [])).toEqual([]);
+    expect(selectResources(all, ["a/*.md", "!a/two.md"])).toEqual(["a/one.md"]);
+    expect(selectResources(all, ["-b/three.md"])).toEqual(["a/one.md", "a/two.md"]);
+    expect(selectResources(all, ["b/*", "+a/one.md", "+not/declared.md"])).toEqual([
+      "a/one.md",
+      "b/three.md",
+    ]);
+
+    const resolved = resolvePackages(
+      [conventional, { source: explicit, prompts: [] }, conventional, "npm:never-installed"],
+      join(dir, "home"),
+    );
+    expect(resolved.packages.map(({ resources }) => resources)).toEqual([
+      {
+        extensions: [
+          join(conventional, "extensions", "a.mjs"),
+          join(conventional, "extensions", "nested", "index.js"),
+        ],
+        skills: [],
+        prompts: [join(conventional, "prompts")],
+      },
+      { extensions: [join(explicit, "src", "main.mjs")], skills: [], prompts: [] },
+    ]);
+    expect(resolved.diagnostics.map(({ message }) => message)).toEqual([
+      "Package npm:never-installed is not installed; run: clarook packages install npm:never-installed",
+    ]);
+  });
+
+  it("真实命令:本地、git 与 npm 来源安装后在会话里生效;固定 ref 不动,分支前进;移除后消失", async () => {
+    const dir = testDirectory("packages-cli-");
+    const home = join(dir, "home");
+    const config = join(dir, "config.json");
+    const work = join(dir, "work");
+    mkdirSync(work, { recursive: true });
+    const bodies: string[] = [];
+    server = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => {
+        raw += chunk;
+      });
+      req.on("end", () => {
+        bodies.push(raw);
+        const messages = (JSON.parse(raw) as { messages: { role: string; content: string }[] })
+          .messages;
+        const user = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: `got:${user}` }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+        );
+      });
+    });
+    await new Promise<void>((done) => server?.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as { port: number };
+    writeFileSync(
+      config,
+      JSON.stringify({
+        default: "m",
+        defaults: { extensionDiscovery: "off", prompt: { sections: [] } },
+        providers: {
+          p: {
+            protocol: "openai",
+            baseUrl: `http://127.0.0.1:${port}`,
+            apiKey: "k",
+            models: ["m"],
+          },
+        },
+      }),
+    );
+    // 假模型在本进程里,命令必须异步执行,否则它等不到应答。
+    const cli = (...args: string[]) =>
+      new Promise<{ code: number | null; out: string }>((done) => {
+        const child = spawn(process.execPath, [TSX, MAIN, ...args], {
+          cwd: work,
+          env: {
+            ...process.env,
+            CLAROOK_HOME: home,
+            CLAROOK_CONFIG: config,
+            CLAROOK_CREDENTIALS: join(dir, "absent"),
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let out = "";
+        child.stdout.on("data", (chunk) => {
+          out += chunk;
+        });
+        child.stderr.on("data", (chunk) => {
+          out += chunk;
+        });
+        child.on("close", (code) => done({ code, out }));
+      });
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], {
+        cwd,
+        encoding: "utf8",
+      });
+
+    // 本地包:模板与扩展一起来。扩展给普通输入加标记,证明它确实被加载执行。
+    const local = join(dir, "local-pack");
+    write(join(local, "prompts", "greet.md"), "Say hello to $ARGUMENTS\n");
+    write(
+      join(local, "extensions", "mark.mjs"),
+      `export default () => ({ onInput: ({ text }) => text.startsWith("/") ? undefined : { action: "transform", text: text + " [marked]" } });`,
+    );
+    expect(await cli("packages", "install", local)).toMatchObject({ code: 0 });
+
+    // git 包:本机仓库,先装在标签上。
+    const repo = join(dir, "repo");
+    mkdirSync(repo);
+    git(repo, "init", "--quiet", "--initial-branch=main");
+    write(join(repo, "prompts", "plan.md"), "Plan one: $ARGUMENTS\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "--quiet", "-m", "one");
+    git(repo, "tag", "v1");
+    expect(await cli("packages", "install", `git:${repo}@v1`)).toMatchObject({ code: 0 });
+
+    // npm 包:本机打出的 tarball,不经注册表。
+    const npmPack = join(dir, "npm-pack");
+    write(
+      join(npmPack, "package.json"),
+      JSON.stringify({ name: "fixture-pack", version: "1.0.0" }),
+    );
+    write(join(npmPack, "prompts", "ship.md"), "Ship it: $ARGUMENTS\n");
+    const tarball = join(
+      dir,
+      execFileSync("npm", ["pack", "--silent", "--pack-destination", dir], {
+        cwd: npmPack,
+        encoding: "utf8",
+      }).trim(),
+    );
+    expect(await cli("packages", "install", `npm:${tarball}`)).toMatchObject({ code: 0 });
+
+    const listed = (await cli("packages", "list")).out;
+    expect(listed).toContain(`${local}\n`);
+    expect(listed).toContain("extensions 1 · skills 0 · prompts 1");
+    expect(listed.match(/prompts 1/g)).toHaveLength(3);
+    expect((JSON.parse(readFileSync(config, "utf8")) as { packages: string[] }).packages).toEqual([
+      local,
+      `git:${repo}@v1`,
+      `npm:${tarball}`,
+    ]);
+
+    const once = async (prompt: string) => {
+      const result = await cli("once", prompt, "--json");
+      expect(result.code, result.out).toBe(0);
+      return bodies.at(-1) ?? "";
+    };
+    expect(await once("/greet world")).toContain("Say hello to world");
+    expect(await once("plain request")).toContain("plain request [marked]");
+    expect(await once("/plan the release")).toContain("Plan one: the release");
+    expect(await once("/ship today")).toContain("Ship it: today");
+
+    // 仓库前进后:固定在标签上的不动;改跟分支后前进到新内容。
+    write(join(repo, "prompts", "plan.md"), "Plan two: $ARGUMENTS\n");
+    git(repo, "commit", "--quiet", "-am", "two");
+    expect((await cli("packages", "update")).out).toContain(`git:${repo}@v1: unchanged`);
+    expect(await once("/plan again")).toContain("Plan one: again");
+    expect(await cli("packages", "install", `git:${repo}@main`)).toMatchObject({ code: 0 });
+    expect((await cli("packages", "update", `git:${repo}`)).out).toContain("updated");
+    expect(await once("/plan again")).toContain("Plan two: again");
+
+    // 移除:声明与已装内容一起消失,模板调用回到字面输入。
+    for (const source of [local, `git:${repo}`, `npm:${tarball}`])
+      expect(await cli("packages", "remove", source)).toMatchObject({ code: 0 });
+    expect((await cli("packages", "list")).out).toContain("No packages declared.");
+    expect(existsSync(local)).toBe(true);
+    expect(await once("/greet world")).toContain("/greet world");
+    expect((await cli("packages", "remove", local)).code).toBe(1);
+  }, 120000);
+});

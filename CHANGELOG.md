@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Packages: `clarook packages install|remove|list|update` installs extensions, skills and prompt templates as one unit from npm, git or a local directory.
 - `ctx.session` gains `setActiveTools`, `shutdown`, `getSettings` and `editMessage`. An extension can replace a reply as it ends while the journal keeps the original.
 - Extensions can change how assistant replies are displayed with `transformMarkdown`, without altering the journal.
 - Extensions can chain `onContext` handlers to transform each request's messages without changing the journal.

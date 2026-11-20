@@ -70,6 +70,7 @@ import {
   trustProjectMcp,
 } from "./mcp/trust.js";
 import { type ModelChoice, prepareChoice } from "./model-settings.js";
+import { resolvePackages } from "./packages.js";
 import {
   automaticSkills,
   DEFAULT_SECTION_ORDER,
@@ -79,7 +80,7 @@ import {
 } from "./prompt.js";
 import { ProviderRegistry } from "./provider-registry.js";
 import type { ResourceDiscovery } from "./resource-discovery.js";
-import { discoverExtensionResources } from "./resource-paths.js";
+import { discoverExtensionResources, extendResourceDiscovery } from "./resource-paths.js";
 import type { PreparedResourceInfo } from "./resources.js";
 import { type DirectoryIssue, prepareSessionDirectory } from "./session-directory.js";
 import { discoverTemplates } from "./templates.js";
@@ -164,9 +165,14 @@ export async function prepareSessionRuntime(options: {
     useProjectExtensions = decision === "trust";
     if (useProjectExtensions) trustProjectExtensions(extensionReview);
   }
+  // 已安装的包是用户明确声明的;它的扩展入口排在其余候选之后,同一文件不重复导入。
+  const packaged = resolvePackages(boot.config.packages);
   const selectedExtensions = extensions.items.filter(
     (candidate) => useProjectExtensions || candidate.source !== "project",
   );
+  for (const path of packaged.packages.flatMap(({ resources }) => resources.extensions))
+    if (!selectedExtensions.some((candidate) => candidate.path === path))
+      selectedExtensions.push({ path, source: "package" });
   if (
     extensionReview &&
     useProjectExtensions &&
@@ -222,6 +228,25 @@ export async function prepareSessionRuntime(options: {
         ...(args.skillsSources && { sources: args.skillsSources }),
       });
     const templates = discoverTemplates(cwd);
+    // 包的技能与模板并入同一份发现结果,重名仍以先发现的为准。
+    const withPackages = extendResourceDiscovery(
+      { skills, templates },
+      packaged.packages.map(({ source, resources }) => ({
+        source,
+        skillPaths: resources.skills,
+        promptPaths: resources.prompts,
+      })),
+      cwd,
+    );
+    skills.items.splice(0, skills.items.length, ...withPackages.skills.items);
+    skills.diagnostics.splice(0, skills.diagnostics.length, ...withPackages.skills.diagnostics);
+    templates.items.splice(0, templates.items.length, ...withPackages.templates.items);
+    templates.diagnostics.splice(
+      0,
+      templates.diagnostics.length,
+      ...withPackages.templates.diagnostics,
+      ...packaged.diagnostics,
+    );
     let refreshProvider = (_name: string) => {};
     const registry = new ProviderRegistry(boot, (name) => refreshProvider(name));
     // 工厂先登记能力再选择模型;不绑定Agent,也不提前发启动事件。

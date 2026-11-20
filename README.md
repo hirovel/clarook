@@ -407,6 +407,35 @@ Existing resources keep their current precedence. Extensions fill missing names 
 
 A new session may complete its unedited Skills section once, using an ordinary context-edit record and without rereading other instructions. The first model request sees the completed system. Edited systems, restored sessions and `/reload` keep their saved instructions; new resources remain available through slash commands and inspection. Tool-loading mode refreshes the actual skill tool, preserving current description edits. Child tasks keep their dispatch-time catalogue and original permissions instead of running another discovery callback.
 
+### Install packages
+
+A package bundles extensions, skills and prompt templates so they can be installed, updated and removed as one unit.
+
+```bash
+clarook packages install npm:@example/tools@1.0.0
+clarook packages install git:github.com/example/tools@v1
+clarook packages install ./local-package
+clarook packages list
+clarook packages update
+clarook packages remove npm:@example/tools
+```
+
+Installed packages are declared in `packages` in your config and load at the next session start. A package is an ordinary directory or npm package. Without a manifest, Clarook loads `extensions/` (code files and `name/index.*`), `skills/` and `prompts/`. To choose other paths, add a `clarook` key to `package.json`; entries are relative to the package root and accept `*`, `**`, `?` and `!exclusions`:
+
+```json
+{ "name": "my-tools", "clarook": { "extensions": ["./src/extension.mjs"], "prompts": ["./docs/prompts/*.md"] } }
+```
+
+To load only part of a package, use the object form in config. Omit a type to load all of it, use `[]` for none, patterns to keep matches, `!pattern` to exclude, and `+path` or `-path` for one exact path. Filters only narrow what the package declares.
+
+```json
+{ "packages": [{ "source": "npm:@example/tools", "skills": [], "prompts": ["prompts/review.md"] }] }
+```
+
+A package is identified by its npm name, its git address without the ref, or its absolute local path, so the same package is not loaded twice. Exact npm versions and git tags or commits are pinned: `update` leaves them alone and moves only branches and version ranges. Local packages are used in place, not copied.
+
+Packages can run extension code; review one before installing it. npm installs run with `--ignore-scripts`, so package code runs only when loaded as an extension. Clarook never downloads at startup: a declared package that is not installed is skipped with a message naming the install command. Packages are declared per user; project-level declarations and themes are not supported yet.
+
 ### Work and resume
 
 Built-in tools read, write and edit files, run commands, search file contents and paths, and fetch pages. The agent continues through tool calls until the model finishes. In fullscreen mode, PgUp/PgDn pages through the transcript; Shift+PgUp/PgDn selects a request, and Enter folds or expands it when the input is empty. Esc closes a view or returns to live output before interrupting a running turn. `/session` creates, resumes, navigates and copies sessions. Type in the resume list to search all saved sessions by their original user/assistant text, display name, model, directory or path. History, API bodies and original tool output are stored locally.
