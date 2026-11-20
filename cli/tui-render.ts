@@ -104,12 +104,17 @@ function resultText(ctx: TuiContext, r: ResultRecord, customBody?: readonly stri
 export class ReplyMarkdown implements Component {
   private readonly md: Markdown;
 
-  constructor(text = "") {
-    this.md = new Markdown(plainDisplayText(text), 0, 0, markdownTheme, { color: c.ink });
+  constructor(
+    text = "",
+    private readonly transform: (text: string) => string = (value) => value,
+  ) {
+    this.md = new Markdown(plainDisplayText(transform(text)), 0, 0, markdownTheme, {
+      color: c.ink,
+    });
   }
 
   setText(text: string): void {
-    this.md.setText(plainDisplayText(text));
+    this.md.setText(plainDisplayText(this.transform(text)));
   }
 
   invalidate(): void {
@@ -218,7 +223,7 @@ export function streamUpdate(ctx: TuiContext, update: GenerationUpdate): void {
 function streamDelta(ctx: TuiContext, d: string): void {
   const v = ctx.view;
   if (!v.streaming) {
-    v.streaming = new ReplyMarkdown();
+    v.streaming = new ReplyMarkdown("", ctx.deps.markdownTransform);
     ctx.transcript.addChild(v.streaming);
     v.streamBuffer = d;
     flushStream(ctx);
@@ -563,7 +568,7 @@ function finishStream(
     v.streaming = undefined;
     v.streamBuffer = "";
   } else if (e.text) {
-    transcript.addChild(new ReplyMarkdown(e.text));
+    transcript.addChild(new ReplyMarkdown(e.text, ctx.deps.markdownTransform));
   }
 }
 

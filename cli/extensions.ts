@@ -629,6 +629,11 @@ export type Extension = {
   onProviderResponse?: (response: ProviderResponseInfo) => void;
   /** 观察生成中的文字、思考与工具参数增量;与宿主收到的相同。 */
   onStream?: (update: GenerationUpdate) => void;
+  /** 助手回答交给 Markdown 渲染前的显示变换;不改日志与模型看到的内容。 */
+  transformMarkdown?: (
+    text: string,
+    context: Readonly<{ surface: "assistant" }>,
+  ) => string | undefined;
   /** 每次主请求准备时同步变换将要发出的消息(含系统消息);只影响请求,不改日志。 */
   onContext?: (
     messages: Message[],
@@ -662,6 +667,7 @@ export async function loadExtensions(
     | "onProviderResponse"
     | "onStream"
     | "onContext"
+    | "transformMarkdown"
   > & {
     host: ExtensionHost;
     extensionFlags: LoadedExtensionFlag[];
@@ -672,6 +678,7 @@ export async function loadExtensions(
     entryRenderers: Record<string, EntryRenderer>;
     inputHandlers: LoadedInputHandler[];
     userShellHandlers: LoadedUserShellHandler[];
+    markdownTransform?: (text: string) => string;
     beforeOperationHandlers: LoadedBeforeOperationHandler[];
     commands: ExtensionCommand[];
     toolRenderers: ToolRenderers;
@@ -690,6 +697,7 @@ export async function loadExtensions(
   const observers: ((response: ProviderResponseInfo) => void)[] = [];
   const streams: ((update: GenerationUpdate) => void)[] = [];
   const contexts: { source: string; handler: NonNullable<Extension["onContext"]> }[] = [];
+  const markdown: NonNullable<Extension["transformMarkdown"]>[] = [];
   const merged: Extension & {
     host: ExtensionHost;
     extensionFlags: LoadedExtensionFlag[];
@@ -700,6 +708,7 @@ export async function loadExtensions(
     entryRenderers: Record<string, EntryRenderer>;
     inputHandlers: LoadedInputHandler[];
     userShellHandlers: LoadedUserShellHandler[];
+    markdownTransform?: (text: string) => string;
     beforeOperationHandlers: LoadedBeforeOperationHandler[];
     commands: ExtensionCommand[];
     toolRenderers: Record<string, ToolRenderers[string]>;
@@ -788,6 +797,7 @@ export async function loadExtensions(
       if (ext.onProviderResponse) observers.push(ext.onProviderResponse);
       if (ext.onStream) streams.push(ext.onStream);
       if (ext.onContext) contexts.push({ source: p, handler: ext.onContext });
+      if (ext.transformMarkdown) markdown.push(ext.transformMarkdown);
       if (ext.onBeforeOperation)
         merged.beforeOperationHandlers.push({ source: p, handler: ext.onBeforeOperation });
       if (ext.onEvent) cleanup.push(ctx.log.subscribe(ext.onEvent));
@@ -811,6 +821,17 @@ export async function loadExtensions(
           }
           return { headers, body };
         },
+      };
+    if (markdown.length)
+      merged.markdownTransform = (text) => {
+        for (const transform of markdown) {
+          try {
+            text = transform(text, Object.freeze({ surface: "assistant" })) ?? text;
+          } catch {
+            // 显示变换出错时保留上一步的结果。
+          }
+        }
+        return text;
       };
     if (contexts.length) {
       // 同步链:请求准备与预算判断消费同一份结果,中间不能等待。

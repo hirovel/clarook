@@ -239,6 +239,8 @@ export type TuiAppDeps = {
   bindAgent?: (agent: Agent) => void;
   /** 当前root资源的工具呈现;子任务继续使用其默认transcript。 */
   toolRenderers?: ToolRenderers;
+  /** 助手回答渲染前的显示变换;只影响显示。 */
+  markdownTransform?: (text: string) => string;
   /** 技能:/名 参数 触发;/inspect skills 列出。 */
   skills?: Skill[];
   /** 独立会话副本的保存目录。 */

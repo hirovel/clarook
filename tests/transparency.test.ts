@@ -1020,6 +1020,15 @@ describe("wire 层与实际发送一致", () => {
     const originalMessages = JSON.stringify(messages);
     const display = new ReplyMarkdown(assistantInput).render(80).join("\n");
     expect(display).not.toContain("\x1b[2J");
+    // 扩展的显示变换先于控制字符清理:变换后的正文上屏,它带出的终端控制序列不上屏。
+    const linked = new ReplyMarkdown("see TICKET-7", (text) =>
+      text.replace("TICKET-7", "TICKET-7 (tracked)\x1b[2J"),
+    );
+    expect(linked.render(80).join("\n")).toContain("TICKET-7 (tracked)");
+    linked.setText("TICKET-7 again");
+    const relinked = linked.render(80).join("\n");
+    expect(relinked).toContain("TICKET-7 (tracked)");
+    expect(relinked).not.toContain("\x1b[2J");
     resultLines(
       { name: "echo", content: toolInput, isError: false },
       { folded: false, head: 10, view: "all" },

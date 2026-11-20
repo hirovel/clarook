@@ -897,6 +897,7 @@ export async function prepareSessionRuntime(options: {
           messageRenderers: ext.messageRenderers,
           entryRenderers: ext.entryRenderers,
           toolRenderers: ext.toolRenderers,
+          markdownTransform: ext.markdownTransform,
           dispose,
         };
       } catch (error) {
@@ -1180,6 +1181,7 @@ export async function prepareSessionRuntime(options: {
         messageRenderers: root.messageRenderers,
         entryRenderers: root.entryRenderers,
         toolRenderers: root.toolRenderers,
+        markdownTransform: root.markdownTransform,
         templates,
         resources: resourceInfo,
         toolPrompts,

@@ -916,6 +916,7 @@ describe("会话复制与扩展模块", () => {
         '    command.log.append({ type: "ext/event", at: "", source: "command-fixture", kind: "command", payload: { args, cwd: command.cwd, hasUI: command.hasUI, frozen: Object.isFrozen(command.ui), select: (await command.ui.select("Pick", ["one"])) ?? "cancel", confirm: await command.ui.confirm("Confirm", "Continue?"), input: (await command.ui.input("Input", "hint")) ?? "cancel", reload: await command.reload().then(() => "ok", (error) => error.message), fresh: await command.newSession().then((result) => result, (error) => error.message) } });',
         "  } }],",
         '  slots: { execution: "parallel" },',
+        '  transformMarkdown: (text) => text.replace("draft", "final"),',
         "  onEvent: (e) => { globalThis.__seen = (globalThis.__seen ?? 0) + 1; },",
         "  dispose: () => { globalThis.__released = (globalThis.__released ?? 0) + 1; ctx.log.append({ type: 'ext/event', at: '', source: 'cleanup-fixture', kind: 'release', payload: {} }); },",
         "});",
@@ -923,7 +924,7 @@ describe("会话复制与扩展模块", () => {
     );
     writeFileSync(
       join(dir, "last.mjs"),
-      'export const rendererProbe = { calls: 0 };\nexport const toolRenderers = { hello() { rendererProbe.calls++; return ["last"]; } };\nexport default (ctx) => ({ toolRenderers, dispose() { ctx.log.append({ type: "ext/event", at: "", source: "cleanup-fixture", kind: "release", payload: {} }); } });',
+      'export const rendererProbe = { calls: 0 };\nexport const toolRenderers = { hello() { rendererProbe.calls++; return ["last"]; } };\nexport default (ctx) => ({ toolRenderers, transformMarkdown() { throw new Error("broken"); }, dispose() { ctx.log.append({ type: "ext/event", at: "", source: "cleanup-fixture", kind: "release", payload: {} }); } });',
     );
     const firstModule = (await import(pathToFileURL(file).href)) as {
       rendererProbe: { calls: number };
@@ -949,6 +950,8 @@ describe("会话复制与扩展模块", () => {
       ),
     ).toBe(`hi ${dir}`);
     expect(ext.slots?.execution).toBe("parallel");
+    // 显示变换按装载顺序串联;出错的那个被跳过。
+    expect(ext.markdownTransform?.("a draft")).toBe("a final");
     expect(ext.commands?.[0]?.source).toBe(join(dir, "ext.mjs"));
     const eventsBeforeCommand = log.events.length;
     await ext.commands?.[0]?.handler("a  b\n c @file !shell", commandContext({ cwd: dir, log }));

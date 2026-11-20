@@ -342,6 +342,7 @@ export async function startTuiSession(options: {
                 messageRenderers: runtime.messageRenderers,
                 entryRenderers: runtime.entryRenderers,
                 toolRenderers: runtime.toolRenderers,
+                ...(runtime.markdownTransform && { markdownTransform: runtime.markdownTransform }),
                 toolPrompts: runtime.toolPrompts,
                 ...(runtime.memory && { memory: runtime.memory }),
                 ...(choice.unavailable && { unavailable: choice.unavailable }),

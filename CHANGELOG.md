@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Extensions can change how assistant replies are displayed with `transformMarkdown`, without altering the journal.
 - Extensions can chain `onContext` handlers to transform each request's messages without changing the journal.
 - Extensions can observe generation deltas with `onStream`.
 - Extensions can rewrite provider requests with `onProviderRequest` and observe responses with `onProviderResponse`. Credential headers stay out of reach, and recordings show the body actually sent.
