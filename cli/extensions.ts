@@ -7,7 +7,12 @@ export type { ExtensionUI } from "./extension-ui-types.js";
 import { type AgentEvent, now } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
 import type { TurnDeps, TurnOutcome } from "../src/loop.js";
-import type { EffortLevel, ProviderRequestRewrite, ProviderResponseInfo } from "../src/provider.js";
+import type {
+  EffortLevel,
+  GenerationUpdate,
+  ProviderRequestRewrite,
+  ProviderResponseInfo,
+} from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { Tool } from "../src/tools.js";
 import { parseCommonArgs, UnknownOptionError } from "./args.js";
@@ -621,6 +626,8 @@ export type Extension = {
   onProviderRequest?: ProviderRequestRewrite;
   /** 收到响应头后观察 url、状态码与响应头。 */
   onProviderResponse?: (response: ProviderResponseInfo) => void;
+  /** 观察生成中的文字、思考与工具参数增量;与宿主收到的相同。 */
+  onStream?: (update: GenerationUpdate) => void;
   onBeforeOperation?: BeforeOperationHandler;
   /** 释放此工厂实例持有的资源;共享资源由扩展自己管理其引用。 */
   dispose?: () => void | Promise<void>;
@@ -647,6 +654,7 @@ export async function loadExtensions(
     | "onBeforeOperation"
     | "onProviderRequest"
     | "onProviderResponse"
+    | "onStream"
   > & {
     host: ExtensionHost;
     extensionFlags: LoadedExtensionFlag[];
@@ -673,6 +681,7 @@ export async function loadExtensions(
   const host = new ExtensionHost(ctx, values, options.actions);
   const rewrites: { source: string; handler: ProviderRequestRewrite }[] = [];
   const observers: ((response: ProviderResponseInfo) => void)[] = [];
+  const streams: ((update: GenerationUpdate) => void)[] = [];
   const merged: Extension & {
     host: ExtensionHost;
     extensionFlags: LoadedExtensionFlag[];
@@ -769,6 +778,7 @@ export async function loadExtensions(
       if (ext.onUserShell) merged.userShellHandlers.push({ source: p, handler: ext.onUserShell });
       if (ext.onProviderRequest) rewrites.push({ source: p, handler: ext.onProviderRequest });
       if (ext.onProviderResponse) observers.push(ext.onProviderResponse);
+      if (ext.onStream) streams.push(ext.onStream);
       if (ext.onBeforeOperation)
         merged.beforeOperationHandlers.push({ source: p, handler: ext.onBeforeOperation });
       if (ext.onEvent) cleanup.push(ctx.log.subscribe(ext.onEvent));
@@ -791,6 +801,19 @@ export async function loadExtensions(
             if (next?.body !== undefined) body = next.body;
           }
           return { headers, body };
+        },
+      };
+    if (streams.length)
+      merged.slots = {
+        ...merged.slots,
+        stream(update) {
+          for (const observe of streams) {
+            try {
+              observe(update);
+            } catch {
+              // 观察者自己的错误不属于这次生成。
+            }
+          }
         },
       };
     if (observers.length)

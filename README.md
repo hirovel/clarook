@@ -289,6 +289,8 @@ Return `onUserShell({ command, cwd, excludeFromContext }, { signal })` to take o
 
 Return `onProviderRequest({ url, headers, body }, signal)` to rewrite every provider request before it is sent: ordinary turns, summaries and native compaction, for all three protocols. Return the `headers` and/or parsed `body` to use; handlers run in load order and each sees the previous result. Credential headers such as `authorization` and `x-api-key` are not passed to the handler and cannot be replaced; register a provider to use different credentials. The inspector and recordings show the rewritten body, the one actually sent. If a handler throws, the request fails and is not sent or retried. `onProviderResponse({ url, status, headers })` observes each response as its headers arrive.
 
+Return `onStream(update)` to observe generation as it happens: `attempt/start`, `attempt/end`, `text/delta`, `reasoning/delta`, and `tool/start`, `tool/delta`, `tool/end` for tool arguments. These are the same updates the host receives. Committed results still arrive through `onEvent`. A model reply cannot be replaced as it ends; use a context edit, which keeps the original in the journal.
+
 A tool's `execute(args, ctx)` can call another tool with `ctx.invokeTool(name, args, signal?)`. The nested call goes through the same validation, approval and recording as a call from the model, and is attributed to the calling tool.
 
 ```js

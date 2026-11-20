@@ -112,10 +112,11 @@ describe("真实入口(子进程)", () => {
     const extension = join(tmp, "local.mjs");
     writeFileSync(
       extension,
-      `console.log("RPC extension diagnostic"); export default (host) => ({
+      `console.log("RPC extension diagnostic"); let deltas = 0; export default (host) => ({
       onInput(event) {
         if (event.source === "rpc" && event.text === "local\u2028处理") return {action:"handled"};
       },
+      onStream(update) { if (update.type === "text/delta") deltas++; },
       onProviderRequest({ headers, body }) {
         return { headers: { ...headers, "x-fixture-extension": "seen" }, body: { ...body, fixture_note: "rewritten" } };
       },
@@ -140,6 +141,8 @@ describe("真实入口(子进程)", () => {
           commands: session.getCommands().map((command) => command.name) }));
       } }, { name: "say", description: "Speak for the user", handler(args) {
         host.session.sendUserMessage(args);
+      } }, { name: "heard", description: "Report stream deltas", handler(_args, ctx) {
+        ctx.ui.setStatus("heard", String(deltas));
       } }, { name: "fresh", description: "Start over", async handler(_args, ctx) {
         await ctx.newSession();
       } }],
@@ -265,7 +268,7 @@ describe("真实入口(子进程)", () => {
         model: { provider: "test", id: "local" },
         idle: true,
         read: true,
-        commands: ["ask", "say", "fresh", "wait"],
+        commands: ["ask", "say", "heard", "fresh", "wait"],
       });
       answer(unanswered.id, { value: "too late" });
       await expect(response("ask")).resolves.toMatchObject({ data: { disposition: "handled" } });
@@ -349,6 +352,15 @@ describe("真实入口(子进程)", () => {
       await readUntil((r) => r.type === "stream" && r.update?.type === "text/delta");
       send("stop-said", "abort");
       await response("stop-said");
+      // 扩展收到的生成增量与宿主相同。
+      send("heard", "prompt", { message: "/heard" });
+      expect(
+        Number(
+          (await readUntil((r) => r.type === "extension_ui_request" && r.method === "setStatus"))
+            .statusText,
+        ),
+      ).toBeGreaterThan(0);
+      await response("heard");
 
       // 位置就是日志下标;用户 shell 的回执与 user/shell 事实是同一份结果。
       send("fork", "get_fork_messages");
@@ -372,6 +384,7 @@ describe("真实入口(子进程)", () => {
         commands: [
           { name: "ask", source: "extension" },
           { name: "say", source: "extension" },
+          { name: "heard", source: "extension" },
           { name: "fresh", source: "extension" },
           { name: "wait", source: "prompt" },
         ],

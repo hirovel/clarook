@@ -290,6 +290,8 @@ export default (ctx) => {
 
 返回 `onProviderRequest({ url, headers, body }, signal)` 可在每次供应商请求发出前改写它：普通回合、摘要和原生压缩，三种协议都经过。返回要使用的 `headers` 和（或）已解析的 `body`；处理器按加载顺序执行，后一个看到前一个的结果。`authorization`、`x-api-key` 等凭据头不会交给处理器，也不能被替换；要换凭据请注册供应商。检视器与录制显示的是改写后的正文，也就是实际发出的内容。处理器抛错时请求失败，不发出也不重试。`onProviderResponse({ url, status, headers })` 在响应头到达时观察每次响应。
 
+返回 `onStream(update)` 可观察生成过程：`attempt/start`、`attempt/end`、`text/delta`、`reasoning/delta`，以及工具参数的 `tool/start`、`tool/delta`、`tool/end`。这些与宿主收到的更新相同。已提交的结果仍经 `onEvent` 送达。模型回答在结束时不能被替换；需要时请用上下文编辑，它会在日志里保留原文。
+
 工具的 `execute(args, ctx)` 可以用 `ctx.invokeTool(name, args, signal?)` 调用另一个工具。嵌套调用与模型发起的调用走同一套校验、审批和记录，并归属到发起它的工具调用。
 
 ```js
