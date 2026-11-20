@@ -347,6 +347,8 @@ export default () => ({
 
 `ctx.session` 读取并控制当前会话。`isIdle()`、`hasPendingMessages()`、`signal()`、`getModel()`、`getThinkingLevel()`、`getSessionName()`、`getActiveTools()`、`getAllTools()`、`getCommands()`、`getSystemPrompt()`、`getContextUsage()` 读取已有状态。`waitForIdle()` 在工作结束时完成，`abort()` 中断当前工作，`compact(instructions?)` 在空闲时执行一次手动压缩。`setModel(provider, id)`（仅根会话，且需空闲）、`setThinkingLevel(level)`、`setSessionName(name)`、`setLabel(position, label)` 留下与终端界面相同的日志记录，可用 `onEvent` 观察。`sendUserMessage(text, { deliverAs? })` 代用户发言：运行中进入队列，必须给出 `deliverAs: "steer"` 或 `"followUp"`；空闲时按 `triggerTurn` 的同一规则开始一轮。日志会记下是哪个扩展发送的。文本按字面发送，不展开模板或技能。扩展所属会话结束后这些调用会抛错。
 
+命令处理器拿到的是该扩展自己的 context，另加会话控制：`newSession()`、`switchSession(file)`、`fork(position)`（取用户消息的位置，新会话包含它之前的路线）、`navigateTree(position, { summarize? })` 和 `reload()`。除 `reload()` 外都以 `{ cancelled }` 完成。它们走宿主自己的切换入口，扩展否决与忙闲检查照常生效。`reload()` 仅终端界面可用。切换成功后旧会话的扩展实例已释放，不要再使用旧 context。
+
 中断先设置本轮取消信号，再通知待发送输入或事件的观察者。对同一停止中任务重入中断会直接返回，取消期间加入的输入保持暂停。
 
 上下文管理提供两条文字摘要流程。**Structured summary**（`summary`，内置默认）移植 pi `7d073328` 的摘要核心：按合法消息边界保留近期内容，区分首次与更新提示；长任务中途切分时最多请求两次，首次用户消息也可被摘要。默认保留约 20,000 个近期 token、预留 16,384 个上下文 token，并沿用供应商输出上限。**Model summary**（`llm`）继续可选，使用一次请求并保留首次用户消息。在 `/settings` 选择 **Structured summary** 组合，可一起应用全部设置。显式参数、已保存设置和恢复会话的选择仍优先于内置默认。内置协议使用 `checkpoint` 模板，旧 `pi` 模板标识直接报错；自定义 `.md` 模板会替换历史与任务前半段的摘要指令。

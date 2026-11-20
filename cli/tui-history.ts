@@ -1,12 +1,13 @@
 import type { AgentEvent } from "../src/events.js";
-import { history, setHistoryLabel } from "../src/history.js";
+import { forkPoint, history, setHistoryLabel } from "../src/history.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { SessionCopy } from "../src/session-copy.js";
 import { contentText } from "../src/tool-result.js";
+import type { ExtensionSessionControl } from "./extensions.js";
 import { textReview } from "./session-view.js";
 import { copySession, SESSIONS_DIR } from "./sessions.js";
 import { c } from "./theme.js";
-import type { TuiContext } from "./tui-context.js";
+import type { SessionTarget, TuiContext } from "./tui-context.js";
 import { plainDisplayText } from "./tui-format.js";
 import { choose, title } from "./tui-menu.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
@@ -46,7 +47,7 @@ async function navigateRoute(
   action: "select" | "summarize",
   position: number,
   validate = routeValidator(ctx),
-): Promise<void> {
+): Promise<"accepted" | "vetoed" | "cancelled"> {
   const log = ctx.log;
   const result = await ctx.work.navigate(
     action,
@@ -64,10 +65,44 @@ async function navigateRoute(
     if (log.recording?.error)
       ctx.note(c.zhu(`History selected; saving failed: ${log.recording.error}`));
   }
+  return result.status;
+}
+
+/** 扩展命令的会话控制:全部接到界面自己的切换、导航与提取入口。 */
+export function extensionSessionControl(ctx: TuiContext): ExtensionSessionControl {
+  // 切换成功后原视图失活;仍然活动说明被否决、取消或准备失败后保留了原会话。
+  const replaced = async (target: SessionTarget) => {
+    if (!ctx.deps.switchSession)
+      throw new Error("Session switching is not available in this host.");
+    await ctx.deps.switchSession(target);
+    return { cancelled: ctx.active() };
+  };
+  return {
+    newSession: () => replaced({ kind: "new", source: "current" }),
+    switchSession: (file) => replaced({ kind: "resume", file, source: "history" }),
+    async fork(position) {
+      const file = await saveSessionCopy(ctx, {
+        kind: "route",
+        position: forkPoint(ctx.log.events, position).before,
+      });
+      return file ? replaced({ kind: "resume", file, source: "history" }) : { cancelled: true };
+    },
+    navigateTree: async (position, options) => ({
+      cancelled:
+        (await navigateRoute(ctx, options?.summarize ? "summarize" : "select", position)) !==
+        "accepted",
+    }),
+    async reload() {
+      await replaced({ kind: "reload" });
+    },
+  };
 }
 
 /** 复制只发布一个新文件;当前会话、草稿与运行资源不切换。 */
-export async function saveSessionCopy(ctx: TuiContext, scope: SessionCopy): Promise<void> {
+export async function saveSessionCopy(
+  ctx: TuiContext,
+  scope: SessionCopy,
+): Promise<string | undefined> {
   if (!ctx.active()) throw new Error("This session view is no longer active.");
   if (ctx.work.busy) throw new Error("Cannot copy active work; wait or press Esc first.");
   const log = ctx.log;
@@ -98,7 +133,7 @@ export async function saveSessionCopy(ctx: TuiContext, scope: SessionCopy): Prom
   if (checked.status !== "accepted") {
     if (checked.status === "vetoed")
       ctx.note(c.soft(`Session operation vetoed by ${checked.source}.`));
-    return;
+    return undefined;
   }
   const copied = await checked.value;
   ctx.note(
@@ -107,6 +142,7 @@ export async function saveSessionCopy(ctx: TuiContext, scope: SessionCopy): Prom
     ),
   );
   ctx.note(c.faint(`  Current session unchanged. Resume with: clarook --resume ${copied.file}`));
+  return copied.file;
 }
 
 function positionText(event: AgentEvent): string {

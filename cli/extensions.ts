@@ -143,7 +143,19 @@ export type ExtensionContext = Pick<
   readonly ui: ExtensionUI;
   getFlag(name: string): boolean | string | undefined;
 };
-export type ExtensionCommandContext = ExtensionContext;
+/** 会话替换与历史导航。成功替换后旧会话的扩展实例已释放,本上下文随之失效。 */
+export type ExtensionSessionControl = {
+  newSession(): Promise<{ cancelled: boolean }>;
+  switchSession(file: string): Promise<{ cancelled: boolean }>;
+  /** position 取用户消息的位置;新会话含它之前的路线。 */
+  fork(position: number): Promise<{ cancelled: boolean }>;
+  navigateTree(
+    position: number,
+    options?: { summarize?: boolean },
+  ): Promise<{ cancelled: boolean }>;
+  reload(): Promise<void>;
+};
+export type ExtensionCommandContext = ExtensionContext & ExtensionSessionControl;
 
 export type ResourcesDiscoverEvent = Readonly<{
   type: "resources_discover";
@@ -438,46 +450,56 @@ export type ExtensionCommand = {
 };
 
 /** UI 只属于本次显式命令调用;工厂与其他扩展回调不绑定宿主。 */
+const CONTROL_METHODS = [
+  "newSession",
+  "switchSession",
+  "fork",
+  "navigateTree",
+  "reload",
+] as const satisfies readonly (keyof ExtensionSessionControl)[];
+
+/** 宿主没有的会话控制明确拒绝,不静默成功。 */
+function sessionControl(given?: Partial<ExtensionSessionControl>): ExtensionSessionControl {
+  return Object.fromEntries(
+    CONTROL_METHODS.map((key) => [
+      key,
+      given?.[key] ??
+        (async () => {
+          throw new Error(`${key} is not available in this host.`);
+        }),
+    ]),
+  ) as ExtensionSessionControl;
+}
+
+/**
+ * 宿主调用命令时交入的上下文。装载器只取其中的会话控制,其余动作与界面沿用该扩展自己的上下文;
+ * 未经装载器的直接调用得到的是这里的精简版。
+ */
 export function commandContext(
   ctx: { cwd: string; log: EventLog },
   ui?: ExtensionUI,
+  control?: Partial<ExtensionSessionControl>,
 ): ExtensionCommandContext {
+  const refuse = (what: string) => () => {
+    throw new Error(`${what} requires a session host`);
+  };
   return {
     cwd: ctx.cwd,
     log: ctx.log,
     hasUI: ui !== undefined,
     ui: ui ?? noUI,
     getFlag: () => undefined,
-    session: sessionFacade(() => {
-      throw new Error("Session state requires a session host");
-    }),
-    sendMessage() {
-      throw new Error("Extension messages require a session host");
-    },
-    appendEntry() {
-      throw new Error("Extension entries require a session host");
-    },
-    registerProvider() {
-      throw new Error("Provider registration requires a session host");
-    },
-    unregisterProvider() {
-      throw new Error("Provider registration requires a session host");
-    },
-    registerVirtualModel() {
-      throw new Error("Virtual model registration requires a session host");
-    },
-    unregisterVirtualModel() {
-      throw new Error("Virtual model registration requires a session host");
-    },
-    registerMcpServer() {
-      throw new Error("MCP registration requires a session host");
-    },
-    unregisterMcpServer() {
-      throw new Error("MCP registration requires a session host");
-    },
-    getMcpServers() {
-      throw new Error("MCP registration requires a session host");
-    },
+    session: sessionFacade(refuse("Session state")),
+    sendMessage: refuse("Extension messages"),
+    appendEntry: refuse("Extension entries"),
+    registerProvider: refuse("Provider registration"),
+    unregisterProvider: refuse("Provider registration"),
+    registerVirtualModel: refuse("Virtual model registration"),
+    unregisterVirtualModel: refuse("Virtual model registration"),
+    registerMcpServer: refuse("MCP registration"),
+    unregisterMcpServer: refuse("MCP registration"),
+    getMcpServers: refuse("MCP registration"),
+    ...sessionControl(control),
   };
 }
 
@@ -644,7 +666,9 @@ export async function loadExtensions(
         ...(ext.commands ?? []).map((command) => ({
           ...command,
           source: p,
-          handler: (args: string) => command.handler(args, context),
+          // 会话控制来自本次调用的宿主;其余沿用扩展自己的上下文。
+          handler: (args: string, invoked?: Partial<ExtensionSessionControl>) =>
+            command.handler(args, { ...context, ...sessionControl(invoked) }),
         })),
       );
       merged.shortcuts.push(

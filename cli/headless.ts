@@ -4,7 +4,7 @@ import { Agent } from "../src/agent.js";
 import { policyApprove } from "../src/approval.js";
 import { usageTotals } from "../src/cost.js";
 import { type AgentEvent, now } from "../src/events.js";
-import { history } from "../src/history.js";
+import { forkPoint, history } from "../src/history.js";
 import type { CompactionConfig, TurnOutcome } from "../src/loop.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { SessionLogOwner } from "../src/session-log-owner.js";
@@ -622,9 +622,26 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
             agent.allowExtensionWork();
             const host = remoteUI.bind();
             try {
+              const replaced = async (target: Parameters<typeof replaceSession>[0]) => ({
+                cancelled: !(await replaceSession(target)),
+              });
               await command.entry.extension.handler(
                 command.arg,
-                commandContext({ cwd: runtime.cwd, log }, host.ui),
+                commandContext({ cwd: runtime.cwd, log }, host.ui, {
+                  newSession: () => replaced({ kind: "new" }),
+                  switchSession: (file) => replaced({ kind: "resume", file }),
+                  fork: (position) =>
+                    replaced({ kind: "copy", position: forkPoint(log.events, position).before }),
+                  async navigateTree(position, options) {
+                    const result = await current().navigate(
+                      options?.summarize ? "summarize" : "select",
+                      position,
+                      log,
+                      { file: resolve(sessionFile), cwd: runtime.cwd },
+                    );
+                    return { cancelled: result.status !== "accepted" };
+                  },
+                }),
               );
             } finally {
               host.dispose();

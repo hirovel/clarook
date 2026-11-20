@@ -61,7 +61,12 @@ import {
   rewindCommand,
 } from "./tui-edit.js";
 import { pct, plainDisplayText } from "./tui-format.js";
-import { openHistoryTree, saveSessionCopy, selectRoute } from "./tui-history.js";
+import {
+  extensionSessionControl,
+  openHistoryTree,
+  saveSessionCopy,
+  selectRoute,
+} from "./tui-history.js";
 import { LoginDialog, modelUseRows, type PickRow, SAVE_MODEL_DEFAULT } from "./tui-login.js";
 import { choose, confirm, HINT, inputLine, title, valueRows } from "./tui-menu.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
@@ -2063,7 +2068,10 @@ async function dispatch(
     ctx.agent.allowExtensionWork();
     const host = commandUI(ctx);
     try {
-      await entry.extension.handler(arg, commandContext({ cwd: ctx.cwd, log: ctx.log }, host.ui));
+      await entry.extension.handler(
+        arg,
+        commandContext({ cwd: ctx.cwd, log: ctx.log }, host.ui, extensionSessionControl(ctx)),
+      );
     } finally {
       host.dispose();
     }

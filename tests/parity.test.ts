@@ -913,7 +913,7 @@ describe("会话复制与扩展模块", () => {
         '  tools: [{ name: "hello", description: "d", parameters: { type: "object", properties: {} }, execute: async () => ({ content: [{ type: "text", text: "hi " + ctx.cwd }] }) }],',
         '  commands: [{ name: "greet", description: "greet locally", source: "forged source", handler: async (args, command) => {',
         '    command.ui.notify("ignored without UI");',
-        '    command.log.append({ type: "ext/event", at: "", source: "command-fixture", kind: "command", payload: { args, cwd: command.cwd, hasUI: command.hasUI, frozen: Object.isFrozen(command.ui), select: (await command.ui.select("Pick", ["one"])) ?? "cancel", confirm: await command.ui.confirm("Confirm", "Continue?"), input: (await command.ui.input("Input", "hint")) ?? "cancel" } });',
+        '    command.log.append({ type: "ext/event", at: "", source: "command-fixture", kind: "command", payload: { args, cwd: command.cwd, hasUI: command.hasUI, frozen: Object.isFrozen(command.ui), select: (await command.ui.select("Pick", ["one"])) ?? "cancel", confirm: await command.ui.confirm("Confirm", "Continue?"), input: (await command.ui.input("Input", "hint")) ?? "cancel", reload: await command.reload().then(() => "ok", (error) => error.message), fresh: await command.newSession().then((result) => result, (error) => error.message) } });',
         "  } }],",
         '  slots: { execution: "parallel" },',
         "  onEvent: (e) => { globalThis.__seen = (globalThis.__seen ?? 0) + 1; },",
@@ -966,9 +966,25 @@ describe("会话复制与扩展模块", () => {
           select: "cancel",
           confirm: false,
           input: "cancel",
+          reload: "reload is not available in this host.",
+          fresh: "newSession is not available in this host.",
         },
       },
     ]);
+    // 会话控制取自宿主本次调用;其余仍是扩展自己的上下文。
+    await ext.commands?.[0]?.handler(
+      "again",
+      commandContext({ cwd: "/elsewhere", log }, undefined, {
+        newSession: async () => ({ cancelled: false }),
+      }),
+    );
+    expect(log.events.at(-1)).toMatchObject({
+      payload: {
+        cwd: dir,
+        fresh: { cancelled: false },
+        reload: "reload is not available in this host.",
+      },
+    });
     const injected = {
       ...noUI,
       select: async () => "one",
@@ -980,7 +996,7 @@ describe("会话复制与扩展模块", () => {
     expect(interactive.hasUI).toBe(true);
     expect(interactive.ui).toBe(injected);
     log.append({ type: "user/message", at: "", text: "x" });
-    expect((globalThis as { __seen?: number }).__seen).toBe(2);
+    expect((globalThis as { __seen?: number }).__seen).toBe(3);
     let reentered = false;
     let nested: Promise<void> | undefined;
     const stop = log.subscribe((event) => {
@@ -999,7 +1015,7 @@ describe("会话复制与扩展模块", () => {
     ).toHaveLength(2);
     await ext.dispose();
     log.append({ type: "user/message", at: "", text: "after release" });
-    expect((globalThis as { __seen?: number }).__seen).toBe(3);
+    expect((globalThis as { __seen?: number }).__seen).toBe(4);
     expect((globalThis as { __released?: number }).__released).toBe(1);
     expect(firstModule.rendererProbe.calls + lastModule.rendererProbe.calls).toBe(0);
     writeFileSync(join(dir, "bad.mjs"), "export default 42;");
@@ -1010,7 +1026,7 @@ describe("会话复制与扩展模块", () => {
       }),
     ).rejects.toThrow(/must default-export a function/);
     log.append({ type: "user/message", at: "", text: "after failed initialization" });
-    expect((globalThis as { __seen?: number }).__seen).toBe(3);
+    expect((globalThis as { __seen?: number }).__seen).toBe(4);
     expect((globalThis as { __released?: number }).__released).toBe(2);
     const failing = join(dir, "failing.mjs");
     const brokenCleanup = join(dir, "broken-cleanup.mjs");
@@ -1026,7 +1042,7 @@ describe("会话复制与扩展模块", () => {
       }),
     ).rejects.toThrow("initialization rejected");
     log.append({ type: "user/message", at: "", text: "after failed cleanup" });
-    expect((globalThis as { __seen?: number }).__seen).toBe(3);
+    expect((globalThis as { __seen?: number }).__seen).toBe(4);
     expect((globalThis as { __released?: number }).__released).toBe(3);
   });
 

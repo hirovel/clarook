@@ -297,3 +297,18 @@ export function setHistoryLabel(log: EventLog, target: number, value: string): v
   if ((label || undefined) === history(log.events).label(target)) return;
   log.append({ type: "context/label", at: now(), target, label });
 }
+
+/** 分叉点必须是一条用户输入;返回它之前的路线位置与它的原文。 */
+export function forkPoint(
+  events: readonly AgentEvent[],
+  position: unknown,
+): { before: number; text: string } {
+  const event = Number.isInteger(position) ? events[position as number] : undefined;
+  if (event?.type !== "user/message")
+    throw new Error("position must be a user message from get_fork_messages.");
+  const before = history(events)
+    .positions()
+    .find((candidate) => candidate.event === position)?.parent;
+  if (before === undefined) throw new Error("This message has no earlier history to fork from.");
+  return { before, text: event.text };
+}

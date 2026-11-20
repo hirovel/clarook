@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Extension commands can start a new session, switch, fork, navigate the history tree and reload resources through their context.
 - Extensions get `ctx.session` to read session state (idle, model, thinking level, tools, commands, system prompt, context usage), change the model, thinking level, session name and labels, compact, abort, and send a message as the user.
 - An extension `onInput` transform can return `images` to replace the attached images. Replacements are checked against their file signature.
 - `autoRetry` setting (on by default). Turn it off to end a turn at the first transient provider error; RPC clients switch it with `set_auto_retry` and cancel a pending retry wait with `abort_retry`.

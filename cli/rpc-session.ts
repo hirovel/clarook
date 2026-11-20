@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import type { Agent, QueueMode } from "../src/agent.js";
 import { type Price, usageTotals } from "../src/cost.js";
-import { history } from "../src/history.js";
+import { forkPoint, history } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
 import type { TurnOutcome } from "../src/loop.js";
 import { composeContext, deriveMessages } from "../src/messages.js";
@@ -286,17 +286,10 @@ export function sessionCommands(session: {
     },
     clone: async () => ({ cancelled: !(await session.replace({ kind: "copy" })) }),
     async fork({ position }) {
-      const event = Number.isInteger(position) ? log.events[position as number] : undefined;
-      if (event?.type !== "user/message")
-        throw new Error("position must be a user message from get_fork_messages.");
       // 新会话含分叉点之前的路线;该条输入的文本交回客户端重新编辑。
-      const before = history(log.events)
-        .positions()
-        .find((candidate) => candidate.event === position)?.parent;
-      if (before === undefined)
-        throw new Error("This message has no earlier history to fork from.");
+      const { before, text } = forkPoint(log.events, position);
       const replaced = await session.replace({ kind: "copy", position: before });
-      return { text: event.text, cancelled: !replaced };
+      return { text, cancelled: !replaced };
     },
     async export_html({ outputPath }) {
       if (outputPath !== undefined && typeof outputPath !== "string")

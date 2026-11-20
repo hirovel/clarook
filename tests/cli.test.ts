@@ -129,6 +129,8 @@ describe("真实入口(子进程)", () => {
           commands: session.getCommands().map((command) => command.name) }));
       } }, { name: "say", description: "Speak for the user", handler(args) {
         host.session.sendUserMessage(args);
+      } }, { name: "fresh", description: "Start over", async handler(_args, ctx) {
+        await ctx.newSession();
       } }],
     });`,
     );
@@ -243,7 +245,7 @@ describe("真实入口(子进程)", () => {
         model: { provider: "test", id: "local" },
         idle: true,
         read: true,
-        commands: ["ask", "say", "wait"],
+        commands: ["ask", "say", "fresh", "wait"],
       });
       answer(unanswered.id, { value: "too late" });
       await expect(response("ask")).resolves.toMatchObject({ data: { disposition: "handled" } });
@@ -350,6 +352,7 @@ describe("真实入口(子进程)", () => {
         commands: [
           { name: "ask", source: "extension" },
           { name: "say", source: "extension" },
+          { name: "fresh", source: "extension" },
           { name: "wait", source: "prompt" },
         ],
       });
@@ -410,6 +413,14 @@ describe("真实入口(子进程)", () => {
       send("back", "switch_session", { sessionPath: original });
       expect((await response("back")).data).toEqual({ cancelled: false });
       expect((await where("returned")).sessionFile).toBe(original);
+      // 扩展命令也能换会话,走的是同一条替换。
+      send("by-command", "prompt", { message: "/fresh" });
+      await expect(response("by-command")).resolves.toMatchObject({
+        data: { disposition: "handled" },
+      });
+      expect((await where("commanded")).sessionFile).not.toBe(original);
+      send("back-again", "switch_session", { sessionPath: original });
+      await expect(response("back-again")).resolves.toMatchObject({ data: { cancelled: false } });
       send("branch", "fork", { position: forks[1]?.position });
       expect((await response("branch")).data).toEqual({
         text: "Wait until cancelled",
