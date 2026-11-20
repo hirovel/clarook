@@ -49,7 +49,7 @@ import { Block } from "./tui-block.js";
 import {
   CHILD_TAIL,
   type ChildMode,
-  GUIDE,
+  guide,
   PULSE_STEPS,
   type ResultRecord,
   type TuiContext,
@@ -297,7 +297,7 @@ export class ChildView {
       if (e.usage) this.tokens = e.usage.inputTokens;
     }
     if (e.type === "tool/result") this.toolsUsed += 1;
-    this.lines.push(...childEventLines(e, cwd, this.info.log.events).map((l) => GUIDE + l));
+    this.lines.push(...childEventLines(e, cwd, this.info.log.events).map((l) => guide() + l));
   }
 
   finish(at = Date.now()): void {
@@ -347,10 +347,10 @@ export class ChildView {
         : status === "stopped"
           ? `${c.soft(G.note)} ${c.soft(`${who} · stopped (${plainDisplayText(this.info.state.reason ?? "termination policy")})${original ? " · resumable" : ""} · ${stats}`)}`
           : `${c.zhu("✗")} ${c.soft(`${who} · ${status} · ${stats}`)}`;
-    this.progress.setText(GUIDE + head);
+    this.progress.setText(guide() + head);
     let body: string;
     if (mode === "progress" || (!this.running && mode !== "all")) {
-      body = GUIDE + c.faint(`sub-session ${this.lines.length} lines · Ctrl+O to expand`);
+      body = guide() + c.faint(`sub-session ${this.lines.length} lines · Ctrl+O to expand`);
     } else if (mode === "all") {
       const context =
         original?.scope === "taskOnly"
@@ -374,22 +374,22 @@ export class ChildView {
         : [`Original constraints: unrecorded or invalid. ${unavailable}`];
       // 只读首次身份;不从fork祖先或当前父设置推测,终端协议不进入元数据行。
       body = [
-        ...details.map((line) => GUIDE + c.faint(plainDisplayText(line).replace(/[\n\t]/g, " "))),
-        GUIDE +
+        ...details.map((line) => guide() + c.faint(plainDisplayText(line).replace(/[\n\t]/g, " "))),
+        guide() +
           c.faint(
             "Scope names can be customized. Ctrl+R inspects actual requests; select this sub-session.",
           ),
-        this.lines.length > 0 ? this.lines.join("\n") : GUIDE + c.faint("(no output yet)"),
+        this.lines.length > 0 ? this.lines.join("\n") : guide() + c.faint("(no output yet)"),
       ].join("\n");
       if (this.info.log.path)
-        body += `\n${GUIDE}${c.faint(`Log: ${plainDisplayText(this.info.log.path)}`)}`;
+        body += `\n${guide()}${c.faint(`Log: ${plainDisplayText(this.info.log.path)}`)}`;
     } else {
       const tail = this.lines.slice(-CHILD_TAIL);
       const more =
         this.lines.length > CHILD_TAIL
-          ? [GUIDE + c.faint(`… ${this.lines.length} lines in the sub-session · Ctrl+O for all`)]
+          ? [guide() + c.faint(`… ${this.lines.length} lines in the sub-session · Ctrl+O for all`)]
           : [];
-      body = [...tail, ...more].join("\n") || GUIDE + c.faint("(no output yet)");
+      body = [...tail, ...more].join("\n") || guide() + c.faint("(no output yet)");
     }
     this.body.setText(body);
     this.ctx.tui.requestRender();

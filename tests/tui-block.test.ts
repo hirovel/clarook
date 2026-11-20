@@ -1,6 +1,10 @@
 // 文本块:续行悬挂缩进(记号行、引导行、前导空格行),截断模式,底带铺满;状态行左右分栏。
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { parseTheme, resolveTheme, THEMES } from "../cli/theme.js";
 import { Block, hangingIndent, hangLine } from "../cli/tui-block.js";
+import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi } from "./helpers/virtual-terminal.js";
 
 describe("hangLine", () => {
@@ -46,5 +50,29 @@ describe("Block", () => {
     expect(lines).toEqual(["[ › hi       ]"]);
     b.setText("");
     expect(b.render(12)).toEqual([]);
+  });
+});
+
+describe("主题", () => {
+  it("内置与自定义色板:自定义只覆盖列出的角色,未知名称、角色与非法颜色被拒,auto 取终端深浅", () => {
+    const dir = testDirectory("themes-");
+    expect(resolveTheme("dark", dir)).toBe(THEMES.dark);
+    expect(THEMES.dark.zhu).toEqual([200, 122, 112]);
+    expect(resolveTheme("auto", dir, { COLORFGBG: "0;15" })).toBe(THEMES.light);
+    expect(resolveTheme("auto", dir, { COLORFGBG: "15;0" })).toBe(THEMES.dark);
+    expect(resolveTheme("auto", dir, {})).toBe(THEMES.dark);
+    writeFileSync(
+      join(dir, "ocean.json"),
+      JSON.stringify({ base: "light", colors: { jin: "#1F5FA8" } }),
+    );
+    expect(resolveTheme("ocean", dir)).toEqual({ ...THEMES.light, jin: [31, 95, 168] });
+    expect(() => resolveTheme("missing", dir)).toThrow(
+      /Unknown theme "missing"\. Choose dark, light, auto, ocean/,
+    );
+    expect(() => parseTheme({ colors: { accent: "#ffffff" } })).toThrow(
+      "Unknown theme color accent",
+    );
+    expect(() => parseTheme({ colors: { ink: "#fff" } })).toThrow("six-digit hex");
+    expect(() => parseTheme({ base: "sepia" })).toThrow('"dark" or "light"');
   });
 });

@@ -178,6 +178,8 @@ export type Preset = {
   /** 账簿:保持展开的最新步数,更早的折成一行;缺省 3,0 = 从不自动折。 */
   foldSteps?: number;
   externalEditor?: string;
+  /** 界面色板:dark、light、auto,或 themes 目录下的自定义名称。 */
+  theme?: string;
   statusStyle?: StatusStyle;
   statusWidgets?: string[];
   /** 是否显示基于已报告 token 和目录单价的估算金额;缺省关闭,不代表账单。 */

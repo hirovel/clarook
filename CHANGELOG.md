@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Themes: a `theme` setting with built-in `dark`, `light` and `auto`, and custom palettes in `~/.clarook/themes/NAME.json`.
 - Packages: `clarook packages install|remove|list|update` installs extensions, skills and prompt templates as one unit from npm, git or a local directory.
 - `ctx.session` gains `setActiveTools`, `shutdown`, `getSettings` and `editMessage`. An extension can replace a reply as it ends while the journal keeps the original.
 - Extensions can change how assistant replies are displayed with `transformMarkdown`, without altering the journal.

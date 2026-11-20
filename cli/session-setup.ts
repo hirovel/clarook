@@ -12,6 +12,7 @@ export const DISPLAY_KEYS = new Set([
   "foldSteps",
   "externalEditor",
   "statusStyle",
+  "theme",
   "statusWidgets",
   "showCostEstimate",
   "results",

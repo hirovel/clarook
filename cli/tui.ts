@@ -1,9 +1,12 @@
 // TUI 入口只解析参数并启动会话控制器;资源与切换不再散落在全局闭包中。
+import { join } from "node:path";
 import { ProcessTerminal } from "@earendil-works/pi-tui";
+import { clarookHome } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { bootstrap, DEFAULT_CONFIG_PATH, parseCommonArgs, USAGE } from "./bootstrap.js";
 import { extensionOptionsHelp, resolveExtensionArgs } from "./extension-options.js";
 import { importExtensionModules, type LoadedExtensionModule } from "./extensions.js";
+import { applyTheme, resolveTheme } from "./theme.js";
 import { startTuiSession } from "./tui-session.js";
 import { checkForUpdate, UPDATE_COMMAND } from "./update-check.js";
 
@@ -103,6 +106,13 @@ try {
     }
   }
   if (boot.configCreated) console.log(`config template created: ${DEFAULT_CONFIG_PATH}`);
+  // 色板在画出第一行之前定下;名称未知时在进入界面前报错。
+  try {
+    applyTheme(resolveTheme(args.theme ?? "dark", join(clarookHome(), "themes")));
+  } catch (error) {
+    console.error(errorMessage(error));
+    process.exit(2);
+  }
   controller = await startTuiSession({
     boot,
     args,

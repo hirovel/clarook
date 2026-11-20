@@ -42,7 +42,8 @@ export const PULSE_STEPS = 10;
 /** 子 agent 尾窗保留的行数。 */
 export const CHILD_TAIL = 3;
 /** 引导线:子 agent 的每一行都带它,一眼分清层级;不是框线。 */
-export const GUIDE = `  ${c.faint("┆")} `;
+/** 子会话引导线;颜色随当前主题,所以每次取用时生成。 */
+export const guide = (): string => `  ${c.faint("┆")} `;
 
 /** 子 agent 视图的三态:尾窗(缺省)→ 全部 → 仅进度。 */
 export type ChildMode = "tail" | "all" | "progress";

@@ -407,6 +407,18 @@ Existing resources keep their current precedence. Extensions fill missing names 
 
 A new session may complete its unedited Skills section once, using an ordinary context-edit record and without rereading other instructions. The first model request sees the completed system. Edited systems, restored sessions and `/reload` keep their saved instructions; new resources remain available through slash commands and inspection. Tool-loading mode refreshes the actual skill tool, preserving current description edits. Child tasks keep their dispatch-time catalogue and original permissions instead of running another discovery callback.
 
+### Choose a theme
+
+Set `theme` in `/settings` or in your config: `dark` (the default), `light`, or `auto`, which reads the terminal's `COLORFGBG` value and falls back to dark. The change applies at the next start.
+
+For your own colors, save `~/.clarook/themes/NAME.json` and set `theme` to `NAME`. Start from a built-in palette and override the roles you want with six-digit hex values:
+
+```json
+{ "base": "light", "colors": { "jin": "#1f5fa8", "zhu": "#a23b2f" } }
+```
+
+The roles are `ink`, `soft` and `faint` for three levels of text, `zhu` for tool actions and errors, `jin` for the brand, changes and the selected item, `green` for added diff lines, and the backgrounds `band`, `addBg` and `delBg`. `seal` takes four values for the working indicator. An unknown role, a malformed color or an unknown theme name is an error at startup.
+
 ### Install packages
 
 A package bundles extensions, skills and prompt templates so they can be installed, updated and removed as one unit.

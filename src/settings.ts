@@ -812,6 +812,20 @@ export const SETTINGS: readonly SettingDef[] = [
   },
   {
     target: "preset",
+    key: "theme",
+    group: "display",
+    type: "text",
+    values: [
+      { label: "dark", note: "the built-in palette for dark terminals" },
+      { label: "light", note: "the same roles placed for a light background" },
+      { label: "auto", note: "light or dark from COLORFGBG; dark when unknown" },
+    ],
+    note: "color palette; a custom name loads ~/.clarook/themes/NAME.json",
+    builtin: "dark",
+    scope: "next start",
+  },
+  {
+    target: "preset",
     key: "statusStyle",
     group: "display",
     type: "enum",

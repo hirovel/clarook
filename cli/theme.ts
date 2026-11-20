@@ -7,8 +7,11 @@
 //   朱比金重一档(不严格等明度):主强调色要有分量,严格等明度会发灰。
 //   绿(豆绿 H 135,L .74 C .05)只给 diff 增行的前景;成功记号 ✓ 用墨色,静成功、响失败。
 //   三处底色都从底推:底带 = 底 +.06 L;diff 增/删 = 底 +.10 L 带色相。
+// 以上是 dark 色板;light 的规则写在色板旁。颜色函数在调用时读取当前色板。
 // 不用外框包正文;短连接线表达归属,层次主要靠明暗。
 // 选中项统一泥金加粗与 › 光标,不加反白或底带。说明与正文保留自己的明暗;操作提示放底部。
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { EditorTheme, MarkdownTheme, SelectListTheme } from "@earendil-works/pi-tui";
 
 // FORCE_COLOR 强制开(离线预览/测试用);NO_COLOR 强制关;否则跟随是否为 TTY。
@@ -16,29 +19,89 @@ const enabled = process.env.FORCE_COLOR
   ? true
   : !process.env.NO_COLOR && process.stdout.isTTY !== false;
 
-function rgb(r: number, g: number, b: number): (s: string) => string {
-  return (s) => (enabled ? `\x1b[38;2;${r};${g};${b}m${s}\x1b[39m` : s);
+type Rgb = readonly [number, number, number];
+const COLOR_KEYS = [
+  "zhu",
+  "jin",
+  "ink",
+  "soft",
+  "faint",
+  "green",
+  "band",
+  "addBg",
+  "delBg",
+] as const;
+type ColorKey = (typeof COLOR_KEYS)[number];
+export type ThemeColors = Record<ColorKey, Rgb> & { seal: readonly [Rgb, Rgb, Rgb, Rgb] };
+
+// 浅色板与暗色板同一套推导(2026-11-20):底 L .97;墨三阶 L .28 / .43 / .54;
+// 朱 L .50 C .12,泥金 L .50 C .08,绿 L .45 C .08;三处底色取 L .92;朱印明度 .50 → .58 → .66 → .58。
+export const THEMES: Readonly<Record<"dark" | "light", ThemeColors>> = {
+  dark: {
+    zhu: [200, 122, 112], // 朱:赭红 #c87a70
+    jin: [199, 173, 130], // 泥金:燕麦沙 #c7ad82
+    ink: [226, 221, 213], // 正文 #e2ddd5
+    soft: [179, 173, 164], // 次要 #b3ada4
+    faint: [136, 130, 122], // 最淡 #88827a
+    green: [158, 178, 147], // 豆绿 #9eb293,只给 diff 增行
+    // 朱印呼吸的四个相位:同色相,明度 .66 → .58 → .50 → .58,两秒一息。
+    seal: [
+      [200, 122, 112],
+      [172, 103, 94],
+      [144, 84, 76],
+      [172, 103, 94],
+    ],
+    // 底色只有三处:用户消息的底带,diff 的增删行。其余全靠前景明暗。
+    band: [42, 39, 35],
+    addBg: [40, 52, 38],
+    delBg: [64, 42, 38],
+  },
+  light: {
+    zhu: [156, 68, 59], // #9c443b
+    jin: [123, 94, 41], // #7b5e29
+    ink: [45, 40, 35], // #2d2823
+    soft: [84, 79, 73], // #544f49
+    faint: [115, 109, 103], // #736d67
+    green: [65, 95, 48], // #415f30
+    seal: [
+      [156, 68, 59],
+      [183, 91, 81],
+      [205, 119, 108],
+      [183, 91, 81],
+    ],
+    band: [232, 228, 223],
+    addBg: [217, 235, 209],
+    delBg: [254, 219, 214],
+  },
+};
+
+let active: ThemeColors = THEMES.dark;
+
+/** 换色板。已经画出的文字不会变;界面在启动时调用一次。 */
+export function applyTheme(colors: ThemeColors): void {
+  active = colors;
 }
+
+const paint = (layer: 38 | 48, [r, g, b]: Rgb, text: string): string =>
+  enabled ? `\x1b[${layer};2;${r};${g};${b}m${text}\x1b[${layer + 1}m` : text;
+// 颜色在调用时读取当前色板,引用 c 的地方不必知道主题。
+const fg = (key: ColorKey) => (s: string) => paint(38, active[key], s);
+const bg = (key: ColorKey) => (s: string) => paint(48, active[key], s);
 function sgr(open: number, close: number): (s: string) => string {
   return (s) => (enabled ? `\x1b[${open}m${s}\x1b[${close}m` : s);
 }
-function bg(r: number, g: number, b: number): (s: string) => string {
-  return (s) => (enabled ? `\x1b[48;2;${r};${g};${b}m${s}\x1b[49m` : s);
-}
 
 export const c = {
-  zhu: rgb(200, 122, 112), // 朱:赭红 #c87a70
-  jin: rgb(199, 173, 130), // 泥金:燕麦沙 #c7ad82
-  ink: rgb(226, 221, 213), // 正文 #e2ddd5
-  soft: rgb(179, 173, 164), // 次要 #b3ada4
-  faint: rgb(136, 130, 122), // 最淡 #88827a
-  green: rgb(158, 178, 147), // 豆绿 #9eb293,只给 diff 增行
-  /** 朱印呼吸的四个相位:同色相,明度 .66 → .58 → .50 → .58,两秒一息。 */
-  seal: [rgb(200, 122, 112), rgb(172, 103, 94), rgb(144, 84, 76), rgb(172, 103, 94)],
-  // 底色只有三处:用户消息的底带,diff 的增删行。其余全靠前景明暗。
-  band: bg(42, 39, 35),
-  addBg: bg(40, 52, 38),
-  delBg: bg(64, 42, 38),
+  zhu: fg("zhu"),
+  jin: fg("jin"),
+  ink: fg("ink"),
+  soft: fg("soft"),
+  faint: fg("faint"),
+  green: fg("green"),
+  seal: ([0, 1, 2, 3] as const).map((phase) => (s: string) => paint(38, active.seal[phase], s)),
+  band: bg("band"),
+  addBg: bg("addBg"),
+  delBg: bg("delBg"),
   bold: sgr(1, 22),
   dim: sgr(2, 22),
   italic: sgr(3, 23),
@@ -46,6 +109,73 @@ export const c = {
   strike: sgr(9, 29),
   inverse: sgr(7, 27),
 };
+
+const hex = (value: unknown, role: string): Rgb => {
+  const match = typeof value === "string" ? /^#([0-9a-f]{6})$/i.exec(value) : null;
+  if (!match?.[1])
+    throw new Error(`Theme color ${role} must be a six-digit hex value like #c87a70`);
+  const digits = match[1];
+  return [0, 2, 4].map((at) => Number.parseInt(digits.slice(at, at + 2), 16)) as unknown as Rgb;
+};
+
+/** 自定义主题:在 base 之上覆盖列出的角色。未知角色与非法颜色都拒绝,不静默忽略。 */
+export function parseTheme(raw: unknown): ThemeColors {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    throw new Error("A theme file must contain a JSON object");
+  const { base = "dark", colors = {} } = raw as { base?: unknown; colors?: unknown };
+  if (base !== "dark" && base !== "light") throw new Error('Theme base must be "dark" or "light"');
+  if (!colors || typeof colors !== "object" || Array.isArray(colors))
+    throw new Error("Theme colors must be an object");
+  const merged: Record<string, unknown> = { ...THEMES[base] };
+  for (const [role, value] of Object.entries(colors)) {
+    if (role === "seal") {
+      if (!Array.isArray(value) || value.length !== 4)
+        throw new Error("Theme color seal must list four hex values");
+      merged.seal = value.map((phase, index) => hex(phase, `seal[${index}]`));
+    } else if ((COLOR_KEYS as readonly string[]).includes(role)) merged[role] = hex(value, role);
+    else throw new Error(`Unknown theme color ${role}; roles: ${COLOR_KEYS.join(", ")}, seal`);
+  }
+  return merged as ThemeColors;
+}
+
+/** 终端没有可靠的统一报告方式;COLORFGBG 的底色序号为 7 或 15 时按浅色处理。 */
+function terminalAppearance(env: NodeJS.ProcessEnv): "dark" | "light" {
+  const background = Number(env.COLORFGBG?.split(";").at(-1));
+  return background === 7 || background === 15 ? "light" : "dark";
+}
+
+/** 名称 → 色板。dark、light、auto 内置;其余读 themes 目录下的同名 JSON。 */
+export function resolveTheme(
+  name: string,
+  directory: string,
+  env: NodeJS.ProcessEnv = process.env,
+): ThemeColors {
+  if (name === "dark" || name === "light") return THEMES[name];
+  if (name === "auto") return THEMES[terminalAppearance(env)];
+  const file = join(directory, `${name}.json`);
+  if (!/^[\w.-]+$/.test(name) || !existsSync(file))
+    throw new Error(
+      `Unknown theme "${name}". Choose dark, light, auto${themeNames(directory)
+        .map((custom) => `, ${custom}`)
+        .join("")}, or add ${file}`,
+    );
+  try {
+    return parseTheme(JSON.parse(readFileSync(file, "utf8")));
+  } catch (error) {
+    throw new Error(`Theme ${file}: ${(error as Error).message}`);
+  }
+}
+
+export function themeNames(directory: string): string[] {
+  try {
+    return readdirSync(directory)
+      .filter((file) => file.endsWith(".json"))
+      .map((file) => file.slice(0, -5))
+      .sort();
+  } catch {
+    return [];
+  }
+}
 
 /**
  * 记号表:一套笔画系,不混几何与装饰字符。

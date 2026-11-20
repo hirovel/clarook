@@ -445,6 +445,14 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
       "Leave the command empty to use VISUAL or EDITOR. Set it here to choose a different editor for Clarook.",
     example: "code --wait",
   },
+  theme: {
+    title: "Theme",
+    effect:
+      "Sets the colors of the terminal interface. Dark and light are built in. Auto picks one from the terminal's COLORFGBG value. Any other name loads a JSON file from the themes folder in your Clarook home.",
+    reason:
+      "Dark is the starting palette. Choose light when your terminal background is light; secondary text in the dark palette is too faint there.",
+    example: '{ "base": "light", "colors": { "jin": "#1f5fa8" } }',
+  },
   statusStyle: {
     title: "Status-bar style",
     effect:

@@ -81,6 +81,7 @@ export type CommonArgs = {
   foldSteps?: number;
   externalEditor?: string;
   statusStyle?: Preset["statusStyle"];
+  theme?: string;
   statusWidgets?: string[];
   showCostEstimate?: boolean;
   /** 屏幕模式(--screen / 配置 screen)。 */
@@ -782,6 +783,7 @@ export function applyPreset(
       out.externalEditor = layer.externalEditor;
     if (out.statusStyle === undefined && layer.statusStyle !== undefined)
       out.statusStyle = layer.statusStyle;
+    if (out.theme === undefined && layer.theme !== undefined) out.theme = layer.theme;
     if (out.statusWidgets === undefined && layer.statusWidgets !== undefined)
       out.statusWidgets = [...layer.statusWidgets];
     if (out.showCostEstimate === undefined && layer.showCostEstimate !== undefined)
