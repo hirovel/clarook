@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- An extension can steer a branch summary without writing it: return `{ action: "direct", instructions, replaceInstructions, label }` from `onBeforeOperation` for `summarize`.
 - Extension commands can start a new session, switch, fork, navigate the history tree and reload resources through their context.
 - Extensions get `ctx.session` to read session state (idle, model, thinking level, tools, commands, system prompt, context usage), change the model, thinking level, session name and labels, compact, abort, and send a message as the user.
 - An extension `onInput` transform can return `images` to replace the attached images. Replacements are checked against their file signature.

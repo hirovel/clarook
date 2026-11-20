@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { summarizeBranch } from "../src/branch-summary.js";
+import { history } from "../src/history.js";
 import { EventLog } from "../src/log.js";
 import { deriveMessages } from "../src/messages.js";
 import type { ModelResolveRequest } from "../src/model.js";
@@ -18,6 +19,7 @@ it("旁支摘要独立direct解析实际预算和强度,选中占位不进入wir
       stopReason: "end",
     });
     const routed: ModelResolveRequest[] = [];
+    const prompts: string[] = [];
     let actualCalls = 0;
     const selected: Provider = {
       model: "auto",
@@ -30,7 +32,8 @@ it("旁支摘要独立direct解析实际预算和强度,选中占位不进入wir
     };
     const actual: Provider = {
       model: "summary",
-      async complete(_input, tools, opts) {
+      async complete(input, tools, opts) {
+        prompts.push(String(input.messages.at(-1)?.content));
         actualCalls++;
         expect(tools).toEqual([]);
         expect(opts).toMatchObject({ purpose: "summary", effort: "low" });
@@ -42,6 +45,7 @@ it("旁支摘要独立direct解析实际预算和强度,选中占位不进入wir
       window: 100000,
       reserveTokens: 100,
       effort: "high",
+      direction: { instructions: "Keep the rule name.", label: "expiry rule" },
       resolveModel(request) {
         routed.push(request);
         return {
@@ -67,6 +71,24 @@ it("旁支摘要独立direct解析实际预算和强度,选中占位不进入wir
         effort: "low",
         selectedModel: "virtual/auto",
       });
+      // 扩展的指令追加在固定格式之后;标签打在新写入的摘要位置上。替换模式不再带固定格式。
+      expect(prompts[0]).toMatch(/## Goal[\s\S]*Additional focus: Keep the rule name\.$/);
+      const branch = log.events.findIndex((event) => event.type === "context/branch");
+      expect(history(log.events).label(branch)).toBe("expiry rule");
+      log.append({ type: "user/message", at: "t", text: "Continue from the summary." });
+      const plain: Provider = {
+        model: "plain",
+        async complete(input) {
+          prompts.push(String(input.messages.at(-1)?.content));
+          return { text: "Names only.", toolCalls: [], stopReason: "end" };
+        },
+      };
+      await summarizeBranch(log, plain, 0, {
+        tools: () => [],
+        direction: { instructions: "Only list file names.", replaceInstructions: true },
+      });
+      expect(prompts[1]).toContain("Only list file names.");
+      expect(prompts[1]).not.toContain("## Goal");
     }
     expect(routed).toHaveLength(1);
     expect(routed[0]?.reason).toBe("direct");

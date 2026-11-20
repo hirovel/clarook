@@ -302,7 +302,7 @@ export default () => ({
 
 `inputErrorPolicy` 可在 `/settings`、保存默认值或 `--input-error-policy stop|continue` 配置。默认 `stop` 使本次不提交并保留草稿；`continue` 报告失败处理器，保留前面成功变换，再执行后续处理器。每次准备固定起始策略，取消或会话失活始终停止。模型在准备期间自然完成后，有效输入可启动下一轮；原活动被取消或失败时，旧准备失效。原停止中、分支摘要或最终保存窗口的暂停规则保持，须显式继续的输入不会自动开跑。
 
-扩展可返回 `onBeforeOperation(event, { signal })`，用于 8 类显式 TUI 动作：`new`、`resume`、`directory`、`reload`、`select`、`summarize`、`copy`、`compact`。压缩的 4 个边界共用同一有序链：手动、请求前、自然回合后、溢出恢复。`event.current` 包含 `file`、`cwd`，不可变 `target` 保留原选择；压缩还提供不可变准备快照、reason、boundary 和重试意图。返回 `undefined` 或 `{ action: "continue" }` 继续，`{ action: "veto" }` 否决。`compact` 可返回 `{ action: "replace", compaction }`；`summarize` 可返回 `{ action: "replace", summary: { text, details? } }`，直接提供结果而不请求摘要模型。候选按原快照校验，最后有效替换获胜，后续 continue 保留候选，首次 veto 停链。不能重定向目标。
+扩展可返回 `onBeforeOperation(event, { signal })`，用于 8 类显式 TUI 动作：`new`、`resume`、`directory`、`reload`、`select`、`summarize`、`copy`、`compact`。压缩的 4 个边界共用同一有序链：手动、请求前、自然回合后、溢出恢复。`event.current` 包含 `file`、`cwd`，不可变 `target` 保留原选择；压缩还提供不可变准备快照、reason、boundary 和重试意图。返回 `undefined` 或 `{ action: "continue" }` 继续，`{ action: "veto" }` 否决。`compact` 可返回 `{ action: "replace", compaction }`；`summarize` 可返回 `{ action: "replace", summary: { text, details? } }`，直接提供结果而不请求摘要模型。候选按原快照校验，最后有效替换获胜，后续 continue 保留候选，首次 veto 停链。不能重定向目标。 对 `summarize`，处理器也可返回 `{ action: "direct", instructions?, replaceInstructions?, label? }`：摘要仍由模型生成，指令追加在固定格式之后（或整体替换），标签打在新的摘要位置上。
 
 ```js
 export default () => ({

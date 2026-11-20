@@ -150,6 +150,23 @@ describe("SessionWork", () => {
         policy: "stop",
       }),
     ).rejects.toThrow("outside its input history");
+    // 摘要指令只属于 summarize;其他操作返回它按处理器错误对待。后给出的结果覆盖先给出的。
+    const direct = [
+      {
+        source: "focus",
+        handler: () => ({ action: "direct" as const, instructions: "Keep names" }),
+      },
+      { source: "name", handler: () => ({ action: "direct" as const, label: "checkpoint" }) },
+    ];
+    const check = { signal: new AbortController().signal, policy: "stop" as const };
+    await expect(beforeOperation(direct, event, check)).rejects.toThrow(
+      "Summary directions are not available for compact",
+    );
+    await expect(
+      beforeOperation(direct, { action: "summarize", current: {}, target: { position: 0 } }, check),
+    ).resolves.toEqual({
+      replacement: { kind: "direction", value: { label: "checkpoint" }, source: "name" },
+    });
   });
   it("真实扩展按装载顺序变换和短路,错误策略按准备开始快照且取消不进入continue", async () => {
     const cwd = testDirectory("input-chain-");
@@ -542,7 +559,7 @@ describe("SessionWork", () => {
       beforeOperationHandlers: [{ source: "null", handler: () => null as never }],
     });
     await expect(malformed.runOperation(event, { validate() {}, accept })).rejects.toThrow(
-      "must return continue, veto or replace",
+      "must return continue, veto, replace or direct",
     );
     expect(accept).not.toHaveBeenCalled();
     const late = deferred<{ action: "continue" }>();

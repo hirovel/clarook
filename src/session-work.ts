@@ -1,5 +1,5 @@
 import type { Agent, DeliverAs } from "./agent.js";
-import type { SuppliedBranchSummary } from "./branch-summary.js";
+import type { BranchSummaryDirection, SuppliedBranchSummary } from "./branch-summary.js";
 import { type CompactionPayload, validateCompactionPayload } from "./compaction.js";
 import { history } from "./history.js";
 import { checkedImages, type ImageInput } from "./images.js";
@@ -71,11 +71,14 @@ export type BeforeOperationEvent =
       ));
 export type OperationReplacement =
   | { kind: "compaction"; value: CompactionPayload; source: string }
-  | { kind: "summary"; value: SuppliedBranchSummary; source: string };
+  | { kind: "summary"; value: SuppliedBranchSummary; source: string }
+  | { kind: "direction"; value: BranchSummaryDirection; source: string };
 export type BeforeOperationResult =
   | { action: "continue" | "veto" }
   | { action: "replace"; compaction: CompactionPayload }
-  | { action: "replace"; summary: SuppliedBranchSummary };
+  | { action: "replace"; summary: SuppliedBranchSummary }
+  /** 仅 summarize:摘要仍由模型生成,只调整指令或给摘要位置起名。 */
+  | ({ action: "direct" } & BranchSummaryDirection);
 export type BeforeOperationHandler = (
   event: BeforeOperationEvent,
   context: Readonly<{ signal: AbortSignal }>,
@@ -123,8 +126,20 @@ export async function beforeOperation(
       options.signal.throwIfAborted();
       if (result === undefined || result?.action === "continue") continue;
       if (result?.action === "veto") return { veto: loaded.source };
+      if (result?.action === "direct") {
+        if (event.action !== "summarize")
+          throw new Error(`Summary directions are not available for ${event.action}`);
+        const { action: _action, ...value } = jsonSnapshot(result).value;
+        if (
+          (value.instructions !== undefined && typeof value.instructions !== "string") ||
+          (value.label !== undefined && typeof value.label !== "string")
+        )
+          throw new Error("Summary instructions and label must be text");
+        replacement = { kind: "direction", value, source: loaded.source };
+        continue;
+      }
       if (result?.action !== "replace")
-        throw new Error("Before-operation handler must return continue, veto or replace");
+        throw new Error("Before-operation handler must return continue, veto, replace or direct");
       if (event.action === "compact" && "compaction" in result) {
         const value = jsonSnapshot(result.compaction).value;
         if (!event.preparation)
@@ -374,6 +389,7 @@ export class SessionWork {
             replacement?.kind === "summary"
               ? { events, summary: replacement.value, source: replacement.source }
               : undefined,
+            replacement?.kind === "direction" ? replacement.value : undefined,
           );
         },
       },

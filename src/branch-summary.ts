@@ -3,7 +3,7 @@ import { CHECKPOINT_PROMPTS, DEFAULT_COMPACTION_SETTINGS } from "./compaction-pr
 import { estimateInput, estimateTokens } from "./context.js";
 import { type AgentEvent, now, type Usage } from "./events.js";
 import { completeRecorded } from "./exchange.js";
-import { history } from "./history.js";
+import { history, setHistoryLabel } from "./history.js";
 import { selectedHistory, validateHistoryInput } from "./history-input.js";
 import type { EventLog } from "./log.js";
 import { HOOK_CANCELLED, type TurnDeps, waitForHook } from "./loop.js";
@@ -24,6 +24,12 @@ export type SuppliedBranchSummary = Readonly<{
   text: string;
   details?: JsonValue;
   reportedUsage?: Usage;
+}>;
+/** 摘要仍由模型生成;扩展只调整指令或给摘要位置起名。 */
+export type BranchSummaryDirection = Readonly<{
+  instructions?: string;
+  replaceInstructions?: boolean;
+  label?: string;
 }>;
 /** 候选只随当前操作传递，依据仍是hook开始前的原会话事实。 */
 export type BranchSummaryAdmission = Readonly<{
@@ -75,6 +81,7 @@ export async function summarizeBranch(
     reserveTokens?: number;
     validate?: () => void;
     admission?: BranchSummaryAdmission;
+    direction?: BranchSummaryDirection;
     resolveModel?: ModelResolver;
     onRequestModel?: TurnDeps["onRequestModel"];
   },
@@ -88,6 +95,17 @@ export async function summarizeBranch(
   const departed = route.departed(target);
   const summaryBasis = branchMessages(snapshot, departed);
   let model: ResolvedModel | undefined;
+  const custom = options.direction?.instructions?.trim();
+  const instructions = !custom
+    ? INSTRUCTIONS
+    : options.direction?.replaceInstructions
+      ? custom
+      : `${INSTRUCTIONS}\n\nAdditional focus: ${custom}`;
+  const record = (branch: Extract<AgentEvent, { type: "context/branch" }>) => {
+    const position = log.append(branch);
+    const label = options.direction?.label?.trim();
+    if (label) setHistoryLabel(log, position, label);
+  };
   const validate = () => {
     options.signal?.throwIfAborted();
     if (history(log.events).position !== source)
@@ -144,7 +162,7 @@ export async function summarizeBranch(
     if (typeof summary.text !== "string" || !summary.text.trim())
       throw new Error("Branch summary was incomplete or empty; the route was not changed.");
     validate();
-    log.append({
+    record({
       type: "context/branch",
       at: now(),
       target,
@@ -162,7 +180,7 @@ export async function summarizeBranch(
       { role: "system", content: CHECKPOINT_PROMPTS.system },
       {
         role: "user",
-        content: `${first > 0 ? "Earlier departing messages were omitted to fit the context budget.\n\n" : ""}<conversation>\n${serialized.slice(first).join("\n\n")}\n</conversation>\n\n${INSTRUCTIONS}`,
+        content: `${first > 0 ? "Earlier departing messages were omitted to fit the context budget.\n\n" : ""}<conversation>\n${serialized.slice(first).join("\n\n")}\n</conversation>\n\n${instructions}`,
       },
     ],
   });
@@ -190,7 +208,7 @@ export async function summarizeBranch(
     (model?.compaction?.reserveTokens ??
       options.reserveTokens ??
       DEFAULT_COMPACTION_SETTINGS.compactionReserve) -
-    estimateTokens(CHECKPOINT_PROMPTS.system + INSTRUCTIONS) -
+    estimateTokens(CHECKPOINT_PROMPTS.system + instructions) -
     128;
   let first = serialized.length;
   let used = 0;
@@ -233,7 +251,7 @@ export async function summarizeBranch(
     if (result.stopReason !== "end" || result.toolCalls.length > 0 || !result.text.trim())
       throw new Error("Branch summary was incomplete or empty; the route was not changed.");
     validate();
-    log.append({
+    record({
       type: "context/branch",
       at: now(),
       target,

@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { type BranchSummaryAdmission, summarizeBranch } from "./branch-summary.js";
+import {
+  type BranchSummaryAdmission,
+  type BranchSummaryDirection,
+  summarizeBranch,
+} from "./branch-summary.js";
 import { type ContextAccess, changeContext } from "./context-edit.js";
 import { type AgentEvent, now } from "./events.js";
 import { history } from "./history.js";
@@ -398,6 +402,7 @@ export class Agent {
     position: number,
     validate?: () => void,
     admission?: BranchSummaryAdmission,
+    direction?: BranchSummaryDirection,
   ): Promise<TurnOutcome> {
     if (this.running) throw new Error("Cannot summarize active work; wait or press Esc first");
     this.ensureStorage();
@@ -427,6 +432,7 @@ export class Agent {
         ...(this.opts.onRequest && { onRequest: this.opts.onRequest }),
         ...(validate && { validate }),
         ...(admission && { admission }),
+        ...(direction && { direction }),
       }),
     );
   }
