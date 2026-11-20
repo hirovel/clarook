@@ -7,6 +7,7 @@ import type { TurnOutcome } from "../src/loop.js";
 import { composeContext, deriveMessages } from "../src/messages.js";
 import { EFFORT_LEVELS, type EffortLevel, parseEffort } from "../src/provider.js";
 import { sessionName, setSessionName } from "../src/session-name.js";
+import type { Invocation } from "./command-catalogue.js";
 import type { runShellCommand } from "./user-shell.js";
 
 type Reply = object | undefined;
@@ -40,8 +41,8 @@ export function sessionCommands(session: {
   compact(instructions: string): Promise<TurnOutcome>;
   autoCompaction(): boolean;
   setAutoCompaction(enabled: boolean): void;
-  /** 能经 prompt 调用的模板与技能。 */
-  invocations(): { name: string; description: string; source: "prompt" | "skill"; path: string }[];
+  /** 能经 prompt 调用的扩展命令、模板与技能。 */
+  invocations(): Invocation[];
   /** 用户 shell:占用一次本地活动。 */
   shell(command: string, excludeFromContext: boolean): ReturnType<typeof runShellCommand>;
 }): RpcCommands {

@@ -547,9 +547,18 @@ Responses 适配器提供可选的 `provider.compact(input, options)` 和 `compa
 | `abort_bash` | | 只停止正在执行的 shell 命令 |
 | `get_tree` | | `positions`（含 `event`、`parent`、`current`、`onRoute`）与 `head` |
 | `get_fork_messages` | | 当前路线上的用户输入，给出 `position` 与 `text` |
-| `get_commands` | | 可在 `prompt` 里用 `/名称 参数` 调用的模板与技能 |
+| `get_commands` | | 可在 `prompt` 里用 `/名称 参数` 调用的扩展命令、模板与技能 |
 
-`once` 与 `rpc` 对 `/模板` 和 `/技能` 的展开方式与终端界面一致。扩展命令目前仍需交互终端。
+`once` 与 `rpc` 对 `/模板` 和 `/技能` 的展开方式与终端界面一致。在 `rpc` 下，`prompt` 调用扩展命令时会在空闲状态执行，并以 `disposition: "handled"` 回执。
+
+扩展可以与 RPC 客户端交互。`ctx.hasUI` 为 true，`select`、`confirm`、`input`、`editor` 在标准输出发出请求，并等待标准输入上同 id 的答复：
+
+```jsonl
+{"type":"extension_ui_request","id":"…","method":"select","title":"Pick one","options":["first","second"]}
+{"type":"extension_ui_response","id":"…","value":"second"}
+```
+
+`confirm` 用 `confirmed: true` 或 `false` 答复，任何对话都可用 `cancelled: true` 取消。带 `timeout` 的对话到时、signal 中止或连接关闭都按取消结算，迟到的答复被忽略。`notify`、`setStatus`、`setWidget`（仅字符串行）、`setTitle`、`set_editor_text` 只发送不等待。`custom` 返回 `undefined`，终端专属方法不做任何事。`--approve ask` 的工具审批在 RPC 下仍被拒绝。
 
 ## 嵌入式 TypeScript SDK
 

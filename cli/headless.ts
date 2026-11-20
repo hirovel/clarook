@@ -21,10 +21,20 @@ import {
   settingsFromArgs,
   USAGE,
 } from "./bootstrap.js";
-import { commandCatalogue, expandInvocation } from "./command-catalogue.js";
+import {
+  commandCatalogue,
+  commandParts,
+  expandInvocation,
+  invocations,
+} from "./command-catalogue.js";
 import { extensionOptionsHelp, resolveExtensionArgs } from "./extension-options.js";
-import { importExtensionModules, type LoadedExtensionModule } from "./extensions.js";
+import {
+  commandContext,
+  importExtensionModules,
+  type LoadedExtensionModule,
+} from "./extensions.js";
 import { prepareChoice } from "./model-settings.js";
+import { rpcExtensionUI } from "./rpc-extension-ui.js";
 import { runRpcProtocol } from "./rpc-protocol.js";
 import { sessionCommands } from "./rpc-session.js";
 import { prepareSessionRuntime } from "./session-runtime.js";
@@ -378,7 +388,11 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     runtime.bindAgent(agent);
 
     if (fatalDetail) return;
-    const invocable = () => ({ templates: runtime.templates.items, skills: runtime.skills.items });
+    const invocable = () => ({
+      templates: runtime.templates.items,
+      skills: runtime.skills.items,
+      commands: runtime.commands,
+    });
     // 只有原始输入能调用模板或技能;扩展变换过的正文不再解释。
     const invoked = (source: string, text: string, transformed: boolean) =>
       transformed ? text : (expandInvocation(source, invocable()) ?? text);
@@ -394,6 +408,13 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     });
     if (rpc && wire) {
       const input = work;
+      const remoteUI = rpcExtensionUI((record) => emitRpc?.(record));
+      const extensionCommand = (message: string) => {
+        if (!message.startsWith("/")) return undefined;
+        const [name, arg] = commandParts(message.slice(1));
+        const entry = commandCatalogue(invocable()).find((candidate) => candidate.name === name);
+        return entry?.kind === "extension" ? { entry, arg } : undefined;
+      };
       const ready = runtime.waitForStartup().then(() => {
         if (!closing && !shutdown.signal.aborted) recordSetup();
       });
@@ -405,14 +426,33 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
         subscribe(emit) {
           emitRpc = emit;
           const off = log.subscribe(emit);
+          // 一个连接一份界面适配器;断开后未答复的对话按取消结算。
+          const detach = runtime.extensionHost?.attach(() => remoteUI.bind());
           return () => {
+            detach?.();
             off();
             emitRpc = undefined;
           };
         },
+        uiResponse: (record) => remoteUI.respond(record),
         async submit(type, message, streamingBehavior, images): Promise<InputAdmission> {
           await ready;
           if (closing || shutdown.signal.aborted) throw new Error("RPC session is closing.");
+          const command = type === "prompt" ? extensionCommand(message) : undefined;
+          if (command) {
+            if (input.busy) throw new Error("Work is running; the extension command was not run.");
+            agent.allowExtensionWork();
+            const host = remoteUI.bind();
+            try {
+              await command.entry.extension.handler(
+                command.arg,
+                commandContext({ cwd: runtime.cwd, log }, host.ui),
+              );
+            } finally {
+              host.dispose();
+            }
+            return { status: "handled" };
+          }
           const deliverAs =
             type === "steer" ? "steer" : type === "follow_up" ? "followUp" : streamingBehavior;
           return input.submit(message, {
@@ -472,19 +512,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
             if (!compaction) throw new Error("Compaction is not configured.");
             compaction.trigger = enabled ? "threshold" : "manual";
           },
-          invocations: () =>
-            commandCatalogue(invocable()).flatMap((entry) => {
-              if (entry.kind !== "template" && entry.kind !== "skill") return [];
-              const template = entry.kind === "template";
-              return [
-                {
-                  name: entry.name,
-                  description: entry.description,
-                  source: template ? ("prompt" as const) : ("skill" as const),
-                  path: template ? entry.template.path : entry.skill.path,
-                },
-              ];
-            }),
+          invocations: () => invocations(invocable()),
           shell: (command, excludeFromContext) =>
             runShellCommand(agent, log, { command, cwd: runtime.cwd, excludeFromContext }),
         }),

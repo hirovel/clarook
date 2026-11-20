@@ -12,6 +12,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - RPC clients can change the running session: `set_model`, `set_thinking_level`, `set_steering_mode`, `set_follow_up_mode`, `clear_queue` and `compact`, with `get_available_models` and `get_available_thinking_levels` to list the choices. Changes are recorded in the session journal and leave saved defaults untouched.
 - More RPC commands: `cycle_model`, `cycle_thinking_level`, `set_auto_compaction`, `bash`, `abort_bash`, `get_tree`, `get_fork_messages` and `get_commands`.
 - `once` and `rpc` now expand `/template` and `/skill` invocations, as the terminal already did.
+- Extensions can interact with an RPC client: dialogs travel as `extension_ui_request` and `extension_ui_response`, notifications and status updates are forwarded, and extension commands can be invoked from a `prompt`.
 - Edit an unsent draft with Ctrl+G in the configured external editor. Attached images stay with the draft.
 - Press `e` on a context message to edit it directly. Saving or cancelling keeps the context inspector open at the selected message or text-block list.
 

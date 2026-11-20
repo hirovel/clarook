@@ -116,6 +116,13 @@ describe("真实入口(子进程)", () => {
       onInput(event) {
         if (event.source === "rpc" && event.text === "local\u2028处理") return {action:"handled"};
       },
+      commands: [{ name: "ask", description: "Ask the client", async handler(args, ctx) {
+        ctx.ui.notify("asking " + args, "warning");
+        const pick = await ctx.ui.select("Pick one", ["first", "second"]);
+        const sure = await ctx.ui.confirm("Sure?", "Use " + pick);
+        const late = await ctx.ui.input("Unanswered", undefined, { timeout: 20 });
+        ctx.ui.setStatus("ask", JSON.stringify({ pick, sure, late: late ?? null, hasUI: ctx.hasUI }));
+      } }],
     });`,
     );
     // CLAROOK_HOME 下的用户级模板:无界面入口也按斜杠调用展开。
@@ -181,6 +188,9 @@ describe("真实入口(子进程)", () => {
       id?: string;
       command?: string;
       status?: string;
+      method?: string;
+      message?: string;
+      statusText?: string;
       success?: boolean;
       data?: Record<string, unknown>;
       update?: { type?: string };
@@ -208,6 +218,24 @@ describe("真实入口(子进程)", () => {
         success: true,
         data: { disposition: "handled" },
       });
+      // 扩展命令经 prompt 调用;对话请求到客户端,答复回到扩展,超时的那一问按取消结算。
+      send("ask", "prompt", { message: "/ask now" });
+      const request = (method: string) =>
+        readUntil((r) => r.type === "extension_ui_request" && r.method === method);
+      await expect(request("notify")).resolves.toMatchObject({ message: "asking now" });
+      const answer = (id: string | undefined, fields: object) =>
+        child.stdin.write(`${JSON.stringify({ type: "extension_ui_response", id, ...fields })}\n`);
+      answer((await request("select")).id, { value: "second" });
+      answer((await request("confirm")).id, { confirmed: true });
+      const unanswered = await request("input");
+      expect(JSON.parse((await request("setStatus")).statusText ?? "")).toEqual({
+        pick: "second",
+        sure: true,
+        late: null,
+        hasUI: true,
+      });
+      answer(unanswered.id, { value: "too late" });
+      await expect(response("ask")).resolves.toMatchObject({ data: { disposition: "handled" } });
       send("f", "prompt", { message: "Reject this request" });
       await expect(response("f")).resolves.toMatchObject({
         success: true,
@@ -290,7 +318,10 @@ describe("真实入口(子进程)", () => {
       );
       send("commands", "get_commands");
       expect((await response("commands")).data).toMatchObject({
-        commands: [{ name: "wait", source: "prompt" }],
+        commands: [
+          { name: "ask", source: "extension" },
+          { name: "wait", source: "prompt" },
+        ],
       });
       send("shell", "bash", { command: "echo rpc-shell", excludeFromContext: true });
       const shell = (await response("shell")).data as { content: string; isError: boolean };

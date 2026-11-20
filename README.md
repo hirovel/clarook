@@ -546,9 +546,18 @@ These commands change the running session. They are recorded in the session jour
 | `abort_bash` | | Stops the running shell command only |
 | `get_tree` | | `positions` with `event`, `parent`, `current` and `onRoute`, plus `head` |
 | `get_fork_messages` | | User inputs on the current route as `position` and `text` |
-| `get_commands` | | Prompt templates and skills that a `prompt` can invoke as `/name arguments` |
+| `get_commands` | | Extension commands, prompt templates and skills that a `prompt` can invoke as `/name arguments` |
 
-`once` and `rpc` expand `/template` and `/skill` invocations the same way the terminal does. Extension commands need the interactive terminal for now.
+`once` and `rpc` expand `/template` and `/skill` invocations the same way the terminal does. In `rpc`, a `prompt` that invokes an extension command runs it while idle and responds with `disposition: "handled"`.
+
+Extensions can talk to the RPC client. `ctx.hasUI` is true, and `select`, `confirm`, `input` and `editor` emit a request on stdout and wait for the matching response on stdin:
+
+```jsonl
+{"type":"extension_ui_request","id":"…","method":"select","title":"Pick one","options":["first","second"]}
+{"type":"extension_ui_response","id":"…","value":"second"}
+```
+
+Answer `confirm` with `confirmed: true` or `false`, and dismiss any dialog with `cancelled: true`. A dialog with a `timeout`, an aborted signal or a closed connection resolves as cancelled, and a late answer is ignored. `notify`, `setStatus`, `setWidget` (string lines only), `setTitle` and `set_editor_text` are sent without waiting. `custom` returns `undefined`; terminal-only methods do nothing. Tool approval with `--approve ask` is still refused in RPC.
 
 ## Embedded TypeScript SDK
 

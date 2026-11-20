@@ -22,6 +22,8 @@ type RpcConnection = {
   abort(): Promise<void>;
   /** 不启动活动的会话命令；返回值即 response.data。 */
   commands: RpcCommands;
+  /** 扩展对话的答复；不是命令，不产生回执。 */
+  uiResponse(record: Record<string, unknown>): void;
   settled(completion: Promise<TurnOutcome>): Promise<TurnOutcome>;
   close(): Promise<void>;
 };
@@ -81,6 +83,7 @@ export async function runRpcProtocol(connection: RpcConnection): Promise<void> {
       const record = JSON.parse(line) as Record<string, unknown> | null;
       if (!record || typeof record !== "object" || Array.isArray(record))
         throw new Error("Expected a JSON command object.");
+      if (record.type === "extension_ui_response") return connection.uiResponse(record);
       if (record.id !== undefined && typeof record.id !== "string")
         throw new Error("Command id must be a string.");
       id = record.id;

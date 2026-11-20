@@ -146,3 +146,25 @@ export function expandInvocation(
     ? expandEntry(entry, arg)
     : undefined;
 }
+
+export type Invocation = {
+  name: string;
+  description: string;
+  source: "extension" | "prompt" | "skill";
+  path: string | undefined;
+};
+
+/** 能经一条输入调用的条目:扩展命令、模板与技能;界面内置命令不在其中。 */
+export function invocations(resources: Parameters<typeof commandCatalogue>[0]): Invocation[] {
+  const found: Invocation[] = [];
+  for (const entry of commandCatalogue(resources)) {
+    if (entry.kind === "command") continue;
+    const { name, description } = entry;
+    if (entry.kind === "extension")
+      found.push({ name, description, source: "extension", path: entry.extension.source });
+    else if (entry.kind === "template")
+      found.push({ name, description, source: "prompt", path: entry.template.path });
+    else found.push({ name, description, source: "skill", path: entry.skill.path });
+  }
+  return found;
+}
