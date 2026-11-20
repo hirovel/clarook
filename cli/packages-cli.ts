@@ -2,7 +2,6 @@
 // 内容都放在 ~/.clarook/packages。
 import { loadConfig, type PackageDeclaration, updateConfig } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
-import { projectExtensionReview, projectExtensionsTrusted } from "./extension-discovery.js";
 import {
   installPackage,
   parsePackageSource,
@@ -10,6 +9,7 @@ import {
   readProjectPackages,
   removePackage,
   resolvePackages,
+  updateDeclaredPackages,
   withoutPackage,
   withPackage,
   writeProjectPackages,
@@ -30,8 +30,6 @@ const [command, ...given] = process.argv.slice(2);
 const local = given.some((arg) => arg === "--local" || arg === "-l");
 const rest = given.filter((arg) => arg !== "--local" && arg !== "-l");
 const cwd = process.cwd();
-const sourceText = (declared: PackageDeclaration) =>
-  typeof declared === "string" ? declared : declared.source;
 const declares = (declarations: readonly PackageDeclaration[] | undefined, text: string) =>
   withoutPackage(declarations, text, cwd).removed.length > 0;
 
@@ -77,41 +75,7 @@ try {
       );
     for (const { message } of diagnostics) console.log(message);
   } else if (command === "update" && rest.length <= 1) {
-    const project = readProjectPackages(cwd).map(sourceText);
-    const review = projectExtensionReview(cwd, [], project);
-    // 未受信的目录不替它拉取:否则在刚克隆的仓库里更新一次就会下载仓库指定的来源。
-    const trusted = !review || projectExtensionsTrusted(review);
-    if (!trusted)
-      console.log(
-        `Project packages skipped: ${cwd} is not trusted. Open Clarook TUI there to review it.`,
-      );
-    const identities = new Set<string>();
-    const declared = [
-      ...(trusted ? project : []),
-      ...(loadConfig().config.packages ?? []).map(sourceText),
-    ].filter((text) => {
-      const { identity } = parsePackageSource(text, cwd);
-      return !identities.has(identity) && identities.add(identity);
-    });
-    const targets = rest[0]
-      ? declared.filter(
-          (text) =>
-            parsePackageSource(text, cwd).identity ===
-            parsePackageSource(rest[0] as string, cwd).identity,
-        )
-      : declared;
-    if (rest[0] && !targets.length) throw new Error(`Package ${rest[0]} is not declared.`);
-    let failed = false;
-    for (const text of targets) {
-      try {
-        const { changed } = installPackage(parsePackageSource(text, cwd), { update: true });
-        console.log(`${text}: ${changed ? "updated" : "unchanged"}`);
-      } catch (error) {
-        failed = true;
-        console.error(`${text}: ${errorMessage(error)}`);
-      }
-    }
-    if (failed) process.exit(1);
+    if (!updateDeclaredPackages(cwd, rest[0])) process.exit(1);
   } else {
     console.log(USAGE);
     process.exit(command === undefined || command === "--help" ? 0 : 2);

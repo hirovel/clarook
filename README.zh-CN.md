@@ -43,8 +43,10 @@ clarook
 更新到最新发布版本，先退出 Clarook，再运行：
 
 ```sh
-npm install -g clarook@latest
+clarook update
 ```
+
+它向 npm 查询最新稳定版，确有新版本时运行 `npm install -g clarook@版本号`，版本号就是查到的那个。`--force` 重装当前版本。`clarook update --packages` 更新全部已声明的包，`clarook update SOURCE` 更新其中一个，`--all` 两者都做。如果 Clarook 是用别的包管理器装的，在配置里把 `selfUpdateCommand` 设成一个 argv 数组，例如 `["mise", "use", "-g", "npm:{packageName}@{version}"]`；`{packageName}`、`{version}`、`{installSpec}` 会被替换。源码检出不能这样更新，请用 git。连不上 npm 时不做任何改动。
 
 无需全局安装时，可用 `npx clarook@latest`。
 

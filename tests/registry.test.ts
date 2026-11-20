@@ -26,7 +26,7 @@ import {
   SNAPSHOT,
 } from "../cli/registry.js";
 import { type LoginDeps, LoginDialog } from "../cli/tui-login.js";
-import { checkForUpdate, installedVersion } from "../cli/update-check.js";
+import { checkForUpdate, installedVersion, selfUpdate } from "../cli/update-check.js";
 import {
   addModel,
   CONFIG_TEMPLATE,
@@ -89,6 +89,44 @@ describe("启动版本检查", () => {
       null,
     ])
       expect(await check(data)).toBeUndefined();
+    // 自更新:确有新版本才执行,版本写死为比较过的那个;force 在版本相同时也执行。
+    const runs: string[][] = [];
+    const update = (version: unknown, extra: Partial<Parameters<typeof selfUpdate>[0]> = {}) =>
+      selfUpdate({
+        currentVersion: "0.1.2",
+        checkout: false,
+        fetchImpl: async () => (version === null ? Response.error() : Response.json({ version })),
+        run: (command, args) => {
+          runs.push([command, ...args]);
+          return 0;
+        },
+        ...extra,
+      });
+    expect(await update("0.1.10")).toMatchObject({ ok: true });
+    expect(await update("0.1.2")).toEqual({ ok: true, message: "Clarook 0.1.2 is up to date." });
+    expect(
+      await update("0.1.2", {
+        force: true,
+        command: ["mise", "use", "-g", "npm:{packageName}@{version}", "{installSpec}"],
+      }),
+    ).toMatchObject({ ok: true });
+    expect(runs).toEqual([
+      ["npm", "install", "-g", "clarook@0.1.10"],
+      ["mise", "use", "-g", "npm:clarook@0.1.2", "clarook@0.1.2"],
+    ]);
+    // 查不到注册表、源码检出、空命令都不执行;命令失败如实报告。
+    for (const [version, extra] of [
+      [null, {}],
+      ["0.2.0-beta.1", {}],
+      ["0.1.10", { checkout: true }],
+      ["0.1.10", { command: [] }],
+    ] as const)
+      expect(await update(version, extra)).toMatchObject({ ok: false });
+    expect(runs).toHaveLength(2);
+    expect(await update("0.1.10", { run: () => 3 })).toEqual({
+      ok: false,
+      message: "Update command failed (exit 3): npm install -g clarook@0.1.10",
+    });
   });
 
   it("网络失败、非成功响应、超时和主动取消均结束检查;不重试", async () => {

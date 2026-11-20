@@ -43,8 +43,10 @@ Run `clarook --help` for startup options.
 To update to the latest release, close Clarook and run:
 
 ```sh
-npm install -g clarook@latest
+clarook update
 ```
+
+It asks npm for the latest stable release and, when that is newer, runs `npm install -g clarook@VERSION` with that exact version. `--force` reinstalls the current version. `clarook update --packages` updates every declared package, `clarook update SOURCE` updates one, and `--all` does Clarook and the packages. If Clarook was installed by another package manager, set `selfUpdateCommand` in the config to an argv array, for example `["mise", "use", "-g", "npm:{packageName}@{version}"]`; `{packageName}`, `{version}` and `{installSpec}` are filled in. A source checkout is not updated this way; update it with git. If npm cannot be reached, nothing is changed.
 
 To run without a global installation, use `npx clarook@latest`.
 

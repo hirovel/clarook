@@ -252,6 +252,8 @@ export type KernelConfig = {
   packages?: PackageDeclaration[];
   /** 按键:动作标识映射到一个键或一组键,空列表停用。动作表在 cli/keybindings.ts。 */
   keybindings?: Record<string, string | string[]>;
+  /** clarook update 更新自身时运行的命令(argv);占位符 {packageName}、{version}、{installSpec}。 */
+  selfUpdateCommand?: string[];
   /** fetch 工具的请求预算:超时、字节上限、重定向次数。 */
   fetch?: {
     timeoutMs?: number;

@@ -13,8 +13,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { clarookHome, type PackageDeclaration } from "../src/config.js";
+import { clarookHome, loadConfig, type PackageDeclaration } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
+import { projectExtensionReview, projectExtensionsTrusted } from "./extension-discovery.js";
 import type { ResourceDiagnostic } from "./resource-discovery.js";
 
 export type PackageSource =
@@ -419,4 +420,42 @@ export function withoutPackage(
       : kept
     ).push(declared);
   return { kept, removed };
+}
+
+/** 更新已声明的包;给了来源只更新那一个。未受信目录的项目声明不处理。返回是否全部成功。 */
+export function updateDeclaredPackages(cwd: string, only?: string): boolean {
+  const project = readProjectPackages(cwd).map(declarationSource);
+  const review = projectExtensionReview(cwd, [], project);
+  // 未受信的目录不替它拉取:否则在刚克隆的仓库里更新一次就会下载仓库指定的来源。
+  const trusted = !review || projectExtensionsTrusted(review);
+  if (!trusted)
+    console.log(
+      `Project packages skipped: ${cwd} is not trusted. Open Clarook TUI there to review it.`,
+    );
+  const identities = new Set<string>();
+  const declared = [
+    ...(trusted ? project : []),
+    ...(loadConfig().config.packages ?? []).map(declarationSource),
+  ].filter((text) => {
+    const { identity } = parsePackageSource(text, cwd);
+    return !identities.has(identity) && identities.add(identity);
+  });
+  const targets = only
+    ? declared.filter(
+        (text) => parsePackageSource(text, cwd).identity === parsePackageSource(only, cwd).identity,
+      )
+    : declared;
+  if (only && !targets.length) throw new Error(`Package ${only} is not declared.`);
+  if (!targets.length) console.log("No packages to update.");
+  let ok = true;
+  for (const text of targets) {
+    try {
+      const { changed } = installPackage(parsePackageSource(text, cwd), { update: true });
+      console.log(`${text}: ${changed ? "updated" : "unchanged"}`);
+    } catch (error) {
+      ok = false;
+      console.error(`${text}: ${errorMessage(error)}`);
+    }
+  }
+  return ok;
 }

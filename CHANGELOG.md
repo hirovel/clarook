@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- `clarook update` updates Clarook itself to the latest stable release with a pinned version, or declared packages with `--packages`, a source, or `--all`; `selfUpdateCommand` in the config replaces the npm command for other package managers.
 - Inline images: tool-result and user-message images are drawn in the transcript on terminals with the Kitty or iTerm2 image protocol; `inlineImages` and `imageWidthCells` control it.
 - HTML export colors fenced code for common language families, and TUI exports include each extension tool renderer's output as an "Extension view" under the recorded result.
 - Project packages: `clarook packages install --local` declares a package in `./.clarook/packages.json`; it loads after the project directory is trusted, and a project entry replaces a personal entry for the same package.

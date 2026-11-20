@@ -904,7 +904,7 @@ describe("Agent setup", () => {
     expect(saved.at(-1)).toEqual(["checkUpdates", false]);
     app.setDraft("Keep this unsent draft.");
     await app.command("/help update");
-    expect(doc()).toContain("npm install -g clarook@latest");
+    expect(doc()).toContain("clarook update");
     expect(app.draft()).toBe("Keep this unsent draft.");
     await app.command("/settings nope 1");
     expect(doc()).toContain("unknown setting nope");
