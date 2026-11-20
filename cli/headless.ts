@@ -21,6 +21,7 @@ import {
   settingsFromArgs,
   USAGE,
 } from "./bootstrap.js";
+import { commandCatalogue, expandInvocation } from "./command-catalogue.js";
 import { extensionOptionsHelp, resolveExtensionArgs } from "./extension-options.js";
 import { importExtensionModules, type LoadedExtensionModule } from "./extensions.js";
 import { prepareChoice } from "./model-settings.js";
@@ -28,6 +29,7 @@ import { runRpcProtocol } from "./rpc-protocol.js";
 import { sessionCommands } from "./rpc-session.js";
 import { prepareSessionRuntime } from "./session-runtime.js";
 import { recordSessionSetup, withResumedSetup } from "./session-setup.js";
+import { runShellCommand } from "./user-shell.js";
 
 export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   const rpc = mode === "rpc";
@@ -376,6 +378,10 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     runtime.bindAgent(agent);
 
     if (fatalDetail) return;
+    const invocable = () => ({ templates: runtime.templates.items, skills: runtime.skills.items });
+    // 只有原始输入能调用模板或技能;扩展变换过的正文不再解释。
+    const invoked = (source: string, text: string, transformed: boolean) =>
+      transformed ? text : (expandInvocation(source, invocable()) ?? text);
     work = new SessionWork({
       agent,
       changed: () => agent.backgroundChanged(),
@@ -414,12 +420,12 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
             ...(deliverAs && { deliverAs }),
             ...(type !== "prompt" && { queueOnly: true }),
             ...(images && { images }),
-            prepare(text) {
+            prepare(text, transformed) {
               if (type === "prompt" && agent.running && !streamingBehavior)
                 throw new Error(
                   "Agent is streaming. Specify streamingBehavior to steer or follow up.",
                 );
-              return expandFileRefs(message, runtime.cwd, text).text;
+              return expandFileRefs(message, runtime.cwd, invoked(message, text, transformed)).text;
             },
           });
         },
@@ -461,6 +467,26 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
             recordSetup();
           },
           compact: (instructions) => settle(agent.compact(instructions)),
+          autoCompaction: () => (compaction?.trigger ?? "threshold") === "threshold",
+          setAutoCompaction(enabled) {
+            if (!compaction) throw new Error("Compaction is not configured.");
+            compaction.trigger = enabled ? "threshold" : "manual";
+          },
+          invocations: () =>
+            commandCatalogue(invocable()).flatMap((entry) => {
+              if (entry.kind !== "template" && entry.kind !== "skill") return [];
+              const template = entry.kind === "template";
+              return [
+                {
+                  name: entry.name,
+                  description: entry.description,
+                  source: template ? ("prompt" as const) : ("skill" as const),
+                  path: template ? entry.template.path : entry.skill.path,
+                },
+              ];
+            }),
+          shell: (command, excludeFromContext) =>
+            runShellCommand(agent, log, { command, cwd: runtime.cwd, excludeFromContext }),
         }),
         async abort() {
           input.interrupt();
@@ -478,7 +504,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     const startIndex = log.events.length;
     const admission = await work.submit(prompt, {
       source: "once",
-      prepare: (text) => expandFileRefs(prompt, runtime.cwd, text).text,
+      prepare: (text, transformed) =>
+        expandFileRefs(prompt, runtime.cwd, invoked(prompt, text, transformed)).text,
     });
     if (admission.status === "accepted" && admission.queued)
       throw new Error("One-shot input was queued without starting a turn");

@@ -7,6 +7,7 @@ import type { TurnOutcome } from "../src/loop.js";
 import { composeContext, deriveMessages } from "../src/messages.js";
 import { EFFORT_LEVELS, type EffortLevel, parseEffort } from "../src/provider.js";
 import { sessionName, setSessionName } from "../src/session-name.js";
+import type { runShellCommand } from "./user-shell.js";
 
 type Reply = object | undefined;
 export type RpcCommands = Readonly<
@@ -37,6 +38,12 @@ export function sessionCommands(session: {
   changed(key: string, value: unknown): void;
   /** 一次完整的手动压缩活动。 */
   compact(instructions: string): Promise<TurnOutcome>;
+  autoCompaction(): boolean;
+  setAutoCompaction(enabled: boolean): void;
+  /** 能经 prompt 调用的模板与技能。 */
+  invocations(): { name: string; description: string; source: "prompt" | "skill"; path: string }[];
+  /** 用户 shell:占用一次本地活动。 */
+  shell(command: string, excludeFromContext: boolean): ReturnType<typeof runShellCommand>;
 }): RpcCommands {
   const { log, agent } = session;
   const identity = () => {
@@ -56,6 +63,18 @@ export function sessionCommands(session: {
     session.changed(key, mode);
     return undefined;
   };
+  const switchModel = async (name: string) => {
+    await session.ready();
+    if (session.busy()) throw new Error("Work is running; send abort before switching models.");
+    const model = session.setModel(name);
+    session.changed("model", `${model.provider}/${model.id}`);
+    return model;
+  };
+  const setLevel = async (level: EffortLevel | undefined) => {
+    await session.ready();
+    agent.setEffort(level);
+    session.changed("effort", level);
+  };
   return {
     get_state: () => ({
       isStreaming: agent.running,
@@ -65,6 +84,7 @@ export function sessionCommands(session: {
       ...(agent.effort && { thinkingLevel: agent.effort }),
       steeringMode: agent.steeringMode,
       followUpMode: agent.followUpMode,
+      autoCompactionEnabled: session.autoCompaction(),
       messageCount: deriveMessages(log.events).length,
       pendingMessageCount: agent.queued,
     }),
@@ -132,24 +152,36 @@ export function sessionCommands(session: {
     async set_model({ provider, modelId }) {
       if (typeof provider !== "string" || typeof modelId !== "string")
         throw new Error("provider and modelId must be strings.");
-      await session.ready();
-      if (session.busy()) throw new Error("Work is running; send abort before switching models.");
       // 供应商接受任意模型名；远端拼错不应悄悄切到不存在的模型。
       const name = `${provider}/${modelId}`;
       if (!session.models().includes(name)) throw new Error(`Model not found: ${name}`);
-      const model = session.setModel(name);
-      session.changed("model", `${model.provider}/${model.id}`);
-      return model;
+      return switchModel(name);
+    },
+    async cycle_model() {
+      const models = session.models();
+      const current = session.model();
+      const next =
+        models[(models.indexOf(`${current.provider}/${current.id}`) + 1) % models.length];
+      if (models.length < 2 || !next) return { model: null };
+      return {
+        model: await switchModel(next),
+        ...(agent.effort && { thinkingLevel: agent.effort }),
+      };
     },
     get_available_thinking_levels: () => ({ levels: session.effortLevels() ?? EFFORT_LEVELS }),
     async set_thinking_level({ level }) {
       const parsed = typeof level === "string" ? parseEffort(level) : undefined;
       if (!parsed && level !== "auto")
         throw new Error(`level must be one of ${EFFORT_LEVELS.join(", ")} or auto.`);
-      await session.ready();
-      agent.setEffort(parsed);
-      session.changed("effort", parsed);
+      await setLevel(parsed);
       return undefined;
+    },
+    async cycle_thinking_level() {
+      const levels = session.effortLevels() ?? EFFORT_LEVELS;
+      const level = levels[(agent.effort ? levels.indexOf(agent.effort) + 1 : 0) % levels.length];
+      if (!level) return { level: null };
+      await setLevel(level);
+      return { level };
     },
     set_steering_mode: (record) => setQueueMode("steeringMode", record.mode),
     set_follow_up_mode: (record) => setQueueMode("followUpMode", record.mode),
@@ -181,6 +213,47 @@ export function sessionCommands(session: {
         return { summary, tokensBefore, coversFrom, coversUpTo, strategy };
       }
       throw new Error("Nothing was compacted.");
+    },
+    async set_auto_compaction({ enabled }) {
+      if (typeof enabled !== "boolean") throw new Error("enabled must be true or false.");
+      await session.ready();
+      session.setAutoCompaction(enabled);
+      session.changed("compactionTrigger", enabled ? "threshold" : "manual");
+      return undefined;
+    },
+    get_tree() {
+      const route = history(log.events);
+      return { positions: route.positions(), head: route.head };
+    },
+    get_fork_messages() {
+      const { messages, provenance } = composeContext(log.events);
+      return {
+        messages: messages.flatMap((message, index) => {
+          const position = provenance[index]?.event;
+          return message.role === "user" &&
+            position !== undefined &&
+            log.events[position]?.type === "user/message"
+            ? [{ position, text: message.content }]
+            : [];
+        }),
+      };
+    },
+    get_commands: () => ({ commands: session.invocations() }),
+    async bash({ command, excludeFromContext = false }) {
+      if (typeof command !== "string" || !command.trim())
+        throw new Error("command must be a non-empty string.");
+      if (typeof excludeFromContext !== "boolean")
+        throw new Error("excludeFromContext must be true or false.");
+      await session.ready();
+      if (session.busy()) throw new Error("Work is running; the command was not queued.");
+      const { event } = await session.shell(command, excludeFromContext);
+      if (!event) throw new Error("The command was interrupted before it started.");
+      const { content, isError, status, outcome, durationMs } = event;
+      return { content, isError, status, outcome, durationMs };
+    },
+    abort_bash() {
+      if (agent.localRunning) agent.interrupt();
+      return undefined;
     },
     set_session_name({ name }) {
       if (typeof name !== "string") throw new Error("name must be a string.");

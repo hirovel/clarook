@@ -540,6 +540,15 @@ These commands change the running session. They are recorded in the session jour
 | `set_steering_mode`, `set_follow_up_mode` | `mode`: `all` or `one-at-a-time` | |
 | `clear_queue` | | Returns the removed `steering` and `followUp` texts. Messages queued by extensions stay |
 | `compact` | `customInstructions` (optional) | Rejected while work is running; send `abort` first. Responds when compaction ends with `summary`, `tokensBefore`, `coversFrom`, `coversUpTo` and `strategy`. A session too short to compact gets `success: false` |
+| `cycle_model`, `cycle_thinking_level` | | Move to the next choice. `model` or `level` is `null` when there is nothing to cycle to |
+| `set_auto_compaction` | `enabled` | Switches between automatic and manual-only compaction |
+| `bash` | `command`, `excludeFromContext` (optional) | Runs your own shell command, like `!command` in the terminal. Rejected while work is running. Responds with `content`, `isError`, `status` and `durationMs` |
+| `abort_bash` | | Stops the running shell command only |
+| `get_tree` | | `positions` with `event`, `parent`, `current` and `onRoute`, plus `head` |
+| `get_fork_messages` | | User inputs on the current route as `position` and `text` |
+| `get_commands` | | Prompt templates and skills that a `prompt` can invoke as `/name arguments` |
+
+`once` and `rpc` expand `/template` and `/skill` invocations the same way the terminal does. Extension commands need the interactive terminal for now.
 
 ## Embedded TypeScript SDK
 

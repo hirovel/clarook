@@ -1,6 +1,6 @@
 import type { ExtensionCommand } from "./extensions.js";
-import type { Skill } from "./prompt.js";
-import type { PromptTemplate } from "./templates.js";
+import { expandSkill, type Skill } from "./prompt.js";
+import { expandTemplate, type PromptTemplate } from "./templates.js";
 
 export type Command = {
   name: string;
@@ -117,4 +117,32 @@ export function commandCatalogue(resources: {
   for (const skill of resources.skills)
     add({ name: skill.name, description: skill.description, kind: "skill", skill });
   return entries;
+}
+
+export function commandParts(input: string): [string, string] {
+  const boundary = input.search(/\s/);
+  return boundary < 0 ? [input, ""] : [input.slice(0, boundary), input.slice(boundary).trim()];
+}
+
+/** 模板与技能条目展开成正文。 */
+export function expandEntry(
+  entry: Extract<CommandEntry, { kind: "template" | "skill" }>,
+  arg: string,
+): string {
+  return entry.kind === "template"
+    ? expandTemplate(entry.template, arg)
+    : expandSkill(entry.skill, arg);
+}
+
+/** 无界面入口认模板或技能的斜杠调用;其他输入返回 undefined。优先级与界面相同。 */
+export function expandInvocation(
+  text: string,
+  resources: Parameters<typeof commandCatalogue>[0],
+): string | undefined {
+  if (!text.startsWith("/")) return undefined;
+  const [name, arg] = commandParts(text.slice(1));
+  const entry = commandCatalogue(resources).find((candidate) => candidate.name === name);
+  return entry?.kind === "template" || entry?.kind === "skill"
+    ? expandEntry(entry, arg)
+    : undefined;
 }

@@ -118,6 +118,9 @@ describe("真实入口(子进程)", () => {
       },
     });`,
     );
+    // CLAROOK_HOME 下的用户级模板:无界面入口也按斜杠调用展开。
+    mkdirSync(join(tmp, "prompts"));
+    writeFileSync(join(tmp, "prompts", "wait.md"), "Wait until $ARGUMENTS\n");
     let calls = 0;
     const server = http.createServer((req, res) => {
       let body = "";
@@ -214,7 +217,7 @@ describe("真实入口(子进程)", () => {
         status: "error",
       });
 
-      send("p", "prompt", { message: "Wait until cancelled" });
+      send("p", "prompt", { message: "/wait cancelled" });
       await expect(response("p")).resolves.toMatchObject({ data: { disposition: "started" } });
       await readUntil((r) => r.type === "stream" && r.update?.type === "text/delta");
       send("s", "steer", { message: "Check the config" });
@@ -229,6 +232,8 @@ describe("真实入口(子进程)", () => {
       await expect(response("busy-model")).resolves.toMatchObject({ success: false });
       send("busy-compact", "compact");
       await expect(response("busy-compact")).resolves.toMatchObject({ success: false });
+      send("busy-shell", "bash", { command: "echo not-run" });
+      await expect(response("busy-shell")).resolves.toMatchObject({ success: false });
       send("clear", "clear_queue");
       expect((await response("clear")).data).toEqual({
         steering: ["Check the config"],
@@ -270,6 +275,36 @@ describe("真实入口(子进程)", () => {
         costStatus: expect.any(String),
       });
 
+      // 位置就是日志下标;用户 shell 的回执与 user/shell 事实是同一份结果。
+      send("fork", "get_fork_messages");
+      const forks = (await response("fork")).data?.messages as { position: number; text: string }[];
+      expect(forks.map((m) => m.text)).toEqual(["Reject this request", "Wait until cancelled"]);
+      expect(forks.map((m) => (all.entries[m.position] as AgentEvent).type)).toEqual([
+        "user/message",
+        "user/message",
+      ]);
+      send("tree", "get_tree");
+      const tree = (await response("tree")).data as { positions: { event: number }[] };
+      expect(tree.positions.map((p) => p.event)).toEqual(
+        expect.arrayContaining(forks.map((m) => m.position)),
+      );
+      send("commands", "get_commands");
+      expect((await response("commands")).data).toMatchObject({
+        commands: [{ name: "wait", source: "prompt" }],
+      });
+      send("shell", "bash", { command: "echo rpc-shell", excludeFromContext: true });
+      const shell = (await response("shell")).data as { content: string; isError: boolean };
+      expect(shell).toMatchObject({
+        content: expect.stringContaining("rpc-shell"),
+        isError: false,
+      });
+      send("one-model", "cycle_model");
+      expect((await response("one-model")).data).toEqual({ model: null });
+      send("cycle", "cycle_thinking_level");
+      expect((await response("cycle")).data).toEqual({ level: "off" });
+      send("auto", "set_auto_compaction", { enabled: false });
+      await expect(response("auto")).resolves.toMatchObject({ success: true });
+
       // 设置只改本会话,并留下与界面相同的事实;压缩回执取自日志里新增的那条 compaction。
       send("level", "set_thinking_level", { level: "high" });
       await expect(response("level")).resolves.toMatchObject({ success: true });
@@ -286,6 +321,7 @@ describe("真实入口(子进程)", () => {
       expect((await response("changed")).data).toMatchObject({
         thinkingLevel: "high",
         steeringMode: "all",
+        autoCompactionEnabled: false,
         pendingMessageCount: 0,
       });
 
@@ -306,10 +342,16 @@ describe("真实入口(子进程)", () => {
           e.type === "ext/event" && e.source === "setup" && e.kind === "setting" ? [e.payload] : [],
         ),
       ).toEqual([
+        { key: "effort", value: "off", scope: "session" },
+        { key: "compactionTrigger", value: "manual", scope: "session" },
         { key: "effort", value: "high", scope: "session" },
         { key: "steeringMode", value: "all", scope: "session" },
         { key: "model", value: "test/local", scope: "session" },
       ]);
+      expect(log.events.find((e) => e.type === "user/shell")).toMatchObject({
+        ...shell,
+        excludeFromContext: true,
+      });
       expect(log.events.find((e) => e.type === "compaction")).toMatchObject({
         summary: compacted.data?.summary,
       });
@@ -838,6 +880,15 @@ export default async ({log})=>{log.append(${trigger});await new Promise(resolve=
       steeringMode: "one-at-a-time",
       followUpMode: "one-at-a-time",
     });
+
+    // 一次性入口同样展开模板的斜杠调用。
+    mkdirSync(join(project, ".clarook", "prompts"), { recursive: true });
+    writeFileSync(join(project, ".clarook", "prompts", "greet.md"), "Say hello to $ARGUMENTS\n");
+    const invoked = await run(RUN, ["/greet 世界", "--json"], {
+      cwd: project,
+      env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
+    });
+    expect(JSON.parse(invoked.stdout)).toMatchObject({ text: "收到:Say hello to 世界" });
 
     const firstInput = join(tmp, "first-input.mjs");
     const secondInput = join(tmp, "second-input.mjs");

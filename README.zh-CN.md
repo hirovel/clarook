@@ -541,6 +541,15 @@ Responses 适配器提供可选的 `provider.compact(input, options)` 和 `compa
 | `set_steering_mode`、`set_follow_up_mode` | `mode`：`all` 或 `one-at-a-time` | |
 | `clear_queue` | | 返回被清掉的 `steering` 与 `followUp` 文本。扩展排入的消息保留 |
 | `compact` | `customInstructions`（可选） | 运行中拒绝，请先发 `abort`。压缩结束后回执，含 `summary`、`tokensBefore`、`coversFrom`、`coversUpTo`、`strategy`。会话太短无可压缩时 `success` 为 false |
+| `cycle_model`、`cycle_thinking_level` | | 切到下一个可选项。没有可轮换项时 `model` 或 `level` 为 `null` |
+| `set_auto_compaction` | `enabled` | 在自动压缩与仅手动压缩之间切换 |
+| `bash` | `command`、`excludeFromContext`（可选） | 执行你自己的 shell 命令，等同终端里的 `!command`。运行中拒绝。回执含 `content`、`isError`、`status`、`durationMs` |
+| `abort_bash` | | 只停止正在执行的 shell 命令 |
+| `get_tree` | | `positions`（含 `event`、`parent`、`current`、`onRoute`）与 `head` |
+| `get_fork_messages` | | 当前路线上的用户输入，给出 `position` 与 `text` |
+| `get_commands` | | 可在 `prompt` 里用 `/名称 参数` 调用的模板与技能 |
+
+`once` 与 `rpc` 对 `/模板` 和 `/技能` 的展开方式与终端界面一致。扩展命令目前仍需交互终端。
 
 ## 嵌入式 TypeScript SDK
 

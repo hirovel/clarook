@@ -1,14 +1,11 @@
 // 用户终端入口:只解释前缀,不展开技能、附件或 @路径。执行和原始输出沿既有管线。
-import { randomUUID } from "node:crypto";
-import { now } from "../src/events.js";
-import { openOutput } from "../src/exchange.js";
-import { ToolOutcomeUnknownError } from "../src/tools.js";
 import { c } from "./theme.js";
-import { DEFAULT_TIMEOUT_S, executeUserShell } from "./tools/bash.js";
+import { DEFAULT_TIMEOUT_S } from "./tools/bash.js";
 import { Block } from "./tui-block.js";
 import type { TuiContext } from "./tui-context.js";
 import { plainDisplayText } from "./tui-format.js";
 import { confirm } from "./tui-menu.js";
+import { runShellCommand } from "./user-shell.js";
 
 export function shellInput(
   text: string,
@@ -76,77 +73,39 @@ export async function runUserShell(
     ctx.note(c.soft("Work is running. Wait or press Esc first; this command is kept, not queued."));
     return;
   }
-  const cwd = ctx.cwd;
-  const id = randomUUID();
   const draft = shellInput(ctx.editor.getExpandedText());
   const fromEditor =
     draft?.command === input.command && draft.excludeFromContext === input.excludeFromContext;
   const preview = new Block("", { truncate: true });
   ctx.showLoader("User shell");
   try {
-    const pending = ctx.agent.runLocal(async (signal) => {
-      const output = openOutput(ctx.log, "User shell original output");
-      const start = Date.now();
-      ctx.log.append({
-        type: "ext/event",
-        at: now(),
-        source: "shell",
-        kind: "start",
-        payload: {
-          id,
-          command: input.command,
-          cwd,
-          excludeFromContext: input.excludeFromContext,
-          ...(output && { output: output.ref }),
+    const pending = runShellCommand(
+      ctx.agent,
+      ctx.log,
+      { ...input, cwd: ctx.cwd },
+      {
+        started() {
+          if (fromEditor) {
+            ctx.editor.setText("");
+            ctx.deps.inputs?.setDraft("", ctx.draftImages);
+          }
+          ctx.transcript.addChild(preview);
         },
-      });
-      if (fromEditor) {
-        ctx.editor.setText("");
-        ctx.deps.inputs?.setDraft("", ctx.draftImages);
-      }
-      ctx.transcript.addChild(preview);
-      let result: { content: string; isError: boolean; status: string; outcome?: "unknown" };
-      try {
-        await ctx.log.checkpoint(signal);
-        signal.throwIfAborted();
-        result = await executeUserShell(
-          input.command,
-          cwd,
-          { signal, ...(output && { output }) },
-          (text) => {
-            const lines = plainDisplayText(text).split("\n");
-            preview.setText(
-              c.soft(
-                lines
-                  .slice(-5)
-                  .map((line) => `  ${line}`)
-                  .join("\n"),
-              ),
-            );
-            ctx.tui.requestRender();
-          },
-        );
-      } catch (error) {
-        result = {
-          content: (error as Error).message,
-          isError: true,
-          status: error instanceof ToolOutcomeUnknownError ? "Result unknown" : "Execution error",
-          ...(error instanceof ToolOutcomeUnknownError && { outcome: "unknown" as const }),
-        };
-      } finally {
-        ctx.transcript.removeChild(preview);
-      }
-      ctx.log.append({
-        type: "user/shell",
-        at: now(),
-        id,
-        command: input.command,
-        cwd,
-        excludeFromContext: input.excludeFromContext,
-        ...result,
-        durationMs: Date.now() - start,
-      });
-    });
+        preview(text) {
+          const lines = plainDisplayText(text).split("\n");
+          preview.setText(
+            c.soft(
+              lines
+                .slice(-5)
+                .map((line) => `  ${line}`)
+                .join("\n"),
+            ),
+          );
+          ctx.tui.requestRender();
+        },
+        ended: () => ctx.transcript.removeChild(preview),
+      },
+    );
     ctx.updateStatus();
     await pending;
   } catch (error) {

@@ -34,11 +34,11 @@ import { contentText } from "../src/tool-result.js";
 import { expandFileRefs } from "./attachments.js";
 import { SESSIONS_DIR } from "./bootstrap.js";
 import { firstLine, thesisLines } from "./cards.js";
-import { commandCatalogue } from "./command-catalogue.js";
+import { commandCatalogue, commandParts, expandEntry } from "./command-catalogue.js";
 import { commandUI } from "./extension-ui.js";
 import { commandContext, resolveExtensionOptions } from "./extensions.js";
 import { describeStatus } from "./mcp/bridge.js";
-import { expandSkill, skillSizeHint, skillSources } from "./prompt.js";
+import { skillSizeHint, skillSources } from "./prompt.js";
 import { describeInferred } from "./registry.js";
 import { resourcesText } from "./resources.js";
 import { defaultSessionHtmlPath, writeSessionHtml } from "./session-export.js";
@@ -47,7 +47,6 @@ import { PendingInputsView, textReview } from "./session-view.js";
 import { deleteSession, listSessions, resolveSessionFile, sessionRows } from "./sessions.js";
 import { SetupView } from "./setup-view.js";
 import { TasksView } from "./task-view.js";
-import { expandTemplate } from "./templates.js";
 import { copySequence } from "./terminal-extras.js";
 import { c } from "./theme.js";
 import { clearMemory, forgetMemory, memoryEntries } from "./tools/memory.js";
@@ -2037,11 +2036,6 @@ export async function command(
 }
 
 /** 只拆首个名称;正文里的换行、缩进与连续空格属于用户内容。 */
-function commandParts(input: string): [string, string] {
-  const boundary = input.search(/\s/);
-  return boundary < 0 ? [input, ""] : [input.slice(0, boundary), input.slice(boundary).trim()];
-}
-
 async function dispatch(
   ctx: TuiContext,
   text: string,
@@ -2078,11 +2072,7 @@ async function dispatch(
   if (entry?.kind === "template" || entry?.kind === "skill") {
     const path = entry.kind === "template" ? entry.template.path : entry.skill.path;
     ctx.note(c.faint(`· ${entry.kind} /${cmd}  ${path}`));
-    await submitMessage(ctx, text, text, opts, () =>
-      entry.kind === "template"
-        ? expandTemplate(entry.template, arg)
-        : expandSkill(entry.skill, arg),
-    );
+    await submitMessage(ctx, text, text, opts, () => expandEntry(entry, arg));
     return;
   }
   if (cmd !== "shell" && ctx.editor.getExpandedText().trim() === text.trim())
