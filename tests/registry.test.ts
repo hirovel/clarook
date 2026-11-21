@@ -103,6 +103,29 @@ describe("启动版本检查", () => {
         },
         ...extra,
       });
+    // 更新命令把新版本写进包目录后,结果带上跨过的各版本说明;没变的目录不带。
+    const installed = testDirectory("self-update-");
+    const release = (version: string) =>
+      writeFileSync(join(installed, "package.json"), JSON.stringify({ name: "clarook", version }));
+    release("0.1.2");
+    writeFileSync(
+      join(installed, "CHANGELOG.md"),
+      "## [Unreleased]\n- pending\n\n## [0.1.10] - 2026-11-01\n- newest\n\n## [0.1.3]\n- middle\n\n## [0.1.2]\n- old\n",
+    );
+    const noted = await update("0.1.10", {
+      root: installed,
+      run: () => {
+        release("0.1.10");
+        return 0;
+      },
+    });
+    expect(noted.notes).toContain("newest");
+    expect(noted.notes).toContain("middle");
+    expect(noted.notes).not.toMatch(/old|pending/);
+    expect(
+      (await update("0.1.10", { root: testDirectory("self-update-empty-") })).notes,
+    ).toBeUndefined();
+    runs.length = 0;
     expect(await update("0.1.10")).toMatchObject({ ok: true });
     expect(await update("0.1.2")).toEqual({ ok: true, message: "Clarook 0.1.2 is up to date." });
     expect(

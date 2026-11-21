@@ -7,6 +7,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- `/session share` uploads the exported viewer as a secret GitHub gist through `gh`, after asking.
+- `clarook update` prints the changelog sections for the versions it moved across.
 - Mermaid code blocks in replies are drawn as character diagrams; the `mermaid` setting chooses `streaming`, `final` or `off`.
 - llama.cpp router support: `clarook llama connect|list|load|unload|search|quants|download`, `/llama` in the TUI, a model list that follows the router's state, and decision models through `/v1/systemone`.
 - `SYSTEM.md` and `APPEND_SYSTEM.md` in `~/.clarook` and in a trusted project's `.clarook` replace or extend the system prompt.

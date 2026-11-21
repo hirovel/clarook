@@ -1,9 +1,24 @@
 // 更新检查属于界面启动,不进入模型上下文或会话事实。
 import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { gt, prerelease, valid } from "semver";
+import { changelogSince } from "./packages.js";
 
 const VERSION_URL = "https://registry.npmjs.org/clarook/latest";
 export const UPDATE_COMMAND = "clarook update";
+
+/** 包根目录:源码运行与安装运行都指向带 package.json 的那一层。 */
+export function installedRoot(): string | undefined {
+  for (const path of ["..", "../.."]) {
+    const root = fileURLToPath(new URL(`${path}/`, import.meta.url));
+    try {
+      if (JSON.parse(readFileSync(`${root}package.json`, "utf8")).name === "clarook") return root;
+    } catch {
+      // 没有元数据就看上一层。
+    }
+  }
+  return undefined;
+}
 
 export function installedVersion(): string | undefined {
   // 源码运行与 dist/cli 安装运行分别读取同一份包元数据。
@@ -94,7 +109,9 @@ export async function selfUpdate(options: {
   currentVersion?: string;
   checkout?: boolean;
   fetchImpl?: typeof fetch;
-}): Promise<{ ok: boolean; message: string }> {
+  /** 更新命令写入的包目录;缺省是当前运行的这一份。 */
+  root?: string;
+}): Promise<{ ok: boolean; message: string; notes?: string }> {
   const current = valid(options.currentVersion ?? installedVersion() ?? "");
   if (!current) return { ok: false, message: "Installed Clarook version is unavailable." };
   if (options.checkout ?? sourceCheckout())
@@ -126,8 +143,15 @@ export async function selfUpdate(options: {
     part.replace(/\{(packageName|version|installSpec)\}/g, (_, name: string) => values[name] ?? ""),
   ) as [string, ...string[]];
   const code = options.run(command, args);
+  // 更新命令原地替换了包目录时,从新的 CHANGELOG 里取跨过的版本;装到别处的包管理器取不到,留空。
+  const root = options.root ?? installedRoot();
+  const notes = code === 0 && root ? changelogSince(root, current) : "";
   return code === 0
-    ? { ok: true, message: `Clarook ${current} → ${latest}. Start Clarook again to use it.` }
+    ? {
+        ok: true,
+        message: `Clarook ${current} → ${latest}. Start Clarook again to use it.`,
+        ...(notes && { notes }),
+      }
     : {
         ok: false,
         message: `Update command failed (${code === null ? "not started or killed" : `exit ${code}`}): ${[command, ...args].join(" ")}`,

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 import { defaultSessionHtmlPath, sessionHtml, writeSessionHtml } from "../cli/session-export.js";
+import { shareSessionGist } from "../cli/session-share.js";
 import type { AgentEvent } from "../src/events.js";
 
 const htmlSinks: string[] = [];
@@ -314,6 +315,28 @@ it("排他私有写入,目标失败不改源事件或已有文件,默认路径�
     await expect(writeSessionHtml(events, join(dir, "missing", "out.html"))).rejects.toMatchObject({
       code: "ENOENT",
     });
+    // 分享:经 gh 传成不公开列出的 gist;未登录时不上传;临时文件不留下。
+    const gh = join(dir, "gh");
+    const seen = join(dir, "seen.txt");
+    await writeFile(
+      gh,
+      `#!/bin/sh\nif [ "$1" = auth ]; then exit \${GH_AUTH:-0}; fi\necho "$@" > ${seen}\ngrep -c "Saved text" "$4" >> ${seen}\necho "- Creating gist" >&2\necho https://gist.example/abc\n`,
+      { mode: 0o755 },
+    );
+    expect(await shareSessionGist(events, undefined, { gh })).toBe("https://gist.example/abc");
+    const [command = "", count] = (await readFile(seen, "utf8")).trim().split("\n");
+    expect(command.startsWith("gist create --public=false ")).toBe(true);
+    expect(count).toBe("1");
+    await expect(stat(command.split(" ").at(-1) ?? "")).rejects.toMatchObject({ code: "ENOENT" });
+    process.env.GH_AUTH = "1";
+    try {
+      await expect(shareSessionGist(events, undefined, { gh })).rejects.toThrow("gh auth login");
+    } finally {
+      delete process.env.GH_AUTH;
+    }
+    await expect(
+      shareSessionGist(events, undefined, { gh: join(dir, "absent-gh") }),
+    ).rejects.toThrow("not installed");
     expect(await readFile(output, "utf8")).toBe(html);
     expect(await readFile(source, "utf8")).toBe(original);
     expect(JSON.stringify(events)).toBe(original);

@@ -61,6 +61,7 @@ try {
       run: (program, args) => spawnSync(program, args, { stdio: "inherit" }).status,
     });
     (result.ok ? console.log : console.error)(result.message);
+    if (result.notes) console.log(`\n${result.notes}`);
     ok = result.ok && ok;
   }
   if (sources.length || flags.has("--packages") || flags.has("--all"))

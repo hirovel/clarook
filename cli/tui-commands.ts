@@ -50,6 +50,7 @@ import { describeInferred } from "./registry.js";
 import { resourcesText } from "./resources.js";
 import { defaultSessionHtmlPath, writeSessionHtml } from "./session-export.js";
 import { SessionSelector } from "./session-selector.js";
+import { shareSessionGist } from "./session-share.js";
 import { PendingInputsView, textReview } from "./session-view.js";
 import { deleteSession, listSessions, resolveSessionFile, sessionRows } from "./sessions.js";
 import { SetupView } from "./setup-view.js";
@@ -1567,6 +1568,7 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
           { label: "extract", note: "save the current route to a new file; stay here" },
           { label: "duplicate", note: "save all routes to a new file; stay here" },
           { label: "export", note: "save all routes as an offline HTML viewer; no upload" },
+          { label: "share", note: "upload that viewer as a secret GitHub gist; asks first" },
           { label: "resume", note: "search recorded conversations by text, name, model or path" },
           {
             label: "name",
@@ -1715,6 +1717,32 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
         );
       return;
     }
+    case "share": {
+      if (restArg) {
+        ctx.note(c.zhu("Usage: /session share"));
+        return;
+      }
+      // 上传是对外发布:每次都先问,并说清会带出什么。
+      const agreed = await confirm(
+        ctx,
+        "Upload this session to a secret GitHub gist through gh? It holds the full recorded tree: prompts, replies, tool arguments, command output and file contents. Anyone with the link can read it.",
+        "upload",
+      );
+      if (!agreed || !ctx.active()) return;
+      const events = ctx.log.events;
+      const views = ctx.deps.toolRenderers
+        ? renderToolViews(events, ctx.deps.toolRenderers, extensionView(ctx), ctx.cwd)
+        : undefined;
+      ctx.showLoader("Creating gist");
+      try {
+        const url = await shareSessionGist(events, views);
+        if (ctx.active())
+          ctx.note(c.soft(`Shared: ${url} · download the HTML file from the gist to view it`));
+      } finally {
+        ctx.hideLoader();
+      }
+      return;
+    }
     case "resume": {
       if (!need() || running()) return;
       const resume = async (file: string) => {
@@ -1771,7 +1799,7 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
       ctx.note(
         c.zhu(`unknown session action ${sub}`) +
           c.faint(
-            "  new · name [NAME] · tree · extract [POSITION] · duplicate · export [FILE.html] · select POSITION · stop-and-switch POSITION · resume [file] · directory [path] · list · inputs",
+            "  new · name [NAME] · tree · extract [POSITION] · duplicate · export [FILE.html] · share · select POSITION · stop-and-switch POSITION · resume [file] · directory [path] · list · inputs",
           ),
       );
   }
