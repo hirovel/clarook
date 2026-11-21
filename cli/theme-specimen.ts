@@ -1,15 +1,6 @@
 // 主题样张:用真实的角色和记号画一屏有代表性的界面,再列出每个角色。
 // 终端里看(clarook themes show)和导出成网页(--html)是同一份内容,所以演示与实际一致。
-import {
-  COLOR_ROLES,
-  c,
-  currentTheme,
-  G,
-  mix,
-  paintRgb,
-  type Rgb,
-  type ThemeColors,
-} from "./theme.js";
+import { COLOR_ROLES, c, currentTheme, G, paintRgb, type Rgb, type ThemeColors } from "./theme.js";
 
 const USES: Record<(typeof COLOR_ROLES)[number], string> = {
   text: "body text, names",
@@ -18,33 +9,29 @@ const USES: Record<(typeof COLOR_ROLES)[number], string> = {
   accent: "seal, call and prompt marks, cursor",
   accentDim: "seal at the bottom of a breath",
   brand: "product name",
-  danger: "errors, things that need you",
+  danger: "errors, removed lines, things that need you",
   notice: "notices, compaction, changes",
   success: "added lines, success",
-  userBg: "band behind your message",
-  addBg: "added diff line",
-  delBg: "removed diff line",
 };
 
 /** 一屏样张。颜色取当前色板,调用前先 applyTheme。 */
 export function themeSpecimen(name: string): string[] {
   const theme = currentTheme();
-  const swatch = (role: (typeof COLOR_ROLES)[number]) =>
-    role.endsWith("Bg") ? c[role as "userBg"]("      ") : paintRgb(theme[role], "██████");
+  const swatch = (role: (typeof COLOR_ROLES)[number]) => paintRgb(theme[role], "██████");
   return [
     `${c.accent(G.seal)} ${c.bold(c.brand("clarook"))}  ${c.text("sonnet-5-5")}  ${c.subtle(`anthropic · 200k ctx · theme ${name}`)}`,
     "",
-    c.userBg(` ${c.accent(G.you)} ${c.bold(c.text("Raise the retry limit to 3 and add a test"))} `),
+    `${c.accent(G.you)} ${c.bold(c.text("Raise the retry limit to 3 and add a test"))}`,
     "",
     ` ${c.accent(G.call)} ${c.bold(c.text("read"))}  ${c.muted("src/retry.ts")}`,
     ` ${c.subtle(`${G.body} 48 lines`)}`,
     ` ${c.accent(G.call)} ${c.bold(c.text("edit"))}  ${c.muted("src/retry.ts")}`,
-    c.delBg(` ${c.danger("-")} ${c.muted("const MAX_RETRIES = 2;")} `),
-    c.addBg(` ${c.success("+")} ${c.text("const MAX_RETRIES = 3;")} `),
+    ` ${c.danger("- const MAX_RETRIES = 2;")}`,
+    ` ${c.success("+ const MAX_RETRIES = 3;")}`,
     ` ${c.muted(G.ok)} ${c.muted("1 replacement")}`,
     "",
     ` ${c.text("The limit is now 3. The third failure rethrows the last error;")}`,
-    ` ${c.text("next I will add a test for")} ${c.bold(c.text("that path"))}${c.text(".")}`,
+    ` ${c.text("next I will add a test for")} ${c.notice("retry()")} ${c.text("covering")} ${c.bold(c.text("that path"))}${c.text(".")}`,
     "",
     ` ${c.danger(`${G.err} bash exited 1`)}  ${c.subtle("pnpm test retry")}`,
     ` ${c.notice(`${G.compact} compacted: 41k → 9k tokens`)}${c.subtle("  /compactions to compare")}`,
@@ -63,10 +50,9 @@ export function themeSpecimen(name: string): string[] {
 const hex = ([r, g, b]: Rgb): string =>
   `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
 
-/** 主题不规定终端底色;样张网页按正文的明暗推一个接近的底,只用于演示。 */
+/** 主题不规定终端底色;样张网页按正文的明暗给一个常见的底,只用于演示。 */
 export function assumedBackground(theme: ThemeColors): Rgb {
-  const light = theme.text[0] + theme.text[1] + theme.text[2] < 384;
-  return mix(theme.userBg, light ? [255, 255, 255] : [0, 0, 0], light ? 0.6 : 0.5);
+  return theme.text[0] + theme.text[1] + theme.text[2] < 384 ? [250, 250, 248] : [24, 24, 27];
 }
 
 const ESC = String.fromCharCode(27);

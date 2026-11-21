@@ -57,7 +57,10 @@ describe("主题", () => {
   it("内置与自定义色板:自定义只覆盖列出的角色,未知名称、角色与非法颜色被拒,auto 取终端深浅", async () => {
     const dir = testDirectory("themes-");
     expect(resolveTheme("dark", dir)).toBe(THEMES.dark);
-    expect(THEMES.dark.danger).toEqual([200, 122, 112]);
+    // 内置色板的正文用终端自己的前景色;自定义主题写了 text 才给正文上色。
+    expect(THEMES.dark.nativeText).toBe(true);
+    expect(parseTheme({ colors: { text: "#ffffff" } }).nativeText).toBe(false);
+    expect(parseTheme({ colors: { muted: "#999999" } }).nativeText).toBe(true);
     expect(resolveTheme("auto", dir, { COLORFGBG: "0;15" })).toBe(THEMES.light);
     expect(resolveTheme("auto", dir, { COLORFGBG: "15;0" })).toBe(THEMES.dark);
     expect(resolveTheme("auto", dir, {})).toBe(THEMES.dark);

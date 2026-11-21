@@ -385,7 +385,7 @@ export function createTuiApp(
       ? new TuiAltScreen(terminal, true, undefined, {
           mouse: true,
           openUrl,
-          searchMatchStyle: (t) => c.userBg(t),
+          searchMatchStyle: (t) => c.underline(c.notice(t)),
           searchCurrentMatchStyle: (t) => c.inverse(t),
         })
       : new TuiMainScreen(terminal);

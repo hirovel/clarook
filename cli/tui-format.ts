@@ -68,8 +68,9 @@ export function formatArgs(args: unknown, location?: { cwd: string | undefined }
 /** 最多展示的改动行数;超出的折成一行计数。 */
 const DETAIL_MAX_LINES = 60;
 
-const DEL = (s: string) => c.delBg(c.danger(s));
-const ADD = (s: string) => c.addBg(c.success(s));
+// 增删行只用前景色区分,不铺底色。
+const DEL = (s: string) => c.danger(s);
+const ADD = (s: string) => c.success(s);
 
 function detailLines(lines: string[], view: "preview" | "full"): string[] {
   if (view === "preview" && lines.length > DETAIL_MAX_LINES) {

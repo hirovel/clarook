@@ -26,10 +26,9 @@ const enabled = process.env.FORCE_COLOR
 
 export type Rgb = readonly [number, number, number];
 /**
- * 角色按用途命名,不按颜料命名:同一处界面在任何色板里拿到的都是"这是报错""这是品牌"的颜色。
- * 前景九个:正文三阶 text / muted / subtle;accent 是界面自己的标记(印章、调用记号、光标),
- * accentDim 是它呼吸时最暗的一相;brand 是产品名;danger 报错与需要处理;notice 提示与变更;success 成功与增行。
- * 底色三个:用户消息的底带、diff 的增行与删行。其余全靠前景明暗。
+ * 角色按用途命名,不按颜料命名。全部是前景色:界面不铺任何底色,底是用户终端自己的。
+ * 正文三阶 text / muted / subtle;accent 是界面自己的标记(印章、调用记号、光标),accentDim 是它呼吸时最暗的一相;
+ * brand 是产品名;danger 报错、删行与需要处理;notice 提示与变更;success 成功与增行。
  */
 export const COLOR_ROLES = [
   "text",
@@ -41,62 +40,57 @@ export const COLOR_ROLES = [
   "danger",
   "notice",
   "success",
-  "userBg",
-  "addBg",
-  "delBg",
 ] as const;
 export type ColorRole = (typeof COLOR_ROLES)[number];
-export type ThemeColors = Record<ColorRole, Rgb>;
+/**
+ * nativeText:正文不上色,用终端自己的前景色。用户已经为自己的终端选好了最顺眼的正文颜色,
+ * 界面不替他改;此时 text 的色值只在动效取中间色时用。自定义主题写了 text 就按写的上色。
+ */
+export type ThemeColors = Record<ColorRole, Rgb> & { nativeText: boolean };
 
 export const BUILTIN_THEMES = ["dark", "light", "raven"] as const;
 export type BuiltinTheme = (typeof BUILTIN_THEMES)[number];
+// 三套内置色板同一个结构(2026-11-21):正文用终端前景;两阶灰接近中性;
+// 一个强调色相给界面标记与产品名;报错红、提示金、成功绿三个信号色明度相近,互不抢眼。
 export const THEMES: Readonly<Record<BuiltinTheme, ThemeColors>> = {
-  // 暗色板(2026-11-20 推导):墨三阶 L .89 / .74 / .60;朱与泥金各一个色相。印章与报错同用朱色:只有一处强调色。
+  // 暗色:强调色是朱。
   dark: {
-    text: [226, 221, 213], // #e2ddd5
-    muted: [179, 173, 164], // #b3ada4
-    subtle: [136, 130, 122], // #88827a
-    accent: [200, 122, 112], // 朱:赭红 #c87a70
-    accentDim: [144, 84, 76],
-    brand: [199, 173, 130], // 泥金:燕麦沙 #c7ad82
-    danger: [200, 122, 112],
-    notice: [199, 173, 130],
-    success: [158, 178, 147], // 豆绿 #9eb293
-    userBg: [42, 39, 35],
-    addBg: [40, 52, 38],
-    delBg: [64, 42, 38],
+    nativeText: true,
+    text: [228, 228, 228],
+    muted: [167, 164, 161], // #a7a4a1 L .72
+    subtle: [128, 125, 122], // #807d7a L .60
+    accent: [214, 122, 108], // 朱 #d67a6c
+    accentDim: [140, 78, 68],
+    brand: [214, 122, 108],
+    danger: [241, 112, 116], // #f17074
+    notice: [227, 182, 103], // #e3b667
+    success: [118, 199, 136], // #76c788
   },
-  // 浅色板:同一套推导放到浅底上。底 L .97;墨三阶 L .28 / .43 / .54。
+  // 浅色:同一结构放到浅底上。
   light: {
-    text: [45, 40, 35], // #2d2823
-    muted: [84, 79, 73], // #544f49
-    subtle: [115, 109, 103], // #736d67
-    accent: [156, 68, 59], // #9c443b
-    accentDim: [205, 119, 108],
-    brand: [123, 94, 41], // #7b5e29
-    danger: [156, 68, 59],
-    notice: [123, 94, 41],
-    success: [65, 95, 48], // #415f30
-    userBg: [232, 228, 223],
-    addBg: [217, 235, 209],
-    delBg: [254, 219, 214],
+    nativeText: true,
+    text: [38, 38, 38],
+    muted: [92, 90, 88], // #5c5a58
+    subtle: [124, 121, 118], // #7c7976
+    accent: [168, 66, 54], // #a84236
+    accentDim: [214, 138, 128],
+    brand: [168, 66, 54],
+    danger: [190, 44, 56], // #be2c38
+    notice: [138, 96, 12], // #8a600c
+    success: [34, 122, 62], // #227a3e
   },
-  // 渡鸦(2026-11-21 重配,OKLCH 推导,按底色 #14141a 核对对比度):
-  // 正文是暖的纸白,不随主色发紫,长时间阅读不累;紫只给界面自己的标记和产品名;
-  // 报错是玫红、提示是金、成功是绿,与紫分开,一眼能分出"出错了"和"这是界面"。
+  // 渡鸦:暗色,强调色是羽紫(OKLCH L .74 C .13 h295)。
   raven: {
-    text: [225, 222, 209], // 纸白 L .90 C .018 h95,对比 13.6
-    muted: [171, 168, 184], // L .74 h295,对比 7.9
-    subtle: [125, 121, 139], // L .585 h295,对比 4.4
-    accent: [182, 153, 235], // 羽紫 L .74 C .12 h300
-    accentDim: [120, 96, 160],
-    brand: [204, 184, 244], // 淡紫 L .82 C .085 h300
-    danger: [236, 115, 133], // 玫红 L .70 C .15 h12
-    notice: [230, 189, 119], // 金 L .82 C .10 h80
-    success: [143, 201, 144], // 绿 L .78 C .10 h145
-    userBg: [34, 31, 46],
-    addBg: [23, 47, 29],
-    delBg: [62, 30, 34],
+    nativeText: true,
+    text: [228, 228, 232],
+    muted: [164, 163, 172], // #a4a3ac
+    subtle: [126, 125, 135], // #7e7d87
+    accent: [177, 153, 244], // 羽紫 #b199f4
+    accentDim: [110, 91, 161],
+    brand: [177, 153, 244],
+    danger: [241, 112, 116], // #f17074
+    notice: [227, 182, 103], // #e3b667
+    success: [118, 199, 136], // #76c788
   },
 };
 
@@ -112,8 +106,8 @@ export const currentTheme = (): ThemeColors => active;
 const paint = (layer: 38 | 48, [r, g, b]: Rgb, text: string): string =>
   enabled ? `\x1b[${layer};2;${r};${g};${b}m${text}\x1b[${layer + 1}m` : text;
 // 颜色在调用时读取当前色板,引用 c 的地方不必知道主题。
-const fg = (key: ColorRole) => (s: string) => paint(38, active[key], s);
-const bg = (key: ColorRole) => (s: string) => paint(48, active[key], s);
+const fg = (key: ColorRole) => (s: string) =>
+  key === "text" && active.nativeText ? s : paint(38, active[key], s);
 function sgr(open: number, close: number): (s: string) => string {
   return (s) => (enabled ? `\x1b[${open}m${s}\x1b[${close}m` : s);
 }
@@ -136,9 +130,6 @@ export const c = {
   seal: ([0, 0.5, 1, 0.5] as const).map(
     (dimness) => (s: string) => paint(38, mix(active.accent, active.accentDim, dimness), s),
   ),
-  userBg: bg("userBg"),
-  addBg: bg("addBg"),
-  delBg: bg("delBg"),
   bold: sgr(1, 22),
   dim: sgr(2, 22),
   italic: sgr(3, 23),
@@ -166,8 +157,11 @@ export function parseTheme(raw: unknown): ThemeColors {
     throw new Error("Theme colors must be an object");
   const merged: Record<string, unknown> = { ...THEMES[base as BuiltinTheme] };
   for (const [role, value] of Object.entries(colors)) {
-    if ((COLOR_ROLES as readonly string[]).includes(role)) merged[role] = hex(value, role);
-    else throw new Error(`Unknown theme color ${role}; roles: ${COLOR_ROLES.join(", ")}`);
+    if ((COLOR_ROLES as readonly string[]).includes(role)) {
+      merged[role] = hex(value, role);
+      // 明确写了正文颜色,就按写的上色。
+      if (role === "text") merged.nativeText = false;
+    } else throw new Error(`Unknown theme color ${role}; roles: ${COLOR_ROLES.join(", ")}`);
   }
   return merged as ThemeColors;
 }
@@ -322,7 +316,8 @@ export const markdownTheme: MarkdownTheme = {
   heading: (t) => c.bold(c.text(t)),
   link: (t) => c.underline(c.text(t)),
   linkUrl: (t) => c.subtle(t),
-  code: (t) => c.userBg(c.text(t)),
+  // 行内代码用提示色区分,不铺底色。
+  code: (t) => c.notice(t),
   codeBlock: (t) => c.muted(t),
   codeBlockBorder: (t) => c.subtle(t),
   quote: (t) => c.italic(c.muted(t)),

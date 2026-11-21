@@ -818,7 +818,7 @@ export const SETTINGS: readonly SettingDef[] = [
     values: [
       { label: "dark", note: "the built-in palette for dark terminals" },
       { label: "light", note: "the same roles placed for a light background" },
-      { label: "raven", note: "dark: paper-white text, purple marks, red/gold/green signals" },
+      { label: "raven", note: "dark, with feather purple marks" },
       { label: "auto", note: "light or dark from the terminal background; dark when unknown" },
     ],
     note: "color palette; a custom name loads ~/.clarook/themes/NAME.json",
