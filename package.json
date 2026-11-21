@@ -73,6 +73,7 @@
     "@earendil-works/pi-tui": "^0.84.4",
     "@sinclair/typebox": "^0.34.52",
     "@vscode/ripgrep": "^1.18.0",
+    "get-east-asian-width": "1.6.0",
     "ignore": "7.0.8",
     "lovely-mermaid": "0.3.3",
     "marked": "18.0.5",

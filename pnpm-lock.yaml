@@ -17,6 +17,9 @@ importers:
       '@vscode/ripgrep':
         specifier: ^1.18.0
         version: 1.18.0
+      get-east-asian-width:
+        specifier: 1.6.0
+        version: 1.6.0
       ignore:
         specifier: 7.0.8
         version: 7.0.8

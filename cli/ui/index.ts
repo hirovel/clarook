@@ -7,13 +7,12 @@ declare module "@earendil-works/pi-tui" {
   interface Keybindings extends AppBindings {}
 }
 
-// 文本度量:显示宽度、截断、折行、按列切分、清理控制序列。(第 1 块)
-// 渲染与终端:差量输出、主屏与备用屏、叠层、终端能力。(第 2、4 块)
-// 按键:解析、匹配与可改绑的动作表。(第 3 块)
-// 基础组件:文字、容器、间隔、滚动、单行输入。(第 5 块)
-// Markdown。(第 6 块)
-// 多行编辑器、补全与模糊匹配。(第 7 块)
-// 图片协议。(第 8 块)
+// 按重写的分块,这些符号属于:
+// 第 1 块 文本度量:显示宽度、按列切分、清理控制序列(已换成自己的,见 text.ts);截断与折行(待换)。
+// 第 2、4 块 渲染与终端:差量输出、主屏与备用屏、叠层、终端能力。
+// 第 3 块 按键:解析、匹配与可改绑的动作表。
+// 第 5 块 基础组件:文字、容器、间隔、滚动、单行输入。
+// 第 6 块 Markdown。 第 7 块 多行编辑器、补全与模糊匹配。 第 8 块 图片协议。
 export {
   type AutocompleteProvider,
   CombinedAutocompleteProvider,
@@ -48,8 +47,6 @@ export {
   Spacer,
   setCapabilityOverrides,
   setKeybindings,
-  sliceByColumn,
-  stripTerminalSequences,
   type Terminal,
   Text,
   type TUI,
@@ -58,6 +55,6 @@ export {
   TuiMainScreen,
   truncateToWidth,
   VStack,
-  visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+export { sliceByColumn, stripTerminalSequences, visibleWidth } from "./text.js";
