@@ -2,6 +2,7 @@
 // 走 OpenAI 兼容聊天补全的 logprobs 字段,所以 llama.cpp 服务与其他支持该字段的端点都可用。
 import type { Usage } from "../events.js";
 import type { ModelOperationResult, ModelOperationRun } from "../model.js";
+import { modelOperationRequest, jsonObject as object } from "./model-operation-http.js";
 
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 /** 兼容端点普遍接受的上限;选项更多时排在后面的标签概率记为 0。 */
@@ -11,11 +12,6 @@ type Question =
   | { name: string; type: "choice"; instructions: string; options: [string, string][] }
   | { name: string; type: "score"; instructions: string; levels: string[] }
   | { name: string; type: "bool"; instructions: string; yes?: string; no?: string };
-
-const object = (value: unknown): Record<string, unknown> | undefined =>
-  value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 
 function prepare(context: unknown): { state: string; questions: Question[] } {
   const value = object(context);
@@ -145,6 +141,14 @@ function answerOf(question: Question, p: readonly number[]): object {
   };
 }
 
+const chatUsage = (value: unknown): Usage | undefined => {
+  const reported = object(value);
+  return typeof reported?.prompt_tokens === "number" &&
+    typeof reported.completion_tokens === "number"
+    ? { inputTokens: reported.prompt_tokens, outputTokens: reported.completion_tokens }
+    : undefined;
+};
+
 /** 准备阶段只校验;执行时每个问题一次请求,逐个进行。 */
 export function chatClassifier(options: {
   baseUrl: string;
@@ -158,74 +162,51 @@ export function chatClassifier(options: {
     return async (signal): Promise<ModelOperationResult> => {
       const usage: Usage = { inputTokens: 0, outputTokens: 0 };
       let counted = false;
-      const failed = (error: string): ModelOperationResult => ({
-        status: "error",
-        error,
-        ...(counted && { usage }),
-      });
       const answers: Record<string, object> = {};
       for (const question of questions) {
-        let response: Response;
-        let text: string;
-        try {
-          response = await fetch(url, {
-            method: "POST",
-            signal,
-            headers: {
-              "content-type": "application/json",
-              ...(options.apiKey && { authorization: `Bearer ${options.apiKey}` }),
-              ...options.extraHeaders,
-            },
-            body: JSON.stringify({
-              model: options.model,
-              messages: classifyPrompt(state, questions, question),
-              max_tokens: 1,
-              temperature: 0,
-              logprobs: true,
-              top_logprobs: TOP_LOGPROBS,
-              stream: false,
-            }),
-          });
-          text = await response.text();
-        } catch (error) {
-          // 取消或断线时结果未知:请求可能已经被执行并计费。
-          return {
-            status: "unknown",
-            error: error instanceof Error ? error.message : String(error),
-            ...(counted && { usage }),
-          };
-        }
-        if (!response.ok)
-          return failed(`Classifier request failed: HTTP ${response.status} ${text.slice(0, 200)}`);
-        let body: Record<string, unknown> | undefined;
-        try {
-          body = object(JSON.parse(text));
-        } catch {
-          body = undefined;
-        }
-        const reported = object(body?.usage);
-        if (
-          typeof reported?.prompt_tokens === "number" &&
-          typeof reported.completion_tokens === "number"
-        ) {
-          usage.inputTokens += reported.prompt_tokens;
-          usage.outputTokens += reported.completion_tokens;
+        const result = await modelOperationRequest({
+          url,
+          label: "The classifier endpoint",
+          apiKey: options.apiKey,
+          extraHeaders: options.extraHeaders,
+          errorDetail: true,
+          signal,
+          input: {
+            model: options.model,
+            messages: classifyPrompt(state, questions, question),
+            max_tokens: 1,
+            temperature: 0,
+            logprobs: true,
+            top_logprobs: TOP_LOGPROBS,
+            stream: false,
+          },
+          usage: chatUsage,
+          result: (body) => {
+            const choice = object((body?.choices as unknown[] | undefined)?.[0]);
+            const first = object((object(choice?.logprobs)?.content as unknown[] | undefined)?.[0]);
+            const candidates = first?.top_logprobs;
+            if (!Array.isArray(candidates))
+              throw new Error(
+                "The endpoint returned no token probabilities. This model cannot be used as a classifier.",
+              );
+            const labels = labelsOf(question).map(({ label }) => label);
+            const p = probabilities(labels, candidates, question.type === "bool");
+            if (!p)
+              throw new Error(
+                `The model offered none of the labels for question ${JSON.stringify(question.name)}.`,
+              );
+            return answerOf(question, p);
+          },
+        });
+        if (result.usage) {
+          usage.inputTokens += result.usage.inputTokens;
+          usage.outputTokens += result.usage.outputTokens;
           counted = true;
         }
-        const choice = object((body?.choices as unknown[] | undefined)?.[0]);
-        const first = object((object(choice?.logprobs)?.content as unknown[] | undefined)?.[0]);
-        const candidates = first?.top_logprobs;
-        if (!Array.isArray(candidates))
-          return failed(
-            "The endpoint returned no token probabilities. This model cannot be used as a classifier.",
-          );
-        const labels = labelsOf(question).map(({ label }) => label);
-        const p = probabilities(labels, candidates, question.type === "bool");
-        if (!p)
-          return failed(
-            `The model offered none of the labels for question ${JSON.stringify(question.name)}.`,
-          );
-        answers[question.name] = answerOf(question, p);
+        // 中途失败时带上已经发生的用量:前面的问题已经被执行。
+        if (result.status !== "success")
+          return { status: result.status, error: result.error, ...(counted && { usage }) };
+        answers[question.name] = result.value;
       }
       return { status: "success", value: { answers }, ...(counted && { usage }) };
     };

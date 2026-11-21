@@ -34,9 +34,9 @@ import {
   setSetting,
   settingDef,
 } from "../src/settings.js";
-import { projectSettings } from "./extension-discovery.js";
 import type { LoadedExtensionFlag } from "./extensions.js";
 import { remotePackageSource } from "./packages.js";
+import { projectSettings } from "./project-trust.js";
 import { isToolPromptStyle } from "./tool-prompts.js";
 
 function parseRegisteredSetting(key: string, value: string): unknown {

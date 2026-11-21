@@ -1,9 +1,19 @@
 import type { Usage } from "../events.js";
 import type { ModelOperationResult } from "../model.js";
 
+// 非聊天模型操作共用的一次 HTTP 请求:OpenAI 的 Decisions 与 Images、聊天模型作分类器、决策模型端点都走这里。
+// 结果分三种:success、error(服务端明确拒绝)、unknown(没有收到完整回应,请求可能已被执行并计费)。
 export const OPENAI_OPERATIONS_BASE = "https://api.openai.com/v1";
 
-async function boundedText(response: Response, limit: number): Promise<string> {
+export function jsonObject(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+const LIMIT_EXCEEDED = "response exceeded the byte limit.";
+
+async function boundedText(response: Response, limit: number, label: string): Promise<string> {
   if (!response.body) return "";
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -16,7 +26,7 @@ async function boundedText(response: Response, limit: number): Promise<string> {
       bytes += value.byteLength;
       if (bytes > limit) {
         void reader.cancel().catch(() => undefined);
-        throw new Error("OpenAI Images response exceeded the byte limit.");
+        throw new Error(`${label} ${LIMIT_EXCEEDED}`);
       }
       parts.push(decoder.decode(value, { stream: true }));
     }
@@ -25,32 +35,47 @@ async function boundedText(response: Response, limit: number): Promise<string> {
   }
 }
 
-/** 两条非聊天协议共用单次宿主 HTTP 请求，先取用量再解释产物。 */
-export async function openAIModelOperation(options: {
-  key: string;
-  endpoint: "decisions" | "images/generations" | "images/edits";
+function serverReason(body: Record<string, unknown> | undefined): string {
+  const error = body?.error;
+  const message = typeof error === "string" ? error : jsonObject(error)?.message;
+  return typeof message === "string" && message ? ` ${message.slice(0, 200)}` : "";
+}
+
+/** 单次宿主 HTTP 请求,先取用量再解释产物。apiKey 为空时不带认证头(本地服务)。 */
+export async function modelOperationRequest(options: {
+  url: string;
+  /** 出错信息里的服务名。 */
+  label: string;
+  apiKey: string;
+  extraHeaders?: Record<string, string> | undefined;
   input: object;
   signal: AbortSignal;
   usage(value: unknown): Usage | undefined;
   result(body: Record<string, unknown> | undefined): object;
   maxBytes?: number;
+  /** 拒绝时把服务端给的原因接在后面;本地服务的原因(模型未加载等)是用户下一步的依据。 */
+  errorDetail?: boolean;
 }): Promise<ModelOperationResult> {
-  const label = options.endpoint === "decisions" ? "OpenAI Decisions" : "OpenAI Images";
+  const { label } = options;
   let response: Response | undefined;
   let text: string | undefined;
   let readError: unknown;
   try {
-    response = await fetch(`${OPENAI_OPERATIONS_BASE}/${options.endpoint}`, {
+    response = await fetch(options.url, {
       method: "POST",
       redirect: "error",
       signal: options.signal,
-      headers: { Authorization: `Bearer ${options.key}`, "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(options.apiKey && { Authorization: `Bearer ${options.apiKey}` }),
+        ...options.extraHeaders,
+      },
       body: JSON.stringify(options.input),
     });
     text =
       options.maxBytes === undefined
         ? await response.text()
-        : await boundedText(response, options.maxBytes);
+        : await boundedText(response, options.maxBytes, label);
   } catch (error) {
     readError = error;
   }
@@ -60,8 +85,7 @@ export async function openAIModelOperation(options: {
     return {
       status: "unknown",
       error:
-        readError instanceof Error &&
-        readError.message === "OpenAI Images response exceeded the byte limit."
+        readError instanceof Error && readError.message.endsWith(LIMIT_EXCEEDED)
           ? readError.message
           : `No complete response was received from ${label}.`,
       ...(responseId && { responseId }),
@@ -69,9 +93,7 @@ export async function openAIModelOperation(options: {
   let body: Record<string, unknown> | undefined;
   if (text) {
     try {
-      const decoded: unknown = JSON.parse(text);
-      if (decoded && typeof decoded === "object" && !Array.isArray(decoded))
-        body = decoded as Record<string, unknown>;
+      body = jsonObject(JSON.parse(text));
     } catch {
       // 非 JSON 回应仍保留可识别的 HTTP 终态。
     }
@@ -82,7 +104,7 @@ export async function openAIModelOperation(options: {
     return {
       ...receipt,
       status: response.status >= 500 || response.status === 408 ? "unknown" : "error",
-      error: `${label} returned HTTP ${response.status}.`,
+      error: `${label} returned HTTP ${response.status}.${options.errorDetail ? serverReason(body) : ""}`,
     };
   try {
     return { ...receipt, status: "success", value: options.result(body) };

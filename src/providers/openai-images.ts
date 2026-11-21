@@ -2,7 +2,7 @@
 import type { Usage } from "../events.js";
 import { imageDataUrl, imageMimeType } from "../images.js";
 import type { ModelOperationRun } from "../model.js";
-import { openAIModelOperation } from "./openai-model-operation.js";
+import { modelOperationRequest, OPENAI_OPERATIONS_BASE } from "./model-operation-http.js";
 
 export const OPENAI_IMAGE_MODEL = "gpt-image-2.6-flare";
 const MAX_WIRE_BYTES = 16 * 1024 * 1024;
@@ -103,9 +103,10 @@ export function openAIImages(apiKey: string): (context: unknown) => ModelOperati
   return (context) => {
     const input = prepareImages(context);
     return (signal) =>
-      openAIModelOperation({
-        key: apiKey,
-        endpoint: input.images ? "images/edits" : "images/generations",
+      modelOperationRequest({
+        url: `${OPENAI_OPERATIONS_BASE}/${input.images ? "images/edits" : "images/generations"}`,
+        label: "OpenAI Images",
+        apiKey,
         input,
         signal,
         usage: imagesUsage,

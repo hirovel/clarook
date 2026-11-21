@@ -3,14 +3,12 @@ import type { Usage } from "../events.js";
 import { type ImageInput, imageDataUrl } from "../images.js";
 
 import type { ModelOperationRun } from "../model.js";
-import { openAIModelOperation } from "./openai-model-operation.js";
+import {
+  modelOperationRequest,
+  OPENAI_OPERATIONS_BASE,
+  jsonObject as object,
+} from "./model-operation-http.js";
 export const DECISIONS_MODEL = "gpt-6-luna";
-
-function object(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
 
 function stringMap(value: unknown, min: number, max: number) {
   const fields = object(value);
@@ -206,9 +204,10 @@ export function openAIDecisions(apiKey: string): (context: unknown) => ModelOper
   return (context) => {
     const input = prepareDecisions(context);
     return (signal) =>
-      openAIModelOperation({
-        key: apiKey,
-        endpoint: "decisions",
+      modelOperationRequest({
+        url: `${OPENAI_OPERATIONS_BASE}/decisions`,
+        label: "OpenAI Decisions",
+        apiKey,
         input,
         signal,
         usage: decisionsUsage,

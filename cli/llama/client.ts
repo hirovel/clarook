@@ -1,6 +1,7 @@
 // llama.cpp 路由器的管理接口:模型目录、加载、卸载、下载与状态事件。
 // 推理仍走 OpenAI 兼容的 /v1;这里只管路由器自己的端点。
 import { errorMessage } from "../../src/providers/errors.js";
+import { jsonObject as record } from "../../src/providers/model-operation-http.js";
 
 export type LlamaStatus = "unloaded" | "loading" | "loaded" | "downloading" | "sleeping";
 export type LlamaModel = {
@@ -20,8 +21,6 @@ type ModelEvent = { model: string; event: string; data?: unknown };
 
 export const DEFAULT_LLAMA_URL = "http://127.0.0.1:8080";
 
-const record = (value: unknown): Record<string, unknown> | undefined =>
-  value !== null && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
 const serverError = (payload: unknown, fallback: string): string => {
   const message = record(record(payload)?.error)?.message;
   return typeof message === "string" && message ? message : fallback;

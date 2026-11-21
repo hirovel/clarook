@@ -30,8 +30,8 @@ import { replaceSetup } from "../src/setup.js";
 import type { SystemSection } from "../src/system-prompt.js";
 import type { Tool } from "../src/tools.js";
 import { applyPreset, type CommonArgs, parseCommonArgs } from "./args.js";
-import { APPEND_SYSTEM_FILE, projectDirectoryTrusted, SYSTEM_FILE } from "./extension-discovery.js";
 import type { ModelChoice, ModelSettings } from "./model-settings.js";
+import { APPEND_SYSTEM_FILE, projectDirectoryTrusted, SYSTEM_FILE } from "./project-trust.js";
 import {
   buildSystemPrompt,
   type DiscoverOptions,

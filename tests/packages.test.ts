@@ -1,5 +1,5 @@
 // 包:来源与身份、清单与筛选是纯逻辑;安装、更新、移除与会话加载经真实命令和真实的 git、npm 走一遍。
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import { join } from "node:path";
@@ -11,11 +11,9 @@ import {
   selectResources,
 } from "../cli/packages.js";
 import { resolveTheme, themeNames } from "../cli/theme.js";
+import { clarookCli } from "./helpers/cli.js";
 import { testDirectory } from "./helpers/setup.js";
 
-const ROOT = join(import.meta.dirname, "..");
-const TSX = join(ROOT, "node_modules", "tsx", "dist", "cli.mjs");
-const MAIN = join(ROOT, "cli", "main.ts");
 const write = (path: string, text: string) => {
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, text);
@@ -164,28 +162,11 @@ describe("packages", () => {
         },
       }),
     );
-    // 假模型在本进程里,命令必须异步执行,否则它等不到应答。
-    const cli = (...args: string[]) =>
-      new Promise<{ code: number | null; out: string }>((done) => {
-        const child = spawn(process.execPath, [TSX, MAIN, ...args], {
-          cwd: work,
-          env: {
-            ...process.env,
-            CLAROOK_HOME: home,
-            CLAROOK_CONFIG: config,
-            CLAROOK_CREDENTIALS: join(dir, "absent"),
-          },
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-        let out = "";
-        child.stdout.on("data", (chunk) => {
-          out += chunk;
-        });
-        child.stderr.on("data", (chunk) => {
-          out += chunk;
-        });
-        child.on("close", (code) => done({ code, out }));
-      });
+    const run = clarookCli({
+      cwd: work,
+      env: { CLAROOK_HOME: home, CLAROOK_CONFIG: config, CLAROOK_CREDENTIALS: join(dir, "absent") },
+    });
+    const cli = (...args: string[]) => run(args);
     const git = (cwd: string, ...args: string[]) =>
       execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], {
         cwd,

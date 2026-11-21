@@ -38,14 +38,7 @@ import {
 } from "./bootstrap.js";
 import { commandCatalogue, invocations } from "./command-catalogue.js";
 import { acquireExtensionCode } from "./extension-code.js";
-import {
-  discoverExtensions,
-  type ProjectExtensionReview,
-  projectExtensionReview,
-  projectExtensionsTrusted,
-  projectPromptFiles,
-  trustProjectExtensions,
-} from "./extension-discovery.js";
+import { discoverExtensions } from "./extension-discovery.js";
 import { notifyLifecycle } from "./extension-lifecycle.js";
 import { resolveExtensionArgs } from "./extension-options.js";
 import {
@@ -74,6 +67,13 @@ import {
 } from "./mcp/trust.js";
 import { type ModelChoice, prepareChoice } from "./model-settings.js";
 import { readProjectPackages, resolvePackages, resolveTryPackages } from "./packages.js";
+import {
+  type ProjectExtensionReview,
+  projectExtensionReview,
+  projectExtensionsTrusted,
+  projectFiles,
+  trustProjectExtensions,
+} from "./project-trust.js";
 import {
   automaticSkills,
   DEFAULT_SECTION_ORDER,
@@ -170,8 +170,7 @@ export async function prepareSessionRuntime(options: {
     typeof declared === "string" ? declared : declared.source,
   );
   // 项目的系统提示词文件与包声明一样只在自动发现全开时参与;其他模式下未受信就不读。
-  const projectPrompts =
-    (args.extensionDiscovery ?? "all") === "all" ? projectPromptFiles(cwd) : [];
+  const projectPrompts = (args.extensionDiscovery ?? "all") === "all" ? projectFiles(cwd) : [];
   const extensionReview = projectExtensionReview(
     cwd,
     extensions.items,

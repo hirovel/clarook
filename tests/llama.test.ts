@@ -1,5 +1,4 @@
 // llama.cpp 路由器:对着本机假路由器走真实命令。目录按路由器状态登记;加载、卸载、下载、搜索与决策端点各走一遍。
-import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import { join } from "node:path";
@@ -7,11 +6,8 @@ import { afterEach, expect, it } from "vitest";
 import { llamaCatalog } from "../cli/llama/catalog.js";
 import { LlamaClient, type LlamaModel } from "../cli/llama/client.js";
 import { systemOneClassifier } from "../src/providers/system-one.js";
+import { clarookCli } from "./helpers/cli.js";
 import { testDirectory } from "./helpers/setup.js";
-
-const ROOT = join(import.meta.dirname, "..");
-const TSX = join(ROOT, "node_modules", "tsx", "dist", "cli.mjs");
-const MAIN = join(ROOT, "cli", "main.ts");
 
 let server: http.Server | undefined;
 afterEach(async () => {
@@ -147,31 +143,17 @@ it("路由器:连接后目录跟随加载状态;加载、卸载、下载、搜�
     const { data } = JSON.parse(line) as { data?: { models: { provider: string; id: string }[] } };
     return (data?.models ?? []).filter((m) => m.provider === "llama.cpp").map((m) => m.id);
   };
-  const run = (args: string[], input?: string) =>
-    new Promise<{ code: number | null; out: string }>((done) => {
-      const child = spawn(process.execPath, [TSX, MAIN, ...args], {
-        cwd: work,
-        env: {
-          ...process.env,
-          CLAROOK_HOME: join(dir, "home"),
-          CLAROOK_CONFIG: config,
-          CLAROOK_CREDENTIALS: join(dir, "absent"),
-          HF_ENDPOINT: `${origin}/hf`,
-          HF_TOKEN: "",
-          HF_HOME: join(dir, "no-hf"),
-        },
-        stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-      });
-      child.stdin?.end(input);
-      let out = "";
-      child.stdout?.on("data", (chunk) => {
-        out += chunk;
-      });
-      child.stderr?.on("data", (chunk) => {
-        out += chunk;
-      });
-      child.on("close", (code) => done({ code, out }));
-    });
+  const run = clarookCli({
+    cwd: work,
+    env: {
+      CLAROOK_HOME: join(dir, "home"),
+      CLAROOK_CONFIG: config,
+      CLAROOK_CREDENTIALS: join(dir, "absent"),
+      HF_ENDPOINT: `${origin}/hf`,
+      HF_TOKEN: "",
+      HF_HOME: join(dir, "no-hf"),
+    },
+  });
 
   // 没有连接时指出入口;连接接受带 /v1 的地址,写进配置的是推理地址。
   const before = await cli("llama", "list");

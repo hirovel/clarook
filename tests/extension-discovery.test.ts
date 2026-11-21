@@ -1,13 +1,13 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { discoverExtensions } from "../cli/extension-discovery.js";
+import { themeSources } from "../cli/packages.js";
 import {
-  discoverExtensions,
   projectExtensionReview,
   projectExtensionsTrusted,
   trustProjectExtensions,
-} from "../cli/extension-discovery.js";
-import { themeSources } from "../cli/packages.js";
+} from "../cli/project-trust.js";
 import { loadConfig, updateConfig } from "../src/config.js";
 import { testDirectory } from "./helpers/setup.js";
 

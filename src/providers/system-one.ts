@@ -1,11 +1,9 @@
 // 决策模型的原生端点:一次请求回答全部问题。llama.cpp 在 /v1/systemone 提供它。
 // 线路上 bool 题叫 noul,答案里的概率字段也叫 noul;对外仍是 bool。
-import type { ModelOperationResult, ModelOperationRun } from "../model.js";
+import type { Usage } from "../events.js";
+import type { ModelOperationRun } from "../model.js";
+import { modelOperationRequest, jsonObject as object } from "./model-operation-http.js";
 
-const object = (value: unknown): Record<string, unknown> | undefined =>
-  value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 const number = (value: unknown, what: string): number => {
   if (typeof value !== "number" || !Number.isFinite(value))
     throw new Error(`The endpoint returned no ${what}.`);
@@ -67,7 +65,7 @@ export function systemOneClassifier(options: {
       if (type !== "bool" && type !== "choice" && type !== "score")
         throw new Error(`Question ${JSON.stringify(name)} needs type bool, choice or score.`);
     }
-    const body = JSON.stringify({
+    const input = {
       model: options.model,
       state,
       questions: Object.fromEntries(
@@ -76,44 +74,23 @@ export function systemOneClassifier(options: {
           object(question)?.type === "bool" ? { ...object(question), type: "noul" } : question,
         ]),
       ),
-    });
-    return async (signal): Promise<ModelOperationResult> => {
-      let response: Response;
-      let text: string;
-      try {
-        response = await fetch(url, {
-          method: "POST",
-          signal,
-          headers: {
-            "content-type": "application/json",
-            ...(options.apiKey && { authorization: `Bearer ${options.apiKey}` }),
-            ...options.extraHeaders,
-          },
-          body,
-        });
-        text = await response.text();
-      } catch (error) {
-        return { status: "unknown", error: error instanceof Error ? error.message : String(error) };
-      }
-      if (!response.ok)
-        return {
-          status: "error",
-          error: `Classifier request failed: HTTP ${response.status} ${text.slice(0, 200)}`,
-        };
-      try {
-        const result = object(JSON.parse(text));
-        const usage = object(result?.usage);
-        return {
-          status: "success",
-          value: { answers: answers(result?.answers, questions) },
-          ...(typeof usage?.input_tokens === "number" &&
-            typeof usage.output_tokens === "number" && {
-              usage: { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens },
-            }),
-        };
-      } catch (error) {
-        return { status: "error", error: error instanceof Error ? error.message : String(error) };
-      }
     };
+    return (signal) =>
+      modelOperationRequest({
+        url,
+        label: "The decision endpoint",
+        apiKey: options.apiKey,
+        extraHeaders: options.extraHeaders,
+        errorDetail: true,
+        input,
+        signal,
+        usage: (value): Usage | undefined => {
+          const usage = object(value);
+          return typeof usage?.input_tokens === "number" && typeof usage.output_tokens === "number"
+            ? { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens }
+            : undefined;
+        },
+        result: (body) => ({ answers: answers(body?.answers, questions) }),
+      });
   };
 }

@@ -26,9 +26,9 @@ import {
   type Provider,
 } from "../src/provider.js";
 import { chatClassifier } from "../src/providers/chat-classify.js";
+import { OPENAI_OPERATIONS_BASE } from "../src/providers/model-operation-http.js";
 import { DECISIONS_MODEL, openAIDecisions } from "../src/providers/openai-decisions.js";
 import { OPENAI_IMAGE_MODEL, openAIImages } from "../src/providers/openai-images.js";
-import { OPENAI_OPERATIONS_BASE } from "../src/providers/openai-model-operation.js";
 import { systemOneClassifier } from "../src/providers/system-one.js";
 import type { JsonValue } from "../src/tool-result.js";
 import { type Bootstrap, modelCacheFacts } from "./bootstrap.js";

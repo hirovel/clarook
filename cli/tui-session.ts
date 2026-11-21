@@ -25,13 +25,13 @@ import {
   sessionsDir,
   systemPromptFor,
 } from "./bootstrap.js";
-import { type ProjectExtensionReview, projectSettings } from "./extension-discovery.js";
 import type { LoadedExtensionModule } from "./extensions.js";
 import { applyKeybindings, resolveKeybindings } from "./keybindings.js";
 import { McpConnections } from "./mcp/connections.js";
 import type { ProjectMcpReview } from "./mcp/trust.js";
 import { type ModelChoice, prepareChoice } from "./model-settings.js";
 import { themeSources } from "./packages.js";
+import { type ProjectExtensionReview, projectSettings } from "./project-trust.js";
 import type { DirectoryIssue } from "./session-directory.js";
 import { SessionInputs } from "./session-inputs.js";
 import { prepareSessionRuntime } from "./session-runtime.js";
@@ -486,7 +486,7 @@ export async function startTuiSession(options: {
             "",
             ...review.paths.map((path) => `Path: ${path}`),
             ...review.packages.map((source) => `Package: ${source}`),
-            ...review.prompts.map((path) => `Project file: ${path}`),
+            ...review.files.map((path) => `Project file: ${path}`),
           ].join("\n"),
         );
         if (closed) return undefined;

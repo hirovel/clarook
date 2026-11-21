@@ -20,7 +20,7 @@ import {
   projectDirectoryTrusted,
   projectExtensionReview,
   projectExtensionsTrusted,
-} from "./extension-discovery.js";
+} from "./project-trust.js";
 import type { ResourceDiagnostic } from "./resource-discovery.js";
 
 export type PackageSource =
