@@ -34,6 +34,7 @@ import {
   setSetting,
   settingDef,
 } from "../src/settings.js";
+import { projectSettings } from "./extension-discovery.js";
 import type { LoadedExtensionFlag } from "./extensions.js";
 import { remotePackageSource } from "./packages.js";
 import { isToolPromptStyle } from "./tool-prompts.js";
@@ -942,10 +943,18 @@ export function applyPreset(
       );
     }
   };
+  // 已受信项目的设置层排在预设之后、用户 defaults 之前:项目值盖过个人缺省,命令行和预设仍然优先。
+  const project = projectSettings(cwd);
   if (preset) applyLayer(preset, `preset ${args.preset}`);
+  if (project) applyLayer(project, "project .clarook/settings.json");
   if (config.defaults) applyLayer(config.defaults, "config defaults");
-  // prompt 段的三层同样按 预设 > defaults > 配置顶层 prompt 合并;命令行给了的字段不动。
-  const prompt = { ...config.prompt, ...config.defaults?.prompt, ...preset?.prompt };
+  // prompt 段同样按 预设 > 项目 > defaults > 配置顶层 prompt 合并;命令行给了的字段不动。
+  const prompt = {
+    ...config.prompt,
+    ...config.defaults?.prompt,
+    ...project?.prompt,
+    ...preset?.prompt,
+  };
   if (out.memory === undefined && prompt.memory !== undefined) out.memory = prompt.memory;
   if (out.promptSections === undefined && prompt.sections) out.promptSections = prompt.sections;
   if (out.instructionsAs === undefined && prompt.instructionsAs) {
@@ -954,6 +963,7 @@ export function applyPreset(
   const skills = {
     ...config.prompt?.skills,
     ...config.defaults?.prompt?.skills,
+    ...project?.prompt?.skills,
     ...preset?.prompt?.skills,
   };
   if ("list" in skills)

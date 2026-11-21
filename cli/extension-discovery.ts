@@ -1,4 +1,11 @@
-import { type Dirent, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import {
+  type Dirent,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { clarookHome, loadConfig, type Preset, updateConfig } from "../src/config.js";
 import type { ResourceDiscovery } from "./resource-discovery.js";
@@ -14,15 +21,31 @@ export type ProjectExtensionReview = {
   paths: string[];
   /** 项目 .clarook/packages.json 里声明的包来源;与扩展文件同属这一份许可。 */
   packages: string[];
-  /** 项目的 .clarook/SYSTEM.md 与 APPEND_SYSTEM.md:会替换或追加系统提示词,同属这一份许可。 */
+  /** 项目的 .clarook/SYSTEM.md、APPEND_SYSTEM.md、settings.json 与 themes:改变提示词、设置或配色,同属这一份许可。 */
   prompts: string[];
 };
 
+export const PROJECT_SETTINGS_FILE = "settings.json";
+/** 已受信项目的设置层:与配置 defaults 同形。未受信或没有文件时是 undefined;写坏了报错,不当作空。 */
+export function projectSettings(cwd: string): Preset | undefined {
+  const file = join(cwd, ".clarook", PROJECT_SETTINGS_FILE);
+  if (!existsSync(file) || !projectDirectoryTrusted(cwd)) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new Error(`${file} is not valid JSON: ${message(error)}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    throw new Error(`${file} must be an object of settings, shaped like "defaults" in the config.`);
+  return parsed as Preset;
+}
+
 export const SYSTEM_FILE = "SYSTEM.md";
 export const APPEND_SYSTEM_FILE = "APPEND_SYSTEM.md";
-/** 项目目录里存在的系统提示词文件。 */
+/** 项目目录里存在的、需要目录许可才读的文件:系统提示词、设置层与主题目录。 */
 export function projectPromptFiles(cwd: string): string[] {
-  return [SYSTEM_FILE, APPEND_SYSTEM_FILE]
+  return [SYSTEM_FILE, APPEND_SYSTEM_FILE, PROJECT_SETTINGS_FILE, "themes"]
     .map((name) => join(cwd, ".clarook", name))
     .filter((path) => existsSync(path));
 }

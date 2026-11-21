@@ -272,7 +272,10 @@ describe("packages", () => {
     write(join(work, ".clarook", "SYSTEM.md"), "PROJECT-SYSTEM\n");
     write(join(home, "SYSTEM.md"), "USER-SYSTEM\n");
     write(join(home, "APPEND_SYSTEM.md"), "USER-APPEND\n");
+    write(join(work, ".clarook", "settings.json"), JSON.stringify({ model: "p/untrusted" }));
     expect((await cli("once", "plain", "--json", "--extension-discovery", "off")).code).toBe(0);
+    expect(JSON.parse(bodies.at(-1) ?? "{}").model).toBe("m");
+    rmSync(join(work, ".clarook", "settings.json"));
     expect(bodies.at(-1)).toContain("USER-SYSTEM");
     expect(bodies.at(-1)).not.toContain("PROJECT-SYSTEM");
     // 受信后加载;同一身份在两处都有时取项目条目,它的筛选替换用户条目。
@@ -283,6 +286,13 @@ describe("packages", () => {
     );
     const trustedBody = await once("/team first");
     expect(trustedBody).toContain("Team rule: first");
+    // 受信项目的设置层盖过个人缺省,命令行仍然优先。
+    write(join(work, ".clarook", "settings.json"), JSON.stringify({ model: "p/project-model" }));
+    await once("plain");
+    expect(JSON.parse(bodies.at(-1) ?? "{}").model).toBe("project-model");
+    expect((await cli("once", "plain", "--json", "--model", "p/m")).code).toBe(0);
+    expect(JSON.parse(bodies.at(-1) ?? "{}").model).toBe("m");
+    rmSync(join(work, ".clarook", "settings.json"));
     // 受信后项目的 SYSTEM.md 取代用户的;没有项目版本的 APPEND_SYSTEM.md 仍取用户的。
     expect(trustedBody).toContain("PROJECT-SYSTEM");
     expect(trustedBody).not.toContain("USER-SYSTEM");

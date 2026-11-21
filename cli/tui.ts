@@ -109,7 +109,12 @@ try {
   if (boot.configCreated) console.log(`config template created: ${DEFAULT_CONFIG_PATH}`);
   // 色板与按键在画出第一行之前定下;配置有错时在进入界面前报错。
   try {
-    applyTheme(resolveTheme(args.theme ?? "dark", themeSources(boot.config.packages)));
+    applyTheme(
+      resolveTheme(
+        args.theme ?? "dark",
+        themeSources(boot.config.packages, undefined, process.cwd()),
+      ),
+    );
     applyKeybindings(resolveKeybindings(boot.config.keybindings));
     // auto 交给 pi-tui 按环境探测;其余三种覆盖探测结果。
     if (args.inlineImages && args.inlineImages !== "auto")

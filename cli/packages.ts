@@ -16,7 +16,11 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { gt, valid } from "semver";
 import { clarookHome, loadConfig, type PackageDeclaration } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
-import { projectExtensionReview, projectExtensionsTrusted } from "./extension-discovery.js";
+import {
+  projectDirectoryTrusted,
+  projectExtensionReview,
+  projectExtensionsTrusted,
+} from "./extension-discovery.js";
 import type { ResourceDiagnostic } from "./resource-discovery.js";
 
 export type PackageSource =
@@ -500,13 +504,16 @@ export function updateDeclaredPackages(cwd: string, only?: string): boolean {
   return ok;
 }
 
-/** 主题的查找来源:用户目录在前,用户声明的包带来的在后。项目声明的包要等目录受信,启动选主题时不看。 */
+/** 主题的查找来源:用户目录、已受信项目的 .clarook/themes、用户声明的包,靠前的优先。项目声明的包带来的主题不提供。 */
 export function themeSources(
   declarations: readonly PackageDeclaration[] | undefined,
   home = clarookHome(),
+  cwd?: string,
 ): string[] {
   return [
     join(home, "themes"),
+    // 目录许可是持久的:已经受信的项目在启动选主题时就能提供它的主题。
+    ...(cwd && projectDirectoryTrusted(cwd) ? [join(cwd, ".clarook", "themes")] : []),
     ...resolvePackages(declarations, home).packages.flatMap(({ resources }) => resources.themes),
   ];
 }

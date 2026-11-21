@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- A trusted project's `.clarook/settings.json` overrides your `defaults`, and its `.clarook/themes/` can be selected by name.
 - `/session share` uploads the exported viewer as a secret GitHub gist through `gh`, after asking.
 - `clarook update` prints the changelog sections for the versions it moved across.
 - Mermaid code blocks in replies are drawn as character diagrams; the `mermaid` setting chooses `streaming`, `final` or `off`.

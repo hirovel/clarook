@@ -7,6 +7,7 @@ import {
   projectExtensionsTrusted,
   trustProjectExtensions,
 } from "../cli/extension-discovery.js";
+import { themeSources } from "../cli/packages.js";
 import { loadConfig, updateConfig } from "../src/config.js";
 import { testDirectory } from "./helpers/setup.js";
 
@@ -92,12 +93,16 @@ it("目录许可持久保存精确canonical根,不继承祖先且不替代MCP审
   if (!review) throw new Error("Expected a project review");
   try {
     expect(projectExtensionsTrusted(review)).toBe(false);
+    // 项目主题目录只在目录受信后进入主题的查找来源。
+    const projectThemes = join(cwd, ".clarook", "themes");
+    expect(themeSources([], base, cwd)).not.toContain(projectThemes);
     expect(
       projectExtensionReview(cwd, [{ path: "explicit.mjs", source: "explicit" }]),
     ).toBeUndefined();
     trustProjectExtensions(review);
     file(join(cwd, "plugin.mjs"));
     expect(projectExtensionsTrusted(review)).toBe(true);
+    expect(themeSources([], base, cwd)).toContain(projectThemes);
     expect(loadConfig().config.projectExtensionTrust?.[review.root]).toBe(true);
     expect(loadConfig().config.mcp).toEqual(before.mcp);
     const nested = projectExtensionReview(child, [

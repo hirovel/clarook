@@ -503,6 +503,8 @@ The server performs downloads itself, so for gated repositories it needs `HF_TOK
 
 Save `~/.clarook/SYSTEM.md` to replace the built-in system prompt, or `~/.clarook/APPEND_SYSTEM.md` to add to it. A project can carry its own `.clarook/SYSTEM.md` and `.clarook/APPEND_SYSTEM.md`. The project files are used only after you trust the project directory in the TUI, in the same review that covers project extensions and packages. A trusted project file takes the place of your file of the same name; the two are not combined. `--system-prompt` and `--append-system-prompt`, or the matching defaults in your config, take precedence over both. With `--extension-discovery user` or `off`, an untrusted project's files are skipped without a prompt.
 
+A project can also carry `.clarook/settings.json`, an object shaped like `defaults` in your config, and a `.clarook/themes/` directory. Both come under the same directory review. Once the directory is trusted, the project's settings override your `defaults`; a preset and command-line flags still win. Project themes can be selected by name, after your own themes of the same name. The `/settings` screen does not list the project file as a source, so check `.clarook/settings.json` when a value differs from your config. The project layer applies to the directory Clarook was started in.
+
 ### Install packages
 
 A package bundles extensions, skills and prompt templates so they can be installed, updated and removed as one unit.
