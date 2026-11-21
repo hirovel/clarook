@@ -159,3 +159,370 @@ export function sliceByColumn(
   }
   return result;
 }
+
+// ---------- 样式与超链接的状态 ----------
+
+type Link = { params: string; url: string; terminator: string };
+
+/** OSC 8 超链接序列:对象是打开,null 是关闭,undefined 表示不是超链接序列。 */
+function linkOf(code: string): Link | null | undefined {
+  if (!code.startsWith("\x1b]8;")) return undefined;
+  const terminator = code.endsWith("\x07") ? "\x07" : "\x1b\\";
+  const body = code.slice(4, -terminator.length);
+  const separator = body.indexOf(";");
+  if (separator < 0) return undefined;
+  const url = body.slice(separator + 1);
+  return url ? { params: body.slice(0, separator), url, terminator } : null;
+}
+
+const closeLink = (terminator: string): string => `\x1b]8;;${terminator}`;
+
+/** 逐个处理一段文字里的控制序列。 */
+function eachSequence(text: string, visit: (code: string) => void): void {
+  for (let at = 0; at < text.length; ) {
+    const length = sequenceLength(text, at);
+    if (length) {
+      visit(text.slice(at, at + length));
+      at += length;
+    } else at++;
+  }
+}
+
+const FLAGS = [
+  ["1", "bold"],
+  ["2", "dim"],
+  ["3", "italic"],
+  ["4", "underline"],
+  ["5", "blink"],
+  ["7", "inverse"],
+  ["8", "hidden"],
+  ["9", "strike"],
+] as const;
+type Flag = (typeof FLAGS)[number][1];
+// 关闭码 → 它关掉的属性。22 同时关粗体与暗淡。
+const OFF: Record<number, readonly Flag[]> = {
+  21: ["bold"],
+  22: ["bold", "dim"],
+  23: ["italic"],
+  24: ["underline"],
+  25: ["blink"],
+  27: ["inverse"],
+  28: ["hidden"],
+  29: ["strike"],
+};
+
+/** 折行时要带到下一行的状态:文字属性、前景与背景色、打开着的超链接。 */
+class StyleState {
+  private flags = new Set<Flag>();
+  private fg: string | undefined;
+  private bg: string | undefined;
+  private link: Link | null = null;
+
+  apply(code: string): void {
+    const link = linkOf(code);
+    if (link !== undefined) {
+      this.link = link;
+      return;
+    }
+    if (!code.endsWith("m")) return;
+    // 只认纯数字与分号的样式序列;带别的字符的 m 结尾序列不动状态。
+    const params = code.startsWith("\x1b[") ? code.slice(2, -1) : undefined;
+    if (params === undefined || !/^[\d;]*$/.test(params)) return;
+    if (params === "" || params === "0") {
+      this.reset();
+      return;
+    }
+    const parts = params.split(";");
+    for (let index = 0; index < parts.length; index++) {
+      const value = Number.parseInt(parts[index] as string, 10);
+      if (value === 38 || value === 48) {
+        // 256 色占三段,24 位色占五段。
+        const span =
+          parts[index + 1] === "5" && parts[index + 2] !== undefined
+            ? 3
+            : parts[index + 1] === "2" && parts[index + 4] !== undefined
+              ? 5
+              : 0;
+        if (span) {
+          const color = parts.slice(index, index + span).join(";");
+          if (value === 38) this.fg = color;
+          else this.bg = color;
+          index += span - 1;
+          continue;
+        }
+      }
+      const on = FLAGS.find(([flag]) => flag === String(value));
+      if (value === 0) this.reset();
+      else if (on && value >= 1 && value <= 9) this.flags.add(on[1]);
+      else if (OFF[value]) for (const flag of OFF[value]) this.flags.delete(flag);
+      else if (value === 39) this.fg = undefined;
+      else if (value === 49) this.bg = undefined;
+      else if ((value >= 30 && value <= 37) || (value >= 90 && value <= 97))
+        this.fg = String(value);
+      else if ((value >= 40 && value <= 47) || (value >= 100 && value <= 107))
+        this.bg = String(value);
+    }
+  }
+
+  /** 全部重置只清样式,不关超链接。 */
+  private reset(): void {
+    this.flags.clear();
+    this.fg = undefined;
+    this.bg = undefined;
+  }
+
+  /** 在新一行开头重新打开当前状态的序列。 */
+  opening(): string {
+    const codes = [
+      ...FLAGS.filter(([, flag]) => this.flags.has(flag)).map(([code]) => code),
+      ...(this.fg ? [this.fg] : []),
+      ...(this.bg ? [this.bg] : []),
+    ];
+    const style = codes.length ? `\x1b[${codes.join(";")}m` : "";
+    return this.link
+      ? `${style}\x1b]8;${this.link.params};${this.link.url}${this.link.terminator}`
+      : style;
+  }
+
+  /** 行尾要关掉的:下划线(否则会画到填充上)与超链接(下一行开头再打开)。背景留着。 */
+  lineEnd(): string {
+    return (
+      (this.flags.has("underline") ? "\x1b[24m" : "") +
+      (this.link ? closeLink(this.link.terminator) : "")
+    );
+  }
+}
+
+// ---------- 折行 ----------
+
+const CJK =
+  /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}\p{Script_Extensions=Bopomofo}]/u;
+
+/** 一段不含控制序列的文字起于 at,到下一个控制序列或末尾为止。 */
+function plainEnd(text: string, at: number): number {
+  let end = at;
+  while (end < text.length && !sequenceLength(text, end)) end++;
+  return end;
+}
+
+/** 切成词、空格串与单个中日韩字;控制序列挂在它后面第一个可见字符所在的那一段上。 */
+function tokens(text: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let kind: "space" | "word" | undefined;
+  let pending = "";
+  const flush = () => {
+    if (current) out.push(current);
+    current = "";
+    kind = undefined;
+  };
+  for (let at = 0; at < text.length; ) {
+    const length = sequenceLength(text, at);
+    if (length) {
+      pending += text.slice(at, at + length);
+      at += length;
+      continue;
+    }
+    const end = plainEnd(text, at);
+    for (const { segment } of graphemes.segment(text.slice(at, end))) {
+      const space = segment === " ";
+      // 中日韩文字之间可以在任意字后折行,所以每个字自成一段。
+      if (!space && CJK.test(segment)) {
+        flush();
+        out.push(pending + segment);
+        pending = "";
+        continue;
+      }
+      const next = space ? "space" : "word";
+      if (current && kind !== next) flush();
+      current += pending + segment;
+      pending = "";
+      kind = next;
+    }
+    at = end;
+  }
+  // 末尾剩下的序列挂在最后一段上。
+  if (pending) {
+    if (current) current += pending;
+    else if (out.length) out[out.length - 1] += pending;
+    else current = pending;
+  }
+  if (current) out.push(current);
+  return out;
+}
+
+/** 比一行还长的词:逐字素断开,每行开头续上样式。 */
+function breakWord(word: string, width: number, state: StyleState): string[] {
+  const lines: string[] = [];
+  let line = state.opening();
+  let used = 0;
+  for (let at = 0; at < word.length; ) {
+    const length = sequenceLength(word, at);
+    if (length) {
+      const code = word.slice(at, at + length);
+      line += code;
+      state.apply(code);
+      at += length;
+      continue;
+    }
+    const end = plainEnd(word, at);
+    for (const { segment } of graphemes.segment(word.slice(at, end))) {
+      const w = visibleWidth(segment);
+      if (used + w > width) {
+        lines.push(line + state.lineEnd());
+        line = state.opening();
+        used = 0;
+      }
+      line += segment;
+      used += w;
+    }
+    at = end;
+  }
+  if (line) lines.push(line);
+  return lines.length ? lines : [""];
+}
+
+function wrapLine(line: string, width: number): string[] {
+  if (!line) return [""];
+  if (visibleWidth(line) <= width) return [line];
+  const wrapped: string[] = [];
+  const state = new StyleState();
+  let current = "";
+  let used = 0;
+  for (const token of tokens(line)) {
+    const w = visibleWidth(token);
+    const blank = token.trim() === "";
+    if (w > width && !blank) {
+      if (current) wrapped.push(current + state.lineEnd());
+      const broken = breakWord(token, width, state);
+      wrapped.push(...broken.slice(0, -1));
+      current = broken.at(-1) ?? "";
+      used = visibleWidth(current);
+      continue;
+    }
+    if (used + w > width && used > 0) {
+      wrapped.push(current.trimEnd() + state.lineEnd());
+      // 新的一行不以空白开头。
+      current = state.opening() + (blank ? "" : token);
+      used = blank ? 0 : w;
+    } else {
+      current += token;
+      used += w;
+    }
+    eachSequence(token, (code) => state.apply(code));
+  }
+  if (current) wrapped.push(current);
+  // 行尾的空白会让一行超出宽度,去掉。
+  return wrapped.length ? wrapped.map((entry) => entry.trimEnd()) : [""];
+}
+
+/**
+ * 按词折行,保留控制序列。只折行:不填充、不加背景。每行不超过 width 列;
+ * 样式与超链接跨行延续,也跨过文字里原有的换行。
+ */
+export function wrapTextWithAnsi(text: string, width: number): string[] {
+  if (!text) return [""];
+  const result: string[] = [];
+  const state = new StyleState();
+  for (const line of text.split(/\r\n|\r|\n/)) {
+    result.push(...wrapLine((result.length ? state.opening() : "") + line, width));
+    eachSequence(line, (code) => state.apply(code));
+  }
+  return result.length ? result : [""];
+}
+
+// ---------- 截断 ----------
+
+const RESET = "\x1b[0m";
+
+/** 前缀里最后还开着的超链接的关闭序列;没有开着的就是空串。 */
+function openLinkClose(prefix: string): string {
+  if (!prefix.includes("\x1b]8;")) return "";
+  let active: Link | null = null;
+  eachSequence(prefix, (code) => {
+    const link = linkOf(code);
+    if (link !== undefined) active = link;
+  });
+  return active ? closeLink((active as Link).terminator) : "";
+}
+
+/**
+ * 沿文字走一遍:连续保留宽度不超过 keep 的开头;总宽度一旦超过 limit 就停。
+ * 制表符按三列,保留原字符。控制序列攒着,只在后面确实保留了字符时才输出。
+ */
+function scan(
+  text: string,
+  keep: number,
+  limit: number,
+): { prefix: string; kept: number; seen: number; overflowed: boolean; exhausted: boolean } {
+  let prefix = "";
+  let pending = "";
+  let kept = 0;
+  let seen = 0;
+  let keeping = true;
+  const take = (piece: string, w: number): boolean => {
+    if (keeping && kept + w <= keep) {
+      prefix += pending + piece;
+      kept += w;
+    } else keeping = false;
+    // 保留与否,攒着的序列都到此为止:已经越过的样式不带进省略号。
+    pending = "";
+    seen += w;
+    return seen > limit;
+  };
+  let at = 0;
+  while (at < text.length) {
+    const length = sequenceLength(text, at);
+    if (length) {
+      pending += text.slice(at, at + length);
+      at += length;
+      continue;
+    }
+    if (text[at] === "\t") {
+      if (take("\t", 3)) return { prefix, kept, seen, overflowed: true, exhausted: false };
+      at++;
+      continue;
+    }
+    let end = at;
+    while (end < text.length && text[end] !== "\t" && !sequenceLength(text, end)) end++;
+    for (const { segment } of graphemes.segment(text.slice(at, end)))
+      if (take(segment, graphemeWidth(segment)))
+        return { prefix, kept, seen, overflowed: true, exhausted: false };
+    at = end;
+  }
+  return { prefix, kept, seen, overflowed: false, exhausted: true };
+}
+
+/**
+ * 截到 maxWidth 列以内,放不下时以省略号结尾。pad 为真时用空格补到 maxWidth。
+ * 截断处先关掉开着的超链接并重置样式,省略号不带原文的颜色。
+ */
+export function truncateToWidth(
+  text: string,
+  maxWidth: number,
+  ellipsis = "...",
+  pad = false,
+): string {
+  if (maxWidth <= 0) return "";
+  if (!text) return pad ? " ".repeat(maxWidth) : "";
+  const finish = (prefix: string, prefixWidth: number, tail: string, tailWidth: number) => {
+    const body = `${prefix}${openLinkClose(prefix)}${RESET}${tail ? tail + RESET : ""}`;
+    return pad ? body + " ".repeat(Math.max(0, maxWidth - prefixWidth - tailWidth)) : body;
+  };
+  const ellipsisWidth = visibleWidth(ellipsis);
+  if (ellipsisWidth >= maxWidth) {
+    // 连省略号都放不下:原文放得下就原样,否则只留省略号能放下的部分。
+    const textWidth = visibleWidth(text);
+    if (textWidth <= maxWidth) return pad ? text + " ".repeat(maxWidth - textWidth) : text;
+    const clipped = scan(ellipsis, maxWidth, Number.POSITIVE_INFINITY);
+    if (clipped.kept === 0) return pad ? " ".repeat(maxWidth) : "";
+    return finish("", 0, clipped.prefix, clipped.kept);
+  }
+  const { prefix, kept, seen, overflowed, exhausted } = scan(
+    text,
+    maxWidth - ellipsisWidth,
+    maxWidth,
+  );
+  if (!overflowed && exhausted) return pad ? text + " ".repeat(Math.max(0, maxWidth - seen)) : text;
+  return finish(prefix, kept, ellipsis, ellipsisWidth);
+}
