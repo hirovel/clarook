@@ -473,6 +473,26 @@ A value replaces the default for that action. A list binds several keys and an e
 
 Clarook checks the map at startup and exits with a message when an action id is unknown, a key is malformed, two application actions share a key, or `app.quit` or `app.interrupt` has no key. Changes apply at the next start, or right away with `/reload`; if the map is invalid on reload, the current keys stay and a note says why. Keys inside menus, the inspector and the context workbench are fixed.
 
+### Run local models with a llama.cpp router
+
+Clarook can manage a [llama.cpp](https://github.com/ggml-org/llama.cpp) server running in router mode, that is, started without a model so it loads and unloads GGUF models on demand.
+
+```bash
+clarook llama connect                 # default http://127.0.0.1:8080; or pass the URL
+clarook llama list
+clarook llama load MODEL              # add --unload-others to free memory first
+clarook llama unload MODEL
+clarook llama search qwen             # GGUF repositories on Hugging Face
+clarook llama quants OWNER/REPO
+clarook llama download OWNER/REPO:Q4_K_M
+```
+
+`connect` adds a provider named `llama.cpp` with `"router": "llama.cpp"` to your config. Inside the TUI, `/llama` shows the router's current models: pick an unloaded model to load it, a loaded one to unload it, or **Download model…** to search Hugging Face. While a load or download runs, Enter or Esc asks whether to stop it. When other models are loaded, Clarook asks whether to unload them first; it never unloads silently and never deletes model files.
+
+Loaded and sleeping models appear in `/model` as `llama.cpp/NAME`. With router autoload on, unloaded models appear too and load on first use. The list is rebuilt from the router's state at session start, on `/reload` and after each `/llama` action. Every chat model is also offered to scripts as a classifier; decision models, which the router reports with `decisions` output, are offered only as classifiers and answer through `/v1/systemone`. To use that endpoint on another server, list the names under `decisionModels` on the provider.
+
+The server performs downloads itself, so for gated repositories it needs `HF_TOKEN` in its own environment. Search reads `HF_TOKEN` or the Hugging Face token file when present. Set `LLAMA_API_KEY` when the server was started with `--api-key`.
+
 ### Replace or extend the system prompt with a file
 
 Save `~/.clarook/SYSTEM.md` to replace the built-in system prompt, or `~/.clarook/APPEND_SYSTEM.md` to add to it. A project can carry its own `.clarook/SYSTEM.md` and `.clarook/APPEND_SYSTEM.md`. The project files are used only after you trust the project directory in the TUI, in the same review that covers project extensions and packages. A trusted project file takes the place of your file of the same name; the two are not combined. `--system-prompt` and `--append-system-prompt`, or the matching defaults in your config, take precedence over both. With `--extension-discovery user` or `off`, an untrusted project's files are skipped without a prompt.

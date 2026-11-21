@@ -29,8 +29,10 @@ import { chatClassifier } from "../src/providers/chat-classify.js";
 import { DECISIONS_MODEL, openAIDecisions } from "../src/providers/openai-decisions.js";
 import { OPENAI_IMAGE_MODEL, openAIImages } from "../src/providers/openai-images.js";
 import { OPENAI_OPERATIONS_BASE } from "../src/providers/openai-model-operation.js";
+import { systemOneClassifier } from "../src/providers/system-one.js";
 import type { JsonValue } from "../src/tool-result.js";
 import { type Bootstrap, modelCacheFacts } from "./bootstrap.js";
+import { llamaRouters, syncLlamaRouters } from "./llama/catalog.js";
 import { type ModelChoice, type ModelSettings, prepareChoice } from "./model-settings.js";
 import { ASSUMED_CONTEXT, inferModelConfig, loadRegistrySync } from "./registry.js";
 
@@ -143,6 +145,11 @@ export class ProviderRegistry {
         if (!this.virtualDefinition(name)) this.resolve(name);
       }),
       listModels: () => this.summaries().flatMap((p) => p.models.map((m) => `${p.name}/${m}`)),
+      llama: {
+        routers: () => llamaRouters(boot.config),
+        sync: (only) =>
+          syncLlamaRouters(this, boot.config, { ...(only !== undefined && { only }) }),
+      },
       switchModel: (name) => this.choose(name),
       priceFor: (name) => {
         try {
@@ -639,7 +646,28 @@ export class ProviderRegistry {
               ];
             })
           : [];
-      return [...chat, ...this.openAIOperations(name, config)];
+      // 决策模型:原生端点一次答完全部问题。
+      const decisions = (config.decisionModels ?? []).map(
+        (id): CodemodeModel => ({
+          type: "classifier",
+          provider: name,
+          id,
+          api: "system-one",
+          prepare: systemOneClassifier({
+            baseUrl: config.baseUrl,
+            apiKey: findApiKey(name, config)?.key ?? "",
+            model: id,
+            ...(config.extraHeaders && { extraHeaders: config.extraHeaders }),
+          }),
+        }),
+      );
+      // 同名时原生端点在前:精确查找取到的是它。
+      const nativeIds = new Set(decisions.map(({ id }) => id));
+      return [
+        ...decisions,
+        ...chat.filter(({ id }) => !nativeIds.has(id)),
+        ...this.openAIOperations(name, config),
+      ];
     });
   }
 

@@ -68,6 +68,10 @@ export type ProviderConfig = {
   /** openai-responses:WebSocket 握手超时毫秒数,缺省 15000;0 = 不限。 */
   websocketConnectTimeoutMs?: number;
   baseUrl: string;
+  /** llama.cpp:这个地址是路由器。模型目录按路由器报告的状态登记,/llama 管理加载与下载。 */
+  router?: "llama.cpp";
+  /** 只回答分类问题的决策模型,走 /systemone 端点;不出现在聊天模型里。路由器供应商自动填。 */
+  decisionModels?: string[];
   /** 直接写在配置里的 key:演示与脚本用;正常用法是 /login 写进凭据文件,或 apiKeyEnv。 */
   apiKey?: string;
   /** 本地或匿名接口可显式无需凭据;省略仍要求 key。 */

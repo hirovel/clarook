@@ -54,6 +54,7 @@ import {
   importExtensionModules,
   type LoadedExtensionModule,
 } from "./extensions.js";
+import { syncLlamaRouters } from "./llama/catalog.js";
 import { createMcpBridge, type McpBridge } from "./mcp/bridge.js";
 import {
   loadMcpServers,
@@ -290,6 +291,9 @@ export async function prepareSessionRuntime(options: {
     );
     let refreshProvider = (_name: string) => {};
     const registry = new ProviderRegistry(boot, (name) => refreshProvider(name));
+    // 路由器的模型目录要在选模型之前就绪;连不上只留诊断。
+    for (const message of await syncLlamaRouters(registry, boot.config))
+      templates.diagnostics.push({ kind: "extension", path: "llama.cpp", message });
     // 工厂先登记能力再选择模型;不绑定Agent,也不提前发启动事件。
     /** 扩展可见的会话状态:读取既有投影,写入留下与界面操作相同的事实。 */
     const sessionActions = (

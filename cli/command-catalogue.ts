@@ -12,6 +12,7 @@ export type Command = {
 export const COMMANDS: Command[] = [
   { name: "help", description: "Commands and keys on one screen" },
   { name: "mcp", description: "View MCP connection status, tools and sources" },
+  { name: "llama", description: "Load, unload and download llama.cpp router models" },
   {
     name: "resources",
     description: "View prepared resource sources, saved instructions and diagnostics",

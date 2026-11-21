@@ -1,10 +1,12 @@
 // 启动与模型配置的宿主契约;不依赖终端组件或应用组装。
+
 import type { ModelConfig, Preset } from "../src/config.js";
 import type { Price } from "../src/cost.js";
 import type { CompactionConfig } from "../src/loop.js";
 import { type PreparedModel, prepareModel } from "../src/model.js";
 import type { ThinkingMode } from "../src/providers/anthropic.js";
 import type { McpSettingField, SettingLayers } from "../src/settings.js";
+import type { LlamaClient } from "./llama/client.js";
 import type { CapabilitySource, Inferred } from "./registry.js";
 
 export type ModelChoice = Pick<
@@ -37,6 +39,11 @@ export function prepareChoice(choice: ModelChoice, compaction?: CompactionConfig
 }
 
 export type ModelSettings = {
+  /** llama.cpp 路由器供应商;sync 按路由器当前状态重建该供应商的模型目录,返回连不上的说明。 */
+  llama?: {
+    routers(): { name: string; client: LlamaClient }[];
+    sync(only?: string): Promise<string[]>;
+  };
   /** "供应商/模型" 列表,供 /model 与补全使用。 */
   listModels(): string[];
   /** 顶层配置的默认模型;defaults.model 是可移除的覆盖。 */

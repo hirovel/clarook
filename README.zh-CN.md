@@ -474,6 +474,26 @@ Clarook 通过 MCP 服务器的受保护资源元数据找到授权服务器；�
 
 Clarook 在启动时检查这张表，遇到未知动作、写法不对的键、两个应用动作共用一个键，或 `app.quit`、`app.interrupt` 没有键，会给出说明并退出。改动在下次启动时生效，也可以用 `/reload` 立即生效；重载时如果这张表有错，保留当前按键并给出原因。菜单、检视器和上下文工作台内部的按键是固定的。
 
+### 用 llama.cpp 路由器运行本地模型
+
+Clarook 可以管理以路由器模式运行的 [llama.cpp](https://github.com/ggml-org/llama.cpp) 服务，也就是启动时不指定模型、按需加载和卸载 GGUF 模型的服务。
+
+```bash
+clarook llama connect                 # 默认 http://127.0.0.1:8080；也可以给出地址
+clarook llama list
+clarook llama load MODEL              # 加 --unload-others 先腾出内存
+clarook llama unload MODEL
+clarook llama search qwen             # Hugging Face 上的 GGUF 仓库
+clarook llama quants OWNER/REPO
+clarook llama download OWNER/REPO:Q4_K_M
+```
+
+`connect` 在配置里加一个名为 `llama.cpp`、带 `"router": "llama.cpp"` 的供应商。在 TUI 里，`/llama` 显示路由器当前的模型：选未加载的模型就加载，选已加载的就卸载，选 **Download model…** 搜索 Hugging Face。加载或下载进行中按 Enter 或 Esc 会询问是否停止。已有其他模型加载着时，Clarook 会问是否先卸载它们；它不会悄悄卸载，也从不删除模型文件。
+
+已加载和休眠的模型以 `llama.cpp/名称` 出现在 `/model` 里。路由器开着自动加载时，未加载的模型也会出现，首次使用时加载。这份列表在会话启动、`/reload` 和每次 `/llama` 操作之后按路由器的状态重建。每个聊天模型同时作为分类器提供给脚本；路由器标明输出为 `decisions` 的决策模型只作为分类器，经 `/v1/systemone` 作答。想在别的服务上使用这个端点，把模型名列在供应商的 `decisionModels` 下。
+
+下载由服务端自己执行，所以受限仓库需要服务端进程的环境里有 `HF_TOKEN`。搜索会使用 `HF_TOKEN` 或 Hugging Face 的令牌文件（如果有）。服务端以 `--api-key` 启动时，设置 `LLAMA_API_KEY`。
+
 ### 用文件替换或追加系统提示词
 
 把内容存为 `~/.clarook/SYSTEM.md` 可以替换内置的系统提示词，存为 `~/.clarook/APPEND_SYSTEM.md` 则追加在后面。项目可以带自己的 `.clarook/SYSTEM.md` 和 `.clarook/APPEND_SYSTEM.md`。项目里的文件只在你于 TUI 里信任这个项目目录之后使用，和项目扩展、项目包是同一次审核。受信项目的文件取代你的同名文件，两者不合并。`--system-prompt` 和 `--append-system-prompt`，或配置里对应的默认值，优先于这两处。使用 `--extension-discovery user` 或 `off` 时，未受信项目的文件直接跳过，不询问。

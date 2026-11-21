@@ -11,6 +11,7 @@ const entries: Record<string, string> = {
   packages: "./packages-cli.js",
   update: "./update-cli.js",
   mcp: "./mcp-cli.js",
+  llama: "./llama-cli.js",
 };
 const target = sub !== undefined && sub in entries ? entries[sub] : undefined;
 if (target) {

@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- llama.cpp router support: `clarook llama connect|list|load|unload|search|quants|download`, `/llama` in the TUI, a model list that follows the router's state, and decision models through `/v1/systemone`.
 - `SYSTEM.md` and `APPEND_SYSTEM.md` in `~/.clarook` and in a trusted project's `.clarook` replace or extend the system prompt.
 - `--extension` accepts `npm:` and `git:` sources to try a package for one invocation without declaring it.
 - `clarook packages update` prints a package's changelog sections for the versions it moved across.
