@@ -1,0 +1,158 @@
+// 可改绑的动作表:组件不直接认键,只问"这段输入是不是某个动作"。
+// 编辑器、列表和滚动视图的动作在这里定义;应用自己的动作在 cli/keybindings.ts,两者合成一张表。
+import { type KeyId, matchesKey } from "./keys.js";
+
+export interface KeybindingDefinition {
+  defaultKeys: KeyId | readonly KeyId[];
+  description?: string;
+}
+export type KeybindingDefinitions = Record<string, KeybindingDefinition>;
+export type KeybindingsConfig = Record<string, KeyId | KeyId[] | undefined>;
+
+export const TUI_KEYBINDINGS = {
+  "tui.editor.cursorUp": { defaultKeys: "up", description: "Move cursor up" },
+  "tui.editor.cursorDown": { defaultKeys: "down", description: "Move cursor down" },
+  "tui.editor.historyPrevious": {
+    defaultKeys: [],
+    description: "Select previous prompt history entry",
+  },
+  "tui.editor.historyNext": { defaultKeys: [], description: "Select next prompt history entry" },
+  "tui.editor.cursorLeft": { defaultKeys: ["left", "ctrl+b"], description: "Move cursor left" },
+  "tui.editor.cursorRight": { defaultKeys: ["right", "ctrl+f"], description: "Move cursor right" },
+  "tui.editor.cursorWordLeft": {
+    defaultKeys: ["alt+left", "ctrl+left", "alt+b"],
+    description: "Move cursor word left",
+  },
+  "tui.editor.cursorWordRight": {
+    defaultKeys: ["alt+right", "ctrl+right", "alt+f"],
+    description: "Move cursor word right",
+  },
+  "tui.editor.cursorLineStart": {
+    defaultKeys: ["home", "ctrl+home", "ctrl+a"],
+    description: "Move to line start",
+  },
+  "tui.editor.cursorLineEnd": {
+    defaultKeys: ["end", "ctrl+end", "ctrl+e"],
+    description: "Move to line end",
+  },
+  "tui.editor.jumpForward": { defaultKeys: "ctrl+]", description: "Jump forward to character" },
+  "tui.editor.jumpBackward": {
+    defaultKeys: "ctrl+alt+]",
+    description: "Jump backward to character",
+  },
+  "tui.editor.pageUp": { defaultKeys: ["pageUp", "ctrl+pageUp"], description: "Page up" },
+  "tui.editor.pageDown": { defaultKeys: ["pageDown", "ctrl+pageDown"], description: "Page down" },
+  "tui.editor.deleteCharBackward": {
+    defaultKeys: "backspace",
+    description: "Delete character backward",
+  },
+  "tui.editor.deleteCharForward": {
+    defaultKeys: ["delete", "ctrl+d"],
+    description: "Delete character forward",
+  },
+  "tui.editor.deleteWordBackward": {
+    defaultKeys: ["ctrl+w", "alt+backspace"],
+    description: "Delete word backward",
+  },
+  "tui.editor.deleteWordForward": {
+    defaultKeys: ["alt+d", "alt+delete"],
+    description: "Delete word forward",
+  },
+  "tui.editor.deleteToLineStart": { defaultKeys: "ctrl+u", description: "Delete to line start" },
+  "tui.editor.deleteToLineEnd": { defaultKeys: "ctrl+k", description: "Delete to line end" },
+  "tui.editor.yank": { defaultKeys: "ctrl+y", description: "Yank" },
+  "tui.editor.yankPop": { defaultKeys: "alt+y", description: "Yank pop" },
+  "tui.editor.undo": { defaultKeys: "ctrl+-", description: "Undo" },
+  "tui.input.newLine": { defaultKeys: ["shift+enter", "ctrl+j"], description: "Insert newline" },
+  "tui.input.submit": { defaultKeys: "enter", description: "Submit input" },
+  "tui.input.tab": { defaultKeys: "tab", description: "Tab / autocomplete" },
+  "tui.input.copy": { defaultKeys: "ctrl+c", description: "Copy selection" },
+  "tui.select.up": { defaultKeys: "up", description: "Move selection up" },
+  "tui.select.down": { defaultKeys: "down", description: "Move selection down" },
+  "tui.select.pageUp": { defaultKeys: "pageUp", description: "Selection page up" },
+  "tui.select.pageDown": { defaultKeys: "pageDown", description: "Selection page down" },
+  "tui.select.confirm": { defaultKeys: "enter", description: "Confirm selection" },
+  "tui.select.cancel": { defaultKeys: ["escape", "ctrl+c"], description: "Cancel selection" },
+  "tui.altScreen.pageUp": { defaultKeys: "pageUp", description: "Scroll viewport up one page" },
+  "tui.altScreen.pageDown": {
+    defaultKeys: "pageDown",
+    description: "Scroll viewport down one page",
+  },
+  "tui.altScreen.halfPageUp": { defaultKeys: [], description: "Scroll viewport up half a page" },
+  "tui.altScreen.halfPageDown": {
+    defaultKeys: [],
+    description: "Scroll viewport down half a page",
+  },
+  "tui.altScreen.lineUp": { defaultKeys: [], description: "Scroll viewport up one line" },
+  "tui.altScreen.lineDown": { defaultKeys: [], description: "Scroll viewport down one line" },
+  "tui.altScreen.previousPrompt": {
+    defaultKeys: ["ctrl+shift+up", "ctrl+up"],
+    description: "Jump to previous semantic prompt",
+  },
+  "tui.altScreen.nextPrompt": {
+    defaultKeys: ["ctrl+shift+down", "ctrl+down"],
+    description: "Jump to next semantic prompt",
+  },
+  "tui.altScreen.search": {
+    defaultKeys: "ctrl+shift+f",
+    description: "Search the primary scroll view",
+  },
+  "tui.altScreen.searchNext": {
+    defaultKeys: ["enter", "ctrl+g"],
+    description: "Select the next search match",
+  },
+  "tui.altScreen.searchPrevious": {
+    defaultKeys: ["shift+enter", "ctrl+shift+g"],
+    description: "Select the previous search match",
+  },
+  "tui.altScreen.searchClose": { defaultKeys: "escape", description: "Close transcript search" },
+  "tui.altScreen.top": { defaultKeys: "home", description: "Scroll viewport to top" },
+  "tui.altScreen.bottom": { defaultKeys: "end", description: "Scroll viewport to bottom" },
+} as const satisfies KeybindingDefinitions;
+
+type TuiBindings = { [K in keyof typeof TUI_KEYBINDINGS]: true };
+/** 全部动作名。应用通过声明合并把自己的动作加进来。 */
+export interface Keybindings extends TuiBindings {}
+export type Keybinding = keyof Keybindings;
+
+const list = (keys: KeyId | readonly KeyId[] | undefined): KeyId[] =>
+  keys === undefined ? [] : [...new Set(typeof keys === "string" ? [keys] : keys)];
+
+export class KeybindingsManager {
+  private readonly keys = new Map<string, KeyId[]>();
+
+  constructor(
+    readonly definitions: KeybindingDefinitions,
+    private userBindings: KeybindingsConfig = {},
+  ) {
+    this.rebuild();
+  }
+
+  /** 用户写了的动作整项替换缺省键;写成空数组就是停用。 */
+  private rebuild(): void {
+    this.keys.clear();
+    for (const [id, definition] of Object.entries(this.definitions)) {
+      const user = this.userBindings[id];
+      this.keys.set(id, list(user === undefined ? definition.defaultKeys : user));
+    }
+  }
+
+  matches(data: string, keybinding: Keybinding): boolean {
+    return (this.keys.get(keybinding) ?? []).some((key) => matchesKey(data, key));
+  }
+  getKeys(keybinding: Keybinding): KeyId[] {
+    return [...(this.keys.get(keybinding) ?? [])];
+  }
+  getUserBindings(): KeybindingsConfig {
+    return { ...this.userBindings };
+  }
+}
+
+let current: KeybindingsManager | undefined;
+export function setKeybindings(manager: KeybindingsManager): void {
+  current = manager;
+}
+export function getKeybindings(): KeybindingsManager {
+  current ??= new KeybindingsManager(TUI_KEYBINDINGS);
+  return current;
+}

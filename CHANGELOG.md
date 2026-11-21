@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Key bindings accept modified function keys and modified Escape, such as `shift+f1` and `ctrl+f5`.
 - `clarook themes`: list themes, print a specimen screen, or export specimens as a web page with `--html`.
 - Two built-in themes, `eagle` (feather gold, the default) and `raven` (feather purple), each with a set for dark and for light terminals. Clarook asks the terminal for its background, picks the set and raises the contrast of colors that would be too faint there.
 - The breathing mark and the status sweep pass through each theme's feather sheen colors while Clarook works.
