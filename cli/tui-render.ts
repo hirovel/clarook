@@ -9,6 +9,7 @@ import {
   Image,
   Markdown,
   Spacer,
+  stripTerminalSequences,
 } from "@earendil-works/pi-tui";
 import { costOf, fmtCost } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
@@ -47,6 +48,7 @@ import { compareInputs, requestSnapshot, unchangedTextPrefix } from "./input-com
 import { fmtMs, fmtTok, modelOperationLabel } from "./inspector-format.js";
 import { keyLabel } from "./keybindings.js";
 import { renderMermaidBlocks } from "./mermaid.js";
+import { inkTail } from "./motion.js";
 import { PROMPT_MARK } from "./terminal-extras.js";
 import { c, G, markdownTheme } from "./theme.js";
 import {
@@ -117,12 +119,16 @@ export class ReplyMarkdown implements Component {
   private source: string;
   /** 上次交给 Markdown 的图是按哪份正文和哪个宽度画的;都没变就不重画。 */
   private drawn: { source: string; width: number } | undefined;
+  /** 最近一次到字的时刻:墨迹按它变干。 */
+  private arrivedAt = Date.now();
 
   constructor(
     text = "",
     private readonly transform: (text: string) => string = (value) => value,
     /** 是否把 Mermaid 代码块画成字符图;流式期间可以关着,结束时再打开。 */
     public diagrams = false,
+    /** 正文还在到达:最后一行的末尾几个字符画成未干的墨迹。结束时关掉。 */
+    public fresh = false,
   ) {
     this.source = plainDisplayText(transform(text));
     this.md = new Markdown(this.source, 0, 0, markdownTheme, {
@@ -131,6 +137,7 @@ export class ReplyMarkdown implements Component {
   }
 
   setText(text: string): void {
+    this.arrivedAt = Date.now();
     this.source = plainDisplayText(this.transform(text));
     this.drawn = undefined;
     this.md.setText(this.source);
@@ -147,7 +154,13 @@ export class ReplyMarkdown implements Component {
       this.drawn = { source: this.source, width: inner };
       this.md.setText(renderMermaidBlocks(this.source, inner));
     }
-    return this.md.render(inner).map((l) => ` ${CONTENT}${l}`);
+    const lines = this.md.render(inner);
+    if (this.fresh) {
+      let last = lines.length - 1;
+      while (last >= 0 && stripTerminalSequences(lines[last] ?? "").trim() === "") last--;
+      if (last >= 0) lines[last] = inkTail(lines[last] ?? "", Date.now() - this.arrivedAt);
+    }
+    return lines.map((l) => ` ${CONTENT}${l}`);
   }
 }
 
@@ -257,6 +270,7 @@ function streamDelta(ctx: TuiContext, d: string): void {
       "",
       ctx.deps.markdownTransform,
       (ctx.deps.mermaid ?? "streaming") === "streaming",
+      (ctx.deps.animation ?? "smooth") === "smooth",
     );
     ctx.transcript.addChild(v.streaming);
     v.streamBuffer = d;
@@ -624,6 +638,7 @@ function finishStream(
   }
   if (v.streaming) {
     v.streaming.diagrams = (ctx.deps.mermaid ?? "streaming") !== "off";
+    v.streaming.fresh = false;
     if (e.text) v.streaming.setText(e.text);
     else transcript.removeChild(v.streaming);
     v.streaming = undefined;

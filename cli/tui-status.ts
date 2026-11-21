@@ -16,8 +16,9 @@ import { isActiveTask } from "../src/subagent.js";
 import { shortcutLines } from "./cards.js";
 import { fmtTok } from "./inspector-format.js";
 import { keyLabel, pairLabel } from "./keybindings.js";
+import { attention, runningMark, type WorkKind, workLabel } from "./motion.js";
 import { renderStatusLayout } from "./status-layout.js";
-import { c, G, shimmer } from "./theme.js";
+import { c, G } from "./theme.js";
 import { currentDispatch, displayContextWindow, type TuiContext } from "./tui-context.js";
 import { shellDraft, shellInput } from "./tui-shell.js";
 
@@ -56,8 +57,32 @@ export class RuntimeStatus implements Component {
   private pending = new Map<string, string>();
   private waitCalls = new Set<string>();
   private unknown = 0;
-  /** 工作标签上是否有扫光;由界面按 animation 设置打开。 */
+  /** 状态行是否有连续动效;由界面按 animation 设置打开。 */
   sweeping = false;
+  private shown: { label: string; at: number; kept: number } | undefined;
+
+  private moving(busy: boolean, startedAt: number | undefined): boolean {
+    return busy && this.sweeping && startedAt !== undefined;
+  }
+
+  /** 每种状态一种节奏:等待慢、收正文快、跑工具带副色;要用户处理时朱色起伏,不扫光。 */
+  private animated(mark: string, label: string, urgent: boolean, elapsedMs: number): string {
+    if (urgent) return attention(elapsedMs, `${mark} ${label}`);
+    const now = Date.now();
+    if (this.shown?.label !== label) {
+      // 只显现变了的部分:与上一个标签相同的开头留在原处。
+      const previous = this.shown?.label ?? "";
+      let kept = 0;
+      while (kept < label.length && label[kept] === previous[kept]) kept++;
+      this.shown = { label, at: now, kept };
+    }
+    const kind: WorkKind = /^(Tools|Waiting for task)/.test(label)
+      ? "tool"
+      : /^Receiving/.test(label)
+        ? "flow"
+        : "waiting";
+    return `${runningMark(elapsedMs, mark)} ${workLabel(label, { elapsedMs, sinceChangeMs: now - this.shown.at, kind, kept: this.shown.kept })}`;
+  }
   constructor(private readonly context: () => TuiContext) {}
 
   begin(message: string): void {
@@ -187,9 +212,8 @@ export class RuntimeStatus implements Component {
     const state =
       busy && !urgent && this.working.visible === false
         ? ""
-        : busy && !urgent && this.sweeping && view.turnStartedAt !== undefined
-          ? // 光带 1.6 秒扫一遍;记号保持正文墨色,只有文字参与。
-            `${c.ink(mark)} ${shimmer(label, ((Date.now() - view.turnStartedAt) % 1600) / 1600)}`
+        : this.moving(busy, view.turnStartedAt)
+          ? this.animated(mark, label, urgent, Date.now() - (view.turnStartedAt ?? 0))
           : (urgent ? c.zhu : busy ? c.ink : c.soft)(`${mark} ${label}`);
     const elapsed =
       busy && view.turnStartedAt !== undefined

@@ -24,7 +24,7 @@ const enabled = process.env.FORCE_COLOR
   ? true
   : !process.env.NO_COLOR && process.stdout.isTTY !== false;
 
-type Rgb = readonly [number, number, number];
+export type Rgb = readonly [number, number, number];
 const COLOR_KEYS = [
   "zhu",
   "jin",
@@ -118,29 +118,10 @@ function sgr(open: number, close: number): (s: string) => string {
   return (s) => (enabled ? `\x1b[${open}m${s}\x1b[${close}m` : s);
 }
 
-const mix = (a: Rgb, b: Rgb, k: number): Rgb =>
+export const mix = (a: Rgb, b: Rgb, k: number): Rgb =>
   [0, 1, 2].map((i) => Math.round((a[i] ?? 0) + ((b[i] ?? 0) - (a[i] ?? 0)) * k)) as unknown as Rgb;
-
-/** 印章的呼吸:phase 在 0 到 1 之间走一个周期,明度按余弦在最亮与最暗两相之间来回,没有台阶。 */
-export const sealAt = (phase: number, text: string): string =>
-  paint(38, mix(active.seal[0], active.seal[2], (1 - Math.cos(2 * Math.PI * phase)) / 2), text);
-
-/**
- * 一道亮光从左到右扫过文字:底色是次要墨色,光带中心是正文墨色,两侧各三个字符渐隐。
- * phase 在 0 到 1 之间走一遍,光带从文字左侧外进入、右侧外离开。
- */
-export function shimmer(text: string, phase: number): string {
-  if (!enabled) return text;
-  const chars = [...text];
-  const reach = 3;
-  const center = -reach + phase * (chars.length + 2 * reach);
-  return chars
-    .map((char, index) => {
-      const glow = Math.max(0, 1 - Math.abs(index - center) / reach);
-      return paint(38, mix(active.soft, active.ink, glow), char);
-    })
-    .join("");
-}
+/** 任意前景色:动效在两个角色之间取中间色时用。 */
+export const paintRgb = (color: Rgb, text: string): string => paint(38, color, text);
 
 export const c = {
   zhu: fg("zhu"),

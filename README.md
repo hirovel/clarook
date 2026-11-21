@@ -461,7 +461,7 @@ The roles are `ink`, `soft` and `faint` for three levels of text, `zhu` for tool
 
 ### Choose how much motion you see
 
-While Clarook works, the mark in the header breathes and a light sweeps across the working label. The `animation` setting chooses how: `smooth` (default) redraws those two lines about twelve times a second, `steady` steps twice a second without the sweep, and `off` keeps them still while the elapsed time still updates. Choose `steady` or `off` over a slow connection or when motion distracts you. The setting applies from the next start.
+While Clarook works, the mark in the header breathes and a light sweeps across the working label, slowly while waiting for the model, faster while the reply arrives, and tinted while tools run. A changed label reveals only the part that changed, the newest characters of a streaming reply appear faint and dry within half a second, and the mark returns to full brightness when the work ends. The `animation` setting chooses how much of this you get: `smooth` (default) redraws the mark and the status line about fifteen times a second, `steady` steps twice a second with none of the other effects, and `off` keeps everything still while the elapsed time still updates. Choose `steady` or `off` over a slow connection or when motion distracts you. The setting applies from the next start.
 
 ### Draw Mermaid diagrams
 

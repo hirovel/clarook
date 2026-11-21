@@ -74,6 +74,7 @@ import { extensionKeys, pressed } from "./keybindings.js";
 import type { McpServerStatus } from "./mcp/bridge.js";
 import type { McpPolicyAccess } from "./mcp/policy.js";
 import { type ModelChoice, type ModelSettings, prepareChoice } from "./model-settings.js";
+import { breath, SETTLE_MS, sealTone, settleDimness } from "./motion.js";
 import type { Skill } from "./prompt.js";
 import type { CapabilitySource } from "./registry.js";
 import type { SessionInputs } from "./session-inputs.js";
@@ -95,7 +96,7 @@ import {
   openUrl,
   withFocusTracking,
 } from "./terminal-extras.js";
-import { c, editorTheme, G, sealAt, selectedText } from "./theme.js";
+import { c, editorTheme, G, selectedText } from "./theme.js";
 import type { ToolRenderers } from "./tool-renderers.js";
 import type { MemoryFiles } from "./tools/memory.js";
 import { Block } from "./tui-block.js";
@@ -393,6 +394,30 @@ export function createTuiApp(
   const live = new Container();
   const status = new RuntimeStatus(() => ctx);
   status.sweeping = (deps.animation ?? "smooth") === "smooth";
+  /** 连续动效的帧间隔:约每秒十五帧,只重画头部与状态两行。 */
+  const FRAME_MS = 66;
+  let settling: { from: number; at: number } | undefined;
+  let settleTimer: ReturnType<typeof setInterval> | undefined;
+  let headerRest = "";
+  const stopSettling = () => {
+    if (settleTimer) clearInterval(settleTimer);
+    settleTimer = undefined;
+    settling = undefined;
+  };
+  /** 画头部:印章按当前动效取色,其余部分用上次完整更新的结果。 */
+  const drawHeader = () => {
+    const started = ctx.view.turnStartedAt;
+    const tone =
+      (deps.animation ?? "smooth") !== "smooth"
+        ? (c.seal[ctx.view.sealFrame % c.seal.length] ?? c.zhu)
+        : ctx.view.loaderTimer && started !== undefined
+          ? (text: string) => sealTone(breath(Date.now() - started), text)
+          : settling
+            ? (text: string) =>
+                sealTone(settleDimness(settling?.from ?? 0, Date.now() - (settling?.at ?? 0)), text)
+            : c.zhu;
+    header.setText(`${tone(G.seal)} ${headerRest}`);
+  };
   const inputHints = new InputHints(() => ctx);
   const originalEditor = new Editor(tui, editorTheme, { paddingX: 1 });
   const editor = new ExtensionEditor(originalEditor, (error) =>
@@ -768,41 +793,54 @@ export function createTuiApp(
       const location = [name ? plainDisplayText(name) : undefined, info.sessionFile]
         .filter(Boolean)
         .join(" · ");
-      // 连续动效按时间取相位,两秒一息;其余模式沿用四相台阶(off 时相位不动)。
-      const started = ctx.view.turnStartedAt;
-      const tone =
-        (deps.animation ?? "smooth") === "smooth" && ctx.view.loaderTimer && started !== undefined
-          ? (text: string) => sealAt(((Date.now() - started) % 2000) / 2000, text)
-          : (c.seal[ctx.view.sealFrame % c.seal.length] ?? c.zhu);
-      header.setText(
+      // 印章之后的部分每次完整更新时算一遍;动画帧只重画印章,不重读模型与会话信息。
+      headerRest =
         info.providerName === "none"
-          ? `${tone(G.seal)} ${c.bold(c.jin("clarook"))}  ${c.zhu("no model")}  ${c.faint(`/login to add an API key · ${location}`)}`
-          : `${tone(G.seal)} ${c.bold(c.jin("clarook"))}  ${c.ink(modelLabel)}  ${[c.faint(info.providerName), windowLabel, c.faint(location)].filter(Boolean).join(c.faint(" · "))}`,
-      );
+          ? `${c.bold(c.jin("clarook"))}  ${c.zhu("no model")}  ${c.faint(`/login to add an API key · ${location}`)}`
+          : `${c.bold(c.jin("clarook"))}  ${c.ink(modelLabel)}  ${[c.faint(info.providerName), windowLabel, c.faint(location)].filter(Boolean).join(c.faint(" · "))}`;
+      drawHeader();
     },
     updateStatus,
     // 工作状态固定在输入区下方,滚回历史时仍然可见。
     showLoader(message) {
       ctx.hideLoader();
+      // 紧接着又开始工作:不做收尾,直接进入新的呼吸。
+      stopSettling();
       const startedAt = Date.now();
       ctx.view.turnStartedAt = startedAt;
       status.begin(message);
-      // smooth 每 80 毫秒重画头部与状态两行;steady 半秒一拍;off 只按秒刷新用时。标题每秒刷一次。
+      // smooth 每帧只重画印章与状态行;steady 半秒一拍;off 只按秒刷新用时。头部其余内容与标题每秒刷一次。
       const mode = deps.animation ?? "smooth";
-      const interval = mode === "smooth" ? 80 : mode === "steady" ? 500 : 1000;
+      const interval = mode === "smooth" ? FRAME_MS : mode === "steady" ? 500 : 1000;
       let ticks = 0;
       ctx.view.loaderTimer = setInterval(() => {
         ticks += 1;
         if (mode === "steady") ctx.view.sealFrame += 1;
-        ctx.updateHeader();
-        if ((ticks * interval) % 1000 < interval) updateTitle();
+        if ((ticks * interval) % 1000 < interval) {
+          ctx.updateHeader();
+          updateTitle();
+        } else drawHeader();
         tui.requestRender();
       }, interval);
       tui.requestRender();
     },
     hideLoader() {
+      const started = ctx.view.turnStartedAt;
+      const wasRunning = ctx.view.loaderTimer !== undefined;
       if (ctx.view.loaderTimer) clearInterval(ctx.view.loaderTimer);
       ctx.view.loaderTimer = undefined;
+      // 收尾:记下停下时的暗度,用一个短计时器把印章送回最亮。
+      stopSettling();
+      if (wasRunning && started !== undefined && (deps.animation ?? "smooth") === "smooth") {
+        const at = Date.now();
+        settling = { from: breath(at - started), at };
+        settleTimer = setInterval(() => {
+          if (Date.now() - at >= SETTLE_MS) stopSettling();
+          drawHeader();
+          tui.requestRender();
+        }, FRAME_MS);
+        settleTimer.unref?.();
+      }
       ctx.view.sealFrame = 0;
       ctx.updateHeader();
       status.end();
