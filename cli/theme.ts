@@ -47,7 +47,11 @@ export type ColorRole = (typeof COLOR_ROLES)[number];
  * nativeText:正文不上色,用终端自己的前景色。用户已经为自己的终端选好了最顺眼的正文颜色,
  * 界面不替他改;此时 text 的色值只在动效取中间色时用。自定义主题写了 text 就按写的上色。
  */
-export type ThemeColors = Record<ColorRole, Rgb> & { nativeText: boolean };
+export type ThemeColors = Record<ColorRole, Rgb> & {
+  nativeText: boolean;
+  /** 羽毛在光下转动时依次泛出的颜色;印章呼吸和扫光从这里取色。不是角色,自定义主题沿用 base 的。 */
+  sheen: readonly Rgb[];
+};
 export type Appearance = "dark" | "light";
 
 export const BUILTIN_THEMES = ["eagle", "raven"] as const;
@@ -60,29 +64,69 @@ export type BuiltinTheme = (typeof BUILTIN_THEMES)[number];
  * 报错红与成功绿两套共用:信号的含义不该随主题变。
  */
 type Tone = readonly [lightness: number, chroma: number, hue: number];
-type Spec = Record<Appearance, { accent: Tone; notice: Tone }> & { neutralHue: number };
+type Spec = Record<Appearance, { accent: Tone; notice: Tone; sheen: readonly Tone[] }> & {
+  neutralHue: number;
+};
 const SPECS: Record<BuiltinTheme, Spec> = {
   // 金雕:后颈的金,配它飞的那片天。两色互补,对比明快。金取收敛的彩度,接近泥金而不是明黄。灰阶略暖。
   eagle: {
     neutralHue: 75,
-    dark: { accent: [0.79, 0.105, 82], notice: [0.76, 0.085, 235] },
-    light: { accent: [0.52, 0.115, 72], notice: [0.5, 0.1, 242] },
+    dark: {
+      accent: [0.79, 0.105, 82],
+      notice: [0.76, 0.085, 235],
+      // 金羽的反光:琥珀、麦秆黄、铜。都在金的近旁,只有冷暖和深浅在变。
+      sheen: [
+        [0.75, 0.125, 66],
+        [0.88, 0.08, 96],
+        [0.7, 0.11, 55],
+      ],
+    },
+    light: {
+      accent: [0.52, 0.115, 72],
+      notice: [0.5, 0.1, 242],
+      sheen: [
+        [0.5, 0.13, 58],
+        [0.6, 0.11, 88],
+        [0.45, 0.11, 48],
+      ],
+    },
   },
   // 渡鸦:羽毛的紫,配羽毛在光下泛出的钢蓝。两色相邻,比金雕安静。灰阶略冷。
   // 提示色不取更绿的青:它会和成功绿在同一明度上靠得太近。
   raven: {
     neutralHue: 290,
-    dark: { accent: [0.75, 0.13, 295], notice: [0.78, 0.085, 220] },
-    light: { accent: [0.49, 0.17, 295], notice: [0.48, 0.09, 225] },
+    // 主色是深紫:彩度拉满、明度压低,是黑羽毛上最常见的那层紫。
+    dark: {
+      accent: [0.66, 0.185, 298],
+      notice: [0.78, 0.085, 220],
+      // 黑羽在阳光下转动时泛出的颜色:靛、钢蓝、孔雀青、梅红,再回到紫。
+      sheen: [
+        [0.6, 0.17, 272],
+        [0.7, 0.12, 238],
+        [0.74, 0.1, 195],
+        [0.66, 0.17, 335],
+      ],
+    },
+    light: {
+      accent: [0.44, 0.2, 298],
+      notice: [0.48, 0.09, 225],
+      sheen: [
+        [0.42, 0.18, 272],
+        [0.48, 0.12, 238],
+        [0.5, 0.09, 195],
+        [0.46, 0.18, 335],
+      ],
+    },
   },
 };
 
 function build(spec: Spec, appearance: Appearance): ThemeColors {
   const dark = appearance === "dark";
-  const { accent, notice } = spec[appearance];
+  const { accent, notice, sheen } = spec[appearance];
   const grey = (lightness: number) => oklch(lightness, 0.01, spec.neutralHue);
   return {
     nativeText: true,
+    sheen: sheen.map((tone) => oklch(...tone)),
     text: grey(dark ? 0.91 : 0.25),
     muted: grey(dark ? 0.72 : 0.46),
     subtle: grey(dark ? 0.6 : 0.58),
@@ -125,6 +169,8 @@ export function adaptTheme(theme: ThemeColors, background: Rgb): ThemeColors {
     const minimum = MIN_CONTRAST[role];
     if (minimum !== undefined) adapted[role] = ensureContrast(theme[role], background, minimum);
   }
+  // 反光色只在动效里一闪而过,下限放低,保证看得见即可。
+  adapted.sheen = theme.sheen.map((color) => ensureContrast(color, background, 3));
   return adapted;
 }
 

@@ -57,7 +57,7 @@ import { extensionKeys, pressed } from "./keybindings.js";
 import type { McpServerStatus } from "./mcp/bridge.js";
 import type { McpPolicyAccess } from "./mcp/policy.js";
 import { type ModelChoice, type ModelSettings, prepareChoice } from "./model-settings.js";
-import { breath, SETTLE_MS, sealTone, settleDimness } from "./motion.js";
+import { BREATH_MS, breath, SETTLE_MS, sealTone, settleDimness } from "./motion.js";
 import type { Skill } from "./prompt.js";
 import type { CapabilitySource } from "./registry.js";
 import type { SessionInputs } from "./session-inputs.js";
@@ -396,7 +396,7 @@ export function createTuiApp(
   status.sweeping = (deps.animation ?? "smooth") === "smooth";
   /** 连续动效的帧间隔:约每秒十五帧,只重画头部与状态两行。 */
   const FRAME_MS = 66;
-  let settling: { from: number; at: number } | undefined;
+  let settling: { from: number; at: number; index: number } | undefined;
   let settleTimer: ReturnType<typeof setInterval> | undefined;
   let headerRest = "";
   const stopSettling = () => {
@@ -411,10 +411,17 @@ export function createTuiApp(
       (deps.animation ?? "smooth") !== "smooth"
         ? (c.seal[ctx.view.sealFrame % c.seal.length] ?? c.accent)
         : ctx.view.loaderTimer && started !== undefined
-          ? (text: string) => sealTone(breath(Date.now() - started), text)
+          ? (text: string) => {
+              const elapsed = Date.now() - started;
+              return sealTone(breath(elapsed), text, Math.floor(elapsed / BREATH_MS));
+            }
           : settling
             ? (text: string) =>
-                sealTone(settleDimness(settling?.from ?? 0, Date.now() - (settling?.at ?? 0)), text)
+                sealTone(
+                  settleDimness(settling?.from ?? 0, Date.now() - (settling?.at ?? 0)),
+                  text,
+                  settling?.index ?? 0,
+                )
             : c.accent;
     header.setText(`${tone(G.seal)} ${headerRest}`);
   };
@@ -833,7 +840,11 @@ export function createTuiApp(
       stopSettling();
       if (wasRunning && started !== undefined && (deps.animation ?? "smooth") === "smooth") {
         const at = Date.now();
-        settling = { from: breath(at - started), at };
+        settling = {
+          from: breath(at - started),
+          at,
+          index: Math.floor((at - started) / BREATH_MS),
+        };
         settleTimer = setInterval(() => {
           if (Date.now() - at >= SETTLE_MS) stopSettling();
           drawHeader();

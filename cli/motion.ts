@@ -1,22 +1,28 @@
 // 动效:全部是时间的纯函数,不存帧计数。丢帧只会少画几次,动作的速度和位置不变。
 // 一套规则:明暗只在同一色相内变化,不闪烁、不旋转、不换字符;每种工作状态有自己的节奏。
 
-import { currentTheme, mix, paintRgb } from "./theme.js";
+import { currentTheme, mix, paintRgb, type Rgb } from "./theme.js";
 import { sliceByColumn, stripTerminalSequences, visibleWidth } from "./ui/index.js";
 
 const easeInOut = (t: number): number => (1 - Math.cos(Math.PI * Math.min(1, Math.max(0, t)))) / 2;
 const easeOut = (t: number): number => 1 - (1 - Math.min(1, Math.max(0, t))) ** 3;
 
 /** 呼吸的暗度,0 最亮、1 最暗。吸气占四成、呼气占六成,比对称的正弦更像呼吸。 */
-export function breath(elapsedMs: number, periodMs = 2400): number {
+export function breath(elapsedMs: number, periodMs = BREATH_MS): number {
   const t = (elapsedMs % periodMs) / periodMs;
   return t < 0.4 ? easeInOut(t / 0.4) : 1 - easeInOut((t - 0.4) / 0.6);
 }
 
-/** 印章:按暗度在最亮与最暗两相之间取色。 */
-export const sealTone = (dimness: number, text: string): string => {
-  const { accent, accentDim } = currentTheme();
-  return paintRgb(mix(accent, accentDim, dimness), text);
+export const BREATH_MS = 2400;
+
+/**
+ * 印章:最亮时是主色;随着呼气转暗,同时滑向一种反光色,像羽毛转离了光。
+ * 每一次呼吸换下一种反光色。换色发生在最亮的那一刻,那时反光色的权重是零,所以没有跳变。
+ */
+export const sealTone = (dimness: number, text: string, breathIndex = 0): string => {
+  const { accent, sheen } = currentTheme();
+  const turned = mix(accent, sheen[breathIndex % sheen.length] ?? accent, dimness);
+  return paintRgb(mix(turned, [0, 0, 0], dimness * 0.34), text);
 };
 
 /** 收尾:工作结束时印章从当时的暗度回到最亮,半秒走完,不突然跳回。 */
@@ -38,11 +44,20 @@ export const attention = (elapsedMs: number, text: string): string => {
 
 export type WorkKind = "waiting" | "flow" | "tool";
 // 等模型:慢、停顿长;收正文:快、几乎不停;跑工具:中速,光带带副色。
-const SIGNATURE: Record<WorkKind, { travelMs: number; restMs: number; tinted: boolean }> = {
-  waiting: { travelMs: 1900, restMs: 900, tinted: false },
-  flow: { travelMs: 1100, restMs: 200, tinted: false },
-  tool: { travelMs: 1500, restMs: 500, tinted: true },
+const SIGNATURE: Record<WorkKind, { travelMs: number; restMs: number; tint: number }> = {
+  waiting: { travelMs: 1900, restMs: 900, tint: 0.45 },
+  flow: { travelMs: 1100, restMs: 200, tint: 0.3 },
+  tool: { travelMs: 1500, restMs: 500, tint: 0.7 },
 };
+
+/** 反光色带上的一点:u 从 0 到 1 依次经过主色与各反光色。 */
+function sheenAt(u: number): Rgb {
+  const { accent, sheen } = currentTheme();
+  const stops = [accent, ...sheen];
+  const at = Math.min(0.9999, Math.max(0, u)) * (stops.length - 1);
+  const index = Math.floor(at);
+  return mix(stops[index] ?? accent, stops[index + 1] ?? accent, at - index);
+}
 const REVEAL_MS = 260;
 
 /**
@@ -59,14 +74,14 @@ export function workLabel(
     kept?: number;
   },
 ): string {
-  const { muted: soft, text: ink, subtle: faint, notice: jin } = currentTheme();
+  const { muted: soft, text: ink, subtle: faint } = currentTheme();
   const signature = SIGNATURE[options.kind];
   const chars = [...text];
   const reach = Math.max(3, chars.length * 0.22);
   const t = options.elapsedMs % (signature.travelMs + signature.restMs);
   const sweeping = t < signature.travelMs;
   const center = -reach + easeInOut(t / signature.travelMs) * (chars.length + 2 * reach);
-  const peak = signature.tinted ? mix(ink, jin, 0.6) : ink;
+
   const kept = Math.min(options.kept ?? 0, chars.length);
   const front = kept + easeOut(options.sinceChangeMs / REVEAL_MS) * (chars.length - kept + 1);
   return chars
@@ -74,6 +89,8 @@ export function workLabel(
       if (index >= front) return paintRgb(faint, char);
       const distance = Math.abs(index - center) / reach;
       const glow = sweeping && distance < 1 ? (1 + Math.cos(Math.PI * distance)) / 2 : 0;
+      // 光带从前沿到后沿依次是主色和各反光色,与正文色相混:中间最亮,颜色在带子里流过。
+      const peak = mix(ink, sheenAt((index - center) / (2 * reach) + 0.5), signature.tint);
       // 刚显出来的两三个字符比底色暗一点,显字的前沿是软的。
       const settled = index < kept ? 1 : Math.min(1, (front - index) / 3);
       return paintRgb(mix(mix(faint, soft, settled), peak, glow), char);

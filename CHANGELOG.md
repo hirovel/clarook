@@ -9,6 +9,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 - `clarook themes`: list themes, print a specimen screen, or export specimens as a web page with `--html`.
 - Two built-in themes, `eagle` (feather gold, the default) and `raven` (feather purple), each with a set for dark and for light terminals. Clarook asks the terminal for its background, picks the set and raises the contrast of colors that would be too faint there.
+- The breathing mark and the status sweep pass through each theme's feather sheen colors while Clarook works.
 - An `animation` setting: `smooth` breathing and a sweep over the working label, `steady`, or `off`.
 - A trusted project's `.clarook/settings.json` overrides your `defaults`, and its `.clarook/themes/` can be selected by name.
 - `/session share` uploads the exported viewer as a secret GitHub gist through `gh`, after asking.
