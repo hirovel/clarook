@@ -38,28 +38,28 @@ export function setKeybindings(manager: KeybindingsManager): void {
 // 第 3 块 按键与终端:解析、匹配、可改绑的动作表、原始模式与输入切分。已换成自己的,见 keys.ts、keybindings.ts、terminal.ts。
 // 第 5 块 基础组件:文字、容器、间隔、单行输入、模糊匹配已换成自己的;滚动与布局随渲染器一起换。
 // 第 6 块 Markdown 与公式。已换成自己的,见 markdown.ts、latex.ts。
-// 第 7 块 多行编辑器、补全与模糊匹配。 第 8 块 图片协议。
+// 第 7 块 多行编辑器、选单与补全。已换成自己的,见 editor.ts、select-list.ts、autocomplete.ts。
+// 第 8 块 图片协议。
 export {
-  type AutocompleteProvider,
-  CombinedAutocompleteProvider,
-  Editor,
-  type EditorComponent,
-  type EditorTheme,
   Image,
   isViewportTUI,
   type OverlayHandle,
   type OverlayOptions,
   parseOsc11BackgroundColor,
   ScrollView,
-  type SelectListTheme,
-  type SlashCommand,
   type TUI,
   TuiAltScreen,
   TuiMainScreen,
   VStack,
 } from "@earendil-works/pi-tui";
+export {
+  type AutocompleteProvider,
+  CombinedAutocompleteProvider,
+  type SlashCommand,
+} from "./autocomplete.js";
 export { getCapabilities } from "./capabilities.js";
 export { type Component, Container, CURSOR_MARKER, Spacer, Text } from "./component.js";
+export { Editor, type EditorComponent, type EditorTheme } from "./editor.js";
 export { fuzzyFilter, fuzzyMatch } from "./fuzzy.js";
 export { Input } from "./input.js";
 export {
@@ -71,6 +71,7 @@ export {
 } from "./keybindings.js";
 export { Key, type KeyId, matchesKey } from "./keys.js";
 export { Markdown, type MarkdownTheme } from "./markdown.js";
+export type { SelectListTheme } from "./select-list.js";
 export { ProcessTerminal, type Terminal } from "./terminal.js";
 export {
   sliceByColumn,
