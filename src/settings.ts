@@ -818,7 +818,8 @@ export const SETTINGS: readonly SettingDef[] = [
     values: [
       { label: "dark", note: "the built-in palette for dark terminals" },
       { label: "light", note: "the same roles placed for a light background" },
-      { label: "auto", note: "light or dark from COLORFGBG; dark when unknown" },
+      { label: "raven", note: "dark, with feather purple and a blue-green sheen" },
+      { label: "auto", note: "light or dark from the terminal background; dark when unknown" },
     ],
     note: "color palette; a custom name loads ~/.clarook/themes/NAME.json",
     builtin: "dark",
@@ -837,6 +838,20 @@ export const SETTINGS: readonly SettingDef[] = [
     ],
     note: "images from tool results and your messages, drawn in the transcript",
     builtin: "auto",
+    scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "animation",
+    group: "display",
+    type: "enum",
+    values: [
+      { label: "smooth", note: "continuous breathing mark and a sweep over the working label" },
+      { label: "steady", note: "one step every half second, no sweep" },
+      { label: "off", note: "no motion; elapsed time still updates" },
+    ],
+    note: "motion while Clarook is working",
+    builtin: "smooth",
     scope: "next start",
   },
   {

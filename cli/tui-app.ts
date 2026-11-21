@@ -95,7 +95,7 @@ import {
   openUrl,
   withFocusTracking,
 } from "./terminal-extras.js";
-import { c, editorTheme, G, selectedText } from "./theme.js";
+import { c, editorTheme, G, sealAt, selectedText } from "./theme.js";
 import type { ToolRenderers } from "./tool-renderers.js";
 import type { MemoryFiles } from "./tools/memory.js";
 import { Block } from "./tui-block.js";
@@ -183,6 +183,8 @@ export type TuiAppDeps = {
   imageWidthCells?: number;
   /** Mermaid 代码块画成字符图:off 不画,final 回复结束后画,streaming 边收边画。 */
   mermaid?: "off" | "final" | "streaming";
+  /** 工作中的动效;缺省 smooth。 */
+  animation?: "smooth" | "steady" | "off";
   /** 每个工具的结果可见度;没写的按 DEFAULT_RESULT_VIEWS,再没有按 head。 */
   results?: Record<string, ResultView>;
   /** 事实附注开关;缺省全开。 */
@@ -390,6 +392,7 @@ export function createTuiApp(
   const transcript = new Container();
   const live = new Container();
   const status = new RuntimeStatus(() => ctx);
+  status.sweeping = (deps.animation ?? "smooth") === "smooth";
   const inputHints = new InputHints(() => ctx);
   const originalEditor = new Editor(tui, editorTheme, { paddingX: 1 });
   const editor = new ExtensionEditor(originalEditor, (error) =>
@@ -765,7 +768,12 @@ export function createTuiApp(
       const location = [name ? plainDisplayText(name) : undefined, info.sessionFile]
         .filter(Boolean)
         .join(" · ");
-      const tone = c.seal[ctx.view.sealFrame % c.seal.length] ?? c.zhu;
+      // 连续动效按时间取相位,两秒一息;其余模式沿用四相台阶(off 时相位不动)。
+      const started = ctx.view.turnStartedAt;
+      const tone =
+        (deps.animation ?? "smooth") === "smooth" && ctx.view.loaderTimer && started !== undefined
+          ? (text: string) => sealAt(((Date.now() - started) % 2000) / 2000, text)
+          : (c.seal[ctx.view.sealFrame % c.seal.length] ?? c.zhu);
       header.setText(
         info.providerName === "none"
           ? `${tone(G.seal)} ${c.bold(c.jin("clarook"))}  ${c.zhu("no model")}  ${c.faint(`/login to add an API key · ${location}`)}`
@@ -779,15 +787,17 @@ export function createTuiApp(
       const startedAt = Date.now();
       ctx.view.turnStartedAt = startedAt;
       status.begin(message);
-      // 半秒一拍:印章进一个相位;每两拍刷一次用时与标题。
+      // smooth 每 80 毫秒重画头部与状态两行;steady 半秒一拍;off 只按秒刷新用时。标题每秒刷一次。
+      const mode = deps.animation ?? "smooth";
+      const interval = mode === "smooth" ? 80 : mode === "steady" ? 500 : 1000;
+      let ticks = 0;
       ctx.view.loaderTimer = setInterval(() => {
-        ctx.view.sealFrame += 1;
+        ticks += 1;
+        if (mode === "steady") ctx.view.sealFrame += 1;
         ctx.updateHeader();
-        if (ctx.view.sealFrame % 2 === 0) {
-          updateTitle();
-        }
+        if ((ticks * interval) % 1000 < interval) updateTitle();
         tui.requestRender();
-      }, 500);
+      }, interval);
       tui.requestRender();
     },
     hideLoader() {

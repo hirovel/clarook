@@ -17,7 +17,7 @@ import { shortcutLines } from "./cards.js";
 import { fmtTok } from "./inspector-format.js";
 import { keyLabel, pairLabel } from "./keybindings.js";
 import { renderStatusLayout } from "./status-layout.js";
-import { c, G } from "./theme.js";
+import { c, G, shimmer } from "./theme.js";
 import { currentDispatch, displayContextWindow, type TuiContext } from "./tui-context.js";
 import { shellDraft, shellInput } from "./tui-shell.js";
 
@@ -56,6 +56,8 @@ export class RuntimeStatus implements Component {
   private pending = new Map<string, string>();
   private waitCalls = new Set<string>();
   private unknown = 0;
+  /** 工作标签上是否有扫光;由界面按 animation 设置打开。 */
+  sweeping = false;
   constructor(private readonly context: () => TuiContext) {}
 
   begin(message: string): void {
@@ -185,7 +187,10 @@ export class RuntimeStatus implements Component {
     const state =
       busy && !urgent && this.working.visible === false
         ? ""
-        : (urgent ? c.zhu : busy ? c.ink : c.soft)(`${mark} ${label}`);
+        : busy && !urgent && this.sweeping && view.turnStartedAt !== undefined
+          ? // 光带 1.6 秒扫一遍;记号保持正文墨色,只有文字参与。
+            `${c.ink(mark)} ${shimmer(label, ((Date.now() - view.turnStartedAt) % 1600) / 1600)}`
+          : (urgent ? c.zhu : busy ? c.ink : c.soft)(`${mark} ${label}`);
     const elapsed =
       busy && view.turnStartedAt !== undefined
         ? `${Math.round((Date.now() - view.turnStartedAt) / 1000)}s`

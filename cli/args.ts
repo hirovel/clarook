@@ -87,6 +87,7 @@ export type CommonArgs = {
   theme?: string;
   inlineImages?: Preset["inlineImages"];
   mermaid?: Preset["mermaid"];
+  animation?: Preset["animation"];
   offline?: boolean;
   imageWidthCells?: number;
   statusWidgets?: string[];
@@ -811,6 +812,8 @@ export function applyPreset(
     if (out.inlineImages === undefined && layer.inlineImages !== undefined)
       out.inlineImages = layer.inlineImages;
     if (out.mermaid === undefined && layer.mermaid !== undefined) out.mermaid = layer.mermaid;
+    if (out.animation === undefined && layer.animation !== undefined)
+      out.animation = layer.animation;
     if (out.imageWidthCells === undefined && layer.imageWidthCells !== undefined)
       out.imageWidthCells = layer.imageWidthCells;
     if (out.statusWidgets === undefined && layer.statusWidgets !== undefined)

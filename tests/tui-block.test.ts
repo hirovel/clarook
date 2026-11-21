@@ -99,12 +99,13 @@ describe("主题", () => {
     );
     expect(resolveTheme("ocean", dir)).toEqual({ ...THEMES.light, jin: [31, 95, 168] });
     expect(() => resolveTheme("missing", dir)).toThrow(
-      /Unknown theme "missing"\. Choose dark, light, auto, ocean/,
+      /Unknown theme "missing"\. Choose dark, light, raven, auto, ocean/,
     );
     expect(() => parseTheme({ colors: { accent: "#ffffff" } })).toThrow(
       "Unknown theme color accent",
     );
     expect(() => parseTheme({ colors: { ink: "#fff" } })).toThrow("six-digit hex");
-    expect(() => parseTheme({ base: "sepia" })).toThrow('"dark" or "light"');
+    expect(() => parseTheme({ base: "sepia" })).toThrow("one of dark, light, raven");
+    expect(resolveTheme("raven", dir)).toBe(THEMES.raven);
   });
 });

@@ -449,7 +449,7 @@ A refresh adds a `cache warmed` line with its cost to the transcript and counts 
 
 ### Choose a theme
 
-Set `theme` in `/settings` or in your config: `dark` (the default), `light`, or `auto`, which asks the terminal for its background color at startup and picks the matching palette. A terminal that does not answer within 100 ms is judged by its `COLORFGBG` value, and dark is used when that is missing too. The change applies at the next start, or right away with `/reload`, which redraws the transcript in the new palette.
+Set `theme` in `/settings` or in your config: `dark` (the default), `light`, `raven` (dark, with feather purple and a blue-green sheen), or `auto`, which asks the terminal for its background color at startup and picks the matching palette. A terminal that does not answer within 100 ms is judged by its `COLORFGBG` value, and dark is used when that is missing too. The change applies at the next start, or right away with `/reload`, which redraws the transcript in the new palette.
 
 For your own colors, save `~/.clarook/themes/NAME.json` and set `theme` to `NAME`. Start from a built-in palette and override the roles you want with six-digit hex values:
 
@@ -458,6 +458,10 @@ For your own colors, save `~/.clarook/themes/NAME.json` and set `theme` to `NAME
 ```
 
 The roles are `ink`, `soft` and `faint` for three levels of text, `zhu` for tool actions and errors, `jin` for the brand, changes and the selected item, `green` for added diff lines, and the backgrounds `band`, `addBg` and `delBg`. `seal` takes four values for the working indicator. An unknown role, a malformed color or an unknown theme name is an error at startup.
+
+### Choose how much motion you see
+
+While Clarook works, the mark in the header breathes and a light sweeps across the working label. The `animation` setting chooses how: `smooth` (default) redraws those two lines about twelve times a second, `steady` steps twice a second without the sweep, and `off` keeps them still while the elapsed time still updates. Choose `steady` or `off` over a slow connection or when motion distracts you. The setting applies from the next start.
 
 ### Draw Mermaid diagrams
 

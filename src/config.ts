@@ -200,6 +200,8 @@ export type Preset = {
   inlineImages?: "auto" | "kitty" | "iterm2" | "off";
   /** 回复里的 Mermaid 代码块是否画成字符图,缺省 streaming。 */
   mermaid?: "off" | "final" | "streaming";
+  /** 工作中的动效:smooth 连续,steady 半秒一拍,off 静止。缺省 smooth。 */
+  animation?: "smooth" | "steady" | "off";
   /** 内嵌图片的最大宽度,单位是终端列。 */
   imageWidthCells?: number;
   statusStyle?: StatusStyle;

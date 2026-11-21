@@ -7,6 +7,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- A built-in `raven` theme: dark, with feather purple and a blue-green sheen.
+- An `animation` setting: `smooth` breathing and a sweep over the working label, `steady`, or `off`.
 - The `auto` theme asks the terminal for its background color at startup; `COLORFGBG` is the fallback.
 - A trusted project's `.clarook/settings.json` overrides your `defaults`, and its `.clarook/themes/` can be selected by name.
 - `/session share` uploads the exported viewer as a secret GitHub gist through `gh`, after asking.

@@ -461,6 +461,14 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
       "Leave it off to keep model limits and prices current. Turn it on for a machine that must not make unrequested connections; the cached or built-in catalog is used instead.",
     example: "true",
   },
+  animation: {
+    title: "Animation",
+    effect:
+      "While Clarook works, the mark in the header breathes and a light sweeps across the working label. Smooth redraws those two lines about twelve times a second; steady steps twice a second without the sweep; off keeps them still.",
+    reason:
+      "Smooth is easy on the eye in a local terminal. Choose steady or off over a slow connection, inside a recorder, or when motion distracts you.",
+    example: "steady",
+  },
   mermaid: {
     title: "Mermaid diagrams",
     effect:
