@@ -1,4 +1,5 @@
 // 连接持有协议状态,会话持有日志和工具包装。引用归零才关闭,候选会话失败不影响原会话。
+
 import { AsyncLocalStorage } from "node:async_hooks";
 import { now } from "../../src/events.js";
 import type { EventLog } from "../../src/log.js";
@@ -10,6 +11,7 @@ import {
   type McpToolDef,
 } from "./client.js";
 import type { McpConfig, ResolvedServer } from "./config.js";
+import { mcpBearer } from "./oauth.js";
 
 export type ConnectionOptions = {
   log: EventLog;
@@ -120,7 +122,11 @@ export class Connection {
     };
     const c = server.config;
     const transport = c.url
-      ? { url: c.url, ...(c.headers && { headers: c.headers }) }
+      ? {
+          url: c.url,
+          ...(c.headers && { headers: c.headers }),
+          auth: mcpBearer(server.name, c.url),
+        }
       : {
           command: c.command ?? "",
           ...(c.args && { args: c.args }),

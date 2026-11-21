@@ -412,6 +412,14 @@ export default () => ({
 
 新会话仅在首次准备、system 尚未修改时补全 Skills 段，沿用普通上下文编辑记录，不重读其他指令。首个模型请求使用补全后的正文。手改 system、恢复与 `/reload` 保留保存指令，新资源仍可从斜杠命令和检视页使用。工具加载模式会刷新实际 skill 工具，并保留当前工具描述编辑。子任务沿用派发时的目录和原权限，不另运行资源发现回调。
 
+### 用 OAuth 登录 MCP 服务器
+
+使用 OAuth 的远端 MCP 服务器不需要在配置里写凭据，只声明地址即可，例如 `"mcp": { "servers": { "docs": { "url": "https://mcp.example.com/mcp" } } }`。这类服务器拒绝请求时，报错里会给出要执行的命令：TUI 里的 `/mcp login docs`，或 shell 里的 `clarook mcp login docs`。Clarook 会显示授权页地址并尝试打开，然后在 `http://127.0.0.1:<端口>/callback` 等待批准。用 `clarook mcp login` 且浏览器在另一台机器上时，把跳转后的地址粘贴回终端即可。`/mcp logout docs` 或 `clarook mcp logout docs` 删除已保存的凭据。
+
+Clarook 通过 MCP 服务器的受保护资源元数据找到授权服务器；授权服务器允许注册时，把自己注册为公开客户端；使用带 PKCE 的授权码流程。访问令牌在快到期时刷新，被服务器拒绝时也刷新一次；刷新不了，或服务器要求额外权限时，工具会提示需要登录。令牌保存在 `~/.clarook/mcp-auth.json`，只有你本人可读，按服务器名和地址归属，不写入会话日志。配置里为服务器写了 `Authorization` 头时不使用 OAuth。
+
+服务器条目上可选的 `oauth` 字段：`clientId` 与 `clientSecret` 用于你自己登记的客户端（`clientSecret` 可以写 `${环境变量}`），`clientName` 用另一个名字注册（默认 `clarook`），`callbackPort` 固定回调端口，`scope` 用于服务器没有公布范围的情况，`authServerMetadataUrl` 在发现到错误的授权服务器时直接指定元数据文档。授权与令牌端点必须使用 HTTPS，本机地址除外。
+
 ### Responses 走 WebSocket 连接
 
 `"protocol": "openai-responses"` 的供应商默认每次请求新建一条 HTTP 连接。在供应商上设置 `transport` 可以改为保持一条 WebSocket 连接：

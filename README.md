@@ -411,6 +411,14 @@ Existing resources keep their current precedence. Extensions fill missing names 
 
 A new session may complete its unedited Skills section once, using an ordinary context-edit record and without rereading other instructions. The first model request sees the completed system. Edited systems, restored sessions and `/reload` keep their saved instructions; new resources remain available through slash commands and inspection. Tool-loading mode refreshes the actual skill tool, preserving current description edits. Child tasks keep their dispatch-time catalogue and original permissions instead of running another discovery callback.
 
+### Sign in to MCP servers with OAuth
+
+Remote MCP servers that use OAuth need no credentials in the config; declare only the address, for example `"mcp": { "servers": { "docs": { "url": "https://mcp.example.com/mcp" } } }`. When such a server rejects a request, the error names the command to run: `/mcp login docs` in the TUI or `clarook mcp login docs` in a shell. Clarook prints the authorization page address, tries to open it, and waits for approval on `http://127.0.0.1:<port>/callback`. With `clarook mcp login`, if the browser runs on another machine, paste the redirected address into the terminal instead. `/mcp logout docs` or `clarook mcp logout docs` deletes the stored credentials.
+
+Clarook finds the authorization server from the MCP server's protected resource metadata, registers itself as a public client when the authorization server allows registration, and uses the authorization code flow with PKCE. Access tokens are refreshed shortly before they expire and once when the server rejects one; if that fails, or the server asks for additional permission, the tools report that sign-in is required. Tokens are stored in `~/.clarook/mcp-auth.json`, readable only by you, keyed by server name and address, and are not written to session logs. OAuth is not used for a server whose config sets an `Authorization` header.
+
+Optional `oauth` fields on the server entry: `clientId` and `clientSecret` for a client you registered yourself (`clientSecret` may use `${ENV_VAR}`), `clientName` to register under another name than `clarook`, `callbackPort` for a fixed redirect port, `scope` when the server does not advertise one, and `authServerMetadataUrl` to name the authorization server's metadata document when discovery finds the wrong one. Authorization and token endpoints must use HTTPS unless they are on the local machine.
+
 ### Use a WebSocket connection for Responses
 
 Providers with `"protocol": "openai-responses"` send each request over a new HTTP connection by default. Set `transport` on the provider to keep one WebSocket connection open instead:

@@ -10,6 +10,7 @@ const entries: Record<string, string> = {
   sessions: "./sessions-cli.js",
   packages: "./packages-cli.js",
   update: "./update-cli.js",
+  mcp: "./mcp-cli.js",
 };
 const target = sub !== undefined && sub in entries ? entries[sub] : undefined;
 if (target) {

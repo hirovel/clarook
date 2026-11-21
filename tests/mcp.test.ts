@@ -1,6 +1,7 @@
 // MCP 客户端与桥接:双时代探测、分页、命名、白黑名单、isError 与协议错误、图片内嵌、stderr 事件、
 // list_changed 刷新、启动失败与 required、HTTP 传输、审批规则、配置合并与变量展开。
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -8,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
@@ -37,6 +39,7 @@ import {
   resolveToolExposure,
 } from "../cli/mcp/config.js";
 import { McpConnections, mcpServerKey } from "../cli/mcp/connections.js";
+import { discover, loginMcp, McpAuthStore, mcpBearer, parseChallenge } from "../cli/mcp/oauth.js";
 import { projectMcpReview, projectMcpTrusted, trustProjectMcp } from "../cli/mcp/trust.js";
 import { copySession } from "../cli/sessions.js";
 import { Agent } from "../src/agent.js";
@@ -1598,6 +1601,201 @@ describe("Streamable HTTP · modern", () => {
 });
 
 describe("命名、白黑名单、内容转换、审批规则、配置", () => {
+  it("OAuth:发现、注册、PKCE 换令牌后带令牌调用;被拒与到期时刷新,刷新不了提示登录;令牌不出现在报错里", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "clarook-mcp-oauth-"));
+    const state = {
+      valid: "at-1",
+      refresh: "rt-1" as string | undefined,
+      issued: 1,
+      challenge: "",
+      registrations: [] as Record<string, unknown>[],
+      authorize: [] as URLSearchParams[],
+      refreshes: 0,
+      unauthorized: 0,
+      wrongIssuer: false,
+    };
+    let base = "";
+    const auth = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", base);
+      const send = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+        res.writeHead(status, { "content-type": "application/json", ...headers });
+        res.end(JSON.stringify(body));
+      };
+      let raw = "";
+      req.on("data", (chunk) => {
+        raw += chunk;
+      });
+      req.on("end", () => {
+        if (url.pathname === "/mcp") {
+          if (req.headers.authorization !== `Bearer ${state.valid}`) {
+            state.unauthorized += 1;
+            send(
+              401,
+              { error: "unauthorized" },
+              {
+                "www-authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp", scope="tools.read"`,
+              },
+            );
+          } else
+            send(200, {
+              jsonrpc: "2.0",
+              id: (JSON.parse(raw) as { id: number }).id,
+              result: { content: [{ type: "text", text: "authorized" }] },
+            });
+        } else if (url.pathname === "/.well-known/oauth-protected-resource/mcp")
+          send(200, { resource: `${base}/mcp`, authorization_servers: [base] });
+        else if (url.pathname === "/.well-known/oauth-authorization-server")
+          send(200, {
+            issuer: state.wrongIssuer ? "https://elsewhere.example" : base,
+            authorization_endpoint: `${base}/authorize`,
+            token_endpoint: `${base}/token`,
+            registration_endpoint: `${base}/register`,
+            code_challenge_methods_supported: ["S256"],
+          });
+        else if (url.pathname === "/register") {
+          state.registrations.push(JSON.parse(raw));
+          send(201, { client_id: "dyn-1" });
+        } else if (url.pathname === "/authorize") {
+          state.authorize.push(url.searchParams);
+          state.challenge = url.searchParams.get("code_challenge") ?? "";
+          const back = new URL(url.searchParams.get("redirect_uri") ?? "");
+          back.searchParams.set("code", "code-1");
+          back.searchParams.set("state", url.searchParams.get("state") ?? "");
+          back.searchParams.set("iss", base);
+          res.writeHead(302, { location: back.href }).end();
+        } else if (url.pathname === "/token") {
+          const form = new URLSearchParams(raw);
+          const grant = form.get("grant_type");
+          const pkce =
+            createHash("sha256")
+              .update(form.get("code_verifier") ?? "")
+              .digest("base64url") === state.challenge;
+          if (grant === "authorization_code" && form.get("code") === "code-1" && pkce)
+            send(200, {
+              access_token: "at-1",
+              refresh_token: "rt-1",
+              expires_in: 3600,
+              token_type: "Bearer",
+              scope: "tools.read",
+            });
+          else if (grant === "refresh_token" && form.get("refresh_token") === state.refresh) {
+            state.refreshes += 1;
+            state.issued += 1;
+            state.valid = `at-${state.issued}`;
+            state.refresh = `rt-${state.issued}`;
+            send(200, {
+              access_token: state.valid,
+              refresh_token: state.refresh,
+              expires_in: 3600,
+            });
+          } else send(400, { error: "invalid_grant", error_description: "secret detail" });
+        } else send(404, {});
+      });
+    });
+    await new Promise<void>((done) => auth.listen(0, "127.0.0.1", done));
+    base = `http://127.0.0.1:${(auth.address() as AddressInfo).port}`;
+    const server = `${base}/mcp`;
+    const store = new McpAuthStore(join(dir, "mcp-auth.json"));
+    const client = new McpClient(
+      "docs",
+      { url: server, auth: mcpBearer("docs", server, { store }) },
+      { requestTimeoutMs: 2000 },
+    );
+    const call = async () => (await client.callTool("echo", {})).content;
+    try {
+      // 没登录:提示登录命令,并留下服务器的要求。
+      await expect(call()).rejects.toThrow(
+        "mcp docs: sign-in required. Run /mcp login docs in Clarook, or: clarook mcp login docs",
+      );
+      const challenge = parseChallenge(client.authChallenge);
+      expect(challenge).toEqual({
+        resourceMetadata: `${base}/.well-known/oauth-protected-resource/mcp`,
+        scope: "tools.read",
+      });
+
+      // 登录:"浏览器"访问授权页并跟随跳转回本机回调。
+      const granted = await loginMcp(
+        "docs",
+        server,
+        {},
+        {
+          store,
+          challenge,
+          open: async (url) => {
+            const redirect = await fetch(url, { redirect: "manual" });
+            await fetch(redirect.headers.get("location") ?? "");
+          },
+        },
+      );
+      expect(granted).toEqual({ scope: "tools.read" });
+      expect(state.registrations[0]).toMatchObject({
+        client_name: "clarook",
+        token_endpoint_auth_method: "none",
+        redirect_uris: [expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/callback$/)],
+      });
+      expect(Object.fromEntries(state.authorize[0] ?? [])).toMatchObject({
+        response_type: "code",
+        client_id: "dyn-1",
+        code_challenge_method: "S256",
+        resource: server,
+        scope: "tools.read",
+      });
+      expect(statSync(join(dir, "mcp-auth.json")).mode & 0o777).toBe(0o600);
+      expect(await call()).toEqual([{ type: "text", text: "authorized" }]);
+
+      // 服务器不再认这个令牌:刷新一次后重发成功;同时到来的两次调用只刷新一次。
+      state.valid = "revoked-elsewhere";
+      expect(await Promise.all([call(), call()])).toHaveLength(2);
+      expect(state.refreshes).toBe(1);
+      expect(store.get("docs", server)?.tokens).toMatchObject({
+        accessToken: "at-2",
+        refreshToken: "rt-2",
+      });
+      // 快到期的令牌先刷新再发,服务器看不到一次拒绝。
+      const saved = store.get("docs", server);
+      if (!saved?.tokens) throw new Error("tokens missing");
+      store.set("docs", { ...saved, tokens: { ...saved.tokens, expiresAt: Date.now() + 1000 } });
+      const rejected = state.unauthorized;
+      await call();
+      expect(state.refreshes).toBe(2);
+      expect(state.unauthorized).toBe(rejected);
+
+      // 刷新令牌失效:提示重新登录,令牌清掉,客户端登记留着;报错里没有令牌与服务器的细节。
+      state.valid = "revoked-again";
+      state.refresh = undefined;
+      const failure = await call().catch((error: Error) => error.message);
+      expect(failure).toContain("sign-in required");
+      expect(failure).not.toMatch(/at-|rt-|secret detail/);
+      expect(store.get("docs", server)).toMatchObject({
+        client: { id: "dyn-1", registered: true },
+      });
+      expect(store.get("docs", server)?.tokens).toBeUndefined();
+
+      // 元数据自称别的签发者,或端点不是 HTTPS(回环除外):登录在发任何凭据之前停下。
+      state.wrongIssuer = true;
+      await expect(discover(server)).rejects.toThrow(/names issuer https:\/\/elsewhere\.example/);
+      state.wrongIssuer = false;
+      await expect(
+        discover(server, {
+          fetchImpl: async () =>
+            Response.json({
+              issuer: "https://as.example",
+              authorization_servers: ["https://as.example"],
+              authorization_endpoint: "https://as.example/authorize",
+              token_endpoint: "http://as.example/token",
+            }),
+        }),
+      ).rejects.toThrow("token_endpoint must use HTTPS");
+      expect(store.delete("docs", server)).toBe(true);
+      expect(store.delete("docs", server)).toBe(false);
+    } finally {
+      await client.close();
+      auth.closeAllConnections();
+      await new Promise<void>((done) => auth.close(() => done()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("一次性模式在未信任项目 MCP 时退出,不启动项目命令", () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-mcp-gate-"));
     tempDirs.push(dir);

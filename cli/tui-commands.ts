@@ -11,6 +11,7 @@ import type { DeliverAs } from "../src/agent.js";
 import { formatCacheWarmingStatus } from "../src/cache-warming.js";
 import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction-presets.js";
 import type { ModelConfig } from "../src/config.js";
+import { loadConfig } from "../src/config.js";
 import { contextBreakdown, estimateTokens, toolDefinitionTokens } from "../src/context.js";
 import { fmtCost } from "../src/cost.js";
 import { now } from "../src/events.js";
@@ -40,6 +41,7 @@ import { commandUI, extensionView } from "./extension-ui.js";
 import { commandContext, resolveExtensionOptions } from "./extensions.js";
 import { appBindingRows, keyLabel, pairLabel } from "./keybindings.js";
 import { describeStatus } from "./mcp/bridge.js";
+import { mcpLogin, mcpLogout } from "./mcp/login.js";
 import { skillSizeHint, skillSources } from "./prompt.js";
 import { describeInferred } from "./registry.js";
 import { resourcesText } from "./resources.js";
@@ -49,7 +51,7 @@ import { PendingInputsView, textReview } from "./session-view.js";
 import { deleteSession, listSessions, resolveSessionFile, sessionRows } from "./sessions.js";
 import { SetupView } from "./setup-view.js";
 import { TasksView } from "./task-view.js";
-import { copySequence } from "./terminal-extras.js";
+import { copySequence, openUrl } from "./terminal-extras.js";
 import { c } from "./theme.js";
 import { renderToolViews } from "./tool-renderers.js";
 import { clearMemory, forgetMemory, memoryEntries } from "./tools/memory.js";
@@ -2130,10 +2132,25 @@ async function dispatch(
   if (cmd !== "shell" && ctx.editor.getExpandedText().trim() === text.trim())
     ctx.editor.setText("");
   switch (cmd) {
-    case "mcp":
-      if (arg) ctx.note(c.zhu("Usage: /mcp"));
-      else ctx.note(mcpList(ctx));
+    case "mcp": {
+      const [action, server, ...more] = arg.split(/\s+/).filter(Boolean);
+      if (!action) ctx.note(mcpList(ctx));
+      else if (more.length || !server || (action !== "login" && action !== "logout"))
+        ctx.note(c.zhu("Usage: /mcp · /mcp login SERVER · /mcp logout SERVER"));
+      else if (action === "logout")
+        ctx.note(c.soft(mcpLogout(server, loadConfig().config, ctx.cwd)));
+      else {
+        // 授权页地址留在正文里:浏览器打不开或在另一台机器上时可以手动复制。
+        const message = await mcpLogin(server, loadConfig().config, ctx.cwd, {
+          open: (url) => {
+            ctx.note(c.soft(`Open this page to sign in to ${plainDisplayText(server)}:\n${url}`));
+            openUrl(url);
+          },
+        });
+        if (ctx.active()) ctx.note(c.soft(message));
+      }
       break;
+    }
     case "reload":
       if (arg) ctx.note(c.zhu("Usage: /reload"));
       else if (!ctx.deps.switchSession)

@@ -14,6 +14,8 @@ export type McpServerConfig = {
   cwd?: string;
   url?: string;
   headers?: Record<string, string>;
+  /** HTTP 服务器的 OAuth 登录;没有配置 Authorization 头时才生效。 */
+  oauth?: import("./oauth.js").McpOAuthConfig;
   /** 白名单先应用,黑名单后应用;通配 * ?。 */
   enabledTools?: string[];
   disabledTools?: string[];
@@ -171,6 +173,11 @@ export function loadMcpServers(
       });
     if (config.env) resolved.env = expandRecord(config.env, env, missing);
     if (config.headers) resolved.headers = expandRecord(config.headers, env, missing);
+    if (config.oauth?.clientSecret) {
+      const secret = expandVars(config.oauth.clientSecret, env);
+      resolved.oauth = { ...config.oauth, clientSecret: secret.value };
+      missing.push(...secret.missing);
+    }
     if (config.url) {
       const e = expandVars(config.url, env);
       resolved.url = e.value;

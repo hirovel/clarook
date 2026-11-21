@@ -5,6 +5,26 @@ import { type McpServerConfig, validateMcpExposure } from "./config.js";
 
 export type RegisteredMcpServer = { name: string; source: string; config: McpServerConfig };
 
+/** oauth 只接受已知字段:写错的键不能悄悄失效。 */
+function validOAuth(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const strings = new Set([
+    "clientId",
+    "clientSecret",
+    "clientName",
+    "scope",
+    "authServerMetadataUrl",
+  ]);
+  return Object.entries(value).every(([key, item]) =>
+    strings.has(key)
+      ? typeof item === "string" && item.length > 0
+      : key === "callbackPort" &&
+        Number.isInteger(item) &&
+        (item as number) > 0 &&
+        (item as number) < 65536,
+  );
+}
+
 function configSnapshot(raw: McpServerConfig): McpServerConfig {
   const copy = losslessJsonSnapshot(raw, "MCP configuration");
   if (!copy || typeof copy !== "object" || Array.isArray(copy))
@@ -25,11 +45,13 @@ function configSnapshot(raw: McpServerConfig): McpServerConfig {
             Object.values(value).every((item) => typeof item === "string")
           : key === "exposure" || key === "toolExposure"
             ? true
-            : key === "required" || key === "enabled"
-              ? typeof value === "boolean"
-              : key === "startupTimeoutMs" || key === "toolTimeoutMs"
-                ? typeof value === "number" && value > 0
-                : false;
+            : key === "oauth"
+              ? validOAuth(value)
+              : key === "required" || key === "enabled"
+                ? typeof value === "boolean"
+                : key === "startupTimeoutMs" || key === "toolTimeoutMs"
+                  ? typeof value === "number" && value > 0
+                  : false;
     if (!valid) throw new Error(`Invalid MCP configuration field: ${key}.`);
   }
   const config = copy as McpServerConfig;

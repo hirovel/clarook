@@ -8,6 +8,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { sseData } from "../../src/providers/sse.js";
 import { stopProcessTree } from "../process-tree.js";
+import { type McpBearer, signInHint } from "./oauth.js";
 
 export const MODERN_VERSION = "2026-07-28";
 export const LEGACY_VERSION = "2025-06-18";
@@ -19,7 +20,12 @@ const UNSUPPORTED_VERSION = -32022;
 
 export type McpTransportConfig =
   | { command: string; args?: string[]; env?: Record<string, string>; cwd?: string }
-  | { url: string; headers?: Record<string, string> };
+  | {
+      url: string;
+      headers?: Record<string, string>;
+      /** OAuth 令牌来源;配置了 Authorization 头时不使用。 */
+      auth?: McpBearer;
+    };
 
 export type JsonRpcMessage = {
   jsonrpc: "2.0";
@@ -423,13 +429,24 @@ export class McpClient {
     child?.stdin?.write(`${body}\n`);
   }
 
+  /** 服务器最近一次拒绝时给出的 WWW-Authenticate;登录流程从中取元数据地址与范围。 */
+  authChallenge: string | null = null;
+
   private async sendHttp(
     message: JsonRpcMessage,
     body: string,
     toolName?: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    const t = this.transport as { url: string; headers?: Record<string, string> };
+    const t = this.transport as {
+      url: string;
+      headers?: Record<string, string>;
+      auth?: McpBearer;
+    };
+    // 配置里写了 Authorization 头就按配置走,不叠加 OAuth。
+    const auth = Object.keys(t.headers ?? {}).some((key) => key.toLowerCase() === "authorization")
+      ? undefined
+      : t.auth;
     const headers: Record<string, string> = {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
@@ -439,7 +456,33 @@ export class McpClient {
       ...(this.sessionId && { "mcp-session-id": this.sessionId }),
       ...t.headers,
     };
-    const res = await fetch(t.url, { method: "POST", headers, body, ...(signal && { signal }) });
+    const post = (token: string | undefined) =>
+      fetch(t.url, {
+        method: "POST",
+        headers: { ...headers, ...(token && { authorization: `Bearer ${token}` }) },
+        body,
+        ...(signal && { signal }),
+      });
+    let res = await post(await auth?.token(signal));
+    if (res.status === 401 && auth) {
+      // 令牌被拒:刷新一次再发。刷新不了就是需要登录,留下服务器的要求给登录流程用。
+      this.authChallenge = res.headers.get("www-authenticate");
+      await res.body?.cancel().catch(() => {});
+      const fresh = await auth.refresh(signal);
+      if (fresh) res = await post(fresh);
+    }
+    const needsScope =
+      res.status === 403 && /insufficient_scope/i.test(res.headers.get("www-authenticate") ?? "");
+    if (auth && (res.status === 401 || needsScope)) {
+      this.authChallenge = res.headers.get("www-authenticate") ?? this.authChallenge;
+      await res.body?.cancel().catch(() => {});
+      const error = new Error(
+        signInHint(this.name, needsScope ? "additional permission required" : undefined),
+      );
+      if (message.id === undefined) throw error;
+      this.pending.get(message.id as number)?.reject(error);
+      return;
+    }
     const sid = res.headers.get("mcp-session-id");
     if (sid) this.sessionId = sid;
     if (message.id === undefined) {

@@ -716,6 +716,7 @@ Config
   session files default to ./sessions/; override with sessionsDir in config or CLAROOK_SESSIONS
   clarook packages install|remove|list|update    extensions, skills and prompts as packages; --help for details
   clarook update [--packages | --all | SOURCE]   update Clarook itself, declared packages, or both
+  clarook mcp login|logout NAME                   sign in to or out of an OAuth MCP server
   prompt templates: ~/.clarook/prompts/*.md and <git root>/.clarook/prompts/*.md; /name args in the UI
   skills (first name wins): ~/.clarook/skills, ~/.claude/skills, <git root>/.agents/skills, <git root>/.claude/skills
   each location loads direct <name>/SKILL.md; invoke with /name args (manual by default); /inspect skills shows sources
