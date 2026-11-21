@@ -473,6 +473,10 @@ A value replaces the default for that action. A list binds several keys and an e
 
 Clarook checks the map at startup and exits with a message when an action id is unknown, a key is malformed, two application actions share a key, or `app.quit` or `app.interrupt` has no key. Changes apply at the next start, or right away with `/reload`; if the map is invalid on reload, the current keys stay and a note says why. Keys inside menus, the inspector and the context workbench are fixed.
 
+### Replace or extend the system prompt with a file
+
+Save `~/.clarook/SYSTEM.md` to replace the built-in system prompt, or `~/.clarook/APPEND_SYSTEM.md` to add to it. A project can carry its own `.clarook/SYSTEM.md` and `.clarook/APPEND_SYSTEM.md`. The project files are used only after you trust the project directory in the TUI, in the same review that covers project extensions and packages. A trusted project file takes the place of your file of the same name; the two are not combined. `--system-prompt` and `--append-system-prompt`, or the matching defaults in your config, take precedence over both. With `--extension-discovery user` or `off`, an untrusted project's files are skipped without a prompt.
+
 ### Install packages
 
 A package bundles extensions, skills and prompt templates so they can be installed, updated and removed as one unit.

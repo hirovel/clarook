@@ -1,4 +1,4 @@
-import { type Dirent, readdirSync, realpathSync, statSync } from "node:fs";
+import { type Dirent, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { clarookHome, loadConfig, type Preset, updateConfig } from "../src/config.js";
 import type { ResourceDiscovery } from "./resource-discovery.js";
@@ -14,7 +14,23 @@ export type ProjectExtensionReview = {
   paths: string[];
   /** 项目 .clarook/packages.json 里声明的包来源;与扩展文件同属这一份许可。 */
   packages: string[];
+  /** 项目的 .clarook/SYSTEM.md 与 APPEND_SYSTEM.md:会替换或追加系统提示词,同属这一份许可。 */
+  prompts: string[];
 };
+
+export const SYSTEM_FILE = "SYSTEM.md";
+export const APPEND_SYSTEM_FILE = "APPEND_SYSTEM.md";
+/** 项目目录里存在的系统提示词文件。 */
+export function projectPromptFiles(cwd: string): string[] {
+  return [SYSTEM_FILE, APPEND_SYSTEM_FILE]
+    .map((name) => join(cwd, ".clarook", name))
+    .filter((path) => existsSync(path));
+}
+
+/** 目录是否已被记住;不看目录里有什么。 */
+export function projectDirectoryTrusted(cwd: string): boolean {
+  return loadConfig().config.projectExtensionTrust?.[canonicalKey(cwd)] === true;
+}
 
 const extensions = [".ts", ".js", ".mjs"] as const;
 const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -114,12 +130,13 @@ export function projectExtensionReview(
   cwd: string,
   candidates: readonly ExtensionCandidate[],
   packages: readonly string[] = [],
+  prompts: readonly string[] = [],
 ): ProjectExtensionReview | undefined {
   const paths = candidates
     .filter((candidate) => candidate.source === "project")
     .map(({ path }) => path);
-  if (paths.length === 0 && packages.length === 0) return undefined;
-  return { cwd, root: canonicalKey(cwd), paths, packages: [...packages] };
+  if (paths.length === 0 && packages.length === 0 && prompts.length === 0) return undefined;
+  return { cwd, root: canonicalKey(cwd), paths, packages: [...packages], prompts: [...prompts] };
 }
 
 export function projectExtensionsTrusted(review: ProjectExtensionReview): boolean {

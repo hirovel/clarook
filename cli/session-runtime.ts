@@ -43,6 +43,7 @@ import {
   type ProjectExtensionReview,
   projectExtensionReview,
   projectExtensionsTrusted,
+  projectPromptFiles,
   trustProjectExtensions,
 } from "./extension-discovery.js";
 import { notifyLifecycle } from "./extension-lifecycle.js";
@@ -167,7 +168,15 @@ export async function prepareSessionRuntime(options: {
   const projectPackageSources = projectPackages.map((declared) =>
     typeof declared === "string" ? declared : declared.source,
   );
-  const extensionReview = projectExtensionReview(cwd, extensions.items, projectPackageSources);
+  // 项目的系统提示词文件与包声明一样只在自动发现全开时参与;其他模式下未受信就不读。
+  const projectPrompts =
+    (args.extensionDiscovery ?? "all") === "all" ? projectPromptFiles(cwd) : [];
+  const extensionReview = projectExtensionReview(
+    cwd,
+    extensions.items,
+    projectPackageSources,
+    projectPrompts,
+  );
   let useProjectExtensions = true;
   if (extensionReview && !projectExtensionsTrusted(extensionReview)) {
     if (!options.confirmProjectExtensions)
@@ -204,7 +213,7 @@ export async function prepareSessionRuntime(options: {
   if (
     extensionReview &&
     useProjectExtensions &&
-    projectExtensionReview(cwd, extensions.items, projectPackageSources)?.root !==
+    projectExtensionReview(cwd, extensions.items, projectPackageSources, projectPrompts)?.root !==
       extensionReview.root
   )
     throw new Error(

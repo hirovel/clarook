@@ -268,13 +268,27 @@ describe("packages", () => {
     expect(refused.code).not.toBe(0);
     expect(refused.out).toContain("Project extensions are not trusted");
     expect((await cli("packages", "update")).out).toContain("Project packages skipped");
+    // 约定的系统提示词文件:项目的那份同属目录审核,未受信时不读;用户目录的那份照常生效。
+    write(join(work, ".clarook", "SYSTEM.md"), "PROJECT-SYSTEM\n");
+    write(join(home, "SYSTEM.md"), "USER-SYSTEM\n");
+    write(join(home, "APPEND_SYSTEM.md"), "USER-APPEND\n");
+    expect((await cli("once", "plain", "--json", "--extension-discovery", "off")).code).toBe(0);
+    expect(bodies.at(-1)).toContain("USER-SYSTEM");
+    expect(bodies.at(-1)).not.toContain("PROJECT-SYSTEM");
     // 受信后加载;同一身份在两处都有时取项目条目,它的筛选替换用户条目。
     const stored = JSON.parse(readFileSync(config, "utf8")) as Record<string, unknown>;
     writeFileSync(
       config,
       JSON.stringify({ ...stored, projectExtensionTrust: { [realpathSync(work)]: true } }),
     );
-    expect(await once("/team first")).toContain("Team rule: first");
+    const trustedBody = await once("/team first");
+    expect(trustedBody).toContain("Team rule: first");
+    // 受信后项目的 SYSTEM.md 取代用户的;没有项目版本的 APPEND_SYSTEM.md 仍取用户的。
+    expect(trustedBody).toContain("PROJECT-SYSTEM");
+    expect(trustedBody).not.toContain("USER-SYSTEM");
+    expect(trustedBody).toContain("USER-APPEND");
+    for (const file of [join(work, ".clarook", "SYSTEM.md"), join(home, "SYSTEM.md")]) rmSync(file);
+    rmSync(join(home, "APPEND_SYSTEM.md"));
     expect(await cli("packages", "install", shared)).toMatchObject({ code: 0 });
     writeFileSync(projectFile, JSON.stringify([{ source: "./shared-pack", prompts: [] }]));
     expect(await once("/team second")).toContain("/team second");

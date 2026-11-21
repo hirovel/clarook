@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- `SYSTEM.md` and `APPEND_SYSTEM.md` in `~/.clarook` and in a trusted project's `.clarook` replace or extend the system prompt.
 - `--extension` accepts `npm:` and `git:` sources to try a package for one invocation without declaring it.
 - `clarook packages update` prints a package's changelog sections for the versions it moved across.
 - Themes apply on `/reload`, and packages can carry themes in `themes/` or `clarook.themes`.

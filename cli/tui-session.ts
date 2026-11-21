@@ -475,11 +475,13 @@ export async function startTuiSession(options: {
             `Root: ${review.cwd}`,
             "These modules run with Clarook process permissions, including while reading their flag definitions.",
             "Packages declared in .clarook/packages.json load under the same permission; they can carry extension code.",
+            "So do .clarook/SYSTEM.md and .clarook/APPEND_SYSTEM.md, which replace or extend the system prompt.",
             "Remembering this directory permits its future extension code versions and package declarations. Parent directory trust is not inherited.",
             "This does not approve project MCP configuration.",
             "",
             ...review.paths.map((path) => `Path: ${path}`),
             ...review.packages.map((source) => `Package: ${source}`),
+            ...review.prompts.map((path) => `System prompt file: ${path}`),
           ].join("\n"),
         );
         if (closed) return undefined;

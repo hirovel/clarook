@@ -1,7 +1,7 @@
 // 两个入口(tui.ts 交互、run.ts 一次性)共用的组装:配置与模型、工具集、系统提示词、开始会话。只做拼装,不含界面。
 // 参数解析在 args.ts,压缩策略装载在 strategies.ts,扩展模块在 extensions.ts,会话文件在 sessions.ts;
 // 这里把它们再导出,入口与测试从 bootstrap 一处 import(重构块 6)。
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   addModel,
@@ -30,6 +30,7 @@ import { replaceSetup } from "../src/setup.js";
 import type { SystemSection } from "../src/system-prompt.js";
 import type { Tool } from "../src/tools.js";
 import { applyPreset, type CommonArgs, parseCommonArgs } from "./args.js";
+import { APPEND_SYSTEM_FILE, projectDirectoryTrusted, SYSTEM_FILE } from "./extension-discovery.js";
 import type { ModelChoice, ModelSettings } from "./model-settings.js";
 import {
   buildSystemPrompt,
@@ -363,8 +364,15 @@ export function systemPromptFor(
   skillDiscovery: ResourceDiscovery<Skill>;
 } {
   const read = (p: string | undefined) => (p ? readFileSync(resolve(cwd, p), "utf8") : undefined);
-  const replace = read(args.systemPromptFile);
-  const append = read(args.appendSystemPromptFile);
+  // 没有明确指定时按约定文件:已受信项目的 .clarook 在前,用户目录在后;同名不合并。
+  const conventional = (name: string): string | undefined => {
+    const project = join(cwd, ".clarook", name);
+    if (existsSync(project) && projectDirectoryTrusted(cwd)) return project;
+    const user = join(sources.home ?? clarookHome(), name);
+    return existsSync(user) ? user : undefined;
+  };
+  const replace = read(args.systemPromptFile ?? conventional(SYSTEM_FILE));
+  const append = read(args.appendSystemPromptFile ?? conventional(APPEND_SYSTEM_FILE));
   const skillDiscovery =
     sources.skillDiscovery ??
     discoverSkills(cwd, {
