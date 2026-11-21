@@ -511,14 +511,14 @@ export function eventLine(
   // 第四个参数按显示宽度补齐:宽字符(中日韩)一个字占两列,按码元补会把右边的列顶歪。
   const what = truncateToWidth(`${s.sign} ${s.text}`, w, "…", true);
   const body = `${`#${i}`.padEnd(5)} ${clock(e.at)}  ${e.type.padEnd(16)} ${what} ${(s.tok === undefined ? "" : String(s.tok)).padStart(5)}`;
-  const seesText = sees.changed ? c.jin(sees.text) : c.faint(sees.text);
+  const seesText = sees.changed ? c.notice(sees.text) : c.subtle(sees.text);
   const tone = opts.selected
     ? selectedText(body)
     : isRequest
-      ? c.ink(body)
+      ? c.text(body)
       : isProjected(e, events)
-        ? c.soft(body)
-        : c.faint(body);
+        ? c.muted(body)
+        : c.subtle(body);
   return `${cursor}   ${tone}  ${seesText}`;
 }
 
@@ -529,10 +529,10 @@ export function eventViewLines(
   recordingDirectory?: string,
 ): string[] {
   const e = events[i] as AgentEvent;
-  const row = (k: string, v: string) => `${c.soft(k.padEnd(12))} ${c.ink(v)}`;
-  const block = (title: string, text: string, tone: (s: string) => string = c.soft) => [
+  const row = (k: string, v: string) => `${c.muted(k.padEnd(12))} ${c.text(v)}`;
+  const block = (title: string, text: string, tone: (s: string) => string = c.muted) => [
     "",
-    c.bold(c.soft(title)),
+    c.bold(c.muted(title)),
     ...indent(text).map(tone),
   ];
   const out: string[] = [];
@@ -601,7 +601,7 @@ export function eventViewLines(
       if (e.reasoning)
         out.push(
           ...block(`thinking (${e.reasoningKind ?? "?"})`, e.reasoning, (s) =>
-            c.faint(c.italic(s)),
+            c.subtle(c.italic(s)),
           ),
         );
       out.push(...block("content", e.text || "(empty)"));
@@ -617,11 +617,11 @@ export function eventViewLines(
       if (e.opaque !== undefined)
         out.push(
           "",
-          c.faint(
+          c.subtle(
             `opaque: ${(e.opaque as { kind?: string }).kind ?? "?"} · saved provider data; replay depends on input eligibility`,
           ),
         );
-      if (e.extras) out.push(...block("extras", JSON.stringify(e.extras, null, 2), c.faint));
+      if (e.extras) out.push(...block("extras", JSON.stringify(e.extras, null, 2), c.subtle));
       break;
     case "tool/call":
       out.push(row("tool", e.call.name), row("call", e.call.id));
@@ -759,7 +759,7 @@ export function eventViewLines(
         );
       out.push(
         "",
-        c.faint(
+        c.subtle(
           `the full body is in ${keyLabel("app.inspector")} → the request's sent and wire JSON sections`,
         ),
       );
@@ -797,7 +797,7 @@ export function eventViewLines(
       out.push(row("status", String(e.status ?? "")));
       out.push(...block("error", e.error));
       if (e.provider) out.push(...block("provider said", e.provider));
-      if (e.body) out.push(...block("body", e.body, c.faint));
+      if (e.body) out.push(...block("body", e.body, c.subtle));
       break;
     case "compaction": {
       out.push(row("strategy", e.strategy ?? "?"));
@@ -808,7 +808,7 @@ export function eventViewLines(
         out.push(
           ...JSON.stringify(e.native, null, 2)
             .split("\n")
-            .map((line) => c.ink(visibleSourceText(line))),
+            .map((line) => c.text(visibleSourceText(line))),
         );
       }
       if (e.summary && e.coversUpTo !== undefined) {
@@ -922,7 +922,7 @@ export function eventViewLines(
       break;
     case "session/recovered":
       out.push(row("dropped", `${e.droppedBytes} bytes`));
-      out.push(...block("preview", e.preview, c.faint));
+      out.push(...block("preview", e.preview, c.subtle));
       break;
     case "tool/unresolved":
       out.push(row("tool", `${e.name} · ${e.callId} · call event #${e.callEvent}`));
@@ -946,10 +946,10 @@ export function eventViewLines(
             out.push(row("recording", `incomplete after ${ref.missingFrom} bytes`));
         }
       }
-      out.push(...block("payload", JSON.stringify(e.payload, null, 2), c.faint));
+      out.push(...block("payload", JSON.stringify(e.payload, null, 2), c.subtle));
       break;
   }
-  out.unshift(`${c.soft("at".padEnd(12))} ${c.ink(e.at)}`);
+  out.unshift(`${c.muted("at".padEnd(12))} ${c.text(e.at)}`);
   return out;
 }
 
@@ -963,26 +963,26 @@ export function projectionLines(
   const out: string[] = [];
   const sees = modelSees(events, i);
   if (!isProjected(e, events)) {
-    out.push(c.ink("This event never reaches the model."));
+    out.push(c.text("This event never reaches the model."));
     if (e.type === "compaction" && e.coversUpTo !== undefined) {
       const comp = composeContext(events);
       const at = comp.provenance.findIndex((p) => p.event === i);
       out.push("");
       out.push(
-        c.soft(
+        c.muted(
           `Its summary is injected at position ${at + 1} of the projection as a user message and replaces events #${e.coversFrom ?? 1} to #${e.coversUpTo - 1}.`,
         ),
       );
       if (e.cleared && e.cleared.length > 0)
         out.push(
-          c.soft(
+          c.muted(
             `Tool results ${e.cleared.map((k) => `#${k}`).join(", ")} are replaced by a placeholder.`,
           ),
         );
     } else if (e.type === "context/edit") {
       out.push(
         "",
-        c.soft(
+        c.muted(
           `It replaces the ${e.field}${e.field === "content" && e.block !== undefined ? ` block ${e.block + 1}` : ""} of event #${e.target} in the projection. The original stays in that event.`,
         ),
       );
@@ -998,18 +998,18 @@ export function projectionLines(
             x.block === undefined ||
             e.block === x.block),
       );
-      if (later >= 0) out.push(c.faint(`Superseded by the edit at #${later}.`));
+      if (later >= 0) out.push(c.subtle(`Superseded by the edit at #${later}.`));
     } else if (e.type === "context/drop") {
       out.push(
         "",
-        c.soft(
+        c.muted(
           `Event #${e.target} leaves the projection; a dropped assistant message takes its tool results with it.`,
         ),
       );
     } else if (e.type === "request") {
       out.push(
         "",
-        c.soft(
+        c.muted(
           e.body
             ? `Its body is the saved request input witness; ${keyLabel("app.inspector")} rebuilds it from that witness.`
             : `Its body is the projection of every event before it; ${keyLabel("app.inspector")} rebuilds it byte for byte.`,
@@ -1020,10 +1020,12 @@ export function projectionLines(
   }
   const comp = composeContext(events);
   const k = comp.provenance.findIndex((p) => p.event === i);
-  out.push(`${c.soft("now".padEnd(12))} ${sees.changed ? c.jin(sees.text) : c.ink(sees.text)}`);
+  out.push(
+    `${c.muted("now".padEnd(12))} ${sees.changed ? c.notice(sees.text) : c.text(sees.text)}`,
+  );
   if (e.type === "context/branch")
     out.push(
-      c.soft(
+      c.muted(
         "Its summary is a user message on the target route. Source coordinates describe the original session.",
       ),
     );
@@ -1035,11 +1037,11 @@ export function projectionLines(
       // 当前adapter不能解释旧窗口时保留原文,不伪造线路位置。
     }
     out.push(
-      `${c.soft("position".padEnd(12))} ${c.ink(`${k + 1} of ${comp.messages.length}${wire === undefined ? "" : wire < 0 ? " · top-level field" : ` · messages[${wire}]`}`)}`,
+      `${c.muted("position".padEnd(12))} ${c.text(`${k + 1} of ${comp.messages.length}${wire === undefined ? "" : wire < 0 ? " · top-level field" : ` · messages[${wire}]`}`)}`,
     );
     const stages = comp.provenance[k]?.stages ?? [];
     out.push(
-      `${c.soft("stages".padEnd(12))} ${c.ink(stages.length > 0 ? stages.join(" → ") : "verbatim from the event")}`,
+      `${c.muted("stages".padEnd(12))} ${c.text(stages.length > 0 ? stages.join(" → ") : "verbatim from the event")}`,
     );
   } else {
     const ed = editState(events);
@@ -1047,20 +1049,20 @@ export function projectionLines(
     if (ed.dropped.has(i)) {
       const by = events.findIndex((x) => x.type === "context/drop" && x.target === i);
       out.push(
-        `${c.soft("since".padEnd(12))} ${c.ink(`event #${by}${(events[by] as { note?: string } | undefined)?.note ? ` · ${(events[by] as { note?: string }).note}` : ""}`)}`,
+        `${c.muted("since".padEnd(12))} ${c.text(`event #${by}${(events[by] as { note?: string } | undefined)?.note ? ` · ${(events[by] as { note?: string }).note}` : ""}`)}`,
       );
     } else if (state.summary && i >= state.coversFrom && i < state.coversUpTo) {
       const comp2 = events.findIndex(
         (x) => x.type === "compaction" && x.coversUpTo === state.coversUpTo,
       );
       out.push(
-        `${c.soft("since".padEnd(12))} ${c.ink(`compaction #${comp2} · replaced by its summary`)}`,
+        `${c.muted("since".padEnd(12))} ${c.text(`compaction #${comp2} · replaced by its summary`)}`,
       );
     }
   }
   if (e.type === "tool/result" && compactionState(events).cleared.has(i))
     out.push(
-      `${c.soft("was".padEnd(12))} ${c.ink(`≈${eventTokens(e)} tok · now a ${estimateTokens(CLEARED_PLACEHOLDER)}-token placeholder`)}`,
+      `${c.muted("was".padEnd(12))} ${c.text(`≈${eventTokens(e)} tok · now a ${estimateTokens(CLEARED_PLACEHOLDER)}-token placeholder`)}`,
     );
   const edits = events
     .map((x, k2) => ({ x, k: k2 }))
@@ -1068,11 +1070,11 @@ export function projectionLines(
   for (const { x, k: k2 } of edits)
     if (x.type === "context/edit")
       out.push(
-        `${c.soft("edit".padEnd(12))} ${c.ink(`#${k2} · ${x.field} · ${estimateTokens(x.field === "system" ? systemText(x.value) : x.value)} tok${x.note ? ` · ${x.note}` : ""}`)}`,
+        `${c.muted("edit".padEnd(12))} ${c.text(`#${k2} · ${x.field} · ${estimateTokens(x.field === "system" ? systemText(x.value) : x.value)} tok${x.note ? ` · ${x.note}` : ""}`)}`,
       );
   out.push(
     "",
-    c.faint(
+    c.subtle(
       `The event itself never changes; ${keyLabel("app.context")} shows the projection it feeds.`,
     ),
   );

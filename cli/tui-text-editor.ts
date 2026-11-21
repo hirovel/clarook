@@ -52,7 +52,7 @@ export class TextEditor implements Component {
   render(width: number): string[] {
     const wrap = (text: string) => wrapTextWithAnsi(text, Math.max(1, width));
     const button = (label: string, index: number) =>
-      this.action === index ? selectedText(`${G.cursor} ${label}`) : c.soft(`[${label}]`);
+      this.action === index ? selectedText(`${G.cursor} ${label}`) : c.muted(`[${label}]`);
     // 原生编辑器的光标标记提供实际换行后的位置;动作焦点下只用于布局,不交给终端。
     const focused = this.editor.focused;
     this.editor.focused = true;
@@ -76,16 +76,16 @@ export class TextEditor implements Component {
           : `Enter ${this.action === 1 ? "apply" : "cancel"} · Tab next · Esc cancel`;
     const lines = [
       ...wrap(c.bold(this.title)),
-      ...wrap(c.soft(this.note)),
+      ...wrap(c.muted(this.note)),
       ...(this.original !== this.initial
-        ? wrap(c.faint("Edited text uses LF and four spaces per tab."))
+        ? wrap(c.subtle("Edited text uses LF and four spaces per tab."))
         : []),
       ...editor,
       ...buttons(),
-      ...wrap(c.faint(actionHint)),
-      ...wrap(c.faint("Ctrl+V / Alt+V paste in text")),
-      ...(this.reading ? wrap(c.soft("Reading clipboard… You can keep editing or cancel.")) : []),
-      ...(this.error ? wrap(c.zhu(this.error)) : []),
+      ...wrap(c.subtle(actionHint)),
+      ...wrap(c.subtle("Ctrl+V / Alt+V paste in text")),
+      ...(this.reading ? wrap(c.muted("Reading clipboard… You can keep editing or cancel.")) : []),
+      ...(this.error ? wrap(c.danger(this.error)) : []),
     ];
     const rows = this.ctx.tui.terminal.rows;
     if (lines.length <= rows) return lines;
@@ -93,7 +93,7 @@ export class TextEditor implements Component {
     const title = truncateToWidth(c.bold(this.title), width);
     const controls = [
       ...buttons("Apply waiting"),
-      ...wrap(c.faint(this.action === 0 ? "Enter newline · Tab · Esc cancel" : actionHint)),
+      ...wrap(c.subtle(this.action === 0 ? "Enter newline · Tab · Esc cancel" : actionHint)),
     ];
     const noticeRows = this.error || this.reading ? 1 : 0;
     const room = Math.max(1, rows - 1 - controls.length - noticeRows);
@@ -102,10 +102,10 @@ export class TextEditor implements Component {
     const body = editor.slice(start, start + room);
     const extra = Math.max(0, rows - 1 - body.length - controls.length);
     const notice = this.error
-      ? c.zhu(this.error)
+      ? c.danger(this.error)
       : this.reading
-        ? c.soft("Reading clipboard… Apply waits.")
-        : c.soft(
+        ? c.muted("Reading clipboard… Apply waits.")
+        : c.muted(
             this.original !== this.initial
               ? "Edited text uses LF and four spaces per tab."
               : this.note,
@@ -115,7 +115,7 @@ export class TextEditor implements Component {
       ...(extra ? [truncateToWidth(notice, width)] : []),
       ...body,
       ...controls,
-      ...(extra > 1 ? [truncateToWidth(c.faint("Ctrl+V / Alt+V paste in text"), width)] : []),
+      ...(extra > 1 ? [truncateToWidth(c.subtle("Ctrl+V / Alt+V paste in text"), width)] : []),
     ];
   }
 

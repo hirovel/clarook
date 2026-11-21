@@ -96,7 +96,7 @@ import { installedVersion, UPDATE_COMMAND } from "./update-check.js";
 function inputBlocked(ctx: TuiContext): boolean {
   if (ctx.work.preparing) {
     ctx.note(
-      c.soft(
+      c.muted(
         ctx.work.preparingResources
           ? "Extension resources are loading; your draft is kept."
           : ctx.work.preparingOperation
@@ -107,15 +107,15 @@ function inputBlocked(ctx: TuiContext): boolean {
     return true;
   }
   if (ctx.inputReading) {
-    ctx.note(c.soft("Preparing paste; send after it appears."));
+    ctx.note(c.muted("Preparing paste; send after it appears."));
     return true;
   }
   if (ctx.deps.readOnlyReason) {
-    ctx.note(c.zhu(ctx.deps.readOnlyReason));
+    ctx.note(c.danger(ctx.deps.readOnlyReason));
     return true;
   }
   if (ctx.agent.storagePaused) {
-    ctx.note(c.zhu("Recording buffer full. Fix saving and retry; your draft is still here."));
+    ctx.note(c.danger("Recording buffer full. Fix saving and retry; your draft is still here."));
     ctx.updateStatus();
     return true;
   }
@@ -148,11 +148,11 @@ async function submitMessage(
   if (inputBlocked(ctx)) return;
   const { agent } = ctx;
   if (agent.localRunning) {
-    ctx.note(c.soft("User shell is running. Wait or press Esc first; your draft is kept."));
+    ctx.note(c.muted("User shell is running. Wait or press Esc first; your draft is kept."));
     return;
   }
   if (ctx.model.info.providerName === "none") {
-    ctx.note(c.zhu("no provider yet: add an API key first"));
+    ctx.note(c.danger("no provider yet: add an API key first"));
     openLogin(ctx, {});
     return;
   }
@@ -184,8 +184,8 @@ async function submitMessage(
         for (const a of expanded.attachments) {
           ctx.note(
             a.skipped
-              ? c.zhu(`· @${a.ref}: ${a.skipped}`)
-              : c.faint(`· attached @${a.ref} (${a.bytes} bytes)`),
+              ? c.danger(`· @${a.ref}: ${a.skipped}`)
+              : c.subtle(`· attached @${a.ref} (${a.bytes} bytes)`),
           );
         }
         return expanded.text;
@@ -193,7 +193,7 @@ async function submitMessage(
       accepted: (result) => {
         if (result.status === "accepted" && result.queued) {
           ctx.note(
-            c.faint(
+            c.subtle(
               result.paused || agent.stopping
                 ? "· paused: continue manually after the turn ends"
                 : opts.deliverAs === "followUp"
@@ -228,7 +228,7 @@ async function submitMessage(
     try {
       await send();
     } catch (error) {
-      ctx.note(c.zhu(`✗ ${errorMessage(error)}`));
+      ctx.note(c.danger(`✗ ${errorMessage(error)}`));
     }
     ctx.updateStatus();
   } else await runInput(ctx, send, ctx.deps.inputHandlers?.length ? "preparing input" : "thinking");
@@ -249,7 +249,7 @@ async function runInput(
   } catch (err) {
     // 只去重本次操作新增的请求错误;旧请求失败不能压制当前策略的异常。
     if (ctx.log.events.length === startIndex || ctx.log.events.at(-1)?.type !== "request/error")
-      ctx.note(c.zhu(`✗ ${errorMessage(err)}`));
+      ctx.note(c.danger(`✗ ${errorMessage(err)}`));
   } finally {
     ctx.hideLoader();
     ctx.updateStatus();
@@ -263,33 +263,33 @@ function helpText(ctx: TuiContext): string {
   const extensions = entries.filter((entry) => entry.kind === "extension");
   const templates = entries.filter((entry) => entry.kind === "template");
   const skills = entries.filter((entry) => entry.kind === "skill");
-  const row = (name: string, what: string) => `  ${c.ink(name.padEnd(10))} ${c.soft(what)}`;
+  const row = (name: string, what: string) => `  ${c.text(name.padEnd(10))} ${c.muted(what)}`;
   return [
     ...thesisLines(),
     "",
-    c.soft("Commands") + c.faint("  a command with choices opens a list; ↑↓ Enter Esc"),
+    c.muted("Commands") + c.subtle("  a command with choices opens a list; ↑↓ Enter Esc"),
     ...entries
       .filter((entry) => entry.kind === "command")
       .map((x) => row(`/${x.name}`, x.description)),
     row("/help update", "installed version and manual update instructions"),
     row("/help keys", "every key action, its current keys and how to rebind"),
-    ...(extensions.length > 0 ? [c.soft("Extensions")] : []),
+    ...(extensions.length > 0 ? [c.muted("Extensions")] : []),
     ...extensions.map((entry) => row(`/${entry.name}`, entry.description)),
-    ...(ctx.deps.shortcuts?.length ? [c.soft("Extension keys")] : []),
+    ...(ctx.deps.shortcuts?.length ? [c.muted("Extension keys")] : []),
     ...(ctx.deps.shortcuts ?? []).map((shortcut) =>
       row(shortcut.key, `${shortcut.description ?? "Extension action"} · ${shortcut.source}`),
     ),
-    ...(ctx.deps.extensionFlags?.length ? [c.soft("Extension flags")] : []),
+    ...(ctx.deps.extensionFlags?.length ? [c.muted("Extension flags")] : []),
     ...(ctx.deps.extensionFlags ?? []).map((flag) =>
       row(`--${flag.name}`, `${flag.description ?? flag.type} · ${flag.source}`),
     ),
-    c.soft("User shell"),
-    c.soft(shellHelp()),
-    ...(templates.length > 0 ? [c.soft("Templates")] : []),
+    c.muted("User shell"),
+    c.muted(shellHelp()),
+    ...(templates.length > 0 ? [c.muted("Templates")] : []),
     ...templates.map((t) => row(`/${t.name}`, t.description)),
-    ...(skills.length > 0 ? [c.soft("Skills")] : []),
+    ...(skills.length > 0 ? [c.muted("Skills")] : []),
     ...skills.map((s) => row(`/${s.name}`, s.description || "(no description)")),
-    c.soft("Keys"),
+    c.muted("Keys"),
     row(keyLabel("app.palette"), "search everything: commands, models, skills, templates"),
     row(
       keyLabel("app.inspector"),
@@ -318,16 +318,16 @@ function toolsList(ctx: TuiContext): string {
       (t.parameters as { properties?: Record<string, unknown> }).properties ?? {},
     );
     const state = off.has(t.name)
-      ? c.zhu("off       ")
+      ? c.danger("off       ")
       : t.exposure === "hidden"
-        ? c.faint("hidden    ")
+        ? c.subtle("hidden    ")
         : declared.has(t.name)
-          ? c.soft("declared  ")
-          : c.faint("discover  ");
-    return `  ${c.ink(t.name.padEnd(10))} ${c.soft(String(toolDefinitionTokens([t])).padStart(5))} ${c.faint("tok")}  ${state} ${c.faint((t.concurrency === "parallel" ? "parallel" : "sequential").padEnd(10))} ${c.ink(t.description.split("\n")[0]?.slice(0, 60) ?? "")}\n${" ".repeat(13)}${c.faint(`params: ${params.join(", ") || "(none)"}`)}`;
+          ? c.muted("declared  ")
+          : c.subtle("discover  ");
+    return `  ${c.text(t.name.padEnd(10))} ${c.muted(String(toolDefinitionTokens([t])).padStart(5))} ${c.subtle("tok")}  ${state} ${c.subtle((t.concurrency === "parallel" ? "parallel" : "sequential").padEnd(10))} ${c.text(t.description.split("\n")[0]?.slice(0, 60) ?? "")}\n${" ".repeat(13)}${c.subtle(`params: ${params.join(", ") || "(none)"}`)}`;
   });
   return [
-    `${c.soft("Tools")} ${c.ink(`${declared.size} declared / ${ctx.tools.length} registered`)}  ${c.faint(`≈${total} tok of current definitions · level ${ctx.slots.state.toolPrompts} (/set) · /tools switches · full JSON in Ctrl+R → tool definitions`)}`,
+    `${c.muted("Tools")} ${c.text(`${declared.size} declared / ${ctx.tools.length} registered`)}  ${c.subtle(`≈${total} tok of current definitions · level ${ctx.slots.state.toolPrompts} (/set) · /tools switches · full JSON in Ctrl+R → tool definitions`)}`,
     ...rows,
   ].join("\n");
 }
@@ -338,20 +338,22 @@ function skillsList(ctx: TuiContext): string {
   const mode = effectiveSetting(ctx, settingDef("prompt.skills.mode") as SettingDef);
   const include = effectiveSetting(ctx, settingDef("prompt.skills.include") as SettingDef);
   const sources = [
-    c.faint("Discovery order · first name wins · direct <name>/SKILL.md only"),
+    c.subtle("Discovery order · first name wins · direct <name>/SKILL.md only"),
     ...skillSources(ctx.cwd, {
       sources: effectiveSetting(ctx, settingDef("prompt.skills.sources") as SettingDef) as Record<
         string,
         "on" | "off"
       >,
     }).map((source, i) =>
-      c.faint(`  ${i + 1}. ${source.enabled ? "[x]" : "[ ]"} ${source.name}: ${source.path}`),
+      c.subtle(`  ${i + 1}. ${source.enabled ? "[x]" : "[ ]"} ${source.name}: ${source.path}`),
     ),
   ];
   if (skills.length === 0) {
     return [
       ...sources,
-      c.faint("No skills found. Use /settings prompt.skills.sources to enable or add directories."),
+      c.subtle(
+        "No skills found. Use /settings prompt.skills.sources to enable or add directories.",
+      ),
     ].join("\n");
   }
   const rows = skills.map((s) => {
@@ -370,15 +372,15 @@ function skillsList(ctx: TuiContext): string {
           ]
         : []),
     ].join(" · ");
-    return `  ${c.ink(`/${s.name}`.padEnd(16))} ${c.ink(s.description || "(no description)")}\n${" ".repeat(19)}${c.soft(skillSizeHint(s))}\n${" ".repeat(19)}${c.faint(`${s.path} · ${flags}`)}`;
+    return `  ${c.text(`/${s.name}`.padEnd(16))} ${c.text(s.description || "(no description)")}\n${" ".repeat(19)}${c.muted(skillSizeHint(s))}\n${" ".repeat(19)}${c.subtle(`${s.path} · ${flags}`)}`;
   });
   return [
-    `${c.soft("Skills")} ${c.ink(`${skills.length}`)}  ${c.faint(`Mode: ${mode} · /<name> args to run one now; /settings to change the automatic range`)}`,
-    c.faint(
+    `${c.muted("Skills")} ${c.text(`${skills.length}`)}  ${c.subtle(`Mode: ${mode} · /<name> args to run one now; /settings to change the automatic range`)}`,
+    c.subtle(
       `Prepared text sizes; ~tok is a rough estimate. Current input is shown in ${keyLabel("app.context")}.`,
     ),
-    c.faint("Body sizes exclude invocation text, arguments and referenced files."),
-    c.faint("Tool permissions follow the current session's approval rules."),
+    c.subtle("Body sizes exclude invocation text, arguments and referenced files."),
+    c.subtle("Tool permissions follow the current session's approval rules."),
     ...sources,
     "",
     ...rows,
@@ -388,10 +390,10 @@ function skillsList(ctx: TuiContext): string {
 function sessionsList(ctx: TuiContext): string {
   const dir = ctx.deps.sessionsDir ?? SESSIONS_DIR;
   const list = listSessions(dir).slice(0, 15);
-  if (list.length === 0) return c.faint(`No sessions in ${dir}/.`);
+  if (list.length === 0) return c.subtle(`No sessions in ${dir}/.`);
   return [
-    `${c.soft("Sessions")} ${c.ink(`${list.length} most recent in ${dir}/`)}  ${c.faint("/session opens history and saved sessions; prune: clarook sessions prune --older-than 30d --yes")}`,
-    ...sessionRows(list).map((l) => `  ${c.ink(l)}`),
+    `${c.muted("Sessions")} ${c.text(`${list.length} most recent in ${dir}/`)}  ${c.subtle("/session opens history and saved sessions; prune: clarook sessions prune --older-than 30d --yes")}`,
+    ...sessionRows(list).map((l) => `  ${c.text(l)}`),
   ].join("\n");
 }
 
@@ -403,20 +405,20 @@ function mcpList(ctx: TuiContext): string {
   const policies = ctx.deps.mcpPolicy?.entries() ?? [];
   const declared = new Set(ctx.agent.declaredTools.map((tool) => tool.name));
   if (list.length + skipped.length === 0)
-    return c.faint(
+    return c.subtle(
       "No MCP servers. Configure mcp.servers in ~/.clarook/config.json, mcpServers in ./.mcp.json, or register a server from an extension.",
     );
   return [
-    `${c.soft("MCP")} ${c.ink(`${list.length + skipped.length} servers`)}  ${c.faint("tools are named mcp__<server>__<tool>; approval rules mcp:<server>:<tool>; every RPC is an ext/event with source mcp")}`,
+    `${c.muted("MCP")} ${c.text(`${list.length + skipped.length} servers`)}  ${c.subtle("tools are named mcp__<server>__<tool>; approval rules mcp:<server>:<tool>; every RPC is an ext/event with source mcp")}`,
     ...list.flatMap((s) => {
       const mark =
         s.phase === "ready"
-          ? c.soft("✓")
+          ? c.muted("✓")
           : s.phase === "starting"
-            ? c.faint("◌")
+            ? c.subtle("◌")
             : s.phase === "closed"
-              ? c.faint("·")
-              : c.zhu("✗");
+              ? c.subtle("·")
+              : c.danger("✗");
       const source =
         ctx.deps.resources?.mcp.find((server) => server.name === s.name)?.source ?? s.source;
       const tools = ctx.agent.tools.filter(
@@ -432,16 +434,16 @@ function mcpList(ctx: TuiContext): string {
           !declared.has(tool.name),
       ).length;
       return [
-        `  ${mark} ${c.ink(plainDisplayText(describeStatus(s)))}`,
-        `    ${c.soft(`${shown} declared`)} · ${c.faint(`${deferred} discoverable · ${hidden} hidden · ${tools.length} catalog tools`)}`,
-        ...(source ? [`    ${c.faint(`Source: ${plainDisplayText(source)}`)}`] : []),
+        `  ${mark} ${c.text(plainDisplayText(describeStatus(s)))}`,
+        `    ${c.muted(`${shown} declared`)} · ${c.subtle(`${deferred} discoverable · ${hidden} hidden · ${tools.length} catalog tools`)}`,
+        ...(source ? [`    ${c.subtle(`Source: ${plainDisplayText(source)}`)}`] : []),
       ];
     }),
     ...skipped.flatMap((server) => [
-      `  ${c.faint("·")} ${c.soft(plainDisplayText(server.name))} ${c.faint(policies.find((entry) => entry.name === server.name)?.enabled === false ? "Disabled" : "Skipped")}`,
-      `    ${c.faint(`Source: ${plainDisplayText(server.source)} · 0 declared`)}`,
+      `  ${c.subtle("·")} ${c.muted(plainDisplayText(server.name))} ${c.subtle(policies.find((entry) => entry.name === server.name)?.enabled === false ? "Disabled" : "Skipped")}`,
+      `    ${c.subtle(`Source: ${plainDisplayText(server.source)} · 0 declared`)}`,
     ]),
-    c.faint(
+    c.subtle(
       "/settings mcp manages exposure and per-tool rules. Loading tools never authorizes their execution.",
     ),
   ].join("\n");
@@ -450,13 +452,13 @@ function mcpList(ctx: TuiContext): string {
 /** 当前适配器的三张字段表。数据是适配器自己维护的静态清单,与代码同步。 */
 function renderFields(ctx: TuiContext): string {
   const f = ctx.agent.provider.fields;
-  if (!f) return c.faint("this provider has no field table");
+  if (!f) return c.subtle("this provider has no field table");
   const block = (head: string, rows: string[]) => [
-    c.bold(c.ink(head)),
-    ...rows.map((r) => `  ${c.soft("·")} ${c.ink(r)}`),
+    c.bold(c.text(head)),
+    ...rows.map((r) => `  ${c.muted("·")} ${c.text(r)}`),
   ];
   return [
-    `${c.soft("protocol")} ${c.ink(f.protocol)}  ${c.faint(`model ${ctx.model.info.model} · byte-exact body in Ctrl+R → wire JSON`)}`,
+    `${c.muted("protocol")} ${c.text(f.protocol)}  ${c.subtle(`model ${ctx.model.info.model} · byte-exact body in Ctrl+R → wire JSON`)}`,
     ...block("sends", f.sends),
     ...block("reads", f.reads),
     ...block("known but ignored", f.ignores),
@@ -467,18 +469,18 @@ function renderFields(ctx: TuiContext): string {
 function renderPrompt(ctx: TuiContext): string {
   const { log } = ctx;
   const start = log.events.find((e) => e.type === "session/start");
-  if (start?.type !== "session/start") return c.faint("no session yet");
+  if (start?.type !== "session/start") return c.subtle("no session yet");
   const prompt = systemAt(log.events);
   const sections = systemParts(prompt);
   const total = sections
     .filter((section) => section.enabled)
     .reduce((n, section) => n + section.text.length, 0);
   const lines = [
-    `${c.soft("System prompt")}  ${c.ink(`${sections.length} sections · ≈${estimateTokens(systemText(prompt))} tok`)}`,
+    `${c.muted("System prompt")}  ${c.text(`${sections.length} sections · ≈${estimateTokens(systemText(prompt))} tok`)}`,
   ];
   for (const s of sections) {
     lines.push(
-      `  ${c.ink(`${s.name} [${s.id}]`.padEnd(16))} ${c.soft(`${s.enabled ? "on" : "off"} · ${String(estimateTokens(s.text)).padStart(6)} tok · ${pct(total > 0 && s.enabled ? s.text.length / total : 0).padStart(4)}`)}${s.source ? c.faint(`  ${s.source}`) : ""}`,
+      `  ${c.text(`${s.name} [${s.id}]`.padEnd(16))} ${c.muted(`${s.enabled ? "on" : "off"} · ${String(estimateTokens(s.text)).padStart(6)} tok · ${pct(total > 0 && s.enabled ? s.text.length / total : 0).padStart(4)}`)}${s.source ? c.subtle(`  ${s.source}`) : ""}`,
     );
   }
   const preamble = log.events[1];
@@ -487,13 +489,13 @@ function renderPrompt(ctx: TuiContext): string {
     sections.every((section) => section.id !== "instructions")
   ) {
     lines.push(
-      c.faint(
+      c.subtle(
         "  project instructions and memory are in the first user message (--instructions-as user); see the first › line above",
       ),
     );
   }
   lines.push(
-    c.faint(
+    c.subtle(
       `  memory: ${ctx.deps.memory ? "on (remember tool available)" : "off (--memory enables it; the memory section of AGENTS.md is not injected)"}  · full text in ${keyLabel("app.inspector")} → sent`,
     ),
   );
@@ -505,32 +507,32 @@ export function renderContext(ctx: TuiContext): string {
   const b = contextBreakdown(log.events, ctx.model.contextWindow, ctx.agent.declaredTools);
   const lines = [
     b.size.basis === "unknown"
-      ? c.jin("Native context size unknown")
+      ? c.notice("Native context size unknown")
       : b.nativeItems !== undefined
-        ? `${c.soft("Context")} ${c.ink(`~${b.size.tokens} tok`)} ${c.faint(`/ window ${b.window}; usage-calibrated`)}`
-        : `${c.soft("Context")}  ${c.ink(`estimated ${b.estimatedTokens} tok`)} ${c.faint(`/ window ${b.window} · ${pct(b.usedShare)}`)}`,
-    c.faint(
+        ? `${c.muted("Context")} ${c.text(`~${b.size.tokens} tok`)} ${c.subtle(`/ window ${b.window}; usage-calibrated`)}`
+        : `${c.muted("Context")}  ${c.text(`estimated ${b.estimatedTokens} tok`)} ${c.subtle(`/ window ${b.window} · ${pct(b.usedShare)}`)}`,
+    c.subtle(
       "Known message text + current tool definitions (chars/4); total unmeasured. Images, opaque blocks and provider framing are not estimated.",
     ),
   ];
   if (b.nativeItems !== undefined)
     lines.push(
-      c.faint(
+      c.subtle(
         `Native window: ${b.nativeItems} items; known text below excludes the opaque window.`,
       ),
     );
   if (b.measuredTokens !== undefined)
-    lines.push(c.faint(`last request measured ${b.measuredTokens} tok in`));
+    lines.push(c.subtle(`last request measured ${b.measuredTokens} tok in`));
   const totals = ctx.usage.totals();
   if (ctx.req.count > 0) {
     lines.push(
-      c.faint(
+      c.subtle(
         `main session total: ${ctx.req.count} requests (${totals.requests} with individual usage) · in ${totals.inputTokens} · out ${totals.outputTokens} · cache read ${totals.cacheReadTokens} · cache write ${totals.cacheWriteTokens}`,
       ),
     );
     if (ctx.deps.showCostEstimate)
       lines.push(
-        c.faint(
+        c.subtle(
           totals.cost !== undefined
             ? `main session cost estimate ${fmtCost(totals.cost)} · excludes child sessions · reported tokens × configured/catalog rates, not a bill`
             : totals.knownCost !== undefined
@@ -541,14 +543,14 @@ export function renderContext(ctx: TuiContext): string {
   }
   if (ctx.agent.cacheWarming !== "off")
     lines.push(
-      c.faint(
+      c.subtle(
         `cache warming (${ctx.agent.cacheWarming}): ${formatCacheWarmingStatus(ctx.agent.cacheWarmingStatus)}`,
       ),
     );
   for (const p of b.parts) {
     const bar = "█".repeat(Math.max(1, Math.round(p.share * 24))).padEnd(24);
     lines.push(
-      `${c.faint(bar)} ${pct(p.share).padStart(4)}  ${c.soft(`${p.tokens} tok · ${p.count} · ${p.label}`)}`,
+      `${c.subtle(bar)} ${pct(p.share).padStart(4)}  ${c.muted(`${p.tokens} tok · ${p.count} · ${p.label}`)}`,
     );
   }
   const sections = systemParts(systemAt(log.events));
@@ -556,11 +558,11 @@ export function renderContext(ctx: TuiContext): string {
     const total = sections
       .filter((section) => section.enabled)
       .reduce((n, section) => n + section.text.length, 0);
-    lines.push(c.soft("System prompt sections"));
+    lines.push(c.muted("System prompt sections"));
     for (const s of sections) {
       const tok = estimateTokens(s.text);
       lines.push(
-        c.faint(
+        c.subtle(
           `  ├ ${s.name.padEnd(8)} ${s.enabled ? "on" : "off"} · ${String(tok).padStart(6)} tok · ${pct(total > 0 && s.enabled ? s.text.length / total : 0).padStart(4)}${s.source ? `  ${s.source}` : ""}`,
         ),
       );
@@ -582,7 +584,7 @@ function openView(ctx: TuiContext, view: "requests" | "events" | "compactions" |
 /** 第 N 次请求的原始流,直接落到检视器接收分区。 */
 function showRaw(ctx: TuiContext, n: number): void {
   if (!ctx.inspector.view.showRequest(n, 6)) {
-    ctx.note(c.zhu(`No request #${n} (${ctx.req.count} so far)`));
+    ctx.note(c.danger(`No request #${n} (${ctx.req.count} so far)`));
     return;
   }
   ctx.inspector.open({ keep: true });
@@ -652,7 +654,7 @@ async function inspectSection(ctx: TuiContext, section: InspectSection, arg = ""
         break;
       }
       if (ctx.req.count === 0) {
-        note(c.faint("no requests yet"));
+        note(c.subtle("no requests yet"));
         break;
       }
       // 选一次请求:编号、模型、停止原因。
@@ -689,7 +691,10 @@ async function inspectCommand(ctx: TuiContext, arg: string): Promise<void> {
   const [section = "", rest = ""] = arg.split(/\s+/, 2);
   if (section) {
     if (isInspectSection(section)) await inspectSection(ctx, section, rest);
-    else ctx.note(c.zhu(`unknown section ${section}`) + c.faint(`  ${INSPECT_SECTIONS.join(" ")}`));
+    else
+      ctx.note(
+        c.danger(`unknown section ${section}`) + c.subtle(`  ${INSPECT_SECTIONS.join(" ")}`),
+      );
     return;
   }
   const { log } = ctx;
@@ -842,7 +847,7 @@ async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
   const [slot, value] = commandParts(arg);
   if (slot) {
     if (!isSlotName(slot)) {
-      ctx.note(c.zhu(`unknown slot ${slot}`) + c.faint(`  ${SLOTS.join(" ")}`));
+      ctx.note(c.danger(`unknown slot ${slot}`) + c.subtle(`  ${SLOTS.join(" ")}`));
       return;
     }
     if (value) {
@@ -880,7 +885,7 @@ async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
     const edited = new Set(Object.keys(ctx.slots.toolPrompts.descriptions ?? {}));
     const tools = ctx.tools.filter((t) => v === "edit" || edited.has(t.name));
     if (tools.length === 0) {
-      ctx.note(c.faint("· no edited descriptions"));
+      ctx.note(c.subtle("· no edited descriptions"));
       return;
     }
     const t = await choose(
@@ -930,7 +935,7 @@ async function approveMenu(ctx: TuiContext): Promise<void> {
   const v = picked.row.label;
   if (v === "allow a rule" || v === "deny a rule") {
     ctx.editor.setText(`/set approve ${v.split(" ")[0]} `);
-    ctx.note(c.faint("· type the rule after the command and press Enter"));
+    ctx.note(c.subtle("· type the rule after the command and press Enter"));
     ctx.tui.requestRender();
     return;
   }
@@ -970,17 +975,19 @@ async function setEffort(ctx: TuiContext, arg: string): Promise<string> {
   const levels = ctx.model.effortLevels;
   if (arg === "auto") {
     await applySettingNow(ctx, settingDef("effort") as SettingDef, undefined);
-    return c.soft("· effort omitted again");
+    return c.muted("· effort omitted again");
   }
   const level = parseEffort(arg);
   if (!level)
-    return c.zhu(`unknown level "${arg}"`) + c.faint(`  options: ${EFFORT_LEVELS.join(" ")} auto`);
+    return (
+      c.danger(`unknown level "${arg}"`) + c.subtle(`  options: ${EFFORT_LEVELS.join(" ")} auto`)
+    );
   await applySettingNow(ctx, settingDef("effort") as SettingDef, level);
   const clamped =
     levels && !levels.includes(level)
-      ? c.faint(` · this model declares ${levels.join("/")}; clamped down when sending`)
+      ? c.subtle(` · this model declares ${levels.join("/")}; clamped down when sending`)
       : "";
-  return c.soft(`· effort ${level} from the next request`) + clamped;
+  return c.muted(`· effort ${level} from the next request`) + clamped;
 }
 
 // ---------- 编辑(/edit) ----------
@@ -1036,8 +1043,8 @@ async function editDispatch(ctx: TuiContext, arg: string): Promise<void> {
       break;
     default:
       note(
-        c.zhu(`unknown edit action ${sub}`) +
-          c.faint("  context · retry · list · N · drop N · compare N · restore N · rewind N"),
+        c.danger(`unknown edit action ${sub}`) +
+          c.subtle("  context · retry · list · N · drop N · compare N · restore N · rewind N"),
       );
   }
 }
@@ -1049,7 +1056,7 @@ function useModel(ctx: TuiContext, name: string, setDefault: boolean): boolean {
   try {
     switchModel(ctx, name);
   } catch (err) {
-    ctx.note(c.zhu(`✗ ${errorMessage(err)}`));
+    ctx.note(c.danger(`✗ ${errorMessage(err)}`));
     return false;
   }
   if (setDefault) saveDefaultModel(ctx);
@@ -1061,12 +1068,12 @@ function saveDefaultModel(ctx: TuiContext): void {
   const name = `${ctx.model.info.providerName}/${ctx.model.info.model}`;
   try {
     ctx.deps.settings?.setDefault(name);
-    ctx.note(c.soft(`· default model set to ${name}`));
+    ctx.note(c.muted(`· default model set to ${name}`));
   } catch (err) {
     ctx.note(
-      c.zhu(`✗ default could not be saved: ${errorMessage(err)}`) +
-        c.soft(`\nCurrent model remains ${name}.\n`) +
-        c.zhu("Default not saved · /model default"),
+      c.danger(`✗ default could not be saved: ${errorMessage(err)}`) +
+        c.muted(`\nCurrent model remains ${name}.\n`) +
+        c.danger("Default not saved · /model default"),
     );
   }
 }
@@ -1088,7 +1095,7 @@ async function modelCommand(ctx: TuiContext, arg: string): Promise<void> {
   const { deps, model } = ctx;
   if (arg === "list") return listRemoteModels(ctx);
   if (!deps.settings) {
-    ctx.note(c.zhu("settings interface not configured"));
+    ctx.note(c.danger("settings interface not configured"));
     return;
   }
   if (arg === "default") {
@@ -1134,7 +1141,7 @@ async function listRemoteModels(ctx: TuiContext): Promise<void> {
     return;
   }
   if (!p.listModels) {
-    ctx.note(c.zhu("this provider cannot list models"));
+    ctx.note(c.danger("this provider cannot list models"));
     return;
   }
   const controller = new AbortController();
@@ -1143,7 +1150,7 @@ async function listRemoteModels(ctx: TuiContext): Promise<void> {
   const waiting = {
     invalidate() {},
     render(width: number) {
-      return [title("Models", providerName), c.soft("Listing models · Esc cancel")].map((line) =>
+      return [title("Models", providerName), c.muted("Listing models · Esc cancel")].map((line) =>
         truncateToWidth(line, width),
       );
     },
@@ -1177,7 +1184,7 @@ async function listRemoteModels(ctx: TuiContext): Promise<void> {
           ? `virtual${note ? ` · ${note}` : ""}`
           : remote.includes(m)
             ? [m === currentModel ? "current" : "", note].filter(Boolean).join(" · ")
-            : `${c.zhu("✗")} not on the server; possibly retired${note ? ` · ${note}` : ""}`,
+            : `${c.danger("✗")} not on the server; possibly retired${note ? ` · ${note}` : ""}`,
       });
     }
     // 新模型只在选中后写入配置;异步查能力期间保持取消入口。
@@ -1192,7 +1199,9 @@ async function listRemoteModels(ctx: TuiContext): Promise<void> {
     }
   } catch (err) {
     if (active())
-      ctx.note(c.zhu(`✗ listing failed: ${errorMessage(err)}\nModels unavailable · /model list`));
+      ctx.note(
+        c.danger(`✗ listing failed: ${errorMessage(err)}\nModels unavailable · /model list`),
+      );
     return;
   } finally {
     // 迟到的结束不能关闭用户随后打开的界面。
@@ -1200,7 +1209,7 @@ async function listRemoteModels(ctx: TuiContext): Promise<void> {
   }
   const picked = await choose(
     ctx,
-    `${c.bold(c.ink("Models"))}  ${c.soft(providerName)}  ${c.faint(`server ${remote.length} · configured ${configured.length}`)}`,
+    `${c.bold(c.text("Models"))}  ${c.muted(providerName)}  ${c.subtle(`server ${remote.length} · configured ${configured.length}`)}`,
     rows,
     "↑↓ choose · Enter actions · Esc back",
   );
@@ -1212,7 +1221,7 @@ async function listRemoteModels(ctx: TuiContext): Promise<void> {
   if (add && s?.addModel) {
     s.addModel(providerName, add);
     ctx.note(
-      c.soft(
+      c.muted(
         `· ${providerName}/${picked.row.label} added to the config (${picked.row.note?.replace(/^not in config · /, "") ?? ""})`,
       ),
     );
@@ -1223,7 +1232,7 @@ async function listRemoteModels(ctx: TuiContext): Promise<void> {
 export function openLogin(ctx: TuiContext, opts: { intro?: string; provider?: string }): void {
   const s = ctx.deps.settings;
   if (!s?.providers || !s.verifyKey) {
-    ctx.note(c.zhu("settings interface not configured"));
+    ctx.note(c.danger("settings interface not configured"));
     return;
   }
   const settings = s;
@@ -1235,20 +1244,20 @@ export function openLogin(ctx: TuiContext, opts: { intro?: string; provider?: st
       ...(settings.addModel && {
         addModel: (p: string, m: ModelConfig) => {
           settings.addModel?.(p, m);
-          ctx.note(c.soft(`· ${p}/${m.name} added to the config`));
+          ctx.note(c.muted(`· ${p}/${m.name} added to the config`));
         },
       }),
       setKey: (p, k, verified) => {
         const source = settings.providers?.().find((provider) => provider.name === p);
         settings.setKey(p, k);
         ctx.note(
-          c.soft(
+          c.muted(
             `· key for ${p} saved to the credentials file${verified ? "" : " · not verified"}`,
           ),
         );
         if (source?.keySource === "env")
           ctx.note(
-            c.soft(
+            c.muted(
               `· ${source.env ?? "Environment key"} still takes precedence over the saved key.`,
             ),
           );
@@ -1287,8 +1296,8 @@ async function toolsCommand(ctx: TuiContext, arg: string): Promise<void> {
     const bad = names.filter((n) => !known(n));
     if (bad.length > 0 || names.length === 0) {
       ctx.note(
-        c.zhu(`no tool named ${bad[0] ?? "?"}`) +
-          c.faint(`  tools: ${ctx.tools.map((t) => t.name).join(" ")}`),
+        c.danger(`no tool named ${bad[0] ?? "?"}`) +
+          c.subtle(`  tools: ${ctx.tools.map((t) => t.name).join(" ")}`),
       );
       return;
     }
@@ -1297,19 +1306,19 @@ async function toolsCommand(ctx: TuiContext, arg: string): Promise<void> {
       for (const t of ctx.tools) if (!names.includes(t.name)) off.add(t.name);
     } else for (const n of names) sub === "on" ? off.delete(n) : off.add(n);
     applyTools(ctx);
-    ctx.note(c.soft(`· tools ${ctx.slots.state.tools}; applies from the next request`));
+    ctx.note(c.muted(`· tools ${ctx.slots.state.tools}; applies from the next request`));
     return;
   }
   if (sub) {
     ctx.note(
-      c.zhu(`unknown tools action ${sub}`) + c.faint("  on <tool> · off <tool> · only <tools>"),
+      c.danger(`unknown tools action ${sub}`) + c.subtle("  on <tool> · off <tool> · only <tools>"),
     );
     return;
   }
   while (true) {
     const rows: PickRow[] = ctx.tools.map((t) => ({
       label: t.name,
-      note: `${off.has(t.name) ? c.zhu("off") : "on "} · ≈${toolDefinitionTokens([t])} tok · ${firstLine(t.description, 50)}`,
+      note: `${off.has(t.name) ? c.danger("off") : "on "} · ≈${toolDefinitionTokens([t])} tok · ${firstLine(t.description, 50)}`,
     }));
     const picked = await choose(
       ctx,
@@ -1323,7 +1332,7 @@ async function toolsCommand(ctx: TuiContext, arg: string): Promise<void> {
     else off.add(n);
     applyTools(ctx);
   }
-  ctx.note(c.soft(`· tools ${ctx.slots.state.tools ?? "all"}; applies from the next request`));
+  ctx.note(c.muted(`· tools ${ctx.slots.state.tools ?? "all"}; applies from the next request`));
 }
 
 // ---------- 会话(/session) ----------
@@ -1341,11 +1350,11 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
     return picked?.row.label as "history" | "current" | "defaults" | undefined;
   };
   const need = (): boolean => {
-    if (!sw) ctx.note(c.faint("· switching sessions is not available here"));
+    if (!sw) ctx.note(c.subtle("· switching sessions is not available here"));
     return !!sw;
   };
   const running = (): boolean => {
-    if (ctx.work.busy) ctx.note(c.zhu("cannot switch sessions while running; press Esc first"));
+    if (ctx.work.busy) ctx.note(c.danger("cannot switch sessions while running; press Esc first"));
     return ctx.work.busy;
   };
   switch (sub) {
@@ -1384,13 +1393,13 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
     }
     case "name": {
       if (ctx.deps.readOnlyReason) {
-        ctx.note(c.zhu(ctx.deps.readOnlyReason));
+        ctx.note(c.danger(ctx.deps.readOnlyReason));
         return;
       }
       const apply = (value: string) => {
         if (!ctx.active()) throw new Error("This session is no longer active.");
         setSessionName(ctx.log, value);
-        return c.soft(
+        return c.muted(
           `Session name: ${plainDisplayText(sessionName(ctx.log.events) ?? "Unnamed")}`,
         );
       };
@@ -1434,11 +1443,11 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
         new PendingInputsView(ctx, () => {
           if (!ctx.agent.queued) return;
           if (ctx.work.preparing) {
-            ctx.note(c.zhu("Input is preparing; wait or press Esc first."));
+            ctx.note(c.danger("Input is preparing; wait or press Esc first."));
             return;
           }
           if (ctx.deps.readOnlyReason || ctx.model.info.providerName === "none") {
-            ctx.note(c.zhu(ctx.deps.readOnlyReason ?? "Add a provider key before continuing."));
+            ctx.note(c.danger(ctx.deps.readOnlyReason ?? "Add a provider key before continuing."));
             return;
           }
           if (ctx.agent.stopping || ctx.agent.activityReceipt?.phase === "finalizing")
@@ -1447,7 +1456,7 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
           if (ctx.agent.running)
             void ctx.agent
               .continuePending()
-              .catch((error: unknown) => ctx.note(c.zhu(`✗ ${errorMessage(error)}`)));
+              .catch((error: unknown) => ctx.note(c.danger(`✗ ${errorMessage(error)}`)));
           else void runInput(ctx, () => ctx.agent.continuePending());
         }),
       );
@@ -1471,7 +1480,7 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
     case "select":
     case "stop-and-switch": {
       if (!/^\d+$/.test(restArg)) {
-        ctx.note(c.zhu(`Usage: /session ${sub} POSITION`));
+        ctx.note(c.danger(`Usage: /session ${sub} POSITION`));
         return;
       }
       await selectRoute(ctx, Number(restArg), sub === "stop-and-switch");
@@ -1479,14 +1488,14 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
     }
     case "extract": {
       if (restArg && !/^\d+$/.test(restArg)) {
-        ctx.note(c.zhu("Usage: /session extract [POSITION]"));
+        ctx.note(c.danger("Usage: /session extract [POSITION]"));
         return;
       }
       await saveSessionCopy(ctx, { kind: "route", ...(restArg && { position: Number(restArg) }) });
       return;
     }
     case "duplicate":
-      if (restArg) ctx.note(c.zhu("Usage: /session duplicate"));
+      if (restArg) ctx.note(c.danger("Usage: /session duplicate"));
       else await saveSessionCopy(ctx, { kind: "tree" });
       return;
     case "export": {
@@ -1509,13 +1518,13 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
       await writeSessionHtml(events, file, views);
       if (ctx.active())
         ctx.note(
-          c.soft(`Exported HTML: ${plainDisplayText(file)} · full recorded tree · no upload`),
+          c.muted(`Exported HTML: ${plainDisplayText(file)} · full recorded tree · no upload`),
         );
       return;
     }
     case "share": {
       if (restArg) {
-        ctx.note(c.zhu("Usage: /session share"));
+        ctx.note(c.danger("Usage: /session share"));
         return;
       }
       // 上传是对外发布:每次都先问,并说清会带出什么。
@@ -1533,7 +1542,7 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
       try {
         const url = await shareSessionGist(events, views);
         if (ctx.active())
-          ctx.note(c.soft(`Shared: ${url} · download the HTML file from the gist to view it`));
+          ctx.note(c.muted(`Shared: ${url} · download the HTML file from the gist to view it`));
       } finally {
         ctx.hideLoader();
       }
@@ -1558,14 +1567,15 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
         );
       const list = sessions();
       if (list.length === 0) {
-        ctx.note(c.faint(`No other sessions in ${dir}/.`));
+        ctx.note(c.subtle(`No other sessions in ${dir}/.`));
         return;
       }
       selectSource = true;
       const selector = new SessionSelector(
         list,
         ctx.cwd,
-        (file) => void resume(file).catch((error) => ctx.note(c.zhu(`✗ ${errorMessage(error)}`))),
+        (file) =>
+          void resume(file).catch((error) => ctx.note(c.danger(`✗ ${errorMessage(error)}`))),
         () => ctx.dialog.close(),
         () => ctx.tui.requestRender(),
         () => ctx.deps.terminal.rows,
@@ -1593,8 +1603,8 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
       return;
     default:
       ctx.note(
-        c.zhu(`unknown session action ${sub}`) +
-          c.faint(
+        c.danger(`unknown session action ${sub}`) +
+          c.subtle(
             "  new · name [NAME] · tree · extract [POSITION] · duplicate · export [FILE.html] · share · select POSITION · stop-and-switch POSITION · resume [file] · directory [path] · list · inputs",
           ),
       );
@@ -1619,13 +1629,13 @@ function memoryState(ctx: TuiContext) {
 
 function memoryList(ctx: TuiContext): string {
   const m = memoryState(ctx);
-  if (!m) return c.faint("memory is off. Start with --memory or set prompt.memory: true");
-  if (m.all.length === 0) return c.faint(`no memories. files: ${m.files.join(", ")}`);
+  if (!m) return c.subtle("memory is off. Start with --memory or set prompt.memory: true");
+  if (m.all.length === 0) return c.subtle(`no memories. files: ${m.files.join(", ")}`);
   const lines = [
-    `${c.soft("Memory")} ${c.ink(`${m.all.length} entries`)}  ${c.faint("injected at the start of the next session")}`,
+    `${c.muted("Memory")} ${c.text(`${m.all.length} entries`)}  ${c.subtle("injected at the start of the next session")}`,
   ];
   m.all.forEach((x, k) => {
-    lines.push(`  ${c.ink(String(k + 1).padStart(2))} ${c.ink(x.text)}  ${c.faint(x.file)}`);
+    lines.push(`  ${c.text(String(k + 1).padStart(2))} ${c.text(x.text)}  ${c.subtle(x.file)}`);
   });
   return lines.join("\n");
 }
@@ -1667,14 +1677,14 @@ async function memoryCommand(
       )
         return;
       const n = m.files.reduce((acc, f) => acc + clearMemory(f), 0);
-      note(c.soft(`· cleared ${n} memories`));
+      note(c.muted(`· cleared ${n} memories`));
       return;
     }
     case "forget": {
       let idx = Number(rest[0]);
       if (!rest[0]) {
         if (m.all.length === 0) {
-          note(c.faint("no memories"));
+          note(c.subtle("no memories"));
           return;
         }
         const picked = await choose(
@@ -1687,14 +1697,14 @@ async function memoryCommand(
       }
       const target = m.all[idx - 1];
       if (!target) {
-        note(c.zhu(`no entry ${rest[0] ?? "?"} (${m.all.length} total)`));
+        note(c.danger(`no entry ${rest[0] ?? "?"} (${m.all.length} total)`));
         return;
       }
-      note(c.soft(`· removed: ${forgetMemory(target.file, target.i)}`));
+      note(c.muted(`· removed: ${forgetMemory(target.file, target.i)}`));
       return;
     }
     default:
-      note(c.zhu(`unknown memory action ${sub}`) + c.faint("  show · forget [N] · clear"));
+      note(c.danger(`unknown memory action ${sub}`) + c.subtle("  show · forget [N] · clear"));
   }
 }
 
@@ -1714,7 +1724,7 @@ export function codeBlocks(text: string): string[] {
 async function copyCommand(ctx: TuiContext, arg: string): Promise<void> {
   const last = [...ctx.log.events].reverse().find((e) => e.type === "assistant/message" && e.text);
   if (last?.type !== "assistant/message") {
-    ctx.note(c.zhu("nothing to copy yet"));
+    ctx.note(c.danger("nothing to copy yet"));
     return;
   }
   const blocks = codeBlocks(last.text);
@@ -1723,7 +1733,7 @@ async function copyCommand(ctx: TuiContext, arg: string): Promise<void> {
     n = Number(arg.trim());
     if (!Number.isInteger(n) || n < 1 || n > blocks.length) {
       ctx.note(
-        c.zhu(
+        c.danger(
           `the last reply has ${blocks.length} code block${blocks.length === 1 ? "" : "s"}; /copy N with N in that range`,
         ),
       );
@@ -1743,7 +1753,7 @@ async function copyCommand(ctx: TuiContext, arg: string): Promise<void> {
   const text = n === undefined ? last.text : (blocks[n - 1] as string);
   ctx.deps.terminal.write(copySequence(text));
   ctx.note(
-    c.faint(
+    c.subtle(
       `· copied ${n === undefined ? "the last reply" : `code block ${n}`} (${text.length} chars) to the clipboard`,
     ),
   );
@@ -1756,12 +1766,12 @@ function keyActionsText(): string {
   const rows = appBindingRows();
   const width = Math.max(...rows.map(({ keys }) => keys.length));
   return [
-    c.soft("Key actions"),
+    c.muted("Key actions"),
     ...rows.map(
       ({ id, keys, description }) =>
-        `  ${c.ink(keys.padEnd(width))}  ${c.soft(id)} ${c.faint(`· ${description}`)}`,
+        `  ${c.text(keys.padEnd(width))}  ${c.muted(id)} ${c.subtle(`· ${description}`)}`,
     ),
-    c.faint(
+    c.subtle(
       'Rebind under "keybindings" in the config: { "app.inspector": "ctrl+y" }. A list binds several keys; an empty list disables the action. tui.* editor actions use the same map. Applied by /reload or at the next start.',
     ),
   ].join("\n");
@@ -1781,7 +1791,9 @@ export function openPalette(ctx: TuiContext): void {
     ];
     const fill = async (text: string) => {
       if (ctx.inputReading) {
-        ctx.note(c.soft("Reading clipboard… Draft unchanged; choose the command again afterward."));
+        ctx.note(
+          c.muted("Reading clipboard… Draft unchanged; choose the command again afterward."),
+        );
         return;
       }
       const draft = ctx.editor.getExpandedText();
@@ -1789,13 +1801,13 @@ export function openPalette(ctx: TuiContext): void {
         if (draft && !(await confirm(ctx, "Replace the current draft?", `Fill ${text.trim()}`)))
           return;
         if (ctx.inputReading || ctx.editor.getExpandedText() !== draft) {
-          ctx.note(c.soft("Draft changed while choosing. Kept it; choose the command again."));
+          ctx.note(c.muted("Draft changed while choosing. Kept it; choose the command again."));
           return;
         }
         ctx.editor.setText(text);
         ctx.tui.requestRender();
       } catch (error) {
-        ctx.note(c.zhu(`✗ ${errorMessage(error)}`));
+        ctx.note(c.danger(`✗ ${errorMessage(error)}`));
       }
     };
     for (const cmd of commands.filter(
@@ -1825,7 +1837,7 @@ export function openPalette(ctx: TuiContext): void {
         note: `${flag.description ?? flag.type} · ${flag.source} · next session`,
         run: () =>
           void extensionFlagSetting(ctx, flag).catch((error) =>
-            ctx.note(c.zhu(errorMessage(error))),
+            ctx.note(c.danger(errorMessage(error))),
           ),
       });
     for (const def of PRESET_SETTINGS) {
@@ -1892,7 +1904,7 @@ export function openPalette(ctx: TuiContext): void {
     );
     ctx.dialog.open(palette);
   } catch (error) {
-    ctx.note(c.zhu(`✗ ${errorMessage(error)}`));
+    ctx.note(c.danger(`✗ ${errorMessage(error)}`));
   }
 }
 
@@ -1901,7 +1913,7 @@ export function openPalette(ctx: TuiContext): void {
 /** 落一个开关:当场生效(能的话),写回配置,回一句说明。 */
 async function setSetting(ctx: TuiContext, def: SettingDef, value: unknown): Promise<string> {
   const result = await changeSetting(ctx, def, value, "both");
-  return result.ok ? result.message : c.zhu(result.message);
+  return result.ok ? result.message : c.danger(result.message);
 }
 
 /** /settings:无参数开全屏设置表;/settings key 定位到那一行;/settings key value 直接落。 */
@@ -1911,7 +1923,7 @@ async function extensionFlagSetting(
 ): Promise<void> {
   const def = settingDef("extensionOptions");
   if (!def || !ctx.deps.settings) {
-    ctx.note(c.zhu("Settings interface is unavailable."));
+    ctx.note(c.danger("Settings interface is unavailable."));
     return;
   }
   const configured = resolveExtensionOptions(
@@ -1946,7 +1958,7 @@ async function extensionFlagSetting(
     },
   };
   const result = await changeSetting(ctx, def, next, "defaults");
-  ctx.note(result.ok ? c.soft(result.message) : c.zhu(result.message));
+  ctx.note(result.ok ? c.muted(result.message) : c.danger(result.message));
 }
 
 async function mcpSettingsCommand(
@@ -1957,7 +1969,7 @@ async function mcpSettingsCommand(
   const access = ctx.deps.mcpPolicy;
   const entries = access?.entries() ?? [];
   if (!access || !entries.length) {
-    ctx.note(c.faint("No prepared MCP servers. Configure a server, then reload resources."));
+    ctx.note(c.subtle("No prepared MCP servers. Configure a server, then reload resources."));
     return;
   }
   const match = /^(\S+)?\s*(\S+)?\s*([\s\S]*)$/.exec(arg.trim());
@@ -1991,13 +2003,13 @@ async function mcpSettingsCommand(
   if (!def) throw new Error("MCP settings accept exposure or toolExposure.");
   if (!entry.editable) {
     ctx.note(
-      c.faint("This server is owned by an extension. Update its registration in that extension."),
+      c.subtle("This server is owned by an extension. Update its registration in that extension."),
     );
     return;
   }
   if (entry.overriddenFields?.includes(def.field)) {
     ctx.note(
-      c.faint(
+      c.subtle(
         `A startup flag overrides ${def.field}. Restart without that flag to change this field.`,
       ),
     );
@@ -2032,7 +2044,7 @@ async function mcpSettingsCommand(
   await access.update(server, def.field, parsed);
   if (!ctx.active()) return;
   ctx.note(
-    c.soft(
+    c.muted(
       `MCP ${plainDisplayText(server)} · ${def.field} saved to ${plainDisplayText(entry.source)}. Tool declarations apply from the next request.`,
     ),
   );
@@ -2067,10 +2079,10 @@ async function settingsCommand(ctx: TuiContext, arg: string): Promise<void> {
   if (key && rest.length > 0) {
     const parsed = parseTyped(arg);
     if (typeof parsed === "string") {
-      ctx.note(c.zhu(parsed));
+      ctx.note(c.danger(parsed));
       return;
     }
-    ctx.note(c.soft(`· ${await setSetting(ctx, parsed.def, parsed.value)}`));
+    ctx.note(c.muted(`· ${await setSetting(ctx, parsed.def, parsed.value)}`));
     return;
   }
   const view = new SetupView({
@@ -2083,7 +2095,7 @@ async function settingsCommand(ctx: TuiContext, arg: string): Promise<void> {
     onChange: () => ctx.tui.requestRender(),
   });
   if (key && !view.focus(key)) {
-    ctx.note(c.zhu(`unknown setting ${key}`) + c.faint("  /settings lists them"));
+    ctx.note(c.danger(`unknown setting ${key}`) + c.subtle("  /settings lists them"));
     return;
   }
   ctx.dialog.open(view);
@@ -2107,7 +2119,7 @@ export async function command(
     .finally(() => {
       if (ctx.active()) ctx.persistSetup();
     })
-    .catch((err: unknown) => ctx.note(c.zhu(`✗ ${errorMessage(err)}`)));
+    .catch((err: unknown) => ctx.note(c.danger(`✗ ${errorMessage(err)}`)));
   try {
     await Promise.race([flow, opened]);
   } finally {
@@ -2128,7 +2140,7 @@ async function dispatch(
       cmd,
     )
   ) {
-    ctx.note(c.zhu(ctx.deps.readOnlyReason));
+    ctx.note(c.danger(ctx.deps.readOnlyReason));
     return;
   }
   // 自定义命令保留原始调用,供消息接纳后清理草稿;内置命令仍立即接管输入。
@@ -2136,7 +2148,7 @@ async function dispatch(
   if (entry?.kind === "extension") {
     if (!ctx.active()) return;
     if (ctx.work.busy) {
-      ctx.note(c.soft("Work is running. Wait or press Esc first; your draft is kept."));
+      ctx.note(c.muted("Work is running. Wait or press Esc first; your draft is kept."));
       return;
     }
     if (ctx.editor.getExpandedText().trim() === text.trim()) ctx.editor.setText("");
@@ -2154,7 +2166,7 @@ async function dispatch(
   }
   if (entry?.kind === "template" || entry?.kind === "skill") {
     const path = entry.kind === "template" ? entry.template.path : entry.skill.path;
-    ctx.note(c.faint(`· ${entry.kind} /${cmd}  ${path}`));
+    ctx.note(c.subtle(`· ${entry.kind} /${cmd}  ${path}`));
     await submitMessage(ctx, text, text, opts, () => expandEntry(entry, arg));
     return;
   }
@@ -2165,18 +2177,18 @@ async function dispatch(
       const [action, server, ...more] = arg.split(/\s+/).filter(Boolean);
       if (!action) ctx.note(mcpList(ctx));
       else if (more.length || !server || (action !== "login" && action !== "logout"))
-        ctx.note(c.zhu("Usage: /mcp · /mcp login SERVER · /mcp logout SERVER"));
+        ctx.note(c.danger("Usage: /mcp · /mcp login SERVER · /mcp logout SERVER"));
       else if (action === "logout")
-        ctx.note(c.soft(mcpLogout(server, loadConfig().config, ctx.cwd)));
+        ctx.note(c.muted(mcpLogout(server, loadConfig().config, ctx.cwd)));
       else {
         // 授权页地址留在正文里:浏览器打不开或在另一台机器上时可以手动复制。
         const message = await mcpLogin(server, loadConfig().config, ctx.cwd, {
           open: (url) => {
-            ctx.note(c.soft(`Open this page to sign in to ${plainDisplayText(server)}:\n${url}`));
+            ctx.note(c.muted(`Open this page to sign in to ${plainDisplayText(server)}:\n${url}`));
             openUrl(url);
           },
         });
-        if (ctx.active()) ctx.note(c.soft(message));
+        if (ctx.active()) ctx.note(c.muted(message));
       }
       break;
     }
@@ -2184,9 +2196,9 @@ async function dispatch(
       await llamaCommand(ctx, arg);
       break;
     case "reload":
-      if (arg) ctx.note(c.zhu("Usage: /reload"));
+      if (arg) ctx.note(c.danger("Usage: /reload"));
       else if (!ctx.deps.switchSession)
-        ctx.note(c.faint("Resource reload is not available in this host."));
+        ctx.note(c.subtle("Resource reload is not available in this host."));
       else await ctx.deps.switchSession({ kind: "reload" });
       break;
     case "resources":
@@ -2254,7 +2266,7 @@ async function dispatch(
       break;
     case "compact":
       if (ctx.work.busy) {
-        ctx.note(c.zhu("cannot compact while running; press Esc first"));
+        ctx.note(c.danger("cannot compact while running; press Esc first"));
         break;
       }
       await runInput(
@@ -2299,7 +2311,7 @@ async function dispatch(
           );
           if (checked.status === "accepted") return checked.value;
           if (checked.status === "vetoed")
-            ctx.note(c.soft(`Session operation vetoed by ${checked.source}.`));
+            ctx.note(c.muted(`Session operation vetoed by ${checked.source}.`));
           return undefined;
         },
         "compacting",
@@ -2313,8 +2325,8 @@ async function dispatch(
       break;
     default:
       ctx.note(
-        c.zhu(`unknown command /${cmd}`) +
-          c.faint(`  /help lists the commands · ${keyLabel("app.palette")} searches everything`),
+        c.danger(`unknown command /${cmd}`) +
+          c.subtle(`  /help lists the commands · ${keyLabel("app.palette")} searches everything`),
       );
   }
 }

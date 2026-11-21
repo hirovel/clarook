@@ -55,7 +55,7 @@ async function llamaRun(
   try {
     const done = await run;
     ctx.note(
-      c.soft(
+      c.muted(
         done
           ? `· ${plainDisplayText(model)} ${action === "load" ? "loaded · choose it with /model" : "downloaded · load it from /llama"}`
           : `· ${verb} of ${plainDisplayText(model)} cancelled`,
@@ -63,7 +63,7 @@ async function llamaRun(
     );
     return done;
   } catch (error) {
-    ctx.note(c.zhu(`✗ ${errorMessage(error)}`));
+    ctx.note(c.danger(`✗ ${errorMessage(error)}`));
     return false;
   }
 }
@@ -74,7 +74,7 @@ async function llamaPickDownload(ctx: TuiContext, query: string): Promise<string
   const hub = new HubClient();
   const found = await hub.search(query);
   if (!found.length) {
-    ctx.note(c.faint("No GGUF repositories found."));
+    ctx.note(c.subtle("No GGUF repositories found."));
     return undefined;
   }
   const repo = await choose(
@@ -86,7 +86,7 @@ async function llamaPickDownload(ctx: TuiContext, query: string): Promise<string
   const details = await hub.details(repo.row.label);
   if (details.gated)
     ctx.note(
-      c.zhu(
+      c.danger(
         `${plainDisplayText(details.id)} is gated: request access at https://huggingface.co/${plainDisplayText(details.id)}; the llama.cpp server needs HF_TOKEN in its own environment.`,
       ),
     );
@@ -107,14 +107,14 @@ export async function llamaCommand(ctx: TuiContext, arg: string): Promise<void> 
   const routers = llama?.routers() ?? [];
   if (!llama || !routers.length) {
     ctx.note(
-      c.faint(
+      c.subtle(
         "No llama.cpp router configured. Run `clarook llama connect [URL]` in a shell, then /reload.",
       ),
     );
     return;
   }
   if (ctx.work.busy) {
-    ctx.note(c.zhu("cannot manage models while running; press Esc first"));
+    ctx.note(c.danger("cannot manage models while running; press Esc first"));
     return;
   }
   let router = routers[0] as (typeof routers)[number];
@@ -133,7 +133,7 @@ export async function llamaCommand(ctx: TuiContext, arg: string): Promise<void> 
   const [sub, ...rest] = arg.split(/\s+/).filter(Boolean);
   let pendingDownload = sub === "download" || sub === "search" ? rest.join(" ") : undefined;
   if (sub && pendingDownload === undefined) {
-    ctx.note(c.zhu("Usage: /llama · /llama search QUERY · /llama download OWNER/REPO[:QUANT]"));
+    ctx.note(c.danger("Usage: /llama · /llama search QUERY · /llama download OWNER/REPO[:QUANT]"));
     return;
   }
   while (ctx.active()) {
@@ -148,7 +148,7 @@ export async function llamaCommand(ctx: TuiContext, arg: string): Promise<void> 
       // 路由器可能被别的客户端共用:每次都显示它当前报告的状态。
       const models = await client.list();
       const problems = await llama.sync(router.name);
-      for (const problem of problems) ctx.note(c.zhu(problem));
+      for (const problem of problems) ctx.note(c.danger(problem));
       const picked = await choose(
         ctx,
         title("llama.cpp", `${router.name} · ${client.serverUrl} · pick a model to load or unload`),
@@ -176,7 +176,7 @@ export async function llamaCommand(ctx: TuiContext, arg: string): Promise<void> 
       if (!model) continue;
       if (model.status.value !== "unloaded") {
         await client.unload(model.id);
-        ctx.note(c.soft(`· ${plainDisplayText(model.id)} unloaded`));
+        ctx.note(c.muted(`· ${plainDisplayText(model.id)} unloaded`));
         continue;
       }
       const others = othersLoaded(models, model.id);
@@ -197,7 +197,7 @@ export async function llamaCommand(ctx: TuiContext, arg: string): Promise<void> 
       await llamaRun(ctx, client, "load", model.id, unloadFirst);
     } catch (error) {
       // 断开后不重放被打断的操作:重试只是重新连接并刷新状态。
-      ctx.note(c.zhu(`✗ ${errorMessage(error)}`));
+      ctx.note(c.danger(`✗ ${errorMessage(error)}`));
       const retry = await choose(ctx, title("llama.cpp", "the router did not answer"), [
         { label: "Retry", note: "reconnect and refresh the model state" },
         { label: "Close" },

@@ -105,7 +105,7 @@ export function compactionRow(
     parts.push(`cleared ${rec.cleared.length} tool results (${fmtTok(rec.clearedTokens)} tok)`);
   }
   const body = `${`#${rec.n}`.padEnd(4)} ${visibleSourceText(clock(e.at))}  ${visibleSourceText(e.strategy ?? "unnamed strategy")}  ${parts.join("  ")}`;
-  return `${selected ? selectedText(G.cursor) : " "} ${selected ? selectedText(body) : c.soft(body)}`;
+  return `${selected ? selectedText(G.cursor) : " "} ${selected ? selectedText(body) : c.muted(body)}`;
 }
 
 /** 两处压缩阅读共用有效消息的显示;控制字符可见,不交给终端执行。 */
@@ -113,19 +113,19 @@ export function compactionSourceLines(sources: readonly CompactionSource[]): str
   const lines: string[] = [];
   for (const { event, message, stages } of sources) {
     lines.push(
-      `${c.ink(`#${event}`)} ${c.ink(visibleSourceText(roleLabel(message)))}  ${c.soft(`${messageTokens(message)} tok`)}${stages.length ? c.faint(` · ${stages.join(" → ")}`) : ""}`,
+      `${c.text(`#${event}`)} ${c.text(visibleSourceText(roleLabel(message)))}  ${c.muted(`${messageTokens(message)} tok`)}${stages.length ? c.subtle(` · ${stages.join(" → ")}`) : ""}`,
     );
     if (message.role === "assistant" && message.reasoning)
-      lines.push(...indent(visibleSourceText(message.reasoning)).map((l) => c.faint(c.italic(l))));
+      lines.push(...indent(visibleSourceText(message.reasoning)).map((l) => c.subtle(c.italic(l))));
     lines.push(
       ...indent(visibleSourceText(contentText(message.content, { images: true }))).map((l) =>
-        c.ink(l),
+        c.text(l),
       ),
     );
     if (message.role === "assistant")
       for (const call of message.toolCalls)
         lines.push(
-          c.soft(
+          c.muted(
             `    » ${visibleSourceText(call.name)} ${visibleSourceText(JSON.stringify(call.args))}`,
           ),
         );
@@ -144,7 +144,7 @@ export function compactionLines(
   switch (section) {
     case 1: {
       const row = (k: string, v: string) =>
-        `${c.soft(k.padEnd(12))} ${c.ink(visibleSourceText(v))}`;
+        `${c.muted(k.padEnd(12))} ${c.text(visibleSourceText(v))}`;
       const lines = [row("time", e.at), row("strategy", e.strategy ?? "unnamed")];
       if (e.native) {
         lines.push(
@@ -186,15 +186,15 @@ export function compactionLines(
         const max = Math.max(rec.coveredTokens, rec.summaryTokens, 1);
         const bar = (n: number) => "█".repeat(Math.max(1, Math.round((n / max) * 30))).padEnd(30);
         lines.push(
-          `${c.soft("original")} ${c.faint(bar(rec.coveredTokens))} ${c.faint(`${rec.coveredTokens} tok`)}`,
+          `${c.muted("original")} ${c.subtle(bar(rec.coveredTokens))} ${c.subtle(`${rec.coveredTokens} tok`)}`,
         );
         lines.push(
-          `${c.soft("summary ")} ${c.faint(bar(rec.summaryTokens))} ${c.faint(`${rec.summaryTokens} tok`)}`,
+          `${c.muted("summary ")} ${c.subtle(bar(rec.summaryTokens))} ${c.subtle(`${rec.summaryTokens} tok`)}`,
         );
         lines.push("");
       }
       lines.push(
-        c.faint(
+        c.subtle(
           "Section 2 is context before this compaction, 3 replacement, 4 results before clearing. Pipeline stages can change the summary request; inspect that request separately. Raw originals remain in Events.",
         ),
       );
@@ -203,27 +203,27 @@ export function compactionLines(
     case 2: {
       if (rec.covered.length === 0 && !rec.priorNative)
         return [
-          c.faint(
+          c.subtle(
             e.summary === undefined && !e.native
               ? "This compaction has no summary (clear only)."
               : "No effective messages in this covered range.",
           ),
         ];
       const lines = [
-        c.faint(
+        c.subtle(
           `Context before this compaction: ${rec.covered.length} effective messages replaced, ${rec.coveredTokens} text tok.`,
         ),
-        c.faint(
+        c.subtle(
           "Pipeline stages can change the summary request; inspect that request separately. Raw originals remain in Events.",
         ),
         "",
       ];
       if (rec.priorNative)
         lines.push(
-          c.jin("Previous native window (complete input items)"),
+          c.notice("Previous native window (complete input items)"),
           ...JSON.stringify(rec.priorNative, null, 2)
             .split("\n")
-            .map((line) => c.ink(visibleSourceText(line))),
+            .map((line) => c.text(visibleSourceText(line))),
           "",
         );
       lines.push(...compactionSourceLines(rec.covered));
@@ -232,25 +232,27 @@ export function compactionLines(
     case 3: {
       if (e.native)
         return [
-          c.jin("Native replacement window · size unknown; complete output is replayed unchanged."),
+          c.notice(
+            "Native replacement window · size unknown; complete output is replayed unchanged.",
+          ),
           "",
           ...JSON.stringify(e.native, null, 2)
             .split("\n")
-            .map((line) => c.ink(visibleSourceText(line))),
+            .map((line) => c.text(visibleSourceText(line))),
         ];
-      if (e.summary === undefined) return [c.faint("This compaction has no summary.")];
+      if (e.summary === undefined) return [c.subtle("This compaction has no summary.")];
       return [
-        c.faint(
+        c.subtle(
           `Summary, ${rec.summaryTokens} tok; enters every later request as one user message.`,
         ),
         "",
-        ...indent(visibleSourceText(e.summary), "").map((l) => c.ink(l)),
+        ...indent(visibleSourceText(e.summary), "").map((l) => c.text(l)),
       ];
     }
     case 4: {
-      if (rec.cleared.length === 0) return [c.faint("This compaction cleared no tool results.")];
+      if (rec.cleared.length === 0) return [c.subtle("This compaction cleared no tool results.")];
       const lines = [
-        c.faint(
+        c.subtle(
           `The ${rec.cleared.length} effective tool results before clearing, ${rec.clearedTokens} text tok. Raw originals remain in Events.`,
         ),
         "",

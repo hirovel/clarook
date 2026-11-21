@@ -117,20 +117,20 @@ export class Palette implements Component {
     const visible = rows.slice(start, start + page);
     const labelWidth = Math.max(0, ...visible.map((row) => visibleWidth(row.label)));
     return [
-      line(c.bold(c.ink(this.options.heading ?? "Command palette"))),
-      line(`  ${c.zhu("›")} ${c.ink(this.query)}${c.faint("▏")}`),
+      line(c.bold(c.text(this.options.heading ?? "Command palette"))),
+      line(`  ${c.danger("›")} ${c.text(this.query)}${c.subtle("▏")}`),
       ...visible.map((r, offset) => {
         const i = start + offset;
         const cursor = i === this.index ? selectedText(G.cursor) : " ";
         const label = r.label + " ".repeat(Math.max(0, labelWidth - visibleWidth(r.label)));
-        const text = i === this.index ? selectedText(label) : c.ink(label);
+        const text = i === this.index ? selectedText(label) : c.text(label);
         return line(
-          `  ${cursor} ${text}  ${c.faint(KIND_TAG[r.kind])}${r.note ? `  ${c.faint(r.note.replace(/\s+/g, " "))}` : ""}`,
+          `  ${cursor} ${text}  ${c.subtle(KIND_TAG[r.kind])}${r.note ? `  ${c.subtle(r.note.replace(/\s+/g, " "))}` : ""}`,
         );
       }),
-      ...(rows.length === 0 ? [line(c.faint(`  ${this.emptyMessage}`))] : []),
+      ...(rows.length === 0 ? [line(c.subtle(`  ${this.emptyMessage}`))] : []),
       line(
-        c.faint(
+        c.subtle(
           `Selected ${rows.length ? this.index + 1 : 0}/${rows.length}${this.query ? ` · ${this.items.length} total` : ""}`,
         ),
       ),
@@ -138,9 +138,9 @@ export class Palette implements Component {
       ...details
         .slice(this.detailOffset, this.detailOffset + this.detailPage)
         .map((part) => ` ${part}`),
-      ...hints.map((part) => ` ${c.faint(part)}`),
+      ...hints.map((part) => ` ${c.subtle(part)}`),
       line(
-        c.faint(
+        c.subtle(
           `PgUp/PgDn details · ${Math.min(this.detailOffset + this.detailPage, this.detailTotal)}/${this.detailTotal}`,
         ),
       ),

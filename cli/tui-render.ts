@@ -132,7 +132,7 @@ export class ReplyMarkdown implements Component {
   ) {
     this.source = plainDisplayText(transform(text));
     this.md = new Markdown(this.source, 0, 0, markdownTheme, {
-      color: c.ink,
+      color: c.text,
     });
   }
 
@@ -177,7 +177,7 @@ export function toggleFold(ctx: TuiContext): void {
       ? `; sub-agents: ${v.childMode === "tail" ? "tail" : v.childMode === "all" ? "all" : "progress only"}`
       : "";
   ctx.note(
-    c.faint(
+    c.subtle(
       `· tool results ${v.foldResults ? `folded (${keyLabel("app.tools.expand")} to unfold)` : "unfolded"}${kids}`,
     ),
   );
@@ -189,7 +189,7 @@ export function toggleReasoning(ctx: TuiContext): void {
   for (const r of v.reasoningNodes) r.node.setText(ctx.renderReasoning(r.text, r.kind));
   if (v.reasoningView) v.reasoningView.setText(ctx.renderReasoning(v.reasoningBuffer));
   ctx.note(
-    c.faint(
+    c.subtle(
       v.showReasoning
         ? "· thinking expanded"
         : `· thinking collapsed to one line (${keyLabel("app.thinking.toggle")})`,
@@ -209,7 +209,7 @@ function flushStream(ctx: TuiContext): void {
   if (v.reasoningView) v.reasoningView.setText(ctx.renderReasoning(v.reasoningBuffer));
   for (const tool of v.toolStreams.values()) {
     tool.node.setText(
-      c.faint(
+      c.subtle(
         `· generating ${plainDisplayText(tool.name || "tool")} · ${tool.bytes} bytes received`,
       ),
     );
@@ -389,18 +389,18 @@ export class ChildView {
       }
     }
     const head = this.running
-      ? `${c.zhu("●")} ${c.soft(`${who} · ${status} · ${stats}`)}`
+      ? `${c.danger("●")} ${c.muted(`${who} · ${status} · ${stats}`)}`
       : status === "completed"
-        ? `${c.soft(G.ok)} ${c.soft(`${who} · done · ${stats}`)}`
+        ? `${c.muted(G.ok)} ${c.muted(`${who} · done · ${stats}`)}`
         : status === "stopped"
-          ? `${c.soft(G.note)} ${c.soft(`${who} · stopped (${plainDisplayText(this.info.state.reason ?? "termination policy")})${original ? " · resumable" : ""} · ${stats}`)}`
-          : `${c.zhu("✗")} ${c.soft(`${who} · ${status} · ${stats}`)}`;
+          ? `${c.muted(G.note)} ${c.muted(`${who} · stopped (${plainDisplayText(this.info.state.reason ?? "termination policy")})${original ? " · resumable" : ""} · ${stats}`)}`
+          : `${c.danger("✗")} ${c.muted(`${who} · ${status} · ${stats}`)}`;
     this.progress.setText(guide() + head);
     let body: string;
     if (mode === "progress" || (!this.running && mode !== "all")) {
       body =
         guide() +
-        c.faint(
+        c.subtle(
           `sub-session ${this.lines.length} lines · ${keyLabel("app.tools.expand")} to expand`,
         );
     } else if (mode === "all") {
@@ -426,27 +426,29 @@ export class ChildView {
         : [`Original constraints: unrecorded or invalid. ${unavailable}`];
       // 只读首次身份;不从fork祖先或当前父设置推测,终端协议不进入元数据行。
       body = [
-        ...details.map((line) => guide() + c.faint(plainDisplayText(line).replace(/[\n\t]/g, " "))),
+        ...details.map(
+          (line) => guide() + c.subtle(plainDisplayText(line).replace(/[\n\t]/g, " ")),
+        ),
         guide() +
-          c.faint(
+          c.subtle(
             `Scope names can be customized. ${keyLabel("app.inspector")} inspects actual requests; select this sub-session.`,
           ),
-        this.lines.length > 0 ? this.lines.join("\n") : guide() + c.faint("(no output yet)"),
+        this.lines.length > 0 ? this.lines.join("\n") : guide() + c.subtle("(no output yet)"),
       ].join("\n");
       if (this.info.log.path)
-        body += `\n${guide()}${c.faint(`Log: ${plainDisplayText(this.info.log.path)}`)}`;
+        body += `\n${guide()}${c.subtle(`Log: ${plainDisplayText(this.info.log.path)}`)}`;
     } else {
       const tail = this.lines.slice(-CHILD_TAIL);
       const more =
         this.lines.length > CHILD_TAIL
           ? [
               guide() +
-                c.faint(
+                c.subtle(
                   `… ${this.lines.length} lines in the sub-session · ${keyLabel("app.tools.expand")} for all`,
                 ),
             ]
           : [];
-      body = [...tail, ...more].join("\n") || guide() + c.faint("(no output yet)");
+      body = [...tail, ...more].join("\n") || guide() + c.subtle("(no output yet)");
     }
     this.body.setText(body);
     this.ctx.tui.requestRender();
@@ -471,10 +473,10 @@ export function childEventLines(
 ): string[] {
   switch (e.type) {
     case "session/directory":
-      return [c.soft(`· Session directory: ${plainDisplayText(e.cwd)}`)];
+      return [c.muted(`· Session directory: ${plainDisplayText(e.cwd)}`)];
     case "user/message":
       return [
-        `${c.zhu(G.you)} ${c.ink(plainDisplayText([e.text, imageSummary(e.images)].filter(Boolean).join("\n")))}`,
+        `${c.accent(G.you)} ${c.text(plainDisplayText([e.text, imageSummary(e.images)].filter(Boolean).join("\n")))}`,
       ];
     case "assistant/message": {
       const lines: string[] = [];
@@ -483,33 +485,34 @@ export function childEventLines(
           ...plainDisplayText(e.reasoning)
             .trim()
             .split("\n")
-            .map((l) => c.faint(c.italic(l))),
+            .map((l) => c.subtle(c.italic(l))),
         );
       if (e.text)
         lines.push(
           ...plainDisplayText(e.text)
             .trim()
             .split("\n")
-            .map((l) => c.ink(l)),
+            .map((l) => c.text(l)),
         );
       for (const tc of e.toolCalls) {
         lines.push(callLine(tc.name, formatArgs(tc.args, { cwd })));
       }
-      if (e.stopReason === "aborted") lines.push(c.faint("— interrupted —"));
+      if (e.stopReason === "aborted") lines.push(c.subtle("— interrupted —"));
       return lines;
     }
     case "tool/call":
       return [
-        c.faint("  ↳ ") +
+        c.subtle("  ↳ ") +
           callLine(e.call.name, formatArgs(e.call.args, { cwd })) +
-          c.faint(" · nested"),
+          c.subtle(" · nested"),
       ];
     case "tool/arguments": {
       const line = preparedLine(events ?? [], e, cwd);
       return line ? [line] : [];
     }
     case "tool/result": {
-      const mark = e.outcome === "unknown" ? c.jin("?") : e.isError ? c.zhu(G.err) : c.soft(G.ok);
+      const mark =
+        e.outcome === "unknown" ? c.notice("?") : e.isError ? c.danger(G.err) : c.muted(G.ok);
       const body = plainDisplayText(contentText(e.content, { images: true }))
         .trim()
         .split("\n");
@@ -518,35 +521,35 @@ export function childEventLines(
         ...(e.durationMs !== undefined ? [fmtMs(e.durationMs)] : []),
       ];
       return [
-        `${mark} ${c.soft(plainDisplayText(e.name))}${meta.length ? c.faint(`  ${meta.join(" · ")}`) : ""}`,
-        ...body.map((l) => (e.isError ? c.soft(`  ${l}`) : c.faint(`  ${l}`))),
+        `${mark} ${c.muted(plainDisplayText(e.name))}${meta.length ? c.subtle(`  ${meta.join(" · ")}`) : ""}`,
+        ...body.map((l) => (e.isError ? c.muted(`  ${l}`) : c.subtle(`  ${l}`))),
       ];
     }
     case "user/shell":
       return [
-        c.soft(`User shell · ${shellScope(e.excludeFromContext)} · ${e.status}`),
-        c.soft(plainDisplayText(e.command)),
+        c.muted(`User shell · ${shellScope(e.excludeFromContext)} · ${e.status}`),
+        c.muted(plainDisplayText(e.command)),
         ...plainDisplayText(contentText(e.content, { images: true }))
           .trim()
           .split("\n")
-          .map((line) => c.faint(`  ${line}`)),
+          .map((line) => c.subtle(`  ${line}`)),
       ];
     case "retry":
       return [
-        c.faint(
+        c.subtle(
           `· retry ${e.attempt}: ${e.status ?? ""} ${plainDisplayText(e.error).split("\n")[0]}`,
         ),
       ];
     case "request/error":
-      return [c.zhu(`✗ request failed: ${plainDisplayText(e.error).split("\n")[0]}`)];
+      return [c.danger(`✗ request failed: ${plainDisplayText(e.error).split("\n")[0]}`)];
     case "compaction":
-      return [c.jin(`≈ compacted${e.strategy ? ` (${plainDisplayText(e.strategy)})` : ""}`)];
+      return [c.notice(`≈ compacted${e.strategy ? ` (${plainDisplayText(e.strategy)})` : ""}`)];
     case "context/branch":
       return [
-        c.soft("· Conversation branch summary"),
+        c.muted("· Conversation branch summary"),
         ...plainDisplayText(e.summary)
           .split("\n")
-          .map((line) => c.soft(line)),
+          .map((line) => c.muted(line)),
       ];
     default:
       return [];
@@ -567,7 +570,7 @@ function preparedLine(
         ? owner.call
         : undefined;
   if (!call || JSON.stringify(call.args) === JSON.stringify(e.args)) return undefined;
-  return c.faint(
+  return c.subtle(
     `· prepared ${plainDisplayText(e.name)} ${formatArgs(e.args, { cwd })} · execution not implied`,
   );
 }
@@ -582,7 +585,7 @@ function addImages(ctx: TuiContext, images: readonly ImageInput[] | undefined): 
       new Image(
         image.data,
         image.mimeType,
-        { fallbackColor: c.faint },
+        { fallbackColor: c.subtle },
         {
           maxWidthCells: ctx.deps.imageWidthCells ?? 60,
           ...(image.name && { filename: image.name }),
@@ -708,7 +711,7 @@ function renderAssistant(
                 : detail
                   ? detail.split("\n")
                   : [])),
-            ...(body.failed ? [c.faint(TOOL_DISPLAY_FALLBACK)] : []),
+            ...(body.failed ? [c.subtle(TOOL_DISPLAY_FALLBACK)] : []),
           ]
             .map((line) => CONTENT + line)
             .join("\n");
@@ -725,10 +728,10 @@ function renderAssistant(
       transcript.addChild(slot);
     }
   }
-  if (e.stopReason === "aborted") ctx.note(c.faint("— interrupted —"));
+  if (e.stopReason === "aborted") ctx.note(c.subtle("— interrupted —"));
   if (e.stopReason === "length")
     ctx.note(
-      c.zhu(
+      c.danger(
         e.toolCalls.length > 0
           ? "· output truncated; tool calls were not executed; the model receives an error for each call"
           : "· response incomplete; output or context limit reached; stopped without automatic continuation",
@@ -826,7 +829,7 @@ function addResult(
             (ctx.view.foldResults && resultView(ctx.view.results, rec.name) !== "all"
               ? collapsedBody
               : undefined),
-        ) + (body.failed ? `\n${CONTENT}${c.faint(TOOL_DISPLAY_FALLBACK)}` : "")
+        ) + (body.failed ? `\n${CONTENT}${c.subtle(TOOL_DISPLAY_FALLBACK)}` : "")
       );
     },
     { truncate: true },
@@ -922,7 +925,7 @@ function renderRequestError(
   if (ctx.view.streaming || ctx.view.reasoningView) {
     finishStream(ctx, { text: ctx.view.streamBuffer, reasoning: ctx.view.reasoningBuffer });
     ctx.transcript.addChild(
-      new Block(c.jin("· Partial response · not added to model context · /inspect raw")),
+      new Block(c.notice("· Partial response · not added to model context · /inspect raw")),
     );
   }
   const { req, log } = ctx;
@@ -949,7 +952,7 @@ function renderCompaction(ctx: TuiContext, e: Extract<AgentEvent, { type: "compa
     : "";
   const who = e.strategy ? ` (${plainDisplayText(e.strategy)})` : "";
   ctx.note(
-    `${c.jin(`≈ compacted${who}: ${parts.join(", ")}`)}${c.faint(`${cost}  /compactions to compare input and replacement`)}`,
+    `${c.notice(`≈ compacted${who}: ${parts.join(", ")}`)}${c.subtle(`${cost}  /compactions to compare input and replacement`)}`,
   );
 }
 
@@ -1023,7 +1026,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       const price = ctx.priceFor(e.model);
       const cost = e.usage && price ? ` · ${fmtCost(costOf(e.usage, price))}` : "";
       ctx.transcript.addChild(
-        new Block(c.faint(`· cache warmed${e.note ? ` (${e.note})` : ""}${cost}`)),
+        new Block(c.subtle(`· cache warmed${e.note ? ` (${e.note})` : ""}${cost}`)),
       );
       break;
     }
@@ -1031,7 +1034,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       ctx.updateHeader();
       break;
     case "session/directory":
-      ctx.note(c.soft(`· Session directory: ${plainDisplayText(e.cwd)}`));
+      ctx.note(c.muted(`· Session directory: ${plainDisplayText(e.cwd)}`));
       break;
     case "user/message":
       renderUser(ctx, [e.text, imageSummary(e.images)].filter(Boolean).join("\n"));
@@ -1041,7 +1044,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       if (!e.display) break;
       const renderer = ctx.deps.messageRenderers?.[e.customType];
       const fallback = () => [
-        c.soft(plainDisplayText(e.customType)),
+        c.muted(plainDisplayText(e.customType)),
         ...[e.text, imageSummary(e.images)]
           .filter(Boolean)
           .join("\n")
@@ -1054,7 +1057,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
     }
     case "task/report":
       ctx.transcript = ctx.root;
-      ctx.note(c.soft(`Background result · ${plainDisplayText(e.id)} · ${e.status}`));
+      ctx.note(c.muted(`Background result · ${plainDisplayText(e.id)} · ${e.status}`));
       addResult(ctx, {
         name: "Background report",
         content: e.text,
@@ -1078,9 +1081,9 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
     case "tool/call": {
       ctx.transcript.addChild(
         new Block(
-          c.faint("  ↳ ") +
+          c.subtle("  ↳ ") +
             callLine(e.call.name, formatArgs(e.call.args, { cwd })) +
-            c.faint(` · nested · ${keyLabel("app.tools.expand")} output`),
+            c.subtle(` · nested · ${keyLabel("app.tools.expand")} output`),
         ),
       );
       break;
@@ -1088,7 +1091,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
     case "model/operation":
       ctx.transcript.addChild(
         new Block(
-          c.faint(
+          c.subtle(
             `  ↳ ${modelOperationLabel(e.operation)} · ${plainDisplayText(`${e.provider}/${e.model}`)}`,
           ),
         ),
@@ -1099,10 +1102,14 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       const request = ctx.log.events[e.request];
       if (request?.type !== "model/operation") break;
       const mark =
-        e.status === "unknown" ? c.jin("?") : e.status === "error" ? c.zhu(G.err) : c.soft(G.ok);
+        e.status === "unknown"
+          ? c.notice("?")
+          : e.status === "error"
+            ? c.danger(G.err)
+            : c.muted(G.ok);
       ctx.transcript.addChild(
         new Block(
-          `  ${mark} ${c.soft(`${modelOperationLabel(request.operation)} ${e.status} · ${plainDisplayText(request.model)}`)}${e.durationMs === undefined ? "" : c.faint(` · ${fmtMs(e.durationMs)}`)}`,
+          `  ${mark} ${c.muted(`${modelOperationLabel(request.operation)} ${e.status} · ${plainDisplayText(request.model)}`)}${e.durationMs === undefined ? "" : c.subtle(` · ${fmtMs(e.durationMs)}`)}`,
         ),
       );
       ctx.tui.requestRender();
@@ -1122,7 +1129,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
     case "retry":
       ctx.transcript.addChild(
         new Block(
-          c.faint(
+          c.subtle(
             `· retry ${e.attempt}: ${e.status ?? ""} ${plainDisplayText(e.error).split("\n")[0]}, next attempt in ${fmtMs(e.delayMs)}`,
           ),
         ),
@@ -1131,24 +1138,24 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       break;
     case "decision":
       if (e.slot === "termination")
-        ctx.note(c.soft(`· stopped · ${plainDisplayText(e.reason)} · send to continue`));
+        ctx.note(c.muted(`· stopped · ${plainDisplayText(e.reason)} · send to continue`));
       if (e.slot === "steering")
-        ctx.note(c.faint(`· steering: injected ${e.injected} (${e.boundary} boundary)`));
+        ctx.note(c.subtle(`· steering: injected ${e.injected} (${e.boundary} boundary)`));
       if (e.slot === "execution")
         ctx.note(
-          c.faint(
+          c.subtle(
             `· parallel: ${e.parallel} calls at once: ${plainDisplayText(e.tools.join(", "))}`,
           ),
         );
       if (e.slot === "plan")
         ctx.note(
-          c.faint(
+          c.subtle(
             `· plan restated ${e.reason === "compacted" ? "after compaction" : `after ${e.steps} steps without an update`}`,
           ),
         );
-      if (e.slot === "facts") ctx.note(c.faint(`· ${e.note} changed; told the model`));
+      if (e.slot === "facts") ctx.note(c.subtle(`· ${e.note} changed; told the model`));
       if (e.slot === "compaction")
-        ctx.note(c.jin(`· ${plainDisplayText(compactionDecisionText(e))}`));
+        ctx.note(c.notice(`· ${plainDisplayText(compactionDecisionText(e))}`));
       break;
     case "request/error":
       renderRequestError(ctx, e);
@@ -1158,9 +1165,9 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       break;
     case "context/edit":
       ctx.note(
-        c.soft(
+        c.muted(
           `· edited event #${e.target}.${e.field}${e.field === "content" && e.block !== undefined ? `[${e.block}]` : ""} (${(e.field === "system" ? systemText(e.value) : e.value).length} chars)`,
-        ) + c.faint(`\n  original kept · ${keyLabel("app.context")} current context`),
+        ) + c.subtle(`\n  original kept · ${keyLabel("app.context")} current context`),
       );
       break;
     case "context/drop": {
@@ -1170,28 +1177,28 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
           ? ` with its ${target.toolCalls.length} tool results`
           : "";
       ctx.note(
-        c.soft(`· dropped event #${e.target}${results}`) +
-          c.faint(`\n  original kept · ${keyLabel("app.context")} current context`),
+        c.muted(`· dropped event #${e.target}${results}`) +
+          c.subtle(`\n  original kept · ${keyLabel("app.context")} current context`),
       );
       break;
     }
     case "context/select":
-      ctx.note(c.soft(`· history selected after #${e.target}`));
+      ctx.note(c.muted(`· history selected after #${e.target}`));
       break;
     case "context/branch":
       finishStream(ctx, { text: "", reasoning: "" });
-      ctx.note(c.soft("· Conversation branch summary · route selected"));
+      ctx.note(c.muted("· Conversation branch summary · route selected"));
       renderUser(ctx, e.summary);
       break;
     case "session/model":
-      ctx.note(c.soft(`· model switched to ${e.model}`));
+      ctx.note(c.muted(`· model switched to ${e.model}`));
       break;
     case "session/slot":
       // 配置由宿主恢复,切换由命令应用;回放历史不能覆盖当前选定的组合。
       break;
     case "session/recovered":
       ctx.note(
-        c.soft(
+        c.muted(
           `· recovered: dropped ${e.droppedBytes} bytes of a half-written line at the end of the log (the process died mid-write)`,
         ),
       );
@@ -1228,14 +1235,14 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       break;
     case "session/exit":
       ctx.note(
-        c.jin(
+        c.notice(
           `· force exit requested while ${e.phase === "cleanup" ? "releasing resources" : "stopping work"}. External work may continue.`,
         ),
       );
       break;
     case "tool/unresolved":
       ctx.note(
-        c.jin(
+        c.notice(
           `· ${plainDisplayText(e.name)}: result unknown. Nothing was restarted. /session recovery shows details.`,
         ),
       );

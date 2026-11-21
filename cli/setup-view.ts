@@ -855,18 +855,18 @@ export class SetupView implements Component {
   ): string[] {
     if (strategy === "native")
       return [
-        c.faint("Text summary templates are not used by native compaction."),
-        c.soft(
+        c.subtle("Text summary templates are not used by native compaction."),
+        c.muted(
           "The standalone /responses/compact endpoint returns the complete next window; preservation and summary output limits do not trim it.",
         ),
       ];
     const template = Object.hasOwn(SUMMARY_TEMPLATES, value)
       ? SUMMARY_TEMPLATES[value as keyof typeof SUMMARY_TEMPLATES]
       : undefined;
-    const lines = (text: string) => text.split("\n").map((line) => c.soft(line));
+    const lines = (text: string) => text.split("\n").map((line) => c.muted(line));
     const system =
       strategy === "summary"
-        ? ["", c.bold(c.ink("Summarizer system instruction")), ...lines(CHECKPOINT_PROMPTS.system)]
+        ? ["", c.bold(c.text("Summarizer system instruction")), ...lines(CHECKPOINT_PROMPTS.system)]
         : [];
     if (strategy === "summary" && value === "checkpoint")
       return [
@@ -877,12 +877,12 @@ export class SetupView implements Component {
             ["Update previous checkpoint", CHECKPOINT_PROMPTS.update],
             ["Earlier part of the active turn", CHECKPOINT_PROMPTS.turnPrefix],
           ] as const
-        ).flatMap(([title, text]) => ["", c.bold(c.ink(title)), ...lines(text)]),
+        ).flatMap(([title, text]) => ["", c.bold(c.text(title)), ...lines(text)]),
         "",
-        c.soft(
+        c.muted(
           "History and the active-turn prefix are summarized separately, using at most two requests.",
         ),
-        c.soft(
+        c.muted(
           "A custom template replaces each user instruction above, with the same system instruction.",
         ),
       ];
@@ -890,20 +890,20 @@ export class SetupView implements Component {
       return [
         ...system,
         "",
-        c.bold(c.ink("Prompt sent to summarizer")),
+        c.bold(c.text("Prompt sent to summarizer")),
         ...lines(template.instructions),
         "",
-        c.bold(c.ink("Summary format (model instructions)")),
-        ...(template.format ? lines(template.format) : [c.soft("No fixed headings.")]),
+        c.bold(c.text("Summary format (model instructions)")),
+        ...(template.format ? lines(template.format) : [c.muted("No fixed headings.")]),
       ];
     return [
       ...system,
       "",
-      c.bold(c.ink("Prompt sent to summarizer")),
-      c.faint(`File: ${value}`),
-      c.faint("Current file preview; reapply the setting to load file changes."),
+      c.bold(c.text("Prompt sent to summarizer")),
+      c.subtle(`File: ${value}`),
+      c.subtle("Current file preview; reapply the setting to load file changes."),
       ...(fileText === undefined
-        ? [c.soft("Open Details to read the complete file. Loading does not call the model.")]
+        ? [c.muted("Open Details to read the complete file. Loading does not call the model.")]
         : lines(fileText)),
     ];
   }
@@ -917,46 +917,46 @@ export class SetupView implements Component {
       const reference = COMPACTION_REFERENCES[index];
       if (!reference) return [];
       return [
-        c.bold(c.ink(reference.label)),
-        c.jin(reference.summary),
+        c.bold(c.text(reference.label)),
+        c.notice(reference.summary),
         "",
         ...Object.entries(reference.values).map(([key, value]) => {
           const def = settingDef(key);
-          return c.soft(
+          return c.muted(
             `${def ? setupGuide(def).title : key}: ${def ? setupValue(def, value) : String(value)}`,
           );
         }),
         "",
-        c.jin(
+        c.notice(
           this.scope === "defaults"
             ? "Applies to saved defaults only; current session stays unchanged."
             : "Applies while idle, to the next compaction check. No request sent.",
         ),
-        c.soft("You can change each part afterwards. Original history stays available."),
+        c.muted("You can change each part afterwards. Original history stays available."),
         ...this.templateDetail(
           reference.values.compactionPrompt,
           undefined,
           reference.values.compaction,
         ),
         "",
-        c.bold(c.ink("Reference and differences")),
-        ...(reference.source ? [c.faint(reference.source)] : []),
-        ...reference.differences.map((line) => c.soft(line)),
+        c.bold(c.text("Reference and differences")),
+        ...(reference.source ? [c.subtle(reference.source)] : []),
+        ...reference.differences.map((line) => c.muted(line)),
       ];
     }
     const def = "def" in m ? m.def : row?.def;
     if (row?.target === "mcp-server")
       return [
-        c.bold(c.ink(row.title)),
+        c.bold(c.text(row.title)),
         "",
-        c.soft(row.note ?? ""),
+        c.muted(row.note ?? ""),
         "",
-        c.jin("Saved to the original server source, separately from defaults."),
-        c.soft(
+        c.notice("Saved to the original server source, separately from defaults."),
+        c.muted(
           "Project changes require review before activation. Extension-owned declarations and startup-flag overrides are read only.",
         ),
         "",
-        c.faint(
+        c.subtle(
           "Enter opens the source-aware MCP editor. Declarations apply from the next request.",
         ),
       ];
@@ -985,7 +985,7 @@ export class SetupView implements Component {
       const statusPreview =
         def.key === "statusStyle" || def.key === "statusWidgets"
           ? [
-              c.bold(c.jin("Live preview")),
+              c.bold(c.notice("Live preview")),
               ...ctx.status.render(previewWidth, {
                 style: (def.key === "statusStyle" && choice
                   ? choice.value
@@ -1000,7 +1000,7 @@ export class SetupView implements Component {
                   this.scope,
                 ) as string[],
               }),
-              c.faint("─".repeat(Math.max(0, Math.min(30, previewWidth - 2)))),
+              c.subtle("─".repeat(Math.max(0, Math.min(30, previewWidth - 2)))),
             ]
           : [];
       const valueText = (value: unknown) => {
@@ -1009,8 +1009,8 @@ export class SetupView implements Component {
         return compact || label === raw ? label : `${label} (${raw})`;
       };
       const state = [
-        c.soft(`Current: ${valueText(current)}`),
-        c.soft(`Saved default: ${valueText(saved)}`),
+        c.muted(`Current: ${valueText(current)}`),
+        c.muted(`Saved default: ${valueText(saved)}`),
       ];
       const skillPlacement = !def.key.startsWith("prompt.skills.")
         ? []
@@ -1037,16 +1037,16 @@ export class SetupView implements Component {
       return [
         ...(choice
           ? [
-              c.bold(c.jin("Highlighted choice")),
-              c.ink(choice.label),
-              c.soft(choice.note ?? guide.effect),
+              c.bold(c.notice("Highlighted choice")),
+              c.text(choice.label),
+              c.muted(choice.note ?? guide.effect),
             ]
           : member
-            ? [c.bold(c.jin("Highlighted item")), c.ink(member)]
-            : [c.bold(c.ink(guide.title))]),
+            ? [c.bold(c.notice("Highlighted item")), c.text(member)]
+            : [c.bold(c.text(guide.title))]),
         ...(!choice && !member ? state : []),
-        ...skillPlacement.map((line) => c.jin(line)),
-        ...(memberNote ? [c.soft(memberNote)] : []),
+        ...skillPlacement.map((line) => c.notice(line)),
+        ...(memberNote ? [c.muted(memberNote)] : []),
         ...statusPreview,
         ...(def.key === "compactionPrompt"
           ? this.templateDetail(
@@ -1054,24 +1054,24 @@ export class SetupView implements Component {
               m.kind === "info" ? m.promptText : undefined,
             )
           : []),
-        c.jin(`Applies: ${settingTiming(ctx, def, this.scope)}`),
-        ...(choice || member ? [c.faint("── Current state ──"), ...state] : []),
+        c.notice(`Applies: ${settingTiming(ctx, def, this.scope)}`),
+        ...(choice || member ? [c.subtle("── Current state ──"), ...state] : []),
         ...(!compact
           ? [
               "",
-              c.faint(`Current value: ${sourceOf(ctx, def, current)}`),
-              c.faint(`Key: ${def.key}`),
+              c.subtle(`Current value: ${sourceOf(ctx, def, current)}`),
+              c.subtle(`Key: ${def.key}`),
               "",
-              c.bold(c.ink("Effect & tradeoff")),
-              c.soft(guide.effect),
+              c.bold(c.text("Effect & tradeoff")),
+              c.muted(guide.effect),
               "",
-              c.soft(`Recommended: ${setupValue(def, def.builtin)}`),
-              c.faint(guide.reason),
-              ...(guide.example ? ["", c.bold(c.ink("Example")), c.soft(guide.example)] : []),
+              c.muted(`Recommended: ${setupValue(def, def.builtin)}`),
+              c.subtle(guide.reason),
+              ...(guide.example ? ["", c.bold(c.text("Example")), c.muted(guide.example)] : []),
             ]
           : choice
             ? []
-            : ["", c.soft(guide.effect)]),
+            : ["", c.muted(guide.effect)]),
       ];
     }
     if (
@@ -1080,13 +1080,13 @@ export class SetupView implements Component {
       this.index === 0
     )
       return [
-        c.bold(c.ink("Reference composition")),
-        c.soft(`Current: ${this.currentReference()?.label ?? "Custom"}`),
+        c.bold(c.text("Reference composition")),
+        c.muted(`Current: ${this.currentReference()?.label ?? "Custom"}`),
         "",
-        c.soft(
+        c.muted(
           "Choose a reference composition to preview its trigger, preservation and actual summary instructions. Each part remains editable.",
         ),
-        c.faint(
+        c.subtle(
           "Only context settings change. Model, tools and conversation history stay unchanged.",
         ),
       ];
@@ -1100,78 +1100,80 @@ export class SetupView implements Component {
       let additional = m.values;
       for (const def of PRESET_SETTINGS) additional = setSetting(additional, def.key, undefined);
       return [
-        c.bold(c.ink(`Load ${m.name}`)),
+        c.bold(c.text(`Load ${m.name}`)),
         "",
-        c.soft(`${changed.length} registered settings differ from saved defaults.`),
-        c.soft(
+        c.muted(`${changed.length} registered settings differ from saved defaults.`),
+        c.muted(
           "Replaces registered defaults with this preset over the built-in starting values. Other saved configuration is retained. This session stays unchanged.",
         ),
         "",
         ...changed.map((def) =>
-          c.soft(`${setupGuide(def).title}: ${setupValue(def, target(def))}`),
+          c.muted(`${setupGuide(def).title}: ${setupValue(def, target(def))}`),
         ),
         ...(Object.keys(additional).length
-          ? ["", c.soft(`Additional preset configuration: ${JSON.stringify(additional)}`)]
+          ? ["", c.muted(`Additional preset configuration: ${JSON.stringify(additional)}`)]
           : []),
         "",
-        c.faint("Restart to use it. Explicit flags and --preset still take priority."),
+        c.subtle("Restart to use it. Explicit flags and --preset still take priority."),
       ];
     }
     if (m.kind === "presets")
       return [
-        c.bold(c.ink("Reusable setups")),
+        c.bold(c.text("Reusable setups")),
         "",
-        c.soft("Choose a preset to review its changes before replacing saved defaults."),
+        c.muted("Choose a preset to review its changes before replacing saved defaults."),
         "",
-        c.faint(
+        c.subtle(
           "The current session keeps its model and settings. Presets contain configuration, never API keys.",
         ),
         ...((ctx.deps.settings?.listPresets?.().length ?? 0) === 0
-          ? ["", c.soft("No custom presets yet. Save one from the overview.")]
+          ? ["", c.muted("No custom presets yet. Save one from the overview.")]
           : []),
       ];
     if (m.kind === "text")
       return [
-        c.bold(c.ink("Save your setup")),
+        c.bold(c.text("Save your setup")),
         "",
-        c.soft(
+        c.muted(
           `Capture ${this.scope === "session" ? "current settings and the current model" : "saved default settings"} as a named preset.`,
         ),
-        c.faint("Use letters, digits, hyphens or underscores. Existing names are not overwritten."),
+        c.subtle(
+          "Use letters, digits, hyphens or underscores. Existing names are not overwritten.",
+        ),
         "",
-        c.faint(
+        c.subtle(
           "Saves the registered settings and model name. Provider connections, custom extension code and credentials remain configured separately.",
         ),
       ];
     if (this.section === undefined && this.index < SETUP_SECTIONS.length) {
       const section = SETUP_SECTIONS[this.index];
       return [
-        c.bold(c.ink(section?.title ?? "Agent setup")),
+        c.bold(c.text(section?.title ?? "Agent setup")),
         "",
-        c.soft(section?.description ?? ""),
+        c.muted(section?.description ?? ""),
         "",
         ...(section?.keys ?? []).flatMap((key) => {
           const d = settingDef(key);
-          return d ? [c.soft(`${setupGuide(d).title}: ${this.value(d)}`)] : [];
+          return d ? [c.muted(`${setupGuide(d).title}: ${this.value(d)}`)] : [];
         }),
         "",
-        c.faint(
+        c.subtle(
           "Enter to inspect and change this part. Each setting explains its effect and recommended starting value.",
         ),
       ];
     }
     return [
-      c.bold(c.ink(row?.title ?? "Agent setup")),
+      c.bold(c.text(row?.title ?? "Agent setup")),
       "",
-      c.soft(
+      c.muted(
         "Start with the built-in recommendations, then replace the parts that fit your work differently.",
       ),
       "",
-      c.faint(
+      c.subtle(
         "Tab switches between this session and saved defaults. Saving defaults does not change an in-flight task.",
       ),
       "",
-      c.faint("/ searches every setting. R on a setting previews restoring its recommendation."),
+      c.subtle("/ searches every setting. R on a setting previews restoring its recommendation."),
     ];
   }
 
@@ -1198,20 +1200,20 @@ export class SetupView implements Component {
             : section?.title;
     const head = [
       pad(
-        `${c.bold(c.ink("Agent setup"))}${trail ? c.soft(` / ${trail}`) : c.faint("  /settings")}`,
+        `${c.bold(c.text("Agent setup"))}${trail ? c.muted(` / ${trail}`) : c.subtle("  /settings")}`,
       ),
       ...wrap(
         [
           serverTarget
-            ? c.jin("Original server configuration · /settings mcp")
+            ? c.notice("Original server configuration · /settings mcp")
             : m.kind === "presets" || m.kind === "presetReview"
-              ? c.jin("Saved defaults · preview only until you confirm")
-              : `${this.scope === "session" ? c.bold(c.jin("[This session]")) : c.soft("This session")}   ${this.scope === "defaults" ? c.bold(c.jin("[Saved defaults]")) : c.soft("Saved defaults")}  ${m.kind === "browse" ? c.faint("Tab to switch") : ""}`,
+              ? c.notice("Saved defaults · preview only until you confirm")
+              : `${this.scope === "session" ? c.bold(c.notice("[This session]")) : c.muted("This session")}   ${this.scope === "defaults" ? c.bold(c.notice("[Saved defaults]")) : c.muted("Saved defaults")}  ${m.kind === "browse" ? c.subtle("Tab to switch") : ""}`,
         ],
         inner,
       ).map(pad),
       pad(
-        c.faint(
+        c.subtle(
           serverTarget
             ? "Saved at its source · declarations apply from the next request"
             : this.scope === "session" && m.kind !== "presets" && m.kind !== "presetReview"
@@ -1219,9 +1221,10 @@ export class SetupView implements Component {
               : "Future starts only · current session stays unchanged",
         ),
       ),
-      pad(c.faint("─".repeat(inner))),
+      pad(c.subtle("─".repeat(inner))),
     ];
-    if (this.searching) head.push(pad(`${c.soft("Search / ")}${c.ink(this.query)}${c.jin("▏")}`));
+    if (this.searching)
+      head.push(pad(`${c.muted("Search / ")}${c.text(this.query)}${c.accent("▏")}`));
     if (m.kind === "text") {
       const label = truncateToWidth(
         m.purpose === "save" ? "Preset name: " : m.purpose === "source" ? "Directory: " : "Value: ",
@@ -1237,7 +1240,7 @@ export class SetupView implements Component {
             ? `…${sliceByColumn(m.text, textWidth - room + 1, room - 1, true)}`
             : ""
           : m.text;
-      head.push(pad(`${c.soft(label)}${c.ink(text)}${c.jin("▏")}`));
+      head.push(pad(`${c.muted(label)}${c.text(text)}${c.accent("▏")}`));
     }
     const actions = this.actions();
     const hint = this.action
@@ -1258,11 +1261,11 @@ export class SetupView implements Component {
     const notice = this.notice
       ? wrap([`${this.notice.ok ? "✓" : "!"} ${this.notice.message}`], inner)
           .slice(0, 3)
-          .map((l) => pad(this.notice?.ok ? c.soft(l) : c.zhu(l)))
+          .map((l) => pad(this.notice?.ok ? c.muted(l) : c.danger(l)))
       : [];
     const footer = [
       ...notice,
-      pad(c.faint("─".repeat(inner))),
+      pad(c.subtle("─".repeat(inner))),
       ...(actions.length
         ? wrap(
             [
@@ -1270,14 +1273,14 @@ export class SetupView implements Component {
                 .map((a) =>
                   a.title === this.action
                     ? selectedText(`${G.cursor} ${a.title}`)
-                    : c.soft(`[${a.title}]`),
+                    : c.muted(`[${a.title}]`),
                 )
                 .join("  "),
             ],
             inner,
           ).map(pad)
         : []),
-      ...wrap([this.busy ? "Applying…" : hint], inner).map((line) => pad(c.faint(line))),
+      ...wrap([this.busy ? "Applying…" : hint], inner).map((line) => pad(c.subtle(line))),
     ];
     const room = Math.max(1, height - head.length - footer.length);
     if (m.kind === "info") {
@@ -1334,22 +1337,22 @@ export class SetupView implements Component {
       if (home) {
         const title = `${selected ? G.cursor : " "} ${row.title}`;
         return [
-          truncateToWidth(selected ? selectedText(title) : c.soft(title), listWidth, "…", true),
-          truncateToWidth(c.soft(`  ${row.value ?? ""}`), listWidth, "…", true),
-          c.faint("─".repeat(listWidth)),
+          truncateToWidth(selected ? selectedText(title) : c.muted(title), listWidth, "…", true),
+          truncateToWidth(c.muted(`  ${row.value ?? ""}`), listWidth, "…", true),
+          c.subtle("─".repeat(listWidth)),
         ];
       }
       const titleWidth = Math.max(8, Math.min(29, Math.floor(listWidth * 0.58)));
       const title = truncateToWidth(row.title, titleWidth, "…", true);
       const value = row.value ? ` ${row.value}` : "";
       const line = `${selected ? G.cursor : " "} ${title}${value}`;
-      return truncateToWidth(selected ? selectedText(line) : c.soft(line), listWidth, "…", true);
+      return truncateToWidth(selected ? selectedText(line) : c.muted(line), listWidth, "…", true);
     });
     if (rows.length === 0 && m.kind !== "text")
-      list.push(c.soft("No matching settings. Esc clears the search."));
+      list.push(c.muted("No matching settings. Esc clears the search."));
     if (rows.length > visible)
       list.push(
-        c.faint(
+        c.subtle(
           `${start + 1}–${Math.min(rows.length, start + visible)} of ${rows.length} · PgUp/PgDn`,
         ),
       );
@@ -1357,7 +1360,7 @@ export class SetupView implements Component {
     const clippedDetails = (available: number) => {
       const lines = details.slice(0, available);
       if ((activeDef || m.kind === "references") && details.length > available && available > 0)
-        lines[available - 1] = c.faint(
+        lines[available - 1] = c.subtle(
           actions.some((a) => a.title === "Details") ? "… [Details] shows full text" : "…",
         );
       return lines;
@@ -1367,7 +1370,7 @@ export class SetupView implements Component {
       for (let i = 0; i < room; i++)
         body.push(
           pad(
-            `${truncateToWidth(list[i] ?? "", listWidth, "", true)} ${c.faint("│")} ${shown[i] ?? ""}`,
+            `${truncateToWidth(list[i] ?? "", listWidth, "", true)} ${c.subtle("│")} ${shown[i] ?? ""}`,
           ),
         );
     } else {
@@ -1376,7 +1379,7 @@ export class SetupView implements Component {
           ? details
           : [
               ...list,
-              c.faint("─".repeat(inner)),
+              c.subtle("─".repeat(inner)),
               ...clippedDetails(Math.max(0, room - list.length - 1)),
             ];
       for (let i = 0; i < room; i++) body.push(pad(content[i] ?? ""));

@@ -104,7 +104,7 @@ export function exitReview(ctx: TuiContext, state: ExitState): Component {
       if (!choices.some((a) => a.label === selected)) selected = "Keep waiting";
       const actionLines = choices.flatMap((a) =>
         wrapTextWithAnsi(
-          a.label === selected ? selectedText(`${G.cursor} ${a.label}`) : c.soft(`  ${a.label}`),
+          a.label === selected ? selectedText(`${G.cursor} ${a.label}`) : c.muted(`  ${a.label}`),
           inner,
         ),
       );
@@ -115,14 +115,17 @@ export function exitReview(ctx: TuiContext, state: ExitState): Component {
       offset = Math.min(offset, Math.max(0, total - page));
       const footer = [
         ...actionLines,
-        ...wrapTextWithAnsi(c.faint(`${hint} · ${Math.min(offset + page, total)}/${total}`), inner),
+        ...wrapTextWithAnsi(
+          c.subtle(`${hint} · ${Math.min(offset + page, total)}/${total}`),
+          inner,
+        ),
       ];
       const visible = body.slice(offset, offset + page);
       const title = `${state.failure ? "Fatal error" : "Exiting"} · ${state.phase === "stopping" ? "stopping work" : "releasing resources"}`;
       return [
-        ` ${state.failure ? c.zhu(c.bold(title)) : c.bold(title)}`,
+        ` ${state.failure ? c.danger(c.bold(title)) : c.bold(title)}`,
         "",
-        ...visible.map((line) => ` ${c.soft(line)}`),
+        ...visible.map((line) => ` ${c.muted(line)}`),
         // 占满退出工作区,避免露出已无法使用的历史操作提示;动作固定在底部。
         ...Array<string>(Math.max(0, page - visible.length)).fill(""),
         "",
@@ -186,7 +189,7 @@ export class PendingInputsView implements Component {
     const header = [
       line(c.bold("Pending inputs")),
       line(
-        c.faint(
+        c.subtle(
           `${paused} paused · ${items.length - paused} queued · local saving ${this.ctx.deps.inputs?.saving ? "on" : "off"}`,
         ),
       ),
@@ -197,8 +200,8 @@ export class PendingInputsView implements Component {
         ...header,
         line("Edit message · delivery mode stays the same"),
         ...this.editing.editor.render(width),
-        line(c.zhu(this.message)),
-        line(c.faint("Enter save · Shift+Enter newline · Esc cancel edit")),
+        line(c.danger(this.message)),
+        line(c.subtle("Enter save · Shift+Enter newline · Esc cancel edit")),
       ];
     const page = Math.max(1, Math.floor((this.ctx.deps.terminal.rows - 10) / 2));
     const index = Math.max(
@@ -217,7 +220,7 @@ export class PendingInputsView implements Component {
             .slice(start, start + page)
             .map((p, offset) =>
               line(
-                (p.id === this.selected ? selectedText : c.faint)(
+                (p.id === this.selected ? selectedText : c.subtle)(
                   `${p.id === this.selected ? G.cursor : " "} ${start + offset + 1}. [${p.paused ? "paused" : "queued"}] ${p.deliverAs === "followUp" ? "follow-up" : "steering"}${p.images?.length ? ` · ${p.images.length} image(s)` : ""} · ${p.text.split("\n")[0]}`,
                 ),
               ),
@@ -238,8 +241,8 @@ export class PendingInputsView implements Component {
         inner,
       )
         .slice(0, 2)
-        .map((s) => line(this.ctx.deps.inputs?.error ? c.zhu(s) : c.soft(s))),
-      line(c.faint("↑↓ select · Enter actions · Esc back")),
+        .map((s) => line(this.ctx.deps.inputs?.error ? c.danger(s) : c.muted(s))),
+      line(c.subtle("↑↓ select · Enter actions · Esc back")),
     ];
   }
   handleInput(data: string): void {
@@ -378,11 +381,11 @@ export class SessionSetupReview implements Component {
           : "selected";
       const value = getSetting(this.setup.values, field.key);
       const line = `${start + offset === this.index ? G.cursor : " "} [${source}] ${field.key}: ${field.key === "approval" ? (value === undefined ? "not set (inactive)" : JSON.stringify(value)) : formatSetting(field, value)}`;
-      return ` ${truncateToWidth(start + offset === this.index ? selectedText(line) : c.faint(line), inner)}`;
+      return ` ${truncateToWidth(start + offset === this.index ? selectedText(line) : c.subtle(line), inner)}`;
     });
     if (start + this.page > this.fields.length) {
       lines.push(
-        ` ${truncateToWidth(this.index === this.fields.length ? selectedText(`${G.cursor} Continue with this setup`) : c.ink("  Continue with this setup"), inner)}`,
+        ` ${truncateToWidth(this.index === this.fields.length ? selectedText(`${G.cursor} Continue with this setup`) : c.text("  Continue with this setup"), inner)}`,
       );
     }
     let editLine = `${selected?.key ?? ""} > ${this.editing ?? ""}▏`;
@@ -393,12 +396,12 @@ export class SessionSetupReview implements Component {
     }
     return [
       c.bold(" Review session setup"),
-      ` ${c.faint(this.missing.length ? `${this.missing.length} missing values proposed from saved defaults` : "Review or adjust before continuing")}`,
+      ` ${c.subtle(this.missing.length ? `${this.missing.length} missing values proposed from saved defaults` : "Review or adjust before continuing")}`,
       "",
       ...lines,
       "",
       ` ${truncateToWidth(this.editing !== undefined ? editLine : (selected?.note ?? "Start using the reviewed configuration."), inner)}`,
-      ` ${truncateToWidth(this.error ? c.zhu(this.error) : c.faint(this.editing !== undefined ? "Enter apply · Esc cancel edit" : "↑↓ select · Enter choose · End continue · Esc back"), inner)}`,
+      ` ${truncateToWidth(this.error ? c.danger(this.error) : c.subtle(this.editing !== undefined ? "Enter apply · Esc cancel edit" : "↑↓ select · Enter choose · End continue · Esc back"), inner)}`,
     ];
   }
   handleInput(data: string): void {
@@ -480,7 +483,7 @@ export function textReview(
         ` ${truncateToWidth(c.bold(title), inner)}`,
         "",
         ...lines.slice(offset, offset + page).map((line) => ` ${line}`),
-        ` ${c.faint(`PgUp/PgDn scroll · Esc back · ${Math.min(offset + page, total)}/${total}`)}`,
+        ` ${c.subtle(`PgUp/PgDn scroll · Esc back · ${Math.min(offset + page, total)}/${total}`)}`,
       ];
     },
     handleInput(data) {

@@ -448,13 +448,13 @@ export function workbenchLine(
   if (r.kind === "records") {
     const count = r.upTo - r.from;
     const text = `⋯ ${count} log record${count === 1 ? "" : "s"} · Enter inspect`;
-    return `${selected ? selectedText(G.cursor) : " "}   ${(selected ? selectedText : c.faint)(truncateToWidth(text, width - 4, "…"))}`;
+    return `${selected ? selectedText(G.cursor) : " "}   ${(selected ? selectedText : c.subtle)(truncateToWidth(text, width - 4, "…"))}`;
   }
   if (r.kind === "prefix") {
     const text = `${r.through === undefined ? "no unchanged text prefix" : "same text prefix above"} · ≈${fmtTok(r.tok)} text tok${r.broken && r.reason ? ` · ${r.reason} changes text below` : ""}`;
     const side = Math.max(2, Math.floor((width - text.length - 2) / 2));
     const line = `${"┈".repeat(side)} ${text} ${"┈".repeat(Math.max(2, width - side - text.length - 2))}`;
-    return (r.broken ? c.jin : c.faint)(truncateToWidth(line, width, "…"));
+    return (r.broken ? c.notice : c.subtle)(truncateToWidth(line, width, "…"));
   }
   const d = describe(events, r);
   const cursor = selected ? selectedText(G.cursor) : " ";
@@ -467,8 +467,8 @@ export function workbenchLine(
         );
   const previewWidth = Math.max(10, width - FIXED_WIDTH);
   const body = `${d.role.padEnd(10)} ${truncateToWidth(d.text, previewWidth, "…", true)} ${tok.padStart(5)}  ${bar}`;
-  const sign = d.gold ? c.jin(d.sign) : d.faint ? c.faint(d.sign) : c.soft(d.sign);
-  const tone = selected ? selectedText(body) : d.faint ? c.faint(body) : c.soft(body);
+  const sign = d.gold ? c.notice(d.sign) : d.faint ? c.subtle(d.sign) : c.muted(d.sign);
+  const tone = selected ? selectedText(body) : d.faint ? c.subtle(body) : c.muted(body);
   return `${cursor} ${sign.padEnd(1)} ${tone}`;
 }
 
@@ -479,31 +479,31 @@ export function previewLines(
   r: WorkbenchRow,
   opts: { width: number; lines: number; busy?: string | undefined },
 ): string[] {
-  const head = (who: string, meta: string) => `${c.soft(who)}  ${c.faint(meta)}`;
+  const head = (who: string, meta: string) => `${c.muted(who)}  ${c.subtle(meta)}`;
   const body = (text: string) =>
     text
       .split("\n")
       .filter((l) => l.trim())
       .slice(0, opts.lines)
-      .map((l) => c.soft(`  ${truncateToWidth(l, opts.width - 2, "…")}`));
+      .map((l) => c.muted(`  ${truncateToWidth(l, opts.width - 2, "…")}`));
   const out: string[] = [];
   switch (r.kind) {
     case "records":
       out.push(head("Log records", "not in current input · Enter inspects originals"));
       for (let i = r.from; i < Math.min(r.upTo, r.from + opts.lines); i++)
-        out.push(c.soft(`  ${eventSummary(events, i).text}`));
+        out.push(c.muted(`  ${eventSummary(events, i).text}`));
       break;
     case "system": {
       const secs = r.sections.length;
       out.push(
         head(
           "system",
-          `${secs > 0 ? `${secs} section${secs === 1 ? "" : "s"} · ` : ""}≈${r.tok} tok${r.edited ? ` · ${c.jin("edited")}` : ""} · Enter shows the sections${secs > 0 ? " and flips one for this session" : ""}`,
+          `${secs > 0 ? `${secs} section${secs === 1 ? "" : "s"} · ` : ""}≈${r.tok} tok${r.edited ? ` · ${c.notice("edited")}` : ""} · Enter shows the sections${secs > 0 ? " and flips one for this session" : ""}`,
         ),
       );
       const difference = wb.comparison?.text.first;
       if (difference && r.row.message.role === "system" && difference.message === r.row.i - 1)
-        out.push(c.jin(`  System text: ${textDifferenceLabel(difference)}`));
+        out.push(c.notice(`  System text: ${textDifferenceLabel(difference)}`));
       out.push(...body(contentText(r.row.message.content, { images: true })));
       break;
     }
@@ -550,7 +550,7 @@ export function previewLines(
                   ? estimateTokens(contentText(src.content))
                   : 0;
         meta.push(
-          c.jin(
+          c.notice(
             `${edits.map((s) => s.replace("edited:", "edited ")).join(" ")} · original ${orig} tok`,
           ),
         );
@@ -566,20 +566,20 @@ export function previewLines(
       if (m.role === "assistant" && !m.content && m.toolCalls.length > 0)
         out.push(
           ...m.toolCalls.map((t) =>
-            c.soft(
+            c.muted(
               `  ${G.call} ${t.name}  ${truncateToWidth(JSON.stringify(t.args), opts.width - 12, "…")}`,
             ),
           ),
         );
       else out.push(...body(contentText(m.content, { images: true })));
       if (m.role === "assistant" && m.content && m.toolCalls.length > 0)
-        out.push(c.soft(`  ${G.call} ${m.toolCalls.map((t) => t.name).join("  ")}`));
+        out.push(c.muted(`  ${G.call} ${m.toolCalls.map((t) => t.name).join("  ")}`));
       break;
     }
     case "prefix":
       break;
   }
-  if (opts.busy) out.splice(1, 0, c.zhu(`  ${opts.busy}`));
+  if (opts.busy) out.splice(1, 0, c.danger(`  ${opts.busy}`));
   return out.slice(0, opts.lines + 2);
 }
 
@@ -589,7 +589,7 @@ export function coveredLines(
   r: Extract<WorkbenchRow, { kind: "covered" }>,
 ): string[] {
   const out: string[] = [
-    c.faint(
+    c.subtle(
       `${r.count} effective messages (≈${fmtTok(r.tok)} text tok) were replaced by compaction #${r.compaction}. Raw originals remain in Events; ${keyLabel("app.inspector")} → compactions compares input and summary.`,
     ),
     "",
@@ -597,10 +597,10 @@ export function coveredLines(
   const event = events[r.compaction];
   if (event?.type === "compaction" && event.native)
     out.push(
-      c.jin("Native window · complete canonical replacement; token size unknown"),
+      c.notice("Native window · complete canonical replacement; token size unknown"),
       ...JSON.stringify(event.native, null, 2)
         .split("\n")
-        .map((line) => c.ink(visibleSourceText(line))),
+        .map((line) => c.text(visibleSourceText(line))),
       "",
     );
   out.push(...compactionSourceLines(compactionChanges(events, r.compaction).covered));

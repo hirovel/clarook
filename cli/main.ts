@@ -12,6 +12,7 @@ const entries: Record<string, string> = {
   update: "./update-cli.js",
   mcp: "./mcp-cli.js",
   llama: "./llama-cli.js",
+  themes: "./themes-cli.js",
 };
 const target = sub !== undefined && sub in entries ? entries[sub] : undefined;
 if (target) {

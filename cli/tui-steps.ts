@@ -106,7 +106,7 @@ export function stepSummary(ctx: TuiContext, step: StepView): string {
             }[stop]
           : "waiting";
   const parts = [
-    failed ? c.zhu(`✗ ${failed}`) : kind,
+    failed ? c.danger(`✗ ${failed}`) : kind,
     ...(calls > 0 ? [`${calls} call${calls === 1 ? "" : "s"}`] : []),
     ...(input > 0 ? [`in ${fmtTok(input)} · out ${fmtTok(output)} tok`] : []),
     ...(cacheRead !== undefined && input > 0
@@ -126,8 +126,8 @@ function openHeading(ctx: TuiContext, n: number, index: number, selected: boolea
       : "";
   const head = `Request #${n}`;
   return selected
-    ? `${selectedText(`${G.cursor} ${head}`)}${c.faint(detail)}`
-    : c.faint(`── ${head}${detail}`);
+    ? `${selectedText(`${G.cursor} ${head}`)}${c.subtle(detail)}`
+    : c.subtle(`── ${head}${detail}`);
 }
 
 function summaryText(ctx: TuiContext, step: StepView, selected: boolean): string {
@@ -135,8 +135,8 @@ function summaryText(ctx: TuiContext, step: StepView, selected: boolean): string
   const head = `Request #${step.n}`;
   const body = stepSummary(ctx, step);
   return selected
-    ? `${selectedText(`${G.cursor} ${head}`)}  ${c.ink(body)}`
-    : `${c.faint(G.fold)} ${c.soft(head)}  ${c.faint(body)}`;
+    ? `${selectedText(`${G.cursor} ${head}`)}  ${c.text(body)}`
+    : `${c.subtle(G.fold)} ${c.muted(head)}  ${c.subtle(body)}`;
 }
 
 export function foldStep(ctx: TuiContext, step: StepView): void {

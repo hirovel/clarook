@@ -450,15 +450,17 @@ Clarook 通过 MCP 服务器的受保护资源元数据找到授权服务器；�
 
 ### 选择主题
 
-在 `/settings` 或配置里设置 `theme`：`dark`（默认）、`light`、`raven`（暗底，羽毛紫配青蓝反光），或 `auto`。`auto` 在启动时向终端询问底色，按它选深色或浅色色板。终端 100 毫秒内没有回答时看 `COLORFGBG`，它也没有时用深色。改动在下次启动时生效；用 `/reload` 可以立即生效，它会用新色板重画整段对话。
+在 `/settings` 或配置里设置 `theme`：`dark`（默认）、`light`、`raven`（暗底：纸白正文，紫色只给界面自己的标记，报错、提示、成功各用红、金、绿），或 `auto`。`auto` 在启动时向终端询问底色，按它选深色或浅色色板。终端 100 毫秒内没有回答时看 `COLORFGBG`，它也没有时用深色。改动在下次启动时生效；用 `/reload` 可以立即生效，它会用新色板重画整段对话。
 
 想用自己的配色，把文件存为 `~/.clarook/themes/名称.json`，再把 `theme` 设为该名称。以一个内置色板为底，用六位十六进制值覆盖想改的角色：
 
 ```json
-{ "base": "light", "colors": { "jin": "#1f5fa8", "zhu": "#a23b2f" } }
+{ "base": "light", "colors": { "brand": "#1f5fa8", "danger": "#a23b2f" } }
 ```
 
-角色有：`ink`、`soft`、`faint` 三档文字，`zhu` 用于工具动作与错误，`jin` 用于品牌、变化与选中项，`green` 用于 diff 增行，以及底色 `band`、`addBg`、`delBg`。`seal` 取四个值，用于运行指示。未知角色、格式不对的颜色或未知主题名会在启动时报错。
+角色按用途命名：`text`、`muted`、`subtle` 三档文字；`accent` 用于界面自己的标记（印章、调用与输入记号、光标），`accentDim` 是印章呼吸到最暗时的颜色；`brand` 用于产品名；`danger` 用于报错和需要你处理的事；`notice` 用于提示与变更；`success` 用于增行；以及底色 `userBg`、`addBg`、`delBg`。`base` 可以是任一内置主题。未知角色、格式不对的颜色或未知主题名会在启动时报错。
+
+`clarook themes` 列出主题。`clarook themes show [NAME]` 在终端里打印一屏样张，列出每个角色和用途；`clarook themes --html FILE` 把样张写成网页，调配色板时用它看效果最快。
 
 ### 选择动效的多少
 

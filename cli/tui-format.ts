@@ -68,14 +68,14 @@ export function formatArgs(args: unknown, location?: { cwd: string | undefined }
 /** 最多展示的改动行数;超出的折成一行计数。 */
 const DETAIL_MAX_LINES = 60;
 
-const DEL = (s: string) => c.delBg(c.zhu(s));
-const ADD = (s: string) => c.addBg(c.green(s));
+const DEL = (s: string) => c.delBg(c.danger(s));
+const ADD = (s: string) => c.addBg(c.success(s));
 
 function detailLines(lines: string[], view: "preview" | "full"): string[] {
   if (view === "preview" && lines.length > DETAIL_MAX_LINES) {
     return [
       ...lines.slice(0, DETAIL_MAX_LINES),
-      c.faint(`… ${lines.length - DETAIL_MAX_LINES} more changed lines`),
+      c.subtle(`… ${lines.length - DETAIL_MAX_LINES} more changed lines`),
     ];
   }
   return lines;
@@ -93,7 +93,7 @@ export function textDiff(
       ? DEL(`- ${text}`)
       : line.kind === "+"
         ? ADD(`+ ${text}`)
-        : c.faint(`  ${text}`);
+        : c.subtle(`  ${text}`);
   });
   return detailLines(lines, view);
 }
@@ -127,14 +127,14 @@ export function toolCallDetail(
   let lines: string[] = [];
   if (name === "codemode" && typeof a.code === "string") {
     const all = plainDisplayText(a.code).split("\n");
-    lines = (view === "full" ? all : all.slice(0, 10)).map((line) => c.ink(line));
+    lines = (view === "full" ? all : all.slice(0, 10)).map((line) => c.text(line));
     if (view === "preview" && all.length > 10)
-      lines.push(c.faint(`… ${all.length - 10} more lines · Ctrl+O`));
+      lines.push(c.subtle(`… ${all.length - 10} more lines · Ctrl+O`));
   } else if (name === "edit") {
     const edits = editPreviewItems(args);
     if (edits.length) {
       lines = [
-        c.faint("Parameter preview · not a full-file diff"),
+        c.subtle("Parameter preview · not a full-file diff"),
         ...edits.flatMap((edit, i) => {
           const scope =
             edit.replaceAll === true
@@ -143,7 +143,7 @@ export function toolCallDetail(
                 ? "unique match required"
                 : `replaceAll=${plainDisplayText(JSON.stringify(edit.replaceAll) ?? String(edit.replaceAll))} (raw)`;
           return [
-            c.faint(`Edit ${i + 1}/${edits.length} · ${scope}`),
+            c.subtle(`Edit ${i + 1}/${edits.length} · ${scope}`),
             ...textDiff(edit.oldText, edit.newText, "full"),
           ];
         }),
@@ -152,7 +152,7 @@ export function toolCallDetail(
   } else if (name === "write" && typeof a.content === "string") {
     const all = a.content.split("\n");
     lines = (view === "full" ? all : all.slice(0, 12)).map((l) => ADD(`+ ${plainDisplayText(l)}`));
-    if (view === "preview" && all.length > 12) lines.push(c.faint(`… ${all.length} lines total`));
+    if (view === "preview" && all.length > 12) lines.push(c.subtle(`… ${all.length} lines total`));
   } else if (name === "plan" && Array.isArray(a.items)) {
     // 计划整张可见:进行中的是墨色,其余淡色。
     const MARK: Record<string, string> = {
@@ -163,7 +163,7 @@ export function toolCallDetail(
     };
     lines = (a.items as { text?: string; status?: string }[]).map((it, i) => {
       const line = `${MARK[it.status ?? "pending"] ?? "[ ]"} ${i + 1}. ${plainDisplayText(it.text ?? "")}`;
-      return it.status === "in_progress" ? c.ink(line) : c.faint(line);
+      return it.status === "in_progress" ? c.text(line) : c.subtle(line);
     });
   }
   if (lines.length === 0) return "";

@@ -39,7 +39,7 @@ function capacityMeter(used: number, window: number): string {
   const full = Math.floor(units / 8);
   const partial = units % 8;
   const ink = "█".repeat(full) + (partial ? ("▏▎▍▌▋▊▉"[partial - 1] ?? "") : "");
-  return c.jin(ink) + c.faint("░".repeat(8 - full - Number(partial > 0)));
+  return c.notice(ink) + c.subtle("░".repeat(8 - full - Number(partial > 0)));
 }
 
 export class RuntimeStatus implements Component {
@@ -214,7 +214,7 @@ export class RuntimeStatus implements Component {
         ? ""
         : this.moving(busy, view.turnStartedAt)
           ? this.animated(mark, label, urgent, Date.now() - (view.turnStartedAt ?? 0))
-          : (urgent ? c.zhu : busy ? c.ink : c.soft)(`${mark} ${label}`);
+          : (urgent ? c.danger : busy ? c.text : c.muted)(`${mark} ${label}`);
     const elapsed =
       busy && view.turnStartedAt !== undefined
         ? `${Math.round((Date.now() - view.turnStartedAt) / 1000)}s`
@@ -239,9 +239,9 @@ export class RuntimeStatus implements Component {
     const first = wrapTextWithAnsi(
       [
         state,
-        !busy && this.unknown ? c.jin("/session recovery") : "",
-        ctx.deps.inputs?.error ? c.zhu("Inputs not saved · /session inputs") : "",
-        this.outcome === "failed" ? c.soft("/inspect raw") : "",
+        !busy && this.unknown ? c.notice("/session recovery") : "",
+        ctx.deps.inputs?.error ? c.danger("Inputs not saved · /session inputs") : "",
+        this.outcome === "failed" ? c.muted("/inspect raw") : "",
       ]
         .filter(Boolean)
         .join(" · "),
@@ -330,13 +330,13 @@ export class RuntimeStatus implements Component {
       ...first.map((line) => ` ${line}`),
       ...(busy && this.waitingForTask
         ? wrapTextWithAnsi(
-            c.faint(`${keyLabel("app.interrupt")} cancels this wait · /tasks stops the task`),
+            c.subtle(`${keyLabel("app.interrupt")} cancels this wait · /tasks stops the task`),
             inner,
           ).map((line) => ` ${line}`)
         : []),
       ...(background.length || reports
         ? wrapTextWithAnsi(
-            (approvalCount ? c.zhu : c.soft)(
+            (approvalCount ? c.danger : c.muted)(
               `Background: ${[
                 ...(background.length - approvalCount
                   ? [`${background.length - approvalCount} active`]
@@ -350,15 +350,15 @@ export class RuntimeStatus implements Component {
           ).map((line) => ` ${line}`)
         : []),
       ...(other
-        ? wrapTextWithAnsi(c.faint(`Other sessions: ${other} active background tasks`), inner).map(
+        ? wrapTextWithAnsi(c.subtle(`Other sessions: ${other} active background tasks`), inner).map(
             (line) => ` ${line}`,
           )
         : []),
-      ...(saving ? wrapTextWithAnsi(c.zhu(saving), inner).map((line) => ` ${line}`) : []),
+      ...(saving ? wrapTextWithAnsi(c.danger(saving), inner).map((line) => ` ${line}`) : []),
     ];
     const cost = ctx.deps.showCostEstimate
       ? wrapTextWithAnsi(
-          c.faint(
+          c.subtle(
             total.cost !== undefined
               ? `main cost est. ${fmtCostApprox(total.cost)}`
               : total.knownCost !== undefined
@@ -384,7 +384,7 @@ export class RuntimeStatus implements Component {
     const required =
       saving && important.length > budget
         ? [
-            ` ${c.zhu(
+            ` ${c.danger(
               truncateToWidth(
                 unsaved
                   ? `${unsaved.recording?.full ? "Buffer full" : "Not saved"} · Ctrl+S retry`
@@ -398,13 +398,16 @@ export class RuntimeStatus implements Component {
     const remaining = Math.max(0, budget - required.length);
     if (!remaining && !saving && widgets.some((id) => values[id as StatusWidget])) {
       const last = required.length - 1;
-      required[last] = truncateToWidth(`${required[last]}${c.faint(" · status shortened")}`, width);
+      required[last] = truncateToWidth(
+        `${required[last]}${c.subtle(" · status shortened")}`,
+        width,
+      );
     }
     const extra =
       cost.length <= remaining
         ? cost
         : remaining > 0
-          ? [` ${c.faint(truncateToWidth("Cost not shown: short window", inner))}`]
+          ? [` ${c.subtle(truncateToWidth("Cost not shown: short window", inner))}`]
           : [];
     return [
       ...required,
@@ -446,7 +449,7 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
   let parts: string[];
   if (shell) {
     const selected = (label: string, excluded: boolean) =>
-      shell.excludeFromContext === excluded ? c.jin(c.bold(`[${label}]`)) : c.soft(label);
+      shell.excludeFromContext === excluded ? c.notice(c.bold(`[${label}]`)) : c.muted(label);
     // 按完整操作换行,窄屏不能把按键和作用拆开。
     const actions = ctx.work.busy
       ? [`Wait / ${keyLabel("app.interrupt")} interrupt`, "draft kept"]
@@ -460,13 +463,13 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
       else actionLines.push(action);
     }
     const lines = [
-      `${c.jin(c.bold("SHELL"))} ${c.faint("· No API request")}`,
+      `${c.notice(c.bold("SHELL"))} ${c.subtle("· No API request")}`,
       `${selected("Include context", false)}  ${selected("Exclude context", true)}`,
       ...actionLines,
     ].flatMap((line) => wrapTextWithAnsi(line, Math.max(1, width - 2)).map((row) => ` ${row}`));
     if (ctx.draftImages.length)
       lines.push(
-        ` ${c.faint(truncateToWidth(`${ctx.draftImages.length} image(s) kept for chat · not sent to shell`, Math.max(1, width - 2)))}`,
+        ` ${c.subtle(truncateToWidth(`${ctx.draftImages.length} image(s) kept for chat · not sent to shell`, Math.max(1, width - 2)))}`,
       );
     return lines;
   } else if (ctx.editor.isShowingAutocomplete())
@@ -520,8 +523,8 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
       ? `${ctx.draftImages.length} image(s) ${shell ? "kept for chat · not sent to shell" : `attached · ${keyLabel("app.images")} inspect/remove · Enter sends`}`
       : "";
   return [
-    ...(attachments ? [` ${c.jin(truncateToWidth(attachments, Math.max(1, width - 2)))}`] : []),
-    ` ${c.faint(fitParts(parts, Math.max(1, width - 2)))}`,
+    ...(attachments ? [` ${c.notice(truncateToWidth(attachments, Math.max(1, width - 2)))}`] : []),
+    ` ${c.subtle(fitParts(parts, Math.max(1, width - 2)))}`,
   ];
 }
 
@@ -541,11 +544,11 @@ export function openShortcutHelp(ctx: TuiContext): void {
       length = lines.length;
       offset = Math.min(offset, Math.max(0, length - page));
       return [
-        c.bold(c.ink(" Shortcuts")),
+        c.bold(c.text(" Shortcuts")),
         "",
         ...lines.slice(offset, offset + page).map((line) => ` ${line}`),
         "",
-        c.faint(` ↑↓ scroll · Esc close · ${Math.min(length, offset + page)}/${length}`),
+        c.subtle(` ↑↓ scroll · Esc close · ${Math.min(length, offset + page)}/${length}`),
       ];
     },
     handleInput(data) {

@@ -62,13 +62,13 @@ export function inputLine(
   value = "",
 ): Promise<string | undefined> {
   return openDialog<string>(ctx, (done) => {
-    const intro = new Text(`${c.bold(c.ink(heading))}\n${c.faint(note)}`, 0, 0);
+    const intro = new Text(`${c.bold(c.text(heading))}\n${c.subtle(note)}`, 0, 0);
     const input = new (class extends Input {
       override render(width: number): string[] {
         const height = Math.max(1, ctx.deps.terminal.rows);
         const controls = [
           ...super.render(width),
-          truncateToWidth(c.faint("Enter confirm · Esc cancel"), width),
+          truncateToWidth(c.subtle("Enter confirm · Esc cancel"), width),
         ].slice(0, height);
         return [
           ...intro.render(width).slice(0, Math.max(0, height - controls.length)),
@@ -90,7 +90,7 @@ export function inputLine(
 
 /** 标题:粗体名字加淡色说明。 */
 export function title(name: string, note: string): string {
-  return `${c.bold(c.ink(name))}  ${c.faint(note)}`;
+  return `${c.bold(c.text(name))}  ${c.subtle(note)}`;
 }
 
 /** 是/否确认:危险动作(清空记忆、回退)前问一句,缺省停在 No。 */

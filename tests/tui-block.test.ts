@@ -57,7 +57,7 @@ describe("主题", () => {
   it("内置与自定义色板:自定义只覆盖列出的角色,未知名称、角色与非法颜色被拒,auto 取终端深浅", async () => {
     const dir = testDirectory("themes-");
     expect(resolveTheme("dark", dir)).toBe(THEMES.dark);
-    expect(THEMES.dark.zhu).toEqual([200, 122, 112]);
+    expect(THEMES.dark.danger).toEqual([200, 122, 112]);
     expect(resolveTheme("auto", dir, { COLORFGBG: "0;15" })).toBe(THEMES.light);
     expect(resolveTheme("auto", dir, { COLORFGBG: "15;0" })).toBe(THEMES.dark);
     expect(resolveTheme("auto", dir, {})).toBe(THEMES.dark);
@@ -95,16 +95,17 @@ describe("主题", () => {
     expect(resolveTheme("auto", dir, { COLORFGBG: "15;0" }, "light")).toBe(THEMES.light);
     writeFileSync(
       join(dir, "ocean.json"),
-      JSON.stringify({ base: "light", colors: { jin: "#1F5FA8" } }),
+      JSON.stringify({ base: "light", colors: { brand: "#1F5FA8" } }),
     );
-    expect(resolveTheme("ocean", dir)).toEqual({ ...THEMES.light, jin: [31, 95, 168] });
+    expect(resolveTheme("ocean", dir)).toEqual({ ...THEMES.light, brand: [31, 95, 168] });
     expect(() => resolveTheme("missing", dir)).toThrow(
       /Unknown theme "missing"\. Choose dark, light, raven, auto, ocean/,
     );
-    expect(() => parseTheme({ colors: { accent: "#ffffff" } })).toThrow(
-      "Unknown theme color accent",
+    // 按颜料命名的旧角色名不再接受,报错里列出现在的角色。
+    expect(() => parseTheme({ colors: { zhu: "#ffffff" } })).toThrow(
+      "Unknown theme color zhu; roles: text, muted, subtle, accent",
     );
-    expect(() => parseTheme({ colors: { ink: "#fff" } })).toThrow("six-digit hex");
+    expect(() => parseTheme({ colors: { text: "#fff" } })).toThrow("six-digit hex");
     expect(() => parseTheme({ base: "sepia" })).toThrow("one of dark, light, raven");
     expect(resolveTheme("raven", dir)).toBe(THEMES.raven);
   });

@@ -70,8 +70,8 @@ export class TasksView implements Component {
     const running = runs.filter((item) => isActiveTask(item)).length;
     const pending = runs.filter((item) => reportState(item) === "Report pending").length;
     const heading = [
-      c.bold(c.ink("Tasks · current session")),
-      c.faint(line(`${running} active · ${pending} reports pending · ${runs.length} total`)),
+      c.bold(c.text("Tasks · current session")),
+      c.subtle(line(`${running} active · ${pending} reports pending · ${runs.length} total`)),
     ];
     if (this.mode === "stop-all")
       return [
@@ -80,7 +80,7 @@ export class TasksView implements Component {
         ...wrap("Stop the foreground work and all child tasks in this session?"),
         ...wrap("Other sessions keep running. Task output already received is preserved."),
         "",
-        c.zhu("Enter stop all · Esc back"),
+        c.danger("Enter stop all · Esc back"),
       ].slice(0, height);
     if (this.mode !== "list" && run) {
       const state = reportState(run);
@@ -113,7 +113,7 @@ export class TasksView implements Component {
         ...heading,
         "",
         ...body.slice(this.offset, this.offset + this.page),
-        ...controls.map(c.faint),
+        ...controls.map(c.subtle),
       ];
     }
     const controls = [
@@ -140,30 +140,30 @@ export class TasksView implements Component {
                 : "✗";
       const paint =
         item.status === "completed"
-          ? c.soft
+          ? c.muted
           : item.status === "failed" || item.status === "partial"
-            ? c.zhu
+            ? c.danger
             : item.status === "unknown" || item.status === "stopped"
-              ? c.jin
-              : c.ink;
+              ? c.notice
+              : c.text;
       const first = `${selected ? selectedText(G.cursor) : " "} ${selected ? selectedText(`${mark} ${title}`) : paint(`${mark} ${title}`)}`;
       const note = [progress(this.ctx, item), reportState(item)].filter(Boolean).join(" · ");
       return [
-        line(first + (width >= 90 ? `  ${c.soft(plainDisplayText(item.task))}` : "")),
-        ...(width < 90 ? [line(`  ${c.soft(plainDisplayText(item.task))}`)] : []),
-        line(`  ${c.faint(note)}`),
+        line(first + (width >= 90 ? `  ${c.muted(plainDisplayText(item.task))}` : "")),
+        ...(width < 90 ? [line(`  ${c.muted(plainDisplayText(item.task))}`)] : []),
+        line(`  ${c.subtle(note)}`),
       ];
     });
     return [
       ...heading,
       "",
-      ...(rows.length ? rows : [c.soft("No tasks in this session yet.")]),
-      c.faint(
+      ...(rows.length ? rows : [c.muted("No tasks in this session yet.")]),
+      c.subtle(
         line(
           `Selected ${runs.length ? this.selected + 1 : 0}/${runs.length} · Enter shows full source and result`,
         ),
       ),
-      ...controls.map(c.faint),
+      ...controls.map(c.subtle),
     ].slice(0, height);
   }
 

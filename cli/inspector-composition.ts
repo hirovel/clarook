@@ -55,41 +55,41 @@ export function compositionLines(events: readonly AgentEvent[], r: CompositionRo
   const src = events[r.event];
   const view = contextView(events, r.event);
   const lines = [
-    `${c.soft("projection".padEnd(12))} ${c.ink(`#${r.i} of ${view.composition.messages.length}`)}`,
-    `${c.soft("source".padEnd(12))} ${c.ink(`event #${r.event} ${src?.type ?? ""}`)}`,
-    `${c.soft("wire".padEnd(12))} ${c.ink(r.wire === undefined ? (r.wireError ?? "provider has no wireMap") : r.wire < 0 ? "top-level field (system)" : `messages[${r.wire}]`)}`,
-    `${c.soft("stages".padEnd(12))} ${c.ink(r.stages.length > 0 ? r.stages.join(" → ") : "projection only (verbatim from the event)")}`,
-    `${c.soft("tokens".padEnd(12))} ${c.ink(`≈${messageTokens(m)}`)}`,
+    `${c.muted("projection".padEnd(12))} ${c.text(`#${r.i} of ${view.composition.messages.length}`)}`,
+    `${c.muted("source".padEnd(12))} ${c.text(`event #${r.event} ${src?.type ?? ""}`)}`,
+    `${c.muted("wire".padEnd(12))} ${c.text(r.wire === undefined ? (r.wireError ?? "provider has no wireMap") : r.wire < 0 ? "top-level field (system)" : `messages[${r.wire}]`)}`,
+    `${c.muted("stages".padEnd(12))} ${c.text(r.stages.length > 0 ? r.stages.join(" → ") : "projection only (verbatim from the event)")}`,
+    `${c.muted("tokens".padEnd(12))} ${c.text(`≈${messageTokens(m)}`)}`,
     "",
   ];
   if (src?.type === "session/directory") {
-    lines.push(c.soft(view.fields[0]?.readOnlyReason ?? ""), "");
+    lines.push(c.muted(view.fields[0]?.readOnlyReason ?? ""), "");
   }
   if (m.role === "assistant" && m.reasoning) {
-    lines.push(c.bold(c.soft(`reasoning (${m.reasoningKind ?? "?"})`)));
-    lines.push(...indent(visibleSourceText(m.reasoning)).map((l) => c.faint(c.italic(l))));
+    lines.push(c.bold(c.muted(`reasoning (${m.reasoningKind ?? "?"})`)));
+    lines.push(...indent(visibleSourceText(m.reasoning)).map((l) => c.subtle(c.italic(l))));
     lines.push("");
   }
-  lines.push(c.bold(c.soft("content")));
+  lines.push(c.bold(c.muted("content")));
   lines.push(
     ...(m.content
-      ? indent(visibleSourceText(contentText(m.content, { images: true }))).map((l) => c.ink(l))
-      : [c.faint("    (empty)")]),
+      ? indent(visibleSourceText(contentText(m.content, { images: true }))).map((l) => c.text(l))
+      : [c.subtle("    (empty)")]),
   );
   if (m.role === "assistant" && m.toolCalls.length > 0) {
     lines.push("");
-    lines.push(c.bold(c.soft(`tool calls ${m.toolCalls.length}`)));
+    lines.push(c.bold(c.muted(`tool calls ${m.toolCalls.length}`)));
     for (const tc of m.toolCalls)
       lines.push(
-        c.soft(
-          `    » ${visibleSourceText(tc.name)} ${visibleSourceText(JSON.stringify(tc.args))}  ${c.faint(visibleSourceText(tc.id))}`,
+        c.muted(
+          `    » ${visibleSourceText(tc.name)} ${visibleSourceText(JSON.stringify(tc.args))}  ${c.subtle(visibleSourceText(tc.id))}`,
         ),
       );
   }
   if (m.role === "assistant" && m.opaque !== undefined) {
     lines.push("");
     lines.push(
-      c.faint(
+      c.subtle(
         `opaque: ${(m.opaque as { kind?: string }).kind ?? "?"} · saved provider data; replay depends on input eligibility`,
       ),
     );

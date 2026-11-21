@@ -93,7 +93,7 @@ export class ExtensionUIHost {
     return extensionView(this.ctx, () => this.alive && this.ctx.active());
   }
   private report(error: unknown): void {
-    this.ctx.note(c.zhu(`Extension UI error: ${plainDisplayText(errorMessage(error))}`));
+    this.ctx.note(c.danger(`Extension UI error: ${plainDisplayText(errorMessage(error))}`));
   }
   private safe(component: unknown, failed?: () => void): GuardedComponent {
     if (!isExtensionComponent(component)) {
@@ -357,7 +357,7 @@ export class ExtensionUIHost {
       notify: (message, level = "info") => {
         if (usable())
           this.ctx.note(
-            (level === "error" ? c.zhu : level === "warning" ? c.jin : c.soft)(
+            (level === "error" ? c.danger : level === "warning" ? c.notice : c.muted)(
               plainDisplayText(message),
             ),
           );
@@ -621,7 +621,7 @@ export function commandUI(ctx: TuiContext): { ui: ExtensionUI; dispose(): void }
       notify(message, level = "info") {
         if (usable())
           ctx.note(
-            (level === "error" ? c.zhu : level === "warning" ? c.jin : c.soft)(
+            (level === "error" ? c.danger : level === "warning" ? c.notice : c.muted)(
               plainDisplayText(message),
             ),
           );

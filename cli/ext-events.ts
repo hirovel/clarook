@@ -3,7 +3,7 @@
 import type { AgentEvent } from "../src/events.js";
 import { renderMcpEvent } from "./mcp/bridge.js";
 
-export type ExtLine = { tone: "jin" | "zhu" | "faint"; text: string };
+export type ExtLine = { tone: "notice" | "danger" | "subtle"; text: string };
 
 type Renderer = (e: Extract<AgentEvent, { type: "ext/event" }>) => ExtLine | undefined;
 
@@ -12,30 +12,32 @@ const renderers: Record<string, Renderer> = {
   shell: (event) =>
     event.kind === "start"
       ? {
-          tone: "faint",
+          tone: "subtle",
           text: `User shell · ${event.payload.excludeFromContext ? "Local only" : "Included in next context"}: ${String(event.payload.command)}`,
         }
       : undefined,
   recording: (event) =>
     event.kind === "buffer/full"
       ? {
-          tone: "zhu",
+          tone: "danger",
           text: "· Work stopped: recording buffer full. Check unknown tool results.",
         }
       : undefined,
   skills: (event) =>
-    event.kind === "load-error" ? { tone: "zhu", text: String(event.payload.message) } : undefined,
+    event.kind === "load-error"
+      ? { tone: "danger", text: String(event.payload.message) }
+      : undefined,
   mcp: renderMcpEvent,
   setup: (event) =>
-    event.kind === "snapshot" ? undefined : { tone: "faint", text: `· setup/${event.kind}` },
+    event.kind === "snapshot" ? undefined : { tone: "subtle", text: `· setup/${event.kind}` },
 };
 
 /** 值得给人看的一行;undefined = 这条只进日志,不上屏(如每次 RPC 往返)。 */
 export function renderExtEvent(e: AgentEvent): ExtLine | undefined {
   if (e.type !== "ext/event") return undefined;
   if (e.kind === "lifecycle-error" && typeof e.payload.message === "string")
-    return { tone: "zhu", text: e.payload.message };
+    return { tone: "danger", text: e.payload.message };
   const r = renderers[e.source];
   if (r) return r(e);
-  return { tone: "faint", text: `· ${e.source}/${e.kind}` };
+  return { tone: "subtle", text: `· ${e.source}/${e.kind}` };
 }

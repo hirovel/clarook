@@ -107,16 +107,16 @@ export class ApprovalPrompt implements Component {
         toolCallDetail(this.call.name, this.call.args, "full") ||
         JSON.stringify(this.call.args, null, 2);
       this.content = [
-        c.faint(this.why),
-        ...(visibleWidth(this.call.name) > inner - 2 ? [c.soft(this.call.name)] : []),
-        c.soft(formatArgs(this.call.args, { cwd: this.cwd })),
+        c.subtle(this.why),
+        ...(visibleWidth(this.call.name) > inner - 2 ? [c.muted(this.call.name)] : []),
+        c.muted(formatArgs(this.call.args, { cwd: this.cwd })),
         ...(detail ? detail.split("\n") : []),
       ].flatMap((line) => wrapTextWithAnsi(line, inner));
       this.contentWidth = inner;
     }
     const all =
       this.mode === "reason"
-        ? wrapTextWithAnsi(`${c.soft("reason:")} ${c.ink(this.reason)}${c.faint("▏")}`, inner)
+        ? wrapTextWithAnsi(`${c.muted("reason:")} ${c.text(this.reason)}${c.subtle("▏")}`, inner)
         : this.content;
     const layout = (actions: string[]) => {
       const rows = actions.flatMap((line) => wrapTextWithAnsi(line, inner));
@@ -131,12 +131,12 @@ export class ApprovalPrompt implements Component {
       if (this.mode === "reason") this.reasonOffset = offset;
       else this.offset = offset;
       return [
-        truncateToWidth(`${c.zhu("?")} ${c.bold(c.ink(this.call.name))}`, inner, "…"),
+        truncateToWidth(`${c.danger("?")} ${c.bold(c.text(this.call.name))}`, inner, "…"),
         ...all.slice(offset, offset + this.page),
         ...(all.length > this.page
           ? [
               truncateToWidth(
-                c.faint(
+                c.subtle(
                   `PgUp/PgDn ${this.mode === "reason" ? "reason" : "details"} · ${offset + 1}-${Math.min(all.length, offset + this.page)}/${all.length}`,
                 ),
                 inner,
@@ -149,7 +149,7 @@ export class ApprovalPrompt implements Component {
       ].map((line) => ` ${line}`);
     };
     if (this.mode === "reason") {
-      return layout([c.faint("  Enter deny with this reason · Esc back")]);
+      return layout([c.subtle("  Enter deny with this reason · Esc back")]);
     }
     const options = OPTIONS;
     const labelWidth = Math.max(...options.map((o) => o.label.length));
@@ -158,13 +158,13 @@ export class ApprovalPrompt implements Component {
     const rows = options.map((o, i) => {
       const cursor = i === this.index ? selectedText(G.cursor) : " ";
       const label = aligned ? o.label.padEnd(labelWidth) : o.label;
-      const text = i === this.index ? selectedText(label) : c.ink(label);
-      return `  ${cursor} ${c.faint(`${i + 1}.`)} ${text}${o.kind === "deny" ? c.faint("  Esc") : ""}`;
+      const text = i === this.index ? selectedText(label) : c.text(label);
+      return `  ${cursor} ${c.subtle(`${i + 1}.`)} ${text}${o.kind === "deny" ? c.subtle("  Esc") : ""}`;
     });
     return layout([
       ...rows,
-      c.faint("  ↑↓ or 1–4 choose · Enter confirm · Esc deny"),
-      ...(this.extraHint ? [c.faint(`  ${this.extraHint}`)] : []),
+      c.subtle("  ↑↓ or 1–4 choose · Enter confirm · Esc deny"),
+      ...(this.extraHint ? [c.subtle(`  ${this.extraHint}`)] : []),
     ]);
   }
 
@@ -299,7 +299,7 @@ export function presentApproval(ctx: TuiContext, request: ApprovalRequest): Appr
         return;
       }
       if (!decision) {
-        ctx.note(c.faint(`· approve: cancelled ${call.name}; not executed`));
+        ctx.note(c.subtle(`· approve: cancelled ${call.name}; not executed`));
         resolve(false);
         return;
       }
@@ -312,10 +312,12 @@ export function presentApproval(ctx: TuiContext, request: ApprovalRequest): Appr
       const allowed = decision.kind !== "deny";
       ctx.note(
         allowed
-          ? c.faint(
+          ? c.subtle(
               `· approve: allowed ${call.name}${decision.kind === "allow-session" ? " (not asked again this session)" : ""}`,
             )
-          : c.zhu(`· approve: denied ${call.name}${decision.reason ? `: ${decision.reason}` : ""}`),
+          : c.danger(
+              `· approve: denied ${call.name}${decision.reason ? `: ${decision.reason}` : ""}`,
+            ),
       );
       resolve(
         allowed ? true : { allowed: false, ...(decision.reason && { reason: decision.reason }) },
@@ -511,21 +513,21 @@ function slotDescription(ctx: TuiContext, slot: string, value: string): string {
 /** /slots:当前每个槽的实现。全部是可切换的;切换记事件。 */
 export function slotsList(ctx: TuiContext): string {
   const rows = Object.entries(ctx.slots.state).map(
-    ([k, val]) => `  ${c.ink(k.padEnd(13))} ${c.ink(slotDescription(ctx, k, val))}`,
+    ([k, val]) => `  ${c.text(k.padEnd(13))} ${c.text(slotDescription(ctx, k, val))}`,
   );
   return [
-    `${c.soft("Slots")}  ${c.faint("switch with /compaction /preservation /execution /steering /approve /toolprompts; each switch is a session/slot event")}`,
+    `${c.muted("Slots")}  ${c.subtle("switch with /compaction /preservation /execution /steering /approve /toolprompts; each switch is a session/slot event")}`,
     ...rows,
-    `  ${c.ink("termination".padEnd(13))} ${c.ink(ctx.deps.slots?.termination ? "custom" : "untilIdle")}  ${c.faint("(--max-steps N at startup)")}`,
+    `  ${c.text("termination".padEnd(13))} ${c.text(ctx.deps.slots?.termination ? "custom" : "untilIdle")}  ${c.subtle("(--max-steps N at startup)")}`,
   ].join("\n");
 }
 
 const done = (slot: string, value: string, when = "takes effect from the next turn") =>
-  `${c.soft(`· ${slot} → ${value}`)}  ${c.faint(when)}`;
+  `${c.muted(`· ${slot} → ${value}`)}  ${c.subtle(when)}`;
 
 async function compactionSlot(ctx: TuiContext, v: string): Promise<string> {
   if (!v)
-    return c.faint(
+    return c.subtle(
       `compaction is ${ctx.slots.state.compaction}. Usage: /compaction ${settingDef("compaction")
         ?.values?.map((choice) => choice.label)
         .join("|")}|./strategy.mjs (strategy) · /compaction threshold|manual|remind (trigger)`,
@@ -547,7 +549,7 @@ async function compactionSlot(ctx: TuiContext, v: string): Promise<string> {
 }
 
 async function preservationSlot(ctx: TuiContext, v: string): Promise<string> {
-  const usage = c.faint(
+  const usage = c.subtle(
     `preservation is ${ctx.slots.state.preservation}. Usage: /preservation tokens 20000 | ratio 0.3`,
   );
   if (!v) return usage;
@@ -557,14 +559,14 @@ async function preservationSlot(ctx: TuiContext, v: string): Promise<string> {
     const msg = (err as Error).message;
     return msg.startsWith("preservation must be")
       ? usage
-      : c.zhu(msg.replace(/^preservation /, ""));
+      : c.danger(msg.replace(/^preservation /, ""));
   }
   return done("preservation", v, "used by the next compaction");
 }
 
 async function executionSlot(ctx: TuiContext, v: string): Promise<string> {
   if (v !== "sequential" && v !== "parallel")
-    return c.faint(
+    return c.subtle(
       `execution is ${ctx.slots.state.execution}. Usage: /execution sequential|parallel`,
     );
   await applySlotValue(ctx, "execution", v);
@@ -573,7 +575,7 @@ async function executionSlot(ctx: TuiContext, v: string): Promise<string> {
 
 async function steeringSlot(ctx: TuiContext, v: string): Promise<string> {
   if (v !== "step" && v !== "turn")
-    return c.faint(
+    return c.subtle(
       `steering is ${ctx.slots.state.steering}. Usage: /steering step|turn  (step = inject queued messages at the next step; turn = only when the model stops calling tools)`,
     );
   await applySlotValue(ctx, "steering", v);
@@ -586,11 +588,11 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
   const rule = v.slice(sub.length).trim();
   const show = () =>
     [
-      `${c.soft("approve")} ${c.ink(a.mode)}${a.mode === "policy" ? `  ${c.faint(describeApproval(a.cfg))}` : ""}`,
-      c.faint(
+      `${c.muted("approve")} ${c.text(a.mode)}${a.mode === "policy" ? `  ${c.subtle(describeApproval(a.cfg))}` : ""}`,
+      c.subtle(
         "Usage: /approve all|ask|policy · /approve allow <rule> · /approve deny <rule> · /approve forget <rule> · /approve outside ask|allow|deny",
       ),
-      c.faint(
+      c.subtle(
         "rule = tool or tool:pattern; bash patterns match the command (bash:git *), path tools match the path (edit:src/**)",
       ),
     ].join("\n");
@@ -604,7 +606,7 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
     return apply(sub);
   }
   if (sub === "allow" || sub === "deny") {
-    if (!rule) return c.zhu(`Usage: /approve ${sub} <rule>`);
+    if (!rule) return c.danger(`Usage: /approve ${sub} <rule>`);
     const list = a.cfg[sub] ?? [];
     a.cfg[sub] = list;
     if (!list.includes(rule)) list.push(rule);
@@ -612,7 +614,7 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
     return apply(`${sub} ${rule}`);
   }
   if (sub === "forget") {
-    if (!rule) return c.zhu("Usage: /approve forget <rule>");
+    if (!rule) return c.danger("Usage: /approve forget <rule>");
     a.cfg.allow = (a.cfg.allow ?? []).filter((r) => r !== rule);
     a.cfg.deny = (a.cfg.deny ?? []).filter((r) => r !== rule);
     a.alwaysAllow.delete(rule);
@@ -621,7 +623,7 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
   }
   if (sub === "outside") {
     if (rule !== "ask" && rule !== "allow" && rule !== "deny")
-      return c.zhu("Usage: /approve outside ask|allow|deny");
+      return c.danger("Usage: /approve outside ask|allow|deny");
     a.cfg.outsideCwd = rule;
     a.mode = "policy";
     return apply(`outside cwd ${rule}`);
@@ -637,14 +639,14 @@ function toolPromptsSlot(ctx: TuiContext, v: string): string {
   if (!sub) {
     const rows = TOOL_PROMPT_STYLES.map((st) => {
       const tok = styleTokens(tools, { ...cfg, style: st });
-      const mark = st === cfg.style ? c.ink("●") : c.faint("○");
-      return `  ${mark} ${c.ink(st.padEnd(8))} ${c.soft(String(tok).padStart(5))} ${c.faint("tok")}  ${c.faint(STYLE_NOTES[st])}`;
+      const mark = st === cfg.style ? c.text("●") : c.subtle("○");
+      return `  ${mark} ${c.text(st.padEnd(8))} ${c.muted(String(tok).padStart(5))} ${c.subtle("tok")}  ${c.subtle(STYLE_NOTES[st])}`;
     });
     const edited = Object.keys(cfg.descriptions ?? {});
     return [
-      `${c.soft("Tool prompts")}  ${c.faint("one description per tool in three layers (core, guidance, rules); the level picks how many the model sees")}`,
+      `${c.muted("Tool prompts")}  ${c.subtle("one description per tool in three layers (core, guidance, rules); the level picks how many the model sees")}`,
       ...rows,
-      c.faint(
+      c.subtle(
         edited.length > 0
           ? `  edited by you: ${edited.join(" ")}  (reset <tool> to drop; save to keep across sessions)`
           : "  edit <tool> edits the description here; save writes style and edits to ~/.clarook/config.json",
@@ -663,7 +665,7 @@ function toolPromptsSlot(ctx: TuiContext, v: string): string {
   }
   if (sub === "edit" || sub === "reset") {
     const t = tools.find((x) => x.name === name);
-    if (!name || !t) return c.zhu(`no tool named ${name ?? "?"}; see /tools`);
+    if (!name || !t) return c.danger(`no tool named ${name ?? "?"}; see /tools`);
     const apply = () => {
       applyToolPrompts(tools, cfg);
       recordSlot(ctx, "toolPrompts", describeToolPrompts(cfg));
@@ -675,7 +677,7 @@ function toolPromptsSlot(ctx: TuiContext, v: string): string {
     };
     if (sub === "reset") {
       if (!cfg.descriptions || !(name in cfg.descriptions))
-        return c.faint(`· ${name} is not edited`);
+        return c.subtle(`· ${name} is not edited`);
       delete cfg.descriptions[name];
     } else {
       ctx.dialog.open(
@@ -706,12 +708,12 @@ function toolPromptsSlot(ctx: TuiContext, v: string): string {
 
     return done("toolPrompts", "saved", `toolPrompts written to ${DEFAULT_CONFIG_PATH}`);
   }
-  return c.zhu("Usage: /toolprompts brief|explain|rules | edit <tool> | reset <tool> | save");
+  return c.danger("Usage: /toolprompts brief|explain|rules | edit <tool> | reset <tool> | save");
 }
 
 /** 一个槽命令:返回要打到屏幕上的文本。运行中拒绝切换。 */
 export async function slotCommand(ctx: TuiContext, slot: string, arg: string): Promise<string> {
-  if (ctx.work.busy) return c.zhu("Cannot switch a slot while running; press Esc first.");
+  if (ctx.work.busy) return c.danger("Cannot switch a slot while running; press Esc first.");
   const v = arg.trim();
   switch (slot) {
     case "compaction":
@@ -727,7 +729,7 @@ export async function slotCommand(ctx: TuiContext, slot: string, arg: string): P
     case "toolPrompts":
       return toolPromptsSlot(ctx, v);
     default:
-      return c.zhu(`unknown slot ${slot}`);
+      return c.danger(`unknown slot ${slot}`);
   }
 }
 

@@ -7,7 +7,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
-- A built-in `raven` theme: dark, with feather purple and a blue-green sheen.
+- `clarook themes`: list themes, print a specimen screen, or export specimens as a web page with `--html`.
+- A built-in `raven` theme: dark, paper-white text, purple for the interface's own marks, separate red, gold and green signals.
 - An `animation` setting: `smooth` breathing and a sweep over the working label, `steady`, or `off`.
 - The `auto` theme asks the terminal for its background color at startup; `COLORFGBG` is the fallback.
 - A trusted project's `.clarook/settings.json` overrides your `defaults`, and its `.clarook/themes/` can be selected by name.
@@ -156,6 +157,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- Theme roles are named by purpose. Custom theme files must use `text`, `muted`, `subtle`, `accent`, `accentDim`, `brand`, `danger`, `notice`, `success`, `userBg`, `addBg`, `delBg`; the old names (`ink`, `soft`, `faint`, `zhu`, `jin`, `green`, `band`, `seal`) are rejected.
 - `once --resume` and `rpc --resume` now continue with the model, thinking level and queue modes recorded in the session. Command-line values and an explicitly named preset still win. Previously these runs used only the command line and saved defaults.
 - Limit generated remote MCP tool names to 64 characters using the existing stable hash suffix; preserve legal short names, original remote filters and saved history. Literal rules using old long generated names need updating. Replace the typed `/inspect mcp` section with the canonical `/mcp` command. Share lossless JSON snapshot validation between router state and MCP registration.
 

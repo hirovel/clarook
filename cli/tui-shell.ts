@@ -36,7 +36,7 @@ export function toggleShellScope(ctx: TuiContext): void {
 /** /shell 只准备输入,不执行;面板入口保留现有草稿,参数覆盖须明确确认。 */
 export async function enterShell(ctx: TuiContext, arg: string): Promise<void> {
   if (ctx.inputReading) {
-    ctx.note(c.soft("Preparing paste; enter Shell after it appears."));
+    ctx.note(c.muted("Preparing paste; enter Shell after it appears."));
     return;
   }
   const draft = ctx.editor.getExpandedText();
@@ -44,7 +44,7 @@ export async function enterShell(ctx: TuiContext, arg: string): Promise<void> {
   if (arg && draft && !fromCommand) {
     if (!(await confirm(ctx, "Replace the current draft?", "Prepare this shell command"))) return;
     if (ctx.editor.getExpandedText() !== draft || ctx.inputReading) {
-      ctx.note(c.soft("Draft changed while choosing. Kept it; choose Shell again."));
+      ctx.note(c.muted("Draft changed while choosing. Kept it; choose Shell again."));
       return;
     }
   }
@@ -64,14 +64,16 @@ export async function runUserShell(
 ): Promise<void> {
   if (!input.command) {
     ctx.note(
-      c.soft(
+      c.muted(
         "Type !command to include its result in context, or !!command for local only. No API request.",
       ),
     );
     return;
   }
   if (ctx.work.busy) {
-    ctx.note(c.soft("Work is running. Wait or press Esc first; this command is kept, not queued."));
+    ctx.note(
+      c.muted("Work is running. Wait or press Esc first; this command is kept, not queued."),
+    );
     return;
   }
   const draft = shellInput(ctx.editor.getExpandedText());
@@ -95,7 +97,7 @@ export async function runUserShell(
         preview(text) {
           const lines = plainDisplayText(text).split("\n");
           preview.setText(
-            c.soft(
+            c.muted(
               lines
                 .slice(-5)
                 .map((line) => `  ${line}`)
@@ -111,7 +113,7 @@ export async function runUserShell(
     ctx.updateStatus();
     await pending;
   } catch (error) {
-    ctx.note(c.zhu(`User shell: ${(error as Error).message}`));
+    ctx.note(c.danger(`User shell: ${(error as Error).message}`));
   } finally {
     ctx.hideLoader();
     ctx.updateStatus();

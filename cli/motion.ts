@@ -14,8 +14,8 @@ export function breath(elapsedMs: number, periodMs = 2400): number {
 
 /** 印章:按暗度在最亮与最暗两相之间取色。 */
 export const sealTone = (dimness: number, text: string): string => {
-  const { seal } = currentTheme();
-  return paintRgb(mix(seal[0], seal[2], dimness), text);
+  const { accent, accentDim } = currentTheme();
+  return paintRgb(mix(accent, accentDim, dimness), text);
 };
 
 /** 收尾:工作结束时印章从当时的暗度回到最亮,半秒走完,不突然跳回。 */
@@ -25,14 +25,14 @@ export const settleDimness = (from: number, sinceMs: number): number =>
 
 /** 运行记号与印章反相:一个吸气时另一个呼气,两处不会同时变暗。 */
 export const runningMark = (elapsedMs: number, mark: string): string => {
-  const { ink, faint } = currentTheme();
+  const { text: ink, subtle: faint } = currentTheme();
   return paintRgb(mix(ink, faint, (1 - breath(elapsedMs)) * 0.55), mark);
 };
 
 /** 需要用户处理时:朱色缓慢起伏,引起注意但不闪。 */
 export const attention = (elapsedMs: number, text: string): string => {
-  const { zhu, seal } = currentTheme();
-  return paintRgb(mix(zhu, seal[1], breath(elapsedMs, 1800) * 0.7), text);
+  const { danger, subtle } = currentTheme();
+  return paintRgb(mix(danger, subtle, breath(elapsedMs, 1800) * 0.45), text);
 };
 
 export type WorkKind = "waiting" | "flow" | "tool";
@@ -58,7 +58,7 @@ export function workLabel(
     kept?: number;
   },
 ): string {
-  const { soft, ink, faint, jin } = currentTheme();
+  const { muted: soft, text: ink, subtle: faint, notice: jin } = currentTheme();
   const signature = SIGNATURE[options.kind];
   const chars = [...text];
   const reach = Math.max(3, chars.length * 0.22);
@@ -93,7 +93,7 @@ export function inkTail(line: string, sinceMs = 0, columns = 10): string {
   const width = visibleWidth(plain.trimEnd());
   const tailWidth = Math.min(columns, width);
   if (tailWidth < 2) return line;
-  const { ink, faint } = currentTheme();
+  const { text: ink, subtle: faint } = currentTheme();
   const start = width - tailWidth;
   const tail = [...stripTerminalSequences(sliceByColumn(line, start, tailWidth))];
   const painted = tail

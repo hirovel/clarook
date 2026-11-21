@@ -36,7 +36,7 @@ export type ToolRenderer = (
 ) => ExtensionComponent | undefined;
 export type ToolRenderers = Readonly<Record<string, ToolRenderer>>;
 
-const tones = { body: c.ink, muted: c.faint, accent: c.jin, error: c.zhu };
+const tones = { body: c.text, muted: c.subtle, accent: c.notice, error: c.danger };
 const style: ToolRenderContext["style"] = (role, text) => tones[role](plainDisplayText(text));
 
 /** 新事实直接按引用找;只有旧记录缺引用时才沿原路线查调用。 */

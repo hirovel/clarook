@@ -960,15 +960,15 @@ export class RequestInspector implements Component {
       case 3: {
         const prompt = systemAt(events, rec.request.body?.prefixEvents ?? rec.index);
         return [
-          ...(recording?.error ? [c.zhu(recording.error)] : []),
+          ...(recording?.error ? [c.danger(recording.error)] : []),
           ...(input.native
             ? [
-                c.jin(
+                c.notice(
                   `Native window · ${input.native.output.length} items · complete JSON in 5 HTTP body`,
                 ),
                 ...JSON.stringify(input.native, null, 2)
                   .split("\n")
-                  .map((line) => c.ink(visibleSourceText(line))),
+                  .map((line) => c.text(visibleSourceText(line))),
                 "",
               ]
             : []),
@@ -1016,9 +1016,9 @@ export class RequestInspector implements Component {
     const list = this.sessions();
     if (list.length <= 1) return undefined;
     const items = list.map((s, i) =>
-      i === this.sessionIndex ? selectedText(`${G.cursor} ${s.name}`) : c.faint(`  ${s.name}`),
+      i === this.sessionIndex ? selectedText(`${G.cursor} ${s.name}`) : c.subtle(`  ${s.name}`),
     );
-    return `${items.join("   ")}   ${c.faint("←/→ select session")}`;
+    return `${items.join("   ")}   ${c.subtle("←/→ select session")}`;
   }
 
   /** 页签行:[1 name] 2 name 3 name。 */
@@ -1030,12 +1030,12 @@ export class RequestInspector implements Component {
     const full = names
       .map((name, i) => {
         const n = i + 1;
-        return n === current ? selectedText(`[${n} ${name}]`) : c.soft(` ${n} ${name} `);
+        return n === current ? selectedText(`[${n} ${name}]`) : c.muted(` ${n} ${name} `);
       })
       .join(" ");
     return visibleWidth(full) <= width
       ? full
-      : `${selectedText(`[${current} ${names[current - 1]}]`)} ${c.faint(`· ${current}/${names.length} · ←→ or 1–${names.length}`)}`;
+      : `${selectedText(`[${current} ${names[current - 1]}]`)} ${c.subtle(`· ${current}/${names.length} · ←→ or 1–${names.length}`)}`;
   }
 
   render(width: number): string[] {
@@ -1051,7 +1051,7 @@ export class RequestInspector implements Component {
     const inner = w - 2;
     const rows = Math.max(8, this.deps.rows());
     const events = this.events();
-    const rule = c.faint("─".repeat(inner));
+    const rule = c.subtle("─".repeat(inner));
     const pad = (s: string) => ` ${truncateToWidth(s, inner, "…", true)} `;
     const fill = (body: string[], viewport: number) => {
       while (body.length < viewport) body.push(pad(""));
@@ -1060,7 +1060,7 @@ export class RequestInspector implements Component {
     const windowStart = (sel: number, total: number, viewport: number) =>
       Math.max(0, Math.min(sel - Math.floor(viewport / 2), total - viewport));
     const sessionLine = this.sessionLine();
-    const focusLine = pad(c.jin(`Inspector · ${keyLabel("app.inspector")} returns to draft`));
+    const focusLine = pad(c.notice(`Inspector · ${keyLabel("app.inspector")} returns to draft`));
     const withSession = (head: string[]) => [
       head[0] as string,
       focusLine,
@@ -1068,13 +1068,13 @@ export class RequestInspector implements Component {
       ...head.slice(1),
     ];
     const cacheKey = (k: string) => `${this.sessionIndex}:${events.length}:${inner}:${k}`;
-    const controls = (hint: string) => wrapTextWithAnsi(c.faint(hint), inner).map(pad);
+    const controls = (hint: string) => wrapTextWithAnsi(c.subtle(hint), inner).map(pad);
 
     if (this.mode === "list") {
       const recs = this.records();
       const narrow = w < 90;
-      const title = `${c.bold(c.ink("Requests"))}  ${c.soft(`${recs.length} requests`)}  ${c.faint(narrow ? "two lines per request" : "one line per API request · Tab: events · compactions · context")}`;
-      const columns = c.faint(
+      const title = `${c.bold(c.text("Requests"))}  ${c.muted(`${recs.length} requests`)}  ${c.subtle(narrow ? "two lines per request" : "one line per API request · Tab: events · compactions · context")}`;
+      const columns = c.subtle(
         narrow
           ? "  #    time      model · sent / result · cache · stop"
           : "  #    time      model  sent (msgs · est. tok)  → measured (cache)  +out  latency  stop",
@@ -1090,7 +1090,7 @@ export class RequestInspector implements Component {
       const pageItems = narrow ? Math.max(1, Math.floor(viewport / 2)) : viewport;
       this.lastViewport = pageItems;
       let body: string[];
-      if (recs.length === 0) body = [pad(c.faint("No requests yet. Send a message first."))];
+      if (recs.length === 0) body = [pad(c.subtle("No requests yet. Send a message first."))];
       else {
         const start = windowStart(this.selected, recs.length, pageItems);
         body = recs
@@ -1107,8 +1107,8 @@ export class RequestInspector implements Component {
 
     if (this.mode === "events") {
       const idx = filteredIndices(events, this.eventFilter);
-      const title = `${c.bold(c.ink("Events"))}  ${c.soft(`${events.length} events · recorded session history`)}   ${this.tabs(EVENT_FILTERS, this.eventFilter)}`;
-      const columns = c.faint(
+      const title = `${c.bold(c.text("Events"))}  ${c.muted(`${events.length} events · recorded session history`)}   ${this.tabs(EVENT_FILTERS, this.eventFilter)}`;
+      const columns = c.subtle(
         "   #     time      type             what                                                   ≈tok  model sees",
       );
       const head = withSession([pad(title), pad(columns), pad(rule)]);
@@ -1127,7 +1127,7 @@ export class RequestInspector implements Component {
         entries.push(i);
       }
       let body: string[];
-      if (entries.length === 0) body = [pad(c.faint("no events match this filter"))];
+      if (entries.length === 0) body = [pad(c.subtle("no events match this filter"))];
       else {
         const selPos = Math.max(0, entries.indexOf(this.eventSelected));
         const start = windowStart(selPos, entries.length, viewport);
@@ -1150,8 +1150,8 @@ export class RequestInspector implements Component {
       }
       this.eventSelected = Math.max(group.from, Math.min(group.upTo - 1, this.eventSelected));
       const head = [
-        pad(c.bold(c.ink(`Log records #${group.from}–#${group.upTo - 1}`))),
-        pad(c.soft("Not extra model messages · Enter inspects one")),
+        pad(c.bold(c.text(`Log records #${group.from}–#${group.upTo - 1}`))),
+        pad(c.muted("Not extra model messages · Enter inspects one")),
         pad(rule),
       ];
       const foot = [
@@ -1178,7 +1178,9 @@ export class RequestInspector implements Component {
         const duplicate = e.type === "ext/event" && summary === `${e.source} · ${e.kind}`;
         const text = `#${i}  ${kind}${duplicate ? "" : ` · ${summary}`}`;
         body.push(
-          pad(i === this.eventSelected ? selectedText(`${G.cursor} ${text}`) : `  ${c.soft(text)}`),
+          pad(
+            i === this.eventSelected ? selectedText(`${G.cursor} ${text}`) : `  ${c.muted(text)}`,
+          ),
         );
       }
       return [...head, ...fill(body, viewport), ...foot];
@@ -1198,13 +1200,13 @@ export class RequestInspector implements Component {
           ? `${this.eventSelected - group.from + 1}/${group.upTo - group.from}`
           : `${pos + 1}/${idx.length}`;
       const kind = e?.type === "ext/event" ? `${e.source}/${e.kind}` : (e?.type ?? "");
-      const title = `${c.bold(c.ink(`Event #${this.eventSelected}`))}  ${c.ink(kind)}  ${group ? "" : c.faint(e ? clock(e.at) : "")}  ${c.faint(`(${position})`)}`;
+      const title = `${c.bold(c.text(`Event #${this.eventSelected}`))}  ${c.text(kind)}  ${group ? "" : c.subtle(e ? clock(e.at) : "")}  ${c.subtle(`(${position})`)}`;
       const head = [
         pad(title),
         pad(
           group
-            ? c.soft("Log record · not in current input")
-            : c.jin(`Inspector · ${keyLabel("app.inspector")} returns to draft`),
+            ? c.muted("Log record · not in current input")
+            : c.notice(`Inspector · ${keyLabel("app.inspector")} returns to draft`),
         ),
         pad(this.tabs(EVENT_SECTIONS, this.eventSection, inner)),
         pad(rule),
@@ -1237,8 +1239,8 @@ export class RequestInspector implements Component {
 
     if (this.mode === "compactions") {
       const comps = this.compactions();
-      const title = `${c.bold(c.ink("Compactions"))}  ${c.soft(`${comps.length} compactions`)}  ${c.faint("what became what; the original always stays in the array")}`;
-      const columns = c.faint(
+      const title = `${c.bold(c.text("Compactions"))}  ${c.muted(`${comps.length} compactions`)}  ${c.subtle("what became what; the original always stays in the array")}`;
+      const columns = c.subtle(
         "  #    time      strategy  input (messages · tok) → summary tok · ratio  cleared",
       );
       const head = withSession([pad(title), pad(columns), pad(rule)]);
@@ -1254,7 +1256,7 @@ export class RequestInspector implements Component {
       if (comps.length === 0)
         body = [
           pad(
-            c.faint(
+            c.subtle(
               "No compactions yet. Come back after the context nears the threshold, or /compact.",
             ),
           ),
@@ -1345,7 +1347,7 @@ export class RequestInspector implements Component {
       const head = [
         pad(
           c.bold(
-            c.ink(
+            c.text(
               main ? "Context · Current projection candidate" : "Context · Sub-session candidate",
             ),
           ),
@@ -1353,7 +1355,7 @@ export class RequestInspector implements Component {
         ...(reason
           ? [
               pad(
-                c.jin(
+                c.notice(
                   this.busy() && !this.busyNote
                     ? "Context is read-only while running · Esc returns to transcript"
                     : reason,
@@ -1361,19 +1363,21 @@ export class RequestInspector implements Component {
               ),
             ]
           : []),
-        ...(hasImages ? [pad(c.jin("Image tokens unknown before next request · text only"))] : []),
-        pad(c.soft(`Projected input estimate: ${size}`)),
-        pad(c.faint("Draft excluded; sending may compact or append context")),
-        ...changes.map((line) => pad(c.jin(line))),
+        ...(hasImages
+          ? [pad(c.notice("Image tokens unknown before next request · text only"))]
+          : []),
+        pad(c.muted(`Projected input estimate: ${size}`)),
+        pad(c.subtle("Draft excluded; sending may compact or append context")),
+        ...changes.map((line) => pad(c.notice(line))),
         pad(
-          c.faint(
+          c.subtle(
             main
               ? "Known text + current tools; total unmeasured"
               : "Message text only; current tool definitions unavailable",
           ),
         ),
-        pad(c.faint("Images, opaque blocks and provider framing are not estimated")),
-        pad(c.faint("⋯ Log records are grouped separately; not extra input")),
+        pad(c.subtle("Images, opaque blocks and provider framing are not estimated")),
+        pad(c.subtle("⋯ Log records are grouped separately; not extra input")),
         ...(sessionLine ? [pad(sessionLine)] : []),
       ].slice(0, headLimit);
       const last = this.records().at(-1);
@@ -1385,13 +1389,13 @@ export class RequestInspector implements Component {
               : `Last API #${last.n}: input usage not reported`,
             ...cacheUsageLines(measured, inner),
           ]
-            .flatMap((line) => wrapTextWithAnsi(c.soft(line), inner))
+            .flatMap((line) => wrapTextWithAnsi(c.muted(line), inner))
             .map(pad)
-        : [pad(c.faint("No API request yet"))];
+        : [pad(c.subtle("No API request yet"))];
       if (rows >= 24 && head.length + stats.length + 2 <= headLimit) head.push(...stats);
       else if (last && head.length + 3 <= headLimit)
-        head.push(pad(c.faint(`Last API #${last.n} · Tab requests for measured usage`)));
-      if (head.length < headLimit) head.push(pad(c.faint(workbenchHeader(inner))));
+        head.push(pad(c.subtle(`Last API #${last.n} · Tab requests for measured usage`)));
+      if (head.length < headLimit) head.push(pad(c.subtle(workbenchHeader(inner))));
       if (head.length < headLimit) head.push(pad(rule));
       const maxTok = wb.rows.reduce(
         (m, r) =>
@@ -1418,7 +1422,7 @@ export class RequestInspector implements Component {
       const viewport = rows - head.length - foot.length;
       this.lastViewport = viewport;
       let body: string[];
-      if (wb.rows.length === 0) body = [pad(c.faint("no messages yet"))];
+      if (wb.rows.length === 0) body = [pad(c.subtle("no messages yet"))];
       else {
         const start = windowStart(this.messageSelected, wb.rows.length, viewport);
         body = wb.rows.slice(start, start + viewport).map((r, i) =>
@@ -1449,13 +1453,13 @@ export class RequestInspector implements Component {
       this.actionSelected = items[sel]?.action ?? "view";
       const m = r.message;
       const edited = view.fields.some((field) => field.edited);
-      const title = `${c.bold(c.ink(truncateToWidth(contextTitle(r), Math.max(12, inner - 30), "…")))}  ${c.soft(`≈${messageTokens(m)} tok${edited ? ` · ${c.jin("edited")}` : ""}${r.stages.includes("unknown-result") ? " · result unknown" : ""}`)}`;
+      const title = `${c.bold(c.text(truncateToWidth(contextTitle(r), Math.max(12, inner - 30), "…")))}  ${c.muted(`≈${messageTokens(m)} tok${edited ? ` · ${c.notice("edited")}` : ""}${r.stages.includes("unknown-result") ? " · result unknown" : ""}`)}`;
       const head = rows < 12 ? [pad(title), pad(rule)] : [pad(title), focusLine, pad(rule)];
       const chosen = items[sel] as ActionItem;
       const foot = [
         pad(rule),
         ...wrapTextWithAnsi(
-          c.faint(
+          c.subtle(
             rows < 12
               ? "↑↓ choose · Enter · Esc"
               : "↑↓ or 1–9 choose · Enter do it · PgUp/PgDn details · Esc back",
@@ -1471,16 +1475,16 @@ export class RequestInspector implements Component {
         return pad(
           index === sel
             ? selectedText(`${G.cursor} ${index + 1}  ${item.label}`)
-            : `  ${c.soft(`${index + 1}  ${item.label}`)}`,
+            : `  ${c.muted(`${index + 1}  ${item.label}`)}`,
         );
       });
       const reason = this.contextReadOnlyReason();
       const details = [
-        ...(reason ? [c.jin(reason)] : []),
+        ...(reason ? [c.notice(reason)] : []),
         ...consequenceOf(chosen.action, r, view, this.deps.currentProvider?.())
           .split("\n")
-          .map((line, i) => (i === 0 ? c.ink(line) : c.soft(line))),
-        c.faint(chosen.hint),
+          .map((line, i) => (i === 0 ? c.text(line) : c.muted(line))),
+        c.subtle(chosen.hint),
       ].flatMap((line) => wrapTextWithAnsi(line, inner));
       const viewport = Math.max(1, available - listHeight - 1);
       this.lastViewport = viewport;
@@ -1489,7 +1493,7 @@ export class RequestInspector implements Component {
         ...head,
         ...list,
         pad(
-          c.soft(
+          c.muted(
             `Details ${this.scroll + 1}-${Math.min(details.length, this.scroll + viewport)}/${details.length}`,
           ),
         ),
@@ -1506,7 +1510,7 @@ export class RequestInspector implements Component {
         return this.render(width);
       }
       const crows = this.composition().rows;
-      const title = `${c.bold(c.ink(truncateToWidth(contextTitle(r), Math.max(12, inner - 24), "…")))}  ${c.faint(`message ${r.i} of ${crows.length}`)}`;
+      const title = `${c.bold(c.text(truncateToWidth(contextTitle(r), Math.max(12, inner - 24), "…")))}  ${c.subtle(`message ${r.i} of ${crows.length}`)}`;
       const head = [pad(title), focusLine, pad(rule)];
       const content = this.cached(cacheKey(`message:${r.event}:${r.i}`), () =>
         compositionLines(events, r).flatMap((l) => wrapTextWithAnsi(l, inner)),
@@ -1525,8 +1529,8 @@ export class RequestInspector implements Component {
       const view = this.sections();
       const list = view.fields;
       const title = this.contentBlocks
-        ? `${c.bold(c.ink("Content blocks"))}  ${c.soft(`event #${this.systemTarget} · ${list.length} blocks`)}`
-        : `${c.bold(c.ink("System prompt"))}  ${c.soft(`${list.length} sections · ≈${estimateTokens(systemText(systemAt(events)))} text tok`)}`;
+        ? `${c.bold(c.text("Content blocks"))}  ${c.muted(`event #${this.systemTarget} · ${list.length} blocks`)}`
+        : `${c.bold(c.text("System prompt"))}  ${c.muted(`${list.length} sections · ≈${estimateTokens(systemText(systemAt(events)))} text tok`)}`;
       const head = [pad(title), focusLine, pad(rule)];
       const foot = [
         pad(rule),
@@ -1539,8 +1543,8 @@ export class RequestInspector implements Component {
       const reason = this.busyNote ?? this.contextReadOnlyReason();
       const details = wrapTextWithAnsi(
         reason
-          ? c.jin(reason)
-          : c.faint(
+          ? c.notice(reason)
+          : c.subtle(
               this.contentBlocks
                 ? "Changes only the selected text block. Images and other blocks stay in place."
                 : "Changes this session's next input · /edit N system <section-id> edits a section",
@@ -1576,11 +1580,11 @@ export class RequestInspector implements Component {
           pad(
             i === this.sectionSelected
               ? `  ${selectedText(`${G.cursor} ${line}`)}`
-              : `    ${(this.contentBlocks ? !section.readOnlyReason : section.enabled) ? c.soft(line) : c.faint(line)}`,
+              : `    ${(this.contentBlocks ? !section.readOnlyReason : section.enabled) ? c.muted(line) : c.subtle(line)}`,
           ),
         );
       });
-      if (!list.length) body.push(pad(c.faint("No system sections in this session.")));
+      if (!list.length) body.push(pad(c.subtle("No system sections in this session.")));
       return [...head, ...fill(body, viewport), ...details.slice(0, detailHeight), ...foot];
     }
 
@@ -1590,7 +1594,7 @@ export class RequestInspector implements Component {
         this.mode = "composition";
         return this.render(width);
       }
-      const title = `${c.bold(c.ink("Earlier context"))}  ${c.soft(`${row.count} messages · ≈${fmtTok(row.tok)} tok`)}  ${c.faint("originals kept after compaction")}`;
+      const title = `${c.bold(c.text("Earlier context"))}  ${c.muted(`${row.count} messages · ≈${fmtTok(row.tok)} tok`)}  ${c.subtle("originals kept after compaction")}`;
       const head = [pad(title), focusLine, pad(rule)];
       const content = this.cached(cacheKey(`covered:${row.from}:${row.upTo}`), () =>
         coveredLines(events, row).flatMap((l) => wrapTextWithAnsi(l, inner)),
@@ -1613,7 +1617,7 @@ export class RequestInspector implements Component {
         return this.render(width);
       }
       const tabs = this.tabs(COMPACTION_SECTIONS, this.compactionSection);
-      const title = `${c.bold(c.ink(`Compaction #${rec.n}`))}  ${c.ink(visibleSourceText(rec.event.strategy ?? ""))}  ${c.faint(visibleSourceText(clock(rec.event.at)))}  ${c.faint(`(${this.compactionSelected + 1}/${comps.length})`)}`;
+      const title = `${c.bold(c.text(`Compaction #${rec.n}`))}  ${c.text(visibleSourceText(rec.event.strategy ?? ""))}  ${c.subtle(visibleSourceText(clock(rec.event.at)))}  ${c.subtle(`(${this.compactionSelected + 1}/${comps.length})`)}`;
       const head = [pad(title), focusLine, pad(tabs), pad(rule)];
       const content = this.cached(
         cacheKey(`compaction:${rec.index}:${this.compactionSection}`),
@@ -1639,7 +1643,7 @@ export class RequestInspector implements Component {
       return this.render(width);
     }
     const tabs = this.tabs(SECTIONS, this.section, inner);
-    const title = `${c.bold(c.ink(`Request #${rec.n}`))}  ${c.ink(rec.request.model)}  ${c.faint(clock(rec.request.at))}  ${c.faint(`(${this.selected + 1}/${recs.length})`)}`;
+    const title = `${c.bold(c.text(`Request #${rec.n}`))}  ${c.text(rec.request.model)}  ${c.subtle(clock(rec.request.at))}  ${c.subtle(`(${this.selected + 1}/${recs.length})`)}`;
     const head = [pad(title), focusLine, pad(tabs), pad(rule)];
     if ((this.section === 3 || this.section === 6) && this.prepareBodies(rec)) {
       const body = this.bodies.render(inner);
@@ -1653,16 +1657,16 @@ export class RequestInspector implements Component {
             "…",
           )
         : `${body.position} · ${this.bodyEvidence}`;
-      const evidence = wrapTextWithAnsi(c.soft(context), inner).map(pad);
+      const evidence = wrapTextWithAnsi(c.muted(context), inner).map(pad);
       const cache =
         this.section === 3
           ? cacheUsageLines(requestUsage(rec), inner)
-              .flatMap((line) => wrapTextWithAnsi(c.soft(line), inner))
+              .flatMap((line) => wrapTextWithAnsi(c.muted(line), inner))
               .map(pad)
           : [];
       // 先给身份、选中目标、两行正文及真实换行后的操作提示留位置。
       // 次要信息按优先级整组加入,渲染时仍保持原来的阅读顺序。
-      const footerHeight = wrapTextWithAnsi(c.soft(action), inner).length + 1;
+      const footerHeight = wrapTextWithAnsi(c.muted(action), inner).length + 1;
       let room = Math.max(0, rows - footerHeight - 4);
       const takeRows = (lines: string[]): string[] => {
         if (lines.length > room) return [];
@@ -1685,7 +1689,7 @@ export class RequestInspector implements Component {
         ...measured,
         ...scale,
         pad(
-          c.ink(
+          c.text(
             `Selected · ${body.selected} · ${body.action === "collapse" ? "expanded" : "collapsed"}`,
           ),
         ),
@@ -1736,7 +1740,7 @@ export class RequestInspector implements Component {
     const hints = hint.split(" · ");
     const back = hints.find((part) => part.startsWith("Esc")) ?? "Esc back";
     const keys = wrapTextWithAnsi(
-      c.soft(hints.filter((part) => part !== back).join(" · ")),
+      c.muted(hints.filter((part) => part !== back).join(" · ")),
       visibleWidth(rule),
     ).map(pad);
     const viewport = Math.max(1, rows - head.length - keys.length - 1);
@@ -1751,7 +1755,7 @@ export class RequestInspector implements Component {
         : `lines ${this.scroll + 1}-${Math.min(content.length, this.scroll + viewport)} of ${content.length}`;
     // 返回入口常驻,其余按键换行,不让位置计数截掉操作说明。
     const foot = [
-      pad(c.faint(`${back}${controlsFirst ? " · [ ] request" : ""} · ${pos}`)),
+      pad(c.subtle(`${back}${controlsFirst ? " · [ ] request" : ""} · ${pos}`)),
       ...keys,
     ];
     return [...head, ...slice.map(pad), ...foot];

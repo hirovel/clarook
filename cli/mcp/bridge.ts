@@ -108,34 +108,34 @@ export function mcpEvent(e: AgentEvent): McpEvent | undefined {
 /** 主屏与检视器的一行;rpc 与 log 不上屏(检视器的事件视图有全文)。 */
 export function renderMcpEvent(
   e: AgentEvent,
-): { tone: "jin" | "zhu" | "faint"; text: string } | undefined {
+): { tone: "notice" | "danger" | "subtle"; text: string } | undefined {
   const m = mcpEvent(e);
   if (!m) return undefined;
   if (m.kind === "project-trusted" || m.kind === "project-skipped")
     return {
-      tone: m.kind === "project-trusted" ? "jin" : "zhu",
+      tone: m.kind === "project-trusted" ? "notice" : "danger",
       text: `◇ project MCP ${m.kind === "project-trusted" ? "trusted" : "skipped"}: ${m.file}`,
     };
   if (m.kind === "server") {
     if (m.phase === "ready")
       return {
-        tone: "jin",
+        tone: "notice",
         text: `◇ mcp ${m.server}: ready · ${m.transport} · ${m.era ?? ""} ${m.protocolVersion ?? ""} · ${m.toolCount ?? 0} catalog tools${m.listed !== undefined && m.listed !== m.toolCount ? ` · ${m.listed} remote tools listed` : ""} · ${m.ms ?? 0}ms`,
       };
     if (m.phase === "failed" || m.phase === "closed")
       return {
-        tone: "zhu",
+        tone: "danger",
         text: `◇ mcp ${m.server}: ${m.phase}${m.error ? ` · ${m.error}` : ""}`,
       };
     return {
-      tone: "faint",
+      tone: "subtle",
       text: `· mcp ${m.server}: Connecting${m.warning ? ` · ${m.warning}` : ""}`,
     };
   }
   if (m.kind === "tools") {
     if (m.added.length + m.removed.length === 0 || m.total === m.added.length) return undefined;
     return {
-      tone: "jin",
+      tone: "notice",
       text: `◇ mcp ${m.server}: tools changed · +${m.added.length} −${m.removed.length} · ${m.total} total · applies from the next request`,
     };
   }

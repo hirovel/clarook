@@ -352,7 +352,7 @@ function contextTag(info: TuiAppDeps["info"]): string {
   if (!info.contextWindow) return "";
   const w = fmtTok(info.contextWindow);
   const src = info.capabilitySource ?? "config";
-  return src === "assumed" ? c.zhu(`${w} ctx assumed`) : c.faint(`${w} ctx (${src})`);
+  return src === "assumed" ? c.danger(`${w} ctx assumed`) : c.subtle(`${w} ctx (${src})`);
 }
 
 export function createTuiApp(
@@ -385,7 +385,7 @@ export function createTuiApp(
       ? new TuiAltScreen(terminal, true, undefined, {
           mouse: true,
           openUrl,
-          searchMatchStyle: (t) => c.band(t),
+          searchMatchStyle: (t) => c.userBg(t),
           searchCurrentMatchStyle: (t) => c.inverse(t),
         })
       : new TuiMainScreen(terminal);
@@ -409,19 +409,19 @@ export function createTuiApp(
     const started = ctx.view.turnStartedAt;
     const tone =
       (deps.animation ?? "smooth") !== "smooth"
-        ? (c.seal[ctx.view.sealFrame % c.seal.length] ?? c.zhu)
+        ? (c.seal[ctx.view.sealFrame % c.seal.length] ?? c.accent)
         : ctx.view.loaderTimer && started !== undefined
           ? (text: string) => sealTone(breath(Date.now() - started), text)
           : settling
             ? (text: string) =>
                 sealTone(settleDimness(settling?.from ?? 0, Date.now() - (settling?.at ?? 0)), text)
-            : c.zhu;
+            : c.accent;
     header.setText(`${tone(G.seal)} ${headerRest}`);
   };
   const inputHints = new InputHints(() => ctx);
   const originalEditor = new Editor(tui, editorTheme, { paddingX: 1 });
   const editor = new ExtensionEditor(originalEditor, (error) =>
-    ctx.note(c.zhu(`Extension editor error: ${errorMessage(error)}`)),
+    ctx.note(c.danger(`Extension editor error: ${errorMessage(error)}`)),
   );
   const headerRoot = new Container();
   headerRoot.addChild(header);
@@ -520,7 +520,7 @@ export function createTuiApp(
     backgroundReady: () => !ctx.work.preparing,
     onContinuationError: (error) => {
       const message = `Continuation failed: ${errorMessage(error)}`;
-      if (ctx.active()) ctx.note(c.zhu(message));
+      if (ctx.active()) ctx.note(c.danger(message));
       else console.error(message);
     },
     ...(savedInputs && { pending: savedInputs.pending }),
@@ -560,7 +560,7 @@ export function createTuiApp(
     ...(deps.lifecycleErrorPolicy && { lifecycleErrorPolicy: deps.lifecycleErrorPolicy }),
     ...(deps.beforeOperationHandlers && { beforeOperationHandlers: deps.beforeOperationHandlers }),
     active: () => ctx.active(),
-    report: (message) => ctx.note(c.zhu(message)),
+    report: (message) => ctx.note(c.danger(message)),
     changed: () => {
       ctx.updateStatus();
       agent.backgroundChanged();
@@ -786,8 +786,8 @@ export function createTuiApp(
         : info.model;
       const windowLabel = info.virtual
         ? window
-          ? c.faint(`${fmtTok(window)} ctx (actual)`)
-          : c.faint("target window unknown")
+          ? c.subtle(`${fmtTok(window)} ctx (actual)`)
+          : c.subtle("target window unknown")
         : contextTag(info);
       const name = sessionName(log.events);
       const location = [name ? plainDisplayText(name) : undefined, info.sessionFile]
@@ -796,8 +796,8 @@ export function createTuiApp(
       // 印章之后的部分每次完整更新时算一遍;动画帧只重画印章,不重读模型与会话信息。
       headerRest =
         info.providerName === "none"
-          ? `${c.bold(c.jin("clarook"))}  ${c.zhu("no model")}  ${c.faint(`/login to add an API key · ${location}`)}`
-          : `${c.bold(c.jin("clarook"))}  ${c.ink(modelLabel)}  ${[c.faint(info.providerName), windowLabel, c.faint(location)].filter(Boolean).join(c.faint(" · "))}`;
+          ? `${c.bold(c.brand("clarook"))}  ${c.danger("no model")}  ${c.subtle(`/login to add an API key · ${location}`)}`
+          : `${c.bold(c.brand("clarook"))}  ${c.text(modelLabel)}  ${[c.subtle(info.providerName), windowLabel, c.subtle(location)].filter(Boolean).join(c.subtle(" · "))}`;
       drawHeader();
     },
     updateStatus,
@@ -859,7 +859,7 @@ export function createTuiApp(
     defs,
     renderReasoning: (s, kind) =>
       !ctx.view.showReasoning && ctx.extensionUI?.hiddenThinkingLabel !== undefined
-        ? c.faint(ctx.extensionUI.hiddenThinkingLabel)
+        ? c.subtle(ctx.extensionUI.hiddenThinkingLabel)
         : thinkingLines(
             s,
             kind,
@@ -944,7 +944,7 @@ export function createTuiApp(
         ctx.agent.allowExtensionWork();
         return shortcut.handler(commandContext({ cwd, log }));
       })
-      .catch((error) => ctx.note(c.zhu(`Extension shortcut error: ${errorMessage(error)}`)))
+      .catch((error) => ctx.note(c.danger(`Extension shortcut error: ${errorMessage(error)}`)))
       .finally(() => runningShortcuts.delete(shortcut.key));
   }
 
@@ -986,7 +986,7 @@ export function createTuiApp(
       const recording = source.recording;
       if (recording?.error && !recording.full && recording.error !== shownError)
         ctx.note(
-          c.zhu(
+          c.danger(
             `Saving failed: ${recording.error}. Retrying; work continues until the buffer fills.`,
           ),
         );
@@ -1032,7 +1032,7 @@ export function createTuiApp(
     if (log.events.length > 0) {
       if (deps.info.resumed) {
         ctx.note(
-          c.soft(`· resumed: ${log.events.length} events, appending to ${deps.info.sessionFile}`),
+          c.muted(`· resumed: ${log.events.length} events, appending to ${deps.info.sessionFile}`),
         );
       }
     } else {
@@ -1060,7 +1060,7 @@ export function createTuiApp(
       editor.setText(raw);
       const text = raw.trim();
       if (ctx.inputReading) {
-        ctx.note(c.soft("Preparing paste; send after it appears."));
+        ctx.note(c.muted("Preparing paste; send after it appears."));
         return;
       }
       if (!text && !ctx.draftImages.length) return;
@@ -1072,7 +1072,7 @@ export function createTuiApp(
     if (savedInputs) editor.setText(savedInputs.draft.text);
     deps.inputs?.bind((error) =>
       ctx.note(
-        c.zhu(
+        c.danger(
           `Input saving failed: ${error.message}. Keep this session open and retry with /session inputs.`,
         ),
       ),
@@ -1098,7 +1098,7 @@ export function createTuiApp(
         // 等待期间会话或草稿可能被其他宿主操作更新。只替换仍对应原输入的文字。
         if (ctx.active() && editor.getExpandedText() === text) editor.setText(edited);
       } catch (error) {
-        if (!stopped) ctx.note(c.zhu(`External editor: ${errorMessage(error)}`));
+        if (!stopped) ctx.note(c.danger(`External editor: ${errorMessage(error)}`));
       } finally {
         externalEdit = undefined;
         if (!stopped) {
@@ -1159,10 +1159,10 @@ export function createTuiApp(
           deps.inputs?.setDraft(editor.getExpandedText(), ctx.draftImages);
         } else if (value.text) {
           editor.handleInput(`\x1b[200~${cleanPasteText(value.text)}\x1b[201~`);
-        } else ctx.note(c.soft("No image or text on the clipboard."));
+        } else ctx.note(c.muted("No image or text on the clipboard."));
       } catch (error) {
         if (!stopped)
-          ctx.note(c.zhu(`Paste failed: ${(error as Error).message}. Draft unchanged.`));
+          ctx.note(c.danger(`Paste failed: ${(error as Error).message}. Draft unchanged.`));
       } finally {
         ctx.inputReading = false;
         if (!stopped) tui.requestRender();
@@ -1235,7 +1235,7 @@ export function createTuiApp(
                 ...ctx.draftImages.slice(start, start + count).map((image, index) => {
                   const i = start + index;
                   const text = ` ${selected === i ? G.cursor : " "} ${i + 1}. ${image.name ?? image.mimeType} · ${imageBytes(image)} bytes`;
-                  return line(selected === i ? selectedText(text) : c.ink(text));
+                  return line(selected === i ? selectedText(text) : c.text(text));
                 }),
                 ...(ctx.draftImages.length ? [] : [" No images attached."]),
                 "",
@@ -1349,7 +1349,7 @@ export function createTuiApp(
       }
       if (pressed(data, "app.message.followUp")) {
         if (ctx.inputReading) {
-          ctx.note(c.soft("Preparing paste; send after it appears."));
+          ctx.note(c.muted("Preparing paste; send after it appears."));
           return { consume: true };
         }
         // 后续留言:不打断当前步,等模型不再调工具时才给它。空闲时与普通提交等价。
@@ -1473,7 +1473,7 @@ export function createTuiApp(
         if (!ctx.active()) return;
         applyModelChoice(ctx, choice);
         refreshAutocomplete();
-        if (choice.unavailable) ctx.note(c.zhu(choice.unavailable));
+        if (choice.unavailable) ctx.note(c.danger(choice.unavailable));
       },
       setActiveTools(names) {
         if (!ctx.active()) return;

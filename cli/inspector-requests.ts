@@ -242,7 +242,7 @@ function listParts(rec: RequestRecord): { head: string; tail: string } {
     : "→ no usage";
   let tail: string;
   if (rec.error) {
-    tail = `${c.zhu(`✗ ${rec.error.status ?? ""} ${firstLine(rec.error.error)}`.trim())}${rec.usage ? `  ${measured}` : ""}`;
+    tail = `${c.danger(`✗ ${rec.error.status ?? ""} ${firstLine(rec.error.error)}`.trim())}${rec.usage ? `  ${measured}` : ""}`;
   } else if (rec.response) {
     tail = `${measured}  ${fmtMs(rec.response.latencyMs)}  ${rec.response.stopReason}`;
   } else if (rec.usage) {
@@ -273,13 +273,13 @@ function listParts(rec: RequestRecord): { head: string; tail: string } {
 export function listRow(rec: RequestRecord, selected: boolean): string {
   const { head, tail } = listParts(rec);
   const body = `${head}  ${tail}`;
-  return `${selected ? selectedText(G.cursor) : " "} ${selected ? selectedText(body) : c.soft(body)}`;
+  return `${selected ? selectedText(G.cursor) : " "} ${selected ? selectedText(body) : c.muted(body)}`;
 }
 
 /** 窄屏的第二行专门留给结果,避免缓存、输出和停止原因被右侧截断。 */
 export function narrowListRows(rec: RequestRecord, selected: boolean): string[] {
   const { head, tail } = listParts(rec);
-  const tone = selected ? selectedText : c.soft;
+  const tone = selected ? selectedText : c.muted;
   return [`${selected ? selectedText(G.cursor) : " "} ${tone(head)}`, `  ${tone(tail)}`];
 }
 
@@ -300,35 +300,35 @@ export function exchangeLines(
     after.filter((e) => e.type === "tool/unresolved").length;
   const keep = unchangedTextPrefix(previous, messages);
   return [
-    c.bold(c.ink("Round trip")),
-    c.ink(
+    c.bold(c.text("Round trip")),
+    c.text(
       `Input: ${messages.length} ${recording?.input ? "saved messages" : "messages from the log"} · ${rec.request.tools.length} tools`,
     ),
-    c.soft(
+    c.muted(
       previous
         ? `vs #${rec.n - 1}: ${keep}/${previous.length} previous message texts kept as prefix · ${messages.length - keep} following messages`
         : "First request: no earlier input to compare",
     ),
-    c.ink(
+    c.text(
       `Response: ${rec.error ? "request failed" : rec.response ? `${rec.response.stopReason} · ${rec.response.toolCalls.length} tool calls` : (rec.ended ?? (rec.usage ? "request returned" : "no result recorded yet"))}`,
     ),
-    c.soft(
+    c.muted(
       `After response: ${rec.results.length} tool results · ${unknown} unknown · ${next < 0 ? "no next request recorded" : `next input is #${rec.n + 1}`}`,
     ),
-    ...cacheUsageLines(requestUsage(rec)).map(c.soft),
-    c.faint(
+    ...cacheUsageLines(requestUsage(rec)).map(c.muted),
+    c.subtle(
       `HTTP body: ${recording?.attempts?.length ? `${recording.attempts.length} attempt(s) recorded before dispatch; open 5 to read` : "not captured; 5 shows reconstruction when possible"}`,
     ),
-    c.faint(
+    c.subtle(
       `HTTP responses: ${recording?.attempts?.length ? `${recording.attempts.length} attempt(s) recorded` : "not available here"}`,
     ),
-    ...(recording?.error ? [c.zhu(recording.error)] : []),
+    ...(recording?.error ? [c.danger(recording.error)] : []),
     ...(recording?.attempts?.map((a) =>
-      c.soft(
+      c.muted(
         `Attempt ${a.n}: ${a.status === undefined ? "no HTTP response" : `HTTP ${a.status}`} · capture ${a.state}`,
       ),
     ) ?? []),
-    c.soft("3 input · 4 tools · 5 HTTP body · 6 response · 7 recorded events"),
+    c.muted("3 input · 4 tools · 5 HTTP body · 6 response · 7 recorded events"),
   ];
 }
 
@@ -336,7 +336,7 @@ export function summaryLines(rec: RequestRecord, messages: Message[]): string[] 
   const r = rec.request;
   const u = requestUsage(rec);
   const total = messages.reduce((n, m) => n + messageTokens(m), 0);
-  const row = (k: string, v: string) => `${c.soft(k.padEnd(12))} ${c.ink(v)}`;
+  const row = (k: string, v: string) => `${c.muted(k.padEnd(12))} ${c.text(v)}`;
   const REASONS = {
     turn: "turn",
     "overflow-retry": "resend after overflow compaction",
@@ -412,10 +412,10 @@ export function summaryLines(rec: RequestRecord, messages: Message[]): string[] 
     lines.push(row("tool calls", `${rec.response.toolCalls.length}`));
   }
   if (rec.error)
-    lines.push(row("failed", c.zhu(`${rec.error.status ?? ""} ${rec.error.error}`.trim())));
+    lines.push(row("failed", c.danger(`${rec.error.status ?? ""} ${rec.error.error}`.trim())));
   lines.push(row("retries", rec.retries.length === 0 ? "none" : `${rec.retries.length}`));
   lines.push("");
-  lines.push(c.soft("share of known message text by role (estimated)"));
+  lines.push(c.muted("share of known message text by role (estimated)"));
   const byRole = new Map<string, number>();
   for (const m of messages) {
     const k = m.role === "tool" ? `tool result ${m.name}` : m.role;
@@ -423,7 +423,7 @@ export function summaryLines(rec: RequestRecord, messages: Message[]): string[] 
   }
   for (const [k, v] of [...byRole.entries()].sort((a, b) => b[1] - a[1])) {
     const bar = "█".repeat(Math.max(1, Math.round((v / Math.max(1, total)) * 24))).padEnd(24);
-    lines.push(`${c.faint(bar)} ${pctOf(v, total).padStart(4)}  ${c.soft(`${v} tok · ${k}`)}`);
+    lines.push(`${c.subtle(bar)} ${pctOf(v, total).padStart(4)}  ${c.muted(`${v} tok · ${k}`)}`);
   }
   return lines;
 }
@@ -433,16 +433,16 @@ export function decisionLines(rec: RequestRecord): string[] {
   const auto = rec.request.threshold;
   if (auto !== undefined && rec.request.estimatedTokens === null) {
     lines.push(
-      c.faint("Native context size unknown; continue before recalibrating from ordinary usage."),
+      c.subtle("Native context size unknown; continue before recalibrating from ordinary usage."),
     );
   } else if (auto !== undefined) {
     lines.push(
       rec.request.estimatedTokens !== null && rec.request.estimatedTokens > auto
-        ? `${c.soft("·")} recorded threshold: estimated ${rec.request.estimatedTokens} > ${auto}; above threshold`
-        : `${c.faint("·")} recorded threshold: estimated ${rec.request.estimatedTokens} ≤ ${auto}; below threshold`,
+        ? `${c.muted("·")} recorded threshold: estimated ${rec.request.estimatedTokens} > ${auto}; above threshold`
+        : `${c.subtle("·")} recorded threshold: estimated ${rec.request.estimatedTokens} ≤ ${auto}; below threshold`,
     );
   } else {
-    lines.push(`${c.faint("·")} no threshold recorded for this request`);
+    lines.push(`${c.subtle("·")} no threshold recorded for this request`);
   }
   for (const e of rec.before) {
     switch (e.type) {
@@ -458,31 +458,31 @@ export function decisionLines(rec: RequestRecord): string[] {
             `operation total (known usage) ${e.usage.inputTokens}→${e.usage.outputTokens} tok`,
           );
         lines.push(
-          `${c.jin("≈")} compaction${e.strategy ? ` (${e.strategy})` : ""}: ${parts.join(", ")}`,
+          `${c.notice("≈")} compaction${e.strategy ? ` (${e.strategy})` : ""}: ${parts.join(", ")}`,
         );
         break;
       }
       case "decision":
         lines.push(
           e.slot === "steering"
-            ? `${c.soft("·")} steering injected ${e.injected} (${e.boundary} boundary)`
+            ? `${c.muted("·")} steering injected ${e.injected} (${e.boundary} boundary)`
             : e.slot === "execution"
-              ? `${c.soft("·")} parallel execution of ${e.parallel} calls: ${e.tools.join(", ")}`
+              ? `${c.muted("·")} parallel execution of ${e.parallel} calls: ${e.tools.join(", ")}`
               : e.slot === "plan"
-                ? `${c.soft("·")} plan restated at step ${e.steps} (${e.reason === "compacted" ? "after compaction" : "not updated for a while"})`
+                ? `${c.muted("·")} plan restated at step ${e.steps} (${e.reason === "compacted" ? "after compaction" : "not updated for a while"})`
                 : e.slot === "facts"
-                  ? `${c.soft("·")} fact injected: ${e.note}`
+                  ? `${c.muted("·")} fact injected: ${e.note}`
                   : e.slot === "compaction"
-                    ? `${c.soft("·")} ${compactionDecisionText(e)}`
-                    : `${c.soft("·")} termination stopped the loop at step ${e.steps}: ${e.reason}`,
+                    ? `${c.muted("·")} ${compactionDecisionText(e)}`
+                    : `${c.muted("·")} termination stopped the loop at step ${e.steps}: ${e.reason}`,
         );
         break;
       case "session/interrupt":
-        lines.push(`${c.zhu("·")} interrupted by the user`);
+        lines.push(`${c.danger("·")} interrupted by the user`);
         break;
       case "session/recovered":
         lines.push(
-          `${c.zhu("·")} recovered: dropped ${e.droppedBytes} bytes of a half-written line at the end of the log`,
+          `${c.danger("·")} recovered: dropped ${e.droppedBytes} bytes of a half-written line at the end of the log`,
         );
         break;
       case "ext/event": {
@@ -491,34 +491,34 @@ export function decisionLines(rec: RequestRecord): string[] {
         break;
       }
       case "session/model":
-        lines.push(`${c.soft("·")} model switched to ${e.model}`);
+        lines.push(`${c.muted("·")} model switched to ${e.model}`);
         break;
       case "session/slot":
-        lines.push(`${c.soft("·")} slot ${e.slot} → ${e.value}`);
+        lines.push(`${c.muted("·")} slot ${e.slot} → ${e.value}`);
         break;
       case "tools/snapshot":
-        lines.push(`${c.soft("·")} tool definitions captured: ${e.tools.length} tools`);
+        lines.push(`${c.muted("·")} tool definitions captured: ${e.tools.length} tools`);
         break;
       case "tools/replay":
         lines.push(
-          `${c.soft("·")} signed thinking replay: ${e.invalid.length} disabled, ${e.omitted.length} omitted from context`,
+          `${c.muted("·")} signed thinking replay: ${e.invalid.length} disabled, ${e.omitted.length} omitted from context`,
         );
         break;
       case "context/edit":
         lines.push(
-          `${c.zhu("·")} the user edited event #${e.target}.${e.field}${e.field === "content" && e.block !== undefined ? `[${e.block}]` : ""} (${(e.field === "system" ? systemText(e.value) : e.value).length} chars${e.note ? `; ${e.note}` : ""})`,
+          `${c.danger("·")} the user edited event #${e.target}.${e.field}${e.field === "content" && e.block !== undefined ? `[${e.block}]` : ""} (${(e.field === "system" ? systemText(e.value) : e.value).length} chars${e.note ? `; ${e.note}` : ""})`,
         );
         break;
       case "context/drop":
         lines.push(
-          `${c.zhu("·")} the user dropped event #${e.target}${e.note ? ` (${e.note})` : ""}`,
+          `${c.danger("·")} the user dropped event #${e.target}${e.note ? ` (${e.note})` : ""}`,
         );
         break;
       case "context/select":
-        lines.push(`${c.soft("·")} history selected after #${e.target}`);
+        lines.push(`${c.muted("·")} history selected after #${e.target}`);
         break;
       case "context/branch":
-        lines.push(`${c.soft("·")} Conversation branch summary added after #${e.target}`);
+        lines.push(`${c.muted("·")} Conversation branch summary added after #${e.target}`);
         break;
       default:
         break;
@@ -526,21 +526,22 @@ export function decisionLines(rec: RequestRecord): string[] {
   }
   for (const r of rec.retries) {
     lines.push(
-      `${c.zhu("·")} retry ${r.attempt}: ${r.status ?? ""} ${firstLine(r.error)}, waited ${fmtMs(r.delayMs)}`,
+      `${c.danger("·")} retry ${r.attempt}: ${r.status ?? ""} ${firstLine(r.error)}, waited ${fmtMs(r.delayMs)}`,
     );
   }
-  if (rec.error) lines.push(`${c.zhu("✗")} failed: ${rec.error.status ?? ""} ${rec.error.error}`);
+  if (rec.error)
+    lines.push(`${c.danger("✗")} failed: ${rec.error.status ?? ""} ${rec.error.error}`);
   if (rec.response?.stopReason === "length")
     lines.push(
       rec.response.toolCalls.length > 0
-        ? `${c.soft("·")} output truncated: tool calls in this step are not executed; each receives an error result`
-        : `${c.soft("·")} response incomplete: output or context limit reached; no automatic continuation`,
+        ? `${c.muted("·")} output truncated: tool calls in this step are not executed; each receives an error result`
+        : `${c.muted("·")} response incomplete: output or context limit reached; no automatic continuation`,
     );
   if (rec.response?.stopReason === "aborted")
-    lines.push(`${c.zhu("·")} response interrupted: the partial text is in the log`);
+    lines.push(`${c.danger("·")} response interrupted: the partial text is in the log`);
   lines.push("");
   lines.push(
-    c.faint("Recorded decisions for this request; this is not a complete execution recording."),
+    c.subtle("Recorded decisions for this request; this is not a complete execution recording."),
   );
   return lines;
 }
@@ -554,12 +555,12 @@ export function sentLines(
 ): string[] {
   const total = messages.reduce((n, m) => n + messageTokens(m), 0);
   const lines: string[] = [
-    c.soft(
+    c.muted(
       recorded
         ? "Saved adapter input. Actual HTTP formatting is in 5 wire JSON."
         : "Input reconstructed from recorded events. Provider formatting is shown in 5 wire JSON.",
     ),
-    c.faint(
+    c.subtle(
       `${messages.length} messages, estimated ${total} tok. ${folded ? "body previews" : "full bodies"}`,
     ),
     "",
@@ -568,7 +569,7 @@ export function sentLines(
   messages.forEach((m, i) => {
     const tok = messageTokens(m);
     lines.push(
-      `${c.ink(`[${i + 1}] ${roleLabel(m)}`)}  ${c.soft(`~${tok} tok · ${pctOf(tok, total)}${previous ? (i < keep ? " · unchanged text prefix" : " · after text prefix") : ""}`)}${m.edited ? c.jin("  ✎ edited (original in the events view)") : ""}`,
+      `${c.text(`[${i + 1}] ${roleLabel(m)}`)}  ${c.muted(`~${tok} tok · ${pctOf(tok, total)}${previous ? (i < keep ? " · unchanged text prefix" : " · after text prefix") : ""}`)}${m.edited ? c.notice("  ✎ edited (original in the events view)") : ""}`,
     );
     lines.push(...messageBodyLines(m, folded, prompt));
     lines.push("");
@@ -583,7 +584,7 @@ export function messageBodyLines(m: Message, folded: boolean, prompt?: SystemPro
   if (m.role === "user" && m.images?.length)
     lines.push(
       ...m.images.map((image, i) =>
-        c.soft(
+        c.muted(
           `Image ${i + 1}: ${visibleSourceText(image.name ?? image.mimeType)} · ${imageBytes(image)} bytes · full data in HTTP JSON`,
         ),
       ),
@@ -594,10 +595,10 @@ export function messageBodyLines(m: Message, folded: boolean, prompt?: SystemPro
     const chars = sections
       .filter((section) => section.enabled)
       .reduce((n, section) => n + section.text.length, 0);
-    lines.push(c.faint("    System sections for this input:"));
+    lines.push(c.subtle("    System sections for this input:"));
     for (const section of sections)
       lines.push(
-        c.faint(
+        c.subtle(
           `    ├ ${visibleSourceText(section.name)} [${visibleSourceText(section.id)}] ${section.enabled ? "on" : "off"}  ${Math.ceil(section.text.length / 4)} tok${section.enabled ? ` · ${pctOf(section.text.length, chars)}` : ""}${section.source ? `  ${visibleSourceText(section.source)}` : ""}`,
         ),
       );
@@ -605,7 +606,7 @@ export function messageBodyLines(m: Message, folded: boolean, prompt?: SystemPro
   if (m.role === "assistant" && m.reasoning) {
     const reasoning = visibleSourceText(m.reasoning);
     lines.push(
-      c.soft(
+      c.muted(
         m.reasoningKind === "summary"
           ? "    Thinking summary (display only; provider data below carries state)"
           : "    Thinking text (adapter decides how it is sent)",
@@ -613,28 +614,28 @@ export function messageBodyLines(m: Message, folded: boolean, prompt?: SystemPro
     );
     lines.push(
       ...(folded
-        ? [c.faint(`    thinking ${firstLine(reasoning)}`)]
-        : indent(reasoning).map((l) => c.faint(c.italic(l)))),
+        ? [c.subtle(`    thinking ${firstLine(reasoning)}`)]
+        : indent(reasoning).map((l) => c.subtle(c.italic(l)))),
     );
   }
   if (m.role === "assistant" && m.opaque !== undefined) {
     const value = JSON.stringify(m.opaque, null, 2);
-    lines.push(c.soft(`    Provider data · ${value.length} chars`));
-    if (!folded) lines.push(...indent(visibleSourceText(value)).map((l) => c.faint(l)));
+    lines.push(c.muted(`    Provider data · ${value.length} chars`));
+    if (!folded) lines.push(...indent(visibleSourceText(value)).map((l) => c.subtle(l)));
   }
   if (m.content) {
     lines.push(
       ...(folded
-        ? [c.ink(`    ${truncateToWidth(firstLine(content), 120, "…")}`)]
-        : indent(content).map((l) => c.ink(l))),
+        ? [c.text(`    ${truncateToWidth(firstLine(content), 120, "…")}`)]
+        : indent(content).map((l) => c.text(l))),
     );
   }
   if (m.role === "assistant") {
     for (const tc of m.toolCalls) {
       const args = visibleSourceText(JSON.stringify(tc.args));
       lines.push(
-        c.soft(
-          `    » ${visibleSourceText(tc.name)} ${folded ? truncateToWidth(args, 100, "…") : args}  ${c.faint(visibleSourceText(tc.id))}`,
+        c.muted(
+          `    » ${visibleSourceText(tc.name)} ${folded ? truncateToWidth(args, 100, "…") : args}  ${c.subtle(visibleSourceText(tc.id))}`,
         ),
       );
     }
@@ -647,7 +648,7 @@ export function toolLines(
   names = defs?.map((d) => d.name) ?? [],
   recording?: RequestRecording,
 ): string[] {
-  const evidence = recording?.error ? [c.zhu(recording.error)] : [];
+  const evidence = recording?.error ? [c.danger(recording.error)] : [];
   if (recording?.bodies.length) {
     let readable = false;
     evidence.push(
@@ -657,16 +658,16 @@ export function toolLines(
           const tools = JSON.stringify(payload.tools ?? null, null, 2);
           readable = true;
           return [
-            c.bold(c.ink(`Captured tools · HTTP attempt ${i + 1}`)),
+            c.bold(c.text(`Captured tools · HTTP attempt ${i + 1}`)),
             ...visibleSourceText(tools)
               .split("\n")
-              .map((l) => c.ink(l)),
-            c.faint("Provider format; complete body in 5 wire JSON."),
+              .map((l) => c.text(l)),
+            c.subtle("Provider format; complete body in 5 wire JSON."),
             "",
           ];
         } catch {
           return [
-            c.zhu(
+            c.danger(
               `HTTP attempt ${i + 1}: captured tool definitions are unreadable; see 5 wire JSON.`,
             ),
           ];
@@ -678,42 +679,42 @@ export function toolLines(
   if (defs === undefined)
     return [
       ...evidence,
-      c.jin("Historical tool definitions are unavailable for this request."),
+      c.notice("Historical tool definitions are unavailable for this request."),
       ...(names.length
-        ? [c.soft(`Recorded tool names: ${visibleSourceText(names.join(", "))}`)]
-        : [c.faint("No tool names recorded; the historical definitions are unknown.")]),
+        ? [c.muted(`Recorded tool names: ${visibleSourceText(names.join(", "))}`)]
+        : [c.subtle("No tool names recorded; the historical definitions are unknown.")]),
     ];
   if (defs.length === 0)
     return [
       ...evidence,
-      c.soft(
+      c.muted(
         recording?.input
           ? "The saved adapter input declares an empty tool list."
           : "The recorded request explicitly declares an empty tool list.",
       ),
-      c.faint("No tools were sent in this request."),
+      c.subtle("No tools were sent in this request."),
     ];
   const origin = recording?.input
-    ? c.soft("Definitions saved with this request's adapter input.")
-    : c.soft("Historical definitions from the tool snapshot before this request.");
+    ? c.muted("Definitions saved with this request's adapter input.")
+    : c.muted("Historical definitions from the tool snapshot before this request.");
   const lines: string[] = [
     ...evidence,
-    c.soft(`Recorded tool names: ${visibleSourceText(names.join(", "))}`),
+    c.muted(`Recorded tool names: ${visibleSourceText(names.join(", "))}`),
     origin,
-    c.faint(
+    c.subtle(
       `${defs.length} historical tool definitions, estimated ${toolDefinitionTokens(defs)} tok. Provider framing is not estimated.`,
     ),
     "",
   ];
   for (const d of defs) {
     lines.push(
-      `${c.ink(visibleSourceText(d.name))}  ${c.soft(`≈${toolDefinitionTokens([d])} tok`)}`,
+      `${c.text(visibleSourceText(d.name))}  ${c.muted(`≈${toolDefinitionTokens([d])} tok`)}`,
     );
     lines.push(
-      ...indent(visibleSourceText(d.description || "(no description)")).map((l) => c.ink(l)),
+      ...indent(visibleSourceText(d.description || "(no description)")).map((l) => c.text(l)),
     );
     lines.push(
-      ...indent(visibleSourceText(JSON.stringify(d.parameters, null, 2))).map((l) => c.faint(l)),
+      ...indent(visibleSourceText(JSON.stringify(d.parameters, null, 2))).map((l) => c.subtle(l)),
     );
     lines.push("");
   }
@@ -730,7 +731,7 @@ export function wireLines(
   maxTokens?: number,
   purpose?: WireOptions["purpose"] | "compact",
 ): string[] {
-  const warnings = recording?.error ? [c.zhu(recording.error)] : [];
+  const warnings = recording?.error ? [c.danger(recording.error)] : [];
   if (recording?.bodies.length)
     return [
       ...warnings,
@@ -739,21 +740,21 @@ export function wireLines(
           const json = JSON.stringify(JSON.parse(body), null, 2);
           return [
             "",
-            c.soft(
+            c.muted(
               "Captured before HTTP dispatch; delivery is not proven. No auth headers captured.",
             ),
-            c.bold(c.ink(`HTTP attempt ${i + 1} · ${body.length} chars · formatted for viewing`)),
+            c.bold(c.text(`HTTP attempt ${i + 1} · ${body.length} chars · formatted for viewing`)),
             ...visibleSourceText(json)
               .split("\n")
-              .map((l) => c.ink(l)),
+              .map((l) => c.text(l)),
           ];
         } catch {
           return [
             "",
-            c.zhu("HTTP request capture is unavailable or unreadable."),
+            c.danger("HTTP request capture is unavailable or unreadable."),
             ...visibleSourceText(body)
               .split("\n")
-              .map((l) => c.ink(l)),
+              .map((l) => c.text(l)),
           ];
         }
       }),
@@ -761,15 +762,15 @@ export function wireLines(
   if (purpose !== "compact" && (defs === undefined || missing.length))
     return [
       ...warnings,
-      c.zhu(
+      c.danger(
         `Cannot reconstruct: historical tool definitions are unavailable${missing.length ? `: ${visibleSourceText(missing.join(", "))}` : "."}`,
       ),
-      c.faint("3 sent still shows messages reconstructed from the log."),
+      c.subtle("3 sent still shows messages reconstructed from the log."),
     ];
   if (purpose === "compact" ? !provider?.compactWire : !provider?.wire) {
     return [
       ...warnings,
-      c.faint(
+      c.subtle(
         `This provider has no ${purpose === "compact" ? "compactWire" : "wire"}(); the wire body cannot be rebuilt. The sent section shows the kernel projection.`,
       ),
     ];
@@ -788,21 +789,21 @@ export function wireLines(
   } catch (error) {
     return [
       ...warnings,
-      c.zhu(`Cannot reconstruct: ${visibleSourceText(errorMessage(error))}`),
-      c.faint("Current adapter settings may differ from this request's original settings."),
+      c.danger(`Cannot reconstruct: ${visibleSourceText(errorMessage(error))}`),
+      c.subtle("Current adapter settings may differ from this request's original settings."),
     ];
   }
   const json = JSON.stringify(body, null, 2);
   return [
     ...warnings,
-    c.faint(`Reconstructed preview · ${json.length} chars · not a captured HTTP body.`),
-    c.jin(
+    c.subtle(`Reconstructed preview · ${json.length} chars · not a captured HTTP body.`),
+    c.notice(
       "Uses historical tool definitions and available provider settings; historical provider settings may differ.",
     ),
     "",
     ...visibleSourceText(json)
       .split("\n")
-      .map((l) => c.ink(l)),
+      .map((l) => c.text(l)),
   ];
 }
 
@@ -829,22 +830,22 @@ export function writtenLines(
   until: number,
 ): string[] {
   const lines: string[] = [
-    c.faint(
+    c.subtle(
       `Events appended after request #${rec.n} (indices ${rec.index + 1} to ${until - 1}), recorded JSON.`,
     ),
     "",
   ];
   if (until <= rec.index + 1) {
-    lines.push(c.faint("(none yet)"));
+    lines.push(c.subtle("(none yet)"));
     return lines;
   }
   for (let i = rec.index + 1; i < until; i++) {
     const e = events[i];
     if (!e) continue;
     lines.push(
-      `${c.ink(`#${i}`)} ${c.ink(e.type)}  ${c.soft(`${JSON.stringify(e).length} chars · ${visibility(e, events)}`)}`,
+      `${c.text(`#${i}`)} ${c.text(e.type)}  ${c.muted(`${JSON.stringify(e).length} chars · ${visibility(e, events)}`)}`,
     );
-    lines.push(...jsonLines(e, "    ").map((l) => c.faint(l)));
+    lines.push(...jsonLines(e, "    ").map((l) => c.subtle(l)));
     lines.push("");
   }
   return lines;
@@ -853,7 +854,7 @@ export function writtenLines(
 /** 单条事件的原样 JSON 视图。 */
 export function eventLines(events: readonly AgentEvent[], i: number): string[] {
   const e = events[i];
-  if (!e) return [c.faint("(no such event)")];
+  if (!e) return [c.subtle("(no such event)")];
   const state = compactionState(events);
   const ed = editState(events);
   const notes: string[] = [visibility(e, events)];
@@ -868,8 +869,8 @@ export function eventLines(events: readonly AgentEvent[], i: number): string[] {
     notes.push("replaced by the summary in the projection (original kept here)");
   }
   return [
-    c.faint(`${JSON.stringify(e).length} chars · ${notes.join(" · ")}`),
+    c.subtle(`${JSON.stringify(e).length} chars · ${notes.join(" · ")}`),
     "",
-    ...jsonLines(e, "").map((l) => c.ink(l)),
+    ...jsonLines(e, "").map((l) => c.text(l)),
   ];
 }

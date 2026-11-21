@@ -97,7 +97,7 @@ export function messageMarks(
 
 /** 用户消息:› 起头,正文加粗;续行缩到 › 之后。 */
 export function userLine(text: string): string {
-  return `${c.zhu(G.you)} ${c.bold(c.ink(plainDisplayText(text)))}`;
+  return `${c.accent(G.you)} ${c.bold(c.text(plainDisplayText(text)))}`;
 }
 
 export type ChangeInput = {
@@ -154,19 +154,19 @@ export function thinkingReplayCounts(
 export function changeNote(input: ChangeInput): string | undefined {
   const { request: r, messages } = input;
   const note = (sign: string, head: string, tail?: string) =>
-    `${sign} ${head}${tail ? `  ${c.faint(tail)}` : ""}`;
+    `${sign} ${head}${tail ? `  ${c.subtle(tail)}` : ""}`;
   if (r.reason === "branch-summary")
     return note(
-      c.soft(G.note),
-      c.faint(
+      c.muted(G.note),
+      c.subtle(
         `branch summary request · ${messages.length} messages · ≈${fmtTok(tokensOf(messages))} tok`,
       ),
       "departing route only; target changes after success",
     );
   if (r.reason === "compaction")
     return note(
-      c.jin(G.compact),
-      c.faint(
+      c.notice(G.compact),
+      c.subtle(
         r.operation === "compact"
           ? `native compaction request · ${messages.length} readable messages · ${r.estimatedTokens === null ? "context size unknown" : `≈${fmtTok(r.estimatedTokens)} tok`}`
           : `summary request · ${messages.length} messages · ≈${fmtTok(tokensOf(messages))} tok`,
@@ -174,15 +174,15 @@ export function changeNote(input: ChangeInput): string | undefined {
     );
   if (r.reason === "overflow-retry")
     return note(
-      c.jin(G.compact),
-      c.faint("overflow retry · the context was trimmed and sent again"),
+      c.notice(G.compact),
+      c.subtle("overflow retry · the context was trimmed and sent again"),
     );
   const lines: string[] = [];
   if (input.n === 1 && input.limitSource === "assumed")
     lines.push(
       note(
-        c.zhu(G.ask),
-        c.faint(
+        c.danger(G.ask),
+        c.subtle(
           `context window assumed ${fmtWindow(input.contextWindow ?? 0)} · set contextWindow in the config to be sure`,
         ),
       ),
@@ -230,8 +230,8 @@ export function changeNote(input: ChangeInput): string | undefined {
   const recomputed = messages.length - keep;
   lines.push(
     note(
-      edited.length > 0 ? c.jin(G.edited) : c.jin(G.compact),
-      c.jin(parts.join(" · ")),
+      edited.length > 0 ? c.notice(G.edited) : c.notice(G.compact),
+      c.notice(parts.join(" · ")),
       `→ ${recomputed} after prefix · unchanged ≈${fmtTok(tokensOf(messages, keep))} tok · ${keyLabel("app.context")}`,
     ),
   );
@@ -250,7 +250,7 @@ export function cacheNote(u: Usage, predicted: number | undefined): string | und
   if (predicted === undefined || predicted < CACHE_MIN_TOKENS) return undefined;
   const ratio = u.cacheReadTokens / u.inputTokens;
   if (ratio >= 0.5) return undefined;
-  return `${c.jin(G.compact)} ${c.faint(
+  return `${c.notice(G.compact)} ${c.subtle(
     `cache hit ${Math.round(ratio * 100)}% · ${fmtTok(u.cacheReadTokens)} of ${fmtTok(u.inputTokens)} tok · unchanged text ≈${fmtTok(predicted)} tok · text estimates do not predict cache hits`,
   )}`;
 }
@@ -272,24 +272,24 @@ export function thinkingLines(
 ): string[] {
   const body = plainDisplayText(text).trim();
   const all = body ? body.split("\n") : [];
-  const sign = c.faint(G.note);
+  const sign = c.subtle(G.note);
   if (!expanded) {
     const first = firstLine(body, width);
     const more =
       all.length > 1 || first.endsWith("…")
-        ? `  ${c.faint(`(${all.length} line${all.length === 1 ? "" : "s"} · Ctrl+T)`)}`
+        ? `  ${c.subtle(`(${all.length} line${all.length === 1 ? "" : "s"} · Ctrl+T)`)}`
         : "";
-    return [`${sign} ${c.faint(c.italic(first))}${more}`];
+    return [`${sign} ${c.subtle(c.italic(first))}${more}`];
   }
   return [
-    `${sign} ${c.faint(`(${thinkingKind(kind)})`)}`,
-    ...all.map((l) => `  ${c.faint(c.italic(l))}`),
+    `${sign} ${c.subtle(`(${thinkingKind(kind)})`)}`,
+    ...all.map((l) => `  ${c.subtle(c.italic(l))}`),
   ];
 }
 
 /** 调用行:» 朱色(工具是朱的),名字加粗,参数次要色。 */
 export function callLine(name: string, args: string): string {
-  return `${c.zhu(G.call)} ${c.bold(c.ink(plainDisplayText(name)))}  ${c.soft(args)}`;
+  return `${c.accent(G.call)} ${c.bold(c.text(plainDisplayText(name)))}  ${c.muted(args)}`;
 }
 
 /** 缺省的结果可见度:模型读过的原文不必再看(read/edit/write/glob/grep 只报行数),命令看尾部,其余看头部。 */
@@ -324,7 +324,7 @@ export function resultLines(
   const unknown = r.outcome === "unknown";
   const abnormal = r.isError || unknown;
   // 静成功、响失败:✓ 是次要色,只有 ✗ 用朱。
-  const mark = unknown ? c.jin("?") : r.isError ? c.zhu(G.err) : c.soft(G.ok);
+  const mark = unknown ? c.notice("?") : r.isError ? c.danger(G.err) : c.muted(G.ok);
   const trimmed = plainDisplayText(contentText(r.content, { images: true })).trim();
   const recorded = trimmed ? trimmed.split("\n") : [];
   const all = customBody ?? recorded;
@@ -337,15 +337,15 @@ export function resultLines(
     ...(r.isError && !unknown ? ["error"] : []),
   ];
   const lines = [
-    `${c.faint(G.body)} ${mark} ${c.soft(plainDisplayText(r.name))}${(unknown ? c.jin : c.faint)(`  ${meta.join(" · ")}`)}`,
+    `${c.subtle(G.body)} ${mark} ${c.muted(plainDisplayText(r.name))}${(unknown ? c.notice : c.subtle)(`  ${meta.join(" · ")}`)}`,
     ...(unknown
-      ? [`  ${c.jin("/session recovery")} ${c.soft("· reason and original arguments")}`]
+      ? [`  ${c.notice("/session recovery")} ${c.muted("· reason and original arguments")}`]
       : []),
   ];
   if (all.length === 0) return lines;
-  const tone = abnormal ? c.soft : c.faint;
+  const tone = abnormal ? c.muted : c.subtle;
   const body = (l: string) => `  ${customBody ? l : tone(l)}`;
-  const more = (n: number, where: string) => `  ${c.soft(`… +${n} lines${where} · Ctrl+O`)}`;
+  const more = (n: number, where: string) => `  ${c.muted(`… +${n} lines${where} · Ctrl+O`)}`;
   const view = abnormal ? "head" : opts.view;
   const head = abnormal ? Math.max(opts.head, ERROR_LINES) : opts.head;
   const limit = view === "count" ? 0 : head;
@@ -376,10 +376,10 @@ export function errorCardLines(
   const kind = e.kind ?? "unknown";
   const status = e.status !== undefined ? ` · HTTP ${e.status}` : "";
   return [
-    `${c.zhu(G.err)} ${c.bold(c.zhu(`request #${ctx.n} failed`))}  ${c.soft(`${kind}${status}`)}`,
-    `  ${c.ink(plainDisplayText(e.provider ?? firstLine(e.error, 120)))}`,
-    `  ${c.soft("next")}  ${c.ink(ctx.hint)}`,
-    `  ${c.faint(
+    `${c.danger(G.err)} ${c.bold(c.danger(`request #${ctx.n} failed`))}  ${c.muted(`${kind}${status}`)}`,
+    `  ${c.text(plainDisplayText(e.provider ?? firstLine(e.error, 120)))}`,
+    `  ${c.muted("next")}  ${c.text(ctx.hint)}`,
+    `  ${c.subtle(
       e.body
         ? `${e.body.length} chars of response body saved · /inspect raw ${ctx.n}`
         : `response details · /inspect raw ${ctx.n}`,
@@ -392,7 +392,7 @@ export function errorCardLines(
  */
 export function firstRunLines(): string[] {
   return [
-    c.faint(
+    c.subtle(
       `Ask anything · @path attaches a file · /settings agent setup · ${keyLabel("app.palette")} palette · /help`,
     ),
   ];
@@ -401,16 +401,16 @@ export function firstRunLines(): string[] {
 /** 论点两句:/help 的开头。 */
 export function thesisLines(): string[] {
   return [
-    c.soft("Messages, tool results and context changes are kept in one append-only log."),
-    c.soft("Requests are projected from it. Interface actions are not all saved."),
+    c.muted("Messages, tool results and context changes are kept in one append-only log."),
+    c.muted("Requests are projected from it. Interface actions are not all saved."),
   ];
 }
 
 /** 命令面板的快捷键说明。 */
 export function shortcutLines(): string[] {
-  const k = (key: string, what: string) => `  ${c.ink(key.padEnd(12))} ${c.soft(what)}`;
+  const k = (key: string, what: string) => `  ${c.text(key.padEnd(12))} ${c.muted(what)}`;
   return [
-    c.soft("Shortcuts"),
+    c.muted("Shortcuts"),
     k("Enter", "send; while running, queue as steering"),
     k(keyLabel("app.message.followUp"), "follow-up after the current turn"),
     k("Shift+Enter", "new line"),

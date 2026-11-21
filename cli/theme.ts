@@ -25,78 +25,78 @@ const enabled = process.env.FORCE_COLOR
   : !process.env.NO_COLOR && process.stdout.isTTY !== false;
 
 export type Rgb = readonly [number, number, number];
-const COLOR_KEYS = [
-  "zhu",
-  "jin",
-  "ink",
-  "soft",
-  "faint",
-  "green",
-  "band",
+/**
+ * 角色按用途命名,不按颜料命名:同一处界面在任何色板里拿到的都是"这是报错""这是品牌"的颜色。
+ * 前景九个:正文三阶 text / muted / subtle;accent 是界面自己的标记(印章、调用记号、光标),
+ * accentDim 是它呼吸时最暗的一相;brand 是产品名;danger 报错与需要处理;notice 提示与变更;success 成功与增行。
+ * 底色三个:用户消息的底带、diff 的增行与删行。其余全靠前景明暗。
+ */
+export const COLOR_ROLES = [
+  "text",
+  "muted",
+  "subtle",
+  "accent",
+  "accentDim",
+  "brand",
+  "danger",
+  "notice",
+  "success",
+  "userBg",
   "addBg",
   "delBg",
 ] as const;
-type ColorKey = (typeof COLOR_KEYS)[number];
-export type ThemeColors = Record<ColorKey, Rgb> & { seal: readonly [Rgb, Rgb, Rgb, Rgb] };
+export type ColorRole = (typeof COLOR_ROLES)[number];
+export type ThemeColors = Record<ColorRole, Rgb>;
 
-// 浅色板与暗色板同一套推导(2026-11-20):底 L .97;墨三阶 L .28 / .43 / .54;
-// 朱 L .50 C .12,泥金 L .50 C .08,绿 L .45 C .08;三处底色取 L .92;朱印明度 .50 → .58 → .66 → .58。
 export const BUILTIN_THEMES = ["dark", "light", "raven"] as const;
 export type BuiltinTheme = (typeof BUILTIN_THEMES)[number];
 export const THEMES: Readonly<Record<BuiltinTheme, ThemeColors>> = {
+  // 暗色板(2026-11-20 推导):墨三阶 L .89 / .74 / .60;朱与泥金各一个色相。印章与报错同用朱色:只有一处强调色。
   dark: {
-    zhu: [200, 122, 112], // 朱:赭红 #c87a70
-    jin: [199, 173, 130], // 泥金:燕麦沙 #c7ad82
-    ink: [226, 221, 213], // 正文 #e2ddd5
-    soft: [179, 173, 164], // 次要 #b3ada4
-    faint: [136, 130, 122], // 最淡 #88827a
-    green: [158, 178, 147], // 豆绿 #9eb293,只给 diff 增行
-    // 朱印呼吸的四个相位:同色相,明度 .66 → .58 → .50 → .58,两秒一息。
-    seal: [
-      [200, 122, 112],
-      [172, 103, 94],
-      [144, 84, 76],
-      [172, 103, 94],
-    ],
-    // 底色只有三处:用户消息的底带,diff 的增删行。其余全靠前景明暗。
-    band: [42, 39, 35],
+    text: [226, 221, 213], // #e2ddd5
+    muted: [179, 173, 164], // #b3ada4
+    subtle: [136, 130, 122], // #88827a
+    accent: [200, 122, 112], // 朱:赭红 #c87a70
+    accentDim: [144, 84, 76],
+    brand: [199, 173, 130], // 泥金:燕麦沙 #c7ad82
+    danger: [200, 122, 112],
+    notice: [199, 173, 130],
+    success: [158, 178, 147], // 豆绿 #9eb293
+    userBg: [42, 39, 35],
     addBg: [40, 52, 38],
     delBg: [64, 42, 38],
   },
+  // 浅色板:同一套推导放到浅底上。底 L .97;墨三阶 L .28 / .43 / .54。
   light: {
-    zhu: [156, 68, 59], // #9c443b
-    jin: [123, 94, 41], // #7b5e29
-    ink: [45, 40, 35], // #2d2823
-    soft: [84, 79, 73], // #544f49
-    faint: [115, 109, 103], // #736d67
-    green: [65, 95, 48], // #415f30
-    seal: [
-      [156, 68, 59],
-      [183, 91, 81],
-      [205, 119, 108],
-      [183, 91, 81],
-    ],
-    band: [232, 228, 223],
+    text: [45, 40, 35], // #2d2823
+    muted: [84, 79, 73], // #544f49
+    subtle: [115, 109, 103], // #736d67
+    accent: [156, 68, 59], // #9c443b
+    accentDim: [205, 119, 108],
+    brand: [123, 94, 41], // #7b5e29
+    danger: [156, 68, 59],
+    notice: [123, 94, 41],
+    success: [65, 95, 48], // #415f30
+    userBg: [232, 228, 223],
     addBg: [217, 235, 209],
     delBg: [254, 219, 214],
   },
-  // 渡鸦:暗底。主色是羽毛的紫,副色取羽毛反光里的青蓝;墨三阶与暗色板同明度,只把色相转到冷紫。
+  // 渡鸦(2026-11-21 重配,OKLCH 推导,按底色 #14141a 核对对比度):
+  // 正文是暖的纸白,不随主色发紫,长时间阅读不累;紫只给界面自己的标记和产品名;
+  // 报错是玫红、提示是金、成功是绿,与紫分开,一眼能分出"出错了"和"这是界面"。
   raven: {
-    zhu: [184, 142, 224], // 鸢尾紫 #b88ee0
-    jin: [126, 176, 196], // 羽光青 #7eb0c4
-    ink: [224, 220, 232], // 正文 #e0dce8
-    soft: [174, 169, 186], // 次要 #aea9ba
-    faint: [128, 123, 142], // 最淡 #807b8e
-    green: [146, 184, 160], // #92b8a0
-    seal: [
-      [184, 142, 224],
-      [156, 118, 196],
-      [128, 96, 168],
-      [156, 118, 196],
-    ],
-    band: [38, 35, 48],
-    addBg: [34, 50, 42],
-    delBg: [60, 38, 52],
+    text: [225, 222, 209], // 纸白 L .90 C .018 h95,对比 13.6
+    muted: [171, 168, 184], // L .74 h295,对比 7.9
+    subtle: [125, 121, 139], // L .585 h295,对比 4.4
+    accent: [182, 153, 235], // 羽紫 L .74 C .12 h300
+    accentDim: [120, 96, 160],
+    brand: [204, 184, 244], // 淡紫 L .82 C .085 h300
+    danger: [236, 115, 133], // 玫红 L .70 C .15 h12
+    notice: [230, 189, 119], // 金 L .82 C .10 h80
+    success: [143, 201, 144], // 绿 L .78 C .10 h145
+    userBg: [34, 31, 46],
+    addBg: [23, 47, 29],
+    delBg: [62, 30, 34],
   },
 };
 
@@ -112,8 +112,8 @@ export const currentTheme = (): ThemeColors => active;
 const paint = (layer: 38 | 48, [r, g, b]: Rgb, text: string): string =>
   enabled ? `\x1b[${layer};2;${r};${g};${b}m${text}\x1b[${layer + 1}m` : text;
 // 颜色在调用时读取当前色板,引用 c 的地方不必知道主题。
-const fg = (key: ColorKey) => (s: string) => paint(38, active[key], s);
-const bg = (key: ColorKey) => (s: string) => paint(48, active[key], s);
+const fg = (key: ColorRole) => (s: string) => paint(38, active[key], s);
+const bg = (key: ColorRole) => (s: string) => paint(48, active[key], s);
 function sgr(open: number, close: number): (s: string) => string {
   return (s) => (enabled ? `\x1b[${open}m${s}\x1b[${close}m` : s);
 }
@@ -124,14 +124,19 @@ export const mix = (a: Rgb, b: Rgb, k: number): Rgb =>
 export const paintRgb = (color: Rgb, text: string): string => paint(38, color, text);
 
 export const c = {
-  zhu: fg("zhu"),
-  jin: fg("jin"),
-  ink: fg("ink"),
-  soft: fg("soft"),
-  faint: fg("faint"),
-  green: fg("green"),
-  seal: ([0, 1, 2, 3] as const).map((phase) => (s: string) => paint(38, active.seal[phase], s)),
-  band: bg("band"),
+  text: fg("text"),
+  muted: fg("muted"),
+  subtle: fg("subtle"),
+  accent: fg("accent"),
+  brand: fg("brand"),
+  danger: fg("danger"),
+  notice: fg("notice"),
+  success: fg("success"),
+  // 半秒一拍的四相:亮、中、暗、中。连续动效不用它,见 motion.ts。
+  seal: ([0, 0.5, 1, 0.5] as const).map(
+    (dimness) => (s: string) => paint(38, mix(active.accent, active.accentDim, dimness), s),
+  ),
+  userBg: bg("userBg"),
   addBg: bg("addBg"),
   delBg: bg("delBg"),
   bold: sgr(1, 22),
@@ -161,12 +166,8 @@ export function parseTheme(raw: unknown): ThemeColors {
     throw new Error("Theme colors must be an object");
   const merged: Record<string, unknown> = { ...THEMES[base as BuiltinTheme] };
   for (const [role, value] of Object.entries(colors)) {
-    if (role === "seal") {
-      if (!Array.isArray(value) || value.length !== 4)
-        throw new Error("Theme color seal must list four hex values");
-      merged.seal = value.map((phase, index) => hex(phase, `seal[${index}]`));
-    } else if ((COLOR_KEYS as readonly string[]).includes(role)) merged[role] = hex(value, role);
-    else throw new Error(`Unknown theme color ${role}; roles: ${COLOR_KEYS.join(", ")}, seal`);
+    if ((COLOR_ROLES as readonly string[]).includes(role)) merged[role] = hex(value, role);
+    else throw new Error(`Unknown theme color ${role}; roles: ${COLOR_ROLES.join(", ")}`);
   }
   return merged as ThemeColors;
 }
@@ -301,33 +302,33 @@ export const G = {
 
 /** 选择样式只标当前可操作目标,不覆盖错误、差异或正文颜色。 */
 export function selectedText(text: string): string {
-  return c.jin(c.bold(text));
+  return c.notice(c.bold(text));
 }
 
 export const selectListTheme: SelectListTheme = {
   selectedPrefix: selectedText,
   selectedText,
-  description: (t) => c.soft(t),
-  scrollInfo: (t) => c.faint(t),
-  noMatch: (t) => c.faint(t),
+  description: (t) => c.muted(t),
+  scrollInfo: (t) => c.subtle(t),
+  noMatch: (t) => c.subtle(t),
 };
 
 export const editorTheme: EditorTheme = {
-  borderColor: (t) => c.faint(t),
+  borderColor: (t) => c.subtle(t),
   selectList: selectListTheme,
 };
 
 export const markdownTheme: MarkdownTheme = {
-  heading: (t) => c.bold(c.ink(t)),
-  link: (t) => c.underline(c.ink(t)),
-  linkUrl: (t) => c.faint(t),
-  code: (t) => c.band(c.ink(t)),
-  codeBlock: (t) => c.soft(t),
-  codeBlockBorder: (t) => c.faint(t),
-  quote: (t) => c.italic(c.soft(t)),
-  quoteBorder: (t) => c.faint(t),
-  hr: (t) => c.faint(t),
-  listBullet: (t) => c.soft(t),
+  heading: (t) => c.bold(c.text(t)),
+  link: (t) => c.underline(c.text(t)),
+  linkUrl: (t) => c.subtle(t),
+  code: (t) => c.userBg(c.text(t)),
+  codeBlock: (t) => c.muted(t),
+  codeBlockBorder: (t) => c.subtle(t),
+  quote: (t) => c.italic(c.muted(t)),
+  quoteBorder: (t) => c.subtle(t),
+  hr: (t) => c.subtle(t),
+  listBullet: (t) => c.muted(t),
   bold: (t) => c.bold(t),
   italic: (t) => c.italic(t),
   strikethrough: (t) => c.strike(t),

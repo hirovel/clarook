@@ -23,16 +23,16 @@ export function renderStatusLayout(
   const decorate = (part: string) => {
     switch (style) {
       case "capsules":
-        return c.soft(`〔 ${part} 〕`);
+        return c.muted(`〔 ${part} 〕`);
       case "tiles":
-        return c.soft(`▏ ${part}`);
+        return c.muted(`▏ ${part}`);
       case "rail":
-        return c.soft(`─ ${part}`);
+        return c.muted(`─ ${part}`);
       case "classic":
-        return c.soft(part);
+        return c.muted(part);
     }
   };
-  const separator = style === "classic" ? c.faint(" · ") : "  ";
+  const separator = style === "classic" ? c.subtle(" · ") : "  ";
   const render = (count: number): string[] => {
     const lines: string[] = [];
     let line = "";
@@ -59,11 +59,11 @@ export function renderStatusLayout(
       .slice(count)
       .map((widget) => widget.id)
       .join(", ");
-    const note = wrapTextWithAnsi(c.faint(`Not shown: ${omitted}`), inner).map((l) => ` ${l}`);
+    const note = wrapTextWithAnsi(c.subtle(`Not shown: ${omitted}`), inner).map((l) => ` ${l}`);
     const lines = [...render(count), ...note];
     if (lines.length <= maxRows) return lines;
   }
-  return wrapTextWithAnsi(c.faint("Status shortened · /settings"), inner)
+  return wrapTextWithAnsi(c.subtle("Status shortened · /settings"), inner)
     .slice(0, maxRows)
     .map((line) => ` ${line}`);
 }

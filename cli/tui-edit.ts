@@ -37,13 +37,13 @@ function consequenceLines(ctx: TuiContext, effect: ContextEffect): string[] {
     out.push(
       "Anthropic: thinking blocks after this point are no longer echoed back after context edits",
     );
-  return out.map((line) => c.faint(`  · ${line}`));
+  return out.map((line) => c.subtle(`  · ${line}`));
 }
 
 export function editCommand(ctx: TuiContext, arg: string): string {
   const m = arg.match(/^(\d+)(?:\s+(text|reasoning|content|system))?(?:\s+([\s\S]+))?$/);
   if (!m)
-    return c.faint(
+    return c.subtle(
       "Usage: /edit N [text|reasoning|content] [new text]; /edit N system [section-id] [new text]",
     );
   try {
@@ -53,7 +53,7 @@ export function editCommand(ctx: TuiContext, arg: string): string {
     }
     return editContext(ctx, Number(m[1]), m[2] as EditField | undefined, m[3]?.trim() || undefined);
   } catch (error) {
-    return c.zhu(errorMessage(error));
+    return c.danger(errorMessage(error));
   }
 }
 
@@ -162,11 +162,11 @@ function dropContext(ctx: TuiContext, target: ContextTarget, note?: string): str
 
 export function dropCommand(ctx: TuiContext, arg: string): string {
   const m = arg.match(/^(\d+)(?:\s+([\s\S]+))?$/);
-  if (!m) return c.faint("Usage: /edit drop N [note]");
+  if (!m) return c.subtle("Usage: /edit drop N [note]");
   try {
     return dropContext(ctx, Number(m[1]), m[2]?.trim());
   } catch (error) {
-    return c.zhu(errorMessage(error));
+    return c.danger(errorMessage(error));
   }
 }
 
@@ -196,42 +196,42 @@ export function compareCommand(ctx: TuiContext, arg: string): string {
   const target = Number(arg);
   const view = contextView(ctx.log.events, target, access(ctx));
   if (!Number.isInteger(target) || !ctx.log.events[target])
-    return c.faint(
+    return c.subtle(
       "Usage: /edit compare N  (an edited user, assistant, tool-result or system event)",
     );
   if (!view.comparisons.length)
-    return c.faint(
+    return c.subtle(
       view.restrictions.compare ?? `event #${target} has no edits; nothing to compare`,
     );
   const out: string[] = [];
   for (const comparison of view.comparisons) {
     if (comparison.field === "system") {
       out.push(
-        c.soft(`· System document comparison · event #${target} · all section text and metadata`),
+        c.muted(`· System document comparison · event #${target} · all section text and metadata`),
       );
       const lines = diffLines(
         systemDocument(comparison.original),
         systemDocument(comparison.current),
       );
-      if (lines.every((line) => line.kind === " ")) out.push(c.faint("    (identical)"));
+      if (lines.every((line) => line.kind === " ")) out.push(c.subtle("    (identical)"));
       // 完整文档不能像工具预览一样折叠未变行,否则关闭段正文仍会丢失。
       for (const line of lines) {
         const text = `    ${line.kind} ${plainDisplayText(line.text)}`;
         out.push(
-          line.kind === "+" ? c.green(text) : line.kind === "-" ? c.zhu(text) : c.faint(text),
+          line.kind === "+" ? c.success(text) : line.kind === "-" ? c.danger(text) : c.subtle(text),
         );
       }
       continue;
     }
     const { field, original: before, current: value } = comparison;
     out.push(
-      c.soft(
+      c.muted(
         `· #${target}.${field}${comparison.block !== undefined ? `[${comparison.block}]` : ""}  original ${before.length} chars → current ${value.length} chars`,
       ),
     );
     const difference = textDiff(before, value);
     out.push(
-      (difference.length ? difference : [c.faint("(identical)")])
+      (difference.length ? difference : [c.subtle("(identical)")])
         .map((line) => `    ${line}`)
         .join("\n"),
     );
@@ -242,7 +242,7 @@ export function compareCommand(ctx: TuiContext, arg: string): string {
 function restoreContext(ctx: TuiContext, target: ContextTarget): string {
   const effect = changeContext(ctx.log, { type: "restore", target }, access(ctx));
   return [
-    c.soft(
+    c.muted(
       `· restored event #${effect.target} (${effect.fields.join(", ")}) · recorded as another edit, nothing deleted`,
     ),
     ...consequenceLines(ctx, effect),
@@ -252,21 +252,21 @@ function restoreContext(ctx: TuiContext, target: ContextTarget): string {
 /** /restore N:恢复原值仍追加事实。 */
 export function restoreCommand(ctx: TuiContext, arg: string): string {
   const target = Number(arg);
-  if (!Number.isInteger(target)) return c.faint("Usage: /edit restore N");
+  if (!Number.isInteger(target)) return c.subtle("Usage: /edit restore N");
   try {
     return restoreContext(ctx, target);
   } catch (error) {
-    return c.zhu(errorMessage(error));
+    return c.danger(errorMessage(error));
   }
 }
 
 function rewindContext(ctx: TuiContext, target: ContextTarget): string {
   const effect = changeContext(ctx.log, { type: "rewind", target }, access(ctx));
   return [
-    c.soft(
+    c.muted(
       `· rewound to event #${effect.target}: dropped ${effect.dropped.length} message${effect.dropped.length === 1 ? "" : "s"} after it (tool results go with their calls)`,
     ),
-    c.faint(
+    c.subtle(
       "  · nothing is deleted; the next request starts from here · send your next message to use this context",
     ),
   ].join("\n");
@@ -276,11 +276,11 @@ function rewindContext(ctx: TuiContext, target: ContextTarget): string {
 export function rewindCommand(ctx: TuiContext, arg: string): string {
   const target = Number(arg);
   if (!Number.isInteger(target))
-    return c.faint("Usage: /edit rewind N  (drops every message after event N)");
+    return c.subtle("Usage: /edit rewind N  (drops every message after event N)");
   try {
     return rewindContext(ctx, target);
   } catch (error) {
-    return c.zhu(errorMessage(error));
+    return c.danger(errorMessage(error));
   }
 }
 
@@ -289,7 +289,7 @@ export async function retryStep(ctx: TuiContext): Promise<void> {
   const { agent } = ctx;
   const reason = contextView(ctx.log.events, undefined, access(ctx)).restrictions.retry;
   if (reason) {
-    ctx.note(c.zhu(reason));
+    ctx.note(c.danger(reason));
     return;
   }
   ctx.showLoader("retrying");
@@ -297,9 +297,9 @@ export async function retryStep(ctx: TuiContext): Promise<void> {
     const pending = agent.retry(access(ctx));
     ctx.updateStatus();
     const outcome = await pending;
-    if (typeof outcome === "object") ctx.note(c.soft(`· loop stopped: ${outcome.stopped}`));
+    if (typeof outcome === "object") ctx.note(c.muted(`· loop stopped: ${outcome.stopped}`));
   } catch (err) {
-    ctx.note(c.zhu(`✗ ${errorMessage(err)}`));
+    ctx.note(c.danger(`✗ ${errorMessage(err)}`));
   } finally {
     ctx.hideLoader();
     ctx.updateStatus();
@@ -311,12 +311,12 @@ export function editsList(ctx: TuiContext): string {
     .map((e, i) => ({ e, i }))
     .filter(({ e }) => e.type === "context/edit" || e.type === "context/drop");
   if (rows.length === 0)
-    return c.faint("No edits. /edit N changes a message, /edit drop N drops one");
+    return c.subtle("No edits. /edit N changes a message, /edit drop N drops one");
   return rows
     .map(({ e, i }) =>
       e.type === "context/edit"
-        ? `  ${c.ink(`#${i}`)} ${c.ink(`edit #${e.target}.${e.field}${e.field === "content" && e.block !== undefined ? `[${e.block}]` : ""}`)} ${c.faint(`${(e.field === "system" ? systemText(e.value) : e.value).length} chars ${e.at.slice(11, 19)}`)}`
-        : `  ${c.ink(`#${i}`)} ${c.ink(`drop #${(e as { target: number }).target}`)} ${c.faint(e.at.slice(11, 19))}`,
+        ? `  ${c.text(`#${i}`)} ${c.text(`edit #${e.target}.${e.field}${e.field === "content" && e.block !== undefined ? `[${e.block}]` : ""}`)} ${c.subtle(`${(e.field === "system" ? systemText(e.value) : e.value).length} chars ${e.at.slice(11, 19)}`)}`
+        : `  ${c.text(`#${i}`)} ${c.text(`drop #${(e as { target: number }).target}`)} ${c.subtle(e.at.slice(11, 19))}`,
     )
     .join("\n");
 }
@@ -326,7 +326,7 @@ export function contentBlockAction(ctx: TuiContext, target: number, block: numbe
   try {
     editContext(ctx, target, "content", undefined, undefined, block);
   } catch (error) {
-    ctx.note(c.zhu(errorMessage(error)));
+    ctx.note(c.danger(errorMessage(error)));
   }
 }
 
@@ -379,15 +379,15 @@ export function systemSectionAction(
     );
     ctx.note(
       [
-        c.soft(
+        c.muted(
           `${G.edited} system prompt · ${state?.name ?? section} ${state?.enabled ? "on" : "off"} · ≈${Math.ceil(systemText(systemAt(ctx.log.events)).length / 4)} tok`,
         ),
-        c.faint("  · recorded as an edit; the next request uses the enabled sections"),
-        c.faint("  · /settings prompt.sections makes it the start value for every session"),
+        c.subtle("  · recorded as an edit; the next request uses the enabled sections"),
+        c.subtle("  · /settings prompt.sections makes it the start value for every session"),
       ].join("\n"),
     );
   } catch (error) {
-    ctx.note(c.zhu(errorMessage(error)));
+    ctx.note(c.danger(errorMessage(error)));
   }
 }
 
@@ -431,6 +431,6 @@ export async function contextAction(
         break;
     }
   } catch (error) {
-    ctx.note(c.zhu(errorMessage(error)));
+    ctx.note(c.danger(errorMessage(error)));
   }
 }

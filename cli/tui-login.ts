@@ -42,8 +42,8 @@ function renderRows(rows: PickRow[], index: number): string[] {
     const mark = i === index ? selectedText(G.cursor) : " ";
     const num = i < 9 ? `${i + 1}.`.padStart(numWidth + 1) : " ".repeat(numWidth + 1);
     const label = r.label + " ".repeat(Math.max(0, width - visibleWidth(r.label)));
-    const text = r.disabled ? c.faint(label) : i === index ? selectedText(label) : c.ink(label);
-    return `  ${mark} ${i === index ? selectedText(num) : c.faint(num)} ${text}${r.note ? `  ${c.faint(r.note)}` : ""}`;
+    const text = r.disabled ? c.subtle(label) : i === index ? selectedText(label) : c.text(label);
+    return `  ${mark} ${i === index ? selectedText(num) : c.subtle(num)} ${text}${r.note ? `  ${c.subtle(r.note)}` : ""}`;
   });
 }
 
@@ -104,7 +104,7 @@ export class ListPicker implements Component {
     const wrap = (text: string) =>
       text.split("\n").flatMap((line) => wrapTextWithAnsi(line, inner));
     const details = wrap(
-      [this.error && c.zhu(this.error), selected?.label ?? "No options", selected?.note]
+      [this.error && c.danger(this.error), selected?.label ?? "No options", selected?.note]
         .filter(Boolean)
         .join("\n"),
     );
@@ -114,7 +114,7 @@ export class ListPicker implements Component {
     const footerHeight = hints.length + wrap(pager(this.detailTotal)).length;
     if (height < 4 + footerHeight)
       return [
-        this.error ? c.zhu(this.error) : (selected?.label ?? "No options"),
+        this.error ? c.danger(this.error) : (selected?.label ?? "No options"),
         "Enter select · Esc back",
       ]
         .slice(0, height)
@@ -134,7 +134,7 @@ export class ListPicker implements Component {
       ...renderRows(this.rows, this.index)
         .slice(start, start + listPage)
         .map((line) => truncateToWidth(line, width)),
-      c.faint(
+      c.subtle(
         truncateToWidth(
           `Selected ${this.rows.length ? this.index + 1 : 0}/${this.rows.length}`,
           width,
@@ -142,9 +142,9 @@ export class ListPicker implements Component {
       ),
       ...visible.map((line) => ` ${line}`),
       ...Array<string>(this.detailPage - visible.length).fill(""),
-      ...hints.map((line) => c.faint(` ${line}`)),
+      ...hints.map((line) => c.subtle(` ${line}`)),
       ...wrap(pager(Math.min(details.length, this.detailOffset + this.detailPage))).map((line) =>
-        c.faint(` ${line}`),
+        c.subtle(` ${line}`),
       ),
     ];
   }
@@ -257,7 +257,7 @@ export class LoginDialog implements Component {
       if (s.allowUnverified && s.buffer.trim())
         footer.push(...wrap("Ctrl+S save without verification"));
       const input = truncateToWidth(
-        ` ${c.soft("key:")} ${c.ink(masked(s.buffer, Math.max(0, width - 7)))}${c.faint("▏")}`,
+        ` ${c.muted("key:")} ${c.text(masked(s.buffer, Math.max(0, width - 7)))}${c.subtle("▏")}`,
         width,
       );
       if (height < 3 + footer.length) {
@@ -268,7 +268,7 @@ export class LoginDialog implements Component {
               input,
               ...errors
                 .slice(this.errorOffset, this.errorOffset + this.errorPage)
-                .map((line) => c.zhu(line)),
+                .map((line) => c.danger(line)),
               s.allowUnverified ? "Enter retry · Ctrl+S save" : "Enter retry",
               "PgUp/PgDn · Esc back",
             ]
@@ -279,14 +279,14 @@ export class LoginDialog implements Component {
       this.errorOffset = Math.min(this.errorOffset, Math.max(0, errors.length - this.errorPage));
       return [
         truncateToWidth(
-          `${c.bold(c.ink(s.provider.name))}  ${c.faint("paste the API key; input is masked and never shown or logged")}`,
+          `${c.bold(c.text(s.provider.name))}  ${c.subtle("paste the API key; input is masked and never shown or logged")}`,
           width,
         ),
         input,
         ...errors
           .slice(this.errorOffset, this.errorOffset + this.errorPage)
-          .map((line) => ` ${c.zhu(line)}`),
-        ...footer.map((line) => ` ${c.faint(line)}`),
+          .map((line) => ` ${c.danger(line)}`),
+        ...footer.map((line) => ` ${c.subtle(line)}`),
       ];
     }
     if (s.kind === "checking") {
@@ -295,7 +295,7 @@ export class LoginDialog implements Component {
           0,
           Math.max(0, height - 1),
         ),
-        truncateToWidth(c.faint("Esc cancel verification and return"), width),
+        truncateToWidth(c.subtle("Esc cancel verification and return"), width),
       ];
     }
     return [];
@@ -362,7 +362,7 @@ export class LoginDialog implements Component {
     return {
       kind: "providers",
       picker: new ListPicker(
-        `${c.bold(c.ink("Set up a provider"))}${this.intro ? `  ${c.faint(this.intro)}` : ""}`,
+        `${c.bold(c.text("Set up a provider"))}${this.intro ? `  ${c.subtle(this.intro)}` : ""}`,
         providers.map((p) => ({
           label: p.name,
           current: p.name === current,
@@ -385,7 +385,7 @@ export class LoginDialog implements Component {
     return provider.requiresApiKey === false
       ? this.modelStep(
           provider,
-          `${c.bold(c.ink(provider.name))}  ${c.soft("no API key required")}`,
+          `${c.bold(c.text(provider.name))}  ${c.muted("no API key required")}`,
           provider.models.map((label) => ({ label })),
         )
       : { kind: "key", provider, buffer: "" };
@@ -469,7 +469,7 @@ export class LoginDialog implements Component {
     const status = verified ? `${verifiedModels} models on the server` : "not verified";
     this.step = this.modelStep(
       provider,
-      `${c.bold(c.ink(provider.name))}  ${c.soft("key saved")} · ${verified ? c.soft(status) : c.zhu(status)}`,
+      `${c.bold(c.text(provider.name))}  ${c.muted("key saved")} · ${verified ? c.muted(status) : c.danger(status)}`,
       rows,
       key,
       inferred,

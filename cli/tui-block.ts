@@ -36,7 +36,7 @@ export function hangLine(line: string, width: number): string[] {
   const body = sliceByColumn(line, indent, Number.MAX_SAFE_INTEGER);
   const wrapped = wrapTextWithAnsi(body, Math.max(1, width - indent));
   const prefix = plain.startsWith(GUIDE_PLAIN)
-    ? `  ${c.faint("┆")} ${" ".repeat(Math.max(0, indent - GUIDE_PLAIN.length))}`
+    ? `  ${c.subtle("┆")} ${" ".repeat(Math.max(0, indent - GUIDE_PLAIN.length))}`
     : " ".repeat(indent);
   return [head + (wrapped[0] ?? ""), ...wrapped.slice(1).map((w) => prefix + w)];
 }
