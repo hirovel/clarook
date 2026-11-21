@@ -841,6 +841,20 @@ export const SETTINGS: readonly SettingDef[] = [
   },
   {
     target: "preset",
+    key: "mermaid",
+    group: "display",
+    type: "enum",
+    values: [
+      { label: "streaming", note: "draw diagrams while the reply arrives" },
+      { label: "final", note: "draw once the reply is complete" },
+      { label: "off", note: "leave the code block as written" },
+    ],
+    note: "Mermaid code blocks in replies, drawn as character diagrams",
+    builtin: "streaming",
+    scope: "next start",
+  },
+  {
+    target: "preset",
     key: "imageWidthCells",
     group: "display",
     type: "number",

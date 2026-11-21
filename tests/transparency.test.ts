@@ -1029,6 +1029,16 @@ describe("wire 层与实际发送一致", () => {
     const relinked = linked.render(80).join("\n");
     expect(relinked).toContain("TICKET-7 (tracked)");
     expect(relinked).not.toContain("\x1b[2J");
+    // Mermaid 代码块画成字符图;流式期间关着时保留源码,结束时打开后重画;放不下的宽度保留源码。
+    const diagram = "```mermaid\ngraph LR\n  A[Start] --> B[End]\n```";
+    const flow = new ReplyMarkdown(diagram);
+    expect(flow.render(80).join("\n")).toContain("graph LR");
+    flow.diagrams = true;
+    flow.setText(diagram);
+    const drawn = flow.render(80).join("\n");
+    expect(drawn).toContain("│ Start ├");
+    expect(drawn).not.toContain("graph LR");
+    expect(flow.render(16).join("\n")).toContain("graph LR");
     resultLines(
       { name: "echo", content: toolInput, isError: false },
       { folded: false, head: 10, view: "all" },

@@ -457,6 +457,10 @@ For your own colors, save `~/.clarook/themes/NAME.json` and set `theme` to `NAME
 
 The roles are `ink`, `soft` and `faint` for three levels of text, `zhu` for tool actions and errors, `jin` for the brand, changes and the selected item, `green` for added diff lines, and the backgrounds `band`, `addBg` and `delBg`. `seal` takes four values for the working indicator. An unknown role, a malformed color or an unknown theme name is an error at startup.
 
+### Draw Mermaid diagrams
+
+A Mermaid code block in a reply is drawn as a diagram made of box-drawing characters. The `mermaid` setting chooses when: `streaming` (default) draws while the reply arrives, `final` draws once it is complete, `off` leaves the code block as written. A diagram wider than the text column, or one the renderer cannot lay out, stays a code block. The setting applies from the next start.
+
 ### Show images in the terminal
 
 In terminals with the Kitty graphics protocol or the iTerm2 inline image protocol, images from tool results and from your own messages are drawn in the transcript below their text summary. `inlineImages` chooses the protocol: `auto` (the default) follows what the terminal reports, `kitty` or `iterm2` forces one when a multiplexer hides it, and `off` keeps the text summary only. `imageWidthCells` (default 60) limits the width in terminal columns. Both apply at the next start. Terminals without either protocol show the same text as before. Sub-session views and the inspector show images as text.

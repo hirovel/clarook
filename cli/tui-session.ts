@@ -305,6 +305,7 @@ export async function startTuiSession(options: {
 
           ...(args.foldLines !== undefined && { foldLines: args.foldLines }),
           ...(args.imageWidthCells !== undefined && { imageWidthCells: args.imageWidthCells }),
+          ...(args.mermaid && { mermaid: args.mermaid }),
           ...(args.foldSteps !== undefined && { foldSteps: args.foldSteps }),
           ...(args.externalEditor && { externalEditor: args.externalEditor }),
           ...(args.statusStyle && { statusStyle: args.statusStyle }),

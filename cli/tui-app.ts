@@ -181,6 +181,8 @@ export type TuiAppDeps = {
   foldLines?: number;
   /** 内嵌图片的最大列宽;缺省 60。 */
   imageWidthCells?: number;
+  /** Mermaid 代码块画成字符图:off 不画,final 回复结束后画,streaming 边收边画。 */
+  mermaid?: "off" | "final" | "streaming";
   /** 每个工具的结果可见度;没写的按 DEFAULT_RESULT_VIEWS,再没有按 head。 */
   results?: Record<string, ResultView>;
   /** 事实附注开关;缺省全开。 */

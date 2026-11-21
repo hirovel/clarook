@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Mermaid code blocks in replies are drawn as character diagrams; the `mermaid` setting chooses `streaming`, `final` or `off`.
 - llama.cpp router support: `clarook llama connect|list|load|unload|search|quants|download`, `/llama` in the TUI, a model list that follows the router's state, and decision models through `/v1/systemone`.
 - `SYSTEM.md` and `APPEND_SYSTEM.md` in `~/.clarook` and in a trusted project's `.clarook` replace or extend the system prompt.
 - `--extension` accepts `npm:` and `git:` sources to try a package for one invocation without declaring it.

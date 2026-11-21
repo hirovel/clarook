@@ -85,6 +85,7 @@ export type CommonArgs = {
   statusStyle?: Preset["statusStyle"];
   theme?: string;
   inlineImages?: Preset["inlineImages"];
+  mermaid?: Preset["mermaid"];
   offline?: boolean;
   imageWidthCells?: number;
   statusWidgets?: string[];
@@ -808,6 +809,7 @@ export function applyPreset(
     if (out.offline === undefined && layer.offline !== undefined) out.offline = layer.offline;
     if (out.inlineImages === undefined && layer.inlineImages !== undefined)
       out.inlineImages = layer.inlineImages;
+    if (out.mermaid === undefined && layer.mermaid !== undefined) out.mermaid = layer.mermaid;
     if (out.imageWidthCells === undefined && layer.imageWidthCells !== undefined)
       out.imageWidthCells = layer.imageWidthCells;
     if (out.statusWidgets === undefined && layer.statusWidgets !== undefined)

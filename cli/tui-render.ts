@@ -46,6 +46,7 @@ import type { ExtensionComponent } from "./extension-ui-types.js";
 import { compareInputs, requestSnapshot, unchangedTextPrefix } from "./input-comparison.js";
 import { fmtMs, fmtTok, modelOperationLabel } from "./inspector-format.js";
 import { keyLabel } from "./keybindings.js";
+import { renderMermaidBlocks } from "./mermaid.js";
 import { PROMPT_MARK } from "./terminal-extras.js";
 import { c, G, markdownTheme } from "./theme.js";
 import {
@@ -113,18 +114,26 @@ function resultText(ctx: TuiContext, r: ResultRecord, customBody?: readonly stri
 /** 回复的 Markdown:从正文列起,行宽封顶 PROSE_WIDTH。流式回复与回放都用它;setText 换正文。 */
 export class ReplyMarkdown implements Component {
   private readonly md: Markdown;
+  private source: string;
+  /** 上次交给 Markdown 的图是按哪份正文和哪个宽度画的;都没变就不重画。 */
+  private drawn: { source: string; width: number } | undefined;
 
   constructor(
     text = "",
     private readonly transform: (text: string) => string = (value) => value,
+    /** 是否把 Mermaid 代码块画成字符图;流式期间可以关着,结束时再打开。 */
+    public diagrams = false,
   ) {
-    this.md = new Markdown(plainDisplayText(transform(text)), 0, 0, markdownTheme, {
+    this.source = plainDisplayText(transform(text));
+    this.md = new Markdown(this.source, 0, 0, markdownTheme, {
       color: c.ink,
     });
   }
 
   setText(text: string): void {
-    this.md.setText(plainDisplayText(this.transform(text)));
+    this.source = plainDisplayText(this.transform(text));
+    this.drawn = undefined;
+    this.md.setText(this.source);
   }
 
   invalidate(): void {
@@ -133,6 +142,11 @@ export class ReplyMarkdown implements Component {
 
   render(width: number): string[] {
     const inner = Math.max(10, Math.min(PROSE_WIDTH, width - 4));
+    // 图要知道可用宽度,所以在这里换,不在 setText 里。
+    if (this.diagrams && (this.drawn?.source !== this.source || this.drawn.width !== inner)) {
+      this.drawn = { source: this.source, width: inner };
+      this.md.setText(renderMermaidBlocks(this.source, inner));
+    }
     return this.md.render(inner).map((l) => ` ${CONTENT}${l}`);
   }
 }
@@ -239,7 +253,11 @@ export function streamUpdate(ctx: TuiContext, update: GenerationUpdate): void {
 function streamDelta(ctx: TuiContext, d: string): void {
   const v = ctx.view;
   if (!v.streaming) {
-    v.streaming = new ReplyMarkdown("", ctx.deps.markdownTransform);
+    v.streaming = new ReplyMarkdown(
+      "",
+      ctx.deps.markdownTransform,
+      (ctx.deps.mermaid ?? "streaming") === "streaming",
+    );
     ctx.transcript.addChild(v.streaming);
     v.streamBuffer = d;
     flushStream(ctx);
@@ -605,12 +623,19 @@ function finishStream(
     transcript.addChild(node);
   }
   if (v.streaming) {
+    v.streaming.diagrams = (ctx.deps.mermaid ?? "streaming") !== "off";
     if (e.text) v.streaming.setText(e.text);
     else transcript.removeChild(v.streaming);
     v.streaming = undefined;
     v.streamBuffer = "";
   } else if (e.text) {
-    transcript.addChild(new ReplyMarkdown(e.text, ctx.deps.markdownTransform));
+    transcript.addChild(
+      new ReplyMarkdown(
+        e.text,
+        ctx.deps.markdownTransform,
+        (ctx.deps.mermaid ?? "streaming") !== "off",
+      ),
+    );
   }
 }
 

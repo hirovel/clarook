@@ -461,6 +461,14 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
       "Leave it off to keep model limits and prices current. Turn it on for a machine that must not make unrequested connections; the cached or built-in catalog is used instead.",
     example: "true",
   },
+  mermaid: {
+    title: "Mermaid diagrams",
+    effect:
+      "Draws Mermaid code blocks in replies as diagrams made of box-drawing characters. A diagram wider than the text column, or one the renderer cannot lay out, stays a code block.",
+    reason:
+      "Streaming shows the diagram take shape. Final avoids redrawing a half-written diagram on every chunk. Off keeps the source, which is what you want when you plan to copy it.",
+    example: "final",
+  },
   inlineImages: {
     title: "Inline images",
     effect:

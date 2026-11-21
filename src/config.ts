@@ -198,6 +198,8 @@ export type Preset = {
   offline?: boolean;
   /** 主屏内显示图片所用的终端协议;auto 按环境探测,off 只留文字摘要。 */
   inlineImages?: "auto" | "kitty" | "iterm2" | "off";
+  /** 回复里的 Mermaid 代码块是否画成字符图,缺省 streaming。 */
+  mermaid?: "off" | "final" | "streaming";
   /** 内嵌图片的最大宽度,单位是终端列。 */
   imageWidthCells?: number;
   statusStyle?: StatusStyle;
