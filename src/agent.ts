@@ -4,7 +4,14 @@ import {
   type BranchSummaryDirection,
   summarizeBranch,
 } from "./branch-summary.js";
+import {
+  CacheWarmer,
+  type CacheWarmerOptions,
+  type CacheWarmingMode,
+  type CacheWarmingStatus,
+} from "./cache-warming.js";
 import { type ContextAccess, changeContext } from "./context-edit.js";
+import type { Price } from "./cost.js";
 import { type AgentEvent, now } from "./events.js";
 import { history } from "./history.js";
 import {
@@ -16,6 +23,7 @@ import {
 import type { ImageInput } from "./images.js";
 import type { EventLog } from "./log.js";
 import {
+  type CompletedRequest,
   type ManualCompactionAdmission,
   providerHooks,
   runTurn,
@@ -58,6 +66,22 @@ export type AgentOptions = {
   facts?: TurnDeps["facts"];
   planReminder?: number;
   autoRetry?: boolean;
+  /**
+   * 提示缓存保活。facts 给出这次请求所用模型的缓存存活期与价格;没有存活期就不保活。
+   * mode 缺省 off:刷新是主动发起的付费请求。
+   */
+  cacheWarming?: {
+    mode?: CacheWarmingMode;
+    facts: (request: CompletedRequest) => {
+      ttlMs?: number;
+      price?: Price;
+      replayable?: boolean;
+      providerName?: string;
+    };
+    decide?: CacheWarmerOptions["decide"];
+    now?: CacheWarmerOptions["now"];
+    setTimer?: CacheWarmerOptions["setTimer"];
+  };
   steeringMode?: QueueMode;
   followUpMode?: QueueMode;
   pending?: readonly PendingInput[];
@@ -120,6 +144,17 @@ export type PendingInput = {
  * 薄类层:持有留言队列与 AbortController,把 runTurn 串成会话。
  * 已投递内容在事件日志里;尚未投递的输入由宿主选择是否持久化。
  */
+/** 这些事件出现在请求之后,就说明模型下一次看到的不再是那次请求的延伸。 */
+const REWRITES_CONTEXT: ReadonlySet<string> = new Set([
+  "context/edit",
+  "context/drop",
+  "context/select",
+  "context/branch",
+  "compaction",
+  "session/start",
+  "session/model",
+]);
+
 export class Agent {
   private queue: PendingInput[] = [];
   /** 初建只收通知;显式工作才可续跑;停止后拒收迟到的扩展消息。 */
@@ -149,6 +184,66 @@ export class Agent {
         paused: true,
       }));
     opts.tasks?.attach(this, { ...(opts.backgroundReady && { ready: opts.backgroundReady }) });
+    const warming = opts.cacheWarming;
+    this.warmer = new CacheWarmer({
+      mode: () => this.opts.cacheWarming?.mode ?? "off",
+      record: (entry) =>
+        this.opts.log.append({ type: "usage", at: now(), kind: "cache-warm", ...entry }),
+      decide: (decision) => this.opts.cacheWarming?.decide?.(decision),
+      ...(warming?.now && { now: warming.now }),
+      ...(warming?.setTimer && { setTimer: warming.setTimer }),
+    });
+  }
+
+  private readonly warmer: CacheWarmer;
+
+  /** 缓存保活的当前状态与下一次决定。 */
+  get cacheWarmingStatus(): CacheWarmingStatus {
+    return this.warmer.status;
+  }
+
+  get cacheWarming(): CacheWarmingMode {
+    return this.opts.cacheWarming?.mode ?? "off";
+  }
+
+  /** 会话被替换或关闭时由宿主调用:不再为它发任何请求。 */
+  stopCacheWarming(): void {
+    this.warmer.cancel();
+  }
+
+  private warm(request: CompletedRequest): void {
+    const warming = this.opts.cacheWarming;
+    if (!warming) return;
+    const log = this.opts.log;
+    const facts = warming.facts(request);
+    const from = log.events.length;
+    this.warmer.start({
+      model: request.provider.model,
+      ...(facts.providerName && { provider: facts.providerName }),
+      ...(facts.ttlMs !== undefined && { ttlMs: facts.ttlMs }),
+      ...((facts.price ?? request.price) && { price: facts.price ?? request.price }),
+      // 路由到别处的请求下一次未必还去那里;带原生窗口的请求重发会替换供应商一侧的线程状态。
+      replayable: !request.routed && !request.input.native && (facts.replayable ?? true),
+      promptTokens: request.usage?.inputTokens ?? 0,
+      send: async (signal) => {
+        const turn = await request.provider.complete(request.input, request.tools, {
+          ...request.hooks,
+          ...(request.effort && { effort: request.effort }),
+          maxTokens: 1,
+          maxRetries: 0,
+          signal,
+        });
+        if (turn.stopReason === "aborted") throw new Error("cache warm aborted");
+        return turn.usage;
+      },
+      // 日志只追加:新的回答与工具结果只会延长前缀,只有这几类事件会改写它。
+      isCurrent: () => {
+        if (this.provider.model !== request.provider.model) return false;
+        for (let index = from; index < log.events.length; index++)
+          if (REWRITES_CONTEXT.has(log.events[index]?.type ?? "")) return false;
+        return true;
+      },
+    });
   }
 
   /** 用户停止、导航和上限撤销自动接续许可;下一明确工作重新授予。 */
@@ -496,12 +591,17 @@ export class Agent {
     facts?: TurnDeps["facts"];
     planReminder?: number;
     autoRetry?: boolean;
+    cacheWarming?: CacheWarmingMode;
     steeringMode?: QueueMode;
     followUpMode?: QueueMode;
   }): void {
     if (next.facts !== undefined) this.opts.facts = next.facts;
     if (next.planReminder !== undefined) this.opts.planReminder = next.planReminder;
     if (next.autoRetry !== undefined) this.opts.autoRetry = next.autoRetry;
+    if (next.cacheWarming !== undefined && this.opts.cacheWarming) {
+      this.opts.cacheWarming = { ...this.opts.cacheWarming, mode: next.cacheWarming };
+      this.warmer.onModeChanged();
+    }
     if (next.steeringMode !== undefined) this.opts.steeringMode = next.steeringMode;
     if (next.followUpMode !== undefined) this.opts.followUpMode = next.followUpMode;
   }
@@ -791,6 +891,12 @@ export class Agent {
           ...(this.opts.facts && { facts: this.opts.facts }),
           ...(this.opts.planReminder !== undefined && { planReminder: this.opts.planReminder }),
           ...(this.opts.autoRetry === false && { autoRetry: false }),
+          ...(this.opts.cacheWarming && {
+            cacheWarmth: {
+              dispatched: () => this.warmer.cancel("request in progress"),
+              completed: (request) => this.warm(request),
+            },
+          }),
         }),
       () => {
         initialize?.();
@@ -1030,6 +1136,8 @@ export class Agent {
       if (result.ok) resolveCompletion(result.outcome);
       else rejectCompletion(result.error);
       if (this.activity === activity) this.activity = undefined;
+      // 接着还有留言要跑时,这次运行没有真正结束。
+      if (purpose === "turn" && !next.length) this.warmer.onSettled();
       if (next.length) {
         this.backgroundPermission = "active";
         this.run(

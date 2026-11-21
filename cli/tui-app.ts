@@ -8,6 +8,7 @@
 //   tui-edit      编辑上下文的命令与面板动作
 //   tui-slots     策略槽切换与审批提示
 // 本文件只做:建组件树、建 Agent、建 ctx、接检视器与按键、回放历史、返回 TuiApp 接口。
+
 import { resolve } from "node:path";
 import {
   Container,
@@ -51,6 +52,7 @@ import { mergeSetup } from "../src/setup.js";
 import type { ChildInfo, TaskSessions } from "../src/subagent.js";
 import type { Tool } from "../src/tools.js";
 import { createAutocompleteProvider } from "./autocomplete.js";
+import { type CacheWarmingDecisionHandler, cacheWarmingOptions } from "./cache-warming.js";
 import { DEFAULT_RESULT_VIEWS, firstRunLines, thinkingLines } from "./cards.js";
 import { type ClipboardInput, imageFromPath, readClipboardInput } from "./clipboard-input.js";
 import { commandCatalogue } from "./command-catalogue.js";
@@ -230,6 +232,9 @@ export type TuiAppDeps = {
   entryRenderers?: Readonly<Record<string, EntryRenderer>>;
   inputHandlers?: readonly LoadedInputHandler[];
   userShellHandlers?: readonly LoadedUserShellHandler[];
+  /** 缓存保活的模式(配置 cacheWarming)与扩展的决定改写。 */
+  cacheWarming?: Preset["cacheWarming"];
+  cacheWarmingHandlers?: readonly CacheWarmingDecisionHandler[];
   inputErrorPolicy?: InputErrorPolicy;
   beforeOperationHandlers?: readonly LoadedBeforeOperationHandler[];
   lifecycleErrorPolicy?: LifecycleErrorPolicy;
@@ -505,6 +510,12 @@ export function createTuiApp(
     ...(deps.facts && { facts: deps.facts }),
     ...(deps.planReminder !== undefined && { planReminder: deps.planReminder }),
     ...(deps.autoRetry !== undefined && { autoRetry: deps.autoRetry }),
+    cacheWarming: cacheWarmingOptions({
+      mode: deps.cacheWarming,
+      settings: () => deps.settings,
+      providerName: () => ctx.model.info.providerName,
+      handlers: () => deps.cacheWarmingHandlers ?? [],
+    }),
     slots: { ...deps.slots },
     onStream: (update) => {
       if (!stopped) streamUpdate(ctx, update);
@@ -816,6 +827,8 @@ export function createTuiApp(
     active: () => !stopped && !exiting,
     stop() {
       stopped = true;
+      // 停止的界面不再为这个会话发保活请求。
+      agent.stopCacheWarming();
       externalEdit?.abort();
       approvalPresentation?.detach();
       approvalPresentation = undefined;

@@ -445,6 +445,14 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
       "Leave the command empty to use VISUAL or EDITOR. Set it here to choose a different editor for Clarook.",
     example: "code --wait",
   },
+  cacheWarming: {
+    title: "Cache warming",
+    effect:
+      "Before the provider's prompt cache entry expires, Clarook repeats the last request with a one-token output limit so the entry stays alive. Each refresh is a paid request; its usage is added to the session totals and shown in the transcript. It is sent only when the model declares cacheTtlSeconds and the expected saving is at least $0.05.",
+    reason:
+      "Off sends nothing. Streaming covers long tool calls inside a run, where the next request is certain. Idle also covers the time you spend reading or thinking, where only some sessions continue, so fewer refreshes pay off.",
+    example: "streaming",
+  },
   offline: {
     title: "Offline",
     effect:

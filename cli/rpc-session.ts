@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import type { Agent, QueueMode } from "../src/agent.js";
+import { formatCacheWarmingStatus } from "../src/cache-warming.js";
 import { type Price, usageTotals } from "../src/cost.js";
 import { forkPoint, history } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
@@ -96,6 +97,10 @@ export function sessionCommands(session: {
       followUpMode: agent.followUpMode,
       autoCompactionEnabled: session.autoCompaction(),
       autoRetryEnabled: agent.autoRetry,
+      cacheWarming: {
+        mode: agent.cacheWarming,
+        status: formatCacheWarmingStatus(agent.cacheWarmingStatus),
+      },
       messageCount: deriveMessages(log.events).length,
       pendingMessageCount: agent.queued,
     }),

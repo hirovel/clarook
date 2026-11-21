@@ -319,6 +319,16 @@ export type AgentEvent =
       contextWindow?: number;
       usage?: Usage;
     }
+  /** 不属于任何一步的模型用量,例如缓存保活的刷新。计入总账,不进模型上下文。 */
+  | {
+      type: "usage";
+      at: string;
+      kind: "cache-warm";
+      model: string;
+      provider?: string;
+      usage?: Usage;
+      note?: string;
+    }
   /** 同一请求内的一次重试(退避等待之前记录)。只给人看。 */
   | {
       type: "retry";

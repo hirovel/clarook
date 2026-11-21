@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 import { Key, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
 import { Marked } from "marked";
 import type { DeliverAs } from "../src/agent.js";
+import { formatCacheWarmingStatus } from "../src/cache-warming.js";
 import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction-presets.js";
 import type { ModelConfig } from "../src/config.js";
 import { contextBreakdown, estimateTokens, toolDefinitionTokens } from "../src/context.js";
@@ -534,6 +535,12 @@ export function renderContext(ctx: TuiContext): string {
         ),
       );
   }
+  if (ctx.agent.cacheWarming !== "off")
+    lines.push(
+      c.faint(
+        `cache warming (${ctx.agent.cacheWarming}): ${formatCacheWarmingStatus(ctx.agent.cacheWarmingStatus)}`,
+      ),
+    );
   for (const p of b.parts) {
     const bar = "█".repeat(Math.max(1, Math.round(p.share * 24))).padEnd(24);
     lines.push(

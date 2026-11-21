@@ -3,6 +3,7 @@ import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
 import { SessionInputs } from "../cli/session-inputs.js";
 import { Agent, type AgentRunNotice, type QueueMode } from "../src/agent.js";
+import { evaluateWarming, formatCacheWarmingStatus, warmDelayMs } from "../src/cache-warming.js";
 import { checkpointSummary, keepCheckpointTokens } from "../src/compaction.js";
 import { contextSize } from "../src/context.js";
 import { changeContext, contextView } from "../src/context-edit.js";
@@ -1299,6 +1300,168 @@ describe("Agent", () => {
     } finally {
       endLog.recording?.dispose();
     }
+  });
+
+  it("缓存保活:到点按原输入重发并单独记账,不划算、不可重放、迟到、上下文改写与新请求各自停下", async () => {
+    // 400k 提示:命中 $0.12,未命中按写入价 $1.50;运行中必保,空闲 0.15×1.38−0.12 仍过 $0.05 的线。
+    const price = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
+    expect(evaluateWarming(price, 400_000, "idle")).toMatchObject({ action: "warm" });
+    expect(evaluateWarming(price, 100_000, "idle")).toMatchObject({ action: "stop" });
+    expect(evaluateWarming(price, 100_000, "streaming")).toMatchObject({ action: "warm" });
+    expect(evaluateWarming(undefined, 400_000, "streaming")).toMatchObject({
+      action: "stop",
+      economicsAvailable: false,
+    });
+    expect(warmDelayMs(300_000)).toBe(270_000);
+    expect(warmDelayMs(10_000)).toBeUndefined();
+
+    let clock = 0;
+    let timers: { at: number; run: () => void; cleared: boolean }[] = [];
+    const advance = async (ms: number) => {
+      clock += ms;
+      const due = timers.filter((timer) => !timer.cleared && timer.at <= clock);
+      timers = timers.filter((timer) => !timer.cleared && timer.at > clock);
+      for (const timer of due) {
+        timer.run();
+        await tick();
+        await tick();
+      }
+    };
+    const boot = (
+      prompt: number,
+      mode: "idle" | "streaming",
+      extra: {
+        ttlMs?: number | undefined;
+        replayable?: boolean;
+        decide?: () => "warm" | "stop";
+      } = {},
+    ) => {
+      const log = newLog();
+      const calls: {
+        input: unknown;
+        maxTokens: number | undefined;
+        retries: number | undefined;
+      }[] = [];
+      const provider: Provider = {
+        model: "fake",
+        async complete(input, _tools, opts) {
+          calls.push({ input, maxTokens: opts?.maxTokens, retries: opts?.maxRetries });
+          return {
+            text: "ok",
+            toolCalls: [],
+            stopReason: "end",
+            usage:
+              opts?.maxTokens === 1
+                ? { inputTokens: prompt, cacheReadTokens: prompt, outputTokens: 1 }
+                : { inputTokens: prompt, cacheWriteTokens: prompt, outputTokens: 5 },
+          };
+        },
+      };
+      const agent = new Agent({
+        onContinuationError: (error) => {
+          throw error;
+        },
+        log,
+        provider,
+        tools: [],
+        cacheWarming: {
+          mode,
+          facts: () => ({
+            ...("ttlMs" in extra
+              ? extra.ttlMs !== undefined && { ttlMs: extra.ttlMs }
+              : { ttlMs: 300_000 }),
+            price,
+            ...(extra.replayable !== undefined && { replayable: extra.replayable }),
+          }),
+          ...(extra.decide && { decide: extra.decide }),
+          now: () => clock,
+          setTimer: (run, delayMs) => {
+            const timer = { at: clock + delayMs, run, cleared: false };
+            timers.push(timer);
+            return {
+              clear: () => {
+                timer.cleared = true;
+              },
+            };
+          },
+        },
+      });
+      return { log, calls, agent, provider };
+    };
+
+    // 空闲保活:运行结束后仍按时刷新;刷新用同一份输入、输出上限 1、不重试。
+    const idle = boot(400_000, "idle");
+    await idle.agent.prompt("first");
+    expect(idle.agent.cacheWarmingStatus).toMatchObject({
+      state: "scheduled",
+      nextWarmAt: 270_000,
+    });
+    await advance(270_000);
+    expect(idle.calls).toHaveLength(2);
+    expect(idle.calls[1]).toEqual({ input: idle.calls[0]?.input, maxTokens: 1, retries: 0 });
+    expect(idle.log.events.at(-1)).toMatchObject({
+      type: "usage",
+      kind: "cache-warm",
+      model: "fake",
+      usage: { cacheReadTokens: 400_000, outputTokens: 1 },
+    });
+    // 记进总账,不进模型消息。
+    expect(usageTotals(idle.log.events)).toMatchObject({ requests: 2, cacheReadTokens: 400_000 });
+    expect(JSON.stringify(composeContext(idle.log.events).messages)).not.toContain("cache-warm");
+    expect(formatCacheWarmingStatus(idle.agent.cacheWarmingStatus, clock)).toBe(
+      "Decision in 4m 30s (15% continuation probability, expected savings $0.087 >= $0.050 -> warm)",
+    );
+    // 新的真实请求取代旧保活;换了适配器之后上下文不再是它的延伸。
+    await idle.agent.prompt("second");
+    expect(idle.calls).toHaveLength(3);
+    idle.agent.setProvider({ ...idle.provider, model: "other" });
+    expect(idle.agent.cacheWarmingStatus.reason).toBe("conversation context changed");
+    await advance(270_000);
+    expect(idle.calls).toHaveLength(3);
+    // 空闲 30 分钟上限:第 7 次刷新会落在 31.5 分钟,不再安排。
+    const capped = boot(400_000, "idle");
+    await capped.agent.prompt("long wait");
+    for (let i = 0; i < 8; i++) await advance(270_000);
+    expect(capped.calls).toHaveLength(7);
+    expect(capped.agent.cacheWarmingStatus.reason).toBe("30-minute idle safety limit reached");
+
+    // 各种停下的原因,都不发请求。
+    const streaming = boot(400_000, "streaming");
+    await streaming.agent.prompt("x");
+    expect(streaming.agent.cacheWarmingStatus.reason).toBe("agent run settled");
+    const cheap = boot(100_000, "idle");
+    await cheap.agent.prompt("x");
+    await advance(270_000);
+    expect(cheap.agent.cacheWarmingStatus.reason).toBe("expected savings below threshold");
+    const noLifetime = boot(400_000, "idle", { ttlMs: undefined });
+    await noLifetime.agent.prompt("x");
+    expect(noLifetime.agent.cacheWarmingStatus.reason).toBe("cache lifetime unavailable");
+    const fixedBudget = boot(400_000, "idle", { replayable: false });
+    await fixedBudget.agent.prompt("x");
+    expect(fixedBudget.agent.cacheWarmingStatus.reason).toBe("request cannot be replayed safely");
+    const late = boot(400_000, "idle");
+    await late.agent.prompt("x");
+    await advance(290_000);
+    expect(late.agent.cacheWarmingStatus.reason).toBe("cache refresh deadline missed");
+    const off = boot(400_000, "idle");
+    await off.agent.prompt("x");
+    off.agent.configure({ cacheWarming: "off" });
+    await advance(270_000);
+    expect(off.agent.cacheWarmingStatus.reason).toBe("cache warming disabled");
+    for (const session of [streaming, cheap, noLifetime, fixedBudget, late, off])
+      expect(session.calls).toHaveLength(1);
+
+    // 扩展改写决定:不划算也发,并在记账里注明;改成 stop 则一直停到下一次真实请求。
+    const forced = boot(100_000, "idle", { decide: () => "warm" });
+    await forced.agent.prompt("x");
+    await advance(270_000);
+    expect(forced.calls).toHaveLength(2);
+    expect(forced.log.events.at(-1)).toMatchObject({ type: "usage", note: "extension override" });
+    const vetoed = boot(400_000, "idle", { decide: () => "stop" });
+    await vetoed.agent.prompt("x");
+    await advance(270_000);
+    expect(vetoed.calls).toHaveLength(1);
+    expect(vetoed.agent.cacheWarmingStatus.reason).toBe("stopped by extension");
   });
 
   it("interrupt:记 session/interrupt 事件并让 turn 以 aborted 收场", async () => {

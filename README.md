@@ -411,6 +411,20 @@ Existing resources keep their current precedence. Extensions fill missing names 
 
 A new session may complete its unedited Skills section once, using an ordinary context-edit record and without rereading other instructions. The first model request sees the completed system. Edited systems, restored sessions and `/reload` keep their saved instructions; new resources remain available through slash commands and inspection. Tool-loading mode refreshes the actual skill tool, preserving current description edits. Child tasks keep their dispatch-time catalogue and original permissions instead of running another discovery callback.
 
+### Keep the prompt cache warm
+
+Provider prompt caches expire after a few minutes. When a tool call runs longer than that, or you pause to read, the next request pays full input price again. With `cacheWarming` on, Clarook repeats the last request with a one-token output limit shortly before the cache entry expires, so the entry stays alive.
+
+Each refresh is a paid request, so this is off by default and bounded:
+
+- Set `cacheWarming` to `streaming` to refresh only while a run is active, or `idle` to also refresh between your messages. `/settings cacheWarming` changes it for the current session right away.
+- A model is eligible only when its config entry declares `cacheTtlSeconds`, the provider's cache lifetime in seconds. Use the conservative end of any published range, for example `{ "name": "claude-sonnet-5", "cacheTtlSeconds": 300 }`.
+- Before every refresh Clarook estimates the saving from the model's prices and the last prompt size, and sends it only when the expected saving is at least $0.05. While a run is active the next request is certain; when idle Clarook assumes a 15% chance that you continue in time.
+- Refreshing stops one hour after the real request while running, 30 minutes after it when idle, when the timer fires too late to be a cache hit, and as soon as you edit or compact the context, switch routes or change model. A new request starts the count again.
+- Requests routed by a virtual model, requests using a provider-side context window, and Anthropic requests with budget-based thinking are not refreshed, because repeating them would not hit the same cache entry.
+
+A refresh adds a `cache warmed` line with its cost to the transcript and counts toward the session totals; it never enters the model's context. `/context` shows the next decision and the reason when nothing is scheduled. Extensions can override each decision with `onCacheWarmingDecision({ warmCost, missCost, continuationProbability, action })` by returning `{ action: "warm" }` or `{ action: "stop" }`; `stop` holds until the next real request.
+
 ### Choose a theme
 
 Set `theme` in `/settings` or in your config: `dark` (the default), `light`, or `auto`, which reads the terminal's `COLORFGBG` value and falls back to dark. The change applies at the next start.

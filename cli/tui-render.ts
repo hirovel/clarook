@@ -10,6 +10,7 @@ import {
   Markdown,
   Spacer,
 } from "@earendil-works/pi-tui";
+import { costOf, fmtCost } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
 import { history } from "../src/history.js";
 import { type ImageInput, imageSummary } from "../src/images.js";
@@ -977,6 +978,15 @@ function renderExtensionBody(
 export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: string): void {
   ctx.usage.add(e);
   switch (e.type) {
+    case "usage": {
+      // 保活的刷新是花了钱的请求,发生一次说一次。
+      const price = ctx.priceFor(e.model);
+      const cost = e.usage && price ? ` · ${fmtCost(costOf(e.usage, price))}` : "";
+      ctx.transcript.addChild(
+        new Block(c.faint(`· cache warmed${e.note ? ` (${e.note})` : ""}${cost}`)),
+      );
+      break;
+    }
     case "session/name":
       ctx.updateHeader();
       break;

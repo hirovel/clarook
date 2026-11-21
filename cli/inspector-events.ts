@@ -326,6 +326,12 @@ export function eventSummary(
         text: `request #${e.request} · ${e.model} · ${e.usage ? `${e.usage.inputTokens} in · ${e.usage.outputTokens} out` : "usage not provided"}`,
         tok: undefined,
       };
+    case "usage":
+      return {
+        sign: "↻",
+        text: `cache warm · ${e.provider ? `${e.provider}/` : ""}${e.model}${e.usage ? ` · ${e.usage.cacheReadTokens ?? 0} read of ${e.usage.inputTokens} input tok` : " · usage not reported"}${e.note ? ` · ${e.note}` : ""}`,
+        tok: undefined,
+      };
     case "retry":
       return {
         sign: "↻",

@@ -17,7 +17,7 @@ import * as http from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { restoreSessionSetup, withCurrentDisplay, withResumedSetup } from "../cli/session-setup.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
@@ -554,6 +554,115 @@ describe("真实入口(子进程)", () => {
       await new Promise<void>((done) => server.close(() => done()));
     }
   }, 20000);
+  it("缓存保活真实入口:配置的存活期到点后按原请求重发,输出上限 1,用量进总账,扩展能否决", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-warm-cli-"));
+    const config = join(tmp, "config.json");
+    const extension = join(tmp, "veto.mjs");
+    // 第二次刷新由扩展否决:保活停到下一次真实请求。
+    writeFileSync(
+      extension,
+      "let asked = 0; export default () => ({ onCacheWarmingDecision() { if (++asked > 1) return { action: 'stop' }; } });",
+    );
+    const bodies: { max_completion_tokens?: number; messages: unknown }[] = [];
+    const server = http.createServer((req, res) => {
+      let raw = "";
+      req.setEncoding("utf8").on("data", (chunk) => {
+        raw += chunk;
+      });
+      req.on("end", () => {
+        bodies.push(JSON.parse(raw));
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        // 40 万 token 的提示:按下面的价格,空闲时刷新仍然划算。
+        res.end(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 400000, completion_tokens: 1, prompt_tokens_details: { cached_tokens: 400000 } } })}\n\ndata: [DONE]\n\n`,
+        );
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const addr = server.address() as { port: number };
+    writeFileSync(
+      config,
+      JSON.stringify({
+        default: "local",
+        // 存活期 11 秒是能安排刷新的最小值:刷新落在 1 秒处。
+        defaults: { extensions: [extension], extensionDiscovery: "off", cacheWarming: "idle" },
+        providers: {
+          test: {
+            protocol: "openai",
+            baseUrl: `http://127.0.0.1:${addr.port}`,
+            apiKey: "fixture",
+            models: [
+              {
+                name: "local",
+                cacheTtlSeconds: 11,
+                price: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+              },
+            ],
+          },
+        },
+      }),
+    );
+    const child = spawn(process.execPath, [TSX, MAIN, "rpc"], {
+      cwd: tmp,
+      env: {
+        ...process.env,
+        CLAROOK_HOME: tmp,
+        CLAROOK_CONFIG: config,
+        CLAROOK_CREDENTIALS: join(tmp, "absent"),
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const closed = once(child, "close");
+    const timer = setTimeout(() => child.kill("SIGKILL"), 15000);
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    type Line = { type: string; id?: string; data?: Record<string, unknown> };
+    const readUntil = async (match: (r: Line) => boolean) => {
+      for (;;) {
+        const next = await lines.next();
+        if (next.done) throw new Error("RPC closed before the expected record");
+        const record = JSON.parse(next.value) as Line;
+        if (match(record)) return record;
+      }
+    };
+    const ask = async (id: string, type: string, fields = {}) => {
+      child.stdin.write(`${JSON.stringify({ id, type, ...fields })}\n`);
+      return (await readUntil((r) => r.type === "response" && r.id === id)).data;
+    };
+    try {
+      await ask("p", "prompt", { message: "hello" });
+      await readUntil((r) => r.type === "agent_settled");
+      const state = await ask("s1", "get_state");
+      expect(state?.cacheWarming).toMatchObject({
+        mode: "idle",
+        status: expect.stringMatching(
+          /^Decision in 1s \(15% continuation probability, expected savings \$0\.087/,
+        ),
+      });
+      await vi.waitFor(() => expect(bodies).toHaveLength(2), { timeout: 5000, interval: 50 });
+      expect(bodies[1]?.max_completion_tokens).toBe(1);
+      expect(bodies[1]?.messages).toEqual(bodies[0]?.messages);
+      // 两次请求的用量都在总账里;第二次决定被扩展否决,不再有第三次请求。
+      await vi.waitFor(
+        async () =>
+          expect((await ask(`w${bodies.length}${Date.now()}`, "get_state"))?.cacheWarming).toEqual({
+            mode: "idle",
+            status:
+              "Stopped (extension override, 15% continuation probability, expected savings $0.087 >= $0.050)",
+          }),
+        { timeout: 5000, interval: 200 },
+      );
+      expect(bodies).toHaveLength(2);
+      const stats = await ask("stats", "get_session_stats");
+      expect(JSON.stringify(stats)).toContain("800000");
+      child.stdin.end();
+      await closed;
+    } finally {
+      clearTimeout(timer);
+      child.kill("SIGKILL");
+      await new Promise<void>((done) => server.close(() => done()));
+    }
+  }, 20000);
+
   it("自动扩展真实入口:未信任不导入,help不发现,恢复用保存根,flag与off生效且改版沿许可", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-auto-extension-cli-"));
     const root = join(tmp, "saved-root");

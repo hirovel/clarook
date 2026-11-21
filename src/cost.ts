@@ -172,6 +172,12 @@ export class UsageAccumulator {
       this.model = model;
       return;
     }
+    if (e.type === "usage") {
+      // 独立用量自成一笔:不占请求坐标,也不影响正在等待的请求。
+      const model = e.provider ? `${e.provider}/${e.model}` : e.model;
+      this.accumulate(e.usage, this.priceFor?.(model), true);
+      return;
+    }
     if (e.type === "model/operation") {
       this.requests.set(index, {
         model: `${e.provider}/${e.model}`,

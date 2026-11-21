@@ -28,7 +28,7 @@ import { DECISIONS_MODEL, openAIDecisions } from "../src/providers/openai-decisi
 import { OPENAI_IMAGE_MODEL, openAIImages } from "../src/providers/openai-images.js";
 import { OPENAI_OPERATIONS_BASE } from "../src/providers/openai-model-operation.js";
 import type { JsonValue } from "../src/tool-result.js";
-import type { Bootstrap } from "./bootstrap.js";
+import { type Bootstrap, modelCacheFacts } from "./bootstrap.js";
 import { type ModelChoice, type ModelSettings, prepareChoice } from "./model-settings.js";
 import { ASSUMED_CONTEXT, inferModelConfig, loadRegistrySync } from "./registry.js";
 
@@ -145,6 +145,21 @@ export class ProviderRegistry {
       priceFor: (name) => {
         try {
           return this.metadata(name).price;
+        } catch {
+          return undefined;
+        }
+      },
+      cacheFor: (name) => {
+        try {
+          if (this.virtualDefinition(name)) return undefined;
+          const { providerName, model, definition } = this.resolve(name);
+          if (native(definition)) return undefined;
+          return modelCacheFacts(
+            resolveModel(
+              { ...this.boot.config, providers: this.configProviders() },
+              `${providerName}/${model}`,
+            ),
+          );
         } catch {
           return undefined;
         }

@@ -962,6 +962,23 @@ export const SETTINGS: readonly SettingDef[] = [
   },
   {
     target: "preset",
+    key: "cacheWarming",
+    group: "execution",
+    type: "enum",
+    values: [
+      { label: "off", note: "never send cache refresh requests" },
+      {
+        label: "streaming",
+        note: "refresh while a run is active, for example during a long tool call",
+      },
+      { label: "idle", note: "also refresh between your messages, for up to 30 minutes" },
+    ],
+    note: "keep the provider prompt cache alive with paid one-token requests when that is expected to save money; needs cacheTtlSeconds on the model",
+    builtin: "off",
+    scope: "now",
+  },
+  {
+    target: "preset",
     key: "offline",
     group: "display",
     type: "bool",

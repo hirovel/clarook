@@ -3,6 +3,7 @@ import type { ModelConfig, Preset } from "../src/config.js";
 import type { Price } from "../src/cost.js";
 import type { CompactionConfig } from "../src/loop.js";
 import { type PreparedModel, prepareModel } from "../src/model.js";
+import type { ThinkingMode } from "../src/providers/anthropic.js";
 import type { McpSettingField, SettingLayers } from "../src/settings.js";
 import type { CapabilitySource, Inferred } from "./registry.js";
 
@@ -42,6 +43,8 @@ export type ModelSettings = {
   defaultModel?(): string;
   /** 某模型的价格;没配置返回 undefined。会话里换过模型时按各自价格累计。 */
   priceFor?(model: string): Price | undefined;
+  /** 某模型的缓存存活期与思考方式;缓存保活据此判断资格与可重放性。 */
+  cacheFor?(model: string): { ttlSeconds?: number; thinkingMode?: ThinkingMode } | undefined;
   /** 按名切换模型(可能需要读 key),返回新 provider。 */
   switchModel(name: string): ModelChoice;
   /** 写入某供应商的 key 并落盘。 */

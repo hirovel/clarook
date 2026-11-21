@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import type { KeyId } from "@earendil-works/pi-tui";
+import type { CacheWarmingDecisionHandler } from "./cache-warming.js";
 import { type ExtensionUI, noUI } from "./extension-ui-types.js";
 
 export type { ExtensionUI } from "./extension-ui-types.js";
@@ -636,6 +637,8 @@ export type Extension = {
   onInput?: InputHandler;
   /** 用户自己的 shell 命令(终端里的 ! 与 RPC 的 bash)执行前询问。 */
   onUserShell?: UserShellHandler;
+  /** 每次缓存保活刷新前询问;返回 action 可改写决定,stop 一直停到下一次真实请求。 */
+  onCacheWarmingDecision?: CacheWarmingDecisionHandler;
   /** 每次供应商请求发出前改写 headers 与 body;凭据头不可见也不可改。出错则请求失败。 */
   onProviderRequest?: ProviderRequestRewrite;
   /** 收到响应头后观察 url、状态码与响应头。 */
@@ -675,6 +678,7 @@ export async function loadExtensions(
     | "commands"
     | "onInput"
     | "onUserShell"
+    | "onCacheWarmingDecision"
     | "onBeforeOperation"
     | "onProviderRequest"
     | "onProviderResponse"
@@ -691,6 +695,7 @@ export async function loadExtensions(
     entryRenderers: Record<string, EntryRenderer>;
     inputHandlers: LoadedInputHandler[];
     userShellHandlers: LoadedUserShellHandler[];
+    cacheWarmingHandlers: CacheWarmingDecisionHandler[];
     markdownTransform?: (text: string) => string;
     beforeOperationHandlers: LoadedBeforeOperationHandler[];
     commands: ExtensionCommand[];
@@ -721,6 +726,7 @@ export async function loadExtensions(
     entryRenderers: Record<string, EntryRenderer>;
     inputHandlers: LoadedInputHandler[];
     userShellHandlers: LoadedUserShellHandler[];
+    cacheWarmingHandlers: CacheWarmingDecisionHandler[];
     markdownTransform?: (text: string) => string;
     beforeOperationHandlers: LoadedBeforeOperationHandler[];
     commands: ExtensionCommand[];
@@ -735,6 +741,7 @@ export async function loadExtensions(
     entryRenderers: Object.create(null),
     inputHandlers: [],
     userShellHandlers: [],
+    cacheWarmingHandlers: [],
     beforeOperationHandlers: [],
     tools: [],
     commands: [],
@@ -806,6 +813,7 @@ export async function loadExtensions(
       merged.slots = { ...merged.slots, ...ext.slots };
       if (ext.onInput) merged.inputHandlers.push({ source: p, handler: ext.onInput });
       if (ext.onUserShell) merged.userShellHandlers.push({ source: p, handler: ext.onUserShell });
+      if (ext.onCacheWarmingDecision) merged.cacheWarmingHandlers.push(ext.onCacheWarmingDecision);
       if (ext.onProviderRequest) rewrites.push({ source: p, handler: ext.onProviderRequest });
       if (ext.onProviderResponse) observers.push(ext.onProviderResponse);
       if (ext.onStream) streams.push(ext.onStream);

@@ -13,6 +13,7 @@ import {
   loadConfig,
   modelNames,
   type ProviderConfig,
+  type Resolved,
   resolveApiKey,
   resolveModel,
   setApiKey,
@@ -144,6 +145,13 @@ export function bootstrap(): Bootstrap {
     priceFor: (model) => {
       try {
         return resolveModel(config, model).price;
+      } catch {
+        return undefined;
+      }
+    },
+    cacheFor: (model) => {
+      try {
+        return modelCacheFacts(resolveModel(config, model));
       } catch {
         return undefined;
       }
@@ -449,4 +457,14 @@ export function beginSession(
 } {
   const s = openSession(args, dir);
   return { ...s, ...initializeSession(s, args, choice, cwd) };
+}
+
+/** 缓存保活要的两件事:存活期与思考方式。 */
+export function modelCacheFacts(
+  resolved: Resolved,
+): NonNullable<ReturnType<NonNullable<ModelSettings["cacheFor"]>>> {
+  return {
+    ...(resolved.cacheTtlSeconds !== undefined && { ttlSeconds: resolved.cacheTtlSeconds }),
+    ...(resolved.thinkingMode && { thinkingMode: resolved.thinkingMode }),
+  };
 }

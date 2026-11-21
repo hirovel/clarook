@@ -11,7 +11,8 @@ import {
 } from "./compaction.js";
 import { type CompactionAcceptance, DEFAULT_COMPACTION_SETTINGS } from "./compaction-presets.js";
 import { contextTokens, estimateInput } from "./context.js";
-import { type AgentEvent, now, type ToolCall } from "./events.js";
+import type { Price } from "./cost.js";
+import { type AgentEvent, now, type ToolCall, type Usage } from "./events.js";
 import { compactRecorded, completeRecorded, type RecordedFailure } from "./exchange.js";
 import { DEFAULT_FACTS, dateNote, type FactsConfig } from "./facts.js";
 import { history } from "./history.js";
@@ -40,6 +41,7 @@ import type {
   Provider,
   ProviderRequestRewrite,
   ProviderResponseInfo,
+  ToolDef,
 } from "./provider.js";
 import { errorMessage, isContextOverflow } from "./providers/errors.js";
 import { captureToolDefinitions } from "./tool-definitions.js";
@@ -196,12 +198,32 @@ export type CompactionNotice = CompactionNoticeBase &
       }>
   );
 
+/** 一次成功返回的普通请求:适配器、已准备的输入与工具定义就是当时发出的那一份。 */
+export type CompletedRequest = {
+  provider: Provider;
+  input: PreparedInput;
+  tools: ToolDef[];
+  /** request 事件的下标。 */
+  request: number;
+  routed: boolean;
+  /** 这次请求实际所用模型的价格,路由结果带来时才有。 */
+  price?: Price;
+  effort?: EffortLevel;
+  usage?: Usage;
+  hooks: Pick<CompleteOptions, "rewrite" | "onResponse">;
+};
+
 export type TurnDeps = {
   log: EventLog;
   provider: Provider;
   resolveModel?: ModelResolver;
   /** 复用宿主原有request适配器证据表;不形成会话状态。 */
   onRequestModel?: (model: ResolvedModel, request: number) => void;
+  /** 缓存保活的两个时点:普通请求即将发出;普通请求成功返回,附带按原样重发所需的一切。 */
+  cacheWarmth?: {
+    dispatched(): void;
+    completed(request: CompletedRequest): void;
+  };
   tools: Tool[] | (() => readonly Tool[]);
   slots?: {
     termination?: TerminationPolicy;
@@ -826,6 +848,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       ...(body && { body }),
     });
     if (prepared.replay) log.append({ type: "tools/replay", at: now(), ...prepared.replay });
+    deps.cacheWarmth?.dispatched();
     requestReason = "turn";
     failed = undefined;
     const startedAt = Date.now();
@@ -882,6 +905,19 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       request,
       latencyMs: Date.now() - startedAt,
     });
+    if (deps.cacheWarmth && turn.stopReason !== "aborted" && !signal?.aborted)
+      deps.cacheWarmth.completed({
+        provider,
+        input,
+        tools: defs,
+        request,
+        // 虚拟选择路由出去的请求,下一次未必还去同一个模型。
+        routed: model?.selectedModel !== undefined,
+        ...(model?.price && { price: model.price }),
+        ...(effort && { effort }),
+        ...(turn.usage && { usage: turn.usage }),
+        hooks: providerHooks(deps.slots),
+      });
     await log.checkpoint(signal?.aborted ? undefined : signal);
     steps += 1;
 

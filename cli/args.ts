@@ -77,6 +77,7 @@ export type CommonArgs = {
   planReminder?: number;
   /** 主请求的瞬时错误是否自动重试(配置 autoRetry)。 */
   autoRetry?: boolean;
+  cacheWarming?: Preset["cacheWarming"];
   /** 账簿保持展开的最新步数(配置 foldSteps)。 */
   foldSteps?: number;
   externalEditor?: string;
@@ -784,6 +785,8 @@ export function applyPreset(
       out.saveInputs = layer.saveInputs;
     if (out.planReminder === undefined && layer.planReminder !== undefined)
       out.planReminder = layer.planReminder;
+    if (out.cacheWarming === undefined && layer.cacheWarming !== undefined)
+      out.cacheWarming = layer.cacheWarming;
     if (out.autoRetry === undefined && layer.autoRetry !== undefined)
       out.autoRetry = layer.autoRetry;
     if (out.foldSteps === undefined && layer.foldSteps !== undefined)

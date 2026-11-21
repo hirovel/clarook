@@ -23,6 +23,7 @@ import {
   settingsFromArgs,
   USAGE,
 } from "./bootstrap.js";
+import { cacheWarmingOptions } from "./cache-warming.js";
 import {
   commandCatalogue,
   commandParts,
@@ -400,6 +401,12 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
         ...(args.facts && { facts: args.facts }),
         ...(args.planReminder !== undefined && { planReminder: args.planReminder }),
         ...(args.autoRetry !== undefined && { autoRetry: args.autoRetry }),
+        cacheWarming: cacheWarmingOptions({
+          mode: args.cacheWarming,
+          settings: () => runtime.settings,
+          providerName: () => runtime.choice.providerName,
+          handlers: () => runtime.cacheWarmingHandlers ?? [],
+        }),
         slots: {
           ...runtime.slots,
           ...(args.approve === "ask" && {
@@ -535,6 +542,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           await sessions.waitForIdle();
           await agent.waitForIdle();
           const retired = runtime;
+          // 被替换的会话不再发保活请求。
+          agent.stopCacheWarming();
           runtime = undefined as never;
           agent = undefined as never;
           work = undefined;

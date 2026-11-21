@@ -52,6 +52,8 @@ export type ModelConfig = {
   extraBody?: Record<string, unknown>;
   /** 价格数据,只用于显示费用;变价是常态,verifiedAt 标核对日期。 */
   price?: ModelPrice;
+  /** 供应商提示缓存条目的存活秒数,取公布范围里保守的一端。声明了才有资格做缓存保活。 */
+  cacheTtlSeconds?: number;
 };
 
 export type ProviderConfig = {
@@ -180,6 +182,8 @@ export type Preset = {
   externalEditor?: string;
   /** 界面色板:dark、light、auto,或 themes 目录下的自定义名称。 */
   theme?: string;
+  /** 提示缓存保活:off 不做;streaming 只在运行中保;idle 运行结束后也保,最多 30 分钟。 */
+  cacheWarming?: "off" | "streaming" | "idle";
   /** 不做自动联网:启动时不查新版本,不刷新模型目录。显式执行的命令和模型请求不受影响。 */
   offline?: boolean;
   /** 主屏内显示图片所用的终端协议;auto 按环境探测,off 只留文字摘要。 */
@@ -584,6 +588,7 @@ export type Resolved = {
   thinkingMode?: ThinkingMode;
   extraBody?: Record<string, unknown>;
   price?: ModelPrice;
+  cacheTtlSeconds?: number;
 };
 
 /**
@@ -633,6 +638,7 @@ export function resolveModel(config: KernelConfig, requested?: string): Resolved
       ...(thinkingMode && { thinkingMode }),
       ...(extraBody && { extraBody }),
       ...(m.price && { price: m.price }),
+      ...(m.cacheTtlSeconds !== undefined && { cacheTtlSeconds: m.cacheTtlSeconds }),
     };
   }
 }

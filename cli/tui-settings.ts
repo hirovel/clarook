@@ -1,4 +1,5 @@
 import type { QueueMode } from "../src/agent.js";
+import type { CacheWarmingMode } from "../src/cache-warming.js";
 import type { ModelChoice } from "./model-settings.js";
 import type { SessionSetup } from "./session-setup.js";
 
@@ -110,6 +111,8 @@ export function effectiveSetting(ctx: TuiContext, def: SettingDef): unknown {
       return ctx.agent.planReminder ?? DEFAULT_PLAN_REMINDER;
     case "autoRetry":
       return ctx.agent.autoRetry;
+    case "cacheWarming":
+      return ctx.agent.cacheWarming;
     case "tools.disable": {
       const off = [...ctx.slots.disabledTools].filter((n) => n !== "plan");
       return off.length > 0 ? off : undefined;
@@ -324,6 +327,9 @@ export async function applySettingNow(
       return;
     case "autoRetry":
       ctx.agent.configure({ autoRetry: value as boolean });
+      return;
+    case "cacheWarming":
+      ctx.agent.configure({ cacheWarming: value as CacheWarmingMode });
       return;
     case "plan":
       if (!ctx.tools.some((t) => t.name === "plan"))
