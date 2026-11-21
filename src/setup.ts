@@ -495,10 +495,10 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
   theme: {
     title: "Theme",
     effect:
-      "Sets the colors of the terminal interface. Dark and light are built in. Auto picks one from the terminal's COLORFGBG value. Any other name loads a JSON file from the themes folder in your Clarook home.",
+      "Sets the accent colors of the terminal interface. Eagle is feather gold, raven is feather purple; both choose a dark or light set from your terminal's background and paint no backgrounds of their own. Any other name loads a JSON file from the themes folder in your Clarook home.",
     reason:
-      "Dark is the starting palette. Choose light when your terminal background is light; secondary text in the dark palette is too faint there.",
-    example: '{ "base": "light", "colors": { "brand": "#1f5fa8" } }',
+      "The two built-in themes share one structure, so pick by taste. Write a custom file when you want other accent colors; body text stays in your terminal's own color unless the file sets it.",
+    example: '{ "base": "raven", "colors": { "accent": "#8fb4ff" } }',
   },
   statusStyle: {
     title: "Status-bar style",

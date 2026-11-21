@@ -812,7 +812,7 @@ export async function startTuiSession(options: {
               const { theme: _current, ...withoutTheme } = args;
               const configured = preparedBoot.resolve(withoutTheme).theme;
               const next = resolveTheme(
-                configured ?? args.theme ?? "dark",
+                configured ?? args.theme ?? "eagle",
                 themeSources(preparedBoot.config.packages, undefined, prepared.runtime.cwd),
               );
               previousTheme = currentTheme();

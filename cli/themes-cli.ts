@@ -4,7 +4,15 @@ import { resolve } from "node:path";
 import { loadConfig } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { themeSources } from "./packages.js";
-import { applyTheme, BUILTIN_THEMES, resolveTheme, themeNames } from "./theme.js";
+import {
+  applyTheme,
+  BUILTIN_THEMES,
+  queryTerminalBackground,
+  resolveTheme,
+  setTerminalLook,
+  terminalLook,
+  themeNames,
+} from "./theme.js";
 import { specimenHtml, themeSpecimen } from "./theme-specimen.js";
 
 const USAGE = `Usage:
@@ -35,18 +43,25 @@ try {
   if (command === undefined) {
     for (const entry of names)
       console.log(BUILTIN_THEMES.includes(entry as never) ? `${entry}  built-in` : entry);
-    console.log("auto  light or dark from the terminal background");
+  } else if (html) {
+    // 网页里每个主题给深浅两种终端各画一份;不按当前终端的底色调整,看到的是色板原值。
+    const specimens = (name ? [name] : names).flatMap((entry) =>
+      (["dark", "light"] as const).map((appearance) => {
+        const theme = resolveTheme(entry, sources, { appearance });
+        applyTheme(theme);
+        return { name: `${entry} · ${appearance} terminal`, theme, lines: themeSpecimen(entry) };
+      }),
+    );
+    const file = resolve(html);
+    writeFileSync(file, specimenHtml(specimens));
+    console.log(`Wrote ${specimens.length} specimens to ${file}`);
   } else {
-    const specimens = (name ? [name] : names).map((entry) => {
-      const theme = resolveTheme(entry, sources);
-      applyTheme(theme);
-      return { name: entry, theme, lines: themeSpecimen(entry) };
-    });
-    if (html) {
-      const file = resolve(html);
-      writeFileSync(file, specimenHtml(specimens));
-      console.log(`Wrote ${specimens.length} specimens to ${file}`);
-    } else for (const { lines } of specimens) console.log(`\n${lines.join("\n")}\n`);
+    // 终端里看:按这个终端的底色选深浅并核对对比度,与界面实际用的一致。
+    setTerminalLook(terminalLook(await queryTerminalBackground()));
+    for (const entry of name ? [name] : names) {
+      applyTheme(resolveTheme(entry, sources));
+      console.log(`\n${themeSpecimen(entry).join("\n")}\n`);
+    }
   }
 } catch (error) {
   console.error(errorMessage(error));

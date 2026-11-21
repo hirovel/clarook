@@ -449,17 +449,17 @@ A refresh adds a `cache warmed` line with its cost to the transcript and counts 
 
 ### Choose a theme
 
-Set `theme` in `/settings` or in your config: `dark` (the default), `light`, `raven` (dark, with feather purple for the interface's own marks), or `auto`, which asks the terminal for its background color at startup and picks the matching palette. A terminal that does not answer within 100 ms is judged by its `COLORFGBG` value, and dark is used when that is missing too. The change applies at the next start, or right away with `/reload`, which redraws the transcript in the new palette.
+Set `theme` in `/settings` or in your config. Two themes are built in: `eagle` (the default), feather gold with sky-blue notices, and `raven`, feather purple with steel-blue notices. They share one structure and differ only in those two hues; errors are red and success is green in both. Each theme has a set for dark terminals and a set for light ones. At startup Clarook asks the terminal for its background color, picks the matching set, and raises the contrast of any color that would be too faint on that background by changing its lightness only. A terminal that does not answer within 100 ms is judged by its `COLORFGBG` value, and treated as dark when that is missing too. The change applies at the next start, or right away with `/reload`, which redraws the transcript in the new colors.
 
 For your own colors, save `~/.clarook/themes/NAME.json` and set `theme` to `NAME`. Start from a built-in palette and override the roles you want with six-digit hex values:
 
 ```json
-{ "base": "light", "colors": { "brand": "#1f5fa8", "danger": "#a23b2f" } }
+{ "base": "raven", "colors": { "accent": "#8fb4ff", "brand": "#8fb4ff" } }
 ```
 
-Roles are named by purpose: `text`, `muted` and `subtle` for three levels of text; `accent` for the interface's own marks (the seal, call and prompt marks, the cursor) and `accentDim` for the seal at the bottom of a breath; `brand` for the product name; `danger` for errors and anything that needs you; `notice` for notices and changes; `success` for added lines. Every role is a foreground color: Clarook paints no backgrounds, so the interface sits on whatever your terminal shows. The built-in themes also leave body text in your terminal's own foreground color; a custom theme that sets `text` colors it explicitly. `base` can be any built-in theme. An unknown role, a malformed color or an unknown theme name is an error at startup.
+Roles are named by purpose: `text`, `muted` and `subtle` for three levels of text; `accent` for the interface's own marks (the seal, call and prompt marks, the cursor) and `accentDim` for the seal at the bottom of a breath; `brand` for the product name; `danger` for errors and anything that needs you; `notice` for notices and changes; `success` for added lines. Every role is a foreground color: Clarook paints no backgrounds, so the interface sits on whatever your terminal shows. The built-in themes also leave body text in your terminal's own foreground color; a custom theme that sets `text` colors it explicitly. `base` is `eagle` or `raven`; roles you leave out come from its set for your terminal. An unknown role, a malformed color or an unknown theme name is an error at startup.
 
-`clarook themes` lists the themes. `clarook themes show [NAME]` prints a specimen screen in your terminal with every role and its use, and `clarook themes --html FILE` writes the specimens as a web page, which is the quickest way to judge a palette you are editing.
+`clarook themes` lists the themes. `clarook themes show [NAME]` prints a specimen screen in your terminal with every role and its use, and `clarook themes --html FILE` writes the specimens for dark and light terminals as a web page, which is the quickest way to judge a palette you are editing.
 
 ### Choose how much motion you see
 

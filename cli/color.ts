@@ -1,0 +1,64 @@
+// 颜色的换算与对比度。色板在 OKLCH 里定义:明度、彩度、色相分开,同一明度的不同色相看起来一样亮,
+// 所以"报错红、提示色、成功绿互不抢眼"可以直接写成"三者明度相近"。
+export type Rgb = readonly [number, number, number];
+
+const toLinear = (v: number): number => {
+  const x = v / 255;
+  return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+};
+const fromLinear = (x: number): number =>
+  Math.max(
+    0,
+    Math.min(255, Math.round((x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055) * 255)),
+  );
+
+/** OKLCH → sRGB。超出色域的分量直接截断;调用处选的彩度都在色域内或贴边。 */
+export function oklch(lightness: number, chroma: number, hue: number): Rgb {
+  const a = chroma * Math.cos((hue * Math.PI) / 180);
+  const b = chroma * Math.sin((hue * Math.PI) / 180);
+  const l = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (lightness - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  return [
+    fromLinear(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+    fromLinear(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+    fromLinear(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
+  ];
+}
+
+export function toOklch([r, g, b]: Rgb): [lightness: number, chroma: number, hue: number] {
+  const [lr, lg, lb] = [toLinear(r), toLinear(g), toLinear(b)];
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+  const lightness = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  const a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const bb = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  return [lightness, Math.hypot(a, bb), ((Math.atan2(bb, a) * 180) / Math.PI + 360) % 360];
+}
+
+/** WCAG 相对亮度,0 到 1。 */
+export const luminance = ([r, g, b]: Rgb): number =>
+  0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+
+/** WCAG 对比度,1 到 21。 */
+export function contrast(a: Rgb, b: Rgb): number {
+  const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+  return (high + 0.05) / (low + 0.05);
+}
+
+/**
+ * 对比度不够时只动明度:暗底上调亮,浅底上调暗,色相与彩度不变,所以颜色的身份还在。
+ * 到明度尽头仍不够就停在那里。
+ */
+export function ensureContrast(color: Rgb, background: Rgb, minimum: number): Rgb {
+  if (contrast(color, background) >= minimum) return color;
+  const [lightness, chroma, hue] = toOklch(color);
+  const step = luminance(background) < 0.18 ? 0.015 : -0.015;
+  let best = color;
+  for (let l = lightness + step; l > 0.05 && l < 0.98; l += step) {
+    best = oklch(l, chroma, hue);
+    if (contrast(best, background) >= minimum) break;
+  }
+  return best;
+}

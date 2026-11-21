@@ -78,7 +78,7 @@ describe("开关登记表", () => {
       foldSteps: 9,
       externalEditor: "vim -f",
       statusStyle: "tiles",
-      theme: "light",
+      theme: "raven",
       inlineImages: "kitty",
       mermaid: "final",
       animation: "steady",

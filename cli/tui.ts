@@ -6,7 +6,13 @@ import { extensionOptionsHelp, resolveExtensionArgs } from "./extension-options.
 import { importExtensionModules, type LoadedExtensionModule } from "./extensions.js";
 import { applyKeybindings, resolveKeybindings } from "./keybindings.js";
 import { themeSources } from "./packages.js";
-import { applyTheme, queryTerminalAppearance, resolveTheme } from "./theme.js";
+import {
+  applyTheme,
+  queryTerminalBackground,
+  resolveTheme,
+  setTerminalLook,
+  terminalLook,
+} from "./theme.js";
 import { startTuiSession } from "./tui-session.js";
 import { checkForUpdate, UPDATE_COMMAND } from "./update-check.js";
 
@@ -109,13 +115,12 @@ try {
   if (boot.configCreated) console.log(`config template created: ${DEFAULT_CONFIG_PATH}`);
   // 色板与按键在画出第一行之前定下;配置有错时在进入界面前报错。
   try {
+    // 先问终端的底色:主题按它选深浅两组里的一组,并核对每个颜色的对比度。问不到就看环境变量。
+    setTerminalLook(terminalLook(await queryTerminalBackground()));
     applyTheme(
       resolveTheme(
-        args.theme ?? "dark",
+        args.theme ?? "eagle",
         themeSources(boot.config.packages, undefined, process.cwd()),
-        process.env,
-        // 只有 auto 需要知道终端的深浅;问不到就按环境变量判断。
-        args.theme === "auto" ? await queryTerminalAppearance() : undefined,
       ),
     );
     applyKeybindings(resolveKeybindings(boot.config.keybindings));

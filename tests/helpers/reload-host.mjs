@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { parseCommonArgs } from "../../cli/args.ts";
 import { bootstrap } from "../../cli/bootstrap.ts";
 import { SessionInputs } from "../../cli/session-inputs.ts";
-import { currentTheme, THEMES } from "../../cli/theme.ts";
+import { builtinTheme, currentTheme } from "../../cli/theme.ts";
 import { startTuiSession } from "../../cli/tui-session.ts";
 import { changeContext } from "../../src/context-edit.ts";
 import { history } from "../../src/history.ts";
@@ -277,7 +277,7 @@ try {
       configFile,
       JSON.stringify({
         ...config,
-        defaults: { ...config.defaults, theme: "light" },
+        defaults: { ...config.defaults, theme: "raven" },
         keybindings: { "app.inspector": "ctrl+y" },
       }),
     );
@@ -381,7 +381,11 @@ try {
     assert.equal(host.app().inspector.isOpen(), true, "reloaded inspector key must work");
     terminal.feed("\x19");
     // 重载整段重画,色板随配置换成浅色。
-    assert.equal(currentTheme(), THEMES.light, "reload must apply the configured theme");
+    assert.deepEqual(
+      currentTheme(),
+      builtinTheme("raven", "dark"),
+      "reload must apply the configured theme",
+    );
     assert.equal(state.requests, 0);
     assert.equal(state.network, 0);
     await log.checkpoint();

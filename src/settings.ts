@@ -816,13 +816,11 @@ export const SETTINGS: readonly SettingDef[] = [
     group: "display",
     type: "text",
     values: [
-      { label: "dark", note: "the built-in palette for dark terminals" },
-      { label: "light", note: "the same roles placed for a light background" },
-      { label: "raven", note: "dark, with feather purple marks" },
-      { label: "auto", note: "light or dark from the terminal background; dark when unknown" },
+      { label: "eagle", note: "golden eagle: feather gold with sky blue notices" },
+      { label: "raven", note: "raven: feather purple with a blue-green sheen for notices" },
     ],
-    note: "color palette; a custom name loads ~/.clarook/themes/NAME.json",
-    builtin: "dark",
+    note: "accent colors; follows a dark or light terminal by itself. A custom name loads ~/.clarook/themes/NAME.json",
+    builtin: "eagle",
     scope: "next start",
   },
   {

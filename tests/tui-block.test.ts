@@ -2,7 +2,14 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parseTheme, queryTerminalAppearance, resolveTheme, THEMES } from "../cli/theme.js";
+import { contrast, toOklch } from "../cli/color.js";
+import {
+  builtinTheme,
+  parseTheme,
+  queryTerminalBackground,
+  resolveTheme,
+  terminalLook,
+} from "../cli/theme.js";
 import { Block, hangingIndent, hangLine } from "../cli/tui-block.js";
 import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi } from "./helpers/virtual-terminal.js";
@@ -56,14 +63,35 @@ describe("Block", () => {
 describe("主题", () => {
   it("内置与自定义色板:自定义只覆盖列出的角色,未知名称、角色与非法颜色被拒,auto 取终端深浅", async () => {
     const dir = testDirectory("themes-");
-    expect(resolveTheme("dark", dir)).toBe(THEMES.dark);
+    const dark = { appearance: "dark" } as const;
+    expect(resolveTheme("eagle", dir, dark)).toBe(builtinTheme("eagle", "dark"));
     // 内置色板的正文用终端自己的前景色;自定义主题写了 text 才给正文上色。
-    expect(THEMES.dark.nativeText).toBe(true);
+    expect(builtinTheme("eagle", "dark").nativeText).toBe(true);
     expect(parseTheme({ colors: { text: "#ffffff" } }).nativeText).toBe(false);
     expect(parseTheme({ colors: { muted: "#999999" } }).nativeText).toBe(true);
-    expect(resolveTheme("auto", dir, { COLORFGBG: "0;15" })).toBe(THEMES.light);
-    expect(resolveTheme("auto", dir, { COLORFGBG: "15;0" })).toBe(THEMES.dark);
-    expect(resolveTheme("auto", dir, {})).toBe(THEMES.dark);
+    // 深浅两组:问到底色按它的亮度,问不到按环境变量,都没有按暗色。
+    expect(terminalLook(undefined, { COLORFGBG: "0;15" }).appearance).toBe("light");
+    expect(terminalLook(undefined, {}).appearance).toBe("dark");
+    expect(terminalLook([250, 250, 248], { COLORFGBG: "15;0" }).appearance).toBe("light");
+    expect(resolveTheme("raven", dir, { appearance: "light" })).toBe(
+      builtinTheme("raven", "light"),
+    );
+    // 知道终端底色时核对对比度:偏亮的暗底上最淡一阶灰被调亮到下限以上,色相不变;已经够的不动。
+    const greyish: [number, number, number] = [58, 62, 70];
+    const plain = builtinTheme("raven", "dark");
+    const adapted = resolveTheme("raven", dir, { appearance: "dark", background: greyish });
+    expect(contrast(plain.subtle, greyish)).toBeLessThan(3.2);
+    expect(contrast(adapted.subtle, greyish)).toBeGreaterThanOrEqual(3.2);
+    expect(Math.abs(toOklch(adapted.accent)[2] - toOklch(plain.accent)[2])).toBeLessThan(2);
+    expect(resolveTheme("raven", dir, { appearance: "dark", background: [0, 0, 0] })).toEqual(
+      plain,
+    );
+    // 两套主题层次一致:同一角色在两套里的明度相同,只有色相不同。
+    for (const role of ["muted", "subtle", "danger", "success"] as const)
+      expect(toOklch(builtinTheme("eagle", "dark")[role])[0]).toBeCloseTo(
+        toOklch(plain[role])[0],
+        1,
+      );
     // 问到终端底色时以它为准;终端不答时在限时内放弃,并恢复输入状态。
     const terminal = (reply?: string) => {
       const listeners = new Set<(chunk: string) => void>();
@@ -76,7 +104,7 @@ describe("主题", () => {
         },
         on: (_: string, listener: (chunk: string) => void) => listeners.add(listener),
         off: (_: string, listener: (chunk: string) => void) => listeners.delete(listener),
-      } as unknown as Parameters<typeof queryTerminalAppearance>[0];
+      } as unknown as Parameters<typeof queryTerminalBackground>[0];
       const output = {
         isTTY: true,
         write: (text: string) => {
@@ -87,29 +115,27 @@ describe("主题", () => {
       return { input, output, state, listeners };
     };
     const light = terminal("\x1b]11;rgb:f0f0/f0f0/e8e8\x07");
-    expect(await queryTerminalAppearance(light.input, light.output, 50)).toBe("light");
+    expect(await queryTerminalBackground(light.input, light.output, 50)).toEqual([240, 240, 232]);
     expect(light.state).toMatchObject({ raw: false, writes: ["\x1b]11;?\x07"] });
     expect(light.listeners.size).toBe(0);
-    const dark = terminal("\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\");
-    expect(await queryTerminalAppearance(dark.input, dark.output, 50)).toBe("dark");
+    const st = terminal("\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\");
+    expect(await queryTerminalBackground(st.input, st.output, 50)).toEqual([30, 30, 46]);
     const silent = terminal();
-    expect(await queryTerminalAppearance(silent.input, silent.output, 10)).toBeUndefined();
+    expect(await queryTerminalBackground(silent.input, silent.output, 10)).toBeUndefined();
     expect(silent.state.raw).toBe(false);
-    expect(resolveTheme("auto", dir, { COLORFGBG: "15;0" }, "light")).toBe(THEMES.light);
     writeFileSync(
       join(dir, "ocean.json"),
-      JSON.stringify({ base: "light", colors: { brand: "#1F5FA8" } }),
+      JSON.stringify({ base: "raven", colors: { brand: "#1F5FA8" } }),
     );
-    expect(resolveTheme("ocean", dir)).toEqual({ ...THEMES.light, brand: [31, 95, 168] });
+    expect(resolveTheme("ocean", dir, dark)).toEqual({ ...plain, brand: [31, 95, 168] });
     expect(() => resolveTheme("missing", dir)).toThrow(
-      /Unknown theme "missing"\. Choose dark, light, raven, auto, ocean/,
+      /Unknown theme "missing"\. Choose eagle, raven, ocean/,
     );
     // 按颜料命名的旧角色名不再接受,报错里列出现在的角色。
     expect(() => parseTheme({ colors: { zhu: "#ffffff" } })).toThrow(
       "Unknown theme color zhu; roles: text, muted, subtle, accent",
     );
     expect(() => parseTheme({ colors: { text: "#fff" } })).toThrow("six-digit hex");
-    expect(() => parseTheme({ base: "sepia" })).toThrow("one of dark, light, raven");
-    expect(resolveTheme("raven", dir)).toBe(THEMES.raven);
+    expect(() => parseTheme({ base: "sepia" })).toThrow("one of eagle, raven");
   });
 });

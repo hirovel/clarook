@@ -56,7 +56,7 @@ describe("packages", () => {
     write(join(conventional, "prompts", "review.md"), "Review $ARGUMENTS");
     write(
       join(conventional, "themes", "paper.json"),
-      JSON.stringify({ base: "light", colors: { brand: "#1f5fa8" } }),
+      JSON.stringify({ base: "raven", colors: { brand: "#1f5fa8" } }),
     );
     expect(declaredResources(conventional)).toEqual({
       extensions: ["extensions/a.mjs", "extensions/nested/index.js"],
@@ -69,8 +69,8 @@ describe("packages", () => {
     const sources = [join(themeHome, "themes"), join(conventional, "themes")];
     expect(themeNames(sources)).toEqual(["paper"]);
     expect(resolveTheme("paper", sources).brand).toEqual([0x1f, 0x5f, 0xa8]);
-    write(join(themeHome, "themes", "paper.json"), JSON.stringify({ base: "dark" }));
-    expect(resolveTheme("paper", sources)).toEqual(resolveTheme("dark", sources));
+    write(join(themeHome, "themes", "paper.json"), JSON.stringify({ base: "eagle" }));
+    expect(resolveTheme("paper", sources)).toEqual(resolveTheme("eagle", sources));
 
     const explicit = join(dir, "explicit");
     write(

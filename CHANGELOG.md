@@ -8,9 +8,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 ### Added
 
 - `clarook themes`: list themes, print a specimen screen, or export specimens as a web page with `--html`.
-- A built-in `raven` theme: dark, with feather purple for the interface's own marks.
+- Two built-in themes, `eagle` (feather gold, the default) and `raven` (feather purple), each with a set for dark and for light terminals. Clarook asks the terminal for its background, picks the set and raises the contrast of colors that would be too faint there.
 - An `animation` setting: `smooth` breathing and a sweep over the working label, `steady`, or `off`.
-- The `auto` theme asks the terminal for its background color at startup; `COLORFGBG` is the fallback.
 - A trusted project's `.clarook/settings.json` overrides your `defaults`, and its `.clarook/themes/` can be selected by name.
 - `/session share` uploads the exported viewer as a secret GitHub gist through `gh`, after asking.
 - `clarook update` prints the changelog sections for the versions it moved across.
@@ -158,6 +157,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 ### Changed
 
 - Theme roles are named by purpose and are all foreground colors: `text`, `muted`, `subtle`, `accent`, `accentDim`, `brand`, `danger`, `notice`, `success`. The old names (`ink`, `soft`, `faint`, `zhu`, `jin`, `green`, `seal`) and the background roles are rejected.
+- The theme names `dark`, `light` and `auto` are gone. Set `theme` to `eagle` or `raven`; both follow a dark or light terminal by themselves.
 - Clarook paints no backgrounds: diff lines and inline code are distinguished by foreground color, and body text uses the terminal's own foreground in the built-in themes.
 - `once --resume` and `rpc --resume` now continue with the model, thinking level and queue modes recorded in the session. Command-line values and an explicitly named preset still win. Previously these runs used only the command line and saved defaults.
 - Limit generated remote MCP tool names to 64 characters using the existing stable hash suffix; preserve legal short names, original remote filters and saved history. Literal rules using old long generated names need updating. Replace the typed `/inspect mcp` section with the canonical `/mcp` command. Share lossless JSON snapshot validation between router state and MCP registration.
