@@ -35,6 +35,7 @@ import {
   settingDef,
 } from "../src/settings.js";
 import type { LoadedExtensionFlag } from "./extensions.js";
+import { remotePackageSource } from "./packages.js";
 import { isToolPromptStyle } from "./tool-prompts.js";
 
 function parseRegisteredSetting(key: string, value: string): unknown {
@@ -147,6 +148,8 @@ export type CommonArgs = {
   execution?: ExecutionPolicy;
   /** 扩展模块路径(可多个):default 导出一个函数,返回要加的工具与槽实现。 */
   extensions: string[];
+  /** --extension 给的包来源(npm:、git:、地址):只在本次调用试用,不写进声明。 */
+  tryPackages: string[];
   extensionDiscovery?: Preset["extensionDiscovery"];
   extensionOptions?: ExtensionOptions;
   mcpReconnect?: string[];
@@ -276,6 +279,7 @@ export function parseCommonArgs(
     help: false,
     approve: "all",
     extensions: [],
+    tryPackages: [],
     events: false,
     rest: [],
   };
@@ -540,9 +544,12 @@ export function parseCommonArgs(
         out.execution = v;
         break;
       }
-      case "--extension":
-        out.extensions.push(resolve(extensionParsing.cwd ?? process.cwd(), takeValue(i++, a)));
+      case "--extension": {
+        const value = takeValue(i++, a);
+        if (remotePackageSource(value)) out.tryPackages.push(value);
+        else out.extensions.push(resolve(extensionParsing.cwd ?? process.cwd(), value));
         break;
+      }
       case "--extension-discovery":
         out.extensionDiscovery = parseRegisteredSetting(
           "extensionDiscovery",
@@ -678,6 +685,7 @@ Options
   --compaction-acceptance complete|smaller|reduced   apply complete summaries (default), or require size reduction
   --compaction-append-call-paths true|false   append original file-call paths to llm/pipeline summaries (default false); summary keeps its own inventory
   --extension <module.mjs>       load an extension module (repeatable): add tools, replace slot implementations
+  --extension <npm:…|git:…>      try a package for this invocation only; checked on every start, nothing is saved
   --extension-discovery all|user|off   automatic extension sources (default: personal and trusted project)
   --max-steps N|none             model steps per main turn (default: no limit)
   --subagent                     add the task tool (sub-agents)

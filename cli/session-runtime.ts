@@ -71,7 +71,7 @@ import {
   trustProjectMcp,
 } from "./mcp/trust.js";
 import { type ModelChoice, prepareChoice } from "./model-settings.js";
-import { readProjectPackages, resolvePackages } from "./packages.js";
+import { readProjectPackages, resolvePackages, resolveTryPackages } from "./packages.js";
 import {
   automaticSkills,
   DEFAULT_SECTION_ORDER,
@@ -180,11 +180,21 @@ export async function prepareSessionRuntime(options: {
     if (useProjectExtensions) trustProjectExtensions(extensionReview);
   }
   // 已安装的包来自用户声明或已受信项目的声明;它的扩展入口排在其余候选之后,同一文件不重复导入。
-  const packaged = resolvePackages(
+  const declaredPackages = resolvePackages(
     boot.config.packages,
     undefined,
     useProjectExtensions ? { declarations: projectPackages, base: cwd } : undefined,
   );
+  // 命令行点名试用的包排在前面:同一身份以本次试用的那份为准。
+  const tried = resolveTryPackages(args.tryPackages, { offline: args.offline === true });
+  const triedIdentities = new Set(tried.packages.map(({ identity }) => identity));
+  const packaged = {
+    packages: [
+      ...tried.packages,
+      ...declaredPackages.packages.filter(({ identity }) => !triedIdentities.has(identity)),
+    ],
+    diagnostics: [...tried.diagnostics, ...declaredPackages.diagnostics],
+  };
   const selectedExtensions = extensions.items.filter(
     (candidate) => useProjectExtensions || candidate.source !== "project",
   );

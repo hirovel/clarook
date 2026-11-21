@@ -294,5 +294,49 @@ describe("packages", () => {
     expect(existsSync(local)).toBe(true);
     expect(await once("/greet world")).toContain("/greet world");
     expect((await cli("packages", "remove", local)).code).toBe(1);
+
+    // 一次性试用:不写声明;每次启动对照来源,离线时用缓存的那份。
+    const tryOnce = async (prompt: string, ...flags: string[]) => {
+      const result = await cli(
+        "once",
+        prompt,
+        "--json",
+        "--extension",
+        `git:${repo}@main`,
+        ...flags,
+      );
+      expect(result.code, result.out).toBe(0);
+      return bodies.at(-1) ?? "";
+    };
+    expect(await tryOnce("/plan try")).toContain("Plan two: try");
+    write(join(repo, "prompts", "plan.md"), "Plan three: $ARGUMENTS\n");
+    git(repo, "commit", "--quiet", "-am", "three");
+    expect(await tryOnce("/plan try")).toContain("Plan three: try");
+    write(join(repo, "prompts", "plan.md"), "Plan four: $ARGUMENTS\n");
+    git(repo, "commit", "--quiet", "-am", "four");
+    expect(await tryOnce("/plan try", "--offline")).toContain("Plan three: try");
+    expect((await cli("packages", "list")).out).toContain("No packages declared.");
+    expect(await once("/plan gone")).toContain("/plan gone");
+
+    // 更新后的变更说明:只给清单版本升高之间的各节。
+    const noted = join(dir, "noted");
+    mkdirSync(noted);
+    git(noted, "init", "--quiet", "--initial-branch=main");
+    write(join(noted, "package.json"), JSON.stringify({ name: "noted", version: "1.0.0" }));
+    write(join(noted, "prompts", "n.md"), "N\n");
+    write(join(noted, "CHANGELOG.md"), "## 1.0.0\n- first\n");
+    git(noted, "add", ".");
+    git(noted, "commit", "--quiet", "-m", "one");
+    expect(await cli("packages", "install", `git:${noted}`)).toMatchObject({ code: 0 });
+    write(join(noted, "package.json"), JSON.stringify({ name: "noted", version: "1.2.0" }));
+    write(
+      join(noted, "CHANGELOG.md"),
+      "## [1.2.0] - 2026-11-21\n- second fix\n\n## 1.1.0\n- added thing\n\n## 1.0.0\n- first\n",
+    );
+    git(noted, "commit", "--quiet", "-am", "two");
+    const updated = (await cli("packages", "update")).out;
+    expect(updated).toContain("second fix");
+    expect(updated).toContain("added thing");
+    expect(updated).not.toContain("- first");
   }, 120000);
 });

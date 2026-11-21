@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { gt, valid } from "semver";
 import { clarookHome, loadConfig, type PackageDeclaration } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { projectExtensionReview, projectExtensionsTrusted } from "./extension-discovery.js";
@@ -109,7 +110,7 @@ const NPM_INSTALL = ["install", "--omit=dev", "--ignore-scripts", "--no-audit", 
 export function installPackage(
   source: PackageSource,
   options: { home?: string; update?: boolean } = {},
-): { root: string; changed: boolean } {
+): { root: string; changed: boolean; before?: string | undefined } {
   const home = options.home ?? clarookHome();
   if (source.kind === "local") {
     if (!existsSync(source.path)) throw new Error(`Package path not found: ${source.path}`);
@@ -129,9 +130,10 @@ export function installPackage(
     run("npm", [...NPM_INSTALL, "--save", spec], dir);
     const root = packageRoot(source, home);
     if (!root) throw new Error(`npm did not install ${source.spec}`);
-    return { root, changed: versionOf(root) !== before };
+    return { root, changed: versionOf(root) !== before, before };
   }
   const head = () => run("git", ["rev-parse", "HEAD"], dir).trim();
+  let version: string | undefined;
   if (!installed) {
     mkdirSync(join(packagesDir(home), "git"), { recursive: true });
     try {
@@ -143,6 +145,10 @@ export function installPackage(
     }
   } else if (options.update) {
     const before = head();
+    // 已经停在所写提交上的不用联网:提交不会移动。
+    if (source.ref && /^[0-9a-f]{7,40}$/.test(source.ref) && before.startsWith(source.ref))
+      return { root: dir, changed: false };
+    version = versionOf(dir);
     run("git", ["fetch", "--quiet", "--tags", "origin"], dir);
     // 分支跟到远端最新;标签与提交是固定点,检出后不移动。
     const target = source.ref
@@ -154,7 +160,7 @@ export function installPackage(
     if (head() === before) return { root: dir, changed: false };
   } else return { root: dir, changed: false };
   if (hasDependencies(dir)) run("npm", NPM_INSTALL, dir);
-  return { root: dir, changed: true };
+  return { root: dir, changed: true, before: version };
 }
 
 const existsRef = (dir: string, ref: string): boolean => {
@@ -176,6 +182,31 @@ const versionOf = (root: string): string | undefined => {
   const version = manifestOf(root).version;
   return typeof version === "string" ? version : undefined;
 };
+
+/**
+ * 更新带来的变更说明:包的 CHANGELOG.md(或清单 clarook.changelogPath 指的文件)里,
+ * 版本高于更新前、不高于当前的各节。清单版本没有升高时为空。
+ */
+export function changelogSince(root: string, before: string | undefined): string {
+  const current = versionOf(root);
+  if (!before || !current || !valid(before) || !valid(current) || !gt(current, before)) return "";
+  const declared = (manifestOf(root).clarook as { changelogPath?: unknown } | undefined)
+    ?.changelogPath;
+  if (declared === "") return "";
+  const file = resolve(root, typeof declared === "string" ? declared : "CHANGELOG.md");
+  if (relative(root, file).startsWith("..") || !existsSync(file)) return "";
+  const kept: string[] = [];
+  let keep = false;
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    const heading = /^##\s+\[?v?(\d+\.\d+\.\d+[\w.-]*)\]?/.exec(line);
+    if (heading || /^##\s/.test(line)) {
+      const version = heading?.[1];
+      keep = !!version && !!valid(version) && gt(version, before) && !gt(version, current);
+    }
+    if (keep) kept.push(line);
+  }
+  return kept.join("\n").trim();
+}
 const hasDependencies = (root: string): boolean =>
   Object.keys((manifestOf(root).dependencies as object | undefined) ?? {}).length > 0;
 
@@ -240,7 +271,10 @@ function extensionEntries(root: string, directory: string): string[] {
 
 /** 包自己声明的资源,路径相对包根:有 clarook 清单按清单,否则按约定目录。 */
 export function declaredResources(root: string): PackageResources {
-  const manifest = manifestOf(root).clarook as Partial<Record<ResourceKind, unknown>> | undefined;
+  const section = manifestOf(root).clarook as Partial<Record<ResourceKind, unknown>> | undefined;
+  // 清单只写了别的键(例如 changelogPath)时,资源仍按约定目录找。
+  const manifest =
+    section && KINDS.some((kind) => section[kind] !== undefined) ? section : undefined;
   const files = manifest ? walk(root) : [];
   const declared = { extensions: [], skills: [], prompts: [], themes: [] } as PackageResources;
   for (const kind of KINDS) {
@@ -452,8 +486,12 @@ export function updateDeclaredPackages(cwd: string, only?: string): boolean {
   let ok = true;
   for (const text of targets) {
     try {
-      const { changed } = installPackage(parsePackageSource(text, cwd), { update: true });
+      const { root, changed, before } = installPackage(parsePackageSource(text, cwd), {
+        update: true,
+      });
       console.log(`${text}: ${changed ? "updated" : "unchanged"}`);
+      const notes = changed ? changelogSince(root, before) : "";
+      if (notes) console.log(notes.replace(/^/gm, "  "));
     } catch (error) {
       ok = false;
       console.error(`${text}: ${errorMessage(error)}`);
@@ -471,4 +509,52 @@ export function themeSources(
     join(home, "themes"),
     ...resolvePackages(declarations, home).packages.flatMap(({ resources }) => resources.themes),
   ];
+}
+
+/** 一次性试用的包装在这里,不进任何声明;目录结构与正式安装相同。 */
+export const tryPackagesHome = (home = clarookHome()): string => join(home, "tmp");
+
+/** 命令行 --extension 的值是包来源还是文件路径。本地目录仍按文件路径处理。 */
+export const remotePackageSource = (text: string): boolean =>
+  /^(npm:|git:|git@|(https?|ssh):\/\/)/.test(text.trim());
+
+/**
+ * 取得本次调用试用的包。每次启动和重载都对照来源;对照失败或离线时用缓存的那份,
+ * 没有缓存就跳过这个包并留诊断。
+ */
+export function resolveTryPackages(
+  sources: readonly string[],
+  options: { home?: string; offline?: boolean } = {},
+): ReturnType<typeof resolvePackages> {
+  const home = tryPackagesHome(options.home);
+  const diagnostics: ResourceDiagnostic[] = [];
+  const ready: string[] = [];
+  for (const text of sources) {
+    try {
+      const source = parsePackageSource(text);
+      const cached = packageRoot(source, home);
+      if (options.offline) {
+        if (!cached) throw new Error("offline and no cached copy");
+      } else
+        try {
+          installPackage(source, { home, update: true });
+        } catch (error) {
+          if (!cached) throw error;
+          diagnostics.push({
+            kind: "extension",
+            path: text,
+            message: `Package ${text} could not be checked, using the cached copy: ${errorMessage(error)}`,
+          });
+        }
+      ready.push(text);
+    } catch (error) {
+      diagnostics.push({
+        kind: "extension",
+        path: text,
+        message: `Package ${text} was skipped: ${errorMessage(error)}`,
+      });
+    }
+  }
+  const resolved = resolvePackages(ready, home);
+  return { packages: resolved.packages, diagnostics: [...diagnostics, ...resolved.diagnostics] };
 }

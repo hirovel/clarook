@@ -505,6 +505,10 @@ clarook packages remove npm:@example/tools
 
 想让同一个项目里的人共用一组包，加 `--local`（`-l`）：`clarook packages install --local SOURCE` 把声明写进 `./.clarook/packages.json`，本地路径存成相对项目的写法。项目包只在你于 TUI 里信任这个项目目录之后加载，和 `.clarook/extensions` 是同一次审核；无界面运行遇到未受信的项目会拒绝。你的配置和项目声明了同一个包时，用项目那条。目录受信之前，`clarook packages update` 不处理项目包。移除一处声明时，只要另一处还声明着，已安装的文件就保留。包也可以带主题：放在包的 `themes/` 目录里、或在 `package.json` 的 `clarook.themes` 下列出的 JSON 色板，可以像你自己的主题一样按名字选用。`~/.clarook/themes` 里同名的主题优先。项目声明的包带来的主题不提供，因为选主题发生在项目审核之前。
 
+想先试用一个包而不声明它，把来源交给 `--extension`：`clarook --extension npm:NAME` 或 `clarook --extension git:HOST/OWNER/REPO@REF`。包放在 `~/.clarook/tmp` 下，不写进你的配置。每次启动和 `/reload` 都会对照来源；写了确切版本的 npm 包、已经停在所写提交上的 git 包不再检查。加了 `--offline` 或检查失败时，使用缓存的那份。这样试用的包优先于同一身份的已声明包。
+
+`clarook packages update` 把一个包升到更高的 `version` 之后，会打印它 `CHANGELOG.md` 里新旧版本之间的各节。标题写成 `## [1.2.0]` 或 `## 1.2.0 - 2026-01-01`。在包的 `package.json` 里设 `clarook.changelogPath` 可以改读别的文件，设为 `""` 则不打印。
+
 ### 执行任务与恢复会话
 
 内置文件读取、写入、编辑、命令执行、内容搜索、路径搜索和网页读取工具。Agent 持续调用工具，直到模型结束回复。全屏模式中，PgUp/PgDn 翻阅正文；Shift+PgUp/PgDn 选择请求，输入为空时按 Enter 折叠或展开。Esc 先关闭视图或返回实时位置，再中断正在运行的当前轮。`/session` 新建、恢复、浏览路线和复制会话。在恢复列表输入文字，按原始用户及助手正文、名称、模型、目录或路径搜索全部已保存会话。历史、API 正文及原始工具输出保存在本地。

@@ -7,6 +7,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- `--extension` accepts `npm:` and `git:` sources to try a package for one invocation without declaring it.
+- `clarook packages update` prints a package's changelog sections for the versions it moved across.
 - Themes apply on `/reload`, and packages can carry themes in `themes/` or `clarook.themes`.
 - Chat models as classifiers: a model marked `"classifier": true` on an `openai` protocol provider is offered to scripts through `models.classify`, answered from next-token probabilities.
 - MCP OAuth: `/mcp login SERVER` and `clarook mcp login SERVER` sign in to HTTP MCP servers with discovery, dynamic client registration and PKCE; tokens are refreshed automatically and stored in `~/.clarook/mcp-auth.json`.
