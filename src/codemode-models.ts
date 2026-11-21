@@ -8,6 +8,8 @@ export type CodemodeModel = {
   type: "classifier" | "image";
   provider: string;
   id: string;
+  /** 实际后端的名字;不写则用该操作的缺省后端名。 */
+  api?: string;
   prepare(input: unknown): ModelOperationRun;
 };
 export type CodemodeModelCatalog = (provider?: string) => readonly CodemodeModel[];
@@ -122,7 +124,7 @@ async function runModelOperation(
   return {
     unknown: result.status === "unknown",
     value: {
-      api: OPERATIONS[operation].api,
+      api: selected.api ?? OPERATIONS[operation].api,
       provider,
       model,
       timestamp: Date.parse(at),

@@ -417,7 +417,7 @@ describe("扩展 Provider 作用域", () => {
             protocol: "openai",
             baseUrl: "http://unused.test",
             apiKey: "fixture-only",
-            models: [{ name: "old", contextWindow: 1000 }],
+            models: [{ name: "old", contextWindow: 1000, classifier: true }],
           },
         },
       }),
@@ -450,6 +450,10 @@ describe("扩展 Provider 作用域", () => {
 
   it("明确字段合并、模型替换、归属冲突与子代注销不污染父表或配置底座", async () => {
     await withScope(async (scope, boot) => {
+      // 标了 classifier 的聊天模型另作分类器列给脚本;没标的不列。
+      expect(
+        scope.codemodeModels().map(({ type, provider, id, api }) => ({ type, provider, id, api })),
+      ).toEqual([{ type: "classifier", provider: "base", id: "old", api: "chat-classify" }]);
       scope.register("first", "base", { contextWindow: 8000 });
       scope.register("first", "base", { models: ["new"] });
       expect(scope.choose("base/new").contextWindow).toBe(8000);
@@ -465,7 +469,9 @@ describe("扩展 Provider 作用域", () => {
       expect(() => child.choose("base/old")).toThrow(/disposed/);
       scope.unregister("first", "base");
       expect(scope.choose("base/old").contextWindow).toBe(1000);
-      expect(boot.config.providers.base?.models).toEqual([{ name: "old", contextWindow: 1000 }]);
+      expect(boot.config.providers.base?.models).toEqual([
+        { name: "old", contextWindow: 1000, classifier: true },
+      ]);
       const dynamic = new ProviderRegistry(boot, () => {
         dynamic.choose("base/old");
       });

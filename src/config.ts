@@ -52,6 +52,8 @@ export type ModelConfig = {
   extraBody?: Record<string, unknown>;
   /** 价格数据,只用于显示费用;变价是常态,verifiedAt 标核对日期。 */
   price?: ModelPrice;
+  /** 这个聊天模型另作分类器列给脚本;端点须在聊天补全里返回 logprobs。 */
+  classifier?: boolean;
   /** 供应商提示缓存条目的存活秒数,取公布范围里保守的一端。声明了才有资格做缓存保活。 */
   cacheTtlSeconds?: number;
 };

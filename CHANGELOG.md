@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Chat models as classifiers: a model marked `"classifier": true` on an `openai` protocol provider is offered to scripts through `models.classify`, answered from next-token probabilities.
 - MCP OAuth: `/mcp login SERVER` and `clarook mcp login SERVER` sign in to HTTP MCP servers with discovery, dynamic client registration and PKCE; tokens are refreshed automatically and stored in `~/.clarook/mcp-auth.json`.
 - `openai-responses` providers accept `transport`: `websocket` reuses one connection, `websocket-cached` also sends only new input items by continuing from the previous response, and `auto` falls back to HTTP streaming. Default `sse`.
 - Cache warming: with `cacheWarming` set to `streaming` or `idle`, Clarook refreshes the provider prompt cache before it expires when the expected saving is at least $0.05. Off by default; needs `cacheTtlSeconds` on the model. Extensions can override decisions with `onCacheWarmingDecision`.

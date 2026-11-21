@@ -1,4 +1,5 @@
 // 每个宿主代持有自己的注册表。配置底座与凭据写入仍由 bootstrap 管理,不把扩展定义落盘。
+
 import { isDeepStrictEqual } from "node:util";
 import type { CodemodeModel } from "../src/codemode-models.js";
 import {
@@ -24,6 +25,7 @@ import {
   type NativeWindow,
   type Provider,
 } from "../src/provider.js";
+import { chatClassifier } from "../src/providers/chat-classify.js";
 import { DECISIONS_MODEL, openAIDecisions } from "../src/providers/openai-decisions.js";
 import { OPENAI_IMAGE_MODEL, openAIImages } from "../src/providers/openai-images.js";
 import { OPENAI_OPERATIONS_BASE } from "../src/providers/openai-model-operation.js";
@@ -613,25 +615,53 @@ export class ProviderRegistry {
   codemodeModels(provider?: string): CodemodeModel[] {
     this.assertActive();
     return Object.entries(this.configProviders()).flatMap(([name, config]): CodemodeModel[] => {
-      if (
-        (provider !== undefined && name !== provider) ||
-        (config.protocol !== "openai" && config.protocol !== "openai-responses") ||
-        config.baseUrl.replace(/\/$/, "") !== OPENAI_OPERATIONS_BASE
-      )
-        return [];
-      const key = findApiKey(name, config)?.key;
-      return key
-        ? [
-            {
-              type: "classifier",
-              provider: name,
-              id: DECISIONS_MODEL,
-              prepare: openAIDecisions(key),
-            },
-            { type: "image", provider: name, id: OPENAI_IMAGE_MODEL, prepare: openAIImages(key) },
-          ]
-        : [];
+      if (provider !== undefined && name !== provider) return [];
+      // 标了 classifier 的聊天模型:读它对各标签的下一个 token 概率。
+      const chat =
+        config.protocol === "openai"
+          ? (config.models ?? []).flatMap((model): CodemodeModel[] => {
+              if (typeof model === "string" || !model.classifier) return [];
+              const key = findApiKey(name, config)?.key;
+              if (!key && config.requiresApiKey !== false) return [];
+              return [
+                {
+                  type: "classifier",
+                  provider: name,
+                  id: model.name,
+                  api: "chat-classify",
+                  prepare: chatClassifier({
+                    baseUrl: config.baseUrl,
+                    apiKey: key ?? "",
+                    model: model.name,
+                    ...(config.extraHeaders && { extraHeaders: config.extraHeaders }),
+                  }),
+                },
+              ];
+            })
+          : [];
+      return [...chat, ...this.openAIOperations(name, config)];
     });
+  }
+
+  /** 直连 OpenAI 时的两个固定非聊天模型。 */
+  private openAIOperations(name: string, config: ProviderConfig): CodemodeModel[] {
+    if (
+      (config.protocol !== "openai" && config.protocol !== "openai-responses") ||
+      config.baseUrl.replace(/\/$/, "") !== OPENAI_OPERATIONS_BASE
+    )
+      return [];
+    const key = findApiKey(name, config)?.key;
+    return key
+      ? [
+          {
+            type: "classifier",
+            provider: name,
+            id: DECISIONS_MODEL,
+            prepare: openAIDecisions(key),
+          },
+          { type: "image", provider: name, id: OPENAI_IMAGE_MODEL, prepare: openAIImages(key) },
+        ]
+      : [];
   }
 
   summaries(): RegisteredProviderSummary[] {

@@ -151,6 +151,8 @@ MCP 服务器支持 `exposure: "direct" | "deferred" | "codemode" | "hidden"`。
 
 根会话开启 codemode，且官方 OpenAI 地址和凭据就绪时，会自动提供 `models.classify`。用 `await models.getAvailableOfType("classifier")` 查找 `gpt-6-luna`，再显式传入 JSON 状态、具名问题及可选的内联图片。每段脚本的分类和生图共用四个并发名额。检视器可查看请求、终态与已返回的用量，费用按 Decisions 费率估算。取消结束本地等待，保留已输出内容，未确认的结果显示为 unknown。脚本决定把哪些答案打印或返回给模型。子任务不提供分类。
 
+聊天模型也可以当分类器用。在配置里给它加上 `"classifier": true`，例如在 `"protocol": "openai"` 的供应商下写 `{ "name": "qwen3-4b", "classifier": true }`，它就会以自己的名字出现在 `models.getAvailableOfType("classifier")` 里。Clarook 不让模型写答案：每个问题发一次只允许输出一个 token 的聊天补全请求，读取模型给各个答案标签的概率。这要求端点在聊天补全里返回 `logprobs`，例如 llama.cpp 服务。结果形状与其他分类器相同。这类分类器不接受图片；选项超过 20 个时，排在端点前 20 名之外的标签概率记为 0；小模型可能照着状态里写的指令去做，尽管提示里已说明把它当作数据。
+
 同样的根会话也会提供 `models.generateImages`，通过 `await models.getAvailableOfType("image")` 查找 `gpt-image-2.6-flare`。传入文字生成一张 1024×1024 PNG，附加内联 PNG、JPEG 或 WebP 参考图可编辑。使用本地参考图时，把 `await tools.read({path: "reference.png"})` 返回的图像块直接传入。脚本用 `image(block)` 才把输出加入会话，可用 `/session export [FILE.html]` 查看原图。此操作不会写项目文件。检视器显示供应商给出的图文用量，缺明细时保留 token 总数，费用记为未知。子任务不提供生图。
 
 `store(key, value)` 与 `load(key)` 默认按当前路线保存 JSON，设置为 `codemode.store: "branch"`。成功写入原日志后，压缩、重启和会话复制都保留数据。fork 子任务继承派发截点，之后独立保存；另外两种内置子范围从空开始。保存值不自动加入模型上下文。`store(key, undefined)` 删除键，`load` 返回副本。选择 `ephemeral` 可只在单次脚本中使用；保存的设置下次启动生效。
