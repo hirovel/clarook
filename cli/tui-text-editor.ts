@@ -1,4 +1,10 @@
 // 会话文本共用现有编辑组件。编辑期间不改事实,明确应用后才交给调用方。
+
+import { errorMessage } from "../src/providers/errors.js";
+import { readClipboardInput } from "./clipboard-input.js";
+import { c, editorTheme, G, selectedText } from "./theme.js";
+import type { TuiContext } from "./tui-context.js";
+import { cleanPasteText } from "./tui-format.js";
 import {
   type Component,
   CURSOR_MARKER,
@@ -7,12 +13,7 @@ import {
   matchesKey,
   truncateToWidth,
   wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
-import { errorMessage } from "../src/providers/errors.js";
-import { readClipboardInput } from "./clipboard-input.js";
-import { c, editorTheme, G, selectedText } from "./theme.js";
-import type { TuiContext } from "./tui-context.js";
-import { cleanPasteText } from "./tui-format.js";
+} from "./ui/index.js";
 
 export class TextEditor implements Component {
   private readonly editor: Editor;

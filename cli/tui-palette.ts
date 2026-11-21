@@ -1,5 +1,8 @@
 // 命令面板(Ctrl+K):一个模糊搜索框统一命令、模型、技能、模板、登录。
 // 与 / 补全并存:补全是"我知道要敲什么",面板是"我忘了叫什么"。不画框;↑↓ 选,Enter 定,Esc 关。
+
+import { c, G, selectedText } from "./theme.js";
+import { printableInput } from "./tui-format.js";
 import {
   type Component,
   fuzzyFilter,
@@ -8,9 +11,7 @@ import {
   truncateToWidth,
   visibleWidth,
   wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
-import { c, G, selectedText } from "./theme.js";
-import { printableInput } from "./tui-format.js";
+} from "./ui/index.js";
 
 export type PaletteKind =
   | "command"

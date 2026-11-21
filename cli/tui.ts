@@ -1,5 +1,5 @@
 // TUI 入口只解析参数并启动会话控制器;资源与切换不再散落在全局闭包中。
-import { ProcessTerminal, setCapabilityOverrides } from "@earendil-works/pi-tui";
+
 import { errorMessage } from "../src/providers/errors.js";
 import { bootstrap, DEFAULT_CONFIG_PATH, parseCommonArgs, USAGE } from "./bootstrap.js";
 import { extensionOptionsHelp, resolveExtensionArgs } from "./extension-options.js";
@@ -14,6 +14,7 @@ import {
   terminalLook,
 } from "./theme.js";
 import { startTuiSession } from "./tui-session.js";
+import { ProcessTerminal, setCapabilityOverrides } from "./ui/index.js";
 import { checkForUpdate, UPDATE_COMMAND } from "./update-check.js";
 
 let controller: Awaited<ReturnType<typeof startTuiSession>> | undefined;

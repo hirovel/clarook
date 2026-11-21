@@ -23,6 +23,23 @@
           }
         }
       }
+    },
+    {
+      "includes": ["cli/**", "src/**", "!cli/ui/index.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@earendil-works/pi-tui": "Import from cli/ui/index.js. Only that module may reference the TUI library."
+                }
+              }
+            }
+          }
+        }
+      }
     }
   ]
 }

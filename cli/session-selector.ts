@@ -1,11 +1,11 @@
 import { resolve } from "node:path";
-import { Key, matchesKey } from "@earendil-works/pi-tui";
 import { errorMessage } from "../src/providers/errors.js";
 import { parseSessionSearch, scoreSessionSearch } from "./session-search.js";
 import type { SessionSummary } from "./sessions.js";
 import { plainDisplayText } from "./tui-format.js";
 import { ListPicker } from "./tui-login.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
+import { Key, matchesKey } from "./ui/index.js";
 
 type SessionItem = PaletteItem & { session: SessionSummary };
 const ORDERS = ["Recent", "Created", "Relevance", "Threaded"] as const;

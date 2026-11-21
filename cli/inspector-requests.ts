@@ -1,6 +1,6 @@
 // 请求视图:一行一请求 → 七分区(概要 / 决策 / 发送 / 工具定义 / 线路 JSON / 接收 / 写入),
 // 以及事件视图的行与详情。消息按请求边界重建;HTTP 正文优先读取实录,否则明确标记为当前适配器重建。
-import { truncateToWidth } from "@earendil-works/pi-tui";
+
 import { toolDefinitionTokens } from "../src/context.js";
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
 import { history } from "../src/history.js";
@@ -33,6 +33,7 @@ import {
 import type { RequestRecording } from "./session-records.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
+import { truncateToWidth } from "./ui/index.js";
 
 type RequestEvent = Extract<AgentEvent, { type: "request" }>;
 type AssistantEvent = Extract<AgentEvent, { type: "assistant/message" }>;

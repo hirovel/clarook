@@ -10,23 +10,6 @@
 // 本文件只做:建组件树、建 Agent、建 ctx、接检视器与按键、回放历史、返回 TuiApp 接口。
 
 import { resolve } from "node:path";
-import {
-  Container,
-  Editor,
-  Input,
-  isViewportTUI,
-  Key,
-  matchesKey,
-  ScrollView,
-  Spacer,
-  type Terminal,
-  Text,
-  type TUI,
-  TuiAltScreen,
-  TuiMainScreen,
-  truncateToWidth,
-  VStack,
-} from "@earendil-works/pi-tui";
 import { Agent, type AgentOptions, type DeliverAs, type QueueMode } from "../src/agent.js";
 import type { ApprovalConfig } from "../src/approval.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
@@ -134,6 +117,23 @@ import {
 import { InputHints, RuntimeStatus } from "./tui-status.js";
 import { clearStepSelection, FOLD_STEPS, selectStep, toggleSelectedStep } from "./tui-steps.js";
 import { TextEditor } from "./tui-text-editor.js";
+import {
+  Container,
+  Editor,
+  Input,
+  isViewportTUI,
+  Key,
+  matchesKey,
+  ScrollView,
+  Spacer,
+  type Terminal,
+  Text,
+  type TUI,
+  TuiAltScreen,
+  TuiMainScreen,
+  truncateToWidth,
+  VStack,
+} from "./ui/index.js";
 import type { LoadedUserShellHandler } from "./user-shell.js";
 
 export { toolCallDetail } from "./tui-format.js";

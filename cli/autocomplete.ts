@@ -1,11 +1,11 @@
 import { statSync } from "node:fs";
 import { resolve, sep } from "node:path";
+import { listFiles } from "./tools/search.js";
 import {
   type AutocompleteProvider,
   CombinedAutocompleteProvider,
   type SlashCommand,
-} from "@earendil-works/pi-tui";
-import { listFiles } from "./tools/search.js";
+} from "./ui/index.js";
 
 /** @ 只查文件名;命令和普通路径仍使用编辑器的公开补全接口。 */
 export function createAutocompleteProvider(

@@ -12,13 +12,13 @@
 // 选中项统一泥金加粗与 › 光标,不加反白或底带。说明与正文保留自己的明暗;操作提示放底部。
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { ensureContrast, luminance, oklch, type Rgb } from "./color.js";
 import {
   type EditorTheme,
   type MarkdownTheme,
   parseOsc11BackgroundColor,
   type SelectListTheme,
-} from "@earendil-works/pi-tui";
-import { ensureContrast, luminance, oklch, type Rgb } from "./color.js";
+} from "./ui/index.js";
 
 // FORCE_COLOR 强制开(离线预览/测试用);NO_COLOR 强制关;否则跟随是否为 TTY。
 const enabled = process.env.FORCE_COLOR

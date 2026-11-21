@@ -1,10 +1,11 @@
 // 菜单:命令的次级选项不让用户打字,列出来选。ListPicker 包成 Promise,命令实现里就能一层层 await:
 // 选槽 → 选值 → 落地。每个选择器一眼能看出是什么(标题说明、行注写当前值)、按键一致(↑↓ 数字 Enter Esc)、
 // 底部一行提示。Esc 永远是"回去",不是"退出"。
-import { type Component, Input, Text, truncateToWidth } from "@earendil-works/pi-tui";
+
 import { c } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { ListPicker, type PickRow } from "./tui-login.js";
+import { type Component, Input, Text, truncateToWidth } from "./ui/index.js";
 
 export type Picked = { row: PickRow };
 

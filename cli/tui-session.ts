@@ -1,5 +1,4 @@
 import { resolve } from "node:path";
-import type { Terminal } from "@earendil-works/pi-tui";
 import { DEFAULT_APPROVAL } from "../src/approval.js";
 import { loadConfig, type Preset } from "../src/config.js";
 import { changeContext, contextView } from "../src/context-edit.js";
@@ -47,6 +46,7 @@ import { createTuiApp, type TuiApp } from "./tui-app.js";
 import type { SessionTarget } from "./tui-context.js";
 import { plainDisplayText } from "./tui-format.js";
 import type { ApprovalRequest } from "./tui-slots.js";
+import type { Terminal } from "./ui/index.js";
 
 type Session = ReturnType<typeof openSession> & { sessions: TaskSessions };
 type Runtime = NonNullable<Awaited<ReturnType<typeof prepareSessionRuntime>>>;

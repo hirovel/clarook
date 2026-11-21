@@ -3,6 +3,9 @@
 // 这里按每行的形态算出缩进列(记号行 2,子 agent 引导行 4,其余照前导空格),折行后补齐。
 // 截断模式给代码与工具输出:折行的代码比截断的更难读,超宽的行切到宽度并以 … 收尾。
 // 可选底色:整行铺满到终端宽度。
+
+import { PROMPT_MARK } from "./terminal-extras.js";
+import { c } from "./theme.js";
 import {
   type Component,
   sliceByColumn,
@@ -10,9 +13,7 @@ import {
   truncateToWidth,
   visibleWidth,
   wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
-import { PROMPT_MARK } from "./terminal-extras.js";
-import { c } from "./theme.js";
+} from "./ui/index.js";
 
 const GUIDE_PLAIN = "  ┆ ";
 /** 行首记号:用户、调用、结果、思考与说明、上下文变化、编辑、失败、折起的步、光标。续行缩到记号之后。 */

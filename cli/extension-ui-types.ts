@@ -1,3 +1,5 @@
+import type { AgentEvent } from "../src/events.js";
+import type { c } from "./theme.js";
 import type {
   AutocompleteProvider,
   Component,
@@ -7,9 +9,7 @@ import type {
   OverlayHandle,
   OverlayOptions,
   TUI,
-} from "@earendil-works/pi-tui";
-import type { AgentEvent } from "../src/events.js";
-import type { c } from "./theme.js";
+} from "./ui/index.js";
 
 export type ExtensionComponent = Component & { dispose?(): void };
 export type ExtensionView = {

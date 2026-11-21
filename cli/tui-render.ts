@@ -2,15 +2,6 @@
 // 对话流直印:用户、回复、调用、结果;记账不进正文,只在上下文发生了别的工具看不见的事时多一行说明。
 // 这里还有子 agent 视图、流式回复与思考的增量绘制、折叠/展开两个显示开关。
 
-import {
-  type Component,
-  Container,
-  getCapabilities,
-  Image,
-  Markdown,
-  Spacer,
-  stripTerminalSequences,
-} from "@earendil-works/pi-tui";
 import { costOf, fmtCost } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
 import { history } from "../src/history.js";
@@ -70,6 +61,15 @@ import {
 import { formatArgs, plainDisplayText, toolCallDetail } from "./tui-format.js";
 import { shellScope } from "./tui-shell.js";
 import { autoFold, beginStep, refreshStep } from "./tui-steps.js";
+import {
+  type Component,
+  Container,
+  getCapabilities,
+  Image,
+  Markdown,
+  Spacer,
+  stripTerminalSequences,
+} from "./ui/index.js";
 
 /** 散文的最大行宽(列):再宽的屏幕上一行也不超过它,读起来不累;代码与工具输出不受它管。 */
 export const PROSE_WIDTH = 96;

@@ -4,7 +4,7 @@
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Terminal } from "@earendil-works/pi-tui";
+import type { Terminal } from "./ui/index.js";
 
 const BEL = "\x07";
 

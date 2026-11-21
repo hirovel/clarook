@@ -1,12 +1,7 @@
 // 正文浏览模块:只管理块的选择、展开与宽度缓存,不读取会话、不编辑上下文。
-import {
-  Key,
-  matchesKey,
-  truncateToWidth,
-  visibleWidth,
-  wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
+
 import { c, G, selectedText } from "./theme.js";
+import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
 
 export type BodyBlock = {
   divider?: string;

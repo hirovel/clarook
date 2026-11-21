@@ -3,7 +3,6 @@
 // 筛选是数字页签;详情先给按字段排版的一页,JSON 在第二页,第三页写它在投影里后来怎么了。全部纯函数。
 
 import { join } from "node:path";
-import { truncateToWidth } from "@earendil-works/pi-tui";
 import { estimateTokens, eventTokens } from "../src/context.js";
 import type { AgentEvent } from "../src/events.js";
 import { history } from "../src/history.js";
@@ -32,6 +31,7 @@ import {
 import { keyLabel } from "./keybindings.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
+import { truncateToWidth } from "./ui/index.js";
 
 export const EVENT_FILTERS = ["all", "conversation", "kernel", "changes", "extensions"] as const;
 export type EventFilter = 1 | 2 | 3 | 4 | 5;

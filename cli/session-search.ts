@@ -1,5 +1,5 @@
-import { fuzzyMatch } from "@earendil-works/pi-tui";
 import type { SessionSummary } from "./sessions.js";
+import { fuzzyMatch } from "./ui/index.js";
 
 type SearchTerm = { value: string; phrase: boolean };
 

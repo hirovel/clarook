@@ -1,13 +1,5 @@
 // 运行界面的固定状态与输入提示。只投影已有事件与状态,不改变 Agent 的执行策略。
 
-import {
-  type Component,
-  Key,
-  matchesKey,
-  truncateToWidth,
-  visibleWidth,
-  wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
 import { contextSize } from "../src/context.js";
 import { fmtCostApprox } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
@@ -21,6 +13,14 @@ import { renderStatusLayout } from "./status-layout.js";
 import { c, G } from "./theme.js";
 import { currentDispatch, displayContextWindow, type TuiContext } from "./tui-context.js";
 import { shellDraft, shellInput } from "./tui-shell.js";
+import {
+  type Component,
+  Key,
+  matchesKey,
+  truncateToWidth,
+  visibleWidth,
+  wrapTextWithAnsi,
+} from "./ui/index.js";
 
 /** 按优先级取完整片段;次要信息放不下就留在检视器,不截出半个操作。 */
 function fitParts(parts: string[], width: number): string {

@@ -2,7 +2,7 @@
 // Shift+PgUp / Shift+PgDn 在请求间选择并把目标滚到视野顶,Enter 展开或折起,Esc 放开光标。
 // 正文节点始终保留在容器里;折叠只切换渲染结果,后到的内容不会被旧快照覆盖。
 // 请求号与事件号分开标注;这里只使用供应商报告的用量。
-import { Container, stripTerminalSequences } from "@earendil-works/pi-tui";
+
 import type { AgentEvent, StopReason } from "../src/events.js";
 import { firstLine } from "./cards.js";
 import { fmtTok } from "./inspector-format.js";
@@ -10,6 +10,7 @@ import { c, G, selectedText } from "./theme.js";
 import { Block } from "./tui-block.js";
 import type { StepView, TuiContext } from "./tui-context.js";
 import { formatArgs } from "./tui-format.js";
+import { Container, stripTerminalSequences } from "./ui/index.js";
 
 /** 缺省保持展开的最新步数;配置 foldSteps,0 = 从不自动折。 */
 export const FOLD_STEPS = 3;

@@ -7,14 +7,6 @@
 // 行数爆炸由视口与按键控制,不靠删内容:任何一字节都能翻到。
 // 本文件只剩覆盖层组件 RequestInspector:模式、选中、滚动、按键、行缓存;各视图的行由上面的模块算。
 
-import {
-  type Component,
-  Key,
-  matchesKey,
-  truncateToWidth,
-  visibleWidth,
-  wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
 import { estimateTokens } from "../src/context.js";
 import { contextView } from "../src/context-edit.js";
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
@@ -92,6 +84,14 @@ import { keyLabel } from "./keybindings.js";
 import type { RecordingSection, RequestRecording } from "./session-records.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
+import {
+  type Component,
+  Key,
+  matchesKey,
+  truncateToWidth,
+  visibleWidth,
+  wrapTextWithAnsi,
+} from "./ui/index.js";
 
 export type SessionSource = {
   name: string;

@@ -1,13 +1,3 @@
-import {
-  type Component,
-  type Container,
-  Editor,
-  Input,
-  Key,
-  matchesKey,
-  type OverlayHandle,
-  Text,
-} from "@earendil-works/pi-tui";
 import { errorMessage } from "../src/providers/errors.js";
 import { GuardedComponent, isExtensionComponent } from "./extension-component.js";
 import type { ExtensionEditor } from "./extension-editor.js";
@@ -27,6 +17,16 @@ import type { TuiContext } from "./tui-context.js";
 import { cleanPasteText, plainDisplayText } from "./tui-format.js";
 import { ListPicker } from "./tui-login.js";
 import { choose, confirmChoice, inputLine } from "./tui-menu.js";
+import {
+  type Component,
+  type Container,
+  Editor,
+  Input,
+  Key,
+  matchesKey,
+  type OverlayHandle,
+  Text,
+} from "./ui/index.js";
 
 export function extensionView(ctx: TuiContext, usable = () => ctx.active()): ExtensionView {
   return {
@@ -72,8 +72,8 @@ export class ExtensionUIHost {
   private readonly autocomplete = new Map<
     string,
     ((
-      current: import("@earendil-works/pi-tui").AutocompleteProvider,
-    ) => import("@earendil-works/pi-tui").AutocompleteProvider)[]
+      current: import("./ui/index.js").AutocompleteProvider,
+    ) => import("./ui/index.js").AutocompleteProvider)[]
   >();
   private readonly baseAutocomplete;
   private editorOwner: string | undefined;

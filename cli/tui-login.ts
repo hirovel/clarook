@@ -1,5 +1,12 @@
 // 登录对话框与列表选择器:没有 key 也能进界面,在界面里选供应商、贴 key、验证、选模型。
 // 两个组件都不画框线;↑↓ 选,Enter 定,Esc 退。key 输入遮罩,只露尾四位,从不上屏、不进日志。
+
+import type { ModelConfig } from "../src/config.js";
+import { errorMessage } from "../src/providers/errors.js";
+import type { ProviderSummary } from "./model-settings.js";
+import { describeInferred, type Inferred } from "./registry.js";
+import { c, G, selectedText } from "./theme.js";
+import { cleanPasteText, printableInput } from "./tui-format.js";
 import {
   type Component,
   Key,
@@ -7,13 +14,7 @@ import {
   truncateToWidth,
   visibleWidth,
   wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
-import type { ModelConfig } from "../src/config.js";
-import { errorMessage } from "../src/providers/errors.js";
-import type { ProviderSummary } from "./model-settings.js";
-import { describeInferred, type Inferred } from "./registry.js";
-import { c, G, selectedText } from "./theme.js";
-import { cleanPasteText, printableInput } from "./tui-format.js";
+} from "./ui/index.js";
 
 export type PickRow = {
   label: string;

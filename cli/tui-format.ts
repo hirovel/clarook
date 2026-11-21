@@ -1,9 +1,9 @@
 // 屏幕文本的小工具:工具参数的人读形态、edit/write 的改动详情、任务简报、百分比。渲染、审批提示、编辑命令共用。
 import { isAbsolute } from "node:path";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { fileUrl, osc8 } from "./terminal-extras.js";
 import { c } from "./theme.js";
 import { diffLines, hunks } from "./tools/diff.js";
+import { stripTerminalSequences } from "./ui/index.js";
 
 /** 单行设置输入保留粘贴正文,过滤终端标记和控制字符。 */
 export function printableInput(data: string): string {

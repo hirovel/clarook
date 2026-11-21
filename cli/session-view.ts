@@ -1,14 +1,5 @@
 // 延续组装工作台的行式布局:来源、值和操作分开,长列表不挤走底部动作。
 
-import {
-  type Component,
-  Editor,
-  Key,
-  matchesKey,
-  truncateToWidth,
-  visibleWidth,
-  wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
 import { errorMessage } from "../src/providers/errors.js";
 import { pendingUserShells, unresolvedCalls } from "../src/recovery.js";
 import {
@@ -25,6 +16,15 @@ import { c, editorTheme, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { cleanPasteText, printableInput } from "./tui-format.js";
 import { ListPicker } from "./tui-login.js";
+import {
+  type Component,
+  Editor,
+  Key,
+  matchesKey,
+  truncateToWidth,
+  visibleWidth,
+  wrapTextWithAnsi,
+} from "./ui/index.js";
 
 export type ExitState = {
   phase: "stopping" | "cleanup";

@@ -2,14 +2,6 @@
 // 审批槽的三种形态与审批提示组件也在这里:它是唯一需要界面参与的槽。
 
 import {
-  type Component,
-  Key,
-  matchesKey,
-  truncateToWidth,
-  visibleWidth,
-  wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
-import {
   type ApprovalConfig,
   type ApproveDecision,
   DEFAULT_APPROVAL,
@@ -44,6 +36,14 @@ import type { TuiAppDeps } from "./tui-app.js";
 import type { ApprovalState, TuiContext } from "./tui-context.js";
 import { formatArgs, printableInput, toolCallDetail } from "./tui-format.js";
 import { TextEditor } from "./tui-text-editor.js";
+import {
+  type Component,
+  Key,
+  matchesKey,
+  truncateToWidth,
+  visibleWidth,
+  wrapTextWithAnsi,
+} from "./ui/index.js";
 
 // ---------- 审批 ----------
 

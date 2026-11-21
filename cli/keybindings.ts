@@ -7,7 +7,7 @@ import {
   type KeyId,
   setKeybindings,
   TUI_KEYBINDINGS,
-} from "@earendil-works/pi-tui";
+} from "./ui/index.js";
 
 export const APP_KEYBINDINGS = {
   "app.interrupt": {
@@ -52,10 +52,7 @@ export const APP_KEYBINDINGS = {
 } as const satisfies KeybindingDefinitions;
 
 export type AppAction = keyof typeof APP_KEYBINDINGS;
-type AppBindings = { [K in AppAction]: true };
-declare module "@earendil-works/pi-tui" {
-  interface Keybindings extends AppBindings {}
-}
+export type AppBindings = { [K in AppAction]: true };
 
 /** 两者都停用后,运行中的会话只能从外部杀掉。 */
 const REQUIRED: readonly AppAction[] = ["app.quit", "app.interrupt"];

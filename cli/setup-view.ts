@@ -1,13 +1,5 @@
 // 组装工作台:有限高度的导航、说明和编辑状态。不执行 Agent 策略,所有写入都走设置控制器。
-import {
-  type Component,
-  Key,
-  matchesKey,
-  sliceByColumn,
-  truncateToWidth,
-  visibleWidth,
-  wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
+
 import {
   CHECKPOINT_PROMPTS,
   COMPACTION_REFERENCES,
@@ -48,6 +40,15 @@ import {
   setupRead,
   sourceOf,
 } from "./tui-settings.js";
+import {
+  type Component,
+  Key,
+  matchesKey,
+  sliceByColumn,
+  truncateToWidth,
+  visibleWidth,
+  wrapTextWithAnsi,
+} from "./ui/index.js";
 
 type Choice = { label: string; value: unknown; note?: string };
 type BrowsingMode =

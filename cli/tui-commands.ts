@@ -5,7 +5,6 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { Key, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
 import { Marked } from "marked";
 import type { DeliverAs } from "../src/agent.js";
 import { formatCacheWarmingStatus } from "../src/cache-warming.js";
@@ -88,6 +87,7 @@ import { enterShell, runUserShell, shellDraft, shellHelp } from "./tui-shell.js"
 import { slotCommand, slotsList } from "./tui-slots.js";
 import { openShortcutHelp } from "./tui-status.js";
 import { TextEditor } from "./tui-text-editor.js";
+import { Key, matchesKey, truncateToWidth } from "./ui/index.js";
 import { installedVersion, UPDATE_COMMAND } from "./update-check.js";
 
 // ---------- 提交 ----------

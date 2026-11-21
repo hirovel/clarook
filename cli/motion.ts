@@ -1,7 +1,8 @@
 // 动效:全部是时间的纯函数,不存帧计数。丢帧只会少画几次,动作的速度和位置不变。
 // 一套规则:明暗只在同一色相内变化,不闪烁、不旋转、不换字符;每种工作状态有自己的节奏。
-import { sliceByColumn, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+
 import { currentTheme, mix, paintRgb } from "./theme.js";
+import { sliceByColumn, stripTerminalSequences, visibleWidth } from "./ui/index.js";
 
 const easeInOut = (t: number): number => (1 - Math.cos(Math.PI * Math.min(1, Math.max(0, t)))) / 2;
 const easeOut = (t: number): number => 1 - (1 - Math.min(1, Math.max(0, t))) ** 3;

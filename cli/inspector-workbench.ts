@@ -3,7 +3,6 @@
 // 上次请求相同前缀到哪一条,就在那条下面画一条线,改动发生在线上方时线上移变金。
 // 全部是纯函数:输入是事件、上次发出的消息、工具定义;没有自己的状态,每次事件到达重画一遍。
 
-import { truncateToWidth } from "@earendil-works/pi-tui";
 import {
   type ContextSize,
   contextSize,
@@ -34,6 +33,7 @@ import { keyLabel } from "./keybindings.js";
 import { SECTION_LABELS } from "./prompt.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
+import { truncateToWidth } from "./ui/index.js";
 
 export type WorkbenchRow =
   | { kind: "system"; row: CompositionRow; tok: number; sections: string[]; edited: boolean }

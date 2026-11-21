@@ -1,7 +1,8 @@
 // 不可信扩展组件的错误与终端协议在一个出口处理。组件仍与宿主同进程,这不是沙箱。
-import { CURSOR_MARKER, truncateToWidth } from "@earendil-works/pi-tui";
+
 import type { ExtensionComponent } from "./extension-ui-types.js";
 import { plainDisplayText } from "./tui-format.js";
+import { CURSOR_MARKER, truncateToWidth } from "./ui/index.js";
 
 export function componentLine(line: string, cursor = false): string {
   const marker = cursor ? CURSOR_MARKER : "";

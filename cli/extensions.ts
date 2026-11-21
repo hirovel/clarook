@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
-import type { KeyId } from "@earendil-works/pi-tui";
 import type { CacheWarmingDecisionHandler } from "./cache-warming.js";
 import { type ExtensionUI, noUI } from "./extension-ui-types.js";
+import type { KeyId } from "./ui/index.js";
 
 export type { ExtensionUI } from "./extension-ui-types.js";
 

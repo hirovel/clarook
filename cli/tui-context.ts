@@ -1,14 +1,7 @@
 // TUI 的共享状态(重构块 2):createTuiApp 组装一个显式的 ctx,拆出去的模块都是接 ctx 的函数。
 // 状态按关心的事分组:model(当前模型)、view(屏幕显示状态)、req(请求层记录)、approval(审批)、
 // slots(策略槽)、children(子 agent)、inspector(检视器)。函数字段是组装处提供的少数动作。
-import type {
-  Component,
-  Container,
-  OverlayHandle,
-  ScrollView,
-  Text,
-  TUI,
-} from "@earendil-works/pi-tui";
+
 import type { Agent } from "../src/agent.js";
 import type { ApprovalConfig } from "../src/approval.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
@@ -34,6 +27,7 @@ import type { Block } from "./tui-block.js";
 import type { ChildView, ReplyMarkdown } from "./tui-render.js";
 import type { ApprovalPrompt } from "./tui-slots.js";
 import type { RuntimeStatus } from "./tui-status.js";
+import type { Component, Container, OverlayHandle, ScrollView, Text, TUI } from "./ui/index.js";
 
 /** 折叠时保留的工具结果行数的缺省;配置 foldLines 可改。 */
 export const FOLD_HEAD = 5;

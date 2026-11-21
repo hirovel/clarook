@@ -1,7 +1,8 @@
 // 状态栏的可选内容与四种排版共用一份登记表。这里仅处理显示，不保存运行状态。
-import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+
 import { STATUS_WIDGETS, type StatusStyle, type StatusWidget } from "../src/status-bar.js";
 import { c } from "./theme.js";
+import { visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
 
 /** 宽度不足时换行;固定窗口高度不足时列出省略项,不修改小组件选择。 */
 export function renderStatusLayout(

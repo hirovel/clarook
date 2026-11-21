@@ -1,15 +1,10 @@
 // 任务面板只读运行所有者与原日志;浏览不投递报告、不恢复任务、不调用模型。
-import {
-  type Component,
-  Key,
-  matchesKey,
-  truncateToWidth,
-  wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
+
 import { isActiveTask, type TaskRun } from "../src/subagent.js";
 import { c, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { plainDisplayText } from "./tui-format.js";
+import { type Component, Key, matchesKey, truncateToWidth, wrapTextWithAnsi } from "./ui/index.js";
 
 export function taskStatus(ctx: TuiContext, run: TaskRun): string {
   if (isActiveTask(run) && ctx.approval.origin === run.id) return "Waiting for approval";

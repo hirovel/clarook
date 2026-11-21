@@ -1,7 +1,8 @@
 // 稳定编辑器Interface保存宿主接线,自定义编辑器只替换编辑行为。
-import type { AutocompleteProvider, Editor, EditorComponent } from "@earendil-works/pi-tui";
+
 import { GuardedComponent, isExtensionComponent } from "./extension-component.js";
 import type { EditorFactory, ExtensionView } from "./extension-ui-types.js";
+import type { AutocompleteProvider, Editor, EditorComponent } from "./ui/index.js";
 
 export class ExtensionEditor implements EditorComponent {
   private current: EditorComponent & { dispose?(): void };
