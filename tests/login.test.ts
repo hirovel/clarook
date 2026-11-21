@@ -1,11 +1,11 @@
 // 登录对话框:没有 key 也进界面,选供应商、贴 key(遮罩)、验证、选模型;/login 与 /model 的列表选择。
 
-import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { noProviderChoice } from "../cli/bootstrap.js";
 import type { ModelSettings, ProviderSummary } from "../cli/model-settings.js";
 import { createTuiApp, type TuiApp } from "../cli/tui-app.js";
 import { type LoginDeps, LoginDialog } from "../cli/tui-login.js";
+import { visibleWidth } from "../cli/ui/index.js";
 import { EventLog } from "../src/log.js";
 import type { Provider } from "../src/provider.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";

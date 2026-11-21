@@ -158,6 +158,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- The `PI_IMAGE_PROTOCOL`, `PI_HYPERLINKS` and `PI_TRUE_COLOR` environment variables are no longer read; use the `inlineImages` setting for the image protocol.
+- Formulas in replies are drawn by a new renderer: minus signs and primes use math characters, and matrix columns are separated by spaces.
 - Theme roles are named by purpose and are all foreground colors: `text`, `muted`, `subtle`, `accent`, `accentDim`, `brand`, `danger`, `notice`, `success`. The old names (`ink`, `soft`, `faint`, `zhu`, `jin`, `green`, `seal`) and the background roles are rejected.
 - The theme names `dark`, `light` and `auto` are gone. Set `theme` to `eagle` or `raven`; both follow a dark or light terminal by themselves.
 - Clarook paints no backgrounds: diff lines and inline code are distinguished by foreground color, and body text uses the terminal's own foreground in the built-in themes.

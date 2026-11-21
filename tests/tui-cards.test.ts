@@ -2,7 +2,6 @@
 // 少见事件与流式思考、变化说明与缓存说明、文本小工具。
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { setCapabilityOverrides, Text } from "@earendil-works/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cacheNote, changeNote, firstRunLines, messageMarks, thinkingLines } from "../cli/cards.js";
@@ -11,6 +10,7 @@ import type { ModelSettings } from "../cli/model-settings.js";
 import type { ToolRenderer } from "../cli/tool-renderers.js";
 import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
 import { brief, formatArgs, toolCallDetail } from "../cli/tui-format.js";
+import { setCapabilityOverrides, Text } from "../cli/ui/index.js";
 import { createCodemode } from "../src/codemode.js";
 import { toolDefinitionTokens } from "../src/context.js";
 import { type AgentEvent, now } from "../src/events.js";

@@ -3,13 +3,13 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { systemPromptFor } from "../cli/bootstrap.js";
 import { RequestInspector } from "../cli/inspector.js";
 import { coveredLines, workbench, workbenchLine } from "../cli/inspector-workbench.js";
 import { createTuiApp } from "../cli/tui-app.js";
+import { visibleWidth } from "../cli/ui/index.js";
 import { changeContext } from "../src/context-edit.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";

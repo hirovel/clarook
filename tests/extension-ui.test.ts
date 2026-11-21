@@ -2,7 +2,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { Editor, Text } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import {
   type ExtensionContext,
@@ -10,6 +9,7 @@ import {
   loadExtensions,
 } from "../cli/extensions.js";
 import { createTuiApp, type TuiAppDeps } from "../cli/tui-app.js";
+import { Editor, Text } from "../cli/ui/index.js";
 import { EventLog } from "../src/log.js";
 import type { Message } from "../src/messages.js";
 import { testImage } from "./helpers/image.js";

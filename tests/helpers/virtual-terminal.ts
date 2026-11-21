@@ -1,7 +1,8 @@
-// 虚拟终端:实现 pi-tui 的 Terminal 接口,把输出喂进 xterm 无头模拟器,还原成屏幕文本。
+// 虚拟终端:实现界面底座的 Terminal 接口,把输出喂进 xterm 无头模拟器,还原成屏幕文本。
 // 让 TUI 的整条渲染管线(组件 → 差分渲染 → ANSI → 终端状态)在没有 TTY 的环境里可验证。
-import type { Terminal as PiTerminal } from "@earendil-works/pi-tui";
+
 import * as headless from "@xterm/headless";
+import type { Terminal as PiTerminal } from "../../cli/ui/index.js";
 
 // 该包是 CJS/UMD 发行,ESM 下具名导出可能挂在 default 上,两种形态都接住。
 const XTerm: typeof headless.Terminal = (
