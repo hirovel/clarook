@@ -30,6 +30,7 @@ import {
   responseError,
   rewrittenRequest,
 } from "./http.js";
+import { ResponsesSocket, SocketTransportError } from "./responses-socket.js";
 import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
 import { readTextBody, streamError } from "./sse.js";
 import { withStreamAttempt } from "./stream.js";
@@ -484,7 +485,39 @@ export type OpenAIResponsesOptions = {
   extraBody?: Record<string, unknown>;
   extraHeaders?: Record<string, string>;
   stallTimeoutMs?: number;
+  /**
+   * sse:每次请求一条 HTTP 连接(缺省)。websocket:复用一条 WebSocket 连接,每次仍发完整输入。
+   * websocket-cached:在同一条连接上用 previous_response_id 续接,只发新增的输入项。
+   * auto:同 websocket-cached,握手或首个事件之前失败时改走 sse 并保持。
+   */
+  transport?: ResponsesTransport;
+  /** WebSocket 握手超时毫秒数,缺省 15000;0 = 不限。 */
+  websocketConnectTimeoutMs?: number;
 };
+
+export type ResponsesTransport = "sse" | "websocket" | "websocket-cached" | "auto";
+
+/** 连接内续接的依据:上一次发出的完整请求、它的响应 id、该回答再投影成的输入项。 */
+type Continuation = { rest: string; input: unknown[]; responseId: string; items: unknown[] };
+
+/** 请求体除输入与续接字段之外的部分;两次请求在这部分相同才可以续接。 */
+function requestRest(request: Record<string, unknown>): string {
+  const { input: _input, previous_response_id: _previous, ...rest } = request;
+  return JSON.stringify(rest);
+}
+
+/** 新输入以"上次输入加上次回答"为前缀时,返回新增的那一段;否则 undefined。 */
+export function continuationDelta(
+  request: Record<string, unknown>,
+  previous: Continuation,
+): unknown[] | undefined {
+  if (requestRest(request) !== previous.rest || !Array.isArray(request.input)) return undefined;
+  const baseline = [...previous.input, ...previous.items];
+  if (request.input.length < baseline.length) return undefined;
+  for (let index = 0; index < baseline.length; index++)
+    if (JSON.stringify(request.input[index]) !== JSON.stringify(baseline[index])) return undefined;
+  return request.input.slice(baseline.length);
+}
 
 export const OPENAI_RESPONSES_FIELDS: FieldTable = {
   protocol: "openai-responses",
@@ -624,6 +657,18 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
     }
     return request;
   };
+  const transport = opts.transport ?? "sse";
+  const socket =
+    transport === "sse"
+      ? undefined
+      : new ResponsesSocket(
+          `${baseUrl.replace(/^http/, "ws")}/responses`,
+          opts.websocketConnectTimeoutMs ?? 15_000,
+        );
+  const continues = transport === "websocket-cached" || transport === "auto";
+  /** auto 回落之后,这个适配器实例不再尝试 WebSocket。 */
+  let sseOnly = false;
+  let continuation: Continuation | undefined;
   return {
     model: opts.model,
     nativeSource: Object.freeze(source),
@@ -729,22 +774,116 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
       return withRetry(
         () =>
           withStreamAttempt(onStream, signal, async (emit) => {
-            const acc = newResponsesAcc();
-            const stream = postEvents(`${baseUrl}/responses`, {
-              headers,
-              body,
-              signal,
-              record,
-              onRequest,
-              onRaw,
-              stallTimeoutMs: opts.stallTimeoutMs,
-              rewrite,
-              onResponse,
-            });
+            let acc = newResponsesAcc();
+            const overHttp = () =>
+              postEvents(`${baseUrl}/responses`, {
+                headers,
+                body,
+                signal,
+                record,
+                onRequest,
+                onRaw,
+                stallTimeoutMs: opts.stallTimeoutMs,
+                rewrite,
+                onResponse,
+              });
+            // 摘要与带原生窗口的请求不是会话的下一步,不参与续接。
+            const chained = continues && !purpose && !input.native;
+            let allowDelta = true;
+            let reconnected = false;
+            let sentFull: Record<string, unknown> | undefined;
+            const overSocket = (connection: ResponsesSocket) => {
+              let inner: ReturnType<ResponsesSocket["request"]> | undefined;
+              const state = { delta: false, saved: () => inner?.saved() ?? Promise.resolve() };
+              async function* events(): AsyncGenerator<unknown> {
+                const sent = await rewrittenRequest(
+                  `${baseUrl}/responses`,
+                  headers,
+                  body,
+                  rewrite,
+                  signal,
+                );
+                // stream 在 WebSocket 上是隐含的,background 不受支持;两者都不发。
+                const {
+                  stream: _stream,
+                  background: _background,
+                  ...full
+                } = JSON.parse(sent.body) as Record<string, unknown>;
+                sentFull = full;
+                // 续接只在同一条连接上有效:连接换过,服务端的缓存就没有了。
+                const delta =
+                  chained && allowDelta && continuation && connection.reusable
+                    ? continuationDelta(full, continuation)
+                    : undefined;
+                if (!delta) continuation = undefined;
+                state.delta = delta !== undefined;
+                const payload = JSON.stringify({
+                  type: "response.create",
+                  ...full,
+                  ...(delta &&
+                    continuation && {
+                      previous_response_id: continuation.responseId,
+                      input: delta,
+                    }),
+                });
+                // 续接依据只用一次:这次成功后重新记下,失败则下一次发完整输入。
+                continuation = undefined;
+                onRequest?.(payload);
+                inner = connection.request(sent.headers, payload, {
+                  signal,
+                  stallTimeoutMs: opts.stallTimeoutMs,
+                  onRaw,
+                  record,
+                });
+                yield* inner.events;
+              }
+              return { events: events(), saved: state.saved, state };
+            };
+            let stream: { events: AsyncGenerator<unknown>; saved(): Promise<void> } = overHttp();
             let turn: AssistantTurn;
             try {
-              for await (const ev of stream.events) {
-                feedResponsesEvent(acc, ev as ResponsesEvent, emit);
+              for (;;) {
+                acc = newResponsesAcc();
+                const viaSocket = socket && !sseOnly ? overSocket(socket) : undefined;
+                stream = viaSocket ?? overHttp();
+                let again = false;
+                try {
+                  for await (const ev of stream.events) {
+                    const failed =
+                      viaSocket && acc.items.size === 0 && (ev as ResponsesEvent).type === "error"
+                        ? ((ev as { error?: { code?: unknown } }).error?.code ?? undefined)
+                        : undefined;
+                    // 连接内缓存没有上一次响应:改发完整输入。连接到了时限:换一条重发。各只一次。
+                    if (failed === "previous_response_not_found" && viaSocket?.state.delta) {
+                      allowDelta = false;
+                      again = true;
+                      break;
+                    }
+                    if (failed === "websocket_connection_limit_reached" && !reconnected) {
+                      reconnected = true;
+                      again = true;
+                      break;
+                    }
+                    feedResponsesEvent(acc, ev as ResponsesEvent, emit);
+                  }
+                } catch (err) {
+                  // auto 只在服务端开始应答之前回落;开始之后的失败不能悄悄换传输重来。
+                  if (
+                    viaSocket &&
+                    transport === "auto" &&
+                    err instanceof SocketTransportError &&
+                    err.beforeEvents &&
+                    !signal?.aborted
+                  ) {
+                    sseOnly = true;
+                    continuation = undefined;
+                    again = true;
+                  } else throw err;
+                }
+                if (!again) break;
+                continuation = undefined;
+                socket?.drop();
+                await stream.saved();
               }
               if (acc.error) {
                 throw new ProviderError(`provider stream error: ${acc.error}`, {
@@ -779,6 +918,34 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
             // 录制和最后一次展示回调都可能取消;交付前再判定,正常完成不重复解析。
             if (signal?.aborted && turn.stopReason !== "aborted")
               turn = finishResponsesAcc(acc, true, opts.model);
+            // 这次回答按同一投影函数转成输入项:下一次请求以它为前缀时才续接。
+            const responseId = acc.extras.id;
+            continuation =
+              chained &&
+              socket &&
+              !sseOnly &&
+              sentFull &&
+              Array.isArray(sentFull.input) &&
+              typeof responseId === "string" &&
+              turn.stopReason !== "aborted" &&
+              turn.stopReason !== "length"
+                ? {
+                    rest: requestRest(sentFull),
+                    input: sentFull.input,
+                    responseId,
+                    items: toResponsesInput(
+                      [
+                        {
+                          role: "assistant",
+                          content: turn.text,
+                          toolCalls: turn.toolCalls,
+                          ...(turn.opaque !== undefined && { opaque: turn.opaque }),
+                        },
+                      ],
+                      { model: opts.model },
+                    ).input,
+                  }
+                : undefined;
             return turn;
           }),
         mergeRetry(opts.retry, { signal, onRetry, maxRetries }),

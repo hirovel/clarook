@@ -61,6 +61,10 @@ export type ProviderConfig = {
   protocol: "openai" | "openai-responses" | "anthropic";
   /** openai-responses:推理摘要档位,缺省 auto;none 不要摘要。 */
   reasoningSummary?: "auto" | "concise" | "detailed" | "none";
+  /** openai-responses:传输方式,缺省 sse。websocket 复用连接;websocket-cached 与 auto 另在连接内续接,auto 失败时回落到 sse。 */
+  transport?: "sse" | "websocket" | "websocket-cached" | "auto";
+  /** openai-responses:WebSocket 握手超时毫秒数,缺省 15000;0 = 不限。 */
+  websocketConnectTimeoutMs?: number;
   baseUrl: string;
   /** 直接写在配置里的 key:演示与脚本用;正常用法是 /login 写进凭据文件,或 apiKeyEnv。 */
   apiKey?: string;
@@ -688,6 +692,10 @@ export function createProvider(r: Resolved, apiKey: string): Provider {
       baseUrl: r.provider.baseUrl,
       ...shared,
       ...(r.provider.reasoningSummary && { reasoningSummary: r.provider.reasoningSummary }),
+      ...(r.provider.transport && { transport: r.provider.transport }),
+      ...(r.provider.websocketConnectTimeoutMs !== undefined && {
+        websocketConnectTimeoutMs: r.provider.websocketConnectTimeoutMs,
+      }),
     });
   }
   return openaiCompat({

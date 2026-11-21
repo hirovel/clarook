@@ -37,6 +37,7 @@ import {
 } from "../src/providers/openai-responses.js";
 import { defineTool } from "../src/tools.js";
 import { testDirectory } from "./helpers/setup.js";
+import { wsServer } from "./helpers/ws-server.js";
 
 describe("Responses 流式累积", () => {
   it("推理项摘要 + 密文、文本与拒绝、函数调用按 output_index 归位;done 项全量覆盖增量", () => {
@@ -608,6 +609,163 @@ describe("Responses 假服务器全链路", () => {
 });
 
 describe("Responses 独立原生压缩", () => {
+  it("WebSocket 传输:复用连接并在连接内续接,只发新增项;改写过的历史、找不到上一响应、握手失败与取消各有去处", async () => {
+    type Create = Record<string, unknown> & { input: { role?: string; type?: string }[] };
+    const creates: Create[] = [];
+    let notFoundOnce = false;
+    let hold = false;
+    let rejectHandshake = false;
+    let handshakes = 0;
+    let httpRequests = 0;
+    const answer = (n: number) => [
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: { type: "message", id: `m${n}` },
+      },
+      { type: "response.output_text.delta", output_index: 0, delta: `A${n}` },
+      {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: { type: "message", id: `m${n}`, content: [{ type: "output_text", text: `A${n}` }] },
+      },
+      {
+        type: "response.completed",
+        response: {
+          id: `resp_${n}`,
+          status: "completed",
+          usage: { input_tokens: 5, output_tokens: 1 },
+        },
+      },
+    ];
+    const server = await wsServer(
+      (socket, message) => {
+        creates.push(message as Create);
+        if (notFoundOnce && message.previous_response_id) {
+          notFoundOnce = false;
+          socket.send({
+            type: "error",
+            status: 400,
+            error: {
+              type: "invalid_request_error",
+              code: "previous_response_not_found",
+              message: "gone",
+            },
+          });
+          return;
+        }
+        const events = answer(creates.length);
+        // hold:只发前两个事件,留着等取消。
+        for (const event of hold ? events.slice(0, 2) : events) socket.send(event);
+      },
+      {
+        reject: () => {
+          handshakes += 1;
+          return rejectHandshake;
+        },
+        onHttp: (_req, res) => {
+          httpRequests += 1;
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          for (const event of answer(100 + httpRequests))
+            res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+          res.end();
+        },
+      },
+    );
+    const system = { role: "system" as const, content: "sys" };
+    const user = (content: string) => ({ role: "user" as const, content });
+    const said = (content: string) => ({ role: "assistant" as const, content, toolCalls: [] });
+    try {
+      const cached = openaiResponses({
+        baseUrl: server.url,
+        apiKey: "fixture-key",
+        model: "gpt-fixture",
+        transport: "websocket-cached",
+      });
+      const deltas: string[] = [];
+      const first = await cached.complete({ messages: [system, user("one")] }, [], {
+        onStream: (update) => {
+          if (update.type === "text/delta") deltas.push(update.delta);
+        },
+      });
+      expect(first).toMatchObject({ text: "A1", stopReason: "end", usage: { inputTokens: 5 } });
+      expect(deltas).toEqual(["A1"]);
+      expect(server.connections[0]?.headers.authorization).toBe("Bearer fixture-key");
+      expect(creates[0]).toMatchObject({
+        type: "response.create",
+        model: "gpt-fixture",
+        store: false,
+      });
+      expect(creates[0]).not.toHaveProperty("stream");
+      expect(creates[0]).not.toHaveProperty("previous_response_id");
+      expect(creates[0]?.input).toHaveLength(1);
+
+      // 历史是上次输入加上次回答的延伸:同一条连接,只发新增的一项。
+      const history = [system, user("one"), said("A1"), user("two")];
+      await cached.complete({ messages: history }, []);
+      expect(server.connections).toHaveLength(1);
+      expect(creates[1]).toMatchObject({ previous_response_id: "resp_1" });
+      expect(creates[1]?.input).toEqual([expect.objectContaining({ role: "user" })]);
+
+      // 上一条回答被改写过:服务端缓存的不是日志里的内容,发完整输入。
+      await cached.complete({ messages: [...history, said("A2 edited"), user("three")] }, []);
+      expect(creates[2]).not.toHaveProperty("previous_response_id");
+      expect(creates[2]?.input).toHaveLength(5);
+
+      // 服务端说找不到上一次响应:用完整输入重发一次,调用者只看到成功。
+      notFoundOnce = true;
+      const recovered = await cached.complete(
+        { messages: [...history, said("A2 edited"), user("three"), said("A3"), user("four")] },
+        [],
+      );
+      expect(recovered.text).toBe("A5");
+      expect(creates[3]).toMatchObject({ previous_response_id: "resp_3" });
+      expect(creates[4]).not.toHaveProperty("previous_response_id");
+      expect(creates[4]?.input).toHaveLength(7);
+
+      // 取消:保留已收到的文字,关闭连接;下一次请求重新握手并发完整输入。
+      hold = true;
+      const abort = new AbortController();
+      const cancelled = cached.complete({ messages: [system, user("stop me")] }, [], {
+        signal: abort.signal,
+        onStream: (update) => {
+          if (update.type === "text/delta") abort.abort();
+        },
+      });
+      await expect(cancelled).resolves.toMatchObject({ text: "A6", stopReason: "aborted" });
+      hold = false;
+      const before = server.connections.length;
+      await cached.complete({ messages: [system, user("stop me"), said("A6"), user("again")] }, []);
+      expect(server.connections.length).toBe(before + 1);
+      expect(creates.at(-1)).not.toHaveProperty("previous_response_id");
+
+      // 握手被拒:显式 websocket 报可重试的错误;auto 改走 SSE,之后不再尝试握手。
+      rejectHandshake = true;
+      const strict = openaiResponses({
+        baseUrl: server.url,
+        apiKey: "k",
+        model: "gpt-fixture",
+        transport: "websocket",
+      });
+      await expect(
+        strict.complete({ messages: [system, user("x")] }, [], { maxRetries: 0 }),
+      ).rejects.toMatchObject({ name: "SocketTransportError", retryable: true });
+      const auto = openaiResponses({
+        baseUrl: server.url,
+        apiKey: "k",
+        model: "gpt-fixture",
+        transport: "auto",
+      });
+      const attempts = handshakes;
+      expect((await auto.complete({ messages: [system, user("x")] }, [])).text).toBe("A101");
+      expect(handshakes).toBe(attempts + 1);
+      expect((await auto.complete({ messages: [system, user("y")] }, [])).text).toBe("A102");
+      expect(handshakes).toBe(attempts + 1);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("实际HTTP保留完整窗口及录制,同源续做与再压缩只追加新tail,异源在发送前拒绝", async () => {
     const output = [
       { type: "message", role: "user", id: "kept", content: "original", extra: { keep: true } },

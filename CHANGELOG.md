@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- `openai-responses` providers accept `transport`: `websocket` reuses one connection, `websocket-cached` also sends only new input items by continuing from the previous response, and `auto` falls back to HTTP streaming. Default `sse`.
 - Cache warming: with `cacheWarming` set to `streaming` or `idle`, Clarook refreshes the provider prompt cache before it expires when the expected saving is at least $0.05. Off by default; needs `cacheTtlSeconds` on the model. Extensions can override decisions with `onCacheWarmingDecision`.
 - `clarook update` updates Clarook itself to the latest stable release with a pinned version, or declared packages with `--packages`, a source, or `--all`; `selfUpdateCommand` in the config replaces the npm command for other package managers.
 - Inline images: tool-result and user-message images are drawn in the transcript on terminals with the Kitty or iTerm2 image protocol; `inlineImages` and `imageWidthCells` control it.

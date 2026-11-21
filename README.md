@@ -411,6 +411,16 @@ Existing resources keep their current precedence. Extensions fill missing names 
 
 A new session may complete its unedited Skills section once, using an ordinary context-edit record and without rereading other instructions. The first model request sees the completed system. Edited systems, restored sessions and `/reload` keep their saved instructions; new resources remain available through slash commands and inspection. Tool-loading mode refreshes the actual skill tool, preserving current description edits. Child tasks keep their dispatch-time catalogue and original permissions instead of running another discovery callback.
 
+### Use a WebSocket connection for Responses
+
+Providers with `"protocol": "openai-responses"` send each request over a new HTTP connection by default. Set `transport` on the provider to keep one WebSocket connection open instead:
+
+- `websocket` reuses the connection and still sends the full history each time.
+- `websocket-cached` also continues from the previous response on that connection, so a request carries only the new input items. Clarook does this only when the history is exactly the previous request plus the previous answer; after you edit, drop or compact context it sends the full history again. If the server no longer has the previous response, the request is repeated once with the full history.
+- `auto` behaves like `websocket-cached` and switches to HTTP streaming for the rest of the session if the connection cannot be opened or fails before the first event.
+
+A connection is replaced after 55 minutes and closed after 5 idle minutes. `websocketConnectTimeoutMs` (default 15000) limits the handshake. Streaming, usage, request rewriting by extensions and wire recording work the same on both transports. The connection address is the provider's `baseUrl` with the `ws` scheme plus `/responses`; this has been verified against a local test server only, so the default stays `sse`.
+
 ### Keep the prompt cache warm
 
 Provider prompt caches expire after a few minutes. When a tool call runs longer than that, or you pause to read, the next request pays full input price again. With `cacheWarming` on, Clarook repeats the last request with a one-token output limit shortly before the cache entry expires, so the entry stays alive.
