@@ -514,6 +514,9 @@ describe("开关登记表", () => {
     const layers = { defaults: { foldSteps: 5 }, preset: { foldSteps: 7 }, presetName: "long" };
     expect(settingSource(def, 7, layers)).toBe("preset long");
     expect(settingSource(def, 5, layers)).toBe("config");
+    expect(settingSource(def, 6, { ...layers, project: { foldSteps: 6 } })).toBe(
+      "project settings",
+    );
     expect(settingSource(def, 3, {})).toBe("built-in");
     expect(settingSource(def, 9, layers)).toBe("flag");
   });

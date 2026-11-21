@@ -12,7 +12,12 @@
 // 选中项统一泥金加粗与 › 光标,不加反白或底带。说明与正文保留自己的明暗;操作提示放底部。
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import type { EditorTheme, MarkdownTheme, SelectListTheme } from "@earendil-works/pi-tui";
+import {
+  type EditorTheme,
+  type MarkdownTheme,
+  parseOsc11BackgroundColor,
+  type SelectListTheme,
+} from "@earendil-works/pi-tui";
 
 // FORCE_COLOR 强制开(离线预览/测试用);NO_COLOR 强制关;否则跟随是否为 TTY。
 const enabled = process.env.FORCE_COLOR
@@ -140,10 +145,56 @@ export function parseTheme(raw: unknown): ThemeColors {
   return merged as ThemeColors;
 }
 
-/** 终端没有可靠的统一报告方式;COLORFGBG 的底色序号为 7 或 15 时按浅色处理。 */
-function terminalAppearance(env: NodeJS.ProcessEnv): "dark" | "light" {
+/** 没有问到终端时的退路:COLORFGBG 的底色序号为 7 或 15 按浅色处理。 */
+function terminalAppearance(env: NodeJS.ProcessEnv): Appearance {
   const background = Number(env.COLORFGBG?.split(";").at(-1));
   return background === 7 || background === 15 ? "light" : "dark";
+}
+
+export type Appearance = "dark" | "light";
+type QueryInput = Pick<NodeJS.ReadStream, "on" | "off"> & {
+  isTTY?: boolean;
+  isRaw?: boolean;
+  setRawMode?(mode: boolean): unknown;
+  resume?(): unknown;
+  pause?(): unknown;
+};
+type QueryOutput = { isTTY?: boolean; write(text: string): unknown };
+
+/**
+ * 向终端问一次底色(OSC 11),按亮度判断深浅。在界面接管终端之前调用;
+ * 终端不答、不是终端或超时都返回 undefined,由调用者走退路。
+ */
+export function queryTerminalAppearance(
+  input: QueryInput = process.stdin,
+  output: QueryOutput = process.stdout,
+  timeoutMs = 100,
+): Promise<Appearance | undefined> {
+  if (!input.isTTY || !output.isTTY || !input.setRawMode) return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    const wasRaw = input.isRaw === true;
+    let buffer = "";
+    const finish = (value: Appearance | undefined) => {
+      clearTimeout(timer);
+      input.off("data", onData);
+      if (!wasRaw) input.setRawMode?.(false);
+      input.pause?.();
+      resolve(value);
+    };
+    const onData = (chunk: Buffer | string) => {
+      buffer += chunk.toString();
+      const color = parseOsc11BackgroundColor(buffer);
+      if (!color) return;
+      // 相对亮度按 0 到 255 的分量算;过半算浅色。
+      const luminance = (0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b) / 255;
+      finish(luminance > 0.5 ? "light" : "dark");
+    };
+    const timer = setTimeout(() => finish(undefined), timeoutMs);
+    input.setRawMode?.(true);
+    input.resume?.();
+    input.on("data", onData);
+    output.write("\x1b]11;?\x07");
+  });
 }
 
 /**
@@ -154,9 +205,11 @@ export function resolveTheme(
   name: string,
   sources: string | readonly string[],
   env: NodeJS.ProcessEnv = process.env,
+  /** 已经问到的终端深浅;auto 优先用它。 */
+  appearance?: Appearance,
 ): ThemeColors {
   if (name === "dark" || name === "light") return THEMES[name];
-  if (name === "auto") return THEMES[terminalAppearance(env)];
+  if (name === "auto") return THEMES[appearance ?? terminalAppearance(env)];
   const list = typeof sources === "string" ? [sources] : sources;
   const files = themeFiles(list);
   const file = files.get(name);

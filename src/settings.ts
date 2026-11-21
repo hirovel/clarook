@@ -1189,6 +1189,8 @@ export type SettingLayers = {
   /** --preset 指的预设与它的名字。 */
   preset?: Preset | undefined;
   presetName?: string | undefined;
+  /** 已受信项目的 .clarook/settings.json。 */
+  project?: Preset | undefined;
 };
 
 /**
@@ -1200,6 +1202,8 @@ export function settingSource(def: SettingDef, effective: unknown, layers: Setti
   const fromPreset = getSetting(layers.preset, def.key);
   if (fromPreset !== undefined && same(fromPreset, effective))
     return `preset ${layers.presetName ?? ""}`.trim();
+  const fromProject = getSetting(layers.project, def.key);
+  if (fromProject !== undefined && same(fromProject, effective)) return "project settings";
   const fromConfig = getSetting(layers.defaults, def.key);
   if (fromConfig !== undefined && same(fromConfig, effective)) return "config";
   if (same(def.builtin, effective)) return "built-in";

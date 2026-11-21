@@ -450,7 +450,7 @@ Clarook 通过 MCP 服务器的受保护资源元数据找到授权服务器；�
 
 ### 选择主题
 
-在 `/settings` 或配置里设置 `theme`：`dark`（默认）、`light`，或 `auto`。`auto` 读取终端的 `COLORFGBG`，读不到时用深色。改动在下次启动时生效；用 `/reload` 可以立即生效，它会用新色板重画整段对话。
+在 `/settings` 或配置里设置 `theme`：`dark`（默认）、`light`，或 `auto`。`auto` 在启动时向终端询问底色，按它选深色或浅色色板。终端 100 毫秒内没有回答时看 `COLORFGBG`，它也没有时用深色。改动在下次启动时生效；用 `/reload` 可以立即生效，它会用新色板重画整段对话。
 
 想用自己的配色，把文件存为 `~/.clarook/themes/名称.json`，再把 `theme` 设为该名称。以一个内置色板为底，用六位十六进制值覆盖想改的角色：
 
@@ -504,7 +504,7 @@ clarook llama download OWNER/REPO:Q4_K_M
 
 把内容存为 `~/.clarook/SYSTEM.md` 可以替换内置的系统提示词，存为 `~/.clarook/APPEND_SYSTEM.md` 则追加在后面。项目可以带自己的 `.clarook/SYSTEM.md` 和 `.clarook/APPEND_SYSTEM.md`。项目里的文件只在你于 TUI 里信任这个项目目录之后使用，和项目扩展、项目包是同一次审核。受信项目的文件取代你的同名文件，两者不合并。`--system-prompt` 和 `--append-system-prompt`，或配置里对应的默认值，优先于这两处。使用 `--extension-discovery user` 或 `off` 时，未受信项目的文件直接跳过，不询问。
 
-项目还可以带 `.clarook/settings.json`（一个和配置里 `defaults` 同形的对象）和 `.clarook/themes/` 目录，两者同属这一次目录审核。目录受信后，项目的设置盖过你的 `defaults`；预设和命令行参数仍然优先。项目主题可以按名字选用，同名时你自己的主题优先。`/settings` 屏不会把项目文件列为来源，所以某个值和你的配置不一样时，查看 `.clarook/settings.json`。项目层只对启动 Clarook 时所在的目录生效。
+项目还可以带 `.clarook/settings.json`（一个和配置里 `defaults` 同形的对象）和 `.clarook/themes/` 目录，两者同属这一次目录审核。目录受信后，项目的设置盖过你的 `defaults`；预设和命令行参数仍然优先。项目主题可以按名字选用，同名时你自己的主题优先。值来自这个文件时，`/settings` 屏把来源写成 `project settings`。项目层只对启动 Clarook 时所在的目录生效。
 
 ### 安装包
 

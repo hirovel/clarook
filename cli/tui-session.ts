@@ -25,7 +25,7 @@ import {
   sessionsDir,
   systemPromptFor,
 } from "./bootstrap.js";
-import type { ProjectExtensionReview } from "./extension-discovery.js";
+import { type ProjectExtensionReview, projectSettings } from "./extension-discovery.js";
 import type { LoadedExtensionModule } from "./extensions.js";
 import { applyKeybindings, resolveKeybindings } from "./keybindings.js";
 import { McpConnections } from "./mcp/connections.js";
@@ -289,7 +289,11 @@ export async function startTuiSession(options: {
           },
           settings: {
             ...(runtime?.settings ?? viewBoot.settings),
-            settingLayers: () => ({ defaults: viewBoot.config.defaults }),
+            // 项目层与 applyPreset 读的是同一个目录,来源说明才和实际生效的值对得上。
+            settingLayers: () => ({
+              defaults: viewBoot.config.defaults,
+              project: projectSettings(process.cwd()),
+            }),
           },
           startupSettings: {
             ...settingsFromArgs(args),
