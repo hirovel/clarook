@@ -31,6 +31,7 @@ import { applyKeybindings, resolveKeybindings } from "./keybindings.js";
 import { McpConnections } from "./mcp/connections.js";
 import type { ProjectMcpReview } from "./mcp/trust.js";
 import { type ModelChoice, prepareChoice } from "./model-settings.js";
+import { themeSources } from "./packages.js";
 import type { DirectoryIssue } from "./session-directory.js";
 import { SessionInputs } from "./session-inputs.js";
 import { prepareSessionRuntime } from "./session-runtime.js";
@@ -41,6 +42,7 @@ import {
   withCurrentDisplay,
 } from "./session-setup.js";
 import type { ExitState } from "./session-view.js";
+import { applyTheme, currentTheme, resolveTheme, type ThemeColors } from "./theme.js";
 import { createTuiApp, type TuiApp } from "./tui-app.js";
 import type { SessionTarget } from "./tui-context.js";
 import { plainDisplayText } from "./tui-format.js";
@@ -794,6 +796,22 @@ export async function startTuiSession(options: {
           old.view.flushInputs();
           const showView = prepareView(session, args, prepared.runtime, preparedBoot);
           for (const log of [...old.session.sessions.logs(), session.log]) log.recording?.flush();
+          // 重载会重画整段对话,所以色板可以在这里换:新界面从头用新色板画。名称或文件有错就保留原色板。
+          let previousTheme: ThemeColors | undefined;
+          if (reloading)
+            try {
+              // 显示类设置在重载时沿用当前会话的值;主题例外,取重新读入的配置与预设。
+              const { theme: _current, ...withoutTheme } = args;
+              const configured = preparedBoot.resolve(withoutTheme).theme;
+              const next = resolveTheme(
+                configured ?? args.theme ?? "dark",
+                themeSources(preparedBoot.config.packages),
+              );
+              previousTheme = currentTheme();
+              applyTheme(next);
+            } catch (error) {
+              old.view.note(`Theme not reloaded: ${errorMessage(error)}`);
+            }
           old.view.stop();
           let view: TuiApp | undefined;
           const previousBoot = boot;
@@ -805,6 +823,7 @@ export async function startTuiSession(options: {
             boot = preparedBoot;
           } catch (error) {
             view?.stop();
+            if (previousTheme) applyTheme(previousTheme);
             current = old;
             boot = previousBoot;
             old.view = prepareView(old.session, old.args, old.runtime, previousBoot)();

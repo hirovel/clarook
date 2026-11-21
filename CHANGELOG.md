@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Themes apply on `/reload`, and packages can carry themes in `themes/` or `clarook.themes`.
 - Chat models as classifiers: a model marked `"classifier": true` on an `openai` protocol provider is offered to scripts through `models.classify`, answered from next-token probabilities.
 - MCP OAuth: `/mcp login SERVER` and `clarook mcp login SERVER` sign in to HTTP MCP servers with discovery, dynamic client registration and PKCE; tokens are refreshed automatically and stored in `~/.clarook/mcp-auth.json`.
 - `openai-responses` providers accept `transport`: `websocket` reuses one connection, `websocket-cached` also sends only new input items by continuing from the previous response, and `auto` falls back to HTTP streaming. Default `sse`.

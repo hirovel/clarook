@@ -71,7 +71,7 @@ try {
     if (!declared.length && !project.length) console.log("No packages declared.");
     for (const { source, root, resources, scope } of packages)
       console.log(
-        `${source}${scope === "project" ? " (project)" : ""}\n  root: ${root}\n  extensions ${resources.extensions.length} · skills ${resources.skills.length} · prompts ${resources.prompts.length}`,
+        `${source}${scope === "project" ? " (project)" : ""}\n  root: ${root}\n  extensions ${resources.extensions.length} · skills ${resources.skills.length} · prompts ${resources.prompts.length} · themes ${resources.themes.length}`,
       );
     for (const { message } of diagnostics) console.log(message);
   } else if (command === "update" && rest.length <= 1) {

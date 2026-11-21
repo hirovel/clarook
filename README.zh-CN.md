@@ -448,7 +448,7 @@ Clarook 通过 MCP 服务器的受保护资源元数据找到授权服务器；�
 
 ### 选择主题
 
-在 `/settings` 或配置里设置 `theme`：`dark`（默认）、`light`，或 `auto`。`auto` 读取终端的 `COLORFGBG`，读不到时用深色。改动在下次启动时生效。
+在 `/settings` 或配置里设置 `theme`：`dark`（默认）、`light`，或 `auto`。`auto` 读取终端的 `COLORFGBG`，读不到时用深色。改动在下次启动时生效；用 `/reload` 可以立即生效，它会用新色板重画整段对话。
 
 想用自己的配色，把文件存为 `~/.clarook/themes/名称.json`，再把 `theme` 设为该名称。以一个内置色板为底，用六位十六进制值覆盖想改的角色：
 
@@ -503,7 +503,7 @@ clarook packages remove npm:@example/tools
 
 包可以运行扩展代码，安装前请先审阅。npm 安装带 `--ignore-scripts`，包里的代码只在作为扩展被加载时运行。Clarook 启动时从不下载：已声明但未安装的包会被跳过，并给出安装命令。
 
-想让同一个项目里的人共用一组包，加 `--local`（`-l`）：`clarook packages install --local SOURCE` 把声明写进 `./.clarook/packages.json`，本地路径存成相对项目的写法。项目包只在你于 TUI 里信任这个项目目录之后加载，和 `.clarook/extensions` 是同一次审核；无界面运行遇到未受信的项目会拒绝。你的配置和项目声明了同一个包时，用项目那条。目录受信之前，`clarook packages update` 不处理项目包。移除一处声明时，只要另一处还声明着，已安装的文件就保留。包里的主题暂不支持。
+想让同一个项目里的人共用一组包，加 `--local`（`-l`）：`clarook packages install --local SOURCE` 把声明写进 `./.clarook/packages.json`，本地路径存成相对项目的写法。项目包只在你于 TUI 里信任这个项目目录之后加载，和 `.clarook/extensions` 是同一次审核；无界面运行遇到未受信的项目会拒绝。你的配置和项目声明了同一个包时，用项目那条。目录受信之前，`clarook packages update` 不处理项目包。移除一处声明时，只要另一处还声明着，已安装的文件就保留。包也可以带主题：放在包的 `themes/` 目录里、或在 `package.json` 的 `clarook.themes` 下列出的 JSON 色板，可以像你自己的主题一样按名字选用。`~/.clarook/themes` 里同名的主题优先。项目声明的包带来的主题不提供，因为选主题发生在项目审核之前。
 
 ### 执行任务与恢复会话
 

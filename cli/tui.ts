@@ -1,12 +1,11 @@
 // TUI 入口只解析参数并启动会话控制器;资源与切换不再散落在全局闭包中。
-import { join } from "node:path";
 import { ProcessTerminal, setCapabilityOverrides } from "@earendil-works/pi-tui";
-import { clarookHome } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { bootstrap, DEFAULT_CONFIG_PATH, parseCommonArgs, USAGE } from "./bootstrap.js";
 import { extensionOptionsHelp, resolveExtensionArgs } from "./extension-options.js";
 import { importExtensionModules, type LoadedExtensionModule } from "./extensions.js";
 import { applyKeybindings, resolveKeybindings } from "./keybindings.js";
+import { themeSources } from "./packages.js";
 import { applyTheme, resolveTheme } from "./theme.js";
 import { startTuiSession } from "./tui-session.js";
 import { checkForUpdate, UPDATE_COMMAND } from "./update-check.js";
@@ -110,7 +109,7 @@ try {
   if (boot.configCreated) console.log(`config template created: ${DEFAULT_CONFIG_PATH}`);
   // 色板与按键在画出第一行之前定下;配置有错时在进入界面前报错。
   try {
-    applyTheme(resolveTheme(args.theme ?? "dark", join(clarookHome(), "themes")));
+    applyTheme(resolveTheme(args.theme ?? "dark", themeSources(boot.config.packages)));
     applyKeybindings(resolveKeybindings(boot.config.keybindings));
     // auto 交给 pi-tui 按环境探测;其余三种覆盖探测结果。
     if (args.inlineImages && args.inlineImages !== "auto")

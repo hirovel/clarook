@@ -447,7 +447,7 @@ A refresh adds a `cache warmed` line with its cost to the transcript and counts 
 
 ### Choose a theme
 
-Set `theme` in `/settings` or in your config: `dark` (the default), `light`, or `auto`, which reads the terminal's `COLORFGBG` value and falls back to dark. The change applies at the next start.
+Set `theme` in `/settings` or in your config: `dark` (the default), `light`, or `auto`, which reads the terminal's `COLORFGBG` value and falls back to dark. The change applies at the next start, or right away with `/reload`, which redraws the transcript in the new palette.
 
 For your own colors, save `~/.clarook/themes/NAME.json` and set `theme` to `NAME`. Start from a built-in palette and override the roles you want with six-digit hex values:
 
@@ -502,7 +502,7 @@ A package is identified by its npm name, its git address without the ref, or its
 
 Packages can run extension code; review one before installing it. npm installs run with `--ignore-scripts`, so package code runs only when loaded as an extension. Clarook never downloads at startup: a declared package that is not installed is skipped with a message naming the install command.
 
-To share packages with everyone working in a project, add `--local` (`-l`): `clarook packages install --local SOURCE` writes the declaration to `./.clarook/packages.json`, and local paths are stored relative to the project. Project packages load only after you trust the project directory in the TUI, in the same review that covers `.clarook/extensions`; headless runs refuse an untrusted project. When your config and the project declare the same package, the project entry is used. `clarook packages update` leaves project packages alone until the directory is trusted. Removing one declaration keeps the installed files while the other still declares the package. Themes in packages are not supported yet.
+To share packages with everyone working in a project, add `--local` (`-l`): `clarook packages install --local SOURCE` writes the declaration to `./.clarook/packages.json`, and local paths are stored relative to the project. Project packages load only after you trust the project directory in the TUI, in the same review that covers `.clarook/extensions`; headless runs refuse an untrusted project. When your config and the project declare the same package, the project entry is used. `clarook packages update` leaves project packages alone until the directory is trusted. Removing one declaration keeps the installed files while the other still declares the package. A package can also carry themes: JSON palettes in its `themes/` directory, or listed under `clarook.themes` in its `package.json`, can be selected by name like your own. A theme of the same name in `~/.clarook/themes` wins. Themes from project-declared packages are not offered, because the theme is chosen before the project is reviewed.
 
 ### Work and resume
 

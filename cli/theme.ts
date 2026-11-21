@@ -11,7 +11,7 @@
 // 不用外框包正文;短连接线表达归属,层次主要靠明暗。
 // 选中项统一泥金加粗与 › 光标,不加反白或底带。说明与正文保留自己的明暗;操作提示放底部。
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { EditorTheme, MarkdownTheme, SelectListTheme } from "@earendil-works/pi-tui";
 
 // FORCE_COLOR 强制开(离线预览/测试用);NO_COLOR 强制关;否则跟随是否为 TTY。
@@ -77,10 +77,12 @@ export const THEMES: Readonly<Record<"dark" | "light", ThemeColors>> = {
 
 let active: ThemeColors = THEMES.dark;
 
-/** 换色板。已经画出的文字不会变;界面在启动时调用一次。 */
+/** 换色板。已经画出的文字不会变;界面在启动与重载(整段重画)时调用。 */
 export function applyTheme(colors: ThemeColors): void {
   active = colors;
 }
+
+export const currentTheme = (): ThemeColors => active;
 
 const paint = (layer: 38 | 48, [r, g, b]: Rgb, text: string): string =>
   enabled ? `\x1b[${layer};2;${r};${g};${b}m${text}\x1b[${layer + 1}m` : text;
@@ -144,20 +146,25 @@ function terminalAppearance(env: NodeJS.ProcessEnv): "dark" | "light" {
   return background === 7 || background === 15 ? "light" : "dark";
 }
 
-/** 名称 → 色板。dark、light、auto 内置;其余读 themes 目录下的同名 JSON。 */
+/**
+ * 名称 → 色板。dark、light、auto 内置;其余在给出的来源里找同名 JSON。
+ * 来源可以是目录或单个 .json 文件,靠前的优先:用户目录在前,包带来的在后。
+ */
 export function resolveTheme(
   name: string,
-  directory: string,
+  sources: string | readonly string[],
   env: NodeJS.ProcessEnv = process.env,
 ): ThemeColors {
   if (name === "dark" || name === "light") return THEMES[name];
   if (name === "auto") return THEMES[terminalAppearance(env)];
-  const file = join(directory, `${name}.json`);
-  if (!/^[\w.-]+$/.test(name) || !existsSync(file))
+  const list = typeof sources === "string" ? [sources] : sources;
+  const files = themeFiles(list);
+  const file = files.get(name);
+  if (!file)
     throw new Error(
-      `Unknown theme "${name}". Choose dark, light, auto${themeNames(directory)
+      `Unknown theme "${name}". Choose dark, light, auto${[...files.keys()]
         .map((custom) => `, ${custom}`)
-        .join("")}, or add ${file}`,
+        .join("")}, or add ${join(list[0] ?? ".", `${name}.json`)}`,
     );
   try {
     return parseTheme(JSON.parse(readFileSync(file, "utf8")));
@@ -166,16 +173,30 @@ export function resolveTheme(
   }
 }
 
-export function themeNames(directory: string): string[] {
-  try {
-    return readdirSync(directory)
-      .filter((file) => file.endsWith(".json"))
-      .map((file) => file.slice(0, -5))
-      .sort();
-  } catch {
-    return [];
+/** 各来源里的主题文件,按名字去重,先出现的生效。 */
+function themeFiles(sources: readonly string[]): Map<string, string> {
+  const files = new Map<string, string>();
+  const add = (file: string) => {
+    const name = basename(file, ".json");
+    if (/^[\w.-]+$/.test(name) && !files.has(name)) files.set(name, file);
+  };
+  for (const source of sources) {
+    if (source.endsWith(".json")) {
+      if (existsSync(source)) add(source);
+      continue;
+    }
+    try {
+      for (const file of readdirSync(source).sort())
+        if (file.endsWith(".json")) add(join(source, file));
+    } catch {
+      // 目录不存在就是没有自定义主题。
+    }
   }
+  return files;
 }
+
+export const themeNames = (sources: string | readonly string[]): string[] =>
+  [...themeFiles(typeof sources === "string" ? [sources] : sources).keys()].sort();
 
 /**
  * 记号表:一套笔画系,不混几何与装饰字符。

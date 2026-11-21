@@ -26,9 +26,11 @@ export type PackageResources = {
   extensions: string[];
   skills: string[];
   prompts: string[];
+  /** 主题目录或单个主题文件;只是颜色数据,不是代码。 */
+  themes: string[];
 };
 type ResourceKind = keyof PackageResources;
-const KINDS: readonly ResourceKind[] = ["extensions", "skills", "prompts"];
+const KINDS: readonly ResourceKind[] = ["extensions", "skills", "prompts", "themes"];
 const CODE = [".ts", ".js", ".mjs"] as const;
 
 export const packagesDir = (home = clarookHome()): string => join(home, "packages");
@@ -240,7 +242,7 @@ function extensionEntries(root: string, directory: string): string[] {
 export function declaredResources(root: string): PackageResources {
   const manifest = manifestOf(root).clarook as Partial<Record<ResourceKind, unknown>> | undefined;
   const files = manifest ? walk(root) : [];
-  const declared = { extensions: [], skills: [], prompts: [] } as PackageResources;
+  const declared = { extensions: [], skills: [], prompts: [], themes: [] } as PackageResources;
   for (const kind of KINDS) {
     const listed = manifest?.[kind];
     if (listed === undefined) {
@@ -374,7 +376,7 @@ export function resolvePackages(
       const all = declaredResources(root);
       const filters: Partial<Record<ResourceKind, string[]>> =
         typeof declared === "string" ? {} : declared;
-      const resources = { extensions: [], skills: [], prompts: [] } as PackageResources;
+      const resources = { extensions: [], skills: [], prompts: [], themes: [] } as PackageResources;
       for (const kind of KINDS)
         resources[kind] = selectResources(all[kind], filters[kind]).map((path) => join(root, path));
       packages.push({ source: text, identity: source.identity, root, resources, scope });
@@ -458,4 +460,15 @@ export function updateDeclaredPackages(cwd: string, only?: string): boolean {
     }
   }
   return ok;
+}
+
+/** 主题的查找来源:用户目录在前,用户声明的包带来的在后。项目声明的包要等目录受信,启动选主题时不看。 */
+export function themeSources(
+  declarations: readonly PackageDeclaration[] | undefined,
+  home = clarookHome(),
+): string[] {
+  return [
+    join(home, "themes"),
+    ...resolvePackages(declarations, home).packages.flatMap(({ resources }) => resources.themes),
+  ];
 }

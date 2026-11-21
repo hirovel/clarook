@@ -10,6 +10,7 @@ import {
   resolvePackages,
   selectResources,
 } from "../cli/packages.js";
+import { resolveTheme, themeNames } from "../cli/theme.js";
 import { testDirectory } from "./helpers/setup.js";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -55,11 +56,23 @@ describe("packages", () => {
     write(join(conventional, "extensions", "nested", "index.js"), "export default () => ({});");
     write(join(conventional, "extensions", "notes.md"), "not code");
     write(join(conventional, "prompts", "review.md"), "Review $ARGUMENTS");
+    write(
+      join(conventional, "themes", "paper.json"),
+      JSON.stringify({ base: "light", colors: { jin: "#1f5fa8" } }),
+    );
     expect(declaredResources(conventional)).toEqual({
       extensions: ["extensions/a.mjs", "extensions/nested/index.js"],
       skills: [],
       prompts: ["prompts"],
+      themes: ["themes"],
     });
+    // 包带来的主题排在用户目录之后:同名时用户的生效,没有同名时用包里的。
+    const themeHome = join(dir, "theme-home");
+    const sources = [join(themeHome, "themes"), join(conventional, "themes")];
+    expect(themeNames(sources)).toEqual(["paper"]);
+    expect(resolveTheme("paper", sources).jin).toEqual([0x1f, 0x5f, 0xa8]);
+    write(join(themeHome, "themes", "paper.json"), JSON.stringify({ base: "dark" }));
+    expect(resolveTheme("paper", sources)).toEqual(resolveTheme("dark", sources));
 
     const explicit = join(dir, "explicit");
     write(
@@ -77,6 +90,7 @@ describe("packages", () => {
       extensions: ["src/main.mjs"],
       skills: [],
       prompts: ["docs/deep/plan.md"],
+      themes: [],
     });
 
     const all = ["a/one.md", "a/two.md", "b/three.md"];
@@ -101,8 +115,9 @@ describe("packages", () => {
         ],
         skills: [],
         prompts: [join(conventional, "prompts")],
+        themes: [join(conventional, "themes")],
       },
-      { extensions: [join(explicit, "src", "main.mjs")], skills: [], prompts: [] },
+      { extensions: [join(explicit, "src", "main.mjs")], skills: [], prompts: [], themes: [] },
     ]);
     expect(resolved.diagnostics.map(({ message }) => message)).toEqual([
       "Package npm:never-installed is not installed; run: clarook packages install npm:never-installed",
