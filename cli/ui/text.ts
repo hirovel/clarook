@@ -2,7 +2,7 @@
 // 行为与此前使用的界面库逐项一致(tests/ui-text.test.ts 用同一批语料对照),所以替换不改变任何排版。
 import { eastAsianWidth } from "get-east-asian-width";
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+export const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 // 这些类用到集合运算与字符串属性,需要 v 标志;运行时构造,不受编译目标限制。
 const pattern = (source: string): RegExp => new RegExp(source, "v");
 const ZERO_WIDTH = pattern(
@@ -175,7 +175,7 @@ function linkOf(code: string): Link | null | undefined {
   return url ? { params: body.slice(0, separator), url, terminator } : null;
 }
 
-const closeLink = (terminator: string): string => `\x1b]8;;${terminator}`;
+export const closeLink = (terminator: string): string => `\x1b]8;;${terminator}`;
 
 /** 逐个处理一段文字里的控制序列。 */
 function eachSequence(text: string, visit: (code: string) => void): void {
@@ -212,7 +212,7 @@ const OFF: Record<number, readonly Flag[]> = {
 };
 
 /** 折行时要带到下一行的状态:文字属性、前景与背景色、打开着的超链接。 */
-class StyleState {
+export class StyleState {
   private flags = new Set<Flag>();
   private fg: string | undefined;
   private bg: string | undefined;
@@ -282,6 +282,11 @@ class StyleState {
     return this.link
       ? `${style}\x1b]8;${this.link.params};${this.link.url}${this.link.terminator}`
       : style;
+  }
+
+  /** 打开着的超链接的关闭序列;没有就是空串。 */
+  linkClose(): string {
+    return this.link ? closeLink(this.link.terminator) : "";
   }
 
   /** 行尾要关掉的:下划线(否则会画到填充上)与超链接(下一行开头再打开)。背景留着。 */
