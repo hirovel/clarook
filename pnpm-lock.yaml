@@ -9,10 +9,10 @@ importers:
   .:
     dependencies:
       '@sinclair/typebox':
-        specifier: ^0.34.52
+        specifier: 0.34.52
         version: 0.34.52
       '@vscode/ripgrep':
-        specifier: ^1.18.0
+        specifier: 1.18.0
         version: 1.18.0
       get-east-asian-width:
         specifier: 1.6.0
@@ -33,10 +33,10 @@ importers:
         specifier: 3.6.2
         version: 3.6.2
       semver:
-        specifier: ^7.8.5
+        specifier: 7.8.5
         version: 7.8.5
       yaml:
-        specifier: ^2.9.1
+        specifier: 2.9.1
         version: 2.9.1
     devDependencies:
       '@biomejs/biome':

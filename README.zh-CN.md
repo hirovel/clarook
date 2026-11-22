@@ -56,6 +56,8 @@ Clarook 自己会发起的联网只有两处：启动时的新版本检查，和
 
 [GitHub Releases](https://github.com/hirovel/clarook/releases) 也提供预构建包：`npm install -g https://github.com/hirovel/clarook/releases/latest/download/clarook.tgz`。
 
+从 npm 注册表安装时依赖是固定的：包里带有 `npm-shrinkwrap.json`，每个依赖（直接的和传递的）都按 Clarook 测试时的确切版本与校验值安装。`clarook update` 的安装方式相同。npm 只对注册表安装执行这个文件；按地址或从文件安装发行包时，只有直接依赖是固定的。
+
 Clarook 启动后检查新版，显示手动更新命令。可在 `/settings checkUpdates` 的已保存默认值中关闭检查，或启动时加 `--no-check-updates`。`/help update` 查看更新说明。
 
 ## 使用 Clarook
@@ -822,6 +824,8 @@ pnpm check
 ```
 
 `npm run check:package` 构建并打包 Clarook，在临时项目安装，再用本机假模型验证安装后的命令、原生搜索和会话恢复。它从 npm 下载生产依赖，不调用付费模型。CI 在 Linux、macOS、Windows 运行这项检查，并在 Linux 核对最低 Node 版本。
+
+改动依赖或包版本后，运行 `pnpm shrinkwrap` 按已安装的版本重新生成 `npm-shrinkwrap.json`；文件过期时打包检查会失败。
 
 在源码目录用真实 API 比较配置：
 

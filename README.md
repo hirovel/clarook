@@ -56,6 +56,8 @@ To run without a global installation, use `npx clarook@latest`.
 
 A prebuilt package is also available in [GitHub Releases](https://github.com/hirovel/clarook/releases): `npm install -g https://github.com/hirovel/clarook/releases/latest/download/clarook.tgz`.
 
+An install from the npm registry gets pinned dependencies: the package carries an `npm-shrinkwrap.json`, so every dependency, direct or transitive, is installed at the exact version and checksum Clarook was tested with. `clarook update` installs the same way. npm applies that file only to registry installs; installing the release tarball by URL or from a file pins the direct dependencies only.
+
 Clarook checks for updates after startup and shows a manual update command. Disable the check in saved defaults with `/settings checkUpdates`, or start with `--no-check-updates`. `/help update` shows update instructions.
 
 ## Using Clarook
@@ -821,6 +823,8 @@ pnpm check
 ```
 
 Run `npm run check:package` to build and pack Clarook, install it in a temporary consumer, and verify the installed CLI, native search and session recovery with a local fake model. It downloads production dependencies from npm; it makes no paid model calls. CI runs this check on Linux, macOS and Windows, including the minimum Node version on Linux.
+
+After changing a dependency or the package version, run `pnpm shrinkwrap` to regenerate `npm-shrinkwrap.json` from the installed versions; the package check fails when the file is out of date.
 
 Compare configurations with real API calls from the source checkout:
 

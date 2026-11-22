@@ -162,6 +162,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- Installs from the npm registry now get pinned dependencies. The package ships an `npm-shrinkwrap.json` with the exact version and checksum of every direct and transitive dependency, and the four ranged dependencies are exact versions.
 - The terminal interface is now Clarook's own implementation, and the installed package no longer depends on `@earendil-works/pi-tui`. Key bindings, editor behavior and Markdown layout are unchanged.
 - Screen updates write only the cells that changed. In a recorded session the output dropped from 28.9 KB to 11.9 KB.
 - A highlighted search match no longer tints the rest of its line.

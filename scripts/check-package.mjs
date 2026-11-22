@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
@@ -78,6 +78,53 @@ try {
   const installedPackage = JSON.parse(readFileSync(join(consumer, "node_modules", "clarook", "package.json"), "utf8"));
   assert(!installedPackage.dependencies["@earendil-works/pi-codemode"], "Package still depends on the upstream runtime.");
   assert(!installedPackage.dependencies["@earendil-works/pi-tui"], "Package still depends on the upstream terminal interface library.");
+  // 固定依赖:随包的 npm-shrinkwrap.json 与清单、与测试用的版本一致,装出来的每个依赖就是它记录的版本。
+  await execute(process.execPath, [join(repository, "scripts", "make-shrinkwrap.mjs"), "--check"], { cwd: repository, windowsHide: true });
+  assert(packed.files.some(({ path }) => path === "npm-shrinkwrap.json"), "Package omitted npm-shrinkwrap.json.");
+  // npm 只对来自注册表的包执行随包的固定文件(注册表在包信息里标出 _hasShrinkwrap),本地 tarball 不执行。
+  // 所以起一个本机注册表只提供 clarook,其余包转给公共注册表,再按名字安装一次。
+  const pinned = JSON.parse(readFileSync(join(repository, "npm-shrinkwrap.json"), "utf8")).packages;
+  const tarball = readFileSync(join(root, packed.filename));
+  const registry = createServer((request, response) => {
+    const origin = `http://127.0.0.1:${registry.address().port}`;
+    if (request.url === "/clarook") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({
+        name: "clarook",
+        "dist-tags": { latest: installedPackage.version },
+        versions: { [installedPackage.version]: {
+          ...installedPackage, _hasShrinkwrap: true,
+          dist: { tarball: `${origin}/clarook/-/${packed.filename}`, integrity: packed.integrity, shasum: packed.shasum },
+        } },
+      }));
+    } else if (request.url === `/clarook/-/${packed.filename}`) {
+      response.writeHead(200, { "content-type": "application/octet-stream" });
+      response.end(tarball);
+    } else {
+      response.writeHead(302, { location: `https://registry.npmjs.org${request.url}` });
+      response.end();
+    }
+  });
+  await new Promise((resolve) => registry.listen(0, "127.0.0.1", resolve));
+  const pinnedConsumer = join(root, "pinned-consumer");
+  mkdirSync(pinnedConsumer);
+  writeFileSync(join(pinnedConsumer, "package.json"), JSON.stringify({ name: "clarook-pinned-consumer", private: true }));
+  try {
+    await npm(["install", "--omit=dev", "--no-audit", "--no-fund", "--registry", `http://127.0.0.1:${registry.address().port}`, `clarook@${installedPackage.version}`], pinnedConsumer);
+  } finally {
+    registry.close();
+  }
+  for (const [path, entry] of Object.entries(pinned)) {
+    if (path === "") continue;
+    const manifestPath = [join(pinnedConsumer, "node_modules", "clarook", path), join(pinnedConsumer, path)]
+      .map((directory) => join(directory, "package.json"))
+      .find((file) => existsSync(file));
+    if (!manifestPath) {
+      assert(entry.optional, `Pinned dependency was not installed: ${path}`);
+      continue;
+    }
+    assert.equal(JSON.parse(readFileSync(manifestPath, "utf8")).version, entry.version, `Installed version differs from the pinned one: ${path}`);
+  }
   assert(compiled.some(({ path }) => path === "dist/src/codemode-worker.js"), "Package omitted its owned Worker.");
   assert(readFileSync(join(installedDependencies, "quickjs-wasi", "quickjs.wasm")).equals(readFileSync(join(repository, "node_modules", "quickjs-wasi", "quickjs.wasm"))), "Installed WASM differs from the fixed engine.");
   assert((await cli(["--help"])).includes("Usage"), "Installed TUI help failed.");
@@ -331,7 +378,7 @@ if (lifecycle.join(",") !== "session_start,discover,session_shutdown,dispose") t
     pass: true, node: process.version, platform: process.platform, arch: process.arch,
     packageFileCount: packed.files.length, packageBytes: packed.size, compiledFiles: compiled.length,
     localHttpRequests: requests.length, externalModelRequests: 0, costUsd: 0,
-    results: ["installed-sdk-nodenext", "installed-sdk-esm-turn", "installed-sdk-navigation", "installed-sdk-lifecycle", "installed-sdk-project-resources", "installed-sdk-switch-session", "installed-core-imports", "installed-help", "installed-rpc-state", "installed-dist-bytes", "installed-owned-runtime", "installed-fixed-wasm", "two-attachments", "read-native-grep", "saved-prefix", "resume-saved-root", "compiled-replay", "installed-worker-wasm", "nested-execution-evidence", "outer-only-model-result", "special-key-store-resume", "store-set-load-delete"],
+    results: ["installed-sdk-nodenext", "installed-sdk-esm-turn", "installed-sdk-navigation", "installed-sdk-lifecycle", "installed-sdk-project-resources", "installed-sdk-switch-session", "installed-core-imports", "installed-help", "pinned-registry-install", "installed-rpc-state", "installed-dist-bytes", "installed-owned-runtime", "installed-fixed-wasm", "two-attachments", "read-native-grep", "saved-prefix", "resume-saved-root", "compiled-replay", "installed-worker-wasm", "nested-execution-evidence", "outer-only-model-result", "special-key-store-resume", "store-set-load-delete"],
   };
 } finally {
   try {
