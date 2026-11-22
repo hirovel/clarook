@@ -160,7 +160,9 @@ export function bootstrap(): Bootstrap {
     defaultModel: () => config.default,
     priceFor: (model) => {
       try {
-        return resolveModel(config, model).price;
+        // 与选模型时同一条来源链:配置里明写的价格优先,没写就用模型目录的。
+        const r = resolveModel(config, model);
+        return resolveCapabilities(r.providerName, r.provider, r.model, registryNow).price;
       } catch {
         return undefined;
       }

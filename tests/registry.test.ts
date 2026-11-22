@@ -445,7 +445,11 @@ describe("扩展 Provider 作用域", () => {
         },
       }),
     );
-    writeFileSync(join(dir, "models.dev.json"), "{}");
+    // 目录给 base/old 一个价格;配置里没写价格。
+    writeFileSync(
+      join(dir, "models.dev.json"),
+      JSON.stringify({ base: { models: { old: { id: "old", cost: { input: 1, output: 2 } } } } }),
+    );
     // 目录过期也不自己联网:宿主放行(非 offline)之后才取一次。
     const stale = new Date(Date.now() - 2 * 24 * 3600 * 1000);
     utimesSync(join(dir, "models.dev.json"), stale, stale);
@@ -486,6 +490,8 @@ describe("扩展 Provider 作用域", () => {
           available: true,
         },
       ]);
+      // 配置没写价格的模型按目录价估算费用,否则会一直报缺价格。
+      expect(scope.settings.priceFor?.("base/old")).toEqual({ input: 1, output: 2 });
       scope.register("first", "base", { contextWindow: 8000 });
       scope.register("first", "base", { models: ["new"] });
       expect(scope.choose("base/new").contextWindow).toBe(8000);

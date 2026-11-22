@@ -874,12 +874,14 @@ export class ProviderRegistry {
       { ...this.boot.config, providers: this.configProviders() },
       `${providerName}/${model}`,
     );
+    // 配置里没写价格时用模型目录的,与选模型时的来源链一致;否则费用估算会一直报缺价格。
+    const price = resolved.price ?? this.boot.settings.priceFor?.(`${providerName}/${model}`);
     return {
       providerName,
       model,
       contextWindow: resolved.contextWindow,
       ...(resolved.effortLevels && { effortLevels: resolved.effortLevels }),
-      ...(resolved.price && { price: resolved.price }),
+      ...(price && { price }),
     };
   }
 

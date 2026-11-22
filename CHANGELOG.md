@@ -258,6 +258,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- Cost estimates use the model catalog price when the config gives none. They reported `missing price` for such models in once mode, RPC and the terminal UI, although the selected model already carried the catalog price.
 - A provider that answers with an error status and then never finishes the response body no longer hangs the request. The body read now follows the same stall timeout as the stream.
 - Emit the final failure summary on one JSON line in `once --events --json`, including when saving the journal fails.
 
