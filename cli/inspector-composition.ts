@@ -7,7 +7,14 @@ import type { NativeWindow, Provider } from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { contentText } from "../src/tool-result.js";
 import { thinkingReplayCounts } from "./cards.js";
-import { firstLine, fmtTok, indent, messageTokens, roleLabel } from "./inspector-format.js";
+import {
+  firstLine,
+  fmtTok,
+  indent,
+  messageImageSlots,
+  messageTokens,
+  roleLabel,
+} from "./inspector-format.js";
 import { c } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
 
@@ -75,6 +82,7 @@ export function compositionLines(events: readonly AgentEvent[], r: CompositionRo
     ...(m.content
       ? indent(visibleSourceText(contentText(m.content, { images: true }))).map((l) => c.text(l))
       : [c.subtle("    (empty)")]),
+    ...messageImageSlots(m),
   );
   if (m.role === "assistant" && m.toolCalls.length > 0) {
     lines.push("");

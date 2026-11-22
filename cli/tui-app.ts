@@ -53,7 +53,7 @@ import {
 import { editDraftExternally } from "./external-editor.js";
 import { RequestInspector, type SessionSource } from "./inspector.js";
 import { fmtTok } from "./inspector-format.js";
-import { extensionKeys, pressed } from "./keybindings.js";
+import { extensionKeys, K, keyLabel, pressed } from "./keybindings.js";
 import type { McpServerStatus } from "./mcp/bridge.js";
 import type { McpPolicyAccess } from "./mcp/policy.js";
 import { type ModelChoice, type ModelSettings, prepareChoice } from "./model-settings.js";
@@ -122,7 +122,6 @@ import {
   Editor,
   Input,
   isViewportTUI,
-  Key,
   matchesKey,
   ScrollView,
   Spacer,
@@ -260,8 +259,11 @@ export type TuiAppDeps = {
   skills?: Skill[];
   /** 独立会话副本的保存目录。 */
   sessionsDir?: string;
-  /** MCP 桥接:/mcp 列状态。工具本身已在 tools 里。 */
-  mcp?: { statuses(): McpServerStatus[] };
+  /** MCP 桥接:/mcp 列状态,登录后重开那一台失败的服务器。工具本身已在 tools 里。 */
+  mcp?: {
+    statuses(): McpServerStatus[];
+    reconnect?(name: string): Promise<McpServerStatus | undefined>;
+  };
   mcpPolicy?: McpPolicyAccess;
   /** 工具描述风格槽的启动形态;/toolprompts 会话中切换与逐条编辑。 */
   toolPrompts?: ToolPromptsConfig;
@@ -626,6 +628,7 @@ export function createTuiApp(
     currentModelLocator: () => `${ctx.model.info.providerName}/${ctx.model.info.model}`,
     tools: defs,
     rows: () => deps.terminal.rows,
+    ...(deps.imageWidthCells !== undefined && { imageWidthCells: deps.imageWidthCells }),
     lastSent: () => ctx.req.lastSent,
     contextWindow: () => displayContextWindow(ctx),
     running: () => work.busy,
@@ -1144,7 +1147,7 @@ export function createTuiApp(
             ].join("\n"),
           },
         ],
-        "↑↓ choose · Enter select · Esc back",
+        `${K.move} choose · ${K.enter} select · ${K.esc} back`,
         (row) => {
           closeQuitPrompt();
           if (row.label === "Exit") ctx.exit();
@@ -1243,7 +1246,7 @@ export function createTuiApp(
               const start = Math.max(0, selected - count + 1);
               return [
                 line(
-                  ` Draft images · ${ctx.draftImages.length} attached · Enter sends from editor`,
+                  ` Draft images · ${ctx.draftImages.length} attached · ${K.enter} sends from editor`,
                 ),
                 "",
                 ...ctx.draftImages.slice(start, start + count).map((image, index) => {
@@ -1253,15 +1256,15 @@ export function createTuiApp(
                 }),
                 ...(ctx.draftImages.length ? [] : [" No images attached."]),
                 "",
-                " ↑↓ select · Delete remove · Esc back",
+                ` ${K.move} select · ${keyLabel("app.list.remove")} remove · ${K.esc} back`,
               ];
             },
             handleInput(key) {
-              if (matchesKey(key, Key.escape)) ctx.dialog.close();
-              else if (matchesKey(key, Key.up)) selected = Math.max(0, selected - 1);
-              else if (matchesKey(key, Key.down))
+              if (pressed(key, "tui.select.cancel")) ctx.dialog.close();
+              else if (pressed(key, "tui.select.up")) selected = Math.max(0, selected - 1);
+              else if (pressed(key, "tui.select.down"))
                 selected = Math.min(ctx.draftImages.length - 1, selected + 1);
-              else if (matchesKey(key, Key.delete)) {
+              else if (pressed(key, "app.list.remove")) {
                 ctx.draftImages = ctx.draftImages.filter((_, i) => i !== selected);
                 selected = Math.max(0, Math.min(selected, ctx.draftImages.length - 1));
                 deps.inputs?.setDraft(editor.getExpandedText(), ctx.draftImages);
@@ -1339,7 +1342,7 @@ export function createTuiApp(
       if (ctx.inspector.overlay || approval.overlay || ctx.dialog.overlay) return undefined; // 检视器、审批提示或对话框打开时,其余按键归它们
       // 明确作为聊天的前缀文字不经过编辑器的提交前清空,否则 onChange 会重置选择。
       if (
-        matchesKey(data, Key.enter) &&
+        pressed(data, "tui.input.submit") &&
         !editor.isShowingAutocomplete() &&
         ctx.view.shellAsText &&
         shellInput(editor.getExpandedText())
@@ -1385,7 +1388,7 @@ export function createTuiApp(
         return { consume: true };
       }
       if (
-        matchesKey(data, Key.enter) &&
+        pressed(data, "tui.input.submit") &&
         editor.getText() === "" &&
         !ctx.draftImages.length &&
         !editor.isShowingAutocomplete() &&
@@ -1506,7 +1509,7 @@ export function createTuiApp(
             new ListPicker(
               heading,
               rows,
-              "↑↓ choose · Enter select · Esc back",
+              `${K.move} choose · ${K.enter} select · ${K.esc} back`,
               (row) => done(row.label),
               () => done(),
               () => tui.requestRender(),

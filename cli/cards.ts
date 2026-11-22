@@ -1,5 +1,5 @@
 import { contentText } from "../src/tool-result.js";
-import { actionKeys, keyLabel, pairLabel } from "./keybindings.js";
+import { actionKeys, K, keyLabel, pairLabel } from "./keybindings.js";
 // 主屏的文字:直印的对话流。原则是"安静的流,响的变化":用户消息、回复、调用、结果直接印,记账不进正文;
 // 只有上下文发生了别的工具看不见的事(前缀被重算、压缩、消息被编辑、缓存命中率掉、窗口是假设值)才多出一行说明。
 // 版式:两列标记列(› 用户,» 调用,└ 结果,· 思考与说明,≈ 上下文变化,✎ 编辑,✗ 失败,≡ 折起的步),
@@ -424,20 +424,20 @@ export function shortcutLines(): string[] {
     ),
     k(keyLabel("app.images"), "inspect or remove draft images"),
     k(keyLabel("app.interrupt"), "close view / return live / interrupt"),
-    k("↑↓ / Enter", "select and confirm menu actions; numbers select only"),
-    k("←→", "select settings actions or inspector sessions and sections"),
+    k(`${K.move} / ${K.enter}`, "select and confirm menu actions; numbers select only"),
+    k(K.sides, "select settings actions or inspector sessions and sections"),
     k(keyLabel("app.palette"), "search commands, models, skills and templates"),
     k("PgUp PgDn", "page through transcript in fullscreen mode"),
     k(
       pairLabel("app.request.previous", "app.request.next", " "),
-      "select request · Enter folds or unfolds",
+      `select request · ${K.submit} folds or unfolds`,
     ),
     k("Ctrl+↑ ↓", "jump between user prompts"),
     k(keyLabel("app.editor.external"), "edit draft in external editor"),
     k(keyLabel("app.context"), "context workbench · inspect or edit messages"),
     k(
       keyLabel("app.inspector"),
-      "selected request's received content, or request list · Tab switches views",
+      `selected request's received content, or request list · ${K.tab} switches views`,
     ),
     k(keyLabel("app.tools.expand"), "fold results · cycle sub-agent views"),
     k(keyLabel("app.thinking.toggle"), "expand or collapse thinking"),

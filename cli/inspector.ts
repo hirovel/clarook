@@ -80,18 +80,13 @@ import {
   workbenchHeader,
   workbenchLine,
 } from "./inspector-workbench.js";
-import { keyLabel } from "./keybindings.js";
+import { K, keyLabel, pairLabel, pressed } from "./keybindings.js";
 import type { RecordingSection, RequestRecording } from "./session-records.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
-import {
-  type Component,
-  Key,
-  matchesKey,
-  truncateToWidth,
-  visibleWidth,
-  wrapTextWithAnsi,
-} from "./ui/index.js";
+import { IMAGE_MARK } from "./ui/capabilities.js";
+import { expandImageSlots, sliceImageLines } from "./ui/image.js";
+import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
 
 export type SessionSource = {
   name: string;
@@ -114,6 +109,8 @@ export type InspectorDeps = {
   tools: () => ToolDef[];
   /** 可用行数(终端高度)。 */
   rows: () => number;
+  /** 图片最宽占几格(设置 imageWidthCells);不给用组件的缺省值。 */
+  imageWidthCells?: number;
   /** 上一次正常请求发出的消息:工作台据此画缓存线。 */
   lastSent?: () => Message[] | undefined;
   /** 上下文窗口:工作台头行的占比。 */
@@ -158,8 +155,6 @@ function lastIndexWhere<T>(arr: readonly T[], pred: (x: T) => boolean): number {
   for (let i = arr.length - 1; i >= 0; i--) if (pred(arr[i] as T)) return i;
   return -1;
 }
-const CTRL_UP = "\x1b[1;5A";
-const CTRL_DOWN = "\x1b[1;5B";
 
 export class RequestInspector implements Component {
   private mode: Mode = "list";
@@ -563,48 +558,56 @@ export class RequestInspector implements Component {
     const events = this.events();
     const comps = this.compactions();
     const page = Math.max(1, this.lastViewport - 1);
-    const tab = data === "\t";
+    const tab = pressed(data, "app.view.cycle");
+    // 详情视图里换到上一条或下一条;0 表示这次按键不是这对动作。
+    const item = pressed(data, "app.inspector.nextItem")
+      ? 1
+      : pressed(data, "app.inspector.previousItem")
+        ? -1
+        : 0;
+    const edit = pressed(data, "app.inspector.edit");
     if (
       ["list", "events", "composition", "compactions"].includes(this.mode) &&
       this.sessions().length > 1 &&
-      (matchesKey(data, Key.left) || matchesKey(data, Key.right))
+      (pressed(data, "app.view.previous") || pressed(data, "app.view.next"))
     ) {
-      this.switchSession(matchesKey(data, Key.left) ? -1 : 1);
+      this.switchSession(pressed(data, "app.view.previous") ? -1 : 1);
       if (this.mode === "composition") this.showComposition();
       this.deps.requestRender();
       return;
     }
     const clampSel = (v: number, len: number) => Math.min(Math.max(0, len - 1), Math.max(0, v));
     const scrollKeys = (): boolean => {
-      if (matchesKey(data, Key.up)) this.scroll = Math.max(0, this.scroll - 1);
-      else if (matchesKey(data, Key.down)) this.scroll += 1;
-      else if (matchesKey(data, Key.pageUp)) this.scroll = Math.max(0, this.scroll - page);
-      else if (matchesKey(data, Key.pageDown)) this.scroll += page;
-      else if (matchesKey(data, Key.home)) this.scroll = 0;
-      else if (matchesKey(data, Key.end)) this.scroll = Number.MAX_SAFE_INTEGER;
+      if (pressed(data, "tui.select.up")) this.scroll = Math.max(0, this.scroll - 1);
+      else if (pressed(data, "tui.select.down")) this.scroll += 1;
+      else if (pressed(data, "tui.select.pageUp")) this.scroll = Math.max(0, this.scroll - page);
+      else if (pressed(data, "tui.select.pageDown")) this.scroll += page;
+      else if (pressed(data, "app.list.first")) this.scroll = 0;
+      else if (pressed(data, "app.list.last")) this.scroll = Number.MAX_SAFE_INTEGER;
       else return false;
       return true;
     };
     switch (this.mode) {
       case "list":
-        if (matchesKey(data, Key.escape)) this.deps.onClose();
+        if (pressed(data, "tui.select.cancel")) this.deps.onClose();
         else if (tab) this.showEvents();
-        else if (matchesKey(data, Key.up)) this.selected = clampSel(this.selected - 1, recs.length);
-        else if (matchesKey(data, Key.down))
+        else if (pressed(data, "tui.select.up"))
+          this.selected = clampSel(this.selected - 1, recs.length);
+        else if (pressed(data, "tui.select.down"))
           this.selected = clampSel(this.selected + 1, recs.length);
-        else if (matchesKey(data, Key.pageUp))
+        else if (pressed(data, "tui.select.pageUp"))
           this.selected = clampSel(this.selected - page, recs.length);
-        else if (matchesKey(data, Key.pageDown))
+        else if (pressed(data, "tui.select.pageDown"))
           this.selected = clampSel(this.selected + page, recs.length);
-        else if (matchesKey(data, Key.home)) this.selected = 0;
-        else if (matchesKey(data, Key.end)) this.selected = Math.max(0, recs.length - 1);
-        else if (matchesKey(data, Key.enter) && recs.length > 0) {
+        else if (pressed(data, "app.list.first")) this.selected = 0;
+        else if (pressed(data, "app.list.last")) this.selected = Math.max(0, recs.length - 1);
+        else if (pressed(data, "tui.select.confirm") && recs.length > 0) {
           this.mode = "detail";
           this.scroll = 0;
         }
         break;
       case "detail":
-        if (matchesKey(data, Key.escape)) {
+        if (pressed(data, "tui.select.cancel")) {
           this.mode = "list";
           this.scroll = 0;
         } else if (
@@ -615,28 +618,28 @@ export class RequestInspector implements Component {
           // 选择与展开仅属于当前正文视图。
         } else if (scrollKeys()) {
           // 已处理
-        } else if (matchesKey(data, Key.left)) this.switchSection(-1);
-        else if (matchesKey(data, Key.right)) this.switchSection(1);
+        } else if (pressed(data, "app.view.previous")) this.switchSection(-1);
+        else if (pressed(data, "app.view.next")) this.switchSection(1);
         else if (/^[1-7]$/.test(data)) {
           this.section = Number(data) as Section;
           this.scroll = 0;
-        } else if (data === "[" || data === "]") {
-          this.selected = clampSel(this.selected + (data === "]" ? 1 : -1), recs.length);
+        } else if (item !== 0) {
+          this.selected = clampSel(this.selected + item, recs.length);
           this.scroll = 0;
         }
         break;
       case "events":
-        if (matchesKey(data, Key.escape)) this.deps.onClose();
+        if (pressed(data, "tui.select.cancel")) this.deps.onClose();
         else if (tab) this.showCompactions();
-        else if (data === CTRL_UP) this.moveEvent(-1, true);
-        else if (data === CTRL_DOWN) this.moveEvent(1, true);
-        else if (matchesKey(data, Key.up)) this.moveEvent(-1);
-        else if (matchesKey(data, Key.down)) this.moveEvent(1);
-        else if (matchesKey(data, Key.pageUp)) this.moveEvent(-page);
-        else if (matchesKey(data, Key.pageDown)) this.moveEvent(page);
-        else if (matchesKey(data, Key.home))
+        else if (pressed(data, "app.inspector.previousRequest")) this.moveEvent(-1, true);
+        else if (pressed(data, "app.inspector.nextRequest")) this.moveEvent(1, true);
+        else if (pressed(data, "tui.select.up")) this.moveEvent(-1);
+        else if (pressed(data, "tui.select.down")) this.moveEvent(1);
+        else if (pressed(data, "tui.select.pageUp")) this.moveEvent(-page);
+        else if (pressed(data, "tui.select.pageDown")) this.moveEvent(page);
+        else if (pressed(data, "app.list.first"))
           this.eventSelected = filteredIndices(events, this.eventFilter)[0] ?? 0;
-        else if (matchesKey(data, Key.end))
+        else if (pressed(data, "app.list.last"))
           this.eventSelected = filteredIndices(events, this.eventFilter).at(-1) ?? 0;
         else if (/^[1-5]$/.test(data)) {
           this.eventFilter = Number(data) as EventFilter;
@@ -645,7 +648,7 @@ export class RequestInspector implements Component {
             const at = lastIndexWhere(idx, (i) => i <= this.eventSelected);
             this.eventSelected = (at >= 0 ? idx[at] : idx[0]) ?? 0;
           }
-        } else if (matchesKey(data, Key.enter) && events.length > 0) {
+        } else if (pressed(data, "tui.select.confirm") && events.length > 0) {
           this.mode = "event";
           this.scroll = 0;
         }
@@ -662,14 +665,14 @@ export class RequestInspector implements Component {
             Math.min(group.upTo - 1, this.eventSelected + step),
           );
         };
-        if (matchesKey(data, Key.escape)) this.mode = "composition";
-        else if (matchesKey(data, Key.up)) move(-1);
-        else if (matchesKey(data, Key.down)) move(1);
-        else if (matchesKey(data, Key.pageUp)) move(-page);
-        else if (matchesKey(data, Key.pageDown)) move(page);
-        else if (matchesKey(data, Key.home)) this.eventSelected = group.from;
-        else if (matchesKey(data, Key.end)) this.eventSelected = group.upTo - 1;
-        else if (matchesKey(data, Key.enter)) {
+        if (pressed(data, "tui.select.cancel")) this.mode = "composition";
+        else if (pressed(data, "tui.select.up")) move(-1);
+        else if (pressed(data, "tui.select.down")) move(1);
+        else if (pressed(data, "tui.select.pageUp")) move(-page);
+        else if (pressed(data, "tui.select.pageDown")) move(page);
+        else if (pressed(data, "app.list.first")) this.eventSelected = group.from;
+        else if (pressed(data, "app.list.last")) this.eventSelected = group.upTo - 1;
+        else if (pressed(data, "tui.select.confirm")) {
           this.mode = "record";
           this.eventSection = 1;
           this.scroll = 0;
@@ -678,7 +681,7 @@ export class RequestInspector implements Component {
       }
       case "event":
       case "record":
-        if (matchesKey(data, Key.escape)) {
+        if (pressed(data, "tui.select.cancel")) {
           this.mode = this.mode === "record" ? "records" : "events";
           this.scroll = 0;
         } else if (scrollKeys()) {
@@ -686,45 +689,45 @@ export class RequestInspector implements Component {
         } else if (/^[1-3]$/.test(data)) {
           this.eventSection = Number(data) as EventSection;
           this.scroll = 0;
-        } else if (matchesKey(data, Key.left)) {
+        } else if (pressed(data, "app.view.previous")) {
           this.eventSection = (this.eventSection === 1 ? 3 : this.eventSection - 1) as EventSection;
           this.scroll = 0;
-        } else if (matchesKey(data, Key.right)) {
+        } else if (pressed(data, "app.view.next")) {
           this.eventSection = (this.eventSection === 3 ? 1 : this.eventSection + 1) as EventSection;
           this.scroll = 0;
-        } else if (data === "[" || data === "]") {
+        } else if (item !== 0) {
           const row = this.mode === "record" ? this.recordGroup() : undefined;
           if (this.mode === "record" && row?.kind === "records")
             this.eventSelected = Math.max(
               row.from,
-              Math.min(row.upTo - 1, this.eventSelected + (data === "]" ? 1 : -1)),
+              Math.min(row.upTo - 1, this.eventSelected + item),
             );
-          else this.moveEvent(data === "]" ? 1 : -1);
+          else this.moveEvent(item);
           this.scroll = 0;
         }
         break;
       case "composition": {
         const row = this.selectedRow();
-        if (matchesKey(data, Key.escape)) this.deps.onClose();
+        if (pressed(data, "tui.select.cancel")) this.deps.onClose();
         else if (tab) {
           this.mode = "list";
           this.scroll = 0;
-        } else if (matchesKey(data, Key.up)) this.moveRow(-1);
-        else if (matchesKey(data, Key.down)) this.moveRow(1);
-        else if (matchesKey(data, Key.pageUp)) this.moveRow(-page);
-        else if (matchesKey(data, Key.pageDown)) this.moveRow(page);
-        else if (matchesKey(data, Key.home)) {
+        } else if (pressed(data, "tui.select.up")) this.moveRow(-1);
+        else if (pressed(data, "tui.select.down")) this.moveRow(1);
+        else if (pressed(data, "tui.select.pageUp")) this.moveRow(-page);
+        else if (pressed(data, "tui.select.pageDown")) this.moveRow(page);
+        else if (pressed(data, "app.list.first")) {
           this.messageSelected = 0;
           this.moveRow(0);
-        } else if (matchesKey(data, Key.end)) {
+        } else if (pressed(data, "app.list.last")) {
           this.messageSelected = this.workbench().rows.length - 1;
           this.moveRow(0);
-        } else if (data === "e" && row?.kind === "message") {
+        } else if (edit && row?.kind === "message") {
           const { view } = this.contextMenu(row.row);
           const reason = this.contextReadOnlyReason() ?? view.restrictions.edit;
           if (reason) this.busyNote = reason;
           else if (view.actions.includes("edit")) this.deps.onAction?.("edit", row.row);
-        } else if (matchesKey(data, Key.enter) && row) this.enterRow(row);
+        } else if (pressed(data, "tui.select.confirm") && row) this.enterRow(row);
         break;
       }
       case "actions": {
@@ -736,16 +739,16 @@ export class RequestInspector implements Component {
           0,
           items.findIndex((item) => item.action === previous),
         );
-        if (matchesKey(data, Key.escape)) this.mode = "composition";
-        else if (matchesKey(data, Key.up))
+        if (pressed(data, "tui.select.cancel")) this.mode = "composition";
+        else if (pressed(data, "tui.select.up"))
           this.actionSelected = items[clampSel(selected - 1, items.length)]?.action ?? "view";
-        else if (matchesKey(data, Key.down))
+        else if (pressed(data, "tui.select.down"))
           this.actionSelected = items[clampSel(selected + 1, items.length)]?.action ?? "view";
         else if (/^[1-9]$/.test(data) && Number(data) <= items.length)
           this.actionSelected = items[Number(data) - 1]?.action ?? "view";
-        else if (matchesKey(data, Key.pageUp)) this.scroll = Math.max(0, this.scroll - page);
-        else if (matchesKey(data, Key.pageDown)) this.scroll += page;
-        else if (matchesKey(data, Key.enter) && r) {
+        else if (pressed(data, "tui.select.pageUp")) this.scroll = Math.max(0, this.scroll - page);
+        else if (pressed(data, "tui.select.pageDown")) this.scroll += page;
+        else if (pressed(data, "tui.select.confirm") && r) {
           const item = items.find((item) => item.action === this.actionSelected);
           if (item?.action === "view") {
             this.mode = "message";
@@ -759,13 +762,13 @@ export class RequestInspector implements Component {
         break;
       }
       case "message": {
-        if (matchesKey(data, Key.escape)) {
+        if (pressed(data, "tui.select.cancel")) {
           this.mode = "composition";
           this.scroll = 0;
         } else if (scrollKeys()) {
           // 已处理
-        } else if (data === "[" || data === "]") {
-          this.moveRow(data === "]" ? 1 : -1);
+        } else if (item !== 0) {
+          this.moveRow(item);
           const row = this.selectedRow();
           if (row?.kind !== "message" && row?.kind !== "system") this.mode = "composition";
           this.scroll = 0;
@@ -775,65 +778,62 @@ export class RequestInspector implements Component {
       case "sections": {
         const view = this.sections();
         const n = view.fields.length;
-        if (matchesKey(data, Key.escape)) this.mode = "composition";
-        else if (matchesKey(data, Key.up))
+        if (pressed(data, "tui.select.cancel")) this.mode = "composition";
+        else if (pressed(data, "tui.select.up"))
           this.sectionSelected = clampSel(this.sectionSelected - 1, n);
-        else if (matchesKey(data, Key.down))
+        else if (pressed(data, "tui.select.down"))
           this.sectionSelected = clampSel(this.sectionSelected + 1, n);
-        else if (matchesKey(data, Key.pageUp))
+        else if (pressed(data, "tui.select.pageUp"))
           this.sectionSelected = clampSel(this.sectionSelected - page, n);
-        else if (matchesKey(data, Key.pageDown))
+        else if (pressed(data, "tui.select.pageDown"))
           this.sectionSelected = clampSel(this.sectionSelected + page, n);
-        else if (matchesKey(data, Key.home)) this.sectionSelected = 0;
-        else if (matchesKey(data, Key.end)) this.sectionSelected = Math.max(0, n - 1);
+        else if (pressed(data, "app.list.first")) this.sectionSelected = 0;
+        else if (pressed(data, "app.list.last")) this.sectionSelected = Math.max(0, n - 1);
         else if (/^[1-9]$/.test(data) && Number(data) <= n) this.sectionSelected = Number(data) - 1;
-        else if (data === "a" && !this.contentBlocks) {
+        else if (pressed(data, "app.inspector.addSection") && !this.contentBlocks) {
           if (view.restrictions.edit) this.busyNote = view.restrictions.edit;
           else this.deps.onSection?.(this.systemTarget, "custom", "add");
-        } else if (matchesKey(data, Key.enter) || data === "e") {
+        } else if (pressed(data, "tui.select.confirm") || edit) {
           const section = view.fields[this.sectionSelected];
           const reason = this.contentBlocks
             ? (section?.readOnlyReason ?? view.restrictions.edit)
-            : view.restrictions[data === "e" ? "edit" : "toggle-section"];
+            : view.restrictions[edit ? "edit" : "toggle-section"];
           if (reason) this.busyNote = reason;
           else if (this.contentBlocks && section?.block !== undefined)
             this.deps.onBlock?.(this.systemTarget, section.block);
           else if (section?.section)
-            this.deps.onSection?.(
-              this.systemTarget,
-              section.section,
-              data === "e" ? "edit" : "toggle",
-            );
+            this.deps.onSection?.(this.systemTarget, section.section, edit ? "edit" : "toggle");
         }
         break;
       }
       case "covered":
-        if (matchesKey(data, Key.escape)) {
+        if (pressed(data, "tui.select.cancel")) {
           this.mode = "composition";
           this.scroll = 0;
         } else scrollKeys();
         break;
       case "compactions":
-        if (matchesKey(data, Key.escape)) this.deps.onClose();
+        if (pressed(data, "tui.select.cancel")) this.deps.onClose();
         else if (tab) this.showComposition();
-        else if (matchesKey(data, Key.up))
+        else if (pressed(data, "tui.select.up"))
           this.compactionSelected = clampSel(this.compactionSelected - 1, comps.length);
-        else if (matchesKey(data, Key.down))
+        else if (pressed(data, "tui.select.down"))
           this.compactionSelected = clampSel(this.compactionSelected + 1, comps.length);
-        else if (matchesKey(data, Key.pageUp))
+        else if (pressed(data, "tui.select.pageUp"))
           this.compactionSelected = clampSel(this.compactionSelected - page, comps.length);
-        else if (matchesKey(data, Key.pageDown))
+        else if (pressed(data, "tui.select.pageDown"))
           this.compactionSelected = clampSel(this.compactionSelected + page, comps.length);
-        else if (matchesKey(data, Key.home)) this.compactionSelected = 0;
-        else if (matchesKey(data, Key.end)) this.compactionSelected = Math.max(0, comps.length - 1);
-        else if (matchesKey(data, Key.enter) && comps.length > 0) {
+        else if (pressed(data, "app.list.first")) this.compactionSelected = 0;
+        else if (pressed(data, "app.list.last"))
+          this.compactionSelected = Math.max(0, comps.length - 1);
+        else if (pressed(data, "tui.select.confirm") && comps.length > 0) {
           this.mode = "compaction";
           this.compactionSection = 1;
           this.scroll = 0;
         }
         break;
       case "compaction":
-        if (matchesKey(data, Key.escape)) {
+        if (pressed(data, "tui.select.cancel")) {
           this.mode = "compactions";
           this.scroll = 0;
         } else if (scrollKeys()) {
@@ -841,21 +841,18 @@ export class RequestInspector implements Component {
         } else if (/^[1-4]$/.test(data)) {
           this.compactionSection = Number(data) as CompactionSection;
           this.scroll = 0;
-        } else if (matchesKey(data, Key.left)) {
+        } else if (pressed(data, "app.view.previous")) {
           this.compactionSection = (
             this.compactionSection === 1 ? 4 : this.compactionSection - 1
           ) as CompactionSection;
           this.scroll = 0;
-        } else if (matchesKey(data, Key.right)) {
+        } else if (pressed(data, "app.view.next")) {
           this.compactionSection = (
             this.compactionSection === 4 ? 1 : this.compactionSection + 1
           ) as CompactionSection;
           this.scroll = 0;
-        } else if (data === "[" || data === "]") {
-          this.compactionSelected = clampSel(
-            this.compactionSelected + (data === "]" ? 1 : -1),
-            comps.length,
-          );
+        } else if (item !== 0) {
+          this.compactionSelected = clampSel(this.compactionSelected + item, comps.length);
           this.scroll = 0;
         }
         break;
@@ -1018,7 +1015,7 @@ export class RequestInspector implements Component {
     const items = list.map((s, i) =>
       i === this.sessionIndex ? selectedText(`${G.cursor} ${s.name}`) : c.subtle(`  ${s.name}`),
     );
-    return `${items.join("   ")}   ${c.subtle("←/→ select session")}`;
+    return `${items.join("   ")}   ${c.subtle(`${pairLabel("app.view.previous", "app.view.next")} select session`)}`;
   }
 
   /** 页签行:[1 name] 2 name 3 name。 */
@@ -1035,7 +1032,7 @@ export class RequestInspector implements Component {
       .join(" ");
     return visibleWidth(full) <= width
       ? full
-      : `${selectedText(`[${current} ${names[current - 1]}]`)} ${c.subtle(`· ${current}/${names.length} · ←→ or 1–${names.length}`)}`;
+      : `${selectedText(`[${current} ${names[current - 1]}]`)} ${c.subtle(`· ${current}/${names.length} · ${K.sides} or 1–${names.length}`)}`;
   }
 
   render(width: number): string[] {
@@ -1083,7 +1080,7 @@ export class RequestInspector implements Component {
       const foot = [
         pad(rule),
         ...controls(
-          "Enter details · Esc close · ↑↓ select · PgUp/PgDn page · Tab views · ←/→ session",
+          `${K.enter} details · ${K.esc} close · ${K.move} select · ${K.page} page · ${K.tab} views · ${pairLabel("app.view.previous", "app.view.next")} session`,
         ),
       ];
       const viewport = rows - head.length - foot.length;
@@ -1115,7 +1112,7 @@ export class RequestInspector implements Component {
       const foot = [
         pad(rule),
         ...controls(
-          "Enter details · Esc close · ↑↓ move · PgUp/PgDn page · 1–5 filter · Ctrl+↑↓ request · Tab compactions · ←/→ session",
+          `${K.enter} details · ${K.esc} close · ${K.move} move · ${K.page} page · 1–5 filter · ${pairLabel("app.inspector.previousRequest", "app.inspector.nextRequest", "")} request · ${K.tab} compactions · ${pairLabel("app.view.previous", "app.view.next")} session`,
         ),
       ];
       const viewport = rows - head.length - foot.length;
@@ -1151,12 +1148,12 @@ export class RequestInspector implements Component {
       this.eventSelected = Math.max(group.from, Math.min(group.upTo - 1, this.eventSelected));
       const head = [
         pad(c.bold(c.text(`Log records #${group.from}–#${group.upTo - 1}`))),
-        pad(c.muted("Not extra model messages · Enter inspects one")),
+        pad(c.muted(`Not extra model messages · ${K.enter} inspects one`)),
         pad(rule),
       ];
       const foot = [
         pad(rule),
-        ...controls("Enter details · Esc context · ↑↓ select · PgUp/PgDn page"),
+        ...controls(`${K.enter} details · ${K.esc} context · ${K.move} select · ${K.page} page`),
       ];
       const viewport = rows - head.length - foot.length;
       this.lastViewport = viewport;
@@ -1230,7 +1227,7 @@ export class RequestInspector implements Component {
       return this.scrollable(
         head,
         content,
-        "↑↓ scroll · PgUp/PgDn page · 1–3 section · [ ] prev/next event · Esc back",
+        `${K.move} scroll · ${K.page} page · 1–3 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} prev/next event · ${K.esc} back`,
         rows,
         pad,
         rule,
@@ -1247,7 +1244,7 @@ export class RequestInspector implements Component {
       const foot = [
         pad(rule),
         ...controls(
-          "Enter details · Esc close · ↑↓ select · PgUp/PgDn page · Tab context · ←/→ session",
+          `${K.enter} details · ${K.esc} close · ${K.move} select · ${K.page} page · ${K.tab} context · ${pairLabel("app.view.previous", "app.view.next")} session`,
         ),
       ];
       const viewport = rows - head.length - foot.length;
@@ -1293,28 +1290,31 @@ export class RequestInspector implements Component {
         : `≈${fmtTok(wb.total)}${hasImages ? " text tok" : " tok"}${window ? ` of ${fmtTok(window)} · ${pctOf(wb.total, window)}${hasImages ? " text only" : ""}` : ""}`;
       const row = this.selectedRow();
       const reason = this.busyNote ?? this.contextReadOnlyReason();
-      let action = row?.kind === "message" && !reason ? "e edit · Enter actions" : "Enter actions";
+      let action =
+        row?.kind === "message" && !reason
+          ? `${keyLabel("app.inspector.edit")} edit · ${K.enter} actions`
+          : `${K.enter} actions`;
       switch (row?.kind) {
         case "system":
-          action = reason ? "Enter view" : "Enter sections";
+          action = reason ? `${K.enter} view` : `${K.enter} sections`;
           break;
         case "tools":
-          action = reason ? "Read-only" : "Enter tools";
+          action = reason ? "Read-only" : `${K.enter} tools`;
           break;
         case "covered":
-          action = "Enter originals";
+          action = `${K.enter} originals`;
           break;
         case "dropped":
           action = "Original in Events";
           break;
         case "records":
-          action = "Enter inspect log";
+          action = `${K.enter} inspect log`;
           break;
       }
       const hints = controls(
         inner < 48
-          ? `${action} · Esc close`
-          : `${action} · Esc close · ↑↓ select · PgUp/PgDn page · Tab requests${this.sessions().length > 1 ? " · ←/→ session" : ""}`,
+          ? `${action} · ${K.esc} close`
+          : `${action} · ${K.esc} close · ${K.move} select · ${K.page} page · ${K.tab} requests${this.sessions().length > 1 ? ` · ${pairLabel("app.view.previous", "app.view.next")} session` : ""}`,
       );
       const comparison = wb.comparison;
       const difference = comparison?.text.first;
@@ -1357,7 +1357,7 @@ export class RequestInspector implements Component {
               pad(
                 c.notice(
                   this.busy() && !this.busyNote
-                    ? "Context is read-only while running · Esc returns to transcript"
+                    ? `Context is read-only while running · ${K.esc} returns to transcript`
                     : reason,
                 ),
               ),
@@ -1394,7 +1394,7 @@ export class RequestInspector implements Component {
         : [pad(c.subtle("No API request yet"))];
       if (rows >= 24 && head.length + stats.length + 2 <= headLimit) head.push(...stats);
       else if (last && head.length + 3 <= headLimit)
-        head.push(pad(c.subtle(`Last API #${last.n} · Tab requests for measured usage`)));
+        head.push(pad(c.subtle(`Last API #${last.n} · ${K.tab} requests for measured usage`)));
       if (head.length < headLimit) head.push(pad(c.subtle(workbenchHeader(inner))));
       if (head.length < headLimit) head.push(pad(rule));
       const maxTok = wb.rows.reduce(
@@ -1461,8 +1461,8 @@ export class RequestInspector implements Component {
         ...wrapTextWithAnsi(
           c.subtle(
             rows < 12
-              ? "↑↓ choose · Enter · Esc"
-              : "↑↓ or 1–9 choose · Enter do it · PgUp/PgDn details · Esc back",
+              ? `${K.move} choose · ${K.enter} · ${K.esc}`
+              : `${K.move} or 1–9 choose · ${K.enter} do it · ${K.page} details · ${K.esc} back`,
           ),
           inner,
         ).map(pad),
@@ -1518,7 +1518,7 @@ export class RequestInspector implements Component {
       return this.scrollable(
         head,
         content,
-        "↑↓ scroll · PgUp/PgDn page · [ ] prev/next message · Esc back",
+        `${K.move} scroll · ${K.page} page · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} prev/next message · ${K.esc} back`,
         rows,
         pad,
         rule,
@@ -1536,8 +1536,8 @@ export class RequestInspector implements Component {
         pad(rule),
         ...controls(
           this.contentBlocks
-            ? "Enter / e edit selected text block · images read-only · Esc back · ↑↓ choose"
-            : `Enter toggle · e edit text · a ${list.some((section) => section.section === "custom") ? "edit" : "add"} custom · Esc back · ↑↓ or 1–9 choose · PgUp/PgDn page`,
+            ? `${K.enter} / ${keyLabel("app.inspector.edit")} edit selected text block · images read-only · ${K.esc} back · ${K.move} choose`
+            : `${K.enter} toggle · ${keyLabel("app.inspector.edit")} edit text · ${keyLabel("app.inspector.addSection")} ${list.some((section) => section.section === "custom") ? "edit" : "add"} custom · ${K.esc} back · ${K.move} or 1–9 choose · ${K.page} page`,
         ),
       ];
       const reason = this.busyNote ?? this.contextReadOnlyReason();
@@ -1602,7 +1602,7 @@ export class RequestInspector implements Component {
       return this.scrollable(
         head,
         content,
-        "↑↓ scroll · PgUp/PgDn page · Esc back",
+        `${K.move} scroll · ${K.page} page · ${K.esc} back`,
         rows,
         pad,
         rule,
@@ -1629,7 +1629,7 @@ export class RequestInspector implements Component {
       return this.scrollable(
         head,
         content,
-        "↑↓ scroll · PgUp/PgDn · ←→ 1-4 section · [ ] compaction · Esc back",
+        `${K.move} scroll · ${K.page} · ${K.sides} 1-4 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} compaction · ${K.esc} back`,
         rows,
         pad,
         rule,
@@ -1647,7 +1647,7 @@ export class RequestInspector implements Component {
     const head = [pad(title), focusLine, pad(tabs), pad(rule)];
     if ((this.section === 3 || this.section === 6) && this.prepareBodies(rec)) {
       const body = this.bodies.render(inner);
-      const action = `↑↓ block · Enter ${body.action} · PgUp/Dn read`;
+      const action = `${K.move} block · ${K.enter} ${body.action} · ${K.page.replace("/Pg", "/")} read`;
       const context = body.context
         ? truncateToWidth(
             visibleWidth(`${body.position} · ${body.context}`) <= inner
@@ -1695,13 +1695,7 @@ export class RequestInspector implements Component {
         ),
         ...separator,
       ];
-      const viewport = Math.max(1, rows - bodyHead.length - 2);
-      if (
-        body.focus !== undefined &&
-        (body.focus < this.scroll || body.focus >= this.scroll + viewport - 2)
-      )
-        this.scroll = body.focus;
-      return this.scrollable(bodyHead, body.lines, action, rows, pad, rule, true);
+      return this.scrollable(bodyHead, body.lines, action, rows, pad, rule, true, body.focus);
     }
     const build = () =>
       this.sectionLines(rec, this.section).flatMap((l) => wrapTextWithAnsi(l, inner));
@@ -1719,8 +1713,8 @@ export class RequestInspector implements Component {
       head,
       content,
       width < 90
-        ? "↑↓ read · [ ] request · Esc back"
-        : "↑↓ scroll · PgUp/PgDn · ←→ 1-7 section · [ ] request · Esc back",
+        ? `${K.move} read · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request · ${K.esc} back`
+        : `${K.move} scroll · ${K.page} · ${K.sides} 1-7 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request · ${K.esc} back`,
       rows,
       pad,
       rule,
@@ -1736,18 +1730,33 @@ export class RequestInspector implements Component {
     pad: (s: string) => string,
     rule: string,
     controlsFirst = false,
+    /** 要露出来的行(展开图片之前的行号);不在视口里就滚到它。 */
+    focus?: number,
   ): string[] {
     const hints = hint.split(" · ");
-    const back = hints.find((part) => part.startsWith("Esc")) ?? "Esc back";
+    const back = hints.find((part) => part.startsWith(K.esc)) ?? `${K.esc} back`;
     const keys = wrapTextWithAnsi(
       c.muted(hints.filter((part) => part !== back).join(" · ")),
       visibleWidth(rule),
     ).map(pad);
     const viewport = Math.max(1, rows - head.length - keys.length - 1);
     this.lastViewport = viewport;
+    // 图片占位行在这里才知道宽高:换成记号行,一张图最高占满视口。展开后行号后移,焦点跟着换算。
+    const width = visibleWidth(rule);
+    const cells = this.deps.imageWidthCells;
+    const plain = content;
+    content = expandImageSlots(plain, width, viewport, cells);
+    if (focus !== undefined) {
+      const at =
+        content === plain
+          ? focus
+          : expandImageSlots(plain.slice(0, focus), width, viewport, cells).length;
+      const reach = Math.max(1, rows - head.length - 2);
+      if (at < this.scroll || at >= this.scroll + reach - 2) this.scroll = at;
+    }
     const maxScroll = Math.max(0, content.length - viewport);
     this.scroll = Math.min(this.scroll, maxScroll);
-    const slice = content.slice(this.scroll, this.scroll + viewport);
+    const slice = sliceImageLines(content, this.scroll, this.scroll + viewport);
     while (slice.length < viewport) slice.push("");
     const pos =
       content.length <= viewport
@@ -1755,9 +1764,18 @@ export class RequestInspector implements Component {
         : `lines ${this.scroll + 1}-${Math.min(content.length, this.scroll + viewport)} of ${content.length}`;
     // 返回入口常驻,其余按键换行,不让位置计数截掉操作说明。
     const foot = [
-      pad(c.subtle(`${back}${controlsFirst ? " · [ ] request" : ""} · ${pos}`)),
+      pad(
+        c.subtle(
+          `${back}${controlsFirst ? ` · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request` : ""} · ${pos}`,
+        ),
+      ),
       ...keys,
     ];
-    return [...head, ...slice.map(pad), ...foot];
+    // 图片行不能截断或补空格:只加左边距。
+    return [
+      ...head,
+      ...slice.map((line) => (line.includes(IMAGE_MARK) ? ` ${line}` : pad(line))),
+      ...foot,
+    ];
   }
 }

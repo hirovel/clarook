@@ -1613,7 +1613,10 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       refreshes: 0,
       unauthorized: 0,
       wrongIssuer: false,
+      open: 0,
     };
+    // 握手与目录由协议逻辑回答;tools/call 仍是下面的固定结果。
+    const protocol = createLogic({ era: "modern", tools: 1 });
     let base = "";
     const auth = createServer((req, res) => {
       const url = new URL(req.url ?? "/", base);
@@ -1626,7 +1629,13 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
         raw += chunk;
       });
       req.on("end", () => {
-        if (url.pathname === "/mcp") {
+        const message = url.pathname === "/mcp" || url.pathname === "/open" ? JSON.parse(raw) : {};
+        if (url.pathname === "/open") {
+          // 不要凭据的另一台服务器:用来确认重开 docs 时没有碰它。
+          state.open += 1;
+          if (message.id === undefined) res.writeHead(202).end();
+          else send(200, protocol(message)[0]);
+        } else if (url.pathname === "/mcp") {
           if (req.headers.authorization !== `Bearer ${state.valid}`) {
             state.unauthorized += 1;
             send(
@@ -1636,10 +1645,12 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
                 "www-authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp", scope="tools.read"`,
               },
             );
-          } else
+          } else if (message.id === undefined) res.writeHead(202).end();
+          else if (message.method !== "tools/call") send(200, protocol(message)[0]);
+          else
             send(200, {
               jsonrpc: "2.0",
-              id: (JSON.parse(raw) as { id: number }).id,
+              id: message.id,
               result: { content: [{ type: "text", text: "authorized" }] },
             });
         } else if (url.pathname === "/.well-known/oauth-protected-resource/mcp")
@@ -1702,7 +1713,37 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       { requestTimeoutMs: 2000 },
     );
     const call = async () => (await client.callTool("echo", {})).content;
+    const sessionTools: Tool[] = [];
+    const session = createMcpBridge(
+      ["docs", "open"].map((name) => ({
+        name,
+        config: { url: name === "docs" ? server : `${base}/open` },
+        missing: [],
+        source: "t",
+      })),
+      {
+        log: new EventLog(),
+        tools: sessionTools,
+        createClient: (entry, options) =>
+          new McpClient(
+            entry.name,
+            {
+              url: entry.config.url ?? "",
+              auth: mcpBearer(entry.name, entry.config.url ?? "", { store }),
+            },
+            options,
+          ),
+      },
+    );
     try {
+      // 开着的会话:没有凭据的那台连接失败并提示登录,另一台正常。
+      await session.ready();
+      expect(session.statuses()).toMatchObject([
+        { name: "docs", phase: "failed", error: expect.stringContaining("/mcp login docs") },
+        { name: "open", phase: "ready" },
+      ]);
+      expect(await session.reconnect("docs")).toMatchObject({ phase: "failed" });
+
       // 没登录:提示登录命令,并留下服务器的要求。
       await expect(call()).rejects.toThrow(
         "mcp docs: sign-in required. Run /mcp login docs in Clarook, or: clarook mcp login docs",
@@ -1742,6 +1783,17 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       });
       expect(statSync(join(dir, "mcp-auth.json")).mode & 0o777).toBe(0o600);
       expect(await call()).toEqual([{ type: "text", text: "authorized" }]);
+
+      // 登录后只重开失败的那一台:它的工具进入会话;已就绪的不重开,也收不到任何请求。
+      const openRequests = state.open;
+      const openTools = sessionTools.filter((tool) => tool.name.startsWith("mcp__open__"));
+      expect(await session.reconnect("open")).toBeUndefined();
+      expect(await session.reconnect("docs")).toMatchObject({ phase: "ready", toolCount: 5 });
+      expect(sessionTools.filter((tool) => tool.name.startsWith("mcp__open__"))).toEqual(openTools);
+      expect(state.open).toBe(openRequests);
+      const bridged = find(sessionTools, "mcp__docs__echo");
+      expect(contentText((await bridged.execute({ text: "x" }, ctx)).content)).toBe("authorized");
+      await session.close();
 
       // 服务器不再认这个令牌:刷新一次后重发成功;同时到来的两次调用只刷新一次。
       state.valid = "revoked-elsewhere";
@@ -1818,6 +1870,7 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       expect(store.delete("docs", server)).toBe(true);
       expect(store.delete("docs", server)).toBe(false);
     } finally {
+      await session.close().catch(() => {});
       await client.close();
       auth.closeAllConnections();
       await new Promise<void>((done) => auth.close(() => done()));

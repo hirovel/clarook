@@ -25,7 +25,7 @@ export { type Component, Container, CURSOR_MARKER, Spacer, Text } from "./compon
 export { Editor, type EditorComponent, type EditorTheme } from "./editor.js";
 export { TuiAltScreen } from "./fullscreen.js";
 export { fuzzyFilter, fuzzyMatch } from "./fuzzy.js";
-export { Image } from "./image.js";
+export { expandImageSlots, Image, imageSlot, sliceImageLines } from "./image.js";
 export { TuiMainScreen } from "./inline.js";
 export { Input } from "./input.js";
 export {

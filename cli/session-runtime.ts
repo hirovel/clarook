@@ -24,6 +24,7 @@ import {
   isSubagentLog,
   type TaskSessions,
 } from "../src/subagent.js";
+import { systemAt, systemParts } from "../src/system-prompt.js";
 import { createToolSearch, invalidateToolSelection } from "../src/tool-discovery.js";
 import type { Tool } from "../src/tools.js";
 import { type CommonArgs, settingsFromArgs } from "./args.js";
@@ -390,6 +391,14 @@ export async function prepareSessionRuntime(options: {
           invocations({ templates: templates.items, skills: skills.items, commands: commands() }),
         getSystemPrompt: () =>
           deriveMessages(target.events).find((message) => message.role === "system")?.content ?? "",
+        // 段事实取自日志的当前时点,含之后的上下文编辑;返回值冻结,改它不影响会话。
+        getSystemPromptOptions: () =>
+          Object.freeze({
+            cwd,
+            sections: Object.freeze(
+              systemParts(systemAt(target.events)).map((section) => Object.freeze({ ...section })),
+            ),
+          }),
         getContextUsage: () => ({
           tokens: contextSize(target.events, bound().tools).tokens,
           contextWindow: target === log ? selected().contextWindow : undefined,

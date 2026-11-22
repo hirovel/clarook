@@ -28,6 +28,7 @@ import {
   setupValue,
 } from "../src/setup.js";
 import { STATUS_WIDGETS, type StatusStyle } from "../src/status-bar.js";
+import { K, keyLabel, pressed } from "./keybindings.js";
 import { skillSizeHint, skillSources } from "./prompt.js";
 import { loadSummaryPrompt } from "./strategies.js";
 import { c, G, selectedText } from "./theme.js";
@@ -42,8 +43,6 @@ import {
 } from "./tui-settings.js";
 import {
   type Component,
-  Key,
-  matchesKey,
   sliceByColumn,
   truncateToWidth,
   visibleWidth,
@@ -702,14 +701,14 @@ export class SetupView implements Component {
     if (this.busy) return;
     const m = this.mode;
     const actions = this.actions();
-    if (matchesKey(data, Key.escape) && this.action) {
+    if (pressed(data, "tui.select.cancel") && this.action) {
       this.action = undefined;
       this.deps.onChange();
       return;
     }
-    if (actions.length && (matchesKey(data, Key.left) || matchesKey(data, Key.right))) {
+    if (actions.length && (pressed(data, "app.view.previous") || pressed(data, "app.view.next"))) {
       const index = actions.findIndex((a) => a.title === this.action);
-      const next = matchesKey(data, Key.right)
+      const next = pressed(data, "app.view.next")
         ? (index + 1) % actions.length
         : index < 0
           ? actions.length - 1
@@ -718,7 +717,7 @@ export class SetupView implements Component {
       this.deps.onChange();
       return;
     }
-    if (this.action && matchesKey(data, Key.enter)) {
+    if (this.action && pressed(data, "tui.select.confirm")) {
       const action = actions.find((a) => a.title === this.action);
       this.action = undefined;
       action?.run();
@@ -726,17 +725,17 @@ export class SetupView implements Component {
       return;
     }
     if (
-      matchesKey(data, Key.up) ||
-      matchesKey(data, Key.down) ||
-      matchesKey(data, Key.tab) ||
-      matchesKey(data, Key.home) ||
-      matchesKey(data, Key.end) ||
-      matchesKey(data, Key.pageUp) ||
-      matchesKey(data, Key.pageDown) ||
+      pressed(data, "tui.select.up") ||
+      pressed(data, "tui.select.down") ||
+      pressed(data, "app.view.cycle") ||
+      pressed(data, "app.list.first") ||
+      pressed(data, "app.list.last") ||
+      pressed(data, "tui.select.pageUp") ||
+      pressed(data, "tui.select.pageDown") ||
       /^[1-9]$/.test(data)
     )
       this.action = undefined;
-    if (matchesKey(data, Key.escape)) {
+    if (pressed(data, "tui.select.cancel")) {
       this.notice = undefined;
       if (m.kind === "info") {
         this.mode = m.from;
@@ -759,10 +758,10 @@ export class SetupView implements Component {
       return;
     }
     if (m.kind === "text") {
-      if (matchesKey(data, Key.enter)) this.submitText();
-      else if (matchesKey(data, Key.backspace) || data === "\b")
+      if (pressed(data, "tui.input.submit")) this.submitText();
+      else if (pressed(data, "tui.editor.deleteCharBackward") || data === "\b")
         m.text = Array.from(m.text).slice(0, -1).join("");
-      else if (matchesKey(data, Key.ctrl("u"))) m.text = "";
+      else if (pressed(data, "tui.editor.deleteToLineStart")) m.text = "";
       else m.text += printableInput(data);
       this.deps.onChange();
       return;
@@ -770,7 +769,7 @@ export class SetupView implements Component {
     if (
       m.kind === "members" &&
       m.def.key === "prompt.skills.sources" &&
-      matchesKey(data, Key.delete)
+      pressed(data, "app.list.remove")
     ) {
       const name = m.names[this.index];
       if (name && !Object.hasOwn(DEFAULT_SKILL_SOURCES, name)) {
@@ -790,61 +789,62 @@ export class SetupView implements Component {
       return;
     }
     if (m.kind === "info") {
-      if (matchesKey(data, Key.up)) m.offset = Math.max(0, m.offset - 1);
-      else if (matchesKey(data, Key.down)) m.offset += 1;
-      else if (matchesKey(data, Key.pageDown)) m.offset += 6;
-      else if (matchesKey(data, Key.pageUp)) m.offset = Math.max(0, m.offset - 6);
+      if (pressed(data, "tui.select.up")) m.offset = Math.max(0, m.offset - 1);
+      else if (pressed(data, "tui.select.down")) m.offset += 1;
+      else if (pressed(data, "tui.select.pageDown")) m.offset += 6;
+      else if (pressed(data, "tui.select.pageUp")) m.offset = Math.max(0, m.offset - 6);
       this.deps.onChange();
       return;
     }
     if (
       m.kind === "presetReview" &&
-      (matchesKey(data, Key.up) ||
-        matchesKey(data, Key.down) ||
-        matchesKey(data, Key.pageUp) ||
-        matchesKey(data, Key.pageDown))
+      (pressed(data, "tui.select.up") ||
+        pressed(data, "tui.select.down") ||
+        pressed(data, "tui.select.pageUp") ||
+        pressed(data, "tui.select.pageDown"))
     ) {
-      const delta = matchesKey(data, Key.up)
+      const delta = pressed(data, "tui.select.up")
         ? -1
-        : matchesKey(data, Key.pageUp)
+        : pressed(data, "tui.select.pageUp")
           ? -6
-          : matchesKey(data, Key.pageDown)
+          : pressed(data, "tui.select.pageDown")
             ? 6
             : 1;
       m.offset = Math.max(0, m.offset + delta);
       this.deps.onChange();
       return;
     }
-    if (matchesKey(data, Key.tab) && m.kind === "browse") {
+    if (pressed(data, "app.view.cycle") && m.kind === "browse") {
       this.scope = this.scope === "session" ? "defaults" : "session";
       this.notice = undefined;
-    } else if (m.kind === "browse" && data === "/") {
+    } else if (m.kind === "browse" && pressed(data, "app.settings.search")) {
       this.searching = true;
       this.query = "";
       this.index = 0;
     } else if (
       this.searching &&
       m.kind === "browse" &&
-      !matchesKey(data, Key.enter) &&
-      !matchesKey(data, Key.up) &&
-      !matchesKey(data, Key.down)
+      !pressed(data, "tui.select.confirm") &&
+      !pressed(data, "tui.select.up") &&
+      !pressed(data, "tui.select.down")
     ) {
-      if (matchesKey(data, Key.backspace) || data === "\b")
+      if (pressed(data, "tui.editor.deleteCharBackward") || data === "\b")
         this.query = Array.from(this.query).slice(0, -1).join("");
       else this.query += printableInput(data);
       this.index = 0;
     } else {
       const rows = this.rows();
-      if (matchesKey(data, Key.up)) this.index = Math.max(0, this.index - 1);
-      else if (matchesKey(data, Key.down))
+      if (pressed(data, "tui.select.up")) this.index = Math.max(0, this.index - 1);
+      else if (pressed(data, "tui.select.down"))
         this.index = Math.min(Math.max(0, rows.length - 1), this.index + 1);
-      else if (matchesKey(data, Key.home)) this.index = 0;
-      else if (matchesKey(data, Key.end)) this.index = Math.max(0, rows.length - 1);
-      else if (matchesKey(data, Key.pageUp)) this.index = Math.max(0, this.index - this.pageSize);
-      else if (matchesKey(data, Key.pageDown))
+      else if (pressed(data, "app.list.first")) this.index = 0;
+      else if (pressed(data, "app.list.last")) this.index = Math.max(0, rows.length - 1);
+      else if (pressed(data, "tui.select.pageUp"))
+        this.index = Math.max(0, this.index - this.pageSize);
+      else if (pressed(data, "tui.select.pageDown"))
         this.index = Math.min(Math.max(0, rows.length - 1), this.index + this.pageSize);
       else if (/^[1-9]$/.test(data) && rows.length >= Number(data)) this.index = Number(data) - 1;
-      else if (matchesKey(data, Key.enter)) rows[this.index]?.run();
+      else if (pressed(data, "tui.select.confirm")) rows[this.index]?.run();
     }
     this.deps.onChange();
   }
@@ -958,7 +958,7 @@ export class SetupView implements Component {
         ),
         "",
         c.subtle(
-          "Enter opens the source-aware MCP editor. Declarations apply from the next request.",
+          `${K.enter} opens the source-aware MCP editor. Declarations apply from the next request.`,
         ),
       ];
     if (def) {
@@ -1159,7 +1159,7 @@ export class SetupView implements Component {
         }),
         "",
         c.subtle(
-          "Enter to inspect and change this part. Each setting explains its effect and recommended starting value.",
+          `${K.enter} to inspect and change this part. Each setting explains its effect and recommended starting value.`,
         ),
       ];
     }
@@ -1171,7 +1171,7 @@ export class SetupView implements Component {
       ),
       "",
       c.subtle(
-        "Tab switches between this session and saved defaults. Saving defaults does not change an in-flight task.",
+        `${K.tab} switches between this session and saved defaults. Saving defaults does not change an in-flight task.`,
       ),
       "",
       c.subtle("/ searches every setting. R on a setting previews restoring its recommendation."),
@@ -1209,7 +1209,7 @@ export class SetupView implements Component {
             ? c.notice("Original server configuration · /settings mcp")
             : m.kind === "presets" || m.kind === "presetReview"
               ? c.notice("Saved defaults · preview only until you confirm")
-              : `${this.scope === "session" ? c.bold(c.notice("[This session]")) : c.muted("This session")}   ${this.scope === "defaults" ? c.bold(c.notice("[Saved defaults]")) : c.muted("Saved defaults")}  ${m.kind === "browse" ? c.subtle("Tab to switch") : ""}`,
+              : `${this.scope === "session" ? c.bold(c.notice("[This session]")) : c.muted("This session")}   ${this.scope === "defaults" ? c.bold(c.notice("[Saved defaults]")) : c.muted("Saved defaults")}  ${m.kind === "browse" ? c.subtle(`${K.tab} to switch`) : ""}`,
         ],
         inner,
       ).map(pad),
@@ -1245,20 +1245,20 @@ export class SetupView implements Component {
     }
     const actions = this.actions();
     const hint = this.action
-      ? `Enter ${this.action.toLowerCase()} · ←→ actions · ↑↓ list · Esc list`
+      ? `${K.enter} ${this.action.toLowerCase()} · ${K.sides} actions · ${K.move} list · ${K.esc} list`
       : m.kind === "text"
-        ? `Enter ${m.purpose === "source" ? "add" : "save"} · Ctrl+U clear · Esc back`
+        ? `${K.submit} ${m.purpose === "source" ? "add" : "save"} · ${keyLabel("tui.editor.deleteToLineStart")} clear · ${K.esc} back`
         : m.kind === "info"
-          ? "↑↓ scroll · PgUp/PgDn · Esc back"
+          ? `${K.move} scroll · ${K.page} · ${K.esc} back`
           : m.kind === "presetReview"
-            ? "↑↓ scroll review · Enter use defaults · Esc cancel"
+            ? `${K.move} scroll review · ${K.enter} use defaults · ${K.esc} cancel`
             : m.kind === "choices" || m.kind === "references"
-              ? "↑↓ choose · Enter apply · ←→ actions · Esc back"
+              ? `${K.move} choose · ${K.enter} apply · ${K.sides} actions · ${K.esc} back`
               : m.kind === "members"
-                ? `↑↓ move · Enter ${m.def.type === "map" && m.def.key !== "prompt.skills.sources" ? "cycle" : "toggle"}${m.def.key === "prompt.skills.sources" ? " · Del remove" : ""} · ←→ actions · Esc back`
+                ? `${K.move} move · ${K.enter} ${m.def.type === "map" && m.def.key !== "prompt.skills.sources" ? "cycle" : "toggle"}${m.def.key === "prompt.skills.sources" ? ` · ${keyLabel("app.list.remove")} remove` : ""} · ${K.sides} actions · ${K.esc} back`
                 : m.kind === "browse"
-                  ? `↑↓ move · Enter open · / search${actions.length ? " · ←→ actions" : ""} · Esc back`
-                  : "↑↓ move · Enter select · Esc back";
+                  ? `${K.move} move · ${K.enter} open · ${keyLabel("app.settings.search")} search${actions.length ? ` · ${K.sides} actions` : ""} · ${K.esc} back`
+                  : `${K.move} move · ${K.enter} select · ${K.esc} back`;
     const notice = this.notice
       ? wrap([`${this.notice.ok ? "✓" : "!"} ${this.notice.message}`], inner)
           .slice(0, 3)
@@ -1350,11 +1350,11 @@ export class SetupView implements Component {
       return truncateToWidth(selected ? selectedText(line) : c.muted(line), listWidth, "…", true);
     });
     if (rows.length === 0 && m.kind !== "text")
-      list.push(c.muted("No matching settings. Esc clears the search."));
+      list.push(c.muted(`No matching settings. ${K.esc} clears the search.`));
     if (rows.length > visible)
       list.push(
         c.subtle(
-          `${start + 1}–${Math.min(rows.length, start + visible)} of ${rows.length} · PgUp/PgDn`,
+          `${start + 1}–${Math.min(rows.length, start + visible)} of ${rows.length} · ${K.page}`,
         ),
       );
     const body: string[] = [];

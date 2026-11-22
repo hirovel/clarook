@@ -5,7 +5,7 @@ import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getCapabilities, hyperlink, IMAGE_MARK as MARK } from "./capabilities.js";
 import type { Component } from "./component.js";
-import { truncateToWidth } from "./text.js";
+import { truncateToWidth, visibleWidth } from "./text.js";
 
 export interface ImageSize {
   widthPx: number;
@@ -104,6 +104,9 @@ export interface ImageMark {
   id: number;
   columns: number;
   rows: number;
+  /** 上面已经被裁掉几行、露出几行。组件给的记号是整张图;滚动视图切行时由 sliceImageLines 写入。 */
+  hidden: number;
+  visible: number;
   /** 记号在行里的位置之前的文字(缩进)。 */
   before: string;
 }
@@ -113,13 +116,50 @@ export function imageMark(line: string): ImageMark | undefined {
   const at = line.indexOf(MARK);
   if (at === -1) return undefined;
   const end = line.indexOf(MARK_END, at);
-  const [id, columns, rows] = line
+  const [id, columns, rows, hidden = 0, visible] = line
     .slice(at + MARK.length, end)
     .split(";")
     .map(Number);
   const image = id === undefined ? undefined : registry.get(id)?.deref();
   if (!image || !columns || !rows) return undefined;
-  return { image, id: id as number, columns, rows, before: line.slice(0, at) };
+  return {
+    image,
+    id: id as number,
+    columns,
+    rows,
+    hidden,
+    visible: visible ?? rows - hidden,
+    before: line.slice(0, at),
+  };
+}
+
+/**
+ * 从一组已排好的行里切出 [start, end):被切口截断的图片改写成带裁剪的记号。
+ * 自己按偏移切行的视图(叠层里的查看器)用它;渲染器的滚动区自己算裁剪,不需要。
+ */
+export function sliceImageLines(lines: readonly string[], start: number, end: number): string[] {
+  const out = lines.slice(start, end);
+  if (out.length === 0) return out;
+  const last = start + out.length;
+  const crop = (mark: ImageMark, at: number): string => {
+    const hidden = Math.max(0, start - at);
+    const visible = Math.min(at + mark.rows, last) - Math.max(at, start);
+    return `${mark.before}${MARK}${mark.id};${mark.columns};${mark.rows};${hidden};${visible}${MARK_END}`;
+  };
+  // 记号行在切口之上:它下面是预留的空行,往上找到第一条非空行就知道是不是图片。
+  for (let at = start - 1; at >= 0 && out[0] === ""; at--) {
+    const line = lines[at] as string;
+    if (line === "") continue;
+    const mark = imageMark(line);
+    if (mark && at + mark.rows > start) out[0] = crop(mark, at);
+    break;
+  }
+  out.forEach((line, index) => {
+    if (!line.includes(MARK)) return;
+    const mark = imageMark(line);
+    if (mark && start + index + mark.rows > last) out[index] = crop(mark, start + index);
+  });
+  return out;
 }
 
 const chunked = (control: string, data: string): string => {
@@ -144,14 +184,22 @@ function cropControl(mark: ImageMark, hiddenRows: number, visibleRows: number): 
 }
 
 /** Kitty:传输并摆放。C=1 让光标留在原地,q=2 不要终端应答。 */
-export function kittyTransmit(mark: ImageMark, hiddenRows = 0, visibleRows = mark.rows): string {
+export function kittyTransmit(
+  mark: ImageMark,
+  hiddenRows = mark.hidden,
+  visibleRows = mark.visible,
+): string {
   return chunked(
     `a=T,f=100,q=2,C=1,i=${mark.id},${cropControl(mark, hiddenRows, visibleRows)}`,
     mark.image.data,
   );
 }
 /** Kitty:数据已经传过,只再摆放一次。 */
-export function kittyPlace(mark: ImageMark, hiddenRows = 0, visibleRows = mark.rows): string {
+export function kittyPlace(
+  mark: ImageMark,
+  hiddenRows = mark.hidden,
+  visibleRows = mark.visible,
+): string {
   return `\x1b_Ga=p,q=2,C=1,i=${mark.id},${cropControl(mark, hiddenRows, visibleRows)}\x1b\\`;
 }
 export const kittyDeleteImage = (id: number): string => `\x1b_Ga=d,d=I,i=${id},q=2\x1b\\`;
@@ -221,15 +269,105 @@ export class Image implements Component {
           width,
         ),
       ];
-    const maxColumns = Math.max(1, Math.min(width - 2, this.options.maxWidthCells ?? 60));
-    // 没给高度上限时,不让图片比它的宽度占的像素还高。
-    const maxRows =
-      this.options.maxHeightCells ??
-      Math.max(1, Math.ceil((maxColumns * cellSize.widthPx) / cellSize.heightPx));
-    const { columns, rows } = fitImage(this.size, maxColumns, maxRows);
+    const { columns, rows } = this.cellsFor(
+      width,
+      this.options.maxWidthCells,
+      this.options.maxHeightCells,
+    );
     const blank = Array.from({ length: rows - 1 }, () => "");
     if (protocol === "kitty") return [`${MARK}${this.id};${columns};${rows}${MARK_END}`, ...blank];
     // iTerm2 画完后光标停在图片下方:先空出各行,在最后一行回到顶上再画。
     return [...blank, `${rows > 1 ? `\x1b[${rows - 1}A` : ""}${iterm2(this.data, columns)}`];
   }
+
+  private cellsFor(
+    width: number,
+    maxWidthCells = 60,
+    maxHeightCells?: number,
+  ): { columns: number; rows: number } {
+    const maxColumns = Math.max(1, Math.min(width - 2, maxWidthCells));
+    // 没给高度上限时,不让图片比它的宽度占的像素还高。
+    const square = Math.max(1, Math.ceil((maxColumns * cellSize.widthPx) / cellSize.heightPx));
+    return fitImage(this.size, maxColumns, maxHeightCells ?? square);
+  }
+
+  /** 占位行换成的记号行:宽高上限由视口在排版时给出。 */
+  markLines(width: number, maxWidthCells: number | undefined, maxRows: number): string[] {
+    const natural = this.cellsFor(width, maxWidthCells);
+    const { columns, rows } =
+      natural.rows > maxRows ? this.cellsFor(width, maxWidthCells, maxRows) : natural;
+    return [
+      `${MARK}${this.id};${columns};${rows}${MARK_END}`,
+      ...Array.from({ length: rows - 1 }, () => ""),
+    ];
+  }
+}
+
+// ---------- 占位行:自己排版、自己切行的文字视图用 ----------
+
+const SLOT = "\x1b_clarook:slot;";
+/**
+ * 同一份图片数据只建一个组件:编号稳定,渲染器才能"传一次、摆多次"。
+ * 按数据内容而不是对象找:从录制文件重读出来的消息每次都是新对象。只留最近用过的若干张,
+ * 被挤掉的图片的占位行展开时直接去掉。
+ */
+const SLOT_IMAGES = 64;
+const slotImages = new Map<string, Image>();
+
+/**
+ * 与宽度无关的图片占位行。文字视图先把它放在说明文字下面(可以带缩进、可以缓存),
+ * 视口知道宽高后用 expandImageSlots 换成记号行。只有 Kitty 协议时才该放:
+ * iTerm2 的序列画出来就是整张图,在自己切行的视图里裁不了。
+ */
+export function imageSlot(source: { data: string; mimeType: string }): string {
+  let image = slotImages.get(source.data);
+  if (image) slotImages.delete(source.data);
+  else image = new Image(source.data, source.mimeType, { fallbackColor: (text) => text });
+  slotImages.set(source.data, image);
+  if (slotImages.size > SLOT_IMAGES) slotImages.delete(slotImages.keys().next().value as string);
+  return `${SLOT}${image.id}${MARK_END}`;
+}
+
+/** 把占位行换成图片记号行与预留的空行;没有 Kitty 协议或图片已回收时占位行直接去掉。传入的数组不能再原地改。 */
+export function expandImageSlots(
+  lines: string[],
+  width: number,
+  maxRows: number,
+  maxWidthCells?: number,
+): string[] {
+  const kitty = getCapabilities().images === "kitty";
+  const key = `${width}:${maxRows}:${maxWidthCells}:${kitty}`;
+  const known = expanded.get(lines);
+  if (known?.key === key) return known.lines;
+  const out = lines.some((line) => line.includes(SLOT))
+    ? expandSlots(lines, width, maxRows, maxWidthCells, kitty)
+    : lines;
+  expanded.set(lines, { key, lines: out });
+  return out;
+}
+
+/** 同一组行(调用方缓存着的数组)按同样的宽高只展开一次;长正文每帧不必重扫。 */
+const expanded = new WeakMap<string[], { key: string; lines: string[] }>();
+
+function expandSlots(
+  lines: string[],
+  width: number,
+  maxRows: number,
+  maxWidthCells: number | undefined,
+  kitty: boolean,
+): string[] {
+  return lines.flatMap((line) => {
+    const at = line.indexOf(SLOT);
+    if (at === -1) return [line];
+    const id = Number(line.slice(at + SLOT.length, line.indexOf(MARK_END, at)));
+    const image = registry.get(id)?.deref();
+    if (!kitty || !image) return [];
+    const before = line.slice(0, at);
+    const [first, ...rest] = image.markLines(
+      Math.max(1, width - visibleWidth(before)),
+      maxWidthCells,
+      Math.max(1, maxRows),
+    );
+    return [`${before}${first}`, ...rest];
+  });
 }

@@ -5,6 +5,7 @@ import { type AgentEvent, now } from "../src/events.js";
 import { openOutput } from "../src/exchange.js";
 import type { EventLog } from "../src/log.js";
 import type { TurnOutcome } from "../src/loop.js";
+import { cancellable } from "../src/session-work.js";
 import { ToolOutcomeUnknownError } from "../src/tools.js";
 import { executeUserShell } from "./tools/bash.js";
 
@@ -50,7 +51,11 @@ export async function runShellCommand(
       for (const { source, handler } of handlers) {
         let answer: Awaited<ReturnType<UserShellHandler>>;
         try {
-          answer = await handler(Object.freeze({ ...input }), Object.freeze({ signal }));
+          // 处理器不理会信号也不返回时,取消先结束等待;迟到的结果不再使用。
+          answer = await cancellable(
+            () => handler(Object.freeze({ ...input }), Object.freeze({ signal })),
+            signal,
+          );
           if (answer?.action === "handled") {
             const { content, isError, status } = answer.result ?? {};
             if (
@@ -63,6 +68,7 @@ export async function runShellCommand(
           } else if (answer !== undefined && answer.action !== "continue")
             throw new Error("User shell handler must return continue or handled");
         } catch (error) {
+          signal.throwIfAborted();
           throw new Error(`User shell handler ${source} failed: ${(error as Error).message}`);
         }
         signal.throwIfAborted();

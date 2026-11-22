@@ -2,6 +2,7 @@
 
 import { errorMessage } from "../src/providers/errors.js";
 import { readClipboardInput } from "./clipboard-input.js";
+import { K, keyLabels, pressed } from "./keybindings.js";
 import { c, editorTheme, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { cleanPasteText } from "./tui-format.js";
@@ -9,8 +10,6 @@ import {
   type Component,
   CURSOR_MARKER,
   Editor,
-  Key,
-  matchesKey,
   truncateToWidth,
   wrapTextWithAnsi,
 } from "./ui/index.js";
@@ -71,10 +70,10 @@ export class TextEditor implements Component {
       wrap(`${button(this.reading ? waiting : "Apply", 1)}  ${button("Cancel", 2)}`);
     const actionHint =
       this.action === 0
-        ? "Enter newline · Tab actions · Esc cancel"
+        ? `${K.submit} newline · ${K.tab} actions · ${K.esc} cancel`
         : this.action === 1 && this.reading
-          ? "Tab next · Esc cancel"
-          : `Enter ${this.action === 1 ? "apply" : "cancel"} · Tab next · Esc cancel`;
+          ? `${K.tab} next · ${K.esc} cancel`
+          : `${K.enter} ${this.action === 1 ? "apply" : "cancel"} · ${K.tab} next · ${K.esc} cancel`;
     const lines = [
       ...wrap(c.bold(this.title)),
       ...wrap(c.muted(this.note)),
@@ -84,7 +83,7 @@ export class TextEditor implements Component {
       ...editor,
       ...buttons(),
       ...wrap(c.subtle(actionHint)),
-      ...wrap(c.subtle("Ctrl+V / Alt+V paste in text")),
+      ...wrap(c.subtle(`${keyLabels("app.clipboard.pasteImage")} paste in text`)),
       ...(this.reading ? wrap(c.muted("Reading clipboard… You can keep editing or cancel.")) : []),
       ...(this.error ? wrap(c.danger(this.error)) : []),
     ];
@@ -94,7 +93,11 @@ export class TextEditor implements Component {
     const title = truncateToWidth(c.bold(this.title), width);
     const controls = [
       ...buttons("Apply waiting"),
-      ...wrap(c.subtle(this.action === 0 ? "Enter newline · Tab · Esc cancel" : actionHint)),
+      ...wrap(
+        c.subtle(
+          this.action === 0 ? `${K.submit} newline · ${K.tab} · ${K.esc} cancel` : actionHint,
+        ),
+      ),
     ];
     const noticeRows = this.error || this.reading ? 1 : 0;
     const room = Math.max(1, rows - 1 - controls.length - noticeRows);
@@ -116,7 +119,14 @@ export class TextEditor implements Component {
       ...(extra ? [truncateToWidth(notice, width)] : []),
       ...body,
       ...controls,
-      ...(extra > 1 ? [truncateToWidth(c.subtle("Ctrl+V / Alt+V paste in text"), width)] : []),
+      ...(extra > 1
+        ? [
+            truncateToWidth(
+              c.subtle(`${keyLabels("app.clipboard.pasteImage")} paste in text`),
+              width,
+            ),
+          ]
+        : []),
     ];
   }
 
@@ -148,21 +158,21 @@ export class TextEditor implements Component {
   }
 
   handleInput(data: string): void {
-    if (matchesKey(data, Key.escape)) {
+    if (pressed(data, "tui.select.cancel")) {
       this.ctx.dialog.close();
       return;
     }
-    if (matchesKey(data, Key.tab) || matchesKey(data, "shift+tab")) {
-      this.action = (this.action + (matchesKey(data, Key.tab) ? 1 : 2)) % 3;
+    if (pressed(data, "app.view.cycle") || pressed(data, "app.view.cycleBack")) {
+      this.action = (this.action + (pressed(data, "app.view.cycle") ? 1 : 2)) % 3;
     } else if (this.action === 0) {
-      if (matchesKey(data, Key.ctrl("v")) || matchesKey(data, Key.alt("v"))) void this.paste();
+      if (pressed(data, "app.clipboard.pasteImage")) void this.paste();
       else if (data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~"))
         this.insert(data.slice(6, -6));
-      else if (matchesKey(data, Key.enter)) this.editor.insertTextAtCursor("\n");
+      else if (pressed(data, "tui.input.submit")) this.editor.insertTextAtCursor("\n");
       else this.editor.handleInput(data);
-    } else if (matchesKey(data, Key.left) || matchesKey(data, Key.right)) {
+    } else if (pressed(data, "app.view.previous") || pressed(data, "app.view.next")) {
       this.action = this.action === 1 ? 2 : 1;
-    } else if (matchesKey(data, Key.enter)) {
+    } else if (pressed(data, "tui.select.confirm")) {
       if (this.action === 2) {
         this.ctx.dialog.close();
         return;

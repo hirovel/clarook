@@ -1,6 +1,10 @@
 import { eventTokens, messageTokens as tokensOf } from "../src/context.js";
 import type { ModelOperation, Usage } from "../src/events.js";
+import type { ImageInput } from "../src/images.js";
 import type { Message } from "../src/messages.js";
+import type { RecordedToolContent } from "../src/tool-result.js";
+import { getCapabilities } from "./ui/capabilities.js";
+import { imageSlot } from "./ui/image.js";
 
 // ---------- 纯格式化 ----------
 
@@ -71,6 +75,24 @@ export function cacheUsageLines(usage: Usage | undefined, width = 60): string[] 
     "API token share; exact text spans not reported.",
   ];
 }
+
+/**
+ * 图片说明文字下面的占位行,由检视器的视口换成图片。只有 Kitty 协议时才有;
+ * 其他情况返回空,输出与只有文字时相同。
+ */
+export function imageSlots(
+  source: RecordedToolContent | readonly ImageInput[] | undefined,
+  pad = "    ",
+): string[] {
+  if (!source || typeof source === "string" || getCapabilities().images !== "kitty") return [];
+  return source.flatMap((item) =>
+    "type" in item && item.type !== "image" ? [] : [pad + imageSlot(item as ImageInput)],
+  );
+}
+
+/** 一条消息带的图片:用户消息在 images 里,工具结果在内容块里。 */
+export const messageImageSlots = (message: Message): string[] =>
+  imageSlots(message.role === "user" ? message.images : message.content);
 
 export function indent(s: string, pad = "    "): string[] {
   return s.split("\n").map((l) => pad + l);

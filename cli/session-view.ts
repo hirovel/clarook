@@ -10,7 +10,7 @@ import {
   setSetting,
 } from "../src/settings.js";
 import { SETUP_SECTIONS } from "../src/setup.js";
-import { keyLabel } from "./keybindings.js";
+import { K, keyLabel, pressed } from "./keybindings.js";
 import { type SessionSetup, WORK_SETTINGS } from "./session-setup.js";
 import { c, editorTheme, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
@@ -19,8 +19,6 @@ import { ListPicker } from "./tui-login.js";
 import {
   type Component,
   Editor,
-  Key,
-  matchesKey,
   truncateToWidth,
   visibleWidth,
   wrapTextWithAnsi,
@@ -109,7 +107,7 @@ export function exitReview(ctx: TuiContext, state: ExitState): Component {
         ),
       );
       // 用最大位置宽度预留提示,再填实际页数,避免首帧显示旧布局的页尾。
-      const hint = "↑↓ choose · Enter select · PgUp/PgDn details";
+      const hint = `${K.move} choose · ${K.enter} select · ${K.page} details`;
       const hintRows = wrapTextWithAnsi(`${hint} · ${total}/${total}`, inner).length;
       page = Math.max(1, ctx.deps.terminal.rows - actionLines.length - hintRows - 3);
       offset = Math.min(offset, Math.max(0, total - page));
@@ -138,15 +136,15 @@ export function exitReview(ctx: TuiContext, state: ExitState): Component {
         0,
         choices.findIndex((a) => a.label === selected),
       );
-      if (matchesKey(data, Key.up))
+      if (pressed(data, "tui.select.up"))
         selected = choices[Math.max(0, index - 1)]?.label ?? "Keep waiting";
-      else if (matchesKey(data, Key.down))
+      else if (pressed(data, "tui.select.down"))
         selected = choices[Math.min(choices.length - 1, index + 1)]?.label ?? "Keep waiting";
-      else if (matchesKey(data, Key.home)) selected = "Keep waiting";
-      else if (matchesKey(data, Key.end)) selected = choices.at(-1)?.label ?? "Keep waiting";
-      else if (matchesKey(data, Key.enter)) choices[index]?.run();
-      else if (matchesKey(data, Key.pageUp)) offset = Math.max(0, offset - page);
-      else if (matchesKey(data, Key.pageDown))
+      else if (pressed(data, "app.list.first")) selected = "Keep waiting";
+      else if (pressed(data, "app.list.last")) selected = choices.at(-1)?.label ?? "Keep waiting";
+      else if (pressed(data, "tui.select.confirm")) choices[index]?.run();
+      else if (pressed(data, "tui.select.pageUp")) offset = Math.max(0, offset - page);
+      else if (pressed(data, "tui.select.pageDown"))
         offset = Math.min(Math.max(0, total - page), offset + page);
       ctx.tui.requestRender();
     },
@@ -201,7 +199,11 @@ export class PendingInputsView implements Component {
         line("Edit message · delivery mode stays the same"),
         ...this.editing.editor.render(width),
         line(c.danger(this.message)),
-        line(c.subtle("Enter save · Shift+Enter newline · Esc cancel edit")),
+        line(
+          c.subtle(
+            `${K.submit} save · ${keyLabel("tui.input.newLine")} newline · ${K.esc} cancel edit`,
+          ),
+        ),
       ];
     const page = Math.max(1, Math.floor((this.ctx.deps.terminal.rows - 10) / 2));
     const index = Math.max(
@@ -234,7 +236,7 @@ export class PendingInputsView implements Component {
           ? `Not saved: ${this.ctx.deps.inputs.error}`
           : this.message ||
               (!items.length
-                ? "Your draft stays in the main input. Esc returns to it."
+                ? `Your draft stays in the main input. ${K.esc} returns to it.`
                 : paused
                   ? "Paused messages wait for your explicit continuation."
                   : "Queued messages follow the current delivery policy."),
@@ -242,20 +244,20 @@ export class PendingInputsView implements Component {
       )
         .slice(0, 2)
         .map((s) => line(this.ctx.deps.inputs?.error ? c.danger(s) : c.muted(s))),
-      line(c.subtle("↑↓ select · Enter actions · Esc back")),
+      line(c.subtle(`${K.move} select · ${K.enter} actions · ${K.esc} back`)),
     ];
   }
   handleInput(data: string): void {
     try {
       if (this.actions) this.actions.handleInput(data);
       else if (this.editing) {
-        if (matchesKey(data, Key.escape)) {
+        if (pressed(data, "tui.select.cancel")) {
           this.editing = undefined;
           this.message = "";
         } else if (data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~"))
           this.editing.editor.handleInput(`\x1b[200~${cleanPasteText(data.slice(6, -6))}\x1b[201~`);
         else this.editing.editor.handleInput(data);
-      } else if (matchesKey(data, Key.escape)) this.ctx.dialog.close();
+      } else if (pressed(data, "tui.select.cancel")) this.ctx.dialog.close();
       else {
         const items = this.ctx.agent.pending;
         const index = Math.max(
@@ -263,10 +265,10 @@ export class PendingInputsView implements Component {
           items.findIndex((p) => p.id === this.selected),
         );
         this.selected = items[index]?.id;
-        if (matchesKey(data, Key.up)) this.selected = items[Math.max(0, index - 1)]?.id;
-        else if (matchesKey(data, Key.down))
+        if (pressed(data, "tui.select.up")) this.selected = items[Math.max(0, index - 1)]?.id;
+        else if (pressed(data, "tui.select.down"))
           this.selected = items[Math.min(items.length - 1, index + 1)]?.id;
-        else if (matchesKey(data, Key.enter)) {
+        else if (pressed(data, "tui.select.confirm")) {
           const item = items.find((p) => p.id === this.selected);
           this.actions = new ListPicker(
             "Pending input actions",
@@ -276,7 +278,7 @@ export class PendingInputsView implements Component {
               { label: "Continue all pending messages", disabled: !items.length },
               { label: "Retry saving inputs" },
             ],
-            "↑↓ choose · Enter select · Esc back",
+            `${K.move} choose · ${K.enter} select · ${K.esc} back`,
             (row) => {
               this.actions = undefined;
               if (row.label === "Edit selected message" && item) {
@@ -401,16 +403,16 @@ export class SessionSetupReview implements Component {
       ...lines,
       "",
       ` ${truncateToWidth(this.editing !== undefined ? editLine : (selected?.note ?? "Start using the reviewed configuration."), inner)}`,
-      ` ${truncateToWidth(this.error ? c.danger(this.error) : c.subtle(this.editing !== undefined ? "Enter apply · Esc cancel edit" : "↑↓ select · Enter choose · End continue · Esc back"), inner)}`,
+      ` ${truncateToWidth(this.error ? c.danger(this.error) : c.subtle(this.editing !== undefined ? `${K.submit} apply · ${K.esc} cancel edit` : `${K.move} select · ${K.enter} choose · ${keyLabel("app.list.last")} continue · ${K.esc} back`), inner)}`,
     ];
   }
   handleInput(data: string): void {
     const field = this.fields[this.index];
     if (this.editing !== undefined && field) {
-      if (matchesKey(data, Key.escape)) {
+      if (pressed(data, "tui.select.cancel")) {
         this.editing = undefined;
         this.error = "";
-      } else if (matchesKey(data, Key.enter)) {
+      } else if (pressed(data, "tui.input.submit")) {
         try {
           const value =
             field.key === "approval" ? JSON.parse(this.editing) : parseSetting(field, this.editing);
@@ -430,19 +432,20 @@ export class SessionSetupReview implements Component {
         } catch (error) {
           this.error = errorMessage(error);
         }
-      } else if (matchesKey(data, Key.ctrl("u"))) this.editing = "";
-      else if (matchesKey(data, Key.backspace))
+      } else if (pressed(data, "tui.editor.deleteToLineStart")) this.editing = "";
+      else if (pressed(data, "tui.editor.deleteCharBackward"))
         this.editing = [...this.editing].slice(0, -1).join("");
       else this.editing += printableInput(data);
-    } else if (matchesKey(data, Key.escape)) this.done();
-    else if (matchesKey(data, Key.up)) this.index = Math.max(0, this.index - 1);
-    else if (matchesKey(data, Key.down)) this.index = Math.min(this.fields.length, this.index + 1);
-    else if (matchesKey(data, Key.home)) this.index = 0;
-    else if (matchesKey(data, Key.end)) this.index = this.fields.length;
-    else if (matchesKey(data, Key.pageUp)) this.index = Math.max(0, this.index - this.page);
-    else if (matchesKey(data, Key.pageDown))
+    } else if (pressed(data, "tui.select.cancel")) this.done();
+    else if (pressed(data, "tui.select.up")) this.index = Math.max(0, this.index - 1);
+    else if (pressed(data, "tui.select.down"))
+      this.index = Math.min(this.fields.length, this.index + 1);
+    else if (pressed(data, "app.list.first")) this.index = 0;
+    else if (pressed(data, "app.list.last")) this.index = this.fields.length;
+    else if (pressed(data, "tui.select.pageUp")) this.index = Math.max(0, this.index - this.page);
+    else if (pressed(data, "tui.select.pageDown"))
       this.index = Math.min(this.fields.length, this.index + this.page);
-    else if (matchesKey(data, Key.enter)) {
+    else if (pressed(data, "tui.select.confirm")) {
       if (!field) this.done(this.setup);
       else {
         const value = getSetting(this.setup.values, field.key);
@@ -483,16 +486,17 @@ export function textReview(
         ` ${truncateToWidth(c.bold(title), inner)}`,
         "",
         ...lines.slice(offset, offset + page).map((line) => ` ${line}`),
-        ` ${c.subtle(`PgUp/PgDn scroll · Esc back · ${Math.min(offset + page, total)}/${total}`)}`,
+        ` ${c.subtle(`${K.page} scroll · ${K.esc} back · ${Math.min(offset + page, total)}/${total}`)}`,
       ];
     },
     handleInput(data) {
-      if (matchesKey(data, Key.escape)) close();
-      else if (matchesKey(data, Key.pageUp)) offset = Math.max(0, offset - page);
-      else if (matchesKey(data, Key.pageDown))
+      if (pressed(data, "tui.select.cancel")) close();
+      else if (pressed(data, "tui.select.pageUp")) offset = Math.max(0, offset - page);
+      else if (pressed(data, "tui.select.pageDown"))
         offset = Math.min(Math.max(0, total - page), offset + page);
-      else if (matchesKey(data, Key.up)) offset = Math.max(0, offset - 1);
-      else if (matchesKey(data, Key.down)) offset = Math.min(Math.max(0, total - page), offset + 1);
+      else if (pressed(data, "tui.select.up")) offset = Math.max(0, offset - 1);
+      else if (pressed(data, "tui.select.down"))
+        offset = Math.min(Math.max(0, total - page), offset + 1);
       change();
     },
   };

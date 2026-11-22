@@ -1,6 +1,6 @@
 // 行内模式:内容直接写在终端的主屏上,超出一屏的部分进入终端自己的回滚。
 // 已经滚进回滚的行改不了,所以变化若发生在视口之上,只能清屏重画;视口内的变化按格更新。
-import { isImageLine } from "./capabilities.js";
+import { IMAGE_MARK, isImageLine } from "./capabilities.js";
 import {
   type Cell,
   cellsToLine,
@@ -12,6 +12,7 @@ import {
 } from "./cells.js";
 import { imageMark, kittyDeleteImage, kittyTransmit } from "./image.js";
 import type { Terminal } from "./terminal.js";
+import { visibleWidth } from "./text.js";
 import { TuiBase } from "./tui.js";
 
 const ESC = "\x1b";
@@ -70,11 +71,32 @@ export class TuiMainScreen extends TuiBase {
       const need = Math.max(height, ...placed.map((overlay) => overlay.row + overlay.lines.length));
       while (lines.length < need) lines.push("");
       const top = lines.length - height;
+      // 正文里的图片有任何一行被叠层盖住,这一帧就不画它:图片画在文字之上,留着会挡住叠层。
+      // 叠层关掉后记号行回来,图片重画。
+      lines.forEach((line, row) => {
+        const mark = line.includes(IMAGE_MARK) ? imageMark(line) : undefined;
+        if (
+          mark &&
+          placed.some(
+            (overlay) =>
+              row < top + overlay.row + overlay.lines.length &&
+              row + mark.visible > top + overlay.row,
+          )
+        )
+          lines[row] = mark.before;
+      });
       for (const overlay of placed)
         overlay.lines.forEach((line, index) => {
           const row = top + overlay.row + index;
           const base = lines[row];
           if (base === undefined || isImageLine(base)) return;
+          // 叠层自己的图片:这一行换成记号行,后面按正文里的图片一样画和删。
+          const image = imageMark(line);
+          if (image) {
+            const indent = " ".repeat(overlay.col + visibleWidth(image.before));
+            lines[row] = `${indent}${line.slice(image.before.length)}`;
+            return;
+          }
           const holder = [line];
           const own = this.takeCursor(holder, 1);
           // 叠层盖住了下面的光标,或者它自己有光标。
@@ -121,7 +143,7 @@ export class TuiMainScreen extends TuiBase {
     for (const source of [this.previous, lines])
       source.forEach((line, row) => {
         const mark = imageMark(line);
-        if (mark && row < first && row + mark.rows > first) first = row;
+        if (mark && row < first && row + mark.visible > first) first = row;
       });
     const lastKept = Math.max(0, lines.length - 1);
     if (first < this.viewportTop || lastKept < this.viewportTop) {
@@ -140,6 +162,19 @@ export class TuiMainScreen extends TuiBase {
       } else pen.out += down(row - at);
       at = row;
     };
+    // 先删旧图再画新图:图片换了行(叠层里的查看器滚动)时,同一个编号会在别的行重新画,
+    // 边画边删会把刚画的删掉。旧图占的行里有任何一行变了就删。
+    for (let row = first; row <= Math.min(last, lines.length - 1); row++) {
+      const old = this.previous[row];
+      const mark = old === undefined ? undefined : imageMark(old);
+      if (
+        mark &&
+        Array.from({ length: mark.visible }, (_, n) => row + n).some(
+          (each) => lines[each] !== this.previous[each],
+        )
+      )
+        pen.out += kittyDeleteImage(mark.id);
+    }
     for (let row = first; row <= Math.min(last, lines.length - 1); row++) {
       const line = lines[row] as string;
       const before = this.previous[row];
@@ -147,18 +182,16 @@ export class TuiMainScreen extends TuiBase {
       // 图片所占的行里有任何一行变了,这张图就要重画。
       const dirty =
         mark !== undefined &&
-        Array.from({ length: mark.rows }, (_, n) => row + n).some(
+        Array.from({ length: mark.visible }, (_, n) => row + n).some(
           (each) => lines[each] !== this.previous[each],
         );
       if (line === before && !dirty) continue;
-      const beforeMark = before === undefined ? undefined : imageMark(before);
-      if (beforeMark) pen.out += kittyDeleteImage(beforeMark.id);
       goto(row);
       if (mark) {
         // 先把图片占的各行清出来(必要时滚屏),再回到顶上发图片序列。放不进一屏就不画。
-        const end = Math.min(lines.length, row + mark.rows) - 1;
+        const end = Math.min(lines.length, row + mark.visible) - 1;
         pen.out += `\r${CLEAR_LINE}`;
-        if (mark.rows <= height) {
+        if (mark.visible <= height) {
           for (let each = row + 1; each <= end; each++) {
             goto(each);
             pen.out += `\r${CLEAR_LINE}`;
@@ -221,8 +254,8 @@ export class TuiMainScreen extends TuiBase {
       if (row > 0) pen.out += "\r\n";
       const line = lines[row] as string;
       const mark = imageMark(line);
-      const end = mark ? Math.min(lines.length, row + mark.rows) - 1 : row;
-      if (mark && mark.rows <= height) {
+      const end = mark ? Math.min(lines.length, row + mark.visible) - 1 : row;
+      if (mark && mark.visible <= height) {
         pen.out += `${"\r\n".repeat(end - row)}${down(row - end)}\r${mark.before}${kittyTransmit(mark)}${down(end - row)}`;
         row = end;
         continue;

@@ -30,9 +30,15 @@ export async function mcpLogin(
     open: (url: string) => void | Promise<void>;
     pasted?: Promise<string | undefined>;
     signal?: AbortSignal;
+    /**
+     * 登录成功后由开着的会话接上这台服务器,返回结果的后半句;
+     * 没有会话或它没有动连接时返回 undefined,沿用"下次重连"的说明。
+     */
+    connect?: () => Promise<string | undefined>;
   },
 ): Promise<string> {
   const server = httpServer(config, cwd, name);
+  const { connect, ...login } = options;
   // 先不带凭据问一次:服务器的拒绝里有元数据地址和它要的范围。问不到也能靠 well-known 继续。
   const challenge = await fetch(server.url, {
     method: "POST",
@@ -45,8 +51,10 @@ export async function mcpLogin(
       return parseChallenge(response.headers.get("www-authenticate"));
     })
     .catch(() => ({}));
-  const granted = await loginMcp(name, server.url, server.oauth, { ...options, challenge });
-  return `Signed in to MCP server ${name}${granted.scope ? ` · scope ${granted.scope}` : ""}. Its tools are available after the next reconnect or /reload.`;
+  const granted = await loginMcp(name, server.url, server.oauth, { ...login, challenge });
+  const next =
+    (await connect?.()) ?? "Its tools are available after the next reconnect or /reload.";
+  return `Signed in to MCP server ${name}${granted.scope ? ` · scope ${granted.scope}` : ""}. ${next}`;
 }
 
 export function mcpLogout(name: string, config: KernelConfig, cwd: string): string {

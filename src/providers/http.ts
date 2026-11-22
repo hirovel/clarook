@@ -1,3 +1,4 @@
+import { cancellable } from "../cancellable.js";
 import type { ProviderRequestRewrite, ProviderResponseInfo } from "../provider.js";
 import { errorMessage, ProviderError, parseRetryAfter } from "./errors.js";
 import { readTextBody, type SseOptions, sseEvents } from "./sse.js";
@@ -119,7 +120,9 @@ export async function rewrittenRequest(
   );
   let next: Awaited<ReturnType<ProviderRequestRewrite>>;
   try {
-    next = await rewrite({ url, headers: { ...visible }, body: JSON.parse(body) }, signal);
+    // 改写器不理会信号也不返回时,取消先结束等待;迟到的结果不再使用。
+    const run = () => rewrite({ url, headers: { ...visible }, body: JSON.parse(body) }, signal);
+    next = await (signal ? cancellable(run, signal) : run());
     if (next?.headers !== undefined) {
       if (
         !next.headers ||

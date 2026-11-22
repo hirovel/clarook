@@ -1,5 +1,6 @@
 import type { Agent, DeliverAs } from "./agent.js";
 import type { BranchSummaryDirection, SuppliedBranchSummary } from "./branch-summary.js";
+import { cancellable } from "./cancellable.js";
 import { type CompactionPayload, validateCompactionPayload } from "./compaction.js";
 import { history } from "./history.js";
 import { checkedImages, type ImageInput } from "./images.js";
@@ -361,8 +362,19 @@ export class SessionWork {
     log: EventLog,
     current: NavigationEvent["current"],
     validateHost?: () => void,
+    /** 调用方给的摘要指令与标签;操作链里的 direct 结果逐项覆盖它。 */
+    direction?: BranchSummaryDirection,
   ): Promise<NavigationResult> {
     const { agent } = this.options;
+    if (direction) {
+      if (action !== "summarize")
+        throw new Error("Summary instructions and label require summarize: true");
+      if (
+        (direction.instructions !== undefined && typeof direction.instructions !== "string") ||
+        (direction.label !== undefined && typeof direction.label !== "string")
+      )
+        throw new Error("Summary instructions and label must be text");
+    }
     const events = log.events;
     const route = history(events);
     if (action === "select") agent.assertHistoryTarget(position);
@@ -389,7 +401,7 @@ export class SessionWork {
             replacement?.kind === "summary"
               ? { events, summary: replacement.value, source: replacement.source }
               : undefined,
-            replacement?.kind === "direction" ? replacement.value : undefined,
+            replacement?.kind === "direction" ? { ...direction, ...replacement.value } : direction,
           );
         },
       },
@@ -490,21 +502,4 @@ export class SessionWork {
   }
 }
 
-/** 停止等待不合作的扩展;迟到resolve/reject只结算其原Promise,不再交付。 */
-export function cancellable<T>(operation: () => T | Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const abort = () => {
-      signal.removeEventListener("abort", abort);
-      reject(new Error("Input preparation cancelled"));
-    };
-    if (signal.aborted) return abort();
-    signal.addEventListener("abort", abort, { once: true });
-    Promise.resolve()
-      .then(() => {
-        if (signal.aborted) throw new Error("Input preparation cancelled");
-        return operation();
-      })
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener("abort", abort));
-  });
-}
+export { cancellable };

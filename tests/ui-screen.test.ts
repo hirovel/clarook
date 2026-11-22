@@ -444,7 +444,9 @@ it("searches, selects by word and line, copies and opens links like the referenc
 
 it("places Kitty images once, crops them while scrolling and removes them when they leave", async () => {
   const { setCapabilityOverrides } = await import("../cli/ui/capabilities.js");
-  const { Image, setCellSize } = await import("../cli/ui/image.js");
+  const { expandImageSlots, Image, imageSlot, setCellSize, sliceImageLines } = await import(
+    "../cli/ui/image.js"
+  );
   const { testImage } = await import("./helpers/image.js");
   setCapabilityOverrides({ images: "kitty" });
   // 让这张小图占 6 行,滚动时才有"露出一部分"的情况。
@@ -459,6 +461,16 @@ it("places Kitty images once, crops them while scrolling and removes them when t
         maxHeightCells: 6,
       },
     );
+    // 叠层里自己切行的查看器:标题、一张最高 5 行的图、结尾,一页 6 行。
+    const viewer = (state: { offset: number }): Component => ({
+      render: (width) =>
+        sliceImageLines(
+          expandImageSlots(["viewer", imageSlot(testImage), "end"], width, 5, 12),
+          state.offset,
+          state.offset + 6,
+        ),
+      invalidate() {},
+    });
     const before = Array.from({ length: 4 }, (_, n) => `before ${n}`);
     const after = Array.from({ length: 30 }, (_, n) => `after ${n}`);
     const content: Component = {
@@ -500,6 +512,26 @@ it("places Kitty images once, crops them while scrolling and removes them when t
     const back = frame();
     expect(back).toContain("a=p");
     expect(back).not.toContain("a=T");
+    // 叠层查看器盖住正文图片的上两行:查看器的图传一次,正文的图只摆没被盖住的下半截。
+    const view = { offset: 0 };
+    const overlay = tui.showOverlay(viewer(view), { width: "100%", anchor: "top-left" });
+    const opened = frame();
+    const shown = /a=T,f=100,q=2,C=1,i=(\d+),c=\d+,r=5;/.exec(opened)?.[1];
+    expect(shown).toBeDefined();
+    expect(shown).not.toBe(String(image.id));
+    expect(opened.split("a=T").length - 1).toBe(1);
+    expect(opened).toMatch(new RegExp(`a=p,q=2,C=1,i=${image.id},c=\\d+,r=${rows - 2},y=\\d+`));
+    // 查看器往下滚两行:它的图只剩下面四行,带裁剪重摆,不重传。
+    view.offset = 2;
+    const scrolled = frame();
+    expect(scrolled).not.toContain("a=T");
+    expect(scrolled).toMatch(new RegExp(`a=p,q=2,C=1,i=${shown},c=\\d+,r=4,y=\\d+`));
+    // 关掉查看器:撤掉全部摆放,只把正文的图完整摆回去。
+    overlay.hide();
+    const closed = frame();
+    expect(closed).toContain("a=d,d=a");
+    expect(closed).not.toContain(`i=${shown},`);
+    expect(closed).toMatch(new RegExp(`a=p,q=2,C=1,i=${image.id},c=\\d+,r=${rows}${ESC}`));
     tui.stop({ preserveScreen: true });
 
     // 行内模式:图片随所在的行画一次;别处的行变了不重画它,它自己的行被删掉时删图。
@@ -525,6 +557,33 @@ it("places Kitty images once, crops them while scrolling and removes them when t
       "tail changed",
       "one more",
     ]);
+    // 行内模式的叠层查看器:被盖住的正文图片先删掉,查看器的图按露出的行画;关掉后删查看器的图、重画正文的图。
+    lines.showImage = true;
+    expect(inlineFrame()).toContain(`i=${image.id},`);
+    const inlineView = { offset: 0 };
+    const inlineOverlay = inline.showOverlay(viewer(inlineView), {
+      width: "100%",
+      anchor: "top-left",
+    });
+    const inlineOpened = inlineFrame();
+    const inlineShown = /a=T,f=100,q=2,C=1,i=(\d+),c=\d+,r=5;/.exec(inlineOpened)?.[1];
+    expect(inlineShown).toBeDefined();
+    expect(inlineOpened).toContain(`a=d,d=I,i=${image.id}`);
+    expect(inlineOpened).not.toContain(`a=T,f=100,q=2,C=1,i=${image.id},`);
+    // 滚动后图片换了行:旧的先删,新的后画,画完的不能又被删掉。
+    inlineView.offset = 2;
+    const inlineScrolled = inlineFrame();
+    expect(inlineScrolled).toMatch(
+      new RegExp(`a=T,f=100,q=2,C=1,i=${inlineShown},c=\\d+,r=4,y=\\d+`),
+    );
+    expect(inlineScrolled.lastIndexOf(`a=d,d=I,i=${inlineShown}`)).toBeLessThan(
+      inlineScrolled.lastIndexOf(`a=T,f=100,q=2,C=1,i=${inlineShown},`),
+    );
+    inlineOverlay.hide();
+    const inlineClosed = inlineFrame();
+    expect(inlineClosed).toContain(`a=d,d=I,i=${inlineShown}`);
+    expect(inlineClosed).toContain(`a=T,f=100,q=2,C=1,i=${image.id},`);
+    expect(inlineClosed).not.toContain(`a=T,f=100,q=2,C=1,i=${inlineShown},`);
     inline.stop({ preserveScreen: true });
   } finally {
     setCapabilityOverrides({});

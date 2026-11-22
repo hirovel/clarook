@@ -7,6 +7,11 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Keys local to the inspector, workbench, task panel, session picker, settings and dialogs are rebindable actions; hints follow the bindings, and startup validation checks conflicts per screen.
+- Images appear in the request inspector and the `/tasks` log view on Kitty-protocol terminals.
+- HTML export from the command line and over RPC carries extension tool views. Untrusted project extensions are never loaded for an export.
+- `/mcp login` connects just the signed-in server when it had failed for missing credentials, so its tools appear without `/reload`.
+- Extensions: `ctx.session.sendUserMessage` accepts validated images; `ctx.session.getSystemPromptOptions()`; `navigateTree` accepts `instructions`, `replaceInstructions` and `label`.
 - `/mcp login SERVER ADDRESS` hands a pending sign-in the address the browser ended on, for a browser on another machine.
 - A `powershell` tool for native Windows, off by default. Set `powershell: true` to offer it beside `bash`; it finds `pwsh.exe` or Windows PowerShell, or the executable named by `CLAROOK_POWERSHELL`.
 - `clarook --version` (or `-v`) prints the installed version.
@@ -162,6 +167,10 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- Exported pages follow the active theme instead of a fixed light palette; with the default theme the page is now dark.
+- Extensions: an `onContext` failure is recorded as an `ext/event` of kind `context-error`; `onUserShell` and `onProviderRequest` handlers lose to cancellation.
+- WebSocket transport: a reply that ends in an error frame is recorded as a complete capture.
+- Main screen: an old image is deleted before the new one is drawn when an image moves rows; transcript images covered by an overlay are hidden until it closes.
 - A sub-agent session now sends its requests through its own extension instance's `onContext`, `onProviderRequest`, `onProviderResponse` and `onStream`. They previously ran on the root session's instance. An error thrown by `onContext` names the extension.
 - Installs from the npm registry now get pinned dependencies. The package ships an `npm-shrinkwrap.json` with the exact version and checksum of every direct and transitive dependency, and the four ranged dependencies are exact versions.
 - The terminal interface is now Clarook's own implementation, and the installed package no longer depends on `@earendil-works/pi-tui`. Key bindings, editor behavior and Markdown layout are unchanged.

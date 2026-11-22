@@ -38,7 +38,7 @@ import { firstLine, thesisLines } from "./cards.js";
 import { commandCatalogue, commandParts, expandEntry } from "./command-catalogue.js";
 import { commandUI, extensionView } from "./extension-ui.js";
 import { commandContext, resolveExtensionOptions } from "./extensions.js";
-import { appBindingRows, keyLabel, pairLabel } from "./keybindings.js";
+import { appBindingRows, K, keyLabel, pairLabel } from "./keybindings.js";
 import { describeStatus } from "./mcp/bridge.js";
 import { mcpLogin, mcpLogout } from "./mcp/login.js";
 import { skillSizeHint, skillSources } from "./prompt.js";
@@ -74,7 +74,7 @@ import {
 } from "./tui-history.js";
 import { llamaCommand } from "./tui-llama.js";
 import { LoginDialog, modelUseRows, type PickRow, SAVE_MODEL_DEFAULT } from "./tui-login.js";
-import { choose, confirm, HINT, inputLine, title, valueRows } from "./tui-menu.js";
+import { choose, confirm, inputLine, menuHint, title, valueRows } from "./tui-menu.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
 import {
   applySettingNow,
@@ -267,7 +267,8 @@ function helpText(ctx: TuiContext): string {
   return [
     ...thesisLines(),
     "",
-    c.muted("Commands") + c.subtle("  a command with choices opens a list; ↑↓ Enter Esc"),
+    c.muted("Commands") +
+      c.subtle(`  a command with choices opens a list; ${K.move} ${K.enter} ${K.esc}`),
     ...entries
       .filter((entry) => entry.kind === "command")
       .map((x) => row(`/${x.name}`, x.description)),
@@ -876,7 +877,7 @@ async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
     title(chosen, `now ${slotCurrent(ctx, chosen)} · ${SLOT_NOTES[chosen]}`),
     valueRows(values, slotCurrent(ctx, chosen)),
     chosen === "toolprompts"
-      ? `Put task-specific preferences in messages. Definition changes may reduce prompt cache reuse.\n${HINT}`
+      ? `Put task-specific preferences in messages. Definition changes may reduce prompt cache reuse.\n${menuHint()}`
       : undefined,
   );
   if (!picked) return;
@@ -1085,7 +1086,7 @@ async function modelUse(ctx: TuiContext, name: string): Promise<boolean | undefi
     ctx,
     title("Use model", name),
     modelUseRows(),
-    "↑↓ choose · Enter apply · Esc cancel",
+    `${K.move} choose · ${K.enter} apply · ${K.esc} cancel`,
   );
   return picked ? picked.row.label === SAVE_MODEL_DEFAULT : undefined;
 }
@@ -1120,7 +1121,7 @@ async function modelCommand(ctx: TuiContext, arg: string): Promise<void> {
     ctx,
     title("Model", "configured models"),
     rows,
-    "↑↓ choose · Enter actions · Esc back",
+    `${K.move} choose · ${K.enter} actions · ${K.esc} back`,
   );
   if (!picked) return;
   if (picked.row.label === ASK_PROVIDER) return listRemoteModels(ctx);
@@ -1150,8 +1151,8 @@ async function listRemoteModels(ctx: TuiContext): Promise<void> {
   const waiting = {
     invalidate() {},
     render(width: number) {
-      return [title("Models", providerName), c.muted("Listing models · Esc cancel")].map((line) =>
-        truncateToWidth(line, width),
+      return [title("Models", providerName), c.muted(`Listing models · ${K.esc} cancel`)].map(
+        (line) => truncateToWidth(line, width),
       );
     },
     handleInput(data: string) {
@@ -1211,7 +1212,7 @@ async function listRemoteModels(ctx: TuiContext): Promise<void> {
     ctx,
     `${c.bold(c.text("Models"))}  ${c.muted(providerName)}  ${c.subtle(`server ${remote.length} · configured ${configured.length}`)}`,
     rows,
-    "↑↓ choose · Enter actions · Esc back",
+    `${K.move} choose · ${K.enter} actions · ${K.esc} back`,
   );
   if (!picked || ctx.agent.provider !== p) return;
   const name = `${providerName}/${picked.row.label}`;
@@ -1322,9 +1323,12 @@ async function toolsCommand(ctx: TuiContext, arg: string): Promise<void> {
     }));
     const picked = await choose(
       ctx,
-      title("Tools", `${ctx.tools.length - off.size} of ${ctx.tools.length} on · Enter flips one`),
+      title(
+        "Tools",
+        `${ctx.tools.length - off.size} of ${ctx.tools.length} on · ${K.enter} flips one`,
+      ),
       rows,
-      "↑↓ or 1–9 choose · Enter on/off · Esc done",
+      `${K.move} or 1–9 choose · ${K.enter} on/off · ${K.esc} done`,
     );
     if (!picked) break;
     const n = picked.row.label;
@@ -1386,7 +1390,7 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
           { label: "inputs", note: `${ctx.agent.queued} pending · continue, edit or remove` },
           { label: "recovery", note: "tool calls with unknown outcomes" },
         ],
-        "↑↓ choose · Enter continue · Esc back",
+        `${K.move} choose · ${K.enter} continue · ${K.esc} back`,
       );
       if (picked) await sessionCommand(ctx, picked.row.label, true);
       return;
@@ -2206,6 +2210,18 @@ async function dispatch(
                 ),
               );
               openUrl(url);
+            },
+            // 这台服务器此前因为没有凭据连不上:只重开它,不重载扩展。运行中或会话已换掉时不动连接。
+            connect: async () => {
+              if (!ctx.active() || ctx.work.busy) return undefined;
+              const mcp = ctx.deps.mcp;
+              if (mcp?.statuses().find((status) => status.name === server)?.phase === "ready")
+                return "Its open connection uses the new credentials.";
+              const status = await mcp?.reconnect?.(server);
+              if (!status) return undefined;
+              return status.phase === "ready"
+                ? `Connected · ${status.toolCount} tools.`
+                : `Connecting failed: ${plainDisplayText(status.error ?? "unknown error")}`;
             },
           });
           if (ctx.active()) ctx.note(c.muted(message));

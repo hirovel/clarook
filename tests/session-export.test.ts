@@ -1,11 +1,21 @@
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
-import { defaultSessionHtmlPath, sessionHtml, writeSessionHtml } from "../cli/session-export.js";
+import { sessionCommands } from "../cli/rpc-session.js";
+import {
+  defaultSessionHtmlPath,
+  exportSessionFile,
+  sessionHtml,
+  writeSessionHtml,
+} from "../cli/session-export.js";
 import { shareSessionGist } from "../cli/session-share.js";
+import { builtinTheme } from "../cli/theme.js";
 import type { AgentEvent } from "../src/events.js";
+import { EventLog } from "../src/log.js";
+import { testDirectory } from "./helpers/setup.js";
 
 const htmlSinks: string[] = [];
 // 只模拟查看器使用的DOM合同;禁止HTML注入入口,实际布局交给浏览器验收。
@@ -50,6 +60,41 @@ class Element {
     this.open = true;
     this.dispatch("toggle");
   }
+}
+
+/** 在 Node 里执行导出页的查看脚本;返回按 id 取元素的函数与脚本的全局。 */
+function openViewer(html: string) {
+  const dataText = html.match(
+    /<script id="session-data" type="application\/json">([^<]*)<\/script>/,
+  )?.[1];
+  expect(dataText).toBeDefined();
+  const script = html.match(/<script>([\s\S]*)<\/script>/)?.[1];
+  expect(script).toBeDefined();
+  const elements = new Map<string, Element>();
+  const get = (id: string): Element => {
+    let element = elements.get(id);
+    if (!element) {
+      element = new Element(id);
+      elements.set(id, element);
+    }
+    return element;
+  };
+  get("session-data").textContent = dataText ?? "";
+  const context = {
+    document: {
+      getElementById: get,
+      createElement: (tag: string) => new Element(tag),
+      createTextNode: (value: string) => {
+        const text = new Element("text");
+        text.textContent = value;
+        return text;
+      },
+      createDocumentFragment: () => new Element("fragment"),
+    },
+    compromised: false,
+  };
+  runInNewContext(script ?? "", context, { timeout: 1000 });
+  return { get, context, data: JSON.parse(dataText ?? "{}") };
 }
 
 it("离线全树保留原坐标、分支和修订事实,安全呈现顺序内容并按执行引用区分结果", () => {
@@ -169,39 +214,10 @@ it("离线全树保留原坐标、分支和修订事实,安全呈现顺序内容
       ],
     },
   });
-  const dataText = html.match(
-    /<script id="session-data" type="application\/json">([^<]*)<\/script>/,
-  )?.[1];
-  expect(dataText).toBeDefined();
   expect(html).not.toContain(attack);
-  expect(JSON.parse(dataText ?? "{}").events).toEqual(events);
   expect(html).toContain("connect-src 'none'");
-  const script = html.match(/<script>([\s\S]*)<\/script>/)?.[1];
-  expect(script).toBeDefined();
-  const elements = new Map<string, Element>();
-  const get = (id: string): Element => {
-    let element = elements.get(id);
-    if (!element) {
-      element = new Element(id);
-      elements.set(id, element);
-    }
-    return element;
-  };
-  get("session-data").textContent = dataText ?? "";
-  const context = {
-    document: {
-      getElementById: get,
-      createElement: (tag: string) => new Element(tag),
-      createTextNode: (value: string) => {
-        const text = new Element("text");
-        text.textContent = value;
-        return text;
-      },
-      createDocumentFragment: () => new Element("fragment"),
-    },
-    compromised: false,
-  };
-  runInNewContext(script ?? "", context, { timeout: 1000 });
+  const { get, context, data } = openViewer(html);
+  expect(data.events).toEqual(events);
   expect(get("title").textContent).toBe(`Final name ${attack}`);
   const route = get("messages");
   expect(route.textContent).toContain("SHARED");
@@ -342,5 +358,100 @@ it("排他私有写入,目标失败不改源事件或已有文件,默认路径�
     expect(JSON.stringify(events)).toBe(original);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("命令行与 RPC 导出带扩展工具视图:未受信项目的扩展不执行,渲染器出错的调用保留原始显示,配色取主题", async () => {
+  const dir = testDirectory("export-headless-");
+  const project = join(dir, "project");
+  const marker = join(dir, "project-extension-ran");
+  mkdirSync(join(project, ".clarook", "extensions"), { recursive: true });
+  // 项目扩展未获许可:导入它就会留下标记文件。
+  writeFileSync(
+    join(project, ".clarook", "extensions", "project.mjs"),
+    `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "ran");\nexport default () => ({});\n`,
+  );
+  const userExtensions = join(process.env.CLAROOK_HOME ?? "", "extensions");
+  mkdirSync(userExtensions, { recursive: true });
+  const userExtension = join(userExtensions, "export-views.mjs");
+  writeFileSync(
+    userExtension,
+    `const lines = (text) => ({ render: () => [text], invalidate() {} });
+export default () => ({ toolRenderers: {
+  probe: (input) => lines(input.phase === "call" ? "CLI CALL " + input.call.args.text : "CLI RESULT " + input.finalResult.content),
+  broken: () => { throw new Error("renderer failed"); },
+} });
+`,
+  );
+  const events: AgentEvent[] = [
+    { type: "session/directory", at: "", cwd: project, environment: "" },
+    { type: "user/message", at: "", text: "run" },
+    {
+      type: "assistant/message",
+      at: "",
+      text: "",
+      toolCalls: [
+        { id: "a", name: "probe", args: { text: "one" } },
+        { id: "b", name: "broken", args: {} },
+      ],
+      stopReason: "tool",
+    },
+    {
+      type: "tool/result",
+      at: "",
+      callEvent: 2,
+      callId: "a",
+      name: "probe",
+      content: "raw-a",
+      isError: false,
+    },
+    {
+      type: "tool/result",
+      at: "",
+      callEvent: 2,
+      callId: "b",
+      name: "broken",
+      content: "raw-b",
+      isError: false,
+    },
+  ];
+  try {
+    const output = join(dir, "cli.html");
+    const { notices } = await exportSessionFile(EventLog.create(events), output);
+    expect(notices).toEqual([expect.stringContaining("Project extensions are not trusted")]);
+    expect(existsSync(marker)).toBe(false);
+    const cli = openViewer(await readFile(output, "utf8"));
+    expect(cli.data.callViews).toEqual({ "2:a": ["CLI CALL one"] });
+    expect(cli.data.views).toEqual({ 3: ["CLI RESULT raw-a"] });
+    const shown = cli.get("messages").textContent;
+    expect(shown).toContain("CLI RESULT raw-a");
+    expect(shown).toContain("raw-b");
+
+    // RPC 用会话已装载的渲染器,不重新发现扩展;色板由宿主给。
+    const loaded = (await import(userExtension)) as {
+      default(): { toolRenderers: Parameters<typeof sessionCommands>[0]["toolRenderers"] };
+    };
+    const theme = builtinTheme("raven", "light");
+    const commands = sessionCommands({
+      log: EventLog.create(events),
+      sessionFile: join(dir, "session.jsonl"),
+      cwd: () => project,
+      toolRenderers: () => loaded.default().toolRenderers,
+      exportTheme: () => theme,
+    } as unknown as Parameters<typeof sessionCommands>[0]);
+    const exported = await commands.export_html?.({ outputPath: join(dir, "rpc.html") });
+    const { path } = exported as { path: string };
+    const rpcHtml = await readFile(path, "utf8");
+    expect(openViewer(rpcHtml).data.views).toEqual({ 3: ["CLI RESULT raw-a"] });
+    // 换主题就换色板:变量值取自主题对象;纸面随正文明暗换成浅底。
+    const hex = (rgb: readonly number[]) =>
+      `#${rgb.map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+    expect(rpcHtml).toContain(`--accent:${hex(theme.accent)}`);
+    expect(rpcHtml).toContain("color-scheme:light");
+    const defaultHtml = await readFile(output, "utf8");
+    expect(defaultHtml).toContain(`--accent:${hex(builtinTheme("eagle", "dark").accent)}`);
+    expect(defaultHtml).not.toContain(`--accent:${hex(theme.accent)}`);
+  } finally {
+    await rm(userExtension, { force: true });
   }
 });

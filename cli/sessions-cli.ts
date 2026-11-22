@@ -9,7 +9,7 @@ import { Recording } from "../src/recording.js";
 import { sessionName, setSessionName } from "../src/session-name.js";
 import { SESSIONS_DIR, sessionsDir } from "./bootstrap.js";
 import { prepareSessionDirectory } from "./session-directory.js";
-import { defaultSessionHtmlPath, writeSessionHtml } from "./session-export.js";
+import { defaultSessionHtmlPath, exportSessionFile } from "./session-export.js";
 import { copySession, listSessions, parseAge, pruneSessions, sessionRows } from "./sessions.js";
 import { plainDisplayText } from "./tui-format.js";
 
@@ -44,7 +44,8 @@ try {
     const file = resolve(argv[1]);
     const log = EventLog.load(file);
     const output = resolve(argv[2] ?? defaultSessionHtmlPath(file, process.cwd()));
-    await writeSessionHtml(log.events, output);
+    // 扩展的显示随导出带上;带不上的原因单独一行,不影响导出本身。
+    for (const notice of (await exportSessionFile(log, output)).notices) console.error(notice);
     console.log(
       `Exported HTML: ${plainDisplayText(output)}\nSource unchanged: ${plainDisplayText(file)}`,
     );

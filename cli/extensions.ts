@@ -5,8 +5,10 @@ import type { KeyId } from "./ui/index.js";
 
 export type { ExtensionUI } from "./extension-ui-types.js";
 
+import type { BranchSummaryDirection } from "../src/branch-summary.js";
 import type { Preset } from "../src/config.js";
 import { type AgentEvent, now } from "../src/events.js";
+import type { ImageInput } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
 import type { TurnDeps, TurnOutcome } from "../src/loop.js";
 import { deriveMessages, type Message } from "../src/messages.js";
@@ -17,6 +19,7 @@ import type {
   ProviderResponseInfo,
 } from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
+import type { SystemSection } from "../src/system-prompt.js";
 import type { Tool } from "../src/tools.js";
 import { parseCommonArgs, UnknownOptionError } from "./args.js";
 import { commandCatalogue, type Invocation } from "./command-catalogue.js";
@@ -52,6 +55,12 @@ export type {
 } from "./tool-renderers.js";
 export type { UserShellHandler } from "./user-shell.js";
 
+/** 系统提示词的结构化输入。自定义整段正文表现为 id 为 custom 的单段。 */
+export type SystemPromptOptions = Readonly<{
+  cwd: string;
+  sections: readonly Readonly<SystemSection>[];
+}>;
+
 /** 当前会话的读取与控制。读取来自既有投影;写入留下与界面操作相同的事实。 */
 export type ExtensionSession = {
   isIdle(): boolean;
@@ -60,10 +69,10 @@ export type ExtensionSession = {
   /** 当前活动的取消信号;空闲时为 undefined。 */
   signal(): AbortSignal | undefined;
   abort(): void;
-  /** 代用户发一条消息。运行中必须给 deliverAs;空闲时开始一轮。 */
+  /** 代用户发一条消息。运行中必须给 deliverAs;空闲时开始一轮。图片的 MIME 必须与文件头一致。 */
   sendUserMessage(
     text: string,
-    options?: { deliverAs?: "steer" | "followUp" },
+    options?: { deliverAs?: "steer" | "followUp"; images?: readonly ImageInput[] },
   ): { id: string; paused: boolean };
   getModel(): { provider: string | undefined; id: string };
   /** 空闲时切换根会话的模型。 */
@@ -85,6 +94,8 @@ export type ExtensionSession = {
   shutdown(): void;
   getCommands(): Invocation[];
   getSystemPrompt(): string;
+  /** 构成系统提示词的输入:工作目录与各段(来源、是否启用);只读。 */
+  getSystemPromptOptions(): SystemPromptOptions;
   getContextUsage(): { tokens: number | null; contextWindow: number | undefined };
   compact(instructions?: string): Promise<TurnOutcome>;
 };
@@ -110,6 +121,7 @@ const SESSION_METHODS = [
   "editMessage",
   "getCommands",
   "getSystemPrompt",
+  "getSystemPromptOptions",
   "getContextUsage",
   "compact",
 ] as const satisfies readonly (keyof ExtensionSession)[];
@@ -182,9 +194,10 @@ export type ExtensionSessionControl = {
   switchSession(file: string): Promise<{ cancelled: boolean }>;
   /** position 取用户消息的位置;新会话含它之前的路线。 */
   fork(position: number): Promise<{ cancelled: boolean }>;
+  /** instructions、replaceInstructions 与 label 只用于 summarize;含义与操作链的 direct 结果相同。 */
   navigateTree(
     position: number,
-    options?: { summarize?: boolean },
+    options?: { summarize?: boolean } & BranchSummaryDirection,
   ): Promise<{ cancelled: boolean }>;
   reload(): Promise<void>;
 };
@@ -530,6 +543,20 @@ const CONTROL_METHODS = [
   "reload",
 ] as const satisfies readonly (keyof ExtensionSessionControl)[];
 
+/** navigateTree 的选项 → 宿主导航入口的动作与摘要指令;没给指令时不带 direction。 */
+export function navigationRequest(
+  options: Parameters<ExtensionSessionControl["navigateTree"]>[1] = {},
+): { action: "select" | "summarize"; direction?: BranchSummaryDirection } {
+  const { summarize, ...rest } = options;
+  const direction = Object.fromEntries(
+    Object.entries(rest).filter(([, value]) => value !== undefined),
+  ) as BranchSummaryDirection;
+  return {
+    action: summarize ? "summarize" : "select",
+    ...(Object.keys(direction).length > 0 && { direction }),
+  };
+}
+
 /** 宿主没有的会话控制明确拒绝,不静默成功。 */
 function sessionControl(given?: Partial<ExtensionSessionControl>): ExtensionSessionControl {
   return Object.fromEntries(
@@ -857,6 +884,17 @@ export async function loadExtensions(
     if (contexts.length) {
       // 同步链:请求准备与预算判断消费同一份结果,中间不能等待。
       const base = merged.slots?.assemble;
+      // 失败发生在 request 事实之前,没有请求可挂 request/error;先留下带来源的事实再让本轮结束。
+      const fail = (source: string, message: string): never => {
+        ctx.log.append({
+          type: "ext/event",
+          at: now(),
+          source: "extensions",
+          kind: "context-error",
+          payload: { extension: source, message },
+        });
+        throw new Error(`${source}: ${message}`);
+      };
       merged.slots = {
         ...merged.slots,
         assemble(events) {
@@ -866,11 +904,11 @@ export async function loadExtensions(
             try {
               next = handler([...messages], Object.freeze({ events }));
             } catch (error) {
-              throw new Error(`${source}: ${errorMessage(error)}`);
+              return fail(source, errorMessage(error));
             }
             if (next === undefined) continue;
             if (!Array.isArray(next))
-              throw new Error(`${source}: onContext must return a message array synchronously`);
+              return fail(source, "onContext must return a message array synchronously");
             messages = next;
           }
           return messages;

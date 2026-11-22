@@ -296,7 +296,7 @@ export default (ctx) => {
 
 扩展还可返回同步或 Promise 形式的 `onInput(event, { signal })`。`event` 包含 `text`、只读 `images`、`source`（`interactive`、`once` 或 `rpc`）和起始 `mode`（`idle`、`steer` 或 `followUp`）。处理器按扩展加载顺序执行。返回 `undefined` 或 `{ action: "continue" }` 保持文字；`{ action: "transform", text }` 将新文字传给下一处理器（附带 `images` 则整体替换已附图片，每张须与声明的 MIME 类型一致）；`{ action: "handled" }` 立即结束，不增加用户消息或请求模型。原工具槽仍沿用覆盖规则。
 
-返回 `onUserShell({ command, cwd, excludeFromContext }, { signal })` 可接管用户自己的 shell 命令（终端里的 `!command`、RPC 的 `bash`）。返回 `{ action: "handled", result: { content, isError, status } }` 时记录该结果，本机不执行；返回 `undefined` 或 `{ action: "continue" }` 则放行。处理器抛错或结果不成形时，该命令记为失败，同样不在本机执行。日志会记下是哪个扩展给出的结果。
+返回 `onUserShell({ command, cwd, excludeFromContext }, { signal })` 可接管用户自己的 shell 命令（终端里的 `!command`、RPC 的 `bash`）。返回 `{ action: "handled", result: { content, isError, status } }` 时记录该结果，本机不执行；返回 `undefined` 或 `{ action: "continue" }` 则放行。处理器抛错或结果不成形时，该命令记为失败，同样不在本机执行。日志会记下是哪个扩展给出的结果。 处理器不理会取消信号时，取消仍会结束等待，迟到的结果被丢弃；`onProviderRequest` 同理。
 
 返回 `onProviderRequest({ url, headers, body }, signal)` 可在每次供应商请求发出前改写它：普通回合、摘要和原生压缩，三种协议都经过。返回要使用的 `headers` 和（或）已解析的 `body`；处理器按加载顺序执行，后一个看到前一个的结果。`authorization`、`x-api-key` 等凭据头不会交给处理器，也不能被替换；要换凭据请注册供应商。检视器与录制显示的是改写后的正文，也就是实际发出的内容。处理器抛错时请求失败，不发出也不重试。`onProviderResponse({ url, status, headers })` 在响应头到达时观察每次响应。
 
@@ -304,7 +304,7 @@ export default (ctx) => {
 
 返回 `transformMarkdown(text, { surface })` 可改变助手回答在终端里的显示，发生在 Markdown 渲染之前；`surface` 为 `"assistant"`。变换按加载顺序执行，只影响显示：日志、复制的文本和模型上下文保持原文。抛错的变换会被跳过。
 
-返回 `onContext(messages, { events })` 可变换每次普通请求的消息，包括 system 消息。处理器按加载顺序执行，后一个收到前一个的结果；返回新数组即替换，返回 `undefined` 保持不变。变换只影响请求：日志不变，检视器仍能还原实际发出的内容。处理器必须同步，因为请求准备和压缩预算要看到同一份输入；需要异步准备的内容请放在 `agent_start` 生命周期通知里，它会在运行开始前被等待。处理器抛错时该次请求失败。 子会话运行自己的一份扩展实例，它的请求走那份实例的 `onContext`、`onProviderRequest`、`onProviderResponse` 与 `onStream`，不走根实例的。一次请求里处理器可能被调用不止一次，因为预算判断读取同一份结果。
+返回 `onContext(messages, { events })` 可变换每次普通请求的消息，包括 system 消息。处理器按加载顺序执行，后一个收到前一个的结果；返回新数组即替换，返回 `undefined` 保持不变。变换只影响请求：日志不变，检视器仍能还原实际发出的内容。处理器必须同步，因为请求准备和压缩预算要看到同一份输入；需要异步准备的内容请放在 `agent_start` 生命周期通知里，它会在运行开始前被等待。处理器抛错时该次请求失败。 子会话运行自己的一份扩展实例，它的请求走那份实例的 `onContext`、`onProviderRequest`、`onProviderResponse` 与 `onStream`，不走根实例的。一次请求里处理器可能被调用不止一次，因为预算判断读取同一份结果。 处理器抛错会结束本轮，日志里留下一条来源为 `extensions`、类型为 `context-error` 的 `ext/event`，写明是哪个扩展。
 
 工具的 `execute(args, ctx)` 可以用 `ctx.invokeTool(name, args, signal?)` 调用另一个工具。嵌套调用与模型发起的调用走同一套校验、审批和记录，并归属到发起它的工具调用。
 
@@ -369,7 +369,7 @@ export default () => ({
 
 想在一轮结束前让它继续，可在 `onEvent` 里等最终回答（不带工具调用的 `assistant/message`），然后调用 `ctx.sendMessage(message, { deliverAs: "followUp", triggerTurn: true })`。这一轮会在回合边界交付它并继续运行。请用自己的标记控制续跑次数。 会话正在停止或已关闭时 `sendMessage` 会抛错，而 `onEvent` 里抛出的错误会结束宿主，所以要用 `try`/`catch` 包住这次调用。
 
-`ctx.session` 读取并控制当前会话。`isIdle()`、`hasPendingMessages()`、`signal()`、`getModel()`、`getThinkingLevel()`、`getSessionName()`、`getActiveTools()`、`getAllTools()`、`getCommands()`、`getSystemPrompt()`、`getContextUsage()`、`getSettings()`（会话准备时生效的设置）读取已有状态。`waitForIdle()` 在工作结束时完成，`abort()` 中断当前工作，`compact(instructions?)` 在空闲时执行一次手动压缩。`setModel(provider, id)`（仅根会话，且需空闲）、`setThinkingLevel(level)`、`setSessionName(name)`、`setLabel(position, label)` 留下与终端界面相同的日志记录，可用 `onEvent` 观察。`setActiveTools(names)`（仅根会话）通过宿主自己的工具开关只保留这些工具，`shutdown()` 请求宿主正常退出。`editMessage(position, text)` 按终端里上下文编辑的方式改写一条消息：原文留在日志，下一次请求使用新文本。在 `onEvent` 里对 `assistant/message` 调用它，就能在回答结束时替换它。`sendUserMessage(text, { deliverAs? })` 代用户发言：运行中进入队列，必须给出 `deliverAs: "steer"` 或 `"followUp"`；空闲时按 `triggerTurn` 的同一规则开始一轮。日志会记下是哪个扩展发送的。文本按字面发送，不展开模板或技能。扩展所属会话结束后这些调用会抛错。
+`ctx.session` 读取并控制当前会话。`isIdle()`、`hasPendingMessages()`、`signal()`、`getModel()`、`getThinkingLevel()`、`getSessionName()`、`getActiveTools()`、`getAllTools()`、`getCommands()`、`getSystemPrompt()`、`getContextUsage()`、`getSettings()`（会话准备时生效的设置）读取已有状态。`waitForIdle()` 在工作结束时完成，`abort()` 中断当前工作，`compact(instructions?)` 在空闲时执行一次手动压缩。`setModel(provider, id)`（仅根会话，且需空闲）、`setThinkingLevel(level)`、`setSessionName(name)`、`setLabel(position, label)` 留下与终端界面相同的日志记录，可用 `onEvent` 观察。`setActiveTools(names)`（仅根会话）通过宿主自己的工具开关只保留这些工具，`shutdown()` 请求宿主正常退出。`editMessage(position, text)` 按终端里上下文编辑的方式改写一条消息：原文留在日志，下一次请求使用新文本。在 `onEvent` 里对 `assistant/message` 调用它，就能在回答结束时替换它。`sendUserMessage(text, { deliverAs? })` 代用户发言：运行中进入队列，必须给出 `deliverAs: "steer"` 或 `"followUp"`；空闲时按 `triggerTurn` 的同一规则开始一轮。日志会记下是哪个扩展发送的。文本按字面发送，不展开模板或技能。扩展所属会话结束后这些调用会抛错。 `sendUserMessage(text, { deliverAs?, images? })` 可带图片，图片的 MIME 必须与文件头一致，否则整条拒绝。`getSystemPromptOptions()` 返回冻结的 `cwd` 与各段（`id`、`name`、`text`、`enabled`、`source?`），含之后的上下文编辑。命令上下文里的 `navigateTree(position, { summarize?, instructions?, replaceInstructions?, label? })` 可带摘要指令与标签，只在 `summarize: true` 时有效，并被 `onBeforeOperation` 的 `direct` 结果逐项覆盖。不提供 `setup` 与 `withSession` 回调；工具执行没有部分输出通知，可经 `onEvent` 观察 `tool/arguments`、`tool/executed`、`tool/result`。SDK 宿主装载扩展时不提供会话动作，`ctx.session`、`registerTool`、`sendMessage` 在那里抛 `Extension session is inactive`。
 
 `ctx.registerTool(tool)` 在会话准备完成后新增或更新该扩展自己的工具，`ctx.unregisterTool(name)` 将其撤回；模型在下一次请求看到变化。与内置工具或其他来源同名的登记会被拒绝，扩展释放时它登记的工具自动撤回。启动时就有的工具仍从工厂返回。`ctx.events.emit(channel, data)` 与 `ctx.events.on(channel, handler)`（返回取消订阅函数）在同一会话的扩展之间传递进程内信号。这些信号不写日志；出错的订阅者会被记录，不影响其他订阅者。
 
@@ -420,7 +420,7 @@ export default () => ({
 
 ### 用 OAuth 登录 MCP 服务器
 
-使用 OAuth 的远端 MCP 服务器不需要在配置里写凭据，只声明地址即可，例如 `"mcp": { "servers": { "docs": { "url": "https://mcp.example.com/mcp" } } }`。这类服务器拒绝请求时，报错里会给出要执行的命令：TUI 里的 `/mcp login docs`，或 shell 里的 `clarook mcp login docs`。Clarook 会显示授权页地址并尝试打开，然后在 `http://127.0.0.1:<端口>/callback` 等待批准。浏览器在另一台机器上时，把跳转后的地址交回来：用 `clarook mcp login` 时粘贴回终端，在 TUI 里执行 `/mcp login docs 地址`。`/mcp logout docs` 或 `clarook mcp logout docs` 删除已保存的凭据。
+使用 OAuth 的远端 MCP 服务器不需要在配置里写凭据，只声明地址即可，例如 `"mcp": { "servers": { "docs": { "url": "https://mcp.example.com/mcp" } } }`。这类服务器拒绝请求时，报错里会给出要执行的命令：TUI 里的 `/mcp login docs`，或 shell 里的 `clarook mcp login docs`。Clarook 会显示授权页地址并尝试打开，然后在 `http://127.0.0.1:<端口>/callback` 等待批准。浏览器在另一台机器上时，把跳转后的地址交回来：用 `clarook mcp login` 时粘贴回终端，在 TUI 里执行 `/mcp login docs 地址`。`/mcp logout docs` 或 `clarook mcp logout docs` 删除已保存的凭据。 `/mcp login` 登录成功后，会直接重开此前因缺少凭据而连接失败的那一台服务器，它的工具无需 `/reload` 即可使用，其他服务器与扩展不受影响。运行进行中时不动连接。已连接的服务器保留原连接，下一次请求起使用新凭据。
 
 Clarook 通过 MCP 服务器的受保护资源元数据找到授权服务器；授权服务器允许注册时，把自己注册为公开客户端；使用带 PKCE 的授权码流程。访问令牌在快到期时刷新，被服务器拒绝时也刷新一次；刷新不了，或服务器要求额外权限时，工具会提示需要登录。令牌保存在 `~/.clarook/mcp-auth.json`，只有你本人可读，按服务器名和地址归属，不写入会话日志。配置里为服务器写了 `Authorization` 头时不使用 OAuth。
 
@@ -478,11 +478,11 @@ Clarook 只把两帧之间变了的字符格写给终端。一行里若有各终
 
 ### 在终端里显示图片
 
-终端支持 Kitty 图形协议或 iTerm2 内嵌图片协议时，工具结果和你自己消息里的图片会画在正文里，位于文字摘要下方。`inlineImages` 选择协议：`auto`（默认）按终端报告的能力来，`kitty` 或 `iterm2` 用于复用器遮住协议时强制指定，`off` 只留文字摘要。`imageWidthCells`（默认 60）限制图片宽度，单位是终端列。两项都在下次启动时生效。不支持这两种协议的终端显示与以前相同。子会话视图和检视器里的图片仍是文字。
+终端支持 Kitty 图形协议或 iTerm2 内嵌图片协议时，工具结果和你自己消息里的图片会画在正文里，位于文字摘要下方。`inlineImages` 选择协议：`auto`（默认）按终端报告的能力来，`kitty` 或 `iterm2` 用于复用器遮住协议时强制指定，`off` 只留文字摘要。`imageWidthCells`（默认 60）限制图片宽度，单位是终端列。两项都在下次启动时生效。不支持这两种协议的终端显示与以前相同。子会话视图和检视器里的图片仍是文字。 支持 Kitty 图片协议的终端里，请求检视器（事件、消息、结果视图）和 `/tasks` 的日志视图也会在文字说明下面显示图片；滚动时裁剪，关闭查看器时撤掉。iTerm2 在这两个查看器里保持文字说明。
 
 ### 改绑按键
 
-应用按键是具名动作。`/help keys` 列出每个动作和它当前的键。要改某一个，在配置里加 `keybindings`：
+应用按键是具名动作。`/help keys` 列出每个动作和它当前的键。要改某一个，在配置里加 `keybindings`： 检视器、上下文工作台、任务面板、会话选择器、设置和其他对话框内部的按键也是具名动作（`app.inspector.*`、`app.tasks.*`、`app.session.*`、`app.settings.search`、`app.list.*`、`app.view.*`），列表移动跟随 `tui.select.*`。只在某个界面内生效的动作可以和主屏动作共用一个键，但不能占用退出、保存、面板、检视器、上下文这五个键。`/help keys` 列出每个动作当前的键。
 
 ```json
 { "keybindings": { "app.inspector": "ctrl+y", "app.clipboard.pasteImage": ["alt+v"], "app.images": [] } }
@@ -587,7 +587,7 @@ clarook packages remove npm:@example/tools
 
 脚本使用 `clarook sessions extract FILE [POSITION] [--dir D]` 或 `clarook sessions duplicate FILE [--dir D]`。POSITION 是详情中从零起的原事件号，表示该事件之后；省略时提取完整当前路线，包含晚到的用量和录制事实。默认输出到源文件所在目录。源文件保持不变，按输出路径明确恢复新文件。`/session select POSITION` 和 `/session stop-and-switch POSITION` 提供对应导航动作。旧 fork 命令已移除。
 
-使用 `/session export [FILE.html]` 或 `clarook sessions export FILE [OUTPUT.html]`，把整棵已记录会话树导出为本地独立 HTML 查看器。TUI 未指定目标时先显示路径输入；CLI 默认在源文件旁生成 `.html`。内存会话也能导出。已有文件不会被覆盖，父目录须存在。无需供应商 key，可在工作运行时截取一个已提交前缀，不停止当前任务。页面默认打开已选路线，可浏览其他分支、标签、原始消息、上下文修订与顺序图文；原执行详情和最终模型结果分开，错误及未知状态保持可见。其他元数据和原事件按需展开。用户、助手消息和摘要按 Markdown 显示列表、表格和代码块；标明了 highlight.js 认识的语言的代码块，由随页面内嵌的 highlight.js 着色。工具输出、内嵌 HTML 及外部图片引用保留字面内容。页面不请求外部资源，不上传内容。产物可能包含已保存指令、文件正文和命令输出；它是查看副本，不是可恢复备份或供应商请求重建。不会读取录制正文旁车。从 TUI 导出时，带扩展 renderer 的工具会在已记录内容下显示 renderer 对调用和结果的输出：按 100 列渲染出的终端行，保留颜色，作为文字写入。CLI 与 RPC 导出不运行 renderer。要保留可恢复 JSONL 及其录制正文，使用 `duplicate`。
+使用 `/session export [FILE.html]` 或 `clarook sessions export FILE [OUTPUT.html]`，把整棵已记录会话树导出为本地独立 HTML 查看器。TUI 未指定目标时先显示路径输入；CLI 默认在源文件旁生成 `.html`。内存会话也能导出。已有文件不会被覆盖，父目录须存在。无需供应商 key，可在工作运行时截取一个已提交前缀，不停止当前任务。页面默认打开已选路线，可浏览其他分支、标签、原始消息、上下文修订与顺序图文；原执行详情和最终模型结果分开，错误及未知状态保持可见。其他元数据和原事件按需展开。用户、助手消息和摘要按 Markdown 显示列表、表格和代码块；标明了 highlight.js 认识的语言的代码块，由随页面内嵌的 highlight.js 着色。工具输出、内嵌 HTML 及外部图片引用保留字面内容。页面不请求外部资源，不上传内容。产物可能包含已保存指令、文件正文和命令输出；它是查看副本，不是可恢复备份或供应商请求重建。不会读取录制正文旁车。从 TUI 导出时，带扩展 renderer 的工具会在已记录内容下显示 renderer 对调用和结果的输出：按 100 列渲染出的终端行，保留颜色，作为文字写入。CLI 与 RPC 导出不运行 renderer。要保留可恢复 JSONL 及其录制正文，使用 `duplicate`。 三种方式（含 RPC 的 `export_html`）都带上扩展的工具显示（调用与结果）。命令行导出按会话目录装载用户级、配置点名和包里的扩展；项目扩展只在项目已受信时装载，否则照常导出并在 stderr 提示一行。导出页的配色取自主题：界面导出用屏幕上正在用的色板，命令行与 RPC 用配置主题的深色组。
 
 `/session share` 经你已登录的 `gh` 命令把同一份查看器上传成不公开列出的 GitHub gist，并打印 gist 地址。每次上传前都会询问，因为文件里有提示词、回复、工具参数、命令输出和文件内容，拿到链接的人都能读。从 gist 下载 HTML 文件即可查看。Clarook 没有托管的查看器。
 

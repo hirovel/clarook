@@ -55,6 +55,11 @@ export type McpBridge = {
   activate(): void;
   ready(): Promise<void>;
   updateServers(servers: readonly ResolvedServer[]): void;
+  /**
+   * 只重开这一台连接失败的服务器(例如登录之后),不动其他服务器。
+   * 没有这台、它没有失败或仍在准备时返回 undefined,什么都不做。
+   */
+  reconnect(name: string): Promise<McpServerStatus | undefined>;
   waitForPending(): Promise<void>;
   close(): Promise<void>;
 };
@@ -915,17 +920,34 @@ export function createMcpBridge(
         throw error;
       }
     })());
+  const snapshot = (status: McpServerStatus): McpServerStatus => {
+    const connection = current.get(status.name)?.connection;
+    return {
+      ...status,
+      missingVars: [...status.missingVars],
+      ...(status.phase === "ready" && connection && { phase: connection.status.phase }),
+      ...(connection?.status.error && { error: connection.status.error }),
+    };
+  };
+  const reconnect = async (name: string): Promise<McpServerStatus | undefined> => {
+    const binding = current.get(name);
+    // 失败的准备已经放掉连接:同一个绑定重新走一遍准备即可,不需要先撤再登记。
+    if (
+      closed ||
+      initializing ||
+      !binding?.live ||
+      binding.preparing ||
+      binding.connection ||
+      binding.status.phase !== "failed"
+    )
+      return undefined;
+    binding.status.phase = "starting";
+    delete binding.status.error;
+    await start(binding, false);
+    return current.get(name) === binding ? snapshot(binding.status) : undefined;
+  };
   const bridge: McpBridge = {
-    statuses: () =>
-      [...statuses.values()].map((status) => {
-        const connection = current.get(status.name)?.connection;
-        return {
-          ...status,
-          missingVars: [...status.missingVars],
-          ...(status.phase === "ready" && connection && { phase: connection.status.phase }),
-          ...(connection?.status.error && { error: connection.status.error }),
-        };
-      }),
+    statuses: () => [...statuses.values()].map(snapshot),
     toolNames: () => [...names],
     activate: () => {
       if (closed) throw new Error("This MCP session is closed");
@@ -934,6 +956,7 @@ export function createMcpBridge(
     },
     ready,
     updateServers,
+    reconnect,
     waitForPending,
     close,
   };

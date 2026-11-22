@@ -1,13 +1,12 @@
 // 命令面板(Ctrl+K):一个模糊搜索框统一命令、模型、技能、模板、登录。
 // 与 / 补全并存:补全是"我知道要敲什么",面板是"我忘了叫什么"。不画框;↑↓ 选,Enter 定,Esc 关。
 
+import { K, pressed } from "./keybindings.js";
 import { c, G, selectedText } from "./theme.js";
 import { printableInput } from "./tui-format.js";
 import {
   type Component,
   fuzzyFilter,
-  Key,
-  matchesKey,
   truncateToWidth,
   visibleWidth,
   wrapTextWithAnsi,
@@ -98,11 +97,11 @@ export class Palette implements Component {
     const line = (text: string) => truncateToWidth(text, width);
     const wrap = (text: string) =>
       text.split("\n").flatMap((part) => wrapTextWithAnsi(part, inner));
-    const action = `Enter ${this.options.action ?? "run"}`;
-    const hint = `type to filter · ↑↓ choose · ${action} · Esc close${this.options.hint ? `\n${this.options.hint}` : ""}`;
-    const hints = wrap(height < 12 ? `↑↓ choose · ${action} · Esc close` : hint);
+    const action = `${K.enter} ${this.options.action ?? "run"}`;
+    const hint = `type to filter · ${K.move} choose · ${action} · ${K.esc} close${this.options.hint ? `\n${this.options.hint}` : ""}`;
+    const hints = wrap(height < 12 ? `${K.move} choose · ${action} · ${K.esc} close` : hint);
     if (height < 7 + hints.length)
-      return [line(selected?.label ?? this.emptyMessage), line(`${action} · Esc close`)].slice(
+      return [line(selected?.label ?? this.emptyMessage), line(`${action} · ${K.esc} close`)].slice(
         0,
         height,
       );
@@ -142,7 +141,7 @@ export class Palette implements Component {
       ...hints.map((part) => ` ${c.subtle(part)}`),
       line(
         c.subtle(
-          `PgUp/PgDn details · ${Math.min(this.detailOffset + this.detailPage, this.detailTotal)}/${this.detailTotal}`,
+          `${K.page} details · ${Math.min(this.detailOffset + this.detailPage, this.detailTotal)}/${this.detailTotal}`,
         ),
       ),
     ];
@@ -151,29 +150,29 @@ export class Palette implements Component {
   handleInput(data: string): void {
     const previousIndex = this.index;
     const previousQuery = this.query;
-    if (matchesKey(data, Key.escape)) {
+    if (pressed(data, "tui.select.cancel")) {
       this.onClose();
       return;
     }
-    if (matchesKey(data, Key.enter)) {
+    if (pressed(data, "tui.select.confirm")) {
       const row = this.matches()[this.index];
       if (!row) return;
       this.onClose();
       row.run();
       return;
     }
-    const up = matchesKey(data, Key.up);
-    if (up || matchesKey(data, Key.down)) {
+    const up = pressed(data, "tui.select.up");
+    if (up || pressed(data, "tui.select.down")) {
       const count = this.matches().length;
       this.index = count ? (this.index + (up ? count - 1 : 1)) % count : 0;
-    } else if (matchesKey(data, Key.pageUp))
+    } else if (pressed(data, "tui.select.pageUp"))
       this.detailOffset = Math.max(0, this.detailOffset - this.detailPage);
-    else if (matchesKey(data, Key.pageDown))
+    else if (pressed(data, "tui.select.pageDown"))
       this.detailOffset = Math.min(
         Math.max(0, this.detailTotal - this.detailPage),
         this.detailOffset + this.detailPage,
       );
-    else if (matchesKey(data, Key.backspace) || data === "\b") {
+    else if (pressed(data, "tui.editor.deleteCharBackward") || data === "\b") {
       this.query = Array.from(this.query).slice(0, -1).join("");
       this.index = 0;
     } else if (!data.startsWith("\x1b") || data.startsWith("\x1b[200~")) {

@@ -11,7 +11,7 @@ import {
   type TerminalInputHandler,
   type ViewFactory,
 } from "./extension-ui-types.js";
-import { extensionKeys } from "./keybindings.js";
+import { extensionKeys, K, keyLabel, pressed } from "./keybindings.js";
 import { c, editorTheme } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { cleanPasteText, plainDisplayText } from "./tui-format.js";
@@ -22,8 +22,6 @@ import {
   type Container,
   Editor,
   Input,
-  Key,
-  matchesKey,
   type OverlayHandle,
   Text,
 } from "./ui/index.js";
@@ -140,7 +138,7 @@ export class ExtensionUIHost {
       !this.ctx.inspector.overlay &&
       !this.ctx.approval.overlay
     ) {
-      if (matchesKey(data, Key.escape)) top.finish();
+      if (pressed(data, "tui.select.cancel")) top.finish();
       else top.component.handleInput(data);
       this.refresh();
       return true;
@@ -299,7 +297,7 @@ export class ExtensionUIHost {
             new ListPicker(
               plainDisplayText(title),
               rows,
-              "↑↓ select · Enter choose · Esc cancel",
+              `${K.move} select · ${K.enter} choose · ${K.esc} cancel`,
               (row) => done(options[rows.indexOf(row)] ?? ""),
               controllerCancel,
               () => this.refresh(),
@@ -342,7 +340,7 @@ export class ExtensionUIHost {
             render: (width) => [
               plainDisplayText(title),
               ...editor.render(width),
-              "Enter apply · Shift+Enter newline · Esc cancel",
+              `${K.submit} apply · ${keyLabel("tui.input.newLine")} newline · ${K.esc} cancel`,
             ],
             invalidate: () => editor.invalidate(),
             handleInput: (data) => editor.handleInput(data),

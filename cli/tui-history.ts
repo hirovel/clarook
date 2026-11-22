@@ -1,9 +1,10 @@
+import type { BranchSummaryDirection } from "../src/branch-summary.js";
 import type { AgentEvent } from "../src/events.js";
 import { forkPoint, history, setHistoryLabel } from "../src/history.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { SessionCopy } from "../src/session-copy.js";
 import { contentText } from "../src/tool-result.js";
-import type { ExtensionSessionControl } from "./extensions.js";
+import { type ExtensionSessionControl, navigationRequest } from "./extensions.js";
 import { textReview } from "./session-view.js";
 import { copySession, SESSIONS_DIR } from "./sessions.js";
 import { c } from "./theme.js";
@@ -47,6 +48,7 @@ async function navigateRoute(
   action: "select" | "summarize",
   position: number,
   validate = routeValidator(ctx),
+  direction?: BranchSummaryDirection,
 ): Promise<"accepted" | "vetoed" | "cancelled"> {
   const log = ctx.log;
   const result = await ctx.work.navigate(
@@ -55,6 +57,7 @@ async function navigateRoute(
     log,
     { file: ctx.deps.info.sessionFile, cwd: ctx.cwd },
     validate,
+    direction,
   );
   if (result.status === "vetoed") {
     ctx.note(c.muted(`Session operation vetoed by ${result.source}.`));
@@ -87,11 +90,13 @@ export function extensionSessionControl(ctx: TuiContext): ExtensionSessionContro
       });
       return file ? replaced({ kind: "resume", file, source: "history" }) : { cancelled: true };
     },
-    navigateTree: async (position, options) => ({
-      cancelled:
-        (await navigateRoute(ctx, options?.summarize ? "summarize" : "select", position)) !==
-        "accepted",
-    }),
+    async navigateTree(position, options) {
+      const { action, direction } = navigationRequest(options);
+      return {
+        cancelled:
+          (await navigateRoute(ctx, action, position, undefined, direction)) !== "accepted",
+      };
+    },
     async reload() {
       await replaced({ kind: "reload" });
     },

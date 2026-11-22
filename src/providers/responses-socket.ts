@@ -222,12 +222,13 @@ export class ResponsesSocket {
           started = true;
           const terminal = typeof event.type === "string" && TERMINAL.has(event.type);
           // 先记下可以保留,再交出终止事件:调用者读到它就会停,不会再回到这里。
-          if (terminal) keep = shared && event.type !== "error";
-          yield event;
+          // 录制也在这里收尾:终止帧到了,这次应答就收全了,即使调用者读到错误后换连接重发。
           if (terminal) {
+            keep = shared && event.type !== "error";
             end("complete");
-            return;
           }
+          yield event;
+          if (terminal) return;
         }
       } catch (error) {
         end("interrupted", errorMessage(error));

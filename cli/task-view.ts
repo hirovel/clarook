@@ -1,10 +1,14 @@
 // 任务面板只读运行所有者与原日志;浏览不投递报告、不恢复任务、不调用模型。
 
+import type { AgentEvent } from "../src/events.js";
 import { isActiveTask, type TaskRun } from "../src/subagent.js";
+import { imageSlots } from "./inspector-format.js";
+import { K, keyLabel, pressed } from "./keybindings.js";
 import { c, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { plainDisplayText } from "./tui-format.js";
-import { type Component, Key, matchesKey, truncateToWidth, wrapTextWithAnsi } from "./ui/index.js";
+import { expandImageSlots, sliceImageLines } from "./ui/image.js";
+import { type Component, truncateToWidth, wrapTextWithAnsi } from "./ui/index.js";
 
 export function taskStatus(ctx: TuiContext, run: TaskRun): string {
   if (isActiveTask(run) && ctx.approval.origin === run.id) return "Waiting for approval";
@@ -38,6 +42,21 @@ function progress(ctx: TuiContext, run: TaskRun): string {
   const steps = own.filter((event) => event.type === "assistant/message").length;
   const tools = own.filter((event) => event.type === "tool/result").length;
   return `${steps} ${steps === 1 ? "step" : "steps"} · ${tools} ${tools === 1 ? "tool" : "tools"}`;
+}
+
+/** 一条日志记录带的图片的占位行;没有图片或终端没有 Kitty 协议时为空。 */
+function eventImageSlots(event: AgentEvent): string[] {
+  switch (event.type) {
+    case "user/message":
+    case "custom/message":
+      return imageSlots(event.images, "");
+    case "tool/result":
+    case "tool/executed":
+    case "user/shell":
+      return imageSlots(event.content, "");
+    default:
+      return [];
+  }
 }
 
 /** 单一列表/详情状态;实时重画从TaskSessions取得新快照,不复制运行状态。 */
@@ -75,7 +94,7 @@ export class TasksView implements Component {
         ...wrap("Stop the foreground work and all child tasks in this session?"),
         ...wrap("Other sessions keep running. Task output already received is preserved."),
         "",
-        c.danger("Enter stop all · Esc back"),
+        c.danger(`${K.enter} stop all · ${K.esc} back`),
       ].slice(0, height);
     if (this.mode !== "list" && run) {
       const state = reportState(run);
@@ -100,20 +119,40 @@ export class TasksView implements Component {
             (isActiveTask(run)
               ? "No final result yet. The task is still active."
               : "No output was recorded.");
-      const body = [...metadata, content].flatMap(wrap);
-      const controls = wrap("↑↓ scroll · l log/result · x Stop task · Esc list");
+      const text = [...metadata, content].flatMap(wrap);
+      const controls = wrap(
+        `${K.move} scroll · ${keyLabel("app.tasks.log")} log/result · ${keyLabel("app.tasks.stop")} Stop task · ${K.esc} list`,
+      );
       this.page = Math.max(1, height - heading.length - controls.length - 2);
+      // 日志里带图片的记录:图片接在那条记录的文字下面,一张图最高占满这一页。
+      const slots = this.mode === "log" ? (events ?? []).map(eventImageSlots) : [];
+      const body = slots.some((each) => each.length > 0)
+        ? expandImageSlots(
+            [
+              ...metadata.flatMap(wrap),
+              ...(events ?? []).flatMap((event, index) => [
+                ...wrap(JSON.stringify(event)),
+                ...(slots[index] as string[]),
+              ]),
+            ],
+            inner,
+            this.page,
+            this.ctx.deps.imageWidthCells,
+          )
+        : text;
       this.offset = Math.min(this.offset, Math.max(0, body.length - this.page));
       return [
         ...heading,
         "",
-        ...body.slice(this.offset, this.offset + this.page),
+        ...sliceImageLines(body, this.offset, this.offset + this.page),
         ...controls.map(c.subtle),
       ];
     }
     const controls = [
-      ...wrap("↑↓ choose · Enter result · l log · x Stop task"),
-      ...wrap("S Stop all tasks in this session · Esc back"),
+      ...wrap(
+        `${K.move} choose · ${K.enter} result · ${keyLabel("app.tasks.log")} log · ${keyLabel("app.tasks.stop")} Stop task`,
+      ),
+      ...wrap(`${keyLabel("app.tasks.stopAll")} Stop all tasks in this session · ${K.esc} back`),
     ];
     const perRun = width >= 90 ? 2 : 3;
     const page = Math.max(1, Math.floor((height - heading.length - controls.length - 2) / perRun));
@@ -155,7 +194,7 @@ export class TasksView implements Component {
       ...(rows.length ? rows : [c.muted("No tasks in this session yet.")]),
       c.subtle(
         line(
-          `Selected ${runs.length ? this.selected + 1 : 0}/${runs.length} · Enter shows full source and result`,
+          `Selected ${runs.length ? this.selected + 1 : 0}/${runs.length} · ${K.enter} shows full source and result`,
         ),
       ),
       ...controls.map(c.subtle),
@@ -165,33 +204,35 @@ export class TasksView implements Component {
   handleInput(data: string): void {
     const runs = this.ctx.deps.tasks?.runs() ?? [];
     const run = runs[this.selected];
-    if (matchesKey(data, Key.escape)) {
+    const log = pressed(data, "app.tasks.log");
+    if (pressed(data, "tui.select.cancel")) {
       if (this.mode === "list") this.ctx.dialog.close();
       else this.mode = "list";
     } else if (this.mode === "stop-all") {
-      if (matchesKey(data, Key.enter)) {
+      if (pressed(data, "tui.select.confirm")) {
         this.ctx.work.interrupt();
         this.ctx.deps.tasks?.stopAll();
         this.mode = "list";
         this.ctx.updateStatus();
       }
-    } else if (data === "S") this.mode = "stop-all";
-    else if (data === "x" && run && isActiveTask(run)) {
+    } else if (pressed(data, "app.tasks.stopAll")) this.mode = "stop-all";
+    else if (pressed(data, "app.tasks.stop") && run && isActiveTask(run)) {
       this.ctx.deps.tasks?.cancel(run.run);
       this.ctx.updateStatus();
     } else if (this.mode !== "list") {
-      if (data === "l") {
+      if (log) {
         this.mode = this.mode === "log" ? "result" : "log";
         this.offset = 0;
-      } else if (matchesKey(data, Key.up)) this.offset = Math.max(0, this.offset - 1);
-      else if (matchesKey(data, Key.down)) this.offset += 1;
-      else if (matchesKey(data, "pageUp")) this.offset = Math.max(0, this.offset - this.page);
-      else if (matchesKey(data, "pageDown")) this.offset += this.page;
-    } else if (matchesKey(data, Key.up)) this.selected = Math.max(0, this.selected - 1);
-    else if (matchesKey(data, Key.down))
+      } else if (pressed(data, "tui.select.up")) this.offset = Math.max(0, this.offset - 1);
+      else if (pressed(data, "tui.select.down")) this.offset += 1;
+      else if (pressed(data, "tui.select.pageUp"))
+        this.offset = Math.max(0, this.offset - this.page);
+      else if (pressed(data, "tui.select.pageDown")) this.offset += this.page;
+    } else if (pressed(data, "tui.select.up")) this.selected = Math.max(0, this.selected - 1);
+    else if (pressed(data, "tui.select.down"))
       this.selected = Math.min(runs.length - 1, this.selected + 1);
-    else if (run && (matchesKey(data, Key.enter) || data === "l")) {
-      this.mode = data === "l" ? "log" : "result";
+    else if (run && (pressed(data, "tui.select.confirm") || log)) {
+      this.mode = log ? "log" : "result";
       this.offset = 0;
     }
     this.ctx.tui.requestRender();

@@ -1,5 +1,6 @@
 // /llama:llama.cpp 路由器的模型选单。操作本身在 llama/manage.ts,这里只负责选择、确认与显示。
 import { errorMessage } from "../src/providers/errors.js";
+import { K } from "./keybindings.js";
 import { formatBytes, type LlamaClient } from "./llama/client.js";
 import { HubClient } from "./llama/huggingface.js";
 import { hubReference, modelLine, othersLoaded, runLlama } from "./llama/manage.js";
@@ -44,7 +45,7 @@ async function llamaRun(
         `${action === "load" ? "loading" : "downloading"} ${plainDisplayText(model)}`,
       ),
       [{ label: `Stop ${verb}`, note: "the router keeps files it already has" }],
-      "Enter or Esc stop",
+      `${K.enter} or ${K.esc} stop`,
     );
     if (finished) break;
     if (await confirm(ctx, `Stop ${verb} ${plainDisplayText(model)}?`, `Stop ${verb}`)) {

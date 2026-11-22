@@ -1,7 +1,8 @@
 // 正文浏览模块:只管理块的选择、展开与宽度缓存,不读取会话、不编辑上下文。
 
+import { pressed } from "./keybindings.js";
 import { c, G, selectedText } from "./theme.js";
-import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
+import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
 
 export type BodyBlock = {
   divider?: string;
@@ -56,12 +57,12 @@ export class BodyBrowser {
   }
 
   handleInput(data: string): boolean {
-    if (matchesKey(data, Key.up)) this.selected = Math.max(0, this.selected - 1);
-    else if (matchesKey(data, Key.down))
+    if (pressed(data, "tui.select.up")) this.selected = Math.max(0, this.selected - 1);
+    else if (pressed(data, "tui.select.down"))
       this.selected = Math.min(this.blocks.length - 1, this.selected + 1);
-    else if (matchesKey(data, Key.home)) this.selected = 0;
-    else if (matchesKey(data, Key.end)) this.selected = Math.max(0, this.blocks.length - 1);
-    else if (matchesKey(data, Key.enter)) {
+    else if (pressed(data, "app.list.first")) this.selected = 0;
+    else if (pressed(data, "app.list.last")) this.selected = Math.max(0, this.blocks.length - 1);
+    else if (pressed(data, "tui.select.confirm")) {
       const item = this.blocks[this.selected];
       if (item) {
         if (this.expanded.has(item.id)) this.expanded.delete(item.id);

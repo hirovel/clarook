@@ -24,6 +24,7 @@ import { EventLog } from "../src/log.js";
 import { deriveMessages } from "../src/messages.js";
 import { directoryAt } from "../src/session-directory.js";
 import { sessionName } from "../src/session-name.js";
+import { testImage } from "./helpers/image.js";
 import { expectedSessionIdentity } from "./helpers/session-copy.js";
 
 const TSX = resolve("node_modules/tsx/dist/cli.mjs");
@@ -129,6 +130,7 @@ describe("真实入口(子进程)", () => {
         return { headers: { ...headers, "x-fixture-extension": "seen" }, body: { ...body, fixture_note: "rewritten" } };
       },
       onUserShell({ command }) {
+        if (command === "never returns") { host.ui.notify("shell hook waiting"); return new Promise(() => {}); }
         if (command === "deploy now") return { action: "handled", result: { content: "sent to the remote runner", isError: false, status: "Remote" } };
       },
       commands: [{ name: "ask", description: "Ask the client", async handler(args, ctx) {
@@ -147,10 +149,11 @@ describe("真实入口(子进程)", () => {
         session.setActiveTools(session.getAllTools().filter((name) => name !== "write"));
         const narrowed = !session.getActiveTools().includes("write") && session.getActiveTools().includes("read");
         ctx.ui.setStatus("ask", JSON.stringify({ pick, sure, late: late ?? null, hasUI: ctx.hasUI, stamp, refused, narrowed, gone: !session.getAllTools().includes("stamp"),
+          prompt: (({ cwd, sections }) => cwd === host.cwd && Object.isFrozen(sections) && sections.filter((part) => part.enabled && part.text).map((part) => part.text).join("\\n\\n") === session.getSystemPrompt())(session.getSystemPromptOptions()),
           model: session.getModel(), idle: session.isIdle(), read: session.getAllTools().includes("read"),
           commands: session.getCommands().map((command) => command.name) }));
       } }, { name: "say", description: "Speak for the user", handler(args) {
-        host.session.sendUserMessage(args);
+        host.session.sendUserMessage(args, { images: [${JSON.stringify(testImage)}] });
       } }, { name: "heard", description: "Report stream deltas", handler(_args, ctx) {
         ctx.ui.setStatus("heard", String(deltas));
       } }, { name: "fresh", description: "Start over", async handler(_args, ctx) {
@@ -164,6 +167,7 @@ describe("真实入口(子进程)", () => {
     let calls = 0;
     let rewritten = 0;
     let reminded = 0;
+    let pictured = 0;
     const server = http.createServer((req, res) => {
       let body = "";
       req.setEncoding("utf8").on("data", (chunk) => {
@@ -176,6 +180,7 @@ describe("真实入口(子进程)", () => {
         )
           rewritten++;
         if (body.includes("FIXTURE REMINDER")) reminded++;
+        if (body.includes(testImage.data)) pictured++;
         if (body.includes("context summarization assistant")) {
           res.writeHead(200, { "content-type": "text/event-stream" });
           res.end(
@@ -278,6 +283,7 @@ describe("真实入口(子进程)", () => {
         refused: "Tool read is already provided by another source.",
         narrowed: true,
         gone: true,
+        prompt: true,
         model: { provider: "test", id: "local" },
         idle: true,
         read: true,
@@ -365,6 +371,8 @@ describe("真实入口(子进程)", () => {
       await readUntil((r) => r.type === "stream" && r.update?.type === "text/delta");
       send("stop-said", "abort");
       await response("stop-said");
+      // 代发消息带的图片进了这次请求。
+      expect(pictured).toBe(1);
       // 扩展收到的生成增量与宿主相同。
       send("heard", "prompt", { message: "/heard" });
       expect(
@@ -414,6 +422,11 @@ describe("真实入口(子进程)", () => {
         content: "sent to the remote runner",
         status: "Remote",
       });
+      // 处理器不理会信号也不返回:取消仍结束这次活动,命令记为失败且不在本机执行。
+      send("stuck", "bash", { command: "never returns", excludeFromContext: true });
+      await readUntil((r) => r.method === "notify" && r.message === "shell hook waiting");
+      send("unstick", "abort_bash");
+      expect((await response("stuck")).data).toMatchObject({ isError: true });
       send("html", "export_html", { outputPath: "rpc-export.html" });
       const exported = (await response("html")).data as { path: string };
       expect(readFileSync(exported.path, "utf8")).toContain("Wait until cancelled");

@@ -871,11 +871,20 @@ export default () => ({ commands: [{
     app.inspector.close();
     // 改绑后新键生效、原键回到编辑器,提示跟着显示新键;有错的配置在进入界面前被拒。
     try {
-      applyKeybindings(resolveKeybindings({ "app.inspector": "ctrl+y", "app.images": [] }));
+      applyKeybindings(
+        resolveKeybindings({ "app.inspector": "ctrl+y", "app.images": [], "app.view.cycle": "v" }),
+      );
       term.feed("\x12");
       expect(app.inspector.isOpen()).toBe(false);
       term.feed("\x19"); // Ctrl+Y
       expect(app.inspector.isOpen()).toBe(true);
+      // 检视器内部的换视图键也跟着绑定:原来的 Tab 不再换,新键换到事件视图,提示写新键。
+      const view = () => app.inspector.lines(100).map(stripAnsi).join("\n");
+      term.feed("\t");
+      expect(view()).toContain("v views");
+      expect(view()).not.toContain("1–5 filter");
+      term.feed("v");
+      expect(view()).toContain("1–5 filter");
       term.feed("\x19");
       expect(app.inspector.isOpen()).toBe(false);
       await app.command("/help keys");
@@ -890,11 +899,18 @@ export default () => ({ commands: [{
       [{ "app.inspector": "ctrl+ctrl+y" }, "Invalid key"],
       [{ "app.inspector": "hyper+y" }, "Invalid key"],
       [{ "app.inspector": "ctrl+e" }, "bound to both app.inspector and app.context"],
+      [{ "app.tasks.log": "ctrl+k" }, "bound to both app.palette and app.tasks.log"],
+      [{ "app.inspector.edit": "tab" }, "bound to both app.view.cycle and app.inspector.edit"],
       [{ "app.quit": [] }, "app.quit needs at least one key"],
     ] as const)
       expect(() => resolveKeybindings(config)).toThrow(message);
     expect(
-      resolveKeybindings({ "tui.editor.undo": "ctrl+shift+z", "app.save": "ctrl++" }),
+      // 只在各自界面生效的动作可以和主屏动作、和别的界面共用一个键。
+      resolveKeybindings({
+        "tui.editor.undo": "ctrl+shift+z",
+        "app.save": "ctrl++",
+        "app.tasks.log": ["ctrl+o", "e"],
+      }),
     ).toBeDefined();
     await app.command("/inspect compactions");
     expect(app.inspector.lines(100).map(stripAnsi).join("\n")).toContain("Compactions");

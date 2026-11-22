@@ -1,4 +1,4 @@
-import { contentText } from "../src/tool-result.js";
+import { contentText, type RecordedToolContent } from "../src/tool-result.js";
 // 请求正文格式器:将输入、响应和已读取的证据转成内容块;选择与展开归正文浏览模块。
 
 import type { Message } from "../src/messages.js";
@@ -6,12 +6,27 @@ import type { NativeWindow } from "../src/provider.js";
 import type { SystemPrompt } from "../src/system-prompt.js";
 import type { BodyBlock } from "./body-browser.js";
 import { compareInputs, textDifferenceLabel } from "./input-comparison.js";
-import { firstLine, fmtMs, messageTokens, pctOf, roleLabel } from "./inspector-format.js";
+import {
+  firstLine,
+  fmtMs,
+  imageSlots,
+  messageTokens,
+  pctOf,
+  roleLabel,
+} from "./inspector-format.js";
 import { messageBodyLines, type RequestRecord, requestUsage } from "./inspector-requests.js";
+import { K } from "./keybindings.js";
 import type { RecordedBody, RequestRecording } from "./session-records.js";
 import { editPreviewItems, toolCallDetail, visibleSourceText } from "./tui-format.js";
 
-function textBlock(id: string, title: string, text: string, meta = ""): BodyBlock {
+function textBlock(
+  id: string,
+  title: string,
+  text: string,
+  meta = "",
+  /** 这段文字描述的内容块;其中的图片显示在文字下面。 */
+  content?: RecordedToolContent,
+): BodyBlock {
   let preview = firstLine(visibleSourceText(text.slice(0, 512)));
   if (text.length < 4096 && (text.startsWith("{") || text.startsWith("["))) {
     try {
@@ -26,7 +41,7 @@ function textBlock(id: string, title: string, text: string, meta = ""): BodyBloc
     meta: `${text.length} chars${meta ? ` · ${meta}` : ""}`,
     preview,
     version: text,
-    lines: () => visibleSourceText(text).split("\n"),
+    lines: () => [...visibleSourceText(text).split("\n"), ...imageSlots(content, "")],
   };
 }
 
@@ -46,7 +61,7 @@ function recordedBlock(
     id,
     title,
     meta: `${body.bytes === undefined ? "streaming bytes" : `${body.bytes} bytes`} · ${meta}`,
-    preview: "Enter to read captured body",
+    preview: `${K.enter} to read captured body`,
     version: body,
     lines: () => visibleSourceText(body.read()).split("\n"),
   };
@@ -181,6 +196,7 @@ export function receivedBlocks(rec: RequestRecord, saved?: RequestRecording): Bo
           `${group ? "Execution result" : `${execution.event.name} · execution result`} · ${state}`,
           contentText(execution.event.content, { images: true }),
           `${callId} · ${state} · ${fmtMs(execution.event.durationMs)} · execution #${execution.index} · call event #${execution.event.callEvent}${pending ? " · model result pending" : ""}`,
+          execution.event.content,
         ),
         ...(group && { group }),
       });
@@ -217,6 +233,7 @@ export function receivedBlocks(rec: RequestRecord, saved?: RequestRecording): Bo
         `${group ? "Result for model" : `${result.name} · model result`} · ${state}`,
         contentText(result.content, { images: true }),
         `${result.callId} · ${state} · available to later requests${result.executionEvent === undefined ? " · No execution reference recorded" : ` · execution #${result.executionEvent}`}`,
+        result.content,
       ),
       ...(group && { group }),
     });
@@ -299,7 +316,7 @@ export function receivedBlocks(rec: RequestRecord, saved?: RequestRecording): Bo
         meta: edit
           ? `Parameter preview · ${edits.length} edit${edits.length === 1 ? "" : "s"} · not a full-file diff`
           : "Previous file content not recorded · not a full-file diff",
-        preview: `Enter to inspect · complete parameters in ${prepared ? "Prepared arguments" : "Model arguments"}`,
+        preview: `${K.enter} to inspect · complete parameters in ${prepared ? "Prepared arguments" : "Model arguments"}`,
         version: prepared ?? call,
         // 从已记录参数按需排版,不读当前文件,不把预览误作真实文件快照。
         lines: () => toolCallDetail(call.name, previewArgs, "full").split("\n").filter(Boolean),

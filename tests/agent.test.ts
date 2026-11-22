@@ -223,6 +223,7 @@ describe("Agent", () => {
           "SOURCE_SHARED_REVISION",
           "PRIOR_TEXT_CHECKPOINT",
           "LATEST_FINDING",
+          "Additional focus: CALLER_FOCUS",
         ])
           expect(text).toContain(expected);
         for (const excluded of [
@@ -255,7 +256,16 @@ describe("Agent", () => {
       effort: "high",
       pending: [{ id: "p", text: "paused input", deliverAs: "followUp", paused: true }],
     });
-    expect(await agent.summarizeHistory(target)).toBe("idle");
+    // 调用方给的摘要指令经导航入口到达摘要请求;不摘要的导航不接受它。
+    const work = new SessionWork({ agent });
+    await expect(
+      work.navigate("select", target, log, {}, undefined, { label: "checkpoint" }),
+    ).rejects.toThrow("require summarize");
+    await expect(
+      work.navigate("summarize", target, log, {}, undefined, {
+        instructions: "CALLER_FOCUS",
+      }),
+    ).resolves.toEqual({ status: "accepted" });
     expect(calls).toBe(1);
     const branchIndex = log.events.length - 1;
     const branch = log.events[branchIndex];
@@ -1156,6 +1166,13 @@ describe("Agent", () => {
           event.run === receipt?.id,
       ),
     ).toBe(true);
+    // 代发的用户消息可带图片;声明与文件头不符的整条拒绝,不留事实也不开始工作。
+    const before = log.events.length;
+    expect(() =>
+      agent.sendUserMessage("look", { images: [{ ...testImage, mimeType: "image/jpeg" }] }),
+    ).toThrow("User message images were rejected: Invalid image MIME or signature.");
+    expect(log.events).toHaveLength(before);
+    expect(agent.running).toBe(false);
     agent.sendMessage({ ...message, text: "start-extension-work" }, { triggerTurn: true });
     await agent.waitForIdle();
     expect(requests).toHaveLength(2);

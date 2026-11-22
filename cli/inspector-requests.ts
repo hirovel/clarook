@@ -25,6 +25,7 @@ import {
   firstLine,
   fmtMs,
   fmtTok,
+  imageSlots,
   indent,
   messageTokens,
   pctOf,
@@ -584,11 +585,13 @@ export function messageBodyLines(m: Message, folded: boolean, prompt?: SystemPro
   const content = visibleSourceText(contentText(m.content, { images: true }));
   if (m.role === "user" && m.images?.length)
     lines.push(
-      ...m.images.map((image, i) =>
+      ...m.images.flatMap((image, i) => [
         c.muted(
           `Image ${i + 1}: ${visibleSourceText(image.name ?? image.mimeType)} · ${imageBytes(image)} bytes · full data in HTTP JSON`,
         ),
-      ),
+        // 折叠预览只留文字。
+        ...(folded ? [] : imageSlots([image])),
+      ]),
     );
   // 结构只归属于同一时点且正文一致的输入;自定义 assemble 仍显示其实际全文。
   if (m.role === "system" && prompt !== undefined && systemText(prompt) === m.content) {
@@ -631,6 +634,7 @@ export function messageBodyLines(m: Message, folded: boolean, prompt?: SystemPro
         : indent(content).map((l) => c.text(l))),
     );
   }
+  if (!folded && m.role !== "user") lines.push(...imageSlots(m.content));
   if (m.role === "assistant") {
     for (const tc of m.toolCalls) {
       const args = visibleSourceText(JSON.stringify(tc.args));

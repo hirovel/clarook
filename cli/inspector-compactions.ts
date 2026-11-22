@@ -3,7 +3,7 @@ import type { AgentEvent } from "../src/events.js";
 import { composeContext, type Message, type Provenance } from "../src/messages.js";
 import type { NativeWindow } from "../src/provider.js";
 import { contentText } from "../src/tool-result.js";
-import { clock, fmtMs, fmtTok, indent, roleLabel } from "./inspector-format.js";
+import { clock, fmtMs, fmtTok, indent, messageImageSlots, roleLabel } from "./inspector-format.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
 
@@ -121,6 +121,7 @@ export function compactionSourceLines(sources: readonly CompactionSource[]): str
       ...indent(visibleSourceText(contentText(message.content, { images: true }))).map((l) =>
         c.text(l),
       ),
+      ...messageImageSlots(message),
     );
     if (message.role === "assistant")
       for (const call of message.toolCalls)

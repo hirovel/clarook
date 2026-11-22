@@ -9,7 +9,9 @@ import { composeContext, deriveMessages } from "../src/messages.js";
 import { EFFORT_LEVELS, type EffortLevel, parseEffort } from "../src/provider.js";
 import { sessionName, setSessionName } from "../src/session-name.js";
 import type { Invocation } from "./command-catalogue.js";
-import { defaultSessionHtmlPath, writeSessionHtml } from "./session-export.js";
+import { defaultSessionHtmlPath, headlessToolViews, writeSessionHtml } from "./session-export.js";
+import type { ThemeColors } from "./theme.js";
+import type { ToolRenderers } from "./tool-renderers.js";
 import type { runShellCommand } from "./user-shell.js";
 
 type Reply = object | undefined;
@@ -55,6 +57,9 @@ export function sessionCommands(session: {
   ): Promise<boolean>;
   /** 用户 shell:占用一次本地活动。 */
   shell(command: string, excludeFromContext: boolean): ReturnType<typeof runShellCommand>;
+  /** 导出用:本会话已装载扩展的工具显示,与配置的主题色板。 */
+  toolRenderers(): ToolRenderers | undefined;
+  exportTheme(): ThemeColors;
 }): RpcCommands {
   const { log, agent } = session;
   const identity = () => {
@@ -304,7 +309,11 @@ export function sessionCommands(session: {
         session.cwd(),
         outputPath ?? defaultSessionHtmlPath(session.sessionFile, session.cwd()),
       );
-      return { path: await writeSessionHtml(log.events, path) };
+      // 固定已提交前缀;视图用会话已装载的渲染器,不重新导入扩展。
+      const events = log.events.slice();
+      const theme = session.exportTheme();
+      const views = headlessToolViews(events, session.toolRenderers(), session.cwd(), theme);
+      return { path: await writeSessionHtml(events, path, views, theme) };
     },
     set_session_name({ name }) {
       if (typeof name !== "string") throw new Error("name must be a string.");

@@ -21,7 +21,7 @@ import {
 } from "../src/loop.js";
 import { parseSetting, settingDef } from "../src/settings.js";
 import { isCompactionTrigger, parsePreservation } from "./bootstrap.js";
-import { keyLabel } from "./keybindings.js";
+import { K, keyLabel, pressed } from "./keybindings.js";
 import { buildCompaction } from "./strategies.js";
 import { c, G, selectedText } from "./theme.js";
 import {
@@ -36,14 +36,7 @@ import type { TuiAppDeps } from "./tui-app.js";
 import type { ApprovalState, TuiContext } from "./tui-context.js";
 import { formatArgs, printableInput, toolCallDetail } from "./tui-format.js";
 import { TextEditor } from "./tui-text-editor.js";
-import {
-  type Component,
-  Key,
-  matchesKey,
-  truncateToWidth,
-  visibleWidth,
-  wrapTextWithAnsi,
-} from "./ui/index.js";
+import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
 
 // ---------- 审批 ----------
 
@@ -137,7 +130,7 @@ export class ApprovalPrompt implements Component {
           ? [
               truncateToWidth(
                 c.subtle(
-                  `PgUp/PgDn ${this.mode === "reason" ? "reason" : "details"} · ${offset + 1}-${Math.min(all.length, offset + this.page)}/${all.length}`,
+                  `${K.page} ${this.mode === "reason" ? "reason" : "details"} · ${offset + 1}-${Math.min(all.length, offset + this.page)}/${all.length}`,
                 ),
                 inner,
                 "…",
@@ -149,7 +142,7 @@ export class ApprovalPrompt implements Component {
       ].map((line) => ` ${line}`);
     };
     if (this.mode === "reason") {
-      return layout([c.subtle("  Enter deny with this reason · Esc back")]);
+      return layout([c.subtle(`  ${K.submit} deny with this reason · ${K.esc} back`)]);
     }
     const options = OPTIONS;
     const labelWidth = Math.max(...options.map((o) => o.label.length));
@@ -159,11 +152,11 @@ export class ApprovalPrompt implements Component {
       const cursor = i === this.index ? selectedText(G.cursor) : " ";
       const label = aligned ? o.label.padEnd(labelWidth) : o.label;
       const text = i === this.index ? selectedText(label) : c.text(label);
-      return `  ${cursor} ${c.subtle(`${i + 1}.`)} ${text}${o.kind === "deny" ? c.subtle("  Esc") : ""}`;
+      return `  ${cursor} ${c.subtle(`${i + 1}.`)} ${text}${o.kind === "deny" ? c.subtle(`  ${K.esc}`) : ""}`;
     });
     return layout([
       ...rows,
-      c.subtle("  ↑↓ or 1–4 choose · Enter confirm · Esc deny"),
+      c.subtle(`  ${K.move} or 1–4 choose · ${K.enter} confirm · ${K.esc} deny`),
       ...(this.extraHint ? [c.subtle(`  ${this.extraHint}`)] : []),
     ]);
   }
@@ -178,13 +171,13 @@ export class ApprovalPrompt implements Component {
   }
 
   handleInput(data: string): void {
-    if (matchesKey(data, "pageUp") || matchesKey(data, "pageDown")) {
+    if (pressed(data, "tui.select.pageUp") || pressed(data, "tui.select.pageDown")) {
       const offset = Math.max(
         0,
         Math.min(
           Math.max(0, this.contentRows - this.page),
           (this.mode === "reason" ? this.reasonOffset : this.offset) +
-            (matchesKey(data, "pageUp") ? -this.page : this.page),
+            (pressed(data, "tui.select.pageUp") ? -this.page : this.page),
         ),
       );
       if (this.mode === "reason") this.reasonOffset = offset;
@@ -194,14 +187,14 @@ export class ApprovalPrompt implements Component {
     }
     if (this.mode === "reason") {
       const before = this.reason;
-      if (matchesKey(data, Key.enter)) {
+      if (pressed(data, "tui.input.submit")) {
         const reason = this.reason.trim();
         this.onDecide({ kind: "deny", ...(reason && { reason }) });
-      } else if (matchesKey(data, Key.escape)) {
+      } else if (pressed(data, "tui.select.cancel")) {
         this.mode = "choose";
         this.reason = "";
         this.reasonOffset = 0;
-      } else if (matchesKey(data, Key.backspace) || data === "\b")
+      } else if (pressed(data, "tui.editor.deleteCharBackward") || data === "\b")
         this.reason = Array.from(this.reason).slice(0, -1).join("");
       else if (!data.startsWith("\x1b") || data.startsWith("\x1b[200~"))
         this.reason += printableInput(data);
@@ -212,13 +205,13 @@ export class ApprovalPrompt implements Component {
       return;
     }
     const options = OPTIONS;
-    if (matchesKey(data, Key.up)) this.index = (this.index + 3) % 4;
-    else if (matchesKey(data, Key.down)) this.index = (this.index + 1) % 4;
+    if (pressed(data, "tui.select.up")) this.index = (this.index + 3) % 4;
+    else if (pressed(data, "tui.select.down")) this.index = (this.index + 1) % 4;
     else if (/^[1-4]$/.test(data)) this.index = Number(data) - 1;
-    else if (matchesKey(data, Key.enter)) {
+    else if (pressed(data, "tui.select.confirm")) {
       this.choose(options[this.index] as ApprovalOption);
       return;
-    } else if (matchesKey(data, Key.escape)) {
+    } else if (pressed(data, "tui.select.cancel")) {
       this.onDecide({ kind: "deny" });
       return;
     }

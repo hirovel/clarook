@@ -200,6 +200,35 @@ interface Search {
   pending: "query" | "next" | "previous" | "keep";
 }
 
+/** 一个叠层这一帧盖住的矩形,和它自己带的图片。 */
+interface Layer {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+  images: Placement[];
+}
+
+/** 图片被上面的叠层盖住的行不摆:只留没被盖住的第一段;全被盖住返回 undefined。 */
+function uncovered(each: Placement, above: readonly Layer[]): Placement | undefined {
+  if (above.length === 0) return each;
+  const free = (row: number) =>
+    !above.some(
+      (layer) =>
+        row >= layer.top &&
+        row < layer.bottom &&
+        each.col < layer.right &&
+        each.col + each.mark.columns > layer.left,
+    );
+  let from = 0;
+  while (from < each.visible && !free(each.row + from)) from++;
+  let to = from;
+  while (to < each.visible && free(each.row + to)) to++;
+  return to > from
+    ? { ...each, row: each.row + from, hidden: each.hidden + from, visible: to - from }
+    : undefined;
+}
+
 interface Placement {
   mark: ImageMark;
   row: number;
@@ -907,10 +936,29 @@ export class TuiAltScreen extends TuiBase {
         }
       });
 
+    const layers: Layer[] = [];
     for (const overlay of this.placeOverlays(width, height)) {
+      const layer: Layer = {
+        top: overlay.row,
+        bottom: overlay.row + overlay.lines.length,
+        left: overlay.col,
+        right: overlay.col + overlay.width,
+        images: [],
+      };
+      layers.push(layer);
       overlay.lines.forEach((line, index) => {
         const row = overlay.row + index;
         if (row < 0 || row >= height) return;
+        // 叠层里的图片记号:文字照常画(记号本身不占格),图片交给 write 摆。
+        const image = this.kitty ? imageMark(line) : undefined;
+        if (image)
+          layer.images.push({
+            mark: image,
+            row,
+            col: overlay.col + visibleWidth(image.before),
+            hidden: image.hidden,
+            visible: Math.min(image.visible, overlay.lines.length - index, height - row),
+          });
         const holder = [line];
         const at = this.takeCursor(holder, 1);
         // 叠层盖住了下面的光标,或者它自己有光标。
@@ -960,7 +1008,7 @@ export class TuiAltScreen extends TuiBase {
         paintCells(cells, width - size, lineToCells(`${INVERSE}${text}`, size));
     });
 
-    this.write(frame, screen, width, height, cursor);
+    this.write(frame, screen, width, height, cursor, layers);
     this.cellCache = nextCache;
     this.frameNow = frame;
     this.widths = widths;
@@ -972,9 +1020,15 @@ export class TuiAltScreen extends TuiBase {
     width: number,
     height: number,
     cursor: { row: number; col: number } | undefined,
+    layers: readonly Layer[],
   ): void {
     const full = this.previous.length !== height || this.previousWidth !== width;
-    const placements = this.kitty ? this.placements(frame) : [];
+    // 从下到上:正文的图片被所有叠层裁,叠层的图片被它上面的叠层裁。
+    const placements = this.kitty
+      ? [this.placements(frame), ...layers.map((layer) => layer.images)].flatMap((group, index) =>
+          group.flatMap((each) => uncovered(each, layers.slice(index)) ?? []),
+        )
+      : [];
     const placedKey = placements
       .map((each) => `${each.mark.id}:${each.row}:${each.col}:${each.hidden}:${each.visible}`)
       .join(",");

@@ -1,10 +1,35 @@
-// HTML只读原事件快照;不重建模型上下文,不加载扩展、旁车或运行配置。
+// HTML只读原事件快照,不重建模型上下文。配色取主题色板;扩展对工具的显示由调用方给出,
+// 没有界面的入口(命令行、RPC)经本文件的 headlessToolViews 走与界面相同的 renderToolViews。
 import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, extname, join, resolve } from "node:path";
+import { type KernelConfig, loadConfig, type PackageDeclaration } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
 import { history } from "../src/history.js";
+import type { EventLog } from "../src/log.js";
+import { errorMessage } from "../src/providers/errors.js";
+import { directoryAt } from "../src/session-directory.js";
+import { applyPreset, parseCommonArgs } from "./args.js";
+import { discoverExtensions } from "./extension-discovery.js";
+import { importExtensionModules, loadExtensions } from "./extensions.js";
+import { extensionKeys } from "./keybindings.js";
+import { readProjectPackages, resolvePackages, themeSources } from "./packages.js";
+import { projectExtensionReview, projectExtensionsTrusted, projectFiles } from "./project-trust.js";
+import { sessionDirectoryError } from "./session-directory.js";
+import {
+  applyTheme,
+  c,
+  currentTheme,
+  editorTheme,
+  mix,
+  type Rgb,
+  resolveTheme,
+  type ThemeColors,
+} from "./theme.js";
+import { assumedBackground } from "./theme-specimen.js";
+import { renderToolViews, type ToolRenderers } from "./tool-renderers.js";
+import { type Terminal, TuiMainScreen } from "./ui/index.js";
 
 export function defaultSessionHtmlPath(sourceFile: string | undefined, cwd: string): string {
   if (!sourceFile) return resolve(cwd, "clarook-session.html");
@@ -22,17 +47,212 @@ export type ExportViews = {
   readonly calls?: Readonly<Record<string, readonly string[]>>;
 };
 
+/**
+ * 没有终端可问的入口用的色板:配置的主题在深色终端下的那一组。
+ * 不看标准输出是否接着终端,同一份配置导出的页面不随调用方式变。
+ */
+export function headlessTheme(
+  name: string | undefined,
+  packages: readonly PackageDeclaration[] | undefined,
+  cwd: string,
+): ThemeColors {
+  return resolveTheme(name ?? "eagle", themeSources(packages, undefined, cwd), {
+    appearance: "dark",
+  });
+}
+
+// 渲染器要一个组件环境;这块屏不接终端,写入全部丢弃。
+const inertTerminal: Terminal = {
+  start() {},
+  stop() {},
+  drainInput: async () => {},
+  write() {},
+  columns: 100,
+  rows: 40,
+  kittyProtocolActive: false,
+  moveBy() {},
+  hideCursor() {},
+  showCursor() {},
+  clearLine() {},
+  clearFromCursor() {},
+  clearScreen() {},
+  setTitle() {},
+  setProgress() {},
+};
+
+/**
+ * 命令行与 RPC 导出用:与界面走同一个 renderToolViews,只是组件环境不接终端。
+ * 渲染期间颜色函数按导出的色板取色,视图与页面一致;渲染器出错的那一条不出现在返回值里。
+ */
+export function headlessToolViews(
+  events: readonly AgentEvent[],
+  renderers: ToolRenderers | undefined,
+  cwd: string,
+  theme: ThemeColors,
+): ExportViews | undefined {
+  if (!renderers || Object.keys(renderers).length === 0) return undefined;
+  const tui = new TuiMainScreen(inertTerminal);
+  // 停着的屏不排帧:渲染器请求重画不会留下定时器。
+  tui.stop();
+  const previous = currentTheme();
+  applyTheme(theme);
+  try {
+    return renderToolViews(
+      events,
+      renderers,
+      { tui, theme: c, editorTheme, keybindings: extensionKeys(), requestRender() {} },
+      cwd,
+    );
+  } finally {
+    applyTheme(previous);
+  }
+}
+
+const usesTools = (events: readonly AgentEvent[]): boolean =>
+  events.some(
+    (event) =>
+      event.type === "tool/result" ||
+      (event.type === "assistant/message" && event.toolCalls.length > 0),
+  );
+
+/**
+ * 命令行导出一份会话文件。扩展按会话记录的目录发现,规则与会话启动相同:
+ * 用户目录、配置点名的、已安装的包,以及目录已受信时的项目扩展与项目包。
+ * 未受信的项目不导入任何代码;扩展装不上时照常导出,原因放进 notices。
+ */
+export async function exportSessionFile(
+  log: EventLog,
+  outputFile: string,
+): Promise<{ notices: string[] }> {
+  // 扩展工厂拿到的是这份未落盘的日志;导出只取装载之前的事实。
+  const events = log.events.slice();
+  const notices: string[] = [];
+  // 配置读不了不该挡住导出:此时不带扩展视图,用缺省主题。
+  let config: KernelConfig;
+  try {
+    config = loadConfig().config;
+  } catch (error) {
+    notices.push(
+      `Configuration not read (${errorMessage(error)}); exported without extension views.`,
+    );
+    await writeSessionHtml(events, outputFile);
+    return { notices };
+  }
+  const recorded = directoryAt(events)?.cwd;
+  const cwd =
+    recorded !== undefined && sessionDirectoryError(recorded) === undefined ? recorded : undefined;
+  const args = applyPreset(parseCommonArgs([]), config, cwd ?? process.cwd());
+  const theme = headlessTheme(args.theme, config.packages, cwd ?? process.cwd());
+  let views: ExportViews | undefined;
+  const finish = async () => {
+    await writeSessionHtml(events, outputFile, views, theme);
+    return { notices };
+  };
+  // 没有工具调用的会话用不到渲染器,不为它执行扩展代码。
+  if (!usesTools(events)) return finish();
+  if (cwd === undefined) {
+    notices.push("Extension views skipped: the session directory is not available.");
+    return finish();
+  }
+  try {
+    const automatic = (args.extensionDiscovery ?? "all") === "all";
+    const found = discoverExtensions(cwd, {
+      mode: args.extensionDiscovery,
+      explicit: args.extensions,
+      entryCwd: cwd,
+    });
+    let projectPackages: PackageDeclaration[] = [];
+    if (automatic)
+      try {
+        projectPackages = readProjectPackages(cwd);
+      } catch {
+        // 写坏的项目包声明不带来任何包;与会话启动相同,不挡住导出。
+      }
+    const review = projectExtensionReview(
+      cwd,
+      found.items,
+      projectPackages.map((declared) =>
+        typeof declared === "string" ? declared : declared.source,
+      ),
+      automatic ? projectFiles(cwd) : [],
+    );
+    const trusted = !review || projectExtensionsTrusted(review);
+    if (review && !trusted && review.paths.length + review.packages.length > 0)
+      notices.push(
+        `Project extensions are not trusted: ${cwd}. Exported without their views; approve the project in the Clarook TUI to include them.`,
+      );
+    const paths = found.items
+      .filter((candidate) => trusted || candidate.source !== "project")
+      .map(({ path }) => path);
+    const packaged = resolvePackages(
+      config.packages,
+      undefined,
+      trusted ? { declarations: projectPackages, base: cwd } : undefined,
+    );
+    for (const path of packaged.packages.flatMap(({ resources }) => resources.extensions))
+      if (!paths.includes(path)) paths.push(path);
+    if (paths.length > 0) {
+      const loaded = await loadExtensions(
+        await importExtensionModules(paths, cwd),
+        { cwd, log },
+        { ...(args.extensionOptions && { extensionOptions: args.extensionOptions }) },
+      );
+      try {
+        views = headlessToolViews(events, loaded.toolRenderers, cwd, theme);
+      } finally {
+        await loaded.dispose();
+      }
+    }
+  } catch (error) {
+    notices.push(`Extension views skipped: ${errorMessage(error)}`);
+  }
+  return finish();
+}
+
 export async function writeSessionHtml(
   events: readonly AgentEvent[],
   outputFile: string,
   views?: ExportViews,
+  theme?: ThemeColors,
 ): Promise<string> {
-  const html = sessionHtml(events, views);
+  const html = sessionHtml(events, views, theme);
   await writeFile(outputFile, html, { encoding: "utf8", flag: "wx", mode: 0o600 });
   return outputFile;
 }
 
-export function sessionHtml(events: readonly AgentEvent[], views: ExportViews = {}): string {
+const css = ([r, g, b]: Rgb): string =>
+  `#${[r, g, b].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+
+/**
+ * 页面的配色全部来自色板。主题只有前景角色,纸面取样张网页同一条规则:按正文明暗给一个常见的底。
+ * 分隔线与衬底是纸面向正文色走一小步,所以深浅两组都成立。
+ */
+function paletteCss(theme: ThemeColors): string {
+  const paper = assumedBackground(theme);
+  const vars: Record<string, Rgb> = {
+    ink: theme.text,
+    muted: theme.muted,
+    subtle: theme.subtle,
+    line: mix(paper, theme.text, 0.2),
+    paper,
+    panel: mix(paper, theme.text, 0.07),
+    accent: theme.accent,
+    notice: theme.notice,
+    success: theme.success,
+    danger: theme.danger,
+  };
+  const scheme = paper[0] + paper[1] + paper[2] > 384 ? "light" : "dark";
+  return `:root{color-scheme:${scheme};${Object.entries(vars)
+    .map(([name, value]) => `--${name}:${css(value)}`)
+    .join(";")}}`;
+}
+
+/** 不给 theme 时取当前生效的色板:界面里就是用户正在看的那一套。 */
+export function sessionHtml(
+  events: readonly AgentEvent[],
+  views: ExportViews = {},
+  theme: ThemeColors = currentTheme(),
+): string {
   const route = history(events);
   // history已校验导航事实;原始父链只用于保留非语义事件,导航仍取positions合同。
   const parents: number[] = [];
@@ -76,7 +296,7 @@ export function sessionHtml(events: readonly AgentEvent[], views: ExportViews = 
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>Clarook session</title><style>${viewerStyle}</style></head>
+<title>Clarook session</title><style>${paletteCss(theme)}${viewerStyle}</style></head>
 <body><main><header><p class="eyebrow">CLAROOK · OFFLINE SESSION</p><h1 id="title">Session</h1>
 <p class="note">Original messages and saved context changes across every branch. This viewing copy is not a restorable session backup.</p>
 <div class="navigation"><label for="route">Browse route</label><select id="route"></select><button id="parent" type="button">Parent</button><button id="current" type="button">Saved route</button></div>
@@ -87,19 +307,18 @@ export function sessionHtml(events: readonly AgentEvent[], views: ExportViews = 
 }
 
 const viewerStyle = `
-:root{color-scheme:light;--ink:#342e29;--muted:#786e64;--line:#ded5c8;--paper:#fbf8f2;--accent:#906742}
 *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.6 system-ui,sans-serif}
 main{max-width:960px;margin:auto;padding:40px 28px}header{margin-bottom:32px}h1{font-size:30px;line-height:1.25;margin:8px 0 16px;overflow-wrap:anywhere}
 .eyebrow{font-size:11px;letter-spacing:.15em;color:var(--accent)}.note,footer{font-size:13px;color:var(--muted)}
 .navigation{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:24px}label{font-size:13px}select{flex:1;min-width:0;max-width:100%}
-select,button{font:inherit;font-size:13px;background:#fffdf8;border:1px solid var(--line);border-radius:5px;padding:8px 10px;color:var(--ink)}button{cursor:pointer}button:disabled{opacity:.4;cursor:default}
+select,button{font:inherit;font-size:13px;background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:8px 10px;color:var(--ink)}button{cursor:pointer}button:disabled{opacity:.4;cursor:default}
 article{padding:24px 0;border-top:1px solid var(--line);min-width:0}h2{font-size:14px;margin:0 0 12px;font-weight:650}h3{font-size:13px;margin:18px 0 8px;color:var(--muted)}
-.tag{font-size:11px;font-weight:400;background:#ede5d8;border-radius:4px;padding:3px 7px;margin-left:8px;overflow-wrap:anywhere}.time{font-size:11px;color:var(--muted);margin-left:10px;font-weight:400}
+.tag{font-size:11px;font-weight:400;background:var(--panel);border-radius:4px;padding:3px 7px;margin-left:8px;overflow-wrap:anywhere}.time{font-size:11px;color:var(--muted);margin-left:10px;font-weight:400}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font:14px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;margin:10px 0}
 .markdown{overflow-wrap:anywhere}.markdown p{margin:.55em 0}.markdown h3,.markdown h4,.markdown h5,.markdown h6{font-weight:650;line-height:1.35;color:var(--ink);margin:1em 0 .35em}.markdown h3{font-size:1.35em}.markdown h4{font-size:1.15em}
-.markdown blockquote{border-left:3px solid var(--line);margin:1em 0;padding-left:1em}.markdown pre{background:#f1ece3;padding:12px;white-space:pre;overflow:auto;border-radius:4px}.markdown :not(pre)>code{background:#f1ece3;padding:.1em .3em;border-radius:3px}.markdown .table-scroll{overflow:auto}.markdown table{border-collapse:collapse}.markdown td,.markdown th{padding:.3em .65em;border:1px solid var(--line);text-align:start}
-.hljs-comment,.hljs-quote{color:#8a8073;font-style:italic}.hljs-string,.hljs-regexp,.hljs-symbol,.hljs-char{color:#5c7a32}.hljs-number,.hljs-literal{color:#96592a}.hljs-keyword,.hljs-selector-tag,.hljs-built_in{color:#8a4a2c;font-weight:600}.hljs-title,.hljs-section,.hljs-name{color:#3d5f8a}.hljs-type,.hljs-attr,.hljs-attribute,.hljs-variable,.hljs-template-variable{color:#7a5a8c}.hljs-meta{color:#786e64}.hljs-addition{color:#3f7a35}.hljs-deletion{color:#b0483c}.hljs-emphasis{font-style:italic}.hljs-strong{font-weight:650}
-pre.terminal{background:#262220;color:#e9e3d8;padding:12px;border-radius:4px;white-space:pre;overflow:auto;font-size:13px}
+.markdown blockquote{border-left:3px solid var(--line);margin:1em 0;padding-left:1em}.markdown pre{background:var(--panel);padding:12px;white-space:pre;overflow:auto;border-radius:4px}.markdown :not(pre)>code{background:var(--panel);padding:.1em .3em;border-radius:3px}.markdown .table-scroll{overflow:auto}.markdown table{border-collapse:collapse}.markdown td,.markdown th{padding:.3em .65em;border:1px solid var(--line);text-align:start}
+.hljs-comment,.hljs-quote{color:var(--subtle);font-style:italic}.hljs-string,.hljs-regexp,.hljs-symbol,.hljs-char{color:var(--success)}.hljs-number,.hljs-literal{color:var(--notice)}.hljs-keyword,.hljs-selector-tag,.hljs-built_in{color:var(--accent);font-weight:600}.hljs-title,.hljs-section,.hljs-name{color:var(--notice)}.hljs-type,.hljs-attr,.hljs-attribute,.hljs-variable,.hljs-template-variable{color:var(--muted)}.hljs-meta{color:var(--muted)}.hljs-addition{color:var(--success)}.hljs-deletion{color:var(--danger)}.hljs-emphasis{font-style:italic}.hljs-strong{font-weight:650}
+pre.terminal{background:var(--panel);color:var(--ink);padding:12px;border-radius:4px;white-space:pre;overflow:auto;font-size:13px}
 figure{margin:16px 0}img{max-width:100%;height:auto;border:1px solid var(--line);border-radius:4px}figcaption{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 details{margin-top:14px}summary{cursor:pointer;font-size:12px;color:var(--muted);overflow-wrap:anywhere}details pre{font-size:12px}#journal{border-top:1px solid var(--line);padding-top:20px}footer{margin-top:40px}
 @media(max-width:540px){main{padding:24px 16px}.navigation label{width:100%}.navigation select{flex-basis:100%}.time{display:block;margin:4px 0 0}h1{font-size:25px}}

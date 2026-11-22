@@ -17,6 +17,7 @@ import { type AgentEvent, now } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import type { Message } from "../src/messages.js";
 import type { AssistantTurn, NativeWindow, Provider } from "../src/provider.js";
+import { TaskSessions } from "../src/subagent.js";
 import { type SystemPrompt, systemText } from "../src/system-prompt.js";
 import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool, type Tool } from "../src/tools.js";
@@ -913,40 +914,117 @@ describe("少见事件与流式思考的渲染", () => {
     expect(doc(starting.app)).not.toContain("resumed:");
     starting.app.stop();
     // 终端有图片协议时图片画进正文,文字摘要仍在;没有协议时输出里没有图片序列。
+    // 工具结果的图把文件头里的尺寸改成 400×400:按 20 格宽占 10 行,检视器一屏放不下,才有裁剪。
+    const header = Buffer.from(testImage.data, "base64");
+    header.writeUInt32BE(400, 16);
+    header.writeUInt32BE(400, 20);
+    const withShot = EventLog.create([
+      ...log.events.filter((e) => e.type === "user/message"),
+      {
+        type: "assistant/message",
+        at: "",
+        text: "",
+        toolCalls: [{ id: "shot", name: "read", args: { path: "pixel.png" } }],
+        stopReason: "tool",
+      },
+      {
+        type: "tool/result",
+        at: "",
+        callId: "shot",
+        name: "read",
+        content: [
+          { type: "text", text: "shot" },
+          { type: "image", ...testImage, data: header.toString("base64") },
+        ],
+        isError: false,
+      },
+    ]);
+    // 任务面板读同一份日志:一个已结束的任务,日志里有那条带图的工具结果。
+    const tasks = () =>
+      Object.assign(new TaskSessions(withShot), {
+        runs: () => [
+          {
+            run: "r1",
+            id: "t1",
+            task: "look",
+            scope: "taskOnly",
+            type: "default",
+            background: false,
+            reported: true,
+            status: "completed" as const,
+            startedAt: now(),
+            durationMs: 5,
+            text: "done",
+          },
+        ],
+        logFor: () => withShot,
+      });
     try {
       setCapabilityOverrides({ images: "kitty" });
+      const terminal = new VirtualTerminal(100, 24);
       const shown = bootB(
         scriptedB([]),
-        { imageWidthCells: 20 },
-        EventLog.create([
-          ...log.events,
-          {
-            type: "assistant/message",
-            at: "",
-            text: "",
-            toolCalls: [{ id: "shot", name: "read", args: { path: "pixel.png" } }],
-            stopReason: "tool",
-          },
-          {
-            type: "tool/result",
-            at: "",
-            callId: "shot",
-            name: "read",
-            content: [{ type: "image", ...testImage }],
-            isError: false,
-          },
-        ]),
+        { imageWidthCells: 20, terminal, tasks: tasks() },
+        withShot,
       );
       const raw = shown.app.lines(100).join("\n");
       // 用户消息一张,工具结果一张。
       expect(raw.split("\x1b_clarook:image;")).toHaveLength(3);
       expect(raw).toContain("pixel.png");
+      const frame = () => {
+        const from = terminal.raw.length;
+        shown.app.tui.renderNow();
+        return terminal.raw.slice(from).join("");
+      };
+      frame();
+      // 检视器里看那条工具结果:图片接在文字说明下面,传一次;视口放不下的下沿被裁掉。
+      shown.app.inspector.openEvents();
+      shown.app.inspector.key("\r");
+      const opened = frame();
+      const id = /a=T,f=100,q=2,C=1,i=(\d+),c=20,r=9,y=0,h=\d+;/.exec(opened)?.[1];
+      expect(id).toBeDefined();
+      expect(opened.split("a=T").length - 1).toBe(1);
+      expect(shown.app.inspector.lines(100).join("\n")).toContain("[Image 1: pixel.png");
+      // 往下滚一行:整张图露出来,只重新摆放,不重传。
+      shown.app.inspector.key("\x1b[B");
+      const scrolled = frame();
+      expect(scrolled).not.toContain("a=T");
+      expect(scrolled).toContain(`a=p,q=2,C=1,i=${id},c=20,r=10\x1b`);
+      // 关掉检视器:摆放全部撤掉,这张图不再摆;正文自己的图摆回去。
+      shown.app.inspector.close();
+      const closed = frame();
+      expect(closed).toContain("a=d,d=a");
+      expect(closed).not.toContain(`i=${id},`);
+      expect(closed).toContain("a=p");
+      // 任务日志里往下滚到同一张图:数据已经在终端里,只摆放;退出面板后撤掉。
+      await shown.app.command("/tasks");
+      shown.app.dialogInput("l");
+      let listed = frame();
+      for (let n = 0; n < 40 && !listed.includes(`i=${id},`); n++) {
+        shown.app.dialogInput("\x1b[B");
+        listed = frame();
+      }
+      expect(listed).toContain(`a=p,q=2,C=1,i=${id},`);
+      expect(listed).not.toContain(`a=T,f=100,q=2,C=1,i=${id},`);
+      shown.app.dialogInput("\x1b");
+      shown.app.dialogInput("\x1b");
+      expect(frame()).not.toContain(`i=${id},`);
       shown.app.stop();
       setCapabilityOverrides({ images: null });
-      const hidden = bootB(scriptedB([]), {}, EventLog.create(log.events));
+      const hidden = bootB(scriptedB([]), { tasks: tasks() }, withShot);
       const text = hidden.app.lines(100).join("\n");
       expect(text).not.toContain("\x1b_clarook:image;");
       expect(text).toContain("pixel.png");
+      // 没有协议:检视器与任务日志只有文字,没有图片记号或占位行。
+      hidden.app.inspector.openEvents();
+      hidden.app.inspector.key("\r");
+      const inspected = hidden.app.inspector.lines(100).join("\n");
+      expect(inspected).toContain("[Image 1: pixel.png");
+      expect(inspected).not.toContain("\x1b_clarook:");
+      hidden.app.inspector.close();
+      await hidden.app.command("/tasks");
+      hidden.app.dialogInput("l");
+      expect(hidden.app.dialogLines().join("\n")).not.toContain("\x1b_clarook:");
       hidden.app.stop();
     } finally {
       setCapabilityOverrides({});

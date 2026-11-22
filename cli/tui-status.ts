@@ -7,20 +7,13 @@ import { DEFAULT_STATUS_WIDGETS, type StatusStyle, type StatusWidget } from "../
 import { isActiveTask } from "../src/subagent.js";
 import { shortcutLines } from "./cards.js";
 import { fmtTok } from "./inspector-format.js";
-import { keyLabel, pairLabel } from "./keybindings.js";
+import { K, keyLabel, pairLabel, pressed } from "./keybindings.js";
 import { attention, runningMark, type WorkKind, workLabel } from "./motion.js";
 import { renderStatusLayout } from "./status-layout.js";
 import { c, G } from "./theme.js";
 import { currentDispatch, displayContextWindow, type TuiContext } from "./tui-context.js";
 import { shellDraft, shellInput } from "./tui-shell.js";
-import {
-  type Component,
-  Key,
-  matchesKey,
-  truncateToWidth,
-  visibleWidth,
-  wrapTextWithAnsi,
-} from "./ui/index.js";
+import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
 
 /** 按优先级取完整片段;次要信息放不下就留在检视器,不截出半个操作。 */
 function fitParts(parts: string[], width: number): string {
@@ -387,7 +380,7 @@ export class RuntimeStatus implements Component {
             ` ${c.danger(
               truncateToWidth(
                 unsaved
-                  ? `${unsaved.recording?.full ? "Buffer full" : "Not saved"} · Ctrl+S retry`
+                  ? `${unsaved.recording?.full ? "Buffer full" : "Not saved"} · ${keyLabel("app.save")} retry`
                   : `Recording gaps · ${keyLabel("app.inspector")} details`,
                 inner,
               ),
@@ -473,7 +466,7 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
       );
     return lines;
   } else if (ctx.editor.isShowingAutocomplete())
-    parts = ["↑↓ choose", "Tab complete", "Esc dismiss"];
+    parts = [`${K.move} choose`, `${keyLabel("tui.input.tab")} complete`, `${K.esc} dismiss`];
   else if (ctx.work.preparing)
     parts = [
       ctx.work.preparingResources
@@ -492,7 +485,7 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
           ? `Enter ${step.folded ? "expand" : "collapse"}`
           : "",
       `${keyLabel("app.interrupt")} return live`,
-      "PgUp/PgDn page",
+      `${pairLabel("tui.altScreen.pageUp", "tui.altScreen.pageDown")} page`,
       ...(step ? [`${keyLabel("app.inspector")} received`] : []),
       ...(ctx.steps.length
         ? [`${pairLabel("app.request.previous", "app.request.next")} request`]
@@ -548,16 +541,19 @@ export function openShortcutHelp(ctx: TuiContext): void {
         "",
         ...lines.slice(offset, offset + page).map((line) => ` ${line}`),
         "",
-        c.subtle(` ↑↓ scroll · Esc close · ${Math.min(length, offset + page)}/${length}`),
+        c.subtle(
+          ` ${K.move} scroll · ${K.esc} close · ${Math.min(length, offset + page)}/${length}`,
+        ),
       ];
     },
     handleInput(data) {
-      if (matchesKey(data, Key.escape)) ctx.dialog.close();
+      if (pressed(data, "tui.select.cancel")) ctx.dialog.close();
       else {
-        if (matchesKey(data, "up")) offset = Math.max(0, offset - 1);
-        if (matchesKey(data, "down")) offset = Math.min(Math.max(0, length - page), offset + 1);
-        if (matchesKey(data, "pageUp")) offset = Math.max(0, offset - page);
-        if (matchesKey(data, "pageDown"))
+        if (pressed(data, "tui.select.up")) offset = Math.max(0, offset - 1);
+        if (pressed(data, "tui.select.down"))
+          offset = Math.min(Math.max(0, length - page), offset + 1);
+        if (pressed(data, "tui.select.pageUp")) offset = Math.max(0, offset - page);
+        if (pressed(data, "tui.select.pageDown"))
           offset = Math.min(Math.max(0, length - page), offset + page);
         ctx.tui.requestRender();
       }

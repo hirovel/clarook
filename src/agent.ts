@@ -20,7 +20,7 @@ import {
   selectedHistory,
   validateHistoryInput,
 } from "./history-input.js";
-import type { ImageInput } from "./images.js";
+import { checkedImages, type ImageInput } from "./images.js";
 import type { EventLog } from "./log.js";
 import {
   type CompletedRequest,
@@ -746,13 +746,23 @@ export class Agent {
   /** 扩展代用户发言。运行中入原队列;空闲时须在已获准的扩展工作内,并开始一轮。 */
   sendUserMessage(
     text: string,
-    opts: { deliverAs?: DeliverAs } = {},
+    opts: { deliverAs?: DeliverAs; images?: readonly ImageInput[] } = {},
   ): { id: string; paused: boolean } {
-    if (!text.trim()) throw new Error("User message cannot be empty");
+    if (typeof text !== "string") throw new Error("User message text must be a string");
+    // 图片来自扩展,与输入变换替换的图片同一检查:声明的 MIME 必须与文件头一致。
+    let images: ImageInput[] = [];
+    if (opts.images !== undefined) {
+      try {
+        images = checkedImages(opts.images);
+      } catch (error) {
+        throw new Error(`User message images were rejected: ${errorMessage(error)}`);
+      }
+    }
+    if (!text.trim() && !images.length) throw new Error("User message cannot be empty");
     if (this.activity) {
       if (!opts.deliverAs)
         throw new Error("Work is running; specify deliverAs to steer or follow up.");
-      return this.enqueue(text, { deliverAs: opts.deliverAs });
+      return this.enqueue(text, { deliverAs: opts.deliverAs, ...(images.length && { images }) });
     }
     if (
       this.stopping ||
@@ -765,7 +775,13 @@ export class Agent {
     const id = randomUUID();
     this.run(
       () => {
-        this.opts.log.append({ type: "user/message", at: now(), text, inputId: id });
+        this.opts.log.append({
+          type: "user/message",
+          at: now(),
+          text,
+          inputId: id,
+          ...(images.length && { images }),
+        });
       },
       undefined,
       true,

@@ -29,7 +29,7 @@ import { compactionChanges, compactionSourceLines } from "./inspector-compaction
 import { type CompositionRow, compositionRows } from "./inspector-composition.js";
 import { eventSummary } from "./inspector-events.js";
 import { fmtTok } from "./inspector-format.js";
-import { keyLabel } from "./keybindings.js";
+import { K, keyLabel } from "./keybindings.js";
 import { SECTION_LABELS } from "./prompt.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
@@ -340,8 +340,8 @@ function describe(
         text: (() => {
           const event = events[r.compaction];
           return event?.type === "compaction" && event.native
-            ? `Native window · ${event.native.output.length} items · size unknown · Enter inspect`
-            : `${r.count} earlier message${r.count === 1 ? "" : "s"} · ${fmtTok(r.tok)} → summary · Enter shows them`;
+            ? `Native window · ${event.native.output.length} items · size unknown · ${K.enter} inspect`
+            : `${r.count} earlier message${r.count === 1 ? "" : "s"} · ${fmtTok(r.tok)} → summary · ${K.enter} shows them`;
         })(),
         faint: true,
       };
@@ -447,7 +447,7 @@ export function workbenchLine(
   const { selected, width } = opts;
   if (r.kind === "records") {
     const count = r.upTo - r.from;
-    const text = `⋯ ${count} log record${count === 1 ? "" : "s"} · Enter inspect`;
+    const text = `⋯ ${count} log record${count === 1 ? "" : "s"} · ${K.enter} inspect`;
     return `${selected ? selectedText(G.cursor) : " "}   ${(selected ? selectedText : c.subtle)(truncateToWidth(text, width - 4, "…"))}`;
   }
   if (r.kind === "prefix") {
@@ -489,7 +489,7 @@ export function previewLines(
   const out: string[] = [];
   switch (r.kind) {
     case "records":
-      out.push(head("Log records", "not in current input · Enter inspects originals"));
+      out.push(head("Log records", `not in current input · ${K.enter} inspects originals`));
       for (let i = r.from; i < Math.min(r.upTo, r.from + opts.lines); i++)
         out.push(c.muted(`  ${eventSummary(events, i).text}`));
       break;
@@ -498,7 +498,7 @@ export function previewLines(
       out.push(
         head(
           "system",
-          `${secs > 0 ? `${secs} section${secs === 1 ? "" : "s"} · ` : ""}≈${r.tok} tok${r.edited ? ` · ${c.notice("edited")}` : ""} · Enter shows the sections${secs > 0 ? " and flips one for this session" : ""}`,
+          `${secs > 0 ? `${secs} section${secs === 1 ? "" : "s"} · ` : ""}≈${r.tok} tok${r.edited ? ` · ${c.notice("edited")}` : ""} · ${K.enter} shows the sections${secs > 0 ? " and flips one for this session" : ""}`,
         ),
       );
       const difference = wb.comparison?.text.first;
@@ -511,7 +511,7 @@ export function previewLines(
       out.push(
         head(
           "tools",
-          `${r.count} definition${r.count === 1 ? "" : "s"} · ≈${r.tok} tok in candidate · ${r.change === "same" ? "unchanged" : (r.change ?? "not compared")} · Enter opens /tools`,
+          `${r.count} definition${r.count === 1 ? "" : "s"} · ≈${r.tok} tok in candidate · ${r.change === "same" ? "unchanged" : (r.change ?? "not compared")} · ${K.enter} opens /tools`,
         ),
       );
       out.push(...body(r.names.join("  ")));
@@ -521,7 +521,7 @@ export function previewLines(
       out.push(
         head(
           "Earlier context",
-          `${r.count} messages · ≈${fmtTok(r.tok)} tok replaced by ${event?.type === "compaction" && event.native ? "native compaction" : "summary"} · originals kept · Enter shows them`,
+          `${r.count} messages · ≈${fmtTok(r.tok)} tok replaced by ${event?.type === "compaction" && event.native ? "native compaction" : "summary"} · originals kept · ${K.enter} shows them`,
         ),
       );
       break;

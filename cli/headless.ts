@@ -35,11 +35,13 @@ import {
   commandContext,
   importExtensionModules,
   type LoadedExtensionModule,
+  navigationRequest,
 } from "./extensions.js";
 import { prepareChoice } from "./model-settings.js";
 import { rpcExtensionUI } from "./rpc-extension-ui.js";
 import { runRpcProtocol } from "./rpc-protocol.js";
 import { sessionCommands } from "./rpc-session.js";
+import { headlessTheme } from "./session-export.js";
 import { prepareSessionRuntime } from "./session-runtime.js";
 import { recordSessionSetup, withResumedSetup } from "./session-setup.js";
 import { copySession, resolveSessionFile } from "./sessions.js";
@@ -593,6 +595,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           models: () => runtime.settings.listModels(),
           ready: whenReady,
           replace: replaceSession,
+          toolRenderers: () => runtime.toolRenderers,
+          exportTheme: () => headlessTheme(args.theme, boot.config.packages, runtime.cwd),
           busy: () => current().busy,
           setModel(name) {
             const next = runtime.settings.switchModel(name);
@@ -669,11 +673,14 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
                   fork: (position) =>
                     replaced({ kind: "copy", position: forkPoint(log.events, position).before }),
                   async navigateTree(position, options) {
+                    const { action, direction } = navigationRequest(options);
                     const result = await current().navigate(
-                      options?.summarize ? "summarize" : "select",
+                      action,
                       position,
                       log,
                       { file: resolve(sessionFile), cwd: runtime.cwd },
+                      undefined,
+                      direction,
                     );
                     return { cancelled: result.status !== "accepted" };
                   },

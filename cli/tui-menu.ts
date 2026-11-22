@@ -2,6 +2,7 @@
 // 选槽 → 选值 → 落地。每个选择器一眼能看出是什么(标题说明、行注写当前值)、按键一致(↑↓ 数字 Enter Esc)、
 // 底部一行提示。Esc 永远是"回去",不是"退出"。
 
+import { K } from "./keybindings.js";
 import { c } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { ListPicker, type PickRow } from "./tui-login.js";
@@ -9,7 +10,8 @@ import { type Component, Input, Text, truncateToWidth } from "./ui/index.js";
 
 export type Picked = { row: PickRow };
 
-export const HINT = "↑↓ or 1–9 choose · Enter pick · Esc back";
+/** 每次打开菜单时按当前绑定生成,不在模块加载时定死。 */
+export const menuHint = (): string => `${K.move} or 1–9 choose · ${K.enter} pick · ${K.esc} back`;
 
 /** 一次对话框只关闭自己的组件;替换、退出和迟到回调共用同一结算。 */
 export function openDialog<T>(
@@ -38,7 +40,7 @@ export function choose(
   ctx: TuiContext,
   title: string,
   rows: PickRow[],
-  hint = HINT,
+  hint = menuHint(),
 ): Promise<Picked | undefined> {
   return openDialog<Picked>(
     ctx,
@@ -69,7 +71,7 @@ export function inputLine(
         const height = Math.max(1, ctx.deps.terminal.rows);
         const controls = [
           ...super.render(width),
-          truncateToWidth(c.subtle("Enter confirm · Esc cancel"), width),
+          truncateToWidth(c.subtle(`${K.submit} confirm · ${K.esc} cancel`), width),
         ].slice(0, height);
         return [
           ...intro.render(width).slice(0, Math.max(0, height - controls.length)),

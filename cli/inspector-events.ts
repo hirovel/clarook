@@ -24,6 +24,7 @@ import {
   firstLine,
   fmtMs,
   fmtTok,
+  imageSlots,
   indent,
   modelOperationLabel,
   pctOf,
@@ -557,7 +558,7 @@ export function eventViewLines(
       break;
     case "user/message":
       out.push(row("tokens", `≈${eventTokens(e)}`));
-      out.push(...block("content", e.text));
+      out.push(...block("content", e.text), ...imageSlots(e.images));
       break;
     case "custom/message":
       out.push(row("source", visibleSourceText(e.source)), row("message type", e.customType));
@@ -694,7 +695,10 @@ export function eventViewLines(
             `${e.output.file} · ${e.output.bytes} attempted bytes${e.output.missingFrom === undefined ? "" : ` · captured prefix ${e.output.missingFrom} bytes`}`,
           ),
         );
-      out.push(...block("execution result", contentText(e.content, { images: true })));
+      out.push(
+        ...block("execution result", contentText(e.content, { images: true })),
+        ...imageSlots(e.content),
+      );
       if (e.details !== undefined)
         out.push(...block("details", JSON.stringify(e.details, null, 2)));
       break;
@@ -716,7 +720,10 @@ export function eventViewLines(
         ),
       );
       out.push(row("size", `${contentText(e.content).length} text chars · ≈${eventTokens(e)} tok`));
-      out.push(...block("content", contentText(e.content, { images: true })));
+      out.push(
+        ...block("content", contentText(e.content, { images: true })),
+        ...imageSlots(e.content),
+      );
       break;
     case "tools/selection":
       out.push(row("reason", e.reason));

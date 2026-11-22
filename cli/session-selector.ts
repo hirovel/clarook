@@ -1,11 +1,11 @@
 import { resolve } from "node:path";
 import { errorMessage } from "../src/providers/errors.js";
+import { K, keyLabel, pressed } from "./keybindings.js";
 import { parseSessionSearch, scoreSessionSearch } from "./session-search.js";
 import type { SessionSummary } from "./sessions.js";
 import { plainDisplayText } from "./tui-format.js";
 import { ListPicker } from "./tui-login.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
-import { Key, matchesKey } from "./ui/index.js";
 
 type SessionItem = PaletteItem & { session: SessionSummary };
 const ORDERS = ["Recent", "Created", "Relevance", "Threaded"] as const;
@@ -105,7 +105,7 @@ export class SessionSelector extends Palette {
         return `Resume · ${view.current ? "Current folder" : "All folders"} · ${view.named ? "Named only" : "All names"} · ${ORDERS[view.order]}`;
       },
       action: "choose setup",
-      hint: `Ctrl+W folder · Ctrl+N named · Ctrl+O sort${remove ? " · Ctrl+D delete" : ""}\nOriginal user/assistant text · "phrase" · re:<pattern>`,
+      hint: `${keyLabel("app.session.toggleCwdFilter")} folder · ${keyLabel("app.session.toggleNamedFilter")} named · ${keyLabel("app.session.toggleSort")} sort${remove ? ` · ${keyLabel("app.session.delete")} delete` : ""}\nOriginal user/assistant text · "phrase" · re:<pattern>`,
     });
     this.view = view;
   }
@@ -135,7 +135,7 @@ export class SessionSelector extends Palette {
           note: `${path}\nDelete this log and its trace, MCP, recording and input sidecars.\nIndependent tasks and project files stay. This cannot be undone.`,
         },
       ],
-      "↑↓ choose · Enter confirm · Esc keep session",
+      `${K.move} choose · ${K.enter} confirm · ${K.esc} keep session`,
       (row) => {
         if (row.label === "Keep session") {
           back();
@@ -190,14 +190,14 @@ export class SessionSelector extends Palette {
       this.confirmation.handleInput(data);
       return;
     }
-    if (this.remove && matchesKey(data, Key.ctrl("d"))) {
+    if (this.remove && pressed(data, "app.session.delete")) {
       const selected = this.matches()[this.index] as SessionItem | undefined;
       if (selected) this.confirmDeletion(selected.session.file);
       return;
     }
-    if (matchesKey(data, Key.ctrl("w"))) this.view.current = !this.view.current;
-    else if (matchesKey(data, Key.ctrl("n"))) this.view.named = !this.view.named;
-    else if (matchesKey(data, Key.ctrl("o")))
+    if (pressed(data, "app.session.toggleCwdFilter")) this.view.current = !this.view.current;
+    else if (pressed(data, "app.session.toggleNamedFilter")) this.view.named = !this.view.named;
+    else if (pressed(data, "app.session.toggleSort"))
       this.view.order = (this.view.order + 1) % ORDERS.length;
     else {
       super.handleInput(data);

@@ -924,7 +924,7 @@ describe("会话复制与扩展模块", () => {
     );
     writeFileSync(
       join(dir, "last.mjs"),
-      'export const rendererProbe = { calls: 0 };\nexport const toolRenderers = { hello() { rendererProbe.calls++; return ["last"]; } };\nexport default (ctx) => ({ toolRenderers, transformMarkdown() { throw new Error("broken"); }, dispose() { ctx.log.append({ type: "ext/event", at: "", source: "cleanup-fixture", kind: "release", payload: {} }); } });',
+      'export const rendererProbe = { calls: 0 };\nexport const toolRenderers = { hello() { rendererProbe.calls++; return ["last"]; } };\nexport default (ctx) => ({ toolRenderers, transformMarkdown() { throw new Error("broken"); }, onContext(messages) { if (messages.some((message) => message.content === "break context")) throw new Error("context broke"); }, dispose() { ctx.log.append({ type: "ext/event", at: "", source: "cleanup-fixture", kind: "release", payload: {} }); } });',
     );
     const firstModule = (await import(pathToFileURL(file).href)) as {
       rendererProbe: { calls: number };
@@ -953,6 +953,15 @@ describe("会话复制与扩展模块", () => {
     // 显示变换按装载顺序串联;出错的那个被跳过。
     expect(ext.markdownTransform?.("a draft")).toBe("a final");
     expect(ext.commands?.[0]?.source).toBe(join(dir, "ext.mjs"));
+    // onContext 出错:请求准备失败,日志留下带扩展来源的事实。
+    const broken = [{ type: "user/message" as const, at: "", text: "break context" }];
+    expect(() => ext.slots?.assemble?.(broken)).toThrow(`${join(dir, "last.mjs")}: context broke`);
+    expect(log.events.at(-1)).toMatchObject({
+      type: "ext/event",
+      source: "extensions",
+      kind: "context-error",
+      payload: { extension: join(dir, "last.mjs"), message: "context broke" },
+    });
     const eventsBeforeCommand = log.events.length;
     await ext.commands?.[0]?.handler("a  b\n c @file !shell", commandContext({ cwd: dir, log }));
     expect(log.events.slice(eventsBeforeCommand)).toEqual([
@@ -999,7 +1008,7 @@ describe("会话复制与扩展模块", () => {
     expect(interactive.hasUI).toBe(true);
     expect(interactive.ui).toBe(injected);
     log.append({ type: "user/message", at: "", text: "x" });
-    expect((globalThis as { __seen?: number }).__seen).toBe(3);
+    expect((globalThis as { __seen?: number }).__seen).toBe(4);
     let reentered = false;
     let nested: Promise<void> | undefined;
     const stop = log.subscribe((event) => {
@@ -1039,7 +1048,7 @@ describe("会话复制与扩展模块", () => {
     bus.dispose();
     expect(() => one.emit("build", "c")).toThrow("inactive");
     log.append({ type: "user/message", at: "", text: "after release" });
-    expect((globalThis as { __seen?: number }).__seen).toBe(4);
+    expect((globalThis as { __seen?: number }).__seen).toBe(5);
     expect((globalThis as { __released?: number }).__released).toBe(1);
     expect(firstModule.rendererProbe.calls + lastModule.rendererProbe.calls).toBe(0);
     writeFileSync(join(dir, "bad.mjs"), "export default 42;");
@@ -1050,7 +1059,7 @@ describe("会话复制与扩展模块", () => {
       }),
     ).rejects.toThrow(/must default-export a function/);
     log.append({ type: "user/message", at: "", text: "after failed initialization" });
-    expect((globalThis as { __seen?: number }).__seen).toBe(4);
+    expect((globalThis as { __seen?: number }).__seen).toBe(5);
     expect((globalThis as { __released?: number }).__released).toBe(2);
     const failing = join(dir, "failing.mjs");
     const brokenCleanup = join(dir, "broken-cleanup.mjs");
@@ -1066,7 +1075,7 @@ describe("会话复制与扩展模块", () => {
       }),
     ).rejects.toThrow("initialization rejected");
     log.append({ type: "user/message", at: "", text: "after failed cleanup" });
-    expect((globalThis as { __seen?: number }).__seen).toBe(4);
+    expect((globalThis as { __seen?: number }).__seen).toBe(5);
     expect((globalThis as { __released?: number }).__released).toBe(3);
   });
 

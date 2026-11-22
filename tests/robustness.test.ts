@@ -226,6 +226,18 @@ describe("SSE 读流", () => {
         retryable: false,
       });
       expect(sent).toHaveLength(1);
+      // 改写器不理会信号也不返回:取消结束等待,请求不发出。
+      const stop = new AbortController();
+      const stuck = postEvents("http://fixture/v1", {
+        headers: {},
+        body: "{}",
+        signal: stop.signal,
+        rewrite: () => new Promise(() => {}),
+      });
+      const pending = collect(stuck.events);
+      setTimeout(() => stop.abort(), 10);
+      await expect(pending).rejects.toThrow();
+      expect(sent).toHaveLength(1);
     } finally {
       vi.unstubAllGlobals();
     }

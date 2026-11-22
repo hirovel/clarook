@@ -7,6 +7,9 @@ import http from "node:http";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
+import { receivedBlocks } from "../cli/inspector-bodies.js";
+import { collectRequests } from "../cli/inspector-requests.js";
+import { readRequestRecording } from "../cli/session-records.js";
 import { createProvider, loadConfig } from "../src/config.js";
 import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
@@ -613,6 +616,7 @@ describe("Responses 独立原生压缩", () => {
     type Create = Record<string, unknown> & { input: { role?: string; type?: string }[] };
     const creates: Create[] = [];
     let notFoundOnce = false;
+    let limitOnce = false;
     let hold = false;
     let rejectHandshake = false;
     let handshakes = 0;
@@ -650,6 +654,19 @@ describe("Responses 独立原生压缩", () => {
               type: "invalid_request_error",
               code: "previous_response_not_found",
               message: "gone",
+            },
+          });
+          return;
+        }
+        if (limitOnce) {
+          limitOnce = false;
+          socket.send({
+            type: "error",
+            status: 400,
+            error: {
+              type: "invalid_request_error",
+              code: "websocket_connection_limit_reached",
+              message: "connection limit reached",
             },
           });
           return;
@@ -738,6 +755,60 @@ describe("Responses 独立原生压缩", () => {
       await cached.complete({ messages: [system, user("stop me"), said("A6"), user("again")] }, []);
       expect(server.connections.length).toBe(before + 1);
       expect(creates.at(-1)).not.toHaveProperty("previous_response_id");
+
+      // 连接到了时限:换一条连接用完整输入重发;日志里仍是一次请求、一条回答,两次线路都留着。
+      const file = join(testDirectory("ws-limit-"), "session.jsonl");
+      const log = new EventLog(file);
+      try {
+        log.append({ type: "user/message", at: "t", text: "one" });
+        await runTurn({ log, provider: cached, tools: [] });
+        log.append({ type: "user/message", at: "t", text: "two" });
+        const sent = creates.length;
+        const open = server.connections.length;
+        limitOnce = true;
+        const visible: string[] = [];
+        await runTurn({
+          log,
+          provider: cached,
+          tools: [],
+          onStream: (update) => {
+            if (update.type === "text/delta") visible.push(update.delta);
+          },
+        });
+        expect(server.connections.length).toBe(open + 1);
+        expect(creates.slice(sent)).toHaveLength(2);
+        expect(creates[sent]).toHaveProperty("previous_response_id");
+        expect(creates[sent + 1]).not.toHaveProperty("previous_response_id");
+        expect(creates[sent + 1]?.input).toHaveLength(3);
+        const answerText = `A${sent + 2}`;
+        expect(visible).toEqual([answerText]);
+        expect(log.events.filter((e) => e.type === "assistant/message").map((e) => e.text)).toEqual(
+          [`A${sent}`, answerText],
+        );
+        await log.checkpoint();
+        const request = collectRequests(log.events).at(-1);
+        if (!request) throw new Error("missing request record");
+        expect(collectRequests(log.events)).toHaveLength(2);
+        const saved = readRequestRecording(file, log.events, request.index);
+        expect(saved?.attempts?.map((attempt) => [attempt.status, attempt.state])).toEqual([
+          [101, "complete"],
+          [101, "complete"],
+        ]);
+        expect(saved?.bodies.map((sentBody) => JSON.parse(sentBody).type)).toEqual([
+          "response.create",
+          "response.create",
+        ]);
+        // 检视器的响应正文按帧一行原样显示:第一次是错误帧,第二次以完成帧收尾。
+        const frames = receivedBlocks(request, saved)
+          .filter((block) => block.id.startsWith("http-"))
+          .map((block) => block.lines().filter(Boolean));
+        expect(frames[0]).toHaveLength(1);
+        expect(frames[0]?.[0]).toContain("websocket_connection_limit_reached");
+        expect(frames[1]).toHaveLength(answer(0).length);
+        expect(JSON.parse(frames[1]?.at(-1) ?? "")).toMatchObject({ type: "response.completed" });
+      } finally {
+        log.recording?.dispose();
+      }
 
       // 握手被拒:显式 websocket 报可重试的错误;auto 改走 SSE,之后不再尝试握手。
       rejectHandshake = true;

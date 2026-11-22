@@ -3,18 +3,12 @@
 
 import type { ModelConfig } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
+import { K, keyLabel, pressed } from "./keybindings.js";
 import type { ProviderSummary } from "./model-settings.js";
 import { describeInferred, type Inferred } from "./registry.js";
 import { c, G, selectedText } from "./theme.js";
 import { cleanPasteText, printableInput } from "./tui-format.js";
-import {
-  type Component,
-  Key,
-  matchesKey,
-  truncateToWidth,
-  visibleWidth,
-  wrapTextWithAnsi,
-} from "./ui/index.js";
+import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
 
 export type PickRow = {
   label: string;
@@ -110,13 +104,15 @@ export class ListPicker implements Component {
         .join("\n"),
     );
     this.detailTotal = details.length;
-    const hints = wrap(height < 10 ? "↑↓ choose · Enter select · Esc back" : this.hint);
-    const pager = (end: number) => `PgUp/PgDn details · ${end}/${this.detailTotal}`;
+    const hints = wrap(
+      height < 10 ? `${K.move} choose · ${K.enter} select · ${K.esc} back` : this.hint,
+    );
+    const pager = (end: number) => `${K.page} details · ${end}/${this.detailTotal}`;
     const footerHeight = hints.length + wrap(pager(this.detailTotal)).length;
     if (height < 4 + footerHeight)
       return [
         this.error ? c.danger(this.error) : (selected?.label ?? "No options"),
-        "Enter select · Esc back",
+        `${K.enter} select · ${K.esc} back`,
       ]
         .slice(0, height)
         .map((line) => truncateToWidth(line, width));
@@ -153,21 +149,21 @@ export class ListPicker implements Component {
   handleInput(data: string): void {
     const previous = this.index;
     const numbered = numberedIndex(this.rows, data);
-    if (matchesKey(data, Key.up)) this.index = nextIndex(this.rows, this.index, -1);
-    else if (matchesKey(data, Key.down)) this.index = nextIndex(this.rows, this.index, 1);
+    if (pressed(data, "tui.select.up")) this.index = nextIndex(this.rows, this.index, -1);
+    else if (pressed(data, "tui.select.down")) this.index = nextIndex(this.rows, this.index, 1);
     else if (numbered !== undefined) this.index = numbered;
-    else if (matchesKey(data, Key.pageUp))
+    else if (pressed(data, "tui.select.pageUp"))
       this.detailOffset = Math.max(0, this.detailOffset - this.detailPage);
-    else if (matchesKey(data, Key.pageDown))
+    else if (pressed(data, "tui.select.pageDown"))
       this.detailOffset = Math.min(
         Math.max(0, this.detailTotal - this.detailPage),
         this.detailOffset + this.detailPage,
       );
-    else if (matchesKey(data, Key.enter)) {
+    else if (pressed(data, "tui.select.confirm")) {
       const row = this.rows[this.index];
       if (row && !row.disabled) this.onPick(row);
       return;
-    } else if (matchesKey(data, Key.escape)) {
+    } else if (pressed(data, "tui.select.cancel")) {
       this.onCancel();
       return;
     }
@@ -253,10 +249,10 @@ export class LoginDialog implements Component {
     if (s.kind === "key") {
       const errors = s.error ? wrap(`✗ ${s.error}`) : [];
       this.errorTotal = errors.length;
-      const footer = wrap("Enter check and save · Esc back");
-      if (s.error) footer.push(...wrap(`PgUp/PgDn error · ${errors.length} lines`));
+      const footer = wrap(`${K.submit} check and save · ${K.esc} back`);
+      if (s.error) footer.push(...wrap(`${K.page} error · ${errors.length} lines`));
       if (s.allowUnverified && s.buffer.trim())
-        footer.push(...wrap("Ctrl+S save without verification"));
+        footer.push(...wrap(`${keyLabel("app.save")} save without verification`));
       const input = truncateToWidth(
         ` ${c.muted("key:")} ${c.text(masked(s.buffer, Math.max(0, width - 7)))}${c.subtle("▏")}`,
         width,
@@ -270,10 +266,12 @@ export class LoginDialog implements Component {
               ...errors
                 .slice(this.errorOffset, this.errorOffset + this.errorPage)
                 .map((line) => c.danger(line)),
-              s.allowUnverified ? "Enter retry · Ctrl+S save" : "Enter retry",
-              "PgUp/PgDn · Esc back",
+              s.allowUnverified
+                ? `${K.submit} retry · ${keyLabel("app.save")} save`
+                : `${K.submit} retry`,
+              `${K.page} · ${K.esc} back`,
             ]
-          : [input, "Enter check · Esc back"];
+          : [input, `${K.submit} check · ${K.esc} back`];
         return compact.slice(0, height).map((line) => truncateToWidth(line, width));
       }
       this.errorPage = Math.max(1, height - 2 - footer.length);
@@ -296,7 +294,7 @@ export class LoginDialog implements Component {
           0,
           Math.max(0, height - 1),
         ),
-        truncateToWidth(c.subtle("Esc cancel verification and return"), width),
+        truncateToWidth(c.subtle(`${K.esc} cancel verification and return`), width),
       ];
     }
     return [];
@@ -310,16 +308,16 @@ export class LoginDialog implements Component {
       return;
     }
     if (s.kind === "key") {
-      if (matchesKey(data, Key.enter)) {
+      if (pressed(data, "tui.input.submit")) {
         const key = s.buffer.trim();
         if (!key) {
           s.error = "the key is empty";
         } else {
           void this.check(s.provider, key);
         }
-      } else if (matchesKey(data, Key.escape)) {
+      } else if (pressed(data, "tui.select.cancel")) {
         this.step = this.providerStep(s.provider.name);
-      } else if (matchesKey(data, Key.ctrl("s")) && s.allowUnverified && s.buffer.trim()) {
+      } else if (pressed(data, "app.save") && s.allowUnverified && s.buffer.trim()) {
         try {
           this.saveAndSelect(
             s.provider,
@@ -330,13 +328,13 @@ export class LoginDialog implements Component {
         } catch (error) {
           this.keyFailure(s.provider, s.buffer.trim(), error, true);
         }
-      } else if (matchesKey(data, Key.backspace) || data === "\b") {
+      } else if (pressed(data, "tui.editor.deleteCharBackward") || data === "\b") {
         s.buffer = Array.from(s.buffer).slice(0, -1).join("");
         s.error = undefined;
         s.allowUnverified = false;
-      } else if (matchesKey(data, Key.pageUp)) {
+      } else if (pressed(data, "tui.select.pageUp")) {
         this.errorOffset = Math.max(0, this.errorOffset - this.errorPage);
-      } else if (matchesKey(data, Key.pageDown)) {
+      } else if (pressed(data, "tui.select.pageDown")) {
         this.errorOffset = Math.min(
           Math.max(0, this.errorTotal - this.errorPage),
           this.errorOffset + this.errorPage,
@@ -350,7 +348,7 @@ export class LoginDialog implements Component {
       return;
     }
     if (s.kind === "checking") {
-      if (matchesKey(data, Key.escape)) {
+      if (pressed(data, "tui.select.cancel")) {
         s.controller.abort();
         this.step = { kind: "key", provider: s.provider, buffer: s.buffer };
         this.deps.onChange();
@@ -369,7 +367,7 @@ export class LoginDialog implements Component {
           current: p.name === current,
           note: `${p.protocol}   ${p.requiresApiKey === false ? "no API key required" : p.keySource ? `key: ${p.keySource}` : "no key"}${p.env ? `   ${p.env}` : ""}`,
         })),
-        "↑↓ choose · Enter continue · Esc close (/login opens this again)",
+        `${K.move} choose · ${K.enter} continue · ${K.esc} close (/login opens this again)`,
         (row) => {
           const provider = providers.find((p) => p.name === row.label);
           if (provider) this.step = this.providerEntry(provider);
@@ -487,12 +485,12 @@ export class LoginDialog implements Component {
     const picker = new ListPicker(
       title,
       rows,
-      "↑↓ choose · Enter actions · Esc done",
+      `${K.move} choose · ${K.enter} actions · ${K.esc} done`,
       (row) => {
         const actions = new ListPicker(
           `${provider.name}/${row.label}`,
           modelUseRows(),
-          "↑↓ choose · Enter apply · Esc back",
+          `${K.move} choose · ${K.enter} apply · ${K.esc} back`,
           (action) => {
             try {
               const add = inferred.get(row.label);
