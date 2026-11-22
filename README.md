@@ -40,6 +40,10 @@ Menus use arrow keys to select, Enter to confirm and Esc to go back. Settings sh
 
 Run `clarook --help` for startup options and `clarook --version` for the installed version.
 
+When input or output is not a terminal, `clarook` runs one turn and exits, the same as `clarook once`: `git diff | clarook "Review this change"` or `clarook "Summarize this repository" > summary.txt`. Piped input is placed before the task text in the same message; with no task text, the piped input is the task. `clarook tui` forces the terminal UI.
+
+Clarook lets Node keep compiled code in its compile cache so later starts are faster. Set `NODE_DISABLE_COMPILE_CACHE=1` to turn that off, or `NODE_COMPILE_CACHE` to choose the directory.
+
 To update to the latest release, close Clarook and run:
 
 ```sh

@@ -28,7 +28,7 @@ import { isKeyRelease } from "./keys.js";
 import { type Frame, layoutFrame, type ScrollRegion, ScrollView } from "./layout.js";
 import type { Terminal } from "./terminal.js";
 import {
-  graphemes,
+  graphemesOf,
   sliceByColumn,
   stripTerminalSequences,
   stylePrefix,
@@ -108,7 +108,7 @@ export function findMatches(lines: readonly string[], query: string): Match[] {
   let gap = false;
   lines.forEach((raw, row) => {
     let column = 0;
-    for (const { segment } of graphemes.segment(stripTerminalSequences(raw))) {
+    for (const segment of graphemesOf(stripTerminalSequences(raw))) {
       const width = visibleWidth(segment);
       if (/^\s+$/u.test(segment)) gap = text.length > 0;
       else {
@@ -382,11 +382,14 @@ export class TuiAltScreen extends TuiBase {
     });
     this.terminal.write(`${out}${ESC}[0m${WRAP_ON}\r\n${ESC}[?25h${SYNC_END}`);
   }
+  /** 上一帧末尾的光标序列。 */
+  private cursorTail = "";
   protected override forget(): void {
     this.previous = [];
     this.previousWidth = 0;
     this.frameNow = undefined;
     this.placed = "";
+    this.cursorTail = "";
   }
   private resetPointer(): void {
     this.stopAutoScroll();
@@ -1080,10 +1083,13 @@ export class TuiAltScreen extends TuiBase {
         spare--;
       }
     }
-    if (cursor)
-      out += `${ESC}[${cursor.row + 1};${Math.min(width - 1, cursor.col) + 1}H${this.showHardwareCursor ? `${ESC}[?25h` : `${ESC}[?25l`}`;
-    else out += `${ESC}[?25l`;
-    this.terminal.write(out + SYNC_END);
+    const cursorTail = cursor
+      ? `${ESC}[${cursor.row + 1};${Math.min(width - 1, cursor.col) + 1}H${this.showHardwareCursor ? `${ESC}[?25h` : `${ESC}[?25l`}`
+      : `${ESC}[?25l`;
+    // 画面与光标都没变的帧不写:动效收尾时每秒十几帧都是这种。
+    if (out !== SYNC_BEGIN || cursorTail !== this.cursorTail)
+      this.terminal.write(out + cursorTail + SYNC_END);
+    this.cursorTail = cursorTail;
     this.previous = screen;
     this.previousWidth = width;
     this.placed = placedKey;

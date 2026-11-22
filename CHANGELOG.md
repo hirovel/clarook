@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- With input or output redirected, `clarook` runs one turn and exits instead of drawing the terminal UI into the pipe. Piped input is placed before the task text: `git diff | clarook "Review this change"`. `clarook tui` forces the UI.
 - The `system` theme (the terminal's own 16 colors), live switching between a theme's dark and light sets when the terminal reports a color-scheme change, and theme sources with shadowing marks in `clarook themes`.
 - Prompt cache retention tiers: `cacheRetention` (`short` | `long`) requests extended retention (Anthropic `ttl: "1h"`, OpenAI `prompt_cache_retention: "24h"`); one-hour Anthropic cache writes are priced at twice the input rate.
 - Scripts can list chat models with `models.getModelsOfType("chat")`.
@@ -176,6 +177,10 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- Faster start: Node's compile cache is enabled, and the YAML parser, the emoji width table and the word segmenter load on first use.
+- The cached model catalog keeps only the fields Clarook reads (about 2.7 MB instead of 6.8 MB), so it parses faster at every start. An existing cache shrinks at its next refresh.
+- Less work per step in the terminal UI: the session setup is no longer re-recorded on every event while a turn runs, repeated window titles and frames with no change are not written, and text measurement takes a short path for plain ASCII.
+- Output truncation by byte limit keeps as many whole lines as fit. It used to drop lines in steps of a tenth and could keep fewer.
 - Models declare cache lifetimes per tier with `promptCache: { short, long }`. This replaces `cacheTtlSeconds`, which is now rejected at startup.
 - A new session started through the project trust or MCP review dialog no longer begins with an empty system prompt and no recorded directory.
 - Exported pages follow the active theme instead of a fixed light palette; with the default theme the page is now dark.

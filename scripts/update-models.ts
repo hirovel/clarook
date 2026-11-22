@@ -2,44 +2,15 @@
 // 运行:pnpm models:update。快照保证离线与首次启动有数据;运行时每天再刷新一次(cli/registry.ts)。
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { REGISTRY_URL, type Registry, type RegistryModel } from "../cli/registry.js";
+import { REGISTRY_URL, type Registry, slimRegistry } from "../cli/registry.js";
 
 const KEEP = ["deepseek", "openai", "anthropic"];
-const FIELDS: (keyof RegistryModel)[] = [
-  "id",
-  "name",
-  "reasoning",
-  "reasoning_options",
-  "tool_call",
-  "limit",
-  "cost",
-];
 
 const res = await fetch(REGISTRY_URL, { signal: AbortSignal.timeout(20000) });
 if (!res.ok) throw new Error(`models.dev ${res.status}`);
 const full = (await res.json()) as Registry;
-const out: Registry = {};
-for (const id of KEEP) {
-  const p = full[id];
-  if (!p) continue;
-  const models: Record<string, RegistryModel> = {};
-  for (const [mid, m] of Object.entries(p.models ?? {})) {
-    const slim = {} as RegistryModel;
-    for (const f of FIELDS) if (m[f] !== undefined) (slim as Record<string, unknown>)[f] = m[f];
-    // 价格只留三项;分档与超长上下文加价不进快照,费用显示按基础档。
-    if (slim.cost) {
-      const { input, output, cache_read, cache_write } = slim.cost;
-      slim.cost = {
-        ...(input !== undefined && { input }),
-        ...(output !== undefined && { output }),
-        ...(cache_read !== undefined && { cache_read }),
-        ...(cache_write !== undefined && { cache_write }),
-      };
-    }
-    models[mid] = slim;
-  }
-  out[id] = { id, ...(p.api && { api: p.api }), ...(p.env && { env: p.env }), models };
-}
+const out: Registry = slimRegistry(full, KEEP);
+for (const id of KEEP) if (out[id]) out[id] = { id, ...out[id] };
 const target = join(import.meta.dirname, "..", "cli", "models.snapshot.ts");
 const fetchedAt = new Date().toISOString().slice(0, 10);
 writeFileSync(

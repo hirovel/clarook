@@ -16,6 +16,19 @@ export type TruncationLimits = { maxLines?: number; maxBytes?: number };
 const DEFAULT_LINES = 2000;
 const DEFAULT_BYTES = 50 * 1024;
 
+/** 字节上限内最多能留几行,至少一行;fromEnd 时从末尾数起。逐行累计,不反复拼接整段文本。 */
+function linesWithin(lines: readonly string[], byteLimit: number, fromEnd: boolean): number {
+  let used = 0;
+  let count = 0;
+  while (count < lines.length) {
+    const line = lines[fromEnd ? lines.length - 1 - count : count] as string;
+    used += bytes(line) + (count > 0 ? 1 : 0);
+    if (used > byteLimit && count > 0) break;
+    count++;
+  }
+  return count;
+}
+
 /** 保尾:适合命令输出 —— 错误与结论通常在末尾。bash 工具的默认。 */
 export function keepTail(limits: TruncationLimits = {}): TruncationPolicy {
   const { maxLines = DEFAULT_LINES, maxBytes = DEFAULT_BYTES } = limits;
@@ -23,10 +36,8 @@ export function keepTail(limits: TruncationLimits = {}): TruncationPolicy {
     const byteLimit = override?.maxBytes ?? maxBytes;
     const lines = output.split("\n");
     if (fits(output, lines.length, maxLines, byteLimit)) return { text: output, truncated: false };
-    let kept = lines.slice(-maxLines);
-    while (bytes(kept.join("\n")) > byteLimit && kept.length > 1) {
-      kept = kept.slice(Math.ceil(kept.length / 10));
-    }
+    const within = lines.slice(-maxLines);
+    const kept = within.slice(-linesWithin(within, byteLimit, true));
     if (kept.length === 1 && bytes(kept[0] ?? "") > byteLimit) {
       const line = kept[0] as string;
       const text = clipUtf8(line, byteLimit, "tail");
@@ -52,10 +63,8 @@ export function keepHead(limits: TruncationLimits = {}): TruncationPolicy {
     const byteLimit = override?.maxBytes ?? maxBytes;
     const lines = output.split("\n");
     if (fits(output, lines.length, maxLines, byteLimit)) return { text: output, truncated: false };
-    let kept = lines.slice(0, maxLines);
-    while (bytes(kept.join("\n")) > byteLimit && kept.length > 1) {
-      kept = kept.slice(0, Math.floor(kept.length * 0.9));
-    }
+    const within = lines.slice(0, maxLines);
+    const kept = within.slice(0, linesWithin(within, byteLimit, false));
     if (kept.length === 1 && bytes(kept[0] ?? "") > byteLimit) {
       const line = kept[0] as string;
       const text = clipUtf8(line, byteLimit, "head");

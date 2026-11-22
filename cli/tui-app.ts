@@ -997,7 +997,8 @@ export function createTuiApp(
     if (stopped) return;
     // 运行中的审批可能新开覆盖层;确认仍应位于顶层,防止看到审批却操作了退出。
     if (quitPrompt && !quitPrompt.overlay.isFocused()) quitPrompt.overlay.focus();
-    ctx.persistSetup();
+    // 兜底记录会话方案:运行中每条事件都会走到这里,只在空闲时比对。改设置的入口自己会立即记录。
+    if (!agent.running) ctx.persistSetup();
     // 回合结束(运行 → 空闲)时通知一次;审批提示在 askApproval 里自己通知。之后的说明行回到根上,不进最后一步。
     if (wasRunning && !agent.running) {
       ctx.notify("turn finished");

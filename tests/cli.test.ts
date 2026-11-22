@@ -1297,6 +1297,35 @@ globalThis.fetch = (input, init) => {
     );
     expect(restored.setup.tools).toContain("read");
 
+    // 不带子命令且输入来自管道:不开界面,走一次性模式,管道内容排在任务文字之前。
+    if (process.platform !== "win32") {
+      const elsewhere = join(project, "..", "B");
+      mkdirSync(elsewhere);
+      const piped = await new Promise<string>((done) => {
+        const child = spawn(
+          "sh",
+          ["-c", `printf 'PIPED DIFF' | "${process.execPath}" "${TSX}" "${MAIN}" "review it"`],
+          {
+            cwd: elsewhere,
+            env: {
+              ...process.env,
+              NO_COLOR: "1",
+              CLAROOK_CONFIG: cfg,
+              CLAROOK_CREDENTIALS: join(elsewhere, "no-credentials.json"),
+            },
+            stdio: ["ignore", "pipe", "ignore"],
+          },
+        );
+        let out = "";
+        child.stdout?.on("data", (chunk) => {
+          out += chunk;
+        });
+        child.on("close", () => done(out));
+      });
+      expect(piped).toContain("PIPED DIFF\n\n review it");
+      expect(piped).not.toContain("\x1b[");
+    }
+
     // 恢复:未指定的思考级别取会话记录,命令行给出的仍然优先;审批等带权限含义的设置不从日志取。
     const lastEffort = () =>
       EventLog.load(sessionFile)

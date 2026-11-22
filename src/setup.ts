@@ -668,18 +668,21 @@ export function setupSnapshot(
   defs: readonly SettingDef[],
   read: (def: SettingDef) => unknown,
 ): Preset {
-  let preset: Preset = {};
+  // 界面每次刷新状态都会取一份快照;这里的对象是刚建的,直接原地写,不逐键复制整棵树。
+  const preset: Record<string, unknown> = {};
   for (const def of defs) {
     if (def.target !== "preset") continue;
     const value = read(def);
+    const parts = def.key.split(".");
+    let at = preset;
+    for (const part of parts.slice(0, -1)) {
+      at[part] ??= {};
+      at = at[part] as Record<string, unknown>;
+    }
     // JSON 会丢弃 undefined;快照要保留“无限制/自动”,不能在下次启动继承后来改的 defaults。
-    preset = setSetting(
-      preset,
-      def.key,
-      structuredClone(value ?? (def.type === "list" ? [] : null)),
-    );
+    at[parts.at(-1) as string] = structuredClone(value ?? (def.type === "list" ? [] : null));
   }
-  return preset;
+  return preset as Preset;
 }
 
 /** 方案替换登记的设置,未纳入组装界面的配置细节继续保留。 */

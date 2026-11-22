@@ -61,15 +61,58 @@ export async function refreshRegistry(
     const f = opts.fetchImpl ?? fetch;
     const res = await f(REGISTRY_URL, { signal: AbortSignal.timeout(opts.timeoutMs ?? 4000) });
     if (!res.ok) throw new Error(`models.dev ${res.status}`);
-    const data = (await res.json()) as Registry;
-    if (!data || typeof data !== "object" || Array.isArray(data))
+    const full = (await res.json()) as Registry;
+    if (!full || typeof full !== "object" || Array.isArray(full))
       throw new Error("models.dev returned an unexpected body");
+    // 原文近七兆字节,每次启动都要整份解析;缓存只留用到的字段。
+    const data = slimRegistry(full);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, JSON.stringify(data), "utf8");
     return data;
   } catch {
     return undefined;
   }
+}
+
+const MODEL_FIELDS: (keyof RegistryModel)[] = [
+  "id",
+  "name",
+  "reasoning",
+  "reasoning_options",
+  "tool_call",
+  "limit",
+  "cost",
+];
+
+/** 只留用到的字段。价格只留四项:分档与超长上下文加价不保留,费用显示按基础档。 */
+export function slimRegistry(full: Registry, only?: readonly string[]): Registry {
+  const out: Registry = {};
+  for (const [id, provider] of Object.entries(full)) {
+    if (only && !only.includes(id)) continue;
+    if (!provider || typeof provider !== "object") continue;
+    const models: Record<string, RegistryModel> = {};
+    for (const [modelId, model] of Object.entries(provider.models ?? {})) {
+      const slim = {} as Record<string, unknown>;
+      for (const field of MODEL_FIELDS) if (model[field] !== undefined) slim[field] = model[field];
+      if (model.cost) {
+        const { input, output, cache_read, cache_write } = model.cost;
+        slim.cost = {
+          ...(input !== undefined && { input }),
+          ...(output !== undefined && { output }),
+          ...(cache_read !== undefined && { cache_read }),
+          ...(cache_write !== undefined && { cache_write }),
+        };
+      }
+      models[modelId] = slim as RegistryModel;
+    }
+    out[id] = {
+      ...(provider.id && { id: provider.id }),
+      ...(provider.api && { api: provider.api }),
+      ...(provider.env && { env: provider.env }),
+      models,
+    };
+  }
+  return out;
 }
 
 /** 同步取登记簿:缓存文件能读就用它(新旧不论),否则内置快照。启动时用,不等网络。 */

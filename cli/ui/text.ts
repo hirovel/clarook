@@ -3,6 +3,12 @@
 import { eastAsianWidth } from "get-east-asian-width";
 
 export const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
+/** 一段文字的各个字素。全是可见 ASCII 时就是逐个字符,不走分词器(界面上的大多数片段如此)。 */
+export function graphemesOf(text: string): Iterable<string> {
+  if (PRINTABLE_ASCII.test(text)) return text;
+  return Array.from(graphemes.segment(text), (each) => each.segment);
+}
 export const words = new Intl.Segmenter(undefined, { granularity: "word" });
 
 /** 样式函数在文字之前输出的那一段序列:用它可以把同一种样式重新打开,或追加到别的样式上。 */
@@ -27,7 +33,12 @@ const MARK_CHAR = pattern("^\\p{Mark}$");
 const SPACING_MARK = pattern(
   "^(?:[\\p{Spacing_Mark}--[\\u1734\\u302E\\u302F]]|[\\u065F\\u0F7F\\u102B\\u102C\\u1031\\u1033-\\u1035\\u1038\\u103A-\\u103E])+$",
 );
-const RGI_EMOJI = pattern("^\\p{RGI_Emoji}$");
+// 这一个类编译要二十毫秒左右,第一次遇到可能是表情的字素时才建。
+let rgiEmoji: RegExp | undefined;
+function isRgiEmoji(segment: string): boolean {
+  rgiEmoji ??= pattern("^\\p{RGI_Emoji}$");
+  return rgiEmoji.test(segment);
+}
 
 /** 位置 at 处的控制序列长度;不是完整的序列时为 0。认 CSI(以 m G K H J 结尾)、OSC 与 APC。 */
 export function sequenceLength(text: string, at: number): number {
@@ -73,10 +84,28 @@ function maybeEmoji(segment: string): boolean {
 
 /** 一个字素簇占的列数。制表符按三列。 */
 export function graphemeWidth(segment: string): number {
+  // 绝大多数字素是单个可见 ASCII 字符,不必走下面的几道正则。
+  if (segment.length === 1) {
+    const code = segment.charCodeAt(0);
+    if (code >= 0x20 && code < 0x7f) return 1;
+  }
+  // 其余的字素记下结果:界面里反复出现的就是那些符号与常用字,每帧重新匹配属性类很贵。
+  const known = graphemeWidths.get(segment);
+  if (known !== undefined) return known;
+  const width = measureGrapheme(segment);
+  if (graphemeWidths.size >= GRAPHEME_CACHE_SIZE) graphemeWidths.clear();
+  graphemeWidths.set(segment, width);
+  return width;
+}
+
+const GRAPHEME_CACHE_SIZE = 8192;
+const graphemeWidths = new Map<string, number>();
+
+function measureGrapheme(segment: string): number {
   if (segment === "\t") return 3;
   if (SPACING_MARK.test(segment)) return [...segment].length;
   if (ZERO_WIDTH.test(segment)) return 0;
-  if (maybeEmoji(segment) && RGI_EMOJI.test(segment)) return 2;
+  if (maybeEmoji(segment) && isRgiEmoji(segment)) return 2;
   const base = segment.replace(LEADING_NON_PRINTING, "");
   const first = base.codePointAt(0);
   if (first === undefined) return 0;
@@ -119,7 +148,9 @@ export function visibleWidth(text: string): number {
   if (cached !== undefined) return cached;
   const clean = stripTerminalSequences(text.includes("\t") ? text.replace(/\t/g, "   ") : text);
   let width = 0;
-  for (const { segment } of graphemes.segment(clean)) width += graphemeWidth(segment);
+  // 带样式的英文行很常见:去掉序列后全是可见 ASCII 就直接数长度,不走分词器。
+  if (PRINTABLE_ASCII.test(clean)) width = clean.length;
+  else for (const { segment } of graphemes.segment(clean)) width += graphemeWidth(segment);
   if (widths.size >= CACHE_SIZE) {
     const oldest = widths.keys().next().value;
     if (oldest !== undefined) widths.delete(oldest);
@@ -154,7 +185,7 @@ export function sliceByColumn(
     }
     let textEnd = at;
     while (textEnd < line.length && !sequenceLength(line, textEnd)) textEnd++;
-    for (const { segment } of graphemes.segment(line.slice(at, textEnd))) {
+    for (const segment of graphemesOf(line.slice(at, textEnd))) {
       const width = graphemeWidth(segment);
       if (column >= startCol && column < endCol && (!strict || column + width <= endCol)) {
         result += pending + segment;
@@ -338,7 +369,7 @@ function tokens(text: string): string[] {
       continue;
     }
     const end = plainEnd(text, at);
-    for (const { segment } of graphemes.segment(text.slice(at, end))) {
+    for (const segment of graphemesOf(text.slice(at, end))) {
       const space = segment === " ";
       // 中日韩文字之间可以在任意字后折行,所以每个字自成一段。
       if (!space && CJK.test(segment)) {
@@ -380,7 +411,7 @@ function breakWord(word: string, width: number, state: StyleState): string[] {
       continue;
     }
     const end = plainEnd(word, at);
-    for (const { segment } of graphemes.segment(word.slice(at, end))) {
+    for (const segment of graphemesOf(word.slice(at, end))) {
       const w = visibleWidth(segment);
       if (used + w > width) {
         lines.push(line + state.lineEnd());
@@ -499,7 +530,7 @@ function scan(
     }
     let end = at;
     while (end < text.length && text[end] !== "\t" && !sequenceLength(text, end)) end++;
-    for (const { segment } of graphemes.segment(text.slice(at, end)))
+    for (const segment of graphemesOf(text.slice(at, end)))
       if (take(segment, graphemeWidth(segment)))
         return { prefix, kept, seen, overflowed: true, exhausted: false };
     at = end;

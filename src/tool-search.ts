@@ -2,7 +2,12 @@
 // 改编自pi1.5.0,固定来源与许可见THIRD_PARTY_NOTICES.md。
 import type { Tool } from "./tools.js";
 
-const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
+// 建分词器要十几毫秒,只有遇到非 ASCII 文本时才用得上。
+let segmenter: Intl.Segmenter | undefined;
+function wordSegmenter(): Intl.Segmenter {
+  segmenter ??= new Intl.Segmenter(undefined, { granularity: "word" });
+  return segmenter;
+}
 const stopWords = new Set(
   "a an and are as at be by for from in is it of on or that the this to with".split(" "),
 );
@@ -16,7 +21,9 @@ function tokenize(text: string): string[] {
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ");
   const words = /^[a-z0-9 ]*$/.test(normalized)
     ? normalized.split(" ")
-    : Array.from(segmenter.segment(normalized), (part) => (part.isWordLike ? part.segment : ""));
+    : Array.from(wordSegmenter().segment(normalized), (part) =>
+        part.isWordLike ? part.segment : "",
+      );
   return words
     .filter((word) => word && !stopWords.has(word))
     .map((word) => {

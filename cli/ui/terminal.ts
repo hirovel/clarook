@@ -158,6 +158,8 @@ const PROGRESS_OFF = `${ESC}]9;4;0\x07`;
 
 /** 真实终端:进程的标准输入与标准输出。 */
 export class ProcessTerminal implements Terminal {
+  /** 上一次写出的窗口标题。 */
+  private title: string | undefined;
   private wasRaw = false;
   private onInput: ((data: string) => void) | undefined;
   private onResize: (() => void) | undefined;
@@ -247,6 +249,7 @@ export class ProcessTerminal implements Terminal {
   }
 
   stop(): void {
+    this.title = undefined;
     if (this.progressTimer) {
       clearInterval(this.progressTimer);
       this.progressTimer = undefined;
@@ -293,6 +296,9 @@ export class ProcessTerminal implements Terminal {
     this.write(`${ESC}[2J${ESC}[H`);
   }
   setTitle(title: string): void {
+    // 调用方每帧都会来设一次,同一个标题只写一次。
+    if (title === this.title) return;
+    this.title = title;
     this.write(`${ESC}]0;${title}\x07`);
   }
   /** 终端标签上的进度指示(OSC 9;4)。终端会自行让它过期,所以每秒续一次。 */

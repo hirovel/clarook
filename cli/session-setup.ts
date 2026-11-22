@@ -32,18 +32,27 @@ export type SessionSetup = {
   descriptions?: Record<string, string>;
 };
 
+/** 每份日志最后写入的方案(序列化后)。界面每次刷新状态都会来问一次,不能每次倒查整份日志。 */
+const recordedSetups = new WeakMap<EventLog, string>();
+
 export function recordSessionSetup(log: EventLog, setup: SessionSetup): void {
   let values: Preset = { ...setup.values };
   for (const key of DISPLAY_KEYS) values = setSetting(values, key, undefined);
   const payload = { ...setup, values };
-  const previous = [...log.events]
-    .reverse()
-    .find((e) => e.type === "ext/event" && e.source === "setup" && e.kind === "snapshot");
-  if (
-    previous?.type === "ext/event" &&
-    JSON.stringify(previous.payload) === JSON.stringify(payload)
-  )
-    return;
+  const next = JSON.stringify(payload);
+  let previous = recordedSetups.get(log);
+  if (previous === undefined) {
+    // 这份日志第一次来问(恢复的会话):倒查一次。日志只追加,快照只从这里写,之后凭记下的那份比。
+    for (let i = log.events.length - 1; i >= 0; i--) {
+      const e = log.events[i];
+      if (e?.type === "ext/event" && e.source === "setup" && e.kind === "snapshot") {
+        previous = JSON.stringify(e.payload);
+        break;
+      }
+    }
+  }
+  recordedSetups.set(log, next);
+  if (previous === next) return;
   log.append({ type: "ext/event", at: now(), source: "setup", kind: "snapshot", payload });
 }
 

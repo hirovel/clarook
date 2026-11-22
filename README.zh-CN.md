@@ -40,6 +40,10 @@ clarook
 
 运行 `clarook --help` 查看启动参数，`clarook --version` 打印已安装的版本。
 
+输入或输出不是终端时，`clarook` 跑一轮就退出，与 `clarook once` 相同：`git diff | clarook "Review this change"`，或 `clarook "Summarize this repository" > summary.txt`。管道进来的内容排在任务文字之前，属于同一条消息；没有任务文字时，管道内容就是任务。`clarook tui` 强制打开终端界面。
+
+Clarook 让 Node 把编译结果存进它的编译缓存，之后启动更快。设 `NODE_DISABLE_COMPILE_CACHE=1` 可关掉，设 `NODE_COMPILE_CACHE` 可指定目录。
+
 更新到最新发布版本，先退出 Clarook，再运行：
 
 ```sh

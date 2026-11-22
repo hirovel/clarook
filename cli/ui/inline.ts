@@ -33,6 +33,8 @@ export class TuiMainScreen extends TuiBase {
   private cursorRow = 0;
   /** 终端视口的第一行对应文档的第几行。 */
   private viewportTop = 0;
+  /** 上一帧收尾时光标所在行与光标序列;与画面一起没变就不写这一帧。 */
+  private cursorKey = "";
 
   constructor(
     terminal: Terminal,
@@ -50,6 +52,7 @@ export class TuiMainScreen extends TuiBase {
     this.previousHeight = -1;
     this.cursorRow = 0;
     this.viewportTop = 0;
+    this.cursorKey = "";
   }
 
   protected override beforeStop(options: { preserveScreen?: boolean }): void {
@@ -225,7 +228,12 @@ export class TuiMainScreen extends TuiBase {
     pen.reset();
     this.cursorRow = at;
     this.viewportTop = Math.max(this.viewportTop, bottom - height + 1);
-    this.terminal.write(`${SYNC_BEGIN}${pen.out}${this.cursorTo(cursor, lines.length)}${SYNC_END}`);
+    const tail = this.cursorTo(cursor, lines.length);
+    const cursorKey = `${this.cursorRow}:${tail}`;
+    // 画面与光标都没变的帧不写。
+    if (pen.out !== "" || cursorKey !== this.cursorKey)
+      this.terminal.write(`${SYNC_BEGIN}${pen.out}${tail}${SYNC_END}`);
+    this.cursorKey = cursorKey;
     this.previous = lines;
     this.previousCells = cells;
     this.previousWidth = width;
@@ -268,6 +276,7 @@ export class TuiMainScreen extends TuiBase {
     pen.reset();
     this.cursorRow = Math.max(0, lines.length - 1);
     this.viewportTop = Math.max(0, lines.length - height);
+    this.cursorKey = "";
     this.terminal.write(`${SYNC_BEGIN}${pen.out}${this.cursorTo(cursor, lines.length)}${SYNC_END}`);
     this.previous = lines;
     this.previousCells = cells;
