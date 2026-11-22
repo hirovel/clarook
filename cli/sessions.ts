@@ -1,7 +1,7 @@
 // 会话文件:目录、新建、恢复、分叉,以及列表与清理。
 // 会话目录里每个 .jsonl 是一份事件数组,旁边可能有 .trace.jsonl(原始流)与 .mcp/(MCP 图片结果)。
 // 列表从各会话文件概括;清理按开始时间或保留条数,连同旁车文件一起删,不加 --yes 只打印计划。
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -11,9 +11,9 @@ import {
   rmSync,
   statSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { KernelConfig } from "../src/config.js";
+import { clarookHome, type KernelConfig } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
 import { lockFile } from "../src/file-lock.js";
 import { EventLog } from "../src/log.js";
@@ -28,8 +28,6 @@ import { recordedToolMessage } from "../src/tool-result.js";
 import type { CommonArgs } from "./args.js";
 import { normalizeSessionSearch } from "./session-search.js";
 import { plainDisplayText } from "./tui-format.js";
-
-export const SESSIONS_DIR = "sessions";
 
 export type SessionSummary = {
   file: string;
@@ -308,13 +306,33 @@ export function parseAge(s: string): number {
 
 // ---------- 目录、新建、恢复、分叉 ----------
 
-/** 会话目录:环境变量 CLAROOK_SESSIONS > 配置 sessionsDir > ./sessions。 */
-export function sessionsDir(config?: Pick<KernelConfig, "sessionsDir">): string {
-  return process.env.CLAROOK_SESSIONS?.trim() || config?.sessionsDir || SESSIONS_DIR;
+/** 一个工作目录在用户目录下的会话子目录名:目录名加绝对路径的短散列,读得出是哪个项目,也不会重名。 */
+export function projectSessionsKey(cwd: string): string {
+  const absolute = resolve(cwd);
+  const name =
+    basename(absolute)
+      .replace(/[^A-Za-z0-9._-]+/g, "-")
+      .slice(0, 40) || "root";
+  return `${name}-${createHash("sha256").update(absolute).digest("hex").slice(0, 10)}`;
+}
+
+/**
+ * 会话目录:环境变量 CLAROOK_SESSIONS > 配置 sessionsDir > 用户目录下按工作目录分开的子目录。
+ * 缺省不放在工作目录里:会话日志与线路记录出现在项目中,模型会去翻它们,也会弄脏代码仓库。
+ */
+export function sessionsDir(
+  config?: Pick<KernelConfig, "sessionsDir">,
+  cwd = process.cwd(),
+): string {
+  return (
+    process.env.CLAROOK_SESSIONS?.trim() ||
+    config?.sessionsDir ||
+    join(clarookHome(), "sessions", projectSessionsKey(cwd))
+  );
 }
 
 /** 最近一次会话文件(按文件名排序,文件名即时间戳)。 */
-export function latestSession(dir = SESSIONS_DIR): string | undefined {
+export function latestSession(dir = sessionsDir()): string | undefined {
   if (!existsSync(dir)) return undefined;
   const files = readdirSync(dir)
     .filter((f) => f.endsWith(".jsonl") && !f.endsWith(".trace.jsonl"))
@@ -323,7 +341,7 @@ export function latestSession(dir = SESSIONS_DIR): string | undefined {
   return last ? join(dir, last) : undefined;
 }
 
-export function newSessionPath(dir = SESSIONS_DIR, suffix = ""): string {
+export function newSessionPath(dir = sessionsDir(), suffix = ""): string {
   return join(
     dir,
     `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}${suffix}.jsonl`,
@@ -357,7 +375,7 @@ export function resolveSessionFile(reference: string, dir: string, cwd = process
  */
 export function openSession(
   args: Pick<CommonArgs, "resume" | "continue">,
-  dir = SESSIONS_DIR,
+  dir = sessionsDir(),
 ): {
   log: EventLog;
   sessionFile: string;
@@ -386,7 +404,7 @@ export function openSession(
 export function copySession(
   events: readonly AgentEvent[],
   scope: SessionCopy,
-  dir = SESSIONS_DIR,
+  dir = sessionsDir(),
   source?: Recording,
 ): { file: string; events: number } {
   const copied = copyHistory(events, scope);

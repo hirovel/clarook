@@ -33,7 +33,7 @@ import { setupGuide } from "../src/setup.js";
 import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
 import { contentText } from "../src/tool-result.js";
 import { expandFileRefs } from "./attachments.js";
-import { SESSIONS_DIR } from "./bootstrap.js";
+import { sessionsDir } from "./bootstrap.js";
 import { firstLine, thesisLines } from "./cards.js";
 import { commandCatalogue, commandParts, expandEntry } from "./command-catalogue.js";
 import { commandUI, extensionView } from "./extension-ui.js";
@@ -389,7 +389,7 @@ function skillsList(ctx: TuiContext): string {
 }
 
 function sessionsList(ctx: TuiContext): string {
-  const dir = ctx.deps.sessionsDir ?? SESSIONS_DIR;
+  const dir = ctx.deps.sessionsDir ?? sessionsDir();
   const list = listSessions(dir).slice(0, 15);
   if (list.length === 0) return c.subtle(`No sessions in ${dir}/.`);
   return [
@@ -1578,10 +1578,10 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
         sw?.({ kind: "resume", file, ...(selected && { source: selected }) });
       };
       if (restArg) {
-        await resume(resolveSessionFile(restArg, ctx.deps.sessionsDir ?? SESSIONS_DIR, ctx.cwd));
+        await resume(resolveSessionFile(restArg, ctx.deps.sessionsDir ?? sessionsDir(), ctx.cwd));
         return;
       }
-      const dir = ctx.deps.sessionsDir ?? SESSIONS_DIR;
+      const dir = ctx.deps.sessionsDir ?? sessionsDir();
       const currentFile = ctx.log.path ?? ctx.deps.info.sessionFile;
       const sessions = () =>
         listSessions(dir, { includeMessages: true }).filter(

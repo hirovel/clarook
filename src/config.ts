@@ -266,7 +266,7 @@ export type KernelConfig = {
   defaults?: Preset;
   /** 命名预设。 */
   presets?: Record<string, Preset>;
-  /** 会话文件目录;缺省工作目录下的 sessions/。环境变量 CLAROOK_SESSIONS 优先。 */
+  /** 会话文件目录;缺省在用户目录下按工作目录分开(~/.clarook/sessions/<项目>)。相对路径相对工作目录。环境变量 CLAROOK_SESSIONS 优先。 */
   sessionsDir?: string;
   /** 审批规则:缺省只读工具放行、其余问人、cwd 之外必问。 */
   approval?: ApprovalConfig;

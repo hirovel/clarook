@@ -64,7 +64,7 @@ export async function startTuiSession(options: {
   const { preparedExtensions } = options;
   let startupArgv = options.argv;
   const entryCwd = process.cwd();
-  const dir = resolve(entryCwd, sessionsDir(boot.config));
+  const dir = resolve(entryCwd, sessionsDir(boot.config, entryCwd));
   const connections = new McpConnections();
   const inputs = new Map<string, SessionInputs>();
   // 只有后台执行或未投递报告依赖的旧会话保留所有者;旧root资源在树空闲后释放。

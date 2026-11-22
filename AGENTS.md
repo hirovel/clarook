@@ -11,8 +11,8 @@ pnpm tui                        # 交互界面(需要 key;没有 key 会弹登�
 pnpm demo tui                   # 本机假模型跑界面,不需要 key
 FORCE_COLOR=1 pnpm exec tsx scripts/visual-suite.ts   # 组件与实际运行场景渲染成 .preview/visual/*.html
 pnpm rehearsal                                        # 不带 key 的彩排:对着假模型真跑几轮,判据加截图
-pnpm checkup sessions/<文件>.jsonl                    # 跑完一次真实会话之后的对照:预测 vs 实测,九条判据
-pnpm replay sessions/<文件>.jsonl                     # 按请求组织地打印一份会话
+pnpm checkup <会话文件>.jsonl                             # 跑完一次真实会话之后的对照:预测 vs 实测,九条判据
+pnpm replay <会话文件>.jsonl                              # 按请求组织地打印一份会话
 ```
 
 本工具环境的 `NO_COLOR=1` 会关掉颜色,生成预览时加 `FORCE_COLOR=1`。

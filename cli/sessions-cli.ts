@@ -7,7 +7,7 @@ import { loadConfig } from "../src/config.js";
 import { EventLog } from "../src/log.js";
 import { Recording } from "../src/recording.js";
 import { sessionName, setSessionName } from "../src/session-name.js";
-import { SESSIONS_DIR, sessionsDir } from "./bootstrap.js";
+import { sessionsDir } from "./bootstrap.js";
 import { prepareSessionDirectory } from "./session-directory.js";
 import { defaultSessionHtmlPath, exportSessionFile } from "./session-export.js";
 import { copySession, listSessions, parseAge, pruneSessions, sessionRows } from "./sessions.js";
@@ -136,7 +136,7 @@ try {
       return sessionsDir();
     }
   };
-  const dir: string = flag("--dir") ?? configuredDir() ?? SESSIONS_DIR;
+  const dir: string = flag("--dir") ?? configuredDir();
   const sub = argv[0];
   if (sub === "prune") {
     const older = flag("--older-than");

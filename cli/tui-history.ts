@@ -6,7 +6,7 @@ import type { SessionCopy } from "../src/session-copy.js";
 import { contentText } from "../src/tool-result.js";
 import { type HostSessionControl, navigationRequest, replacementCallbacks } from "./extensions.js";
 import { textReview } from "./session-view.js";
-import { copySession, SESSIONS_DIR } from "./sessions.js";
+import { copySession, sessionsDir } from "./sessions.js";
 import { c } from "./theme.js";
 import type { SessionTarget, TuiContext } from "./tui-context.js";
 import { plainDisplayText } from "./tui-format.js";
@@ -156,7 +156,7 @@ export async function saveSessionCopy(
         return copySession(
           log.events,
           event.target,
-          ctx.deps.sessionsDir ?? SESSIONS_DIR,
+          ctx.deps.sessionsDir ?? sessionsDir(),
           log.recording,
         );
       },

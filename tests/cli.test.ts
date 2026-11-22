@@ -20,6 +20,7 @@ import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { restoreSessionSetup, withCurrentDisplay, withResumedSetup } from "../cli/session-setup.js";
+import { projectSessionsKey } from "../cli/sessions.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { deriveMessages } from "../src/messages.js";
@@ -1221,7 +1222,7 @@ globalThis.fetch = (input, init) => {
     }
   }, 60000);
 
-  it("一次性模式对着假模型跑通:JSON 输出、会话文件落在 cwd/sessions、参数错误有提示", async () => {
+  it("一次性模式对着假模型跑通:JSON 输出、会话文件落在用户目录而不在工作目录、参数错误有提示", async () => {
     tmp = mkdtempSync(join(tmpdir(), "ak-cli-"));
     const project = join(tmp, "A");
     mkdirSync(project);
@@ -1267,9 +1268,16 @@ globalThis.fetch = (input, init) => {
       estimatedCostStatus: "estimated",
     });
     expect(model.calls).toBe(1);
-    const sessions = readdirSync(join(project, "sessions")).filter((f) => f.endsWith(".jsonl"));
+    // 会话文件缺省放在用户目录下按项目分开的子目录,工作目录里不出现任何会话文件。
+    const sessionsHome = join(
+      process.env.CLAROOK_HOME as string,
+      "sessions",
+      projectSessionsKey(realpathSync(project)),
+    );
+    const sessions = readdirSync(sessionsHome).filter((f) => f.endsWith(".jsonl"));
     expect(sessions).toHaveLength(1);
-    const sessionFile = join(project, "sessions", sessions[0] as string);
+    expect(readdirSync(project).sort()).toEqual([".agents", "AGENTS.md"]);
+    const sessionFile = join(sessionsHome, sessions[0] as string);
     const lines = readFileSync(sessionFile, "utf8").trim().split("\n");
     const first = JSON.parse(lines[0] as string) as { type: string; system?: unknown[] };
     expect(first.type).toBe("session/start");
@@ -1415,7 +1423,7 @@ globalThis.fetch = (input, init) => {
       steps: 2,
     });
     // 扩展改写了第一条回答:原文留在日志,投影与下一次请求用改后的正文。
-    const settledLog = EventLog.load(join(project, String(JSON.parse(settled.stdout).sessionFile)));
+    const settledLog = EventLog.load(String(JSON.parse(settled.stdout).sessionFile));
     expect(settledLog.events.find((event) => event.type === "assistant/message")).toMatchObject({
       text: "收到:finish",
     });
@@ -1504,7 +1512,8 @@ globalThis.fetch = (input, init) => {
     expect(JSON.parse(resumed.stdout).text).toContain("original-b.txt");
     expect(JSON.parse(resumed.stdout).text).not.toContain("wrong-");
     renameSync(project, moved);
-    const movedFile = join(moved, "sessions", sessions[0] as string);
+    // 项目搬走了,会话文件留在用户目录原处;它记着的工作目录已经不存在。
+    const movedFile = sessionFile;
     const beforeBinding = readFileSync(movedFile, "utf8");
     const beforeCalls = model.calls;
     const unavailable = await run(RUN, ["--resume", movedFile, "Continue"], {

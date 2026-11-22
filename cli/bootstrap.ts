@@ -49,7 +49,7 @@ import {
   resolveCapabilities,
 } from "./registry.js";
 import type { ResourceDiagnostic, ResourceDiscovery } from "./resource-discovery.js";
-import { openSession, SESSIONS_DIR } from "./sessions.js";
+import { openSession, sessionsDir } from "./sessions.js";
 import { applyToolPrompts } from "./tool-prompts.js";
 import { createBashTool, createPowerShellTool, powerShellAvailable } from "./tools/bash.js";
 import { createFetchTool, type FetchConfig } from "./tools/fetch.js";
@@ -65,7 +65,7 @@ export {
   latestSession,
   newSessionPath,
   openSession,
-  SESSIONS_DIR,
+  projectSessionsKey,
   sessionsDir,
 } from "./sessions.js";
 export * from "./strategies.js";
@@ -509,7 +509,7 @@ export function beginSession(
   args: Pick<CommonArgs, "resume" | "continue"> & PromptArgs,
   choice: Pick<ModelChoice, "model">,
   cwd = process.cwd(),
-  dir = SESSIONS_DIR,
+  dir = sessionsDir(),
 ): {
   log: EventLog;
   sessionFile: string;

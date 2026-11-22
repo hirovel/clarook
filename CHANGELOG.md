@@ -177,6 +177,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- Session files now default to `~/.clarook/sessions/<project>/`, one folder per working directory, instead of `./sessions/` inside the project. In real runs the model kept exploring its own journal and recorded API exchanges there, and the folder dirtied the repository. Sessions already in `./sessions/` are not moved: set `"sessionsDir": "sessions"` to keep using that folder, or move the files.
 - Faster start: Node's compile cache is enabled, and the YAML parser, the emoji width table and the word segmenter load on first use.
 - The cached model catalog keeps only the fields Clarook reads (about 2.7 MB instead of 6.8 MB), so it parses faster at every start. An existing cache shrinks at its next refresh.
 - Less work per step in the terminal UI: the session setup is no longer re-recorded on every event while a turn runs, repeated window titles and frames with no change are not written, and text measurement takes a short path for plain ASCII.
