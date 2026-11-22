@@ -431,6 +431,16 @@ export const SETTINGS: readonly SettingDef[] = [
   },
   {
     target: "preset",
+    key: "powershell",
+    group: "tools",
+    type: "bool",
+    values: onOff,
+    note: "the powershell tool is offered · native Windows only",
+    builtin: false,
+    scope: "next start",
+  },
+  {
+    target: "preset",
     key: "subagent",
     group: "tools",
     type: "bool",

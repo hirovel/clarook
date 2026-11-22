@@ -509,6 +509,12 @@ Loaded and sleeping models appear in `/model` as `llama.cpp/NAME`. With router a
 
 The server performs downloads itself, so for gated repositories it needs `HF_TOKEN` in its own environment. Search reads `HF_TOKEN` or the Hugging Face token file when present. Set `LLAMA_API_KEY` when the server was started with `--api-key`.
 
+### Use PowerShell on Windows
+
+On native Windows the built-in `bash` tool runs Git Bash. Set `"powershell": true` under `defaults` to also offer a `powershell` tool, for tasks that depend on PowerShell modules or Windows-native commands. Add `"tools": { "disable": ["bash"] }` to leave the model only PowerShell. Your own `!command` lines keep using Bash.
+
+Clarook looks for `pwsh.exe` on `PATH`, then `%ProgramFiles%\PowerShell\7\pwsh.exe`, then `powershell.exe` on `PATH`, then Windows PowerShell under `%SystemRoot%`. Set `CLAROOK_POWERSHELL` to use another executable. Each call starts a new process with `-NoProfile -NonInteractive -ExecutionPolicy Bypass` and UTF-8 output; an execution policy enforced by an administrator still applies. The setting is ignored on other systems and takes effect at the next start.
+
 ### Replace or extend the system prompt with a file
 
 Save `~/.clarook/SYSTEM.md` to replace the built-in system prompt, or `~/.clarook/APPEND_SYSTEM.md` to add to it. A project can carry its own `.clarook/SYSTEM.md` and `.clarook/APPEND_SYSTEM.md`. The project files are used only after you trust the project directory in the TUI, in the same review that covers project extensions and packages. A trusted project file takes the place of your file of the same name; the two are not combined. `--system-prompt` and `--append-system-prompt`, or the matching defaults in your config, take precedence over both. With `--extension-discovery user` or `off`, an untrusted project's files are skipped without a prompt.

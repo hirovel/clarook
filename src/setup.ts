@@ -215,6 +215,13 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     reason:
       "A visible checklist helps you follow longer work. You can remove the tool and its prompt cost.",
   },
+  powershell: {
+    title: "PowerShell tool",
+    effect:
+      "Offers a powershell tool beside bash on native Windows. Ignored on other systems. Disable bash under tools.disable to leave only PowerShell.",
+    reason:
+      "Off initially. Bash covers most work; enable PowerShell when a task depends on PowerShell modules or Windows-native commands.",
+  },
   subagent: {
     title: "Delegation",
     effect: "Loads the task tool at startup so the model can delegate to child agents.",

@@ -50,7 +50,7 @@ import {
 import type { ResourceDiscovery } from "./resource-discovery.js";
 import { openSession, SESSIONS_DIR } from "./sessions.js";
 import { applyToolPrompts } from "./tool-prompts.js";
-import { createBashTool } from "./tools/bash.js";
+import { createBashTool, createPowerShellTool, powerShellAvailable } from "./tools/bash.js";
 import { createFetchTool, type FetchConfig } from "./tools/fetch.js";
 import { createEditTool, createReadTool, createWriteTool } from "./tools/fs.js";
 import { createRememberTool, type MemoryFiles } from "./tools/memory.js";
@@ -318,6 +318,7 @@ export function buildTools(
     fetchConfig?: FetchConfig;
     toolPrompts?: ToolPromptsConfig;
     plan?: boolean;
+    powershell?: boolean;
   } = {},
 ): Tool[] {
   const cwd = opts.cwd ?? process.cwd();
@@ -327,6 +328,7 @@ export function buildTools(
     createWriteTool(cwd),
     createEditTool(cwd),
     createBashTool({ cwd }),
+    ...(opts.powershell && powerShellAvailable() ? [createPowerShellTool({ cwd })] : []),
     createGrepTool({ cwd }),
     createGlobTool(cwd),
     createFetchTool({ ...(opts.fetchConfig && { config: opts.fetchConfig }) }),

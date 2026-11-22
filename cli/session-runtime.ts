@@ -917,6 +917,7 @@ export async function prepareSessionRuntime(options: {
           ...(boot.config.fetch && { fetchConfig: boot.config.fetch }),
           toolPrompts,
           plan: args.plan ?? true,
+          powershell: args.powershell ?? false,
         });
         // 两个入口共用同scope目录与MCP就绪等待,不另外持有工具或会话状态。
         const scopeTools = () =>

@@ -1,10 +1,10 @@
-// bash 工具:Windows 找 Git Bash,打断杀进程树。
+// bash 与 powershell 工具:Windows 找 Git Bash 或 PowerShell,打断杀进程树。两者共用同一套执行、捕获与截断。
 // 截断策略可换:默认保尾,自定义策略经 createBashTool 注入。
 // 每条命令从构造目录开始;cd 只影响本条命令,不从输出恢复运行状态。
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdtempSync, openSync, readSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { Type } from "@sinclair/typebox";
 import type { ToolOutput } from "../../src/exchange.js";
 import { textResult } from "../../src/tool-result.js";
@@ -28,7 +28,7 @@ export async function executeUserShell(
   const shell = findBash();
   if (!shell) throw new Error("bash not found. Install Git for Windows or set CLAROOK_SHELL.");
   const truncate = keepTail();
-  const result = await run(shell, command, ctx.signal, {
+  const result = await run(bashLaunch(shell), command, ctx.signal, {
     cwd,
     timeoutMs: DEFAULT_TIMEOUT_S * 1000,
     truncate,
@@ -57,13 +57,7 @@ export function createBashTool(
   const cwd = opts.cwd ?? process.cwd();
   return defineTool({
     name: "bash",
-    outputSchema: Type.Object({
-      output: Type.String({ description: "Combined stdout and stderr, at most 1 MiB." }),
-      truncated: Type.Boolean(),
-      full_output_path: Type.Optional(Type.String()),
-      exit_code: Type.Number(),
-      wall_time_seconds: Type.Number(),
-    }),
+    outputSchema: SHELL_OUTPUT_SCHEMA,
     ...described({
       core:
         "Run a bash command; returns stdout and stderr combined. Each call starts in the configured working directory; " +
@@ -94,25 +88,147 @@ export function createBashTool(
       const timeoutS = args.timeout ?? defaultTimeout;
       const recording = ctx.output;
       const startedAt = performance.now();
-      const r = await run(shell, args.command, ctx.signal, {
+      const r = await run(bashLaunch(shell), args.command, ctx.signal, {
         timeoutMs: timeoutS > 0 ? timeoutS * 1000 : 0,
         cwd,
         truncate,
         ...(recording && { output: recording }),
       });
-      return {
-        ...textResult(
-          r.exitCode !== 0
-            ? `${r.output}\ncommand exited with code ${r.exitCode}`
-            : r.output || "(no output)",
-        ),
-        ...(r.exitCode !== 0 && { isError: true }),
-        structuredContent: {
-          ...r.program,
-          exit_code: r.exitCode,
-          wall_time_seconds: Math.round((performance.now() - startedAt) / 100) / 10,
+      return shellResult(r, startedAt);
+    },
+  });
+}
+
+function shellResult(r: RunResult, startedAt: number) {
+  return {
+    ...textResult(
+      r.exitCode !== 0
+        ? `${r.output}\ncommand exited with code ${r.exitCode}`
+        : r.output || "(no output)",
+    ),
+    ...(r.exitCode !== 0 && { isError: true }),
+    structuredContent: {
+      ...r.program,
+      exit_code: r.exitCode,
+      wall_time_seconds: Math.round((performance.now() - startedAt) / 100) / 10,
+    },
+  };
+}
+
+const SHELL_OUTPUT_SCHEMA = Type.Object({
+  output: Type.String({ description: "Combined stdout and stderr, at most 1 MiB." }),
+  truncated: Type.Boolean(),
+  full_output_path: Type.Optional(Type.String()),
+  exit_code: Type.Number(),
+  wall_time_seconds: Type.Number(),
+});
+
+/** 一次启动:可执行文件,加上放在命令文本之前的参数。 */
+type Launch = { file: string; args: string[] };
+const bashLaunch = (file: string): Launch => ({ file, args: ["-c"] });
+
+const POWERSHELL_ARGS = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"];
+/** Windows PowerShell 缺省按系统代码页输出;先改成 UTF-8,否则非 ASCII 字符到这边是乱码。 */
+const UTF8_OUTPUT_PREFIX =
+  "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n";
+
+/** 探测所需的环境。测试注入,缺省读本机。 */
+export type PowerShellProbe = {
+  platform: NodeJS.Platform;
+  env: NodeJS.ProcessEnv;
+  exists: (path: string) => boolean;
+  /** 在 PATH 里找可执行文件,找不到返回 undefined。 */
+  onPath: (name: string) => string | undefined;
+};
+
+const localProbe = (): PowerShellProbe => ({
+  platform: process.platform,
+  env: process.env,
+  exists: existsSync,
+  onPath: (name) => {
+    const where = spawnSync("where.exe", [name], { encoding: "utf8", timeout: 5000 });
+    const found = where.stdout?.split(/\r?\n/)[0]?.trim();
+    return found && existsSync(found) ? found : undefined;
+  },
+});
+
+/**
+ * 找 PowerShell:PATH 上的 pwsh.exe、安装目录里的 PowerShell 7、PATH 上的 powershell.exe、系统自带的 Windows PowerShell。
+ * 只在原生 Windows 上可用;其他系统上 bash 已经覆盖同样的用途。
+ */
+export function findPowerShell(probe: PowerShellProbe = localProbe()): string {
+  if (probe.env.CLAROOK_POWERSHELL) return probe.env.CLAROOK_POWERSHELL;
+  if (probe.platform !== "win32")
+    throw new Error("The powershell tool is only available on Windows.");
+  const installed = (root: string | undefined, ...rest: string[]) => {
+    const path = root ? win32.join(root, ...rest) : undefined;
+    return path && probe.exists(path) ? path : undefined;
+  };
+  const found =
+    probe.onPath("pwsh.exe") ??
+    installed(probe.env.ProgramFiles, "PowerShell", "7", "pwsh.exe") ??
+    probe.onPath("powershell.exe") ??
+    installed(probe.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  if (!found)
+    throw new Error(
+      "No PowerShell executable found. Install PowerShell or add powershell.exe or pwsh.exe to PATH.",
+    );
+  return found;
+}
+
+/** 这台机器能不能提供 powershell 工具。 */
+export function powerShellAvailable(env: NodeJS.ProcessEnv = process.env): boolean {
+  return process.platform === "win32" || Boolean(env.CLAROOK_POWERSHELL);
+}
+
+export function createPowerShellTool(
+  opts: { truncate?: TruncationPolicy; defaultTimeoutS?: number; cwd?: string } = {},
+) {
+  const truncate = opts.truncate ?? keepTail();
+  const defaultTimeout = opts.defaultTimeoutS ?? DEFAULT_TIMEOUT_S;
+  const cwd = opts.cwd ?? process.cwd();
+  return defineTool({
+    name: "powershell",
+    outputSchema: SHELL_OUTPUT_SCHEMA,
+    ...described({
+      core:
+        "Run a PowerShell command; returns stdout and stderr combined. Each call starts a new PowerShell process in the configured working directory, " +
+        "without the user profile; variables and location changes apply only to that call. " +
+        `Default timeout ${defaultTimeout} s; raise the timeout parameter for long tasks. ` +
+        "Long results show the last 50 KiB and a path to the complete captured output; output size does not stop the command.",
+      guidance:
+        "For reading and searching files prefer read, grep and glob; use powershell for builds, tests, git and Windows-native commands. " +
+        "Quote paths that contain spaces. The exit code is 0 when the last statement succeeded and 1 otherwise; end the command with exit $LASTEXITCODE to keep a native program's own code.",
+      rules:
+        "NEVER use powershell to read or search files (Get-Content, Select-String, Get-ChildItem); use read, grep and glob.",
+    }),
+    parameters: Type.Object({
+      command: Type.String({ description: "PowerShell command to run" }),
+      timeout: Type.Optional(
+        Type.Number({
+          description: `timeout in seconds, default ${defaultTimeout}; 0 = unlimited`,
+        }),
+      ),
+    }),
+    async execute(args, ctx) {
+      const file = findPowerShell();
+      const timeoutS = args.timeout ?? defaultTimeout;
+      const recording = ctx.output;
+      const startedAt = performance.now();
+      const r = await run(
+        { file, args: POWERSHELL_ARGS },
+        `${UTF8_OUTPUT_PREFIX}${args.command}`,
+        ctx.signal,
+        {
+          timeoutMs: timeoutS > 0 ? timeoutS * 1000 : 0,
+          cwd,
+          truncate,
+          // 非交互进程不该等输入;留着管道会让 Read-Host 之类的命令一直挂到超时。
+          closeInput: true,
+          ...(recording && { output: recording }),
         },
-      };
+      );
+      return shellResult(r, startedAt);
     },
   });
 }
@@ -163,7 +279,7 @@ type RunResult = {
 };
 
 function run(
-  shell: string,
+  launch: Launch,
   command: string,
   signal: AbortSignal,
   limits: {
@@ -178,7 +294,7 @@ function run(
   if (signal.aborted) return Promise.reject(new Error("command interrupted before starting"));
   return new Promise((resolvePromise, rejectPromise) => {
     // POSIX 下 detached 开进程组,打断时整组杀掉;Windows 用 taskkill /T 杀进程树。
-    const child = spawn(shell, ["-c", command], {
+    const child = spawn(launch.file, [...launch.args, command], {
       cwd: limits.cwd,
       windowsHide: true,
       detached: process.platform !== "win32",

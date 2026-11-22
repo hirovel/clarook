@@ -510,6 +510,12 @@ clarook llama download OWNER/REPO:Q4_K_M
 
 下载由服务端自己执行，所以受限仓库需要服务端进程的环境里有 `HF_TOKEN`。搜索会使用 `HF_TOKEN` 或 Hugging Face 的令牌文件（如果有）。服务端以 `--api-key` 启动时，设置 `LLAMA_API_KEY`。
 
+### 在 Windows 上使用 PowerShell
+
+原生 Windows 上，内置的 `bash` 工具运行 Git Bash。在 `defaults` 里设 `"powershell": true`，模型会另外得到一个 `powershell` 工具，用于依赖 PowerShell 模块或 Windows 原生命令的任务。再加 `"tools": { "disable": ["bash"] }`，模型就只有 PowerShell。你自己输入的 `!command` 仍然用 Bash。
+
+Clarook 依次查找 `PATH` 上的 `pwsh.exe`、`%ProgramFiles%\PowerShell\7\pwsh.exe`、`PATH` 上的 `powershell.exe`、`%SystemRoot%` 下的 Windows PowerShell。设置 `CLAROOK_POWERSHELL` 可指定其他可执行文件。每次调用启动一个新进程，带 `-NoProfile -NonInteractive -ExecutionPolicy Bypass`，输出为 UTF-8；管理员强制的执行策略仍然有效。这项设置在其他系统上被忽略，下次启动生效。
+
 ### 用文件替换或追加系统提示词
 
 把内容存为 `~/.clarook/SYSTEM.md` 可以替换内置的系统提示词，存为 `~/.clarook/APPEND_SYSTEM.md` 则追加在后面。项目可以带自己的 `.clarook/SYSTEM.md` 和 `.clarook/APPEND_SYSTEM.md`。项目里的文件只在你于 TUI 里信任这个项目目录之后使用，和项目扩展、项目包是同一次审核。受信项目的文件取代你的同名文件，两者不合并。`--system-prompt` 和 `--append-system-prompt`，或配置里对应的默认值，优先于这两处。使用 `--extension-discovery user` 或 `off` 时，未受信项目的文件直接跳过，不询问。

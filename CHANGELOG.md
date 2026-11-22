@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- A `powershell` tool for native Windows, off by default. Set `powershell: true` to offer it beside `bash`; it finds `pwsh.exe` or Windows PowerShell, or the executable named by `CLAROOK_POWERSHELL`.
 - `clarook --version` (or `-v`) prints the installed version.
 - A `redraw` setting: `cells` writes only the character cells that changed, and `rows` rewrites every changed line in full for terminals that measure character widths differently.
 - Key bindings accept modified function keys and modified Escape, such as `shift+f1` and `ctrl+f5`.

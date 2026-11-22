@@ -73,6 +73,8 @@ export type CommonArgs = {
   facts?: { repeats?: boolean; slow?: boolean; date?: boolean };
   /** plan 工具总开关(配置 plan)。 */
   plan?: boolean;
+  /** powershell 工具(配置 powershell);只在原生 Windows 上生效。 */
+  powershell?: boolean;
   /** 关掉的工具(配置 tools.disable)。 */
   disabledTools?: string[];
   /** 计划复述的步数(配置 planReminder)。 */
@@ -791,6 +793,8 @@ export function applyPreset(
     if (out.results === undefined && layer.results !== undefined) out.results = layer.results;
     if (out.facts === undefined && layer.facts !== undefined) out.facts = layer.facts;
     if (out.plan === undefined && layer.plan !== undefined) out.plan = layer.plan;
+    if (out.powershell === undefined && layer.powershell !== undefined)
+      out.powershell = layer.powershell;
     if (out.disabledTools === undefined && layer.tools?.disable)
       out.disabledTools = layer.tools.disable;
     if (out.mcpReconnect === undefined && layer.mcpReconnect !== undefined)

@@ -181,6 +181,8 @@ export type Preset = {
   facts?: { repeats?: boolean; slow?: boolean; date?: boolean };
   /** plan 工具总开关:关了定义不发(每次请求省 170–250 token)、复述不做。缺省开。 */
   plan?: boolean;
+  /** powershell 工具:只在原生 Windows 上可用。缺省关。 */
+  powershell?: boolean;
   /** 工具集:disable 列出的内置工具不装(/tools 在会话里还能开关)。 */
   tools?: { disable?: string[] };
   /** 计划复述:连续这么多步没碰 plan 且还有未完成项就把计划贴到末尾;0 = 关闭计步复述。缺省 0。 */

@@ -1,10 +1,18 @@
 // 生产级加固:流停滞、烂 JSON、无 index 的工具调用、bash 超时与大输出、CRLF 编辑、二进制与大文件、
 // rg 路径前缀、费用汇总。每一条都对应一次真实环境里会遇到的失败。
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { createBashTool } from "../cli/tools/bash.js";
+import { createBashTool, createPowerShellTool, findPowerShell } from "../cli/tools/bash.js";
 import { editTool, readTool } from "../cli/tools/fs.js";
 import { grepTool } from "../cli/tools/search.js";
 import { costOf, fmtCost, UsageAccumulator, usageTotals } from "../src/cost.js";
@@ -324,6 +332,53 @@ describe("bash 工具的边界", () => {
   it("timeout 参数覆盖缺省", async () => {
     const out = await createBashTool().execute({ command: "echo ok", timeout: 30 }, ctx);
     expect(contentText(out.content)).toBe("ok");
+  });
+
+  it("powershell 按固定顺序找可执行文件,非 Windows 拒绝;启动参数、UTF-8 前缀与退出码走同一套结果", async () => {
+    const probe = (onPath: Record<string, string>, files: string[]) => ({
+      platform: "win32" as const,
+      env: { ProgramFiles: "C:\\Program Files", SystemRoot: "C:\\Windows" },
+      exists: (path: string) => files.includes(path),
+      onPath: (name: string) => onPath[name],
+    });
+    const seven = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+    const legacy = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    expect(findPowerShell(probe({ "pwsh.exe": "P:\\pwsh.exe" }, [seven, legacy]))).toBe(
+      "P:\\pwsh.exe",
+    );
+    expect(findPowerShell(probe({ "powershell.exe": "P:\\powershell.exe" }, [seven]))).toBe(seven);
+    expect(findPowerShell(probe({ "powershell.exe": "P:\\powershell.exe" }, [legacy]))).toBe(
+      "P:\\powershell.exe",
+    );
+    expect(findPowerShell(probe({}, [legacy]))).toBe(legacy);
+    expect(() => findPowerShell(probe({}, []))).toThrow(/No PowerShell executable found/);
+    expect(() => findPowerShell({ ...probe({}, [legacy]), platform: "linux" })).toThrow(
+      /only available on Windows/,
+    );
+    if (process.platform === "win32") return;
+    // 替身核对启动参数与前缀,再把余下的命令交给 sh 执行。
+    const dir = mkdtempSync(join(tmpdir(), "kernel-powershell-"));
+    const stub = join(dir, "pwsh-stub");
+    writeFileSync(
+      stub,
+      [
+        "#!/bin/sh",
+        '[ "$1 $2 $3 $4 $5" = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command" ] || exit 97',
+        "printf '%s\\n' \"$6\" | head -n 1 | grep -q 'OutputEncoding.*UTF8' || exit 98",
+        "printf '%s\\n' \"$6\" | tail -n +2 | sh",
+      ].join("\n"),
+    );
+    chmodSync(stub, 0o755);
+    vi.stubEnv("CLAROOK_POWERSHELL", stub);
+    try {
+      const out = await createPowerShellTool().execute({ command: "echo 你好; exit 3" }, ctx);
+      expect(contentText(out.content)).toBe("你好\ncommand exited with code 3");
+      expect(out.isError).toBe(true);
+      expect(out.structuredContent).toMatchObject({ output: "你好\n", exit_code: 3 });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
