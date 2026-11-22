@@ -2103,6 +2103,9 @@ async function settingsCommand(ctx: TuiContext, arg: string): Promise<void> {
 
 // ---------- 分发 ----------
 
+/** 等待浏览器跳转的 MCP 登录:服务器名到“交回跳转地址”的入口。 */
+const pendingMcpLogins = new Map<string, (text: string) => void>();
+
 /**
  * 一条命令。弹了选单就返回(选单里的后续在后台走完),没弹的等做完;调用方与测试都不必等人来选。
  */
@@ -2175,20 +2178,40 @@ async function dispatch(
   switch (cmd) {
     case "mcp": {
       const [action, server, ...more] = arg.split(/\s+/).filter(Boolean);
+      const usage = "Usage: /mcp · /mcp login SERVER [REDIRECT_ADDRESS] · /mcp logout SERVER";
       if (!action) ctx.note(mcpList(ctx));
-      else if (more.length || !server || (action !== "login" && action !== "logout"))
-        ctx.note(c.danger("Usage: /mcp · /mcp login SERVER · /mcp logout SERVER"));
+      else if (!server || (action !== "login" && action !== "logout")) ctx.note(c.danger(usage));
+      else if (action === "login" && more.length === 1) {
+        // 浏览器在另一台机器上:本机回调收不到跳转,用户把跳转到的地址交回给等待中的登录。
+        const paste = pendingMcpLogins.get(server);
+        if (paste) paste(more[0] as string);
+        else ctx.note(c.danger(`No sign-in to ${plainDisplayText(server)} is waiting.`));
+      } else if (more.length) ctx.note(c.danger(usage));
       else if (action === "logout")
         ctx.note(c.muted(mcpLogout(server, loadConfig().config, ctx.cwd)));
       else {
-        // 授权页地址留在正文里:浏览器打不开或在另一台机器上时可以手动复制。
-        const message = await mcpLogin(server, loadConfig().config, ctx.cwd, {
-          open: (url) => {
-            ctx.note(c.muted(`Open this page to sign in to ${plainDisplayText(server)}:\n${url}`));
-            openUrl(url);
-          },
+        let paste = (_text: string) => {};
+        const pasted = new Promise<string>((resolve) => {
+          paste = resolve;
         });
-        if (ctx.active()) ctx.note(c.muted(message));
+        pendingMcpLogins.set(server, paste);
+        try {
+          // 授权页地址留在正文里:浏览器打不开或在另一台机器上时可以手动复制。
+          const message = await mcpLogin(server, loadConfig().config, ctx.cwd, {
+            pasted,
+            open: (url) => {
+              ctx.note(
+                c.muted(
+                  `Open this page to sign in to ${plainDisplayText(server)}:\n${url}\nIf the browser runs on another machine, paste the address it ends on: /mcp login ${plainDisplayText(server)} ADDRESS`,
+                ),
+              );
+              openUrl(url);
+            },
+          });
+          if (ctx.active()) ctx.note(c.muted(message));
+        } finally {
+          if (pendingMcpLogins.get(server) === paste) pendingMcpLogins.delete(server);
+        }
       }
       break;
     }

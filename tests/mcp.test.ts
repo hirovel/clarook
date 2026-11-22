@@ -1771,6 +1771,35 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       });
       expect(store.get("docs", server)?.tokens).toBeUndefined();
 
+      // 浏览器在另一台机器上:本机回调收不到跳转,用户把跳转地址粘贴回来;粘贴的不是地址时登录失败。
+      let paste = (_text: string) => {};
+      const again = await loginMcp(
+        "docs",
+        server,
+        {},
+        {
+          store,
+          challenge,
+          pasted: new Promise<string>((resolve) => {
+            paste = resolve;
+          }),
+          open: async (url) => {
+            const redirect = await fetch(url, { redirect: "manual" });
+            paste(`  ${redirect.headers.get("location")}\n`);
+          },
+        },
+      );
+      expect(again).toEqual({ scope: "tools.read" });
+      expect(store.get("docs", server)?.tokens).toMatchObject({ accessToken: "at-1" });
+      await expect(
+        loginMcp(
+          "docs",
+          server,
+          {},
+          { store, challenge, open() {}, pasted: Promise.resolve("no") },
+        ),
+      ).rejects.toThrow("The pasted text is not a URL.");
+
       // 元数据自称别的签发者,或端点不是 HTTPS(回环除外):登录在发任何凭据之前停下。
       state.wrongIssuer = true;
       await expect(discover(server)).rejects.toThrow(/names issuer https:\/\/elsewhere\.example/);

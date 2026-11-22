@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- `/mcp login SERVER ADDRESS` hands a pending sign-in the address the browser ended on, for a browser on another machine.
 - A `powershell` tool for native Windows, off by default. Set `powershell: true` to offer it beside `bash`; it finds `pwsh.exe` or Windows PowerShell, or the executable named by `CLAROOK_POWERSHELL`.
 - `clarook --version` (or `-v`) prints the installed version.
 - A `redraw` setting: `cells` writes only the character cells that changed, and `rows` rewrites every changed line in full for terminals that measure character widths differently.
