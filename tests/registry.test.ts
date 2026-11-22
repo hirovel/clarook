@@ -473,10 +473,19 @@ describe("扩展 Provider 作用域", () => {
 
   it("明确字段合并、模型替换、归属冲突与子代注销不污染父表或配置底座", async () => {
     await withScope(async (scope, boot) => {
-      // 标了 classifier 的聊天模型另作分类器列给脚本;没标的不列。
-      expect(
-        scope.codemodeModels().map(({ type, provider, id, api }) => ({ type, provider, id, api })),
-      ).toEqual([{ type: "classifier", provider: "base", id: "old", api: "chat-classify" }]);
+      // 标了 classifier 的聊天模型另作分类器列给脚本;每个能选的聊天模型按 chat 类型列出,不带地址与凭据。
+      expect(scope.codemodeModels().map((model) => ({ ...model, prepare: undefined }))).toEqual([
+        { type: "classifier", provider: "base", id: "old", api: "chat-classify" },
+        {
+          type: "chat",
+          provider: "base",
+          id: "old",
+          name: "old",
+          api: "openai",
+          contextWindow: 1000,
+          available: true,
+        },
+      ]);
       scope.register("first", "base", { contextWindow: 8000 });
       scope.register("first", "base", { models: ["new"] });
       expect(scope.choose("base/new").contextWindow).toBe(8000);

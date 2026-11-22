@@ -33,6 +33,8 @@ export type AnthropicEvent =
           output_tokens?: number;
           cache_creation_input_tokens?: number;
           cache_read_input_tokens?: number;
+          /** 写入量按保留档位的拆分;只取一小时档,它单独计价。 */
+          cache_creation?: { ephemeral_1h_input_tokens?: number };
         };
       };
     }
@@ -95,6 +97,7 @@ export type AnthropicAcc = {
   inputTokens?: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  cacheWrite1hTokens?: number;
   outputTokens?: number;
   error?: string;
   /** 不解释的响应元数据:id、服务模型、原始 stop_reason、stop_sequence。 */
@@ -138,6 +141,8 @@ export function feedAnthropicEvent(
           acc.cacheReadTokens = u.cache_read_input_tokens;
         if (u.cache_creation_input_tokens !== undefined)
           acc.cacheWriteTokens = u.cache_creation_input_tokens;
+        if (u.cache_creation?.ephemeral_1h_input_tokens !== undefined)
+          acc.cacheWrite1hTokens = u.cache_creation.ephemeral_1h_input_tokens;
       }
       return "";
     }
@@ -217,6 +222,8 @@ function anthropicUsage(acc: AnthropicAcc): Usage | undefined {
         outputTokens: acc.outputTokens ?? 0,
         ...(acc.cacheReadTokens !== undefined && { cacheReadTokens: acc.cacheReadTokens }),
         ...(acc.cacheWriteTokens !== undefined && { cacheWriteTokens: acc.cacheWriteTokens }),
+        // 没有一小时写入时不落字段,short 档的事件形状不变。
+        ...(acc.cacheWrite1hTokens && { cacheWrite1hTokens: acc.cacheWrite1hTokens }),
       }
     : undefined;
 }
@@ -297,7 +304,7 @@ export const ANTHROPIC_FIELDS: FieldTable = {
   protocol: "anthropic(messages)",
   sends: [
     "model · max_tokens · stream: true",
-    "system[{type: text, text, cache_control?}]:投影里的 system 消息抽到顶层,缺省挂缓存断点",
+    "system[{type: text, text, cache_control?}]:投影里的 system 消息抽到顶层,缺省挂缓存断点;cacheRetention 为 long 时断点带 ttl: 1h",
     "messages[].content 块:thinking{thinking, signature} / redacted_thinking{data}(来自事件 opaque,只在同模型时回传)",
     "messages[].content 块:text / tool_use{id, name, input} / tool_result{tool_use_id, content, is_error};最后一块挂 cache_control",
     "tools[{name, description, input_schema}]",
@@ -306,7 +313,7 @@ export const ANTHROPIC_FIELDS: FieldTable = {
     "summary requests fix model/messages/system/stream, omit tools, remote context and explicit cache policies; output format settings remain",
   ],
   reads: [
-    "message_start.message.usage:input_tokens + cache_creation_input_tokens + cache_read_input_tokens → inputTokens;后两项单列",
+    "message_start.message.usage:input_tokens + cache_creation_input_tokens + cache_read_input_tokens → inputTokens;后两项单列;cache_creation.ephemeral_1h_input_tokens → cacheWrite1hTokens",
     "content_block_start:text / tool_use{id, name} / thinking / redacted_thinking{data}",
     "content_block_delta:text_delta → text;input_json_delta → 工具参数;thinking_delta → reasoning;signature_delta → 签名",
     "message_delta.delta.stop_reason → stopReason(end_turn / stop_sequence → end;tool_use → tool;max_tokens / model_context_window_exceeded → length;其余 → ProviderError);message_delta.usage.output_tokens → outputTokens",
@@ -329,7 +336,7 @@ function safeParse(s: string): unknown {
   }
 }
 
-type CacheControl = { cache_control: { type: "ephemeral" } };
+type CacheControl = { cache_control: { type: "ephemeral"; ttl?: "1h" } };
 
 type WireContent =
   | { type: "image"; source: { type: "base64"; media_type: string; data: string } }
@@ -358,7 +365,7 @@ type WireSystem = ({ type: "text"; text: string } & Partial<CacheControl>)[];
  */
 export function toAnthropicWire(
   messages: Message[],
-  opts: { model?: string; cache?: boolean } = {},
+  opts: { model?: string; cache?: boolean; cacheRetention?: "short" | "long" } = {},
 ): {
   system: WireSystem | undefined;
   messages: { role: "user" | "assistant"; content: WireBlock[] }[];
@@ -479,9 +486,10 @@ export function toAnthropicWire(
   const system: WireSystem | undefined =
     systemText === undefined ? undefined : [{ type: "text", text: systemText }];
   if (opts.cache) {
+    // long 档请求一小时保留;不带 ttl 就是供应商缺省的五分钟。
     const mark = <T extends object>(b: T): T & CacheControl => ({
       ...b,
-      cache_control: { type: "ephemeral" },
+      cache_control: { type: "ephemeral", ...(opts.cacheRetention === "long" && { ttl: "1h" }) },
     });
     const markLast = (msg: { content: WireBlock[] } | undefined) => {
       const last = msg?.content.at(-1);
@@ -537,6 +545,8 @@ export type AnthropicOptions = {
   extraHeaders?: Record<string, string>;
   /** 提示缓存断点(缺省开):系统提示词与最后一条消息各挂一个。 */
   promptCache?: boolean;
+  /** 断点的保留档位,缺省 short;long 给每个断点加 ttl: 1h。 */
+  cacheRetention?: "short" | "long";
   /** 流停滞判定毫秒数;0 = 不限。缺省 90 秒。 */
   stallTimeoutMs?: number;
 };
@@ -556,6 +566,7 @@ export function anthropic(opts: AnthropicOptions): Provider {
     const body = toAnthropicWire(input.messages, {
       model: opts.model,
       cache: w.purpose === "summary" ? false : cache,
+      ...(opts.cacheRetention && { cacheRetention: opts.cacheRetention }),
     });
     const outputTokens = w.maxTokens ?? maxTokens;
     const request: Record<string, unknown> = {

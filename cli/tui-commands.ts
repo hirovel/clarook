@@ -46,7 +46,7 @@ import { describeInferred } from "./registry.js";
 import { resourcesText } from "./resources.js";
 import { defaultSessionHtmlPath, writeSessionHtml } from "./session-export.js";
 import { SessionSelector } from "./session-selector.js";
-import { shareSessionGist } from "./session-share.js";
+import { sharePreviewText, shareSessionGist } from "./session-share.js";
 import { PendingInputsView, textReview } from "./session-view.js";
 import { deleteSession, listSessions, resolveSessionFile, sessionRows } from "./sessions.js";
 import { SetupView } from "./setup-view.js";
@@ -74,7 +74,7 @@ import {
 } from "./tui-history.js";
 import { llamaCommand } from "./tui-llama.js";
 import { LoginDialog, modelUseRows, type PickRow, SAVE_MODEL_DEFAULT } from "./tui-login.js";
-import { choose, confirm, inputLine, menuHint, title, valueRows } from "./tui-menu.js";
+import { choose, confirm, inputLine, menuHint, openDialog, title, valueRows } from "./tui-menu.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
 import {
   applySettingNow,
@@ -1531,22 +1531,40 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
         ctx.note(c.danger("Usage: /session share"));
         return;
       }
-      // 上传是对外发布:每次都先问,并说清会带出什么。
-      const agreed = await confirm(
-        ctx,
-        "Upload this session to a secret GitHub gist through gh? It holds the full recorded tree: prompts, replies, tool arguments, command output and file contents. Anyone with the link can read it.",
-        "upload",
-      );
-      if (!agreed || !ctx.active()) return;
       const events = ctx.log.events;
       const views = ctx.deps.toolRenderers
         ? renderToolViews(events, ctx.deps.toolRenderers, extensionView(ctx), ctx.cwd)
         : undefined;
-      ctx.showLoader("Creating gist");
+      // 上传是对外发布:页面先生成,用户看过去向、大小和内容计数再决定。先给全文,Esc 之后再问。
+      ctx.showLoader("Preparing share");
       try {
-        const url = await shareSessionGist(events, views);
+        const url = await shareSessionGist(events, views, {
+          confirm: async (preview) => {
+            ctx.hideLoader();
+            await openDialog<void>(ctx, (done) =>
+              textReview(
+                "Share session",
+                sharePreviewText(preview),
+                () => ctx.deps.terminal.rows,
+                done,
+                () => ctx.tui.requestRender(),
+              ),
+            );
+            const picked = await choose(ctx, title("Upload this session?", "secret GitHub gist"), [
+              { label: "Do not upload", note: "nothing leaves this machine", current: true },
+              { label: "Upload", note: `${preview.bytes} bytes, readable by anyone with the link` },
+            ]);
+            const agreed = picked?.row.label === "Upload" && ctx.active();
+            if (agreed) ctx.showLoader("Creating gist");
+            return agreed;
+          },
+        });
         if (ctx.active())
-          ctx.note(c.muted(`Shared: ${url} · download the HTML file from the gist to view it`));
+          ctx.note(
+            url
+              ? c.muted(`Shared: ${url} · download the HTML file from the gist to view it`)
+              : c.subtle("Not shared. Nothing was uploaded."),
+          );
       } finally {
         ctx.hideLoader();
       }

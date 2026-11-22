@@ -415,11 +415,28 @@ describe("setup data and persistence", () => {
       join(other, ".clarook", "extensions", "other.mjs"),
       `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(otherMarker)}, "executed"); export default () => ({});`,
     );
+    // 项目声明的包、系统提示词与设置层:和扩展文件同一份许可。
+    const packageMarker = join(dir, "package-executed.txt");
+    mkdirSync(join(dir, "pack", "extensions"), { recursive: true });
+    writeFileSync(
+      join(dir, "pack", "extensions", "packed.mjs"),
+      `import { writeFileSync } from "node:fs";
+      export default () => { writeFileSync(${JSON.stringify(packageMarker)}, "loaded"); return {}; };`,
+    );
+    writeFileSync(join(dir, ".clarook", "packages.json"), JSON.stringify(["./pack"]));
+    const projectSystem = join(dir, ".clarook", "SYSTEM.md");
+    writeFileSync(projectSystem, "Project system v1.");
+    const userSystem = join(dir, "home", "SYSTEM.md");
+    mkdirSync(dirname(userSystem), { recursive: true });
+    writeFileSync(userSystem, "User system.");
+    const projectSettingsFile = join(dir, ".clarook", "settings.json");
+    writeFileSync(projectSettingsFile, JSON.stringify({ maxSteps: 3 }));
+    const savedSystem = (file: string) => systemText(systemAt(EventLog.load(file).events));
     boot.config.sessionsDir = join(dir, "sessions");
     writeFileSync(DEFAULT_CONFIG_PATH, JSON.stringify(boot.config));
     vi.stubEnv("CLAROOK_HOME", join(dir, "home"));
     vi.spyOn(process, "cwd").mockReturnValue(dir);
-    let terminal = new VirtualTerminal(80, 24);
+    let terminal = new VirtualTerminal(200, 60);
     let host: Awaited<ReturnType<typeof startTuiSession>> | undefined;
     let starting: ReturnType<typeof startTuiSession> | undefined;
     const supplied = openSession({ continue: false }, boot.config.sessionsDir);
@@ -439,6 +456,10 @@ describe("setup data and persistence", () => {
         expect((await terminal.screen()).join("\n")).toContain("Project extensions"),
       );
       expect(existsSync(marker)).toBe(false);
+      const review = (await terminal.screen()).join("\n");
+      expect(review).toContain("Package: ./pack");
+      expect(review).toContain(`Project file: ${projectSystem}`);
+      expect(review).toContain(`Project file: ${projectSettingsFile}`);
       terminal.feed("\x1b");
       await vi.waitFor(async () =>
         expect((await terminal.screen()).join("\n")).toContain("Load project extensions?"),
@@ -448,6 +469,10 @@ describe("setup data and persistence", () => {
       host = await starting;
       starting = undefined;
       expect(existsSync(marker)).toBe(false);
+      // 跳过:包不导入,项目的系统提示词和设置层都不生效;审核界面出现过的新会话仍有完整的开头。
+      expect(existsSync(packageMarker)).toBe(false);
+      expect(savedSystem(host.file())).toBe("User system.");
+      expect(host.app().setup().values.maxSteps).toBe(7);
       expect(host.app().setup().values.extensions).toEqual([]);
       expect(
         JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).projectExtensionTrust,
@@ -495,6 +520,9 @@ describe("setup data and persistence", () => {
         "factory",
       ]);
       expect(host.app().setup().values.extensions).toEqual([]);
+      // 许可之后:项目声明的包和项目的系统提示词随这次准备生效。
+      expect(existsSync(packageMarker)).toBe(true);
+      expect(savedSystem(host.file())).toBe("Project system v1.");
       const approved = JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8"));
       expect(approved.projectExtensionTrust).toEqual({ [fs.realpathSync(dir)]: true });
       const persisted = restoreSessionSetup(EventLog.load(host.file()).events, {}).setup;
@@ -511,6 +539,28 @@ describe("setup data and persistence", () => {
         "factory",
       ]);
       const original = host.file();
+      // 已受信的目录:新会话用项目的系统提示词,项目设置层盖过个人缺省。
+      expect(savedSystem(original)).toBe("Project system v1.");
+      expect(host.app().setup().values.maxSteps).toBe(3);
+      // 用户目录的同名文件被项目盖过:/resources 说明谁生效、谁没用上。
+      await host.app().command("/resources");
+      let resourcePages = "";
+      for (;;) {
+        const page = host.app().dialogLines().join("\n");
+        resourcePages += `${page}\n`;
+        host.app().dialogInput("\u001b[6~");
+        if (host.app().dialogLines().join("\n") === page) break;
+      }
+      host.app().dialogInput("\u001b");
+      expect(resourcePages).toContain("system: duplicate SYSTEM.md");
+      expect(resourcePages).toContain(`Selected: ${projectSystem}`);
+      expect(resourcePages).toContain(`Skipped: ${userSystem}`);
+      // 项目文件改了之后,新会话读到的是新文件。
+      writeFileSync(projectSystem, "Project system v2.");
+      await host.switchSession({ kind: "new", source: "current" });
+      expect(savedSystem(host.file())).toBe("Project system v2.");
+      await host.switchSession({ kind: "resume", source: "current", file: original });
+      expect(host.file()).toBe(original);
       host.app().setDraft("Keep this unsent draft.");
       const switching = host.switchSession({
         kind: "directory",
@@ -2241,6 +2291,8 @@ describe("setup data and persistence", () => {
         newSkillAvailableWithoutSystemRewrite: true,
         mcpReused: true,
         keybindingsReloaded: true,
+        projectSettingsReloaded: true,
+        brokenProjectSettingsKeepPrevious: true,
         modelRequests: 0,
         networkRequests: 0,
       });

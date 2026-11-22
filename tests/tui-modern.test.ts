@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { fileUrl, osc8, PROMPT_MARK } from "../cli/terminal-extras.js";
+import { applyTheme, builtinTheme, currentTheme, resolveTheme } from "../cli/theme.js";
 import { createReadTool } from "../cli/tools/fs.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { Block } from "../cli/tui-block.js";
@@ -116,6 +117,53 @@ describe("备用屏", () => {
     expect(lines[0]?.startsWith(PROMPT_MARK)).toBe(true);
     expect(lines[1]?.startsWith(PROMPT_MARK)).toBe(false);
     expect(stripAnsi(lines[0] ?? "")).toContain("Request #1");
+  });
+});
+
+describe("终端外观", () => {
+  it("深浅通知换到同一主题的另一组,已画出的行跟着换色;system 只用终端色板;停止时关掉通知", async () => {
+    const dir = testDirectory("look-");
+    const fg = (color: readonly number[]) => `\x1b[38;2;${color.join(";")}m`;
+    const dark = fg(builtinTheme("eagle", "dark").accent);
+    const light = fg(builtinTheme("eagle", "light").accent);
+    try {
+      applyTheme(resolveTheme("eagle", dir, { appearance: "dark" }));
+      const term = new VirtualTerminal(100, 24);
+      const { app } = boot(term);
+      await app.submit("hi");
+      const userLine = () => app.lines(100).find((line) => stripAnsi(line).includes("› hi")) ?? "";
+      expect(term.raw.join("")).toContain("\x1b[?2031h");
+      expect(userLine()).toContain(dark);
+      // 终端报告切到浅色:色板换组,并再问一次底色;这条通知不当作按键。
+      const draft = app.draft();
+      term.raw.length = 0;
+      term.feed("\x1b[?997;2n");
+      expect(app.draft()).toBe(draft);
+      expect(term.raw.join("")).toContain("\x1b]11;?\x07");
+      expect(currentTheme().accent).toEqual(builtinTheme("eagle", "light").accent);
+      expect(userLine()).toContain(light);
+      expect(userLine()).not.toContain(dark);
+      app.tui.renderNow();
+      expect(term.raw.join("")).toContain(light);
+      // 底色的应答到了以它为准:深底,回到深色那一组。
+      term.feed("\x1b]11;rgb:0000/0000/0000\x07");
+      expect(userLine()).toContain(dark);
+      expect(userLine()).not.toContain(light);
+      term.raw.length = 0;
+      app.stop();
+      expect(term.raw.join("")).toContain("\x1b[?2031l");
+
+      // system:角色是终端色板的序号,整份文档没有 24 位颜色;深浅通知不需要改写任何行。
+      applyTheme(resolveTheme("system", dir, { appearance: "dark" }));
+      const second = boot(new VirtualTerminal(100, 24));
+      await second.app.submit("hi");
+      const doc = second.app.lines(100).join("\n");
+      expect(doc).toContain("\x1b[35m");
+      expect(doc).not.toContain("38;2;");
+      second.app.stop();
+    } finally {
+      applyTheme(builtinTheme("eagle", "dark"));
+    }
   });
 });
 

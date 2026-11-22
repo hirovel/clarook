@@ -197,6 +197,7 @@ export const OPENAI_COMPAT_FIELDS: FieldTable = {
     "tools[{type: function, function{name, description, parameters}}]",
     "reasoning_effort(openai 方言;off → none)/ thinking{type} + reasoning_effort(deepseek 方言)",
     "max_completion_tokens(openai 方言)/ max_tokens(其余):配置了 maxTokens 才发",
+    "prompt_cache_retention: 24h:cacheRetention 为 long 时才发,已知不接受的端点除外",
     "extraBody passes through for ordinary requests; explicit effort and maxTokens take priority",
     "summary requests fix model/messages/stream, omit tool registration and explicit cache policies; output format settings remain",
   ],
@@ -331,11 +332,25 @@ export type OpenAICompatOptions = {
   stallTimeoutMs?: number;
   /** 输出 token 上限;缺省不传,用服务端默认。openai 方言发 max_completion_tokens,其余发 max_tokens。 */
   maxTokens?: number;
+  /** 提示缓存保留档位,缺省 short;long 发 prompt_cache_retention: "24h",已知不接受该字段的端点除外。 */
+  cacheRetention?: "short" | "long";
 };
+
+/** 这些端点不接受 prompt_cache_retention,long 档也不发。 */
+const NO_LONG_RETENTION_HOSTS = [
+  "api.together.ai",
+  "api.together.xyz",
+  "api.cloudflare.com",
+  "gateway.ai.cloudflare.com",
+  "integrate.api.nvidia.com",
+  "api.ant-ling.com",
+];
 
 export function openaiCompat(opts: OpenAICompatOptions): Provider {
   const baseUrl = opts.baseUrl.replace(/\/$/, "");
   const dialect = opts.dialect ?? "openai";
+  const longRetention =
+    opts.cacheRetention === "long" && !NO_LONG_RETENTION_HOSTS.some((h) => baseUrl.includes(h));
   const headers = {
     "content-type": "application/json",
     ...(opts.apiKey && { authorization: `Bearer ${opts.apiKey}` }),
@@ -365,6 +380,8 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
         (dialect === "openai"
           ? { max_completion_tokens: opts.maxTokens }
           : { max_tokens: opts.maxTokens })),
+      // 排在 extraBody 之前:配置里明写的保留策略优先。
+      ...(longRetention && { prompt_cache_retention: "24h" }),
       ...opts.extraBody,
       ...openaiEffortParams(w.effort && clampEffort(w.effort, opts.effortLevels), dialect),
     };

@@ -4,7 +4,7 @@ import { type ModelOperation, now } from "./events.js";
 import type { EventLog } from "./log.js";
 import type { ModelOperationResult, ModelOperationRun } from "./model.js";
 
-export type CodemodeModel = {
+export type CodemodeOperationModel = {
   type: "classifier" | "image";
   provider: string;
   id: string;
@@ -12,6 +12,18 @@ export type CodemodeModel = {
   api?: string;
   prepare(input: unknown): ModelOperationRun;
 };
+/** 聊天模型只列给脚本看,不能从脚本里运行;条目不带地址、凭据和价格。 */
+export type CodemodeChatModel = {
+  type: "chat";
+  provider: string;
+  id: string;
+  name: string;
+  api: string;
+  contextWindow?: number;
+  /** 供应商有可用凭据或不需要凭据;getAvailableOfType 只列这些。 */
+  available: boolean;
+};
+export type CodemodeModel = CodemodeOperationModel | CodemodeChatModel;
 export type CodemodeModelCatalog = (provider?: string) => readonly CodemodeModel[];
 
 const OPERATIONS = {
@@ -31,7 +43,7 @@ const OPERATIONS = {
   },
 } as const satisfies Record<
   ModelOperation,
-  { type: CodemodeModel["type"]; api: string; empty: object; guidance: string }
+  { type: CodemodeOperationModel["type"]; api: string; empty: object; guidance: string }
 >;
 const modelOperations = Object.keys(OPERATIONS) as ModelOperation[];
 
@@ -41,8 +53,11 @@ export function modelGuidance(models: readonly CodemodeModel[]): string[] {
   );
   if (!active.length) return [];
   const types = active.map((name) => `"${OPERATIONS[name].type}"`).join(" or ");
+  const chat = models.some((model) => model.type === "chat")
+    ? ' Type "chat" lists chat models; scripts cannot run them.'
+    : "";
   return [
-    `Model operations: await models.getAvailableOfType(type, provider?) or models.getModelsOfType(type, provider?) to list ready models. Available types: ${types}. Await models.getModelOfType(type, provider, id) for an exact match.`,
+    `Model operations: await models.getAvailableOfType(type, provider?) or models.getModelsOfType(type, provider?) to list ready models. Available types: ${types}.${chat} Await models.getModelOfType(type, provider, id) for an exact match.`,
     ...active.map((name) => OPERATIONS[name].guidance),
   ];
 }
@@ -71,7 +86,7 @@ async function runModelOperation(
   log: EventLog,
   origin: Origin,
   operation: ModelOperation,
-  selected: CodemodeModel,
+  selected: CodemodeOperationModel,
   run: ModelOperationRun,
   signal: AbortSignal,
 ) {
@@ -147,14 +162,21 @@ export function modelGlobals(options: {
 }): CodemodeTool[] {
   const { catalog, log, origin, track, unknown } = options;
   const limit = limiter();
-  const list = (type: unknown, provider: unknown) => {
+  const list = (type: unknown, provider: unknown, availableOnly = false) => {
     if (typeof type !== "string" || !["classifier", "chat", "image"].includes(type))
       throw new Error('Expected a model type: "classifier", "chat", or "image".');
     if (provider !== undefined && provider !== null && typeof provider !== "string")
       throw new Error("Provider name must be a string.");
     return catalog(typeof provider === "string" ? provider : undefined)
-      .filter((model) => model.type === type)
-      .map(({ provider, id, type }) => ({ provider, id, type }));
+      .filter(
+        (model) =>
+          model.type === type && !(availableOnly && model.type === "chat" && !model.available),
+      )
+      .map((model) => {
+        if (model.type !== "chat") return { provider: model.provider, id: model.id, type };
+        const { available: _available, ...info } = model;
+        return info;
+      });
   };
   return [
     ...["getModelsOfType", "getAvailableOfType"].map(
@@ -163,7 +185,7 @@ export function modelGlobals(options: {
         spread: true,
         execute(args) {
           const [type, provider] = args as unknown[];
-          return list(type, provider);
+          return list(type, provider, name === "getAvailableOfType");
         },
       }),
     ),
@@ -200,7 +222,8 @@ export function modelGlobals(options: {
                 const at = origin();
                 const type = OPERATIONS[operation].type;
                 const selected = catalog(provider).find(
-                  (entry) => entry.type === type && entry.id === id,
+                  (entry): entry is CodemodeOperationModel =>
+                    entry.type === type && entry.id === id,
                 );
                 if (!selected)
                   throw new Error(`The requested ${type} model is not available in this session.`);

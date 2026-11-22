@@ -12,12 +12,14 @@
 // 选中项统一泥金加粗与 › 光标,不加反白或底带。说明与正文保留自己的明暗;操作提示放底部。
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { ensureContrast, luminance, oklch, type Rgb } from "./color.js";
+import { ANSI16, ensureContrast, luminance, oklch, type Rgb } from "./color.js";
 import {
+  Container,
   type EditorTheme,
   type MarkdownTheme,
   parseOsc11BackgroundColor,
   type SelectListTheme,
+  type TUI,
 } from "./ui/index.js";
 
 // FORCE_COLOR 强制开(离线预览/测试用);NO_COLOR 强制关;否则跟随是否为 TTY。
@@ -51,6 +53,11 @@ export type ThemeColors = Record<ColorRole, Rgb> & {
   nativeText: boolean;
   /** 羽毛在光下转动时依次泛出的颜色;印章呼吸和扫光从这里取色。不是角色,自定义主题沿用 base 的。 */
   sheen: readonly Rgb[];
+  /**
+   * 有它时按终端自己的色板上色:每个角色是一段 SGR 参数(如 "35"、"2"),空串表示不上色。
+   * 颜色由终端的配色决定,所以不核对对比度、动效不取中间色;上面的色值只给网页导出用。
+   */
+  ansi?: Readonly<Record<ColorRole, string>>;
 };
 export type Appearance = "dark" | "light";
 
@@ -63,6 +70,9 @@ export type BuiltinTheme = (typeof BUILTIN_THEMES)[number];
  * 主色与提示色各取一对:金雕是羽金配天青,渡鸦是羽紫配钢蓝。
  * 报错红与成功绿两套共用:信号的含义不该随主题变。
  */
+export const mix = (a: Rgb, b: Rgb, k: number): Rgb =>
+  [0, 1, 2].map((i) => Math.round((a[i] ?? 0) + ((b[i] ?? 0) - (a[i] ?? 0)) * k)) as unknown as Rgb;
+
 type Tone = readonly [lightness: number, chroma: number, hue: number];
 type Spec = Record<Appearance, { accent: Tone; notice: Tone; sheen: readonly Tone[] }> & {
   neutralHue: number;
@@ -140,7 +150,56 @@ function build(spec: Spec, appearance: Appearance): ThemeColors {
   };
 }
 
+/** 用终端自己 16 色的主题。不是色板公式的产物,自定义主题不能拿它作 base。 */
+export const SYSTEM_THEME = "system";
+/** 可以直接点名的全部内置主题。 */
+export const THEME_NAMES = [...BUILTIN_THEMES, SYSTEM_THEME] as const;
+
+/**
+ * system:强调色取终端色板的品红,报错红、提示黄、成功绿;正文是终端的缺省前景色。
+ * 次要文字用变淡(SGR 2)而不是亮黑:亮黑在不少配色里几乎和底色一样。两阶次要文字因此不再有区别。
+ * 网页里没有终端色板,色值取 ANSI16 那张表,灰阶借金雕的。
+ */
+const SYSTEM_ANSI: Record<ColorRole, string> = {
+  text: "",
+  muted: "2",
+  subtle: "2",
+  accent: "35",
+  accentDim: "2;35",
+  brand: "35",
+  danger: "31",
+  notice: "33",
+  success: "32",
+};
+function buildSystem(appearance: Appearance): ThemeColors {
+  const { text, muted, subtle } = build(SPECS.eagle, appearance);
+  const at = (index: number) => ANSI16[index] as Rgb;
+  return {
+    nativeText: true,
+    ansi: SYSTEM_ANSI,
+    sheen: [at(5)],
+    text,
+    muted,
+    subtle,
+    accent: at(5),
+    accentDim: mix(at(5), subtle, 0.5),
+    brand: at(5),
+    danger: at(1),
+    notice: at(3),
+    success: at(2),
+  };
+}
+
 const built = new Map<string, ThemeColors>();
+export function systemTheme(appearance: Appearance): ThemeColors {
+  const key = `${SYSTEM_THEME}/${appearance}`;
+  let theme = built.get(key);
+  if (!theme) {
+    theme = buildSystem(appearance);
+    built.set(key, theme);
+  }
+  return theme;
+}
 export function builtinTheme(name: BuiltinTheme, appearance: Appearance): ThemeColors {
   const key = `${name}/${appearance}`;
   let theme = built.get(key);
@@ -164,6 +223,8 @@ const MIN_CONTRAST: Partial<Record<ColorRole, number>> = {
 
 /** 按终端实际的底色核对每个角色,不够的只调明度。知道底色时才做;不知道就用色板原值。 */
 export function adaptTheme(theme: ThemeColors, background: Rgb): ThemeColors {
+  // 终端色板的颜色归终端管,这里没有可调的色值。
+  if (theme.ansi) return theme;
   const adapted = { ...theme };
   for (const role of COLOR_ROLES) {
     const minimum = MIN_CONTRAST[role];
@@ -181,21 +242,126 @@ export function applyTheme(colors: ThemeColors): void {
   active = colors;
 }
 
+// ---------- 运行中跟随终端的深浅 ----------
+// 已经画出的对话块把颜色存在字符串里。深浅切换只换同一主题的另一组色值,角色不变,
+// 所以不重建对话:记下用过的每个色值属于哪个角色,出行时把旧色值换成该角色现在的色值。
+// 扩展自己上的颜色不在表里,保持原样。没有切换过时这里什么也不做。
+
+/** 色板是按哪个名字、从哪些来源解析出来的;深浅变化时按同一个名字重新解析。 */
+const origins = new WeakMap<ThemeColors, { name: string; sources: readonly string[] }>();
+/** 用过的色值("r;g;b")→ 角色。同一色值属于多个角色时取先登记的。 */
+const retired = new Map<string, ColorRole>();
+let remap = new Map<string, string>();
+const rgbKey = (color: Rgb): string => color.join(";");
+const painted = (theme: ThemeColors): ColorRole[] =>
+  theme.ansi ? [] : COLOR_ROLES.filter((role) => role !== "text" || !theme.nativeText);
+
+/**
+ * 终端的深浅或底色变了:当前主题按新的状况重新选一组并核对对比度。色板换了返回 true。
+ * 主题文件此刻读不了、或色板不是按名字解析来的,都保持原样。
+ */
+export function followTerminalLook(look: TerminalLook): boolean {
+  observed = look;
+  const origin = origins.get(active);
+  if (!origin) return false;
+  let next: ThemeColors;
+  try {
+    next = resolveTheme(origin.name, origin.sources, look);
+  } catch {
+    return false;
+  }
+  const previous = active;
+  if (
+    next === previous ||
+    (next.nativeText === previous.nativeText &&
+      next.ansi === previous.ansi &&
+      COLOR_ROLES.every((role) => rgbKey(next[role]) === rgbKey(previous[role])))
+  )
+    return false;
+  for (const role of painted(previous)) {
+    const key = rgbKey(previous[role]);
+    if (!retired.has(key)) retired.set(key, role);
+  }
+  active = next;
+  const current = new Set(painted(next).map((role) => rgbKey(next[role])));
+  remap = new Map();
+  // 仍是当前色值的不动;当前这一组不给这个角色上色时也不动。
+  for (const [key, role] of retired)
+    if (!current.has(key) && painted(next).includes(role)) remap.set(key, rgbKey(next[role]));
+  return true;
+}
+
+const TRUECOLOR_FG = new RegExp(`${String.fromCharCode(27)}\\[38;2;(\\d+;\\d+;\\d+)m`, "g");
+/** 把行里旧色板的色值换成当前色板的。没有切换过时返回原数组。 */
+export function retoneLines(lines: string[]): string[] {
+  if (remap.size === 0) return lines;
+  return lines.map((line) =>
+    line.includes("[38;2;")
+      ? line.replace(TRUECOLOR_FG, (sequence, key: string) => {
+          const next = remap.get(key);
+          return next ? `\x1b[38;2;${next}m` : sequence;
+        })
+      : line,
+  );
+}
+
+/** 画出的行跟随当前色板的容器;界面的几个根用它。 */
+export class Retoned extends Container {
+  override render(width: number): string[] {
+    return retoneLines(super.render(width));
+  }
+}
+
+const BACKGROUND_QUERY = "\x1b]11;?\x07";
+/**
+ * 让一块界面跟随终端的深浅:请终端在切换时通知,收到通知先按它报的深浅换一组,
+ * 同时再问一次底色;底色的应答到了以它为准并核对对比度。不通知的终端不会切换。返回取消订阅。
+ */
+export function followTerminal(
+  tui: Pick<
+    TUI,
+    "terminal" | "onTerminalLook" | "setColorSchemeNotifications" | "invalidate" | "requestRender"
+  >,
+): () => void {
+  tui.setColorSchemeNotifications(true);
+  const off = tui.onTerminalLook((report) => {
+    let look: TerminalLook;
+    if ("scheme" in report) {
+      look = { appearance: report.scheme };
+      tui.terminal.write(BACKGROUND_QUERY);
+    } else look = terminalLook([report.background.r, report.background.g, report.background.b]);
+    if (!followTerminalLook(look)) return;
+    tui.invalidate();
+    tui.requestRender();
+  });
+  return () => {
+    off();
+    tui.setColorSchemeNotifications(false);
+  };
+}
+
 export const currentTheme = (): ThemeColors => active;
 
 const paint = (layer: 38 | 48, [r, g, b]: Rgb, text: string): string =>
   enabled ? `\x1b[${layer};2;${r};${g};${b}m${text}\x1b[${layer + 1}m` : text;
+/** 终端色板里的颜色:参数带变淡时收尾一并取消变淡。 */
+const paintAnsi = (params: string, text: string): string =>
+  enabled && params
+    ? `\x1b[${params}m${text}\x1b[${params.startsWith("2") ? "22;39" : "39"}m`
+    : text;
+/** 按角色上色,正文也上(样张的色块用);平时用 c.*。 */
+export const paintRole = (key: ColorRole, text: string): string =>
+  active.ansi ? paintAnsi(active.ansi[key], text) : paint(38, active[key], text);
 // 颜色在调用时读取当前色板,引用 c 的地方不必知道主题。
 const fg = (key: ColorRole) => (s: string) =>
-  key === "text" && active.nativeText ? s : paint(38, active[key], s);
+  key === "text" && active.nativeText ? s : paintRole(key, s);
 function sgr(open: number, close: number): (s: string) => string {
   return (s) => (enabled ? `\x1b[${open}m${s}\x1b[${close}m` : s);
 }
 
-export const mix = (a: Rgb, b: Rgb, k: number): Rgb =>
-  [0, 1, 2].map((i) => Math.round((a[i] ?? 0) + ((b[i] ?? 0) - (a[i] ?? 0)) * k)) as unknown as Rgb;
-/** 任意前景色:动效在两个角色之间取中间色时用。 */
-export const paintRgb = (color: Rgb, text: string): string => paint(38, color, text);
+/** 任意前景色:动效在两个角色之间取中间色时用。终端色板的主题没有中间色,原样返回。 */
+export const paintRgb = (color: Rgb, text: string): string =>
+  active.ansi ? text : paint(38, color, text);
 
 export const c = {
   text: fg("text"),
@@ -208,7 +374,10 @@ export const c = {
   success: fg("success"),
   // 半秒一拍的四相:亮、中、暗、中。连续动效不用它,见 motion.ts。
   seal: ([0, 0.5, 1, 0.5] as const).map(
-    (dimness) => (s: string) => paint(38, mix(active.accent, active.accentDim, dimness), s),
+    (dimness) => (s: string) =>
+      active.ansi
+        ? paintRole(dimness === 1 ? "accentDim" : "accent", s)
+        : paint(38, mix(active.accent, active.accentDim, dimness), s),
   ),
   bold: sgr(1, 22),
   dim: sgr(2, 22),
@@ -322,16 +491,20 @@ export function resolveTheme(
   sources: string | readonly string[],
   look: TerminalLook = observed,
 ): ThemeColors {
-  const adapt = (theme: ThemeColors) =>
-    look.background ? adaptTheme(theme, look.background) : theme;
+  const list = typeof sources === "string" ? [sources] : sources;
+  const adapt = (theme: ThemeColors) => {
+    const resolved = look.background ? adaptTheme(theme, look.background) : theme;
+    origins.set(resolved, { name, sources: list });
+    return resolved;
+  };
+  if (name === SYSTEM_THEME) return adapt(systemTheme(look.appearance));
   if (BUILTIN_THEMES.includes(name as BuiltinTheme))
     return adapt(builtinTheme(name as BuiltinTheme, look.appearance));
-  const list = typeof sources === "string" ? [sources] : sources;
   const files = themeFiles(list);
   const file = files.get(name);
   if (!file)
     throw new Error(
-      `Unknown theme "${name}". Choose ${BUILTIN_THEMES.join(", ")}${[...files.keys()]
+      `Unknown theme "${name}". Choose ${THEME_NAMES.join(", ")}${[...files.keys()]
         .map((custom) => `, ${custom}`)
         .join("")}, or add ${join(list[0] ?? ".", `${name}.json`)}`,
     );
@@ -342,30 +515,61 @@ export function resolveTheme(
   }
 }
 
-/** 各来源里的主题文件,按名字去重,先出现的生效。 */
-function themeFiles(sources: readonly string[]): Map<string, string> {
-  const files = new Map<string, string>();
-  const add = (file: string) => {
+/** 各来源里的全部主题文件,按查找顺序;同名的都留着。 */
+function allThemeFiles(sources: readonly string[]): { name: string; file: string; at: number }[] {
+  const found: { name: string; file: string; at: number }[] = [];
+  const add = (file: string, at: number) => {
     const name = basename(file, ".json");
-    if (/^[\w.-]+$/.test(name) && !files.has(name)) files.set(name, file);
+    if (/^[\w.-]+$/.test(name)) found.push({ name, file, at });
   };
-  for (const source of sources) {
+  sources.forEach((source, at) => {
     if (source.endsWith(".json")) {
-      if (existsSync(source)) add(source);
-      continue;
+      if (existsSync(source)) add(source, at);
+      return;
     }
     try {
       for (const file of readdirSync(source).sort())
-        if (file.endsWith(".json")) add(join(source, file));
+        if (file.endsWith(".json")) add(join(source, file), at);
     } catch {
       // 目录不存在就是没有自定义主题。
     }
-  }
+  });
+  return found;
+}
+
+/** 各来源里的主题文件,按名字去重,先出现的生效。 */
+function themeFiles(sources: readonly string[]): Map<string, string> {
+  const files = new Map<string, string>();
+  for (const { name, file } of allThemeFiles(sources)) if (!files.has(name)) files.set(name, file);
   return files;
 }
 
-export const themeNames = (sources: string | readonly string[]): string[] =>
-  [...themeFiles(typeof sources === "string" ? [sources] : sources).keys()].sort();
+export type ThemeListing = {
+  name: string;
+  /** 来自哪里:built-in,或调用者给这个来源起的名字(user、project、package …)。 */
+  origin: string;
+  file?: string;
+  /** 被同名的另一个主题挡住时,挡住它的那一个的来源;生效的没有这一项。 */
+  shadowedBy?: string;
+};
+/**
+ * 全部主题与各自的来源,生效的在前。查找顺序与 resolveTheme 相同:内置名字最先,其余按来源顺序,
+ * 同名时靠前的生效,靠后的标出被谁挡住。
+ */
+export function themeCatalog(sources: readonly { path: string; label: string }[]): ThemeListing[] {
+  const winners = new Map<string, string>(THEME_NAMES.map((name) => [name, "built-in"]));
+  const listing: ThemeListing[] = THEME_NAMES.map((name) => ({ name, origin: "built-in" }));
+  const shadowed: ThemeListing[] = [];
+  for (const { name, file, at } of allThemeFiles(sources.map((source) => source.path))) {
+    const origin = sources[at]?.label ?? "custom";
+    const winner = winners.get(name);
+    if (winner === undefined) {
+      winners.set(name, origin);
+      listing.push({ name, origin, file });
+    } else shadowed.push({ name, origin, file, shadowedBy: winner });
+  }
+  return [...listing, ...shadowed];
+}
 
 /**
  * 记号表:一套笔画系,不混几何与装饰字符。

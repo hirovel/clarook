@@ -512,11 +512,24 @@ export function themeSources(
   home = clarookHome(),
   cwd?: string,
 ): string[] {
+  return labelledThemeSources(declarations, home, cwd).map((source) => source.path);
+}
+
+/** 同一份查找来源,带上给人看的来源名:user、project、package 加包的来源。 */
+export function labelledThemeSources(
+  declarations: readonly PackageDeclaration[] | undefined,
+  home = clarookHome(),
+  cwd?: string,
+): { path: string; label: string }[] {
   return [
-    join(home, "themes"),
+    { path: join(home, "themes"), label: "user" },
     // 目录许可是持久的:已经受信的项目在启动选主题时就能提供它的主题。
-    ...(cwd && projectDirectoryTrusted(cwd) ? [join(cwd, ".clarook", "themes")] : []),
-    ...resolvePackages(declarations, home).packages.flatMap(({ resources }) => resources.themes),
+    ...(cwd && projectDirectoryTrusted(cwd)
+      ? [{ path: join(cwd, ".clarook", "themes"), label: "project" }]
+      : []),
+    ...resolvePackages(declarations, home).packages.flatMap(({ source, resources }) =>
+      resources.themes.map((path) => ({ path, label: `package ${source}` })),
+    ),
   ];
 }
 

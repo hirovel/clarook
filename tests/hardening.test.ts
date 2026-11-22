@@ -470,5 +470,22 @@ describe("Anthropic 用量归一", () => {
       cacheReadTokens: 100,
       cacheWriteTokens: 5,
     });
+    // 一小时档的写入量单列,计价不同。
+    const long = newAnthropicAcc();
+    feedAnthropicEvent(long, {
+      type: "message_start",
+      message: {
+        usage: {
+          input_tokens: 10,
+          cache_creation_input_tokens: 5,
+          cache_creation: { ephemeral_1h_input_tokens: 5 },
+        },
+      },
+    });
+    feedAnthropicEvent(long, { type: "message_delta", delta: { stop_reason: "end_turn" } });
+    expect(finishAnthropicAcc(long, false).usage).toMatchObject({
+      cacheWriteTokens: 5,
+      cacheWrite1hTokens: 5,
+    });
   });
 });

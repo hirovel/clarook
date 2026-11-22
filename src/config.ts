@@ -54,9 +54,13 @@ export type ModelConfig = {
   price?: ModelPrice;
   /** 这个聊天模型另作分类器列给脚本;端点须在聊天补全里返回 logprobs。 */
   classifier?: boolean;
-  /** 供应商提示缓存条目的存活秒数,取公布范围里保守的一端。声明了才有资格做缓存保活。 */
-  cacheTtlSeconds?: number;
+  /** 供应商提示缓存条目在各保留档位下的存活秒数,取公布范围里保守的一端。当前档位声明了才有资格做缓存保活。 */
+  promptCache?: PromptCacheLifetimes;
 };
+
+/** 提示缓存的保留档位:short 是供应商缺省;long 请求供应商的长保留(写入可能更贵)。 */
+export type CacheRetention = "short" | "long";
+export type PromptCacheLifetimes = { short?: number; long?: number };
 
 export type ProviderConfig = {
   /** openai = chat completions(DeepSeek、多数中转站);openai-responses = GPT 系推理摘要可见的那条;anthropic = Messages。 */
@@ -192,10 +196,12 @@ export type Preset = {
   /** 账簿:保持展开的最新步数,更早的折成一行;缺省 3,0 = 从不自动折。 */
   foldSteps?: number;
   externalEditor?: string;
-  /** 界面色板:dark、light、auto,或 themes 目录下的自定义名称。 */
+  /** 界面色板:eagle、raven、system,或 themes 目录下的自定义名称。 */
   theme?: string;
   /** 提示缓存保活:off 不做;streaming 只在运行中保;idle 运行结束后也保,最多 30 分钟。 */
   cacheWarming?: "off" | "streaming" | "idle";
+  /** 提示缓存保留档位,缺省 short;long 让支持的协议请求长保留,保活按模型的 promptCache.long 计时。 */
+  cacheRetention?: CacheRetention;
   /** 不做自动联网:启动时不查新版本,不刷新模型目录。显式执行的命令和模型请求不受影响。 */
   offline?: boolean;
   /** 主屏内显示图片所用的终端协议;auto 按环境探测,off 只留文字摘要。 */
@@ -591,6 +597,29 @@ function validate(raw: unknown, path: string): KernelConfig {
       const ok = typeof m === "string" || (typeof m === "object" && typeof m?.name === "string");
       if (!ok)
         throw new Error(`provider ${name}: models entries must be strings or objects with a name`);
+      if (typeof m === "string") continue;
+      if ("cacheTtlSeconds" in m)
+        throw new Error(
+          `provider ${name}, model ${m.name}: cacheTtlSeconds was replaced by promptCache: { "short": seconds, "long": seconds }`,
+        );
+      if (m.promptCache !== undefined) {
+        const tiers = m.promptCache as unknown;
+        const valid =
+          typeof tiers === "object" &&
+          tiers !== null &&
+          !Array.isArray(tiers) &&
+          Object.entries(tiers).every(
+            ([tier, seconds]) =>
+              (tier === "short" || tier === "long") &&
+              typeof seconds === "number" &&
+              Number.isFinite(seconds) &&
+              seconds > 0,
+          );
+        if (!valid)
+          throw new Error(
+            `provider ${name}, model ${m.name}: promptCache takes positive seconds under short and long`,
+          );
+      }
     }
   }
   return c as KernelConfig;
@@ -606,7 +635,9 @@ export type Resolved = {
   thinkingMode?: ThinkingMode;
   extraBody?: Record<string, unknown>;
   price?: ModelPrice;
-  cacheTtlSeconds?: number;
+  promptCache?: PromptCacheLifetimes;
+  /** 本次启动生效的保留档位;宿主在选模型时填入,缺省 short。 */
+  cacheRetention?: CacheRetention;
 };
 
 /**
@@ -656,7 +687,7 @@ export function resolveModel(config: KernelConfig, requested?: string): Resolved
       ...(thinkingMode && { thinkingMode }),
       ...(extraBody && { extraBody }),
       ...(m.price && { price: m.price }),
-      ...(m.cacheTtlSeconds !== undefined && { cacheTtlSeconds: m.cacheTtlSeconds }),
+      ...(m.promptCache && { promptCache: m.promptCache }),
     };
   }
 }
@@ -691,6 +722,7 @@ export function createProvider(r: Resolved, apiKey: string): Provider {
     ...(r.provider.stallTimeoutMs !== undefined && { stallTimeoutMs: r.provider.stallTimeoutMs }),
     ...(r.provider.retry && { retry: r.provider.retry }),
     ...(maxTokens !== undefined && { maxTokens }),
+    ...(r.cacheRetention && { cacheRetention: r.cacheRetention }),
   };
   if (r.provider.protocol === "anthropic") {
     return anthropic({

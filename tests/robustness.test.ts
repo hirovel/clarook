@@ -294,6 +294,12 @@ describe("Anthropic 线路", () => {
     expect(cached.messages[0]?.content[0]).not.toHaveProperty("cache_control");
     const plain = toAnthropicWire(msgs);
     expect(JSON.stringify(plain)).not.toContain("cache_control");
+    // long 档:每个断点都带一小时保留。
+    const long = toAnthropicWire(msgs, { cache: true, cacheRetention: "long" });
+    expect(long.system?.[0]).toMatchObject({ cache_control: { type: "ephemeral", ttl: "1h" } });
+    expect(long.messages.at(-1)?.content.at(-1)).toMatchObject({
+      cache_control: { type: "ephemeral", ttl: "1h" },
+    });
   });
 
   it("空工具结果用占位文本,不发空内容块", () => {
@@ -536,6 +542,18 @@ describe("费用汇总", () => {
     );
     // 400k 普通输入 ×3 + 500k 命中 ×0.3 + 100k 写入 ×3.75 + 100k 输出 ×15
     expect(usd).toBeCloseTo(1.2 + 0.15 + 0.375 + 1.5, 6);
+    // 一小时保留的写入按 input 单价两倍:100k 里 40k 是一小时档,60k ×3.75 + 40k ×6。
+    expect(
+      costOf(
+        {
+          inputTokens: 100_000,
+          outputTokens: 0,
+          cacheWriteTokens: 100_000,
+          cacheWrite1hTokens: 40_000,
+        },
+        price,
+      ),
+    ).toBeCloseTo(0.225 + 0.24, 6);
   });
 
   it("usageTotals:逐次摘要事实独立计费,操作合计不双计;缺失与取消有终态", async () => {

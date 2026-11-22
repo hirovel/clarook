@@ -4,7 +4,7 @@ import { loadConfig, type Preset } from "../src/config.js";
 import { changeContext, contextView } from "../src/context-edit.js";
 import { now } from "../src/events.js";
 import { history as sessionHistory } from "../src/history.js";
-import type { EventLog } from "../src/log.js";
+import { EventLog } from "../src/log.js";
 import { deriveMessages } from "../src/messages.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { recordUnresolvedCalls } from "../src/recovery.js";
@@ -407,7 +407,10 @@ export async function startTuiSession(options: {
     const binding: { view?: TuiApp } = {};
     const reviewView = () => {
       if (current?.view) return current.view;
-      trustView = prepareView(session, args, undefined, preparedBoot)();
+      // 审核界面先于会话初始化出现。把空日志交给它,它会落一条没有系统提示词的 session/start,
+      // 之后的初始化见到已有开头就跳过,整场会话没有系统提示词。空日志时让它写进一份不保存的日志。
+      const reviewed = session.log.events.length ? session : { ...session, log: new EventLog() };
+      trustView = prepareView(reviewed, args, undefined, preparedBoot)();
       current = { session, args, view: trustView };
       return trustView;
     };

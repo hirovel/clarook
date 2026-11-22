@@ -62,3 +62,28 @@ export function ensureContrast(color: Rgb, background: Rgb, minimum: number): Rg
   }
   return best;
 }
+
+/**
+ * 16 个 ANSI 颜色在网页里的缺省取值(下标 0–15)。终端里这些颜色由终端自己的配色决定,
+ * 网页没有终端可问,导出页与样张网页统一用这张表:中等明度,深浅两种纸面上都读得出。
+ */
+export const ANSI16: readonly Rgb[] = (
+  [
+    "3b3632",
+    "c0564b",
+    "5d8a4a",
+    "b08a3c",
+    "4f7fb3",
+    "96609c",
+    "3f8f8f",
+    "cfc8bd",
+    "7a726a",
+    "e0766b",
+    "84b36f",
+    "d3ad5c",
+    "74a3d6",
+    "b785be",
+    "62b3b3",
+    "f3eee6",
+  ] as const
+).map((hex) => [0, 2, 4].map((at) => Number.parseInt(hex.slice(at, at + 2), 16)) as unknown as Rgb);

@@ -130,7 +130,7 @@ describe("主题", () => {
     );
     expect(resolveTheme("ocean", dir, dark)).toEqual({ ...plain, brand: [31, 95, 168] });
     expect(() => resolveTheme("missing", dir)).toThrow(
-      /Unknown theme "missing"\. Choose eagle, raven, ocean/,
+      /Unknown theme "missing"\. Choose eagle, raven, system, ocean/,
     );
     // 按颜料命名的旧角色名不再接受,报错里列出现在的角色。
     expect(() => parseTheme({ colors: { zhu: "#ffffff" } })).toThrow(
@@ -138,5 +138,10 @@ describe("主题", () => {
     );
     expect(() => parseTheme({ colors: { text: "#fff" } })).toThrow("six-digit hex");
     expect(() => parseTheme({ base: "sepia" })).toThrow("one of eagle, raven");
+    // system 用终端自己的色板:角色是 SGR 序号,不按底色调整,也不能作自定义主题的 base。
+    const system = resolveTheme("system", dir, { appearance: "dark", background: greyish });
+    expect(system.ansi).toMatchObject({ text: "", danger: "31", success: "32" });
+    expect(resolveTheme("system", dir, dark)).toBe(system);
+    expect(() => parseTheme({ base: "system" })).toThrow("one of eagle, raven");
   });
 });

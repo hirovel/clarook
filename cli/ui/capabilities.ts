@@ -113,3 +113,10 @@ export function parseOsc11BackgroundColor(
     ? undefined
     : { r, g, b };
 }
+
+const COLOR_SCHEME_REPORT = new RegExp(`^(?:${String.fromCharCode(27)}\\[\\?997;([12])n)+$`);
+/** 终端的深浅通知(DEC 2031 打开后,配色切换时发来 CSI ? 997 ; 1 n 表示深色,2 表示浅色)。 */
+export function parseColorSchemeReport(data: string): "dark" | "light" | undefined {
+  const match = COLOR_SCHEME_REPORT.exec(data);
+  return match ? (match[1] === "2" ? "light" : "dark") : undefined;
+}

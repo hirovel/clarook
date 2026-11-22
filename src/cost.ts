@@ -10,17 +10,19 @@ export type Price = {
 
 /**
  * 一次请求的费用(美元)。input 计价时扣掉缓存命中与缓存写入的部分,那两部分各按自己的单价算;
- * 没给缓存单价就按 input 单价算(不少家不区分)。
+ * 没给缓存单价就按 input 单价算(不少家不区分)。一小时保留的写入按 input 单价的两倍算。
  */
 export function costOf(u: Usage, price: Price): number {
   const read = u.cacheReadTokens ?? 0;
   const write = u.cacheWriteTokens ?? 0;
+  const longWrite = Math.min(write, u.cacheWrite1hTokens ?? 0);
   const plain = Math.max(0, u.inputTokens - read - write);
   const per = 1_000_000;
   return (
     (plain * price.input +
       read * (price.cacheRead ?? price.input) +
-      write * (price.cacheWrite ?? price.input) +
+      (write - longWrite) * (price.cacheWrite ?? price.input) +
+      longWrite * price.input * 2 +
       u.outputTokens * price.output) /
     per
   );

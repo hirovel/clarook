@@ -320,6 +320,13 @@ describe("Responses input 翻译", () => {
       [],
     ) as Record<string, unknown>;
     expect(none.reasoning).toBeUndefined();
+    // 保留档位:缺省不发字段,long 发 24h;摘要请求不带主动缓存策略。
+    expect(none).not.toHaveProperty("prompt_cache_retention");
+    const long = openaiResponses({ apiKey: "k", model: "m", cacheRetention: "long" });
+    expect(long.wire?.({ messages: [] }, [])).toMatchObject({ prompt_cache_retention: "24h" });
+    expect(long.wire?.({ messages: [] }, [], { purpose: "summary" })).not.toHaveProperty(
+      "prompt_cache_retention",
+    );
   });
 });
 
@@ -618,6 +625,7 @@ describe("Responses 独立原生压缩", () => {
     let notFoundOnce = false;
     let limitOnce = false;
     let hold = false;
+    let dropMidStream = false;
     let rejectHandshake = false;
     let handshakes = 0;
     let httpRequests = 0;
@@ -672,6 +680,12 @@ describe("Responses 独立原生压缩", () => {
           return;
         }
         const events = answer(creates.length);
+        if (dropMidStream) {
+          dropMidStream = false;
+          for (const event of events.slice(0, 2)) socket.send(event);
+          socket.close();
+          return;
+        }
         // hold:只发前两个事件,留着等取消。
         for (const event of hold ? events.slice(0, 2) : events) socket.send(event);
       },
@@ -809,6 +823,62 @@ describe("Responses 独立原生压缩", () => {
       } finally {
         log.recording?.dispose();
       }
+
+      // 换了模型:同一适配器里请求被改写到另一个模型,或换成另一个适配器,都不接上一次响应,发完整输入。
+      const chain = [system, user("m1")];
+      await cached.complete({ messages: chain }, []);
+      const extended = [...chain, said(`A${creates.length}`), user("m2")];
+      await cached.complete({ messages: extended }, [], {
+        rewrite: ({ body }) => ({ body: { ...(body as object), model: "gpt-other" } }),
+      });
+      expect(creates.at(-1)).toMatchObject({ model: "gpt-other" });
+      expect(creates.at(-1)).not.toHaveProperty("previous_response_id");
+      expect(creates.at(-1)?.input).toHaveLength(3);
+      const switched = openaiResponses({
+        baseUrl: server.url,
+        apiKey: "fixture-key",
+        model: "gpt-switched",
+        transport: "websocket-cached",
+      });
+      const connectionsBefore = server.connections.length;
+      await switched.complete(
+        { messages: [...extended, said(`A${creates.length}`), user("m3")] },
+        [],
+      );
+      expect(server.connections.length).toBe(connectionsBefore + 1);
+      expect(creates.at(-1)).toMatchObject({ model: "gpt-switched" });
+      expect(creates.at(-1)).not.toHaveProperty("previous_response_id");
+      expect(creates.at(-1)?.input).toHaveLength(5);
+
+      // 开始应答之后断线:auto 不换 SSE 重来,也不重试;已显示的文字只有一份,错误照流中断上报。
+      const steady = openaiResponses({
+        baseUrl: server.url,
+        apiKey: "k",
+        model: "gpt-fixture",
+        transport: "auto",
+      });
+      const sentBefore = creates.length;
+      const shown: string[] = [];
+      dropMidStream = true;
+      await expect(
+        steady.complete({ messages: [system, user("drop")] }, [], {
+          onStream: (update) => {
+            if (update.type === "text/delta") shown.push(update.delta);
+          },
+        }),
+      ).rejects.toMatchObject({
+        retryable: false,
+        message: expect.stringContaining("WebSocket closed"),
+      });
+      expect(creates).toHaveLength(sentBefore + 1);
+      expect(shown).toEqual([`A${sentBefore + 1}`]);
+      expect(httpRequests).toBe(0);
+      // 传输没有被降级:下一次仍走 WebSocket,新连接、完整输入。
+      const reopened = server.connections.length;
+      await steady.complete({ messages: [system, user("drop"), user("after")] }, []);
+      expect(httpRequests).toBe(0);
+      expect(server.connections.length).toBe(reopened + 1);
+      expect(creates.at(-1)).not.toHaveProperty("previous_response_id");
 
       // 握手被拒:显式 websocket 报可重试的错误;auto 改走 SSE,之后不再尝试握手。
       rejectHandshake = true;

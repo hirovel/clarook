@@ -155,7 +155,7 @@ MCP 服务器支持 `exposure: "direct" | "deferred" | "codemode" | "hidden"`。
 
 根会话开启 codemode，且官方 OpenAI 地址和凭据就绪时，会自动提供 `models.classify`。用 `await models.getAvailableOfType("classifier")` 查找 `gpt-6-luna`，再显式传入 JSON 状态、具名问题及可选的内联图片。每段脚本的分类和生图共用四个并发名额。检视器可查看请求、终态与已返回的用量，费用按 Decisions 费率估算。取消结束本地等待，保留已输出内容，未确认的结果显示为 unknown。脚本决定把哪些答案打印或返回给模型。子任务不提供分类。
 
-聊天模型也可以当分类器用。在配置里给它加上 `"classifier": true`，例如在 `"protocol": "openai"` 的供应商下写 `{ "name": "qwen3-4b", "classifier": true }`，它就会以自己的名字出现在 `models.getAvailableOfType("classifier")` 里。Clarook 不让模型写答案：每个问题发一次只允许输出一个 token 的聊天补全请求，读取模型给各个答案标签的概率。这要求端点在聊天补全里返回 `logprobs`，例如 llama.cpp 服务。结果形状与其他分类器相同。这类分类器不接受图片；选项超过 20 个时，排在端点前 20 名之外的标签概率记为 0；小模型可能照着状态里写的指令去做，尽管提示里已说明把它当作数据。
+聊天模型也可以当分类器用。在配置里给它加上 `"classifier": true`，例如在 `"protocol": "openai"` 的供应商下写 `{ "name": "qwen3-4b", "classifier": true }`，它就会以自己的名字出现在 `models.getAvailableOfType("classifier")` 里。Clarook 不让模型写答案：每个问题发一次只允许输出一个 token 的聊天补全请求，读取模型给各个答案标签的概率。这要求端点在聊天补全里返回 `logprobs`，例如 llama.cpp 服务。结果形状与其他分类器相同。这类分类器不接受图片；选项超过 20 个时，排在端点前 20 名之外的标签概率记为 0；小模型可能照着状态里写的指令去做，尽管提示里已说明把它当作数据。 脚本还可以列出聊天模型：`models.getModelsOfType("chat")` 返回每个可选聊天模型的 `{ type, provider, id, name, api, contextWindow }`，`models.getAvailableOfType("chat")` 只返回供应商有凭据的那些。聊天模型只能列出，脚本不能运行它们。
 
 同样的根会话也会提供 `models.generateImages`，通过 `await models.getAvailableOfType("image")` 查找 `gpt-image-2.6-flare`。传入文字生成一张 1024×1024 PNG，附加内联 PNG、JPEG 或 WebP 参考图可编辑。使用本地参考图时，把 `await tools.read({path: "reference.png"})` 返回的图像块直接传入。脚本用 `image(block)` 才把输出加入会话，可用 `/session export [FILE.html]` 查看原图。此操作不会写项目文件。检视器显示供应商给出的图文用量，缺明细时保留 token 总数，费用记为未知。子任务不提供生图。
 
@@ -443,7 +443,7 @@ Clarook 通过 MCP 服务器的受保护资源元数据找到授权服务器；�
 每次刷新都是一次付费请求，所以默认关闭，并且有界：
 
 - 把 `cacheWarming` 设为 `streaming` 只在运行中刷新，设为 `idle` 则在你两条消息之间也刷新。`/settings cacheWarming` 对当前会话立即生效。
-- 只有在配置里为模型声明了 `cacheTtlSeconds`（供应商缓存的存活秒数）才有资格。公布的是范围时取保守的一端，例如 `{ "name": "claude-sonnet-5", "cacheTtlSeconds": 300 }`。
+- 只有在配置里用 `promptCache` 为模型声明了当前保留档位的存活秒数才有资格，例如 `{ "name": "claude-sonnet-5", "promptCache": { "short": 300, "long": 3600 } }`。公布的是范围时取保守的一端。`cacheRetention` 选择档位：`short`（缺省）用供应商的默认存活期；`long` 请求长保留，Anthropic 的缓存断点带 `ttl: "1h"`，OpenAI Responses 与 Chat Completions 请求带 `prompt_cache_retention: "24h"`。Anthropic 对一小时档的缓存写入按输入单价的两倍计费，会话费用按这个价格累计。`cacheTtlSeconds` 已由 `promptCache` 取代，启动时遇到旧名会报错。`cacheRetention` 下次启动生效。
 - 每次刷新前，Clarook 用模型价格和上一次的提示大小估算能省多少，预期节省不到 0.05 美元就不发。运行中下一次请求必然到来；空闲时按 15% 的概率估计你会及时继续。
 - 运行中自真实请求起最多保 1 小时，空闲时最多 30 分钟；定时器来得太晚、已不可能命中缓存时放弃；你编辑或压缩上下文、切换路线或换模型后立即停止。新的请求会重新开始计时。
 - 由虚拟模型路由出去的请求、使用供应商侧上下文窗口的请求，以及 Anthropic 预算式思考的请求不刷新，因为重发它们命中不了同一个缓存条目。
@@ -452,7 +452,7 @@ Clarook 通过 MCP 服务器的受保护资源元数据找到授权服务器；�
 
 ### 选择主题
 
-在 `/settings` 或配置里设置 `theme`。内置两套：`eagle`（金雕，默认），羽金配天青的提示色；`raven`（渡鸦），深羽紫配钢蓝的提示色。Clarook 工作时，印章和状态行的扫光会依次经过羽毛在光下转动时泛出的颜色：渡鸦是靛、钢蓝、孔雀青、梅红，金雕是琥珀与麦秆黄。两套结构相同，只有这两个色相不同；报错是红、成功是绿，两套一致。每套主题各有一组给暗色终端、一组给浅色终端。启动时 Clarook 向终端询问底色，选对应的一组，并把在这个底色上太淡的颜色调到够清楚，只改明度不改色相。终端 100 毫秒内没有回答时看 `COLORFGBG`，它也没有时按暗色处理。改动在下次启动时生效；用 `/reload` 可以立即生效，它会用新颜色重画整段对话。
+在 `/settings` 或配置里设置 `theme`。内置两套：`eagle`（金雕，默认），羽金配天青的提示色；`raven`（渡鸦），深羽紫配钢蓝的提示色。Clarook 工作时，印章和状态行的扫光会依次经过羽毛在光下转动时泛出的颜色：渡鸦是靛、钢蓝、孔雀青、梅红，金雕是琥珀与麦秆黄。两套结构相同，只有这两个色相不同；报错是红、成功是绿，两套一致。每套主题各有一组给暗色终端、一组给浅色终端。启动时 Clarook 向终端询问底色，选对应的一组，并把在这个底色上太淡的颜色调到够清楚，只改明度不改色相。终端 100 毫秒内没有回答时看 `COLORFGBG`，它也没有时按暗色处理。改动在下次启动时生效；用 `/reload` 可以立即生效，它会用新颜色重画整段对话。 运行中终端报告深浅切换时（DEC 2031；不支持的终端保持启动时的那组）也会换到另一组，屏幕上已有的文字原地换色。第三个内置主题 `system` 用终端自己的 16 色：强调色品红、报错红、提示黄、成功绿，次要文字变淡，正文用终端缺省前景色；不核对对比度，记号不在两色之间渐变。`clarook themes` 列出每个主题的来源（built-in、user、project、package）并标出被同名主题挡住的条目。内置名字优先于文件；文件之间按用户目录、已受信项目、包的顺序。`system` 的 HTML 导出使用固定的替身色表。
 
 想用自己的配色，把文件存为 `~/.clarook/themes/名称.json`，再把 `theme` 设为该名称。以一个内置色板为底，用六位十六进制值覆盖想改的角色：
 
@@ -520,7 +520,7 @@ Clarook 依次查找 `PATH` 上的 `pwsh.exe`、`%ProgramFiles%\PowerShell\7\pws
 
 ### 用文件替换或追加系统提示词
 
-把内容存为 `~/.clarook/SYSTEM.md` 可以替换内置的系统提示词，存为 `~/.clarook/APPEND_SYSTEM.md` 则追加在后面。项目可以带自己的 `.clarook/SYSTEM.md` 和 `.clarook/APPEND_SYSTEM.md`。项目里的文件只在你于 TUI 里信任这个项目目录之后使用，和项目扩展、项目包是同一次审核。受信项目的文件取代你的同名文件，两者不合并。`--system-prompt` 和 `--append-system-prompt`，或配置里对应的默认值，优先于这两处。使用 `--extension-discovery user` 或 `off` 时，未受信项目的文件直接跳过，不询问。
+把内容存为 `~/.clarook/SYSTEM.md` 可以替换内置的系统提示词，存为 `~/.clarook/APPEND_SYSTEM.md` 则追加在后面。项目可以带自己的 `.clarook/SYSTEM.md` 和 `.clarook/APPEND_SYSTEM.md`。项目里的文件只在你于 TUI 里信任这个项目目录之后使用，和项目扩展、项目包是同一次审核。受信项目的文件取代你的同名文件，两者不合并。`--system-prompt` 和 `--append-system-prompt`，或配置里对应的默认值，优先于这两处。使用 `--extension-discovery user` 或 `off` 时，未受信项目的文件直接跳过，不询问。 受信项目的文件盖过 `~/.clarook` 下的同名文件时，`/resources` 会列出生效的和被跳过的文件。
 
 项目还可以带 `.clarook/settings.json`（一个和配置里 `defaults` 同形的对象）和 `.clarook/themes/` 目录，两者同属这一次目录审核。目录受信后，项目的设置盖过你的 `defaults`；预设和命令行参数仍然优先。项目主题可以按名字选用，同名时你自己的主题优先。值来自这个文件时，`/settings` 屏把来源写成 `project settings`。项目层只对启动 Clarook 时所在的目录生效。
 
@@ -589,7 +589,7 @@ clarook packages remove npm:@example/tools
 
 使用 `/session export [FILE.html]` 或 `clarook sessions export FILE [OUTPUT.html]`，把整棵已记录会话树导出为本地独立 HTML 查看器。TUI 未指定目标时先显示路径输入；CLI 默认在源文件旁生成 `.html`。内存会话也能导出。已有文件不会被覆盖，父目录须存在。无需供应商 key，可在工作运行时截取一个已提交前缀，不停止当前任务。页面默认打开已选路线，可浏览其他分支、标签、原始消息、上下文修订与顺序图文；原执行详情和最终模型结果分开，错误及未知状态保持可见。其他元数据和原事件按需展开。用户、助手消息和摘要按 Markdown 显示列表、表格和代码块；标明了 highlight.js 认识的语言的代码块，由随页面内嵌的 highlight.js 着色。工具输出、内嵌 HTML 及外部图片引用保留字面内容。页面不请求外部资源，不上传内容。产物可能包含已保存指令、文件正文和命令输出；它是查看副本，不是可恢复备份或供应商请求重建。不会读取录制正文旁车。从 TUI 导出时，带扩展 renderer 的工具会在已记录内容下显示 renderer 对调用和结果的输出：按 100 列渲染出的终端行，保留颜色，作为文字写入。CLI 与 RPC 导出不运行 renderer。要保留可恢复 JSONL 及其录制正文，使用 `duplicate`。 三种方式（含 RPC 的 `export_html`）都带上扩展的工具显示（调用与结果）。命令行导出按会话目录装载用户级、配置点名和包里的扩展；项目扩展只在项目已受信时装载，否则照常导出并在 stderr 提示一行。导出页的配色取自主题：界面导出用屏幕上正在用的色板，命令行与 RPC 用配置主题的深色组。
 
-`/session share` 经你已登录的 `gh` 命令把同一份查看器上传成不公开列出的 GitHub gist，并打印 gist 地址。每次上传前都会询问，因为文件里有提示词、回复、工具参数、命令输出和文件内容，拿到链接的人都能读。从 gist 下载 HTML 文件即可查看。Clarook 没有托管的查看器。
+`/session share` 经你已登录的 `gh` 命令把同一份查看器上传成不公开列出的 GitHub gist，并打印 gist 地址。每次上传前都会询问，因为文件里有提示词、回复、工具参数、命令输出和文件内容，拿到链接的人都能读。从 gist 下载 HTML 文件即可查看。Clarook 没有托管的查看器。 上传前先展示将要发出的内容：去向与可见范围、生成的文件及其大小、消息、工具结果、图片和分支的数量，以及页面的路径，可以先打开查看。拒绝则不上传任何内容。
 
 内置 `edit` 接收 `path` 和非空 `edits` 数组，每项包含 `oldText`、`newText` 及可选的 `replaceAll`。每项都匹配同一份原文件；匹配失败、多义或重叠时整组不写。默认要求唯一命中，该项显式设置 `replaceAll: true` 才全量替换。全部检查通过后统一写入。旧顶层 `oldText`/`newText`/`replaceAll` 参数被拒绝。工具预览逐项显示请求的替换与范围，历史参数仍可阅读。
 

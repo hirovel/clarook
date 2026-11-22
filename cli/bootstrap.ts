@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   addModel,
+  type CacheRetention,
   clarookHome,
   createProvider,
   DEFAULT_CONFIG_PATH,
@@ -47,7 +48,7 @@ import {
   type Registry,
   resolveCapabilities,
 } from "./registry.js";
-import type { ResourceDiscovery } from "./resource-discovery.js";
+import type { ResourceDiagnostic, ResourceDiscovery } from "./resource-discovery.js";
 import { openSession, SESSIONS_DIR } from "./sessions.js";
 import { applyToolPrompts } from "./tool-prompts.js";
 import { createBashTool, createPowerShellTool, powerShellAvailable } from "./tools/bash.js";
@@ -79,7 +80,12 @@ export type Bootstrap = {
   configCreated: boolean;
   /** 允许模型目录联网刷新并在后台开始一次;offline 时宿主不调用。 */
   refreshCatalog(): void;
-  choose(name?: string, providers?: Record<string, ProviderConfig>): ModelChoice;
+  /** cacheRetention 是本次启动解析出的保留档位;不给就是 short。 */
+  choose(
+    name?: string,
+    providers?: Record<string, ProviderConfig>,
+    options?: { cacheRetention?: CacheRetention },
+  ): ModelChoice;
   /** 同 choose,但缺 key 时返回占位选择(unavailable 带原因)而不是抛错。 */
   chooseOrNone(name?: string, providers?: Record<string, ProviderConfig>): ModelChoice;
   settings: ModelSettings;
@@ -110,7 +116,11 @@ export function bootstrap(): Bootstrap {
   const loaded = loadConfig();
   let config = loaded.config;
   // 能力数据:模型对象里明写的 > models.dev > 供应商级配置 > 假设;出处随选择一起带到界面。
-  const choose = (name?: string, providers?: Record<string, ProviderConfig>): ModelChoice => {
+  const choose = (
+    name?: string,
+    providers?: Record<string, ProviderConfig>,
+    options?: { cacheRetention?: CacheRetention },
+  ): ModelChoice => {
     const r = resolveModel(providers ? { ...config, providers } : config, name);
     const caps = resolveCapabilities(r.providerName, r.provider, r.model, registryNow);
     const apiKey = resolveApiKey(r.providerName, r.provider);
@@ -120,6 +130,7 @@ export function bootstrap(): Bootstrap {
       ...(caps.maxTokens !== undefined && { maxTokens: caps.maxTokens }),
       ...(caps.effortLevels && { effortLevels: caps.effortLevels }),
       ...(caps.price && { price: caps.price }),
+      ...(options?.cacheRetention && { cacheRetention: options.cacheRetention }),
     };
     return {
       provider: createProvider(resolved, apiKey),
@@ -132,9 +143,13 @@ export function bootstrap(): Bootstrap {
     };
   };
   /** 没有 key 也要进界面:拿不到 provider 时返回占位,界面据此打开登录对话框。 */
-  const chooseOrNone = (name?: string, providers?: Record<string, ProviderConfig>): ModelChoice => {
+  const chooseOrNone = (
+    name?: string,
+    providers?: Record<string, ProviderConfig>,
+    options?: { cacheRetention?: CacheRetention },
+  ): ModelChoice => {
     try {
-      return choose(name, providers);
+      return choose(name, providers, options);
     } catch (err) {
       const message = (err as Error).message;
       if (!/no API key/.test(message)) throw err;
@@ -354,6 +369,47 @@ type PromptArgs = Pick<
   | "skillsSources"
 >;
 
+/** 没有明确指定时按约定文件:已受信项目的 .clarook 在前,用户目录在后;同名不合并,被盖过的那份不读。 */
+function conventionalSystemFile(
+  name: string,
+  cwd: string,
+  home = clarookHome(),
+): { path?: string; shadowed?: string } {
+  const project = join(cwd, ".clarook", name);
+  const user = join(home, name);
+  if (existsSync(project) && projectDirectoryTrusted(cwd))
+    return { path: project, ...(existsSync(user) && { shadowed: user }) };
+  return existsSync(user) ? { path: user } : {};
+}
+
+/**
+ * 用户目录的约定文件被项目同名文件盖过时的说明:那份文件整段不进提示词,不说出来用户无从得知。
+ * 命令行或配置点名了文件时约定文件不参与,也就没有谁盖过谁。
+ */
+export function systemFileDiagnostics(
+  args: Pick<PromptArgs, "systemPromptFile" | "appendSystemPromptFile">,
+  cwd: string,
+  home?: string,
+): ResourceDiagnostic[] {
+  const names = [
+    ...(args.systemPromptFile ? [] : [SYSTEM_FILE]),
+    ...(args.appendSystemPromptFile ? [] : [APPEND_SYSTEM_FILE]),
+  ];
+  return names.flatMap((name) => {
+    const { path, shadowed } = conventionalSystemFile(name, cwd, home);
+    return path && shadowed
+      ? [
+          {
+            kind: "system" as const,
+            path: shadowed,
+            message: `${shadowed} is not used: the project's ${path} replaces it.`,
+            collision: { name, winnerPath: path, loserPath: shadowed },
+          },
+        ]
+      : [];
+  });
+}
+
 export function systemPromptFor(
   args: PromptArgs,
   cwd = process.cwd(),
@@ -366,13 +422,7 @@ export function systemPromptFor(
   skillDiscovery: ResourceDiscovery<Skill>;
 } {
   const read = (p: string | undefined) => (p ? readFileSync(resolve(cwd, p), "utf8") : undefined);
-  // 没有明确指定时按约定文件:已受信项目的 .clarook 在前,用户目录在后;同名不合并。
-  const conventional = (name: string): string | undefined => {
-    const project = join(cwd, ".clarook", name);
-    if (existsSync(project) && projectDirectoryTrusted(cwd)) return project;
-    const user = join(sources.home ?? clarookHome(), name);
-    return existsSync(user) ? user : undefined;
-  };
+  const conventional = (name: string) => conventionalSystemFile(name, cwd, sources.home).path;
   const replace = read(args.systemPromptFile ?? conventional(SYSTEM_FILE));
   const append = read(args.appendSystemPromptFile ?? conventional(APPEND_SYSTEM_FILE));
   const skillDiscovery =
@@ -469,12 +519,14 @@ export function beginSession(
   return { ...s, ...initializeSession(s, args, choice, cwd) };
 }
 
-/** 缓存保活要的两件事:存活期与思考方式。 */
+/** 缓存保活要的两件事:当前保留档位的存活期与思考方式。模型没给这一档的存活期就没有资格。 */
 export function modelCacheFacts(
   resolved: Resolved,
+  retention: CacheRetention = "short",
 ): NonNullable<ReturnType<NonNullable<ModelSettings["cacheFor"]>>> {
+  const ttlSeconds = resolved.promptCache?.[retention];
   return {
-    ...(resolved.cacheTtlSeconds !== undefined && { ttlSeconds: resolved.cacheTtlSeconds }),
+    ...(ttlSeconds !== undefined && { ttlSeconds }),
     ...(resolved.thinkingMode && { thinkingMode: resolved.thinkingMode }),
   };
 }

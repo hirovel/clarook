@@ -3,6 +3,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { CodemodeModel } from "../src/codemode-models.js";
 import {
+  type CacheRetention,
   createProvider,
   findApiKey,
   type ModelConfig,
@@ -138,6 +139,8 @@ export class ProviderRegistry {
   constructor(
     private readonly boot: Bootstrap,
     private readonly onChanged?: (name: string) => void,
+    /** 本次启动的缓存保留档位:选模型时交给适配器,保活按它取模型的存活期。 */
+    private readonly cacheRetention?: CacheRetention,
   ) {
     // 同一套 defaults/preset 写入仅注入作用域模型验证,避免把临时定义混入配置。
     this.settings = {
@@ -168,6 +171,7 @@ export class ProviderRegistry {
               { ...this.boot.config, providers: this.configProviders() },
               `${providerName}/${model}`,
             ),
+            this.cacheRetention,
           );
         } catch {
           return undefined;
@@ -439,7 +443,9 @@ export class ProviderRegistry {
         `Provider "${keep.providerName}" is no longer registered. Select an available provider.`,
       );
     }
-    if (!this.registrations.size && !this.virtuals.size && !keep) return this.boot.choose(name);
+    const retention = this.cacheRetention && { cacheRetention: this.cacheRetention };
+    if (!this.registrations.size && !this.virtuals.size && !keep)
+      return this.boot.choose(name, undefined, retention);
     const { providerName, model, definition } = this.resolve(requested);
     const choice = native(definition)
       ? {
@@ -452,7 +458,7 @@ export class ProviderRegistry {
               : resolveApiKey(providerName, definition),
           ),
         }
-      : this.boot.choose(`${providerName}/${model}`, this.configProviders());
+      : this.boot.choose(`${providerName}/${model}`, this.configProviders(), retention);
     // 被移出目录的旧选择继续使用当前适配器,不偷换窗口/价格等已选元数据。
     if (keep && !modelNames(definition).includes(model)) {
       const { unavailable: _unavailable, ...metadata } = keep;
@@ -621,53 +627,86 @@ export class ProviderRegistry {
 
   codemodeModels(provider?: string): CodemodeModel[] {
     this.assertActive();
-    return Object.entries(this.configProviders()).flatMap(([name, config]): CodemodeModel[] => {
-      if (provider !== undefined && name !== provider) return [];
-      // 标了 classifier 的聊天模型:读它对各标签的下一个 token 概率。
-      const chat =
-        config.protocol === "openai"
-          ? (config.models ?? []).flatMap((model): CodemodeModel[] => {
-              if (typeof model === "string" || !model.classifier) return [];
-              const key = findApiKey(name, config)?.key;
-              if (!key && config.requiresApiKey !== false) return [];
-              return [
-                {
-                  type: "classifier",
-                  provider: name,
-                  id: model.name,
-                  api: "chat-classify",
-                  prepare: chatClassifier({
-                    baseUrl: config.baseUrl,
-                    apiKey: key ?? "",
-                    model: model.name,
-                    ...(config.extraHeaders && { extraHeaders: config.extraHeaders }),
-                  }),
-                },
-              ];
-            })
-          : [];
-      // 决策模型:原生端点一次答完全部问题。
-      const decisions = (config.decisionModels ?? []).map(
-        (id): CodemodeModel => ({
-          type: "classifier",
-          provider: name,
-          id,
-          api: "system-one",
-          prepare: systemOneClassifier({
-            baseUrl: config.baseUrl,
-            apiKey: findApiKey(name, config)?.key ?? "",
-            model: id,
-            ...(config.extraHeaders && { extraHeaders: config.extraHeaders }),
+    const operations = Object.entries(this.configProviders()).flatMap(
+      ([name, config]): CodemodeModel[] => {
+        if (provider !== undefined && name !== provider) return [];
+        // 标了 classifier 的聊天模型:读它对各标签的下一个 token 概率。
+        const chat =
+          config.protocol === "openai"
+            ? (config.models ?? []).flatMap((model): CodemodeModel[] => {
+                if (typeof model === "string" || !model.classifier) return [];
+                const key = findApiKey(name, config)?.key;
+                if (!key && config.requiresApiKey !== false) return [];
+                return [
+                  {
+                    type: "classifier",
+                    provider: name,
+                    id: model.name,
+                    api: "chat-classify",
+                    prepare: chatClassifier({
+                      baseUrl: config.baseUrl,
+                      apiKey: key ?? "",
+                      model: model.name,
+                      ...(config.extraHeaders && { extraHeaders: config.extraHeaders }),
+                    }),
+                  },
+                ];
+              })
+            : [];
+        // 决策模型:原生端点一次答完全部问题。
+        const decisions = (config.decisionModels ?? []).map(
+          (id): CodemodeModel => ({
+            type: "classifier",
+            provider: name,
+            id,
+            api: "system-one",
+            prepare: systemOneClassifier({
+              baseUrl: config.baseUrl,
+              apiKey: findApiKey(name, config)?.key ?? "",
+              model: id,
+              ...(config.extraHeaders && { extraHeaders: config.extraHeaders }),
+            }),
           }),
-        }),
-      );
-      // 同名时原生端点在前:精确查找取到的是它。
-      const nativeIds = new Set(decisions.map(({ id }) => id));
-      return [
-        ...decisions,
-        ...chat.filter(({ id }) => !nativeIds.has(id)),
-        ...this.openAIOperations(name, config),
-      ];
+        );
+        // 同名时原生端点在前:精确查找取到的是它。
+        const nativeIds = new Set(decisions.map(({ id }) => id));
+        return [
+          ...decisions,
+          ...chat.filter(({ id }) => !nativeIds.has(id)),
+          ...this.openAIOperations(name, config),
+        ];
+      },
+    );
+    return [...operations, ...this.chatModels(provider)];
+  }
+
+  /** 会话能选的聊天模型,只列不跑:配置、扩展注册与虚拟模型同一张表。 */
+  private chatModels(provider?: string): CodemodeModel[] {
+    return this.summaries().flatMap((summary): CodemodeModel[] => {
+      if (provider !== undefined && summary.name !== provider) return [];
+      const definition = this.hasProvider(summary.name) ? this.definition(summary.name) : undefined;
+      // 虚拟模型的凭据在路由目标上,这里按可用列。
+      const available =
+        !definition ||
+        definition.requiresApiKey === false ||
+        findApiKey(summary.name, definition) !== undefined;
+      return summary.models.map((id) => {
+        let contextWindow: number | undefined;
+        try {
+          contextWindow = this.metadata(`${summary.name}/${id}`).contextWindow;
+        } catch {
+          // 元数据解析失败不影响列出。
+        }
+        return {
+          type: "chat",
+          provider: summary.name,
+          id,
+          name: id,
+          api: summary.protocol,
+          available,
+          ...(contextWindow && { contextWindow }),
+        };
+      });
     });
   }
 
@@ -720,7 +759,7 @@ export class ProviderRegistry {
 
   fork(onChanged?: (name: string) => void): ProviderRegistry {
     this.assertActive();
-    const fork = new ProviderRegistry(this.boot, onChanged);
+    const fork = new ProviderRegistry(this.boot, onChanged, this.cacheRetention);
     for (const [name, registration] of this.registrations)
       fork.registrations.set(name, {
         source: registration.source,

@@ -3,25 +3,26 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadConfig } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
-import { themeSources } from "./packages.js";
+import { labelledThemeSources } from "./packages.js";
 import {
   applyTheme,
-  BUILTIN_THEMES,
   queryTerminalBackground,
   resolveTheme,
   setTerminalLook,
   terminalLook,
-  themeNames,
+  themeCatalog,
 } from "./theme.js";
 import { specimenHtml, themeSpecimen } from "./theme-specimen.js";
 
 const USAGE = `Usage:
-  clarook themes                    list built-in and custom themes
+  clarook themes                    list themes with where each comes from; shadowed duplicates are marked
   clarook themes show [NAME]        print a specimen screen in this terminal; all themes when NAME is omitted
   clarook themes --html FILE [NAME] write the specimens as a self-contained web page
 
 A specimen shows a typical screen and every color role with its use.
-Custom themes are JSON files in ~/.clarook/themes, in a trusted project's .clarook/themes, or in packages.`;
+The system theme draws with your terminal's own 16 colors; in a web page it uses a fixed stand-in table.
+Custom themes are JSON files in ~/.clarook/themes, in a trusted project's .clarook/themes, or in packages.
+Built-in names win over files; among files the earlier source wins: user, project, then packages.`;
 
 const argv = process.argv.slice(2);
 try {
@@ -38,11 +39,25 @@ try {
     console.log(USAGE);
     process.exit(command === "--help" ? 0 : 2);
   }
-  const sources = themeSources(loadConfig().config.packages, undefined, process.cwd());
-  const names = [...BUILTIN_THEMES, ...themeNames(sources)];
+  const labelled = labelledThemeSources(loadConfig().config.packages, undefined, process.cwd());
+  const sources = labelled.map((source) => source.path);
+  const catalog = themeCatalog(labelled);
+  const names = catalog.filter((entry) => !entry.shadowedBy).map((entry) => entry.name);
   if (command === undefined) {
-    for (const entry of names)
-      console.log(BUILTIN_THEMES.includes(entry as never) ? `${entry}  built-in` : entry);
+    const nameWidth = Math.max(...catalog.map((entry) => entry.name.length));
+    for (const entry of catalog)
+      console.log(
+        [
+          entry.name.padEnd(nameWidth),
+          // 包的来源名可能很长,不拿它对齐。
+          entry.origin.padEnd("built-in".length),
+          entry.file,
+          entry.shadowedBy && `(shadowed by ${entry.shadowedBy})`,
+        ]
+          .filter(Boolean)
+          .join("  ")
+          .trimEnd(),
+      );
   } else if (html) {
     // 网页里每个主题给深浅两种终端各画一份;不按当前终端的底色调整,看到的是色板原值。
     const specimens = (name ? [name] : names).flatMap((entry) =>

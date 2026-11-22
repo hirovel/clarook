@@ -455,10 +455,18 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
   cacheWarming: {
     title: "Cache warming",
     effect:
-      "Before the provider's prompt cache entry expires, Clarook repeats the last request with a one-token output limit so the entry stays alive. Each refresh is a paid request; its usage is added to the session totals and shown in the transcript. It is sent only when the model declares cacheTtlSeconds and the expected saving is at least $0.05.",
+      "Before the provider's prompt cache entry expires, Clarook repeats the last request with a one-token output limit so the entry stays alive. Each refresh is a paid request; its usage is added to the session totals and shown in the transcript. It is sent only when the model declares a promptCache lifetime for the active cacheRetention tier and the expected saving is at least $0.05.",
     reason:
       "Off sends nothing. Streaming covers long tool calls inside a run, where the next request is certain. Idle also covers the time you spend reading or thinking, where only some sessions continue, so fewer refreshes pay off.",
     example: "streaming",
+  },
+  cacheRetention: {
+    title: "Cache retention",
+    effect:
+      "Short uses the provider's default prompt cache lifetime. Long asks for extended retention: Anthropic cache breakpoints carry ttl 1h, and OpenAI requests carry prompt_cache_retention 24h. Cache warming then times its refresh from the model's promptCache.long lifetime instead of promptCache.short.",
+    reason:
+      "Keep short for steady back-and-forth work. Choose long when pauses between requests often exceed a few minutes; Anthropic bills one-hour cache writes at twice the input price, so it pays off only when the entry is read again.",
+    example: "long",
   },
   offline: {
     title: "Offline",
@@ -510,9 +518,9 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
   theme: {
     title: "Theme",
     effect:
-      "Sets the accent colors of the terminal interface. Eagle is feather gold, raven is feather purple; both choose a dark or light set from your terminal's background and paint no backgrounds of their own. Any other name loads a JSON file from the themes folder in your Clarook home.",
+      "Sets the accent colors of the terminal interface. Eagle is feather gold, raven is feather purple; both choose a dark or light set from your terminal's background, switch sets when the terminal reports a light or dark change, and paint no backgrounds of their own. System draws with your terminal's own 16 colors instead: magenta accents, red errors, yellow notices, green success, faint secondary text. Any other name loads a JSON file from the themes folder in your Clarook home.",
     reason:
-      "The two built-in themes share one structure, so pick by taste. Write a custom file when you want other accent colors; body text stays in your terminal's own color unless the file sets it.",
+      "Eagle and raven share one structure, so pick by taste. Choose system when the terminal's color scheme should decide every color; its marks do not animate between shades. Write a custom file when you want other accent colors; body text stays in your terminal's own color unless the file sets it.",
     example: '{ "base": "raven", "colors": { "accent": "#8fb4ff" } }',
   },
   statusStyle: {

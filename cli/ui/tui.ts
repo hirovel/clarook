@@ -1,7 +1,11 @@
 // 渲染器的公共部分:组件树的根、焦点、叠层、输入分发、渲染调度、向终端提问。
 // 两种屏幕模式(全屏、行内)各自实现"把一帧画出去"。
 import { performance } from "node:perf_hooks";
-import { getCapabilities } from "./capabilities.js";
+import {
+  getCapabilities,
+  parseColorSchemeReport,
+  parseOsc11BackgroundColor,
+} from "./capabilities.js";
 import { type Component, Container, CURSOR_MARKER, type Focusable } from "./component.js";
 import { setCellSize } from "./image.js";
 import { isKeyRelease } from "./keys.js";
@@ -74,7 +78,16 @@ export interface TUI extends Component {
   requestRender(force?: boolean): void;
   addInputListener(listener: InputListener): () => void;
   removeInputListener(listener: InputListener): void;
+  /** 终端报告了自己的外观:深浅切换的通知,或对"底色是什么"的应答。 */
+  onTerminalLook(listener: TerminalLookListener): () => void;
+  /** 要不要终端在深浅切换时发通知(DEC 2031)。停止界面时一并关掉。 */
+  setColorSchemeNotifications(enabled: boolean): void;
 }
+
+export type TerminalLookReport =
+  | { scheme: "dark" | "light" }
+  | { background: { r: number; g: number; b: number } };
+export type TerminalLookListener = (report: TerminalLookReport) => void;
 
 const isFocusable = (component: Component | null): component is Component & Focusable =>
   component !== null && "focused" in component;
@@ -123,11 +136,16 @@ export interface PlacedOverlay {
 const MIN_FRAME_MS = 16;
 const ESC = "\x1b";
 const CELL_SIZE_REPLY = new RegExp(`^${ESC}\\[6;(\\d+);(\\d+)t$`);
+const SCHEME_NOTIFY_ON = `${ESC}[?2031h`;
+const SCHEME_NOTIFY_OFF = `${ESC}[?2031l`;
 
 export abstract class TuiBase extends Container implements TUI {
   abstract readonly mode: "regular" | "fullscreen";
   private focusedComponent: Component | null = null;
   private readonly listeners = new Set<InputListener>();
+  private readonly lookListeners = new Set<TerminalLookListener>();
+  private schemeNotifications = false;
+  private running = false;
   private renderWanted = false;
   private immediate = false;
   private timer: NodeJS.Timeout | undefined;
@@ -437,6 +455,8 @@ export abstract class TuiBase extends Container implements TUI {
       () => this.requestRender(),
     );
     this.terminal.hideCursor();
+    this.running = true;
+    if (this.schemeNotifications) this.terminal.write(SCHEME_NOTIFY_ON);
     // 图片按像素算占几格,要知道一格多大。
     if (getCapabilities().images) this.terminal.write(`${ESC}[16t`);
     this.requestRender();
@@ -445,6 +465,9 @@ export abstract class TuiBase extends Container implements TUI {
     this.stopped = true;
     clearTimeout(this.timer);
     this.timer = undefined;
+    // 通知模式留在终端里会让外层 shell 收到深浅报告,退出前关掉。
+    if (this.running && this.schemeNotifications) this.terminal.write(SCHEME_NOTIFY_OFF);
+    this.running = false;
     this.beforeStop(options);
     this.terminal.showCursor();
     this.terminal.stop();
@@ -507,7 +530,29 @@ export abstract class TuiBase extends Container implements TUI {
     this.listeners.delete(listener);
   }
 
+  onTerminalLook(listener: TerminalLookListener): () => void {
+    this.lookListeners.add(listener);
+    return () => {
+      this.lookListeners.delete(listener);
+    };
+  }
+  setColorSchemeNotifications(enabled: boolean): void {
+    if (this.schemeNotifications === enabled) return;
+    this.schemeNotifications = enabled;
+    if (this.running) this.terminal.write(enabled ? SCHEME_NOTIFY_ON : SCHEME_NOTIFY_OFF);
+  }
+
   private receive(input: string): void {
+    // 终端的外观报告不是按键:在输入监听与焦点组件之前拿走。
+    const scheme = parseColorSchemeReport(input);
+    const background = scheme ? undefined : parseOsc11BackgroundColor(input);
+    if (scheme || background) {
+      const report: TerminalLookReport = scheme
+        ? { scheme }
+        : { background: background as { r: number; g: number; b: number } };
+      for (const listener of this.lookListeners) listener(report);
+      return;
+    }
     let data = input;
     for (const listener of this.listeners) {
       const result = listener(data);

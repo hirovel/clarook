@@ -485,6 +485,8 @@ export type OpenAIResponsesOptions = {
   extraBody?: Record<string, unknown>;
   extraHeaders?: Record<string, string>;
   stallTimeoutMs?: number;
+  /** 提示缓存保留档位,缺省 short;long 发 prompt_cache_retention: "24h"。 */
+  cacheRetention?: "short" | "long";
   /**
    * sse:每次请求一条 HTTP 连接(缺省)。websocket:复用一条 WebSocket 连接,每次仍发完整输入。
    * websocket-cached:在同一条连接上用 previous_response_id 续接,只发新增的输入项。
@@ -523,6 +525,7 @@ export const OPENAI_RESPONSES_FIELDS: FieldTable = {
   protocol: "openai-responses",
   sends: [
     "model · stream: true · store: false(无状态:每次发全部历史,服务端不存)",
+    "prompt_cache_retention: 24h:cacheRetention 为 long 时才发",
     "instructions:投影里的 system 消息",
     "input[]:message{role: user, content} / message{role: assistant, content[{type: output_text, text}]}",
     "input[]:reasoning{id, summary, encrypted_content}(来自事件 opaque,只在同模型族时回传,放在该轮文本与调用之前)",
@@ -617,6 +620,8 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
       store: false,
       ...(Object.keys(reasoning).length > 0 && { reasoning }),
       ...(opts.maxTokens !== undefined && { max_output_tokens: opts.maxTokens }),
+      // 排在 extraBody 之前:配置里明写的保留策略优先。
+      ...(opts.cacheRetention === "long" && { prompt_cache_retention: "24h" }),
       ...opts.extraBody,
       ...(w.maxTokens !== undefined && { max_output_tokens: w.maxTokens }),
     };

@@ -39,12 +39,14 @@ import {
   resolveToolExposure,
 } from "../cli/mcp/config.js";
 import { McpConnections, mcpServerKey } from "../cli/mcp/connections.js";
+import { mcpLogout } from "../cli/mcp/login.js";
 import { discover, loginMcp, McpAuthStore, mcpBearer, parseChallenge } from "../cli/mcp/oauth.js";
 import { projectMcpReview, projectMcpTrusted, trustProjectMcp } from "../cli/mcp/trust.js";
 import { copySession } from "../cli/sessions.js";
 import { Agent } from "../src/agent.js";
 import { decide, subjectOf } from "../src/approval.js";
 import { renderToolOutputType } from "../src/codemode-declarations.js";
+import type { KernelConfig } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
 import { toolOutput } from "../src/exchange.js";
 import { priorFailures } from "../src/facts.js";
@@ -1615,6 +1617,8 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       wrongIssuer: false,
       open: 0,
       docs: 0,
+      needScope: false,
+      scopeRejected: 0,
     };
     // 握手与目录由协议逻辑回答;tools/call 仍是下面的固定结果。
     const protocol = createLogic({ era: "modern", tools: 1 });
@@ -1649,7 +1653,17 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
             );
           } else if (message.id === undefined) res.writeHead(202).end();
           else if (message.method !== "tools/call") send(200, protocol(message)[0]);
-          else
+          else if (state.needScope) {
+            // 令牌有效但权限不够:403 带 insufficient_scope 和服务器要的范围。
+            state.scopeRejected += 1;
+            send(
+              403,
+              { error: "insufficient_scope" },
+              {
+                "www-authenticate": `Bearer error="insufficient_scope", scope="tools.read tools.write", resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`,
+              },
+            );
+          } else
             send(200, {
               jsonrpc: "2.0",
               id: message.id,
@@ -1716,6 +1730,7 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
     );
     const call = async () => (await client.callTool("echo", {})).content;
     const sessionTools: Tool[] = [];
+    const sessionLog = new EventLog();
     const session = createMcpBridge(
       ["docs", "open"].map((name) => ({
         name,
@@ -1724,7 +1739,7 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
         source: "t",
       })),
       {
-        log: new EventLog(),
+        log: sessionLog,
         tools: sessionTools,
         authStore: store,
         createClient: (entry, options) =>
@@ -1805,6 +1820,29 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       expect(state.open).toBe(openRequests);
       const bridged = find(sessionTools, "mcp__docs__echo");
       expect(contentText((await bridged.execute({ text: "x" }, ctx)).content)).toBe("authorized");
+
+      // 服务器要更多权限:工具报出需要登录,请求只发一次,不拿刷新去换(刷新不会扩大范围);
+      // 服务器要的范围留给下一次登录。
+      state.needScope = true;
+      const scoped = await bridged.execute({ text: "x" }, ctx).then(
+        (result) => contentText(result.content),
+        (error: Error) => error.message,
+      );
+      expect(scoped).toContain(
+        "mcp docs: additional permission required. Run /mcp login docs in Clarook",
+      );
+      expect(state.scopeRejected).toBe(1);
+      await expect(call()).rejects.toThrow("additional permission required");
+      expect(state.scopeRejected).toBe(2);
+      expect(state.refreshes).toBe(0);
+      expect(parseChallenge(client.authChallenge).scope).toBe("tools.read tools.write");
+      state.needScope = false;
+      expect(await call()).toEqual([{ type: "text", text: "authorized" }]);
+
+      // 带令牌完成过调用的会话:事件里有这台服务器的记录,但没有访问令牌、刷新令牌和授权码。
+      const recorded = JSON.stringify(sessionLog.events);
+      expect(recorded).toContain("docs");
+      expect(recorded).not.toMatch(/at-1|rt-1|code-1/);
       await session.close();
 
       // 服务器不再认这个令牌:刷新一次后重发成功;同时到来的两次调用只刷新一次。
@@ -1879,6 +1917,27 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
             }),
         }),
       ).rejects.toThrow("token_endpoint must use HTTPS");
+      // 登出命令:删掉这台服务器的凭据并说明;没有凭据时照实说;配置里自带 Authorization 头的不归 OAuth 管。
+      const saved2 = store.get("docs", server);
+      if (!saved2) throw new Error("credentials missing");
+      const userStore = new McpAuthStore();
+      userStore.set("docs", saved2);
+      const config = {
+        mcp: {
+          servers: {
+            docs: { url: server },
+            pinned: { url: server, headers: { Authorization: "Bearer configured" } },
+          },
+        },
+      } as unknown as KernelConfig;
+      expect(mcpLogout("docs", config, dir)).toBe(
+        "Signed out of MCP server docs. Stored credentials were deleted.",
+      );
+      expect(userStore.get("docs", server)).toBeUndefined();
+      expect(mcpLogout("docs", config, dir)).toBe("MCP server docs has no stored credentials.");
+      expect(() => mcpLogout("pinned", config, dir)).toThrow(
+        "MCP server pinned has an Authorization header in its configuration; remove it to use OAuth.",
+      );
       expect(store.delete("docs", server)).toBe(true);
       expect(store.delete("docs", server)).toBe(false);
     } finally {

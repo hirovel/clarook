@@ -7,6 +7,11 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- The `system` theme (the terminal's own 16 colors), live switching between a theme's dark and light sets when the terminal reports a color-scheme change, and theme sources with shadowing marks in `clarook themes`.
+- Prompt cache retention tiers: `cacheRetention` (`short` | `long`) requests extended retention (Anthropic `ttl: "1h"`, OpenAI `prompt_cache_retention: "24h"`); one-hour Anthropic cache writes are priced at twice the input rate.
+- Scripts can list chat models with `models.getModelsOfType("chat")`.
+- `/session share` previews destination, size and content counts before uploading.
+- `/resources` reports a user `SYSTEM.md` or `APPEND_SYSTEM.md` shadowed by the project's.
 - Running tools can report partial results through `ctx.onUpdate`; `bash` and `powershell` stream their output tail, the TUI shows it live under the call, and extensions and RPC clients receive `tool/progress` stream updates. Nothing is added to the session or the model input.
 - Extension commands can seed and continue in a replaced session: `newSession({ setup, withSession })`, `switchSession(file, { withSession })` and `fork(position, { withSession })`, identical in the terminal and RPC hosts.
 - Images produced inside a sub-agent are drawn in the expanded sub-agent block on Kitty-protocol terminals.
@@ -37,7 +42,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - Chat models as classifiers: a model marked `"classifier": true` on an `openai` protocol provider is offered to scripts through `models.classify`, answered from next-token probabilities.
 - MCP OAuth: `/mcp login SERVER` and `clarook mcp login SERVER` sign in to HTTP MCP servers with discovery, dynamic client registration and PKCE; tokens are refreshed automatically and stored in `~/.clarook/mcp-auth.json`.
 - `openai-responses` providers accept `transport`: `websocket` reuses one connection, `websocket-cached` also sends only new input items by continuing from the previous response, and `auto` falls back to HTTP streaming. Default `sse`.
-- Cache warming: with `cacheWarming` set to `streaming` or `idle`, Clarook refreshes the provider prompt cache before it expires when the expected saving is at least $0.05. Off by default; needs `cacheTtlSeconds` on the model. Extensions can override decisions with `onCacheWarmingDecision`.
+- Cache warming: with `cacheWarming` set to `streaming` or `idle`, Clarook refreshes the provider prompt cache before it expires when the expected saving is at least $0.05. Off by default; needs a `promptCache` lifetime on the model. Extensions can override decisions with `onCacheWarmingDecision`.
 - `clarook update` updates Clarook itself to the latest stable release with a pinned version, or declared packages with `--packages`, a source, or `--all`; `selfUpdateCommand` in the config replaces the npm command for other package managers.
 - Inline images: tool-result and user-message images are drawn in the transcript on terminals with the Kitty or iTerm2 image protocol; `inlineImages` and `imageWidthCells` control it.
 - HTML export colors fenced code with an embedded copy of highlight.js, and TUI exports include each extension tool renderer's output for calls and results.
@@ -171,6 +176,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- Models declare cache lifetimes per tier with `promptCache: { short, long }`. This replaces `cacheTtlSeconds`, which is now rejected at startup.
+- A new session started through the project trust or MCP review dialog no longer begins with an empty system prompt and no recorded directory.
 - Exported pages follow the active theme instead of a fixed light palette; with the default theme the page is now dark.
 - Extensions: an `onContext` failure is recorded as an `ext/event` of kind `context-error`; `onUserShell` and `onProviderRequest` handlers lose to cancellation.
 - WebSocket transport: a reply that ends in an error frame is recorded as a complete capture.

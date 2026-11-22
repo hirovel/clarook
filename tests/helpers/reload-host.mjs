@@ -1,7 +1,7 @@
 // 独立Node进程跑真实宿主;Vite的import转换不能验证Node模块代号。
 
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -83,6 +83,8 @@ const config = {
     p: { protocol: "openai", baseUrl: "http://unused", apiKey: "fixture", models: ["m", "other"] },
   },
   sessionsDir: join(root, "sessions"),
+  // 目录已受信:项目设置层参与解析。
+  projectExtensionTrust: { [realpathSync(root)]: true },
   defaults: {
     prompt: { sections: ["skills"], skills: { mode: "auto", load: "read" } },
     extensions: [extension],
@@ -109,6 +111,9 @@ const config = {
       }
     : {}),
 };
+const projectSettingsFile = join(root, ".clarook", "settings.json");
+mkdirSync(dirname(projectSettingsFile), { recursive: true });
+writeFileSync(projectSettingsFile, JSON.stringify({ planReminder: 5 }));
 const configFile = process.env.CLAROOK_CONFIG;
 assert.ok(configFile);
 mkdirSync(dirname(configFile), { recursive: true });
@@ -245,6 +250,8 @@ try {
       "---\nname: new-proof\ndescription: New proof\n---\nNew skill instructions.\n",
     );
     writeFileSync(helper, 'export const version = "v2";\n');
+    assert.equal(host.app().setup().values.planReminder, 5);
+    writeFileSync(projectSettingsFile, JSON.stringify({ planReminder: 6 }));
     config.default = "p/other";
     config.defaults.effort = "low";
     config.defaults.maxSteps = 1;
@@ -299,6 +306,8 @@ try {
     assert.equal(host.app().setup().values.effort, "high");
     assert.equal(host.app().setup().values.maxSteps, 7);
     assert.equal(host.app().setup().values.execution, "parallel");
+    // 项目设置层在 reload 时重读:文件里的新值生效。
+    assert.equal(host.app().setup().values.planReminder, 6);
     assert.ok(host.app().agent.tools.some((tool) => tool.name === "read"));
     assert.ok(!host.app().agent.tools.some((tool) => tool.name === "write"));
     assert.ok(
@@ -386,6 +395,13 @@ try {
       builtinTheme("raven", "dark"),
       "reload must apply the configured theme",
     );
+    // 写坏的项目设置:reload 报出文件与原因,上一代的界面和取值继续生效。
+    const reloadedView = host.app();
+    writeFileSync(projectSettingsFile, "{ broken");
+    await host.app().command("/reload");
+    assert.equal(host.app(), reloadedView);
+    assert.ok(host.app().lines(200).join("\n").includes("settings.json is not valid JSON"));
+    assert.equal(host.app().setup().values.planReminder, 6);
     assert.equal(state.requests, 0);
     assert.equal(state.network, 0);
     await log.checkpoint();
@@ -404,6 +420,8 @@ try {
         newSkillAvailableWithoutSystemRewrite: true,
         mcpReused: true,
         keybindingsReloaded: true,
+        projectSettingsReloaded: true,
+        brokenProjectSettingsKeepPrevious: true,
         modelRequests: 0,
         networkRequests: 0,
       }),

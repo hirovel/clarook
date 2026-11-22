@@ -9,6 +9,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -21,6 +23,7 @@ import {
   loadExtensions,
 } from "../cli/extensions.js";
 import { applyKeybindings, resolveKeybindings } from "../cli/keybindings.js";
+import { LlamaClient } from "../cli/llama/client.js";
 import type { ModelSettings } from "../cli/model-settings.js";
 import { discoverSkills } from "../cli/prompt.js";
 import { SessionInputs } from "../cli/session-inputs.js";
@@ -1781,6 +1784,99 @@ describe("命令的分支", () => {
     expect(app.inspector.isOpen()).toBe(true);
     app.inspector.close();
     app.stop();
+  });
+
+  it("/llama 选单对着路由器加载与卸载,每次操作后的列表是路由器报告的状态", async () => {
+    const models = [
+      { id: "alpha", status: { value: "unloaded" } },
+      { id: "beta", status: { value: "loaded" } },
+    ];
+    const router = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => {
+        raw += chunk;
+      });
+      req.on("end", () => {
+        const path = new URL(req.url ?? "/", "http://x").pathname;
+        const target = models.find(({ id }) => id === (raw ? JSON.parse(raw).model : ""));
+        const known = ["/models", "/models/load", "/models/unload"].includes(path);
+        res.writeHead(known ? 200 : 404, { "content-type": "application/json" });
+        if (path === "/models" && req.method === "GET") {
+          // 加载在下一次查询时完成,选单必须靠轮询看到结果。
+          const snapshot = structuredClone(models);
+          for (const model of models)
+            if (model.status.value === "loading") model.status = { value: "loaded" };
+          return res.end(JSON.stringify({ data: snapshot }));
+        }
+        if (target) target.status = { value: path === "/models/load" ? "loading" : "unloaded" };
+        res.end(JSON.stringify({ success: true }));
+      });
+    });
+    await new Promise<void>((done) => router.listen(0, "127.0.0.1", done));
+    const origin = `http://127.0.0.1:${(router.address() as AddressInfo).port}`;
+    let synced = 0;
+    const { app } = bootB(scriptedB([]), {
+      settings: {
+        listModels: () => [],
+        switchModel: () => {
+          throw new Error("n/a");
+        },
+        setKey: () => {},
+        setDefault: () => {},
+        llama: {
+          routers: () => [{ name: "local", client: new LlamaClient(origin, undefined, 5) }],
+          sync: async () => {
+            synced += 1;
+            return [];
+          },
+        },
+      },
+    });
+    /** 选单里这个模型那一行;等到它满足条件为止。 */
+    const row = async (id: string, wanted: RegExp) => {
+      let line = "";
+      await vi.waitFor(() => {
+        const lines = app.dialogLines().map(stripAnsi);
+        expect(lines.join("\n")).toContain("pick a model");
+        line = lines.find((text) => text.includes(id)) ?? "";
+        expect(line).toMatch(wanted);
+      });
+      return line;
+    };
+    const pick = (digit: string) => {
+      app.dialogInput(digit);
+      app.dialogInput("\r");
+    };
+    try {
+      const closed = app.command("/llama");
+      await row("alpha", /unloaded/);
+      expect(await row("beta", /loaded/)).not.toContain("unloaded");
+
+      // 加载 alpha:beta 占着内存,先问;选择保留后加载,完成后列表里 alpha 是已加载。
+      pick("1");
+      await vi.waitFor(() =>
+        expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("Other models are loaded"),
+      );
+      pick("2");
+      expect(await row("alpha", /\bloaded/)).not.toContain("unloaded");
+      expect(doc(app)).toContain("alpha loaded");
+      expect(models.map(({ status }) => status.value)).toEqual(["loaded", "loaded"]);
+
+      // 卸载 beta:路由器收到请求,列表跟着变。
+      pick("2");
+      await row("beta", /unloaded/);
+      expect(doc(app)).toContain("beta unloaded");
+      expect(models.map(({ status }) => status.value)).toEqual(["loaded", "unloaded"]);
+
+      app.dialogInput("\x1b");
+      await closed;
+      expect(app.dialogLines()).toEqual([]);
+      // 会话的模型目录在每次列出和关闭时按路由器状态重建。
+      expect(synced).toBeGreaterThan(1);
+    } finally {
+      router.closeAllConnections();
+      await new Promise<void>((done) => router.close(() => done()));
+    }
   });
 
   it("没有 settings 时 /model 与 /model default 说明;/model list 供应商不支持;/mcp 无服务器;/inspect fields 无表", async () => {

@@ -10,7 +10,7 @@ import {
   resolvePackages,
   selectResources,
 } from "../cli/packages.js";
-import { resolveTheme, themeNames } from "../cli/theme.js";
+import { resolveTheme, themeCatalog } from "../cli/theme.js";
 import { clarookCli } from "./helpers/cli.js";
 import { testDirectory } from "./helpers/setup.js";
 
@@ -67,10 +67,28 @@ describe("packages", () => {
     // 包带来的主题排在用户目录之后:同名时用户的生效,没有同名时用包里的。
     const themeHome = join(dir, "theme-home");
     const sources = [join(themeHome, "themes"), join(conventional, "themes")];
-    expect(themeNames(sources)).toEqual(["paper"]);
+    const labelled = [
+      { path: sources[0] as string, label: "user" },
+      { path: sources[1] as string, label: "package tools" },
+    ];
+    const listed = (name: string) =>
+      themeCatalog(labelled)
+        .filter((entry) => entry.name === name)
+        .map((entry) => [entry.origin, entry.shadowedBy]);
+    expect(listed("paper")).toEqual([["package tools", undefined]]);
     expect(resolveTheme("paper", sources).brand).toEqual([0x1f, 0x5f, 0xa8]);
     write(join(themeHome, "themes", "paper.json"), JSON.stringify({ base: "eagle" }));
     expect(resolveTheme("paper", sources)).toEqual(resolveTheme("eagle", sources));
+    // 列表标出来源与被挡住的同名主题:用户的挡住包里的,内置名字挡住任何文件。
+    write(join(themeHome, "themes", "raven.json"), JSON.stringify({ base: "eagle" }));
+    expect(listed("paper")).toEqual([
+      ["user", undefined],
+      ["package tools", "user"],
+    ]);
+    expect(listed("raven")).toEqual([
+      ["built-in", undefined],
+      ["user", "built-in"],
+    ]);
 
     const explicit = join(dir, "explicit");
     write(

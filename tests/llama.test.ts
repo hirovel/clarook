@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { llamaCatalog } from "../cli/llama/catalog.js";
 import { LlamaClient, type LlamaModel } from "../cli/llama/client.js";
+import { runLlama } from "../cli/llama/manage.js";
 import { systemOneClassifier } from "../src/providers/system-one.js";
 import { clarookCli } from "./helpers/cli.js";
 import { testDirectory } from "./helpers/setup.js";
@@ -33,6 +34,8 @@ it("路由器:连接后目录跟随加载状态;加载、卸载、下载、搜�
   const find = (id: string) => models.find((model) => model.id === id);
   const chatModels: string[] = [];
   const systemOne: unknown[] = [];
+  const unloads: string[] = [];
+  let reloads = 0;
   server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (chunk) => {
@@ -47,10 +50,13 @@ it("路由器:连接后目录跟随加载状态;加载、卸载、下载、搜�
       const body = raw ? (JSON.parse(raw) as { model: string }) : { model: "" };
       if (url.pathname === "/models" && req.method === "GET") {
         // 加载与下载在下一次查询时完成,命令必须靠轮询看到结果。
+        if (url.searchParams.has("reload")) reloads += 1;
         const snapshot = structuredClone(models);
         for (const model of models) {
           if (model.status.value === "loading") model.status = { value: "loaded" };
-          if (model.status.value === "downloading") model.status = { value: "unloaded" };
+          // 名字带 slow 的下载一直不完成,留给取消。
+          if (model.status.value === "downloading" && !model.id.includes("slow"))
+            model.status = { value: "unloaded" };
         }
         return json({ data: snapshot });
       }
@@ -69,8 +75,11 @@ it("路由器:连接后目录跟随加载状态;加载、卸载、下载、搜�
         return json({ success: true });
       }
       if (url.pathname === "/models/unload") {
+        unloads.push(body.model);
         const model = find(body.model);
-        if (model) model.status = { value: "unloaded" };
+        // 下载中的条目被卸载请求停掉后不留在目录里。
+        if (model?.status.value === "downloading") models.splice(models.indexOf(model), 1);
+        else if (model) model.status = { value: "unloaded" };
         return json({ success: true });
       }
       if (url.pathname === "/models" && req.method === "POST") {
@@ -196,6 +205,25 @@ it("路由器:连接后目录跟随加载状态;加载、卸载、下载、搜�
   expect(downloaded.out).toContain("25%");
   expect(downloaded.out).toContain("owner/repo:Q4_K_M: downloaded");
   expect((await cli("llama", "download", "not a reference")).code).toBe(1);
+
+  // 下载中取消:结果是取消而不是完成;路由器收到对这个模型的卸载请求;不做完成后才有的目录重读。
+  const abort = new AbortController();
+  const reloadsBefore = reloads;
+  const cancelled = await runLlama(
+    new LlamaClient(origin, undefined, 5),
+    "download",
+    "owner/slow:Q8_0",
+    {
+      signal: abort.signal,
+      onProgress: (line) => {
+        if (line.includes("%")) abort.abort();
+      },
+    },
+  );
+  expect(cancelled).toBe(false);
+  expect(unloads.at(-1)).toBe("owner/slow:Q8_0");
+  expect(reloads).toBe(reloadsBefore);
+  expect((await cli("llama", "list")).out).not.toContain("owner/slow");
 
   // 目录规则:决策模型只作分类器;自动加载开着时未加载的聊天模型也可选。
   const current = await new LlamaClient(origin).list();

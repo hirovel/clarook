@@ -1,6 +1,7 @@
 // 主题样张:用真实的角色和记号画一屏有代表性的界面,再列出每个角色。
 // 终端里看(clarook themes show)和导出成网页(--html)是同一份内容,所以演示与实际一致。
-import { COLOR_ROLES, c, currentTheme, G, paintRgb, type Rgb, type ThemeColors } from "./theme.js";
+import { ANSI16 } from "./color.js";
+import { COLOR_ROLES, c, G, paintRole, type Rgb, type ThemeColors } from "./theme.js";
 
 const USES: Record<(typeof COLOR_ROLES)[number], string> = {
   text: "body text, names",
@@ -16,8 +17,7 @@ const USES: Record<(typeof COLOR_ROLES)[number], string> = {
 
 /** 一屏样张。颜色取当前色板,调用前先 applyTheme。 */
 export function themeSpecimen(name: string): string[] {
-  const theme = currentTheme();
-  const swatch = (role: (typeof COLOR_ROLES)[number]) => paintRgb(theme[role], "██████");
+  const swatch = (role: (typeof COLOR_ROLES)[number]) => paintRole(role, "██████");
   return [
     `${c.accent(G.seal)} ${c.bold(c.brand("clarook"))}  ${c.text("sonnet-5-5")}  ${c.subtle(`anthropic · 200k ctx · theme ${name}`)}`,
     "",
@@ -58,11 +58,15 @@ export function assumedBackground(theme: ThemeColors): Rgb {
 const ESC = String.fromCharCode(27);
 const SGR = new RegExp(`(${ESC}\\[[0-9;]*m)`);
 
-/** 把带 24 位颜色与粗体的终端行转成网页片段。只认本文件会产生的序列。 */
+/**
+ * 把带颜色与粗体的终端行转成网页片段。只认本文件会产生的序列。
+ * 终端色板的颜色(30–37)按 ANSI16 取值,变淡按半透明画:网页里没有终端可问。
+ */
 function ansiToHtml(line: string): string {
   let fg = "";
   let bg = "";
   let bold = false;
+  let faint = false;
   let out = "";
   const safe = (text: string) =>
     text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -70,7 +74,12 @@ function ansiToHtml(line: string): string {
     const code = part.startsWith(ESC) && part.endsWith("m") ? part.slice(2, -1) : undefined;
     if (code === undefined) {
       if (!part) continue;
-      const style = [fg && `color:${fg}`, bg && `background:${bg}`, bold && "font-weight:700"]
+      const style = [
+        fg && `color:${fg}`,
+        bg && `background:${bg}`,
+        bold && "font-weight:700",
+        faint && "opacity:.6",
+      ]
         .filter(Boolean)
         .join(";");
       out += style ? `<span style="${style}">${safe(part)}</span>` : safe(part);
@@ -79,10 +88,17 @@ function ansiToHtml(line: string): string {
     const n = code.split(";").map(Number);
     if (n[0] === 38 && n[1] === 2) fg = `rgb(${n[2]},${n[3]},${n[4]})`;
     else if (n[0] === 48 && n[1] === 2) bg = `rgb(${n[2]},${n[3]},${n[4]})`;
-    else if (n[0] === 39) fg = "";
-    else if (n[0] === 49) bg = "";
-    else if (n[0] === 1) bold = true;
-    else if (n[0] === 22) bold = false;
+    else
+      for (const value of n) {
+        if (value === 39) fg = "";
+        else if (value === 49) bg = "";
+        else if (value === 1) bold = true;
+        else if (value === 2) faint = true;
+        else if (value === 22) {
+          bold = false;
+          faint = false;
+        } else if (value >= 30 && value <= 37) fg = `rgb(${(ANSI16[value - 30] as Rgb).join(",")})`;
+      }
   }
   return out;
 }

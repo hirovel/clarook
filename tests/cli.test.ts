@@ -17,6 +17,7 @@ import * as http from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { restoreSessionSetup, withCurrentDisplay, withResumedSetup } from "../cli/session-setup.js";
 import type { AgentEvent } from "../src/events.js";
@@ -621,7 +622,11 @@ describe("真实入口(子进程)", () => {
       extension,
       "let asked = 0; export default () => ({ onCacheWarmingDecision() { if (++asked > 1) return { action: 'stop' }; } });",
     );
-    const bodies: { max_completion_tokens?: number; messages: unknown }[] = [];
+    const bodies: {
+      max_completion_tokens?: number;
+      prompt_cache_retention?: string;
+      messages: unknown;
+    }[] = [];
     const server = http.createServer((req, res) => {
       let raw = "";
       req.setEncoding("utf8").on("data", (chunk) => {
@@ -642,8 +647,13 @@ describe("真实入口(子进程)", () => {
       config,
       JSON.stringify({
         default: "local",
-        // 存活期 11 秒是能安排刷新的最小值:刷新落在 1 秒处。
-        defaults: { extensions: [extension], extensionDiscovery: "off", cacheWarming: "idle" },
+        // 存活期 11 秒是能安排刷新的最小值:刷新落在 1 秒处。只有 long 档是 11 秒,按 short 档计时就等不到刷新。
+        defaults: {
+          extensions: [extension],
+          extensionDiscovery: "off",
+          cacheWarming: "idle",
+          cacheRetention: "long",
+        },
         providers: {
           test: {
             protocol: "openai",
@@ -652,7 +662,7 @@ describe("真实入口(子进程)", () => {
             models: [
               {
                 name: "local",
-                cacheTtlSeconds: 11,
+                promptCache: { short: 600, long: 11 },
                 price: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
               },
             ],
@@ -699,6 +709,8 @@ describe("真实入口(子进程)", () => {
       await vi.waitFor(() => expect(bodies).toHaveLength(2), { timeout: 5000, interval: 50 });
       expect(bodies[1]?.max_completion_tokens).toBe(1);
       expect(bodies[1]?.messages).toEqual(bodies[0]?.messages);
+      // long 档的线路字段随真实请求与刷新一起发出。
+      expect(bodies.map((body) => body.prompt_cache_retention)).toEqual(["24h", "24h"]);
       // 两次请求的用量都在总账里;第二次决定被扩展否决,不再有第三次请求。
       await vi.waitFor(
         async () =>
@@ -1123,6 +1135,90 @@ export default async ({log})=>{log.append(${trigger});await new Promise(resolve=
     expect(existsSync(cfg)).toBe(true);
     const created = JSON.parse(readFileSync(cfg, "utf8")) as { default: string };
     expect(created.default).toBe("deepseek-flash");
+  }, 60000);
+
+  it("offline 真实入口:界面与一次性模式都不查新版本、不刷新模型目录;关掉 offline 两者照常发出", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-offline-"));
+    const model = await fakeModel();
+    // 子进程里替换 fetch:本机假模型照常放行,其余地址只记下来并答 503,不碰真实网络。
+    const preload = join(tmp, "count-fetch.mjs");
+    writeFileSync(
+      preload,
+      `import { appendFileSync } from "node:fs";
+const real = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  const url = String(input instanceof Request ? input.url : input);
+  if (url.startsWith("http://127.0.0.1")) return real(input, init);
+  appendFileSync(process.env.FETCH_LOG, url + "\\n");
+  return Promise.resolve(new Response("unavailable", { status: 503 }));
+};`,
+    );
+    // 界面入口没有可等的结束点:用扩展在第一次按键后让进程退出。
+    const quit = join(tmp, "quit.mjs");
+    writeFileSync(
+      quit,
+      'export default () => { process.stdin.once("data", () => setImmediate(() => void Promise.reject(new Error("Fixture exit")))); return {}; };',
+    );
+    try {
+      for (const offline of [false, true]) {
+        for (const host of ["tui", "once"] as const) {
+          const home = join(tmp, `${host}-${offline}`);
+          mkdirSync(home);
+          const cfg = join(home, "config.json");
+          const fetched = join(home, "fetched.txt");
+          writeFileSync(
+            cfg,
+            JSON.stringify({
+              default: "m",
+              providers: {
+                fake: { protocol: "openai", baseUrl: model.url, apiKey: "k", models: ["m"] },
+              },
+              sessionsDir: join(home, "sessions"),
+              defaults: {
+                offline,
+                prompt: { sections: [] },
+                ...(host === "tui" && { extensions: [quit] }),
+              },
+            }),
+          );
+          let typed = false;
+          const result = await run(host === "tui" ? TUI : RUN, host === "tui" ? [] : ["hi"], {
+            cwd: home,
+            env: {
+              CLAROOK_HOME: home,
+              CLAROOK_CONFIG: cfg,
+              CLAROOK_CREDENTIALS: join(home, "no-credentials.json"),
+              NODE_OPTIONS: `--import ${pathToFileURL(preload).href}`,
+              FETCH_LOG: fetched,
+            },
+            ...(host === "tui" && {
+              input: ({ stdout }, send) => {
+                if (typed || !stdout.includes("clarook")) return;
+                typed = true;
+                send("x");
+              },
+            }),
+          });
+          expect(result.code, result.stderr).toBe(host === "tui" ? 70 : 0);
+          const urls = existsSync(fetched)
+            ? [...new Set(readFileSync(fetched, "utf8").trim().split("\n"))].sort()
+            : [];
+          // 新版本检查只属于界面启动;模型目录刷新两个宿主都有。
+          expect(urls, `${host} offline=${offline}`).toEqual(
+            offline
+              ? []
+              : [
+                  "https://models.dev/api.json",
+                  ...(host === "tui" ? ["https://registry.npmjs.org/clarook/latest"] : []),
+                ],
+          );
+        }
+      }
+      // 一次性模式两次都真的跑到了模型请求。
+      expect(model.calls).toBe(2);
+    } finally {
+      await model.close();
+    }
   }, 60000);
 
   it("一次性模式对着假模型跑通:JSON 输出、会话文件落在 cwd/sessions、参数错误有提示", async () => {

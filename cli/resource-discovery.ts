@@ -1,5 +1,5 @@
 export type ResourceDiagnostic = {
-  kind: "skill" | "template" | "extension";
+  kind: "skill" | "template" | "extension" | "system";
   path: string;
   message: string;
   collision?: {

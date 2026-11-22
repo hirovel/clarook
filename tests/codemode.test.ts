@@ -154,10 +154,21 @@ describe("codemode real worker", () => {
                   id: "gpt-6-luna",
                   prepare: openAIDecisions("fixture-key"),
                 },
+                // 聊天模型只列不跑;没有凭据的那家不算可用。
+                ...["openai", "nokey"].map((name) => ({
+                  type: "chat" as const,
+                  provider: name,
+                  id: `${name}-chat`,
+                  name: `${name}-chat`,
+                  api: "openai-responses",
+                  contextWindow: 1000,
+                  available: name === "openai",
+                })),
               ]
             : [],
       });
       expect(prepareCodemodeTool(runtime).description).toContain("models.classify");
+      expect(prepareCodemodeTool(runtime).description).toContain('Type "chat" lists chat models');
       const result = await script(
         log,
         runtime,
@@ -174,9 +185,28 @@ describe("codemode real worker", () => {
         });
         const second = await models.classify(m,{state:{},questions:{refused:{type:"bool",instructions:"Answer"}}});
         store("review",first.answers.choice.choice);
-        return [first.answers["__proto__"].probability, first.answers.score.score, second.stopReason];`,
+        const chats = await models.getModelsOfType("chat");
+        const ready = await models.getAvailableOfType("chat");
+        let chatRun = "ran";
+        try { await models.classify(chats[0], {state:{}, questions:{bug:{type:"bool",instructions:"Bug?"}}}); } catch (error) { chatRun = error.message; }
+        return [first.answers["__proto__"].probability, first.answers.score.score, second.stopReason, chats, ready.map((model) => model.id), chatRun];`,
       );
-      expect(JSON.parse(contentText(result.content))).toEqual([0.8, 0.5, "error"]);
+      const chat = (name: string) => ({
+        type: "chat",
+        provider: name,
+        id: `${name}-chat`,
+        name: `${name}-chat`,
+        api: "openai-responses",
+        contextWindow: 1000,
+      });
+      expect(JSON.parse(contentText(result.content))).toEqual([
+        0.8,
+        0.5,
+        "error",
+        [chat("openai"), chat("nokey")],
+        ["openai-chat"],
+        "The requested classifier model is not available in this session.",
+      ]);
       expect(codemodeStore(log.events)).toEqual({ review: "bug" });
       expect(bodies).toHaveLength(2);
       expect(bodies[0]).toEqual({

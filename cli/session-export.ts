@@ -11,6 +11,7 @@ import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { directoryAt } from "../src/session-directory.js";
 import { applyPreset, parseCommonArgs } from "./args.js";
+import { ANSI16 } from "./color.js";
 import { importExtensionModules, loadExtensions } from "./extensions.js";
 import { extensionKeys } from "./keybindings.js";
 import {
@@ -345,7 +346,7 @@ const viewerScript = String.raw`
     code.textContent = text;
   }
   // 扩展视图是终端行:只认颜色与粗斜体序列,其余转义丢弃,文字照旧经textContent。
-  const BASIC = ["#3b3632","#c0564b","#5d8a4a","#b08a3c","#4f7fb3","#96609c","#3f8f8f","#cfc8bd","#7a726a","#e0766b","#84b36f","#d3ad5c","#74a3d6","#b785be","#62b3b3","#f3eee6"];
+  const BASIC = ${JSON.stringify(ANSI16.map(css))};
   function terminal(parent, lines) {
     const pre = node("pre", undefined, "terminal");
     let style = {};

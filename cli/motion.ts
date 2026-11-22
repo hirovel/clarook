@@ -1,7 +1,9 @@
 // 动效:全部是时间的纯函数,不存帧计数。丢帧只会少画几次,动作的速度和位置不变。
 // 一套规则:明暗只在同一色相内变化,不闪烁、不旋转、不换字符;每种工作状态有自己的节奏。
+// 用终端色板的主题(system)没有可以取中间色的色值:印章只在主色与变淡的主色两档之间换,
+// 其余动效停在各自的角色颜色上,不扫光、不留墨迹。
 
-import { currentTheme, mix, paintRgb, type Rgb } from "./theme.js";
+import { c, currentTheme, mix, paintRgb, paintRole, type Rgb } from "./theme.js";
 import { sliceByColumn, stripTerminalSequences, visibleWidth } from "./ui/index.js";
 
 const easeInOut = (t: number): number => (1 - Math.cos(Math.PI * Math.min(1, Math.max(0, t)))) / 2;
@@ -20,7 +22,8 @@ export const BREATH_MS = 2400;
  * 每一次呼吸换下一种反光色。换色发生在最亮的那一刻,那时反光色的权重是零,所以没有跳变。
  */
 export const sealTone = (dimness: number, text: string, breathIndex = 0): string => {
-  const { accent, sheen } = currentTheme();
+  const { accent, sheen, ansi } = currentTheme();
+  if (ansi) return paintRole(dimness > 0.5 ? "accentDim" : "accent", text);
   const turned = mix(accent, sheen[breathIndex % sheen.length] ?? accent, dimness);
   return paintRgb(mix(turned, [0, 0, 0], dimness * 0.34), text);
 };
@@ -32,13 +35,15 @@ export const settleDimness = (from: number, sinceMs: number): number =>
 
 /** 运行记号与印章反相:一个吸气时另一个呼气,两处不会同时变暗。 */
 export const runningMark = (elapsedMs: number, mark: string): string => {
-  const { text: ink, subtle: faint } = currentTheme();
+  const { text: ink, subtle: faint, ansi } = currentTheme();
+  if (ansi) return c.text(mark);
   return paintRgb(mix(ink, faint, (1 - breath(elapsedMs)) * 0.55), mark);
 };
 
 /** 需要用户处理时:朱色缓慢起伏,引起注意但不闪。 */
 export const attention = (elapsedMs: number, text: string): string => {
-  const { danger, subtle } = currentTheme();
+  const { danger, subtle, ansi } = currentTheme();
+  if (ansi) return c.danger(text);
   return paintRgb(mix(danger, subtle, breath(elapsedMs, 1800) * 0.45), text);
 };
 
@@ -74,7 +79,8 @@ export function workLabel(
     kept?: number;
   },
 ): string {
-  const { muted: soft, text: ink, subtle: faint } = currentTheme();
+  const { muted: soft, text: ink, subtle: faint, ansi } = currentTheme();
+  if (ansi) return c.muted(text);
   const signature = SIGNATURE[options.kind];
   const chars = [...text];
   const reach = Math.max(3, chars.length * 0.22);
@@ -106,7 +112,7 @@ export function workLabel(
 export const DRY_MS = 450;
 export function inkTail(line: string, sinceMs = 0, columns = 10): string {
   const wet = 1 - easeOut(sinceMs / DRY_MS);
-  if (wet <= 0) return line;
+  if (wet <= 0 || currentTheme().ansi) return line;
   const plain = stripTerminalSequences(line);
   const width = visibleWidth(plain.trimEnd());
   const tailWidth = Math.min(columns, width);

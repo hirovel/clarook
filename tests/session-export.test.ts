@@ -11,7 +11,7 @@ import {
   sessionHtml,
   writeSessionHtml,
 } from "../cli/session-export.js";
-import { shareSessionGist } from "../cli/session-share.js";
+import { type SharePreview, sharePreviewText, shareSessionGist } from "../cli/session-share.js";
 import { builtinTheme } from "../cli/theme.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
@@ -344,6 +344,45 @@ it("排他私有写入,目标失败不改源事件或已有文件,默认路径�
     expect(command.startsWith("gist create --public=false ")).toBe(true);
     expect(count).toBe("1");
     await expect(stat(command.split(" ").at(-1) ?? "")).rejects.toMatchObject({ code: "ENOENT" });
+    // 上传前的确认:看到的是真正要传的文件的大小和内容计数;拒绝时不调用上传,临时文件也不留下。
+    await rm(seen);
+    const shared: AgentEvent[] = [
+      ...events,
+      { type: "assistant/message", at: "", text: "Reply", toolCalls: [], stopReason: "end" },
+      {
+        type: "tool/result",
+        at: "",
+        callId: "c1",
+        name: "read",
+        content: [
+          { type: "text", text: "file body" },
+          { type: "image", mimeType: "image/png", data: "AAAA" },
+        ],
+        isError: false,
+      },
+    ];
+    let preview: SharePreview | undefined;
+    let previewBytes = 0;
+    expect(
+      await shareSessionGist(shared, undefined, {
+        gh,
+        confirm: async (shown) => {
+          preview = shown;
+          previewBytes = (await stat(shown.file)).size;
+          return false;
+        },
+      }),
+    ).toBeUndefined();
+    expect(preview).toMatchObject({ messages: 2, toolResults: 1, images: 1, branches: 1 });
+    expect(preview?.bytes).toBe(previewBytes);
+    expect(previewBytes).toBeGreaterThan(0);
+    const text = sharePreviewText(preview as SharePreview);
+    expect(text).toContain(`clarook-session.html · ${previewBytes} bytes`);
+    expect(text).toContain("2 messages · 1 tool result · 1 image · 1 branch");
+    expect(text).toContain("tool outputs");
+    expect(text).toContain("secret");
+    expect(existsSync(seen)).toBe(false);
+    expect(existsSync(preview?.file ?? "")).toBe(false);
     process.env.GH_AUTH = "1";
     try {
       await expect(shareSessionGist(events, undefined, { gh })).rejects.toThrow("gh auth login");

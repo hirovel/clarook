@@ -326,9 +326,9 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
         boot: {
           ...boot,
           resolve: resolveArgs,
-          choose(model, providers) {
+          choose(model, providers, options) {
             try {
-              return boot.choose(model, providers);
+              return boot.choose(model, providers, options);
             } catch (error) {
               failureCode = 1;
               throw error;

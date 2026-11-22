@@ -828,8 +828,9 @@ export const SETTINGS: readonly SettingDef[] = [
     values: [
       { label: "eagle", note: "golden eagle: feather gold with sky blue notices" },
       { label: "raven", note: "raven: feather purple with a blue-green sheen for notices" },
+      { label: "system", note: "your terminal's own 16 colors; no colors of Clarook's own" },
     ],
-    note: "accent colors; follows a dark or light terminal by itself. A custom name loads ~/.clarook/themes/NAME.json",
+    note: "accent colors; follows a dark or light terminal, also when it switches while running. A custom name loads ~/.clarook/themes/NAME.json",
     builtin: "eagle",
     scope: "next start",
   },
@@ -1023,9 +1024,25 @@ export const SETTINGS: readonly SettingDef[] = [
       },
       { label: "idle", note: "also refresh between your messages, for up to 30 minutes" },
     ],
-    note: "keep the provider prompt cache alive with paid one-token requests when that is expected to save money; needs cacheTtlSeconds on the model",
+    note: "keep the provider prompt cache alive with paid one-token requests when that is expected to save money; needs promptCache lifetimes on the model",
     builtin: "off",
     scope: "now",
+  },
+  {
+    target: "preset",
+    key: "cacheRetention",
+    group: "execution",
+    type: "enum",
+    values: [
+      { label: "short", note: "the provider's default lifetime, a few minutes" },
+      {
+        label: "long",
+        note: "ask for extended retention: one hour on Anthropic, 24 hours on OpenAI",
+      },
+    ],
+    note: "how long the provider keeps prompt cache entries; long cache writes can cost more",
+    builtin: "short",
+    scope: "next start",
   },
   {
     target: "preset",

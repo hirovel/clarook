@@ -81,6 +81,13 @@ describe("配置文件", () => {
       { default: "m", providers: { p: { protocol: "openai", baseUrl: "x", models: [42] } } },
       /models entries/,
     );
+    // 旧字段名不做别名,启动时指向新写法;存活期必须是正的秒数。
+    const model = (fields: object) => ({
+      default: "m",
+      providers: { p: { protocol: "openai", baseUrl: "x", models: [{ name: "m", ...fields }] } },
+    });
+    bad(model({ cacheTtlSeconds: 300 }), /cacheTtlSeconds was replaced by promptCache/);
+    bad(model({ promptCache: { long: 0 } }), /promptCache takes positive seconds/);
   });
 
   it("setApiKey 写进凭据文件并去空白,配置不动,未知供应商报错列出选项;setDefaultModel 写回配置", () => {

@@ -35,6 +35,7 @@ import {
   loadExtensions,
   memoryFiles,
   resolveToolPrompts,
+  systemFileDiagnostics,
 } from "./bootstrap.js";
 import { commandCatalogue, invocations } from "./command-catalogue.js";
 import { acquireExtensionCode } from "./extension-code.js";
@@ -267,7 +268,11 @@ export async function prepareSessionRuntime(options: {
         : []),
     );
     let refreshProvider = (_name: string) => {};
-    const registry = new ProviderRegistry(boot, (name) => refreshProvider(name));
+    const registry = new ProviderRegistry(
+      boot,
+      (name) => refreshProvider(name),
+      args.cacheRetention,
+    );
     // 路由器的模型目录要在选模型之前就绪;连不上只留诊断。
     for (const message of await syncLlamaRouters(registry, boot.config))
       templates.diagnostics.push({ kind: "extension", path: "llama.cpp", message });
@@ -645,6 +650,7 @@ export async function prepareSessionRuntime(options: {
         ...skills.diagnostics,
         ...templates.diagnostics,
         ...extensions.diagnostics,
+        ...systemFileDiagnostics(args, cwd),
         ...(!useProjectExtensions
           ? extensions.items
               .filter(({ source }) => source === "project")

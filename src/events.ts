@@ -22,6 +22,8 @@ export type Usage = {
   cacheReadTokens?: number;
   /** 输入中本次写入缓存的部分(Anthropic 单独计价)。 */
   cacheWriteTokens?: number;
+  /** cacheWriteTokens 中按一小时保留写入的部分;只有 Anthropic 报这项拆分,计价是输入单价的两倍。 */
+  cacheWrite1hTokens?: number;
   /** 输出中属于推理(thinking)的部分。 */
   reasoningTokens?: number;
   /** Images API 可确认的图文分量，合计仍以上面的 input/output 为准。 */

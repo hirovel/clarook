@@ -80,7 +80,7 @@ import {
   openUrl,
   withFocusTracking,
 } from "./terminal-extras.js";
-import { c, editorTheme, G, selectedText } from "./theme.js";
+import { c, editorTheme, followTerminal, G, Retoned, selectedText } from "./theme.js";
 import type { ToolRenderers } from "./tool-renderers.js";
 import type { MemoryFiles } from "./tools/memory.js";
 import { Block } from "./tui-block.js";
@@ -405,8 +405,10 @@ export function createTuiApp(
         })
       : new TuiMainScreen(terminal, false, deps.redraw ?? "cells");
   const header = new Block("", { truncate: true });
-  const transcript = new Container();
-  const live = new Container();
+  // 终端深浅切换时,这几个根画出的行跟着换成当前色板的颜色。
+  const stopFollowingTerminal = followTerminal(tui);
+  const transcript = new Retoned();
+  const live = new Retoned();
   const status = new RuntimeStatus(() => ctx);
   status.sweeping = (deps.animation ?? "smooth") === "smooth";
   /** 连续动效的帧间隔:约每秒十五帧,只重画头部与状态两行。 */
@@ -445,7 +447,7 @@ export function createTuiApp(
   const editor = new ExtensionEditor(originalEditor, (error) =>
     ctx.note(c.danger(`Extension editor error: ${errorMessage(error)}`)),
   );
-  const headerRoot = new Container();
+  const headerRoot = new Retoned();
   headerRoot.addChild(header);
   const aboveEditor = new Container();
   const belowEditor = new Container();
@@ -498,7 +500,7 @@ export function createTuiApp(
     );
   refreshAutocomplete();
   // 底部组件只组装一次;两种屏幕模式与离线导出复用同一顺序。
-  const bottom = new Container();
+  const bottom = new Retoned();
   bottom.addChild(new Spacer(1));
   bottom.addChild(aboveEditor);
   bottom.addChild(editorSlot);
@@ -938,6 +940,7 @@ export function createTuiApp(
           for (const v of ctx.children.views) v.dispose();
           if (!externalEdit) deps.terminal.write(FOCUS_OFF);
         } finally {
+          stopFollowingTerminal();
           if (!externalEdit) tui.stop();
         }
       }
