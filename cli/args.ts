@@ -718,6 +718,7 @@ Options
   --json                         one-shot mode: print a structured result
   --events                       one-shot mode: write every event to stdout as a JSON line
   -h, --help
+  -v, --version                  print the installed version and exit
 
 Config
   ${DEFAULT_CONFIG_PATH}

@@ -82,6 +82,7 @@ try {
   assert(readFileSync(join(installedDependencies, "quickjs-wasi", "quickjs.wasm")).equals(readFileSync(join(repository, "node_modules", "quickjs-wasi", "quickjs.wasm"))), "Installed WASM differs from the fixed engine.");
   assert((await cli(["--help"])).includes("Usage"), "Installed TUI help failed.");
   assert((await cli(["once", "--help"])).includes("Usage"), "Installed once help failed.");
+  assert((await cli(["--version"])).trim() === installedPackage.version, "Installed version output differs from the package version.");
 
   const skillRoot = join(projectA, "release-check");
   mkdirSync(skillRoot);

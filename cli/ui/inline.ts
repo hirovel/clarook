@@ -92,9 +92,16 @@ export class TuiMainScreen extends TuiBase {
         });
     }
     const cells = lines.map((line) => (isImageLine(line) ? undefined : lineToCells(line, width)));
+    const heightChanged = this.previousHeight > 0 && this.previousHeight !== height;
+    // Termux 弹出或收起软键盘时高度会变;此时清屏会把整段历史重放一遍,所以只重算视口位置。
+    const keepOnHeightChange = heightChanged && Boolean(process.env.TERMUX_VERSION);
+    if (keepOnHeightChange) {
+      this.viewportTop = Math.max(0, this.previous.length - height);
+      this.previousHeight = height;
+    }
     const resized =
       (this.previousWidth > 0 && this.previousWidth !== width) ||
-      (this.previousHeight > 0 && this.previousHeight !== height);
+      (heightChanged && !keepOnHeightChange);
     if (this.previous.length === 0 || resized) {
       this.full(lines, cells, width, height, resized || this.previousWidth === -1, cursor);
       return;

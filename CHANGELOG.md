@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- `clarook --version` (or `-v`) prints the installed version.
 - A `redraw` setting: `cells` writes only the character cells that changed, and `rows` rewrites every changed line in full for terminals that measure character widths differently.
 - Key bindings accept modified function keys and modified Escape, such as `shift+f1` and `ctrl+f5`.
 - `clarook themes`: list themes, print a specimen screen, or export specimens as a web page with `--html`.

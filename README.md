@@ -38,7 +38,7 @@ Inside Clarook, use `/help` for commands and keyboard shortcuts, and `/settings`
 
 Menus use arrow keys to select, Enter to confirm and Esc to go back. Settings show their actions below the list; use ←→ to select one.
 
-Run `clarook --help` for startup options.
+Run `clarook --help` for startup options and `clarook --version` for the installed version.
 
 To update to the latest release, close Clarook and run:
 

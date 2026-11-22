@@ -838,7 +838,7 @@ for (const [width, height] of [[60, 24], [120, 36]] as const) {
     await capture("recovery-details");
     host.app().dialogInput("\x1b");
     await new Promise<void>((resolve) => remote.listen(0, "127.0.0.1", resolve));
-    config.mcp = { servers: { demo: { url: `http://127.0.0.1:${(remote.address() as AddressInfo).port}/mcp`, toolTimeoutMs: 500 } } };
+    config.mcp = { servers: { demo: { url: `http://127.0.0.1:${(remote.address() as AddressInfo).port}/mcp`, toolTimeoutMs: 500, exposure: "direct" } } };
     config.defaults = { ...config.defaults, approve: "all" };
     remoteMode = "timeout";
     await host.switchSession({ kind: "new", source: "defaults" });

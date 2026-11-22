@@ -15,7 +15,10 @@ const entries: Record<string, string> = {
   themes: "./themes-cli.js",
 };
 const target = sub !== undefined && sub in entries ? entries[sub] : undefined;
-if (target) {
+if (sub === "--version" || sub === "-v") {
+  const { installedVersion } = await import("./update-check.js");
+  console.log(installedVersion() ?? "unknown");
+} else if (target) {
   process.argv = [process.argv[0] as string, process.argv[1] as string, ...rest];
   await import(target);
 } else {

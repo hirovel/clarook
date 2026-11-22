@@ -38,7 +38,7 @@ clarook
 
 菜单用方向键选择、Enter 确认、Esc 返回。设置页的操作显示在列表下方，用 ←→ 选择。
 
-运行 `clarook --help` 查看启动参数。
+运行 `clarook --help` 查看启动参数，`clarook --version` 打印已安装的版本。
 
 更新到最新发布版本，先退出 Clarook，再运行：
 
