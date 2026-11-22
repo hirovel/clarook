@@ -60,6 +60,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",
+    "@earendil-works/pi-tui": "0.84.4",
     "@types/node": "^22.10.0",
     "@types/proper-lockfile": "4.1.4",
     "@types/semver": "^7.8.0",
@@ -70,7 +71,6 @@
     "vitest": "^3.0.0"
   },
   "dependencies": {
-    "@earendil-works/pi-tui": "^0.84.4",
     "@sinclair/typebox": "^0.34.52",
     "@vscode/ripgrep": "^1.18.0",
     "get-east-asian-width": "1.6.0",

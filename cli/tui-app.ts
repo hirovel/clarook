@@ -1,6 +1,6 @@
 // TUI 应用:与终端实现解耦,便于用虚拟终端离线验证。cli/tui.ts 负责配置与真实终端,本文件负责组装。
 //
-// pi-tui 只当渲染引擎:差分渲染、编辑器、宽度计算;视觉层全部是自有组合。
+// 渲染、编辑器、宽度计算由 cli/ui 的底座提供;这里是视觉层的组合。
 // 界面分成几个接 ctx 的模块(重构块 2):
 //   tui-context   共享状态的形状
 //   tui-render    事件 → 屏幕,子 agent 视图,流式增量
@@ -186,6 +186,8 @@ export type TuiAppDeps = {
   mermaid?: "off" | "final" | "streaming";
   /** 工作中的动效;缺省 smooth。 */
   animation?: "smooth" | "steady" | "off";
+  /** 屏幕更新怎么写给终端;缺省 cells。 */
+  redraw?: "cells" | "rows";
   /** 每个工具的结果可见度;没写的按 DEFAULT_RESULT_VIEWS,再没有按 head。 */
   results?: Record<string, ResultView>;
   /** 事实附注开关;缺省全开。 */
@@ -382,13 +384,14 @@ export function createTuiApp(
   });
   const tui: TUI =
     screen === "alt"
-      ? new TuiAltScreen(terminal, true, undefined, {
+      ? new TuiAltScreen(terminal, true, {
+          redraw: deps.redraw ?? "cells",
           mouse: true,
           openUrl,
           searchMatchStyle: (t) => c.underline(c.notice(t)),
           searchCurrentMatchStyle: (t) => c.inverse(t),
         })
-      : new TuiMainScreen(terminal);
+      : new TuiMainScreen(terminal, false, deps.redraw ?? "cells");
   const header = new Block("", { truncate: true });
   const transcript = new Container();
   const live = new Container();

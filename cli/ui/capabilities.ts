@@ -83,6 +83,33 @@ export const hyperlink = (text: string, url: string): string =>
 
 const KITTY_IMAGE = "\x1b_G";
 const ITERM_IMAGE = "\x1b]1337;File=";
-/** 这一行带着图片数据:不能折行、截断或按字符处理。 */
+/** 图片组件在行里放的记号的开头;完整格式见 image.ts。 */
+export const IMAGE_MARK = "\x1b_clarook:image;";
+/** 这一行带着图片(记号或协议数据):不能折行、截断或按字符处理。 */
 export const isImageLine = (line: string): boolean =>
-  line.includes(KITTY_IMAGE) || line.includes(ITERM_IMAGE);
+  line.includes(IMAGE_MARK) || line.includes(KITTY_IMAGE) || line.includes(ITERM_IMAGE);
+
+/** 解析终端对"背景色是什么"(OSC 11)的应答。分量可以是 1 到 4 位十六进制,统一换算到 0–255。 */
+export function parseOsc11BackgroundColor(
+  data: string,
+): { r: number; g: number; b: number } | undefined {
+  if (!data.startsWith("\x1b]11;")) return undefined;
+  const end = data.endsWith("\x07") ? -1 : data.endsWith("\x1b\\") ? -2 : 0;
+  if (end === 0) return undefined;
+  const value = data.slice(5, end).trim();
+  const channel = (hex: string): number | undefined =>
+    /^[0-9a-f]{1,4}$/i.test(hex)
+      ? Math.round((Number.parseInt(hex, 16) / (16 ** hex.length - 1)) * 255)
+      : undefined;
+  const parts = value.startsWith("#")
+    ? value.length === 7
+      ? [value.slice(1, 3), value.slice(3, 5), value.slice(5, 7)]
+      : value.length === 13
+        ? [value.slice(1, 5), value.slice(5, 9), value.slice(9, 13)]
+        : []
+    : value.replace(/^rgba?:/i, "").split("/");
+  const [r, g, b] = parts.slice(0, 3).map((part) => channel(part));
+  return r === undefined || g === undefined || b === undefined || parts.length < 3
+    ? undefined
+    : { r, g, b };
+}

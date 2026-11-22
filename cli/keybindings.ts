@@ -1,4 +1,4 @@
-// 应用按键的动作表。监听、扩展保留键和界面提示都从这里读;编辑器内的 tui.* 动作来自 pi-tui,共用同一份配置。
+// 应用按键的动作表。监听、扩展保留键和界面提示都从这里读;编辑器内的 tui.* 动作在 cli/ui/keybindings.ts,共用同一份配置。
 import {
   type Keybinding,
   type KeybindingDefinitions,

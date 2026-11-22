@@ -25,7 +25,7 @@
       }
     },
     {
-      "includes": ["cli/**", "src/**", "!cli/ui/index.ts"],
+      "includes": ["cli/**", "src/**"],
       "linter": {
         "rules": {
           "style": {
@@ -33,7 +33,7 @@
               "level": "error",
               "options": {
                 "paths": {
-                  "@earendil-works/pi-tui": "Import from cli/ui/index.js. Only that module may reference the TUI library."
+                  "@earendil-works/pi-tui": "The interface is built on cli/ui. This library is only a reference for tests."
                 }
               }
             }

@@ -215,7 +215,7 @@ export function toggleSelectedStep(ctx: TuiContext): boolean {
 export function scrollToStep(ctx: TuiContext, step: StepView): void {
   const scroll = ctx.scroll;
   if (!scroll) return;
-  const width = scroll.getContentWidth(ctx.deps.terminal.columns);
+  const width = ctx.deps.terminal.columns;
   let offset = 0;
   for (const child of ctx.root.children) {
     if (child === step.block) break;

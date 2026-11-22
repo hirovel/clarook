@@ -282,7 +282,7 @@ export default (ctx) => {
 
 取消时 `select`、`input`、多行 `editor` 和 `custom` 返回 `undefined`，`confirm` 默认 No 并返回 `false`。单行输入接受空串，第二参数只是提示。对话框可嵌套，关闭后恢复原焦点。界面断开或停止会结清待决 UI、释放组件，并忽略迟到工厂与重画回调。无 UI 时，提示返回取消值，getter 返回空值或默认值，setter 不执行，custom 工厂也不执行。`notify` 只写本地界面，不请求模型、不记事件。
 
-`ui.setWidget(key, linesOrFactory, { placement: "aboveEditor" | "belowEditor" })` 与 `setStatus(key, text)` 按扩展归属替换，`undefined` 删除。`setHeader`、`setFooter`、`setEditorComponent` 接收组件工厂；只有调用者仍持有该槽时，`undefined` 才恢复默认。工厂接收 `{ tui, theme, editorTheme, keybindings, requestRender }`，自定义编辑器实现本机 pi-tui 的 `EditorComponent`。切换编辑器保留草稿、附图与宿主提交和变化回调。`setEditorText`、`getEditorText`、`pasteToEditor`、补全包装、终端输入监听、运行文字与指示器、思考折叠标签、标题和工具展开状态都使用同一活动界面。UI 状态不持久化，本批不提供动态主题装载。
+`ui.setWidget(key, linesOrFactory, { placement: "aboveEditor" | "belowEditor" })` 与 `setStatus(key, text)` 按扩展归属替换，`undefined` 删除。`setHeader`、`setFooter`、`setEditorComponent` 接收组件工厂；只有调用者仍持有该槽时，`undefined` 才恢复默认。工厂接收 `{ tui, theme, editorTheme, keybindings, requestRender }`，自定义编辑器实现 Clarook 的 `EditorComponent`（`render`、`handleInput`、`getText`、`setText`）。切换编辑器保留草稿、附图与宿主提交和变化回调。`setEditorText`、`getEditorText`、`pasteToEditor`、补全包装、终端输入监听、运行文字与指示器、思考折叠标签、标题和工具展开状态都使用同一活动界面。UI 状态不持久化，本批不提供动态主题装载。
 
 `await ui.custom((view, done) => component, options)` 支持同步或异步组件工厂、嵌套行内 UI 和覆盖层（`{ overlay: true, overlayOptions, onHandle }`）。`done(result)` 完成，Esc 取消。组件实现 `render(width)`、`invalidate()`，可选 `handleInput(data)`、`dispose()`。宿主捕获工厂、呈现、失效、输入和释放异常，并恢复可用默认界面。扩展仍与宿主同进程，保有原操作系统权限。
 
@@ -465,6 +465,10 @@ Clarook 通过 MCP 服务器的受保护资源元数据找到授权服务器；�
 ### 选择动效的多少
 
 Clarook 工作时，头部的印章会呼吸，状态行的文字上有一道光扫过：等模型时慢，收正文时快，跑工具时带副色。状态换字时只显现变了的部分；流式回复最新的几个字较淡，半秒内变干；工作结束时印章回到最亮。`animation` 设置决定保留多少：`smooth`（默认）每秒重画印章和状态行约十五次，`steady` 每秒两拍且没有其余效果，`off` 全部静止，用时仍然更新。连接较慢或觉得动效分散注意力时选 `steady` 或 `off`。设置在下次启动生效。
+
+### 选择屏幕的重画方式
+
+Clarook 只把两帧之间变了的字符格写给终端。一行里若有各终端宽度看法不一的字（例如带肤色的表情），这一行整行重写。如果仍然看到文字错位或残留字符，把 `redraw` 设为 `rows`：变了的行全部整行重写，输出量会大一些。
 
 ### 绘制 Mermaid 图
 

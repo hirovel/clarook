@@ -190,12 +190,6 @@ let kittyActive = false;
 /** Kitty 协议启用后,换行符和 ESC 前缀不再有歧义,几条传统读法随之关闭。 */
 export function setKittyProtocolActive(active: boolean): void {
   kittyActive = active;
-  kittyListener?.(active);
-}
-let kittyListener: ((active: boolean) => void) | undefined;
-/** 迁移期间用:界面库里还没换掉的组件读库自己的开关,由这里同步过去。 */
-export function onKittyProtocolChange(listener: (active: boolean) => void): void {
-  kittyListener = listener;
 }
 export function isKittyProtocolActive(): boolean {
   return kittyActive;

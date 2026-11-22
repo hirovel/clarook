@@ -77,6 +77,7 @@ try {
   const installedDependencies = join(consumer, "node_modules", "clarook", "node_modules");
   const installedPackage = JSON.parse(readFileSync(join(consumer, "node_modules", "clarook", "package.json"), "utf8"));
   assert(!installedPackage.dependencies["@earendil-works/pi-codemode"], "Package still depends on the upstream runtime.");
+  assert(!installedPackage.dependencies["@earendil-works/pi-tui"], "Package still depends on the upstream terminal interface library.");
   assert(compiled.some(({ path }) => path === "dist/src/codemode-worker.js"), "Package omitted its owned Worker.");
   assert(readFileSync(join(installedDependencies, "quickjs-wasi", "quickjs.wasm")).equals(readFileSync(join(repository, "node_modules", "quickjs-wasi", "quickjs.wasm"))), "Installed WASM differs from the fixed engine.");
   assert((await cli(["--help"])).includes("Usage"), "Installed TUI help failed.");

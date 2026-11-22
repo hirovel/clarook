@@ -461,6 +461,14 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
       "Leave it off to keep model limits and prices current. Turn it on for a machine that must not make unrequested connections; the cached or built-in catalog is used instead.",
     example: "true",
   },
+  redraw: {
+    title: "Redraw",
+    effect:
+      "Cells writes only the characters that changed between two frames, and falls back to whole lines where a character's width is uncertain. Rows rewrites every changed line in full.",
+    reason:
+      "Cells sends far less to the terminal, which matters over a slow connection. Choose rows if text appears shifted or leaves stray characters, which happens when the terminal measures character widths differently.",
+    example: "rows",
+  },
   animation: {
     title: "Animation",
     effect:

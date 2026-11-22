@@ -88,6 +88,7 @@ export type CommonArgs = {
   inlineImages?: Preset["inlineImages"];
   mermaid?: Preset["mermaid"];
   animation?: Preset["animation"];
+  redraw?: Preset["redraw"];
   offline?: boolean;
   imageWidthCells?: number;
   statusWidgets?: string[];
@@ -814,6 +815,7 @@ export function applyPreset(
     if (out.mermaid === undefined && layer.mermaid !== undefined) out.mermaid = layer.mermaid;
     if (out.animation === undefined && layer.animation !== undefined)
       out.animation = layer.animation;
+    if (out.redraw === undefined && layer.redraw !== undefined) out.redraw = layer.redraw;
     if (out.imageWidthCells === undefined && layer.imageWidthCells !== undefined)
       out.imageWidthCells = layer.imageWidthCells;
     if (out.statusWidgets === undefined && layer.statusWidgets !== undefined)

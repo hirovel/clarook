@@ -69,3 +69,9 @@ The bundled QuickJS-NG engine retains its own MIT notice in [licenses/quickjs-ng
 ## Session export viewer
 
 Exported session pages embed `assets/highlight.min.js`, the browser build of highlight.js version `11.11.1` ([highlightjs/highlight.js](https://github.com/highlightjs/highlight.js)), unmodified. Copyright (c) 2006 Ivan Sagalaev and contributors. Licensed under the BSD 3-Clause License; see [licenses/highlight.js-BSD-3-Clause.txt](licenses/highlight.js-BSD-3-Clause.txt).
+
+## Terminal interface
+
+Clarook's terminal interface in `cli/ui/` is its own implementation. Its behavior was written against `@earendil-works/pi-tui` version `0.84.4` as a reference: key sequence tables, editor key behavior, keybinding action names and Markdown layout follow that library so that existing configuration and habits keep working. Clarook does not depend on or bundle the library; it is installed only for tests, which compare the two implementations.
+
+Copyright (c) 2025 Mario Zechner. License: MIT. See [licenses/pi-MIT.txt](licenses/pi-MIT.txt).

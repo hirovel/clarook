@@ -125,7 +125,7 @@ try {
       ),
     );
     applyKeybindings(resolveKeybindings(boot.config.keybindings));
-    // auto 交给 pi-tui 按环境探测;其余三种覆盖探测结果。
+    // auto 按环境探测;其余三种覆盖探测结果。
     if (args.inlineImages && args.inlineImages !== "auto")
       setCapabilityOverrides({ images: args.inlineImages === "off" ? null : args.inlineImages });
   } catch (error) {

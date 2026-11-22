@@ -92,6 +92,49 @@ export class VirtualTerminal implements PiTerminal {
     while (lines.length > 0 && lines.at(-1)?.trim() === "") lines.pop();
     return lines;
   }
+
+  /**
+   * 可见屏幕的逐格快照:字符加样式(粗体、反显、下划线、前景与背景色),外加光标位置。
+   * 用来比较两种渲染方式画出来的屏幕是否完全一样。
+   */
+  async snapshot(): Promise<{ rows: string[]; cursor: string }> {
+    await Promise.all(this.pending);
+    this.pending = [];
+    const buf = this.xterm.buffer.active;
+    const rows: string[] = [];
+    for (let y = 0; y < this.rowCount; y++) {
+      const line = buf.getLine(buf.viewportY + y);
+      let out = "";
+      let style = "";
+      for (let x = 0; x < this.cols; x++) {
+        const cell = line?.getCell(x);
+        if (!cell || cell.getWidth() === 0) continue;
+        const chars = cell.getChars() || " ";
+        const next = [
+          cell.isBold() ? "b" : "",
+          cell.isDim() ? "d" : "",
+          cell.isItalic() ? "i" : "",
+          cell.isUnderline() ? "u" : "",
+          cell.isInverse() ? "v" : "",
+          cell.isStrikethrough() ? "s" : "",
+          `${cell.getFgColorMode()}:${cell.getFgColor()}`,
+          `${cell.getBgColorMode()}:${cell.getBgColor()}`,
+        ].join(",");
+        // 没有字的格子,样式只有反显和背景色看得见。
+        const shown =
+          chars === " "
+            ? `${cell.isInverse() ? "v" : ""}${cell.getBgColorMode()}:${cell.getBgColor()}`
+            : next;
+        if (shown !== style) {
+          out += `{${shown}}`;
+          style = shown;
+        }
+        out += chars;
+      }
+      rows.push(out.replace(/(\{0:0\})?\s+$/, ""));
+    }
+    return { rows, cursor: `${buf.cursorX},${buf.cursorY}` };
+  }
 }
 
 /** 去掉 ANSI 序列,便于内容断言。 */

@@ -202,6 +202,8 @@ export type Preset = {
   mermaid?: "off" | "final" | "streaming";
   /** 工作中的动效:smooth 连续,steady 半秒一拍,off 静止。缺省 smooth。 */
   animation?: "smooth" | "steady" | "off";
+  /** 屏幕更新怎么写给终端:cells 只写变了的格子,rows 把变了的行整行重写。缺省 cells。 */
+  redraw?: "cells" | "rows";
   /** 内嵌图片的最大宽度,单位是终端列。 */
   imageWidthCells?: number;
   statusStyle?: StatusStyle;

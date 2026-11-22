@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- A `redraw` setting: `cells` writes only the character cells that changed, and `rows` rewrites every changed line in full for terminals that measure character widths differently.
 - Key bindings accept modified function keys and modified Escape, such as `shift+f1` and `ctrl+f5`.
 - `clarook themes`: list themes, print a specimen screen, or export specimens as a web page with `--html`.
 - Two built-in themes, `eagle` (feather gold, the default) and `raven` (feather purple), each with a set for dark and for light terminals. Clarook asks the terminal for its background, picks the set and raises the contrast of colors that would be too faint there.
@@ -158,6 +159,10 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- The terminal interface is now Clarook's own implementation, and the installed package no longer depends on `@earendil-works/pi-tui`. Key bindings, editor behavior and Markdown layout are unchanged.
+- Screen updates write only the cells that changed. In a recorded session the output dropped from 28.9 KB to 11.9 KB.
+- A highlighted search match no longer tints the rest of its line.
+- Copying a whole line from the transcript no longer includes trailing spaces.
 - The `PI_IMAGE_PROTOCOL`, `PI_HYPERLINKS` and `PI_TRUE_COLOR` environment variables are no longer read; use the `inlineImages` setting for the image protocol.
 - Formulas in replies are drawn by a new renderer: minus signs and primes use math characters, and matrix columns are separated by spaces.
 - Theme roles are named by purpose and are all foreground colors: `text`, `muted`, `subtle`, `accent`, `accentDim`, `brand`, `danger`, `notice`, `success`. The old names (`ink`, `soft`, `faint`, `zhu`, `jin`, `green`, `seal`) and the background roles are rejected.

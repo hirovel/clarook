@@ -16,6 +16,7 @@ export const DISPLAY_KEYS = new Set([
   "inlineImages",
   "mermaid",
   "animation",
+  "redraw",
   "imageWidthCells",
   "statusWidgets",
   "showCostEstimate",

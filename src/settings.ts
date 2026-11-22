@@ -854,6 +854,19 @@ export const SETTINGS: readonly SettingDef[] = [
   },
   {
     target: "preset",
+    key: "redraw",
+    group: "display",
+    type: "enum",
+    values: [
+      { label: "cells", note: "write only the character cells that changed" },
+      { label: "rows", note: "rewrite every changed line in full" },
+    ],
+    note: "how screen updates are written to the terminal",
+    builtin: "cells",
+    scope: "next start",
+  },
+  {
+    target: "preset",
     key: "mermaid",
     group: "display",
     type: "enum",

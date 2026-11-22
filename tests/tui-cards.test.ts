@@ -939,13 +939,13 @@ describe("少见事件与流式思考的渲染", () => {
       );
       const raw = shown.app.lines(100).join("\n");
       // 用户消息一张,工具结果一张。
-      expect(raw.split("\x1b_G")).toHaveLength(3);
+      expect(raw.split("\x1b_clarook:image;")).toHaveLength(3);
       expect(raw).toContain("pixel.png");
       shown.app.stop();
       setCapabilityOverrides({ images: null });
       const hidden = bootB(scriptedB([]), {}, EventLog.create(log.events));
       const text = hidden.app.lines(100).join("\n");
-      expect(text).not.toContain("\x1b_G");
+      expect(text).not.toContain("\x1b_clarook:image;");
       expect(text).toContain("pixel.png");
       hidden.app.stop();
     } finally {
