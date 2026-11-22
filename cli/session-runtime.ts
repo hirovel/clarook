@@ -3,7 +3,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Agent, AgentOptions } from "../src/agent.js";
 import { createCodemode } from "../src/codemode.js";
-import type { PackageDeclaration } from "../src/config.js";
 import { contextSize } from "../src/context.js";
 import { changeContext } from "../src/context-edit.js";
 import { now } from "../src/events.js";
@@ -39,7 +38,6 @@ import {
 } from "./bootstrap.js";
 import { commandCatalogue, invocations } from "./command-catalogue.js";
 import { acquireExtensionCode } from "./extension-code.js";
-import { discoverExtensions } from "./extension-discovery.js";
 import { notifyLifecycle } from "./extension-lifecycle.js";
 import { resolveExtensionArgs } from "./extension-options.js";
 import {
@@ -67,12 +65,15 @@ import {
   trustProjectMcp,
 } from "./mcp/trust.js";
 import { type ModelChoice, prepareChoice } from "./model-settings.js";
-import { readProjectPackages, resolvePackages, resolveTryPackages } from "./packages.js";
+import {
+  resolvePackages,
+  resolveTryPackages,
+  scanProjectExtensions,
+  selectExtensions,
+} from "./packages.js";
 import {
   type ProjectExtensionReview,
-  projectExtensionReview,
   projectExtensionsTrusted,
-  projectFiles,
   trustProjectExtensions,
 } from "./project-trust.js";
 import {
@@ -152,32 +153,14 @@ export async function prepareSessionRuntime(options: {
   const { cwd } = directory;
   const explicitCwd =
     options.argv && options.argv.mode !== "history" ? (options.entryCwd ?? process.cwd()) : cwd;
-  const extensions = discoverExtensions(cwd, {
+  // 项目声明的包能带扩展代码,与项目扩展同属一份按目录记住的许可。
+  const scan = scanProjectExtensions(cwd, {
     mode: args.extensionDiscovery,
     explicit: args.extensions,
     entryCwd: explicitCwd,
   });
-  // 项目声明的包能带扩展代码,与项目扩展同属一份按目录记住的许可。
-  // 写坏的项目文件只留诊断,不挡住会话启动。
-  let projectPackages: PackageDeclaration[] = [];
-  let projectPackagesError: string | undefined;
-  if ((args.extensionDiscovery ?? "all") === "all")
-    try {
-      projectPackages = readProjectPackages(cwd);
-    } catch (error) {
-      projectPackagesError = errorMessage(error);
-    }
-  const projectPackageSources = projectPackages.map((declared) =>
-    typeof declared === "string" ? declared : declared.source,
-  );
-  // 项目的系统提示词文件与包声明一样只在自动发现全开时参与;其他模式下未受信就不读。
-  const projectPrompts = (args.extensionDiscovery ?? "all") === "all" ? projectFiles(cwd) : [];
-  const extensionReview = projectExtensionReview(
-    cwd,
-    extensions.items,
-    projectPackageSources,
-    projectPrompts,
-  );
+  const { extensions, projectPackages, projectPackagesError } = scan;
+  const extensionReview = scan.review();
   let useProjectExtensions = true;
   if (extensionReview && !projectExtensionsTrusted(extensionReview)) {
     if (!options.confirmProjectExtensions)
@@ -205,18 +188,12 @@ export async function prepareSessionRuntime(options: {
     ],
     diagnostics: [...tried.diagnostics, ...declaredPackages.diagnostics],
   };
-  const selectedExtensions = extensions.items.filter(
-    (candidate) => useProjectExtensions || candidate.source !== "project",
+  const selectedExtensions = selectExtensions(
+    extensions.items,
+    packaged.packages,
+    useProjectExtensions,
   );
-  for (const path of packaged.packages.flatMap(({ resources }) => resources.extensions))
-    if (!selectedExtensions.some((candidate) => candidate.path === path))
-      selectedExtensions.push({ path, source: "package" });
-  if (
-    extensionReview &&
-    useProjectExtensions &&
-    projectExtensionReview(cwd, extensions.items, projectPackageSources, projectPrompts)?.root !==
-      extensionReview.root
-  )
+  if (extensionReview && useProjectExtensions && scan.review()?.root !== extensionReview.root)
     throw new Error(
       "Project directory changed during preparation; inspect it again before loading extensions.",
     );

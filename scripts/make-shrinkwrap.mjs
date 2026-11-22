@@ -93,11 +93,13 @@ if (process.argv.includes("--check")) {
     const lock = JSON.parse(readFileSync(join(dir, "package-lock.json"), "utf8"));
     const found = problems(lock);
     if (found.length) {
+      // 只设退出码:在这里直接退出会跳过下面对临时目录的回收。
       console.error(`Resolved versions differ from the tested ones; nothing written:\n  ${found.join("\n  ")}`);
-      process.exit(1);
+      process.exitCode = 1;
+    } else {
+      writeFileSync(target, `${JSON.stringify(lock, null, 2)}\n`);
+      console.log(`Wrote npm-shrinkwrap.json with ${Object.keys(lock.packages).length - 1} packages.`);
     }
-    writeFileSync(target, `${JSON.stringify(lock, null, 2)}\n`);
-    console.log(`Wrote npm-shrinkwrap.json with ${Object.keys(lock.packages).length - 1} packages.`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

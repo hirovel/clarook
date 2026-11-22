@@ -66,8 +66,7 @@ export function imageDimensions(base64: string, mimeType: string): ImageSize | u
 }
 
 let cellSize: ImageSize = { widthPx: 9, heightPx: 18 };
-/** 一个字符格的像素尺寸。渲染器启动时向终端查询,查不到用常见值。 */
-export const getCellSize = (): ImageSize => cellSize;
+/** 设置一个字符格的像素尺寸。渲染器启动时向终端查询,查不到用常见值。 */
 export function setCellSize(size: ImageSize): void {
   cellSize = size;
 }

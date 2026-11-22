@@ -16,10 +16,12 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { gt, valid } from "semver";
 import { clarookHome, loadConfig, type PackageDeclaration } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
+import { discoverExtensions, type ExtensionCandidate } from "./extension-discovery.js";
 import {
   projectDirectoryTrusted,
   projectExtensionReview,
   projectExtensionsTrusted,
+  projectFiles,
 } from "./project-trust.js";
 import type { ResourceDiagnostic } from "./resource-discovery.js";
 
@@ -564,4 +566,49 @@ export function resolveTryPackages(
   }
   const resolved = resolvePackages(ready, home);
   return { packages: resolved.packages, diagnostics: [...diagnostics, ...resolved.diagnostics] };
+}
+
+/**
+ * 一个目录里可能带来扩展代码的全部来源,以及它们共用的那份许可审核。只读路径,不执行任何模块。
+ * 会话启动与命令行导出共用,保证两处对"哪些代码属于项目"的判断相同。
+ */
+export function scanProjectExtensions(
+  cwd: string,
+  options: Parameters<typeof discoverExtensions>[1],
+) {
+  const extensions = discoverExtensions(cwd, options);
+  // 项目的包声明与系统提示词文件只在自动发现全开时参与;写坏的声明只留诊断,不挡住调用方。
+  const automatic = (options.mode ?? "all") === "all";
+  let projectPackages: PackageDeclaration[] = [];
+  let projectPackagesError: string | undefined;
+  if (automatic)
+    try {
+      projectPackages = readProjectPackages(cwd);
+    } catch (error) {
+      projectPackagesError = errorMessage(error);
+    }
+  const projectPrompts = automatic ? projectFiles(cwd) : [];
+  const review = () =>
+    projectExtensionReview(
+      cwd,
+      extensions.items,
+      projectPackages.map((declared) =>
+        typeof declared === "string" ? declared : declared.source,
+      ),
+      projectPrompts,
+    );
+  return { extensions, projectPackages, projectPackagesError, projectPrompts, review };
+}
+
+/** 许可确定之后要导入的扩展文件:目录候选在前,包带来的入口排在其后,同一文件不重复导入。 */
+export function selectExtensions(
+  candidates: readonly ExtensionCandidate[],
+  packages: readonly { resources: { extensions: readonly string[] } }[],
+  useProject: boolean,
+): ExtensionCandidate[] {
+  const selected = candidates.filter((candidate) => useProject || candidate.source !== "project");
+  for (const path of packages.flatMap(({ resources }) => resources.extensions))
+    if (!selected.some((candidate) => candidate.path === path))
+      selected.push({ path, source: "package" });
+  return selected;
 }

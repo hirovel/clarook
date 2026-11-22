@@ -191,10 +191,6 @@ let kittyActive = false;
 export function setKittyProtocolActive(active: boolean): void {
   kittyActive = active;
 }
-export function isKittyProtocolActive(): boolean {
-  return kittyActive;
-}
-
 // Kitty 协议给小键盘和功能键分配的私有区码位。
 const KITTY_KEYPAD: Record<number, string> = {
   57399: "0",
@@ -442,7 +438,6 @@ function eventType(data: string): number {
   return match ? Number(match[1]) : 1;
 }
 export const isKeyRelease = (data: string): boolean => eventType(data) === 3;
-export const isKeyRepeat = (data: string): boolean => eventType(data) === 2;
 
 /** 以协议序列形式到达的可打印字符(Kitty 的"全部按键都报告"模式、modifyOtherKeys)还原成文字。 */
 export function decodePrintableKey(data: string): string | undefined {

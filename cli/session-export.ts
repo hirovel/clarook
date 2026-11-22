@@ -11,11 +11,15 @@ import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { directoryAt } from "../src/session-directory.js";
 import { applyPreset, parseCommonArgs } from "./args.js";
-import { discoverExtensions } from "./extension-discovery.js";
 import { importExtensionModules, loadExtensions } from "./extensions.js";
 import { extensionKeys } from "./keybindings.js";
-import { readProjectPackages, resolvePackages, themeSources } from "./packages.js";
-import { projectExtensionReview, projectExtensionsTrusted, projectFiles } from "./project-trust.js";
+import {
+  resolvePackages,
+  scanProjectExtensions,
+  selectExtensions,
+  themeSources,
+} from "./packages.js";
+import { projectExtensionsTrusted } from "./project-trust.js";
 import { sessionDirectoryError } from "./session-directory.js";
 import {
   applyTheme,
@@ -155,42 +159,25 @@ export async function exportSessionFile(
     return finish();
   }
   try {
-    const automatic = (args.extensionDiscovery ?? "all") === "all";
-    const found = discoverExtensions(cwd, {
+    const scan = scanProjectExtensions(cwd, {
       mode: args.extensionDiscovery,
       explicit: args.extensions,
       entryCwd: cwd,
     });
-    let projectPackages: PackageDeclaration[] = [];
-    if (automatic)
-      try {
-        projectPackages = readProjectPackages(cwd);
-      } catch {
-        // 写坏的项目包声明不带来任何包;与会话启动相同,不挡住导出。
-      }
-    const review = projectExtensionReview(
-      cwd,
-      found.items,
-      projectPackages.map((declared) =>
-        typeof declared === "string" ? declared : declared.source,
-      ),
-      automatic ? projectFiles(cwd) : [],
-    );
+    const review = scan.review();
     const trusted = !review || projectExtensionsTrusted(review);
     if (review && !trusted && review.paths.length + review.packages.length > 0)
       notices.push(
         `Project extensions are not trusted: ${cwd}. Exported without their views; approve the project in the Clarook TUI to include them.`,
       );
-    const paths = found.items
-      .filter((candidate) => trusted || candidate.source !== "project")
-      .map(({ path }) => path);
     const packaged = resolvePackages(
       config.packages,
       undefined,
-      trusted ? { declarations: projectPackages, base: cwd } : undefined,
+      trusted ? { declarations: scan.projectPackages, base: cwd } : undefined,
     );
-    for (const path of packaged.packages.flatMap(({ resources }) => resources.extensions))
-      if (!paths.includes(path)) paths.push(path);
+    const paths = selectExtensions(scan.extensions.items, packaged.packages, trusted).map(
+      ({ path }) => path,
+    );
     if (paths.length > 0) {
       const loaded = await loadExtensions(
         await importExtensionModules(paths, cwd),
