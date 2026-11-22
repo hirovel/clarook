@@ -1125,6 +1125,17 @@ export async function prepareSessionRuntime(options: {
                 ...(resources.slots?.afterToolCall && {
                   afterToolCall: resources.slots.afterToolCall,
                 }),
+                // 这四个槽在命令行宿主里只来自扩展:子会话用自己那份扩展实例的,不用根实例的闭包。
+                requestSlots: {
+                  ...(resources.slots?.assemble && { assemble: resources.slots.assemble }),
+                  ...(resources.slots?.providerRequest && {
+                    providerRequest: resources.slots.providerRequest,
+                  }),
+                  ...(resources.slots?.providerResponse && {
+                    providerResponse: resources.slots.providerResponse,
+                  }),
+                  ...(resources.slots?.stream && { stream: resources.slots.stream }),
+                },
               };
             };
             return fork(childLog);

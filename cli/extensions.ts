@@ -862,7 +862,12 @@ export async function loadExtensions(
         assemble(events) {
           let messages = base ? base(events) : deriveMessages(events);
           for (const { source, handler } of contexts) {
-            const next = handler([...messages], Object.freeze({ events }));
+            let next: ReturnType<typeof handler>;
+            try {
+              next = handler([...messages], Object.freeze({ events }));
+            } catch (error) {
+              throw new Error(`${source}: ${errorMessage(error)}`);
+            }
             if (next === undefined) continue;
             if (!Array.isArray(next))
               throw new Error(`${source}: onContext must return a message array synchronously`);

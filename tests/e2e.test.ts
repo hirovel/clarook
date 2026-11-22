@@ -158,6 +158,8 @@ describe("端到端(假服务器)", () => {
       readClipboard: async () => ({ image: testImage }),
       // 这条测的是内核链路,每一步都要在屏幕上看得到:关掉账簿折叠。
       foldSteps: 0,
+      // 扩展的显示变换只改屏幕上的回答,不改日志里的原文。
+      markdownTransform: (text) => text.replace("文件已看过", "文件已看过[shown]"),
       // 保留策略只留最近 50 tok,溢出恢复才有东西可摘要(缺省保留 20000,小会话下无事可做)。
       compaction: {
         strategy: llmSummarize(),
@@ -221,7 +223,10 @@ describe("端到端(假服务器)", () => {
     expect(doc).toContain("· retry 1: 429");
     expect(doc).toContain("✓ big");
     expect(doc).toContain("≈ compacted (llmSummarize(checkpoint, replay)): summary covers events");
-    expect(doc).toContain("完成:文件已看过");
+    expect(doc).toContain("完成:文件已看过[shown]");
+    expect(
+      log.events.some((e) => e.type === "assistant/message" && e.text.includes("[shown]")),
+    ).toBe(false);
     // 直印:失败的请求一行 ✗,溢出重发一行 ≈;用量不进正文(命中 67% 不低,不出声)
     expect(doc).toContain("✗ request #2 failed  overflow · HTTP 400");
     expect(doc).toContain("≈ overflow retry");

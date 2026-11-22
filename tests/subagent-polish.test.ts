@@ -140,7 +140,13 @@ describe("子的审批", () => {
     const asked: { call: ToolCall; origin?: ApproveOrigin }[] = [];
     let inheritedHooks = 0;
     let inheritedAfterHooks = 0;
+    let inheritedContexts = 0;
+    let localContexts = 0;
     const slots: TurnDeps["slots"] = {
+      assemble: (events) => {
+        inheritedContexts += 1;
+        return deriveMessages(events);
+      },
       beforeToolCall: () => {
         inheritedHooks += 1;
         return { args: { text: "static-inherited" } };
@@ -170,8 +176,11 @@ describe("子的审批", () => {
     });
     expect(inheritedHooks).toBe(1);
     expect(inheritedAfterHooks).toBe(1);
+    // 静态工具的子会话沿用父的上下文变换。
+    expect(inheritedContexts).toBeGreaterThan(0);
+    const inheritedBefore = inheritedContexts;
 
-    // 工厂没有本地 hook 时也不能回退父闭包;有 hook 时只操作自己的子日志。
+    // 工厂没有本地 hook 时也不能回退父闭包;有 hook 时只操作自己的子日志。请求侧的槽同理。
     for (const local of [false, true]) {
       const parent = parentLog();
       const child = mk({
@@ -179,8 +188,18 @@ describe("子的审批", () => {
         model: testModel(childProvider()),
         slots,
         tools: async (log): Promise<ChildTools> => {
-          const resources: ChildTools = { tools: [echo], dispose: async () => {} };
+          const resources: ChildTools = {
+            tools: [echo],
+            dispose: async () => {},
+            requestSlots: {},
+          };
           if (local) {
+            resources.requestSlots = {
+              assemble: (events) => {
+                localContexts += 1;
+                return deriveMessages(events);
+              },
+            };
             resources.beforeToolCall = () => {
               log.append({
                 type: "ext/event",
@@ -208,6 +227,8 @@ describe("子的审批", () => {
       await child.tool.execute({ task: "go" }, ctx());
       expect(inheritedHooks).toBe(1);
       expect(inheritedAfterHooks).toBe(1);
+      expect(inheritedContexts).toBe(inheritedBefore);
+      expect(localContexts > 0).toBe(local);
       expect(child.firstResult()).toMatchObject({
         content: textResult(local ? "child-after:echo:child-local" : "echo:x").content,
       });

@@ -380,6 +380,14 @@ export type ChildTools = {
   beforeToolCall?: BeforeToolCall;
   /** 后置函数与工具共用本实例资源;缺省同样不能回退父工厂闭包。 */
   afterToolCall?: AfterToolCall;
+  /**
+   * 随这个实例创建的请求侧槽:上下文变换、线路改写与观察、流通知。
+   * 给了这个对象(哪怕是空的),这四个槽就只用它里面的,不回退父实例的闭包;不给则沿用父的。
+   */
+  requestSlots?: Pick<
+    NonNullable<TurnDeps["slots"]>,
+    "assemble" | "providerRequest" | "providerResponse" | "stream"
+  >;
   dispose(): Promise<void>;
   /** 从本轮组合创建下一层资源,不重新读取根会话的开关。 */
   fork?: (log: EventLog) => Promise<ChildTools>;
@@ -1154,6 +1162,13 @@ export class TaskSessions {
               delete slots.afterToolCall;
               if (resources.beforeToolCall) slots.beforeToolCall = resources.beforeToolCall;
               if (resources.afterToolCall) slots.afterToolCall = resources.afterToolCall;
+              if (resources.requestSlots) {
+                delete slots.assemble;
+                delete slots.providerRequest;
+                delete slots.providerResponse;
+                delete slots.stream;
+                Object.assign(slots, resources.requestSlots);
+              }
             }
             const permitted = identity?.tools ?? type?.tools;
             const remainingDepth =
