@@ -7,6 +7,10 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Running tools can report partial results through `ctx.onUpdate`; `bash` and `powershell` stream their output tail, the TUI shows it live under the call, and extensions and RPC clients receive `tool/progress` stream updates. Nothing is added to the session or the model input.
+- Extension commands can seed and continue in a replaced session: `newSession({ setup, withSession })`, `switchSession(file, { withSession })` and `fork(position, { withSession })`, identical in the terminal and RPC hosts.
+- Images produced inside a sub-agent are drawn in the expanded sub-agent block on Kitty-protocol terminals.
+- An MCP server waiting for sign-in reconnects at the start of a run when its stored credentials changed outside the session.
 - Keys local to the inspector, workbench, task panel, session picker, settings and dialogs are rebindable actions; hints follow the bindings, and startup validation checks conflicts per screen.
 - Images appear in the request inspector and the `/tasks` log view on Kitty-protocol terminals.
 - HTML export from the command line and over RPC carries extension tool views. Untrusted project extensions are never loaded for an export.

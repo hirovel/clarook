@@ -242,7 +242,7 @@ export type TurnDeps = {
     /** 每次供应商请求发出前的改写与收到响应头后的观察;主请求与摘要请求都经过。 */
     providerRequest?: ProviderRequestRewrite;
     providerResponse?: (response: ProviderResponseInfo) => void;
-    /** 与宿主相同的生成增量;只观察。 */
+    /** 与宿主相同的生成增量与执行中工具的部分结果;只观察。 */
     stream?: NonNullable<CompleteOptions["onStream"]>;
   };
   /** 后台报告只在完整工具批之外进入原历史;返回是否需要沿当前预算继续。 */
@@ -949,6 +949,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
         ...(afterToolCall && { afterToolCall }),
         ...(signal && { signal }),
         ...(deps.agent && { origin: { agent: deps.agent } }),
+        ...(onStream && { onProgress: onStream }),
       });
       if (signal?.aborted) return "aborted";
     }

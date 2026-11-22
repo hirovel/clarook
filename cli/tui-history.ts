@@ -4,7 +4,7 @@ import { forkPoint, history, setHistoryLabel } from "../src/history.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { SessionCopy } from "../src/session-copy.js";
 import { contentText } from "../src/tool-result.js";
-import { type ExtensionSessionControl, navigationRequest } from "./extensions.js";
+import { type HostSessionControl, navigationRequest, replacementCallbacks } from "./extensions.js";
 import { textReview } from "./session-view.js";
 import { copySession, SESSIONS_DIR } from "./sessions.js";
 import { c } from "./theme.js";
@@ -72,23 +72,50 @@ async function navigateRoute(
 }
 
 /** 扩展命令的会话控制:全部接到界面自己的切换、导航与提取入口。 */
-export function extensionSessionControl(ctx: TuiContext): ExtensionSessionControl {
+export function extensionSessionControl(ctx: TuiContext): HostSessionControl {
   // 切换成功后原视图失活;仍然活动说明被否决、取消或准备失败后保留了原会话。
-  const replaced = async (target: SessionTarget) => {
+  const replaced = async (
+    target: SessionTarget,
+    options?: Parameters<typeof replacementCallbacks>[0],
+    source?: string,
+  ) => {
     if (!ctx.deps.switchSession)
       throw new Error("Session switching is not available in this host.");
-    await ctx.deps.switchSession(target);
+    if (!options?.setup && !options?.withSession) {
+      await ctx.deps.switchSession(target);
+      return { cancelled: ctx.active() };
+    }
+    const callbacks = replacementCallbacks(options, source);
+    // setup 的错误交给命令,不走入口的准备失败提示。
+    const failures: unknown[] = [];
+    const next = await ctx.deps.switchSession(target, {
+      async accepted() {
+        try {
+          await callbacks.prepare();
+          return true;
+        } catch (error) {
+          failures.push(error);
+          return false;
+        }
+      },
+      seed: callbacks.seed,
+    });
+    if (failures.length) throw failures[0];
+    if (next && !ctx.active()) await callbacks.enter(next);
     return { cancelled: ctx.active() };
   };
   return {
-    newSession: () => replaced({ kind: "new", source: "current" }),
-    switchSession: (file) => replaced({ kind: "resume", file, source: "history" }),
-    async fork(position) {
+    newSession: (options, source) => replaced({ kind: "new", source: "current" }, options, source),
+    switchSession: (file, options, source) =>
+      replaced({ kind: "resume", file, source: "history" }, options, source),
+    async fork(position, options, source) {
       const file = await saveSessionCopy(ctx, {
         kind: "route",
         position: forkPoint(ctx.log.events, position).before,
       });
-      return file ? replaced({ kind: "resume", file, source: "history" }) : { cancelled: true };
+      return file
+        ? replaced({ kind: "resume", file, source: "history" }, options, source)
+        : { cancelled: true };
     },
     async navigateTree(position, options) {
       const { action, direction } = navigationRequest(options);

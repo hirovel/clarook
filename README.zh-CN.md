@@ -369,7 +369,7 @@ export default () => ({
 
 想在一轮结束前让它继续，可在 `onEvent` 里等最终回答（不带工具调用的 `assistant/message`），然后调用 `ctx.sendMessage(message, { deliverAs: "followUp", triggerTurn: true })`。这一轮会在回合边界交付它并继续运行。请用自己的标记控制续跑次数。 会话正在停止或已关闭时 `sendMessage` 会抛错，而 `onEvent` 里抛出的错误会结束宿主，所以要用 `try`/`catch` 包住这次调用。
 
-`ctx.session` 读取并控制当前会话。`isIdle()`、`hasPendingMessages()`、`signal()`、`getModel()`、`getThinkingLevel()`、`getSessionName()`、`getActiveTools()`、`getAllTools()`、`getCommands()`、`getSystemPrompt()`、`getContextUsage()`、`getSettings()`（会话准备时生效的设置）读取已有状态。`waitForIdle()` 在工作结束时完成，`abort()` 中断当前工作，`compact(instructions?)` 在空闲时执行一次手动压缩。`setModel(provider, id)`（仅根会话，且需空闲）、`setThinkingLevel(level)`、`setSessionName(name)`、`setLabel(position, label)` 留下与终端界面相同的日志记录，可用 `onEvent` 观察。`setActiveTools(names)`（仅根会话）通过宿主自己的工具开关只保留这些工具，`shutdown()` 请求宿主正常退出。`editMessage(position, text)` 按终端里上下文编辑的方式改写一条消息：原文留在日志，下一次请求使用新文本。在 `onEvent` 里对 `assistant/message` 调用它，就能在回答结束时替换它。`sendUserMessage(text, { deliverAs? })` 代用户发言：运行中进入队列，必须给出 `deliverAs: "steer"` 或 `"followUp"`；空闲时按 `triggerTurn` 的同一规则开始一轮。日志会记下是哪个扩展发送的。文本按字面发送，不展开模板或技能。扩展所属会话结束后这些调用会抛错。 `sendUserMessage(text, { deliverAs?, images? })` 可带图片，图片的 MIME 必须与文件头一致，否则整条拒绝。`getSystemPromptOptions()` 返回冻结的 `cwd` 与各段（`id`、`name`、`text`、`enabled`、`source?`），含之后的上下文编辑。命令上下文里的 `navigateTree(position, { summarize?, instructions?, replaceInstructions?, label? })` 可带摘要指令与标签，只在 `summarize: true` 时有效，并被 `onBeforeOperation` 的 `direct` 结果逐项覆盖。不提供 `setup` 与 `withSession` 回调；工具执行没有部分输出通知，可经 `onEvent` 观察 `tool/arguments`、`tool/executed`、`tool/result`。SDK 宿主装载扩展时不提供会话动作，`ctx.session`、`registerTool`、`sendMessage` 在那里抛 `Extension session is inactive`。
+`ctx.session` 读取并控制当前会话。`isIdle()`、`hasPendingMessages()`、`signal()`、`getModel()`、`getThinkingLevel()`、`getSessionName()`、`getActiveTools()`、`getAllTools()`、`getCommands()`、`getSystemPrompt()`、`getContextUsage()`、`getSettings()`（会话准备时生效的设置）读取已有状态。`waitForIdle()` 在工作结束时完成，`abort()` 中断当前工作，`compact(instructions?)` 在空闲时执行一次手动压缩。`setModel(provider, id)`（仅根会话，且需空闲）、`setThinkingLevel(level)`、`setSessionName(name)`、`setLabel(position, label)` 留下与终端界面相同的日志记录，可用 `onEvent` 观察。`setActiveTools(names)`（仅根会话）通过宿主自己的工具开关只保留这些工具，`shutdown()` 请求宿主正常退出。`editMessage(position, text)` 按终端里上下文编辑的方式改写一条消息：原文留在日志，下一次请求使用新文本。在 `onEvent` 里对 `assistant/message` 调用它，就能在回答结束时替换它。`sendUserMessage(text, { deliverAs? })` 代用户发言：运行中进入队列，必须给出 `deliverAs: "steer"` 或 `"followUp"`；空闲时按 `triggerTurn` 的同一规则开始一轮。日志会记下是哪个扩展发送的。文本按字面发送，不展开模板或技能。扩展所属会话结束后这些调用会抛错。 `sendUserMessage(text, { deliverAs?, images? })` 可带图片，图片的 MIME 必须与文件头一致，否则整条拒绝。`getSystemPromptOptions()` 返回冻结的 `cwd` 与各段（`id`、`name`、`text`、`enabled`、`source?`），含之后的上下文编辑。命令上下文里的 `navigateTree(position, { summarize?, instructions?, replaceInstructions?, label? })` 可带摘要指令与标签，只在 `summarize: true` 时有效，并被 `onBeforeOperation` 的 `direct` 结果逐项覆盖。替换会话的命令入口可带回调。`ctx.newSession({ setup, withSession })`：操作被接受后、当前会话拆除前调用一次 `setup(seed)`；`seed.appendMessage`、`seed.appendEntry`、`seed.setSessionName` 的写入落在新会话的初始事实之后、任何请求之前。`setup` 抛错时保留当前会话，不留新文件。`withSession(ctx)`（`ctx.switchSession(file, { withSession })` 与 `ctx.fork(position, { withSession })` 同样支持）在替换完成后运行，拿到新会话里同一扩展的命令上下文，旧上下文此时已失效。`withSession` 里抛出的错误交给调用方，不撤销切换。终端与 RPC 两个宿主行为一致。工具执行期间可以通过 `ctx.onUpdate({ content })` 交出部分结果；扩展在 `onStream` 里以 `tool/progress` 收到（`callId`、`name`、`content`，由其他工具发起的调用另带 `parentCallId`），RPC 客户端在现有 `stream` 事件里收到。部分结果只是临时显示数据：不写入会话、不发给模型、不改变最终结果；工具返回或被打断之后的更新被丢弃，子 agent 的更新只到它自己的扩展实例。SDK 宿主装载扩展时不提供会话动作，`ctx.session`、`registerTool`、`sendMessage` 在那里抛 `Extension session is inactive`。
 
 `ctx.registerTool(tool)` 在会话准备完成后新增或更新该扩展自己的工具，`ctx.unregisterTool(name)` 将其撤回；模型在下一次请求看到变化。与内置工具或其他来源同名的登记会被拒绝，扩展释放时它登记的工具自动撤回。启动时就有的工具仍从工厂返回。`ctx.events.emit(channel, data)` 与 `ctx.events.on(channel, handler)`（返回取消订阅函数）在同一会话的扩展之间传递进程内信号。这些信号不写日志；出错的订阅者会被记录，不影响其他订阅者。
 
@@ -420,7 +420,7 @@ export default () => ({
 
 ### 用 OAuth 登录 MCP 服务器
 
-使用 OAuth 的远端 MCP 服务器不需要在配置里写凭据，只声明地址即可，例如 `"mcp": { "servers": { "docs": { "url": "https://mcp.example.com/mcp" } } }`。这类服务器拒绝请求时，报错里会给出要执行的命令：TUI 里的 `/mcp login docs`，或 shell 里的 `clarook mcp login docs`。Clarook 会显示授权页地址并尝试打开，然后在 `http://127.0.0.1:<端口>/callback` 等待批准。浏览器在另一台机器上时，把跳转后的地址交回来：用 `clarook mcp login` 时粘贴回终端，在 TUI 里执行 `/mcp login docs 地址`。`/mcp logout docs` 或 `clarook mcp logout docs` 删除已保存的凭据。 `/mcp login` 登录成功后，会直接重开此前因缺少凭据而连接失败的那一台服务器，它的工具无需 `/reload` 即可使用，其他服务器与扩展不受影响。运行进行中时不动连接。已连接的服务器保留原连接，下一次请求起使用新凭据。
+使用 OAuth 的远端 MCP 服务器不需要在配置里写凭据，只声明地址即可，例如 `"mcp": { "servers": { "docs": { "url": "https://mcp.example.com/mcp" } } }`。这类服务器拒绝请求时，报错里会给出要执行的命令：TUI 里的 `/mcp login docs`，或 shell 里的 `clarook mcp login docs`。Clarook 会显示授权页地址并尝试打开，然后在 `http://127.0.0.1:<端口>/callback` 等待批准。浏览器在另一台机器上时，把跳转后的地址交回来：用 `clarook mcp login` 时粘贴回终端，在 TUI 里执行 `/mcp login docs 地址`。`/mcp logout docs` 或 `clarook mcp logout docs` 删除已保存的凭据。 `/mcp login` 登录成功后，会直接重开此前因缺少凭据而连接失败的那一台服务器，它的工具无需 `/reload` 即可使用，其他服务器与扩展不受影响。运行进行中时不动连接。已连接的服务器保留原连接，下一次请求起使用新凭据。 等待登录的服务器，在别处完成 `clarook mcp login NAME` 后，下一次运行开始时也会自动重连。
 
 Clarook 通过 MCP 服务器的受保护资源元数据找到授权服务器；授权服务器允许注册时，把自己注册为公开客户端；使用带 PKCE 的授权码流程。访问令牌在快到期时刷新，被服务器拒绝时也刷新一次；刷新不了，或服务器要求额外权限时，工具会提示需要登录。令牌保存在 `~/.clarook/mcp-auth.json`，只有你本人可读，按服务器名和地址归属，不写入会话日志。配置里为服务器写了 `Authorization` 头时不使用 OAuth。
 
@@ -478,7 +478,7 @@ Clarook 只把两帧之间变了的字符格写给终端。一行里若有各终
 
 ### 在终端里显示图片
 
-终端支持 Kitty 图形协议或 iTerm2 内嵌图片协议时，工具结果和你自己消息里的图片会画在正文里，位于文字摘要下方。`inlineImages` 选择协议：`auto`（默认）按终端报告的能力来，`kitty` 或 `iterm2` 用于复用器遮住协议时强制指定，`off` 只留文字摘要。`imageWidthCells`（默认 60）限制图片宽度，单位是终端列。两项都在下次启动时生效。不支持这两种协议的终端显示与以前相同。子会话视图和检视器里的图片仍是文字。 支持 Kitty 图片协议的终端里，请求检视器（事件、消息、结果视图）和 `/tasks` 的日志视图也会在文字说明下面显示图片；滚动时裁剪，关闭查看器时撤掉。iTerm2 在这两个查看器里保持文字说明。
+终端支持 Kitty 图形协议或 iTerm2 内嵌图片协议时，工具结果和你自己消息里的图片会画在正文里，位于文字摘要下方。`inlineImages` 选择协议：`auto`（默认）按终端报告的能力来，`kitty` 或 `iterm2` 用于复用器遮住协议时强制指定，`off` 只留文字摘要。`imageWidthCells`（默认 60）限制图片宽度，单位是终端列。两项都在下次启动时生效。不支持这两种协议的终端显示与以前相同。子会话视图和检视器里的图片仍是文字。 支持 Kitty 图片协议的终端里，请求检视器（事件、消息、结果视图）和 `/tasks` 的日志视图也会在文字说明下面显示图片；滚动时裁剪，关闭查看器时撤掉。iTerm2 在这两个查看器里保持文字说明。 子 agent 里产生的图片会画进展开后的子会话块；折起与尾窗仍只显示一行说明。
 
 ### 改绑按键
 
@@ -595,7 +595,7 @@ clarook packages remove npm:@example/tools
 
 `userMessagesOnly` 子任务继承早期用户消息，并应用当前编辑和排除；压缩覆盖的早期要求仍保留，工具结果与助手步骤不带入。这些早期消息可能增加子任务输入。
 
-内置 `bash` 每次从其配置的工作目录开始。`cd` 只影响本次调用；在其他目录执行时写成 `cd 路径 && 命令`。目录变化不延续到后续调用。
+内置 `bash` 每次从其配置的工作目录开始。`cd` 只影响本次调用；在其他目录执行时写成 `cd 路径 && 命令`。目录变化不延续到后续调用。 `bash` 或 `powershell` 运行期间，TUI 在调用行下显示输出的最后 5 行，最多每 100 毫秒刷新一次，结果到达后由正式结果替换。
 
 会话会记住目录。从其他目录恢复时，工具、附件、补全和项目资源仍使用保存的根。用 `/session directory` 选择新根，也可直接输入 `/session directory /路径`。旧会话缺少目录或原目录已经搬走，都使用同一选择流程；确认的目录保存在原历史中。非交互使用时，先运行 `clarook sessions directory 会话文件 目录`，再恢复。
 

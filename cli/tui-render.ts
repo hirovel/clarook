@@ -25,6 +25,7 @@ import {
   changeNote,
   compactionDecisionText,
   errorCardLines,
+  liveTail,
   predictedCache,
   resultLines,
   resultView,
@@ -36,7 +37,7 @@ import { GuardedComponent, isExtensionComponent } from "./extension-component.js
 import { extensionView } from "./extension-ui.js";
 import type { ExtensionComponent } from "./extension-ui-types.js";
 import { compareInputs, requestSnapshot, unchangedTextPrefix } from "./input-comparison.js";
-import { fmtMs, fmtTok, modelOperationLabel } from "./inspector-format.js";
+import { fmtMs, fmtTok, imageSlots, modelOperationLabel } from "./inspector-format.js";
 import { keyLabel } from "./keybindings.js";
 import { renderMermaidBlocks } from "./mermaid.js";
 import { inkTail } from "./motion.js";
@@ -64,6 +65,7 @@ import { autoFold, beginStep, refreshStep } from "./tui-steps.js";
 import {
   type Component,
   Container,
+  expandImageSlots,
   getCapabilities,
   Image,
   Markdown,
@@ -222,11 +224,43 @@ function clearToolStreams(ctx: TuiContext): void {
   ctx.view.toolStreams.clear();
 }
 
+/** 执行中工具的实时尾窗:按调用 id 记住节点和挂载处,结果事实到达时摘掉。只是显示状态,不随会话保存。 */
+const toolTails = new WeakMap<TuiContext, Map<string, { node: Block; parent: Container }>>();
+
+function clearToolTail(ctx: TuiContext, callId?: string): void {
+  const tails = toolTails.get(ctx);
+  if (!tails) return;
+  for (const [id, tail] of tails) {
+    if (callId !== undefined && id !== callId) continue;
+    tail.parent.removeChild(tail.node);
+    tails.delete(id);
+  }
+}
+
+function toolProgress(ctx: TuiContext, callId: string, text: string): void {
+  let tails = toolTails.get(ctx);
+  if (!tails) {
+    tails = new Map();
+    toolTails.set(ctx, tails);
+  }
+  let tail = tails.get(callId);
+  if (!tail) {
+    // 挂在当前步的末尾:执行期间它就在调用行下面,正式结果随后落在同一位置。
+    tail = { node: new Block("", { truncate: true }), parent: ctx.transcript };
+    tails.set(callId, tail);
+    tail.parent.addChild(tail.node);
+  }
+  tail.node.setText(liveTail(text));
+  ctx.tui.requestRender();
+}
+
 /** 统一消费临时生成流;正式参数与执行资格仍只来自最终助手事实。 */
 export function streamUpdate(ctx: TuiContext, update: GenerationUpdate): void {
   const v = ctx.view;
   switch (update.type) {
     case "attempt/start":
+      // 下一次请求开始时不应还有执行中的工具;没等到结果事实的尾窗在这里收掉。
+      clearToolTail(ctx);
       finishStream(ctx, { text: "", reasoning: "" });
       ctx.tui.requestRender();
       return;
@@ -259,6 +293,9 @@ export function streamUpdate(ctx: TuiContext, update: GenerationUpdate): void {
       if (!v.streamTimer) v.streamTimer = setTimeout(() => flushStream(ctx), STREAM_FRAME_MS);
       return;
     }
+    case "tool/progress":
+      toolProgress(ctx, update.callId, contentText(update.content, { images: true }));
+      return;
   }
 }
 
@@ -302,6 +339,8 @@ export class ChildView {
   private readonly progress = new Block("");
   private readonly body = new Block("");
   private readonly lines: string[] = [];
+  /** 图片占位行,键是它接在第几行文字之后。单独存:尾窗与行数只算文字,只有展开时才插进正文。 */
+  private readonly slots = new Map<number, string[]>();
   private steps = 0;
   private toolsUsed = 0;
   private tokens = 0;
@@ -317,7 +356,17 @@ export class ChildView {
     const run = info.run ? ctx.deps.tasks?.runs().find((item) => item.run === info.run) : undefined;
     this.startedAt = run ? Date.parse(run.startedAt) : Date.now();
     this.block.addChild(this.progress);
-    this.block.addChild(this.body);
+    // 正文是折好行的文字块:占位行在这里知道宽度后换成图片记号,缩进沿用引导线。高度不设上限,由图片自己的宽度封顶。
+    this.block.addChild({
+      render: (width) =>
+        expandImageSlots(
+          this.body.render(width),
+          width,
+          Number.POSITIVE_INFINITY,
+          ctx.deps.imageWidthCells,
+        ),
+      invalidate: () => this.body.invalidate(),
+    });
     // 起始事件(继承的父上下文、任务简报)不重画:父屏幕上已经有它们;只画子自己产生的。
     // 结束即退订:续聊在同一日志上再跑,新事件归新的视图,旧视图定格。
     let directory: string | undefined;
@@ -346,6 +395,14 @@ export class ChildView {
     }
     if (e.type === "tool/result") this.toolsUsed += 1;
     this.lines.push(...childEventLines(e, cwd, this.info.log.events).map((l) => guide() + l));
+    // 只有 Kitty 协议时才有占位行;其余终端这里为空,输出与只有文字时相同。
+    const slots =
+      e.type === "user/message"
+        ? imageSlots(e.images, guide())
+        : e.type === "tool/result" || e.type === "user/shell"
+          ? imageSlots(e.content, guide())
+          : [];
+    if (slots.length > 0) this.slots.set(this.lines.length, slots);
   }
 
   finish(at = Date.now()): void {
@@ -433,7 +490,12 @@ export class ChildView {
           c.subtle(
             `Scope names can be customized. ${keyLabel("app.inspector")} inspects actual requests; select this sub-session.`,
           ),
-        this.lines.length > 0 ? this.lines.join("\n") : guide() + c.subtle("(no output yet)"),
+        this.lines.length > 0
+          ? (this.slots.size > 0
+              ? this.lines.flatMap((line, index) => [line, ...(this.slots.get(index + 1) ?? [])])
+              : this.lines
+            ).join("\n")
+          : guide() + c.subtle("(no output yet)"),
       ].join("\n");
       if (this.info.log.path)
         body += `\n${guide()}${c.subtle(`Log: ${plainDisplayText(this.info.log.path)}`)}`;
@@ -744,6 +806,7 @@ function renderToolResult(
   e: Extract<AgentEvent, { type: "tool/result" }>,
   index: number,
 ): void {
+  clearToolTail(ctx, e.callId);
   // 可见度按工具定(配置 results);Ctrl+O 切换折叠,内容仍在节点里。工具输出不折行,超宽截断。
   const renderer =
     !e.isError && e.outcome !== "unknown" ? ctx.deps.toolRenderers?.[e.name] : undefined;

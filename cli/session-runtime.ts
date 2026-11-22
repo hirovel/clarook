@@ -880,8 +880,11 @@ export async function prepareSessionRuntime(options: {
           ...notice,
           type: notice.phase === "start" ? "compaction_start" : "compaction_end",
         });
-      const onRun: NonNullable<AgentOptions["onRun"]> = (notice) =>
-        notify({ ...notice, type: notice.phase === "start" ? "agent_start" : "agent_end" });
+      const onRun: NonNullable<AgentOptions["onRun"]> = async (notice) => {
+        // 会话外完成的 MCP 登录在运行开始时接上:早于这次运行的第一个请求,工具表此时才定。
+        if (notice.phase === "start") await mcp?.reconnectSignedIn();
+        return notify({ ...notice, type: notice.phase === "start" ? "agent_start" : "agent_end" });
+      };
       let mcp: McpBridge | undefined;
       let shutdownNotified = false;
       let disposing: Promise<void> | undefined;

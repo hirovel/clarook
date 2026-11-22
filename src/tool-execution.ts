@@ -8,6 +8,7 @@ import { jsonSnapshot } from "./json-snapshot.js";
 import type { EventLog } from "./log.js";
 import type { ApproveOrigin, ApprovePolicy, ExecutionPolicy } from "./loop.js";
 import type { ResolvedModel } from "./model.js";
+import type { ToolProgressUpdate } from "./provider.js";
 import { errorMessage } from "./providers/errors.js";
 import { RECORDING_FULL } from "./recording.js";
 import {
@@ -160,6 +161,7 @@ async function runOne(
   model: ResolvedModel | undefined,
   invokeTool: NonNullable<import("./tools.js").ToolContext["invokeTool"]>,
   frame: ExecutionFrame,
+  progress?: (content: ToolContent[]) => void,
 ): Promise<Executed> {
   // 审批与前一批执行都可能等待;真正调用执行器前重新检查取消。
   if (signal.aborted) return { ...textResult(interruptedNotice(signal)), isError: true };
@@ -179,6 +181,19 @@ async function runOne(
   if (signal.aborted) return { ...textResult(interruptedNotice(signal)), isError: true };
   const args = structuredClone(p.args) as never;
   let result: Omit<Executed, "executionEvent"> & { durationMs: number };
+  // 部分结果只在本次 execute 等待期间有效;观察者出错或内容不合形状都只丢掉这一条。
+  let accepting = true;
+  const onUpdate =
+    progress &&
+    ((partial: { content: ToolContent[] }) => {
+      if (!accepting || signal.aborted) return;
+      try {
+        checkContent(partial?.content);
+        progress(partial.content);
+      } catch {
+        // 临时通知不能影响工具执行。
+      }
+    });
   try {
     const execution = p.tool.execute(args, {
       signal,
@@ -187,6 +202,7 @@ async function runOne(
       invokeTool,
       ...(model && { model }),
       ...(output && { output }),
+      ...(onUpdate && { onUpdate }),
     });
     // 本地取消立即返回unknown,真实execute未结束前仍持锁,消费迟到返回且不追加第二结果。
     const settled = Promise.resolve(execution).finally(() => {
@@ -216,6 +232,7 @@ async function runOne(
         })
       : await settled;
     frame.active = false;
+    accepting = false;
     await Promise.allSettled([...frame.pending]);
     const durationMs = Date.now() - startedAt;
     const captured = captureResult(returned);
@@ -226,6 +243,7 @@ async function runOne(
     };
   } catch (err) {
     frame.active = false;
+    accepting = false;
     if (!signal.aborted) await Promise.allSettled([...frame.pending]);
     const content = errorMessage(err);
     result = {
@@ -303,6 +321,8 @@ type ExecuteContext = {
   facts: FactsConfig;
   signal?: AbortSignal;
   origin?: ApproveOrigin;
+  /** 执行中工具的部分结果;给了才向工具提供 onUpdate。间接调用沿用同一个观察者,带上父调用 id。 */
+  onProgress?: (update: ToolProgressUpdate) => void;
 };
 
 type ExecutionFrame = {
@@ -530,8 +550,20 @@ async function executeGroup(
           );
           return pending;
         };
+        const observe = ctx.onProgress;
+        const parentCallId = parent && ctx.origin?.parent?.callId;
+        const progress =
+          observe &&
+          ((content: ToolContent[]) =>
+            observe({
+              type: "tool/progress",
+              callId: p.call.id,
+              name: p.call.name,
+              content,
+              ...(parentCallId && { parentCallId }),
+            }));
         const action = () =>
-          runOne(p, signal, ctx.log, ctx.callEvent, ctx.model, invokeTool, frame);
+          runOne(p, signal, ctx.log, ctx.callEvent, ctx.model, invokeTool, frame, progress);
         try {
           return p.tool.coordinator
             ? await action()

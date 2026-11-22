@@ -46,6 +46,7 @@ import {
   type EntryRenderer,
   type ExtensionCommand,
   type ExtensionHost,
+  type HostSessionControl,
   type LoadedExtensionFlag,
   type LoadedExtensionShortcut,
   type MessageRenderer,
@@ -89,10 +90,13 @@ import {
   displayContextWindow,
   FOLD_HEAD,
   type SessionTarget,
+  type SwitchedSession,
+  type SwitchHooks,
   type TuiContext,
 } from "./tui-context.js";
 import { contentBlockAction, contextAction, systemSectionAction } from "./tui-edit.js";
 import { brief, cleanPasteText, plainDisplayText } from "./tui-format.js";
+import { extensionSessionControl } from "./tui-history.js";
 import { ListPicker, LoginDialog } from "./tui-login.js";
 import { inputLine, openDialog } from "./tui-menu.js";
 import {
@@ -279,7 +283,11 @@ export type TuiAppDeps = {
   inputs?: SessionInputs;
   saveInputs?: boolean;
   /** 会话操作由入口准备并激活目标运行环境。 */
-  switchSession?: (target: SessionTarget) => void | Promise<void>;
+  switchSession?: (
+    target: SessionTarget,
+    hooks?: SwitchHooks,
+    // biome-ignore lint/suspicious/noConfusingVoidType: 不关心结果的宿主可以什么都不返回。
+  ) => void | Promise<SwitchedSession | undefined>;
 };
 
 export type TuiApp = {
@@ -302,6 +310,8 @@ export type TuiApp = {
   setActiveTools(names: readonly string[]): void;
   /** 扩展请求退出;等同用户确认退出。 */
   requestExit(): void;
+  /** 这个视图的扩展会话控制;替换后的 withSession 上下文用它。 */
+  sessionControl(): HostSessionControl;
   choose(title: string, rows: { label: string; note?: string }[]): Promise<string | undefined>;
   input(title: string, note: string, value: string): Promise<string | undefined>;
   reviewSetup(setup: SessionSetup, missing: string[]): Promise<SessionSetup | undefined>;
@@ -1445,6 +1455,7 @@ export function createTuiApp(
         return ctx.inputReading;
       },
       tui,
+      sessionControl: () => extensionSessionControl(ctx),
       flushInputs: () => deps.inputs?.flush(),
       async prepareResources(perform) {
         ctx.showLoader("Loading extension resources…");

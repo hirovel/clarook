@@ -549,10 +549,14 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
       name: "long",
       description: "",
       parameters: Type.Object({}),
-      async execute() {
+      async execute(_args, ctx) {
+        // 执行中交出部分结果,当场取屏:尾窗只在调用结束前存在。
+        ctx.onUpdate?.(textResult(Array.from({ length: 7 }, (_, i) => `live${i + 1}`).join("\n")));
+        running = text(app);
         return textResult(Array.from({ length: 10 }, (_, i) => `行${i + 1}`).join("\n"));
       },
     });
+    let running = "";
     const term = new VirtualTerminal(100, 40);
     const log = new EventLog();
     const app = createTuiApp({
@@ -590,6 +594,11 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     expect(doc).not.toContain("estimated");
     expect(doc).not.toContain("recomputed");
     expect(doc).toContain("» long");
+    // 运行中调用行下面是输出的最后 5 行;结果到达后尾窗消失,折叠照常。
+    expect(running).toMatch(/» long[^\n]*\n\s+live3\s*\n/);
+    expect(running).toContain("live7");
+    expect(running).not.toContain("live2");
+    expect(doc).not.toContain("live");
     // 未知工具按 head:头行(└ ✓ 名字 行数)加前 5 行,尾行说明还有多少与怎么展开。
     expect(doc).toContain("└ ✓ long  10 lines");
     expect(doc).toContain("行1");
@@ -1009,12 +1018,44 @@ describe("少见事件与流式思考的渲染", () => {
       shown.app.dialogInput("\x1b");
       shown.app.dialogInput("\x1b");
       expect(frame()).not.toContain(`i=${id},`);
+      // 子会话块里的工具结果带图:折起与尾窗只有文字,展开全部时图片接在说明文字下面、带引导线缩进。
+      const shot = withShot.events.find((e) => e.type === "tool/result");
+      if (!shot) throw new Error("missing image result");
+      const attach = (app: typeof shown.app) => {
+        const child = new EventLog();
+        app.attachChild({
+          log: child,
+          id: "kid",
+          task: "look",
+          scope: "taskOnly",
+          type: "default",
+          resumed: false,
+          index: 1,
+          state: { status: "completed" },
+        });
+        child.append(shot);
+      };
+      const marks = (app: typeof shown.app) =>
+        app.lines(100).join("\n").split("\x1b_clarook:image;").length - 1;
+      attach(shown.app);
+      expect(marks(shown.app)).toBe(2);
+      shown.app.toggleFold();
+      const open = shown.app.lines(100);
+      expect(marks(shown.app)).toBe(3);
+      const inChild = open.findIndex(
+        (line) => line.includes("┆") && /clarook:image;\d+;20;10/.test(line),
+      );
+      expect(stripAnsi(open[inChild - 1] ?? "")).toContain("[Image 1: pixel.png");
+      shown.app.toggleFold();
+      expect(marks(shown.app)).toBe(2);
       shown.app.stop();
       setCapabilityOverrides({ images: null });
       const hidden = bootB(scriptedB([]), { tasks: tasks() }, withShot);
+      attach(hidden.app);
+      hidden.app.toggleFold();
       const text = hidden.app.lines(100).join("\n");
-      expect(text).not.toContain("\x1b_clarook:image;");
-      expect(text).toContain("pixel.png");
+      expect(text).not.toContain("\x1b_clarook:");
+      expect(stripAnsi(text)).toContain("┆   [Image 1: pixel.png");
       // 没有协议:检视器与任务日志只有文字,没有图片记号或占位行。
       hidden.app.inspector.openEvents();
       hidden.app.inspector.key("\r");

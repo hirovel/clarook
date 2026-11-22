@@ -25,6 +25,11 @@ export type ToolContext = {
   invokeTool?: (name: string, args: unknown, signal?: AbortSignal) => Promise<ToolExecutionResult>;
   /** 在截断、转义、格式转换之前写入实际输出;不改变工具的读取与执行范围。 */
   output?: ToolOutput;
+  /**
+   * 交出执行中的部分结果,后一条替换前一条;只在有人观察时提供,没有就不必准备。
+   * 只送给本轮的生成流观察者:不进事件日志、不发给模型、不改变最终结果;返回或取消之后的调用被丢弃。
+   */
+  onUpdate?: (partial: { content: ToolContent[] }) => void;
 };
 
 /** 本地等待结束不等于外部执行失败。适配器仅在缺少结果证据时抛出。 */

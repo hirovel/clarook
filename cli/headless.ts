@@ -33,9 +33,11 @@ import {
 import { extensionOptionsHelp, resolveExtensionArgs } from "./extension-options.js";
 import {
   commandContext,
+  type HostSessionControl,
   importExtensionModules,
   type LoadedExtensionModule,
   navigationRequest,
+  replacementCallbacks,
 } from "./extensions.js";
 import { prepareChoice } from "./model-settings.js";
 import { rpcExtensionUI } from "./rpc-extension-ui.js";
@@ -488,6 +490,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           | { kind: "new" }
           | { kind: "resume"; file: string }
           | { kind: "copy"; position?: number },
+        callbacks?: Pick<ReturnType<typeof replacementCallbacks>, "prepare" | "seed">,
       ): Promise<boolean> => {
         await whenReady();
         const source = current();
@@ -525,6 +528,12 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
               : { action: "resume", current: here, target: { file, source: "history" } };
           const gate = await source.runOperation(event, { validate() {}, accept: () => true });
           if (gate.status !== "accepted") return false;
+        }
+        // setup 在拆旧之前跑完:抛错时新日志还没打开,原会话原样保留。
+        if (callbacks) {
+          await callbacks.prepare();
+          if (current() !== source || source.busy || sessions.busy)
+            throw new Error("The session changed during setup; no session switch was applied.");
         }
         // 打开失败时旧会话原样保留。
         const next = openSession(
@@ -575,6 +584,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           shutdown.abort();
           throw error;
         }
+        // 初始事实已在日志里,连接已重挂;提交入口还在等启动完成,没有请求能先于这些写入。
+        callbacks?.seed(log);
         try {
           await runtime.onOperation?.(event);
         } catch (error) {
@@ -638,6 +649,45 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
             ),
         });
       let commands = buildCommands();
+      /** 扩展命令的会话控制;闭包读当前绑定,所以替换后的会话沿用同一份。 */
+      const extensionControl: Partial<HostSessionControl> = {
+        newSession: (options, origin) => replaced({ kind: "new" }, options, origin),
+        switchSession: (file, options, origin) =>
+          replaced({ kind: "resume", file }, options, origin),
+        fork: (position, options, origin) =>
+          replaced(
+            { kind: "copy", position: forkPoint(log.events, position).before },
+            options,
+            origin,
+          ),
+        async navigateTree(position, options) {
+          const { action, direction } = navigationRequest(options);
+          const result = await current().navigate(
+            action,
+            position,
+            log,
+            { file: resolve(sessionFile), cwd: runtime.cwd },
+            undefined,
+            direction,
+          );
+          return { cancelled: result.status !== "accepted" };
+        },
+      };
+      const replaced = async (
+        target: Parameters<typeof replaceSession>[0],
+        options: Parameters<typeof replacementCallbacks>[0],
+        origin: string | undefined,
+      ) => {
+        const callbacks = replacementCallbacks(options, origin);
+        if (!(await replaceSession(target, callbacks))) return { cancelled: true };
+        if (options?.withSession) {
+          // 与命令入口相同:新会话的启动通知结束、扩展工作获准之后才交出上下文。
+          await whenReady();
+          agent.allowExtensionWork();
+          await callbacks.enter({ host: runtime.extensionHost, control: extensionControl });
+        }
+        return { cancelled: false };
+      };
       // 宿主退役会取消挂起的启动通知；在 startup 完成前就监听 EOF 和 abort。
       await runRpcProtocol({
         input: process.stdin,
@@ -662,29 +712,9 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
             agent.allowExtensionWork();
             const host = remoteUI.bind();
             try {
-              const replaced = async (target: Parameters<typeof replaceSession>[0]) => ({
-                cancelled: !(await replaceSession(target)),
-              });
               await command.entry.extension.handler(
                 command.arg,
-                commandContext({ cwd: runtime.cwd, log }, host.ui, {
-                  newSession: () => replaced({ kind: "new" }),
-                  switchSession: (file) => replaced({ kind: "resume", file }),
-                  fork: (position) =>
-                    replaced({ kind: "copy", position: forkPoint(log.events, position).before }),
-                  async navigateTree(position, options) {
-                    const { action, direction } = navigationRequest(options);
-                    const result = await current().navigate(
-                      action,
-                      position,
-                      log,
-                      { file: resolve(sessionFile), cwd: runtime.cwd },
-                      undefined,
-                      direction,
-                    );
-                    return { cancelled: result.status !== "accepted" };
-                  },
-                }),
+                commandContext({ cwd: runtime.cwd, log }, host.ui, extensionControl),
               );
             } finally {
               host.dispose();

@@ -1614,6 +1614,7 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       unauthorized: 0,
       wrongIssuer: false,
       open: 0,
+      docs: 0,
     };
     // 握手与目录由协议逻辑回答;tools/call 仍是下面的固定结果。
     const protocol = createLogic({ era: "modern", tools: 1 });
@@ -1636,6 +1637,7 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
           if (message.id === undefined) res.writeHead(202).end();
           else send(200, protocol(message)[0]);
         } else if (url.pathname === "/mcp") {
+          state.docs += 1;
           if (req.headers.authorization !== `Bearer ${state.valid}`) {
             state.unauthorized += 1;
             send(
@@ -1724,6 +1726,7 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       {
         log: new EventLog(),
         tools: sessionTools,
+        authStore: store,
         createClient: (entry, options) =>
           new McpClient(
             entry.name,
@@ -1743,6 +1746,10 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
         { name: "open", phase: "ready" },
       ]);
       expect(await session.reconnect("docs")).toMatchObject({ phase: "failed" });
+      // 运行开始时的检查:凭据没变就不再连,一个请求也不发。
+      const beforeLogin = state.docs;
+      await session.reconnectSignedIn();
+      expect(state.docs).toBe(beforeLogin);
 
       // 没登录:提示登录命令,并留下服务器的要求。
       await expect(call()).rejects.toThrow(
@@ -1784,11 +1791,16 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       expect(statSync(join(dir, "mcp-auth.json")).mode & 0o777).toBe(0o600);
       expect(await call()).toEqual([{ type: "text", text: "authorized" }]);
 
-      // 登录后只重开失败的那一台:它的工具进入会话;已就绪的不重开,也收不到任何请求。
+      // 登录在会话外完成(凭据经存储写入):下一次运行开始时只重开等登录的那一台,它的工具进入会话;
+      // 已就绪的不重开,也收不到任何请求。凭据不再变化时,之后的运行开始不再发请求。
       const openRequests = state.open;
       const openTools = sessionTools.filter((tool) => tool.name.startsWith("mcp__open__"));
       expect(await session.reconnect("open")).toBeUndefined();
-      expect(await session.reconnect("docs")).toMatchObject({ phase: "ready", toolCount: 5 });
+      await session.reconnectSignedIn();
+      expect(session.statuses()[0]).toMatchObject({ name: "docs", phase: "ready", toolCount: 5 });
+      const afterLogin = state.docs;
+      await session.reconnectSignedIn();
+      expect(state.docs).toBe(afterLogin);
       expect(sessionTools.filter((tool) => tool.name.startsWith("mcp__open__"))).toEqual(openTools);
       expect(state.open).toBe(openRequests);
       const bridged = find(sessionTools, "mcp__docs__echo");

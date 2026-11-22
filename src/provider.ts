@@ -1,6 +1,7 @@
 import type { StopReason, ToolCall, Usage } from "./events.js";
 import type { Message } from "./messages.js";
 import type { HttpRecorder } from "./providers/http.js";
+import type { ToolContent } from "./tool-result.js";
 
 /** 工具的对外描述(执行器在 tools.ts)。parameters 是 JSON Schema。 */
 export type ToolDef = {
@@ -95,6 +96,7 @@ export type WireOptions = {
  * 参数 delta 是原始 JSON 片段,end.input 是服务器最终全文,不是可执行调用。
  * 回调同步执行;异常沿请求错误路径传播,不保证向抛错观察者继续交付生命周期。
  * 最终结果只由 complete 的返回值交付;complete 终态也可能是 length,不授予执行资格。
+ * tool/progress 不来自供应商:执行中的工具交出的部分结果由循环经同一观察入口送出,同样不进会话事实、不发给模型。
  */
 export type GenerationUpdate =
   | { type: "attempt/start" }
@@ -102,7 +104,17 @@ export type GenerationUpdate =
   | { type: "text/delta" | "reasoning/delta"; delta: string }
   | { type: "tool/start"; index: number; id: string; name: string }
   | { type: "tool/delta"; index: number; id: string; name: string; delta: string }
-  | { type: "tool/end"; index: number; id: string; name: string; input: string };
+  | { type: "tool/end"; index: number; id: string; name: string; input: string }
+  | ToolProgressUpdate;
+
+/** callId 是正在执行的那次调用;间接调用另带发起它的父调用 id。content 是当前部分结果,后一条替换前一条。 */
+export type ToolProgressUpdate = {
+  type: "tool/progress";
+  callId: string;
+  name: string;
+  content: ToolContent[];
+  parentCallId?: string;
+};
 
 export type CompleteOptions = WireOptions & {
   /** 宿主提供的会话记录,独立于 UI 与调试观察回调。 */

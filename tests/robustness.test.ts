@@ -341,6 +341,21 @@ describe("bash 工具的边界", () => {
     }
   }, 15000);
 
+  it("执行中按节流交出当前输出尾部,命令结束前就能看到先到的行,最终结果不变", async () => {
+    const seen: { text: string; at: number }[] = [];
+    const out = await createBashTool().execute(
+      { command: "echo first; sleep 0.5; echo second" },
+      {
+        ...ctx,
+        onUpdate: (partial) => seen.push({ text: contentText(partial.content), at: Date.now() }),
+      },
+    );
+    const finished = Date.now();
+    expect(contentText(out.content)).toBe("first\nsecond");
+    expect(seen[0]?.text.trim()).toBe("first");
+    expect(finished - (seen[0]?.at ?? finished)).toBeGreaterThan(300);
+  });
+
   it("timeout 参数覆盖缺省", async () => {
     const out = await createBashTool().execute({ command: "echo ok", timeout: 30 }, ctx);
     expect(contentText(out.content)).toBe("ok");

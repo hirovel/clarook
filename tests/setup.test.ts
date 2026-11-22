@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyPreset, parseCommonArgs, settingsFromArgs } from "../cli/args.js";
 import type { Bootstrap } from "../cli/bootstrap.js";
 import { bootstrap } from "../cli/bootstrap.js";
+import type { ExtensionCommandContext } from "../cli/extensions.js";
 import { loadMcpServers, resolveToolExposure } from "../cli/mcp/config.js";
 import { McpServerRegistry } from "../cli/mcp/registry.js";
 import * as registry from "../cli/registry.js";
@@ -36,6 +37,7 @@ import { EventLog } from "../src/log.js";
 import type { CompleteOptions, PreparedInput, Provider } from "../src/provider.js";
 import { Recording } from "../src/recording.js";
 import { directoryAt } from "../src/session-directory.js";
+import { sessionName } from "../src/session-name.js";
 import type { BeforeOperationHandler } from "../src/session-work.js";
 import { defaultPreset, getSetting, PRESET_SETTINGS, setSetting } from "../src/settings.js";
 import { mergeSetup, SETUP_GUIDE, SETUP_SECTIONS, setupSnapshot } from "../src/setup.js";
@@ -1400,8 +1402,9 @@ describe("setup data and persistence", () => {
     writeFileSync(
       preparingExtension,
       `
-      export const control = { prepare: async () => {}, dispose: () => {}, before: async () => ({action:"continue"}) };
-      export default async ({ log }) => { await control.prepare(log); return { onBeforeOperation(event,ctx) { return control.before(event,ctx); }, dispose() { return control.dispose(log); } }; };
+      export const control = { prepare: async () => {}, dispose: () => {}, before: async () => ({action:"continue"}), command: async () => {} };
+      export default async ({ log }) => { await control.prepare(log); return { onBeforeOperation(event,ctx) { return control.before(event,ctx); }, dispose() { return control.dispose(log); },
+        commands: [{ name: "handoff", description: "Hand off", handler: (args, ctx) => control.command(args, ctx) }] }; };
     `,
     );
     const { control: preparation } = (await import(pathToFileURL(preparingExtension).href)) as {
@@ -1409,6 +1412,7 @@ describe("setup data and persistence", () => {
         prepare(log: EventLog): Promise<void>;
         dispose(log: EventLog): void;
         before: BeforeOperationHandler;
+        command(args: string, ctx: ExtensionCommandContext): Promise<void>;
       };
     };
     const config: KernelConfig = {
@@ -1870,6 +1874,59 @@ describe("setup data and persistence", () => {
         "Environment",
       ]);
       expect(changed[0]).toMatchObject({ system: "old instructions" });
+      // 扩展命令带回调新建,与 RPC 入口共用一份机制:setup 抛错保留原会话且不留文件;
+      // 成功时写入落在新日志,withSession 拿到新会话里同一扩展的上下文。
+      preparation.before = async () => ({ action: "continue" });
+      config.defaults = { ...config.defaults, extensions: [preparingExtension] };
+      await host.switchSession({ kind: "new", source: "defaults" });
+      const handoffFrom = host.file();
+      const sessionFiles = () => readdirSync(dir).filter((file) => file.endsWith(".jsonl")).length;
+      const filesBeforeHandoff = sessionFiles();
+      const steps: string[] = [];
+      let seedFailure: unknown;
+      let entered: EventLog | undefined;
+      preparation.command = async (args, ctx) => {
+        if (args === "broken") {
+          seedFailure = await ctx
+            .newSession({
+              setup() {
+                throw new Error("seed failed");
+              },
+              withSession: () => void steps.push("unreachable"),
+            })
+            .catch((error) => error);
+          return;
+        }
+        await ctx.newSession({
+          setup(seed) {
+            steps.push("setup");
+            seed.appendEntry("handoff", { from: "legacy" });
+          },
+          withSession(next) {
+            steps.push("withSession");
+            next.session.setSessionName("seeded");
+            entered = next.log;
+          },
+        });
+      };
+      const requestsBeforeHandoff = requests;
+      await host.app().command("/handoff broken");
+      expect(seedFailure).toMatchObject({ message: "seed failed" });
+      expect(host.file()).toBe(handoffFrom);
+      expect(sessionFiles()).toBe(filesBeforeHandoff);
+      await host.app().command("/handoff");
+      expect(steps).toEqual(["setup", "withSession"]);
+      expect(host.file()).not.toBe(handoffFrom);
+      expect(entered?.path).toBe(host.file());
+      const seededEvents = entered?.events ?? [];
+      expect(seededEvents.findIndex((e) => e.type === "session/start")).toBeLessThan(
+        seededEvents.findIndex(
+          (e) => e.type === "ext/event" && e.source === preparingExtension && e.kind === "handoff",
+        ),
+      );
+      expect(sessionName(seededEvents)).toBe("seeded");
+      expect(sessionName(EventLog.load(handoffFrom).events)).toBeUndefined();
+      expect(requests).toBe(requestsBeforeHandoff);
       const reviewFile = join(dir, "review-only.jsonl");
       const reviewLog = new EventLog(reviewFile);
       reviewLog.append({

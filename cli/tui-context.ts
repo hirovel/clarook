@@ -16,7 +16,12 @@ import type { SessionWork } from "../src/session-work.js";
 import type { Tool } from "../src/tools.js";
 import type { ExtensionEditor } from "./extension-editor.js";
 import type { ExtensionUIHost } from "./extension-ui.js";
-import type { ExtensionCommand, LoadedExtensionShortcut } from "./extensions.js";
+import type {
+  ExtensionCommand,
+  ExtensionHost,
+  HostSessionControl,
+  LoadedExtensionShortcut,
+} from "./extensions.js";
 import type { RequestInspector } from "./inspector.js";
 import type { Skill } from "./prompt.js";
 import type { PromptTemplate } from "./templates.js";
@@ -149,6 +154,19 @@ export type SessionTarget =
       | { kind: "resume"; file: string; directory?: string }
       | { kind: "directory"; directory?: string }
     ) & { source?: "current" | "defaults" | "history" });
+
+/** 扩展命令发起切换时交给入口的两步。 */
+export type SwitchHooks = {
+  /** 操作被接受后、准备目标之前调用一次;返回 false 放弃这次切换,不弹准备失败对话框。 */
+  accepted(): Promise<boolean>;
+  /** 新会话生效、初始事实写完之后同步调用。 */
+  seed(log: EventLog): void;
+};
+/** 切换成功后,新会话一侧供扩展回调取用的入口;没有切换时为 undefined。 */
+export type SwitchedSession = {
+  host: ExtensionHost | undefined;
+  control: Partial<HostSessionControl>;
+};
 
 export type TuiContext = {
   deps: TuiAppDeps;

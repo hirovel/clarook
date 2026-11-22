@@ -37,6 +37,17 @@ export function compactionDecisionText(
   return `compact unchanged: ${reason} · ${e.images ? `images kept, visual tokens unknown · ${keyLabel("app.context")} edit` : "context kept"}`;
 }
 
+/** 运行中输出的实时尾窗:只留最后几行,淡色缩进。用户命令与执行中的工具共用,结束后由正式结果替换。 */
+export function liveTail(text: string): string {
+  return c.muted(
+    plainDisplayText(text)
+      .split("\n")
+      .slice(-5)
+      .map((line) => `  ${line}`)
+      .join("\n"),
+  );
+}
+
 export function firstLine(s: string, max = 60): string {
   const l =
     s

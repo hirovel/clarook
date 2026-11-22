@@ -84,6 +84,11 @@ export class McpAuthStore {
   get(name: string, url: string): StoredAuth | undefined {
     return this.read()[this.key(name, url)];
   }
+  /** 这台服务器令牌的指纹:只用来比较登录状态变没变,不含令牌本身。没有令牌时为空串。 */
+  stamp(name: string, url: string): string {
+    const tokens = this.get(name, url)?.tokens;
+    return tokens ? createHash("sha256").update(JSON.stringify(tokens)).digest("hex") : "";
+  }
   set(name: string, auth: StoredAuth): void {
     this.write({ ...this.read(), [this.key(name, auth.url)]: auth });
   }
@@ -514,6 +519,11 @@ export function mcpBearer(
 }
 
 export const SIGN_IN_REQUIRED = "sign-in required";
+const loginCommands = (name: string): string =>
+  `Run /mcp login ${name} in Clarook, or: clarook mcp login ${name}`;
 /** 给用户看的登录提示;不含任何令牌内容。 */
 export const signInHint = (name: string, reason = SIGN_IN_REQUIRED): string =>
-  `mcp ${name}: ${reason}. Run /mcp login ${name} in Clarook, or: clarook mcp login ${name}`;
+  `mcp ${name}: ${reason}. ${loginCommands(name)}`;
+/** 这条失败原因是不是在等用户登录(缺登录或缺权限);连接层可能给原文加前缀,所以按登录命令那一段认。 */
+export const asksForSignIn = (name: string, error: string): boolean =>
+  error.includes(loginCommands(name));

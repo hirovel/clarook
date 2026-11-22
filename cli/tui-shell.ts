@@ -1,10 +1,10 @@
 // 用户终端入口:只解释前缀,不展开技能、附件或 @路径。执行和原始输出沿既有管线。
+import { liveTail } from "./cards.js";
 import { keyLabel } from "./keybindings.js";
 import { c } from "./theme.js";
 import { DEFAULT_TIMEOUT_S } from "./tools/bash.js";
 import { Block } from "./tui-block.js";
 import type { TuiContext } from "./tui-context.js";
-import { plainDisplayText } from "./tui-format.js";
 import { confirm } from "./tui-menu.js";
 import { runShellCommand } from "./user-shell.js";
 
@@ -95,15 +95,7 @@ export async function runUserShell(
           ctx.transcript.addChild(preview);
         },
         preview(text) {
-          const lines = plainDisplayText(text).split("\n");
-          preview.setText(
-            c.muted(
-              lines
-                .slice(-5)
-                .map((line) => `  ${line}`)
-                .join("\n"),
-            ),
-          );
+          preview.setText(liveTail(text));
           ctx.tui.requestRender();
         },
         ended: () => ctx.transcript.removeChild(preview),

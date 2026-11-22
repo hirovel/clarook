@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import * as http from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { restoreSessionSetup, withCurrentDisplay, withResumedSetup } from "../cli/session-setup.js";
@@ -156,8 +156,22 @@ describe("真实入口(子进程)", () => {
         host.session.sendUserMessage(args, { images: [${JSON.stringify(testImage)}] });
       } }, { name: "heard", description: "Report stream deltas", handler(_args, ctx) {
         ctx.ui.setStatus("heard", String(deltas));
-      } }, { name: "fresh", description: "Start over", async handler(_args, ctx) {
-        await ctx.newSession();
+      } }, { name: "fresh", description: "Start over", async handler(args, ctx) {
+        if (args === "broken") return void (await ctx.newSession({ setup() { throw new Error("seed failed"); }, withSession() { throw new Error("must not run"); } }));
+        const steps = [];
+        await ctx.newSession({
+          async setup(seed) {
+            steps.push("setup");
+            seed.appendEntry("handoff", { from: host.session.getSessionName() });
+            seed.appendMessage({ customType: "handoff", text: "Carried over", display: true });
+          },
+          async withSession(next) {
+            steps.push("withSession");
+            next.session.setSessionName("seeded");
+            let stale = ""; try { host.appendEntry("late", {}); } catch (error) { stale = error.message; }
+            next.appendEntry("entered", { steps, stale, moved: next.log !== ctx.log });
+          },
+        });
       } }],
     });`,
     );
@@ -468,7 +482,11 @@ describe("真实入口(子进程)", () => {
       const original = String(state.data?.sessionFile);
       const where = async (id: string) => {
         send(id, "get_state");
-        return (await response(id)).data as { sessionFile: string; thinkingLevel?: string };
+        return (await response(id)).data as {
+          sessionFile: string;
+          thinkingLevel?: string;
+          sessionName?: string;
+        };
       };
       send("new", "new_session");
       expect((await response("new")).data).toEqual({ cancelled: false });
@@ -483,7 +501,34 @@ describe("真实入口(子进程)", () => {
       await expect(response("by-command")).resolves.toMatchObject({
         data: { disposition: "handled" },
       });
-      expect((await where("commanded")).sessionFile).not.toBe(original);
+      const commanded = await where("commanded");
+      expect(commanded.sessionFile).not.toBe(original);
+      // setup 的写入是新日志里请求之前的事实;withSession 拿到的是新会话里同一扩展的上下文。
+      expect(commanded).toMatchObject({ sessionName: "seeded" });
+      send("seeded", "get_entries");
+      const seeded = ((await response("seeded")).data?.entries ?? []) as AgentEvent[];
+      const at = (match: (event: AgentEvent) => boolean) => seeded.findIndex(match);
+      const handoff = at((e) => e.type === "ext/event" && e.kind === "handoff");
+      expect(seeded[handoff]).toMatchObject({ source: extension, payload: { from: "rpc run" } });
+      expect(at((e) => e.type === "session/start")).toBeLessThan(handoff);
+      expect(seeded[handoff + 1]).toMatchObject({ type: "custom/message", text: "Carried over" });
+      expect(seeded.find((e) => e.type === "ext/event" && e.kind === "entered")).toMatchObject({
+        payload: {
+          steps: ["setup", "withSession"],
+          stale: expect.stringContaining("inactive"),
+          moved: true,
+        },
+      });
+      expect(seeded.some((e) => e.type === "assistant/message")).toBe(false);
+      // setup 抛错:命令收到错误,原会话仍是当前会话,没有留下新的会话文件。
+      const files = readdirSync(dirname(commanded.sessionFile)).length;
+      send("broken", "prompt", { message: "/fresh broken" });
+      await expect(response("broken")).resolves.toMatchObject({
+        success: false,
+        error: expect.stringContaining("seed failed"),
+      });
+      expect((await where("kept-current")).sessionFile).toBe(commanded.sessionFile);
+      expect(readdirSync(dirname(commanded.sessionFile))).toHaveLength(files);
       send("back-again", "switch_session", { sessionPath: original });
       await expect(response("back-again")).resolves.toMatchObject({ data: { cancelled: false } });
       send("branch", "fork", { position: forks[1]?.position });

@@ -17,6 +17,14 @@ import { keepTail, type TruncationPolicy } from "./truncate.js";
 export const DEFAULT_TIMEOUT_S = 120;
 const PREVIEW_BYTES = 50 * 1024;
 const PROGRAM_BYTES = 1024 * 1024;
+/** 执行中部分输出的最小间隔:输出再密也只按这个节奏交出当前尾部。 */
+const UPDATE_THROTTLE_MS = 100;
+
+/** 有人观察才准备部分输出;没有 onUpdate 时 run 不做任何额外工作。 */
+const partialOutput = (ctx: ToolContext) =>
+  ctx.onUpdate && {
+    onUpdate: (text: string) => ctx.onUpdate?.(textResult(text)),
+  };
 
 /** 用户命令从显式目录开始,不读取或改变模型工具实例的工作目录。 */
 export async function executeUserShell(
@@ -93,6 +101,7 @@ export function createBashTool(
         cwd,
         truncate,
         ...(recording && { output: recording }),
+        ...partialOutput(ctx),
       });
       return shellResult(r, startedAt);
     },
@@ -226,6 +235,7 @@ export function createPowerShellTool(
           // 非交互进程不该等输入;留着管道会让 Read-Host 之类的命令一直挂到超时。
           closeInput: true,
           ...(recording && { output: recording }),
+          ...partialOutput(ctx),
         },
       );
       return shellResult(r, startedAt);
@@ -288,6 +298,8 @@ function run(
     truncate: TruncationPolicy;
     output?: ToolOutput;
     onPreview?: (text: string) => void;
+    /** 与 onPreview 同一份尾部文本,但按 UPDATE_THROTTLE_MS 节流;结束时不补发,最终结果另行返回。 */
+    onUpdate?: (text: string) => void;
     closeInput?: boolean;
   },
 ): Promise<RunResult> {
@@ -310,6 +322,24 @@ function run(
     let timedOut = false;
     let killed = false;
     let killError: Error | undefined;
+    let updateTimer: NodeJS.Timeout | undefined;
+    let lastUpdateAt = 0;
+
+    // 实时文本可以不含尾部尚未收齐的 UTF-8 字符;原始捕获始终先收到完整字节。
+    const tailText = () => {
+      let start = 0;
+      while (start < tail.length && ((tail[start] as number) & 0xc0) === 0x80) start++;
+      return new TextDecoder().decode(tail.subarray(start), { stream: true });
+    };
+    const emitUpdate = () => {
+      updateTimer = undefined;
+      lastUpdateAt = Date.now();
+      try {
+        limits.onUpdate?.(tailText());
+      } catch {
+        // 部分输出只是通知;接收方出错不能变成命令的捕获失败。
+      }
+    };
 
     const formatOutput = (exitCode: number) => {
       let start = 0;
@@ -376,11 +406,11 @@ function run(
         omitted ||= combined.length > PREVIEW_BYTES;
         tail = combined.subarray(Math.max(0, combined.length - PREVIEW_BYTES));
         bytes += d.length;
-        if (limits.onPreview) {
-          let start = 0;
-          while (start < tail.length && ((tail[start] as number) & 0xc0) === 0x80) start++;
-          // 实时预览可以不含尾部尚未收齐的 UTF-8 字符;原始捕获始终先收到完整字节。
-          limits.onPreview(new TextDecoder().decode(tail.subarray(start), { stream: true }));
+        limits.onPreview?.(tailText());
+        if (limits.onUpdate && !updateTimer) {
+          const delay = UPDATE_THROTTLE_MS - (Date.now() - lastUpdateAt);
+          if (delay <= 0) emitUpdate();
+          else updateTimer = setTimeout(emitUpdate, delay);
         }
       } catch (error) {
         captureError = new Error(
@@ -408,6 +438,7 @@ function run(
     const cleanup = () => {
       signal.removeEventListener("abort", onAbort);
       if (timer) clearTimeout(timer);
+      if (updateTimer) clearTimeout(updateTimer);
       if (outputFd !== undefined) {
         try {
           closeSync(outputFd);

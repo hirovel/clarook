@@ -17,7 +17,13 @@ import {
   requestMessages,
 } from "../src/messages.js";
 import { type ModelResolveRequest, prepareModel } from "../src/model.js";
-import type { AssistantTurn, NativeWindow, PreparedInput, Provider } from "../src/provider.js";
+import type {
+  AssistantTurn,
+  GenerationUpdate,
+  NativeWindow,
+  PreparedInput,
+  Provider,
+} from "../src/provider.js";
 import { toAnthropicWire } from "../src/providers/anthropic.js";
 import { recordUnresolvedCalls } from "../src/recovery.js";
 import { copyHistory } from "../src/session-copy.js";
@@ -1393,6 +1399,82 @@ describe("runTurn", () => {
       });
       expect(requests).toBe(2);
     }
+  });
+
+  it("执行中的部分结果只到生成流观察者:不进日志和模型输入,不改结果,返回后丢弃,观察者抛错不影响工具", async () => {
+    const offered: boolean[] = [];
+    let late: ToolContext["onUpdate"];
+    const leaf = defineTool({
+      name: "leaf",
+      description: "Nested step",
+      parameters: Type.Object({}),
+      async execute(_args, ctx) {
+        ctx.onUpdate?.(textResult("leaf partial"));
+        return textResult("leaf done");
+      },
+    });
+    const outer = defineTool({
+      name: "progress",
+      description: "Report progress",
+      parameters: Type.Object({}),
+      async execute(_args, ctx) {
+        offered.push(ctx.onUpdate !== undefined);
+        late = ctx.onUpdate;
+        ctx.onUpdate?.(textResult("partial one"));
+        await ctx.invokeTool?.("leaf", {});
+        ctx.onUpdate?.(textResult("partial two"));
+        return textResult("done");
+      },
+    });
+    const run = async (observe?: (update: GenerationUpdate) => void) => {
+      const log = newLog();
+      let requests = 0;
+      const outcome = await runTurn({
+        log,
+        provider: {
+          model: "fake",
+          async complete({ messages }) {
+            if (requests++ === 0)
+              return { text: "", toolCalls: [call("progress", {}, "p1")], stopReason: "tool" };
+            expect(JSON.stringify(messages)).not.toContain("partial");
+            return { text: "ok", toolCalls: [], stopReason: "end" };
+          },
+        },
+        tools: [outer, leaf],
+        ...(observe && { slots: { stream: observe } }),
+      });
+      expect(outcome).toBe("idle");
+      return log;
+    };
+
+    const updates: Extract<GenerationUpdate, { type: "tool/progress" }>[] = [];
+    const log = await run((update) => {
+      if (update.type !== "tool/progress") return;
+      updates.push(update);
+      throw new Error("observer failed");
+    });
+    late?.(textResult("partial late"));
+    expect(
+      updates.map((update) => [
+        update.name,
+        update.callId === "p1",
+        contentText(update.content),
+        update.parentCallId,
+      ]),
+    ).toEqual([
+      ["progress", true, "partial one", undefined],
+      ["leaf", false, "leaf partial", "p1"],
+      ["progress", true, "partial two", undefined],
+    ]);
+    expect(JSON.stringify(log.events)).not.toContain("partial");
+    expect(
+      log.events.find((event) => event.type === "tool/result" && event.callId === "p1"),
+    ).toMatchObject({ content: textResult("done").content, isError: false });
+
+    // 没有观察者时不向工具提供回调,事件序列与有观察者时一致。
+    const silent = await run();
+    expect(offered).toEqual([true, false]);
+    expect(silent.events.map((event) => event.type)).toEqual(log.events.map((e) => e.type));
   });
 
   it("参数校验失败→错误文本含路径与原参数,不执行工具", async () => {

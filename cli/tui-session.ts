@@ -43,7 +43,7 @@ import {
 import type { ExitState } from "./session-view.js";
 import { applyTheme, currentTheme, resolveTheme, type ThemeColors } from "./theme.js";
 import { createTuiApp, type TuiApp } from "./tui-app.js";
-import type { SessionTarget } from "./tui-context.js";
+import type { SessionTarget, SwitchedSession, SwitchHooks } from "./tui-context.js";
 import { plainDisplayText } from "./tui-format.js";
 import type { ApprovalRequest } from "./tui-slots.js";
 import type { Terminal } from "./ui/index.js";
@@ -367,10 +367,11 @@ export async function startTuiSession(options: {
               }),
           templates,
           sessionsDir: dir,
-          switchSession: (target) =>
-            switchSession(target).catch((error) =>
-              current.view.note(`Session operation failed: ${errorMessage(error)}`),
-            ),
+          switchSession: (target, hooks) =>
+            switchSession(target, hooks).catch((error) => {
+              current.view.note(`Session operation failed: ${errorMessage(error)}`);
+              return undefined;
+            }),
           onExit: () => {
             if (exitRequested) return;
             exitRequested = true;
@@ -537,7 +538,11 @@ export async function startTuiSession(options: {
     if (!runtime) return;
     return { runtime, binding };
   }
-  async function switchSession(target: SessionTarget): Promise<void> {
+  /** hooks 只由扩展命令给出;返回值在切换成功且带 hooks 时才有。 */
+  async function switchSession(
+    target: SessionTarget,
+    hooks?: SwitchHooks,
+  ): Promise<SwitchedSession | undefined> {
     if (closed) return;
     const old = current;
     const view = old.view;
@@ -634,18 +639,29 @@ export async function startTuiSession(options: {
         // 与历史导航相同:明确接受导航即撤回旧父自动续跑许可,资源准备不是新工作。
         old.view.agent.pauseBackground();
         switching = true;
-        return prepareSwitch(old, selected);
+        return prepareSwitch(old, selected, hooks);
       },
     });
-    if (checked.status === "accepted") await checked.value;
-    else if (checked.status === "vetoed")
-      view.note(`Session operation vetoed by ${checked.source}.`);
+    if (checked.status === "accepted") return await checked.value;
+    if (checked.status === "vetoed") view.note(`Session operation vetoed by ${checked.source}.`);
+    return undefined;
   }
 
   async function prepareSwitch(
     old: typeof current,
     selected: Extract<BeforeOperationEvent, { action: "new" | "resume" | "directory" | "reload" }>,
-  ): Promise<void> {
+    hooks?: SwitchHooks,
+  ): Promise<SwitchedSession | undefined> {
+    // 扩展的 setup 先于基线运行:此时还没有候选日志,放弃时只需交还切换预约。
+    if (hooks) {
+      let proceed = false;
+      try {
+        proceed = await hooks.accepted();
+      } finally {
+        if (!proceed) switching = false;
+      }
+      if (!proceed) return;
+    }
     // hook等待期间的新稿在这里成为基线;原准备阶段的变化检查保持不变。
     const draft = old.view.draft();
     const originalSetup = old.view.setup();
@@ -879,6 +895,14 @@ export async function startTuiSession(options: {
               `Session is active, but prompt regeneration failed: ${errorMessage(error)}`,
             );
           }
+          // 初始事实(含界面写下的设置快照)已在日志里;同步落下,没有输入能先于这些写入。
+          try {
+            hooks?.seed(session.log);
+          } catch (error) {
+            current.view.note(
+              `Session is active, but its setup entries were not written: ${errorMessage(error)}`,
+            );
+          }
           // 先撤回旧宿主入口,再等待新代通知;通知中的异步等待不能延长旧权限。
           const retirement = retire(old).catch((error) =>
             current.view.note(`Previous session cleanup failed: ${errorMessage(error)}`),
@@ -895,7 +919,10 @@ export async function startTuiSession(options: {
             current.view.note(
               "Resources and local ESM extensions reloaded. CommonJS and package dependency changes require restart. Restart also releases old ESM records.",
             );
-          return;
+          if (!hooks || closed || current.view !== view) return;
+          // 回调接着在新会话里工作:与命令入口一样先放行扩展工作。
+          view.agent.allowExtensionWork();
+          return { host: activatedRuntime.extensionHost, control: view.sessionControl() };
         } catch (error) {
           // 新候选尚未接收用户提交;初始化可能已留前导,即使prepare尚未返回也按原事实找回编辑目标。
           if (target.kind === "new" && initialPreambleTarget === undefined) {

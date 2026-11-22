@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
+import { setSessionName } from "../src/session-name.js";
 import type { CacheWarmingDecisionHandler } from "./cache-warming.js";
 import { type ExtensionUI, noUI } from "./extension-ui-types.js";
 import type { KeyId } from "./ui/index.js";
@@ -190,10 +192,19 @@ export type ExtensionContext = Pick<
 };
 /** 会话替换与历史导航。成功替换后旧会话的扩展实例已释放,本上下文随之失效。 */
 export type ExtensionSessionControl = {
-  newSession(): Promise<{ cancelled: boolean }>;
-  switchSession(file: string): Promise<{ cancelled: boolean }>;
+  newSession(options?: {
+    setup?: SessionSetupCallback;
+    withSession?: WithSessionCallback;
+  }): Promise<{ cancelled: boolean }>;
+  switchSession(
+    file: string,
+    options?: { withSession?: WithSessionCallback },
+  ): Promise<{ cancelled: boolean }>;
   /** position 取用户消息的位置;新会话含它之前的路线。 */
-  fork(position: number): Promise<{ cancelled: boolean }>;
+  fork(
+    position: number,
+    options?: { withSession?: WithSessionCallback },
+  ): Promise<{ cancelled: boolean }>;
   /** instructions、replaceInstructions 与 label 只用于 summarize;含义与操作链的 direct 结果相同。 */
   navigateTree(
     position: number,
@@ -202,6 +213,43 @@ export type ExtensionSessionControl = {
   reload(): Promise<void>;
 };
 export type ExtensionCommandContext = ExtensionContext & ExtensionSessionControl;
+/** setup 拿到的写入口:只给新会话留初始事实,不能读取,也不能开始一轮。 */
+export type SessionSeed = {
+  /** 与空闲时不触发一轮的 ctx.sendMessage 留下同样的事实。 */
+  appendMessage(
+    message: Omit<
+      Extract<AgentEvent, { type: "custom/message" }>,
+      "type" | "at" | "inputId" | "run" | "source" | "images"
+    >,
+  ): void;
+  appendEntry(kind: string, payload: Record<string, unknown>): void;
+  setSessionName(name: string): void;
+};
+/** 操作被接受之后、旧会话拆除之前调用一次;抛错则放弃替换。写入在新会话的初始事实之后落下。 */
+export type SessionSetupCallback = (seed: SessionSeed) => void | Promise<void>;
+/** 替换后的会话里同一扩展的命令上下文;旧上下文此时已失效。 */
+export type ReplacedSessionContext = ExtensionCommandContext;
+/** 新会话生效后调用;抛错交给调用方,不撤销替换。 */
+export type WithSessionCallback = (ctx: ReplacedSessionContext) => void | Promise<void>;
+/** 宿主一侧的会话控制:装载器在末尾补上发起命令的扩展来源。 */
+export type HostSessionControl = {
+  newSession(
+    options?: Parameters<ExtensionSessionControl["newSession"]>[0],
+    source?: string,
+  ): Promise<{ cancelled: boolean }>;
+  switchSession(
+    file: string,
+    options?: Parameters<ExtensionSessionControl["switchSession"]>[1],
+    source?: string,
+  ): Promise<{ cancelled: boolean }>;
+  fork(
+    position: number,
+    options?: Parameters<ExtensionSessionControl["fork"]>[1],
+    source?: string,
+  ): Promise<{ cancelled: boolean }>;
+  navigateTree: ExtensionSessionControl["navigateTree"];
+  reload: ExtensionSessionControl["reload"];
+};
 
 export type ResourcesDiscoverEvent = Readonly<{
   type: "resources_discover";
@@ -290,6 +338,10 @@ export class ExtensionHost {
     private readonly extensionOptions: ExtensionOptions = {},
     private readonly actions?: (source: string) => ExtensionActions,
   ) {}
+  /** 这个会话是否装载了该模块;context 会按需新建绑定,不能用来判断。 */
+  has(source: string): boolean {
+    return this.bindings.some((binding) => binding.source === source);
+  }
   context(source: string): ExtensionContext {
     const existing = this.bindings.find((binding) => binding.source === source);
     if (existing) return existing.context;
@@ -558,7 +610,7 @@ export function navigationRequest(
 }
 
 /** 宿主没有的会话控制明确拒绝,不静默成功。 */
-function sessionControl(given?: Partial<ExtensionSessionControl>): ExtensionSessionControl {
+function sessionControl(given?: Partial<HostSessionControl>): HostSessionControl {
   return Object.fromEntries(
     CONTROL_METHODS.map((key) => [
       key,
@@ -567,7 +619,99 @@ function sessionControl(given?: Partial<ExtensionSessionControl>): ExtensionSess
           throw new Error(`${key} is not available in this host.`);
         }),
     ]),
-  ) as ExtensionSessionControl;
+  ) as HostSessionControl;
+}
+
+/** 某个扩展看到的会话控制:替换类入口带上它的来源,宿主据此解析两个回调。 */
+function sourceControl(
+  source: string,
+  given?: Partial<HostSessionControl>,
+): ExtensionSessionControl {
+  const control = sessionControl(given);
+  return {
+    ...control,
+    newSession: (options) => control.newSession(options, source),
+    switchSession: (file, options) => control.switchSession(file, options, source),
+    fork: (position, options) => control.fork(position, options, source),
+  };
+}
+
+/**
+ * 一次会话替换里两个回调的宿主一侧,两个宿主共用。
+ * prepare 在操作被接受后、旧会话拆除前运行 setup,只收集写入,所以抛错时没有东西要撤销;
+ * seed 在新日志的初始事实之后落下这些写入;enter 在新会话生效后运行 withSession。
+ */
+export function replacementCallbacks(
+  options: { setup?: SessionSetupCallback; withSession?: WithSessionCallback } | undefined,
+  source: string | undefined,
+): {
+  prepare(): Promise<void>;
+  seed(log: EventLog): void;
+  enter(next: {
+    host: ExtensionHost | undefined;
+    control: Partial<HostSessionControl>;
+  }): Promise<void>;
+} {
+  const { setup, withSession } = options ?? {};
+  const writes: ((log: EventLog) => void)[] = [];
+  return {
+    async prepare() {
+      if (!setup) return;
+      if (!source) throw new Error("setup requires a command registered by a loaded extension.");
+      let open = true;
+      const collect = (write: (log: EventLog) => void) => {
+        if (!open) throw new Error("Session setup has finished; nothing was written.");
+        writes.push(write);
+      };
+      try {
+        await setup({
+          appendMessage(message) {
+            const { customType, text, display, details } = structuredClone(message);
+            if (typeof customType !== "string" || !customType.trim() || typeof text !== "string")
+              throw new Error("Custom messages require a customType and text");
+            collect((log) =>
+              log.append({
+                type: "custom/message",
+                at: now(),
+                inputId: randomUUID(),
+                source,
+                customType,
+                text,
+                display: display === true,
+                ...(details !== undefined && { details }),
+              }),
+            );
+          },
+          appendEntry(kind, payload) {
+            const copy = structuredClone(payload);
+            collect((log) =>
+              log.append({ type: "ext/event", at: now(), source, kind, payload: copy }),
+            );
+          },
+          setSessionName(name) {
+            if (typeof name !== "string") throw new Error("A session name must be a string");
+            collect((log) => setSessionName(log, name));
+          },
+        });
+      } finally {
+        open = false;
+      }
+    },
+    seed(log) {
+      for (const write of writes.splice(0)) write(log);
+    },
+    async enter(next) {
+      if (!withSession) return;
+      if (!source || !next.host?.has(source))
+        throw new Error(
+          `The session was replaced, but ${source ?? "the calling extension"} is not loaded in it; withSession did not run.`,
+        );
+      await withSession({
+        ...next.host.context(source),
+        ...sourceControl(source, next.control),
+      });
+    },
+  };
 }
 
 /**
@@ -577,7 +721,7 @@ function sessionControl(given?: Partial<ExtensionSessionControl>): ExtensionSess
 export function commandContext(
   ctx: { cwd: string; log: EventLog },
   ui?: ExtensionUI,
-  control?: Partial<ExtensionSessionControl>,
+  control?: Partial<HostSessionControl>,
 ): ExtensionCommandContext {
   const refuse = (what: string) => () => {
     throw new Error(`${what} requires a session host`);
@@ -670,7 +814,7 @@ export type Extension = {
   onProviderRequest?: ProviderRequestRewrite;
   /** 收到响应头后观察 url、状态码与响应头。 */
   onProviderResponse?: (response: ProviderResponseInfo) => void;
-  /** 观察生成中的文字、思考与工具参数增量;与宿主收到的相同。 */
+  /** 观察生成中的文字、思考与工具参数增量,以及执行中工具的部分结果(tool/progress);与宿主收到的相同。 */
   onStream?: (update: GenerationUpdate) => void;
   /** 助手回答交给 Markdown 渲染前的显示变换;不改日志与模型看到的内容。 */
   transformMarkdown?: (
@@ -815,8 +959,8 @@ export async function loadExtensions(
           ...command,
           source: p,
           // 会话控制来自本次调用的宿主;其余沿用扩展自己的上下文。
-          handler: (args: string, invoked?: Partial<ExtensionSessionControl>) =>
-            command.handler(args, { ...context, ...sessionControl(invoked) }),
+          handler: (args: string, invoked?: Partial<HostSessionControl>) =>
+            command.handler(args, { ...context, ...sourceControl(p, invoked) }),
         })),
       );
       merged.shortcuts.push(

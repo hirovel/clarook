@@ -30,6 +30,7 @@ import {
   resolveToolExposure,
 } from "./config.js";
 import { type Connection, McpConnections, mcpServerKey } from "./connections.js";
+import { asksForSignIn, McpAuthStore } from "./oauth.js";
 
 export type McpServerStatus = {
   name: string;
@@ -60,6 +61,11 @@ export type McpBridge = {
    * 没有这台、它没有失败或仍在准备时返回 undefined,什么都不做。
    */
   reconnect(name: string): Promise<McpServerStatus | undefined>;
+  /**
+   * 每次运行开始时调用:等登录的服务器,存储里的凭据自上次失败后变了才重开那一台。
+   * 没有服务器在等登录时不读文件;重开失败照常留在 failed,不抛错。
+   */
+  reconnectSignedIn(): Promise<void>;
   waitForPending(): Promise<void>;
   close(): Promise<void>;
 };
@@ -415,6 +421,8 @@ export type ConnectOptions = {
   ) => McpClientType;
   connections?: McpConnections;
   reconnect?: string[];
+  /** 比较登录状态用的凭据存储;缺省是用户目录下那一份。 */
+  authStore?: McpAuthStore;
   /** 候选会话先准备资源,成功后才切换连接事件的归属。 */
   activate?: boolean;
   /** scope退休时中止尚未接纳的连接准备。 */
@@ -437,6 +445,8 @@ export function createMcpBridge(
     preparing: boolean;
     controller: AbortController;
     installed: string[];
+    /** 上次失败是在等登录时,当时存储里这台凭据的指纹;其余情况没有这个键。 */
+    signIn?: string;
     connection?: Connection;
     refresh?: () => void;
     releasing?: Promise<void>;
@@ -540,11 +550,23 @@ export function createMcpBridge(
     void track(release(binding)).catch(() => {});
   };
 
+  /** 读不了存储时返回固定值:文件修好之前不重试,修好后指纹自然不同。 */
+  const authStamp = (binding: Binding): string => {
+    try {
+      return (opts.authStore ?? new McpAuthStore()).stamp(
+        binding.server.name,
+        binding.server.config.url ?? "",
+      );
+    } catch {
+      return "unreadable";
+    }
+  };
   const prepare = async (binding: Binding, initial: boolean) => {
     const { server, status } = binding;
     const started = Date.now();
     let installed: string[] = [];
     let installing = false;
+    delete binding.signIn;
     try {
       const { connection, reused, ready } = pool.acquire(
         server,
@@ -783,6 +805,8 @@ export function createMcpBridge(
       status.toolCount = 0;
       status.ms = Date.now() - started;
       status.error = (error as Error).message;
+      if (server.config.url && asksForSignIn(server.name, status.error))
+        binding.signIn = authStamp(binding);
       // 连接失败原事件由Connection记;安装失败属于scope,在这里记录。
       if (installing)
         emit(opts.log, {
@@ -946,6 +970,13 @@ export function createMcpBridge(
     await start(binding, false);
     return current.get(name) === binding ? snapshot(binding.status) : undefined;
   };
+  const reconnectSignedIn = async (): Promise<void> => {
+    // 指纹没变就不再试:同一份凭据再连一次结果相同。
+    const signedIn = [...current.values()].filter(
+      (binding) => binding.signIn !== undefined && authStamp(binding) !== binding.signIn,
+    );
+    await Promise.allSettled(signedIn.map((binding) => reconnect(binding.server.name)));
+  };
   const bridge: McpBridge = {
     statuses: () => [...statuses.values()].map(snapshot),
     toolNames: () => [...names],
@@ -957,6 +988,7 @@ export function createMcpBridge(
     ready,
     updateServers,
     reconnect,
+    reconnectSignedIn,
     waitForPending,
     close,
   };
