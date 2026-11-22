@@ -31,8 +31,10 @@ import {
   graphemes,
   sliceByColumn,
   stripTerminalSequences,
+  stylePrefix,
   truncateToWidth,
   visibleWidth,
+  words,
 } from "./text.js";
 import { type InputListenerResult, type OverlayHandle, TuiBase } from "./tui.js";
 
@@ -60,7 +62,6 @@ const PAGE_OVERLAP = 4;
 const DOUBLE_CLICK_MS = 500;
 /** 滚出屏幕的图片在终端里最多留这么多张,再多就删最早的。 */
 const OFFSCREEN_IMAGES = 16;
-const words = new Intl.Segmenter(undefined, { granularity: "word" });
 
 export interface FullscreenOptions {
   wheelScrollLines?: number;
@@ -93,13 +94,6 @@ interface Range {
 interface Match {
   /** 一处命中可能跨行(折行处),每行一段。 */
   segments: { row: number; from: number; to: number }[];
-}
-
-/** 样式函数在文字之前输出的序列,用来给格子追加样式。 */
-function prefixOf(style: (text: string) => string): string {
-  const styled = style("\u0000");
-  const at = styled.indexOf("\u0000");
-  return at >= 0 ? styled.slice(0, at) : "";
 }
 
 /**
@@ -266,8 +260,8 @@ export class TuiAltScreen extends TuiBase {
     );
     this.wheelLines = Math.max(1, Math.floor(options.wheelScrollLines ?? 1));
     this.mouse = options.mouse ?? true;
-    this.matchStyle = prefixOf(options.searchMatchStyle ?? ((text) => `${ESC}[4m${text}`));
-    this.currentMatchStyle = prefixOf(
+    this.matchStyle = stylePrefix(options.searchMatchStyle ?? ((text) => `${ESC}[4m${text}`));
+    this.currentMatchStyle = stylePrefix(
       options.searchCurrentMatchStyle ?? ((text) => `${ESC}[1;7m${text}`),
     );
     this.addInputListener((data) => this.viewportInput(data));

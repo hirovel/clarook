@@ -3,6 +3,14 @@
 import { eastAsianWidth } from "get-east-asian-width";
 
 export const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+export const words = new Intl.Segmenter(undefined, { granularity: "word" });
+
+/** 样式函数在文字之前输出的那一段序列:用它可以把同一种样式重新打开,或追加到别的样式上。 */
+export function stylePrefix(style: (text: string) => string): string {
+  const styled = style("\u0000");
+  const at = styled.indexOf("\u0000");
+  return at >= 0 ? styled.slice(0, at) : "";
+}
 // 这些类用到集合运算与字符串属性,需要 v 标志;运行时构造,不受编译目标限制。
 const pattern = (source: string): RegExp => new RegExp(source, "v");
 const ZERO_WIDTH = pattern(
@@ -300,7 +308,8 @@ export class StyleState {
 
 // ---------- 折行 ----------
 
-const CJK =
+/** 中日韩文字:任意两个字之间都可以折行。 */
+export const CJK =
   /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}\p{Script_Extensions=Bopomofo}]/u;
 
 /** 一段不含控制序列的文字起于 at,到下一个控制序列或末尾为止。 */

@@ -1,7 +1,6 @@
 // 单行输入与多行编辑器共用的编辑部件:按词移动、剪切环。
-import { graphemes } from "./text.js";
+import { graphemes, words } from "./text.js";
 
-const words = new Intl.Segmenter(undefined, { granularity: "word" });
 const PUNCTUATION = /[(){}[\]<>.,;:'"!?+\-=*/\\|&%^$#@~`]/;
 const PUNCTUATION_ALL = new RegExp(PUNCTUATION, "g");
 export const isWhitespace = (text: string): boolean => /\s/.test(text);

@@ -1,9 +1,7 @@
 // 终端:原始模式、括号粘贴、按键协议协商、尺寸变化,以及把标准输入切成一段一段完整的序列。
-import { setKittyProtocolActive } from "./keys.js";
+import { PASTE_END, PASTE_START, setKittyProtocolActive } from "./keys.js";
 
 const ESC = "\x1b";
-const PASTE_START = `${ESC}[200~`;
-const PASTE_END = `${ESC}[201~`;
 const ST = `${ESC}\\`;
 
 /** 渲染器与组件对终端的全部要求。测试里用虚拟终端实现同一个接口。 */

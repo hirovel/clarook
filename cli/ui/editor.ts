@@ -3,9 +3,9 @@ import type { AutocompleteItem, AutocompleteProvider, Completion } from "./autoc
 import { type Component, CURSOR_MARKER, type Focusable } from "./component.js";
 import { isWhitespace, KillRing, wordBackward, wordForward } from "./editing.js";
 import { getKeybindings, type Keybinding } from "./keybindings.js";
-import { decodePrintableKey, matchesKey } from "./keys.js";
+import { decodePrintableKey, matchesKey, PASTE_END, PASTE_START } from "./keys.js";
 import { SelectList, type SelectListTheme } from "./select-list.js";
-import { graphemes, sliceByColumn, visibleWidth } from "./text.js";
+import { CJK, graphemes, sliceByColumn, visibleWidth, words } from "./text.js";
 
 export interface EditorTheme {
   borderColor: (text: string) => string;
@@ -42,11 +42,6 @@ const MARKERS = /\[paste #(\d+)( (\+\d+ lines|\d+ chars))?\]/g;
 const MARKER = /^\[paste #(\d+)( (\+\d+ lines|\d+ chars))?\]$/;
 const isMarker = (segment: string): boolean => segment.length >= 10 && MARKER.test(segment);
 const KITTY_CONTROL = new RegExp(`${String.fromCharCode(27)}\\[(\\d+);5u`, "g");
-const PASTE_START = "\x1b[200~";
-const PASTE_END = "\x1b[201~";
-const CJK =
-  /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}\p{Script_Extensions=Bopomofo}]/u;
-const words = new Intl.Segmenter(undefined, { granularity: "word" });
 
 type Part = Intl.SegmentData;
 

@@ -10,11 +10,9 @@ import {
   wordForward,
 } from "./editing.js";
 import { getKeybindings, type Keybinding } from "./keybindings.js";
-import { decodePrintableKey } from "./keys.js";
+import { decodePrintableKey, PASTE_END, PASTE_START } from "./keys.js";
 import { sliceByColumn, visibleWidth } from "./text.js";
 
-const PASTE_START = "\x1b[200~";
-const PASTE_END = "\x1b[201~";
 const PROMPT = "> ";
 
 export class Input implements Component, Focusable {

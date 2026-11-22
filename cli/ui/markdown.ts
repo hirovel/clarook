@@ -4,7 +4,7 @@ import { Marked, type Token, Tokenizer, type Tokens } from "marked";
 import { getCapabilities, hyperlink, isImageLine } from "./capabilities.js";
 import type { Component } from "./component.js";
 import { renderLatex } from "./latex.js";
-import { visibleWidth, wrapTextWithAnsi } from "./text.js";
+import { stylePrefix, visibleWidth, wrapTextWithAnsi } from "./text.js";
 
 type Style = (text: string) => string;
 
@@ -34,13 +34,6 @@ export interface MarkdownTheme {
 interface Ink {
   apply: Style;
   prefix: string;
-}
-const SENTINEL = "\u0000";
-/** 样式函数在文字之前输出的那一段序列。 */
-function prefixOf(style: Style): string {
-  const styled = style(SENTINEL);
-  const at = styled.indexOf(SENTINEL);
-  return at >= 0 ? styled.slice(0, at) : "";
 }
 const PLAIN: Ink = { apply: (text) => text, prefix: "" };
 
@@ -190,7 +183,7 @@ export class Markdown implements Component {
     /** 普通文字的颜色。 */
     style: { color?: Style } = {},
   ) {
-    this.base = style.color ? { apply: style.color, prefix: prefixOf(style.color) } : PLAIN;
+    this.base = style.color ? { apply: style.color, prefix: stylePrefix(style.color) } : PLAIN;
   }
 
   setText(text: string): void {
@@ -247,7 +240,7 @@ export class Markdown implements Component {
           heading.depth === 1
             ? (text) => theme.heading(theme.bold(theme.underline(text)))
             : (text) => theme.heading(theme.bold(text));
-        const text = this.inline(heading.tokens, { apply: style, prefix: prefixOf(style) });
+        const text = this.inline(heading.tokens, { apply: style, prefix: stylePrefix(style) });
         // 一二级标题靠样式区分;三级起保留井号,否则与加粗的正文分不开。
         const mark = heading.depth >= 3 ? style(`${"#".repeat(heading.depth)} `) : "";
         return [mark + text, ...gap];
@@ -281,7 +274,7 @@ export class Markdown implements Component {
         return this.table(token as Tokens.Table, width, gap, ink);
       case "blockquote": {
         const style: Style = (text) => theme.quote(theme.italic(text));
-        const prefix = prefixOf(style);
+        const prefix = stylePrefix(style);
         const inner = Math.max(1, width - 2);
         const children = (token as Tokens.Blockquote).tokens;
         const quoted = children.flatMap((child, i) =>

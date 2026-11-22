@@ -304,7 +304,9 @@ const CSI_U = new RegExp(`^${ESC}\\[(\\d+)(?::(\\d*))?(?::(\\d+))?(?:;(\\d+))?(?
 const CSI_LETTER = new RegExp(`^${ESC}\\[1;(\\d+)(?::(\\d+))?([A-HPQRS])$`);
 const CSI_TILDE = new RegExp(`^${ESC}\\[(\\d+)(?:;(\\d+))?(?::(\\d+))?~$`);
 const MODIFY_OTHER = new RegExp(`^${ESC}\\[27;(\\d+);(\\d+)~$`);
-const PASTE_START = `${ESC}[200~`;
+/** 括号粘贴:终端用这一对序列把粘贴的内容包起来。 */
+export const PASTE_START = `${ESC}[200~`;
+export const PASTE_END = `${ESC}[201~`;
 
 function isWindowsTerminal(): boolean {
   const env = process.env;
