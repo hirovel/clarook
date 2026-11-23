@@ -84,6 +84,24 @@ export const BASE_PROMPT = [
   "- Keep answers concise and name the file paths you worked on.",
 ].join("\n");
 
+/** manual/ 下的主题页名,随系统提示词告诉模型;打包检查与用例核对它们都在。 */
+export const MANUAL_PAGES = [
+  "context",
+  "settings",
+  "prompts",
+  "sessions",
+  "tools",
+  "subagents",
+  "models",
+  "mcp",
+  "codemode",
+  "extensions",
+  "packages",
+  "terminal",
+  "rpc",
+  "sdk",
+];
+
 export type Bootstrap = {
   config: KernelConfig;
   configCreated: boolean;
@@ -446,11 +464,11 @@ export function systemPromptFor(
       ...(sources.root && { root: sources.root }),
     });
   // 指向自带文档:用户问到 Clarook 自己的设置、命令或扩展时,模型有处可查。路径随安装固定,不影响前缀缓存。
-  // README 有 130 KiB,超过 read 一次返回的 50 KiB,所以让模型先按标题定位再读那一节。
+  // 与 pi 相同:README 是目录,正文按主题分页;列出页名,模型多数时候不用先读目录。
   const docs = installedRoot();
   const built = buildSystemPrompt({
     base: docs
-      ? `${BASE_PROMPT}\n- For questions about Clarook itself, find the matching heading in ${join(docs, "README.md")} and read that section.`
+      ? `${BASE_PROMPT}\n- For questions about Clarook itself, read its docs: ${join(docs, "README.md")} is the index, and ${join(docs, "manual")} has one page per topic (${MANUAL_PAGES.join(", ")}).`
       : BASE_PROMPT,
     cwd,
     discover: sources,

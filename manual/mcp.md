@@ -1,0 +1,59 @@
+# MCP servers
+
+MCP tool refreshes use a complete paginated list. Repeated cursors or more than 100 pages reject the refresh and keep the previous catalog. Sessions sharing a connection publish their tool catalogs independently: a local name conflict keeps only that session’s previous catalog and records its diagnostic there; other sessions still update. Closing a stdio connection also cleans up its local pipes and remaining POSIX process group when the direct server has already exited.
+
+MCP tool-call images are returned as ordered image blocks with their bytes saved in the session log. Audio and unsupported image formats use saved artifacts; reusing a tool-call ID does not replace an earlier file.
+
+Servers that advertise resources also register `mcp_resource__<server>__list`, `mcp_resource__<server>__templates` and `mcp_resource__<server>__read`. Listing returns one page; pass `nextCursor` unchanged to continue, including an empty string. Templates describe URI patterns; read sends a concrete URI to that server. A resource-only server connects without implementing `tools/list`. Connecting does not list resource inventories or read their contents.
+
+Resource tools use a separate approval namespace, such as `mcp_resource:docs:read`. An existing `mcp:docs:*` allow or deny rule does not match them; global rules and the selected approval mode still apply. `enabledTools` and `disabledTools` continue to filter remote tool names only. Use `/tools` or `tools.disable` for resource tool names. Long or special server names use a stable encoded segment shared by all three operations; use the exact names shown in `/tools`. All generated MCP tool names are limited to 64 characters. Legal short remote names stay unchanged; longer names use the existing stable hash suffix. Literal allow/deny or disabled-tool rules using old 65–128-character generated names must be updated to the names shown in `/tools`. Remote-name filters (`enabledTools`/`disabledTools`) still match the original server names. Saved history is not rewritten, and child identities retain their original allowed names; a child pinned to a removed long name reports the missing tool instead of silently changing its constraint.
+
+Resource reads preserve the order of text and PNG, JPEG, WebP and GIF images. Other binary content returns a URI, MIME type and byte-count description, not readable file contents. Available raw RPC/output recordings keep the original response; no separate binary artifact is created. OAuth and resource subscriptions remain unsupported.
+
+MCP servers support `exposure: "direct" | "deferred" | "codemode" | "hidden"`. The default is `codemode`: permitted tools stay out of direct declarations and are callable through the script tool. `direct` declares them immediately. `deferred` loads definitions through local `tool_search({ query, limit? })` for the next model request; its default limit is 8. `hidden` tools are neither declared, discovered nor callable from scripts. For example, add these fields to an existing server declaration:
+
+```json
+{
+  "exposure": "deferred",
+  "toolExposure": { "health": "direct", "delete_*": "hidden" }
+}
+```
+
+`toolExposure` matches the original remote name. Exact names win; otherwise the first matching `*` pattern wins, followed by server exposure. `?` is literal in these rules. Existing remote allow/deny filters and user tool switches still restrict the directory first. Resource tools inherit their server's exposure and retain independent execution approval. A hidden server can expose selected business tools without exposing its resources. Script calls retain the same tool/resource approval rules and the child task’s first tool whitelist.
+
+Search uses local BM25 over names, descriptions, schema fields and namespace metadata; it does not execute a discovered tool, call a model or fetch remote schema references. A guessed deferred name in the same response as `tool_search` cannot execute before the next request. `/mcp` and `/inspect tools` distinguish current declarations, discoverable tools and hidden entries; context estimates use only current declarations. Loading adds definitions and may require an extra model round trip, so it does not guarantee faster tasks.
+
+Selections are branch-local facts in the original journal. Restart, session copies and text/native compaction preserve the selected route's choices without relying on summary text or editable search results. Live hiding, withdrawal and server replacement remove active choices; returning deferred tools require discovery again. Restored names that remain absent at the first request are discarded, so late registration does not resurrect them. Reload preserves selections for definitions that return in time. Children receive the dispatch-time permitted catalogue, including known unloaded deferred names, and retain their first whitelist; later unknown names do not expand it.
+
+Use `/settings mcp` or the MCP rows in Settings and Ctrl+K to change server exposure or its JSON `toolExposure` map. Changes update the original user/project declaration, preserve other fields and apply to subsequent requests. Project changes pass the existing digest review before activation; declining review retains current connections while the edited file remains saved. Extension-owned declarations are read-only. CLI flags `--mcp-exposure 'docs=deferred'` and `--mcp-tool-exposure 'docs={"delete_*":"hidden"}'` override effective fields after source precedence, including later registrations; an overridden field is read-only in the running settings screen. These fields are registered centrally and are not copied into `defaults`.
+
+## Register servers from an extension
+
+Extensions can register temporary MCP servers before startup or while the session runs:
+
+```js
+export default (ctx) => {
+  ctx.registerMcpServer("docs", {
+    command: "node",
+    args: ["/absolute/path/to/docs-mcp.mjs"],
+    cwd: ctx.cwd,
+  });
+  return {};
+};
+```
+
+Use `ctx.unregisterMcpServer("docs")` to withdraw it, and `ctx.getMcpServers()` to read independent copies of extension registrations and their sources. The same extension can replace its own name; another extension cannot claim it. Configuration-file declarations take precedence, including disabled or skipped project entries. Registration validates and captures the current config shape synchronously; it does not promise a ready connection. `/mcp` shows Connecting, Ready, Failed or Closed and sources; `/resources` also shows shadowed registrations. Registration and browsing make no model request. The old typed `/inspect mcp` section is removed.
+
+A trusted extension may start its MCP process or network connection without a second dynamic-config review. Project-extension trust, the independent `.mcp.json` review and tool/resource execution approvals retain their separate roles. Registrations stay in this runtime, are rebuilt on reload or restart, and do not write connection definitions or credentials into the session log. Tool exposure follows the same configured rules for file and extension registrations. MCP OAuth remains unsupported.
+
+Replacing or withdrawing a server retires its old entry points immediately. A captured call that has not been dispatched fails explicitly; an already-sent call keeps its original connection and can finish while another holder retains it. Closing the last reference can produce an unknown tool outcome; no call is redirected or automatically rerun. Opening attempts are cancelled and late results discarded. Connection failures after live registration appear as Failed without restoring the old address; required startup or initial tool-installation failures still reject candidate preparation.
+
+Children start from their immediate parent's registration snapshot, then run their own extension factory. Subsequent changes stay local. Every dynamic child tool view remains intersected with its first allowed names, including continuation and nested tasks. Idle-tree reload prepares a candidate before replacement; failure keeps the old host, success invalidates old registration methods, and other retained sessions keep their own resources. Cleanup failures retain their connection owner for an explicit retry.
+
+## Sign in to MCP servers with OAuth
+
+Remote MCP servers that use OAuth need no credentials in the config; declare only the address, for example `"mcp": { "servers": { "docs": { "url": "https://mcp.example.com/mcp" } } }`. When such a server rejects a request, the error names the command to run: `/mcp login docs` in the TUI or `clarook mcp login docs` in a shell. Clarook prints the authorization page address, tries to open it, and waits for approval on `http://127.0.0.1:<port>/callback`. If the browser runs on another machine, hand back the address it ends on: paste it into the terminal with `clarook mcp login`, or run `/mcp login docs ADDRESS` in the TUI. `/mcp logout docs` or `clarook mcp logout docs` deletes the stored credentials. After a successful `/mcp login`, a server that had failed for missing credentials is connected right away and its tools appear without `/reload`; other servers and extensions are left untouched. While a run is active the connection is left as is. A server that is already connected keeps its connection and uses the new credentials on its next request. A server waiting for sign-in also reconnects by itself at the start of the next run once `clarook mcp login NAME` has completed in another terminal.
+
+Clarook finds the authorization server from the MCP server's protected resource metadata, registers itself as a public client when the authorization server allows registration, and uses the authorization code flow with PKCE. Access tokens are refreshed shortly before they expire and once when the server rejects one; if that fails, or the server asks for additional permission, the tools report that sign-in is required. Tokens are stored in `~/.clarook/mcp-auth.json`, readable only by you, keyed by server name and address, and are not written to session logs. OAuth is not used for a server whose config sets an `Authorization` header.
+
+Optional `oauth` fields on the server entry: `clientId` and `clientSecret` for a client you registered yourself (`clientSecret` may use `${ENV_VAR}`), `clientName` to register under another name than `clarook`, `callbackPort` for a fixed redirect port, `scope` when the server does not advertise one, and `authServerMetadataUrl` to name the authorization server's metadata document when discovery finds the wrong one. Authorization and token endpoints must use HTTPS unless they are on the local machine.

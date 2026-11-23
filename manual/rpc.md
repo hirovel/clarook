@@ -1,0 +1,64 @@
+# Drive Clarook over stdio
+
+Run `clarook rpc` to control one session from an IDE or another process. Write one UTF-8 JSON object per line to stdin and read stdout continuously. Supply a string `id` to match a command with its response. Diagnostics go to stderr.
+
+```jsonl
+{"id":"a","type":"prompt","message":"Review the current changes"}
+{"id":"b","type":"get_state"}
+```
+
+A successful input response has `data.disposition` of `started`, `queued`, or `handled` (consumed by an extension). A started activity later emits an `agent_settled` event with status `completed`, `aborted`, `stopped`, or `error`. Queued messages share the activity that delivers them. Journal events and stream updates arrive alongside responses. While working, the client can send `steer` or `follow_up` with a `message`, send `abort`, or query `get_state`. Keep stdin open until you want to stop the session. EOF initiates shutdown and journal saving.
+
+A client that connects to a resumed session, or reconnects mid-session, can read what happened before it subscribed:
+
+| Command | Fields | Response data |
+|---|---|---|
+| `get_state` | | `isStreaming`, `isCompacting`, `sessionFile`, `sessionId`, `sessionName`, `model`, `thinkingLevel`, `steeringMode`, `followUpMode`, `messageCount`, `pendingMessageCount` |
+| `get_messages` | | `messages`: the context the next request would send |
+| `get_last_assistant_text` | | `text`, or `null` when no reply has text |
+| `get_session_stats` | | message and tool counts, `tokens`, `costStatus`, and `cost` when every request has usage and a price |
+| `get_entries` | `since`: number of entries you already hold | `entries` after that count, `total`, and `head` (the index of the current route's leaf) |
+| `set_session_name` | `name`; an empty string clears it | |
+
+`sessionId`, `sessionName` and `thinkingLevel` are omitted when unset. `userMessages` counts typed inputs; `totalMessages` counts every message in the model context.
+
+These commands change the running session. They are recorded in the session journal and never rewrite your saved defaults.
+
+`clarook rpc --resume FILE` and `clarook once --resume FILE` continue with the model, thinking level and queue modes recorded in that session. A value given on the command line, or by a preset named there, takes precedence; stderr lists what was restored. Approval settings and extension lists are never taken from a journal.
+
+| Command | Fields | Notes |
+|---|---|---|
+| `get_available_models` | | `models`: `provider` and `id` pairs |
+| `set_model` | `provider`, `modelId` | Rejected while work is running, for a model outside the list, or when the provider has no key |
+| `get_available_thinking_levels` | | `levels` the current model declares, or all six when it declares none |
+| `set_thinking_level` | `level`: `off`, `low`, `medium`, `high`, `xhigh`, `max`, or `auto` to stop sending one | Applies from the next request |
+| `set_steering_mode`, `set_follow_up_mode` | `mode`: `all` or `one-at-a-time` | |
+| `clear_queue` | | Returns the removed `steering` and `followUp` texts. Messages queued by extensions stay |
+| `compact` | `customInstructions` (optional) | Rejected while work is running; send `abort` first. Responds when compaction ends with `summary`, `tokensBefore`, `coversFrom`, `coversUpTo` and `strategy`. A session too short to compact gets `success: false` |
+| `cycle_model`, `cycle_thinking_level` | | Move to the next choice. `model` or `level` is `null` when there is nothing to cycle to |
+| `set_auto_compaction` | `enabled` | Switches between automatic and manual-only compaction |
+| `set_auto_retry` | `enabled` | Turns automatic retry of a turn's request on or off (the `autoRetry` setting) |
+| `abort_retry` | | Cancels the wait before the next retry and ends the turn. Does nothing when no retry is waiting |
+| `bash` | `command`, `excludeFromContext` (optional) | Runs your own shell command, like `!command` in the terminal. Rejected while work is running. Responds with `content`, `isError`, `status` and `durationMs` |
+| `abort_bash` | | Stops the running shell command only |
+| `get_tree` | | `positions` with `event`, `parent`, `current` and `onRoute`, plus `head` |
+| `get_fork_messages` | | User inputs on the current route as `position` and `text` |
+| `export_html` | `outputPath` (optional) | Writes the session tree to a new local HTML file and returns its `path`. An existing file is never overwritten |
+| `new_session` | | Starts a new session on the same connection, keeping the current model, thinking level and queue modes. Responds with `cancelled` |
+| `switch_session` | `sessionPath` | Continues an existing session file with its recorded settings. A missing file leaves the current session untouched |
+| `fork` | `position` from `get_fork_messages` | Opens a new session holding the route before that input, and returns the input `text` for editing |
+| `clone` | | Copies the current route into a new session and switches to it |
+
+The four session commands need an idle session with no background tasks; send `abort` and wait first. `cancelled: true` means an extension vetoed the change. After a switch, events come from the new session; use `get_entries` to load its earlier history. If the old session has been released and the new one cannot be prepared, the command fails and the RPC process exits with code 1.
+| `get_commands` | | Extension commands, prompt templates and skills that a `prompt` can invoke as `/name arguments` |
+
+`once` and `rpc` expand `/template` and `/skill` invocations the same way the terminal does. In `rpc`, a `prompt` that invokes an extension command runs it while idle and responds with `disposition: "handled"`.
+
+Extensions can talk to the RPC client. `ctx.hasUI` is true, and `select`, `confirm`, `input` and `editor` emit a request on stdout and wait for the matching response on stdin:
+
+```jsonl
+{"type":"extension_ui_request","id":"…","method":"select","title":"Pick one","options":["first","second"]}
+{"type":"extension_ui_response","id":"…","value":"second"}
+```
+
+Answer `confirm` with `confirmed: true` or `false`, and dismiss any dialog with `cancelled: true`. A dialog with a `timeout`, an aborted signal or a closed connection resolves as cancelled, and a late answer is ignored. `notify`, `setStatus`, `setWidget` (string lines only), `setTitle` and `set_editor_text` are sent without waiting. `custom` returns `undefined`; terminal-only methods do nothing. Tool approval with `--approve ask` is still refused in RPC.

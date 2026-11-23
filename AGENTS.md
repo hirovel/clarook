@@ -29,7 +29,7 @@ pnpm replay <会话文件>.jsonl                              # 按请求组织�
 - 不做兼容层、不做别名:旧名启动报错,文档改掉。
 - 每轮迭代检查涉及代码的重复逻辑、职责分散和多余计算;有明确收益就合并或删除,不为减少行数增加间接层。性能结论附测量规模与环境,新缓存或运行机制仍先讨论。
 - 提交信息不写署名与生成工具。发布只走 `bash scripts/publish-public.sh origin main`(把 master 剔除 `docs/` 后推到公开分支),不直接 push。
-- 文档只有三处:`README.md` 与 `README.zh-CN.md`(用户能看到的能力)、`CHANGELOG.md`(Unreleased 段)、`docs/architecture.html`(每轮一节:问题、做法、理由、备选与代价、验证;附录只追加行)。
+- 文档只有三处:用户手册(`README.md` 与 `README.zh-CN.md` 是目录,正文按主题分页在 `manual/` 与 `manual/zh-CN/`,两种语言同步改;页名与 `cli/bootstrap.ts` 的 `MANUAL_PAGES` 一致,系统提示词据此指路)、`CHANGELOG.md`(Unreleased 段)、`docs/architecture.html`(每轮一节:问题、做法、理由、备选与代价、验证;附录只追加行)。
 - 文风:短句直给。禁反问、禁破折号尾注、禁教练腔、禁比喻当解释。设计点按"做法、理由、备选与代价"三段写。
 
 ## 测试原则

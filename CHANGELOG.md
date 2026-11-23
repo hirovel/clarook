@@ -9,7 +9,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 - Skills in `~/.agents/skills` are discovered, as the built-in source `user-agents`.
 - The captured HTTP JSON in the request inspector opens with a request layout: each field of the request in the order sent, its size and what it carries. The session directory and environment message is labeled as added by Clarook in the inspector and the context workbench.
-- The system prompt ends with one line naming Clarook's own README, for questions about Clarook itself. It tells the model to find the matching heading first, since the README is larger than one read returns.
+- The user guide is split into one page per topic in `manual/` (English) and `manual/zh-CN/` (Chinese); the READMEs are now short indexes. The pages ship with the package, and the system prompt ends with one line naming the index and the page names, for questions about Clarook itself.
 - With input or output redirected, `clarook` runs one turn and exits instead of drawing the terminal UI into the pipe. Piped input is placed before the task text: `git diff | clarook "Review this change"`. `clarook tui` forces the UI.
 - The `system` theme (the terminal's own 16 colors), live switching between a theme's dark and light sets when the terminal reports a color-scheme change, and theme sources with shadowing marks in `clarook themes`.
 - Prompt cache retention tiers: `cacheRetention` (`short` | `long`) requests extended retention (Anthropic `ttl: "1h"`, OpenAI `prompt_cache_retention: "24h"`); one-hour Anthropic cache writes are priced at twice the input rate.

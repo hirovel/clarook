@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,6 +18,7 @@ import {
   buildCompaction,
   latestSession,
   loadCompactionStrategy,
+  MANUAL_PAGES,
   openSession,
   parseCommonArgs,
   parsePreservation,
@@ -448,6 +457,21 @@ describe("会话恢复", () => {
     expect(p.system.map((s) => s.id)).toEqual(["role"]);
     expect(p.system.every((s) => s.enabled && s.text.length > 0)).toBe(true);
     expect(systemText(p.system)).not.toMatch(/working directory: |date: |os: /);
+    // 提示词列出的文档页必须都在,两种语言都有,目录也都链到;否则模型被指向不存在的文件。
+    const root = resolve(import.meta.dirname, "..");
+    const pages = (dir: string) =>
+      readdirSync(join(root, dir))
+        .filter((f) => f.endsWith(".md"))
+        .map((f) => f.slice(0, -3));
+    expect(pages("manual").sort()).toEqual([...MANUAL_PAGES].sort());
+    expect(pages("manual/zh-CN").sort()).toEqual([...MANUAL_PAGES].sort());
+    for (const page of MANUAL_PAGES) {
+      expect(systemText(p.system)).toContain(page);
+      expect(readFileSync(join(root, "README.md"), "utf8")).toContain(`(manual/${page}.md)`);
+      expect(readFileSync(join(root, "README.zh-CN.md"), "utf8")).toContain(
+        `(manual/zh-CN/${page}.md)`,
+      );
+    }
     const file = join(tmp, ".agents", "skills", "proof", "SKILL.md");
     mkdirSync(join(tmp, ".agents", "skills", "proof"), { recursive: true });
     writeFileSync(file, "---\nname: proof\ndescription: Original catalog\n---\nOriginal body");

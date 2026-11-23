@@ -1,0 +1,64 @@
+# 通过标准输入输出控制 Clarook
+
+运行 `clarook rpc`，IDE 或其他进程就能控制一个会话。向标准输入逐行写入 UTF-8 JSON，并持续读取标准输出。命令可带字符串 `id` 来关联回执，诊断写到标准错误。
+
+```jsonl
+{"id":"a","type":"prompt","message":"Review the current changes"}
+{"id":"b","type":"get_state"}
+```
+
+成功接纳输入后，回执的 `data.disposition` 为 `started`（已开始）、`queued`（已入队）或 `handled`（扩展已处理）。已启动的活动另发 `agent_settled` 事件，结束状态有 `completed`、`aborted`、`stopped` 或 `error`。排队消息由实际接收它的活动统一结算。回执之间也会收到会话事件和流式更新。运行期间可用带 `message` 的 `steer` 插话或 `follow_up` 追加任务，可发 `abort` 取消，或用 `get_state` 查询。需要等待完整回答时请保持标准输入开启。EOF 会触发停止和日志保存。
+
+接上已恢复的会话或中途重连的客户端，可以读取订阅之前发生的内容：
+
+| 命令 | 字段 | 回执 data |
+|---|---|---|
+| `get_state` | | `isStreaming`、`isCompacting`、`sessionFile`、`sessionId`、`sessionName`、`model`、`thinkingLevel`、`steeringMode`、`followUpMode`、`messageCount`、`pendingMessageCount` |
+| `get_messages` | | `messages`：下一次请求将发送的上下文 |
+| `get_last_assistant_text` | | `text`；没有带正文的回答时为 `null` |
+| `get_session_stats` | | 消息与工具计数、`tokens`、`costStatus`；全部请求都有用量和价格时给出 `cost` |
+| `get_entries` | `since`：已持有的条数 | 该条数之后的 `entries`、`total`，以及 `head`（当前路线叶子的下标） |
+| `set_session_name` | `name`；空串表示清除 | |
+
+`sessionId`、`sessionName`、`thinkingLevel` 未设置时省略。`userMessages` 只数用户输入，`totalMessages` 数模型上下文中的全部消息。
+
+下列命令会改变运行中的会话。改动记入会话日志，不改写已保存的默认配置。
+
+`clarook rpc --resume FILE` 与 `clarook once --resume FILE` 沿用该会话记录的模型、思考级别和队列模式。命令行给出的值，或命令行指定的预设里的值优先；实际恢复了哪些项会写到标准错误。审批设置和扩展清单不从日志恢复。
+
+| 命令 | 字段 | 说明 |
+|---|---|---|
+| `get_available_models` | | `models`：`provider` 与 `id` |
+| `set_model` | `provider`、`modelId` | 运行中、模型不在列表内或供应商缺少 key 时拒绝 |
+| `get_available_thinking_levels` | | 当前模型声明的 `levels`；未声明时给出全部六级 |
+| `set_thinking_level` | `level`：`off`、`low`、`medium`、`high`、`xhigh`、`max`，或用 `auto` 表示不再发送 | 下一次请求生效 |
+| `set_steering_mode`、`set_follow_up_mode` | `mode`：`all` 或 `one-at-a-time` | |
+| `clear_queue` | | 返回被清掉的 `steering` 与 `followUp` 文本。扩展排入的消息保留 |
+| `compact` | `customInstructions`（可选） | 运行中拒绝，请先发 `abort`。压缩结束后回执，含 `summary`、`tokensBefore`、`coversFrom`、`coversUpTo`、`strategy`。会话太短无可压缩时 `success` 为 false |
+| `cycle_model`、`cycle_thinking_level` | | 切到下一个可选项。没有可轮换项时 `model` 或 `level` 为 `null` |
+| `set_auto_compaction` | `enabled` | 在自动压缩与仅手动压缩之间切换 |
+| `set_auto_retry` | `enabled` | 开关主请求的自动重试（即 `autoRetry` 设置） |
+| `abort_retry` | | 取消下一次重试前的等待并结束本轮。没有重试在等待时不做任何事 |
+| `bash` | `command`、`excludeFromContext`（可选） | 执行你自己的 shell 命令，等同终端里的 `!command`。运行中拒绝。回执含 `content`、`isError`、`status`、`durationMs` |
+| `abort_bash` | | 只停止正在执行的 shell 命令 |
+| `get_tree` | | `positions`（含 `event`、`parent`、`current`、`onRoute`）与 `head` |
+| `get_fork_messages` | | 当前路线上的用户输入，给出 `position` 与 `text` |
+| `export_html` | `outputPath`（可选） | 把会话树写入新的本地 HTML 文件并返回 `path`。已存在的文件不会被覆盖 |
+| `new_session` | | 在同一连接上开始新会话，沿用当前模型、思考级别和队列模式。回执给出 `cancelled` |
+| `switch_session` | `sessionPath` | 按该会话记录的设置继续一个已有会话文件。文件不存在时当前会话保持不变 |
+| `fork` | `position`（取自 `get_fork_messages`） | 打开一个新会话，包含该条输入之前的路线，并返回该输入的 `text` 供重新编辑 |
+| `clone` | | 把当前路线复制成新会话并切换过去 |
+
+这四个会话命令要求会话空闲且没有后台任务，请先发 `abort` 并等待结束。`cancelled: true` 表示扩展否决了这次变更。切换后事件来自新会话，更早的历史用 `get_entries` 读取。旧会话已释放而新会话无法准备时，命令失败，RPC 进程以退出码 1 结束。
+| `get_commands` | | 可在 `prompt` 里用 `/名称 参数` 调用的扩展命令、模板与技能 |
+
+`once` 与 `rpc` 对 `/模板` 和 `/技能` 的展开方式与终端界面一致。在 `rpc` 下，`prompt` 调用扩展命令时会在空闲状态执行，并以 `disposition: "handled"` 回执。
+
+扩展可以与 RPC 客户端交互。`ctx.hasUI` 为 true，`select`、`confirm`、`input`、`editor` 在标准输出发出请求，并等待标准输入上同 id 的答复：
+
+```jsonl
+{"type":"extension_ui_request","id":"…","method":"select","title":"Pick one","options":["first","second"]}
+{"type":"extension_ui_response","id":"…","value":"second"}
+```
+
+`confirm` 用 `confirmed: true` 或 `false` 答复，任何对话都可用 `cancelled: true` 取消。带 `timeout` 的对话到时、signal 中止或连接关闭都按取消结算，迟到的答复被忽略。`notify`、`setStatus`、`setWidget`（仅字符串行）、`setTitle`、`set_editor_text` 只发送不等待。`custom` 返回 `undefined`，终端专属方法不做任何事。`--approve ask` 的工具审批在 RPC 下仍被拒绝。

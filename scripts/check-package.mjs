@@ -81,6 +81,8 @@ try {
   // 固定依赖:随包的 npm-shrinkwrap.json 与清单、与测试用的版本一致,装出来的每个依赖就是它记录的版本。
   await execute(process.execPath, [join(repository, "scripts", "make-shrinkwrap.mjs"), "--check"], { cwd: repository, windowsHide: true });
   assert(packed.files.some(({ path }) => path === "npm-shrinkwrap.json"), "Package omitted npm-shrinkwrap.json.");
+  // 系统提示词把模型指向 README 目录与 manual/ 下的主题页,两份语言都要随包发布。
+  assert(packed.files.some(({ path }) => path === "manual/extensions.md") && packed.files.some(({ path }) => path === "manual/zh-CN/extensions.md"), "Package omitted the manual.");
   // npm 只对来自注册表的包执行随包的固定文件(注册表在包信息里标出 _hasShrinkwrap),本地 tarball 不执行。
   // 所以起一个本机注册表只提供 clarook,其余包转给公共注册表,再按名字安装一次。
   const pinned = JSON.parse(readFileSync(join(repository, "npm-shrinkwrap.json"), "utf8")).packages;

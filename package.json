@@ -37,6 +37,7 @@
     "examples/config.relay.json",
     "README.md",
     "README.zh-CN.md",
+    "manual",
     "CHANGELOG.md"
   ],
   "engines": {
