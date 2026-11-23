@@ -58,6 +58,7 @@ import { createEditTool, createReadTool, createWriteTool } from "./tools/fs.js";
 import { createRememberTool, type MemoryFiles } from "./tools/memory.js";
 import { createGlobTool, createGrepTool } from "./tools/search.js";
 import { createSkillTool } from "./tools/skill.js";
+import { installedRoot } from "./update-check.js";
 
 export * from "./args.js";
 export * from "./extensions.js";
@@ -437,8 +438,12 @@ export function systemPromptFor(
       ...(sources.home && { home: sources.home }),
       ...(sources.root && { root: sources.root }),
     });
+  // 指向自带文档:用户问到 Clarook 自己的设置、命令或扩展时,模型有处可查。路径随安装固定,不影响前缀缓存。
+  const docs = installedRoot();
   const built = buildSystemPrompt({
-    base: BASE_PROMPT,
+    base: docs
+      ? `${BASE_PROMPT}\nClarook's own documentation is ${join(docs, "README.md")}; read it only when the user asks about Clarook itself, such as its settings, commands, extensions or SDK.`
+      : BASE_PROMPT,
     cwd,
     discover: sources,
     ...(replace !== undefined && { replace }),

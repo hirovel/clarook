@@ -13,6 +13,9 @@ export function directoryAt(
   return undefined;
 }
 
+/** 目录消息的固定开头。它以 user 角色发给模型,显示时凭这个开头把它与用户自己输入的消息区分开。 */
+export const SESSION_DIRECTORY_PREFIX = "Current session directory: ";
+
 /**
  * 调用方已验证绝对目录且准备成功后,只记录首次绑定与实际变化。
  * facts 是随这条目录消息一起告诉模型的环境事实(OS、日期、git);它们放在这里而不放系统提示词,
@@ -24,6 +27,6 @@ export function recordSessionDirectory(log: EventLog, cwd: string, facts?: strin
     type: "session/directory",
     at: now(),
     cwd,
-    environment: `Current session directory: ${cwd}\nRelative tool paths and project resources use this directory. Each bash call starts here; cd affects only this call. Earlier directory descriptions are historical. Saved instructions are unchanged.${facts ? `\n\n${facts}` : ""}`,
+    environment: `${SESSION_DIRECTORY_PREFIX}${cwd}\nRelative tool paths and project resources use this directory. Each bash call starts here; cd affects only this call. Earlier directory descriptions are historical. Saved instructions are unchanged.${facts ? `\n\n${facts}` : ""}`,
   });
 }

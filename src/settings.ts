@@ -141,6 +141,7 @@ const onOff: readonly SettingValue[] = [{ label: "on" }, { label: "off" }];
 
 export const DEFAULT_SKILL_SOURCES: Record<string, "on" | "off"> = {
   "user-clarook": "on",
+  "user-agents": "on",
   "user-claude": "on",
   "project-agents": "on",
   "project-claude": "on",

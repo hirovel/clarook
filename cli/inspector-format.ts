@@ -2,6 +2,7 @@ import { eventTokens, messageTokens as tokensOf } from "../src/context.js";
 import type { ModelOperation, Usage } from "../src/events.js";
 import type { ImageInput } from "../src/images.js";
 import type { Message } from "../src/messages.js";
+import { SESSION_DIRECTORY_PREFIX } from "../src/session-directory.js";
 import type { RecordedToolContent } from "../src/tool-result.js";
 import { getCapabilities } from "./ui/capabilities.js";
 import { imageSlot } from "./ui/image.js";
@@ -42,12 +43,22 @@ export function messageTokens(m: Message): number {
 
 export { eventTokens };
 
+/** 会话目录与环境事实那条消息。 */
+export function isEnvironmentMessage(m: Message): boolean {
+  return (
+    m.role === "user" &&
+    typeof m.content === "string" &&
+    m.content.startsWith(SESSION_DIRECTORY_PREFIX)
+  );
+}
+
 export function roleLabel(m: Message): string {
   switch (m.role) {
     case "system":
       return "system";
     case "user":
-      return "user";
+      // 目录与环境事实是 Clarook 加的,不是用户输入;线路上的角色仍是 user。
+      return isEnvironmentMessage(m) ? "environment · added by Clarook, sent as user" : "user";
     case "assistant":
       return "assistant";
     case "tool":

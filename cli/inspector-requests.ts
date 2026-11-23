@@ -14,6 +14,7 @@ import {
   type WireOptions,
 } from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
+import { SESSION_DIRECTORY_PREFIX } from "../src/session-directory.js";
 import { type SystemPrompt, systemParts, systemText } from "../src/system-prompt.js";
 import { contentText } from "../src/tool-result.js";
 import { compactionDecisionText } from "./cards.js";
@@ -726,6 +727,111 @@ export function toolLines(
   return lines;
 }
 
+/** 一段内容的可读文字:字符串原样,块数组取各块的 text。 */
+function wireText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value))
+    return value
+      .map((part) =>
+        part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string"
+          ? (part as { text: string }).text
+          : "",
+      )
+      .join("");
+  return "";
+}
+
+/**
+ * 请求正文的布局:顶层每个字段按发送顺序一行,写明里面是什么、多少字符。
+ * 正文是什么协议就列什么字段(messages、input、system、instructions、tools 等),不按协议写死。
+ */
+export function wireLayout(body: string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+  const rows: [field: string, what: string, chars: number | undefined][] = [];
+  const size = (value: unknown) => JSON.stringify(value)?.length ?? 0;
+  const cut = (text: string, max: number) => {
+    const line = firstLine(visibleSourceText(text));
+    return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+  };
+  const preview = (text: string) => cut(text, 52);
+  const cached = (item: unknown) =>
+    JSON.stringify(item)?.includes('"cache_control"') ? " · cache breakpoint" : "";
+  for (const [key, value] of Object.entries(parsed)) {
+    if (key === "tools" && Array.isArray(value)) {
+      const names = value.map((tool) => {
+        const t = tool as { name?: string; function?: { name?: string } };
+        return t.function?.name ?? t.name ?? "?";
+      });
+      rows.push([
+        key,
+        `${value.length} tool definitions: ${names.join(" ")}${cached(value)}`,
+        size(value),
+      ]);
+    } else if (
+      (key === "messages" || key === "input") &&
+      Array.isArray(value) &&
+      value.every((item) => item && typeof item === "object")
+    ) {
+      value.forEach((item, index) => {
+        const m = item as {
+          role?: string;
+          type?: string;
+          content?: unknown;
+          tool_calls?: unknown[];
+          reasoning_content?: string;
+        };
+        const text = wireText(m.content);
+        const who =
+          m.role === "user" && text.startsWith(SESSION_DIRECTORY_PREFIX)
+            ? "user · session directory and environment, added by Clarook"
+            : (m.role ?? m.type ?? "item");
+        const extras = [
+          m.reasoning_content ? `reasoning ${m.reasoning_content.length} chars` : "",
+          m.tool_calls?.length ? `${m.tool_calls.length} tool call(s)` : "",
+        ].filter(Boolean);
+        rows.push([
+          `${key}[${index}]`,
+          `${who}${text ? ` · ${preview(text)}` : ""}${extras.length ? ` · ${extras.join(" · ")}` : ""}${cached(item)}`,
+          size(item),
+        ]);
+      });
+    } else if (key === "system" || key === "instructions") {
+      rows.push([key, `system prompt · ${preview(wireText(value))}${cached(value)}`, size(value)]);
+    } else if (value !== null && typeof value === "object") {
+      rows.push([key, cut(JSON.stringify(value), 60), size(value)]);
+    } else rows.push([key, String(value), undefined]);
+  }
+  // 中间的往来很长时只留头尾:开头是稳定前缀,结尾是这次新增的。
+  const KEEP_HEAD = 6;
+  const KEEP_TAIL = 4;
+  const turns = rows.filter(([field]) => /^(messages|input)\[/.test(field));
+  const hidden = new Set(
+    turns.length > KEEP_HEAD + KEEP_TAIL + 1 ? turns.slice(KEEP_HEAD, -KEEP_TAIL) : [],
+  );
+  const width = Math.max(...rows.map(([field]) => field.length));
+  const lines = [c.bold(c.text("Request layout · fields in the order sent · size in characters"))];
+  let skipped = false;
+  for (const row of rows) {
+    if (hidden.has(row)) {
+      if (!skipped)
+        lines.push(c.subtle(`  ${"…".padEnd(width)}  ${hidden.size} more items, in full below`));
+      skipped = true;
+      continue;
+    }
+    const [field, what, chars] = row;
+    lines.push(
+      `  ${c.text(field.padEnd(width))}  ${c.muted(chars === undefined ? "".padStart(7) : String(chars).padStart(7))}  ${c.text(what)}`,
+    );
+  }
+  return lines;
+}
+
 export function wireLines(
   provider: Provider | undefined,
   input: PreparedInput,
@@ -748,6 +854,8 @@ export function wireLines(
             c.muted(
               "Captured before HTTP dispatch; delivery is not proven. No auth headers captured.",
             ),
+            ...wireLayout(body),
+            "",
             c.bold(c.text(`HTTP attempt ${i + 1} · ${body.length} chars · formatted for viewing`)),
             ...visibleSourceText(json)
               .split("\n")

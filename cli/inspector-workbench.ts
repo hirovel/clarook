@@ -28,7 +28,7 @@ import {
 import { compactionChanges, compactionSourceLines } from "./inspector-compactions.js";
 import { type CompositionRow, compositionRows } from "./inspector-composition.js";
 import { eventSummary } from "./inspector-events.js";
-import { fmtTok } from "./inspector-format.js";
+import { fmtTok, isEnvironmentMessage } from "./inspector-format.js";
 import { K, keyLabel } from "./keybindings.js";
 import { SECTION_LABELS } from "./prompt.js";
 import { c, G, selectedText } from "./theme.js";
@@ -409,9 +409,11 @@ function describe(
           ...(edited && { gold: true }),
         };
       }
+      // 目录与环境事实是 Clarook 加的:不用“你说的话”的记号,角色栏写明是什么。
+      const environment = isEnvironmentMessage(m);
       return {
-        sign: edited ? G.edited : m.role === "user" ? G.you : "·",
-        role: roleOf(m),
+        sign: edited ? G.edited : m.role === "user" && !environment ? G.you : "·",
+        role: environment ? "environment" : roleOf(m),
         text: firstLine(m.content, 80),
         faint: false,
         ...(edited && { gold: true }),

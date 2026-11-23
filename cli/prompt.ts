@@ -91,8 +91,8 @@ export function parseSkill(
 }
 
 /**
- * 技能发现:用户级 ~/.clarook/skills 与 ~/.claude/skills,项目级 <git 根>/.agents/skills 与 <git 根>/.claude/skills;
- * 默认四个来源可关闭,自定义路径按保存顺序添加。每个目录下 <名>/SKILL.md,不递归;同名以先发现的为准。
+ * 技能发现:用户级 ~/.clarook/skills、~/.agents/skills 与 ~/.claude/skills,项目级 <git 根>/.agents/skills 与 <git 根>/.claude/skills;
+ * 默认五个来源可关闭,自定义路径按保存顺序添加。每个目录下 <名>/SKILL.md,不递归;同名以先发现的为准。
  */
 export function skillSources(
   cwd: string,
@@ -105,6 +105,8 @@ export function skillSources(
   const userClaude = join(dirname(home), ".claude", "skills");
   const builtin: Record<string, string> = {
     "user-clarook": join(home, "skills"),
+    // Agent Skills 约定的用户级位置,与项目级 .agents/skills 对应。
+    "user-agents": join(dirname(home), ".agents", "skills"),
     "user-claude": userClaude,
     "project-agents": join(root, ".agents", "skills"),
     "project-claude": join(root, ".claude", "skills"),

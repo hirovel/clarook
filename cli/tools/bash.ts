@@ -73,7 +73,7 @@ export function createBashTool(
         `Default timeout ${defaultTimeout} s; raise the timeout parameter for long tasks. ` +
         "Long results show the last 50 KiB and a path to the complete captured output; output size does not stop the command.",
       guidance:
-        "For reading and searching files prefer read, grep and glob; use bash for builds, tests, git and other commands. " +
+        "Read files with the read tool instead of cat or sed; use bash to search (rg, grep, find) and for builds, tests, git and other commands. " +
         "Quote paths that contain spaces.",
       rules:
         "NEVER use bash to read or search files (cat, head, grep, find, ls); use read, grep and glob.",
@@ -206,7 +206,7 @@ export function createPowerShellTool(
         `Default timeout ${defaultTimeout} s; raise the timeout parameter for long tasks. ` +
         "Long results show the last 50 KiB and a path to the complete captured output; output size does not stop the command.",
       guidance:
-        "For reading and searching files prefer read, grep and glob; use powershell for builds, tests, git and Windows-native commands. " +
+        "Read files with the read tool; use powershell to search and for builds, tests, git and Windows-native commands. " +
         "Quote paths that contain spaces. The exit code is 0 when the last statement succeeded and 1 otherwise; end the command with exit $LASTEXITCODE to keep a native program's own code.",
       rules:
         "NEVER use powershell to read or search files (Get-Content, Select-String, Get-ChildItem); use read, grep and glob.",

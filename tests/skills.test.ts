@@ -184,6 +184,8 @@ describe("SKILL.md 解析与发现", () => {
     } as const;
     expect(skillDirectories(proj, { home, root: proj, sources })).toEqual([
       custom,
+      // 用户级 Agent Skills 位置,与用户目录同级。
+      join(dirname(home), ".agents", "skills"),
       deniedDirectory,
       join(proj, ".agents", "skills"),
       join(proj, ".claude", "skills"),
