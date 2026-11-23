@@ -1916,12 +1916,12 @@ describe("setup data and persistence", () => {
       expect(host.app().setup().values.model).toBe("p/m");
       expect(systemText(systemAt(EventLog.load(legacyFile).events))).toBe("old instructions");
       expect(directoryAt(EventLog.load(legacyFile).events)?.cwd).toBe(dir);
-      config.defaults = { ...config.defaults, prompt: { sections: ["env"] } };
+      config.defaults = { ...config.defaults, prompt: { sections: ["role"] } };
       await host.switchSession({ kind: "resume", file: legacyFile, source: "defaults" });
       const changed = EventLog.load(legacyFile).events;
       expect(systemText(systemAt(changed))).not.toBe("old instructions");
       expect(systemParts(systemAt(changed)).map((section) => section.name)).toEqual([
-        "Environment",
+        "Role and rules",
       ]);
       expect(changed[0]).toMatchObject({ system: "old instructions" });
       // 扩展命令带回调新建,与 RPC 入口共用一份机制:setup 抛错保留原会话且不留文件;

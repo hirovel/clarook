@@ -1332,6 +1332,22 @@ globalThis.fetch = (input, init) => {
       });
       expect(piped).toContain("PIPED DIFF\n\n review it");
       expect(piped).not.toContain("\x1b[");
+      // 两个不同目录的会话:系统提示词与工具定义逐字节相同,按前缀缓存的供应商才能跨会话命中;
+      // 目录、日期这些会变的事实排在它们之后的目录消息里。
+      const wire = model.bodies.map(
+        (body) =>
+          JSON.parse(body) as { messages: { role: string; content: string }[]; tools?: unknown },
+      );
+      const here = wire[0];
+      const there = wire.find((body) =>
+        body.messages.some((message) => message.content.includes("PIPED DIFF")),
+      );
+      expect(there?.messages[0]).toEqual(here?.messages[0]);
+      expect(there?.messages[0]?.role).toBe("system");
+      expect(JSON.stringify(there?.tools)).toBe(JSON.stringify(here?.tools));
+      const directory = there?.messages[1]?.content ?? "";
+      expect(directory).toContain(`Current session directory: ${realpathSync(elsewhere)}`);
+      expect(directory).toMatch(/# Environment\nos: .+\nhost shell: .+\ndate: \d{4}-\d\d-\d\d/);
     }
 
     // 恢复:未指定的思考级别取会话记录,命令行给出的仍然优先;审批等带权限含义的设置不从日志取。

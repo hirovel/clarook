@@ -81,6 +81,7 @@ import {
   automaticSkills,
   DEFAULT_SECTION_ORDER,
   discoverSkills,
+  environmentFor,
   type Skill,
   skillsSection,
 } from "./prompt.js";
@@ -149,6 +150,8 @@ export async function prepareSessionRuntime(options: {
       directory: options.directory ?? options.entryCwd ?? process.cwd(),
     }),
     ...(options.chooseDirectory && { chooseDirectory: options.chooseDirectory }),
+    // 提交时再读段设置:参数在准备过程中会按扩展声明重新解析。
+    environment: (cwd) => environmentFor(args.promptSections)(cwd),
   });
   if (!directory) return undefined;
   const { cwd } = directory;
@@ -911,7 +914,8 @@ export async function prepareSessionRuntime(options: {
           }),
           ...(boot.config.fetch && { fetchConfig: boot.config.fetch }),
           toolPrompts,
-          plan: args.plan ?? true,
+          plan: args.plan ?? false,
+          search: args.searchTools ?? false,
           powershell: args.powershell ?? false,
         });
         // 两个入口共用同scope目录与MCP就绪等待,不另外持有工具或会话状态。
@@ -966,7 +970,8 @@ export async function prepareSessionRuntime(options: {
         };
         await bridge.ready();
         // 子任务可独立恢复;只在其资源准备成功后记录实际使用的同一根。
-        if (target !== log) recordSessionDirectory(target, cwd);
+        if (target !== log)
+          recordSessionDirectory(target, cwd, environmentFor(args.promptSections)(cwd));
         return {
           scope,
           tools,

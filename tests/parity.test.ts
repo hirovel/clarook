@@ -830,7 +830,6 @@ describe("技能段", () => {
       skills: { mode: "auto" },
       catalog: skills,
       discover: { home, root: proj },
-      env: { git: false },
     });
     const sec = built.sections.find((s) => s.name === "Skills");
     expect(sec?.text).toContain("- deploy: 发布流程");
@@ -842,7 +841,6 @@ describe("技能段", () => {
       skills: { mode: "auto" },
       catalog: skills,
       discover: { home, root: proj },
-      env: { git: false },
       sections: ["role", "env"],
     });
     expect(without.sections.some((s) => s.name === "Skills")).toBe(false);

@@ -28,6 +28,8 @@ export async function prepareSessionDirectory(
     entryCwd: string;
     directory?: string;
     chooseDirectory?: (issue: DirectoryIssue) => Promise<string | undefined>;
+    /** 目录确定后随目录消息一起记录的环境事实。 */
+    environment?: (cwd: string) => string | undefined;
   },
 ): Promise<{ cwd: string; commit(): void } | undefined> {
   const recorded = directoryAt(log.events);
@@ -51,7 +53,7 @@ export async function prepareSessionDirectory(
             throw new Error(
               "Session directory changed during preparation; prepare the session again.",
             );
-          recordSessionDirectory(log, cwd);
+          recordSessionDirectory(log, cwd, options.environment?.(cwd));
           committed = true;
         },
       };

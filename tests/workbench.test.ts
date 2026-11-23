@@ -1,6 +1,6 @@
 // 上下文工作台(Ctrl+E):一列就是下一次请求的正文,系统提示词与工具定义在前,被覆盖与被丢弃的留在原位,
 // 缓存线画在上次发到的那条之下,改动后上移变金;system 行 Enter 翻段,落成对 #0 的编辑。
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
@@ -331,7 +331,12 @@ describe("工作台的界面", () => {
       },
     };
     const log = new EventLog();
-    const p = systemPromptFor({}, tmp, { home: tmp, root: tmp });
+    // 第二个段供切换与编辑用例使用。
+    writeFileSync(join(tmp, "append.md"), "Appended rule one\nAppended rule two");
+    const p = systemPromptFor({ appendSystemPromptFile: join(tmp, "append.md") }, tmp, {
+      home: tmp,
+      root: tmp,
+    });
     log.append({ type: "session/start", at, model: "m", system: p.system });
     const term = new VirtualTerminal(120, 40);
     const app = createTuiApp({
@@ -393,7 +398,7 @@ describe("工作台的界面", () => {
     let s = ins();
     expect(s).toContain("Context · Current projection");
     expect(s).toMatch(/≈\d+ tok of 100k/);
-    expect(s).toMatch(/system\s+role · env/);
+    expect(s).toMatch(/system\s+role · append/);
     expect(s).toMatch(/tools\s+1 definition · unchanged\s+echo/);
     expect(s).toContain("same text prefix above");
     // 默认用内容辨认;重复正文的选择仍绑定真实事件,不从显示标签反解目标。
@@ -545,8 +550,8 @@ describe("工作台的界面", () => {
   it("system 段可切换与编辑,关闭段保留正文;命令按段id修改,长列表操作保持目标", async () => {
     const { app, log, ins, term } = boot();
     const initial = systemParts(systemAt(log.events));
-    const environment = initial.find((section) => section.id === "env");
-    if (!environment) throw new Error("missing environment section");
+    const environment = initial.find((section) => section.id === "append");
+    if (!environment) throw new Error("missing appended section");
     const compare = async () => {
       await app.command("/edit compare 0");
       const output = app.lines(120).map(stripAnsi).join("\n");
@@ -556,11 +561,11 @@ describe("工作台的界面", () => {
     app.setDraft("keep this draft");
     app.inspector.openComposition(0);
     app.inspector.key("\r");
-    expect(ins()).toContain("Environment [env]");
+    expect(ins()).toContain("Appended [append]");
     app.inspector.key("2");
     app.inspector.key("\r");
     await tick();
-    expect(systemParts(systemAt(log.events)).find((section) => section.id === "env")).toEqual({
+    expect(systemParts(systemAt(log.events)).find((section) => section.id === "append")).toEqual({
       ...environment,
       enabled: false,
     });
@@ -584,12 +589,12 @@ describe("工作台的界面", () => {
     term.feed("\t");
     term.feed("\r");
     expect(systemText(systemAt(log.events))).toContain("MANUAL_REQUIREMENT_KEEP");
-    expect(systemParts(systemAt(log.events)).find((section) => section.id === "env")).toEqual({
+    expect(systemParts(systemAt(log.events)).find((section) => section.id === "append")).toEqual({
       ...environment,
       enabled: false,
     });
     expect(app.draft()).toBe("keep this draft");
-    await app.command("/edit 0 system env Edited environment");
+    await app.command("/edit 0 system append Edited environment");
     expect(systemText(systemAt(log.events))).not.toContain("Edited environment");
     expect(await compare()).toContain("+   Edited environment");
     await app.command("/edit 0 system");
@@ -611,10 +616,10 @@ describe("工作台的界面", () => {
     expect(log.events[0]).toMatchObject({ system: initial });
 
     // 已删除段不在编辑页中,但比较仍显示原段身份、来源与正文的删除。
-    changeContext(log, { type: "replace-section", target: 0, id: "env" });
+    changeContext(log, { type: "replace-section", target: 0, id: "append" });
     const removed = await compare();
-    expect(removed).toContain('- Section: "env"');
-    expect(removed).toContain('- Name: "Environment"');
+    expect(removed).toContain('- Section: "append"');
+    expect(removed).toContain('- Name: "Appended"');
     expect(removed).toContain(
       `- Source: ${environment.source === undefined ? "(none)" : JSON.stringify(environment.source)}`,
     );
@@ -623,7 +628,7 @@ describe("工作台的界面", () => {
     changeContext(log, { type: "set-system", target: 0, value: [] });
     const emptied = await compare();
     expect(emptied).toContain('- Section: "role"');
-    expect(emptied).toContain('- Section: "env"');
+    expect(emptied).toContain('- Section: "append"');
     expect(emptied).toContain("+ (empty system document)");
     expect(emptied).not.toContain("Usage:");
     await app.command("/edit 0 system");

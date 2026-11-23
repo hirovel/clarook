@@ -315,7 +315,7 @@ if (lifecycle.join(",") !== "session_start,discover,session_shutdown,dispose") t
       retry: { maxRetries: 0 },
     } },
     defaults: {
-      prompt: { sections: [] }, checkUpdates: false, plan: false, subagent: false,
+      prompt: { sections: [] }, checkUpdates: false, plan: false, searchTools: true, subagent: false,
       compaction: "clear", compactionTrigger: "manual", facts: { date: false },
       tools: { disable: ["write", "edit", "bash", "glob", "fetch"] },
     },

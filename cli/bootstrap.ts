@@ -37,6 +37,7 @@ import {
   buildSystemPrompt,
   type DiscoverOptions,
   discoverSkills,
+  environmentFor,
   findGitRoot,
   type Skill,
 } from "./prompt.js";
@@ -73,7 +74,7 @@ export { DEFAULT_CONFIG_PATH };
 
 export const BASE_PROMPT =
   "You are a coding assistant working on the user's machine. The working directory is the current directory. " +
-  "Prefer grep/glob to locate, read to read, edit for exact changes, and bash to run commands. Keep answers concise.";
+  "Use read to read files, edit for exact changes, and bash to search and to run commands. Keep answers concise.";
 
 export type Bootstrap = {
   config: KernelConfig;
@@ -335,6 +336,7 @@ export function buildTools(
     fetchConfig?: FetchConfig;
     toolPrompts?: ToolPromptsConfig;
     plan?: boolean;
+    search?: boolean;
     powershell?: boolean;
   } = {},
 ): Tool[] {
@@ -346,10 +348,11 @@ export function buildTools(
     createEditTool(cwd),
     createBashTool({ cwd }),
     ...(opts.powershell && powerShellAvailable() ? [createPowerShellTool({ cwd })] : []),
-    createGrepTool({ cwd }),
-    createGlobTool(cwd),
+    // 缺省只有读、写、改、bash 与 fetch。搜索与计划工具要开才有:实测里模型用 bash 搜索,
+    // 这三个工具几乎没被调用,定义却随每次请求发送。
+    ...(opts.search ? [createGrepTool({ cwd }), createGlobTool(cwd)] : []),
     createFetchTool({ ...(opts.fetchConfig && { config: opts.fetchConfig }) }),
-    ...((opts.plan ?? true) ? [{ ...planTool }] : []),
+    ...(opts.plan ? [{ ...planTool }] : []),
   ];
   if (opts.memory) base.push(createRememberTool(opts.memory));
   if (opts.skills?.some((s) => !s.disableModelInvocation)) base.push(createSkillTool(opts.skills));
@@ -464,7 +467,12 @@ export function initializeSession(
   args: PromptArgs,
   choice: Pick<ModelChoice, "model">,
   cwd: string,
-  commitDirectory = () => recordSessionDirectory(session.log, resolve(cwd)),
+  commitDirectory = () =>
+    recordSessionDirectory(
+      session.log,
+      resolve(cwd),
+      environmentFor(args.promptSections)(resolve(cwd)),
+    ),
   skillDiscovery?: ResourceDiscovery<Skill>,
 ): { skillDiscovery?: ResourceDiscovery<Skill>; preambleTarget?: number } {
   const { log } = session;

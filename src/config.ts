@@ -185,6 +185,8 @@ export type Preset = {
   facts?: { repeats?: boolean; slow?: boolean; date?: boolean };
   /** plan 工具总开关:关了定义不发(每次请求省 170–250 token)、复述不做。缺省开。 */
   plan?: boolean;
+  /** grep 与 glob 两个搜索工具。缺省关:模型用 bash 搜索。 */
+  searchTools?: boolean;
   /** powershell 工具:只在原生 Windows 上可用。缺省关。 */
   powershell?: boolean;
   /** 工具集:disable 列出的内置工具不装(/tools 在会话里还能开关)。 */

@@ -444,9 +444,10 @@ describe("会话恢复", () => {
   it("新会话保存具名正文,初稿与能力共用发现结果,恢复不重建正文", async () => {
     tmp = mkdtempSync(join(tmpdir(), "ak-prompt-"));
     const p = systemPromptFor({}, tmp);
-    expect(p.system.map((s) => s.id)).toEqual(["role", "env"]);
+    // 环境事实不进系统提示词:目录、日期这类会变的内容放在这里,会让后面的工具定义无法跨会话命中缓存。
+    expect(p.system.map((s) => s.id)).toEqual(["role"]);
     expect(p.system.every((s) => s.enabled && s.text.length > 0)).toBe(true);
-    expect(systemText(p.system)).toContain("working directory: ");
+    expect(systemText(p.system)).not.toMatch(/working directory: |date: |os: /);
     const file = join(tmp, ".agents", "skills", "proof", "SKILL.md");
     mkdirSync(join(tmp, ".agents", "skills", "proof"), { recursive: true });
     writeFileSync(file, "---\nname: proof\ndescription: Original catalog\n---\nOriginal body");

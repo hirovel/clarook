@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   buildSystemPrompt,
   discoverProjectInstructions,
-  environmentSection,
+  environmentFacts,
   findGitRoot,
 } from "../cli/prompt.js";
 import { systemText } from "../src/system-prompt.js";
@@ -80,26 +80,25 @@ describe("系统提示词组装", () => {
 
   it("环境块含 cwd、OS、shell、日期与 git 状态;整体拼装顺序 角色 → 环境 → 项目 → 追加;替换模式只剩替换与追加", () => {
     const { deep, home } = tree();
-    const env = environmentSection(deep, {
+    const env = environmentFacts(deep, {
       now: new Date("2026-09-02T10:00:00Z"),
       env: { SHELL: "/bin/zsh" },
       git: false,
     });
-    expect(env.text).toContain("working directory: ");
-    expect(env.text).toContain("host shell: /bin/zsh");
-    expect(env.text).toContain("built-in bash tool executes Bash commands");
-    expect(env.text).toContain("date: 2026-09-02");
+    // 工作目录由目录消息说明,环境事实里不重复。
+    expect(env).not.toContain("working directory");
+    expect(env).toContain("host shell: /bin/zsh");
+    expect(env).toContain("built-in bash tool executes Bash commands");
+    expect(env).toContain("date: 2026-09-02");
 
     const full = buildSystemPrompt({
       base: "你是助手。",
       cwd: deep,
       append: "追加段",
       discover: { home },
-      env: { git: false },
     });
     expect(full.sections.map((s) => s.name)).toEqual([
       "Role and rules",
-      "Environment",
       "Project instructions",
       "Appended",
     ]);

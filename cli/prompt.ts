@@ -249,16 +249,20 @@ function git(cwd: string, args: string[]): string | undefined {
   }
 }
 
-/** 环境块:cwd、OS、shell、日期、git 分支与是否干净。字段都是事实,不含规则。 */
-export function environmentSection(
+/**
+ * 环境事实:OS、shell、日期、git 分支与是否干净。字段都是事实,不含规则。
+ * 这些内容每个会话、每天都可能不同,所以不进系统提示词:按前缀缓存的供应商从第一处不同起全部不命中,
+ * 放在系统提示词里会让它后面的工具定义也无法跨会话复用。它随会话目录消息发出,排在工具定义之后。
+ * 工作目录由目录消息自己说明,这里不重复。
+ */
+export function environmentFacts(
   cwd: string,
   opts: { now?: Date; env?: NodeJS.ProcessEnv; git?: boolean } = {},
-): PromptSection {
+): string {
   const now = opts.now ?? new Date();
   const env = opts.env ?? process.env;
   const shell = env.SHELL ?? env.ComSpec ?? "unknown";
   const lines = [
-    `working directory: ${resolve(cwd)}`,
     `os: ${type()} ${release()}`,
     `host shell: ${shell}; built-in bash tool executes Bash commands`,
     `date: ${now.toISOString().slice(0, 10)}`,
@@ -275,7 +279,14 @@ export function environmentSection(
       lines.push("git: not in a repository");
     }
   }
-  return { name: SECTION_LABELS.env, text: `# Environment\n${lines.join("\n")}` };
+  return `# ${SECTION_LABELS.env}\n${lines.join("\n")}`;
+}
+
+/** 按段设置决定目录消息带不带环境事实;段列表里没有 env 就不带。 */
+export function environmentFor(
+  sections: readonly PromptSectionName[] = DEFAULT_SECTION_ORDER,
+): (cwd: string) => string | undefined {
+  return (cwd) => (sections.includes("env") ? environmentFacts(cwd) : undefined);
 }
 
 export type InstructionFile = {
@@ -398,7 +409,7 @@ export type BuildPromptOptions = {
   replace?: string;
   /** 追加段,放在最后。 */
   append?: string;
-  /** 要哪几段、什么顺序;缺省 角色 → 环境 → 项目指令 → 记忆 → 追加。 */
+  /** 要哪几段、什么顺序;缺省 角色 → 项目指令 → 记忆 → 技能 → 追加。env 不进系统提示词,只决定目录消息带不带环境事实。 */
   sections?: PromptSectionName[];
   /** 记忆段是否注入(缺省关:没打开就连读都不读)。 */
   memory?: boolean;
@@ -408,7 +419,6 @@ export type BuildPromptOptions = {
   /** 来源装配交入同次发现结果;正文生成不再次扫描技能。 */
   catalog?: readonly Skill[];
   discover?: DiscoverOptions;
-  env?: { now?: Date; env?: NodeJS.ProcessEnv; git?: boolean };
 };
 
 export type BuiltPrompt = {
@@ -447,7 +457,6 @@ export function buildSystemPrompt(opts: BuildPromptOptions): BuiltPrompt {
   const project = discoverProjectInstructions(opts.cwd, opts.discover);
   const available: Partial<Record<PromptSectionName, PromptSection>> = {
     role: { name: SECTION_LABELS.role, text: opts.base },
-    env: environmentSection(opts.cwd, opts.env),
     ...(project.section && { instructions: project.section }),
     ...(opts.memory && project.memory && { memory: project.memory }),
     ...(skills && { skills }),

@@ -213,7 +213,14 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     effect:
       "Lets the model write a checklist. Making the tool available does not force the model to plan.",
     reason:
-      "A visible checklist helps you follow longer work. You can remove the tool and its prompt cost.",
+      "A visible checklist helps you follow longer work. Off by default to keep the tool list short; turn it on for long tasks.",
+  },
+  searchTools: {
+    title: "Search tools",
+    effect:
+      "Offers grep and glob as separate tools. They use the bundled ripgrep, skip build and dependency folders, and cap their output.",
+    reason:
+      "Off by default: in measured runs models searched through bash and left these tools unused, while their definitions were sent with every request. Turn them on where ripgrep is not installed or bash is disabled.",
   },
   powershell: {
     title: "PowerShell tool",

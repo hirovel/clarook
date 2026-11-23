@@ -13,13 +13,17 @@ export function directoryAt(
   return undefined;
 }
 
-/** 调用方已验证绝对目录且准备成功后,只记录首次绑定与实际变化。 */
-export function recordSessionDirectory(log: EventLog, cwd: string): void {
+/**
+ * 调用方已验证绝对目录且准备成功后,只记录首次绑定与实际变化。
+ * facts 是随这条目录消息一起告诉模型的环境事实(OS、日期、git);它们放在这里而不放系统提示词,
+ * 系统提示词与工具定义才能在不同会话之间保持逐字节相同。
+ */
+export function recordSessionDirectory(log: EventLog, cwd: string, facts?: string): void {
   if (directoryAt(log.events)?.cwd === cwd) return;
   log.append({
     type: "session/directory",
     at: now(),
     cwd,
-    environment: `Current session directory: ${cwd}\nRelative tool paths and project resources use this directory. Each bash call starts here; cd affects only this call. Earlier directory descriptions are historical. Saved instructions are unchanged.`,
+    environment: `Current session directory: ${cwd}\nRelative tool paths and project resources use this directory. Each bash call starts here; cd affects only this call. Earlier directory descriptions are historical. Saved instructions are unchanged.${facts ? `\n\n${facts}` : ""}`,
   });
 }

@@ -177,6 +177,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- The default tool list is `read`, `write`, `edit`, `bash` and `fetch`. `grep` and `glob` are now offered only with the new `searchTools` setting, and `plan` now defaults to off. In measured runs models searched through `bash` and left these three unused while their definitions were sent with every request. Set `"searchTools": true` and `"plan": true` under `defaults` to get the previous list.
+- The system prompt no longer contains the environment facts. The OS, shell, date and git state now follow the tool definitions, in the session directory message, so the system prompt and the tool definitions are byte-identical across sessions and providers with prefix caching can reuse them when the directory or the date changes. `prompt.sections` still lists `env`; removing it drops the facts from that message. Sessions started before this change keep their recorded system prompt.
 - Session files now default to `~/.clarook/sessions/<project>/`, one folder per working directory, instead of `./sessions/` inside the project. In real runs the model kept exploring its own journal and recorded API exchanges there, and the folder dirtied the repository. Sessions already in `./sessions/` are not moved: set `"sessionsDir": "sessions"` to keep using that folder, or move the files.
 - Faster start: Node's compile cache is enabled, and the YAML parser, the emoji width table and the word segmenter load on first use.
 - The cached model catalog keeps only the fields Clarook reads (about 2.7 MB instead of 6.8 MB), so it parses faster at every start. An existing cache shrinks at its next refresh.

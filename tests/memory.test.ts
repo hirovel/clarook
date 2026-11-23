@@ -126,24 +126,17 @@ describe("系统提示词段控制", () => {
       base: "B",
       cwd: root,
       discover: { home },
-      env: { git: false },
     });
-    expect(off.sections.map((s) => s.name)).toEqual([
-      "Role and rules",
-      "Environment",
-      "Project instructions",
-    ]);
+    expect(off.sections.map((s) => s.name)).toEqual(["Role and rules", "Project instructions"]);
     expect(systemText(off.sections)).not.toContain("别用 any");
     const on = buildSystemPrompt({
       base: "B",
       cwd: root,
       discover: { home },
-      env: { git: false },
       memory: true,
     });
     expect(on.sections.map((s) => s.name)).toEqual([
       "Role and rules",
-      "Environment",
       "Project instructions",
       "Memory",
     ]);
@@ -157,7 +150,6 @@ describe("系统提示词段控制", () => {
       base: "B",
       cwd: root,
       discover: { home },
-      env: { git: false },
       memory: true,
       sections: ["instructions", "role"],
     });
@@ -168,11 +160,10 @@ describe("系统提示词段控制", () => {
       base: "B",
       cwd: root,
       discover: { home },
-      env: { git: false },
       memory: true,
       instructionsAs: "user",
     });
-    expect(asUser.sections.map((s) => s.name)).toEqual(["Role and rules", "Environment"]);
+    expect(asUser.sections.map((s) => s.name)).toEqual(["Role and rules"]);
     expect(asUser.preamble.map((s) => s.name)).toEqual(["Project instructions", "Memory"]);
     expect(systemText(asUser.sections)).not.toContain("用 pnpm");
   });
@@ -196,7 +187,7 @@ describe("系统提示词段控制", () => {
       const start = s.log.events[0];
       expect(
         start?.type === "session/start" && systemParts(start.system).map((x) => x.name),
-      ).toEqual(["Role and rules", "Environment"]);
+      ).toEqual(["Role and rules"]);
     } finally {
       process.chdir(cwdBefore);
     }
