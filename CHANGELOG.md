@@ -9,7 +9,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 - Skills in `~/.agents/skills` are discovered, as the built-in source `user-agents`.
 - The captured HTTP JSON in the request inspector opens with a request layout: each field of the request in the order sent, its size and what it carries. The session directory and environment message is labeled as added by Clarook in the inspector and the context workbench.
-- The system prompt ends with one line naming Clarook's own README, for questions about Clarook itself.
+- The system prompt ends with one line naming Clarook's own README, for questions about Clarook itself. It tells the model to find the matching heading first, since the README is larger than one read returns.
 - With input or output redirected, `clarook` runs one turn and exits instead of drawing the terminal UI into the pipe. Piped input is placed before the task text: `git diff | clarook "Review this change"`. `clarook tui` forces the UI.
 - The `system` theme (the terminal's own 16 colors), live switching between a theme's dark and light sets when the terminal reports a color-scheme change, and theme sources with shadowing marks in `clarook themes`.
 - Prompt cache retention tiers: `cacheRetention` (`short` | `long`) requests extended retention (Anthropic `ttl: "1h"`, OpenAI `prompt_cache_retention: "24h"`); one-hour Anthropic cache writes are priced at twice the input rate.
@@ -181,7 +181,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 ### Changed
 
 - Skills are offered to the model by default: `prompt.skills.mode` now defaults to `auto`, so the system prompt lists each skill's name, description and path and the model reads a skill when the task matches. Set it to `manual` for the previous behavior.
-- The built-in role prompt is now a short list of rules: which tool to use for what and to batch independent calls, follow the surrounding code's conventions, leave files and changes you did not make alone and commit only when asked, run existing tests or builds for what changed, and keep answers concise with file paths.
+- The built-in role prompt is now a short list of rules: prefer the dedicated tools over shell commands for files and batch independent calls, follow the surrounding code's conventions, leave files and changes you did not make alone and commit only when asked, run existing tests or builds for what changed, and keep answers concise with file paths.
 - The default tool list is `read`, `write`, `edit`, `bash` and `fetch`. `grep` and `glob` are now offered only with the new `searchTools` setting, and `plan` now defaults to off. In measured runs models searched through `bash` and left these three unused while their definitions were sent with every request. Set `"searchTools": true` and `"plan": true` under `defaults` to get the previous list.
 - The system prompt no longer contains the environment facts. The OS, shell, date and git state now follow the tool definitions, in the session directory message, so the system prompt and the tool definitions are byte-identical across sessions and providers with prefix caching can reuse them when the directory or the date changes. `prompt.sections` still lists `env`; removing it drops the facts from that message. Sessions started before this change keep their recorded system prompt.
 - Session files now default to `~/.clarook/sessions/<project>/`, one folder per working directory, instead of `./sessions/` inside the project. In real runs the model kept exploring its own journal and recorded API exchanges there, and the folder dirtied the repository. Sessions already in `./sessions/` are not moved: set `"sessionsDir": "sessions"` to keep using that folder, or move the files.
@@ -266,6 +266,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- With the search tools off (the default), the bash tool description no longer tells the model to use grep and glob tools that are not offered, and a truncated directory listing no longer suggests glob. The role prompt names no tool, so disabling a tool or using PowerShell leaves no rule pointing at a missing tool.
 - Cost estimates use the model catalog price when the config gives none. They reported `missing price` for such models in once mode, RPC and the terminal UI, although the selected model already carried the catalog price.
 - A provider that answers with an error status and then never finishes the response body no longer hangs the request. The body read now follows the same stall timeout as the stream.
 - Emit the final failure summary on one JSON line in `once --events --json`, including when saving the journal fails.

@@ -58,6 +58,8 @@ export function createBashTool(
     defaultTimeoutS?: number;
     /** 每次调用的工作目录;缺省构造时的进程目录。 */
     cwd?: string;
+    /** grep 与 glob 工具同时提供时为 true;描述据此指向搜索工具或 bash 自带的搜索命令。 */
+    search?: boolean;
   } = {},
 ) {
   const truncate = opts.truncate ?? keepTail();
@@ -72,11 +74,15 @@ export function createBashTool(
         "cd applies only to that call. Use cd and the command together to work in another directory. " +
         `Default timeout ${defaultTimeout} s; raise the timeout parameter for long tasks. ` +
         "Long results show the last 50 KiB and a path to the complete captured output; output size does not stop the command.",
-      guidance:
-        "Read files with the read tool instead of cat or sed; use bash to search (rg, grep, find) and for builds, tests, git and other commands. " +
-        "Quote paths that contain spaces.",
-      rules:
-        "NEVER use bash to read or search files (cat, head, grep, find, ls); use read, grep and glob.",
+      // 描述只提当前确实提供的工具:搜索工具缺省不开,开了才指向 grep 与 glob。
+      guidance: opts.search
+        ? "Read files with the read tool and search with the grep and glob tools instead of cat, grep or find; use bash for builds, tests, git and other commands. " +
+          "Quote paths that contain spaces."
+        : "Read files with the read tool instead of cat or sed; use bash to search (rg, grep, find) and for builds, tests, git and other commands. " +
+          "Quote paths that contain spaces.",
+      rules: opts.search
+        ? "NEVER use bash to read or search files (cat, head, grep, find, ls); use read, grep and glob."
+        : "NEVER use bash to read files (cat, head, sed); use read. Search with rg, grep or find in bash.",
     }),
     parameters: Type.Object({
       command: Type.String({ description: "bash command to run" }),

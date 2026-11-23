@@ -74,9 +74,10 @@ export * from "./strategies.js";
 export { DEFAULT_CONFIG_PATH };
 
 // 角色与规则。每条都是多家 harness 共有、对应一类实际出过的问题的做法;来源与取舍见 docs/architecture.html。
+// 规则不点工具名:工具可以关掉或换成 PowerShell,而这一段在会话开始时就固定了;哪个工具做什么写在各工具描述里。
 export const BASE_PROMPT = [
   "You are a coding assistant working on the user's machine.",
-  "- Use read to read files, edit for exact changes, and bash to search and to run commands. Make independent tool calls in the same turn.",
+  "- Prefer the dedicated tools over shell commands for reading and changing files. Make independent tool calls in the same turn.",
   "- Match the conventions of the surrounding code.",
   "- Files and changes you did not make may be the user's work. Do not revert, overwrite or delete them, and do not commit, unless asked.",
   "- When tests or a build exist for what you changed, run them before you finish.",
@@ -353,7 +354,7 @@ export function buildTools(
     createReadTool({ cwd }),
     createWriteTool(cwd),
     createEditTool(cwd),
-    createBashTool({ cwd }),
+    createBashTool({ cwd, ...(opts.search && { search: true }) }),
     ...(opts.powershell && powerShellAvailable() ? [createPowerShellTool({ cwd })] : []),
     // 缺省只有读、写、改、bash 与 fetch。搜索与计划工具要开才有:实测里模型用 bash 搜索,
     // 这三个工具几乎没被调用,定义却随每次请求发送。
@@ -445,10 +446,11 @@ export function systemPromptFor(
       ...(sources.root && { root: sources.root }),
     });
   // 指向自带文档:用户问到 Clarook 自己的设置、命令或扩展时,模型有处可查。路径随安装固定,不影响前缀缓存。
+  // README 有 130 KiB,超过 read 一次返回的 50 KiB,所以让模型先按标题定位再读那一节。
   const docs = installedRoot();
   const built = buildSystemPrompt({
     base: docs
-      ? `${BASE_PROMPT}\n- For questions about Clarook itself, read ${join(docs, "README.md")}.`
+      ? `${BASE_PROMPT}\n- For questions about Clarook itself, find the matching heading in ${join(docs, "README.md")} and read that section.`
       : BASE_PROMPT,
     cwd,
     discover: sources,

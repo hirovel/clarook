@@ -155,7 +155,7 @@ export function createReadTool(
         );
         return readText(
           shown.truncated
-            ? `${shown.text}\n[${shown.note ?? "directory listing truncated"}; use glob to narrow the list]`
+            ? `${shown.text}\n[${shown.note ?? "directory listing truncated"}; read a subdirectory or search by name to narrow the list]`
             : shown.text,
         );
       }

@@ -118,7 +118,7 @@ describe("readTool 截断行为", () => {
         } as Parameters<typeof read.execute>[1])
       ).content,
     );
-    expect(out).toContain("use glob to narrow");
+    expect(out).toContain("read a subdirectory or search by name");
     expect(out).not.toContain("c  1 B");
     expect(recorded).toContain("c  1 B");
   });

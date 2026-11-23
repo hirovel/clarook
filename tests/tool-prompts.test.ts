@@ -2,7 +2,7 @@
 // MCP 事件泛化后审批规则按命名空间仍然对上。
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
-import { parseCommonArgs, resolveToolPrompts } from "../cli/bootstrap.js";
+import { buildTools, parseCommonArgs, resolveToolPrompts } from "../cli/bootstrap.js";
 import {
   applyToolPrompts,
   describeToolPrompts,
@@ -33,6 +33,16 @@ function fakeRead() {
 }
 
 describe("applyToolPrompts", () => {
+  it("每一档描述都只指向本次提供的工具:搜索工具关着时不提 grep 与 glob 工具", () => {
+    for (const style of ["brief", "explain", "rules"] as const)
+      for (const search of [false, true]) {
+        const tools = buildTools({ search, toolPrompts: { style } });
+        const bash = tools.find((t) => t.name === "bash")?.description ?? "";
+        expect(tools.some((t) => t.name === "glob")).toBe(search);
+        expect(/\bglob\b/.test(bash)).toBe(search && style !== "brief");
+      }
+  });
+
   it("brief / rules 按层拼接,explain 切回缺省;没有分段的工具不动;用户覆盖最优先", () => {
     const read = fakeRead();
     const other = defineTool({
