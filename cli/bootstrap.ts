@@ -73,9 +73,15 @@ export {
 export * from "./strategies.js";
 export { DEFAULT_CONFIG_PATH };
 
-export const BASE_PROMPT =
-  "You are a coding assistant working on the user's machine. The working directory is the current directory. " +
-  "Use read to read files, edit for exact changes, and bash to search and to run commands. Keep answers concise.";
+// 角色与规则。每条都是多家 harness 共有、对应一类实际出过的问题的做法;来源与取舍见 docs/architecture.html。
+export const BASE_PROMPT = [
+  "You are a coding assistant working on the user's machine.",
+  "- Use read to read files, edit for exact changes, and bash to search and to run commands. Make independent tool calls in the same turn.",
+  "- Match the conventions of the surrounding code.",
+  "- Files and changes you did not make may be the user's work. Do not revert, overwrite or delete them, and do not commit, unless asked.",
+  "- When tests or a build exist for what you changed, run them before you finish.",
+  "- Keep answers concise and name the file paths you worked on.",
+].join("\n");
 
 export type Bootstrap = {
   config: KernelConfig;
@@ -442,7 +448,7 @@ export function systemPromptFor(
   const docs = installedRoot();
   const built = buildSystemPrompt({
     base: docs
-      ? `${BASE_PROMPT}\nClarook's own documentation is ${join(docs, "README.md")}; read it only when the user asks about Clarook itself, such as its settings, commands, extensions or SDK.`
+      ? `${BASE_PROMPT}\n- For questions about Clarook itself, read ${join(docs, "README.md")}.`
       : BASE_PROMPT,
     cwd,
     discover: sources,

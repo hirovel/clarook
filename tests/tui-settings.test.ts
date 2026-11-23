@@ -535,7 +535,7 @@ describe("Agent setup", () => {
     ])
       expect(menu()).toContain(name);
     expect(menu()).toContain("p/m · effort Model default");
-    expect(menu()).toContain("Manual · read");
+    expect(menu()).toContain("Automatic · read");
     expect(menu()).toContain("memory Off");
     const unchanged = menu();
     for (const key of ["e", "E", "i", "I", "r", "R"]) app.dialogInput(key);

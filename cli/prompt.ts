@@ -196,7 +196,8 @@ export function discoverSkills(
 
 /** 系统提示词里的技能清单:只放名字、描述、路径;只许用户触发的技能不列。 */
 export function automaticSkills(skills: readonly Skill[], config: SkillsConfig = {}): Skill[] {
-  if (config.mode !== "auto") return [];
+  // 缺省让模型自己选:各家 harness 都把技能目录给模型,手动模式要明确设置。
+  if ((config.mode ?? "auto") !== "auto") return [];
   const include = config.include ?? "all";
   return skills.filter(
     (s) => !s.disableModelInvocation && (include === "all" || include.includes(s.name)),

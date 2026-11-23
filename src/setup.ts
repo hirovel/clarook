@@ -163,7 +163,7 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     effect:
       "Manual: /name sends instructions and your request as a user message. Auto: offers a catalog in the system prompt (read) or the skill tool definition (tool).",
     reason:
-      "Manual keeps requests smaller and choices explicit. Auto saves prompting but adds descriptions and selection work. This is not a file access restriction.",
+      "Auto is the default: the model sees one line per skill and loads a skill when the task matches. Manual keeps requests smaller and choices explicit. This is not a file access restriction.",
     example:
       "Manual: /review check this patch. Auto: ask to review the patch; the model decides whether to load review.",
   },

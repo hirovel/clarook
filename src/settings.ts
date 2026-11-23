@@ -275,7 +275,7 @@ export const SETTINGS: readonly SettingDef[] = [
       { label: "auto", note: "the model can choose from the offered catalog; adds context" },
     ],
     note: "who chooses when to load a skill",
-    builtin: "manual",
+    builtin: "auto",
     scope: "next start",
   },
   {

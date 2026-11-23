@@ -246,7 +246,7 @@ describe("SKILL.md 解析与发现", () => {
     expect(buildTools({ skills }).map((t) => t.name)).toContain("skill");
   });
 
-  it("手动缺省,自动范围全选包含后来发现的技能,指定名称保持固定;配置与预设都能给", () => {
+  it("自动缺省、手动可设,自动范围全选包含后来发现的技能,指定名称保持固定;配置与预设都能给", () => {
     const { home, proj } = project();
     const base: KernelConfig = {
       default: "m",
@@ -262,9 +262,10 @@ describe("SKILL.md 解析与发现", () => {
     const without = systemPromptFor(args, proj, { home, root: proj });
     expect(withList.system.some((s) => s.id === "skills")).toBe(true);
     expect(without.system.some((s) => s.id === "skills")).toBe(false);
+    // 没有任何设置时模型自己选:目录进系统提示词。
     expect(
       systemText(systemPromptFor(parseCommonArgs([]), proj, { home, root: proj }).system),
-    ).not.toContain("# Skills");
+    ).toContain("# Skills");
     const path = join(proj, ".agents", "skills", "review", "SKILL.md");
     mkdirSync(join(proj, ".agents", "skills", "review"), { recursive: true });
     writeFileSync(path, "---\nname: review\ndescription: Review a patch\n---\nCheck the patch.");
