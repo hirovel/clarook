@@ -89,7 +89,7 @@ export default (ctx) => {
 };
 ```
 
-先把 `company/fast` 和 `company/strong` 登记为真实目录模型。虚拟条目不需要自己的凭据。`route` 可异步，接收只读 `messages`、`selectedModel`、选中 `effort`、`reason`（`user`、`continuation`、`retry`、`direct`），以及可选的 `previous`、`failed`、`state`、`nativeSource` 和取消 `signal`。返回真实 `provider/model` 与可选 effort；未返回时继承本次请求值，再按真实模型能力向下匹配。拒绝虚拟递归和目录外目标，不新增自动换模型或额外 HTTP 重试。
+先把 `company/fast` 和 `company/strong` 登记为真实目录模型。虚拟条目不需要自己的凭据。`route` 可异步，接收只读 `messages`、`selectedModel`、选中 `effort`、`reason`（`user`、`continuation`、`retry`、`direct`），以及可选的 `previous`、`failed`、`state`、`nativeSource` 和取消 `signal`。返回真实 `provider/model` 与可选 effort；未返回时继承本次请求值，再按真实模型能力向下匹配。拒绝虚拟递归和目录外目标，不新增自动换模型或额外 HTTP 重试。提示缓存按真实模型分开：路由到与上一次不同的模型时，整段历史都按未命中读入。除非值得这笔开销，否则沿用 `previous.modelLocator`；上面的例子只在新的用户消息时才可能换模型。
 
 选中的虚拟模型保持不变。界面显示“选择 → 实际模型”；请求、用量与费用估算使用真实 Provider、模型、effort 和窗口。先路由，再检查预算；压缩后普通请求保持本次目标。文字摘要独立选择一次 `direct` 目标，整次双摘要共用；原生压缩固定实际来源。纯工具结果清除不需要路由；包含摘要的 pipeline 可能先准备 direct 目标，即使前置清除已足够而最终不调用模型。
 
