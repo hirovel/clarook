@@ -3,6 +3,7 @@
 // 流式事件按内容块下标分发、thinking 块带签名必须原样回传。内核其余部分一行不改。
 import type { StopReason, ToolCall, Usage } from "../events.js";
 import type { Message } from "../messages.js";
+import { withoutImages } from "../messages.js";
 import {
   type AssistantTurn,
   type CompleteOptions,
@@ -534,6 +535,8 @@ export function anthropicEffortParams(
 }
 
 export type AnthropicOptions = {
+  /** false:模型不收图片,每次请求把图片换成占位文字;缺省照发。 */
+  imageInput?: boolean;
   baseUrl?: string;
   apiKey: string;
   model: string;
@@ -561,9 +564,11 @@ export function anthropic(opts: AnthropicOptions): Provider {
     "anthropic-version": "2023-06-01",
     ...opts.extraHeaders,
   };
+  const messagesOf = (input: PreparedInput) =>
+    opts.imageInput === false ? withoutImages(input.messages) : input.messages;
   const wire = (input: PreparedInput, tools: ToolDef[], w: WireOptions = {}) => {
     if (input.native) throw new Error("Anthropic cannot replay a native Responses window.");
-    const body = toAnthropicWire(input.messages, {
+    const body = toAnthropicWire(messagesOf(input), {
       model: opts.model,
       cache: w.purpose === "summary" ? false : cache,
       ...(opts.cacheRetention && { cacheRetention: opts.cacheRetention }),
@@ -637,7 +642,7 @@ export function anthropic(opts: AnthropicOptions): Provider {
     wire,
     wireMap: (input) => {
       if (input.native) throw new Error("Anthropic cannot replay a native Responses window.");
-      return toAnthropicWire(input.messages, { model: opts.model }).map;
+      return toAnthropicWire(messagesOf(input), { model: opts.model }).map;
     },
     listModels: (signal) => fetchModelIds(`${baseUrl}/v1/models`, headers, signal),
     async complete(

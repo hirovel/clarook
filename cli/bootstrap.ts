@@ -158,6 +158,7 @@ export function bootstrap(): Bootstrap {
       ...(caps.effortLevels && { effortLevels: caps.effortLevels }),
       ...(caps.price && { price: caps.price }),
       ...(options?.cacheRetention && { cacheRetention: options.cacheRetention }),
+      ...(caps.imageInput !== undefined && { imageInput: caps.imageInput }),
     };
     return {
       provider: createProvider(resolved, apiKey),

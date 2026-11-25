@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import type { StopReason, ToolCall, Usage } from "../events.js";
 import { imageDataUrl } from "../images.js";
 import type { Message } from "../messages.js";
+import { withoutImages } from "../messages.js";
 import {
   type AssistantTurn,
   type CompactOptions,
@@ -476,6 +477,8 @@ export function toResponsesInput(
 export type ReasoningSummary = "auto" | "concise" | "detailed";
 
 export type OpenAIResponsesOptions = {
+  /** false:模型不收图片,每次请求把图片换成占位文字;缺省照发。 */
+  imageInput?: boolean;
   baseUrl?: string;
   /** 配置身份只用于原生窗口绑定,不写入线路正文。 */
   providerName?: string;
@@ -589,7 +592,10 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
           retryable: false,
         },
       );
-    const body = toResponsesInput(input.messages, { model: opts.model });
+    const body = toResponsesInput(
+      opts.imageInput === false ? withoutImages(input.messages) : input.messages,
+      { model: opts.model },
+    );
     return native
       ? {
           instructions: body.instructions,

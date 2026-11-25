@@ -4,7 +4,12 @@ import { CONFIG_TEMPLATE, modelNames, type ProviderConfig, resolveModel } from "
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { recordingProvider } from "../src/loop.js";
-import { deriveMessages, type Message } from "../src/messages.js";
+import {
+  deriveMessages,
+  type Message,
+  TOOL_IMAGE_PLACEHOLDER,
+  USER_IMAGE_PLACEHOLDER,
+} from "../src/messages.js";
 import {
   clampEffort,
   type GenerationUpdate,
@@ -441,6 +446,41 @@ describe("摘要请求隔离", () => {
       expect(provider.wire?.({ messages }, [])).toMatchObject(extraBody);
     },
   );
+});
+
+describe("模型不收图片", () => {
+  it("三种协议的请求里图片换成占位文字,连续几张只留一句;输入与接受图片的模型不受影响", () => {
+    const image = (data: string) => ({ type: "image" as const, mimeType: "image/png", data });
+    const input = {
+      messages: [
+        { role: "system", content: "s" },
+        { role: "user", content: "look", images: [{ mimeType: "image/png", data: "AQID" }] },
+        { role: "assistant", content: "", toolCalls: [{ id: "a", name: "read", args: {} }] },
+        {
+          role: "tool",
+          callId: "a",
+          name: "read",
+          isError: false,
+          content: [{ type: "text", text: "before" }, image("AQID"), image("BAUG")],
+        },
+      ] as Message[],
+    };
+    const original = structuredClone(input);
+    const options = { baseUrl: "http://127.0.0.1:9", apiKey: "k", model: "m" };
+    for (const provider of [
+      openaiCompat({ ...options, imageInput: false }),
+      anthropic({ ...options, imageInput: false }),
+      openaiResponses({ ...options, imageInput: false }),
+    ]) {
+      const body = JSON.stringify(provider.wire?.(input, []));
+      expect(body).not.toMatch(/AQID|BAUG/);
+      expect(body).toContain(USER_IMAGE_PLACEHOLDER);
+      expect(body.split(TOOL_IMAGE_PLACEHOLDER)).toHaveLength(2);
+      expect(provider.wireMap?.(input)).toHaveLength(input.messages.length);
+    }
+    expect(input).toEqual(original);
+    expect(JSON.stringify(openaiCompat(options).wire?.(input, []))).toContain("BAUG");
+  });
 });
 
 describe("Anthropic 流式累积", () => {

@@ -25,6 +25,7 @@ import {
   registryProviderId,
   resolveCapabilities,
   SNAPSHOT,
+  slimRegistry,
 } from "../cli/registry.js";
 import { type LoginDeps, LoginDialog } from "../cli/tui-login.js";
 import { checkForUpdate, installedVersion, selfUpdate } from "../cli/update-check.js";
@@ -52,11 +53,13 @@ const REG: Registry = {
         reasoning_options: [{ type: "toggle" }, { type: "effort", values: ["low", "high", "max"] }],
         limit: { context: 1_000_000, output: 384_000 },
         cost: { input: 0.098, output: 0.196, cache_read: 0.028 },
+        modalities: { input: ["text", "image"] },
       },
       "deepseek-v4-pro": {
         id: "deepseek-v4-pro",
         limit: { context: 1_000_000, output: 384_000 },
         cost: { input: 1, output: 2 },
+        modalities: { input: ["text"] },
       },
     },
   },
@@ -195,7 +198,34 @@ describe("能力数据的顺序", () => {
   it("模型配置明写的压过登记簿;没写的项从登记簿取;登记簿也没有的回落到供应商级,再没有就假设", () => {
     // pro:窗口配置明写 131072(config),价格配置明写;输出上限配置没写 → 登记簿 384k
     const pro = resolveCapabilities("deepseek", DS, "deepseek-v4-pro", REG);
-    expect(pro).toMatchObject({ contextWindow: 131072, source: "config", maxTokens: 384_000 });
+    expect(pro).toMatchObject({
+      contextWindow: 131072,
+      source: "config",
+      maxTokens: 384_000,
+      imageInput: false,
+    });
+    // 图片输入:配置明写的压过目录;两边都没有就不出现(照常发送)
+    const override: ProviderConfig = {
+      ...DS,
+      models: [{ name: "deepseek-v4-pro", imageInput: true }],
+    };
+    expect(resolveCapabilities("deepseek", override, "deepseek-v4-pro", REG).imageInput).toBe(true);
+    // 目录缓存只留用到的字段;输入模态必须留下,否则缓存刷新后又不知道能否收图片
+    const full = {
+      deepseek: {
+        models: {
+          "deepseek-v4-pro": {
+            id: "deepseek-v4-pro",
+            modalities: { input: ["text"], output: ["text"] },
+            knowledge: "2026-01",
+          },
+        },
+      },
+    } as unknown as Registry;
+    expect(slimRegistry(full).deepseek?.models?.["deepseek-v4-pro"]).toEqual({
+      id: "deepseek-v4-pro",
+      modalities: { input: ["text"] },
+    });
     expect(pro.priceSource).toBe("config");
     // flash:登记簿没有这个 id → 供应商级也没有 → 假设;强度档来自配置
     const flash = resolveCapabilities("deepseek", DS, "deepseek-v4-flash", REG);
@@ -217,6 +247,7 @@ describe("能力数据的顺序", () => {
       effortLevels: ["off", "low", "high", "max"],
       price: { input: 0.098, output: 0.196, cacheRead: 0.028 },
       priceSource: "models.dev",
+      imageInput: true,
     });
     const provider = openaiCompat({
       baseUrl: withIt.baseUrl,

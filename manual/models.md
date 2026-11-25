@@ -12,6 +12,10 @@ Provider integrations pass a `PreparedInput` object: `provider.complete({ messag
 
 The Responses adapter exposes optional `provider.compact(input, options)` and `compactWire(input)` for the standalone native endpoint. Pass the returned `window` as `input.native` on the next call, with only current system instructions and new messages in `input.messages`. The entire returned window is replayed, including retained items and unknown fields; it is bound to the provider configuration, endpoint fingerprint and exact model. Current system instructions are not sent to compact; they are sent as instructions on the next ordinary request. Native requests omit ordinary generation settings and textual summary templates. An invalid successful response retains known usage on `ProviderError.usage`. Session compaction uses this transport through the same prepared input and event log; there is no automatic cross-strategy fallback or history reconstruction. Context budget helpers now live in `src/context.ts`; `contextSize().tokens` and `contextTokens()` return `null` while a native total is unknown. Custom providers must carry `input.native` or explicitly reject it, rather than sending only the readable messages.
 
+## Models without image input
+
+When a model does not accept images, each request replaces the images in your messages and in tool results with a short placeholder, `(image omitted: model does not support images)`, one per run of images. The session keeps the original images: switch to a model that accepts them and they are sent again. Clarook takes this from the model catalog (models.dev input modalities). Set `imageInput` on a model entry to override it, for example `{ "name": "my-model", "imageInput": false }`. When neither the config nor the catalog says, images are sent. The request inspector's HTTP JSON shows what was sent.
+
 ## Use a WebSocket connection for Responses
 
 Providers with `"protocol": "openai-responses"` send each request over a new HTTP connection by default. Set `transport` on the provider to keep one WebSocket connection open instead:

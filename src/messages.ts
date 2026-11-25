@@ -45,6 +45,41 @@ export type Message = {
     }
 );
 
+/** 当前模型不收图片时用的占位文字;模型据此知道这里本来有图。 */
+export const USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
+export const TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
+
+/**
+ * 每次请求现算:把用户消息与工具结果里的图片换成占位文字,连续几张只留一句。
+ * 会话日志与上下文投影里的原图不动,换成接受图片的模型后照常发送。消息条数不变,线路下标映射不受影响。
+ */
+export function withoutImages(messages: readonly Message[]): Message[] {
+  return messages.map((message) => {
+    if (message.role === "user" && message.images?.length) {
+      const { images: _images, ...rest } = message;
+      return {
+        ...rest,
+        content: rest.content
+          ? `${rest.content}\n${USER_IMAGE_PLACEHOLDER}`
+          : USER_IMAGE_PLACEHOLDER,
+      };
+    }
+    if (message.role === "tool" && message.content.some((block) => block.type === "image")) {
+      const content: ToolContent[] = [];
+      for (const block of message.content) {
+        if (block.type !== "image") content.push(block);
+        else if (
+          content.at(-1)?.type !== "text" ||
+          (content.at(-1) as { text: string }).text !== TOOL_IMAGE_PLACEHOLDER
+        )
+          content.push({ type: "text", text: TOOL_IMAGE_PLACEHOLDER });
+      }
+      return { ...message, content };
+    }
+    return message;
+  });
+}
+
 type EditValues = {
   system: SystemPrompt;
   text: string;

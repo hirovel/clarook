@@ -25,6 +25,8 @@ export type RegistryModel = {
   reasoning_options?: { type: string; values?: string[]; [k: string]: unknown }[];
   tool_call?: boolean;
   limit?: { context?: number; input?: number; output?: number };
+  /** models.dev 的输入输出模态;只保留 input,用来判断能否收图片。 */
+  modalities?: { input?: string[] };
   /** 每百万 token 的美元。 */
   cost?: { input?: number; output?: number; cache_read?: number; cache_write?: number };
 };
@@ -94,6 +96,8 @@ export function slimRegistry(full: Registry, only?: readonly string[]): Registry
     for (const [modelId, model] of Object.entries(provider.models ?? {})) {
       const slim = {} as Record<string, unknown>;
       for (const field of MODEL_FIELDS) if (model[field] !== undefined) slim[field] = model[field];
+      if (Array.isArray(model.modalities?.input))
+        slim.modalities = { input: model.modalities.input };
       if (model.cost) {
         const { input, output, cache_read, cache_write } = model.cost;
         slim.cost = {
@@ -192,6 +196,7 @@ export function modelConfigFromRegistry(modelId: string, m: RegistryModel): Mode
           ...(m.cost.cache_read !== undefined && { cacheRead: m.cost.cache_read }),
         },
       }),
+    ...(Array.isArray(m.modalities?.input) && { imageInput: m.modalities.input.includes("image") }),
   };
 }
 
@@ -206,6 +211,8 @@ export type Capabilities = {
   maxTokens?: number;
   effortLevels?: EffortLevel[];
   price?: ModelPrice;
+  /** 是否接受图片输入;未知(配置与目录都没写)时不出现,照常发送图片。 */
+  imageInput?: boolean;
   /** 窗口的出处;上屏显示的就是它。 */
   source: CapabilitySource;
   priceSource?: CapabilitySource;
@@ -238,9 +245,11 @@ export function resolveCapabilities(
   const maxTokens = m.maxTokens ?? reg?.maxTokens ?? p.maxTokens;
   const effortLevels = m.effortLevels ?? reg?.effortLevels ?? p.effortLevels;
   const price = m.price ?? reg?.price;
+  const imageInput = m.imageInput ?? reg?.imageInput;
   return {
     contextWindow,
     source,
+    ...(imageInput !== undefined && { imageInput }),
     ...(maxTokens !== undefined && { maxTokens }),
     ...(effortLevels && { effortLevels }),
     ...(price && { price, priceSource: m.price ? "config" : "models.dev" }),

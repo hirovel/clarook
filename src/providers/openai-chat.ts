@@ -2,6 +2,7 @@
 import type { StopReason, ToolCall, Usage } from "../events.js";
 import { imageDataUrl } from "../images.js";
 import type { Message } from "../messages.js";
+import { withoutImages } from "../messages.js";
 import {
   type AssistantTurn,
   type CompleteOptions,
@@ -316,6 +317,8 @@ export function toWire(
 }
 
 export type OpenAICompatOptions = {
+  /** false:模型不收图片,每次请求把图片换成占位文字;缺省照发。 */
+  imageInput?: boolean;
   baseUrl: string;
   apiKey: string;
   model: string;
@@ -356,6 +359,8 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
     ...(opts.apiKey && { authorization: `Bearer ${opts.apiKey}` }),
     ...opts.extraHeaders,
   };
+  const messagesOf = (input: PreparedInput) =>
+    opts.imageInput === false ? withoutImages(input.messages) : input.messages;
   const wire = (input: PreparedInput, tools: ToolDef[], w: WireOptions = {}) => {
     if (input.native) throw new Error("Chat Completions cannot replay a native Responses window.");
     // 官方这个Chat专用模型始终先搜索,无法在同模型内履行无工具摘要合同。
@@ -363,7 +368,7 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
       throw new Error(
         "This Chat model always searches and cannot provide a tool-free summary. Select a general-purpose model or use Responses.",
       );
-    const { messages } = toWire(input.messages, opts.reasoningField);
+    const { messages } = toWire(messagesOf(input), opts.reasoningField);
     const body: Record<string, unknown> = {
       model: opts.model,
       messages,
@@ -419,7 +424,7 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
     wireMap: (input) => {
       if (input.native)
         throw new Error("Chat Completions cannot replay a native Responses window.");
-      return toWire(input.messages, opts.reasoningField).map;
+      return toWire(messagesOf(input), opts.reasoningField).map;
     },
     listModels: (signal) => fetchModelIds(`${baseUrl}/models`, headers, signal),
     async complete(

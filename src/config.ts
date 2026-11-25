@@ -56,6 +56,8 @@ export type ModelConfig = {
   classifier?: boolean;
   /** 供应商提示缓存条目在各保留档位下的存活秒数,取公布范围里保守的一端。当前档位声明了才有资格做缓存保活。 */
   promptCache?: PromptCacheLifetimes;
+  /** 模型是否接受图片输入;false 时每次请求把图片换成占位文字。不写时按模型目录,目录也没有就照发。 */
+  imageInput?: boolean;
 };
 
 /** 提示缓存的保留档位:short 是供应商缺省;long 请求供应商的长保留(写入可能更贵)。 */
@@ -604,6 +606,8 @@ function validate(raw: unknown, path: string): KernelConfig {
         throw new Error(
           `provider ${name}, model ${m.name}: cacheTtlSeconds was replaced by promptCache: { "short": seconds, "long": seconds }`,
         );
+      if (m.imageInput !== undefined && typeof m.imageInput !== "boolean")
+        throw new Error(`provider ${name}, model ${m.name}: imageInput must be true or false`);
       if (m.promptCache !== undefined) {
         const tiers = m.promptCache as unknown;
         const valid =
@@ -640,6 +644,8 @@ export type Resolved = {
   promptCache?: PromptCacheLifetimes;
   /** 本次启动生效的保留档位;宿主在选模型时填入,缺省 short。 */
   cacheRetention?: CacheRetention;
+  /** 宿主按配置与模型目录解析出的图片输入能力;false 时适配器把图片换成占位文字。 */
+  imageInput?: boolean;
 };
 
 /**
@@ -690,6 +696,7 @@ export function resolveModel(config: KernelConfig, requested?: string): Resolved
       ...(extraBody && { extraBody }),
       ...(m.price && { price: m.price }),
       ...(m.promptCache && { promptCache: m.promptCache }),
+      ...(m.imageInput !== undefined && { imageInput: m.imageInput }),
     };
   }
 }
@@ -725,6 +732,7 @@ export function createProvider(r: Resolved, apiKey: string): Provider {
     ...(r.provider.retry && { retry: r.provider.retry }),
     ...(maxTokens !== undefined && { maxTokens }),
     ...(r.cacheRetention && { cacheRetention: r.cacheRetention }),
+    ...(r.imageInput === false && { imageInput: false }),
   };
   if (r.provider.protocol === "anthropic") {
     return anthropic({

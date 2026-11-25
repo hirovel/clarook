@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Models that do not accept images get a placeholder instead: each request replaces images in user messages and tool results with `(image omitted: model does not support images)`, while the session keeps the originals for models that accept them. The capability comes from the models.dev input modalities, now kept in the catalog cache and the bundled snapshot (refreshed to 2026-11-25); `imageInput` on a model entry overrides it. Unknown models still receive images.
 - `pnpm checkup` has a tenth check, `J`: each recorded HTTP body must keep the previous request's system, tools and every earlier message byte for byte, unless an edit, drop, compaction, model change or tool change lies between them. Check `A` compares the log's projection; `J` catches a provider adapter that rewrites earlier content on the wire. Moving cache breakpoints and output limits are ignored.
 - `Ctrl+Z` suspends Clarook to the shell (`fg` resumes it), and a `SIGTSTP` sent from outside does the same instead of stopping the process with the terminal still in raw mode and mouse reporting on. The key is `app.suspend`.
 - Skills in `~/.agents/skills` are discovered, as the built-in source `user-agents`.
