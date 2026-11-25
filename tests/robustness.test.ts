@@ -312,7 +312,7 @@ describe("Anthropic 线路", () => {
 });
 
 describe("bash 工具的边界", () => {
-  it("超时 → 请求停止并报告 unknown,错误里带已产出的输出", async () => {
+  it("超时 → 请求停止并报告 unknown,错误里带已产出的输出;shell 先退出与信号终止各报其实情", async () => {
     const tool = createBashTool({ defaultTimeoutS: 1 });
     const failure = await tool.execute({ command: "echo before; sleep 5; echo after" }, ctx).then(
       () => undefined,
@@ -322,6 +322,19 @@ describe("bash 工具的边界", () => {
     expect(failure?.message).toMatch(/did not finish within 1 s[\s\S]*before/);
     expect(failure?.message).not.toContain("killed");
     expect(failure?.message).not.toContain("after");
+    // shell 已经退出、是它启动的后台进程占着输出到超时:报告要给出 shell 的退出码,不能只说没跑完。
+    const background = await tool
+      .execute({ command: "(sleep 3; echo late) & echo started" }, ctx)
+      .then(
+        () => undefined,
+        (error: Error) => error,
+      );
+    expect(background?.message).toMatch(
+      /shell exited with code 0 after [\d.]+ s, but background processes/,
+    );
+    // 被信号终止没有退出码:按 shell 惯例报 128 + 信号号。
+    const killed = await tool.execute({ command: "kill -TERM $$" }, ctx);
+    expect(contentText(killed.content)).toContain("command exited with code 143 (SIGTERM)");
   }, 15000);
 
   it("超过旧 10 MiB 上限仍跑完;模型只见尾部,Recording 保留完整原文", async () => {

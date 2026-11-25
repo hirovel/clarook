@@ -228,4 +228,8 @@ it("renders Markdown like the reference library, and draws formulas", async () =
   ]);
   // 认不出的命令显示原文,不丢内容。
   expect(plain("Odd $\\unknowncmd{x}$ stays.")).toEqual(["Odd $\\unknowncmd{x}$ stays."]);
+  // HTML 注释在渲染后的 Markdown 里不可见,终端里也不显示。
+  expect(plain("Before\n\n<!-- note -->\n\nAfter <!-- inline -->text").join("\n")).not.toContain(
+    "<!--",
+  );
 });

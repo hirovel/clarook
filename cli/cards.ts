@@ -452,6 +452,9 @@ export function shortcutLines(): string[] {
     ),
     k(keyLabel("app.tools.expand"), "fold results · cycle sub-agent views"),
     k(keyLabel("app.thinking.toggle"), "expand or collapse thinking"),
+    ...(process.platform === "win32"
+      ? []
+      : [k(keyLabel("app.suspend"), "suspend to the shell · fg resumes")]),
     k(keyLabel("app.quit"), "confirm exit"),
     k("@path", "attach a file to the message"),
     k("/help", "all commands"),

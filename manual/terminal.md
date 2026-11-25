@@ -30,6 +30,10 @@ A Mermaid code block in a reply is drawn as a diagram made of box-drawing charac
 
 In terminals with the Kitty graphics protocol or the iTerm2 inline image protocol, images from tool results and from your own messages are drawn in the transcript below their text summary. `inlineImages` chooses the protocol: `auto` (the default) follows what the terminal reports, `kitty` or `iterm2` forces one when a multiplexer hides it, and `off` keeps the text summary only. `imageWidthCells` (default 60) limits the width in terminal columns. Both apply at the next start. Terminals without either protocol show the same text as before. Sub-session views and the inspector show images as text. In terminals with the Kitty graphics protocol, images also appear in the request inspector (event, message and result views) and in the `/tasks` log view, under their text description. They are cropped while scrolling and removed when the viewer closes. iTerm2 keeps the text description in these two viewers. Images produced inside a sub-agent are drawn in the expanded sub-agent block; folded and tail views keep the one-line description.
 
+## Suspend to the shell
+
+Press Ctrl+Z to return to the shell with Clarook stopped in the background; run `fg` to bring it back. Clarook restores the terminal before it stops and redraws the screen when it resumes. A `SIGTSTP` sent from outside, such as `kill -TSTP`, does the same. Not available on Windows. The key is `app.suspend`.
+
 ## Rebind keys
 
 Application keys are named actions. `/help keys` lists every action with its current keys. To change one, add a `keybindings` map to your config: Keys inside the inspector, the context workbench, the task panel, the session picker, settings and other dialogs are named actions too (`app.inspector.*`, `app.tasks.*`, `app.session.*`, `app.settings.search`, `app.list.*`, `app.view.*`); list navigation follows `tui.select.*`. An action that only works inside one screen may share a key with a main-screen action, but not with quit, save, palette, inspector or context. `/help keys` lists every action with its current keys.

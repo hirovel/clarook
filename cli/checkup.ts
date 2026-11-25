@@ -71,7 +71,44 @@ export type Checkup = {
   minutes: number;
 };
 
-export type ResponseCoverage = { lines: number; requests: number[] };
+export type ResponseCoverage = {
+  lines: number;
+  requests: number[];
+  /** 请求事件下标 → 第一次尝试发出的 HTTP 正文;判据 J 用它核对线路层的前缀。 */
+  bodies?: ReadonlyMap<number, string>;
+};
+
+/** 线路正文里构成提示词的部分:列表字段之外的提示词字段,以及消息列表本身。 */
+const PROMPT_FIELDS = ["system", "instructions", "tools", "tool_choice"] as const;
+const LIST_FIELDS = ["messages", "input", "contents"] as const;
+
+/** 缓存断点标记随最新消息移动,输出上限、流式开关等不进提示词,都不参与比较。 */
+function withoutCacheMarks(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutCacheMarks);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([key]) => key !== "cache_control")
+        .map(([key, v]) => [key, withoutCacheMarks(v)]),
+    );
+  return value;
+}
+
+/** 解析不了、或者靠服务端保存的上一轮续写(只发新内容)时返回 undefined,这一对不比较。 */
+function promptShape(body: string): { head: string; items: string[] } | undefined {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(body) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== "object" || parsed.previous_response_id !== undefined)
+    return undefined;
+  const list = LIST_FIELDS.map((key) => parsed[key]).find(Array.isArray) as unknown[] | undefined;
+  if (!list) return undefined;
+  const head = JSON.stringify(PROMPT_FIELDS.map((key) => withoutCacheMarks(parsed[key]) ?? null));
+  return { head, items: list.map((item) => JSON.stringify(withoutCacheMarks(item))) };
+}
 
 const hasMeasuredInput = (r: CheckupRow): r is CheckupRow & { inTok: number } =>
   r.inTok !== undefined &&
@@ -347,6 +384,61 @@ export function analyze(events: readonly AgentEvent[], recording?: ResponseCover
       "full-thinking records agree with explicit reasoning usage",
       missing.length ? "fail" : recorded.length + zero.length ? "pass" : "skip",
       `${recorded.length} full-text replies recorded · ${zero.length} explicitly report zero thinking · ${missing.length} full-thinking replies report tokens but lack text · other replies are unverifiable; outbound thinking is not verified by this log`,
+    );
+  }
+
+  // J 线路前缀:A 比的是日志投影,这里比实际发出的 HTTP 正文。供应商格式层改写旧内容
+  // (丢签名、重排字段、重写旧工具结果)只在这一层看得见。中间有编辑、压缩、换模型、换工具时不比较。
+  {
+    const pairs: { n: number; head: boolean; kept: number; of: number }[] = [];
+    let previous:
+      | { rec: (typeof records)[number]; shape: ReturnType<typeof promptShape> }
+      | undefined;
+    for (const rec of records) {
+      if (rec.request.reason !== "turn") continue;
+      const body = recording?.bodies?.get(rec.index);
+      const shape = body === undefined ? undefined : promptShape(body);
+      const before = previous;
+      previous = { rec, shape };
+      if (!shape || !before?.shape) continue;
+      const cause = rec.before.some(
+        (e) =>
+          e.type === "compaction" ||
+          e.type === "context/edit" ||
+          e.type === "context/drop" ||
+          e.type === "session/model" ||
+          e.type === "session/slot" ||
+          (e.type === "ext/event" && e.source === "subagent" && e.kind === "identity"),
+      );
+      if (
+        cause ||
+        before.rec.request.model !== rec.request.model ||
+        JSON.stringify(before.rec.request.tools) !== JSON.stringify(rec.request.tools)
+      )
+        continue;
+      let kept = 0;
+      while (
+        kept < Math.min(before.shape.items.length, shape.items.length) &&
+        before.shape.items[kept] === shape.items[kept]
+      )
+        kept++;
+      pairs.push({
+        n: rec.n,
+        head: before.shape.head === shape.head,
+        kept,
+        of: before.shape.items.length,
+      });
+    }
+    const broken = pairs.filter((p) => !p.head || p.kept < p.of);
+    add(
+      "J",
+      "wire prefix: each HTTP body extends the previous one",
+      pairs.length === 0 ? "skip" : broken.length ? "fail" : "pass",
+      pairs.length === 0
+        ? "no consecutive turns with recorded HTTP bodies to compare"
+        : broken.length === 0
+          ? `${pairs.length} turns kept the previous system, tools and every earlier item byte for byte`
+          : `requests ${broken.map((p) => `#${p.n} (${p.head ? "" : "system or tools changed; "}kept ${p.kept} of ${p.of} items)`).join(", ")} rewrote earlier content without a recorded cause`,
     );
   }
 

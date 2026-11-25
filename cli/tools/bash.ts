@@ -3,7 +3,7 @@
 // 每条命令从构造目录开始;cd 只影响本条命令,不从输出恢复运行状态。
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdtempSync, openSync, readSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants as osConstants, tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { Type } from "@sinclair/typebox";
 import type { ToolOutput } from "../../src/exchange.js";
@@ -118,7 +118,7 @@ function shellResult(r: RunResult, startedAt: number) {
   return {
     ...textResult(
       r.exitCode !== 0
-        ? `${r.output}\ncommand exited with code ${r.exitCode}`
+        ? `${r.output}\ncommand exited with code ${r.exitCode}${r.signal ? ` (${r.signal})` : ""}`
         : r.output || "(no output)",
     ),
     ...(r.exitCode !== 0 && { isError: true }),
@@ -291,8 +291,20 @@ function findBash(): string | null {
 type RunResult = {
   output: string;
   exitCode: number;
+  /** shell 被信号终止时的信号名;此时 exitCode 按 shell 惯例为 128 + 信号号。 */
+  signal?: string;
   program: { output: string; truncated: boolean; full_output_path?: string };
 };
+
+/** 被信号终止的进程没有退出码;按 shell 惯例报 128 + 信号号(SIGTERM 为 143,SIGKILL 为 137)。 */
+function exitStatus(
+  code: number | null,
+  signal: NodeJS.Signals | null,
+): { exitCode: number; signal?: string } {
+  if (code !== null) return { exitCode: code };
+  if (signal) return { exitCode: 128 + (osConstants.signals[signal] ?? 0), signal };
+  return { exitCode: -1 };
+}
 
 function run(
   launch: Launch,
@@ -330,6 +342,9 @@ function run(
     let killError: Error | undefined;
     let updateTimer: NodeJS.Timeout | undefined;
     let lastUpdateAt = 0;
+    // shell 本身先退出、而它启动的后台进程还占着输出管道时,超时报告要说清这一点。
+    let shellExit: { exitCode: number; signal?: string; afterMs: number } | undefined;
+    const startedAt = Date.now();
 
     // 实时文本可以不含尾部尚未收齐的 UTF-8 字符;原始捕获始终先收到完整字节。
     const tailText = () => {
@@ -382,7 +397,9 @@ function run(
       const reason = aborted
         ? "command interrupted"
         : timedOut
-          ? `command did not finish within ${limits.timeoutMs / 1000} s`
+          ? shellExit
+            ? `the shell exited with code ${shellExit.exitCode}${shellExit.signal ? ` (${shellExit.signal})` : ""} after ${(shellExit.afterMs / 1000).toFixed(1)} s, but background processes it started kept the output open until the ${limits.timeoutMs / 1000} s timeout`
+            : `command did not finish within ${limits.timeoutMs / 1000} s`
           : (captureError?.message ?? "command stop requested");
       cleanup();
       child.stdout.removeListener("data", onData);
@@ -460,11 +477,14 @@ function run(
       cleanup();
       rejectPromise(err);
     });
-    child.on("close", (code) => {
+    child.on("exit", (code, sig) => {
+      shellExit = { ...exitStatus(code, sig), afterMs: Date.now() - startedAt };
+    });
+    child.on("close", (code, sig) => {
       cleanup();
       if (killError) return;
       if (captureError) return rejectPromise(captureError);
-      const exitCode = code ?? -1;
+      const { exitCode, signal: exitSignal } = exitStatus(code, sig);
       try {
         const path = limits.output?.path ?? outputPath;
         let programText = tail.toString("utf8");
@@ -487,6 +507,7 @@ function run(
         resolvePromise({
           output: formatOutput(exitCode),
           exitCode,
+          ...(exitSignal && { signal: exitSignal }),
           program: {
             output: programText,
             truncated,

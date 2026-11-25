@@ -24,13 +24,24 @@ let fatalDetail: string | undefined;
 let interrupted = false;
 const updateCheck = new AbortController();
 const detailOf = (error: unknown) => (error as Error)?.stack ?? String(error);
+/** 等排队中的终端输出写完再退出,最多 1 秒。Windows 的终端写入是异步的,直接退出会丢掉关鼠标与键盘协议的复位序列。 */
+const flushOutput = () =>
+  new Promise<void>((resolve) => {
+    if (!process.stdout.writableLength && !process.stderr.writableLength) return resolve();
+    const timer = setTimeout(resolve, 1000);
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    process.stdout.write("", () => process.stderr.write("", done));
+  });
 const exit = () => {
   updateCheck.abort();
   if (fatalDetail) {
     console.error(`\n${fatalDetail}`);
     if (controller) console.error(`session log: ${controller.file()}`);
   }
-  process.exit(exitCode);
+  void flushOutput().then(() => process.exit(exitCode));
 };
 const emergency = (error: unknown) => {
   updateCheck.abort();

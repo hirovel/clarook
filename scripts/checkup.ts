@@ -42,7 +42,7 @@ function priceLookup(): (model: string) => Price | undefined {
 const log = EventLog.load(file);
 const requests = log.events.flatMap((e, i) => e.type === "request" ? [i] : []);
 const records = requests.map((i) => readRequestRecording(file, log.events, i));
-const evidence = records.some(Boolean) ? { lines: records.reduce((n, r) => n + (r?.attempts?.reduce((count, a) => count + a.response.split(/\r?\n/).length, 0) ?? 0), 0), requests: requests.filter((_, i) => records[i]?.attempts?.length && !records[i]?.error) } : undefined;
+const evidence = records.some(Boolean) ? { lines: records.reduce((n, r) => n + (r?.attempts?.reduce((count, a) => count + a.response.split(/\r?\n/).length, 0) ?? 0), 0), requests: requests.filter((_, i) => records[i]?.attempts?.length && !records[i]?.error), bodies: new Map(requests.flatMap((index, i) => { const body = records[i]?.bodies?.[0]; return body === undefined ? [] : [[index, body] as const]; })) } : undefined;
 const checkup = analyze(log.events, evidence);
 const totals = usageTotals(log.events, priceLookup());
 

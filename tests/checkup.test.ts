@@ -78,6 +78,37 @@ const byId = (events: AgentEvent[]) =>
   Object.fromEntries(analyze(events).checks.map((c) => [c.id, c]));
 
 describe("会话对照", () => {
+  it("线路前缀 J:只追加时通过;缓存标记移动不算改写;旧消息在正文里被改写时指出是哪次请求", () => {
+    const events = clean();
+    const indices = events.flatMap((e, i) => (e.type === "request" ? [i] : []));
+    const sys = { role: "system", content: "s" };
+    const turn = (k: number, mark: number, rewrite = false) =>
+      Array.from({ length: k }, (_, i) => ({
+        role: i % 2 ? "assistant" : "user",
+        content: rewrite && i === 1 ? "rewritten" : `m${i}`,
+        ...(i === mark && { cache_control: { type: "ephemeral" } }),
+      }));
+    const bodies = (rewriteAt?: number) =>
+      new Map(
+        indices.map((index, n) => [
+          index,
+          JSON.stringify({
+            model: "m",
+            max_tokens: 1000 + n,
+            messages: [sys, ...turn(2 * n + 1, 2 * n, n === rewriteAt)],
+          }),
+        ]),
+      );
+    const check = (map: Map<number, string>) =>
+      analyze(events, { lines: 1, requests: indices, bodies: map }).checks.find(
+        (c) => c.id === "J",
+      );
+    expect(check(bodies())).toMatchObject({ status: "pass" });
+    const broken = check(bodies(2));
+    expect(broken?.status).toBe("fail");
+    expect(broken?.detail).toContain("#3 (kept 2 of 4 items)");
+  });
+
   it("干净会话:前缀整段保留、日志重建得出、估算差额稳定、缓存跟上预测、工具全过", () => {
     const events = clean();
     const c = analyze(events);

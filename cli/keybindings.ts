@@ -37,6 +37,11 @@ export const APP_KEYBINDINGS = {
     defaultKeys: "ctrl+g",
     description: "Edit the draft in an external editor",
   },
+  "app.suspend": {
+    defaultKeys: "ctrl+z",
+    description: "Suspend Clarook to the shell; resume with fg",
+    scope: "always",
+  },
   "app.clipboard.pasteImage": {
     defaultKeys: ["ctrl+v", "alt+v"],
     description: "Paste an image or text from the clipboard",

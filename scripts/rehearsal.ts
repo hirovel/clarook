@@ -92,7 +92,7 @@ const verdicts: string[] = [];
 function judge(round: string, log: EventLog, file: string) {
   const requests = log.events.flatMap((e, i) => e.type === "request" ? [i] : []);
   const saved = requests.map((i) => readRequestRecording(file, log.events, i));
-  const c = analyze(log.events, { lines: saved.reduce((n, r) => n + (r?.attempts?.reduce((count, a) => count + a.response.split(/\r?\n/).length, 0) ?? 0), 0), requests: requests.filter((_, i) => saved[i]?.attempts?.length && !saved[i]?.error) });
+  const c = analyze(log.events, { lines: saved.reduce((n, r) => n + (r?.attempts?.reduce((count, a) => count + a.response.split(/\r?\n/).length, 0) ?? 0), 0), requests: requests.filter((_, i) => saved[i]?.attempts?.length && !saved[i]?.error), bodies: new Map(requests.flatMap((index, i) => { const body = saved[i]?.bodies?.[0]; return body === undefined ? [] : [[index, body] as const]; })) });
   const report = reportLines(file, log.events.length, c, usageTotals(log.events));
   verdicts.push(`\n${"=".repeat(96)}\n${round}\n${report.join("\n")}`);
   return c.checks.filter((k) => k.status === "fail");

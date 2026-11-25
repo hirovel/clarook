@@ -376,6 +376,8 @@ export function createTuiApp(
   const { log, tools, compaction } = deps;
   const cwd = resolve(deps.cwd ?? process.cwd());
   let stopped = false;
+  /** 挂起信号的监听;界面停止时摘掉。 */
+  let onSuspendSignal: (() => void) | undefined;
   let externalEdit: AbortController | undefined;
   let unsubscribeLog: (() => void) | undefined;
   let unsubscribeTasks: (() => void) | undefined;
@@ -906,6 +908,7 @@ export function createTuiApp(
     active: () => !stopped && !exiting,
     stop() {
       stopped = true;
+      if (onSuspendSignal) process.removeListener("SIGTSTP", onSuspendSignal);
       // 停止的界面不再为这个会话发保活请求。
       agent.stopCacheWarming();
       externalEdit?.abort();
@@ -1113,6 +1116,29 @@ export function createTuiApp(
       deps.inputs?.setDraft(editor.getExpandedText(), ctx.draftImages);
     };
 
+    // Ctrl+Z 与外部发来的 SIGTSTP:先把终端还给 shell(退出全屏、关鼠标与键盘协议),再真正停下。
+    // 发给自己的 SIGSTOP 在 kill 返回前生效,返回时进程已被 fg 继续,于是就地重新接管终端并整屏重画。
+    // 不靠 SIGCONT 监听:终端停掉后事件循环里没有别的句柄,进程会在监听触发前退出。
+    function suspend(): void {
+      if (process.platform === "win32" || stopped || externalEdit) return;
+      terminal.write(FOCUS_OFF);
+      tui.stop();
+      try {
+        process.kill(process.pid, "SIGSTOP");
+      } finally {
+        if (!stopped) {
+          tui.start();
+          terminal.write(FOCUS_ON);
+          updateTitle();
+          tui.requestRender(true);
+        }
+      }
+    }
+    if (process.platform !== "win32") {
+      onSuspendSignal = () => suspend();
+      process.on("SIGTSTP", onSuspendSignal);
+    }
+
     async function editDraft(): Promise<void> {
       if (externalEdit) return;
       externalEdit = new AbortController();
@@ -1234,6 +1260,10 @@ export function createTuiApp(
         !approval.overlay &&
         !ctx.dialog.overlay
       ) {
+        if (pressed(data, "app.suspend")) {
+          suspend();
+          return { consume: true };
+        }
         if (!ctx.extensionUI?.hasDialog && pressed(data, "app.editor.external")) {
           void editDraft();
           return { consume: true };

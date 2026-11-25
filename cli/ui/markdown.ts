@@ -171,6 +171,8 @@ const CELL_RESET = "\x1b[22;23;24;25;27;28;29;39m";
 const LONGEST_UNBROKEN = 30;
 const sum = (values: number[]): number => values.reduce((a, b) => a + b, 0);
 
+const withoutComments = (html: string) => html.replace(/<!--[\s\S]*?-->/g, "");
+
 export class Markdown implements Component {
   private cache: { text: string; width: number; lines: string[] } | undefined;
   private readonly base: Ink;
@@ -292,8 +294,11 @@ export class Markdown implements Component {
       }
       case "hr":
         return [theme.hr("─".repeat(Math.min(width, 80))), ...gap];
-      case "html":
-        return [this.base.apply((token as Tokens.HTML).raw.trim())];
+      case "html": {
+        // HTML 注释在渲染后的 Markdown 里不可见,终端里同样不显示;只剩注释的块整块不占行。
+        const text = withoutComments((token as Tokens.HTML).raw).trim();
+        return text ? [this.base.apply(text)] : [];
+      }
       case "space":
         return [""];
       default:
@@ -348,7 +353,7 @@ export class Markdown implements Component {
           out += "\n";
           break;
         case "html":
-          out += plain((token as Tokens.HTML).raw);
+          out += plain(withoutComments((token as Tokens.HTML).raw));
           break;
         default:
           if ("text" in token && typeof token.text === "string") out += plain(token.text);

@@ -7,6 +7,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- `pnpm checkup` has a tenth check, `J`: each recorded HTTP body must keep the previous request's system, tools and every earlier message byte for byte, unless an edit, drop, compaction, model change or tool change lies between them. Check `A` compares the log's projection; `J` catches a provider adapter that rewrites earlier content on the wire. Moving cache breakpoints and output limits are ignored.
+- `Ctrl+Z` suspends Clarook to the shell (`fg` resumes it), and a `SIGTSTP` sent from outside does the same instead of stopping the process with the terminal still in raw mode and mouse reporting on. The key is `app.suspend`.
 - Skills in `~/.agents/skills` are discovered, as the built-in source `user-agents`.
 - The captured HTTP JSON in the request inspector opens with a request layout: each field of the request in the order sent, its size and what it carries. The session directory and environment message is labeled as added by Clarook in the inspector and the context workbench.
 - The user guide is split into one page per topic in `manual/` (English) and `manual/zh-CN/` (Chinese); the READMEs are now short indexes. The pages ship with the package, and the system prompt ends with one line naming the index and the page names, for questions about Clarook itself.
@@ -266,6 +268,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- When a bash command exits but a background process it started keeps writing until the timeout, the report now gives the shell's exit code and when it exited, instead of only saying the command did not finish. A command ended by a signal reports `128 + signal number` and the signal name, such as `143 (SIGTERM)`, instead of `-1`.
+- HTML comments (`<!-- ... -->`) in Markdown replies are no longer shown as text.
+- The terminal UI waits up to one second for queued terminal output before exiting, so the resets that turn off mouse and keyboard reporting are not lost on terminals with asynchronous writes, such as Windows.
 - With the search tools off (the default), the bash tool description no longer tells the model to use grep and glob tools that are not offered, and a truncated directory listing no longer suggests glob. The role prompt names no tool, so disabling a tool or using PowerShell leaves no rule pointing at a missing tool.
 - Cost estimates use the model catalog price when the config gives none. They reported `missing price` for such models in once mode, RPC and the terminal UI, although the selected model already carried the catalog price.
 - A provider that answers with an error status and then never finishes the response body no longer hangs the request. The body read now follows the same stall timeout as the stream.
