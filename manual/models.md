@@ -4,6 +4,8 @@
 
 Providers support OpenAI Chat Completions, OpenAI Responses and Anthropic Messages. See the [relay configuration example](../examples/config.relay.json) for compatible endpoints.
 
+Transient failures are retried twice with backoff (`autoRetry`, on by default): rate limits, server errors, dropped connections, and a stream that breaks before the reply finishes. A broken stream is retried only while it carried text or thinking; the partial output is discarded and the transcript shows the retry. Once a tool call has started streaming, the error is reported and the turn stops.
+
 The `assemble` hook builds readable system/tail messages once per preparation boundary, including an enabled post-turn check. It can run again after a compaction wait, so keep it free of execution side effects. Native windows are carried separately.
 
 Provider integrations pass a `PreparedInput` object: `provider.complete({ messages }, tools, options)`. Custom providers receive this object in `complete`, `wire` and `wireMap`; read its `messages` field. The former message-array signature has been removed. HTTP request bodies and recorded JSON for ordinary messages remain unchanged.

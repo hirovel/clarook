@@ -95,11 +95,10 @@ it("原生生成流隔离尝试、分片工具与最终权威参数;取消不交
         {
           choices: [
             {
-              delta: {
-                tool_calls: [
-                  { index: 0, function: { arguments: first ? '{"discarded":' : '{"text":' } },
-                ],
-              },
+              // 第一次只流出文字就断:没开始工具调用,整次重来;第二次给出完整工具调用。
+              delta: first
+                ? { content: "discarded draft" }
+                : { tool_calls: [{ index: 0, function: { arguments: '{"text":' } }] },
             },
           ],
         },
@@ -121,21 +120,25 @@ it("原生生成流隔离尝试、分片工具与最终权威参数;取消不交
           : []),
       ];
     } else if (protocol === "anthropic") {
-      events = [
-        {
-          type: "content_block_start",
-          index: 2,
-          content_block: { type: "tool_use", id: "c1", name: "echo" },
-        },
-        {
-          type: "content_block_delta",
-          index: 2,
-          delta: { type: "input_json_delta", partial_json: first ? '{"discarded":' : input },
-        },
-        first
-          ? { type: "error", error: { type: "overloaded_error", message: "retry" } }
-          : { type: "message_delta", delta: { stop_reason: "tool_use" } },
-      ];
+      events = first
+        ? [
+            { type: "content_block_start", index: 0, content_block: { type: "text" } },
+            { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "draft" } },
+            { type: "error", error: { type: "overloaded_error", message: "retry" } },
+          ]
+        : [
+            {
+              type: "content_block_start",
+              index: 2,
+              content_block: { type: "tool_use", id: "c1", name: "echo" },
+            },
+            {
+              type: "content_block_delta",
+              index: 2,
+              delta: { type: "input_json_delta", partial_json: input },
+            },
+            { type: "message_delta", delta: { stop_reason: "tool_use" } },
+          ];
     } else {
       events = [
         {

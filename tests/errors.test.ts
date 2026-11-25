@@ -118,7 +118,8 @@ describe("classifyError", () => {
 
 describe("request/error 事件与错误卡", () => {
   it("HTTP鉴权、异常终止与网络断连:分类、执行边界、原始尝试和回放保持一致", async () => {
-    let disconnected: false | "before" | "empty" | "partial" = false;
+    let disconnected: false | "before" | "empty" | "partial" | "partial-once" | "partial-tool" =
+      false;
     let networkCalls = 0;
     let finishReason: string | undefined;
     let finishProtocol: "chat" | "anthropic" = "chat";
@@ -189,12 +190,19 @@ describe("request/error 事件与错误卡", () => {
         _req.on("end", () => {
           networkCalls++;
           if (disconnected === "before") _req.socket.destroy();
-          else {
+          else if (disconnected === "partial-once" && networkCalls > 1) {
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.end(
+              'data: {"choices":[{"delta":{"content":"Recovered."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+            );
+          } else {
             res.writeHead(200, { "content-type": "text/event-stream" });
             res.write(
               disconnected === "empty"
                 ? ": connected\n\n"
-                : 'data: {"choices":[{"delta":{"content":"Partial reply only."}}]}\n\n',
+                : disconnected === "partial-tool"
+                  ? 'data: {"choices":[{"delta":{"content":"Partial reply only.","tool_calls":[{"index":0,"id":"c1","function":{"name":"count","arguments":"{"}}]}}]}\n\n'
+                  : 'data: {"choices":[{"delta":{"content":"Partial reply only."}}]}\n\n',
             );
             setTimeout(() => res.destroy(), 20);
           }
@@ -387,22 +395,23 @@ describe("request/error 事件与错误卡", () => {
       expect(app.inspector.isOpen()).toBe(true);
       app.stop();
 
-      // 末项关掉自动重试:同样的连接失败在第一次就结束本轮。
+      // 只有文字时断流整次重来;工具调用开始后断流不重试;末项关掉自动重试,在第一次就结束本轮。
       for (const [scenario, autoRetry] of [
         ["before", true],
         ["empty", true],
         ["partial", true],
+        ["partial-tool", true],
         ["before", false],
       ] as const) {
         disconnected = scenario;
         networkCalls = 0;
-        const attempts = scenario === "partial" || !autoRetry ? 1 : 3;
+        const attempts = scenario === "partial-tool" || !autoRetry ? 1 : 3;
         const message =
           scenario === "before"
             ? "fetch failed [UND_ERR_SOCKET]"
-            : scenario === "empty"
-              ? "terminated [UND_ERR_SOCKET]"
-              : "provider stream interrupted: terminated [UND_ERR_SOCKET]";
+            : scenario === "partial-tool"
+              ? "provider stream interrupted: terminated [UND_ERR_SOCKET]"
+              : "terminated [UND_ERR_SOCKET]";
         const file = join(directory, `${scenario}-${autoRetry}.jsonl`);
         const networkLog = new EventLog(file);
         const networkApp = createTuiApp({
@@ -426,18 +435,20 @@ describe("request/error 事件与错误卡", () => {
           expect(retries.every((e) => e.error.includes("UND_ERR_SOCKET"))).toBe(true);
           expect(networkLog.events.find((e) => e.type === "request/error")).toMatchObject({
             error: message,
-            kind: scenario === "partial" ? "stream" : "network",
+            kind: scenario === "partial-tool" ? "stream" : "network",
           });
           expect(networkApp.lines(60).map(plain).join("\n")).toContain(message);
           const request = networkLog.events.findIndex((e) => e.type === "request");
           const recording = readRequestRecording(file, networkLog.events, request);
           expect(recording?.attempts).toHaveLength(attempts);
-          if (scenario === "partial") {
+          if (scenario === "partial" || scenario === "partial-tool") {
             expect(recording?.attempts?.[0]?.response).toContain("Partial reply only.");
             expect(networkLog.events.some((e) => e.type === "assistant/message")).toBe(false);
             await networkApp.command("/inspect raw 1");
             const received = networkApp.inspector.lines(60).map(plain).join("\n");
-            expect(received).toContain("Request failed · stream");
+            expect(received).toContain(
+              `Request failed · ${scenario === "partial-tool" ? "stream" : "network"}`,
+            );
             expect(received).toContain("HTTP attempt 1 · 200");
           }
           const ends = networkLog.events.filter(
@@ -471,8 +482,37 @@ describe("request/error 事件与错误卡", () => {
           replay.stop();
         }
       }
+
+      // 文字流到一半断开、重试成功:只留第二次的回答,半截文字不留在界面和事实里。
+      disconnected = "partial-once";
+      networkCalls = 0;
+      const recoveredLog = new EventLog();
+      const recoveredApp = createTuiApp({
+        terminal: new VirtualTerminal(60, 30),
+        log: recoveredLog,
+        provider,
+        tools: [],
+        reserveTokens: 1000,
+        compaction: { strategy: async () => null, window: 100000, reserveTokens: 1000 },
+        info: { model: "m", providerName: "local", sessionFile: "s" },
+        systemPrompt: "s",
+        onExit: () => {},
+      });
+      try {
+        await recoveredApp.submit("hi");
+        expect(networkCalls).toBe(2);
+        expect(recoveredLog.events.filter((e) => e.type === "retry")).toHaveLength(1);
+        expect(recoveredLog.events.filter((e) => e.type === "assistant/message")).toEqual([
+          expect.objectContaining({ text: "Recovered." }),
+        ]);
+        const screen = recoveredApp.lines(60).map(plain).join("\n");
+        expect(screen).toContain("Recovered.");
+        expect(screen).not.toContain("Partial reply only.");
+      } finally {
+        recoveredApp.stop();
+      }
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }
-  });
+  }, 30000);
 });

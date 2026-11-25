@@ -148,9 +148,9 @@ export function feedChunk(
 export function finishAcc(acc: StreamAcc, aborted: boolean): AssistantTurn {
   if (!aborted) {
     if (!acc.finishReason) {
-      // 流没有报告结束时不生成完整助手消息;已显示内容时禁止重试。
+      // 流没有报告结束时不生成完整助手消息;工具调用已经开始时不重试,只有文字或思考时整次重来。
       throw new ProviderError("stream ended without finish_reason", {
-        retryable: !acc.text && !acc.reasoning,
+        retryable: acc.toolCalls.length === 0,
       });
     }
     if (!["stop", "length", "tool_calls"].includes(acc.finishReason)) {
@@ -472,7 +472,7 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
             } catch (err) {
               // 打断:已流出的部分作为 aborted turn 返回,由循环记入日志,不丢真相。
               if (signal?.aborted) turn = finishAcc(acc, true);
-              else throw streamError(err, Boolean(acc.text || acc.reasoning), acc.usage);
+              else throw streamError(err, acc.toolCalls.length > 0, acc.usage);
             } finally {
               await stream.saved();
             }

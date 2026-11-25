@@ -251,7 +251,7 @@ export function finishAnthropicAcc(
         break;
       case undefined:
         throw new ProviderError("stream ended without message_delta", {
-          retryable: !acc.text,
+          retryable: acc.blocks.size === 0,
         });
       default:
         // 服务端暂停需要独立的续接协议;拒绝与未知理由同样不能授予本地工具执行资格。
@@ -687,17 +687,17 @@ export function anthropic(opts: AnthropicOptions): Provider {
                 feedAnthropicEvent(acc, ev as AnthropicEvent, emit);
               }
               if (acc.error) {
-                // HTTP 200 之后流内报错(如 overloaded_error):尚未吐字时可重试。
+                // HTTP 200 之后流内报错(如 overloaded_error):还没开始工具调用时可重试。
                 throw new ProviderError(`provider stream error: ${acc.error}`, {
-                  retryable: !acc.text && /overloaded|api_error|rate_limit/i.test(acc.error),
+                  retryable:
+                    acc.blocks.size === 0 && /overloaded|api_error|rate_limit/i.test(acc.error),
                   body: acc.error,
                 });
               }
               turn = finishAnthropicAcc(acc, Boolean(signal?.aborted), opts.model, { mode });
             } catch (err) {
               if (signal?.aborted) turn = finishAnthropicAcc(acc, true, opts.model, { mode });
-              else
-                throw streamError(err, Boolean(acc.text || thinkingText(acc)), anthropicUsage(acc));
+              else throw streamError(err, acc.blocks.size > 0, anthropicUsage(acc));
             } finally {
               await stream.saved();
             }

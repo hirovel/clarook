@@ -146,11 +146,14 @@ async function nextChunk(
   }
 }
 
-/** 已流出内容就禁止自动重试;失败时仍保留已收到的用量与错误归属。 */
-export function streamError(err: unknown, streamed: boolean, usage?: Usage): unknown {
+/**
+ * 断流后是否自动重试:已经开始工具调用就不重试(callStarted),只有文字或思考时整次重来,
+ * 半截输出随这次尝试作废,新尝试开始时界面清掉预览。失败时仍保留已收到的用量与错误归属。
+ */
+export function streamError(err: unknown, callStarted: boolean, usage?: Usage): unknown {
   const original = err instanceof ProviderError ? err : undefined;
   const retryable = isRetryable(err);
-  const stopRetry = streamed && retryable;
+  const stopRetry = callStarted && retryable;
   const reportedUsage = original?.usage ?? usage;
   if (stopRetry || (usage && !original?.usage)) {
     const error = new ProviderError(
