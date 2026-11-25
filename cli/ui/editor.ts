@@ -1015,10 +1015,15 @@ export class Editor implements EditorComponent, Focusable {
         const item = this.list.getSelectedItem();
         const prefix = this.listPrefix;
         if (item && this.provider) {
+          // 只有第一行开头的命令名(`/ses` → `/session`)选中后接着提交;绝对路径与命令参数也以斜线开头,只补全。
+          const commandName =
+            this.state.line === 0 &&
+            this.before.slice(0, this.before.length - prefix.length).trim() === "" &&
+            prefix.startsWith("/") &&
+            !prefix.slice(1).includes("/");
           this.apply(item, prefix);
           this.closeList();
-          // Enter 选中一条斜线命令后接着走提交;其余情况只补全。
-          if (tab || !prefix.startsWith("/")) {
+          if (tab || !commandName) {
             this.changed();
             return;
           }

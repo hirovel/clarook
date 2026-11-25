@@ -269,6 +269,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- Enter on a Tab completion menu for an absolute path (`look at /tmp/fi`) or a command argument path (`/open /tm`) accepts the completion instead of also sending the message. Enter after completing a command name, such as `/ses` to `/session`, still runs it.
+- Prompt template arguments accept escaped quotes inside quotes: `"say \"hi\""` gives `say "hi"` and `'it\'s'` gives `it's`.
+- In RPC mode, when a shutdown has already started (for example from an extension), the first `SIGINT`, `SIGTERM` or `SIGHUP` no longer cuts the cleanup short; a second signal still exits at once.
 - When a bash command exits but a background process it started keeps writing until the timeout, the report now gives the shell's exit code and when it exited, instead of only saying the command did not finish. A command ended by a signal reports `128 + signal number` and the signal name, such as `143 (SIGTERM)`, instead of `-1`.
 - HTML comments (`<!-- ... -->`) in Markdown replies are no longer shown as text.
 - The terminal UI waits up to one second for queued terminal output before exiting, so the resets that turn off mouse and keyboard reporting are not lost on terminals with asynchronous writes, such as Windows.

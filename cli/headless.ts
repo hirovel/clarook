@@ -143,6 +143,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     );
   }
   let interruption: { signal: string; code: number } | undefined;
+  let signalsSeen = 0;
   const sessionLogs = new SessionLogOwner();
   const recordingOffs = new Map<typeof log, () => void>();
   const watchSaving = (source: typeof log) => {
@@ -256,7 +257,9 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   ] as const)
     process.on(signal, () => {
       if (rpc) {
-        if (shutdown.signal.aborted) process.exit(code);
+        // 关停已经开始(扩展请求、连接重挂失败)时,第一个信号也不打断收尾;第二个信号才立即退出。
+        // 进程管理器常常关 stdin 与发 SIGTERM 同时进行,收尾里还有凭据刷新与记录落盘。
+        if (++signalsSeen > 1) process.exit(code);
         shutdown.abort();
       } else interruption ??= { signal, code };
       failureCode = 1;

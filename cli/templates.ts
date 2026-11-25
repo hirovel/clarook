@@ -77,11 +77,18 @@ export function discoverTemplates(
   return { items: [...byName.values()], diagnostics };
 }
 
-/** 参数切分:引号中的空格属于同一参数;@文件引用也保留完整路径。 */
+/**
+ * 参数切分:引号中的空格属于同一参数;@文件引用也保留完整路径。
+ * 引号里可用反斜杠写出同种引号(`"say \"hi\""`、`'it\'s'`);单词中间的撇号(`doesn't`)不开启引号。
+ */
 export function splitArgs(s: string): string[] {
   const out: string[] = [];
-  const re = /(@?)(?:"([^"]*)"|'([^']*)')|(\S+)/g;
-  for (const m of s.matchAll(re)) out.push(m[4] ?? `${m[1] ?? ""}${m[2] ?? m[3] ?? ""}`);
+  const re = /(@?)(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')|(\S+)/g;
+  for (const m of s.matchAll(re)) {
+    if (m[4] !== undefined) out.push(m[4]);
+    else if (m[2] !== undefined) out.push(`${m[1] ?? ""}${m[2].replace(/\\"/g, '"')}`);
+    else out.push(`${m[1] ?? ""}${(m[3] ?? "").replace(/\\'/g, "'")}`);
+  }
   return out;
 }
 

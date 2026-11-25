@@ -654,6 +654,13 @@ describe("提示词模板", () => {
       '审查 src/a.ts,重点 错误 处理。全部:src/a.ts "错误 处理"',
     );
     expect(splitArgs(`a 'b c' "d"`)).toEqual(["a", "b c", "d"]);
+    // 单词里的撇号不开启引号;引号里的反斜杠引号是字面引号。
+    expect(splitArgs(`it doesn't "say \\"hi\\"" 'it\\'s'`)).toEqual([
+      "it",
+      "doesn't",
+      'say "hi"',
+      "it's",
+    ]);
     const literal = "Keep $& $$ $` $' $1 $ARGUMENTS unchanged.\n    Indented  line";
     expect(expandTemplate({ ...t, body: "$ARGUMENTS" }, literal)).toBe(literal);
     const body = "Review $1\r\n    Keep $ARGUMENTS verbatim.";

@@ -204,6 +204,20 @@ it("completes commands and paths like the reference library", async () => {
       }
       expect(submitted.own).toEqual(submitted.theirs);
     }
+    // 绝对路径与命令参数也以斜线开头:Enter 只接受补全,不提交(参考库在这里会直接提交)。
+    for (const typed of [`look at ${root}/src/al`, `/open ${root}/src/al`]) {
+      const { own, submitted } = pair();
+      own.setAutocompleteProvider(new CombinedAutocompleteProvider(commands, root));
+      for (const data of typed) own.handleInput(data);
+      await settle();
+      own.handleInput("\t");
+      await settle();
+      expect(own.isShowingAutocomplete()).toBe(true);
+      own.handleInput("\r");
+      await settle();
+      expect(submitted.own).toEqual([]);
+      expect(own.getText()).toBe(`${typed.slice(0, -2)}alpha.ts`);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
