@@ -266,6 +266,9 @@ describe("composeContext", () => {
     const currentIndex = log.events.length - 1;
     const current = directoryAt(log.events);
     if (!first || !current) throw new Error("Expected recorded directories");
+    // 首次绑定没有更早的目录消息可作废;只有换目录后才这样告诉模型。
+    expect(first.environment).not.toContain("Earlier directory descriptions");
+    expect(current.environment).toContain("Earlier directory descriptions are historical");
     expect(directoryAt(log.events, firstIndex + 1)).toBe(first);
     const moved = composeContext(log.events);
     expect(moved.messages.slice(0, original.length)).toEqual(original);

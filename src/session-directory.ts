@@ -22,11 +22,16 @@ export const SESSION_DIRECTORY_PREFIX = "Current session directory: ";
  * 系统提示词与工具定义才能在不同会话之间保持逐字节相同。
  */
 export function recordSessionDirectory(log: EventLog, cwd: string, facts?: string): void {
-  if (directoryAt(log.events)?.cwd === cwd) return;
+  const previous = directoryAt(log.events);
+  if (previous?.cwd === cwd) return;
+  // 换目录时才说明旧目录消息作废、已存的指令不随目录重读;首次绑定没有"更早的目录"可言。
+  const moved = previous
+    ? " Earlier directory descriptions are historical. Saved instructions are unchanged."
+    : "";
   log.append({
     type: "session/directory",
     at: now(),
     cwd,
-    environment: `${SESSION_DIRECTORY_PREFIX}${cwd}\nRelative tool paths and project resources use this directory. Each bash call starts here; cd affects only this call. Earlier directory descriptions are historical. Saved instructions are unchanged.${facts ? `\n\n${facts}` : ""}`,
+    environment: `${SESSION_DIRECTORY_PREFIX}${cwd}\nRelative tool paths and project resources use this directory. Each bash call starts here; cd affects only this call.${moved}${facts ? `\n\n${facts}` : ""}`,
   });
 }
