@@ -191,7 +191,7 @@ export function copyHistory(events: readonly AgentEvent[], scope: SessionCopy): 
     if (event?.type !== "ext/event") continue;
     const keys =
       event.source === "recording"
-        ? ["input", "sent", "received", "output", "ref"]
+        ? ["input", "sent", "received", "stored", "output", "ref"]
         : event.source === "shell" && event.kind === "start"
           ? ["output"]
           : event.source === "mcp" && event.kind === "rpc"

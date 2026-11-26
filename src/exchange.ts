@@ -98,13 +98,12 @@ async function recordedRequest<T extends { usage?: Usage }>(
   };
   try {
     if (log.recording) {
-      const captured = log.recording.open("Adapter input: prepared input and tools");
-      captured.write(JSON.stringify({ ...input, tools }));
+      const captured = log.recording.put(
+        "Adapter input: prepared input and tools",
+        JSON.stringify({ ...input, tools }),
+      );
       await log.checkpoint(opts.signal);
-      recordEvent(log, "request/input", {
-        request,
-        input: { ...captured.ref, bytes: captured.bytes },
-      });
+      recordEvent(log, "request/input", { request, input: captured });
     }
     await log.checkpoint(opts.signal);
     opts.signal?.throwIfAborted();
@@ -180,16 +179,10 @@ export function exchangeRecorder(
   let attempt = 0;
   return async (body) => {
     const n = ++attempt;
-    const sent = store.open("HTTP request JSON");
-    sent.write(body);
+    const sent = store.put("HTTP request JSON", body);
     const received = store.open("HTTP response body");
     await store.checkpoint(signal);
-    recordEvent(log, "http/start", {
-      request,
-      attempt: n,
-      sent: { ...sent.ref, bytes: sent.bytes },
-      received: received.ref,
-    });
+    recordEvent(log, "http/start", { request, attempt: n, sent, received: received.ref });
     await log.checkpoint(signal);
     return {
       response(status, contentType) {
@@ -201,16 +194,24 @@ export function exchangeRecorder(
       },
       async end(state, error) {
         // 收尾保留收到的字节数和缺口;写盘失败不阻断完成事件。
+        // 收完的响应压缩另存(SSE 每个增量块一整段 JSON,压缩后约为原来的 1/90),
+        // 记下压缩副本之后才删明文;任何一步失败都保留明文。
         await store.checkpoint();
+        const raw = { ...received.ref, bytes: received.bytes };
+        const stored = store.compress(raw);
+        if (stored) await store.checkpoint();
+        const kept = stored && !store.error ? stored : undefined;
         recordEvent(log, "http/end", {
           request,
           attempt: n,
           state,
           bytes: received.bytes,
           ...(received.ref.missingFrom !== undefined && { missingFrom: received.ref.missingFrom }),
+          ...(kept && { stored: kept }),
           ...(error && { error }),
         });
         await log.checkpoint();
+        if (kept && !log.recording?.error) store.removeBody(raw);
       },
     };
   };

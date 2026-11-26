@@ -209,13 +209,17 @@ export function readRequestRecording(
     const end = matching.find((e) => e.kind === "http/end");
     const state = end?.payload.state as string | undefined;
     if (!section || section === "wire") result.bodies.push(read(start.payload.sent));
-    const responseBody = body({
-      ...(start.payload.received as ContentRef),
-      ...(typeof end?.payload.bytes === "number" && { bytes: end.payload.bytes }),
-      ...(typeof end?.payload.missingFrom === "number" && {
-        missingFrom: end.payload.missingFrom,
-      }),
-    });
+    // 收完的响应有压缩副本时读副本;明文只在收取途中或压缩失败时存在。
+    const stored = end?.payload.stored as ContentRef | undefined;
+    const responseBody = body(
+      stored ?? {
+        ...(start.payload.received as ContentRef),
+        ...(typeof end?.payload.bytes === "number" && { bytes: end.payload.bytes }),
+        ...(typeof end?.payload.missingFrom === "number" && {
+          missingFrom: end.payload.missingFrom,
+        }),
+      },
+    );
     result.attempts?.push({
       n,
       ...(status !== undefined && { status }),

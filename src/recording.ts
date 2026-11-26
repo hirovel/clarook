@@ -14,10 +14,28 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import type { AgentEvent } from "./events.js";
 import { lockFile } from "./file-lock.js";
 
-export type ContentRef = { file: string; label: string; bytes?: number; missingFrom?: number };
+/**
+ * 正文引用。bytes 是原始字节数;encoding 为 zstd 时文件存压缩后的字节,读取时还原成原始字节。
+ * 工具与命令的原始输出保持明文:截断说明把它的路径交给模型,模型会直接读这个文件。
+ */
+export type ContentRef = {
+  file: string;
+  label: string;
+  bytes?: number;
+  missingFrom?: number;
+  encoding?: "zstd";
+};
+
+// 压缩正文的文件格式:魔数、字典文件名长度(u16)、字典文件名、一个 zstd 帧。
+// 字典是同一标签的上一份正文:相邻请求是前缀延伸关系,字典让压缩只剩新增部分,体积随请求数线性增长。
+// 每 KEYFRAME 份不用字典,读取一份正文最多解压 KEYFRAME 份。
+const ZSTD_MAGIC = Buffer.from("CRZ1");
+const KEYFRAME = 32;
+const BODY_FILE = /^[a-f0-9-]+\.(body|zst)$/;
 export const RECORDING_FULL = new Error("Recording buffer full; saving must recover");
 type Write = { file: string; data: Buffer; offset?: number; written: number; truncate?: number };
 
@@ -30,6 +48,10 @@ export class Recording {
   private rejectedBody = false;
   private disposed = false;
   private writer: ReturnType<typeof lockFile> | undefined;
+  /** 每个标签最近一份压缩正文:下一份用它作字典。depth 是距上一个关键帧的份数。 */
+  private chains = new Map<string, { file: string; data: Buffer; depth: number }>();
+  /** 解压结果的小缓存:顺序读取一串请求时,每份只需解压一次。 */
+  private decoded = new Map<string, Buffer>();
   revision = 0;
   gaps = 0;
   onGap?: (ref: ContentRef) => void;
@@ -226,6 +248,58 @@ export class Recording {
     };
   }
 
+  /**
+   * 一次写入的完整正文,压缩保存。同标签的上一份正文作字典;写不进去时整份记为缺口。
+   * 用于发出的请求类正文:它们一次成形,相邻两份大部分字节相同。
+   */
+  put(label: string, data: string): ContentRef {
+    const raw = Buffer.from(data);
+    const ref: ContentRef = {
+      file: `${randomUUID()}.zst`,
+      label,
+      bytes: raw.length,
+      encoding: "zstd",
+    };
+    const previous = this.chains.get(label);
+    const base = previous && previous.depth < KEYFRAME - 1 ? previous : undefined;
+    if (!this.append(join(this.directory, ref.file), encodeBody(raw, base))) {
+      ref.missingFrom = 0;
+      this.gaps++;
+      this.onGap?.({ ...ref });
+      this.revision++;
+      this.notify();
+      this.chains.delete(label);
+      return ref;
+    }
+    this.chains.set(label, { file: ref.file, data: raw, depth: base ? base.depth + 1 : 0 });
+    return ref;
+  }
+
+  /**
+   * 把一份已经收完的明文正文压缩另存,返回新引用;原明文在调用方记下新引用后用 removeBody 删除。
+   * 有缺口或写盘出错时不压缩,返回 undefined,明文照旧可读。
+   */
+  compress(ref: ContentRef): ContentRef | undefined {
+    if (ref.missingFrom !== undefined || ref.encoding || this.error) return undefined;
+    const raw = this.readBytes(ref);
+    const stored: ContentRef = {
+      file: `${randomUUID()}.zst`,
+      label: ref.label,
+      bytes: raw.length,
+      encoding: "zstd",
+    };
+    return this.append(join(this.directory, stored.file), encodeBody(raw)) ? stored : undefined;
+  }
+
+  /** 删除已被压缩副本取代的明文正文;还有待写字节或写盘出错时保留。 */
+  removeBody(ref: ContentRef): void {
+    if (!BODY_FILE.test(ref.file) || ref.encoding || this.error) return;
+    const file = join(this.directory, ref.file);
+    if (this.queue.some((op) => op.file === file)) return;
+    rmSync(file, { force: true });
+    this.dirty.delete(file);
+  }
+
   // 保存失败是状态,不能成为模型或工具继续执行的门槛。
   flush(durable = true): void {
     const before = this.error;
@@ -311,13 +385,14 @@ export class Recording {
     return this.readBytes(ref).toString("utf8");
   }
 
-  private readBytes(ref: ContentRef): Buffer {
-    if (!/^[a-f0-9-]+\.body$/.test(ref.file)) throw new Error("Invalid recording reference");
-    const file = join(this.directory, ref.file);
-    const pending = this.queue.filter((op) => op.file === file);
+  /** 文件里实际存的字节,含尚未写盘的部分。压缩正文返回压缩后的字节。 */
+  private storedBytes(file: string): Buffer {
+    if (!BODY_FILE.test(file)) throw new Error("Invalid recording reference");
+    const path = join(this.directory, file);
+    const pending = this.queue.filter((op) => op.file === path);
     let bytes: Buffer;
     try {
-      bytes = readFileSync(file);
+      bytes = readFileSync(path);
     } catch (error) {
       if (!pending.length) throw error;
       bytes = Buffer.alloc(0);
@@ -336,6 +411,23 @@ export class Recording {
       });
       bytes = merged;
     }
+    return bytes;
+  }
+
+  /** 压缩正文还原成原始字节;字典链逐级向前解压,结果进小缓存。 */
+  private decodedBytes(file: string): Buffer {
+    const hit = this.decoded.get(file);
+    if (hit) return hit;
+    const { base, frame } = decodeHeader(this.storedBytes(file), file);
+    const data = zstdDecompressSync(frame, base ? { dictionary: this.decodedBytes(base) } : {});
+    if (this.decoded.size >= 8) this.decoded.delete(this.decoded.keys().next().value as string);
+    this.decoded.set(file, data);
+    return data;
+  }
+
+  private readBytes(ref: ContentRef): Buffer {
+    const bytes =
+      ref.encoding === "zstd" ? this.decodedBytes(ref.file) : this.storedBytes(ref.file);
     const expected = ref.missingFrom ?? ref.bytes;
     if (expected !== undefined && bytes.length !== expected)
       throw new Error(
@@ -351,6 +443,16 @@ export class Recording {
     const remember = (ref: ContentRef | undefined) => {
       if (ref) refs.set(ref.file, { ...refs.get(ref.file), ...ref });
     };
+    // 收完的响应已压缩另存、明文已删:复制压缩副本,不再找明文。
+    const superseded = new Set<string>();
+    for (const event of events)
+      if (
+        event.type === "ext/event" &&
+        event.source === "recording" &&
+        event.kind === "http/end" &&
+        event.payload.stored
+      )
+        superseded.add(`${event.payload.request}:${event.payload.attempt}`);
     for (const event of events) {
       if (event.type === "tool/executed" && event.output)
         remember({ label: `${event.name} original output`, ...event.output });
@@ -363,30 +465,45 @@ export class Recording {
       }
       const keys =
         event.source === "recording"
-          ? ["input", "sent", "received", "output"]
+          ? ["input", "sent", "received", "stored", "output"]
           : event.source === "shell" && event.kind === "start"
             ? ["output"]
             : event.source === "mcp" && event.kind === "rpc"
               ? ["bodyRef"]
               : [];
       for (const key of keys) {
+        if (
+          key === "received" &&
+          event.kind === "http/start" &&
+          superseded.has(`${event.payload.request}:${event.payload.attempt}`)
+        )
+          continue;
         const ref = event.payload[key] as ContentRef | undefined;
         remember(ref);
       }
     }
     if (refs.size && !source)
       throw new Error("Copying recorded history requires its source recording");
+    const copied = new Set<string>();
     for (const ref of refs.values()) {
       const missingFrom = Math.min(ref.missingFrom ?? Infinity, gaps.get(ref.file) ?? Infinity);
-      source?.copy(missingFrom === Infinity ? ref : { ...ref, missingFrom }, this);
+      source?.copy(missingFrom === Infinity ? ref : { ...ref, missingFrom }, this, copied);
     }
     this.flush();
     if (this.error) throw new Error(this.error);
   }
 
-  copy(ref: ContentRef, target: Recording): void {
+  copy(ref: ContentRef, target: Recording, copied = new Set<string>()): void {
+    if (copied.has(ref.file)) return;
+    copied.add(ref.file);
     // 活跃会话写盘失败时仍可复制已收到的内存字节,不等待原目录恢复。
-    const data = this.readBytes(ref);
+    // 压缩正文原样复制压缩字节;它的字典链一并复制,副本才能独立解压。
+    let data = this.readBytes(ref);
+    if (ref.encoding === "zstd") {
+      data = this.storedBytes(ref.file);
+      const { base } = decodeHeader(data, ref.file);
+      if (base) this.copy({ file: base, label: ref.label, encoding: "zstd" }, target, copied);
+    }
     const file = join(target.directory, ref.file);
     if (!data.length) target.append(file, data);
     // 复制健康磁盘上的大正文不应撞上故障缓冲上限;写不进去时明确失败。
@@ -397,4 +514,21 @@ export class Recording {
       if (target.error) throw new Error(target.error);
     }
   }
+}
+
+function encodeBody(raw: Buffer, base?: { file: string; data: Buffer }): Buffer {
+  const name = Buffer.from(base?.file ?? "", "ascii");
+  const length = Buffer.alloc(2);
+  length.writeUInt16LE(name.length);
+  const frame = zstdCompressSync(raw, base ? { dictionary: base.data } : {});
+  return Buffer.concat([ZSTD_MAGIC, length, name, frame]);
+}
+
+function decodeHeader(stored: Buffer, file: string): { base?: string; frame: Buffer } {
+  if (stored.length < 6 || !stored.subarray(0, 4).equals(ZSTD_MAGIC))
+    throw new Error(`Invalid compressed recording: ${file}`);
+  const length = stored.readUInt16LE(4);
+  const base = stored.subarray(6, 6 + length).toString("ascii");
+  if (base && !BODY_FILE.test(base)) throw new Error(`Invalid compressed recording: ${file}`);
+  return { ...(base && { base }), frame: stored.subarray(6 + length) };
 }

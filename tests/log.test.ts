@@ -3,9 +3,11 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   truncateSync,
   utimesSync,
   writeFileSync,
@@ -20,7 +22,7 @@ import { Agent } from "../src/agent.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { deriveMessages } from "../src/messages.js";
-import { Recording } from "../src/recording.js";
+import { type ContentRef, Recording } from "../src/recording.js";
 import { textResult } from "../src/tool-result.js";
 import { expectedSessionIdentity } from "./helpers/session-copy.js";
 
@@ -466,6 +468,49 @@ describe("EventLog", () => {
         copied.dispose();
       }
       limited.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("请求类正文压缩保存:跨关键帧逐字节读回、体积随请求数线性增长、分叉副本带上字典链;收完的响应压缩后删明文", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kernel-zstd-"));
+    try {
+      const store = new Recording(join(dir, "s.jsonl"));
+      // 40 份同标签正文,每份是上一份的前缀延伸,跨过 32 份一次的关键帧。
+      const bodies: string[] = [];
+      let context = "";
+      for (let i = 0; i < 40; i++) {
+        context += `{"role":"tool","content":"result ${i} ${"x".repeat(2000 + i)}"},`;
+        bodies.push(`{"messages":[${context}],"tools":["read","bash"]}`);
+      }
+      const refs = bodies.map((body) => store.put("HTTP request JSON", body));
+      store.flush();
+      const reopened = new Recording(store.journal);
+      expect(refs.map((ref) => reopened.read(ref))).toEqual(bodies);
+      const raw = bodies.reduce((n, body) => n + body.length, 0);
+      const stored = readdirSync(store.directory).reduce(
+        (n, name) => n + statSync(join(store.directory, name)).size,
+        0,
+      );
+      expect(stored).toBeLessThan(raw / 20);
+      // 副本只拿到最后一份的引用,字典链要一起复制过去才能独立解压。
+      const copy = new Recording(join(dir, "copy.jsonl"));
+      store.copy(refs.at(-1) as ContentRef, copy);
+      copy.flush();
+      expect(new Recording(copy.journal).read(refs.at(-1) as ContentRef)).toBe(bodies.at(-1));
+
+      const response = store.open("HTTP response body");
+      const sse = Array.from({ length: 200 }, (_, i) => `data: {"delta":"${i}"}\n\n`).join("");
+      response.write(sse);
+      const plain = { ...response.ref, bytes: response.bytes };
+      const compressed = store.compress(plain);
+      if (!compressed) throw new Error("expected a compressed copy");
+      store.flush();
+      store.removeBody(plain);
+      expect(existsSync(join(store.directory, plain.file))).toBe(false);
+      expect(new Recording(store.journal).read(compressed)).toBe(sse);
+      for (const r of [store, reopened, copy]) r.dispose();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
