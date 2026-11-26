@@ -88,6 +88,11 @@ export type Tool<S extends TSchema = TSchema> = {
   describe?: DescriptionParts;
   /** TypeBox schema,本身就是 JSON Schema 对象,原样进 wire 请求。 */
   parameters: S;
+  /**
+   * 校验前把模型常见的形状偏差整理成 schema 的形状(收到冻结的 JSON 副本,返回新值,不改原值)。
+   * 只整理有唯一解释的偏差;整理后照常校验与审批,助手事件里保留模型发来的原样参数。
+   */
+  prepareArguments?(raw: unknown): unknown;
   /** 程序返回值的描述,不增加执行期强制输出校验。 */
   outputSchema?: TSchema;
   /** 只允许模型直接调用,脚本目录和间接gateway均不可调用。 */
@@ -110,8 +115,13 @@ export function defineTool<S extends TSchema>(tool: Tool<S>): Tool<S> {
 export type ValidationResult = { ok: true; value: unknown } | { ok: false; error: string };
 
 /** 准备值必须同时满足工具 schema 和实际记录的 JSON 表示,审批只观察该快照。 */
-export function prepareArgs(schema: TSchema, raw: unknown): ValidationResult {
-  const checked = validateArgs(schema, jsonSnapshot(raw).value);
+export function prepareArgs(
+  schema: TSchema,
+  raw: unknown,
+  normalize?: (raw: unknown) => unknown,
+): ValidationResult {
+  const snapshot = jsonSnapshot(raw).value;
+  const checked = validateArgs(schema, normalize ? normalize(snapshot) : snapshot);
   if (!checked.ok) return checked;
   const value = jsonSnapshot(checked.value).value;
   // Date 等非 JSON schema 即使 Convert 成功,也不能悄悄变成另一种输入交给执行器。

@@ -415,7 +415,7 @@ async function executeGroup(
       return { call, immediate: `Tool "${call.name}" is only available for direct model calls.` };
     let checked: ReturnType<typeof prepareArgs>;
     try {
-      checked = prepareArgs(tool.parameters, call.args);
+      checked = prepareArgs(tool.parameters, call.args, tool.prepareArguments);
       if (!checked.ok) return { call, immediate: checked.error };
       if (ctx.beforeToolCall) {
         const before = ctx.beforeToolCall;
@@ -426,7 +426,7 @@ async function executeGroup(
         if (replacement === WAIT_INTERRUPTED || signal.aborted)
           return { call, immediate: interruptedNotice(signal) };
         if (replacement !== undefined) {
-          checked = prepareArgs(tool.parameters, replacement.args);
+          checked = prepareArgs(tool.parameters, replacement.args, tool.prepareArguments);
           if (!checked.ok) return { call, immediate: checked.error };
         }
       }

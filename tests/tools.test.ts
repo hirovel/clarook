@@ -9,6 +9,9 @@ import {
   editTool,
   MAX_READ_BYTES,
 } from "../cli/tools/fs.js";
+import { EventLog } from "../src/log.js";
+import { runTurn } from "../src/loop.js";
+import type { AssistantTurn } from "../src/provider.js";
 import { contentText } from "../src/tool-result.js";
 import { prepareArgs, validateArgs } from "../src/tools.js";
 import { testDirectory } from "./helpers/setup.js";
@@ -66,7 +69,7 @@ describe("validateArgs", () => {
     expect(raw.limit).toBe("5");
   });
 
-  it("edit 只接受非空 edits 数组,拒绝旧输入、形状修复和两级额外字段", () => {
+  it("edit 的 schema 只接受非空 edits 数组,拒绝平铺、单对象、字符串和两级额外字段", () => {
     const edit = { oldText: "before", newText: "after" };
     const valid = { path: "a.txt", edits: [edit] };
     expect(validateArgs(editTool.parameters, valid)).toEqual({ ok: true, value: valid });
@@ -93,6 +96,55 @@ describe("validateArgs", () => {
 });
 
 describe("文件工具", () => {
+  it("edit 执行前照 pi 整理三种形状偏差,其余形状仍报错;助手事件保留模型发来的原样", async () => {
+    const root = testDirectory("kernel-edit-shapes-");
+    const path = join(root, "f.txt");
+    writeFileSync(path, "a b c c\n", "utf8");
+    const calls = [
+      {
+        id: "string",
+        name: "edit",
+        args: { path: "f.txt", edits: JSON.stringify([{ oldText: "a", newText: "A" }]) },
+      },
+      {
+        id: "single",
+        name: "edit",
+        args: { path: "f.txt", edits: { oldText: "b", newText: "B" } },
+      },
+      {
+        id: "flat",
+        name: "edit",
+        args: { path: "f.txt", oldText: "c", newText: "C", replaceAll: true },
+      },
+      { id: "bad", name: "edit", args: { path: "f.txt", edits: [], extra: 1 } },
+    ];
+    const turns: AssistantTurn[] = [
+      { text: "", toolCalls: calls, stopReason: "tool" },
+      { text: "done", toolCalls: [], stopReason: "end" },
+    ];
+    const log = new EventLog();
+    log.append({ type: "session/start", at: "t", model: "fake", system: "sys" });
+    log.append({ type: "user/message", at: "t", text: "edit" });
+    await runTurn({
+      log,
+      provider: { model: "fake", complete: async () => turns.shift() as AssistantTurn },
+      tools: [createEditTool(root)],
+      slots: { approve: () => true },
+    });
+    expect(readFileSync(path, "utf8")).toBe("A B C C\n");
+    const results = log.events.filter((event) => event.type === "tool/result");
+    expect(results.map((event) => event.isError)).toEqual([false, false, false, true]);
+    const flat = log.events.find((e) => e.type === "tool/arguments" && e.callId === "flat");
+    expect(flat?.type === "tool/arguments" && flat.args).toEqual({
+      path: "f.txt",
+      edits: [{ oldText: "c", newText: "C", replaceAll: true }],
+    });
+    const assistant = log.events.find((event) => event.type === "assistant/message");
+    expect(
+      assistant?.type === "assistant/message" && assistant.toolCalls.map((c) => c.args),
+    ).toEqual(calls.map((c) => c.args));
+  });
+
   function tempFile(content: string): string {
     const path = join(testDirectory("kernel-edit-"), "f.txt");
     writeFileSync(path, content, "utf8");

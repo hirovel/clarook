@@ -183,6 +183,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- `edit` rearranges three common argument shapes into the `edits` array before validation, as pi does: `edits` sent as a JSON string, a single edit object instead of an array, and one replacement at the top level (`oldText`, `newText`, optional `replaceAll`). Other shapes are still rejected, and the session keeps the arguments as the model sent them. Tools can declare `prepareArguments` for the same purpose.
 - A provider stream that breaks after output has started is now retried automatically, like a stream that breaks before any output. Partial text, thinking and a half-received tool call are discarded, nothing from them is executed, and the new attempt starts with a clean preview.
 - Skills are offered to the model by default: `prompt.skills.mode` now defaults to `auto`, so the system prompt lists each skill's name, description and path and the model reads a skill when the task matches. Set it to `manual` for the previous behavior.
 - The built-in role prompt is now a short list of rules: prefer the dedicated tools over shell commands for files and batch independent calls, follow the surrounding code's conventions, leave files and changes you did not make alone and commit only when asked, run existing tests or builds for what changed, and keep answers concise with file paths.

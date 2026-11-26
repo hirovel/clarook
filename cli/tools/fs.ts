@@ -297,6 +297,34 @@ export function createWriteTool(cwd = process.cwd()) {
   });
 }
 
+type Json = Record<string, unknown>;
+const isObject = (value: unknown): value is Json =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const isEditItem = (value: unknown): value is Json =>
+  isObject(value) && typeof value.oldText === "string" && typeof value.newText === "string";
+
+/**
+ * 照 pi 1.6.0 的 prepareEditArguments 整理模型常见的三种偏差:edits 发成 JSON 字符串、
+ * edits 发成单个对象、把一项替换平铺在顶层(oldText/newText,可带 replaceAll)。
+ * 每种都只有一种解释;其余形状原样交给校验,由校验报错。
+ */
+export function prepareEditArguments(raw: unknown): unknown {
+  if (!isObject(raw)) return raw;
+  let edits: unknown = raw.edits;
+  if (typeof edits === "string") {
+    try {
+      const parsed: unknown = JSON.parse(edits);
+      if (Array.isArray(parsed) || isEditItem(parsed)) edits = parsed;
+    } catch {}
+  }
+  if (isEditItem(edits)) edits = [edits];
+  const { oldText, newText, replaceAll, ...rest } = raw;
+  if (typeof oldText !== "string" || typeof newText !== "string")
+    return edits === raw.edits ? raw : { ...raw, edits };
+  const item = { oldText, newText, ...(replaceAll !== undefined && { replaceAll }) };
+  return { ...rest, edits: [...(Array.isArray(edits) ? edits : []), item] };
+}
+
 export function createEditTool(cwd = process.cwd()) {
   const directory = resolve(cwd);
   return defineTool({
@@ -332,6 +360,7 @@ export function createEditTool(cwd = process.cwd()) {
       },
       { additionalProperties: false },
     ),
+    prepareArguments: prepareEditArguments,
     async execute(args) {
       const path = resolve(directory, args.path);
       // 编辑会重写文件;解码失败时拒绝修改,避免把未知字节变成替换字符。
