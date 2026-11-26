@@ -477,19 +477,6 @@ describe("请求检视器", () => {
       }
       // 捕获输入与 HTTP 是旧行为证据,其优先级高于当前重建规则。
       const records = thinkingInspector.records();
-      const dirty =
-        inputs[3]?.map((message) =>
-          message.role === "assistant" && message.content === "answer-1"
-            ? {
-                ...message,
-                opaque: {
-                  kind: "anthropic-thinking",
-                  model: "m",
-                  blocks: [{ type: "thinking", thinking: "old", signature: "captured-dirty" }],
-                },
-              }
-            : message,
-        ) ?? [];
       const captured = new RequestInspector({
         events: () => thinkingEvents,
         sessions: () => [
@@ -497,7 +484,6 @@ describe("请求检视器", () => {
             name: "main",
             events: thinkingEvents,
             recordingFor: () => ({
-              input: { messages: dirty, tools: [] },
               bodies: ['{"historical":"captured-dirty"}'],
               attempts: [],
             }),
@@ -511,7 +497,6 @@ describe("请求检视器", () => {
       });
       const latest = records[3];
       if (!latest) throw new Error("Expected stable tool request");
-      expect(stripAnsi(captured.sectionLines(latest, 3).join("\n"))).toContain("captured-dirty");
       expect(stripAnsi(captured.sectionLines(latest, 5).join("\n"))).toContain("captured-dirty");
 
       // 摘要插入后才返回的调用,原输出仍按固定请求及文件身份读取。
@@ -1216,13 +1201,9 @@ describe("请求检视器", () => {
     expect(render()).not.toContain("data: chunk-99");
     expect(JSON.stringify(events)).toBe(expectedEvents);
     expect(JSON.stringify(deriveMessages(events))).toBe(expectedMessages);
-    // 发送页不能把读取失败隐藏在重建标签背后。
-    trace.error = "Missing or unreadable recording: fixture input";
+    // 发送页只从事件重建,不读录制。
     live.handleInput("3");
-    const damaged = live.render(60).map(stripAnsi).join("\n");
-    expect(damaged).toContain("Recording unavailable or damaged");
-    expect(damaged).toContain("Missing or unreadable recording");
-    expect(damaged).toContain("reconstructed from events");
+    expect(live.render(60).map(stripAnsi).join("\n")).toContain("reconstructed from events");
 
     // 历史工具同名也可能改了定义;只比较实录,不借当前工具集猜测。
     const records = build(log, bare).insp.records();
@@ -1244,12 +1225,6 @@ describe("请求检视器", () => {
                       : section === "wire" && capturePrevious
                         ? ['{"tools":[{"description":"captured HTTP definition","name":"echo"}]}']
                         : [],
-                  input: {
-                    messages: requestMessages(log.events, rec.index),
-                    tools: [
-                      { name: "echo", parameters: {}, description: rec.n === 1 ? "old" : "new" },
-                    ],
-                  },
                 }
               : undefined;
           },
@@ -1262,7 +1237,7 @@ describe("请求检视器", () => {
     });
     recorded.showRequest(2, 3);
     const compared = recorded.render(100).map(stripAnsi).join("\n");
-    expect(compared).toContain("Tool definitions: changed");
+    expect(compared).toContain("Tool definitions: unchanged");
     expect(compared).toContain("Same message text prefix");
     expect(compared).toContain("Added since previous input");
     expect(compared).toContain("Cache hit: not reported");
@@ -1271,15 +1246,8 @@ describe("请求检视器", () => {
     const byteComparison = recorded.render(100).map(stripAnsi).join("\n");
     expect(byteComparison).toContain("HTTP bytes: changed · JSON structure: unchanged");
     capturePrevious = false;
-    recorded.showRequest(1, 4);
-    const savedDefinitions = recorded.render(100).map(stripAnsi).join("\n");
-    expect(savedDefinitions).toContain("Definitions saved with this request's adapter input");
-    expect(savedDefinitions).toContain("old");
-    expect(savedDefinitions).not.toContain("回显文本");
     recorded.showRequest(2, 4);
-    const capturedDefinitions = recorded.render(100).map(stripAnsi).join("\n");
-    expect(capturedDefinitions).toContain("captured HTTP definition");
-    expect(capturedDefinitions).not.toContain("adapter input");
+    expect(recorded.render(100).map(stripAnsi).join("\n")).toContain("captured HTTP definition");
     recorded.showRequest(2, 5);
     const capturedBody = recorded.render(100).map(stripAnsi).join("\n");
     expect(capturedBody).toContain("captured HTTP definition");

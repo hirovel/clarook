@@ -124,6 +124,21 @@ function scripted(turns: AssistantTurn[]): Provider {
   };
 }
 
+/** 像真实 HTTP 适配器一样经 record 留下线路正文与响应,让父会话有可继承的录制。 */
+function recordedScript(turns: AssistantTurn[]): Provider {
+  const inner = scripted(turns);
+  return {
+    model: inner.model,
+    async complete(input, tools, options) {
+      const capture = await options?.record?.(JSON.stringify({ messages: input.messages }));
+      capture?.response(200, "text/event-stream");
+      await capture?.chunk(new TextEncoder().encode("data: {}\n\n"));
+      await capture?.end("complete");
+      return inner.complete(input, tools, options);
+    },
+  };
+}
+
 describe("inProcessRunner", () => {
   it("借入文件日志跑完返回 completed,调用方仍可续写并再次执行", async () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-runner-log-"));
@@ -395,7 +410,7 @@ describe("TaskSessions.tool", () => {
     try {
       await runTurn({
         log: parent,
-        provider: scripted([
+        provider: recordedScript([
           {
             text: "",
             toolCalls: [{ id: "c9", name: "task", args: { task: "总结", scope: "fork" } }],
@@ -438,17 +453,17 @@ describe("TaskSessions.tool", () => {
       });
       expect(compactions).toBe(0);
       const request = parent.events.findIndex((event) => event.type === "request");
-      const expected = readRequestRecording(parent.path, parent.events, request, "input");
-      expect(expected?.input?.messages).toHaveLength(5);
+      const expected = readRequestRecording(parent.path, parent.events, request, "wire");
+      expect(expected?.bodies).toHaveLength(1);
       parent.recording.dispose();
       rmSync(parent.recording.directory, { recursive: true });
       const restored = EventLog.load(childLog.path);
       expect(usageTotals(restored.events, priceFor)).toEqual(
         usageTotals(childLog.events, priceFor),
       );
-      const inherited = readRequestRecording(childLog.path, restored.events, request, "input");
+      const inherited = readRequestRecording(childLog.path, restored.events, request, "wire");
       expect(inherited?.error).toBeUndefined();
-      expect(inherited?.input).toEqual(expected?.input);
+      expect(inherited?.bodies).toEqual(expected?.bodies);
       const originalDirectory = readdirSync(dir, { recursive: true }).sort();
       const source = parent.events;
       const sourceBytes = readFileSync(parent.path, "utf8");

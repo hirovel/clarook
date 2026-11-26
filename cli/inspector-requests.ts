@@ -304,9 +304,7 @@ export function exchangeLines(
   const keep = unchangedTextPrefix(previous, messages);
   return [
     c.bold(c.text("Round trip")),
-    c.text(
-      `Input: ${messages.length} ${recording?.input ? "saved messages" : "messages from the log"} · ${rec.request.tools.length} tools`,
-    ),
+    c.text(`Input: ${messages.length} messages from the log · ${rec.request.tools.length} tools`),
     c.muted(
       previous
         ? `vs #${rec.n - 1}: ${keep}/${previous.length} previous message texts kept as prefix · ${messages.length - keep} following messages`
@@ -554,14 +552,11 @@ export function sentLines(
   folded: boolean,
   prompt?: SystemPrompt,
   previous?: Message[],
-  recorded = false,
 ): string[] {
   const total = messages.reduce((n, m) => n + messageTokens(m), 0);
   const lines: string[] = [
     c.muted(
-      recorded
-        ? "Saved adapter input. Actual HTTP formatting is in 5 wire JSON."
-        : "Input reconstructed from recorded events. Provider formatting is shown in 5 wire JSON.",
+      "Input reconstructed from recorded events. Provider formatting is shown in 5 wire JSON.",
     ),
     c.subtle(
       `${messages.length} messages, estimated ${total} tok. ${folded ? "body previews" : "full bodies"}`,
@@ -693,16 +688,10 @@ export function toolLines(
   if (defs.length === 0)
     return [
       ...evidence,
-      c.muted(
-        recording?.input
-          ? "The saved adapter input declares an empty tool list."
-          : "The recorded request explicitly declares an empty tool list.",
-      ),
+      c.muted("The recorded request explicitly declares an empty tool list."),
       c.subtle("No tools were sent in this request."),
     ];
-  const origin = recording?.input
-    ? c.muted("Definitions saved with this request's adapter input.")
-    : c.muted("Historical definitions from the tool snapshot before this request.");
+  const origin = c.muted("Historical definitions from the tool snapshot before this request.");
   const lines: string[] = [
     ...evidence,
     c.muted(`Recorded tool names: ${visibleSourceText(names.join(", "))}`),
@@ -893,8 +882,8 @@ export function wireLines(
   try {
     body =
       purpose === "compact"
-        ? provider?.compactWire?.(recording?.input ?? input)
-        : provider?.wire?.(recording?.input ?? input, [...(defs ?? [])], {
+        ? provider?.compactWire?.(input)
+        : provider?.wire?.(input, [...(defs ?? [])], {
             ...(level && { effort: level }),
             ...(maxTokens !== undefined && { maxTokens }),
             ...(purpose === "summary" && { purpose }),

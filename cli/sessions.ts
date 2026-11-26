@@ -12,19 +12,15 @@ import {
   statSync,
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { clarookHome, type KernelConfig } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
 import { lockFile } from "../src/file-lock.js";
 import { EventLog } from "../src/log.js";
-import { requestInput } from "../src/messages.js";
 import { errorMessage } from "../src/providers/errors.js";
-import { type ContentRef, Recording } from "../src/recording.js";
+import { Recording } from "../src/recording.js";
 import { recordUnresolvedCalls } from "../src/recovery.js";
 import { copyHistory, type SessionCopy } from "../src/session-copy.js";
 import { identifyNewSession } from "../src/session-identity.js";
-import { toolDefinitionsForRequest } from "../src/tool-definitions.js";
-import { recordedToolMessage } from "../src/tool-result.js";
 import type { CommonArgs } from "./args.js";
 import { normalizeSessionSearch } from "./session-search.js";
 import { plainDisplayText } from "./tui-format.js";
@@ -409,7 +405,6 @@ export function copySession(
 ): { file: string; events: number } {
   const copied = copyHistory(events, scope);
   if (!copied.length) throw new Error("Cannot copy an empty session log.");
-  if (scope.kind === "route") verifyCopiedInputs(copied, source);
   identifyNewSession(copied, source?.journal);
   const file = newSessionPath(dir, `-${scope.kind}`);
   const recording = new Recording(file);
@@ -437,49 +432,3 @@ export function copySession(
 }
 
 /** 原字节不改写;有录制证据时须与副本输入一致,不能把重建等价冒充实录等价。 */
-function verifyCopiedInputs(events: readonly AgentEvent[], source?: Recording): void {
-  const gaps = new Map<string, number>();
-  for (const event of events) {
-    if (event.type !== "ext/event" || event.source !== "recording" || event.kind !== "body/gap")
-      continue;
-    const ref = event.payload.ref as { file?: string; missingFrom?: number } | undefined;
-    if (ref?.file && ref.missingFrom !== undefined) gaps.set(ref.file, ref.missingFrom);
-  }
-  for (const event of events) {
-    if (
-      event.type !== "ext/event" ||
-      event.source !== "recording" ||
-      event.kind !== "request/input"
-    )
-      continue;
-    if (!source) throw new Error("Extracting recorded history requires its source recording.");
-    const ref = event.payload.input as ContentRef;
-    const request = event.payload.request;
-    const fail = () =>
-      new Error(
-        "Cannot extract history route: recorded adapter input cannot be verified. Duplicate the session tree instead.",
-      );
-    if (typeof request !== "number" || events[request]?.type !== "request") throw fail();
-    let saved: { messages?: unknown; native?: unknown; tools?: unknown };
-    try {
-      const gap = ref.missingFrom ?? gaps.get(ref.file);
-      saved = JSON.parse(source.read(gap === undefined ? ref : { ...ref, missingFrom: gap }));
-    } catch {
-      throw fail();
-    }
-    const input = requestInput(events, request);
-    const expected = JSON.parse(JSON.stringify(input));
-    const actual = {
-      messages: Array.isArray(saved.messages)
-        ? saved.messages.map(recordedToolMessage)
-        : saved.messages,
-      ...(saved.native !== undefined && { native: saved.native }),
-    };
-    const tools = toolDefinitionsForRequest(events, request);
-    if (
-      !isDeepStrictEqual(actual, expected) ||
-      (tools !== undefined && !isDeepStrictEqual(saved.tools, tools))
-    )
-      throw fail();
-  }
-}

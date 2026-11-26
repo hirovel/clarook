@@ -29,8 +29,6 @@ export async function completeRecorded(
   return recordedRequest(
     log,
     request,
-    input,
-    tools,
     opts,
     (options) => provider.complete(input, tools, options),
     onFailure,
@@ -45,7 +43,7 @@ export async function compactRecorded(
   input: PreparedInput,
   opts: CompactOptions = {},
 ): Promise<CompactResult> {
-  return recordedRequest(log, request, input, [], opts, (options) => {
+  return recordedRequest(log, request, opts, (options) => {
     if (!provider.compact) throw new Error("This provider has no native compaction support.");
     return provider.compact(input, options);
   });
@@ -54,8 +52,6 @@ export async function compactRecorded(
 async function recordedRequest<T extends { usage?: Usage }>(
   log: EventLog,
   request: number,
-  input: PreparedInput,
-  tools: ToolDef[],
   opts: CompleteOptions,
   run: (options: CompleteOptions) => Promise<T>,
   onFailure?: (failure: RecordedFailure) => void,
@@ -97,14 +93,6 @@ async function recordedRequest<T extends { usage?: Usage }>(
       });
   };
   try {
-    if (log.recording) {
-      const captured = log.recording.put(
-        "Adapter input: prepared input and tools",
-        JSON.stringify({ ...input, tools }),
-      );
-      await log.checkpoint(opts.signal);
-      recordEvent(log, "request/input", { request, input: captured });
-    }
     await log.checkpoint(opts.signal);
     opts.signal?.throwIfAborted();
     const recorder = exchangeRecorder(log, request, opts.signal) ?? opts.record;

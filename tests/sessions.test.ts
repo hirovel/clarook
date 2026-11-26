@@ -626,15 +626,6 @@ describe("listSessions / pruneSessions", () => {
         estimatedTokens: 10,
         reason: "turn",
       });
-      const input = store.open("adapter input");
-      input.write(JSON.stringify({ ...requestInput(log.events, request), tools }));
-      log.append({
-        type: "ext/event",
-        at: "",
-        source: "recording",
-        kind: "request/input",
-        payload: { request, input: { ...input.ref, bytes: input.bytes } },
-      });
       const assistant = log.append({
         type: "assistant/message",
         at: "",
@@ -708,15 +699,6 @@ describe("listSessions / pruneSessions", () => {
         tools: ["read"],
         estimatedTokens: 10,
         reason: "turn",
-      });
-      const richInput = store.open("rich adapter input");
-      richInput.write(JSON.stringify({ ...requestInput(log.events, richRequest), tools }));
-      log.append({
-        type: "ext/event",
-        at: "",
-        source: "recording",
-        kind: "request/input",
-        payload: { request: richRequest, input: { ...richInput.ref, bytes: richInput.bytes } },
       });
       const richAnswer = log.append({
         type: "assistant/message",
@@ -881,17 +863,17 @@ describe("listSessions / pruneSessions", () => {
       expect(readFileSync(file)).toEqual(originalBytes);
       store.dispose();
       rmSync(file);
-      rmSync(store.directory, { recursive: true });
+      rmSync(store.directory, { recursive: true, force: true });
       const recording = readRequestRecording(routeCopy.file, copied, copiedRequest);
-      expect(recording?.input?.messages).toEqual(requestInput(copied, copiedRequest).messages);
       expect(recording?.outputs?.[0]?.original).toBe("captured-prefix");
       expect(recording?.error).toContain("Recording gap");
       expect(new Recording(treeCopy.file).read(ref)).toBe("captured-prefix");
       const copiedRichRequest = requests[1];
       if (copiedRichRequest === undefined)
         throw new Error("Rich request missing from copied route");
-      const richRecording = readRequestRecording(routeCopy.file, copied, copiedRichRequest);
-      const richTool = richRecording?.input?.messages.find((message) => message.role === "tool");
+      const richTool = requestInput(copied, copiedRichRequest).messages.find(
+        (message) => message.role === "tool",
+      );
       expect(richTool?.content).toEqual([
         ...imageResult.content,
         { type: "text", text: "tail revised" },
@@ -924,15 +906,6 @@ describe("listSessions / pruneSessions", () => {
             prefixEvents: 0,
             tail: [{ role: "user", content: `Summarize this branch:\n${source.text}` }],
           },
-        });
-        const input = store.open("branch input");
-        input.write(JSON.stringify({ ...requestInput(log.events, request), tools: [] }));
-        log.append({
-          type: "ext/event",
-          at: "",
-          source: "recording",
-          kind: "request/input",
-          payload: { request, input: { ...input.ref, bytes: input.bytes } },
         });
         log.append({
           type: "request/usage",
@@ -1026,14 +999,7 @@ describe("listSessions / pruneSessions", () => {
       expect(readFileSync(file)).toEqual(sourceBytes);
       store.dispose();
       rmSync(file);
-      rmSync(store.directory, { recursive: true });
-      for (const branch of branches) {
-        if (branch.request === undefined)
-          throw new Error("Expected a recorded branch-summary request");
-        const recorded = readRequestRecording(extracted.file, copied, branch.request);
-        expect(recorded?.input?.messages).toEqual(requestInput(copied, branch.request).messages);
-        expect(recorded?.input?.tools).toEqual([]);
-      }
+      rmSync(store.directory, { recursive: true, force: true });
     } finally {
       log.recording?.dispose();
     }

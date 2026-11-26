@@ -1281,7 +1281,7 @@ describe("变化说明与缓存说明", () => {
       },
     ];
     const before: InputSnapshot = {
-      origin: "recorded-input",
+      origin: "history-projection",
       system: prompt,
       model: "m",
       tools,
@@ -1456,23 +1456,12 @@ describe("变化说明与缓存说明", () => {
       output: [{ type: "compaction", encrypted_content: "first" }],
     };
     const saved = requestSnapshot(history, 3, {
-      origin: "recorded-input",
-      messages: before.messages,
-      tools,
-      native,
-    });
-    const projected = requestSnapshot(history, 3, {
       origin: "history-projection",
       messages: before.messages,
       native,
     });
-    expect(projected).toMatchObject({
-      origin: "history-projection",
-      system: prompt,
-      tools,
-      native,
-    });
-    expect(compareInputs(saved, projected).providerState).toBe("same");
+    expect(saved).toMatchObject({ origin: "history-projection", system: prompt, tools, native });
+    expect(compareInputs(saved, { ...saved }).providerState).toBe("same");
     const changedWindow = {
       ...saved,
       native: { ...native, output: [{ type: "compaction", encrypted_content: "second" }] },

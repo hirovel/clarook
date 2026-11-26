@@ -1062,22 +1062,16 @@ describe("wire 层与实际发送一致", () => {
       expect(lines.join("\n")).toContain("\\u009b31m");
       expect(lines.join("\n")).not.toContain("\u009b");
     }
-    // 正文相同也不能丢掉实录窗口;协议不兼容时显示缺口,不能重建成只含正文的假请求。
+    // 输入带原生窗口时,协议不兼容要显示缺口,不能重建成只含正文的假请求。
+    const native = {
+      protocol: "openai-responses" as const,
+      provider: "fixture",
+      endpoint: "fixture",
+      model: "fixture",
+      output: [{ type: "compaction", encrypted_content: "opaque" }],
+    };
     const rejected = stripAnsi(
-      wireLines(p, { messages }, tools, undefined, {
-        bodies: [],
-        input: {
-          messages,
-          tools,
-          native: {
-            protocol: "openai-responses",
-            provider: "fixture",
-            endpoint: "fixture",
-            model: "fixture",
-            output: [{ type: "compaction", encrypted_content: "opaque" }],
-          },
-        },
-      }).join("\n"),
+      wireLines(p, { messages, native }, tools, undefined, { bodies: [] }).join("\n"),
     );
     expect(rejected).toContain("Cannot reconstruct");
     expect(rejected).toContain("cannot replay");
@@ -1179,7 +1173,6 @@ describe("wire 层与实际发送一致", () => {
         expect(
           events.some((e) => e.type === "assistant/message" || e.type === "request/error"),
         ).toBe(false);
-        expect(saved?.input).toEqual({ messages, tools: [] });
         expect(saved?.bodies).toEqual(sent);
         const wire = JSON.parse(sent[1] ?? "{}");
         expect(wire[outputKey]).toBe(321);

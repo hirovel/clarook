@@ -15,7 +15,7 @@ import { toolDefinitionsForRequest } from "./tool-definitions.js";
 
 export type SessionCopy = { kind: "tree" } | { kind: "route"; position?: number };
 
-const requestRecords = new Set(["request/input", "http/start", "http/response", "http/end"]);
+const requestRecords = new Set(["http/start", "http/response", "http/end"]);
 
 /** 先保持所选历史坐标,末尾继承当前全局元数据,再捕获独立事实。 */
 function captureCopy(
@@ -191,7 +191,7 @@ export function copyHistory(events: readonly AgentEvent[], scope: SessionCopy): 
     if (event?.type !== "ext/event") continue;
     const keys =
       event.source === "recording"
-        ? ["input", "sent", "received", "stored", "output", "ref"]
+        ? ["sent", "received", "stored", "output", "ref"]
         : event.source === "shell" && event.kind === "start"
           ? ["output"]
           : event.source === "mcp" && event.kind === "rpc"

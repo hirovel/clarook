@@ -290,16 +290,12 @@ export class RequestInspector implements Component {
     const records = this.records();
     const prior =
       records[lastIndexWhere(records, (record) => isConversationRequest(record.request))];
-    const saved = prior
-      ? this.sessions()[this.sessionIndex]?.recordingFor?.(prior.index, "input")
-      : undefined;
     // 同名同估算量的定义仍可能变化;既有阅读缓存必须包含完整声明与比较基线。
     const key = JSON.stringify([
       this.sessionIndex,
       main ? this.deps.currentProvider?.()?.model : undefined,
       tools && modelToolDefinitions(tools),
       prior?.index,
-      Boolean(saved?.input),
       lastSent?.length,
     ]);
     if (
@@ -307,13 +303,7 @@ export class RequestInspector implements Component {
       this.wbCache.len !== events.length ||
       this.wbCache.key !== key
     ) {
-      const previous = prior
-        ? requestSnapshot(
-            events,
-            prior.index,
-            saved?.input && { origin: "recorded-input", ...saved.input },
-          )
-        : undefined;
+      const previous = prior ? requestSnapshot(events, prior.index) : undefined;
       const wb = workbench({
         events,
         provider: main ? this.deps.currentProvider?.() : undefined,
@@ -432,27 +422,14 @@ export class RequestInspector implements Component {
   private prepareBodies(rec: RequestRecord | undefined): boolean {
     if (!rec) return false;
     const events = this.events();
-    const saved = this.sessions()[this.sessionIndex]?.recordingFor?.(
-      rec.index,
-      this.section === 3 ? "input" : "received",
-    );
-    this.bodyEvidence =
+    const saved =
       this.section === 3
-        ? saved?.input
-          ? saved.unsaved
-            ? "captured input · not saved"
-            : "saved adapter input"
-          : "reconstructed from events"
-        : "response and tool evidence";
+        ? undefined
+        : this.sessions()[this.sessionIndex]?.recordingFor?.(rec.index, "received");
+    this.bodyEvidence =
+      this.section === 3 ? "reconstructed from events" : "response and tool evidence";
     const prior = this.records()[rec.n - 2];
-    const priorInput =
-      prior && this.section === 3
-        ? this.sessions()[this.sessionIndex]?.recordingFor?.(prior.index, "input")?.input
-        : undefined;
-    const previous =
-      prior && this.section === 3
-        ? (priorInput?.messages ?? requestMessages(events, prior.index))
-        : undefined;
+    const previous = prior && this.section === 3 ? requestMessages(events, prior.index) : undefined;
     if (this.section === 3) {
       const reader = this.sessions()[this.sessionIndex]?.recordingFor;
       const wire = reader?.(rec.index, "wire");
@@ -465,27 +442,15 @@ export class RequestInspector implements Component {
             }
           : undefined;
       const comparison = compareInputs(
-        prior
-          ? requestSnapshot(
-              events,
-              prior.index,
-              priorInput && { origin: "recorded-input", ...priorInput },
-              captured(priorWire),
-            )
-          : undefined,
-        requestSnapshot(
-          events,
-          rec.index,
-          saved?.input && { origin: "recorded-input", ...saved.input },
-          captured(wire),
-        ),
+        prior ? requestSnapshot(events, prior.index, undefined, captured(priorWire)) : undefined,
+        requestSnapshot(events, rec.index, undefined, captured(wire)),
       );
       this.bodyEvidence += `\n${inputComparisonLines(comparison).join("\n")}`;
     }
     const blocks =
       this.section === 3
         ? (() => {
-            const input = saved?.input ?? requestInput(events, rec.index);
+            const input = requestInput(events, rec.index);
             return [
               ...(input.native ? [nativeInputBlock(input.native)] : []),
               ...inputBlocks(
@@ -503,7 +468,7 @@ export class RequestInspector implements Component {
       if (changed.length)
         blocks[0].meta += ` · ${[...new Set(changed.map((e) => e.type))].join(", ")} before this request; 2 decisions`;
     }
-    if (this.section === 3 && saved?.error) blocks.unshift(recordingErrorBlock(saved.error));
+    if (saved?.error) blocks.unshift(recordingErrorBlock(saved.error));
     this.bodies.set(`${this.sessionIndex}:${rec.index}:${this.section}`, blocks);
     return true;
   }
@@ -932,19 +897,16 @@ export class RequestInspector implements Component {
   /** 当前分区的完整内容行(未按视口裁切),测试与预览用。 */
   sectionLines(rec: RequestRecord, section: Section): string[] {
     const events = this.events();
-    const recording = this.sessions()[this.sessionIndex]?.recordingFor?.(
-      rec.index,
-      section === 4 || section === 5 ? "wire" : section === 1 ? "summary" : "input",
-    );
-    const input = recording?.input ?? requestInput(events, rec.index);
+    const part = section === 4 || section === 5 ? "wire" : section === 1 ? "summary" : undefined;
+    const recording = part
+      ? this.sessions()[this.sessionIndex]?.recordingFor?.(rec.index, part)
+      : undefined;
+    const input = requestInput(events, rec.index);
     const messages = input.messages;
-    const defs = recording?.input?.tools ?? toolDefinitionsForRequest(events, rec.index);
+    const defs = toolDefinitionsForRequest(events, rec.index);
     const missing = rec.request.tools.filter((name) => !defs?.some((d) => d.name === name));
     const previous = this.records()[rec.n - 2];
-    const prior = previous
-      ? (this.sessions()[this.sessionIndex]?.recordingFor?.(previous.index, "input")?.input
-          ?.messages ?? requestMessages(events, previous.index))
-      : undefined;
+    const prior = previous ? requestMessages(events, previous.index) : undefined;
     switch (section) {
       case 1:
         return [
@@ -969,7 +931,7 @@ export class RequestInspector implements Component {
                 "",
               ]
             : []),
-          ...sentLines(messages, false, prompt, prior, Boolean(recording?.input)),
+          ...sentLines(messages, false, prompt, prior),
         ];
       }
       case 4:

@@ -1,7 +1,6 @@
 // 只读历史附件。失败是可见的证据缺口,不退回当前配置冒充旧请求。
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
-import type { PreparedInput, ToolDef } from "../src/provider.js";
 import { type ContentRef, Recording } from "../src/recording.js";
 import { collectRequests } from "./inspector-requests.js";
 
@@ -10,7 +9,6 @@ export type RequestRecording = {
   bodies: string[];
   error?: string | undefined;
   unsaved?: boolean;
-  input?: PreparedInput & { tools: ToolDef[] };
   attempts?: { n: number; status?: number; state: string; response: string; body?: RecordedBody }[];
   outputs?: {
     callId: string;
@@ -22,7 +20,7 @@ export type RequestRecording = {
   }[];
 };
 
-export type RecordingSection = "input" | "received" | "wire" | "summary";
+export type RecordingSection = "received" | "wire" | "summary";
 
 // 缓存只属于当前查看器;流式写入的 revision 不依赖是否新增内核事件。
 export function recordingReader() {
@@ -91,7 +89,6 @@ export function readRequestRecording(
     if (typeof ref?.file === "string" && typeof ref.missingFrom === "number")
       gaps.set(ref.file, ref.missingFrom);
   }
-  const input = records.find((e) => e.kind === "request/input" && e.payload.request === request);
   const starts = records.filter((e) => e.kind === "http/start" && e.payload.request === request);
   const next = events.findIndex((e, i) => i > request && e.type === "request");
   const end = next < 0 ? events.length : next;
@@ -164,7 +161,7 @@ export function readRequestRecording(
         ? started.request === request && (started.linked || inWindow)
         : inWindow && (!owner || isConversationRequest(owner.request));
   });
-  if (!input && !starts.length && !outputs.length) return undefined;
+  if (!starts.length && !outputs.length) return undefined;
   const result: RequestRecording = {
     bodies: [],
     attempts: [],
@@ -188,17 +185,7 @@ export function readRequestRecording(
       `Recording not saved: ${liveStore.error}. Available in-memory content shown; work continues.`,
     );
   }
-  if (input && section !== "received") {
-    try {
-      const parsed = JSON.parse(read(input.payload.input));
-      if (!Array.isArray(parsed?.messages) || !Array.isArray(parsed?.tools))
-        throw new Error("Invalid input");
-      result.input = parsed;
-    } catch {
-      errors.push("Recorded adapter input is not readable JSON");
-    }
-  }
-  for (const start of section === "input" ? [] : starts) {
+  for (const start of starts) {
     const n = start.payload.attempt as number;
     const matching = records.filter(
       (e) => e.payload.request === request && e.payload.attempt === n,

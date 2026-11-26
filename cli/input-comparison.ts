@@ -10,7 +10,7 @@ import { contentBlocks, contentText } from "../src/tool-result.js";
 export type ChangeStatus = "same" | "changed" | "unknown";
 
 export type InputSnapshot = {
-  origin: "recorded-input" | "history-projection" | "current-candidate";
+  origin: "history-projection" | "current-candidate";
   messages: readonly Message[];
   native?: NativeWindow;
   /** 未提供表示缺证据;显式 undefined 表示已知没有 system 文档。 */
@@ -43,10 +43,7 @@ export type InputComparison = {
 export function requestSnapshot(
   events: readonly AgentEvent[],
   index: number,
-  provided?: { messages: readonly Message[]; native?: NativeWindow } & (
-    | { origin: "recorded-input"; tools: readonly ToolDef[] }
-    | { origin: "history-projection" }
-  ),
+  provided?: { messages: readonly Message[]; native?: NativeWindow; origin: "history-projection" },
   wire?: InputSnapshot["wire"],
 ): InputSnapshot {
   const request = events[index];
@@ -58,10 +55,7 @@ export function requestSnapshot(
     ...(request?.type === "request" && {
       model: request.model,
       system: systemAt(events, request.body?.prefixEvents ?? index),
-      tools:
-        provided?.origin === "recorded-input"
-          ? provided.tools
-          : toolDefinitionsForRequest(events, index),
+      tools: toolDefinitionsForRequest(events, index),
     }),
     ...(wire && { wire }),
   };

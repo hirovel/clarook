@@ -54,10 +54,8 @@ if (requestFlag >= 0) {
   const saved = readRequestRecording(file, log.events, rec.index);
   const request = log.events[rec.index];
   if (saved?.error) console.error(saved.error);
-  console.log(
-    `\n${saved?.input ? "saved adapter input" : "input reconstructed from events"} for request #${n}:`,
-  );
-  const input = saved?.input ?? requestInput(log.events, rec.index);
+  console.log(`\ninput reconstructed from events for request #${n}:`);
+  const input = requestInput(log.events, rec.index);
   if (input.native)
     console.log(
       `Native window · ${input.native.output.length} items · token size unknown\n${JSON.stringify(input.native, null, 2)}`,
@@ -69,8 +67,6 @@ if (requestFlag >= 0) {
       log.events,
       request?.type === "request" ? (request.body?.prefixEvents ?? rec.index) : rec.index,
     ),
-    undefined,
-    !!saved?.input,
   )) {
     console.log(l);
   }

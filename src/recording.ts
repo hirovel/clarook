@@ -465,7 +465,7 @@ export class Recording {
       }
       const keys =
         event.source === "recording"
-          ? ["input", "sent", "received", "stored", "output"]
+          ? ["sent", "received", "stored", "output"]
           : event.source === "shell" && event.kind === "start"
             ? ["output"]
             : event.source === "mcp" && event.kind === "rpc"
