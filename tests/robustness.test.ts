@@ -140,17 +140,13 @@ describe("SSE 读流", () => {
       retryable: true,
       body: "overloaded",
     });
+    // 断流不论流出过什么都保持可重试;没有用量可挂时原样返回。
     for (const error of [new StreamStall(20), socket, overloaded]) {
-      expect(streamError(error, false)).toBe(error);
+      expect(streamError(error)).toBe(error);
       expect(isRetryable(error)).toBe(true);
-      const stopped = streamError(error, true);
-      expect(stopped).toBeInstanceOf(ProviderError);
-      expect(isRetryable(stopped)).toBe(false);
-      expect((stopped as Error).cause).toBe(error);
     }
-    expect(streamError(overloaded, true)).toMatchObject({ body: "overloaded" });
     const invalid = new ProviderError("provider stream: malformed data", { retryable: false });
-    expect(streamError(invalid, true)).toBe(invalid);
+    expect(streamError(invalid)).toBe(invalid);
     const usage = { inputTokens: 100, outputTokens: 10 };
     const failed = new ProviderError("provider stream error", {
       status: 429,
@@ -158,24 +154,22 @@ describe("SSE 读流", () => {
       retryAfterMs: 123,
       body: "fixture",
     });
-    for (const streamed of [false, true]) {
-      const enriched = streamError(failed, streamed, usage);
-      expect(enriched).toMatchObject({
-        status: 429,
-        retryable: !streamed,
-        retryAfterMs: 123,
-        body: "fixture",
-        usage,
-        cause: failed,
-      });
-      expect(classifyError(enriched)).toBe("rate_limit");
-    }
+    const enrichedFailure = streamError(failed, usage);
+    expect(enrichedFailure).toMatchObject({
+      status: 429,
+      retryable: true,
+      retryAfterMs: 123,
+      body: "fixture",
+      usage,
+      cause: failed,
+    });
+    expect(classifyError(enrichedFailure)).toBe("rate_limit");
     for (const error of [
       socket,
       new DOMException("interrupted", "AbortError"),
       new Error("host"),
     ]) {
-      const enriched = streamError(error, false, usage);
+      const enriched = streamError(error, usage);
       expect(classifyError(enriched)).toBe(classifyError(error));
       expect(enriched).toMatchObject({ usage, cause: error });
     }

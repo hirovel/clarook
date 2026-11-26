@@ -147,30 +147,21 @@ async function nextChunk(
 }
 
 /**
- * 断流后是否自动重试:已经开始工具调用就不重试(callStarted),只有文字或思考时整次重来,
- * 半截输出随这次尝试作废,新尝试开始时界面清掉预览。失败时仍保留已收到的用量与错误归属。
+ * 断流都按可重试的网络错误处理,不论已经流出了文字、思考还是工具调用参数:
+ * 半截输出随这次尝试作废,半截的工具调用从未交给执行,新尝试开始时界面清掉预览。
+ * 这里只负责把已收到的用量挂到错误上,错误的可重试性与归属不变。
  */
-export function streamError(err: unknown, callStarted: boolean, usage?: Usage): unknown {
+export function streamError(err: unknown, usage?: Usage): unknown {
   const original = err instanceof ProviderError ? err : undefined;
-  const retryable = isRetryable(err);
-  const stopRetry = callStarted && retryable;
-  const reportedUsage = original?.usage ?? usage;
-  if (stopRetry || (usage && !original?.usage)) {
-    const error = new ProviderError(
-      !stopRetry || err instanceof StreamStall
-        ? errorMessage(err)
-        : `provider stream interrupted: ${errorMessage(err)}`,
-      {
-        retryable: !stopRetry && retryable,
-        ...(!stopRetry && { kind: classifyError(err) }),
-        ...(original?.status !== undefined && { status: original.status }),
-        ...(original?.retryAfterMs !== undefined && { retryAfterMs: original.retryAfterMs }),
-        ...(original?.body !== undefined && { body: original.body }),
-        ...(reportedUsage && { usage: reportedUsage }),
-      },
-    );
-    error.cause = err;
-    return error;
-  }
-  return err;
+  if (!usage || original?.usage) return err;
+  const error = new ProviderError(errorMessage(err), {
+    retryable: isRetryable(err),
+    kind: classifyError(err),
+    ...(original?.status !== undefined && { status: original.status }),
+    ...(original?.retryAfterMs !== undefined && { retryAfterMs: original.retryAfterMs }),
+    ...(original?.body !== undefined && { body: original.body }),
+    usage,
+  });
+  error.cause = err;
+  return error;
 }

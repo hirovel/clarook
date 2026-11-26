@@ -316,6 +316,15 @@ describe("request/error 事件与错误卡", () => {
               ]);
             }
             expect(finishLog.events.some((e) => e.type === "request/error")).toBe(false);
+          } else if (reason === "unfinished" || reason === "sentinel-only") {
+            // 流没有报告结束:当作断流整次重来。半截的工具调用不执行,第二次的回答成为事实。
+            expect(await turn).toBe("idle");
+            expect(executed).toBe(0);
+            expect(finishCalls).toBe(2);
+            expect(finishLog.events.filter((e) => e.type === "retry")).toHaveLength(1);
+            expect(finishLog.events.filter((e) => e.type === "assistant/message")).toEqual([
+              expect.objectContaining({ text: "Done.", toolCalls: [] }),
+            ]);
           } else {
             await expect(turn).rejects.toMatchObject({ name: "ProviderError", retryable: false });
             expect(executed).toBe(0);
@@ -395,7 +404,7 @@ describe("request/error 事件与错误卡", () => {
       expect(app.inspector.isOpen()).toBe(true);
       app.stop();
 
-      // 只有文字时断流整次重来;工具调用开始后断流不重试;末项关掉自动重试,在第一次就结束本轮。
+      // 断流不论流出的是文字还是工具调用参数都整次重来;末项关掉自动重试,在第一次就结束本轮。
       for (const [scenario, autoRetry] of [
         ["before", true],
         ["empty", true],
@@ -405,13 +414,9 @@ describe("request/error 事件与错误卡", () => {
       ] as const) {
         disconnected = scenario;
         networkCalls = 0;
-        const attempts = scenario === "partial-tool" || !autoRetry ? 1 : 3;
+        const attempts = autoRetry ? 3 : 1;
         const message =
-          scenario === "before"
-            ? "fetch failed [UND_ERR_SOCKET]"
-            : scenario === "partial-tool"
-              ? "provider stream interrupted: terminated [UND_ERR_SOCKET]"
-              : "terminated [UND_ERR_SOCKET]";
+          scenario === "before" ? "fetch failed [UND_ERR_SOCKET]" : "terminated [UND_ERR_SOCKET]";
         const file = join(directory, `${scenario}-${autoRetry}.jsonl`);
         const networkLog = new EventLog(file);
         const networkApp = createTuiApp({
@@ -435,7 +440,7 @@ describe("request/error 事件与错误卡", () => {
           expect(retries.every((e) => e.error.includes("UND_ERR_SOCKET"))).toBe(true);
           expect(networkLog.events.find((e) => e.type === "request/error")).toMatchObject({
             error: message,
-            kind: scenario === "partial-tool" ? "stream" : "network",
+            kind: "network",
           });
           expect(networkApp.lines(60).map(plain).join("\n")).toContain(message);
           const request = networkLog.events.findIndex((e) => e.type === "request");
@@ -446,9 +451,7 @@ describe("request/error 事件与错误卡", () => {
             expect(networkLog.events.some((e) => e.type === "assistant/message")).toBe(false);
             await networkApp.command("/inspect raw 1");
             const received = networkApp.inspector.lines(60).map(plain).join("\n");
-            expect(received).toContain(
-              `Request failed · ${scenario === "partial-tool" ? "stream" : "network"}`,
-            );
+            expect(received).toContain("Request failed · network");
             expect(received).toContain("HTTP attempt 1 · 200");
           }
           const ends = networkLog.events.filter(

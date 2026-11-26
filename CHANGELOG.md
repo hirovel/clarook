@@ -183,7 +183,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
-- A provider stream that breaks after text or thinking has started is now retried automatically, like a stream that breaks before any output; the partial output is discarded and the new attempt starts with a clean preview. A stream that breaks after a tool call has started is still reported without a retry.
+- A provider stream that breaks after output has started is now retried automatically, like a stream that breaks before any output. Partial text, thinking and a half-received tool call are discarded, nothing from them is executed, and the new attempt starts with a clean preview.
 - Skills are offered to the model by default: `prompt.skills.mode` now defaults to `auto`, so the system prompt lists each skill's name, description and path and the model reads a skill when the task matches. Set it to `manual` for the previous behavior.
 - The built-in role prompt is now a short list of rules: prefer the dedicated tools over shell commands for files and batch independent calls, follow the surrounding code's conventions, leave files and changes you did not make alone and commit only when asked, run existing tests or builds for what changed, and keep answers concise with file paths.
 - The default tool list is `read`, `write`, `edit`, `bash` and `fetch`. `grep` and `glob` are now offered only with the new `searchTools` setting, and `plan` now defaults to off. In measured runs models searched through `bash` and left these three unused while their definitions were sent with every request. Set `"searchTools": true` and `"plan": true` under `defaults` to get the previous list.
@@ -270,6 +270,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- A failed `clarook once --json` run now reports `steps`, `requests`, `toolCalls`, `retries` and `usage` for the requests that completed before the failure, instead of only `ok`, `error` and the session file.
 - Enter on a Tab completion menu for an absolute path (`look at /tmp/fi`) or a command argument path (`/open /tm`) accepts the completion instead of also sending the message. Enter after completing a command name, such as `/ses` to `/session`, still runs it.
 - Prompt template arguments accept escaped quotes inside quotes: `"say \"hi\""` gives `say "hi"` and `'it\'s'` gives `it's`.
 - In RPC mode, when a shutdown has already started (for example from an extension), the first `SIGINT`, `SIGTERM` or `SIGHUP` no longer cuts the cleanup short; a second signal still exits at once.

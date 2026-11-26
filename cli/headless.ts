@@ -135,6 +135,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   let failureCode = 2;
   let continuationFailure: unknown;
   let emitResult: (() => void) | undefined;
+  /** 一次性运行开始时的事件下标;失败摘要据此仍报告已完成请求的计数与用量。 */
+  let onceStart: number | undefined;
   function printSummary(summary: object): void {
     console.log(
       args.events
@@ -757,6 +759,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     if (fatalDetail) return;
     recordSetup();
     const startIndex = log.events.length;
+    onceStart = startIndex;
     const admission = await work.submit(prompt, {
       source: "once",
       prepare: (text, transformed) =>
@@ -854,6 +857,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
         printSummary({
           ok: false,
           error: detailOf(finalFailure),
+          // 失败前完成的请求已经计费:计数与用量照报,调用方不必再去读会话文件。
+          ...(onceStart !== undefined && counters(log.events.slice(onceStart), onceStart)),
           sessionFile,
           tasks: sessions.runs(),
         });
@@ -864,14 +869,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     } else emitResult?.();
   }
 
-  function summarize(
-    events: AgentEvent[],
-    startIndex: number,
-    text: string,
-    outcome: Awaited<ReturnType<Agent["prompt"]>>,
-    file: string,
-    model: string,
-  ) {
+  /** 本次调用的计数、用量与可选费用估算;成功与失败的摘要共用。 */
+  function counters(events: readonly AgentEvent[], startIndex: number) {
     let steps = 0;
     let requests = 0;
     let toolCalls = 0;
@@ -883,25 +882,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       }
     }
     const totals = usageTotals(events, priceFor, startIndex);
-    let actual: Extract<AgentEvent, { type: "request" }> | undefined;
-    for (let index = events.length - 1; index >= 0; index--) {
-      const event = events[index];
-      if (
-        event?.type === "request" &&
-        event.reason !== "compaction" &&
-        event.reason !== "branch-summary"
-      ) {
-        actual = event;
-        break;
-      }
-    }
     return {
-      ok: true,
-      model: actual?.type === "request" ? actual.model : model,
-      ...(actual?.type === "request" && actual.provider && { provider: actual.provider }),
-      ...(actual?.type === "request" &&
-        actual.selectedModel && { selectedModel: actual.selectedModel }),
-      outcome: typeof outcome === "string" ? outcome : `stopped:${outcome.stopped}`,
       steps,
       requests,
       toolCalls,
@@ -922,6 +903,37 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           knownEstimatedCostUsd: Number(totals.knownCost.toFixed(6)),
         }),
       ...(args.showCostEstimate && { estimatedCostStatus: totals.costStatus }),
+    };
+  }
+
+  function summarize(
+    events: AgentEvent[],
+    startIndex: number,
+    text: string,
+    outcome: Awaited<ReturnType<Agent["prompt"]>>,
+    file: string,
+    model: string,
+  ) {
+    let actual: Extract<AgentEvent, { type: "request" }> | undefined;
+    for (let index = events.length - 1; index >= 0; index--) {
+      const event = events[index];
+      if (
+        event?.type === "request" &&
+        event.reason !== "compaction" &&
+        event.reason !== "branch-summary"
+      ) {
+        actual = event;
+        break;
+      }
+    }
+    return {
+      ok: true,
+      model: actual?.type === "request" ? actual.model : model,
+      ...(actual?.type === "request" && actual.provider && { provider: actual.provider }),
+      ...(actual?.type === "request" &&
+        actual.selectedModel && { selectedModel: actual.selectedModel }),
+      outcome: typeof outcome === "string" ? outcome : `stopped:${outcome.stopped}`,
+      ...counters(events, startIndex),
       text,
       sessionFile: file,
       tasks: sessions.runs(),

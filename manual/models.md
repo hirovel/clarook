@@ -4,7 +4,7 @@
 
 Providers support OpenAI Chat Completions, OpenAI Responses and Anthropic Messages. See the [relay configuration example](../examples/config.relay.json) for compatible endpoints.
 
-Transient failures are retried twice with backoff (`autoRetry`, on by default): rate limits, server errors, dropped connections, and a stream that breaks before the reply finishes. A broken stream is retried only while it carried text or thinking; the partial output is discarded and the transcript shows the retry. Once a tool call has started streaming, the error is reported and the turn stops.
+Transient failures are retried twice with backoff (`autoRetry`, on by default): rate limits, server errors, dropped connections, and a stream that breaks before the reply finishes. A broken stream is retried whatever it had carried: partial text, thinking and a half-received tool call are discarded, nothing from them is executed, and the transcript shows the retry.
 
 The `assemble` hook builds readable system/tail messages once per preparation boundary, including an enabled post-turn check. It can run again after a compaction wait, so keep it free of execution side effects. Native windows are carried separately.
 

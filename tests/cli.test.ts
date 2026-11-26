@@ -1488,6 +1488,9 @@ globalThis.fetch = (input, init) => {
       type: "summary",
       ok: false,
       error: expect.stringContaining(failure.sessionFile),
+      // 失败的摘要也带本次调用的计数与用量:失败前完成的请求已经计费。
+      requests: 0,
+      usage: expect.objectContaining({ inputTokens: 0, outputTokens: 0 }),
     });
     expect(model.calls).toBe(beforeHandled);
 

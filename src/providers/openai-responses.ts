@@ -135,10 +135,6 @@ export type ResponsesAcc = {
   extras: Record<string, unknown>;
 };
 
-/** 已经开始函数调用:之后断流不自动重试;只有文字或推理时整次重来。 */
-const callStarted = (acc: ResponsesAcc) =>
-  [...acc.items.values()].some((item) => item.type === "function_call");
-
 export function newResponsesAcc(): ResponsesAcc {
   return { items: new Map(), extras: {} };
 }
@@ -902,19 +898,18 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
               }
               if (acc.error) {
                 throw new ProviderError(`provider stream error: ${acc.error}`, {
-                  retryable:
-                    !callStarted(acc) && /rate_limit|server_error|overloaded/i.test(acc.error),
+                  retryable: /rate_limit|server_error|overloaded/i.test(acc.error),
                 });
               }
               if (!acc.status) {
                 throw new ProviderError("stream ended without response.completed", {
-                  retryable: !callStarted(acc),
+                  retryable: true,
                 });
               }
               turn = finishResponsesAcc(acc, Boolean(signal?.aborted), opts.model);
             } catch (err) {
               if (signal?.aborted) turn = finishResponsesAcc(acc, true, opts.model);
-              else throw streamError(err, callStarted(acc), acc.usage);
+              else throw streamError(err, acc.usage);
             } finally {
               await stream.saved();
             }
