@@ -11,9 +11,13 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = join(root, "npm-shrinkwrap.json");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 
+// Windows 上 pnpm 与 npm 是 .cmd 脚本,不经 shell 找不到;参数都是固定字符串。
+const windows = process.platform === "win32";
+
 /** 本机(pnpm)实际装着的生产依赖:名字到版本集合。测试跑的就是这些版本。 */
 function installedVersions() {
   const out = execFileSync("pnpm", ["list", "--prod", "--depth", "Infinity", "--json"], {
+    shell: windows,
     cwd: root,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
@@ -87,6 +91,7 @@ if (process.argv.includes("--check")) {
       }),
     );
     execFileSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], {
+      shell: windows,
       cwd: dir,
       stdio: ["ignore", "ignore", "inherit"],
     });
