@@ -6,6 +6,7 @@ clarook 是一个从零手写的 coding-agent 内核与终端界面(TypeScript)�
 
 ```bash
 pnpm check                      # tsc + biome + vitest,提交前必须全绿
+pnpm accept                     # 归档前的验收:check + 假模型彩排 + 安装包检查,全部不花钱
 pnpm test                       # 只跑测试
 pnpm tui                        # 交互界面(需要 key;没有 key 会弹登录对话框)
 pnpm demo tui                   # 本机假模型跑界面,不需要 key
@@ -31,6 +32,20 @@ pnpm replay <会话文件>.jsonl                              # 按请求组织�
 - 提交信息不写署名与生成工具。发布只走 `bash scripts/publish-public.sh origin main`(把 master 剔除 `docs/` 后推到公开分支),不直接 push。
 - 文档只有三处:用户手册(`README.md` 与 `README.zh-CN.md` 是目录,正文按主题分页在 `manual/` 与 `manual/zh-CN/`,两种语言同步改;页名与 `cli/bootstrap.ts` 的 `MANUAL_PAGES` 一致,系统提示词据此指路)、`CHANGELOG.md`(Unreleased 段)、`docs/architecture.html`(每轮一节:问题、做法、理由、备选与代价、验证;附录只追加行)。
 - 文风:短句直给。禁反问、禁破折号尾注、禁教练腔、禁比喻当解释。设计点按"做法、理由、备选与代价"三段写。
+
+## 迭代管线
+
+一批改动按这个顺序走,前一关不过不进下一关:
+
+1. 调研与记录:对照一手来源,在 `docs/architecture.html` 写下问题证据与做法(见规则第一条)。
+2. 实现与测试:改代码,受影响的测试先过,`pnpm check` 全绿后提交到工作分支。一批一个提交。
+3. 验收(第 0 层,不花钱):`pnpm accept`。CI 在每次推送时跑同样的内容。
+4. 探针(第 1 层,约 0.04 美元):只有改了提示词、工具、请求组装或供应商层才跑,而且只跑涉及的题。题目与预期在基准目录的 `probes.json`,事先写预期,事后对照,不符项要有解释。
+5. 归档:验收通过后把工作分支快进到 `main`,用 `bash scripts/publish-public.sh origin main` 推送;推送后看 CI 结果,失败就修,不留红。
+6. 全量基准(第 2 层,约 0.3 美元):只在发版前或提示词、工具大改后跑。
+7. 发版:CHANGELOG 的 Unreleased 改成版本号、`package.json` 升版本、打标签。版本号与 npm 发布由用户决定。
+
+每一关的结果(通过的判据、数字、没有验证的项)写进本轮的架构文档小节。真实 API 的花费记累计数。
 
 ## 测试原则
 

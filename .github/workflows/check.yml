@@ -18,6 +18,25 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      # 假模型彩排:真实入口跑几轮,核对前缀、线路与录制的判据;不需要 key。
+      - run: pnpm rehearsal
+
+  # Windows 上的完整测试暂时只提供信息,不拦提交:终端与文件占用的差异还没有逐项核对过。
+  check-windows:
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
 
   package-install:
     name: package (${{ matrix.os }}, Node ${{ matrix.node }})
