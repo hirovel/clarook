@@ -124,7 +124,7 @@ export class Palette implements Component {
       );
     const details =
       showDetails && selected
-        ? wrap([selected.note, selected.details].filter(Boolean).join("\n"))
+        ? wrap([selected.label, selected.note, selected.details].filter(Boolean).join("\n"))
         : [];
     this.detailTotal = details.length;
     const bodyHeight = Math.max(2, height - 2 - hints.length);

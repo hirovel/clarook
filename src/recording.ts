@@ -498,6 +498,11 @@ export class Recording {
     copied.add(ref.file);
     // 活跃会话写盘失败时仍可复制已收到的内存字节,不等待原目录恢复。
     // 压缩正文原样复制压缩字节;它的字典链一并复制,副本才能独立解压。
+    // 整份没写进去的压缩正文(missingFrom 为 0)没有文件:副本里留一个空文件,缺口照旧由引用标明。
+    if (ref.encoding === "zstd" && ref.missingFrom === 0) {
+      target.append(join(target.directory, ref.file), "");
+      return;
+    }
     let data = this.readBytes(ref);
     if (ref.encoding === "zstd") {
       data = this.storedBytes(ref.file);

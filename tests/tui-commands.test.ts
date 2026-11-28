@@ -2358,5 +2358,44 @@ describe("槽命令的分支", () => {
     expect(d).toContain("allowed echo (not asked again this session)");
     expect(d).toContain("done");
     app.stop();
+
+    // 策略模式下“本次会话允许此工具”不覆盖工作目录之外的路径:第二个越界调用仍要问。
+    const outsideRead = defineTool({
+      name: "read",
+      description: "read",
+      parameters: Type.Object({ path: Type.String() }),
+      async execute(args) {
+        return textResult(`read:${args.path}`);
+      },
+    });
+    const policy = bootB(
+      scriptedB([
+        {
+          text: "",
+          toolCalls: [{ id: "o1", name: "read", args: { path: "../one.txt" } }],
+          stopReason: "tool",
+        },
+        {
+          text: "",
+          toolCalls: [{ id: "o2", name: "read", args: { path: "../two.txt" } }],
+          stopReason: "tool",
+        },
+        { text: "finished", toolCalls: [], stopReason: "end" },
+      ]),
+      { approve: "policy", tools: [outsideRead] },
+    );
+    const outsideRun = policy.app.submit("go");
+    const prompted = async () => {
+      for (let i = 0; i < 40 && policy.app.approvalLines().length === 0; i++) await tick();
+      return plain(policy.app.approvalLines().join("\n"));
+    };
+    expect(await prompted()).toContain("../one.txt");
+    policy.app.approvalInput("2");
+    policy.app.approvalInput("\r");
+    expect(await prompted()).toContain("../two.txt");
+    policy.app.approvalInput("\r");
+    await outsideRun;
+    expect(doc(policy.app)).toContain("finished");
+    policy.app.stop();
   });
 });

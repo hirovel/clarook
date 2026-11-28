@@ -510,7 +510,15 @@ describe("EventLog", () => {
       store.removeBody(plain);
       expect(existsSync(join(store.directory, plain.file))).toBe(false);
       expect(new Recording(store.journal).read(compressed)).toBe(sse);
-      for (const r of [store, reopened, copy]) r.dispose();
+      // 整份没写进去的请求正文是缺口,不是损坏:分叉复制不能因此失败。
+      const tiny = new Recording(join(dir, "tiny.jsonl"), 4);
+      const lost = tiny.put("HTTP request JSON", "x".repeat(4096));
+      expect(lost.missingFrom).toBe(0);
+      const fork = new Recording(join(dir, "fork.jsonl"));
+      tiny.copy(lost, fork);
+      fork.flush();
+      expect(fork.error).toBeUndefined();
+      for (const r of [store, reopened, copy, tiny, fork]) r.dispose();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

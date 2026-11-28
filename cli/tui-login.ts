@@ -104,7 +104,12 @@ export class ListPicker implements Component {
     const showDetails = Boolean(this.error) || lines.some((line) => visibleWidth(line) > width);
     const details = showDetails
       ? wrap(
-          [this.error && c.danger(this.error), selected?.note ?? (selected ? "" : "No options")]
+          // 有行被截断时名称可能就是被截的那部分,详情里写全。
+          [
+            this.error && c.danger(this.error),
+            selected?.label,
+            selected?.note ?? (selected ? "" : "No options"),
+          ]
             .filter(Boolean)
             .join("\n"),
         )

@@ -6,6 +6,7 @@ import {
   type ApproveDecision,
   DEFAULT_APPROVAL,
   describeApproval,
+  outsideCwd,
   policyApprove,
 } from "../src/approval.js";
 import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction-presets.js";
@@ -244,7 +245,12 @@ export function askApproval(
   const a = ctx.approval;
   const rules = request?.rules ?? a;
   if (signal?.aborted) return Promise.resolve(false);
-  if (rules.alwaysAllow.has(call.name)) return Promise.resolve(true);
+  // “本次会话允许此工具”不覆盖工作目录之外的路径:那一问是按路径问的,不是按工具问的。
+  const outside =
+    rules.mode === "policy" &&
+    (rules.cfg.outsideCwd ?? "ask") === "ask" &&
+    outsideCwd(call, ctx.cwd);
+  if (rules.alwaysAllow.has(call.name) && !outside) return Promise.resolve(true);
   if (!request && ctx.deps.requestApproval)
     return ctx.deps.requestApproval({
       call,

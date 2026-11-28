@@ -188,7 +188,7 @@ export class RequestInspector implements Component {
   /** 每个请求的前缀状态,按 request 事件下标缓存。只追加的日志里已发请求的输入不再变化;缓存命中随用量到达而变,每次现取。 */
   private prefixCache:
     | {
-        events: readonly AgentEvent[];
+        first: AgentEvent | undefined;
         len: number;
         states: Map<number, PrefixState>;
         /** 投影记忆只服务相邻行互为基线,超过一屏的量就清空,不常驻上千份消息数组。 */
@@ -382,8 +382,19 @@ export class RequestInspector implements Component {
   /** 前缀与缓存段;只在行可见时才算,列表滚动到哪算到哪。 */
   private prefixLabel(rec: RequestRecord): string {
     const events = this.events();
-    if (this.prefixCache?.events !== events || this.prefixCache.len > events.length)
-      this.prefixCache = { events, len: events.length, states: new Map(), messages: new Map() };
+    // 日志每追加一条事件就换一个数组对象,不能拿数组本身当键;已发出的请求不随后来的事件改变,
+    // 所以只在换了会话(首条事件不同)或日志变短时清空。
+    if (
+      !this.prefixCache ||
+      this.prefixCache.first !== events[0] ||
+      this.prefixCache.len > events.length
+    )
+      this.prefixCache = {
+        first: events[0],
+        len: events.length,
+        states: new Map(),
+        messages: new Map(),
+      };
     const cache = this.prefixCache;
     cache.len = events.length;
     let state = cache.states.get(rec.index);
