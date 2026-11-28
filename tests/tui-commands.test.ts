@@ -32,6 +32,7 @@ import { appendMemory } from "../cli/tools/memory.js";
 import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
 import type { SessionTarget } from "../cli/tui-context.js";
 import { ApprovalPrompt } from "../cli/tui-slots.js";
+import { DEFAULT_APPROVAL } from "../src/approval.js";
 import { llmSummarize } from "../src/compaction.js";
 import { DEFAULT_CONFIG_PATH } from "../src/config.js";
 import { EventLog } from "../src/log.js";
@@ -2382,7 +2383,7 @@ describe("槽命令的分支", () => {
         },
         { text: "finished", toolCalls: [], stopReason: "end" },
       ]),
-      { approve: "policy", tools: [outsideRead] },
+      { approve: DEFAULT_APPROVAL, tools: [outsideRead] },
     );
     const outsideRun = policy.app.submit("go");
     const prompted = async () => {
