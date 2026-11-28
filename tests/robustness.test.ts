@@ -316,6 +316,10 @@ describe("bash 工具的边界", () => {
     expect(failure?.message).toMatch(/did not finish within 1 s[\s\S]*before/);
     expect(failure?.message).not.toContain("killed");
     expect(failure?.message).not.toContain("after");
+    // 等输入的命令立刻读到 EOF,不挂到超时;超时说明指向 timeout 参数。
+    expect(failure?.message).toContain("larger timeout parameter");
+    const eof = await tool.execute({ command: "cat; echo eof-seen" }, ctx);
+    expect(contentText(eof.content)).toContain("eof-seen");
     // shell 已经退出、是它启动的后台进程占着输出到超时:报告要给出 shell 的退出码,不能只说没跑完。
     const background = await tool
       .execute({ command: "(sleep 3; echo late) & echo started" }, ctx)

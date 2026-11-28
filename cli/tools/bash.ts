@@ -40,7 +40,6 @@ export async function executeUserShell(
     cwd,
     timeoutMs: DEFAULT_TIMEOUT_S * 1000,
     truncate,
-    closeInput: true,
     ...(onPreview && { onPreview }),
     ...(ctx.output && { output: ctx.output }),
   });
@@ -51,6 +50,9 @@ export async function executeUserShell(
     status,
   };
 }
+
+/** 超时后模型的下一步:改 timeout 参数。实测它会去改 shell 的 timeout 包装,而那超不过这里的上限。 */
+const TIMEOUT_HINT = "; to allow more time, rerun with a larger timeout parameter";
 
 export function createBashTool(
   opts: {
@@ -72,7 +74,7 @@ export function createBashTool(
       core:
         "Run a bash command; returns stdout and stderr combined. Each call starts in the configured working directory; " +
         "cd applies only to that call. Use cd and the command together to work in another directory. " +
-        `Default timeout ${defaultTimeout} s; raise the timeout parameter for long tasks. ` +
+        `Default timeout ${defaultTimeout} s. Set the timeout parameter for a command that may run longer; a shell timeout wrapper cannot extend it. ` +
         "Long results show the last 50 KiB and a path to the complete captured output; output size does not stop the command.",
       // 描述只提当前确实提供的工具:搜索工具缺省不开,开了才指向 grep 与 glob。
       guidance: opts.search
@@ -106,6 +108,7 @@ export function createBashTool(
         timeoutMs: timeoutS > 0 ? timeoutS * 1000 : 0,
         cwd,
         truncate,
+        timeoutHint: TIMEOUT_HINT,
         ...(recording && { output: recording }),
         ...partialOutput(ctx),
       });
@@ -209,7 +212,7 @@ export function createPowerShellTool(
       core:
         "Run a PowerShell command; returns stdout and stderr combined. Each call starts a new PowerShell process in the configured working directory, " +
         "without the user profile; variables and location changes apply only to that call. " +
-        `Default timeout ${defaultTimeout} s; raise the timeout parameter for long tasks. ` +
+        `Default timeout ${defaultTimeout} s. Set the timeout parameter for a command that may run longer; a shell timeout wrapper cannot extend it. ` +
         "Long results show the last 50 KiB and a path to the complete captured output; output size does not stop the command.",
       guidance:
         "Read files with the read tool; use powershell to search and for builds, tests, git and Windows-native commands. " +
@@ -238,8 +241,7 @@ export function createPowerShellTool(
           timeoutMs: timeoutS > 0 ? timeoutS * 1000 : 0,
           cwd,
           truncate,
-          // 非交互进程不该等输入;留着管道会让 Read-Host 之类的命令一直挂到超时。
-          closeInput: true,
+          timeoutHint: TIMEOUT_HINT,
           ...(recording && { output: recording }),
           ...partialOutput(ctx),
         },
@@ -318,7 +320,8 @@ function run(
     onPreview?: (text: string) => void;
     /** 与 onPreview 同一份尾部文本,但按 UPDATE_THROTTLE_MS 节流;结束时不补发,最终结果另行返回。 */
     onUpdate?: (text: string) => void;
-    closeInput?: boolean;
+    /** 超时说明后附给模型的下一步;用户自己的 shell 命令不带。 */
+    timeoutHint?: string;
   },
 ): Promise<RunResult> {
   if (signal.aborted) return Promise.reject(new Error("command interrupted before starting"));
@@ -329,7 +332,8 @@ function run(
       windowsHide: true,
       detached: process.platform !== "win32",
     });
-    if (limits.closeInput) child.stdin.end();
+    // 没有人在另一端输入:关掉 stdin,等输入的命令立刻读到 EOF,不挂到超时。
+    child.stdin.end();
     let tail = Buffer.alloc(0);
     let bytes = 0;
     let omitted = false;
@@ -399,7 +403,7 @@ function run(
         : timedOut
           ? shellExit
             ? `the shell exited with code ${shellExit.exitCode}${shellExit.signal ? ` (${shellExit.signal})` : ""} after ${(shellExit.afterMs / 1000).toFixed(1)} s, but background processes it started kept the output open until the ${limits.timeoutMs / 1000} s timeout`
-            : `command did not finish within ${limits.timeoutMs / 1000} s`
+            : `command did not finish within ${limits.timeoutMs / 1000} s${limits.timeoutHint ?? ""}`
           : (captureError?.message ?? "command stop requested");
       cleanup();
       child.stdout.removeListener("data", onData);

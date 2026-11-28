@@ -183,6 +183,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- The empty screen and the idle footer name `Ctrl+R` (what was sent) and `Ctrl+E` (edit what goes next), and both READMEs lead with them. The status bar says `(estimate)`, `last cache not reported` and `effort provider default` in place of `total unmeasured`, `n/a` and `Auto (omitted)`. The tools manual page has an Approval section: the default runs every call without asking, and it lists the modes, rule syntax and check order.
+- The `bash` tool description now asks the model to set the `timeout` parameter for commands that may run longer than the default and says a shell `timeout` wrapper cannot extend it; a timeout result ends with the same advice. In benchmark sessions the model had wrapped commands in `timeout 300` under a 120 s limit and almost never set the parameter.
 - Session recordings no longer save the adapter input of each request: the log rebuilds it exactly, and the request inspector, `pnpm replay` and route extraction already check against that rebuild. The HTTP request body and the raw response, which the log cannot rebuild, are still recorded. The inspector's input page always shows the input rebuilt from the log.
 - Session recordings store request bodies and finished responses with lossless zstd compression. Each HTTP request body uses the previous one as its dictionary, with a full keyframe every 32, so the recording grows with what is new in each request instead of the whole context; a finished response is compressed and its plain copy removed. On the 34-task benchmark the recordings went from 195 MB to about 2.4 MB. Tool and shell outputs stay plain text. Recordings from earlier versions are not converted.
 - `edit` rearranges three common argument shapes into the `edits` array before validation, as pi does: `edits` sent as a JSON string, a single edit object instead of an array, and one replacement at the top level (`oldText`, `newText`, optional `replaceAll`). Other shapes are still rejected, and the session keeps the arguments as the model sent them. Tools can declare `prepareArguments` for the same purpose.
@@ -273,6 +275,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- Command hints that named commands which do not exist now name the real ones: the compaction card (`/inspect compactions`), `--help` (`/set toolprompts edit <tool>`), the slot usage messages (`/set <slot> …`), the manual's cache-warming pointer (`/inspect usage`) and the empty-screen hint. `/inspect mcp` works when typed, as its menu row already did.
+- Commands run by the `bash` and PowerShell tools get a closed standard input, so a command that waits for input (a confirmation prompt, `cat` without a file) reads end-of-file at once instead of hanging until the timeout.
 - On Windows, installing npm packages and git packages with dependencies no longer fails with `ENOENT`: `npm` is started through the shell there. Path completion now recognizes Windows absolute paths such as `C:\\dir`.
 - A new session's directory message no longer says that earlier directory descriptions are historical and saved instructions are unchanged; those two sentences now appear only after the session moves to another directory.
 - A failed `clarook once --json` run now reports `steps`, `requests`, `toolCalls`, `retries` and `usage` for the requests that completed before the failure, instead of only `ok`, `error` and the session file.
