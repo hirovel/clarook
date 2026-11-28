@@ -1015,7 +1015,7 @@ function renderCompaction(ctx: TuiContext, e: Extract<AgentEvent, { type: "compa
     : "";
   const who = e.strategy ? ` (${plainDisplayText(e.strategy)})` : "";
   ctx.note(
-    `${c.notice(`≈ compacted${who}: ${parts.join(", ")}`)}${c.subtle(`${cost}  /compactions to compare input and replacement`)}`,
+    `${c.notice(`≈ compacted${who}: ${parts.join(", ")}`)}${c.subtle(`${cost}  /inspect compactions to compare input and replacement`)}`,
   );
 }
 

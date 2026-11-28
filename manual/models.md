@@ -38,7 +38,7 @@ Each refresh is a paid request, so this is off by default and bounded:
 - Refreshing stops one hour after the real request while running, 30 minutes after it when idle, when the timer fires too late to be a cache hit, and as soon as you edit or compact the context, switch routes or change model. A new request starts the count again.
 - Requests routed by a virtual model, requests using a provider-side context window, and Anthropic requests with budget-based thinking are not refreshed, because repeating them would not hit the same cache entry.
 
-A refresh adds a `cache warmed` line with its cost to the transcript and counts toward the session totals; it never enters the model's context. `/context` shows the next decision and the reason when nothing is scheduled. Extensions can override each decision with `onCacheWarmingDecision({ warmCost, missCost, continuationProbability, action })` by returning `{ action: "warm" }` or `{ action: "stop" }`; `stop` holds until the next real request.
+A refresh adds a `cache warmed` line with its cost to the transcript and counts toward the session totals; it never enters the model's context. `/inspect usage` shows the next decision and the reason when nothing is scheduled. Extensions can override each decision with `onCacheWarmingDecision({ warmCost, missCost, continuationProbability, action })` by returning `{ action: "warm" }` or `{ action: "stop" }`; `stop` holds until the next real request.
 
 ## Run local models with a llama.cpp router
 

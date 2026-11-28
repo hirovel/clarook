@@ -34,7 +34,7 @@ export function themeSpecimen(name: string): string[] {
     ` ${c.text("next I will add a test for")} ${c.notice("retry()")} ${c.text("covering")} ${c.bold(c.text("that path"))}${c.text(".")}`,
     "",
     ` ${c.danger(`${G.err} bash exited 1`)}  ${c.subtle("pnpm test retry")}`,
-    ` ${c.notice(`${G.compact} compacted: 41k → 9k tokens`)}${c.subtle("  /compactions to compare")}`,
+    ` ${c.notice(`${G.compact} compacted: 41k → 9k tokens`)}${c.subtle("  /inspect compactions to compare")}`,
     ` ${c.danger(G.ask)} ${c.text("Run")} ${c.bold(c.text("rm -rf dist"))}${c.text("?")}  ${c.subtle("y allow · n deny")}`,
     "",
     `${c.text(`${G.running} Receiving reply`)}  ${c.subtle("12s · ↑ 4.1k ↓ 320 · $0.02")}`,

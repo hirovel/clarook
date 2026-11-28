@@ -44,7 +44,9 @@ Application keys are named actions. `/help keys` lists every action with its cur
 
 A value replaces the default for that action. A list binds several keys and an empty list disables the action. Write keys as `modifier+key` with `ctrl`, `shift`, `alt` or `super`, for example `ctrl+shift+x`, `alt+enter`, `shift+pageUp` or `f5`. The editor's own `tui.*` actions, such as `tui.editor.undo` or `tui.input.newLine`, use the same map. Hints on screen follow your bindings; setting notes and `--help` text name the default keys.
 
-Clarook checks the map at startup and exits with a message when an action id is unknown, a key is malformed, two application actions share a key, or `app.quit` or `app.interrupt` has no key. Changes apply at the next start, or right away with `/reload`; if the map is invalid on reload, the current keys stay and a note says why. Keys inside menus, the inspector and the context workbench are fixed.
+Clarook checks the map at startup and exits with a message when an action id is unknown, a key is malformed, two application actions share a key, or `app.quit` or `app.interrupt` has no key. Changes apply at the next start, or right away with `/reload`; if the map is invalid on reload, the current keys stay and a note says why. Keys inside menus, the inspector and the context workbench that have no `app.*` or `tui.*` action are fixed.
+
+In the main input, the application keys `app.palette` (Ctrl+K) and `app.context` (Ctrl+E) are checked before the editor. The editor's own bindings for those keys, `tui.editor.deleteToLineEnd` (Ctrl+K) and `tui.editor.cursorLineEnd` (Ctrl+E), only work in text dialogs such as message editing. In the main input, use End for line end, or rebind one side.
 
 ## Use PowerShell on Windows
 

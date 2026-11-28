@@ -382,7 +382,7 @@ describe("Agent setup", () => {
         context: "Context ~24k/128k",
         cache: "last cache 73%",
         model: "model deepseek-flash",
-        effort: "effort Auto (omitted)",
+        effort: "effort provider default",
         compaction: "compact manual",
       },
       28,
@@ -390,7 +390,7 @@ describe("Agent setup", () => {
     expect(lines.join("\n")).toContain("Context ~24k/128k");
     expect(lines.join("\n")).toContain("last cache 73%");
     expect(lines.join("\n")).toContain("model deepseek-flash");
-    expect(lines.join("\n")).toContain("effort Auto (omitted)");
+    expect(lines.join("\n")).toContain("effort provider default");
     expect(lines.join("\n")).toContain("compact manual");
     expect(lines.every((line) => line.length <= 28)).toBe(true);
     const inputs = new SessionInputs(join(tmpdir(), `${randomUUID()}.jsonl`), false);

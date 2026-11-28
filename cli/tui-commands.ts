@@ -602,6 +602,7 @@ const INSPECT_SECTIONS = [
   "tools",
   "slots",
   "skills",
+  "mcp",
   "fields",
   "edits",
   "sessions",
@@ -638,6 +639,9 @@ async function inspectSection(ctx: TuiContext, section: InspectSection, arg = ""
       break;
     case "skills":
       note(skillsList(ctx));
+      break;
+    case "mcp":
+      note(mcpList(ctx));
       break;
     case "fields":
       note(renderFields(ctx));
@@ -727,9 +731,7 @@ async function inspectCommand(ctx: TuiContext, arg: string): Promise<void> {
     { label: "raw", note: "the raw stream of one request, as received" },
   ];
   const picked = await choose(ctx, title("Inspect", "what do you want to see"), rows);
-  if (picked?.row.label === "mcp") ctx.note(mcpList(ctx));
-  else if (picked && isInspectSection(picked.row.label))
-    await inspectSection(ctx, picked.row.label);
+  if (picked && isInspectSection(picked.row.label)) await inspectSection(ctx, picked.row.label);
 }
 
 // ---------- 槽(/set) ----------

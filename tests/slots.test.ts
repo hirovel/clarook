@@ -110,7 +110,7 @@ describe("/slots 与切换命令", () => {
   it("参数校验:非法值给用法;运行中拒绝;/compaction clear 换策略且 /compact 用它;/compaction manual 关自动", async () => {
     const { app, log, text } = boot(scripted([]));
     await app.command("/set execution sideways");
-    expect(text()).toContain("Usage: /execution sequential|parallel");
+    expect(text()).toContain("Usage: /set execution sequential|parallel");
     await app.command("/set preservation ratio 3");
     expect(text()).toContain("ratio must be between 0 and 1");
 

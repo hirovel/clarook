@@ -648,7 +648,7 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
       ]),
     );
     await app.submit("one");
-    expect(text(app)).toContain("last cache n/a");
+    expect(text(app)).toContain("last cache not reported");
     await app.submit("two");
     expect(text(app)).toContain("last cache 0%");
 

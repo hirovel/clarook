@@ -2,6 +2,22 @@
 
 内置五个工具：`read`、`write`、`edit`、`bash`、`fetch`，分别读、写、改文件，执行命令，读取网页。模型用 `bash` 搜索。另有三个工具缺省关闭，在 `/settings` 里打开：`searchTools` 加上 `grep` 与 `glob`（自带 ripgrep，适合没装 `rg` 或关掉了 `bash` 的环境），`plan` 加上一份可见的清单。Agent 持续调用工具，直到模型结束回复。全屏模式中，PgUp/PgDn 翻阅正文；Shift+PgUp/PgDn 选择请求，输入为空时按 Enter 折叠或展开。Esc 先关闭视图或返回实时位置，再中断正在运行的当前轮。`/session` 新建、恢复、浏览路线和复制会话。在恢复列表输入文字，按原始用户及助手正文、名称、模型、目录或路径搜索全部已保存会话。历史、API 正文及原始工具输出保存在本地。
 
+## 审批
+
+Clarook 默认不询问，直接执行每个工具调用（`approve` 为 `all`）。用 `/set approve`、`/settings approve` 或 `--approve` 换模式：
+
+- `all`（默认）：执行每个调用，不询问。
+- `ask`：每个调用之前都询问。
+- `policy`：按规则裁决，规则要求时才询问。内置规则放行 `read`、`grep`、`glob`、`skill`、`tool_search`、`task`、`remember`，其余工具询问，工作目录之外的路径也询问。
+
+`policy` 下每个调用按这个顺序检查：拒绝规则，工作目录之外的路径，放行规则。没有规则命中时询问，除非规则把 `default` 设为 `allow`。规则写成工具名或 `工具:模式`。`bash` 的模式匹配整条命令（`bash:git *`），`fetch` 匹配网址，路径类工具匹配解析后的路径（`edit:src/**`）。`*` 匹配任意文字，包括空格和 `/`；`?` 匹配一个字符。MCP 工具按 `mcp:<服务器>:<工具>` 匹配。
+
+会话中用 `/set approve allow <规则>`、`/set approve deny <规则>`、`/set approve forget <规则>` 修改规则，用 `/set approve outside ask|allow|deny` 设定工作目录之外怎么处理。添加规则或修改目录外设定会把会话切到 `policy`。要一开始就用自己的规则，把规则写进配置的 `approval`，例如 `{ "default": "ask", "allow": ["read", "bash:git *"], "deny": ["bash:rm *"], "outsideCwd": "ask" }`，并以 `policy` 启动。以其他模式启动的会话中途切到 `policy`，用的是内置规则。
+
+审批提示有四项：Allow once、Allow this tool for this session、Deny and tell the model why、Deny。拒绝以工具错误回给模型。`once` 和 `rpc` 没有人可问，需要询问的调用一律拒绝。
+
+## 工具调用细节
+
 内置 `edit` 接收 `path` 和非空 `edits` 数组，每项包含 `oldText`、`newText` 及可选的 `replaceAll`。每项都匹配同一份原文件；匹配失败、多义或重叠时整组不写。默认要求唯一命中，该项显式设置 `replaceAll: true` 才全量替换。全部检查通过后统一写入。校验前把三种常见形状整理成 `edits` 数组：`edits` 发成 JSON 字符串、用单个对象代替数组、把一项替换平铺在顶层（`oldText`、`newText`，可带 `replaceAll`）。其他形状仍被拒绝。会话保留模型发来的原样参数。工具预览逐项显示请求的替换与范围，历史参数仍可阅读。
 
 内置 `bash` 每次从其配置的工作目录开始。`cd` 只影响本次调用；在其他目录执行时写成 `cd 路径 && 命令`。目录变化不延续到后续调用。 `bash` 或 `powershell` 运行期间，TUI 在调用行下显示输出的最后 5 行，最多每 100 毫秒刷新一次，结果到达后由正式结果替换。

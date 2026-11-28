@@ -4,8 +4,8 @@
 
 Clarook is a terminal AI agent for inspecting API exchanges, editing context and configuring how your agent works.
 
-- **See what the model sees.** Inspect request bodies, responses, returned reasoning and tool results.
-- **Change what comes next.** Edit or exclude context inside the terminal while keeping the original history.
+- **See what the model sees.** Press Ctrl+R to inspect request bodies, responses, returned reasoning and tool results.
+- **Change what comes next.** Press Ctrl+E to edit or exclude the context of the next request while keeping the original history.
 - **Build your agent.** Choose models, tools, skills and strategies, then save your setup as a preset.
 
 ![Clarook setup: independently configurable components](assets/clarook-setup.png)
@@ -33,6 +33,8 @@ clarook
 On first launch, choose a provider, enter your API key, then select a model and its scope.
 
 Type a task and press Enter to send it. Esc interrupts the turn; `/quit` exits.
+
+Ctrl+R shows what each request sent and received. Ctrl+E shows the current context for the next request and lets you edit or exclude parts of it.
 
 Inside Clarook, use `/help` for commands and keyboard shortcuts, and `/settings` for configuration.
 

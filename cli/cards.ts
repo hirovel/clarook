@@ -399,12 +399,14 @@ export function errorCardLines(
 }
 
 /**
- * 首屏:新用户输入任何东西之前看到的。一行,像输入框的占位符;说明都在 ? 与 /help 后面。
+ * 首屏:新用户输入任何东西之前看到的。两行,像输入框的占位符;第二行是看请求与改上下文的两个键,
+ * 其余说明都在 ? 与 /help 后面。每行在 80 列内。
  */
 export function firstRunLines(): string[] {
   return [
+    c.subtle("Ask anything · @path attaches a file · /settings sets up the agent · /help"),
     c.subtle(
-      `Ask anything · @path attaches a file · /settings agent setup · ${keyLabel("app.palette")} palette · /help`,
+      `${keyLabel("app.inspector")} shows what was sent · ${keyLabel("app.context")} edits what goes next · ${keyLabel("app.palette")} palette`,
     ),
   ];
 }
@@ -412,8 +414,8 @@ export function firstRunLines(): string[] {
 /** 论点两句:/help 的开头。 */
 export function thesisLines(): string[] {
   return [
-    c.muted("Messages, tool results and context changes are kept in one append-only log."),
-    c.muted("Requests are projected from it. Interface actions are not all saved."),
+    c.muted("Messages, tool results and edits go into one log; edits keep the original."),
+    c.muted("Each request is built from that log. Not every interface action is saved."),
   ];
 }
 

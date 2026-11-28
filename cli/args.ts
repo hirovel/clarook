@@ -676,7 +676,7 @@ Options
   --approve all|policy|ask       all (default) = never ask; policy = allow/deny rules from config, ask when no rule matches; ask = every call
   --lifecycle-error-policy continue|stop  explicit session check failures (default continue); veto always stops
   --input-error-policy stop|continue  extension input failures (default stop); cancellation always stops
-  --tool-prompts brief|explain|rules   tool description level (default explain); edit single descriptions with /toolprompts edit <tool>
+  --tool-prompts brief|explain|rules   tool description level (default explain); edit single descriptions with /set toolprompts edit <tool>
   --preset name                  apply the parameter set presets.name from config; explicit flags still win
   --memory | --no-memory         cross-session memory (memory section in AGENTS.md + remember tool); default off
   --prompt-sections role,env,instructions,memory,skills,append   which system prompt sections, in which order

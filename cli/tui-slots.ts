@@ -503,13 +503,13 @@ function slotDescription(ctx: TuiContext, slot: string, value: string): string {
   return value;
 }
 
-/** /slots:当前每个槽的实现。全部是可切换的;切换记事件。 */
+/** /inspect slots:当前每个槽的实现。全部是可切换的;切换记事件。 */
 export function slotsList(ctx: TuiContext): string {
   const rows = Object.entries(ctx.slots.state).map(
     ([k, val]) => `  ${c.text(k.padEnd(13))} ${c.text(slotDescription(ctx, k, val))}`,
   );
   return [
-    `${c.muted("Slots")}  ${c.subtle("switch with /compaction /preservation /execution /steering /approve /toolprompts; each switch is a session/slot event")}`,
+    `${c.muted("Slots")}  ${c.subtle("switch with /set <slot>; each switch is a session/slot event")}`,
     ...rows,
     `  ${c.text("termination".padEnd(13))} ${c.text(ctx.deps.slots?.termination ? "custom" : "untilIdle")}  ${c.subtle("(--max-steps N at startup)")}`,
   ].join("\n");
@@ -521,9 +521,11 @@ const done = (slot: string, value: string, when = "takes effect from the next tu
 async function compactionSlot(ctx: TuiContext, v: string): Promise<string> {
   if (!v)
     return c.subtle(
-      `compaction is ${ctx.slots.state.compaction}. Usage: /compaction ${settingDef("compaction")
+      `compaction is ${ctx.slots.state.compaction}. Usage: /set compaction ${settingDef(
+        "compaction",
+      )
         ?.values?.map((choice) => choice.label)
-        .join("|")}|./strategy.mjs (strategy) · /compaction threshold|manual|remind (trigger)`,
+        .join("|")}|./strategy.mjs (strategy) · /set compaction threshold|manual|remind (trigger)`,
     );
   if (isCompactionTrigger(v)) {
     await applySlotValue(ctx, "compactionTrigger", v);
@@ -543,7 +545,7 @@ async function compactionSlot(ctx: TuiContext, v: string): Promise<string> {
 
 async function preservationSlot(ctx: TuiContext, v: string): Promise<string> {
   const usage = c.subtle(
-    `preservation is ${ctx.slots.state.preservation}. Usage: /preservation tokens 20000 | ratio 0.3`,
+    `preservation is ${ctx.slots.state.preservation}. Usage: /set preservation tokens 20000 | ratio 0.3`,
   );
   if (!v) return usage;
   try {
@@ -560,7 +562,7 @@ async function preservationSlot(ctx: TuiContext, v: string): Promise<string> {
 async function executionSlot(ctx: TuiContext, v: string): Promise<string> {
   if (v !== "sequential" && v !== "parallel")
     return c.subtle(
-      `execution is ${ctx.slots.state.execution}. Usage: /execution sequential|parallel`,
+      `execution is ${ctx.slots.state.execution}. Usage: /set execution sequential|parallel`,
     );
   await applySlotValue(ctx, "execution", v);
   return done("execution", v);
@@ -569,7 +571,7 @@ async function executionSlot(ctx: TuiContext, v: string): Promise<string> {
 async function steeringSlot(ctx: TuiContext, v: string): Promise<string> {
   if (v !== "step" && v !== "turn")
     return c.subtle(
-      `steering is ${ctx.slots.state.steering}. Usage: /steering step|turn  (step = inject queued messages at the next step; turn = only when the model stops calling tools)`,
+      `steering is ${ctx.slots.state.steering}. Usage: /set steering step|turn  (step = inject queued messages at the next step; turn = only when the model stops calling tools)`,
     );
   await applySlotValue(ctx, "steering", v);
   return done("steering", v);
@@ -583,7 +585,7 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
     [
       `${c.muted("approve")} ${c.text(a.mode)}${a.mode === "policy" ? `  ${c.subtle(describeApproval(a.cfg))}` : ""}`,
       c.subtle(
-        "Usage: /approve all|ask|policy · /approve allow <rule> · /approve deny <rule> · /approve forget <rule> · /approve outside ask|allow|deny",
+        "Usage: /set approve all|ask|policy · /set approve allow <rule> · /set approve deny <rule> · /set approve forget <rule> · /set approve outside ask|allow|deny",
       ),
       c.subtle(
         "rule = tool or tool:pattern; bash patterns match the command (bash:git *), path tools match the path (edit:src/**)",
@@ -599,7 +601,7 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
     return apply(sub);
   }
   if (sub === "allow" || sub === "deny") {
-    if (!rule) return c.danger(`Usage: /approve ${sub} <rule>`);
+    if (!rule) return c.danger(`Usage: /set approve ${sub} <rule>`);
     const list = a.cfg[sub] ?? [];
     a.cfg[sub] = list;
     if (!list.includes(rule)) list.push(rule);
@@ -607,7 +609,7 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
     return apply(`${sub} ${rule}`);
   }
   if (sub === "forget") {
-    if (!rule) return c.danger("Usage: /approve forget <rule>");
+    if (!rule) return c.danger("Usage: /set approve forget <rule>");
     a.cfg.allow = (a.cfg.allow ?? []).filter((r) => r !== rule);
     a.cfg.deny = (a.cfg.deny ?? []).filter((r) => r !== rule);
     a.alwaysAllow.delete(rule);
@@ -616,7 +618,7 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
   }
   if (sub === "outside") {
     if (rule !== "ask" && rule !== "allow" && rule !== "deny")
-      return c.danger("Usage: /approve outside ask|allow|deny");
+      return c.danger("Usage: /set approve outside ask|allow|deny");
     a.cfg.outsideCwd = rule;
     a.mode = "policy";
     return apply(`outside cwd ${rule}`);
@@ -701,7 +703,9 @@ function toolPromptsSlot(ctx: TuiContext, v: string): string {
 
     return done("toolPrompts", "saved", `toolPrompts written to ${DEFAULT_CONFIG_PATH}`);
   }
-  return c.danger("Usage: /toolprompts brief|explain|rules | edit <tool> | reset <tool> | save");
+  return c.danger(
+    "Usage: /set toolprompts brief|explain|rules | edit <tool> | reset <tool> | save",
+  );
 }
 
 /** 一个槽命令:返回要打到屏幕上的文本。运行中拒绝切换。 */

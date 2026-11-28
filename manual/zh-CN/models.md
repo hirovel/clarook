@@ -38,7 +38,7 @@ Responses 适配器提供可选的 `provider.compact(input, options)` 和 `compa
 - 运行中自真实请求起最多保 1 小时，空闲时最多 30 分钟；定时器来得太晚、已不可能命中缓存时放弃；你编辑或压缩上下文、切换路线或换模型后立即停止。新的请求会重新开始计时。
 - 由虚拟模型路由出去的请求、使用供应商侧上下文窗口的请求，以及 Anthropic 预算式思考的请求不刷新，因为重发它们命中不了同一个缓存条目。
 
-刷新成功后正文里会多一行 `cache warmed` 和它的费用，用量计入会话总账，但不会进入模型上下文。`/context` 显示下一次决定，没有安排时说明原因。扩展可以用 `onCacheWarmingDecision({ warmCost, missCost, continuationProbability, action })` 改写每次决定，返回 `{ action: "warm" }` 或 `{ action: "stop" }`；`stop` 一直停到下一次真实请求。
+刷新成功后正文里会多一行 `cache warmed` 和它的费用，用量计入会话总账，但不会进入模型上下文。`/inspect usage` 显示下一次决定，没有安排时说明原因。扩展可以用 `onCacheWarmingDecision({ warmCost, missCost, continuationProbability, action })` 改写每次决定，返回 `{ action: "warm" }` 或 `{ action: "stop" }`；`stop` 一直停到下一次真实请求。
 
 ## 用 llama.cpp 路由器运行本地模型
 

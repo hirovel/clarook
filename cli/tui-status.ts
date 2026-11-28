@@ -253,7 +253,7 @@ export class RuntimeStatus implements Component {
         ? "Native context size unknown"
         : size.basis === "usage"
           ? `Context ~${fmtTok(used)}/${fmtTok(window)}`
-          : `Text + tools ~${fmtTok(used)} · total unmeasured`;
+          : `Text + tools ~${fmtTok(used)} (estimate)`;
     let contextMeter = "";
     if (used !== null && size.basis === "usage" && inner >= 90 && window > 0) {
       contextMeter = capacityMeter(used, window);
@@ -277,9 +277,9 @@ export class RuntimeStatus implements Component {
     const cache = usage
       ? usage.cacheReadTokens !== undefined && usage.inputTokens > 0
         ? `last cache ${Math.round((usage.cacheReadTokens / usage.inputTokens) * 100)}%`
-        : "last cache n/a"
+        : "last cache not reported"
       : ctx.req.count > 0
-        ? "last cache n/a"
+        ? "last cache not reported"
         : "";
     const style = preview?.style ?? ctx.deps.statusStyle ?? "rail";
     const widgets = preview?.widgets ?? ctx.deps.statusWidgets ?? DEFAULT_STATUS_WIDGETS;
@@ -289,8 +289,8 @@ export class RuntimeStatus implements Component {
         ? `model ${ctx.model.info.model} → ${actual.provider ? `${actual.provider}/` : ""}${actual.model}`
         : `model ${ctx.model.info.model}`,
       effort: actual
-        ? `effort ${agent.effort ?? "Auto (omitted)"} → ${actual.effort ?? "Auto (omitted)"}`
-        : `effort ${agent.effort ?? "Auto (omitted)"}`,
+        ? `effort ${agent.effort ?? "provider default"} → ${actual.effort ?? "provider default"}`
+        : `effort ${agent.effort ?? "provider default"}`,
       ...(cache && { cache }),
       ...(compaction && { compaction }),
       ...(total.requests && {
@@ -504,10 +504,11 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
   } else
     parts = [
       send,
+      `${keyLabel("app.inspector")} sent`,
+      `${keyLabel("app.context")} next`,
       ctx.agent.queued || ctx.deps.inputs?.error
         ? "/session inputs"
         : `${keyLabel("app.palette")} palette`,
-      `${keyLabel("app.inspector")} requests`,
       "/help",
     ];
   const attachments = ctx.inputReading

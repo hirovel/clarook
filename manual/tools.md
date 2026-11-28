@@ -2,6 +2,22 @@
 
 Built-in tools read, write and edit files, run commands and fetch pages: `read`, `write`, `edit`, `bash` and `fetch`. The model searches through `bash`. Three more tools are off by default and turned on in `/settings`: `searchTools` adds `grep` and `glob` (bundled ripgrep, useful where `rg` is not installed or `bash` is disabled), and `plan` adds a visible checklist. The agent continues through tool calls until the model finishes. In fullscreen mode, PgUp/PgDn pages through the transcript; Shift+PgUp/PgDn selects a request, and Enter folds or expands it when the input is empty. Esc closes a view or returns to live output before interrupting a running turn. `/session` creates, resumes, navigates and copies sessions. Type in the resume list to search all saved sessions by their original user/assistant text, display name, model, directory or path. History, API bodies and original tool output are stored locally.
 
+## Approval
+
+By default Clarook runs every tool call without asking (`approve` is `all`). Pick another mode with `/set approve`, `/settings approve` or `--approve`:
+
+- `all` (default): run every call without asking.
+- `ask`: ask before every call.
+- `policy`: rules decide, and you are asked only when they say so. The built-in rules allow `read`, `grep`, `glob`, `skill`, `tool_search`, `task` and `remember`, ask before everything else, and ask for paths outside the working directory.
+
+Under `policy`, each call is checked in this order: deny rules, then paths outside the working directory, then allow rules. A call that no rule matches asks you, unless the rules set `default` to `allow`. A rule is a tool name or `tool:pattern`. For `bash` the pattern matches the whole command (`bash:git *`), for `fetch` the URL, and for path tools the resolved path (`edit:src/**`). `*` matches any text, including spaces and `/`; `?` matches one character. MCP tools are matched as `mcp:<server>:<tool>`.
+
+During a session, `/set approve allow <rule>`, `/set approve deny <rule>` and `/set approve forget <rule>` change the rules, and `/set approve outside ask|allow|deny` sets what happens outside the working directory. Adding a rule or changing the outside setting switches the session to `policy`. To start with your own rules, put them under `approval` in the config, for example `{ "default": "ask", "allow": ["read", "bash:git *"], "deny": ["bash:rm *"], "outsideCwd": "ask" }`, and start in `policy`. Switching to `policy` during a session that started in another mode uses the built-in rules.
+
+The approval prompt offers Allow once, Allow this tool for this session, Deny and tell the model why, and Deny. A denial reaches the model as a tool error. `once` and `rpc` have no one to ask, so a call that would ask is denied.
+
+## Tool calls in detail
+
 Built-in `edit` accepts `path` and a nonempty `edits` array. Each item has `oldText`, `newText` and optional `replaceAll`. Every item searches the same original file; matching, ambiguity or overlap errors leave the whole group unwritten. Each item requires a unique match unless it explicitly sets `replaceAll: true`. Valid changes are written together after all checks. Before validation, three common shapes are rearranged into the `edits` array: `edits` sent as a JSON string, a single edit object in place of the array, and one replacement given at the top level (`oldText`, `newText`, optional `replaceAll`). Other shapes are rejected. The session keeps the arguments as the model sent them. Tool previews show each requested replacement and its range; historical parameters remain readable.
 
 Each built-in `bash` call starts in its configured working directory. `cd` affects only that call; use `cd path && command` to run elsewhere. Shell directory changes do not carry over to later calls. While `bash` or `powershell` runs, the TUI shows the last five lines of its output under the call, refreshed at most every 100 ms, until the result arrives.

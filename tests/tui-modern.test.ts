@@ -84,7 +84,7 @@ describe("备用屏", () => {
     app.tui.renderNow(true);
     const restored = (await term.screen()).join("\n");
     expect(restored).toContain("model deepseek-flash");
-    expect(restored).toContain("effort Auto (omitted)");
+    expect(restored).toContain("effort provider default");
     expect(restored).not.toContain("Not shown:");
     expect(app.draft()).toBe("keep after resize");
     expect(JSON.stringify(log.events)).toBe(beforeResize);

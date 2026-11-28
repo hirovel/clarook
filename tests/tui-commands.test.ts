@@ -1879,17 +1879,19 @@ describe("命令的分支", () => {
     }
   });
 
-  it("没有 settings 时 /model 与 /model default 说明;/model list 供应商不支持;/mcp 无服务器;/inspect fields 无表", async () => {
+  it("没有 settings 时 /model 与 /model default 说明;/model list 供应商不支持;/mcp 与 /inspect mcp 无服务器;/inspect fields 无表", async () => {
     const { app } = bootB(scriptedB([]));
     await app.command("/model");
     await app.command("/model default");
     await app.command("/model list");
     await app.command("/mcp");
+    await app.command("/inspect mcp");
     await app.command("/inspect fields");
     const d = doc(app);
     expect(d.match(/settings interface not configured/g)?.length).toBe(2);
     expect(d).toContain("this provider cannot list models");
-    expect(d).toContain("No MCP servers");
+    // 键入的 /inspect mcp 与 /mcp 走同一份列表,不报 unknown section
+    expect(d.match(/No MCP servers/g)?.length).toBe(2);
     expect(d).toContain("this provider has no field table");
     app.stop();
   });
@@ -2220,7 +2222,7 @@ describe("槽命令的分支", () => {
     await app.command("/set preservation ratio 3");
     expect(doc(app)).toContain("ratio must be between 0 and 1");
     await app.command("/set preservation lots");
-    expect(doc(app)).toContain("Usage: /preservation tokens 20000 | ratio 0.3");
+    expect(doc(app)).toContain("Usage: /set preservation tokens 20000 | ratio 0.3");
     await app.command("/set approve");
     // 无值:审批选单,模式、规则、cwd 之外
     const menu = app.dialogLines().map(plain).join("\n");
@@ -2228,16 +2230,16 @@ describe("槽命令的分支", () => {
     expect(menu).toContain("allow a rule");
     app.dialogInput("\x1b");
     await app.command("/set approve allow");
-    expect(doc(app)).toContain("Usage: /approve allow <rule>");
+    expect(doc(app)).toContain("Usage: /set approve allow <rule>");
     await app.command("/set approve allow bash:git *");
     expect(doc(app)).toContain("approve → allow bash:git *");
     await app.command("/set approve deny bash:rm *");
     await app.command("/set approve outside allow");
     expect(doc(app)).toContain("approve → outside cwd allow");
     await app.command("/set approve outside sideways");
-    expect(doc(app)).toContain("Usage: /approve outside ask|allow|deny");
+    expect(doc(app)).toContain("Usage: /set approve outside ask|allow|deny");
     await app.command("/set approve forget");
-    expect(doc(app)).toContain("Usage: /approve forget <rule>");
+    expect(doc(app)).toContain("Usage: /set approve forget <rule>");
     await app.command("/set approve forget bash:git *");
     expect(doc(app)).toContain("approve → forget bash:git *");
     await app.command("/set approve bogus");

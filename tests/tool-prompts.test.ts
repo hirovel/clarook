@@ -139,7 +139,7 @@ describe("/toolprompts", () => {
     expect(text()).toContain("no tool named nope");
     await app.command("/set toolprompts loud");
     doc = text();
-    expect(doc).toContain("Usage: /toolprompts brief|explain|rules");
+    expect(doc).toContain("Usage: /set toolprompts brief|explain|rules");
     await app.command("/inspect tools");
     expect(text()).toContain("level brief");
     app.stop();
