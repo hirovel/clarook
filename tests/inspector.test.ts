@@ -235,7 +235,8 @@ describe("请求检视器", () => {
     expect(doc).toContain("2 requests");
     expect(doc).toContain("#1");
     expect(doc).toContain("2 msgs");
-    expect(doc).toContain("→ 1.2k (cache 800)  +30");
+    expect(doc).toContain("→ 1.2k  +30");
+    expect(doc).toContain("first request · cache 67%");
     expect(doc).toContain("tool");
     expect(doc).toContain("#2");
     expect(doc).toContain("4 msgs");
@@ -243,7 +244,7 @@ describe("请求检视器", () => {
     expect(doc).toContain("› #2"); // 打开时选中最新一条
     const narrow = text(60);
     expect(insp.render(60)).toHaveLength(30);
-    expect(narrow).toContain("cache 800");
+    expect(narrow).toContain("cache 67%");
     expect(narrow).toContain("+30");
     expect(narrow).toContain("tool");
     insp.handleInput("\x1b[H");
@@ -1237,6 +1238,7 @@ describe("请求检视器", () => {
     });
     recorded.showRequest(2, 3);
     const compared = recorded.render(100).map(stripAnsi).join("\n");
+    expect(compared).toContain("prefix kept · cache not reported");
     expect(compared).toContain("Tool definitions: unchanged");
     expect(compared).toContain("Same message text prefix");
     expect(compared).toContain("Added since previous input");
@@ -1270,6 +1272,7 @@ describe("请求检视器", () => {
     });
     recorded.showRequest(3, 3);
     const edited = recorded.render(100).map(stripAnsi).join("\n");
+    expect(edited).toContain("prefix changed at message 2 (context edit)");
     expect(edited).toContain("Changed tail from here");
     expect(edited).not.toContain("Added since previous input");
     expect(edited).toContain("context/edit");

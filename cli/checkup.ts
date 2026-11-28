@@ -8,7 +8,7 @@ import type { UsageTotals } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
 import { composeContext, type Message, requestMessages } from "../src/messages.js";
 import { predictedCache } from "./cards.js";
-import { unchangedTextPrefix } from "./input-comparison.js";
+import { prefixBreaks, unchangedTextPrefix } from "./input-comparison.js";
 import { collectCompactions } from "./inspector-compactions.js";
 import { fmtMs, fmtTok } from "./inspector-format.js";
 import { collectRequests, requestUsage } from "./inspector-requests.js";
@@ -174,9 +174,7 @@ export function analyze(events: readonly AgentEvent[], recording?: ResponseCover
       predicted: lastSent ? predictedCache(lastSent, messages, keep) : 0,
       keep,
       prevLen: lastSent?.length ?? 0,
-      changedBefore: rec.before.some(
-        (e) => e.type === "context/edit" || e.type === "context/drop" || e.type === "compaction",
-      ),
+      changedBefore: prefixBreaks(rec.before).length > 0,
       latencyMs: rec.response?.latencyMs,
       retries: rec.retries.length,
       stop: rec.response?.stopReason,

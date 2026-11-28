@@ -5,7 +5,13 @@ import { toolDefinitionTokens } from "../src/context.js";
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
 import { history } from "../src/history.js";
 import { imageBytes } from "../src/images.js";
-import { compactionState, editState, isProjected, type Message } from "../src/messages.js";
+import {
+  compactionState,
+  editState,
+  isProjected,
+  type Message,
+  requestMessages,
+} from "../src/messages.js";
 import {
   type PreparedInput,
   type Provider,
@@ -19,7 +25,7 @@ import { type SystemPrompt, systemParts, systemText } from "../src/system-prompt
 import { contentText } from "../src/tool-result.js";
 import { compactionDecisionText } from "./cards.js";
 import { renderExtEvent } from "./ext-events.js";
-import { unchangedTextPrefix } from "./input-comparison.js";
+import { prefixBreaks, unchangedTextPrefix } from "./input-comparison.js";
 import {
   cacheUsageLines,
   clock,
@@ -233,15 +239,78 @@ export const SECTIONS = [
 ] as const;
 export type Section = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
+// ---------- 前缀与缓存 ----------
+
+/** 与 checkup 判据 A 同一基线:摘要请求不更新"上一次发出的消息"。records 是会话全部请求。 */
+export function previousConversation(
+  records: readonly RequestRecord[],
+  position: number,
+): RequestRecord | undefined {
+  for (let i = position - 1; i >= 0; i--) {
+    const rec = records[i] as RequestRecord;
+    if (isConversationRequest(rec.request)) return rec;
+  }
+  return undefined;
+}
+
+export type PrefixState =
+  | { kind: "first" }
+  | { kind: "kept" }
+  | { kind: "changed"; at: number; breaks: string[] };
+
+/**
+ * 日志投影比较,不读实录文件。只比消息可读正文,工具定义与回传状态在发送页另列;
+ * 打断原因收集基线之后到本请求的全部 before,中间隔着摘要请求时也不漏。
+ */
+export function requestPrefix(
+  events: readonly AgentEvent[],
+  records: readonly RequestRecord[],
+  position: number,
+  /** 相邻请求互为基线;调用方可传入带记忆的投影,避免同一请求重投两次。 */
+  messagesAt: (index: number) => readonly Message[] = (index) => requestMessages(events, index),
+): PrefixState {
+  const rec = records[position];
+  const prior = previousConversation(records, position);
+  if (!rec || !prior) return { kind: "first" };
+  const before = messagesAt(prior.index);
+  const keep = unchangedTextPrefix(before, messagesAt(rec.index));
+  if (keep === before.length) return { kind: "kept" };
+  return {
+    kind: "changed",
+    at: keep + 1,
+    breaks: prefixBreaks(records.slice(prior.n, position + 1).flatMap((r) => r.before)),
+  };
+}
+
+/** 列表与详情标题共用的一段:前缀状态加供应商报告的缓存命中;缺失写 not reported,不当作 0%。 */
+export function prefixCacheLabel(state: PrefixState, rec: RequestRecord): string {
+  const prefix =
+    state.kind === "first"
+      ? "first request"
+      : state.kind === "kept"
+        ? "prefix kept"
+        : `prefix changed at message ${state.at}${state.breaks.length ? ` (${state.breaks.join(", ")})` : ""}`;
+  const u = requestUsage(rec);
+  const hit = u?.cacheReadTokens;
+  const cache =
+    hit === undefined || !u
+      ? "cache not reported"
+      : Number.isFinite(hit) && hit >= 0 && u.inputTokens > 0 && hit <= u.inputTokens
+        ? `cache ${pctOf(hit, u.inputTokens)}`
+        : "cache unavailable";
+  return `${prefix} · ${cache}`;
+}
+
 // ---------- 请求列表 ----------
 
-function listParts(rec: RequestRecord): { head: string; tail: string } {
+/** compare 是前缀与缓存段,放在行尾,窄屏不挤掉错误与停止原因;给出时缓存改由它以比例显示,不再在实测里重复 token 数。 */
+function listParts(rec: RequestRecord, compare?: string): { head: string; tail: string } {
   const head = `#${rec.n}`.padEnd(4);
   const model = `${rec.request.selectedModel ? `${rec.request.selectedModel} → ` : ""}${rec.request.provider ? `${rec.request.provider}/` : ""}${rec.request.model}`;
   const sent = `${rec.request.messages} msgs  ${rec.request.estimatedTokens === null ? "native context size unknown" : `≈${fmtTok(rec.request.estimatedTokens)}`}`;
   const u = requestUsage(rec);
   const measured = u
-    ? `→ ${fmtTok(u.inputTokens)}${u.cacheReadTokens !== undefined ? ` (cache ${fmtTok(u.cacheReadTokens)})` : ""}  +${fmtTok(u.outputTokens)}`
+    ? `→ ${fmtTok(u.inputTokens)}${!compare && u.cacheReadTokens !== undefined ? ` (cache ${fmtTok(u.cacheReadTokens)})` : ""}  +${fmtTok(u.outputTokens)}`
     : "→ no usage";
   let tail: string;
   if (rec.error) {
@@ -269,19 +338,19 @@ function listParts(rec: RequestRecord): { head: string; tail: string } {
           : "";
   return {
     head: `${head} ${clock(rec.request.at)}  ${model}  ${kind}${sent}`,
-    tail: `${tail}${retry}`,
+    tail: `${tail}${retry}${compare ? `  ${compare}` : ""}`,
   };
 }
 
-export function listRow(rec: RequestRecord, selected: boolean): string {
-  const { head, tail } = listParts(rec);
+export function listRow(rec: RequestRecord, selected: boolean, compare?: string): string {
+  const { head, tail } = listParts(rec, compare);
   const body = `${head}  ${tail}`;
   return `${selected ? selectedText(G.cursor) : " "} ${selected ? selectedText(body) : c.muted(body)}`;
 }
 
 /** 窄屏的第二行专门留给结果,避免缓存、输出和停止原因被右侧截断。 */
-export function narrowListRows(rec: RequestRecord, selected: boolean): string[] {
-  const { head, tail } = listParts(rec);
+export function narrowListRows(rec: RequestRecord, selected: boolean, compare?: string): string[] {
+  const { head, tail } = listParts(rec, compare);
   const tone = selected ? selectedText : c.muted;
   return [`${selected ? selectedText(G.cursor) : " "} ${tone(head)}`, `  ${tone(tail)}`];
 }
@@ -293,7 +362,7 @@ export function exchangeLines(
   events: readonly AgentEvent[],
   rec: RequestRecord,
   messages: Message[],
-  previous: Message[] | undefined,
+  previous: { n: number; messages: Message[] } | undefined,
   recording: RequestRecording | undefined,
 ): string[] {
   const next = events.findIndex((e, i) => i > rec.index && e.type === "request");
@@ -301,13 +370,13 @@ export function exchangeLines(
   const unknown =
     rec.results.filter((e) => e.outcome === "unknown").length +
     after.filter((e) => e.type === "tool/unresolved").length;
-  const keep = unchangedTextPrefix(previous, messages);
+  const keep = unchangedTextPrefix(previous?.messages, messages);
   return [
     c.bold(c.text("Round trip")),
     c.text(`Input: ${messages.length} messages from the log · ${rec.request.tools.length} tools`),
     c.muted(
       previous
-        ? `vs #${rec.n - 1}: ${keep}/${previous.length} previous message texts kept as prefix · ${messages.length - keep} following messages`
+        ? `vs #${previous.n}: ${keep}/${previous.messages.length} previous message texts kept as prefix · ${messages.length - keep} following messages`
         : "First request: no earlier input to compare",
     ),
     c.text(

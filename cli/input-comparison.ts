@@ -248,8 +248,62 @@ export function textDifferenceLabel(difference: TextDifference): string {
   return `${difference.sameChars} of ${difference.oldChars} chars unchanged before first difference${difference.section ? ` · ${difference.section.name} char ${difference.section.char}` : difference.block !== undefined ? ` · block ${difference.block + 1}` : ""}`;
 }
 
-/** 所有阅读入口共用范围说明,实际 usage 始终由调用方另行展示。 */
-export function inputComparisonLines(comparison: InputComparison): string[] {
+/** 预期会打断前缀的上下文操作;checkup 判据 A 与检视器的前缀标注共用这张表。 */
+const PREFIX_BREAKS: Partial<Record<AgentEvent["type"], string>> = {
+  "context/edit": "context edit",
+  "context/drop": "context drop",
+  compaction: "compaction",
+};
+
+/** 一段事件里出现过的前缀打断操作,按首次出现排序去重;空数组表示没有。 */
+export function prefixBreaks(events: readonly AgentEvent[]): string[] {
+  return [...new Set(events.flatMap((e) => PREFIX_BREAKS[e.type] ?? []))];
+}
+
+/** 一行概括消息、系统提示词、工具与模型的变化;未知写作 not compared,不并入 unchanged。 */
+function comparisonSummary(
+  comparison: InputComparison,
+  previous: { n: number; messages: number },
+  messages: number,
+): string {
+  const { text, document, tools, model } = comparison;
+  const added = messages - previous.messages;
+  const parts = [
+    text.sameMessages === previous.messages
+      ? added > 0
+        ? `${added} message${added === 1 ? "" : "s"} added, earlier text kept as prefix`
+        : "message text unchanged"
+      : `prefix changed at message ${text.sameMessages + 1} (${text.sameMessages} of ${previous.messages} kept)`,
+    ...(document.status === "changed" ? ["system prompt changed"] : []),
+    tools === "same"
+      ? "tools unchanged"
+      : tools === "changed"
+        ? "tools changed"
+        : "tools not compared",
+    ...(model === "changed" ? ["model changed"] : []),
+  ];
+  return `Since request #${previous.n}: ${parts.join(" · ")}`;
+}
+
+/** 请求详情的对照块:首个请求只说明没有可比对象,之后先给一行概括再列细项。 */
+export function requestComparisonLines(
+  before: (InputSnapshot & { n: number }) | undefined,
+  after: InputSnapshot,
+): string[] {
+  if (!before) return ["No earlier request to compare with"];
+  const comparison = compareInputs(before, after);
+  return [
+    comparisonSummary(
+      comparison,
+      { n: before.n, messages: before.messages.length },
+      after.messages.length,
+    ),
+    ...inputComparisonLines(comparison),
+  ];
+}
+
+/** 逐项范围说明,实际 usage 始终由调用方另行展示。 */
+function inputComparisonLines(comparison: InputComparison): string[] {
   const { text, document, tools, model, providerState, wire } = comparison;
   return [
     `Document: ${document.status === "unknown" ? "unknown" : document.status === "same" ? "unchanged" : `${document.sections.join(", ") || "structure"} changed`}`,

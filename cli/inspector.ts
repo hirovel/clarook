@@ -16,7 +16,7 @@ import { systemAt, systemText } from "../src/system-prompt.js";
 import { modelToolDefinitions, toolDefinitionsForRequest } from "../src/tool-definitions.js";
 import { contentBlocks } from "../src/tool-result.js";
 import { BodyBrowser } from "./body-browser.js";
-import { compareInputs, inputComparisonLines, requestSnapshot } from "./input-comparison.js";
+import { requestComparisonLines, requestSnapshot } from "./input-comparison.js";
 import {
   inputBlocks,
   nativeInputBlock,
@@ -60,7 +60,11 @@ import {
   exchangeLines,
   listRow,
   narrowListRows,
+  type PrefixState,
+  prefixCacheLabel,
+  previousConversation,
   type RequestRecord,
+  requestPrefix,
   requestUsage,
   SECTIONS,
   type Section,
@@ -180,6 +184,16 @@ export class RequestInspector implements Component {
     | undefined;
   private wbCache:
     | { events: readonly AgentEvent[]; len: number; key: string; wb: Workbench }
+    | undefined;
+  /** 每个请求的前缀状态,按 request 事件下标缓存。只追加的日志里已发请求的输入不再变化;缓存命中随用量到达而变,每次现取。 */
+  private prefixCache:
+    | {
+        events: readonly AgentEvent[];
+        len: number;
+        states: Map<number, PrefixState>;
+        /** 投影记忆只服务相邻行互为基线,超过一屏的量就清空,不常驻上千份消息数组。 */
+        messages: Map<number, readonly Message[]>;
+      }
     | undefined;
   /** 已按宽度换行的分区内容缓存;键含会话与事件数,日志一变自然失效。生产级会话动辄上千事件,不能每个按键都重算。 */
   private lineCache = new Map<string, string[]>();
@@ -365,6 +379,29 @@ export class RequestInspector implements Component {
     return this.recCache.recs;
   }
 
+  /** 前缀与缓存段;只在行可见时才算,列表滚动到哪算到哪。 */
+  private prefixLabel(rec: RequestRecord): string {
+    const events = this.events();
+    if (this.prefixCache?.events !== events || this.prefixCache.len > events.length)
+      this.prefixCache = { events, len: events.length, states: new Map(), messages: new Map() };
+    const cache = this.prefixCache;
+    cache.len = events.length;
+    let state = cache.states.get(rec.index);
+    if (!state) {
+      state = requestPrefix(events, this.records(), rec.n - 1, (index) => {
+        let messages = cache.messages.get(index);
+        if (!messages) {
+          if (cache.messages.size >= 256) cache.messages.clear();
+          messages = requestMessages(events, index);
+          cache.messages.set(index, messages);
+        }
+        return messages;
+      });
+      cache.states.set(rec.index, state);
+    }
+    return prefixCacheLabel(state, rec);
+  }
+
   compactions(): CompactionRecord[] {
     return collectCompactions(this.events());
   }
@@ -428,7 +465,7 @@ export class RequestInspector implements Component {
         : this.sessions()[this.sessionIndex]?.recordingFor?.(rec.index, "received");
     this.bodyEvidence =
       this.section === 3 ? "reconstructed from events" : "response and tool evidence";
-    const prior = this.records()[rec.n - 2];
+    const prior = previousConversation(this.records(), rec.n - 1);
     const previous = prior && this.section === 3 ? requestMessages(events, prior.index) : undefined;
     if (this.section === 3) {
       const reader = this.sessions()[this.sessionIndex]?.recordingFor;
@@ -441,11 +478,14 @@ export class RequestInspector implements Component {
               body: recording.bodies[recording.bodies.length - 1] as string,
             }
           : undefined;
-      const comparison = compareInputs(
-        prior ? requestSnapshot(events, prior.index, undefined, captured(priorWire)) : undefined,
+      const comparison = requestComparisonLines(
+        prior && {
+          ...requestSnapshot(events, prior.index, undefined, captured(priorWire)),
+          n: prior.n,
+        },
         requestSnapshot(events, rec.index, undefined, captured(wire)),
       );
-      this.bodyEvidence += `\n${inputComparisonLines(comparison).join("\n")}`;
+      this.bodyEvidence += `\n${comparison.join("\n")}`;
     }
     const blocks =
       this.section === 3
@@ -905,12 +945,18 @@ export class RequestInspector implements Component {
     const messages = input.messages;
     const defs = toolDefinitionsForRequest(events, rec.index);
     const missing = rec.request.tools.filter((name) => !defs?.some((d) => d.name === name));
-    const previous = this.records()[rec.n - 2];
+    const previous = previousConversation(this.records(), rec.n - 1);
     const prior = previous ? requestMessages(events, previous.index) : undefined;
     switch (section) {
       case 1:
         return [
-          ...exchangeLines(events, rec, messages, prior, recording),
+          ...exchangeLines(
+            events,
+            rec,
+            messages,
+            previous && prior && { n: previous.n, messages: prior },
+            recording,
+          ),
           "",
           ...summaryLines(rec, messages),
         ];
@@ -1035,8 +1081,8 @@ export class RequestInspector implements Component {
       const title = `${c.bold(c.text("Requests"))}  ${c.muted(`${recs.length} requests`)}  ${c.subtle(narrow ? "two lines per request" : "one line per API request · Tab: events · compactions · context")}`;
       const columns = c.subtle(
         narrow
-          ? "  #    time      model · sent / result · cache · stop"
-          : "  #    time      model  sent (msgs · est. tok)  → measured (cache)  +out  latency  stop",
+          ? "  #    time      model · sent / result · stop · prefix · cache"
+          : "  #    time      model  sent (msgs · est. tok)  → measured  +out  latency  stop  prefix · cache",
       );
       const head = withSession([pad(title), pad(columns), pad(rule)]);
       const foot = [
@@ -1056,8 +1102,8 @@ export class RequestInspector implements Component {
           .slice(start, start + pageItems)
           .flatMap((r, i) =>
             (narrow
-              ? narrowListRows(r, start + i === this.selected)
-              : [listRow(r, start + i === this.selected)]
+              ? narrowListRows(r, start + i === this.selected, this.prefixLabel(r))
+              : [listRow(r, start + i === this.selected, this.prefixLabel(r))]
             ).map(pad),
           );
       }
@@ -1307,13 +1353,7 @@ export class RequestInspector implements Component {
       // 至少保留一个列表行、一个预览行和分隔线;短窗口先省略可在请求详情阅读的统计。
       const headLimit = Math.max(1, rows - hints.length - 3);
       const head = [
-        pad(
-          c.bold(
-            c.text(
-              main ? "Context · Current projection candidate" : "Context · Sub-session candidate",
-            ),
-          ),
-        ),
+        pad(c.bold(c.text(main ? "Context · Next request" : "Context · Sub-session"))),
         ...(reason
           ? [
               pad(
@@ -1328,18 +1368,22 @@ export class RequestInspector implements Component {
         ...(hasImages
           ? [pad(c.notice("Image tokens unknown before next request · text only"))]
           : []),
-        pad(c.muted(`Projected input estimate: ${size}`)),
-        pad(c.subtle("Draft excluded; sending may compact or append context")),
+        pad(
+          c.muted(
+            `${native ? size : `${size} (estimate)`} · your draft is not included; sending may compact or add context`,
+          ),
+        ),
         ...changes.map((line) => pad(c.notice(line))),
         pad(
           c.subtle(
             main
-              ? "Known text + current tools; total unmeasured"
-              : "Message text only; current tool definitions unavailable",
+              ? "Counts text and current tools, not images, opaque blocks or provider framing"
+              : "Counts message text only, not tool definitions, images, opaque blocks or provider framing",
           ),
         ),
-        pad(c.subtle("Images, opaque blocks and provider framing are not estimated")),
-        pad(c.subtle("⋯ Log records are grouped separately; not extra input")),
+        ...(wb.rows.some((r) => r.kind === "records")
+          ? [pad(c.subtle("⋯ rows are log records, not part of the input"))]
+          : []),
         ...(sessionLine ? [pad(sessionLine)] : []),
       ].slice(0, headLimit);
       const last = this.records().at(-1);
@@ -1605,7 +1649,7 @@ export class RequestInspector implements Component {
       return this.render(width);
     }
     const tabs = this.tabs(SECTIONS, this.section, inner);
-    const title = `${c.bold(c.text(`Request #${rec.n}`))}  ${c.text(rec.request.model)}  ${c.subtle(clock(rec.request.at))}  ${c.subtle(`(${this.selected + 1}/${recs.length})`)}`;
+    const title = `${c.bold(c.text(`Request #${rec.n}`))}  ${c.text(rec.request.model)}  ${c.subtle(clock(rec.request.at))}  ${c.subtle(`(${this.selected + 1}/${recs.length})`)}  ${c.muted(this.prefixLabel(rec))}`;
     const head = [pad(title), focusLine, pad(tabs), pad(rule)];
     if ((this.section === 3 || this.section === 6) && this.prepareBodies(rec)) {
       const body = this.bodies.render(inner);

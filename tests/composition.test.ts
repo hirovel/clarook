@@ -1032,7 +1032,7 @@ describe("检视器组装视图", () => {
     insp.handleInput("\t");
     expect(insp.currentMode).toBe("composition");
     const screen = insp.render(120).map(plain).join("\n");
-    expect(screen).toContain("Context · Current projection");
+    expect(screen).toContain("Context · Next request");
     // 前两行是系统提示词与工具定义;摘要行带 ≈,它下面折一行被覆盖的消息
     expect(screen).toMatch(/system\s+Custom/);
     expect(screen).toMatch(/tools\s+0 definitions/);
