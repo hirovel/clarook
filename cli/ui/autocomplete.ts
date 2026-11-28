@@ -2,7 +2,7 @@
 // 这里的提供者管两类:行首的斜线命令(名字与参数),以及文件路径(逐级读目录)。
 import { readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { fuzzyFilter } from "./fuzzy.js";
 
 export interface AutocompleteItem {
@@ -136,7 +136,8 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
     const quoted = prefix.startsWith('"');
     const raw = quoted ? prefix.slice(1) : prefix;
     const expanded = raw.startsWith("~") ? expandHome(raw) : raw;
-    const absolute = raw.startsWith("~") || expanded.startsWith("/");
+    // 绝对路径按平台判断:Windows 的 C:\ 与 \\server 也不拼到基准目录下。
+    const absolute = raw.startsWith("~") || isAbsolute(expanded);
     const whole = raw === "" || raw === "~" || raw.endsWith("/");
     const directory = whole ? expanded : dirname(expanded);
     const wanted = whole ? "" : basename(expanded).toLowerCase();

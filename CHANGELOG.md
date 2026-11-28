@@ -273,6 +273,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- On Windows, installing npm packages and git packages with dependencies no longer fails with `ENOENT`: `npm` is started through the shell there. Path completion now recognizes Windows absolute paths such as `C:\\dir`.
 - A new session's directory message no longer says that earlier directory descriptions are historical and saved instructions are unchanged; those two sentences now appear only after the session moves to another directory.
 - A failed `clarook once --json` run now reports `steps`, `requests`, `toolCalls`, `retries` and `usage` for the requests that completed before the failure, instead of only `ok`, `error` and the session file.
 - Enter on a Tab completion menu for an absolute path (`look at /tmp/fi`) or a command argument path (`/open /tm`) accepts the completion instead of also sending the message. Enter after completing a command name, such as `/ses` to `/session`, still runs it.

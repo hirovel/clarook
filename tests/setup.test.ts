@@ -22,6 +22,7 @@ import { bootstrap } from "../cli/bootstrap.js";
 import type { ExtensionCommandContext } from "../cli/extensions.js";
 import { loadMcpServers, resolveToolExposure } from "../cli/mcp/config.js";
 import { McpServerRegistry } from "../cli/mcp/registry.js";
+import { projectTrustKey } from "../cli/project-trust.js";
 import * as registry from "../cli/registry.js";
 import { SessionInputs } from "../cli/session-inputs.js";
 import { readRequestRecording } from "../cli/session-records.js";
@@ -524,7 +525,7 @@ describe("setup data and persistence", () => {
       expect(existsSync(packageMarker)).toBe(true);
       expect(savedSystem(host.file())).toBe("Project system v1.");
       const approved = JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8"));
-      expect(approved.projectExtensionTrust).toEqual({ [fs.realpathSync(dir)]: true });
+      expect(approved.projectExtensionTrust).toEqual({ [projectTrustKey(dir)]: true });
       const persisted = restoreSessionSetup(EventLog.load(host.file()).events, {}).setup;
       expect(persisted.values.extensions).toEqual([]);
       await host.close();
@@ -584,7 +585,7 @@ describe("setup data and persistence", () => {
       expect(directoryAt(EventLog.load(original).events)?.cwd).toBe(dir);
       expect(existsSync(otherMarker)).toBe(false);
       expect(JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).projectExtensionTrust).toEqual({
-        [fs.realpathSync(dir)]: true,
+        [projectTrustKey(dir)]: true,
       });
 
       const mcpCommand = join(dir, "never-start-mcp.mjs");
@@ -2261,13 +2262,7 @@ describe("setup data and persistence", () => {
     try {
       const result = await promisify(execFile)(
         process.execPath,
-        [
-          "--import",
-          resolve("node_modules/tsx/dist/loader.mjs"),
-          resolve("tests/helpers/reload-host.mjs"),
-          "success",
-          dir,
-        ],
+        ["--import", "tsx", resolve("tests/helpers/reload-host.mjs"), "success", dir],
         {
           timeout: 15000,
           env: {
@@ -2306,13 +2301,7 @@ describe("setup data and persistence", () => {
     try {
       const result = await promisify(execFile)(
         process.execPath,
-        [
-          "--import",
-          resolve("node_modules/tsx/dist/loader.mjs"),
-          resolve("tests/helpers/reload-host.mjs"),
-          "failure",
-          dir,
-        ],
+        ["--import", "tsx", resolve("tests/helpers/reload-host.mjs"), "failure", dir],
         {
           timeout: 15000,
           env: {
@@ -2379,13 +2368,7 @@ describe("setup data and persistence", () => {
       try {
         const result = await promisify(execFile)(
           process.execPath,
-          [
-            "--import",
-            resolve("node_modules/tsx/dist/loader.mjs"),
-            resolve("tests/helpers/resources-host.mjs"),
-            mode,
-            dir,
-          ],
+          ["--import", "tsx", resolve("tests/helpers/resources-host.mjs"), mode, dir],
           {
             timeout: 15000,
             env: {

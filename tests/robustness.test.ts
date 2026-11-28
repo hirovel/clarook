@@ -328,7 +328,10 @@ describe("bash 工具的边界", () => {
     );
     // 被信号终止没有退出码:按 shell 惯例报 128 + 信号号。
     const killed = await tool.execute({ command: "kill -TERM $$" }, ctx);
-    expect(contentText(killed.content)).toContain("command exited with code 143 (SIGTERM)");
+    // Windows 没有 POSIX 信号:Git Bash 被 kill 后只留退出码(实测 3840,即 15<<8),Node 拿不到信号名。
+    if (process.platform !== "win32")
+      expect(contentText(killed.content)).toContain("command exited with code 143 (SIGTERM)");
+    else expect(contentText(killed.content)).toMatch(/command exited with code [1-9]/);
   }, 15000);
 
   it("超过旧 10 MiB 上限仍跑完;模型只见尾部,Recording 保留完整原文", async () => {

@@ -1803,7 +1803,9 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
         resource: server,
         scope: "tools.read",
       });
-      expect(statSync(join(dir, "mcp-auth.json")).mode & 0o777).toBe(0o600);
+      // Windows 没有 POSIX 权限位,stat 只报 0o666/0o444,私有性由用户目录 ACL 负责。
+      if (process.platform !== "win32")
+        expect(statSync(join(dir, "mcp-auth.json")).mode & 0o777).toBe(0o600);
       expect(await call()).toEqual([{ type: "text", text: "authorized" }]);
 
       // 登录在会话外完成(凭据经存储写入):下一次运行开始时只重开等登录的那一台,它的工具进入会话;

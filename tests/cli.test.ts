@@ -19,6 +19,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { projectTrustKey } from "../cli/project-trust.js";
 import { restoreSessionSetup, withCurrentDisplay, withResumedSetup } from "../cli/session-setup.js";
 import { projectSessionsKey } from "../cli/sessions.js";
 import type { AgentEvent } from "../src/events.js";
@@ -818,7 +819,7 @@ describe("真实入口(子进程)", () => {
       expect(existsSync(marker)).toBe(false);
       expect(existsSync(wrongMarker)).toBe(false);
       expect(model.calls).toBe(0);
-      config.projectExtensionTrust[realpathSync(root)] = true;
+      config.projectExtensionTrust[projectTrustKey(root)] = true;
       writeFileSync(configFile, JSON.stringify(config));
       for (const option of ["--system-prompt", "--model"]) {
         const malformed = await run(

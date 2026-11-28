@@ -1,8 +1,8 @@
 // 包:来源与身份、清单与筛选是纯逻辑;安装、更新、移除与会话加载经真实命令和真实的 git、npm 走一遍。
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   declaredResources,
@@ -10,6 +10,7 @@ import {
   resolvePackages,
   selectResources,
 } from "../cli/packages.js";
+import { projectTrustKey } from "../cli/project-trust.js";
 import { resolveTheme, themeCatalog } from "../cli/theme.js";
 import { clarookCli } from "./helpers/cli.js";
 import { testDirectory } from "./helpers/setup.js";
@@ -19,6 +20,7 @@ const write = (path: string, text: string) => {
   writeFileSync(path, text);
 };
 
+const windows = process.platform === "win32";
 let server: http.Server | undefined;
 afterEach(async () => {
   server?.closeAllConnections();
@@ -45,7 +47,8 @@ describe("packages", () => {
     );
     expect(parsePackageSource("./tools", "/work")).toMatchObject({
       kind: "local",
-      identity: "local:/work/tools",
+      // 本地身份是平台的绝对路径:Windows 上 /work 解析到当前盘符根下。
+      identity: `local:${resolve("/work", "tools")}`,
     });
 
     const dir = testDirectory("packages-manifest-");
@@ -219,7 +222,9 @@ describe("packages", () => {
     write(join(npmPack, "prompts", "ship.md"), "Ship it: $ARGUMENTS\n");
     const tarball = join(
       dir,
-      execFileSync("npm", ["pack", "--silent", "--pack-destination", dir], {
+      // Windows 上 npm 是 .cmd 脚本,只能经 shell 启动;shell 不替参数加引号,路径自己加。
+      execFileSync("npm", ["pack", "--silent", "--pack-destination", windows ? `"${dir}"` : dir], {
+        shell: windows,
         cwd: npmPack,
         encoding: "utf8",
       }).trim(),
@@ -281,7 +286,7 @@ describe("packages", () => {
     const stored = JSON.parse(readFileSync(config, "utf8")) as Record<string, unknown>;
     writeFileSync(
       config,
-      JSON.stringify({ ...stored, projectExtensionTrust: { [realpathSync(work)]: true } }),
+      JSON.stringify({ ...stored, projectExtensionTrust: { [projectTrustKey(work)]: true } }),
     );
     const trustedBody = await once("/team first");
     expect(trustedBody).toContain("Team rule: first");

@@ -98,8 +98,15 @@ export function packageRoot(source: PackageSource, home = clarookHome()): string
 }
 
 const run = (command: string, args: readonly string[], cwd: string): string => {
+  // Windows 上 npm 是 .cmd 脚本,只能经 cmd.exe 启动。cmd 不替参数加引号,这里逐个加;
+  // 引号里 cmd 仍会展开 %,无法转义 ",结尾的 \ 会吃掉收尾引号;这几种参数直接拒绝。
+  const viaShell = process.platform === "win32" && command === "npm";
+  const unsafe = viaShell ? args.find((arg) => /["%]|\\$/.test(arg)) : undefined;
+  if (unsafe !== undefined)
+    throw new Error(`${command} argument not supported on Windows: ${unsafe}`);
   try {
-    return execFileSync(command, args, {
+    return execFileSync(command, viaShell ? args.map((arg) => `"${arg}"`) : args, {
+      shell: viaShell,
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],

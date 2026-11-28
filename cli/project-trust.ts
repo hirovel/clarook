@@ -6,7 +6,8 @@ import { loadConfig, type Preset, updateConfig } from "../src/config.js";
 import { errorMessage as message } from "../src/providers/errors.js";
 import type { ExtensionCandidate } from "./extension-discovery.js";
 
-const canonicalKey = (path: string): string => {
+/** 许可表里目录的键:真实路径;Windows 路径不分大小写,统一小写。 */
+export const projectTrustKey = (path: string): string => {
   const real = realpathSync(path);
   return process.platform === "win32" ? real.toLowerCase() : real;
 };
@@ -48,7 +49,7 @@ export function projectFiles(cwd: string): string[] {
 
 /** 目录是否已被记住;不看目录里有什么。 */
 export function projectDirectoryTrusted(cwd: string): boolean {
-  return loadConfig().config.projectExtensionTrust?.[canonicalKey(cwd)] === true;
+  return loadConfig().config.projectExtensionTrust?.[projectTrustKey(cwd)] === true;
 }
 
 export function projectExtensionReview(
@@ -61,7 +62,7 @@ export function projectExtensionReview(
     .filter((candidate) => candidate.source === "project")
     .map(({ path }) => path);
   if (paths.length === 0 && packages.length === 0 && files.length === 0) return undefined;
-  return { cwd, root: canonicalKey(cwd), paths, packages: [...packages], files: [...files] };
+  return { cwd, root: projectTrustKey(cwd), paths, packages: [...packages], files: [...files] };
 }
 
 export function projectExtensionsTrusted(review: ProjectExtensionReview): boolean {
@@ -70,7 +71,7 @@ export function projectExtensionsTrusted(review: ProjectExtensionReview): boolea
 }
 
 function assertReviewRoot(review: ProjectExtensionReview): void {
-  if (canonicalKey(review.cwd) !== review.root)
+  if (projectTrustKey(review.cwd) !== review.root)
     throw new Error(
       "Project directory changed during review; inspect it again before loading extensions.",
     );

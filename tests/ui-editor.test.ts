@@ -216,7 +216,8 @@ it("completes commands and paths like the reference library", async () => {
       own.handleInput("\r");
       await settle();
       expect(submitted.own).toEqual([]);
-      expect(own.getText()).toBe(`${typed.slice(0, -2)}alpha.ts`);
+      // 补全写回的路径统一用正斜线;Windows 的临时目录带反斜线。
+      expect(own.getText()).toBe(`${typed.slice(0, -2).replace(/\\/g, "/")}alpha.ts`);
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

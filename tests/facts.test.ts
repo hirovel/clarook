@@ -1,5 +1,6 @@
 // 事实附注与计划复述:代码算的事实贴在产生它的事件上,模型写的计划只在压缩后或久未更新时复述到末尾;
 // 两者都只追加,正文前缀不动;合成场景只比较变动正文的估算量,不证明服务端缓存代价。
+import { realpathSync } from "node:fs";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
 import { buildTools } from "../cli/bootstrap.js";
@@ -293,7 +294,8 @@ describe("事实附注", () => {
     const tool = createBashTool({ cwd: root });
     const signal = new AbortController().signal;
     const pwd = "pwd -W 2>/dev/null || pwd";
-    const normalize = (path: string) => path.replace(/\\/g, "/").toLowerCase();
+    // 两边都取真实路径:Windows 临时目录是 8.3 短名(RUNNER~1),bash 的 pwd 报长名。
+    const normalize = (path: string) => realpathSync.native(path).replace(/\\/g, "/").toLowerCase();
     const moved = await tool.execute(
       { command: `cd "${target.replace(/\\/g, "/")}" && (${pwd})` },
       { signal },

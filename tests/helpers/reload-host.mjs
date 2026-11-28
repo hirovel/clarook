@@ -1,12 +1,13 @@
 // 独立Node进程跑真实宿主;Vite的import转换不能验证Node模块代号。
 
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseCommonArgs } from "../../cli/args.ts";
 import { bootstrap } from "../../cli/bootstrap.ts";
+import { projectTrustKey } from "../../cli/project-trust.ts";
 import { SessionInputs } from "../../cli/session-inputs.ts";
 import { builtinTheme, currentTheme } from "../../cli/theme.ts";
 import { startTuiSession } from "../../cli/tui-session.ts";
@@ -84,7 +85,7 @@ const config = {
   },
   sessionsDir: join(root, "sessions"),
   // 目录已受信:项目设置层参与解析。
-  projectExtensionTrust: { [realpathSync(root)]: true },
+  projectExtensionTrust: { [projectTrustKey(root)]: true },
   defaults: {
     prompt: { sections: ["skills"], skills: { mode: "auto", load: "read" } },
     extensions: [extension],
