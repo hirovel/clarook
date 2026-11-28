@@ -414,7 +414,7 @@ scene = "7";
 {
   const real = scripted([
     { text: "Hello from the model you just set up.", toolCalls: [], stopReason: "end", usage: { inputTokens: 300, outputTokens: 8 } },
-  ]);
+  ], "deepseek-v4-pro");
   const none = noProviderChoice();
   const app = createTuiApp({
     terminal: new VirtualTerminal(W, 30),
@@ -448,7 +448,9 @@ scene = "7";
   shots.push(...divider("dialog · key entry, masked"), ...dialog());
   app.dialogInput("\r");
   for (let i = 0; i < 40 && !app.dialogLines().join("").includes("key saved"); i++) await tick();
-  shots.push(...divider("dialog · key checked with GET /models, pick a model (d also makes it the default)"), ...dialog());
+  shots.push(...divider("dialog · key checked with GET /models, pick a model"), ...dialog());
+  app.dialogInput("\r");
+  shots.push(...divider("dialog · Enter on a model asks the scope: this session, or also the saved default"), ...dialog());
   app.dialogInput("\r");
   await app.submit("Say hello.");
   shots.push(...divider("after the dialog: model switched, first message answered"), ...app.lines(W).slice(-16));
@@ -536,7 +538,7 @@ scene = "9";
   shots.push(...divider("/inspect: pick what to look at; each row says what it is and how many"), ...app.dialogLines());
   app.dialogInput("\x1b");
   await app.command("/set");
-  shots.push(...divider("/set: pick a slot; the row shows the current value"), ...app.dialogLines());
+  shots.push(...divider("/set: quick switches; the row shows the current value"), ...app.dialogLines());
   app.dialogInput("5");
   app.dialogInput("\r");
   await tick();
@@ -552,7 +554,7 @@ scene = "9";
   shots.push(...divider("/session: new, fork, resume, list"), ...app.dialogLines());
   app.dialogInput("\x1b");
   await app.command("/model");
-  shots.push(...divider("/model: configured models, d makes one the default, the last row asks the provider"), ...app.dialogLines());
+  shots.push(...divider("/model: configured models; Enter asks the scope, the last row asks the provider"), ...app.dialogLines());
   app.dialogInput("\x1b");
   app.stop();
   save("9-menus", "9 Command menus: inspect, set, tools, session, model", shots);

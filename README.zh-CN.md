@@ -34,6 +34,8 @@ clarook
 
 输入任务，按 Enter 发送。Esc 中断当前轮，`/quit` 退出。
 
+默认情况下，编辑文件、运行 shell 命令等工具调用不经询问直接执行；用 `/set approve` 改成先询问或按规则处理（见[工具与审批](manual/zh-CN/tools.md#审批)）。
+
 Ctrl+R 查看每次请求实际发出和收到的内容。Ctrl+E 查看下一次请求的当前上下文，并可编辑或排除其中的部分。
 
 进入 Clarook 后，输入 `/help` 查看命令与快捷键，`/settings` 修改配置。

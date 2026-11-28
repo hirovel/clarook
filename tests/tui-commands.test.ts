@@ -1689,7 +1689,7 @@ describe("提交", () => {
     expect(screen.length).toBeLessThanOrEqual(24);
     expect(screen.join("\n")).toContain("2 queued");
     expect(screen.at(-1)).toContain("Esc interrupt");
-    expect(screen.at(-1)).toContain("Enter next step");
+    expect(screen.at(-1)).toContain("Enter add to this turn");
     // 文字与图片都为空才不提交;纯图必须走同一个后续留言通道。
     term.feed("\x1b\r");
     term.feed("\x1bv");

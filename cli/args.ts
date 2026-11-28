@@ -681,8 +681,8 @@ Options
   --memory | --no-memory         cross-session memory (memory section in AGENTS.md + remember tool); default off
   --prompt-sections role,env,instructions,memory,skills,append   which system prompt sections, in which order
   --instructions-as system|user  put project instructions and memory in system (default) or in the first user message
-  --execution sequential|parallel  tool execution slot: default one at a time; parallel = adjacent read-only calls run together
-  --steering step|turn           steering slot: step (default) injects queued messages at the next step; turn waits until the model stops calling tools
+  --execution sequential|parallel  tool execution: default one at a time; parallel = adjacent read-only calls run together
+  --steering step|turn           steering: step (default) injects queued messages at the next step; turn waits until the model stops calling tools
   --steering-mode one-at-a-time|all   steering messages per eligible boundary (default: one-at-a-time)
   --follow-up-mode one-at-a-time|all  follow-ups per eligible turn boundary (default: one-at-a-time)
   --preservation "auto|tokens N|ratio X"   recent history kept verbatim; default tokens 20000

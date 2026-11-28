@@ -23,18 +23,19 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "inspect",
-    description: "Look inside: requests, events, context, usage, prompt, tools, slots, sessions",
+    description: "Look inside: requests, events, context, usage, prompt, tools, sessions",
     picks: true,
   },
   {
     name: "set",
-    description: "Change a slot: approval, compaction, execution, steering, effort, tool prompts",
+    description:
+      "Quick switch for this session: approval, compaction, execution, steering, effort, tool prompts",
     picks: true,
   },
   {
     name: "settings",
     description:
-      "Assemble your agent: current session, saved defaults, recommended values and presets",
+      "Every setting, for this session or saved defaults, with recommended values and presets",
     picks: true,
   },
   {

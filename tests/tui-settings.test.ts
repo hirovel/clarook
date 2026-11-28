@@ -812,11 +812,11 @@ describe("Agent setup", () => {
     // 分隔线不占导航项;翻页、跳到末尾及返回仍指向正确的模块或操作。
     expect(menu()).toContain("1–2 of 10");
     app.dialogInput("\x1b[6~");
-    expect(menu()).toMatch(/›\s+Skills/);
+    expect(menu()).toMatch(/›\s+Instructions & memory/);
     app.dialogInput(ENTER);
-    expect(menu()).toContain("Agent setup / Skills");
+    expect(menu()).toContain("Agent setup / Instructions & memory");
     app.dialogInput(ESC);
-    expect(menu()).toMatch(/›\s+Skills/);
+    expect(menu()).toMatch(/›\s+Instructions & memory/);
     app.dialogInput("\x1b[5~");
     expect(menu()).toMatch(/›\s+Model/);
     app.dialogInput("\x1b[F");

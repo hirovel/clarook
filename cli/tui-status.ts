@@ -425,7 +425,8 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
   const shell = shellDraft(ctx, text);
   const history = ctx.view.selectedStep !== undefined || (ctx.scroll && !ctx.scroll.isFollowingEnd);
   const step = ctx.steps[ctx.view.selectedStep ?? -1];
-  const boundary = ctx.slots.state.steering === "turn" ? "after turn" : "next step";
+  // 运行中 Enter 把消息排进当前这一轮;step 在下一步之前送达,turn 等模型不再调用工具时送达。
+  const boundary = ctx.slots.state.steering === "turn" ? "add when tools stop" : "add to this turn";
   const send = ctx.work.preparingResources
     ? "Loading resources · draft kept"
     : ctx.work.preparing

@@ -34,6 +34,8 @@ On first launch, choose a provider, enter your API key, then select a model and 
 
 Type a task and press Enter to send it. Esc interrupts the turn; `/quit` exits.
 
+By default, tool calls such as file edits and shell commands run without asking; use `/set approve` to be asked first or to set rules (see [Tools and approval](manual/tools.md#approval)).
+
 Ctrl+R shows what each request sent and received. Ctrl+E shows the current context for the next request and lets you edit or exclude parts of it.
 
 Inside Clarook, use `/help` for commands and keyboard shortcuts, and `/settings` for configuration.

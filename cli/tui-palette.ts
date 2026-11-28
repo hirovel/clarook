@@ -98,20 +98,46 @@ export class Palette implements Component {
     const wrap = (text: string) =>
       text.split("\n").flatMap((part) => wrapTextWithAnsi(part, inner));
     const action = `${K.enter} ${this.options.action ?? "run"}`;
-    const hint = `type to filter · ${K.move} choose · ${action} · ${K.esc} close${this.options.hint ? `\n${this.options.hint}` : ""}`;
-    const hints = wrap(height < 12 ? `${K.move} choose · ${action} · ${K.esc} close` : hint);
-    if (height < 7 + hints.length)
+    const position = `Selected ${rows.length ? this.index + 1 : 0}/${rows.length}${this.query ? ` · ${this.items.length} total` : ""}`;
+    const hint = `${position} · type to filter · ${K.move} choose · ${action} · ${K.esc} close${this.options.hint ? `\n${this.options.hint}` : ""}`;
+    const hints = wrap(
+      height < 12 ? `${position} · ${K.move} choose · ${action} · ${K.esc} close` : hint,
+    );
+    const allLabels = Math.max(0, ...rows.map((row) => visibleWidth(row.label)));
+    // 行已经显示名称与说明;只有带额外详情或有行被截断时才留详情区。
+    // 按全部匹配判断(标签按最宽者对齐估算),移动光标时列表高度不跳。
+    const showDetails = rows.some(
+      (r) =>
+        r.details ||
+        4 +
+          allLabels +
+          2 +
+          KIND_TAG[r.kind].length +
+          (r.note ? 2 + visibleWidth(r.note.replace(/\s+/g, " ")) : 0) >
+          width,
+    );
+    // 详情区至少要一行空行、一行内容和一行翻页提示,放不下就退成两行紧凑视图。
+    if (height < 3 + hints.length + (showDetails ? 3 : 0))
       return [line(selected?.label ?? this.emptyMessage), line(`${action} · ${K.esc} close`)].slice(
         0,
         height,
       );
-    const details = selected
-      ? wrap([selected.label, selected.note, selected.details].filter(Boolean).join("\n"))
-      : [];
+    const details =
+      showDetails && selected
+        ? wrap([selected.note, selected.details].filter(Boolean).join("\n"))
+        : [];
     this.detailTotal = details.length;
-    const bodyHeight = Math.max(2, height - 5 - hints.length);
-    const page = Math.min(PALETTE_ROWS, Math.max(1, Math.floor((bodyHeight * 2) / 3)));
-    this.detailPage = Math.max(1, bodyHeight - Math.min(page, Math.max(1, rows.length)));
+    const bodyHeight = Math.max(2, height - 2 - hints.length);
+    const page = Math.min(
+      PALETTE_ROWS,
+      Math.max(
+        1,
+        showDetails ? Math.min(Math.floor((bodyHeight * 2) / 3), bodyHeight - 3) : bodyHeight,
+      ),
+    );
+    const detailRoom = Math.max(0, bodyHeight - Math.min(page, Math.max(1, rows.length)) - 1);
+    const paged = details.length > detailRoom;
+    this.detailPage = Math.max(1, detailRoom - (paged ? 1 : 0));
     this.detailOffset = Math.min(this.detailOffset, Math.max(0, details.length - this.detailPage));
     const start = Math.max(0, Math.min(this.index - Math.floor(page / 2), rows.length - page));
     const visible = rows.slice(start, start + page);
@@ -129,21 +155,24 @@ export class Palette implements Component {
         );
       }),
       ...(rows.length === 0 ? [line(c.subtle(`  ${this.emptyMessage}`))] : []),
-      line(
-        c.subtle(
-          `Selected ${rows.length ? this.index + 1 : 0}/${rows.length}${this.query ? ` · ${this.items.length} total` : ""}`,
-        ),
-      ),
-      "",
-      ...details
-        .slice(this.detailOffset, this.detailOffset + this.detailPage)
-        .map((part) => ` ${part}`),
+      ...(showDetails
+        ? [
+            "",
+            ...details
+              .slice(this.detailOffset, this.detailOffset + this.detailPage)
+              .map((part) => ` ${part}`),
+            ...(paged
+              ? [
+                  line(
+                    c.subtle(
+                      ` ${K.page} details · ${Math.min(this.detailOffset + this.detailPage, this.detailTotal)}/${this.detailTotal}`,
+                    ),
+                  ),
+                ]
+              : []),
+          ]
+        : []),
       ...hints.map((part) => ` ${c.subtle(part)}`),
-      line(
-        c.subtle(
-          `${K.page} details · ${Math.min(this.detailOffset + this.detailPage, this.detailTotal)}/${this.detailTotal}`,
-        ),
-      ),
     ];
   }
 

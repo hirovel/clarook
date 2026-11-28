@@ -513,7 +513,7 @@ export function renderContext(ctx: TuiContext): string {
         ? `${c.muted("Context")} ${c.text(`~${b.size.tokens} tok`)} ${c.subtle(`/ window ${b.window}; usage-calibrated`)}`
         : `${c.muted("Context")}  ${c.text(`estimated ${b.estimatedTokens} tok`)} ${c.subtle(`/ window ${b.window} · ${pct(b.usedShare)}`)}`,
     c.subtle(
-      "Known message text + current tool definitions (chars/4); total unmeasured. Images, opaque blocks and provider framing are not estimated.",
+      "Estimated from message text and tool definitions at about 4 characters per token; the provider reports the real total after each request. Images, opaque blocks and provider framing are not counted.",
     ),
   ];
   if (b.nativeItems !== undefined)
@@ -723,7 +723,7 @@ async function inspectCommand(ctx: TuiContext, arg: string): Promise<void> {
       label: "tools",
       note: `tool definitions and their token cost · ${ctx.tools.length - ctx.slots.disabledTools.size} on`,
     },
-    { label: "slots", note: "every strategy slot and its current value" },
+    { label: "slots", note: "the /set quick switches and their current values" },
     { label: "skills", note: `skills found · ${ctx.skills.length}` },
     { label: "mcp", note: `MCP servers · ${ctx.deps.mcp?.statuses().length ?? 0}` },
     { label: "fields", note: "what this protocol sends, reads and knowingly ignores" },
@@ -850,7 +850,7 @@ async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
   const [slot, value] = commandParts(arg);
   if (slot) {
     if (!isSlotName(slot)) {
-      ctx.note(c.danger(`unknown slot ${slot}`) + c.subtle(`  ${SLOTS.join(" ")}`));
+      ctx.note(c.danger(`unknown setting ${slot}`) + c.subtle(`  ${SLOTS.join(" ")}`));
       return;
     }
     if (value) {
@@ -866,7 +866,7 @@ async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
     }));
     const picked = await choose(
       ctx,
-      title("Set", "pick a slot; the value in each row is the current one"),
+      title("Set", "quick switches for this session; each row shows the current value"),
       rows,
     );
     if (!picked || !isSlotName(picked.row.label)) return;

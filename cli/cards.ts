@@ -424,7 +424,7 @@ export function shortcutLines(): string[] {
   const k = (key: string, what: string) => `  ${c.text(key.padEnd(12))} ${c.muted(what)}`;
   return [
     c.muted("Shortcuts"),
-    k("Enter", "send; while running, queue as steering"),
+    k("Enter", "send; while running, add to the current turn"),
     k(keyLabel("app.message.followUp"), "follow-up after the current turn"),
     k("Shift+Enter", "new line"),
     k(

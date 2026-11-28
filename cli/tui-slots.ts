@@ -422,7 +422,7 @@ export function currentCompactionSettings(ctx: TuiContext): Preset {
 
 /** 设置与命令共用实际修改;失败抛异常,不把显示文案当作结果协议。 */
 export async function applySlotValue(ctx: TuiContext, slot: string, value: string): Promise<void> {
-  if (ctx.work.busy) throw new Error("Cannot switch a slot while running; press Esc first.");
+  if (ctx.work.busy) throw new Error("Cannot change this while running; press Esc first.");
   switch (slot) {
     case "compaction":
     case "compactionPrompt":
@@ -439,7 +439,7 @@ export async function applySlotValue(ctx: TuiContext, slot: string, value: strin
         ctx.compaction.window,
         ctx.cwd,
       );
-      if (ctx.work.busy) throw new Error("Cannot switch a slot while running; press Esc first.");
+      if (ctx.work.busy) throw new Error("Cannot change this while running; press Esc first.");
       delete ctx.compaction.preservation;
       Object.assign(ctx.compaction, next);
       break;
@@ -480,7 +480,7 @@ export async function applySlotValue(ctx: TuiContext, slot: string, value: strin
       setToolPromptStyle(ctx, value);
       return;
     default:
-      throw new Error(`Unknown slot ${slot}`);
+      throw new Error(`Unknown setting ${slot}`);
   }
   recordSlot(ctx, slot, value);
 }
@@ -509,7 +509,7 @@ export function slotsList(ctx: TuiContext): string {
     ([k, val]) => `  ${c.text(k.padEnd(13))} ${c.text(slotDescription(ctx, k, val))}`,
   );
   return [
-    `${c.muted("Slots")}  ${c.subtle("switch with /set <slot>; each switch is a session/slot event")}`,
+    `${c.muted("Quick switches")}  ${c.subtle("change with /set <name>; each change is recorded in the session")}`,
     ...rows,
     `  ${c.text("termination".padEnd(13))} ${c.text(ctx.deps.slots?.termination ? "custom" : "untilIdle")}  ${c.subtle("(--max-steps N at startup)")}`,
   ].join("\n");
@@ -710,7 +710,7 @@ function toolPromptsSlot(ctx: TuiContext, v: string): string {
 
 /** 一个槽命令:返回要打到屏幕上的文本。运行中拒绝切换。 */
 export async function slotCommand(ctx: TuiContext, slot: string, arg: string): Promise<string> {
-  if (ctx.work.busy) return c.danger("Cannot switch a slot while running; press Esc first.");
+  if (ctx.work.busy) return c.danger("Cannot change this while running; press Esc first.");
   const v = arg.trim();
   switch (slot) {
     case "compaction":
@@ -726,7 +726,7 @@ export async function slotCommand(ctx: TuiContext, slot: string, arg: string): P
     case "toolPrompts":
       return toolPromptsSlot(ctx, v);
     default:
-      return c.danger(`unknown slot ${slot}`);
+      return c.danger(`unknown setting ${slot}`);
   }
 }
 

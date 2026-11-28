@@ -81,7 +81,8 @@ export type SettingDef = {
   | { target: "mcp-server"; field: McpSettingField }
 );
 
-/** 设置页与命令搜索共用分组;每项的归属只在 SETTINGS 登记。 */
+/** 设置页与命令搜索共用分组;每项的归属只在 SETTINGS 登记。
+ * 分组按日常使用频率排列;组内同样先放常用项,扩展作者与调优用的项排在组尾。 */
 export const SETTING_GROUPS: readonly {
   id: SettingGroup;
   title: string;
@@ -93,6 +94,12 @@ export const SETTING_GROUPS: readonly {
     title: "Model",
     description: "The model that reasons and chooses actions.",
     action: { label: "Manage provider login", command: "/login" },
+  },
+  {
+    id: "execution",
+    title: "Execution & control",
+    description: "Whether tool calls ask you first, how they run, and when you can steer.",
+    action: { label: "Edit approval rules", command: "/set approve" },
   },
   {
     id: "instructions",
@@ -117,12 +124,6 @@ export const SETTING_GROUPS: readonly {
     title: "Context management",
     description: "When history is shortened and what is preserved.",
     action: { label: "Open context workbench", command: "/inspect context" },
-  },
-  {
-    id: "execution",
-    title: "Execution & control",
-    description: "How calls run, when you can steer, and when approval is needed.",
-    action: { label: "Inspect approval rules", command: "/set approve" },
   },
   {
     id: "display",
@@ -170,29 +171,6 @@ export function parseExtensionOptions(value: unknown): ExtensionOptions {
 }
 
 export const SETTINGS: readonly SettingDef[] = [
-  {
-    target: "preset",
-    key: "extensionDiscovery",
-    group: "execution",
-    type: "enum",
-    values: [
-      { label: "all", note: "personal and trusted project extensions" },
-      { label: "user", note: "personal extensions only" },
-      { label: "off", note: "explicitly selected extensions only" },
-    ],
-    note: "automatic extension sources for future session preparation",
-    builtin: "all",
-    scope: "next start",
-  },
-  {
-    target: "preset",
-    key: "extensionOptions",
-    group: "execution",
-    type: "map",
-    note: "extension flag defaults by module path; command-line flags override these values",
-    builtin: {},
-    scope: "next start",
-  },
   // ---------- model ----------
   {
     target: "preset",
@@ -303,100 +281,7 @@ export const SETTINGS: readonly SettingDef[] = [
     builtin: "read",
     scope: "next start",
   },
-  {
-    target: "preset",
-    key: "inputErrorPolicy",
-    group: "tools",
-    type: "enum",
-    values: [
-      { label: "stop", note: "keep the draft when an input handler fails" },
-      { label: "continue", note: "report the error and run the remaining input handlers" },
-    ],
-    note: "extension input handler failures · cancellation always stops",
-    builtin: "stop",
-    scope: "now",
-  },
-  {
-    target: "preset",
-    key: "lifecycleErrorPolicy",
-    group: "tools",
-    type: "enum",
-    values: [
-      { label: "continue", note: "report an error and run the remaining operation checks" },
-      { label: "stop", note: "keep the current session when an operation check fails" },
-    ],
-    note: "explicit session operation check failures · veto and cancellation always stop",
-    builtin: "continue",
-    scope: "now",
-  },
   // ---------- tools ----------
-  ...(
-    [
-      [
-        "availability",
-        "enum",
-        "enable code execution automatically for code-mode tools, always, or never",
-        ["auto", "on", "off"],
-      ],
-      [
-        "mode",
-        "enum",
-        "offer code alongside direct tools, or use code as their only entry",
-        ["on", "only"],
-      ],
-      [
-        "store",
-        "enum",
-        "save successful script JSON on the current branch, or keep it within one script",
-        ["branch", "ephemeral"],
-      ],
-      ["memoryLimitMiB", "number", "QuickJS heap limit per worker in MiB"],
-      ["timeoutMs", "number", "default script deadline in milliseconds; 0 allows unlimited time"],
-      ["maxWorkers", "number", "maximum simultaneous code workers shared by this process"],
-      ["queueTimeoutMs", "number", "maximum wait for a worker in milliseconds"],
-      ["maxOutputTokens", "number", "default budget for explicit script output"],
-      ["inlineBudget", "number", "estimated token budget for inline tool declarations"],
-    ] as const
-  ).map(([field, type, note, values]) => ({
-    target: "preset" as const,
-    key: `codemode.${field}`,
-    group: "tools" as const,
-    type,
-    ...(values && { values: values.map((label) => ({ label })) }),
-    note,
-    builtin: DEFAULT_CODEMODE_SETTINGS[field],
-    scope: "next start" as const,
-  })),
-  {
-    target: "mcp-server",
-    field: "exposure",
-    key: "mcp.servers.*.exposure",
-    group: "tools",
-    type: "enum",
-    values: MCP_EXPOSURES.map((label) => ({
-      label,
-      note: {
-        direct: "declare allowed tools in model requests",
-        deferred: "discover and load tools with tool_search",
-        codemode: "call tools from isolated JavaScript with code",
-        hidden: "exclude tools from model requests and discovery",
-      }[label],
-    })),
-    note: "server tool exposure; per-tool rules override this mode",
-    builtin: "codemode",
-    scope: "now",
-  },
-  {
-    target: "mcp-server",
-    field: "toolExposure",
-    key: "mcp.servers.*.toolExposure",
-    group: "tools",
-    type: "map",
-    values: MCP_EXPOSURES.map((label) => ({ label })),
-    note: "raw tool names: exact match first, then the first matching * pattern in object order",
-    builtin: {},
-    scope: "now",
-  },
   {
     target: "preset",
     key: "tools.disable",
@@ -523,6 +408,100 @@ export const SETTINGS: readonly SettingDef[] = [
     builtin: [],
     scope: "now",
     note: "MCP servers to reconnect when switching sessions; other healthy connections are reused.",
+  },
+  {
+    target: "mcp-server",
+    field: "exposure",
+    key: "mcp.servers.*.exposure",
+    group: "tools",
+    type: "enum",
+    values: MCP_EXPOSURES.map((label) => ({
+      label,
+      note: {
+        direct: "declare allowed tools in model requests",
+        deferred: "discover and load tools with tool_search",
+        codemode: "call tools from isolated JavaScript with code",
+        hidden: "exclude tools from model requests and discovery",
+      }[label],
+    })),
+    note: "server tool exposure; per-tool rules override this mode",
+    builtin: "codemode",
+    scope: "now",
+  },
+  {
+    target: "mcp-server",
+    field: "toolExposure",
+    key: "mcp.servers.*.toolExposure",
+    group: "tools",
+    type: "map",
+    values: MCP_EXPOSURES.map((label) => ({ label })),
+    note: "raw tool names: exact match first, then the first matching * pattern in object order",
+    builtin: {},
+    scope: "now",
+  },
+  // 代码模式、错误策略:只在用到代码模式或写扩展时才需要,排在日常工具开关之后。
+  ...(
+    [
+      [
+        "availability",
+        "enum",
+        "enable code execution automatically for code-mode tools, always, or never",
+        ["auto", "on", "off"],
+      ],
+      [
+        "mode",
+        "enum",
+        "offer code alongside direct tools, or use code as their only entry",
+        ["on", "only"],
+      ],
+      [
+        "store",
+        "enum",
+        "save successful script JSON on the current branch, or keep it within one script",
+        ["branch", "ephemeral"],
+      ],
+      ["memoryLimitMiB", "number", "QuickJS heap limit per worker in MiB"],
+      ["timeoutMs", "number", "default script deadline in milliseconds; 0 allows unlimited time"],
+      ["maxWorkers", "number", "maximum simultaneous code workers shared by this process"],
+      ["queueTimeoutMs", "number", "maximum wait for a worker in milliseconds"],
+      ["maxOutputTokens", "number", "default budget for explicit script output"],
+      ["inlineBudget", "number", "estimated token budget for inline tool declarations"],
+    ] as const
+  ).map(([field, type, note, values]) => ({
+    target: "preset" as const,
+    key: `codemode.${field}`,
+    group: "tools" as const,
+    type,
+    ...(values && { values: values.map((label) => ({ label })) }),
+    note,
+    builtin: DEFAULT_CODEMODE_SETTINGS[field],
+    scope: "next start" as const,
+  })),
+  {
+    target: "preset",
+    key: "inputErrorPolicy",
+    group: "tools",
+    type: "enum",
+    values: [
+      { label: "stop", note: "keep the draft when an input handler fails" },
+      { label: "continue", note: "report the error and run the remaining input handlers" },
+    ],
+    note: "extension input handler failures · cancellation always stops",
+    builtin: "stop",
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "lifecycleErrorPolicy",
+    group: "tools",
+    type: "enum",
+    values: [
+      { label: "continue", note: "report an error and run the remaining operation checks" },
+      { label: "stop", note: "keep the current session when an operation check fails" },
+    ],
+    note: "explicit session operation check failures · veto and cancellation always stop",
+    builtin: "continue",
+    scope: "now",
   },
   // ---------- context ----------
   {
@@ -734,16 +713,6 @@ export const SETTINGS: readonly SettingDef[] = [
   },
   {
     target: "preset",
-    key: "autoRetry",
-    group: "execution",
-    type: "bool",
-    values: onOff,
-    note: "retry a turn's request after a transient provider error",
-    builtin: true,
-    scope: "now",
-  },
-  {
-    target: "preset",
     key: "steeringMode",
     group: "execution",
     type: "enum",
@@ -766,6 +735,16 @@ export const SETTINGS: readonly SettingDef[] = [
     ],
     note: "how many follow-ups reach each eligible turn boundary",
     builtin: "one-at-a-time",
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "autoRetry",
+    group: "execution",
+    type: "bool",
+    values: onOff,
+    note: "retry a turn's request after a transient provider error",
+    builtin: true,
     scope: "now",
   },
   {
@@ -807,6 +786,63 @@ export const SETTINGS: readonly SettingDef[] = [
     note: "a date change is appended as one line before the next request",
     builtin: true,
     scope: "now",
+  },
+  {
+    target: "preset",
+    key: "cacheWarming",
+    group: "execution",
+    type: "enum",
+    values: [
+      { label: "off", note: "never send cache refresh requests" },
+      {
+        label: "streaming",
+        note: "refresh while a run is active, for example during a long tool call",
+      },
+      { label: "idle", note: "also refresh between your messages, for up to 30 minutes" },
+    ],
+    note: "keep the provider prompt cache alive with paid one-token requests when that is expected to save money; needs promptCache lifetimes on the model",
+    builtin: "off",
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "cacheRetention",
+    group: "execution",
+    type: "enum",
+    values: [
+      { label: "short", note: "the provider's default lifetime, a few minutes" },
+      {
+        label: "long",
+        note: "ask for extended retention: one hour on Anthropic, 24 hours on OpenAI",
+      },
+    ],
+    note: "how long the provider keeps prompt cache entries; long cache writes can cost more",
+    builtin: "short",
+    scope: "next start",
+  },
+  // 扩展来源与参数:写扩展或排查扩展时才需要,排在审批与执行方式之后。
+  {
+    target: "preset",
+    key: "extensionDiscovery",
+    group: "execution",
+    type: "enum",
+    values: [
+      { label: "all", note: "personal and trusted project extensions" },
+      { label: "user", note: "personal extensions only" },
+      { label: "off", note: "explicitly selected extensions only" },
+    ],
+    note: "automatic extension sources for future session preparation",
+    builtin: "all",
+    scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "extensionOptions",
+    group: "execution",
+    type: "map",
+    note: "extension flag defaults by module path; command-line flags override these values",
+    builtin: {},
+    scope: "next start",
   },
   // ---------- display ----------
   {
@@ -1020,39 +1056,6 @@ export const SETTINGS: readonly SettingDef[] = [
     values: onOff,
     note: "check for a newer release at startup; network request only, no automatic installation",
     builtin: true,
-    scope: "next start",
-  },
-  {
-    target: "preset",
-    key: "cacheWarming",
-    group: "execution",
-    type: "enum",
-    values: [
-      { label: "off", note: "never send cache refresh requests" },
-      {
-        label: "streaming",
-        note: "refresh while a run is active, for example during a long tool call",
-      },
-      { label: "idle", note: "also refresh between your messages, for up to 30 minutes" },
-    ],
-    note: "keep the provider prompt cache alive with paid one-token requests when that is expected to save money; needs promptCache lifetimes on the model",
-    builtin: "off",
-    scope: "now",
-  },
-  {
-    target: "preset",
-    key: "cacheRetention",
-    group: "execution",
-    type: "enum",
-    values: [
-      { label: "short", note: "the provider's default lifetime, a few minutes" },
-      {
-        label: "long",
-        note: "ask for extended retention: one hour on Anthropic, 24 hours on OpenAI",
-      },
-    ],
-    note: "how long the provider keeps prompt cache entries; long cache writes can cost more",
-    builtin: "short",
     scope: "next start",
   },
   {

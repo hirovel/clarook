@@ -98,27 +98,39 @@ export class ListPicker implements Component {
     const selected = this.rows[this.index];
     const wrap = (text: string) =>
       text.split("\n").flatMap((line) => wrapTextWithAnsi(line, inner));
-    const details = wrap(
-      [this.error && c.danger(this.error), selected?.label ?? "No options", selected?.note]
-        .filter(Boolean)
-        .join("\n"),
-    );
+    const lines = renderRows(this.rows, this.index);
+    // 行已经显示名称与说明;只有出错或有行被截断时,详情区才带来行里看不到的内容。
+    // 按全部行判断而不是只看选中行,移动光标时列表高度不跳。
+    const showDetails = Boolean(this.error) || lines.some((line) => visibleWidth(line) > width);
+    const details = showDetails
+      ? wrap(
+          [this.error && c.danger(this.error), selected?.note ?? (selected ? "" : "No options")]
+            .filter(Boolean)
+            .join("\n"),
+        )
+      : [];
     this.detailTotal = details.length;
+    const position = `Selected ${this.rows.length ? this.index + 1 : 0}/${this.rows.length}`;
     const hints = wrap(
-      height < 10 ? `${K.move} choose · ${K.enter} select · ${K.esc} back` : this.hint,
+      `${position} · ${height < 10 ? `${K.move} choose · ${K.enter} select · ${K.esc} back` : this.hint}`,
     );
     const pager = (end: number) => `${K.page} details · ${end}/${this.detailTotal}`;
-    const footerHeight = hints.length + wrap(pager(this.detailTotal)).length;
-    if (height < 4 + footerHeight)
+    if (height < 4 + hints.length + (showDetails ? 1 : 0))
       return [
         this.error ? c.danger(this.error) : (selected?.label ?? "No options"),
         `${K.enter} select · ${K.esc} back`,
       ]
         .slice(0, height)
         .map((line) => truncateToWidth(line, width));
-    const bodyHeight = Math.max(2, height - 2 - footerHeight);
-    const listPage = Math.min(this.rows.length, Math.max(1, Math.floor(bodyHeight / 2)));
-    this.detailPage = Math.max(1, bodyHeight - listPage);
+    const bodyHeight = Math.max(2, height - 1 - hints.length);
+    const listPage = Math.min(
+      this.rows.length,
+      Math.max(1, showDetails ? Math.floor(bodyHeight / 2) : bodyHeight),
+    );
+    // 详情区放不下时才占一行翻页提示。
+    const detailRoom = Math.max(1, bodyHeight - listPage);
+    const paged = details.length > detailRoom;
+    this.detailPage = showDetails ? Math.max(1, detailRoom - (paged ? 1 : 0)) : 1;
     this.detailOffset = Math.min(this.detailOffset, Math.max(0, details.length - this.detailPage));
     const start = Math.min(
       Math.max(0, this.index - Math.floor(listPage / 2)),
@@ -128,21 +140,20 @@ export class ListPicker implements Component {
     // 列表只负责定位,原值在详情中完整换行;分页不改变选项或确认行为。
     return [
       truncateToWidth(this.title, width),
-      ...renderRows(this.rows, this.index)
-        .slice(start, start + listPage)
-        .map((line) => truncateToWidth(line, width)),
-      c.subtle(
-        truncateToWidth(
-          `Selected ${this.rows.length ? this.index + 1 : 0}/${this.rows.length}`,
-          width,
-        ),
-      ),
+      ...lines.slice(start, start + listPage).map((line) => truncateToWidth(line, width)),
       ...visible.map((line) => ` ${line}`),
-      ...Array<string>(this.detailPage - visible.length).fill(""),
+      ...Array<string>(showDetails && !paged ? detailRoom - visible.length : 0).fill(""),
+      ...(paged
+        ? [
+            c.subtle(
+              truncateToWidth(
+                ` ${pager(Math.min(details.length, this.detailOffset + this.detailPage))}`,
+                width,
+              ),
+            ),
+          ]
+        : []),
       ...hints.map((line) => c.subtle(` ${line}`)),
-      ...wrap(pager(Math.min(details.length, this.detailOffset + this.detailPage))).map((line) =>
-        c.subtle(` ${line}`),
-      ),
     ];
   }
 
@@ -210,7 +221,7 @@ function masked(buffer: string, width: number): string {
 }
 
 /**
- * 登录对话框:①选供应商 ②贴 key(遮罩)③用 GET /models 验证并落盘 ④选模型切过去(d 同时设缺省)。
+ * 登录对话框:①选供应商 ②贴 key(遮罩)③用 GET /models 验证并落盘 ④选模型,再选只用于本会话还是同时存为缺省。
  * 任一步 Esc 退回上一步;供应商列表上 Esc 关闭。
  */
 export class LoginDialog implements Component {
