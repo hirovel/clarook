@@ -97,16 +97,22 @@ export function packageRoot(source: PackageSource, home = clarookHome()): string
   }
 }
 
+/**
+ * npm 的启动参数。Windows 上 npm 是 .cmd 脚本,只能经 cmd.exe 启动。cmd 不替参数加引号,这里逐个加;
+ * 引号里 cmd 仍会展开 %,无法转义 ",结尾的 \ 会吃掉收尾引号;这几种参数直接拒绝。
+ */
+export function npmInvocation(args: readonly string[]): { args: string[]; shell: boolean } {
+  if (process.platform !== "win32") return { args: [...args], shell: false };
+  const unsafe = args.find((arg) => /["%]|\\$/.test(arg));
+  if (unsafe !== undefined) throw new Error(`npm argument not supported on Windows: ${unsafe}`);
+  return { args: args.map((arg) => `"${arg}"`), shell: true };
+}
+
 const run = (command: string, args: readonly string[], cwd: string): string => {
-  // Windows 上 npm 是 .cmd 脚本,只能经 cmd.exe 启动。cmd 不替参数加引号,这里逐个加;
-  // 引号里 cmd 仍会展开 %,无法转义 ",结尾的 \ 会吃掉收尾引号;这几种参数直接拒绝。
-  const viaShell = process.platform === "win32" && command === "npm";
-  const unsafe = viaShell ? args.find((arg) => /["%]|\\$/.test(arg)) : undefined;
-  if (unsafe !== undefined)
-    throw new Error(`${command} argument not supported on Windows: ${unsafe}`);
+  const invocation = command === "npm" ? npmInvocation(args) : { args, shell: false };
   try {
-    return execFileSync(command, viaShell ? args.map((arg) => `"${arg}"`) : args, {
-      shell: viaShell,
+    return execFileSync(command, invocation.args, {
+      shell: invocation.shell,
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],

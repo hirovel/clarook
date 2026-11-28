@@ -554,8 +554,10 @@ describe("setup data and persistence", () => {
       }
       host.app().dialogInput("\u001b");
       expect(resourcePages).toContain("system: duplicate SYSTEM.md");
-      expect(resourcePages).toContain(`Selected: ${projectSystem}`);
-      expect(resourcePages).toContain(`Skipped: ${userSystem}`);
+      // 长路径会按对话框宽度断行(Windows临时目录超过80列),去掉空白再比路径。
+      const unwrapped = resourcePages.replace(/\s+/g, "");
+      expect(unwrapped).toContain(`Selected:${projectSystem}`);
+      expect(unwrapped).toContain(`Skipped:${userSystem}`);
       // 项目文件改了之后,新会话读到的是新文件。
       writeFileSync(projectSystem, "Project system v2.");
       await host.switchSession({ kind: "new", source: "current" });

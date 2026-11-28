@@ -243,7 +243,8 @@ try {
     const resourceText = await resources();
     assert.ok(resourceText.includes("release-proof"));
     assert.ok(resourceText.includes("registered-review"));
-    assert.ok(resourceText.includes(extension));
+    // 长路径会按对话框宽度断行(Windows临时目录超过90列),去掉空白再比路径。
+    assert.ok(resourceText.replace(/\s+/g, "").includes(extension));
     assert.ok(resourceText.includes("Registered by:"));
     host.app().setDraft("/release-");
     terminal.feed("p");
