@@ -711,7 +711,10 @@ describe("setup data and persistence", () => {
     }
   });
 
-  it("子任务使用派发时的模型和工具,扩展与 MCP 归属子日志,续聊重建资源且不串 cwd", async () => {
+  // Windows CI 上要起 MCP 进程并多次启动 Git Bash,超过缺省的 5 秒;Linux 约 1 秒。
+  it("子任务使用派发时的模型和工具,扩展与 MCP 归属子日志,续聊重建资源且不串 cwd", {
+    timeout: 30000,
+  }, async () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-child-tools-"));
     vi.stubEnv("CLAROOK_HOME", join(dir, "home"));
     vi.stubEnv("CLAROOK_CREDENTIALS", join(dir, "no-credentials.json"));

@@ -66,7 +66,10 @@ function assertSame(
     );
 }
 
-it("edits multiple lines like the reference library over random key scripts", () => {
+// Windows CI 上随机按键脚本超过缺省的 5 秒。
+it("edits multiple lines like the reference library over random key scripts", {
+  timeout: 30000,
+}, () => {
   const typed = [
     ..."abc de.f-g(h) \\",
     "中",
