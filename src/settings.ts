@@ -311,7 +311,7 @@ export const SETTINGS: readonly SettingDef[] = [
     group: "tools",
     type: "bool",
     values: onOff,
-    note: "the plan tool is offered · costs 170–250 tok per request",
+    note: "the plan tool is offered · costs about 150 tok per request",
     builtin: false,
     scope: "now",
   },

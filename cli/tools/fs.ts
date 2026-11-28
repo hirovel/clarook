@@ -116,12 +116,10 @@ export function createReadTool(
     ]),
     ...described({
       core:
-        "Read a text file as numbered lines, or list a directory (one entry per line; directories end with /, files show their size). " +
-        "Output defaults to 2000 lines / 50 KiB; maxOutputBytes can raise the byte budget for one call. " +
-        "Output past the limit is shortened; the note gives a next-line offset only when displayed lines are complete. Overlong lines can be recovered with a larger maxOutputBytes. " +
-        "PNG, JPEG, GIF and WebP images are returned as original image bytes, up to 20 MiB; offset and limit do not apply to images. Other binary files are refused.",
+        "Read a text file as numbered lines, or list a directory. Output stops at 2000 lines or 50 KiB; the result says how to continue. " +
+        "Also returns PNG, JPEG, GIF and WebP images.",
       guidance:
-        "Use offset and limit to read only the part you need, and read several files in one turn when you know which ones. " +
+        "Use offset and limit to read only the part you need. " +
         "No need to read a file again right after editing it; the edit result already confirms the change.",
       rules:
         "ALWAYS read only the text range you need with offset and limit. NEVER re-read a file right after editing it.",
@@ -137,8 +135,7 @@ export function createReadTool(
       maxOutputBytes: Type.Optional(
         Type.Integer({
           minimum: 51200,
-          description:
-            "raise the 50 KiB output byte budget for this call; the 2000-line limit still applies",
+          description: "byte budget above the 50 KiB default; the 2000-line limit still applies",
         }),
       ),
     }),
@@ -280,7 +277,7 @@ export function createWriteTool(cwd = process.cwd()) {
     ...described({
       core: "Write a text file, replacing its contents; creates missing directories.",
       guidance:
-        "For a change inside an existing file use edit; write is for new files and full rewrites. Read an existing file before overwriting it.",
+        "Use edit to change part of an existing file. Read an existing file before overwriting it.",
       rules:
         "ALWAYS read an existing file before overwriting it. NEVER use write for a partial change to an existing file; use edit. NEVER create documentation files unless asked.",
     }),
@@ -330,12 +327,9 @@ export function createEditTool(cwd = process.cwd()) {
   return defineTool({
     name: "edit",
     ...described({
-      core:
-        "Replace text in one file with a non-empty edits array. Each oldText matches the original file exactly, indentation included, and must occur exactly once unless that item's replaceAll is set. " +
-        "Uniform CRLF files also accept LF in oldText. All items are checked before one write; missing, ambiguous, unchanged, or overlapping targets fail without writing. Replacement text is literal and is not searched by other items.",
+      core: "Replace exact text in one file. Each edits[].oldText must match the original file exactly, indentation included, and occur exactly once unless that item's replaceAll is set.",
       guidance:
-        "Keep each oldText as short as it can be while still unique. Set an item's replaceAll to change every non-overlapping occurrence, e.g. for a rename. Combine changes to the same region into one item. " +
-        "Read the file in this session before editing it.",
+        "Keep each oldText short but unique, and combine changes to the same region into one item. Read the file in this session before editing it.",
       rules:
         "You MUST read the file in this session before editing it. Each oldText MUST match the original file exactly and MUST occur exactly once unless that item's replaceAll is set. Targets MUST NOT overlap.",
     }),
@@ -346,16 +340,14 @@ export function createEditTool(cwd = process.cwd()) {
           Type.Object(
             {
               oldText: Type.String({
-                description: "original text to replace; must be unique unless replaceAll",
+                description: "exact original text",
               }),
               newText: Type.String({ description: "literal replacement text" }),
-              replaceAll: Type.Optional(
-                Type.Boolean({ description: "replace every non-overlapping original occurrence" }),
-              ),
+              replaceAll: Type.Optional(Type.Boolean({ description: "replace every occurrence" })),
             },
             { additionalProperties: false },
           ),
-          { minItems: 1, description: "replacements matched against the same original file" },
+          { minItems: 1, description: "replacements, all matched against the original file" },
         ),
       },
       { additionalProperties: false },
@@ -393,12 +385,12 @@ export function createEditTool(cwd = process.cwd()) {
         }
         if (count === 0) {
           throw new Error(
-            `edits[${editIndex}].oldText not found in ${args.path}; read the file first to confirm it.`,
+            `edits[${editIndex}].oldText not found in ${args.path}; read the file first to confirm it. No edits were applied.`,
           );
         }
         if (count > 1 && !edit.replaceAll) {
           throw new Error(
-            `edits[${editIndex}].oldText occurs ${count} times in ${args.path}, not unique. Provide more context, or set this item's replaceAll to change every occurrence.`,
+            `edits[${editIndex}].oldText occurs ${count} times in ${args.path}, not unique. Provide more context, or set this item's replaceAll to change every occurrence. No edits were applied.`,
           );
         }
         if (newText === oldText) {
@@ -412,7 +404,7 @@ export function createEditTool(cwd = process.cwd()) {
       for (const current of matches) {
         if (previous && previous.end > current.start) {
           throw new Error(
-            `edits[${previous.editIndex}] and edits[${current.editIndex}] overlap in ${args.path}; combine them into one item or target separate regions.`,
+            `edits[${previous.editIndex}] and edits[${current.editIndex}] overlap in ${args.path}; combine them into one item or target separate regions. No edits were applied.`,
           );
         }
         previous = current;

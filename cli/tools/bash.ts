@@ -72,25 +72,23 @@ export function createBashTool(
     outputSchema: SHELL_OUTPUT_SCHEMA,
     ...described({
       core:
-        "Run a bash command; returns stdout and stderr combined. Each call starts in the configured working directory; " +
-        "cd applies only to that call. Use cd and the command together to work in another directory. " +
+        "Run a bash command; returns stdout and stderr combined. Each call starts in the working directory; cd lasts for that call only. " +
         `Default timeout ${defaultTimeout} s. Set the timeout parameter for a command that may run longer; a shell timeout wrapper cannot extend it. ` +
-        "Long results show the last 50 KiB and a path to the complete captured output; output size does not stop the command.",
+        "Long output keeps the last 50 KiB.",
       // 描述只提当前确实提供的工具:搜索工具缺省不开,开了才指向 grep 与 glob。
       guidance: opts.search
         ? "Read files with the read tool and search with the grep and glob tools instead of cat, grep or find; use bash for builds, tests, git and other commands. " +
           "Quote paths that contain spaces."
-        : "Read files with the read tool instead of cat or sed; use bash to search (rg, grep, find) and for builds, tests, git and other commands. " +
-          "Quote paths that contain spaces.",
+        : "Read files with the read tool instead of cat or sed.",
       rules: opts.search
         ? "NEVER use bash to read or search files (cat, head, grep, find, ls); use read, grep and glob."
         : "NEVER use bash to read files (cat, head, sed); use read. Search with rg, grep or find in bash.",
     }),
     parameters: Type.Object({
-      command: Type.String({ description: "bash command to run" }),
+      command: Type.String(),
       timeout: Type.Optional(
         Type.Number({
-          description: `timeout in seconds, default ${defaultTimeout}; 0 = unlimited`,
+          description: "seconds; 0 = unlimited",
         }),
       ),
     }),
@@ -213,7 +211,7 @@ export function createPowerShellTool(
         "Run a PowerShell command; returns stdout and stderr combined. Each call starts a new PowerShell process in the configured working directory, " +
         "without the user profile; variables and location changes apply only to that call. " +
         `Default timeout ${defaultTimeout} s. Set the timeout parameter for a command that may run longer; a shell timeout wrapper cannot extend it. ` +
-        "Long results show the last 50 KiB and a path to the complete captured output; output size does not stop the command.",
+        "Long output keeps the last 50 KiB.",
       guidance:
         "Read files with the read tool; use powershell to search and for builds, tests, git and Windows-native commands. " +
         "Quote paths that contain spaces. The exit code is 0 when the last statement succeeded and 1 otherwise; end the command with exit $LASTEXITCODE to keep a native program's own code.",
@@ -224,7 +222,7 @@ export function createPowerShellTool(
       command: Type.String({ description: "PowerShell command to run" }),
       timeout: Type.Optional(
         Type.Number({
-          description: `timeout in seconds, default ${defaultTimeout}; 0 = unlimited`,
+          description: "seconds; 0 = unlimited",
         }),
       ),
     }),

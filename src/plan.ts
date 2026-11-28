@@ -26,18 +26,15 @@ const MARKS: Record<PlanStatus, string> = {
 export const planTool = defineTool({
   name: "plan",
   ...described({
-    core:
-      "Write or rewrite your plan for the current task: a list of steps, each with a status (pending, in_progress, done, cancelled). " +
-      "Send the whole list every time; the newest call replaces the previous plan. Keep each step to one line.",
+    core: "Write or rewrite your plan for the current task. Send the whole list every time; it replaces the previous plan.",
     guidance:
-      "Use it for tasks with three or more steps. Mark a step in_progress before starting it and done right after. " +
-      "Cancel steps that turned out unnecessary and add the replacement instead of editing history. Skip it for one-step tasks.",
+      "Use it for tasks with three or more steps; mark a step in_progress before starting it and done right after.",
     rules: "ALWAYS keep at most one step in_progress. NEVER leave a finished step marked pending.",
   }),
   parameters: Type.Object({
     items: Type.Array(
       Type.Object({
-        id: Type.Optional(Type.String({ description: "stable id; defaults to the position" })),
+        id: Type.Optional(Type.String()),
         text: Type.String(),
         status: Type.Union(PLAN_STATUSES.map((s) => Type.Literal(s))),
       }),

@@ -184,6 +184,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- Tool descriptions are shorter: sentences that repeated the tool's own error and result messages, its parameter descriptions or the base prompt, and notes on internals, are gone. The six tool definitions sent with every request drop from about 1,500 to about 950 estimated tokens. The `edit` errors for a missing, ambiguous or overlapping target end with `No edits were applied.`
 - Request details lead with one line on what changed since the previous normal request (`Since request #1: 2 messages added, earlier text kept as prefix · tools unchanged`); the first request says `No earlier request to compare with` instead of listing unknowns. The summary and sent tabs now compare against the last normal request, skipping compaction-summary requests, as `pnpm checkup` does. The context workbench header is three lines.
 - Menus no longer repeat the selected row under the list: the position joins the hint line, and details appear only for errors, rows cut off at the current width, or palette rows with extra details.
 - `/settings` lists groups in everyday order (Model, Execution & control, Instructions & memory, Skills, Tools & delegation, Context management, Display, Drafts), and inside Tools and Execution the common settings come before code-mode, error policies and extension settings. `/set` is described as the quick switch for this session and `/settings` as every setting; user-facing text says "setting" or "quick switch" instead of "slot". While a turn runs the footer says `Enter add to this turn`. Both READMEs state that tools run without asking by default.
@@ -279,6 +280,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- In `policy` approval mode, choosing "Allow this tool for this session" no longer silences the question for paths outside the working directory; that question is asked per path, as the manual says.
+- Forking or copying a session no longer fails when one of its request bodies could not be written to the recording; the copy keeps the gap.
+- Menus show a label that was cut off at the current width in full in the details below the list.
 - On Windows, `clarook update` with the built-in command starts `npm` through the shell instead of failing with `ENOENT`. A configured `selfUpdateCommand` still runs exactly as given.
 - Command hints that named commands which do not exist now name the real ones: the compaction card (`/inspect compactions`), `--help` (`/set toolprompts edit <tool>`), the slot usage messages (`/set <slot> …`), the manual's cache-warming pointer (`/inspect usage`) and the empty-screen hint. `/inspect mcp` works when typed, as its menu row already did.
 - Commands run by the `bash` and PowerShell tools get a closed standard input, so a command that waits for input (a confirmation prompt, `cat` without a file) reads end-of-file at once instead of hanging until the timeout.

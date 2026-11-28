@@ -245,12 +245,8 @@ export function createFetchTool(opts: FetchToolOptions = {}) {
   return defineTool({
     name: "fetch",
     ...described({
-      core:
-        "Fetch a URL over http(s) and return its content as text. HTML is converted to markdown; JSON is pretty-printed; other text is returned as-is; binary content is refused. " +
-        "GitHub blob and gist pages are rewritten to their raw form. Redirects to another host are reported, not followed. " +
-        "Long pages are shortened for context; offset reads later lines already downloaded. If the download reaches its byte limit, retry with a larger maxBytes only when the rest is needed. Set raw=true to get the body unconverted.",
-      guidance:
-        "Pages are cached for 15 minutes, so paging is free. Fetch a page again with raw=true only when the conversion lost something you need.",
+      core: "Fetch an http(s) URL and return it as text; HTML becomes markdown.",
+      guidance: "Long pages continue with offset from a 15-minute cache.",
       rules:
         "NEVER fetch a page again with raw=true unless the conversion lost something you need.",
     }),
@@ -265,7 +261,7 @@ export function createFetchTool(opts: FetchToolOptions = {}) {
       maxBytes: Type.Optional(
         Type.Integer({
           minimum: 1,
-          description: `response byte budget for this call; default ${cfg.maxBytes}`,
+          description: `download byte limit; default ${cfg.maxBytes}`,
         }),
       ),
       raw: Type.Optional(Type.Boolean({ description: "return the body without conversion" })),
