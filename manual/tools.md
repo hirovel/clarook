@@ -16,6 +16,10 @@ During a session, `/set approve allow <rule>`, `/set approve deny <rule>` and `/
 
 The approval prompt offers Allow once, Allow this tool for this session, Deny and tell the model why, and Deny. A denial reaches the model as a tool error. `once` and `rpc` have no one to ask, so a call that would ask is denied.
 
+"Allow this tool for this session" does not cover paths outside the working directory under `policy`: those are asked per path.
+
+Approval decides which calls run; it does not confine what a running command can reach. A `bash` command runs with your user's permissions, and Clarook has no built-in sandbox. To confine an agent, run the whole program in a container or virtual machine: mount only the project directory, and point `CLAROOK_HOME` at a directory inside the container that holds its configuration and login, so your real home directory and other credentials are not visible to it.
+
 ## Tool calls in detail
 
 Built-in `edit` accepts `path` and a nonempty `edits` array. Each item has `oldText`, `newText` and optional `replaceAll`. Every item searches the same original file; matching, ambiguity or overlap errors leave the whole group unwritten. Each item requires a unique match unless it explicitly sets `replaceAll: true`. Valid changes are written together after all checks. Before validation, three common shapes are rearranged into the `edits` array: `edits` sent as a JSON string, a single edit object in place of the array, and one replacement given at the top level (`oldText`, `newText`, optional `replaceAll`). Other shapes are rejected. The session keeps the arguments as the model sent them. Tool previews show each requested replacement and its range; historical parameters remain readable.

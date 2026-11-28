@@ -184,6 +184,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- The tools manual page states that approval is not isolation and how to confine an agent: run the whole program in a container or virtual machine with only the project mounted and `CLAROOK_HOME` inside it.
 - Tool descriptions are shorter: sentences that repeated the tool's own error and result messages, its parameter descriptions or the base prompt, and notes on internals, are gone. The six tool definitions sent with every request drop from about 1,500 to about 950 estimated tokens. The `edit` errors for a missing, ambiguous or overlapping target end with `No edits were applied.`
 - Request details lead with one line on what changed since the previous normal request (`Since request #1: 2 messages added, earlier text kept as prefix · tools unchanged`); the first request says `No earlier request to compare with` instead of listing unknowns. The summary and sent tabs now compare against the last normal request, skipping compaction-summary requests, as `pnpm checkup` does. The context workbench header is three lines.
 - Menus no longer repeat the selected row under the list: the position joins the hint line, and details appear only for errors, rows cut off at the current width, or palette rows with extra details.

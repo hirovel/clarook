@@ -1,7 +1,7 @@
 // 生成或核对 npm-shrinkwrap.json:随包发布后,npm 安装 clarook 得到的依赖树与这里记录的逐个版本相同。
 // 用法:node scripts/make-shrinkwrap.mjs          重新生成(联网解析一次)
 //       node scripts/make-shrinkwrap.mjs --check  不联网,核对文件与 package.json、本机已安装的版本一致
-import { execFileSync } from "node:child_process";
+import { execSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,13 +11,11 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = join(root, "npm-shrinkwrap.json");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 
-// Windows 上 pnpm 与 npm 是 .cmd 脚本,不经 shell 找不到;参数都是固定字符串。
-const windows = process.platform === "win32";
+// pnpm 与 npm 用固定的命令字符串经 shell 启动:Windows 上它们是 .cmd 脚本,直接执行找不到。
 
 /** 本机(pnpm)实际装着的生产依赖:名字到版本集合。测试跑的就是这些版本。 */
 function installedVersions() {
-  const out = execFileSync("pnpm", ["list", "--prod", "--depth", "Infinity", "--json"], {
-    shell: windows,
+  const out = execSync("pnpm list --prod --depth Infinity --json", {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
@@ -90,8 +88,7 @@ if (process.argv.includes("--check")) {
         overrides,
       }),
     );
-    execFileSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], {
-      shell: windows,
+    execSync("npm install --package-lock-only --ignore-scripts --no-audit --no-fund", {
       cwd: dir,
       stdio: ["ignore", "ignore", "inherit"],
     });

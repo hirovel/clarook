@@ -101,17 +101,22 @@ export function packageRoot(source: PackageSource, home = clarookHome()): string
  * npm 的启动参数。Windows 上 npm 是 .cmd 脚本,只能经 cmd.exe 启动。cmd 不替参数加引号,这里逐个加;
  * 引号里 cmd 仍会展开 %,无法转义 ",结尾的 \ 会吃掉收尾引号;这几种参数直接拒绝。
  */
-export function npmInvocation(args: readonly string[]): { args: string[]; shell: boolean } {
-  if (process.platform !== "win32") return { args: [...args], shell: false };
+export function npmInvocation(
+  args: readonly string[],
+  program = "npm",
+): { file: string; args: string[]; shell: boolean } {
+  if (process.platform !== "win32") return { file: program, args: [...args], shell: false };
   const unsafe = args.find((arg) => /["%]|\\$/.test(arg));
   if (unsafe !== undefined) throw new Error(`npm argument not supported on Windows: ${unsafe}`);
-  return { args: args.map((arg) => `"${arg}"`), shell: true };
+  // 经 shell 时把整条命令拼成一个字符串:数组参数加 shell 在新版 Node 上会报弃用警告。
+  return { file: [program, ...args.map((arg) => `"${arg}"`)].join(" "), args: [], shell: true };
 }
 
 const run = (command: string, args: readonly string[], cwd: string): string => {
-  const invocation = command === "npm" ? npmInvocation(args) : { args, shell: false };
+  const invocation =
+    command === "npm" ? npmInvocation(args) : { file: command, args, shell: false };
   try {
-    return execFileSync(command, invocation.args, {
+    return execFileSync(invocation.file, invocation.args, {
       shell: invocation.shell,
       cwd,
       encoding: "utf8",

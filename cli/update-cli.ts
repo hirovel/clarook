@@ -60,9 +60,13 @@ try {
       // 用户配置的 argv 原样直接执行,不经 shell;内置的 npm 命令按 npmInvocation 处理 Windows 的 .cmd。
       // 输出原样给用户看。
       run: (program, args) => {
-        const invocation = command ? { args, shell: false } : npmInvocation(args);
-        return spawnSync(program, invocation.args, { stdio: "inherit", shell: invocation.shell })
-          .status;
+        const invocation = command
+          ? { file: program, args, shell: false }
+          : npmInvocation(args, program);
+        return spawnSync(invocation.file, invocation.args, {
+          stdio: "inherit",
+          shell: invocation.shell,
+        }).status;
       },
     });
     (result.ok ? console.log : console.error)(result.message);

@@ -16,6 +16,10 @@ Clarook 默认不询问，直接执行每个工具调用（`approve` 为 `all`�
 
 审批提示有四项：Allow once、Allow this tool for this session、Deny and tell the model why、Deny。拒绝以工具错误回给模型。`once` 和 `rpc` 没有人可问，需要询问的调用一律拒绝。
 
+在 `policy` 下，“Allow this tool for this session”不覆盖工作目录之外的路径：那里按路径逐次询问。
+
+审批决定哪些调用可以执行，不限制一条正在运行的命令能碰到什么。`bash` 命令以你的用户权限运行，Clarook 没有内置沙箱。需要隔离时，把整个程序放进容器或虚拟机：只挂载项目目录，并把 `CLAROOK_HOME` 指到容器内保存配置与登录信息的目录，这样它看不到你真实的主目录和其他凭据。
+
 ## 工具调用细节
 
 内置 `edit` 接收 `path` 和非空 `edits` 数组，每项包含 `oldText`、`newText` 及可选的 `replaceAll`。每项都匹配同一份原文件；匹配失败、多义或重叠时整组不写。默认要求唯一命中，该项显式设置 `replaceAll: true` 才全量替换。全部检查通过后统一写入。校验前把三种常见形状整理成 `edits` 数组：`edits` 发成 JSON 字符串、用单个对象代替数组、把一项替换平铺在顶层（`oldText`、`newText`，可带 `replaceAll`）。其他形状仍被拒绝。会话保留模型发来的原样参数。工具预览逐项显示请求的替换与范围，历史参数仍可阅读。
