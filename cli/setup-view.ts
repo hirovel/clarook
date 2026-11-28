@@ -216,7 +216,11 @@ export class SetupView implements Component {
       case "tools":
         return `${this.scope === "session" ? `${this.deps.ctx.defs().length} offered` : value("tools.disable")} · delegation ${value("subagent")}`;
       case "context":
-        return `${this.currentReference()?.label ?? "Custom"} · ${value("compaction")} · keep ${value("preservation")}`;
+        // 组合名与压缩方法同名时(缺省就是)只写一次,免得一行里重复并被截断。
+        return [
+          ...new Set([this.currentReference()?.label ?? "Custom", value("compaction")]),
+          `keep ${value("preservation")}`,
+        ].join(" · ");
       case "execution":
         return `${value("approve")} · ${value("execution")}`;
       case "display":
