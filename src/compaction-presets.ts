@@ -260,6 +260,7 @@ export type CompactionPresetValues = {
   compactionMaxTokens: number;
   compactionAcceptance: CompactionAcceptance;
   compactionAppendCallPaths: boolean;
+  compactionLogPointer: boolean;
 };
 
 export type CompactionReference = {
@@ -286,6 +287,7 @@ export const MODEL_SUMMARY_REFERENCE: CompactionReference = {
     compactionMaxTokens: 13107,
     compactionAcceptance: "complete",
     compactionAppendCallPaths: false,
+    compactionLogPointer: true,
   },
   source: SOURCES.pi,
   differences: [
@@ -313,6 +315,7 @@ const structuredSummary: CompactionReference = {
     compactionMaxTokens: 0,
     compactionAcceptance: "complete",
     compactionAppendCallPaths: false,
+    compactionLogPointer: true,
   },
   source: SOURCES.pi,
   differences: [
@@ -342,6 +345,7 @@ export const COMPACTION_REFERENCES: readonly CompactionReference[] = [
       compactionMaxTokens: 0,
       compactionAcceptance: "complete",
       compactionAppendCallPaths: false,
+      compactionLogPointer: true,
     },
     source: SOURCES.codex,
     differences: [
@@ -366,6 +370,7 @@ export const COMPACTION_REFERENCES: readonly CompactionReference[] = [
       compactionMaxTokens: 20000,
       compactionAcceptance: "complete",
       compactionAppendCallPaths: false,
+      compactionLogPointer: true,
     },
     source: SOURCES.zcode,
     differences: [
@@ -390,6 +395,7 @@ export const COMPACTION_REFERENCES: readonly CompactionReference[] = [
       compactionMaxTokens: 0,
       compactionAcceptance: "complete",
       compactionAppendCallPaths: false,
+      compactionLogPointer: true,
     },
     source: SOURCES.opencode,
     differences: [
@@ -414,6 +420,7 @@ export const COMPACTION_REFERENCES: readonly CompactionReference[] = [
       compactionMaxTokens: 0,
       compactionAcceptance: "reduced",
       compactionAppendCallPaths: false,
+      compactionLogPointer: true,
     },
     differences: [
       "Automatic checks now run before requests and after natural turn completion; completed answers are preserved on summary failure.",

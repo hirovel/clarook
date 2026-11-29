@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ApproveDecision } from "./approval.js";
 import {
@@ -6,7 +7,9 @@ import {
   type CompactionStrategy,
   contextPosition,
   estimateAfter,
+  logPointerLine,
   type PreservationPolicy,
+  stripLogPointer,
   validateCompactionPayload,
 } from "./compaction.js";
 import { type CompactionAcceptance, DEFAULT_COMPACTION_SETTINGS } from "./compaction-presets.js";
@@ -293,6 +296,8 @@ export type CompactionConfig = {
   preservation?: PreservationPolicy;
   /** complete 接受完整摘要;其它模式还要求组合后的上下文变小。 */
   acceptance?: CompactionAcceptance;
+  /** 文字摘要末尾追加一行原日志路径与覆盖行号;缺省开,仅内存会话没有路径时不加。 */
+  logPointer?: boolean;
   /**
    * 什么时候压:threshold(缺省)= 每次请求前占用超阈值就压;manual = 只在 /compact 时压;
    * remind = 不自动压,界面到阈值提示一行。三档下溢出恢复都会强制压缩一次。
@@ -584,19 +589,39 @@ async function compactContext(
       !compactionInputUnchanged(original, current, currentEvents, events.length)
     )
       return noProgress("input-changed");
-    const reduced = estimateAfter(currentEvents, payload) < estimateInput(current.messages);
+    // 摘要模型可能照抄上一份摘要里的指针;先去掉,只剩指针等于空摘要。
+    const bare =
+      payload.summary && !payload.native
+        ? { ...payload, summary: stripLogPointer(payload.summary) }
+        : payload;
+    if (bare.summary === "") return noProgress("no-result");
+    // 收益按不含指针的摘要判断:策略自己的收益门也只量摘要正文,两处口径一致;
+    // 指针是固定的一行开销,不随历史增长,不应让刚好有收益的压缩变成 no-gain。
+    // 收益小于这一行的压缩不会反复触发:下一次切点不前进时策略返回空。
+    const reduced = estimateAfter(currentEvents, bare) < estimateInput(current.messages);
     if (
-      !payload.native &&
+      !bare.native &&
       !reduced &&
-      (!payload.summary?.trim() || (cfg.acceptance ?? "complete") !== "complete")
+      (!bare.summary?.trim() || (cfg.acceptance ?? "complete") !== "complete")
     )
       return noProgress("no-gain");
+    const journal = deps.log.path;
+    const stored =
+      bare.summary &&
+      journal &&
+      bare.coversUpTo !== undefined &&
+      (cfg.logPointer ?? DEFAULT_COMPACTION_SETTINGS.compactionLogPointer)
+        ? {
+            ...bare,
+            summary: `${bare.summary}\n\n${logPointerLine(resolve(journal), bare.coversUpTo)}`,
+          }
+        : bare;
     // 扩展报告的外部用量没有本地request身份，不能按当前provider猜测费用。
-    const { usage, ...suppliedPayload } = payload;
+    const { usage, ...suppliedPayload } = stored;
     const event = deps.log.append({
       type: "compaction",
       at: now(),
-      ...(fromExtension ? { ...suppliedPayload, ...(usage && { reportedUsage: usage }) } : payload),
+      ...(fromExtension ? { ...suppliedPayload, ...(usage && { reportedUsage: usage }) } : stored),
       ...(extensionSource && { extensionSource }),
     });
     await deps.log.checkpoint(deps.signal);

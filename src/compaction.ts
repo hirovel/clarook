@@ -117,6 +117,32 @@ export function legalizeCut(events: readonly AgentEvent[], cut: number): number 
 
 export type CompactionPayload = Omit<Extract<AgentEvent, { type: "compaction" }>, "type" | "at">;
 
+// ---------- 摘要末尾的日志指针:生成与剥离共用同一组常量,格式不能分叉 ----------
+
+const POINTER_HEAD = "[Original history for this summary: lines 1-";
+const POINTER_TAIL =
+  ", one JSON event per line. To recover an exact detail the summary lost, search it, for example: LC_ALL=C grep -n -o -E '.{0,200}TERM.{0,200}' FILE]";
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// 行号与路径可变,其余逐字匹配;前导换行一并去掉,避免留下空段。
+const POINTER_PATTERN = new RegExp(
+  `\\n*${escapeRegExp(POINTER_HEAD)}\\d+ of [^\\n]*?${escapeRegExp(POINTER_TAIL)}`,
+  "g",
+);
+
+/**
+ * 指针行:事件下标 i 是日志第 i+1 行,coversUpTo 不含,所以被覆盖的事件是第 1..coversUpTo 行。
+ * 路径写正斜杠,Windows 上 Git Bash 的 grep 也能直接用。
+ */
+export function logPointerLine(journal: string, coversUpTo: number): string {
+  return `${POINTER_HEAD}${coversUpTo} of ${journal.replace(/\\/g, "/")}${POINTER_TAIL}`;
+}
+
+/** 去掉摘要里任何一处指针行;上一份摘要回到摘要模型前、模型照抄时都经过这里。 */
+export function stripLogPointer(summary: string): string {
+  const stripped = summary.replace(POINTER_PATTERN, "");
+  return stripped === summary ? summary : stripped.trim();
+}
+
 /** 扩展与SDK入口共用产物不变量;错误策略留给各自宿主,不放进事实投影。 */
 export function validateCompactionPayload(
   events: readonly AgentEvent[],
@@ -314,11 +340,16 @@ export function llmSummarize(
     const current = composeContext(events);
     const prefix: Message[] = [];
     const covered: Message[] = [];
-    for (const [i, message] of current.messages.entries()) {
+    for (const [i, projected] of current.messages.entries()) {
       const source = current.provenance[i]?.event;
       if (source === undefined) continue;
       const position = contextPosition(events, source);
       if (position >= cut) continue;
+      // 旧摘要消息带着旧范围的指针;去掉后再交给摘要模型,新摘要的指针由循环追加。
+      const message =
+        events[source]?.type === "compaction" && typeof projected.content === "string"
+          ? ({ ...projected, content: stripLogPointer(projected.content) } as Message)
+          : projected;
       prefix.push(message);
       if (position >= from) covered.push(message);
     }
@@ -609,13 +640,13 @@ export function checkpointSummary(
       return result;
     };
     const focus = input.instructions ? `\n\nAdditional focus: ${input.instructions}` : "";
-    let summary = state.summary ?? "No prior history.";
+    // 旧指针指向旧覆盖范围;不交给摘要模型,也不随原文沿用,新行由循环按新范围追加。
+    const prior = state.summary && stripLogPointer(state.summary);
+    let summary = prior || "No prior history.";
     if (priorMessages.length || !prefix.length) {
-      const previous = state.summary
-        ? `<previous-summary>\n${state.summary}\n</previous-summary>\n\n`
-        : "";
+      const previous = prior ? `<previous-summary>\n${prior}\n</previous-summary>\n\n` : "";
       const prompt =
-        opts.prompt ?? (state.summary ? CHECKPOINT_PROMPTS.update : CHECKPOINT_PROMPTS.initial);
+        opts.prompt ?? (prior ? CHECKPOINT_PROMPTS.update : CHECKPOINT_PROMPTS.initial);
       summary = await generate(
         `<conversation>\n${checkpointTranscript(priorMessages)}\n</conversation>\n\n${previous}${prompt}${focus}`,
       );

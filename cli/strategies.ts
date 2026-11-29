@@ -46,6 +46,7 @@ export type CompactionSettings = Pick<
   | "compactionMaxTokens"
   | "compactionAcceptance"
   | "compactionAppendCallPaths"
+  | "compactionLogPointer"
   | "preservation"
 >;
 
@@ -112,6 +113,7 @@ export async function buildCompaction(
     trigger: settings.compactionTrigger,
     timing: settings.compactionTiming,
     acceptance: settings.compactionAcceptance,
+    logPointer: settings.compactionLogPointer,
     preservation: parsePreservation(
       settings.preservation ?? DEFAULT_COMPACTION_SETTINGS.preservation,
       settings.compaction,

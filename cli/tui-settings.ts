@@ -177,6 +177,7 @@ const SLOT_SETTINGS = new Set([
   "compactionMaxTokens",
   "compactionAcceptance",
   "compactionAppendCallPaths",
+  "compactionLogPointer",
   "preservation",
   "execution",
   "steering",
@@ -231,6 +232,7 @@ export function settingTiming(ctx: TuiContext, def: SettingDef, scope: SetupScop
       "compactionMaxTokens",
       "compactionAcceptance",
       "compactionAppendCallPaths",
+      "compactionLogPointer",
       "preservation",
     ].includes(def.key)
   )
@@ -355,6 +357,7 @@ export async function applySettingNow(
     case "compactionMaxTokens":
     case "compactionAcceptance":
     case "compactionAppendCallPaths":
+    case "compactionLogPointer":
     case "compactionTrigger":
     case "compactionTiming":
     case "execution":

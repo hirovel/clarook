@@ -643,6 +643,16 @@ export const SETTINGS: readonly SettingDef[] = [
   },
   {
     target: "preset",
+    key: "compactionLogPointer",
+    group: "context",
+    type: "bool",
+    values: onOff,
+    note: "end text summaries with the session log path and covered lines so the model can search them",
+    builtin: DEFAULT_COMPACTION_SETTINGS.compactionLogPointer,
+    scope: "now",
+  },
+  {
+    target: "preset",
     key: "compactionAcceptance",
     group: "context",
     type: "enum",

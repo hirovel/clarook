@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
 import { parsePreservation } from "../cli/args.js";
@@ -10,6 +13,7 @@ import {
   keepRecentTokens,
   legalizeCut,
   llmSummarize,
+  logPointerLine,
   nativeCompact,
   pipeline,
 } from "../src/compaction.js";
@@ -1590,5 +1594,107 @@ describe("循环触发", () => {
     expect(
       log.events.filter((event) => event.type === "request").map((event) => event.reason),
     ).toEqual(["turn", "compaction"]);
+  });
+
+  it("文件日志的文字摘要以一行指针结尾:行号对应真实日志,再次压缩只剩新范围,关闭或无路径不加", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "clarook-pointer-"));
+    const journal = join(dir, "session.jsonl");
+    const marker = "[Original history for this summary";
+    const log = new EventLog(journal);
+    const memory = new EventLog();
+    try {
+      for (const target of [log, memory])
+        for (const event of ev([
+          { type: "session/start", at: "t", model: "m", system: "system" },
+          { type: "user/message", at: "t", text: "Keep this request" },
+          {
+            type: "assistant/message",
+            at: "t",
+            text: "a".repeat(2000),
+            toolCalls: [],
+            stopReason: "end",
+          },
+          {
+            type: "assistant/message",
+            at: "t",
+            text: "b".repeat(2000),
+            toolCalls: [],
+            stopReason: "end",
+          },
+          { type: "user/message", at: "t", text: "Continue" },
+        ]))
+          target.append(event);
+      const sent: string[] = [];
+      const compact = async (
+        target: EventLog,
+        strategy: typeof llmSummarize | typeof checkpointSummary,
+        reply: string,
+        logPointer?: boolean,
+      ) => {
+        for (const event of ev([
+          {
+            type: "assistant/message",
+            at: "t",
+            text: "c".repeat(2000),
+            toolCalls: [],
+            stopReason: "end",
+          },
+          { type: "user/message", at: "t", text: "Next" },
+        ]))
+          if (target.events.length > 5) target.append(event);
+        const keep = target.events.length - 1;
+        await runTurn({
+          log: target,
+          provider: {
+            model: "summary",
+            async complete({ messages }) {
+              sent.push(JSON.stringify(messages));
+              return { text: reply, toolCalls: [], stopReason: "end" };
+            },
+          },
+          tools: [],
+          manualCompaction: "",
+          compaction: {
+            strategy: strategy(),
+            window: 100000,
+            preservation: () => keep,
+            ...(logPointer !== undefined && { logPointer }),
+          },
+        });
+        return target.events.filter((event) => event.type === "compaction").at(-1);
+      };
+      const first = await compact(log, llmSummarize, "First summary");
+      const n = first?.coversUpTo ?? 0;
+      expect(first?.summary).toBe(`First summary\n\n${logPointerLine(journal, n)}`);
+      // 事件下标 i 是第 i+1 行:第 1..N 行正好是被覆盖终点之前的全部事件。
+      const lines = readFileSync(journal, "utf8")
+        .split("\n")
+        .slice(0, n)
+        .map((line) => JSON.parse(line));
+      expect(lines).toEqual(log.events.slice(0, n));
+      expect(lines.at(-1)).toMatchObject({ text: "b".repeat(2000) });
+
+      // 模型照抄旧指针也只保留按新覆盖范围生成的一行;旧行不进入摘要模型的输入。
+      for (const strategy of [llmSummarize, checkpointSummary]) {
+        const previous = log.events.filter((event) => event.type === "compaction").at(-1);
+        sent.length = 0;
+        const next = await compact(
+          log,
+          strategy,
+          `Updated summary\n\n${previous?.summary?.split("\n\n").at(-1)}`,
+        );
+        expect(next?.coversUpTo).toBeGreaterThan(previous?.coversUpTo ?? 0);
+        expect(next?.summary?.split(marker)).toHaveLength(2);
+        expect(next?.summary?.endsWith(logPointerLine(journal, next?.coversUpTo ?? 0))).toBe(true);
+        expect(sent.join("")).not.toContain(marker);
+      }
+      expect(sent.join("")).toContain("<previous-summary>");
+
+      expect((await compact(log, llmSummarize, "Off", false))?.summary).toBe("Off");
+      expect((await compact(memory, llmSummarize, "Memory"))?.summary).toBe("Memory");
+    } finally {
+      log.recording?.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

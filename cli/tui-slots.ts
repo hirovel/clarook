@@ -423,6 +423,7 @@ export function currentCompactionSettings(ctx: TuiContext): Preset {
       ctx.slots.state.compactionAppendCallPaths === undefined
         ? initial.compactionAppendCallPaths
         : ctx.slots.state.compactionAppendCallPaths === "true",
+    compactionLogPointer: ctx.compaction.logPointer ?? initial.compactionLogPointer,
   };
 }
 
@@ -434,7 +435,8 @@ export async function applySlotValue(ctx: TuiContext, slot: string, value: strin
     case "compactionPrompt":
     case "compactionMaxTokens":
     case "compactionAcceptance":
-    case "compactionAppendCallPaths": {
+    case "compactionAppendCallPaths":
+    case "compactionLogPointer": {
       const def = settingDef(slot);
       if (!def) throw new Error(`Unknown compaction setting: ${slot}`);
       const next = await buildCompaction(

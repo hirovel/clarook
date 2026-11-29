@@ -94,6 +94,7 @@ describe("开关登记表", () => {
       compactionMaxTokens: 0,
       compactionAcceptance: "smaller",
       compactionAppendCallPaths: true,
+      compactionLogPointer: false,
       "facts.repeats": false,
       "facts.slow": false,
       "facts.date": false,
@@ -171,6 +172,7 @@ describe("开关登记表", () => {
       compactionMaxTokens: args.compactionMaxTokens,
       compactionAcceptance: args.compactionAcceptance,
       compactionAppendCallPaths: args.compactionAppendCallPaths,
+      compactionLogPointer: args.compactionLogPointer,
       "facts.repeats": args.facts?.repeats,
       "facts.slow": args.facts?.slow,
       "facts.date": args.facts?.date,
@@ -290,6 +292,8 @@ describe("开关登记表", () => {
           "0",
           "--compaction-append-call-paths",
           "false",
+          "--compaction-log-pointer",
+          "true",
           "--compaction-acceptance",
           "complete",
         ]),
@@ -299,6 +303,7 @@ describe("开关登记表", () => {
           compactionMaxTokens: 20000,
           compactionAcceptance: "reduced",
           compactionAppendCallPaths: true,
+          compactionLogPointer: false,
         }),
       ),
     ).toMatchObject({
@@ -307,6 +312,7 @@ describe("开关登记表", () => {
       compactionMaxTokens: 0,
       compactionAcceptance: "complete",
       compactionAppendCallPaths: false,
+      compactionLogPointer: true,
     });
     expect(() => parseCommonArgs(["--compaction-append-call-paths", "maybe"])).toThrow(
       "compactionAppendCallPaths",

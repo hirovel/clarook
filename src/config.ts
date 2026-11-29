@@ -177,6 +177,8 @@ export type Preset = {
   compactionAcceptance?: CompactionAcceptance;
   /** 普通摘要额外追加原调用路径;仅影响后续压缩,固定参考清单不变。 */
   compactionAppendCallPaths?: boolean;
+  /** 文字摘要末尾追加原日志路径与覆盖行号,供模型找回摘要丢掉的细节;缺省开。 */
+  compactionLogPointer?: boolean;
   /** 工具结果初始折叠;缺省 true,Ctrl+O 切换。 */
   fold?: boolean;
   /** 折叠时保留的结果行数;缺省 5。 */

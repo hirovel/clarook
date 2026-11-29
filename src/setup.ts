@@ -344,6 +344,15 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     example:
       "After reading src/pay.ts and 60 diagnostic logs, Off keeps the model's summary as returned. On also appends the full call-path list. Changes affect the next compaction, not an existing summary. Original history stays in the session log.",
   },
+  compactionLogPointer: {
+    title: "Point summaries to the log",
+    effect:
+      "Ends each text summary with one line naming the session log and the lines it covers, with a grep command that prints short excerpts. On by default. Not added to native compaction or in-memory sessions.",
+    reason:
+      "A summary drops exact values such as error codes, ports and hashes; with the line the model can search the original history instead of guessing. The session log also contains content you excluded or rewrote with Ctrl+E, other branches and reasoning, so the model can read those back after a compaction. Turn it off to keep them out of reach.",
+    example:
+      "After a long debugging session is compacted, asking for the exact error code lets the model grep the log for it. Off leaves only the summary. Changes affect the next compaction, not an existing summary.",
+  },
   compactionAcceptance: {
     title: "Summary application",
     effect:

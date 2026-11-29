@@ -139,6 +139,7 @@ export type CommonArgs = {
   compactionMaxTokens?: number;
   compactionAcceptance?: NonNullable<Preset["compactionAcceptance"]>;
   compactionAppendCallPaths?: boolean;
+  compactionLogPointer?: boolean;
   /** 预设里的审批规则;没有就用配置的,再没有就用内置缺省。 */
   approval?: ApprovalConfig;
   /** 预设名:从配置 presets 取缺省参数;显式给的参数优先。 */
@@ -466,6 +467,12 @@ export function parseCommonArgs(
           takeValue(i++, a),
         ) as boolean;
         break;
+      case "--compaction-log-pointer":
+        out.compactionLogPointer = parseRegisteredSetting(
+          "compactionLogPointer",
+          takeValue(i++, a),
+        ) as boolean;
+        break;
       case "--compaction-acceptance":
         out.compactionAcceptance = parseRegisteredSetting(
           "compactionAcceptance",
@@ -694,6 +701,7 @@ Options
   --compaction-max-tokens N      summary output limit (default ${DEFAULT_COMPACTION_SETTINGS.compactionMaxTokens}); 0 uses provider configuration
   --compaction-acceptance complete|smaller|reduced   apply complete summaries (default), or require size reduction
   --compaction-append-call-paths true|false   append original file-call paths to llm/pipeline summaries (default false); summary keeps its own inventory
+  --compaction-log-pointer true|false   end text summaries with the session log path and covered lines (default true)
   --extension <module.mjs>       load an extension module (repeatable): add tools, replace slot implementations
   --extension <npm:…|git:…>      try a package for this invocation only; checked on every start, nothing is saved
   --extension-discovery all|user|off   automatic extension sources (default: personal and trusted project)
@@ -933,6 +941,11 @@ export function applyPreset(
       out.compactionAppendCallPaths = parseRegisteredSetting(
         "compactionAppendCallPaths",
         String(layer.compactionAppendCallPaths),
+      ) as boolean;
+    if (out.compactionLogPointer === undefined && layer.compactionLogPointer !== undefined)
+      out.compactionLogPointer = parseRegisteredSetting(
+        "compactionLogPointer",
+        String(layer.compactionLogPointer),
       ) as boolean;
     if (out.compactionAcceptance === undefined && layer.compactionAcceptance !== undefined)
       out.compactionAcceptance = parseRegisteredSetting(

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { stripLogPointer } from "./compaction.js";
 import { CHECKPOINT_PROMPTS, DEFAULT_COMPACTION_SETTINGS } from "./compaction-presets.js";
 import { estimateInput, estimateTokens } from "./context.js";
 import { type AgentEvent, now, type Usage } from "./events.js";
@@ -177,7 +178,8 @@ export async function summarizeBranch(
     });
     return "idle";
   }
-  const serialized = messages.map((message) => serializeMessages([message]));
+  // 离开路线里的压缩摘要带着指针行;它描述的是旧覆盖范围,不交给分支摘要模型。
+  const serialized = messages.map((message) => stripLogPointer(serializeMessages([message])));
   const summaryInput = (first: number): { messages: Message[] } => ({
     messages: [
       { role: "system", content: CHECKPOINT_PROMPTS.system },
