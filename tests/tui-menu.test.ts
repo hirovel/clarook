@@ -8,6 +8,8 @@ import { join, relative } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
 import { COMMANDS } from "../cli/command-catalogue.js";
+import { fileHistoryHook } from "../cli/file-history.js";
+import { createEditTool, createWriteTool } from "../cli/tools/fs.js";
 import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
 import type { SessionTarget, TuiContext } from "../cli/tui-context.js";
 import { choose } from "../cli/tui-menu.js";
@@ -543,6 +545,71 @@ describe("命令选单", () => {
       late.finish();
       await summary.app.agent.waitForIdle();
       summary.app.stop();
+    }
+  });
+
+  it("/files 与树菜单恢复文件:空输入框预填给模型的说明,有草稿时不覆盖只提示", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "clarook-files-"));
+    try {
+      const log = new EventLog(join(dir, "s.jsonl"));
+      const hook = fileHistoryHook(log);
+      const signal = new AbortController().signal;
+      const reset = () => writeFileSync(join(dir, "a.txt"), "before");
+      reset();
+      log.append({ type: "session/start", at: "t", model: "m", system: "sys" });
+      log.append({ type: "user/message", at: "t", text: "change files" });
+      await createEditTool(dir, { beforeWrite: hook }).execute(
+        { path: "a.txt", edits: [{ oldText: "before", newText: "after" }] },
+        { signal },
+      );
+      await createWriteTool(dir, { beforeWrite: hook }).execute(
+        { path: "b.txt", content: "new" },
+        { signal },
+      );
+      log.append({
+        type: "assistant/message",
+        at: "t",
+        text: "done",
+        toolCalls: [],
+        stopReason: "end",
+      });
+      const { app, doc, menu } = boot({ log, cwd: dir });
+      const pick = async (row: string) => {
+        app.dialogInput(row);
+        app.dialogInput("\r");
+        await tick();
+      };
+      await app.command("/files");
+      expect(menu()).toContain("Restore files to here · 2 files: a.txt, b.txt");
+      await pick("2");
+      expect(menu()).toContain("Only write and edit changes are restored.");
+      expect(menu()).toContain("b.txt · created");
+      await pick("1");
+      expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("before");
+      expect(existsSync(join(dir, "b.txt"))).toBe(false);
+      expect(app.draft()).toBe(
+        'Files were restored to before "change files": a.txt, b.txt. Re-read them before editing.',
+      );
+      expect(doc()).toContain("Restored 2 files. /files → Undo last restore puts them back.");
+
+      // 撤销后从树菜单再恢复一次;草稿不空,说明只显示不覆盖。
+      await app.command("/files");
+      await pick("1");
+      await pick("1");
+      expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("after");
+      app.setDraft("my own draft");
+      await routeAction(app, "User · change files", "Restore files");
+      await pick("1");
+      expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("before");
+      expect(app.draft()).toBe("my own draft");
+      expect(doc()).toContain(
+        'Draft kept. To tell the model, send: Files were restored to before "change files"',
+      );
+      expect(log.events.filter((e) => e.type === "user/message")).toHaveLength(1);
+      app.stop();
+      log.recording?.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

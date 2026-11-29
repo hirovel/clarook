@@ -27,6 +27,27 @@ Selections are branch-local facts in the original journal. Restart, session copi
 
 Use `/settings mcp` or the MCP rows in Settings and Ctrl+K to change server exposure or its JSON `toolExposure` map. Changes update the original user/project declaration, preserve other fields and apply to subsequent requests. Project changes pass the existing digest review before activation; declining review retains current connections while the edited file remains saved. Extension-owned declarations are read-only. CLI flags `--mcp-exposure 'docs=deferred'` and `--mcp-tool-exposure 'docs={"delete_*":"hidden"}'` override effective fields after source precedence, including later registrations; an overridden field is read-only in the running settings screen. These fields are registered centrally and are not copied into `defaults`.
 
+## Add web search
+
+Clarook has `fetch` for a known address and no built-in search. To let the model search the web, declare a search MCP server. Brave publishes one that runs over stdio; get a key from Brave Search, set `BRAVE_API_KEY` in your environment, and add this to `config.json`:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "search": {
+        "command": "npx",
+        "args": ["-y", "@brave/brave-search-mcp-server", "--transport", "stdio"],
+        "env": { "BRAVE_API_KEY": "${BRAVE_API_KEY}" },
+        "enabledTools": ["brave_web_search"]
+      }
+    }
+  }
+}
+```
+
+`${BRAVE_API_KEY}` is read from the environment when the server starts, so the key is not written in the file. `enabledTools` keeps only the web search tool. With the default `codemode` exposure the tool is called through the script tool and adds nothing to the tool definitions; set `"exposure": "direct"` to declare it to the model directly. Other search servers work the same way: a stdio server takes `command`, `args` and `env`; a hosted one takes `url` and, when it needs a key, `headers`. `/mcp` shows whether the server connected and which tools it offers.
+
 ## Register servers from an extension
 
 Extensions can register temporary MCP servers before startup or while the session runs:

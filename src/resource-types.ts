@@ -25,6 +25,10 @@ export type PromptTemplate = {
   path: string;
   /** 明确注册该资源的扩展模块;默认发现不填。 */
   registeredBy?: string;
+  /** Claude Code 命令文件:位置参数从 $0 起算,没有占位符时参数附在末尾。 */
+  format?: "claude-code";
+  /** 原文里 Clarook 不执行、不解释的部分(按原样留在正文或被忽略),供 /resources 列出。 */
+  unsupported?: string[];
 };
 
 export type SdkExtensionOptions = {

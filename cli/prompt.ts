@@ -2,7 +2,7 @@
 // 哪几段、什么顺序、放 system 还是首条 user 消息,由配置或预设决定。
 // 调查共识直接采用:项目指令文件按目录层级根在前、cwd 在后拼接;向上搜索止于 git 根;总预算加降级;替换与追加并存。
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { release, type } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { clarookHome, type PromptSectionName, type SkillsConfig } from "../src/config.js";
@@ -312,13 +312,17 @@ export type DiscoverOptions = {
   filenames?: string[];
   /** 向上搜索的边界;缺省 git 根,不在仓库内则只看 cwd。 */
   root?: string;
+  /** 是否读 Claude Code 的用户级 CLAUDE.md(clarook 用户目录同级的 .claude 里);缺省不读,由启动参数决定。 */
+  claudeInstructions?: boolean;
 };
 
 export const DEFAULT_INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
 export const DEFAULT_INSTRUCTION_BUDGET = 32 * 1024;
 
 /**
- * 发现项目指令文件:全局 → git 根 → … → cwd,每目录取一个。
+ * 发现项目指令文件:Claude Code 用户级 → 全局 → git 根 → … → cwd,每目录取一个。
+ * 两份用户级文件来自不同目录,都读:Claude Code 那份是写给另一个工具的,算更宽泛的一层,排在前面,
+ * 超预算时先丢;~/.clarook 里的那份在后,冲突时后读的更具体。同一真实文件只读一次。
  * 每个文件里由工具写入的记忆节被拆出来单独成段(记忆是否注入由调用方决定,缺省关)。
  * 预算:超限先丢最宽泛的(列表最前面的),只剩最后一份仍超限就截它。
  */
@@ -343,16 +347,23 @@ export function discoverProjectInstructions(
   }
 
   const candidates: { path: string; content: string; memory: string | undefined }[] = [];
-  const pick = (dir: string) => {
-    for (const name of filenames) {
+  const seen = new Set<string>();
+  const pick = (dir: string, names = filenames) => {
+    for (const name of names) {
       const p = join(dir, name);
       if (existsSync(p) && statSync(p).isFile()) {
+        const real = realpathSync(p);
+        if (seen.has(real)) return;
+        seen.add(real);
         const split = splitMemory(readFileSync(p, "utf8"));
         candidates.push({ path: p, content: split.rest, memory: split.memory });
         return;
       }
     }
   };
+  // Claude Code 的用户目录与 clarook 用户目录同级(~/.claude 与 ~/.clarook);测试的临时 home 不会漏到真机。
+  // 那里只认 CLAUDE.md;正文里的 @path 引用不展开,原样当文本。
+  if (opts.claudeInstructions) pick(join(dirname(home), ".claude"), ["CLAUDE.md"]);
   pick(home);
   for (const d of dirs) if (d !== home) pick(d);
 

@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { systemPromptFor } from "../cli/bootstrap.js";
 import {
   buildSystemPrompt,
   discoverProjectInstructions,
@@ -51,6 +52,20 @@ describe("系统提示词组装", () => {
     expect(text).not.toContain("同目录 CLAUDE.md");
     expect(text).not.toContain("越界规则");
     expect(text).toContain("# Project instructions ");
+  });
+
+  it("Claude Code 用户级 CLAUDE.md:缺省排在 ~/.clarook 那份之前,@path 原样;设置关掉就不读", () => {
+    const { deep, home } = tree();
+    // clarook 用户目录的同级就是 Claude Code 的用户目录。
+    mkdirSync(join(home, "..", ".claude"));
+    writeFileSync(join(home, "..", ".claude", "CLAUDE.md"), "Claude 用户规则\n@~/notes.md");
+    const on = systemText(systemPromptFor({}, deep, { home }).system);
+    expect(on.indexOf("Claude 用户规则\n@~/notes.md")).toBeGreaterThan(-1);
+    expect(on.indexOf("Claude 用户规则")).toBeLessThan(on.indexOf("全局规则"));
+    expect(on.indexOf("全局规则")).toBeLessThan(on.indexOf("叶子规则"));
+    const off = systemText(systemPromptFor({ claudeInstructions: false }, deep, { home }).system);
+    expect(off).not.toContain("Claude 用户规则");
+    expect(off).toContain("全局规则");
   });
 
   it("预算:超限先丢最宽泛的;只剩一份仍超限就截它", () => {

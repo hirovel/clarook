@@ -55,7 +55,7 @@ import { openSession, sessionsDir } from "./sessions.js";
 import { applyToolPrompts } from "./tool-prompts.js";
 import { createBashTool, createPowerShellTool, powerShellAvailable } from "./tools/bash.js";
 import { createFetchTool, type FetchConfig } from "./tools/fetch.js";
-import { createEditTool, createReadTool, createWriteTool } from "./tools/fs.js";
+import { type BeforeWrite, createEditTool, createReadTool, createWriteTool } from "./tools/fs.js";
 import { createRememberTool, type MemoryFiles } from "./tools/memory.js";
 import { createGlobTool, createGrepTool } from "./tools/search.js";
 import { createSkillTool } from "./tools/skill.js";
@@ -375,14 +375,16 @@ export function buildTools(
     plan?: boolean;
     search?: boolean;
     powershell?: boolean;
+    /** write 与 edit 改动文件之前的回调(文件历史)。 */
+    beforeWrite?: BeforeWrite;
   } = {},
 ): Tool[] {
   const cwd = opts.cwd ?? process.cwd();
   // 工厂创建独立执行闭包;只有共享的 plan 描述需要复制。
   const base: Tool[] = [
     createReadTool({ cwd }),
-    createWriteTool(cwd),
-    createEditTool(cwd),
+    createWriteTool(cwd, { ...(opts.beforeWrite && { beforeWrite: opts.beforeWrite }) }),
+    createEditTool(cwd, { ...(opts.beforeWrite && { beforeWrite: opts.beforeWrite }) }),
     createBashTool({ cwd, ...(opts.search && { search: true }) }),
     ...(opts.powershell && powerShellAvailable() ? [createPowerShellTool({ cwd })] : []),
     // 缺省只有读、写、改、bash 与 fetch。搜索与计划工具要开才有:实测里模型用 bash 搜索,
@@ -403,6 +405,7 @@ type PromptArgs = Pick<
   | "systemPromptFile"
   | "appendSystemPromptFile"
   | "memory"
+  | "claudeInstructions"
   | "promptSections"
   | "instructionsAs"
   | "skillsMode"
@@ -482,7 +485,8 @@ export function systemPromptFor(
       ? `${BASE_PROMPT}\n- For questions about Clarook itself, read its docs: ${join(docs, "README.md")} is the index, and ${join(docs, "manual")} has one page per topic (${MANUAL_PAGES.join(", ")}).`
       : BASE_PROMPT,
     cwd,
-    discover: sources,
+    // Claude Code 的用户级 CLAUDE.md 缺省一并读入;设置关掉时只读 Clarook 自己的。
+    discover: { ...sources, claudeInstructions: args.claudeInstructions !== false },
     ...(replace !== undefined && { replace }),
     ...(append !== undefined && { append }),
     ...(args.promptSections && { sections: args.promptSections }),

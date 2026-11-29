@@ -27,6 +27,27 @@ MCP 服务器支持 `exposure: "direct" | "deferred" | "codemode" | "hidden"`。
 
 用 `/settings mcp`、设置页中的 MCP 行或 Ctrl+K 修改服务器模式与 JSON `toolExposure`。修改写回原用户或项目声明，保留其他字段，从后续请求起生效。项目文件变更需沿原摘要审核；拒绝后保留当前连接，文件中的修改仍保留。扩展声明只读。`--mcp-exposure 'docs=deferred'` 与 `--mcp-tool-exposure 'docs={"delete_*":"hidden"}'` 在来源优先级决出服务器后覆盖字段，也适用于后来登记的服务器；运行中设置页把被参数覆盖的字段标为只读。这些字段统一登记，不额外复制进 `defaults`。
 
+## 接入网页搜索
+
+Clarook 有 `fetch` 读取已知地址，没有内置搜索。要让模型搜索网页，声明一个搜索 MCP 服务器。Brave 发布了一个走 stdio 的服务器：到 Brave Search 申请 key，在环境里设好 `BRAVE_API_KEY`，再把下面这段加进 `config.json`：
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "search": {
+        "command": "npx",
+        "args": ["-y", "@brave/brave-search-mcp-server", "--transport", "stdio"],
+        "env": { "BRAVE_API_KEY": "${BRAVE_API_KEY}" },
+        "enabledTools": ["brave_web_search"]
+      }
+    }
+  }
+}
+```
+
+`${BRAVE_API_KEY}` 在服务器启动时从环境读取，key 不写进文件。`enabledTools` 只保留网页搜索这一个工具。默认的 `codemode` 暴露方式下，工具通过脚本工具调用，不增加工具定义；设 `"exposure": "direct"` 则直接声明给模型。其他搜索服务器同理：stdio 服务器写 `command`、`args`、`env`；托管的写 `url`，需要 key 时加 `headers`。`/mcp` 显示服务器是否连上以及它提供哪些工具。
+
 ## 由扩展登记服务器
 
 扩展可在启动准备或运行中登记临时 MCP 服务器：

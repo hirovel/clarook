@@ -16,6 +16,8 @@ Skills 分类集中展示发现目录、调用模式、自动范围和加载方�
 
 提示词模板的描述使用 YAML 文件头，支持引号、多行文字和 UTF-8 BOM。文件头不进入展开消息，正文换行与参数替换保持原样。YAML 错误或文件头未闭合会提示并跳过该模板，其他模板仍可使用。
 
+Clarook 也读你的 Claude Code 文件。`~/.claude/CLAUDE.md` 排在 `~/.clarook/AGENTS.md` 之前进入指令段；两份都保留，Clarook 那份最后读。`@path` 引用行不展开，按原文保留。用 `prompt.claudeInstructions` 或 `--no-claude-instructions` 关闭。`~/.claude/commands` 与项目 `.claude/commands` 里的命令可作模板使用。子目录里的文件命名为 `目录:名`，`.claude/commands/git/fix.md` 就是 `/git:fix`。参数按 Claude Code 的写法：`$0` 是第一个参数，`$ARGUMENTS[N]` 按位置取，正文没有占位符时参数以 `ARGUMENTS:` 一行附在末尾。文件头只读 `description`。`` !`命令` `` 不执行，`@文件` 不附加，两者原样留在正文里，`/resources` 逐条列出。同名时 `~/.clarook/prompts` 与 `.clarook/prompts` 的模板优先。项目的 `.claude/commands` 与 `.clarook/prompts` 一样无需信任目录即可读取：命令是纯文本，只在你输入时展开，其中的 shell 行从不执行。用 `prompt.claudeCommands` 或 `--no-claude-commands` 关闭。
+
 ## 用文件替换或追加系统提示词
 
 把内容存为 `~/.clarook/SYSTEM.md` 可以替换内置的系统提示词，存为 `~/.clarook/APPEND_SYSTEM.md` 则追加在后面。项目可以带自己的 `.clarook/SYSTEM.md` 和 `.clarook/APPEND_SYSTEM.md`。项目里的文件只在你于 TUI 里信任这个项目目录之后使用，和项目扩展、项目包是同一次审核。受信项目的文件取代你的同名文件，两者不合并。`--system-prompt` 和 `--append-system-prompt`，或配置里对应的默认值，优先于这两处。使用 `--extension-discovery user` 或 `off` 时，未受信项目的文件直接跳过，不询问。 受信项目的文件盖过 `~/.clarook` 下的同名文件时，`/resources` 会列出生效的和被跳过的文件。

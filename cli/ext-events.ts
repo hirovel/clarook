@@ -28,6 +28,14 @@ const renderers: Record<string, Renderer> = {
       ? { tone: "danger", text: String(event.payload.message) }
       : undefined,
   mcp: renderMcpEvent,
+  // 每次写入一条 change,只进日志;恢复画一行。
+  files: (event) =>
+    event.kind === "restore" && Array.isArray(event.payload.files)
+      ? {
+          tone: "subtle",
+          text: `· ${event.payload.undoes ? "Undid a file restore" : "Files restored"}: ${(event.payload.files as { action: string }[]).filter((file) => file.action !== "skipped").length} changed`,
+        }
+      : undefined,
   setup: (event) =>
     event.kind === "snapshot" ? undefined : { tone: "subtle", text: `· setup/${event.kind}` },
 };

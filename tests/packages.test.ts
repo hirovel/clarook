@@ -261,6 +261,14 @@ describe("packages", () => {
     expect((await cli("packages", "update", `git:${repo}`)).out).toContain("updated");
     expect(await once("/plan again")).toContain("Plan two: again");
 
+    // Claude Code 命令:用户级与项目级都不经目录许可,未受信目录里一次性运行照常;
+    // 子目录名成 目录:名,正文里的 !`命令` 不执行,原样发出。
+    write(join(dir, ".claude", "commands", "tools", "lint.md"), "Lint $ARGUMENTS\n");
+    write(join(work, ".claude", "commands", "release.md"), "Release $0 now. Diff: !`git diff`\n");
+    expect(await once("/tools:lint a b")).toContain("Lint a b");
+    expect(await once("/release v1")).toContain("Release v1 now. Diff: !`git diff`");
+    rmSync(join(work, ".claude"), { recursive: true });
+
     // 项目声明:写进 .clarook/packages.json,本地路径存相对写法;未受信时无界面运行拒绝,不加载。
     const shared = join(work, "shared-pack");
     write(join(shared, "prompts", "team.md"), "Team rule: $ARGUMENTS\n");

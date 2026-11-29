@@ -131,6 +131,10 @@ export type PromptConfig = {
   instructionsAs?: "system" | "user";
   /** 跨会话记忆:缺省关。开了才读 AGENTS.md 里的记忆节并装上 remember 工具。 */
   memory?: boolean;
+  /** 把 ~/.claude/CLAUDE.md 当作用户级指令一并读入:缺省开。 */
+  claudeInstructions?: boolean;
+  /** ~/.claude/commands 与项目的 .claude/commands 作为提示词模板:缺省开。 */
+  claudeCommands?: boolean;
   /** 默认手动 /名 调用;自动模式仅提供所选目录,不限制已有的文件读取能力。 */
   skills?: SkillsConfig;
 };
@@ -193,6 +197,8 @@ export type Preset = {
   searchTools?: boolean;
   /** powershell 工具:只在原生 Windows 上可用。缺省关。 */
   powershell?: boolean;
+  /** write 与 edit 改动前把原内容存进会话旁路,供 /files 恢复。缺省开。 */
+  fileHistory?: boolean;
   /** 工具集:disable 列出的内置工具不装(/tools 在会话里还能开关)。 */
   tools?: { disable?: string[] };
   /** 计划复述:连续这么多步没碰 plan 且还有未完成项就把计划贴到末尾;0 = 关闭计步复述。缺省 0。 */

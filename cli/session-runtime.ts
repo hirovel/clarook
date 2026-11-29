@@ -47,6 +47,7 @@ import {
   importExtensionModules,
   type LoadedExtensionModule,
 } from "./extensions.js";
+import { configureFileHistory, fileHistoryHook } from "./file-history.js";
 import { syncLlamaRouters } from "./llama/catalog.js";
 import { createMcpBridge, type McpBridge } from "./mcp/bridge.js";
 import {
@@ -247,7 +248,8 @@ export async function prepareSessionRuntime(options: {
       discoverSkills(cwd, {
         ...(args.skillsSources && { sources: args.skillsSources }),
       });
-    const templates = discoverTemplates(cwd);
+    // Claude Code 命令与 .clarook/prompts 一样不经目录许可:模板只在用户输入时展开,正文里的命令不执行。
+    const templates = discoverTemplates(cwd, undefined, args.claudeCommands !== false);
     // 包的技能与模板并入同一份发现结果,重名仍以先发现的为准。
     const withPackages = extendResourceDiscovery(
       { skills, templates },
@@ -903,6 +905,9 @@ export async function prepareSessionRuntime(options: {
           skills: skills.items,
           commands: ext.commands,
         });
+        // 文件历史只记主会话;子代理的写入不保存改前内容。
+        const fileHistory = target === log && !isSubagentLog(target);
+        if (fileHistory) configureFileHistory(target, args.fileHistory ?? true);
         const base = buildTools({
           cwd,
           ...(memory && { memory }),
@@ -917,6 +922,7 @@ export async function prepareSessionRuntime(options: {
           plan: args.plan ?? false,
           search: args.searchTools ?? false,
           powershell: args.powershell ?? false,
+          ...(fileHistory && { beforeWrite: fileHistoryHook(target) }),
         });
         // 两个入口共用同scope目录与MCP就绪等待,不另外持有工具或会话状态。
         const scopeTools = () =>

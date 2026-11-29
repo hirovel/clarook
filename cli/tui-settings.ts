@@ -25,6 +25,7 @@ import {
 import { configuredValue, type SetupScope, sameSetting, setupSnapshot } from "../src/setup.js";
 import { parsePreservation } from "./args.js";
 import { DEFAULT_RESULT_VIEWS } from "./cards.js";
+import { configureFileHistory, fileHistoryEnabled } from "./file-history.js";
 import { buildCompaction, loadSummaryPrompt, validateCompactionName } from "./strategies.js";
 import type { TuiContext } from "./tui-context.js";
 import { applySlotValue, currentCompactionSettings } from "./tui-slots.js";
@@ -75,6 +76,8 @@ export function effectiveSetting(ctx: TuiContext, def: SettingDef): unknown {
       return ctx.work.inputErrorPolicy;
     case "saveInputs":
       return ctx.deps.inputs?.saving ?? ctx.deps.saveInputs ?? true;
+    case "fileHistory":
+      return fileHistoryEnabled(ctx.log);
     case "model":
       return `${ctx.model.info.providerName}/${ctx.model.info.model}`;
     case "mcpReconnect":
@@ -207,6 +210,8 @@ export function settingTiming(ctx: TuiContext, def: SettingDef, scope: SetupScop
   if (def.key === "saveInputs")
     return "Changes local input saving now. Turning off removes the saved snapshot, keeping inputs in memory.";
   if (def.key === "mcpReconnect") return "Applies when the next session connection is prepared.";
+  if (def.key === "fileHistory")
+    return "Applies to the next write or edit. Files saved earlier stay restorable.";
   if (def.scope === "next start")
     return def.key.startsWith("prompt.")
       ? `Used ${SOURCE_SETTING_TIMING}. Switch to Saved defaults to change it.`
@@ -267,6 +272,9 @@ export async function applySettingNow(
     case "saveInputs":
       ctx.deps.inputs?.configure(value as boolean);
       ctx.deps.saveInputs = value as boolean;
+      return;
+    case "fileHistory":
+      configureFileHistory(ctx.log, value as boolean);
       return;
     case "mcpReconnect":
       ctx.deps.mcpReconnect = value as string[];

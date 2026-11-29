@@ -1,0 +1,263 @@
+// 文件恢复的界面:/files 列表、树菜单的两行、确认对话框和恢复后的输入框说明。
+// 恢复逻辑在 file-history.ts;这里只决定问什么、显示什么。对话不变时只预填一句说明,发不发由用户决定。
+import type { AgentEvent } from "../src/events.js";
+import { history } from "../src/history.js";
+import { errorMessage } from "../src/providers/errors.js";
+import {
+  changesAfter,
+  displayPath,
+  fileGroups,
+  fileHistoryEnabled,
+  lastRestore,
+  planRestore,
+  type RestorePlan,
+  type RestoreRecord,
+  restoreFiles,
+} from "./file-history.js";
+import { c } from "./theme.js";
+import type { TuiContext } from "./tui-context.js";
+import { plainDisplayText } from "./tui-format.js";
+import { choose, title } from "./tui-menu.js";
+
+const COVERAGE =
+  "Only write and edit changes are restored. Changes made by bash, by you, by sub-agents or by other tools stay.";
+const BUSY = "Work is running. Stop it before restoring files.";
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const preview = (text: string) => {
+  const flat = plainDisplayText(text).replace(/\s+/g, " ").trim();
+  return flat.length > 60 ? `${flat.slice(0, 59)}…` : flat;
+};
+const listPaths = (paths: string[]) =>
+  paths.length > 10
+    ? `${paths.slice(0, 10).join(", ")} and ${paths.length - 10} more`
+    : paths.join(", ");
+
+/** 说明里的恢复点:用户消息说"之前",其他节点说"之后"。 */
+export function restorePoint(event: AgentEvent | undefined, text: string): string {
+  return event?.type === "user/message"
+    ? `before "${preview(event.text)}"`
+    : `the point after "${preview(text)}"`;
+}
+
+/** Ctrl+E 回退后的一行提示;位置之后没有文件写入时不提示。 */
+export function rewindFilesHint(ctx: TuiContext, target: number): string | undefined {
+  return changesAfter(ctx.log.events, target).length
+    ? "  · files are unchanged · /files to restore them"
+    : undefined;
+}
+
+/** 树菜单是否给出两行恢复动作:位置在当前路线上且之后有写入。 */
+export function canRestoreAfter(ctx: TuiContext, position: number): boolean {
+  return (
+    !ctx.deps.readOnlyReason &&
+    history(ctx.log.events).has(position) &&
+    changesAfter(ctx.log.events, position).length > 0
+  );
+}
+
+function summary(record: RestoreRecord, cwd: string, undo: boolean): string {
+  const done = record.files.filter((file) => file.action !== "skipped").length;
+  const skipped = record.files.filter((file) => file.action === "skipped");
+  const short = (reason = "") =>
+    reason.startsWith("changed since")
+      ? "changed since"
+      : reason.startsWith("not saved")
+        ? "not saved"
+        : reason === "saved copy incomplete"
+          ? "copy incomplete"
+          : "failed";
+  const reasons = [...new Set(skipped.map((file) => short(file.reason)))];
+  const head = `Restored ${plural(done, "file")}${skipped.length ? `, skipped ${skipped.length} (${reasons.join(", ")})` : ""}.${!undo && done ? " /files → Undo last restore puts them back." : ""}`;
+  const details = skipped.map(
+    (file) => `  ${displayPath(file.path, cwd)} · ${plainDisplayText(file.reason ?? "")}`,
+  );
+  return [c.muted(head), ...details.map((line) => c.subtle(line))].join("\n");
+}
+
+/** 对话没变时把说明放进空输入框;草稿不空就只显示说明,不覆盖。 */
+export function offerNote(ctx: TuiContext, record: RestoreRecord, lead: string): void {
+  const paths = record.files
+    .filter((file) => file.action !== "skipped")
+    .map((file) => displayPath(file.path, ctx.cwd));
+  if (!paths.length) return;
+  const note = `${lead}: ${listPaths(paths)}. Re-read them before editing.`;
+  if (!ctx.editor.getText().trim()) {
+    ctx.editor.setText(note);
+    ctx.note(
+      c.subtle("  A note for the model is in the input box. Edit or delete it before sending."),
+    );
+  } else ctx.note(c.subtle(`  Draft kept. To tell the model, send: ${note}`));
+}
+
+/** 确认后执行;before 在确认之后、写文件之前运行(切换路线),返回 false 就不恢复。 */
+async function confirmRestore(
+  ctx: TuiContext,
+  plan: RestorePlan,
+  opts: { point: string; undoes?: string; before?: () => Promise<boolean> },
+): Promise<RestoreRecord | undefined> {
+  if (plan.directory) {
+    ctx.note(
+      c.danger(
+        `These file changes were made in ${plan.directory}, but this session now works in ${ctx.cwd}. The saved paths may not be the files you mean, so nothing was restored. Switch back with /session directory to restore them.`,
+      ),
+    );
+    return undefined;
+  }
+  if (!plan.files.length) {
+    ctx.note(c.muted("No files to restore: they already match the saved versions."));
+    return undefined;
+  }
+  const changed = plan.files.some((file) => file.state === "changed");
+  const ready = plan.files.some((file) => file.state === "ready");
+  const actions =
+    !changed && !ready
+      ? [{ label: "Cancel", note: "nothing listed here can be restored" }]
+      : changed
+        ? [
+            ...(ready
+              ? [
+                  {
+                    label: "Restore unchanged files only",
+                    note: "skip changed files",
+                    current: true,
+                  },
+                ]
+              : []),
+            {
+              label: "Overwrite all, including changed files",
+              note: "their current contents are saved first",
+            },
+            { label: "Cancel" },
+          ]
+        : [{ label: "Restore", current: true }, { label: "Cancel" }];
+  const picked = await choose(
+    ctx,
+    title(`Restore ${plural(plan.files.length, "file")}`, `to ${opts.point}`),
+    [
+      ...actions,
+      { label: COVERAGE, disabled: true },
+      ...plan.files.map((file) => ({
+        label: `${displayPath(file.path, ctx.cwd)} · ${file.change}${file.reason ? ` · ${file.reason}` : ""}`,
+        disabled: true,
+      })),
+    ],
+  );
+  if (!picked || picked.row.label === "Cancel" || !ctx.active()) return undefined;
+  if (ctx.work.busy) {
+    ctx.note(c.danger(BUSY));
+    return undefined;
+  }
+  const overwrite = picked.row.label.startsWith("Overwrite");
+  const include = new Set(
+    plan.files
+      .filter((file) => file.state === "ready" || (overwrite && file.state === "changed"))
+      .map((file) => file.path),
+  );
+  if (opts.before && !(await opts.before())) return undefined;
+  const record = await restoreFiles(ctx.log, plan.files, include, {
+    cwd: ctx.cwd,
+    point: opts.point,
+    ...(opts.undoes && { undoes: opts.undoes }),
+  });
+  ctx.note(summary(record, ctx.cwd, Boolean(opts.undoes)));
+  return record;
+}
+
+/**
+ * 恢复到某个位置之后的改动之前。select 给出时先切换路线,恢复事实落在新路线上,对话与文件一致,不再预填说明。
+ */
+export async function restoreAfter(
+  ctx: TuiContext,
+  position: number,
+  point: string,
+  select?: () => Promise<void>,
+): Promise<void> {
+  if (ctx.work.busy) {
+    ctx.note(c.danger(BUSY));
+    return;
+  }
+  const plan = planRestore(ctx.log.events, changesAfter(ctx.log.events, position), ctx.cwd);
+  const record = await confirmRestore(ctx, plan, {
+    point,
+    ...(select && {
+      before: async () => {
+        await select();
+        const moved = ctx.active() && history(ctx.log.events).position === position;
+        if (!moved) ctx.note(c.muted("Route not switched; files unchanged."));
+        return moved;
+      },
+    }),
+  });
+  if (record && !select) offerNote(ctx, record, `Files were restored to ${point}`);
+}
+
+async function undoLastRestore(ctx: TuiContext): Promise<void> {
+  if (ctx.work.busy) {
+    ctx.note(c.danger(BUSY));
+    return;
+  }
+  const last = lastRestore(ctx.log.events);
+  if (!last) {
+    ctx.note(c.muted("No file restore on this route to undo."));
+    return;
+  }
+  const plan = planRestore(ctx.log.events, last.changes, ctx.cwd);
+  const record = await confirmRestore(ctx, plan, {
+    point: `how they were before restoring to ${last.record.point}`,
+    undoes: last.record.id,
+  });
+  if (record)
+    offerNote(ctx, record, "Files were put back as they were before the last file restore");
+}
+
+/** /files:本路线的写入按用户消息分组,最新在前;选一组恢复到它之前,或撤销上一次恢复。 */
+export async function filesCommand(ctx: TuiContext): Promise<void> {
+  if (!ctx.log.recording) {
+    ctx.note(c.muted("This session is not saved to disk, so there is no file history."));
+    return;
+  }
+  const events = ctx.log.events;
+  const groups = fileGroups(events);
+  const last = lastRestore(events);
+  if (!groups.length && !last) {
+    ctx.note(
+      c.muted(
+        `No write or edit changes on this route.${fileHistoryEnabled(ctx.log) ? "" : " File history is off; turn on fileHistory in /settings."}`,
+      ),
+    );
+    return;
+  }
+  const rows = [
+    {
+      label: "Undo last restore",
+      note: last
+        ? `put back ${plural(last.changes.length, "file")} as they were before restoring to ${last.record.point}`
+        : "no file restore on this route yet",
+      ...(!last && { disabled: true }),
+    },
+    ...groups.map((group) => ({
+      label: group.position < 0 ? "Session start" : `User · ${preview(group.text)}`,
+      note: `Restore files to here · ${plural(group.paths.length, "file")}: ${listPaths(group.paths.map((path) => displayPath(path, ctx.cwd)))}`,
+    })),
+  ];
+  const picked = await choose(
+    ctx,
+    title("Files", "write and edit changes on this route, newest first"),
+    rows,
+  );
+  if (!picked || !ctx.active()) return;
+  try {
+    const index = rows.indexOf(picked.row as (typeof rows)[number]);
+    if (index === 0) return await undoLastRestore(ctx);
+    const group = groups[index - 1];
+    if (!group) return;
+    await restoreAfter(
+      ctx,
+      group.position,
+      group.position < 0 ? "the session start" : restorePoint(events[group.position], group.text),
+    );
+  } catch (error) {
+    ctx.note(c.danger(errorMessage(error)));
+  }
+}

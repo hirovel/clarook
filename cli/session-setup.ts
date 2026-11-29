@@ -6,6 +6,7 @@ import { getSetting, PRESET_SETTINGS, setSetting } from "../src/settings.js";
 
 export const DISPLAY_KEYS = new Set([
   "saveInputs",
+  "fileHistory",
   "screen",
   "fold",
   "foldLines",

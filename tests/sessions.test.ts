@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { changesAfter, fileHistoryHook, planRestore, restoreFiles } from "../cli/file-history.js";
 import { type DirectoryIssue, prepareSessionDirectory } from "../cli/session-directory.js";
 import { readRequestRecording } from "../cli/session-records.js";
 import {
@@ -22,7 +23,7 @@ import {
   pruneSessions,
   sessionRows,
 } from "../cli/sessions.js";
-import { createReadTool } from "../cli/tools/fs.js";
+import { createEditTool, createReadTool, createWriteTool } from "../cli/tools/fs.js";
 import { codemodeStore, prepareCodemodeStore } from "../src/codemode-store.js";
 import type { AgentEvent } from "../src/events.js";
 import { history, setHistoryLabel } from "../src/history.js";
@@ -1229,6 +1230,59 @@ describe("listSessions / pruneSessions", () => {
     } finally {
       log.recording?.flush();
       log.recording?.dispose();
+    }
+  });
+
+  it("复制与提取的会话带着文件改前内容,原会话旁路删掉后仍能恢复", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-file-copy-"));
+    const work = join(tmp, "work");
+    mkdirSync(work);
+    writeFileSync(join(work, "a.txt"), "before");
+    const log = new EventLog(join(tmp, "source.jsonl"));
+    const hook = fileHistoryHook(log);
+    const signal = new AbortController().signal;
+    log.append({ type: "session/start", at: "t", model: "p/m", system: "s" });
+    const ask = log.append({ type: "user/message", at: "t", text: "change files" });
+    await createEditTool(work, { beforeWrite: hook }).execute(
+      { path: "a.txt", edits: [{ oldText: "before", newText: "after" }] },
+      { signal },
+    );
+    await createWriteTool(work, { beforeWrite: hook }).execute(
+      { path: "b.txt", content: "new" },
+      { signal },
+    );
+    const done = log.append({
+      type: "assistant/message",
+      at: "t",
+      text: "done",
+      toolCalls: [],
+      stopReason: "end",
+    });
+    // 选择让提取走路线保留规则,而不是整份照抄。
+    log.append({ type: "context/select", at: "t", target: done });
+    await log.checkpoint();
+    const copies = [
+      copySession(log.events, { kind: "tree" }, tmp, log.recording).file,
+      copySession(log.events, { kind: "route" }, tmp, log.recording).file,
+    ];
+    log.recording?.dispose();
+    rmSync(join(tmp, "source.records"), { recursive: true, force: true });
+    for (const file of copies) {
+      writeFileSync(join(work, "a.txt"), "after");
+      writeFileSync(join(work, "b.txt"), "new");
+      const copy = EventLog.load(file, { attach: true });
+      const plan = planRestore(copy.events, changesAfter(copy.events, ask), work);
+      expect(plan.files.map((f) => [f.change, f.state])).toEqual([
+        ["modified", "ready"],
+        ["created", "ready"],
+      ]);
+      await restoreFiles(copy, plan.files, new Set(plan.files.map((f) => f.path)), {
+        cwd: work,
+        point: "copy",
+      });
+      expect(readFileSync(join(work, "a.txt"), "utf8")).toBe("before");
+      expect(existsSync(join(work, "b.txt"))).toBe(false);
+      copy.recording?.dispose();
     }
   });
 

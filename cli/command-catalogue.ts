@@ -62,6 +62,10 @@ export const COMMANDS: Command[] = [
       "Name a session, browse routes, extract, duplicate, export, resume or change directory",
     picks: true,
   },
+  {
+    name: "files",
+    description: "Restore files changed by write and edit, or undo the last restore",
+  },
   { name: "memory", description: "Cross-session memory: show, forget one, clear", picks: true },
   { name: "compact", description: "Compact the context now; words after it are instructions" },
   { name: "copy", description: "Copy the last reply or one of its code blocks", picks: true },

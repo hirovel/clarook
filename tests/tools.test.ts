@@ -1,7 +1,24 @@
-import { closeSync, ftruncateSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  ftruncateSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
+import {
+  changesAfter,
+  configureFileHistory,
+  type FileChange,
+  fileHistoryHook,
+  lastRestore,
+  planRestore,
+  restoreFiles,
+} from "../cli/file-history.js";
 import {
   createEditTool,
   createReadTool,
@@ -329,5 +346,89 @@ describe("文件工具", () => {
       ctx,
     );
     expect(readFileSync(overlapping, "utf8")).toBe("xxa");
+  });
+
+  it("文件历史:改前字节先入库;恢复取最早版本、删新建文件、默认跳过外部改动,恢复可撤销,关闭后不记", async () => {
+    const root = testDirectory("file-history-");
+    const log = new EventLog(join(root, "s.jsonl"));
+    const hook = fileHistoryHook(log);
+    const write = createWriteTool(root, { beforeWrite: hook });
+    const edit = createEditTool(root, { beforeWrite: hook });
+    const file = (name: string) => join(root, name);
+    const original = "\uFEFFa\r\nb\r\n";
+    writeFileSync(file("crlf.txt"), original);
+    writeFileSync(file("kept.txt"), "one");
+    const changes = () =>
+      log.events.flatMap((e) =>
+        e.type === "ext/event" && e.source === "files" && e.kind === "change"
+          ? [e.payload as FileChange]
+          : [],
+      );
+    const first = log.append({ type: "user/message", at: "t", text: "first" });
+    await edit.execute({ path: "crlf.txt", edits: [{ oldText: "b", newText: "B" }] }, ctx);
+    await write.execute({ path: "new/created.txt", content: "fresh" }, ctx);
+    await write.execute({ path: "kept.txt", content: "two" }, ctx);
+    log.append({ type: "user/message", at: "t", text: "second" });
+    await edit.execute({ path: "crlf.txt", edits: [{ oldText: "a", newText: "A" }] }, ctx);
+    expect(changes().map((c) => [c.by, c.path.slice(root.length + 1), c.before === null])).toEqual([
+      ["edit", "crlf.txt", false],
+      ["write", "new/created.txt", true],
+      ["write", "kept.txt", false],
+      ["edit", "crlf.txt", false],
+    ]);
+    // 外部改动:当前内容不是 Clarook 最后写下的,默认不覆盖。
+    writeFileSync(file("kept.txt"), "user edit");
+    const plan = planRestore(log.events, changesAfter(log.events, first), root);
+    expect(plan.files.map((f) => [f.path.slice(root.length + 1), f.change, f.state])).toEqual([
+      ["crlf.txt", "modified", "ready"],
+      ["new/created.txt", "created", "ready"],
+      ["kept.txt", "modified", "changed"],
+    ]);
+    const ready = new Set(plan.files.filter((f) => f.state === "ready").map((f) => f.path));
+    const record = await restoreFiles(log, plan.files, ready, { cwd: root, point: "p" });
+    expect(readFileSync(file("crlf.txt"))).toEqual(Buffer.from(original));
+    expect(existsSync(file("new/created.txt"))).toBe(false);
+    expect(readFileSync(file("kept.txt"), "utf8")).toBe("user edit");
+    expect(record.files.find((f) => f.path === file("kept.txt"))).toMatchObject({
+      action: "skipped",
+      reason: "changed since Clarook wrote it",
+    });
+
+    // 撤销:被覆盖的内容和被删的文件都回来;撤销过的不再是"上一次恢复"。
+    const last = lastRestore(log.events);
+    if (!last) throw new Error("restore missing");
+    const undo = planRestore(log.events, last.changes, root);
+    expect(undo.files.map((f) => f.state)).toEqual(["ready", "ready"]);
+    await restoreFiles(log, undo.files, new Set(undo.files.map((f) => f.path)), {
+      cwd: root,
+      point: "undo",
+      undoes: last.record.id,
+    });
+    expect(readFileSync(file("crlf.txt"), "utf8")).toBe("\uFEFFA\r\nB\r\n");
+    expect(readFileSync(file("new/created.txt"), "utf8")).toBe("fresh");
+    expect(lastRestore(log.events)).toBeUndefined();
+
+    // 用户明确包含时覆盖外部改动;换了会话目录则整体拒绝。
+    const again = planRestore(log.events, changesAfter(log.events, first), root);
+    await restoreFiles(log, again.files, new Set([file("kept.txt")]), { cwd: root, point: "p" });
+    expect(readFileSync(file("kept.txt"), "utf8")).toBe("one");
+    expect(planRestore(log.events, changesAfter(log.events, first), "/elsewhere")).toEqual({
+      files: [],
+      directory: root,
+    });
+
+    const count = changes().length;
+    configureFileHistory(log, false);
+    await write.execute({ path: "kept.txt", content: "off" }, ctx);
+    expect(changes().length).toBe(count);
+    expect(readFileSync(file("kept.txt"), "utf8")).toBe("off");
+    // 内存会话没有 Recording,什么都不记。
+    const memory = new EventLog();
+    await createWriteTool(root, { beforeWrite: fileHistoryHook(memory) }).execute(
+      { path: "kept.txt", content: "memory" },
+      ctx,
+    );
+    expect(memory.events).toEqual([]);
+    log.recording?.dispose();
   });
 });

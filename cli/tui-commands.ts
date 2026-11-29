@@ -67,6 +67,7 @@ import {
   retryStep,
   rewindCommand,
 } from "./tui-edit.js";
+import { filesCommand } from "./tui-files.js";
 import { pct, plainDisplayText } from "./tui-format.js";
 import {
   extensionSessionControl,
@@ -132,8 +133,8 @@ const elsewhere = (cmd: string): string | undefined =>
       new: "/session new",
       resume: "/session resume",
       fork: "/session tree, then pick the point to continue from",
-      rewind: `${keyLabel("app.context")} rewinds the context; file changes are not undone`,
-      undo: `${keyLabel("app.context")} rewinds the context; file changes are not undone`,
+      rewind: `${keyLabel("app.context")} rewinds the context; /files restores files`,
+      undo: `/files restores files changed by write and edit; ${keyLabel("app.context")} rewinds the context`,
       cost: "/inspect usage",
       status: "/inspect usage",
       context: `${keyLabel("app.context")} opens the context workbench`,
@@ -2369,6 +2370,10 @@ async function dispatch(
       break;
     case "session":
       await sessionCommand(ctx, arg);
+      break;
+    case "files":
+      if (arg) ctx.note(c.danger("Usage: /files"));
+      else await filesCommand(ctx);
       break;
     case "memory":
       await memoryCommand(ctx, arg);

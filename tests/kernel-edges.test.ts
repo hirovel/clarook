@@ -471,6 +471,10 @@ describe("参数解析的每个开关", () => {
       help: true,
     });
     expect(parseCommonArgs(["--no-memory"]).memory).toBe(false);
+    expect(parseCommonArgs(["--no-claude-instructions", "--no-claude-commands"])).toMatchObject({
+      claudeInstructions: false,
+      claudeCommands: false,
+    });
     expect(() => parseCommonArgs(["--prompt-sections", "role,bogus"])).toThrow(
       /unknown prompt section "bogus"/,
     );

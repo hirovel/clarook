@@ -2,7 +2,7 @@
 // 执行槽(并行/串行)、后续留言、实测优先的上下文口径、提示词模板、@文件、技能段、会话复制、扩展模块。
 import * as fs from "node:fs";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
@@ -12,7 +12,13 @@ import { commandCatalogue } from "../cli/command-catalogue.js";
 import { noUI } from "../cli/extension-ui-types.js";
 import { commandContext, ExtensionHost, importExtensionModules } from "../cli/extensions.js";
 import { buildSystemPrompt, discoverSkills, parseSkill } from "../cli/prompt.js";
-import { discoverTemplates, expandTemplate, parseTemplate, splitArgs } from "../cli/templates.js";
+import {
+  discoverTemplates,
+  expandTemplate,
+  type PromptTemplate,
+  parseTemplate,
+  splitArgs,
+} from "../cli/templates.js";
 import { Agent } from "../src/agent.js";
 import { estimateAfter } from "../src/compaction.js";
 import { contextSize, contextTokens } from "../src/context.js";
@@ -743,6 +749,48 @@ describe("提示词模板", () => {
     const sharedSource = discoverTemplates(validProject, join(validProject, ".clarook"));
     expect(sharedSource.items).toEqual(surviving.items);
     expect(sharedSource.diagnostics).toEqual([]);
+  });
+
+  it("Claude Code 命令:用户级与项目级都读,同名被 Clarook 模板盖过;按它的参数写法展开;设置关掉就不读", () => {
+    const home = join(testDirectory("ak-claude-"), ".clarook");
+    const proj = testDirectory("ak-claude-proj-");
+    const user = join(dirname(home), ".claude", "commands");
+    mkdirSync(join(user, "git"), { recursive: true });
+    mkdirSync(join(home, "prompts"), { recursive: true });
+    mkdirSync(join(proj, ".claude", "commands"), { recursive: true });
+    writeFileSync(
+      join(user, "git", "fix.md"),
+      "---\ndescription: Fix an issue\nallowed-tools: Bash(gh *)\n---\nFix $0 on $1 ($ARGUMENTS[2]) for \\$5. Context: !`gh issue view $0` @notes.md",
+    );
+    writeFileSync(join(user, "plain.md"), "Review the diff.");
+    writeFileSync(join(user, "review.md"), "Claude review");
+    writeFileSync(join(home, "prompts", "review.md"), "Clarook review $1");
+    writeFileSync(join(proj, ".claude", "commands", "deploy.md"), "Deploy $ARGUMENTS");
+    const found = discoverTemplates(proj, home, true);
+    expect(found.items.map((t) => t.name).sort()).toEqual(["deploy", "git:fix", "plain", "review"]);
+    expect(found.items.find((t) => t.name === "review")?.body).toBe("Clarook review $1");
+    expect(found.diagnostics).toMatchObject([
+      { collision: { name: "review", winnerPath: join(home, "prompts", "review.md") } },
+    ]);
+    const fix = found.items.find((t) => t.name === "git:fix") as PromptTemplate;
+    expect(fix).toMatchObject({
+      description: "Fix an issue",
+      unsupported: [
+        "frontmatter allowed-tools (ignored)",
+        "!`command` lines (not run)",
+        "@file references (not attached)",
+      ],
+    });
+    // $0 是第一个参数;缺的位置参数原样保留;\$ 是字面美元符;!`…` 不执行。
+    expect(expandTemplate(fix, '12 "main branch"')).toBe(
+      "Fix 12 on main branch ($ARGUMENTS[2]) for $5. Context: !`gh issue view 12` @notes.md",
+    );
+    // 没有占位符时参数附在末尾,不丢掉。
+    const plain = found.items.find((t) => t.name === "plain") as PromptTemplate;
+    expect(expandTemplate(plain, "src/a.ts")).toBe("Review the diff.\n\nARGUMENTS: src/a.ts");
+    expect(expandTemplate(plain, "")).toBe("Review the diff.");
+    expect(found.items.find((t) => t.name === "deploy")?.body).toBe("Deploy $ARGUMENTS");
+    expect(discoverTemplates(proj, home).items.map((t) => t.name)).toEqual(["review"]);
   });
 });
 

@@ -76,7 +76,11 @@ export function resourcesText(input: {
       `- ${template.name}`,
       `  Source: ${template.path || UNKNOWN}`,
       ...(template.registeredBy ? [`  Registered by: ${template.registeredBy}`] : []),
+      ...(template.format === "claude-code" ? ["  Format: Claude Code command"] : []),
       `  Slash: ${slash(template.name, "template")}`,
+      ...(template.unsupported?.length
+        ? [`  Not supported, kept as text: ${template.unsupported.join(", ")}`]
+        : []),
     );
   if (!input.templates.length) lines.push("None recorded.");
 

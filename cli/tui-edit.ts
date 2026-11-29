@@ -15,6 +15,7 @@ import type { CompositionRow, ContextAction } from "./inspector-composition.js";
 import { c, G } from "./theme.js";
 import { diffLines } from "./tools/diff.js";
 import type { TuiContext } from "./tui-context.js";
+import { rewindFilesHint } from "./tui-files.js";
 import { plainDisplayText, textDiff } from "./tui-format.js";
 import { saveSessionCopy } from "./tui-history.js";
 import { TextEditor } from "./tui-text-editor.js";
@@ -262,6 +263,7 @@ export function restoreCommand(ctx: TuiContext, arg: string): string {
 
 function rewindContext(ctx: TuiContext, target: ContextTarget): string {
   const effect = changeContext(ctx.log, { type: "rewind", target }, access(ctx));
+  const hint = rewindFilesHint(ctx, effect.target);
   return [
     c.muted(
       `· rewound to event #${effect.target}: dropped ${effect.dropped.length} message${effect.dropped.length === 1 ? "" : "s"} after it (tool results go with their calls)`,
@@ -269,6 +271,7 @@ function rewindContext(ctx: TuiContext, target: ContextTarget): string {
     c.subtle(
       "  · nothing is deleted; the next request starts from here · send your next message to use this context",
     ),
+    ...(hint ? [c.subtle(hint)] : []),
   ].join("\n");
 }
 

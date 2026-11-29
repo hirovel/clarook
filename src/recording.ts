@@ -250,9 +250,9 @@ export class Recording {
 
   /**
    * 一次写入的完整正文,压缩保存。同标签的上一份正文作字典;写不进去时整份记为缺口。
-   * 用于发出的请求类正文:它们一次成形,相邻两份大部分字节相同。
+   * 用于发出的请求类正文与文件改前内容:它们一次成形,相邻两份大部分字节相同。
    */
-  put(label: string, data: string): ContentRef {
+  put(label: string, data: string | Uint8Array): ContentRef {
     const raw = Buffer.from(data);
     const ref: ContentRef = {
       file: `${randomUUID()}.zst`,
@@ -435,7 +435,8 @@ export class Recording {
     return data;
   }
 
-  private readBytes(ref: ContentRef): Buffer {
+  /** 原始字节;文件改前内容按字节恢复,不经过文本解码。 */
+  readBytes(ref: ContentRef): Buffer {
     const bytes =
       ref.encoding === "zstd" ? this.decodedBytes(ref.file) : this.storedBytes(ref.file);
     const expected = ref.missingFrom ?? ref.bytes;
@@ -480,7 +481,9 @@ export class Recording {
             ? ["output"]
             : event.source === "mcp" && event.kind === "rpc"
               ? ["bodyRef"]
-              : [];
+              : event.source === "files" && event.kind === "change"
+                ? ["before"]
+                : [];
       for (const key of keys) {
         if (
           key === "received" &&

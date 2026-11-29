@@ -9,6 +9,7 @@ import { textReview } from "./session-view.js";
 import { copySession, sessionsDir } from "./sessions.js";
 import { c } from "./theme.js";
 import type { SessionTarget, TuiContext } from "./tui-context.js";
+import { canRestoreAfter, restoreAfter, restorePoint } from "./tui-files.js";
 import { plainDisplayText } from "./tui-format.js";
 import { choose, title } from "./tui-menu.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
@@ -250,6 +251,22 @@ async function positionActions(ctx: TuiContext, position: number): Promise<void>
             : []),
         ]
       : []),
+    ...(canRestoreAfter(ctx, position)
+      ? [
+          {
+            label: "Restore files",
+            note: "undo write and edit changes made after this point; keep the conversation",
+          },
+          ...(!restriction
+            ? [
+                {
+                  label: "Select route and restore files",
+                  note: "switch the conversation here and undo write and edit changes made after it",
+                },
+              ]
+            : []),
+        ]
+      : []),
     ...(!restriction && !ctx.work.busy
       ? [
           {
@@ -299,6 +316,16 @@ async function positionActions(ctx: TuiContext, position: number): Promise<void>
     await saveSessionCopy(ctx, { kind: "route", position });
   else if (picked.row.label === "Summarize and switch")
     await navigateRoute(ctx, "summarize", position);
+  else if (
+    picked.row.label === "Restore files" ||
+    picked.row.label === "Select route and restore files"
+  )
+    await restoreAfter(
+      ctx,
+      position,
+      restorePoint(source, positionText(source)),
+      picked.row.label === "Restore files" ? undefined : () => selectRoute(ctx, position),
+    );
   else await selectRoute(ctx, position, picked.row.label === "Stop and switch");
 }
 

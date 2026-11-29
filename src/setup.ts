@@ -158,6 +158,20 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     reason:
       "Off until you choose to carry model-written notes between sessions. Existing project instructions are still read.",
   },
+  "prompt.claudeInstructions": {
+    title: "Claude Code user instructions",
+    effect:
+      "Reads ~/.claude/CLAUDE.md at startup and adds it to the instructions section, before ~/.clarook/AGENTS.md. @path lines stay as text.",
+    reason:
+      "On by default: the file holds instructions you wrote for a coding agent, and a project CLAUDE.md is already read. Turn off when that file only fits Claude Code.",
+  },
+  "prompt.claudeCommands": {
+    title: "Claude Code commands",
+    effect:
+      "Offers ~/.claude/commands and the project's .claude/commands as /name templates; subdirectories become dir:name. Shell lines and @file references are not run or attached.",
+    reason:
+      "On by default: commands only run when you type them. Clarook templates with the same name take precedence.",
+  },
   "prompt.skills.mode": {
     title: "Skill invocation",
     effect:
@@ -228,6 +242,13 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
       "Offers a powershell tool beside bash on native Windows. Ignored on other systems. Disable bash under tools.disable to leave only PowerShell.",
     reason:
       "Off initially. Bash covers most work; enable PowerShell when a task depends on PowerShell modules or Windows-native commands.",
+  },
+  fileHistory: {
+    title: "File history",
+    effect:
+      "Before write or edit changes a file, its earlier contents are compressed into the session's records. /files and /session tree can then put files back; a restore can itself be undone. Changes made by bash, by you, by sub-agents or by other tools are not saved. Nothing reaches the model.",
+    reason:
+      "On by default: undoing an unwanted edit should not depend on git. Each write keeps one compressed copy, deleted with the session. Turn it off to keep file contents out of the session records.",
   },
   subagent: {
     title: "Delegation",

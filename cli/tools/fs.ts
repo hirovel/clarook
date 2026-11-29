@@ -270,7 +270,20 @@ export function listDirectory(dir: string): string {
 /** 默认实例:保头截断 —— 文件开头是结构所在。 */
 export const readTool = createReadTool();
 
-export function createWriteTool(cwd = process.cwd()) {
+/**
+ * 写盘前的回调:write 与 edit 在改动文件之前等它返回,文件历史据此先存改前内容。
+ * before 是 edit 已读到的原字节;write 不读旧内容,由回调自己读。回调不得让写入失败。
+ */
+export type BeforeWrite = (change: {
+  tool: "write" | "edit";
+  path: string;
+  cwd: string;
+  after: Buffer;
+  before?: Buffer;
+  callId?: string;
+}) => Promise<void>;
+
+export function createWriteTool(cwd = process.cwd(), opts: { beforeWrite?: BeforeWrite } = {}) {
   const directory = resolve(cwd);
   return defineTool({
     name: "write",
@@ -285,10 +298,18 @@ export function createWriteTool(cwd = process.cwd()) {
       path: Type.String({ description: "file path" }),
       content: Type.String({ description: "complete file content" }),
     }),
-    async execute(args) {
+    async execute(args, ctx) {
       const path = resolve(directory, args.path);
+      const after = Buffer.from(args.content, "utf8");
+      await opts.beforeWrite?.({
+        tool: "write",
+        path,
+        cwd: directory,
+        after,
+        ...(ctx.callId && { callId: ctx.callId }),
+      });
       mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, args.content, "utf8");
+      writeFileSync(path, after);
       return textResult(`wrote ${Buffer.byteLength(args.content, "utf8")} bytes to ${args.path}`);
     },
   });
@@ -322,7 +343,7 @@ export function prepareEditArguments(raw: unknown): unknown {
   return { ...rest, edits: [...(Array.isArray(edits) ? edits : []), item] };
 }
 
-export function createEditTool(cwd = process.cwd()) {
+export function createEditTool(cwd = process.cwd(), opts: { beforeWrite?: BeforeWrite } = {}) {
   const directory = resolve(cwd);
   return defineTool({
     name: "edit",
@@ -353,7 +374,7 @@ export function createEditTool(cwd = process.cwd()) {
       { additionalProperties: false },
     ),
     prepareArguments: prepareEditArguments,
-    async execute(args) {
+    async execute(args, ctx) {
       const path = resolve(directory, args.path);
       // 编辑会重写文件;解码失败时拒绝修改,避免把未知字节变成替换字符。
       const bytes = readFileSync(path);
@@ -423,7 +444,16 @@ export function createEditTool(cwd = process.cwd()) {
           `edits[0] through edits[${args.edits.length - 1}] together produce identical content; nothing written.`,
         );
       }
-      writeFileSync(path, crlf ? next.replaceAll("\n", "\r\n") : next, "utf8");
+      const after = Buffer.from(crlf ? next.replaceAll("\n", "\r\n") : next, "utf8");
+      await opts.beforeWrite?.({
+        tool: "edit",
+        path,
+        cwd: directory,
+        after,
+        before: bytes,
+        ...(ctx.callId && { callId: ctx.callId }),
+      });
+      writeFileSync(path, after);
       return textResult(
         `applied ${args.edits.length} edit${args.edits.length === 1 ? "" : "s"} with ${matches.length} replacement${matches.length === 1 ? "" : "s"} in ${args.path}.`,
       );

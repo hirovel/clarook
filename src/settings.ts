@@ -232,6 +232,26 @@ export const SETTINGS: readonly SettingDef[] = [
     builtin: false,
     scope: "next start",
   },
+  {
+    target: "preset",
+    key: "prompt.claudeInstructions",
+    group: "instructions",
+    type: "bool",
+    values: onOff,
+    note: "also read ~/.claude/CLAUDE.md as user instructions",
+    builtin: true,
+    scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "prompt.claudeCommands",
+    group: "skills",
+    type: "bool",
+    values: onOff,
+    note: "Claude Code commands in ~/.claude/commands and the project's .claude/commands as templates",
+    builtin: true,
+    scope: "next start",
+  },
   // ---------- skills ----------
   {
     target: "preset",
@@ -334,6 +354,16 @@ export const SETTINGS: readonly SettingDef[] = [
     note: "the powershell tool is offered · native Windows only",
     builtin: false,
     scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "fileHistory",
+    group: "tools",
+    type: "bool",
+    values: onOff,
+    note: "save each file before write or edit changes it, so /files can restore it · the model sees nothing",
+    builtin: true,
+    scope: "now",
   },
   {
     target: "preset",

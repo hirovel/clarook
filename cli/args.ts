@@ -83,6 +83,8 @@ export type CommonArgs = {
   searchTools?: boolean;
   /** powershell 工具(配置 powershell);只在原生 Windows 上生效。 */
   powershell?: boolean;
+  /** write 与 edit 改动前保存文件(配置 fileHistory)。 */
+  fileHistory?: boolean;
   /** 关掉的工具(配置 tools.disable)。 */
   disabledTools?: string[];
   /** 计划复述的步数(配置 planReminder)。 */
@@ -152,6 +154,10 @@ export type CommonArgs = {
   preset?: string;
   /** 跨会话记忆:缺省关。 */
   memory?: boolean;
+  /** 读 ~/.claude/CLAUDE.md 作用户级指令;缺省开。 */
+  claudeInstructions?: boolean;
+  /** Claude Code 命令目录作提示词模板;缺省开。 */
+  claudeCommands?: boolean;
   /** 系统提示词的段与顺序。 */
   promptSections?: PromptSectionName[];
   /** 项目指令与记忆放 system 还是首条 user 消息。 */
@@ -200,6 +206,8 @@ export function settingsFromArgs(args: CommonArgs): Preset {
     "prompt.sections": args.promptSections,
     "prompt.instructionsAs": args.instructionsAs,
     "prompt.memory": args.memory,
+    "prompt.claudeInstructions": args.claudeInstructions,
+    "prompt.claudeCommands": args.claudeCommands,
     "prompt.skills.mode": args.skillsMode,
     "prompt.skills.include": args.skillsInclude,
     "prompt.skills.load": args.skillsLoad,
@@ -484,6 +492,9 @@ export function parseCommonArgs(
           takeValue(i++, a),
         ) as boolean;
         break;
+      case "--file-history":
+        out.fileHistory = parseRegisteredSetting("fileHistory", takeValue(i++, a)) as boolean;
+        break;
       case "--compaction-acceptance":
         out.compactionAcceptance = parseRegisteredSetting(
           "compactionAcceptance",
@@ -541,6 +552,18 @@ export function parseCommonArgs(
         break;
       case "--no-memory":
         out.memory = false;
+        break;
+      case "--claude-instructions":
+        out.claudeInstructions = true;
+        break;
+      case "--no-claude-instructions":
+        out.claudeInstructions = false;
+        break;
+      case "--claude-commands":
+        out.claudeCommands = true;
+        break;
+      case "--no-claude-commands":
+        out.claudeCommands = false;
         break;
       case "--prompt-sections": {
         const v = takeValue(i++, a);
@@ -697,6 +720,8 @@ Options
   --tool-prompts brief|explain|rules   tool description level (default explain); edit single descriptions with /set toolprompts edit <tool>
   --preset name                  apply the parameter set presets.name from config; explicit flags still win
   --memory | --no-memory         cross-session memory (memory section in AGENTS.md + remember tool); default off
+  --claude-instructions | --no-claude-instructions   also read ~/.claude/CLAUDE.md as user instructions; default on
+  --claude-commands | --no-claude-commands           Claude Code commands (~/.claude/commands, project .claude/commands) as templates; default on
   --prompt-sections role,env,instructions,memory,skills,append   which system prompt sections, in which order
   --instructions-as system|user  put project instructions and memory in system (default) or in the first user message
   --execution sequential|parallel  tool execution: default one at a time; parallel = adjacent read-only calls run together
@@ -733,6 +758,7 @@ Options
   --codemode-max-output-tokens N       explicit script output budget; default 10000
   --codemode-inline-budget N          inline tool declaration budget; default 3000
   --no-save-inputs               disable local draft and pending-input saving (default: on)
+  --file-history true|false      save files before write and edit change them, for /files (default true)
   --fold                         tool results start folded (the default; config fold: false starts unfolded; Ctrl+O toggles)
   --show-cost-estimate           show a token-based estimate, not the provider bill (default: off)
   --screen alt|main              alt (default): fixed header and status, own scrolling, mouse, search; main keeps the terminal scrollback
@@ -756,6 +782,7 @@ Config
   clarook update [--packages | --all | SOURCE]   update Clarook itself, declared packages, or both
   clarook mcp login|logout NAME                   sign in to or out of an OAuth MCP server
   prompt templates: ~/.clarook/prompts/*.md and <git root>/.clarook/prompts/*.md; /name args in the UI
+  Claude Code commands: ~/.claude/commands and <git root>/.claude/commands; sub/x.md is /sub:x; Clarook templates win
   skills (first name wins): ~/.clarook/skills, ~/.claude/skills, <git root>/.agents/skills, <git root>/.claude/skills
   each location loads direct <name>/SKILL.md; invoke with /name args (manual by default); /inspect skills shows sources
   automatic skills: enable in /settings; selected catalogs go in the system prompt (read mode) or the skill tool definition (tool mode)`;
@@ -818,6 +845,8 @@ export function applyPreset(
     if (out.plan === undefined && layer.plan !== undefined) out.plan = layer.plan;
     if (out.powershell === undefined && layer.powershell !== undefined)
       out.powershell = layer.powershell;
+    if (out.fileHistory === undefined && layer.fileHistory !== undefined)
+      out.fileHistory = layer.fileHistory;
     if (out.searchTools === undefined && layer.searchTools !== undefined)
       out.searchTools = layer.searchTools;
     if (out.disabledTools === undefined && layer.tools?.disable)
@@ -998,6 +1027,10 @@ export function applyPreset(
     ...preset?.prompt,
   };
   if (out.memory === undefined && prompt.memory !== undefined) out.memory = prompt.memory;
+  if (out.claudeInstructions === undefined && prompt.claudeInstructions !== undefined)
+    out.claudeInstructions = prompt.claudeInstructions;
+  if (out.claudeCommands === undefined && prompt.claudeCommands !== undefined)
+    out.claudeCommands = prompt.claudeCommands;
   if (out.promptSections === undefined && prompt.sections) out.promptSections = prompt.sections;
   if (out.instructionsAs === undefined && prompt.instructionsAs) {
     out.instructionsAs = prompt.instructionsAs;
