@@ -358,8 +358,11 @@ export default () => ({ commands: [{
     try {
       const before = [...log.events];
       await app.command("/explode");
-      expect(doc(app)).toContain("RangeError: DEPLOY_TARGET_MISSING");
-      expect(doc(app)).toContain(extension);
+      // 临时目录的路径在 macOS 与 Windows 上更长,整行会折行;去掉空白后再比。
+      const shown = doc(app).replace(/\s+/g, "");
+      expect(shown).toContain("RangeError:DEPLOY_TARGET_MISSING");
+      expect(shown).toContain("/explode(");
+      expect(shown).toContain("explode.mjs)");
       expect(log.events).toEqual(before);
     } finally {
       app.stop();
