@@ -65,7 +65,7 @@
     "lint": "biome check . --error-on-warnings",
     "check": "tsc --noEmit && biome check . --error-on-warnings && vitest run",
     "check:package": "node scripts/check-package.mjs",
-    "accept": "pnpm check && pnpm rehearsal && npm run check:package",
+    "accept": "bash scripts/accept.sh",
     "shrinkwrap": "node scripts/make-shrinkwrap.mjs",
     "tui": "tsx cli/tui.ts",
     "replay": "tsx cli/replay.ts",

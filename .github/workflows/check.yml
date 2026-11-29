@@ -3,6 +3,9 @@ name: check
 on:
   push:
   pull_request:
+  # 每周一次:没有提交时也能发现依赖与运行环境的变化。
+  schedule:
+    - cron: '17 3 * * 1'
 
 jobs:
   check:

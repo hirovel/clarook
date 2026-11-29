@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# 归档前的验收(不花钱)。通过后记下被验收的树,publish-public.sh 只推送验收过的树。
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+# 子 agent 留下的工作树自带 biome.json,会让检查以“嵌套根配置”失败。
+if [ -d .claude/worktrees ] && [ -n "$(ls -A .claude/worktrees 2>/dev/null)" ]; then
+  echo "accept: leftover agent worktrees in .claude/worktrees. Save their patches, then: git worktree remove --force <path>" >&2
+  exit 1
+fi
+if [ -n "$(git status --porcelain)" ]; then
+  echo "accept: the working tree has uncommitted changes. Commit first; the stamp names a committed tree." >&2
+  exit 1
+fi
+node scripts/docs-index.mjs --check
+
+pnpm check
+pnpm rehearsal
+npm run check:package
+
+if [ -n "$(git status --porcelain)" ]; then
+  echo "accept: the checks changed tracked files. Inspect git status." >&2
+  exit 1
+fi
+mkdir -p .preview
+git rev-parse 'HEAD^{tree}' > .preview/accepted
+echo "accept: passed for tree $(cat .preview/accepted)"
