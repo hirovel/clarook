@@ -222,7 +222,7 @@ describe("端到端(假服务器)", () => {
     // 屏幕视角
     expect(doc).toContain("· retry 1: 429");
     expect(doc).toContain("✓ big");
-    expect(doc).toContain("≈ compacted (llmSummarize(checkpoint, replay)): summary covers events");
+    expect(doc).toContain("≈ compacted: summary replaces");
     expect(doc).toContain("完成:文件已看过[shown]");
     expect(
       log.events.some((e) => e.type === "assistant/message" && e.text.includes("[shown]")),

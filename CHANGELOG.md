@@ -282,6 +282,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- The compaction note in the transcript says how many earlier events the summary replaced, the estimated size before, and what summarizing used; the strategy name and event numbers stay in `/inspect compactions`.
 - On Windows, a `selfUpdateCommand` whose program is a `.cmd` script on `PATH` (`pnpm`, `yarn`, `npm`) now starts; it failed before with "not started or killed". Programs with an `.exe` are run directly as before.
 - In `policy` approval mode, choosing "Allow this tool for this session" no longer silences the question for paths outside the working directory; that question is asked per path, as the manual says.
 - Forking or copying a session no longer fails when one of its request bodies could not be written to the recording; the copy keeps the gap.

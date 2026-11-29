@@ -1007,15 +1007,16 @@ function renderRequestError(
 function renderCompaction(ctx: TuiContext, e: Extract<AgentEvent, { type: "compaction" }>): void {
   const parts: string[] = [];
   if (e.native) parts.push(`native window ${e.native.output.length} items; context size unknown`);
+  // 卡片说用户关心的三件事:替换了多少、花了多少、去哪里对照。策略名与事件下标在检视器里。
   if (e.summary !== undefined)
-    parts.push(`summary covers events ${e.coversFrom ?? 1}-${e.coversUpTo}`);
+    parts.push(`summary replaces ${(e.coversUpTo ?? 1) - (e.coversFrom ?? 1)} earlier events`);
   if (e.cleared?.length) parts.push(`cleared ${e.cleared.length} tool results`);
+  if (typeof e.tokensBefore === "number") parts.push(`≈${fmtTok(e.tokensBefore)} tok before`);
   const cost = e.usage
-    ? `  operation total (known usage) · ${fmtTok(e.usage.inputTokens)}→${fmtTok(e.usage.outputTokens)} tok · ${fmtMs(e.latencyMs)}`
+    ? `  summarizing used ${fmtTok(e.usage.inputTokens)}→${fmtTok(e.usage.outputTokens)} tok · ${fmtMs(e.latencyMs)}`
     : "";
-  const who = e.strategy ? ` (${plainDisplayText(e.strategy)})` : "";
   ctx.note(
-    `${c.notice(`≈ compacted${who}: ${parts.join(", ")}`)}${c.subtle(`${cost}  /inspect compactions to compare input and replacement`)}`,
+    `${c.notice(`≈ compacted: ${parts.join(", ")}`)}${c.subtle(`${cost}  /inspect compactions shows input and replacement`)}`,
   );
 }
 
