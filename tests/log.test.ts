@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  fsyncSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -23,8 +25,15 @@ import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { deriveMessages } from "../src/messages.js";
 import { type ContentRef, Recording } from "../src/recording.js";
+import { recordUnresolvedCalls } from "../src/recovery.js";
 import { textResult } from "../src/tool-result.js";
 import { expectedSessionIdentity } from "./helpers/session-copy.js";
+
+// 断电模拟:只有 fsync 过的字节算落盘。默认原样转发,只有断电用例接管。
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, openSync: vi.fn(fs.openSync), fsyncSync: vi.fn(fs.fsyncSync) };
+});
 
 const START: AgentEvent = {
   type: "session/start",
@@ -306,6 +315,111 @@ describe("EventLog", () => {
       }
       await run.catch(() => {});
       store.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("断电只留下 fsync 过的字节:发送前请求已落盘,工具开始前调用已落盘,任一同步点之后都能恢复并复制", async () => {
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const dir = mkdtempSync(join(tmpdir(), "clarook-power-loss-"));
+    const file = join(dir, "s.jsonl");
+    const paths = new Map<number, string>();
+    // 每次 fsync 后的落盘状态:文件路径 → 当时的完整内容。
+    const durable = new Map<string, Buffer>();
+    const points: Map<string, Buffer>[] = [];
+    vi.mocked(openSync).mockImplementation((path, flags, mode) => {
+      const fd = fs.openSync(path, flags, mode);
+      paths.set(fd, String(path));
+      return fd;
+    });
+    vi.mocked(fsyncSync).mockImplementation((fd) => {
+      fs.fsyncSync(fd);
+      const path = paths.get(fd as number);
+      if (!path) throw new Error("fsync of an unknown descriptor");
+      durable.set(path, fs.readFileSync(path));
+      points.push(new Map(durable));
+    });
+    const durableEvents = () =>
+      (durable.get(file)?.toString("utf8") ?? "")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as AgentEvent);
+    const log = new EventLog(file);
+    let requests = 0;
+    let started = 0;
+    const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
+      log,
+      provider: {
+        model: "m",
+        async complete({ messages }, _tools, opts) {
+          requests++;
+          const record = await opts?.record?.(JSON.stringify({ messages }));
+          // 此刻请求将要发出:请求事件与之前的工具结果必须已经落盘。
+          const saved = durableEvents();
+          expect(saved.filter((e) => e.type === "request")).toHaveLength(requests);
+          if (requests === 2)
+            expect(saved.some((e) => e.type === "tool/result" && e.callId === "one")).toBe(true);
+          record?.response(200, "text/event-stream");
+          await record?.chunk(Buffer.from(`data: {"request":${requests}}\n\n`));
+          await record?.end("complete");
+          return requests === 1
+            ? { text: "", toolCalls: [{ id: "one", name: "act", args: {} }], stopReason: "tool" }
+            : { text: "done", toolCalls: [], stopReason: "end" };
+        },
+      },
+      tools: [
+        {
+          name: "act",
+          description: "act",
+          parameters: Type.Object({}),
+          async execute(_args, ctx) {
+            // 有副作用的工具开始前:调用与开始记录必须已经落盘。工具里的异常会变成工具结果,判据留到外面断言。
+            started = durableEvents().filter(
+              (e) =>
+                (e.type === "assistant/message" && e.toolCalls.length) ||
+                (e.type === "ext/event" && e.kind === "tool/start"),
+            ).length;
+            ctx.output?.write("side effect output");
+            return textResult("acted");
+          },
+        },
+      ],
+    });
+    try {
+      log.append(START);
+      expect(await agent.prompt("go")).toBe("idle");
+      vi.mocked(fsyncSync).mockImplementation(fs.fsyncSync);
+      expect([requests, started]).toEqual([2, 2]);
+      // 每个同步点之后断电:按当时落盘的字节重建会话,恢复、投影并整树复制(复制读取每份被引用的正文)。
+      expect(points.length).toBeGreaterThan(5);
+      for (const [n, point] of points.entries()) {
+        const crashed = join(dir, `crash-${n}`);
+        for (const [path, bytes] of point) {
+          const target = join(crashed, path.slice(dir.length));
+          mkdirSync(join(target, ".."), { recursive: true });
+          writeFileSync(target, bytes);
+        }
+        const journal = join(crashed, "s.jsonl");
+        if (!existsSync(journal)) continue;
+        const restored = EventLog.load(journal, { attach: true });
+        try {
+          recordUnresolvedCalls(restored);
+          deriveMessages(restored.events);
+          const copy = copySession(restored.events, { kind: "tree" }, crashed, restored.recording);
+          const copied = EventLog.load(copy.file).events;
+          for (const [index, event] of copied.entries())
+            if (event.type === "request")
+              expect(readRequestRecording(copy.file, copied, index)?.error).toBeUndefined();
+        } finally {
+          restored.recording?.dispose();
+        }
+      }
+    } finally {
+      vi.mocked(openSync).mockImplementation(fs.openSync);
+      vi.mocked(fsyncSync).mockImplementation(fs.fsyncSync);
+      log.recording?.dispose();
       rmSync(dir, { recursive: true, force: true });
     }
   });

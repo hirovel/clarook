@@ -301,7 +301,8 @@ export class Recording {
   }
 
   // 保存失败是状态,不能成为模型或工具继续执行的门槛。
-  flush(durable = true): void {
+  // durable 为 "bodies" 时只同步正文文件:正文须先于引用它的事件落盘,journal 留给随后的完整同步。
+  flush(durable: boolean | "bodies" = true): void {
     const before = this.error;
     const wasFull = this.full;
     try {
@@ -338,7 +339,10 @@ export class Recording {
         }
       }
       if (durable) {
-        for (const file of this.dirty) {
+        // journal 最后同步:同一轮里事件引用的正文先落盘,断电时不会留下指向未落盘正文的事件。
+        const files = [...this.dirty].filter((file) => file !== this.journal);
+        if (durable === true && this.dirty.has(this.journal)) files.push(this.journal);
+        for (const file of files) {
           const fd = openSync(file, "r+");
           try {
             fsyncSync(fd);
@@ -348,14 +352,14 @@ export class Recording {
           this.dirty.delete(file);
         }
       }
-      if (durable) {
+      if (durable === true) {
         this.error = undefined;
         this.rejectedBody = false;
       }
     } catch (error) {
       this.error = (error as Error).message;
     }
-    if (durable && !this.error && this.timer) {
+    if (durable === true && !this.error && this.timer) {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
@@ -378,6 +382,12 @@ export class Recording {
 
   async checkpoint(signal?: AbortSignal): Promise<void> {
     if (!this.error) this.flush();
+    signal?.throwIfAborted();
+  }
+
+  /** 只让已接纳的正文落盘;随后追加引用它们的事件,由下一个 checkpoint 一并同步 journal。 */
+  async checkpointBodies(signal?: AbortSignal): Promise<void> {
+    if (!this.error) this.flush("bodies");
     signal?.throwIfAborted();
   }
 

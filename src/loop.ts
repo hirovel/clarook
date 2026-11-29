@@ -943,7 +943,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
         ...(turn.usage && { usage: turn.usage }),
         hooks: providerHooks(deps.slots),
       });
-    await log.checkpoint(signal?.aborted ? undefined : signal);
+    // 助手消息不在这里单独同步:工具执行前、下一次发送前和活动收尾各有一个持久点会带上它。
     steps += 1;
 
     if (turn.stopReason === "aborted" || (signal?.aborted && turn.stopReason === "end"))

@@ -93,6 +93,7 @@ async function recordedRequest<T extends { usage?: Usage }>(
       });
   };
   try {
+    // 发送前的持久点:请求事件及其之前的事实先落盘,任何 provider 发出的请求崩溃后都能在日志里找到。
     await log.checkpoint(opts.signal);
     opts.signal?.throwIfAborted();
     const recorder = exchangeRecorder(log, request, opts.signal) ?? opts.record;
@@ -169,9 +170,11 @@ export function exchangeRecorder(
     const n = ++attempt;
     const sent = store.put("HTTP request JSON", body);
     const received = store.open("HTTP response body");
-    await store.checkpoint(signal);
+    // 正文先于引用它的 http/start 落盘;http/start 本身随响应收尾的同步落盘,
+    // 期间由一秒一次的后台同步兜底。请求事件已在发送前的持久点落盘。
+    await store.checkpointBodies(signal);
     recordEvent(log, "http/start", { request, attempt: n, sent, received: received.ref });
-    await log.checkpoint(signal);
+    signal?.throwIfAborted();
     return {
       response(status, contentType) {
         recordEvent(log, "http/response", { request, attempt: n, status, contentType });
@@ -184,10 +187,10 @@ export function exchangeRecorder(
         // 收尾保留收到的字节数和缺口;写盘失败不阻断完成事件。
         // 收完的响应压缩另存(SSE 每个增量块一整段 JSON,压缩后约为原来的 1/90),
         // 记下压缩副本之后才删明文;任何一步失败都保留明文。
-        await store.checkpoint();
+        // 压缩副本与明文先落盘,http/end 才引用副本;journal 在 http/end 之后同步一次。
         const raw = { ...received.ref, bytes: received.bytes };
         const stored = store.compress(raw);
-        if (stored) await store.checkpoint();
+        if (stored) await store.checkpointBodies();
         const kept = stored && !store.error ? stored : undefined;
         recordEvent(log, "http/end", {
           request,

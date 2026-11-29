@@ -303,7 +303,7 @@ async function runOne(
       },
     }),
   });
-  await log.checkpoint();
+  // 执行结果随本批结果追加后的持久点落盘(下一次发送前一定经过它);崩溃在这之前时调用按未知结果恢复。
   return { ...result, executionEvent };
 }
 
@@ -578,7 +578,6 @@ async function executeGroup(
         }
       }),
     );
-    await ctx.log.checkpoint(signal?.aborted ? undefined : signal);
     for (const [i, p] of items.entries()) {
       const r = results[i] as Executed;
       let result: ToolResult = r;
