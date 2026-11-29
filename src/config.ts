@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type ApprovalConfig, type ApproveMode, isBashPrefixRule } from "./approval.js";
+import type { ApprovalConfig, ApproveMode } from "./approval.js";
 import type { CodemodeSettings } from "./codemode.js";
 import type { CompactionAcceptance } from "./compaction-presets.js";
 import { lockFile } from "./file-lock.js";
@@ -663,7 +663,10 @@ function validateProjectApproval(value: unknown): void {
       !Array.isArray(rules)
     )
       throw new Error(`${shape}; check the entry for ${dir}`);
-    const bad = rules.find((rule) => typeof rule !== "string" || !isBashPrefixRule(rule));
+    // 只查形态:旧版本保存、现在不再提供的前缀(如 bash:find *)不让启动失败,运行时忽略并在 /set approve 里注明。
+    const bad = rules.find(
+      (rule) => typeof rule !== "string" || !rule.startsWith("bash:") || !rule.endsWith(" *"),
+    );
     if (bad !== undefined)
       throw new Error(
         `projectApproval for ${dir}: ${JSON.stringify(bad)} is not a command prefix rule the approval prompt offers (like "bash:git status *"); write other rules under approval.allow`,

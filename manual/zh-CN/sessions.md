@@ -14,7 +14,7 @@
 
 在 `/session tree` 选择历史节点，再选 **Edit label** 编辑标签，清空并应用即可移除。标签全树共享，可在树中搜索，不进入模型，也不会让未闭合的工具交换变得可以续聊。路线副本只继承保留节点的当前标签，并映射到副本中的节点位置；整树副本保留全部标签事实。之后各副本可独立修改标签。
 
-`write` 或 `edit` 改动文件之前，Clarook 把原内容压缩存进会话的 `.records` 目录。`/session tree` 里，当前路线上之后有文件改动的位置多两项：**Restore files** 把文件放回、对话不变；**Select route and restore files** 同时把对话切到该点。`/files` 按用户消息分组列出当前路线的改动，最新在前；选一组把文件恢复到它之前，或选 **Undo last restore**。每个文件回到所选位置之后最早保存的版本，Clarook 新建的文件会被删除。当前内容与 Clarook 最后写下的不同的文件标为 `changed since Clarook wrote it`，默认跳过，选 **Overwrite all, including changed files** 才覆盖。恢复会先保存被覆盖的内容，所以可以撤销。只覆盖 `write` 与 `edit` 的改动；bash、你自己、子代理和其他工具的改动保持不变。超过 20 MiB 的文件不保存，恢复时会列出。工作进行中不能恢复；会话目录与改动时的目录不同时拒绝恢复。只恢复文件、不切换对话时，一句给模型的说明会预填进空输入框，发送才进入上下文；已有草稿时只显示这句说明。复制与提取的会话保留这些文件；删除会话时一并删除。在 `/settings` 关闭 `fileHistory`，或用 `--file-history false`。
+`write` 或 `edit` 改动文件之前，Clarook 把原内容压缩存进会话的 `.records` 目录。`/session tree` 里，当前路线上之后有文件改动的位置多两项：**Restore files** 把文件放回、对话不变；**Select route and restore files** 同时把对话切到该点。`/files` 按用户消息分组列出当前路线的改动，最新在前；选一组把文件恢复到它之前，或选 **Undo last restore**。每个文件回到所选位置之后最早保存的版本，Clarook 新建的文件会被删除。当前内容与 Clarook 最后写下的不同的文件标为 `changed since Clarook wrote it`，默认跳过，选 **Overwrite all, including changed files** 才覆盖。恢复会先保存被覆盖的内容，所以可以撤销。撤销默认跳过恢复之后又被改过的文件，选择覆盖才写回。对话其他路线上的改动保持不变；切到那条路线再恢复。只覆盖 `write` 与 `edit` 的改动；bash、你自己、子代理和其他工具的改动保持不变。超过 20 MiB 的文件不保存，恢复时会列出。工作或后台子代理运行时不能恢复。在别的会话目录里改的文件会列出那个目录并跳过；全部在别处时不恢复。只恢复文件、不切换对话时，一句给模型的说明会预填进空输入框，发送才进入上下文；已有草稿时只显示这句说明。复制与提取的会话保留这些文件；删除会话时一并删除。在 `/settings` 关闭 `fileHistory`，或用 `--file-history false`。
 
 `/session extract` 将当前路线保存为独立文件；`/session duplicate` 复制整棵树，包含其他路线和已保存的选择。两项操作都不切换当前会话、不发送请求。Ctrl+E 和树的位置菜单也提供 **Extract route here**。副本保留引用的录制正文及已知请求用量，不复制工作区或子任务文件。某条路线的自定义请求缺少足够输入来源证据时，可能拒绝提取；可用整树复制完整保存。
 

@@ -7,7 +7,7 @@ import { type PreparedModel, prepareModel } from "../src/model.js";
 import type { ThinkingMode } from "../src/providers/anthropic.js";
 import type { McpSettingField, SettingLayers } from "../src/settings.js";
 import type { LlamaClient } from "./llama/client.js";
-import type { CapabilitySource, CatalogProvider, Inferred } from "./registry.js";
+import type { CapabilitySource, CatalogListing, Inferred } from "./registry.js";
 
 export type ModelChoice = Pick<
   PreparedModel,
@@ -67,7 +67,7 @@ export type ModelSettings = {
   /** 把一个模型写进配置并落盘。 */
   addModel?(providerName: string, model: ModelConfig): void;
   /** models.dev 目录里 Clarook 能直连的供应商;登录对话框的 Other provider… 用。 */
-  catalogProviders?(): Promise<{ usable: CatalogProvider[]; unavailable: number }>;
+  catalogProviders?(): Promise<CatalogListing>;
   /** 把一个新供应商写进配置并落盘;同名已存在时报错。 */
   addProvider?(name: string, provider: ProviderConfig): void;
   /** 已配置模型生效的能力数据一行注(窗口、价格、出处;配置覆盖了登记簿时带登记簿的值)。 */

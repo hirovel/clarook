@@ -2,9 +2,10 @@
 // 只给人用:事件是 ext/event,不投影给模型;系统提示词、工具描述与工具结果都不变。
 // 恢复把所选位置之后每个文件最早一份改前内容写回;当前内容与 Clarook 最后写下的不同就默认跳过。
 // 恢复本身也按同样方式先存被覆盖的内容,所以可以撤销。bash、用户、子代理和其他工具的改动不在范围内。
+// 路径按真实路径记:经符号链接、".." 或大小写不同的写法改同一个文件,落在同一条历史上。
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { type AgentEvent, now } from "../src/events.js";
 import { history } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
@@ -20,14 +21,14 @@ export type FileChange = {
   callId?: string;
   /** 恢复或撤销写入时,所属 files/restore 的 id。 */
   restore?: string;
-  /** 绝对路径;cwd 是写入时的会话目录,换目录后据此拒绝恢复。 */
+  /** 真实绝对路径;cwd 是写入时的会话目录,恢复只处理在当前目录里做的改动。 */
   path: string;
   cwd: string;
   before?: ContentRef | null;
   beforeHash?: string | null;
   /** 写入后的内容;null 表示这次写入删除了文件。 */
   afterHash: string | null;
-  skipped?: "too large" | "read failed";
+  skipped?: "too large" | "read failed" | "save failed";
 };
 
 export type RestoreRecord = {
@@ -37,20 +38,49 @@ export type RestoreRecord = {
   files: { path: string; action: "wrote" | "deleted" | "skipped"; reason?: string }[];
 };
 
-const enabled = new WeakMap<EventLog, boolean>();
+const enabled = new WeakMap<EventLog, { on: boolean; chosen: boolean }>();
 
-/** fileHistory 设置的运行值;按会话日志记,/settings 改了下一次 write 或 edit 就生效。 */
+/**
+ * 准备会话资源时按启动参数给 fileHistory 赋初值。换目录与重载复用同一份日志并重新准备资源,
+ * 这时保留 /settings 里为本会话选过的值。
+ */
 export function configureFileHistory(log: EventLog, on: boolean): void {
-  enabled.set(log, on);
+  if (!enabled.get(log)?.chosen) enabled.set(log, { on, chosen: false });
+}
+
+/** /settings 为本会话改的值;下一次 write 或 edit 就生效。 */
+export function chooseFileHistory(log: EventLog, on: boolean): void {
+  enabled.set(log, { on, chosen: true });
 }
 
 export function fileHistoryEnabled(log: EventLog): boolean {
-  return enabled.get(log) ?? true;
+  return enabled.get(log)?.on ?? true;
 }
 
 const hash = (bytes: Buffer | null): string | null =>
   bytes ? createHash("sha256").update(bytes).digest("hex") : null;
 const label = (path: string) => `file before ${path}`;
+
+/** 真实路径:取最近一个存在的上级目录的真实路径,再接上不存在的剩余部分。 */
+export function realPath(path: string): string {
+  const rest: string[] = [];
+  for (let head = resolve(path); ; ) {
+    try {
+      return join(realpathSync.native(head), ...rest);
+    } catch {
+      const parent = dirname(head);
+      if (parent === head) return resolve(path);
+      rest.unshift(basename(head));
+      head = parent;
+    }
+  }
+}
+
+/** 目录比较用的键:真实路径;Windows 路径不分大小写,统一小写(与 projectTrustKey 一致,但目录不存在时不报错)。 */
+const directoryKey = (path: string): string => {
+  const real = realPath(path);
+  return process.platform === "win32" ? real.toLowerCase() : real;
+};
 
 /** 不存在返回 null;超过读取上限返回 "too large",不把大文件整份读进内存。 */
 function readCurrent(path: string): Buffer | null | "too large" {
@@ -62,14 +92,17 @@ function readCurrent(path: string): Buffer | null | "too large" {
 }
 
 /**
- * 交给 write 与 edit 的回调。改前正文先落盘,再追加引用它的事件,然后工具才写文件;
- * 断电时不会留下指向未落盘正文的事件。没有 Recording(内存会话)时什么都不记。
+ * 交给 write 与 edit 的回调。改前正文先存并落盘;返回的 commit 由工具在写盘成功后调用,才追加引用它的事件。
+ * 写盘失败就没有事件,/files 里不会出现没发生的改动。正文总在事件之前落盘,事件不会指向未落盘的正文。
+ * 断电窗口:文件已写、事件还没追加时,这次改动不可恢复,但记录与文件都不会错。
+ * 没有 Recording(内存会话)时什么都不记。
  */
 export function fileHistoryHook(log: EventLog): BeforeWrite {
   return async ({ tool, path, cwd, after, before, callId }) => {
     const store = log.recording;
     if (!store || !fileHistoryEnabled(log)) return;
     try {
+      const key = realPath(path);
       let prior: Buffer | null | "too large" | undefined;
       let skipped: FileChange["skipped"];
       try {
@@ -85,26 +118,40 @@ export function fileHistoryHook(log: EventLog): BeforeWrite {
       const change: FileChange = {
         by: tool,
         ...(callId && { callId }),
-        path,
-        cwd,
+        path: key,
+        cwd: realPath(cwd),
         afterHash: hash(after),
       };
       if (skipped) change.skipped = skipped;
       else {
         const bytes = prior as Buffer | null;
-        change.before = bytes ? store.put(label(path), bytes) : null;
-        change.beforeHash = hash(bytes);
-        if (bytes) await store.checkpointBodies();
+        try {
+          change.before = bytes ? store.put(label(key), bytes, { bounded: true }) : null;
+          change.beforeHash = hash(bytes);
+          if (bytes) await store.checkpointBodies();
+        } catch {
+          // 存不进去也要留下记录,恢复时据此说明这个文件没有保存。
+          delete change.before;
+          delete change.beforeHash;
+          change.skipped = "save failed";
+        }
       }
-      log.append({
-        type: "ext/event",
-        at: now(),
-        source: FILES_SOURCE,
-        kind: "change",
-        payload: change,
-      });
+      return () => {
+        try {
+          log.append({
+            type: "ext/event",
+            at: now(),
+            source: FILES_SOURCE,
+            kind: "change",
+            payload: change,
+          });
+        } catch {
+          // 文件已经写好;记录失败只让这次改动不可恢复。
+        }
+      };
     } catch {
       // 文件历史是附加记录,失败不能阻止工具写入。
+      return undefined;
     }
   };
 }
@@ -131,8 +178,8 @@ export type RestoreFile = {
   beforeHash: string | null;
   /** 显示用:恢复前这个文件相对改前状态的变化。 */
   change: "modified" | "created" | "deleted";
-  /** ready 可直接恢复;changed 需用户明确包含;unsaved 与 incomplete 无法恢复。 */
-  state: "ready" | "changed" | "unsaved" | "incomplete";
+  /** ready 可直接恢复;changed 需用户明确包含;unsaved、incomplete 与 elsewhere(在别的会话目录里改的)无法恢复。 */
+  state: "ready" | "changed" | "unsaved" | "incomplete" | "elsewhere";
   reason?: string;
 };
 export type RestorePlan = { files: RestoreFile[]; directory?: string };
@@ -140,27 +187,51 @@ export type RestorePlan = { files: RestoreFile[]; directory?: string };
 /**
  * 每个路径取所给写入里最早一条的改前内容作为恢复目标;期望的当前内容是整份日志里
  * Clarook 最后一次写下的内容(日志顺序就是时间顺序,跨路线也成立)。磁盘已等于目标的不列出。
+ * 撤销(undo)时期望的是那次恢复自己写下的内容:恢复之后 Clarook 又改过的文件算作 changed。
+ * 在别的会话目录里做的改动列为 elsewhere;全部在别处时整体拒绝,directory 说明在哪里。
  */
 export function planRestore(
   events: readonly AgentEvent[],
   indices: readonly number[],
   cwd: string,
+  opts: { undo?: boolean } = {},
 ): RestorePlan {
   const earliest = new Map<string, FileChange>();
   for (const index of [...indices].sort((a, b) => a - b)) {
     const change = changeAt(events, index);
     if (change && !earliest.has(change.path)) earliest.set(change.path, change);
   }
-  const root = resolve(cwd);
-  const elsewhere = [...earliest.values()].find((change) => change.cwd !== root);
-  if (elsewhere) return { files: [], directory: elsewhere.cwd };
-  const latest = new Map<string, string | null>();
-  events.forEach((_, index) => {
-    const change = changeAt(events, index);
-    if (change) latest.set(change.path, change.afterHash);
-  });
+  const root = directoryKey(cwd);
+  const keys = new Map<string, string>();
+  const here = (change: FileChange) => {
+    const key = keys.get(change.cwd) ?? directoryKey(change.cwd);
+    keys.set(change.cwd, key);
+    return key === root;
+  };
+  const elsewhere = [...earliest.values()].filter((change) => !here(change));
+  if (elsewhere.length && elsewhere.length === earliest.size)
+    return { files: [], directory: (elsewhere[0] as FileChange).cwd };
+  const expected = new Map<string, string | null>();
+  if (opts.undo)
+    for (const change of earliest.values()) expected.set(change.path, change.afterHash);
+  else
+    events.forEach((_, index) => {
+      const change = changeAt(events, index);
+      if (change) expected.set(change.path, change.afterHash);
+    });
   const files: RestoreFile[] = [];
   for (const change of earliest.values()) {
+    if (!here(change)) {
+      files.push({
+        path: change.path,
+        before: change.before ?? null,
+        beforeHash: change.beforeHash ?? null,
+        change: change.before === null ? "created" : "modified",
+        state: "elsewhere",
+        reason: `made in ${change.cwd}`,
+      });
+      continue;
+    }
     let current: string | null | undefined;
     try {
       const bytes = readCurrent(change.path);
@@ -190,8 +261,12 @@ export function planRestore(
     else if (current === beforeHash) continue;
     else if (before?.missingFrom !== undefined)
       files.push({ ...shape, state: "incomplete", reason: "saved copy incomplete" });
-    else if (current !== latest.get(change.path))
-      files.push({ ...shape, state: "changed", reason: "changed since Clarook wrote it" });
+    else if (current !== expected.get(change.path))
+      files.push({
+        ...shape,
+        state: "changed",
+        reason: opts.undo ? "changed since the restore" : "changed since Clarook wrote it",
+      });
     else files.push({ ...shape, state: "ready" });
   }
   return { files };
@@ -226,18 +301,23 @@ export async function restoreFiles(
       if (hash(data) !== file.beforeHash) throw new Error("saved copy does not match its hash");
       const current = readCurrent(file.path);
       if (current === "too large") throw new Error("current file is too large to keep a copy");
-      // 先存被覆盖的内容并让它落盘,再记事件,最后改文件:恢复本身可以撤销。
-      const saved = current ? store.put(label(file.path), current) : null;
+      // 先存被覆盖的内容并让它落盘,改文件成功后再记事件:恢复本身可以撤销,失败的写入不留事件。
+      // 断电窗口与 write、edit 相同:文件已改、事件未落盘时,这一处不可撤销。
+      const saved = current ? store.put(label(file.path), current, { bounded: true }) : null;
       if (current) await store.checkpointBodies();
       const change: FileChange = {
         by: "restore",
         restore: record.id,
         path: file.path,
-        cwd: resolve(opts.cwd),
+        cwd: realPath(opts.cwd),
         before: saved,
         beforeHash: hash(current),
         afterHash: hash(data),
       };
+      if (data) {
+        mkdirSync(dirname(file.path), { recursive: true });
+        writeFileSync(file.path, data);
+      } else rmSync(file.path, { force: true });
       log.append({
         type: "ext/event",
         at: now(),
@@ -245,10 +325,6 @@ export async function restoreFiles(
         kind: "change",
         payload: change,
       });
-      if (data) {
-        mkdirSync(dirname(file.path), { recursive: true });
-        writeFileSync(file.path, data);
-      } else rmSync(file.path, { force: true });
       record.files.push({ path: file.path, action: data ? "wrote" : "deleted" });
     } catch (error) {
       record.files.push({ path: file.path, action: "skipped", reason: errorMessage(error) });
@@ -265,22 +341,43 @@ export async function restoreFiles(
   return record;
 }
 
-/** 当前路线上最近一次没被撤销的恢复,以及它的写入。撤销本身不再作为撤销对象。 */
+/**
+ * 当前路线上最近一次没被撤销、确实写过文件的恢复,以及它的写入。撤销按栈逐次往回走;
+ * 撤销本身只在它覆盖了那次恢复之后的别的内容时(用户选了覆盖)才能再撤销,被覆盖的内容不会失去入口。
+ */
 export function lastRestore(
   events: readonly AgentEvent[],
 ): { record: RestoreRecord; changes: number[] } | undefined {
-  const undone = new Set<string>();
   const route = [...history(events).entries(true)];
+  const changes = new Map<string, number[]>();
+  for (const [index] of route) {
+    const id = changeAt(events, index)?.restore;
+    if (id) changes.set(id, [index, ...(changes.get(id) ?? [])]);
+  }
+  const undone = new Set<string>();
+  // 撤销覆盖了那次恢复没写下的内容:某个文件撤销前的内容不是恢复留下的。
+  const overwrote = (record: RestoreRecord) => {
+    const left = new Map<string, string | null>();
+    for (const index of changes.get(record.undoes as string) ?? []) {
+      const change = changeAt(events, index) as FileChange;
+      left.set(change.path, change.afterHash);
+    }
+    return (changes.get(record.id) ?? []).some((index) => {
+      const change = changeAt(events, index) as FileChange;
+      return left.get(change.path) !== change.beforeHash;
+    });
+  };
   for (const [, event] of route) {
     const record = fileEvent(event, "restore") as RestoreRecord | undefined;
-    if (!record) continue;
-    if (record.undoes) undone.add(record.undoes);
-    else if (!undone.has(record.id)) {
-      const changes = route
-        .filter(([index]) => changeAt(events, index)?.restore === record.id)
-        .map(([index]) => index);
-      return { record, changes };
+    if (!record || undone.has(record.id)) continue;
+    // 什么都没写也没删的恢复或撤销不算数,不挡住更早那次。
+    const own = changes.get(record.id) ?? [];
+    if (!own.length) continue;
+    if (record.undoes) {
+      undone.add(record.undoes);
+      if (!overwrote(record)) continue;
     }
+    return { record, changes: own };
   }
   return undefined;
 }
@@ -304,8 +401,11 @@ export function fileGroups(
   return groups.reverse();
 }
 
-/** 目录内的路径相对显示,目录外的保留绝对路径。 */
+/** 目录内的路径相对显示,目录外的保留绝对路径。记录里是真实路径,会话目录经符号链接时按它的真实路径比较。 */
 export function displayPath(path: string, cwd: string): string {
-  const rel = relative(resolve(cwd), path);
-  return rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : path;
+  for (const root of new Set([resolve(cwd), realPath(cwd)])) {
+    const rel = relative(root, path);
+    if (rel && !rel.startsWith("..") && !isAbsolute(rel)) return rel;
+  }
+  return path;
 }

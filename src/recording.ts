@@ -35,6 +35,12 @@ export type ContentRef = {
 // 每 KEYFRAME 份不用字典,读取一份正文最多解压 KEYFRAME 份。
 const ZSTD_MAGIC = Buffer.from("CRZ1");
 const KEYFRAME = 32;
+// 文件改前内容每个路径一条链;上一份原文只在最近使用的少数路径里保留,其余下一份写关键帧。
+// 300 个 1 MiB 文件不设上限时常驻 300 MiB;上限只影响压缩率,读取与盘上格式不变。
+const BOUNDED_CHAIN_BYTES = 16 * 1024 * 1024;
+const BOUNDED_CHAINS = 64;
+// zstd 把以字典魔数开头的字典当作格式化字典解析,Node 不提供按原文字典压缩的选项;这种上一份不作字典。
+const ZSTD_DICT_MAGIC = Buffer.from([0x37, 0xa4, 0x30, 0xec]);
 const BODY_FILE = /^[a-f0-9-]+\.(body|zst)$/;
 export const RECORDING_FULL = new Error("Recording buffer full; saving must recover");
 type Write = { file: string; data: Buffer; offset?: number; written: number; truncate?: number };
@@ -48,8 +54,15 @@ export class Recording {
   private rejectedBody = false;
   private disposed = false;
   private writer: ReturnType<typeof lockFile> | undefined;
-  /** 每个标签最近一份压缩正文:下一份用它作字典。depth 是距上一个关键帧的份数。 */
-  private chains = new Map<string, { file: string; data: Buffer; depth: number }>();
+  /**
+   * 每个标签最近一份压缩正文:下一份用它作字典。depth 是距上一个关键帧的份数。
+   * Map 顺序即最近使用顺序;bounded 的项受总字节与条数上限约束。
+   */
+  private chains = new Map<
+    string,
+    { file: string; data: Buffer; depth: number; bounded: boolean }
+  >();
+  private boundedBytes = 0;
   /** 解压结果的小缓存:顺序读取一串请求时,每份只需解压一次。 */
   private decoded = new Map<string, Buffer>();
   revision = 0;
@@ -251,8 +264,9 @@ export class Recording {
   /**
    * 一次写入的完整正文,压缩保存。同标签的上一份正文作字典;写不进去时整份记为缺口。
    * 用于发出的请求类正文与文件改前内容:它们一次成形,相邻两份大部分字节相同。
+   * bounded 用于标签很多的正文(每个文件一条链):上一份只在有限的最近使用缓存里保留。
    */
-  put(label: string, data: string | Uint8Array): ContentRef {
+  put(label: string, data: string | Uint8Array, opts: { bounded?: boolean } = {}): ContentRef {
     const raw = Buffer.from(data);
     const ref: ContentRef = {
       file: `${randomUUID()}.zst`,
@@ -261,18 +275,48 @@ export class Recording {
       encoding: "zstd",
     };
     const previous = this.chains.get(label);
-    const base = previous && previous.depth < KEYFRAME - 1 ? previous : undefined;
+    this.forget(label);
+    const base =
+      previous &&
+      previous.depth < KEYFRAME - 1 &&
+      !previous.data.subarray(0, 4).equals(ZSTD_DICT_MAGIC)
+        ? previous
+        : undefined;
+    // 编码失败时链已清掉:同一标签之后的写入改从关键帧开始,不反复撞同一个字典。
     if (!this.append(join(this.directory, ref.file), encodeBody(raw, base))) {
       ref.missingFrom = 0;
       this.gaps++;
       this.onGap?.({ ...ref });
       this.revision++;
       this.notify();
-      this.chains.delete(label);
       return ref;
     }
-    this.chains.set(label, { file: ref.file, data: raw, depth: base ? base.depth + 1 : 0 });
+    const bounded = opts.bounded === true;
+    if (bounded && raw.length > BOUNDED_CHAIN_BYTES) return ref;
+    this.chains.set(label, {
+      file: ref.file,
+      data: raw,
+      depth: base ? base.depth + 1 : 0,
+      bounded,
+    });
+    if (bounded) {
+      this.boundedBytes += raw.length;
+      let count = 0;
+      for (const entry of this.chains.values()) if (entry.bounded) count++;
+      for (const [key, entry] of this.chains) {
+        if (this.boundedBytes <= BOUNDED_CHAIN_BYTES && count <= BOUNDED_CHAINS) break;
+        if (!entry.bounded || key === label) continue;
+        this.forget(key);
+        count--;
+      }
+    }
     return ref;
+  }
+
+  private forget(label: string): void {
+    const entry = this.chains.get(label);
+    if (entry?.bounded) this.boundedBytes -= entry.data.length;
+    this.chains.delete(label);
   }
 
   /**

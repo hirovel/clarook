@@ -5,7 +5,12 @@ import { DEFAULT_CONFIG_PATH, type ModelConfig, type ProviderConfig } from "../s
 import { errorMessage } from "../src/providers/errors.js";
 import { K, keyLabel, pressed } from "./keybindings.js";
 import type { ProviderSummary } from "./model-settings.js";
-import { type CatalogProvider, describeInferred, type Inferred } from "./registry.js";
+import {
+  type CatalogListing,
+  type CatalogProvider,
+  describeInferred,
+  type Inferred,
+} from "./registry.js";
 import { c, G, selectedText } from "./theme.js";
 import { cleanPasteText, printableInput } from "./tui-format.js";
 import { Palette } from "./tui-palette.js";
@@ -202,7 +207,7 @@ export type LoginDeps = {
   /** 把模型写进配置。 */
   addModel?(providerName: string, model: ModelConfig): void;
   /** models.dev 目录里能直连的供应商;和 addProvider 都有时,供应商列表末尾多一行 Other provider…。 */
-  catalogProviders?(): Promise<{ usable: CatalogProvider[]; unavailable: number }>;
+  catalogProviders?(): Promise<CatalogListing>;
   /** 把目录里选中的供应商写进配置。 */
   addProvider?(name: string, provider: ProviderConfig): void;
   /** 切换到 供应商/模型;setDefault 为真时同时设为缺省。 */
@@ -429,7 +434,7 @@ export class LoginDialog implements Component {
     const loading: Step = { kind: "notice", text: "Loading the models.dev provider catalogue …" };
     this.step = loading;
     this.deps.onChange();
-    let catalog: { usable: CatalogProvider[]; unavailable: number } | undefined;
+    let catalog: CatalogListing | undefined;
     try {
       catalog = await this.deps.catalogProviders?.();
     } catch {
@@ -440,10 +445,20 @@ export class LoginDialog implements Component {
     const taken = new Set(this.deps.providers().map((p) => p.name));
     const usable = catalog?.usable.filter((p) => !taken.has(p.id)) ?? [];
     if (!usable.length) {
+      // 空列表的三种原因分开说:offline 设置挡住了下载、下载没成功、目录里能加的都已在配置里。
+      const why = !catalog
+        ? "The models.dev provider catalogue could not be read."
+        : catalog.missing && catalog.offline
+          ? "The models.dev provider catalogue is not downloaded, and the offline setting is on, so Clarook does not fetch it."
+          : catalog.missing
+            ? "The models.dev provider catalogue could not be downloaded; check the network and run /login again."
+            : catalog.usable.length > 0
+              ? "Every provider in the models.dev catalogue that Clarook can connect to is already in the config."
+              : "The models.dev provider catalogue lists no provider that Clarook can connect to.";
       this.step = {
         kind: "notice",
         text: [
-          "The models.dev provider catalogue is not available (offline, or not downloaded yet).",
+          why,
           `To add a provider by hand, add an entry under "providers" in ${DEFAULT_CONFIG_PATH} with protocol, baseUrl, apiKeyEnv and models, then run /login again.`,
         ].join("\n"),
       };

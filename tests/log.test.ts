@@ -624,6 +624,31 @@ describe("EventLog", () => {
       store.removeBody(plain);
       expect(existsSync(join(store.directory, plain.file))).toBe(false);
       expect(new Recording(store.journal).read(compressed)).toBe(sse);
+      // 文件改前内容每个文件一条链,字典只在最近使用的少数路径里保留:被挤出的路径下一份是关键帧,
+      // 盘上新旧两种正文(带字典引用与关键帧)重新打开后都能读回。
+      const files = Array.from({ length: 70 }, (_, i) => `file before /f${i}`);
+      const versions = (i: number, n: number) => `${"line\n".repeat(500)}${i}:${n}`;
+      const first = files.map((label, i) => store.put(label, versions(i, 0), { bounded: true }));
+      const evicted = store.put(files[0] as string, versions(0, 1), { bounded: true });
+      const recent = store.put(files[69] as string, versions(69, 1), { bounded: true });
+      const dictionaryName = (ref: ContentRef) =>
+        readFileSync(join(store.directory, ref.file)).readUInt16LE(4);
+      expect(dictionaryName(evicted)).toBe(0);
+      expect(dictionaryName(recent)).toBeGreaterThan(0);
+      // 以 zstd 字典魔数开头的内容不能当字典用;下一份仍能存进去并读回。
+      const magic = Buffer.concat([Buffer.from([0x37, 0xa4, 0x30, 0xec]), Buffer.alloc(200, 7)]);
+      const magicRef = store.put("file before /magic", magic, { bounded: true });
+      const afterMagic = store.put("file before /magic", "next version", { bounded: true });
+      store.flush();
+      const again = new Recording(store.journal);
+      expect(first.map((ref) => again.read(ref))).toEqual(files.map((_, i) => versions(i, 0)));
+      expect([again.read(evicted), again.read(recent), again.read(afterMagic)]).toEqual([
+        versions(0, 1),
+        versions(69, 1),
+        "next version",
+      ]);
+      expect(Buffer.from(again.readBytes(magicRef)).equals(magic)).toBe(true);
+      again.dispose();
       // 整份没写进去的请求正文是缺口,不是损坏:分叉复制不能因此失败。
       const tiny = new Recording(join(dir, "tiny.jsonl"), 4);
       const lost = tiny.put("HTTP request JSON", "x".repeat(4096));

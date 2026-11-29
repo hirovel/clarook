@@ -1,5 +1,11 @@
 // 单元格屏幕:把差量输出放进一个最小的终端模型里重放,结果必须等于目标屏幕。
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+
+// 这些用例核对颜色序列;测试进程的输出不是终端,主题模块加载前显式打开颜色。
+vi.hoisted(() => {
+  process.env.FORCE_COLOR = "1";
+});
+
 import { sealTone, workLabel } from "../cli/motion.js";
 import { applyTheme, builtinTheme, c, G } from "../cli/theme.js";
 import { type Cell, diffScreens, lineToCells, rowRewriteSize } from "../cli/ui/cells.js";

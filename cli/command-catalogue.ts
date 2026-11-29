@@ -85,7 +85,11 @@ export type CommandEntry = Command &
     | { kind: "skill"; skill: Skill }
   );
 
-/** 展示与执行共用同一优先级;这里只投影现有资源,不另存注册状态。 */
+/**
+ * 展示与执行共用同一优先级:内置 → 扩展 → 模板 → 技能;这里只投影现有资源,不另存注册状态。
+ * 模板与技能是目录里的文本(仓库也能带来),与内置或扩展命令同名时被盖过,/resources 写明被谁盖过,不让会话起不来;
+ * 扩展命令与内置或另一个扩展同名是代码层面的冲突,照旧报错。
+ */
 export function commandCatalogue(resources: {
   templates: readonly PromptTemplate[];
   skills: readonly Skill[];
@@ -93,10 +97,6 @@ export function commandCatalogue(resources: {
 }): CommandEntry[] {
   const sources = new Map<string, string>();
   for (const command of COMMANDS) sources.set(command.name, `built-in /${command.name}`);
-  for (const template of resources.templates)
-    if (!sources.has(template.name)) sources.set(template.name, `template ${template.path}`);
-  for (const skill of resources.skills)
-    if (!sources.has(skill.name)) sources.set(skill.name, `skill ${skill.path}`);
   for (const command of resources.commands ?? []) {
     const source = `extension ${command.source ?? "(unknown module)"}`;
     if (typeof command.name !== "string" || !command.name || /[\s/\\\p{Cc}]/u.test(command.name))

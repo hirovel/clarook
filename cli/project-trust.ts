@@ -2,6 +2,7 @@
 // 许可是持久的,所以启动最早的阶段(选主题、解析设置)就能查到。
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { isBashPrefixRule } from "../src/approval.js";
 import { loadConfig, type Preset, updateConfig } from "../src/config.js";
 import { errorMessage as message } from "../src/providers/errors.js";
 import type { ExtensionCandidate } from "./extension-discovery.js";
@@ -82,6 +83,15 @@ function assertReviewRoot(review: ProjectExtensionReview): void {
  * 读不到(目录已删、配置中途写坏)按没有规则处理,结果是照常问人;启动时的配置校验已对坏值报错。
  */
 export function projectApprovalRules(cwd: string): string[] {
+  return savedProjectRules(cwd).filter(isBashPrefixRule);
+}
+
+/** 本项目保存过、但审批提示已不再提供的前缀(旧版本存的 bash:find * 之类):不参与放行,只供列出与删除。 */
+export function ignoredProjectApprovalRules(cwd: string): string[] {
+  return savedProjectRules(cwd).filter((rule) => !isBashPrefixRule(rule));
+}
+
+function savedProjectRules(cwd: string): string[] {
   try {
     return loadConfig().config.projectApproval?.[projectTrustKey(cwd)]?.allowPrefix ?? [];
   } catch {

@@ -5,6 +5,32 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ## [Unreleased]
 
+### Security
+
+- A remembered bash command prefix (session or project) no longer approves commands that use `$` expansion, parentheses, or options that write files or run programs (`--output`, `--exec`, `--ext-diff`, `--pre`, `git -c`). In 0.2.0 a command such as `ls ${x:=\$\(cmd\)} ${x@P}` matched a remembered `ls *` rule and ran the hidden command.
+- `grep` and `glob` pass paths after `--`, so a file named `--pre=sh` can no longer make ripgrep run a program.
+- The outside-the-working-directory check follows symbolic links, including links to files that do not exist yet. Read-only and policy modes no longer read through a repository link that points outside the project.
+- The approval prompt no longer offers a prefix for shells, interpreters, wrappers and commands whose arguments run or write anything (`find`, `sed`, `env`, `sudo`, `xargs`, `npx`, `make` and others), or for subcommands such as `npm exec`, `docker run`, `gh api`, `git config` and `git push`. `npm run` remembers the script name (`npm run build *`). A saved project prefix that is no longer offered is ignored and listed in `/set approve`.
+- Template and command discovery does not follow directory links, skips file links that point outside their directory, and skips files over 256 KiB.
+
+### Fixed
+
+- **Undo last restore** no longer overwrites changes Clarook made after the restore; such files are marked `changed since the restore` and skipped unless you choose to overwrite. An undo that overwrote them can itself be undone.
+- A write or edit that fails no longer leaves a file change in `/files`, and no longer makes an earlier restore skip that file as changed.
+- A restore that wrote nothing no longer hides the previous restore from **Undo last restore**.
+- After `/session directory`, restoring puts back the files changed in the current directory and lists the others, instead of refusing everything.
+- A file changed through a symlink and through its real path restores to its original contents.
+- File history keeps at most 16 MiB of previous file copies in memory, instead of one full copy per changed file.
+- A file whose contents start with the zstd dictionary magic no longer stops later saves of that file; a copy that cannot be saved is reported when you restore.
+- When every listed file has changed, the restore dialog starts on Cancel. Its notes and file lines wrap in narrow terminals instead of being cut off.
+- Restoring files is refused while background sub-agents run. Turning `fileHistory` off in `/settings` stays in effect after `/session directory` or a reload.
+- A Claude Code command, prompt template or skill with the same name as an extension command is hidden by it and reported in `/resources`; startup no longer fails.
+- **Other provider…** downloads the catalogue again when the cache was written by an older version, and its empty message says whether the offline setting, a failed download or an already-complete config is the reason.
+- In read-only mode `/set approve allow|deny|outside` keeps read-only mode and says so.
+- A call refused by a rule or by read-only mode is reported to the model as "Call denied by …" instead of "The user denied this call".
+- Output piped or redirected to a file no longer carries color codes.
+- An `@image` reference that cannot be attached reports the real reason.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added

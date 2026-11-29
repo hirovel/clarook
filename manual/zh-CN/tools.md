@@ -19,6 +19,8 @@ Clarook 默认不询问，直接执行每个工具调用（`approve` 为 `all`�
 
 “Always allow `git status *` in this project”把前缀规则存进用户配置（`~/.clarook/config.json` 的 `projectApproval`，按会话目录的真实路径记），不写进仓库里的任何文件，克隆来的项目不能给自己授权。保存的规则在同一目录的后续会话里生效，包括 `--approve policy` 的一次性与 RPC 运行；`--approve readonly` 下从不生效。与会话规则一样，命令含 `;`、`&`、`|`、`<`、`>`、反引号、`$(` 或换行时不匹配；拒绝规则与工作目录之外的检查仍在它前面。`/set approve` 在 "this project (saved)" 下列出；`/set approve forget bash:git status *` 从会话和配置里同时删掉。配置写不进去时，规则只在本会话生效，并有一行提示。
 
+审批提示只对普通命令给出命令前缀。shell、解释器、包装器，以及参数能执行或写任意东西的命令（`find`、`sed`、`env`、`sudo`、`xargs`、`npx`、`make`、`curl`、`rm` 等）不给前缀；`npm exec`、`docker run`、`gh api`、`git config`、`git push` 这类子命令也不给。`npm run` 记到脚本名：`npm run build *`。记住的前缀不放行带 `$`、括号、`;`、`|`、`&`、重定向或换行的命令，也不放行带写文件或执行程序选项的命令（`--output`、`--exec`、`--ext-diff`、`--pre`、`git -c`）。旧版本保存、新版本不再提供的项目前缀会被忽略，并在 `/set approve` 里列出，用 `/set approve forget <规则>` 删除。路径按解析符号链接后的真实位置判断：项目里指向别处的链接算在工作目录之外。只读模式下 `/set approve allow|deny|outside` 只改规则，不离开只读模式；deny 规则与 `outside` 立即生效，allow 规则在 `/set approve policy` 之后生效。记住的前缀只是省去询问，不是边界：仓库自己的 git 配置或包脚本仍然可以在被放行的 `git`、`npm` 命令下运行代码。
+
 在 `policy` 下，“Allow this tool for this session”不覆盖工作目录之外的路径：那里按路径逐次询问。
 
 审批决定哪些调用可以执行，不限制一条正在运行的命令能碰到什么。`bash` 命令以你的用户权限运行，Clarook 没有内置沙箱。需要隔离时，把整个程序放进容器或虚拟机：只挂载项目目录，并把 `CLAROOK_HOME` 指到容器内保存配置与登录信息的目录，这样它看不到你真实的主目录和其他凭据。

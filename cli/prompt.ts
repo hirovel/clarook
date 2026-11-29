@@ -347,16 +347,25 @@ export function discoverProjectInstructions(
   }
 
   const candidates: { path: string; content: string; memory: string | undefined }[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, (typeof candidates)[number]>();
   const pick = (dir: string, names = filenames) => {
     for (const name of names) {
       const p = join(dir, name);
       if (existsSync(p) && statSync(p).isFile()) {
         const real = realpathSync(p);
-        if (seen.has(real)) return;
-        seen.add(real);
+        const earlier = seen.get(real);
+        // 同一真实文件只读一次,但按后读到的位置排:~/.claude/CLAUDE.md 链到 ~/.clarook/AGENTS.md 时,
+        // 它按 Clarook 那份的层级排,超预算时不会最先被丢。
+        if (earlier) {
+          candidates.splice(candidates.indexOf(earlier), 1);
+          candidates.push({ ...earlier, path: p });
+          seen.set(real, candidates.at(-1) as (typeof candidates)[number]);
+          return;
+        }
         const split = splitMemory(readFileSync(p, "utf8"));
-        candidates.push({ path: p, content: split.rest, memory: split.memory });
+        const candidate = { path: p, content: split.rest, memory: split.memory };
+        candidates.push(candidate);
+        seen.set(real, candidate);
         return;
       }
     }

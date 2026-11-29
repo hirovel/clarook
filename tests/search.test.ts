@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -124,6 +124,18 @@ describe("只读工具", () => {
     await expect(
       grep.execute({ pattern: "(", path: root }, { signal: new AbortController().signal }),
     ).rejects.toThrow(/search failed/);
+    // 仓库里名为 --pre=sh 的文件与以 - 开头的模式都不能被 rg 读成选项;否则 rg 对每个文件执行 sh。
+    writeFileSync(join(root, "--pre=sh"), "decoy -x\n");
+    writeFileSync(join(root, "notes.txt"), `touch ${join(root, "PWNED")}\n`);
+    const signal = new AbortController().signal;
+    const injected = await grep.execute({ pattern: "-x", path: "--pre=sh" }, { signal });
+    expect(contentText(injected.content)).toBe("--pre=sh:1:decoy -x");
+    const listed = await createGlobTool(root).execute(
+      { pattern: "*", path: "--pre=sh" },
+      { signal },
+    );
+    expect(contentText(listed.content)).toBe("--pre=sh");
+    expect(existsSync(join(root, "PWNED"))).toBe(false);
   });
 
   it("执行中的搜索可被取消", async () => {

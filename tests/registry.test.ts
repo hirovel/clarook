@@ -364,40 +364,46 @@ describe("推导", () => {
 });
 
 describe("缓存", () => {
-  it("新鲜缓存直接用;过期后联网并重写;联网失败退回旧缓存;没有缓存且失败返回 undefined", async () => {
+  it("新鲜缓存直接用;过期或缺目录字段的旧格式缓存联网并重写;联网失败退回旧缓存;没有缓存且失败返回 undefined", async () => {
     const dir = testDirectory("clarook-reg-");
     const path = join(dir, "models.dev.json");
+    const FRESH = { fresh: { npm: "@ai-sdk/openai-compatible", models: {} } };
     let calls = 0;
     const fetchImpl = (async () => {
       calls += 1;
-      return { ok: true, json: async () => ({ fresh: { models: {} } }) };
+      return { ok: true, json: async () => FRESH };
     }) as unknown as typeof fetch;
-    expect(await fetchRegistry({ cachePath: path, fetchImpl })).toEqual({ fresh: { models: {} } });
+    expect(await fetchRegistry({ cachePath: path, fetchImpl })).toEqual(FRESH);
     expect(calls).toBe(1);
-    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ fresh: { models: {} } });
-    expect(await fetchRegistry({ cachePath: path, fetchImpl })).toEqual({ fresh: { models: {} } });
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(FRESH);
+    expect(await fetchRegistry({ cachePath: path, fetchImpl })).toEqual(FRESH);
     expect(calls).toBe(1); // 缓存新鲜,不联网
-    expect(loadRegistrySync(path)).toEqual({ fresh: { models: {} } });
+    expect(loadRegistrySync(path)).toEqual(FRESH);
     const old = new Date(Date.now() - 2 * 24 * 3600 * 1000);
     utimesSync(path, old, old);
     const failing = (async () => {
       throw new Error("offline");
     }) as unknown as typeof fetch;
-    expect(await fetchRegistry({ cachePath: path, fetchImpl: failing })).toEqual({
-      fresh: { models: {} },
-    });
+    expect(await fetchRegistry({ cachePath: path, fetchImpl: failing })).toEqual(FRESH);
     const none = join(dir, "missing.json");
     expect(await fetchRegistry({ cachePath: none, fetchImpl: failing })).toBeUndefined();
     writeFileSync(none, "{not json");
     expect(await fetchRegistry({ cachePath: none, fetchImpl: failing })).toBeUndefined();
     // 显式刷新不看有效期;取不到时返回空且缓存保持原样。
     utimesSync(path, new Date(), new Date());
-    expect(await refreshRegistry({ cachePath: path, fetchImpl })).toEqual({
-      fresh: { models: {} },
-    });
+    expect(await refreshRegistry({ cachePath: path, fetchImpl })).toEqual(FRESH);
     expect(calls).toBe(2);
     expect(await refreshRegistry({ cachePath: path, fetchImpl: failing })).toBeUndefined();
-    expect(loadRegistrySync(path)).toEqual({ fresh: { models: {} } });
+    expect(loadRegistrySync(path)).toEqual(FRESH);
+    // 0.2.0 之前写的缓存没有 npm:就算刚写过也重取,否则登录目录一家都列不出;取不到时目录明确报缺。
+    writeFileSync(path, JSON.stringify({ fresh: { models: {} } }));
+    expect(await fetchRegistry({ cachePath: path, fetchImpl })).toEqual(FRESH);
+    expect(calls).toBe(3);
+    expect(catalogProviders({ fresh: { models: {} } })).toEqual({
+      usable: [],
+      unavailable: 0,
+      missing: true,
+    });
   });
 });
 
@@ -584,6 +590,14 @@ describe("写进配置", () => {
       dlg.handleInput("\r");
       expect(boot.config.providers.acme?.models).toEqual([{ name: "coder" }]);
       expect(calls).toEqual(["use:acme/coder", "done"]);
+      // 目录里能加的都已在配置里:空列表说明这个原因,不说成离线或没下载。
+      const again = new LoginDialog(deps);
+      again.handleInput("3");
+      again.handleInput("\r");
+      const said = () => stripAnsi(again.render(120).join("\n"));
+      for (let i = 0; i < 20 && !said().includes("already in the config"); i++)
+        await new Promise((r) => setTimeout(r, 5));
+      expect(said()).toContain("Every provider in the models.dev catalogue");
     } finally {
       scope.dispose();
       vi.unstubAllGlobals();

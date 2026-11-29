@@ -606,6 +606,18 @@ describe("命令选单", () => {
         'Draft kept. To tell the model, send: Files were restored to before "change files"',
       );
       expect(log.events.filter((e) => e.type === "user/message")).toHaveLength(1);
+
+      // 恢复之后两个文件都被别处改过:撤销确认框的光标在 Cancel 上,直接回车不覆盖。
+      writeFileSync(join(dir, "a.txt"), "user");
+      writeFileSync(join(dir, "b.txt"), "user");
+      await app.command("/files");
+      await pick("1");
+      expect(menu()).toContain("Overwrite all, including changed files");
+      expect(menu()).toContain("a.txt · modified · changed since the restore");
+      app.dialogInput("\r");
+      await tick();
+      expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("user");
+      expect(readFileSync(join(dir, "b.txt"), "utf8")).toBe("user");
       app.stop();
       log.recording?.dispose();
     } finally {

@@ -29,7 +29,11 @@ import {
 import { parseSetting, settingDef } from "../src/settings.js";
 import { isCompactionTrigger, parsePreservation } from "./bootstrap.js";
 import { K, keyLabel, pressed } from "./keybindings.js";
-import { changeProjectApproval, projectApprovalRules } from "./project-trust.js";
+import {
+  changeProjectApproval,
+  ignoredProjectApprovalRules,
+  projectApprovalRules,
+} from "./project-trust.js";
 import { buildCompaction } from "./strategies.js";
 import { c, G, selectedText } from "./theme.js";
 import {
@@ -655,6 +659,7 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
   const rule = v.slice(sub.length).trim();
   const show = () => {
     const saved = projectApprovalRules(ctx.cwd);
+    const ignored = ignoredProjectApprovalRules(ctx.cwd);
     return [
       `${c.muted("approve")} ${c.text(a.mode)}${a.mode === "policy" ? `  ${c.subtle(describeApproval(a.cfg))}` : ""}`,
       ...(a.alwaysAllow.size > 0
@@ -662,6 +667,13 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
         : []),
       ...(saved.length > 0
         ? [`${c.muted("this project (saved)")} ${c.text(saved.join(", "))}`]
+        : []),
+      ...(ignored.length > 0
+        ? [
+            c.notice(
+              `ignored project rules ${ignored.join(", ")}: the approval prompt no longer offers these prefixes; /set approve forget <rule> removes them`,
+            ),
+          ]
         : []),
       c.subtle(
         `Usage: /set approve ${APPROVE_MODES.join("|")} · /set approve allow <rule> · /set approve deny <rule> · /set approve forget <rule> · /set approve outside ask|allow|deny`,
@@ -685,6 +697,17 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
     const list = a.cfg[sub] ?? [];
     a.cfg[sub] = list;
     if (!list.includes(rule)) list.push(rule);
+    // 只读模式不因加规则悄悄换成 policy:deny 在只读下照样生效,allow 要等用户自己切到 policy。
+    if (a.mode === "readonly") {
+      await applySlotValue(ctx, "approve", a.mode);
+      return done(
+        "approve",
+        `${sub} ${rule}`,
+        sub === "allow"
+          ? "rule added; still read-only, /set approve policy to use it"
+          : "applies to the next tool call; still read-only",
+      );
+    }
     a.mode = "policy";
     return apply(`${sub} ${rule}`);
   }
@@ -694,7 +717,7 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
     a.cfg.deny = (a.cfg.deny ?? []).filter((r) => r !== rule);
     a.alwaysAllow.delete(rule);
     recordSlot(ctx, "approve", approveValue(a));
-    if (projectApprovalRules(ctx.cwd).includes(rule))
+    if ([...projectApprovalRules(ctx.cwd), ...ignoredProjectApprovalRules(ctx.cwd)].includes(rule))
       try {
         changeProjectApproval(ctx.cwd, rule, "remove");
       } catch (error) {
@@ -708,6 +731,16 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
     if (rule !== "ask" && rule !== "allow" && rule !== "deny")
       return c.danger("Usage: /set approve outside ask|allow|deny");
     a.cfg.outsideCwd = rule;
+    if (a.mode === "readonly") {
+      await applySlotValue(ctx, "approve", a.mode);
+      return done(
+        "approve",
+        `outside cwd ${rule}`,
+        rule === "allow"
+          ? "applies to the next tool call; still read-only"
+          : "applies to the next tool call; still read-only, which denies paths outside the working directory",
+      );
+    }
     a.mode = "policy";
     return apply(`outside cwd ${rule}`);
   }

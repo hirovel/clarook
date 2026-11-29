@@ -574,7 +574,8 @@ describe("会话恢复", () => {
       expect(restored.log.events).toEqual(session.log.events);
       expect(control.disposed).toBe(1);
       expect(control.renders).toBe(0);
-      control.name = "proof";
+      // 扩展命令与内置命令同名仍是启动错误,且在 MCP 启动前报出;与技能同名只是盖过技能,不算冲突。
+      control.name = "help";
       const marker = join(tmp, "mcp-started");
       const server = join(tmp, "mcp.mjs");
       writeFileSync(
@@ -596,7 +597,7 @@ describe("会话恢复", () => {
           ...restored,
           sessions: new TaskSessions(restored.log),
         }),
-      ).rejects.toThrow(/proof/);
+      ).rejects.toThrow(/built-in \/help/);
       expect(control.disposed).toBe(2);
       expect(control.renders).toBe(0);
       expect(existsSync(marker)).toBe(false);

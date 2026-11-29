@@ -101,7 +101,8 @@ export async function listFiles(
   const paths: string[] = [];
   let limited = false;
   await searchLines(
-    ["--files", rootIsFile ? basename(root) : "."],
+    // 路径放在 -- 之后:名为 --pre=sh 的文件不能被 rg 当成选项。
+    ["--files", "--", rootIsFile ? basename(root) : "."],
     rootIsFile ? dirname(root) : root,
     signal,
     (line) => {
@@ -156,9 +157,10 @@ export function createGrepTool(opts: { maxResults?: number; cwd?: string } = {})
           "--color",
           "never",
           ...(args.ignoreCase ? ["--ignore-case"] : []),
-          ...(args.glob ? ["--glob", args.glob] : []),
-          "--regexp",
-          args.pattern,
+          // 模型给的值都不能被 rg 读成选项:值用 = 连在选项上,路径放在 -- 之后(名为 --pre=sh 的文件会让 rg 执行程序)。
+          ...(args.glob ? [`--glob=${args.glob}`] : []),
+          `--regexp=${args.pattern}`,
+          "--",
           rootIsFile ? basename(root) : ".",
         ],
         rootIsFile ? dirname(root) : root,

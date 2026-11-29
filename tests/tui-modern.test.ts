@@ -5,6 +5,12 @@ import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+
+// 这些用例核对颜色序列;测试进程的输出不是终端,主题模块加载前显式打开颜色。
+vi.hoisted(() => {
+  process.env.FORCE_COLOR = "1";
+});
+
 import { fileUrl, osc8, PROMPT_MARK } from "../cli/terminal-extras.js";
 import { applyTheme, builtinTheme, currentTheme, resolveTheme } from "../cli/theme.js";
 import { createReadTool } from "../cli/tools/fs.js";

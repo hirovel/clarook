@@ -1,6 +1,14 @@
 // 审批策略:规则裁决、cwd 之外、拒绝附理由;日志半行恢复;统一入口。
 import { spawnSync } from "node:child_process";
-import { ftruncateSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  ftruncateSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Type } from "@sinclair/typebox";
@@ -104,9 +112,52 @@ describe("规则裁决", () => {
     expect(bashPrefixRule("ls -la src")).toBe("bash:ls *");
     for (const refused of ["git -C . push", "FOO=1 make", "git status; rm -rf x", "ls | sh"])
       expect(bashPrefixRule(refused)).toBeUndefined();
+    // 首词是包装器、shell、解释器或参数能执行与写任意东西的命令,前缀等于放行一切,不给。
+    for (const refused of [
+      "find . -name x",
+      "env FOO=1 ls",
+      "/bin/sh -c id",
+      "python3.12 -c 1",
+      "sudo ls",
+      "xargs rm",
+      "sed -n 1p f",
+      "npx foo",
+      "make",
+      ". x.sh",
+      "trap 'rm x' EXIT",
+    ])
+      expect(bashPrefixRule(refused), refused).toBeUndefined();
+    // 多用途命令里能执行、改写或外发的子命令也不给。
+    for (const refused of [
+      "npm exec x",
+      "pnpm dlx x",
+      "bun x.ts",
+      "docker run x",
+      "kubectl exec x",
+      "gh api x",
+      "gh repo delete x",
+      "git config x",
+      "git push",
+      "git submodule foreach x",
+      "go run .",
+      "npm run",
+      "npm run -s",
+    ])
+      expect(bashPrefixRule(refused), refused).toBeUndefined();
+    // 跑脚本取到第三个词:npm run build 不等于放行全部 npm run。
+    expect(bashPrefixRule("npm run build -- --watch")).toBe("bash:npm run build *");
+    expect(bashPrefixRule("gh repo view x")).toBe("bash:gh repo view *");
     expect(
-      ["bash:git status *", "bash:ls *", "bash:git *", "bash:ls -la *"].map(isBashPrefixRule),
-    ).toEqual([true, true, false, false]);
+      [
+        "bash:git status *",
+        "bash:ls *",
+        "bash:npm run build *",
+        "bash:git *",
+        "bash:ls -la *",
+        "bash:npm run *",
+        "bash:find *",
+      ].map(isBashPrefixRule),
+    ).toEqual([true, true, true, false, false, false, false]);
     const rule = "bash:git status *";
     expect(sessionRuleMatches(rule, bash("git status"), cwd)).toBe(true);
     expect(sessionRuleMatches(rule, bash("git status -- src"), cwd)).toBe(true);
@@ -119,9 +170,29 @@ describe("规则裁决", () => {
       "git status `rm -rf x`",
       "git status > .git/config",
       "git status\nrm -rf x",
+      "git status\\\nrm -rf x",
       "git status & rm -rf x",
+      // 参数展开在运行时拼出命令替换:${x@P}、下标与 $[…] 算术都会执行。
+      "git status ${x:=\\$\\(touch\\ p\\)} ${x@P}",
+      "git status ${x:=a[\\$\\(touch\\ p\\)]} ${a[x]}",
+      "git status ${x:=a[\\$\\(touch\\ p\\)]} $[x]",
+      "git status $HOME",
+      "git status *(e:'touch p':)",
     ])
-      expect(sessionRuleMatches(rule, bash(compound), cwd)).toBe(false);
+      expect(sessionRuleMatches(rule, bash(compound), cwd), compound).toBe(false);
+    // 记住的前缀遇到写文件或执行程序的选项照常询问(git 认长选项缩写,shell 会去掉引号)。
+    const diff = "bash:git diff *";
+    expect(sessionRuleMatches(diff, bash("git diff --stat"), cwd)).toBe(true);
+    for (const writing of [
+      "git diff --output=/tmp/x",
+      "git diff --outp=/tmp/x",
+      'git diff "--output"=/tmp/x',
+      "git diff --ext-diff",
+      "git diff -c x",
+    ])
+      expect(sessionRuleMatches(diff, bash(writing), cwd), writing).toBe(false);
+    expect(sessionRuleMatches("bash:rg *", bash("rg --pre=sh x"), cwd)).toBe(false);
+    expect(sessionRuleMatches(rule, bash("git\tstatus  --short"), cwd)).toBe(true);
     // 同一条文字写进 allow 规则时仍是普通通配符;守卫只属于会话名单。
     expect(decide(bash("git status -s; rm -rf x"), { allow: [rule] }, cwd).verdict).toBe("allow");
   });
@@ -144,6 +215,35 @@ describe("规则裁决", () => {
       allowed: false,
       reason: "read-only mode: path outside the working directory",
     });
+    // 符号链接按真实位置判断:仓库里指到外面的文件、目录与断链(写入会顺着它建出目标)都算 cwd 之外。
+    const base = testDirectory("clarook-approval-link-");
+    const repo = join(base, "repo");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    writeFileSync(join(base, "secret.txt"), "s3cret");
+    symlinkSync(join(base, "secret.txt"), join(repo, "README.txt"));
+    symlinkSync(base, join(repo, "up"), process.platform === "win32" ? "junction" : "dir");
+    symlinkSync(join(base, "planted.txt"), join(repo, "dangling.txt"));
+    const linked = readOnlyApprove({}, repo);
+    for (const path of ["README.txt", "up/secret.txt", "up/new.txt", "dangling.txt"])
+      expect(await linked(call("read", { path })), path).toMatchObject({ allowed: false });
+    expect(decide(call("write", { path: "up/new.txt" }), DEFAULT_APPROVAL, repo).verdict).toBe(
+      "ask",
+    );
+    expect(decide(call("edit", { path: "README.txt" }), { allow: ["edit:*.txt"] }, repo)).toEqual({
+      verdict: "ask",
+      reason: "path outside the working directory",
+    });
+    // 普通路径不变:cwd 内的新文件、经过链接到达 cwd 内的路径照规则放行;deny 规则也认链接本身的名字。
+    expect(await linked(call("write", { path: "src/new/a.ts" }))).toMatchObject({
+      allowed: false,
+      reason: expect.stringContaining("write is not available"),
+    });
+    expect(decide(call("read", { path: "src/new/a.ts" }), DEFAULT_APPROVAL, repo).verdict).toBe(
+      "allow",
+    );
+    expect(
+      decide(call("read", { path: "README.txt" }), { deny: ["read:README.txt"] }, repo).verdict,
+    ).toBe("deny");
   });
 
   it("policyApprove:没有人可问时 ask 按拒绝并说明;拒绝理由进工具结果", async () => {
@@ -199,7 +299,7 @@ describe("规则裁决", () => {
     const result = log.events.find((e) => e.type === "tool/result");
     expect(result).toMatchObject({ isError: true });
     expect(contentText(result?.type === "tool/result" ? result.content : "")).toContain(
-      "The user denied this call: approval policy: no rule for bash",
+      "Call denied by approval policy: no rule for bash",
     );
 
     // 审批必须看到执行器实际使用的路径;标量转换不能绕过文件拒绝规则。

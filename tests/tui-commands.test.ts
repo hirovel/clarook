@@ -2485,6 +2485,12 @@ describe("槽命令的分支", () => {
       "read-only mode: bash is not available",
     );
     expect(ran).toEqual(["git status --short", "git status"]);
+    // 只读下加规则不悄悄换成 policy:模式不变,回显说明 allow 规则要切到 policy 才用。
+    await prefix.app.command("/set approve allow bash:git log *");
+    expect(doc(prefix.app)).toContain("rule added; still read-only, /set approve policy to use it");
+    await prefix.app.command("/set approve");
+    expect(plain(prefix.app.dialogLines().join("\n"))).toContain("now readonly");
+    prefix.app.dialogInput("\x1b");
     prefix.app.stop();
 
     // 本项目总是放行:写进用户配置、按会话目录记;同目录的新会话不再问,别的目录与复合命令照样问;forget 删掉配置里的那条。
@@ -2524,14 +2530,25 @@ describe("槽命令的分支", () => {
     expect(doc(first.app)).toContain("bash:npm test * saved for this project");
     expect(savedRules()).toEqual(["bash:npm test *"]);
     first.app.stop();
+    // 旧版本存过、现在不再提供的前缀:配置照常读,放行时忽略,/set approve 列出并可删。
+    const stored = JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8"));
+    stored.projectApproval[projectTrustKey(projectDir)].allowPrefix.push("bash:find *");
+    writeFileSync(DEFAULT_CONFIG_PATH, JSON.stringify(stored));
     const again = session(projectDir, [
       bashTurn("n1", "npm test --watch"),
       bashTurn("n2", "npm test; rm -rf x"),
+      bashTurn("n3", "find . -delete"),
     ]);
     const againRun = again.app.submit("go");
     expect(await again.prompt()).toContain("npm test; rm -rf x");
     again.app.approvalInput("\x1b");
+    expect(await again.prompt()).toContain("find . -delete");
+    again.app.approvalInput("\x1b");
     await againRun;
+    await again.app.command("/set approve bogus");
+    expect(doc(again.app)).toContain("ignored project rules bash:find *");
+    await again.app.command("/set approve forget bash:find *");
+    expect(savedRules()).toEqual(["bash:npm test *"]);
     await again.app.command("/set approve");
     again.app.dialogInput("7");
     again.app.dialogInput("\r");

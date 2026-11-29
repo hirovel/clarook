@@ -1,7 +1,7 @@
 // 对照 pi 吸收的部分:每一项都是槽或可选项,缺省行为不变。
 // 执行槽(并行/串行)、后续留言、实测优先的上下文口径、提示词模板、@文件、技能段、会话复制、扩展模块。
 import * as fs from "node:fs";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Type } from "@sinclair/typebox";
@@ -766,10 +766,24 @@ describe("提示词模板", () => {
     writeFileSync(join(user, "review.md"), "Claude review");
     writeFileSync(join(home, "prompts", "review.md"), "Clarook review $1");
     writeFileSync(join(proj, ".claude", "commands", "deploy.md"), "Deploy $ARGUMENTS");
+    // 仓库带来的链接:目录链接不进,指到命令目录之外的 .md 不读;超过上限的文件跳过并说明。
+    const outside = testDirectory("ak-claude-outside-");
+    mkdirSync(join(outside, "tree"));
+    writeFileSync(join(outside, "tree", "leak.md"), "must not be listed");
+    writeFileSync(join(outside, "secret.md"), "private text");
+    symlinkSync(join(outside, "tree"), join(proj, ".claude", "commands", "linked"));
+    symlinkSync(join(outside, "secret.md"), join(proj, ".claude", "commands", "secret.md"));
+    const huge = join(proj, ".claude", "commands", "huge.md");
+    writeFileSync(huge, "x".repeat(256 * 1024 + 1));
     const found = discoverTemplates(proj, home, true);
     expect(found.items.map((t) => t.name).sort()).toEqual(["deploy", "git:fix", "plain", "review"]);
     expect(found.items.find((t) => t.name === "review")?.body).toBe("Clarook review $1");
     expect(found.diagnostics).toMatchObject([
+      {
+        path: join(proj, ".claude", "commands", "secret.md"),
+        message: expect.stringContaining("outside"),
+      },
+      { path: huge, message: expect.stringContaining("larger than 256 KiB") },
       { collision: { name: "review", winnerPath: join(home, "prompts", "review.md") } },
     ]);
     const fix = found.items.find((t) => t.name === "git:fix") as PromptTemplate;
@@ -1132,7 +1146,7 @@ describe("会话复制与扩展模块", () => {
     expect((globalThis as { __released?: number }).__released).toBe(3);
   });
 
-  it("扩展命令拒绝非法名与所有资源重名,失败释放全部已创建实例", async () => {
+  it("扩展命令拒绝非法名、与内置或另一扩展重名,失败释放全部已创建实例;与模板或技能同名时扩展胜出", async () => {
     const dir = testDirectory("ak-ext-conflict-");
     const log = new EventLog();
     const moduleFile = (file: string, name: string) => {
@@ -1182,12 +1196,12 @@ describe("会话复制与扩展模块", () => {
       "/skills/shared/SKILL.md",
       "---\nname: shared\ndescription: skill\n---\nskill body",
     );
-    expect(() =>
-      commandCatalogue({ templates: [template], skills: [], commands: [extension] }),
-    ).toThrow(/extension\.mjs.*template \/prompts\/shared\.md/);
-    expect(() =>
-      commandCatalogue({ templates: [], skills: [skill], commands: [extension] }),
-    ).toThrow(/extension\.mjs.*skill \/skills\/shared\/SKILL\.md/);
+    // 模板与技能是目录里的文本,仓库也能带来:与扩展同名时扩展胜出,会话照常启动,/resources 写明被盖过。
+    expect(
+      commandCatalogue({ templates: [template], skills: [skill], commands: [extension] }).filter(
+        (entry) => entry.name === "shared",
+      ),
+    ).toMatchObject([{ kind: "extension" }]);
     expect(
       commandCatalogue({ templates: [template], skills: [skill] }).filter(
         (entry) => entry.name === "shared",

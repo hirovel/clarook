@@ -273,6 +273,7 @@ export const readTool = createReadTool();
 /**
  * 写盘前的回调:write 与 edit 在改动文件之前等它返回,文件历史据此先存改前内容。
  * before 是 edit 已读到的原字节;write 不读旧内容,由回调自己读。回调不得让写入失败。
+ * 返回的 commit 只在写盘成功后调用:写入失败不留下改动记录。
  */
 export type BeforeWrite = (change: {
   tool: "write" | "edit";
@@ -281,7 +282,7 @@ export type BeforeWrite = (change: {
   after: Buffer;
   before?: Buffer;
   callId?: string;
-}) => Promise<void>;
+}) => Promise<(() => void) | undefined>;
 
 export function createWriteTool(cwd = process.cwd(), opts: { beforeWrite?: BeforeWrite } = {}) {
   const directory = resolve(cwd);
@@ -301,7 +302,7 @@ export function createWriteTool(cwd = process.cwd(), opts: { beforeWrite?: Befor
     async execute(args, ctx) {
       const path = resolve(directory, args.path);
       const after = Buffer.from(args.content, "utf8");
-      await opts.beforeWrite?.({
+      const commit = await opts.beforeWrite?.({
         tool: "write",
         path,
         cwd: directory,
@@ -310,6 +311,7 @@ export function createWriteTool(cwd = process.cwd(), opts: { beforeWrite?: Befor
       });
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, after);
+      commit?.();
       return textResult(`wrote ${Buffer.byteLength(args.content, "utf8")} bytes to ${args.path}`);
     },
   });
@@ -445,7 +447,7 @@ export function createEditTool(cwd = process.cwd(), opts: { beforeWrite?: Before
         );
       }
       const after = Buffer.from(crlf ? next.replaceAll("\n", "\r\n") : next, "utf8");
-      await opts.beforeWrite?.({
+      const commit = await opts.beforeWrite?.({
         tool: "edit",
         path,
         cwd: directory,
@@ -454,6 +456,7 @@ export function createEditTool(cwd = process.cwd(), opts: { beforeWrite?: Before
         ...(ctx.callId && { callId: ctx.callId }),
       });
       writeFileSync(path, after);
+      commit?.();
       return textResult(
         `applied ${args.edits.length} edit${args.edits.length === 1 ? "" : "s"} with ${matches.length} replacement${matches.length === 1 ? "" : "s"} in ${args.path}.`,
       );

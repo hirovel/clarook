@@ -43,7 +43,7 @@ import { commandContext, resolveExtensionOptions } from "./extensions.js";
 import { appBindingRows, K, keyLabel, pairLabel } from "./keybindings.js";
 import { describeStatus } from "./mcp/bridge.js";
 import { mcpLogin, mcpLogout } from "./mcp/login.js";
-import { projectApprovalRules } from "./project-trust.js";
+import { ignoredProjectApprovalRules, projectApprovalRules } from "./project-trust.js";
 import { skillSizeHint, skillSources } from "./prompt.js";
 import { describeInferred } from "./registry.js";
 import { resourcesText } from "./resources.js";
@@ -183,10 +183,15 @@ async function submitMessage(
   const images = fromEditor ? ctx.draftImages.map((image) => ({ ...image })) : [];
   // @引用指向图片文件时作为图片附上,与粘贴图片路径同一条读取路径;读不了的留给下面按文件报告。
   const refImages = new Map<string, ImageInput>();
+  // 图片读不了的原因(超过 48 MiB、签名不对)留着:按文件报告时说这个,而不是按文本附件的 50 KiB 上限。
+  const imageErrors = new Map<string, string>();
   for (const ref of fileRefs(source)) {
     const path = resolve(ctx.cwd, ref);
     if (refImages.has(path)) continue;
-    const image = await imageFromPath(ref, ctx.cwd).catch(() => undefined);
+    const image = await imageFromPath(ref, ctx.cwd).catch((error: unknown) => {
+      imageErrors.set(path, (error as Error).message);
+      return undefined;
+    });
     if (image) refImages.set(path, image);
   }
   const inputId = ctx.deps.inputs?.draftId;
@@ -219,7 +224,9 @@ async function submitMessage(
         for (const a of expanded.attachments) {
           ctx.note(
             a.skipped
-              ? c.danger(`· @${a.ref}: ${a.skipped}`)
+              ? c.danger(
+                  `· @${a.ref}: ${imageErrors.has(a.path) ? `${imageErrors.get(a.path)}, not attached` : a.skipped}`,
+                )
               : c.subtle(
                   a.image
                     ? `· attached @${a.ref} as an image`
@@ -964,6 +971,7 @@ async function approveMenu(ctx: TuiContext): Promise<void> {
     ...(a.cfg.deny ?? []).map((r) => `deny ${r}`),
     ...[...a.alwaysAllow].map((r) => `session ${r}`),
     ...projectApprovalRules(ctx.cwd).map((r) => `project ${r}`),
+    ...ignoredProjectApprovalRules(ctx.cwd).map((r) => `project ${r}`),
   ];
   const rows: PickRow[] = [
     ...valueRows(slotValues(ctx, "approve"), a.mode),

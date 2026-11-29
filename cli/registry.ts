@@ -62,8 +62,18 @@ export async function fetchRegistry(
   const path = opts.cachePath ?? registryCachePath();
   const ttl = opts.ttlMs ?? REGISTRY_TTL_MS;
   const cached = readCache(path);
-  if (cached && Date.now() - cached.mtime < ttl) return cached.data;
+  // 0.2.0 之前的缓存不存 npm,登录目录推不出任何供应商的协议;这种缓存不论新旧都当场重取一次。
+  if (cached && Date.now() - cached.mtime < ttl && hasCatalogue(cached.data)) return cached.data;
   return (await refreshRegistry(opts)) ?? cached?.data;
+}
+
+/**
+ * 登记簿带不带登录目录要用的 npm 包名;内置快照与旧缓存列了供应商却一个 npm 都没有。
+ * 空登记簿不算缺:测试与安装检查用新鲜的 {} 缓存表示"不联网"。
+ */
+export function hasCatalogue(registry: Registry | undefined): boolean {
+  const providers = Object.values(registry ?? {});
+  return providers.length === 0 || providers.some((p) => typeof p?.npm === "string");
 }
 
 /** 立即联网取一次并写缓存,不看有效期;取不到返回 undefined,缓存保持原样。 */
@@ -403,11 +413,20 @@ export type CatalogProvider = {
   models: string[];
 };
 
-/** 目录里能直连的供应商,按显示名排序;unavailable 是推不出协议或地址的家数。 */
-export function catalogProviders(registry: Registry | undefined): {
+/**
+ * 登录目录的内容。missing:手上的登记簿根本没有目录数据(只有快照或旧缓存);
+ * offline:宿主按 offline 设置没有联网刷新,由宿主填。
+ */
+export type CatalogListing = {
   usable: CatalogProvider[];
   unavailable: number;
-} {
+  missing: boolean;
+  offline?: boolean;
+};
+
+/** 目录里能直连的供应商,按显示名排序;unavailable 是推不出协议或地址的家数。 */
+export function catalogProviders(registry: Registry | undefined): CatalogListing {
+  if (!hasCatalogue(registry)) return { usable: [], unavailable: 0, missing: true };
   const usable: CatalogProvider[] = [];
   let unavailable = 0;
   for (const [id, p] of Object.entries(registry ?? {})) {
@@ -438,5 +457,5 @@ export function catalogProviders(registry: Registry | undefined): {
     });
   }
   usable.sort((a, b) => a.name.localeCompare(b.name));
-  return { usable, unavailable };
+  return { usable, unavailable, missing: false };
 }

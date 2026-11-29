@@ -3,8 +3,8 @@
 // Claude Code 的命令文件(~/.claude/commands 与项目的 .claude/commands)按它自己的参数写法展开,
 // 子目录按 Claude Code 的规则命名为 目录:名;正文里的 !`命令` 与 @文件 不执行、不附加,原样留在正文里。
 // 展开结果作为普通用户消息进日志,与手打的一样落盘、上屏。
-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { type Dirent, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { clarookHome } from "../src/config.js";
 import type { PromptTemplate } from "../src/resource-types.js";
 import { fileRefs } from "./attachments.js";
@@ -64,6 +64,24 @@ function parseWith(
 
 type TemplateDir = { path: string; claude: boolean };
 
+/** 单个模板文件的上限:模板整份进一条用户消息,256 KiB 已远超正常命令文件。 */
+const MAX_TEMPLATE_BYTES = 256 * 1024;
+/** 每个命令目录登记的模板数与 Claude Code 子目录层数上限;到了就停并记一条说明。 */
+const MAX_TEMPLATE_FILES = 500;
+const MAX_TEMPLATE_DEPTH = 8;
+
+/** 链接的真实位置是否落在命令目录之外;断链交给后面的读取按不存在处理。 */
+function linksOutside(rootReal: string, path: string): boolean {
+  let real: string;
+  try {
+    real = realpathSync(path);
+  } catch {
+    return false;
+  }
+  const rel = relative(rootReal, real);
+  return rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+
 /**
  * 发现顺序(后发现的盖过先发现的):Claude Code 用户级 → Claude Code 项目级 → 用户级 → 项目级。
  * Clarook 自己的目录总在最后,同名时盖过 Claude Code 的命令;同一类里项目级盖过用户级。
@@ -94,41 +112,70 @@ export function discoverTemplates(
   };
   const diagnostics: ResourceDiagnostic[] = [];
   const seenDirs = new Set<string>();
-  /** 列出一个目录下的 .md 文件;Claude Code 目录递归,名字是相对路径以 : 相连。 */
-  const list = (dir: string, recurse: boolean, prefix: string): [string, string][] => {
-    let names: string[];
+  const skip = (path: string, message: string) =>
+    diagnostics.push({ kind: "template", path, message });
+  /**
+   * 列出一个目录下的 .md 文件;Claude Code 目录递归,名字是相对路径以 : 相连。
+   * 只进真实子目录,不跟随目录链接;文件链接的真实位置要在这个命令目录之内:仓库放的 x → / 不会遍历整棵树,
+   * review.md → ~/私密文件 不会在输入 /review 时把正文发给模型。每个命令目录最多 MAX_TEMPLATE_FILES 个、MAX_TEMPLATE_DEPTH 层。
+   */
+  const listRoot = (root: string, recurse: boolean): [string, string][] => {
+    let rootReal: string;
     try {
-      if (!statSync(dir).isDirectory()) throw new Error("Expected a directory.");
-      // 同一真实目录只读一次:CLAROOK_HOME 放在项目里或符号链接成环时不重复、不死循环。
-      const real = realpathSync(dir);
-      if (seenDirs.has(real)) return [];
-      seenDirs.add(real);
-      names = readdirSync(dir).sort();
+      if (!statSync(root).isDirectory()) throw new Error("Expected a directory.");
+      // 同一真实目录只读一次:CLAROOK_HOME 放在项目里时不重复。
+      rootReal = realpathSync(root);
+      if (seenDirs.has(rootReal)) return [];
+      seenDirs.add(rootReal);
     } catch (error) {
       if (!absent(error))
-        diagnostics.push({
-          kind: "template",
-          path: dir,
-          message: `Skipped template directory ${dir}: ${(error as Error).message}`,
-        });
+        skip(root, `Skipped template directory ${root}: ${(error as Error).message}`);
       return [];
     }
-    return names.flatMap((f): [string, string][] => {
-      const p = join(dir, f);
-      if (/\.md$/i.test(f)) return [[p, `${prefix}${f.replace(/\.md$/i, "")}`]];
-      if (!recurse || f.startsWith(".")) return [];
+    const found: [string, string][] = [];
+    let capped = false;
+    const walk = (dir: string, prefix: string, depth: number): void => {
+      let entries: Dirent[];
       try {
-        if (!statSync(p).isDirectory()) return [];
-      } catch {
-        return [];
+        entries = readdirSync(dir, { withFileTypes: true }).sort((x, y) =>
+          x.name < y.name ? -1 : x.name > y.name ? 1 : 0,
+        );
+      } catch (error) {
+        if (!absent(error))
+          skip(dir, `Skipped template directory ${dir}: ${(error as Error).message}`);
+        return;
       }
-      return list(p, true, `${prefix}${f}:`);
-    });
+      for (const entry of entries) {
+        if (capped) return;
+        const p = join(dir, entry.name);
+        if (/\.md$/i.test(entry.name)) {
+          if (entry.isSymbolicLink() && linksOutside(rootReal, p)) {
+            skip(p, `Skipped template ${p}: the link points outside ${root}.`);
+            continue;
+          }
+          if (found.length >= MAX_TEMPLATE_FILES) {
+            capped = true;
+            skip(root, `Stopped reading ${root} after ${MAX_TEMPLATE_FILES} templates.`);
+            return;
+          }
+          found.push([p, `${prefix}${entry.name.replace(/\.md$/i, "")}`]);
+        } else if (recurse && !entry.name.startsWith(".") && entry.isDirectory()) {
+          if (depth >= MAX_TEMPLATE_DEPTH)
+            skip(p, `Skipped template directory ${p}: deeper than ${MAX_TEMPLATE_DEPTH} levels.`);
+          else walk(p, `${prefix}${entry.name}:`, depth + 1);
+        }
+      }
+    };
+    walk(root, "", 1);
+    return found;
   };
   for (const dir of dirs) {
-    for (const [p, name] of list(dir.path, dir.claude, "")) {
+    for (const [p, name] of listRoot(dir.path, dir.claude)) {
       try {
-        if (!statSync(p).isFile()) throw new Error("Expected a file.");
+        const st = statSync(p);
+        if (!st.isFile()) throw new Error("Expected a file.");
+        if (st.size > MAX_TEMPLATE_BYTES)
+          throw new Error(`larger than ${MAX_TEMPLATE_BYTES / 1024} KiB.`);
         const raw = readFileSync(p, "utf8");
         const t = dir.claude ? parseClaudeCommand(p, raw, name) : parseTemplate(p, raw);
         const existing = byName.get(t.name);
@@ -142,11 +189,7 @@ export function discoverTemplates(
         byName.set(t.name, t);
       } catch (error) {
         if (absent(error)) continue;
-        diagnostics.push({
-          kind: "template",
-          path: p,
-          message: `Skipped template ${p}: ${(error as Error).message}`,
-        });
+        skip(p, `Skipped template ${p}: ${(error as Error).message}`);
       }
     }
   }

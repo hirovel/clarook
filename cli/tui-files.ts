@@ -4,6 +4,7 @@ import type { AgentEvent } from "../src/events.js";
 import { history } from "../src/history.js";
 import { errorMessage } from "../src/providers/errors.js";
 import {
+  changeAt,
   changesAfter,
   displayPath,
   fileGroups,
@@ -18,10 +19,20 @@ import { c } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { plainDisplayText } from "./tui-format.js";
 import { choose, title } from "./tui-menu.js";
+import { wrapTextWithAnsi } from "./ui/index.js";
 
 const COVERAGE =
   "Only write and edit changes are restored. Changes made by bash, by you, by sub-agents or by other tools stay.";
 const BUSY = "Work is running. Stop it before restoring files.";
+const OTHER_ROUTES =
+  "Changes made on other routes of this conversation stay. Select that route to restore them.";
+
+/** 主 agent、用户命令或后台子代理还在运行时不恢复:它们可能正写着要恢复的文件。 */
+function busy(ctx: TuiContext): boolean {
+  if (!ctx.work.busy && !ctx.deps.tasks?.busy) return false;
+  ctx.note(c.danger(BUSY));
+  return true;
+}
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const preview = (text: string) => {
@@ -66,7 +77,9 @@ function summary(record: RestoreRecord, cwd: string, undo: boolean): string {
         ? "not saved"
         : reason === "saved copy incomplete"
           ? "copy incomplete"
-          : "failed";
+          : reason.startsWith("made in")
+            ? "other directory"
+            : "failed";
   const reasons = [...new Set(skipped.map((file) => short(file.reason)))];
   const head = `Restored ${plural(done, "file")}${skipped.length ? `, skipped ${skipped.length} (${reasons.join(", ")})` : ""}.${!undo && done ? " /files → Undo last restore puts them back." : ""}`;
   const details = skipped.map(
@@ -110,6 +123,10 @@ async function confirmRestore(
   }
   const changed = plan.files.some((file) => file.state === "changed");
   const ready = plan.files.some((file) => file.state === "ready");
+  const route = history(ctx.log.events);
+  const otherRoutes = ctx.log.events.some(
+    (_, index) => !route.has(index) && changeAt(ctx.log.events, index),
+  );
   const actions =
     !changed && !ready
       ? [{ label: "Cancel", note: "nothing listed here can be restored" }]
@@ -128,7 +145,8 @@ async function confirmRestore(
               label: "Overwrite all, including changed files",
               note: "their current contents are saved first",
             },
-            { label: "Cancel" },
+            // 没有可直接恢复的文件时,光标不落在会覆盖改动的选项上。
+            { label: "Cancel", ...(!ready && { current: true }) },
           ]
         : [{ label: "Restore", current: true }, { label: "Cancel" }];
   const picked = await choose(
@@ -136,18 +154,21 @@ async function confirmRestore(
     title(`Restore ${plural(plan.files.length, "file")}`, `to ${opts.point}`),
     [
       ...actions,
-      { label: COVERAGE, disabled: true },
-      ...plan.files.map((file) => ({
-        label: `${displayPath(file.path, ctx.cwd)} · ${file.change}${file.reason ? ` · ${file.reason}` : ""}`,
-        disabled: true,
-      })),
+      // 说明与文件行不可选;选单按最长一行截断,窄终端里先按宽度折成多行,保证读得全。
+      ...[
+        COVERAGE,
+        ...(otherRoutes ? [OTHER_ROUTES] : []),
+        ...plan.files.map(
+          (file) =>
+            `${displayPath(file.path, ctx.cwd)} · ${file.change}${file.reason ? ` · ${file.reason}` : ""}`,
+        ),
+      ]
+        .flatMap((line) => wrapTextWithAnsi(line, Math.max(20, ctx.deps.terminal.columns - 8)))
+        .map((label) => ({ label, disabled: true })),
     ],
   );
   if (!picked || picked.row.label === "Cancel" || !ctx.active()) return undefined;
-  if (ctx.work.busy) {
-    ctx.note(c.danger(BUSY));
-    return undefined;
-  }
+  if (busy(ctx)) return undefined;
   const overwrite = picked.row.label.startsWith("Overwrite");
   const include = new Set(
     plan.files
@@ -173,10 +194,7 @@ export async function restoreAfter(
   point: string,
   select?: () => Promise<void>,
 ): Promise<void> {
-  if (ctx.work.busy) {
-    ctx.note(c.danger(BUSY));
-    return;
-  }
+  if (busy(ctx)) return;
   const plan = planRestore(ctx.log.events, changesAfter(ctx.log.events, position), ctx.cwd);
   const record = await confirmRestore(ctx, plan, {
     point,
@@ -192,19 +210,20 @@ export async function restoreAfter(
   if (record && !select) offerNote(ctx, record, `Files were restored to ${point}`);
 }
 
+/** 撤销对象的说法:撤销本身也可能被撤销(它覆盖过恢复之后的内容时)。 */
+const undoTarget = (record: RestoreRecord) =>
+  record.undoes ? "the last undo" : `restoring to ${record.point}`;
+
 async function undoLastRestore(ctx: TuiContext): Promise<void> {
-  if (ctx.work.busy) {
-    ctx.note(c.danger(BUSY));
-    return;
-  }
+  if (busy(ctx)) return;
   const last = lastRestore(ctx.log.events);
   if (!last) {
     ctx.note(c.muted("No file restore on this route to undo."));
     return;
   }
-  const plan = planRestore(ctx.log.events, last.changes, ctx.cwd);
+  const plan = planRestore(ctx.log.events, last.changes, ctx.cwd, { undo: true });
   const record = await confirmRestore(ctx, plan, {
-    point: `how they were before restoring to ${last.record.point}`,
+    point: `how they were before ${undoTarget(last.record)}`,
     undoes: last.record.id,
   });
   if (record)
@@ -232,7 +251,7 @@ export async function filesCommand(ctx: TuiContext): Promise<void> {
     {
       label: "Undo last restore",
       note: last
-        ? `put back ${plural(last.changes.length, "file")} as they were before restoring to ${last.record.point}`
+        ? `put back ${plural(last.changes.length, "file")} as they were before ${undoTarget(last.record)}`
         : "no file restore on this route yet",
       ...(!last && { disabled: true }),
     },

@@ -25,7 +25,7 @@ import {
 import { configuredValue, type SetupScope, sameSetting, setupSnapshot } from "../src/setup.js";
 import { parsePreservation } from "./args.js";
 import { DEFAULT_RESULT_VIEWS } from "./cards.js";
-import { configureFileHistory, fileHistoryEnabled } from "./file-history.js";
+import { chooseFileHistory, fileHistoryEnabled } from "./file-history.js";
 import { buildCompaction, loadSummaryPrompt, validateCompactionName } from "./strategies.js";
 import type { TuiContext } from "./tui-context.js";
 import { applySlotValue, currentCompactionSettings } from "./tui-slots.js";
@@ -274,7 +274,7 @@ export async function applySettingNow(
       ctx.deps.saveInputs = value as boolean;
       return;
     case "fileHistory":
-      configureFileHistory(ctx.log, value as boolean);
+      chooseFileHistory(ctx.log, value as boolean);
       return;
     case "mcpReconnect":
       ctx.deps.mcpReconnect = value as string[];

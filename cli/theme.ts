@@ -22,10 +22,10 @@ import {
   type TUI,
 } from "./ui/index.js";
 
-// FORCE_COLOR 强制开(离线预览/测试用);NO_COLOR 强制关;否则跟随是否为 TTY。
+// FORCE_COLOR 强制开(离线预览/测试用);NO_COLOR 强制关;否则跟随是否为 TTY。管道与重定向下 isTTY 是 undefined,同样不上色。
 const enabled = process.env.FORCE_COLOR
   ? true
-  : !process.env.NO_COLOR && process.stdout.isTTY !== false;
+  : !process.env.NO_COLOR && process.stdout.isTTY === true;
 
 export type { Rgb } from "./color.js";
 /**

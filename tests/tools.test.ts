@@ -2,9 +2,12 @@ import {
   closeSync,
   existsSync,
   ftruncateSync,
+  mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -12,6 +15,7 @@ import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
 import {
   changesAfter,
+  chooseFileHistory,
   configureFileHistory,
   type FileChange,
   fileHistoryHook,
@@ -349,7 +353,8 @@ describe("文件工具", () => {
   });
 
   it("文件历史:改前字节先入库;恢复取最早版本、删新建文件、默认跳过外部改动,恢复可撤销,关闭后不记", async () => {
-    const root = testDirectory("file-history-");
+    // 记录里是真实路径;临时目录可能经过符号链接或 Windows 短文件名。
+    const root = realpathSync.native(testDirectory("file-history-"));
     const log = new EventLog(join(root, "s.jsonl"));
     const hook = fileHistoryHook(log);
     const write = createWriteTool(root, { beforeWrite: hook });
@@ -420,17 +425,99 @@ describe("文件工具", () => {
     expect(readFileSync(file("new/created.txt"), "utf8")).toBe("fresh");
     expect(lastRestore(log.events)).toBeUndefined();
 
-    // 用户明确包含时覆盖外部改动;换了会话目录则整体拒绝。
+    // 用户明确包含时覆盖外部改动。
     const again = planRestore(log.events, changesAfter(log.events, first), root);
-    await restoreFiles(log, again.files, new Set([file("kept.txt")]), { cwd: root, point: "p" });
+    const againRecord = await restoreFiles(log, again.files, new Set([file("kept.txt")]), {
+      cwd: root,
+      point: "p",
+    });
     expect(readFileSync(file("kept.txt"), "utf8")).toBe("one");
+
+    // 什么都没写的恢复不成为"上一次恢复"。
+    await restoreFiles(log, again.files, new Set(), { cwd: root, point: "none" });
+    expect(lastRestore(log.events)?.record.id).toBe(againRecord.id);
+
+    // 恢复之后 Clarook 又改了文件:撤销默认跳过它;选择覆盖时新内容先存下,这次撤销本身可以再撤销。
+    log.append({ type: "user/message", at: "t", text: "third" });
+    await write.execute({ path: "kept.txt", content: "newer" }, ctx);
+    const undoAgain = () => {
+      const latest = lastRestore(log.events);
+      if (!latest) throw new Error("restore missing");
+      return { latest, plan: planRestore(log.events, latest.changes, root, { undo: true }) };
+    };
+    const blocked = undoAgain();
+    expect(blocked.latest.record.id).toBe(againRecord.id);
+    expect(blocked.plan.files.map((f) => [f.state, f.reason])).toEqual([
+      ["changed", "changed since the restore"],
+    ]);
+    await restoreFiles(log, blocked.plan.files, new Set(), {
+      cwd: root,
+      point: "undo",
+      undoes: againRecord.id,
+    });
+    expect(readFileSync(file("kept.txt"), "utf8")).toBe("newer");
+    await restoreFiles(log, blocked.plan.files, new Set([file("kept.txt")]), {
+      cwd: root,
+      point: "undo",
+      undoes: againRecord.id,
+    });
+    expect(readFileSync(file("kept.txt"), "utf8")).toBe("user edit");
+    const redo = undoAgain();
+    expect(redo.latest.record.undoes).toBe(againRecord.id);
+    expect(redo.plan.files.map((f) => f.state)).toEqual(["ready"]);
+    await restoreFiles(log, redo.plan.files, new Set([file("kept.txt")]), {
+      cwd: root,
+      point: "redo",
+      undoes: redo.latest.record.id,
+    });
+    expect(readFileSync(file("kept.txt"), "utf8")).toBe("newer");
+
+    // 写入失败(目标是目录)不留改动记录,恢复计划里也没有这一行。
+    const fourth = log.append({ type: "user/message", at: "t", text: "fourth" });
+    mkdirSync(file("folder"));
+    const before = changes().length;
+    await expect(write.execute({ path: "folder", content: "x" }, ctx)).rejects.toThrow();
+    expect(changes().length).toBe(before);
+
+    // 同一文件经目录链接与真实路径各改一次:记在同一个真实路径下,恢复回到最初内容。
+    mkdirSync(file("real"));
+    writeFileSync(file("real/t.txt"), "A");
+    symlinkSync(file("real"), file("link"), "junction");
+    await write.execute({ path: "real/t.txt", content: "B" }, ctx);
+    await write.execute({ path: "link/t.txt", content: "C" }, ctx);
+    const linked = planRestore(log.events, changesAfter(log.events, fourth), root);
+    expect(
+      linked.files.map((f) => [f.path.slice(root.length + 1).replaceAll("\\", "/"), f.state]),
+    ).toEqual([["real/t.txt", "ready"]]);
+    await restoreFiles(log, linked.files, new Set([file("real/t.txt")]), { cwd: root, point: "p" });
+    expect(readFileSync(file("real/t.txt"), "utf8")).toBe("A");
+
+    // 换过会话目录:当前目录里的改动照常恢复,别处的列为 elsewhere 并写明目录;全在别处才整体拒绝。
+    const other = file("other");
+    mkdirSync(other);
+    const fifth = log.append({ type: "user/message", at: "t", text: "fifth" });
+    await write.execute({ path: "here.txt", content: "h" }, ctx);
+    await createWriteTool(other, { beforeWrite: hook }).execute(
+      { path: "there.txt", content: "t" },
+      ctx,
+    );
+    const split = planRestore(log.events, changesAfter(log.events, fifth), root);
+    expect(split.files.map((f) => [f.state, f.reason])).toEqual([
+      ["ready", undefined],
+      ["elsewhere", `made in ${other}`],
+    ]);
+    expect(
+      planRestore(log.events, changesAfter(log.events, fifth), other).files.map((f) => f.state),
+    ).toEqual(["elsewhere", "ready"]);
     expect(planRestore(log.events, changesAfter(log.events, first), "/elsewhere")).toEqual({
       files: [],
       directory: root,
     });
 
     const count = changes().length;
-    configureFileHistory(log, false);
+    // /settings 为本会话关掉后,重新准备会话资源不会按启动参数打开。
+    chooseFileHistory(log, false);
+    configureFileHistory(log, true);
     await write.execute({ path: "kept.txt", content: "off" }, ctx);
     expect(changes().length).toBe(count);
     expect(readFileSync(file("kept.txt"), "utf8")).toBe("off");

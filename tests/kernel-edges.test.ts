@@ -88,13 +88,14 @@ describe("配置文件", () => {
     });
     bad(model({ cacheTtlSeconds: 300 }), /cacheTtlSeconds was replaced by promptCache/);
     bad(model({ promptCache: { long: 0 } }), /promptCache takes positive seconds/);
-    // 按项目保存的放行只收审批提示给的前缀规则;手写的宽规则归 approval.allow。
+    // 按项目保存的放行只收命令前缀形态的规则;手写的宽规则归 approval.allow。
     const saved = (projectApproval: unknown) => ({ default: "m", providers: {}, projectApproval });
     bad(saved({ "/repo": ["bash:git status *"] }), /projectApproval maps a project directory/);
-    bad(saved({ "/repo": { allowPrefix: ["bash:git *"] } }), /"bash:git \*" is not a command/);
-    bad(saved({ "/repo": { allowPrefix: ["read"] } }), /is not a command prefix rule/);
-    writeFileSync(path, JSON.stringify(saved({ "/repo": { allowPrefix: ["bash:git status *"] } })));
-    expect(loadConfig(path).config.projectApproval?.["/repo"]?.allowPrefix).toHaveLength(1);
+    bad(saved({ "/repo": { allowPrefix: ["read"] } }), /"read" is not a command prefix rule/);
+    // 旧版本存下、现在不再提供的前缀(bash:find *)不让启动失败;运行时忽略,/set approve 注明。
+    const kept = ["bash:git status *", "bash:find *"];
+    writeFileSync(path, JSON.stringify(saved({ "/repo": { allowPrefix: kept } })));
+    expect(loadConfig(path).config.projectApproval?.["/repo"]?.allowPrefix).toEqual(kept);
   });
 
   it("setApiKey 写进凭据文件并去空白,配置不动,未知供应商报错列出选项;setDefaultModel 写回配置", () => {

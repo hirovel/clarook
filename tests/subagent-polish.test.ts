@@ -287,7 +287,7 @@ describe("子的审批", () => {
     await tool.execute({ task: "go" }, ctx());
     expect(firstResult()).toMatchObject({
       isError: true,
-      content: textResult("The user denied this call: sub-agent policy: deny rule echo").content,
+      content: textResult("Call denied by sub-agent policy: deny rule echo").content,
     });
     expect(parentAsked).toBe(0);
     const cancel = new AbortController();

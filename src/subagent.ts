@@ -166,7 +166,7 @@ export function childApprove(
   if (policy === undefined || policy === "inherit") return base;
   return async (call, origin, signal) => {
     for (const r of policy.deny) {
-      if (ruleMatches(r, call, cwd)) {
+      if (ruleMatches(r, call, cwd, true)) {
         return { allowed: false, reason: `sub-agent policy: deny rule ${r}` };
       }
     }

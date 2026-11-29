@@ -242,7 +242,11 @@ export function bootstrap(): Bootstrap {
     addModel: (providerName, model) => {
       config = addModel(providerName, model);
     },
-    catalogProviders: async () => catalogProviders(await registry()),
+    // offline 时手上只有快照或旧缓存;登录目录据此说明为什么是空的。
+    catalogProviders: async () => ({
+      ...catalogProviders(await registry()),
+      ...(!online && { offline: true }),
+    }),
     // 登录里从目录新增供应商:只加不改,同名已有时报错,不覆盖用户写过的条目。
     addProvider: (name, provider) => {
       config = updateConfig((current) => {
