@@ -5,6 +5,7 @@ import * as http from "node:http";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  commandInvocation,
   declaredResources,
   parsePackageSource,
   resolvePackages,
@@ -367,4 +368,23 @@ describe("packages", () => {
     expect(updated).toContain("added thing");
     expect(updated).not.toContain("- first");
   }, 120000);
+
+  it("Windows 上只有 .cmd 脚本的自定义更新命令经 cmd 启动,有 .exe 的与其他平台原样执行", () => {
+    const where = (found: string[]) => () => found;
+    const shim = commandInvocation(
+      "pnpm",
+      ["add", "-g", "clarook@1.2.3"],
+      "win32",
+      where(["C:\\tools\\pnpm", "C:\\tools\\pnpm.cmd"]),
+    );
+    expect(shim).toEqual({ file: 'pnpm "add" "-g" "clarook@1.2.3"', args: [], shell: true });
+    const direct = { file: "mise", args: ["use", "-g"], shell: false };
+    expect(
+      commandInvocation("mise", ["use", "-g"], "win32", where(["C:\\tools\\mise.exe"])),
+    ).toEqual(direct);
+    expect(commandInvocation("mise", ["use", "-g"], "linux", where(["mise.cmd"]))).toEqual(direct);
+    expect(() => commandInvocation("pnpm", ["%PATH%"], "win32", where(["pnpm.cmd"]))).toThrow(
+      /not supported on Windows/,
+    );
+  });
 });

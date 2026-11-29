@@ -1,7 +1,7 @@
 // 包:把扩展、技能与提示词模板作为一个单元安装、更新与加载。
 // 声明在用户配置的 packages 里,或项目的 .clarook/packages.json 里;安装目录在 ~/.clarook/packages。
 // 启动时只读已安装内容,不联网、不自动安装。项目声明的加载许可由项目扩展审核管。
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -106,10 +106,42 @@ export function npmInvocation(
   program = "npm",
 ): { file: string; args: string[]; shell: boolean } {
   if (process.platform !== "win32") return { file: program, args: [...args], shell: false };
+  return cmdInvocation(program, args);
+}
+
+function cmdInvocation(program: string, args: readonly string[]) {
   const unsafe = args.find((arg) => /["%]|\\$/.test(arg));
-  if (unsafe !== undefined) throw new Error(`npm argument not supported on Windows: ${unsafe}`);
+  if (unsafe !== undefined) throw new Error(`Command argument not supported on Windows: ${unsafe}`);
   // 经 shell 时把整条命令拼成一个字符串:数组参数加 shell 在新版 Node 上会报弃用警告。
   return { file: [program, ...args.map((arg) => `"${arg}"`)].join(" "), args: [], shell: true };
+}
+
+const whereOnPath = (program: string): string[] =>
+  (spawnSync("where.exe", [program], { encoding: "utf8", timeout: 5000 }).stdout ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+/**
+ * 用户配置的命令的启动参数。Windows 上 pnpm、yarn 这类命令在 PATH 里只有 .cmd 脚本,直接启动会找不到文件;
+ * 解析结果里没有 .exe 而有 .cmd 或 .bat 时经 cmd.exe 启动,其余原样直接执行。
+ */
+export function commandInvocation(
+  program: string,
+  args: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+  where: (program: string) => string[] = whereOnPath,
+): { file: string; args: string[]; shell: boolean } {
+  const direct = { file: program, args: [...args], shell: false };
+  if (platform !== "win32" || /\.(exe|com)$/i.test(program)) return direct;
+  const script = /\.(cmd|bat)$/i;
+  if (script.test(program)) return cmdInvocation(program, args);
+  if (/[\\/]/.test(program)) return direct;
+  const found = where(program);
+  return !found.some((path) => /\.(exe|com)$/i.test(path)) &&
+    found.some((path) => script.test(path))
+    ? cmdInvocation(program, args)
+    : direct;
 }
 
 const run = (command: string, args: readonly string[], cwd: string): string => {

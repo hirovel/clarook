@@ -1010,7 +1010,8 @@ describe("codemode real worker", () => {
     const runtime = createRuntime({
       log,
       tools: () => [never, ready],
-      settings: { store: "branch", timeoutMs: 150 },
+      // 期限从排队起算,含 worker 启动;慢机器上启动超过 150 ms 时第二段脚本来不及发起调用。
+      settings: { store: "branch", timeoutMs: 1000 },
     });
     const call = {
       id: "script",

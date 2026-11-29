@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { loadConfig } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
-import { npmInvocation, updateDeclaredPackages } from "./packages.js";
+import { commandInvocation, npmInvocation, updateDeclaredPackages } from "./packages.js";
 import { refreshRegistry } from "./registry.js";
 import { selfUpdate } from "./update-check.js";
 
@@ -57,11 +57,11 @@ try {
     const result = await selfUpdate({
       force: flags.has("--force"),
       ...(command && { command }),
-      // 用户配置的 argv 原样直接执行,不经 shell;内置的 npm 命令按 npmInvocation 处理 Windows 的 .cmd。
+      // 用户配置的 argv 不经 shell,只有 Windows 上解析为 .cmd 脚本的命令例外;内置的 npm 命令同理。
       // 输出原样给用户看。
       run: (program, args) => {
         const invocation = command
-          ? { file: program, args, shell: false }
+          ? commandInvocation(program, args)
           : npmInvocation(args, program);
         return spawnSync(invocation.file, invocation.args, {
           stdio: "inherit",
