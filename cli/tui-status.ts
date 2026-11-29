@@ -1,8 +1,9 @@
 // 运行界面的固定状态与输入提示。只投影已有事件与状态,不改变 Agent 的执行策略。
 
-import { contextSize } from "../src/context.js";
+import { type ContextSize, contextSize } from "../src/context.js";
 import { fmtCostApprox } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
+import type { ToolDef } from "../src/provider.js";
 import { DEFAULT_STATUS_WIDGETS, type StatusStyle, type StatusWidget } from "../src/status-bar.js";
 import { isActiveTask } from "../src/subagent.js";
 import { shortcutLines } from "./cards.js";
@@ -53,6 +54,21 @@ export class RuntimeStatus implements Component {
   /** 状态行是否有连续动效;由界面按 animation 设置打开。 */
   sweeping = false;
   private shown: { label: string; at: number; kept: number } | undefined;
+  /**
+   * 每帧都要上下文估算,它随事件数线性增长。只依赖事件与模型可见工具声明:
+   * 事件数组冻结、追加即换新引用;声明每次读取都是新数组,所以按序列化内容比较。
+   */
+  private sized: { events: readonly AgentEvent[]; tools: string; size: ContextSize } | undefined;
+
+  private contextSize(events: readonly AgentEvent[], tools: readonly ToolDef[]): ContextSize {
+    // 与 contextSize 内部读取的字段一致;内容相同则估算相同。
+    const key = JSON.stringify(
+      tools.map(({ name, description, parameters }) => ({ name, description, parameters })),
+    );
+    if (this.sized?.events !== events || this.sized.tools !== key)
+      this.sized = { events, tools: key, size: contextSize(events, tools) };
+    return this.sized.size;
+  }
 
   private moving(busy: boolean, startedAt: number | undefined): boolean {
     return busy && this.sweeping && startedAt !== undefined;
@@ -241,7 +257,7 @@ export class RuntimeStatus implements Component {
       inner,
     );
     const total = ctx.usage.totals();
-    const size = contextSize(ctx.log.events, ctx.agent.declaredTools);
+    const size = this.contextSize(ctx.log.events, ctx.agent.declaredTools);
     const used = size.tokens;
     const actual = currentDispatch(ctx);
     const window = displayContextWindow(ctx);

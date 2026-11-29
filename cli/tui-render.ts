@@ -7,7 +7,7 @@ import { type AgentEvent, isConversationRequest } from "../src/events.js";
 import { history } from "../src/history.js";
 import { type ImageInput, imageSummary } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
-import { compactionState, composeContext, requestMessages } from "../src/messages.js";
+import { compactionState, composeContext, type Message, requestMessages } from "../src/messages.js";
 import type { GenerationUpdate } from "../src/provider.js";
 import { classifyError, type ErrorKind, errorMessage, hintFor } from "../src/providers/errors.js";
 import {
@@ -56,6 +56,7 @@ import {
   type ChildMode,
   guide,
   PULSE_STEPS,
+  type RequestState,
   type ResultRecord,
   type TuiContext,
 } from "./tui-context.js";
@@ -740,8 +741,15 @@ function renderAssistant(
   v.lastUsage = e.usage;
   if (e.usage) {
     // 缓存命中明显低于预计才说一句;正常命中不出声。
-    const note = cacheNote(e.usage, req.predictedAt.get(req.lastTurnIndex));
-    if (note) transcript.addChild(new Block(note));
+    const usage = e.usage;
+    const deferred = req.predictedAt.has(req.lastTurnIndex)
+      ? undefined
+      : predictions.get(req)?.get(req.lastTurnIndex);
+    if (deferred) transcript.addChild(new Block(() => cacheNote(usage, deferred()) ?? ""));
+    else {
+      const note = cacheNote(usage, req.predictedAt.get(req.lastTurnIndex));
+      if (note) transcript.addChild(new Block(note));
+    }
   }
   for (const tc of e.toolCalls) {
     transcript.addChild(new Block(callLine(tc.name, formatArgs(tc.args, { cwd }))));
@@ -927,57 +935,124 @@ function renderRequest(
   if (!ctx.view.afterUser) transcript.addChild(new Spacer(1));
   ctx.view.afterUser = false;
   transcript.addChild(step.summary);
-  const comp = composeContext(log.events, req.lastIndex);
-  // 普通请求的正文与来源来自同一次投影,不为两列各重建整段历史。
-  const messages = e.body ? requestMessages(log.events, req.lastIndex) : comp.messages;
-  // 仅去签名 opaque 的实际输入仍与标准投影逐条同形,可沿用来源。
-  const aligned = !e.body || sameReplayShape(messages, comp.messages);
-  const provenance = aligned ? comp.provenance : undefined;
-  const originalOpaque = provenance?.map(({ event }) => {
-    const source = log.events[event];
-    return source?.type === "assistant/message" ? source.opaque : undefined;
+  // 投影与说明只读这次请求时的事件快照和当时的模型信息;推迟计算也得到同一结果。
+  const events = log.events;
+  const n = req.count;
+  const previousIndex = req.lastTurnIndex;
+  const previous = sentBefore(req);
+  const limitSource = ctx.model.info.capabilitySource;
+  const contextWindow = e.contextWindow ?? ctx.model.contextWindow;
+  const input = once(() => {
+    const comp = composeContext(events, index);
+    // 普通请求的正文与来源来自同一次投影,不为两列各重建整段历史。
+    const messages = e.body ? requestMessages(events, index) : comp.messages;
+    return { comp, messages };
   });
-  const previousNative = req.lastSent
-    ? compactionState(log.events, req.lastTurnIndex).native
-    : undefined;
-  const note = changeNote({
-    n: req.count,
-    request: e,
-    messages,
-    ...(req.lastSent && { previous: req.lastSent }),
-    ...(req.lastSent && {
-      comparison: compareInputs(
-        requestSnapshot(log.events, req.lastTurnIndex, {
-          origin: "history-projection",
-          messages: req.lastSent,
-          ...(previousNative && { native: previousNative }),
-        }),
-        requestSnapshot(log.events, index, {
-          origin: "history-projection",
-          messages,
-          ...(comp.native && (isConversationRequest(e) || e.operation === "compact")
-            ? { native: comp.native }
-            : {}),
-        }),
-      ),
-    }),
-    ...(provenance && { provenance }),
-    ...(actualProvider.fields?.protocol.startsWith("anthropic") && {
-      droppedThinking: thinkingReplayCounts(messages, e.model, originalOpaque).dropped,
-    }),
-    ...(ctx.model.info.capabilitySource && { limitSource: ctx.model.info.capabilitySource }),
-    contextWindow: e.contextWindow ?? ctx.model.contextWindow,
+  const note = once(() => {
+    const { comp, messages } = input();
+    const lastSent = previous();
+    // 仅去签名 opaque 的实际输入仍与标准投影逐条同形,可沿用来源。
+    const aligned = !e.body || sameReplayShape(messages, comp.messages);
+    const provenance = aligned ? comp.provenance : undefined;
+    const originalOpaque = provenance?.map(({ event }) => {
+      const source = events[event];
+      return source?.type === "assistant/message" ? source.opaque : undefined;
+    });
+    const previousNative = lastSent ? compactionState(events, previousIndex).native : undefined;
+    return changeNote({
+      n,
+      request: e,
+      messages,
+      ...(lastSent && { previous: lastSent }),
+      ...(lastSent && {
+        comparison: compareInputs(
+          requestSnapshot(events, previousIndex, {
+            origin: "history-projection",
+            messages: lastSent,
+            ...(previousNative && { native: previousNative }),
+          }),
+          requestSnapshot(events, index, {
+            origin: "history-projection",
+            messages,
+            ...(comp.native && (isConversationRequest(e) || e.operation === "compact")
+              ? { native: comp.native }
+              : {}),
+          }),
+        ),
+      }),
+      ...(provenance && { provenance }),
+      ...(actualProvider.fields?.protocol.startsWith("anthropic") && {
+        droppedThinking: thinkingReplayCounts(messages, e.model, originalOpaque).dropped,
+      }),
+      ...(limitSource && { limitSource }),
+      contextWindow,
+    });
   });
-  if (note) transcript.addChild(new Block(note));
-  req.predictedAt.set(
-    req.lastIndex,
-    predictedCache(req.lastSent, messages, unchangedTextPrefix(req.lastSent, messages)),
-  );
-  if (e.reason === "compaction") req.lastCompactionIndex = req.lastIndex;
-  else if (isConversationRequest(e)) {
-    req.lastTurnIndex = req.lastIndex;
-    req.lastSent = messages;
+  const predicted = once(() => {
+    const { messages } = input();
+    const lastSent = previous();
+    return predictedCache(lastSent, messages, unchangedTextPrefix(lastSent, messages));
+  });
+  const conversation = isConversationRequest(e);
+  if (e.reason === "compaction") req.lastCompactionIndex = index;
+  else if (conversation) req.lastTurnIndex = index;
+  if (laterTurn(events, index)) {
+    // 回放的旧步:之后还有正常请求,说明只在这一步展开时才算;后一步的比较基线也按需投影。
+    transcript.addChild(new Block(() => note() ?? ""));
+    deferredPredictions(req).set(index, predicted);
+    if (conversation) pendingSent.set(req, () => input().messages);
+    return;
   }
+  const text = note();
+  if (text) transcript.addChild(new Block(text));
+  req.predictedAt.set(index, predicted());
+  if (conversation) {
+    req.lastSent = input().messages;
+    pendingSent.delete(req);
+  }
+}
+
+/** 回放中尚未投影的最近正常步;最后一个正常步总是立即投影并写回 lastSent。 */
+const pendingSent = new WeakMap<RequestState, () => Message[]>();
+/** 回放中尚未计算的预计相同前缀,回复的缓存说明展开时再取。 */
+const predictions = new WeakMap<RequestState, Map<number, () => number>>();
+
+function deferredPredictions(req: RequestState): Map<number, () => number> {
+  const known = predictions.get(req);
+  if (known) return known;
+  const map = new Map<number, () => number>();
+  predictions.set(req, map);
+  return map;
+}
+
+/** 比较基线在发出这次请求时固定;待投影的基线由它自己的快照算出。 */
+function sentBefore(req: RequestState): () => Message[] | undefined {
+  const pending = pendingSent.get(req);
+  if (pending) return pending;
+  const sent = req.lastSent;
+  return () => sent;
+}
+
+/** 之后是否还有正常请求。只扫到下一个,整段回放合计线性。 */
+function laterTurn(events: readonly AgentEvent[], index: number): boolean {
+  for (let i = index + 1; i < events.length; i++) {
+    const next = events[i];
+    if (next?.type === "request" && isConversationRequest(next)) return true;
+  }
+  return false;
+}
+
+/** 只算一次;算完放开计算闭包,已展开的旧步不再拖住它的投影输入。 */
+function once<T>(compute: () => T): () => T {
+  let pending: (() => T) | undefined = compute;
+  let value: T;
+  return () => {
+    if (pending) {
+      value = pending();
+      pending = undefined;
+    }
+    return value as T;
+  };
 }
 
 function renderRequestError(

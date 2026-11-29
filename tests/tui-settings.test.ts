@@ -643,7 +643,24 @@ describe("Agent setup", () => {
   });
 
   it("工具显示 Enabled/Disabled,开关改变下一轮实际发送的工具,并保留未知工具配置", async () => {
-    const { app, menu, requests } = boot({ disabledTools: ["missing-mcp-tool"] });
+    const tools: Tool[] = [echo, planTool];
+    const { app, menu, requests, doc } = boot({ disabledTools: ["missing-mcp-tool"], tools });
+    // 宿主目录变化不一定伴随新事件:状态栏的估算不能停在旧目录上。
+    const estimate = () => doc().match(/Text \+ tools ~(\S+)/)?.[1];
+    const before = estimate();
+    tools.push(
+      defineTool({
+        name: "wide",
+        description: "Wide description. ".repeat(300),
+        parameters: Type.Object({}),
+        async execute() {
+          return textResult("");
+        },
+      }),
+    );
+    expect(estimate()).not.toBe(before);
+    tools.pop();
+    expect(estimate()).toBe(before);
     await app.command("/settings tools.disable");
     app.dialogInput(ENTER);
     expect(menu()).toMatch(/echo\s+Enabled/);
