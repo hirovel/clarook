@@ -14,6 +14,7 @@ import { loadConfig } from "../src/config.js";
 import { contextBreakdown, estimateTokens, toolDefinitionTokens } from "../src/context.js";
 import { fmtCost } from "../src/cost.js";
 import { now } from "../src/events.js";
+import type { ImageInput } from "../src/images.js";
 import { EFFORT_LEVELS, parseEffort } from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { unresolvedCalls } from "../src/recovery.js";
@@ -32,9 +33,10 @@ import {
 import { setupGuide } from "../src/setup.js";
 import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
 import { contentText } from "../src/tool-result.js";
-import { expandFileRefs } from "./attachments.js";
+import { expandFileRefs, fileRefs } from "./attachments.js";
 import { sessionsDir } from "./bootstrap.js";
 import { firstLine, thesisLines } from "./cards.js";
+import { imageFromPath } from "./clipboard-input.js";
 import { commandCatalogue, commandParts, expandEntry } from "./command-catalogue.js";
 import { commandUI, extensionView } from "./extension-ui.js";
 import { commandContext, resolveExtensionOptions } from "./extensions.js";
@@ -122,6 +124,24 @@ function inputBlocked(ctx: TuiContext): boolean {
   return false;
 }
 
+/** 其他工具里常用、这里没有的命令名:只提示对应做法,不执行,不是别名。 */
+const elsewhere = (cmd: string): string | undefined =>
+  (
+    ({
+      clear: "/session new starts a fresh session",
+      new: "/session new",
+      resume: "/session resume",
+      fork: "/session tree, then pick the point to continue from",
+      rewind: `${keyLabel("app.context")} rewinds the context; file changes are not undone`,
+      undo: `${keyLabel("app.context")} rewinds the context; file changes are not undone`,
+      cost: "/inspect usage",
+      status: "/inspect usage",
+      context: `${keyLabel("app.context")} opens the context workbench`,
+      config: "/settings",
+      exit: "/quit",
+    }) as Record<string, string>
+  )[cmd];
+
 /** 只有原始输入能选择用户 shell;展开后的正文直接进入消息提交。 */
 export async function submit(
   ctx: TuiContext,
@@ -159,6 +179,14 @@ async function submitMessage(
   const draft = ctx.editor.getExpandedText();
   const fromEditor = draft.trim() === source.trim();
   const images = fromEditor ? ctx.draftImages.map((image) => ({ ...image })) : [];
+  // @引用指向图片文件时作为图片附上,与粘贴图片路径同一条读取路径;读不了的留给下面按文件报告。
+  const refImages = new Map<string, ImageInput>();
+  for (const ref of fileRefs(source)) {
+    const path = resolve(ctx.cwd, ref);
+    if (refImages.has(path)) continue;
+    const image = await imageFromPath(ref, ctx.cwd).catch(() => undefined);
+    if (image) refImages.set(path, image);
+  }
   const inputId = ctx.deps.inputs?.draftId;
   // 非空编辑沿用原draftId;晚A只有仍匹配快照时才可消费该身份,避免吞掉保存的B。
   const sameDraft = () =>
@@ -177,15 +205,24 @@ async function submitMessage(
     const admission = await ctx.work.submit(text, {
       source: "interactive",
       ...opts,
-      images,
+      images: [...images, ...refImages.values()],
       inputId: () => (sameDraft() ? inputId : undefined),
       prepare: (body, transformed) => {
-        const expanded = expandFileRefs(source, ctx.cwd, transformed ? body : (expand?.() ?? body));
+        const expanded = expandFileRefs(
+          source,
+          ctx.cwd,
+          transformed ? body : (expand?.() ?? body),
+          new Set(refImages.keys()),
+        );
         for (const a of expanded.attachments) {
           ctx.note(
             a.skipped
               ? c.danger(`· @${a.ref}: ${a.skipped}`)
-              : c.subtle(`· attached @${a.ref} (${a.bytes} bytes)`),
+              : c.subtle(
+                  a.image
+                    ? `· attached @${a.ref} as an image`
+                    : `· attached @${a.ref} (${a.bytes} bytes)`,
+                ),
           );
         }
         return expanded.text;
@@ -2385,7 +2422,11 @@ async function dispatch(
     default:
       ctx.note(
         c.danger(`unknown command /${cmd}`) +
-          c.subtle(`  /help lists the commands · ${keyLabel("app.palette")} searches everything`),
+          c.subtle(
+            elsewhere(cmd)
+              ? `  here: ${elsewhere(cmd)}`
+              : `  /help lists the commands · ${keyLabel("app.palette")} searches everything`,
+          ),
       );
   }
 }

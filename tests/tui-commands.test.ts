@@ -1642,6 +1642,20 @@ describe("提交", () => {
         if (user?.type !== "user/message") throw new Error("Missing user message");
         expect(user.text).toContain(`<file name="report notes.txt">\n${content}\n</file>`);
         expect(sent?.find((message) => message.role === "user")?.content).toBe(user.text);
+        // 图片文件按图片附上,不当二进制跳过,正文里不放内容。
+        const png = Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+          "base64",
+        );
+        writeFileSync(join(tmp, "shot.png"), png);
+        await app.submit("what is in @shot.png");
+        expect(doc(app)).toContain("attached @shot.png as an image");
+        const withImage = log.events.filter((e) => e.type === "user/message").at(-1);
+        if (withImage?.type !== "user/message") throw new Error("Missing user message");
+        expect(withImage.text).toBe("what is in @shot.png");
+        expect(withImage.images).toEqual([
+          { mimeType: "image/png", data: png.toString("base64"), name: "shot.png" },
+        ]);
       } finally {
         app.stop();
       }

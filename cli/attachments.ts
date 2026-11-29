@@ -5,22 +5,42 @@ import { resolve } from "node:path";
 
 export const ATTACH_MAX_BYTES = 50 * 1024;
 
-export type Attachment = { ref: string; path: string; bytes: number; skipped?: string };
+export type Attachment = {
+  ref: string;
+  path: string;
+  bytes: number;
+  skipped?: string;
+  /** 调用方已把这个文件作为图片附上;正文里不再放内容。 */
+  image?: true;
+};
 
-/** 只读取 source 中的 @引用,把附件加到 message 后;生成正文不参与引用解释。 */
+// 引号明确界定含空格的路径,不从后续自然语言猜测文件名。
+const FILE_REF = /(^|\s)@(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s@"'`<>]+))/g;
+
+/** source 里的 @引用,按出现顺序。 */
+export function fileRefs(source: string): string[] {
+  return [...source.matchAll(FILE_REF)].map((m) => (m[2] ?? m[3] ?? m[4]) as string);
+}
+
+/**
+ * 只读取 source 中的 @引用,把附件加到 message 后;生成正文不参与引用解释。
+ * images 是调用方已作为图片附上的绝对路径,这些引用只登记,不读成文本。
+ */
 export function expandFileRefs(
   source: string,
   cwd = process.cwd(),
   message = source,
+  images?: ReadonlySet<string>,
 ): { text: string; attachments: Attachment[] } {
   const attachments: Attachment[] = [];
   const blocks: string[] = [];
-  // 引号明确界定含空格的路径,不从后续自然语言猜测文件名。
-  const re = /(^|\s)@(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s@"'`<>]+))/g;
-  for (const m of source.matchAll(re)) {
-    const ref = (m[2] ?? m[3] ?? m[4]) as string;
+  for (const ref of fileRefs(source)) {
     const path = resolve(cwd, ref);
     if (attachments.some((a) => a.path === path && !a.skipped)) continue;
+    if (images?.has(path)) {
+      attachments.push({ ref, path, bytes: 0, image: true });
+      continue;
+    }
     let size: number | undefined;
     try {
       const stat = statSync(path);
