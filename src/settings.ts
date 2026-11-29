@@ -720,7 +720,7 @@ export const SETTINGS: readonly SettingDef[] = [
       { label: "all", note: "never ask" },
       { label: "ask", note: "ask before every tool call" },
       { label: "policy", note: "rules decide" },
-      { label: "readonly", note: "read-only tools run; every other call is denied" },
+      { label: "readonly", note: "read-only tools and commands run; every other call is denied" },
     ],
     note: "approval at start · /set changes this session",
     builtin: "all",

@@ -125,7 +125,7 @@ export type CommonArgs = {
   subagentCompletion?: "continue" | "notify";
   json: boolean;
   help: boolean;
-  /** 审批槽:all(缺省)= 不问;policy = 按规则裁决,ask 的才问人;ask = 每个调用都问;readonly = 只读工具放行,其余拒绝。 */
+  /** 审批槽:all(缺省)= 不问;policy = 按规则裁决,ask 的才问人;ask = 每个调用都问;readonly = 只读工具与只读命令放行,其余拒绝。 */
   approve: ApproveMode;
   /** 工具描述风格槽:命令行 > 预设 > 配置 > guided。 */
   toolPrompts?: ToolPromptStyle;
@@ -714,7 +714,7 @@ Options
     )}|./strategy.mjs   default ${DEFAULT_COMPACTION_SETTINGS.compaction}; summary uses separate history and active-turn checkpoints
   --resume <file or unique filename prefix> | --continue   resume and append to the same file
   --system-prompt <file> | --append-system-prompt <file>
-  --approve all|policy|ask|readonly  all (default) = never ask; policy = allow/deny rules from config, ask when no rule matches; ask = every call; readonly = read-only tools run, every other call is denied
+  --approve all|policy|ask|readonly  all (default) = never ask; policy = allow/deny rules from config, ask when no rule matches; ask = every call; readonly = read-only tools and read-only bash commands run, every other call is denied
   --lifecycle-error-policy continue|stop  explicit session check failures (default continue); veto always stops
   --input-error-policy stop|continue  extension input failures (default stop); cancellation always stops
   --tool-prompts brief|explain|rules   tool description level (default explain); edit single descriptions with /set toolprompts edit <tool>

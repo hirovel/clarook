@@ -137,6 +137,7 @@ const elsewhere = (cmd: string): string | undefined =>
       rewind: `${keyLabel("app.context")} rewinds the context; /files restores files`,
       undo: `/files restores files changed by write and edit; ${keyLabel("app.context")} rewinds the context`,
       cost: "/inspect usage",
+      usage: "/inspect usage",
       status: "/inspect usage",
       context: `${keyLabel("app.context")} opens the context workbench`,
       config: "/settings",
@@ -806,7 +807,10 @@ function slotValues(ctx: TuiContext, slot: SlotName): { label: string; note?: st
         { label: "all", note: "never ask; run every tool call" },
         { label: "ask", note: "ask before every tool call" },
         { label: "policy", note: "rules decide; ask only where the rules say so" },
-        { label: "readonly", note: "read-only tools run; every other call is denied, never asked" },
+        {
+          label: "readonly",
+          note: "read-only tools and commands run; every other call is denied, never asked",
+        },
       ];
     case "compaction":
       return settingDef("compaction")?.values?.map((choice) => ({ ...choice })) ?? [];

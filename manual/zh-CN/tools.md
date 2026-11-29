@@ -9,9 +9,9 @@ Clarook 默认不询问，直接执行每个工具调用（`approve` 为 `all`�
 - `all`（默认）：执行每个调用，不询问。
 - `ask`：每个调用之前都询问。
 - `policy`：按规则裁决，规则要求时才询问。内置规则放行 `read`、`grep`、`glob`、`skill`、`tool_search`、`task`、`remember`，其余工具询问，工作目录之外的路径也询问。
-- `readonly`：只读工具（`read`、`grep`、`glob`、`skill`、`tool_search`）照常执行；其余调用，包括 `bash`、`edit`、`write`、`fetch`、`task`、`remember` 和 MCP 工具，不询问直接拒绝，并告诉模型改为描述修改。适合先让 Clarook 调查并给出方案，再动手修改。拒绝规则仍然生效；工作目录之外的路径一律拒绝，除非 `outsideCwd` 为 `allow`。
+- `readonly`：只读工具（`read`、`grep`、`glob`、`skill`、`tool_search`）与只读 `bash` 命令（见下文）照常执行；其余调用，包括其他 `bash` 命令、`edit`、`write`、`fetch`、`task`、`remember` 和 MCP 工具，不询问直接拒绝，并告诉模型改为描述修改。适合先让 Clarook 调查并给出方案，再动手修改。拒绝规则仍然生效；工作目录之外的路径一律拒绝，除非 `outsideCwd` 为 `allow`。
 
-`policy` 下每个调用按这个顺序检查：拒绝规则，工作目录之外的路径，放行规则。没有规则命中时询问，除非规则把 `default` 设为 `allow`。规则写成工具名或 `工具:模式`。`bash` 的模式匹配整条命令（`bash:git *`），`fetch` 匹配网址，路径类工具匹配解析后的路径（`edit:src/**`）。`*` 匹配任意文字，包括空格和 `/`；`?` 匹配一个字符。MCP 工具按 `mcp:<服务器>:<工具>` 匹配。
+`policy` 下每个调用按这个顺序检查：拒绝规则，工作目录之外的路径，只读 `bash` 命令，放行规则。没有规则命中时询问，除非规则把 `default` 设为 `allow`。规则写成工具名或 `工具:模式`。`bash` 的模式匹配整条命令（`bash:git *`），`fetch` 匹配网址，路径类工具匹配解析后的路径（`edit:src/**`）。`*` 匹配任意文字，包括空格和 `/`；`?` 匹配一个字符。MCP 工具按 `mcp:<服务器>:<工具>` 匹配。
 
 会话中用 `/set approve allow <规则>`、`/set approve deny <规则>`、`/set approve forget <规则>` 修改规则，用 `/set approve outside ask|allow|deny` 设定工作目录之外怎么处理。添加规则或修改目录外设定会把会话切到 `policy`。要一开始就用自己的规则，把规则写进配置的 `approval`，例如 `{ "default": "ask", "allow": ["read", "bash:git *"], "deny": ["bash:rm *"], "outsideCwd": "ask" }`，并以 `policy` 启动。以其他模式启动的会话中途切到 `policy`，用的是内置规则。
 
@@ -19,11 +19,25 @@ Clarook 默认不询问，直接执行每个工具调用（`approve` 为 `all`�
 
 “Always allow `git status *` in this project”把前缀规则存进用户配置（`~/.clarook/config.json` 的 `projectApproval`，按会话目录的真实路径记），不写进仓库里的任何文件，克隆来的项目不能给自己授权。保存的规则在同一目录的后续会话里生效，包括 `--approve policy` 的一次性与 RPC 运行；`--approve readonly` 下从不生效。与会话规则一样，命令含 `;`、`&`、`|`、`<`、`>`、反引号、`$(` 或换行时不匹配；拒绝规则与工作目录之外的检查仍在它前面。`/set approve` 在 "this project (saved)" 下列出；`/set approve forget bash:git status *` 从会话和配置里同时删掉。配置写不进去时，规则只在本会话生效，并有一行提示。
 
-审批提示只对普通命令给出命令前缀。shell、解释器、包装器，以及参数能执行或写任意东西的命令（`find`、`sed`、`env`、`sudo`、`xargs`、`npx`、`make`、`curl`、`rm` 等）不给前缀；`npm exec`、`docker run`、`gh api`、`git config`、`git push` 这类子命令也不给。`npm run` 记到脚本名：`npm run build *`。记住的前缀不放行带 `$`、括号、`;`、`|`、`&`、重定向或换行的命令，也不放行带写文件或执行程序选项的命令（`--output`、`--exec`、`--ext-diff`、`--pre`、`git -c`）。旧版本保存、新版本不再提供的项目前缀会被忽略，并在 `/set approve` 里列出，用 `/set approve forget <规则>` 删除。路径按解析符号链接后的真实位置判断：项目里指向别处的链接算在工作目录之外。只读模式下 `/set approve allow|deny|outside` 只改规则，不离开只读模式；deny 规则与 `outside` 立即生效，allow 规则在 `/set approve policy` 之后生效。记住的前缀只是省去询问，不是边界：仓库自己的 git 配置或包脚本仍然可以在被放行的 `git`、`npm` 命令下运行代码。
+审批提示只对普通命令给出命令前缀。shell、解释器、包装器，以及参数能执行或写任意东西的命令（`find`、`sed`、`env`、`sudo`、`xargs`、`npx`、`make`、`curl`、`rm` 等）不给前缀；`npm exec`、`docker run`、`gh api`、`git config`、`git push` 这类子命令也不给。`npm run` 记到脚本名：`npm run build *`。记住的前缀不放行带 `$`、括号、`;`、`|`、`&`、重定向或换行的命令，也不放行带写文件或执行程序选项的命令（`--output`、`--exec`、`--ext-diff`、`--pre`、`git -c`）。参数落在工作目录之外时也不放行（记住 `cat *` 后，`cat /etc/passwd` 仍询问）；路径要等 shell 展开后才知道的命令同样不放行（花括号、词首的 `~` 或反斜杠）。引号外的 `*`、`?`、`[` 照旧接受，展开出的路径不检查。旧版本保存、新版本不再提供的项目前缀会被忽略，并在 `/set approve` 里列出，用 `/set approve forget <规则>` 删除。路径按 shell 的方式解析符号链接后判断：`link/..` 是链接目标的上一级，项目里指向别处的链接算在工作目录之外。只读模式下 `/set approve allow|deny|outside` 只改规则，不离开只读模式；deny 规则与 `outside` 立即生效，allow 规则在 `/set approve policy` 之后生效。记住的前缀只是省去询问，不是边界：仓库自己的 git 配置或包脚本仍然可以在被放行的 `git`、`npm` 命令下运行代码。
 
 在 `policy` 下，“Allow this tool for this session”不覆盖工作目录之外的路径：那里按路径逐次询问。
 
 审批决定哪些调用可以执行，不限制一条正在运行的命令能碰到什么。`bash` 命令以你的用户权限运行，Clarook 没有内置沙箱。需要隔离时，把整个程序放进容器或虚拟机：只挂载项目目录，并把 `CLAROOK_HOME` 指到容器内保存配置与登录信息的目录，这样它看不到你真实的主目录和其他凭据。
+
+### 只读 bash 命令
+
+`policy` 与 `readonly` 下，只在工作目录内读取的 `bash` 命令不询问直接执行，理由为 "read-only command"。`ask` 仍然每个调用都询问，`all` 不变。拒绝规则在最前：`deny` 里的 `bash:*head*` 照样拦下 `grep x src | head`。没有开关；要让其中某个命令询问，加一条拒绝规则。
+
+满足下面全部条件的命令算只读：
+
+- 只由裸词、单引号串和不含 `$`、反引号的双引号串组成（反斜杠可以出现，只要不在这两者之前），用 `|`、`&&`、`||` 或 `;` 连接。唯一接受的重定向是 `2>/dev/null`。引号外出现其他记号，例如 `<`、`>`、`&`、`$`、反引号、括号、花括号、`*`、`?`、`[`、词首的 `~` 或 `#`、换行或 `NAME=value` 前缀，都询问。唯一的例外是以 `--include=`、`--exclude=`、`--exclude-dir=` 或 `--glob=` 开头的词里的 `*` 和 `?`，例如 `grep -rn x --include=*.ts src`：它只能展开成同一个选项。第二个例外是路径最后一段里的通配，例如 `wc -l src/*.ts`：所在目录在工作目录之内，且目录里没有符号链接、没有以 `-` 开头的名字时接受。最后一段以 `.` 开头的通配、交给 `uniq` 或 `diff` 的通配、`--` 之后选项形状的词仍然询问。
+- 每一段的首词是 `cat`、`head`、`tail`、`wc`、`grep`、`rg`、`ls`、`pwd`、`echo`、`stat`、`nl`、`cut`、`tr`、`sort`、`uniq`、`diff`、`file`、`which`、`find`、`sed` 之一，并且写成裸名（`./grep`、`/tmp/grep` 询问）。
+- `sed` 只接受 `sed -n 5p [文件]` 或 `sed -n 1,50p [文件]`。`find` 带 `-exec`、`-execdir`、`-ok`、`-okdir`、`-delete`、`-fls`、`-fprint`、`-fprint0`、`-fprintf`、`-files0-from`、`-L` 或 `-follow` 时询问。`rg` 带 `--pre`、`--hostname-bin`、`-z`/`--search-zip` 或 `-L`/`--follow` 时询问。`grep` 带 `-R` 时询问；`grep` 与 `rg` 的 `-f` 合并在别的选项后面（`grep -nf list`）时询问。环境里设了 `RIPGREP_CONFIG_PATH` 时 `rg` 一律询问，因为那个文件能加上 `--pre`。`ls` 带 `-L`、`-H` 或 `--dereference` 时询问。`tail` 带 `-f`、`-F`、`--follow` 或 `--retry` 时询问，它们会一直等新内容，直到工具超时。`sort` 带 `-o`、`-T`、`--output`、`--compress-program` 或 `--temporary-directory` 时询问。`diff` 带 `-r` 或以目录为操作数时询问，因为比较目录会打开目录里的文件。`file` 带 `-m`、`-f` 或 `-C` 时询问。`uniq` 有第二个文件名（`--` 之后的也算）时询问，因为它会写这个文件。合并写的短选项同样算数（`rg -zn`、`grep -nR`），缩写的长选项也算（`sort --out=x`）。写文件或执行程序的选项（`--output`、`--exec`、`--pre`）对所有命令都询问。
+- 每个参数，包括 `--name=value` 的值、粘在短选项后的值和 `--` 之后的每个词，跟随符号链接解析后都在工作目录之内。`/etc` 这样的搜索模式也按路径检查，会询问。
+- `PATH` 的每一项都是绝对路径，跟随符号链接后落在工作目录之外。有相对或空的条目（例如 `./node_modules/.bin`），或落在项目里的条目（例如 `npm run` 加上的 `<项目>/node_modules/.bin`）时，可能执行仓库里的同名程序，所有命令都不算只读。
+
+`git` 不在表里，因为仓库自己的配置能让 `git log` 也运行程序。`awk`、`less`、`xargs`、`tee`、shell 和解释器不在表里，因为它们的参数能执行命令或写文件。`grep -R`、`rg -L`、`find -L`、`ls -L`、`diff -r` 跟随符号链接，可能读到工作目录之外。这张表只是省去询问，不是安全边界：它看命令文字，不看程序实际做什么。它只用于 `bash`，不用于 `powershell`。
 
 ## 工具调用细节
 

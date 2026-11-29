@@ -5,8 +5,13 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ## [Unreleased]
 
+### Added
+
+- Read-only bash commands run without asking under `--approve policy` and `--approve readonly`: pipelines of `cat`, `head`, `tail`, `wc`, `grep`, `rg`, `ls`, `pwd`, `echo`, `stat`, `nl`, `cut`, `tr`, `sort`, `uniq`, `diff`, `file`, `which`, `find` and `sed -n <range>p`, joined by `|`, `&&`, `||` or `;`, with arguments inside the working directory. Options that write, run programs or follow links (`sort -o`, `find -exec`, `rg --pre`, `grep -R`) ask, and so do `git`, `awk`, redirections, substitutions and unquoted globs, except `*` and `?` in `--include=`, `--exclude=`, `--exclude-dir=` and `--glob=` values. Deny rules still come first. In readonly mode other bash commands are still denied. A relative or empty `PATH` entry, or one inside the working directory such as `<project>/node_modules/.bin`, turns the list off, and `rg` asks while `RIPGREP_CONFIG_PATH` is set.
+
 ### Security
 
+- A remembered bash command prefix (session or project) no longer approves a command whose arguments resolve outside the working directory, following symbolic links: with `cat *` remembered, `cat /etc/passwd`, `cat link-to-home/.ssh/id_rsa`, `cat link/../secret` and `cat -- -name-of-a-link` ask again. Commands with braces, a leading `~` or backslashes also ask; unquoted globs are accepted as before.
 - A remembered bash command prefix (session or project) no longer approves commands that use `$` expansion, parentheses, or options that write files or run programs (`--output`, `--exec`, `--ext-diff`, `--pre`, `git -c`). In 0.2.0 a command such as `ls ${x:=\$\(cmd\)} ${x@P}` matched a remembered `ls *` rule and ran the hidden command.
 - `grep` and `glob` pass paths after `--`, so a file named `--pre=sh` can no longer make ripgrep run a program.
 - The outside-the-working-directory check follows symbolic links, including links to files that do not exist yet. Read-only and policy modes no longer read through a repository link that points outside the project.

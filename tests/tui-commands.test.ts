@@ -2510,7 +2510,7 @@ describe("槽命令的分支", () => {
     const results = prefix.log.events.filter((e) => e.type === "tool/result").slice(-2);
     expect(results.map((e) => e.type === "tool/result" && e.isError)).toEqual([false, true]);
     expect(contentText(results[1]?.type === "tool/result" ? results[1].content : "")).toContain(
-      "read-only mode: bash is not available",
+      "read-only mode: bash runs only read-only commands",
     );
     expect(ran).toEqual(["git status --short", "git status"]);
     // 只读下加规则不悄悄换成 policy:模式不变,回显说明 allow 规则要切到 policy 才用。

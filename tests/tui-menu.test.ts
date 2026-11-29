@@ -647,6 +647,10 @@ describe("命令选单", () => {
     expect(doc()).toContain(
       "unknown command /approve  /help lists the commands · Ctrl+K searches everything",
     );
+    for (const name of ["usage", "cost"]) {
+      await app.command(`/${name}`);
+      expect(doc()).toContain(`unknown command /${name}  here: /inspect usage`);
+    }
     app.stop();
   });
 

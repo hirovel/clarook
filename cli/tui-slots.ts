@@ -440,7 +440,7 @@ export function presentApproval(ctx: TuiContext, request: ApprovalRequest): Appr
   return { completion, detach: () => detach() };
 }
 
-/** 审批槽的四种形态:all 不问;ask 每个调用都问;policy 按规则裁决,ask 的才问;readonly 只读放行、其余拒绝。 */
+/** 审批槽的四种形态:all 不问;ask 每个调用都问;policy 按规则裁决,ask 的才问;readonly 只读工具与只读命令放行、其余拒绝。 */
 export function approveImpl(ctx: TuiContext): ApprovePolicy {
   const a = ctx.approval;
   if (a.mode === "all") return allowAll;

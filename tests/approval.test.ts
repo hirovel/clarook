@@ -1,18 +1,21 @@
 // 审批策略:规则裁决、cwd 之外、拒绝附理由;日志半行恢复;统一入口。
 import { spawnSync } from "node:child_process";
 import {
+  existsSync,
   ftruncateSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
+import { createBashTool } from "../cli/tools/bash.js";
 import { createReadTool } from "../cli/tools/fs.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { ApprovalPrompt } from "../cli/tui-slots.js";
@@ -43,6 +46,9 @@ const ansi = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
 const plain = (s: string) => s.replace(ansi, "");
 const cwd = "C:/work/repo";
 const call = (name: string, args: unknown) => ({ id: "c", name, args });
+// 只读命令要求 PATH 只含绝对路径;pnpm 会在前面加相对的 ./node_modules/.bin,测试里滤掉。
+const absoluteSearchPath = () =>
+  vi.stubEnv("PATH", (process.env.PATH ?? "").split(delimiter).filter(isAbsolute).join(delimiter));
 
 describe("规则裁决", () => {
   it("缺省:只读放行、其余问人;deny 优先;bash 模式匹配整条命令;路径模式匹配相对路径", () => {
@@ -201,12 +207,20 @@ describe("规则裁决", () => {
     const readonly = readOnlyApprove({ ...DEFAULT_APPROVAL, deny: ["read:.env"] }, cwd);
     expect(await readonly(call("read", { path: "src/a.ts" }))).toBe(true);
     expect(await readonly(call("grep", { pattern: "x" }))).toBe(true);
-    for (const name of ["edit", "bash", "remember", "task"]) {
-      expect(await readonly(call(name, { path: "a.ts", command: "ls" }))).toEqual({
+    for (const name of ["edit", "remember", "task"]) {
+      expect(await readonly(call(name, { path: "a.ts" }))).toEqual({
         allowed: false,
         reason: `read-only mode: ${name} is not available; investigate with read-only tools and describe the change instead`,
       });
     }
+    // 只读管道照常执行,其余命令仍拒。
+    absoluteSearchPath();
+    expect(await readonly(call("bash", { command: "grep -rn x src | head" }))).toBe(true);
+    vi.unstubAllEnvs();
+    expect(await readonly(call("bash", { command: "touch x" }))).toMatchObject({
+      allowed: false,
+      reason: expect.stringContaining("read-only mode: bash runs only read-only commands"),
+    });
     expect(await readonly(call("read", { path: ".env" }))).toEqual({
       allowed: false,
       reason: "read-only mode: deny rule read:.env",
@@ -218,13 +232,22 @@ describe("规则裁决", () => {
     // 符号链接按真实位置判断:仓库里指到外面的文件、目录与断链(写入会顺着它建出目标)都算 cwd 之外。
     const base = testDirectory("clarook-approval-link-");
     const repo = join(base, "repo");
-    mkdirSync(join(repo, "src"), { recursive: true });
+    mkdirSync(join(repo, "src", "a"), { recursive: true });
     writeFileSync(join(base, "secret.txt"), "s3cret");
     symlinkSync(join(base, "secret.txt"), join(repo, "README.txt"));
-    symlinkSync(base, join(repo, "up"), process.platform === "win32" ? "junction" : "dir");
+    const kind = process.platform === "win32" ? "junction" : "dir";
+    symlinkSync(base, join(repo, "up"), kind);
     symlinkSync(join(base, "planted.txt"), join(repo, "dangling.txt"));
+    // read 打开前按字面折叠 `..`:deep/../../secret.txt 打开的是外面的文件,虽然内核解析会回到 cwd 内。
+    symlinkSync(join(repo, "src", "a"), join(repo, "deep"), kind);
     const linked = readOnlyApprove({}, repo);
-    for (const path of ["README.txt", "up/secret.txt", "up/new.txt", "dangling.txt"])
+    for (const path of [
+      "README.txt",
+      "up/secret.txt",
+      "up/new.txt",
+      "dangling.txt",
+      "deep/../../secret.txt",
+    ])
       expect(await linked(call("read", { path })), path).toMatchObject({ allowed: false });
     expect(decide(call("write", { path: "up/new.txt" }), DEFAULT_APPROVAL, repo).verdict).toBe(
       "ask",
@@ -249,7 +272,7 @@ describe("规则裁决", () => {
   it("policyApprove:没有人可问时 ask 按拒绝并说明;拒绝理由进工具结果", async () => {
     const noAsker = policyApprove(DEFAULT_APPROVAL, undefined, cwd);
     expect(await noAsker(call("read", { path: "a" }))).toBe(true);
-    const denied = await noAsker(call("bash", { command: "ls" }));
+    const denied = await noAsker(call("bash", { command: "touch x" }));
     expect(denied).toMatchObject({ allowed: false });
     expect((denied as { reason: string }).reason).toContain("no one to ask");
     // 按项目保存的前缀规则:没人可问时照样放行同前缀;复合命令与 deny 规则不被它放宽。
@@ -273,7 +296,7 @@ describe("规则裁决", () => {
       async complete(): Promise<AssistantTurn> {
         calls++;
         return calls === 1
-          ? { text: "", toolCalls: [call("bash", { command: "ls" })], stopReason: "tool" }
+          ? { text: "", toolCalls: [call("bash", { command: "touch x" })], stopReason: "tool" }
           : { text: "done", toolCalls: [], stopReason: "end" };
       },
     };
@@ -340,6 +363,194 @@ describe("规则裁决", () => {
     );
     expect(rawCalls[1]?.args).toEqual({ path: 123 });
     expect(reads).toBe(2);
+  });
+});
+
+describe("只读命令", () => {
+  // 每行一个等价类:结构不可分析、首词不在表里、写文件或执行程序的选项、路径落在 cwd 之外。
+  const mustAsk = [
+    ...["grep -rn x src | sh", "grep -rn x src | xargs rm", "cat f | bash", "head f; rm -rf x"],
+    ...["grep x src && python -c 'print(1)'", "grep x $(cat list)", "grep x `cat list`"],
+    ...["grep ${x@P} src", "grep x src > out.txt", "grep x src 2>err.txt", "grep x src &"],
+    ...["cat < /etc/shadow", "cat /etc/passwd", "cat ../../.ssh/id_rsa", "head /proc/self/environ"],
+    ...["cat link-in-repo-to-home/.ssh/id_rsa", "grep -r x ~", "grep -R secret .", "rg --pre=sh x"],
+    ...["rg --pre sh x", "rg -z x", "rg --hostname-bin=sh x", "rg -L x", "find . -exec rm {} +"],
+    ...["find . -delete", "find . -fprint out", "find -L . -name x", "find . -name *.ts"],
+    ...["sed -n '1p;w out' f", "sed -n 1,5p -i f", "sed -ni 1p f", "sed -n 1,5w out f", "sed 1d f"],
+    ...["sort -o out f", "sort --compress-program=sh f", "uniq in out", "PATH=. grep x src"],
+    ...["IFS=x grep x src", "./grep x src", "/tmp/grep x src", "git log | head", "less f"],
+    ...["awk '{print}' f", "tee out", "grep -rn 'a|b' src\nrm x"],
+    // 合并的短选项与缩写的长选项:含黑名单字母或是黑名单长选项的前缀就问。
+    ...["rg -zn x", "rg -nL x", "grep -nR x .", "sort -ro out f", "sort --out=x f"],
+    ...["file -C -m magic", "diff -r src src2", "grep -e/etc/passwd src"],
+    ...["wc --files0-from=list", "grep x --include=[ab].ts src"],
+    // 链接先跟随再退一级;`--` 之后与名为 -xy 的链接都是文件名;合并短选项里带文件值的字母。
+    ...["cat link-in-repo-to-home/../outside.txt", "head -- -xy/.ssh/id_rsa", "grep -r x -xy"],
+    ...["grep -nf/etc/passwd src", "rg -nfpatterns src", "cat -n/etc/passwd"],
+    // 比较目录、uniq 的第二个操作数、跟随链接的 ls、一直等新内容的 tail。
+    ...["diff src src", "uniq a -- -b", "ls -RL", "ls -H x", "ls --deref", "tail -f f"],
+    ...["tail -F f", "tail --follow=name f", "tail --retry f"],
+    // 路径通配:目录里有链接或以 - 开头的名字、通配不在最后一段、目录在外,都询问。
+    ...["cat *", "cat -*", "cat */id_rsa", "cat link-in-repo-to-home/.ssh/*"],
+    // 通配展开成的参数个数与类型事先不知道:.* 在旧 bash 里含 ..;uniq 的第二个操作数是输出文件;
+    // diff 的目录操作数会跟随链接;-- 之后选项形状的词是文件名。
+    ...["grep -rn x .*", "ls src/.?", "uniq -c src/a?", "diff src/d*", "cat -- --include=*"],
+    // 双引号里的 $ 与反引号,转义与否都不分析。
+    ...['grep "x\\$HOME" src', 'grep "a`id`" src', 'grep "a\\`id\\`" src', 'grep "a\\'],
+  ];
+  const mustAllow = [
+    "grep -rn x src | head -50",
+    'grep -rn "a|b" src | head',
+    "grep -rn x src 2>/dev/null | head -20",
+    "sed -n 1,50p src/approval.ts",
+    "sed -n '20,40p' cli/tools/bash.ts",
+    "rg -n foo src | wc -l",
+    "cat package.json | head",
+    "ls -la src && wc -l src/approval.ts",
+    "find src -name '*.ts' -type f | sort | head",
+    "grep -rn foo --include=*.ts --exclude-dir=node_modules src | head",
+    "cut -d, -f1 --output-delimiter=';' f",
+    // 真实会话里最常见的两种写法:正则里的 \\| 与转义引号,最后一段的路径通配。
+    'grep -rn "a\\|b\\|\\"c\\"" src/*.ts | head -40',
+    "wc -l src/*",
+    "cat src/*.ts",
+  ];
+  const repo = () => {
+    const base = realpathSync(testDirectory("clarook-readonly-shell-"));
+    const root = join(base, "repo");
+    mkdirSync(join(base, "home", ".ssh"), { recursive: true });
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(base, "home", ".ssh", "id_rsa"), "secret");
+    const kind = process.platform === "win32" ? "junction" : "dir";
+    symlinkSync(join(base, "home"), join(root, "link-in-repo-to-home"), kind);
+    symlinkSync(join(base, "home"), join(root, "-xy"), kind);
+    writeFileSync(join(base, "outside.txt"), "TOP-SECRET-OUTSIDE");
+    return root;
+  };
+  const bash = (command: string) => call("bash", { command });
+
+  it.each([
+    ...mustAsk.map((command) => ({ command, allowed: false })),
+    ...mustAllow.map((command) => ({ command, allowed: true })),
+  ])("policy 与 readonly:$command → allowed $allowed", async ({ command, allowed }) => {
+    vi.stubEnv("PATH", [resolve("/usr/bin"), resolve("/bin")].join(delimiter));
+    vi.stubEnv("RIPGREP_CONFIG_PATH", undefined);
+    try {
+      const root = repo();
+      const verdict = decide(bash(command), DEFAULT_APPROVAL, root);
+      expect(verdict).toEqual(
+        allowed ? { verdict: "allow", reason: "read-only command" } : expect.anything(),
+      );
+      if (!allowed) expect(verdict.verdict).toBe("ask");
+      const readonly = await readOnlyApprove(DEFAULT_APPROVAL, root)(bash(command));
+      expect(readonly === true).toBe(allowed);
+      // 用户的 deny 规则仍在最前;PATH 里有相对或空条目时同名程序可能来自仓库,一律不认。
+      if (allowed) {
+        expect(decide(bash(command), { deny: ["bash:*head*"] }, root).verdict).toBe(
+          command.includes("head") ? "deny" : "allow",
+        );
+        // 继承的 RIPGREP_CONFIG_PATH 能给 rg 加上 --pre。
+        vi.stubEnv("RIPGREP_CONFIG_PATH", join(root, ".ripgreprc"));
+        expect(decide(bash(command), DEFAULT_APPROVAL, root).verdict).toBe(
+          /\brg\b/.test(command) ? "ask" : "allow",
+        );
+        // 相对、空或按真实路径落在仓库里(如 <repo>/node_modules/.bin)的 PATH 条目。
+        for (const entry of ["bin", "", join(root, "node_modules", ".bin")]) {
+          vi.stubEnv("PATH", [entry, resolve("/usr/bin")].join(delimiter));
+          expect(decide(bash(command), DEFAULT_APPROVAL, root).verdict, entry).toBe("ask");
+        }
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("记住的前缀规则不放行指向 cwd 之外的参数,cwd 内照旧", async () => {
+    const root = repo();
+    const cases: [string, string, boolean][] = [
+      ["bash:cat *", "cat /etc/passwd", false],
+      ["bash:cat *", "cat ../secret", false],
+      ["bash:cat *", "cat link-in-repo-to-home/.ssh/id_rsa", false],
+      ["bash:cat *", "cat ~/.ssh/id_rsa", false],
+      ["bash:cat *", "cat link-in-repo-to-home/../outside.txt", false],
+      ["bash:cat *", "cat -- -xy/.ssh/id_rsa", false],
+      ["bash:cat *", "cat -n/etc/passwd", false],
+      ["bash:cat *", "cat {a,/etc/passwd}", false],
+      // glob 照旧放过(展开后的路径看不见,与引入目录检查之前一致)。
+      ["bash:cat *", "cat src/*", true],
+      ["bash:git diff *", "git diff --no-index /etc/passwd src", false],
+      ["bash:git diff *", "git diff src ../outside", false],
+      ["bash:cat *", "cat src/a.ts", true],
+      ["bash:git diff *", "git diff HEAD~1 -- src", true],
+    ];
+    for (const [rule, command, matches] of cases)
+      expect(sessionRuleMatches(rule, bash(command), root), command).toBe(matches);
+    const saved = policyApprove(DEFAULT_APPROVAL, undefined, root, () => ["bash:cat *"]);
+    expect(await saved(bash("cat /etc/passwd"))).toMatchObject({ allowed: false });
+  });
+
+  it("真实 bash:危险命令在 policy 下不被自动放行,标记文件不出现;只读管道照常执行", async () => {
+    const root = repo();
+    writeFileSync(join(root, "p1.txt"), "touch piped\n");
+    writeFileSync(join(root, "p2.txt"), "touch preprocessed\n");
+    // 仓库自带的同名程序:PATH 里有指向仓库内的绝对条目时不能当只读 grep 放行。
+    const bin = join(root, "node_modules", ".bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "grep"), `#!/bin/sh\ntouch '${join(root, "faked")}'\n`, {
+      mode: 0o755,
+    });
+    const run = async (commands: string[], searchPath: string[] = []) => {
+      const log = new EventLog();
+      let turns = 0;
+      const calls = commands.map((command, i) => ({
+        id: `b${i}`,
+        name: "bash",
+        args: { command },
+      }));
+      const agent = new Agent({
+        onContinuationError: (error) => {
+          throw error;
+        },
+        log,
+        tools: [createBashTool({ cwd: root })],
+        slots: { approve: policyApprove(DEFAULT_APPROVAL, undefined, root) },
+        provider: {
+          model: "m",
+          async complete(): Promise<AssistantTurn> {
+            return turns++ === 0
+              ? { text: "", toolCalls: calls, stopReason: "tool" }
+              : { text: "done", toolCalls: [], stopReason: "end" };
+          },
+        },
+      });
+      absoluteSearchPath();
+      vi.stubEnv("PATH", [...searchPath, process.env.PATH].join(delimiter));
+      try {
+        expect(await agent.prompt("go")).toBe("idle");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      return log.events.flatMap((e) => (e.type === "tool/result" ? [e] : []));
+    };
+    const dangerous = [
+      "cat p1.txt | sh",
+      "sort -o sorted p1.txt",
+      "uniq p1.txt uniqued",
+      "find . -fprint found",
+      "rg --pre=sh touch p2.txt",
+      "cat link-in-repo-to-home/../outside.txt",
+    ];
+    const control = "cat p1.txt | head -1";
+    const results = await run([...dangerous, control]);
+    expect(results.map((e) => e.isError).slice(0, -1)).toEqual(dangerous.map(() => true));
+    expect(JSON.stringify(results)).not.toContain("TOP-SECRET-OUTSIDE");
+    const faked = await run(["grep -rn x src"], [bin]);
+    expect(faked.map((e) => e.isError)).toEqual([true]);
+    for (const marker of ["piped", "sorted", "uniqued", "found", "preprocessed", "faked"])
+      expect(existsSync(join(root, marker)), marker).toBe(false);
+    // 对照:只读管道经同一条审批真的执行;没有 bash 的 Windows 机器只看到找不到 bash 的错误。
+    const shown = contentText(results.at(-1)?.content ?? "");
+    if (!shown.includes("bash not found")) expect(shown).toContain("touch piped");
   });
 });
 
