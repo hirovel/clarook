@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createReadTool } from "../cli/tools/fs.js";
-import { capLineLength, keepHead, keepTail } from "../cli/tools/truncate.js";
+import { capLineLength, foldRepeats, keepHead, keepTail } from "../cli/tools/truncate.js";
 import { contentText } from "../src/tool-result.js";
 
 const lines = (n: number) => Array.from({ length: n }, (_, i) => `line-${i + 1}`).join("\n");
@@ -50,6 +50,29 @@ describe("truncation policies", () => {
     const cap = capLineLength(10);
     expect(cap(`short\n${"y".repeat(30)}`)).toBe(
       `short\n${"y".repeat(10)}…[line truncated to 10 chars]`,
+    );
+  });
+});
+
+describe("foldRepeats", () => {
+  const frame = (n: number) => `  File "app.py", line ${n}, in walk\n    return walk(child)`;
+
+  it("没有值得折叠的重复:原样返回,短行重复两三次也不动", () => {
+    for (const input of [lines(50), "ok\nok\nok\n", `${"long line ".repeat(10)}\n`.repeat(2)])
+      expect(foldRepeats(input)).toBe(input);
+  });
+
+  it("同一行连续重复:保留一份加计数标记,前后内容不变", () => {
+    expect(foldRepeats(`start\n${"retrying connection\n".repeat(5)}done`)).toBe(
+      "start\nretrying connection\n[previous line repeated 4 more times]\ndone",
+    );
+  });
+
+  it("多行块连续重复(互递归回溯):按块折叠,块之外的尾巴保留", () => {
+    const block = `${frame(45)}\n${frame(47)}`;
+    const input = `Traceback (most recent call last):\n${`${block}\n`.repeat(40)}RecursionError: maximum recursion depth exceeded`;
+    expect(foldRepeats(input)).toBe(
+      `Traceback (most recent call last):\n${block}\n[previous 4 lines repeated 39 more times]\nRecursionError: maximum recursion depth exceeded`,
     );
   });
 });

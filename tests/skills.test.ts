@@ -590,7 +590,7 @@ describe("界面里的技能", () => {
       await app.command("/deploy production");
       expect(app.agent.queued).toBe(1);
       expect(plain(app.approvalLines().join("\n"))).toContain("bash");
-      term.feed("4"); // 拒绝本次bash;技能声明不绕过审批。
+      term.feed("5"); // 拒绝本次bash(bash 多一项按前缀放行);技能声明不绕过审批。
       term.feed("\r");
       await vi.waitFor(() => expect(plain(app.approvalLines().join("\n"))).toContain("other"));
       term.feed("2"); // 明确的本会话放行仍在后续调用生效。

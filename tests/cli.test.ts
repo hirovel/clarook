@@ -88,7 +88,29 @@ async function fakeModel(): Promise<{
       res.writeHead(200, { "content-type": "text/event-stream" });
       const body = JSON.parse(raw) as { messages: { role: string; content: string }[] };
       const user = [...body.messages].reverse().find((m) => m.role === "user")?.content ?? "";
-      const text = `收到:${user}`;
+      const results = body.messages.filter((m) => m.role === "tool");
+      // 审批探针:先要一次读和一次改,拿到结果后把工具结果原样说出来。
+      if (String(user).includes("APPROVAL PROBE") && results.length === 0) {
+        const calls = [
+          ["read", { path: "AGENTS.md" }],
+          ["edit", { path: "AGENTS.md", edits: [{ oldText: "UNIQUE", newText: "EDITED" }] }],
+        ].map(([name, args], index) => ({
+          index,
+          id: `probe_${index}`,
+          function: { name, arguments: JSON.stringify(args) },
+        }));
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: calls }, finish_reason: null }] })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 42, completion_tokens: 7 } })}\n\n`,
+        );
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      const text = results.length
+        ? results.map((m) => JSON.stringify(m.content)).join("\n")
+        : `收到:${user}`;
       res.write(
         `data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: null }] })}\n\n`,
       );
@@ -1394,6 +1416,17 @@ globalThis.fetch = (input, init) => {
       env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
     });
     expect(JSON.parse(invoked.stdout)).toMatchObject({ text: "收到:Say hello to 世界" });
+
+    // 只读审批:一次性模式里读照常执行,改被直接拒绝并告诉模型原因,文件不变。
+    const readonly = await run(RUN, ["APPROVAL PROBE", "--json", "--approve", "readonly"], {
+      cwd: project,
+      env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
+    });
+    expect(readonly.code, readonly.stderr).toBe(0);
+    const probe = (JSON.parse(readonly.stdout) as { text: string }).text;
+    expect(probe).toContain("UNIQUE CLI PROJECT INSTRUCTION");
+    expect(probe).toContain("read-only mode: edit is not available");
+    expect(readFileSync(join(project, "AGENTS.md"), "utf8")).toBe("UNIQUE CLI PROJECT INSTRUCTION");
 
     const firstInput = join(tmp, "first-input.mjs");
     const secondInput = join(tmp, "second-input.mjs");

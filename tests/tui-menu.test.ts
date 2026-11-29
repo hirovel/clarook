@@ -631,7 +631,7 @@ describe("命令选单", () => {
     expect(app.agent.slots.execution).toBe("sequential");
     // 审批选单:模式与规则;规则要打字,选中后填进输入框
     await app.command("/set approve");
-    app.dialogInput("4"); // allow a rule
+    app.dialogInput("5"); // allow a rule
     app.dialogInput("\r");
     await tick();
     expect(doc()).toContain("type the rule after the command");

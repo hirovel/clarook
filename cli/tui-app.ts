@@ -221,10 +221,10 @@ export type TuiAppDeps = {
   /** 起始模型的价格(配置里给了才有)。 */
   price?: Price;
   /**
-   * 审批槽的启动形态:all(缺省)不问;ask 每个调用都问;规则对象 = policy 模式,
-   * 按规则裁决,规则说 ask 的才问人。/approve 在会话中切换。
+   * 审批槽的启动形态:all(缺省)不问;ask 每个调用都问;readonly 只读工具放行、其余拒绝;
+   * 规则对象 = policy 模式,按规则裁决,规则说 ask 的才问人。/approve 在会话中切换。
    */
-  approve?: "all" | "ask" | ApprovalConfig;
+  approve?: "all" | "ask" | "readonly" | ApprovalConfig;
   /** 跨会话记忆已打开时的两个文件,供 /memory 看与删。 */
   memory?: MemoryFiles;
   /** 启动时的压缩策略名(summary / llm / clear / pipeline / native / 模块路径),/slots 显示用;缺省采用内置默认组合。 */

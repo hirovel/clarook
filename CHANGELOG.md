@@ -7,6 +7,11 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- `/login` has an **Other provider…** entry: pick one of about 300 providers from the models.dev catalogue that speak OpenAI chat completions, OpenAI Responses or Anthropic Messages. Clarook writes the provider entry (protocol, base URL, key variable) to the config and continues with the usual key dialog. Providers that need their own SDK or an account-specific URL are not listed.
+- A fourth approval mode, `readonly`: read-only tools (`read`, `grep`, `glob`, `skill`, `tool_search`) run, every other call is denied without asking and the model is told to describe the change instead. Switch with `/set approve readonly`, `--approve readonly` or `defaults.approve`.
+- Approval prompts for `bash` offer "Allow `<prefix> *` for this session", such as `git status *`. It allows later commands with the same prefix in this session only, and never a command that contains `;`, `&`, `|`, `<`, `>`, backticks, `$(` or a newline.
+- Shell output given to the model folds a line or a block of up to 24 lines that repeats back to back into one copy plus `[previous N lines repeated M more times]`. On a recorded recursive traceback this turned about 12,800 tokens into about 260. The saved full output is unchanged.
+- Pasting an image or text from the macOS clipboard (`osascript` for images, `pbpaste` for text). Not yet run on a real Mac.
 - Text summaries from compaction end with one line naming the session log and the lines they cover, with a `grep` command for short excerpts, so the model can search the original history for an exact detail the summary dropped. In a controlled test on DeepSeek flash the model recovered 11 of 17 exact values the summary had dropped, against none without the line. The log also holds content excluded or rewritten with Ctrl+E, other branches and reasoning, which the model can then read back; `compactionLogPointer` (on by default) turns the line off.
 - The request inspector shows, for every request, whether it kept the previous request's content as a prefix and the reported cache hit: `prefix kept · cache 92%`, `prefix changed at message 2 (context edit) · cache 3%`, `first request · cache not reported`. The label is in the list rows and the detail title, and is computed from the log for the visible rows only.
 - Models that do not accept images get a placeholder instead: each request replaces images in user messages and tool results with `(image omitted: model does not support images)`, while the session keeps the originals for models that accept them. The capability comes from the models.dev input modalities, now kept in the catalog cache and the bundled snapshot (refreshed to 2026-11-25); `imageInput` on a model entry overrides it. Unknown models still receive images.
@@ -282,6 +287,10 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- Resuming a long session no longer re-projects the whole history for every past request: change and cache notes for folded steps are computed when the step is first shown. A 10,000-event session opens in about 0.3 s instead of 3.4 s.
+- The status bar remembers its context estimate until the session or the model-visible tool list changes, which cuts a keystroke frame at 10,000 events from about 9 ms to 2.5 ms.
+- A model request with one tool step makes 10 fsync calls instead of 14. The request is synced before it is sent and the full record after the response; a tool step syncs before it runs and after its result. In each sync the session journal goes last, so after a power loss no recorded event points at a body that is not on disk. After a power loss within about a second of a reply, that reply may be missing from the session.
+- Tools allowed from the approval prompt for this session are kept in a session list shown by `/set approve` and no longer carry into the next session.
 - `clarook --version` no longer loads the application: about 85 ms instead of 200 ms. The Mermaid renderer loads when a reply first contains a diagram.
 - `@shot.png` in a message attaches the image instead of skipping it as a binary file. PNG, JPEG, GIF and WebP are recognised, through the same reader as a pasted image path.
 - An unknown command that is a familiar name from another tool (`/clear`, `/new`, `/resume`, `/fork`, `/rewind`, `/undo`, `/cost`, `/status`, `/context`, `/config`, `/exit`) now names the Clarook way to do it. Nothing is run and no alias is added.

@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { Writable } from "node:stream";
 import { Agent } from "../src/agent.js";
-import { policyApprove } from "../src/approval.js";
+import { policyApprove, readOnlyApprove } from "../src/approval.js";
 import { usageTotals } from "../src/cost.js";
 import { type AgentEvent, now } from "../src/events.js";
 import { forkPoint, history } from "../src/history.js";
@@ -15,6 +15,7 @@ import { setupSnapshot } from "../src/setup.js";
 import { TaskSessions } from "../src/subagent.js";
 import { expandFileRefs } from "./attachments.js";
 import {
+  approvalRules,
   bootstrap,
   openSession,
   parseCommonArgs,
@@ -428,6 +429,9 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           }),
           ...(typeof approvalCfg === "object" && {
             approve: policyApprove(approvalCfg, undefined, runtime.cwd),
+          }),
+          ...(approvalCfg === "readonly" && {
+            approve: readOnlyApprove(approvalRules(args, boot.config), runtime.cwd),
           }),
         },
         ...(args.effort && { effort: args.effort }),

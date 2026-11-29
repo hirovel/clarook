@@ -1,13 +1,13 @@
 // 启动与模型配置的宿主契约;不依赖终端组件或应用组装。
 
-import type { ModelConfig, Preset } from "../src/config.js";
+import type { ModelConfig, Preset, ProviderConfig } from "../src/config.js";
 import type { Price } from "../src/cost.js";
 import type { CompactionConfig } from "../src/loop.js";
 import { type PreparedModel, prepareModel } from "../src/model.js";
 import type { ThinkingMode } from "../src/providers/anthropic.js";
 import type { McpSettingField, SettingLayers } from "../src/settings.js";
 import type { LlamaClient } from "./llama/client.js";
-import type { CapabilitySource, Inferred } from "./registry.js";
+import type { CapabilitySource, CatalogProvider, Inferred } from "./registry.js";
 
 export type ModelChoice = Pick<
   PreparedModel,
@@ -66,6 +66,10 @@ export type ModelSettings = {
   describeModel?(providerName: string, modelId: string): Promise<Inferred>;
   /** 把一个模型写进配置并落盘。 */
   addModel?(providerName: string, model: ModelConfig): void;
+  /** models.dev 目录里 Clarook 能直连的供应商;登录对话框的 Other provider… 用。 */
+  catalogProviders?(): Promise<{ usable: CatalogProvider[]; unavailable: number }>;
+  /** 把一个新供应商写进配置并落盘;同名已存在时报错。 */
+  addProvider?(name: string, provider: ProviderConfig): void;
   /** 已配置模型生效的能力数据一行注(窗口、价格、出处;配置覆盖了登记簿时带登记簿的值)。 */
   capabilityNote?(providerName: string, modelId: string): Promise<string>;
   /** 配置的 defaults 与当前预设:/settings 据此写来源列。 */

@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ApprovalConfig } from "./approval.js";
+import type { ApprovalConfig, ApproveMode } from "./approval.js";
 import type { CodemodeSettings } from "./codemode.js";
 import type { CompactionAcceptance } from "./compaction-presets.js";
 import { lockFile } from "./file-lock.js";
@@ -148,8 +148,8 @@ export type Preset = {
   model?: string | null;
   effort?: string | null;
   compaction?: string;
-  /** all = 不问;ask = 每个调用都问;policy(缺省)= 按 approval 规则。 */
-  approve?: "all" | "ask" | "policy";
+  /** all = 不问;ask = 每个调用都问;policy = 按 approval 规则;readonly = 只读工具放行,其余拒绝。 */
+  approve?: ApproveMode;
   /** 审批规则,覆盖全局的 approval。 */
   approval?: ApprovalConfig;
   /** 执行槽:sequential(缺省)| parallel。 */

@@ -282,12 +282,15 @@ describe("bash 工具的其它边界", () => {
     expect(contentText(spilled.content)).not.toContain("a\nb");
     const file = contentText(spilled.content).match(/Full output: (.+)\]/)?.[1];
     expect(file && readFileSync(file, "utf8")).toBe("a\nb\nc\nd\n");
-    const large = await tool.execute(
+    const large = await createBashTool().execute(
       { command: "yes X | head -c 70000; printf '\\nDIRECT_END\\n'" },
       ctx(),
     );
     const largeFile = contentText(large.content).match(/Full output: (.+)\]/)?.[1];
-    expect(contentText(large.content)).toContain("DIRECT_END");
+    // 先按原文取窗口再折叠重复:范围说明仍按原文字节,落盘的全文不受影响。
+    expect(contentText(large.content)).toMatch(
+      /^X\n\[previous line repeated \d+ more times\]\n\nDIRECT_END\n\[showing last \d+ of 70012 captured bytes\./,
+    );
     expect(largeFile && readFileSync(largeFile, "utf8")).toContain("DIRECT_END");
     expect(largeFile && readFileSync(largeFile).length).toBeGreaterThan(70000);
     if (file) rmSync(dirname(file), { recursive: true, force: true });
@@ -477,7 +480,9 @@ describe("参数解析的每个开关", () => {
     expect(() => parseCommonArgs(["--execution", "fast"])).toThrow(
       /accepts sequential or parallel/,
     );
-    expect(() => parseCommonArgs(["--approve", "maybe"])).toThrow(/accepts all, ask or policy/);
+    expect(() => parseCommonArgs(["--approve", "maybe"])).toThrow(
+      /accepts all, ask, policy, readonly/,
+    );
     expect(() => parseCommonArgs(["--preservation", "ratio 9"])).toThrow(/between 0 and 1/);
     expect(() => parseCommonArgs(["--preservation", "tokens 0"])).toThrow(/must be positive/);
   });

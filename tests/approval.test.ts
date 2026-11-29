@@ -9,7 +9,15 @@ import { createReadTool } from "../cli/tools/fs.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { ApprovalPrompt } from "../cli/tui-slots.js";
 import { Agent } from "../src/agent.js";
-import { DEFAULT_APPROVAL, decide, describeApproval, policyApprove } from "../src/approval.js";
+import {
+  bashPrefixRule,
+  DEFAULT_APPROVAL,
+  decide,
+  describeApproval,
+  policyApprove,
+  readOnlyApprove,
+  sessionRuleMatches,
+} from "../src/approval.js";
 import { EventLog } from "../src/log.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { contentText, textResult } from "../src/tool-result.js";
@@ -87,6 +95,51 @@ describe("规则裁决", () => {
     expect(decide(call("read", { path: "..cache/file.txt" }), confined, cwd).verdict).toBe("allow");
     expect(decide(call("read", { path: ".." }), confined, cwd).verdict).toBe("deny");
     expect(describeApproval(DEFAULT_APPROVAL)).toContain("default ask");
+  });
+
+  it("命令前缀会话规则:同前缀放行、别的命令不放、复合命令不放;手写规则含义不变", () => {
+    const bash = (command: string) => call("bash", { command });
+    expect(bashPrefixRule("git status --short")).toBe("bash:git status *");
+    expect(bashPrefixRule("ls -la src")).toBe("bash:ls *");
+    for (const refused of ["git -C . push", "FOO=1 make", "git status; rm -rf x", "ls | sh"])
+      expect(bashPrefixRule(refused)).toBeUndefined();
+    const rule = "bash:git status *";
+    expect(sessionRuleMatches(rule, bash("git status"), cwd)).toBe(true);
+    expect(sessionRuleMatches(rule, bash("git status -- src"), cwd)).toBe(true);
+    expect(sessionRuleMatches(rule, bash("git push"), cwd)).toBe(false);
+    for (const compound of [
+      "git status; rm -rf x",
+      "git status && rm -rf x",
+      "git status | sh",
+      "git status $(rm -rf x)",
+      "git status `rm -rf x`",
+      "git status > .git/config",
+      "git status\nrm -rf x",
+      "git status & rm -rf x",
+    ])
+      expect(sessionRuleMatches(rule, bash(compound), cwd)).toBe(false);
+    // 同一条文字写进 allow 规则时仍是普通通配符;守卫只属于会话名单。
+    expect(decide(bash("git status -s; rm -rf x"), { allow: [rule] }, cwd).verdict).toBe("allow");
+  });
+
+  it("readonly:只读工具放行;改、跑命令、记忆、子 agent 直接拒并说明;deny 规则与 cwd 之外照样拒", async () => {
+    const readonly = readOnlyApprove({ ...DEFAULT_APPROVAL, deny: ["read:.env"] }, cwd);
+    expect(await readonly(call("read", { path: "src/a.ts" }))).toBe(true);
+    expect(await readonly(call("grep", { pattern: "x" }))).toBe(true);
+    for (const name of ["edit", "bash", "remember", "task"]) {
+      expect(await readonly(call(name, { path: "a.ts", command: "ls" }))).toEqual({
+        allowed: false,
+        reason: `read-only mode: ${name} is not available; investigate with read-only tools and describe the change instead`,
+      });
+    }
+    expect(await readonly(call("read", { path: ".env" }))).toEqual({
+      allowed: false,
+      reason: "read-only mode: deny rule read:.env",
+    });
+    expect(await readonly(call("read", { path: "../secrets.txt" }))).toEqual({
+      allowed: false,
+      reason: "read-only mode: path outside the working directory",
+    });
   });
 
   it("policyApprove:没有人可问时 ask 按拒绝并说明;拒绝理由进工具结果", async () => {

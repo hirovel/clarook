@@ -91,7 +91,7 @@ export function restoreSessionSetup(
           value === "all" ? [] : value.replace(/^off: /, "").split(" "),
         );
       else if (slot === "preservation") values = setSetting(values, slot, value || null);
-      else if (slot === "approve" && (value === "all" || value === "ask"))
+      else if (slot === "approve" && (value === "all" || value === "ask" || value === "readonly"))
         values = setSetting(values, slot, value);
     }
   }

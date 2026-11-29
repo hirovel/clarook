@@ -9,12 +9,13 @@ Clarook 默认不询问，直接执行每个工具调用（`approve` 为 `all`�
 - `all`（默认）：执行每个调用，不询问。
 - `ask`：每个调用之前都询问。
 - `policy`：按规则裁决，规则要求时才询问。内置规则放行 `read`、`grep`、`glob`、`skill`、`tool_search`、`task`、`remember`，其余工具询问，工作目录之外的路径也询问。
+- `readonly`：只读工具（`read`、`grep`、`glob`、`skill`、`tool_search`）照常执行；其余调用，包括 `bash`、`edit`、`write`、`fetch`、`task`、`remember` 和 MCP 工具，不询问直接拒绝，并告诉模型改为描述修改。适合先让 Clarook 调查并给出方案，再动手修改。拒绝规则仍然生效；工作目录之外的路径一律拒绝，除非 `outsideCwd` 为 `allow`。
 
 `policy` 下每个调用按这个顺序检查：拒绝规则，工作目录之外的路径，放行规则。没有规则命中时询问，除非规则把 `default` 设为 `allow`。规则写成工具名或 `工具:模式`。`bash` 的模式匹配整条命令（`bash:git *`），`fetch` 匹配网址，路径类工具匹配解析后的路径（`edit:src/**`）。`*` 匹配任意文字，包括空格和 `/`；`?` 匹配一个字符。MCP 工具按 `mcp:<服务器>:<工具>` 匹配。
 
 会话中用 `/set approve allow <规则>`、`/set approve deny <规则>`、`/set approve forget <规则>` 修改规则，用 `/set approve outside ask|allow|deny` 设定工作目录之外怎么处理。添加规则或修改目录外设定会把会话切到 `policy`。要一开始就用自己的规则，把规则写进配置的 `approval`，例如 `{ "default": "ask", "allow": ["read", "bash:git *"], "deny": ["bash:rm *"], "outsideCwd": "ask" }`，并以 `policy` 启动。以其他模式启动的会话中途切到 `policy`，用的是内置规则。
 
-审批提示有四项：Allow once、Allow this tool for this session、Deny and tell the model why、Deny。拒绝以工具错误回给模型。`once` 和 `rpc` 没有人可问，需要询问的调用一律拒绝。
+审批提示有四项：Allow once、Allow this tool for this session、Deny and tell the model why、Deny。`bash` 调用多一项，排在第二，例如 Allow `git status *` for this session：前缀取命令首词，`git`、`npm`、`pnpm`、`yarn`、`bun`、`cargo`、`go`、`docker`、`kubectl`、`gh` 取前两个词。它放行同一命令和以该前缀开头的更长命令，不放行含 `;`、`&`、`|`、`<`、`>`、反引号、`$(` 或换行的命令，这类命令也不提供这一项。在提示里做的选择只在本会话有效，`/set approve` 在 "this session" 下列出，`/set approve forget <规则>` 删除其中一条。用 `/set approve allow` 或配置写的规则按普通模式匹配，没有这层防护。拒绝以工具错误回给模型。`once` 和 `rpc` 没有人可问，需要询问的调用一律拒绝。
 
 在 `policy` 下，“Allow this tool for this session”不覆盖工作目录之外的路径：那里按路径逐次询问。
 
@@ -24,7 +25,7 @@ Clarook 默认不询问，直接执行每个工具调用（`approve` 为 `all`�
 
 内置 `edit` 接收 `path` 和非空 `edits` 数组，每项包含 `oldText`、`newText` 及可选的 `replaceAll`。每项都匹配同一份原文件；匹配失败、多义或重叠时整组不写。默认要求唯一命中，该项显式设置 `replaceAll: true` 才全量替换。全部检查通过后统一写入。校验前把三种常见形状整理成 `edits` 数组：`edits` 发成 JSON 字符串、用单个对象代替数组、把一项替换平铺在顶层（`oldText`、`newText`，可带 `replaceAll`）。其他形状仍被拒绝。会话保留模型发来的原样参数。工具预览逐项显示请求的替换与范围，历史参数仍可阅读。
 
-内置 `bash` 每次从其配置的工作目录开始。`cd` 只影响本次调用；在其他目录执行时写成 `cd 路径 && 命令`。目录变化不延续到后续调用。 `bash` 或 `powershell` 运行期间，TUI 在调用行下显示输出的最后 5 行，最多每 100 毫秒刷新一次，结果到达后由正式结果替换。
+内置 `bash` 每次从其配置的工作目录开始。`cd` 只影响本次调用；在其他目录执行时写成 `cd 路径 && 命令`。目录变化不延续到后续调用。 `bash` 或 `powershell` 运行期间，TUI 在调用行下显示输出的最后 5 行，最多每 100 毫秒刷新一次，结果到达后由正式结果替换。交给模型的结果里，同一行或不超过 24 行的同一段连续重复三次以上时只显示一次，后面跟一行 `[previous N lines repeated M more times]`。随会话保存的完整输出不变。
 
 在 TUI 中按 Ctrl+O 完全展开子任务卡片，可查看其自身记录的 scope 名、首次模型和工具、每次运行步数及剩余委派深度。内建 scope 解释仅供参照，自定义 scope 可以复用这些名字。`No numeric limit` 不会覆盖自定义终止规则。缺失或无效身份显示为不可用，不因此允许续聊。Ctrl+R 以只读方式检查子任务的实际请求和上下文。
 

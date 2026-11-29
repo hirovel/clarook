@@ -29,11 +29,23 @@ export type RegistryModel = {
   modalities?: { input?: string[] };
   /** 每百万 token 的美元。 */
   cost?: { input?: number; output?: number; cache_read?: number; cache_write?: number };
+  /** models.dev 的生命周期标记;deprecated 不进登录候选。 */
+  status?: string;
+  /** 个别模型走与供应商不同的 SDK 包或地址;这类模型不能沿用供应商级协议。 */
+  provider?: { npm?: string; api?: string };
 };
 
 export type Registry = Record<
   string,
-  { id?: string; api?: string; env?: string[]; models?: Record<string, RegistryModel> }
+  {
+    id?: string;
+    name?: string;
+    api?: string;
+    /** 该家在 AI SDK 里的包名;协议由它推出(catalogProtocol)。 */
+    npm?: string;
+    env?: string[];
+    models?: Record<string, RegistryModel>;
+  }
 >;
 
 export function registryCachePath(env = process.env): string {
@@ -84,6 +96,7 @@ const MODEL_FIELDS: (keyof RegistryModel)[] = [
   "tool_call",
   "limit",
   "cost",
+  "status",
 ];
 
 /** 只留用到的字段。价格只留四项:分档与超长上下文加价不保留,费用显示按基础档。 */
@@ -98,6 +111,11 @@ export function slimRegistry(full: Registry, only?: readonly string[]): Registry
       for (const field of MODEL_FIELDS) if (model[field] !== undefined) slim[field] = model[field];
       if (Array.isArray(model.modalities?.input))
         slim.modalities = { input: model.modalities.input };
+      if (model.provider?.npm || model.provider?.api)
+        slim.provider = {
+          ...(model.provider.npm && { npm: model.provider.npm }),
+          ...(model.provider.api && { api: model.provider.api }),
+        };
       if (model.cost) {
         const { input, output, cache_read, cache_write } = model.cost;
         slim.cost = {
@@ -111,7 +129,9 @@ export function slimRegistry(full: Registry, only?: readonly string[]): Registry
     }
     out[id] = {
       ...(provider.id && { id: provider.id }),
+      ...(provider.name && { name: provider.name }),
       ...(provider.api && { api: provider.api }),
+      ...(provider.npm && { npm: provider.npm }),
       ...(provider.env && { env: provider.env }),
       models,
     };
@@ -342,4 +362,81 @@ export function capabilityNote(
   return caps.source === "config" && reg !== undefined && reg !== caps.contextWindow
     ? `${note} (models.dev says ${fmtWindow(reg)})`
     : note;
+}
+
+// ---------- 登录目录:models.dev 里 Clarook 能直连的供应商 ----------
+// 协议按 models.dev 的 npm 字段推:它写的是 opencode 用哪个 AI SDK 包连这一家,包决定线路格式。
+// 只认三种包对应的线路;其余包(Bedrock、Vertex、Gemini 等各家 SDK)是 Clarook 不说的协议。
+
+const NPM_PROTOCOL: Record<string, ProviderConfig["protocol"]> = {
+  "@ai-sdk/openai-compatible": "openai",
+  // OpenRouter 自带的 SDK 包,线路是 OpenAI chat completions(POST /api/v1/chat/completions)。
+  "@openrouter/ai-sdk-provider": "openai",
+  // AI SDK 的 openai 包缺省走 Responses 接口。
+  "@ai-sdk/openai": "openai-responses",
+  "@ai-sdk/anthropic": "anthropic",
+};
+
+/** 一家目录供应商的协议与地址;推不出时给出原因。 */
+export function catalogProtocol(
+  npm: string | undefined,
+  api: string | undefined,
+): { protocol: ProviderConfig["protocol"]; baseUrl: string } | { reason: string } {
+  const protocol = npm ? NPM_PROTOCOL[npm] : undefined;
+  if (!protocol) return { reason: `uses ${npm ?? "an unnamed SDK"}, which Clarook does not speak` };
+  if (!api) return { reason: `has no public base URL (${npm} supplies it)` };
+  if (api.includes("${")) return { reason: "needs an account-specific base URL" };
+  const trimmed = api.replace(/\/+$/, "");
+  if (protocol !== "anthropic") return { protocol, baseUrl: trimmed };
+  // AI SDK 的 Anthropic 地址带 /v1;Clarook 的适配器自己拼 /v1/messages。
+  if (!trimmed.endsWith("/v1")) return { reason: "has an Anthropic base URL without /v1" };
+  return { protocol, baseUrl: trimmed.slice(0, -3) };
+}
+
+export type CatalogProvider = {
+  /** models.dev 的 id,同时用作配置里的供应商名;registryProviderId 按名回认,能力数据保持活的。 */
+  id: string;
+  name: string;
+  /** 写进配置的条目:模型留空,验证 key 后从服务器清单选,选中的才写进去。 */
+  config: ProviderConfig;
+  /** 目录里能用这条协议调工具的模型;key 未验证时作为候选。 */
+  models: string[];
+};
+
+/** 目录里能直连的供应商,按显示名排序;unavailable 是推不出协议或地址的家数。 */
+export function catalogProviders(registry: Registry | undefined): {
+  usable: CatalogProvider[];
+  unavailable: number;
+} {
+  const usable: CatalogProvider[] = [];
+  let unavailable = 0;
+  for (const [id, p] of Object.entries(registry ?? {})) {
+    const wire = catalogProtocol(p.npm, p.api);
+    if ("reason" in wire) {
+      unavailable += 1;
+      continue;
+    }
+    const models = Object.entries(p.models ?? {})
+      .filter(
+        ([, m]) =>
+          m.tool_call === true &&
+          m.status !== "deprecated" &&
+          // 换了包或地址的模型不走供应商级线路。
+          (m.provider?.npm ?? p.npm) === p.npm &&
+          (m.provider?.api ?? p.api) === p.api,
+      )
+      .map(([modelId]) => modelId);
+    usable.push({
+      id,
+      name: p.name ?? id,
+      config: {
+        ...wire,
+        ...(p.env?.[0] && { apiKeyEnv: p.env[0] }),
+        models: [],
+      },
+      models,
+    });
+  }
+  usable.sort((a, b) => a.name.localeCompare(b.name));
+  return { usable, unavailable };
 }

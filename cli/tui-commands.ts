@@ -9,7 +9,7 @@ import { Marked } from "marked";
 import type { DeliverAs } from "../src/agent.js";
 import { formatCacheWarmingStatus } from "../src/cache-warming.js";
 import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction-presets.js";
-import type { ModelConfig } from "../src/config.js";
+import type { ModelConfig, ProviderConfig } from "../src/config.js";
 import { loadConfig } from "../src/config.js";
 import { contextBreakdown, estimateTokens, toolDefinitionTokens } from "../src/context.js";
 import { fmtCost } from "../src/cost.js";
@@ -797,6 +797,7 @@ function slotValues(ctx: TuiContext, slot: SlotName): { label: string; note?: st
         { label: "all", note: "never ask; run every tool call" },
         { label: "ask", note: "ask before every tool call" },
         { label: "policy", note: "rules decide; ask only where the rules say so" },
+        { label: "readonly", note: "read-only tools run; every other call is denied, never asked" },
       ];
     case "compaction":
       return settingDef("compaction")?.values?.map((choice) => ({ ...choice })) ?? [];
@@ -959,6 +960,7 @@ async function approveMenu(ctx: TuiContext): Promise<void> {
   const rules = [
     ...(a.cfg.allow ?? []).map((r) => `allow ${r}`),
     ...(a.cfg.deny ?? []).map((r) => `deny ${r}`),
+    ...[...a.alwaysAllow].map((r) => `session ${r}`),
   ];
   const rows: PickRow[] = [
     ...valueRows(slotValues(ctx, "approve"), a.mode),
@@ -987,7 +989,11 @@ async function approveMenu(ctx: TuiContext): Promise<void> {
     );
     if (r)
       ctx.note(
-        await applySlot(ctx, "approve", `forget ${r.row.label.replace(/^(allow|deny) /, "")}`),
+        await applySlot(
+          ctx,
+          "approve",
+          `forget ${r.row.label.replace(/^(allow|deny|session) /, "")}`,
+        ),
       );
     return;
   }
@@ -1285,6 +1291,13 @@ export function openLogin(ctx: TuiContext, opts: { intro?: string; provider?: st
         addModel: (p: string, m: ModelConfig) => {
           settings.addModel?.(p, m);
           ctx.note(c.muted(`· ${p}/${m.name} added to the config`));
+        },
+      }),
+      ...(settings.catalogProviders && { catalogProviders: settings.catalogProviders }),
+      ...(settings.addProvider && {
+        addProvider: (n: string, p: ProviderConfig) => {
+          settings.addProvider?.(n, p);
+          ctx.note(c.muted(`· ${n} added to the config`));
         },
       }),
       setKey: (p, k, verified) => {

@@ -1,5 +1,11 @@
 import { resolve } from "node:path";
-import { type ApprovalConfig, DEFAULT_APPROVAL } from "../src/approval.js";
+import {
+  APPROVE_MODES,
+  type ApprovalConfig,
+  type ApproveMode,
+  DEFAULT_APPROVAL,
+  isApproveMode,
+} from "../src/approval.js";
 import {
   keepCheckpointRatio,
   keepCheckpointTokens,
@@ -117,8 +123,8 @@ export type CommonArgs = {
   subagentCompletion?: "continue" | "notify";
   json: boolean;
   help: boolean;
-  /** 审批槽:all(缺省)= 不问;policy = 按规则裁决,ask 的才问人;ask = 每个调用都问。 */
-  approve: "all" | "ask" | "policy";
+  /** 审批槽:all(缺省)= 不问;policy = 按规则裁决,ask 的才问人;ask = 每个调用都问;readonly = 只读工具放行,其余拒绝。 */
+  approve: ApproveMode;
   /** 工具描述风格槽:命令行 > 预设 > 配置 > guided。 */
   toolPrompts?: ToolPromptStyle;
   /** 插话槽:step 缺省;turn = 留言等到模型停止调用工具。 */
@@ -241,12 +247,17 @@ export function parsePreservation(
   };
 }
 
-/** 审批槽的启动形态:all / ask 原样;policy = 预设规则 → 配置规则 → 内置缺省。 */
+/** 审批槽的启动形态:all / ask / readonly 原样;policy = 预设规则 → 配置规则 → 内置缺省。 */
 export function resolveApproval(
   args: CommonArgs,
   config: KernelConfig,
-): "all" | "ask" | ApprovalConfig {
+): "all" | "ask" | "readonly" | ApprovalConfig {
   if (args.approve !== "policy") return args.approve;
+  return approvalRules(args, config);
+}
+
+/** 规则来源:预设规则 → 配置规则 → 内置缺省。policy 按它裁决,readonly 沿用其中的 deny 与 outsideCwd。 */
+export function approvalRules(args: CommonArgs, config: KernelConfig): ApprovalConfig {
   return args.approval ?? config.approval ?? DEFAULT_APPROVAL;
 }
 
@@ -491,8 +502,8 @@ export function parseCommonArgs(
         break;
       case "--approve": {
         const v = takeValue(i++, a);
-        if (v !== "all" && v !== "ask" && v !== "policy")
-          throw new Error(`--approve accepts all, ask or policy, got "${v}"`);
+        if (!isApproveMode(v))
+          throw new Error(`--approve accepts ${APPROVE_MODES.join(", ")}, got "${v}"`);
         out.approve = v;
         out.approveExplicit = true;
         break;
@@ -680,7 +691,7 @@ Options
     )}|./strategy.mjs   default ${DEFAULT_COMPACTION_SETTINGS.compaction}; summary uses separate history and active-turn checkpoints
   --resume <file or unique filename prefix> | --continue   resume and append to the same file
   --system-prompt <file> | --append-system-prompt <file>
-  --approve all|policy|ask       all (default) = never ask; policy = allow/deny rules from config, ask when no rule matches; ask = every call
+  --approve all|policy|ask|readonly  all (default) = never ask; policy = allow/deny rules from config, ask when no rule matches; ask = every call; readonly = read-only tools run, every other call is denied
   --lifecycle-error-policy continue|stop  explicit session check failures (default continue); veto always stops
   --input-error-policy stop|continue  extension input failures (default stop); cancellation always stops
   --tool-prompts brief|explain|rules   tool description level (default explain); edit single descriptions with /set toolprompts edit <tool>

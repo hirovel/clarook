@@ -2,12 +2,18 @@
 // 审批槽的三种形态与审批提示组件也在这里:它是唯一需要界面参与的槽。
 
 import {
+  APPROVE_MODES,
   type ApprovalConfig,
   type ApproveDecision,
+  bashPrefixRule,
   DEFAULT_APPROVAL,
   describeApproval,
+  isApproveMode,
   outsideCwd,
   policyApprove,
+  readOnlyApprove,
+  sessionRuleMatches,
+  subjectOf,
 } from "../src/approval.js";
 import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction-presets.js";
 import { DEFAULT_CONFIG_PATH, type Preset, updateConfig } from "../src/config.js";
@@ -41,7 +47,10 @@ import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from 
 
 // ---------- 审批 ----------
 
-type ApprovalChoice = { kind: "allow" | "deny" | "allow-session"; reason?: string };
+/** allow-session 带上要记住的会话规则:工具名,或 bash 命令前缀 `bash:git status *`。 */
+type ApprovalChoice =
+  | { kind: "allow" | "deny"; reason?: string }
+  | { kind: "allow-session"; rule: string };
 
 /** 规则归原会话,显示归当前终端;切会话不把旧请求交给新会话的权限。 */
 export type ApprovalRequest = {
@@ -58,15 +67,32 @@ export type ApprovalPresentation = {
   detach(): void;
 };
 
-/** 审批的四个选项,顺序固定:允许一次、允许并记住(作用域写在文案里)、拒绝并说明、拒绝。 */
-type ApprovalOption = { kind: ApprovalChoice["kind"] | "reason"; label: string };
+/**
+ * 审批选项,顺序固定:允许一次、按命令前缀记住(仅 bash 且命令能给出前缀时)、按工具记住、拒绝并说明、拒绝。
+ * 记住的作用域写在文案里。
+ */
+type ApprovalOption = { kind: ApprovalChoice["kind"] | "reason"; label: string; rule?: string };
 
-const OPTIONS: ApprovalOption[] = [
-  { kind: "allow", label: "Allow once" },
-  { kind: "allow-session", label: "Allow this tool for this session" },
-  { kind: "reason", label: "Deny and tell the model why" },
-  { kind: "deny", label: "Deny" },
-];
+function approvalOptions(call: ToolCall): ApprovalOption[] {
+  const command = subjectOf(call);
+  const prefix =
+    call.name === "bash" && command !== undefined ? bashPrefixRule(command) : undefined;
+  return [
+    { kind: "allow", label: "Allow once" },
+    ...(prefix
+      ? [
+          {
+            kind: "allow-session" as const,
+            label: `Allow \`${prefix.slice("bash:".length)}\` for this session`,
+            rule: prefix,
+          },
+        ]
+      : []),
+    { kind: "allow-session", label: "Allow this tool for this session", rule: call.name },
+    { kind: "reason", label: "Deny and tell the model why" },
+    { kind: "deny", label: "Deny" },
+  ];
+}
 
 /**
  * 审批提示:一行问题(工具、参数、为什么要问),edit/write 的 diff,四个纵向选项,一行淡色提示。
@@ -83,6 +109,7 @@ export class ApprovalPrompt implements Component {
   private contentRows = 0;
   private contentWidth = -1;
   private content: string[] = [];
+  private readonly options: ApprovalOption[];
 
   constructor(
     private readonly call: ToolCall,
@@ -92,7 +119,9 @@ export class ApprovalPrompt implements Component {
     private readonly height: () => number = () => 30,
     private readonly cwd?: string,
     private readonly extraHint?: string,
-  ) {}
+  ) {
+    this.options = approvalOptions(call);
+  }
 
   render(width = 120): string[] {
     const inner = Math.max(1, width - 2);
@@ -145,7 +174,7 @@ export class ApprovalPrompt implements Component {
     if (this.mode === "reason") {
       return layout([c.subtle(`  ${K.submit} deny with this reason · ${K.esc} back`)]);
     }
-    const options = OPTIONS;
+    const options = this.options;
     const labelWidth = Math.max(...options.map((o) => o.label.length));
     // 窄屏不补齐短选项;尾部空格会把按键提示挤到下一行,耗尽详情和操作区域。
     const aligned = labelWidth + 16 <= inner;
@@ -157,7 +186,7 @@ export class ApprovalPrompt implements Component {
     });
     return layout([
       ...rows,
-      c.subtle(`  ${K.move} or 1–4 choose · ${K.enter} confirm · ${K.esc} deny`),
+      c.subtle(`  ${K.move} or 1–${options.length} choose · ${K.enter} confirm · ${K.esc} deny`),
       ...(this.extraHint ? [c.subtle(`  ${this.extraHint}`)] : []),
     ]);
   }
@@ -168,7 +197,8 @@ export class ApprovalPrompt implements Component {
       this.onChange();
       return;
     }
-    this.onDecide({ kind: o.kind });
+    if (o.kind === "allow-session") this.onDecide({ kind: o.kind, rule: o.rule ?? this.call.name });
+    else this.onDecide({ kind: o.kind });
   }
 
   handleInput(data: string): void {
@@ -205,10 +235,11 @@ export class ApprovalPrompt implements Component {
       this.onChange();
       return;
     }
-    const options = OPTIONS;
-    if (pressed(data, "tui.select.up")) this.index = (this.index + 3) % 4;
-    else if (pressed(data, "tui.select.down")) this.index = (this.index + 1) % 4;
-    else if (/^[1-4]$/.test(data)) this.index = Number(data) - 1;
+    const options = this.options;
+    const count = options.length;
+    if (pressed(data, "tui.select.up")) this.index = (this.index + count - 1) % count;
+    else if (pressed(data, "tui.select.down")) this.index = (this.index + 1) % count;
+    else if (/^[1-9]$/.test(data) && Number(data) <= count) this.index = Number(data) - 1;
     else if (pressed(data, "tui.select.confirm")) {
       this.choose(options[this.index] as ApprovalOption);
       return;
@@ -250,7 +281,8 @@ export function askApproval(
     rules.mode === "policy" &&
     (rules.cfg.outsideCwd ?? "ask") === "ask" &&
     outsideCwd(call, ctx.cwd);
-  if (rules.alwaysAllow.has(call.name) && !outside) return Promise.resolve(true);
+  if (!outside && [...rules.alwaysAllow].some((rule) => sessionRuleMatches(rule, call, ctx.cwd)))
+    return Promise.resolve(true);
   if (!request && ctx.deps.requestApproval)
     return ctx.deps.requestApproval({
       call,
@@ -302,25 +334,24 @@ export function presentApproval(ctx: TuiContext, request: ApprovalRequest): Appr
         resolve(false);
         return;
       }
+      // 会话规则只记在会话名单里,不进 cfg.allow:前缀规则要经 sessionRuleMatches 的复合命令检查,
+      // 放进 cfg.allow 就会被普通通配符放过 `git status; rm -rf x`。/set approve 单列这份名单。
       if (decision.kind === "allow-session") {
-        rules.alwaysAllow.add(call.name);
-        // 同时写进规则,/approve 能看到本会话放行了什么。
-        rules.cfg.allow = rules.cfg.allow ?? [];
-        if (!rules.cfg.allow.includes(call.name)) rules.cfg.allow.push(call.name);
+        rules.alwaysAllow.add(decision.rule);
+        const what = decision.rule === call.name ? "" : `${decision.rule} `;
+        ctx.note(c.subtle(`· approve: allowed ${call.name} (${what}not asked again this session)`));
+        resolve(true);
+        return;
       }
-      const allowed = decision.kind !== "deny";
+      if (decision.kind === "allow") {
+        ctx.note(c.subtle(`· approve: allowed ${call.name}`));
+        resolve(true);
+        return;
+      }
       ctx.note(
-        allowed
-          ? c.subtle(
-              `· approve: allowed ${call.name}${decision.kind === "allow-session" ? " (not asked again this session)" : ""}`,
-            )
-          : c.danger(
-              `· approve: denied ${call.name}${decision.reason ? `: ${decision.reason}` : ""}`,
-            ),
+        c.danger(`· approve: denied ${call.name}${decision.reason ? `: ${decision.reason}` : ""}`),
       );
-      resolve(
-        allowed ? true : { allowed: false, ...(decision.reason && { reason: decision.reason }) },
-      );
+      resolve({ allowed: false, ...(decision.reason && { reason: decision.reason }) });
     };
     const onAbort = () => finish();
     const prompt = new ApprovalPrompt(
@@ -346,10 +377,11 @@ export function presentApproval(ctx: TuiContext, request: ApprovalRequest): Appr
   return { completion, detach: () => detach() };
 }
 
-/** 审批槽的三种形态:all 不问;ask 每个调用都问;policy 按规则裁决,ask 的才问。 */
+/** 审批槽的四种形态:all 不问;ask 每个调用都问;policy 按规则裁决,ask 的才问;readonly 只读放行、其余拒绝。 */
 export function approveImpl(ctx: TuiContext): ApprovePolicy {
   const a = ctx.approval;
   if (a.mode === "all") return allowAll;
+  if (a.mode === "readonly") return readOnlyApprove(a.cfg, ctx.cwd);
   const label = (why: string, origin?: ApproveOrigin) =>
     [origin?.agent, origin?.parent ? `via ${origin.parent.name}` : undefined, why]
       .filter(Boolean)
@@ -373,7 +405,9 @@ export function approveImpl(ctx: TuiContext): ApprovePolicy {
 }
 
 export function approveValue(a: ApprovalState): string {
-  return a.mode === "policy" ? `policy: ${describeApproval(a.cfg)}` : a.mode;
+  const session =
+    a.alwaysAllow.size > 0 ? ` · this session [${[...a.alwaysAllow].join(", ")}]` : "";
+  return a.mode === "policy" ? `policy: ${describeApproval(a.cfg)}${session}` : a.mode;
 }
 
 // ---------- 槽的当前形态与切换 ----------
@@ -478,8 +512,7 @@ export async function applySlotValue(ctx: TuiContext, slot: string, value: strin
       ctx.agent.setSlot("steering", value === "step" ? steer : queueToTurnEnd);
       break;
     case "approve":
-      if (value !== "all" && value !== "ask" && value !== "policy")
-        throw new Error("Unknown approval mode");
+      if (!isApproveMode(value)) throw new Error("Unknown approval mode");
       ctx.approval.mode = value;
       ctx.agent.setSlot("approve", approveImpl(ctx));
       value = approveValue(ctx.approval);
@@ -592,8 +625,11 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
   const show = () =>
     [
       `${c.muted("approve")} ${c.text(a.mode)}${a.mode === "policy" ? `  ${c.subtle(describeApproval(a.cfg))}` : ""}`,
+      ...(a.alwaysAllow.size > 0
+        ? [`${c.muted("this session")} ${c.text([...a.alwaysAllow].join(", "))}`]
+        : []),
       c.subtle(
-        "Usage: /set approve all|ask|policy · /set approve allow <rule> · /set approve deny <rule> · /set approve forget <rule> · /set approve outside ask|allow|deny",
+        `Usage: /set approve ${APPROVE_MODES.join("|")} · /set approve allow <rule> · /set approve deny <rule> · /set approve forget <rule> · /set approve outside ask|allow|deny`,
       ),
       c.subtle(
         "rule = tool or tool:pattern; bash patterns match the command (bash:git *), path tools match the path (edit:src/**)",
@@ -604,7 +640,7 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
     return done("approve", label, "applies to the next tool call");
   };
   if (!sub) return show();
-  if (sub === "all" || sub === "ask" || sub === "policy") {
+  if (isApproveMode(sub)) {
     a.mode = sub;
     return apply(sub);
   }

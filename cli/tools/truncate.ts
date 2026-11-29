@@ -96,6 +96,71 @@ export function capLineLength(maxChars: number): (text: string) => string {
       .join("\n");
 }
 
+/** 折叠时最长的重复块:Python 互递归两帧约 6 到 8 行,Java/JS 的递归环每帧一行,24 行留足余量。 */
+const MAX_REPEAT_PERIOD = 24;
+/** 至少出现三次才折叠,与 CPython 回溯的阈值相同;两次重复多半是有意的输出。 */
+const MIN_OCCURRENCES = 3;
+
+const repeatMarker = (period: number, more: number) =>
+  `[${period === 1 ? "previous line" : `previous ${period} lines`} repeated ${more} more times]`;
+
+/**
+ * 折叠连续重复:一行或一个不超过 MAX_REPEAT_PERIOD 行的块紧接着重复,保留第一份,后面换成一行计数标记。
+ * 从前往后贪心,同一位置取最短周期;只在省下的文字比标记长时折叠。没有可折叠的重复时原样返回同一字符串。
+ * 每行先换成编号;对每个周期 p 从后往前算 run[p][i](从 i 起有多少行与 p 行之后相同),
+ * 时间与内存都是 O(行数 × MAX_REPEAT_PERIOD),之后每个位置的判断是 O(MAX_REPEAT_PERIOD)。
+ */
+export function foldRepeats(text: string): string {
+  const lines = text.split("\n");
+  const n = lines.length;
+  if (n < MIN_OCCURRENCES) return text;
+  const ids = new Int32Array(n);
+  const seen = new Map<string, number>();
+  for (let i = 0; i < n; i++) {
+    const line = lines[i] as string;
+    const id = seen.get(line) ?? seen.size;
+    if (id === seen.size) seen.set(line, id);
+    ids[i] = id;
+  }
+  // 没有任何一行出现两次时不可能有重复块,省掉后面的数组。
+  if (seen.size === n) return text;
+  const maxPeriod = Math.min(MAX_REPEAT_PERIOD, Math.floor(n / MIN_OCCURRENCES));
+  const runs: Int32Array[] = [];
+  for (let p = 1; p <= maxPeriod; p++) {
+    const run = new Int32Array(n);
+    for (let i = n - p - 1; i >= 0; i--)
+      run[i] = ids[i] === ids[i + p] ? (run[i + 1] as number) + 1 : 0;
+    runs.push(run);
+  }
+  // 前缀和:第 i 行之前的字符数(每行含换行),用来算折掉的文字量。
+  const before = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++)
+    before[i + 1] = (before[i] as number) + (lines[i] as string).length + 1;
+  const out: string[] = [];
+  let folded = false;
+  let i = 0;
+  while (i < n) {
+    let step = 0;
+    for (let p = 1; p <= maxPeriod; p++) {
+      const occurrences = Math.floor((runs[p - 1]?.[i] as number) / p) + 1;
+      if (occurrences < MIN_OCCURRENCES) continue;
+      const end = i + occurrences * p;
+      const marker = repeatMarker(p, occurrences - 1);
+      if ((before[end] as number) - (before[i + p] as number) <= marker.length + 1) continue;
+      for (let j = i; j < i + p; j++) out.push(lines[j] as string);
+      out.push(marker);
+      step = occurrences * p;
+      break;
+    }
+    if (step === 0) {
+      out.push(lines[i] as string);
+      step = 1;
+    } else folded = true;
+    i += step;
+  }
+  return folded ? out.join("\n") : text;
+}
+
 function fits(output: string, lineCount: number, maxLines: number, maxBytes: number): boolean {
   return lineCount <= maxLines && bytes(output) <= maxBytes;
 }

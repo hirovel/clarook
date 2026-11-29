@@ -43,6 +43,7 @@ import {
 } from "./prompt.js";
 import {
   capabilityNote,
+  catalogProviders,
   fetchRegistry,
   inferModelConfig,
   loadRegistrySync,
@@ -240,6 +241,15 @@ export function bootstrap(): Bootstrap {
     },
     addModel: (providerName, model) => {
       config = addModel(providerName, model);
+    },
+    catalogProviders: async () => catalogProviders(await registry()),
+    // 登录里从目录新增供应商:只加不改,同名已有时报错,不覆盖用户写过的条目。
+    addProvider: (name, provider) => {
+      config = updateConfig((current) => {
+        if (Object.hasOwn(current.providers, name))
+          throw new Error(`Provider ${name} is already in the config.`);
+        return { ...current, providers: { ...current.providers, [name]: provider } };
+      });
     },
     // /settings:只改 defaults 下的那一个键,其余原样落盘。
     saveSetting: (key, value) => {

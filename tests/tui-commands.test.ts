@@ -2412,5 +2412,77 @@ describe("槽命令的分支", () => {
     await outsideRun;
     expect(doc(policy.app)).toContain("finished");
     policy.app.stop();
+
+    // 按命令前缀放行:同前缀不再问;别的命令和复合命令照样问;不写进 cfg 规则,/set approve 单列。
+    const ran: string[] = [];
+    const bashTool = defineTool({
+      name: "bash",
+      description: "run",
+      parameters: Type.Object({ command: Type.String() }),
+      async execute(args) {
+        ran.push(args.command);
+        return textResult("ran");
+      },
+    });
+    const bashTurn = (id: string, command: string): AssistantTurn => ({
+      text: "",
+      toolCalls: [{ id, name: "bash", args: { command } }],
+      stopReason: "tool",
+    });
+    const prefix = bootB(
+      scriptedB([
+        bashTurn("b1", "git status --short"),
+        bashTurn("b2", "git status"),
+        bashTurn("b3", "git status; rm -rf x"),
+        bashTurn("b4", "git push"),
+        { text: "prefix done", toolCalls: [], stopReason: "end" },
+        {
+          text: "",
+          toolCalls: [
+            { id: "r1", name: "read", args: { path: "a.txt" } },
+            { id: "r2", name: "bash", args: { command: "git status" } },
+          ],
+          stopReason: "tool",
+        },
+        { text: "readonly done", toolCalls: [], stopReason: "end" },
+      ]),
+      { approve: DEFAULT_APPROVAL, tools: [bashTool, outsideRead] },
+    );
+    const prefixRun = prefix.app.submit("go");
+    const asked = async () => {
+      for (let i = 0; i < 40 && prefix.app.approvalLines().length === 0; i++) await tick();
+      return plain(prefix.app.approvalLines().join("\n"));
+    };
+    expect(await asked()).toContain("2. Allow `git status *` for this session");
+    prefix.app.approvalInput("2");
+    prefix.app.approvalInput("\r");
+    expect(await asked()).toContain("git status; rm -rf x");
+    prefix.app.approvalInput("\x1b");
+    expect(await asked()).toContain("git push");
+    prefix.app.approvalInput("\x1b");
+    await prefixRun;
+    expect(ran).toEqual(["git status --short", "git status"]);
+    expect(doc(prefix.app)).toContain(
+      "allowed bash (bash:git status * not asked again this session)",
+    );
+    await prefix.app.command("/set approve");
+    prefix.app.dialogInput("7");
+    prefix.app.dialogInput("\r");
+    await vi.waitFor(() =>
+      expect(plain(prefix.app.dialogLines().join("\n"))).toContain("session bash:git status *"),
+    );
+    prefix.app.dialogInput("\x1b");
+
+    // readonly:读照常执行,改与命令不问直接拒,理由回喂模型。
+    await prefix.app.command("/set approve readonly");
+    await prefix.app.submit("look");
+    expect(prefix.app.approvalLines()).toEqual([]);
+    const results = prefix.log.events.filter((e) => e.type === "tool/result").slice(-2);
+    expect(results.map((e) => e.type === "tool/result" && e.isError)).toEqual([false, true]);
+    expect(contentText(results[1]?.type === "tool/result" ? results[1].content : "")).toContain(
+      "read-only mode: bash is not available",
+    );
+    expect(ran).toEqual(["git status --short", "git status"]);
+    prefix.app.stop();
   });
 });

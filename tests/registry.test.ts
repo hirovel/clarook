@@ -13,6 +13,8 @@ import {
 import {
   ASSUMED_CONTEXT,
   capabilityNote,
+  catalogProtocol,
+  catalogProviders,
   closestConfigured,
   describeCapabilities,
   describeInferred,
@@ -22,6 +24,7 @@ import {
   lookupModel,
   type Registry,
   refreshRegistry,
+  registryCachePath,
   registryProviderId,
   resolveCapabilities,
   SNAPSHOT,
@@ -443,6 +446,152 @@ describe("写进配置", () => {
       "use:deepseek/deepseek-v4-flash-vision-exp",
       "done",
     ]);
+  });
+
+  it("目录协议按 npm 包推:三种线路可连,其余包、缺地址、占位地址不列;候选模型只留能调工具的", () => {
+    expect(catalogProtocol("@ai-sdk/openai-compatible", "https://api.acme.test/v1/")).toEqual({
+      protocol: "openai",
+      baseUrl: "https://api.acme.test/v1",
+    });
+    expect(catalogProtocol("@openrouter/ai-sdk-provider", "https://openrouter.ai/api/v1")).toEqual({
+      protocol: "openai",
+      baseUrl: "https://openrouter.ai/api/v1",
+    });
+    expect(catalogProtocol("@ai-sdk/openai", "https://api.meta.test/v1")).toEqual({
+      protocol: "openai-responses",
+      baseUrl: "https://api.meta.test/v1",
+    });
+    // 适配器自己拼 /v1/messages,目录地址的 /v1 去掉。
+    expect(catalogProtocol("@ai-sdk/anthropic", "https://api.mm.test/anthropic/v1")).toEqual({
+      protocol: "anthropic",
+      baseUrl: "https://api.mm.test/anthropic",
+    });
+    for (const [npm, api] of [
+      ["@ai-sdk/anthropic", "https://api.mm.test/anthropic"],
+      ["@ai-sdk/groq", undefined],
+      ["@ai-sdk/google-vertex", undefined],
+      ["@ai-sdk/openai", undefined],
+      ["@ai-sdk/openai-compatible", "https://${HOST}/v1"],
+      [undefined, "https://api.old-cache.test/v1"],
+    ] as const)
+      expect(catalogProtocol(npm, api)).toHaveProperty("reason");
+    const { usable, unavailable } = catalogProviders({
+      acme: {
+        name: "Acme",
+        npm: "@ai-sdk/openai-compatible",
+        api: "https://api.acme.test/v1",
+        env: ["ACME_API_KEY", "ACME_ORG"],
+        models: {
+          coder: { id: "coder", tool_call: true },
+          chat: { id: "chat", tool_call: false },
+          old: { id: "old", tool_call: true, status: "deprecated" },
+          other: { id: "other", tool_call: true, provider: { npm: "@ai-sdk/anthropic" } },
+        },
+      },
+      groq: { npm: "@ai-sdk/groq", env: ["GROQ_API_KEY"], models: {} },
+    });
+    expect(unavailable).toBe(1);
+    expect(usable).toEqual([
+      {
+        id: "acme",
+        name: "Acme",
+        config: {
+          protocol: "openai",
+          baseUrl: "https://api.acme.test/v1",
+          apiKeyEnv: "ACME_API_KEY",
+          models: [],
+        },
+        models: ["coder"],
+      },
+    ]);
+  });
+
+  it("登录 Other provider…:从目录选一家写进配置,进它的 key 输入;key 未验证时目录模型可选", async () => {
+    const dir = testDirectory("clarook-catalog-");
+    const previous = existsSync(DEFAULT_CONFIG_PATH)
+      ? readFileSync(DEFAULT_CONFIG_PATH, "utf8")
+      : undefined;
+    const cache = registryCachePath();
+    mkdirSync(dirname(DEFAULT_CONFIG_PATH), { recursive: true });
+    writeFileSync(
+      DEFAULT_CONFIG_PATH,
+      JSON.stringify({ default: "base/old", providers: { base: { ...DS, apiKey: "fixture" } } }),
+    );
+    writeFileSync(
+      cache,
+      JSON.stringify({
+        acme: {
+          id: "acme",
+          name: "Acme Cloud",
+          npm: "@ai-sdk/openai-compatible",
+          api: "https://api.acme.test/v1",
+          env: ["ACME_API_KEY"],
+          models: { coder: { id: "coder", tool_call: true, limit: { context: 200_000 } } },
+        },
+        base: { npm: "@ai-sdk/openai-compatible", api: "https://base.test/v1", models: {} },
+      }),
+    );
+    vi.stubEnv("CLAROOK_CREDENTIALS", join(dir, "credentials.json"));
+    // 验证请求在测试里一律失败,不连任何供应商。
+    vi.stubGlobal("fetch", async () => {
+      throw new Error("no network in tests");
+    });
+    const boot = bootstrap();
+    const scope = new ProviderRegistry(boot);
+    const s = scope.settings;
+    const calls: string[] = [];
+    try {
+      const deps: LoginDeps = {
+        providers: () => s.providers?.() ?? [],
+        verifyKey: (p, k, signal) => s.verifyKey?.(p, k, signal) ?? Promise.resolve([]),
+        setKey: (p, k) => s.setKey(p, k),
+        ...(s.describeModel && { describeModel: s.describeModel }),
+        ...(s.addModel && { addModel: s.addModel }),
+        ...(s.catalogProviders && { catalogProviders: s.catalogProviders }),
+        ...(s.addProvider && { addProvider: s.addProvider }),
+        useModel: (name) => calls.push(`use:${name}`),
+        onDone: () => calls.push("done"),
+        onChange: () => {},
+      };
+      const dlg = new LoginDialog(deps);
+      const screen = () => stripAnsi(dlg.render(120).join("\n"));
+      expect(screen()).toContain("2. Other provider…");
+      dlg.handleInput("2");
+      dlg.handleInput("\r");
+      for (let i = 0; i < 20 && !screen().includes("models.dev catalogue"); i++)
+        await new Promise((r) => setTimeout(r, 5));
+      // 配置里已有的 base 不再列出。
+      expect(screen()).toContain("Acme Cloud");
+      expect(screen()).not.toMatch(/\bbase\.test/);
+      for (const ch of "acme") dlg.handleInput(ch);
+      dlg.handleInput("\r");
+      expect(JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).providers.acme).toEqual({
+        protocol: "openai",
+        baseUrl: "https://api.acme.test/v1",
+        apiKeyEnv: "ACME_API_KEY",
+        models: [],
+      });
+      expect(screen()).toContain("acme  paste the API key");
+      dlg.handleInput("fixture-key");
+      dlg.handleInput("\r");
+      for (let i = 0; i < 20 && !screen().includes("save without verification"); i++)
+        await new Promise((r) => setTimeout(r, 5));
+      dlg.handleInput("\x13");
+      for (let i = 0; i < 20 && !screen().includes("key saved"); i++)
+        await new Promise((r) => setTimeout(r, 5));
+      expect(screen()).toContain("coder  not in config · 195k ctx · models.dev");
+      dlg.handleInput("\r");
+      dlg.handleInput("\r");
+      expect(boot.config.providers.acme?.models).toEqual([{ name: "coder" }]);
+      expect(calls).toEqual(["use:acme/coder", "done"]);
+    } finally {
+      scope.dispose();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      rmSync(cache, { force: true });
+      if (previous === undefined) rmSync(DEFAULT_CONFIG_PATH, { force: true });
+      else writeFileSync(DEFAULT_CONFIG_PATH, previous);
+    }
   });
 });
 

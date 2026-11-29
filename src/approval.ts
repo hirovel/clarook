@@ -16,10 +16,24 @@ export type ApprovalConfig = {
   outsideCwd?: "ask" | "allow" | "deny";
 };
 
-/** 内置缺省:只读工具放行,其余问人,cwd 之外必问。 */
+/** 审批模式:all 不问;ask 每个调用都问;policy 按规则;readonly 只放行只读工具,其余直接拒。 */
+export const APPROVE_MODES = ["all", "ask", "policy", "readonly"] as const;
+export type ApproveMode = (typeof APPROVE_MODES)[number];
+
+export function isApproveMode(value: string): value is ApproveMode {
+  return (APPROVE_MODES as readonly string[]).includes(value);
+}
+
+/**
+ * 只读工具:执行后磁盘、网络与外部进程都不变。skill 只返回技能正文;tool_search 只在会话日志里登记要加载的工具。
+ * task 不在内:子的审批可由 subagents.approval = allow 绕开父的审批;remember 写跨会话记忆文件。
+ */
+export const READ_ONLY_TOOLS: readonly string[] = ["read", "grep", "glob", "skill", "tool_search"];
+
+/** 内置缺省:只读工具、子 agent 与记忆放行,其余问人,cwd 之外必问。 */
 export const DEFAULT_APPROVAL: ApprovalConfig = {
   default: "ask",
-  allow: ["read", "grep", "glob", "skill", "tool_search", "task", "remember"],
+  allow: [...READ_ONLY_TOOLS, "task", "remember"],
   deny: [],
   outsideCwd: "ask",
 };
@@ -85,6 +99,51 @@ export function ruleMatches(rule: string, call: ToolCall, cwd: string): boolean 
   return matches.test(subject);
 }
 
+/** 改变命令结构的 shell 记号:分隔、管道、后台、重定向、命令替换、换行。引号里的也算,宁可多问。 */
+const SHELL_CONTROL = /[;&|<>`\n\r]|\$\(/;
+
+/** 首词只是入口、第二个词才是动作的命令;前缀取到子命令,git status 不等于放行全部 git。 */
+const SUBCOMMAND_TOOLS = new Set([
+  "git",
+  "npm",
+  "pnpm",
+  "yarn",
+  "bun",
+  "cargo",
+  "go",
+  "docker",
+  "kubectl",
+  "gh",
+]);
+
+/**
+ * 审批提示"按前缀放行"用的会话规则:`bash:git status *`。命令带 shell 控制记号、
+ * 首词不是普通命令名(环境变量赋值、引号、变量),或多用途命令后面不是子命令时不给,返回 undefined。
+ */
+export function bashPrefixRule(command: string): string | undefined {
+  const text = command.trim();
+  if (!text || SHELL_CONTROL.test(text)) return undefined;
+  const [first, second] = text.split(/\s+/);
+  if (!first || !/^[\w./+-]+$/.test(first)) return undefined;
+  if (!SUBCOMMAND_TOOLS.has(first)) return `bash:${first} *`;
+  // git -C . push 之类先写选项的形式没有可靠的子命令,不给前缀,免得退化成放行全部 git。
+  return second && /^[a-z][\w:.-]*$/i.test(second) ? `bash:${first} ${second} *` : undefined;
+}
+
+/**
+ * 会话放行规则的匹配(审批提示里选"本会话放行"得到的规则)。bash 模式额外拒绝带 shell 控制记号的命令,
+ * 前缀规则因此放不过 `git status; rm -rf x`;行尾 " *" 也认裸命令。配置与 /set approve allow 写的规则走 ruleMatches,含义不变。
+ */
+export function sessionRuleMatches(rule: string, call: ToolCall, cwd: string): boolean {
+  if (call.name !== "bash" || !rule.startsWith("bash:")) return ruleMatches(rule, call, cwd);
+  const command = subjectOf(call)?.trim();
+  if (command === undefined || SHELL_CONTROL.test(command)) return false;
+  const pattern = rule.slice("bash:".length);
+  return (
+    wildcard(pattern).test(command) || (pattern.endsWith(" *") && command === pattern.slice(0, -2))
+  );
+}
+
 /** 路径类工具的目标是否落在 cwd 之外。 */
 export function outsideCwd(call: ToolCall, cwd: string): boolean {
   if (!PATH_TOOLS.has(call.name)) return false;
@@ -122,6 +181,29 @@ export function describeApproval(cfg: ApprovalConfig): string {
     `outside cwd ${cfg.outsideCwd ?? "ask"}`,
   ];
   return parts.join(" · ");
+}
+
+/**
+ * 只读模式的审批槽:只读工具放行,其余直接拒,不问人。deny 规则照旧优先;cwd 之外没人可问,
+ * 除非 outsideCwd = allow,一律拒。会话放行与 allow 规则不参与,只读不能被它们放宽。
+ */
+export function readOnlyApprove(cfg: ApprovalConfig, cwd = process.cwd()): ApprovePolicy {
+  const rules: ApprovalConfig = {
+    allow: [...READ_ONLY_TOOLS],
+    deny: cfg.deny ?? [],
+    outsideCwd: cfg.outsideCwd === "allow" ? "allow" : "deny",
+  };
+  return (call) => {
+    const v = decide(call, rules, cwd);
+    if (v.verdict === "allow") return true;
+    return {
+      allowed: false,
+      reason:
+        v.verdict === "deny"
+          ? `read-only mode: ${v.reason}`
+          : `read-only mode: ${call.name} is not available; investigate with read-only tools and describe the change instead`,
+    };
+  };
 }
 
 /**

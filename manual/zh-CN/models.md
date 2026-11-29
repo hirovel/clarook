@@ -12,6 +12,10 @@ Provider 集成传入 `PreparedInput` 对象：`provider.complete({ messages }, 
 
 Responses 适配器提供可选的 `provider.compact(input, options)` 和 `compactWire(input)`，用于独立原生接口。下一次调用将返回的 `window` 放进 `input.native`，`input.messages` 只放当前 system 和新消息。完整窗口原样回传，包含保留项与未知字段，并绑定供应商配置、接口指纹和精确模型。本次 compact 不发送当前 system，后续普通请求仍通过 instructions 携带它；原生请求不发送普通生成参数或文字摘要模板。成功 HTTP 返回无效窗口时，已知用量保留在 `ProviderError.usage`。会话压缩通过同一 PreparedInput 和原日志使用该传输，不自动切换压缩算法或重建历史。预算函数已集中在 `src/context.ts`，原生总占用未知时 `contextSize().tokens` 和 `contextTokens()` 返回 `null`。自定义 Provider 须携带 `input.native` 或明确拒绝，不能只发送可读消息。
 
+## 添加其他供应商
+
+运行 `/login`，选 **Other provider…**。Clarook 列出 models.dev 目录里它能直连的供应商，也就是走 OpenAI chat completions、OpenAI Responses 或 Anthropic Messages 的那些。输入文字过滤，按 Enter 选定。Clarook 把这家写进 `config.json`，带上协议、地址和 key 的环境变量名，然后打开 key 输入框。key 验证通过后，从供应商的模型清单里选一个，只有选中的模型写进配置。需要专用 SDK（如 Bedrock、Vertex、Gemini）或账户专属地址的供应商不在列表里，请在 `providers` 下手写。目录不可用时（离线或尚未下载），这个入口会说明原因，并给出配置文件的位置。`dialect`、`reasoningField` 这类设置保持默认值；供应商需要时请手动填写。
+
 ## 不接受图片的模型
 
 模型不接受图片时，每次请求把你消息里和工具结果里的图片换成一句占位文字 `(image omitted: model does not support images)`，连续几张只留一句。会话里保留原图：换成接受图片的模型后照常发送。是否接受图片取自模型目录（models.dev 的输入模态）；在模型条目里写 `imageInput` 可以覆盖，例如 `{ "name": "my-model", "imageInput": false }`。配置和目录都没有写时照常发送图片。请求检视器的 HTTP JSON 里能看到实际发出的内容。

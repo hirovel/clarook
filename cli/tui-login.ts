@@ -1,13 +1,14 @@
 // 登录对话框与列表选择器:没有 key 也能进界面,在界面里选供应商、贴 key、验证、选模型。
 // 两个组件都不画框线;↑↓ 选,Enter 定,Esc 退。key 输入遮罩,只露尾四位,从不上屏、不进日志。
 
-import type { ModelConfig } from "../src/config.js";
+import { DEFAULT_CONFIG_PATH, type ModelConfig, type ProviderConfig } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { K, keyLabel, pressed } from "./keybindings.js";
 import type { ProviderSummary } from "./model-settings.js";
-import { describeInferred, type Inferred } from "./registry.js";
+import { type CatalogProvider, describeInferred, type Inferred } from "./registry.js";
 import { c, G, selectedText } from "./theme.js";
 import { cleanPasteText, printableInput } from "./tui-format.js";
+import { Palette } from "./tui-palette.js";
 import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
 
 export type PickRow = {
@@ -200,6 +201,10 @@ export type LoginDeps = {
   describeModel?(providerName: string, modelId: string): Promise<Inferred>;
   /** 把模型写进配置。 */
   addModel?(providerName: string, model: ModelConfig): void;
+  /** models.dev 目录里能直连的供应商;和 addProvider 都有时,供应商列表末尾多一行 Other provider…。 */
+  catalogProviders?(): Promise<{ usable: CatalogProvider[]; unavailable: number }>;
+  /** 把目录里选中的供应商写进配置。 */
+  addProvider?(name: string, provider: ProviderConfig): void;
   /** 切换到 供应商/模型;setDefault 为真时同时设为缺省。 */
   useModel(name: string, setDefault: boolean): void;
   /** 结束(成功或取消)。 */
@@ -208,8 +213,13 @@ export type LoginDeps = {
   height?(): number;
 };
 
+export const OTHER_PROVIDER = "Other provider…";
+
 type Step =
   | { kind: "providers" | "models"; picker: ListPicker }
+  | { kind: "catalog"; picker: Palette }
+  /** 目录加载中、目录不可用或写配置失败:只有说明,Esc 回供应商列表。 */
+  | { kind: "notice"; text: string }
   | {
       kind: "key";
       provider: ProviderSummary;
@@ -247,6 +257,8 @@ export class LoginDialog implements Component {
   }
 
   private readonly intro: string | undefined;
+  /** 本次从目录新增的供应商 → 目录里的模型;key 未验证时作为候选。 */
+  private readonly catalogModels = new Map<string, string[]>();
 
   invalidate(): void {}
 
@@ -258,7 +270,8 @@ export class LoginDialog implements Component {
 
   render(width = 80): string[] {
     const s = this.step;
-    if (s.kind === "providers" || s.kind === "models") return s.picker.render(width);
+    if (s.kind === "providers" || s.kind === "models" || s.kind === "catalog")
+      return s.picker.render(width);
     const height = Math.max(1, (this.deps.height?.() ?? 24) - 2);
     const wrap = (text: string) =>
       text.split("\n").flatMap((line) => wrapTextWithAnsi(line, Math.max(1, width - 2)));
@@ -304,6 +317,11 @@ export class LoginDialog implements Component {
         ...footer.map((line) => ` ${c.subtle(line)}`),
       ];
     }
+    if (s.kind === "notice")
+      return [
+        ...wrap(s.text).slice(0, Math.max(0, height - 1)),
+        truncateToWidth(c.subtle(`${K.esc} back`), width),
+      ];
     if (s.kind === "checking") {
       return [
         ...wrap(`${s.provider.name}  checking the key with GET /models …`).slice(
@@ -319,8 +337,15 @@ export class LoginDialog implements Component {
   handleInput(data: string): void {
     if (this.closed) return;
     const s = this.step;
-    if (s.kind === "providers" || s.kind === "models") {
+    if (s.kind === "providers" || s.kind === "models" || s.kind === "catalog") {
       s.picker.handleInput(data);
+      return;
+    }
+    if (s.kind === "notice") {
+      if (pressed(data, "tui.select.cancel")) {
+        this.step = this.providerStep();
+        this.deps.onChange();
+      }
       return;
     }
     if (s.kind === "key") {
@@ -334,16 +359,7 @@ export class LoginDialog implements Component {
       } else if (pressed(data, "tui.select.cancel")) {
         this.step = this.providerStep(s.provider.name);
       } else if (pressed(data, "app.save") && s.allowUnverified && s.buffer.trim()) {
-        try {
-          this.saveAndSelect(
-            s.provider,
-            s.buffer.trim(),
-            s.provider.models.map((label) => ({ label })),
-            undefined,
-          );
-        } catch (error) {
-          this.keyFailure(s.provider, s.buffer.trim(), error, true);
-        }
+        this.saveUnverified(s, s.buffer.trim());
       } else if (pressed(data, "tui.editor.deleteCharBackward") || data === "\b") {
         s.buffer = Array.from(s.buffer).slice(0, -1).join("");
         s.error = undefined;
@@ -374,17 +390,29 @@ export class LoginDialog implements Component {
   }
 
   private providerStep(current?: string, providers = this.deps.providers()): Step {
+    // 按行对象认出入口,配置里即使有同名供应商也不会混淆。
+    const other: PickRow | undefined =
+      this.deps.catalogProviders && this.deps.addProvider
+        ? { label: OTHER_PROVIDER, note: "add one from the models.dev catalogue" }
+        : undefined;
     return {
       kind: "providers",
       picker: new ListPicker(
         `${c.bold(c.text("Set up a provider"))}${this.intro ? `  ${c.subtle(this.intro)}` : ""}`,
-        providers.map((p) => ({
-          label: p.name,
-          current: p.name === current,
-          note: `${p.protocol}   ${p.requiresApiKey === false ? "no API key required" : p.keySource ? `key: ${p.keySource}` : "no key"}${p.env ? `   ${p.env}` : ""}`,
-        })),
+        [
+          ...providers.map((p) => ({
+            label: p.name,
+            current: p.name === current,
+            note: `${p.protocol}   ${p.requiresApiKey === false ? "no API key required" : p.keySource ? `key: ${p.keySource}` : "no key"}${p.env ? `   ${p.env}` : ""}`,
+          })),
+          ...(other ? [other] : []),
+        ],
         `${K.move} choose · ${K.enter} continue · ${K.esc} close (/login opens this again)`,
         (row) => {
+          if (row === other) {
+            void this.openCatalog();
+            return;
+          }
           const provider = providers.find((p) => p.name === row.label);
           if (provider) this.step = this.providerEntry(provider);
           this.deps.onChange();
@@ -394,6 +422,75 @@ export class LoginDialog implements Component {
         () => this.deps.height?.() ?? 24,
       ),
     };
+  }
+
+  /** 目录可能要联网取(最多几秒);取到前显示说明,期间 Esc 回列表,迟到结果丢弃。 */
+  private async openCatalog(): Promise<void> {
+    const loading: Step = { kind: "notice", text: "Loading the models.dev provider catalogue …" };
+    this.step = loading;
+    this.deps.onChange();
+    let catalog: { usable: CatalogProvider[]; unavailable: number } | undefined;
+    try {
+      catalog = await this.deps.catalogProviders?.();
+    } catch {
+      catalog = undefined;
+    }
+    if (this.closed || this.step !== loading) return;
+    // 已在配置里(或由扩展注册)的名字不再列出,新增只加不改。
+    const taken = new Set(this.deps.providers().map((p) => p.name));
+    const usable = catalog?.usable.filter((p) => !taken.has(p.id)) ?? [];
+    if (!usable.length) {
+      this.step = {
+        kind: "notice",
+        text: [
+          "The models.dev provider catalogue is not available (offline, or not downloaded yet).",
+          `To add a provider by hand, add an entry under "providers" in ${DEFAULT_CONFIG_PATH} with protocol, baseUrl, apiKeyEnv and models, then run /login again.`,
+        ].join("\n"),
+      };
+      this.deps.onChange();
+      return;
+    }
+    const skipped = catalog?.unavailable ?? 0;
+    this.step = {
+      kind: "catalog",
+      picker: new Palette(
+        usable.map((p) => ({
+          kind: "login",
+          label: p.name,
+          note: `${p.id} · ${p.config.protocol} · ${p.config.baseUrl}`,
+          run: () => this.addCatalogProvider(p),
+        })),
+        () => {
+          this.step = this.providerStep();
+          this.deps.onChange();
+        },
+        () => this.deps.onChange(),
+        () => this.deps.height?.() ?? 24,
+        {
+          heading: "Add a provider from the models.dev catalogue",
+          action: "add",
+          ...(skipped > 0 && {
+            hint: `${skipped} catalogue providers are not listed: they need an SDK or an account-specific URL Clarook does not support.`,
+          }),
+        },
+      ),
+    };
+    this.deps.onChange();
+  }
+
+  /** 写进配置后直接进该供应商的 key 输入步;key 仍只经这个对话框。 */
+  private addCatalogProvider(entry: CatalogProvider): void {
+    try {
+      this.deps.addProvider?.(entry.id, entry.config);
+      const provider = this.deps.providers().find((p) => p.name === entry.id);
+      if (!provider)
+        throw new Error(`Provider ${entry.id} did not appear after saving the config.`);
+      this.catalogModels.set(entry.id, entry.models);
+      this.step = this.providerEntry(provider);
+    } catch (error) {
+      this.step = { kind: "notice", text: cleanPasteText(`✗ ${errorMessage(error)}`) };
+    }
+    this.deps.onChange();
   }
 
   private providerEntry(provider: ProviderSummary): Step {
@@ -429,22 +526,9 @@ export class LoginDialog implements Component {
             ? {}
             : { note: "not on the server" }),
       }));
-      // 服务器上多出来的:能推出配置就可选,行上写窗口、价格与出处;推不出就只列出。
-      const inferred = new Map<string, ModelConfig>();
       const extra = remote.filter((m) => !provider.models.includes(m));
-      if (this.deps.describeModel && this.deps.addModel) {
-        const described = await Promise.all(
-          extra.map((m) => this.deps.describeModel?.(provider.name, m)),
-        );
-        if (this.closed || this.step !== checking) return;
-        extra.forEach((m, i) => {
-          const d = described[i];
-          if (d) {
-            inferred.set(m, d.model);
-            rows.push({ label: m, note: `not in config · ${describeInferred(d)}` });
-          } else rows.push({ label: m, note: "not in config", disabled: true });
-        });
-      } else for (const m of extra) rows.push({ label: m, note: "not in config", disabled: true });
+      const inferred = await this.describeExtras(provider, rows, extra);
+      if (this.closed || this.step !== checking) return;
       this.saveAndSelect(provider, key, rows, remote.length, inferred);
       this.deps.onChange();
     } catch (err) {
@@ -452,6 +536,62 @@ export class LoginDialog implements Component {
       this.keyFailure(provider, key, err, !verified);
       this.deps.onChange();
     }
+  }
+
+  /** 服务器上(或目录里)多出来的:能推出配置就可选,行上写窗口与出处;推不出就只列出。 */
+  private async describeExtras(
+    provider: ProviderSummary,
+    rows: PickRow[],
+    extra: string[],
+  ): Promise<Map<string, ModelConfig>> {
+    const inferred = new Map<string, ModelConfig>();
+    if (!this.deps.describeModel || !this.deps.addModel) {
+      for (const m of extra) rows.push({ label: m, note: "not in config", disabled: true });
+      return inferred;
+    }
+    const described = await Promise.all(
+      extra.map((m) => this.deps.describeModel?.(provider.name, m)),
+    );
+    extra.forEach((m, i) => {
+      const d = described[i];
+      if (d) {
+        inferred.set(m, d.model);
+        rows.push({ label: m, note: `not in config · ${describeInferred(d)}` });
+      } else rows.push({ label: m, note: "not in config", disabled: true });
+    });
+    return inferred;
+  }
+
+  /** 不验证就保存。刚从目录加的供应商配置里还没有模型,用目录里的模型作候选。 */
+  private saveUnverified(step: Extract<Step, { kind: "key" }>, key: string): void {
+    const { provider } = step;
+    const rows = provider.models.map((label) => ({ label }));
+    const extra = (this.catalogModels.get(provider.name) ?? []).filter(
+      (m) => !provider.models.includes(m),
+    );
+    const save = (inferred: Map<string, ModelConfig>) => {
+      try {
+        this.saveAndSelect(provider, key, rows, undefined, inferred);
+      } catch (error) {
+        this.keyFailure(provider, key, error, true);
+      }
+    };
+    if (!extra.length) {
+      save(new Map());
+      return;
+    }
+    this.describeExtras(provider, rows, extra).then(
+      (inferred) => {
+        if (this.closed || this.step !== step) return;
+        save(inferred);
+        this.deps.onChange();
+      },
+      (error) => {
+        if (this.closed || this.step !== step) return;
+        this.keyFailure(provider, key, error, true);
+        this.deps.onChange();
+      },
+    );
   }
 
   private keyFailure(

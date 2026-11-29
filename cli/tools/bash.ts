@@ -11,7 +11,7 @@ import { textResult } from "../../src/tool-result.js";
 import type { ToolContext } from "../../src/tools.js";
 import { defineTool, described, ToolOutcomeUnknownError } from "../../src/tools.js";
 import { stopProcessTree } from "../process-tree.js";
-import { keepTail, type TruncationPolicy } from "./truncate.js";
+import { foldRepeats, keepTail, type TruncationPolicy } from "./truncate.js";
 
 /** 缺省超时与模型可见的输出尾部预算。完整原文流式写入 Recording。 */
 export const DEFAULT_TIMEOUT_S = 120;
@@ -260,9 +260,10 @@ function applyTruncation(
     exitCode: number;
   },
 ): string {
+  // 先按原文截取窗口,范围说明的行号与字节数才对得上全文文件;再折叠窗口里的连续重复,只缩小给模型看的文字。
   const t = truncate(output);
-  if (!t.truncated && !capture.omitted && capture.missingFrom === undefined)
-    return t.text.trimEnd();
+  const shown = foldRepeats(t.text).trimEnd();
+  if (!t.truncated && !capture.omitted && capture.missingFrom === undefined) return shown;
   // 仅截断展示;无 Recording 的直接调用只在需要时写临时原文。
   const fullPath = capture.path ?? join(mkdtempSync(join(tmpdir(), "kernel-bash-")), "output.txt");
   if (!capture.path) writeFileSync(fullPath, output, "utf8");
@@ -275,7 +276,7 @@ function applyTruncation(
     capture.missingFrom === undefined
       ? `Full output: ${fullPath}`
       : `Recording incomplete from byte ${capture.missingFrom}; available prefix: ${fullPath}`;
-  return `${t.text.trimEnd()}\n[${range}. ${capture.exitCode === 0 ? "Exit code: 0. " : ""}${location}]`;
+  return `${shown}\n[${range}. ${capture.exitCode === 0 ? "Exit code: 0. " : ""}${location}]`;
 }
 
 function findBash(): string | null {

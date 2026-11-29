@@ -3,7 +3,7 @@
 // slots(策略槽)、children(子 agent)、inspector(检视器)。函数字段是组装处提供的少数动作。
 
 import type { Agent } from "../src/agent.js";
-import type { ApprovalConfig } from "../src/approval.js";
+import type { ApprovalConfig, ApproveMode } from "../src/approval.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
 import type { Price, UsageAccumulator } from "../src/cost.js";
 import type { AgentEvent, Usage } from "../src/events.js";
@@ -128,8 +128,8 @@ export type RequestState = {
 /** 审批:规则对象被策略实现闭包引用,/approve 改它即生效。 */
 export type ApprovalState = {
   cfg: ApprovalConfig;
-  mode: "all" | "ask" | "policy";
-  /** 明确选择本会话放行的工具,本会话内不再问。 */
+  mode: ApproveMode;
+  /** 审批提示里选择本会话放行的规则(工具名,或 bash 命令前缀 `bash:git status *`),本会话内不再问。 */
   alwaysAllow: Set<string>;
   overlay: OverlayHandle | undefined;
   prompt: ApprovalPrompt | undefined;
