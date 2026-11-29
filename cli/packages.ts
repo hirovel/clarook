@@ -8,6 +8,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -43,6 +44,9 @@ const CODE = [".ts", ".js", ".mjs"] as const;
 
 export const packagesDir = (home = clarookHome()): string => join(home, "packages");
 const hash = (text: string): string => createHash("sha1").update(text).digest("hex").slice(0, 16);
+// 本地包的身份与相对写法按真实路径算:macOS 的临时目录、经符号链接进入的目录里,
+// process.cwd() 是物理路径,用户给的绝对路径可能是逻辑路径,两边直接比较会认成两个包。
+const realOrSelf = (path: string): string => (existsSync(path) ? realpathSync(path) : path);
 const declarationSource = (declared: PackageDeclaration): string =>
   typeof declared === "string" ? declared : declared.source;
 
@@ -78,7 +82,7 @@ export function parsePackageSource(source: string, base = process.cwd()): Packag
     return { kind: "git", identity: `git:${url.replace(/\.git$/, "")}`, url, ...(ref && { ref }) };
   }
   const path = resolve(base, text);
-  return { kind: "local", identity: `local:${path}`, path };
+  return { kind: "local", identity: `local:${realOrSelf(path)}`, path };
 }
 
 /** 安装后的包根目录;本地包就是它自己的目录。 */
@@ -494,7 +498,7 @@ export function withPackage(
     parsed.kind !== "local"
       ? source.trim()
       : relativeLocal
-        ? `./${relative(base, parsed.path).split(sep).join("/")}`
+        ? `./${relative(realOrSelf(base), realOrSelf(parsed.path)).split(sep).join("/")}`
         : parsed.path;
   return [...withoutPackage(declarations, source, base).kept, stored];
 }

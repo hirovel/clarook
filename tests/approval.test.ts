@@ -345,6 +345,22 @@ describe("规则裁决", () => {
 
 describe("界面:策略提示、选择理由、/approve 规则", () => {
   it("非只读工具弹提示并写明原因;选择第三项 + 理由 → 拒绝结果带理由;/approve allow 后不再问", async () => {
+    const bashPrompt = (args: unknown) =>
+      new ApprovalPrompt(call("bash", args), "needs approval", () => {})
+        .render(80)
+        .map(plain)
+        .join("\n");
+    // 摘要行已经给出命令;参数只有 command 时不再整体回显 JSON。
+    const onlyCommand = bashPrompt({ command: "git status" });
+    expect(onlyCommand).toContain("git status");
+    expect(onlyCommand).not.toContain('"command"');
+    // 其他参数(如 timeout)仍要在 JSON 回显里可见,审批时能核对完整调用。
+    const timed = bashPrompt({ command: "pnpm test", timeout: 60000 });
+    expect(timed).toContain('"command": "pnpm test"');
+    expect(timed).toContain('"timeout": 60000');
+    // 命令里有显示时会被去掉的控制字符:仍回显转义后的 JSON,审批人看到的不比执行的少。
+    expect(bashPrompt({ command: "echo ok\u001b[2K\u0008rm -rf x" })).toContain("\\u001b");
+
     let rows = 12;
     let decision: { kind: string; reason?: string } | undefined;
     const prompt = new ApprovalPrompt(

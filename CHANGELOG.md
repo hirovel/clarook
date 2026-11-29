@@ -13,8 +13,16 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - The approval prompt no longer offers a prefix for shells, interpreters, wrappers and commands whose arguments run or write anything (`find`, `sed`, `env`, `sudo`, `xargs`, `npx`, `make` and others), or for subcommands such as `npm exec`, `docker run`, `gh api`, `git config` and `git push`. `npm run` remembers the script name (`npm run build *`). A saved project prefix that is no longer offered is ignored and listed in `/set approve`.
 - Template and command discovery does not follow directory links, skips file links that point outside their directory, and skips files over 256 KiB.
 
+### Changed
+
+- The bash tool description says that each call already starts in the working directory and that `read` takes a line range. In a self-use session the model had prefixed 107 of 108 commands with `cd <working directory> &&`; with the new text, 0 of 46.
+
 ### Fixed
 
+- A local package given through a symbolic link (including macOS temporary directories) is stored and removed as the same package as its real path; `packages add -l` no longer writes a `./../../…` path that only works on one machine.
+- A failing extension command names the command, the extension file and the error type: `/deploy (/path/ext.mjs): RangeError: …`.
+- The approval dialog shows a bash command once when the call has no other arguments. The JSON arguments still appear when there are other arguments, when the command is longer than the summary line, or when it contains control characters.
+- Confirmation dialogs for destructive actions (file restore, session delete, quit while working, extension `confirm`) stop at the first and last option; Down on Cancel no longer wraps to the destructive option.
 - `/resources` lists user-level instruction files (`~/.claude/CLAUDE.md`, `~/.clarook/AGENTS.md`) under `User instructions` instead of `Project instructions`.
 - **Undo last restore** no longer overwrites changes Clarook made after the restore; such files are marked `changed since the restore` and skipped unless you choose to overwrite. An undo that overwrote them can itself be undone.
 - A write or edit that fails no longer leaves a file change in `/files`, and no longer makes an earlier restore skip that file as changed.

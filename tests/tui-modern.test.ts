@@ -338,7 +338,9 @@ describe("通知、标题、剪贴板、链接", () => {
       expect(screen).toContain(osc8("after.txt", fileUrl("after.txt", d)));
       expect(screen).toContain(osc8("child-before.txt", fileUrl("child-before.txt", a)));
       expect(screen).toContain(osc8("child-after.txt", fileUrl("child-after.txt", d)));
-      expect(screen).toContain(osc8(absolute, fileUrl(absolute)));
+      // 绝对路径的长度随系统临时目录变化(macOS 的 /var/folders/… 在 100 列里会折行),
+      // 折行后每段各自带同一个链接,这里只认链接地址,不假定整条路径落在一行。
+      expect(screen).toContain(`\x1b]8;;${fileUrl(absolute)}\x07`);
       const unknown = screen.split("\n").find((line) => stripAnsi(line).includes("unknown.txt"));
       expect(unknown).toBeDefined();
       expect(unknown).not.toContain("\x1b]8;;");

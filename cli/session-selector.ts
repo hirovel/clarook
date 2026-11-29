@@ -151,6 +151,7 @@ export class SessionSelector extends Palette {
       back,
       this.changed,
       this.dialogHeight,
+      false, // 删除不可撤销:上下键到首尾就停。
     );
     this.confirmation = picker;
     this.changed();

@@ -46,7 +46,13 @@ import {
 } from "./tool-prompts.js";
 import type { TuiAppDeps } from "./tui-app.js";
 import type { ApprovalState, TuiContext } from "./tui-context.js";
-import { formatArgs, printableInput, toolCallDetail } from "./tui-format.js";
+import {
+  ARG_SUMMARY_MAX,
+  formatArgs,
+  plainDisplayText,
+  printableInput,
+  toolCallDetail,
+} from "./tui-format.js";
 import { TextEditor } from "./tui-text-editor.js";
 import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
 
@@ -106,6 +112,29 @@ function approvalOptions(call: ToolCall): ApprovalOption[] {
 }
 
 /**
+ * 审批提示的原始参数回显:摘要行已经写出整条命令,参数只有 command 时再铺一份 JSON 只是重复。
+ * 摘要截断的长命令仍在详情里补全原文;带其他参数(如 timeout)时整体回显,审批人才能核对完整调用。
+ */
+function argsEcho(args: unknown): string {
+  if (args && typeof args === "object" && !Array.isArray(args)) {
+    const a = args as Record<string, unknown>;
+    const keys = Object.keys(a);
+    if (
+      keys.length === 1 &&
+      keys[0] === "command" &&
+      typeof a.command === "string" &&
+      a.command !== ""
+    ) {
+      const command = plainDisplayText(a.command);
+      // 显示用的清理会去掉控制字符;命令里有这类字符时照旧回显 JSON,审批人能看到转义后的原文。
+      if (command !== a.command) return JSON.stringify(args, null, 2);
+      return command.length > ARG_SUMMARY_MAX ? command : "";
+    }
+  }
+  return JSON.stringify(args, null, 2) ?? "";
+}
+
+/**
  * 审批提示:一行问题(工具、参数、为什么要问),edit/write 的 diff,四个纵向选项,一行淡色提示。
  * ↑↓ 或数字 1–4 移动,Enter 执行;Esc 视为拒绝。
  * 第三项进入输入理由,理由原样进工具结果喂回模型。
@@ -138,8 +167,7 @@ export class ApprovalPrompt implements Component {
     const inner = Math.max(1, width - 2);
     if (this.mode === "choose" && this.contentWidth !== inner) {
       const detail =
-        toolCallDetail(this.call.name, this.call.args, "full") ||
-        JSON.stringify(this.call.args, null, 2);
+        toolCallDetail(this.call.name, this.call.args, "full") || argsEcho(this.call.args);
       this.content = [
         c.subtle(this.why),
         ...(visibleWidth(this.call.name) > inner - 2 ? [c.muted(this.call.name)] : []),

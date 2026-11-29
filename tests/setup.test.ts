@@ -1339,6 +1339,11 @@ describe("setup data and persistence", () => {
             rmdirSync(snapshot);
             term.feed("\x1b[B");
             term.feed("\r");
+            // 等重试真正写成功、旧的保存错误消失再看后面的页面;否则错误里的长路径
+            // (macOS 临时目录在 /var/folders/… 下)会把未完成调用挤出第一页。
+            await vi.waitFor(() =>
+              expect(host.app().dialogLines().join("\n")).not.toContain("Cannot exit:"),
+            );
           } else {
             term.feed("\x03");
             expect(host.app().dialogLines().join("\n")).toContain("Quit Clarook");

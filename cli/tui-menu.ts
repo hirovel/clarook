@@ -35,12 +35,13 @@ export function openDialog<T>(
   });
 }
 
-/** 弹一个列表,resolve 选中的行;Esc 取消 resolve undefined。 */
+/** 弹一个列表,resolve 选中的行;Esc 取消 resolve undefined。wrap=false 用于破坏性确认。 */
 export function choose(
   ctx: TuiContext,
   title: string,
   rows: PickRow[],
   hint = menuHint(),
+  opts: { wrap?: boolean } = {},
 ): Promise<Picked | undefined> {
   return openDialog<Picked>(
     ctx,
@@ -53,6 +54,7 @@ export function choose(
         () => done(),
         () => ctx.tui.requestRender(),
         () => ctx.deps.terminal.rows,
+        opts.wrap ?? true,
       ),
   );
 }
@@ -108,10 +110,16 @@ export async function confirmChoice(
   note: string,
   yes = "confirm",
 ): Promise<boolean | undefined> {
-  const picked = await choose(ctx, title(heading, note), [
-    { label: "No", note: "back", current: true },
-    { label: "Yes", note: yes },
-  ]);
+  const picked = await choose(
+    ctx,
+    title(heading, note),
+    [
+      { label: "No", note: "back", current: true },
+      { label: "Yes", note: yes },
+    ],
+    undefined,
+    { wrap: false },
+  );
   return picked ? picked.row.label === "Yes" : undefined;
 }
 

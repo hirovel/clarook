@@ -342,6 +342,31 @@ export default () => ({ commands: [{
     }
   });
 
+  it("扩展命令抛错时显示错误类型、消息与来源", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-command-error-"));
+    const extension = join(tmp, "explode.mjs");
+    writeFileSync(
+      extension,
+      `export default () => ({ commands: [{ name: "explode", description: "Throwing extension command", handler() { throw new RangeError("DEPLOY_TARGET_MISSING"); } }] });`,
+    );
+    const log = new EventLog();
+    const loaded = await loadExtensions(await importExtensionModules([extension], tmp), {
+      cwd: tmp,
+      log,
+    });
+    const { app } = bootB(scriptedB([]), { commands: loaded.commands }, log);
+    try {
+      const before = [...log.events];
+      await app.command("/explode");
+      expect(doc(app)).toContain("RangeError: DEPLOY_TARGET_MISSING");
+      expect(doc(app)).toContain(extension);
+      expect(log.events).toEqual(before);
+    } finally {
+      app.stop();
+      await loaded.dispose();
+    }
+  });
+
   it("扩展UI在Esc、替换、忙时与旧宿主关闭后失活,迟到续体不覆盖新输入框", async () => {
     const results: unknown[][] = [];
     let releaseCommand = () => {};

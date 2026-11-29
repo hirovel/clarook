@@ -72,14 +72,14 @@ export function createBashTool(
     outputSchema: SHELL_OUTPUT_SCHEMA,
     ...described({
       core:
-        "Run a bash command; returns stdout and stderr combined. Each call starts in the working directory; cd lasts for that call only. " +
+        "Run a bash command; returns stdout and stderr combined. Each call already starts in the working directory, so do not prefix commands with cd; a cd inside a command lasts for that call only. " +
         `Default timeout ${defaultTimeout} s. Set the timeout parameter for a command that may run longer; a shell timeout wrapper cannot extend it. ` +
         "Long output keeps the last 50 KiB.",
       // 描述只提当前确实提供的工具:搜索工具缺省不开,开了才指向 grep 与 glob。
       guidance: opts.search
         ? "Read files with the read tool and search with the grep and glob tools instead of cat, grep or find; use bash for builds, tests, git and other commands. " +
           "Quote paths that contain spaces."
-        : "Read files with the read tool instead of cat or sed.",
+        : "Read files with the read tool instead of cat, head or sed; use its offset and limit for a line range.",
       rules: opts.search
         ? "NEVER use bash to read or search files (cat, head, grep, find, ls); use read, grep and glob."
         : "NEVER use bash to read files (cat, head, sed); use read. Search with rg, grep or find in bash.",

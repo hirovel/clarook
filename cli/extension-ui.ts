@@ -288,26 +288,28 @@ export class ExtensionUIHost {
       if (component) this.singleton.set(slot, { source, component });
       this.refresh();
     };
+    const pick = (title: string, options: readonly string[], opts?: DialogOptions, wrap = true) => {
+      const rows = options.map((label) => ({ label: plainDisplayText(label) }));
+      return prompt<string>(
+        (done) =>
+          new ListPicker(
+            plainDisplayText(title),
+            rows,
+            `${K.move} select · ${K.enter} choose · ${K.esc} cancel`,
+            (row) => done(options[rows.indexOf(row)] ?? ""),
+            controllerCancel,
+            () => this.refresh(),
+            () => this.ctx.deps.terminal.rows,
+            wrap,
+          ),
+        opts,
+      );
+    };
     const ui: ExtensionUI = {
       custom,
-      select: (title, options, opts) => {
-        const rows = options.map((label) => ({ label: plainDisplayText(label) }));
-        return prompt<string>(
-          (done) =>
-            new ListPicker(
-              plainDisplayText(title),
-              rows,
-              `${K.move} select · ${K.enter} choose · ${K.esc} cancel`,
-              (row) => done(options[rows.indexOf(row)] ?? ""),
-              controllerCancel,
-              () => this.refresh(),
-              () => this.ctx.deps.terminal.rows,
-            ),
-          opts,
-        );
-      },
+      select: (title, options, opts) => pick(title, options, opts),
       confirm: async (title, message, opts) =>
-        (await ui.select(`${title} · ${message}`, ["No", "Yes"], opts)) === "Yes",
+        (await pick(`${title} · ${message}`, ["No", "Yes"], opts, false)) === "Yes",
       input: (title, placeholder, opts) =>
         prompt<string>((done) => {
           const input = new Input();

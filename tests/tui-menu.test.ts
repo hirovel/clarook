@@ -614,10 +614,20 @@ describe("命令选单", () => {
       await pick("1");
       expect(menu()).toContain("Overwrite all, including changed files");
       expect(menu()).toContain("a.txt · modified · changed since the restore");
+      // 破坏性确认不绕回:光标已在 Cancel 上,再按 Down 仍停在 Cancel。
+      app.dialogInput("\x1b[B");
       app.dialogInput("\r");
       await tick();
       expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("user");
       expect(readFileSync(join(dir, "b.txt"), "utf8")).toBe("user");
+      // 普通选单仍然首尾相接:第一行往上跳到最后一组。
+      await app.command("/files");
+      app.dialogInput("\x1b[A");
+      const lastGroup = menu()
+        .split("\n")
+        .find((line) => line.includes("User · change files"));
+      expect(lastGroup).toContain("›");
+      app.dialogInput("\x1b");
       app.stop();
       log.recording?.dispose();
     } finally {

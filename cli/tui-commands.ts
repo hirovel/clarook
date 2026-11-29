@@ -2215,6 +2215,21 @@ export async function command(
   }
 }
 
+/**
+ * 扩展命令失败时把命令名、扩展来源与错误类型放进同一条消息;消息正文仍由 errorMessage 归一。
+ * 外层 command 只拿到一个错误,不带来源时无法判断是哪个扩展出错。
+ */
+function extensionCommandError(name: string, source: string | undefined, error: unknown): string {
+  let label = "";
+  try {
+    const kind = error instanceof Error ? error.name : "";
+    if (kind && kind !== "Error") label = `${kind}: `;
+  } catch {
+    // 错误对象自己的元数据不可读时只保留消息。
+  }
+  return `/${name}${source ? ` (${source})` : ""}: ${label}${errorMessage(error)}`;
+}
+
 /** 只拆首个名称;正文里的换行、缩进与连续空格属于用户内容。 */
 async function dispatch(
   ctx: TuiContext,
@@ -2247,6 +2262,8 @@ async function dispatch(
         arg,
         commandContext({ cwd: ctx.cwd, log: ctx.log }, host.ui, extensionSessionControl(ctx)),
       );
+    } catch (error) {
+      throw new Error(extensionCommandError(cmd, entry.extension.source, error), { cause: error });
     } finally {
       host.dispose();
     }

@@ -1195,6 +1195,7 @@ export function createTuiApp(
         closeQuitPrompt,
         () => tui.requestRender(),
         () => deps.terminal.rows,
+        false, // 退出会取消活动工作:上下键到首尾就停。
       );
       quitPrompt = {
         picker,

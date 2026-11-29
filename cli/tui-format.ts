@@ -39,6 +39,9 @@ export function brief(task: string): string {
   return first.length > 24 ? `${first.slice(0, 24)}…` : first;
 }
 
+/** 参数摘要的单行上限;超过时尾部用省略号,审批提示据此决定是否补全原文。 */
+export const ARG_SUMMARY_MAX = 160;
+
 /** 缺省只给摘要文字;路径显示传入当时目录,未知根仅为绝对路径生成链接。 */
 export function formatArgs(args: unknown, location?: { cwd: string | undefined }): string {
   const a = (args ?? {}) as Record<string, unknown>;
@@ -62,7 +65,7 @@ export function formatArgs(args: unknown, location?: { cwd: string | undefined }
     s = `${items.length} step${items.length === 1 ? "" : "s"} · ${done} done`;
   } else s = JSON.stringify(args) ?? "";
   s = plainDisplayText(s);
-  return s.length > 160 ? `${s.slice(0, 160)}…` : s;
+  return s.length > ARG_SUMMARY_MAX ? `${s.slice(0, ARG_SUMMARY_MAX)}…` : s;
 }
 
 /** 最多展示的改动行数;超出的折成一行计数。 */

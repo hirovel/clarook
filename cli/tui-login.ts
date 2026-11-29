@@ -55,10 +55,15 @@ function numberedIndex(rows: PickRow[], data: string): number | undefined {
   return i < rows.length && !rows[i]?.disabled ? i : undefined;
 }
 
-function nextIndex(rows: PickRow[], from: number, step: 1 | -1): number {
+function nextIndex(rows: PickRow[], from: number, step: 1 | -1, wrap: boolean): number {
   let i = from;
   for (let n = 0; n < rows.length; n++) {
-    i = (i + step + rows.length) % rows.length;
+    i += step;
+    if (i < 0 || i >= rows.length) {
+      // 破坏性确认停在首尾;普通选单绕回另一端。
+      if (!wrap) return from;
+      i = (i + rows.length) % rows.length;
+    }
     if (!rows[i]?.disabled) return i;
   }
   return from;
@@ -83,6 +88,8 @@ export class ListPicker implements Component {
     private readonly onCancel: () => void,
     private readonly onChange: () => void = () => {},
     private readonly height: () => number = () => 24,
+    /** false 时上下键在首尾停住,用于破坏性动作的确认框。 */
+    private readonly wrap = true,
   ) {
     const current = rows.findIndex((r) => r.current && !r.disabled);
     const first = rows.findIndex((r) => !r.disabled);
@@ -171,8 +178,10 @@ export class ListPicker implements Component {
   handleInput(data: string): void {
     const previous = this.index;
     const numbered = numberedIndex(this.rows, data);
-    if (pressed(data, "tui.select.up")) this.index = nextIndex(this.rows, this.index, -1);
-    else if (pressed(data, "tui.select.down")) this.index = nextIndex(this.rows, this.index, 1);
+    if (pressed(data, "tui.select.up"))
+      this.index = nextIndex(this.rows, this.index, -1, this.wrap);
+    else if (pressed(data, "tui.select.down"))
+      this.index = nextIndex(this.rows, this.index, 1, this.wrap);
     else if (numbered !== undefined) this.index = numbered;
     else if (pressed(data, "tui.select.pageUp"))
       this.detailOffset = Math.max(0, this.detailOffset - this.detailPage);

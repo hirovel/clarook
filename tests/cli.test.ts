@@ -875,7 +875,12 @@ describe("真实入口(子进程)", () => {
       );
       expect(hyphen.code, hyphen.stderr).toBe(0);
       expect(hyphen.stdout).toContain("收到:finish with hyphen label");
-      expect(JSON.parse(readFileSync(hyphenMarker, "utf8"))).toEqual({ label: "-h", cwd: root });
+      // 没有恢复会话时 ctx.cwd 取子进程的 process.cwd(),操作系统给的是物理路径
+      // (macOS 的 /var 是 /private/var 的链接),所以和 realpath 比。
+      expect(JSON.parse(readFileSync(hyphenMarker, "utf8"))).toEqual({
+        label: "-h",
+        cwd: realpathSync(root),
+      });
       const accepted = await run(
         RUN,
         ["--resume", session, "--auto-mode", "verified", "finish task"],

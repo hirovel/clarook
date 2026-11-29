@@ -166,6 +166,9 @@ async function confirmRestore(
         .flatMap((line) => wrapTextWithAnsi(line, Math.max(20, ctx.deps.terminal.columns - 8)))
         .map((label) => ({ label, disabled: true })),
     ],
+    // 恢复会覆盖文件:上下键到 Cancel 或覆盖项就停,不绕回。
+    undefined,
+    { wrap: false },
   );
   if (!picked || picked.row.label === "Cancel" || !ctx.active()) return undefined;
   if (busy(ctx)) return undefined;
