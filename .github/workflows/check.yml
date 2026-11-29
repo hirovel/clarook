@@ -21,9 +21,25 @@ jobs:
       # 假模型彩排:真实入口跑几轮,核对前缀、线路与录制的判据;不需要 key。
       - run: pnpm rehearsal
 
-  # Windows 上的完整测试暂时只提供信息,不拦提交:终端与文件占用的差异还没有逐项核对过。
+  # Windows 上的完整测试:自 2026-11-27 起连续全绿,2026-11-29 改为必过。
   check-windows:
     runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+
+  # macOS 上的完整测试暂时只提供信息:此前只验过安装,测试没有在 macOS 上跑过。连续三次全绿后改为必过。
+  check-macos:
+    runs-on: macos-latest
     continue-on-error: true
     timeout-minutes: 20
     steps:
