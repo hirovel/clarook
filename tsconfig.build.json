@@ -5,6 +5,7 @@
     "outDir": "dist",
     "rootDir": ".",
     "declaration": true,
+    "emitDeclarationOnly": true,
     "sourceMap": false
   },
   "include": ["src", "cli"]

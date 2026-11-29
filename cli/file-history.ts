@@ -222,7 +222,7 @@ export async function restoreFiles(
       continue;
     }
     try {
-      const data = file.before ? store.readBytes(file.before) : null;
+      const data = file.before ? Buffer.from(store.readBytes(file.before)) : null;
       if (hash(data) !== file.beforeHash) throw new Error("saved copy does not match its hash");
       const current = readCurrent(file.path);
       if (current === "too large") throw new Error("current file is too large to keep a copy");

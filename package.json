@@ -9,18 +9,33 @@
   },
   "homepage": "https://github.com/hirovel/clarook#readme",
   "type": "module",
-  "main": "./dist/src/sdk.js",
+  "main": "./dist/bundle/sdk.js",
   "types": "./dist/src/sdk.d.ts",
   "exports": {
     ".": {
       "types": "./dist/src/sdk.d.ts",
-      "import": "./dist/src/sdk.js"
+      "import": "./dist/bundle/sdk.js"
     },
-    "./dist/cli/extensions.js": "./dist/cli/extensions.js",
-    "./dist/src/agent.js": "./dist/src/agent.js",
-    "./dist/src/log.js": "./dist/src/log.js",
-    "./dist/src/model.js": "./dist/src/model.js",
-    "./dist/src/subagent.js": "./dist/src/subagent.js"
+    "./dist/cli/extensions.js": {
+      "types": "./dist/cli/extensions.d.ts",
+      "import": "./dist/bundle/extensions.js"
+    },
+    "./dist/src/agent.js": {
+      "types": "./dist/src/agent.d.ts",
+      "import": "./dist/bundle/agent.js"
+    },
+    "./dist/src/log.js": {
+      "types": "./dist/src/log.d.ts",
+      "import": "./dist/bundle/log.js"
+    },
+    "./dist/src/model.js": {
+      "types": "./dist/src/model.d.ts",
+      "import": "./dist/bundle/model.js"
+    },
+    "./dist/src/subagent.js": {
+      "types": "./dist/src/subagent.d.ts",
+      "import": "./dist/bundle/subagent.js"
+    }
   },
   "bin": {
     "clarook": "bin/clarook.js"
@@ -70,6 +85,7 @@
     "@types/semver": "^7.8.0",
     "@vitest/coverage-v8": "3.2.7",
     "@xterm/headless": "^6.0.0",
+    "esbuild": "0.28.2",
     "tsx": "^4.19.0",
     "typescript": "^5.6.0",
     "vitest": "^3.0.0"

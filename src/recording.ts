@@ -281,7 +281,7 @@ export class Recording {
    */
   compress(ref: ContentRef): ContentRef | undefined {
     if (ref.missingFrom !== undefined || ref.encoding || this.error) return undefined;
-    const raw = this.readBytes(ref);
+    const raw = this.bytesOf(ref);
     const stored: ContentRef = {
       file: `${randomUUID()}.zst`,
       label: ref.label,
@@ -392,7 +392,7 @@ export class Recording {
   }
 
   read(ref: ContentRef): string {
-    return this.readBytes(ref).toString("utf8");
+    return this.bytesOf(ref).toString("utf8");
   }
 
   /** 文件里实际存的字节,含尚未写盘的部分。压缩正文返回压缩后的字节。 */
@@ -436,7 +436,12 @@ export class Recording {
   }
 
   /** 原始字节;文件改前内容按字节恢复,不经过文本解码。 */
-  readBytes(ref: ContentRef): Buffer {
+  /** 正文的原始字节。公开类型用 Uint8Array,SDK 使用方不需要 Node 的类型定义。 */
+  readBytes(ref: ContentRef): Uint8Array {
+    return this.bytesOf(ref);
+  }
+
+  private bytesOf(ref: ContentRef): Buffer {
     const bytes =
       ref.encoding === "zstd" ? this.decodedBytes(ref.file) : this.storedBytes(ref.file);
     const expected = ref.missingFrom ?? ref.bytes;
@@ -516,7 +521,7 @@ export class Recording {
       target.append(join(target.directory, ref.file), "");
       return;
     }
-    let data = this.readBytes(ref);
+    let data = this.bytesOf(ref);
     if (ref.encoding === "zstd") {
       data = this.storedBytes(ref.file);
       const { base } = decodeHeader(data, ref.file);

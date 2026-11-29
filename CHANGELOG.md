@@ -291,6 +291,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- The terminal interface starts in about 290 ms instead of about 440 ms on the measured machine, and `--help` in about 190 ms instead of 300 ms: the command line and the public modules now ship as one bundled build, shared with extensions that import `clarook`. Stack traces name bundled chunk files instead of source files.
 - Resuming a long session no longer re-projects the whole history for every past request: change and cache notes for folded steps are computed when the step is first shown. A 10,000-event session opens in about 0.3 s instead of 3.4 s.
 - The status bar remembers its context estimate until the session or the model-visible tool list changes, which cuts a keystroke frame at 10,000 events from about 9 ms to 2.5 ms.
 - A model request with one tool step makes 10 fsync calls instead of 14. The request is synced before it is sent and the full record after the response; a tool step syncs before it runs and after its result. In each sync the session journal goes last, so after a power loss no recorded event points at a body that is not on disk. After a power loss within about a second of a reply, that reply may be missing from the session.

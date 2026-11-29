@@ -3,25 +3,26 @@
 import { readFileSync } from "node:fs";
 import { enableCompileCache } from "node:module";
 
-// 让 Node 把编译结果存在它的缓存目录里,之后启动不再重新编译两百多个模块。NODE_DISABLE_COMPILE_CACHE=1 可关。
+// 让 Node 把编译结果存在它的缓存目录里,之后启动不再重新编译打包产物。NODE_DISABLE_COMPILE_CACHE=1 可关。
 enableCompileCache();
 const [sub, ...rest] = process.argv.slice(2);
-const entries: Record<string, string> = {
-  tui: "./tui.js",
-  once: "./run.js",
-  rpc: "./rpc.js",
-  run: "./run.js",
-  replay: "./replay.js",
-  sessions: "./sessions-cli.js",
-  packages: "./packages-cli.js",
-  update: "./update-cli.js",
-  mcp: "./mcp-cli.js",
-  llama: "./llama-cli.js",
-  themes: "./themes-cli.js",
+// 写成字面量 import,打包时每个子命令各成一个按需加载的块。
+const entries: Record<string, () => Promise<unknown>> = {
+  tui: () => import("./tui.js"),
+  once: () => import("./run.js"),
+  rpc: () => import("./rpc.js"),
+  run: () => import("./run.js"),
+  replay: () => import("./replay.js"),
+  sessions: () => import("./sessions-cli.js"),
+  packages: () => import("./packages-cli.js"),
+  update: () => import("./update-cli.js"),
+  mcp: () => import("./mcp-cli.js"),
+  llama: () => import("./llama-cli.js"),
+  themes: () => import("./themes-cli.js"),
 };
 const target = sub !== undefined && sub in entries ? entries[sub] : undefined;
 if (sub === "--version" || sub === "-v") {
-  // 只读包元数据,不加载应用;源码运行与 dist/cli 安装运行各看一层。
+  // 只读包元数据,不加载应用;源码运行与 dist/bundle 安装运行各看一层。
   let version = "unknown";
   for (const path of ["../package.json", "../../package.json"]) {
     try {
@@ -37,7 +38,7 @@ if (sub === "--version" || sub === "-v") {
   console.log(version);
 } else if (target) {
   process.argv = [process.argv[0] as string, process.argv[1] as string, ...rest];
-  await import(target);
+  await target();
 } else if (process.stdin.isTTY && process.stdout.isTTY) {
   await import("./tui.js");
 } else {

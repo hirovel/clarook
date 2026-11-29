@@ -23,7 +23,7 @@ export function installedRoot(): string | undefined {
 }
 
 export function installedVersion(): string | undefined {
-  // 源码运行与 dist/cli 安装运行分别读取同一份包元数据。
+  // 源码运行与 dist/bundle 安装运行分别读取同一份包元数据。
   for (const path of ["../package.json", "../../package.json"]) {
     try {
       const pkg = JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));

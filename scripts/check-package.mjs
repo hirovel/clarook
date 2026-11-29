@@ -127,7 +127,7 @@ try {
     }
     assert.equal(JSON.parse(readFileSync(manifestPath, "utf8")).version, entry.version, `Installed version differs from the pinned one: ${path}`);
   }
-  assert(compiled.some(({ path }) => path === "dist/src/codemode-worker.js"), "Package omitted its owned Worker.");
+  assert(compiled.some(({ path }) => path === "dist/bundle/codemode-worker.js"), "Package omitted its owned Worker.");
   assert(readFileSync(join(installedDependencies, "quickjs-wasi", "quickjs.wasm")).equals(readFileSync(join(repository, "node_modules", "quickjs-wasi", "quickjs.wasm"))), "Installed WASM differs from the fixed engine.");
   assert((await cli(["--help"])).includes("Usage"), "Installed TUI help failed.");
   assert((await cli(["once", "--help"])).includes("Usage"), "Installed once help failed.");
@@ -329,7 +329,15 @@ if (lifecycle.join(",") !== "session_start,discover,session_shutdown,dispose") t
   const rpcLines = (await rpc).stdout.trim().split("\n").map((line) => JSON.parse(line));
   const state = rpcLines.find((line) => line.type === "response" && line.id === "installed");
   assert(state?.success && state.data.model.id === "smoke" && !state.data.isStreaming, "Installed RPC state query failed.");
-  const first = JSON.parse(await cli(["once", "Read and search @a.txt @b.txt", "--json"]));
+  // 命令行是打包产物:扩展按包名导入的模块必须与命令行共用一份实例,否则类与模块状态各有两份。
+  writeFileSync(join(projectA, "identity-extension.mjs"), `
+import { EventLog } from "clarook";
+export default ({ log }) => {
+  if (!(log instanceof EventLog)) throw new Error("Extension loaded a second copy of Clarook");
+  return {};
+};
+`);
+  const first = JSON.parse(await cli(["once", "Read and search @a.txt @b.txt", "--extension", "./identity-extension.mjs", "--json"]));
   assert(first.ok && first.text === "PACKAGE_FIRST_DONE" && first.requests === 2 && first.toolCalls === 2, "Installed read/grep turn failed.");
   const prefix = readFileSync(first.sessionFile);
   const resumed = JSON.parse(await cli(["once", "Read a.txt again from the saved root.", "--resume", first.sessionFile, "--json"], projectB));
@@ -380,7 +388,7 @@ if (lifecycle.join(",") !== "session_start,discover,session_shutdown,dispose") t
     pass: true, node: process.version, platform: process.platform, arch: process.arch,
     packageFileCount: packed.files.length, packageBytes: packed.size, compiledFiles: compiled.length,
     localHttpRequests: requests.length, externalModelRequests: 0, costUsd: 0,
-    results: ["installed-sdk-nodenext", "installed-sdk-esm-turn", "installed-sdk-navigation", "installed-sdk-lifecycle", "installed-sdk-project-resources", "installed-sdk-switch-session", "installed-core-imports", "installed-help", "pinned-registry-install", "installed-rpc-state", "installed-dist-bytes", "installed-owned-runtime", "installed-fixed-wasm", "two-attachments", "read-native-grep", "saved-prefix", "resume-saved-root", "compiled-replay", "installed-worker-wasm", "nested-execution-evidence", "outer-only-model-result", "special-key-store-resume", "store-set-load-delete"],
+    results: ["installed-sdk-nodenext", "installed-sdk-esm-turn", "installed-sdk-navigation", "installed-sdk-lifecycle", "installed-sdk-project-resources", "installed-sdk-switch-session", "installed-core-imports", "installed-help", "pinned-registry-install", "installed-rpc-state", "installed-extension-identity","installed-dist-bytes", "installed-owned-runtime", "installed-fixed-wasm", "two-attachments", "read-native-grep", "saved-prefix", "resume-saved-root", "compiled-replay", "installed-worker-wasm", "nested-execution-evidence", "outer-only-model-result", "special-key-store-resume", "store-set-load-delete"],
   };
 } finally {
   try {
