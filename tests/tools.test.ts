@@ -370,7 +370,13 @@ describe("文件工具", () => {
     await write.execute({ path: "kept.txt", content: "two" }, ctx);
     log.append({ type: "user/message", at: "t", text: "second" });
     await edit.execute({ path: "crlf.txt", edits: [{ oldText: "a", newText: "A" }] }, ctx);
-    expect(changes().map((c) => [c.by, c.path.slice(root.length + 1), c.before === null])).toEqual([
+    expect(
+      changes().map((c) => [
+        c.by,
+        c.path.slice(root.length + 1).replaceAll("\\", "/"),
+        c.before === null,
+      ]),
+    ).toEqual([
       ["edit", "crlf.txt", false],
       ["write", "new/created.txt", true],
       ["write", "kept.txt", false],
@@ -379,7 +385,13 @@ describe("文件工具", () => {
     // 外部改动:当前内容不是 Clarook 最后写下的,默认不覆盖。
     writeFileSync(file("kept.txt"), "user edit");
     const plan = planRestore(log.events, changesAfter(log.events, first), root);
-    expect(plan.files.map((f) => [f.path.slice(root.length + 1), f.change, f.state])).toEqual([
+    expect(
+      plan.files.map((f) => [
+        f.path.slice(root.length + 1).replaceAll("\\", "/"),
+        f.change,
+        f.state,
+      ]),
+    ).toEqual([
       ["crlf.txt", "modified", "ready"],
       ["new/created.txt", "created", "ready"],
       ["kept.txt", "modified", "changed"],
