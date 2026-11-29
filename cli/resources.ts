@@ -1,5 +1,5 @@
 import type { AgentEvent } from "../src/events.js";
-import { systemAt, systemParts } from "../src/system-prompt.js";
+import { type SystemSection, systemAt, systemParts } from "../src/system-prompt.js";
 import { type CommandEntry, commandCatalogue } from "./command-catalogue.js";
 import type { ExtensionCandidate } from "./extension-discovery.js";
 import type { ExtensionCommand } from "./extensions.js";
@@ -24,6 +24,9 @@ export type PreparedResourceInfo = {
 
 const UNKNOWN = "Unknown (not recorded)";
 
+// 用户级指令只来自 ~/.clarook 与同级的 ~/.claude;其余指令文件落在 cwd 链上,算项目级。
+const USER_INSTRUCTION_FILE = /[\\/]\.(?:claude|clarook)[\\/][^\\/]+$/;
+
 function commandSource(entry: CommandEntry): string {
   switch (entry.kind) {
     case "command":
@@ -35,6 +38,23 @@ function commandSource(entry: CommandEntry): string {
     case "skill":
       return `skill ${entry.name} (${entry.skill.path})`;
   }
+}
+
+/**
+ * 指令段把用户级与项目级文件合成一段,来源是一串用逗号连接的保存路径。
+ * 按路径把用户级那几份单列;没有用户级文件时保持原样。
+ */
+function instructionEntries(section: SystemSection): { name: string; source: string }[] {
+  const source = section.source || UNKNOWN;
+  if (section.id !== "instructions" || !section.source) return [{ name: section.name, source }];
+  const paths = section.source.split(", ");
+  const user = paths.filter((path) => USER_INSTRUCTION_FILE.test(path));
+  if (!user.length) return [{ name: section.name, source }];
+  const project = paths.filter((path) => !USER_INSTRUCTION_FILE.test(path));
+  return [
+    { name: "User instructions", source: user.join(", ") },
+    ...(project.length ? [{ name: section.name, source: project.join(", ") }] : []),
+  ];
 }
 
 /** 只投影当次准备结果与保存事实;浏览不能重新发现资源或把目录当作已加载正文。 */
@@ -164,11 +184,12 @@ export function resourcesText(input: {
   );
   const sections = systemParts(systemAt(input.events));
   for (const section of sections)
-    lines.push(
-      `- ${section.name}`,
-      `  Source: ${section.source || UNKNOWN}`,
-      `  Input: ${!section.enabled ? "Excluded" : section.text ? "Included" : "Empty"}`,
-    );
+    for (const entry of instructionEntries(section))
+      lines.push(
+        `- ${entry.name}`,
+        `  Source: ${entry.source}`,
+        `  Input: ${!section.enabled ? "Excluded" : section.text ? "Included" : "Empty"}`,
+      );
   if (!sections.length) lines.push("None recorded.");
   return plainDisplayText(lines.join("\n"));
 }

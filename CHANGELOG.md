@@ -15,6 +15,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- `/resources` lists user-level instruction files (`~/.claude/CLAUDE.md`, `~/.clarook/AGENTS.md`) under `User instructions` instead of `Project instructions`.
 - **Undo last restore** no longer overwrites changes Clarook made after the restore; such files are marked `changed since the restore` and skipped unless you choose to overwrite. An undo that overwrote them can itself be undone.
 - A write or edit that fails no longer leaves a file change in `/files`, and no longer makes an earlier restore skip that file as changed.
 - A restore that wrote nothing no longer hides the previous restore from **Undo last restore**.

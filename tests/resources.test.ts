@@ -168,6 +168,32 @@ it("资源清单只投影已知来源、斜杠赢家和当前路线保存指令,
   expect(JSON.stringify(input)).toBe(before);
 });
 
+it("资源清单:用户级的 Claude Code 与 Clarook 指令文件单列在 User instructions 下", () => {
+  const events: AgentEvent[] = [
+    {
+      type: "session/start",
+      at: "",
+      model: "fake",
+      system: [
+        {
+          id: "instructions",
+          name: "Project instructions",
+          text: "PRIVATE_INSTRUCTIONS",
+          enabled: true,
+          source: "/home/user/.claude/CLAUDE.md, /home/user/.clarook/AGENTS.md, /repo/AGENTS.md",
+        },
+      ],
+    },
+  ];
+  const text = resourcesText({ events, skills: [], templates: [] });
+  expect(text).toContain(
+    "- User instructions\n  Source: /home/user/.claude/CLAUDE.md, /home/user/.clarook/AGENTS.md\n  Input: Included",
+  );
+  expect(text).toContain("- Project instructions\n  Source: /repo/AGENTS.md\n  Input: Included");
+  expect(text).not.toContain("Project instructions\n  Source: /home/user/.claude/CLAUDE.md");
+  expect(text).not.toContain("PRIVATE_");
+});
+
 it("明确注册路径加载文件和目录,遵ignore及物理去重,原准备正文与较早来源优先", () => {
   const cwd = testDirectory("registered-resources-");
   const write = (path: string, text: string) => {
