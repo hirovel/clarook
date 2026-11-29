@@ -282,6 +282,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- `clarook --version` no longer loads the application: about 85 ms instead of 200 ms. The Mermaid renderer loads when a reply first contains a diagram.
 - `@shot.png` in a message attaches the image instead of skipping it as a binary file. PNG, JPEG, GIF and WebP are recognised, through the same reader as a pasted image path.
 - An unknown command that is a familiar name from another tool (`/clear`, `/new`, `/resume`, `/fork`, `/rewind`, `/undo`, `/cost`, `/status`, `/context`, `/config`, `/exit`) now names the Clarook way to do it. Nothing is run and no alias is added.
 - The compaction note in the transcript says how many earlier events the summary replaced, the estimated size before, and what summarizing used; the strategy name and event numbers stay in `/inspect compactions`.

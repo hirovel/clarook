@@ -13,7 +13,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { gt, valid } from "semver";
+import gt from "semver/functions/gt.js";
+import valid from "semver/functions/valid.js";
 import { clarookHome, loadConfig, type PackageDeclaration } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { discoverExtensions, type ExtensionCandidate } from "./extension-discovery.js";

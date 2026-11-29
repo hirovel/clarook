@@ -1,7 +1,9 @@
 // 更新检查属于界面启动,不进入模型上下文或会话事实。
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { gt, prerelease, valid } from "semver";
+import gt from "semver/functions/gt.js";
+import prerelease from "semver/functions/prerelease.js";
+import valid from "semver/functions/valid.js";
 import { changelogSince } from "./packages.js";
 
 const VERSION_URL = "https://registry.npmjs.org/clarook/latest";

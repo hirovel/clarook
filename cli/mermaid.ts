@@ -1,6 +1,14 @@
 // 把回复里的 Mermaid 代码块画成终端里的字符图。画不出、有警告或比可用宽度宽时保留原代码块。
-import { render } from "lovely-mermaid";
+import { createRequire } from "node:module";
 import { marked } from "marked";
+
+// 画图库只在回复里真有 mermaid 块时加载,省掉每次启动的约 20 ms。同步加载,渲染路径保持同步。
+let renderer: typeof import("lovely-mermaid").render | undefined;
+const render: typeof import("lovely-mermaid").render = (source) => {
+  renderer ??= (createRequire(import.meta.url)("lovely-mermaid") as typeof import("lovely-mermaid"))
+    .render;
+  return renderer(source);
+};
 
 const isMermaid = (token: { type: string; lang?: string }): boolean =>
   token.type === "code" && token.lang?.trim().split(/\s+/, 1)[0]?.toLowerCase() === "mermaid";
