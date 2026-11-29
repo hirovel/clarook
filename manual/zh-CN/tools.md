@@ -17,6 +17,8 @@ Clarook 默认不询问，直接执行每个工具调用（`approve` 为 `all`�
 
 审批提示有四项：Allow once、Allow this tool for this session、Deny and tell the model why、Deny。`bash` 调用多一项，排在第二，例如 Allow `git status *` for this session：前缀取命令首词，`git`、`npm`、`pnpm`、`yarn`、`bun`、`cargo`、`go`、`docker`、`kubectl`、`gh` 取前两个词。它放行同一命令和以该前缀开头的更长命令，不放行含 `;`、`&`、`|`、`<`、`>`、反引号、`$(` 或换行的命令，这类命令也不提供这一项。在提示里做的选择只在本会话有效，`/set approve` 在 "this session" 下列出，`/set approve forget <规则>` 删除其中一条。用 `/set approve allow` 或配置写的规则按普通模式匹配，没有这层防护。拒绝以工具错误回给模型。`once` 和 `rpc` 没有人可问，需要询问的调用一律拒绝。
 
+“Always allow `git status *` in this project”把前缀规则存进用户配置（`~/.clarook/config.json` 的 `projectApproval`，按会话目录的真实路径记），不写进仓库里的任何文件，克隆来的项目不能给自己授权。保存的规则在同一目录的后续会话里生效，包括 `--approve policy` 的一次性与 RPC 运行；`--approve readonly` 下从不生效。与会话规则一样，命令含 `;`、`&`、`|`、`<`、`>`、反引号、`$(` 或换行时不匹配；拒绝规则与工作目录之外的检查仍在它前面。`/set approve` 在 "this project (saved)" 下列出；`/set approve forget bash:git status *` 从会话和配置里同时删掉。配置写不进去时，规则只在本会话生效，并有一行提示。
+
 在 `policy` 下，“Allow this tool for this session”不覆盖工作目录之外的路径：那里按路径逐次询问。
 
 审批决定哪些调用可以执行，不限制一条正在运行的命令能碰到什么。`bash` 命令以你的用户权限运行，Clarook 没有内置沙箱。需要隔离时，把整个程序放进容器或虚拟机：只挂载项目目录，并把 `CLAROOK_HOME` 指到容器内保存配置与登录信息的目录，这样它看不到你真实的主目录和其他凭据。

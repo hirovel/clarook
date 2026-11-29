@@ -5,8 +5,11 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
 ### Added
 
+- The approval prompt for a bash command offers "Always allow `<prefix> *` in this project". The rule is saved in the user config under `projectApproval`, keyed by the project directory, never in the repository. It applies in later sessions in that directory and in one-shot or RPC runs with `--approve policy`, and never in `readonly`. Compound commands still ask, and deny rules and the outside-directory check come first. `/set approve forget <rule>` removes it from the config.
 - Undo file changes made by `write` and `edit`. Before either tool changes a file, Clarook saves the earlier contents, compressed, in the session's records. `/session tree` offers **Restore files** and **Select route and restore files**, and the new `/files` command restores to before any message and can **Undo last restore**. Files changed since Clarook wrote them are skipped unless you include them, and created files are deleted. Changes made by bash, by you, by sub-agents or by other tools are not covered. When only files are restored, a note for the model is put in an empty input box. Copies of a session keep the saved files. Turn it off with `fileHistory` in `/settings` or `--file-history false`. The model sees nothing new.
 - Clarook reads `~/.claude/CLAUDE.md` as user instructions, before `~/.clarook/AGENTS.md` (`prompt.claudeInstructions`, `--no-claude-instructions`; on by default). `@path` lines stay as text.
 - Claude Code commands in `~/.claude/commands` and the project's `.claude/commands` work as templates (`prompt.claudeCommands`, `--no-claude-commands`; on by default). Subdirectories become `dir:name`, arguments follow Claude Code (`$0` is the first), and Clarook templates with the same name win. `` !`command` `` lines are not run and `@file` references are not attached; `/resources` lists them per template.
@@ -291,6 +294,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- An approval that was queued behind another one is checked with the same remembered rules as the prompt, so it no longer skips the outside-working-directory question.
 - The terminal interface starts in about 290 ms instead of about 440 ms on the measured machine, and `--help` in about 190 ms instead of 300 ms: the command line and the public modules now ship as one bundled build, shared with extensions that import `clarook`. Stack traces name bundled chunk files instead of source files.
 - Resuming a long session no longer re-projects the whole history for every past request: change and cache notes for folded steps are computed when the step is first shown. A 10,000-event session opens in about 0.3 s instead of 3.4 s.
 - The status bar remembers its context estimate until the session or the model-visible tool list changes, which cuts a keystroke frame at 10,000 events from about 9 ms to 2.5 ms.

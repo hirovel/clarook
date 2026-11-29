@@ -43,6 +43,7 @@ import { commandContext, resolveExtensionOptions } from "./extensions.js";
 import { appBindingRows, K, keyLabel, pairLabel } from "./keybindings.js";
 import { describeStatus } from "./mcp/bridge.js";
 import { mcpLogin, mcpLogout } from "./mcp/login.js";
+import { projectApprovalRules } from "./project-trust.js";
 import { skillSizeHint, skillSources } from "./prompt.js";
 import { describeInferred } from "./registry.js";
 import { resourcesText } from "./resources.js";
@@ -962,6 +963,7 @@ async function approveMenu(ctx: TuiContext): Promise<void> {
     ...(a.cfg.allow ?? []).map((r) => `allow ${r}`),
     ...(a.cfg.deny ?? []).map((r) => `deny ${r}`),
     ...[...a.alwaysAllow].map((r) => `session ${r}`),
+    ...projectApprovalRules(ctx.cwd).map((r) => `project ${r}`),
   ];
   const rows: PickRow[] = [
     ...valueRows(slotValues(ctx, "approve"), a.mode),
@@ -993,7 +995,7 @@ async function approveMenu(ctx: TuiContext): Promise<void> {
         await applySlot(
           ctx,
           "approve",
-          `forget ${r.row.label.replace(/^(allow|deny|session) /, "")}`,
+          `forget ${r.row.label.replace(/^(allow|deny|session|project) /, "")}`,
         ),
       );
     return;

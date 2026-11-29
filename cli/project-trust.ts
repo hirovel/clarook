@@ -77,6 +77,34 @@ function assertReviewRoot(review: ProjectExtensionReview): void {
     );
 }
 
+/**
+ * 本项目保存的审批前缀规则。每次要问人之前现读:另一会话刚存的、/session directory 换的目录都照实生效。
+ * 读不到(目录已删、配置中途写坏)按没有规则处理,结果是照常问人;启动时的配置校验已对坏值报错。
+ */
+export function projectApprovalRules(cwd: string): string[] {
+  try {
+    return loadConfig().config.projectApproval?.[projectTrustKey(cwd)]?.allowPrefix ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/** 加一条或删一条本项目规则;写不了就抛错,调用方保留会话内的效果并说明。 */
+export function changeProjectApproval(cwd: string, rule: string, action: "add" | "remove"): void {
+  const key = projectTrustKey(cwd);
+  updateConfig((current) => {
+    const rules = current.projectApproval?.[key]?.allowPrefix ?? [];
+    const next =
+      action === "add"
+        ? [...rules.filter((r) => r !== rule), rule]
+        : rules.filter((r) => r !== rule);
+    const { [key]: _old, ...others } = current.projectApproval ?? {};
+    const projectApproval = next.length > 0 ? { ...others, [key]: { allowPrefix: next } } : others;
+    const { projectApproval: _drop, ...rest } = current;
+    return Object.keys(projectApproval).length > 0 ? { ...rest, projectApproval } : rest;
+  });
+}
+
 /** 许可针对明确根的未来代码,不替代MCP按配置版本的审核。 */
 export function trustProjectExtensions(review: ProjectExtensionReview): void {
   assertReviewRoot(review);

@@ -89,12 +89,17 @@ async function fakeModel(): Promise<{
       const body = JSON.parse(raw) as { messages: { role: string; content: string }[] };
       const user = [...body.messages].reverse().find((m) => m.role === "user")?.content ?? "";
       const results = body.messages.filter((m) => m.role === "tool");
-      // 审批探针:先要一次读和一次改,拿到结果后把工具结果原样说出来。
-      if (String(user).includes("APPROVAL PROBE") && results.length === 0) {
-        const calls = [
-          ["read", { path: "AGENTS.md" }],
-          ["edit", { path: "AGENTS.md", edits: [{ oldText: "UNIQUE", newText: "EDITED" }] }],
-        ].map(([name, args], index) => ({
+      // 审批探针:先要一次读和一次改(前缀探针要一条命令),拿到结果后把工具结果原样说出来。
+      const probe = String(user).includes("APPROVAL PROBE")
+        ? [
+            ["read", { path: "AGENTS.md" }],
+            ["edit", { path: "AGENTS.md", edits: [{ oldText: "UNIQUE", newText: "EDITED" }] }],
+          ]
+        : String(user).includes("PREFIX PROBE")
+          ? [["bash", { command: "echo saved prefix ran" }]]
+          : undefined;
+      if (probe && results.length === 0) {
+        const calls = probe.map(([name, args], index) => ({
           index,
           id: `probe_${index}`,
           function: { name, arguments: JSON.stringify(args) },
@@ -1427,6 +1432,22 @@ globalThis.fetch = (input, init) => {
     expect(probe).toContain("UNIQUE CLI PROJECT INSTRUCTION");
     expect(probe).toContain("read-only mode: edit is not available");
     expect(readFileSync(join(project, "AGENTS.md"), "utf8")).toBe("UNIQUE CLI PROJECT INSTRUCTION");
+    // 一次性 policy 模式没人可问:审批提示里存下的本项目前缀规则照样放行。
+    writeFileSync(
+      cfg,
+      JSON.stringify({
+        ...JSON.parse(readFileSync(cfg, "utf8")),
+        projectApproval: { [projectTrustKey(project)]: { allowPrefix: ["bash:echo *"] } },
+      }),
+    );
+    const prefixed = await run(RUN, ["PREFIX PROBE", "--json", "--approve", "policy"], {
+      cwd: project,
+      env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
+    });
+    expect(prefixed.code, prefixed.stderr).toBe(0);
+    const prefixText = (JSON.parse(prefixed.stdout) as { text: string }).text;
+    expect(prefixText).toContain("saved prefix ran");
+    expect(prefixText).not.toContain("denied");
 
     const firstInput = join(tmp, "first-input.mjs");
     const secondInput = join(tmp, "second-input.mjs");

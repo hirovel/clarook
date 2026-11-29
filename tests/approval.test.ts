@@ -14,6 +14,7 @@ import {
   DEFAULT_APPROVAL,
   decide,
   describeApproval,
+  isBashPrefixRule,
   policyApprove,
   readOnlyApprove,
   sessionRuleMatches,
@@ -103,6 +104,9 @@ describe("规则裁决", () => {
     expect(bashPrefixRule("ls -la src")).toBe("bash:ls *");
     for (const refused of ["git -C . push", "FOO=1 make", "git status; rm -rf x", "ls | sh"])
       expect(bashPrefixRule(refused)).toBeUndefined();
+    expect(
+      ["bash:git status *", "bash:ls *", "bash:git *", "bash:ls -la *"].map(isBashPrefixRule),
+    ).toEqual([true, true, false, false]);
     const rule = "bash:git status *";
     expect(sessionRuleMatches(rule, bash("git status"), cwd)).toBe(true);
     expect(sessionRuleMatches(rule, bash("git status -- src"), cwd)).toBe(true);
@@ -148,6 +152,20 @@ describe("规则裁决", () => {
     const denied = await noAsker(call("bash", { command: "ls" }));
     expect(denied).toMatchObject({ allowed: false });
     expect((denied as { reason: string }).reason).toContain("no one to ask");
+    // 按项目保存的前缀规则:没人可问时照样放行同前缀;复合命令与 deny 规则不被它放宽。
+    const saved = policyApprove(
+      { ...DEFAULT_APPROVAL, deny: ["bash:git status --porcelain*"] },
+      undefined,
+      cwd,
+      () => ["bash:git status *"],
+    );
+    expect(await saved(call("bash", { command: "git status -s" }))).toBe(true);
+    expect(await saved(call("bash", { command: "git status; rm -rf x" }))).toMatchObject({
+      allowed: false,
+    });
+    expect(await saved(call("bash", { command: "git status --porcelain" }))).toMatchObject({
+      allowed: false,
+    });
 
     let calls = 0;
     const provider: Provider = {

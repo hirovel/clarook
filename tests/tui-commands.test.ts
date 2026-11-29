@@ -25,6 +25,7 @@ import {
 import { applyKeybindings, resolveKeybindings } from "../cli/keybindings.js";
 import { LlamaClient } from "../cli/llama/client.js";
 import type { ModelSettings } from "../cli/model-settings.js";
+import { projectTrustKey } from "../cli/project-trust.js";
 import { discoverSkills } from "../cli/prompt.js";
 import { SessionInputs } from "../cli/session-inputs.js";
 import { copySession } from "../cli/sessions.js";
@@ -46,6 +47,7 @@ import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
 import { expectedSessionIdentity } from "./helpers/session-copy.js";
+import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 function scripted(turns: AssistantTurn[]): Provider {
@@ -2484,5 +2486,68 @@ describe("槽命令的分支", () => {
     );
     expect(ran).toEqual(["git status --short", "git status"]);
     prefix.app.stop();
+
+    // 本项目总是放行:写进用户配置、按会话目录记;同目录的新会话不再问,别的目录与复合命令照样问;forget 删掉配置里的那条。
+    const projectDir = testDirectory("clarook-project-approval-");
+    const otherDir = testDirectory("clarook-project-approval-other-");
+    const savedRules = () =>
+      (
+        JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")) as {
+          projectApproval?: Record<string, { allowPrefix: string[] }>;
+        }
+      ).projectApproval?.[projectTrustKey(projectDir)]?.allowPrefix;
+    const session = (cwd: string, turns: AssistantTurn[]) => {
+      const booted = bootB(
+        scriptedB([...turns, { text: "end", toolCalls: [], stopReason: "end" }]),
+        {
+          approve: DEFAULT_APPROVAL,
+          tools: [bashTool],
+          cwd,
+        },
+      );
+      const prompt = async () => {
+        for (let i = 0; i < 40 && booted.app.approvalLines().length === 0; i++) await tick();
+        return plain(booted.app.approvalLines().join("\n"));
+      };
+      return { ...booted, prompt };
+    };
+    ran.length = 0;
+    const first = session(projectDir, [
+      bashTurn("p1", "npm test -- a"),
+      bashTurn("p2", "npm test"),
+    ]);
+    const firstRun = first.app.submit("go");
+    expect(await first.prompt()).toContain("3. Always allow `npm test *` in this project");
+    first.app.approvalInput("3");
+    first.app.approvalInput("\r");
+    await firstRun;
+    expect(doc(first.app)).toContain("bash:npm test * saved for this project");
+    expect(savedRules()).toEqual(["bash:npm test *"]);
+    first.app.stop();
+    const again = session(projectDir, [
+      bashTurn("n1", "npm test --watch"),
+      bashTurn("n2", "npm test; rm -rf x"),
+    ]);
+    const againRun = again.app.submit("go");
+    expect(await again.prompt()).toContain("npm test; rm -rf x");
+    again.app.approvalInput("\x1b");
+    await againRun;
+    await again.app.command("/set approve");
+    again.app.dialogInput("7");
+    again.app.dialogInput("\r");
+    await vi.waitFor(() =>
+      expect(plain(again.app.dialogLines().join("\n"))).toContain("project bash:npm test *"),
+    );
+    again.app.dialogInput("\x1b");
+    await again.app.command("/set approve forget bash:npm test *");
+    expect(savedRules()).toBeUndefined();
+    again.app.stop();
+    const elsewhere = session(otherDir, [bashTurn("o1", "npm test")]);
+    const elsewhereRun = elsewhere.app.submit("go");
+    expect(await elsewhere.prompt()).toContain("npm test");
+    elsewhere.app.approvalInput("\x1b");
+    await elsewhereRun;
+    elsewhere.app.stop();
+    expect(ran).toEqual(["npm test -- a", "npm test", "npm test --watch"]);
   });
 });

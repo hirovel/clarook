@@ -88,6 +88,13 @@ describe("配置文件", () => {
     });
     bad(model({ cacheTtlSeconds: 300 }), /cacheTtlSeconds was replaced by promptCache/);
     bad(model({ promptCache: { long: 0 } }), /promptCache takes positive seconds/);
+    // 按项目保存的放行只收审批提示给的前缀规则;手写的宽规则归 approval.allow。
+    const saved = (projectApproval: unknown) => ({ default: "m", providers: {}, projectApproval });
+    bad(saved({ "/repo": ["bash:git status *"] }), /projectApproval maps a project directory/);
+    bad(saved({ "/repo": { allowPrefix: ["bash:git *"] } }), /"bash:git \*" is not a command/);
+    bad(saved({ "/repo": { allowPrefix: ["read"] } }), /is not a command prefix rule/);
+    writeFileSync(path, JSON.stringify(saved({ "/repo": { allowPrefix: ["bash:git status *"] } })));
+    expect(loadConfig(path).config.projectApproval?.["/repo"]?.allowPrefix).toHaveLength(1);
   });
 
   it("setApiKey 写进凭据文件并去空白,配置不动,未知供应商报错列出选项;setDefaultModel 写回配置", () => {

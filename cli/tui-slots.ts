@@ -29,6 +29,7 @@ import {
 import { parseSetting, settingDef } from "../src/settings.js";
 import { isCompactionTrigger, parsePreservation } from "./bootstrap.js";
 import { K, keyLabel, pressed } from "./keybindings.js";
+import { changeProjectApproval, projectApprovalRules } from "./project-trust.js";
 import { buildCompaction } from "./strategies.js";
 import { c, G, selectedText } from "./theme.js";
 import {
@@ -47,10 +48,11 @@ import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from 
 
 // ---------- 审批 ----------
 
-/** allow-session 带上要记住的会话规则:工具名,或 bash 命令前缀 `bash:git status *`。 */
+/** allow-session 带上要记住的会话规则:工具名,或 bash 命令前缀 `bash:git status *`;allow-project 另存进配置。 */
 type ApprovalChoice =
   | { kind: "allow" | "deny"; reason?: string }
-  | { kind: "allow-session"; rule: string };
+  | { kind: "allow-session"; rule: string }
+  | { kind: "allow-project"; rule: string };
 
 /** 规则归原会话,显示归当前终端;切会话不把旧请求交给新会话的权限。 */
 export type ApprovalRequest = {
@@ -68,7 +70,7 @@ export type ApprovalPresentation = {
 };
 
 /**
- * 审批选项,顺序固定:允许一次、按命令前缀记住(仅 bash 且命令能给出前缀时)、按工具记住、拒绝并说明、拒绝。
+ * 审批选项,顺序固定:允许一次、按命令前缀记住本会话与本项目(仅 bash 且命令能给出前缀时)、按工具记住、拒绝并说明、拒绝。
  * 记住的作用域写在文案里。
  */
 type ApprovalOption = { kind: ApprovalChoice["kind"] | "reason"; label: string; rule?: string };
@@ -84,6 +86,11 @@ function approvalOptions(call: ToolCall): ApprovalOption[] {
           {
             kind: "allow-session" as const,
             label: `Allow \`${prefix.slice("bash:".length)}\` for this session`,
+            rule: prefix,
+          },
+          {
+            kind: "allow-project" as const,
+            label: `Always allow \`${prefix.slice("bash:".length)}\` in this project`,
             rule: prefix,
           },
         ]
@@ -197,7 +204,8 @@ export class ApprovalPrompt implements Component {
       this.onChange();
       return;
     }
-    if (o.kind === "allow-session") this.onDecide({ kind: o.kind, rule: o.rule ?? this.call.name });
+    if (o.kind === "allow-session" || o.kind === "allow-project")
+      this.onDecide({ kind: o.kind, rule: o.rule ?? this.call.name });
     else this.onDecide({ kind: o.kind });
   }
 
@@ -264,6 +272,17 @@ export function initialApproval(approve: TuiAppDeps["approve"]): ApprovalState {
   };
 }
 
+/**
+ * 记住的放行:本会话名单,以及本项目保存的前缀规则(会话名单没中才读配置)。两者同走 sessionRuleMatches 的复合命令检查;
+ * 策略模式下 cwd 之外的路径仍按路径问,不被按工具记住的规则盖过。
+ */
+export function rememberedAllow(rules: ApprovalState, call: ToolCall, cwd: string): boolean {
+  if (rules.mode === "policy" && (rules.cfg.outsideCwd ?? "ask") === "ask" && outsideCwd(call, cwd))
+    return false;
+  const matches = (rule: string) => sessionRuleMatches(rule, call, cwd);
+  return [...rules.alwaysAllow].some(matches) || projectApprovalRules(cwd).some(matches);
+}
+
 /** 问一次就是一次;选择本会话放行才把工具加进临时名单。拒绝以错误结果回喂模型。 */
 export function askApproval(
   ctx: TuiContext,
@@ -276,13 +295,7 @@ export function askApproval(
   const a = ctx.approval;
   const rules = request?.rules ?? a;
   if (signal?.aborted) return Promise.resolve(false);
-  // “本次会话允许此工具”不覆盖工作目录之外的路径:那一问是按路径问的,不是按工具问的。
-  const outside =
-    rules.mode === "policy" &&
-    (rules.cfg.outsideCwd ?? "ask") === "ask" &&
-    outsideCwd(call, ctx.cwd);
-  if (!outside && [...rules.alwaysAllow].some((rule) => sessionRuleMatches(rule, call, ctx.cwd)))
-    return Promise.resolve(true);
+  if (rememberedAllow(rules, call, ctx.cwd)) return Promise.resolve(true);
   if (!request && ctx.deps.requestApproval)
     return ctx.deps.requestApproval({
       call,
@@ -340,6 +353,24 @@ export function presentApproval(ctx: TuiContext, request: ApprovalRequest): Appr
         rules.alwaysAllow.add(decision.rule);
         const what = decision.rule === call.name ? "" : `${decision.rule} `;
         ctx.note(c.subtle(`· approve: allowed ${call.name} (${what}not asked again this session)`));
+        resolve(true);
+        return;
+      }
+      // 存进配置后由 rememberedAllow 现读,不在会话名单里留第二份;写不了(只读、没有用户目录)才退回会话名单,本会话照样不再问。
+      if (decision.kind === "allow-project") {
+        try {
+          changeProjectApproval(request.cwd, decision.rule, "add");
+          ctx.note(
+            c.subtle(`· approve: allowed ${call.name} (${decision.rule} saved for this project)`),
+          );
+        } catch (error) {
+          rules.alwaysAllow.add(decision.rule);
+          ctx.note(
+            c.danger(
+              `· approve: allowed ${call.name} (${decision.rule} for this session only; not saved: ${(error as Error).message})`,
+            ),
+          );
+        }
         resolve(true);
         return;
       }
@@ -622,11 +653,15 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
   const a = ctx.approval;
   const sub = v.match(/^\S+/)?.[0] ?? "";
   const rule = v.slice(sub.length).trim();
-  const show = () =>
-    [
+  const show = () => {
+    const saved = projectApprovalRules(ctx.cwd);
+    return [
       `${c.muted("approve")} ${c.text(a.mode)}${a.mode === "policy" ? `  ${c.subtle(describeApproval(a.cfg))}` : ""}`,
       ...(a.alwaysAllow.size > 0
         ? [`${c.muted("this session")} ${c.text([...a.alwaysAllow].join(", "))}`]
+        : []),
+      ...(saved.length > 0
+        ? [`${c.muted("this project (saved)")} ${c.text(saved.join(", "))}`]
         : []),
       c.subtle(
         `Usage: /set approve ${APPROVE_MODES.join("|")} · /set approve allow <rule> · /set approve deny <rule> · /set approve forget <rule> · /set approve outside ask|allow|deny`,
@@ -635,6 +670,7 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
         "rule = tool or tool:pattern; bash patterns match the command (bash:git *), path tools match the path (edit:src/**)",
       ),
     ].join("\n");
+  };
   const apply = async (label: string) => {
     await applySlotValue(ctx, "approve", a.mode);
     return done("approve", label, "applies to the next tool call");
@@ -658,6 +694,14 @@ async function approveSlot(ctx: TuiContext, v: string): Promise<string> {
     a.cfg.deny = (a.cfg.deny ?? []).filter((r) => r !== rule);
     a.alwaysAllow.delete(rule);
     recordSlot(ctx, "approve", approveValue(a));
+    if (projectApprovalRules(ctx.cwd).includes(rule))
+      try {
+        changeProjectApproval(ctx.cwd, rule, "remove");
+      } catch (error) {
+        return c.danger(
+          `· approve: forgot ${rule} for this session; the saved project rule stays: ${(error as Error).message}`,
+        );
+      }
     return done("approve", `forget ${rule}`, "applies to the next tool call");
   }
   if (sub === "outside") {

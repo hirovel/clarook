@@ -130,6 +130,12 @@ export function bashPrefixRule(command: string): string | undefined {
   return second && /^[a-z][\w:.-]*$/i.test(second) ? `bash:${first} ${second} *` : undefined;
 }
 
+/** 规则是否正是审批提示会给的前缀形态;按项目保存的规则只收这一种,手写的宽规则归 approval.allow。 */
+export function isBashPrefixRule(rule: string): boolean {
+  if (!rule.startsWith("bash:") || !rule.endsWith(" *")) return false;
+  return bashPrefixRule(`${rule.slice("bash:".length, -2)} x`) === rule;
+}
+
 /**
  * 会话放行规则的匹配(审批提示里选"本会话放行"得到的规则)。bash 模式额外拒绝带 shell 控制记号的命令,
  * 前缀规则因此放不过 `git status; rm -rf x`;行尾 " *" 也认裸命令。配置与 /set approve allow 写的规则走 ruleMatches,含义不变。
@@ -209,6 +215,8 @@ export function readOnlyApprove(cfg: ApprovalConfig, cwd = process.cwd()): Appro
 /**
  * 把策略装成审批槽:allow 直接过,deny 直接拒(带理由),ask 交给 asker。
  * 没有人可问的场合(一次性模式)传 asker = undefined,ask 一律按拒绝处理,理由说明原因。
+ * remembered 给出用户已说过"总是放行"的前缀规则(按项目保存的那份):只在 ask 时查,
+ * 经 sessionRuleMatches 的复合命令检查;deny 规则与 cwd 之外的那一问都在它前面,不被放宽。
  */
 export function policyApprove(
   cfg: ApprovalConfig,
@@ -221,11 +229,18 @@ export function policyApprove(
       ) => Promise<ApproveDecision>)
     | undefined,
   cwd = process.cwd(),
+  remembered?: () => readonly string[],
 ): ApprovePolicy {
   return async (call, origin, signal) => {
     const v = decide(call, cfg, cwd);
     if (v.verdict === "allow") return true;
     if (v.verdict === "deny") return { allowed: false, reason: `approval policy: ${v.reason}` };
+    if (
+      remembered &&
+      !outsideCwd(call, cwd) &&
+      remembered().some((rule) => sessionRuleMatches(rule, call, cwd))
+    )
+      return true;
     if (!asker) {
       return {
         allowed: false,

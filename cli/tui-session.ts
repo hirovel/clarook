@@ -45,7 +45,7 @@ import { applyTheme, currentTheme, resolveTheme, type ThemeColors } from "./them
 import { createTuiApp, type TuiApp } from "./tui-app.js";
 import type { SessionTarget, SwitchedSession, SwitchHooks } from "./tui-context.js";
 import { plainDisplayText } from "./tui-format.js";
-import type { ApprovalRequest } from "./tui-slots.js";
+import { type ApprovalRequest, rememberedAllow } from "./tui-slots.js";
 import type { Terminal } from "./ui/index.js";
 
 type Session = ReturnType<typeof openSession> & { sessions: TaskSessions };
@@ -142,7 +142,8 @@ export async function startTuiSession(options: {
   const requestApproval = (session: Session, request: ApprovalRequest) => {
     const pending = approvals.then(async () => {
       while (!closed && !request.signal?.aborted) {
-        if (request.rules.alwaysAllow.has(request.call.name)) return true;
+        // 排队期间前一个审批可能刚记住了规则;与 askApproval 同一判断,含前缀检查与 cwd 之外的那一问。
+        if (rememberedAllow(request.rules, request.call, request.cwd)) return true;
         const decision = await current.view.presentApproval({
           ...request,
           why: `Session ${plainDisplayText(session.sessionFile)}\n${request.why}`,

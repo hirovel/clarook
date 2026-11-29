@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ApprovalConfig, ApproveMode } from "./approval.js";
+import { type ApprovalConfig, type ApproveMode, isBashPrefixRule } from "./approval.js";
 import type { CodemodeSettings } from "./codemode.js";
 import type { CompactionAcceptance } from "./compaction-presets.js";
 import { lockFile } from "./file-lock.js";
@@ -290,6 +290,11 @@ export type KernelConfig = {
   mcp?: Record<string, unknown>;
   /** 明确批准的会话根;只保存正向目录许可,与MCP配置摘要独立。 */
   projectExtensionTrust?: Record<string, true>;
+  /**
+   * 按项目保存的审批放行:键与 projectExtensionTrust 相同(会话目录的真实路径)。只收审批提示给的
+   * bash 前缀规则,匹配时带复合命令检查;存在用户目录,仓库里的文件不能给自己授权。
+   */
+  projectApproval?: Record<string, ProjectApproval>;
   /** 已声明的包:来源字符串,或带按类型筛选的对象。内容由 clarook packages 安装。 */
   packages?: PackageDeclaration[];
   /** 按键:动作标识映射到一个键或一组键,空列表停用。动作表在 cli/keybindings.ts。 */
@@ -305,6 +310,11 @@ export type KernelConfig = {
     /** 会话内缓存存活毫秒数,缺省 15 分钟;0 关。 */
     cacheTtlMs?: number;
   };
+};
+
+export type ProjectApproval = {
+  /** 审批提示里选"本项目总是放行"得到的规则,如 `bash:git status *`。 */
+  allowPrefix: string[];
 };
 
 export type PackageDeclaration =
@@ -594,6 +604,7 @@ function validate(raw: unknown, path: string): KernelConfig {
     )
       throw new Error("subagents.completion takes continue or notify");
   }
+  if (c.projectApproval !== undefined) validateProjectApproval(c.projectApproval);
   for (const [name, p] of Object.entries(c.providers)) {
     if (
       p.protocol !== "openai" &&
@@ -637,6 +648,27 @@ function validate(raw: unknown, path: string): KernelConfig {
     }
   }
   return c as KernelConfig;
+}
+
+function validateProjectApproval(value: unknown): void {
+  const shape =
+    'projectApproval maps a project directory to { "allowPrefix": ["bash:git status *"] }';
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(shape);
+  for (const [dir, entry] of Object.entries(value)) {
+    const rules = (entry as { allowPrefix?: unknown } | null)?.allowPrefix;
+    if (
+      !entry ||
+      typeof entry !== "object" ||
+      Object.keys(entry).some((key) => key !== "allowPrefix") ||
+      !Array.isArray(rules)
+    )
+      throw new Error(`${shape}; check the entry for ${dir}`);
+    const bad = rules.find((rule) => typeof rule !== "string" || !isBashPrefixRule(rule));
+    if (bad !== undefined)
+      throw new Error(
+        `projectApproval for ${dir}: ${JSON.stringify(bad)} is not a command prefix rule the approval prompt offers (like "bash:git status *"); write other rules under approval.allow`,
+      );
+  }
 }
 
 export type Resolved = {

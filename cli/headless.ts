@@ -41,6 +41,7 @@ import {
   replacementCallbacks,
 } from "./extensions.js";
 import { prepareChoice } from "./model-settings.js";
+import { projectApprovalRules } from "./project-trust.js";
 import { rpcExtensionUI } from "./rpc-extension-ui.js";
 import { runRpcProtocol } from "./rpc-protocol.js";
 import { sessionCommands } from "./rpc-session.js";
@@ -374,6 +375,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       failureCode = 1;
       if (fatalDetail) return false;
       const approvalCfg = resolveApproval(args, boot.config);
+      const approvalCwd = runtime.cwd;
       const resolvedSettings = settingsFromArgs(args);
       values = setupSnapshot(PRESET_SETTINGS, (def) => getSetting(resolvedSettings, def.key));
       values.model = `${runtime.choice.providerName}/${runtime.choice.model}`;
@@ -427,8 +429,11 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
                 : "one-shot mode with --approve ask; no one to ask",
             }),
           }),
+          // 没人可问,用户在审批提示里说过"本项目总是放行"的前缀规则照样算数;readonly 与 ask 不读它。
           ...(typeof approvalCfg === "object" && {
-            approve: policyApprove(approvalCfg, undefined, runtime.cwd),
+            approve: policyApprove(approvalCfg, undefined, approvalCwd, () =>
+              projectApprovalRules(approvalCwd),
+            ),
           }),
           ...(approvalCfg === "readonly" && {
             approve: readOnlyApprove(approvalRules(args, boot.config), runtime.cwd),
