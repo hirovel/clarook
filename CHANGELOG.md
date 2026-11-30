@@ -39,6 +39,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- MCP OAuth: when two calls were rejected at the same time, the later rejection could trigger a second token refresh after the first had finished. A call whose rejected token is no longer the current one now retries with the current token.
 - The inspector no longer labels a normally finished OpenAI-protocol stream as `capture interrupted`. A stream that ends with `[DONE]` is recorded as complete; one that is cut off before it is still recorded as interrupted.
 - Starting the interface with `--approve readonly`, `ask` or `all` keeps the approval rules from the config: `deny` rules and the outside-the-working-directory setting apply in read-only mode, and switching to `policy` later uses the configured rules instead of the built-in defaults.
 - A local package given through a symbolic link (including macOS temporary directories) is stored and removed as the same package as its real path; `packages add -l` no longer writes a `./../../…` path that only works on one machine.

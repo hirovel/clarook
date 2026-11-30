@@ -463,12 +463,13 @@ export class McpClient {
         body,
         ...(signal && { signal }),
       });
-    let res = await post(await auth?.token(signal));
+    const sent = await auth?.token(signal);
+    let res = await post(sent);
     if (res.status === 401 && auth) {
       // 令牌被拒:刷新一次再发。刷新不了就是需要登录,留下服务器的要求给登录流程用。
       this.authChallenge = res.headers.get("www-authenticate");
       await res.body?.cancel().catch(() => {});
-      const fresh = await auth.refresh(signal);
+      const fresh = await auth.refresh(signal, sent);
       if (fresh) res = await post(fresh);
     }
     const needsScope =

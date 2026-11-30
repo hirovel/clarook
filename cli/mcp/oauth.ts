@@ -461,8 +461,11 @@ export async function loginMcp(
 export type McpBearer = {
   /** 当前可用的访问令牌;快到期时先刷新。没有登录过返回 undefined。 */
   token(signal?: AbortSignal): Promise<string | undefined>;
-  /** 服务器拒绝了当前令牌:刷新并返回新的;刷新不了返回 undefined。 */
-  refresh(signal?: AbortSignal): Promise<string | undefined>;
+  /**
+   * 服务器拒绝了令牌:刷新并返回新的;刷新不了返回 undefined。
+   * rejected 是被拒的那个令牌:它已经不是当前令牌时(另一个调用刚刷新过),直接返回当前的,不再刷新一次。
+   */
+  refresh(signal?: AbortSignal, rejected?: string): Promise<string | undefined>;
 };
 
 /** 一台服务器的令牌来源。同时到来的刷新合并成一次,因为刷新令牌多半只能用一次。 */
@@ -473,7 +476,10 @@ export function mcpBearer(
 ): McpBearer {
   const store = options.store ?? new McpAuthStore();
   let refreshing: Promise<string | undefined> | undefined;
-  const refresh = (signal?: AbortSignal) => {
+  const refresh = (signal?: AbortSignal, rejected?: string) => {
+    const current = store.get(name, serverUrl)?.tokens?.accessToken;
+    if (!refreshing && rejected !== undefined && current !== undefined && current !== rejected)
+      return Promise.resolve(current);
     refreshing ??= (async () => {
       const auth = store.get(name, serverUrl);
       if (!auth?.tokens?.refreshToken) return undefined;
