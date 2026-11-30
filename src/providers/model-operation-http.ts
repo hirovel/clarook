@@ -76,6 +76,8 @@ export async function modelOperationRequest(options: {
       options.maxBytes === undefined
         ? await response.text()
         : await boundedText(response, options.maxBytes, label);
+    // 端点在正文里回显请求头时,key 不进错误信息与结果。
+    if (options.apiKey.length >= 8) text = text.replaceAll(options.apiKey, "[redacted credential]");
   } catch (error) {
     readError = error;
   }

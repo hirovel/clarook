@@ -10,6 +10,7 @@ import { readRequestRecording } from "../cli/session-records.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { keepRecentTokens, llmSummarize } from "../src/compaction.js";
 import { createProvider } from "../src/config.js";
+import { exchangeRecorder } from "../src/exchange.js";
 import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
 import { deriveMessages } from "../src/messages.js";
@@ -266,21 +267,16 @@ describe("端到端(假服务器)", () => {
     );
     expect(saved).toHaveLength(4);
     expect(saved.every((r) => r?.bodies.length && r.attempts?.length && !r.error)).toBe(true);
-    // 协议已完成而 HTTP 未自然 EOF:保留捕获实际停止的证据,不把它变成模型错误。
+    // 读到 [DONE] 后连接未关:协议已收全,捕获记为完成,不因随后取消读取记成中断。
     for (const record of [saved[0]?.attempts?.[1], saved[3]?.attempts?.[0]]) {
-      expect(record).toMatchObject({ state: "interrupted" });
+      expect(record).toMatchObject({ state: "complete" });
       expect(record?.response).toContain("data: [DONE]");
     }
-    expect(log.events).toContainEqual(
-      expect.objectContaining({
-        type: "ext/event",
-        kind: "http/end",
-        payload: expect.objectContaining({
-          state: "interrupted",
-          error: "Response reading stopped",
-        }),
-      }),
-    );
+    expect(
+      log.events.filter(
+        (e) => e.type === "ext/event" && e.kind === "http/end" && e.payload.state !== "complete",
+      ),
+    ).toEqual([]);
     expect(
       log.events.filter((event) => event.type === "assistant/message").map((event) => event.usage),
     ).toEqual([
@@ -304,6 +300,42 @@ describe("端到端(假服务器)", () => {
     expect(readFileSync(sessionFile, "utf8").trim().split("\n")).toHaveLength(log.events.length);
 
     app.stop();
+    await server.close();
+  });
+
+  it("OpenAI 协议:[DONE] 之前打断,捕获仍记为中断", async () => {
+    const server = await fakeServer([
+      (res) => {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify(text("半句"))}\n\n`);
+      },
+    ]);
+    tmp = mkdtempSync(join(tmpdir(), "ak-e2e-"));
+    const log = new EventLog(join(tmp, "s.jsonl"));
+    const record = exchangeRecorder(log, 0);
+    const provider = createProvider(
+      {
+        providerName: "fake",
+        provider: { protocol: "openai", baseUrl: server.url, models: ["m"] },
+        model: "m",
+        contextWindow: 100000,
+      },
+      "test-key",
+    );
+    const ac = new AbortController();
+    const turn = await provider.complete({ messages: [] }, [], {
+      ...(record && { record }),
+      signal: ac.signal,
+      onStream: () => ac.abort(),
+    });
+    expect(turn.stopReason).toBe("aborted");
+    expect(log.events).toContainEqual(
+      expect.objectContaining({
+        kind: "http/end",
+        payload: expect.objectContaining({ state: "interrupted" }),
+      }),
+    );
+    log.recording?.dispose();
     await server.close();
   });
 

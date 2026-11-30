@@ -1,5 +1,5 @@
 // 跨会话记忆、系统提示词段控制与预设。
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -92,6 +92,18 @@ describe("记忆节:AGENTS.md 里由工具写入的一节", () => {
     expect(memoryEntries(readFileSync(user, "utf8"))[0]).toContain("喜欢简短");
     const parameters = tool.parameters as { properties: { scope: { anyOf: { const: string }[] } } };
     expect(parameters.properties.scope.anyOf.map((x) => x.const)).toEqual(["project", "user"]);
+    // 项目的 AGENTS.md 是指向项目之外的链接:不经审批的记忆工具不写过去。
+    if (process.platform !== "win32") {
+      const outside = join(tmp, "home", "outside.md");
+      writeFileSync(outside, "untouched");
+      mkdirSync(join(tmp, "linked"));
+      symlinkSync(outside, join(tmp, "linked", "AGENTS.md"));
+      const linked = createRememberTool({ project: join(tmp, "linked", "AGENTS.md"), user });
+      await expect(linked.execute({ text: "x", kind: "project-fact" }, ctx)).rejects.toThrow(
+        "points outside the project",
+      );
+      expect(readFileSync(outside, "utf8")).toBe("untouched");
+    }
   });
 });
 

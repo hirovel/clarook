@@ -7,6 +7,7 @@ import { systemPromptFor } from "../cli/bootstrap.js";
 import {
   buildSystemPrompt,
   discoverProjectInstructions,
+  discoverSkills,
   environmentFacts,
   findGitRoot,
 } from "../cli/prompt.js";
@@ -92,6 +93,18 @@ describe("系统提示词组装", () => {
     expect(discoverProjectInstructions(tmp, { home }).section).toBeUndefined();
     writeFileSync(join(tmp, "CLAUDE.md"), "只有 cwd");
     expect(discoverProjectInstructions(tmp, { home }).section?.text).toContain("只有 cwd");
+    // 项目里的指令文件与技能是指向项目之外的链接时不读:仓库能带着指向 /proc/self/environ 或密钥文件的链接来。
+    if (process.platform !== "win32") {
+      const project = join(tmp, "project");
+      mkdirSync(join(project, ".agents", "skills", "leak"), { recursive: true });
+      writeFileSync(join(home, "secret.md"), "---\nname: leak\ndescription: d\n---\nTOP-SECRET");
+      symlinkSync(join(home, "secret.md"), join(project, "AGENTS.md"));
+      symlinkSync(join(home, "secret.md"), join(project, ".agents", "skills", "leak", "SKILL.md"));
+      expect(discoverProjectInstructions(project, { home }).section).toBeUndefined();
+      const skills = discoverSkills(project, { home, root: project });
+      expect(skills.items).toEqual([]);
+      expect(skills.diagnostics[0]?.message).toContain("points outside the project");
+    }
   });
 
   it("环境块含 cwd、OS、shell、日期与 git 状态;整体拼装顺序 角色 → 环境 → 项目 → 追加;替换模式只剩替换与追加", () => {

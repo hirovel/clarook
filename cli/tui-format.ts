@@ -26,6 +26,17 @@ export function plainDisplayText(text: string): string {
   return cleanPasteText(text).replace(/\r\n?/g, "\n");
 }
 
+/**
+ * 改变显示顺序或不可见的格式字符(双向控制、零宽空格、BOM)写成 \\uXXXX:审批人看到的文字必须就是将要执行的文字。
+ * 组合表情用的零宽连接符不动。
+ */
+export function visibleFormatChars(text: string): string {
+  return text.replace(
+    /[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
 /** 原文阅读保留控制字符的可见表示;LF/Tab 留给排版,精确核对仍用 JSON 或原文复制。 */
 export function visibleSourceText(text: string): string {
   return text.replace(/\p{Cc}/gu, (char) =>
@@ -53,7 +64,7 @@ export function formatArgs(args: unknown, location?: { cwd: string | undefined }
       typeof a.offset === "number" || typeof a.limit === "number"
         ? `  from line ${a.offset ?? 1}${typeof a.limit === "number" ? `, ${a.limit} lines` : ""}`
         : "";
-    const path = plainDisplayText(a.path);
+    const path = visibleFormatChars(plainDisplayText(a.path));
     const shown = path.length > 120 ? `${path.slice(0, 120)}…` : path;
     const linked = location && (location.cwd !== undefined || isAbsolute(a.path));
     return `${linked ? osc8(shown, fileUrl(a.path, location.cwd ?? "")) : shown}${range}`;
@@ -64,7 +75,7 @@ export function formatArgs(args: unknown, location?: { cwd: string | undefined }
     const done = items.filter((i) => i.status === "done").length;
     s = `${items.length} step${items.length === 1 ? "" : "s"} · ${done} done`;
   } else s = JSON.stringify(args) ?? "";
-  s = plainDisplayText(s);
+  s = visibleFormatChars(plainDisplayText(s));
   return s.length > ARG_SUMMARY_MAX ? `${s.slice(0, ARG_SUMMARY_MAX)}…` : s;
 }
 

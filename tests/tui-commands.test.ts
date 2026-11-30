@@ -2476,7 +2476,8 @@ describe("槽命令的分支", () => {
         bashTurn("b1", "git status --short"),
         bashTurn("b2", "git status"),
         bashTurn("b3", "git status; rm -rf x"),
-        bashTurn("b4", "git push"),
+        // 改变显示顺序的格式字符在审批框里写成转义。
+        bashTurn("b4", "git push \u202eorigin"),
         { text: "prefix done", toolCalls: [], stopReason: "end" },
         {
           text: "",
@@ -2500,7 +2501,7 @@ describe("槽命令的分支", () => {
     prefix.app.approvalInput("\r");
     expect(await asked()).toContain("git status; rm -rf x");
     prefix.app.approvalInput("\x1b");
-    expect(await asked()).toContain("git push");
+    expect(await asked()).toContain("git push \\u202eorigin");
     prefix.app.approvalInput("\x1b");
     await prefixRun;
     expect(ran).toEqual(["git status --short", "git status"]);

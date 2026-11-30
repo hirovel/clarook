@@ -14,7 +14,7 @@ import {
   statSync,
 } from "node:fs";
 import { release, type } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { clarookHome, type PromptSectionName, type SkillsConfig } from "../src/config.js";
 import { estimateTokens } from "../src/context.js";
 import { repositoryElsewhere } from "../src/read-only-shell.js";
@@ -102,6 +102,16 @@ export function parseSkill(
   }
 }
 
+/** 项目里的文件跟随链接后是否仍在项目根之内。仓库能带着指向 /proc/self/environ 或用户密钥的链接来,这类文件不读。 */
+function staysInside(root: string, path: string): boolean {
+  try {
+    const rel = relative(realpathSync(root), realpathSync(path));
+    return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 技能发现:用户级 ~/.clarook/skills、~/.agents/skills 与 ~/.claude/skills,项目级 <git 根>/.agents/skills 与 <git 根>/.claude/skills;
  * 默认五个来源可关闭,自定义路径按保存顺序添加。每个目录下 <名>/SKILL.md,不递归;同名以先发现的为准。
@@ -163,6 +173,7 @@ export function discoverSkills(
   };
   const diagnostics: ResourceDiagnostic[] = [];
   const byName = new Map<string, Skill>();
+  const projectRoot = opts.root ?? findGitRoot(cwd) ?? resolve(cwd);
   for (const dir of skillDirectories(cwd, opts)) {
     let names: string[];
     try {
@@ -181,6 +192,8 @@ export function discoverSkills(
       const file = join(dir, name, "SKILL.md");
       try {
         if (!statSync(file).isFile()) throw new Error("Expected a file.");
+        if (staysInside(projectRoot, dir) && !staysInside(projectRoot, file))
+          throw new Error("The file is a link that points outside the project.");
         const s = parseSkill(file, readFileSync(file, "utf8"));
         const existing = byName.get(s.name);
         if (existing) {
@@ -388,10 +401,12 @@ export function discoverProjectInstructions(
 
   const candidates: { path: string; content: string; memory: string | undefined }[] = [];
   const seen = new Map<string, (typeof candidates)[number]>();
-  const pick = (dir: string, names = filenames) => {
+  // within:项目目录里的指令文件必须在项目根之内(跟随链接后);用户目录里的文件是用户自己的,不限。
+  const pick = (dir: string, names = filenames, within?: string) => {
     for (const name of names) {
       const p = join(dir, name);
       if (existsSync(p) && statSync(p).isFile()) {
+        if (within && !staysInside(within, p)) continue;
         const real = realpathSync(p);
         const earlier = seen.get(real);
         // 同一真实文件只读一次,但按后读到的位置排:~/.claude/CLAUDE.md 链到 ~/.clarook/AGENTS.md 时,
@@ -414,7 +429,7 @@ export function discoverProjectInstructions(
   // 那里只认 CLAUDE.md;正文里的 @path 引用不展开,原样当文本。
   if (opts.claudeInstructions) pick(join(dirname(home), ".claude"), ["CLAUDE.md"]);
   pick(home);
-  for (const d of dirs) if (d !== home) pick(d);
+  for (const d of dirs) if (d !== home) pick(d, filenames, root);
 
   const files: InstructionFile[] = candidates.map((c) => ({
     path: c.path,

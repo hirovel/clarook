@@ -9,7 +9,7 @@ import {
   newAnthropicAcc,
 } from "../src/providers/anthropic.js";
 import { isContextOverflow, isRetryable, ProviderError } from "../src/providers/errors.js";
-import { linkedAbort } from "../src/providers/http.js";
+import { linkedAbort, withoutCredentials } from "../src/providers/http.js";
 import {
   feedChunk,
   finishAcc,
@@ -389,6 +389,18 @@ describe("withRetry", () => {
 });
 
 describe("错误归一", () => {
+  it("失败响应回显请求头时,凭据换成占位再往下传;成功的响应不动", async () => {
+    const key = "sk-test-FAKE1234567890";
+    const init = { headers: { authorization: `Bearer ${key}`, "x-api-key": key } };
+    const failed = await withoutCredentials(
+      new Response(`you sent Bearer ${key} and ${key}`, { status: 400 }),
+      init,
+    );
+    expect(failed.status).toBe(400);
+    expect(await failed.text()).toBe("you sent [redacted credential] and [redacted credential]");
+    const ok = new Response(key, { status: 200 });
+    expect(await withoutCredentials(ok, init)).toBe(ok);
+  });
   it("溢出文案库覆盖三家,排除限流误判", () => {
     expect(isContextOverflow(new Error('400 {"code":"context_length_exceeded"}'))).toBe(true);
     expect(isContextOverflow(new Error("prompt is too long: 210000 tokens > 200000"))).toBe(true);

@@ -20,6 +20,8 @@ export type SseOptions = {
   stallTimeoutMs?: number;
   /** 停滞时调用,用来撤销底层请求。 */
   onStall?: () => void;
+  /** 读到 [DONE] 时调用:协议已收全,随后的取消读取是正常结束。 */
+  onDone?: () => void;
 };
 
 /** JSON与SSE共用字节停滞及释放逻辑,不把录制落盘等待计入网络停滞。 */
@@ -101,13 +103,16 @@ export async function* sseData(
   }
 }
 
-/** 逐个产出完整事件的 JSON 载荷;空 data 跳过,[DONE] 结束读取并释放 reader。 */
+/** 逐个产出完整事件的 JSON 载荷;空 data 跳过,[DONE] 先通知 onDone,再结束读取并释放 reader。 */
 export async function* sseEvents(
   body: AsyncIterable<Uint8Array>,
   opts: SseOptions = {},
 ): AsyncGenerator<unknown> {
   for await (const data of sseData(body, opts)) {
-    if (data.trim() === "[DONE]") return;
+    if (data.trim() === "[DONE]") {
+      opts.onDone?.();
+      return;
+    }
     if (!data.trim()) continue;
     yield parseData(data);
   }

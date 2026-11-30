@@ -44,7 +44,7 @@ import type { ExitState } from "./session-view.js";
 import { applyTheme, currentTheme, resolveTheme, type ThemeColors } from "./theme.js";
 import { createTuiApp, type TuiApp } from "./tui-app.js";
 import type { SessionTarget, SwitchedSession, SwitchHooks } from "./tui-context.js";
-import { plainDisplayText } from "./tui-format.js";
+import { plainDisplayText, visibleFormatChars, visibleSourceText } from "./tui-format.js";
 import { type ApprovalRequest, rememberedAllow } from "./tui-slots.js";
 import type { Terminal } from "./ui/index.js";
 
@@ -544,19 +544,22 @@ export async function startTuiSession(options: {
             "This file can start local processes or contact remote servers when the session connects.",
             "Trust is saved for this project path and this exact file content. Changes require review again.",
             "",
-            ...review.servers.flatMap((server) => [
-              server.name,
-              ...(server.command ? [`  command: ${server.command}`] : []),
-              ...(server.args?.length
-                ? ["  args:", ...server.args.map((arg, index) => `    ${index + 1}. ${arg}`)]
-                : []),
-              ...(server.cwd ? [`  cwd: ${server.cwd}`] : []),
-              ...(server.url ? [`  url: ${server.url}`] : []),
-              ...(server.envKeys?.length ? [`  env keys: ${server.envKeys.join(", ")}`] : []),
-              ...(server.headerKeys?.length
-                ? [`  header keys: ${server.headerKeys.join(", ")}`]
-                : []),
-            ]),
+            // 文件内容来自项目:控制字符与改变显示顺序的格式字符写成转义,不交给终端。
+            ...review.servers
+              .flatMap((server) => [
+                server.name,
+                ...(server.command ? [`  command: ${server.command}`] : []),
+                ...(server.args?.length
+                  ? ["  args:", ...server.args.map((arg, index) => `    ${index + 1}. ${arg}`)]
+                  : []),
+                ...(server.cwd ? [`  cwd: ${server.cwd}`] : []),
+                ...(server.url ? [`  url: ${server.url}`] : []),
+                ...(server.env?.length ? ["  env:", ...server.env.map((e) => `    ${e}`)] : []),
+                ...(server.headers?.length
+                  ? ["  headers:", ...server.headers.map((h) => `    ${h}`)]
+                  : []),
+              ])
+              .map((line) => visibleFormatChars(visibleSourceText(line))),
           ].join("\n"),
         );
         const chosen = await view.choose("Connect project MCP servers?", [

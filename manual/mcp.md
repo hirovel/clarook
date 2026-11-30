@@ -48,6 +48,8 @@ Clarook has `fetch` for a known address and no built-in search. To let the model
 
 `${BRAVE_API_KEY}` is read from the environment when the server starts, so the key is not written in the file. `enabledTools` keeps only the web search tool. With the default `codemode` exposure the tool is called through the script tool and adds nothing to the tool definitions; set `"exposure": "direct"` to declare it to the model directly. Other search servers work the same way: a stdio server takes `command`, `args` and `env`; a hosted one takes `url` and, when it needs a key, `headers`. `/mcp` shows whether the server connected and which tools it offers.
 
+The project `.mcp.json` review lists each server's `env` and `headers` entries as written in the file, so a reference such as `${AWS_SECRET_ACCESS_KEY}` is visible before you approve: on connection it is replaced with the value from your environment and handed to the command or sent to the remote server. Control characters in the file are shown escaped.
+
 ## Register servers from an extension
 
 Extensions can register temporary MCP servers before startup or while the session runs:

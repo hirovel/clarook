@@ -15,10 +15,20 @@ export async function recordedFetch(
   url: string,
   init: RequestInit,
   record?: HttpRecorder,
-): Promise<{ response: Response; saved: Promise<void> }> {
-  if (!record) return { response: await fetch(url, init), saved: Promise.resolve() };
+): Promise<{ response: Response; saved: Promise<void>; done(): void }> {
+  if (!record)
+    return {
+      response: await withoutCredentials(await fetch(url, init), init),
+      saved: Promise.resolve(),
+      done() {},
+    };
   const capture = await record(String(init.body ?? ""));
   let ended = false;
+  // 协议层读到结束标记后置位:之后的取消读取是正常收尾,不是中断。
+  let finished = false;
+  const done = () => {
+    finished = true;
+  };
   let savedResolve!: () => void;
   let savedReject!: (error: unknown) => void;
   const saved = new Promise<void>((resolve, reject) => {
@@ -38,11 +48,11 @@ export async function recordedFetch(
   };
   try {
     init.signal?.throwIfAborted();
-    const res = await fetch(url, init);
+    const res = await withoutCredentials(await fetch(url, init), init);
     capture.response(res.status, res.headers.get("content-type") ?? "");
     if (!res.body) {
       end("complete");
-      return { response: res, saved };
+      return { response: res, saved, done };
     }
     const reader = res.body.getReader();
     const body = new ReadableStream<Uint8Array>(
@@ -70,7 +80,8 @@ export async function recordedFetch(
             await reader.cancel(reason);
           } finally {
             reader.releaseLock();
-            end("interrupted", "Response reading stopped");
+            if (finished) end("complete");
+            else end("interrupted", "Response reading stopped");
           }
         },
       },
@@ -83,12 +94,35 @@ export async function recordedFetch(
         headers: res.headers,
       }),
       saved,
+      done,
     };
   } catch (error) {
     end("interrupted", errorMessage(error));
     await saved;
     throw error;
   }
+}
+
+/**
+ * 失败响应的正文里出现本次请求发出的凭据时换成占位:有的端点在报错里回显请求头,
+ * 正文随后会进错误信息、会话日志、线路记录与导出页面。成功的流不动。
+ */
+export async function withoutCredentials(res: Response, init: RequestInit): Promise<Response> {
+  if (res.ok) return res;
+  const secrets = new Set<string>();
+  new Headers(init.headers).forEach((value, name) => {
+    if (!CREDENTIAL_HEADER.test(name)) return;
+    for (const secret of [value, value.replace(/^\S+\s+/, "")])
+      if (secret.length >= 8) secrets.add(secret);
+  });
+  if (secrets.size === 0) return res;
+  let text = await res.text();
+  for (const secret of secrets) text = text.replaceAll(secret, "[redacted credential]");
+  return new Response(text, {
+    status: res.status,
+    statusText: res.statusText,
+    headers: res.headers,
+  });
 }
 
 /** 非 2xx 响应连同正文与 retry-after 归一成 ProviderError。 */
@@ -212,6 +246,7 @@ export function postEvents(
     yield* sseEvents(res.body as AsyncIterable<Uint8Array>, {
       ...stall,
       ...(request.onRaw && { onRaw: request.onRaw }),
+      onDone: captured.done,
     });
   }
   return { events: events(), saved: () => saved };

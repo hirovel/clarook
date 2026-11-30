@@ -16,6 +16,11 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Security
 
+- Project instruction files (`AGENTS.md`, `CLAUDE.md`) and project skills that are symbolic links to somewhere outside the project root are no longer read. A cloned repository could carry `AGENTS.md` as a link to `/proc/self/environ` or a key file, and its content was sent to the model and written to the session file.
+- When a provider endpoint answers with an error that echoes the request headers, the API key in that text is replaced with `[redacted credential]` before it reaches error messages, `--json` output, the session file, the request recording or an exported page.
+- The `remember` tool no longer writes through a project `AGENTS.md` that links outside the project.
+- The project `.mcp.json` review shows `env` and `headers` values as written, so references to your environment variables are visible before approval, and shows control characters escaped.
+- The approval dialog writes characters that reorder or hide text (bidirectional controls, zero-width space) as `\uXXXX`, so the command shown is the command that runs.
 - Clarook no longer starts `git` in a repository you have not trusted. The session start used to run `git status` in every repository, and a repository's own configuration (`core.fsmonitor`) can make that run a program. Until the repository root is trusted, the branch is read from `.git/HEAD` and the clean or uncommitted state is left out.
 - A remembered bash command prefix (session or project) no longer approves a command whose arguments resolve outside the working directory, following symbolic links: with `cat *` remembered, `cat /etc/passwd`, `cat link-to-home/.ssh/id_rsa`, `cat link/../secret` and `cat -- -name-of-a-link` ask again. Commands with braces, a leading `~` or backslashes also ask.
 - A remembered bash command prefix (session or project) no longer approves commands that use `$` expansion, parentheses, or options that write files or run programs (`--output`, `--exec`, `--ext-diff`, `--pre`, `git -c`). In 0.2.0 a command such as `ls ${x:=\$\(cmd\)} ${x@P}` matched a remembered `ls *` rule and ran the hidden command.
@@ -34,6 +39,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- The inspector no longer labels a normally finished OpenAI-protocol stream as `capture interrupted`. A stream that ends with `[DONE]` is recorded as complete; one that is cut off before it is still recorded as interrupted.
 - Starting the interface with `--approve readonly`, `ask` or `all` keeps the approval rules from the config: `deny` rules and the outside-the-working-directory setting apply in read-only mode, and switching to `policy` later uses the configured rules instead of the built-in defaults.
 - A local package given through a symbolic link (including macOS temporary directories) is stored and removed as the same package as its real path; `packages add -l` no longer writes a `./../../…` path that only works on one machine.
 - A failing extension command names the command, the extension file and the error type: `/deploy (/path/ext.mjs): RangeError: …`.

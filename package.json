@@ -66,6 +66,7 @@
     "check": "tsc --noEmit && biome check . --error-on-warnings && vitest run",
     "check:package": "node scripts/check-package.mjs",
     "accept": "bash scripts/accept.sh",
+    "walkthrough": "bash scripts/walkthrough.sh",
     "shrinkwrap": "node scripts/make-shrinkwrap.mjs",
     "tui": "tsx cli/tui.ts",
     "replay": "tsx cli/replay.ts",

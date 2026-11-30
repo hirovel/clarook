@@ -15,10 +15,13 @@ export type ProjectMcpReview = {
     args?: string[];
     cwd?: string;
     url?: string;
-    envKeys?: string[];
-    headerKeys?: string[];
+    env?: string[];
+    headers?: string[];
   }[];
 };
+
+const written = (entries: Record<string, unknown>): string[] =>
+  Object.entries(entries).map(([name, value]) => `${name}: ${String(value)}`);
 
 /** 用文件原文计算信任版本;展示原始参数,不展开可能含密钥的环境变量。 */
 export function projectMcpReview(cwd: string): ProjectMcpReview | undefined {
@@ -32,8 +35,9 @@ export function projectMcpReview(cwd: string): ProjectMcpReview | undefined {
       ...(config.args && { args: config.args }),
       ...(config.cwd && { cwd: config.cwd }),
       ...(config.url && { url: config.url }),
-      ...(config.env && { envKeys: Object.keys(config.env) }),
-      ...(config.headers && { headerKeys: Object.keys(config.headers) }),
+      // 值照文件原文给出(不展开):`${NAME}` 引用会在连接时取用户环境里的值,交给命令或发给远端,审核时要看得到。
+      ...(config.env && { env: written(config.env) }),
+      ...(config.headers && { headers: written(config.headers) }),
     }));
   return {
     file: snapshot.file,

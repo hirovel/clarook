@@ -1,8 +1,15 @@
 // 跨会话记忆:载体是通用标准 AGENTS.md 里一个由工具写入的节,别的工具也能读。
 // 写入只走显式 remember 工具;读取在会话开始随项目指令进系统提示词(--memory 打开时);
 // 预算硬上限,超限报错不静默截断。没有隐藏目录,没有向量库。
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, isAbsolute, relative } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { textResult } from "../../src/tool-result.js";
 import { defineTool } from "../../src/tools.js";
@@ -106,6 +113,18 @@ export type MemoryFiles = {
   user: string;
 };
 
+/** 文件是链接,并且指向它所在目录之外或指向不存在的位置。 */
+function linkedElsewhere(file: string): boolean {
+  try {
+    if (!lstatSync(file).isSymbolicLink()) return false;
+    const rel = relative(realpathSync(dirname(file)), realpathSync(file));
+    return rel.startsWith("..") || isAbsolute(rel);
+  } catch (error) {
+    // 文件不存在:照常新建。断链:realpath 失败,按指向别处处理。
+    return (error as NodeJS.ErrnoException).syscall !== "lstat";
+  }
+}
+
 export function createRememberTool(files: MemoryFiles) {
   const scopes = files.project ? (["project", "user"] as const) : (["user"] as const);
   return defineTool({
@@ -133,6 +152,11 @@ export function createRememberTool(files: MemoryFiles) {
     async execute(args) {
       const scope = args.scope ?? (files.project ? "project" : "user");
       const file = scope === "project" && files.project ? files.project : files.user;
+      // 项目的 AGENTS.md 是指向项目之外的链接时不写:这个工具不经审批,不能借它改到别处的文件。
+      if (file === files.project && linkedElsewhere(file))
+        throw new Error(
+          `${file} is a link that points outside the project; nothing was recorded. Use scope "user" or ask the user to replace the link.`,
+        );
       const r = appendMemory(file, args.kind, args.text);
       return textResult(
         `recorded in ${file} (entry ${r.entries}); takes effect at the next session.`,

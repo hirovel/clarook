@@ -53,6 +53,7 @@ import {
   plainDisplayText,
   printableInput,
   toolCallDetail,
+  visibleFormatChars,
 } from "./tui-format.js";
 import { TextEditor } from "./tui-text-editor.js";
 import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
@@ -126,13 +127,13 @@ function argsEcho(args: unknown): string {
       typeof a.command === "string" &&
       a.command !== ""
     ) {
-      const command = plainDisplayText(a.command);
-      // 显示用的清理会去掉控制字符;命令里有这类字符时照旧回显 JSON,审批人能看到转义后的原文。
-      if (command !== a.command) return JSON.stringify(args, null, 2);
+      const command = visibleFormatChars(plainDisplayText(a.command));
+      // 显示用的清理会去掉控制字符、把格式字符写成转义;命令里有这类字符时照旧回显 JSON,审批人能看到转义后的原文。
+      if (command !== a.command) return visibleFormatChars(JSON.stringify(args, null, 2));
       return command.length > ARG_SUMMARY_MAX ? command : "";
     }
   }
-  return JSON.stringify(args, null, 2) ?? "";
+  return visibleFormatChars(JSON.stringify(args, null, 2) ?? "");
 }
 
 /**
