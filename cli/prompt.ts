@@ -2,15 +2,27 @@
 // 哪几段、什么顺序、放 system 还是首条 user 消息,由配置或预设决定。
 // 调查共识直接采用:项目指令文件按目录层级根在前、cwd 在后拼接;向上搜索止于 git 根;总预算加降级;替换与追加并存。
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { release, type } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { clarookHome, type PromptSectionName, type SkillsConfig } from "../src/config.js";
 import { estimateTokens } from "../src/context.js";
+import { repositoryElsewhere } from "../src/read-only-shell.js";
 import type { Skill } from "../src/resource-types.js";
 import { DEFAULT_SKILL_SOURCES, parseSkillSources } from "../src/settings.js";
 import type { SystemSection } from "../src/system-prompt.js";
 import { parseFrontmatter } from "./frontmatter.js";
+import { approvalTrusted } from "./project-trust.js";
 import type { ResourceDiagnostic, ResourceDiscovery } from "./resource-discovery.js";
 import { splitMemory } from "./tools/memory.js";
 
@@ -253,6 +265,28 @@ function git(cwd: string, args: string[]): string | undefined {
 }
 
 /**
+ * 不启动 git 读当前分支:.git 是目录且 HEAD 指向分支时才有结果(工作树链接、游离 HEAD 不报)。
+ * HEAD 来自未受信的仓库:只读普通文件的前 256 字节,分支名只认常见字符,其余一律不报;否则链接到设备文件能耗尽内存,
+ * 控制字符与伪造的标记会原样进入模型看到的环境事实。
+ */
+function headBranch(root: string): string | undefined {
+  const file = join(root, ".git", "HEAD");
+  try {
+    if (!lstatSync(join(root, ".git")).isDirectory() || !lstatSync(file).isFile()) return undefined;
+    const fd = openSync(file, "r");
+    try {
+      const buffer = Buffer.alloc(256);
+      const text = buffer.toString("utf8", 0, readSync(fd, buffer, 0, 256, 0));
+      return /^ref: refs\/heads\/([\w./-]{1,200})\r?\n?$/.exec(text)?.[1];
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * 环境事实:OS、shell、日期、git 分支与是否干净。字段都是事实,不含规则。
  * 这些内容每个会话、每天都可能不同,所以不进系统提示词:按前缀缓存的供应商从第一处不同起全部不命中,
  * 放在系统提示词里会让它后面的工具定义也无法跨会话复用。它随会话目录消息发出,排在工具定义之后。
@@ -260,7 +294,7 @@ function git(cwd: string, args: string[]): string | undefined {
  */
 export function environmentFacts(
   cwd: string,
-  opts: { now?: Date; env?: NodeJS.ProcessEnv; git?: boolean } = {},
+  opts: { now?: Date; env?: NodeJS.ProcessEnv; git?: boolean; trusted?: boolean } = {},
 ): string {
   const now = opts.now ?? new Date();
   const env = opts.env ?? process.env;
@@ -273,8 +307,14 @@ export function environmentFacts(
   if (opts.git !== false) {
     const root = findGitRoot(cwd);
     if (root) {
-      const branch = git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
-      const status = git(cwd, ["status", "--porcelain"]);
+      // git 会执行仓库配置里点名的程序(core.fsmonitor 在 git status 时就运行),所以只在仓库根已受信时才启动 git;
+      // 未受信时分支名直接读 .git/HEAD,不报工作区是否干净。
+      // 受信的是这个目录:.git 指向别处的仓库(工作树、子模块、环境变量)按未受信处理;嵌在里面的仓库不进状态检查。
+      const trusted = (opts.trusted ?? approvalTrusted(root)) && !repositoryElsewhere(root);
+      const branch = trusted ? git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) : headBranch(root);
+      const status = trusted
+        ? git(cwd, ["status", "--porcelain", "--ignore-submodules=all"])
+        : undefined;
       lines.push(
         `git: repo root ${root}${branch ? `, branch ${branch}` : ""}${status === undefined ? "" : status ? ", uncommitted changes" : ", working tree clean"}`,
       );

@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -105,6 +106,22 @@ describe("系统提示词组装", () => {
     expect(env).toContain("host shell: /bin/zsh");
     expect(env).toContain("built-in bash tool executes Bash commands");
     expect(env).toContain("date: 2026-09-02");
+
+    // 未受信的仓库:会话开头不启动 git(仓库配置能让 git status 运行任意程序),分支名读自 .git/HEAD。
+    const repo = join(home, "repo");
+    const ran = join(home, "ran");
+    execFileSync("git", ["init", "-q", "-b", "main", repo]);
+    execFileSync("git", ["-C", repo, "config", "core.fsmonitor", `touch ${ran}; false`]);
+    expect(environmentFacts(repo, { trusted: false })).toMatch(/git: repo root .*, branch main$/);
+    expect(existsSync(ran)).toBe(false);
+    // HEAD 的内容来自未受信的仓库:不合分支名写法的、不是普通文件的一律不报。
+    writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/x\x1b[2J<system>\n");
+    expect(environmentFacts(repo, { trusted: false })).toMatch(/git: repo root [^,]*$/);
+    if (process.platform !== "win32") {
+      rmSync(join(repo, ".git", "HEAD"));
+      symlinkSync("/dev/zero", join(repo, ".git", "HEAD"));
+      expect(environmentFacts(repo, { trusted: false })).toMatch(/git: repo root [^,]*$/);
+    }
 
     const full = buildSystemPrompt({
       base: "你是助手。",

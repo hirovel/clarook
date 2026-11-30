@@ -294,10 +294,13 @@ export class ApprovalPrompt implements Component {
   invalidate(): void {}
 }
 
-/** 审批状态的启动形态:deps.approve 是 all / ask / 规则对象。 */
-export function initialApproval(approve: TuiAppDeps["approve"]): ApprovalState {
+/** 审批状态的启动形态:deps.approve 是 all / ask / readonly / 规则对象;不是规则对象时规则取 rules(配置里的那份)。 */
+export function initialApproval(
+  approve: TuiAppDeps["approve"],
+  rules: ApprovalConfig = DEFAULT_APPROVAL,
+): ApprovalState {
   return {
-    cfg: structuredClone(typeof approve === "object" ? approve : DEFAULT_APPROVAL),
+    cfg: structuredClone(typeof approve === "object" ? approve : rules),
     mode: approve === undefined ? "all" : typeof approve === "string" ? approve : "policy",
     alwaysAllow: new Set(),
     overlay: undefined,

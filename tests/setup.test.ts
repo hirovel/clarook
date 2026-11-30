@@ -22,7 +22,11 @@ import { bootstrap } from "../cli/bootstrap.js";
 import type { ExtensionCommandContext } from "../cli/extensions.js";
 import { loadMcpServers, resolveToolExposure } from "../cli/mcp/config.js";
 import { McpServerRegistry } from "../cli/mcp/registry.js";
-import { projectTrustKey } from "../cli/project-trust.js";
+import {
+  projectExtensionReview,
+  projectTrustKey,
+  trustProjectExtensions,
+} from "../cli/project-trust.js";
 import * as registry from "../cli/registry.js";
 import { SessionInputs } from "../cli/session-inputs.js";
 import { readRequestRecording } from "../cli/session-records.js";
@@ -76,6 +80,12 @@ function fixture() {
   };
   writeFileSync(DEFAULT_CONFIG_PATH, JSON.stringify(config));
   return bootstrap();
+}
+
+/** 界面在仓库根目录启动会先问是否信任这个目录;与本用例无关的先记住许可。 */
+function trustRepository(): void {
+  const review = projectExtensionReview(process.cwd(), [], [], [], true);
+  if (review) trustProjectExtensions(review);
 }
 
 describe("setup data and persistence", () => {
@@ -618,6 +628,30 @@ describe("setup data and persistence", () => {
       host.app().dialogInput("\r");
       await preparingMcp;
       expect(existsSync(mcpMarker)).toBe(false);
+
+      // 仓库根目录、没有项目文件:只问目录本身。Not now 不落盘,本次运行不再问。
+      const plain = join(dir, "plain");
+      mkdirSync(join(plain, ".git"), { recursive: true });
+      writeFileSync(join(plain, ".git", "HEAD"), "ref: refs/heads/main\n");
+      const toPlain = host.switchSession({
+        kind: "directory",
+        directory: plain,
+        source: "current",
+      });
+      await vi.waitFor(() =>
+        expect(host?.app().dialogLines().join("\n")).toContain("Folder trust"),
+      );
+      host.app().dialogInput("\x1b");
+      await vi.waitFor(() =>
+        expect(host?.app().dialogLines().join("\n")).toContain("Trust this folder?"),
+      );
+      // Esc 等同 Not now。
+      host.app().dialogInput("\x1b");
+      await toPlain;
+      await host.switchSession({ kind: "directory", directory: plain, source: "current" });
+      expect(JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).projectExtensionTrust).toEqual({
+        [projectTrustKey(dir)]: true,
+      });
     } finally {
       if (starting) {
         terminal.feed("\x1b");
@@ -716,6 +750,7 @@ describe("setup data and persistence", () => {
     timeout: 30000,
   }, async () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-child-tools-"));
+    trustRepository();
     vi.stubEnv("CLAROOK_HOME", join(dir, "home"));
     vi.stubEnv("CLAROOK_CREDENTIALS", join(dir, "no-credentials.json"));
     const template = join(dir, "home", "prompts", "runtime-proof.md");
@@ -1192,6 +1227,7 @@ describe("setup data and persistence", () => {
   });
   it("退出等候可操作:重复 Ctrl+C 不提前退出,强制退出保留未知和输入,清理卡住也能退出", async () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-exit-"));
+    trustRepository();
     try {
       for (const mode of [
         "approval",

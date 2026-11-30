@@ -1,5 +1,4 @@
 import { resolve } from "node:path";
-import { DEFAULT_APPROVAL } from "../src/approval.js";
 import { loadConfig, type Preset } from "../src/config.js";
 import { changeContext, contextView } from "../src/context-edit.js";
 import { now } from "../src/events.js";
@@ -15,6 +14,7 @@ import { isActiveTask, TaskSessions } from "../src/subagent.js";
 import { contentText } from "../src/tool-result.js";
 import { applyPreset, type CommonArgs, parseCommonArgs, settingsFromArgs } from "./args.js";
 import {
+  approvalRules,
   type Bootstrap,
   bootstrap,
   noProviderChoice,
@@ -64,6 +64,8 @@ export async function startTuiSession(options: {
   const { preparedExtensions } = options;
   let startupArgv = options.argv;
   const entryCwd = process.cwd();
+  /** 本次运行里选了“Not now”的仓库根目录;不落盘。 */
+  const untrustedRoots = new Set<string>();
   const dir = resolve(entryCwd, sessionsDir(boot.config, entryCwd));
   const connections = new McpConnections();
   const inputs = new Map<string, SessionInputs>();
@@ -220,7 +222,7 @@ export async function startTuiSession(options: {
       ...settingsFromArgs(args),
       extensions: args.extensions,
       model: args.model ?? boot.config.default,
-      approval: args.approval ?? boot.config.approval ?? DEFAULT_APPROVAL,
+      approval: approvalRules(args, boot.config),
     };
     return { values, tools: [], descriptions: boot.config.toolPrompts?.descriptions ?? {} };
   };
@@ -328,6 +330,7 @@ export async function startTuiSession(options: {
           ...(args.screen && { screen: args.screen }),
           ...(args.notify && { notify: args.notify }),
           approve: resolveApproval(args, viewBoot.config),
+          approvalRules: approvalRules(args, viewBoot.config),
           compactionName: args.compaction,
           ...(args.preservation && { preservationSpec: args.preservation }),
           ...(args.effort && { effort: args.effort }),
@@ -481,6 +484,30 @@ export async function startTuiSession(options: {
       ...(setup?.descriptions && { descriptions: setup.descriptions }),
       confirmProjectExtensions: async (review: ProjectExtensionReview) => {
         const view = reviewView();
+        // 仓库根目录、没有项目文件:只问目录本身。
+        if (review.paths.length + review.packages.length + review.files.length === 0) {
+          // 本次运行里答过“Not now”的目录不再问:重载、换会话、打开子任务都会重新准备会话。
+          if (untrustedRoots.has(review.root)) return "skip";
+          await view.showText(
+            "Folder trust",
+            [
+              `Root: ${review.cwd}`,
+              "This folder is a git repository. git runs programs named in the repository's configuration, so Clarook starts git here only after you trust the folder.",
+              "Trusted: read-only git commands run without asking under policy and readonly approval, and the session start reports the branch and whether the working tree is clean.",
+              "Remembering this directory also permits its future .clarook extensions, packages, system prompt files, settings and themes. Parent directory trust is not inherited.",
+              "Not trusted: everything else works; git commands ask first.",
+            ].join("\n"),
+          );
+          if (closed) return undefined;
+          // Esc 等同 Not now:拒绝信任不该让启动失败或丢掉正在准备的会话。
+          const chosen = await view.choose("Trust this folder?", [
+            { label: "Trust and remember", note: "allow this directory and future versions" },
+            { label: "Not now", note: "continue without trust; asked again next time" },
+          ]);
+          if (chosen === "Trust and remember") return "trust";
+          untrustedRoots.add(review.root);
+          return "skip";
+        }
         await view.showText(
           "Project extensions",
           [

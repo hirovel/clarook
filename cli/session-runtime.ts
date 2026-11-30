@@ -1,5 +1,7 @@
 // 会话与子任务共用资源装配;只共享连接,不共享工具闭包和日志包装。
 
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { Agent, AgentOptions } from "../src/agent.js";
 import { createCodemode } from "../src/codemode.js";
@@ -75,6 +77,7 @@ import {
 } from "./packages.js";
 import {
   type ProjectExtensionReview,
+  projectExtensionReview,
   projectExtensionsTrusted,
   trustProjectExtensions,
 } from "./project-trust.js";
@@ -166,16 +169,22 @@ export async function prepareSessionRuntime(options: {
   });
   const { extensions, projectPackages, projectPackagesError } = scan;
   const extensionReview = scan.review();
+  // 仓库根目录没有项目文件也问一次(只在有人可问时):许可决定 git 能否不经询问运行,以及环境事实里报不报工作区状态。
+  const review =
+    extensionReview ??
+    (options.confirmProjectExtensions && existsSync(join(cwd, ".git"))
+      ? projectExtensionReview(cwd, [], [], [], true)
+      : undefined);
   let useProjectExtensions = true;
-  if (extensionReview && !projectExtensionsTrusted(extensionReview)) {
+  if (review && !projectExtensionsTrusted(review)) {
     if (!options.confirmProjectExtensions)
       throw new Error(
         `Project extensions are not trusted: ${cwd}. Open Clarook TUI to review and approve them; no automatic project extension or project package was imported.`,
       );
-    const decision = await options.confirmProjectExtensions(extensionReview);
+    const decision = await options.confirmProjectExtensions(review);
     if (decision === undefined) return undefined;
     useProjectExtensions = decision === "trust";
-    if (useProjectExtensions) trustProjectExtensions(extensionReview);
+    if (useProjectExtensions) trustProjectExtensions(review);
   }
   // 已安装的包来自用户声明或已受信项目的声明;它的扩展入口排在其余候选之后,同一文件不重复导入。
   const declaredPackages = resolvePackages(

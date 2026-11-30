@@ -395,10 +395,15 @@ describe("只读命令", () => {
     // 通配展开成的参数个数与类型事先不知道:.* 在旧 bash 里含 ..;uniq 的第二个操作数是输出文件;
     // diff 的目录操作数会跟随链接;-- 之后选项形状的词是文件名。
     ...["grep -rn x .*", "ls src/.?", "uniq -c src/a?", "diff src/d*", "cat -- --include=*"],
+    // 换到别处的 cd 改变后面相对路径的基准;相对写法还受 CDPATH 影响。
+    ...["cd src && cat a.ts", "cd .. && ls", "cd '{cwd}/src' && ls", "cd && ls", "cd -P . && ls"],
     // 双引号里的 $ 与反引号,转义与否都不分析。
     ...['grep "x\\$HOME" src', 'grep "a`id`" src', 'grep "a\\`id\\`" src', 'grep "a\\'],
   ];
   const mustAllow = [
+    // 目标就是工作目录的 cd 是空操作。
+    "cd '{cwd}' && grep -rn x src | head",
+    "cd . && ls src",
     "grep -rn x src | head -50",
     'grep -rn "a|b" src | head',
     "grep -rn x src 2>/dev/null | head -20",
@@ -470,10 +475,11 @@ describe("只读命令", () => {
     ...gitAllow.map((command) => ({ command, allowed: true, trusted: true })),
   ])(
     "policy 与 readonly:$command(受信 $trusted)→ allowed $allowed",
-    async ({ command, allowed, trusted }) => {
+    async ({ command: template, allowed, trusted }) => {
       vi.stubEnv("RIPGREP_CONFIG_PATH", undefined);
       try {
         const root = repo();
+        const command = template.replaceAll("{cwd}", root);
         vi.stubEnv("PATH", sysbin(root));
         const verdict = decide(bash(command), DEFAULT_APPROVAL, root, trusted);
         expect(verdict).toEqual(

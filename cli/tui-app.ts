@@ -225,6 +225,8 @@ export type TuiAppDeps = {
    * 规则对象 = policy 模式,按规则裁决,规则说 ask 的才问人。/approve 在会话中切换。
    */
   approve?: "all" | "ask" | "readonly" | ApprovalConfig;
+  /** 规则来源(预设 → 配置 → 内置缺省):以 all / ask / readonly 启动时,deny 与 outsideCwd 以及之后切到 policy 都用它。 */
+  approvalRules?: ApprovalConfig;
   /** 跨会话记忆已打开时的两个文件,供 /memory 看与删。 */
   memory?: MemoryFiles;
   /** 启动时的压缩策略名(summary / llm / clear / pipeline / native / 模块路径),/slots 显示用;缺省采用内置默认组合。 */
@@ -534,7 +536,7 @@ export function createTuiApp(
     tui.addChild(bottom);
   }
   // ---------- Agent:事实走订阅,临时生成状态走统一流入口 ----------
-  const approval = initialApproval(deps.approve);
+  const approval = initialApproval(deps.approve, deps.approvalRules);
   // 关掉的工具(配置 tools.disable、/tools)不随请求发出;全表仍在 ctx.tools 里,开关随时可翻。
   const disabledTools = new Set(deps.disabledTools ?? []);
   const agent = new Agent({

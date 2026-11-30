@@ -70,11 +70,14 @@ export function projectExtensionReview(
   candidates: readonly ExtensionCandidate[],
   packages: readonly string[] = [],
   files: readonly string[] = [],
+  /** 仓库根目录:没有项目文件也给出一份空清单的审核,许可只关系到 git。 */
+  repository = false,
 ): ProjectExtensionReview | undefined {
   const paths = candidates
     .filter((candidate) => candidate.source === "project")
     .map(({ path }) => path);
-  if (paths.length === 0 && packages.length === 0 && files.length === 0) return undefined;
+  if (!repository && paths.length === 0 && packages.length === 0 && files.length === 0)
+    return undefined;
   return { cwd, root: projectTrustKey(cwd), paths, packages: [...packages], files: [...files] };
 }
 

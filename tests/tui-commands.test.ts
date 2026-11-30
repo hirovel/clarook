@@ -1807,7 +1807,7 @@ describe("命令的分支", () => {
     await app.command("/inspect raw 3");
     expect(doc(app)).toContain("No request #3 (0 so far)");
     await app.command("/inspect sessions");
-    expect(doc(app)).toContain(`No sessions in ${tmp}/`);
+    expect(doc(app).replace(/\s+/g, "")).toContain(`No sessions in ${tmp}/`.replace(/\s+/g, ""));
     writeFileSync(
       join(tmp, "2026-09-01T00-00-00-000Z.jsonl"),
       `${JSON.stringify({ type: "session/start", at: "2026-09-01T00:00:00.000Z", model: "p/m", system: "" })}\n`,
@@ -2067,7 +2067,14 @@ describe("命令的分支", () => {
     expect(doc(app)).toContain("EEXIST");
     expect(readFileSync(output, "utf8")).toBe(exported);
     const cancelledExport = app.command("/session export");
-    expect(plain(app.dialogLines().join("\n"))).toContain(join(directory, "clarook-session.html"));
+    // 单行输入框超宽时横向滚动,只按宽度去掉空白仍会丢掉路径前缀;放宽终端让完整默认路径进入渲染。
+    const dialogPath = join(directory, "clarook-session.html");
+    const { columns, rows } = term;
+    term.resize(dialogPath.length + 10, rows);
+    expect(plain(app.dialogLines().join("\n")).replace(/\s+/g, "")).toContain(
+      dialogPath.replace(/\s+/g, ""),
+    );
+    term.resize(columns, rows);
     term.feed("\x1b");
     await cancelledExport;
     expect(readdirSync(directory).filter((file) => file.endsWith(".html"))).toEqual([
@@ -2112,7 +2119,12 @@ describe("命令的分支", () => {
     await app.command("/session directory");
     expect(switches.at(-1)).toEqual({ kind: "directory" });
     await app.command("/session");
-    expect(app.dialogLines().map(plain).join("\n")).toContain(tmp);
+    // 选择列表按终端宽度截断路径;放宽终端后再去空白比较,保留完整路径检查。
+    const sessionWidth = term.columns;
+    const sessionRows = term.rows;
+    term.resize(tmp.length + 60, sessionRows);
+    expect(app.dialogLines().map(plain).join("\n").replace(/\s+/g, "")).toContain(tmp);
+    term.resize(sessionWidth, sessionRows);
     const directoryKey = app
       .dialogLines()
       .map(plain)
@@ -2520,6 +2532,27 @@ describe("槽命令的分支", () => {
     expect(plain(prefix.app.dialogLines().join("\n"))).toContain("now readonly");
     prefix.app.dialogInput("\x1b");
     prefix.app.stop();
+
+    // 以 readonly 启动:配置里的 deny 规则照样生效,不退回内置缺省。
+    const strict = bootB(
+      scriptedB([
+        {
+          text: "",
+          toolCalls: [{ id: "s1", name: "read", args: { path: "a.txt" } }],
+          stopReason: "tool",
+        },
+        { text: "strict done", toolCalls: [], stopReason: "end" },
+      ]),
+      {
+        approve: "readonly",
+        approvalRules: { ...DEFAULT_APPROVAL, deny: ["read:a.txt"] },
+        tools: [bashTool, outsideRead],
+      },
+    );
+    await strict.app.submit("look");
+    const denied = strict.log.events.filter((e) => e.type === "tool/result").at(-1);
+    expect(denied?.type === "tool/result" && denied.isError).toBe(true);
+    strict.app.stop();
 
     // 本项目总是放行:写进用户配置、按会话目录记;同目录的新会话不再问,别的目录与复合命令照样问;forget 删掉配置里的那条。
     const projectDir = testDirectory("clarook-project-approval-");

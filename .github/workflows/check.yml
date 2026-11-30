@@ -40,10 +40,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
 
-  # macOS 上的完整测试暂时只提供信息:此前只验过安装,测试没有在 macOS 上跑过。连续三次全绿后改为必过。
+  # macOS 上的完整测试:连续四次全绿后(到 2026-11-30)改为必过。
   check-macos:
     runs-on: macos-latest
-    continue-on-error: true
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4

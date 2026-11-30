@@ -310,6 +310,7 @@ export class RuntimeStatus implements Component {
         : `effort ${agent.effort ?? "provider default"}`,
       ...(cache && { cache }),
       ...(compaction && { compaction }),
+      approval: `approve ${ctx.approval.mode}`,
       ...(total.requests && {
         tokens: `session ↑${fmtTok(total.inputTokens)} ↓${fmtTok(total.outputTokens)}`,
       }),
