@@ -30,6 +30,7 @@ import { parseSetting, settingDef } from "../src/settings.js";
 import { isCompactionTrigger, parsePreservation } from "./bootstrap.js";
 import { K, keyLabel, pressed } from "./keybindings.js";
 import {
+  approvalTrusted,
   changeProjectApproval,
   ignoredProjectApprovalRules,
   projectApprovalRules,
@@ -444,7 +445,9 @@ export function presentApproval(ctx: TuiContext, request: ApprovalRequest): Appr
 export function approveImpl(ctx: TuiContext): ApprovePolicy {
   const a = ctx.approval;
   if (a.mode === "all") return allowAll;
-  if (a.mode === "readonly") return readOnlyApprove(a.cfg, ctx.cwd);
+  // 项目许可在会话准备阶段(视图建好之前)给出,这里读到的就是本视图的状态;子 agent 沿用父的审批槽,也沿用它。
+  const trusted = approvalTrusted(ctx.cwd);
+  if (a.mode === "readonly") return readOnlyApprove(a.cfg, ctx.cwd, trusted);
   const label = (why: string, origin?: ApproveOrigin) =>
     [origin?.agent, origin?.parent ? `via ${origin.parent.name}` : undefined, why]
       .filter(Boolean)
@@ -464,6 +467,8 @@ export function approveImpl(ctx: TuiContext): ApprovePolicy {
     (call, why, origin, signal) =>
       askApproval(ctx, call, label(why, origin), signal, undefined, origin?.agent),
     ctx.cwd,
+    undefined,
+    trusted,
   );
 }
 

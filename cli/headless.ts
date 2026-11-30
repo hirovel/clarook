@@ -41,7 +41,7 @@ import {
   replacementCallbacks,
 } from "./extensions.js";
 import { prepareChoice } from "./model-settings.js";
-import { projectApprovalRules } from "./project-trust.js";
+import { approvalTrusted, projectApprovalRules } from "./project-trust.js";
 import { rpcExtensionUI } from "./rpc-extension-ui.js";
 import { runRpcProtocol } from "./rpc-protocol.js";
 import { sessionCommands } from "./rpc-session.js";
@@ -431,12 +431,20 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           }),
           // 没人可问,用户在审批提示里说过"本项目总是放行"的前缀规则照样算数;readonly 与 ask 不读它。
           ...(typeof approvalCfg === "object" && {
-            approve: policyApprove(approvalCfg, undefined, approvalCwd, () =>
-              projectApprovalRules(approvalCwd),
+            approve: policyApprove(
+              approvalCfg,
+              undefined,
+              approvalCwd,
+              () => projectApprovalRules(approvalCwd),
+              approvalTrusted(approvalCwd),
             ),
           }),
           ...(approvalCfg === "readonly" && {
-            approve: readOnlyApprove(approvalRules(args, boot.config), runtime.cwd),
+            approve: readOnlyApprove(
+              approvalRules(args, boot.config),
+              runtime.cwd,
+              approvalTrusted(runtime.cwd),
+            ),
           }),
         },
         ...(args.effort && { effort: args.effort }),

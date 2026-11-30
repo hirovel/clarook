@@ -2,7 +2,16 @@
 // 规则是纯数据(配置或会话中 /approve 加的),裁决是纯函数,理由随裁决一起给出,界面照抄,不另起解释。
 // 内核不认识"危险命令":它只按规则匹配。哪些命令危险是用户的知识,写进 deny 规则。
 // 唯一的内置判断是一张窄的只读命令表(readOnlyShell),只用来省去询问,deny 规则仍在它前面。
-import { lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import type { ToolCall } from "./events.js";
 import type { ApproveOrigin, ApprovePolicy } from "./loop.js";
@@ -323,9 +332,13 @@ export function sessionRuleMatches(rule: string, call: ToolCall, cwd: string): b
   if (raw === undefined || SHELL_CONTROL.test(raw)) return false;
   const words = raw.split(/[ \t]+/);
   if (writingOption(words)) return false;
-  // 参数按路径解析,落在 cwd 之外就问;~、花括号与反斜杠会展开成看不见的路径,解析不了也问。glob 照旧放过。
-  const lexed = lexShell(raw, true);
-  if (lexed?.length !== 1 || !argumentsInside(lexed[0] ?? [], cwd)) return false;
+  // 参数按路径解析,落在 cwd 之外就问;~、花括号与反斜杠会展开成看不见的路径,解析不了也问。
+  // 通配与只读命令过同一道检查(globsSafe),展开结果看不见,不能借通配绕过路径检查。
+  const globbed: string[] = [];
+  const lexed = lexShell(raw, globbed);
+  if (lexed?.length !== 1 || !globsSafe(lexed, globbed, cwd)) return false;
+  if (!argumentsInside(lexed[0] ?? [], cwd)) return false;
+  if (!optionsReadOnly(lexed[0]?.[0] ?? "", (lexed[0] ?? []).slice(1))) return false;
   const command = words.join(" ");
   const pattern = rule.slice("bash:".length);
   return (
@@ -338,16 +351,16 @@ const GLOB_OPTION = /^--(include|exclude|exclude-dir|glob)=/;
 
 /**
  * 只读管道的词法:只认裸词、单引号串、不含 `$` 反引号反斜杠的双引号串;引号外只认 `| && || ;` 分隔与单独的 2>/dev/null。
- * 其余引号外的 shell 记号(重定向、后台、替换、glob、花括号、词首的 ~ 与 #、换行)一律不可分析,返回 undefined。
- * globs = true(记住的前缀规则)时 glob 字符按普通字符收下,与引入目录检查之前一致。
+ * 其余引号外的 shell 记号(重定向、后台、替换、花括号、词首的 ~ 与 #、换行)一律不可分析,返回 undefined。
+ * 引号外的路径通配 `*` `?` 收进 globbed,由 globsSafe 核对;`[` `]` 不收。
  */
-function lexShell(text: string, globs = false, globbed?: string[]): string[][] | undefined {
+function lexShell(text: string, globbed: string[]): string[][] | undefined {
   const segments: string[][] = [[]];
   let word: string | undefined;
   let wild = false;
   const flush = () => {
     if (word !== undefined) segments[segments.length - 1]?.push(word);
-    if (word !== undefined && wild) globbed?.push(word);
+    if (word !== undefined && wild) globbed.push(word);
     word = undefined;
     wild = false;
   };
@@ -386,10 +399,10 @@ function lexShell(text: string, globs = false, globbed?: string[]): string[][] |
       i += rest[1] === ch && ch !== ";" ? 2 : 1;
     } else if (word === undefined && /^2>\/dev\/null(?=[ \t|;&]|$)/.test(rest)) {
       i += "2>/dev/null".length;
-    } else if (/[*?[\]]/.test(ch) && (globs || (/[*?]/.test(ch) && GLOB_OPTION.test(word ?? "")))) {
+    } else if (/[*?]/.test(ch) && GLOB_OPTION.test(word ?? "")) {
       word = (word ?? "") + ch;
       i++;
-    } else if (globbed && /[*?]/.test(ch) && !word?.startsWith("-")) {
+    } else if (/[*?]/.test(ch) && !word?.startsWith("-")) {
       // 路径通配:先收下,由 globInside 核对它展开不出链接或以 - 开头的名字。
       word = (word ?? "") + ch;
       wild = true;
@@ -429,7 +442,7 @@ function argumentsInside(words: readonly string[], cwd: string): boolean {
 /**
  * 内置只读命令与各自不能带的选项:short 是单字母选项(合并写法里出现就算),long 是长选项(认缩写);
  * file 是取文件作值的字母,合并在别的字母后面(-nf…)时值的边界靠猜,直接问。
- * 不收 git(仓库配置能执行程序)、awk、less、xargs、tee 等能执行或写文件的命令。
+ * git 不在表里,只在受信项目里按 GIT_READ 另判;awk、less、xargs、tee 等能执行或写文件的命令不收。
  * grep -R、rg -L、find -L、ls -L/-H 跟随链接,diff -r 递归时也跟随链接,会读到 cwd 之外;--files0-from 从文件里读出要打开的路径,
  * 那些路径不经检查;file -C 写编译后的魔数文件;tail -f 一直等新内容,挂到工具超时。
  */
@@ -484,10 +497,17 @@ function readOnlySegment(words: readonly string[], cwd: string): boolean {
       args.length <= 3 &&
       !args[2]?.startsWith("-")
     );
-  if (name === "find") return !args.some((w) => FIND_REFUSED.has(w) || /^-[HLP]*L/.test(w));
   if (name === "uniq" && operands(args).length > 1) return false;
   if (name === "diff" && operands(args).some((w) => isDirectory(cwd, w))) return false;
   if (name === "rg" && process.env.RIPGREP_CONFIG_PATH !== undefined) return false;
+  return optionsReadOnly(name, args);
+}
+
+/** 表里的命令是否没有带黑名单选项;记住的前缀规则也过这一道,`grep *` 放不过跟随链接的 `grep -R`。 */
+function optionsReadOnly(name: string, args: readonly string[]): boolean {
+  const rules = Object.hasOwn(READ_ONLY_COMMANDS, name) ? READ_ONLY_COMMANDS[name] : undefined;
+  if (!rules) return true;
+  if (name === "find") return !args.some((w) => FIND_REFUSED.has(w) || /^-[HLP]*L/.test(w));
   return args.every((w) => {
     if (w.startsWith("--")) {
       const option = w.slice(2).split("=")[0] ?? "";
@@ -499,12 +519,35 @@ function readOnlySegment(words: readonly string[], cwd: string): boolean {
   });
 }
 
-/** PATH 里有相对、空(POSIX 下即当前目录)或按真实路径落在 cwd 之内的条目时,同名程序可能来自仓库,不认任何只读命令。 */
-function searchPathOutside(cwd: string): boolean {
-  const root = realPath(resolve(cwd));
-  return (process.env.PATH ?? "")
-    .split(delimiter)
-    .every((entry) => entry !== "" && isAbsolute(entry) && outsideOf(root, realPath(entry)));
+/** bash 的内置命令,不经 PATH 查找。 */
+const SHELL_BUILTINS = new Set(["echo", "pwd"]);
+
+/**
+ * 程序是否来自仓库之外:按 bash 的查找顺序走 PATH,第一个可执行的普通文件决定结果。经由相对或空条目
+ * (空条目即当前目录)命中、真实路径落在 cwd 之内、找不到,都不算。命中之前没有同名文件的条目不影响结果:
+ * bash -c 不读登录配置,只读管道不认 cd,查找时的当前目录就是 cwd,每次调用起新 bash,没有过期的 hash 表。
+ * Windows 上的 bash(Git Bash、MSYS)会改写 PATH 并自动补 .exe,这里模拟不可靠,沿用整体规则:
+ * PATH 里有相对、空或落在 cwd 之内的条目就不认任何只读命令。
+ */
+function programOutside(name: string, root: string): boolean {
+  const entries = (process.env.PATH ?? "").split(delimiter);
+  const trusted = (entry: string, path: string) =>
+    entry !== "" && isAbsolute(entry) && outsideOf(root, realPath(path));
+  if (process.platform === "win32") return entries.every((entry) => trusted(entry, entry));
+  if (SHELL_BUILTINS.has(name)) return true;
+  for (const entry of entries) {
+    // bash 会展开条目开头的 ~;带 .. 的条目先跟随链接再回上一级,按文本折叠会看错位置。两种都不猜,直接问。
+    if (entry.startsWith("~") || entry.split(/[\\/]/).includes("..")) return false;
+    const file = resolve(root, entry || ".", name);
+    try {
+      if (!statSync(file).isFile()) continue;
+      accessSync(file, constants.X_OK);
+    } catch {
+      continue;
+    }
+    return trusted(entry, file);
+  }
+  return false;
 }
 
 /**
@@ -528,24 +571,197 @@ function globInside(word: string, cwd: string): boolean {
 }
 
 /**
- * bash 命令是否是内置只读管道:能完整词法分析,每段都是只读命令,参数都在 cwd 之内。
- * 这是免询问的便利,不是安全边界:判断只看命令文字,不看程序实际做什么。
+ * 词法分析收下的通配是否可以放过;只读命令与记住的前缀规则共用。每个通配词过 globInside。
+ * 一个通配词可以展开成零个、一个或多个参数:按操作数个数或类型判断的 uniq、diff 不接受它;
+ * git 带未加引号的通配一律询问(--include=* 这种选项形状也算)。`--` 之后选项形状的通配词会展开成同名文件。
  */
-export function readOnlyShell(command: string, cwd: string): boolean {
-  const globbed: string[] = [];
-  const segments = lexShell(command, false, globbed);
-  if (!segments || !searchPathOutside(cwd)) return false;
+function globsSafe(
+  segments: readonly string[][],
+  globbed: readonly string[],
+  cwd: string,
+): boolean {
   if (!globbed.every((word) => globInside(word, cwd))) return false;
-  for (const words of segments) {
-    // 一个通配词可以展开成零个、一个或多个参数:按操作数个数或类型判断的命令不接受它。
-    if (/^(uniq|diff)$/.test(words[0] ?? "") && words.some((word) => globbed.includes(word)))
+  const optionGlob = (word: string) => GLOB_OPTION.test(word) && /[*?]/.test(word);
+  return segments.every((words) => {
+    const name = commandName(words[0] ?? "");
+    if (/^(uniq|diff)$/.test(name) && words.some((word) => globbed.includes(word))) return false;
+    if (name === "git" && words.some((word) => globbed.includes(word) || optionGlob(word)))
       return false;
-    // -- 之后的词是文件名;--include=* 这种形状在那里会展开成同名的文件或链接。
     const end = words.indexOf("--");
-    if (end >= 0 && words.slice(end + 1).some((w) => GLOB_OPTION.test(w) && /[*?]/.test(w)))
-      return false;
+    return end < 0 || !words.slice(end + 1).some(optionGlob);
+  });
+}
+
+/**
+ * 受信项目里免询问的 git 子命令与各自认的选项(其余选项一律询问)。来源是 Claude Code 2.1.325 的只读 git 表,
+ * 去掉 --no-index、-O、--ignore-revs-file、--exclude-from、--recurse-submodules 这些读写 cwd 外或开分页器的项,
+ * 加上 --no-textconv 与 -U/--unified。名字末尾带 = 的选项取值:长选项只认 --x=值,短选项只认紧跟的值,
+ * 分开写的值当作操作数检查(以 - 开头就问)。
+ * 只在受信项目里才放行,是因为实测命令行加固挡不住仓库配置里的程序:clean 过滤器、签名校验、
+ * 部分克隆的懒抓取、blame 的 textconv 都会执行。用户已经允许项目运行代码的地方,运行 git 才可接受。
+ */
+const flagTable = (...groups: string[]) =>
+  Object.fromEntries(
+    groups.flatMap((group) => group.split(" ").map((f) => [f.replace(/=$/, ""), f.endsWith("=")])),
+  ) as Record<string, boolean>;
+const STAT = "--stat --numstat --shortstat --name-only --name-status";
+const COLOR = "--color --no-color";
+const PRETTY = "--oneline --graph --decorate --no-decorate --date= --relative-date";
+const PATCH = "--patch -p --no-patch --no-ext-diff --no-textconv -s -U= --unified=";
+const GIT_READ: Record<string, Record<string, boolean>> = {
+  status: flagTable(
+    "--short -s --branch -b --porcelain --long --verbose -v --untracked-files= -u= --ignored",
+    "--ignore-submodules= --column --no-column --ahead-behind --no-ahead-behind --renames",
+    "--no-renames --find-renames= -M=",
+  ),
+  diff: flagTable(
+    STAT,
+    COLOR,
+    PATCH,
+    "--dirstat --summary --patch-with-stat --word-diff --word-diff-regex= --color-words",
+    "--no-renames --check --ws-error-highlight= --full-index --binary --abbrev= --break-rewrites",
+    "--find-renames --find-copies --find-copies-harder --irreversible-delete --diff-algorithm=",
+    "--histogram --patience --minimal --ignore-space-at-eol --ignore-space-change",
+    "--ignore-all-space --ignore-blank-lines --inter-hunk-context= --function-context",
+    "--exit-code --quiet --cached --staged --pickaxe-regex --pickaxe-all --relative=",
+    "--diff-filter= -u -M -C -B -D -l -S= -G= -R",
+  ),
+  log: flagTable(
+    STAT,
+    COLOR,
+    PATCH,
+    PRETTY,
+    "--all --branches --tags --remotes --since= --after= --until= --before= --max-count= -n=",
+    "--author= --committer= --grep= --abbrev-commit --full-history --dense --sparse",
+    "--simplify-merges --ancestry-path --source --first-parent --merges --no-merges --reverse",
+    "--walk-reflogs --skip= --max-age= --min-age= --no-min-parents --no-max-parents --follow",
+    "--no-walk --left-right --cherry-mark --cherry-pick --boundary --topo-order --date-order",
+    "--author-date-order --pretty= --format= --diff-filter= -S= -G= --pickaxe-regex --pickaxe-all",
+  ),
+  show: flagTable(
+    STAT,
+    COLOR,
+    PATCH,
+    PRETTY,
+    "--abbrev-commit --word-diff --word-diff-regex= --color-words --pretty= --format=",
+    "--first-parent --raw --diff-filter= -m --quiet",
+  ),
+  grep: flagTable(
+    COLOR,
+    "-e= -E --extended-regexp -G --basic-regexp -F --fixed-strings -P --perl-regexp -i",
+    "--ignore-case -v --invert-match -w --word-regexp -n --line-number -c --count -l",
+    "--files-with-matches -L --files-without-match -h -H --heading --break --full-name -o",
+    "--only-matching -A= --after-context= -B= --before-context= -C= --context= --and --or --not",
+    "--max-depth= --untracked --cached --threads= -q --quiet --no-textconv",
+  ),
+  blame: flagTable(
+    COLOR,
+    "-L= --porcelain -p --line-porcelain --incremental --root --show-stats --show-name",
+    "--show-number -n --show-email -e -f --date= -w --ignore-rev= -M -C --score-debug --abbrev=",
+    "-s -l -t --no-textconv",
+  ),
+  "ls-files": flagTable(
+    "--cached -c --deleted -d --modified -m --others -o --ignored -i --stage -s --killed -k",
+    "--unmerged -u --directory --no-empty-directory --eol --full-name --abbrev= --debug -z -t",
+    "-v -f --exclude= -x= --exclude-standard --error-unmatch",
+  ),
+  "rev-parse": flagTable(
+    "--verify --short= --abbrev-ref --symbolic --symbolic-full-name --show-toplevel --show-cdup",
+    "--show-prefix --git-dir --git-common-dir --absolute-git-dir --is-inside-work-tree",
+    "--is-inside-git-dir --is-bare-repository --is-shallow-repository --is-shallow-update",
+  ),
+  branch: flagTable(
+    COLOR,
+    "-l --list -a --all -r --remotes -v --verbose --column --no-column --abbrev= --no-abbrev",
+    "--contains= --no-contains= --merged --no-merged --points-at= --sort= --show-current -i",
+    "--ignore-case",
+  ),
+};
+/** --pretty / --format 认的值:内置格式名,或不含签名占位符(%G…)的格式串;仓库配置里的 pretty.<名字> 别名不认。 */
+const BUILTIN_PRETTY = new Set(
+  "oneline short medium full fuller reference email raw mboxrd".split(" "),
+);
+
+function gitOption(flags: Record<string, boolean>, word: string, log: boolean): boolean {
+  if (word === "-") return false;
+  if (log && /^-\d+$/.test(word)) return true;
+  if (word.startsWith("--")) {
+    const eq = word.indexOf("=");
+    const name = eq < 0 ? word : word.slice(0, eq);
+    if (!Object.hasOwn(flags, name)) return false;
+    if (eq < 0 || !/^--(format|pretty)$/.test(name)) return true;
+    const value = word.slice(eq + 1);
+    return value.includes("%") || /^t?format:/.test(value)
+      ? !/%[-+ ]?G|%\(\*?signature/.test(value)
+      : BUILTIN_PRETTY.has(value);
   }
-  return segments.every((words) => readOnlySegment(words, cwd) && argumentsInside(words, cwd));
+  for (let k = 1; k < word.length; k++) {
+    const flag = `-${word[k]}`;
+    if (!Object.hasOwn(flags, flag)) return false;
+    if (flags[flag]) return true;
+  }
+  return true;
+}
+
+/**
+ * git 会用的仓库是否不在 cwd 本身:GIT_DIR 一类环境变量指向别处,或者从 cwd 往上找到的第一个仓库在上级目录
+ * (上级目录的 .git,或 HEAD 加 objects 的裸仓库)。上级目录的许可不继承,它的配置不算受信。
+ */
+function repositoryElsewhere(cwd: string): boolean {
+  if (["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"].some((key) => process.env[key] !== undefined))
+    return true;
+  const root = realPath(resolve(cwd));
+  for (let dir = root; ; ) {
+    if (existsSync(join(dir, ".git"))) {
+      // .git 是文件(子模块、链接的工作树)或空壳时,git 实际用的仓库在别处。
+      const real =
+        lstatSync(join(dir, ".git")).isDirectory() && existsSync(join(dir, ".git", "HEAD"));
+      return dir !== root || !real;
+    }
+    if (dir !== root && existsSync(join(dir, "HEAD")) && existsSync(join(dir, "objects")))
+      return true;
+    const up = dirname(dir);
+    if (up === dir) return false;
+    dir = up;
+  }
+}
+
+/**
+ * 一段 git 命令是否只读:第二个词就是表里的子命令(前面不能有 -c、-C、--git-dir、-p 之类的全局选项),
+ * `--` 之前以 - 开头的词都在该子命令的选项表里;`--` 之后的词是路径。branch 只认列表形式:
+ * 带名字时必须有 --list 或 -l,否则那是建分支。
+ */
+function readOnlyGit(words: readonly string[], cwd: string): boolean {
+  const sub = words[1] ?? "";
+  const flags = Object.hasOwn(GIT_READ, sub) ? GIT_READ[sub] : undefined;
+  if (!flags) return false;
+  const args = words.slice(2);
+  const end = args.indexOf("--");
+  const options = end < 0 ? args : args.slice(0, end);
+  if (sub === "branch" && operands(args).length > 0 && !options.some((w) => /^-(l|-list)$/.test(w)))
+    return false;
+  if (!options.every((w) => !w.startsWith("-") || gitOption(flags, w, sub === "log"))) return false;
+  return !repositoryElsewhere(cwd);
+}
+
+/**
+ * bash 命令是否是内置只读管道:能完整词法分析,每段都是只读命令,参数都在 cwd 之内,程序按 PATH 找到的是仓库之外的文件。
+ * trustedProject(会话目录已受信)时 git 的只读形式也算。这是免询问的便利,不是安全边界:判断只看命令文字,不看程序实际做什么。
+ */
+export function readOnlyShell(command: string, cwd: string, trustedProject = false): boolean {
+  const globbed: string[] = [];
+  const segments = lexShell(command, globbed);
+  if (!segments || !globsSafe(segments, globbed, cwd)) return false;
+  const root = realPath(resolve(cwd));
+  const found = new Map<string, boolean>();
+  return segments.every((words) => {
+    const name = words[0] ?? "";
+    const known =
+      name === "git" ? trustedProject && readOnlyGit(words, cwd) : readOnlySegment(words, cwd);
+    if (!known || !argumentsInside(words, cwd)) return false;
+    if (!found.has(name)) found.set(name, programOutside(name, root));
+    return found.get(name) === true;
+  });
 }
 
 /** 路径类工具的目标是否落在 cwd 之外;按真实路径判断,仓库里指向 ~/.ssh 的链接也算在 cwd 之外。 */
@@ -556,8 +772,16 @@ export function outsideCwd(call: ToolCall, cwd: string): boolean {
   return pathTarget(cwd, subject).outside;
 }
 
-/** 裁决顺序:deny 规则 → cwd 之外 → 内置只读命令 → allow 规则 → 缺省。理由说的是命中了哪条。 */
-export function decide(call: ToolCall, cfg: ApprovalConfig, cwd: string): Verdict {
+/**
+ * 裁决顺序:deny 规则 → cwd 之外 → 内置只读命令 → allow 规则 → 缺省。理由说的是命中了哪条。
+ * trustedProject 是会话目录的项目许可,由界面按启动时的许可状态给出,不是配置项;它只让只读 git 免询问。
+ */
+export function decide(
+  call: ToolCall,
+  cfg: ApprovalConfig,
+  cwd: string,
+  trustedProject = false,
+): Verdict {
   for (const r of cfg.deny ?? []) {
     if (ruleMatches(r, call, cwd, true)) return { verdict: "deny", reason: `deny rule ${r}` };
   }
@@ -567,7 +791,7 @@ export function decide(call: ToolCall, cfg: ApprovalConfig, cwd: string): Verdic
     if (mode === "ask") return { verdict: "ask", reason: "path outside the working directory" };
   }
   const subject = call.name === "bash" ? subjectOf(call) : undefined;
-  if (subject !== undefined && readOnlyShell(subject, cwd))
+  if (subject !== undefined && readOnlyShell(subject, cwd, trustedProject))
     return { verdict: "allow", reason: "read-only command" };
   for (const r of cfg.allow ?? []) {
     if (ruleMatches(r, call, cwd)) return { verdict: "allow", reason: `allow rule ${r}` };
@@ -592,14 +816,18 @@ export function describeApproval(cfg: ApprovalConfig): string {
  * 只读模式的审批槽:只读工具与内置只读命令放行,其余直接拒,不问人。deny 规则照旧优先;cwd 之外没人可问,
  * 除非 outsideCwd = allow,一律拒。会话放行与 allow 规则不参与,只读不能被它们放宽。
  */
-export function readOnlyApprove(cfg: ApprovalConfig, cwd = process.cwd()): ApprovePolicy {
+export function readOnlyApprove(
+  cfg: ApprovalConfig,
+  cwd = process.cwd(),
+  trustedProject = false,
+): ApprovePolicy {
   const rules: ApprovalConfig = {
     allow: [...READ_ONLY_TOOLS],
     deny: cfg.deny ?? [],
     outsideCwd: cfg.outsideCwd === "allow" ? "allow" : "deny",
   };
   return (call) => {
-    const v = decide(call, rules, cwd);
+    const v = decide(call, rules, cwd, trustedProject);
     if (v.verdict === "allow") return true;
     return {
       allowed: false,
@@ -631,9 +859,10 @@ export function policyApprove(
     | undefined,
   cwd = process.cwd(),
   remembered?: () => readonly string[],
+  trustedProject = false,
 ): ApprovePolicy {
   return async (call, origin, signal) => {
-    const v = decide(call, cfg, cwd);
+    const v = decide(call, cfg, cwd, trustedProject);
     if (v.verdict === "allow") return true;
     if (v.verdict === "deny") return { allowed: false, reason: `approval policy: ${v.reason}` };
     if (

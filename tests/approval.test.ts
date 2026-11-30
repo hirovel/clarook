@@ -415,60 +415,178 @@ describe("只读命令", () => {
     "wc -l src/*",
     "cat src/*.ts",
   ];
+  // 受信项目里的 git:每行一个等价类(子命令与选项白名单、全局选项、写文件或执行程序的选项、签名格式、
+  // 列表以外的 branch、复合命令、未加引号的通配、cwd 之外的路径、`--` 之后以 - 开头的词按路径处理)。
+  const gitAsk = [
+    ...["git diff --output=x", "git diff --outp=x", "git log --ext-diff -p", "git show --textconv"],
+    ...["git grep -Ovim foo", "git grep --open-files-in-pager=x foo", "git -c core.pager=x log"],
+    ...["git -C .. status", "git --git-dir=/tmp/x log", "git -p log", "git --exec-path=. status"],
+    ...["git log --format=%G?", "git log --pretty='%GS'", "git log --show-signature"],
+    ...["git log --pretty=myalias", "git diff --no-index /etc/passwd a.txt", "git branch new"],
+    ...["git branch -D x", "git stash", "git config --get x", "cd sub && git status"],
+    ...["git status; rm x", "echo x > .git/config && git status", "git diff src/*"],
+    ...["git diff -- ../outside.txt", "git diff -- -xy/.ssh/id_rsa", "git log --sta"],
+  ];
+  const gitAllow = [
+    ...["git status", "git status --short", "git status -sb", "git diff", "git diff --stat HEAD~1"],
+    ...["git log --oneline -20", "git log -p -1 -- src/a.ts", "git log --format='%h %s' -5"],
+    ...["git show HEAD", "git grep -n foo -- src", "git blame -L 1,20 src/a.ts", "git ls-files"],
+    ...["git rev-parse --show-toplevel", "git branch --list", "git branch -a", "git diff -- -n"],
+    "git diff -- a.ts | head -50",
+  ];
+  const programs = [
+    ...["cat", "head", "tail", "wc", "grep", "rg", "ls", "pwd", "echo", "stat", "nl", "cut", "tr"],
+    ...["sort", "uniq", "diff", "file", "which", "find", "sed", "git"],
+  ];
+  /** 只放假程序的目录,在仓库之外:只读判定要能按 PATH 找到程序,不依赖测试机装了 rg 或 file。 */
+  const fakeBin = (dir: string, names: readonly string[] = programs) => {
+    mkdirSync(dir, { recursive: true });
+    for (const name of names)
+      writeFileSync(join(dir, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    return dir;
+  };
   const repo = () => {
     const base = realpathSync(testDirectory("clarook-readonly-shell-"));
     const root = join(base, "repo");
     mkdirSync(join(base, "home", ".ssh"), { recursive: true });
     mkdirSync(join(root, "src"), { recursive: true });
+    mkdirSync(join(root, ".git"));
+    writeFileSync(join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
     writeFileSync(join(base, "home", ".ssh", "id_rsa"), "secret");
     const kind = process.platform === "win32" ? "junction" : "dir";
     symlinkSync(join(base, "home"), join(root, "link-in-repo-to-home"), kind);
     symlinkSync(join(base, "home"), join(root, "-xy"), kind);
     writeFileSync(join(base, "outside.txt"), "TOP-SECRET-OUTSIDE");
+    fakeBin(join(base, "sysbin"));
     return root;
   };
+  const sysbin = (root: string) => join(root, "..", "sysbin");
   const bash = (command: string) => call("bash", { command });
 
   it.each([
-    ...mustAsk.map((command) => ({ command, allowed: false })),
-    ...mustAllow.map((command) => ({ command, allowed: true })),
-  ])("policy 与 readonly:$command → allowed $allowed", async ({ command, allowed }) => {
-    vi.stubEnv("PATH", [resolve("/usr/bin"), resolve("/bin")].join(delimiter));
-    vi.stubEnv("RIPGREP_CONFIG_PATH", undefined);
-    try {
-      const root = repo();
-      const verdict = decide(bash(command), DEFAULT_APPROVAL, root);
-      expect(verdict).toEqual(
-        allowed ? { verdict: "allow", reason: "read-only command" } : expect.anything(),
-      );
-      if (!allowed) expect(verdict.verdict).toBe("ask");
-      const readonly = await readOnlyApprove(DEFAULT_APPROVAL, root)(bash(command));
-      expect(readonly === true).toBe(allowed);
-      // 用户的 deny 规则仍在最前;PATH 里有相对或空条目时同名程序可能来自仓库,一律不认。
-      if (allowed) {
-        expect(decide(bash(command), { deny: ["bash:*head*"] }, root).verdict).toBe(
-          command.includes("head") ? "deny" : "allow",
+    ...mustAsk.map((command) => ({ command, allowed: false, trusted: false })),
+    ...mustAllow.map((command) => ({ command, allowed: true, trusted: false })),
+    ...gitAsk.map((command) => ({ command, allowed: false, trusted: true })),
+    ...gitAllow.map((command) => ({ command, allowed: true, trusted: true })),
+  ])(
+    "policy 与 readonly:$command(受信 $trusted)→ allowed $allowed",
+    async ({ command, allowed, trusted }) => {
+      vi.stubEnv("RIPGREP_CONFIG_PATH", undefined);
+      try {
+        const root = repo();
+        vi.stubEnv("PATH", sysbin(root));
+        const verdict = decide(bash(command), DEFAULT_APPROVAL, root, trusted);
+        expect(verdict).toEqual(
+          allowed ? { verdict: "allow", reason: "read-only command" } : expect.anything(),
         );
-        // 继承的 RIPGREP_CONFIG_PATH 能给 rg 加上 --pre。
-        vi.stubEnv("RIPGREP_CONFIG_PATH", join(root, ".ripgreprc"));
-        expect(decide(bash(command), DEFAULT_APPROVAL, root).verdict).toBe(
-          /\brg\b/.test(command) ? "ask" : "allow",
-        );
-        // 相对、空或按真实路径落在仓库里(如 <repo>/node_modules/.bin)的 PATH 条目。
-        for (const entry of ["bin", "", join(root, "node_modules", ".bin")]) {
-          vi.stubEnv("PATH", [entry, resolve("/usr/bin")].join(delimiter));
-          expect(decide(bash(command), DEFAULT_APPROVAL, root).verdict, entry).toBe("ask");
+        if (!allowed) expect(verdict.verdict).toBe("ask");
+        const readonly = await readOnlyApprove(DEFAULT_APPROVAL, root, trusted)(bash(command));
+        expect(readonly === true).toBe(allowed);
+        if (allowed) {
+          // 用户的 deny 规则仍在最前。
+          expect(decide(bash(command), { deny: ["bash:*head*"] }, root, trusted).verdict).toBe(
+            command.includes("head") ? "deny" : "allow",
+          );
+          // 不受信的项目里 git 照旧询问,readonly 照旧拒绝。
+          if (trusted) {
+            expect(decide(bash(command), DEFAULT_APPROVAL, root).verdict).toBe("ask");
+            expect(await readOnlyApprove(DEFAULT_APPROVAL, root)(bash(command))).not.toBe(true);
+          }
+          // 继承的 RIPGREP_CONFIG_PATH 能给 rg 加上 --pre。
+          vi.stubEnv("RIPGREP_CONFIG_PATH", join(root, ".ripgreprc"));
+          expect(decide(bash(command), DEFAULT_APPROVAL, root, trusted).verdict).toBe(
+            /\brg\b/.test(command) ? "ask" : "allow",
+          );
         }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("受信项目的 git:仓库不在会话目录本身(上级目录的仓库、GIT_DIR 指向别处)时照旧询问", () => {
+    const root = repo();
+    vi.stubEnv("PATH", sysbin(root));
+    try {
+      expect(decide(bash("git status"), DEFAULT_APPROVAL, root, true).verdict).toBe("allow");
+      expect(decide(bash("git status"), DEFAULT_APPROVAL, join(root, "src"), true).verdict).toBe(
+        "ask",
+      );
+      vi.stubEnv("GIT_DIR", join(root, "..", "other.git"));
+      expect(decide(bash("git status"), DEFAULT_APPROVAL, root, true).verdict).toBe("ask");
+      vi.stubEnv("GIT_DIR", undefined);
+      // .git 是文件(子模块、链接的工作树)时,git 用的仓库在别处。
+      const linked = join(root, "src");
+      writeFileSync(join(linked, ".git"), "gitdir: ../.git\n");
+      expect(decide(bash("git status"), DEFAULT_APPROVAL, linked, true).verdict).toBe("ask");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // 按 bash 的查找顺序逐段找程序:第一个可执行的同名文件决定结果。假程序是 sh 脚本,Windows 上沿用整体规则,不跑这组。
+  it.skipIf(process.platform === "win32")("PATH:按查找顺序第一个命中的程序决定是否只读", () => {
+    const root = repo();
+    const base = join(root, "..");
+    const sys = sysbin(root);
+    const plant = (dir: string, name: string) => fakeBin(join(root, dir), [name]);
+    plant("planted", "cat");
+    plant("bin", "grep");
+    plant(".", "ls");
+    plant(".", "echo");
+    plant("linked", "head");
+    fakeBin(join(base, "outbin"), ["grep"]);
+    symlinkSync(join(root, "linked"), join(base, "link-to-repo-bin"), "dir");
+    const cases: [string[], string, boolean][] = [
+      // pnpm exec 的 PATH:相对的 ./node_modules/.bin 在最前,但没有同名程序。
+      [
+        ["./node_modules/.bin", join(root, "node_modules", ".bin"), sys],
+        "grep -rn x src | head",
+        true,
+      ],
+      // 仓库内的绝对条目先命中;相对条目先命中(在 cwd 内或外都算);空条目即当前目录。
+      [[join(root, "planted"), sys], "cat a.txt", false],
+      [["bin", sys], "grep x a.txt", false],
+      [["../outbin", sys], "grep x a.txt", false],
+      [["", sys], "ls", false],
+      [[".", sys], "ls", false],
+      // 指向仓库内目录的链接条目按真实路径算在仓库内。
+      [[join(base, "link-to-repo-bin"), sys], "head a.txt", false],
+      // 命中之后的相对、空条目不影响结果;前面的空条目没有同名程序也不影响。
+      [[sys, "bin"], "grep x a.txt", true],
+      [[sys, ""], "grep x a.txt", true],
+      [["", sys], "grep x a.txt", true],
+      // echo 是 bash 内置命令,不经 PATH。
+      [[".", sys], "echo hi", true],
+      // 条目开头的 ~ 由 bash 展开,带 .. 的条目先跟随链接再回上一级:两种都不猜。
+      [["~/bin", sys], "grep x a.txt", false],
+      [[`${join(base, "link-to-repo-bin")}/../planted`, sys], "cat a.txt", false],
+      // 找不到程序就问。
+      [[join(base, "home")], "grep x a.txt", false],
+    ];
+    try {
+      for (const [entries, command, allowed] of cases) {
+        vi.stubEnv("PATH", entries.join(delimiter));
+        expect(decide(bash(command), DEFAULT_APPROVAL, root).verdict, `${entries} ${command}`).toBe(
+          allowed ? "allow" : "ask",
+        );
       }
     } finally {
       vi.unstubAllEnvs();
     }
   });
 
-  it("记住的前缀规则不放行指向 cwd 之外的参数,cwd 内照旧", async () => {
+  it("记住的前缀规则不放行指向 cwd 之外的参数与不安全的通配,cwd 内照旧", async () => {
     const root = repo();
+    mkdirSync(join(root, "linked"));
+    symlinkSync(join(root, "..", "outside.txt"), join(root, "linked", "out"));
+    mkdirSync(join(root, "dashed"));
+    writeFileSync(join(root, "dashed", "--output=x"), "");
     const cases: [string, string, boolean][] = [
       ["bash:cat *", "cat /etc/passwd", false],
+      // 表里命令的跟随链接选项:递归时会读到链接指向的外部文件。
+      ["bash:grep *", "grep -R TOP linked", false],
+      ["bash:grep *", "grep -rn TOP linked", true],
       ["bash:cat *", "cat ../secret", false],
       ["bash:cat *", "cat link-in-repo-to-home/.ssh/id_rsa", false],
       ["bash:cat *", "cat ~/.ssh/id_rsa", false],
@@ -476,8 +594,21 @@ describe("只读命令", () => {
       ["bash:cat *", "cat -- -xy/.ssh/id_rsa", false],
       ["bash:cat *", "cat -n/etc/passwd", false],
       ["bash:cat *", "cat {a,/etc/passwd}", false],
-      // glob 照旧放过(展开后的路径看不见,与引入目录检查之前一致)。
+      // 通配与只读命令同一个检查:只在最后一段,目录在 cwd 内,目录里没有链接与 - 开头的名字,不以 . 开头。
       ["bash:cat *", "cat src/*", true],
+      ["bash:ls *", "ls src/*.ts", true],
+      ["bash:wc *", "wc -l src/*.ts", true],
+      ["bash:ls *", "ls 'src/*'", true],
+      ["bash:cat *", "cat linked/*", false],
+      ["bash:ls *", "ls dashed/*", false],
+      ["bash:cat *", "cat *", false],
+      ["bash:ls *", "ls src/*/x", false],
+      ["bash:ls *", "ls .*", false],
+      ["bash:ls *", "ls src/.*", false],
+      ["bash:ls *", "ls ../*", false],
+      ["bash:ls *", "ls /etc/*", false],
+      // git 带未加引号的通配一律询问。
+      ["bash:git diff *", "git diff src/*", false],
       ["bash:git diff *", "git diff --no-index /etc/passwd src", false],
       ["bash:git diff *", "git diff src ../outside", false],
       ["bash:cat *", "cat src/a.ts", true],

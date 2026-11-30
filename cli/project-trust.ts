@@ -53,6 +53,18 @@ export function projectDirectoryTrusted(cwd: string): boolean {
   return loadConfig().config.projectExtensionTrust?.[projectTrustKey(cwd)] === true;
 }
 
+/**
+ * 审批用的目录许可:受信项目里只读 git 免询问(git 会执行仓库配置里的程序,只在已允许项目运行代码的目录里可接受)。
+ * 目录已不在、配置读不了按未受信处理,git 照常询问。
+ */
+export function approvalTrusted(cwd: string): boolean {
+  try {
+    return projectDirectoryTrusted(cwd);
+  } catch {
+    return false;
+  }
+}
+
 export function projectExtensionReview(
   cwd: string,
   candidates: readonly ExtensionCandidate[],
