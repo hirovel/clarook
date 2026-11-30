@@ -168,7 +168,7 @@ describe("supervised evaluation", () => {
     await expect(evaluate(loadExperiment(file), join(root, "results"), { run })).rejects.toThrow(
       "new output",
     );
-  });
+  }, 30000); // Windows 运行器上超过 5 秒
 
   it("refuses empty verifier success before any model call and rejects unsupported candidate mechanisms", async () => {
     const { root, file } = fixture();
