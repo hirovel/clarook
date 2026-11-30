@@ -1,5 +1,5 @@
 // 开关登记表:每个可选项一行,键名、分组、类型、可选值、一句说明、内置缺省、生效范围。
-// 配置模板的 defaults、/settings 屏、Ctrl+K 的条目都从这一张表生成;命令行解析仍是手写的,
+// 配置模板的 defaults、/settings 屏、Ctrl+P 的条目都从这一张表生成;命令行解析仍是手写的,
 // 由测试逐项核对它认得表里的每个键(tests/settings.test.ts)。加一个开关就是加一行,屏上不会漏。
 // target 区分 defaults 路径与 MCP 原服务器字段;动态目标只登记元数据,不保存第二份值。
 
@@ -1071,7 +1071,7 @@ export const SETTINGS: readonly SettingDef[] = [
     group: "display",
     type: "bool",
     values: onOff,
-    note: "estimate main-session cost from tokens; excludes child sessions; incomplete usage hides the amount",
+    note: "cost details in /inspect usage and one-shot JSON summaries; the status bar has its own cost reading",
     builtin: false,
     scope: "now",
   },

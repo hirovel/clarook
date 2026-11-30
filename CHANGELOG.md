@@ -8,6 +8,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 ### Added
 
 - Read-only bash commands run without asking under `--approve policy` and `--approve readonly`: pipelines of `cat`, `head`, `tail`, `wc`, `grep`, `rg`, `ls`, `pwd`, `echo`, `stat`, `nl`, `cut`, `tr`, `sort`, `uniq`, `diff`, `file`, `which`, `find` and `sed -n <range>p`, joined by `|`, `&&`, `||` or `;`, with arguments inside the working directory. Options that write, run programs or follow links (`sort -o`, `find -exec`, `rg --pre`, `grep -R`) ask, and so do `git`, `awk`, redirections, substitutions and unquoted globs, except `*` and `?` in `--include=`, `--exclude=`, `--exclude-dir=` and `--glob=` values. Deny rules still come first. In readonly mode other bash commands are still denied. A relative or empty `PATH` entry, or one inside the working directory such as `<project>/node_modules/.bin`, turns the list off, and `rg` asks while `RIPGREP_CONFIG_PATH` is set.
+- The status bar shows the estimated session cost (`cost ≈$0.012`) when the model has a price and every request reported usage; the `cost` reading is on by default under `statusWidgets`. Leaving the interface prints one line with requests, input and output tokens and the estimate. `showCostEstimate` now only adds the details to `/inspect usage` and JSON summaries.
 
 ### Security
 
@@ -20,7 +21,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
-- The bash tool description says that each call already starts in the working directory and that `read` takes a line range. In a self-use session the model had prefixed 107 of 108 commands with `cd <working directory> &&`; with the new text, 0 of 46.
+- The bash tool description says that each call already starts in the working directory and that `read` takes a line range. Later runs show the `cd <working directory> &&` prefix is a per-session habit of the model (all commands in one run, none in five others), so the effect of this wording is not established.
+- The command palette opens with Ctrl+P. Ctrl+K deletes to the end of the line in the main input as well. Configs that bind `app.palette` keep their key.
+- The read tool description suggests reading a whole file, or one large range, instead of many small slices.
 
 ### Fixed
 

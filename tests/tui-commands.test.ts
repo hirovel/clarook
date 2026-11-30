@@ -803,7 +803,7 @@ export default () => ({ commands: [{
     await expect(app.command("/model")).resolves.toBeUndefined();
     expect(text(app)).toContain("Fixture model list unavailable");
     app.setDraft("keep despite picker failure");
-    expect(() => term.feed("\x0b")).not.toThrow();
+    expect(() => term.feed("\x10")).not.toThrow();
     expect(app.draft()).toBe("keep despite picker failure");
     expect(app.dialogLines()).toEqual([]);
 
@@ -933,7 +933,7 @@ export default () => ({ commands: [{
       [{ "app.inspector": "ctrl+ctrl+y" }, "Invalid key"],
       [{ "app.inspector": "hyper+y" }, "Invalid key"],
       [{ "app.inspector": "ctrl+e" }, "bound to both app.inspector and app.context"],
-      [{ "app.tasks.log": "ctrl+k" }, "bound to both app.palette and app.tasks.log"],
+      [{ "app.tasks.log": "ctrl+p" }, "bound to both app.palette and app.tasks.log"],
       [{ "app.inspector.edit": "tab" }, "bound to both app.view.cycle and app.inspector.edit"],
       [{ "app.quit": [] }, "app.quit needs at least one key"],
     ] as const)
@@ -1068,7 +1068,7 @@ export default () => ({ commands: [{
       });
     await app.command("/model list");
     await tick();
-    term.feed("\x0b");
+    term.feed("\x10");
     metadata("late metadata");
     await tick();
     expect(app.dialogLines()).toEqual([]);
@@ -1232,7 +1232,7 @@ describe("按键", () => {
     clipboard = { image: testImage };
     term.feed("?");
     expect(app.draft()).toBe("?");
-    term.feed("\x0b");
+    term.feed("\x10");
     term.feed("Keyboard shortcuts");
     term.feed("\r");
     expect(plain(app.dialogLines().join("\n"))).toContain("Shortcuts");
@@ -1557,7 +1557,7 @@ describe("提交", () => {
         expect(help).not.toContain(hidden);
       expect(submitted).toEqual([]);
 
-      term.feed("\x0b");
+      term.feed("\x10");
       term.feed("/first");
       const palette = plain(app.dialogLines().join("\n"));
       expect(palette.match(/\/first\s+(?:tmpl|skill)\b/g)).toHaveLength(1);
@@ -1567,7 +1567,7 @@ describe("提交", () => {
       expect(app.draft()).toBe("/first ");
       expect(submitted).toEqual([]);
 
-      term.feed("\x0b");
+      term.feed("\x10");
       term.feed("/local-info");
       expect(plain(app.dialogLines().join("\n"))).toContain("Local extension info");
       term.feed("\r");

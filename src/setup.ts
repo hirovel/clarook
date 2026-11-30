@@ -572,14 +572,14 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     effect:
       "Choose which readings appear. Selected readings wrap instead of disappearing when the terminal is narrow. Urgent failures stay visible.",
     reason:
-      "Start with context, cache, model, effort, compaction, queued input and reading position; add other readings when they help.",
+      "Start with context, cache, model, effort, compaction, estimated cost, queued input and reading position; add other readings when they help.",
   },
   showCostEstimate: {
-    title: "Estimated cost",
+    title: "Cost details",
     effect:
-      "Shows an estimate from reported tokens and saved price data. It is not the provider's bill. If any request lacks usage, no total is shown.",
+      "Adds the estimate, or the known subtotal and why the rest is missing, to /inspect usage and to one-shot JSON summaries. The estimate uses reported tokens and saved price data; it is not the provider's bill. The status bar's cost reading is chosen under status-bar contents.",
     reason:
-      "Off by default because rates can change and providers do not always report per-request usage.",
+      "Off by default because the details are for checking usage; the status bar already shows the rough amount.",
   },
   results: {
     title: "Tool output previews",

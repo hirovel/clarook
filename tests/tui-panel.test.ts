@@ -371,7 +371,7 @@ describe("面板动作菜单", () => {
     terminal.feed("\r");
     expect(log.events).toHaveLength(beforePaste + 1);
     expect(app.draft()).toBe("unsent draft");
-    terminal.feed("\x0b");
+    terminal.feed("\x10");
     expect(app.dialogLines().length).toBeGreaterThan(0); // 离开面板后恢复命令菜单。
     terminal.feed("\x1b");
 

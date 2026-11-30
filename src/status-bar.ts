@@ -23,6 +23,11 @@ export const STATUS_WIDGETS = [
   { id: "compaction", name: "Compaction", note: "Current trigger and its threshold." },
   { id: "tokens", name: "Session tokens", note: "API-reported input and output totals." },
   {
+    id: "cost",
+    name: "Estimated cost",
+    note: "Main session, from reported tokens and known prices; not a bill. Hidden when a price or usage is missing.",
+  },
+  {
     id: "trend",
     name: "Context trend",
     note: "Recent context-size trend; available after several requests.",
@@ -39,6 +44,7 @@ export const DEFAULT_STATUS_WIDGETS: StatusWidget[] = [
   "model",
   "effort",
   "compaction",
+  "cost",
   "queue",
   "position",
 ];

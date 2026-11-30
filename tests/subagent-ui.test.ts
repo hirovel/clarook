@@ -129,7 +129,7 @@ describe("子 agent 视图", () => {
       expect(main).toContain("background · running");
       expect(main).toContain("Parent can continue");
       await vi.waitFor(() => expect(app.approvalLines().length).toBeGreaterThan(0));
-      terminal.feed("\x0b");
+      terminal.feed("\x10");
       terminal.feed("tasks");
       terminal.feed("\r");
       expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("Tasks · current session");

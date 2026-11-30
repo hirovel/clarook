@@ -645,7 +645,7 @@ describe("命令选单", () => {
     expect(d).not.toContain("/approve");
     await app.command("/approve ask");
     expect(doc()).toContain(
-      "unknown command /approve  /help lists the commands · Ctrl+K searches everything",
+      "unknown command /approve  /help lists the commands · Ctrl+P searches everything",
     );
     for (const name of ["usage", "cost"]) {
       await app.command(`/${name}`);

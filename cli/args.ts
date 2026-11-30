@@ -760,7 +760,7 @@ Options
   --no-save-inputs               disable local draft and pending-input saving (default: on)
   --file-history true|false      save files before write and edit change them, for /files (default true)
   --fold                         tool results start folded (the default; config fold: false starts unfolded; Ctrl+O toggles)
-  --show-cost-estimate           show a token-based estimate, not the provider bill (default: off)
+  --show-cost-estimate           add cost details to /inspect usage and JSON summaries (default: off)
   --screen alt|main              alt (default): fixed header and status, own scrolling, mouse, search; main keeps the terminal scrollback
   --external-editor COMMAND     edit the current draft with Ctrl+G (uses VISUAL or EDITOR by default)
   --notify unfocused|always|off  desktop notification when a turn ends or approval is needed (default: only while the terminal is unfocused)

@@ -22,6 +22,7 @@ let terminal: ProcessTerminal | undefined;
 let exitCode = 0;
 let fatalDetail: string | undefined;
 let interrupted = false;
+let summarized = false;
 const updateCheck = new AbortController();
 const detailOf = (error: unknown) => (error as Error)?.stack ?? String(error);
 /** 等排队中的终端输出写完再退出,最多 1 秒。Windows 的终端写入是异步的,直接退出会丢掉关鼠标与键盘协议的复位序列。 */
@@ -37,6 +38,14 @@ const flushOutput = () =>
   });
 const exit = () => {
   updateCheck.abort();
+  // 退出行只打一次;界面已经失效时不让它挡住退出。
+  if (!summarized) {
+    summarized = true;
+    try {
+      const line = controller?.app().exitSummary();
+      if (line) console.log(line);
+    } catch {}
+  }
   if (fatalDetail) {
     console.error(`\n${fatalDetail}`);
     if (controller) console.error(`session log: ${controller.file()}`);

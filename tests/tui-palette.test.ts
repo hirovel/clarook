@@ -1,4 +1,4 @@
-// 命令面板:Ctrl+K 打开,模糊过滤,Enter 跑命令或填输入框,模型条目切模型,Esc 关。
+// 命令面板:Ctrl+P 打开,模糊过滤,Enter 跑命令或填输入框,模型条目切模型,Esc 关。
 
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -238,7 +238,7 @@ describe("Palette 组件", () => {
   });
 });
 
-describe("Ctrl+K", () => {
+describe("Ctrl+P", () => {
   it("打开面板;选模型切换;要参数的命令填进输入框;不要参数的直接跑", async () => {
     const term = new VirtualTerminal(110, 30);
     const real: Provider = {
@@ -272,7 +272,15 @@ describe("Ctrl+K", () => {
       skills: [],
       onExit: () => {},
     });
-    term.feed("\x0b"); // Ctrl+K
+    // 主输入框里 Ctrl+K 归编辑器删到行尾,不打开面板。
+    term.feed("keep remove");
+    term.feed("\x01");
+    for (let i = 0; i < 5; i++) term.feed("\x1b[C");
+    term.feed("\x0b");
+    expect(app.draft()).toBe("keep ");
+    expect(app.dialogLines()).toEqual([]);
+    app.setDraft("");
+    term.feed("\x10"); // Ctrl+P
     let out = plain(app.dialogLines());
     expect(out).toContain("Command palette");
     expect(out).toContain("/inspect");
@@ -287,22 +295,22 @@ describe("Ctrl+K", () => {
     expect(switched).toEqual(["other/big-model"]);
     expect(app.dialogLines()).toEqual([]);
 
-    term.feed("\x0b");
+    term.feed("\x10");
     for (const ch of "/edit") app.dialogInput(ch);
     app.dialogInput("\r");
     // 有次级选项的命令直接弹它的选单
     expect(plain(app.dialogLines())).toContain("retry");
     app.dialogInput("\x1b");
-    term.feed("\x0b");
+    term.feed("\x10");
     for (const ch of "/help") app.dialogInput(ch);
     app.dialogInput("\r");
     expect(plain(app.lines(110))).toContain("/inspect");
-    term.feed("\x0b");
+    term.feed("\x10");
     expect(app.dialogLines().length).toBeGreaterThan(0);
-    term.feed("\x0b"); // 再按一次关闭
+    term.feed("\x10"); // 再按一次关闭
     expect(app.dialogLines()).toEqual([]);
     const compact = () => {
-      term.feed("\x0b");
+      term.feed("\x10");
       app.dialogInput("/compact");
       app.dialogInput("\r");
     };
@@ -313,7 +321,7 @@ describe("Ctrl+K", () => {
     await Promise.resolve();
     expect(app.draft()).toBe("unfinished request");
     compact();
-    term.feed("\x0b"); // 从别处关闭也要取消,不能留下迟到替换。
+    term.feed("\x10"); // 从别处关闭也要取消,不能留下迟到替换。
     await Promise.resolve();
     expect(app.draft()).toBe("unfinished request");
     compact();

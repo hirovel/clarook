@@ -1358,7 +1358,7 @@ describe("setup data and persistence", () => {
             ),
           );
           term.feed("\x03");
-          term.feed("\x0b");
+          term.feed("\x10");
           expect(host.app().dialogLines().join("\n")).toContain("stuck · unfinished");
           await expect(host.app().submit("must not be silently accepted")).rejects.toThrow(
             "not submitted",

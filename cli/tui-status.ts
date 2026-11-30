@@ -1,7 +1,7 @@
 // 运行界面的固定状态与输入提示。只投影已有事件与状态,不改变 Agent 的执行策略。
 
 import { type ContextSize, contextSize } from "../src/context.js";
-import { fmtCostApprox } from "../src/cost.js";
+import { fmtCostApprox, type UsageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import type { ToolDef } from "../src/provider.js";
 import { DEFAULT_STATUS_WIDGETS, type StatusStyle, type StatusWidget } from "../src/status-bar.js";
@@ -257,6 +257,7 @@ export class RuntimeStatus implements Component {
       inner,
     );
     const total = ctx.usage.totals();
+    const cost = costReading(total);
     const size = this.contextSize(ctx.log.events, ctx.agent.declaredTools);
     const used = size.tokens;
     const actual = currentDispatch(ctx);
@@ -312,6 +313,7 @@ export class RuntimeStatus implements Component {
       ...(total.requests && {
         tokens: `session ↑${fmtTok(total.inputTokens)} ↓${fmtTok(total.outputTokens)}`,
       }),
+      ...(cost !== undefined && { cost: `cost ${fmtCostApprox(cost)}` }),
       ...(pulse && { trend: pulse }),
       ...(agent.queued && {
         queue: `${agent.pending.filter((p) => p.paused).length} paused · ${agent.pending.filter((p) => !p.paused).length} queued`,
@@ -365,18 +367,6 @@ export class RuntimeStatus implements Component {
         : []),
       ...(saving ? wrapTextWithAnsi(c.danger(saving), inner).map((line) => ` ${line}`) : []),
     ];
-    const cost = ctx.deps.showCostEstimate
-      ? wrapTextWithAnsi(
-          c.subtle(
-            total.cost !== undefined
-              ? `main cost est. ${fmtCostApprox(total.cost)}`
-              : total.knownCost !== undefined
-                ? `main known subtotal ${fmtCostApprox(total.knownCost)} (${total.costStatus})`
-                : `main cost est. unavailable (${total.costStatus})`,
-          ),
-          inner,
-        ).map((line) => ` ${line}`)
-      : [];
     // 备用屏给标题两行、正文至少两行,其余留给当前编辑器和操作提示。
     // 主屏回滚文档和设置预览不受此预算影响;不修改用户的小组件选择。
     const budget =
@@ -412,18 +402,29 @@ export class RuntimeStatus implements Component {
         width,
       );
     }
-    const extra =
-      cost.length <= remaining
-        ? cost
-        : remaining > 0
-          ? [` ${c.subtle(truncateToWidth("Cost not shown: short window", inner))}`]
-          : [];
-    return [
-      ...required,
-      ...renderStatusLayout(style, widgets, values, width, remaining - extra.length),
-      ...extra,
-    ];
+    return [...required, ...renderStatusLayout(style, widgets, values, width, remaining)];
   }
+}
+
+/**
+ * 状态栏与退出行共用的金额。完整估算直接用;请求等待返回时沿用已结算部分,避免每次请求时读数消失;
+ * 价格未知或有请求缺用量时不显示,不猜。
+ */
+export function costReading(total: UsageTotals): number | undefined {
+  if (total.cost !== undefined) return total.cost;
+  return total.costStatus === "pending" ? total.knownCost : undefined;
+}
+
+/** 交互会话退出时打印的一行;没有发过请求时不打印。 */
+export function exitSummary(requests: number, total: UsageTotals): string | undefined {
+  if (!requests) return undefined;
+  const cost = costReading(total);
+  return [
+    `Session: ${requests} request${requests === 1 ? "" : "s"}`,
+    `${fmtTok(total.inputTokens)} in`,
+    `${fmtTok(total.outputTokens)} out tokens`,
+    ...(cost !== undefined ? [`estimated ${fmtCostApprox(cost)}`] : []),
+  ].join(" · ");
 }
 
 /** 每次渲染读编辑器状态,提示与 Enter 的真实行为保持一致。 */

@@ -46,7 +46,7 @@ Clarook 只把两帧之间变了的字符格写给终端。一行里若有各终
 
 Clarook 在启动时检查这张表，遇到未知动作、写法不对的键、两个应用动作共用一个键，或 `app.quit`、`app.interrupt` 没有键，会给出说明并退出。改动在下次启动时生效，也可以用 `/reload` 立即生效；重载时如果这张表有错，保留当前按键并给出原因。菜单、检视器和上下文工作台内部没有 `app.*` 或 `tui.*` 动作的按键是固定的。
 
-在主输入框里，应用按键 `app.palette`（Ctrl+K）和 `app.context`（Ctrl+E）先于编辑器处理。编辑器自己给这两个键的绑定，`tui.editor.deleteToLineEnd`（Ctrl+K）和 `tui.editor.cursorLineEnd`（Ctrl+E），只在消息编辑等文字对话框里生效。在主输入框里用 End 跳到行尾，或者改绑其中一边。
+命令面板 `app.palette` 用 Ctrl+P 打开，Ctrl+K 删到行尾（`tui.editor.deleteToLineEnd`）。在主输入框里，应用按键 `app.context`（Ctrl+E）先于编辑器处理，所以编辑器的 `tui.editor.cursorLineEnd`（Ctrl+E）只在消息编辑等文字对话框里生效。在主输入框里用 End 跳到行尾，或者改绑其中一边。
 
 ## 在 Windows 上使用 PowerShell
 

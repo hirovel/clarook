@@ -181,8 +181,8 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     }
   });
 
-  it("金额默认隐藏;启用后明确区分完整估算与已知小计", async () => {
-    const { app } = bootB(
+  it("状态栏金额:价格已知才显示,缺用量即隐藏;退出行带请求、token 与金额;/inspect usage 细节区分已知小计", async () => {
+    const replies = () =>
       scriptedB([
         {
           text: "one",
@@ -191,18 +191,28 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
           usage: { inputTokens: 1000, outputTokens: 10 },
         },
         { text: "two", toolCalls: [], stopReason: "end" },
-      ]),
-      { price: { input: 1, output: 1 } },
-    );
+      ]);
+    const { app } = bootB(replies(), { price: { input: 1, output: 1 } });
+    expect(app.exitSummary()).toBeUndefined();
     await app.submit("first");
-    expect(doc(app)).not.toContain("cost est.");
-    await app.command("/settings showCostEstimate on");
-    expect(doc(app)).toContain("cost est. ≈$");
+    expect(doc(app)).toContain("cost ≈$0.001");
+    expect(app.exitSummary()).toBe(
+      "Session: 1 request · 1.0k in · 10 out tokens · estimated ≈$0.001",
+    );
     await app.submit("second");
-    expect(doc(app)).toContain("known subtotal");
+    expect(doc(app)).not.toContain("cost ≈$");
+    expect(app.exitSummary()).toBe("Session: 2 requests · 1.0k in · 10 out tokens");
+    await app.command("/settings showCostEstimate on");
+    await app.command("/inspect usage");
+    expect(doc(app)).toContain("known cost subtotal");
     expect(doc(app)).toContain("missing usage");
-    expect(doc(app)).not.toContain("main cost est.");
     app.stop();
+
+    const unpriced = bootB(replies()).app;
+    await unpriced.submit("first");
+    expect(doc(unpriced)).not.toContain("cost ≈$");
+    expect(unpriced.exitSummary()).toBe("Session: 1 request · 1.0k in · 10 out tokens");
+    unpriced.stop();
   });
 
   it("一个完整 turn:用户消息、工具调用与结果、流式回复、状态栏全部呈现且不重复", async () => {

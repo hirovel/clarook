@@ -29,7 +29,7 @@ export const APP_KEYBINDINGS = {
     scope: "always",
   },
   "app.palette": {
-    defaultKeys: "ctrl+k",
+    defaultKeys: "ctrl+p",
     description: "Search commands, models, skills and templates",
     scope: "always",
   },
@@ -344,7 +344,6 @@ const FIXED_NAVIGATION: readonly KeyId[] = [
   "ctrl+up",
   "ctrl+down",
   "ctrl+l",
-  "ctrl+p",
   "ctrl+n",
   "ctrl+shift+f",
 ];

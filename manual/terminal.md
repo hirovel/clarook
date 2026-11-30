@@ -46,7 +46,7 @@ A value replaces the default for that action. A list binds several keys and an e
 
 Clarook checks the map at startup and exits with a message when an action id is unknown, a key is malformed, two application actions share a key, or `app.quit` or `app.interrupt` has no key. Changes apply at the next start, or right away with `/reload`; if the map is invalid on reload, the current keys stay and a note says why. Keys inside menus, the inspector and the context workbench that have no `app.*` or `tui.*` action are fixed.
 
-In the main input, the application keys `app.palette` (Ctrl+K) and `app.context` (Ctrl+E) are checked before the editor. The editor's own bindings for those keys, `tui.editor.deleteToLineEnd` (Ctrl+K) and `tui.editor.cursorLineEnd` (Ctrl+E), only work in text dialogs such as message editing. In the main input, use End for line end, or rebind one side.
+The command palette `app.palette` opens with Ctrl+P, and Ctrl+K deletes to the end of the line (`tui.editor.deleteToLineEnd`). In the main input, the application key `app.context` (Ctrl+E) is checked before the editor, so the editor's `tui.editor.cursorLineEnd` (Ctrl+E) only works in text dialogs such as message editing. In the main input, use End for line end, or rebind one side.
 
 ## Use PowerShell on Windows
 

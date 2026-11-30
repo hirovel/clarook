@@ -119,7 +119,7 @@ export function createReadTool(
         "Read a text file as numbered lines, or list a directory. Output stops at 2000 lines or 50 KiB; the result says how to continue. " +
         "Also returns PNG, JPEG, GIF and WebP images.",
       guidance:
-        "Use offset and limit to read only the part you need. " +
+        "Read a whole file when it fits; for a large file read one large range, not many small slices. " +
         "No need to read a file again right after editing it; the edit result already confirms the change.",
       rules:
         "ALWAYS read only the text range you need with offset and limit. NEVER re-read a file right after editing it.",

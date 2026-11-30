@@ -1866,7 +1866,7 @@ function keyActionsText(): string {
   ].join("\n");
 }
 
-/** Ctrl+K:命令面板。条目来自命令表、配置里的模型、技能、模板、每个供应商的登录。 */
+/** Ctrl+P:命令面板。条目来自命令表、配置里的模型、技能、模板、每个供应商的登录。 */
 export function openPalette(ctx: TuiContext): void {
   try {
     const commands = commandCatalogue(ctx);

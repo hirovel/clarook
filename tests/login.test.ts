@@ -419,7 +419,7 @@ describe("没有 key 的界面", () => {
     await app.command("/login anthropic");
     app.dialogInput("local-fixture");
     app.dialogInput("\r");
-    term.feed("\x0b"); // 用全局快捷键关闭验证中的视图。
+    term.feed("\x10"); // 用全局快捷键关闭验证中的视图。
     finish(["claude-sonnet-5"]);
     await tick();
     expect(saved).toEqual([]);

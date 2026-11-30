@@ -513,7 +513,7 @@ scene = "8";
   term.feed("\x1b");
   term.feed("\x0b");
   for (const ch of "mod") app.dialogInput(ch);
-  shots.push(...divider("Ctrl+K command palette, filtered by \"mod\""), ...app.dialogLines());
+  shots.push(...divider("Ctrl+P command palette, filtered by \"mod\""), ...app.dialogLines());
   app.dialogInput("\x1b");
   app.stop();
   save("8-ledger", "8 Ledger: auto-folded steps, step cursor, context pulse, command palette", shots);

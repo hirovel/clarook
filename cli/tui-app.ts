@@ -118,7 +118,7 @@ import {
   initialSlotState,
   presentApproval,
 } from "./tui-slots.js";
-import { InputHints, RuntimeStatus } from "./tui-status.js";
+import { exitSummary, InputHints, RuntimeStatus } from "./tui-status.js";
 import { clearStepSelection, FOLD_STEPS, selectStep, toggleSelectedStep } from "./tui-steps.js";
 import { TextEditor } from "./tui-text-editor.js";
 import {
@@ -300,6 +300,8 @@ export type TuiApp = {
   refreshResources(): void;
   readonly editingExternally: boolean;
   draft(): string;
+  /** 退出时打印的一行:请求数、token 与估算金额;没有请求时为空。 */
+  exitSummary(): string | undefined;
   setDraft(text: string): void;
   setup(): SessionSetup;
   modelLocator(): string;
@@ -1516,6 +1518,7 @@ export function createTuiApp(
         return externalEdit !== undefined;
       },
       draft: () => editor.getExpandedText(),
+      exitSummary: () => exitSummary(ctx.req.count, ctx.usage.totals()),
       setDraft: (text) => {
         editor.setText(text);
         tui.requestRender();

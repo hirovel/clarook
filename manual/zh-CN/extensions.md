@@ -2,7 +2,7 @@
 
 ## 加载扩展与添加命令
 
-用 `--extension ./release.mjs` 加载 JavaScript 或 TypeScript 扩展。除工具与槽外，扩展可以返回 `commands`，在 `/help`、斜杠补全和 Ctrl+K 中显示。命令在空闲时调用 `handler(args, { cwd, log, hasUI, ui })`；参数是普通文字，不自动展开附件、模板或 shell。名称是无空白、斜杠或控制符的单个 token。与内置命令、模板、技能或其他扩展重名会报错，并显示双方来源。
+用 `--extension ./release.mjs` 加载 JavaScript 或 TypeScript 扩展。除工具与槽外，扩展可以返回 `commands`，在 `/help`、斜杠补全和 Ctrl+P 中显示。命令在空闲时调用 `handler(args, { cwd, log, hasUI, ui })`；参数是普通文字，不自动展开附件、模板或 shell。名称是无空白、斜杠或控制符的单个 token。与内置命令、模板、技能或其他扩展重名会报错，并显示双方来源。
 
 自动扩展来自 `CLAROOK_HOME/extensions`（通常为 `~/.clarook/extensions`）与 `<会话根>/.clarook/extensions`。支持平铺 `.ts`、`.js`、`.mjs` 文件，以及直接子目录中的一个 `index.ts`、`index.js` 或 `index.mjs`，按此优先顺序选择。不向祖先搜索、不递归、不读取包清单。来源按路径排序，依次加载个人、项目、显式选择。同一物理文件的自动引用只加载一次，显式选择优先；已有显式重复与名称冲突仍报错。
 
@@ -107,7 +107,7 @@ export default (ctx) => {
 
 `await ui.custom((view, done) => component, options)` 支持同步或异步组件工厂、嵌套行内 UI 和覆盖层（`{ overlay: true, overlayOptions, onHandle }`）。`done(result)` 完成，Esc 取消。组件实现 `render(width)`、`invalidate()`，可选 `handleInput(data)`、`dispose()`。宿主捕获工厂、呈现、失效、输入和释放异常，并恢复可用默认界面。扩展仍与宿主同进程，保有原操作系统权限。
 
-返回 `shortcuts: [{ key: "alt+y", description, handler(ctx) }]` 注册本地动作。内置快捷键和扩展重名不可覆盖。帮助与 Ctrl+K 显示扩展快捷键；只有普通编辑器持焦点时执行，异步 handler 未结束时重复按键不重入。自定义 boolean/string CLI 参数通过模块命名导出 `export const flags = { ... }` 声明，在 default 工厂前收集，`ctx.getFlag` 读取解析后的值。配置 `extensionOptions`、`/settings extensionOptions` 与 Ctrl+K 参数项共用登记项，修改在下一会话生效。
+返回 `shortcuts: [{ key: "alt+y", description, handler(ctx) }]` 注册本地动作。内置快捷键和扩展重名不可覆盖。帮助与 Ctrl+P 显示扩展快捷键；只有普通编辑器持焦点时执行，异步 handler 未结束时重复按键不重入。自定义 boolean/string CLI 参数通过模块命名导出 `export const flags = { ... }` 声明，在 default 工厂前收集，`ctx.getFlag` 读取解析后的值。配置 `extensionOptions`、`/settings extensionOptions` 与 Ctrl+P 参数项共用登记项，修改在下一会话生效。
 
 命令可提供 `getArgumentCompletions(prefix)`，同步或异步返回 `{ value, label, description? }` 候选或 `null`。prefix 是命令首个空格之后到光标之前的完整参数；value 替换整段，保留光标后的文字。补全只改草稿，不执行命令。空结果保持为空，异常保留草稿；取消查询后立即结束本地等待，慢回调不会阻塞后续 Tab。回调没有取消信号，其底层工作可能继续。原有 `@文件` 补全优先。
 
