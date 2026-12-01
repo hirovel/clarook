@@ -122,7 +122,7 @@ export class ExtensionUIHost {
     const inline = [...this.dialogs].reverse().find((dialog) => !dialog.overlay);
     this.layout.editorSlot.clear();
     this.layout.editorSlot.addChild(inline?.component ?? this.layout.editor);
-    if (!this.ctx.dialog.overlay && !this.ctx.inspector.overlay && !this.ctx.approval.overlay)
+    if (!this.ctx.dialog.overlay && !this.ctx.inspector.overlay)
       this.ctx.tui.setFocus(this.dialogs.at(-1)?.component ?? this.layout.editor);
     this.refresh();
   }
@@ -132,12 +132,7 @@ export class ExtensionUIHost {
   input(data: string): boolean | { data: string } {
     if (!this.alive) return false;
     const top = this.dialogs.at(-1);
-    if (
-      top &&
-      !this.ctx.dialog.overlay &&
-      !this.ctx.inspector.overlay &&
-      !this.ctx.approval.overlay
-    ) {
+    if (top && !this.ctx.dialog.overlay && !this.ctx.inspector.overlay) {
       if (pressed(data, "tui.select.cancel")) top.finish();
       else top.component.handleInput(data);
       this.refresh();

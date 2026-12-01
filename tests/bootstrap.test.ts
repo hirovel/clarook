@@ -614,7 +614,7 @@ describe("配置里的可选项:命令行 > 预设 > defaults > 内置缺省", (
       providers: {},
       defaults: {
         compaction: "clear",
-        approve: "policy" as const,
+        projectTrust: "never" as const,
         execution: "parallel" as const,
         steering: "turn" as const,
         preservation: "ratio 0.3",
@@ -631,7 +631,7 @@ describe("配置里的可选项:命令行 > 预设 > defaults > 内置缺省", (
       presets: {
         fast: {
           compaction: "llm",
-          approve: "all" as const,
+          projectTrust: "always" as const,
           toolPrompts: "rules" as const,
           prompt: { memory: false },
         },
@@ -640,7 +640,7 @@ describe("配置里的可选项:命令行 > 预设 > defaults > 内置缺省", (
     const byDefaults = applyPreset(parseCommonArgs([]), config);
     expect(byDefaults).toMatchObject({
       compaction: "clear",
-      approve: "policy",
+      projectTrust: "never",
       execution: "parallel",
       steering: "turn",
       preservation: "ratio 0.3",
@@ -655,20 +655,28 @@ describe("配置里的可选项:命令行 > 预设 > defaults > 内置缺省", (
     const byPreset = applyPreset(parseCommonArgs(["--preset", "fast"]), config);
     expect(byPreset).toMatchObject({
       compaction: "llm",
-      approve: "all",
+      projectTrust: "always",
       toolPrompts: "rules",
       memory: false,
       execution: "parallel",
     });
     const byFlags = applyPreset(
-      parseCommonArgs(["--preset", "fast", "--compaction", "pipeline", "--steering", "step"]),
+      parseCommonArgs([
+        "--preset",
+        "fast",
+        "--compaction",
+        "pipeline",
+        "--steering",
+        "step",
+        "--project-trust",
+        "ask",
+      ]),
       config,
     );
     expect(byFlags).toMatchObject({
       compaction: "pipeline",
-
       steering: "step",
-      approve: "all",
+      projectTrust: "ask",
     });
     expect(() =>
       applyPreset(parseCommonArgs([]), { ...config, defaults: { preservation: "lots" } }),

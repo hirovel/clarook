@@ -152,9 +152,6 @@ function boot(provider: Provider, extra: Partial<TuiAppDeps> = {}, log = new Eve
   return { app, log };
 }
 
-async function waitPrompt(app: TuiApp) {
-  for (let i = 0; i < 100 && app.approvalLines().length === 0; i++) await tick();
-}
 
 const files: { name: string; title: string; lines: string[] }[] = [];
 function save(name: string, title: string, lines: string[]) {
@@ -200,66 +197,6 @@ scene = "1";
   shots.push(...divider("after /toolprompts brief: /tools with the new token totals"), ...app.lines(W).slice(-26));
   app.stop();
   save("1-cards", "1 Cards, thinking, tool results, description levels", shots);
-}
-
-scene = "2";
-// ---------- 2 审批:主会话与子 agent 的弹窗 ----------
-{
-  const provider = scripted([
-    { text: "I will echo first.", toolCalls: [{ id: "c1", name: "echo", args: { text: "hello" } }], stopReason: "tool", usage: { inputTokens: 900, outputTokens: 12 } },
-    { text: "Now delegating.", toolCalls: [{ id: "t1", name: "task", args: { task: "Echo the word world and report it." } }], stopReason: "tool", usage: { inputTokens: 1100, outputTokens: 20 } },
-    // child
-    { text: "", toolCalls: [{ id: "k1", name: "echo", args: { text: "world" } }], stopReason: "tool", usage: { inputTokens: 400, outputTokens: 8 } },
-    { text: "Done: world", toolCalls: [], stopReason: "end", usage: { inputTokens: 520, outputTokens: 6 } },
-    // parent
-    { text: "The sub-agent reported: world.", toolCalls: [], stopReason: "end", usage: { inputTokens: 1400, outputTokens: 10 } },
-    { text: "Trying bash.", toolCalls: [{ id: "c3", name: "bash", args: { command: "rm -rf build" } }], stopReason: "tool", usage: { inputTokens: 1500, outputTokens: 10 } },
-    { text: "Understood, bash is denied by policy.", toolCalls: [], stopReason: "end", usage: { inputTokens: 1600, outputTokens: 12 } },
-  ]);
-  const log = new EventLog();
-  let app: TuiApp | undefined;
-  const sessions = new TaskSessions(log);
-  const task = sessions.tool({ onContinuationError: (error) => { throw error; },
-    model: prepareModel({ provider, modelLocator: provider.model, contextWindow: 131072 }),
-    tools: [echo],
-    slots: () => app?.slots(),
-    onChild: (child) => app?.attachChild(child),
-    onLog: (childLog) => app?.watchLog(childLog),
-  });
-  const term = new VirtualTerminal(W, 44);
-  app = createTuiApp({
-    terminal: term,
-    log,
-    sessionLogs: () => sessions.logs(),
-    provider,
-    tools: [bash, read, echo, task],
-    compaction: { strategy: async () => null, window: 131072, reserveTokens: 32000 },
-    reserveTokens: 32000,
-    info: { model: "fake-agent", providerName: "local-fake", sessionFile: "sessions/demo.jsonl" },
-    systemPrompt: "sys",
-    approve: "ask",
-    onExit: () => {},
-  });
-  const shots: string[] = [];
-  let run = app.submit("Echo hello, then delegate.");
-  await waitPrompt(app);
-  shots.push(...divider("main session asks (approve = ask)"), ...app.approvalLines());
-  app.approvalInput("1"); app.approvalInput("\r");
-  await waitPrompt(app); // the task call itself asks too
-  shots.push(...divider("the task call asks"), ...app.approvalLines());
-  app.approvalInput("1"); app.approvalInput("\r");
-  await waitPrompt(app);
-  shots.push(...divider("the sub-agent's call asks through the parent with its execution id"), ...app.approvalLines());
-  app.approvalInput("1"); app.approvalInput("\r");
-  await run;
-  shots.push(...divider("main screen after both approvals"), ...app.lines(W));
-  await app.command("/set approve policy");
-  await app.command("/set approve deny bash");
-  run = app.submit("Now try a bash command.");
-  await run;
-  shots.push(...divider("policy mode: deny rule for bash, reason fed back to the model"), ...app.lines(W).slice(-16));
-  app.stop();
-  save("2-approval", "2 Approval prompts: main session, sub-agent label, policy deny", shots);
 }
 
 scene = "3";
@@ -539,13 +476,10 @@ scene = "9";
   app.dialogInput("\x1b");
   await app.command("/set");
   shots.push(...divider("/set: quick switches; the row shows the current value"), ...app.dialogLines());
-  app.dialogInput("5");
+  app.dialogInput("4");
   app.dialogInput("\r");
   await tick();
   shots.push(...divider("then pick a value; the current one is marked"), ...app.dialogLines());
-  app.dialogInput("\x1b");
-  await app.command("/set approve");
-  shots.push(...divider("/set approve: modes, rules and the cwd boundary in one list"), ...app.dialogLines());
   app.dialogInput("\x1b");
   await app.command("/tools");
   shots.push(...divider("/tools: Enter flips a tool on or off; the token cost of each definition is on the row"), ...app.dialogLines());
@@ -669,11 +603,11 @@ for (const [width, height] of [[60, 24], [120, 36]] as const) {
     },
   };
   const write = defineTool({ name: "write", description: "Local preview fixture; no file writes.", parameters: Type.Object({ path: Type.String(), content: Type.String() }), async execute() { return textResult("Preview change accepted."); } });
-  const app = createTuiApp({ terminal: term, log: new EventLog(), provider, tools: [write], compaction: { strategy: async () => null, window: 128000, reserveTokens: 32000 }, reserveTokens: 32000, info: { model: "local-fake", providerName: "demo", sessionFile: "sessions/long-project-name/runtime-design-session.jsonl" }, systemPrompt: "Local visual fixture.", approve: "ask", onExit: () => {} });
+  const app = createTuiApp({ terminal: term, log: new EventLog(), provider, tools: [write], compaction: { strategy: async () => null, window: 128000, reserveTokens: 32000 }, reserveTokens: 32000, info: { model: "local-fake", providerName: "demo", sessionFile: "sessions/long-project-name/runtime-design-session.jsonl" }, systemPrompt: "Local visual fixture.", onExit: () => {} });
   const capture = async (state: string) => {
     app.tui.renderNow(true);
     const visible = await term.screen();
-    const candidates = [...app.lines(width), ...app.dialogLines(), ...app.approvalLines()];
+    const candidates = [...app.lines(width), ...app.dialogLines()];
     // 位置取真实缓冲区,精确匹配的行沿用组件 ANSI 色彩;不重造终端布局。
     const styled = visible.map((line) => candidates.find((candidate) => stripAnsi(candidate).trimEnd() === line) ?? line);
     save(`11-runtime-${width}-${state}`, `Runtime · ${width} × ${height} · ${state}`, styled);
@@ -699,11 +633,6 @@ for (const [width, height] of [[60, 24], [120, 36]] as const) {
   await capture("history");
   term.feed("\x1b");
   release?.();
-  for (let n = 0; n < 40 && app.approvalLines().length === 0; n++) await tick();
-  await capture("approval");
-  term.feed("\x1b[6~");
-  await capture("approval-details");
-  term.feed("1"); term.feed("\r");
   await work;
   await capture("complete");
   fail = true;
@@ -841,7 +770,6 @@ for (const [width, height] of [[60, 24], [120, 36]] as const) {
     host.app().dialogInput("\x1b");
     await new Promise<void>((resolve) => remote.listen(0, "127.0.0.1", resolve));
     config.mcp = { servers: { demo: { url: `http://127.0.0.1:${(remote.address() as AddressInfo).port}/mcp`, toolTimeoutMs: 500, exposure: "direct" } } };
-    config.defaults = { ...config.defaults, approve: "all" };
     remoteMode = "timeout";
     await host.switchSession({ kind: "new", source: "defaults" });
     await host.app().submit("Check the release preparation remotely.");

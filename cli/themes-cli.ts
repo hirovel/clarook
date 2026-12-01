@@ -39,7 +39,10 @@ try {
     console.log(USAGE);
     process.exit(command === "--help" ? 0 : 2);
   }
-  const labelled = labelledThemeSources(loadConfig().config.packages, undefined, process.cwd());
+  const { config } = loadConfig();
+  const labelled = labelledThemeSources(config.packages, undefined, process.cwd(), {
+    projectTrust: config.defaults?.projectTrust,
+  });
   const sources = labelled.map((source) => source.path);
   const catalog = themeCatalog(labelled);
   const names = catalog.filter((entry) => !entry.shadowedBy).map((entry) => entry.name);

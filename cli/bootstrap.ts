@@ -33,7 +33,12 @@ import type { SystemSection } from "../src/system-prompt.js";
 import type { Tool } from "../src/tools.js";
 import { applyPreset, type CommonArgs, parseCommonArgs } from "./args.js";
 import type { ModelChoice, ModelSettings } from "./model-settings.js";
-import { APPEND_SYSTEM_FILE, projectDirectoryTrusted, SYSTEM_FILE } from "./project-trust.js";
+import {
+  APPEND_SYSTEM_FILE,
+  type ProjectTrustChoice,
+  projectDirectoryTrusted,
+  SYSTEM_FILE,
+} from "./project-trust.js";
 import {
   buildSystemPrompt,
   type DiscoverOptions,
@@ -424,17 +429,20 @@ type PromptArgs = Pick<
   | "skillsInclude"
   | "skillsLoad"
   | "skillsSources"
+  | "trust"
+  | "projectTrust"
 >;
 
 /** 没有明确指定时按约定文件:已受信项目的 .clarook 在前,用户目录在后;同名不合并,被盖过的那份不读。 */
 function conventionalSystemFile(
   name: string,
   cwd: string,
+  choice: ProjectTrustChoice,
   home = clarookHome(),
 ): { path?: string; shadowed?: string } {
   const project = join(cwd, ".clarook", name);
   const user = join(home, name);
-  if (existsSync(project) && projectDirectoryTrusted(cwd))
+  if (existsSync(project) && projectDirectoryTrusted(cwd, choice))
     return { path: project, ...(existsSync(user) && { shadowed: user }) };
   return existsSync(user) ? { path: user } : {};
 }
@@ -444,7 +452,7 @@ function conventionalSystemFile(
  * 命令行或配置点名了文件时约定文件不参与,也就没有谁盖过谁。
  */
 export function systemFileDiagnostics(
-  args: Pick<PromptArgs, "systemPromptFile" | "appendSystemPromptFile">,
+  args: Pick<PromptArgs, "systemPromptFile" | "appendSystemPromptFile" | "trust" | "projectTrust">,
   cwd: string,
   home?: string,
 ): ResourceDiagnostic[] {
@@ -453,7 +461,7 @@ export function systemFileDiagnostics(
     ...(args.appendSystemPromptFile ? [] : [APPEND_SYSTEM_FILE]),
   ];
   return names.flatMap((name) => {
-    const { path, shadowed } = conventionalSystemFile(name, cwd, home);
+    const { path, shadowed } = conventionalSystemFile(name, cwd, args, home);
     return path && shadowed
       ? [
           {
@@ -479,7 +487,7 @@ export function systemPromptFor(
   skillDiscovery: ResourceDiscovery<Skill>;
 } {
   const read = (p: string | undefined) => (p ? readFileSync(resolve(cwd, p), "utf8") : undefined);
-  const conventional = (name: string) => conventionalSystemFile(name, cwd, sources.home).path;
+  const conventional = (name: string) => conventionalSystemFile(name, cwd, args, sources.home).path;
   const replace = read(args.systemPromptFile ?? conventional(SYSTEM_FILE));
   const append = read(args.appendSystemPromptFile ?? conventional(APPEND_SYSTEM_FILE));
   const skillDiscovery =

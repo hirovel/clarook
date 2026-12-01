@@ -5,7 +5,7 @@ import { discoverExtensions } from "../cli/extension-discovery.js";
 import { themeSources } from "../cli/packages.js";
 import {
   projectExtensionReview,
-  projectExtensionsTrusted,
+  projectReviewDecision,
   trustProjectExtensions,
 } from "../cli/project-trust.js";
 import { loadConfig, updateConfig } from "../src/config.js";
@@ -92,7 +92,7 @@ it("目录许可持久保存精确canonical根,不继承祖先且不替代MCP审
   ]);
   if (!review) throw new Error("Expected a project review");
   try {
-    expect(projectExtensionsTrusted(review)).toBe(false);
+    expect(projectReviewDecision(review)).toBe("ask");
     // 项目主题目录只在目录受信后进入主题的查找来源。
     const projectThemes = join(cwd, ".clarook", "themes");
     expect(themeSources([], base, cwd)).not.toContain(projectThemes);
@@ -101,7 +101,7 @@ it("目录许可持久保存精确canonical根,不继承祖先且不替代MCP审
     ).toBeUndefined();
     trustProjectExtensions(review);
     file(join(cwd, "plugin.mjs"));
-    expect(projectExtensionsTrusted(review)).toBe(true);
+    expect(projectReviewDecision(review)).toBe("trust");
     expect(themeSources([], base, cwd)).toContain(projectThemes);
     expect(loadConfig().config.projectExtensionTrust?.[review.root]).toBe(true);
     expect(loadConfig().config.mcp).toEqual(before.mcp);
@@ -109,16 +109,16 @@ it("目录许可持久保存精确canonical根,不继承祖先且不替代MCP审
       { path: join(child, "plugin.mjs"), source: "project" },
     ]);
     if (!nested) throw new Error("Expected a nested project review");
-    expect(projectExtensionsTrusted(nested)).toBe(false);
+    expect(projectReviewDecision(nested)).toBe("ask");
     symlinkSync(cwd, alias, "junction");
     const linked = projectExtensionReview(alias, [
       { path: join(alias, "plugin.mjs"), source: "project" },
     ]);
     if (!linked) throw new Error("Expected a linked project review");
-    expect(projectExtensionsTrusted(linked)).toBe(true);
+    expect(projectReviewDecision(linked)).toBe("trust");
     rmSync(alias);
     symlinkSync(other, alias, "junction");
-    expect(() => projectExtensionsTrusted(linked)).toThrow("directory changed during review");
+    expect(() => projectReviewDecision(linked)).toThrow("directory changed during review");
     expect(() => trustProjectExtensions(linked)).toThrow("directory changed during review");
     expect(loadConfig().config.projectExtensionTrust).toEqual({
       ...before.projectExtensionTrust,

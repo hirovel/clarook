@@ -6,7 +6,7 @@
 
 自动扩展来自 `CLAROOK_HOME/extensions`（通常为 `~/.clarook/extensions`）与 `<会话根>/.clarook/extensions`。支持平铺 `.ts`、`.js`、`.mjs` 文件，以及直接子目录中的一个 `index.ts`、`index.js` 或 `index.mjs`，按此优先顺序选择。不向祖先搜索、不递归、不读取包清单。来源按路径排序，依次加载个人、项目、显式选择。同一物理文件的自动引用只加载一次，显式选择优先；已有显式重复与名称冲突仍报错。
 
-`/settings extensionDiscovery` 可选 `all`（默认）、`user`、`off`，命令行对应 `--extension-discovery all|user|off`，下次准备会话时生效。未信任的项目自动模块首次导入前，TUI 提供 **Trust and remember**、**Skip project extensions**、**Cancel**。记忆许可只属于明确选择的精确 canonical 会话根，允许以后版本，不继承祖先许可。许可存入用户配置的 `projectExtensionTrust`，删除对应根条目可撤回未来准备的许可；它与 MCP 配置审核独立。读取参数声明也会执行模块代码，权限与 Clarook 进程相同。非交互 once 遇到未信任的项目自动模块会拒绝，并提示先在 TUI 审核。
+`/settings extensionDiscovery` 可选 `all`（默认）、`user`、`off`，命令行对应 `--extension-discovery all|user|off`，下次准备会话时生效。未信任的项目自动模块首次导入前，TUI 提供 **Trust and remember**、**Skip project extensions**、**Cancel**。记忆许可只属于明确选择的精确 canonical 会话根，允许以后版本，不继承祖先许可。许可存入用户配置的 `projectExtensionTrust`，删除对应根条目可撤回未来准备的许可；它与 MCP 配置审核独立。读取参数声明也会执行模块代码，权限与 Clarook 进程相同。`--trust`、`--no-trust` 与 `projectTrust` 设置不经询问直接决定；once、JSON 与 RPC 运行跳过未信任的项目模块，并说明怎么放行（见[项目信任](tools.md#项目信任)）。
 
 自动模块在准备时重新发现，不保存成显式选择。`/resources` 显示来源与跳过诊断。内置帮助与显式扩展帮助不发现自动模块。每次准备只读取一份模块声明，再为根与子任务分别创建实例。
 
@@ -127,7 +127,7 @@ export default (ctx) => {
 
 返回 `onContext(messages, { events })` 可变换每次普通请求的消息，包括 system 消息。处理器按加载顺序执行，后一个收到前一个的结果；返回新数组即替换，返回 `undefined` 保持不变。变换只影响请求：日志不变，检视器仍能还原实际发出的内容。处理器必须同步，因为请求准备和压缩预算要看到同一份输入；需要异步准备的内容请放在 `agent_start` 生命周期通知里，它会在运行开始前被等待。处理器抛错时该次请求失败。 子会话运行自己的一份扩展实例，它的请求走那份实例的 `onContext`、`onProviderRequest`、`onProviderResponse` 与 `onStream`，不走根实例的。一次请求里处理器可能被调用不止一次，因为预算判断读取同一份结果。 处理器抛错会结束本轮，日志里留下一条来源为 `extensions`、类型为 `context-error` 的 `ext/event`，写明是哪个扩展。
 
-工具的 `execute(args, ctx)` 可以用 `ctx.invokeTool(name, args, signal?)` 调用另一个工具。嵌套调用与模型发起的调用走同一套校验、审批和记录，并归属到发起它的工具调用。
+工具的 `execute(args, ctx)` 可以用 `ctx.invokeTool(name, args, signal?)` 调用另一个工具。嵌套调用与模型发起的调用走同一套校验、`approve` 槽和记录，并归属到发起它的工具调用。
 
 ```js
 export default () => ({

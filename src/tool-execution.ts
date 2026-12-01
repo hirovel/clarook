@@ -459,12 +459,7 @@ async function executeGroup(
       const reason = typeof decision === "object" ? decision.reason : undefined;
       return {
         call,
-        // 规则与模式给出的拒绝不是用户当场拒的,照实说,模型据此决定是换做法还是问用户。
-        immediate: !reason
-          ? "The user denied this call."
-          : /^(approval policy|sub-agent policy|read-only mode):/.test(reason)
-            ? `Call denied by ${reason}`
-            : `The user denied this call: ${reason}`,
+        immediate: reason ? `The user denied this call: ${reason}` : "The user denied this call.",
       };
     }
     return { call, tool, args: prepared.args, argumentsEvent };

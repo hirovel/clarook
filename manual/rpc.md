@@ -24,7 +24,7 @@ A client that connects to a resumed session, or reconnects mid-session, can read
 
 These commands change the running session. They are recorded in the session journal and never rewrite your saved defaults.
 
-`clarook rpc --resume FILE` and `clarook once --resume FILE` continue with the model, thinking level and queue modes recorded in that session. A value given on the command line, or by a preset named there, takes precedence; stderr lists what was restored. Approval settings and extension lists are never taken from a journal.
+`clarook rpc --resume FILE` and `clarook once --resume FILE` continue with the model, thinking level and queue modes recorded in that session. A value given on the command line, or by a preset named there, takes precedence; stderr lists what was restored. Extension lists are never taken from a journal.
 
 | Command | Fields | Notes |
 |---|---|---|
@@ -61,4 +61,4 @@ Extensions can talk to the RPC client. `ctx.hasUI` is true, and `select`, `confi
 {"type":"extension_ui_response","id":"…","value":"second"}
 ```
 
-Answer `confirm` with `confirmed: true` or `false`, and dismiss any dialog with `cancelled: true`. A dialog with a `timeout`, an aborted signal or a closed connection resolves as cancelled, and a late answer is ignored. `notify`, `setStatus`, `setWidget` (string lines only), `setTitle` and `set_editor_text` are sent without waiting. `custom` returns `undefined`; terminal-only methods do nothing. Tool approval with `--approve ask` is still refused in RPC.
+Answer `confirm` with `confirmed: true` or `false`, and dismiss any dialog with `cancelled: true`. A dialog with a `timeout`, an aborted signal or a closed connection resolves as cancelled, and a late answer is ignored. `notify`, `setStatus`, `setWidget` (string lines only), `setTitle` and `set_editor_text` are sent without waiting. `custom` returns `undefined`; terminal-only methods do nothing.

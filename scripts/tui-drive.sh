@@ -1,7 +1,7 @@
 # 在独立的 tmux 里驱动打包产物,供发版关卡的实机演练与每代自用。source 后使用,不直接执行。
 # 用法:
 #   DRIVE_OUT=.preview/gen-8/selfuse source scripts/tui-drive.sh
-#   start 110 34 --model deepseek/deepseek-flash --approve policy   # 列 行 参数…
+#   start 110 34 --model deepseek/deepseek-flash --trust   # 列 行 参数…
 #   waitfor "Ready" 15; send "the task text" 600; shot 01-done; cost; stop
 # 环境变量:
 #   DRIVE_OUT   截屏与逐字记录的目录(必填)

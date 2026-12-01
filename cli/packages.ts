@@ -20,10 +20,12 @@ import { clarookHome, loadConfig, type PackageDeclaration } from "../src/config.
 import { errorMessage } from "../src/providers/errors.js";
 import { discoverExtensions, type ExtensionCandidate } from "./extension-discovery.js";
 import {
+  type ProjectTrustChoice,
   projectDirectoryTrusted,
   projectExtensionReview,
-  projectExtensionsTrusted,
   projectFiles,
+  projectReviewDecision,
+  untrustedProjectNotice,
 } from "./project-trust.js";
 import type { ResourceDiagnostic } from "./resource-discovery.js";
 
@@ -519,16 +521,19 @@ export function withoutPackage(
   return { kept, removed };
 }
 
-/** 更新已声明的包;给了来源只更新那一个。未受信目录的项目声明不处理。返回是否全部成功。 */
+/**
+ * 更新已声明的包;给了来源只更新那一个。未受信目录的项目声明不处理,决定与会话启动同一个函数。
+ * 这里没有界面可问,ask 按跳过处理。返回是否全部成功。
+ */
 export function updateDeclaredPackages(cwd: string, only?: string): boolean {
   const project = readProjectPackages(cwd).map(declarationSource);
   const review = projectExtensionReview(cwd, [], project);
   // 未受信的目录不替它拉取:否则在刚克隆的仓库里更新一次就会下载仓库指定的来源。
-  const trusted = !review || projectExtensionsTrusted(review);
-  if (!trusted)
-    console.log(
-      `Project packages skipped: ${cwd} is not trusted. Open Clarook TUI there to review it.`,
-    );
+  const decision =
+    review &&
+    projectReviewDecision(review, { projectTrust: loadConfig().config.defaults?.projectTrust });
+  const trusted = !review || decision === "trust";
+  if (decision === "ask") console.log(untrustedProjectNotice(cwd));
   const identities = new Set<string>();
   const declared = [
     ...(trusted ? project : []),
@@ -566,8 +571,9 @@ export function themeSources(
   declarations: readonly PackageDeclaration[] | undefined,
   home = clarookHome(),
   cwd?: string,
+  choice?: ProjectTrustChoice,
 ): string[] {
-  return labelledThemeSources(declarations, home, cwd).map((source) => source.path);
+  return labelledThemeSources(declarations, home, cwd, choice).map((source) => source.path);
 }
 
 /** 同一份查找来源,带上给人看的来源名:user、project、package 加包的来源。 */
@@ -575,11 +581,12 @@ export function labelledThemeSources(
   declarations: readonly PackageDeclaration[] | undefined,
   home = clarookHome(),
   cwd?: string,
+  choice?: ProjectTrustChoice,
 ): { path: string; label: string }[] {
   return [
     { path: join(home, "themes"), label: "user" },
-    // 目录许可是持久的:已经受信的项目在启动选主题时就能提供它的主题。
-    ...(cwd && projectDirectoryTrusted(cwd)
+    // 目录许可是持久的:已经受信的项目在启动选主题时就能提供它的主题;--trust 等本次选择同样算数。
+    ...(cwd && projectDirectoryTrusted(cwd, choice)
       ? [{ path: join(cwd, ".clarook", "themes"), label: "project" }]
       : []),
     ...resolvePackages(declarations, home).packages.flatMap(({ source, resources }) =>

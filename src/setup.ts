@@ -32,7 +32,7 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     effect:
       "Auto enables code when allowed tools request code-mode exposure. On always enables it. Off leaves it unavailable. Changes apply on the next start.",
     reason:
-      "Scripts call the same approved tools. The worker has no direct filesystem, network, provider, or credential access.",
+      "Scripts call the same tools as the model. The worker has no direct filesystem, network, provider, or credential access.",
   },
   "codemode.mode": {
     title: "Code tool declarations",
@@ -84,12 +84,19 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     reason:
       "A smaller declaration keeps model requests compact while preserving runtime discovery.",
   },
+  projectTrust: {
+    title: "Project resources",
+    effect:
+      "Decides what happens when a folder has .clarook extensions, packages, SYSTEM.md, settings.json or themes and you have not trusted it before. Ask shows a question in the interface and skips them in once, JSON and RPC runs. Always loads them. Never skips them. --trust and --no-trust decide for one run. Applies on the next start.",
+    reason:
+      "Project resources run code or change instructions with your permissions. A project's own settings.json cannot set this; only your config, a preset or the command line can.",
+  },
   extensionDiscovery: {
     title: "Automatic extensions",
     effect:
       "Selects personal and project extensions, personal extensions only, or no automatic extensions for future session preparation. Explicitly selected modules remain enabled.",
     reason:
-      "Project modules require approval for the exact session directory before their flag definitions or code are loaded. Remembered approval permits future versions in that directory; parent directory approval is not inherited.",
+      "Project modules load only when the exact session directory is trusted (see Project resources). Remembered trust permits future versions in that directory; a parent directory's trust is not inherited.",
   },
   extensionOptions: {
     title: "Extension flag defaults",
@@ -395,13 +402,6 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     reason:
       "Off by default: an unchanged plan is not evidence that the model forgot it. Enable a cadence when you find it useful.",
   },
-  approve: {
-    title: "Tool approval",
-    effect:
-      "Allow all runs tools without asking. Ask confirms every call. Policy uses your configured allow and deny rules.",
-    reason:
-      "Allow all preserves the existing default. It gives tools permission to change files and execute commands; choose a mode appropriate to your workspace.",
-  },
   execution: {
     title: "Tool scheduling",
     effect:
@@ -597,8 +597,7 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
   },
   notify: {
     title: "Desktop notifications",
-    effect:
-      "Controls notifications when a turn ends or approval is needed. Delivery depends on your terminal.",
+    effect: "Controls notifications when a turn ends. Delivery depends on your terminal.",
     reason:
       "Notify only while unfocused so Clarook can call you back without interrupting active work.",
   },
@@ -646,14 +645,9 @@ export function setupValue(def: SettingDef, value: unknown): string {
   if (def.key === "statusWidgets") return `${Array.isArray(value) ? value.length : 0} shown`;
   if (def.key === "statusStyle")
     return STATUS_STYLES.find((style) => style.label === value)?.name ?? String(value);
-  if (def.key === "approve")
-    return (
-      ({ all: "Allow all", ask: "Ask every time", policy: "Use rules" } as Record<string, string>)[
-        String(value)
-      ] ?? String(value)
-    );
   const labels: Record<string, Record<string, string>> = {
     extensionDiscovery: { all: "Personal and project", user: "Personal only", off: "Disabled" },
+    projectTrust: { ask: "Ask", always: "Always load", never: "Never load" },
     "codemode.availability": { auto: "Automatic", on: "Enabled", off: "Disabled" },
     "codemode.mode": { on: "Alongside direct tools", only: "Code only" },
     "codemode.store": { branch: "Save on this branch", ephemeral: "This script only" },

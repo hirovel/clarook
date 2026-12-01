@@ -58,17 +58,12 @@ steps() { # steps <列> <行>
   source "$REPO/scripts/tui-drive.sh"
   echo "== ${cols}x${rows}"
 
-  start "$cols" "$rows" --approve ask
-  step "no trust question outside policy and readonly" waitfor "○ Ready" 20
-  step "status bar shows the approval mode" waitfor "approve ask" 5
+  start "$cols" "$rows"
+  step "starts without a trust question" waitfor "○ Ready" 20
 
   lit "look around"
   keys Enter
-  step "tool call opens the approval dialog" waitfor "Enter confirm · Esc deny" 20
-  shot 02-approval >/dev/null
-  keys 2
-  keys Enter
-  step "turn finishes after allowing the tool" waitany "○ Ready" 30
+  step "tool calls run without a dialog" waitany "○ Ready" 30
   step "status bar shows the estimated cost" waitfor "cost ≈" 5
   shot 03-done >/dev/null
 
@@ -102,25 +97,21 @@ steps() { # steps <列> <行>
   shot 07-exit >/dev/null
   stop
 
-  # policy 模式在仓库根目录问一次;Esc 不记住,下次还问;选信任后不再问。
-  start "$cols" "$rows" --approve policy
-  step "trust dialog appears under policy" waitfor "Folder trust" 20
+  # 项目带 .clarook 扩展:界面先列出再问;跳过不加载。--trust 本次直接加载,不问,也不记住。
+  mkdir -p "$repo/.clarook/extensions"
+  echo 'export default () => ({});' > "$repo/.clarook/extensions/x.mjs"
+  start "$cols" "$rows"
+  step "project extension review appears" waitfor "Project extensions" 20
+  shot 08-project-review >/dev/null
   keys Escape
-  step "trust question offers two choices" waitfor "Not now" 10
-  shot 08-trust >/dev/null
-  keys Escape
-  step "Esc continues without trust" waitfor "○ Ready" 15
-  stop
-  start "$cols" "$rows" --approve policy
-  step "an undecided folder is asked again" waitfor "Folder trust" 20
-  keys Escape
-  waitfor "Trust this folder?" 10 >/dev/null
+  step "review asks whether to load" waitfor "Load project extensions?" 10
+  keys Down
   keys Enter
-  step "trusting continues to Ready" waitfor "○ Ready" 15
+  step "skipping continues to Ready" waitfor "○ Ready" 15
   stop
-  start "$cols" "$rows" --approve policy
-  step "a trusted folder is not asked" waitfor "○ Ready" 20
-  step "no trust dialog on screen" bash -c "! tmux -L clarook-drive capture-pane -p -t s | grep -q 'Folder trust'"
+  start "$cols" "$rows" --trust
+  step "--trust starts without the review" waitfor "○ Ready" 20
+  step "no review on screen with --trust" bash -c "! tmux -L clarook-drive capture-pane -p -t s | grep -q 'Project extensions'"
   stop
 }
 

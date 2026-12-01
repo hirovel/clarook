@@ -21,11 +21,6 @@ export const STATUS_WIDGETS = [
   { id: "model", name: "Model", note: "The model used for the next request." },
   { id: "effort", name: "Effort", note: "Auto means the request omits an effort level." },
   { id: "compaction", name: "Compaction", note: "Current trigger and its threshold." },
-  {
-    id: "approval",
-    name: "Approval mode",
-    note: "How tool calls are approved: all, ask, policy or readonly.",
-  },
   { id: "tokens", name: "Session tokens", note: "API-reported input and output totals." },
   {
     id: "cost",
@@ -49,7 +44,6 @@ export const DEFAULT_STATUS_WIDGETS: StatusWidget[] = [
   "model",
   "effort",
   "compaction",
-  "approval",
   "cost",
   "queue",
   "position",

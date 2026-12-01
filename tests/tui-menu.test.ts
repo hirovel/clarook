@@ -709,7 +709,7 @@ describe("命令选单", () => {
     expect(m).toContain("Set");
     expect(m).toContain("execution");
     expect(m).toContain("sequential · one tool call at a time");
-    app.dialogInput("5"); // execution
+    app.dialogInput("4"); // execution
     app.dialogInput("\r");
     await tick();
     m = menu();
@@ -722,12 +722,6 @@ describe("命令选单", () => {
     expect(app.agent.slots.execution).toBe("parallel");
     await app.command("/set execution sequential");
     expect(app.agent.slots.execution).toBe("sequential");
-    // 审批选单:模式与规则;规则要打字,选中后填进输入框
-    await app.command("/set approve");
-    app.dialogInput("5"); // allow a rule
-    app.dialogInput("\r");
-    await tick();
-    expect(doc()).toContain("type the rule after the command");
     // 使用真正的覆盖层与输入路由:长列表、长值分页不能改写选项或草稿。
     app.stop();
     const narrow = new VirtualTerminal(60, 18);

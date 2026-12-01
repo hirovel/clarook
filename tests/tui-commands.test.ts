@@ -1,5 +1,5 @@
-// 界面:按键、提交与每条命令。/model、检视器入口、/set effort、/model list、--approve ask、
-// 附件与排队、命令的用法与错误分支、槽命令、审批理由输入、编辑器驱动的工具描述编辑。
+// 界面:按键、提交与每条命令。/model、检视器入口、/set effort、/model list、
+// 附件与排队、命令的用法与错误分支、槽命令、编辑器驱动的工具描述编辑。
 import {
   existsSync,
   mkdirSync,
@@ -25,15 +25,12 @@ import {
 import { applyKeybindings, resolveKeybindings } from "../cli/keybindings.js";
 import { LlamaClient } from "../cli/llama/client.js";
 import type { ModelSettings } from "../cli/model-settings.js";
-import { projectTrustKey } from "../cli/project-trust.js";
 import { discoverSkills } from "../cli/prompt.js";
 import { SessionInputs } from "../cli/session-inputs.js";
 import { copySession } from "../cli/sessions.js";
 import { appendMemory } from "../cli/tools/memory.js";
 import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
 import type { SessionTarget } from "../cli/tui-context.js";
-import { ApprovalPrompt } from "../cli/tui-slots.js";
-import { DEFAULT_APPROVAL } from "../src/approval.js";
 import { llmSummarize } from "../src/compaction.js";
 import { DEFAULT_CONFIG_PATH } from "../src/config.js";
 import { EventLog } from "../src/log.js";
@@ -47,7 +44,6 @@ import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
 import { expectedSessionIdentity } from "./helpers/session-copy.js";
-import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 function scripted(turns: AssistantTurn[]): Provider {
@@ -147,7 +143,7 @@ function bootB(provider: Provider, over: Partial<TuiAppDeps> = {}, log = new Eve
   return { app, term, log, exits };
 }
 
-describe("命令:帮助、设置、检视器入口、强度、模型、审批", () => {
+describe("命令:帮助、设置、检视器入口、强度、模型", () => {
   it("Ctrl+G 外编后保留图片，失败保留草稿，终端恢复输入", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-draft-edit-"));
     const program = join(tmp, "edit draft.mjs");
@@ -1117,96 +1113,6 @@ export default () => ({ commands: [{
     await tick();
     expect(app.dialogLines()).toEqual([]);
   });
-
-  it("--approve ask:每个调用选择后确认,允许与拒绝回喂模型,本会话记住同名工具", async () => {
-    const term = new VirtualTerminal(100, 40);
-    const log = new EventLog();
-    const app = createTuiApp({
-      terminal: term,
-      log,
-      provider: scripted([
-        {
-          text: "",
-          toolCalls: [{ id: "c1", name: "echo", args: { text: "one" } }],
-          stopReason: "tool",
-        },
-        {
-          text: "",
-          toolCalls: [{ id: "c2", name: "echo", args: { text: "two" } }],
-          stopReason: "tool",
-        },
-        {
-          text: "",
-          toolCalls: [{ id: "c3", name: "echo", args: { text: "three" } }],
-          stopReason: "tool",
-        },
-        {
-          text: "",
-          toolCalls: [{ id: "c4", name: "echo", args: { text: "four" } }],
-          stopReason: "tool",
-        },
-        {
-          text: "",
-          toolCalls: [{ id: "c5", name: "other", args: { text: "five" } }],
-          stopReason: "tool",
-        },
-        { text: "完事", toolCalls: [], stopReason: "end" },
-      ]),
-      tools: [echo, { ...echo, name: "other" }],
-      compaction: { strategy: async () => null, window: 100000, reserveTokens: 32000 },
-      reserveTokens: 32000,
-      info: { model: "fake-model", providerName: "fake", sessionFile: "s" },
-      systemPrompt: "sys",
-      onExit: () => {},
-      approve: "ask",
-    });
-    const tick = () => new Promise((r) => setImmediate(r));
-    const running = app.submit("跑");
-    term.feed("\x03"); // 模型稍后申请工具审批,不能盖住退出确认。
-    await tick();
-    const prompt = app.approvalLines().map(stripAnsi).join("\n");
-    expect(prompt).toContain("? echo");
-    expect(prompt).toContain("› 1. Allow once");
-    expect(prompt).toContain("2. Allow this tool for this session");
-    expect(prompt).toContain("4. Deny");
-    app.tui.renderNow(true);
-    expect((await term.screen()).join("\n")).toContain("Quit Clarook");
-    term.feed("y");
-    expect(app.approvalLines().length).toBeGreaterThan(0);
-    expect(app.agent.running).toBe(true);
-    term.feed("\x1b");
-    expect(app.dialogLines()).toEqual([]);
-    term.feed("1");
-    term.feed("\r");
-    await tick();
-    await tick();
-    term.feed("4");
-    term.feed("\r");
-    await tick();
-    await tick();
-    term.feed("2");
-    term.feed("\r");
-    await vi.waitFor(() =>
-      expect(app.approvalLines().map(stripAnsi).join("\n")).toContain("? other"),
-    );
-    term.feed("\x1b"); // 本会话许可不跨工具;Esc 拒绝当前调用,模型仍可继续。
-    await running;
-    const doc = text(app);
-    expect(app.approvalLines()).toEqual([]);
-    expect(doc).toContain("· approve: allowed echo");
-    expect(doc).toContain("· approve: denied echo");
-    expect(doc).toContain("· approve: allowed echo (not asked again this session)");
-    const results = log.events.filter((e) => e.type === "tool/result");
-    expect(results.map((r) => r.type === "tool/result" && contentText(r.content))).toEqual([
-      "echo:one",
-      "The user denied this call.",
-      "echo:three",
-      "echo:four", // 允许本会话后同名工具直接放行
-      "The user denied this call.",
-    ]);
-    expect(doc).toContain("完事");
-    app.stop();
-  });
 });
 
 describe("按键", () => {
@@ -2146,13 +2052,6 @@ describe("命令的分支", () => {
     await expect(cancelled).resolves.toBeUndefined();
     expect(app.dialogLines()).toEqual([]);
     expect(app.draft()).toBe("keep this draft");
-    await app.command("/set approve allow read:folder with  spaces/**");
-    const approval = [...log.events]
-      .reverse()
-      .find((e) => e.type === "session/slot" && e.slot === "approve");
-    expect(approval).toMatchObject({
-      value: expect.stringContaining("read:folder with  spaces/**"),
-    });
     const futureSkill = join(tmp, ".claude", "skills", "future-review");
     mkdirSync(futureSkill, { recursive: true });
     writeFileSync(join(futureSkill, "SKILL.md"), "Only a future prepared session sees this skill.");
@@ -2222,7 +2121,7 @@ describe("命令的分支", () => {
 });
 
 describe("槽命令的分支", () => {
-  it("/preservation 三种输入;/approve 的 allow/deny/forget/outside 与用法;运行中拒绝", async () => {
+  it("/preservation 三种输入;已删除的 /set approve 说明原因", async () => {
     const { app, log } = bootB(
       scriptedB([
         { text: "Incomplete summary", toolCalls: [], stopReason: "length" },
@@ -2280,31 +2179,8 @@ describe("槽命令的分支", () => {
     expect(doc(app)).toContain("ratio must be between 0 and 1");
     await app.command("/set preservation lots");
     expect(doc(app)).toContain("Usage: /set preservation tokens 20000 | ratio 0.3");
-    await app.command("/set approve");
-    // 无值:审批选单,模式、规则、cwd 之外
-    const menu = app.dialogLines().map(plain).join("\n");
-    expect(menu).toContain("policy");
-    expect(menu).toContain("allow a rule");
-    app.dialogInput("\x1b");
-    await app.command("/set approve allow");
-    expect(doc(app)).toContain("Usage: /set approve allow <rule>");
-    await app.command("/set approve allow bash:git *");
-    expect(doc(app)).toContain("approve → allow bash:git *");
-    await app.command("/set approve deny bash:rm *");
-    await app.command("/set approve outside allow");
-    expect(doc(app)).toContain("approve → outside cwd allow");
-    await app.command("/set approve outside sideways");
-    expect(doc(app)).toContain("Usage: /set approve outside ask|allow|deny");
-    await app.command("/set approve forget");
-    expect(doc(app)).toContain("Usage: /set approve forget <rule>");
-    await app.command("/set approve forget bash:git *");
-    expect(doc(app)).toContain("approve → forget bash:git *");
-    await app.command("/set approve bogus");
-    await app.command("/inspect slots");
-    const d = doc(app);
-    expect(d).toContain("policy:");
-    expect(d).toContain("bash:rm *");
-    expect(d).not.toContain("allow bash:git *,");
+    await app.command("/set approve ask");
+    expect(doc(app)).toContain("Clarook no longer approves tool calls");
     app.stop();
   });
 
@@ -2357,276 +2233,5 @@ describe("槽命令的分支", () => {
     await app.command("/set toolprompts edit");
     expect(doc(app)).toContain("no tool named ?");
     app.stop();
-  });
-
-  it("审批提示:选第三项进理由,退格与 Esc 返回;第二项放行后不再问;Esc 视为拒绝", async () => {
-    const narrow = new ApprovalPrompt(
-      { id: "narrow", name: "read", args: { path: "README.md" } },
-      "Tool approval is enabled",
-      () => {},
-      () => {},
-      () => 12,
-    );
-    const narrowLines = narrow.render(36).map(plain);
-    expect(narrowLines.length).toBeLessThanOrEqual(12);
-    expect(narrowLines.every((line) => line.length <= 36)).toBe(true);
-    const options = narrowLines.join(" ").replace(/\s+/g, " ");
-    expect(options).toContain("Allow once");
-    expect(options).toContain("Allow this tool for this session");
-    expect(options).toContain("Deny and tell the model why");
-    expect(options).toContain("Esc");
-    expect(options).toContain("Enter confirm");
-    const { app } = bootB(
-      scriptedB([
-        {
-          text: "",
-          toolCalls: [
-            { id: "c1", name: "echo", args: { text: "one" } },
-            { id: "c2", name: "echo", args: { text: "two" } },
-          ],
-          stopReason: "tool",
-        },
-        { text: "done", toolCalls: [], stopReason: "end" },
-      ]),
-      { approve: "ask" },
-    );
-    const run = app.submit("go");
-    for (let i = 0; i < 20 && app.approvalLines().length === 0; i++) await tick();
-    expect(plain(app.approvalLines().join("\n"))).toContain("asked for every call");
-    app.approvalInput("3");
-    app.approvalInput("\r");
-    app.approvalInput("a");
-    app.approvalInput("b");
-    app.approvalInput("\x7f");
-    expect(plain(app.approvalLines().join("\n"))).toContain("reason: a");
-    app.approvalInput("\x1b[200~\x1b[31m中文🙂\x1b[0m\x1b[201~");
-    app.approvalInput("\x7f");
-    expect(plain(app.approvalLines().join("\n"))).toContain("reason: a中文");
-    app.approvalInput("\x1b");
-    expect(plain(app.approvalLines().join("\n"))).toContain("Allow once");
-    // 数字只选择,Enter 才执行;普通字母在审批选择阶段不生效。
-    app.approvalInput("2");
-    expect(plain(app.approvalLines().join("\n"))).toContain(
-      "› 2. Allow this tool for this session",
-    );
-    app.approvalInput("\r");
-    await run;
-    const d = doc(app);
-    expect(d).toContain("allowed echo (not asked again this session)");
-    expect(d).toContain("done");
-    app.stop();
-
-    // 策略模式下“本次会话允许此工具”不覆盖工作目录之外的路径:第二个越界调用仍要问。
-    const outsideRead = defineTool({
-      name: "read",
-      description: "read",
-      parameters: Type.Object({ path: Type.String() }),
-      async execute(args) {
-        return textResult(`read:${args.path}`);
-      },
-    });
-    const policy = bootB(
-      scriptedB([
-        {
-          text: "",
-          toolCalls: [{ id: "o1", name: "read", args: { path: "../one.txt" } }],
-          stopReason: "tool",
-        },
-        {
-          text: "",
-          toolCalls: [{ id: "o2", name: "read", args: { path: "../two.txt" } }],
-          stopReason: "tool",
-        },
-        { text: "finished", toolCalls: [], stopReason: "end" },
-      ]),
-      { approve: DEFAULT_APPROVAL, tools: [outsideRead] },
-    );
-    const outsideRun = policy.app.submit("go");
-    const prompted = async () => {
-      for (let i = 0; i < 40 && policy.app.approvalLines().length === 0; i++) await tick();
-      return plain(policy.app.approvalLines().join("\n"));
-    };
-    expect(await prompted()).toContain("../one.txt");
-    policy.app.approvalInput("2");
-    policy.app.approvalInput("\r");
-    expect(await prompted()).toContain("../two.txt");
-    policy.app.approvalInput("\r");
-    await outsideRun;
-    expect(doc(policy.app)).toContain("finished");
-    policy.app.stop();
-
-    // 按命令前缀放行:同前缀不再问;别的命令和复合命令照样问;不写进 cfg 规则,/set approve 单列。
-    const ran: string[] = [];
-    const bashTool = defineTool({
-      name: "bash",
-      description: "run",
-      parameters: Type.Object({ command: Type.String() }),
-      async execute(args) {
-        ran.push(args.command);
-        return textResult("ran");
-      },
-    });
-    const bashTurn = (id: string, command: string): AssistantTurn => ({
-      text: "",
-      toolCalls: [{ id, name: "bash", args: { command } }],
-      stopReason: "tool",
-    });
-    const prefix = bootB(
-      scriptedB([
-        bashTurn("b1", "git status --short"),
-        bashTurn("b2", "git status"),
-        bashTurn("b3", "git status; rm -rf x"),
-        // 改变显示顺序的格式字符在审批框里写成转义。
-        bashTurn("b4", "git push \u202eorigin"),
-        { text: "prefix done", toolCalls: [], stopReason: "end" },
-        {
-          text: "",
-          toolCalls: [
-            { id: "r1", name: "read", args: { path: "a.txt" } },
-            { id: "r2", name: "bash", args: { command: "git status" } },
-          ],
-          stopReason: "tool",
-        },
-        { text: "readonly done", toolCalls: [], stopReason: "end" },
-      ]),
-      { approve: DEFAULT_APPROVAL, tools: [bashTool, outsideRead] },
-    );
-    const prefixRun = prefix.app.submit("go");
-    const asked = async () => {
-      for (let i = 0; i < 40 && prefix.app.approvalLines().length === 0; i++) await tick();
-      return plain(prefix.app.approvalLines().join("\n"));
-    };
-    expect(await asked()).toContain("2. Allow `git status *` for this session");
-    prefix.app.approvalInput("2");
-    prefix.app.approvalInput("\r");
-    expect(await asked()).toContain("git status; rm -rf x");
-    prefix.app.approvalInput("\x1b");
-    expect(await asked()).toContain("git push \\u202eorigin");
-    prefix.app.approvalInput("\x1b");
-    await prefixRun;
-    expect(ran).toEqual(["git status --short", "git status"]);
-    expect(doc(prefix.app)).toContain(
-      "allowed bash (bash:git status * not asked again this session)",
-    );
-    await prefix.app.command("/set approve");
-    prefix.app.dialogInput("7");
-    prefix.app.dialogInput("\r");
-    await vi.waitFor(() =>
-      expect(plain(prefix.app.dialogLines().join("\n"))).toContain("session bash:git status *"),
-    );
-    prefix.app.dialogInput("\x1b");
-
-    // readonly:读照常执行,改与命令不问直接拒,理由回喂模型。
-    await prefix.app.command("/set approve readonly");
-    await prefix.app.submit("look");
-    expect(prefix.app.approvalLines()).toEqual([]);
-    const results = prefix.log.events.filter((e) => e.type === "tool/result").slice(-2);
-    expect(results.map((e) => e.type === "tool/result" && e.isError)).toEqual([false, true]);
-    expect(contentText(results[1]?.type === "tool/result" ? results[1].content : "")).toContain(
-      "read-only mode: bash runs only read-only commands",
-    );
-    expect(ran).toEqual(["git status --short", "git status"]);
-    // 只读下加规则不悄悄换成 policy:模式不变,回显说明 allow 规则要切到 policy 才用。
-    await prefix.app.command("/set approve allow bash:git log *");
-    expect(doc(prefix.app)).toContain("rule added; still read-only, /set approve policy to use it");
-    await prefix.app.command("/set approve");
-    expect(plain(prefix.app.dialogLines().join("\n"))).toContain("now readonly");
-    prefix.app.dialogInput("\x1b");
-    prefix.app.stop();
-
-    // 以 readonly 启动:配置里的 deny 规则照样生效,不退回内置缺省。
-    const strict = bootB(
-      scriptedB([
-        {
-          text: "",
-          toolCalls: [{ id: "s1", name: "read", args: { path: "a.txt" } }],
-          stopReason: "tool",
-        },
-        { text: "strict done", toolCalls: [], stopReason: "end" },
-      ]),
-      {
-        approve: "readonly",
-        approvalRules: { ...DEFAULT_APPROVAL, deny: ["read:a.txt"] },
-        tools: [bashTool, outsideRead],
-      },
-    );
-    await strict.app.submit("look");
-    const denied = strict.log.events.filter((e) => e.type === "tool/result").at(-1);
-    expect(denied?.type === "tool/result" && denied.isError).toBe(true);
-    strict.app.stop();
-
-    // 本项目总是放行:写进用户配置、按会话目录记;同目录的新会话不再问,别的目录与复合命令照样问;forget 删掉配置里的那条。
-    const projectDir = testDirectory("clarook-project-approval-");
-    const otherDir = testDirectory("clarook-project-approval-other-");
-    const savedRules = () =>
-      (
-        JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")) as {
-          projectApproval?: Record<string, { allowPrefix: string[] }>;
-        }
-      ).projectApproval?.[projectTrustKey(projectDir)]?.allowPrefix;
-    const session = (cwd: string, turns: AssistantTurn[]) => {
-      const booted = bootB(
-        scriptedB([...turns, { text: "end", toolCalls: [], stopReason: "end" }]),
-        {
-          approve: DEFAULT_APPROVAL,
-          tools: [bashTool],
-          cwd,
-        },
-      );
-      const prompt = async () => {
-        for (let i = 0; i < 40 && booted.app.approvalLines().length === 0; i++) await tick();
-        return plain(booted.app.approvalLines().join("\n"));
-      };
-      return { ...booted, prompt };
-    };
-    ran.length = 0;
-    const first = session(projectDir, [
-      bashTurn("p1", "npm test -- a"),
-      bashTurn("p2", "npm test"),
-    ]);
-    const firstRun = first.app.submit("go");
-    expect(await first.prompt()).toContain("3. Always allow `npm test *` in this project");
-    first.app.approvalInput("3");
-    first.app.approvalInput("\r");
-    await firstRun;
-    expect(doc(first.app)).toContain("bash:npm test * saved for this project");
-    expect(savedRules()).toEqual(["bash:npm test *"]);
-    first.app.stop();
-    // 旧版本存过、现在不再提供的前缀:配置照常读,放行时忽略,/set approve 列出并可删。
-    const stored = JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8"));
-    stored.projectApproval[projectTrustKey(projectDir)].allowPrefix.push("bash:find *");
-    writeFileSync(DEFAULT_CONFIG_PATH, JSON.stringify(stored));
-    const again = session(projectDir, [
-      bashTurn("n1", "npm test --watch"),
-      bashTurn("n2", "npm test; rm -rf x"),
-      bashTurn("n3", "find . -delete"),
-    ]);
-    const againRun = again.app.submit("go");
-    expect(await again.prompt()).toContain("npm test; rm -rf x");
-    again.app.approvalInput("\x1b");
-    expect(await again.prompt()).toContain("find . -delete");
-    again.app.approvalInput("\x1b");
-    await againRun;
-    await again.app.command("/set approve bogus");
-    expect(doc(again.app)).toContain("ignored project rules bash:find *");
-    await again.app.command("/set approve forget bash:find *");
-    expect(savedRules()).toEqual(["bash:npm test *"]);
-    await again.app.command("/set approve");
-    again.app.dialogInput("7");
-    again.app.dialogInput("\r");
-    await vi.waitFor(() =>
-      expect(plain(again.app.dialogLines().join("\n"))).toContain("project bash:npm test *"),
-    );
-    again.app.dialogInput("\x1b");
-    await again.app.command("/set approve forget bash:npm test *");
-    expect(savedRules()).toBeUndefined();
-    again.app.stop();
-    const elsewhere = session(otherDir, [bashTurn("o1", "npm test")]);
-    const elsewhereRun = elsewhere.app.submit("go");
-    expect(await elsewhere.prompt()).toContain("npm test");
-    elsewhere.app.approvalInput("\x1b");
-    await elsewhereRun;
-    elsewhere.app.stop();
-    expect(ran).toEqual(["npm test -- a", "npm test", "npm test --watch"]);
   });
 });

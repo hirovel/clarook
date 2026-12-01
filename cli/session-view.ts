@@ -350,15 +350,6 @@ export class SessionSetupReview implements Component {
       scope: "next start",
       note: "Extension module paths",
     },
-    {
-      target: "preset",
-      key: "approval",
-      group: "execution",
-      type: "text",
-      builtin: {},
-      scope: "now",
-      note: "Approval rules as JSON; used when approve is policy",
-    },
   ];
   constructor(
     setup: SessionSetup,
@@ -382,7 +373,7 @@ export class SessionSetupReview implements Component {
           ? "defaults"
           : "selected";
       const value = getSetting(this.setup.values, field.key);
-      const line = `${start + offset === this.index ? G.cursor : " "} [${source}] ${field.key}: ${field.key === "approval" ? (value === undefined ? "not set (inactive)" : JSON.stringify(value)) : formatSetting(field, value)}`;
+      const line = `${start + offset === this.index ? G.cursor : " "} [${source}] ${field.key}: ${formatSetting(field, value)}`;
       return ` ${truncateToWidth(start + offset === this.index ? selectedText(line) : c.subtle(line), inner)}`;
     });
     if (start + this.page > this.fields.length) {
@@ -414,13 +405,7 @@ export class SessionSetupReview implements Component {
         this.error = "";
       } else if (pressed(data, "tui.input.submit")) {
         try {
-          const value =
-            field.key === "approval" ? JSON.parse(this.editing) : parseSetting(field, this.editing);
-          if (
-            field.key === "approval" &&
-            (!value || typeof value !== "object" || Array.isArray(value))
-          )
-            throw new Error("Approval rules must be a JSON object");
+          const value = parseSetting(field, this.editing);
           this.setup.values = setSetting(
             this.setup.values,
             field.key,
@@ -450,13 +435,11 @@ export class SessionSetupReview implements Component {
       else {
         const value = getSetting(this.setup.values, field.key);
         this.editing =
-          field.key === "approval"
-            ? JSON.stringify(value ?? {})
-            : value === undefined || value === null
-              ? "none"
-              : Array.isArray(value)
-                ? value.join(" ")
-                : String(value);
+          value === undefined || value === null
+            ? "none"
+            : Array.isArray(value)
+              ? value.join(" ")
+              : String(value);
         this.error = field.values ? `Options: ${field.values.map((v) => v.label).join(" / ")}` : "";
       }
     }

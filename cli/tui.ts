@@ -141,7 +141,7 @@ try {
     applyTheme(
       resolveTheme(
         args.theme ?? "eagle",
-        themeSources(boot.config.packages, undefined, process.cwd()),
+        themeSources(boot.config.packages, undefined, process.cwd(), args),
       ),
     );
     applyKeybindings(resolveKeybindings(boot.config.keybindings));

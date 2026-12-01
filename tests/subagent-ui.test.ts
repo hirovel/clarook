@@ -88,12 +88,6 @@ describe("子 agent 视图", () => {
         const aborted = new Promise<void>((resolve) =>
           request.signal.addEventListener("abort", () => resolve(), { once: true }),
         );
-        if (signals.length === 1)
-          await request.slots?.approve?.(
-            { id: "permission", name: "bash", args: { command: "pnpm check" } },
-            { agent: request.agent ?? "child" },
-            request.signal,
-          );
         await aborted;
         return { text: "Partial investigation preserved", status: "partial" };
       },
@@ -109,7 +103,6 @@ describe("子 agent 视图", () => {
       reserveTokens: 20000,
       info: { model: "fake", providerName: "p", sessionFile: "parent.jsonl" },
       systemPrompt: "sys",
-      approve: { default: "ask", allow: ["task"] },
       onExit() {},
     });
     try {
@@ -120,12 +113,10 @@ describe("子 agent 视图", () => {
       expect(main).toContain("Background:");
       expect(main).toContain("background · running");
       expect(main).toContain("Parent can continue");
-      await vi.waitFor(() => expect(app.approvalLines().length).toBeGreaterThan(0));
       terminal.feed("\x10");
       terminal.feed("tasks");
       terminal.feed("\r");
       expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("Tasks · current session");
-      expect(app.approvalLines().length).toBeGreaterThan(0);
       app.dialogInput("\r");
       expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("No final result yet");
       expect(calls).toBe(2);

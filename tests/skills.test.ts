@@ -506,17 +506,23 @@ describe("界面里的技能", () => {
       app.stop();
     }
   });
-  it("技能正文及排队要求进入实际请求,工具统一审批且保留明确的本会话放行", async () => {
+  it("技能正文及排队要求进入实际请求", async () => {
     const { home, proj } = project();
     const skills = discoverSkills(proj, { home, root: proj }).items;
     let bashRuns = 0;
     let otherRuns = 0;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const bash = defineTool({
       name: "bash",
       description: "",
       parameters: Type.Object({ command: Type.String() }),
       async execute() {
         bashRuns++;
+        // 第一次调用停在这里,第二条要求才会排进队列。
+        if (bashRuns === 1) await gate;
         return textResult("ran");
       },
     });
@@ -553,7 +559,7 @@ describe("界面里的技能", () => {
         if (step === 2) {
           expect(messages.at(-1)?.content).toContain("User request:\nproduction");
           expect(messages.filter((m) => m.role === "tool")).toMatchObject([
-            { name: "bash", isError: true },
+            { name: "bash", isError: false },
             { name: "other", isError: false },
           ]);
           return {
@@ -579,32 +585,21 @@ describe("界面里的技能", () => {
       reserveTokens: 1000,
       info: { model: "m", providerName: "p", sessionFile: "s" },
       systemPrompt: "s",
-      approve: "ask",
       skills,
       onExit: () => {},
     });
     const run = app.command("/deploy staging");
     try {
-      await vi.waitFor(() => expect(plain(app.approvalLines().join("\n"))).toContain("bash"));
-      expect(bashRuns).toBe(0);
+      await vi.waitFor(() => expect(bashRuns).toBe(1));
       await app.command("/deploy production");
       expect(app.agent.queued).toBe(1);
-      expect(plain(app.approvalLines().join("\n"))).toContain("bash");
-      term.feed("6"); // 拒绝本次bash(bash 多两项按前缀放行);技能声明不绕过审批。
-      term.feed("\r");
-      await vi.waitFor(() => expect(plain(app.approvalLines().join("\n"))).toContain("other"));
-      term.feed("2"); // 明确的本会话放行仍在后续调用生效。
-      term.feed("\r");
-      await vi.waitFor(() => expect(plain(app.approvalLines().join("\n"))).toContain("bash"));
-      expect(bashRuns).toBe(0);
-      term.feed("1");
-      term.feed("\r");
+      release();
       await run;
-      expect(bashRuns).toBe(1);
+      expect(bashRuns).toBe(2);
       expect(otherRuns).toBe(2);
       expect(app.agent.queued).toBe(0);
       expect(log.events.filter((e) => e.type === "tool/result")).toMatchObject([
-        { name: "bash", isError: true },
+        { name: "bash", isError: false },
         { name: "other", isError: false },
         { name: "bash", isError: false, content: [{ type: "text", text: "ran" }] },
         { name: "other", isError: false },

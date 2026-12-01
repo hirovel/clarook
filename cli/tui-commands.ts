@@ -1,5 +1,5 @@
 // 输入:提交用户消息与 / 命令。无参数的内置命令按需要弹选单。
-// 打字形态(/set approve ask)仍然认,给脚本、测试与熟手,帮助里不列。
+// 打字形态(/set execution parallel)仍然认,给脚本、测试与熟手,帮助里不列。
 // COMMANDS保存内置条目;commandCatalogue统一补全、面板、帮助和分发的名称优先级。
 // (查看类在下半部分,编辑类在 tui-edit,槽类在 tui-slots,选单在 tui-menu)。
 
@@ -43,7 +43,6 @@ import { commandContext, resolveExtensionOptions } from "./extensions.js";
 import { appBindingRows, K, keyLabel, pairLabel } from "./keybindings.js";
 import { describeStatus } from "./mcp/bridge.js";
 import { mcpLogin, mcpLogout } from "./mcp/login.js";
-import { ignoredProjectApprovalRules, projectApprovalRules } from "./project-trust.js";
 import { skillSizeHint, skillSources } from "./prompt.js";
 import { describeInferred } from "./registry.js";
 import { resourcesText } from "./resources.js";
@@ -428,7 +427,6 @@ function skillsList(ctx: TuiContext): string {
       `Prepared text sizes; ~tok is a rough estimate. Current input is shown in ${keyLabel("app.context")}.`,
     ),
     c.subtle("Body sizes exclude invocation text, arguments and referenced files."),
-    c.subtle("Tool permissions follow the current session's approval rules."),
     ...sources,
     "",
     ...rows,
@@ -457,7 +455,7 @@ function mcpList(ctx: TuiContext): string {
       "No MCP servers. Configure mcp.servers in ~/.clarook/config.json, mcpServers in ./.mcp.json, or register a server from an extension.",
     );
   return [
-    `${c.muted("MCP")} ${c.text(`${list.length + skipped.length} servers`)}  ${c.subtle("tools are named mcp__<server>__<tool>; approval rules mcp:<server>:<tool>; every RPC is an ext/event with source mcp")}`,
+    `${c.muted("MCP")} ${c.text(`${list.length + skipped.length} servers`)}  ${c.subtle("tools are named mcp__<server>__<tool>; every RPC is an ext/event with source mcp")}`,
     ...list.flatMap((s) => {
       const mark =
         s.phase === "ready"
@@ -784,7 +782,6 @@ async function inspectCommand(ctx: TuiContext, arg: string): Promise<void> {
 // ---------- 槽(/set) ----------
 
 const SLOTS = [
-  "approve",
   "compaction",
   "trigger",
   "preservation",
@@ -802,16 +799,6 @@ function isSlotName(s: string): s is SlotName {
 /** 一个槽的可选值与说明。 */
 function slotValues(ctx: TuiContext, slot: SlotName): { label: string; note?: string }[] {
   switch (slot) {
-    case "approve":
-      return [
-        { label: "all", note: "never ask; run every tool call" },
-        { label: "ask", note: "ask before every tool call" },
-        { label: "policy", note: "rules decide; ask only where the rules say so" },
-        {
-          label: "readonly",
-          note: "read-only tools and commands run; every other call is denied, never asked",
-        },
-      ];
     case "compaction":
       return settingDef("compaction")?.values?.map((choice) => ({ ...choice })) ?? [];
     case "trigger":
@@ -863,8 +850,6 @@ function slotValues(ctx: TuiContext, slot: SlotName): { label: string; note?: st
 function slotCurrent(ctx: TuiContext, slot: SlotName): string {
   const st = ctx.slots.state;
   switch (slot) {
-    case "approve":
-      return ctx.approval.mode;
     case "compaction":
       return st.compaction ?? DEFAULT_COMPACTION_SETTINGS.compaction;
     case "trigger":
@@ -896,12 +881,18 @@ async function applySlot(ctx: TuiContext, slot: SlotName, value: string): Promis
   }
 }
 
-/** /set:选槽 → 选值。审批的规则与工具描述编辑各多一层。 */
+/** /set:选槽 → 选值。工具描述编辑多一层。 */
 async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
   const [slot, value] = commandParts(arg);
   if (slot) {
     if (!isSlotName(slot)) {
-      ctx.note(c.danger(`unknown setting ${slot}`) + c.subtle(`  ${SLOTS.join(" ")}`));
+      ctx.note(
+        c.danger(
+          slot === "approve"
+            ? "Clarook no longer approves tool calls; see 'Safety' in manual/tools.md."
+            : `unknown setting ${slot}`,
+        ) + c.subtle(`  ${SLOTS.join(" ")}`),
+      );
       return;
     }
     if (value) {
@@ -923,7 +914,6 @@ async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
     if (!picked || !isSlotName(picked.row.label)) return;
     chosen = picked.row.label;
   }
-  if (chosen === "approve") return approveMenu(ctx);
   const values = slotValues(ctx, chosen);
   const picked = await choose(
     ctx,
@@ -957,7 +947,6 @@ async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
 }
 
 const SLOT_NOTES: Record<SlotName, string> = {
-  approve: "whether tool calls ask you first",
   compaction: "how the older context is shrunk",
   trigger: "when compaction runs",
   preservation: "how much recent context compaction keeps",
@@ -966,70 +955,6 @@ const SLOT_NOTES: Record<SlotName, string> = {
   effort: "reasoning effort sent with each request",
   toolprompts: "how much of each tool description the model sees",
 };
-
-/** 审批槽的选单:模式、规则(增删)、cwd 之外。规则本身要打字,选中后填进输入框。 */
-async function approveMenu(ctx: TuiContext): Promise<void> {
-  const a = ctx.approval;
-  const rules = [
-    ...(a.cfg.allow ?? []).map((r) => `allow ${r}`),
-    ...(a.cfg.deny ?? []).map((r) => `deny ${r}`),
-    ...[...a.alwaysAllow].map((r) => `session ${r}`),
-    ...projectApprovalRules(ctx.cwd).map((r) => `project ${r}`),
-    ...ignoredProjectApprovalRules(ctx.cwd).map((r) => `project ${r}`),
-  ];
-  const rows: PickRow[] = [
-    ...valueRows(slotValues(ctx, "approve"), a.mode),
-    { label: "allow a rule", note: "type it: tool or tool:pattern, e.g. bash:git *" },
-    { label: "deny a rule", note: "type it: tool or tool:pattern, e.g. edit:src/**" },
-    ...(rules.length > 0 ? [{ label: "forget a rule", note: `${rules.length} rules` }] : []),
-    {
-      label: "outside cwd",
-      note: `now ${a.cfg.outsideCwd ?? "ask"} · paths outside the working directory`,
-    },
-  ];
-  const picked = await choose(ctx, title("approve", `now ${a.mode} · ${SLOT_NOTES.approve}`), rows);
-  if (!picked) return;
-  const v = picked.row.label;
-  if (v === "allow a rule" || v === "deny a rule") {
-    ctx.editor.setText(`/set approve ${v.split(" ")[0]} `);
-    ctx.note(c.subtle("· type the rule after the command and press Enter"));
-    ctx.tui.requestRender();
-    return;
-  }
-  if (v === "forget a rule") {
-    const r = await choose(
-      ctx,
-      title("forget", "the rule stops applying"),
-      rules.map((x) => ({ label: x })),
-    );
-    if (r)
-      ctx.note(
-        await applySlot(
-          ctx,
-          "approve",
-          `forget ${r.row.label.replace(/^(allow|deny|session|project) /, "")}`,
-        ),
-      );
-    return;
-  }
-  if (v === "outside cwd") {
-    const o = await choose(
-      ctx,
-      title("outside cwd", "tool calls that touch paths outside the working directory"),
-      valueRows(
-        [
-          { label: "ask", note: "ask you" },
-          { label: "allow", note: "run" },
-          { label: "deny", note: "refuse" },
-        ],
-        a.cfg.outsideCwd ?? "ask",
-      ),
-    );
-    if (o) ctx.note(await applySlot(ctx, "approve", `outside ${o.row.label}`));
-    return;
-  }
-  ctx.note(await applySlot(ctx, "approve", v));
-}
 
 /** 强度级别:缺省不传;设了就记进每条 request 事件,下一请求生效。 */
 async function setEffort(ctx: TuiContext, arg: string): Promise<string> {

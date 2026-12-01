@@ -14,13 +14,11 @@ import { isActiveTask, TaskSessions } from "../src/subagent.js";
 import { contentText } from "../src/tool-result.js";
 import { applyPreset, type CommonArgs, parseCommonArgs, settingsFromArgs } from "./args.js";
 import {
-  approvalRules,
   type Bootstrap,
   bootstrap,
   noProviderChoice,
   openSession,
   RESERVE,
-  resolveApproval,
   sessionsDir,
   systemPromptFor,
 } from "./bootstrap.js";
@@ -44,8 +42,7 @@ import type { ExitState } from "./session-view.js";
 import { applyTheme, currentTheme, resolveTheme, type ThemeColors } from "./theme.js";
 import { createTuiApp, type TuiApp } from "./tui-app.js";
 import type { SessionTarget, SwitchedSession, SwitchHooks } from "./tui-context.js";
-import { plainDisplayText, visibleFormatChars, visibleSourceText } from "./tui-format.js";
-import { type ApprovalRequest, rememberedAllow } from "./tui-slots.js";
+import { visibleFormatChars, visibleSourceText } from "./tui-format.js";
 import type { Terminal } from "./ui/index.js";
 
 type Session = ReturnType<typeof openSession> & { sessions: TaskSessions };
@@ -64,8 +61,6 @@ export async function startTuiSession(options: {
   const { preparedExtensions } = options;
   let startupArgv = options.argv;
   const entryCwd = process.cwd();
-  /** 本次运行里选了“Not now”的仓库根目录;不落盘。 */
-  const untrustedRoots = new Set<string>();
   const dir = resolve(entryCwd, sessionsDir(boot.config, entryCwd));
   const connections = new McpConnections();
   const inputs = new Map<string, SessionInputs>();
@@ -76,7 +71,6 @@ export async function startTuiSession(options: {
   >();
   const retirements = new Set<Promise<void>>();
   const savingObservers = new Map<EventLog, () => void>();
-  let approvals = Promise.resolve();
   const logOwner = new SessionLogOwner((log) => {
     savingObservers.get(log)?.();
     savingObservers.delete(log);
@@ -141,26 +135,6 @@ export async function startTuiSession(options: {
   const adoptSession = (session: Session) => {
     for (const log of session.sessions.logs()) logOwner.adopt(log);
   };
-  const requestApproval = (session: Session, request: ApprovalRequest) => {
-    const pending = approvals.then(async () => {
-      while (!closed && !request.signal?.aborted) {
-        // 排队期间前一个审批可能刚记住了规则;与 askApproval 同一判断,含前缀检查与 cwd 之外的那一问。
-        if (rememberedAllow(request.rules, request.call, request.cwd)) return true;
-        const decision = await current.view.presentApproval({
-          ...request,
-          why: `Session ${plainDisplayText(session.sessionFile)}\n${request.why}`,
-        });
-        if (decision !== undefined) return decision;
-      }
-      return false;
-    });
-    // 这里只串行使用唯一审批窗口;任何失败仍交原工具,不转成自动批准。
-    approvals = pending.then(
-      () => {},
-      () => {},
-    );
-    return pending;
-  };
   const releaseRetired = (key: string) => {
     const entry = retained.get(key);
     if (!entry || entry.session.sessions.busy) return;
@@ -209,20 +183,25 @@ export async function startTuiSession(options: {
     releaseRetired(key);
   };
   let trustView: TuiApp | undefined;
+  // --trust / --no-trust 管整次运行:换会话、重载时重新解析的参数也带上它。
+  const runTrust = options.args.trust;
+  const runArgs = () => ({
+    ...parseCommonArgs([]),
+    ...(runTrust !== undefined && { trust: runTrust }),
+  });
   const argsFor = (values: Preset, sourceBoot = boot) =>
-    applyPreset(parseCommonArgs([]), {
+    applyPreset(runArgs(), {
       ...sourceBoot.config,
       defaults: values,
       presets: {},
       prompt: values.prompt ?? {},
     });
   const defaults = (): SessionSetup => {
-    const args = boot.resolve(parseCommonArgs([]));
+    const args = boot.resolve(runArgs());
     const values = {
       ...settingsFromArgs(args),
       extensions: args.extensions,
       model: args.model ?? boot.config.default,
-      approval: approvalRules(args, boot.config),
     };
     return { values, tools: [], descriptions: boot.config.toolPrompts?.descriptions ?? {} };
   };
@@ -256,7 +235,6 @@ export async function startTuiSession(options: {
           log: session.log,
           sessionLogs: () => session.sessions.logs(),
           tasks: session.sessions,
-          requestApproval: (request) => requestApproval(session, request),
           backgroundInOtherSessions: () =>
             [...retained.values()]
               .filter((entry) => entry.session.sessions !== session.sessions)
@@ -295,7 +273,7 @@ export async function startTuiSession(options: {
             // 项目层与 applyPreset 读的是同一个目录,来源说明才和实际生效的值对得上。
             settingLayers: () => ({
               defaults: viewBoot.config.defaults,
-              project: projectSettings(process.cwd()),
+              project: projectSettings(process.cwd(), args),
             }),
           },
           startupSettings: {
@@ -329,8 +307,6 @@ export async function startTuiSession(options: {
           ...(args.mcpReconnect && { mcpReconnect: args.mcpReconnect }),
           ...(args.screen && { screen: args.screen }),
           ...(args.notify && { notify: args.notify }),
-          approve: resolveApproval(args, viewBoot.config),
-          approvalRules: approvalRules(args, viewBoot.config),
           compactionName: args.compaction,
           ...(args.preservation && { preservationSpec: args.preservation }),
           ...(args.effort && { effort: args.effort }),
@@ -484,30 +460,6 @@ export async function startTuiSession(options: {
       ...(setup?.descriptions && { descriptions: setup.descriptions }),
       confirmProjectExtensions: async (review: ProjectExtensionReview) => {
         const view = reviewView();
-        // 仓库根目录、没有项目文件:只问目录本身。
-        if (review.paths.length + review.packages.length + review.files.length === 0) {
-          // 本次运行里答过“Not now”的目录不再问:重载、换会话、打开子任务都会重新准备会话。
-          if (untrustedRoots.has(review.root)) return "skip";
-          await view.showText(
-            "Folder trust",
-            [
-              `Root: ${review.cwd}`,
-              "This folder is a git repository. git runs programs named in the repository's configuration, so Clarook starts git here only after you trust the folder.",
-              "Trusted: read-only git commands run without asking under policy and readonly approval, and the session start reports the branch and whether the working tree is clean.",
-              "Remembering this directory also permits its future .clarook extensions, packages, system prompt files, settings and themes. Parent directory trust is not inherited.",
-              "Not trusted: everything else works; git commands ask first.",
-            ].join("\n"),
-          );
-          if (closed) return undefined;
-          // Esc 等同 Not now:拒绝信任不该让启动失败或丢掉正在准备的会话。
-          const chosen = await view.choose("Trust this folder?", [
-            { label: "Trust and remember", note: "allow this directory and future versions" },
-            { label: "Not now", note: "continue without trust; asked again next time" },
-          ]);
-          if (chosen === "Trust and remember") return "trust";
-          untrustedRoots.add(review.root);
-          return "skip";
-        }
         await view.showText(
           "Project extensions",
           [
@@ -864,7 +816,7 @@ export async function startTuiSession(options: {
               const configured = preparedBoot.resolve(withoutTheme).theme;
               const next = resolveTheme(
                 configured ?? args.theme ?? "eagle",
-                themeSources(preparedBoot.config.packages, undefined, prepared.runtime.cwd),
+                themeSources(preparedBoot.config.packages, undefined, prepared.runtime.cwd, args),
               );
               previousTheme = currentTheme();
               applyTheme(next);

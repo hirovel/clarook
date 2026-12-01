@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createFetchTool, rewriteUrl } from "../cli/tools/fetch.js";
 import { decodeEntities, htmlToText } from "../cli/tools/html.js";
-import { decide } from "../src/approval.js";
 import { toolOutput } from "../src/exchange.js";
 import { EventLog } from "../src/log.js";
 import { contentText } from "../src/tool-result.js";
@@ -236,20 +235,5 @@ describe("fetch 工具", () => {
     expect(out).toContain("welcome browser");
     expect(out).toContain("retried with a browser User-Agent");
     expect(hits.cf).toBe(2);
-  });
-
-  it("审批规则按 URL 匹配:fetch 缺省问,fetch:https://docs.example.com/* 放行", () => {
-    const call = (url: string) => ({ id: "c", name: "fetch", args: { url } });
-    expect(decide(call("https://docs.example.com/a"), { default: "ask" }, "C:/w").verdict).toBe(
-      "ask",
-    );
-    const cfg = {
-      default: "ask" as const,
-      allow: ["fetch:https://docs.example.com/*"],
-      deny: ["fetch:*evil*"],
-    };
-    expect(decide(call("https://docs.example.com/a/b"), cfg, "C:/w").verdict).toBe("allow");
-    expect(decide(call("https://evil.example.com/"), cfg, "C:/w").verdict).toBe("deny");
-    expect(decide(call("https://other.example.com/"), cfg, "C:/w").verdict).toBe("ask");
   });
 });

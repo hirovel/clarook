@@ -29,7 +29,7 @@ export const COMMANDS: Command[] = [
   {
     name: "set",
     description:
-      "Quick switch for this session: approval, compaction, execution, steering, effort, tool prompts",
+      "Quick switch for this session: compaction, execution, steering, effort, tool prompts",
     picks: true,
   },
   {

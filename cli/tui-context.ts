@@ -1,9 +1,8 @@
 // TUI 的共享状态(重构块 2):createTuiApp 组装一个显式的 ctx,拆出去的模块都是接 ctx 的函数。
-// 状态按关心的事分组:model(当前模型)、view(屏幕显示状态)、req(请求层记录)、approval(审批)、
+// 状态按关心的事分组:model(当前模型)、view(屏幕显示状态)、req(请求层记录)、
 // slots(策略槽)、children(子 agent)、inspector(检视器)。函数字段是组装处提供的少数动作。
 
 import type { Agent } from "../src/agent.js";
-import type { ApprovalConfig, ApproveMode } from "../src/approval.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
 import type { Price, UsageAccumulator } from "../src/cost.js";
 import type { AgentEvent, Usage } from "../src/events.js";
@@ -30,7 +29,6 @@ import type { ToolRenderRow } from "./tool-renderers.js";
 import type { TuiAppDeps } from "./tui-app.js";
 import type { Block } from "./tui-block.js";
 import type { ChildView, ReplyMarkdown } from "./tui-render.js";
-import type { ApprovalPrompt } from "./tui-slots.js";
 import type { RuntimeStatus } from "./tui-status.js";
 import type { Component, Container, OverlayHandle, ScrollView, Text, TUI } from "./ui/index.js";
 
@@ -125,18 +123,6 @@ export type RequestState = {
   lastSent: Message[] | undefined;
 };
 
-/** 审批:规则对象被策略实现闭包引用,/approve 改它即生效。 */
-export type ApprovalState = {
-  cfg: ApprovalConfig;
-  mode: ApproveMode;
-  /** 审批提示里选择本会话放行的规则(工具名,或 bash 命令前缀 `bash:git status *`),本会话内不再问。 */
-  alwaysAllow: Set<string>;
-  overlay: OverlayHandle | undefined;
-  prompt: ApprovalPrompt | undefined;
-  /** 当前可见审批的真实子来源;规则状态仍归发起会话。 */
-  origin?: string;
-};
-
 /** 策略槽的当前配置;显示说明派生,每次切换记 session/slot。 */
 export type SlotState = {
   state: Record<string, string>;
@@ -206,7 +192,6 @@ export type TuiContext = {
   req: RequestState;
   /** 会话累计用量与费用,render 每条事件喂一次;状态栏与 /context 读它,不重扫事件数组。 */
   usage: UsageAccumulator;
-  approval: ApprovalState;
   slots: SlotState;
   children: { views: ChildView[]; slots: Map<string, Container> };
   /** 底部对话框(登录、模型选择):同一时间只有一个。 */

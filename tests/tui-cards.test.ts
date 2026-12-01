@@ -3,7 +3,7 @@
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { cacheNote, changeNote, firstRunLines, messageMarks, thinkingLines } from "../cli/cards.js";
 import { compareInputs, type InputSnapshot, requestSnapshot } from "../cli/input-comparison.js";
 import type { ModelSettings } from "../cli/model-settings.js";
@@ -159,17 +159,9 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
         return { text: "Finished", toolCalls: [], stopReason: "end" };
       },
     };
-    const { app } = bootB(provider, { tools, approve: { allow: ["codemode"] } }, log);
+    const { app } = bootB(provider, { tools }, log);
     try {
-      const pending = app.submit("Format the result");
-      await vi.waitFor(() => expect(app.approvalLines().length).toBeGreaterThan(0));
-      const approval = plain(app.approvalLines().join("\n"));
-      expect(approval).toContain("? echo");
-      expect(approval).toContain("via codemode");
-      expect(approval).toContain("secret original");
-      app.approvalInput("1");
-      app.approvalInput("\r");
-      await pending;
+      await app.submit("Format the result");
       const screen = doc(app);
       expect(screen).toContain("JavaScript");
       expect(screen).toContain("nested");

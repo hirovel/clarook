@@ -122,8 +122,6 @@ export function effectiveSetting(ctx: TuiContext, def: SettingDef): unknown {
     }
     case "toolPrompts":
       return ctx.slots.toolPrompts.style ?? "explain";
-    case "approve":
-      return ctx.approval.mode;
     case "execution":
       return ctx.agent.slots.execution ?? "sequential";
     case "steering":
@@ -172,7 +170,6 @@ export function setupRead(ctx: TuiContext, def: SettingDef, scope: SetupScope): 
 
 const SLOT_SETTINGS = new Set([
   "model",
-  "approve",
   "compaction",
   "compactionTrigger",
   "compactionTiming",
@@ -359,7 +356,6 @@ export async function applySettingNow(
       return;
     }
     case "toolPrompts":
-    case "approve":
     case "compaction":
     case "compactionPrompt":
     case "compactionMaxTokens":
@@ -587,7 +583,6 @@ export type { Preset };
 export function captureSessionSetup(ctx: TuiContext): SessionSetup {
   const values = setupSnapshot(PRESET_SETTINGS, (def) => effectiveSetting(ctx, def));
   values.extensions = [...(ctx.setupBase.extensions ?? [])];
-  values.approval = structuredClone(ctx.approval.cfg);
   if (ctx.setupBase.systemPromptFile) values.systemPromptFile = ctx.setupBase.systemPromptFile;
   if (ctx.setupBase.appendSystemPromptFile)
     values.appendSystemPromptFile = ctx.setupBase.appendSystemPromptFile;

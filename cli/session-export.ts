@@ -20,7 +20,11 @@ import {
   selectExtensions,
   themeSources,
 } from "./packages.js";
-import { projectExtensionsTrusted } from "./project-trust.js";
+import {
+  type ProjectTrustChoice,
+  projectReviewDecision,
+  untrustedProjectNotice,
+} from "./project-trust.js";
 import { sessionDirectoryError } from "./session-directory.js";
 import {
   applyTheme,
@@ -60,8 +64,9 @@ export function headlessTheme(
   name: string | undefined,
   packages: readonly PackageDeclaration[] | undefined,
   cwd: string,
+  choice?: ProjectTrustChoice,
 ): ThemeColors {
-  return resolveTheme(name ?? "eagle", themeSources(packages, undefined, cwd), {
+  return resolveTheme(name ?? "eagle", themeSources(packages, undefined, cwd, choice), {
     appearance: "dark",
   });
 }
@@ -147,7 +152,7 @@ export async function exportSessionFile(
   const cwd =
     recorded !== undefined && sessionDirectoryError(recorded) === undefined ? recorded : undefined;
   const args = applyPreset(parseCommonArgs([]), config, cwd ?? process.cwd());
-  const theme = headlessTheme(args.theme, config.packages, cwd ?? process.cwd());
+  const theme = headlessTheme(args.theme, config.packages, cwd ?? process.cwd(), args);
   let views: ExportViews | undefined;
   const finish = async () => {
     await writeSessionHtml(events, outputFile, views, theme);
@@ -166,11 +171,10 @@ export async function exportSessionFile(
       entryCwd: cwd,
     });
     const review = scan.review();
-    const trusted = !review || projectExtensionsTrusted(review);
-    if (review && !trusted && review.paths.length + review.packages.length > 0)
-      notices.push(
-        `Project extensions are not trusted: ${cwd}. Exported without their views; approve the project in the Clarook TUI to include them.`,
-      );
+    const decision = review && projectReviewDecision(review, args);
+    const trusted = !review || decision === "trust";
+    if (review && decision === "ask" && review.paths.length + review.packages.length > 0)
+      notices.push(`${untrustedProjectNotice(cwd)} Exported without their views.`);
     const packaged = resolvePackages(
       config.packages,
       undefined,

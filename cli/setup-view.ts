@@ -222,7 +222,7 @@ export class SetupView implements Component {
           `keep ${value("preservation")}`,
         ].join(" · ");
       case "execution":
-        return `${value("approve")} · ${value("execution")}`;
+        return `${value("execution")} · project ${value("projectTrust")}`;
       case "display":
         return `${value("statusStyle")} · ${value("statusWidgets")}`;
       case "recording":

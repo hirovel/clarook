@@ -7,13 +7,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- `projectTrust` (`ask`, `always` or `never`; `--project-trust`) decides whether a folder's `.clarook` extensions, packages, `SYSTEM.md`, `APPEND_SYSTEM.md`, `settings.json` and themes load when you have not trusted it before. `--trust` and `--no-trust` decide for one run and override both the remembered trust and the setting; nothing is saved. A project's own `settings.json` cannot set `projectTrust`.
 - `afterEdit` (`--after-edit COMMAND`) runs a command of yours after each successful `write` or `edit`, such as a type check or a linter; `{file}` is the changed file. A passing run leaves the tool result unchanged. A failing run keeps the change and appends the start of the command's output to the tool result, so the model can fix it on the next step.
-- Read-only bash commands run without asking under `--approve policy` and `--approve readonly`: pipelines of `cat`, `head`, `tail`, `wc`, `grep`, `rg`, `ls`, `pwd`, `echo`, `stat`, `nl`, `cut`, `tr`, `sort`, `which`, `find` and `sed -n <range>p`, joined by `|`, `&&`, `||` or `;`, with arguments inside the working directory. Options that write, run programs or follow links (`sort -o`, `find -exec`, `rg --pre`, `grep -R`) ask, and so do `git` outside trusted projects, `awk`, redirections, substitutions and unquoted globs, except `*` and `?` in `--include=`, `--exclude=`, `--exclude-dir=` and `--glob=` values. Deny rules still come first. In readonly mode other bash commands are still denied. A program found through a relative or empty `PATH` entry, or inside the working directory such as `<project>/node_modules/.bin`, asks, and `rg` asks while `RIPGREP_CONFIG_PATH` is set.
-- In a trusted project (a session directory you chose **Trust and remember** for when loading its `.clarook` extensions, packages, `SYSTEM.md`, settings or themes), read-only `git` runs without asking under `--approve policy` and `--approve readonly`: `status`, `diff`, `log`, `show`, `grep`, `blame`, `ls-files`, `rev-parse` and listing `branch`, each with a fixed list of options, alone or in a pipeline such as `git diff -- a.ts | head -50`. Options before the subcommand (`-c`, `-C`, `--git-dir`, `-p`), `--output`, `--ext-diff`, `--textconv`, `--no-index`, `-O`, `--show-signature`, `%G` formats, unquoted wildcards, paths outside the working directory, a repository in a parent directory and `GIT_DIR` still ask. In untrusted projects `git` asks as before, because repository configuration can make even `git status` run programs.
 - The status bar shows the estimated session cost (`cost ≈$0.012`) when the model has a price and every request reported usage; the `cost` reading is on by default under `statusWidgets`. Leaving the interface prints one line with requests, input and output tokens and the estimate. `showCostEstimate` now only adds the details to `/inspect usage` and JSON summaries.
-- The status bar shows the approval mode (`approve policy`); the `approval` reading is on by default under `statusWidgets`.
-- Under `--approve policy` or `--approve readonly`, the interface asks **Trust this folder?** the first time it starts in the root of a git repository, even when the project has no `.clarook` files. **Trust and remember** is the same remembered trust as the project review, so read-only `git` then runs without asking. **Not now** continues without trust and is asked again on the next start. The default mode, one-shot runs and RPC runs never ask.
-- Read-only commands may start with `cd .` or `cd <the working directory>`: `cd /path/to/project && grep -rn x src | head` now runs without asking under `--approve policy` and `--approve readonly`. A `cd` to any other directory still asks.
 
 ### Security
 
@@ -21,31 +17,27 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - When a provider endpoint answers with an error that echoes the request headers, the API key in that text is replaced with `[redacted credential]` before it reaches error messages, `--json` output, the session file, the request recording or an exported page.
 - The `remember` tool no longer writes through a project `AGENTS.md` that links outside the project.
 - The project `.mcp.json` review shows `env` and `headers` values as written, so references to your environment variables are visible before approval, and shows control characters escaped.
-- The approval dialog writes characters that reorder or hide text (bidirectional controls, zero-width space) as `\uXXXX`, so the command shown is the command that runs.
 - Clarook no longer starts `git` when a session begins. It used to run `git status` in every repository, and a repository's own configuration (`core.fsmonitor`) can make that run a program before you have typed anything. The branch in the environment note is now read from `.git/HEAD`, and the note no longer says whether the working tree is clean.
-- A remembered bash command prefix (session or project) no longer approves a command whose arguments resolve outside the working directory, following symbolic links: with `cat *` remembered, `cat /etc/passwd`, `cat link-to-home/.ssh/id_rsa`, `cat link/../secret` and `cat -- -name-of-a-link` ask again. Commands with braces, a leading `~` or backslashes also ask.
-- A remembered bash command prefix (session or project) no longer approves commands that use `$` expansion, parentheses, or options that write files or run programs (`--output`, `--exec`, `--ext-diff`, `--pre`, `git -c`). In 0.2.0 a command such as `ls ${x:=\$\(cmd\)} ${x@P}` matched a remembered `ls *` rule and ran the hidden command.
-- A remembered bash command prefix (session or project) checks unquoted `*` and `?` the way read-only commands do: the wildcard must be in the last part of a path whose folder is inside the working directory and holds no symbolic link and no name starting with `-`. Before, a remembered `cat *` approved `cat src/*` and read a file outside the project through a link in `src`. An unquoted `[` asks, and a remembered `git` prefix never covers an unquoted wildcard.
 - `grep` and `glob` pass paths after `--`, so a file named `--pre=sh` can no longer make ripgrep run a program.
-- The outside-the-working-directory check follows symbolic links, including links to files that do not exist yet. Read-only and policy modes no longer read through a repository link that points outside the project.
-- The approval prompt no longer offers a prefix for shells, interpreters, wrappers and commands whose arguments run or write anything (`find`, `sed`, `env`, `sudo`, `xargs`, `npx`, `make` and others), or for subcommands such as `npm exec`, `docker run`, `gh api`, `git config` and `git push`. `npm run` remembers the script name (`npm run build *`). A saved project prefix that is no longer offered is ignored and listed in `/set approve`.
 - Template and command discovery does not follow directory links, skips file links that point outside their directory, and skips files over 256 KiB.
 
 ### Changed
 
-- Read-only commands look up each program through `PATH` the way bash does, and only the first match counts: it must come through an absolute entry and lie outside the working directory. A relative entry such as `./node_modules/.bin` (added by `pnpm exec`) no longer turns read-only commands off when it holds no program of that name. A missing program asks. On Windows every `PATH` entry must still be absolute and outside the working directory.
+- One-shot, JSON and RPC runs in a folder whose project resources are not trusted skip them and print one line to stderr naming the folder and how to allow it (`--trust`, `projectTrust: "always"`, or opening the interface there once). They used to stop with "Project extensions are not trusted". `clarook packages update` and session export follow the same decision.
 - The bash tool description says that each call already starts in the working directory and that `read` takes a line range. Later runs show the `cd <working directory> &&` prefix is a per-session habit of the model (all commands in one run, none in five others), so the effect of this wording is not established.
 - The command palette opens with Ctrl+P. Ctrl+K deletes to the end of the line in the main input as well. Configs that bind `app.palette` keep their key.
 - The read tool description suggests reading a whole file, or one large range, instead of many small slices.
+
+### Removed
+
+- Clarook no longer approves tool calls. The `approve` setting and `--approve all|ask|policy|readonly`, the approval rules (`approval`, `projectApproval`, `subagents.approval`), `/set approve`, the approval dialog and the `approval` status reading are gone. Every tool call runs with your account's permissions; confine Clarook by where you run it (a container, a virtual machine or a dedicated user, with scoped credentials). To gate calls, an extension can supply `slots.approve`; the tools manual page has an example that asks before matching `bash` commands. The old flag and config keys stop startup with a message saying what replaced them.
 
 ### Fixed
 
 - MCP OAuth: when two calls were rejected at the same time, the later rejection could trigger a second token refresh after the first had finished. A call whose rejected token is no longer the current one now retries with the current token.
 - The inspector no longer labels a normally finished OpenAI-protocol stream as `capture interrupted`. A stream that ends with `[DONE]` is recorded as complete; one that is cut off before it is still recorded as interrupted.
-- Starting the interface with `--approve readonly`, `ask` or `all` keeps the approval rules from the config: `deny` rules and the outside-the-working-directory setting apply in read-only mode, and switching to `policy` later uses the configured rules instead of the built-in defaults.
 - A local package given through a symbolic link (including macOS temporary directories) is stored and removed as the same package as its real path; `packages add -l` no longer writes a `./../../…` path that only works on one machine.
 - A failing extension command names the command, the extension file and the error type: `/deploy (/path/ext.mjs): RangeError: …`.
-- The approval dialog shows a bash command once when the call has no other arguments. The JSON arguments still appear when there are other arguments, when the command is longer than the summary line, or when it contains control characters.
 - Confirmation dialogs for destructive actions (file restore, session delete, quit while working, extension `confirm`) stop at the first and last option; Down on Cancel no longer wraps to the destructive option.
 - `/resources` lists user-level instruction files (`~/.claude/CLAUDE.md`, `~/.clarook/AGENTS.md`) under `User instructions` instead of `Project instructions`.
 - **Undo last restore** no longer overwrites changes Clarook made after the restore; such files are marked `changed since the restore` and skipped unless you choose to overwrite. An undo that overwrote them can itself be undone.
@@ -59,8 +51,6 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - Restoring files is refused while background sub-agents run. Turning `fileHistory` off in `/settings` stays in effect after `/session directory` or a reload.
 - A Claude Code command, prompt template or skill with the same name as an extension command is hidden by it and reported in `/resources`; startup no longer fails.
 - **Other provider…** downloads the catalogue again when the cache was written by an older version, and its empty message says whether the offline setting, a failed download or an already-complete config is the reason.
-- In read-only mode `/set approve allow|deny|outside` keeps read-only mode and says so.
-- A call refused by a rule or by read-only mode is reported to the model as "Call denied by …" instead of "The user denied this call".
 - Output piped or redirected to a file no longer carries color codes.
 - An `@image` reference that cannot be attached reports the real reason.
 

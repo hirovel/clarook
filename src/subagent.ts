@@ -6,19 +6,11 @@ import { basename, dirname, join } from "node:path";
 import { type Static, type TSchema, Type } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import { Agent, type AgentOptions, type QueueMode } from "./agent.js";
-import { outsideCwd, ruleMatches } from "./approval.js";
 import { type AgentEvent, now } from "./events.js";
 import { history } from "./history.js";
 import { jsonSnapshot } from "./json-snapshot.js";
 import { EventLog } from "./log.js";
-import {
-  type ApprovePolicy,
-  allowAll,
-  HOOK_CANCELLED,
-  maxSteps,
-  type TurnDeps,
-  waitForHook,
-} from "./loop.js";
+import { HOOK_CANCELLED, maxSteps, type TurnDeps, waitForHook } from "./loop.js";
 import { composeContext, editState } from "./messages.js";
 import {
   assertNativeSource,
@@ -147,35 +139,6 @@ export const DEFAULT_TYPES: SubagentTypeRegistry = {
       "the same system prompt, tools and model as this session. Use when no specialised type fits.",
   },
 };
-
-// ---------- 审批:子的工具调用怎么过审 ----------
-
-/**
- * inherit(缺省)= 沿用父此刻的审批实现,弹窗标明是哪个子在问;
- * allow = 子不问;规则对象 = 在父的基础上再收紧:命中 deny 直接拒,其余交给父的审批。
- */
-export type SubagentApproval = "inherit" | "allow" | { deny: string[]; outsideCwd?: "deny" };
-
-export function childApprove(
-  policy: SubagentApproval | undefined,
-  parent: ApprovePolicy | undefined,
-  cwd: string,
-): ApprovePolicy {
-  if (policy === "allow") return allowAll;
-  const base = parent ?? allowAll;
-  if (policy === undefined || policy === "inherit") return base;
-  return async (call, origin, signal) => {
-    for (const r of policy.deny) {
-      if (ruleMatches(r, call, cwd, true)) {
-        return { allowed: false, reason: `sub-agent policy: deny rule ${r}` };
-      }
-    }
-    if (policy.outsideCwd === "deny" && outsideCwd(call, cwd)) {
-      return { allowed: false, reason: "sub-agent policy: path outside the working directory" };
-    }
-    return base(call, origin, signal);
-  };
-}
 
 // ---------- 运行方式槽:子怎么跑 ----------
 
@@ -356,12 +319,9 @@ export type TaskToolOptions = {
   level?: number;
   /**
    * 父的策略槽。给函数则每次派活时取,会话中切换审批或执行策略对之后派出的子同样生效。
-   * 子沿用父的执行、插话、终止(除非类型或 maxSteps 另给)与组装槽;审批按 approval 决定。
+   * 子沿用父的执行、插话、审批、终止(除非类型或 maxSteps 另给)与组装槽。
    */
   slots?: TurnDeps["slots"] | (() => TurnDeps["slots"] | undefined);
-  approval?: SubagentApproval;
-  /** 收紧规则里的路径按此目录解析;缺省进程工作目录。 */
-  cwd?: string;
   /** 子每次运行的步数上限缺省;类型可覆盖,再沿用父的数值限制。不是累计预算。 */
   maxSteps?: number;
   /** 子 agent 一开跑就通知:界面订阅子日志,实时显示。 */
@@ -796,7 +756,6 @@ export class TaskSessions {
     const runner = opts.runner ?? inProcessRunner;
     const depth = opts.depth ?? 1;
     const level = opts.level ?? 1;
-    const cwd = opts.cwd ?? process.cwd();
 
     const list = (names: string[], reg: Record<string, { description: string }>, def: string) =>
       names
@@ -1016,7 +975,6 @@ export class TaskSessions {
               );
             const slots: NonNullable<TurnDeps["slots"]> = {
               ...inherited,
-              approve: childApprove(opts.approval, inherited.approve, cwd),
               ...(limit !== null && { termination: maxSteps(limit) }),
               // 首轮无数值限制时,续聊不能从新父模型重新继承一个步数限制。
               ...(identity &&

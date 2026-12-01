@@ -1,8 +1,8 @@
 // 项目目录的许可:项目能带来的代码、提示词、设置与主题都在同一次审核里批准,按目录的真实路径记住。
 // 许可是持久的,所以启动最早的阶段(选主题、解析设置)就能查到。
+// 没记住的目录按本次运行的选择决定:命令行 --trust / --no-trust,再看 projectTrust 设置。
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { isBashPrefixRule } from "../src/approval.js";
 import { loadConfig, type Preset, updateConfig } from "../src/config.js";
 import { errorMessage as message } from "../src/providers/errors.js";
 import type { ExtensionCandidate } from "./extension-discovery.js";
@@ -23,11 +23,40 @@ export type ProjectExtensionReview = {
   files: string[];
 };
 
+/** 本次运行对项目资源的选择。trust 来自 --trust / --no-trust,不保存;projectTrust 来自用户配置、预设或命令行。 */
+export type ProjectTrustChoice = {
+  trust?: boolean | undefined;
+  projectTrust?: "ask" | "always" | "never" | undefined;
+};
+
+/**
+ * 项目资源载入与否:命令行的一次性决定 → 记住的许可 → projectTrust 设置。
+ * ask 交给调用方:界面里弹审核,无界面时跳过并说明。
+ */
+export function projectTrustDecision(
+  cwd: string,
+  choice: ProjectTrustChoice = {},
+): "trust" | "skip" | "ask" {
+  if (choice.trust !== undefined) return choice.trust ? "trust" : "skip";
+  if (loadConfig().config.projectExtensionTrust?.[projectTrustKey(cwd)] === true) return "trust";
+  if (choice.projectTrust === "always") return "trust";
+  if (choice.projectTrust === "never") return "skip";
+  return "ask";
+}
+
+/** 无界面运行(once、JSON、RPC、导出)遇到 ask 时打到 stderr 的那一行。 */
+export function untrustedProjectNotice(cwd: string): string {
+  return `Project resources skipped: ${cwd} is not trusted. Run with --trust, set projectTrust to "always", or open the Clarook interface there once to review it.`;
+}
+
 export const PROJECT_SETTINGS_FILE = "settings.json";
-/** 已受信项目的设置层:与配置 defaults 同形。未受信或没有文件时是 undefined;写坏了报错,不当作空。 */
-export function projectSettings(cwd: string): Preset | undefined {
+/**
+ * 已受信项目的设置层:与配置 defaults 同形。未受信或没有文件时是 undefined;写坏了报错,不当作空。
+ * projectTrust 不从这里读:项目不能宣布自己受信。
+ */
+export function projectSettings(cwd: string, choice?: ProjectTrustChoice): Preset | undefined {
   const file = join(cwd, ".clarook", PROJECT_SETTINGS_FILE);
-  if (!existsSync(file) || !projectDirectoryTrusted(cwd)) return undefined;
+  if (!existsSync(file) || !projectDirectoryTrusted(cwd, choice)) return undefined;
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(file, "utf8"));
@@ -48,21 +77,9 @@ export function projectFiles(cwd: string): string[] {
     .filter((path) => existsSync(path));
 }
 
-/** 目录是否已被记住;不看目录里有什么。 */
-export function projectDirectoryTrusted(cwd: string): boolean {
-  return loadConfig().config.projectExtensionTrust?.[projectTrustKey(cwd)] === true;
-}
-
-/**
- * 审批用的目录许可:受信项目里只读 git 免询问(git 会执行仓库配置里的程序,只在已允许项目运行代码的目录里可接受)。
- * 目录已不在、配置读不了按未受信处理,git 照常询问。
- */
-export function approvalTrusted(cwd: string): boolean {
-  try {
-    return projectDirectoryTrusted(cwd);
-  } catch {
-    return false;
-  }
+/** 本次运行是否载入这个目录的项目资源;不看目录里有什么。没给选择时只看记住的许可。 */
+export function projectDirectoryTrusted(cwd: string, choice?: ProjectTrustChoice): boolean {
+  return projectTrustDecision(cwd, choice) === "trust";
 }
 
 export function projectExtensionReview(
@@ -70,20 +87,21 @@ export function projectExtensionReview(
   candidates: readonly ExtensionCandidate[],
   packages: readonly string[] = [],
   files: readonly string[] = [],
-  /** 仓库根目录:没有项目文件也给出一份空清单的审核,许可只关系到 git。 */
-  repository = false,
 ): ProjectExtensionReview | undefined {
   const paths = candidates
     .filter((candidate) => candidate.source === "project")
     .map(({ path }) => path);
-  if (!repository && paths.length === 0 && packages.length === 0 && files.length === 0)
-    return undefined;
+  if (paths.length === 0 && packages.length === 0 && files.length === 0) return undefined;
   return { cwd, root: projectTrustKey(cwd), paths, packages: [...packages], files: [...files] };
 }
 
-export function projectExtensionsTrusted(review: ProjectExtensionReview): boolean {
+/** 审核清单的决定:先确认目录没换,再按 projectTrustDecision。不给选择时只看记住的许可。 */
+export function projectReviewDecision(
+  review: ProjectExtensionReview,
+  choice?: ProjectTrustChoice,
+): "trust" | "skip" | "ask" {
   assertReviewRoot(review);
-  return loadConfig().config.projectExtensionTrust?.[review.root] === true;
+  return projectTrustDecision(review.cwd, choice);
 }
 
 function assertReviewRoot(review: ProjectExtensionReview): void {
@@ -91,43 +109,6 @@ function assertReviewRoot(review: ProjectExtensionReview): void {
     throw new Error(
       "Project directory changed during review; inspect it again before loading extensions.",
     );
-}
-
-/**
- * 本项目保存的审批前缀规则。每次要问人之前现读:另一会话刚存的、/session directory 换的目录都照实生效。
- * 读不到(目录已删、配置中途写坏)按没有规则处理,结果是照常问人;启动时的配置校验已对坏值报错。
- */
-export function projectApprovalRules(cwd: string): string[] {
-  return savedProjectRules(cwd).filter(isBashPrefixRule);
-}
-
-/** 本项目保存过、但审批提示已不再提供的前缀(旧版本存的 bash:find * 之类):不参与放行,只供列出与删除。 */
-export function ignoredProjectApprovalRules(cwd: string): string[] {
-  return savedProjectRules(cwd).filter((rule) => !isBashPrefixRule(rule));
-}
-
-function savedProjectRules(cwd: string): string[] {
-  try {
-    return loadConfig().config.projectApproval?.[projectTrustKey(cwd)]?.allowPrefix ?? [];
-  } catch {
-    return [];
-  }
-}
-
-/** 加一条或删一条本项目规则;写不了就抛错,调用方保留会话内的效果并说明。 */
-export function changeProjectApproval(cwd: string, rule: string, action: "add" | "remove"): void {
-  const key = projectTrustKey(cwd);
-  updateConfig((current) => {
-    const rules = current.projectApproval?.[key]?.allowPrefix ?? [];
-    const next =
-      action === "add"
-        ? [...rules.filter((r) => r !== rule), rule]
-        : rules.filter((r) => r !== rule);
-    const { [key]: _old, ...others } = current.projectApproval ?? {};
-    const projectApproval = next.length > 0 ? { ...others, [key]: { allowPrefix: next } } : others;
-    const { projectApproval: _drop, ...rest } = current;
-    return Object.keys(projectApproval).length > 0 ? { ...rest, projectApproval } : rest;
-  });
 }
 
 /** 许可针对明确根的未来代码,不替代MCP按配置版本的审核。 */

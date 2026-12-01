@@ -95,7 +95,6 @@ const config = {
     extensions: mode === "cancel" ? [broken, extension] : [extension],
     extensionDiscovery: "off",
     saveInputs: true,
-    approve: "all",
     subagent: true,
     subagents: { maxSteps: 2, depth: 1 },
   },

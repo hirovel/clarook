@@ -89,15 +89,13 @@ async function fakeModel(): Promise<{
       const body = JSON.parse(raw) as { messages: { role: string; content: string }[] };
       const user = [...body.messages].reverse().find((m) => m.role === "user")?.content ?? "";
       const results = body.messages.filter((m) => m.role === "tool");
-      // 审批探针:先要一次读和一次改(前缀探针要一条命令),拿到结果后把工具结果原样说出来。
+      // 审批探针:先要一次读和一次改,拿到结果后把工具结果原样说出来。
       const probe = String(user).includes("APPROVAL PROBE")
         ? [
             ["read", { path: "AGENTS.md" }],
             ["edit", { path: "AGENTS.md", edits: [{ oldText: "UNIQUE", newText: "EDITED" }] }],
           ]
-        : String(user).includes("PREFIX PROBE")
-          ? [["bash", { command: "echo saved prefix ran" }]]
-          : undefined;
+        : undefined;
       if (probe && results.length === 0) {
         const calls = probe.map(([name, args], index) => ({
           index,
@@ -840,9 +838,10 @@ describe("真实入口(子进程)", () => {
         ["--resume", session, "--auto-mode", "verified", "finish task"],
         { cwd: entry, env },
       );
+      // 无界面时未受信的项目资源跳过并说明怎么放行;项目扩展的 flag 因此不认得。
       expect(denied.code).toBe(2);
-      expect(denied.stderr).toContain("Project extensions are not trusted:");
-      expect(denied.stderr).toContain(root);
+      expect(denied.stderr).toContain(`Project resources skipped: ${root} is not trusted.`);
+      expect(denied.stderr).toContain("--trust");
       expect(existsSync(marker)).toBe(false);
       expect(existsSync(wrongMarker)).toBe(false);
       expect(model.calls).toBe(0);
@@ -1427,32 +1426,28 @@ globalThis.fetch = (input, init) => {
     });
     expect(JSON.parse(invoked.stdout)).toMatchObject({ text: "收到:Say hello to 世界" });
 
-    // 只读审批:一次性模式里读照常执行,改被直接拒绝并告诉模型原因,文件不变。
-    const readonly = await run(RUN, ["APPROVAL PROBE", "--json", "--approve", "readonly"], {
-      cwd: project,
-      env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
-    });
-    expect(readonly.code, readonly.stderr).toBe(0);
-    const probe = (JSON.parse(readonly.stdout) as { text: string }).text;
-    expect(probe).toContain("UNIQUE CLI PROJECT INSTRUCTION");
-    expect(probe).toContain("read-only mode: edit is not available");
-    expect(readFileSync(join(project, "AGENTS.md"), "utf8")).toBe("UNIQUE CLI PROJECT INSTRUCTION");
-    // 一次性 policy 模式没人可问:审批提示里存下的本项目前缀规则照样放行。
+    // 内核不审批;扩展给的 approve 槽逐个裁决:读放行,改被拒,理由回喂模型,文件不变。
+    const gate = join(tmp, "gate.mjs");
     writeFileSync(
-      cfg,
-      JSON.stringify({
-        ...JSON.parse(readFileSync(cfg, "utf8")),
-        projectApproval: { [projectTrustKey(project)]: { allowPrefix: ["bash:echo *"] } },
-      }),
+      gate,
+      `export default () => ({ slots: { approve: (call) => call.name === "edit" ? { allowed: false, reason: "edits need review" } : true } });`,
     );
-    const prefixed = await run(RUN, ["PREFIX PROBE", "--json", "--approve", "policy"], {
+    const gated = await run(RUN, ["APPROVAL PROBE", "--json", "--extension", gate], {
       cwd: project,
       env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
     });
-    expect(prefixed.code, prefixed.stderr).toBe(0);
-    const prefixText = (JSON.parse(prefixed.stdout) as { text: string }).text;
-    expect(prefixText).toContain("saved prefix ran");
-    expect(prefixText).not.toContain("denied");
+    expect(gated.code, gated.stderr).toBe(0);
+    const probe = (JSON.parse(gated.stdout) as { text: string }).text;
+    expect(probe).toContain("UNIQUE CLI PROJECT INSTRUCTION");
+    expect(probe).toContain("The user denied this call: edits need review");
+    expect(readFileSync(join(project, "AGENTS.md"), "utf8")).toBe("UNIQUE CLI PROJECT INSTRUCTION");
+    const ungated = await run(RUN, ["APPROVAL PROBE", "--json"], {
+      cwd: project,
+      env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
+    });
+    expect(ungated.code, ungated.stderr).toBe(0);
+    expect(readFileSync(join(project, "AGENTS.md"), "utf8")).toBe("EDITED CLI PROJECT INSTRUCTION");
+    writeFileSync(join(project, "AGENTS.md"), "UNIQUE CLI PROJECT INSTRUCTION");
 
     const firstInput = join(tmp, "first-input.mjs");
     const secondInput = join(tmp, "second-input.mjs");

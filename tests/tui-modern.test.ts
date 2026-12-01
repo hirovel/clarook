@@ -357,7 +357,6 @@ describe("通知、标题、剪贴板、链接", () => {
       cwd: a,
       log: live,
       tools: [createReadTool({ cwd: a })],
-      approve: "ask",
       provider: scripted([
         {
           text: "",
@@ -369,12 +368,8 @@ describe("通知、标题、剪贴板、链接", () => {
     });
     const running = current.app.submit("Read the file.");
     try {
-      await vi.waitFor(() => expect(current.app.approvalLines().length).toBeGreaterThan(0));
-      const link = osc8("live.txt", fileUrl("live.txt", a));
-      expect(current.app.lines(100).join("\n")).toContain(link);
-      expect(current.app.approvalLines().join("\n")).toContain(link);
-      current.app.approvalInput("\r");
       await running;
+      expect(current.app.lines(100).join("\n")).toContain(osc8("live.txt", fileUrl("live.txt", a)));
       expect(live.events.find((event) => event.type === "tool/result")).toMatchObject({
         content: [{ type: "text", text: "1\tSESSION_ROOT" }],
         isError: false,

@@ -1,12 +1,5 @@
 import { resolve } from "node:path";
 import {
-  APPROVE_MODES,
-  type ApprovalConfig,
-  type ApproveMode,
-  DEFAULT_APPROVAL,
-  isApproveMode,
-} from "../src/approval.js";
-import {
   keepCheckpointRatio,
   keepCheckpointTokens,
   keepRatio,
@@ -127,8 +120,10 @@ export type CommonArgs = {
   subagentCompletion?: "continue" | "notify";
   json: boolean;
   help: boolean;
-  /** 审批槽:all(缺省)= 不问;policy = 按规则裁决,ask 的才问人;ask = 每个调用都问;readonly = 只读工具与只读命令放行,其余拒绝。 */
-  approve: ApproveMode;
+  /** 本次运行对项目资源的决定(--trust / --no-trust):盖过记住的许可与 projectTrust,不保存。 */
+  trust?: boolean;
+  /** 项目资源未受信时的缺省做法;只来自命令行之外的用户配置与预设,项目 settings.json 不能设。 */
+  projectTrust?: Preset["projectTrust"];
   /** 工具描述风格槽:命令行 > 预设 > 配置 > guided。 */
   toolPrompts?: ToolPromptStyle;
   /** 插话槽:step 缺省;turn = 留言等到模型停止调用工具。 */
@@ -150,8 +145,6 @@ export type CommonArgs = {
   compactionAcceptance?: NonNullable<Preset["compactionAcceptance"]>;
   compactionAppendCallPaths?: boolean;
   compactionLogPointer?: boolean;
-  /** 预设里的审批规则;没有就用配置的,再没有就用内置缺省。 */
-  approval?: ApprovalConfig;
   /** 预设名:从配置 presets 取缺省参数;显式给的参数优先。 */
   preset?: string;
   /** 跨会话记忆:缺省关。 */
@@ -187,7 +180,6 @@ export type CommonArgs = {
   rest: string[];
   /** 这几项有内置缺省值,记下是否显式给过,预设才知道能不能覆盖。 */
   compactionExplicit?: boolean;
-  approveExplicit?: boolean;
   subagentExplicit?: boolean;
   maxStepsExplicit?: boolean;
   foldExplicit?: boolean;
@@ -257,20 +249,6 @@ export function parsePreservation(
   };
 }
 
-/** 审批槽的启动形态:all / ask / readonly 原样;policy = 预设规则 → 配置规则 → 内置缺省。 */
-export function resolveApproval(
-  args: CommonArgs,
-  config: KernelConfig,
-): "all" | "ask" | "readonly" | ApprovalConfig {
-  if (args.approve !== "policy") return args.approve;
-  return approvalRules(args, config);
-}
-
-/** 规则来源:预设规则 → 配置规则 → 内置缺省。policy 按它裁决,readonly 沿用其中的 deny 与 outsideCwd。 */
-export function approvalRules(args: CommonArgs, config: KernelConfig): ApprovalConfig {
-  return args.approval ?? config.approval ?? DEFAULT_APPROVAL;
-}
-
 /** 工具描述风格的启动形态:风格按优先级取,逐工具覆盖只来自配置。 */
 export function resolveToolPrompts(args: CommonArgs, config: KernelConfig): ToolPromptsConfig {
   return {
@@ -309,7 +287,6 @@ export function parseCommonArgs(
     continue: false,
     json: false,
     help: false,
-    approve: "all",
     extensions: [],
     tryPackages: [],
     events: false,
@@ -516,14 +493,22 @@ export function parseCommonArgs(
       case "--json":
         out.json = true;
         break;
-      case "--approve": {
-        const v = takeValue(i++, a);
-        if (!isApproveMode(v))
-          throw new Error(`--approve accepts ${APPROVE_MODES.join(", ")}, got "${v}"`);
-        out.approve = v;
-        out.approveExplicit = true;
+      case "--approve":
+        throw new Error(
+          "Clarook no longer approves tool calls (see 'Safety' in manual/tools.md). Remove --approve.",
+        );
+      case "--trust":
+        out.trust = true;
         break;
-      }
+      case "--no-trust":
+        out.trust = false;
+        break;
+      case "--project-trust":
+        out.projectTrust = parseRegisteredSetting(
+          "projectTrust",
+          takeValue(i++, a),
+        ) as Preset["projectTrust"];
+        break;
       case "--lifecycle-error-policy": {
         const v = takeValue(i++, a);
         if (v !== "stop" && v !== "continue")
@@ -719,7 +704,8 @@ Options
     )}|./strategy.mjs   default ${DEFAULT_COMPACTION_SETTINGS.compaction}; summary uses separate history and active-turn checkpoints
   --resume <file or unique filename prefix> | --continue   resume and append to the same file
   --system-prompt <file> | --append-system-prompt <file>
-  --approve all|policy|ask|readonly  all (default) = never ask; policy = allow/deny rules from config, ask when no rule matches; ask = every call; readonly = read-only tools and read-only bash commands run, every other call is denied
+  --trust | --no-trust           load or skip this folder's .clarook extensions, packages, prompts, settings and themes for this run; nothing is saved
+  --project-trust ask|always|never   untrusted project resources: ask in the UI and skip without one (default), always load, never load
   --lifecycle-error-policy continue|stop  explicit session check failures (default continue); veto always stops
   --input-error-policy stop|continue  extension input failures (default stop); cancellation always stops
   --tool-prompts brief|explain|rules   tool description level (default explain); edit single descriptions with /set toolprompts edit <tool>
@@ -769,7 +755,7 @@ Options
   --screen alt|main              alt (default): fixed header and status, own scrolling, mouse, search; main keeps the terminal scrollback
   --external-editor COMMAND     edit the current draft with Ctrl+G (uses VISUAL or EDITOR by default)
   --after-edit COMMAND           run after each write or edit; {file} is the changed file; a failing exit code appends the output to the tool result
-  --notify unfocused|always|off  desktop notification when a turn ends or approval is needed (default: only while the terminal is unfocused)
+  --notify unfocused|always|off  desktop notification when a turn ends (default: only while the terminal is unfocused)
   --check-updates | --no-check-updates  check for a newer release at TUI startup (default: on); never installs automatically
   --offline                      no automatic network activity: no release check, no model catalog refresh
   --json                         one-shot mode: print a structured result
@@ -831,10 +817,6 @@ export function applyPreset(
     if (open("compaction", args.compactionExplicit) && layer.compaction) {
       out.compaction = layer.compaction;
       settled.add("compaction");
-    }
-    if (open("approve", args.approveExplicit) && layer.approve) {
-      out.approve = layer.approve;
-      settled.add("approve");
     }
     if (open("subagent", args.subagentExplicit) && layer.subagent !== undefined) {
       out.subagent = layer.subagent;
@@ -899,7 +881,6 @@ export function applyPreset(
     if (out.inputErrorPolicy === undefined && layer.inputErrorPolicy !== undefined)
       out.inputErrorPolicy = layer.inputErrorPolicy;
     if (out.toolPrompts === undefined && layer.toolPrompts) out.toolPrompts = layer.toolPrompts;
-    if (out.approval === undefined && layer.approval) out.approval = layer.approval;
     if (out.systemPromptFile === undefined && layer.systemPromptFile)
       out.systemPromptFile = layer.systemPromptFile;
     if (out.appendSystemPromptFile === undefined && layer.appendSystemPromptFile)
@@ -1021,8 +1002,21 @@ export function applyPreset(
       );
     }
   };
+  // projectTrust 只取 命令行 > 预设 > defaults,不进 applyLayer:项目自己的 settings.json 不能宣布自己受信。
+  const projectTrust =
+    args.projectTrust ?? preset?.projectTrust ?? config.defaults?.projectTrust ?? undefined;
+  if (projectTrust !== undefined)
+    out.projectTrust = parseRegisteredSetting(
+      "projectTrust",
+      projectTrust,
+    ) as Preset["projectTrust"];
   // 已受信项目的设置层排在预设之后、用户 defaults 之前:项目值盖过个人缺省,命令行和预设仍然优先。
-  const project = projectSettings(cwd);
+  const project = projectSettings(cwd, out);
+  for (const key of ["approve", "approval"])
+    if (project && key in project)
+      throw new Error(
+        `Remove ${key} from ${cwd}/.clarook/settings.json. Clarook no longer approves tool calls (see 'Safety' in manual/tools.md).`,
+      );
   if (preset) applyLayer(preset, `preset ${args.preset}`);
   if (project) applyLayer(project, "project .clarook/settings.json");
   if (config.defaults) applyLayer(config.defaults, "config defaults");

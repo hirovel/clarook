@@ -8,11 +8,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { applyPreset, parseCommonArgs, resolveApproval } from "../cli/args.js";
+import { applyPreset, parseCommonArgs } from "../cli/args.js";
 import { createBashTool } from "../cli/tools/bash.js";
 import { createGrepTool, globTool } from "../cli/tools/search.js";
 import { keepTail } from "../cli/tools/truncate.js";
-import { DEFAULT_APPROVAL } from "../src/approval.js";
 import {
   CONFIG_TEMPLATE,
   createProvider,
@@ -88,14 +87,12 @@ describe("配置文件", () => {
     });
     bad(model({ cacheTtlSeconds: 300 }), /cacheTtlSeconds was replaced by promptCache/);
     bad(model({ promptCache: { long: 0 } }), /promptCache takes positive seconds/);
-    // 按项目保存的放行只收命令前缀形态的规则;手写的宽规则归 approval.allow。
-    const saved = (projectApproval: unknown) => ({ default: "m", providers: {}, projectApproval });
-    bad(saved({ "/repo": ["bash:git status *"] }), /projectApproval maps a project directory/);
-    bad(saved({ "/repo": { allowPrefix: ["read"] } }), /"read" is not a command prefix rule/);
-    // 旧版本存下、现在不再提供的前缀(bash:find *)不让启动失败;运行时忽略,/set approve 注明。
-    const kept = ["bash:git status *", "bash:find *"];
-    writeFileSync(path, JSON.stringify(saved({ "/repo": { allowPrefix: kept } })));
-    expect(loadConfig(path).config.projectApproval?.["/repo"]?.allowPrefix).toEqual(kept);
+    // 删掉的审批配置启动即报错,说出键名与原因。
+    bad(
+      { default: "m", providers: {}, projectApproval: {} },
+      /Remove projectApproval .*no longer approves tool calls/,
+    );
+    bad({ default: "m", providers: {}, defaults: { approve: "ask" } }, /Remove defaults\.approve /);
   });
 
   it("setApiKey 写进凭据文件并去空白,配置不动,未知供应商报错列出选项;setDefaultModel 写回配置", () => {
@@ -435,8 +432,7 @@ describe("参数解析的每个开关", () => {
       "turn",
       "--preservation",
       "ratio 0.2",
-      "--approve",
-      "ask",
+      "--trust",
       "--tool-prompts",
       "brief",
       "--preset",
@@ -466,8 +462,7 @@ describe("参数解析的每个开关", () => {
       foldExplicit: true,
       steering: "turn",
       preservation: "ratio 0.2",
-      approve: "ask",
-      approveExplicit: true,
+      trust: true,
       toolPrompts: "brief",
       preset: "fast",
       memory: true,
@@ -492,18 +487,18 @@ describe("参数解析的每个开关", () => {
     expect(() => parseCommonArgs(["--execution", "fast"])).toThrow(
       /accepts sequential or parallel/,
     );
-    expect(() => parseCommonArgs(["--approve", "maybe"])).toThrow(
-      /accepts all, ask, policy, readonly/,
+    expect(parseCommonArgs(["--trust", "--no-trust"]).trust).toBe(false);
+    expect(() => parseCommonArgs(["--approve", "all"])).toThrow(
+      "Clarook no longer approves tool calls (see 'Safety' in manual/tools.md). Remove --approve.",
     );
     expect(() => parseCommonArgs(["--preservation", "ratio 9"])).toThrow(/between 0 and 1/);
     expect(() => parseCommonArgs(["--preservation", "tokens 0"])).toThrow(/must be positive/);
   });
 
-  it("applyPreset:未知预设、非法 effort 报错;预设的文件、扩展、maxSteps、审批规则、prompt.sections 都套上;resolveApproval 三级回落", () => {
+  it("applyPreset:未知预设、非法 effort 报错;预设的文件、扩展、maxSteps、projectTrust、prompt.sections 都套上", () => {
     const config: KernelConfig = {
       ...base,
       prompt: { sections: ["role", "env"] },
-      approval: { default: "ask", allow: ["read"] },
       presets: {
         p: {
           effort: "high",
@@ -511,7 +506,7 @@ describe("参数解析的每个开关", () => {
           appendSystemPromptFile: "add.md",
           extensions: ["x.mjs"],
           maxSteps: 3,
-          approval: { default: "allow" },
+          projectTrust: "always",
           subagent: true,
         },
         bad: { effort: "ultra" },
@@ -530,16 +525,29 @@ describe("参数解析的每个开关", () => {
       appendSystemPromptFile: "add.md",
       extensions: ["x.mjs"],
       maxSteps: 3,
-      approval: { default: "allow" },
+      projectTrust: "always",
       subagent: true,
       promptSections: ["role", "env"],
     });
-    expect(resolveApproval(parseCommonArgs(["--approve", "ask"]), config)).toBe("ask");
-    expect(resolveApproval({ ...out, approve: "policy" }, config)).toEqual({ default: "allow" });
-    expect(resolveApproval(parseCommonArgs(["--approve", "policy"]), config)).toEqual({
-      default: "ask",
-      allow: ["read"],
-    });
-    expect(resolveApproval(parseCommonArgs(["--approve", "policy"]), base)).toBe(DEFAULT_APPROVAL);
+  });
+
+  it("项目的 settings.json 不能宣布自己受信:projectTrust 只取命令行、预设与 defaults", () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-trust-"));
+    mkdirSync(join(tmp, ".clarook"));
+    writeFileSync(
+      join(tmp, ".clarook", "settings.json"),
+      JSON.stringify({ projectTrust: "always", maxSteps: 4 }),
+    );
+    // 没记住、没有选择:项目层不读,里面的 projectTrust 也就无从生效。
+    expect(applyPreset(parseCommonArgs([]), base, tmp)).not.toHaveProperty("maxSteps");
+    // 本次 --trust 读进项目层,但项目层的 projectTrust 仍然不进参数。
+    const trusted = applyPreset(parseCommonArgs(["--trust"]), base, tmp);
+    expect(trusted.maxSteps).toBe(4);
+    expect(trusted.projectTrust).toBeUndefined();
+    const always = { ...base, defaults: { projectTrust: "always" as const } };
+    expect(applyPreset(parseCommonArgs([]), always, tmp).maxSteps).toBe(4);
+    expect(applyPreset(parseCommonArgs(["--no-trust"]), always, tmp)).not.toHaveProperty(
+      "maxSteps",
+    );
   });
 });

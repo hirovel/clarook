@@ -183,7 +183,6 @@ export class RuntimeStatus implements Component {
     else if (this.outcome === "failed") label = "Request failed";
     else if (this.outcome === "local-failed") label = "Shell failed";
     else if (this.outcome === "interrupted") label = agent.running ? "Interrupting" : "Interrupted";
-    else if (ctx.approval.prompt && !ctx.approval.origin) label = "Waiting for approval";
     else if (ctx.work.preparing && !agent.running)
       label = ctx.work.preparingResources
         ? "Loading extension resources"
@@ -202,11 +201,7 @@ export class RuntimeStatus implements Component {
               ? "Receiving thinking"
               : this.phase;
     }
-    const urgent = Boolean(
-      this.outcome === "failed" ||
-        this.outcome === "local-failed" ||
-        (ctx.approval.prompt && !ctx.approval.origin),
-    );
+    const urgent = this.outcome === "failed" || this.outcome === "local-failed";
     if (busy && !urgent && this.working.message !== undefined) label = this.working.message;
     const frames = this.working.indicator?.frames;
     const mark =
@@ -233,7 +228,6 @@ export class RuntimeStatus implements Component {
       ? runs.filter((run) => isActiveTask(run)).length
       : ctx.children.views.filter((v) => v.running).length;
     const background = runs?.filter((run) => run.background && isActiveTask(run)) ?? [];
-    const approvalCount = background.filter((run) => ctx.approval.origin === run.id).length;
     const reports =
       runs?.filter(
         (run) => run.background && !isActiveTask(run) && run.status !== "unknown" && !run.reported,
@@ -310,7 +304,6 @@ export class RuntimeStatus implements Component {
         : `effort ${agent.effort ?? "provider default"}`,
       ...(cache && { cache }),
       ...(compaction && { compaction }),
-      approval: `approve ${ctx.approval.mode}`,
       ...(total.requests && {
         tokens: `session ↑${fmtTok(total.inputTokens)} ↓${fmtTok(total.outputTokens)}`,
       }),
@@ -348,12 +341,9 @@ export class RuntimeStatus implements Component {
         : []),
       ...(background.length || reports
         ? wrapTextWithAnsi(
-            (approvalCount ? c.danger : c.muted)(
+            c.muted(
               `Background: ${[
-                ...(background.length - approvalCount
-                  ? [`${background.length - approvalCount} active`]
-                  : []),
-                ...(approvalCount ? [`${approvalCount} waiting for approval`] : []),
+                ...(background.length ? [`${background.length} active`] : []),
                 ...(reports ? [`${reports} reports pending`] : []),
                 "/tasks to view or stop",
               ].join(" · ")}`,

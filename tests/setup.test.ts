@@ -44,7 +44,7 @@ import { defaultPreset, getSetting, PRESET_SETTINGS, setSetting } from "../src/s
 import { mergeSetup, SETUP_GUIDE, SETUP_SECTIONS, setupSnapshot } from "../src/setup.js";
 import { TaskSessions } from "../src/subagent.js";
 import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
-import { contentText, textResult } from "../src/tool-result.js";
+import { contentText } from "../src/tool-result.js";
 import { testImage } from "./helpers/image.js";
 import { testDirectory } from "./helpers/setup.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
@@ -70,7 +70,6 @@ function fixture() {
       foldSteps: 9,
       maxSteps: 7,
       systemPromptFile: "instructions.md",
-      approval: { allow: [] },
     },
     presets: { small: { planReminder: 4, prompt: { sections: ["role"] } } },
   };
@@ -286,7 +285,6 @@ describe("setup data and persistence", () => {
       prompt: { sections: [] },
       subagent: true,
       subagents: { maxSteps: 5, depth: 2 },
-      approve: "all",
     };
     boot.config.mcp = {
       servers: {
@@ -590,6 +588,23 @@ describe("setup data and persistence", () => {
         [projectTrustKey(dir)]: true,
       });
 
+      // --no-trust 盖过记住的许可:不问,也不载入项目扩展、包、系统提示词与设置层。
+      await host.close();
+      host = undefined;
+      const loaded = readFileSync(marker, "utf8");
+      terminal = new VirtualTerminal(80, 24);
+      host = await start(["--no-trust"]);
+      expect(readFileSync(marker, "utf8")).toBe(loaded);
+      expect(savedSystem(host.file())).toBe("User system.");
+      expect(host.app().setup().values.maxSteps).toBe(7);
+      // --trust 管整次运行:换到没记住的目录也直接载入,不问,不写进配置。
+      await host.close();
+      host = undefined;
+      terminal = new VirtualTerminal(80, 24);
+      host = await start(["--trust"]);
+      await host.switchSession({ kind: "directory", directory: other, source: "current" });
+      expect(existsSync(otherMarker)).toBe(true);
+
       const mcpCommand = join(dir, "never-start-mcp.mjs");
       writeFileSync(
         mcpCommand,
@@ -619,28 +634,6 @@ describe("setup data and persistence", () => {
       await preparingMcp;
       expect(existsSync(mcpMarker)).toBe(false);
 
-      // 仓库根目录、没有项目文件:all 模式不问;policy 模式只问目录本身,Esc 等同 Not now,不落盘,本次运行不再问。
-      const plain = join(dir, "plain");
-      mkdirSync(join(plain, ".git"), { recursive: true });
-      writeFileSync(join(plain, ".git", "HEAD"), "ref: refs/heads/main\n");
-      await host.switchSession({ kind: "directory", directory: plain, source: "current" });
-      await host.close();
-      host = undefined;
-      vi.spyOn(process, "cwd").mockReturnValue(plain);
-      terminal = new VirtualTerminal(80, 24);
-      starting = start(["--approve", "policy"]);
-      void starting.catch(() => {});
-      await vi.waitFor(async () =>
-        expect((await terminal.screen()).join("\n")).toContain("Folder trust"),
-      );
-      terminal.feed("\x1b");
-      await vi.waitFor(async () =>
-        expect((await terminal.screen()).join("\n")).toContain("Trust this folder?"),
-      );
-      terminal.feed("\x1b");
-      host = await starting;
-      starting = undefined;
-      await host.switchSession({ kind: "directory", directory: plain, source: "current" });
       expect(JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).projectExtensionTrust).toEqual({
         [projectTrustKey(dir)]: true,
       });
@@ -806,7 +799,6 @@ describe("setup data and persistence", () => {
         subagent: true,
         maxSteps: 4,
         subagents: { maxSteps: 2, depth: 2 },
-        approve: "all",
         extensions: [extension],
       },
       mcp: {
@@ -1220,7 +1212,6 @@ describe("setup data and persistence", () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-exit-"));
     try {
       for (const mode of [
-        "approval",
         "wait",
         "force",
         "cleanup",
@@ -1255,8 +1246,6 @@ describe("setup data and persistence", () => {
           sessionsDir: dir,
           defaults: {
             prompt: { sections: [] },
-
-            approve: mode === "approval" ? "ask" : "all",
             extensions: [extension],
           },
         };
@@ -1306,40 +1295,6 @@ describe("setup data and persistence", () => {
         });
         const running = host.app().submit("Do the work.");
         try {
-          if (mode === "approval") {
-            await vi.waitFor(() => expect(host.app().approvalLines().length).toBeGreaterThan(0));
-            host.app().setDraft("Keep this draft.");
-            host.app().agent.enqueue("Keep this pending message.");
-            term.feed("3");
-            term.feed("\r");
-            term.feed("Keep this reason until I decide.");
-            term.feed("\x03");
-            term.feed("\r"); // 默认继续,不把退出确认的 Enter 当成审批提交。
-            expect(host.app().approvalLines().join("\n")).toContain("Keep this reason");
-            expect(control.started).toBe(false);
-            expect(exits).toBe(0);
-            term.feed("\x03");
-            term.feed("\x1b[B");
-            term.feed("\r");
-            await vi.waitFor(() => expect(exits).toBe(1));
-            await running;
-            expect(control.started).toBe(false);
-            expect(host.app().approvalLines()).toEqual([]);
-            const events = EventLog.load(host.file()).events;
-            expect(events.filter((e) => e.type === "tool/result")).toMatchObject([
-              {
-                content: textResult("Interrupted by the user; not executed.").content,
-                isError: true,
-              },
-            ]);
-            expect(events.some((e) => e.type === "tool/unresolved")).toBe(false);
-            const inputs = new SessionInputs(host.file(), true).read(events);
-            expect(inputs?.draft.text).toBe("Keep this draft.");
-            expect(inputs?.pending).toMatchObject([
-              { text: "Keep this pending message.", paused: true },
-            ]);
-            continue;
-          }
           await vi.waitFor(() => expect(control.started).toBe(true));
           host.app().agent.enqueue("Keep this pending message.");
           host.app().setDraft("Keep this draft.");
@@ -1470,7 +1425,6 @@ describe("setup data and persistence", () => {
             mode === "wait" || mode === "fatal-save" || mode === "record-save" ? 0 : 1,
           );
         } finally {
-          host.app().approvalInput("\x1b");
           control.finishTool();
           control.finishCleanup();
           await running;
@@ -2187,7 +2141,6 @@ describe("setup data and persistence", () => {
     expect(config.defaults?.planReminder).toBe(0);
     expect(config.defaults?.maxSteps).toBeUndefined();
     expect(config.defaults?.systemPromptFile).toBe("instructions.md");
-    expect(config.defaults?.approval).toEqual({ allow: [] });
     expect(boot.resolve(parseCommonArgs([])).foldLines).toBe(11);
     expect(boot.resolve(parseCommonArgs(["--preset", "small"])).planReminder).toBe(4);
     expect(() => boot.settings.savePreset?.("../bad", {})).toThrow("letters");

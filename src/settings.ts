@@ -98,8 +98,7 @@ export const SETTING_GROUPS: readonly {
   {
     id: "execution",
     title: "Execution & control",
-    description: "Whether tool calls ask you first, how they run, and when you can steer.",
-    action: { label: "Edit approval rules", command: "/set approve" },
+    description: "How tool calls run, when you can steer, and what a project may load.",
   },
   {
     id: "instructions",
@@ -722,21 +721,6 @@ export const SETTINGS: readonly SettingDef[] = [
   // ---------- execution ----------
   {
     target: "preset",
-    key: "approve",
-    group: "execution",
-    type: "enum",
-    values: [
-      { label: "all", note: "never ask" },
-      { label: "ask", note: "ask before every tool call" },
-      { label: "policy", note: "rules decide" },
-      { label: "readonly", note: "read-only tools and commands run; every other call is denied" },
-    ],
-    note: "approval at start · /set changes this session",
-    builtin: "all",
-    scope: "now",
-  },
-  {
-    target: "preset",
     key: "execution",
     group: "execution",
     type: "enum",
@@ -870,7 +854,21 @@ export const SETTINGS: readonly SettingDef[] = [
     builtin: "short",
     scope: "next start",
   },
-  // 扩展来源与参数:写扩展或排查扩展时才需要,排在审批与执行方式之后。
+  // 项目许可、扩展来源与参数:排在执行方式之后。
+  {
+    target: "preset",
+    key: "projectTrust",
+    group: "execution",
+    type: "enum",
+    values: [
+      { label: "ask", note: "ask in the interface; skip without one" },
+      { label: "always", note: "load project resources without asking" },
+      { label: "never", note: "skip project resources without asking" },
+    ],
+    note: "project extensions, packages, prompts, settings and themes when the folder is not remembered",
+    builtin: "ask",
+    scope: "next start",
+  },
   {
     target: "preset",
     key: "extensionDiscovery",
@@ -1094,7 +1092,7 @@ export const SETTINGS: readonly SettingDef[] = [
       { label: "always" },
       { label: "off" },
     ],
-    note: "desktop notification when a turn ends or approval waits",
+    note: "desktop notification when a turn ends",
     builtin: "unfocused",
     scope: "now",
   },

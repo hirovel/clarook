@@ -10,7 +10,6 @@ import {
   styleTokens,
 } from "../cli/tool-prompts.js";
 import { createTuiApp } from "../cli/tui-app.js";
-import { decide } from "../src/approval.js";
 import { EventLog } from "../src/log.js";
 import type { Provider } from "../src/provider.js";
 import { textResult } from "../src/tool-result.js";
@@ -143,21 +142,5 @@ describe("/toolprompts", () => {
     await app.command("/inspect tools");
     expect(text()).toContain("level brief");
     app.stop();
-  });
-});
-
-describe("命名空间工具的审批规则", () => {
-  it("prefix__group__name 对上 prefix:group:pattern 与裸 prefix;别的命名空间对不上", () => {
-    const call = { id: "c", name: "mcp__github__get_issue", args: {} };
-    const cfg = {
-      default: "ask" as const,
-      allow: ["mcp:github:get_*"],
-      deny: ["mcp:github:delete_*"],
-    };
-    expect(decide(call, cfg, "C:/w").verdict).toBe("allow");
-    expect(decide({ ...call, name: "mcp__github__delete_repo" }, cfg, "C:/w").verdict).toBe("deny");
-    expect(decide({ ...call, name: "mcp__other__get_x" }, cfg, "C:/w").verdict).toBe("ask");
-    expect(decide(call, { default: "ask", allow: ["mcp"] }, "C:/w").verdict).toBe("allow");
-    expect(decide({ ...call, name: "ext__github__get_issue" }, cfg, "C:/w").verdict).toBe("ask");
   });
 });

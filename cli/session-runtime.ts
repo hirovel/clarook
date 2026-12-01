@@ -1,7 +1,5 @@
 // 会话与子任务共用资源装配;只共享连接,不共享工具闭包和日志包装。
 
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { Agent, AgentOptions } from "../src/agent.js";
 import { createCodemode } from "../src/codemode.js";
@@ -77,9 +75,9 @@ import {
 } from "./packages.js";
 import {
   type ProjectExtensionReview,
-  projectExtensionReview,
-  projectExtensionsTrusted,
+  projectReviewDecision,
   trustProjectExtensions,
+  untrustedProjectNotice,
 } from "./project-trust.js";
 import {
   automaticSkills,
@@ -169,25 +167,20 @@ export async function prepareSessionRuntime(options: {
   });
   const { extensions, projectPackages, projectPackagesError } = scan;
   const extensionReview = scan.review();
-  // 仓库根目录没有项目文件时也问一次,但只在 policy 与 readonly 下:许可在那里决定只读 git 能否不经询问运行。
-  // all 模式不裁决命令、ask 模式每条都问,许可在这两种模式下不改变任何事,不为它打断启动。
-  const review =
-    extensionReview ??
-    (options.confirmProjectExtensions &&
-    (args.approve === "policy" || args.approve === "readonly") &&
-    existsSync(join(cwd, ".git"))
-      ? projectExtensionReview(cwd, [], [], [], true)
-      : undefined);
+  // 先看本次运行的选择与记住的许可;ask 才问人,没有界面时跳过并在 stderr 说一句怎么放行。
   let useProjectExtensions = true;
-  if (review && !projectExtensionsTrusted(review)) {
-    if (!options.confirmProjectExtensions)
-      throw new Error(
-        `Project extensions are not trusted: ${cwd}. Open Clarook TUI to review and approve them; no automatic project extension or project package was imported.`,
-      );
-    const decision = await options.confirmProjectExtensions(review);
-    if (decision === undefined) return undefined;
-    useProjectExtensions = decision === "trust";
-    if (useProjectExtensions) trustProjectExtensions(review);
+  const decision = extensionReview && projectReviewDecision(extensionReview, args);
+  if (decision === "skip") useProjectExtensions = false;
+  else if (extensionReview && decision === "ask") {
+    if (!options.confirmProjectExtensions) {
+      useProjectExtensions = false;
+      process.stderr.write(`${untrustedProjectNotice(cwd)}\n`);
+    } else {
+      const answer = await options.confirmProjectExtensions(extensionReview);
+      if (answer === undefined) return undefined;
+      useProjectExtensions = answer === "trust";
+      if (useProjectExtensions) trustProjectExtensions(extensionReview);
+    }
   }
   // 已安装的包来自用户声明或已受信项目的声明;它的扩展入口排在其余候选之后,同一文件不重复导入。
   const declaredPackages = resolvePackages(
@@ -1100,7 +1093,6 @@ export async function prepareSessionRuntime(options: {
             options.current?.()?.agent?.steeringMode ?? args.steeringMode ?? "one-at-a-time",
           followUpMode: () =>
             options.current?.()?.agent?.followUpMode ?? args.followUpMode ?? "one-at-a-time",
-          cwd,
           model: () => current().model,
           tools: (childLog) => {
             // 初始化前固定名称与描述;执行闭包由 assemble 重新创建。

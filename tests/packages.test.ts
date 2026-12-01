@@ -269,7 +269,7 @@ describe("packages", () => {
     expect(await once("/release v1")).toContain("Release v1 now. Diff: !`git diff`");
     rmSync(join(work, ".claude"), { recursive: true });
 
-    // 项目声明:写进 .clarook/packages.json,本地路径存相对写法;未受信时无界面运行拒绝,不加载。
+    // 项目声明:写进 .clarook/packages.json,本地路径存相对写法;未受信时无界面运行跳过并说明,--trust 只放行这一次。
     const shared = join(work, "shared-pack");
     write(join(shared, "prompts", "team.md"), "Team rule: $ARGUMENTS\n");
     write(join(shared, "prompts", "extra.md"), "Extra: $ARGUMENTS\n");
@@ -277,10 +277,14 @@ describe("packages", () => {
     const projectFile = join(work, ".clarook", "packages.json");
     expect(JSON.parse(readFileSync(projectFile, "utf8"))).toEqual(["./shared-pack"]);
     expect((await cli("packages", "list")).out).toContain(`./shared-pack (project)`);
-    const refused = await cli("once", "/team x", "--json");
-    expect(refused.code).not.toBe(0);
-    expect(refused.out).toContain("Project extensions are not trusted");
-    expect((await cli("packages", "update")).out).toContain("Project packages skipped");
+    const skipped = await cli("once", "/team x", "--json");
+    expect(skipped.code, skipped.out).toBe(0);
+    expect(skipped.out).toContain("Project resources skipped:");
+    expect(bodies.at(-1)).not.toContain("Team rule");
+    expect((await cli("once", "/team x", "--json", "--trust")).code).toBe(0);
+    expect(bodies.at(-1)).toContain("Team rule: x");
+    expect(JSON.parse(readFileSync(config, "utf8")).projectExtensionTrust).toBeUndefined();
+    expect((await cli("packages", "update")).out).toContain("Project resources skipped:");
     // 约定的系统提示词文件:项目的那份同属目录审核,未受信时不读;用户目录的那份照常生效。
     write(join(work, ".clarook", "SYSTEM.md"), "PROJECT-SYSTEM\n");
     write(join(home, "SYSTEM.md"), "USER-SYSTEM\n");

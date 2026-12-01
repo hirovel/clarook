@@ -1,6 +1,5 @@
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { ApproveDecision } from "./approval.js";
 import {
   type CompactionInput,
   type CompactionPayload,
@@ -93,7 +92,13 @@ export type ApproveOrigin = Readonly<{
   parent?: Readonly<{ name: string; callEvent: number; callId: string }>;
 }>;
 
-/** 审批策略:询问校验后的实际执行参数;拒绝以错误结果回喂。异步交互使用当前轮信号取消等待。 */
+/** 审批槽的返回:true / false,或带理由的对象;理由原样进工具结果。 */
+export type ApproveDecision = boolean | { allowed: boolean; reason?: string };
+
+/**
+ * 审批槽:内核不自带审批,缺省全部放行;扩展或 SDK 宿主给了这个槽才逐个调用裁决。
+ * 拿到的是校验后的实际执行参数;拒绝以错误结果回喂。异步交互使用当前轮信号取消等待。
+ */
 export type ApprovePolicy = (
   call: ToolCall,
   origin?: ApproveOrigin,

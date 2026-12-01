@@ -4,7 +4,7 @@
 
 Skills 分类集中展示发现目录、调用模式、自动范围和加载方式。`/inspect skills` 与技能详情显示准备正文的字符数，以及描述和正文各自的 token 粗估。这些数字不含调用包装、参数和引用文件；当前实际输入在 Ctrl+E 查看。
 
-技能的发现位置：用户级 `~/.clarook/skills`、`~/.agents/skills`、`~/.claude/skills`，项目根下的 `.agents/skills` 与 `.claude/skills`。缺省情况下，系统提示词里每个技能占一行（名字、说明、路径），任务匹配时模型自己去读该技能的 `SKILL.md`；你也可以用 `/名称 你的要求` 手动调用。把 `prompt.skills.mode` 设为 `manual` 则请求里不带技能目录。技能模式、来源目录、自动范围与加载方式保存给以后准备的会话，当前正文和工具保持不变。新会话或明确的当前/默认组合重建可使用保存的设置，历史恢复沿用已记录组合。初始指令与运行技能共享一次发现结果；重启后可重新发现外部资源，但不会改写保存的指令。工具统一遵循会话审批规则，技能元数据不授予权限。MCP 工具与 JavaScript/TypeScript 扩展可以添加能力或替换策略。
+技能的发现位置：用户级 `~/.clarook/skills`、`~/.agents/skills`、`~/.claude/skills`，项目根下的 `.agents/skills` 与 `.claude/skills`。缺省情况下，系统提示词里每个技能占一行（名字、说明、路径），任务匹配时模型自己去读该技能的 `SKILL.md`；你也可以用 `/名称 你的要求` 手动调用。把 `prompt.skills.mode` 设为 `manual` 则请求里不带技能目录。技能模式、来源目录、自动范围与加载方式保存给以后准备的会话，当前正文和工具保持不变。新会话或明确的当前/默认组合重建可使用保存的设置，历史恢复沿用已记录组合。初始指令与运行技能共享一次发现结果；重启后可重新发现外部资源，但不会改写保存的指令。技能元数据不授予权限。MCP 工具与 JavaScript/TypeScript 扩展可以添加能力或替换策略。
 
 ## 模板与资源
 
@@ -24,6 +24,6 @@ Clarook 也读你的 Claude Code 文件。`~/.claude/CLAUDE.md` 排在 `~/.claro
 
 ## 用文件替换或追加系统提示词
 
-把内容存为 `~/.clarook/SYSTEM.md` 可以替换内置的系统提示词，存为 `~/.clarook/APPEND_SYSTEM.md` 则追加在后面。项目可以带自己的 `.clarook/SYSTEM.md` 和 `.clarook/APPEND_SYSTEM.md`。项目里的文件只在你于 TUI 里信任这个项目目录之后使用，和项目扩展、项目包是同一次审核。受信项目的文件取代你的同名文件，两者不合并。`--system-prompt` 和 `--append-system-prompt`，或配置里对应的默认值，优先于这两处。使用 `--extension-discovery user` 或 `off` 时，未受信项目的文件直接跳过，不询问。 受信项目的文件盖过 `~/.clarook` 下的同名文件时，`/resources` 会列出生效的和被跳过的文件。
+把内容存为 `~/.clarook/SYSTEM.md` 可以替换内置的系统提示词，存为 `~/.clarook/APPEND_SYSTEM.md` 则追加在后面。项目可以带自己的 `.clarook/SYSTEM.md` 和 `.clarook/APPEND_SYSTEM.md`。项目里的文件只在这个项目目录受信时使用，和项目扩展、项目包是同一个决定（见[项目信任](tools.md#项目信任)）。受信项目的文件取代你的同名文件，两者不合并。`--system-prompt` 和 `--append-system-prompt`，或配置里对应的默认值，优先于这两处。使用 `--extension-discovery user` 或 `off` 时，未受信项目的文件直接跳过，不询问。 受信项目的文件盖过 `~/.clarook` 下的同名文件时，`/resources` 会列出生效的和被跳过的文件。
 
 项目还可以带 `.clarook/settings.json`（一个和配置里 `defaults` 同形的对象）和 `.clarook/themes/` 目录，两者同属这一次目录审核。目录受信后，项目的设置盖过你的 `defaults`；预设和命令行参数仍然优先。项目主题可以按名字选用，同名时你自己的主题优先。值来自这个文件时，`/settings` 屏把来源写成 `project settings`。项目层只对启动 Clarook 时所在的目录生效。

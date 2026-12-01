@@ -24,7 +24,7 @@
 
 下列命令会改变运行中的会话。改动记入会话日志，不改写已保存的默认配置。
 
-`clarook rpc --resume FILE` 与 `clarook once --resume FILE` 沿用该会话记录的模型、思考级别和队列模式。命令行给出的值，或命令行指定的预设里的值优先；实际恢复了哪些项会写到标准错误。审批设置和扩展清单不从日志恢复。
+`clarook rpc --resume FILE` 与 `clarook once --resume FILE` 沿用该会话记录的模型、思考级别和队列模式。命令行给出的值，或命令行指定的预设里的值优先；实际恢复了哪些项会写到标准错误。扩展清单不从日志恢复。
 
 | 命令 | 字段 | 说明 |
 |---|---|---|
@@ -61,4 +61,4 @@
 {"type":"extension_ui_response","id":"…","value":"second"}
 ```
 
-`confirm` 用 `confirmed: true` 或 `false` 答复，任何对话都可用 `cancelled: true` 取消。带 `timeout` 的对话到时、signal 中止或连接关闭都按取消结算，迟到的答复被忽略。`notify`、`setStatus`、`setWidget`（仅字符串行）、`setTitle`、`set_editor_text` 只发送不等待。`custom` 返回 `undefined`，终端专属方法不做任何事。`--approve ask` 的工具审批在 RPC 下仍被拒绝。
+`confirm` 用 `confirmed: true` 或 `false` 答复，任何对话都可用 `cancelled: true` 取消。带 `timeout` 的对话到时、signal 中止或连接关闭都按取消结算，迟到的答复被忽略。`notify`、`setStatus`、`setWidget`（仅字符串行）、`setTitle`、`set_editor_text` 只发送不等待。`custom` 返回 `undefined`，终端专属方法不做任何事。

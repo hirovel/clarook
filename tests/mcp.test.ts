@@ -44,7 +44,6 @@ import { discover, loginMcp, McpAuthStore, mcpBearer, parseChallenge } from "../
 import { projectMcpReview, projectMcpTrusted, trustProjectMcp } from "../cli/mcp/trust.js";
 import { copySession } from "../cli/sessions.js";
 import { Agent } from "../src/agent.js";
-import { decide, subjectOf } from "../src/approval.js";
 import { renderToolOutputType } from "../src/codemode-declarations.js";
 import type { KernelConfig } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
@@ -2076,10 +2075,6 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       }
       expect(name).toHaveLength(64);
       expect(contentText((await find(remoteTools, name).execute({}, ctx)).content)).toBe(rawRemote);
-      expect(decide({ id: "long", name, args: {} }, { allow: [name] }, "/tmp").verdict).toBe(
-        "allow",
-      );
-      expect(decide({ id: "long", name, args: {} }, { deny: [name] }, "/tmp").verdict).toBe("deny");
     } finally {
       await remote.close();
     }
@@ -2093,13 +2088,7 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
     expect(wideResources.every((name) => name.length <= 64)).toBe(true);
     const segments = wideResources.map((name) => name.split("__")[1]);
     expect(new Set(segments).size).toBe(1);
-    expect(wideResources.map((name) => subjectOf({ id: "name", name, args: {} }))).toEqual(
-      resourceOperations.map((operation) => `${segments[0]}:${operation}`),
-    );
-    for (const server of ["a__b_", "__"])
-      expect(subjectOf({ id: "name", name: resourceToolName(server, "read"), args: {} })).toMatch(
-        /^[^:]+:read$/,
-      );
+    expect(wideResources.map((name) => name.split("__").at(-1))).toEqual([...resourceOperations]);
     const exposureRules = {
       exposure: "hidden" as const,
       toolExposure: {
@@ -2396,30 +2385,6 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
     }
     expect(bridgedName("my server", "get/issue")).toMatch(
       /^mcp__my_server__get_issue_[0-9a-f]{12}$/,
-    );
-  });
-
-  it("审批:mcp:<server>:<tool> 规则,mcp 通配整类;缺省问", () => {
-    const call = (name: string) => ({ id: "c", name, args: {} });
-    const cfg = { default: "ask" as const, allow: ["mcp:github:get_*"], deny: ["mcp:*:delete_*"] };
-    expect(decide(call("mcp__github__get_issue"), cfg, "C:/w").verdict).toBe("allow");
-    expect(decide(call("mcp__github__delete_repo"), cfg, "C:/w").verdict).toBe("deny");
-    const resource = call("mcp_resource__github__read");
-    expect(
-      decide(resource, { default: "ask", allow: ["mcp:github:*"], deny: ["mcp"] }, "C:/w"),
-    ).toEqual({ verdict: "ask", reason: "no rule for mcp_resource__github__read" });
-    expect(
-      decide(resource, { default: "ask", allow: ["mcp_resource:github:read"] }, "C:/w").verdict,
-    ).toBe("allow");
-    expect(
-      decide(resource, { default: "ask", deny: ["mcp_resource:github:read"] }, "C:/w").verdict,
-    ).toBe("deny");
-    expect(decide(call("mcp__github__create_issue"), cfg, "C:/w")).toEqual({
-      verdict: "ask",
-      reason: "no rule for mcp__github__create_issue",
-    });
-    expect(decide(call("mcp__x__y"), { default: "ask", allow: ["mcp"] }, "C:/w").verdict).toBe(
-      "allow",
     );
   });
 

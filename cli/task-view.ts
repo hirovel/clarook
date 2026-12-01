@@ -10,8 +10,7 @@ import { plainDisplayText } from "./tui-format.js";
 import { expandImageSlots, sliceImageLines } from "./ui/image.js";
 import { type Component, truncateToWidth, wrapTextWithAnsi } from "./ui/index.js";
 
-export function taskStatus(ctx: TuiContext, run: TaskRun): string {
-  if (isActiveTask(run) && ctx.approval.origin === run.id) return "Waiting for approval";
+export function taskStatus(run: TaskRun): string {
   return run.status[0]?.toUpperCase() + run.status.slice(1);
 }
 
@@ -99,7 +98,7 @@ export class TasksView implements Component {
     if (this.mode !== "list" && run) {
       const state = reportState(run);
       const metadata = [
-        `${taskStatus(this.ctx, run)} · ${run.background ? "Background" : "Foreground"} · ${elapsed(run)}`,
+        `${taskStatus(run)} · ${run.background ? "Background" : "Foreground"} · ${elapsed(run)}`,
         run.task,
         `Task: ${run.id}`,
         `Run: ${run.run}`,
@@ -160,7 +159,7 @@ export class TasksView implements Component {
     const rows = runs.slice(start, start + page).flatMap((item, offset) => {
       const index = start + offset;
       const selected = index === this.selected;
-      const state = taskStatus(this.ctx, item);
+      const state = taskStatus(item);
       const title = `${item.background ? "BG" : "FG"} ${index + 1} · ${state} · ${elapsed(item)}`;
       const mark =
         item.status === "completed"

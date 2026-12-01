@@ -11,7 +11,6 @@
 
 import { resolve } from "node:path";
 import { Agent, type AgentOptions, type DeliverAs, type QueueMode } from "../src/agent.js";
-import type { ApprovalConfig } from "../src/approval.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
 import { type Price, UsageAccumulator } from "../src/cost.js";
 import { now } from "../src/events.js";
@@ -109,15 +108,7 @@ import {
 } from "./tui-render.js";
 import { applyModelChoice, captureSessionSetup } from "./tui-settings.js";
 import { shellDraft, shellInput, toggleShellScope } from "./tui-shell.js";
-import {
-  type ApprovalPresentation,
-  type ApprovalRequest,
-  approveImpl,
-  type askApproval,
-  initialApproval,
-  initialSlotState,
-  presentApproval,
-} from "./tui-slots.js";
+import { initialSlotState } from "./tui-slots.js";
 import { exitSummary, InputHints, RuntimeStatus } from "./tui-status.js";
 import { clearStepSelection, FOLD_STEPS, selectStep, toggleSelectedStep } from "./tui-steps.js";
 import { TextEditor } from "./tui-text-editor.js";
@@ -155,8 +146,6 @@ export type TuiAppDeps = {
   sessionFilesInUse?: () => readonly string[];
   /** 后台树的唯一所有者;视图只订阅,关闭视图不停止任务。 */
   tasks?: TaskSessions;
-  /** 跨会话审批显示在当前终端,继续使用发起会话的规则。 */
-  requestApproval?: (request: ApprovalRequest) => ReturnType<typeof askApproval>;
   backgroundInOtherSessions?: () => number;
   provider: Provider;
   resolveModel?: ModelResolver;
@@ -220,18 +209,11 @@ export type TuiAppDeps = {
   effortLevels?: EffortLevel[];
   /** 起始模型的价格(配置里给了才有)。 */
   price?: Price;
-  /**
-   * 审批槽的启动形态:all(缺省)不问;ask 每个调用都问;readonly 只读工具放行、其余拒绝;
-   * 规则对象 = policy 模式,按规则裁决,规则说 ask 的才问人。/approve 在会话中切换。
-   */
-  approve?: "all" | "ask" | "readonly" | ApprovalConfig;
-  /** 规则来源(预设 → 配置 → 内置缺省):以 all / ask / readonly 启动时,deny 与 outsideCwd 以及之后切到 policy 都用它。 */
-  approvalRules?: ApprovalConfig;
   /** 跨会话记忆已打开时的两个文件,供 /memory 看与删。 */
   memory?: MemoryFiles;
   /** 启动时的压缩策略名(summary / llm / clear / pipeline / native / 模块路径),/slots 显示用;缺省采用内置默认组合。 */
   compactionName?: string;
-  /** 策略槽实现(执行策略、扩展模块换上的槽等)。approve=ask 时界面的审批实现覆盖这里的 approve。 */
+  /** 策略槽实现(执行策略、扩展模块换上的槽,包括扩展给的 approve)。 */
   slots?: TurnDeps["slots"];
   /** 提示词模板:/名 参数 展开成一条用户消息。 */
   templates?: PromptTemplate[];
@@ -320,7 +302,6 @@ export type TuiApp = {
   input(title: string, note: string, value: string): Promise<string | undefined>;
   reviewSetup(setup: SessionSetup, missing: string[]): Promise<SessionSetup | undefined>;
   showText(title: string, text: string): Promise<void>;
-  presentApproval(request: ApprovalRequest): ApprovalPresentation["completion"];
   tui: TUI;
   agent: Agent;
   work: SessionWork;
@@ -349,10 +330,6 @@ export type TuiApp = {
   refreshTasks(): void;
   /** 当前策略槽实现;task 工具派活时取,子沿用父此刻的审批与执行策略。 */
   slots(): TurnDeps["slots"];
-  /** 正在等待回答的审批提示的渲染行;没有时为空。离线验证用(覆盖层不在 lines() 里)。 */
-  approvalLines(): string[];
-  /** 把按键送给正在等待的审批提示(离线验证用)。 */
-  approvalInput(data: string): void;
   /** 当前对话框(登录、模型选择)的渲染行;没有时为空。 */
   dialogLines(): string[];
   dialogInput(data: string): void;
@@ -386,10 +363,9 @@ export function createTuiApp(
   let unsubscribeLog: (() => void) | undefined;
   let unsubscribeTasks: (() => void) | undefined;
   let detachExtensions: (() => void) | undefined;
-  let approvalPresentation: ApprovalPresentation | undefined;
   let cancelDialog: (() => void) | undefined;
   let exiting = false;
-  // 确认独立覆盖当前视图,取消后保留编辑面板、审批与原焦点。
+  // 确认独立覆盖当前视图,取消后保留编辑面板与原焦点。
   let quitPrompt: { picker: ListPicker; overlay: ReturnType<TUI["showOverlay"]> } | undefined;
 
   // ---------- 组件树 ----------
@@ -536,7 +512,6 @@ export function createTuiApp(
     tui.addChild(bottom);
   }
   // ---------- Agent:事实走订阅,临时生成状态走统一流入口 ----------
-  const approval = initialApproval(deps.approve, deps.approvalRules);
   // 关掉的工具(配置 tools.disable、/tools)不随请求发出;全表仍在 ctx.tools 里,开关随时可翻。
   const disabledTools = new Set(deps.disabledTools ?? []);
   const agent = new Agent({
@@ -734,9 +709,8 @@ export function createTuiApp(
       lastSent: undefined,
     },
     usage: new UsageAccumulator((model) => ctx.priceFor(model)),
-    approval,
     slots: {
-      state: initialSlotState(deps, approval),
+      state: initialSlotState(deps),
       toolPrompts: {
         style: deps.toolPrompts?.style ?? "explain",
         descriptions: { ...deps.toolPrompts?.descriptions },
@@ -916,8 +890,6 @@ export function createTuiApp(
       // 停止的界面不再为这个会话发保活请求。
       agent.stopCacheWarming();
       externalEdit?.abort();
-      approvalPresentation?.detach();
-      approvalPresentation = undefined;
       work.cancelPreparation();
       if (ctx.view.streamTimer) clearTimeout(ctx.view.streamTimer);
       ctx.view.streamTimer = undefined;
@@ -970,7 +942,6 @@ export function createTuiApp(
       !ctx.active() ||
       ctx.dialog.overlay ||
       ctx.inspector.overlay ||
-      approval.overlay ||
       ctx.extensionUI?.hasDialog ||
       runningShortcuts.has(shortcut.key)
     )
@@ -984,9 +955,6 @@ export function createTuiApp(
       .catch((error) => ctx.note(c.danger(`Extension shortcut error: ${errorMessage(error)}`)))
       .finally(() => runningShortcuts.delete(shortcut.key));
   }
-
-  // 审批实现闭包引用 ctx,只能在 ctx 建好后装上;all 模式不装,内核缺省就是放行。
-  if (approval.mode !== "all") agent.setSlot("approve", approveImpl(ctx));
 
   /** 终端标题跟状态:运行中带用时,空闲带模型名。 */
   function updateTitle(): void {
@@ -1002,11 +970,11 @@ export function createTuiApp(
   /** 通知和标题跟随执行状态;固定状态区自己按实际宽度投影。 */
   function updateStatus(): void {
     if (stopped) return;
-    // 运行中的审批可能新开覆盖层;确认仍应位于顶层,防止看到审批却操作了退出。
+    // 运行中的扩展对话可能新开覆盖层;确认仍应位于顶层,防止看到对话却操作了退出。
     if (quitPrompt && !quitPrompt.overlay.isFocused()) quitPrompt.overlay.focus();
     // 兜底记录会话方案:运行中每条事件都会走到这里,只在空闲时比对。改设置的入口自己会立即记录。
     if (!agent.running) ctx.persistSetup();
-    // 回合结束(运行 → 空闲)时通知一次;审批提示在 askApproval 里自己通知。之后的说明行回到根上,不进最后一步。
+    // 回合结束(运行 → 空闲)时通知一次。之后的说明行回到根上,不进最后一步。
     if (wasRunning && !agent.running) {
       ctx.notify("turn finished");
       ctx.transcript = ctx.root;
@@ -1233,12 +1201,11 @@ export function createTuiApp(
 
     tui.addInputListener((data) => {
       const originalData = data;
-      // 终止/保存等宿主按键先处理;扩展不能绕过已有审批与登录焦点。
+      // 终止/保存等宿主按键先处理;扩展不能绕过已有对话与登录焦点。
       if (
         ctx.active() &&
         !ctx.dialog.overlay &&
         !ctx.inspector.overlay &&
-        !approval.overlay &&
         !quitPrompt &&
         !exiting &&
         !pressed(data, "app.quit") &&
@@ -1258,13 +1225,7 @@ export function createTuiApp(
               return { consume: true };
             }
       }
-      if (
-        !exiting &&
-        !quitPrompt &&
-        !ctx.inspector.overlay &&
-        !approval.overlay &&
-        !ctx.dialog.overlay
-      ) {
+      if (!exiting && !quitPrompt && !ctx.inspector.overlay && !ctx.dialog.overlay) {
         if (pressed(data, "app.suspend")) {
           suspend();
           return { consume: true };
@@ -1357,13 +1318,13 @@ export function createTuiApp(
         return { consume: true };
       }
       if (pressed(data, "app.palette")) {
-        if (ctx.inspector.overlay || (approval.overlay && !approval.origin)) return undefined;
+        if (ctx.inspector.overlay) return undefined;
         if (ctx.dialog.overlay) ctx.dialog.close();
         else openPalette(ctx);
         return { consume: true };
       }
       if (pressed(data, "app.inspector")) {
-        if (approval.overlay || ctx.dialog.overlay) return undefined;
+        if (ctx.dialog.overlay) return undefined;
         if (ctx.inspector.overlay) ctx.inspector.close();
         else {
           ctx.inspector.open();
@@ -1375,7 +1336,7 @@ export function createTuiApp(
         return { consume: true };
       }
       if (pressed(data, "app.context")) {
-        if (approval.overlay || ctx.dialog.overlay) return undefined;
+        if (ctx.dialog.overlay) return undefined;
         // Ctrl+E:上下文工作台。账簿光标停在某一步时,落在那一步的消息上;再按一次关。
         if (ctx.inspector.overlay && inspector.currentMode === "composition") {
           ctx.inspector.close();
@@ -1388,7 +1349,7 @@ export function createTuiApp(
         tui.requestRender();
         return { consume: true };
       }
-      if (ctx.inspector.overlay || approval.overlay || ctx.dialog.overlay) return undefined; // 检视器、审批提示或对话框打开时,其余按键归它们
+      if (ctx.inspector.overlay || ctx.dialog.overlay) return undefined; // 检视器或对话框打开时,其余按键归它们
       // 明确作为聊天的前缀文字不经过编辑器的提交前清空,否则 onChange 会重置选择。
       if (
         pressed(data, "tui.input.submit") &&
@@ -1590,10 +1551,6 @@ export function createTuiApp(
             () => tui.requestRender(),
           ),
         ),
-      presentApproval: (request) => {
-        approvalPresentation = presentApproval(ctx, request);
-        return approvalPresentation.completion;
-      },
       submit: (text, opts) =>
         !ctx.active()
           ? Promise.reject(new Error("Session is inactive; new input was not submitted."))
@@ -1644,8 +1601,6 @@ export function createTuiApp(
         ctx.updateStatus();
       },
       slots: () => ctx.agent.slots,
-      approvalLines: () => approval.prompt?.render(deps.terminal.columns) ?? [],
-      approvalInput: (data) => approval.prompt?.handleInput(data),
       note: (text) => ctx.note(text),
       dialogLines: () =>
         (quitPrompt?.picker ?? ctx.dialog.component)?.render(deps.terminal.columns) ?? [],

@@ -1,7 +1,6 @@
 import { resolve } from "node:path";
 import { Writable } from "node:stream";
 import { Agent } from "../src/agent.js";
-import { policyApprove, readOnlyApprove } from "../src/approval.js";
 import { usageTotals } from "../src/cost.js";
 import { type AgentEvent, now } from "../src/events.js";
 import { forkPoint, history } from "../src/history.js";
@@ -15,11 +14,9 @@ import { setupSnapshot } from "../src/setup.js";
 import { TaskSessions } from "../src/subagent.js";
 import { expandFileRefs } from "./attachments.js";
 import {
-  approvalRules,
   bootstrap,
   openSession,
   parseCommonArgs,
-  resolveApproval,
   sessionsDir,
   settingsFromArgs,
   USAGE,
@@ -41,7 +38,6 @@ import {
   replacementCallbacks,
 } from "./extensions.js";
 import { prepareChoice } from "./model-settings.js";
-import { approvalTrusted, projectApprovalRules } from "./project-trust.js";
 import { rpcExtensionUI } from "./rpc-extension-ui.js";
 import { runRpcProtocol } from "./rpc-protocol.js";
 import { sessionCommands } from "./rpc-session.js";
@@ -374,13 +370,10 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       runtime.activate();
       failureCode = 1;
       if (fatalDetail) return false;
-      const approvalCfg = resolveApproval(args, boot.config);
-      const approvalCwd = runtime.cwd;
       const resolvedSettings = settingsFromArgs(args);
       values = setupSnapshot(PRESET_SETTINGS, (def) => getSetting(resolvedSettings, def.key));
       values.model = `${runtime.choice.providerName}/${runtime.choice.model}`;
       values.extensions = [...args.extensions];
-      if (typeof approvalCfg === "object") values.approval = structuredClone(approvalCfg);
       if (args.systemPromptFile) values.systemPromptFile = args.systemPromptFile;
       if (args.appendSystemPromptFile) values.appendSystemPromptFile = args.appendSystemPromptFile;
       recordSetup = () =>
@@ -419,34 +412,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           providerName: () => runtime.choice.providerName,
           handlers: () => runtime.cacheWarmingHandlers ?? [],
         }),
-        slots: {
-          ...runtime.slots,
-          ...(args.approve === "ask" && {
-            approve: () => ({
-              allowed: false,
-              reason: rpc
-                ? "RPC mode has no interactive approval handler"
-                : "one-shot mode with --approve ask; no one to ask",
-            }),
-          }),
-          // 没人可问,用户在审批提示里说过"本项目总是放行"的前缀规则照样算数;readonly 与 ask 不读它。
-          ...(typeof approvalCfg === "object" && {
-            approve: policyApprove(
-              approvalCfg,
-              undefined,
-              approvalCwd,
-              () => projectApprovalRules(approvalCwd),
-              approvalTrusted(approvalCwd),
-            ),
-          }),
-          ...(approvalCfg === "readonly" && {
-            approve: readOnlyApprove(
-              approvalRules(args, boot.config),
-              runtime.cwd,
-              approvalTrusted(runtime.cwd),
-            ),
-          }),
-        },
+        slots: { ...runtime.slots },
         ...(args.effort && { effort: args.effort }),
         ...(rpc
           ? { onStream: (update) => emitRpc?.({ type: "stream", update }) }
@@ -629,7 +595,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           ready: whenReady,
           replace: replaceSession,
           toolRenderers: () => runtime.toolRenderers,
-          exportTheme: () => headlessTheme(args.theme, boot.config.packages, runtime.cwd),
+          exportTheme: () => headlessTheme(args.theme, boot.config.packages, runtime.cwd, args),
           busy: () => current().busy,
           setModel(name) {
             const next = runtime.settings.switchModel(name);

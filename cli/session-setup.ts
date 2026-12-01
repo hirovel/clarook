@@ -92,8 +92,6 @@ export function restoreSessionSetup(
           value === "all" ? [] : value.replace(/^off: /, "").split(" "),
         );
       else if (slot === "preservation") values = setSetting(values, slot, value || null);
-      else if (slot === "approve" && (value === "all" || value === "ask" || value === "readonly"))
-        values = setSetting(values, slot, value);
     }
   }
   const missing = WORK_SETTINGS.filter((def) => getSetting(values, def.key) === undefined).map(
@@ -104,10 +102,6 @@ export function restoreSessionSetup(
   if (values.extensions === undefined) {
     missing.push("extensions");
     values.extensions = [...(defaults.extensions ?? [])];
-  }
-  if (values.approve === "policy" && values.approval === undefined) {
-    missing.push("approval");
-    if (defaults.approval) values.approval = structuredClone(defaults.approval);
   }
   return { setup: { values, tools, ...(descriptions && { descriptions }) }, missing };
 }

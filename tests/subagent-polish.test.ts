@@ -243,7 +243,7 @@ describe("子的审批", () => {
     }
   });
 
-  it("父拒绝则子也被拒;allow 档让子绕过父的审批", async () => {
+  it("父拒绝则子也被拒", async () => {
     const denyAll: TurnDeps["slots"] = { approve: () => ({ allowed: false, reason: "no" }) };
     const inherit = mk({
       model: testModel(childProvider()),
@@ -255,41 +255,9 @@ describe("子的审批", () => {
       isError: true,
       content: textResult("The user denied this call: no").content,
     });
-
-    const allow = mk({
-      model: testModel(childProvider()),
-      tools: [echo],
-      slots: denyAll,
-      approval: "allow",
-    });
-    await allow.tool.execute({ task: "go" }, ctx());
-    expect(allow.firstResult()).toMatchObject({
-      isError: false,
-      content: textResult("echo:x").content,
-    });
   });
 
-  it("规则对象只能收紧:命中 deny 直接拒,其余交给父", async () => {
-    let parentAsked = 0;
-    const slots: TurnDeps["slots"] = {
-      approve: () => {
-        parentAsked += 1;
-        return true;
-      },
-    };
-    const { tool, firstResult } = mk({
-      model: testModel(childProvider()),
-      tools: [echo],
-      slots,
-      approval: { deny: ["echo"] },
-      cwd: "C:/tmp",
-    });
-    await tool.execute({ task: "go" }, ctx());
-    expect(firstResult()).toMatchObject({
-      isError: true,
-      content: textResult("Call denied by sub-agent policy: deny rule echo").content,
-    });
-    expect(parentAsked).toBe(0);
+  it("子等待父的异步审批时,取消父调用会结束等待并记为未执行", async () => {
     const cancel = new AbortController();
     let waiting = false;
     let release = () => {};
@@ -304,7 +272,6 @@ describe("子的审批", () => {
             signal?.addEventListener("abort", release, { once: true });
           }),
       },
-      approval: { deny: [] },
     });
     const pending = forwarded.tool
       .execute({ task: "forward" }, { callId: "cancelled-child", signal: cancel.signal })

@@ -460,7 +460,7 @@ export default () => ({ toolRenderers: {
   try {
     const output = join(dir, "cli.html");
     const { notices } = await exportSessionFile(EventLog.create(events), output);
-    expect(notices).toEqual([expect.stringContaining("Project extensions are not trusted")]);
+    expect(notices).toEqual([expect.stringContaining("Project resources skipped:")]);
     expect(existsSync(marker)).toBe(false);
     const cli = openViewer(await readFile(output, "utf8"));
     expect(cli.data.callViews).toEqual({ "2:a": ["CLI CALL one"] });

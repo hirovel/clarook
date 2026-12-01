@@ -14,7 +14,6 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ApprovalConfig, ApproveMode } from "./approval.js";
 import type { CodemodeSettings } from "./codemode.js";
 import type { CompactionAcceptance } from "./compaction-presets.js";
 import { lockFile } from "./file-lock.js";
@@ -25,7 +24,7 @@ import { type OpenAIDialect, openaiCompat } from "./providers/openai-chat.js";
 import { openaiResponses } from "./providers/openai-responses.js";
 import { defaultPreset, parseSetting, positiveIntegerSetting, settingDef } from "./settings.js";
 import type { StatusStyle } from "./status-bar.js";
-import type { SubagentApproval, SubagentType } from "./subagent.js";
+import type { SubagentType } from "./subagent.js";
 import type { DescriptionLevel } from "./tools.js";
 
 /** 每百万 token 的价格(美元)。缺哪项就不计哪项;整个缺省 = 不显示费用。 */
@@ -152,10 +151,11 @@ export type Preset = {
   model?: string | null;
   effort?: string | null;
   compaction?: string;
-  /** all = 不问;ask = 每个调用都问;policy = 按 approval 规则;readonly = 只读工具放行,其余拒绝。 */
-  approve?: ApproveMode;
-  /** 审批规则,覆盖全局的 approval。 */
-  approval?: ApprovalConfig;
+  /**
+   * 项目资源(.clarook 扩展、包、SYSTEM.md、settings.json、主题)在没有记住许可时怎么办:ask 界面里问、无界面跳过;
+   * always 载入;never 跳过。只从用户配置、预设与命令行读,项目自己的 settings.json 里的这一项不生效。
+   */
+  projectTrust?: "ask" | "always" | "never";
   /** 执行槽:sequential(缺省)| parallel。 */
   execution?: "sequential" | "parallel";
   /** 插话槽:step(缺省,下一步就注入)| turn(等模型停止调用工具)。 */
@@ -282,8 +282,6 @@ export type KernelConfig = {
   presets?: Record<string, Preset>;
   /** 会话文件目录;缺省在用户目录下按工作目录分开(~/.clarook/sessions/<项目>)。相对路径相对工作目录。环境变量 CLAROOK_SESSIONS 优先。 */
   sessionsDir?: string;
-  /** 审批规则:缺省只读工具放行、其余问人、cwd 之外必问。 */
-  approval?: ApprovalConfig;
   /** 工具描述风格与逐工具覆盖。 */
   toolPrompts?: ToolPromptsConfig;
   /** 子 agent(task 工具)的设置;开关本身在 defaults.subagent / --subagent。 */
@@ -292,11 +290,6 @@ export type KernelConfig = {
   mcp?: Record<string, unknown>;
   /** 明确批准的会话根;只保存正向目录许可,与MCP配置摘要独立。 */
   projectExtensionTrust?: Record<string, true>;
-  /**
-   * 按项目保存的审批放行:键与 projectExtensionTrust 相同(会话目录的真实路径)。只收审批提示给的
-   * bash 前缀规则,匹配时带复合命令检查;存在用户目录,仓库里的文件不能给自己授权。
-   */
-  projectApproval?: Record<string, ProjectApproval>;
   /** 已声明的包:来源字符串,或带按类型筛选的对象。内容由 clarook packages 安装。 */
   packages?: PackageDeclaration[];
   /** 按键:动作标识映射到一个键或一组键,空列表停用。动作表在 cli/keybindings.ts。 */
@@ -314,18 +307,11 @@ export type KernelConfig = {
   };
 };
 
-export type ProjectApproval = {
-  /** 审批提示里选"本项目总是放行"得到的规则,如 `bash:git status *`。 */
-  allowPrefix: string[];
-};
-
 export type PackageDeclaration =
   | string
   | { source: string; extensions?: string[]; skills?: string[]; prompts?: string[] };
 
 export type SubagentsConfig = {
-  /** 子的工具调用怎么过审:inherit(缺省)沿用父的;allow 不问;{ deny: [...] } 在父的基础上再收紧。 */
-  approval?: SubagentApproval;
   /** 缺省类型,缺省 default。 */
   defaultType?: string;
   /** 类型注册表:名 → 说明、系统提示词、工具子集、模型、缺省范围、步数上限;叠在内置 default 之上。 */
@@ -347,7 +333,6 @@ export const CONFIG_TEMPLATE: KernelConfig = {
   // 每个可选项的内置缺省值,从开关登记表(settings.ts)生成。命令行与预设可以覆盖;删掉某一项等于用内置缺省。
   defaults: defaultPreset(),
   subagents: {
-    approval: "inherit",
     defaultType: "default",
     types: {},
   },
@@ -572,6 +557,22 @@ function validate(raw: unknown, path: string): KernelConfig {
   if (!c || typeof c !== "object" || typeof c.default !== "string" || !c.providers) {
     throw new Error(`config is missing default or providers: ${path}`);
   }
+  // 内核不再审批工具调用;旧的审批配置启动即报错,说明换成什么。
+  const noApproval =
+    "Clarook no longer approves tool calls; limit what the process can reach instead (see 'Safety' in manual/tools.md), or supply an approve slot from an extension.";
+  for (const key of ["approval", "projectApproval"])
+    if (key in c) throw new Error(`Remove ${key} from the config. ${noApproval}`);
+  if (c.subagents && "approval" in c.subagents)
+    throw new Error(`Remove subagents.approval from the config. ${noApproval}`);
+  for (const [label, values] of [
+    ["defaults", c.defaults],
+    ...Object.entries(c.presets ?? {}).map(
+      ([name, preset]) => [`presets.${name}`, preset] as const,
+    ),
+  ] as const)
+    for (const key of ["approve", "approval"])
+      if (values && key in values)
+        throw new Error(`Remove ${label}.${key} from the config. ${noApproval}`);
   if (c.subagents && ("maxSteps" in c.subagents || "depth" in c.subagents))
     throw new Error(
       "subagents.maxSteps and subagents.depth moved to defaults.subagents; remove the old top-level fields.",
@@ -606,7 +607,6 @@ function validate(raw: unknown, path: string): KernelConfig {
     )
       throw new Error("subagents.completion takes continue or notify");
   }
-  if (c.projectApproval !== undefined) validateProjectApproval(c.projectApproval);
   for (const [name, p] of Object.entries(c.providers)) {
     if (
       p.protocol !== "openai" &&
@@ -650,30 +650,6 @@ function validate(raw: unknown, path: string): KernelConfig {
     }
   }
   return c as KernelConfig;
-}
-
-function validateProjectApproval(value: unknown): void {
-  const shape =
-    'projectApproval maps a project directory to { "allowPrefix": ["bash:git status *"] }';
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(shape);
-  for (const [dir, entry] of Object.entries(value)) {
-    const rules = (entry as { allowPrefix?: unknown } | null)?.allowPrefix;
-    if (
-      !entry ||
-      typeof entry !== "object" ||
-      Object.keys(entry).some((key) => key !== "allowPrefix") ||
-      !Array.isArray(rules)
-    )
-      throw new Error(`${shape}; check the entry for ${dir}`);
-    // 只查形态:旧版本保存、现在不再提供的前缀(如 bash:find *)不让启动失败,运行时忽略并在 /set approve 里注明。
-    const bad = rules.find(
-      (rule) => typeof rule !== "string" || !rule.startsWith("bash:") || !rule.endsWith(" *"),
-    );
-    if (bad !== undefined)
-      throw new Error(
-        `projectApproval for ${dir}: ${JSON.stringify(bad)} is not a command prefix rule the approval prompt offers (like "bash:git status *"); write other rules under approval.allow`,
-      );
-  }
 }
 
 export type Resolved = {

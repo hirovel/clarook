@@ -30,7 +30,7 @@ Directory changes preserve saved instructions and manual system-prompt edits. Th
 
 Use `@path` to attach a UTF-8 text file, or `@"path with spaces.txt"` for a path containing spaces. Type `@` to choose a file path; completion reads names only, and contents are attached when you submit. Multiple references, such as `Compare @a.txt @b.txt`, attach both files. A reference to a PNG, JPEG, GIF or WebP file, such as `@shot.png`, is attached as an image. Files over 50 KiB, other binary files and invalid UTF-8 are skipped with a notice. Ctrl+V pastes text or an image from the clipboard on Windows, macOS and Linux (Linux needs `wl-paste` or `xclip`); Alt+I lists attached images and lets you remove one.
 
-Attachments come from your original input, independently of prompt-template substitution. For an installed `/review` template, `/review @a.txt @b.txt` attaches both files even if the template only uses `$1`. Templates and skills generate message text: their own `@path`, a constructed `@$1`, or a leading `!` stays text and does not automatically attach files or run a user shell command. Later model tool calls follow the session's approval rules.
+Attachments come from your original input, independently of prompt-template substitution. For an installed `/review` template, `/review @a.txt @b.txt` attaches both files even if the template only uses `$1`. Templates and skills generate message text: their own `@path`, a constructed `@$1`, or a leading `!` stays text and does not automatically attach files or run a user shell command.
 
 A text-only response that reaches its output or context limit is kept as incomplete and stops without automatic continuation. Tool calls in a truncated response are not executed.
 

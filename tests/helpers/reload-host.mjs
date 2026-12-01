@@ -94,7 +94,6 @@ const config = {
     effort: "high",
     maxSteps: 7,
     execution: "parallel",
-    approve: "all",
     subagent: mode === "failure",
     subagents: { completion: "notify", maxSteps: 1, depth: 1 },
   },

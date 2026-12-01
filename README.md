@@ -34,7 +34,7 @@ On first launch, choose a provider, enter your API key, then select a model and 
 
 Type a task and press Enter to send it. Esc interrupts the turn; `/quit` exits.
 
-By default, tool calls such as file edits and shell commands run without asking; use `/set approve` to be asked first or to set rules (see [Tools and approval](manual/tools.md#approval)).
+Tool calls such as file edits and shell commands run without asking, with your account's permissions; limit what Clarook can reach by where you run it (see [Safety](manual/tools.md#safety)).
 
 Ctrl+R shows what each request sent and received. Ctrl+E shows the current context for the next request and lets you edit or exclude parts of it.
 
@@ -76,7 +76,7 @@ Each topic has its own page in [`manual/`](manual/):
 - [Configure your setup](manual/settings.md): `/settings`, saved defaults and presets, tool definitions and cost estimates.
 - [System prompt, skills and templates](manual/prompts.md): skill discovery and loading, prompt templates, `/resources`, replacing or extending the system prompt.
 - [Work and resume](manual/sessions.md): sessions, names, resume and history tree, export, session files, attachments, your own shell commands.
-- [Tools and approval](manual/tools.md): built-in tools, `edit` and `bash` behaviour, approval rules, tool events and result hooks.
+- [Tools and safety](manual/tools.md): built-in tools, `edit` and `bash` behaviour, safety and project trust, tool events and result hooks.
 - [Sub-agents](manual/subagents.md): the `task` tool, background tasks, child scopes and limits.
 - [Models and providers](manual/models.md): provider protocols, WebSocket for Responses, prompt cache keep-alive, local models through llama.cpp.
 - [MCP servers](manual/mcp.md): tool refresh, resources, exposure and search, servers registered by extensions, OAuth sign-in.

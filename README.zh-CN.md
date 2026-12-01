@@ -34,7 +34,7 @@ clarook
 
 输入任务，按 Enter 发送。Esc 中断当前轮，`/quit` 退出。
 
-默认情况下，编辑文件、运行 shell 命令等工具调用不经询问直接执行；用 `/set approve` 改成先询问或按规则处理（见[工具与审批](manual/zh-CN/tools.md#审批)）。
+编辑文件、运行 shell 命令等工具调用不经询问，以你账户的权限直接执行；要限定 Clarook 能碰到什么，就限定它在哪里运行（见[安全](manual/zh-CN/tools.md#安全)）。
 
 Ctrl+R 查看每次请求实际发出和收到的内容。Ctrl+E 查看下一次请求的当前上下文，并可编辑或排除其中的部分。
 
@@ -76,7 +76,7 @@ Clarook 启动后检查新版，显示手动更新命令。可在 `/settings che
 - [配置组合](manual/zh-CN/settings.md)：`/settings`、已保存的默认值与预设、工具定义与费用估算。
 - [系统提示词、技能与模板](manual/zh-CN/prompts.md)：技能的发现与加载、提示词模板、`/resources`、替换或追加系统提示词。
 - [执行任务与恢复会话](manual/zh-CN/sessions.md)：会话、命名、恢复与历史树、导出、会话文件、附件、执行自己的命令。
-- [工具与审批](manual/zh-CN/tools.md)：内置工具、`edit` 与 `bash` 的行为、审批规则、工具事件与结果钩子。
+- [工具与安全](manual/zh-CN/tools.md)：内置工具、`edit` 与 `bash` 的行为、安全与项目信任、工具事件与结果钩子。
 - [子代理](manual/zh-CN/subagents.md)：`task` 工具、后台任务、子会话范围与上限。
 - [模型与供应商](manual/zh-CN/models.md)：供应商协议、Responses 走 WebSocket、提示缓存保活、用 llama.cpp 运行本地模型。
 - [MCP 服务器](manual/zh-CN/mcp.md)：工具刷新、资源、暴露方式与搜索、由扩展登记的服务器、OAuth 登录。
