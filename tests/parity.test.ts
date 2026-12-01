@@ -1,5 +1,5 @@
 // 对照 pi 吸收的部分:每一项都是槽或可选项,缺省行为不变。
-// 执行槽(并行/串行)、后续留言、实测优先的上下文口径、提示词模板、@文件、技能段、会话复制、扩展模块。
+// 执行槽(并行/串行)、实测优先的上下文口径、提示词模板、@文件、技能段、会话复制、扩展模块。
 import * as fs from "node:fs";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -19,7 +19,6 @@ import {
   parseTemplate,
   splitArgs,
 } from "../cli/templates.js";
-import { Agent } from "../src/agent.js";
 import { estimateAfter } from "../src/compaction.js";
 import { contextSize, contextTokens } from "../src/context.js";
 import type { AgentEvent } from "../src/events.js";
@@ -166,44 +165,6 @@ describe("执行槽:并行只在选了策略且工具声明并行安全时发生
       ["3", false],
     ]);
     expect(log.events.some((e) => e.type === "decision" && e.slot === "execution")).toBe(false);
-  });
-});
-
-describe("留言投递方式:steer 步边界,followUp 等到 turn 边界", () => {
-  it("followUp 不在步边界注入,模型不再调工具时才注入", async () => {
-    const log = new EventLog();
-    log.append({ type: "session/start", at: "", model: "fake", system: "" });
-    const t = slowTool("r", 5, "parallel");
-    const provider = scripted([
-      { text: "", toolCalls: [{ id: "1", name: "r", args: {} }], stopReason: "tool" },
-      { text: "第一步做完", toolCalls: [], stopReason: "end" },
-      { text: "回答后续", toolCalls: [], stopReason: "end" },
-    ]);
-    const agent = new Agent({
-      onContinuationError: (error) => {
-        throw error;
-      },
-      log,
-      provider,
-      tools: [t.tool],
-    });
-    const run = agent.prompt("开始");
-    await sleep(1);
-    agent.enqueue("后续问题", { deliverAs: "followUp" });
-    expect(agent.queued).toBe(1);
-    await run;
-    const seq = log.events
-      .filter(
-        (e) =>
-          e.type === "user/message" || e.type === "assistant/message" || e.type === "tool/result",
-      )
-      .map((e) =>
-        e.type === "user/message" ? `U:${e.text}` : e.type === "tool/result" ? "T" : `A:${e.text}`,
-      );
-    // 后续留言排在"第一步做完"之后,而不是工具结果之后。
-    expect(seq).toEqual(["U:开始", "A:", "T", "A:第一步做完", "U:后续问题", "A:回答后续"]);
-    const decision = log.events.find((e) => e.type === "decision" && e.slot === "steering");
-    expect(decision).toMatchObject({ boundary: "turn", injected: 1 });
   });
 });
 

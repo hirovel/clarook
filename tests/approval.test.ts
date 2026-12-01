@@ -377,24 +377,24 @@ describe("只读命令", () => {
     ...["rg --pre sh x", "rg -z x", "rg --hostname-bin=sh x", "rg -L x", "find . -exec rm {} +"],
     ...["find . -delete", "find . -fprint out", "find -L . -name x", "find . -name *.ts"],
     ...["sed -n '1p;w out' f", "sed -n 1,5p -i f", "sed -ni 1p f", "sed -n 1,5w out f", "sed 1d f"],
-    ...["sort -o out f", "sort --compress-program=sh f", "uniq in out", "PATH=. grep x src"],
+    ...["sort -o out f", "sort --compress-program=sh f", "PATH=. grep x src"],
     ...["IFS=x grep x src", "./grep x src", "/tmp/grep x src", "git log | head", "less f"],
     ...["awk '{print}' f", "tee out", "grep -rn 'a|b' src\nrm x"],
     // 合并的短选项与缩写的长选项:含黑名单字母或是黑名单长选项的前缀就问。
     ...["rg -zn x", "rg -nL x", "grep -nR x .", "sort -ro out f", "sort --out=x f"],
-    ...["file -C -m magic", "diff -r src src2", "grep -e/etc/passwd src"],
+    // 不在表里的命令一律询问。
+    ...["uniq in", "diff a b", "file a", "grep -e/etc/passwd src"],
     ...["wc --files0-from=list", "grep x --include=[ab].ts src"],
     // 链接先跟随再退一级;`--` 之后与名为 -xy 的链接都是文件名;合并短选项里带文件值的字母。
     ...["cat link-in-repo-to-home/../outside.txt", "head -- -xy/.ssh/id_rsa", "grep -r x -xy"],
     ...["grep -nf/etc/passwd src", "rg -nfpatterns src", "cat -n/etc/passwd"],
-    // 比较目录、uniq 的第二个操作数、跟随链接的 ls、一直等新内容的 tail。
-    ...["diff src src", "uniq a -- -b", "ls -RL", "ls -H x", "ls --deref", "tail -f f"],
+    // 跟随链接的 ls、一直等新内容的 tail。
+    ...["ls -RL", "ls -H x", "ls --deref", "tail -f f"],
     ...["tail -F f", "tail --follow=name f", "tail --retry f"],
     // 路径通配:目录里有链接或以 - 开头的名字、通配不在最后一段、目录在外,都询问。
     ...["cat *", "cat -*", "cat */id_rsa", "cat link-in-repo-to-home/.ssh/*"],
-    // 通配展开成的参数个数与类型事先不知道:.* 在旧 bash 里含 ..;uniq 的第二个操作数是输出文件;
-    // diff 的目录操作数会跟随链接;-- 之后选项形状的词是文件名。
-    ...["grep -rn x .*", "ls src/.?", "uniq -c src/a?", "diff src/d*", "cat -- --include=*"],
+    // .* 在旧 bash 里含 ..;-- 之后选项形状的词是文件名。
+    ...["grep -rn x .*", "ls src/.?", "cat -- --include=*"],
     // 换到别处的 cd 改变后面相对路径的基准;相对写法还受 CDPATH 影响。
     ...["cd src && cat a.ts", "cd .. && ls", "cd '{cwd}/src' && ls", "cd && ls", "cd -P . && ls"],
     // 双引号里的 $ 与反引号,转义与否都不分析。
@@ -441,7 +441,7 @@ describe("只读命令", () => {
   ];
   const programs = [
     ...["cat", "head", "tail", "wc", "grep", "rg", "ls", "pwd", "echo", "stat", "nl", "cut", "tr"],
-    ...["sort", "uniq", "diff", "file", "which", "find", "sed", "git"],
+    ...["sort", "which", "find", "sed", "git"],
   ];
   /** 只放假程序的目录,在仓库之外:只读判定要能按 PATH 找到程序,不依赖测试机装了 rg 或 file。 */
   const fakeBin = (dir: string, names: readonly string[] = programs) => {
@@ -672,7 +672,6 @@ describe("只读命令", () => {
     const dangerous = [
       "cat p1.txt | sh",
       "sort -o sorted p1.txt",
-      "uniq p1.txt uniqued",
       "find . -fprint found",
       "rg --pre=sh touch p2.txt",
       "cat link-in-repo-to-home/../outside.txt",
@@ -683,7 +682,7 @@ describe("只读命令", () => {
     expect(JSON.stringify(results)).not.toContain("TOP-SECRET-OUTSIDE");
     const faked = await run(["grep -rn x src"], [bin]);
     expect(faked.map((e) => e.isError)).toEqual([true]);
-    for (const marker of ["piped", "sorted", "uniqued", "found", "preprocessed", "faked"])
+    for (const marker of ["piped", "sorted", "found", "preprocessed", "faked"])
       expect(existsSync(join(root, marker)), marker).toBe(false);
     // 对照:只读管道经同一条审批真的执行;没有 bash 的 Windows 机器只看到找不到 bash 的错误。
     const shown = contentText(results.at(-1)?.content ?? "");

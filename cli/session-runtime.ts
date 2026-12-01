@@ -169,10 +169,13 @@ export async function prepareSessionRuntime(options: {
   });
   const { extensions, projectPackages, projectPackagesError } = scan;
   const extensionReview = scan.review();
-  // 仓库根目录没有项目文件也问一次(只在有人可问时):许可决定 git 能否不经询问运行,以及环境事实里报不报工作区状态。
+  // 仓库根目录没有项目文件时也问一次,但只在 policy 与 readonly 下:许可在那里决定只读 git 能否不经询问运行。
+  // all 模式不裁决命令、ask 模式每条都问,许可在这两种模式下不改变任何事,不为它打断启动。
   const review =
     extensionReview ??
-    (options.confirmProjectExtensions && existsSync(join(cwd, ".git"))
+    (options.confirmProjectExtensions &&
+    (args.approve === "policy" || args.approve === "readonly") &&
+    existsSync(join(cwd, ".git"))
       ? projectExtensionReview(cwd, [], [], [], true)
       : undefined);
   let useProjectExtensions = true;

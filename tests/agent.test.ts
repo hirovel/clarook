@@ -1023,6 +1023,58 @@ describe("Agent", () => {
     await Promise.all(reentrant);
   });
 
+  it("followUp 不在步边界注入,模型不再调工具时才注入", async () => {
+    const log = newLog();
+    let release = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let calls = 0;
+    const agent = new Agent({
+      onContinuationError: (error) => {
+        throw error;
+      },
+      log,
+      provider: {
+        model: "fake",
+        async complete() {
+          calls++;
+          if (calls === 1) {
+            await gate;
+            return {
+              text: "",
+              toolCalls: [{ id: "1", name: "echo", args: { text: "x" } }],
+              stopReason: "tool",
+            };
+          }
+          return {
+            text: calls === 2 ? "第一步做完" : "回答后续",
+            toolCalls: [],
+            stopReason: "end",
+          };
+        },
+      },
+      tools: [echoTool],
+    });
+    const run = agent.prompt("开始");
+    agent.enqueue("后续问题", { deliverAs: "followUp" });
+    expect(agent.queued).toBe(1);
+    release();
+    await run;
+    const seq = log.events
+      .filter(
+        (e) =>
+          e.type === "user/message" || e.type === "assistant/message" || e.type === "tool/result",
+      )
+      .map((e) =>
+        e.type === "user/message" ? `U:${e.text}` : e.type === "tool/result" ? "T" : `A:${e.text}`,
+      );
+    // 后续留言排在"第一步做完"之后,而不是工具结果之后。
+    expect(seq).toEqual(["U:开始", "A:", "T", "A:第一步做完", "U:后续问题", "A:回答后续"]);
+    const decision = log.events.find((e) => e.type === "decision" && e.slot === "steering");
+    expect(decision).toMatchObject({ boundary: "turn", injected: 1 });
+  });
+
   it("两类数量策略独立生效,自然边界与恢复首批均优先交付steer", async () => {
     for (const [steeringMode, followUpMode] of [
       ["all", "one-at-a-time"],

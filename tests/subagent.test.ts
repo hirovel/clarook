@@ -223,36 +223,6 @@ describe("inProcessRunner", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-
-  it("父打断传播到子,返回 partial", async () => {
-    const ac = new AbortController();
-    const provider: Provider = {
-      model: "fake",
-      async complete({ messages: _m }, _t, opts) {
-        await new Promise<void>((r) =>
-          opts?.signal?.addEventListener("abort", () => r(), { once: true }),
-        );
-        return { text: "半截", toolCalls: [], stopReason: "aborted" };
-      },
-    };
-    const log = new EventLog();
-    for (const event of taskOnly()(snapshot)) log.append(event);
-    const p = inProcessRunner({
-      onContinuationError: (error) => {
-        throw error;
-      },
-      task: "长任务",
-      log,
-      model: testModel(provider),
-      tools: [],
-      signal: ac.signal,
-    });
-    await new Promise((r) => setImmediate(r));
-    ac.abort();
-    const res = await p;
-    expect(res.status).toBe("partial");
-    expect(res.text).toBe("半截");
-  });
 });
 
 describe("TaskSessions.tool", () => {

@@ -1,7 +1,6 @@
 // 系统指令资源发现与分段构造。来源由 CLI 读取,段身份与正文一起入日志,全文由内核统一渲染。
 // 哪几段、什么顺序、放 system 还是首条 user 消息,由配置或预设决定。
 // 调查共识直接采用:项目指令文件按目录层级根在前、cwd 在后拼接;向上搜索止于 git 根;总预算加降级;替换与追加并存。
-import { execFileSync } from "node:child_process";
 import {
   closeSync,
   existsSync,
@@ -17,12 +16,10 @@ import { release, type } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { clarookHome, type PromptSectionName, type SkillsConfig } from "../src/config.js";
 import { estimateTokens } from "../src/context.js";
-import { repositoryElsewhere } from "../src/read-only-shell.js";
 import type { Skill } from "../src/resource-types.js";
 import { DEFAULT_SKILL_SOURCES, parseSkillSources } from "../src/settings.js";
 import type { SystemSection } from "../src/system-prompt.js";
 import { parseFrontmatter } from "./frontmatter.js";
-import { approvalTrusted } from "./project-trust.js";
 import type { ResourceDiagnostic, ResourceDiscovery } from "./resource-discovery.js";
 import { splitMemory } from "./tools/memory.js";
 
@@ -103,7 +100,7 @@ export function parseSkill(
 }
 
 /** 项目里的文件跟随链接后是否仍在项目根之内。仓库能带着指向 /proc/self/environ 或用户密钥的链接来,这类文件不读。 */
-function staysInside(root: string, path: string): boolean {
+export function staysInside(root: string, path: string): boolean {
   try {
     const rel = relative(realpathSync(root), realpathSync(path));
     return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
@@ -265,21 +262,9 @@ export function findGitRoot(dir: string): string | undefined {
   }
 }
 
-function git(cwd: string, args: string[]): string | undefined {
-  try {
-    return execFileSync("git", args, {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * 不启动 git 读当前分支:.git 是目录且 HEAD 指向分支时才有结果(工作树链接、游离 HEAD 不报)。
- * HEAD 来自未受信的仓库:只读普通文件的前 256 字节,分支名只认常见字符,其余一律不报;否则链接到设备文件能耗尽内存,
+ * HEAD 的内容由仓库决定:只读普通文件的前 256 字节,分支名只认常见字符,其余一律不报;否则链接到设备文件能耗尽内存,
  * 控制字符与伪造的标记会原样进入模型看到的环境事实。
  */
 function headBranch(root: string): string | undefined {
@@ -307,7 +292,7 @@ function headBranch(root: string): string | undefined {
  */
 export function environmentFacts(
   cwd: string,
-  opts: { now?: Date; env?: NodeJS.ProcessEnv; git?: boolean; trusted?: boolean } = {},
+  opts: { now?: Date; env?: NodeJS.ProcessEnv; git?: boolean } = {},
 ): string {
   const now = opts.now ?? new Date();
   const env = opts.env ?? process.env;
@@ -320,17 +305,10 @@ export function environmentFacts(
   if (opts.git !== false) {
     const root = findGitRoot(cwd);
     if (root) {
-      // git 会执行仓库配置里点名的程序(core.fsmonitor 在 git status 时就运行),所以只在仓库根已受信时才启动 git;
-      // 未受信时分支名直接读 .git/HEAD,不报工作区是否干净。
-      // 受信的是这个目录:.git 指向别处的仓库(工作树、子模块、环境变量)按未受信处理;嵌在里面的仓库不进状态检查。
-      const trusted = (opts.trusted ?? approvalTrusted(root)) && !repositoryElsewhere(root);
-      const branch = trusted ? git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) : headBranch(root);
-      const status = trusted
-        ? git(cwd, ["status", "--porcelain", "--ignore-submodules=all"])
-        : undefined;
-      lines.push(
-        `git: repo root ${root}${branch ? `, branch ${branch}` : ""}${status === undefined ? "" : status ? ", uncommitted changes" : ", working tree clean"}`,
-      );
+      // 这里不启动 git:仓库配置能让 git status 运行任意程序(core.fsmonitor),而会话开头早于任何许可。
+      // 分支名直接读 .git/HEAD;工作区是否干净由模型需要时自己查。
+      const branch = headBranch(root);
+      lines.push(`git: repo root ${root}${branch ? `, branch ${branch}` : ""}`);
     } else {
       lines.push("git: not in a repository");
     }

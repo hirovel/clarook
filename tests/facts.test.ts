@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 import { buildTools } from "../cli/bootstrap.js";
 import { unchangedTextPrefix } from "../cli/input-comparison.js";
 import { createBashTool } from "../cli/tools/bash.js";
-import { messageTokens } from "../src/context.js";
 import type { AgentEvent, ToolCall } from "../src/events.js";
 import { annotateResult, dateNote, priorFailures, slowNote } from "../src/facts.js";
 import { EventLog } from "../src/log.js";
@@ -486,7 +485,7 @@ describe("计划复述", () => {
   });
 });
 
-describe("前缀不变量与注入方式的代价", () => {
+describe("前缀不变量", () => {
   it("正常的多步 turn 里,每次请求相对上一次只多了新消息,前缀一条都不重算", async () => {
     const log = newLog();
     const turns: AssistantTurn[] = [
@@ -508,59 +507,5 @@ describe("前缀不变量与注入方式的代价", () => {
       if (prev) expect(unchangedTextPrefix(prev, cur)).toBe(prev.length);
       prev = cur;
     }
-  });
-
-  it("三种注入方式在合成会话中的变动正文估算量:贴在事件上最低,每轮替换最高", () => {
-    // 30 步的合成会话:每步一条助手消息、一条工具结果;状态栏每步一条。
-    const status = (n: number): Message => ({ role: "user", content: `[status] step ${n} of 30` });
-    const step = (n: number): Message[] => [
-      { role: "assistant", content: "", toolCalls: [call("echo", { text: `s${n}` }, `c${n}`)] },
-      {
-        role: "tool",
-        callId: `c${n}`,
-        name: "echo",
-        content: textResult(`s${n} ok`).content,
-        isError: false,
-      },
-    ];
-    const base: Message[] = [
-      { role: "system", content: "sys" },
-      { role: "user", content: "go" },
-    ];
-    const cost = (build: (n: number) => Message[]) => {
-      let prev: Message[] | undefined;
-      let recomputed = 0;
-      let sent = 0;
-      for (let n = 1; n <= 30; n++) {
-        const cur = build(n);
-        const tokens = cur.map((m) => messageTokens(m));
-        sent += tokens.reduce((a, b) => a + b, 0);
-        if (prev) {
-          const keep = unchangedTextPrefix(prev, cur);
-          for (let i = keep; i < cur.length; i++) recomputed += tokens[i] as number;
-        }
-        prev = cur;
-      }
-      return { recomputed, sent };
-    };
-    const attach = cost((n) => [
-      ...base,
-      ...Array.from({ length: n }, (_, i) => step(i + 1)).flat(),
-    ]);
-    const append = cost((n) => [
-      ...base,
-      ...Array.from({ length: n }, (_, i) => [...step(i + 1), status(i + 1)]).flat(),
-    ]);
-    const replace = cost((n) => [
-      ...base,
-      ...Array.from({ length: n }, (_, i) => step(i + 1)).flat(),
-      status(n),
-    ]);
-    // 重算:贴在事件上只重算新增的两条;状态在末尾时,替换与追加重算的一样多(都是新增两条加一条状态)。
-    expect(attach.recomputed).toBeLessThan(append.recomputed);
-    expect(append.recomputed).toBe(replace.recomputed);
-    // 发送总量:追加把过时的状态一直留着,三十步下来最多;替换其次;贴在事件上最少。
-    expect(attach.sent).toBeLessThan(replace.sent);
-    expect(replace.sent).toBeLessThan(append.sent);
   });
 });

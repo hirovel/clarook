@@ -207,12 +207,13 @@ export function argumentsInside(words: readonly string[], cwd: string): boolean 
  * 内置只读命令与各自不能带的选项:short 是单字母选项(合并写法里出现就算),long 是长选项(认缩写);
  * file 是取文件作值的字母,合并在别的字母后面(-nf…)时值的边界靠猜,直接问。
  * git 不在表里,只在受信项目里按 GIT_READ 另判;awk、less、xargs、tee 等能执行或写文件的命令不收。
- * grep -R、rg -L、find -L、ls -L/-H 跟随链接,diff -r 递归时也跟随链接,会读到 cwd 之外;--files0-from 从文件里读出要打开的路径,
- * 那些路径不经检查;file -C 写编译后的魔数文件;tail -f 一直等新内容,挂到工具超时。
+ * grep -R、rg -L、find -L、ls -L/-H 跟随链接,会读到 cwd 之外;--files0-from 从文件里读出要打开的路径,
+ * 那些路径不经检查;tail -f 一直等新内容,挂到工具超时。
+ * 表只收模型实际常用的命令:加一条命令就要为它的每个能写、能执行、能读到别处的选项负责。
  */
 const READ_ONLY_COMMANDS: Record<string, { short?: string; long?: string[]; file?: string }> = {
   ...Object.fromEntries(
-    "cat head pwd echo stat nl cut tr which uniq find sed".split(" ").map((n) => [n, {}]),
+    "cat head pwd echo stat nl cut tr which find sed".split(" ").map((n) => [n, {}]),
   ),
   tail: { short: "fF", long: ["follow", "retry"] },
   ls: { short: "LH", long: ["dereference-command-line-symlink-to-dir"] },
@@ -220,8 +221,6 @@ const READ_ONLY_COMMANDS: Record<string, { short?: string; long?: string[]; file
   rg: { short: "zL", long: ["pre", "hostname-bin", "search-zip", "follow"], file: "f" },
   sort: { short: "oT", long: ["output", "compress-program", "temporary-directory", "files0-from"] },
   wc: { long: ["files0-from"] },
-  diff: { short: "r", long: ["recursive", "from-file", "to-file"], file: "X" },
-  file: { short: "mfC", long: ["magic-file", "files-from", "compile"] },
 };
 const FIND_REFUSED = new Set(
   "-exec -execdir -ok -okdir -delete -fls -fprint -fprint0 -fprintf -files0-from -L -follow".split(
@@ -237,19 +236,11 @@ function operands(args: readonly string[]): string[] {
   return [...before.filter((w) => w === "-" || !w.startsWith("-")), ...after];
 }
 
-function isDirectory(cwd: string, path: string): boolean {
-  try {
-    return statSync(isAbsolute(path) ? path : `${cwd}${sep}${path}`).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 /**
- * 一段命令是否只读:首词是表里的裸名,选项不在黑名单。sed 只认 `sed -n <N|M,N>p [file]`;uniq 第二个操作数是输出文件;
- * diff 比较目录时会打开目录里的文件(含指向外面的链接);环境里的 RIPGREP_CONFIG_PATH 能给 rg 加上 --pre。
+ * 一段命令是否只读:首词是表里的裸名,选项不在黑名单。sed 只认 `sed -n <N|M,N>p [file]`;
+ * 环境里的 RIPGREP_CONFIG_PATH 能给 rg 加上 --pre。
  */
-function readOnlySegment(words: readonly string[], cwd: string): boolean {
+function readOnlySegment(words: readonly string[]): boolean {
   const name = words[0] ?? "";
   const rules = Object.hasOwn(READ_ONLY_COMMANDS, name) ? READ_ONLY_COMMANDS[name] : undefined;
   if (!rules || writingOption(words)) return false;
@@ -261,8 +252,6 @@ function readOnlySegment(words: readonly string[], cwd: string): boolean {
       args.length <= 3 &&
       !args[2]?.startsWith("-")
     );
-  if (name === "uniq" && operands(args).length > 1) return false;
-  if (name === "diff" && operands(args).some((w) => isDirectory(cwd, w))) return false;
   if (name === "rg" && process.env.RIPGREP_CONFIG_PATH !== undefined) return false;
   return optionsReadOnly(name, args);
 }
@@ -336,7 +325,6 @@ function globInside(word: string, cwd: string): boolean {
 
 /**
  * 词法分析收下的通配是否可以放过;只读命令与记住的前缀规则共用。每个通配词过 globInside。
- * 一个通配词可以展开成零个、一个或多个参数:按操作数个数或类型判断的 uniq、diff 不接受它;
  * git 带未加引号的通配一律询问(--include=* 这种选项形状也算)。`--` 之后选项形状的通配词会展开成同名文件。
  */
 export function globsSafe(
@@ -348,7 +336,6 @@ export function globsSafe(
   const optionGlob = (word: string) => GLOB_OPTION.test(word) && /[*?]/.test(word);
   return segments.every((words) => {
     const name = commandName(words[0] ?? "");
-    if (/^(uniq|diff)$/.test(name) && words.some((word) => globbed.includes(word))) return false;
     if (name === "git" && words.some((word) => globbed.includes(word) || optionGlob(word)))
       return false;
     const end = words.indexOf("--");
@@ -471,7 +458,7 @@ function gitOption(flags: Record<string, boolean>, word: string, log: boolean): 
  * git 会用的仓库是否不在 cwd 本身:GIT_DIR 一类环境变量指向别处,或者从 cwd 往上找到的第一个仓库在上级目录
  * (上级目录的 .git,或 HEAD 加 objects 的裸仓库)。上级目录的许可不继承,它的配置不算受信。
  */
-export function repositoryElsewhere(cwd: string): boolean {
+function repositoryElsewhere(cwd: string): boolean {
   if (["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"].some((key) => process.env[key] !== undefined))
     return true;
   const root = realPath(resolve(cwd));
@@ -529,7 +516,7 @@ export function readOnlyShell(command: string, cwd: string, trustedProject = fal
         realPath(resolve(cwd, words[1] as string)) === root
       );
     const known =
-      name === "git" ? trustedProject && readOnlyGit(words, cwd) : readOnlySegment(words, cwd);
+      name === "git" ? trustedProject && readOnlyGit(words, cwd) : readOnlySegment(words);
     if (!known || !argumentsInside(words, cwd)) return false;
     if (!found.has(name)) found.set(name, programOutside(name, root));
     return found.get(name) === true;

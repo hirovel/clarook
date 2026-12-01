@@ -59,12 +59,7 @@ steps() { # steps <列> <行>
   echo "== ${cols}x${rows}"
 
   start "$cols" "$rows" --approve ask
-  step "trust dialog appears in a repository root" waitfor "Folder trust" 20
-  keys Escape
-  step "trust question offers two choices" waitfor "Not now" 10
-  shot 01-trust >/dev/null
-  keys Escape
-  step "Esc continues without trust" waitfor "○ Ready" 15
+  step "no trust question outside policy and readonly" waitfor "○ Ready" 20
   step "status bar shows the approval mode" waitfor "approve ask" 5
 
   lit "look around"
@@ -107,7 +102,15 @@ steps() { # steps <列> <行>
   shot 07-exit >/dev/null
   stop
 
-  # 第二次启动:上次没有记住信任,所以还会问;这次选信任,第三次不再问。
+  # policy 模式在仓库根目录问一次;Esc 不记住,下次还问;选信任后不再问。
+  start "$cols" "$rows" --approve policy
+  step "trust dialog appears under policy" waitfor "Folder trust" 20
+  keys Escape
+  step "trust question offers two choices" waitfor "Not now" 10
+  shot 08-trust >/dev/null
+  keys Escape
+  step "Esc continues without trust" waitfor "○ Ready" 15
+  stop
   start "$cols" "$rows" --approve policy
   step "an undecided folder is asked again" waitfor "Folder trust" 20
   keys Escape

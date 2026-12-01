@@ -4,12 +4,12 @@
 // 子目录按 Claude Code 的规则命名为 目录:名;正文里的 !`命令` 与 @文件 不执行、不附加,原样留在正文里。
 // 展开结果作为普通用户消息进日志,与手打的一样落盘、上屏。
 import { type Dirent, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { clarookHome } from "../src/config.js";
 import type { PromptTemplate } from "../src/resource-types.js";
 import { fileRefs } from "./attachments.js";
 import { parseFrontmatter } from "./frontmatter.js";
-import { findGitRoot } from "./prompt.js";
+import { findGitRoot, staysInside } from "./prompt.js";
 import type { ResourceDiagnostic, ResourceDiscovery } from "./resource-discovery.js";
 
 export type { PromptTemplate } from "../src/resource-types.js";
@@ -69,18 +69,6 @@ const MAX_TEMPLATE_BYTES = 256 * 1024;
 /** 每个命令目录登记的模板数与 Claude Code 子目录层数上限;到了就停并记一条说明。 */
 const MAX_TEMPLATE_FILES = 500;
 const MAX_TEMPLATE_DEPTH = 8;
-
-/** 链接的真实位置是否落在命令目录之外;断链交给后面的读取按不存在处理。 */
-function linksOutside(rootReal: string, path: string): boolean {
-  let real: string;
-  try {
-    real = realpathSync(path);
-  } catch {
-    return false;
-  }
-  const rel = relative(rootReal, real);
-  return rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
-}
 
 /**
  * 发现顺序(后发现的盖过先发现的):Claude Code 用户级 → Claude Code 项目级 → 用户级 → 项目级。
@@ -149,7 +137,7 @@ export function discoverTemplates(
         if (capped) return;
         const p = join(dir, entry.name);
         if (/\.md$/i.test(entry.name)) {
-          if (entry.isSymbolicLink() && linksOutside(rootReal, p)) {
+          if (entry.isSymbolicLink() && !staysInside(rootReal, p)) {
             skip(p, `Skipped template ${p}: the link points outside ${root}.`);
             continue;
           }
