@@ -935,6 +935,7 @@ export async function prepareSessionRuntime(options: {
           search: args.searchTools ?? false,
           powershell: args.powershell ?? false,
           ...(fileHistory && { beforeWrite: fileHistoryHook(target) }),
+          ...(args.afterEdit && { afterEdit: args.afterEdit }),
         });
         // 两个入口共用同scope目录与MCP就绪等待,不另外持有工具或会话状态。
         const scopeTools = () =>

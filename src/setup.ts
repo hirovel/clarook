@@ -215,6 +215,13 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     reason:
       "Keep the loaded tools available. Disable capabilities you do not want the model to use or spend context describing.",
   },
+  afterEdit: {
+    title: "Check after each edit",
+    effect:
+      "Runs your command after each write or edit; {file} is the changed file. A failing exit code appends the start of its output to the tool result. A passing run changes nothing.",
+    reason:
+      "Unset by default: the right command depends on the project, and it runs once per edit, so it has to be fast.",
+  },
   toolPrompts: {
     title: "Tool descriptions",
     effect:

@@ -18,6 +18,7 @@ import { Type } from "@sinclair/typebox";
 import { imageMimeType } from "../../src/images.js";
 import { textResult } from "../../src/tool-result.js";
 import { defineTool, described } from "../../src/tools.js";
+import type { AfterWrite } from "./checks.js";
 import { capLineLength, keepHead, type TruncationPolicy } from "./truncate.js";
 
 /** 整读上限;大文件走按行流式读取,不把整个文件拉进内存。 */
@@ -284,7 +285,10 @@ export type BeforeWrite = (change: {
   callId?: string;
 }) => Promise<(() => void) | undefined>;
 
-export function createWriteTool(cwd = process.cwd(), opts: { beforeWrite?: BeforeWrite } = {}) {
+export function createWriteTool(
+  cwd = process.cwd(),
+  opts: { beforeWrite?: BeforeWrite; afterWrite?: AfterWrite } = {},
+) {
   const directory = resolve(cwd);
   return defineTool({
     name: "write",
@@ -312,10 +316,17 @@ export function createWriteTool(cwd = process.cwd(), opts: { beforeWrite?: Befor
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, after);
       commit?.();
-      return textResult(`wrote ${Buffer.byteLength(args.content, "utf8")} bytes to ${args.path}`);
+      return checked(
+        `wrote ${Buffer.byteLength(args.content, "utf8")} bytes to ${args.path}`,
+        await opts.afterWrite?.(path, ctx),
+      );
     },
   });
 }
+
+/** 写入已经成功:检查的输出附在结果后面,不把这次调用标成错误。 */
+const checked = (done: string, check: string | undefined) =>
+  textResult(check ? `${done}\n\n${check}` : done);
 
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json =>
@@ -345,7 +356,10 @@ export function prepareEditArguments(raw: unknown): unknown {
   return { ...rest, edits: [...(Array.isArray(edits) ? edits : []), item] };
 }
 
-export function createEditTool(cwd = process.cwd(), opts: { beforeWrite?: BeforeWrite } = {}) {
+export function createEditTool(
+  cwd = process.cwd(),
+  opts: { beforeWrite?: BeforeWrite; afterWrite?: AfterWrite } = {},
+) {
   const directory = resolve(cwd);
   return defineTool({
     name: "edit",
@@ -457,8 +471,9 @@ export function createEditTool(cwd = process.cwd(), opts: { beforeWrite?: Before
       });
       writeFileSync(path, after);
       commit?.();
-      return textResult(
+      return checked(
         `applied ${args.edits.length} edit${args.edits.length === 1 ? "" : "s"} with ${matches.length} replacement${matches.length === 1 ? "" : "s"} in ${args.path}.`,
+        await opts.afterWrite?.(path, ctx),
       );
     },
   });

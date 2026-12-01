@@ -109,6 +109,8 @@ export type CommonArgs = {
   showCostEstimate?: boolean;
   /** 屏幕模式(--screen / 配置 screen)。 */
   screen?: "alt" | "main";
+  /** 编辑后检查命令(--after-edit / 配置 afterEdit)。 */
+  afterEdit?: string;
   /** 桌面通知(--notify / 配置 notify)。 */
   notify?: "unfocused" | "always" | "off";
   checkUpdates?: boolean;
@@ -417,6 +419,9 @@ export function parseCommonArgs(
       }
       case "--external-editor":
         out.externalEditor = takeValue(i++, a);
+        break;
+      case "--after-edit":
+        out.afterEdit = takeValue(i++, a);
         break;
       case "--notify": {
         const v = argv[++i];
@@ -763,6 +768,7 @@ Options
   --show-cost-estimate           add cost details to /inspect usage and JSON summaries (default: off)
   --screen alt|main              alt (default): fixed header and status, own scrolling, mouse, search; main keeps the terminal scrollback
   --external-editor COMMAND     edit the current draft with Ctrl+G (uses VISUAL or EDITOR by default)
+  --after-edit COMMAND           run after each write or edit; {file} is the changed file; a failing exit code appends the output to the tool result
   --notify unfocused|always|off  desktop notification when a turn ends or approval is needed (default: only while the terminal is unfocused)
   --check-updates | --no-check-updates  check for a newer release at TUI startup (default: on); never installs automatically
   --offline                      no automatic network activity: no release check, no model catalog refresh
@@ -884,6 +890,7 @@ export function applyPreset(
     if (out.showCostEstimate === undefined && layer.showCostEstimate !== undefined)
       out.showCostEstimate = layer.showCostEstimate;
     if (out.screen === undefined && layer.screen !== undefined) out.screen = layer.screen;
+    if (out.afterEdit === undefined && layer.afterEdit) out.afterEdit = layer.afterEdit;
     if (out.notify === undefined && layer.notify !== undefined) out.notify = layer.notify;
     if (out.checkUpdates === undefined && layer.checkUpdates !== undefined)
       out.checkUpdates = layer.checkUpdates;

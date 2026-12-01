@@ -44,6 +44,18 @@ In a trusted project these subcommands count, each with a fixed list of options:
 
 `awk`, `less`, `xargs`, `tee`, shells and interpreters are not in it, because their arguments can run commands or write files. `grep -R`, `rg -L`, `find -L`, `ls -L` and `diff -r` follow symbolic links and can read outside the working directory. This list is a convenience, not a security boundary: it judges the command text, not what the programs do. It applies to `bash` only, not to `powershell`.
 
+## Check after each edit
+
+Set `afterEdit` to a command that should pass after every change, such as a type check or a linter:
+
+```json
+{ "defaults": { "afterEdit": "pnpm exec tsc --noEmit -p ." } }
+```
+
+or start with `--after-edit 'ruff check {file}'`. Clarook runs the command in the session directory each time `write` or `edit` succeeds; `{file}` is replaced with the changed file's path. When the command exits with 0, the tool result is exactly what it would be without the setting. When it fails, the change stays written and the first 2,000 characters of the output are added to the tool result, so the model sees the problem on its next step instead of several steps later. The inspector shows the result as the model received it.
+
+The command comes from your settings and runs without approval, like a command you type yourself. A project can set it only through `.clarook/settings.json`, which needs the project trust described above. Keep it fast: it runs once per edit and the model waits for it. In a pipeline the exit code is that of the last command, so `tsc | head` never fails; leave the output whole, Clarook cuts it.
+
 ## Tool calls in detail
 
 Built-in `edit` accepts `path` and a nonempty `edits` array. Each item has `oldText`, `newText` and optional `replaceAll`. Every item searches the same original file; matching, ambiguity or overlap errors leave the whole group unwritten. Each item requires a unique match unless it explicitly sets `replaceAll: true`. Valid changes are written together after all checks. Before validation, three common shapes are rearranged into the `edits` array: `edits` sent as a JSON string, a single edit object in place of the array, and one replacement given at the top level (`oldText`, `newText`, optional `replaceAll`). Other shapes are rejected. The session keeps the arguments as the model sent them. Tool previews show each requested replacement and its range; historical parameters remain readable.

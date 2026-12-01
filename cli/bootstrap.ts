@@ -1,6 +1,7 @@
 // 两个入口(tui.ts 交互、run.ts 一次性)共用的组装:配置与模型、工具集、系统提示词、开始会话。只做拼装,不含界面。
 // 参数解析在 args.ts,压缩策略装载在 strategies.ts,扩展模块在 extensions.ts,会话文件在 sessions.ts;
 // 这里把它们再导出,入口与测试从 bootstrap 一处 import(重构块 6)。
+
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
@@ -54,6 +55,7 @@ import type { ResourceDiagnostic, ResourceDiscovery } from "./resource-discovery
 import { openSession, sessionsDir } from "./sessions.js";
 import { applyToolPrompts } from "./tool-prompts.js";
 import { createBashTool, createPowerShellTool, powerShellAvailable } from "./tools/bash.js";
+import { createEditCheck } from "./tools/checks.js";
 import { createFetchTool, type FetchConfig } from "./tools/fetch.js";
 import { type BeforeWrite, createEditTool, createReadTool, createWriteTool } from "./tools/fs.js";
 import { createRememberTool, type MemoryFiles } from "./tools/memory.js";
@@ -381,14 +383,20 @@ export function buildTools(
     powershell?: boolean;
     /** write 与 edit 改动文件之前的回调(文件历史)。 */
     beforeWrite?: BeforeWrite;
+    /** write 与 edit 写入成功后运行的检查命令(设置 afterEdit)。 */
+    afterEdit?: string;
   } = {},
 ): Tool[] {
   const cwd = opts.cwd ?? process.cwd();
+  const writeHooks = {
+    ...(opts.beforeWrite && { beforeWrite: opts.beforeWrite }),
+    ...(opts.afterEdit && { afterWrite: createEditCheck(opts.afterEdit, cwd) }),
+  };
   // 工厂创建独立执行闭包;只有共享的 plan 描述需要复制。
   const base: Tool[] = [
     createReadTool({ cwd }),
-    createWriteTool(cwd, { ...(opts.beforeWrite && { beforeWrite: opts.beforeWrite }) }),
-    createEditTool(cwd, { ...(opts.beforeWrite && { beforeWrite: opts.beforeWrite }) }),
+    createWriteTool(cwd, writeHooks),
+    createEditTool(cwd, writeHooks),
     createBashTool({ cwd, ...(opts.search && { search: true }) }),
     ...(opts.powershell && powerShellAvailable() ? [createPowerShellTool({ cwd })] : []),
     // 缺省只有读、写、改、bash 与 fetch。搜索与计划工具要开才有:实测里模型用 bash 搜索,

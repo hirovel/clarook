@@ -234,6 +234,8 @@ export type Preset = {
   screen?: "alt" | "main";
   /** 桌面通知:unfocused(缺省,只在终端失焦时)| always | off。回合结束与等审批时发。 */
   notify?: "unfocused" | "always" | "off";
+  /** write 与 edit 写入成功后运行的检查命令;`{file}` 换成写入的文件。失败时输出附在工具结果后。缺省不设。 */
+  afterEdit?: string;
   /** TUI 启动后异步检查新版,仅提示,不自动安装。 */
   checkUpdates?: boolean;
   /** 扩展模块路径列表。 */

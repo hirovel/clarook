@@ -13,6 +13,7 @@ import {
 import { basename, join, resolve } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
+import { buildTools } from "../cli/bootstrap.js";
 import {
   changesAfter,
   chooseFileHistory,
@@ -34,7 +35,7 @@ import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
 import type { AssistantTurn } from "../src/provider.js";
 import { contentText } from "../src/tool-result.js";
-import { prepareArgs, validateArgs } from "../src/tools.js";
+import { prepareArgs, type Tool, validateArgs } from "../src/tools.js";
 import { testDirectory } from "./helpers/setup.js";
 
 const SCHEMA = Type.Object({
@@ -214,6 +215,31 @@ describe("文件工具", () => {
     }
     writeFileSync(join(root, "pretend.png"), Buffer.from([0, 1, 2]));
     await expect(read.execute({ path: "pretend.png" }, ctx)).rejects.toThrow("binary file");
+  });
+
+  it("编辑后检查:通过时结果不变,失败时输出附在结果后而写入保留", async () => {
+    const root = testDirectory("kernel-check-");
+    const check = 'if grep -q BAD {file}; then echo "bad word in $(basename {file})"; exit 3; fi';
+    const pick = (tools: Tool[], name: string) => tools.find((t) => t.name === name) as Tool;
+    const plain = buildTools({ cwd: root });
+    const checked = buildTools({ cwd: root, afterEdit: check });
+    const run = async (tools: Tool[], name: string, args: unknown) => {
+      const result = await pick(tools, name).execute(args as never, ctx);
+      return { text: contentText(result.content), isError: result.isError === true };
+    };
+    const good = { path: "a.txt", content: "fine" };
+    expect(await run(checked, "write", good)).toEqual(await run(plain, "write", good));
+    const failed = await run(checked, "write", { path: "it's b.txt", content: "one BAD line" });
+    expect(failed.isError).toBe(false);
+    expect(failed.text).toMatch(/^wrote 12 bytes to it's b\.txt\n\nCheck failed after this change/);
+    expect(failed.text).toContain("bad word in it's b.txt");
+    expect(failed.text).toContain("[Exit code: 3]");
+    expect(readFileSync(join(root, "it's b.txt"), "utf8")).toBe("one BAD line");
+    const edited = await run(checked, "edit", {
+      path: "a.txt",
+      edits: [{ oldText: "fine", newText: "BAD" }],
+    });
+    expect(edited.text).toContain("applied 1 edit with 1 replacement in a.txt.\n\nCheck failed");
   });
 
   it("读写和唯一替换使用显式根,绝对路径仍可访问根外文件", async () => {

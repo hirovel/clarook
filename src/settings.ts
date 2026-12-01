@@ -313,6 +313,15 @@ export const SETTINGS: readonly SettingDef[] = [
   },
   {
     target: "preset",
+    key: "afterEdit",
+    group: "tools",
+    type: "text",
+    note: "command run after each write or edit, such as a type check or linter; {file} is the changed file. A failing exit code appends the start of its output to the tool result; a passing one changes nothing",
+    builtin: undefined,
+    scope: "next start",
+  },
+  {
+    target: "preset",
     key: "toolPrompts",
     group: "tools",
     type: "enum",
