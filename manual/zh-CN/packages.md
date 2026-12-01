@@ -27,7 +27,7 @@ clarook packages remove npm:@example/tools
 
 包可以运行扩展代码，安装前请先审阅。npm 安装带 `--ignore-scripts`，包里的代码只在作为扩展被加载时运行。Clarook 启动时从不下载：已声明但未安装的包会被跳过，并给出安装命令。
 
-想让同一个项目里的人共用一组包，加 `--local`（`-l`）：`clarook packages install --local SOURCE` 把声明写进 `./.clarook/packages.json`，本地路径存成相对项目的写法。项目包只在你于 TUI 里信任这个项目目录之后加载，和 `.clarook/extensions` 是同一次审核；无界面运行遇到未受信的项目会拒绝。你的配置和项目声明了同一个包时，用项目那条。目录受信之前，`clarook packages update` 不处理项目包。移除一处声明时，只要另一处还声明着，已安装的文件就保留。包也可以带主题：放在包的 `themes/` 目录里、或在 `package.json` 的 `clarook.themes` 下列出的 JSON 色板，可以像你自己的主题一样按名字选用。`~/.clarook/themes` 里同名的主题优先。项目声明的包带来的主题不提供，因为选主题发生在项目审核之前。
+想让同一个项目里的人共用一组包，加 `--local`（`-l`）：`clarook packages install --local SOURCE` 把声明写进 `./.clarook/packages.json`，本地路径存成相对项目的写法。项目包只在项目目录受信之后加载，和 `.clarook/extensions` 是同一个决定（见[工具](tools.md)的 Safety 一节）：界面里的审核、`--trust`，或把 `projectTrust` 设为 `always`。无界面运行遇到未受信的项目会跳过它们并说明。你的配置和项目声明了同一个包时，用项目那条。目录受信之前，`clarook packages update` 不处理项目包。移除一处声明时，只要另一处还声明着，已安装的文件就保留。包也可以带主题：放在包的 `themes/` 目录里、或在 `package.json` 的 `clarook.themes` 下列出的 JSON 色板，可以像你自己的主题一样按名字选用。`~/.clarook/themes` 里同名的主题优先。项目声明的包带来的主题不提供，因为选主题发生在项目审核之前。
 
 想先试用一个包而不声明它，把来源交给 `--extension`：`clarook --extension npm:NAME` 或 `clarook --extension git:HOST/OWNER/REPO@REF`。包放在 `~/.clarook/tmp` 下，不写进你的配置。每次启动和 `/reload` 都会对照来源；写了确切版本的 npm 包、已经停在所写提交上的 git 包不再检查。加了 `--offline` 或检查失败时，使用缓存的那份。这样试用的包优先于同一身份的已声明包。
 
