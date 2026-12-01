@@ -22,7 +22,14 @@ import type { EffortLevel, Provider } from "./provider.js";
 import { anthropic, type ThinkingMode } from "./providers/anthropic.js";
 import { type OpenAIDialect, openaiCompat } from "./providers/openai-chat.js";
 import { openaiResponses } from "./providers/openai-responses.js";
-import { defaultPreset, parseSetting, positiveIntegerSetting, settingDef } from "./settings.js";
+import {
+  defaultPreset,
+  type PartSlot,
+  parseParts,
+  parseSetting,
+  positiveIntegerSetting,
+  settingDef,
+} from "./settings.js";
 import type { StatusStyle } from "./status-bar.js";
 import type { SubagentType } from "./subagent.js";
 import type { DescriptionLevel } from "./tools.js";
@@ -160,6 +167,8 @@ export type Preset = {
   execution?: "sequential" | "parallel";
   /** 插话槽:step(缺省,下一步就注入)| turn(等模型停止调用工具)。 */
   steering?: "step" | "turn";
+  /** 槽 → 选中的件:builtin 或扩展件名;没写的槽沿用最后装载的扩展。 */
+  parts?: Partial<Record<PartSlot, string>>;
   /** 每次合格边界的投递数量；两类输入独立计数。 */
   steeringMode?: "one-at-a-time" | "all";
   followUpMode?: "one-at-a-time" | "all";
@@ -595,6 +604,7 @@ function validate(raw: unknown, path: string): KernelConfig {
       );
     if (values?.maxSteps !== undefined && values.maxSteps !== null)
       positiveIntegerSetting("maxSteps", values.maxSteps);
+    if (values?.parts !== undefined) parseParts(values.parts);
     if (values?.subagents?.maxSteps !== undefined && values.subagents.maxSteps !== null)
       positiveIntegerSetting("subagents.maxSteps", values.subagents.maxSteps);
     if (values?.subagents?.depth !== undefined)

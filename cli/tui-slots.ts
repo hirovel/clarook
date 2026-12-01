@@ -4,9 +4,11 @@ import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction-presets.js";
 import { DEFAULT_CONFIG_PATH, type Preset, updateConfig } from "../src/config.js";
 import { now } from "../src/events.js";
 import { type CompactionTiming, queueToTurnEnd, steer } from "../src/loop.js";
-import { parseSetting, settingDef } from "../src/settings.js";
+import { PART_SLOTS, parseSetting, settingDef } from "../src/settings.js";
 import { isCompactionTrigger, parsePreservation } from "./bootstrap.js";
+import { HOOK_NAMES } from "./extensions.js";
 import { keyLabel } from "./keybindings.js";
+import { activeLabel, describeSlot, hookSources } from "./parts.js";
 import { buildCompaction } from "./strategies.js";
 import { c } from "./theme.js";
 import {
@@ -112,12 +114,16 @@ export async function applySlotValue(ctx: TuiContext, slot: string, value: strin
     case "execution":
       if (value !== "sequential" && value !== "parallel")
         throw new Error("Unknown execution strategy");
+      ctx.deps.parts?.setBuiltin("execution", value);
       ctx.agent.setSlot("execution", value);
       break;
-    case "steering":
+    case "steering": {
       if (value !== "step" && value !== "turn") throw new Error("Unknown steering strategy");
-      ctx.agent.setSlot("steering", value === "step" ? steer : queueToTurnEnd);
+      const impl = value === "step" ? steer : queueToTurnEnd;
+      ctx.deps.parts?.setBuiltin("steering", impl);
+      ctx.agent.setSlot("steering", impl);
       break;
+    }
     case "toolPrompts":
       setToolPromptStyle(ctx, value);
       return;
@@ -145,15 +151,33 @@ function slotDescription(ctx: TuiContext, slot: string, value: string): string {
   return value;
 }
 
-/** /inspect slots:当前每个槽的实现。全部是可切换的;切换记事件。 */
+/** /inspect slots:快速切换的当前值,每个可选槽的件与提供者,以及全部执行的钩子来源。与 /pipeline 读同一份描述。 */
 export function slotsList(ctx: TuiContext): string {
   const rows = Object.entries(ctx.slots.state).map(
     ([k, val]) => `  ${c.text(k.padEnd(13))} ${c.text(slotDescription(ctx, k, val))}`,
   );
+  const registry = ctx.deps.parts;
+  const parts = PART_SLOTS.map((slot) => {
+    const { names, active, chosen } = describeSlot(registry, slot);
+    const limit = ctx.agent.slots.termination?.maxSteps;
+    const label =
+      slot === "termination" && active.kind === "builtin"
+        ? `built-in · ${limit ? `${limit} steps` : "no step limit"}`
+        : activeLabel(active);
+    return `  ${c.text(slot.padEnd(14))} ${active.kind === "missing" ? c.danger(label) : c.text(label)}${chosen ? c.subtle(" (chosen)") : names.length ? c.subtle(" (last loaded)") : ""}  ${c.subtle(names.length ? `providers: ${names.join(", ")}` : "no extension provides it")}`;
+  });
+  const hooks = HOOK_NAMES.flatMap((hook) => {
+    const names = hookSources(registry, hook);
+    return names.length ? [`  ${c.text(hook.padEnd(22))} ${c.subtle(names.join(" → "))}`] : [];
+  });
   return [
     `${c.muted("Quick switches")}  ${c.subtle("change with /set <name>; each change is recorded in the session")}`,
     ...rows,
-    `  ${c.text("termination".padEnd(13))} ${c.text(ctx.deps.slots?.termination ? "custom" : "untilIdle")}  ${c.subtle("(--max-steps N at startup)")}`,
+    `${c.muted("Parts")}  ${c.subtle("choose in /pipeline or with the parts setting; each choice is recorded")}`,
+    ...parts,
+    ...(hooks.length
+      ? [`${c.muted("Hooks")}  ${c.subtle("every handler runs, in load order")}`, ...hooks]
+      : []),
   ].join("\n");
 }
 

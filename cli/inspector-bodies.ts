@@ -299,7 +299,7 @@ export function receivedBlocks(rec: RequestRecord, saved?: RequestRecording): Bo
           `prepared-${call.id}`,
           "Prepared arguments",
           JSON.stringify(prepared.args, null, 2),
-          `${call.id} · prepared for approval · execution not implied`,
+          `${call.id} · prepared; execution not implied`,
         ),
         group,
         preview: Object.keys(args ?? {}).join(" · ") || "(no arguments)",

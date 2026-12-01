@@ -315,6 +315,7 @@ export async function startTuiSession(options: {
           ...(runtime
             ? {
                 slots: runtime.slots,
+                parts: runtime.parts,
                 mcp: runtime.mcp,
                 mcpPolicy: runtime.mcpPolicy,
                 skills: runtime.skills.items,

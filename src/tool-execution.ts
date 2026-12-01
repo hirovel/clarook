@@ -451,12 +451,30 @@ async function executeGroup(
     if (signal.aborted) return { call, immediate: interruptedNotice(signal) };
     const approve = () =>
       ctx.approve(Object.freeze({ ...call, args: prepared.args }), ctx.origin, signal);
-    const decision = parent ? await waitForSignal(approve, signal) : await approve();
+    // 审批槽来自扩展:它抛错、返回不成形的值或不理会打断时,这个调用仍要有一条结果,
+    // 否则下一次请求带着没有结果的调用,供应商会拒收。出错与不成形都按没有放行处理。
+    let decision: Awaited<ReturnType<typeof approve>> | typeof WAIT_INTERRUPTED;
+    try {
+      decision = await waitForSignal(approve, signal);
+    } catch (error) {
+      return {
+        call,
+        immediate: `The approval check failed, so this call did not run: ${errorMessage(error)}`,
+      };
+    }
     if (decision === WAIT_INTERRUPTED || signal.aborted)
       return { call, immediate: interruptedNotice(signal) };
-    const allowed = typeof decision === "boolean" ? decision : decision.allowed;
+    const verdict: unknown = decision;
+    const allowed =
+      verdict === true ||
+      (typeof verdict === "object" &&
+        verdict !== null &&
+        (verdict as { allowed?: unknown }).allowed === true);
     if (!allowed) {
-      const reason = typeof decision === "object" ? decision.reason : undefined;
+      const reason =
+        typeof verdict === "object" && verdict !== null
+          ? (verdict as { reason?: string }).reason
+          : undefined;
       return {
         call,
         immediate: reason ? `The user denied this call: ${reason}` : "The user denied this call.",

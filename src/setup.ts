@@ -98,6 +98,14 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     reason:
       "Project modules load only when the exact session directory is trusted (see Project resources). Remembered trust permits future versions in that directory; a parent directory's trust is not inherited.",
   },
+  parts: {
+    title: "Swappable parts",
+    effect:
+      "Chooses which implementation fills a slot such as approve or steering: builtin, or one extension that provides the slot. A slot left unset uses the last loaded extension, and the steering, execution and maxSteps settings still override it as before. Choose parts in /pipeline.",
+    reason:
+      "Two extensions can provide the same slot. Naming the part keeps the choice visible and recorded. When a chosen part is not loaded, sending fails before any request instead of falling back.",
+    example: "approve=guard.mjs steering=builtin",
+  },
   extensionOptions: {
     title: "Extension flag defaults",
     effect:
@@ -642,6 +650,10 @@ export function setupValue(def: SettingDef, value: unknown): string {
   if (def.key === "effort" && value === undefined) return "Model default";
   if (def.key === "compactionMaxTokens" && value === 0) return "Provider default";
   if (def.key === "prompt.skills.include" && value === "all") return "All (including new skills)";
+  if (def.key === "parts") {
+    const chosen = Object.keys((value ?? {}) as object).length;
+    return chosen ? `${chosen} chosen` : "Last loaded";
+  }
   if (def.key === "statusWidgets") return `${Array.isArray(value) ? value.length : 0} shown`;
   if (def.key === "statusStyle")
     return STATUS_STYLES.find((style) => style.label === value)?.name ?? String(value);
@@ -675,6 +687,8 @@ export function setupValue(def: SettingDef, value: unknown): string {
   if (def.type === "list")
     return `${Array.isArray(value) ? value.length : 0} ${def.key === "tools.disable" ? "disabled" : "selected"}`;
   if (def.type === "map") return `${Object.keys((value ?? {}) as object).length} custom previews`;
+  // 文本项没有缺省就是没设;不能显示成选出来的 "Automatic"(见 afterEdit)。
+  if (def.type === "text" && value === undefined) return "Not set";
   return value === undefined ? "Automatic" : String(value);
 }
 

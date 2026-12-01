@@ -25,10 +25,12 @@ import {
   systemPromptFor,
 } from "../cli/bootstrap.js";
 import { commandContext } from "../cli/extensions.js";
+import { describeSlot } from "../cli/parts.js";
 import { prepareSessionRuntime } from "../cli/session-runtime.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { Agent } from "../src/agent.js";
 import { CHECKPOINT_PROMPTS, COMPACTION_REFERENCES } from "../src/compaction-presets.js";
+import type { Preset } from "../src/config.js";
 import { EventLog } from "../src/log.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { TaskSessions } from "../src/subagent.js";
@@ -448,6 +450,106 @@ describe("会话恢复", () => {
     expect(probe.disposed).toBe(2);
     expect(rejected.events.some((event) => event.type === "session/start")).toBe(false);
     expect(() => probe.context.unregisterProvider("plugin")).toThrow(/inactive/);
+  });
+
+  it("同一槽两个扩展:未选沿用后装载者,parts 选前者或内置;恢复时选中件缺失,在请求前失败", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "ak-parts-"));
+    const dir = tmp;
+    const [a, b] = ["a.mjs", "b.mjs"].map((name) => {
+      const file = join(dir, name);
+      writeFileSync(
+        file,
+        `export default () => ({ slots: { approve: () => ({ allowed: false, reason: "denied by ${name}" }) } });`,
+      );
+      return file;
+    }) as [string, string];
+    writeFileSync(join(dir, "notes.txt"), "hello");
+    const run = async (extensions: string[], defaults: Preset = {}) => {
+      const log = new EventLog();
+      const provider = scripted("m", [
+        {
+          text: "",
+          toolCalls: [{ id: "c1", name: "read", args: { path: "notes.txt" } }],
+          stopReason: "tool",
+        },
+        { text: "done", toolCalls: [], stopReason: "end" },
+      ]);
+      const choice = { model: "m", providerName: "p", contextWindow: 100000, provider };
+      const boot: Bootstrap = {
+        config: { default: "p/m", providers: {} },
+        configCreated: false,
+        refreshCatalog: () => {},
+        settingsFor: () => boot.settings,
+        choose: () => choice,
+        chooseOrNone: () => choice,
+        resolve: (value) => value,
+        settings: { listModels: () => [], switchModel: () => choice, setKey() {}, setDefault() {} },
+      };
+      // 与界面恢复同一条路:会话记下的设置值作为最低层,经 applyPreset 变成参数。
+      const args = applyPreset(
+        parseCommonArgs(extensions.flatMap((file) => ["--extension", file])),
+        { default: "p/m", providers: {}, defaults },
+        dir,
+      );
+      const runtime = await prepareSessionRuntime({
+        onContinuationError(error) {
+          throw error;
+        },
+        boot,
+        args: { ...args, subagent: false },
+        sessions: new TaskSessions(log),
+        sessionFile: join(dir, `${Math.random()}.jsonl`),
+        entryCwd: dir,
+      });
+      if (!runtime) throw new Error("Expected a prepared runtime");
+      const agent = new Agent({
+        log,
+        provider,
+        resolveModel: runtime.resolveModel,
+        tools: runtime.tools,
+        slots: runtime.slots,
+        onContinuationError(error) {
+          throw error;
+        },
+      });
+      runtime.activate();
+      runtime.bindAgent(agent);
+      let failure: unknown;
+      try {
+        await agent.prompt("Read notes.txt");
+      } catch (error) {
+        failure = error;
+      }
+      const result = log.events.find((e) => e.type === "tool/result");
+      const outcome = {
+        parts: runtime.parts,
+        log,
+        failure,
+        result: result?.type === "tool/result" ? contentText(result.content) : undefined,
+      };
+      await runtime.dispose();
+      return outcome;
+    };
+    // 未选:与改动前相同,后装载的 b 胜出;两个提供者都列出。
+    const unset = await run([a, b]);
+    expect(describeSlot(unset.parts, "approve")).toMatchObject({
+      names: ["a.mjs", "b.mjs"],
+      active: { kind: "part", name: "b.mjs" },
+      chosen: false,
+    });
+    expect(unset.result).toContain("denied by b.mjs");
+    // 选前者:即使后装载者也提供这个槽,调用的是 a 的审批。
+    const first = await run([a, b], { parts: { approve: "a.mjs" } });
+    expect(first.result).toContain("denied by a.mjs");
+    // 选内置:不设门,调用照常执行。
+    const builtin = await run([a, b], { parts: { approve: "builtin" } });
+    expect(builtin.result).toContain("hello");
+    // 恢复:会话记下的 parts 指向 a(恢复把记下的值放在最低层,见 tui-settings 测试),这次只装了 b。
+    // 不回落到 b 或内置,也不发请求。
+    const missing = await run([b], { parts: { approve: "a.mjs" } });
+    expect(missing.parts.active("approve")).toEqual({ kind: "missing", name: "a.mjs" });
+    expect(String(missing.failure)).toMatch(/approve → a\.mjs.*\/pipeline/);
+    expect(missing.log.events.some((e) => e.type === "request")).toBe(false);
   });
 
   it("新会话保存具名正文,初稿与能力共用发现结果,恢复不重建正文", async () => {

@@ -39,6 +39,10 @@ export const COMMANDS: Command[] = [
     picks: true,
   },
   {
+    name: "pipeline",
+    description: "The session's pipeline as a diagram: see each stage and swap its parts",
+  },
+  {
     name: "edit",
     description:
       "Edit the context: pick a message, then view, edit, compare, restore, drop, rewind",

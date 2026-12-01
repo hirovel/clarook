@@ -1499,6 +1499,51 @@ describe("runTurn", () => {
     expect(contentText(result.content ?? "")).toContain('"wrong": 1');
   });
 
+  it("扩展的审批槽抛错或返回不成形的值:调用不执行但仍有结果,循环继续", async () => {
+    const log = newLog();
+    const ran: string[] = [];
+    await runTurn({
+      log,
+      provider: scripted([
+        {
+          text: "",
+          toolCalls: [
+            call("echo", { text: "a" }, "throws"),
+            call("echo", { text: "b" }, "nothing"),
+            call("echo", { text: "c" }, "allowed"),
+          ],
+          stopReason: "tool",
+        },
+        { text: "", toolCalls: [], stopReason: "end" },
+      ]),
+      tools: [
+        {
+          ...echoTool,
+          async execute(args, ctx) {
+            ran.push(ctx.callId ?? "");
+            return echoTool.execute(args as never, ctx);
+          },
+        },
+      ],
+      slots: {
+        approve: (prepared) => {
+          if (prepared.id === "throws") throw new Error("gate exploded");
+          return (prepared.id === "allowed" ? true : undefined) as never;
+        },
+      },
+    });
+    const results = log.events.flatMap((e) => (e.type === "tool/result" ? [e] : []));
+    expect(results.map((e) => [e.callId, e.isError])).toEqual([
+      ["throws", true],
+      ["nothing", true],
+      ["allowed", false],
+    ]);
+    expect(contentText(results[0]?.content ?? "")).toContain(
+      "The approval check failed, so this call did not run: gate exploded",
+    );
+    expect(ran).toEqual(["allowed"]);
+  });
+
   it("前置显式改参后重新校验,审批固定最终值,原始调用和跨请求身份保留", async () => {
     const log = newLog();
     log.subscribe((event) => {

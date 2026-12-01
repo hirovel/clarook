@@ -256,7 +256,7 @@ describe("事件一句话", () => {
       args: { path: "b" },
     });
     const prepared = eventViewLines(e, 12).map(stripAnsi).join("\n");
-    expect(prepared).toContain("prepared for approval; execution not implied");
+    expect(prepared).toContain("prepared; execution not implied");
     expect(prepared).toContain('"path": "b"');
     e.push({
       type: "tool/executed",

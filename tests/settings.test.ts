@@ -134,6 +134,7 @@ describe("开关登记表", () => {
       preservation: "tokens 5000",
       execution: "parallel",
       steering: "turn",
+      parts: { approve: "guard.mjs", steering: "builtin" },
       steeringMode: "all",
       followUpMode: "all",
       afterEdit: "true",
@@ -216,6 +217,7 @@ describe("开关登记表", () => {
       preservation: args.preservation,
       execution: args.execution,
       steering: args.steering,
+      parts: args.parts,
       steeringMode: args.steeringMode,
       followUpMode: args.followUpMode,
       afterEdit: args.afterEdit,
@@ -235,6 +237,14 @@ describe("开关登记表", () => {
       ),
     ).toMatchObject({ steeringMode: "one-at-a-time", followUpMode: "all" });
     expect(() => parseCommonArgs(["--steering-mode", "batch"])).toThrow("steeringMode takes");
+    // --part 可重复,与配置按槽合并:命令行给的槽优先,其余槽沿用配置;未知槽在入口报错。
+    expect(
+      applyPreset(
+        parseCommonArgs(["--part", "approve=b.mjs", "--part", "termination=builtin"]),
+        config({ parts: { approve: "a.mjs", steering: "builtin" } }),
+      ).parts,
+    ).toEqual({ approve: "b.mjs", termination: "builtin", steering: "builtin" });
+    expect(() => parseCommonArgs(["--part", "onInput=a.mjs"])).toThrow("not a selectable slot");
     expect(() => parseCommonArgs(["--follow-up-mode", "batch"])).toThrow("followUpMode takes");
     const explicitLimits = applyPreset(
       parseCommonArgs([

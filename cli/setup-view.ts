@@ -82,6 +82,8 @@ export type SetupViewDeps = {
   ctx: TuiContext;
   set(def: SettingDef, value: unknown, scope: SetupScope): Promise<SettingChange>;
   open(command: string): void;
+  /** 打开管线图;从那里按 Esc 回到这里。 */
+  pipeline?: () => void;
   onClose(): void;
   onChange(): void;
 };
@@ -413,6 +415,16 @@ export class SetupView implements Component {
             this.index = 0;
           },
         })),
+        ...(this.deps.pipeline
+          ? [
+              {
+                title: "Pipeline view",
+                value: "Stages in execution order · swap parts",
+                note: "The same settings arranged by where they act in a turn. Choose parts there; edit numbers and text here.",
+                run: () => this.deps.pipeline?.(),
+              },
+            ]
+          : []),
         {
           title: "Save as preset",
           value: this.scope === "session" ? "From this session" : "From saved defaults",
@@ -538,6 +550,11 @@ export class SetupView implements Component {
   private edit(def: SettingDef): void {
     this.returnIndex = this.index;
     this.notice = undefined;
+    // 件名来自已装载的扩展,在管线图里按槽列出后选择。
+    if (def.key === "parts" && this.deps.pipeline) {
+      this.deps.pipeline();
+      return;
+    }
     if (this.scope === "session" && def.scope === "next start") {
       this.notice = { ok: false, message: settingTiming(this.deps.ctx, def, this.scope) };
       return;

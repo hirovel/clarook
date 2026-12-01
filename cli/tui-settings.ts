@@ -14,6 +14,7 @@ import { errorMessage } from "../src/providers/errors.js";
 import {
   formatSetting,
   getSetting,
+  PART_SLOTS,
   PRESET_SETTINGS,
   parseSetting,
   parseSkillSources,
@@ -26,6 +27,7 @@ import { configuredValue, type SetupScope, sameSetting, setupSnapshot } from "..
 import { parsePreservation } from "./args.js";
 import { DEFAULT_RESULT_VIEWS } from "./cards.js";
 import { chooseFileHistory, fileHistoryEnabled } from "./file-history.js";
+import type { Parts } from "./parts.js";
 import { buildCompaction, loadSummaryPrompt, validateCompactionName } from "./strategies.js";
 import type { TuiContext } from "./tui-context.js";
 import { applySlotValue, currentCompactionSettings } from "./tui-slots.js";
@@ -126,6 +128,8 @@ export function effectiveSetting(ctx: TuiContext, def: SettingDef): unknown {
       return ctx.agent.slots.execution ?? "sequential";
     case "steering":
       return ctx.slots.state.steering ?? "step";
+    case "parts":
+      return ctx.deps.parts?.parts ?? baseValue();
     case "steeringMode":
       return ctx.agent.steeringMode;
     case "followUpMode":
@@ -184,6 +188,7 @@ const SLOT_SETTINGS = new Set([
   "steeringMode",
   "followUpMode",
   "toolPrompts",
+  "parts",
 ]);
 const DISPLAY_SETTINGS = new Set([
   "fold",
@@ -374,6 +379,9 @@ export async function applySettingNow(
         return;
       }
       return applySlotValue(ctx, def.key, String(value));
+    case "parts":
+      applyParts(ctx, (value ?? {}) as Parts);
+      return;
     case "steeringMode":
     case "followUpMode":
       ctx.agent.configure({ [def.key]: value as QueueMode });
@@ -386,6 +394,28 @@ export async function applySettingNow(
     default:
       return;
   }
+}
+
+/** 换件:重新解析全部可选槽,下一个 turn 生效;每个变化的槽记一条 session/slot。 */
+function applyParts(ctx: TuiContext, next: Parts): void {
+  const registry = ctx.deps.parts;
+  if (!registry) {
+    if (Object.keys(next).length)
+      throw new Error("This view has no prepared extensions to choose parts from.");
+    return;
+  }
+  const before = registry.parts;
+  registry.choose(next);
+  for (const slot of PART_SLOTS) ctx.agent.setSlot(slot, registry.slot(slot));
+  for (const slot of PART_SLOTS)
+    if (before[slot] !== next[slot])
+      ctx.log.append({
+        type: "session/slot",
+        at: now(),
+        slot: `parts.${slot}`,
+        value: next[slot] ?? "unset",
+      });
+  ctx.updateStatus();
 }
 
 export type SettingChange = { ok: boolean; message: string };

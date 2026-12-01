@@ -345,7 +345,7 @@ describe("请求检视器", () => {
     expect(text()).toContain('"text": "hi"');
     insp.handleInput("\x1b[B");
     insp.handleInput("\r");
-    expect(text()).toContain("prepared for approval");
+    expect(text()).toContain("prepared; execution not implied");
     insp.handleInput("\x1b[B");
     insp.handleInput("\r");
     expect(text()).toContain("Execution result");

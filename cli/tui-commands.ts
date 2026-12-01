@@ -43,6 +43,7 @@ import { commandContext, resolveExtensionOptions } from "./extensions.js";
 import { appBindingRows, K, keyLabel, pairLabel } from "./keybindings.js";
 import { describeStatus } from "./mcp/bridge.js";
 import { mcpLogin, mcpLogout } from "./mcp/login.js";
+import { PipelineView } from "./pipeline-view.js";
 import { skillSizeHint, skillSources } from "./prompt.js";
 import { describeInferred } from "./registry.js";
 import { resourcesText } from "./resources.js";
@@ -768,7 +769,7 @@ async function inspectCommand(ctx: TuiContext, arg: string): Promise<void> {
       label: "tools",
       note: `tool definitions and their token cost · ${ctx.tools.length - ctx.slots.disabledTools.size} on`,
     },
-    { label: "slots", note: "the /set quick switches and their current values" },
+    { label: "slots", note: "quick switches, the part in use for each slot, and hook sources" },
     { label: "skills", note: `skills found · ${ctx.skills.length}` },
     { label: "mcp", note: `MCP servers · ${ctx.deps.mcp?.statuses().length ?? 0}` },
     { label: "fields", note: "what this protocol sends, reads and knowingly ignores" },
@@ -2099,19 +2100,45 @@ async function settingsCommand(ctx: TuiContext, arg: string): Promise<void> {
     ctx.note(c.muted(`· ${await setSetting(ctx, parsed.def, parsed.value)}`));
     return;
   }
-  const view = new SetupView({
+  const view = settingsView(ctx);
+  if (key && !view.focus(key)) {
+    ctx.note(c.danger(`unknown setting ${key}`) + c.subtle("  /settings lists them"));
+    return;
+  }
+  ctx.dialog.open(view);
+}
+
+/** Agent setup 与管线图互为入口;Esc 回到打开它的那一个。 */
+function settingsView(ctx: TuiContext, onClose = () => ctx.dialog.close()): SetupView {
+  const view: SetupView = new SetupView({
     ctx,
     set: (def, value, scope) => changeSetting(ctx, def, value, scope),
     open: (text) => {
       void command(ctx, text);
     },
-    onClose: () => ctx.dialog.close(),
+    pipeline: () => openPipeline(ctx, () => ctx.dialog.open(view)),
+    onClose,
     onChange: () => ctx.tui.requestRender(),
   });
-  if (key && !view.focus(key)) {
-    ctx.note(c.danger(`unknown setting ${key}`) + c.subtle("  /settings lists them"));
-    return;
-  }
+  return view;
+}
+
+function openPipeline(ctx: TuiContext, back = () => ctx.dialog.close()): void {
+  const view: PipelineView = new PipelineView({
+    ctx,
+    set: (def, value, scope) => changeSetting(ctx, def, value, scope),
+    open: (text) => {
+      ctx.dialog.close();
+      void command(ctx, text);
+    },
+    parameters: (key) => {
+      const setup = settingsView(ctx, () => ctx.dialog.open(view));
+      setup.focus(key);
+      ctx.dialog.open(setup);
+    },
+    onClose: back,
+    onChange: () => ctx.tui.requestRender(),
+  });
   ctx.dialog.open(view);
 }
 
@@ -2311,6 +2338,10 @@ async function dispatch(
       break;
     case "settings":
       await settingsCommand(ctx, arg);
+      break;
+    case "pipeline":
+      if (arg) ctx.note(c.danger("Usage: /pipeline"));
+      else openPipeline(ctx);
       break;
     case "edit":
       await editDispatch(ctx, arg);

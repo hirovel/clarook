@@ -25,6 +25,8 @@ export const DISPLAY_KEYS = new Set([
   "notify",
   "checkUpdates",
   "offline",
+  // 项目信任的缺省值是用户此刻的决定,不随会话恢复:旧会话里记过 always 不该让项目代码在之后不经询问就加载。
+  "projectTrust",
 ]);
 export const WORK_SETTINGS = PRESET_SETTINGS.filter((def) => !DISPLAY_KEYS.has(def.key));
 export type SessionSetup = {
@@ -111,11 +113,12 @@ export function withCurrentDisplay(values: Preset, current: Preset): Preset {
   return values;
 }
 
-const RESUMED_KEYS = ["model", "effort", "steeringMode", "followUpMode"] as const;
+const RESUMED_KEYS = ["model", "effort", "steeringMode", "followUpMode", "parts"] as const;
 
 /**
  * 无界面恢复时把会话记下的模型、思考级别与队列模式补进尚未指定的参数。
- * 命令行与显式预设优先;只取这四项,不从日志恢复审批、扩展清单等带权限含义的设置。
+ * 命令行与显式预设优先;只取这几项,不从日志恢复扩展清单、项目信任等带权限含义的设置。
+ * parts 只是件名:选中的件没装载时照样在请求之前失败,不会悄悄换成别的实现。
  */
 export function withResumedSetup<
   A extends { preset?: string } & { [K in (typeof RESUMED_KEYS)[number]]?: unknown },
@@ -131,8 +134,10 @@ export function withResumedSetup<
   for (const key of RESUMED_KEYS) {
     const value = getSetting(saved, key);
     if (args[key] !== undefined || preset?.[key] !== undefined || value == null) continue;
+    // 空表等于没有选过件。
+    if (typeof value === "object" && Object.keys(value).length === 0) continue;
     (out as Record<string, unknown>)[key] = value;
-    restored.push(`${key} ${String(value)}`);
+    restored.push(`${key} ${typeof value === "object" ? JSON.stringify(value) : String(value)}`);
   }
   return { args: out, restored };
 }

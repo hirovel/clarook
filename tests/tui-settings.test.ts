@@ -7,12 +7,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
+import { loadExtensions } from "../cli/extensions.js";
 import type { McpPolicyEntry } from "../cli/mcp/policy.js";
+import { PartRegistry } from "../cli/parts.js";
 import { SessionInputs } from "../cli/session-inputs.js";
 import { restoreSessionSetup } from "../cli/session-setup.js";
 import { renderStatusLayout } from "../cli/status-layout.js";
 import { buildCompaction } from "../cli/strategies.js";
 import { createTuiApp, type TuiAppDeps } from "../cli/tui-app.js";
+import { visibleWidth } from "../cli/ui/index.js";
 import {
   COMPACTION_REFERENCES,
   DEFAULT_COMPACTION_SETTINGS,
@@ -21,10 +24,12 @@ import {
 import type { Preset } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
+import { queueToTurnEnd } from "../src/loop.js";
 import type { Message } from "../src/messages.js";
+import { PIPELINE_STAGES } from "../src/pipeline.js";
 import { planTool } from "../src/plan.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
-import { setSetting } from "../src/settings.js";
+import { setSetting, settingDef } from "../src/settings.js";
 import { STATUS_WIDGETS } from "../src/status-bar.js";
 import { createToolSearch } from "../src/tool-discovery.js";
 import { defineTool, type Tool } from "../src/tools.js";
@@ -827,7 +832,7 @@ describe("Agent setup", () => {
     app.setDraft("unrelated draft");
     await app.command("/settings");
     // 分隔线不占导航项;翻页、跳到末尾及返回仍指向正确的模块或操作。
-    expect(menu()).toContain("1–2 of 10");
+    expect(menu()).toContain("1–2 of 11");
     app.dialogInput("\x1b[6~");
     expect(menu()).toMatch(/›\s+Instructions & memory/);
     app.dialogInput(ENTER);
@@ -983,6 +988,129 @@ describe("Agent setup", () => {
     app.dialogInput(ENTER);
     await tick();
     expect(menu()).toContain("Unknown summary template");
+    app.stop();
+  });
+
+  it("管线图:三种尺寸画出八站与回环,方向键走遍各站,Loop 列出扩展件并换成内置 turn,运行中拒绝", async () => {
+    const log = new EventLog();
+    const custom = () => true;
+    const ext = await loadExtensions(
+      [
+        {
+          source: join(tmpdir(), "steer.mjs"),
+          flags: [],
+          factory: () => ({ slots: { steering: custom } }),
+        },
+      ],
+      { cwd: tmpdir(), log },
+    );
+    const parts = new PartRegistry(ext.providers, {}, {}, [], ext.contextChain);
+    let finish: ((turn: AssistantTurn) => void) | undefined;
+    const provider: Provider = {
+      model: "m",
+      complete: () =>
+        new Promise((r) => {
+          finish = r;
+        }),
+    };
+    const { app, term, menu } = boot(
+      { log, provider, slots: parts.resolve(ext.slots), parts },
+      [100, 30],
+    );
+    // 表里的键都已登记:设置改名后图不会悄悄少一组。
+    for (const stage of PIPELINE_STAGES)
+      for (const key of [...stage.choices, ...stage.params])
+        expect(settingDef(key), key).toBeDefined();
+    const titles = PIPELINE_STAGES.map((stage) => stage.title);
+    const fits = (cols: number) => app.dialogLines().every((line) => visibleWidth(line) <= cols);
+    const selected = (title: string) => expect(menu()).toContain(`›${title}`);
+    await app.command("/pipeline");
+    for (const [cols, rows] of [
+      [100, 30],
+      [80, 24],
+    ] as const) {
+      term.resize(cols, rows);
+      for (const title of titles) expect(menu()).toContain(title);
+      // 网格:七条前进连线与回到 Context 的 ↑,不超出终端宽度。
+      expect(menu()).toMatch(/↓←─+┘/);
+      expect(menu().match(/ → /g)?.length).toBeGreaterThanOrEqual(3);
+      expect(menu()).toMatch(/↑ +↓/);
+      expect(menu()).toMatch(/ ←─+ /);
+      expect(fits(cols)).toBe(true);
+    }
+    // 网格内按方向找最近的站,八站都能到达。
+    selected("Input");
+    for (const [key, title] of [
+      ["\x1b[C", "Instructions"],
+      [DOWN, "Compaction"],
+      ["\x1b[D", "Context"],
+      ["\x1b[C", "Compaction"],
+      ["\x1b[C", "Request"],
+      ["\x1b[C", "Model"],
+      [DOWN, "Tools"],
+      ["\x1b[D", "Loop"],
+    ] as const) {
+      app.dialogInput(key);
+      selected(title);
+    }
+    // 60×20 换成列表与左侧回环线;上下走遍八站。
+    term.resize(60, 20);
+    expect(menu()).toContain("┌→");
+    expect(menu()).toMatch(/└─›Loop/);
+    expect(fits(60)).toBe(true);
+    for (let i = 0; i < 7; i++) app.dialogInput("\x1b[A");
+    selected("Input");
+    for (const title of titles.slice(1)) {
+      app.dialogInput(DOWN);
+      selected(title);
+    }
+    expect(menu()).not.toContain("Loop ✎");
+    // 参数行:未设置的文本项显示 Not set,而不是伪装成选中的 Automatic。
+    app.dialogInput("\x1b[A");
+    selected("Tools");
+    app.dialogInput(ENTER);
+    term.resize(100, 30);
+    expect(menu()).toContain("Check after each edit  Not set");
+    app.dialogInput(ESC);
+    term.resize(60, 20);
+    app.dialogInput(DOWN);
+    selected("Loop");
+    app.dialogInput(ENTER);
+    expect(menu()).toContain("After each step");
+    expect(menu()).toContain("After the turn");
+    expect(menu()).toMatch(/› ● ◇ steer\.mjs/);
+    expect(fits(60)).toBe(true);
+    app.dialogInput("\x1b[A");
+    app.dialogInput(ENTER);
+    await tick();
+    expect(app.agent.slots.steering).toBe(queueToTurnEnd);
+    const slotEvents = log.events.filter((e) => e.type === "session/slot");
+    expect(slotEvents).toMatchObject([
+      { slot: "parts.steering", value: "builtin" },
+      { slot: "steering", value: "turn" },
+    ]);
+    expect(restoreSessionSetup(log.events, {}).setup.values).toMatchObject({
+      steering: "turn",
+      parts: { steering: "builtin" },
+    });
+    expect(menu()).toMatch(/● After the turn/);
+    expect(menu()).toContain("Pipeline / Loop ✎");
+    // 运行中换件被拒绝,沿用设置页的原话,不写事件。
+    const pending = app.submit("wait");
+    await tick();
+    const before = log.events.length;
+    app.dialogInput("\x1b[A");
+    app.dialogInput(ENTER);
+    await tick();
+    expect(menu()).toContain("cannot change mid-turn");
+    expect(app.agent.slots.steering).toBe(queueToTurnEnd);
+    expect(log.events.slice(before).some((e) => e.type === "session/slot")).toBe(false);
+    finish?.({ text: "ok", toolCalls: [], stopReason: "end" });
+    await pending;
+    app.dialogInput(ESC);
+    expect(menu()).toContain("Loop ✎");
+    app.dialogInput(ESC);
+    expect(app.dialogLines()).toEqual([]);
     app.stop();
   });
 });

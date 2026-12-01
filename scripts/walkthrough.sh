@@ -78,6 +78,18 @@ steps() { # steps <列> <行>
   shot 05-settings >/dev/null
   step "Esc leaves settings" back
 
+  lit "/pipeline"
+  keys Enter
+  step "/pipeline draws the stages" waitfor "Compaction" 10
+  shot 05b-pipeline >/dev/null
+  keys Right
+  keys Enter
+  step "a stage lists its alternatives" waitfor "Enter apply" 5
+  shot 05c-pipeline-stage >/dev/null
+  keys Escape
+  step "Esc returns to the diagram" waitfor "Enter parts" 5
+  step "Esc leaves the pipeline" back
+
   lit "/inspect usage"
   keys Enter
   step "/inspect usage shows token counts" waitany "tok ·|requests" 10

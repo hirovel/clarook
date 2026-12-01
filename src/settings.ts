@@ -156,6 +156,31 @@ export function parseSkillSources(value: unknown): Record<string, "on" | "off"> 
   return value as Record<string, "on" | "off">;
 }
 
+/** 只有"挑一个"有意义的函数槽能选件;链式与观察钩子全部执行,不在此列。 */
+export const PART_SLOTS = [
+  "approve",
+  "termination",
+  "steering",
+  "execution",
+  "assemble",
+  "beforeToolCall",
+  "afterToolCall",
+] as const;
+export type PartSlot = (typeof PART_SLOTS)[number];
+
+/** parts 的值:槽名 → builtin 或扩展件名。配置、命令行与设置界面共用这一处校验。 */
+export function parseParts(value: unknown): Partial<Record<PartSlot, string>> {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("parts must be an object of slot names and part names.");
+  for (const [slot, name] of Object.entries(value)) {
+    if (!(PART_SLOTS as readonly string[]).includes(slot))
+      throw new Error(`parts: ${slot} is not a selectable slot; choose ${PART_SLOTS.join(", ")}.`);
+    if (typeof name !== "string" || !name.trim())
+      throw new Error(`parts.${slot} needs builtin or an extension part name.`);
+  }
+  return value as Partial<Record<PartSlot, string>>;
+}
+
 export function parseExtensionOptions(value: unknown): ExtensionOptions {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Extension options must be an object of module paths and flag values.");
@@ -854,6 +879,16 @@ export const SETTINGS: readonly SettingDef[] = [
     builtin: "short",
     scope: "next start",
   },
+  {
+    target: "preset",
+    key: "parts",
+    group: "execution",
+    type: "map",
+    items: PART_SLOTS,
+    note: "which implementation fills a slot: builtin or an extension part name; unset follows the last loaded extension",
+    builtin: {},
+    scope: "now",
+  },
   // 项目许可、扩展来源与参数:排在执行方式之后。
   {
     target: "preset",
@@ -1256,7 +1291,7 @@ export function parseSetting(def: SettingDef, text: string): unknown {
         return parseExtensionOptions(/^(none|unset|-)$/i.test(t) ? {} : JSON.parse(t));
       if (def.key === "prompt.skills.sources") return parseSkillSources(JSON.parse(t));
       // "read count bash tail" 或 "read=count"
-      if (/^(none|unset|-)$/i.test(t)) return undefined;
+      if (/^(none|unset|-)$/i.test(t)) return def.key === "parts" ? {} : undefined;
       const parts = t.split(/[\s,=]+/).filter(Boolean);
       if (parts.length % 2 !== 0) throw new Error(`${def.key} takes pairs: name value name value`);
       const out: Record<string, string> = {};
@@ -1268,7 +1303,7 @@ export function parseSetting(def: SettingDef, text: string): unknown {
           );
         out[parts[i] as string] = v;
       }
-      return out;
+      return def.key === "parts" ? parseParts(out) : out;
     }
   }
 }

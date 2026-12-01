@@ -792,6 +792,31 @@ export function resolveExtensionOptions(
   return values;
 }
 
+type ExtensionSlots = NonNullable<TurnDeps["slots"]>;
+/** 一个槽的一个提供者:来源是扩展模块路径。 */
+export type SlotProvider = { source: string; impl: unknown };
+/** 各槽按装载顺序的提供者,以及链式与观察钩子的来源;合并后的 slots 仍按旧规则生成。 */
+export type ExtensionProviders = {
+  slots: Partial<Record<keyof ExtensionSlots, SlotProvider[]>>;
+  hooks: Partial<Record<(typeof HOOK_NAMES)[number], string[]>>;
+};
+/** onContext 链:给定基础 assemble(或内置投影),返回接上全部 onContext 的 assemble。 */
+export type ContextChain = (
+  base?: ExtensionSlots["assemble"],
+) => NonNullable<ExtensionSlots["assemble"]>;
+/** 全部执行、按装载顺序组合的钩子;界面只列来源,不能挑选。 */
+export const HOOK_NAMES = [
+  "onInput",
+  "onUserShell",
+  "onResourcesDiscover",
+  "onContext",
+  "onBeforeOperation",
+  "onProviderRequest",
+  "onProviderResponse",
+  "onStream",
+  "onCacheWarmingDecision",
+] as const;
+
 /** 扩展模块的返回形态:工具、命令、只读呈现、槽实现与事件回调。都可选。 */
 export type Extension = {
   tools?: Tool[];
@@ -833,7 +858,8 @@ export type Extension = {
 
 /**
  * 装载扩展模块(外部注入):default 导出 `(ctx) => Extension`,ctx 里有工作目录与事件日志。
- * 多个模块按顺序合并,后者的槽覆盖前者;工具重名以后者为准。
+ * 多个模块按顺序合并,后者的槽覆盖前者;工具重名以后者为准。providers 记下每个槽的全部提供者,
+ * 由 parts 设置在会话准备时挑选(cli/parts.ts)。
  */
 export async function loadExtensions(
   modules: readonly LoadedExtensionModule[],
@@ -871,6 +897,8 @@ export async function loadExtensions(
     beforeOperationHandlers: LoadedBeforeOperationHandler[];
     commands: ExtensionCommand[];
     toolRenderers: ToolRenderers;
+    providers: ExtensionProviders;
+    contextChain?: ContextChain;
     dispose(): Promise<void>;
   }
 > {
@@ -902,6 +930,8 @@ export async function loadExtensions(
     beforeOperationHandlers: LoadedBeforeOperationHandler[];
     commands: ExtensionCommand[];
     toolRenderers: Record<string, ToolRenderers[string]>;
+    providers: ExtensionProviders;
+    contextChain?: ContextChain;
   } = {
     host,
     extensionFlags: definitions,
@@ -918,6 +948,7 @@ export async function loadExtensions(
     commands: [],
     toolRenderers: Object.create(null),
     slots: {},
+    providers: { slots: {}, hooks: {} },
   };
   const cleanup: (() => void | Promise<void>)[] = [];
   let disposing: Promise<void> | undefined;
@@ -982,6 +1013,16 @@ export async function loadExtensions(
       Object.assign(merged.entryRenderers, ext.entryRenderers);
       Object.assign(merged.toolRenderers, ext.toolRenderers);
       merged.slots = { ...merged.slots, ...ext.slots };
+      // 合并结果仍是"后者覆盖前者";另记下每个槽的全部提供者,供 parts 挑选与界面列出。
+      const { slots: slotProviders, hooks: hookProviders } = merged.providers;
+      for (const [slot, impl] of Object.entries(ext.slots ?? {})) {
+        if (impl === undefined) continue;
+        const providers = slotProviders[slot as keyof ExtensionSlots] ?? [];
+        providers.push({ source: p, impl });
+        slotProviders[slot as keyof ExtensionSlots] = providers;
+      }
+      for (const hook of HOOK_NAMES)
+        if (ext[hook]) hookProviders[hook] = [...(hookProviders[hook] ?? []), p];
       if (ext.onInput) merged.inputHandlers.push({ source: p, handler: ext.onInput });
       if (ext.onUserShell) merged.userShellHandlers.push({ source: p, handler: ext.onUserShell });
       if (ext.onCacheWarmingDecision) merged.cacheWarmingHandlers.push(ext.onCacheWarmingDecision);
@@ -1027,7 +1068,7 @@ export async function loadExtensions(
       };
     if (contexts.length) {
       // 同步链:请求准备与预算判断消费同一份结果,中间不能等待。
-      const base = merged.slots?.assemble;
+      // 链接在选中的 assemble 件之后;parts 换件时用同一条链重新包一次。
       // 失败发生在 request 事实之前,没有请求可挂 request/error;先留下带来源的事实再让本轮结束。
       const fail = (source: string, message: string): never => {
         ctx.log.append({
@@ -1039,25 +1080,23 @@ export async function loadExtensions(
         });
         throw new Error(`${source}: ${message}`);
       };
-      merged.slots = {
-        ...merged.slots,
-        assemble(events) {
-          let messages = base ? base(events) : deriveMessages(events);
-          for (const { source, handler } of contexts) {
-            let next: ReturnType<typeof handler>;
-            try {
-              next = handler([...messages], Object.freeze({ events }));
-            } catch (error) {
-              return fail(source, errorMessage(error));
-            }
-            if (next === undefined) continue;
-            if (!Array.isArray(next))
-              return fail(source, "onContext must return a message array synchronously");
-            messages = next;
+      merged.contextChain = (base) => (events) => {
+        let messages = base ? base(events) : deriveMessages(events);
+        for (const { source, handler } of contexts) {
+          let next: ReturnType<typeof handler>;
+          try {
+            next = handler([...messages], Object.freeze({ events }));
+          } catch (error) {
+            return fail(source, errorMessage(error));
           }
-          return messages;
-        },
+          if (next === undefined) continue;
+          if (!Array.isArray(next))
+            return fail(source, "onContext must return a message array synchronously");
+          messages = next;
+        }
+        return messages;
       };
+      merged.slots = { ...merged.slots, assemble: merged.contextChain(merged.slots?.assemble) };
     }
     if (streams.length)
       merged.slots = {

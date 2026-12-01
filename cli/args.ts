@@ -28,6 +28,7 @@ import {
   type McpSettingValues,
   PRESET_SETTINGS,
   parseExtensionOptions,
+  parseParts,
   parseSetting,
   parseSkillSources,
   setSetting,
@@ -164,6 +165,8 @@ export type CommonArgs = {
   skillsSources?: Record<string, "on" | "off">;
   /** 执行槽:sequential 缺省;parallel = 并行安全的相邻只读调用同时跑。 */
   execution?: ExecutionPolicy;
+  /** 槽 → 选中的件(builtin 或扩展件名);--part 与各层配置按键合并,高层优先。 */
+  parts?: Preset["parts"];
   /** 扩展模块路径(可多个):default 导出一个函数,返回要加的工具与槽实现。 */
   extensions: string[];
   /** --extension 给的包来源(npm:、git:、地址):只在本次调用试用,不写进声明。 */
@@ -412,6 +415,16 @@ export function parseCommonArgs(
         if (v !== "step" && v !== "turn")
           throw new Error(`--steering accepts step or turn, got "${v}"`);
         out.steering = v;
+        break;
+      }
+      case "--part": {
+        const value = takeValue(i++, a);
+        const separator = value.indexOf("=");
+        const slot = value.slice(0, separator).trim();
+        const name = value.slice(separator + 1).trim();
+        if (separator < 1 || !slot || !name)
+          throw new Error("--part requires a slot=name pair, for example approve=guard.mjs");
+        out.parts = { ...out.parts, ...parseParts({ [slot]: name }) };
         break;
       }
       case "--steering-mode":
@@ -717,6 +730,7 @@ Options
   --instructions-as system|user  put project instructions and memory in system (default) or in the first user message
   --execution sequential|parallel  tool execution: default one at a time; parallel = adjacent read-only calls run together
   --steering step|turn           steering: step (default) injects queued messages at the next step; turn waits until the model stops calling tools
+  --part slot=name               choose the part for a slot (repeatable): builtin or an extension part; see /pipeline
   --steering-mode one-at-a-time|all   steering messages per eligible boundary (default: one-at-a-time)
   --follow-up-mode one-at-a-time|all  follow-ups per eligible turn boundary (default: one-at-a-time)
   --preservation "auto|tokens N|ratio X"   recent history kept verbatim; default tokens 20000
@@ -919,6 +933,7 @@ export function applyPreset(
       ) as "continue" | "notify";
     if (out.execution === undefined && layer.execution) out.execution = layer.execution;
     if (out.steering === undefined && layer.steering) out.steering = layer.steering;
+    if (layer.parts !== undefined) out.parts = { ...parseParts(layer.parts), ...out.parts };
     if (out.steeringMode === undefined && layer.steeringMode !== undefined)
       out.steeringMode = parseRegisteredSetting("steeringMode", layer.steeringMode) as NonNullable<
         Preset["steeringMode"]

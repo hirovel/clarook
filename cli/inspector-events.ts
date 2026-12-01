@@ -666,7 +666,7 @@ export function eventViewLines(
       break;
     case "tool/arguments":
       out.push(row("tool", `${e.name} · ${e.callId} · call event #${e.callEvent}`));
-      out.push(row("state", "prepared for approval; execution not implied"));
+      out.push(row("state", "prepared; execution not implied"));
       out.push(...block("prepared arguments", JSON.stringify(e.args, null, 2)));
       break;
     case "tool/executed": {

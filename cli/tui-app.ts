@@ -58,6 +58,7 @@ import type { McpServerStatus } from "./mcp/bridge.js";
 import type { McpPolicyAccess } from "./mcp/policy.js";
 import { type ModelChoice, type ModelSettings, prepareChoice } from "./model-settings.js";
 import { BREATH_MS, breath, SETTLE_MS, sealTone, settleDimness } from "./motion.js";
+import type { PartRegistry } from "./parts.js";
 import type { Skill } from "./prompt.js";
 import type { CapabilitySource } from "./registry.js";
 import type { SessionInputs } from "./session-inputs.js";
@@ -215,6 +216,8 @@ export type TuiAppDeps = {
   compactionName?: string;
   /** 策略槽实现(执行策略、扩展模块换上的槽,包括扩展给的 approve)。 */
   slots?: TurnDeps["slots"];
+  /** 同一槽的全部扩展提供者与 parts 选择;管线图与 /inspect slots 读它,换件经它重新解析。 */
+  parts?: PartRegistry;
   /** 提示词模板:/名 参数 展开成一条用户消息。 */
   templates?: PromptTemplate[];
   /** 当前资源实例提供的扩展命令,执行时才注入宿主UI。 */

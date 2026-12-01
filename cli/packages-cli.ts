@@ -23,7 +23,7 @@ const USAGE = `Usage:
 
 SOURCE is npm:name[@version], git:host/path[@ref], a git URL, or a local directory.
 --local (-l) writes the declaration to ./.clarook/packages.json for everyone using this project;
-project packages load only after the project directory is trusted in the Clarook TUI.
+project packages load only after the project directory is trusted (in the interface, with --trust, or with projectTrust set to always).
 Packages can run extension code. Review a package before installing it.`;
 
 const [command, ...given] = process.argv.slice(2);

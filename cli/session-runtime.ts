@@ -73,6 +73,7 @@ import {
   scanProjectExtensions,
   selectExtensions,
 } from "./packages.js";
+import { missingPartError, PartRegistry } from "./parts.js";
 import {
   type ProjectExtensionReview,
   projectReviewDecision,
@@ -989,6 +990,8 @@ export async function prepareSessionRuntime(options: {
           tools,
           mcp: bridge,
           slots: ext.slots,
+          providers: ext.providers,
+          contextChain: ext.contextChain,
           commands: ext.commands,
           inputHandlers: ext.inputHandlers,
           userShellHandlers: ext.userShellHandlers,
@@ -1058,12 +1061,23 @@ export async function prepareSessionRuntime(options: {
       throw error;
     }
     try {
-      const slots: TurnDeps["slots"] = {
-        ...root.slots,
-        ...(args.maxSteps !== undefined && { termination: maxSteps(args.maxSteps) }),
-        ...(args.execution && { execution: args.execution }),
-        ...(args.steering === "turn" && { steering: queueToTurnEnd }),
-      };
+      // 未选件的槽保持旧优先级:命令行或配置给的 maxSteps、execution、steering=turn 盖过扩展槽。
+      const parts = new PartRegistry(
+        root.providers,
+        args.parts ?? {},
+        {
+          ...(args.maxSteps !== undefined && { termination: maxSteps(args.maxSteps) }),
+          ...(args.execution && { execution: args.execution }),
+          ...(args.steering === "turn" && { steering: queueToTurnEnd }),
+        },
+        [
+          ...(args.maxSteps !== undefined ? (["termination"] as const) : []),
+          ...(args.execution ? (["execution"] as const) : []),
+          ...(args.steering === "turn" ? (["steering"] as const) : []),
+        ],
+        root.contextChain,
+      );
+      const slots: TurnDeps["slots"] = parts.resolve(root.slots);
       refreshProvider = (name) => {
         if (!rootExtensions.state.activated || rootExtensions.state.closed) return;
         const retained = options.current?.()?.choice ?? choice;
@@ -1102,6 +1116,17 @@ export async function prepareSessionRuntime(options: {
             const catalog = selectedSkill && skillCatalog(selectedSkill);
             const fork = async (target: EventLog, parent = rootExtensions): Promise<ChildTools> => {
               const resources = await assemble(target, false, parent);
+              // 子会话用自己那份扩展实例解析同一份 parts;审批、插话、终止与执行沿用父会话已解析的槽。
+              const childParts = new PartRegistry(
+                resources.providers,
+                parts.parts,
+                {},
+                [],
+                resources.contextChain,
+              );
+              const beforeToolCall = childParts.slot("beforeToolCall");
+              const afterToolCall = childParts.slot("afterToolCall");
+              const assembleSlot = childParts.slot("assemble");
               // 目录与说明随派发固定;连接工具持续读取当前子scope,再受首次名单约束。
               const available = () => {
                 const tools = resources.tools.filter((t) => !skillCatalog(t));
@@ -1130,15 +1155,11 @@ export async function prepareSessionRuntime(options: {
                 beforeCompaction: resources.beforeCompaction,
                 onCompaction: resources.onCompaction,
                 onRun: resources.onRun,
-                ...(resources.slots?.beforeToolCall && {
-                  beforeToolCall: resources.slots.beforeToolCall,
-                }),
-                ...(resources.slots?.afterToolCall && {
-                  afterToolCall: resources.slots.afterToolCall,
-                }),
+                ...(beforeToolCall && { beforeToolCall }),
+                ...(afterToolCall && { afterToolCall }),
                 // 这四个槽在命令行宿主里只来自扩展:子会话用自己那份扩展实例的,不用根实例的闭包。
                 requestSlots: {
-                  ...(resources.slots?.assemble && { assemble: resources.slots.assemble }),
+                  ...(assembleSlot && { assemble: assembleSlot }),
                   ...(resources.slots?.providerRequest && {
                     providerRequest: resources.slots.providerRequest,
                   }),
@@ -1268,6 +1289,9 @@ export async function prepareSessionRuntime(options: {
           return options.current?.()?.model ?? prepareChoice(choice, compaction);
         },
         resolveModel: (request: import("../src/model.js").ModelResolveRequest) => {
+          // 选中的件不在就不发请求:审批之类的件不能悄悄换成内置实现。
+          const missing = parts.missing();
+          if (missing.length) throw missingPartError(missing);
           const selected = options.current?.()?.choice ?? choice;
           if (selected.unavailable) throw new Error(selected.unavailable);
           const locator = `${selected.providerName}/${selected.model}`;
@@ -1282,6 +1306,7 @@ export async function prepareSessionRuntime(options: {
         },
         tools: root.tools,
         slots,
+        parts,
         mcp: root.mcp,
         mcpPolicy,
         memory,
