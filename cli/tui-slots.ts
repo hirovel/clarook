@@ -8,7 +8,7 @@ import { PART_SLOTS, parseSetting, settingDef } from "../src/settings.js";
 import { isCompactionTrigger, parsePreservation } from "./bootstrap.js";
 import { HOOK_NAMES } from "./extensions.js";
 import { keyLabel } from "./keybindings.js";
-import { activeLabel, describeSlot, hookSources } from "./parts.js";
+import { activeLabel, describeSlot, hookSources, terminationLimits } from "./parts.js";
 import { buildCompaction } from "./strategies.js";
 import { c } from "./theme.js";
 import {
@@ -162,10 +162,9 @@ export function slotsList(ctx: TuiContext): string {
   const registry = ctx.deps.parts;
   const parts = PART_SLOTS.map((slot) => {
     const { names, active, chosen } = describeSlot(registry, slot);
-    const limit = ctx.agent.slots.termination?.maxSteps;
     const label =
       slot === "termination" && active.kind === "builtin"
-        ? `built-in · ${limit ? `${limit} steps` : "no step limit"}`
+        ? `built-in · ${terminationLimits(ctx.agent.slots.termination)}`
         : activeLabel(active);
     return `  ${c.text(slot.padEnd(14))} ${active.kind === "missing" ? c.danger(label) : c.text(label)}${chosen ? c.subtle(" (chosen)") : names.length ? c.subtle(" (last loaded)") : ""}  ${c.subtle(names.length ? `providers: ${names.join(", ")}` : "no extension provides it")}`;
   });

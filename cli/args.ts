@@ -117,6 +117,8 @@ export type CommonArgs = {
   systemPromptFile?: string;
   appendSystemPromptFile?: string;
   maxSteps?: number;
+  /** 会话估算花费上限(美元)。 */
+  maxCost?: number;
   subagentMaxSteps?: number | null;
   subagentDepth?: number;
   subagentMaxConcurrent?: number;
@@ -191,6 +193,7 @@ export type CommonArgs = {
   compactionExplicit?: boolean;
   subagentExplicit?: boolean;
   maxStepsExplicit?: boolean;
+  maxCostExplicit?: boolean;
   foldExplicit?: boolean;
 };
 
@@ -371,6 +374,13 @@ export function parseCommonArgs(
         if (limit === undefined) delete out.maxSteps;
         else out.maxSteps = limit;
         out.maxStepsExplicit = true;
+        break;
+      }
+      case "--max-cost": {
+        const limit = parseRegisteredSetting("maxCost", takeValue(i++, a)) as number | undefined;
+        if (limit === undefined) delete out.maxCost;
+        else out.maxCost = limit;
+        out.maxCostExplicit = true;
         break;
       }
       case "--subagent-max-steps":
@@ -777,6 +787,7 @@ Options
   --extension <npm:…|git:…>      try a package for this invocation only; checked on every start, nothing is saved
   --extension-discovery all|user|off   automatic extension sources (default: personal and trusted project)
   --max-steps N|none             model steps per main turn (default: no limit)
+  --max-cost USD|none            stop when the session's estimated cost reaches USD (default: no limit)
   --subagent                     add the task tool (sub-agents)
   --subagent-max-steps N|inherit  steps per child run; a type may override (default: inherit parent)
   --subagent-depth N             child generations from main; 1 means children cannot delegate (default: 1)
@@ -937,6 +948,15 @@ export function applyPreset(
       if (layer.maxSteps !== null)
         out.maxSteps = parseRegisteredSetting("maxSteps", String(layer.maxSteps)) as number;
       settled.add("maxSteps");
+    }
+    if (
+      out.maxCost === undefined &&
+      open("maxCost", args.maxCostExplicit) &&
+      layer.maxCost !== undefined
+    ) {
+      if (layer.maxCost !== null)
+        out.maxCost = parseRegisteredSetting("maxCost", String(layer.maxCost)) as number;
+      settled.add("maxCost");
     }
     if (out.subagentMaxSteps === undefined && layer.subagents?.maxSteps !== undefined)
       out.subagentMaxSteps =

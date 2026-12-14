@@ -31,6 +31,7 @@ import { createTuiApp } from "../cli/tui-app.js";
 import { Agent } from "../src/agent.js";
 import { CHECKPOINT_PROMPTS, COMPACTION_REFERENCES } from "../src/compaction-presets.js";
 import type { Preset } from "../src/config.js";
+import type { Price } from "../src/cost.js";
 import { EventLog } from "../src/log.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { TaskSessions } from "../src/subagent.js";
@@ -450,7 +451,7 @@ describe("会话恢复", () => {
     expect(() => probe.context.unregisterProvider("plugin")).toThrow(/inactive/);
   });
 
-  it("同一槽两个扩展:未选沿用后装载者,parts 选前者或内置;恢复时选中件缺失,在请求前失败", async () => {
+  it("同一槽两个扩展:未选沿用后装载者,parts 选前者或内置;恢复时选中件缺失,在请求前失败;maxCost 到上限停下并拒绝新一轮", async () => {
     tmp = mkdtempSync(join(tmpdir(), "ak-parts-"));
     const dir = tmp;
     const [a, b] = ["a.mjs", "b.mjs"].map((name) => {
@@ -462,17 +463,29 @@ describe("会话恢复", () => {
       return file;
     }) as [string, string];
     writeFileSync(join(dir, "notes.txt"), "hello");
-    const run = async (extensions: string[], defaults: Preset = {}) => {
-      const log = new EventLog();
-      const provider = scripted("m", [
-        {
-          text: "",
-          toolCalls: [{ id: "c1", name: "read", args: { path: "notes.txt" } }],
-          stopReason: "tool",
-        },
-        { text: "done", toolCalls: [], stopReason: "end" },
-      ]);
-      const choice = { model: "m", providerName: "p", contextWindow: 100000, provider };
+    const run = async (
+      extensions: string[],
+      defaults: Preset = {},
+      scene: { log?: EventLog; provider?: Provider; price?: Price } = {},
+    ) => {
+      const log = scene.log ?? new EventLog();
+      const provider =
+        scene.provider ??
+        scripted("m", [
+          {
+            text: "",
+            toolCalls: [{ id: "c1", name: "read", args: { path: "notes.txt" } }],
+            stopReason: "tool",
+          },
+          { text: "done", toolCalls: [], stopReason: "end" },
+        ]);
+      const choice = {
+        model: "m",
+        providerName: "p",
+        contextWindow: 100000,
+        provider,
+        ...(scene.price && { price: scene.price }),
+      };
       const boot: Bootstrap = {
         config: { default: "p/m", providers: {} },
         configCreated: false,
@@ -569,6 +582,53 @@ describe("会话恢复", () => {
       for (const slot of ["steering", "execution", "termination"] as const)
         expect((await run([loop], defaults as Preset)).parts.active(slot).kind, slot).toBe("part");
     expect((await run([loop], { maxSteps: 3 })).parts.active("termination").kind).toBe("builtin");
+    // maxCost 同理选内置终止;parts 明确选了件时用件。模型没有价格就算不出花费:请求之前拒绝。
+    const unpriced = await run([loop], { maxCost: 1 });
+    expect(unpriced.parts.active("termination").kind).toBe("builtin");
+    expect(String(unpriced.failure)).toContain(
+      "maxCost is set, but p/m has no price, so spending cannot be estimated. Set a price for the model or unset maxCost.",
+    );
+    expect(unpriced.log.events.some((e) => e.type === "request")).toBe(false);
+    const chosen = await run([loop], { maxCost: 1, parts: { termination: "loop.mjs" } });
+    expect(chosen.parts.active("termination").kind).toBe("part");
+    // 花费上限:每个请求 1000 输入 token × $10/百万 = $0.01。到 $0.035 时第 4 个请求之后停,不发第 5 个。
+    let sent = 0;
+    const spender: Provider = {
+      model: "m",
+      wire: ({ messages }, tools) => ({ model: "m", messages, tools }),
+      async complete() {
+        sent++;
+        return {
+          text: "",
+          toolCalls: [{ id: `c${sent}`, name: "read", args: { path: "notes.txt" } }],
+          stopReason: "tool",
+          ...(sent !== 5 && { usage: { inputTokens: 1000, outputTokens: 0 } }),
+        };
+      },
+    };
+    const priced = { provider: spender, price: { input: 10, output: 0 } };
+    const capped = await run([], { maxCost: 0.035 }, priced);
+    expect(capped.failure).toBeUndefined();
+    expect(capped.log.events.filter((e) => e.type === "request")).toHaveLength(4);
+    expect(capped.log.events.at(-1)).toMatchObject({
+      type: "decision",
+      slot: "termination",
+      steps: 4,
+      reason: "cost limit $0.035 reached (estimated $0.04)",
+    });
+    // 已到上限的会话(例如恢复后)不开新一轮:请求之前拒绝,说清估算、上限和怎么继续。
+    const atCap = await run([], { maxCost: 0.035 }, { ...priced, log: capped.log });
+    expect(String(atCap.failure)).toContain(
+      "This session's estimated cost $0.04 has reached maxCost $0.035, so nothing was sent; raise maxCost",
+    );
+    expect(capped.log.events.filter((e) => e.type === "request")).toHaveLength(4);
+    // 调高上限就能继续。第 5 个请求没报用量:不停下,按已知小计继续算,第 7 个请求后到 $0.06。
+    const raised = await run([], { maxCost: 0.055 }, { ...priced, log: capped.log });
+    expect(raised.failure).toBeUndefined();
+    expect(sent).toBe(7);
+    expect(raised.log.events.at(-1)).toMatchObject({
+      reason: "cost limit $0.055 reached (estimated $0.06)",
+    });
     // 请求改写是一条链:直接给 slots.providerRequest 的扩展与返回 onProviderRequest 的扩展按装载顺序都执行。
     const [direct, hook] = [
       [

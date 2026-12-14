@@ -5,10 +5,11 @@ import type { Agent, AgentOptions } from "../src/agent.js";
 import { createCodemode } from "../src/codemode.js";
 import { contextSize } from "../src/context.js";
 import { changeContext } from "../src/context-edit.js";
+import { fmtUsd, usageTotals } from "../src/cost.js";
 import { now } from "../src/events.js";
 import { setHistoryLabel } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
-import { maxSteps, queueToTurnEnd, type TurnDeps, waitForHook } from "../src/loop.js";
+import { queueToTurnEnd, type TurnDeps, waitForHook } from "../src/loop.js";
 import { deriveMessages } from "../src/messages.js";
 import type { PreparedModel } from "../src/model.js";
 import { parseEffort } from "../src/provider.js";
@@ -69,7 +70,7 @@ import {
   scanProjectExtensions,
   selectExtensions,
 } from "./packages.js";
-import { missingPartError, PartRegistry } from "./parts.js";
+import { builtinTermination, missingPartError, PartRegistry } from "./parts.js";
 import {
   type ProjectExtensionReview,
   projectReviewDecision,
@@ -576,6 +577,21 @@ export async function prepareSessionRuntime(options: {
           )
         : {};
     const skillDiscovery = options.skillDiscovery ?? initialized.skillDiscovery;
+    // 花费上限对照状态栏那份合计:主会话日志里的全部请求(含恢复前的),不含子会话;
+    // 完整估算优先,有请求缺用量时用已知小计。查价与界面同一条链:配置接口优先,其次所选模型带来的。
+    const priceOf = (model: string) => {
+      const selected = options.current?.()?.choice ?? choice;
+      const locator = `${selected.providerName}/${selected.model}`;
+      const current = model === selected.model || model === locator;
+      return (
+        registry.settings.priceFor?.(current ? locator : model) ??
+        (current ? selected.price : undefined)
+      );
+    };
+    const sessionCost = () => {
+      const totals = usageTotals(log.events, priceOf);
+      return totals.cost ?? totals.knownCost ?? 0;
+    };
     const compaction = await buildCompaction(args, choice.contextWindow, cwd);
     const memory = args.memory ? memoryFiles(cwd) : undefined;
     if (!skillDiscovery)
@@ -1041,16 +1057,20 @@ export async function prepareSessionRuntime(options: {
     try {
       // execution、steering 只配置内置实现:扩展件在位时由件提供,直到 parts 选了 builtin。
       // 这样槽的归属只取决于装载的扩展与 parts,启动与恢复一致(快照会把缺省值也写成显式值)。
-      // maxSteps 例外:给了步数上限就用内置终止,上限不被扩展悄悄吃掉;未设置时快照里也没有它。
+      // maxSteps、maxCost 例外:给了上限就用内置终止,上限不被扩展悄悄吃掉;未设置时快照里也没有它。
+      const termination = builtinTermination(
+        args.maxSteps,
+        args.maxCost === undefined ? undefined : { limit: args.maxCost, estimate: sessionCost },
+      );
       const parts = new PartRegistry(
         root.providers,
         args.parts ?? {},
         {
-          ...(args.maxSteps !== undefined && { termination: maxSteps(args.maxSteps) }),
+          ...(termination && { termination }),
           ...(args.execution && { execution: args.execution }),
           ...(args.steering === "turn" && { steering: queueToTurnEnd }),
         },
-        args.maxSteps !== undefined ? ["termination"] : [],
+        termination ? ["termination"] : [],
         root.contextChain,
       );
       const slots: TurnDeps["slots"] = parts.resolve(root.slots);
@@ -1270,6 +1290,17 @@ export async function prepareSessionRuntime(options: {
           const selected = options.current?.()?.choice ?? choice;
           if (selected.unavailable) throw new Error(selected.unavailable);
           const locator = `${selected.providerName}/${selected.model}`;
+          if (args.maxCost !== undefined) {
+            if (!priceOf(locator))
+              throw new Error(
+                `maxCost is set, but ${locator} has no price, so spending cannot be estimated. Set a price for the model or unset maxCost.`,
+              );
+            const spent = sessionCost();
+            if (spent >= args.maxCost)
+              throw new Error(
+                `This session's estimated cost ${fmtUsd(spent)} has reached maxCost ${fmtUsd(args.maxCost)}, so nothing was sent; raise maxCost with --max-cost, or save a higher one in /settings and restart, to continue.`,
+              );
+          }
           return registry.resolveModel(locator, request, log, () => {
             const current = options.current?.()?.choice ?? choice;
             return (

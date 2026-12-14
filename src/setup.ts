@@ -1,5 +1,6 @@
 // Agent 组成的说明数据。终端与未来客户端共用;不执行策略,不保存另一份运行状态。
 import type { Preset } from "./config.js";
+import { fmtUsd } from "./cost.js";
 import {
   defaultPreset,
   getSetting,
@@ -435,6 +436,15 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     example:
       "20 permits up to 20 loop steps in one turn; none removes the cap. A response containing three tool calls still counts as one step.",
   },
+  maxCost: {
+    title: "Session cost limit",
+    effect:
+      "Stops the turn after a step once the session's estimated cost, as the status bar counts it, reaches this many US dollars. A new turn at or over the limit is refused before any request.",
+    reason:
+      "No limit by default. Use it for unattended runs. The step that crosses the limit still finishes, and child sessions are not counted.",
+    example:
+      "0.5 stops once the estimate reaches $0.50; none removes the cap. It needs a price for the model.",
+  },
   autoRetry: {
     title: "Automatic retry",
     effect:
@@ -643,6 +653,8 @@ export function setupValue(def: SettingDef, value: unknown): string {
   if (def.key === "model" && value === undefined) return "Configured default";
   if (def.key === "planReminder" && value === 0) return "Off";
   if (def.key === "maxSteps") return value == null ? "No limit" : `${value} steps / turn`;
+  if (def.key === "maxCost")
+    return value == null ? "No limit" : `${fmtUsd(Number(value))} per session`;
   if (def.key === "subagents.maxSteps")
     return value == null ? "Inherit parent limit" : `${value} steps / run`;
   if (def.key === "subagents.depth") return `${value} generation${value === 1 ? "" : "s"}`;

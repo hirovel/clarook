@@ -64,6 +64,8 @@ import type { Tool } from "./tools.js";
 export type TerminationPolicy = ((state: { steps: number }) => string | null) & {
   /** 内置步数限制的实际数值,供子任务持久记录;自定义策略不序列化函数。 */
   readonly maxSteps?: number;
+  /** 宿主给的花费上限(美元),只供展示;估算由宿主闭包提供,内核不懂价格。 */
+  readonly maxCost?: number;
 };
 
 /** 缺省不设步数上限,循环到模型不再调工具为止。 */

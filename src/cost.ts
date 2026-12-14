@@ -288,6 +288,12 @@ export function fmtCost(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
+/** 上限与对照它的估算:整分写两位小数,其余保留三位有效数字。 */
+export function fmtUsd(usd: number): string {
+  const cents = Math.round(usd * 100);
+  return `$${Math.abs(usd * 100 - cents) < 1e-9 ? (cents / 100).toFixed(2) : Number(usd.toPrecision(3))}`;
+}
+
 /**
  * 费用的粗略形态:两位有效数字,前面带 ≈。费用是实测 token 乘目录单价算出来的,不是账单,
  * 屏幕上常驻的那份不该假装精确;四位小数留给检视器。

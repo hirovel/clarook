@@ -124,6 +124,7 @@ describe("开关登记表", () => {
       extensionDiscovery: "off",
       subagent: true,
       maxSteps: 42,
+      maxCost: 0.5,
       "subagents.maxSteps": 12,
       "subagents.depth": 3,
       "subagents.maxConcurrent": 4,
@@ -207,6 +208,7 @@ describe("开关登记表", () => {
       extensionDiscovery: args.extensionDiscovery,
       subagent: args.subagent,
       maxSteps: args.maxSteps,
+      maxCost: args.maxCost,
       "subagents.maxSteps": args.subagentMaxSteps,
       "subagents.depth": args.subagentDepth,
       "subagents.maxConcurrent": args.subagentMaxConcurrent,
@@ -519,6 +521,10 @@ describe("开关登记表", () => {
         expect(() => parseSetting(def(key), bad)).toThrow("positive whole number");
     expect(() => parseSetting(def("subagents.depth"), "none")).toThrow("positive whole number");
     expect(formatSetting(def("subagents.maxSteps"), null)).toBe("inherit");
+    expect(parseSetting(def("maxCost"), "0.035")).toBe(0.035);
+    expect(parseSetting(def("maxCost"), "none")).toBeUndefined();
+    for (const bad of ["0", "-1", "Infinity", "five", ""])
+      expect(() => parseSetting(def("maxCost"), bad)).toThrow("maxCost takes US dollars");
     expect(parseSetting(def("notify"), "always")).toBe("always");
     expect(parseSetting(def("results"), "read head bash all")).toEqual({
       read: "head",

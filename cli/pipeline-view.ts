@@ -17,6 +17,7 @@ import {
   PartRegistry,
   type Parts,
   partNames,
+  terminationLimits,
 } from "./parts.js";
 import { c, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
@@ -344,7 +345,6 @@ export class PipelineView implements Component {
     }
     for (const slot of slots) {
       const active = this.active(slot);
-      const limit = this.deps.ctx.agent.slots.termination?.maxSteps;
       groups.push({
         title: SLOT_TITLE[slot],
         meta: `parts.${slot} · next turn`,
@@ -353,9 +353,10 @@ export class PipelineView implements Component {
           {
             label:
               slot === "termination"
-                ? `Built-in · ${limit ? `${limit} steps` : "no step limit"}`
+                ? `Built-in · ${terminationLimits(this.deps.ctx.agent.slots.termination)}`
                 : BUILTIN_LABEL[slot],
-            note: slot === "termination" ? "maxSteps applies only to the built-in part" : "",
+            note:
+              slot === "termination" ? "maxSteps and maxCost apply only to the built-in part" : "",
             current: active.kind === "builtin",
             apply: () => this.commitPart(slot, BUILTIN_PART),
           },

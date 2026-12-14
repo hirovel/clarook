@@ -276,7 +276,12 @@ function applyTruncation(
     capture.missingFrom === undefined
       ? `Full output: ${fullPath}`
       : `Recording incomplete from byte ${capture.missingFrom}; available prefix: ${fullPath}`;
-  return `${shown}\n[${range}. ${capture.exitCode === 0 ? "Exit code: 0. " : ""}${location}]`;
+  // 截断时说明下一步:带这句话时,下一步更常去查全文而不是重跑命令(观察数据,见架构文档第十七代)。路径留在末尾。
+  const next =
+    t.truncated || capture.omitted
+      ? "To see the rest, search the full output or read part of it instead of rerunning the command. "
+      : "";
+  return `${shown}\n[${range}. ${capture.exitCode === 0 ? "Exit code: 0. " : ""}${next}${location}]`;
 }
 
 function findBash(): string | null {

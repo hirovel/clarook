@@ -262,6 +262,8 @@ export type Preset = {
   appendSystemPromptFile?: string;
   subagent?: boolean;
   maxSteps?: number | null;
+  /** 会话估算花费上限(美元);null 表示不设。 */
+  maxCost?: number | null;
   /** null 表示继承父步数上限;类型仍可单独指定上限。 */
   subagents?: {
     maxSteps?: number | null;
@@ -608,6 +610,12 @@ function validate(raw: unknown, path: string): KernelConfig {
       );
     if (values?.maxSteps !== undefined && values.maxSteps !== null)
       positiveIntegerSetting("maxSteps", values.maxSteps);
+    if (
+      values?.maxCost !== undefined &&
+      values.maxCost !== null &&
+      !(typeof values.maxCost === "number" && Number.isFinite(values.maxCost) && values.maxCost > 0)
+    )
+      throw new Error("maxCost takes US dollars above 0, or null");
     if (values?.parts !== undefined) parseParts(values.parts);
     if (values?.subagents?.maxSteps !== undefined && values.subagents.maxSteps !== null)
       positiveIntegerSetting("subagents.maxSteps", values.subagents.maxSteps);

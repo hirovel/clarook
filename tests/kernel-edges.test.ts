@@ -292,6 +292,13 @@ describe("bash 工具的其它边界", () => {
     expect(contentText(spilled.content)).not.toContain("a\nb");
     const file = contentText(spilled.content).match(/Full output: (.+)\]/)?.[1];
     expect(file && readFileSync(file, "utf8")).toBe("a\nb\nc\nd\n");
+    // 截断的说明带下一步怎么做;没截断的结果不带。
+    expect(contentText(spilled.content)).toContain(
+      "instead of rerunning the command. Full output:",
+    );
+    expect(contentText((await tool.execute({ command: "printf 'c\\n'" }, ctx())).content)).toBe(
+      "c",
+    );
     const large = await createBashTool().execute(
       { command: "yes X | head -c 70000; printf '\\nDIRECT_END\\n'" },
       ctx(),

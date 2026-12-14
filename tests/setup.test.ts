@@ -657,7 +657,8 @@ describe("setup data and persistence", () => {
       }),
     );
     vi.spyOn(process, "cwd").mockReturnValue(dir);
-    const terminal = new VirtualTerminal(80, 24);
+    // 审核页的首屏要容下 MCP 清单:临时目录路径长的机器上(macOS)说明文字多折几行,24 行不够。
+    const terminal = new VirtualTerminal(100, 50);
     let host: Awaited<ReturnType<typeof startTuiSession>> | undefined;
     try {
       const starting = startTuiSession({

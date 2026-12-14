@@ -1,9 +1,10 @@
 // 换件:按 parts 设置在同一槽的多个提供者之间挑一个。扩展返回值不变;装载器只多记一份提供者清单。
 // 未选的槽由最后装载的扩展提供;execution、steering 设置只配置内置实现,不换掉在位的件。
-// 唯一的例外是 maxSteps:设了步数上限就用内置终止。
+// 唯一的例外是 maxSteps 与 maxCost:设了任一上限就用内置终止。
 // 选中的件找不到时不回落到内置实现,发送在任何请求之前失败。
 
-import type { TurnDeps } from "../src/loop.js";
+import { fmtUsd } from "../src/cost.js";
+import { maxSteps, type TerminationPolicy, type TurnDeps } from "../src/loop.js";
 import { PART_SLOTS, type PartSlot } from "../src/settings.js";
 import type { ContextChain, ExtensionProviders, SlotProvider } from "./extensions.js";
 
@@ -49,8 +50,37 @@ export function missingPartError(missing: readonly { slot: string; name: string 
 }
 
 /**
- * 一组扩展实例的换件状态。builtins 是内置实现的当前配置(由 maxSteps、execution、steering 决定);
- * overridden 是未选时也用内置实现的槽,只有设了 maxSteps 的 termination。
+ * 内置终止:步数与花费两个上限合成一个策略,都没设时为 undefined(内核缺省不停)。
+ * 花费由宿主的 estimate 给出(状态栏同一份会话合计),内核不知道价格;maxSteps 属性留给子任务记录。
+ */
+export function builtinTermination(
+  steps: number | undefined,
+  cost: { limit: number; estimate: () => number } | undefined,
+): TerminationPolicy | undefined {
+  if (!cost) return steps === undefined ? undefined : maxSteps(steps);
+  const stepPolicy = steps === undefined ? undefined : maxSteps(steps);
+  return Object.assign(
+    (state: { steps: number }) => {
+      const stopped = stepPolicy?.(state);
+      if (stopped) return stopped;
+      const spent = cost.estimate();
+      return spent >= cost.limit
+        ? `cost limit ${fmtUsd(cost.limit)} reached (estimated ${fmtUsd(spent)})`
+        : null;
+    },
+    { ...(steps !== undefined && { maxSteps: steps }), maxCost: cost.limit },
+  );
+}
+
+/** /pipeline 与 /inspect slots 共用:内置终止当前的上限。 */
+export function terminationLimits(policy: TerminationPolicy | undefined): string {
+  const steps = policy?.maxSteps ? `${policy.maxSteps} steps` : "no step limit";
+  return policy?.maxCost ? `${steps} · ${fmtUsd(policy.maxCost)} cost limit` : steps;
+}
+
+/**
+ * 一组扩展实例的换件状态。builtins 是内置实现的当前配置(由 maxSteps、maxCost、execution、steering 决定);
+ * overridden 是未选时也用内置实现的槽,只有设了 maxSteps 或 maxCost 的 termination。
  */
 export class PartRegistry {
   private readonly overridden = new Set<PartSlot>();

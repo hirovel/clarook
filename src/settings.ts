@@ -820,6 +820,16 @@ export const SETTINGS: readonly SettingDef[] = [
   },
   {
     target: "preset",
+    key: "maxCost",
+    group: "execution",
+    type: "number",
+    values: [{ label: "0.5" }, { label: "2" }, { label: "10" }],
+    note: "US dollars of estimated session cost; none is unlimited; checked after each step",
+    builtin: undefined,
+    scope: "next start",
+  },
+  {
+    target: "preset",
     key: "facts.repeats",
     group: "execution",
     type: "bool",
@@ -1251,6 +1261,12 @@ export function parseSetting(def: SettingDef, text: string): unknown {
       }
       if (def.key === "subagents.maxSteps" && t === "inherit") return null;
       if (def.key === "maxSteps" && /^(none|unset|-)$/i.test(t)) return undefined;
+      if (def.key === "maxCost") {
+        if (/^(none|unset|-)$/i.test(t)) return undefined;
+        if (!t || !Number.isFinite(n) || n <= 0)
+          throw new Error("maxCost takes US dollars above 0, or none");
+        return n;
+      }
       if (
         ["maxSteps", "subagents.maxSteps", "subagents.depth", "subagents.maxConcurrent"].includes(
           def.key,

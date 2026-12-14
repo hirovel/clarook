@@ -27,6 +27,7 @@ Open these entries in `/settings`, switch to **Saved defaults**, and restart to 
 | Setting under `defaults` | Default | Meaning |
 | --- | --- | --- |
 | `maxSteps` | unset / `null` | Main model steps per turn; no limit by default. `--max-steps N\|none` |
+| `maxCost` | unset / `null` | Estimated session cost in US dollars; child sessions are not counted. See [Configure your setup](settings.md). `--max-cost USD\|none` |
 | `subagents.maxSteps` | `null` / `inherit` | Steps per child run. A type's limit wins, then this setting, then the parent's limit. `--subagent-max-steps N\|inherit` |
 | `subagents.depth` | `1` | Child generations from main. `1`: children cannot delegate; `2`: grandchildren allowed. `--subagent-depth N` |
 | `subagents.maxConcurrent` | `20` | Active child runs across the session tree, including preparation, cleanup and resumed runs. Full capacity rejects new work. `--subagent-max-concurrent N` |

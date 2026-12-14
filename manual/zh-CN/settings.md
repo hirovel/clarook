@@ -6,12 +6,14 @@
 
 状态栏显示粗略金额，例如 `cost ≈$0.012`；只有每次请求都返回了用量、模型也有价格时才显示，否则不显示。从 `statusWidgets` 里去掉 `cost` 即可隐藏。离开界面时，Clarook 打印一行请求数、输入与输出 token 和同一份估算。`showCostEstimate` 把细节加进 `/inspect usage` 和一次性模式的 JSON 摘要：完整估算，或已知小计与缺失原因。费用估算只统计主会话，不含子任务。金额依据返回的 token 用量和配置或目录价格计算，不是账单。 模型调用返回时独立记录用量，失败携带的已知用量也保留。费用按发出请求的模型计价，每次请求只计算一次。随历史复制的用量事实也参与新会话累计；父子统计不能直接相加作为整个任务的账单。 一次性模式的 JSON 与事件流摘要只统计本次运行，恢复会话时也不累加旧轮开销。
 
+`maxCost` 给整个会话的估算花费设上限，单位美元，例如 `--max-cost 0.50`；不设置就没有上限。它统计的是状态栏同一份合计：包含恢复之前花掉的部分，不含子任务。有请求没返回用量时，按已知小计计算，运行继续。上限在每一步结束后检查，所以越过上限的那一步会花完，会话可能超出这一步的花费。随后这一轮停下，理由是 `cost limit $0.50 reached (estimated $0.52)`，和步数上限一样记录。已经到达或超过上限时，新一轮在任何请求之前被拒绝；用 `--max-cost` 调高，或在 `/settings` 保存更高的值后重启。上限需要模型有价格：设了 `maxCost` 而模型没有价格时，拒绝发送。它和 `maxSteps` 一样在启动时读取。
+
 ## 管线图
 
 `/pipeline` 按一条消息实际经过的顺序画出会话的八站：输入、指令（每个会话准备一次），然后是循环的上下文、压缩、请求、模型、工具、循环；模型不再调用工具之前，循环站回到上下文。Agent setup 首页的 **Pipeline view** 打开同一个视图。每个框显示当前选择和一项实时读数，例如上下文大小、上一轮的步数。方向键在站间移动，Enter 列出这一站的可选项，Tab 在本会话与已保存默认值之间切换，Esc 返回。
 
 可选项里 `●` 是正在用的，`○` 是其他项。`✎` 表示这一站或这一组与缺省不同。`◇` 表示由扩展提供的件，后跟件名：文件名，打包的扩展取包名。Enter 经过与 `/settings` 相同的设置生效，生效时点和运行中的拒绝也相同。数字与文字参数仍在 `/settings` 修改：**[Parameters…]** 打开它并定位到这一站的第一个参数，在那里按 Esc 回到管线图。
 
-多个扩展提供同一个槽（`approve`、`termination`、`steering`、`execution`、`assemble`、`beforeToolCall`、`afterToolCall`）时，这一站列出全部提供者。选择一个即写入 `parts` 设置：每个槽填 `builtin` 或件名，也可用 `--part slot=name`（可重复）。没选的槽由最后装载的扩展提供。站里列出的 `steering`、`execution` 选项属于内置件：扩展件在位时选其中一项，会先把这个槽换成 `builtin`。设了 `maxSteps` 就用内置的终止，除非你选了件。**Clear this choice** 清掉这个槽的选择。每次选择都记入会话，恢复时还原。项目的 `.clarook/settings.json` 不能设置 `parts`。始终按装载顺序全部执行的钩子，例如 `onInput`、`onContext`、`onProviderRequest`，只列出来源，不能挑选。
+多个扩展提供同一个槽（`approve`、`termination`、`steering`、`execution`、`assemble`、`beforeToolCall`、`afterToolCall`）时，这一站列出全部提供者。选择一个即写入 `parts` 设置：每个槽填 `builtin` 或件名，也可用 `--part slot=name`（可重复）。没选的槽由最后装载的扩展提供。站里列出的 `steering`、`execution` 选项属于内置件：扩展件在位时选其中一项，会先把这个槽换成 `builtin`。设了 `maxSteps` 或 `maxCost` 就用内置的终止，除非你选了件。选了件时，`maxCost` 到达后仍会拒绝下一个请求。**Clear this choice** 清掉这个槽的选择。每次选择都记入会话，恢复时还原。项目的 `.clarook/settings.json` 不能设置 `parts`。始终按装载顺序全部执行的钩子，例如 `onInput`、`onContext`、`onProviderRequest`，只列出来源，不能挑选。
 
 选中的件没有装载时（例如恢复会话时扩展换了），它的框显示 `missing <件名>`，发送会在任何请求之前失败，错误点名槽和件。重新装载那个扩展，或在 `/pipeline` 里换一个件。Clarook 不会自行换成别的件。
