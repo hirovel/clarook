@@ -540,7 +540,10 @@ describe("setup data and persistence", () => {
       const original = host.file();
       // 已受信的目录:新会话用项目的系统提示词,项目设置层盖过个人缺省。
       expect(savedSystem(original)).toBe("Project system v1.");
-      expect(host.app().setup().values.maxSteps).toBe(3);
+      expect(host.app().agent.slots.termination?.maxSteps).toBe(3);
+      // 项目层的值只在这次准备里生效,不随会话保存:快照记用户自己的 7,之后不受信地恢复也拿不到项目的值。
+      expect(host.app().setup().values.maxSteps).toBe(7);
+      expect(restoreSessionSetup(EventLog.load(original).events, {}).setup.values.maxSteps).toBe(7);
       // 用户目录的同名文件被项目盖过:/resources 说明谁生效、谁没用上。
       await host.app().command("/resources");
       let resourcePages = "";
@@ -597,13 +600,27 @@ describe("setup data and persistence", () => {
       expect(readFileSync(marker, "utf8")).toBe(loaded);
       expect(savedSystem(host.file())).toBe("User system.");
       expect(host.app().setup().values.maxSteps).toBe(7);
-      // --trust 管整次运行:换到没记住的目录也直接载入,不问,不写进配置。
+      // --trust 只指启动的目录:换到没记住的目录照样先审核,跳过就不载入,也不写进配置。
       await host.close();
       host = undefined;
       terminal = new VirtualTerminal(80, 24);
       host = await start(["--trust"]);
-      await host.switchSession({ kind: "directory", directory: other, source: "current" });
-      expect(existsSync(otherMarker)).toBe(true);
+      const elsewhere = host.switchSession({
+        kind: "directory",
+        directory: other,
+        source: "current",
+      });
+      await vi.waitFor(() =>
+        expect(host?.app().dialogLines().join("\n")).toContain("Project extensions"),
+      );
+      host.app().dialogInput("\x1b");
+      await vi.waitFor(() =>
+        expect(host?.app().dialogLines().join("\n")).toContain("Load project extensions?"),
+      );
+      host.app().dialogInput("\x1b[B");
+      host.app().dialogInput("\r");
+      await elsewhere;
+      expect(existsSync(otherMarker)).toBe(false);
 
       const mcpCommand = join(dir, "never-start-mcp.mjs");
       writeFileSync(

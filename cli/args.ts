@@ -25,6 +25,7 @@ import {
 } from "../src/loop.js";
 import { EFFORT_LEVELS, type EffortLevel, parseEffort } from "../src/provider.js";
 import {
+  getSetting,
   type McpSettingValues,
   PRESET_SETTINGS,
   parseExtensionOptions,
@@ -34,9 +35,10 @@ import {
   setSetting,
   settingDef,
 } from "../src/settings.js";
+import { sameSetting } from "../src/setup.js";
 import type { LoadedExtensionFlag } from "./extensions.js";
 import { remotePackageSource } from "./packages.js";
-import { projectSettings } from "./project-trust.js";
+import { projectSettings, projectTrustKey } from "./project-trust.js";
 import { isToolPromptStyle } from "./tool-prompts.js";
 
 function parseRegisteredSetting(key: string, value: string): unknown {
@@ -123,6 +125,10 @@ export type CommonArgs = {
   help: boolean;
   /** 本次运行对项目资源的决定(--trust / --no-trust):盖过记住的许可与 projectTrust,不保存。 */
   trust?: boolean;
+  /** --trust 所指目录的键,applyPreset 按启动目录填;换目录后重新解析参数时原样带着。 */
+  trustRoot?: string;
+  /** 项目设置层盖住的设置在没有项目层时的值(键 → 值);见 userSettings。 */
+  withoutProject?: Record<string, unknown>;
   /** 项目资源未受信时的缺省做法;只来自命令行之外的用户配置与预设,项目 settings.json 不能设。 */
   projectTrust?: Preset["projectTrust"];
   /** 工具描述风格槽:命令行 > 预设 > 配置 > guided。 */
@@ -187,6 +193,30 @@ export type CommonArgs = {
   maxStepsExplicit?: boolean;
   foldExplicit?: boolean;
 };
+
+/** 会话快照在登记的设置之外还带这三项。 */
+const SETUP_EXTRA_KEYS = ["extensions", "systemPromptFile", "appendSystemPromptFile"] as const;
+
+/** 启动时生效的设置:登记的设置加扩展清单与提示词文件。 */
+export function startupSettings(args: CommonArgs): Preset {
+  return {
+    ...settingsFromArgs(args),
+    extensions: args.extensions,
+    ...(args.systemPromptFile && { systemPromptFile: args.systemPromptFile }),
+    ...(args.appendSystemPromptFile && { appendSystemPromptFile: args.appendSystemPromptFile }),
+  };
+}
+
+/**
+ * 同一份设置,项目设置层盖住的键换回用户自己那几层的值。会话快照与换会话用这一份:
+ * 项目定的命令、扩展与设置只在项目受信的那次准备里由项目层给出,不跟着会话走到 --no-trust 或别的目录。
+ */
+export function userSettings(args: CommonArgs): Preset {
+  let values = startupSettings(args);
+  for (const [key, value] of Object.entries(args.withoutProject ?? {}))
+    values = setSetting(values, key, value);
+  return values;
+}
 
 /** 给设置工作台一份解析后的启动快照,不把配置文件的后来变化当成运行中的值。 */
 export function settingsFromArgs(args: CommonArgs): Preset {
@@ -717,7 +747,7 @@ Options
     )}|./strategy.mjs   default ${DEFAULT_COMPACTION_SETTINGS.compaction}; summary uses separate history and active-turn checkpoints
   --resume <file or unique filename prefix> | --continue   resume and append to the same file
   --system-prompt <file> | --append-system-prompt <file>
-  --trust | --no-trust           load or skip this folder's .clarook extensions, packages, prompts, settings and themes for this run; nothing is saved
+  --trust | --no-trust           load or skip this folder's .clarook extensions, packages, prompts, settings and themes for this run; nothing is saved; --trust covers the starting folder only
   --project-trust ask|always|never   untrusted project resources: ask in the UI and skip without one (default), always load, never load
   --lifecycle-error-policy continue|stop  explicit session check failures (default continue); veto always stops
   --input-error-policy stop|continue  extension input failures (default stop); cancellation always stops
@@ -768,7 +798,7 @@ Options
   --show-cost-estimate           add cost details to /inspect usage and JSON summaries (default: off)
   --screen alt|main              alt (default): fixed header and status, own scrolling, mouse, search; main keeps the terminal scrollback
   --external-editor COMMAND     edit the current draft with Ctrl+G (uses VISUAL or EDITOR by default)
-  --after-edit COMMAND           run after each write or edit; {file} is the changed file; a failing exit code appends the output to the tool result
+  --after-edit COMMAND           run after each write or edit; {file} is the changed file, already quoted; a failing exit code appends the output to the tool result
   --notify unfocused|always|off  desktop notification when a turn ends (default: only while the terminal is unfocused)
   --check-updates | --no-check-updates  check for a newer release at TUI startup (default: on); never installs automatically
   --offline                      no automatic network activity: no release check, no model catalog refresh
@@ -1027,6 +1057,7 @@ export function applyPreset(
       projectTrust,
     ) as Preset["projectTrust"];
   // 已受信项目的设置层排在预设之后、用户 defaults 之前:项目值盖过个人缺省,命令行和预设仍然优先。
+  if (out.trust && out.trustRoot === undefined) out.trustRoot = projectTrustKey(cwd);
   const project = projectSettings(cwd, out);
   for (const key of ["approve", "approval"])
     if (project && key in project)
@@ -1064,5 +1095,16 @@ export function applyPreset(
   if (skills.include !== undefined) out.skillsInclude = skills.include;
   if (skills.load) out.skillsLoad = skills.load;
   if (skills.sources !== undefined) out.skillsSources = parseSkillSources(skills.sources);
+  if (project) {
+    // 同一份参数不读项目层再解析一遍;两边不同的键就是项目层给的。
+    const [mine, theirs] = [out, applyPreset({ ...args, trust: false }, config, cwd)].map(
+      startupSettings,
+    ) as [Preset, Preset];
+    out.withoutProject = Object.fromEntries(
+      [...PRESET_SETTINGS.map((def) => def.key), ...SETUP_EXTRA_KEYS]
+        .filter((key) => !sameSetting(getSetting(mine, key), getSetting(theirs, key)))
+        .map((key) => [key, getSetting(theirs, key)]),
+    );
+  }
   return out;
 }

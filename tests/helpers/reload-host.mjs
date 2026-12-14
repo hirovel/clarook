@@ -250,7 +250,7 @@ try {
       "---\nname: new-proof\ndescription: New proof\n---\nNew skill instructions.\n",
     );
     writeFileSync(helper, 'export const version = "v2";\n');
-    assert.equal(host.app().setup().values.planReminder, 5);
+    assert.equal(host.app().agent.planReminder, 5);
     writeFileSync(projectSettingsFile, JSON.stringify({ planReminder: 6 }));
     config.default = "p/other";
     config.defaults.effort = "low";
@@ -307,7 +307,7 @@ try {
     assert.equal(host.app().setup().values.maxSteps, 7);
     assert.equal(host.app().setup().values.execution, "parallel");
     // 项目设置层在 reload 时重读:文件里的新值生效。
-    assert.equal(host.app().setup().values.planReminder, 6);
+    assert.equal(host.app().agent.planReminder, 6);
     assert.ok(host.app().agent.tools.some((tool) => tool.name === "read"));
     assert.ok(!host.app().agent.tools.some((tool) => tool.name === "write"));
     assert.ok(
@@ -401,7 +401,7 @@ try {
     await host.app().command("/reload");
     assert.equal(host.app(), reloadedView);
     assert.ok(host.app().lines(200).join("\n").includes("settings.json is not valid JSON"));
-    assert.equal(host.app().setup().values.planReminder, 6);
+    assert.equal(host.app().agent.planReminder, 6);
     assert.equal(state.requests, 0);
     assert.equal(state.network, 0);
     await log.checkpoint();

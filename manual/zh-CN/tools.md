@@ -14,11 +14,11 @@ Clarook 以你账户的权限执行每个工具调用，事先不询问。`bash`
 
 一个目录可以自带代码与指令：`.clarook` 扩展、`.clarook/packages.json` 声明的包、`.clarook/SYSTEM.md` 与 `APPEND_SYSTEM.md`、`.clarook/settings.json` 和 `.clarook/themes`。目录受信时它们才加载。Clarook 按这个顺序决定：
 
-1. 命令行的 `--trust` 或 `--no-trust` 决定本次运行，不保存。
+1. 命令行的 `--trust` 或 `--no-trust` 决定本次运行，不保存。`--trust` 指的是启动时所在的目录：会话中换到别的目录，那个目录按第 2、3 步决定。`--no-trust` 对本次运行里的每个目录都生效。
 2. 以前信任过的目录直接加载。在界面里选 **Trust and remember** 会把目录的真实路径存进配置的 `projectExtensionTrust`。
 3. 其余由 `projectTrust` 设置决定：`ask`（默认）、`always` 或 `never`。
 
-`ask` 时，界面列出这个目录要加载的东西，问 **Load project extensions?**。一次性、JSON 和 RPC 运行没有人可问，跳过项目资源，并在 stderr 打一行，写明目录和放行的办法。`projectTrust` 在你的配置、预设里设，或用 `--project-trust`；项目自己的 `settings.json` 设不了它。信任只覆盖目录本身，不延及子目录。`.mcp.json` 里的项目 MCP 服务器另有审核（见 [MCP](mcp.md)）。
+`ask` 时，界面列出这个目录要加载的东西，问 **Load project extensions?**。一次性、JSON 和 RPC 运行没有人可问，跳过项目资源，并在 stderr 打一行，写明目录和放行的办法。`projectTrust` 在你的配置、预设里设，或用 `--project-trust`；项目自己的 `settings.json` 设不了它。信任只覆盖目录本身，不延及子目录。受信项目 `settings.json` 里的值只在加载这个项目时生效，不随会话保存：用 `--no-trust` 恢复会话，或撤销信任之后再恢复，用的是你自己的设置。`.mcp.json` 里的项目 MCP 服务器另有审核（见 [MCP](mcp.md)）。
 
 ### 用扩展拦下工具调用
 
@@ -49,7 +49,7 @@ export default (ctx) => ({
 { "defaults": { "afterEdit": "pnpm exec tsc --noEmit -p ." } }
 ```
 
-也可以用 `--after-edit 'ruff check {file}'` 启动。每次 `write` 或 `edit` 成功后，Clarook 在会话目录里运行这条命令；`{file}` 会换成刚改动的文件路径。命令以 0 退出时，工具结果和不设这一项时完全相同。命令失败时，改动仍然保留，输出的前 2,000 个字符附在工具结果后面，模型在下一步就能看到问题，而不是几步之后才发现。检视器里看到的就是模型收到的结果。
+也可以用 `--after-edit 'ruff check {file}'` 启动。每次 `write` 或 `edit` 成功后，Clarook 在会话目录里运行这条命令；`{file}` 会换成刚改动的文件路径，已经按 shell 的规则加好引号，写的时候不要再自己加引号。命令以 0 退出时，工具结果和不设这一项时完全相同。命令失败时，改动仍然保留，输出的前 2,000 个字符附在工具结果后面，模型在下一步就能看到问题，而不是几步之后才发现。检视器里看到的就是模型收到的结果。
 
 这条命令来自你的设置，和你自己敲的命令一样运行。项目只能通过 `.clarook/settings.json` 设置它，而那需要上文说的项目信任。命令要快：每次编辑运行一次，模型会等它。管道的退出码是最后一条命令的，所以 `tsc | head` 永远不会失败；不要自己截断输出，Clarook 会截。
 
@@ -59,20 +59,18 @@ export default (ctx) => ({
 
 内置 `bash` 每次从其配置的工作目录开始。`cd` 只影响本次调用；在其他目录执行时写成 `cd 路径 && 命令`。目录变化不延续到后续调用。 `bash` 或 `powershell` 运行期间，TUI 在调用行下显示输出的最后 5 行，最多每 100 毫秒刷新一次，结果到达后由正式结果替换。交给模型的结果里，同一行或不超过 24 行的同一段连续重复三次以上时只显示一次，后面跟一行 `[previous N lines repeated M more times]`。随会话保存的完整输出不变。
 
-在 TUI 中按 Ctrl+O 完全展开子任务卡片，可查看其自身记录的 scope 名、首次模型和工具、每次运行步数及剩余委派深度。内建 scope 解释仅供参照，自定义 scope 可以复用这些名字。`No numeric limit` 不会覆盖自定义终止规则。缺失或无效身份显示为不可用，不因此允许续聊。Ctrl+R 以只读方式检查子任务的实际请求和上下文。
+`approve` 槽看到的是实际执行参数，先完成适用的本地校验与标量类型转换。本地校验判定无效的参数直接返回工具错误，不经过这个槽；模型原始参数仍保存在历史中。OpenAI 兼容流在 `[DONE]` 结束读取，无需等待 HTTP 连接关闭，并保留此前收到的用量信息。适配器仍须确认有效的结束原因，才能执行工具调用。
 
-任务默认前台运行，模型显式设置 `background: true` 才转为后台。后台保留自己的上下文，主会话可以继续。用 `/tasks` 查看真实状态、结果与日志，停止某次运行，或停止当前会话前台工作及全部子任务。主输入可用时，后台仍可能工作。界面区分执行完成与报告是否进入主会话，启动确认不代表完成。
+模型生成工具调用时，界面显示各工具名和已收到的参数字节数。重试、取消或失败会撤下未完成的工具预览。执行采用完整响应，仍须通过校验与 `approve` 槽（如有）。Provider 与 Agent 集成统一使用 `onStream` 接收文本、思考、工具参数增量和尝试生命周期；原 `onDelta`、`onReasoning` 回调已删除。增量仅供临时展示，不保存为会话事实。
 
-启动确认包含本次 run ID。模型用 `task({ action: "status", run: "run-…" })` 查询，将 action 改为 `"wait"` 导入最终结果，或用 `"cancel"` 取消该次运行。续聊仍使用 `resume` 中的子任务 ID，并创建新的 run。取消等待不会取消子任务。通过 `wait` 导入的结果使用该次正常工具应答，不再自动投递第二份。
+扩展可以记录旁支事件，原请求捕获的输入与 HTTP 正文仍关联原请求。主会话与子任务的实时对话均按已提交事件顺序显示，包括同步观察者追加的内容；重新打开主会话也使用同一顺序。
 
-Esc 只中断前台活动或当前等待，后台任务继续。后台共享项目目录，沿用原工具权限；按任务分文件属于协作规则，不提供文件隔离。切换会话后，本进程继续持有已接纳的后台任务与启动时的槽。例如从 A 切到 B 后，A 的后台任务继续使用 A 的日志。正常退出会停止各任务树，保存每份日志并释放写锁。重启只恢复结果或未知中断状态，不自动重跑任务。
+扩展通过 `slots.beforeToolCall` 在 `approve` 槽之前显式返回 `{ args: replacement }` 替换参数，不返回则保留准备值。替换值按现有 JSON 参数规则重新校验和转换；无效替换或准备错误作为工具错误返回，不执行。`approve` 槽读取固定的最终快照，执行器拿独立副本。历史和后续模型输入中的原始调用保持不变。
 
-后台完成后，默认允许自然空闲的父会话继续综合。将 `subagents.completion` 改为 `notify`，则等下一次明确操作。两种模式都不会越过用户停止、步数上限、未激活会话或无关历史路线。报告标明自动子任务来源，不代表用户授权。非交互运行等待后台和允许的后继活动结束，再输出一次最终结果。
+每个通过校验的调用都把最终参数记为 `tool/arguments` 事件，绑定原助手事件和调用 ID。检视器并列显示 **Model arguments** 与 **Prepared arguments**，拒绝的调用和缺少正文附件的恢复会话也可查看。准备记录不证明执行。录制开始事件引用参数事实，不重复整份参数。前置函数沿用现有槽替换规则；工厂创建的子任务使用自身实例，静态 SDK 工具数组保留父槽继承。
 
-续聊保留首次类型、所选供应商/模型、实际工具名、每次运行的步数上限和剩余嵌套深度，重启后也一样。调高当前深度不会扩权，低于原深度则拒绝续聊。原资源缺失或显式改成另一类型时，也在向模型发送新任务前报错。旧子日志没有执行身份时仍可查看，但不能续聊。扩展提供的 `approve` 槽沿用父会话当前的那个；模型别名背后的版本与工具实现本身不冻结。
+执行器返回或抛错后，`tool/executed` 立即记录执行结果，未开启 Recording 的 SDK 会话也一样；它替代原录制完成事件。检视器分别显示 **Execution result**、原始输出字节 **Original output** 和 **Result for model**。最终 `tool/result` 引用执行事实，只有最终结果进入模型输入。执行前被拒绝的调用没有执行事实。已保存执行结果但缺少最终模型结果时仍保持未完成，恢复不重跑工具、不自动回填原结果。纯内存 SDK 须由宿主保存事件日志，才能在退出后恢复。
 
-嵌套任务在工具和 runtime 重准备后继续使用原活日志。保存状态、Ctrl+S、会话切换和退出覆盖整棵任务树；失败写入按现有退出规则保留供重试。内核集成使用 `new TaskSessions(log).tool(options)`；跨轮保留持有者，通过 `logs()` 统一保存和释放。task 工具与 `inProcessRunner` 都接收完整的 `model`，通过 `dist/src/model.js` 的 `prepareModel({ provider, modelLocator, contextWindow, price?, effortLevels? }, compaction?)` 准备。task 可传模型 getter 读取当前选择；显式子模型与恢复使用的 `modelFor(locator)` 也须返回同一完整结果。每次派发得到按实际模型窗口绑定的独立压缩配置。自动保留策略在压缩时读取实际窗口，切换模型与嵌套任务同样适用。`inProcessRunner` 还必须传已准备的 `log`。
+工具 `execute` 统一返回 `ToolResult`：有序 `content` 文字/图片块、可选运行期 `structuredContent`、原执行界面 `details` 和 `isError`。文字工具使用 `src/tool-result.ts` 的 `textResult(text)`，旧字符串返回接口已移除。`read` 在原有 20 MiB 整读预算内直接返回 PNG、JPEG、GIF、WebP 图片字节，图片不接受按行参数。原执行与最终模型结果都可保存内嵌图片；`details` 随原执行保存供检查，`structuredContent` 不另存原生事件。原始实录沿用现有采集规则。
 
-内核集成的后台回投需要把同一持有者作为 `tasks` 传给 `new Agent({ log, provider, tools, tasks, onContinuationError })`。用 `tasks.configure({ completion, maxConcurrent })` 调整策略，订阅 `runs()` 快照显示状态。退出时先 `stopAll()`，等待 `waitForIdle()`，再保存和释放 `logs()` 及工具资源。
-
-新子任务的历史逐事件捕获，一次安装，初始化不再反复复制中间数组。内核集成可用 `EventLog.create(events, { filePath, sourceRecording })` 获得同样行为。它在取得 writer 前拒绝非法 JSON，要求目标日志和录制路径未被使用，并在写入历史前复制引用的正文。实时 `append` 沿用原不可变快照规则。
+扩展通过 `slots.afterToolCall` 为已知执行结果返回 `{ content?, structuredContent?, isError? }`，不返回则保持原值。回调观察不可变的原始模型调用、准备好的参数和执行结果，可替换给模型的全部有序图文、配套程序 JSON 与错误标记。替换正文却未提供新 `structuredContent` 时，丢弃旧程序值。耗时、outcome 和历史引用保持不变。unknown 与没有实际执行的调用跳过回调。后处理报错时，模型收到明确的后处理错误，原执行状态仍保留。取消会结束本地等待、记录后处理已中断应答并丢弃迟到替换值；扩展代码仍须响应 signal 才能停止。前后置函数采用相同的子实例归属规则，后处理按调用顺序运行，再追加既有结果附注。

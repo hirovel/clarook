@@ -1510,6 +1510,7 @@ describe("runTurn", () => {
           toolCalls: [
             call("echo", { text: "a" }, "throws"),
             call("echo", { text: "b" }, "nothing"),
+            call("echo", { text: "d" }, "getter"),
             call("echo", { text: "c" }, "allowed"),
           ],
           stopReason: "tool",
@@ -1528,6 +1529,13 @@ describe("runTurn", () => {
       slots: {
         approve: (prepared) => {
           if (prepared.id === "throws") throw new Error("gate exploded");
+          // 读 allowed 时才抛错的返回值,同样按检查失败给结果。
+          if (prepared.id === "getter")
+            return {
+              get allowed(): boolean {
+                throw new Error("getter exploded");
+              },
+            };
           return (prepared.id === "allowed" ? true : undefined) as never;
         },
       },
@@ -1536,12 +1544,38 @@ describe("runTurn", () => {
     expect(results.map((e) => [e.callId, e.isError])).toEqual([
       ["throws", true],
       ["nothing", true],
+      ["getter", true],
       ["allowed", false],
     ]);
     expect(contentText(results[0]?.content ?? "")).toContain(
       "The approval check failed, so this call did not run: gate exploded",
     );
     expect(ran).toEqual(["allowed"]);
+    // 不返回的槽不挡住中止:前置钩子与审批各挂起一次,中止后这一轮都能结束,调用仍有一条结果。
+    for (const slot of ["beforeToolCall", "approve"] as const) {
+      const hung = newLog();
+      const cancel = new AbortController();
+      const turn = runTurn({
+        log: hung,
+        provider: scripted([
+          { text: "", toolCalls: [call("echo", { text: "a" }, "waits")], stopReason: "tool" },
+          { text: "", toolCalls: [], stopReason: "end" },
+        ]),
+        tools: [echoTool],
+        signal: cancel.signal,
+        slots: {
+          [slot]: () => {
+            queueMicrotask(() => cancel.abort());
+            return new Promise<never>(() => {});
+          },
+        },
+      });
+      await turn;
+      expect(
+        hung.events.flatMap((e) => (e.type === "tool/result" ? [[e.callId, e.isError]] : [])),
+        slot,
+      ).toEqual([["waits", true]]);
+    }
   });
 
   it("前置显式改参后重新校验,审批固定最终值,原始调用和跨请求身份保留", async () => {

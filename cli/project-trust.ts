@@ -24,9 +24,13 @@ export type ProjectExtensionReview = {
   files: string[];
 };
 
-/** 本次运行对项目资源的选择。trust 来自 --trust / --no-trust,不保存;projectTrust 来自用户配置、预设或命令行。 */
+/**
+ * 本次运行对项目资源的选择。trust 来自 --trust / --no-trust,不保存;projectTrust 来自用户配置、预设或命令行。
+ * trustRoot 是 --trust 所指的目录(启动目录的键):会话中换到别的目录时,那个目录走自己的决定。--no-trust 不分目录。
+ */
 export type ProjectTrustChoice = {
   trust?: boolean | undefined;
+  trustRoot?: string | undefined;
   projectTrust?: "ask" | "always" | "never" | undefined;
 };
 
@@ -38,7 +42,9 @@ export function projectTrustDecision(
   cwd: string,
   choice: ProjectTrustChoice = {},
 ): "trust" | "skip" | "ask" {
-  if (choice.trust !== undefined) return choice.trust ? "trust" : "skip";
+  if (choice.trust === false) return "skip";
+  if (choice.trust && (choice.trustRoot === undefined || choice.trustRoot === projectTrustKey(cwd)))
+    return "trust";
   if (loadConfig().config.projectExtensionTrust?.[projectTrustKey(cwd)] === true) return "trust";
   if (choice.projectTrust === "always") return "trust";
   if (choice.projectTrust === "never") return "skip";

@@ -240,6 +240,23 @@ describe("文件工具", () => {
       edits: [{ oldText: "fine", newText: "BAD" }],
     });
     expect(edited.text).toContain("applied 1 edit with 1 replacement in a.txt.\n\nCheck failed");
+    // 模板里自己加了引号也一样:路径不落到引号外,文件名里的 $() 不执行。
+    for (const template of ["'{file}'", '"{file}"']) {
+      const quoted = buildTools({ cwd: root, afterEdit: `printf %s ${template}; exit 1` });
+      const name = "$(touch PWNED) c.txt";
+      expect((await run(quoted, "write", { path: name, content: "x" })).text).toContain(
+        join(root, name),
+      );
+      expect(existsSync(join(root, "PWNED"))).toBe(false);
+    }
+    // 输出很长时给的是开头:第一条错误在,并说明后面还有多少没显示。
+    const long = buildTools({
+      cwd: root,
+      afterEdit: 'for i in $(seq 1 3000); do echo "error $i"; done; exit 1',
+    });
+    const head = (await run(long, "write", good)).text;
+    expect(head).toContain("\nerror 1\n");
+    expect(head).toMatch(/more characters not shown/);
   });
 
   it("读写和唯一替换使用显式根,绝对路径仍可访问根外文件", async () => {

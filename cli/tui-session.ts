@@ -12,7 +12,13 @@ import { SessionLogOwner } from "../src/session-log-owner.js";
 import type { BeforeOperationEvent } from "../src/session-work.js";
 import { isActiveTask, TaskSessions } from "../src/subagent.js";
 import { contentText } from "../src/tool-result.js";
-import { applyPreset, type CommonArgs, parseCommonArgs, settingsFromArgs } from "./args.js";
+import {
+  applyPreset,
+  type CommonArgs,
+  parseCommonArgs,
+  startupSettings,
+  userSettings,
+} from "./args.js";
 import {
   type Bootstrap,
   bootstrap,
@@ -28,7 +34,7 @@ import { McpConnections } from "./mcp/connections.js";
 import type { ProjectMcpReview } from "./mcp/trust.js";
 import { type ModelChoice, prepareChoice } from "./model-settings.js";
 import { themeSources } from "./packages.js";
-import { type ProjectExtensionReview, projectSettings } from "./project-trust.js";
+import { type ProjectExtensionReview, projectSettings, projectTrustKey } from "./project-trust.js";
 import type { DirectoryIssue } from "./session-directory.js";
 import { SessionInputs } from "./session-inputs.js";
 import { prepareSessionRuntime } from "./session-runtime.js";
@@ -184,10 +190,15 @@ export async function startTuiSession(options: {
   };
   let trustView: TuiApp | undefined;
   // --trust / --no-trust 管整次运行:换会话、重载时重新解析的参数也带上它。
+  // --trust 只指启动的目录:换到别的目录时,那个目录走记住的许可、projectTrust 或询问。
   const runTrust = options.args.trust;
+  const runTrustRoot = runTrust
+    ? (options.args.trustRoot ?? projectTrustKey(process.cwd()))
+    : undefined;
   const runArgs = () => ({
     ...parseCommonArgs([]),
     ...(runTrust !== undefined && { trust: runTrust }),
+    ...(runTrustRoot !== undefined && { trustRoot: runTrustRoot }),
   });
   const argsFor = (values: Preset, sourceBoot = boot) =>
     applyPreset(runArgs(), {
@@ -198,11 +209,8 @@ export async function startTuiSession(options: {
     });
   const defaults = (): SessionSetup => {
     const args = boot.resolve(runArgs());
-    const values = {
-      ...settingsFromArgs(args),
-      extensions: args.extensions,
-      model: args.model ?? boot.config.default,
-    };
+    // 新会话与换会话的起点是用户自己的设置;项目层只在目标目录受信时由那次准备再给。
+    const values = { ...userSettings(args), model: args.model ?? boot.config.default };
     return { values, tools: [], descriptions: boot.config.toolPrompts?.descriptions ?? {} };
   };
   const prepareView = (
@@ -276,14 +284,8 @@ export async function startTuiSession(options: {
               project: projectSettings(process.cwd(), args),
             }),
           },
-          startupSettings: {
-            ...settingsFromArgs(args),
-            extensions: args.extensions,
-            ...(args.systemPromptFile && { systemPromptFile: args.systemPromptFile }),
-            ...(args.appendSystemPromptFile && {
-              appendSystemPromptFile: args.appendSystemPromptFile,
-            }),
-          },
+          startupSettings: startupSettings(args),
+          ...(args.withoutProject && { withoutProject: args.withoutProject }),
           fold: args.fold,
           ...(args.inputErrorPolicy && { inputErrorPolicy: args.inputErrorPolicy }),
           ...(args.lifecycleErrorPolicy && { lifecycleErrorPolicy: args.lifecycleErrorPolicy }),

@@ -14,11 +14,11 @@ Clarook runs every tool call with your account's permissions and does not ask fi
 
 A folder can bring its own code and instructions: `.clarook` extensions, packages declared in `.clarook/packages.json`, `.clarook/SYSTEM.md` and `APPEND_SYSTEM.md`, `.clarook/settings.json` and `.clarook/themes`. These load only when the folder is trusted. Clarook decides in this order:
 
-1. `--trust` or `--no-trust` on the command line decides for this run. Nothing is saved.
+1. `--trust` or `--no-trust` on the command line decides for this run. Nothing is saved. `--trust` covers the folder you start in: if you switch the session to another folder, that folder goes through steps 2 and 3. `--no-trust` applies to every folder in the run.
 2. A folder you trusted before loads. Choosing **Trust and remember** in the interface saves the folder's real path under `projectExtensionTrust` in your config.
 3. Otherwise the `projectTrust` setting decides: `ask` (default), `always` or `never`.
 
-With `ask`, the interface lists what the folder would load and asks **Load project extensions?** One-shot, JSON and RPC runs have no one to ask, so they skip the project resources and print one line to stderr naming the folder and how to allow it. Set `projectTrust` in your config, a preset or with `--project-trust`; a project's own `settings.json` cannot set it. Trust covers the folder itself, not its subfolders. Project MCP servers in `.mcp.json` have their own review (see [MCP](mcp.md)).
+With `ask`, the interface lists what the folder would load and asks **Load project extensions?** One-shot, JSON and RPC runs have no one to ask, so they skip the project resources and print one line to stderr naming the folder and how to allow it. Set `projectTrust` in your config, a preset or with `--project-trust`; a project's own `settings.json` cannot set it. Trust covers the folder itself, not its subfolders. Values from a trusted project's `settings.json` apply while that project is loaded and are not saved with the session: resuming the session with `--no-trust`, or after you removed the trust, uses your own settings. Project MCP servers in `.mcp.json` have their own review (see [MCP](mcp.md)).
 
 ### Gating tool calls from an extension
 
@@ -49,7 +49,7 @@ Set `afterEdit` to a command that should pass after every change, such as a type
 { "defaults": { "afterEdit": "pnpm exec tsc --noEmit -p ." } }
 ```
 
-or start with `--after-edit 'ruff check {file}'`. Clarook runs the command in the session directory each time `write` or `edit` succeeds; `{file}` is replaced with the changed file's path. When the command exits with 0, the tool result is exactly what it would be without the setting. When it fails, the change stays written and the first 2,000 characters of the output are added to the tool result, so the model sees the problem on its next step instead of several steps later. The inspector shows the result as the model received it.
+or start with `--after-edit 'ruff check {file}'`. Clarook runs the command in the session directory each time `write` or `edit` succeeds; `{file}` is replaced with the changed file's path, already quoted for the shell, so write it without quotes of your own. When the command exits with 0, the tool result is exactly what it would be without the setting. When it fails, the change stays written and the first 2,000 characters of the output are added to the tool result, so the model sees the problem on its next step instead of several steps later. The inspector shows the result as the model received it.
 
 The command comes from your settings and runs like a command you type yourself. A project can set it only through `.clarook/settings.json`, which needs the project trust described above. Keep it fast: it runs once per edit and the model waits for it. In a pipeline the exit code is that of the last command, so `tsc | head` never fails; leave the output whole, Clarook cuts it.
 

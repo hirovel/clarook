@@ -18,8 +18,8 @@ import {
   openSession,
   parseCommonArgs,
   sessionsDir,
-  settingsFromArgs,
   USAGE,
+  userSettings,
 } from "./bootstrap.js";
 import { cacheWarmingOptions } from "./cache-warming.js";
 import {
@@ -370,12 +370,15 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       runtime.activate();
       failureCode = 1;
       if (fatalDetail) return false;
-      const resolvedSettings = settingsFromArgs(args);
+      // 快照记用户自己那几层的值:受信项目的设置层这次生效,但不随会话保存。
+      const resolvedSettings = userSettings(args);
       values = setupSnapshot(PRESET_SETTINGS, (def) => getSetting(resolvedSettings, def.key));
       values.model = `${runtime.choice.providerName}/${runtime.choice.model}`;
-      values.extensions = [...args.extensions];
-      if (args.systemPromptFile) values.systemPromptFile = args.systemPromptFile;
-      if (args.appendSystemPromptFile) values.appendSystemPromptFile = args.appendSystemPromptFile;
+      values.extensions = [...(resolvedSettings.extensions ?? [])];
+      if (resolvedSettings.systemPromptFile)
+        values.systemPromptFile = resolvedSettings.systemPromptFile;
+      if (resolvedSettings.appendSystemPromptFile)
+        values.appendSystemPromptFile = resolvedSettings.appendSystemPromptFile;
       recordSetup = () =>
         recordSessionSetup(log, {
           values,

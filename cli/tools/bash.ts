@@ -32,10 +32,10 @@ export async function executeUserShell(
   cwd: string,
   ctx: ToolContext,
   onPreview?: (text: string) => void,
+  truncate: TruncationPolicy = keepTail(),
 ): Promise<{ content: string; isError: boolean; status: string }> {
   const shell = findBash();
   if (!shell) throw new Error("bash not found. Install Git for Windows or set CLAROOK_SHELL.");
-  const truncate = keepTail();
   const result = await run(bashLaunch(shell), command, ctx.signal, {
     cwd,
     timeoutMs: DEFAULT_TIMEOUT_S * 1000,

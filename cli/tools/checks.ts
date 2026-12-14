@@ -4,6 +4,7 @@
 
 import type { ToolContext } from "../../src/tools.js";
 import { executeUserShell } from "./bash.js";
+import { keepHead } from "./truncate.js";
 
 /** 附给模型的检查输出上限:错误通常在开头,后面多是重复。 */
 export const CHECK_OUTPUT_MAX = 2000;
@@ -15,14 +16,16 @@ const quoted = (path: string) => `'${path.replaceAll("'", "'\\''")}'`;
 
 /**
  * 按配置的命令建检查:`{file}` 换成刚写入的文件路径(已加引号),没有占位符就原样运行。
+ * 用户在模板里自己给占位符加的一层引号并入替换:否则路径会落到引号外,或在双引号里被展开。
  * 返回 undefined 表示通过或没有可说的;返回的文字附在工具结果之后。
  */
 export function createEditCheck(command: string, cwd: string): AfterWrite {
   return async (path, ctx) => {
-    const line = command.replaceAll("{file}", quoted(path));
+    const line = command.replaceAll(/'\{file\}'|"\{file\}"|\{file\}/g, () => quoted(path));
     let result: Awaited<ReturnType<typeof executeUserShell>>;
     try {
-      result = await executeUserShell(line, cwd, ctx);
+      // 保头:下面只取开头一段,运行时就不能先按命令输出的习惯只留结尾。
+      result = await executeUserShell(line, cwd, ctx, undefined, keepHead());
     } catch (error) {
       // 检查本身跑不起来(找不到 bash、被打断)不是这次编辑的错,说明一句,不当作失败的编辑。
       return `Check did not run (${(error as Error).message}): ${command}`;

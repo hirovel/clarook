@@ -20,6 +20,7 @@ import {
   parseSkillSources,
   type SettingDef,
   type SettingLayers,
+  setSetting,
   settingDef,
   settingSource,
 } from "../src/settings.js";
@@ -611,11 +612,22 @@ export function describeChange(
 export type { Preset };
 
 export function captureSessionSetup(ctx: TuiContext): SessionSetup {
-  const values = setupSnapshot(PRESET_SETTINGS, (def) => effectiveSetting(ctx, def));
+  let values = setupSnapshot(PRESET_SETTINGS, (def) => effectiveSetting(ctx, def));
   values.extensions = [...(ctx.setupBase.extensions ?? [])];
   if (ctx.setupBase.systemPromptFile) values.systemPromptFile = ctx.setupBase.systemPromptFile;
   if (ctx.setupBase.appendSystemPromptFile)
     values.appendSystemPromptFile = ctx.setupBase.appendSystemPromptFile;
+  // 项目设置层给的值不随会话保存:启动后没被改过的键写用户自己那几层的值。
+  // 恢复时项目受信,项目层照常盖在上面;不受信,项目定的命令和扩展不会从旧会话里回来。
+  for (const [key, value] of Object.entries(ctx.deps.withoutProject ?? {})) {
+    if (!sameSetting(getSetting(values, key), getSetting(ctx.setupBase, key))) continue;
+    const def = settingDef(key);
+    values = setSetting(
+      values,
+      key,
+      value ?? (def ? (def.type === "list" ? [] : null) : undefined),
+    );
+  }
   return {
     values,
     tools: ctx.agent.tools.map((tool) => tool.name),

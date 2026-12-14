@@ -166,6 +166,8 @@ export type TuiAppDeps = {
   settings?: ModelSettings;
   /** 启动时已解析的设置快照;用于区分当前值与后来保存的默认值。 */
   startupSettings?: Preset;
+  /** 项目设置层盖住的设置在没有项目层时的值;会话快照写这一份(见 captureSessionSetup)。 */
+  withoutProject?: Record<string, unknown>;
   /** 日志为空时用它落 session/start;入口已经落过(bootstrap.beginSession)就不需要。 */
   systemPrompt?: string;
   onExit?: () => void;

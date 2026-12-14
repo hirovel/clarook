@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { applyPreset, parseCommonArgs } from "../cli/args.js";
+import { applyPreset, parseCommonArgs, userSettings } from "../cli/args.js";
+import { projectTrustDecision } from "../cli/project-trust.js";
 import { createBashTool } from "../cli/tools/bash.js";
 import { createGrepTool, globTool } from "../cli/tools/search.js";
 import { keepTail } from "../cli/tools/truncate.js";
@@ -546,6 +547,23 @@ describe("参数解析的每个开关", () => {
     expect(trusted.projectTrust).toBeUndefined();
     // 受信项目也不能用 parts 把用户自己的审批扩展换成内置;用户配置里的选择照常生效。
     expect(trusted.parts).toBeUndefined();
+    // --trust 只管启动的目录:同一份参数拿去看另一个目录,回到那个目录自己的决定。
+    const elsewhere = mkdtempSync(join(tmpdir(), "clarook-trust-other-"));
+    try {
+      expect(projectTrustDecision(tmp, trusted)).toBe("trust");
+      expect(projectTrustDecision(elsewhere, trusted)).toBe("ask");
+      const denied = applyPreset(parseCommonArgs(["--no-trust"]), base, tmp);
+      expect(projectTrustDecision(elsewhere, denied)).toBe("skip");
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+    // 项目层给的值不随会话保存:给快照用的那份设置里是用户自己的值(这里没设,所以没有步数上限)。
+    expect(userSettings(trusted).maxSteps).toBeUndefined();
+    expect(
+      userSettings(
+        applyPreset(parseCommonArgs(["--trust"]), { ...base, defaults: { maxSteps: 9 } }, tmp),
+      ).maxSteps,
+    ).toBe(9);
     const pinned = { ...base, defaults: { parts: { approve: "guard.mjs" } } };
     expect(applyPreset(parseCommonArgs(["--trust"]), pinned, tmp).parts).toEqual({
       approve: "guard.mjs",
