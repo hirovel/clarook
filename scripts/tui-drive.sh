@@ -76,12 +76,24 @@ send() { # send <text> [secs]:发一条消息并等这一轮结束或停在审�
   echo "TIMEOUT waiting for the turn to end"
   return 1
 }
-session_file() { # 屏幕首行或审批框里的会话路径不完整,取工作目录对应的最新会话文件
-  ls -t "${CLAROOK_HOME:-$HOME/.clarook}"/sessions/*/*.jsonl 2>/dev/null | head -1
+session_file() { # 屏幕首行或审批框里的会话路径不完整,取本次运行对应的最新会话文件
+  local dir="" cfg=""
+  # DRIVE_ENV 指定了 CLAROOK_CONFIG 且配置里有 sessionsDir 时,到该目录找会话
+  if [ -n "${DRIVE_ENV:-}" ]; then
+    cfg=$(env -u CLAROOK_CONFIG ${DRIVE_ENV:-} sh -c 'printf "%s" "${CLAROOK_CONFIG:-}"' 2>/dev/null)
+  fi
+  if [ -n "$cfg" ]; then
+    dir=$(node -e 'const fs = require("fs"), path = require("path"); try { const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); if (typeof c.sessionsDir === "string" && c.sessionsDir.trim()) process.stdout.write(path.resolve(process.argv[2], c.sessionsDir.trim())); } catch {}' "$cfg" "$DRIVE_CWD")
+  fi
+  # 没有配置时沿用默认位置
+  [ -n "$dir" ] || dir="${CLAROOK_HOME:-$HOME/.clarook}/sessions"
+  # sessionsDir 下可能按工作目录再分子目录;跳过 trace 记录,按修改时间取最新一份
+  find "$dir" -type f -name '*.jsonl' ! -name '*trace*' -printf '%T@\t%p\n' 2>/dev/null |
+    sort -n | tail -1 | cut -f2-
 }
 cost() { # cost [session.jsonl]:请求数、token 与按目录单价算的花费,来自会话日志
   local f="${1:-$(session_file)}"
-  (cd "$DRIVE_REPO" && pnpm -s checkup "$f" --json 2>/dev/null) |
+  (cd "$DRIVE_REPO" && env ${DRIVE_ENV:-} pnpm -s checkup "$f" --json 2>/dev/null) |
     node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const t=JSON.parse(s).totals;console.log(JSON.stringify({requests:t.requests,input:t.inputTokens,cacheRead:t.cacheReadTokens,output:t.outputTokens,usd:Number((t.cost??0).toFixed(4))}))})' |
     tee -a "$DRIVE_OUT/cost.jsonl"
 }

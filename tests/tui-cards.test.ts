@@ -907,6 +907,13 @@ describe("少见事件与流式思考的渲染", () => {
       steps: 4,
       reason: "step limit 4 reached",
     });
+    log.append({
+      type: "decision",
+      at: "",
+      slot: "termination",
+      steps: 5,
+      reason: "cost limit $0.50 reached (estimated $0.52)",
+    });
     log.append({ type: "user/message", at: "", text: "inspect", images: [testImage] });
     log.append({
       type: "decision",
@@ -1101,9 +1108,11 @@ describe("少见事件与流式思考的渲染", () => {
     expect(d).toContain("· other/thing");
     expect(d).not.toContain("rpc");
     expect(d).toContain("stopped · step limit 4 reached · send to continue");
+    // 到花费上限后再发会在请求前被拒,提示不写“发送即可继续”。
+    expect(d).toContain("cost limit $0.50 reached (estimated $0.52) · raise maxCost to continue");
     expect(d).toContain("compact unchanged: candidate did not reduce text");
     expect(d).toContain("images kept, visual tokens unknown");
-    expect(d).toContain("resumed: 9 events");
+    expect(d).toContain("resumed: 10 events");
     log.append({ type: "user/message", at: "", text: "live before stop" });
     expect(doc(app)).toContain("live before stop");
     const pending = app.submit("run before stop");

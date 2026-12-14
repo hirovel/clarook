@@ -466,7 +466,7 @@ describe("会话恢复", () => {
     const run = async (
       extensions: string[],
       defaults: Preset = {},
-      scene: { log?: EventLog; provider?: Provider; price?: Price } = {},
+      scene: { log?: EventLog; provider?: Provider; price?: Price; subagent?: boolean } = {},
     ) => {
       const log = scene.log ?? new EventLog();
       const provider =
@@ -507,7 +507,7 @@ describe("会话恢复", () => {
           throw error;
         },
         boot,
-        args: { ...args, subagent: false },
+        args: { ...args, subagent: scene.subagent ?? false },
         sessions: new TaskSessions(log),
         sessionFile: join(dir, `${Math.random()}.jsonl`),
         entryCwd: dir,
@@ -628,6 +628,28 @@ describe("会话恢复", () => {
     expect(sent).toBe(7);
     expect(raised.log.events.at(-1)).toMatchObject({
       reason: "cost limit $0.055 reached (estimated $0.06)",
+    });
+    // 子会话花费也计入上限:父请求 $0.01,子会话 $0.03,这一步结束时合计 $0.04。
+    const u = (inputTokens: number) => ({ inputTokens, outputTokens: 0 });
+    const scene = {
+      subagent: true,
+      price: { input: 10, output: 0 },
+      provider: scripted("m", [
+        {
+          text: "",
+          stopReason: "tool",
+          toolCalls: [{ id: "t", name: "task", args: { task: "x" } }],
+          usage: u(1000),
+        },
+        { text: "ok", stopReason: "end", toolCalls: [], usage: u(3000) },
+        { text: "ok", stopReason: "end", toolCalls: [] },
+      ]),
+    };
+    const childCapped = await run([], { maxCost: 0.035 }, scene);
+    expect(childCapped.log.events.at(-1)).toMatchObject({
+      type: "decision",
+      slot: "termination",
+      reason: "cost limit $0.035 reached (estimated $0.04)",
     });
     // 请求改写是一条链:直接给 slots.providerRequest 的扩展与返回 onProviderRequest 的扩展按装载顺序都执行。
     const [direct, hook] = [

@@ -577,7 +577,8 @@ export async function prepareSessionRuntime(options: {
           )
         : {};
     const skillDiscovery = options.skillDiscovery ?? initialized.skillDiscovery;
-    // 花费上限对照状态栏那份合计:主会话日志里的全部请求(含恢复前的),不含子会话;
+    // 花费上限统计本会话树在本进程打开的全部日志:主会话与打开会话后跑过的子会话;
+    // 状态栏仍只显示主会话,所以上限可能先于状态栏显示的数字停下。
     // 完整估算优先,有请求缺用量时用已知小计。查价与界面同一条链:配置接口优先,其次所选模型带来的。
     const priceOf = (model: string) => {
       const selected = options.current?.()?.choice ?? choice;
@@ -589,8 +590,12 @@ export async function prepareSessionRuntime(options: {
       );
     };
     const sessionCost = () => {
-      const totals = usageTotals(log.events, priceOf);
-      return totals.cost ?? totals.knownCost ?? 0;
+      let total = 0;
+      for (const entry of sessions.logs()) {
+        const totals = usageTotals(entry.events, priceOf);
+        total += totals.cost ?? totals.knownCost ?? 0;
+      }
+      return total;
     };
     const compaction = await buildCompaction(args, choice.contextWindow, cwd);
     const memory = args.memory ? memoryFiles(cwd) : undefined;

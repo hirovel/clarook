@@ -27,7 +27,7 @@ Esc 只中断前台活动或当前等待，后台任务继续。后台共享项�
 | `defaults` 下的设置 | 默认值 | 含义 |
 | --- | --- | --- |
 | `maxSteps` | 不设置 / `null` | 主任务每轮模型步数，默认无上限。`--max-steps N\|none` |
-| `maxCost` | 不设置 / `null` | 会话估算花费上限（美元），不含子任务。见[配置组合](settings.md)。`--max-cost USD\|none` |
+| `maxCost` | 不设置 / `null` | 会话估算花费上限（美元），包含打开会话后跑过的子任务。状态栏只显示主会话，所以上限可能先于状态栏停下这一轮。见[配置组合](settings.md)。`--max-cost USD\|none` |
 | `subagents.maxSteps` | `null` / `inherit` | 子任务每次运行步数。类型自身设置优先，其次本项，再继承父上限。`--subagent-max-steps N\|inherit` |
 | `subagents.depth` | `1` | 从主任务向下的代数。`1` 表示子任务不能再派活，`2` 允许孙任务。`--subagent-depth N` |
 | `subagents.maxConcurrent` | `20` | 整棵会话树的活动子运行，包含准备、收尾和续聊。满额拒绝新任务。`--subagent-max-concurrent N` |

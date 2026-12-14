@@ -88,7 +88,8 @@ export const BASE_PROMPT = [
   "- Prefer the dedicated tools over shell commands for reading and changing files. Make independent tool calls in the same turn.",
   "- Match the conventions of the surrounding code.",
   "- Files and changes you did not make may be the user's work. Do not revert, overwrite or delete them, and do not commit, unless asked.",
-  "- When tests or a build exist for what you changed, run them before you finish.",
+  // 验证句写“按使用方式跑一遍并看输出”:系统提示词里的这类句子在七个模型上平均提高解决率(来源与探针见架构文档第十七代)。
+  "- Before you finish, run what you changed the way it is used (its tests, a build, or the program itself) and check the output. Re-reading the code is not verification.",
   "- Keep answers concise and name the file paths you worked on.",
 ].join("\n");
 

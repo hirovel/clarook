@@ -1277,7 +1277,12 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       break;
     case "decision":
       if (e.slot === "termination")
-        ctx.note(c.muted(`· stopped · ${plainDisplayText(e.reason)} · send to continue`));
+        // 步数上限停下后再发一条就继续;花费上限(cli/parts.ts 的理由以 cost limit 开头)要先调高才发得出去。
+        ctx.note(
+          c.muted(
+            `· stopped · ${plainDisplayText(e.reason)} · ${e.reason.startsWith("cost limit") ? "raise maxCost to continue" : "send to continue"}`,
+          ),
+        );
       if (e.slot === "steering")
         ctx.note(c.subtle(`· steering: injected ${e.injected} (${e.boundary} boundary)`));
       if (e.slot === "execution")
