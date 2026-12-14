@@ -18,7 +18,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eventViewLines } from "../cli/inspector-events.js";
 import {
   bridgedName,
@@ -40,7 +40,7 @@ import {
   resolveToolExposure,
 } from "../cli/mcp/config.js";
 import { McpConnections, mcpServerKey } from "../cli/mcp/connections.js";
-import { mcpLogout } from "../cli/mcp/login.js";
+import { mcpLogin, mcpLogout } from "../cli/mcp/login.js";
 import { discover, loginMcp, McpAuthStore, mcpBearer, parseChallenge } from "../cli/mcp/oauth.js";
 import { copySession } from "../cli/sessions.js";
 import { Agent } from "../src/agent.js";
@@ -1947,6 +1947,27 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       auth.closeAllConnections();
       await new Promise<void>((done) => auth.close(() => done()));
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("登录不联系未受信项目的服务器:名字只在项目 .mcp.json 里时拒绝并说明", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "clarook-mcp-login-"));
+    tempDirs.push(dir);
+    writeFileSync(
+      join(dir, ".mcp.json"),
+      JSON.stringify({ mcpServers: { remote: { url: "http://127.0.0.1:9/mcp" } } }),
+    );
+    const requests = vi.spyOn(globalThis, "fetch");
+    try {
+      await expect(
+        mcpLogin("remote", { default: "p/m", providers: {} }, dir, {
+          project: false,
+          open() {},
+        }),
+      ).rejects.toThrow("untrusted project's .mcp.json");
+      expect(requests).not.toHaveBeenCalled();
+    } finally {
+      requests.mockRestore();
     }
   });
 

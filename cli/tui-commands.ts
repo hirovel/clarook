@@ -1994,7 +1994,7 @@ async function mcpSettingsCommand(
   if (!server) {
     const rows: PickRow[] = entries.map((entry) => ({
       label: plainDisplayText(entry.name),
-      note: `${MCP_EXPOSURE_LABELS[entry.exposure]} · ${plainDisplayText(entry.source)}${entry.editable ? "" : " · extension-owned, read only"}`,
+      note: `${MCP_EXPOSURE_LABELS[entry.exposure]} · ${plainDisplayText(entry.source)}${entry.editable ? "" : entry.untrusted ? " · untrusted project, not in use" : " · extension-owned, read only"}`,
     }));
     const picked = await choose(ctx, "MCP settings · configuration source", rows);
     server = picked ? entries[rows.indexOf(picked.row)]?.name : undefined;
@@ -2018,7 +2018,11 @@ async function mcpSettingsCommand(
   if (!def) throw new Error("MCP settings accept exposure or toolExposure.");
   if (!entry.editable) {
     ctx.note(
-      c.subtle("This server is owned by an extension. Update its registration in that extension."),
+      c.subtle(
+        entry.untrusted
+          ? "This server comes from an untrusted project's .mcp.json and is not in use. Trust the folder to use and edit it."
+          : "This server is owned by an extension. Update its registration in that extension.",
+      ),
     );
     return;
   }
@@ -2256,6 +2260,7 @@ async function dispatch(
         try {
           // 授权页地址留在正文里:浏览器打不开或在另一台机器上时可以手动复制。
           const message = await mcpLogin(server, loadConfig().config, ctx.cwd, {
+            project: ctx.deps.mcpPolicy?.projectInUse() ?? false,
             pasted,
             open: (url) => {
               ctx.note(

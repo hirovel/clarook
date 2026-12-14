@@ -2,6 +2,7 @@
 import { loadConfig } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { mcpLogin, mcpLogout } from "./mcp/login.js";
+import { projectDirectoryTrusted } from "./project-trust.js";
 import { openUrl } from "./terminal-extras.js";
 
 const USAGE = `Usage:
@@ -30,6 +31,10 @@ try {
     });
     console.log(
       await mcpLogin(name, config, process.cwd(), {
+        // 没有会话可问:项目文件里的服务器只在目录已记住许可或 projectTrust 为 always 时可登录。
+        project: projectDirectoryTrusted(process.cwd(), {
+          projectTrust: config.defaults?.projectTrust,
+        }),
         signal: abort.signal,
         pasted,
         open: (url) => {

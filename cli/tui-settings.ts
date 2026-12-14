@@ -611,6 +611,9 @@ export function describeChange(
 
 export type { Preset };
 
+/** 每个界面第一次取到的生效值(启动时):之后与它比较,判断某个键是否被用户在会话中改过。 */
+const startedSetup = new WeakMap<TuiContext, Preset>();
+
 export function captureSessionSetup(ctx: TuiContext): SessionSetup {
   let values = setupSnapshot(PRESET_SETTINGS, (def) => effectiveSetting(ctx, def));
   values.extensions = [...(ctx.setupBase.extensions ?? [])];
@@ -619,8 +622,11 @@ export function captureSessionSetup(ctx: TuiContext): SessionSetup {
     values.appendSystemPromptFile = ctx.setupBase.appendSystemPromptFile;
   // 项目设置层给的值不随会话保存:启动后没被改过的键写用户自己那几层的值。
   // 恢复时项目受信,项目层照常盖在上面;不受信,项目定的命令和扩展不会从旧会话里回来。
+  // 与启动时的同一种读数比较:生效值有自己的规整(工具表不含 plan、模型带供应商名),和参数形态对不上。
+  const started = startedSetup.get(ctx) ?? structuredClone(values);
+  startedSetup.set(ctx, started);
   for (const [key, value] of Object.entries(ctx.deps.withoutProject ?? {})) {
-    if (!sameSetting(getSetting(values, key), getSetting(ctx.setupBase, key))) continue;
+    if (!sameSetting(getSetting(values, key), getSetting(started, key))) continue;
     const def = settingDef(key);
     values = setSetting(
       values,

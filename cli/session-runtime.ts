@@ -595,7 +595,11 @@ export async function prepareSessionRuntime(options: {
     rootExtensions.mcpInputs = {
       config: structuredClone(config),
       project: structuredClone(projectMcp?.snapshot ?? null),
-      useProject: useProjectExtensions,
+      // 没有东西可审时不会问人:项目文件是否在用就看目录本身受不受信,而不是“没跳过”。
+      // 否则只有禁用服务器的未受信文件会被当成在用,之后经 /settings 改它时按磁盘上的新内容连接。
+      useProject: extensionReview
+        ? useProjectExtensions
+        : projectTrustDecision(cwd, args) === "trust",
       overrides: structuredClone(args.mcpOverrides),
     };
     const scopeServers = (scope: typeof rootExtensions, inputs = scope.mcpInputs) => {
@@ -1175,18 +1179,21 @@ export async function prepareSessionRuntime(options: {
               editable:
                 source === "config.json" ||
                 (source === inputs?.project?.file && inputs?.useProject === true),
+              ...(source === inputs?.project?.file &&
+                inputs?.useProject !== true && { untrusted: true as const }),
               enabled: config.enabled !== false,
               overriddenFields: Object.keys(override ?? {}) as ("exposure" | "toolExposure")[],
             };
           });
         },
+        projectInUse: () => rootExtensions.mcpInputs?.useProject === true,
         async update(name, field, value) {
           if (!rootExtensions.state.activated || rootExtensions.state.closed)
             throw new Error("This MCP session is inactive.");
           const entry = mcpPolicy.entries().find((entry) => entry.name === name);
           if (!entry) throw new Error(`MCP server ${name} is not configured.`);
           // 未受信目录的 .mcp.json 不参与本次会话,不替它改文件。
-          if (!entry.editable && entry.source === rootExtensions.mcpInputs?.project?.file)
+          if (entry.untrusted)
             throw new Error(
               `MCP server ${name} comes from an untrusted project's .mcp.json and is not in use.`,
             );

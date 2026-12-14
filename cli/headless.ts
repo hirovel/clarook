@@ -373,7 +373,9 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       // 快照记用户自己那几层的值:受信项目的设置层这次生效,但不随会话保存。
       const resolvedSettings = userSettings(args);
       values = setupSnapshot(PRESET_SETTINGS, (def) => getSetting(resolvedSettings, def.key));
-      values.model = `${runtime.choice.providerName}/${runtime.choice.model}`;
+      // 模型由项目层选定时不写进快照(与界面一致):会话自己的模型事实仍在 session/start 里。
+      if (!args.withoutProject || !("model" in args.withoutProject))
+        values.model = `${runtime.choice.providerName}/${runtime.choice.model}`;
       values.extensions = [...(resolvedSettings.extensions ?? [])];
       if (resolvedSettings.systemPromptFile)
         values.systemPromptFile = resolvedSettings.systemPromptFile;

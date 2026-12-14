@@ -520,6 +520,8 @@ describe("会话恢复", () => {
       }
       const result = log.events.find((e) => e.type === "tool/result");
       const outcome = {
+        projectMcp: runtime.mcpPolicy.projectInUse(),
+        untrusted: runtime.mcpPolicy.entries().flatMap((e) => (e.untrusted ? [e.name] : [])),
         rewritten: await runtime.slots?.providerRequest?.(
           { url: "u", headers: {}, body: {} },
           new AbortController().signal,
@@ -585,6 +587,17 @@ describe("会话恢复", () => {
     expect((await run([direct, hook])).rewritten?.headers).toEqual({
       "x-direct": "1",
       "x-hook": "1",
+    });
+    // 只有禁用服务器的 .mcp.json 没有东西可审,也就没人问过:未受信目录里它仍不算在用,
+    // 之后在设置里改它不会写文件,也不会按磁盘上的新内容连接。用户说了受信才在用。
+    writeFileSync(
+      join(dir, ".mcp.json"),
+      JSON.stringify({ mcpServers: { off: { command: "true", enabled: false } } }),
+    );
+    expect(await run([])).toMatchObject({ projectMcp: false, untrusted: ["off"] });
+    expect(await run([], { projectTrust: "always" })).toMatchObject({
+      projectMcp: true,
+      untrusted: [],
     });
   });
 

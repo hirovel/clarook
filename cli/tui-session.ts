@@ -496,7 +496,14 @@ export async function startTuiSession(options: {
                         ? ["    headers:", ...server.headers.map((h) => `      ${h}`)]
                         : []),
                     ])
-                    .map((line) => visibleFormatChars(visibleSourceText(line))),
+                    // 每台服务器的每个值占一行:值里的换行与制表符也写成转义,不让它另起一行冒充别的条目。
+                    .map((line) =>
+                      visibleFormatChars(
+                        visibleSourceText(
+                          line.replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t"),
+                        ),
+                      ),
+                    ),
                 ]
               : []),
           ].join("\n"),

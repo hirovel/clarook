@@ -23,12 +23,16 @@ export type McpPolicyEntry = McpSettingValues & {
   name: string;
   source: string;
   editable: boolean;
+  /** 来自未受信目录的 .mcp.json:本次会话不用它,也不替它改文件。 */
+  untrusted?: true;
   enabled?: boolean;
   overriddenFields?: McpSettingField[];
 };
 
 export type McpPolicyAccess = {
   entries(): McpPolicyEntry[];
+  /** 本次会话是否使用项目的 .mcp.json(目录受信)。 */
+  projectInUse(): boolean;
   update(name: string, field: McpSettingField, value: unknown): Promise<void>;
 };
 

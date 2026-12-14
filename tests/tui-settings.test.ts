@@ -151,6 +151,7 @@ describe("Agent setup", () => {
         },
         mcpPolicy: {
           entries: () => [policy, { ...policy, name: "offline", enabled: false }],
+          projectInUse: () => true,
           async update(name, field, value) {
             expect(name).toBe(policy.name);
             updates.push(field);
