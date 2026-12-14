@@ -90,6 +90,13 @@ steps() { # steps <列> <行>
   step "Esc returns to the diagram" waitfor "Enter parts" 5
   step "Esc leaves the pipeline" back
 
+  # 假模型只读不写:/diff 应当说没有改动。
+  lit "/diff"
+  keys Enter
+  step "/diff shows the session's file changes" waitany "No file changes recorded|files? ·" 10
+  shot 05d-diff >/dev/null
+  step "Esc leaves /diff" back
+
   lit "/inspect usage"
   keys Enter
   step "/inspect usage shows token counts" waitany "tok ·|requests" 10

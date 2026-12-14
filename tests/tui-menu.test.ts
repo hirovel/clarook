@@ -8,7 +8,8 @@ import { join, relative } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
 import { COMMANDS } from "../cli/command-catalogue.js";
-import { fileHistoryHook } from "../cli/file-history.js";
+import { configureFileHistory, fileHistoryHook } from "../cli/file-history.js";
+import { diffLines } from "../cli/tools/diff.js";
 import { createEditTool, createWriteTool } from "../cli/tools/fs.js";
 import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
 import type { SessionTarget, TuiContext } from "../cli/tui-context.js";
@@ -547,7 +548,7 @@ describe("命令选单", () => {
     }
   });
 
-  it("/files 与树菜单恢复文件:空输入框预填给模型的说明,有草稿时不覆盖只提示", async () => {
+  it("/diff 列会话前对现在的改动;/files 与树菜单恢复文件:空输入框预填给模型的说明,有草稿时不覆盖只提示", async () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-files-"));
     try {
       const log = new EventLog(join(dir, "s.jsonl"));
@@ -561,8 +562,14 @@ describe("命令选单", () => {
         { path: "a.txt", edits: [{ oldText: "before", newText: "after" }] },
         { signal },
       );
+      const created = Array.from({ length: 30 }, (_, i) => `line ${i}\n`).join("");
       await createWriteTool(dir, { beforeWrite: hook }).execute(
-        { path: "b.txt", content: "new" },
+        { path: "b.txt", content: created },
+        { signal },
+      );
+      writeFileSync(join(dir, "c.txt"), "one\ntwo\n");
+      await createEditTool(dir, { beforeWrite: hook }).execute(
+        { path: "c.txt", edits: [{ oldText: "two", newText: "2" }] },
         { signal },
       );
       log.append({
@@ -572,14 +579,52 @@ describe("命令选单", () => {
         toolCalls: [],
         stopReason: "end",
       });
-      const { app, doc, menu } = boot({ log, cwd: dir });
+      const { app, doc, menu, term } = boot({ log, cwd: dir });
       const pick = async (row: string) => {
         app.dialogInput(row);
         app.dialogInput("\r");
         await tick();
       };
+
+      // /diff:会话前对现在,每个文件的计数等于 diffLines;总数是各文件之和。
+      const count = (before: string, after: string) => {
+        const lines = diffLines(before, after);
+        return [
+          lines.filter((l) => l.kind === "+").length,
+          lines.filter((l) => l.kind === "-").length,
+        ];
+      };
+      const expected = [
+        ["a.txt", ...count("before", "after")],
+        ["b.txt", ...count("", created)],
+        ["c.txt", ...count("one\ntwo\n", "one\n2\n")],
+      ] as const;
+      term.resize(110, 80);
+      await app.command("/diff");
+      const page = menu().split("\n");
+      const heads = page.filter((line) => /^ [abc]\.txt {2}\+/.test(line));
+      expect(heads).toEqual(expected.map(([path, plus, minus]) => ` ${path}  +${plus} −${minus}`));
+      const sum = (k: 1 | 2) => expected.reduce((total, row) => total + Number(row[k]), 0);
+      expect(page[2]).toBe(` 3 files · +${sum(1)} −${sum(2)}`);
+      app.dialogInput("\x1b");
+
+      // 改回原样的文件不列;60×20 下不超宽,PgDn 翻到最后一个文件,Esc 回到输入框。
+      writeFileSync(join(dir, "c.txt"), "one\ntwo\n");
+      term.resize(60, 20);
+      await app.command("/diff");
+      expect(menu()).toContain("2 files");
+      expect(menu()).not.toContain("c.txt");
+      expect(menu()).not.toContain("restores a file.");
+      for (let i = 0; i < 3; i++) app.dialogInput("\x1b[6~");
+      expect(menu()).toContain("line 29");
+      expect(menu()).toContain("restores a file.");
+      for (const line of app.dialogLines()) expect(visibleWidth(line)).toBeLessThanOrEqual(60);
+      app.dialogInput("\x1b");
+      expect(app.dialogLines()).toEqual([]);
+      term.resize(110, 40);
+
       await app.command("/files");
-      expect(menu()).toContain("Restore files to here · 2 files: a.txt, b.txt");
+      expect(menu()).toContain("Restore files to here · 3 files: a.txt, b.txt, c.txt");
       await pick("2");
       expect(menu()).toContain("Only write and edit changes are restored.");
       expect(menu()).toContain("b.txt · created");
@@ -629,6 +674,21 @@ describe("命令选单", () => {
       app.dialogInput("\x1b");
       app.stop();
       log.recording?.dispose();
+
+      // 文件历史关着:写入不记,/diff 什么都不列,说怎么打开。
+      const offLog = new EventLog(join(dir, "off.jsonl"));
+      configureFileHistory(offLog, false);
+      await createWriteTool(dir, { beforeWrite: fileHistoryHook(offLog) }).execute(
+        { path: "d.txt", content: "x\n" },
+        { signal },
+      );
+      const off = boot({ log: offLog, cwd: dir });
+      await off.app.command("/diff");
+      expect(off.menu()).toContain(
+        "No file changes recorded in this session. File history is off; turn on fileHistory in /settings.",
+      );
+      off.app.stop();
+      offLog.recording?.dispose();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

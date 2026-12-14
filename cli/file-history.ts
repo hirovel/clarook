@@ -83,7 +83,7 @@ const directoryKey = (path: string): string => {
 };
 
 /** 不存在返回 null;超过读取上限返回 "too large",不把大文件整份读进内存。 */
-function readCurrent(path: string): Buffer | null | "too large" {
+export function readCurrent(path: string): Buffer | null | "too large" {
   const st = statSync(path, { throwIfNoEntry: false });
   if (!st) return null;
   if (!st.isFile()) throw new Error(`${path} is not a regular file`);

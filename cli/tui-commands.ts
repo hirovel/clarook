@@ -68,7 +68,7 @@ import {
   retryStep,
   rewindCommand,
 } from "./tui-edit.js";
-import { filesCommand } from "./tui-files.js";
+import { diffCommand, filesCommand } from "./tui-files.js";
 import { pct, plainDisplayText } from "./tui-format.js";
 import {
   extensionSessionControl,
@@ -2366,6 +2366,10 @@ async function dispatch(
     case "files":
       if (arg) ctx.note(c.danger("Usage: /files"));
       else await filesCommand(ctx);
+      break;
+    case "diff":
+      if (arg) ctx.note(c.danger("Usage: /diff"));
+      else diffCommand(ctx);
       break;
     case "memory":
       await memoryCommand(ctx, arg);

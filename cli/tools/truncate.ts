@@ -14,7 +14,7 @@ export type TruncationPolicy = (output: string, override?: TruncationLimits) => 
 export type TruncationLimits = { maxLines?: number; maxBytes?: number };
 
 const DEFAULT_LINES = 2000;
-const DEFAULT_BYTES = 50 * 1024;
+export const DEFAULT_BYTES = 50 * 1024;
 
 /** 字节上限内最多能留几行,至少一行;fromEnd 时从末尾数起。逐行累计,不反复拼接整段文本。 */
 function linesWithin(lines: readonly string[], byteLimit: number, fromEnd: boolean): number {

@@ -2,7 +2,7 @@
 import { isAbsolute } from "node:path";
 import { fileUrl, osc8 } from "./terminal-extras.js";
 import { c } from "./theme.js";
-import { diffLines, hunks } from "./tools/diff.js";
+import { type DiffLine, diffLines, hunks } from "./tools/diff.js";
 import { stripTerminalSequences } from "./ui/index.js";
 
 /** 单行设置输入保留粘贴正文,过滤终端标记和控制字符。 */
@@ -102,7 +102,12 @@ export function textDiff(
   newText: string,
   view: "preview" | "full" = "preview",
 ): string[] {
-  const lines = hunks(diffLines(oldText, newText)).map((line) => {
+  return detailLines(diffText(diffLines(oldText, newText)), view);
+}
+
+/** 已算好的行级 diff 按改动段排版;/diff 与工具详情共用同一种样子。 */
+export function diffText(lines: DiffLine[]): string[] {
+  return hunks(lines).map((line) => {
     const text = plainDisplayText(line.text);
     return line.kind === "-"
       ? DEL(`- ${text}`)
@@ -110,7 +115,6 @@ export function textDiff(
         ? ADD(`+ ${text}`)
         : c.subtle(`  ${text}`);
   });
-  return detailLines(lines, view);
 }
 
 type EditPreviewItem = { oldText: string; newText: string; replaceAll?: unknown };

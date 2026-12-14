@@ -1,23 +1,29 @@
-// 文件恢复的界面:/files 列表、树菜单的两行、确认对话框和恢复后的输入框说明。
+// 文件恢复与会话改动的界面:/files 列表、/diff 页、树菜单的两行、确认对话框和恢复后的输入框说明。
 // 恢复逻辑在 file-history.ts;这里只决定问什么、显示什么。对话不变时只预填一句说明,发不发由用户决定。
 import type { AgentEvent } from "../src/events.js";
 import { history } from "../src/history.js";
 import { errorMessage } from "../src/providers/errors.js";
+import type { Recording } from "../src/recording.js";
 import {
   changeAt,
   changesAfter,
   displayPath,
+  type FileChange,
   fileGroups,
   fileHistoryEnabled,
   lastRestore,
   planRestore,
   type RestorePlan,
   type RestoreRecord,
+  readCurrent,
   restoreFiles,
 } from "./file-history.js";
+import { textReview } from "./session-view.js";
 import { c } from "./theme.js";
+import { type DiffLine, diffLines } from "./tools/diff.js";
+import { DEFAULT_BYTES } from "./tools/truncate.js";
 import type { TuiContext } from "./tui-context.js";
-import { plainDisplayText } from "./tui-format.js";
+import { diffText, plainDisplayText, visibleFormatChars } from "./tui-format.js";
 import { choose, title } from "./tui-menu.js";
 import { wrapTextWithAnsi } from "./ui/index.js";
 
@@ -282,4 +288,104 @@ export async function filesCommand(ctx: TuiContext): Promise<void> {
   } catch (error) {
     ctx.note(c.danger(errorMessage(error)));
   }
+}
+
+const NO_HISTORY = "This session is not saved to disk, so there is no file history.";
+const HISTORY_OFF = " File history is off; turn on fileHistory in /settings.";
+
+/** 一侧不存在时整段算增或删;末尾换行不另算一行,与两侧都在时 diffLines 的计法一致。 */
+const whole = (kind: "+" | "-", text: string): DiffLine[] =>
+  text
+    ? text
+        .replace(/\n$/, "")
+        .split("\n")
+        .map((line) => ({ kind, text: line }))
+    : [];
+
+/**
+ * 一个文件会话前(最早一份改前副本)对现在的磁盘内容。内容相同返回 undefined,不列出;
+ * 没存、副本不全、读不出、二进制或超过工具输出上限(50 KiB)时只给一句说明。
+ */
+function sessionDiff(store: Recording, change: FileChange): DiffLine[] | string | undefined {
+  if (change.before === undefined)
+    return `Earlier contents were not saved (${change.skipped ?? "unknown"}).`;
+  if (change.before?.missingFrom !== undefined) return "The saved copy is incomplete.";
+  let before: Buffer | null;
+  let after: Buffer | null | "too large";
+  try {
+    before = change.before ? Buffer.from(store.readBytes(change.before)) : null;
+    after = readCurrent(change.path);
+  } catch (error) {
+    return `Cannot read it: ${errorMessage(error)}`;
+  }
+  if (after !== "too large" && (after === before || (after && before?.equals(after))))
+    return undefined;
+  const sides = [before, after].filter((side): side is Buffer => Buffer.isBuffer(side));
+  if (after === "too large" || sides.some((side) => side.length > DEFAULT_BYTES))
+    return `Content not shown: over ${DEFAULT_BYTES / 1024} KiB.`;
+  if (sides.some((side) => side.subarray(0, 8192).includes(0)))
+    return "Content not shown: binary file.";
+  if (!before) return whole("+", (after as Buffer).toString("utf8"));
+  if (!after) return whole("-", before.toString("utf8"));
+  return diffLines(before.toString("utf8"), after.toString("utf8"));
+}
+
+/**
+ * /diff:当前路线上 write 与 edit 改过的文件,会话前对现在,一页可翻。只读,不启动 git,不进请求。
+ * 范围与 /files 相同:当前路线、只算 write 与 edit;恢复写入不算来源,但恢复后的现状照实比较。
+ */
+export function diffCommand(ctx: TuiContext): void {
+  const store = ctx.log.recording;
+  const body: string[] = [];
+  if (!store) body.push(c.muted(NO_HISTORY));
+  else {
+    const earliest = new Map<string, FileChange>();
+    for (const index of changesAfter(ctx.log.events, -1)) {
+      const change = changeAt(ctx.log.events, index) as FileChange;
+      if (change.by !== "restore" && !earliest.has(change.path)) earliest.set(change.path, change);
+    }
+    let files = 0;
+    let added = 0;
+    let removed = 0;
+    for (const change of earliest.values()) {
+      const diff = sessionDiff(store, change);
+      if (diff === undefined) continue;
+      files++;
+      const path = visibleFormatChars(
+        plainDisplayText(displayPath(change.path, ctx.cwd)).replace(/\s/g, " "),
+      );
+      body.push("");
+      if (typeof diff === "string") {
+        body.push(c.bold(c.text(path)), c.subtle(`  ${diff}`));
+        continue;
+      }
+      const plus = diff.filter((line) => line.kind === "+").length;
+      const minus = diff.filter((line) => line.kind === "-").length;
+      added += plus;
+      removed += minus;
+      body.push(
+        `${c.bold(c.text(path))}  ${c.success(`+${plus}`)} ${c.danger(`−${minus}`)}`,
+        // 项目文件里的双向控制与零宽字符写成 \uXXXX,不改变这一页的显示顺序。
+        ...diffText(diff.map((line) => ({ ...line, text: visibleFormatChars(line.text) }))),
+      );
+    }
+    const off = fileHistoryEnabled(ctx.log) ? "" : HISTORY_OFF;
+    if (!files) body.push(c.muted(`No file changes recorded in this session.${off}`));
+    else {
+      body.unshift(c.text(`${plural(files, "file")} · +${added} −${removed}`));
+      body.push(
+        "",
+        c.subtle(`Changes made by shell commands are not included. /files restores a file.${off}`),
+      );
+    }
+  }
+  ctx.dialog.open(
+    textReview(
+      "Changes this session",
+      body.join("\n"),
+      () => ctx.deps.terminal.rows,
+      () => ctx.dialog.close(),
+      () => ctx.tui.requestRender(),
+    ),
+  );
 }
