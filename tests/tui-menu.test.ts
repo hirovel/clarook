@@ -567,9 +567,11 @@ describe("命令选单", () => {
         { path: "b.txt", content: created },
         { signal },
       );
-      writeFileSync(join(dir, "c.txt"), "one\ntwo\n");
+      // 500 行的文件改一行:页面给的是这一行的增删,不是整份替换。
+      const big = Array.from({ length: 500 }, (_, i) => `row ${i}\n`).join("");
+      writeFileSync(join(dir, "c.txt"), big);
       await createEditTool(dir, { beforeWrite: hook }).execute(
-        { path: "c.txt", edits: [{ oldText: "two", newText: "2" }] },
+        { path: "c.txt", edits: [{ oldText: "row 250\n", newText: "ROW 250 changed\n" }] },
         { signal },
       );
       log.append({
@@ -597,9 +599,9 @@ describe("命令选单", () => {
       const expected = [
         ["a.txt", ...count("before", "after")],
         ["b.txt", ...count("", created)],
-        ["c.txt", ...count("one\ntwo\n", "one\n2\n")],
+        ["c.txt", 1, 1],
       ] as const;
-      term.resize(110, 80);
+      term.resize(110, 120);
       await app.command("/diff");
       const page = menu().split("\n");
       const heads = page.filter((line) => /^ [abc]\.txt {2}\+/.test(line));
@@ -609,7 +611,7 @@ describe("命令选单", () => {
       app.dialogInput("\x1b");
 
       // 改回原样的文件不列;60×20 下不超宽,PgDn 翻到最后一个文件,Esc 回到输入框。
-      writeFileSync(join(dir, "c.txt"), "one\ntwo\n");
+      writeFileSync(join(dir, "c.txt"), big);
       term.resize(60, 20);
       await app.command("/diff");
       expect(menu()).toContain("2 files");

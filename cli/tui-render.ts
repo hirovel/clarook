@@ -1277,10 +1277,11 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       break;
     case "decision":
       if (e.slot === "termination")
-        // 步数上限停下后再发一条就继续;花费上限(cli/parts.ts 的理由以 cost limit 开头)要先调高才发得出去。
+        // 步数上限停下后再发一条就继续;花费上限(cli/parts.ts 的理由以 cost limit 开头)要先调高才发得出去,
+        // 查不了用量的那种停止调高也没用,不给下一步。
         ctx.note(
           c.muted(
-            `· stopped · ${plainDisplayText(e.reason)} · ${e.reason.startsWith("cost limit") ? "raise maxCost to continue" : "send to continue"}`,
+            `· stopped · ${plainDisplayText(e.reason)}${!e.reason.startsWith("cost limit") ? " · send to continue" : e.reason.includes("reached") ? " · raise maxCost to continue" : ""}`,
           ),
         );
       if (e.slot === "steering")

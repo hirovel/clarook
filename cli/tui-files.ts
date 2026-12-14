@@ -327,7 +327,26 @@ function sessionDiff(store: Recording, change: FileChange): DiffLine[] | string 
     return "Content not shown: binary file.";
   if (!before) return whole("+", (after as Buffer).toString("utf8"));
   if (!after) return whole("-", before.toString("utf8"));
-  return diffLines(before.toString("utf8"), after.toString("utf8"));
+  // 先去掉两侧相同的开头与结尾行,只比较中间:diffLines 超过 400 行就按整份替换,
+  // 这个上限应当落在真正改动的部分,而不是整个文件。
+  const a = before.toString("utf8").replace(/\n$/, "").split("\n");
+  const b = after.toString("utf8").replace(/\n$/, "").split("\n");
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a.at(-1 - tail) === b.at(-1 - tail))
+    tail++;
+  const same = (lines: string[]): DiffLine[] => lines.map((text) => ({ kind: " ", text }));
+  const [was, now] = [a.slice(head, a.length - tail), b.slice(head, b.length - tail)];
+  return [
+    ...same(a.slice(0, head)),
+    ...(!was.length
+      ? whole("+", now.join("\n"))
+      : !now.length
+        ? whole("-", was.join("\n"))
+        : diffLines(was.join("\n"), now.join("\n"))),
+    ...same(a.slice(a.length - tail)),
+  ];
 }
 
 /**

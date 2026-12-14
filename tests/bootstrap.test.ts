@@ -540,6 +540,13 @@ describe("会话恢复", () => {
           new AbortController().signal,
         ),
         parts: runtime.parts,
+        // 缓存保活的最后一个处理器(设了上限时是内置的那个)此刻的决定。
+        warming: await runtime.cacheWarmingHandlers?.at(-1)?.({
+          warmCost: 0,
+          missCost: 0,
+          continuationProbability: 1,
+          action: "warm",
+        }),
         log,
         failure,
         result: result?.type === "tool/result" ? contentText(result.content) : undefined,
@@ -616,6 +623,14 @@ describe("会话恢复", () => {
       steps: 4,
       reason: "cost limit $0.035 reached (estimated $0.04)",
     });
+    // 到了上限,空闲时的缓存保活也停:下一轮发不出去,保活只会接着花钱。没到上限时不干预。
+    expect(capped.warming).toEqual({ action: "stop" });
+    const under = scripted("m", [
+      { text: "", stopReason: "end", toolCalls: [], usage: { inputTokens: 1000, outputTokens: 0 } },
+    ]);
+    expect(
+      (await run([], { maxCost: 5 }, { provider: under, price: { input: 10, output: 0 } })).warming,
+    ).toBeUndefined();
     // 已到上限的会话(例如恢复后)不开新一轮:请求之前拒绝,说清估算、上限和怎么继续。
     const atCap = await run([], { maxCost: 0.035 }, { ...priced, log: capped.log });
     expect(String(atCap.failure)).toContain(
@@ -628,6 +643,26 @@ describe("会话恢复", () => {
     expect(sent).toBe(7);
     expect(raised.log.events.at(-1)).toMatchObject({
       reason: "cost limit $0.055 reached (estimated $0.06)",
+    });
+    // 供应商从不回用量时估算不出来:第一步之后就停并说明,不当作没花钱一直跑。
+    const silent = await run(
+      [],
+      { maxCost: 1 },
+      {
+        price: { input: 10, output: 0 },
+        provider: scripted("m", [
+          {
+            text: "",
+            stopReason: "tool",
+            toolCalls: [{ id: "n", name: "read", args: { path: "notes.txt" } }],
+          },
+          { text: "never sent", stopReason: "end", toolCalls: [] },
+        ]),
+      },
+    );
+    expect(silent.log.events.filter((e) => e.type === "request")).toHaveLength(1);
+    expect(silent.log.events.at(-1)).toMatchObject({
+      reason: "cost limit $1.00 cannot be checked: no request reported usage",
     });
     // 子会话花费也计入上限:父请求 $0.01,子会话 $0.03,这一步结束时合计 $0.04。
     const u = (inputTokens: number) => ({ inputTokens, outputTokens: 0 });

@@ -589,13 +589,16 @@ export async function prepareSessionRuntime(options: {
         (current ? selected.price : undefined)
       );
     };
+    // 发过请求却没有一条带用量(供应商不回 usage)时估算不出来,返回 NaN:上限按“到了”处理,不当作零花费放行。
     const sessionCost = () => {
       let total = 0;
+      let blind = false;
       for (const entry of sessions.logs()) {
         const totals = usageTotals(entry.events, priceOf);
         total += totals.cost ?? totals.knownCost ?? 0;
+        blind ||= totals.costStatus === "missing usage" && totals.knownCost === undefined;
       }
-      return total;
+      return blind && total === 0 ? Number.NaN : total;
     };
     const compaction = await buildCompaction(args, choice.contextWindow, cwd);
     const memory = args.memory ? memoryFiles(cwd) : undefined;
@@ -1295,24 +1298,35 @@ export async function prepareSessionRuntime(options: {
           const selected = options.current?.()?.choice ?? choice;
           if (selected.unavailable) throw new Error(selected.unavailable);
           const locator = `${selected.providerName}/${selected.model}`;
+          const unpriced = (model: string) =>
+            new Error(
+              `maxCost is set, but ${model} has no price, so spending cannot be estimated. Set a price for the model or unset maxCost.`,
+            );
           if (args.maxCost !== undefined) {
-            if (!priceOf(locator))
-              throw new Error(
-                `maxCost is set, but ${locator} has no price, so spending cannot be estimated. Set a price for the model or unset maxCost.`,
-              );
+            // 虚拟模型自己没有价格,花费按它路由到的模型算:等解析出实际模型再查价(见下)。
+            if (!selected.virtual && !priceOf(locator)) throw unpriced(locator);
             const spent = sessionCost();
+            if (Number.isNaN(spent))
+              throw new Error(
+                "maxCost is set, but no request in this session has reported usage, so spending cannot be estimated. Unset maxCost to continue with this provider.",
+              );
             if (spent >= args.maxCost)
               throw new Error(
                 `This session's estimated cost ${fmtUsd(spent)} has reached maxCost ${fmtUsd(args.maxCost)}, so nothing was sent; raise maxCost with --max-cost, or save a higher one in /settings and restart, to continue.`,
               );
           }
-          return registry.resolveModel(locator, request, log, () => {
+          const resolved = registry.resolveModel(locator, request, log, () => {
             const current = options.current?.()?.choice ?? choice;
             return (
               !rootExtensions.state.closed &&
               locator === `${current.providerName}/${current.model}` &&
               !current.unavailable
             );
+          });
+          if (args.maxCost === undefined || !selected.virtual) return resolved;
+          return Promise.resolve(resolved).then((model) => {
+            if (!priceOf(model.provider.model)) throw unpriced(model.provider.model);
+            return model;
           });
         },
         tools: root.tools,
@@ -1325,7 +1339,17 @@ export async function prepareSessionRuntime(options: {
         commands: root.commands,
         inputHandlers: root.inputHandlers,
         userShellHandlers: root.userShellHandlers,
-        cacheWarmingHandlers: root.cacheWarmingHandlers,
+        // 到了花费上限就不再保活:下一轮反正发不出去,保活请求只会接着花钱。排在扩展的处理器之后,以它为准。
+        cacheWarmingHandlers:
+          args.maxCost === undefined
+            ? root.cacheWarmingHandlers
+            : [
+                ...(root.cacheWarmingHandlers ?? []),
+                () =>
+                  sessionCost() < (args.maxCost as number)
+                    ? undefined
+                    : { action: "stop" as const },
+              ],
         beforeOperationHandlers: root.beforeOperationHandlers,
         beforeCompaction: root.beforeCompaction,
         onCompaction: root.onCompaction,
