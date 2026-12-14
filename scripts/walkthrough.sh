@@ -109,18 +109,23 @@ steps() { # steps <列> <行>
   shot 07-exit >/dev/null
   stop
 
-  # 项目带 .clarook 扩展:界面先列出再问;跳过不加载。--trust 本次直接加载,不问,也不记住。
+  # 项目带 .clarook 扩展和 .mcp.json:界面在同一页列出扩展和服务器命令再问;跳过不加载,也不启动服务器。
+  # --trust 本次直接加载,不问,也不记住。
   mkdir -p "$repo/.clarook/extensions"
   echo 'export default () => ({});' > "$repo/.clarook/extensions/x.mjs"
+  printf '{"mcpServers":{"probe":{"command":"touch","args":["%s"]}}}\n' "$WORK/mcp-started-$cols" > "$repo/.mcp.json"
   start "$cols" "$rows"
   step "project extension review appears" waitfor "Project extensions" 20
+  step "review lists the .mcp.json server command" bash -c "for i in 1 2 3 4; do tmux -L clarook-drive capture-pane -p -t s | grep -q 'command: touch' && exit 0; tmux -L clarook-drive send-keys -t s PageDown; sleep 0.3; done; exit 1"
   shot 08-project-review >/dev/null
   keys Escape
   step "review asks whether to load" waitfor "Load project extensions?" 10
   keys Down
   keys Enter
   step "skipping continues to Ready" waitfor "○ Ready" 15
+  step "skipping starts no MCP server" test ! -e "$WORK/mcp-started-$cols"
   stop
+  rm "$repo/.mcp.json"
   start "$cols" "$rows" --trust
   step "--trust starts without the review" waitfor "○ Ready" 20
   step "no review on screen with --trust" bash -c "! tmux -L clarook-drive capture-pane -p -t s | grep -q 'Project extensions'"

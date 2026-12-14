@@ -6,13 +6,13 @@
 
 自动扩展来自 `CLAROOK_HOME/extensions`（通常为 `~/.clarook/extensions`）与 `<会话根>/.clarook/extensions`。支持平铺 `.ts`、`.js`、`.mjs` 文件，以及直接子目录中的一个 `index.ts`、`index.js` 或 `index.mjs`，按此优先顺序选择。不向祖先搜索、不递归、不读取包清单。来源按路径排序，依次加载个人、项目、显式选择。同一物理文件的自动引用只加载一次，显式选择优先；已有显式重复与名称冲突仍报错。
 
-`/settings extensionDiscovery` 可选 `all`（默认）、`user`、`off`，命令行对应 `--extension-discovery all|user|off`，下次准备会话时生效。未信任的项目自动模块首次导入前，TUI 提供 **Trust and remember**、**Skip project extensions**、**Cancel**。记忆许可只属于明确选择的精确 canonical 会话根，允许以后版本，不继承祖先许可。许可存入用户配置的 `projectExtensionTrust`，删除对应根条目可撤回未来准备的许可；它与 MCP 配置审核独立。读取参数声明也会执行模块代码，权限与 Clarook 进程相同。`--trust`、`--no-trust` 与 `projectTrust` 设置不经询问直接决定；once、JSON 与 RPC 运行跳过未信任的项目模块，并说明怎么放行（见[项目信任](tools.md#项目信任)）。
+`/settings extensionDiscovery` 可选 `all`（默认）、`user`、`off`，命令行对应 `--extension-discovery all|user|off`，下次准备会话时生效。未信任的项目自动模块首次导入前，TUI 提供 **Trust and remember**、**Skip project extensions**、**Cancel**。记忆许可只属于明确选择的精确 canonical 会话根，允许以后版本，不继承祖先许可。同一份许可也管项目 `.mcp.json` 的服务器。许可存入用户配置的 `projectExtensionTrust`，删除对应根条目可撤回未来准备的许可。读取参数声明也会执行模块代码，权限与 Clarook 进程相同。`--trust`、`--no-trust` 与 `projectTrust` 设置不经询问直接决定；once、JSON 与 RPC 运行跳过未信任的项目模块，并说明怎么放行（见[项目信任](tools.md#项目信任)）。
 
 自动模块在准备时重新发现，不保存成显式选择。`/resources` 显示来源与跳过诊断。内置帮助与显式扩展帮助不发现自动模块。每次准备只读取一份模块声明，再为根与子任务分别创建实例。
 
 当前会话及整棵任务树空闲时，使用 `/reload` 刷新扩展、技能、模板和配置中的能力定义。本地 ESM `.ts`、`.js`、`.mjs` 代码与通过本地路径导入的依赖一起刷新。CommonJS 和包依赖更新需要重启；重启也会释放旧 ESM 记录。其他会话的后台任务继续使用原资源。
 
-重载保留同一会话、路线、保存的 system、已加载技能正文、当前模型/effort、工具开关和设置选择，不用新 defaults 覆盖。新技能可通过斜杠命令与 `/resources` 使用；system 中已经保存的目录索引仍需显式重建才更新。图文草稿保留，排队用户输入恢复后暂停，内核不因重载调用模型或自动压缩。项目扩展许可与 MCP 摘要审核继续独立，MCP 沿原连接复用/重连规则。候选失败保留旧宿主，可信扩展已发生的外部副作用不回滚。成功激活后，旧宿主的消息、entry 和 UI 入口失效；根扩展在激活后收到启动通知，重载时 `session_start.reason === "reload"`，子任务仍在实际绑定运行时启动。
+重载保留同一会话、路线、保存的 system、已加载技能正文、当前模型/effort、工具开关和设置选择，不用新 defaults 覆盖。新技能可通过斜杠命令与 `/resources` 使用；system 中已经保存的目录索引仍需显式重建才更新。图文草稿保留，排队用户输入恢复后暂停，内核不因重载调用模型或自动压缩。重载时重新决定项目信任，同样管 `.mcp.json`，MCP 沿原连接复用/重连规则。候选失败保留旧宿主，可信扩展已发生的外部副作用不回滚。成功激活后，旧宿主的消息、entry 和 UI 入口失效；根扩展在激活后收到启动通知，重载时 `session_start.reason === "reload"`，子任务仍在实际绑定运行时启动。
 
 ```js
 export default () => ({

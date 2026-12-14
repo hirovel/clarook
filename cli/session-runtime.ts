@@ -56,16 +56,12 @@ import {
   mcpConfigOf,
   mcpServerDeclarations,
   type ProjectMcpFile,
+  projectMcpReview,
+  readProjectMcpFile,
 } from "./mcp/config.js";
 import { McpConnections } from "./mcp/connections.js";
 import { type McpPolicyAccess, saveProjectMcpSetting } from "./mcp/policy.js";
 import { McpServerRegistry, type RegisteredMcpServer } from "./mcp/registry.js";
-import {
-  type ProjectMcpReview,
-  projectMcpReview,
-  projectMcpTrusted,
-  trustProjectMcp,
-} from "./mcp/trust.js";
 import { type ModelChoice, prepareChoice } from "./model-settings.js";
 import {
   resolvePackages,
@@ -77,6 +73,7 @@ import { missingPartError, PartRegistry } from "./parts.js";
 import {
   type ProjectExtensionReview,
   projectReviewDecision,
+  projectTrustDecision,
   trustProjectExtensions,
   untrustedProjectNotice,
 } from "./project-trust.js";
@@ -138,7 +135,6 @@ export async function prepareSessionRuntime(options: {
   lifecycleErrorPolicy?: () => LifecycleErrorPolicy;
   reportExtensionError?: (message: string) => void;
   descriptions?: Record<string, string>;
-  confirmProjectMcp?: (review: ProjectMcpReview) => Promise<boolean>;
   confirmProjectExtensions?: (
     review: ProjectExtensionReview,
   ) => Promise<"trust" | "skip" | undefined>;
@@ -167,8 +163,21 @@ export async function prepareSessionRuntime(options: {
     entryCwd: explicitCwd,
   });
   const { extensions, projectPackages, projectPackagesError } = scan;
-  const extensionReview = scan.review();
+  // 项目 .mcp.json 只读这一次:审核列出的服务器与之后连接的是同一份快照,审核后改文件不会启动没看过的命令。
+  const mcpConfig = mcpConfigOf(boot.config.mcp);
+  let projectMcp: ReturnType<typeof projectMcpReview>;
+  let unreadableMcp = false;
+  try {
+    projectMcp = projectMcpReview(cwd, mcpConfig, args.mcpOverrides);
+  } catch (error) {
+    // 写坏的 .mcp.json:目录受信或有人可问时报这个错;不受信又没人可问时,与其他项目资源一样跳过。
+    const decided = projectTrustDecision(cwd, args);
+    if (decided === "trust" || (decided === "ask" && options.confirmProjectExtensions)) throw error;
+    unreadableMcp = decided === "ask";
+  }
+  const extensionReview = scan.review(projectMcp);
   // 先看本次运行的选择与记住的许可;ask 才问人,没有界面时跳过并在 stderr 说一句怎么放行。
+  // 这一个决定同时管项目扩展、设置与 .mcp.json 服务器。
   let useProjectExtensions = true;
   const decision = extensionReview && projectReviewDecision(extensionReview, args);
   if (decision === "skip") useProjectExtensions = false;
@@ -182,7 +191,8 @@ export async function prepareSessionRuntime(options: {
       useProjectExtensions = answer === "trust";
       if (useProjectExtensions) trustProjectExtensions(extensionReview);
     }
-  }
+  } else if (unreadableMcp && !extensionReview)
+    process.stderr.write(`${untrustedProjectNotice(cwd)}\n`);
   // 已安装的包来自用户声明或已受信项目的声明;它的扩展入口排在其余候选之后,同一文件不重复导入。
   const declaredPackages = resolvePackages(
     boot.config.packages,
@@ -204,7 +214,11 @@ export async function prepareSessionRuntime(options: {
     packaged.packages,
     useProjectExtensions,
   );
-  if (extensionReview && useProjectExtensions && scan.review()?.root !== extensionReview.root)
+  if (
+    extensionReview &&
+    useProjectExtensions &&
+    scan.review(projectMcp)?.root !== extensionReview.root
+  )
     throw new Error(
       "Project directory changed during preparation; inspect it again before loading extensions.",
     );
@@ -577,47 +591,11 @@ export async function prepareSessionRuntime(options: {
     if (options.descriptions)
       toolPrompts.descriptions = { ...toolPrompts.descriptions, ...options.descriptions };
     const connections = options.connections ?? new McpConnections();
-    const config = mcpConfigOf(boot.config.mcp);
-    const projectReview = projectMcpReview(cwd);
-    const allServers = loadMcpServers(
-      config,
-      cwd,
-      process.env,
-      projectReview?.snapshot ?? null,
-      [],
-      args.mcpOverrides,
-    );
-    const projectNames = new Set(
-      allServers
-        .filter((server) => server.source === projectReview?.file)
-        .map((server) => server.name),
-    );
-    const review = projectReview && {
-      ...projectReview,
-      servers: projectReview.servers.filter((server) => projectNames.has(server.name)),
-    };
-    let useProjectMcp = true;
-    if (review?.servers.length && !projectMcpTrusted(review)) {
-      if (!options.confirmProjectMcp)
-        throw new Error(
-          `Project MCP is not trusted: ${review.file}. Open Clarook TUI to review and approve it; no project MCP command was started.`,
-        );
-      useProjectMcp = await options.confirmProjectMcp(review);
-      if (useProjectMcp) {
-        trustProjectMcp(review);
-        log.append({
-          type: "ext/event",
-          at: now(),
-          source: "mcp",
-          kind: "project-trusted",
-          payload: { file: review.file },
-        });
-      }
-    }
+    const config = mcpConfig;
     rootExtensions.mcpInputs = {
       config: structuredClone(config),
-      project: structuredClone(projectReview?.snapshot ?? null),
-      useProject: useProjectMcp,
+      project: structuredClone(projectMcp?.snapshot ?? null),
+      useProject: useProjectExtensions,
       overrides: structuredClone(args.mcpOverrides),
     };
     const scopeServers = (scope: typeof rootExtensions, inputs = scope.mcpInputs) => {
@@ -631,17 +609,13 @@ export async function prepareSessionRuntime(options: {
         inputs.overrides,
       ).filter((server) => inputs.useProject || server.source !== inputs.project?.file);
     };
-    if (review && projectMcpReview(cwd)?.digest !== review.digest)
-      throw new Error(
-        `${review.file} changed during preparation; inspect it again before connecting`,
-      );
-    if (review?.servers.length && !useProjectMcp)
+    if (projectMcp?.servers.length && !useProjectExtensions)
       log.append({
         type: "ext/event",
         at: now(),
         source: "mcp",
         kind: "project-skipped",
-        payload: { file: review.file },
+        payload: { file: projectMcp.file },
       });
 
     const resourceInfo = {
@@ -1198,7 +1172,9 @@ export async function prepareSessionRuntime(options: {
               source,
               exposure: override?.exposure ?? config.exposure ?? "codemode",
               toolExposure: structuredClone(override?.toolExposure ?? config.toolExposure ?? {}),
-              editable: source === "config.json" || source === inputs?.project?.file,
+              editable:
+                source === "config.json" ||
+                (source === inputs?.project?.file && inputs?.useProject === true),
               enabled: config.enabled !== false,
               overriddenFields: Object.keys(override ?? {}) as ("exposure" | "toolExposure")[],
             };
@@ -1209,6 +1185,11 @@ export async function prepareSessionRuntime(options: {
             throw new Error("This MCP session is inactive.");
           const entry = mcpPolicy.entries().find((entry) => entry.name === name);
           if (!entry) throw new Error(`MCP server ${name} is not configured.`);
+          // 未受信目录的 .mcp.json 不参与本次会话,不替它改文件。
+          if (!entry.editable && entry.source === rootExtensions.mcpInputs?.project?.file)
+            throw new Error(
+              `MCP server ${name} comes from an untrusted project's .mcp.json and is not in use.`,
+            );
           if (!entry.editable)
             throw new Error(`MCP server ${name} is registered by an extension and is read-only.`);
           if (entry.overriddenFields?.includes(field))
@@ -1230,25 +1211,14 @@ export async function prepareSessionRuntime(options: {
               servers: { ...next.config?.servers, [name]: structuredClone(saved) },
             };
           } else {
+            // 只有受信目录的项目服务器可编辑(见 editable);受信目录的文件内容不再逐版审核。
             saveProjectMcpSetting(cwd, name, field, parsed);
-            const candidate = projectMcpReview(cwd);
-            if (!candidate)
+            const saved = readProjectMcpFile(cwd);
+            if (!saved)
               throw new Error(
                 "Project MCP settings were saved but the file is no longer available.",
               );
-            if (!projectMcpTrusted(candidate)) {
-              if (!options.confirmProjectMcp || !(await options.confirmProjectMcp(candidate)))
-                throw new Error(
-                  "Project MCP settings were saved but were not approved; current connections were retained.",
-                );
-              if (projectMcpReview(cwd)?.digest !== candidate.digest)
-                throw new Error(
-                  "Project MCP settings changed during review; current connections were retained.",
-                );
-              trustProjectMcp(candidate);
-            }
-            next.project = candidate.snapshot;
-            next.useProject = true;
+            next.project = saved;
           }
           if (rootExtensions.state.closed)
             throw new Error("MCP settings were saved but the session is closed.");

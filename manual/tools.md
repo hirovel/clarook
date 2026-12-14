@@ -12,13 +12,13 @@ Clarook runs every tool call with your account's permissions and does not ask fi
 
 ### Project trust
 
-A folder can bring its own code and instructions: `.clarook` extensions, packages declared in `.clarook/packages.json`, `.clarook/SYSTEM.md` and `APPEND_SYSTEM.md`, `.clarook/settings.json` and `.clarook/themes`. These load only when the folder is trusted. Clarook decides in this order:
+A folder can bring its own code and instructions: `.clarook` extensions, packages declared in `.clarook/packages.json`, `.clarook/SYSTEM.md` and `APPEND_SYSTEM.md`, `.clarook/settings.json`, `.clarook/themes` and the MCP servers in the project's `.mcp.json`. These load only when the folder is trusted. Clarook decides in this order:
 
 1. `--trust` or `--no-trust` on the command line decides for this run. Nothing is saved. `--trust` covers the folder you start in: if you switch the session to another folder, that folder goes through steps 2 and 3. `--no-trust` applies to every folder in the run.
 2. A folder you trusted before loads. Choosing **Trust and remember** in the interface saves the folder's real path under `projectExtensionTrust` in your config.
 3. Otherwise the `projectTrust` setting decides: `ask` (default), `always` or `never`.
 
-With `ask`, the interface lists what the folder would load and asks **Load project extensions?** One-shot, JSON and RPC runs have no one to ask, so they skip the project resources and print one line to stderr naming the folder and how to allow it. Set `projectTrust` in your config, a preset or with `--project-trust`; a project's own `settings.json` cannot set it. Trust covers the folder itself, not its subfolders. Values from a trusted project's `settings.json` apply while that project is loaded and are not saved with the session: resuming the session with `--no-trust`, or after you removed the trust, uses your own settings. Project MCP servers in `.mcp.json` have their own review (see [MCP](mcp.md)).
+With `ask`, the interface lists what the folder would load and asks **Load project extensions?** One-shot, JSON and RPC runs have no one to ask, so they skip the project resources and print one line to stderr naming the folder and how to allow it. Set `projectTrust` in your config, a preset or with `--project-trust`; a project's own `settings.json` cannot set it. Trust covers the folder itself, not its subfolders. Values from a trusted project's `settings.json` apply while that project is loaded and are not saved with the session: resuming the session with `--no-trust`, or after you removed the trust, uses your own settings. The same decision covers `.mcp.json`: the review lists each server's command and arguments, and a skipped or untrusted folder starts none of them. Remembered trust is saved per folder, not per file version, so later edits to `.mcp.json` or the extensions do not ask again (see [MCP](mcp.md)).
 
 ### Gating tool calls from an extension
 

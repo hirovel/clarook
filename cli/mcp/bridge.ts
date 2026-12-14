@@ -72,7 +72,7 @@ export type McpBridge = {
 
 /** 桥接记的四种事件,装在 ext/event 的 payload 里;kind 是判别字段。 */
 export type McpEvent =
-  | { kind: "project-trusted" | "project-skipped"; file: string }
+  | { kind: "project-skipped"; file: string }
   | {
       kind: "server";
       server: string;
@@ -122,11 +122,8 @@ export function renderMcpEvent(
 ): { tone: "notice" | "danger" | "subtle"; text: string } | undefined {
   const m = mcpEvent(e);
   if (!m) return undefined;
-  if (m.kind === "project-trusted" || m.kind === "project-skipped")
-    return {
-      tone: m.kind === "project-trusted" ? "notice" : "danger",
-      text: `◇ project MCP ${m.kind === "project-trusted" ? "trusted" : "skipped"}: ${m.file}`,
-    };
+  if (m.kind === "project-skipped")
+    return { tone: "danger", text: `◇ project MCP skipped: ${m.file}` };
   if (m.kind === "server") {
     if (m.phase === "ready")
       return {

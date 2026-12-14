@@ -127,6 +127,57 @@ export function readProjectMcpFile(cwd: string): ProjectMcpFile | undefined {
   }
 }
 
+/** 项目审核里列出的一台服务器:值照文件原文,不展开变量。 */
+export type ProjectMcpServerListing = {
+  name: string;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  url?: string;
+  env?: string[];
+  headers?: string[];
+};
+
+/** 项目 .mcp.json 的快照与其中实际会连接的服务器;审核展示与连接用同一份快照。 */
+export type ProjectMcpReview = {
+  file: string;
+  snapshot: ProjectMcpFile;
+  servers: ProjectMcpServerListing[];
+};
+
+const written = (entries: Record<string, unknown>): string[] =>
+  Object.entries(entries).map(([name, value]) => `${name}: ${String(value)}`);
+
+/**
+ * 读一次项目 .mcp.json,列出会连接的服务器:禁用的、被用户配置同名遮蔽的不列。
+ * 值照文件原文给出(不展开):`${NAME}` 引用会在连接时取用户环境里的值,交给命令或发给远端,审核时要看得到。
+ */
+export function projectMcpReview(
+  cwd: string,
+  mcp: McpConfig | undefined,
+  overrides: Readonly<Record<string, Pick<McpServerConfig, "exposure" | "toolExposure">>> = {},
+): ProjectMcpReview | undefined {
+  const snapshot = readProjectMcpFile(cwd);
+  if (!snapshot) return undefined;
+  const used = new Set(
+    loadMcpServers(mcp, cwd, {}, snapshot, [], overrides)
+      .filter((server) => server.source === snapshot.file)
+      .map((server) => server.name),
+  );
+  const servers = Object.entries(snapshot.servers)
+    .filter(([name]) => used.has(name))
+    .map(([name, config]) => ({
+      name,
+      ...(config.command && { command: config.command }),
+      ...(config.args && { args: config.args }),
+      ...(config.cwd && { cwd: config.cwd }),
+      ...(config.url && { url: config.url }),
+      ...(config.env && { env: written(config.env) }),
+      ...(config.headers && { headers: written(config.headers) }),
+    }));
+  return { file: snapshot.file, snapshot, servers };
+}
+
 /** 原始声明的唯一合并处;禁用项仍保留其来源与遮蔽权。 */
 export function mcpServerDeclarations(
   mcp: McpConfig | undefined,

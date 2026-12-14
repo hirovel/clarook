@@ -20,6 +20,7 @@ import { clarookHome, loadConfig, type PackageDeclaration } from "../src/config.
 import { errorMessage } from "../src/providers/errors.js";
 import { discoverExtensions, type ExtensionCandidate } from "./extension-discovery.js";
 import {
+  type ProjectExtensionReview,
   type ProjectTrustChoice,
   projectDirectoryTrusted,
   projectExtensionReview,
@@ -663,7 +664,8 @@ export function scanProjectExtensions(
       projectPackagesError = errorMessage(error);
     }
   const projectPrompts = automatic ? projectFiles(cwd) : [];
-  const review = () =>
+  // 项目 .mcp.json 的服务器由会话启动读出后传进来,一并进这份审核;导出不连 MCP,不传。
+  const review = (mcp?: ProjectExtensionReview["mcp"]) =>
     projectExtensionReview(
       cwd,
       extensions.items,
@@ -671,6 +673,7 @@ export function scanProjectExtensions(
         typeof declared === "string" ? declared : declared.source,
       ),
       projectPrompts,
+      mcp,
     );
   return { extensions, projectPackages, projectPackagesError, projectPrompts, review };
 }

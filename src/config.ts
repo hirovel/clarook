@@ -582,6 +582,10 @@ function validate(raw: unknown, path: string): KernelConfig {
     for (const key of ["approve", "approval"])
       if (values && key in values)
         throw new Error(`Remove ${label}.${key} from the config. ${noApproval}`);
+  if (c.mcp && typeof c.mcp === "object" && "trustedProjects" in c.mcp)
+    throw new Error(
+      "Remove mcp.trustedProjects from the config. A project's .mcp.json now loads under project trust (--trust, projectTrust or the project review), so saved file digests are no longer read.",
+    );
   if (c.subagents && ("maxSteps" in c.subagents || "depth" in c.subagents))
     throw new Error(
       "subagents.maxSteps and subagents.depth moved to defaults.subagents; remove the old top-level fields.",

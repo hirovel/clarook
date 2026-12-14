@@ -94,6 +94,10 @@ describe("配置文件", () => {
       /Remove projectApproval .*no longer approves tool calls/,
     );
     bad({ default: "m", providers: {}, defaults: { approve: "ask" } }, /Remove defaults\.approve /);
+    bad(
+      { default: "m", providers: {}, mcp: { trustedProjects: {} } },
+      /Remove mcp\.trustedProjects .*project trust/,
+    );
   });
 
   it("setApiKey 写进凭据文件并去空白,配置不动,未知供应商报错列出选项;setDefaultModel 写回配置", () => {

@@ -1,4 +1,4 @@
-// 项目目录的许可:项目能带来的代码、提示词、设置与主题都在同一次审核里批准,按目录的真实路径记住。
+// 项目目录的许可:项目能带来的代码、提示词、设置、主题与 .mcp.json 服务器都在同一次审核里批准,按目录的真实路径记住。
 // 许可是持久的,所以启动最早的阶段(选主题、解析设置)就能查到。
 // 没记住的目录按本次运行的选择决定:命令行 --trust / --no-trust,再看 projectTrust 设置。
 import { existsSync, readFileSync, realpathSync } from "node:fs";
@@ -7,6 +7,7 @@ import { loadConfig, type Preset, updateConfig } from "../src/config.js";
 import { errorMessage as message } from "../src/providers/errors.js";
 import { settingDef } from "../src/settings.js";
 import type { ExtensionCandidate } from "./extension-discovery.js";
+import type { ProjectMcpServerListing } from "./mcp/config.js";
 
 /** 许可表里目录的键:真实路径;Windows 路径不分大小写,统一小写。 */
 export const projectTrustKey = (path: string): string => {
@@ -22,6 +23,8 @@ export type ProjectExtensionReview = {
   packages: string[];
   /** 项目的 .clarook/SYSTEM.md、APPEND_SYSTEM.md、settings.json 与 themes:改变提示词、设置或配色,同属这一份许可。 */
   files: string[];
+  /** 项目根 .mcp.json 里会连接的服务器:能启动本地命令或连远端,同属这一份许可。 */
+  mcp?: { file: string; servers: ProjectMcpServerListing[] };
 };
 
 /**
@@ -96,12 +99,22 @@ export function projectExtensionReview(
   candidates: readonly ExtensionCandidate[],
   packages: readonly string[] = [],
   files: readonly string[] = [],
+  mcp?: ProjectExtensionReview["mcp"],
 ): ProjectExtensionReview | undefined {
   const paths = candidates
     .filter((candidate) => candidate.source === "project")
     .map(({ path }) => path);
-  if (paths.length === 0 && packages.length === 0 && files.length === 0) return undefined;
-  return { cwd, root: projectTrustKey(cwd), paths, packages: [...packages], files: [...files] };
+  const servers = mcp?.servers.length ? mcp : undefined;
+  if (paths.length === 0 && packages.length === 0 && files.length === 0 && !servers)
+    return undefined;
+  return {
+    cwd,
+    root: projectTrustKey(cwd),
+    paths,
+    packages: [...packages],
+    files: [...files],
+    ...(servers && { mcp: servers }),
+  };
 }
 
 /** 审核清单的决定:先确认目录没换,再按 projectTrustDecision。不给选择时只看记住的许可。 */
@@ -120,7 +133,7 @@ function assertReviewRoot(review: ProjectExtensionReview): void {
     );
 }
 
-/** 许可针对明确根的未来代码,不替代MCP按配置版本的审核。 */
+/** 许可针对明确根及其未来内容(扩展代码、设置、.mcp.json),只记 true,不记版本。 */
 export function trustProjectExtensions(review: ProjectExtensionReview): void {
   assertReviewRoot(review);
   updateConfig((current) => ({

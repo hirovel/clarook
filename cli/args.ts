@@ -747,7 +747,7 @@ Options
     )}|./strategy.mjs   default ${DEFAULT_COMPACTION_SETTINGS.compaction}; summary uses separate history and active-turn checkpoints
   --resume <file or unique filename prefix> | --continue   resume and append to the same file
   --system-prompt <file> | --append-system-prompt <file>
-  --trust | --no-trust           load or skip this folder's .clarook extensions, packages, prompts, settings and themes for this run; nothing is saved; --trust covers the starting folder only
+  --trust | --no-trust           load or skip this folder's .clarook extensions, packages, prompts, settings, themes and .mcp.json servers for this run; nothing is saved; --trust covers the starting folder only
   --project-trust ask|always|never   untrusted project resources: ask in the UI and skip without one (default), always load, never load
   --lifecycle-error-policy continue|stop  explicit session check failures (default continue); veto always stops
   --input-error-policy stop|continue  extension input failures (default stop); cancellation always stops

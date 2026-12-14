@@ -1,6 +1,6 @@
 // MCP 客户端与桥接:双时代探测、分页、命名、白黑名单、isError 与协议错误、图片内嵌、stderr 事件、
 // list_changed 刷新、启动失败与 required、HTTP 传输、审批规则、配置合并与变量展开。
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -35,13 +35,13 @@ import { McpClient } from "../cli/mcp/client.js";
 import {
   expandVars,
   loadMcpServers,
+  projectMcpReview,
   type ResolvedServer,
   resolveToolExposure,
 } from "../cli/mcp/config.js";
 import { McpConnections, mcpServerKey } from "../cli/mcp/connections.js";
 import { mcpLogout } from "../cli/mcp/login.js";
 import { discover, loginMcp, McpAuthStore, mcpBearer, parseChallenge } from "../cli/mcp/oauth.js";
-import { projectMcpReview, projectMcpTrusted, trustProjectMcp } from "../cli/mcp/trust.js";
 import { copySession } from "../cli/sessions.js";
 import { Agent } from "../src/agent.js";
 import { renderToolOutputType } from "../src/codemode-declarations.js";
@@ -1950,7 +1950,23 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
     }
   });
 
-  it("一次性模式在未信任项目 MCP 时退出,不启动项目命令", () => {
+  it("stdio 服务器关掉自己的输入:写入失败成为这台服务器的错误,不成为进程的未捕获异常", async () => {
+    const client = new McpClient(
+      "gone",
+      {
+        command: process.execPath,
+        args: ["-e", "require('node:fs').closeSync(0); setTimeout(() => {}, 4000)"],
+      },
+      { requestTimeoutMs: 1000 },
+    );
+    try {
+      await expect(client.connect(700)).rejects.toThrow(/mcp gone/);
+    } finally {
+      await client.close().catch(() => {});
+    }
+  });
+
+  it("无界面运行:未受信项目的 MCP 跳过并只说一次,--trust 才启动项目命令", async () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-mcp-gate-"));
     tempDirs.push(dir);
     const home = join(dir, "home");
@@ -1967,60 +1983,98 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
         mcpServers: { local: { command: process.execPath, args: [command] } },
       }),
     );
+    // 假模型:一段文字就结束,一次性运行能正常退出。
+    const model = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "done" }, finish_reason: "stop" }] })}\n\n`,
+        );
+        res.end("data: [DONE]\n\n");
+      });
+    });
+    await new Promise<void>((r) => model.listen(0, "127.0.0.1", r));
     writeFileSync(
       join(home, "config.json"),
       JSON.stringify({
         default: "p/m",
         providers: {
-          p: { protocol: "openai", baseUrl: "http://127.0.0.1:1", apiKey: "test", models: ["m"] },
+          p: {
+            protocol: "openai",
+            baseUrl: `http://127.0.0.1:${(model.address() as AddressInfo).port}`,
+            apiKey: "test",
+            models: ["m"],
+          },
         },
-        defaults: {},
+        sessionsDir: join(dir, "sessions"),
+        defaults: { checkUpdates: false },
         presets: {},
       }),
     );
-    const result = spawnSync(
-      process.execPath,
-      [
-        "--import",
-        pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href,
-        resolve("cli/run.ts"),
-        "test",
-      ],
-      {
-        cwd: dir,
-        env: {
-          ...process.env,
-          CLAROOK_HOME: home,
-          CLAROOK_CONFIG: join(home, "config.json"),
-          CLAROOK_CREDENTIALS: join(home, "missing.json"),
-        },
-        encoding: "utf8",
-        timeout: 10000,
-      },
-    );
-    expect(result.stderr).toContain("Project MCP is not trusted");
-    expect(result.status).toBe(2);
-    expect(existsSync(marker)).toBe(false);
-  });
+    const once = (...flags: string[]) =>
+      new Promise<{ code: number | null; stderr: string }>((done) => {
+        const child = spawn(
+          process.execPath,
+          [
+            "--import",
+            pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href,
+            resolve("cli/run.ts"),
+            "test",
+            ...flags,
+          ],
+          {
+            cwd: dir,
+            env: {
+              ...process.env,
+              CLAROOK_HOME: home,
+              CLAROOK_CONFIG: join(home, "config.json"),
+              CLAROOK_CREDENTIALS: join(home, "missing.json"),
+            },
+          },
+        );
+        let stderr = "";
+        child.stderr.on("data", (chunk) => {
+          stderr += chunk;
+        });
+        child.on("close", (code) => done({ code, stderr }));
+      });
+    try {
+      const skipped = await once();
+      expect(skipped.code, skipped.stderr).toBe(0);
+      expect(skipped.stderr.match(/Project resources skipped/g)).toHaveLength(1);
+      expect(existsSync(marker)).toBe(false);
+      const trusted = await once("--trust");
+      expect(trusted.code, trusted.stderr).toBe(0);
+      expect(trusted.stderr).not.toContain("Project resources skipped");
+      expect(existsSync(marker)).toBe(true);
+      // 写坏的 .mcp.json:没人可问、目录不受信时照样跳过并说明;用户说了受信才报这个文件的错。
+      writeFileSync(join(dir, ".mcp.json"), "{ not json");
+      const broken = await once();
+      expect(broken.code, broken.stderr).toBe(0);
+      expect(broken.stderr.match(/Project resources skipped/g)).toHaveLength(1);
+      expect((await once("--trust")).stderr).toContain("failed to parse");
+    } finally {
+      await new Promise<void>((r) => model.close(() => r()));
+    }
+  }, 20000);
 
-  it("项目 MCP 信任绑定目录和文件内容,修改命令后失效", () => {
+  it("项目 MCP 审核清单照文件原文列出会连接的服务器,被用户配置遮蔽或禁用的不列", () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-mcp-trust-"));
     tempDirs.push(dir);
-    const file = join(dir, ".mcp.json");
     writeFileSync(
-      file,
-      JSON.stringify({ mcpServers: { local: { command: "first", args: ["${TOKEN}"] } } }),
+      join(dir, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          local: { command: "first", args: ["${TOKEN}"] },
+          mine: { command: "project" },
+          off: { command: "off", enabled: false },
+        },
+      }),
     );
-    const first = projectMcpReview(dir);
-    expect(first?.servers).toEqual([{ name: "local", command: "first", args: ["${TOKEN}"] }]);
-    expect(first && projectMcpTrusted(first)).toBe(false);
-    if (!first) throw new Error("expected project MCP review");
-    trustProjectMcp(first);
-    expect(projectMcpTrusted(first)).toBe(true);
-    writeFileSync(file, JSON.stringify({ mcpServers: { local: { command: "changed" } } }));
-    const changed = projectMcpReview(dir);
-    expect(changed && projectMcpTrusted(changed)).toBe(false);
-    expect(() => trustProjectMcp(first)).toThrow(/changed during review/);
+    const review = projectMcpReview(dir, { servers: { mine: { command: "user" } } });
+    expect(review?.servers).toEqual([{ name: "local", command: "first", args: ["${TOKEN}"] }]);
+    expect(review?.snapshot.servers.local?.command).toBe("first");
   });
 
   it("bridgedName 稳定消歧;刷新保留请求顺序,真实增删与定义更新生效;toolAllowed;contentToResult 各类型", async () => {

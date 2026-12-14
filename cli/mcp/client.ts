@@ -544,6 +544,8 @@ export class McpClient {
     });
     this.child = child;
     child.on("error", (err) => this.failAll(new Error(`mcp ${this.name}: ${err.message}`)));
+    // 服务器已退出或关掉了输入时,写入的错误从 stdin 这条流上报出来;不接就成了整个进程的未捕获异常。
+    child.stdin?.on("error", (err) => this.failAll(new Error(`mcp ${this.name}: ${err.message}`)));
     child.on("exit", (code, signal) => {
       this.failAll(
         new Error(

@@ -31,7 +31,6 @@ import {
 import type { LoadedExtensionModule } from "./extensions.js";
 import { applyKeybindings, resolveKeybindings } from "./keybindings.js";
 import { McpConnections } from "./mcp/connections.js";
-import type { ProjectMcpReview } from "./mcp/trust.js";
 import { type ModelChoice, prepareChoice } from "./model-settings.js";
 import { themeSources } from "./packages.js";
 import { type ProjectExtensionReview, projectSettings, projectTrustKey } from "./project-trust.js";
@@ -470,18 +469,47 @@ export async function startTuiSession(options: {
             "These modules run with Clarook process permissions, including while reading their flag definitions.",
             "Packages declared in .clarook/packages.json load under the same permission; they can carry extension code.",
             "So do .clarook/SYSTEM.md and APPEND_SYSTEM.md (system prompt), settings.json (setting defaults) and themes.",
-            "Remembering this directory permits its future extension code versions and package declarations. Parent directory trust is not inherited.",
-            "This does not approve project MCP configuration.",
+            "Trusting this directory also lets its .mcp.json start local commands or contact remote servers.",
+            "Remembering this directory permits its future extension code versions, package declarations and .mcp.json edits. Parent directory trust is not inherited.",
             "",
             ...review.paths.map((path) => `Path: ${path}`),
             ...review.packages.map((source) => `Package: ${source}`),
             ...review.files.map((path) => `Project file: ${path}`),
+            ...(review.mcp
+              ? [
+                  `MCP servers: ${review.mcp.file}`,
+                  // 文件内容来自项目:控制字符与改变显示顺序的格式字符写成转义,不交给终端。
+                  ...review.mcp.servers
+                    .flatMap((server) => [
+                      `  ${server.name}`,
+                      ...(server.command ? [`    command: ${server.command}`] : []),
+                      ...(server.args?.length
+                        ? [
+                            "    args:",
+                            ...server.args.map((arg, index) => `      ${index + 1}. ${arg}`),
+                          ]
+                        : []),
+                      ...(server.cwd ? [`    cwd: ${server.cwd}`] : []),
+                      ...(server.url ? [`    url: ${server.url}`] : []),
+                      ...(server.env?.length
+                        ? ["    env:", ...server.env.map((e) => `      ${e}`)]
+                        : []),
+                      ...(server.headers?.length
+                        ? ["    headers:", ...server.headers.map((h) => `      ${h}`)]
+                        : []),
+                    ])
+                    .map((line) => visibleFormatChars(visibleSourceText(line))),
+                ]
+              : []),
           ].join("\n"),
         );
         if (closed) return undefined;
         const chosen = await view.choose("Load project extensions?", [
           { label: "Trust and remember", note: "allow this directory and future versions" },
-          { label: "Skip project extensions", note: "skip automatic project modules this time" },
+          {
+            label: "Skip project extensions",
+            note: "skip project modules, settings and MCP servers this time",
+          },
           { label: "Cancel", note: "keep the current session" },
         ]);
         return chosen === "Trust and remember"
@@ -489,39 +517,6 @@ export async function startTuiSession(options: {
           : chosen === "Skip project extensions"
             ? "skip"
             : undefined;
-      },
-      confirmProjectMcp: async (review: ProjectMcpReview) => {
-        const view = reviewView();
-        await view.showText(
-          "Project MCP configuration",
-          [
-            `Source: ${review.file}`,
-            "This file can start local processes or contact remote servers when the session connects.",
-            "Trust is saved for this project path and this exact file content. Changes require review again.",
-            "",
-            // 文件内容来自项目:控制字符与改变显示顺序的格式字符写成转义,不交给终端。
-            ...review.servers
-              .flatMap((server) => [
-                server.name,
-                ...(server.command ? [`  command: ${server.command}`] : []),
-                ...(server.args?.length
-                  ? ["  args:", ...server.args.map((arg, index) => `    ${index + 1}. ${arg}`)]
-                  : []),
-                ...(server.cwd ? [`  cwd: ${server.cwd}`] : []),
-                ...(server.url ? [`  url: ${server.url}`] : []),
-                ...(server.env?.length ? ["  env:", ...server.env.map((e) => `    ${e}`)] : []),
-                ...(server.headers?.length
-                  ? ["  headers:", ...server.headers.map((h) => `    ${h}`)]
-                  : []),
-              ])
-              .map((line) => visibleFormatChars(visibleSourceText(line))),
-          ].join("\n"),
-        );
-        const chosen = await view.choose("Connect project MCP servers?", [
-          { label: "Trust this version and connect", note: "remember this exact .mcp.json" },
-          { label: "Skip project MCP", note: "continue without these servers" },
-        ]);
-        return chosen === "Trust this version and connect";
       },
     });
     if (!runtime) return;

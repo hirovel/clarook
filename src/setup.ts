@@ -87,9 +87,9 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
   projectTrust: {
     title: "Project resources",
     effect:
-      "Decides what happens when a folder has .clarook extensions, packages, SYSTEM.md, settings.json or themes and you have not trusted it before. Ask shows a question in the interface and skips them in once, JSON and RPC runs. Always loads them. Never skips them. --trust and --no-trust decide for one run. Applies on the next start.",
+      "Decides what happens when a folder has .clarook extensions, packages, SYSTEM.md, settings.json, themes or a .mcp.json and you have not trusted it before. Ask shows a question in the interface and skips them in once, JSON and RPC runs. Always loads them. Never skips them. --trust and --no-trust decide for one run. Applies on the next start.",
     reason:
-      "Project resources run code or change instructions with your permissions. A project's own settings.json cannot set this; only your config, a preset or the command line can.",
+      "Project resources run code, start MCP servers or change instructions with your permissions. A project's own settings.json cannot set this; only your config, a preset or the command line can.",
   },
   extensionDiscovery: {
     title: "Automatic extensions",

@@ -903,7 +903,7 @@ export const SETTINGS: readonly SettingDef[] = [
       { label: "always", note: "load project resources without asking" },
       { label: "never", note: "skip project resources without asking" },
     ],
-    note: "project extensions, packages, prompts, settings and themes when the folder is not remembered",
+    note: "project extensions, packages, prompts, settings, themes and .mcp.json servers when the folder is not remembered",
     builtin: "ask",
     scope: "next start",
     userOnly: true,

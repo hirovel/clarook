@@ -385,7 +385,7 @@ describe("setup data and persistence", () => {
     }
   });
 
-  it("自动项目扩展先审核再导入,跳过与取消不执行,记忆只保根许可且MCP仍独立", async () => {
+  it("自动项目扩展先审核再导入,跳过与取消不执行,记忆只保根许可", async () => {
     const boot = fixture();
     delete boot.config.defaults?.systemPromptFile;
     boot.config.providers.p = {
@@ -400,7 +400,6 @@ describe("setup data and persistence", () => {
     const module = join(dir, ".clarook", "extensions", "review.mjs");
     const marker = join(dir, "executed.txt");
     const otherMarker = join(dir, "other-executed.txt");
-    const mcpMarker = join(dir, "mcp-started.txt");
     mkdirSync(dirname(module), { recursive: true });
     mkdirSync(join(other, ".clarook", "extensions"), { recursive: true });
     writeFileSync(
@@ -621,36 +620,6 @@ describe("setup data and persistence", () => {
       host.app().dialogInput("\r");
       await elsewhere;
       expect(existsSync(otherMarker)).toBe(false);
-
-      const mcpCommand = join(dir, "never-start-mcp.mjs");
-      writeFileSync(
-        mcpCommand,
-        `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(mcpMarker)}, "started");`,
-      );
-      writeFileSync(
-        join(dir, ".mcp.json"),
-        JSON.stringify({
-          mcpServers: { local: { command: process.execPath, args: [mcpCommand] } },
-        }),
-      );
-      const preparingMcp = host.switchSession({
-        kind: "directory",
-        directory: dir,
-        source: "current",
-      });
-      await vi.waitFor(() =>
-        expect(host?.app().dialogLines().join("\n")).toContain("Project MCP configuration"),
-      );
-      expect(existsSync(mcpMarker)).toBe(false);
-      host.app().dialogInput("\x1b");
-      await vi.waitFor(() =>
-        expect(host?.app().dialogLines().join("\n")).toContain("Connect project MCP servers?"),
-      );
-      host.app().dialogInput("\x1b[B");
-      host.app().dialogInput("\r");
-      await preparingMcp;
-      expect(existsSync(mcpMarker)).toBe(false);
-
       expect(JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).projectExtensionTrust).toEqual({
         [projectTrustKey(dir)]: true,
       });
@@ -667,7 +636,7 @@ describe("setup data and persistence", () => {
     }
   });
 
-  it("项目 MCP 审核显示命令,跳过不启动,确认后连接工具", async () => {
+  it("只有 .mcp.json 的项目走同一份项目审核:列出命令,跳过不启动,信任后连接,--no-trust 盖过记住的许可", async () => {
     const boot = fixture();
     delete boot.config.defaults?.systemPromptFile;
     const helper = resolve("tests/helpers/mcp-server.mjs");
@@ -698,12 +667,15 @@ describe("setup data and persistence", () => {
         onExit() {},
       });
       await vi.waitFor(async () =>
-        expect((await terminal.screen()).join("\n")).toContain("Project MCP configuration"),
+        expect((await terminal.screen()).join("\n")).toContain("Project extensions"),
       );
-      expect((await terminal.screen()).join("\n")).toContain("args:");
+      const review = (await terminal.screen()).join("\n");
+      expect(review).toContain("MCP servers:");
+      expect(review).toContain(`command: ${process.execPath}`);
+      expect(review).toContain("args:");
       terminal.feed("\x1b");
       await vi.waitFor(async () =>
-        expect((await terminal.screen()).join("\n")).toContain("Connect project MCP servers?"),
+        expect((await terminal.screen()).join("\n")).toContain("Load project extensions?"),
       );
       terminal.feed("\x1b[B");
       terminal.feed("\r");
@@ -729,17 +701,33 @@ describe("setup data and persistence", () => {
         onExit() {},
       });
       await vi.waitFor(async () =>
-        expect((await approvedTerminal.screen()).join("\n")).toContain("Project MCP configuration"),
+        expect((await approvedTerminal.screen()).join("\n")).toContain("Project extensions"),
       );
       approvedTerminal.feed("\x1b");
       await vi.waitFor(async () =>
-        expect((await approvedTerminal.screen()).join("\n")).toContain(
-          "Connect project MCP servers?",
-        ),
+        expect((await approvedTerminal.screen()).join("\n")).toContain("Load project extensions?"),
       );
       approvedTerminal.feed("\r");
       host = await approving;
       expect(host.app().agent.tools.some((tool) => tool.name === "mcp__local__echo")).toBe(true);
+      await host.close();
+      host = undefined;
+
+      // 记住的许可只记 true;--no-trust 这一次仍不启动项目命令,也不弹审核。
+      expect(JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).projectExtensionTrust).toEqual({
+        [projectTrustKey(dir)]: true,
+      });
+      writeFileSync(
+        join(dir, ".mcp.json"),
+        JSON.stringify({ mcpServers: { local: { command: process.execPath, args: [command] } } }),
+      );
+      host = await startTuiSession({
+        boot,
+        args: boot.resolve(parseCommonArgs(["--no-trust"])),
+        terminal: () => new VirtualTerminal(80, 24),
+        onExit() {},
+      });
+      expect(existsSync(marker)).toBe(false);
     } finally {
       if (host) await host.close();
       rmSync(dir, { recursive: true, force: true });
