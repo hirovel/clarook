@@ -830,6 +830,31 @@ export const SETTINGS: readonly SettingDef[] = [
   },
   {
     target: "preset",
+    key: "review",
+    group: "execution",
+    type: "enum",
+    values: [
+      { label: "off", note: "no review" },
+      {
+        label: "changes",
+        note: "a fresh reviewer checks the request and this turn's file changes by running them",
+      },
+    ],
+    note: "an independent review when a turn that wrote or edited files ends; costs extra requests",
+    builtin: "off",
+    scope: "now",
+  },
+  {
+    target: "preset",
+    key: "reviewModel",
+    group: "execution",
+    type: "text",
+    note: "provider/model for the reviewer; not set uses the session's current model",
+    builtin: undefined,
+    scope: "now",
+  },
+  {
+    target: "preset",
     key: "facts.repeats",
     group: "execution",
     type: "bool",

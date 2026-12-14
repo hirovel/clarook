@@ -29,6 +29,7 @@ import { parsePreservation } from "./args.js";
 import { DEFAULT_RESULT_VIEWS } from "./cards.js";
 import { chooseFileHistory, fileHistoryEnabled } from "./file-history.js";
 import type { Parts } from "./parts.js";
+import type { ReviewMode } from "./review.js";
 import { buildCompaction, loadSummaryPrompt, validateCompactionName } from "./strategies.js";
 import type { TuiContext } from "./tui-context.js";
 import { applySlotValue, currentCompactionSettings } from "./tui-slots.js";
@@ -119,6 +120,10 @@ export function effectiveSetting(ctx: TuiContext, def: SettingDef): unknown {
       return ctx.agent.autoRetry;
     case "cacheWarming":
       return ctx.agent.cacheWarming;
+    case "review":
+      return ctx.deps.review?.mode ?? baseValue();
+    case "reviewModel":
+      return ctx.deps.review ? ctx.deps.review.model : baseValue();
     case "tools.disable": {
       const off = [...ctx.slots.disabledTools].filter((n) => n !== "plan");
       return off.length > 0 ? off : undefined;
@@ -225,6 +230,8 @@ export function settingTiming(ctx: TuiContext, def: SettingDef, scope: SetupScop
     return "This strategy cannot change mid-turn. Wait, or close setup and press Esc to interrupt.";
   if (DISPLAY_SETTINGS.has(def.key)) return "Changes the interface immediately.";
   if (def.key === "effort") return "Used by the next model request.";
+  if (def.key === "review" || def.key === "reviewModel")
+    return "Used the next time a turn that changed files ends.";
   if (def.key === "subagents.maxConcurrent")
     return "Applies to new tasks and resumes. Existing tasks keep running when lowered.";
   if (def.key === "subagents.completion")
@@ -343,6 +350,12 @@ export async function applySettingNow(
       return;
     case "cacheWarming":
       ctx.agent.configure({ cacheWarming: value as CacheWarmingMode });
+      return;
+    case "review":
+    case "reviewModel":
+      if (!ctx.deps.review) throw new Error("Review is not available in this view.");
+      if (def.key === "review") ctx.deps.review.mode = value as ReviewMode;
+      else ctx.deps.review.model = (value as string | undefined) || undefined;
       return;
     case "plan":
       if (!ctx.tools.some((t) => t.name === "plan"))

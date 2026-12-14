@@ -119,6 +119,10 @@ export type CommonArgs = {
   maxSteps?: number;
   /** 会话估算花费上限(美元)。 */
   maxCost?: number;
+  /** 一轮改过文件后的独立审查(--review / 配置 review)。 */
+  review?: Preset["review"];
+  /** 审查者模型(--review-model / 配置 reviewModel)。 */
+  reviewModel?: string;
   subagentMaxSteps?: number | null;
   subagentDepth?: number;
   subagentMaxConcurrent?: number;
@@ -383,6 +387,12 @@ export function parseCommonArgs(
         out.maxCostExplicit = true;
         break;
       }
+      case "--review":
+        out.review = parseRegisteredSetting("review", takeValue(i++, a)) as Preset["review"];
+        break;
+      case "--review-model":
+        out.reviewModel = takeValue(i++, a);
+        break;
       case "--subagent-max-steps":
         out.subagentMaxSteps = parseRegisteredSetting("subagents.maxSteps", takeValue(i++, a)) as
           | number
@@ -788,6 +798,8 @@ Options
   --extension-discovery all|user|off   automatic extension sources (default: personal and trusted project)
   --max-steps N|none             model steps per main turn (default: no limit)
   --max-cost USD|none            stop when the session's estimated cost reaches USD (default: no limit)
+  --review off|changes           changes: a fresh reviewer runs and checks a turn that wrote or edited files; its objection continues the turn once (default off)
+  --review-model PROVIDER/MODEL  model for the reviewer (default: the session's current model)
   --subagent                     add the task tool (sub-agents)
   --subagent-max-steps N|inherit  steps per child run; a type may override (default: inherit parent)
   --subagent-depth N             child generations from main; 1 means children cannot delegate (default: 1)
@@ -928,6 +940,8 @@ export function applyPreset(
       out.showCostEstimate = layer.showCostEstimate;
     if (out.screen === undefined && layer.screen !== undefined) out.screen = layer.screen;
     if (out.afterEdit === undefined && layer.afterEdit) out.afterEdit = layer.afterEdit;
+    if (out.review === undefined && layer.review !== undefined) out.review = layer.review;
+    if (out.reviewModel === undefined && layer.reviewModel) out.reviewModel = layer.reviewModel;
     if (out.notify === undefined && layer.notify !== undefined) out.notify = layer.notify;
     if (out.checkUpdates === undefined && layer.checkUpdates !== undefined)
       out.checkUpdates = layer.checkUpdates;

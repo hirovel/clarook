@@ -9,7 +9,7 @@ import { fmtUsd, usageTotals } from "../src/cost.js";
 import { now } from "../src/events.js";
 import { setHistoryLabel } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
-import { queueToTurnEnd, type TurnDeps, waitForHook } from "../src/loop.js";
+import { queueToTurnEnd, type TerminationPolicy, type TurnDeps, waitForHook } from "../src/loop.js";
 import { deriveMessages } from "../src/messages.js";
 import type { PreparedModel } from "../src/model.js";
 import { parseEffort } from "../src/provider.js";
@@ -23,6 +23,7 @@ import {
   type ChildTools,
   isSubagentLog,
   type TaskSessions,
+  type TaskToolOptions,
 } from "../src/subagent.js";
 import { systemAt, systemParts } from "../src/system-prompt.js";
 import { createToolSearch, invalidateToolSelection } from "../src/tool-discovery.js";
@@ -90,6 +91,7 @@ import { ProviderRegistry } from "./provider-registry.js";
 import type { ResourceDiscovery } from "./resource-discovery.js";
 import { discoverExtensionResources, extendResourceDiscovery } from "./resource-paths.js";
 import type { PreparedResourceInfo } from "./resources.js";
+import { createReview, REVIEW_STEPS } from "./review.js";
 import { type DirectoryIssue, prepareSessionDirectory } from "./session-directory.js";
 import { discoverTemplates } from "./templates.js";
 import { applyToolPrompts } from "./tool-prompts.js";
@@ -1101,6 +1103,13 @@ export async function prepareSessionRuntime(options: {
           model: prepareChoice(choice, compaction),
           tools: root.tools.filter((t) => !args.disabledTools?.includes(t.name)),
         };
+      const modelFor: NonNullable<TaskToolOptions["modelFor"]> = (model, request) =>
+        registry.resolveModel(model, {
+          ...request,
+          ...((request.compaction ?? current().model.compaction) && {
+            compaction: request.compaction ?? current().model.compaction,
+          }),
+        });
       if (args.subagent && !root.tools.some((t) => t.name === "task")) {
         const task = sessions.tool({
           onContinuationError: options.onContinuationError,
@@ -1176,13 +1185,7 @@ export async function prepareSessionRuntime(options: {
             };
             return fork(childLog);
           },
-          modelFor: (model, request) =>
-            registry.resolveModel(model, {
-              ...request,
-              ...((request.compaction ?? current().model.compaction) && {
-                compaction: request.compaction ?? current().model.compaction,
-              }),
-            }),
+          modelFor,
           ...(options.onChild && { onChild: options.onChild }),
           ...(options.onLog && { onLog: options.onLog }),
           slots: () => options.slots?.() ?? slots,
@@ -1190,6 +1193,36 @@ export async function prepareSessionRuntime(options: {
         applyToolPrompts([task], toolPrompts);
         root.tools.push(task);
       }
+      // 完成时审查复用 task 的子会话:单独派发,不给模型新工具;花费上限照样数它。
+      const review = createReview({
+        log,
+        sessions,
+        cwd,
+        mode: args.review,
+        model: args.reviewModel,
+        tools: () => root.tools,
+        termination: () =>
+          builtinTermination(
+            REVIEW_STEPS,
+            args.maxCost === undefined ? undefined : { limit: args.maxCost, estimate: sessionCost },
+          ) as TerminationPolicy,
+        budget: (model) => {
+          if (args.maxCost === undefined) return undefined;
+          const selected = options.current?.()?.choice ?? choice;
+          const locator = model ?? `${selected.providerName}/${selected.model}`;
+          if (!priceOf(locator)) return `maxCost is set, but ${locator} has no price`;
+          const spent = sessionCost();
+          return spent < args.maxCost ? undefined : `cost limit ${fmtUsd(args.maxCost)} reached`;
+        },
+        task: {
+          onContinuationError: options.onContinuationError,
+          model: () => current().model,
+          modelFor,
+          slots: () => options.slots?.() ?? slots,
+          ...(options.onLog && { onLog: options.onLog }),
+        },
+        ...(options.onChild && { onChild: options.onChild }),
+      });
       const mcpPolicy: McpPolicyAccess = {
         entries() {
           const inputs = rootExtensions.mcpInputs;
@@ -1331,6 +1364,7 @@ export async function prepareSessionRuntime(options: {
         },
         tools: root.tools,
         slots,
+        review,
         parts,
         mcp: root.mcp,
         mcpPolicy,

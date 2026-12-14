@@ -259,6 +259,11 @@ export type TurnDeps = {
   drainTasks?: () => number;
   /** 排空留言队列,返回待注入的用户消息。注入时点由 steering 决定;边界告诉队列该放哪些。 */
   drainQueue?: (boundary: "step" | "turn") => QueuedMessage[];
+  /**
+   * 自然结束前问一次(每个 turn 至多一次):返回文字就按 turn 边界留言注入并继续,空就结束。
+   * start 是本 turn 开始时的事件数;等待随本轮信号取消。
+   */
+  beforeIdle?: (start: number, signal?: AbortSignal) => Promise<string | undefined>;
   signal?: AbortSignal;
   onStream?: CompleteOptions["onStream"];
   /** 非空 SSE 行的实时观察回调;完整响应独立保存到会话附件。 */
@@ -799,6 +804,8 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
   const planReminder = deps.planReminder ?? DEFAULT_PLAN_REMINDER;
   let steps = 0;
   let skipAutoCompaction = false;
+  const start = log.events.length;
+  let beforeIdle = deps.beforeIdle;
 
   if (deps.manualCompaction !== undefined) {
     if (!deps.compaction) throw new Error("Compaction is not configured");
@@ -1032,6 +1039,13 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
         injected = (deps.drainTasks?.() ?? 0) + (steering("step") ? drain("step") : 0);
         if (injected === 0 && steering("turn")) injected = drain("turn");
         if (signal?.aborted) return "aborted";
+      }
+      if (injected === 0 && beforeIdle) {
+        const ask = beforeIdle;
+        beforeIdle = undefined;
+        const text = await waitForHook(() => ask(start, signal), signal);
+        if (text === HOOK_CANCELLED || signal?.aborted) return "aborted";
+        if (text) injected = inject(log, "turn", [text]);
       }
       if (injected === 0) return "idle"; // 无事可欠,turn 结束
     }

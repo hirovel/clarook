@@ -90,6 +90,7 @@ export type AgentOptions = {
   onContinuationError: (error: unknown) => void;
   /** 只限制自动后继登记与派发,不打断已经运行的活动。 */
   active?: () => boolean;
+  beforeIdle?: TurnDeps["beforeIdle"];
 };
 
 /** 留言的投递方式:steer = 下一个步边界就注入(缺省);followUp = 等模型把手头的事做完再给。 */
@@ -895,6 +896,7 @@ export class Agent {
             })),
           ...(this.opts.slots && { slots: this.opts.slots }),
           ...(this.opts.compaction && { compaction: this.opts.compaction }),
+          ...(this.opts.beforeIdle && { beforeIdle: this.opts.beforeIdle }),
           ...(this.opts.beforeCompaction && { beforeCompaction: this.opts.beforeCompaction }),
           ...(this.opts.onCompaction && { onCompaction: this.opts.onCompaction }),
           ...(manualCompaction !== undefined && { manualCompaction }),

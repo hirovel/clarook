@@ -41,6 +41,7 @@ import { fmtMs, fmtTok, imageSlots, modelOperationLabel } from "./inspector-form
 import { keyLabel } from "./keybindings.js";
 import { renderMermaidBlocks } from "./mermaid.js";
 import { inkTail } from "./motion.js";
+import { reviewCard } from "./review.js";
 import { PROMPT_MARK } from "./terminal-extras.js";
 import { c, G, markdownTheme } from "./theme.js";
 import {
@@ -1367,6 +1368,24 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
           `User shell · ${shellScope(e.payload.excludeFromContext === true)}\n${e.payload.excludeFromContext ? "!!" : "!"}${String(e.payload.command)}\nCwd: ${String(e.payload.cwd)}`,
         );
         ctx.view.afterUser = false;
+        break;
+      }
+      // 审查结论是一张卡片:标题一行,清单逐项在下面,与工具结果一样按设置折起。
+      const card = e.kind === "verdict" ? reviewCard(e) : undefined;
+      // 标记跟着结论走:通过 ✓,有异议 ✗;不算工具错误,不带 error 字样。
+      if (card?.rows.length) {
+        const rec = {
+          name: card.title,
+          content: [{ type: "text" as const, text: card.rows.join("\n") }],
+          isError: false,
+        };
+        const node = new Block(
+          () =>
+            resultText(ctx, rec).replace(c.muted(G.ok), card.ok ? c.muted(G.ok) : c.danger(G.err)),
+          { truncate: true },
+        );
+        ctx.view.toolNodes.push(node);
+        ctx.transcript.addChild(node);
         break;
       }
       const r = renderExtEvent(e);

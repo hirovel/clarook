@@ -88,6 +88,12 @@ steps() { # steps <列> <行>
   shot 05c-pipeline-stage >/dev/null
   keys Escape
   step "Esc returns to the diagram" waitfor "Enter parts" 5
+  # 网格与列表里连按 ↓ 都停在 Loop 站。
+  for _ in 1 2 3 4 5 6 7 8; do keys Down; done
+  keys Enter
+  step "the Loop stage lists Review after a turn" waitfor "Review after a turn" 5
+  shot 05c2-pipeline-loop >/dev/null
+  keys Escape
   step "Esc leaves the pipeline" back
 
   # 假模型只读不写:/diff 应当说没有改动。

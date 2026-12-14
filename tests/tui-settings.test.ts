@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { loadExtensions } from "../cli/extensions.js";
 import type { McpPolicyEntry } from "../cli/mcp/policy.js";
 import { PartRegistry } from "../cli/parts.js";
+import type { ReviewControl } from "../cli/review.js";
 import { SessionInputs } from "../cli/session-inputs.js";
 import { restoreSessionSetup, type SessionSetup } from "../cli/session-setup.js";
 import { renderStatusLayout } from "../cli/status-layout.js";
@@ -1014,6 +1015,11 @@ describe("Agent setup", () => {
         }),
     };
     const setups: SessionSetup[] = [];
+    const review: ReviewControl = {
+      mode: "off",
+      model: undefined,
+      beforeIdle: async () => undefined,
+    };
     const { app, term, menu, doc } = boot(
       {
         log,
@@ -1021,6 +1027,7 @@ describe("Agent setup", () => {
         slots: parts.resolve(ext.slots),
         parts,
         onSetupChange: (setup) => setups.push(setup),
+        review,
       },
       [100, 30],
     );
@@ -1139,6 +1146,20 @@ describe("Agent setup", () => {
     await tick();
     app.dialogInput(ESC);
     expect(menu()).toContain("Loop ✎");
+    // 审查:Loop 站的一组选项;关着时框里没有读数,选 Changes 后框里显示本会话的审查次数。
+    expect(menu()).not.toContain("review");
+    app.dialogInput(ENTER);
+    expect(menu()).toContain("Review after a turn");
+    for (let i = 0; i < 10 && !/› . Changes/.test(menu()); i++) app.dialogInput(DOWN);
+    app.dialogInput(ENTER);
+    await tick();
+    expect(review.mode).toBe("changes");
+    expect(menu()).toMatch(/● Changes/);
+    app.dialogInput(ESC);
+    term.resize(80, 24);
+    expect(menu()).toContain("│ review 0✓ 0✗ │");
+    expect(menu()).toContain("After the turn · review changes");
+    expect(fits(80)).toBe(true);
     app.dialogInput(ESC);
     expect(app.dialogLines()).toEqual([]);
     app.stop();

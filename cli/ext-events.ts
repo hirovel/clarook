@@ -2,6 +2,7 @@
 // 新模块在这里登记一个渲染函数;没登记的来源画成 "source/kind"。
 import type { AgentEvent } from "../src/events.js";
 import { renderMcpEvent } from "./mcp/bridge.js";
+import { reviewCard } from "./review.js";
 
 export type ExtLine = { tone: "notice" | "danger" | "subtle"; text: string };
 
@@ -28,6 +29,10 @@ const renderers: Record<string, Renderer> = {
       ? { tone: "danger", text: String(event.payload.message) }
       : undefined,
   mcp: renderMcpEvent,
+  review: (event) => {
+    const card = reviewCard(event);
+    return card && { tone: card.ok ? "subtle" : "notice", text: `· ${card.title}` };
+  },
   // 每次写入一条 change,只进日志;恢复画一行。
   files: (event) =>
     event.kind === "restore" && Array.isArray(event.payload.files)

@@ -61,6 +61,7 @@ import { BREATH_MS, breath, SETTLE_MS, sealTone, settleDimness } from "./motion.
 import type { PartRegistry } from "./parts.js";
 import type { Skill } from "./prompt.js";
 import type { CapabilitySource } from "./registry.js";
+import type { ReviewControl } from "./review.js";
 import type { SessionInputs } from "./session-inputs.js";
 import type { RecordingSection, RequestRecording } from "./session-records.js";
 import { recordingReader } from "./session-records.js";
@@ -233,6 +234,8 @@ export type TuiAppDeps = {
   /** 缓存保活的模式(配置 cacheWarming)与扩展的决定改写。 */
   cacheWarming?: Preset["cacheWarming"];
   cacheWarmingHandlers?: readonly CacheWarmingDecisionHandler[];
+  /** 完成时审查(配置 review);模式与模型可在会话中改。 */
+  review?: ReviewControl;
   inputErrorPolicy?: InputErrorPolicy;
   beforeOperationHandlers?: readonly LoadedBeforeOperationHandler[];
   lifecycleErrorPolicy?: LifecycleErrorPolicy;
@@ -556,6 +559,7 @@ export function createTuiApp(
       handlers: () => deps.cacheWarmingHandlers ?? [],
     }),
     slots: { ...deps.slots },
+    ...(deps.review && { beforeIdle: deps.review.beforeIdle }),
     onStream: (update) => {
       if (!stopped) streamUpdate(ctx, update);
     },
@@ -595,7 +599,10 @@ export function createTuiApp(
           : readRecording(log, log.path ?? deps.info.sessionFile, i, section),
     },
     ...ctx.children.views.map((v) => ({
-      name: `sub #${v.info.index} ${brief(v.info.task)}`,
+      name:
+        v.info.type === "review"
+          ? `review · sub #${v.info.index}`
+          : `sub #${v.info.index} ${brief(v.info.task)}`,
       events: v.info.log.events,
       ...(v.info.log.recording && { recordingDirectory: v.info.log.recording.directory }),
       recordingFor: (i: number, section?: RecordingSection) =>

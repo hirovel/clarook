@@ -313,7 +313,12 @@ export class RuntimeStatus implements Component {
         queue: `${agent.pending.filter((p) => p.paused).length} paused · ${agent.pending.filter((p) => !p.paused).length} queued`,
       }),
       ...(elapsed && { elapsed }),
-      ...(children && { children: `${children} sub-agents` }),
+      ...(children && {
+        children:
+          children === 1 && runs?.some((run) => run.type === "review" && isActiveTask(run))
+            ? "review running"
+            : `${children} sub-agents`,
+      }),
       ...(selected && { position: selected }),
     };
     const gaps = logs.reduce(

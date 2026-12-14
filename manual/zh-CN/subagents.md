@@ -36,3 +36,28 @@ Esc 只中断前台活动或当前等待，后台任务继续。后台共享项�
 这两项后台设置也可在 `/settings` 的 **Current session** 当场修改。调低并发上限不停止已有任务，只限制新派发。
 
 一次模型回复及其后的一批工具调用算一步，一批有多个调用也只算一步。摘要请求和网络重试不计入这个计数。上限太小会让工作提前停止，不调整推理强度、单次输出 token 或并发。三项数字只接受正整数；主任务 `none` 取消上限，子任务 `inherit` 继承父上限，父不限时才不限。保存新默认值不覆盖已有子任务的首轮约束。旧顶层 `subagents.maxSteps` 和 `subagents.depth` 应移入 `defaults.subagents`，旧位置启动时报错。
+
+## 一轮结束时的审查
+
+把 `review` 设为 `changes`，Clarook 会用一个独立的审查者检查一轮的成果。缺省关闭。
+
+**什么时候审。** 一轮自然结束：模型不再调用工具，队列里也没有消息。并且这一轮里主会话至少有一次 `write` 或 `edit` 成功。没有这类改动的轮次不审，也不多发请求。被 Esc、步数或花费上限、错误停下的轮次不审。
+
+**审查者看到什么。** 一条消息：开始这一轮的用户请求原文，附带的图片不发、注明一句；然后是这一轮被 `write` 或 `edit` 改过的每个文件，这一轮第一次改动之前的内容对比磁盘上现在的内容的 diff。文件历史关着或缺少副本时，改发这些文件现在的内容，并在消息里说明。它看不到模型的回复、工具结果和推理过程。
+
+**它能做什么。** 它在全新的上下文里运行，只有 `read` 和 `bash`，目录是会话目录。系统提示词要求三步：按任务列出带权重的要求；靠运行代码、测试或程序逐项检查，临时文件放在系统临时目录；最后给出 JSON 结论，只有亲自运行的探查证明了每条核心要求，`done` 才是 true。提示词要求它不改项目文件，但没有沙箱，`bash` 仍然能写。它最多跑 20 步。
+
+**之后怎样。** 通过就结束这一轮。提出异议时，它的反馈作为一条 user 消息加进对话，记为 turn 边界的注入，模型接着做：`A strict verification pass determined the task is NOT yet complete.`，后面是没满足的要求，再是 `Address these, then stop again only when the task is truly complete.`。同一轮的下一次结束不再审。审查没能完成时（结论读不出、出错、到步数上限、`maxCost`、Esc），不给模型发任何东西，这一轮照常结束。
+
+**花费。** 每个被审的轮次多一个审查者会话；审查者提出异议时，再加上模型的后续回答。审查者的请求计入 `maxCost`，到上限时审查者也停下。
+
+**在哪里看。** 对话里先显示 `Review · checking N changed files`，然后是审查者会话的子卡片，标为 `review`（Ctrl+O 展开，Ctrl+R 检视它的请求），最后是结论卡片：`Review · passed` 或 `Review · 2 of 5 requirements unmet`，每条要求一行（`✓` 或 `✗`、要求、证据）。恢复会话时卡片照样显示。`/pipeline` 的 Loop 站列出 **Review after a turn**；开着时 Loop 框显示本会话的 `review N✓ M✗`。`/tasks` 列出审查者的运行。一次性运行在 stderr 打一行 `[review: passed]` 或 `[review: 2 of 5 unmet, continuing]`；`--events` 与 RPC 带着来源为 `review` 的 `ext/event`。
+
+**与所依据方法的差别。** 设计照已发表的验证研究里“任务加改动”的审查者，有三处不同。不设 `reviewModel` 时审查者用会话当前的模型；研究里是另一个模型，也没有测同一模型检查自己的工作。研究的环境保证审查者改不了交付物；这里靠不给 `write` 和 `edit` 工具，加上提示词。研究在交付时审；这里的触发是“这一轮改过文件并且结束了”。
+
+| `defaults` 下的设置 | 默认值 | 含义 |
+| --- | --- | --- |
+| `review` | `off` | `changes` 在改过文件的一轮结束时审查。`--review off\|changes` |
+| `reviewModel` | 不设置 | 审查者用的 `provider/model`；不设置就用会话当前的模型。模型不存在时审查在任何请求之前以错误结束。`--review-model PROVIDER/MODEL` |
+
+两项都在下一次这样的轮次结束时生效，在 `/settings` 的 **Current session** 或 `/pipeline` 里修改也一样。

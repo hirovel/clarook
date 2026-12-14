@@ -3,6 +3,7 @@
 // 数字与文本参数交给 /settings 定位编辑。读数在打开与事件追加时重算,不随按键重算。
 
 import { contextSize, estimateTokens } from "../src/context.js";
+import type { AgentEvent } from "../src/events.js";
 import { PIPELINE_STAGES, type PipelineStage, type PipelineStageId } from "../src/pipeline.js";
 import { type PartSlot, type SettingDef, settingDef } from "../src/settings.js";
 import { type SetupScope, sameSetting, setupGuide, setupValue } from "../src/setup.js";
@@ -19,6 +20,7 @@ import {
   partNames,
   terminationLimits,
 } from "./parts.js";
+import { REVIEW_SOURCE } from "./review.js";
 import { c, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { visibleSourceText } from "./tui-format.js";
@@ -233,7 +235,9 @@ export class PipelineView implements Component {
       ],
       loop: [
         `${this.primary(stage("loop"))} · ${limit ? `${limit} max` : "no cap"}`,
-        `last turn ${plural(steps, "step")}`,
+        ctx.deps.review?.mode === "changes"
+          ? reviewReading(events)
+          : `last turn ${plural(steps, "step")}`,
       ],
     };
     for (const s of PIPELINE_STAGES) {
@@ -595,6 +599,8 @@ export class PipelineView implements Component {
 
   private primaryFor(stage: PipelineStage, key: string): string {
     if (key === stage.choices[0]) return this.primary(stage);
+    // 审查关着时不出现在摘要里,缺省的图与改动前一样。
+    if (key === "review") return this.choiceLabel(key) === "Changes" ? "review changes" : "";
     return this.choiceLabel(key);
   }
 
@@ -823,4 +829,17 @@ function timing(def: SettingDef): string {
 function slotNames(registry: PartRegistry | undefined, slot: string): string[] {
   const providers = registry?.providers.slots[slot as keyof PartRegistry["providers"]["slots"]];
   return partNames(providers ?? []);
+}
+
+/** 审查开着时 Loop 框的第二行:本会话通过(✓)与提出异议(✗)的次数;框只有十二格宽。 */
+function reviewReading(events: readonly AgentEvent[]): string {
+  const count = (status: string) =>
+    events.filter(
+      (e) =>
+        e.type === "ext/event" &&
+        e.source === REVIEW_SOURCE &&
+        e.kind === "verdict" &&
+        e.payload.status === status,
+    ).length;
+  return `review ${count("passed")}✓ ${count("objected")}✗`;
 }

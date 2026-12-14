@@ -10,8 +10,10 @@ import { type AgentEvent, now } from "../src/events.js";
 import { history } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
-import type { ContentRef } from "../src/recording.js";
+import type { ContentRef, Recording } from "../src/recording.js";
+import { type DiffLine, diffLines } from "./tools/diff.js";
 import { type BeforeWrite, MAX_READ_BYTES } from "./tools/fs.js";
+import { DEFAULT_BYTES } from "./tools/truncate.js";
 
 export const FILES_SOURCE = "files";
 
@@ -408,4 +410,60 @@ export function displayPath(path: string, cwd: string): string {
     if (rel && !rel.startsWith("..") && !isAbsolute(rel)) return rel;
   }
   return path;
+}
+
+/** 一侧不存在时整段算增或删;末尾换行不另算一行,与两侧都在时 diffLines 的计法一致。 */
+const whole = (kind: "+" | "-", text: string): DiffLine[] =>
+  text
+    ? text
+        .replace(/\n$/, "")
+        .split("\n")
+        .map((line) => ({ kind, text: line }))
+    : [];
+
+/**
+ * 一个文件会话前(最早一份改前副本)对现在的磁盘内容。内容相同返回 undefined,不列出;
+ * 没存、副本不全、读不出、二进制或超过工具输出上限(50 KiB)时只给一句说明。
+ */
+export function sessionDiff(store: Recording, change: FileChange): DiffLine[] | string | undefined {
+  if (change.before === undefined)
+    return `Earlier contents were not saved (${change.skipped ?? "unknown"}).`;
+  if (change.before?.missingFrom !== undefined) return "The saved copy is incomplete.";
+  let before: Buffer | null;
+  let after: Buffer | null | "too large";
+  try {
+    before = change.before ? Buffer.from(store.readBytes(change.before)) : null;
+    after = readCurrent(change.path);
+  } catch (error) {
+    return `Cannot read it: ${errorMessage(error)}`;
+  }
+  if (after !== "too large" && (after === before || (after && before?.equals(after))))
+    return undefined;
+  const sides = [before, after].filter((side): side is Buffer => Buffer.isBuffer(side));
+  if (after === "too large" || sides.some((side) => side.length > DEFAULT_BYTES))
+    return `Content not shown: over ${DEFAULT_BYTES / 1024} KiB.`;
+  if (sides.some((side) => side.subarray(0, 8192).includes(0)))
+    return "Content not shown: binary file.";
+  if (!before) return whole("+", (after as Buffer).toString("utf8"));
+  if (!after) return whole("-", before.toString("utf8"));
+  // 先去掉两侧相同的开头与结尾行,只比较中间:diffLines 超过 400 行就按整份替换,
+  // 这个上限应当落在真正改动的部分,而不是整个文件。
+  const a = before.toString("utf8").replace(/\n$/, "").split("\n");
+  const b = after.toString("utf8").replace(/\n$/, "").split("\n");
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a.at(-1 - tail) === b.at(-1 - tail))
+    tail++;
+  const same = (lines: string[]): DiffLine[] => lines.map((text) => ({ kind: " ", text }));
+  const [was, now] = [a.slice(head, a.length - tail), b.slice(head, b.length - tail)];
+  return [
+    ...same(a.slice(0, head)),
+    ...(!was.length
+      ? whole("+", now.join("\n"))
+      : !now.length
+        ? whole("-", was.join("\n"))
+        : diffLines(was.join("\n"), now.join("\n"))),
+    ...same(a.slice(a.length - tail)),
+  ];
 }

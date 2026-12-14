@@ -38,6 +38,7 @@ import {
   replacementCallbacks,
 } from "./extensions.js";
 import { prepareChoice } from "./model-settings.js";
+import { reviewLine } from "./review.js";
 import { rpcExtensionUI } from "./rpc-extension-ui.js";
 import { runRpcProtocol } from "./rpc-protocol.js";
 import { sessionCommands } from "./rpc-session.js";
@@ -118,6 +119,9 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   const reportSkillError = (e: AgentEvent) => {
     if (e.type === "ext/event" && e.source === "skills" && e.kind === "load-error")
       console.error(String(e.payload.message));
+    // 审查结论在一次性纯文本输出里占 stderr 一行;JSON 与事件流本身就带这条 ext/event。
+    const review = !rpc && !args.json && !args.events ? reviewLine(e) : undefined;
+    if (review) console.error(review);
   };
   // 初稿发现发生在订阅之前;只补显示本次新建的诊断,不重印恢复历史。
   if (!session.resumed) for (const event of log.events) reportSkillError(event);
@@ -418,6 +422,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           handlers: () => runtime.cacheWarmingHandlers ?? [],
         }),
         slots: { ...runtime.slots },
+        beforeIdle: runtime.review.beforeIdle,
         ...(args.effort && { effort: args.effort }),
         ...(rpc
           ? { onStream: (update) => emitRpc?.({ type: "stream", update }) }

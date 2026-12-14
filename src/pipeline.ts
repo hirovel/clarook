@@ -118,7 +118,7 @@ export const PIPELINE_STAGES: readonly PipelineStage[] = [
     title: "Loop",
     description:
       "After each step: deliver queued messages, then continue or end the turn when the model stops calling tools.",
-    choices: ["steering"],
+    choices: ["steering", "review"],
     slots: ["steering", "termination"],
     params: ["maxSteps", "maxCost", "subagents.completion"],
     hooks: [],

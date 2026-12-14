@@ -445,6 +445,22 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     example:
       "0.5 stops once the estimate reaches $0.50; none removes the cap. It needs a price for the model.",
   },
+  review: {
+    title: "Review after a turn",
+    effect:
+      "Changes: when a turn ends after a successful write or edit, a fresh reviewer gets your request and the turn's file changes, with read and bash only. It lists the requirements, runs the code to check them and returns a verdict. If it finds the task unfinished, its feedback goes to the model as one message and the turn continues; the next end of that turn is not reviewed.",
+    reason:
+      "Off by default. Each reviewed turn costs one reviewer session, plus the model's follow-up when the reviewer objects. The reviewer is told not to change files, but bash can still write.",
+    example: "changes",
+  },
+  reviewModel: {
+    title: "Reviewer model",
+    effect:
+      "The provider/model the reviewer runs on. Not set uses the session's current model, so the model checks its own work.",
+    reason:
+      "A different model is a more independent check. An unknown model ends the review with an error before any request; your turn is not affected.",
+    example: "deepseek/deepseek-chat",
+  },
   autoRetry: {
     title: "Automatic retry",
     effect:
@@ -689,6 +705,7 @@ export function setupValue(def: SettingDef, value: unknown): string {
     compactionTrigger: { threshold: "Automatic", manual: "Manual", remind: "Notify only" },
     execution: { sequential: "One at a time", parallel: "Parallel safe calls" },
     steering: { step: "After each step", turn: "After the turn" },
+    review: { off: "Off", changes: "Changes" },
     steeringMode: { "one-at-a-time": "One at a time", all: "All eligible messages" },
     followUpMode: { "one-at-a-time": "One at a time", all: "All eligible messages" },
     toolPrompts: { brief: "Brief", explain: "With guidance", rules: "With strict rules" },

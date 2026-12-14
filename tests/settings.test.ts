@@ -125,6 +125,8 @@ describe("开关登记表", () => {
       subagent: true,
       maxSteps: 42,
       maxCost: 0.5,
+      review: "changes",
+      reviewModel: "p/m",
       "subagents.maxSteps": 12,
       "subagents.depth": 3,
       "subagents.maxConcurrent": 4,
@@ -209,6 +211,8 @@ describe("开关登记表", () => {
       subagent: args.subagent,
       maxSteps: args.maxSteps,
       maxCost: args.maxCost,
+      review: args.review,
+      reviewModel: args.reviewModel,
       "subagents.maxSteps": args.subagentMaxSteps,
       "subagents.depth": args.subagentDepth,
       "subagents.maxConcurrent": args.subagentMaxConcurrent,
@@ -269,6 +273,11 @@ describe("开关登记表", () => {
       "positive whole number",
     );
     expect(() => parseCommonArgs(["--subagent-completion", "auto"])).toThrow();
+    expect(parseCommonArgs(["--review", "changes", "--review-model", "p/m"])).toMatchObject({
+      review: "changes",
+      reviewModel: "p/m",
+    });
+    expect(() => parseCommonArgs(["--review", "always"])).toThrow();
     expect(
       applyPreset(
         { ...parseCommonArgs([]), preset: "nested" },

@@ -975,7 +975,9 @@ export class TaskSessions {
               );
             const slots: NonNullable<TurnDeps["slots"]> = {
               ...inherited,
-              ...(limit !== null && { termination: maxSteps(limit) }),
+              // 继承的终止已是同一步数上限时原样保留:它可能还带着花费上限。
+              ...(limit !== null &&
+                limit !== inherited.termination?.maxSteps && { termination: maxSteps(limit) }),
               // 首轮无数值限制时,续聊不能从新父模型重新继承一个步数限制。
               ...(identity &&
                 limit === null &&

@@ -928,6 +928,41 @@ describe("少见事件与流式思考的渲染", () => {
     const starting = bootB(scriptedB([]), {}, fresh);
     expect(doc(starting.app)).not.toContain("resumed:");
     starting.app.stop();
+    // 审查记成 ext/event:恢复时照样画出开始一行、结论卡片与清单行;窄终端里每行都不超宽。
+    const review = (kind: string, payload: Record<string, unknown>): AgentEvent => ({
+      type: "ext/event",
+      at: "",
+      source: "review",
+      kind,
+      payload,
+    });
+    const item = (met: boolean, n: number) => ({
+      requirement: `requirement ${n} that is long enough to need more than sixty columns`,
+      met,
+      evidence: `ran probe ${n} and observed its output`,
+    });
+    const reviewed = EventLog.create([
+      ...fresh.events,
+      review("start", { files: 2 }),
+      review("verdict", { status: "passed", checklist: [item(true, 1)] }),
+      review("verdict", {
+        status: "objected",
+        feedback: "requirement 2 fails",
+        checklist: [item(true, 1), item(false, 2), item(false, 3)],
+      }),
+      review("verdict", { status: "failed", reason: "step limit 20 reached" }),
+    ]);
+    const cards = bootB(scriptedB([]), {}, reviewed);
+    const screen = doc(cards.app);
+    expect(screen).toContain("· Review · checking 2 changed files");
+    expect(screen).toContain("✓ Review · passed");
+    expect(screen).toContain("✓ requirement 1 that is long");
+    expect(screen).toContain("✗ Review · 2 of 3 requirements unmet");
+    expect(screen).toContain("✗ requirement 2 that is long");
+    expect(screen).toContain("· Review did not finish: step limit 20 reached");
+    for (const cols of [80, 60])
+      expect(cards.app.lines(cols).every((line) => stripAnsi(line).length <= cols)).toBe(true);
+    cards.app.stop();
     // 终端有图片协议时图片画进正文,文字摘要仍在;没有协议时输出里没有图片序列。
     // 工具结果的图把文件头里的尺寸改成 400×400:按 20 格宽占 10 行,检视器一屏放不下,才有裁剪。
     const header = Buffer.from(testImage.data, "base64");
