@@ -531,12 +531,12 @@ describe("参数解析的每个开关", () => {
     });
   });
 
-  it("项目的 settings.json 不能宣布自己受信:projectTrust 只取命令行、预设与 defaults", () => {
+  it("项目的 settings.json 不能宣布自己受信,也不能换掉用户的件:projectTrust 与 parts 只取命令行、预设与 defaults", () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-trust-"));
     mkdirSync(join(tmp, ".clarook"));
     writeFileSync(
       join(tmp, ".clarook", "settings.json"),
-      JSON.stringify({ projectTrust: "always", maxSteps: 4 }),
+      JSON.stringify({ projectTrust: "always", maxSteps: 4, parts: { approve: "builtin" } }),
     );
     // 没记住、没有选择:项目层不读,里面的 projectTrust 也就无从生效。
     expect(applyPreset(parseCommonArgs([]), base, tmp)).not.toHaveProperty("maxSteps");
@@ -544,6 +544,12 @@ describe("参数解析的每个开关", () => {
     const trusted = applyPreset(parseCommonArgs(["--trust"]), base, tmp);
     expect(trusted.maxSteps).toBe(4);
     expect(trusted.projectTrust).toBeUndefined();
+    // 受信项目也不能用 parts 把用户自己的审批扩展换成内置;用户配置里的选择照常生效。
+    expect(trusted.parts).toBeUndefined();
+    const pinned = { ...base, defaults: { parts: { approve: "guard.mjs" } } };
+    expect(applyPreset(parseCommonArgs(["--trust"]), pinned, tmp).parts).toEqual({
+      approve: "guard.mjs",
+    });
     const always = { ...base, defaults: { projectTrust: "always" as const } };
     expect(applyPreset(parseCommonArgs([]), always, tmp).maxSteps).toBe(4);
     expect(applyPreset(parseCommonArgs(["--no-trust"]), always, tmp)).not.toHaveProperty(

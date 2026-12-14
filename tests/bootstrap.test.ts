@@ -522,6 +522,10 @@ describe("会话恢复", () => {
       }
       const result = log.events.find((e) => e.type === "tool/result");
       const outcome = {
+        rewritten: await runtime.slots?.providerRequest?.(
+          { url: "u", headers: {}, body: {} },
+          new AbortController().signal,
+        ),
         parts: runtime.parts,
         log,
         failure,
@@ -550,6 +554,40 @@ describe("会话恢复", () => {
     expect(missing.parts.active("approve")).toEqual({ kind: "missing", name: "a.mjs" });
     expect(String(missing.failure)).toMatch(/approve → a\.mjs.*\/pipeline/);
     expect(missing.log.events.some((e) => e.type === "request")).toBe(false);
+    // 设置只配置内置实现:扩展件在位时,steering、execution 给什么值都不换掉它(启动与恢复因此一致)。
+    // maxSteps 是唯一的例外:给了步数上限就用内置终止,上限不会被扩展悄悄吃掉。
+    const loop = join(dir, "loop.mjs");
+    writeFileSync(
+      loop,
+      "export default () => ({ slots: { steering: () => false, execution: 'parallel', termination: () => false } });",
+    );
+    for (const defaults of [
+      { steering: "turn" },
+      { steering: "step" },
+      { execution: "sequential" },
+    ])
+      for (const slot of ["steering", "execution", "termination"] as const)
+        expect((await run([loop], defaults as Preset)).parts.active(slot).kind, slot).toBe("part");
+    expect((await run([loop], { maxSteps: 3 })).parts.active("termination").kind).toBe("builtin");
+    // 请求改写是一条链:直接给 slots.providerRequest 的扩展与返回 onProviderRequest 的扩展按装载顺序都执行。
+    const [direct, hook] = [
+      [
+        "direct.mjs",
+        "slots: { providerRequest: ({ headers }) => ({ headers: { ...headers, 'x-direct': '1' } }) }",
+      ],
+      [
+        "hook.mjs",
+        "onProviderRequest: ({ headers }) => ({ headers: { ...headers, 'x-hook': headers['x-direct'] ?? 'not seen' } })",
+      ],
+    ].map(([name, body]) => {
+      const file = join(dir, name as string);
+      writeFileSync(file, `export default () => ({ ${body} });`);
+      return file;
+    }) as [string, string];
+    expect((await run([direct, hook])).rewritten?.headers).toEqual({
+      "x-direct": "1",
+      "x-hook": "1",
+    });
   });
 
   it("新会话保存具名正文,初稿与能力共用发现结果,恢复不重建正文", async () => {

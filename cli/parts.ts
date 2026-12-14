@@ -1,5 +1,6 @@
 // 换件:按 parts 设置在同一槽的多个提供者之间挑一个。扩展返回值不变;装载器只多记一份提供者清单。
-// 未选的槽保持原规则:最后装载的扩展胜出,maxSteps、execution、steering=turn 等设置仍可盖过它。
+// 未选的槽由最后装载的扩展提供;execution、steering 设置只配置内置实现,不换掉在位的件。
+// 唯一的例外是 maxSteps:设了步数上限就用内置终止。
 // 选中的件找不到时不回落到内置实现,发送在任何请求之前失败。
 
 import type { TurnDeps } from "../src/loop.js";
@@ -49,7 +50,7 @@ export function missingPartError(missing: readonly { slot: string; name: string 
 
 /**
  * 一组扩展实例的换件状态。builtins 是内置实现的当前配置(由 maxSteps、execution、steering 决定);
- * overridden 记下"设置盖过了未选的扩展槽",保留旧有优先级。
+ * overridden 是未选时也用内置实现的槽,只有设了 maxSteps 的 termination。
  */
 export class PartRegistry {
   private readonly overridden = new Set<PartSlot>();
@@ -134,18 +135,22 @@ export class PartRegistry {
     this.chosen = { ...parts };
   }
 
+  /** 内置实现的当前配置;扩展件在位时也读得到,会话快照记的是它。 */
+  builtin<K extends PartSlot>(slot: K): Slots[K] {
+    return this.builtins[slot] as Slots[K];
+  }
+
   /**
-   * 设置改了内置实现(/set steering、/set execution)。槽选的是扩展件时拒绝,避免设置悄悄换掉选中的件;
-   * 未选时沿用旧规则:显式设置盖过扩展槽。
+   * 设置改了内置实现(/set steering、/set execution)。扩展件在位时拒绝:换件只走 parts 一条路,
+   * 记录里因此总有这次选择,恢复后还是同一个实现。
    */
   setBuiltin<K extends "steering" | "execution">(slot: K, impl: Slots[K]): void {
     const active = this.active(slot);
-    if (this.chosen[slot] !== undefined && active.kind !== "builtin")
+    if (active.kind !== "builtin")
       throw new Error(
         `${slot} uses part ${active.name}. Choose the built-in ${slot} in /pipeline first.`,
       );
     this.builtins[slot] = impl;
-    this.overridden.add(slot);
   }
 }
 

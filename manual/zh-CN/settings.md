@@ -12,6 +12,6 @@
 
 可选项里 `●` 是正在用的，`○` 是其他项。`✎` 表示这一站或这一组与缺省不同。`◇` 表示由扩展提供的件，后跟件名：文件名，打包的扩展取包名。Enter 经过与 `/settings` 相同的设置生效，生效时点和运行中的拒绝也相同。数字与文字参数仍在 `/settings` 修改：**[Parameters…]** 打开它并定位到这一站的第一个参数，在那里按 Esc 回到管线图。
 
-多个扩展提供同一个槽（`approve`、`termination`、`steering`、`execution`、`assemble`、`beforeToolCall`、`afterToolCall`）时，这一站列出全部提供者。选择一个即写入 `parts` 设置：每个槽填 `builtin` 或件名，也可用 `--part slot=name`（可重复）。没选的槽行为不变：最后装载的扩展提供它，`maxSteps`、`execution` 或 `steering turn` 仍优先于它。选中的件优先于这些设置。每次选择都记入会话，恢复时还原。始终按装载顺序全部执行的钩子，例如 `onInput`、`onContext`、`onProviderRequest`，只列出来源，不能挑选。
+多个扩展提供同一个槽（`approve`、`termination`、`steering`、`execution`、`assemble`、`beforeToolCall`、`afterToolCall`）时，这一站列出全部提供者。选择一个即写入 `parts` 设置：每个槽填 `builtin` 或件名，也可用 `--part slot=name`（可重复）。没选的槽由最后装载的扩展提供。站里列出的 `steering`、`execution` 选项属于内置件：扩展件在位时选其中一项，会先把这个槽换成 `builtin`。设了 `maxSteps` 就用内置的终止，除非你选了件。**Clear this choice** 清掉这个槽的选择。每次选择都记入会话，恢复时还原。项目的 `.clarook/settings.json` 不能设置 `parts`。始终按装载顺序全部执行的钩子，例如 `onInput`、`onContext`、`onProviderRequest`，只列出来源，不能挑选。
 
 选中的件没有装载时（例如恢复会话时扩展换了），它的框显示 `missing <件名>`，发送会在任何请求之前失败，错误点名槽和件。重新装载那个扩展，或在 `/pipeline` 里换一个件。Clarook 不会自行换成别的件。

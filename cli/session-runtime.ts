@@ -1061,7 +1061,9 @@ export async function prepareSessionRuntime(options: {
       throw error;
     }
     try {
-      // 未选件的槽保持旧优先级:命令行或配置给的 maxSteps、execution、steering=turn 盖过扩展槽。
+      // execution、steering 只配置内置实现:扩展件在位时由件提供,直到 parts 选了 builtin。
+      // 这样槽的归属只取决于装载的扩展与 parts,启动与恢复一致(快照会把缺省值也写成显式值)。
+      // maxSteps 例外:给了步数上限就用内置终止,上限不被扩展悄悄吃掉;未设置时快照里也没有它。
       const parts = new PartRegistry(
         root.providers,
         args.parts ?? {},
@@ -1070,11 +1072,7 @@ export async function prepareSessionRuntime(options: {
           ...(args.execution && { execution: args.execution }),
           ...(args.steering === "turn" && { steering: queueToTurnEnd }),
         },
-        [
-          ...(args.maxSteps !== undefined ? (["termination"] as const) : []),
-          ...(args.execution ? (["execution"] as const) : []),
-          ...(args.steering === "turn" ? (["steering"] as const) : []),
-        ],
+        args.maxSteps !== undefined ? ["termination"] : [],
         root.contextChain,
       );
       const slots: TurnDeps["slots"] = parts.resolve(root.slots);

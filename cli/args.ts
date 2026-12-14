@@ -1017,7 +1017,8 @@ export function applyPreset(
       );
     }
   };
-  // projectTrust 只取 命令行 > 预设 > defaults,不进 applyLayer:项目自己的 settings.json 不能宣布自己受信。
+  // projectTrust 只取 命令行 > 预设 > defaults,不进 applyLayer:要先有它才能决定读不读项目层。
+  // 项目层里登记为 userOnly 的键(projectTrust、parts)在 projectSettings 里就去掉了。
   const projectTrust =
     args.projectTrust ?? preset?.projectTrust ?? config.defaults?.projectTrust ?? undefined;
   if (projectTrust !== undefined)

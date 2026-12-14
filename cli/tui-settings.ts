@@ -125,7 +125,7 @@ export function effectiveSetting(ctx: TuiContext, def: SettingDef): unknown {
     case "toolPrompts":
       return ctx.slots.toolPrompts.style ?? "explain";
     case "execution":
-      return ctx.agent.slots.execution ?? "sequential";
+      return ctx.slots.state.execution ?? "sequential";
     case "steering":
       return ctx.slots.state.steering ?? "step";
     case "parts":

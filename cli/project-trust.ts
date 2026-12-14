@@ -5,6 +5,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig, type Preset, updateConfig } from "../src/config.js";
 import { errorMessage as message } from "../src/providers/errors.js";
+import { settingDef } from "../src/settings.js";
 import type { ExtensionCandidate } from "./extension-discovery.js";
 
 /** 许可表里目录的键:真实路径;Windows 路径不分大小写,统一小写。 */
@@ -52,7 +53,7 @@ export function untrustedProjectNotice(cwd: string): string {
 export const PROJECT_SETTINGS_FILE = "settings.json";
 /**
  * 已受信项目的设置层:与配置 defaults 同形。未受信或没有文件时是 undefined;写坏了报错,不当作空。
- * projectTrust 不从这里读:项目不能宣布自己受信。
+ * 登记为 userOnly 的键不从这里读:项目不能宣布自己受信(projectTrust),也不能换掉用户选的件(parts)。
  */
 export function projectSettings(cwd: string, choice?: ProjectTrustChoice): Preset | undefined {
   const file = join(cwd, ".clarook", PROJECT_SETTINGS_FILE);
@@ -65,7 +66,9 @@ export function projectSettings(cwd: string, choice?: ProjectTrustChoice): Prese
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
     throw new Error(`${file} must be an object of settings, shaped like "defaults" in the config.`);
-  return parsed as Preset;
+  return Object.fromEntries(
+    Object.entries(parsed).filter(([key]) => !settingDef(key)?.userOnly),
+  ) as Preset;
 }
 
 export const SYSTEM_FILE = "SYSTEM.md";

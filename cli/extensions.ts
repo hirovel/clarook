@@ -1026,8 +1026,13 @@ export async function loadExtensions(
       if (ext.onInput) merged.inputHandlers.push({ source: p, handler: ext.onInput });
       if (ext.onUserShell) merged.userShellHandlers.push({ source: p, handler: ext.onUserShell });
       if (ext.onCacheWarmingDecision) merged.cacheWarmingHandlers.push(ext.onCacheWarmingDecision);
+      // 改写与观察都是链:直接给槽的扩展与返回 on* 钩子的扩展按装载顺序都执行,谁也不顶掉谁。
+      if (ext.slots?.providerRequest)
+        rewrites.push({ source: p, handler: ext.slots.providerRequest });
       if (ext.onProviderRequest) rewrites.push({ source: p, handler: ext.onProviderRequest });
+      if (ext.slots?.providerResponse) observers.push(ext.slots.providerResponse);
       if (ext.onProviderResponse) observers.push(ext.onProviderResponse);
+      if (ext.slots?.stream) streams.push(ext.slots.stream);
       if (ext.onStream) streams.push(ext.onStream);
       if (ext.onContext) contexts.push({ source: p, handler: ext.onContext });
       if (ext.transformMarkdown) markdown.push(ext.transformMarkdown);

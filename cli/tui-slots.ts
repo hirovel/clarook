@@ -27,12 +27,15 @@ import { TextEditor } from "./tui-text-editor.js";
 
 /** 槽的原始配置值;展示说明不参与保存和恢复。 */
 export function initialSlotState(deps: TuiAppDeps): Record<string, string> {
+  // execution 与 steering 记内置实现的配置值;槽由哪个件提供看 parts,不混进这两个设置。
+  const builtin = deps.parts
+    ? { execution: deps.parts.builtin("execution"), steering: deps.parts.builtin("steering") }
+    : deps.slots;
   return {
     compaction: deps.compactionName ?? DEFAULT_COMPACTION_SETTINGS.compaction,
     preservation: deps.preservationSpec ?? "",
-    execution: deps.slots?.execution ?? "sequential",
-    steering:
-      deps.slots?.steering === queueToTurnEnd ? "turn" : deps.slots?.steering ? "custom" : "step",
+    execution: builtin?.execution ?? "sequential",
+    steering: builtin?.steering === queueToTurnEnd ? "turn" : "step",
     toolPrompts: describeToolPrompts(deps.toolPrompts),
   };
 }

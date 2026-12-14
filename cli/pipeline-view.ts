@@ -245,10 +245,12 @@ export class PipelineView implements Component {
 
   // ---------- 详情:可选件分组 ----------
 
-  private commitPart(slot: PartSlot, name: string): Promise<SettingChange> {
+  /** name 为 undefined 时清掉这个槽的选择。 */
+  private commitPart(slot: PartSlot, name: string | undefined): Promise<SettingChange> {
     const def = settingDef("parts") as SettingDef;
-    const current = (this.read(def) ?? {}) as Parts;
-    return this.deps.set(def, { ...current, [slot]: name }, this.scope);
+    const next = { ...((this.read(def) ?? {}) as Parts), [slot]: name };
+    if (name === undefined) delete next[slot];
+    return this.deps.set(def, next, this.scope);
   }
 
   private partOptions(slot: PartSlot): Option[] {
@@ -269,6 +271,15 @@ export class PipelineView implements Component {
         note: "Chosen but not loaded. Sending fails until you load it or choose another part.",
         current: true,
         missing: true,
+      });
+    if (this.chosen(slot) !== undefined)
+      options.push({
+        label: "Clear this choice",
+        note: providers.length
+          ? `Back to the last loaded part, ${names.at(-1) ?? ""}`
+          : "Back to the built-in part",
+        current: false,
+        apply: () => this.commitPart(slot, undefined),
       });
     return options;
   }

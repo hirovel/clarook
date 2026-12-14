@@ -75,6 +75,8 @@ export type SettingDef = {
   builtin: unknown;
   /** now = 改完当场生效;next start = 下次启动才生效。 */
   scope: "now" | "next start";
+  /** 只认命令行、预设与用户配置;项目的 .clarook/settings.json 里写了也不读。 */
+  userOnly?: true;
 } & (
   | { target: "preset" }
   /** MCP 动态目标的原服务器字段,名称不拆成配置路径。 */
@@ -888,6 +890,7 @@ export const SETTINGS: readonly SettingDef[] = [
     note: "which implementation fills a slot: builtin or an extension part name; unset follows the last loaded extension",
     builtin: {},
     scope: "now",
+    userOnly: true,
   },
   // 项目许可、扩展来源与参数:排在执行方式之后。
   {
@@ -903,6 +906,7 @@ export const SETTINGS: readonly SettingDef[] = [
     note: "project extensions, packages, prompts, settings and themes when the folder is not remembered",
     builtin: "ask",
     scope: "next start",
+    userOnly: true,
   },
   {
     target: "preset",

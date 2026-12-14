@@ -11,7 +11,7 @@ import { loadExtensions } from "../cli/extensions.js";
 import type { McpPolicyEntry } from "../cli/mcp/policy.js";
 import { PartRegistry } from "../cli/parts.js";
 import { SessionInputs } from "../cli/session-inputs.js";
-import { restoreSessionSetup } from "../cli/session-setup.js";
+import { restoreSessionSetup, type SessionSetup } from "../cli/session-setup.js";
 import { renderStatusLayout } from "../cli/status-layout.js";
 import { buildCompaction } from "../cli/strategies.js";
 import { createTuiApp, type TuiAppDeps } from "../cli/tui-app.js";
@@ -1013,10 +1013,24 @@ describe("Agent setup", () => {
           finish = r;
         }),
     };
-    const { app, term, menu } = boot(
-      { log, provider, slots: parts.resolve(ext.slots), parts },
+    const setups: SessionSetup[] = [];
+    const { app, term, menu, doc } = boot(
+      {
+        log,
+        provider,
+        slots: parts.resolve(ext.slots),
+        parts,
+        onSetupChange: (setup) => setups.push(setup),
+      },
       [100, 30],
     );
+    // 扩展件在位时,快照记内置插话的配置值;不另造一个不在枚举里的词。
+    expect(setups[0]?.values.steering).toBe("step");
+    // 件在位时 /set 不换掉它:指到管线图,不写事件。恢复后因此仍是同一个件。
+    await app.command("/set steering turn");
+    expect(doc()).toContain("steering uses part steer.mjs");
+    expect(app.agent.slots.steering).toBe(custom);
+    expect(log.events.some((e) => e.type === "session/slot")).toBe(false);
     // 表里的键都已登记:设置改名后图不会悄悄少一组。
     for (const stage of PIPELINE_STAGES)
       for (const key of [...stage.choices, ...stage.params])
@@ -1107,6 +1121,22 @@ describe("Agent setup", () => {
     expect(log.events.slice(before).some((e) => e.type === "session/slot")).toBe(false);
     finish?.({ text: "ok", toolCalls: [], stopReason: "end" });
     await pending;
+    // 清掉选择:槽回到最后装载的件,记录里写 unset,标记消失。
+    for (let i = 0; i < 3; i++) app.dialogInput(DOWN);
+    expect(menu()).toMatch(/› . Clear this choice/);
+    app.dialogInput(ENTER);
+    await tick();
+    expect(app.agent.slots.steering).toBe(custom);
+    expect(log.events.filter((e) => e.type === "session/slot").at(-1)).toMatchObject({
+      slot: "parts.steering",
+      value: "unset",
+    });
+    expect(restoreSessionSetup(log.events, {}).setup.values.parts ?? {}).toEqual({});
+    expect(menu()).not.toContain("Loop ✎");
+    app.dialogInput("\x1b[A");
+    app.dialogInput("\x1b[A");
+    app.dialogInput(ENTER);
+    await tick();
     app.dialogInput(ESC);
     expect(menu()).toContain("Loop ✎");
     app.dialogInput(ESC);

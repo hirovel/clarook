@@ -115,7 +115,7 @@ export default (ctx) => {
 
 ## 多个扩展提供同一个槽
 
-扩展返回的 `slots`（例如 `approve`、`steering`）中，同一个槽由多个已装载扩展提供时，Clarook 把它们都保留为件，以来源命名：文件名，打包的扩展取包名，两个名字相同时用完整路径。不选时与以前相同，最后装载的扩展提供这个槽。在 `/pipeline` 里或用 `parts` 设置（`--part approve=guard.mjs`）选另一个件或 `builtin`，见[管线图](settings.md#管线图)。`/inspect slots` 列出每个槽的提供者和正在用的那个。选中的件没有装载时，发送在任何请求之前失败，不会回落。子任务用自己那份扩展实例解析同一个选择。
+扩展返回的 `slots`（例如 `approve`、`steering`）中，同一个槽由多个已装载扩展提供时，Clarook 把它们都保留为件，以来源命名：文件名，打包的扩展取包名，两个名字相同时用完整路径。不选时，最后装载的扩展提供这个槽。`steering` 与 `execution` 设置只配置内置件：扩展件在位时它们不会换掉它，`/set steering`、`/set execution` 会提示去 `/pipeline`。设了 `maxSteps` 就用内置的终止。在 `/pipeline` 里或用 `parts` 设置（`--part approve=guard.mjs`）选另一个件或 `builtin`，见[管线图](settings.md#管线图)。`/inspect slots` 列出每个槽的提供者和正在用的那个。选中的件没有装载时，发送在任何请求之前失败，不会回落。子任务用自己那份扩展实例解析同一个选择。`parts` 只从你自己的配置、预设或 `--part` 读取；项目的 `.clarook/settings.json` 不能设置它。项目扩展排在你的扩展之后装载，所以受信项目提供了某个槽、而你没有选件时，用的是项目的实现：想让自己的审批在每个项目里都生效，在配置里写明 `parts`，例如 `"parts": { "approve": "guard.mjs" }`。
 
 ## 输入与请求钩子
 
@@ -123,7 +123,7 @@ export default (ctx) => {
 
 返回 `onUserShell({ command, cwd, excludeFromContext }, { signal })` 可接管用户自己的 shell 命令（终端里的 `!command`、RPC 的 `bash`）。返回 `{ action: "handled", result: { content, isError, status } }` 时记录该结果，本机不执行；返回 `undefined` 或 `{ action: "continue" }` 则放行。处理器抛错或结果不成形时，该命令记为失败，同样不在本机执行。日志会记下是哪个扩展给出的结果。 处理器不理会取消信号时，取消仍会结束等待，迟到的结果被丢弃；`onProviderRequest` 同理。
 
-返回 `onProviderRequest({ url, headers, body }, signal)` 可在每次供应商请求发出前改写它：普通回合、摘要和原生压缩，三种协议都经过。返回要使用的 `headers` 和（或）已解析的 `body`；处理器按加载顺序执行，后一个看到前一个的结果。`authorization`、`x-api-key` 等凭据头不会交给处理器，也不能被替换；要换凭据请注册供应商。检视器与录制显示的是改写后的正文，也就是实际发出的内容。处理器抛错时请求失败，不发出也不重试。`onProviderResponse({ url, status, headers })` 在响应头到达时观察每次响应。
+返回 `onProviderRequest({ url, headers, body }, signal)` 可在每次供应商请求发出前改写它：普通回合、摘要和原生压缩，三种协议都经过。返回要使用的 `headers` 和（或）已解析的 `body`；处理器按加载顺序执行，后一个看到前一个的结果。直接返回 `slots.providerRequest` 的扩展也排进同一条链。`authorization`、`x-api-key` 等凭据头不会交给处理器，也不能被替换；要换凭据请注册供应商。检视器与录制显示的是改写后的正文，也就是实际发出的内容。处理器抛错时请求失败，不发出也不重试。`onProviderResponse({ url, status, headers })` 在响应头到达时观察每次响应。
 
 返回 `onStream(update)` 可观察生成过程：`attempt/start`、`attempt/end`、`text/delta`、`reasoning/delta`，以及工具参数的 `tool/start`、`tool/delta`、`tool/end`。这些与宿主收到的更新相同。已提交的结果仍经 `onEvent` 送达。要在回答结束时替换它，请在 `onEvent` 里调用 `ctx.session.editMessage`；原文仍保留在日志里。
 
