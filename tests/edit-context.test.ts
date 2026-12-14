@@ -564,7 +564,6 @@ describe("界面命令", () => {
       provider,
       tools: [],
       compaction: { strategy: async () => null, window: 100000, reserveTokens: 1000 },
-      reserveTokens: 1000,
       info: { model: "m", providerName: "p", sessionFile: "s" },
       onExit: () => {},
     });

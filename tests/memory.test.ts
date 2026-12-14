@@ -225,7 +225,6 @@ describe("TUI /memory 与 /prompt", () => {
         },
         tools: [],
         compaction: { strategy: async () => null, window: 100000, reserveTokens: 20000 },
-        reserveTokens: 20000,
         info: { model: "m", providerName: "p", sessionFile: "s" },
         systemPrompt: "sys",
         onExit: () => {},

@@ -286,7 +286,6 @@ describe("没有 key 的界面", () => {
       provider: none.provider,
       tools: [],
       compaction: { strategy: async () => null, window: 100000, reserveTokens: 1000 },
-      reserveTokens: 1000,
       info: { model: none.model, providerName: none.providerName, sessionFile: "s" },
       systemPrompt: "sys",
       settings,

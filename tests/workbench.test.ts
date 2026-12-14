@@ -345,7 +345,6 @@ describe("工作台的界面", () => {
       provider,
       tools,
       compaction: { strategy: async () => null, window: 100000, reserveTokens: 1000 },
-      reserveTokens: 1000,
       info: { model: "m", providerName: "p", sessionFile: "s", contextWindow: 100000 },
       onExit: () => {},
     });
@@ -674,7 +673,6 @@ describe("工作台的界面", () => {
       provider: app.agent.provider,
       tools: [],
       compaction: { strategy: async () => null, window: 100000, reserveTokens: 1000 },
-      reserveTokens: 1000,
       info: { model: "m", providerName: "p", sessionFile: "custom" },
       onExit() {},
     });

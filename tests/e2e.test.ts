@@ -168,7 +168,6 @@ describe("端到端(假服务器)", () => {
         reserveTokens: 20000,
         preservation: keepRecentTokens(50),
       },
-      reserveTokens: 20000,
       info: { model: "m", providerName: "fake", sessionFile },
       systemPrompt: "你是助手。",
       onExit: () => {},

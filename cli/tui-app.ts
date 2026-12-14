@@ -152,7 +152,6 @@ export type TuiAppDeps = {
   resolveModel?: ModelResolver;
   tools: Tool[];
   compaction: CompactionConfig;
-  reserveTokens: number;
   info: {
     model: string;
     providerName: string;

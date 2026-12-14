@@ -108,7 +108,6 @@ describe("/toolprompts", () => {
       provider,
       tools: [read],
       compaction: { strategy: async () => null, window: 100000, reserveTokens: 1000 },
-      reserveTokens: 1000,
       info: { model: "m", providerName: "p", sessionFile: "s" },
       systemPrompt: "s",
       toolPrompts: { style: "explain" },

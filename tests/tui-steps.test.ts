@@ -31,7 +31,6 @@ function boot(extra: Record<string, unknown> = {}, columns = 110, rows = 30) {
     provider: counting(),
     tools: [],
     compaction: { strategy: async () => null, window: 10000, reserveTokens: 1000 },
-    reserveTokens: 1000,
     info: { model: "m", providerName: "p", sessionFile: "s" },
     systemPrompt: "sys",
     onExit: () => {},

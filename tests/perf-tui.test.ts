@@ -123,7 +123,6 @@ describe("界面运行与回放", () => {
       provider,
       tools: [],
       compaction: { strategy: async () => null, window: 1000000, reserveTokens: 1000 },
-      reserveTokens: 1000,
       info: { model: "m", providerName: "p", sessionFile: "s" },
       onExit: () => {},
     });
@@ -160,7 +159,6 @@ describe("界面运行与回放", () => {
         provider,
         tools: [],
         compaction: { strategy: async () => null, window: 100000, reserveTokens: 1000 },
-        reserveTokens: 1000,
         info: { model: "m", providerName: "p", sessionFile: "s", resumed: true },
         onExit: () => {},
       });

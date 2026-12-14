@@ -70,7 +70,6 @@ function boot(over: Partial<TuiAppDeps> = {}, size = [120, 40]) {
     provider,
     tools: [echo, planTool],
     compaction: { strategy: async () => null, window: 100000, reserveTokens: 1000 },
-    reserveTokens: 1000,
     info: { model: "m", providerName: "p", sessionFile: "s" },
     systemPrompt: "sys",
     foldSteps: 5,

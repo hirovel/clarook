@@ -66,7 +66,6 @@ function boot(name: string, window: number) {
     compaction,
     compactionName: "llm",
     startupSettings: MODEL_SUMMARY_REFERENCE.values,
-    reserveTokens: compaction.reserveTokens,
     info: { model: resolved.model, providerName: resolved.providerName, sessionFile, contextWindow: window },
     systemPrompt: "You are a coding assistant working in the user's repository.",
 

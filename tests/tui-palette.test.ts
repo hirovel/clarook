@@ -265,7 +265,6 @@ describe("Ctrl+P", () => {
       provider: real,
       tools: [],
       compaction: { strategy: async () => null, window: 100000, reserveTokens: 1000 },
-      reserveTokens: 1000,
       info: { model: "fake-model", providerName: "fake", sessionFile: "s" },
       systemPrompt: "sys",
       settings,

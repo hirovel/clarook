@@ -142,7 +142,6 @@ function boot(provider: Provider, extra: Partial<TuiAppDeps> = {}, log = new Eve
     provider,
     tools: [bash, read, echo],
     compaction: { strategy: async () => null, window: 131072, reserveTokens: 32000 },
-    reserveTokens: 32000,
     info: { model: "fake-agent", providerName: "local-fake", sessionFile: "sessions/demo.jsonl" },
     systemPrompt: "You are a coding assistant working in the user's repository.",
     price: { input: 1, output: 5, cacheRead: 0.1 },
@@ -240,7 +239,6 @@ scene = "3";
     provider,
     tools: [echo, slow, task],
     compaction: { strategy: async () => null, window: 131072, reserveTokens: 32000 },
-    reserveTokens: 32000,
     info: { model: "fake-agent", providerName: "local-fake", sessionFile: "sessions/demo.jsonl" },
     systemPrompt: "sys",
     onExit: () => {},
@@ -272,7 +270,6 @@ scene = "4";
   const { app, log } = boot(provider, {
     tools: [bash, bigRead, echo],
     compaction: { strategy: llmSummarize(), window: 8000, reserveTokens: 1000, trigger: "remind" },
-    reserveTokens: 1000,
     compactionName: "llm",
     startupSettings: MODEL_SUMMARY_REFERENCE.values,
   });
@@ -359,7 +356,6 @@ scene = "7";
     provider: none.provider,
     tools: [],
     compaction: { strategy: async () => null, window: 131072, reserveTokens: 32000 },
-    reserveTokens: 32000,
     info: { model: none.model, providerName: none.providerName, sessionFile: "sessions/demo.jsonl" },
     systemPrompt: "sys",
     settings: {
@@ -421,7 +417,6 @@ scene = "8";
     provider,
     tools: [],
     compaction: { strategy: async () => null, window: 12000, reserveTokens: 2000 },
-    reserveTokens: 2000,
     info: { model: "fake-agent", providerName: "local-fake", sessionFile: "sessions/demo.jsonl" },
     systemPrompt: "sys",
     settings: {
@@ -603,7 +598,7 @@ for (const [width, height] of [[60, 24], [120, 36]] as const) {
     },
   };
   const write = defineTool({ name: "write", description: "Local preview fixture; no file writes.", parameters: Type.Object({ path: Type.String(), content: Type.String() }), async execute() { return textResult("Preview change accepted."); } });
-  const app = createTuiApp({ terminal: term, log: new EventLog(), provider, tools: [write], compaction: { strategy: async () => null, window: 128000, reserveTokens: 32000 }, reserveTokens: 32000, info: { model: "local-fake", providerName: "demo", sessionFile: "sessions/long-project-name/runtime-design-session.jsonl" }, systemPrompt: "Local visual fixture.", onExit: () => {} });
+  const app = createTuiApp({ terminal: term, log: new EventLog(), provider, tools: [write], compaction: { strategy: async () => null, window: 128000, reserveTokens: 32000 }, info: { model: "local-fake", providerName: "demo", sessionFile: "sessions/long-project-name/runtime-design-session.jsonl" }, systemPrompt: "Local visual fixture.", onExit: () => {} });
   const capture = async (state: string) => {
     app.tui.renderNow(true);
     const visible = await term.screen();
@@ -893,7 +888,7 @@ for (const width of [110, 60]) {
     },
   });
   app = createTuiApp({ terminal, log, tasks: sessions, sessionLogs: () => sessions.logs(),
-    provider, tools: [task], compaction: { strategy: async () => null, window: 131072 }, reserveTokens: 32000,
+    provider, tools: [task], compaction: { strategy: async () => null, window: 131072 },
     info: { model: "local-fake", providerName: "offline", sessionFile: "sessions/release-review.jsonl" },
     systemPrompt: "You are a coding assistant.", onExit() {} });
   try {

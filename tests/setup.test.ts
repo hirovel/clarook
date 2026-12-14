@@ -1161,7 +1161,6 @@ describe("setup data and persistence", () => {
         tools: [],
         info: { model: "old", providerName: "fixture", sessionFile: running.file() },
         compaction: { strategy: async () => null, window: 64000, reserveTokens: 1000 },
-        reserveTokens: 1000,
         systemPrompt: "unused",
         onExit() {},
       });

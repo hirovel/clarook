@@ -24,7 +24,6 @@ import {
   bootstrap,
   noProviderChoice,
   openSession,
-  RESERVE,
   sessionsDir,
   systemPromptFor,
 } from "./bootstrap.js";
@@ -265,7 +264,6 @@ export async function startTuiSession(options: {
           },
           ...(args.steeringMode && { steeringMode: args.steeringMode }),
           ...(args.followUpMode && { followUpMode: args.followUpMode }),
-          reserveTokens: args.compactionReserve ?? RESERVE,
           info: {
             model: choice.model,
             providerName: choice.providerName,

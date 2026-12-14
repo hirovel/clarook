@@ -1361,5 +1361,16 @@ export function settingSource(def: SettingDef, effective: unknown, layers: Setti
   const fromConfig = getSetting(layers.defaults, def.key);
   if (fromConfig !== undefined && same(fromConfig, effective)) return "config";
   if (same(def.builtin, effective)) return "built-in";
+  // 映射类设置在层间按项合并:整表与哪一层都不等时逐项核对预设与配置,有一项两边都不沾仍算命令行。
+  if (def.type === "map" && effective && typeof effective === "object") {
+    const has = (layer: unknown, key: string, value: unknown) =>
+      layer !== undefined && same((layer as Record<string, unknown>)[key], value);
+    const preset = `preset ${layers.presetName ?? ""}`.trim();
+    const used = Object.entries(effective).map(([key, value]) =>
+      has(fromPreset, key, value) ? preset : has(fromConfig, key, value) ? "config" : "flag",
+    );
+    if (used.length && !used.includes("flag"))
+      return [preset, "config"].filter((label) => used.includes(label)).join(" + ");
+  }
   return "flag";
 }

@@ -553,5 +553,17 @@ describe("开关登记表", () => {
     );
     expect(settingSource(def, 3, {})).toBe("built-in");
     expect(settingSource(def, 9, layers)).toBe("flag");
+    const parts = settingDef("parts") as NonNullable<ReturnType<typeof settingDef>>;
+    const partLayers = {
+      defaults: { parts: { steering: "builtin" } },
+      preset: { parts: { approve: "a.mjs" } },
+      presetName: "long",
+    };
+    expect(settingSource(parts, { approve: "a.mjs", steering: "builtin" }, partLayers)).toBe(
+      "preset long + config",
+    );
+    expect(
+      settingSource(parts, { approve: "a.mjs", steering: "builtin", execution: "x" }, partLayers),
+    ).toBe("flag");
   });
 });

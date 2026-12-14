@@ -59,7 +59,6 @@ export default (ctx) => {
     },
     tools: [],
     compaction: { strategy: async () => null, window: 100000, reserveTokens: 1000 },
-    reserveTokens: 1000,
     info: { model: "fake", providerName: "fake", sessionFile: "test.jsonl" },
     onExit() {},
     extensionHost: loaded.host,
