@@ -62,7 +62,13 @@ import { applyToolPrompts } from "./tool-prompts.js";
 import { createBashTool, createPowerShellTool, powerShellAvailable } from "./tools/bash.js";
 import { createEditCheck } from "./tools/checks.js";
 import { createFetchTool, type FetchConfig } from "./tools/fetch.js";
-import { type BeforeWrite, createEditTool, createReadTool, createWriteTool } from "./tools/fs.js";
+import {
+  type BeforeWrite,
+  createEditTool,
+  createFileViews,
+  createReadTool,
+  createWriteTool,
+} from "./tools/fs.js";
 import { createRememberTool, type MemoryFiles } from "./tools/memory.js";
 import { createGlobTool, createGrepTool } from "./tools/search.js";
 import { createSkillTool } from "./tools/skill.js";
@@ -394,13 +400,16 @@ export function buildTools(
   } = {},
 ): Tool[] {
   const cwd = opts.cwd ?? process.cwd();
+  // 读、写、改共用一份“模型上次看到的样子”,整文件写入前据此发现别处的改动。
+  const views = createFileViews();
   const writeHooks = {
     ...(opts.beforeWrite && { beforeWrite: opts.beforeWrite }),
     ...(opts.afterEdit && { afterWrite: createEditCheck(opts.afterEdit, cwd) }),
+    views,
   };
   // 工厂创建独立执行闭包;只有共享的 plan 描述需要复制。
   const base: Tool[] = [
-    createReadTool({ cwd }),
+    createReadTool({ cwd, views }),
     createWriteTool(cwd, writeHooks),
     createEditTool(cwd, writeHooks),
     createBashTool({ cwd, ...(opts.search && { search: true }) }),

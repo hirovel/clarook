@@ -98,7 +98,12 @@ function readText(text: string) {
 }
 
 export function createReadTool(
-  opts: { truncate?: TruncationPolicy; maxLineChars?: number; cwd?: string } = {},
+  opts: {
+    truncate?: TruncationPolicy;
+    maxLineChars?: number;
+    cwd?: string;
+    views?: FileViews;
+  } = {},
 ) {
   const directory = resolve(opts.cwd ?? process.cwd());
   const truncate = opts.truncate ?? keepHead();
@@ -157,6 +162,8 @@ export function createReadTool(
             : shown.text,
         );
       }
+      // 记下这次读到的样子;只读了一部分也算看过当前这一版。
+      opts.views?.note(path);
       const head = readFileHead(path);
       const mimeType = imageMimeType(head);
       if (mimeType) {
@@ -285,9 +292,32 @@ export type BeforeWrite = (change: {
   callId?: string;
 }) => Promise<(() => void) | undefined>;
 
+/**
+ * 模型上次读到或写下某个文件时它在磁盘上的样子(修改时间与大小)。整文件写入前对照:
+ * 不一样就是别处改过(多半是用户在编辑器里),拿着旧内容覆盖会丢掉那次改动。
+ * 只在本进程里记;恢复会话后是空的,没读过的文件不拦。
+ */
+export type FileViews = { note(path: string): void; changed(path: string): boolean };
+
+export function createFileViews(): FileViews {
+  const seen = new Map<string, string>();
+  const stamp = (path: string) => {
+    try {
+      const st = statSync(path);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return "missing";
+    }
+  };
+  return {
+    note: (path) => void seen.set(path, stamp(path)),
+    changed: (path) => seen.has(path) && seen.get(path) !== stamp(path),
+  };
+}
+
 export function createWriteTool(
   cwd = process.cwd(),
-  opts: { beforeWrite?: BeforeWrite; afterWrite?: AfterWrite } = {},
+  opts: { beforeWrite?: BeforeWrite; afterWrite?: AfterWrite; views?: FileViews } = {},
 ) {
   const directory = resolve(cwd);
   return defineTool({
@@ -305,6 +335,10 @@ export function createWriteTool(
     }),
     async execute(args, ctx) {
       const path = resolve(directory, args.path);
+      if (opts.views?.changed(path))
+        throw new Error(
+          `${args.path} changed on disk after you last read it, so it was not overwritten: the change may be the user's. Read the file again, then write.`,
+        );
       const after = Buffer.from(args.content, "utf8");
       const commit = await opts.beforeWrite?.({
         tool: "write",
@@ -316,9 +350,12 @@ export function createWriteTool(
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, after);
       commit?.();
+      const check = await opts.afterWrite?.(path, ctx);
+      // 检查命令(格式化之类)改过的样子也算模型写下的:接着再写不该被当成别处的改动。
+      opts.views?.note(path);
       return checked(
         `wrote ${Buffer.byteLength(args.content, "utf8")} bytes to ${args.path}`,
-        await opts.afterWrite?.(path, ctx),
+        check,
       );
     },
   });
@@ -358,7 +395,7 @@ export function prepareEditArguments(raw: unknown): unknown {
 
 export function createEditTool(
   cwd = process.cwd(),
-  opts: { beforeWrite?: BeforeWrite; afterWrite?: AfterWrite } = {},
+  opts: { beforeWrite?: BeforeWrite; afterWrite?: AfterWrite; views?: FileViews } = {},
 ) {
   const directory = resolve(cwd);
   return defineTool({
@@ -471,9 +508,11 @@ export function createEditTool(
       });
       writeFileSync(path, after);
       commit?.();
+      const check = await opts.afterWrite?.(path, ctx);
+      opts.views?.note(path);
       return checked(
         `applied ${args.edits.length} edit${args.edits.length === 1 ? "" : "s"} with ${matches.length} replacement${matches.length === 1 ? "" : "s"} in ${args.path}.`,
-        await opts.afterWrite?.(path, ctx),
+        check,
       );
     },
   });

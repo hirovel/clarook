@@ -259,6 +259,36 @@ describe("文件工具", () => {
     expect(head).toMatch(/more characters not shown/);
   });
 
+  it("整文件写入前核对文件自上次读过后有没有被别处改动:改过就不覆盖,重读之后才写", async () => {
+    const root = testDirectory("kernel-stale-");
+    const tools = buildTools({ cwd: root });
+    const run = async (name: string, args: unknown) => {
+      const tool = tools.find((t) => t.name === name) as Tool;
+      return contentText((await tool.execute(args as never, ctx)).content);
+    };
+    const file = join(root, "notes.md");
+    writeFileSync(file, "v1\n");
+    await run("read", { path: "notes.md" });
+    // 用户在编辑器里改了这个文件;模型拿着旧内容整份覆盖会丢掉用户的改动。
+    writeFileSync(file, "v1\nthe user's own line\n");
+    await expect(run("write", { path: "notes.md", content: "model\n" })).rejects.toThrow(
+      "notes.md changed on disk after you last read it, so it was not overwritten",
+    );
+    expect(readFileSync(file, "utf8")).toBe("v1\nthe user's own line\n");
+    // 重读之后可以写;模型自己刚写过的文件接着写不受影响;没读过的文件照旧直接写。
+    await run("read", { path: "notes.md" });
+    expect(await run("write", { path: "notes.md", content: "model\n" })).toContain("wrote 6 bytes");
+    expect(await run("write", { path: "notes.md", content: "model 2\n" })).toContain("wrote 8");
+    writeFileSync(join(root, "unread.md"), "x");
+    expect(await run("write", { path: "unread.md", content: "y" })).toContain("wrote 1 bytes");
+    // edit 靠 oldText 与当前内容匹配,不另设这道检查:别处改过但片段仍唯一时照改。
+    writeFileSync(file, "model 2\nappended by the user\n");
+    expect(
+      await run("edit", { path: "notes.md", edits: [{ oldText: "model 2", newText: "model 3" }] }),
+    ).toContain("applied 1 edit");
+    expect(readFileSync(file, "utf8")).toBe("model 3\nappended by the user\n");
+  });
+
   it("读写和唯一替换使用显式根,绝对路径仍可访问根外文件", async () => {
     const root = testDirectory("kernel-files-");
     const relative = `${basename(root)}.txt`;
