@@ -1,16 +1,42 @@
 # Clarook
 
-**看清上下文，决定下一步。**
+**看清 agent 做了什么，决定下一步。**
 
-Clarook 是一个终端 AI agent，让你查看 API 来回内容、编辑上下文，并配置 agent 的工作方式。
+Clarook 是一个围绕“看得见”来做的终端 AI agent。每一次请求、每一段上下文、循环的每一站、每一处文件改动、每一分钱，都有一个地方可以看；合适的地方还可以改。
 
-- **看清模型看到什么。** 按 Ctrl+R 查看请求正文、响应、返回的思考内容和工具结果。
-- **决定下一次发送什么。** 按 Ctrl+E 编辑或排除下一次请求的上下文，保留原始历史。
-- **组装自己的 agent。** 选择模型、工具、技能和策略，将组合保存为预设。
+| 想看什么 | 打开 | 能看到什么 |
+|---|---|---|
+| 发出了什么、收到了什么 | Ctrl+R | 每次请求的正文、响应、返回的思考内容、工具结果，以及缓存前缀是否保持 |
+| 下一次请求会带什么 | Ctrl+E | 即将发送的上下文。可以编辑或排除其中的部分，原始历史保留 |
+| 这个会话是怎么组装的 | `/pipeline` | 按执行顺序画出各站与当前读数。每一站可以选内置选项或扩展提供的件 |
+| 这个会话改了什么 | `/diff` | `write` 与 `edit` 改过的每个文件，会话前对现在的 diff。`/files` 可恢复 |
+| token 和钱花在哪里 | `/inspect usage`、状态栏 | 上下文各部分的 token 与估算花费。`maxCost` 给会话设上限 |
+| 做出来的东西站不站得住 | 审查卡片 | 打开 `review` 后，独立的审查者把改动跑一遍，逐条列出要求是否满足并给出证据 |
+| 不打断工作地问一句 | `/btw` | 旁问只凭当前对话作答，答案在浮层里，不进入历史 |
+
+```
+  Pipeline  /pipeline   [This session]  Saved defaults  Tab to switch
+  ┌›Input ───────┐   ┌ Instructions ┐
+  │ 0 handlers   │   │ 1/1 sections │   prepared once per session
+  │ queue 0      │   │ system ~222  │
+  └───────┬──────┘   └───────┬──────┘
+          ↓←─────────────────┘
+  ┌ Context ─────┐   ┌ Compaction ──┐   ┌ Request ─────┐   ┌ Model ───────┐
+  │ ~468 / 8.0k  │ → │ Structured … │ → │ 5 tools · w… │ → │ fake-agent   │
+  │ built-in pr… │   │ auto ~4.0k … │   │ cache short  │   │ cache 60%    │
+  └───────┬──────┘   └──────────────┘   └──────────────┘   └───────┬──────┘
+          ↑                                                        ↓
+  ┌ Loop ────────┐ ←────────────────────────────────────── ┌ Tools ───────┐
+  │ After each … │                                         │ One at a ti… │
+  │ last turn 3… │ → idle: the turn ends                   │ approve none │
+  └──────────────┘                                         └──────────────┘
+```
+
+80 列终端里的 `/pipeline`。每个框显示这一站在当前会话里的状态；按 Enter 打开它的选项。
+
+**组装自己的 agent。** 在 `/settings` 里选择模型、工具、技能和策略，应用于当前会话或保存为默认值，再把组合保存为预设。
 
 ![Clarook 组合设置：独立配置各个组件](assets/clarook-setup.png)
-
-在 `/settings` 独立调整各个组件，应用于当前会话或保存为默认值。
 
 [English](README.md) · [更新记录](CHANGELOG.md)
 

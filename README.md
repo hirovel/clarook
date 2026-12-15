@@ -1,16 +1,42 @@
 # Clarook
 
-**See your context. Shape what comes next.**
+**See what your agent does. Shape what comes next.**
 
-Clarook is a terminal AI agent for inspecting API exchanges, editing context and configuring how your agent works.
+Clarook is a terminal AI agent built around views. Each request, each piece of context, each stage of the loop, each file change and each dollar has a place where you can look at it and, where it makes sense, change it.
 
-- **See what the model sees.** Press Ctrl+R to inspect request bodies, responses, returned reasoning and tool results.
-- **Change what comes next.** Press Ctrl+E to edit or exclude the context of the next request while keeping the original history.
-- **Build your agent.** Choose models, tools, skills and strategies, then save your setup as a preset.
+| You want to see | Open | What it shows |
+|---|---|---|
+| What was sent and what came back | Ctrl+R | Every request: body, response, returned reasoning, tool results, and whether the cached prefix held |
+| What the next request will contain | Ctrl+E | The context as it will be sent. Edit or exclude parts; the original history stays |
+| How the session is put together | `/pipeline` | The stages in execution order with live readings. Pick a built-in option or an extension part at each stage |
+| What the session changed | `/diff` | Each file that `write` and `edit` changed, as a diff from before the session to now. `/files` restores a file |
+| Where tokens and money go | `/inspect usage`, status bar | Tokens per part of the context and the estimated cost. `maxCost` stops the session at a ceiling |
+| Whether the work holds up | the review card | With `review` on, an independent reviewer runs the change and lists each requirement as met or unmet, with evidence |
+| A quick answer without disturbing the work | `/btw` | A side question answered from the conversation so far, shown in an overlay. It never enters the history |
+
+```
+  Pipeline  /pipeline   [This session]  Saved defaults  Tab to switch
+  ┌›Input ───────┐   ┌ Instructions ┐
+  │ 0 handlers   │   │ 1/1 sections │   prepared once per session
+  │ queue 0      │   │ system ~222  │
+  └───────┬──────┘   └───────┬──────┘
+          ↓←─────────────────┘
+  ┌ Context ─────┐   ┌ Compaction ──┐   ┌ Request ─────┐   ┌ Model ───────┐
+  │ ~468 / 8.0k  │ → │ Structured … │ → │ 5 tools · w… │ → │ fake-agent   │
+  │ built-in pr… │   │ auto ~4.0k … │   │ cache short  │   │ cache 60%    │
+  └───────┬──────┘   └──────────────┘   └──────────────┘   └───────┬──────┘
+          ↑                                                        ↓
+  ┌ Loop ────────┐ ←────────────────────────────────────── ┌ Tools ───────┐
+  │ After each … │                                         │ One at a ti… │
+  │ last turn 3… │ → idle: the turn ends                   │ approve none │
+  └──────────────┘                                         └──────────────┘
+```
+
+`/pipeline` in an 80-column terminal. Each box shows what that stage is doing in the current session; Enter opens its choices.
+
+**Build your agent.** Choose models, tools, skills and strategies in `/settings`, for the current session or as a saved default, then save the setup as a preset.
 
 ![Clarook setup: independently configurable components](assets/clarook-setup.png)
-
-Configure each component in `/settings`, for the current session or as a saved default.
 
 [中文](README.zh-CN.md) · [Changelog](CHANGELOG.md)
 

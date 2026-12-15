@@ -41,7 +41,7 @@ import { fmtMs, fmtTok, imageSlots, modelOperationLabel } from "./inspector-form
 import { keyLabel } from "./keybindings.js";
 import { renderMermaidBlocks } from "./mermaid.js";
 import { inkTail } from "./motion.js";
-import { reviewCard } from "./review.js";
+import { REVIEW_SOURCE, reviewCard, reviewFeedback } from "./review.js";
 import { PROMPT_MARK } from "./terminal-extras.js";
 import { c, G, markdownTheme } from "./theme.js";
 import {
@@ -1177,6 +1177,13 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       ctx.note(c.muted(`· Session directory: ${plainDisplayText(e.cwd)}`));
       break;
     case "user/message":
+      // 审查的反馈是注入给模型的,不是用户打的:全文已在上面的结论卡片里,这里只留一行说明去向。
+      if (ctx.view.reviewFeedback !== undefined && e.text === ctx.view.reviewFeedback) {
+        ctx.view.reviewFeedback = undefined;
+        ctx.transcript = ctx.root;
+        ctx.note(c.muted("· sent to the model as a message · the turn continues"));
+        break;
+      }
       renderUser(ctx, [e.text, imageSummary(e.images)].filter(Boolean).join("\n"));
       addImages(ctx, e.images);
       break;
@@ -1387,11 +1394,17 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
           { truncate: true },
         );
         ctx.view.toolNodes.push(node);
-        ctx.transcript.addChild(node);
+        // 结论挂在根上,不属于哪一步:那一步折起之后,审查的结果仍然看得见。
+        ctx.root.addChild(node);
+        if (e.payload.status === "objected")
+          ctx.view.reviewFeedback = reviewFeedback(String(e.payload.feedback));
         break;
       }
       const r = renderExtEvent(e);
-      if (r) ctx.note(c[r.tone](plainDisplayText(r.text)));
+      // 审查的开始行属于这一步,随它折起;其余说明照旧挂在根上。
+      if (r && e.source === REVIEW_SOURCE && e.kind === "start")
+        ctx.transcript.addChild(new Block(c[r.tone](plainDisplayText(r.text))));
+      else if (r) ctx.note(c[r.tone](plainDisplayText(r.text)));
       break;
     }
     case "session/interrupt":

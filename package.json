@@ -1,7 +1,7 @@
 {
   "name": "clarook",
   "version": "0.2.0",
-  "description": "A terminal coding agent with inspectable requests and configurable tools and context.",
+  "description": "A terminal coding agent you can watch: views for every request, the context, the pipeline, file changes and cost.",
   "license": "MIT",
   "repository": {
     "type": "git",

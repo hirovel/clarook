@@ -706,6 +706,7 @@ export function createTuiApp(
       reasoningBuffer: "",
       loaderTimer: undefined,
       toolNodes: [],
+      reviewFeedback: undefined,
       reasoningNodes: [],
       lastUsage: undefined,
     },

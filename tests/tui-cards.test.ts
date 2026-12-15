@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cacheNote, changeNote, firstRunLines, messageMarks, thinkingLines } from "../cli/cards.js";
 import { compareInputs, type InputSnapshot, requestSnapshot } from "../cli/input-comparison.js";
 import type { ModelSettings } from "../cli/model-settings.js";
+import { reviewFeedback } from "../cli/review.js";
 import type { ToolRenderer } from "../cli/tool-renderers.js";
 import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
 import { brief, formatArgs, toolCallDetail } from "../cli/tui-format.js";
@@ -963,6 +964,51 @@ describe("少见事件与流式思考的渲染", () => {
     for (const cols of [80, 60])
       expect(cards.app.lines(cols).every((line) => stripAnsi(line).length <= cols)).toBe(true);
     cards.app.stop();
+    // 审查过的那一步折起之后结论仍在;注入给模型的反馈不画成用户自己打的一条消息。
+    const request = (): AgentEvent => ({
+      type: "request",
+      at: "",
+      model: "m",
+      messages: 2,
+      tools: [],
+      estimatedTokens: 1,
+      reason: "turn",
+    });
+    const reply = (text: string): AgentEvent => ({
+      type: "assistant/message",
+      at: "",
+      text,
+      toolCalls: [],
+      stopReason: "end",
+    });
+    const objection = review("verdict", {
+      status: "objected",
+      feedback: "requirement 2 fails",
+      checklist: [item(true, 1), item(false, 2)],
+    });
+    const folded = bootB(
+      scriptedB([]),
+      { foldSteps: 1 },
+      EventLog.create([
+        { type: "user/message", at: "", text: "do the task" },
+        request(),
+        reply("first attempt"),
+        review("start", { files: 1 }),
+        objection,
+        { type: "user/message", at: "", text: reviewFeedback("requirement 2 fails") },
+        request(),
+        reply("second attempt"),
+        { type: "user/message", at: "", text: "next task" },
+        request(),
+        reply("done"),
+      ]),
+    );
+    const history = doc(folded.app);
+    expect(history).not.toContain("first attempt\n");
+    expect(history).toContain("✗ Review · 1 of 2 requirements unmet");
+    expect(history).toContain("· sent to the model as a message · the turn continues");
+    expect(history).not.toContain("› A strict verification pass");
+    folded.app.stop();
     // 终端有图片协议时图片画进正文,文字摘要仍在;没有协议时输出里没有图片序列。
     // 工具结果的图把文件头里的尺寸改成 400×400:按 20 格宽占 10 行,检视器一屏放不下,才有裁剪。
     const header = Buffer.from(testImage.data, "base64");

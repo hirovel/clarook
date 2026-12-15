@@ -103,6 +103,8 @@ export type ViewState = {
   /** 工作行的用时刷新计时器。 */
   loaderTimer: ReturnType<typeof setInterval> | undefined;
   toolNodes: Block[];
+  /** 刚画出的审查异议要注入给模型的那条消息;下一条正文相同的 user 消息按审查反馈画,不画成用户输入。 */
+  reviewFeedback: string | undefined;
   reasoningNodes: { node: Block; text: string; kind?: "full" | "summary" }[];
   lastUsage: Usage | undefined;
 };
