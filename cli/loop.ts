@@ -144,13 +144,20 @@ export class LoopController {
   }
 
   /** 停一个;id 缺省停全部。返回停了几个。 */
-  stop(id?: number, reason = "stopped with /loop stop"): number {
+  stop(id?: number, reason = USER_STOP): number {
     const targets = this.loops.filter((loop) => id === undefined || loop.id === id);
     for (const loop of targets) this.remove(loop, reason);
     return targets.length;
   }
 
   /** 界面停止:清掉全部计时器,不写日志;重新打开时按“随上次运行结束”显示。 */
+  /** 用户要求停下自动工作(空闲时按 Esc 取消了目标评估):与一轮被停下同样暂停,下一条消息之后恢复。 */
+  pause(): void {
+    if (this.pausedFlag) return;
+    this.pausedFlag = true;
+    this.deps.changed?.();
+  }
+
   dispose(): void {
     this.stopped = true;
     for (const timer of this.timers.values()) timer.clear();
@@ -315,6 +322,9 @@ export function unfinishedLoops(events: readonly AgentEvent[]): number[] {
   return [...open];
 }
 
+/** 用户自己停的:记在事件里的原因,对话里那一行据它换写法。 */
+const USER_STOP = "/loop stop";
+
 /** 对话里的一行;触发那一次由自定义消息画,这里不重复。 */
 export function loopLine(
   e: LoopEvent,
@@ -327,8 +337,11 @@ export function loopLine(
     };
   if (e.kind === "stop")
     return {
-      tone: p.reason === "stopped with /loop stop" ? "subtle" : "danger",
-      text: `· Loop #${p.id} stopped: ${String(p.reason)}`,
+      tone: p.reason === USER_STOP ? "subtle" : "danger",
+      text:
+        p.reason === USER_STOP
+          ? `· Loop #${p.id} stopped with /loop stop`
+          : `· Loop #${p.id} stopped: ${String(p.reason)}`,
     };
   return undefined;
 }

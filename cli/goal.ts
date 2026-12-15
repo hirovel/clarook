@@ -64,6 +64,8 @@ export type GoalDeps = {
   report?: (message: string) => void;
   /** 一次自然结束之后目标这边已经办完、而且没有开新一轮:宿主可以让别的自动工作(循环提示)接着开工。 */
   settled?: () => void;
+  /** 子任务持有者的变化通知(TaskSessions.subscribe):notify 模式下回报之后没有回合跟上,靠它补评。 */
+  subscribeTasks?: (listener: () => void) => () => void;
 };
 
 /** 由用户明确发起的工作:只有它能让暂停的目标恢复。 */
@@ -80,12 +82,14 @@ export class GoalController {
   private scheduled = false;
   private stopped = false;
   private readonly unsubscribe: () => void;
+  private readonly unsubscribeTasks: (() => void) | undefined;
 
   constructor(private readonly deps: GoalDeps) {
     // 换到历史上的另一处:对话不再是设目标时那条,目标就此结束。
     this.unsubscribe = deps.log.subscribe((event) => {
       if (NAVIGATION.has(event.type) && this.live) queueMicrotask(() => this.end("navigated"));
     });
+    this.unsubscribeTasks = deps.subscribeTasks?.(() => this.tasksChanged());
   }
 
   get state(): Readonly<GoalState> | undefined {
@@ -112,7 +116,10 @@ export class GoalController {
 
   clear(): boolean {
     if (!this.live) return false;
+    const occupied = this.busy;
     this.end("cleared");
+    // 清除取消了一次进行中或已排定的评估:目标不再占着这次空闲,欠着的循环提示现在补跑。
+    if (occupied && !this.deps.agent.running) this.deps.settled?.();
     return true;
   }
 
@@ -129,6 +136,22 @@ export class GoalController {
     this.stopped = true;
     this.abortCheck();
     this.unsubscribe();
+    this.unsubscribeTasks?.();
+  }
+
+  /**
+   * 子任务有变化。因子任务没结束而推迟的评估,等它们都结束、会话空闲时补做一次。
+   * 持有者的通知先唤醒 Agent(continue 模式下回报会开一轮),这里再排一个微任务:
+   * 那一轮已经开始就不评,留给它结束时;notify 模式下没有回合跟上,这里评。
+   */
+  private tasksChanged(): void {
+    const g = this.goal;
+    if (this.stopped || !g?.waiting || g.phase !== "active") return;
+    queueMicrotask(() => {
+      if (this.goal !== g || !g.waiting || this.deps.tasksBusy?.() || this.deps.agent.running)
+        return;
+      this.evaluate(g);
+    });
   }
 
   onRun(notice: AgentRunNotice): void {
@@ -147,7 +170,11 @@ export class GoalController {
     const g = this.goal;
     if (!g || g.phase === "ended" || g.phase === "checking") return;
     if (notice.purpose !== "turn") {
-      if (this.dropped && g.phase === "active") this.settle(g, notice);
+      // 只有那项活动正常结束才重评;被 Esc 停下时内核已撤销自动接续,照被停下的一轮暂停目标。
+      if (this.dropped && g.phase === "active") {
+        if (notice.error === undefined && notice.outcome === "idle") this.settle(g, notice);
+        else this.pause(stopReason(notice));
+      }
       this.dropped = false;
       return;
     }
@@ -263,8 +290,11 @@ export class GoalController {
         },
         { triggerTurn: true },
       );
-    } catch (error) {
-      this.pause(`the next round could not start: ${firstLine(errorMessage(error))}`);
+    } catch {
+      // 内核的拒绝原文是给扩展作者的,不当暂停原因;这里实际是自动接续被撤销或会话不能开工。
+      this.pause(
+        "the next round could not start: automatic work is paused until your next message",
+      );
       return;
     }
     this.deps.changed?.();

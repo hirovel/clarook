@@ -100,8 +100,9 @@ function scripted(replies: Reply[]) {
 
 function boot(replies: Reply[], log = new EventLog(), clock = fakeClock()) {
   const { provider, sent } = scripted(replies);
+  const term = new VirtualTerminal(110, 30);
   const app = createTuiApp({
-    terminal: new VirtualTerminal(110, 30),
+    terminal: term,
     log,
     provider,
     tools: [],
@@ -118,7 +119,7 @@ function boot(replies: Reply[], log = new EventLog(), clock = fakeClock()) {
       (e): e is Extract<AgentEvent, { type: "ext/event" }> =>
         e.type === "ext/event" && e.source === "loop",
     );
-  return { app, log, sent, clock, screen, loopEvents };
+  return { app, term, log, sent, clock, screen, loopEvents };
 }
 
 describe("循环提示", () => {
@@ -169,7 +170,7 @@ describe("循环提示", () => {
     s.app.dialogInput("\x1b");
     // 停下:一小时内没有请求,假时钟上没有挂着的计时器。
     await s.app.command("/loop stop 1");
-    expect(s.screen()).toContain("Loop #1 stopped: stopped with /loop stop");
+    expect(s.screen()).toContain("Loop #1 stopped with /loop stop");
     await s.clock.advance(3_600_000);
     expect(s.sent).toHaveLength(4);
     expect(s.clock.pending()).toBe(0);
@@ -259,6 +260,14 @@ describe("循环提示", () => {
       say("continued"),
       verdict(true, "done"),
       say("loop ran"),
+      say("h1"),
+      hang,
+      say("loop ran after clear"),
+      say("k1"),
+      hang,
+      say("next"),
+      verdict(true, "k done"),
+      say("loop ran after the next message"),
     ]);
     const turn = s.app.command("/goal Finish G");
     await until(() => s.sent.length === 1);
@@ -270,6 +279,33 @@ describe("循环提示", () => {
     await settle();
     expect(s.sent.map((x) => x.kind)).toEqual(["other", "check", "other", "check", "loop"]);
     expect(s.sent).toHaveLength(5);
+    // 评估中 /goal clear:目标不再占着这次空闲,欠着的循环立即补跑,不等下一个到点。
+    await s.app.command("/goal Then H");
+    await until(() => s.sent.length === 7);
+    await s.clock.advance(300_000);
+    expect(s.sent).toHaveLength(7);
+    await s.app.command("/goal clear");
+    await until(() => s.sent.length === 8);
+    expect(s.sent[7]?.kind).toBe("loop");
+    // 空闲时评估中按 Esc:自动工作一并暂停,下一条消息之前不发;那一轮结束后先评估,再补循环。
+    await settle();
+    await s.app.command("/goal Then K");
+    await until(() => s.sent.length === 10);
+    await s.clock.advance(300_000);
+    s.term.feed("\x1b");
+    await until(() => s.screen().includes("Loop #1 · paused · your next message resumes it"));
+    await s.clock.advance(600_000);
+    expect(s.sent).toHaveLength(10);
+    await s.app.submit("go on");
+    await until(() => s.sent.length === 13);
+    await settle();
+    expect(s.sent.slice(8).map((x) => x.kind)).toEqual([
+      "other",
+      "check",
+      "other",
+      "check",
+      "loop",
+    ]);
   });
 
   it("花费上限已到:到点的那一次在发出前被拒,循环停下并说明原因", async () => {

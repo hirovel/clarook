@@ -959,6 +959,9 @@ export function createTuiApp(
     log,
     agent,
     tasksBusy: () => deps.tasks?.busy ?? false,
+    ...(deps.tasks && {
+      subscribeTasks: (listener: () => void) => deps.tasks?.subscribe(listener) ?? (() => {}),
+    }),
     changed: () => {
       if (ctx.active()) ctx.updateStatus();
     },
@@ -1501,12 +1504,16 @@ export function createTuiApp(
         return { consume: true };
       }
       // 目标评估不占运行周期:空闲时的 Esc 取消它并暂停目标。
+      // 这一下 Esc 的意思是“在我下一条消息之前别再自动开工”:与 Esc 停下一轮同样撤销自动接续,循环一并暂停。
       if (
         pressed(data, "app.interrupt") &&
         !editor.isShowingAutocomplete() &&
         ctx.goal?.interrupt()
-      )
+      ) {
+        agent.pauseBackground();
+        ctx.loops?.pause();
         return { consume: true };
+      }
       return data === originalData ? undefined : { data };
     });
 

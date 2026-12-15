@@ -280,7 +280,13 @@ describe("目标模式", () => {
       finish = resolve;
     });
     const signals: AbortSignal[] = [];
-    const s = boot([() => running, say("now with the goal"), hang(signals)]);
+    const s = boot([
+      () => running,
+      say("now with the goal"),
+      hang(signals),
+      say("d1"),
+      hang(signals),
+    ]);
     const turn = s.app.submit("start working");
     await until(() => s.sent.length === 1);
     await s.app.command("/goal Keep going until C");
@@ -298,6 +304,19 @@ describe("目标模式", () => {
     await until(() => s.goals().at(-1)?.kind === "pause");
     expect(signals[0]?.aborted).toBe(true);
     expect(s.goals().at(-1)?.payload.reason).toBe("the check was cancelled with Esc");
+    // 评估中用户跑 shell 又按 Esc 停掉它:不重评,目标照被 Esc 停下的一轮暂停。
+    await s.app.command("/goal Then D");
+    await until(() => signals.length === 2);
+    const shell = s.app.submit("!sleep 5");
+    await until(() => s.screen().includes("sleep 5"));
+    expect(signals[1]?.aborted).toBe(true);
+    s.term.feed("\x1b");
+    await shell;
+    await tick();
+    await tick();
+    expect(s.sent.map((x) => x.check)).toEqual([false, false, true, false, true]);
+    expect(s.goals().at(-1)?.kind).toBe("pause");
+    expect(s.goals().at(-1)?.payload.reason).toBe("the turn was stopped with Esc");
   });
 
   /** 真实会话运行环境:花费上限与完成时审查都由它装配;控制器直接接在 Agent 上。 */
@@ -423,14 +442,13 @@ describe("目标模式", () => {
     const log = new EventLog();
     log.append({ type: "session/start", at: "t", model: "m", system: "system" });
     const tasks = new TaskSessions(log);
-    let release = () => {};
-    const child = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const releases: (() => void)[] = [];
+    const gates = [0, 1].map(() => new Promise<void>((resolve) => releases.push(resolve)));
+    const release = () => releases.shift()?.();
     const childModel = testModel({
       model: "child",
       async complete() {
-        await child;
+        await gates.shift();
         return say("CHILD_REPORT");
       },
     });
@@ -449,6 +467,9 @@ describe("目标模式", () => {
       say("waiting for the report"),
       say("the report is in"),
       verdict(true, "the report answers it"),
+      call("task", { task: "investigate again", background: true }),
+      say("waiting again"),
+      verdict(true, "the second report answers it"),
     ]);
     let goal!: GoalController;
     const agent = new Agent({
@@ -459,7 +480,12 @@ describe("目标模式", () => {
       onContinuationError,
       onRun: (notice) => goal.onRun(notice),
     });
-    goal = new GoalController({ log, agent, tasksBusy: () => tasks.busy });
+    goal = new GoalController({
+      log,
+      agent,
+      tasksBusy: () => tasks.busy,
+      subscribeTasks: (listener) => tasks.subscribe(listener),
+    });
     goal.set("Get the report");
     await agent.prompt("Get the report");
     await until(() => goal.state?.waiting === true);
@@ -473,5 +499,15 @@ describe("目标模式", () => {
     expect(report).toBeGreaterThan(0);
     expect(side).toBeGreaterThan(report);
     expect(goal.state).toMatchObject({ ended: "met", round: 2 });
+    // notify:回报只投递,没有回合跟上;子任务都结束、会话空闲时补评一次,不多开一轮。
+    tasks.configure({ completion: "notify" });
+    goal.set("Get the second report");
+    await agent.prompt("Get the second report");
+    await until(() => goal.state?.waiting === true);
+    release();
+    await until(() => goal.state?.phase === "ended");
+    await tasks.waitForIdle();
+    expect(sent.map((x) => x.check)).toEqual([false, false, false, true, false, false, true]);
+    expect(goal.state).toMatchObject({ ended: "met", round: 1 });
   });
 });
