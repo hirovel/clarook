@@ -110,6 +110,20 @@ export function collectRequests(events: readonly AgentEvent[]): RequestRecord[] 
     if (!e) continue;
     switch (e.type) {
       case "request":
+        // 旁问与正在进行的请求并行:单独成行,不接管其后的重试、错误与“之前发生的事”。
+        if (e.reason === "side") {
+          const side = {
+            n: out.length + 1,
+            index: i,
+            request: e,
+            results: [],
+            retries: [],
+            before: [],
+          };
+          out.push(side);
+          requests.set(i, side);
+          break;
+        }
         if (e.reason !== "compaction") finishSummary("ended without a recorded operation result");
         if (current?.request.reason === "branch-summary")
           current.ended ??= "summary not applied; source route kept";
@@ -219,6 +233,12 @@ export function collectRequests(events: readonly AgentEvent[]): RequestRecord[] 
         pending.push(e);
         break;
       case "ext/event":
+        if (e.source === "btw") {
+          const owner = requests.get(e.payload.request as number);
+          if (owner)
+            owner.ended = e.payload.error ? "failed" : "answered · not added to the conversation";
+          break;
+        }
         if (renderExtEvent(e)) pending.push(e);
         break;
       default:
@@ -335,7 +355,9 @@ function listParts(rec: RequestRecord, compare?: string): { head: string; tail: 
         ? "compaction  "
         : rec.request.reason === "branch-summary"
           ? "branch summary  "
-          : "";
+          : rec.request.reason === "side"
+            ? "side  "
+            : "";
   return {
     head: `${head} ${clock(rec.request.at)}  ${model}  ${kind}${sent}`,
     tail: `${tail}${retry}${compare ? `  ${compare}` : ""}`,
@@ -413,6 +435,7 @@ export function summaryLines(rec: RequestRecord, messages: Message[]): string[] 
     compaction:
       "summary request from the compaction strategy (the context is sent in exchange for a summary)",
     "branch-summary": "branch summary request (departing route only; explicit history navigation)",
+    side: "side question (/btw): the next request's messages plus the question; the answer is not added to the conversation",
   } as const;
   const lines = [
     row("time", `${r.at}`),

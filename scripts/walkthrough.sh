@@ -103,6 +103,14 @@ steps() { # steps <列> <行>
   shot 05d-diff >/dev/null
   step "Esc leaves /diff" back
 
+  # 旁问:假模型看到前面两个工具结果,给出结论;答案在浮层里,不进对话。
+  lit "/btw what did you read?"
+  keys Enter
+  step "/btw opens the side question overlay" waitfor "Side question" 10
+  step "/btw shows the answer and its cost line" waitfor "Not added to the conversation" 15
+  shot 05e-btw >/dev/null
+  step "Esc leaves /btw" back
+
   lit "/inspect usage"
   keys Enter
   step "/inspect usage shows token counts" waitany "tok ·|requests" 10

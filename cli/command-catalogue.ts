@@ -71,6 +71,10 @@ export const COMMANDS: Command[] = [
     description: "Restore files changed by write and edit, or undo the last restore",
   },
   { name: "diff", description: "What write and edit changed in files this session, as diffs" },
+  {
+    name: "btw",
+    description: "Ask a side question about the conversation; the answer is not added to it",
+  },
   { name: "memory", description: "Cross-session memory: show, forget one, clear", picks: true },
   { name: "compact", description: "Compact the context now; words after it are instructions" },
   { name: "copy", description: "Copy the last reply or one of its code blocks", picks: true },

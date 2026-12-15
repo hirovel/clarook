@@ -296,8 +296,11 @@ export type AgentEvent =
       estimatedTokens: number | null;
       /** 自动压缩阈值;未配置压缩时缺省。 */
       threshold?: number;
-      /** turn = 正常步;overflow-retry = 溢出后重发;compaction = 本线压缩;branch-summary = 显式旁支摘要。 */
-      reason: "turn" | "overflow-retry" | "compaction" | "branch-summary";
+      /**
+       * turn = 正常步;overflow-retry = 溢出后重发;compaction = 本线压缩;branch-summary = 显式旁支摘要;
+       * side = 旁问(/btw):下一次正常请求的消息加一条问题,回答不进对话。
+       */
+      reason: "turn" | "overflow-retry" | "compaction" | "branch-summary" | "side";
       /** 独立原生endpoint;不带此字段的请求由complete执行。 */
       operation?: "compact";
       /** 请求的强度级别;未设置时缺省,请求里也没有强度参数。 */

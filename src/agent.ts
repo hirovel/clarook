@@ -10,9 +10,11 @@ import {
   type CacheWarmingMode,
   type CacheWarmingStatus,
 } from "./cache-warming.js";
+import { estimateInput } from "./context.js";
 import { type ContextAccess, changeContext } from "./context-edit.js";
 import type { Price } from "./cost.js";
 import { type AgentEvent, now } from "./events.js";
+import { completeRecorded } from "./exchange.js";
 import { history } from "./history.js";
 import {
   type HistoryPreview,
@@ -23,17 +25,21 @@ import {
 import { checkedImages, type ImageInput } from "./images.js";
 import type { EventLog } from "./log.js";
 import {
+  buildRequestContext,
   type CompletedRequest,
+  describeRequestBody,
   type ManualCompactionAdmission,
   providerHooks,
+  resolveFor,
   runTurn,
   type TerminalTurnFailure,
   type TurnDeps,
   type TurnOutcome,
   waitForHook,
 } from "./loop.js";
-import type { ModelResolver } from "./model.js";
-import type { CompleteOptions, EffortLevel, Provider } from "./provider.js";
+import type { Message } from "./messages.js";
+import { type ModelResolver, modelRequestFacts } from "./model.js";
+import type { AssistantTurn, CompleteOptions, EffortLevel, Provider } from "./provider.js";
 import { errorMessage } from "./providers/errors.js";
 import { RECORDING_FULL } from "./recording.js";
 import type { TaskSessions } from "./subagent.js";
@@ -245,6 +251,55 @@ export class Agent {
         return true;
       },
     });
+  }
+
+  /**
+   * 旁问:与下一次正常请求同一份准备(模型、工具声明、消息、强度),末尾多一条 user 消息,发一次。
+   * 记成 reason 为 side 的请求与用量,照常计费;回答不写成会话消息,工具调用不执行。
+   * 不占运行周期,主回合进行中也能问;模型解析沿用宿主的 resolveModel(花费上限等检查在那里)。
+   */
+  async ask(
+    content: string,
+    signal?: AbortSignal,
+  ): Promise<{ request: number; turn: AssistantTurn }> {
+    const log = this.opts.log;
+    const deps: TurnDeps = {
+      log,
+      provider: this.provider,
+      tools: () => this.tools,
+      effort: () => this.opts.effort,
+      ...(this.opts.resolveModel && { resolveModel: this.opts.resolveModel }),
+      ...(this.opts.compaction && { compaction: this.opts.compaction }),
+      ...(this.opts.slots && { slots: this.opts.slots }),
+      ...(signal && { signal }),
+    };
+    const prepared = buildRequestContext(deps);
+    const model = await resolveFor(deps, prepared.input, "direct");
+    signal?.throwIfAborted();
+    const provider = model?.provider ?? this.provider;
+    const effort = model ? model.effort : prepared.effort;
+    const messages: Message[] = [...prepared.input.messages, { role: "user", content }];
+    const input = { ...prepared.input, messages };
+    if (model) this.opts.onRequestModel?.(model, log.events.length);
+    const request = log.append({
+      type: "request",
+      at: now(),
+      model: provider.model,
+      ...(model && modelRequestFacts(model)),
+      messages: messages.length,
+      tools: prepared.defs.map((def) => def.name),
+      estimatedTokens: input.native ? null : estimateInput(messages, prepared.defs),
+      reason: "side",
+      ...(effort && { effort }),
+      body: describeRequestBody(log.events, messages),
+    });
+    const turn = await completeRecorded(log, request, provider, input, prepared.defs, {
+      ...(signal && { signal }),
+      ...(effort && { effort }),
+      ...(this.opts.autoRetry === false && { maxRetries: 0 }),
+      ...providerHooks(this.opts.slots),
+    });
+    return { request, turn };
   }
 
   /** 用户停止、导航和上限撤销自动接续许可;下一明确工作重新授予。 */

@@ -116,6 +116,8 @@ export class RuntimeStatus implements Component {
         this.outcome = undefined;
         break;
       case "request":
+        // 旁问不是主回合的一步,不改主回合的状态。
+        if (e.reason === "side") break;
         this.unknown = 0;
         this.phase =
           e.reason === "branch-summary"

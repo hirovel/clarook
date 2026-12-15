@@ -449,7 +449,8 @@ export class SessionSetupReview implements Component {
 
 export function textReview(
   title: string,
-  text: string,
+  /** 给函数时每次渲染按正文宽度重取,内容可以在打开期间变化(例如等待中的回答)。 */
+  text: string | ((width: number) => string),
   rows: () => number,
   close: () => void,
   change: () => void,
@@ -461,7 +462,8 @@ export function textReview(
     invalidate() {},
     render(width) {
       const inner = Math.max(1, width - 4);
-      const lines = text.split("\n").flatMap((line) => wrapTextWithAnsi(line, inner));
+      const body = typeof text === "function" ? text(inner) : text;
+      const lines = body.split("\n").flatMap((line) => wrapTextWithAnsi(line, inner));
       total = lines.length;
       page = Math.max(1, rows() - 4);
       offset = Math.min(offset, Math.max(0, total - page));

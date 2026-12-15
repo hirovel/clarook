@@ -242,7 +242,7 @@ describe("账簿折叠", () => {
     app.tui.renderNow(true);
     const earlier = (await term.screen()).join("\n");
     expect(earlier).not.toBe(bottom);
-    expect(earlier).toContain("Commands");
+    expect(earlier).toContain("/mcp ");
     term.feed("\x1b[6~");
     app.tui.renderNow(true);
     const later = (await term.screen()).join("\n");

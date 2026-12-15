@@ -1264,7 +1264,9 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       renderToolResult(ctx, e, index);
       break;
     case "request":
-      renderRequest(ctx, e, index);
+      // 旁问不开步,只占编号,与检视器的请求编号保持一致;它在 /btw 浮层与检视器里看。
+      if (e.reason === "side") ctx.req.count += 1;
+      else renderRequest(ctx, e, index);
       break;
     case "retry":
       ctx.transcript.addChild(

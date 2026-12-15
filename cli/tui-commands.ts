@@ -58,6 +58,7 @@ import { copySequence, openUrl } from "./terminal-extras.js";
 import { c } from "./theme.js";
 import { renderToolViews } from "./tool-renderers.js";
 import { clearMemory, forgetMemory, memoryEntries } from "./tools/memory.js";
+import { btwCommand } from "./tui-btw.js";
 import type { TuiContext } from "./tui-context.js";
 import {
   compareCommand,
@@ -2370,6 +2371,9 @@ async function dispatch(
     case "diff":
       if (arg) ctx.note(c.danger("Usage: /diff"));
       else diffCommand(ctx);
+      break;
+    case "btw":
+      btwCommand(ctx, arg);
       break;
     case "memory":
       await memoryCommand(ctx, arg);

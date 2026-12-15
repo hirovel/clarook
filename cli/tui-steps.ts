@@ -61,7 +61,7 @@ export function stepSummary(ctx: TuiContext, step: StepView): string {
   let returned = false;
   for (let i = step.requestIndex + 1; i < events.length; i++) {
     const e = events[i] as AgentEvent;
-    if (e.type === "request") break;
+    if (e.type === "request" && e.reason !== "side") break;
     if (e.type === "request/usage" && e.request === step.requestIndex) {
       returned = true;
       if (e.usage) {

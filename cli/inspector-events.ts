@@ -295,7 +295,9 @@ export function eventSummary(
             ? "branch summary request · "
             : e.reason === "overflow-retry"
               ? "overflow retry · "
-              : "";
+              : e.reason === "side"
+                ? "side question · "
+                : "";
       let resp: Extract<AgentEvent, { type: "assistant/message" }> | undefined;
       let receipt: Extract<AgentEvent, { type: "request/usage" }> | undefined;
       let beforeNextRequest = true;

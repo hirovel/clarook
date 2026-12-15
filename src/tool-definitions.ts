@@ -46,13 +46,16 @@ export function matchingToolDefinitions(
   definitions: readonly ToolDef[] | undefined,
 ): readonly ToolDef[] | undefined {
   if (request.tools.length === 0) return [];
-  // 摘要请求有自己的工具输入;普通目录不能证明它当时用了哪些完整声明。
-  if (!isConversationRequest(request) || definitions === undefined) return undefined;
+  // 摘要请求有自己的工具输入;普通目录不能证明它当时用了哪些完整声明。旁问发的就是当时的普通目录。
+  if (!sameCatalog(request) || definitions === undefined) return undefined;
   if (request.tools.length !== definitions.length) return undefined;
   for (let index = 0; index < definitions.length; index++)
     if (request.tools[index] !== definitions[index]?.name) return undefined;
   return definitions;
 }
+
+const sameCatalog = (request: Pick<Extract<AgentEvent, { type: "request" }>, "reason">) =>
+  isConversationRequest(request) || request.reason === "side";
 
 /** 单次只读遍历复用已查过的区间;更晚的查询自动重新定位。 */
 export function createToolDefinitionQuery(events: readonly AgentEvent[]) {
@@ -62,7 +65,7 @@ export function createToolDefinitionQuery(events: readonly AgentEvent[]) {
     if (!Number.isInteger(requestIndex)) return undefined;
     const request = events[requestIndex];
     if (request?.type !== "request") return undefined;
-    if (request.tools.length === 0 || !isConversationRequest(request))
+    if (request.tools.length === 0 || !sameCatalog(request))
       return matchingToolDefinitions(request, undefined);
     if (requestIndex > previousIndex || snapshotIndex >= requestIndex)
       snapshotIndex = snapshotBefore(events, requestIndex);

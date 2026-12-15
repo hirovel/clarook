@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyPreset, type Bootstrap, parseCommonArgs } from "../cli/bootstrap.js";
-import { reviewFeedback } from "../cli/review.js";
+import { reviewFeedback, reviewInput } from "../cli/review.js";
 import { prepareSessionRuntime } from "../cli/session-runtime.js";
 import { Agent } from "../src/agent.js";
 import type { Preset } from "../src/config.js";
@@ -160,6 +160,30 @@ describe("完成时审查", () => {
       expect.objectContaining({ type: "review", status: "completed" }),
     ]);
     await s.runtime.dispose();
+  });
+
+  it("用户在这一轮中途发的消息也给审查者:它们改了任务,只看最初的请求会和用户后来的要求对着干", () => {
+    const log = new EventLog();
+    log.append({ type: "user/message", at: "", text: "Write greet.py with a usage message." });
+    const start = log.events.length;
+    log.append({
+      type: "assistant/message",
+      at: "",
+      text: "MAIN-TEXT",
+      toolCalls: [],
+      stopReason: "end",
+    });
+    log.append({
+      type: "user/message",
+      at: "",
+      text: "Change of plan: leave out the usage message.",
+    });
+    const input = reviewInput(log, start, tmpdir(), []);
+    expect(input).toContain("<task>\nWrite greet.py with a usage message.\n</task>");
+    expect(input).toMatch(
+      /sent while the agent was working[\s\S]*<message>\nChange of plan: leave out the usage message\.\n<\/message>/,
+    );
+    expect(input).not.toContain("MAIN-TEXT");
   });
 
   it("没有 write 或 edit 的一轮不审;关闭时也不审", async () => {

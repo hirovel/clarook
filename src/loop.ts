@@ -14,7 +14,13 @@ import {
 import { type CompactionAcceptance, DEFAULT_COMPACTION_SETTINGS } from "./compaction-presets.js";
 import { contextTokens, estimateInput } from "./context.js";
 import type { Price } from "./cost.js";
-import { type AgentEvent, now, type ToolCall, type Usage } from "./events.js";
+import {
+  type AgentEvent,
+  isConversationRequest,
+  now,
+  type ToolCall,
+  type Usage,
+} from "./events.js";
 import { compactRecorded, completeRecorded, type RecordedFailure } from "./exchange.js";
 import { DEFAULT_FACTS, dateNote, type FactsConfig } from "./facts.js";
 import { history } from "./history.js";
@@ -659,7 +665,7 @@ function injectDate(deps: TurnDeps): void {
 }
 
 /** 一次请求边界的临时快照；只在实际发送后提交回传限制。 */
-function buildRequestContext(deps: TurnDeps, model?: ResolvedModel) {
+export function buildRequestContext(deps: TurnDeps, model?: ResolvedModel) {
   const { log } = deps;
   const allowed = typeof deps.tools === "function" ? deps.tools() : deps.tools;
   const tools = declaredTools(allowed, log.events).map((tool) => ({
@@ -706,7 +712,7 @@ function buildRequestContext(deps: TurnDeps, model?: ResolvedModel) {
 }
 
 /** 活动取消只结束本地等待;路由器负责接纳前核对登记和输入仍有效。 */
-async function resolveFor(
+export async function resolveFor(
   deps: TurnDeps,
   input: import("./provider.js").PreparedInput,
   reason: ModelResolveRequest["reason"],
@@ -755,9 +761,7 @@ function routeReason(events: readonly AgentEvent[]): "user" | "continuation" {
       event.type === "custom/message" ||
       event.type === "tool/result" ||
       event.type === "task/report" ||
-      (event.type === "request" &&
-        event.reason !== "compaction" &&
-        event.reason !== "branch-summary")
+      (event.type === "request" && isConversationRequest(event))
     )
       return "continuation";
   }

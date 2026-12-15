@@ -119,6 +119,8 @@ export function toolReplay(
         recorded.omitted.add(source);
       }
     } else if (event.type === "request") {
+      // 旁问可能夹在正常请求与它的回答之间,它不产生回答,不能打断这对配对。
+      if (event.reason === "side") continue;
       dirty = false;
       producerKnown = false;
       if (!isConversationRequest(event)) continue;

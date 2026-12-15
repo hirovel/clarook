@@ -466,7 +466,13 @@ describe("会话恢复", () => {
     const run = async (
       extensions: string[],
       defaults: Preset = {},
-      scene: { log?: EventLog; provider?: Provider; price?: Price; subagent?: boolean } = {},
+      scene: {
+        log?: EventLog;
+        provider?: Provider;
+        price?: Price;
+        subagent?: boolean;
+        side?: boolean;
+      } = {},
     ) => {
       const log = scene.log ?? new EventLog();
       const provider =
@@ -550,6 +556,13 @@ describe("会话恢复", () => {
         log,
         failure,
         result: result?.type === "tool/result" ? contentText(result.content) : undefined,
+        // 旁问 /btw 走同一个 resolveModel:到了上限同样在请求之前拒绝。
+        side: scene.side
+          ? await agent.ask("q").then(
+              () => "sent",
+              (error: unknown) => String(error),
+            )
+          : undefined,
       };
       await runtime.dispose();
       return outcome;
@@ -632,10 +645,11 @@ describe("会话恢复", () => {
       (await run([], { maxCost: 5 }, { provider: under, price: { input: 10, output: 0 } })).warming,
     ).toBeUndefined();
     // 已到上限的会话(例如恢复后)不开新一轮:请求之前拒绝,说清估算、上限和怎么继续。
-    const atCap = await run([], { maxCost: 0.035 }, { ...priced, log: capped.log });
-    expect(String(atCap.failure)).toContain(
-      "This session's estimated cost $0.04 has reached maxCost $0.035, so nothing was sent; raise maxCost",
-    );
+    const atCap = await run([], { maxCost: 0.035 }, { ...priced, log: capped.log, side: true });
+    for (const refused of [atCap.failure, atCap.side])
+      expect(String(refused)).toContain(
+        "This session's estimated cost $0.04 has reached maxCost $0.035, so nothing was sent; raise maxCost",
+      );
     expect(capped.log.events.filter((e) => e.type === "request")).toHaveLength(4);
     // 调高上限就能继续。第 5 个请求没报用量:不停下,按已知小计继续算,第 7 个请求后到 $0.06。
     const raised = await run([], { maxCost: 0.055 }, { ...priced, log: capped.log });

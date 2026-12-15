@@ -68,7 +68,7 @@ export function changedFiles(events: readonly AgentEvent[], start: number, cwd: 
   return paths;
 }
 
-/** 审查者的唯一一条 user 消息:请求原文与本轮改动。文件历史缺副本时附现在的正文并说明。 */
+/** 审查者的唯一一条 user 消息:请求原文、用户中途发的消息与本轮改动。文件历史缺副本时附现在的正文并说明。 */
 export function reviewInput(log: EventLog, start: number, cwd: string, paths: string[]): string {
   const events = log.events;
   let request: Extract<AgentEvent, { type: "user/message" }> | undefined;
@@ -124,8 +124,17 @@ export function reviewInput(log: EventLog, start: number, cwd: string, paths: st
   const images = request?.images?.length
     ? `\n(${request.images.length} image(s) attached to the request are not included.)`
     : "";
+  // 用户在这一轮中途发的消息改了任务:一并给审查者,否则它会按最初的请求去否定用户后来的要求。
+  const later = events
+    .slice(start)
+    .flatMap((e) => (e.type === "user/message" ? [`<message>\n${e.text}\n</message>`] : []));
   return [
     `The task given to the agent:\n<task>\n${request?.text ?? "(no user request found)"}\n</task>${images}`,
+    ...(later.length
+      ? [
+          `Messages the user sent while the agent was working, in order. They change or add to the task; where they conflict with the task above, the later message wins:\n${later.join("\n")}`,
+        ]
+      : []),
     `Working directory: ${cwd}`,
     ...(diffs.length
       ? [

@@ -41,6 +41,8 @@ const renderers: Record<string, Renderer> = {
           text: `· ${event.payload.undoes ? "Undid a file restore" : "Files restored"}: ${(event.payload.files as { action: string }[]).filter((file) => file.action !== "skipped").length} changed`,
         }
       : undefined,
+  // 旁问的问与答只进日志;对话里留一行,告诉人在哪里重开。
+  btw: () => ({ tone: "subtle", text: "· side question asked · /btw to reopen" }),
   setup: (event) =>
     event.kind === "snapshot" ? undefined : { tone: "subtle", text: `· setup/${event.kind}` },
 };
