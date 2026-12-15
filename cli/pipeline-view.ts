@@ -11,6 +11,7 @@ import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
 import { goalReading } from "./goal.js";
 import { fmtTok } from "./inspector-format.js";
 import { K, pressed } from "./keybindings.js";
+import { loopReading } from "./loop.js";
 import {
   type ActivePart,
   activeLabel,
@@ -182,7 +183,8 @@ export class PipelineView implements Component {
     const { ctx } = this.deps;
     // 目标的读数(评估中、等子任务)不一定伴随新事件,一并进缓存键。
     const goal = goalReading(ctx.goal?.state);
-    const key = `${ctx.log.events.length}:${this.scope}:${goal ?? ""}`;
+    const loops = loopReading(ctx.loops?.list ?? []);
+    const key = `${ctx.log.events.length}:${this.scope}:${goal ?? ""}:${loops ?? ""}`;
     if (this.cached?.key === key) return this.cached.lines;
     const events = ctx.log.events;
     const stage = (id: PipelineStageId) =>
@@ -207,7 +209,8 @@ export class PipelineView implements Component {
     const approve = this.active("approve");
     const limit = ctx.agent.slots.termination?.maxSteps;
     const lines: Record<PipelineStageId, [string, string]> = {
-      input: [plural(handlers, "handler"), `queue ${ctx.agent.pending.length}`],
+      // 有循环时第二行给循环读数;排队数仍在状态栏。
+      input: [plural(handlers, "handler"), loops ?? `queue ${ctx.agent.pending.length}`],
       instructions: [
         `${sections.filter((s) => s.enabled).length}/${sections.length} sections`,
         `system ~${fmtTok(estimateTokens(systemText(system)))}`,

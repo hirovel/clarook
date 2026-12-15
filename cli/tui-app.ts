@@ -55,6 +55,7 @@ import { GoalController, unfinishedGoal } from "./goal.js";
 import { RequestInspector, type SessionSource } from "./inspector.js";
 import { fmtTok } from "./inspector-format.js";
 import { extensionKeys, K, keyLabel, pressed } from "./keybindings.js";
+import { LoopController, unfinishedLoops } from "./loop.js";
 import type { McpServerStatus } from "./mcp/bridge.js";
 import type { McpPolicyAccess } from "./mcp/policy.js";
 import { type ModelChoice, type ModelSettings, prepareChoice } from "./model-settings.js";
@@ -246,6 +247,11 @@ export type TuiAppDeps = {
   beforeCompaction?: AgentOptions["beforeCompaction"];
   onCompaction?: AgentOptions["onCompaction"];
   onRun?: AgentOptions["onRun"];
+  /** 循环提示的时钟与计时器;缺省为真实时间,测试注入假时钟。 */
+  loopClock?: {
+    now: () => number;
+    setTimer: (run: () => void, delayMs: number) => { clear(): void };
+  };
   onOperation?: (event: BeforeOperationEvent) => void | Promise<void>;
   bindAgent?: (agent: Agent) => void;
   /** 当前root资源的工具呈现;子任务继续使用其默认transcript。 */
@@ -531,6 +537,7 @@ export function createTuiApp(
     // 目标模式随时可能设上,所以总要看运行的开始与结束;没有目标时它什么也不做。
     onRun: (notice) => {
       ctx.goal?.onRun(notice);
+      ctx.loops?.onRun(notice);
       return deps.onRun?.(notice);
     },
     active: () => ctx.active(),
@@ -672,6 +679,7 @@ export function createTuiApp(
     agent,
     work,
     goal: undefined,
+    loops: undefined,
     tui,
     header,
     root: transcript,
@@ -910,6 +918,7 @@ export function createTuiApp(
       agent.stopCacheWarming();
       cancelSideQuestions(ctx);
       ctx.goal?.stop();
+      ctx.loops?.dispose();
       externalEdit?.abort();
       work.cancelPreparation();
       if (ctx.view.streamTimer) clearTimeout(ctx.view.streamTimer);
@@ -950,6 +959,22 @@ export function createTuiApp(
     log,
     agent,
     tasksBusy: () => deps.tasks?.busy ?? false,
+    changed: () => {
+      if (ctx.active()) ctx.updateStatus();
+    },
+    report: (message) => {
+      if (ctx.active()) ctx.note(c.danger(message));
+    },
+    // 目标办完这次空闲、没有开新一轮:轮到欠着的循环。
+    settled: () => ctx.loops?.drain(),
+  });
+  // 同一次空闲只开一轮:目标先,循环在 drain 里看 goal.busy 让路。
+  ctx.loops = new LoopController({
+    log,
+    agent,
+    ...(deps.loopClock && deps.loopClock),
+    ready: () => ctx.active() && !ctx.work.preparing,
+    yieldTo: () => ctx.goal?.busy ?? false,
     changed: () => {
       if (ctx.active()) ctx.updateStatus();
     },
@@ -1083,6 +1108,14 @@ export function createTuiApp(
       // 目标只活在设它的进程里:打开时日志里还没结束的目标只说明一行,不发请求,也不写日志。
       if (unfinishedGoal(log.events) !== undefined)
         ctx.note(c.muted("· The goal ended with the previous run · /goal CONDITION sets it again"));
+      // 循环同理:不建计时器,不发请求。
+      const loops = unfinishedLoops(log.events);
+      if (loops.length)
+        ctx.note(
+          c.muted(
+            `· ${loops.length === 1 ? `Loop #${loops[0]}` : `Loops ${loops.map((id) => `#${id}`).join(", ")}`} ended with the previous run · /loop INTERVAL PROMPT starts one again`,
+          ),
+        );
     } else {
       log.append({
         type: "session/start",

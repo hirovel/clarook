@@ -62,6 +62,8 @@ export type GoalDeps = {
   changed?: () => void;
   /** 记录失败之类没有别处可报的错误。 */
   report?: (message: string) => void;
+  /** 一次自然结束之后目标这边已经办完、而且没有开新一轮:宿主可以让别的自动工作(循环提示)接着开工。 */
+  settled?: () => void;
 };
 
 /** 由用户明确发起的工作:只有它能让暂停的目标恢复。 */
@@ -74,6 +76,8 @@ export class GoalController {
   private from = 0;
   /** 评估被一项不是回合的活动(用户 shell、手动压缩)打断:那项活动结束后重评。 */
   private dropped = false;
+  /** 已排定、还没开始的评估;与 checking 一起算作目标在占用这次空闲。 */
+  private scheduled = false;
   private stopped = false;
   private readonly unsubscribe: () => void;
 
@@ -86,6 +90,11 @@ export class GoalController {
 
   get state(): Readonly<GoalState> | undefined {
     return this.goal;
+  }
+
+  /** 这次空闲归目标:评估已排定或正在进行。循环提示据此让路。 */
+  get busy(): boolean {
+    return this.scheduled || this.goal?.phase === "checking";
   }
 
   /** 进行中或暂停中的目标。 */
@@ -163,6 +172,7 @@ export class GoalController {
 
   /** 结束通知是被等待的:评估放到活动彻底清空之后,接着跑的排队消息或后台回报先开工。 */
   private settle(g: GoalState, notice: AgentRunNotice): void {
+    this.scheduled = true;
     const next = () => queueMicrotask(() => this.evaluate(g));
     const receipt = this.deps.agent.activityReceipt;
     if (receipt?.id === notice.id) receipt.completion.then(next, next);
@@ -179,12 +189,18 @@ export class GoalController {
   }
 
   private evaluate(g: GoalState): void {
-    if (this.stopped || this.goal !== g || g.phase !== "active") return;
+    this.scheduled = false;
+    if (this.stopped) return;
     // 另一项活动已经接着开始(排队的消息、后台回报):它结束时再评。
     if (this.deps.agent.running) return;
+    if (this.goal !== g || g.phase !== "active") {
+      this.deps.settled?.();
+      return;
+    }
     if (this.deps.tasksBusy?.()) {
       g.waiting = true;
       this.deps.changed?.();
+      this.deps.settled?.();
       return;
     }
     g.waiting = false;
@@ -201,16 +217,12 @@ export class GoalController {
         if (discarded() || turn.stopReason === "aborted" || this.deps.agent.running) return;
         this.check = undefined;
         g.checks.push(request);
-        if (turn.toolCalls.length) {
+        const verdict = turn.toolCalls.length ? undefined : parseGoalVerdict(turn.text);
+        if (turn.toolCalls.length)
           this.pause("the check replied with a tool call instead of a verdict", request);
-          return;
-        }
-        const verdict = parseGoalVerdict(turn.text);
-        if (!verdict) {
-          this.pause("the check reply had no readable verdict", request);
-          return;
-        }
-        this.judged(g, verdict, request);
+        else if (!verdict) this.pause("the check reply had no readable verdict", request);
+        else this.judged(g, verdict, request);
+        if (!this.deps.agent.running) this.deps.settled?.();
       },
       (error: unknown) => {
         if (discarded()) return;
@@ -223,6 +235,7 @@ export class GoalController {
           `the check failed: ${firstLine(errorMessage(error))}`,
           index >= 0 ? index : undefined,
         );
+        this.deps.settled?.();
       },
     );
   }

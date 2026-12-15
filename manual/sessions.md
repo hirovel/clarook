@@ -52,6 +52,24 @@ A text-only response that reaches its output or context limit is kept as incompl
 
 **Where to see it.** The transcript shows one line when the goal is set, one per check with the round, the verdict and its reason, one when it pauses and one when it ends. The automated message appears as one line, not as your message. While a goal exists the status bar shows `Goal · round 2`, `Goal · checking round 2` or `Goal · paused`, whatever `statusWidgets` selects. The Loop box in `/pipeline` shows `goal round 2`. In the inspector each check is a request marked `goal check`.
 
+## Run a prompt on a schedule
+
+`/loop INTERVAL PROMPT` runs PROMPT now and then once every INTERVAL, for example `/loop 10m check the build and report failures`. INTERVAL is a whole number with `s`, `m` or `h`, from 60 seconds to 24 hours; a number without a unit is refused. PROMPT is plain text: a prompt that starts with `/` is refused, because a loop does not run commands, templates or skills. A refused loop starts nothing. Each loop gets a number, starting at `#1`. `/loop` alone lists the loops with their interval, prompt, time to the next run, how often each has run and the requests, tokens and estimated cost of the turns it started. `/loop stop N` stops one loop and `/loop stop` stops all of them.
+
+**Each run.** A run starts a normal turn with the message `[Loop #1 · every 10m] PROMPT`. The model sees it as an automated message, not as yours. The next run is due one interval after the previous due time, not after the run finished.
+
+**When the session is busy.** A loop never adds its message to a running turn. When a run is due during a turn or other work, the loop owes one run and starts it after the session is idle again. Missed runs do not pile up: however many times a loop came due, it owes one run. Several owed loops run one turn at a time, lowest number first. With a goal set, the goal's check and its next round go first; a loop runs only when the goal has nothing to do.
+
+**After Esc.** Esc pauses the loops; it does not stop them. Runs that come due are owed. Your next message resumes them: when its turn ends naturally, the owed runs start. The same applies after a turn stopped by a limit or an error.
+
+**What stops a loop.** `/loop stop`. A turn the loop started that ends in an error, is refused (for example at `maxCost`), or is stopped by the step or cost limit: that loop stops and the transcript says why. Esc during a loop's turn does not stop the loop. Moving to another point in `/session tree` stops all loops.
+
+**Cost.** Each run is a full turn and costs like one. Loops keep running while you are away, so set `maxCost` to bound them; at the cap the next run is refused before anything is sent, and the loop stops.
+
+**Lifetime.** Loops live in the session view that started them. Switching or reloading the session and quitting clear them. When you open a session whose loops were still running, nothing is started; the transcript shows `Loop #1 ended with the previous run` and `/loop INTERVAL PROMPT` starts one again. Loops work in the interactive interface only, not in one-shot runs, RPC or the SDK.
+
+**Where to see it.** The transcript shows a line when a loop starts, each run as `automated loop message · [Loop #1 · every 10m] PROMPT`, and a line when it stops, with the reason. While a loop exists the status bar shows `Loop #1 · next in 3m`, `2 loops · next in 3m`, `Loop #1 · due · runs when the session is idle` or `Loop #1 · paused · your next message resumes it`, whatever `statusWidgets` selects. The countdown is in minutes and the line is redrawn every 30 seconds. The Input box in `/pipeline` shows `1 loop · every 10m`.
+
 ## Run your own commands
 
 Type `!git status` and press Enter to run it and include the command and result in the next model context. Use `!!git status` to display and save both without adding them to context. `/shell` prepares the same input. Neither scope sends an API request.

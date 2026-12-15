@@ -76,6 +76,10 @@ export const COMMANDS: Command[] = [
     description: "Ask a side question about the conversation; the answer is not added to it",
   },
   {
+    name: "loop",
+    description: "Run a prompt every few minutes or hours; /loop lists and stops loops",
+  },
+  {
     name: "goal",
     description: "Work toward a condition; after each turn a check decides whether to continue",
   },

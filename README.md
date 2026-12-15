@@ -13,6 +13,7 @@ Clarook is a terminal AI agent built around views. Each request, each piece of c
 | Where tokens and money go | `/inspect usage`, status bar | Tokens per part of the context and the estimated cost. `maxCost` stops the session at a ceiling |
 | Whether the work holds up | the review card | With `review` on, an independent reviewer runs the change and lists each requirement as met or unmet, with evidence |
 | A quick answer without disturbing the work | `/btw` | A side question answered from the conversation so far, shown in an overlay. It never enters the history |
+| Work that repeats on a schedule | `/loop` | A prompt that runs as a full turn every few minutes or hours, with the time to the next run in the status bar and each loop's spending in the list. Never injected into a running turn |
 | Whether the work has reached a goal | `/goal` | After each turn the same model checks your condition against the conversation and says why it holds or not; the next round starts until it holds. Each check is one extra request |
 
 ```

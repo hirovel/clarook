@@ -2,6 +2,7 @@
 // 新模块在这里登记一个渲染函数;没登记的来源画成 "source/kind"。
 import type { AgentEvent } from "../src/events.js";
 import { goalLine } from "./goal.js";
+import { loopLine } from "./loop.js";
 import { renderMcpEvent } from "./mcp/bridge.js";
 import { reviewCard } from "./review.js";
 
@@ -44,6 +45,8 @@ const renderers: Record<string, Renderer> = {
       : undefined,
   // 目标的设定、每次评估、暂停与结束各一行。
   goal: goalLine,
+  // 循环的开始与停止各一行;触发那一次由自定义消息画。
+  loop: loopLine,
   // 旁问的问与答只进日志;对话里留一行,告诉人在哪里重开。
   btw: () => ({ tone: "subtle", text: "· side question asked · /btw to reopen" }),
   setup: (event) =>

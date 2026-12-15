@@ -80,6 +80,7 @@ import {
 } from "./tui-history.js";
 import { llamaCommand } from "./tui-llama.js";
 import { LoginDialog, modelUseRows, type PickRow, SAVE_MODEL_DEFAULT } from "./tui-login.js";
+import { loopCommand } from "./tui-loop.js";
 import { choose, confirm, inputLine, menuHint, openDialog, title, valueRows } from "./tui-menu.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
 import {
@@ -2379,6 +2380,9 @@ async function dispatch(
       break;
     case "btw":
       btwCommand(ctx, arg);
+      break;
+    case "loop":
+      loopCommand(ctx, arg);
       break;
     case "goal":
       await goalCommand(ctx, arg, (condition) => submitMessage(ctx, condition, condition, opts));

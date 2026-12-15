@@ -123,6 +123,23 @@ steps() { # steps <列> <行>
   shot 05g-goal-overlay >/dev/null
   step "Esc leaves /goal" back
 
+  # 循环:建好就先跑一次,对话里一行自动消息;状态栏倒计时;/loop 列出;/loop stop 停下并说明。
+  lit "/loop 10m summarize the README"
+  keys Enter
+  step "the status bar counts down to the next run" waitany "Loop #1 · next in (9|10)m" 30
+  # 窄屏上回答会把那一行顶出可见区:当前屏没有就往上翻一页再找,之后 Esc 回到底部。
+  step "/loop ran once at once as an automated message" bash -c "for i in 1 2 3; do tmux -L clarook-drive capture-pane -p -t s | grep -q 'automated loop message' && exit 0; tmux -L clarook-drive send-keys -t s PageUp; sleep 0.4; done; exit 1"
+  shot 05h-loop >/dev/null
+  step "Esc returns to the live view" back
+  lit "/loop"
+  keys Enter
+  step "/loop lists the loop" waitfor "fired 1×" 10
+  shot 05i-loop-overlay >/dev/null
+  step "Esc leaves /loop" back
+  lit "/loop stop"
+  keys Enter
+  step "/loop stop stops it and says so" waitfor "Loop #1 stopped" 10
+
   lit "/inspect usage"
   keys Enter
   step "/inspect usage shows token counts" waitany "tok ·|requests" 10

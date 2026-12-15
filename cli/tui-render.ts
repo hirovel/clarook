@@ -40,6 +40,7 @@ import { GOAL_SOURCE } from "./goal.js";
 import { compareInputs, requestSnapshot, unchangedTextPrefix } from "./input-comparison.js";
 import { fmtMs, fmtTok, imageSlots, modelOperationLabel } from "./inspector-format.js";
 import { keyLabel } from "./keybindings.js";
+import { LOOP_SOURCE } from "./loop.js";
 import { renderMermaidBlocks } from "./mermaid.js";
 import { inkTail } from "./motion.js";
 import { REVIEW_SOURCE, reviewCard, reviewFeedback } from "./review.js";
@@ -1194,6 +1195,12 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       if (e.source === GOAL_SOURCE) {
         ctx.transcript = ctx.root;
         ctx.note(c.muted("· automated goal message sent to the model · the next round starts"));
+        break;
+      }
+      // 循环到点发的消息:带编号画成一行自动消息,不画成用户输入。
+      if (e.source === LOOP_SOURCE) {
+        ctx.transcript = ctx.root;
+        ctx.note(c.notice(`· automated loop message · ${plainDisplayText(e.text)}`));
         break;
       }
       const renderer = ctx.deps.messageRenderers?.[e.customType];
