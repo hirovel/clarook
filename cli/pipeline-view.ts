@@ -8,6 +8,7 @@ import { PIPELINE_STAGES, type PipelineStage, type PipelineStageId } from "../sr
 import { type PartSlot, type SettingDef, settingDef } from "../src/settings.js";
 import { type SetupScope, sameSetting, setupGuide, setupValue } from "../src/setup.js";
 import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
+import { goalReading } from "./goal.js";
 import { fmtTok } from "./inspector-format.js";
 import { K, pressed } from "./keybindings.js";
 import {
@@ -179,7 +180,9 @@ export class PipelineView implements Component {
   /** 框内两行读数;只在事件追加或作用域切换后重算。 */
   private readings(): Record<PipelineStageId, [string, string]> {
     const { ctx } = this.deps;
-    const key = `${ctx.log.events.length}:${this.scope}`;
+    // 目标的读数(评估中、等子任务)不一定伴随新事件,一并进缓存键。
+    const goal = goalReading(ctx.goal?.state);
+    const key = `${ctx.log.events.length}:${this.scope}:${goal ?? ""}`;
     if (this.cached?.key === key) return this.cached.lines;
     const events = ctx.log.events;
     const stage = (id: PipelineStageId) =>
@@ -235,9 +238,9 @@ export class PipelineView implements Component {
       ],
       loop: [
         `${this.primary(stage("loop"))} · ${limit ? `${limit} max` : "no cap"}`,
-        ctx.deps.review?.mode === "changes"
-          ? reviewReading(events)
-          : `last turn ${plural(steps, "step")}`,
+        [ctx.deps.review?.mode === "changes" ? reviewReading(events) : undefined, goal]
+          .filter(Boolean)
+          .join(" · ") || `last turn ${plural(steps, "step")}`,
       ],
     };
     for (const s of PIPELINE_STAGES) {

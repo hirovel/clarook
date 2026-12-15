@@ -1,6 +1,7 @@
 // 可选装模块的事件如何画:内核只有一种 ext/event,来源自己决定哪些值得在主屏与检视器露一行。
 // 新模块在这里登记一个渲染函数;没登记的来源画成 "source/kind"。
 import type { AgentEvent } from "../src/events.js";
+import { goalLine } from "./goal.js";
 import { renderMcpEvent } from "./mcp/bridge.js";
 import { reviewCard } from "./review.js";
 
@@ -41,6 +42,8 @@ const renderers: Record<string, Renderer> = {
           text: `· ${event.payload.undoes ? "Undid a file restore" : "Files restored"}: ${(event.payload.files as { action: string }[]).filter((file) => file.action !== "skipped").length} changed`,
         }
       : undefined,
+  // 目标的设定、每次评估、暂停与结束各一行。
+  goal: goalLine,
   // 旁问的问与答只进日志;对话里留一行,告诉人在哪里重开。
   btw: () => ({ tone: "subtle", text: "· side question asked · /btw to reopen" }),
   setup: (event) =>

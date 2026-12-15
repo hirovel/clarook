@@ -1,0 +1,366 @@
+// 目标模式:用户给一个完成条件,每一轮自然结束后用同一前缀发一次评估(Agent.ask,记为 side 请求),
+// 未达成就以一条 source goal 的自定义消息开下一轮。状态只活在设它的这个进程里;
+// 每次变化追加一条 ext/event(source goal),只供显示与回看,重新打开会话时不据此续跑。
+// 控制器不认识界面:依赖由宿主注入,现在只有 TUI 接线。
+import type { Agent, AgentRunNotice } from "../src/agent.js";
+import { type AgentEvent, now } from "../src/events.js";
+import type { EventLog } from "../src/log.js";
+import { errorMessage } from "../src/providers/errors.js";
+import { lastVerdict, looseBoolean } from "./review.js";
+
+export const GOAL_SOURCE = "goal";
+/** 连续这么多个目标轮没有成功的工具调用就暂停。 */
+export const GOAL_IDLE_ROUNDS = 3;
+
+/** 评估请求末尾那条 user 消息。 */
+export const goalCheckPrompt = (condition: string) =>
+  `Goal check from the harness, not a message from the user. Judge only from the conversation so far whether this condition now holds. Do not call tools.\nCondition: ${condition}\nReply with JSON only: {"met": boolean, "impossible": boolean, "reason": string}`;
+
+/** 未达成时开下一轮的消息。 */
+export const goalContinuation = (reason: string, condition: string) =>
+  `Automated goal check, not a message from the user. The goal is not met yet: ${reason}\nGoal: ${condition}\nContinue working toward it. Stop when it holds, or say why it cannot.`;
+
+export type GoalVerdict = { met: boolean; impossible: boolean; reason: string };
+
+/** met 必须有;impossible 缺省为假;reason 缺省为空。最后一个形状对的对象算数。 */
+export function parseGoalVerdict(text: string): GoalVerdict | undefined {
+  return lastVerdict(text, (value) => {
+    const v = value as Record<string, unknown> | null;
+    const met = looseBoolean(v?.met);
+    if (met === undefined) return undefined;
+    const impossible = v?.impossible === undefined ? false : looseBoolean(v.impossible);
+    if (impossible === undefined) return undefined;
+    if (v?.reason !== undefined && typeof v.reason !== "string") return undefined;
+    return { met, impossible, reason: (v?.reason as string | undefined)?.trim() ?? "" };
+  });
+}
+
+export type GoalEnd = "met" | "impossible" | "cleared" | "navigated";
+export type GoalState = {
+  condition: string;
+  phase: "active" | "checking" | "paused" | "ended";
+  /** 目标开着时以 idle 结束的轮数。 */
+  round: number;
+  /** 连续没有成功工具调用的轮数。 */
+  idle: number;
+  /** paused 或 ended 的原因。 */
+  reason?: string;
+  ended?: GoalEnd;
+  /** 子任务还在跑,这一轮的评估等它们回报之后的那一轮。 */
+  waiting: boolean;
+  last?: GoalVerdict & { round: number };
+  /** 评估请求在日志里的下标,花费从日志里这些请求的用量算。 */
+  checks: number[];
+};
+
+export type GoalDeps = {
+  log: EventLog;
+  agent: Pick<Agent, "ask" | "sendMessage" | "allowExtensionWork" | "running" | "activityReceipt">;
+  /** 本会话的子任务是否还有没结束的。 */
+  tasksBusy?: () => boolean;
+  /** 状态变了:宿主重画状态栏。 */
+  changed?: () => void;
+  /** 记录失败之类没有别处可报的错误。 */
+  report?: (message: string) => void;
+};
+
+/** 由用户明确发起的工作:只有它能让暂停的目标恢复。 */
+const EXPLICIT: ReadonlySet<AgentRunNotice["source"]> = new Set(["user", "queued", "retry"]);
+const NAVIGATION: ReadonlySet<string> = new Set(["context/select", "context/branch"]);
+
+export class GoalController {
+  private goal: GoalState | undefined;
+  private check: AbortController | undefined;
+  private from = 0;
+  /** 评估被一项不是回合的活动(用户 shell、手动压缩)打断:那项活动结束后重评。 */
+  private dropped = false;
+  private stopped = false;
+  private readonly unsubscribe: () => void;
+
+  constructor(private readonly deps: GoalDeps) {
+    // 换到历史上的另一处:对话不再是设目标时那条,目标就此结束。
+    this.unsubscribe = deps.log.subscribe((event) => {
+      if (NAVIGATION.has(event.type) && this.live) queueMicrotask(() => this.end("navigated"));
+    });
+  }
+
+  get state(): Readonly<GoalState> | undefined {
+    return this.goal;
+  }
+
+  /** 进行中或暂停中的目标。 */
+  get live(): boolean {
+    return this.goal !== undefined && this.goal.phase !== "ended";
+  }
+
+  /** 设目标(替换旧的)并授予自动接续许可;开第一轮由调用方以普通用户消息完成。 */
+  set(condition: string): void {
+    this.deps.agent.allowExtensionWork();
+    this.abortCheck();
+    this.goal = { condition, phase: "active", round: 0, idle: 0, waiting: false, checks: [] };
+    this.record("set", { condition });
+  }
+
+  clear(): boolean {
+    if (!this.live) return false;
+    this.end("cleared");
+    return true;
+  }
+
+  /** 评估进行中按 Esc:取消评估并暂停。 */
+  interrupt(): boolean {
+    if (this.goal?.phase !== "checking") return false;
+    this.abortCheck();
+    this.pause("the check was cancelled with Esc");
+    return true;
+  }
+
+  /** 界面停止:取消进行中的评估,此后不再动作。日志里不追加,重新打开时按“随上次运行结束”显示。 */
+  stop(): void {
+    this.stopped = true;
+    this.abortCheck();
+    this.unsubscribe();
+  }
+
+  onRun(notice: AgentRunNotice): void {
+    if (this.stopped) return;
+    if (notice.phase === "start") {
+      // 任何新活动开始时进行中的评估都作废:它看的是旧前缀,新一轮结束时再评。
+      if (this.goal?.phase === "checking") {
+        this.abortCheck();
+        this.goal.phase = "active";
+        this.dropped = notice.purpose !== "turn";
+        this.deps.changed?.();
+      }
+      if (notice.purpose === "turn") this.from = this.deps.log.events.length;
+      return;
+    }
+    const g = this.goal;
+    if (!g || g.phase === "ended" || g.phase === "checking") return;
+    if (notice.purpose !== "turn") {
+      if (this.dropped && g.phase === "active") this.settle(g, notice);
+      this.dropped = false;
+      return;
+    }
+    this.dropped = false;
+    const finished = notice.error === undefined && notice.outcome === "idle";
+    if (g.phase === "paused") {
+      if (!finished || !EXPLICIT.has(notice.source)) return;
+      g.phase = "active";
+      g.idle = 0;
+      delete g.reason;
+      this.record("resume", { round: g.round });
+    }
+    if (!finished) {
+      this.pause(stopReason(notice));
+      return;
+    }
+    g.round++;
+    g.idle = this.progressed() ? 0 : g.idle + 1;
+    this.deps.changed?.();
+    this.settle(g, notice);
+  }
+
+  /** 结束通知是被等待的:评估放到活动彻底清空之后,接着跑的排队消息或后台回报先开工。 */
+  private settle(g: GoalState, notice: AgentRunNotice): void {
+    const next = () => queueMicrotask(() => this.evaluate(g));
+    const receipt = this.deps.agent.activityReceipt;
+    if (receipt?.id === notice.id) receipt.completion.then(next, next);
+    else next();
+  }
+
+  private progressed(): boolean {
+    const events = this.deps.log.events;
+    for (let i = this.from; i < events.length; i++) {
+      const e = events[i];
+      if (e?.type === "tool/result" && !e.isError && e.outcome !== "unknown") return true;
+    }
+    return false;
+  }
+
+  private evaluate(g: GoalState): void {
+    if (this.stopped || this.goal !== g || g.phase !== "active") return;
+    // 另一项活动已经接着开始(排队的消息、后台回报):它结束时再评。
+    if (this.deps.agent.running) return;
+    if (this.deps.tasksBusy?.()) {
+      g.waiting = true;
+      this.deps.changed?.();
+      return;
+    }
+    g.waiting = false;
+    g.phase = "checking";
+    this.deps.changed?.();
+    const abort = new AbortController();
+    this.check = abort;
+    const log = this.deps.log;
+    const from = log.events.length;
+    const discarded = () =>
+      abort.signal.aborted || this.stopped || this.goal !== g || g.phase !== "checking";
+    this.deps.agent.ask(goalCheckPrompt(g.condition), abort.signal).then(
+      ({ request, turn }) => {
+        if (discarded() || turn.stopReason === "aborted" || this.deps.agent.running) return;
+        this.check = undefined;
+        g.checks.push(request);
+        if (turn.toolCalls.length) {
+          this.pause("the check replied with a tool call instead of a verdict", request);
+          return;
+        }
+        const verdict = parseGoalVerdict(turn.text);
+        if (!verdict) {
+          this.pause("the check reply had no readable verdict", request);
+          return;
+        }
+        this.judged(g, verdict, request);
+      },
+      (error: unknown) => {
+        if (discarded()) return;
+        this.check = undefined;
+        const index = log.events.findIndex(
+          (e, i) => i >= from && e.type === "request" && e.reason === "side",
+        );
+        if (index >= 0) g.checks.push(index);
+        this.pause(
+          `the check failed: ${firstLine(errorMessage(error))}`,
+          index >= 0 ? index : undefined,
+        );
+      },
+    );
+  }
+
+  private judged(g: GoalState, verdict: GoalVerdict, request: number): void {
+    g.last = { ...verdict, round: g.round };
+    this.record("verdict", { round: g.round, ...verdict, request });
+    if (verdict.met || verdict.impossible) {
+      this.end(verdict.met ? "met" : "impossible", verdict.reason);
+      return;
+    }
+    if (g.idle >= GOAL_IDLE_ROUNDS) {
+      this.pause(`${GOAL_IDLE_ROUNDS} rounds in a row without a successful tool call`);
+      return;
+    }
+    g.phase = "active";
+    try {
+      this.deps.agent.sendMessage(
+        {
+          source: GOAL_SOURCE,
+          customType: "continue",
+          display: true,
+          text: goalContinuation(verdict.reason || "no reason given", g.condition),
+          details: { round: g.round + 1 },
+        },
+        { triggerTurn: true },
+      );
+    } catch (error) {
+      this.pause(`the next round could not start: ${firstLine(errorMessage(error))}`);
+      return;
+    }
+    this.deps.changed?.();
+  }
+
+  private pause(reason: string, request?: number): void {
+    const g = this.goal;
+    if (!g || g.phase === "ended") return;
+    g.phase = "paused";
+    g.reason = reason;
+    g.waiting = false;
+    this.record("pause", { round: g.round, reason, ...(request !== undefined && { request }) });
+    this.deps.changed?.();
+  }
+
+  private end(how: GoalEnd, reason?: string): void {
+    const g = this.goal;
+    if (!g || g.phase === "ended") return;
+    this.abortCheck();
+    g.phase = "ended";
+    g.ended = how;
+    g.waiting = false;
+    if (reason) g.reason = reason;
+    else delete g.reason;
+    this.record("end", { how, rounds: g.round, ...(reason && { reason }) });
+    this.deps.changed?.();
+  }
+
+  private abortCheck(): void {
+    this.check?.abort();
+    this.check = undefined;
+  }
+
+  private record(kind: string, payload: Record<string, unknown>): void {
+    try {
+      this.deps.log.append({ type: "ext/event", at: now(), source: GOAL_SOURCE, kind, payload });
+    } catch (error) {
+      this.deps.report?.(`Goal ${kind} was not saved: ${errorMessage(error)}`);
+    }
+  }
+}
+
+const firstLine = (text: string) => text.split("\n")[0] ?? text;
+
+function stopReason(notice: AgentRunNotice): string {
+  if (notice.error !== undefined)
+    return `the turn failed: ${firstLine(errorMessage(notice.error))}`;
+  const outcome = notice.outcome;
+  if (outcome === "aborted") return "the turn was stopped with Esc";
+  if (outcome && typeof outcome === "object") return `the turn stopped: ${outcome.stopped}`;
+  return "the turn did not finish";
+}
+
+type GoalEvent = Extract<AgentEvent, { type: "ext/event" }>;
+
+/** 日志里最后一个目标还没结束时返回它的条件;重新打开的会话据此显示一行说明。 */
+export function unfinishedGoal(events: readonly AgentEvent[]): string | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e?.type !== "ext/event" || e.source !== GOAL_SOURCE) continue;
+    if (e.kind === "end") return undefined;
+    if (e.kind === "set") return String(e.payload.condition);
+  }
+  return undefined;
+}
+
+/** 对话里的一行;主屏与检视器共用。 */
+export function goalLine(
+  e: GoalEvent,
+): { tone: "notice" | "danger" | "subtle"; text: string } | undefined {
+  const p = e.payload;
+  const reason = typeof p.reason === "string" && p.reason ? `: ${p.reason}` : "";
+  switch (e.kind) {
+    case "set":
+      return { tone: "notice", text: `· Goal set: ${String(p.condition)}` };
+    case "verdict":
+      return p.met
+        ? { tone: "subtle", text: `· Goal check · round ${p.round} · met${reason}` }
+        : p.impossible
+          ? { tone: "danger", text: `· Goal check · round ${p.round} · impossible${reason}` }
+          : { tone: "notice", text: `· Goal check · round ${p.round} · not met${reason}` };
+    case "pause":
+      return {
+        tone: "notice",
+        text: `· Goal paused${reason} · your next message resumes it · /goal clear ends it`,
+      };
+    case "resume":
+      return { tone: "subtle", text: "· Goal resumed · checked again when this turn ends" };
+    case "end": {
+      const rounds = `${p.rounds} round${p.rounds === 1 ? "" : "s"}`;
+      if (p.how === "met") return { tone: "subtle", text: `· Goal met after ${rounds}` };
+      if (p.how === "impossible")
+        return { tone: "danger", text: `· Goal ended as impossible after ${rounds}${reason}` };
+      if (p.how === "navigated")
+        return {
+          tone: "notice",
+          text: "· Goal ended: the session moved to another point in its history · /goal CONDITION sets it again",
+        };
+      return { tone: "subtle", text: "· Goal cleared" };
+    }
+  }
+  return undefined;
+}
+
+/** /pipeline 的 Loop 站第二行:盒子窄,只给阶段与轮次;没有进行中或暂停的目标时为空。 */
+export function goalReading(g: Readonly<GoalState> | undefined): string | undefined {
+  if (!g || g.phase === "ended") return undefined;
+  if (g.phase === "paused") return "goal paused";
+  if (g.phase === "checking") return `goal check ${g.round}`;
+  if (g.waiting) return "goal waiting";
+  return `goal round ${g.round + 1}`;
+}

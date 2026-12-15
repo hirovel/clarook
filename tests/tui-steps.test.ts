@@ -242,7 +242,8 @@ describe("账簿折叠", () => {
     app.tui.renderNow(true);
     const earlier = (await term.screen()).join("\n");
     expect(earlier).not.toBe(bottom);
-    expect(earlier).toContain("/mcp ");
+    // 命令表在帮助中段;表长随命令增减,不认第一行。
+    expect(earlier).toContain("/inspect ");
     term.feed("\x1b[6~");
     app.tui.renderNow(true);
     const later = (await term.screen()).join("\n");

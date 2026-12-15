@@ -75,6 +75,10 @@ export const COMMANDS: Command[] = [
     name: "btw",
     description: "Ask a side question about the conversation; the answer is not added to it",
   },
+  {
+    name: "goal",
+    description: "Work toward a condition; after each turn a check decides whether to continue",
+  },
   { name: "memory", description: "Cross-session memory: show, forget one, clear", picks: true },
   { name: "compact", description: "Compact the context now; words after it are instructions" },
   { name: "copy", description: "Copy the last reply or one of its code blocks", picks: true },

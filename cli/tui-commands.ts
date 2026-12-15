@@ -71,6 +71,7 @@ import {
 } from "./tui-edit.js";
 import { diffCommand, filesCommand } from "./tui-files.js";
 import { pct, plainDisplayText } from "./tui-format.js";
+import { goalCommand } from "./tui-goal.js";
 import {
   extensionSessionControl,
   openHistoryTree,
@@ -2378,6 +2379,9 @@ async function dispatch(
       break;
     case "btw":
       btwCommand(ctx, arg);
+      break;
+    case "goal":
+      await goalCommand(ctx, arg, (condition) => submitMessage(ctx, condition, condition, opts));
       break;
     case "memory":
       await memoryCommand(ctx, arg);

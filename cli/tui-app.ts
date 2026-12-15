@@ -51,6 +51,7 @@ import {
   type MessageRenderer,
 } from "./extensions.js";
 import { editDraftExternally } from "./external-editor.js";
+import { GoalController, unfinishedGoal } from "./goal.js";
 import { RequestInspector, type SessionSource } from "./inspector.js";
 import { fmtTok } from "./inspector-format.js";
 import { extensionKeys, K, keyLabel, pressed } from "./keybindings.js";
@@ -527,7 +528,11 @@ export function createTuiApp(
     ...(deps.followUpMode && { followUpMode: deps.followUpMode }),
     ...(deps.beforeCompaction && { beforeCompaction: deps.beforeCompaction }),
     ...(deps.onCompaction && { onCompaction: deps.onCompaction }),
-    ...(deps.onRun && { onRun: deps.onRun }),
+    // 目标模式随时可能设上,所以总要看运行的开始与结束;没有目标时它什么也不做。
+    onRun: (notice) => {
+      ctx.goal?.onRun(notice);
+      return deps.onRun?.(notice);
+    },
     active: () => ctx.active(),
     ...(deps.tasks && { tasks: deps.tasks }),
     backgroundReady: () => !ctx.work.preparing,
@@ -666,6 +671,7 @@ export function createTuiApp(
     compaction,
     agent,
     work,
+    goal: undefined,
     tui,
     header,
     root: transcript,
@@ -903,6 +909,7 @@ export function createTuiApp(
       // 停止的界面不再为这个会话发保活请求,也不再等它的旁问。
       agent.stopCacheWarming();
       cancelSideQuestions(ctx);
+      ctx.goal?.stop();
       externalEdit?.abort();
       work.cancelPreparation();
       if (ctx.view.streamTimer) clearTimeout(ctx.view.streamTimer);
@@ -939,6 +946,17 @@ export function createTuiApp(
       }
     },
   };
+  ctx.goal = new GoalController({
+    log,
+    agent,
+    tasksBusy: () => deps.tasks?.busy ?? false,
+    changed: () => {
+      if (ctx.active()) ctx.updateStatus();
+    },
+    report: (message) => {
+      if (ctx.active()) ctx.note(c.danger(message));
+    },
+  });
   const extensionUIHost = new ExtensionUIHost(ctx, {
     header: headerRoot,
     originalHeader: header,
@@ -1062,6 +1080,9 @@ export function createTuiApp(
           c.muted(`· resumed: ${log.events.length} events, appending to ${deps.info.sessionFile}`),
         );
       }
+      // 目标只活在设它的进程里:打开时日志里还没结束的目标只说明一行,不发请求,也不写日志。
+      if (unfinishedGoal(log.events) !== undefined)
+        ctx.note(c.muted("· The goal ended with the previous run · /goal CONDITION sets it again"));
     } else {
       log.append({
         type: "session/start",
@@ -1446,6 +1467,13 @@ export function createTuiApp(
         work.interrupt();
         return { consume: true };
       }
+      // 目标评估不占运行周期:空闲时的 Esc 取消它并暂停目标。
+      if (
+        pressed(data, "app.interrupt") &&
+        !editor.isShowingAutocomplete() &&
+        ctx.goal?.interrupt()
+      )
+        return { consume: true };
       return data === originalData ? undefined : { data };
     });
 

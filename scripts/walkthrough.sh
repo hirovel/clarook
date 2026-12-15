@@ -111,6 +111,18 @@ steps() { # steps <列> <行>
   shot 05e-btw >/dev/null
   step "Esc leaves /btw" back
 
+  # 目标:一轮之后评估;假模型的评估回答已达成,目标结束。/goal 浮层给出条件、结果与评估花费。
+  lit "/goal Summarize the README"
+  keys Enter
+  step "/goal runs a turn and then a check" waitfor "Goal check · round 1 · met" 30
+  step "/goal ends when the check says met" waitfor "Goal met after 1 round" 10
+  shot 05f-goal >/dev/null
+  lit "/goal"
+  keys Enter
+  step "/goal shows the condition and the result" waitfor "ended · met" 10
+  shot 05g-goal-overlay >/dev/null
+  step "Esc leaves /goal" back
+
   lit "/inspect usage"
   keys Enter
   step "/inspect usage shows token counts" waitany "tok ·|requests" 10

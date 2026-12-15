@@ -208,30 +208,49 @@ function braceSpans(text: string, strings: boolean): [number, number][] {
 
 /**
  * 只认完整的结论对象。结论前后可能有别的文字、代码块或引用过的草稿结论:
- * 从最后一个配对完整的对象往前试,第一个形状对的就是结论,所以最后给出的结论优先。
+ * 从最后一个配对完整的对象往前试,第一个被 accept 接受的就是结论,所以最后给出的结论优先。
  * 先按 JSON 字符串规则配对;散文里落单的引号打乱了配对时,再只按花括号配对试一遍。
- * done 写成 "true"/"false" 也认。
+ * 审查与目标评估共用这一个扫描器,各自只给形状检查。
  */
+export function lastVerdict<T>(
+  text: string,
+  accept: (value: unknown) => T | undefined,
+): T | undefined {
+  for (const strings of [true, false])
+    for (const [at, end] of braceSpans(text, strings).slice(0, VERDICT_ATTEMPTS)) {
+      try {
+        const verdict = accept(JSON.parse(text.slice(at, end + 1)));
+        if (verdict !== undefined) return verdict;
+      } catch {}
+    }
+  return undefined;
+}
+
+/** 布尔值写成 "true"/"false" 也认。 */
+export const looseBoolean = (value: unknown): boolean | undefined =>
+  value === "true"
+    ? true
+    : value === "false"
+      ? false
+      : typeof value === "boolean"
+        ? value
+        : undefined;
+
 export function parseVerdict(text: string): ReviewVerdict | undefined {
   const item = (i: ReviewItem) =>
     typeof i?.requirement === "string" &&
     typeof i.met === "boolean" &&
     typeof i.evidence === "string";
-  for (const strings of [true, false])
-    for (const [at, end] of braceSpans(text, strings).slice(0, VERDICT_ATTEMPTS)) {
-      try {
-        const v = JSON.parse(text.slice(at, end + 1));
-        const done = v?.done === "true" ? true : v?.done === "false" ? false : v?.done;
-        if (
-          typeof done === "boolean" &&
-          typeof v.feedback === "string" &&
-          Array.isArray(v.checklist) &&
-          v.checklist.every(item)
-        )
-          return { done, feedback: v.feedback, checklist: v.checklist };
-      } catch {}
-    }
-  return undefined;
+  return lastVerdict(text, (value) => {
+    const v = value as Record<string, unknown> | null;
+    const done = looseBoolean(v?.done);
+    return done !== undefined &&
+      typeof v?.feedback === "string" &&
+      Array.isArray(v.checklist) &&
+      v.checklist.every(item)
+      ? { done, feedback: v.feedback, checklist: v.checklist }
+      : undefined;
+  });
 }
 
 export type ReviewControl = {

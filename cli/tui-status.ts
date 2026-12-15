@@ -13,6 +13,7 @@ import { attention, runningMark, type WorkKind, workLabel } from "./motion.js";
 import { renderStatusLayout } from "./status-layout.js";
 import { c, G } from "./theme.js";
 import { currentDispatch, displayContextWindow, type TuiContext } from "./tui-context.js";
+import { goalStatusLine } from "./tui-goal.js";
 import { shellDraft, shellInput } from "./tui-shell.js";
 import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
 
@@ -235,6 +236,7 @@ export class RuntimeStatus implements Component {
         (run) => run.background && !isActiveTask(run) && run.status !== "unknown" && !run.reported,
       ).length ?? 0;
     const other = ctx.deps.backgroundInOtherSessions?.() ?? 0;
+    const goal = preview ? undefined : goalStatusLine(ctx);
     const selected =
       view.selectedStep !== undefined
         ? `request ${view.selectedStep + 1}/${ctx.steps.length}`
@@ -358,6 +360,8 @@ export class RuntimeStatus implements Component {
             inner,
           ).map((line) => ` ${line}`)
         : []),
+      // 目标会自己开下一轮并花钱:和后台任务一样常驻,不受 statusWidgets 的选择影响。
+      ...(goal ? wrapTextWithAnsi(c.notice(goal), inner).map((line) => ` ${line}`) : []),
       ...(other
         ? wrapTextWithAnsi(c.subtle(`Other sessions: ${other} active background tasks`), inner).map(
             (line) => ` ${line}`,

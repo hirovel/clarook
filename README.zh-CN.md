@@ -13,6 +13,7 @@ Clarook 是一个围绕“看得见”来做的终端 AI agent。每一次请求
 | token 和钱花在哪里 | `/inspect usage`、状态栏 | 上下文各部分的 token 与估算花费。`maxCost` 给会话设上限 |
 | 做出来的东西站不站得住 | 审查卡片 | 打开 `review` 后，独立的审查者把改动跑一遍，逐条列出要求是否满足并给出证据 |
 | 不打断工作地问一句 | `/btw` | 旁问只凭当前对话作答，答案在浮层里，不进入历史 |
+| 工作是否达到了目标 | `/goal` | 每轮结束后，同一模型按对话判断你给的条件是否成立并写明理由；没成立就开下一轮。每次判断多一个请求 |
 
 ```
   Pipeline  /pipeline   [This session]  Saved defaults  Tab to switch

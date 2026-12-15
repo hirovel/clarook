@@ -36,6 +36,22 @@ Attachments come from your original input, independently of prompt-template subs
 
 A text-only response that reaches its output or context limit is kept as incomplete and stops without automatic continuation. Tool calls in a truncated response are not executed.
 
+## Work toward a goal
+
+`/goal CONDITION` sets a goal and starts a turn with the condition as your message. When a turn is already running, the condition is delivered like any message you type during a turn, and that turn counts as the first round. A new `/goal` replaces the earlier one. `/goal` alone shows the condition, the state, the rounds so far, the latest check and what the checks cost. `/goal clear` ends the goal.
+
+**The check.** Each time a turn ends naturally while the goal is active, Clarook sends one check request. It carries the same system prompt, tool definitions and messages as the next ordinary request, plus one message with the condition that asks for a JSON verdict. The judge is the session's own model, and it sees only the conversation. It does not run tools or read files, so it can judge only what the work has already shown in the conversation. When the condition holds, the goal ends. When the judge says it cannot be met, the goal ends with its reason. Otherwise an automated message with the judge's reason starts the next round. That message says it comes from the goal check and not from you.
+
+**Cost.** Each round costs one extra request. While the provider's cache is warm, most of its input is read from the cache. Checks count toward the session cost and `maxCost`. A goal has no limit of its own, so set `maxCost` before a long goal.
+
+**When it pauses.** The goal pauses and keeps its condition when three rounds in a row have no successful tool call, when the check reply has no readable verdict or calls a tool, when the check request fails or is refused (for example at `maxCost`), when a turn is stopped by Esc, the step limit, the cost limit or an error, and when the next round cannot start. Nothing is retried. The transcript says why. Your next message resumes the goal: when its turn ends naturally, the check runs again and the count of rounds without a tool call starts from zero. Esc during a check cancels the check and pauses the goal. When you send a message while a check is running, the check is dropped, and the turn you started is checked when it ends.
+
+**Sub-agents and review.** While background sub-agents of the session are still running, no check is sent. The turn that follows their report is checked when it ends. With `review` on, an objecting review continues the turn first; the goal check runs only after the turn ends.
+
+**Lifetime.** A goal lives only in the Clarook process that set it. Switching or reloading the session, quitting, and moving to another point in `/session tree` end it. When you open a session whose goal was still active, nothing is sent; the transcript shows `The goal ended with the previous run` and `/goal CONDITION` sets it again. Goals work in the interactive interface only, not in one-shot runs, RPC or the SDK.
+
+**Where to see it.** The transcript shows one line when the goal is set, one per check with the round, the verdict and its reason, one when it pauses and one when it ends. The automated message appears as one line, not as your message. While a goal exists the status bar shows `Goal · round 2`, `Goal · checking round 2` or `Goal · paused`, whatever `statusWidgets` selects. The Loop box in `/pipeline` shows `goal round 2`. In the inspector each check is a request marked `goal check`.
+
 ## Run your own commands
 
 Type `!git status` and press Enter to run it and include the command and result in the next model context. Use `!!git status` to display and save both without adding them to context. `/shell` prepares the same input. Neither scope sends an API request.

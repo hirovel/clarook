@@ -21,6 +21,7 @@ import type {
   HostSessionControl,
   LoadedExtensionShortcut,
 } from "./extensions.js";
+import type { GoalController } from "./goal.js";
 import type { RequestInspector } from "./inspector.js";
 import type { Skill } from "./prompt.js";
 import type { PromptTemplate } from "./templates.js";
@@ -168,6 +169,8 @@ export type TuiContext = {
   compaction: CompactionConfig;
   agent: Agent;
   work: SessionWork;
+  /** 目标模式的控制器;只活在这个视图里,视图停止时随之结束。 */
+  goal: GoalController | undefined;
   tui: TUI;
   header: Block;
   /** 对话流的根容器:步容器与用户消息都挂在它上面。 */

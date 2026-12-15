@@ -25,6 +25,7 @@ import { type SystemPrompt, systemParts, systemText } from "../src/system-prompt
 import { contentText } from "../src/tool-result.js";
 import { compactionDecisionText } from "./cards.js";
 import { renderExtEvent } from "./ext-events.js";
+import { GOAL_SOURCE } from "./goal.js";
 import { prefixBreaks, unchangedTextPrefix } from "./input-comparison.js";
 import {
   cacheUsageLines,
@@ -67,6 +68,8 @@ export type RequestRecord = {
   /** 单次返回只按原请求下标关联,缺省usage不是零。 */
   usage?: Extract<AgentEvent, { type: "request/usage" }>;
   ended?: string;
+  /** 这次 side 请求是 /goal 的评估,不是 /btw 的旁问。 */
+  goal?: boolean;
   /** 整次摘要操作的结果与参与请求,合计不属于任何单次请求。 */
   compactionRequests?: number[];
   compaction?: CompactionEvent;
@@ -242,6 +245,17 @@ export function collectRequests(events: readonly AgentEvent[]): RequestRecord[] 
             owner.ended = e.payload.error ? "failed" : "answered · not added to the conversation";
           break;
         }
+        // 目标评估也是 side 请求:指向它的结论或暂停事件把那一行标成目标评估。
+        if (e.source === GOAL_SOURCE && typeof e.payload.request === "number") {
+          const owner = requests.get(e.payload.request);
+          if (owner?.request.reason === "side") {
+            owner.goal = true;
+            owner.ended =
+              e.kind === "verdict"
+                ? `goal ${e.payload.met ? "met" : e.payload.impossible ? "impossible" : "not met"}`
+                : "goal paused";
+          }
+        }
         if (renderExtEvent(e)) pending.push(e);
         break;
       default:
@@ -359,7 +373,9 @@ function listParts(rec: RequestRecord, compare?: string): { head: string; tail: 
         : rec.request.reason === "branch-summary"
           ? "branch summary  "
           : rec.request.reason === "side"
-            ? "side  "
+            ? rec.goal
+              ? "goal check  "
+              : "side  "
             : "";
   return {
     head: `${head} ${clock(rec.request.at)}  ${model}  ${kind}${sent}`,
@@ -443,7 +459,14 @@ export function summaryLines(rec: RequestRecord, messages: Message[]): string[] 
   const lines = [
     row("time", `${r.at}`),
     row("model", r.model),
-    row("reason", r.operation === "compact" ? "native compact request" : REASONS[r.reason]),
+    row(
+      "reason",
+      r.operation === "compact"
+        ? "native compact request"
+        : rec.goal
+          ? "goal check (/goal): the next request's messages plus the condition; the verdict is not added to the conversation"
+          : REASONS[r.reason],
+    ),
     row(
       "effort",
       r.operation === "compact"

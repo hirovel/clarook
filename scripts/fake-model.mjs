@@ -66,6 +66,12 @@ const server = createServer((req, res) => {
       sse(res, [...textChunks("## Goal\nInspect the directory and summarize the README.\n## Next Steps\nContinue answering the user."), finish("stop", promptTokens, 30)]);
       return;
     }
+    // 目标评估(/goal):只按对话判断,回一个"已达成"的结论。
+    if (String(lastUser).startsWith("Goal check from the harness")) {
+      const verdict = JSON.stringify({ met: true, impossible: false, reason: "the answer above quotes the README" });
+      sse(res, [...textChunks(verdict), finish("stop", promptTokens, Math.ceil(verdict.length / 4))]);
+      return;
+    }
     if (toolResults.length === 0) {
       sse(res, [...textChunks("先看一下目录。"), toolCall("call_1", "read", { path: "." }), finish("tool_calls", promptTokens, 20)]);
       return;

@@ -36,6 +36,7 @@ import { renderExtEvent } from "./ext-events.js";
 import { GuardedComponent, isExtensionComponent } from "./extension-component.js";
 import { extensionView } from "./extension-ui.js";
 import type { ExtensionComponent } from "./extension-ui-types.js";
+import { GOAL_SOURCE } from "./goal.js";
 import { compareInputs, requestSnapshot, unchangedTextPrefix } from "./input-comparison.js";
 import { fmtMs, fmtTok, imageSlots, modelOperationLabel } from "./inspector-format.js";
 import { keyLabel } from "./keybindings.js";
@@ -1189,6 +1190,12 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       break;
     case "custom/message": {
       if (!e.display) break;
+      // 目标的续跑消息是评估之后自动发的,理由已在上面的评估行里:只留一行说明去向,不画成用户输入。
+      if (e.source === GOAL_SOURCE) {
+        ctx.transcript = ctx.root;
+        ctx.note(c.muted("· automated goal message sent to the model · the next round starts"));
+        break;
+      }
       const renderer = ctx.deps.messageRenderers?.[e.customType];
       const fallback = () => [
         c.muted(plainDisplayText(e.customType)),
