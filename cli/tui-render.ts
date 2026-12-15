@@ -1399,7 +1399,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
         ctx.view.toolNodes.push(node);
         // 结论挂在根上,不属于哪一步:那一步折起之后,审查的结果仍然看得见。
         ctx.root.addChild(node);
-        if (e.payload.status === "objected")
+        if (e.payload.status === "objected" && !e.payload.held)
           ctx.view.reviewFeedback = reviewFeedback(String(e.payload.feedback));
         break;
       }

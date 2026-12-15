@@ -14,7 +14,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { imageMimeType } from "../../src/images.js";
 import { textResult } from "../../src/tool-result.js";
@@ -98,6 +98,12 @@ function readText(text: string) {
   return { ...textResult(text), structuredContent: text };
 }
 
+/** 内置 read 的执行函数;展开复制的工具对象仍带同一个函数,扩展同名替换的不在其中。 */
+const builtinReads = new WeakSet<object>();
+
+/** 是不是内置的 read(而不是扩展替换的同名工具)。 */
+export const isBuiltinRead = (tool: { execute: object }): boolean => builtinReads.has(tool.execute);
+
 export function createReadTool(
   opts: {
     truncate?: TruncationPolicy;
@@ -108,7 +114,7 @@ export function createReadTool(
 ) {
   const directory = resolve(opts.cwd ?? process.cwd());
   const truncate = opts.truncate ?? keepHead();
-  return defineTool({
+  const tool = defineTool({
     name: "read",
     outputSchema: Type.Union([
       Type.String({
@@ -262,6 +268,8 @@ export function createReadTool(
       );
     },
   });
+  builtinReads.add(tool.execute);
+  return tool;
 }
 
 /** 目录列举:目录在前并以 / 结尾,文件带字节数;空目录说明。 */
@@ -310,18 +318,29 @@ export function createFileViews(): FileViews {
       return "missing";
     }
   };
-  // 按真实路径记:经符号链接读、经目标路径写是同一个文件。还不存在的文件用给出的路径。
-  const key = (path: string) => {
-    try {
-      return realpathSync(path);
-    } catch {
-      return path;
-    }
-  };
+  // 按真实路径记:经符号链接读、经目标路径写是同一个文件;文件被删后,所在目录的链接仍解析成同一个键。
   return {
-    note: (path) => void seen.set(key(path), stamp(path)),
-    changed: (path) => seen.has(key(path)) && seen.get(key(path)) !== stamp(path),
+    note: (path) => void seen.set(realPath(path), stamp(path)),
+    changed: (path) => {
+      const key = realPath(path);
+      return seen.has(key) && seen.get(key) !== stamp(path);
+    },
   };
+}
+
+/** 真实路径:取最近一个存在的上级目录的真实路径,再接上不存在的剩余部分。文件历史、审查与写入检查共用。 */
+export function realPath(path: string): string {
+  const rest: string[] = [];
+  for (let head = resolve(path); ; ) {
+    try {
+      return join(realpathSync.native(head), ...rest);
+    } catch {
+      const parent = dirname(head);
+      if (parent === head) return resolve(path);
+      rest.unshift(basename(head));
+      head = parent;
+    }
+  }
 }
 
 export function createWriteTool(

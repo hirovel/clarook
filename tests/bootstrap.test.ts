@@ -682,6 +682,29 @@ describe("会话恢复", () => {
     expect(silent.log.events.at(-1)).toMatchObject({
       reason: "cost limit $1.00 cannot be checked: a request has no usage or no price",
     });
+    // 第一个请求失败(例如 key 填错)没有返回事实,不算“不回用量”:按零花费继续,修好后照常发送。
+    let attempts = 0;
+    const flaky: Provider = {
+      model: "m",
+      wire: ({ messages }, tools) => ({ model: "m", messages, tools }),
+      async complete() {
+        if (attempts++ === 0) throw new Error("provider 401: invalid key");
+        return { text: "ok", stopReason: "end", toolCalls: [] };
+      },
+    };
+    const failed = await run(
+      [],
+      { maxCost: 1 },
+      { price: { input: 10, output: 0 }, provider: flaky },
+    );
+    expect(String(failed.failure)).toContain("invalid key");
+    const retried = await run(
+      [],
+      { maxCost: 1 },
+      { price: { input: 10, output: 0 }, provider: flaky, log: failed.log },
+    );
+    expect(retried.failure).toBeUndefined();
+    expect(attempts).toBe(2);
     // 子会话花费也计入上限:父请求 $0.01,子会话 $0.03,这一步结束时合计 $0.04。
     const u = (inputTokens: number) => ({ inputTokens, outputTokens: 0 });
     const scene = {

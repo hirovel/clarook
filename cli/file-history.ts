@@ -4,15 +4,15 @@
 // 恢复本身也按同样方式先存被覆盖的内容,所以可以撤销。bash、用户、子代理和其他工具的改动不在范围内。
 // 路径按真实路径记:经符号链接、".." 或大小写不同的写法改同一个文件,落在同一条历史上。
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { type AgentEvent, now } from "../src/events.js";
 import { history } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { ContentRef, Recording } from "../src/recording.js";
 import { type DiffLine, diffLines } from "./tools/diff.js";
-import { type BeforeWrite, MAX_READ_BYTES } from "./tools/fs.js";
+import { type BeforeWrite, MAX_READ_BYTES, realPath } from "./tools/fs.js";
 import { DEFAULT_BYTES } from "./tools/truncate.js";
 
 export const FILES_SOURCE = "files";
@@ -62,21 +62,6 @@ export function fileHistoryEnabled(log: EventLog): boolean {
 const hash = (bytes: Buffer | null): string | null =>
   bytes ? createHash("sha256").update(bytes).digest("hex") : null;
 const label = (path: string) => `file before ${path}`;
-
-/** 真实路径:取最近一个存在的上级目录的真实路径,再接上不存在的剩余部分。 */
-export function realPath(path: string): string {
-  const rest: string[] = [];
-  for (let head = resolve(path); ; ) {
-    try {
-      return join(realpathSync.native(head), ...rest);
-    } catch {
-      const parent = dirname(head);
-      if (parent === head) return resolve(path);
-      rest.unshift(basename(head));
-      head = parent;
-    }
-  }
-}
 
 /** 目录比较用的键:真实路径;Windows 路径不分大小写,统一小写(与 projectTrustKey 一致,但目录不存在时不报错)。 */
 const directoryKey = (path: string): string => {

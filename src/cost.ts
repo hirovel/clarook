@@ -45,6 +45,10 @@ export type UsageTotals = {
   /** 已知且有价格部分的小计;缺失部分不估算。 */
   knownCost?: number;
   costStatus: "estimated" | "pending" | "missing usage" | "missing price" | "no usage";
+  /** 有请求正常返回却不带用量(失败或被打断的请求不算)。花费上限据此判断估算不出来。 */
+  unreported?: true;
+  /** 有用量却查不到价格;costStatus 只报优先的一种缺失,这里单独给出。 */
+  unpriced?: true;
 };
 
 /**
@@ -62,6 +66,9 @@ export class UsageAccumulator {
   private cost = 0;
   private priced = false;
   private missingUsage = false;
+  /** 正常返回却不带用量的请求;被打断(stopReason aborted)的不算,随后的回答把它移出。 */
+  private readonly unreported = new Set<number>();
+  private unreportedLegacy = false;
   private missingPrice = false;
   private index: number;
   private readonly requests = new Map<
@@ -215,6 +222,7 @@ export class UsageAccumulator {
       if (this.pending.has(e.request) && request.reason === "compaction")
         this.summaryHasUsage = true;
       this.settle(e.request);
+      if (!e.usage) this.unreported.add(e.request);
       // Decisions 的计价独立于同名聊天模型,按已返回的完整输入决定长上下文档。
       const price =
         request.reason === "classify" && e.usage
@@ -243,8 +251,10 @@ export class UsageAccumulator {
       if (e.request !== undefined) {
         const request = this.requests.get(e.request);
         if (request?.reason !== "ordinary") this.missingUsage = true;
+        if (e.stopReason === "aborted") this.unreported.delete(e.request);
         this.pending.delete(e.request);
       } else {
+        if (!e.usage) this.unreportedLegacy = true;
         let model = this.model;
         for (const index of this.pending) {
           model = this.requests.get(index)?.model ?? model;
@@ -283,6 +293,8 @@ export class UsageAccumulator {
     return {
       ...this.t,
       costStatus,
+      ...((this.unreported.size > 0 || this.unreportedLegacy) && { unreported: true }),
+      ...(this.missingPrice && { unpriced: true }),
       ...(this.priced && { knownCost: this.cost }),
       ...(costStatus === "estimated" && { cost: this.cost }),
     };

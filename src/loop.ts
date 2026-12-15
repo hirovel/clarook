@@ -267,9 +267,14 @@ export type TurnDeps = {
   drainQueue?: (boundary: "step" | "turn") => QueuedMessage[];
   /**
    * 自然结束前问一次(每个 turn 至多一次):返回文字就按 turn 边界留言注入并继续,空就结束。
-   * start 是本 turn 开始时的事件数;等待随本轮信号取消。
+   * start 是本 turn 开始时的事件数;等待随本轮信号取消。stopping() 问终止策略此刻会不会停,
+   * 宿主真要花钱时才调用;给出理由时这一轮不会再有一步,返回的文字也不注入。
    */
-  beforeIdle?: (start: number, signal?: AbortSignal) => Promise<string | undefined>;
+  beforeIdle?: (
+    start: number,
+    signal?: AbortSignal,
+    stopping?: () => string | undefined,
+  ) => Promise<string | undefined>;
   signal?: AbortSignal;
   onStream?: CompleteOptions["onStream"];
   /** 非空 SSE 行的实时观察回调;完整响应独立保存到会话附件。 */
@@ -810,6 +815,12 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
   let skipAutoCompaction = false;
   const start = log.events.length;
   let beforeIdle = deps.beforeIdle;
+  /** 这一步已问过的终止结论(undefined 是还没问);扩展的策略可能有状态,同一步不问第二次。 */
+  let stopping: string | null | undefined;
+  const stopReason = (): string | null => {
+    if (stopping === undefined) stopping = termination({ steps });
+    return stopping;
+  };
 
   if (deps.manualCompaction !== undefined) {
     if (!deps.compaction) throw new Error("Compaction is not configured");
@@ -1047,14 +1058,27 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       if (injected === 0 && beforeIdle) {
         const ask = beforeIdle;
         beforeIdle = undefined;
-        const text = await waitForHook(() => ask(start, signal), signal);
+        // 终止策略只在宿主要花钱时(或有文字要注入时)问,结果留给下面的继续判断。
+        const text = await waitForHook(
+          () => ask(start, signal, () => stopReason() ?? undefined),
+          signal,
+        );
         if (text === HOOK_CANCELLED || signal?.aborted) return "aborted";
-        if (text) injected = inject(log, "turn", [text]);
+        if (text && stopReason() === null) injected = inject(log, "turn", [text]);
+        // 会停:这一轮没有下一步,返回的文字不注入。
+        if (stopping != null) return "idle";
+        // 等待期间收到的留言与整理之后一样排空;之后送达的不再审查。
+        if (injected === 0) {
+          injected = (deps.drainTasks?.() ?? 0) + (steering("step") ? drain("step") : 0);
+          if (injected === 0 && steering("turn")) injected = drain("turn");
+          if (signal?.aborted) return "aborted";
+        }
       }
       if (injected === 0) return "idle"; // 无事可欠,turn 结束
     }
 
-    const reason = termination({ steps });
+    const reason = stopping !== undefined ? stopping : termination({ steps });
+    stopping = undefined;
     if (reason !== null) {
       log.append({ type: "decision", at: now(), slot: "termination", steps, reason });
       return { stopped: reason };

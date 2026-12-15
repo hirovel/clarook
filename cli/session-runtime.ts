@@ -95,6 +95,7 @@ import { createReview, REVIEW_STEPS } from "./review.js";
 import { type DirectoryIssue, prepareSessionDirectory } from "./session-directory.js";
 import { discoverTemplates } from "./templates.js";
 import { applyToolPrompts } from "./tool-prompts.js";
+import { createReadTool, isBuiltinRead } from "./tools/fs.js";
 import { createSkillTool, skillCatalog } from "./tools/skill.js";
 
 export async function prepareSessionRuntime(options: {
@@ -592,18 +593,22 @@ export async function prepareSessionRuntime(options: {
       );
     };
     // 估算不出来时返回 NaN,上限按“到了”处理,不当作零花费放行:
-    // 发过请求却没有一条带用量(供应商不回 usage),或有请求的模型查不到价格(例如虚拟模型路由到了没有价格的模型)。
+    // 有请求正常返回却不带用量、且没有一个请求报过用量(供应商不回 usage),
+    // 或有请求的模型查不到价格(例如虚拟模型路由到了没有价格的模型)。
+    // 失败或被打断的请求没有返回事实,不算“不回用量”,按已知小计(可能是零)继续。
     const sessionCost = () => {
       let total = 0;
       let blind = false;
+      let reported = false;
       let unpriced = false;
       for (const entry of sessions.logs()) {
         const totals = usageTotals(entry.events, priceOf);
         total += totals.cost ?? totals.knownCost ?? 0;
-        blind ||= totals.costStatus === "missing usage" && totals.knownCost === undefined;
-        unpriced ||= totals.costStatus === "missing price";
+        reported ||= totals.knownCost !== undefined;
+        blind ||= totals.unreported === true;
+        unpriced ||= totals.unpriced === true;
       }
-      return unpriced || (blind && total === 0) ? Number.NaN : total;
+      return unpriced || (blind && !reported) ? Number.NaN : total;
     };
     const compaction = await buildCompaction(args, choice.contextWindow, cwd);
     const memory = args.memory ? memoryFiles(cwd) : undefined;
@@ -1203,8 +1208,16 @@ export async function prepareSessionRuntime(options: {
         cwd,
         mode: args.review,
         model: args.reviewModel,
-        // 审查者用自己的一份工具:主会话的 read 与 write 共用“上次看到的样子”,审查者读文件不该刷新它。
-        tools: () => buildTools({ cwd }),
+        // 审查者的工具从主会话实际开着的工具里选:tools.disable 与扩展的替换照样生效。
+        // 内置 read 换成一份独立记录的:主会话的 read 与 write 共用“上次看到的样子”,审查者读文件不该刷新它。
+        tools: () =>
+          current().tools.flatMap((t) =>
+            t.name === "read"
+              ? [isBuiltinRead(t) ? { ...t, execute: createReadTool({ cwd }).execute } : t]
+              : t.name === "bash" || t.name === "powershell"
+                ? [t]
+                : [],
+          ),
         termination: () =>
           builtinTermination(
             REVIEW_STEPS,
@@ -1214,9 +1227,9 @@ export async function prepareSessionRuntime(options: {
           if (args.maxCost === undefined) return undefined;
           const selected = options.current?.()?.choice ?? choice;
           const locator = model ?? `${selected.providerName}/${selected.model}`;
-          // 虚拟模型按路由到的模型计价,等请求时再查;这里只查能直接查到的。
-          if (!(model === undefined && selected.virtual) && !priceOf(locator))
-            return `maxCost is set, but ${locator} has no price`;
+          // 虚拟模型(会话的或 reviewModel 指定的)按路由到的模型计价,等请求时再查;这里只查能直接查到的。
+          const virtual = model === undefined ? selected.virtual : registry.isVirtual(model);
+          if (!virtual && !priceOf(locator)) return `maxCost is set, but ${locator} has no price`;
           const spent = sessionCost();
           return spent < args.maxCost ? undefined : `cost limit ${fmtUsd(args.maxCost)} reached`;
         },

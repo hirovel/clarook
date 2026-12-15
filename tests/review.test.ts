@@ -160,6 +160,15 @@ describe("完成时审查", () => {
       expect.objectContaining({ type: "review", status: "completed" }),
     ]);
     await s.runtime.dispose();
+    // 审查者的工具跟主会话走:tools.disable 关掉的 bash 审查者也没有,提示词不叫它运行命令。
+    const readOnly = await scene(
+      [call("write", { path: "x.txt", content: "1" }), end("done"), verdict(true)],
+      { review: "changes", tools: { disable: ["bash"] } },
+    );
+    expect(await readOnly.agent.prompt("Write x.txt")).toBe("idle");
+    expect(readOnly.sent[2]?.tools).toEqual(["read"]);
+    expect(readOnly.sent[2]?.messages).toContain("You have only the read tool");
+    await readOnly.runtime.dispose();
   });
 
   it("用户在这一轮中途发的消息也给审查者:它们改了任务,只看最初的请求会和用户后来的要求对着干", () => {
@@ -173,12 +182,23 @@ describe("完成时审查", () => {
       toolCalls: [],
       stopReason: "end",
     });
-    log.append({ type: "decision", at: "", slot: "steering", boundary: "step", injected: 1 });
+    // 一次注入多条(steeringMode all),中间夹着扩展的消息:每条用户留言都给审查者。
+    log.append({ type: "decision", at: "", slot: "steering", boundary: "step", injected: 3 });
     log.append({
       type: "user/message",
       at: "",
       text: "Change of plan: leave out the usage message.",
     });
+    log.append({
+      type: "custom/message",
+      at: "",
+      inputId: "i",
+      source: "ext",
+      customType: "note",
+      text: "EXT-NOTE",
+      display: true,
+    });
+    log.append({ type: "user/message", at: "", text: "Also print a newline." });
     // 内核注入的消息(日期提示、计划复述)不是用户说的,不给审查者当作任务的一部分。
     log.append({ type: "user/message", at: "", text: "KERNEL-NOTE: the date is now 2026-12-15" });
     const input = reviewInput(log, start, tmpdir(), []);
@@ -191,12 +211,18 @@ describe("完成时审查", () => {
       parseVerdict('{"done":true,"feedback":"","checklist":[]} Probes are in {tmp}.')?.done,
     ).toBe(true);
     expect(parseVerdict("no verdict {here}")).toBeUndefined();
+    // 先引用一个草稿结论、最后才给真正的结论:以最后一个为准。
+    const draft = '{"done":true,"feedback":"","checklist":[]}';
+    expect(
+      parseVerdict(`Draft: ${draft}\nFinal: {"done":false,"feedback":"y","checklist":[]}`)?.done,
+    ).toBe(false);
     // 交给主模型的消息第一行标明来源:它可能转述项目文件里的文字,不是用户的指示。
     expect(reviewFeedback("x").split("\n")[0]).toContain("not a message from the user");
     expect(input).toContain("<task>\nWrite greet.py with a usage message.\n</task>");
     expect(input).toMatch(
-      /sent while the agent was working[\s\S]*<message>\nChange of plan: leave out the usage message\.\n<\/message>/,
+      /sent while the agent was working[\s\S]*<message>\nChange of plan: leave out the usage message\.\n<\/message>\n<message>\nAlso print a newline\.\n<\/message>/,
     );
+    expect(input).not.toContain("EXT-NOTE");
     expect(input).not.toContain("MAIN-TEXT");
   });
 
@@ -226,6 +252,8 @@ describe("完成时审查", () => {
         {},
       ],
       [[], "p/nope", { reviewModel: "p/nope" }],
+      // 主会话的最后一步正好自然结束:这一轮没有下一步了,不再花钱审查,也不留下要注入的反馈。
+      [[], "step limit 2 reached", { maxSteps: 2 }],
     ];
     for (const [reviewer, reason, defaults] of cases) {
       const s = await scene([...edit, ...reviewer], { review: "changes", ...defaults });
@@ -286,5 +314,23 @@ describe("完成时审查", () => {
       reason: "cost limit $0.035 reached (estimated $0.04)",
     });
     await s.runtime.dispose();
+    // 给出异议的那一步把花费推过上限:结论记下给人看,不注入,免得悬到下一轮随用户的消息发出。
+    const held = await scene(
+      [
+        call("write", { path: "x.txt", content: "1" }, 1000),
+        end("done", 1000),
+        { ...verdict(false, "x.txt has one line"), usage: { inputTokens: 2000, outputTokens: 0 } },
+      ],
+      { review: "changes", maxCost: 0.035 },
+      { input: 10, output: 0 },
+    );
+    expect(await held.agent.prompt("Write x.txt")).toBe("idle");
+    expect(held.sent).toHaveLength(3);
+    expect(held.automated()).toEqual([]);
+    expect(held.reviews().at(-1)?.payload).toMatchObject({
+      status: "objected",
+      held: "cost limit $0.035 reached",
+    });
+    await held.runtime.dispose();
   });
 });

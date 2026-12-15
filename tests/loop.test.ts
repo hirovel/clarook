@@ -2149,6 +2149,54 @@ describe("runTurn", () => {
       slots: { termination: maxSteps(2) },
     });
     expect(outcome).toEqual({ stopped: "step limit 2 reached" });
+
+    // 自然结束前的钩子(审查):等待期间收到的留言在它返回空之后照样交付,不留在队列里。
+    const queued: string[] = [];
+    const typed = newLog();
+    expect(
+      await runTurn({
+        log: typed,
+        provider: scripted([
+          { text: "done", toolCalls: [], stopReason: "end" },
+          { text: "handled", toolCalls: [], stopReason: "end" },
+        ]),
+        tools: [],
+        drainQueue: () => queued.splice(0),
+        beforeIdle: async () => {
+          queued.push("typed during the review");
+          return undefined;
+        },
+      }),
+    ).toBe("idle");
+    expect(typed.events).toContainEqual(
+      expect.objectContaining({ type: "user/message", text: "typed during the review" }),
+    );
+    expect(typed.events.filter((e) => e.type === "assistant/message")).toHaveLength(2);
+
+    // 最后一步自然结束:终止策略只问一次(扩展的策略可能有状态),理由交给钩子,钩子返回的文字不注入。
+    const asked: number[] = [];
+    const seen: (string | undefined)[] = [];
+    const last = newLog();
+    expect(
+      await runTurn({
+        log: last,
+        provider: scripted([{ text: "done", toolCalls: [], stopReason: "end" }]),
+        tools: [],
+        slots: {
+          termination: ({ steps }) => {
+            asked.push(steps);
+            return steps >= 1 ? "step limit 1 reached" : null;
+          },
+        },
+        beforeIdle: async (_start, _signal, stopping) => {
+          seen.push(stopping?.());
+          return "FEEDBACK";
+        },
+      }),
+    ).toBe("idle");
+    expect(asked).toEqual([1]);
+    expect(seen).toEqual(["step limit 1 reached"]);
+    expect(last.events.some((e) => e.type === "user/message" && e.text === "FEEDBACK")).toBe(false);
   });
 
   it("length:一个都不执行,逐个补错误应答后让模型重发", async () => {

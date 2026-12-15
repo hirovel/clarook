@@ -281,6 +281,15 @@ describe("文件工具", () => {
     expect(await run("write", { path: "notes.md", content: "model 2\n" })).toContain("wrote 8");
     writeFileSync(join(root, "unread.md"), "x");
     expect(await run("write", { path: "unread.md", content: "y" })).toContain("wrote 1 bytes");
+    // 经符号链接目录读过、随后被用户删掉的文件:键仍是同一个真实路径,写入照样被拦。
+    mkdirSync(join(root, "real"));
+    symlinkSync(join(root, "real"), join(root, "link"), "junction");
+    writeFileSync(join(root, "real", "x.txt"), "keep\n");
+    await run("read", { path: "link/x.txt" });
+    rmSync(join(root, "real", "x.txt"));
+    await expect(run("write", { path: "link/x.txt", content: "model\n" })).rejects.toThrow(
+      "changed on disk",
+    );
     // edit 靠 oldText 与当前内容匹配,不另设这道检查:别处改过但片段仍唯一时照改。
     writeFileSync(file, "model 2\nappended by the user\n");
     expect(

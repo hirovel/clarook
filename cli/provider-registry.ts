@@ -471,6 +471,11 @@ export class ProviderRegistry {
     return choice;
   }
 
+  /** 定位符是不是扩展登记的虚拟模型;虚拟模型要路由之后才知道价格。 */
+  isVirtual(locator: string): boolean {
+    return this.virtualDefinition(locator) !== undefined;
+  }
+
   chooseOrNone(name?: string, retained?: ModelChoice): ModelChoice {
     try {
       return this.choose(name, retained);
