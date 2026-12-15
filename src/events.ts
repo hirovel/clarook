@@ -455,6 +455,12 @@ export function now(): string {
   return new Date().toISOString();
 }
 
+/** 这个下标是不是一次旁问请求;重试与失败事件据它的 request 字段判断归属。 */
+export function isSideRequest(events: readonly AgentEvent[], index: number | undefined): boolean {
+  const request = index === undefined ? undefined : events[index];
+  return request?.type === "request" && request.reason === "side";
+}
+
 /** 只有普通任务请求能校准任务上下文、工具目录和最近对话锚。 */
 export function isConversationRequest(request: {
   reason: Extract<AgentEvent, { type: "request" }>["reason"];

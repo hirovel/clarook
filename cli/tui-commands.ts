@@ -718,7 +718,11 @@ async function inspectSection(ctx: TuiContext, section: InspectSection, arg = ""
         k += 1;
         const reply = log.events
           .slice(i + 1)
-          .find((x) => x.type === "assistant/message" || x.type === "request/error");
+          .find(
+            (x) =>
+              x.type === "assistant/message" ||
+              (x.type === "request/error" && (x.request ?? i) === i),
+          );
         const what =
           reply?.type === "assistant/message"
             ? `${reply.stopReason} · ${firstLine(reply.text || reply.toolCalls.map((t) => `» ${t.name}`).join(" "), 40)}`

@@ -13,7 +13,7 @@ import { resolve } from "node:path";
 import { Agent, type AgentOptions, type DeliverAs, type QueueMode } from "../src/agent.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
 import { type Price, UsageAccumulator } from "../src/cost.js";
-import { now } from "../src/events.js";
+import { isSideRequest, now } from "../src/events.js";
 import { imageBytes } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
 import { type CompactionConfig, compactionThreshold, type TurnDeps } from "../src/loop.js";
@@ -85,6 +85,7 @@ import { c, editorTheme, followTerminal, G, Retoned, selectedText } from "./them
 import type { ToolRenderers } from "./tool-renderers.js";
 import type { MemoryFiles } from "./tools/memory.js";
 import { Block } from "./tui-block.js";
+import { cancelSideQuestions } from "./tui-btw.js";
 import { applyTools, command, openLogin, openPalette, submit } from "./tui-commands.js";
 import {
   currentDispatch,
@@ -899,8 +900,9 @@ export function createTuiApp(
     stop() {
       stopped = true;
       if (onSuspendSignal) process.removeListener("SIGTSTP", onSuspendSignal);
-      // 停止的界面不再为这个会话发保活请求。
+      // 停止的界面不再为这个会话发保活请求,也不再等它的旁问。
       agent.stopCacheWarming();
+      cancelSideQuestions(ctx);
       externalEdit?.abort();
       work.cancelPreparation();
       if (ctx.view.streamTimer) clearTimeout(ctx.view.streamTimer);
@@ -1045,9 +1047,13 @@ export function createTuiApp(
     unsubscribeLog = followHistory(log, 0, (e, index) => {
       if (e.type === "session/directory") directory = e.cwd;
       // 旁问的重试与失败不改主回合的状态。
-      const about =
-        e.type === "retry" || e.type === "request/error" ? log.events[e.request ?? -1] : undefined;
-      if (!(about?.type === "request" && about.reason === "side")) status.observe(e);
+      if (
+        !(
+          (e.type === "retry" || e.type === "request/error") &&
+          isSideRequest(log.events, e.request)
+        )
+      )
+        status.observe(e);
       render(ctx, e, index, directory);
     });
     if (log.events.length > 0) {

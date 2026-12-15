@@ -1402,16 +1402,41 @@ export function settingSource(def: SettingDef, effective: unknown, layers: Setti
   const fromConfig = getSetting(layers.defaults, def.key);
   if (fromConfig !== undefined && same(fromConfig, effective)) return "config";
   if (same(def.builtin, effective)) return "built-in";
-  // 映射类设置在层间按项合并:整表与哪一层都不等时逐项核对预设与配置,有一项两边都不沾仍算命令行。
+  // 映射类设置在层间按项合并:整表与哪一层都不等时逐项找定它的最高一层;
+  // extensionOptions 对同一扩展再按字段合并,整项对不上时逐字段找。有一项哪层都不沾仍算命令行。
   if (def.type === "map" && effective && typeof effective === "object") {
-    const has = (layer: unknown, key: string, value: unknown) =>
-      layer !== undefined && same((layer as Record<string, unknown>)[key], value);
-    const preset = `preset ${layers.presetName ?? ""}`.trim();
-    const used = Object.entries(effective).map(([key, value]) =>
-      has(fromPreset, key, value) ? preset : has(fromConfig, key, value) ? "config" : "flag",
-    );
-    if (used.length && !used.includes("flag"))
-      return [preset, "config"].filter((label) => used.includes(label)).join(" + ");
+    const sources = [
+      [`preset ${layers.presetName ?? ""}`.trim(), fromPreset],
+      ["project settings", fromProject],
+      ["config", fromConfig],
+    ] as const;
+    const at = (layer: unknown, path: string[]) =>
+      path.reduce<unknown>(
+        (value, key) =>
+          value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined,
+        layer,
+      );
+    const used = new Set<string>();
+    const attribute = (path: string[], value: unknown): boolean => {
+      const owner = sources.find(([, layer]) => {
+        const item = at(layer, path);
+        return item !== undefined && same(item, value);
+      });
+      if (owner) used.add(owner[0]);
+      else if (
+        path.length === 1 &&
+        def.key === "extensionOptions" &&
+        value &&
+        typeof value === "object"
+      )
+        return Object.entries(value).every(([field, v]) => attribute([...path, field], v));
+      return owner !== undefined;
+    };
+    if (Object.entries(effective).every(([key, value]) => attribute([key], value)) && used.size)
+      return sources
+        .map(([label]) => label)
+        .filter((label) => used.has(label))
+        .join(" + ");
   }
   return "flag";
 }

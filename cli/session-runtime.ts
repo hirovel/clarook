@@ -1331,14 +1331,21 @@ export async function prepareSessionRuntime(options: {
           return options.current?.()?.model ?? prepareChoice(choice, compaction);
         },
         resolveModel: (request: import("../src/model.js").ModelResolveRequest) => {
+          // 这些拒绝都发生在用户消息入日志之后:日志只追加,它留在对话里,随下一条一起发出。报错照实说。
+          const refuse = (message: string) =>
+            new Error(
+              request.reason === "user"
+                ? `${message} Your message stays in the conversation and is sent together with your next one.`
+                : message,
+            );
           // 选中的件不在就不发请求:审批之类的件不能悄悄换成内置实现。
           const missing = parts.missing();
-          if (missing.length) throw missingPartError(missing);
+          if (missing.length) throw refuse(missingPartError(missing).message);
           const selected = options.current?.()?.choice ?? choice;
-          if (selected.unavailable) throw new Error(selected.unavailable);
+          if (selected.unavailable) throw refuse(selected.unavailable);
           const locator = `${selected.providerName}/${selected.model}`;
           const unpriced = (model: string) =>
-            new Error(
+            refuse(
               `maxCost is set, but ${model} has no price, so spending cannot be estimated. Set a price for the model or unset maxCost.`,
             );
           if (args.maxCost !== undefined) {
@@ -1346,12 +1353,12 @@ export async function prepareSessionRuntime(options: {
             if (!selected.virtual && !priceOf(locator)) throw unpriced(locator);
             const spent = sessionCost();
             if (Number.isNaN(spent))
-              throw new Error(
+              throw refuse(
                 "maxCost is set, but spending cannot be estimated: a request in this session reported no usage, or its model has no price. Unset maxCost to continue.",
               );
             if (spent >= args.maxCost)
-              throw new Error(
-                `This session's estimated cost ${fmtUsd(spent)} has reached maxCost ${fmtUsd(args.maxCost)}, so nothing was sent; raise maxCost with --max-cost, or save a higher one in /settings and restart, to continue.`,
+              throw refuse(
+                `This session's estimated cost ${fmtUsd(spent)} has reached maxCost ${fmtUsd(args.maxCost)}, so nothing was sent. Raise maxCost with --max-cost, or save a higher one in /settings and restart, to continue.`,
               );
           }
           const resolved = registry.resolveModel(locator, request, log, () => {

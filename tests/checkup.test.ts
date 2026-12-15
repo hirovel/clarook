@@ -16,7 +16,7 @@ type Usage = {
 const request = (
   messages: number,
   est: number,
-  reason: "turn" | "compaction" = "turn",
+  reason: "turn" | "compaction" | "side" = "turn",
 ): AgentEvent => ({
   type: "request",
   at,
@@ -156,6 +156,16 @@ describe("会话对照", () => {
     });
     expect(analyze(forked).rows[1]?.comparable).toBe(false);
     expect(byId(forked).C?.status).toBe("skip");
+    // 旁问夹在两次正常请求之间:不打断前后两次的对比。
+    const withSide = clean();
+    withSide.splice(5, 0, request(3, 4030, "side"), {
+      type: "request/usage",
+      at,
+      request: 5,
+      model: "m",
+      usage: { inputTokens: 500, outputTokens: 5 },
+    });
+    expect(byId(withSide).C?.detail).toContain("3 comparable");
     const corruptCache = clean();
     (corruptCache[12] as { usage: Usage }).usage.cacheReadTokens = 5000;
     expect(byId(corruptCache).D?.status).toBe("fail");

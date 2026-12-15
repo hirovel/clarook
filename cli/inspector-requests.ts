@@ -150,12 +150,15 @@ export function collectRequests(events: readonly AgentEvent[]): RequestRecord[] 
         break;
       }
       case "retry":
-        current?.retries.push(e);
+        (e.request === undefined ? current : requests.get(e.request))?.retries.push(e);
         break;
-      case "request/error":
-        if (current && !current.response) current.error = e;
-        finishSummary("operation failed");
+      case "request/error": {
+        // 旧日志不带下标,按当前请求归属;旁问的失败只标在旁问那一行。
+        const owner = e.request === undefined ? current : requests.get(e.request);
+        if (owner && !owner.response) owner.error = e;
+        if (owner?.request.reason !== "side") finishSummary("operation failed");
         break;
+      }
       case "assistant/message": {
         const owner = e.request === undefined ? current : requests.get(e.request);
         if (

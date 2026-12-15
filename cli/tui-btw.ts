@@ -16,6 +16,7 @@ export const SIDE_PROMPT =
   "Side question from the user, to be answered from the conversation so far. Do not call tools; if answering needs something not in the conversation, say what is missing.\n\n";
 const TOOL_ONLY =
   "The model tried to call a tool instead of answering. Ask this in the conversation.";
+const CANCELLED = "Cancelled: the session was closed before the answer arrived.";
 
 type Exchange = {
   question: string;
@@ -26,7 +27,12 @@ type Exchange = {
 };
 
 /** 每个会话日志同一时间至多一个进行中的旁问;结束后以日志里的 ext/event 为准。 */
-const running = new WeakMap<EventLog, Exchange>();
+const running = new WeakMap<EventLog, { ex: Exchange; abort: AbortController }>();
+
+/** 界面停止(换会话、重载、退出)时取消它的旁问;关浮层不调这里。 */
+export function cancelSideQuestions(ctx: TuiContext): void {
+  for (const log of ctx.logs()) running.get(log)?.abort.abort();
+}
 
 function recorded(log: EventLog): Exchange | undefined {
   for (let index = log.events.length - 1; index >= 0; index--) {
@@ -97,7 +103,7 @@ function open(ctx: TuiContext, log: EventLog, ex: Exchange): void {
 
 export function btwCommand(ctx: TuiContext, question: string): void {
   const log = ctx.log;
-  const current = running.get(log);
+  const current = running.get(log)?.ex;
   if (!question) {
     const last = current ?? recorded(log);
     if (last) open(ctx, log, last);
@@ -113,21 +119,25 @@ export function btwCommand(ctx: TuiContext, question: string): void {
     question,
     model: `${ctx.model.info.providerName}/${ctx.model.info.model}`,
   };
-  running.set(log, ex);
+  const abort = new AbortController();
+  const entry = { ex, abort };
+  running.set(log, entry);
   const from = log.events.length;
   open(ctx, log, ex);
   ctx.agent
-    .ask(SIDE_PROMPT + question)
+    .ask(SIDE_PROMPT + question, abort.signal)
     .then(
       ({ request, turn }) => {
         ex.request = request;
         const sent = log.events[request];
         if (sent?.type === "request")
           ex.model = sent.provider ? `${sent.provider}/${sent.model}` : sent.model;
-        ex.answer = turn.text.trim() || (turn.toolCalls.length ? TOOL_ONLY : "(empty answer)");
+        // 适配器收到取消时可能带着半截回答正常返回;半截不当答案。
+        if (turn.stopReason === "aborted") ex.error = CANCELLED;
+        else ex.answer = turn.text.trim() || (turn.toolCalls.length ? TOOL_ONLY : "(empty answer)");
       },
       (error: unknown) => {
-        ex.error = errorMessage(error);
+        ex.error = abort.signal.aborted ? CANCELLED : errorMessage(error);
         const index = log.events.findIndex(
           (e, i) => i >= from && e.type === "request" && e.reason === "side",
         );
@@ -135,7 +145,7 @@ export function btwCommand(ctx: TuiContext, question: string): void {
       },
     )
     .finally(() => {
-      running.delete(log);
+      if (running.get(log) === entry) running.delete(log);
       // 没有发出请求的拒绝(花费上限之类)只在浮层里说,不进日志。
       if (ex.request !== undefined)
         try {

@@ -89,7 +89,8 @@ export function stepSummary(ctx: TuiContext, step: StepView): string {
           cacheRead = (cacheRead ?? 0) + e.usage.cacheReadTokens;
       }
       if (e.text && !reply) reply = firstLine(e.text, 50);
-    } else if (e.type === "request/error") failed = e.kind ?? "error";
+    } else if (e.type === "request/error" && (e.request ?? step.requestIndex) === step.requestIndex)
+      failed = e.kind ?? "error";
     else if (e.type === "session/interrupt") returned = true;
     else if (e.type === "compaction") compacted = true;
   }

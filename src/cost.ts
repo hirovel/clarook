@@ -75,6 +75,8 @@ export class UsageAccumulator {
   >();
   private readonly pending = new Set<number>();
   private readonly operations = new Set<number>();
+  /** 旁问与进行中的请求并行:它的开始与失败不结束别人的等待。 */
+  private readonly sides = new Set<number>();
   private settled = 0;
   private stopped = false;
   private summaryHasUsage = false;
@@ -150,6 +152,18 @@ export class UsageAccumulator {
         this.finishSummary();
         this.pending.clear();
         this.stopped = false;
+      }
+      if (e.reason === "side") {
+        const price = this.priceFor?.(model);
+        this.requests.set(index, {
+          model,
+          reason: "ordinary",
+          settled: false,
+          price: price && { ...price },
+        });
+        this.pending.add(index);
+        this.sides.add(index);
+        return;
       }
       if (e.reason === "compaction") {
         this.summaryModel = !this.summaryActive
@@ -238,6 +252,11 @@ export class UsageAccumulator {
         }
         this.accumulate(e.usage, this.priceFor?.(model), true);
       }
+      return;
+    }
+    if (e.type === "request/error" && e.request !== undefined && this.sides.has(e.request)) {
+      // 失败的旁问不再等待;没有用量照常记为缺用量。
+      this.pending.delete(e.request);
       return;
     }
     if (e.type === "request/error" || e.type === "session/interrupt" || e.type === "session/exit") {

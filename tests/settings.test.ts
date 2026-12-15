@@ -580,5 +580,17 @@ describe("开关登记表", () => {
     expect(
       settingSource(parts, { approve: "a.mjs", steering: "builtin", execution: "x" }, partLayers),
     ).toBe("flag");
+    // extensionOptions 也从项目层合并,同一扩展的字段可以分属两层。
+    const options = settingDef("extensionOptions") as NonNullable<ReturnType<typeof settingDef>>;
+    expect(
+      settingSource(
+        options,
+        { "/e1.mjs": { a: "1", b: "2" }, "/e2.mjs": { c: "3" } },
+        {
+          project: { extensionOptions: { "/e1.mjs": { a: "1" } } },
+          defaults: { extensionOptions: { "/e1.mjs": { b: "2" }, "/e2.mjs": { c: "3" } } },
+        },
+      ),
+    ).toBe("project settings + config");
   });
 });

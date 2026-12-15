@@ -129,9 +129,11 @@ export function analyze(events: readonly AgentEvent[], recording?: ResponseCover
   const compactions = collectCompactions(events);
   const rows: CheckupRow[] = [];
   let lastSent: Message[] | undefined;
+  // 旁问与正常请求并行、不改对话:漂移对比跳过它,拿它之前最近的一次非旁问请求比。
+  let last: number | undefined;
   for (const rec of records) {
-    const previous = records[rec.n - 2];
-    const previousRow = rows.at(-1);
+    const previous = last === undefined ? undefined : records[last];
+    const previousRow = last === undefined ? undefined : rows[last];
     const messages = requestMessages(events, rec.index);
     const keep = unchangedTextPrefix(lastSent, messages);
     // 新图片的供应商视觉用量无法由本地文字估算推得;下一轮已有实测基准,仍可比较。
@@ -184,6 +186,7 @@ export function analyze(events: readonly AgentEvent[], recording?: ResponseCover
     });
     // 与界面同一条规则:摘要请求不更新"上一次发出的消息"。
     if (isConversationRequest(rec.request)) lastSent = messages;
+    if (rec.request.reason !== "side") last = rec.n - 1;
   }
 
   const checks: Check[] = [];

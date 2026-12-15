@@ -645,11 +645,15 @@ describe("会话恢复", () => {
       (await run([], { maxCost: 5 }, { provider: under, price: { input: 10, output: 0 } })).warming,
     ).toBeUndefined();
     // 已到上限的会话(例如恢复后)不开新一轮:请求之前拒绝,说清估算、上限和怎么继续。
+    // 被拒的用户消息已在日志里、会随下一条发出,报错照实说;旁问不进对话,不这么说。
     const atCap = await run([], { maxCost: 0.035 }, { ...priced, log: capped.log, side: true });
     for (const refused of [atCap.failure, atCap.side])
       expect(String(refused)).toContain(
-        "This session's estimated cost $0.04 has reached maxCost $0.035, so nothing was sent; raise maxCost",
+        "This session's estimated cost $0.04 has reached maxCost $0.035, so nothing was sent. Raise maxCost",
       );
+    const kept = "Your message stays in the conversation and is sent together with your next one.";
+    expect(String(atCap.failure)).toContain(kept);
+    expect(String(atCap.side)).not.toContain(kept);
     expect(capped.log.events.filter((e) => e.type === "request")).toHaveLength(4);
     // 调高上限就能继续。第 5 个请求没报用量:不停下,按已知小计继续算,第 7 个请求后到 $0.06。
     const raised = await run([], { maxCost: 0.055 }, { ...priced, log: capped.log });

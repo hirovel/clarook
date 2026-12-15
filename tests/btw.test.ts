@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
+import { collectRequests } from "../cli/inspector-requests.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { SIDE_PROMPT } from "../cli/tui-btw.js";
 import { visibleWidth } from "../cli/ui/index.js";
@@ -12,6 +13,7 @@ import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { composeContext } from "../src/messages.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
+import { ProviderError } from "../src/providers/errors.js";
 import { toolDefinitionsForRequest } from "../src/tool-definitions.js";
 import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
@@ -32,12 +34,17 @@ const echo = defineTool({
   },
 });
 
-/** 按顺序回答;每次调用记下发出的 {messages, tools}。 */
-function boot(replies: (AssistantTurn | Promise<AssistantTurn>)[], log = new EventLog()) {
+type Reply =
+  | AssistantTurn
+  | Promise<AssistantTurn>
+  | ((signal?: AbortSignal) => Promise<AssistantTurn>);
+
+/** 按顺序回答;函数形式拿到请求的取消信号。每次调用记下发出的 {messages, tools}。 */
+function boot(replies: Reply[], log = new EventLog()) {
   const sent: { messages: string; tools: string; last: string }[] = [];
   const provider: Provider = {
     model: "m",
-    async complete(input, tools) {
+    async complete(input, tools, opts) {
       sent.push({
         messages: JSON.stringify(input.messages),
         tools: JSON.stringify(tools),
@@ -45,7 +52,7 @@ function boot(replies: (AssistantTurn | Promise<AssistantTurn>)[], log = new Eve
       });
       const next = replies.shift();
       if (!next) throw new Error("no scripted reply");
-      return next;
+      return typeof next === "function" ? next(opts?.signal) : next;
     },
   };
   const term = new VirtualTerminal(80, 24);
@@ -169,7 +176,7 @@ describe("/btw 旁问", () => {
     }
   });
 
-  it("运行中可问且不打断主回合;只回工具调用时显示替代句,工具不执行", async () => {
+  it("运行中可问且不打断主回合;只回工具调用时显示替代句,工具不执行;失败只算旁问的;界面停止时取消", async () => {
     let finish = (_: AssistantTurn) => {};
     const pending = new Promise<AssistantTurn>((resolve) => {
       finish = resolve;
@@ -179,13 +186,33 @@ describe("/btw 旁问", () => {
       toolCalls: [{ id: "c1", name: "echo", args: { text: "x" } }],
       stopReason: "tool",
     };
-    const { app, log, overlay } = boot([pending, call]);
+    let sideSignal: AbortSignal | undefined;
+    const { app, log, overlay } = boot([
+      pending,
+      call,
+      async () => {
+        throw new ProviderError("400 bad request", { status: 400, retryable: false });
+      },
+      (signal) => {
+        sideSignal = signal;
+        return new Promise((_, reject) =>
+          signal?.addEventListener("abort", () => reject(signal.reason)),
+        );
+      },
+    ]);
     ran = 0;
     const turn = app.submit("long task");
     await until(() => log.events.some((e) => e.type === "request"));
     await app.command("/btw how far along?");
     await until(() => overlay().join("\n").includes("tried to call a tool"));
     expect(ran).toBe(0);
+    // 主请求还在等时旁问失败:失败只记在旁问那一行,主请求的花费仍在等待。
+    await app.command("/btw and now?");
+    await until(() => overlay().join("\n").includes("400 bad request"));
+    const [main, , failed] = collectRequests(log.events);
+    expect(main?.error).toBeUndefined();
+    expect(failed?.error?.status).toBe(400);
+    expect(usageTotals(log.events).costStatus).toBe("pending");
     finish(reply("done"));
     await turn;
     const kinds = (events: readonly AgentEvent[]) =>
@@ -194,5 +221,18 @@ describe("/btw 旁问", () => {
       );
     expect(kinds(log.events)).toEqual(["long task", "done"]);
     expect(log.events.some((e) => e.type === "tool/result")).toBe(false);
+    // 关浮层不取消;界面停止(换会话、退出)取消进行中的旁问,浮层记录写明已取消。
+    await app.command("/btw still there?");
+    await until(() => sideSignal !== undefined);
+    app.dialogInput("\x1b");
+    expect(sideSignal?.aborted).toBe(false);
+    app.stop();
+    await until(() => {
+      const last = log.events.at(-1);
+      return last?.type === "ext/event" && last.source === "btw";
+    });
+    expect(sideSignal?.aborted).toBe(true);
+    const last = log.events.at(-1);
+    expect(last?.type === "ext/event" && last.payload.error).toMatch(/^Cancelled/);
   });
 });

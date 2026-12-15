@@ -116,12 +116,21 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   let sessions = new TaskSessions(log);
   // 事件流输出(--events):每条事件一行 JSON,与会话文件逐字节相同;给外部程序订阅内核的全部状态变化。
   if (!rpc && args.events) log.subscribe((e) => process.stdout.write(`${JSON.stringify(e)}\n`));
+  // 一次性纯文本输出:流式回复写到 stdout,末尾不一定有换行。stderr 行之前先补上,免得接在回复后面。
+  let lineOpen = false;
+  const endLine = () => {
+    if (lineOpen) process.stdout.write("\n");
+    lineOpen = false;
+  };
   const reportSkillError = (e: AgentEvent) => {
     if (e.type === "ext/event" && e.source === "skills" && e.kind === "load-error")
       console.error(String(e.payload.message));
     // 审查结论在一次性纯文本输出里占 stderr 一行;JSON 与事件流本身就带这条 ext/event。
     const review = !rpc && !args.json && !args.events ? reviewLine(e) : undefined;
-    if (review) console.error(review);
+    if (review) {
+      endLine();
+      console.error(review);
+    }
   };
   // 初稿发现发生在订阅之前;只补显示本次新建的诊断,不重印恢复历史。
   if (!session.resumed) for (const event of log.events) reportSkillError(event);
@@ -429,8 +438,10 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           : !args.json &&
             !args.events && {
               onStream: (update) => {
-                if (!fatalDetail && update.type === "text/delta")
+                if (!fatalDetail && update.type === "text/delta" && update.delta) {
                   process.stdout.write(update.delta);
+                  lineOpen = !update.delta.endsWith("\n");
+                }
               },
             }),
       });
@@ -773,7 +784,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     } else if (args.events) {
       console.error(`[session: ${sessionFile}]`);
     } else {
-      if (!text.endsWith("\n")) process.stdout.write("\n");
+      endLine();
       if (typeof outcome === "object") console.error(`[loop stopped: ${outcome.stopped}]`);
       console.error(`[session: ${sessionFile}]`);
     }

@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { type AgentEvent, isConversationRequest } from "./events.js";
+import { type AgentEvent, isConversationRequest, isSideRequest } from "./events.js";
 import type { Composition, Message } from "./messages.js";
 import type { ToolDef } from "./provider.js";
 import { matchingToolDefinitions } from "./tool-definitions.js";
@@ -161,6 +161,7 @@ export function toolReplay(
         );
       }
     } else if (event.type === "request/error") {
+      if (isSideRequest(events, event.request)) continue;
       dirty = false;
       producerKnown = false;
     } else if (event.type === "assistant/message") {

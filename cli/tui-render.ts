@@ -3,7 +3,7 @@
 // 这里还有子 agent 视图、流式回复与思考的增量绘制、折叠/展开两个显示开关。
 
 import { costOf, fmtCost } from "../src/cost.js";
-import { type AgentEvent, isConversationRequest } from "../src/events.js";
+import { type AgentEvent, isConversationRequest, isSideRequest } from "../src/events.js";
 import { history } from "../src/history.js";
 import { type ImageInput, imageSummary } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
@@ -1056,12 +1056,6 @@ function once<T>(compute: () => T): () => T {
   };
 }
 
-/** 这个下标是不是一次旁问请求。 */
-function sideRequest(ctx: TuiContext, index: number | undefined): boolean {
-  const request = index === undefined ? undefined : ctx.log.events[index];
-  return request?.type === "request" && request.reason === "side";
-}
-
 function renderRequestError(
   ctx: TuiContext,
   e: Extract<AgentEvent, { type: "request/error" }>,
@@ -1283,7 +1277,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       break;
     case "retry":
       // 旁问的重试与失败只在它的浮层与检视器那一行里,不画进主回合。
-      if (sideRequest(ctx, e.request)) break;
+      if (isSideRequest(ctx.log.events, e.request)) break;
       ctx.transcript.addChild(
         new Block(
           c.subtle(
@@ -1321,7 +1315,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
         ctx.note(c.notice(`· ${plainDisplayText(compactionDecisionText(e))}`));
       break;
     case "request/error":
-      if (sideRequest(ctx, e.request)) break;
+      if (isSideRequest(ctx.log.events, e.request)) break;
       renderRequestError(ctx, e);
       break;
     case "compaction":
