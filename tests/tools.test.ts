@@ -272,7 +272,7 @@ describe("文件工具", () => {
     // 用户在编辑器里改了这个文件;模型拿着旧内容整份覆盖会丢掉用户的改动。
     writeFileSync(file, "v1\nthe user's own line\n");
     await expect(run("write", { path: "notes.md", content: "model\n" })).rejects.toThrow(
-      "notes.md changed on disk after you last read it, so it was not overwritten",
+      "notes.md changed on disk after you last read or wrote it, so it was not overwritten",
     );
     expect(readFileSync(file, "utf8")).toBe("v1\nthe user's own line\n");
     // 重读之后可以写;模型自己刚写过的文件接着写不受影响;没读过的文件照旧直接写。

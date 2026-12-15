@@ -346,7 +346,7 @@ export function createWriteTool(
       const path = resolve(directory, args.path);
       if (opts.views?.changed(path))
         throw new Error(
-          `${args.path} changed on disk after you last read it, so it was not overwritten: the change may be the user's. Read the file again, then write.`,
+          `${args.path} changed on disk after you last read or wrote it, so it was not overwritten: the change may be the user's. Read the file again, then write.`,
         );
       const after = Buffer.from(args.content, "utf8");
       const commit = await opts.beforeWrite?.({
