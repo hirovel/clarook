@@ -66,7 +66,7 @@ export function builtinTermination(
       const spent = cost.estimate();
       // 估算不出来(没有一个请求带用量)时也停:上限查不了就不能当作没到。
       if (Number.isNaN(spent))
-        return `cost limit ${fmtUsd(cost.limit)} cannot be checked: no request reported usage`;
+        return `cost limit ${fmtUsd(cost.limit)} cannot be checked: a request has no usage or no price`;
       return spent >= cost.limit
         ? `cost limit ${fmtUsd(cost.limit)} reached (estimated ${fmtUsd(spent)})`
         : null;

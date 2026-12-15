@@ -591,16 +591,19 @@ export async function prepareSessionRuntime(options: {
         (current ? selected.price : undefined)
       );
     };
-    // 发过请求却没有一条带用量(供应商不回 usage)时估算不出来,返回 NaN:上限按“到了”处理,不当作零花费放行。
+    // 估算不出来时返回 NaN,上限按“到了”处理,不当作零花费放行:
+    // 发过请求却没有一条带用量(供应商不回 usage),或有请求的模型查不到价格(例如虚拟模型路由到了没有价格的模型)。
     const sessionCost = () => {
       let total = 0;
       let blind = false;
+      let unpriced = false;
       for (const entry of sessions.logs()) {
         const totals = usageTotals(entry.events, priceOf);
         total += totals.cost ?? totals.knownCost ?? 0;
         blind ||= totals.costStatus === "missing usage" && totals.knownCost === undefined;
+        unpriced ||= totals.costStatus === "missing price";
       }
-      return blind && total === 0 ? Number.NaN : total;
+      return unpriced || (blind && total === 0) ? Number.NaN : total;
     };
     const compaction = await buildCompaction(args, choice.contextWindow, cwd);
     const memory = args.memory ? memoryFiles(cwd) : undefined;
@@ -1200,7 +1203,8 @@ export async function prepareSessionRuntime(options: {
         cwd,
         mode: args.review,
         model: args.reviewModel,
-        tools: () => root.tools,
+        // 审查者用自己的一份工具:主会话的 read 与 write 共用“上次看到的样子”,审查者读文件不该刷新它。
+        tools: () => buildTools({ cwd }),
         termination: () =>
           builtinTermination(
             REVIEW_STEPS,
@@ -1210,7 +1214,9 @@ export async function prepareSessionRuntime(options: {
           if (args.maxCost === undefined) return undefined;
           const selected = options.current?.()?.choice ?? choice;
           const locator = model ?? `${selected.providerName}/${selected.model}`;
-          if (!priceOf(locator)) return `maxCost is set, but ${locator} has no price`;
+          // 虚拟模型按路由到的模型计价,等请求时再查;这里只查能直接查到的。
+          if (!(model === undefined && selected.virtual) && !priceOf(locator))
+            return `maxCost is set, but ${locator} has no price`;
           const spent = sessionCost();
           return spent < args.maxCost ? undefined : `cost limit ${fmtUsd(args.maxCost)} reached`;
         },
@@ -1341,7 +1347,7 @@ export async function prepareSessionRuntime(options: {
             const spent = sessionCost();
             if (Number.isNaN(spent))
               throw new Error(
-                "maxCost is set, but no request in this session has reported usage, so spending cannot be estimated. Unset maxCost to continue with this provider.",
+                "maxCost is set, but spending cannot be estimated: a request in this session reported no usage, or its model has no price. Unset maxCost to continue.",
               );
             if (spent >= args.maxCost)
               throw new Error(
@@ -1358,7 +1364,8 @@ export async function prepareSessionRuntime(options: {
           });
           if (args.maxCost === undefined || !selected.virtual) return resolved;
           return Promise.resolve(resolved).then((model) => {
-            if (!priceOf(model.provider.model)) throw unpriced(model.provider.model);
+            // 用解析结果自带的价格或完整定位符查:裸模型名会撞上别的供应商的同名模型。
+            if (!model.price && !priceOf(model.modelLocator)) throw unpriced(model.modelLocator);
             return model;
           });
         },

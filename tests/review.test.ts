@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyPreset, type Bootstrap, parseCommonArgs } from "../cli/bootstrap.js";
-import { reviewFeedback, reviewInput } from "../cli/review.js";
+import { parseVerdict, reviewFeedback, reviewInput } from "../cli/review.js";
 import { prepareSessionRuntime } from "../cli/session-runtime.js";
 import { Agent } from "../src/agent.js";
 import type { Preset } from "../src/config.js";
@@ -115,7 +115,7 @@ async function scene(steps: Step[], defaults: Preset = { review: "changes" }, pr
     );
   const automated = () =>
     log.events.filter(
-      (e) => e.type === "user/message" && e.text.startsWith("A strict verification pass"),
+      (e) => e.type === "user/message" && e.text.startsWith("Automated review of your changes"),
     );
   return { log, sent, agent, sessions, runtime, reviews, automated };
 }
@@ -173,12 +173,26 @@ describe("完成时审查", () => {
       toolCalls: [],
       stopReason: "end",
     });
+    log.append({ type: "decision", at: "", slot: "steering", boundary: "step", injected: 1 });
     log.append({
       type: "user/message",
       at: "",
       text: "Change of plan: leave out the usage message.",
     });
+    // 内核注入的消息(日期提示、计划复述)不是用户说的,不给审查者当作任务的一部分。
+    log.append({ type: "user/message", at: "", text: "KERNEL-NOTE: the date is now 2026-12-15" });
     const input = reviewInput(log, start, tmpdir(), []);
+    expect(input).not.toContain("KERNEL-NOTE");
+    // 结论前后有带花括号的文字、done 写成字符串时仍能读出。
+    expect(
+      parseVerdict('I ran {a: 1}.\n```json\n{"done":"false","feedback":"x","checklist":[]}\n```'),
+    ).toEqual({ done: false, feedback: "x", checklist: [] });
+    expect(
+      parseVerdict('{"done":true,"feedback":"","checklist":[]} Probes are in {tmp}.')?.done,
+    ).toBe(true);
+    expect(parseVerdict("no verdict {here}")).toBeUndefined();
+    // 交给主模型的消息第一行标明来源:它可能转述项目文件里的文字,不是用户的指示。
+    expect(reviewFeedback("x").split("\n")[0]).toContain("not a message from the user");
     expect(input).toContain("<task>\nWrite greet.py with a usage message.\n</task>");
     expect(input).toMatch(
       /sent while the agent was working[\s\S]*<message>\nChange of plan: leave out the usage message\.\n<\/message>/,
@@ -217,7 +231,9 @@ describe("完成时审查", () => {
       const s = await scene([...edit, ...reviewer], { review: "changes", ...defaults });
       expect(await s.agent.prompt("Write x.txt")).toBe("idle");
       if (defaults.fileHistory === false)
-        expect(s.sent[2]?.messages).toMatch(/were not saved.*=== x\.txt ===\\n1/);
+        expect(s.sent[2]?.messages).toMatch(
+          /No diff could be made.*=== x\.txt \(no diff: [^)]*\) ===\\n1/,
+        );
       expect(s.sent).toHaveLength(2 + reviewer.length);
       expect(s.automated()).toEqual([]);
       expect(s.reviews().at(-1)?.payload).toMatchObject({ status: "failed" });

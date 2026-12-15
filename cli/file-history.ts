@@ -425,7 +425,11 @@ const whole = (kind: "+" | "-", text: string): DiffLine[] =>
  * 一个文件会话前(最早一份改前副本)对现在的磁盘内容。内容相同返回 undefined,不列出;
  * 没存、副本不全、读不出、二进制或超过工具输出上限(50 KiB)时只给一句说明。
  */
-export function sessionDiff(store: Recording, change: FileChange): DiffLine[] | string | undefined {
+export function sessionDiff(
+  store: Recording,
+  change: FileChange,
+  limit = DEFAULT_BYTES,
+): DiffLine[] | string | undefined {
   if (change.before === undefined)
     return `Earlier contents were not saved (${change.skipped ?? "unknown"}).`;
   if (change.before?.missingFrom !== undefined) return "The saved copy is incomplete.";
@@ -440,8 +444,8 @@ export function sessionDiff(store: Recording, change: FileChange): DiffLine[] | 
   if (after !== "too large" && (after === before || (after && before?.equals(after))))
     return undefined;
   const sides = [before, after].filter((side): side is Buffer => Buffer.isBuffer(side));
-  if (after === "too large" || sides.some((side) => side.length > DEFAULT_BYTES))
-    return `Content not shown: over ${DEFAULT_BYTES / 1024} KiB.`;
+  if (after === "too large" || sides.some((side) => side.length > limit))
+    return `Content not shown: over ${limit / 1024} KiB.`;
   if (sides.some((side) => side.subarray(0, 8192).includes(0)))
     return "Content not shown: binary file.";
   if (!before) return whole("+", (after as Buffer).toString("utf8"));
@@ -457,6 +461,7 @@ export function sessionDiff(store: Recording, change: FileChange): DiffLine[] | 
     tail++;
   const same = (lines: string[]): DiffLine[] => lines.map((text) => ({ kind: " ", text }));
   const [was, now] = [a.slice(head, a.length - tail), b.slice(head, b.length - tail)];
+  if (!was.length && !now.length) return "Only the line ending at the end of the file differs.";
   return [
     ...same(a.slice(0, head)),
     ...(!was.length

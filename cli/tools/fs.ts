@@ -10,6 +10,7 @@ import {
   readdirSync,
   readFileSync,
   readSync,
+  realpathSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -309,9 +310,17 @@ export function createFileViews(): FileViews {
       return "missing";
     }
   };
+  // 按真实路径记:经符号链接读、经目标路径写是同一个文件。还不存在的文件用给出的路径。
+  const key = (path: string) => {
+    try {
+      return realpathSync(path);
+    } catch {
+      return path;
+    }
+  };
   return {
-    note: (path) => void seen.set(path, stamp(path)),
-    changed: (path) => seen.has(path) && seen.get(path) !== stamp(path),
+    note: (path) => void seen.set(key(path), stamp(path)),
+    changed: (path) => seen.has(key(path)) && seen.get(key(path)) !== stamp(path),
   };
 }
 

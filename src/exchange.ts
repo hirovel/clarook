@@ -119,6 +119,7 @@ async function recordedRequest<T extends { usage?: Usage }>(
         log.append({
           type: "retry",
           at: now(),
+          request,
           attempt: info.attempt,
           delayMs: info.delayMs,
           error: errorMessage(info.error),
@@ -143,6 +144,7 @@ async function recordedRequest<T extends { usage?: Usage }>(
     log.append({
       type: "request/error",
       at: now(),
+      request,
       error: errorMessage(err),
       ...(status !== undefined && { status }),
       kind: classifyError(err),

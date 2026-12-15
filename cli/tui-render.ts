@@ -1056,6 +1056,12 @@ function once<T>(compute: () => T): () => T {
   };
 }
 
+/** 这个下标是不是一次旁问请求。 */
+function sideRequest(ctx: TuiContext, index: number | undefined): boolean {
+  const request = index === undefined ? undefined : ctx.log.events[index];
+  return request?.type === "request" && request.reason === "side";
+}
+
 function renderRequestError(
   ctx: TuiContext,
   e: Extract<AgentEvent, { type: "request/error" }>,
@@ -1276,6 +1282,8 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       else renderRequest(ctx, e, index);
       break;
     case "retry":
+      // 旁问的重试与失败只在它的浮层与检视器那一行里,不画进主回合。
+      if (sideRequest(ctx, e.request)) break;
       ctx.transcript.addChild(
         new Block(
           c.subtle(
@@ -1313,6 +1321,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
         ctx.note(c.notice(`· ${plainDisplayText(compactionDecisionText(e))}`));
       break;
     case "request/error":
+      if (sideRequest(ctx, e.request)) break;
       renderRequestError(ctx, e);
       break;
     case "compaction":

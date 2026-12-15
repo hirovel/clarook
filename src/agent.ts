@@ -278,7 +278,20 @@ export class Agent {
     signal?.throwIfAborted();
     const provider = model?.provider ?? this.provider;
     const effort = model ? model.effort : prepared.effort;
-    const messages: Message[] = [...prepared.input.messages, { role: "user", content }];
+    // 工具正在执行时,末尾那条带调用的 assistant 还没有结果,协议不允许其后直接跟 user:
+    // 旁问只带到它之前为止,前缀仍与主请求一致。
+    const sofar = prepared.input.messages;
+    let end = sofar.length;
+    for (let i = sofar.length - 1; i >= 0; i--) {
+      const m = sofar[i];
+      if (m?.role !== "assistant" || !m.toolCalls.length) continue;
+      const answered = new Set(
+        sofar.slice(i + 1).flatMap((x) => (x.role === "tool" ? [x.callId] : [])),
+      );
+      if (!m.toolCalls.every((call) => answered.has(call.id))) end = i;
+      break;
+    }
+    const messages: Message[] = [...sofar.slice(0, end), { role: "user", content }];
     const input = { ...prepared.input, messages };
     if (model) this.opts.onRequestModel?.(model, log.events.length);
     const request = log.append({

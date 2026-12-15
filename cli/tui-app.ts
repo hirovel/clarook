@@ -1044,7 +1044,10 @@ export function createTuiApp(
     let directory: string | undefined;
     unsubscribeLog = followHistory(log, 0, (e, index) => {
       if (e.type === "session/directory") directory = e.cwd;
-      status.observe(e);
+      // 旁问的重试与失败不改主回合的状态。
+      const about =
+        e.type === "retry" || e.type === "request/error" ? log.events[e.request ?? -1] : undefined;
+      if (!(about?.type === "request" && about.reason === "side")) status.observe(e);
       render(ctx, e, index, directory);
     });
     if (log.events.length > 0) {

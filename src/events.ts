@@ -338,6 +338,8 @@ export type AgentEvent =
   | {
       type: "retry";
       at: string;
+      /** 属于哪一次请求(日志下标);旁问的重试与失败据此不画进主回合。旧日志没有。 */
+      request?: number;
       attempt: number;
       delayMs: number;
       error: string;
@@ -351,6 +353,7 @@ export type AgentEvent =
   | {
       type: "request/error";
       at: string;
+      request?: number;
       error: string;
       status?: number;
       kind?: string;

@@ -676,7 +676,7 @@ describe("会话恢复", () => {
     );
     expect(silent.log.events.filter((e) => e.type === "request")).toHaveLength(1);
     expect(silent.log.events.at(-1)).toMatchObject({
-      reason: "cost limit $1.00 cannot be checked: no request reported usage",
+      reason: "cost limit $1.00 cannot be checked: a request has no usage or no price",
     });
     // 子会话花费也计入上限:父请求 $0.01,子会话 $0.03,这一步结束时合计 $0.04。
     const u = (inputTokens: number) => ({ inputTokens, outputTokens: 0 });
