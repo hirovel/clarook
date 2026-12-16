@@ -34,6 +34,7 @@ import { mergeSetup } from "../src/setup.js";
 import type { ChildInfo, TaskSessions } from "../src/subagent.js";
 import type { Tool } from "../src/tools.js";
 import { createAutocompleteProvider } from "./autocomplete.js";
+import { coldCacheExpiry } from "./cache-cold.js";
 import { type CacheWarmingDecisionHandler, cacheWarmingOptions } from "./cache-warming.js";
 import { DEFAULT_RESULT_VIEWS, firstRunLines, thinkingLines } from "./cards.js";
 import { type ClipboardInput, imageFromPath, readClipboardInput } from "./clipboard-input.js";
@@ -51,6 +52,7 @@ import {
   type MessageRenderer,
 } from "./extensions.js";
 import { editDraftExternally } from "./external-editor.js";
+import type { GitRunOptions } from "./git-run.js";
 import { GoalController, unfinishedGoal } from "./goal.js";
 import { RequestInspector, type SessionSource } from "./inspector.js";
 import { fmtTok } from "./inspector-format.js";
@@ -61,6 +63,7 @@ import type { McpPolicyAccess } from "./mcp/policy.js";
 import { type ModelChoice, type ModelSettings, prepareChoice } from "./model-settings.js";
 import { BREATH_MS, breath, SETTLE_MS, sealTone, settleDimness } from "./motion.js";
 import type { PartRegistry } from "./parts.js";
+import type { ProjectTrustChoice } from "./project-trust.js";
 import type { Skill } from "./prompt.js";
 import type { CapabilitySource } from "./registry.js";
 import type { ReviewControl } from "./review.js";
@@ -114,7 +117,7 @@ import {
 import { applyModelChoice, captureSessionSetup } from "./tui-settings.js";
 import { shellDraft, shellInput, toggleShellScope } from "./tui-shell.js";
 import { initialSlotState } from "./tui-slots.js";
-import { exitSummary, InputHints, RuntimeStatus } from "./tui-status.js";
+import { ColdCacheLine, cacheTtlMs, exitSummary, InputHints, RuntimeStatus } from "./tui-status.js";
 import { clearStepSelection, FOLD_STEPS, selectStep, toggleSelectedStep } from "./tui-steps.js";
 import { TextEditor } from "./tui-text-editor.js";
 import {
@@ -247,12 +250,16 @@ export type TuiAppDeps = {
   beforeCompaction?: AgentOptions["beforeCompaction"];
   onCompaction?: AgentOptions["onCompaction"];
   onRun?: AgentOptions["onRun"];
-  /** 循环提示的时钟与计时器;缺省为真实时间,测试注入假时钟。 */
-  loopClock?: {
+  /** 循环、缓存保活与冷缓存提示共用的时钟与计时器;缺省为真实时间,测试注入假时钟。 */
+  clock?: {
     now: () => number;
     setTimer: (run: () => void, delayMs: number) => { clear(): void };
   };
   onOperation?: (event: BeforeOperationEvent) => void | Promise<void>;
+  /** 本次运行的项目许可选择(--trust、--no-trust、projectTrust);/diff 工作树页据此判断仓库根是否受信。 */
+  projectTrust?: ProjectTrustChoice;
+  /** git 运行器的选项;测试注入 spawn 来数进程。 */
+  git?: GitRunOptions;
   bindAgent?: (agent: Agent) => void;
   /** 当前root资源的工具呈现;子任务继续使用其默认transcript。 */
   toolRenderers?: ToolRenderers;
@@ -499,6 +506,7 @@ export function createTuiApp(
   // 底部组件只组装一次;两种屏幕模式与离线导出复用同一顺序。
   const bottom = new Retoned();
   bottom.addChild(new Spacer(1));
+  bottom.addChild(new ColdCacheLine(() => ctx));
   bottom.addChild(aboveEditor);
   bottom.addChild(editorSlot);
   bottom.addChild(belowEditor);
@@ -565,12 +573,15 @@ export function createTuiApp(
     ...(deps.facts && { facts: deps.facts }),
     ...(deps.planReminder !== undefined && { planReminder: deps.planReminder }),
     ...(deps.autoRetry !== undefined && { autoRetry: deps.autoRetry }),
-    cacheWarming: cacheWarmingOptions({
-      mode: deps.cacheWarming,
-      settings: () => deps.settings,
-      providerName: () => ctx.model.info.providerName,
-      handlers: () => deps.cacheWarmingHandlers ?? [],
-    }),
+    cacheWarming: {
+      ...cacheWarmingOptions({
+        mode: deps.cacheWarming,
+        settings: () => deps.settings,
+        providerName: () => ctx.model.info.providerName,
+        handlers: () => deps.cacheWarmingHandlers ?? [],
+      }),
+      ...(deps.clock && { now: deps.clock.now, setTimer: deps.clock.setTimer }),
+    },
     slots: { ...deps.slots },
     ...(deps.review && { beforeIdle: deps.review.beforeIdle }),
     onStream: (update) => {
@@ -916,6 +927,8 @@ export function createTuiApp(
       if (onSuspendSignal) process.removeListener("SIGTSTP", onSuspendSignal);
       // 停止的界面不再为这个会话发保活请求,也不再等它的旁问。
       agent.stopCacheWarming();
+      coldTimer?.clear();
+      coldTimer = undefined;
       cancelSideQuestions(ctx);
       ctx.goal?.stop();
       ctx.loops?.dispose();
@@ -972,7 +985,7 @@ export function createTuiApp(
   ctx.loops = new LoopController({
     log,
     agent,
-    ...(deps.loopClock && deps.loopClock),
+    ...(deps.clock && deps.clock),
     ready: () => ctx.active() && !ctx.work.preparing,
     yieldTo: () => ctx.goal?.busy ?? false,
     changed: () => {
@@ -1038,7 +1051,33 @@ export function createTuiApp(
     }
     wasRunning = agent.running;
     updateTitle();
+    scheduleColdCache();
     tui.requestRender();
+  }
+
+  // 冷缓存提示只在“最近一次使用 + 寿命”那一刻变化:只排这一个定时器,不按秒刷新。
+  let coldTimer: { clear(): void } | undefined;
+  let coldAt: number | undefined;
+  function scheduleColdCache(): void {
+    const now = deps.clock?.now() ?? Date.now();
+    const expiry = agent.running ? undefined : coldCacheExpiry(log.events, cacheTtlMs(ctx));
+    const target = expiry !== undefined && expiry >= now ? expiry + 1 : undefined;
+    if (target === coldAt) return;
+    coldTimer?.clear();
+    coldTimer = undefined;
+    coldAt = target;
+    if (target === undefined) return;
+    const run = () => {
+      coldTimer = undefined;
+      coldAt = undefined;
+      if (!stopped) tui.requestRender();
+    };
+    if (deps.clock) coldTimer = deps.clock.setTimer(run, target - now);
+    else {
+      const timer = setTimeout(run, target - now);
+      timer.unref?.();
+      coldTimer = { clear: () => clearTimeout(timer) };
+    }
   }
 
   const recordingOffs = new Map<EventLog, () => void>();

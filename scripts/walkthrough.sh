@@ -101,6 +101,10 @@ steps() { # steps <列> <行>
   keys Enter
   step "/diff shows the session's file changes" waitany "No file changes recorded|files? ·" 10
   shot 05d-diff >/dev/null
+  # 这个仓库没有受信:工作树页只说原因,不启动 git。
+  keys Tab
+  step "/diff working tree refuses git in an untrusted project" waitfor "Git runs only in trusted projects" 10
+  shot 05d2-diff-untrusted >/dev/null
   step "Esc leaves /diff" back
 
   # 旁问:假模型看到前面两个工具结果,给出结论;答案在浮层里,不进对话。
@@ -143,6 +147,7 @@ steps() { # steps <列> <行>
   lit "/inspect usage"
   keys Enter
   step "/inspect usage shows token counts" waitany "tok ·|requests" 10
+  step "/inspect usage lists definitions never called" waitany "remove: /settings|was called or loaded" 10
   shot 06-usage >/dev/null
   back
 
@@ -179,6 +184,14 @@ steps() { # steps <列> <行>
   start "$cols" "$rows" --trust
   step "--trust starts without the review" waitfor "○ Ready" 20
   step "no review on screen with --trust" bash -c "! tmux -L clarook-drive capture-pane -p -t s | grep -q 'Project extensions'"
+  # 受信的仓库:/diff 的工作树页由 git 读出,README.md 与扩展文件都还没跟踪。
+  lit "/diff"
+  keys Enter
+  step "/diff opens on the session page" waitfor "This session" 10
+  keys Tab
+  step "/diff working tree lists untracked files from git" waitfor "Untracked · 2 files" 15
+  shot 09-diff-working-tree >/dev/null
+  step "Esc leaves the working tree page" back
   stop
 }
 

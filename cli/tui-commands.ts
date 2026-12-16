@@ -12,7 +12,7 @@ import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction-presets.js";
 import type { ModelConfig, ProviderConfig } from "../src/config.js";
 import { loadConfig } from "../src/config.js";
 import { contextBreakdown, estimateTokens, toolDefinitionTokens } from "../src/context.js";
-import { fmtCost } from "../src/cost.js";
+import { fmtCost, fmtCostApprox } from "../src/cost.js";
 import { now } from "../src/events.js";
 import type { ImageInput } from "../src/images.js";
 import { EFFORT_LEVELS, parseEffort } from "../src/provider.js";
@@ -40,6 +40,7 @@ import { imageFromPath } from "./clipboard-input.js";
 import { commandCatalogue, commandParts, expandEntry } from "./command-catalogue.js";
 import { commandUI, extensionView } from "./extension-ui.js";
 import { commandContext, resolveExtensionOptions } from "./extensions.js";
+import { fmtTok } from "./inspector-format.js";
 import { appBindingRows, K, keyLabel, pairLabel } from "./keybindings.js";
 import { describeStatus } from "./mcp/bridge.js";
 import { mcpLogin, mcpLogout } from "./mcp/login.js";
@@ -95,6 +96,7 @@ import { slotCommand, slotsList } from "./tui-slots.js";
 import { openShortcutHelp } from "./tui-status.js";
 import { TextEditor } from "./tui-text-editor.js";
 import { Key, matchesKey, truncateToWidth } from "./ui/index.js";
+import { unusedDefinitions } from "./unused-definitions.js";
 import { installedVersion, UPDATE_COMMAND } from "./update-check.js";
 
 // ---------- 提交 ----------
@@ -618,7 +620,50 @@ export function renderContext(ctx: TuiContext): string {
       );
     }
   }
+  lines.push(...unusedLines(ctx));
   return lines.join("\n");
+}
+
+/** 一页最多列出的未调用定义;其余合成一行。 */
+const UNUSED_ROWS = 8;
+
+/** /inspect usage 末尾一节:随请求发出、本会话却从没调用或载入的定义,按累计 token 排序。 */
+function unusedLines(ctx: TuiContext): string[] {
+  const report = unusedDefinitions(ctx.log.events, {
+    priceFor: (model) => ctx.priceFor(model),
+    tools: ctx.tools,
+  });
+  if (report.requests === 0) return [];
+  const head = c.muted("Declared, never called");
+  if (report.rows.length === 0)
+    return [
+      `${head} ${c.subtle(`· every one of the ${report.declared} declared definitions was called or loaded at least once`)}`,
+    ];
+  const largest = report.rows[0]?.tokens ?? 1;
+  const tok = (n: number) => fmtTok(Math.round(n));
+  const rows = report.rows.slice(0, UNUSED_ROWS).flatMap((row) => {
+    const bar = "█".repeat(Math.max(1, Math.round((row.tokens / largest) * 12))).padEnd(12);
+    const split = [
+      `${tok(row.cached)} cached`,
+      `${tok(row.fresh)} fresh`,
+      ...(row.unreported > 0 ? [`${tok(row.unreported)} unreported`] : []),
+    ].join(", ");
+    return [
+      `${c.subtle(bar)} ${c.text(row.name)} ${c.subtle(`${row.kind} · ≈${tok(row.tokens)} tok over ${row.requests} request${row.requests === 1 ? "" : "s"} (${split})`)}`,
+      c.subtle(
+        `${" ".repeat(13)}${row.cost !== undefined ? `${fmtCostApprox(row.cost)} · ` : ""}remove: /settings ${row.setting}`,
+      ),
+    ];
+  });
+  const more = report.rows.length - UNUSED_ROWS;
+  return [
+    `${head} ${c.subtle(`· ${report.rows.length} of ${report.declared} declared definitions · ${report.requests} requests`)}`,
+    ...rows,
+    ...(more > 0 ? [c.subtle(`+${more} more`)] : []),
+    c.subtle(
+      `Estimate: definition text at about 4 characters per token, summed over the requests that carried it. Cached part = each request's reported cache reads ÷ its input; cost = cached × cache-read rate + fresh × input rate.${report.unreportedRequests ? ` ${report.unreportedRequests} request${report.unreportedRequests === 1 ? "" : "s"} without usage counted as unreported.` : ""}${report.unknownCatalog ? ` ${report.unknownCatalog} without a recorded tool list are not counted.` : ""} Cache-warming refreshes and child sessions are not included.`,
+    ),
+  ];
 }
 
 /** 打开检视器并切到某个视图。 */
@@ -767,7 +812,10 @@ async function inspectCommand(ctx: TuiContext, arg: string): Promise<void> {
       label: "context",
       note: `every message the model sees next, with actions · ${keyLabel("app.context")}`,
     },
-    { label: "usage", note: "tokens per part, the session total, the window" },
+    {
+      label: "usage",
+      note: "tokens per part, the session total, the window, definitions never called",
+    },
     { label: "events", note: `the whole event array, one JSON per event · ${log.events.length}` },
     { label: "compactions", note: `which span became which summary · ${count("compaction")}` },
     { label: "edits", note: `edits and drops in this session · ${edits}` },

@@ -282,6 +282,11 @@ export async function startTuiSession(options: {
             }),
           },
           startupSettings: startupSettings(args),
+          projectTrust: {
+            ...(args.trust !== undefined && { trust: args.trust }),
+            ...(args.trustRoot !== undefined && { trustRoot: args.trustRoot }),
+            ...(args.projectTrust !== undefined && { projectTrust: args.projectTrust }),
+          },
           ...(args.withoutProject && { withoutProject: args.withoutProject }),
           fold: args.fold,
           ...(args.inputErrorPolicy && { inputErrorPolicy: args.inputErrorPolicy }),

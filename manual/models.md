@@ -44,6 +44,13 @@ Each refresh is a paid request, so this is off by default and bounded:
 
 A refresh adds a `cache warmed` line with its cost to the transcript and counts toward the session totals; it never enters the model's context. `/inspect usage` shows the next decision and the reason when nothing is scheduled. Extensions can override each decision with `onCacheWarmingDecision({ warmCost, missCost, continuationProbability, action })` by returning `{ action: "warm" }` or `{ action: "stop" }`; `stop` holds until the next real request.
 
+### See when the cache has gone cold
+
+Two lines report the same fact, before and after a request. Neither sends anything to the model or adds anything to the session.
+
+- Before: when the model declares a lifetime with `promptCache`, more time than that has passed since the last request was sent (or since the last refresh), cache warming is not keeping the entry alive, and the next request would re-read at least 20,000 tokens or $0.10, one line appears above the input: `Cache likely expired · next request re-reads ~48k tokens ≈ $0.180`. The token count is the last request's input plus its output. The amount is those tokens at the cache-write price, or at the input price when the model has none. The line goes away once you send. It does not count down; it appears only after the lifetime has passed. With no declared lifetime nothing shows, because the provider gives no time to compare against. This is the case for DeepSeek and for Gemini's implicit cache, whose documentation describes best-effort caching rather than a lifetime, so do not declare one for them. After a compaction, a context edit, a model switch or a change of tools the next request re-reads on purpose, and the line does not appear.
+- After: when a request kept the previous request's messages as its prefix, but the provider reported far fewer cache reads than the previous input, a line appears under that request: `Cache miss · re-read ~30k tokens ≈ $0.110 · idle 12m`. The missed amount is the smaller of the two inputs minus this request's cache reads, and it must reach the same 20,000 tokens or $0.10. The idle time runs from the previous response (or the last refresh) to this request. This works for any provider that reports cache reads, with or without a declared lifetime. It is worked out from the session log each time the transcript is drawn, so a reopened session shows the same lines. Requests after a compaction, a context edit, a model switch or a change of tools, and requests without usage, get no line.
+
 ## Run local models with a llama.cpp router
 
 Clarook can manage a [llama.cpp](https://github.com/ggml-org/llama.cpp) server running in router mode, that is, started without a model so it loads and unloads GGUF models on demand.

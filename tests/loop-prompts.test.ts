@@ -111,7 +111,7 @@ function boot(replies: Reply[], log = new EventLog(), clock = fakeClock()) {
     systemPrompt: "sys",
     price: { input: 10, output: 10 },
     onExit: () => {},
-    loopClock: clock,
+    clock,
   });
   const screen = () => app.lines(110).map(stripAnsi).join("\n");
   const loopEvents = () =>

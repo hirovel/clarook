@@ -17,6 +17,8 @@ import { eventSummary, projectionLines } from "../cli/inspector-events.js";
 import { cacheUsageLines, fmtMs, fmtTok } from "../cli/inspector-format.js";
 import { collectRequests, messageBodyLines, requestUsage } from "../cli/inspector-requests.js";
 import { type RequestRecording, readRequestRecording } from "../cli/session-records.js";
+import { unusedDefinitions } from "../cli/unused-definitions.js";
+import { toolDefinitionTokens } from "../src/context.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
@@ -1099,6 +1101,110 @@ describe("请求检视器", () => {
     expect(stripAnsi(compactionLines(log.events, replacement, 3).join("\n"))).toContain(
       "unknown field kept",
     );
+  });
+
+  it("未调用定义:声明减调用;token 按携带它的请求逐次相加,缓存按各请求报告的比例拆;载入后才出现的只算之后;MCP 行给服务器的设置", () => {
+    const def = (name: string, description: string): ToolDef => ({
+      name,
+      description,
+      parameters: { type: "object", properties: {} } as ToolDef["parameters"],
+    });
+    const [read, bash, edit] = [def("read", "Read."), def("bash", "Run."), def("edit", "Edit.")];
+    const editLonger = def("edit", "Edit a file; the description changed mid-session.");
+    const search = def("mcp__docs__search", "Search the docs.");
+    const T = (d: ToolDef) => toolDefinitionTokens([d]);
+    const at = "2026-12-15T00:00:00.000Z";
+    const request = (tools: ToolDef[]): AgentEvent => ({
+      type: "request",
+      at,
+      model: "m",
+      messages: 1,
+      tools: tools.map((t) => t.name),
+      estimatedTokens: 1000,
+      reason: "turn",
+    });
+    const reply = (calls: { id: string; name: string; args: unknown }[]): AgentEvent => ({
+      type: "assistant/message",
+      at,
+      text: "",
+      toolCalls: calls,
+      stopReason: calls.length ? "tool" : "end",
+    });
+    const skills =
+      "# Skills\nUse a skill.\n- alpha: A  /s/alpha/SKILL.md\n- beta: B  /s/beta/SKILL.md";
+    const events: AgentEvent[] = [
+      {
+        type: "session/start",
+        at,
+        model: "m",
+        system: [{ id: "skills", name: "Skills", text: skills, enabled: true }],
+      },
+      { type: "tools/snapshot", at, tools: [read, bash, edit] },
+      request([read, bash, edit]), // 2
+      {
+        type: "request/usage",
+        at,
+        request: 2,
+        model: "m",
+        usage: { inputTokens: 1000, outputTokens: 1, cacheReadTokens: 0 },
+      },
+      reply([{ id: "r1", name: "read", args: { path: "/s/alpha/SKILL.md" } }]), // 4
+      request([read, bash, edit]), // 5
+      {
+        type: "request/usage",
+        at,
+        request: 5,
+        model: "m",
+        usage: { inputTokens: 1000, outputTokens: 1, cacheReadTokens: 1000 },
+      },
+      reply([{ id: "c1", name: "codemode", args: {} }]), // 7
+      // 脚本里调用的 bash 也算调用过。
+      {
+        type: "tool/call",
+        at,
+        call: { id: "b1", name: "bash", args: {} },
+        parent: { callEvent: 7, callId: "c1" },
+      },
+      // tool_search 载入 MCP 工具;同时 edit 的描述变了。
+      { type: "tools/snapshot", at, tools: [read, bash, editLonger, search] },
+      request([read, bash, editLonger, search]), // 10:没有用量
+      reply([]),
+    ];
+    const report = unusedDefinitions(events, {
+      priceFor: () => ({ input: 3, output: 0, cacheRead: 0.3 }),
+      tools: [{ name: search.name, namespace: { name: "docs" } }],
+    });
+    expect(new Set(report.rows.map((row) => row.name))).toEqual(
+      new Set(["edit", "mcp__docs__search", "beta"]),
+    );
+    const editRow = report.rows.find((row) => row.name === "edit");
+    expect(editRow).toMatchObject({
+      kind: "built-in",
+      requests: 3,
+      tokens: 2 * T(edit) + T(editLonger),
+      fresh: T(edit),
+      cached: T(edit),
+      unreported: T(editLonger),
+      setting: "tools.disable [edit]",
+    });
+    expect(editRow?.cost).toBeCloseTo((T(edit) * 3 + T(edit) * 0.3) / 1e6, 12);
+    const mcp = report.rows.find((row) => row.name === "mcp__docs__search");
+    expect(mcp).toMatchObject({
+      kind: "mcp",
+      requests: 1,
+      tokens: T(search),
+      unreported: T(search),
+    });
+    expect(mcp?.setting).toContain('mcp.servers.docs.toolExposure {"search": "hidden"}');
+    expect(report.rows.find((row) => row.name === "beta")).toMatchObject({
+      kind: "skill",
+      requests: 3,
+      setting: expect.stringContaining("prompt.skills.include"),
+    });
+    expect(report).toMatchObject({ requests: 3, unreportedRequests: 1, declared: 6 });
+    // 排序按累计 token。
+    const totals = report.rows.map((row) => row.tokens);
+    expect(totals).toEqual([...totals].sort((a, b) => b - a));
   });
 
   it("没有请求时给出提示而不崩", () => {

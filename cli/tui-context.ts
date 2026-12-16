@@ -111,6 +111,9 @@ export type ViewState = {
   lastUsage: Usage | undefined;
 };
 
+/** 与上一次正常步比较的结果:相同前缀的粗估 token,以及上一次的消息是否整段保留为前缀。 */
+export type Prediction = { tokens: number; kept: boolean };
+
 /** 请求层记录:发出每个请求时用的 provider、预计缓存。都不进日志。 */
 export type RequestState = {
   count: number;
@@ -121,8 +124,8 @@ export type RequestState = {
   lastTurnIndex: number;
   lastCompactionIndex: number;
   providersAt: Map<number, Provider>;
-  /** 相同消息正文前缀的粗估;与实际 usage 分开,不代表缓存命中。 */
-  predictedAt: Map<number, number>;
+  /** 相同消息正文前缀的粗估与前缀是否整段保留;与实际 usage 分开,不代表缓存命中。 */
+  predictedAt: Map<number, Prediction>;
   /** 上一次正常步发出的消息:变化说明的比较基线。 */
   lastSent: Message[] | undefined;
 };

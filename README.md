@@ -9,8 +9,9 @@ Clarook is a terminal AI agent built around views. Each request, each piece of c
 | What was sent and what came back | Ctrl+R | Every request: body, response, returned reasoning, tool results, and whether the cached prefix held |
 | What the next request will contain | Ctrl+E | The context as it will be sent. Edit or exclude parts; the original history stays |
 | How the session is put together | `/pipeline` | The stages in execution order with live readings. Pick a built-in option or an extension part at each stage |
-| What the session changed | `/diff` | Each file that `write` and `edit` changed, as a diff from before the session to now. `/files` restores a file |
-| Where tokens and money go | `/inspect usage`, status bar | Tokens per part of the context and the estimated cost. `maxCost` stops the session at a ceiling |
+| What the session changed | `/diff` | Each file that `write` and `edit` changed, as a diff from before the session to now. Tab shows the working tree from git in a trusted project, each file marked as changed by this session or outside it. `/files` restores a file |
+| Where tokens and money go | `/inspect usage`, status bar | Tokens per part of the context and the estimated cost, plus the definitions sent with every request but never called, with the setting that removes each. `maxCost` stops the session at a ceiling |
+| Whether the prompt cache went cold | the line above the input, the transcript | Before a request: the cache has likely expired and what the next request will re-read. After one: how much a cache miss re-read and how long the session was idle |
 | Whether the work holds up | the review card | With `review` on, an independent reviewer runs the change and lists each requirement as met or unmet, with evidence |
 | A quick answer without disturbing the work | `/btw` | A side question answered from the conversation so far, shown in an overlay. It never enters the history |
 | Work that repeats on a schedule | `/loop` | A prompt that runs as a full turn every few minutes or hours, with the time to the next run in the status bar and each loop's spending in the list. Never injected into a running turn |

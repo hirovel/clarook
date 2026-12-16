@@ -2,7 +2,7 @@
 // 对话流直印:用户、回复、调用、结果;记账不进正文,只在上下文发生了别的工具看不见的事时多一行说明。
 // 这里还有子 agent 视图、流式回复与思考的增量绘制、折叠/展开两个显示开关。
 
-import { costOf, fmtCost } from "../src/cost.js";
+import { costOf, fmtCost, type Price } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest, isSideRequest } from "../src/events.js";
 import { history } from "../src/history.js";
 import { type ImageInput, imageSummary } from "../src/images.js";
@@ -19,6 +19,7 @@ import {
 import { systemText } from "../src/system-prompt.js";
 import { sameReplayShape } from "../src/tool-replay.js";
 import { contentText } from "../src/tool-result.js";
+import { type CacheMiss, cacheMissAt, fmtIdle } from "./cache-cold.js";
 import {
   cacheNote,
   callLine,
@@ -58,6 +59,7 @@ import {
   CHILD_TAIL,
   type ChildMode,
   guide,
+  type Prediction,
   PULSE_STEPS,
   type RequestState,
   type ResultRecord,
@@ -733,6 +735,25 @@ function toolRenderRow(ctx: TuiContext, event: number, callId: string): ToolRend
   return row;
 }
 
+/** 一次请求所用模型的价格:与用量累计同一个键,当前模型再退回启动时带来的价格。 */
+function requestPrice(
+  ctx: TuiContext,
+  request: Extract<AgentEvent, { type: "request" }>,
+): Price | undefined {
+  return (
+    ctx.priceFor(request.provider ? `${request.provider}/${request.model}` : request.model) ??
+    ctx.priceFor(request.model)
+  );
+}
+
+function cacheMissLine(miss: CacheMiss): string {
+  const parts = [
+    `re-read ~${fmtTok(miss.tokens)} tokens${miss.cost !== undefined ? ` ≈ ${fmtCost(miss.cost)}` : ""}`,
+    ...(miss.idleMs !== undefined ? [`idle ${fmtIdle(miss.idleMs)}`] : []),
+  ];
+  return `${c.notice(G.compact)} ${c.notice(`Cache miss · ${parts.join(" · ")}`)}`;
+}
+
 function renderAssistant(
   ctx: TuiContext,
   e: Extract<AgentEvent, { type: "assistant/message" }>,
@@ -743,15 +764,26 @@ function renderAssistant(
   const { view: v, transcript, req } = ctx;
   v.lastUsage = e.usage;
   if (e.usage) {
-    // 缓存命中明显低于预计才说一句;正常命中不出声。
+    // 缓存命中明显低于预计才说一句;正常命中不出声。前缀没变却漏读了一大段时,换成带金额与空闲时长的那一行。
     const usage = e.usage;
-    const deferred = req.predictedAt.has(req.lastTurnIndex)
-      ? undefined
-      : predictions.get(req)?.get(req.lastTurnIndex);
-    if (deferred) transcript.addChild(new Block(() => cacheNote(usage, deferred()) ?? ""));
+    const index = req.lastTurnIndex;
+    const events = ctx.log.events;
+    const note = (prediction: Prediction | undefined) => {
+      const request = events[index];
+      const miss =
+        prediction &&
+        request?.type === "request" &&
+        cacheMissAt(events, index, {
+          keptPrefix: prediction.kept,
+          price: requestPrice(ctx, request),
+        });
+      return miss ? cacheMissLine(miss) : cacheNote(usage, prediction?.tokens);
+    };
+    const deferred = req.predictedAt.has(index) ? undefined : predictions.get(req)?.get(index);
+    if (deferred) transcript.addChild(new Block(() => note(deferred()) ?? ""));
     else {
-      const note = cacheNote(usage, req.predictedAt.get(req.lastTurnIndex));
-      if (note) transcript.addChild(new Block(note));
+      const text = note(req.predictedAt.get(index));
+      if (text) transcript.addChild(new Block(text));
     }
   }
   for (const tc of e.toolCalls) {
@@ -991,10 +1023,14 @@ function renderRequest(
       contextWindow,
     });
   });
-  const predicted = once(() => {
+  const predicted = once((): Prediction => {
     const { messages } = input();
     const lastSent = previous();
-    return predictedCache(lastSent, messages, unchangedTextPrefix(lastSent, messages));
+    const keep = unchangedTextPrefix(lastSent, messages);
+    return {
+      tokens: predictedCache(lastSent, messages, keep),
+      kept: lastSent !== undefined && keep === lastSent.length,
+    };
   });
   const conversation = isConversationRequest(e);
   if (e.reason === "compaction") req.lastCompactionIndex = index;
@@ -1018,12 +1054,12 @@ function renderRequest(
 /** 回放中尚未投影的最近正常步;最后一个正常步总是立即投影并写回 lastSent。 */
 const pendingSent = new WeakMap<RequestState, () => Message[]>();
 /** 回放中尚未计算的预计相同前缀,回复的缓存说明展开时再取。 */
-const predictions = new WeakMap<RequestState, Map<number, () => number>>();
+const predictions = new WeakMap<RequestState, Map<number, () => Prediction>>();
 
-function deferredPredictions(req: RequestState): Map<number, () => number> {
+function deferredPredictions(req: RequestState): Map<number, () => Prediction> {
   const known = predictions.get(req);
   if (known) return known;
-  const map = new Map<number, () => number>();
+  const map = new Map<number, () => Prediction>();
   predictions.set(req, map);
   return map;
 }

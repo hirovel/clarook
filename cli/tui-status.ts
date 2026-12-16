@@ -1,11 +1,12 @@
 // 运行界面的固定状态与输入提示。只投影已有事件与状态,不改变 Agent 的执行策略。
 
 import { type ContextSize, contextSize } from "../src/context.js";
-import { fmtCostApprox, type UsageTotals } from "../src/cost.js";
+import { fmtCost, fmtCostApprox, type UsageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import type { ToolDef } from "../src/provider.js";
 import { DEFAULT_STATUS_WIDGETS, type StatusStyle, type StatusWidget } from "../src/status-bar.js";
 import { isActiveTask } from "../src/subagent.js";
+import { coldCacheHint } from "./cache-cold.js";
 import { shortcutLines } from "./cards.js";
 import { fmtTok } from "./inspector-format.js";
 import { K, keyLabel, pairLabel, pressed } from "./keybindings.js";
@@ -439,6 +440,37 @@ export class InputHints implements Component {
   invalidate(): void {}
   render(width: number): string[] {
     return inputHintLines(this.context(), width);
+  }
+}
+
+/** 当前模型声明的缓存寿命(毫秒);没声明就是未知。与缓存保活读同一份。 */
+export function cacheTtlMs(ctx: TuiContext): number | undefined {
+  const { providerName, model } = ctx.model.info;
+  const seconds = ctx.deps.settings?.cacheFor?.(`${providerName}/${model}`)?.ttlSeconds;
+  return seconds === undefined ? undefined : seconds * 1000;
+}
+
+/** 输入框上方的冷缓存提示:空闲时才算,发出请求后自然消失(最近一次使用变成了现在)。 */
+export class ColdCacheLine implements Component {
+  constructor(private readonly context: () => TuiContext) {}
+  invalidate(): void {}
+  render(width: number): string[] {
+    const ctx = this.context();
+    if (ctx.agent.running || ctx.work.busy) return [];
+    const { model } = ctx.model.info;
+    const state = ctx.agent.cacheWarmingStatus.state;
+    const hint = coldCacheHint({
+      events: ctx.log.events,
+      now: ctx.deps.clock?.now() ?? Date.now(),
+      ttlMs: cacheTtlMs(ctx),
+      price: ctx.priceFor(model),
+      warming: state === "scheduled" || state === "refreshing",
+    });
+    if (!hint) return [];
+    const cost = hint.cost !== undefined ? ` ≈ ${fmtCost(hint.cost)}` : "";
+    return [
+      ` ${truncateToWidth(c.notice(`Cache likely expired · next request re-reads ~${fmtTok(hint.tokens)} tokens${cost}`), Math.max(1, width - 2))}`,
+    ];
   }
 }
 

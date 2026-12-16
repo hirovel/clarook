@@ -4,6 +4,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it } from "vitest";
+import { cacheMissAt } from "../cli/cache-cold.js";
 import { cacheNote, changeNote, firstRunLines, messageMarks, thinkingLines } from "../cli/cards.js";
 import { compareInputs, type InputSnapshot, requestSnapshot } from "../cli/input-comparison.js";
 import type { ModelSettings } from "../cli/model-settings.js";
@@ -197,6 +198,10 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     await app.command("/inspect usage");
     expect(doc(app)).toContain("known cost subtotal");
     expect(doc(app)).toContain("missing usage");
+    // 末尾一节:声明过却没调用的 echo,带去掉它的设置;第二次请求没有用量,如实写出。
+    expect(doc(app)).toContain("Declared, never called · 1 of 1 declared definitions · 2 requests");
+    expect(doc(app)).toContain("remove: /settings tools.disable [echo]");
+    expect(doc(app)).toContain("32 unreported");
     app.stop();
 
     const unpriced = bootB(replies()).app;
@@ -1660,6 +1665,132 @@ describe("变化说明与缓存说明", () => {
       cacheNote({ inputTokens: 4000, outputTokens: 5, cacheReadTokens: 0 }, 500),
     ).toBeUndefined();
     expect(cacheNote({ inputTokens: 4000, outputTokens: 5 }, 3000)).toBeUndefined();
+  });
+
+  it("冷缓存提示:声明的寿命已过、保活不在保、重读够多时输入框上方一行;一个到期定时器;发出请求后消失", async () => {
+    let clock = 0;
+    const timers: { at: number; run: () => void }[] = [];
+    const fakeClock = {
+      now: () => clock,
+      setTimer: (run: () => void, delayMs: number) => {
+        const timer = { at: clock + delayMs, run };
+        timers.push(timer);
+        return { clear: () => timers.splice(timers.indexOf(timer), 1) };
+      },
+    };
+    const price = { input: 2, output: 0 };
+    const turn = (inputTokens: number): AssistantTurn => ({
+      text: "ok",
+      toolCalls: [],
+      stopReason: "end",
+      usage: { inputTokens, outputTokens: 100, cacheReadTokens: 0 },
+    });
+    const start = async (
+      ttlSeconds: number | undefined,
+      inputTokens = 30_000,
+      over: Partial<TuiAppDeps> = {},
+    ) => {
+      const settings = {
+        cacheFor: () => (ttlSeconds === undefined ? {} : { ttlSeconds }),
+        priceFor: () => price,
+      } as unknown as ModelSettings;
+      const { app, log } = bootB(scriptedB([turn(inputTokens), turn(inputTokens)]), {
+        settings,
+        clock: fakeClock,
+        ...over,
+      });
+      timers.length = 0;
+      await app.submit("first");
+      return { app, log, sentAt: lastSent(log) };
+    };
+    // 事件时刻是真实时间;假时钟对齐到它上面。
+    function lastSent(log: EventLog): number {
+      const sent = [...log.events].reverse().find((e) => e.type === "request");
+      return Date.parse(sent?.at ?? "");
+    }
+    const HINT = "Cache likely expired · next request re-reads ~30k tokens ≈ $0.060";
+
+    const { app, log, sentAt } = await start(300);
+    // 只排一个定时器,在“发出时刻 + 寿命”之后一毫秒。
+    expect(timers.map((timer) => timer.at)).toEqual([sentAt + 300_000 + 1]);
+    clock = sentAt + 299_000;
+    expect(doc(app)).not.toContain("Cache likely expired");
+    clock = sentAt + 301_000;
+    expect(doc(app)).toContain(HINT);
+    // 提示在输入框上方。
+    const lines = doc(app).split("\n");
+    const hint = lines.findIndex((line) => line.includes("Cache likely expired"));
+    expect(lines.slice(hint + 1).some((line) => line.includes("Enter send"))).toBe(true);
+    await app.submit("again");
+    clock = lastSent(log) + 1_000;
+    expect(doc(app)).not.toContain("Cache likely expired");
+    app.stop();
+
+    // 寿命未知、重读太少、保活正在保:都不显示。
+    for (const [ttl, tokens, over] of [
+      [undefined, 30_000, {}],
+      [300, 5_000, {}],
+      [300, 30_000, { cacheWarming: "idle" }],
+    ] as const) {
+      const view = await start(ttl, tokens, over);
+      clock = view.sentAt + 10 * 3_600_000;
+      if (ttl !== undefined && tokens === 30_000)
+        expect(view.app.agent.cacheWarmingStatus.state).toBe("scheduled");
+      expect(doc(view.app)).not.toContain("Cache likely expired");
+      view.app.stop();
+    }
+  });
+
+  it("缓存未命中行:前缀保留却只读到少量缓存时,在那一步下面写重读量、金额与空闲;重开会话一样;不够门槛、压缩之后或没有用量时没有", async () => {
+    const turn = (inputTokens: number, cacheReadTokens?: number): AssistantTurn => ({
+      text: "ok",
+      toolCalls: [],
+      stopReason: "end",
+      usage: {
+        inputTokens,
+        outputTokens: 10,
+        ...(cacheReadTokens !== undefined && { cacheReadTokens }),
+      },
+    });
+    const run = async (second: AssistantTurn) => {
+      const { app, log } = bootB(scriptedB([turn(30_000, 0), second]), {
+        price: { input: 2, output: 0 },
+      });
+      await app.submit("first");
+      await app.submit("second");
+      const screen = doc(app);
+      app.stop();
+      return { screen, log };
+    };
+    const { screen, log } = await run(turn(31_000, 0));
+    const missLine = /Cache miss · re-read ~30k tokens ≈ \$0\.060 · idle \d+s/;
+    expect(screen.match(new RegExp(missLine, "g"))).toHaveLength(1);
+    // 重开:同一份日志回放,同一行。
+    const reopened = bootB(
+      scriptedB([]),
+      { price: { input: 2, output: 0 } },
+      EventLog.create(log.events),
+    );
+    expect(doc(reopened.app)).toMatch(missLine);
+    reopened.app.stop();
+
+    // 漏读不到门槛、没有缓存读取字段:没有这一行。
+    expect((await run(turn(31_000, 15_000))).screen).not.toContain("Cache miss");
+    expect((await run(turn(31_000))).screen).not.toContain("Cache miss");
+    // 两次请求之间有压缩:前缀是有意换掉的。
+    const events = [...log.events];
+    const second = events.map((e) => e.type).lastIndexOf("request");
+    const compacted = [
+      ...events.slice(0, second),
+      { type: "compaction", at: now(), summary: "s", coversFrom: 1, coversUpTo: 2 } as AgentEvent,
+      ...events.slice(second),
+    ];
+    expect(
+      cacheMissAt(compacted, second + 1, { keptPrefix: true, price: undefined }),
+    ).toBeUndefined();
+    expect(cacheMissAt(events, second, { keptPrefix: true, price: undefined })).toMatchObject({
+      tokens: 30_000,
+    });
   });
 
   it("思考缺省一行,展开后逐行;首屏五个动词", () => {
