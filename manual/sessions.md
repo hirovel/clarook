@@ -50,7 +50,7 @@ A text-only response that reaches its output or context limit is kept as incompl
 
 **Lifetime.** A goal lives only in the Clarook process that set it. Switching or reloading the session, quitting, and moving to another point in `/session tree` end it. When you open a session whose goal was still active, nothing is sent; the transcript shows `The goal ended with the previous run` and `/goal CONDITION` sets it again. Goals work in the interactive interface only, not in one-shot runs, RPC or the SDK.
 
-**Where to see it.** The transcript shows one line when the goal is set, one per check with the round, the verdict and its reason, one when it pauses and one when it ends. The automated message appears as one line, not as your message. While a goal exists the status bar shows `Goal · round 2`, `Goal · checking round 2`, `Goal · waiting for sub-agents to report` or `Goal · paused`, whatever `statusWidgets` selects. The Loop box in `/pipeline` shows `goal round 2`. In the inspector's request list a check shows as `side` while it runs and as `goal check` once its verdict or pause is recorded; the events page lists it as `side question`.
+**Where to see it.** The transcript shows one line when the goal is set, one per check with the round, the verdict and its reason, one when it pauses and one when it ends. The automated message appears as one line, not as your message. While a goal exists the status bar shows `Goal · round 2`, `Goal · checking round 2`, `Goal · waiting for sub-agents to report` or `Goal · paused`, whatever `statusWidgets` selects. The Loop box in `/pipeline` shows `goal round 2`. The inspector lists each check as `goal check` from the moment it is sent, on the request list and on the events page.
 
 ## Run a prompt on a schedule
 

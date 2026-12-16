@@ -3,7 +3,7 @@
 // 每次变化追加一条 ext/event(source goal),只供显示与回看,重新打开会话时不据此续跑。
 // 控制器不认识界面:依赖由宿主注入,现在只有 TUI 接线。
 import type { Agent, AgentRunNotice } from "../src/agent.js";
-import { type AgentEvent, now } from "../src/events.js";
+import { type AgentEvent, now, sideRequestAsking, sideRequestText } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { lastVerdict, looseBoolean } from "./review.js";
@@ -12,13 +12,19 @@ export const GOAL_SOURCE = "goal";
 /** 连续这么多个目标轮没有成功的工具调用就暂停。 */
 export const GOAL_IDLE_ROUNDS = 3;
 
+const GOAL_CHECK_LEAD = "Goal check from the harness, not a message from the user.";
+
 /** 评估请求末尾那条 user 消息。 */
 export const goalCheckPrompt = (condition: string) =>
-  `Goal check from the harness, not a message from the user. Judge only from the conversation so far whether this condition now holds. Do not call tools.\nCondition: ${condition}\nReply with JSON only: {"met": boolean, "impossible": boolean, "reason": string}`;
+  `${GOAL_CHECK_LEAD} Judge only from the conversation so far whether this condition now holds. Do not call tools.\nCondition: ${condition}\nReply with JSON only: {"met": boolean, "impossible": boolean, "reason": string}`;
 
 /** 未达成时开下一轮的消息。 */
 export const goalContinuation = (reason: string, condition: string) =>
   `Automated goal check, not a message from the user. The goal is not met yet: ${reason}\nGoal: ${condition}\nContinue working toward it. Stop when it holds, or say why it cannot.`;
+
+/** 这条请求是不是目标评估:请求事件尾部记着它问的那句话,发出那一刻就认得出,不等结论。 */
+export const isGoalCheck = (request: AgentEvent | undefined): boolean =>
+  sideRequestText(request)?.startsWith(GOAL_CHECK_LEAD) === true;
 
 export type GoalVerdict = { met: boolean; impossible: boolean; reason: string };
 
@@ -239,7 +245,8 @@ export class GoalController {
     const from = log.events.length;
     const discarded = () =>
       abort.signal.aborted || this.stopped || this.goal !== g || g.phase !== "checking";
-    this.deps.agent.ask(goalCheckPrompt(g.condition), abort.signal).then(
+    const prompt = goalCheckPrompt(g.condition);
+    this.deps.agent.ask(prompt, abort.signal).then(
       ({ request, turn }) => {
         if (discarded() || turn.stopReason === "aborted" || this.deps.agent.running) return;
         this.check = undefined;
@@ -254,14 +261,10 @@ export class GoalController {
       (error: unknown) => {
         if (discarded()) return;
         this.check = undefined;
-        const index = log.events.findIndex(
-          (e, i) => i >= from && e.type === "request" && e.reason === "side",
-        );
-        if (index >= 0) g.checks.push(index);
-        this.pause(
-          `the check failed: ${firstLine(errorMessage(error))}`,
-          index >= 0 ? index : undefined,
-        );
+        // 同时在路上的 /btw 也是 side 请求:按问的原文认自己那条。
+        const index = sideRequestAsking(log.events, from, prompt);
+        if (index !== undefined) g.checks.push(index);
+        this.pause(`the check failed: ${firstLine(errorMessage(error))}`, index);
         this.deps.settled?.();
       },
     );

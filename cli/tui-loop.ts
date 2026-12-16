@@ -5,6 +5,7 @@ import { fmtTok } from "./inspector-format.js";
 import { fmtWait, type LoopState, parseLoop } from "./loop.js";
 import { textReview } from "./session-view.js";
 import { c } from "./theme.js";
+import { hangLine } from "./tui-block.js";
 import type { TuiContext } from "./tui-context.js";
 import { plainDisplayText } from "./tui-format.js";
 
@@ -54,17 +55,22 @@ function when(ctx: TuiContext, loop: Readonly<LoopState>): string {
 }
 
 function open(ctx: TuiContext): void {
-  const body = () => {
+  const body = (width: number) => {
     const loops = ctx.loops?.list ?? [];
     if (!loops.length) return [c.muted("No loop is running."), "", c.muted(USAGE)].join("\n");
     return [
+      // 首行折下来的部分对齐到编号之后;提示词行按它的前导空格悬挂。
       ...loops.flatMap((loop) => [
-        c.text(
-          plainDisplayText(
-            `#${loop.id} · every ${loop.label} · ${when(ctx, loop)} · fired ${loop.fired}× · ${spend(ctx, loop)}`,
+        ...hangLine(
+          c.text(
+            plainDisplayText(
+              `#${loop.id} · every ${loop.label} · ${when(ctx, loop)} · fired ${loop.fired}× · ${spend(ctx, loop)}`,
+            ),
           ),
+          width,
+          `#${loop.id} · `.length,
         ),
-        c.muted(`  ${plainDisplayText(loop.prompt)}`),
+        ...hangLine(c.muted(`  ${plainDisplayText(loop.prompt)}`), width),
         "",
       ]),
       c.subtle(

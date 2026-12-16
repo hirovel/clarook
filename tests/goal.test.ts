@@ -7,14 +7,18 @@ import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyPreset, type Bootstrap, parseCommonArgs } from "../cli/bootstrap.js";
 import { GoalController, goalCheckPrompt, goalContinuation } from "../cli/goal.js";
+import { eventSummary } from "../cli/inspector-events.js";
 import { prepareSessionRuntime } from "../cli/session-runtime.js";
 import { createTuiApp } from "../cli/tui-app.js";
+import { SIDE_PROMPT } from "../cli/tui-btw.js";
 import { Agent } from "../src/agent.js";
 import type { Preset } from "../src/config.js";
 import type { Price } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
+import type { ModelResolveRequest, ModelResolver } from "../src/model.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
+import { ProviderError } from "../src/providers/errors.js";
 import { TaskSessions } from "../src/subagent.js";
 import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
@@ -90,8 +94,19 @@ const echo = defineTool({
 });
 
 /** 交互界面:命令、对话行、状态栏、浮层与检视器都走真实接线。 */
-function boot(replies: Reply[], log = new EventLog()) {
+function boot(
+  replies: Reply[],
+  log = new EventLog(),
+  hold?: (reason: ModelResolveRequest["reason"]) => Promise<void> | undefined,
+) {
   const { provider, sent } = scripted(replies);
+  // 异步的模型解析:hold 决定这一次解析要不要等。旁问与评估的解析都是 direct。
+  const resolveModel: ModelResolver | undefined =
+    hold &&
+    (async (request) => {
+      await hold(request.reason);
+      return { provider, modelLocator: "m", contextWindow: 100000 };
+    });
   const term = new VirtualTerminal(100, 30);
   const app = createTuiApp({
     terminal: term,
@@ -103,6 +118,7 @@ function boot(replies: Reply[], log = new EventLog()) {
     systemPrompt: "sys",
     price: { input: 10, output: 10 },
     onExit: () => {},
+    ...(resolveModel && { resolveModel }),
   });
   const screen = () => app.lines(100).map(stripAnsi).join("\n");
   const goals = () =>
@@ -141,8 +157,13 @@ describe("目标模式", () => {
     await s.app.command("/goal Make X");
     expect(s.sent[1]?.last).toEqual({ role: "user", content: "Make X" });
     await until(() => s.sent.length === 4);
-    // 评估进行中:状态栏常驻一行。
+    // 评估进行中:状态栏常驻一行;检视器的请求列表与事件页从一开始就叫它 goal check。
     expect(s.screen()).toContain("Goal · checking round 1");
+    s.app.inspector.open();
+    expect(s.app.inspector.lines().map(stripAnsi).join("\n")).toContain("goal check");
+    s.app.inspector.close();
+    const running = s.log.events.indexOf(s.sides()[0] as AgentEvent);
+    expect(eventSummary(s.log.events, running).text).toContain("goal check");
     answer(verdict(false, "R1 missing", false, 1000));
     await until(() => s.goals().at(-1)?.kind === "end");
     await tick();
@@ -509,5 +530,61 @@ describe("目标模式", () => {
     await tasks.waitForIdle();
     expect(sent.map((x) => x.check)).toEqual([false, false, false, true, false, false, true]);
     expect(goal.state).toMatchObject({ ended: "met", round: 1 });
+  });
+  it("评估与旁问同时在路上:先开问的一方不一定先写进日志,各自的失败仍记在各自的请求上", async () => {
+    // 拦住下一次 direct 解析(旁问或评估),直到 release。
+    let held: { release?: () => void } | undefined;
+    const hold = (reason: string) => {
+      const h = held;
+      if (reason !== "direct" || !h || h.release) return undefined;
+      return new Promise<void>((resolve) => {
+        h.release = resolve;
+      });
+    };
+    const fail = async (): Promise<AssistantTurn> => {
+      throw new ProviderError("400 bad request", { status: 400, retryable: false });
+    };
+    const s = boot(
+      [say("round one"), fail, fail, say("round two"), verdict(true, "done"), fail],
+      undefined,
+      hold,
+    );
+    const asked = (index: unknown) => {
+      const e = typeof index === "number" ? s.log.events[index] : undefined;
+      return e?.type === "request" ? e.body?.tail.at(-1) : undefined;
+    };
+    const btws = () =>
+      s.log.events.filter(
+        (e): e is Extract<AgentEvent, { type: "ext/event" }> =>
+          e.type === "ext/event" && e.source === "btw",
+      );
+    // 评估先开问、解析慢;旁问后开问却先写进日志,先失败。
+    held = {};
+    await s.app.command("/goal Make X");
+    await until(() => held?.release !== undefined);
+    await s.app.command("/btw first?");
+    await until(() => btws().length === 1);
+    held.release?.();
+    await until(() => s.goals().at(-1)?.kind === "pause");
+    expect(asked(s.goals().at(-1)?.payload.request)).toEqual({
+      role: "user",
+      content: goalCheckPrompt("Make X"),
+    });
+    expect(asked(btws()[0]?.payload.request)).toEqual({
+      role: "user",
+      content: `${SIDE_PROMPT}first?`,
+    });
+    // 反过来:旁问先开问、解析慢;下一轮的评估后开问却先写进日志。
+    held = {};
+    await s.app.command("/btw second?");
+    await until(() => held?.release !== undefined);
+    await s.app.submit("go on");
+    await until(() => s.goals().at(-1)?.kind === "end");
+    held.release?.();
+    await until(() => btws().length === 2);
+    expect(asked(btws()[1]?.payload.request)).toEqual({
+      role: "user",
+      content: `${SIDE_PROMPT}second?`,
+    });
   });
 });

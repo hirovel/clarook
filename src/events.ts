@@ -461,6 +461,26 @@ export function isSideRequest(events: readonly AgentEvent[], index: number | und
   return request?.type === "request" && request.reason === "side";
 }
 
+/** 旁问请求问的那句话:Agent.ask 把它接在消息最后,请求事件的 body 尾部原样记着。 */
+export function sideRequestText(request: AgentEvent | undefined): string | undefined {
+  if (request?.type !== "request" || request.reason !== "side") return undefined;
+  const last = request.body?.tail.at(-1);
+  return last?.role === "user" ? last.content : undefined;
+}
+
+/**
+ * from 起第一条问的正是 content 的旁问请求。几个旁问同时在路上时,
+ * 谁先开问不等于谁的请求先写进日志(模型解析可以是异步的),按问题原文认领才不会挂错。
+ */
+export function sideRequestAsking(
+  events: readonly AgentEvent[],
+  from: number,
+  content: string,
+): number | undefined {
+  for (let i = from; i < events.length; i++) if (sideRequestText(events[i]) === content) return i;
+  return undefined;
+}
+
 /** 只有普通任务请求能校准任务上下文、工具目录和最近对话锚。 */
 export function isConversationRequest(request: {
   reason: Extract<AgentEvent, { type: "request" }>["reason"];

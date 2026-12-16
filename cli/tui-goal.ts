@@ -6,9 +6,12 @@ import { type GoalState, unfinishedGoal } from "./goal.js";
 import { fmtTok, pctOf } from "./inspector-format.js";
 import { textReview } from "./session-view.js";
 import { c } from "./theme.js";
+import { hangLine } from "./tui-block.js";
 import type { TuiContext } from "./tui-context.js";
 import { plainDisplayText } from "./tui-format.js";
 
+/** 标签列宽:最长的标签 Last check 加一格。 */
+const LABEL = 11;
 const USAGE = "Usage: /goal CONDITION sets a goal · /goal shows it · /goal clear ends it";
 
 /** 评估请求的合计:token 与估价都从日志里这些请求的用量取。 */
@@ -74,7 +77,7 @@ function stateText(g: Readonly<GoalState>): string {
 }
 
 function open(ctx: TuiContext): void {
-  const body = () => {
+  const body = (width: number) => {
     const g = ctx.goal?.state;
     if (!g) {
       const left = unfinishedGoal(ctx.log.events);
@@ -87,7 +90,11 @@ function open(ctx: TuiContext): void {
         c.muted(USAGE),
       ].join("\n");
     }
-    const row = (k: string, v: string) => `${c.muted(k.padEnd(11))} ${c.text(plainDisplayText(v))}`;
+    // 值折行后续行对齐到值那一列,不顶回行首。
+    const row = (k: string, v: string) =>
+      hangLine(`${c.muted(k.padEnd(LABEL))} ${c.text(plainDisplayText(v))}`, width, LABEL + 1).join(
+        "\n",
+      );
     const last = g.last;
     return [
       row("Condition", g.condition),
@@ -104,7 +111,7 @@ function open(ctx: TuiContext): void {
       c.subtle(
         g.phase === "ended"
           ? "/goal CONDITION sets a new goal"
-          : "Each check is one side request in the inspector (Ctrl+R) · /goal clear ends it",
+          : "Each check is one request, listed as goal check in the inspector (Ctrl+R) · /goal clear ends it",
       ),
     ].join("\n");
   };

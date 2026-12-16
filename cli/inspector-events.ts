@@ -19,6 +19,7 @@ import { systemParts, systemText } from "../src/system-prompt.js";
 import { contentBlocks, contentText } from "../src/tool-result.js";
 import { compactionDecisionText } from "./cards.js";
 import { renderExtEvent } from "./ext-events.js";
+import { isGoalCheck } from "./goal.js";
 import {
   clock,
   firstLine,
@@ -296,7 +297,9 @@ export function eventSummary(
             : e.reason === "overflow-retry"
               ? "overflow retry · "
               : e.reason === "side"
-                ? "side question · "
+                ? isGoalCheck(e)
+                  ? "goal check · "
+                  : "side question · "
                 : "";
       let resp: Extract<AgentEvent, { type: "assistant/message" }> | undefined;
       let receipt: Extract<AgentEvent, { type: "request/usage" }> | undefined;

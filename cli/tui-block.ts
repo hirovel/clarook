@@ -28,11 +28,11 @@ export function hangingIndent(plain: string): number {
   return 0;
 }
 
-/** 把一行折到 width 列以内,续行补悬挂缩进。 */
-export function hangLine(line: string, width: number): string[] {
+/** 把一行折到 width 列以内,续行补悬挂缩进;标签列版式由调用方给出值所在的列。 */
+export function hangLine(line: string, width: number, column?: number): string[] {
   if (visibleWidth(line) <= width) return [line];
   const plain = stripTerminalSequences(line);
-  const indent = Math.min(hangingIndent(plain), Math.max(0, width - 10));
+  const indent = Math.min(column ?? hangingIndent(plain), Math.max(0, width - 10));
   const head = sliceByColumn(line, 0, indent);
   const body = sliceByColumn(line, indent, Number.MAX_SAFE_INTEGER);
   const wrapped = wrapTextWithAnsi(body, Math.max(1, width - indent));

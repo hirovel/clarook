@@ -1,7 +1,7 @@
 // 旁问 /btw:用下一次正常请求的同一前缀加一条问题发一次请求,答案只在浮层里看,不进对话。
 // 问与答记成一条 ext/event(source btw),恢复会话后 /btw 仍能重开;请求本身记为 side,照常计费。
 import { costOf, fmtCostApprox } from "../src/cost.js";
-import { type AgentEvent, now } from "../src/events.js";
+import { type AgentEvent, now, sideRequestAsking } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { fmtTok, pctOf } from "./inspector-format.js";
@@ -124,8 +124,9 @@ export function btwCommand(ctx: TuiContext, question: string): void {
   running.set(log, entry);
   const from = log.events.length;
   open(ctx, log, ex);
+  const prompt = SIDE_PROMPT + question;
   ctx.agent
-    .ask(SIDE_PROMPT + question, abort.signal)
+    .ask(prompt, abort.signal)
     .then(
       ({ request, turn }) => {
         ex.request = request;
@@ -138,10 +139,9 @@ export function btwCommand(ctx: TuiContext, question: string): void {
       },
       (error: unknown) => {
         ex.error = abort.signal.aborted ? CANCELLED : errorMessage(error);
-        const index = log.events.findIndex(
-          (e, i) => i >= from && e.type === "request" && e.reason === "side",
-        );
-        if (index >= 0) ex.request = index;
+        // 同时在路上的目标评估也是 side 请求:按问的原文认自己那条。
+        const index = sideRequestAsking(log.events, from, prompt);
+        if (index !== undefined) ex.request = index;
       },
     )
     .finally(() => {

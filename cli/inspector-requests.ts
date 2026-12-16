@@ -25,7 +25,7 @@ import { type SystemPrompt, systemParts, systemText } from "../src/system-prompt
 import { contentText } from "../src/tool-result.js";
 import { compactionDecisionText } from "./cards.js";
 import { renderExtEvent } from "./ext-events.js";
-import { GOAL_SOURCE } from "./goal.js";
+import { GOAL_SOURCE, isGoalCheck } from "./goal.js";
 import { prefixBreaks, unchangedTextPrefix } from "./input-comparison.js";
 import {
   cacheUsageLines,
@@ -122,6 +122,7 @@ export function collectRequests(events: readonly AgentEvent[]): RequestRecord[] 
             results: [],
             retries: [],
             before: [],
+            ...(isGoalCheck(e) && { goal: true }),
           };
           out.push(side);
           requests.set(i, side);
@@ -245,11 +246,10 @@ export function collectRequests(events: readonly AgentEvent[]): RequestRecord[] 
             owner.ended = e.payload.error ? "failed" : "answered · not added to the conversation";
           break;
         }
-        // 目标评估也是 side 请求:指向它的结论或暂停事件把那一行标成目标评估。
+        // 目标评估的结论或暂停事件补上那一行的结果。
         if (e.source === GOAL_SOURCE && typeof e.payload.request === "number") {
           const owner = requests.get(e.payload.request);
-          if (owner?.request.reason === "side") {
-            owner.goal = true;
+          if (owner?.goal) {
             owner.ended =
               e.kind === "verdict"
                 ? `goal ${e.payload.met ? "met" : e.payload.impossible ? "impossible" : "not met"}`

@@ -50,7 +50,7 @@
 
 **存续。** 目标只活在设它的那个 Clarook 进程里。换会话、重载会话、退出，以及在 `/session tree` 里换到历史上的另一处，都会结束它。打开一个目标还开着的会话时，什么都不发；对话里显示 `The goal ended with the previous run`，用 `/goal 条件` 重新设。目标只在交互界面里有，一次性运行、RPC 和 SDK 里没有。
 
-**在哪里看。** 对话里设目标时一行，每次评估一行（轮次、结论和理由），暂停一行，结束一行。自动消息显示为一行，不显示成你发的消息。有目标时状态栏常驻 `Goal · round 2`、`Goal · checking round 2`、`Goal · waiting for sub-agents to report` 或 `Goal · paused`，不受 `statusWidgets` 的选择影响。`/pipeline` 的 Loop 框显示 `goal round 2`。检视器的请求列表里，评估进行中显示为 `side`，结论或暂停记下之后显示为 `goal check`；事件页列为 `side question`。
+**在哪里看。** 对话里设目标时一行，每次评估一行（轮次、结论和理由），暂停一行，结束一行。自动消息显示为一行，不显示成你发的消息。有目标时状态栏常驻 `Goal · round 2`、`Goal · checking round 2`、`Goal · waiting for sub-agents to report` 或 `Goal · paused`，不受 `statusWidgets` 的选择影响。`/pipeline` 的 Loop 框显示 `goal round 2`。检视器的请求列表和事件页从评估发出那一刻起就把它列为 `goal check`。
 
 ## 按时间间隔运行一段提示
 
