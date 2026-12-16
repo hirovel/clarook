@@ -574,7 +574,7 @@ describe("/review", () => {
     });
     const worktree = testDirectory("review-worktree-");
     writeFileSync(join(worktree, ".git"), `gitdir: ${join(r.root, ".git")}\n`);
-    await refused("is not a folder (a linked worktree", {
+    await refused("which is not inside a repository's .git/worktrees", {
       cwd: worktree,
       trust: projectTrustKey(worktree),
     });
@@ -789,6 +789,22 @@ describe("/review", () => {
     expect(brief).toContain("M big.ts · 80.0 KiB · Content not shown: over 50 KiB.");
     expect(brief).toContain("=== n.txt ===\n(empty file)");
     expect(brief).toContain("Changed files (8):");
+    // 清单 300 行之后的文件只列路径,留给审查者自己读;一万个文件时路径也截断,末尾给数目。
+    const many = Array.from({ length: 10_000 }, (_, i) => ({
+      path: `packages/core/src/module-${i}/index.ts`,
+      status: "M",
+      text: "+x",
+      bytes: 2,
+    }));
+    const wide = codeReviewInput(
+      { commit: "0123456789abcdef", ref: undefined, tracked: many, untracked: [], rules: [] },
+      { root: "/r" },
+    );
+    expect(wide.length).toBeLessThanOrEqual(INPUT_CHARS);
+    expect(wide).toContain(
+      "Not included (read them yourself):\npackages/core/src/module-300/index.ts\npackages/core/src/module-301/index.ts\n",
+    );
+    expect(wide).toMatch(/\n… and \d+ more files, not listed\.\n/);
     // 严重度认不出记 medium,行号不是正整数记 null,标题缺省取说明;没有 findings 数组的不算。
     expect(
       parseFindings(

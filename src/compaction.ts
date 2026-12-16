@@ -10,6 +10,7 @@ import {
 import { contextTokens, estimateInput, estimateTokens, messageTokens } from "./context.js";
 import type { AgentEvent, Usage } from "./events.js";
 import { history } from "./history.js";
+import { imageTokens } from "./images.js";
 import {
   type Composition,
   compactionState,
@@ -401,9 +402,11 @@ function checkpointTokens(message: Message): number {
     chars += message.reasoning?.length ?? 0;
     for (const call of message.toolCalls)
       chars += call.name.length + (JSON.stringify(call.args)?.length ?? 0);
-  } else if (message.role === "user") chars += (message.images?.length ?? 0) * 4800;
+  } else if (message.role === "user")
+    for (const image of message.images ?? []) chars += imageTokens(image) * 4;
   else if (message.role === "tool")
-    chars += contentBlocks(message.content).filter((block) => block.type === "image").length * 4800;
+    for (const block of contentBlocks(message.content))
+      if (block.type === "image") chars += imageTokens(block) * 4;
   return Math.ceil(chars / 4);
 }
 

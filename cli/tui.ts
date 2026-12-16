@@ -16,6 +16,13 @@ import {
 import { startTuiSession } from "./tui-session.js";
 import { ProcessTerminal, setCapabilityOverrides } from "./ui/index.js";
 import { checkForUpdate, UPDATE_COMMAND } from "./update-check.js";
+import {
+  closeWorktree,
+  enterWorktree,
+  openWorktree,
+  type WorktreeRun,
+  worktreeStartNote,
+} from "./worktree.js";
 
 let controller: Awaited<ReturnType<typeof startTuiSession>> | undefined;
 let terminal: ProcessTerminal | undefined;
@@ -23,6 +30,8 @@ let exitCode = 0;
 let fatalDetail: string | undefined;
 let interrupted = false;
 let summarized = false;
+/** --worktree 建好或复用的工作树;退出时检查一次。 */
+let worktree: WorktreeRun | undefined;
 const updateCheck = new AbortController();
 const detailOf = (error: unknown) => (error as Error)?.stack ?? String(error);
 /** 等排队中的终端输出写完再退出,最多 1 秒。Windows 的终端写入是异步的,直接退出会丢掉关鼠标与键盘协议的复位序列。 */
@@ -50,7 +59,20 @@ const exit = () => {
     console.error(`\n${fatalDetail}`);
     if (controller) console.error(`session log: ${controller.file()}`);
   }
-  void flushOutput().then(() => process.exit(exitCode));
+  void finishWorktree()
+    .then(flushOutput)
+    .then(() => process.exit(exitCode));
+};
+/** 退出时查工作树:没有改动就删,否则留着;结果一行打在退出摘要之后。 */
+const finishWorktree = async () => {
+  const run = worktree;
+  worktree = undefined;
+  if (!run) return;
+  try {
+    console.log(await closeWorktree(run));
+  } catch (error) {
+    console.error(`Worktree kept: ${run.dir} on branch ${run.branch} (${errorMessage(error)})`);
+  }
 };
 const emergency = (error: unknown) => {
   updateCheck.abort();
@@ -118,6 +140,7 @@ try {
   }
   const boot = bootstrap();
   let preparedExtensions: readonly LoadedExtensionModule[] | undefined;
+  const explicit = args;
   args = boot.resolve(args);
   if (!args.offline) boot.refreshCatalog();
   if (args.help) {
@@ -134,6 +157,21 @@ try {
     }
   }
   if (boot.configCreated) console.log(`config template created: ${DEFAULT_CONFIG_PATH}`);
+  if (args.worktree !== undefined) {
+    const opened = await openWorktree(
+      process.cwd(),
+      args.worktree === true ? undefined : args.worktree,
+      args,
+    );
+    if (!opened.ok) {
+      console.error(opened.message);
+      process.exit(2);
+    }
+    worktree = opened.run;
+    enterWorktree(worktree);
+    // 项目设置层按新的工作目录重新解析;许可经映射仍按主检出查。
+    args = boot.resolve(explicit);
+  }
   // 色板与按键在画出第一行之前定下;配置有错时在进入界面前报错。
   try {
     // 先问终端的底色:主题按它选深浅两组里的一组,并核对每个颜色的对比度。问不到就看环境变量。
@@ -150,6 +188,7 @@ try {
       setCapabilityOverrides({ images: args.inlineImages === "off" ? null : args.inlineImages });
   } catch (error) {
     console.error(errorMessage(error));
+    await finishWorktree();
     process.exit(2);
   }
   controller = await startTuiSession({
@@ -162,7 +201,9 @@ try {
       return terminal;
     },
     onExit: exit,
+    ...(worktree && { worktree }),
   });
+  if (worktree) controller.app().note(worktreeStartNote(worktree));
   if (interrupted) {
     await controller.close();
     exit();
@@ -178,5 +219,6 @@ try {
   }
 } catch (error) {
   console.error(errorMessage(error));
+  await finishWorktree();
   process.exit(2);
 }

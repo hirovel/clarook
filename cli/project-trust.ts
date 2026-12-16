@@ -2,17 +2,39 @@
 // 许可是持久的,所以启动最早的阶段(选主题、解析设置)就能查到。
 // 没记住的目录按本次运行的选择决定:命令行 --trust / --no-trust,再看 projectTrust 设置。
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { loadConfig, type Preset, updateConfig } from "../src/config.js";
 import { errorMessage as message } from "../src/providers/errors.js";
 import { settingDef } from "../src/settings.js";
 import type { ExtensionCandidate } from "./extension-discovery.js";
 import type { ProjectMcpServerListing } from "./mcp/config.js";
 
-/** 许可表里目录的键:真实路径;Windows 路径不分大小写,统一小写。 */
-export const projectTrustKey = (path: string): string => {
+/** 真实路径;Windows 路径不分大小写,统一小写。 */
+const realKey = (path: string): string => {
   const real = realpathSync(path);
   return process.platform === "win32" ? real.toLowerCase() : real;
+};
+
+/**
+ * --worktree 的这次运行:工作树是受信仓库的一份检出,里面的目录按主检出里同一相对路径的键查许可、记许可。
+ * 只在入口建好工作树、切换目录时设一次;工作目录本来就是整个进程共有的事实,这张映射跟着它走。
+ */
+let worktreeMirror: { dir: string; main: string } | undefined;
+export function mirrorWorktreeTrust(worktree: string | undefined, main?: string): void {
+  worktreeMirror =
+    worktree === undefined || main === undefined
+      ? undefined
+      : { dir: realKey(worktree), main: realKey(main) };
+}
+
+/** 许可表里目录的键:真实路径;--worktree 运行里工作树内的目录换成主检出里的同一路径。 */
+export const projectTrustKey = (path: string): string => {
+  const key = realKey(path);
+  if (!worktreeMirror) return key;
+  const rel = relative(worktreeMirror.dir, key);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))
+    ? join(worktreeMirror.main, rel)
+    : key;
 };
 
 export type ProjectExtensionReview = {

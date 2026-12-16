@@ -954,6 +954,31 @@ describe("checkpointSummary", () => {
     ).toBeNull();
   });
 
+  it("近期预算按图片尺寸计:一张大照片就到预算,小图标不到", () => {
+    const png = (width: number, height: number) => {
+      const head = Buffer.alloc(24);
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(head);
+      head.writeUInt32BE(13, 8);
+      head.write("IHDR", 12, "ascii");
+      head.writeUInt32BE(width, 16);
+      head.writeUInt32BE(height, 20);
+      return { mimeType: "image/png" as const, data: head.toString("base64") };
+    };
+    const cut = (width: number, height: number) =>
+      keepCheckpointTokens(2000)(
+        ev([
+          { type: "session/start", at: "t", model: "fake", system: "" },
+          { type: "user/message", text: "old task" },
+          { type: "assistant/message", text: "old answer", toolCalls: [], stopReason: "end" },
+          { type: "user/message", text: "look", images: [png(width, height)] },
+          { type: "assistant/message", text: "seen", toolCalls: [], stopReason: "end" },
+        ]),
+        100000,
+      );
+    expect(cut(4000, 3000)).toBe(3);
+    expect(cut(64, 64)).toBe(1);
+  });
+
   it("摘要失败或取消不交付部分payload，已取消请求不发起，也不改写原事实", async () => {
     for (const failure of ["length", "abort"] as const) {
       const events = longTurn();

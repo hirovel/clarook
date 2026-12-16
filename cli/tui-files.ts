@@ -453,7 +453,7 @@ function workingTreePage(ctx: TuiContext): {
       }
       const control = new AbortController();
       reading = control;
-      void workingTree(access.root, { ...ctx.deps.git, signal: control.signal }).then((result) => {
+      void workingTree(access, { ...ctx.deps.git, signal: control.signal }).then((result) => {
         if (control.signal.aborted) return;
         reading = undefined;
         text = result.ok ? treeText(ctx, access.root, result.tree) : c.danger(result.message);

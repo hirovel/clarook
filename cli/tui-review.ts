@@ -94,7 +94,7 @@ export async function reviewCommand(ctx: TuiContext, arg: string): Promise<void>
   ctx.updateStatus();
   try {
     // Esc、/stop 与界面停止中止这个信号:正在跑的 git 进程组随之被杀,后面的命令不再启动。
-    const read = await reviewChanges(access.root, args.base, {
+    const read = await reviewChanges(access, args.base, {
       ...ctx.deps.git,
       signal: entry.abort.signal,
     });

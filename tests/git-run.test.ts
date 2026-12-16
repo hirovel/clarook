@@ -6,9 +6,23 @@ import { chmodSync, existsSync, mkdirSync, symlinkSync, unlinkSync, writeFileSyn
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type GitSpawn, reviewChanges, runGit, workingTree } from "../cli/git-run.js";
-import { projectTrustKey } from "../cli/project-trust.js";
+import { parseCommonArgs } from "../cli/args.js";
+import {
+  type GitSpawn,
+  gitAccess,
+  mainCheckout,
+  reviewChanges,
+  runGit,
+  workingTree,
+} from "../cli/git-run.js";
+import {
+  mirrorWorktreeTrust,
+  projectTrustDecision,
+  projectTrustKey,
+} from "../cli/project-trust.js";
+import { realPath } from "../cli/tools/fs.js";
 import { createTuiApp } from "../cli/tui-app.js";
+import { closeWorktree, openWorktree } from "../cli/worktree.js";
 import { EventLog } from "../src/log.js";
 import type { Provider } from "../src/provider.js";
 import { textResult } from "../src/tool-result.js";
@@ -160,9 +174,37 @@ describe("/diff 工作树页", () => {
       projectTrustKey(sub),
       "Trusting a subfolder does not cover the repository's own configuration.",
     );
-    const worktree = testDirectory("git-worktree-");
-    writeFileSync(join(worktree, ".git"), `gitdir: ${join(root, ".git")}\n`);
-    await refused(worktree, projectTrustKey(worktree), "is not a folder (a linked worktree");
+    // 链接工作树:主检出受信时照常读;只信工作树目录、gitdir 不在 .git/worktrees 下、commondir 指向别处都拒绝。
+    const linked = join(testDirectory("git-linked-"), "lw");
+    execFileSync("git", ["-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", linked], {
+      cwd: root,
+      env: { ...env, GIT_CONFIG_NOSYSTEM: "1" },
+    });
+    const seen: string[][] = [];
+    const accepted = boot(linked, { trust: projectTrustKey(root), env, spawned: seen });
+    await accepted.app.command("/diff");
+    accepted.app.dialogInput("\t");
+    await settle(accepted.page);
+    expect(accepted.page()).toContain("[Working tree]");
+    expect(seen[0]).toContain(`--git-dir=${realPath(join(root, ".git", "worktrees", "lw"))}`);
+    accepted.app.stop();
+    await refused(linked, projectTrustKey(linked), "Trusting the worktree folder does not cover");
+    const outside = testDirectory("git-gitdir-");
+    writeFileSync(join(outside, ".git"), `gitdir: ${join(root, ".git")}\n`);
+    await refused(
+      outside,
+      projectTrustKey(root),
+      "which is not inside a repository's .git/worktrees",
+    );
+    // commondir 伪造成另一个仓库的 .git:主检出受信也不认。
+    const forged = testDirectory("git-forged-");
+    const fakeDir = join(root, ".git", "worktrees", "fake");
+    mkdirSync(fakeDir, { recursive: true });
+    writeFileSync(join(fakeDir, "commondir"), `${join(forged, "evil", ".git")}\n`);
+    writeFileSync(join(fakeDir, "gitdir"), `${join(forged, ".git")}\n`);
+    mkdirSync(join(forged, "evil", ".git"), { recursive: true });
+    writeFileSync(join(forged, ".git"), `gitdir: ${fakeDir}\n`);
+    await refused(forged, projectTrustKey(root), "does not lead back to");
   });
 
   it("仓库配置里的 fsmonitor、外部 diff、pager 与钩子不运行", async () => {
@@ -180,7 +222,7 @@ describe("/diff 工作树页", () => {
     mkdirSync(join(root, ".git", "hooks"), { recursive: true });
     writeFileSync(join(root, ".git", "hooks", "post-index-change"), `#!/bin/sh\ntouch ${marker}\n`);
     chmodSync(join(root, ".git", "hooks", "post-index-change"), 0o755);
-    const result = await workingTree(root, { env });
+    const result = await workingTree(mainCheckout(root), { env });
     expect(result.ok && result.tree.unstaged.map((file) => file.path)).toEqual(["b.txt"]);
     // /review 的命令(rev-parse、diff 对提交、ls-files、ls-tree、cat-file)同样不运行它们;
     // 过大的未跟踪文件只给大小,不读正文。
@@ -213,7 +255,7 @@ describe("/diff 工作树页", () => {
       writeFileSync(join(root, ":/x", "n.txt"), "n\n");
     }
     writeFileSync(join(root, "big.txt"), "x".repeat(60 * 1024));
-    const review = await reviewChanges(root, undefined, { env });
+    const review = await reviewChanges(mainCheckout(root), undefined, { env });
     if (!review.ok) throw new Error(review.message);
     // 那次提交带走了暂存的 a.txt:对 HEAD 只剩未暂存的 b.txt。
     expect(review.changes.tracked.map((f) => [f.status, f.path])).toEqual([["M", "b.txt"]]);
@@ -234,7 +276,7 @@ describe("/diff 工作树页", () => {
     execFileSync("git", ["init", "-q"], { cwd: fresh, env });
     writeFileSync(join(fresh, "n.txt"), "n\n");
     execFileSync("git", ["add", "n.txt"], { cwd: fresh, env });
-    const first = await reviewChanges(fresh, undefined, { env });
+    const first = await reviewChanges(mainCheckout(fresh), undefined, { env });
     expect(
       first.ok && [first.changes.commit, first.changes.tracked.map((f) => f.status + f.path)],
     ).toEqual([undefined, ["An.txt"]]);
@@ -267,7 +309,7 @@ describe("/diff 工作树页", () => {
       unlinkSync(join(root, "m.txt"));
       symlinkSync("t1", join(root, "m.txt"));
       writeFileSync(join(root, odd), "Q-NEW\n");
-      const tree = await workingTree(root, { env });
+      const tree = await workingTree(mainCheckout(root), { env });
       if (!tree.ok) throw new Error(tree.message);
       const shown = (file: { hunks?: { kind: string; text: string }[][]; note?: string }) =>
         file.hunks?.flat().map((line) => line.kind + line.text) ?? file.note;
@@ -280,7 +322,7 @@ describe("/diff 工作树页", () => {
       expect(tree.tree.staged.map((file) => [file.path, file.note])).toEqual([
         ["a.txt", "Content not shown: the patch could not be matched to this file."],
       ]);
-      const review = await reviewChanges(root, undefined, { env });
+      const review = await reviewChanges(mainCheckout(root), undefined, { env });
       if (!review.ok) throw new Error(review.message);
       expect(
         review.changes.tracked.map((file) => [
@@ -353,7 +395,7 @@ describe("/diff 工作树页", () => {
     };
     vi.useFakeTimers();
     const slow = fake();
-    const waiting = runGit(root, ["diff"], { spawn: () => slow });
+    const waiting = runGit(mainCheckout(root), ["diff"], { spawn: () => slow });
     await vi.advanceTimersByTimeAsync(29_999);
     expect(slow.kill).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
@@ -365,7 +407,7 @@ describe("/diff 工作树页", () => {
     vi.useRealTimers();
 
     const loud = fake();
-    const reading = runGit(root, ["diff"], { spawn: () => loud });
+    const reading = runGit(mainCheckout(root), ["diff"], { spawn: () => loud });
     loud.stdout?.emit("data", Buffer.alloc(8 * 1024 * 1024));
     loud.stdout?.emit("data", Buffer.alloc(1));
     expect(await reading).toEqual({
@@ -374,5 +416,147 @@ describe("/diff 工作树页", () => {
         "git diff printed more than 8 MiB; stopped reading. Run it in a shell to see all of it.",
     });
     expect(loud.kill).toHaveBeenCalledWith("SIGKILL");
+  });
+});
+
+describe("--worktree", () => {
+  const home = process.cwd();
+  // 退出检查会把进程目录切回主检出(Windows 删不掉当前目录):每例之后切回来。
+  afterEach(() => process.chdir(home));
+  const counting =
+    (spawned: string[][]): GitSpawn =>
+    (file, args, options) => {
+      spawned.push(args);
+      return spawn(file, args, options);
+    };
+  const plain =
+    (root: string, env: NodeJS.ProcessEnv) =>
+    (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: root,
+        env: { ...env, GIT_CONFIG_NOSYSTEM: "1" },
+        stdio: "pipe",
+      })
+        .toString()
+        .trim();
+
+  it("受信仓库:建在 .clarook/worktrees、从子目录进同一子目录;无改动退出删掉,有改动或新提交留下;同名复用", async () => {
+    const { root, env } = makeRepo("wt-trusted-");
+    const git = plain(root, env);
+    mkdirSync(join(root, "d"));
+    writeFileSync(join(root, "d", "f.txt"), "f\n");
+    git("add", "d/f.txt");
+    git("commit", "-qm", "d");
+    const before = git("status", "--porcelain");
+    const choice = { trust: true, trustRoot: projectTrustKey(root) };
+    const spawned: string[][] = [];
+    const opts = { env, spawn: counting(spawned) };
+    const opened = await openWorktree(join(root, "d"), "a", choice, opts);
+    if (!opened.ok) throw new Error(opened.message);
+    const dir = join(root, ".clarook", "worktrees", "a");
+    expect(opened.run).toMatchObject({
+      dir,
+      cwd: join(dir, "d"),
+      branch: "worktree-a",
+      from: "main",
+      created: true,
+    });
+    expect(git("worktree", "list", "--porcelain")).toContain(`branch refs/heads/worktree-a`);
+    expect(realPath(git("-C", dir, "rev-parse", "--show-toplevel"))).toBe(realPath(dir));
+    // 主检出的 git status 一行都没多。
+    expect(git("status", "--porcelain")).toBe(before);
+    // 项目许可:这次运行里工作树内的目录按主检出的同一路径查;不映射时工作树是一个没记过的目录。
+    expect(projectTrustDecision(dir, choice)).toBe("ask");
+    mirrorWorktreeTrust(dir, root);
+    expect(projectTrustKey(join(dir, "d"))).toBe(projectTrustKey(join(root, "d")));
+    expect(projectTrustDecision(dir, choice)).toBe("trust");
+    mirrorWorktreeTrust(undefined);
+    expect(await closeWorktree(opened.run, opts)).toBe(
+      "Worktree a removed: no changes and no new commits; branch worktree-a deleted.",
+    );
+    expect(existsSync(dir)).toBe(false);
+    expect(git("branch", "--list", "worktree-a")).toBe("");
+
+    // 未提交的文件:留下,说出路径与分支;同名再开是复用。
+    const b = await openWorktree(root, "b", choice, opts);
+    if (!b.ok) throw new Error(b.message);
+    writeFileSync(join(b.run.dir, "new.txt"), "n\n");
+    const kept = await closeWorktree(b.run, opts);
+    expect(kept.split("\n")[0]).toBe(
+      `Worktree kept (uncommitted or untracked files): ${b.run.dir} on branch worktree-b`,
+    );
+    expect(kept).toContain("merge worktree-b");
+    const again = await openWorktree(root, "b", choice, opts);
+    expect(again.ok && again.run.created).toBe(false);
+    // 新提交:留下。
+    const c = await openWorktree(root, "c", choice, opts);
+    if (!c.ok) throw new Error(c.message);
+    writeFileSync(join(c.run.dir, "c.txt"), "c\n");
+    plain(c.run.dir, env)("add", "c.txt");
+    plain(c.run.dir, env)("-c", "core.hooksPath=/dev/null", "commit", "-qm", "c");
+    expect((await closeWorktree(c.run, opts)).split("\n")[0]).toBe(
+      `Worktree kept (1 new commit): ${c.run.dir} on branch worktree-c`,
+    );
+    expect(git("branch", "--list", "worktree-c")).toContain("worktree-c");
+  });
+
+  it("未受信、只信子目录、从链接工作树启动、名字不合法:一行原因,一个 git 进程都不启动", async () => {
+    const { root, env } = makeRepo("wt-refused-");
+    const spawned: string[][] = [];
+    const opts = { env, spawn: counting(spawned) };
+    const sub = join(root, "sub");
+    mkdirSync(sub);
+    const linked = join(testDirectory("wt-linked-"), "lw");
+    plain(root, env)("-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", linked);
+    const cases: [string, string | undefined, object, string][] = [
+      [root, "a", {}, `is not trusted`],
+      [sub, "a", { trust: true, trustRoot: projectTrustKey(sub) }, "Trusting a subfolder"],
+      [linked, "a", { trust: true }, "is a linked worktree or submodule checkout"],
+      [root, "bad name", { trust: true }, "is not valid"],
+    ];
+    for (const [start, name, choice, reason] of cases) {
+      const result = await openWorktree(start, name, choice, opts);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.message).toContain(reason);
+        expect(result.message).not.toContain("\n");
+      }
+    }
+    expect(spawned).toEqual([]);
+    expect(() => parseCommonArgs(["--worktree", "a..b"])).toThrow("is not valid");
+    expect(parseCommonArgs(["--worktree", "--trust"])).toMatchObject({
+      worktree: true,
+      trust: true,
+    });
+    expect(parseCommonArgs(["--worktree", "x-1"]).worktree).toBe("x-1");
+  });
+
+  it("仓库里埋的 post-checkout 钩子与 fsmonitor 在建、工作树页、删除时都不运行;普通 git worktree add 会运行钩子", async () => {
+    const { root, env } = makeRepo("wt-hostile-");
+    const marker = join(root, ".home-outside", "ran");
+    const script = join(root, ".home-outside", "mark.sh");
+    writeFileSync(script, `#!/bin/sh\ntouch ${marker}\n`);
+    chmodSync(script, 0o755);
+    const git = plain(root, env);
+    git("config", "core.fsmonitor", script);
+    mkdirSync(join(root, ".git", "hooks"), { recursive: true });
+    writeFileSync(join(root, ".git", "hooks", "post-checkout"), `#!/bin/sh\ntouch ${marker}\n`);
+    chmodSync(join(root, ".git", "hooks", "post-checkout"), 0o755);
+    const choice = { trust: true, trustRoot: projectTrustKey(root) };
+    const opened = await openWorktree(root, undefined, choice, {
+      env,
+      now: new Date(2026, 11, 16, 17, 30),
+    });
+    if (!opened.ok) throw new Error(opened.message);
+    expect(opened.run.name).toBe("wt-1216-1730");
+    const access = gitAccess(opened.run.cwd, choice);
+    if (!access.ok) throw new Error(access.message);
+    const tree = await workingTree(access, { env });
+    expect(tree.ok && tree.tree.untracked).toEqual([]);
+    expect(await closeWorktree(opened.run, { env })).toContain("removed");
+    expect(existsSync(marker)).toBe(false);
+    // 对照:同一个仓库里直接 git worktree add,钩子运行。Windows 上钩子要经 Git 自带的 sh,这里只在 POSIX 上断言。
+    git("worktree", "add", "-q", join(testDirectory("wt-control-"), "ctl"));
+    if (process.platform !== "win32") expect(existsSync(marker)).toBe(true);
   });
 });

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyPreset, type Bootstrap, parseCommonArgs } from "../cli/bootstrap.js";
-import { LoopController, loopText } from "../cli/loop.js";
+import { isLoopRun, LoopController, loopText } from "../cli/loop.js";
 import { prepareSessionRuntime } from "../cli/session-runtime.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { Agent } from "../src/agent.js";
@@ -241,6 +241,9 @@ describe("循环提示", () => {
       async () => {
         throw new ProviderError("400 bad request", { status: 400, retryable: false });
       },
+      say("sweep 1"),
+      say("mine"),
+      say("sweep 2"),
     ]);
     await s.app.command("/loop 5m tidy up");
     await until(() => s.sent.length === 1);
@@ -261,6 +264,32 @@ describe("循环提示", () => {
     await s.clock.advance(3_600_000);
     expect(s.sent).toHaveLength(3);
     expect(s.clock.pending()).toBe(0);
+    // 自动接续已被撤销而循环不知情(例如换会话已确认、新会话还在准备):到点那次发不出去,
+    // fire 后面紧跟一条 refused;下一条消息之后补的那次编号不变,紧挨着它的消息仍画成循环的一轮。
+    await s.app.command("/loop 5m sweep");
+    await until(() => s.sent.length === 4);
+    await settle();
+    s.app.agent.pauseBackground();
+    await s.clock.advance(300_000);
+    expect(s.sent).toHaveLength(4);
+    await s.app.submit("back");
+    await until(() => s.sent.length === 6);
+    await settle();
+    expect(
+      s
+        .loopEvents()
+        .filter((e) => e.payload.id === 2)
+        .map((e) => `${e.kind} ${e.payload.fired ?? ""}`.trim()),
+    ).toEqual(["start", "fire 1", "fire 2", "refused 2", "fire 2"]);
+    const events = s.log.events;
+    const fires = events.flatMap((e, i) =>
+      e.type === "ext/event" && e.source === "loop" && e.kind === "fire" && e.payload.id === 2
+        ? [i]
+        : [],
+    );
+    expect(fires.map((i) => isLoopRun(events, i + 1))).toEqual([true, false, true]);
+    expect(s.screen()).toContain("automated loop message · [Loop #2 · every 5m] sweep");
+    expect(s.screen()).not.toContain("› [Loop #2");
   });
 
   it("目标与循环同时开着:一次空闲只开一轮,目标先;目标结束后欠着的循环才跑", async () => {

@@ -339,8 +339,10 @@ export function parseFindings(text: string): Findings | undefined {
   });
 }
 
-/** 文件清单最多列这么多行;再多的只给数目。 */
+/** 文件清单最多列这么多行(带状态与大小,参与正文分配);再往后的只列路径。 */
 const LIST_MAX = 300;
+/** 清单之后只列路径的那一段最多占这么多字符,补丁仍有四分之三;再多的只给数目。 */
+const REST_CHARS = INPUT_CHARS / 4;
 const kib = (bytes: number) => `${(bytes / 1024).toFixed(1)} KiB`;
 
 /** 比较起点的说明:卡片、主对话里的消息与审查者的请求共用。 */
@@ -387,9 +389,18 @@ export function codeReviewInput(
   const label = (f: ReviewFile) =>
     `${f.status === "?" ? "untracked" : f.status} ${f.path} · ${kib(f.bytes)}`;
   const listed = all.slice(0, LIST_MAX);
+  // 一千个改动文件、平均 25 到 43 字符的路径,剩下 700 个路径约 1.8 万到 3.1 万字符,占上限的一成到一成半。
+  const rest: string[] = [];
+  let restChars = 0;
+  for (const f of all.slice(LIST_MAX)) {
+    if (restChars + f.path.length + 1 > REST_CHARS) break;
+    rest.push(f.path);
+    restChars += f.path.length + 1;
+  }
+  const left = all.length - LIST_MAX - rest.length;
   const more =
     all.length > LIST_MAX
-      ? `\n… and ${all.length - LIST_MAX} more files, not listed or included.`
+      ? `\n\nNot included (read them yourself):${rest.map((path) => `\n${path}`).join("")}${left ? `\n… and ${left} more files, not listed.` : ""}`
       : "";
   // 清单按每个文件都放不下的最坏情况预留,补丁再填剩下的量;整条消息一定在上限之内。
   const tail = (why: string) => ` · not included below (${why}); read it yourself`;

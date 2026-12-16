@@ -40,6 +40,7 @@ import type { LoadedExtensionFlag } from "./extensions.js";
 import { remotePackageSource } from "./packages.js";
 import { projectSettings, projectTrustKey } from "./project-trust.js";
 import { isToolPromptStyle } from "./tool-prompts.js";
+import { worktreeNameProblem } from "./worktree.js";
 
 function parseRegisteredSetting(key: string, value: string): unknown {
   const def = settingDef(key);
@@ -133,6 +134,8 @@ export type CommonArgs = {
   trust?: boolean;
   /** --trust 所指目录的键,applyPreset 按启动目录填;换目录后重新解析参数时原样带着。 */
   trustRoot?: string;
+  /** --worktree [NAME]:会话在受信仓库的新 git 工作树里跑;true 表示没给名字,由入口按时间生成。 */
+  worktree?: string | true;
   /** 项目设置层盖住的设置在没有项目层时的值(键 → 值);见 userSettings。 */
   withoutProject?: Record<string, unknown>;
   /** 项目资源未受信时的缺省做法;只来自命令行之外的用户配置与预设,项目 settings.json 不能设。 */
@@ -566,6 +569,18 @@ export function parseCommonArgs(
       case "--no-trust":
         out.trust = false;
         break;
+      case "--worktree": {
+        // 名字可省:下一个参数不以 - 开头时才当名字。一次性运行把任务写在 --worktree 之前或用 --prompt。
+        const next = argv[i + 1];
+        if (next === undefined || next.startsWith("-")) out.worktree = true;
+        else {
+          const problem = worktreeNameProblem(next);
+          if (problem) throw new Error(problem);
+          out.worktree = next;
+          i++;
+        }
+        break;
+      }
       case "--project-trust":
         out.projectTrust = parseRegisteredSetting(
           "projectTrust",
@@ -769,6 +784,7 @@ Options
   --system-prompt <file> | --append-system-prompt <file>
   --trust | --no-trust           load or skip this folder's .clarook extensions, packages, prompts, settings, themes and .mcp.json servers for this run; nothing is saved; --trust covers the starting folder only
   --project-trust ask|always|never   untrusted project resources: ask in the UI and skip without one (default), always load, never load
+  --worktree [NAME]              run this session in a new git worktree of the trusted repository (.clarook/worktrees/NAME, branch worktree-NAME, from HEAD); removed on exit when unchanged
   --lifecycle-error-policy continue|stop  explicit session check failures (default continue); veto always stops
   --input-error-policy stop|continue  extension input failures (default stop); cancellation always stops
   --tool-prompts brief|explain|rules   tool description level (default explain); edit single descriptions with /set toolprompts edit <tool>

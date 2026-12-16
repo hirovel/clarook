@@ -60,6 +60,8 @@ export async function startTuiSession(options: {
   session?: ReturnType<typeof openSession>;
   terminal: () => Terminal;
   onExit: () => void;
+  /** --worktree 的工作树:头部显示它的名字与分支。 */
+  worktree?: { name: string; branch: string; dir: string };
 }) {
   let boot = options.boot;
   const { preparedExtensions } = options;
@@ -237,6 +239,7 @@ export async function startTuiSession(options: {
           ...(savedInputs && { inputs: savedInputs }),
           saveInputs: args.saveInputs ?? true,
           terminal,
+          ...(options.worktree && { worktree: options.worktree }),
           cwd: runtime?.cwd ?? directoryAt(session.log.events)?.cwd ?? entryCwd,
           log: session.log,
           sessionLogs: () => session.sessions.logs(),

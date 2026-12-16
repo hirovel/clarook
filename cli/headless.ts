@@ -47,6 +47,13 @@ import { prepareSessionRuntime } from "./session-runtime.js";
 import { recordSessionSetup, withResumedSetup } from "./session-setup.js";
 import { copySession, resolveSessionFile } from "./sessions.js";
 import { runShellCommand } from "./user-shell.js";
+import {
+  closeWorktree,
+  enterWorktree,
+  openWorktree,
+  type WorktreeRun,
+  worktreeStartNote,
+} from "./worktree.js";
 
 export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   const rpc = mode === "rpc";
@@ -92,6 +99,29 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   } catch (err) {
     console.error(errorMessage(err));
     process.exit(2);
+  }
+  // --worktree:先在启动目录过门槛并建好工作树,再按工作树目录重新解析;会话记录按新目录存放。
+  let worktree: WorktreeRun | undefined;
+  if (args.worktree !== undefined) {
+    const opened = await openWorktree(
+      process.cwd(),
+      args.worktree === true ? undefined : args.worktree,
+      args,
+    );
+    if (!opened.ok) {
+      console.error(opened.message);
+      process.exit(2);
+    }
+    worktree = opened.run;
+    enterWorktree(worktree);
+    try {
+      args = boot.resolve(explicit);
+    } catch (err) {
+      console.error(errorMessage(err));
+      console.error(await closeWorktree(worktree));
+      process.exit(2);
+    }
+    console.error(worktreeStartNote(worktree));
   }
   let choice: ReturnType<typeof boot.choose>;
   let session = openSession(args, sessionsDir(boot.config));
@@ -872,6 +902,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
         );
     } else emitResult?.();
   }
+  // 运行结束:工作树没有改动就删掉,否则留着;结果打在 stderr,不混进回复。
+  if (worktree) console.error(await closeWorktree(worktree));
 
   /** 本次调用的计数、用量与可选费用估算;成功与失败的摘要共用。 */
   function counters(events: readonly AgentEvent[], startIndex: number) {

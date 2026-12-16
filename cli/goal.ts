@@ -1,6 +1,6 @@
 // 目标模式:用户给一个完成条件,每一轮自然结束后用同一前缀发一次评估(Agent.ask,记为 side 请求),
-// 未达成就以一条 source goal 的自定义消息开下一轮。状态只活在设它的这个进程里;
-// 每次变化追加一条 ext/event(source goal),只供显示与回看,重新打开会话时不据此续跑。
+// 未达成就以一条 source goal 的自定义消息开下一轮。每次变化追加一条 ext/event(source goal);
+// 重新打开会话时,日志里没结束的目标以暂停状态接回,不发请求,等用户下一条消息。
 // 控制器不认识界面:依赖由宿主注入,现在只有 TUI 接线。
 import type { Agent, AgentRunNotice } from "../src/agent.js";
 import { type AgentEvent, now, sideRequestAsking, sideRequestText } from "../src/events.js";
@@ -14,6 +14,9 @@ export const GOAL_SOURCE = "goal";
 export const GOAL_IDLE_ROUNDS = 3;
 
 const GOAL_CHECK_LEAD = "Goal check from the harness, not a message from the user.";
+
+/** 重新打开的会话接回目标时记下的暂停原因。 */
+const GOAL_REOPENED = "the session was reopened";
 
 /** 评估请求末尾那条 user 消息。 */
 export const goalCheckPrompt = (condition: string) =>
@@ -131,6 +134,23 @@ export class GoalController {
     this.record("set", { condition });
   }
 
+  /**
+   * 重新打开的会话里接回日志中没结束的目标:暂停状态,轮数与评估花费从零算,不授予自动接续许可。
+   * 记一条带 restored 的 pause,对话据它画“接回”那一行;下一条用户消息照常恢复。
+   */
+  restore(condition: string): void {
+    this.goal = {
+      condition,
+      phase: "paused",
+      round: 0,
+      idle: 0,
+      reason: GOAL_REOPENED,
+      waiting: false,
+      checks: [],
+    };
+    this.record("pause", { round: 0, reason: GOAL_REOPENED, condition, restored: true });
+  }
+
   clear(): boolean {
     if (!this.live) return false;
     const occupied = this.busy;
@@ -148,7 +168,7 @@ export class GoalController {
     return true;
   }
 
-  /** 界面停止:取消进行中的评估,此后不再动作。日志里不追加,重新打开时按“随上次运行结束”显示。 */
+  /** 界面停止:取消进行中的评估,此后不再动作。日志里不追加,重新打开时以暂停接回。 */
   stop(): void {
     this.stopped = true;
     this.abortCheck();
@@ -376,7 +396,7 @@ function stopReason(notice: AgentRunNotice): string {
 
 type GoalEvent = Extract<AgentEvent, { type: "ext/event" }>;
 
-/** 日志里最后一个目标还没结束时返回它的条件;重新打开的会话据此显示一行说明。 */
+/** 日志里最后一个目标还没结束时返回它的条件;重新打开的会话据此接回。日志只追加,压缩不删这些事件。 */
 export function unfinishedGoal(events: readonly AgentEvent[]): string | undefined {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
@@ -403,6 +423,11 @@ export function goalLine(
           ? { tone: "danger", text: `· Goal check · round ${p.round} · impossible${reason}` }
           : { tone: "notice", text: `· Goal check · round ${p.round} · not met${reason}` };
     case "pause":
+      if (p.restored === true)
+        return {
+          tone: "notice",
+          text: `· Goal restored, paused: ${String(p.condition)} · your next message resumes it · /goal clear drops it`,
+        };
       return {
         tone: "notice",
         text: `· Goal paused${reason} · your next message resumes it · /goal clear ends it`,

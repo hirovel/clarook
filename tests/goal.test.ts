@@ -267,7 +267,7 @@ describe("目标模式", () => {
     expect(s.screen()).toContain("Goal ended: the session moved to another point in its history");
   });
 
-  it("评估中用户开新一轮:评估作废,不出结论不续跑;界面停止取消评估;重新打开不续跑,只说明一行", async () => {
+  it("评估中用户开新一轮:评估作废,不出结论不续跑;界面停止取消评估;重新打开以暂停接回,下一条消息之后评估;清除后不再接回", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-goal-"));
     const file = join(tmp, "s.jsonl");
     const signals: AbortSignal[] = [];
@@ -284,19 +284,46 @@ describe("目标模式", () => {
     await tick();
     expect(s.goals().map((e) => e.kind)).toEqual(["set"]);
     await s.log.checkpoint();
+    await s.log.recording?.dispose();
 
-    const reopened = boot([], EventLog.load(file));
+    // 重新打开:没结束的目标以暂停接回,不发请求;对话、状态栏与浮层都看得见。
+    const reopened = boot(
+      [say("back"), verdict(false, "not yet"), hang(signals)],
+      EventLog.load(file, { attach: true }),
+    );
     await tick();
     expect(reopened.sent).toEqual([]);
     expect(reopened.screen()).toContain(
-      "The goal ended with the previous run · /goal CONDITION sets it again",
+      "Goal restored, paused: Finish B · your next message resumes it · /goal clear drops it",
     );
+    expect(reopened.screen()).toContain("Goal · paused · your next message resumes it");
+    expect(reopened.goals().map((e) => e.kind)).toEqual(["set", "pause"]);
     await reopened.app.command("/goal");
     const overlay = reopened.app.dialogLines().map(stripAnsi).join("\n");
-    expect(overlay).toContain("No goal is active.");
     expect(overlay).toContain("Finish B");
+    expect(overlay).toContain("paused: the session was reopened");
+    reopened.app.dialogInput("\x1b");
     await tick();
     expect(reopened.sent).toEqual([]);
+    // 下一条消息跑一轮,结束后评估一次;轮数从零重新数。
+    await reopened.app.submit("continue");
+    await until(() => signals.length === 3);
+    expect(reopened.sent.map((x) => x.check)).toEqual([false, true, false]);
+    expect(reopened.goals().map((e) => e.kind)).toEqual(["set", "pause", "resume", "verdict"]);
+    expect(reopened.goals().at(-1)?.payload.round).toBe(1);
+    // /goal clear 结束它;再打开不接回,不写日志,不发请求。
+    await reopened.app.command("/goal clear");
+    reopened.app.stop();
+    await tick();
+    await reopened.log.checkpoint();
+    await reopened.log.recording?.dispose();
+    const again = boot([], EventLog.load(file));
+    await tick();
+    expect(again.sent).toEqual([]);
+    expect(again.goals().map((e) => e.kind)).toEqual(["set", "pause", "resume", "verdict", "end"]);
+    expect(again.screen()).not.toContain("Goal · paused");
+    await again.app.command("/goal");
+    expect(again.app.dialogLines().map(stripAnsi).join("\n")).toContain("No goal is active.");
   });
 
   it("运行中设目标:条件按插话送进这一轮,这一轮就是第一轮;空闲时评估中按 Esc 取消评估并暂停", async () => {

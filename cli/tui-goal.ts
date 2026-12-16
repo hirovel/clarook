@@ -2,7 +2,7 @@
 import { costOf, fmtCostApprox } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { errorMessage } from "../src/providers/errors.js";
-import { type GoalState, unfinishedGoal } from "./goal.js";
+import type { GoalState } from "./goal.js";
 import { fmtTok, pctOf } from "./inspector-format.js";
 import { textReview } from "./session-view.js";
 import { c } from "./theme.js";
@@ -79,17 +79,7 @@ function stateText(g: Readonly<GoalState>): string {
 function open(ctx: TuiContext): void {
   const body = (width: number) => {
     const g = ctx.goal?.state;
-    if (!g) {
-      const left = unfinishedGoal(ctx.log.events);
-      return [
-        c.muted("No goal is active."),
-        ...(left !== undefined
-          ? ["", c.muted(`The last goal ended with the previous run: ${plainDisplayText(left)}`)]
-          : []),
-        "",
-        c.muted(USAGE),
-      ].join("\n");
-    }
+    if (!g) return [c.muted("No goal is active."), "", c.muted(USAGE)].join("\n");
     // 值折行后续行对齐到值那一列,不顶回行首。
     const row = (k: string, v: string) =>
       hangLine(`${c.muted(k.padEnd(LABEL))} ${c.text(plainDisplayText(v))}`, width, LABEL + 1).join(

@@ -2,7 +2,7 @@
 // 提示是用户自己写、自己排的,所以按用户消息送给模型,不带扩展数据的前言;
 // 那一轮的来源仍是自动的(extension),不算用户的下一条消息,不恢复暂停的目标与循环。
 // 正在跑或自动接续被撤销(Esc、上限)时只记“欠一次”,空闲后一轮一轮补;错过多少次都只补一次。
-// 状态只活在设它的界面里;开始、触发、停止各追加一条 ext/event(source loop),只供显示,重新打开不恢复。
+// 状态只活在设它的界面里;开始、触发(被拒时另记 refused)、停止各追加一条 ext/event(source loop),只供显示,重新打开不恢复。
 // 时钟与计时器可注入,测试用假时钟;不认识界面,宿主注入依赖。
 import type { Agent, AgentRunNotice } from "../src/agent.js";
 import { type AgentEvent, now as stamp } from "../src/events.js";
@@ -251,13 +251,16 @@ export class LoopController {
   private fire(loop: LoopState): void {
     const from = this.deps.log.events.length;
     const text = loopText(loop.id, loop.label, loop.prompt);
-    // fire 记在 user 消息之前、紧挨着它,带同一段正文:对话与花费上限的拒绝据此认出这是循环的一轮,
-    // 不加事件类型。发不出去时这条 fire 后面没有同文的 user 消息,不会认错。
-    this.record("fire", { id: loop.id, fired: loop.fired + 1, text });
+    // fire 记在 user 消息之前、紧挨着它,带同一段正文:对话与花费上限的拒绝据此认出这是循环的一轮。
+    // 内核在追加 user 消息的同一次调用里才决定收不收,fire 只能先记;被拒时紧跟一条 refused 说明这次没发出,
+    // 同一个编号留给下一次。
+    const fired = loop.fired + 1;
+    this.record("fire", { id: loop.id, fired, text });
     try {
       this.deps.agent.sendUserMessage(text);
     } catch {
-      // 自动接续不被允许:仍欠着,等用户下一轮。
+      // 自动接续不被允许:仍欠着,等用户下一轮。内核的拒绝原文是给扩展作者的,不记。
+      this.record("refused", { id: loop.id, fired, reason: REFUSED });
       this.pausedFlag = true;
       this.deps.changed?.();
       return;
@@ -337,6 +340,9 @@ export function lastUserMessageIsLoopRun(events: readonly AgentEvent[]): boolean
     if (events[i]?.type === "user/message") return isLoopRun(events, i);
   return false;
 }
+
+/** 到点那次没发出去时记下的原因。 */
+const REFUSED = "automatic work is paused until your next message";
 
 /** 用户自己停的:记在事件里的原因,对话里那一行据它换写法。 */
 const USER_STOP = "/loop stop";

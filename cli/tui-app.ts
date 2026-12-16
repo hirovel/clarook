@@ -9,7 +9,7 @@
 //   tui-slots     策略槽切换与审批提示
 // 本文件只做:建组件树、建 Agent、建 ctx、接检视器与按键、回放历史、返回 TuiApp 接口。
 
-import { resolve } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
 import { Agent, type AgentOptions, type DeliverAs, type QueueMode } from "../src/agent.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
 import { type Price, UsageAccumulator } from "../src/cost.js";
@@ -261,6 +261,8 @@ export type TuiAppDeps = {
   projectTrust?: ProjectTrustChoice;
   /** git 运行器的选项;测试注入 spawn 来数进程。 */
   git?: GitRunOptions;
+  /** --worktree 的工作树:会话目录在它里面时,头部在会话名前写 worktree 名 · 分支。 */
+  worktree?: { name: string; branch: string; dir: string };
   bindAgent?: (agent: Agent) => void;
   /** 当前root资源的工具呈现;子任务继续使用其默认transcript。 */
   toolRenderers?: ToolRenderers;
@@ -834,7 +836,14 @@ export function createTuiApp(
           : c.subtle("target window unknown")
         : contextTag(info);
       const name = sessionName(log.events);
-      const location = [name ? plainDisplayText(name) : undefined, info.sessionFile]
+      const tree = deps.worktree;
+      const fromTree = tree && relative(tree.dir, ctx.cwd);
+      const inTree = fromTree !== undefined && !fromTree.startsWith("..") && !isAbsolute(fromTree);
+      const location = [
+        inTree ? `worktree ${tree?.name} · ${tree?.branch}` : undefined,
+        name ? plainDisplayText(name) : undefined,
+        info.sessionFile,
+      ]
         .filter(Boolean)
         .join(" · ");
       // 印章之后的部分每次完整更新时算一遍;动画帧只重画印章,不重读模型与会话信息。
@@ -1146,10 +1155,10 @@ export function createTuiApp(
           c.muted(`· resumed: ${log.events.length} events, appending to ${deps.info.sessionFile}`),
         );
       }
-      // 目标只活在设它的进程里:打开时日志里还没结束的目标只说明一行,不发请求,也不写日志。
-      if (unfinishedGoal(log.events) !== undefined)
-        ctx.note(c.muted("· The goal ended with the previous run · /goal CONDITION sets it again"));
-      // 循环同理:不建计时器,不发请求。
+      // 日志里还没结束的目标以暂停接回:不发请求,对话里那一行由它记下的 pause 事件画。
+      const goal = unfinishedGoal(log.events);
+      if (goal !== undefined) ctx.goal?.restore(goal);
+      // 循环不接回:无人看着时不花钱。不建计时器,不发请求,只说明一行。
       const loops = unfinishedLoops(log.events);
       if (loops.length)
         ctx.note(

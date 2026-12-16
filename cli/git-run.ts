@@ -4,7 +4,7 @@
 // 证据与实验见 docs/architecture.html 第二十代小节。
 import { type ChildProcess, spawn as nodeSpawn, type SpawnOptions } from "node:child_process";
 import { accessSync, constants, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { errorMessage } from "../src/providers/errors.js";
 import { stopProcessTree } from "./process-tree.js";
 import { type ProjectTrustChoice, projectTrustDecision } from "./project-trust.js";
@@ -19,30 +19,93 @@ export const GIT_MAX_OUTPUT = 8 * 1024 * 1024;
 /** 未跟踪文件由本进程读;一页读入的正文合计不超过这么多,其余只列路径。 */
 export const UNTRACKED_TOTAL_BYTES = 2 * 1024 * 1024;
 
-export type GitAccess = { ok: true; root: string } | { ok: false; message: string };
+/** git 钉住的仓库:root 是工作树,gitDir 是它的 git 目录,main 是主检出(主检出里三者同根)。 */
+export type GitRepo = { root: string; gitDir: string; main: string };
+export type GitAccess = ({ ok: true } & GitRepo) | { ok: false; message: string };
 
-/** 门槛,不启动任何进程:找仓库根(纯文件系统)、看根本身受不受信、看根上的 .git 是不是真实目录。 */
+/** 主检出:git 目录就是根下的 .git。 */
+export const mainCheckout = (root: string): GitRepo => ({
+  root,
+  gitDir: join(root, ".git"),
+  main: root,
+});
+
+/** 链接文件与 commondir 只读这么多;再大就不是 git 写的。 */
+const LINK_BYTES = 64 * 1024;
+
+/** 读一个小的普通文件(不跟随链接);不是普通文件、超过上限或读不到时返回 undefined。 */
+function readSmall(file: string): string | undefined {
+  try {
+    const st = lstatSync(file);
+    if (!st.isFile() || st.size > LINK_BYTES) return undefined;
+    return readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 链接工作树的 .git 文件 → 主检出。纯文件系统,不启动进程。条件全部成立才认:
+ * gitdir 指向 MAIN/.git/worktrees/X(真实路径),那个目录的 commondir 解析回 MAIN/.git,
+ * gitdir 文件指回这个工作树,MAIN/.git 是真实目录。子模块(.git/modules/X)与其余形状都拒绝并说明。
+ */
+export function linkedWorktree(root: string): GitRepo | { message: string } {
+  const dotGit = join(root, ".git");
+  const link = readSmall(dotGit);
+  const target = link && /^gitdir: (.+?)\r?\n?$/.exec(link)?.[1];
+  if (!target)
+    return { message: `${dotGit} is not a folder and not a readable gitdir link of up to 64 KiB.` };
+  const gitDir = realPath(resolve(root, target));
+  const parent = dirname(gitDir);
+  const commonDir = dirname(parent);
+  const main = dirname(commonDir);
+  if (basename(parent) !== "worktrees" || basename(commonDir) !== ".git")
+    return {
+      message: `${dotGit} points to ${gitDir}, which is not inside a repository's .git/worktrees folder (a submodule checkout or another layout). Git runs here only in a main checkout or a linked worktree.`,
+    };
+  if (
+    !lstatSync(commonDir, { throwIfNoEntry: false })?.isDirectory() ||
+    !statSync(gitDir, { throwIfNoEntry: false })?.isDirectory()
+  )
+    return { message: `${commonDir} is not a folder; the linked worktree cannot be checked.` };
+  const common = readSmall(join(gitDir, "commondir"))?.trim();
+  if (!common || realPath(resolve(gitDir, common)) !== commonDir)
+    return {
+      message: `${join(gitDir, "commondir")} does not lead back to ${commonDir}; the link is not trusted.`,
+    };
+  const back = readSmall(join(gitDir, "gitdir"))?.trim();
+  if (!back || realPath(dirname(resolve(gitDir, back))) !== realPath(root))
+    return {
+      message: `${join(gitDir, "gitdir")} does not point back to ${root}; the link is not trusted.`,
+    };
+  return { root, gitDir, main };
+}
+
+/**
+ * 门槛,不启动任何进程:找仓库根(纯文件系统),根上的 .git 是真实目录时看根本身受不受信;
+ * 是链接工作树时按 linkedWorktree 找到主检出,看主检出受不受信(只信工作树目录不够:配置与钩子在主检出的 .git 里)。
+ */
 export function gitAccess(cwd: string, choice: ProjectTrustChoice | undefined): GitAccess {
   const root = findGitRoot(cwd);
   if (!root) return { ok: false, message: `No git repository: no .git in ${cwd} or above it.` };
+  const dotGit = join(root, ".git");
+  const real = lstatSync(dotGit, { throwIfNoEntry: false })?.isDirectory();
+  const repo = real ? mainCheckout(root) : linkedWorktree(root);
+  if ("message" in repo) return { ok: false, message: repo.message };
   let trusted = false;
   try {
-    trusted = projectTrustDecision(root, choice) === "trust";
+    trusted = projectTrustDecision(repo.main, choice) === "trust";
   } catch {
     // 读不到许可表或目录:按未受信处理。
   }
   if (!trusted)
     return {
       ok: false,
-      message: `Git runs only in trusted projects. ${root} is not trusted. Start Clarook in ${root} with --trust, or set projectTrust to always.${resolve(cwd) !== root ? " Trusting a subfolder does not cover the repository's own configuration." : ""}`,
+      message: real
+        ? `Git runs only in trusted projects. ${root} is not trusted. Start Clarook in ${root} with --trust, or set projectTrust to always.${resolve(cwd) !== root ? " Trusting a subfolder does not cover the repository's own configuration." : ""}`
+        : `Git runs only in trusted projects. ${root} is a linked worktree of ${repo.main}, which is not trusted. Start Clarook in ${repo.main} with --trust, or set projectTrust to always. Trusting the worktree folder does not cover the repository's own configuration.`,
     };
-  const dotGit = join(root, ".git");
-  if (!lstatSync(dotGit, { throwIfNoEntry: false })?.isDirectory())
-    return {
-      ok: false,
-      message: `${dotGit} is not a folder (a linked worktree or submodule checkout has a .git file). Git runs here only in a main checkout for now.`,
-    };
-  return { ok: true, root };
+  return { ok: true, ...repo };
 }
 
 const inside = (root: string, path: string) => {
@@ -50,21 +113,23 @@ const inside = (root: string, path: string) => {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 };
 
-/** 按 PATH 顺序找 git 的绝对路径;跳过空条目、相对条目和落在仓库里的条目。 */
-export function findGit(root: string, path: string | undefined): string | undefined {
-  let realRoot = root;
-  try {
-    realRoot = realpathSync.native(root);
-  } catch {
-    // 用原路径比较。
-  }
+/** 按 PATH 顺序找 git 的绝对路径;跳过空条目、相对条目和落在工作树或主检出里的条目。 */
+export function findGit(repo: GitRepo, path: string | undefined): string | undefined {
+  const roots = [repo.root, repo.main].map((root) => {
+    try {
+      return realpathSync.native(root);
+    } catch {
+      return root;
+    }
+  });
+  const within = (path: string) => roots.some((root) => inside(root, path));
   const name = process.platform === "win32" ? "git.exe" : "git";
   for (const dir of (path ?? "").split(delimiter)) {
     if (!dir || !isAbsolute(dir)) continue;
     const file = join(dir, name);
     try {
       const real = realpathSync.native(file);
-      if (inside(realRoot, real) || inside(realRoot, realpathSync.native(dir))) continue;
+      if (within(real) || within(realpathSync.native(dir))) continue;
       if (!statSync(real).isFile()) continue;
       accessSync(real, constants.X_OK);
       return file;
@@ -85,13 +150,13 @@ const GIT_CONFIG = [
 ];
 
 /** 钉住仓库、关掉会改变输出或写文件的路径;子命令接在后面。 */
-function gitArgs(root: string, args: readonly string[]): string[] {
+function gitArgs({ root, gitDir }: GitRepo, args: readonly string[]): string[] {
   return [
     "--no-pager",
     "--no-optional-locks",
     "-C",
     root,
-    `--git-dir=${join(root, ".git")}`,
+    `--git-dir=${gitDir}`,
     `--work-tree=${root}`,
     // 路径按字面:改动文件所在目录名以 :( 或 :! 开头时,ls-tree 不把它当 pathspec 魔法。
     "--literal-pathspecs",
@@ -124,12 +189,12 @@ export type GitResult = { ok: true; stdout: Buffer } | { ok: false; message: str
 
 /** stdin 关闭;超时、输出超限或中止时杀掉整个进程组并说明。 */
 export function runGit(
-  root: string,
+  repo: GitRepo,
   args: readonly string[],
   opts: GitRunOptions = {},
 ): Promise<GitResult> {
   const env = opts.env ?? process.env;
-  const git = findGit(root, env.PATH);
+  const git = findGit(repo, env.PATH);
   const sub = args[0] ?? "";
   if (!git)
     return Promise.resolve({
@@ -144,8 +209,8 @@ export function runGit(
   return new Promise((done) => {
     let child: ChildProcess;
     try {
-      child = (opts.spawn ?? nodeSpawn)(git, gitArgs(root, args), {
-        cwd: root,
+      child = (opts.spawn ?? nodeSpawn)(git, gitArgs(repo, args), {
+        cwd: repo.root,
         env: gitEnv(env),
         stdio: ["ignore", "pipe", "pipe"],
         detached: process.platform !== "win32",
@@ -356,8 +421,8 @@ function patchFile(section: string, entry: Entry): TreeFile {
 type Entry = { status: string; path: string };
 /** name-status 的一条;from 是改名前的路径(没改名时等于 path)。 */
 type Named = Entry & { from: string };
-type Run = (args: string[]) => Promise<GitResult>;
-type Failed = { ok: false; message: string };
+export type Run = (args: string[]) => Promise<GitResult>;
+export type Failed = { ok: false; message: string };
 
 /**
  * 一组 diff:先 name-status,再补丁。补丁按段头切段,每个文件按自己的段头找段:
@@ -447,14 +512,14 @@ function untrackedFiles(root: string, paths: string[]): TreeFile[] {
   });
 }
 
-/** 第一条命令:git 报告的仓库必须就是门槛找到的根,否则什么都不显示。 */
-async function pinned(run: Run, root: string): Promise<Failed | undefined> {
+/** 第一条命令:git 报告的工作树与 git 目录必须就是门槛找到的那一对,否则什么都不显示。 */
+export async function pinned(run: Run, { root, gitDir }: GitRepo): Promise<Failed | undefined> {
   const where = await run(["rev-parse", "--show-toplevel", "--absolute-git-dir"]);
   if (!where.ok) return where;
   const [top, dir] = where.stdout.toString("utf8").trim().split(/\r?\n/);
   // 两边都取系统给的真实路径:Windows 上 git 报正斜杠与长文件名,根可能是 8.3 短名。
   const real = (path: string | undefined) => (path === undefined ? undefined : realPath(path));
-  if (real(top) !== real(root) || real(dir) !== real(join(root, ".git")))
+  if (real(top) !== real(root) || real(dir) !== real(gitDir))
     return { ok: false, message: `git reports a different repository (${top}); nothing is shown.` };
   return undefined;
 }
@@ -467,11 +532,12 @@ const untrackedPaths = async (run: Run): Promise<{ ok: true; paths: string[] } |
 
 /** 已暂存(索引对 HEAD)、未暂存(工作树对索引)、未跟踪。调用方先过 gitAccess。 */
 export async function workingTree(
-  root: string,
+  repo: GitRepo,
   opts: GitRunOptions = {},
 ): Promise<{ ok: true; tree: WorkingTree } | Failed> {
-  const run: Run = (args) => runGit(root, args, opts);
-  const wrong = await pinned(run, root);
+  const { root } = repo;
+  const run: Run = (args) => runGit(repo, args, opts);
+  const wrong = await pinned(run, repo);
   if (wrong) return wrong;
   const section = async (cached: boolean) => {
     const pair = await diffPair(run, cached ? ["--cached"] : [], "-U2");
@@ -581,15 +647,16 @@ async function reviewRules(
  * 起点是 HEAD;给了 base 时是 base 与 HEAD 的 merge base。调用方先过 gitAccess。
  */
 export async function reviewChanges(
-  root: string,
+  repo: GitRepo,
   base: string | undefined,
   opts: GitRunOptions = {},
 ): Promise<{ ok: true; changes: ReviewChanges } | Failed> {
-  const run: Run = (args) => runGit(root, args, opts);
+  const { root } = repo;
+  const run: Run = (args) => runGit(repo, args, opts);
   // 名字只当修订号:不能以 - 开头被读成选项,也不能带空白或控制字符。
   if (base !== undefined && (!base || base.startsWith("-") || /[\s\p{Cc}]/u.test(base)))
     return { ok: false, message: `${base} is not a branch, tag or commit name.` };
-  const wrong = await pinned(run, root);
+  const wrong = await pinned(run, repo);
   if (wrong) return wrong;
   let commit: string | undefined;
   if (base !== undefined) {
