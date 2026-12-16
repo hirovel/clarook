@@ -1,4 +1,6 @@
-// 循环提示:用户给一个间隔和一段纯文本,到点时以一条 source loop 的自定义消息开一轮。
+// 循环提示:用户给一个间隔和一段纯文本,到点时以一条普通 user 消息开一轮(前缀写明循环编号与间隔)。
+// 提示是用户自己写、自己排的,所以按用户消息送给模型,不带扩展数据的前言;
+// 那一轮的来源仍是自动的(extension),不算用户的下一条消息,不恢复暂停的目标与循环。
 // 正在跑或自动接续被撤销(Esc、上限)时只记“欠一次”,空闲后一轮一轮补;错过多少次都只补一次。
 // 状态只活在设它的界面里;开始、触发、停止各追加一条 ext/event(source loop),只供显示,重新打开不恢复。
 // 时钟与计时器可注入,测试用假时钟;不认识界面,宿主注入依赖。
@@ -40,7 +42,7 @@ export function parseLoop(arg: string): LoopSpec | { error: string } {
   return { intervalMs, label: interval, prompt };
 }
 
-/** 发给模型的正文。 */
+/** 发给模型的正文:一条 user 消息的全文。 */
 export const loopText = (id: number, label: string, prompt: string) =>
   `[Loop #${id} · every ${label}] ${prompt}`;
 
@@ -60,7 +62,7 @@ export type LoopState = {
 
 export type LoopDeps = {
   log: EventLog;
-  agent: Pick<Agent, "sendMessage" | "allowExtensionWork" | "running" | "activityReceipt">;
+  agent: Pick<Agent, "sendUserMessage" | "allowExtensionWork" | "running" | "activityReceipt">;
   now?: () => number;
   setTimer?: (run: () => void, delayMs: number) => Timer;
   /** 现在能不能开自动的一轮:界面在准备输入、会话不活跃时为假。 */
@@ -248,17 +250,12 @@ export class LoopController {
 
   private fire(loop: LoopState): void {
     const from = this.deps.log.events.length;
+    const text = loopText(loop.id, loop.label, loop.prompt);
+    // fire 记在 user 消息之前、紧挨着它,带同一段正文:对话与花费上限的拒绝据此认出这是循环的一轮,
+    // 不加事件类型。发不出去时这条 fire 后面没有同文的 user 消息,不会认错。
+    this.record("fire", { id: loop.id, fired: loop.fired + 1, text });
     try {
-      this.deps.agent.sendMessage(
-        {
-          source: LOOP_SOURCE,
-          customType: "tick",
-          display: true,
-          text: loopText(loop.id, loop.label, loop.prompt),
-          details: { id: loop.id },
-        },
-        { triggerTurn: true },
-      );
+      this.deps.agent.sendUserMessage(text);
     } catch {
       // 自动接续不被允许:仍欠着,等用户下一轮。
       this.pausedFlag = true;
@@ -269,7 +266,6 @@ export class LoopController {
     loop.fired++;
     loop.runs.push({ from });
     this.current = { loop, activity: this.deps.agent.activityReceipt?.id };
-    this.record("fire", { id: loop.id, fired: loop.fired });
     this.deps.changed?.();
   }
 
@@ -322,10 +318,30 @@ export function unfinishedLoops(events: readonly AgentEvent[]): number[] {
   return [...open];
 }
 
+/** 这条 user 消息是不是循环开的一轮:紧挨在它前面的是循环的 fire 事件,记着同一段正文。 */
+export function isLoopRun(events: readonly AgentEvent[], index: number): boolean {
+  const e = events[index];
+  const before = events[index - 1];
+  return (
+    e?.type === "user/message" &&
+    before?.type === "ext/event" &&
+    before.source === LOOP_SOURCE &&
+    before.kind === "fire" &&
+    before.payload.text === e.text
+  );
+}
+
+/** 最近一条 user 消息是循环开的:请求被拒时不对它说“你的消息留在对话里”。 */
+export function lastUserMessageIsLoopRun(events: readonly AgentEvent[]): boolean {
+  for (let i = events.length - 1; i >= 0; i--)
+    if (events[i]?.type === "user/message") return isLoopRun(events, i);
+  return false;
+}
+
 /** 用户自己停的:记在事件里的原因,对话里那一行据它换写法。 */
 const USER_STOP = "/loop stop";
 
-/** 对话里的一行;触发那一次由自定义消息画,这里不重复。 */
+/** 对话里的一行;触发那一次由紧跟的 user 消息画成自动的一行,这里不重复。 */
 export function loopLine(
   e: LoopEvent,
 ): { tone: "notice" | "danger" | "subtle"; text: string } | undefined {

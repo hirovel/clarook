@@ -166,7 +166,10 @@ export function goalStatusLine(ctx: TuiContext): string | undefined {
     g.phase === "checking"
       ? `checking round ${g.round}`
       : g.waiting
-        ? "waiting for sub-agents to report"
+        ? // 子任务都结束了还在等:回报被扣住(Esc 之后),随下一条消息送达。
+          ctx.deps.tasks?.busy === false
+          ? "waiting · the sub-agent reports go with your next message"
+          : "waiting for sub-agents to report"
         : `round ${g.round + 1}`;
   return `Goal · ${state} · /goal for details · Esc stops`;
 }

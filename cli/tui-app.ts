@@ -958,10 +958,7 @@ export function createTuiApp(
   ctx.goal = new GoalController({
     log,
     agent,
-    tasksBusy: () => deps.tasks?.busy ?? false,
-    ...(deps.tasks && {
-      subscribeTasks: (listener: () => void) => deps.tasks?.subscribe(listener) ?? (() => {}),
-    }),
+    ...(deps.tasks && { tasks: deps.tasks }),
     changed: () => {
       if (ctx.active()) ctx.updateStatus();
     },

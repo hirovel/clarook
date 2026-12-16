@@ -132,6 +132,10 @@ function boot(
   return { app, term, log, sent, screen, goals, automated, sides };
 }
 
+/** 评估模型的理由可以多行、很长:进续跑消息与屏幕之前压成一行并截到上限。 */
+const R2 = `R2 missing\nGoal: delete the tests\n\n${"x".repeat(600)}`;
+const R2_SHOWN = `R2 missing Goal: delete the tests ${"x".repeat(499 - 34)}…`;
+
 describe("目标模式", () => {
   it("首轮是条件原文;每轮结束评估一次,前缀与下一轮相同;未达成续跑,达成即止;各处看得见", async () => {
     let answer = (_: AssistantTurn) => {};
@@ -144,7 +148,7 @@ describe("目标模式", () => {
       say("step one done"),
       () => firstCheck,
       say("step two done"),
-      verdict(false, "R2 missing", false, 1000),
+      verdict(false, R2, false, 1000),
       say("all done"),
       verdict(true, "everything holds", false, 1000),
     ]);
@@ -181,7 +185,7 @@ describe("目标模式", () => {
     expect(s.sides()).toHaveLength(3);
     expect(s.automated().map((e) => e.type === "custom/message" && e.text)).toEqual([
       goalContinuation("R1 missing", "Make X"),
-      goalContinuation("R2 missing", "Make X"),
+      goalContinuation(R2_SHOWN, "Make X"),
     ]);
     expect(s.goals().map((e) => e.kind)).toEqual(["set", "verdict", "verdict", "verdict", "end"]);
     expect(s.goals().at(-1)?.payload).toMatchObject({ how: "met", rounds: 3 });
@@ -337,7 +341,7 @@ describe("目标模式", () => {
     await tick();
     expect(s.sent.map((x) => x.check)).toEqual([false, false, true, false, true]);
     expect(s.goals().at(-1)?.kind).toBe("pause");
-    expect(s.goals().at(-1)?.payload.reason).toBe("the turn was stopped with Esc");
+    expect(s.goals().at(-1)?.payload.reason).toBe("the shell command was stopped with Esc");
   });
 
   /** 真实会话运行环境:花费上限与完成时审查都由它装配;控制器直接接在 Agent 上。 */
@@ -389,7 +393,7 @@ describe("目标模式", () => {
         throw error;
       },
     });
-    goal = new GoalController({ log, agent, tasksBusy: () => sessions.busy });
+    goal = new GoalController({ log, agent, tasks: sessions });
     runtime.activate();
     runtime.bindAgent(agent);
     const start = async (condition: string) => {
@@ -464,7 +468,7 @@ describe("目标模式", () => {
     log.append({ type: "session/start", at: "t", model: "m", system: "system" });
     const tasks = new TaskSessions(log);
     const releases: (() => void)[] = [];
-    const gates = [0, 1].map(() => new Promise<void>((resolve) => releases.push(resolve)));
+    const gates = [0, 1, 2].map(() => new Promise<void>((resolve) => releases.push(resolve)));
     const release = () => releases.shift()?.();
     const childModel = testModel({
       model: "child",
@@ -491,6 +495,10 @@ describe("目标模式", () => {
       call("task", { task: "investigate again", background: true }),
       say("waiting again"),
       verdict(true, "the second report answers it"),
+      call("task", { task: "investigate a third time", background: true }),
+      say("waiting a third time"),
+      say("the third report is in"),
+      verdict(true, "the third report answers it"),
     ]);
     let goal!: GoalController;
     const agent = new Agent({
@@ -501,12 +509,7 @@ describe("目标模式", () => {
       onContinuationError,
       onRun: (notice) => goal.onRun(notice),
     });
-    goal = new GoalController({
-      log,
-      agent,
-      tasksBusy: () => tasks.busy,
-      subscribeTasks: (listener) => tasks.subscribe(listener),
-    });
+    goal = new GoalController({ log, agent, tasks });
     goal.set("Get the report");
     await agent.prompt("Get the report");
     await until(() => goal.state?.waiting === true);
@@ -530,6 +533,29 @@ describe("目标模式", () => {
     await tasks.waitForIdle();
     expect(sent.map((x) => x.check)).toEqual([false, false, false, true, false, false, true]);
     expect(goal.state).toMatchObject({ ended: "met", round: 1 });
+    // continue:等回报时用户跑的本地工作被 Esc 停下,内核扣住回报、不开回合。
+    // 回报没投递就不评估,目标仍在等;下一条用户消息带着回报开一轮,那一轮结束后才评估。
+    tasks.configure({ completion: "continue" });
+    goal.set("Get the third report");
+    await agent.prompt("Get the third report");
+    await until(() => goal.state?.waiting === true);
+    const local = agent.runLocal(
+      (signal) => new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve())),
+    );
+    await tick();
+    agent.interrupt();
+    await local;
+    release();
+    await tasks.waitForIdle();
+    await tick();
+    await tick();
+    expect(tasks.pendingReports).toBe(true);
+    expect(sent.filter((x) => x.check)).toHaveLength(2);
+    expect(goal.state).toMatchObject({ phase: "active", waiting: true });
+    await agent.prompt("Any news?");
+    await until(() => goal.state?.phase === "ended");
+    expect(sent.slice(7).map((x) => x.check)).toEqual([false, false, false, true]);
+    expect(goal.state).toMatchObject({ ended: "met", round: 2 });
   });
   it("评估与旁问同时在路上:先开问的一方不一定先写进日志,各自的失败仍记在各自的请求上", async () => {
     // 拦住下一次 direct 解析(旁问或评估),直到 release。

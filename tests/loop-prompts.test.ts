@@ -119,7 +119,12 @@ function boot(replies: Reply[], log = new EventLog(), clock = fakeClock()) {
       (e): e is Extract<AgentEvent, { type: "ext/event" }> =>
         e.type === "ext/event" && e.source === "loop",
     );
-  return { app, term, log, sent, clock, screen, loopEvents };
+  const goals = () =>
+    log.events.filter(
+      (e): e is Extract<AgentEvent, { type: "ext/event" }> =>
+        e.type === "ext/event" && e.source === "goal",
+    );
+  return { app, term, log, sent, clock, screen, loopEvents, goals };
 }
 
 describe("循环提示", () => {
@@ -133,7 +138,10 @@ describe("循环提示", () => {
     );
     await s.app.command("/loop 5m check X");
     await until(() => s.sent.length === 1);
-    expect(s.sent[0]?.last).toContain(loopText(1, "5m", "check X"));
+    // 用户自己写的提示:以普通 user 消息到达模型,不带扩展数据的前言。
+    expect(s.sent[0]?.last).toBe(
+      JSON.stringify({ role: "user", content: loopText(1, "5m", "check X") }),
+    );
     await settle();
     expect(s.screen()).toContain("Loop #1 · next in 5m · /loop for details");
     await s.clock.advance(299_999);
@@ -157,8 +165,9 @@ describe("循环提示", () => {
     // 对话、浮层与管线图。
     const screen = s.screen();
     expect(screen).toContain("Loop #1 started · every 5m: check X");
+    // 对话里画成自动的一行,不画成用户打的输入。
     expect(screen).toContain("automated loop message · [Loop #1 · every 5m] check X");
-    expect(screen).not.toContain("Extension message");
+    expect(screen).not.toContain("› [Loop #1");
     await s.app.command("/loop");
     const overlay = s.app.dialogLines().map(stripAnsi).join("\n");
     expect(overlay).toContain("#1 · every 5m · next in");
@@ -190,6 +199,8 @@ describe("循环提示", () => {
     expect(reopened.screen()).toContain(
       "Loop #2 ended with the previous run · /loop INTERVAL PROMPT starts one again",
     );
+    expect(reopened.screen()).toContain("automated loop message · [Loop #2 · every 1h] second");
+    expect(reopened.screen()).not.toContain("› [Loop #2");
     await reopened.app.command("/loop");
     expect(reopened.app.dialogLines().map(stripAnsi).join("\n")).toContain("No loop is running.");
   });
@@ -268,6 +279,9 @@ describe("循环提示", () => {
       say("next"),
       verdict(true, "k done"),
       say("loop ran after the next message"),
+      say("l1"),
+      say("no verdict here"),
+      say("loop ran while the goal is paused"),
     ]);
     const turn = s.app.command("/goal Finish G");
     await until(() => s.sent.length === 1);
@@ -306,6 +320,14 @@ describe("循环提示", () => {
       "check",
       "loop",
     ]);
+    // 目标暂停时循环照跑;循环自己的那一轮不算用户的下一条消息,不恢复目标、不评估。
+    await s.app.command("/goal Then L");
+    await until(() => s.goals().at(-1)?.kind === "pause");
+    await s.clock.advance(300_000);
+    await until(() => s.sent.length === 16);
+    await settle();
+    expect(s.sent.slice(13).map((x) => x.kind)).toEqual(["other", "check", "loop"]);
+    expect(s.goals().at(-1)?.kind).toBe("pause");
   });
 
   it("花费上限已到:到点的那一次在发出前被拒,循环停下并说明原因", async () => {
@@ -370,6 +392,10 @@ describe("循环提示", () => {
       .find((e) => e.type === "ext/event" && e.source === "loop");
     expect(stop?.type === "ext/event" && String(stop.payload.reason)).toMatch(
       /^its run failed: .*has reached maxCost/,
+    );
+    // 那句“你的消息留在对话里”是说给亲手发消息的用户的,循环的一次不加。
+    expect(stop?.type === "ext/event" && String(stop.payload.reason)).not.toContain(
+      "stays in the conversation",
     );
     await clock.advance(3_600_000);
     expect(sent).toHaveLength(1);

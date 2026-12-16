@@ -51,6 +51,7 @@ import {
 } from "./extensions.js";
 import { configureFileHistory, fileHistoryHook } from "./file-history.js";
 import { syncLlamaRouters } from "./llama/catalog.js";
+import { lastUserMessageIsLoopRun } from "./loop.js";
 import { createMcpBridge, type McpBridge } from "./mcp/bridge.js";
 import {
   loadMcpServers,
@@ -1345,9 +1346,10 @@ export async function prepareSessionRuntime(options: {
         },
         resolveModel: (request: import("../src/model.js").ModelResolveRequest) => {
           // 这些拒绝都发生在用户消息入日志之后:日志只追加,它留在对话里,随下一条一起发出。报错照实说。
+          // 循环开的一轮也是 user 消息,但不是用户亲手发的:不对它说这句。
           const refuse = (message: string) =>
             new Error(
-              request.reason === "user"
+              request.reason === "user" && !lastUserMessageIsLoopRun(request.events)
                 ? `${message} Your message stays in the conversation and is sent together with your next one.`
                 : message,
             );

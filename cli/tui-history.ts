@@ -5,6 +5,7 @@ import { errorMessage } from "../src/providers/errors.js";
 import type { SessionCopy } from "../src/session-copy.js";
 import { contentText } from "../src/tool-result.js";
 import { type HostSessionControl, navigationRequest, replacementCallbacks } from "./extensions.js";
+import { isLoopRun } from "./loop.js";
 import { textReview } from "./session-view.js";
 import { copySession, sessionsDir } from "./sessions.js";
 import { c } from "./theme.js";
@@ -178,12 +179,13 @@ export async function saveSessionCopy(
   return copied.file;
 }
 
-function positionText(event: AgentEvent): string {
+/** loop:这条 user 消息是循环开的一轮,不写成用户发的。 */
+function positionText(event: AgentEvent, loop = false): string {
   switch (event.type) {
     case "session/start":
       return "System instructions";
     case "user/message":
-      return `User · ${event.text}`;
+      return `${loop ? "Loop" : "User"} · ${event.text}`;
     case "task/report":
       return `Background report · ${event.id} · ${event.text}`;
     case "user/shell":
@@ -280,7 +282,9 @@ async function positionActions(ctx: TuiContext, position: number): Promise<void>
     ctx,
     title(
       "History position",
-      `${plainDisplayText(positionText(source)).replace(/\s+/g, " ").slice(0, 90)}${restriction ? ` · ${restriction}` : ""}`,
+      `${plainDisplayText(positionText(source, isLoopRun(ctx.log.events, position)))
+        .replace(/\s+/g, " ")
+        .slice(0, 90)}${restriction ? ` · ${restriction}` : ""}`,
     ),
     rows,
   );
@@ -323,7 +327,7 @@ async function positionActions(ctx: TuiContext, position: number): Promise<void>
     await restoreAfter(
       ctx,
       position,
-      restorePoint(source, positionText(source)),
+      restorePoint(source, positionText(source, isLoopRun(ctx.log.events, position))),
       picked.row.label === "Restore files" ? undefined : () => selectRoute(ctx, position),
     );
   else await selectRoute(ctx, position, picked.row.label === "Stop and switch");
@@ -367,7 +371,9 @@ export function openHistoryTree(ctx: TuiContext, filter: HistoryFilter = "All no
           (event.type === "user/shell" && !event.excludeFromContext))) ||
       (filter === "Labeled nodes" && Boolean(position.label));
     if (visible) {
-      const text = plainDisplayText(positionText(event)).replace(/\s+/g, " ").trim();
+      const text = plainDisplayText(positionText(event, isLoopRun(ctx.log.events, position.event)))
+        .replace(/\s+/g, " ")
+        .trim();
       const label = position.label
         ? plainDisplayText(position.label).replace(/\s+/g, " ").trim()
         : "";

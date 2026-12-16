@@ -6,6 +6,7 @@ import type { Agent, AgentRunNotice } from "../src/agent.js";
 import { type AgentEvent, now, sideRequestAsking, sideRequestText } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
+import type { TaskSessions } from "../src/subagent.js";
 import { lastVerdict, looseBoolean } from "./review.js";
 
 export const GOAL_SOURCE = "goal";
@@ -28,6 +29,19 @@ export const isGoalCheck = (request: AgentEvent | undefined): boolean =>
 
 export type GoalVerdict = { met: boolean; impossible: boolean; reason: string };
 
+/** 评估理由的上限(字符);超出的截断,末尾一个省略号。 */
+export const GOAL_REASON_MAX = 500;
+
+/**
+ * 理由是模型输出,会进下一轮的自动消息,也上屏幕:所有空白(含换行)压成一个空格,截到上限。
+ * 一行写不出能冒充 Goal: 或 User: 的新行;很长的理由也不会每轮原样再发。
+ */
+function goalReason(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const chars = [...flat];
+  return chars.length > GOAL_REASON_MAX ? `${chars.slice(0, GOAL_REASON_MAX - 1).join("")}…` : flat;
+}
+
 /** met 必须有;impossible 缺省为假;reason 缺省为空。最后一个形状对的对象算数。 */
 export function parseGoalVerdict(text: string): GoalVerdict | undefined {
   return lastVerdict(text, (value) => {
@@ -37,7 +51,7 @@ export function parseGoalVerdict(text: string): GoalVerdict | undefined {
     const impossible = v?.impossible === undefined ? false : looseBoolean(v.impossible);
     if (impossible === undefined) return undefined;
     if (v?.reason !== undefined && typeof v.reason !== "string") return undefined;
-    return { met, impossible, reason: (v?.reason as string | undefined)?.trim() ?? "" };
+    return { met, impossible, reason: goalReason((v?.reason as string | undefined) ?? "") };
   });
 }
 
@@ -62,16 +76,17 @@ export type GoalState = {
 export type GoalDeps = {
   log: EventLog;
   agent: Pick<Agent, "ask" | "sendMessage" | "allowExtensionWork" | "running" | "activityReceipt">;
-  /** 本会话的子任务是否还有没结束的。 */
-  tasksBusy?: () => boolean;
+  /**
+   * 本会话的子任务持有者。还有没结束的子任务,或有结束了却还没投递的回报(Esc 之后内核扣住、不开回合),
+   * 都不评估:评估看不到回报。它的变化通知让 notify 模式下回报之后没有回合跟上时也能补评。
+   */
+  tasks?: Pick<TaskSessions, "busy" | "pendingReports" | "subscribe">;
   /** 状态变了:宿主重画状态栏。 */
   changed?: () => void;
   /** 记录失败之类没有别处可报的错误。 */
   report?: (message: string) => void;
   /** 一次自然结束之后目标这边已经办完、而且没有开新一轮:宿主可以让别的自动工作(循环提示)接着开工。 */
   settled?: () => void;
-  /** 子任务持有者的变化通知(TaskSessions.subscribe):notify 模式下回报之后没有回合跟上,靠它补评。 */
-  subscribeTasks?: (listener: () => void) => () => void;
 };
 
 /** 由用户明确发起的工作:只有它能让暂停的目标恢复。 */
@@ -95,7 +110,7 @@ export class GoalController {
     this.unsubscribe = deps.log.subscribe((event) => {
       if (NAVIGATION.has(event.type) && this.live) queueMicrotask(() => this.end("navigated"));
     });
-    this.unsubscribeTasks = deps.subscribeTasks?.(() => this.tasksChanged());
+    this.unsubscribeTasks = deps.tasks?.subscribe(() => this.tasksChanged());
   }
 
   get state(): Readonly<GoalState> | undefined {
@@ -154,8 +169,7 @@ export class GoalController {
     const g = this.goal;
     if (this.stopped || !g?.waiting || g.phase !== "active") return;
     queueMicrotask(() => {
-      if (this.goal !== g || !g.waiting || this.deps.tasksBusy?.() || this.deps.agent.running)
-        return;
+      if (this.goal !== g || !g.waiting || this.tasksBusy() || this.deps.agent.running) return;
       this.evaluate(g);
     });
   }
@@ -212,6 +226,11 @@ export class GoalController {
     else next();
   }
 
+  private tasksBusy(): boolean {
+    const tasks = this.deps.tasks;
+    return tasks !== undefined && (tasks.busy || tasks.pendingReports);
+  }
+
   private progressed(): boolean {
     const events = this.deps.log.events;
     for (let i = this.from; i < events.length; i++) {
@@ -230,7 +249,7 @@ export class GoalController {
       this.deps.settled?.();
       return;
     }
-    if (this.deps.tasksBusy?.()) {
+    if (this.tasksBusy()) {
       g.waiting = true;
       this.deps.changed?.();
       this.deps.settled?.();
@@ -342,13 +361,21 @@ export class GoalController {
 
 const firstLine = (text: string) => text.split("\n")[0] ?? text;
 
+/** 暂停原因里点名停下的是什么:评估中跑的 shell 或压缩不是一轮。 */
+const WORK: Record<AgentRunNotice["purpose"], string> = {
+  turn: "the turn",
+  local: "the shell command",
+  compact: "the compaction",
+  "branch-summary": "the branch summary",
+};
+
 function stopReason(notice: AgentRunNotice): string {
-  if (notice.error !== undefined)
-    return `the turn failed: ${firstLine(errorMessage(notice.error))}`;
+  const work = WORK[notice.purpose];
+  if (notice.error !== undefined) return `${work} failed: ${firstLine(errorMessage(notice.error))}`;
   const outcome = notice.outcome;
-  if (outcome === "aborted") return "the turn was stopped with Esc";
-  if (outcome && typeof outcome === "object") return `the turn stopped: ${outcome.stopped}`;
-  return "the turn did not finish";
+  if (outcome === "aborted") return `${work} was stopped with Esc`;
+  if (outcome && typeof outcome === "object") return `${work} stopped: ${outcome.stopped}`;
+  return `${work} did not finish`;
 }
 
 type GoalEvent = Extract<AgentEvent, { type: "ext/event" }>;
