@@ -6,9 +6,11 @@ import { type ChildProcess, spawn as nodeSpawn, type SpawnOptions } from "node:c
 import { accessSync, constants, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
 import { errorMessage } from "../src/providers/errors.js";
+import { stopProcessTree } from "./process-tree.js";
 import { type ProjectTrustChoice, projectTrustDecision } from "./project-trust.js";
 import { findGitRoot } from "./prompt.js";
 import type { DiffLine } from "./tools/diff.js";
+import { realPath } from "./tools/fs.js";
 import { DEFAULT_BYTES } from "./tools/truncate.js";
 
 /** 每条 git 命令的时限与标准输出上限。 */
@@ -52,7 +54,7 @@ const inside = (root: string, path: string) => {
 export function findGit(root: string, path: string | undefined): string | undefined {
   let realRoot = root;
   try {
-    realRoot = realpathSync(root);
+    realRoot = realpathSync.native(root);
   } catch {
     // 用原路径比较。
   }
@@ -61,8 +63,8 @@ export function findGit(root: string, path: string | undefined): string | undefi
     if (!dir || !isAbsolute(dir)) continue;
     const file = join(dir, name);
     try {
-      const real = realpathSync(file);
-      if (inside(realRoot, real) || inside(realRoot, realpathSync(dir))) continue;
+      const real = realpathSync.native(file);
+      if (inside(realRoot, real) || inside(realRoot, realpathSync.native(dir))) continue;
       if (!statSync(real).isFile()) continue;
       accessSync(real, constants.X_OK);
       return file;
@@ -166,11 +168,11 @@ export function runGit(
     };
     const kill = () => {
       try {
-        if (child.pid !== undefined && process.platform !== "win32")
-          process.kill(-child.pid, "SIGKILL");
-        else child.kill("SIGKILL");
+        // POSIX 下杀整个进程组,Windows 下用 taskkill 杀进程树:过滤器之类的子进程一起停。
+        if (child.pid === undefined) child.kill("SIGKILL");
+        else stopProcessTree(child, true);
       } catch {
-        child.kill("SIGKILL");
+        // 结果已按超时、超限或中止说明;停不掉的进程没有别处可报。
       }
     };
     const timer = setTimeout(() => {
@@ -449,14 +451,9 @@ function untrackedFiles(root: string, paths: string[]): TreeFile[] {
 async function pinned(run: Run, root: string): Promise<Failed | undefined> {
   const where = await run(["rev-parse", "--show-toplevel", "--absolute-git-dir"]);
   if (!where.ok) return where;
-  const [top, dir] = where.stdout.toString("utf8").trim().split("\n");
-  const real = (path: string | undefined) => {
-    try {
-      return path === undefined ? undefined : realpathSync(path);
-    } catch {
-      return undefined;
-    }
-  };
+  const [top, dir] = where.stdout.toString("utf8").trim().split(/\r?\n/);
+  // 两边都取系统给的真实路径:Windows 上 git 报正斜杠与长文件名,根可能是 8.3 短名。
+  const real = (path: string | undefined) => (path === undefined ? undefined : realPath(path));
   if (real(top) !== real(root) || real(dir) !== real(join(root, ".git")))
     return { ok: false, message: `git reports a different repository (${top}); nothing is shown.` };
   return undefined;

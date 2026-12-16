@@ -225,7 +225,8 @@ export function unusedDefinitions(
   const unused = [...rows.entries()]
     .filter(([key, row]) =>
       key.startsWith("skill:")
-        ? !skillsUsed.names.has(row.name) && !skillsUsed.reads.has(skillPaths.get(row.name) ?? "")
+        ? !skillsUsed.names.has(row.name) &&
+          !skillsUsed.reads.has(resolve(skillPaths.get(row.name) ?? ""))
         : !called.has(row.name),
     )
     .map(([, { priced, ...row }]) => {

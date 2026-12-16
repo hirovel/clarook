@@ -147,7 +147,8 @@ describe("/diff 工作树页", () => {
       await view.app.command("/diff");
       view.app.dialogInput("\t");
       await settle(view.page);
-      expect(view.page()).toContain(message);
+      // 临时目录的路径长,提示会折行:比较前把空白并成一个空格。
+      expect(view.page().replace(/\s+/g, " ")).toContain(message);
       expect(count).toEqual([]);
       view.app.stop();
     };
@@ -187,8 +188,11 @@ describe("/diff 工作树页", () => {
     // 准备提交本身不能跑仓库里埋的程序:关掉 fsmonitor 与钩子再提交。
     writeFileSync(join(root, "REVIEW.md"), "rules\n");
     // 目录名以 pathspec 魔法开头(:(glob)、:/):规则按字面路径查,不报错,也不读成顶层的 x/REVIEW.md。
-    for (const dir of [":(glob)d", "x", ":/x"]) mkdirSync(join(root, dir), { recursive: true });
-    writeFileSync(join(root, ":(glob)d", "REVIEW.md"), "glob rules\n");
+    // Windows 的文件名不能带冒号,那里只查根的规则。
+    const magic = process.platform !== "win32";
+    const dirs = magic ? [":(glob)d", "x", ":/x"] : ["x"];
+    for (const dir of dirs) mkdirSync(join(root, dir), { recursive: true });
+    if (magic) writeFileSync(join(root, ":(glob)d", "REVIEW.md"), "glob rules\n");
     writeFileSync(join(root, "x", "REVIEW.md"), "top x rules\n");
     const safe = (...args: string[]) =>
       execFileSync(
@@ -196,10 +200,18 @@ describe("/diff 工作树页", () => {
         ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args],
         { cwd: root, env: { ...env, GIT_CONFIG_NOSYSTEM: "1" } },
       );
-    safe("--literal-pathspecs", "add", "REVIEW.md", ":(glob)d/REVIEW.md", "x/REVIEW.md");
+    safe(
+      "--literal-pathspecs",
+      "add",
+      "REVIEW.md",
+      "x/REVIEW.md",
+      ...(magic ? [":(glob)d/REVIEW.md"] : []),
+    );
     safe("commit", "-qm", "rules");
-    writeFileSync(join(root, ":(glob)d", "n.txt"), "n\n");
-    writeFileSync(join(root, ":/x", "n.txt"), "n\n");
+    if (magic) {
+      writeFileSync(join(root, ":(glob)d", "n.txt"), "n\n");
+      writeFileSync(join(root, ":/x", "n.txt"), "n\n");
+    }
     writeFileSync(join(root, "big.txt"), "x".repeat(60 * 1024));
     const review = await reviewChanges(root, undefined, { env });
     if (!review.ok) throw new Error(review.message);
@@ -213,7 +225,7 @@ describe("/diff 工作树页", () => {
     });
     // ls-tree 按树里的顺序列出。
     expect(review.changes.rules).toEqual([
-      { path: ":(glob)d/REVIEW.md", text: "glob rules\n", bytes: 11 },
+      ...(magic ? [{ path: ":(glob)d/REVIEW.md", text: "glob rules\n", bytes: 11 }] : []),
       { path: "REVIEW.md", text: "rules\n", bytes: 6 },
     ]);
     expect(existsSync(marker)).toBe(false);
@@ -228,54 +240,61 @@ describe("/diff 工作树页", () => {
     ).toEqual([undefined, ["An.txt"]]);
   });
 
-  it("类型变更、合并冲突与要加引号的路径:每个文件配自己的补丁段", async () => {
-    const root = testDirectory("git-pairing-");
-    const env = { ...gitEnv(join(root, ".git")), GIT_CONFIG_NOSYSTEM: "1" };
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env, stdio: "pipe" });
-    git("init", "-q", "-b", "main");
-    git("config", "user.email", "t@example.invalid");
-    git("config", "user.name", "t");
-    const files = { "a.txt": "base\n", "m.txt": "M-OLD\n", 'q"t.txt': "Q-OLD\n", t1: "T1\n" };
-    for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
-    git("add", ".");
-    git("commit", "-qm", "init");
-    git("checkout", "-qb", "side");
-    writeFileSync(join(root, "a.txt"), "side\n");
-    git("commit", "-qam", "side");
-    git("checkout", "-q", "main");
-    writeFileSync(join(root, "a.txt"), "main\n");
-    git("commit", "-qam", "main");
-    expect(() => git("merge", "-q", "side")).toThrow();
-    unlinkSync(join(root, "m.txt"));
-    symlinkSync("t1", join(root, "m.txt"));
-    writeFileSync(join(root, 'q"t.txt'), "Q-NEW\n");
-    const tree = await workingTree(root, { env });
-    if (!tree.ok) throw new Error(tree.message);
-    const shown = (file: { hunks?: { kind: string; text: string }[][]; note?: string }) =>
-      file.hunks?.flat().map((line) => line.kind + line.text) ?? file.note;
-    expect(tree.tree.unstaged.map((file) => [file.status, file.path, shown(file)])).toEqual([
-      ["U", "a.txt", ["+<<<<<<< HEAD", "+main", "+=======", "+side", "+>>>>>>> side"]],
-      ["T", "m.txt", ["-M-OLD", "+t1"]],
-      ["M", 'q"t.txt', ["-Q-OLD", "+Q-NEW"]],
-    ]);
-    // 已暂存一侧的未合并路径没有补丁段:只有它说明配不上,其余照常。
-    expect(tree.tree.staged.map((file) => [file.path, file.note])).toEqual([
-      ["a.txt", "Content not shown: the patch could not be matched to this file."],
-    ]);
-    const review = await reviewChanges(root, undefined, { env });
-    if (!review.ok) throw new Error(review.message);
-    expect(
-      review.changes.tracked.map((file) => [
-        file.path,
-        /^-M-OLD$[\s\S]*^\+t1$/m.test(file.text ?? ""),
-      ]),
-    ).toEqual([
-      ["a.txt", false],
-      ["m.txt", true],
-      ['q"t.txt', false],
-    ]);
-    expect(review.changes.tracked.every((file) => file.text !== undefined)).toBe(true);
-  });
+  // Windows 上 git 缺省不建符号链接,类型变更造不出来:这一例只在 POSIX 上跑。
+  it.skipIf(process.platform === "win32")(
+    "类型变更、合并冲突与要加引号的路径:每个文件配自己的补丁段",
+    async () => {
+      const root = testDirectory("git-pairing-");
+      const env = { ...gitEnv(join(root, ".git")), GIT_CONFIG_NOSYSTEM: "1" };
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: root, env, stdio: "pipe" });
+      git("init", "-q", "-b", "main");
+      git("config", "user.email", "t@example.invalid");
+      git("config", "user.name", "t");
+      // 双引号让 git 在段头里给路径加引号。
+      const odd = 'q"t.txt';
+      const files = { "a.txt": "base\n", "m.txt": "M-OLD\n", [odd]: "Q-OLD\n", t1: "T1\n" };
+      for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
+      git("add", ".");
+      git("commit", "-qm", "init");
+      git("checkout", "-qb", "side");
+      writeFileSync(join(root, "a.txt"), "side\n");
+      git("commit", "-qam", "side");
+      git("checkout", "-q", "main");
+      writeFileSync(join(root, "a.txt"), "main\n");
+      git("commit", "-qam", "main");
+      expect(() => git("merge", "-q", "side")).toThrow();
+      unlinkSync(join(root, "m.txt"));
+      symlinkSync("t1", join(root, "m.txt"));
+      writeFileSync(join(root, odd), "Q-NEW\n");
+      const tree = await workingTree(root, { env });
+      if (!tree.ok) throw new Error(tree.message);
+      const shown = (file: { hunks?: { kind: string; text: string }[][]; note?: string }) =>
+        file.hunks?.flat().map((line) => line.kind + line.text) ?? file.note;
+      expect(tree.tree.unstaged.map((file) => [file.status, file.path, shown(file)])).toEqual([
+        ["U", "a.txt", ["+<<<<<<< HEAD", "+main", "+=======", "+side", "+>>>>>>> side"]],
+        ["T", "m.txt", ["-M-OLD", "+t1"]],
+        ["M", odd, ["-Q-OLD", "+Q-NEW"]],
+      ]);
+      // 已暂存一侧的未合并路径没有补丁段:只有它说明配不上,其余照常。
+      expect(tree.tree.staged.map((file) => [file.path, file.note])).toEqual([
+        ["a.txt", "Content not shown: the patch could not be matched to this file."],
+      ]);
+      const review = await reviewChanges(root, undefined, { env });
+      if (!review.ok) throw new Error(review.message);
+      expect(
+        review.changes.tracked.map((file) => [
+          file.path,
+          /^-M-OLD$[\s\S]*^\+t1$/m.test(file.text ?? ""),
+        ]),
+      ).toEqual([
+        ["a.txt", false],
+        ["m.txt", true],
+        [odd, false],
+      ]);
+      expect(review.changes.tracked.every((file) => file.text !== undefined)).toBe(true);
+    },
+  );
 
   it("工作树页读到一半时离开这一页或关掉对话框:git 进程组被杀,切回来重读", async () => {
     const { root, env } = makeRepo("git-leave-");
@@ -297,9 +316,11 @@ describe("/diff 工作树页", () => {
       return child as ChildProcess;
     };
     const killed = async (child: ChildProcess) => {
-      for (let i = 0; i < 100 && child.signalCode === null; i++)
+      for (let i = 0; i < 300 && child.signalCode === null && child.exitCode === null; i++)
         await new Promise((r) => setTimeout(r, 10));
-      expect(child.signalCode).toBe("SIGKILL");
+      // Windows 用 taskkill 杀进程树,进程以退出码结束,没有信号名。
+      if (process.platform === "win32") expect(child.exitCode).not.toBe(null);
+      else expect(child.signalCode).toBe("SIGKILL");
     };
     await app.command("/diff");
     app.dialogInput("\t");
