@@ -264,6 +264,21 @@ export function applyKeybindings(manager: KeybindingsManager): void {
 }
 
 export const pressed = (data: string, action: Keybinding): boolean => active.matches(data, action);
+
+/** 列表光标的一步:上下一行、翻页一页、首末到头(±Infinity);不是这几个键返回 undefined。 */
+export function listStep(data: string, page: number): number | undefined {
+  if (pressed(data, "tui.select.up")) return -1;
+  if (pressed(data, "tui.select.down")) return 1;
+  if (pressed(data, "tui.select.pageUp")) return -page;
+  if (pressed(data, "tui.select.pageDown")) return page;
+  if (pressed(data, "app.list.first")) return Number.NEGATIVE_INFINITY;
+  if (pressed(data, "app.list.last")) return Number.POSITIVE_INFINITY;
+  return undefined;
+}
+
+/** 光标走一步后夹在 0 到 n-1 之间。 */
+export const stepIndex = (index: number, step: number, n: number): number =>
+  Math.min(Math.max(0, n - 1), Math.max(0, index + step));
 export const actionKeys = (action: Keybinding): KeyId[] => active.getKeys(action);
 
 const NAMES: Record<string, string> = {
@@ -299,8 +314,8 @@ export function keyLabel(action: Keybinding, index = 0): string {
 }
 
 /** 动作的全部键,用在两个键都要写出来的提示里。 */
-export const keyLabels = (action: Keybinding, separator = " / "): string =>
-  active.getKeys(action).map(labelOf).join(separator) || "unbound";
+export const keyLabels = (action: Keybinding): string =>
+  active.getKeys(action).map(labelOf).join(" / ") || "unbound";
 
 const ARROW = /^[↑↓←→]$/;
 /** 成对动作共用修饰键时只写一次:Shift+PgUp/PgDn。空分隔只用于两个箭头(↑↓),其他键退回斜线。 */

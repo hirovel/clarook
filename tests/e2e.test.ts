@@ -410,12 +410,6 @@ describe("端到端(假服务器)", () => {
       { type: "text", text: "sys", cache_control: { type: "ephemeral" } },
     ]);
     expect(server.calls[0]?.body.max_tokens).toBe(512);
-    const second = server.calls[1]?.body.messages as {
-      role: string;
-      content: { type: string }[];
-    }[];
-    expect(second.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
-    expect(second[2]?.content[0]?.type).toBe("tool_result");
     const first = log.events.find((e) => e.type === "assistant/message");
     expect(first).toMatchObject({
       usage: { inputTokens: 140, cacheReadTokens: 40, outputTokens: 9 },

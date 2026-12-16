@@ -9,10 +9,11 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, relative } from "node:path";
+import { dirname } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { textResult } from "../../src/tool-result.js";
 import { defineTool } from "../../src/tools.js";
+import { inside } from "./fs.js";
 
 export const MEMORY_HEADING = "## Memory (written by agent)";
 export const MEMORY_MAX_LINES = 200;
@@ -117,8 +118,7 @@ export type MemoryFiles = {
 function linkedElsewhere(file: string): boolean {
   try {
     if (!lstatSync(file).isSymbolicLink()) return false;
-    const rel = relative(realpathSync(dirname(file)), realpathSync(file));
-    return rel.startsWith("..") || isAbsolute(rel);
+    return !inside(realpathSync(dirname(file)), realpathSync(file));
   } catch (error) {
     // 文件不存在:照常新建。断链:realpath 失败,按指向别处处理。
     return (error as NodeJS.ErrnoException).syscall !== "lstat";

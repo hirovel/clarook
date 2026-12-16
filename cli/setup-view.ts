@@ -28,12 +28,12 @@ import {
   setupValue,
 } from "../src/setup.js";
 import { STATUS_WIDGETS, type StatusStyle } from "../src/status-bar.js";
-import { K, keyLabel, pressed } from "./keybindings.js";
+import { K, keyLabel, listStep, pressed, stepIndex } from "./keybindings.js";
 import { skillSizeHint, skillSources } from "./prompt.js";
 import { loadSummaryPrompt } from "./strategies.js";
 import { c, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
-import { plainDisplayText, printableInput } from "./tui-format.js";
+import { actionRow, cycleAction, plainDisplayText, printableInput } from "./tui-format.js";
 import {
   changeCompactionReference,
   type SettingChange,
@@ -728,13 +728,7 @@ export class SetupView implements Component {
       return;
     }
     if (actions.length && (pressed(data, "app.view.previous") || pressed(data, "app.view.next"))) {
-      const index = actions.findIndex((a) => a.title === this.action);
-      const next = pressed(data, "app.view.next")
-        ? (index + 1) % actions.length
-        : index < 0
-          ? actions.length - 1
-          : (index + actions.length - 1) % actions.length;
-      this.action = actions[next]?.title;
+      this.action = cycleAction(actions, this.action, pressed(data, "app.view.next"));
       this.deps.onChange();
       return;
     }
@@ -855,15 +849,8 @@ export class SetupView implements Component {
       this.index = 0;
     } else {
       const rows = this.rows();
-      if (pressed(data, "tui.select.up")) this.index = Math.max(0, this.index - 1);
-      else if (pressed(data, "tui.select.down"))
-        this.index = Math.min(Math.max(0, rows.length - 1), this.index + 1);
-      else if (pressed(data, "app.list.first")) this.index = 0;
-      else if (pressed(data, "app.list.last")) this.index = Math.max(0, rows.length - 1);
-      else if (pressed(data, "tui.select.pageUp"))
-        this.index = Math.max(0, this.index - this.pageSize);
-      else if (pressed(data, "tui.select.pageDown"))
-        this.index = Math.min(Math.max(0, rows.length - 1), this.index + this.pageSize);
+      const step = listStep(data, this.pageSize);
+      if (step !== undefined) this.index = stepIndex(this.index, step, rows.length);
       else if (/^[1-9]$/.test(data) && rows.length >= Number(data)) this.index = Number(data) - 1;
       else if (pressed(data, "tui.select.confirm")) rows[this.index]?.run();
     }
@@ -1288,20 +1275,7 @@ export class SetupView implements Component {
     const footer = [
       ...notice,
       pad(c.subtle("─".repeat(inner))),
-      ...(actions.length
-        ? wrap(
-            [
-              actions
-                .map((a) =>
-                  a.title === this.action
-                    ? selectedText(`${G.cursor} ${a.title}`)
-                    : c.muted(`[${a.title}]`),
-                )
-                .join("  "),
-            ],
-            inner,
-          ).map(pad)
-        : []),
+      ...(actions.length ? wrap([actionRow(actions, this.action)], inner).map(pad) : []),
       ...wrap([this.busy ? "Applying…" : hint], inner).map((line) => pad(c.subtle(line))),
     ];
     const room = Math.max(1, height - head.length - footer.length);

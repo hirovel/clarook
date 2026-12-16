@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import {
   keepCheckpointRatio,
   keepCheckpointTokens,
@@ -38,8 +38,7 @@ import {
 import { sameSetting } from "../src/setup.js";
 import type { LoadedExtensionFlag } from "./extensions.js";
 import { remotePackageSource } from "./packages.js";
-import { projectSettings, projectTrustKey } from "./project-trust.js";
-import { isToolPromptStyle } from "./tool-prompts.js";
+import { PROJECT_SETTINGS_FILE, projectSettings, projectTrustKey } from "./project-trust.js";
 import { worktreeNameProblem } from "./worktree.js";
 
 function parseRegisteredSetting(key: string, value: string): unknown {
@@ -444,32 +443,27 @@ export function parseCommonArgs(
       case "--offline":
         out.offline = true;
         break;
-      case "--screen": {
-        const v = argv[++i];
-        if (v !== "alt" && v !== "main") throw new Error("--screen takes alt or main");
-        out.screen = v;
+      case "--screen":
+        out.screen = parseRegisteredSetting("screen", takeValue(i++, a)) as NonNullable<
+          Preset["screen"]
+        >;
         break;
-      }
       case "--external-editor":
         out.externalEditor = takeValue(i++, a);
         break;
       case "--after-edit":
         out.afterEdit = takeValue(i++, a);
         break;
-      case "--notify": {
-        const v = argv[++i];
-        if (v !== "unfocused" && v !== "always" && v !== "off")
-          throw new Error("--notify takes unfocused, always or off");
-        out.notify = v;
+      case "--notify":
+        out.notify = parseRegisteredSetting("notify", takeValue(i++, a)) as NonNullable<
+          Preset["notify"]
+        >;
         break;
-      }
-      case "--steering": {
-        const v = takeValue(i++, a);
-        if (v !== "step" && v !== "turn")
-          throw new Error(`--steering accepts step or turn, got "${v}"`);
-        out.steering = v;
+      case "--steering":
+        out.steering = parseRegisteredSetting("steering", takeValue(i++, a)) as NonNullable<
+          Preset["steering"]
+        >;
         break;
-      }
       case "--part": {
         const value = takeValue(i++, a);
         const separator = value.indexOf("=");
@@ -496,13 +490,12 @@ export function parseCommonArgs(
         out.preservation = v;
         break;
       }
-      case "--compaction-trigger": {
-        const v = takeValue(i++, a);
-        if (!isCompactionTrigger(v))
-          throw new Error(`--compaction-trigger accepts threshold, manual or remind, got "${v}"`);
-        out.compactionTrigger = v;
+      case "--compaction-trigger":
+        out.compactionTrigger = parseRegisteredSetting(
+          "compactionTrigger",
+          takeValue(i++, a),
+        ) as CompactionTrigger;
         break;
-      }
       case "--compaction-timing":
         out.compactionTiming = parseRegisteredSetting(
           "compactionTiming",
@@ -549,13 +542,12 @@ export function parseCommonArgs(
           takeValue(i++, a),
         ) as NonNullable<Preset["compactionAcceptance"]>;
         break;
-      case "--compaction-reserve": {
-        const n = Number(takeValue(i++, a));
-        if (!Number.isInteger(n) || n < 0)
-          throw new Error("--compaction-reserve takes a non-negative integer number of tokens");
-        out.compactionReserve = n;
+      case "--compaction-reserve":
+        out.compactionReserve = parseRegisteredSetting(
+          "compactionReserve",
+          takeValue(i++, a),
+        ) as number;
         break;
-      }
       case "--json":
         out.json = true;
         break;
@@ -587,27 +579,24 @@ export function parseCommonArgs(
           takeValue(i++, a),
         ) as Preset["projectTrust"];
         break;
-      case "--lifecycle-error-policy": {
-        const v = takeValue(i++, a);
-        if (v !== "stop" && v !== "continue")
-          throw new Error(`--lifecycle-error-policy accepts stop or continue, got "${v}"`);
-        out.lifecycleErrorPolicy = v;
+      case "--lifecycle-error-policy":
+        out.lifecycleErrorPolicy = parseRegisteredSetting(
+          "lifecycleErrorPolicy",
+          takeValue(i++, a),
+        ) as NonNullable<Preset["lifecycleErrorPolicy"]>;
         break;
-      }
-      case "--input-error-policy": {
-        const v = takeValue(i++, a);
-        if (v !== "stop" && v !== "continue")
-          throw new Error(`--input-error-policy accepts stop or continue, got "${v}"`);
-        out.inputErrorPolicy = v;
+      case "--input-error-policy":
+        out.inputErrorPolicy = parseRegisteredSetting(
+          "inputErrorPolicy",
+          takeValue(i++, a),
+        ) as NonNullable<Preset["inputErrorPolicy"]>;
         break;
-      }
-      case "--tool-prompts": {
-        const v = takeValue(i++, a);
-        if (!isToolPromptStyle(v))
-          throw new Error(`--tool-prompts accepts brief, explain or rules, got "${v}"`);
-        out.toolPrompts = v;
+      case "--tool-prompts":
+        out.toolPrompts = parseRegisteredSetting(
+          "toolPrompts",
+          takeValue(i++, a),
+        ) as ToolPromptStyle;
         break;
-      }
       case "--help":
       case "-h":
         out.help = true;
@@ -649,20 +638,14 @@ export function parseCommonArgs(
         out.promptSections = names as PromptSectionName[];
         break;
       }
-      case "--instructions-as": {
-        const v = takeValue(i++, a);
-        if (v !== "system" && v !== "user")
-          throw new Error("--instructions-as accepts system or user");
-        out.instructionsAs = v;
+      case "--instructions-as":
+        out.instructionsAs = parseRegisteredSetting("prompt.instructionsAs", takeValue(i++, a)) as
+          | "system"
+          | "user";
         break;
-      }
-      case "--execution": {
-        const v = takeValue(i++, a);
-        if (v !== "sequential" && v !== "parallel")
-          throw new Error(`--execution accepts sequential or parallel, got "${v}"`);
-        out.execution = v;
+      case "--execution":
+        out.execution = parseRegisteredSetting("execution", takeValue(i++, a)) as ExecutionPolicy;
         break;
-      }
       case "--extension": {
         const value = takeValue(i++, a);
         if (remotePackageSource(value)) out.tryPackages.push(value);
@@ -862,6 +845,66 @@ Config
   each location loads direct <name>/SKILL.md; invoke with /name args (manual by default); /inspect skills shows sources
   automatic skills: enable in /settings; selected catalogs go in the system prompt (read mode) or the skill tool definition (tool mode)`;
 
+// applyLayer 原样逐层取的登记键;值都过登记表的解析器。
+const LAYER_KEYS = [
+  "foldLines",
+  "results",
+  "plan",
+  "powershell",
+  "fileHistory",
+  "searchTools",
+  "mcpReconnect",
+  "saveInputs",
+  "planReminder",
+  "cacheWarming",
+  "cacheRetention",
+  "autoRetry",
+  "foldSteps",
+  "externalEditor",
+  "statusStyle",
+  "theme",
+  "offline",
+  "inlineImages",
+  "mermaid",
+  "animation",
+  "redraw",
+  "imageWidthCells",
+  "statusWidgets",
+  "showCostEstimate",
+  "screen",
+  "review",
+  "notify",
+  "checkUpdates",
+  "lifecycleErrorPolicy",
+  "inputErrorPolicy",
+  "compactionReserve",
+] as const satisfies readonly (keyof Preset & keyof CommonArgs)[];
+// 同上,但空串不算给了。
+const LAYER_TRUTHY_KEYS = [
+  "afterEdit",
+  "reviewModel",
+  "toolPrompts",
+  "execution",
+  "steering",
+  "compactionTrigger",
+] as const satisfies readonly (keyof Preset & keyof CommonArgs)[];
+
+/** 配置文件与项目层里的登记键:与命令行同一个解析器,出错时指明键、值、可选值与文件。 */
+function layerSetting(key: string, value: unknown, where: string): unknown {
+  const text = Array.isArray(value)
+    ? value.join(" ")
+    : value !== null && typeof value === "object"
+      ? Object.entries(value).flat().join(" ")
+      : String(value);
+  try {
+    return parseRegisteredSetting(key, text);
+  } catch (error) {
+    throw new Error(
+      `Invalid ${key} ${JSON.stringify(value)} in ${where}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
 export function applyPreset(
   args: CommonArgs,
   config: KernelConfig,
@@ -877,10 +920,11 @@ export function applyPreset(
   // 解析顺序:命令行 > 预设 > 配置 defaults > 内置缺省。有内置缺省的字段靠 *Explicit 与 settled 判断"还没人定"。
   const settled = new Set<string>();
   const open = (field: string, explicit: boolean | undefined) => !explicit && !settled.has(field);
-  const applyLayer = (layer: Preset, label: string) => {
+  const applyLayer = (layer: Preset, where: string) => {
+    const setting = (key: string, value: unknown) => layerSetting(key, value, where);
     if (layer.codemode) {
       for (const [key, value] of Object.entries(layer.codemode)) {
-        const parsed = parseRegisteredSetting(`codemode.${key}`, String(value));
+        const parsed = setting(`codemode.${key}`, value);
         if (out.codemode?.[key as keyof NonNullable<Preset["codemode"]>] === undefined)
           out.codemode = { ...out.codemode, [key]: parsed };
       }
@@ -893,7 +937,7 @@ export function applyPreset(
       settled.add("effort");
       if (layer.effort !== null) {
         const level = parseEffort(layer.effort);
-        if (!level) throw new Error(`${label} has invalid effort "${layer.effort}"`);
+        if (!level) throw new Error(`${where} has invalid effort "${layer.effort}"`);
         out.effort = level;
       }
     }
@@ -902,70 +946,26 @@ export function applyPreset(
       settled.add("compaction");
     }
     if (open("subagent", args.subagentExplicit) && layer.subagent !== undefined) {
-      out.subagent = layer.subagent;
+      out.subagent = setting("subagent", layer.subagent) as boolean;
       settled.add("subagent");
     }
     if (open("fold", args.foldExplicit) && layer.fold !== undefined) {
-      out.fold = layer.fold;
+      out.fold = setting("fold", layer.fold) as boolean;
       settled.add("fold");
     }
-    if (out.foldLines === undefined && layer.foldLines !== undefined)
-      out.foldLines = layer.foldLines;
-    if (out.results === undefined && layer.results !== undefined) out.results = layer.results;
+    // 上层没定、本层给了就取;真值组里空串不算给了。布尔、数字、枚举取解析结果,文本、列表、映射保留原值。
+    const take = (key: (typeof LAYER_KEYS)[number] | (typeof LAYER_TRUTHY_KEYS)[number]) => {
+      const value = layer[key];
+      const parsed = value === null ? null : setting(key, value);
+      const scalar = ["bool", "number", "enum"].includes(settingDef(key)?.type ?? "");
+      (out as Record<string, unknown>)[key] =
+        value === null || scalar ? parsed : Array.isArray(value) ? [...value] : value;
+    };
+    for (const key of LAYER_KEYS) if (out[key] === undefined && layer[key] !== undefined) take(key);
+    for (const key of LAYER_TRUTHY_KEYS) if (out[key] === undefined && layer[key]) take(key);
     if (out.facts === undefined && layer.facts !== undefined) out.facts = layer.facts;
-    if (out.plan === undefined && layer.plan !== undefined) out.plan = layer.plan;
-    if (out.powershell === undefined && layer.powershell !== undefined)
-      out.powershell = layer.powershell;
-    if (out.fileHistory === undefined && layer.fileHistory !== undefined)
-      out.fileHistory = layer.fileHistory;
-    if (out.searchTools === undefined && layer.searchTools !== undefined)
-      out.searchTools = layer.searchTools;
     if (out.disabledTools === undefined && layer.tools?.disable)
       out.disabledTools = layer.tools.disable;
-    if (out.mcpReconnect === undefined && layer.mcpReconnect !== undefined)
-      out.mcpReconnect = [...layer.mcpReconnect];
-    if (out.saveInputs === undefined && layer.saveInputs !== undefined)
-      out.saveInputs = layer.saveInputs;
-    if (out.planReminder === undefined && layer.planReminder !== undefined)
-      out.planReminder = layer.planReminder;
-    if (out.cacheWarming === undefined && layer.cacheWarming !== undefined)
-      out.cacheWarming = layer.cacheWarming;
-    if (out.cacheRetention === undefined && layer.cacheRetention !== undefined)
-      out.cacheRetention = layer.cacheRetention;
-    if (out.autoRetry === undefined && layer.autoRetry !== undefined)
-      out.autoRetry = layer.autoRetry;
-    if (out.foldSteps === undefined && layer.foldSteps !== undefined)
-      out.foldSteps = layer.foldSteps;
-    if (out.externalEditor === undefined && layer.externalEditor !== undefined)
-      out.externalEditor = layer.externalEditor;
-    if (out.statusStyle === undefined && layer.statusStyle !== undefined)
-      out.statusStyle = layer.statusStyle;
-    if (out.theme === undefined && layer.theme !== undefined) out.theme = layer.theme;
-    if (out.offline === undefined && layer.offline !== undefined) out.offline = layer.offline;
-    if (out.inlineImages === undefined && layer.inlineImages !== undefined)
-      out.inlineImages = layer.inlineImages;
-    if (out.mermaid === undefined && layer.mermaid !== undefined) out.mermaid = layer.mermaid;
-    if (out.animation === undefined && layer.animation !== undefined)
-      out.animation = layer.animation;
-    if (out.redraw === undefined && layer.redraw !== undefined) out.redraw = layer.redraw;
-    if (out.imageWidthCells === undefined && layer.imageWidthCells !== undefined)
-      out.imageWidthCells = layer.imageWidthCells;
-    if (out.statusWidgets === undefined && layer.statusWidgets !== undefined)
-      out.statusWidgets = [...layer.statusWidgets];
-    if (out.showCostEstimate === undefined && layer.showCostEstimate !== undefined)
-      out.showCostEstimate = layer.showCostEstimate;
-    if (out.screen === undefined && layer.screen !== undefined) out.screen = layer.screen;
-    if (out.afterEdit === undefined && layer.afterEdit) out.afterEdit = layer.afterEdit;
-    if (out.review === undefined && layer.review !== undefined) out.review = layer.review;
-    if (out.reviewModel === undefined && layer.reviewModel) out.reviewModel = layer.reviewModel;
-    if (out.notify === undefined && layer.notify !== undefined) out.notify = layer.notify;
-    if (out.checkUpdates === undefined && layer.checkUpdates !== undefined)
-      out.checkUpdates = layer.checkUpdates;
-    if (out.lifecycleErrorPolicy === undefined && layer.lifecycleErrorPolicy !== undefined)
-      out.lifecycleErrorPolicy = layer.lifecycleErrorPolicy;
-    if (out.inputErrorPolicy === undefined && layer.inputErrorPolicy !== undefined)
-      out.inputErrorPolicy = layer.inputErrorPolicy;
-    if (out.toolPrompts === undefined && layer.toolPrompts) out.toolPrompts = layer.toolPrompts;
     if (out.systemPromptFile === undefined && layer.systemPromptFile)
       out.systemPromptFile = layer.systemPromptFile;
     if (out.appendSystemPromptFile === undefined && layer.appendSystemPromptFile)
@@ -975,8 +975,7 @@ export function applyPreset(
       open("maxSteps", args.maxStepsExplicit) &&
       layer.maxSteps !== undefined
     ) {
-      if (layer.maxSteps !== null)
-        out.maxSteps = parseRegisteredSetting("maxSteps", String(layer.maxSteps)) as number;
+      if (layer.maxSteps !== null) out.maxSteps = setting("maxSteps", layer.maxSteps) as number;
       settled.add("maxSteps");
     }
     if (
@@ -984,42 +983,32 @@ export function applyPreset(
       open("maxCost", args.maxCostExplicit) &&
       layer.maxCost !== undefined
     ) {
-      if (layer.maxCost !== null)
-        out.maxCost = parseRegisteredSetting("maxCost", String(layer.maxCost)) as number;
+      if (layer.maxCost !== null) out.maxCost = setting("maxCost", layer.maxCost) as number;
       settled.add("maxCost");
     }
     if (out.subagentMaxSteps === undefined && layer.subagents?.maxSteps !== undefined)
       out.subagentMaxSteps =
         layer.subagents.maxSteps === null
           ? null
-          : (parseRegisteredSetting(
-              "subagents.maxSteps",
-              String(layer.subagents.maxSteps),
-            ) as number);
+          : (setting("subagents.maxSteps", layer.subagents.maxSteps) as number);
     if (out.subagentDepth === undefined && layer.subagents?.depth !== undefined)
-      out.subagentDepth = parseRegisteredSetting(
-        "subagents.depth",
-        String(layer.subagents.depth),
-      ) as number;
+      out.subagentDepth = setting("subagents.depth", layer.subagents.depth) as number;
     if (out.subagentMaxConcurrent === undefined && layer.subagents?.maxConcurrent !== undefined)
-      out.subagentMaxConcurrent = parseRegisteredSetting(
+      out.subagentMaxConcurrent = setting(
         "subagents.maxConcurrent",
-        String(layer.subagents.maxConcurrent),
+        layer.subagents.maxConcurrent,
       ) as number;
     if (out.subagentCompletion === undefined && layer.subagents?.completion !== undefined)
-      out.subagentCompletion = parseRegisteredSetting(
-        "subagents.completion",
-        layer.subagents.completion,
-      ) as "continue" | "notify";
-    if (out.execution === undefined && layer.execution) out.execution = layer.execution;
-    if (out.steering === undefined && layer.steering) out.steering = layer.steering;
+      out.subagentCompletion = setting("subagents.completion", layer.subagents.completion) as
+        | "continue"
+        | "notify";
     if (layer.parts !== undefined) out.parts = { ...parseParts(layer.parts), ...out.parts };
     if (out.steeringMode === undefined && layer.steeringMode !== undefined)
-      out.steeringMode = parseRegisteredSetting("steeringMode", layer.steeringMode) as NonNullable<
+      out.steeringMode = setting("steeringMode", layer.steeringMode) as NonNullable<
         Preset["steeringMode"]
       >;
     if (out.followUpMode === undefined && layer.followUpMode !== undefined)
-      out.followUpMode = parseRegisteredSetting("followUpMode", layer.followUpMode) as NonNullable<
+      out.followUpMode = setting("followUpMode", layer.followUpMode) as NonNullable<
         Preset["followUpMode"]
       >;
     if (
@@ -1033,51 +1022,38 @@ export function applyPreset(
         out.preservation = layer.preservation;
       }
     }
-    if (out.compactionTrigger === undefined && layer.compactionTrigger)
-      out.compactionTrigger = layer.compactionTrigger;
     if (out.compactionTiming === undefined && layer.compactionTiming !== undefined)
-      out.compactionTiming = parseRegisteredSetting(
+      out.compactionTiming = setting(
         "compactionTiming",
         layer.compactionTiming,
       ) as CompactionTiming;
-    if (out.compactionReserve === undefined && layer.compactionReserve !== undefined)
-      out.compactionReserve = layer.compactionReserve;
     if (out.compactionRatio === undefined && layer.compactionRatio !== undefined)
-      out.compactionRatio = parseRegisteredSetting(
-        "compactionRatio",
-        String(layer.compactionRatio),
-      ) as number;
+      out.compactionRatio = setting("compactionRatio", layer.compactionRatio) as number;
     if (out.compactionPrompt === undefined && layer.compactionPrompt !== undefined)
-      out.compactionPrompt = parseRegisteredSetting(
-        "compactionPrompt",
-        layer.compactionPrompt,
-      ) as string;
+      out.compactionPrompt = setting("compactionPrompt", layer.compactionPrompt) as string;
     if (out.compactionMaxTokens === undefined && layer.compactionMaxTokens !== undefined)
-      out.compactionMaxTokens = parseRegisteredSetting(
-        "compactionMaxTokens",
-        String(layer.compactionMaxTokens),
-      ) as number;
+      out.compactionMaxTokens = setting("compactionMaxTokens", layer.compactionMaxTokens) as number;
     if (
       out.compactionAppendCallPaths === undefined &&
       layer.compactionAppendCallPaths !== undefined
     )
-      out.compactionAppendCallPaths = parseRegisteredSetting(
+      out.compactionAppendCallPaths = setting(
         "compactionAppendCallPaths",
-        String(layer.compactionAppendCallPaths),
+        layer.compactionAppendCallPaths,
       ) as boolean;
     if (out.compactionLogPointer === undefined && layer.compactionLogPointer !== undefined)
-      out.compactionLogPointer = parseRegisteredSetting(
+      out.compactionLogPointer = setting(
         "compactionLogPointer",
-        String(layer.compactionLogPointer),
+        layer.compactionLogPointer,
       ) as boolean;
     if (out.compactionAcceptance === undefined && layer.compactionAcceptance !== undefined)
-      out.compactionAcceptance = parseRegisteredSetting(
+      out.compactionAcceptance = setting(
         "compactionAcceptance",
         layer.compactionAcceptance,
       ) as NonNullable<Preset["compactionAcceptance"]>;
     if (out.extensions.length === 0 && layer.extensions) out.extensions = [...layer.extensions];
     if (out.extensionDiscovery === undefined && layer.extensionDiscovery !== undefined)
-      out.extensionDiscovery = parseRegisteredSetting(
+      out.extensionDiscovery = setting(
         "extensionDiscovery",
         layer.extensionDiscovery,
       ) as Preset["extensionDiscovery"];
@@ -1114,9 +1090,9 @@ export function applyPreset(
       throw new Error(
         `Remove ${key} from ${cwd}/.clarook/settings.json. Clarook no longer approves tool calls (see 'Safety' in manual/tools.md).`,
       );
-  if (preset) applyLayer(preset, `preset ${args.preset}`);
-  if (project) applyLayer(project, "project .clarook/settings.json");
-  if (config.defaults) applyLayer(config.defaults, "config defaults");
+  if (preset) applyLayer(preset, `preset ${args.preset} of ${DEFAULT_CONFIG_PATH}`);
+  if (project) applyLayer(project, join(cwd, ".clarook", PROJECT_SETTINGS_FILE));
+  if (config.defaults) applyLayer(config.defaults, `defaults of ${DEFAULT_CONFIG_PATH}`);
   // prompt 段同样按 预设 > 项目 > defaults > 配置顶层 prompt 合并;命令行给了的字段不动。
   const prompt = {
     ...config.prompt,

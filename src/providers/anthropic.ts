@@ -16,6 +16,7 @@ import {
   type WireOptions,
 } from "../provider.js";
 import { contentText } from "../tool-result.js";
+import { parseToolArgs } from "../tools.js";
 import { ProviderError } from "./errors.js";
 import { fetchModelIds, postEvents } from "./http.js";
 import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
@@ -277,7 +278,7 @@ export function finishAnthropicAcc(
   }
   const toolCalls: ToolCall[] = [...acc.blocks.entries()]
     .sort(([a], [b]) => a - b)
-    .map(([, b]) => ({ id: b.id, name: b.name, args: safeParse(b.argsJson) }));
+    .map(([, b]) => ({ id: b.id, name: b.name, args: parseToolArgs(b.argsJson) }));
   const usage = anthropicUsage(acc);
   const reasoning = thinkingText(acc);
   // 打断的半截思考块没有签名,回传必 400,只留可读文本。
@@ -327,15 +328,6 @@ export const ANTHROPIC_FIELDS: FieldTable = {
     "thinking 文本在 4.7 起只是摘要或空串(display 参数决定),真正的推理正文在签名块里,客户端读不到",
   ],
 };
-
-function safeParse(s: string): unknown {
-  if (!s.trim()) return {};
-  try {
-    return JSON.parse(s);
-  } catch {
-    return { __unparsed: s };
-  }
-}
 
 type CacheControl = { cache_control: { type: "ephemeral"; ttl?: "1h" } };
 

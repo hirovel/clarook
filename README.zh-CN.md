@@ -66,8 +66,6 @@ clarook
 
 编辑文件、运行 shell 命令等工具调用不经询问，以你账户的权限直接执行；要限定 Clarook 能碰到什么，就限定它在哪里运行（见[安全](manual/zh-CN/tools.md#安全)）。
 
-Ctrl+R 查看每次请求实际发出和收到的内容。Ctrl+E 查看下一次请求的当前上下文，并可编辑或排除其中的部分。
-
 进入 Clarook 后，输入 `/help` 查看命令与快捷键，`/settings` 修改配置。
 
 菜单用方向键选择、Enter 确认、Esc 返回。设置页的操作显示在列表下方，用 ←→ 选择。
@@ -84,19 +82,15 @@ Clarook 让 Node 把编译结果存进它的编译缓存，之后启动更快。
 clarook update
 ```
 
-它向 npm 查询最新稳定版，确有新版本时运行 `npm install -g clarook@版本号`，版本号就是查到的那个。`--force` 重装当前版本。`clarook update --packages` 更新全部已声明的包，`clarook update SOURCE` 更新其中一个，`clarook update --models` 立即从 models.dev 刷新模型目录，`--all` 三样都做。如果 Clarook 是用别的包管理器装的，在配置里把 `selfUpdateCommand` 设成一个 argv 数组，例如 `["mise", "use", "-g", "npm:{packageName}@{version}"]`；`{packageName}`、`{version}`、`{installSpec}` 会被替换。源码检出不能这样更新，请用 git。连不上 npm 时不做任何改动。
+它向 npm 查询最新稳定版，确有新版本时运行 `npm install -g clarook@版本号`，版本号就是查到的那个。`--force` 重装当前版本。`clarook update --packages` 更新全部已声明的包，`clarook update SOURCE` 更新其中一个，`clarook update --models` 立即从 models.dev 刷新模型目录，`--all` 三样都做。如果 Clarook 是用别的包管理器装的，在配置里把 `selfUpdateCommand` 设成一个 argv 数组，例如 `["mise", "use", "-g", "npm:{packageName}@{version}"]`；`{packageName}`、`{version}`、`{installSpec}` 会被替换。源码检出不能这样更新，请用 git。连不上 npm 时不做任何改动。更新成功后，`clarook update` 会打印跨过的各版本的更新日志。
 
-更新成功后，`clarook update` 会打印跨过的各版本的更新日志。
-
-Clarook 自己会发起的联网只有两处：启动时的新版本检查，和每天一次的模型目录后台刷新。设置 `offline`（或加 `--offline`）两处都停，改用已缓存或内置的目录。模型请求、工具以及你自己执行的命令仍会联网。
+Clarook 自己会发起的联网只有两处：启动时的新版本检查，和每天一次的模型目录后台刷新。新版本检查会显示手动更新命令；可在 `/settings checkUpdates` 的已保存默认值中关闭，或启动时加 `--no-check-updates`。设置 `offline`（或加 `--offline`）两处都停，改用已缓存或内置的目录。模型请求、工具以及你自己执行的命令仍会联网。`/help update` 查看更新说明。
 
 无需全局安装时，可用 `npx clarook@latest`。
 
 [GitHub Releases](https://github.com/hirovel/clarook/releases) 也提供预构建包：`npm install -g https://github.com/hirovel/clarook/releases/latest/download/clarook.tgz`。
 
 从 npm 注册表安装时依赖是固定的：包里带有 `npm-shrinkwrap.json`，每个依赖（直接的和传递的）都按 Clarook 测试时的确切版本与校验值安装。`clarook update` 的安装方式相同。npm 只对注册表安装执行这个文件；按地址或从文件安装发行包时，只有直接依赖是固定的。
-
-Clarook 启动后检查新版，显示手动更新命令。可在 `/settings checkUpdates` 的已保存默认值中关闭检查，或启动时加 `--no-check-updates`。`/help update` 查看更新说明。
 
 ## 文档
 

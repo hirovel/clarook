@@ -17,9 +17,9 @@ import { ProviderError } from "../src/providers/errors.js";
 import { toolDefinitionsForRequest } from "../src/tool-definitions.js";
 import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
+import { until } from "./helpers/async.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
-const tick = () => new Promise((r) => setTimeout(r, 5));
 const usage = { inputTokens: 1000, outputTokens: 20, cacheReadTokens: 900 };
 const reply = (text: string): AssistantTurn => ({ text, toolCalls: [], stopReason: "end", usage });
 
@@ -71,13 +71,8 @@ function boot(replies: Reply[], log = new EventLog()) {
   return { app, term, sent, log, overlay };
 }
 
-const until = async (check: () => boolean) => {
-  for (let i = 0; i < 200 && !check(); i++) await tick();
-  expect(check()).toBe(true);
-};
-
 describe("/btw 旁问", () => {
-  it("同前缀加一条问题、不进对话、计费可见、运行中可问、恢复后可重开、到上限前拒绝", async () => {
+  it("同前缀加一条问题、不进对话、计费可见、运行中可问、恢复后可重开、没有旁问时给用法", async () => {
     // 基线:两轮,中间不问。
     const base = boot([reply("first"), reply("second")]);
     await base.app.submit("hello");

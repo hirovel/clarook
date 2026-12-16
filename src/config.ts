@@ -526,28 +526,19 @@ export function findApiKey(
   return undefined;
 }
 
-/** /login 保存供应商 key:进凭据文件,不碰配置。返回配置原样。 */
+/** /login 保存供应商 key:进凭据文件,不碰配置。 */
 export function setApiKey(
   config: KernelConfig,
   providerName: string,
   apiKey: string,
   path = credentialsPath(),
-): KernelConfig {
+): void {
   if (!config.providers[providerName]) {
     throw new Error(
       `unknown provider "${providerName}"; options: ${Object.keys(config.providers).join(", ")}`,
     );
   }
   saveCredential(providerName, apiKey, path);
-  return config;
-}
-
-/** 修改缺省模型并落盘。 */
-export function setDefaultModel(model: string, path = DEFAULT_CONFIG_PATH): KernelConfig {
-  return updateConfig((current) => {
-    resolveModel(current, model);
-    return { ...current, default: model };
-  }, path);
 }
 
 /** 修改指定供应商的一个模型,保留其它进程已保存的模型及配置。 */

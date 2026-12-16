@@ -2083,7 +2083,6 @@ describe("setup data and persistence", () => {
     expect(keys.slice().sort()).toEqual(PRESET_SETTINGS.map((d) => d.key).sort());
     expect(new Set(keys).size).toBe(keys.length);
     expect(Object.keys(SETUP_GUIDE).sort()).toEqual(keys.slice().sort());
-    expect(defaultPreset().planReminder).toBe(0);
   });
 
   it("启动快照记录实际解析结果;false 和空数组不被缺省值覆盖", () => {

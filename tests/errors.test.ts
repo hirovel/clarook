@@ -21,10 +21,7 @@ import { StreamStall } from "../src/providers/sse.js";
 import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { testDirectory } from "./helpers/setup.js";
-import { VirtualTerminal } from "./helpers/virtual-terminal.js";
-
-const ansi = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
-const plain = (s: string) => s.replace(ansi, "");
+import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 describe("classifyError", () => {
   it("按状态码、错误名与文案分类,溢出优先于状态码", () => {
@@ -392,7 +389,7 @@ describe("request/error 事件与错误卡", () => {
         onExit: () => {},
       });
       await app.submit("hi");
-      const doc = app.lines(110).map(plain).join("\n");
+      const doc = app.lines(110).map(stripAnsi).join("\n");
       expect(doc).toContain("✗ request #1 failed  auth · HTTP 401");
       expect(doc).toContain("Incorrect API key provided");
       expect(doc).toContain("/login");
@@ -440,7 +437,7 @@ describe("request/error 事件与错误卡", () => {
             error: message,
             kind: "network",
           });
-          expect(networkApp.lines(60).map(plain).join("\n")).toContain(message);
+          expect(networkApp.lines(60).map(stripAnsi).join("\n")).toContain(message);
           const request = networkLog.events.findIndex((e) => e.type === "request");
           const recording = readRequestRecording(file, networkLog.events, request);
           expect(recording?.attempts).toHaveLength(attempts);
@@ -448,7 +445,7 @@ describe("request/error 事件与错误卡", () => {
             expect(recording?.attempts?.[0]?.response).toContain("Partial reply only.");
             expect(networkLog.events.some((e) => e.type === "assistant/message")).toBe(false);
             await networkApp.command("/inspect raw 1");
-            const received = networkApp.inspector.lines(60).map(plain).join("\n");
+            const received = networkApp.inspector.lines(60).map(stripAnsi).join("\n");
             expect(received).toContain("Request failed · network");
             expect(received).toContain("HTTP attempt 1 · 200");
           }
@@ -476,7 +473,7 @@ describe("request/error 事件与错误卡", () => {
           onExit: () => {},
         });
         try {
-          expect(replay.lines(60).map(plain).join("\n")).toContain("UND_ERR_SOCKET");
+          expect(replay.lines(60).map(stripAnsi).join("\n")).toContain("UND_ERR_SOCKET");
           expect(networkCalls).toBe(attempts);
         } finally {
           replay.stop();
@@ -504,7 +501,7 @@ describe("request/error 事件与错误卡", () => {
         expect(recoveredLog.events.filter((e) => e.type === "assistant/message")).toEqual([
           expect.objectContaining({ text: "Recovered." }),
         ]);
-        const screen = recoveredApp.lines(60).map(plain).join("\n");
+        const screen = recoveredApp.lines(60).map(stripAnsi).join("\n");
         expect(screen).toContain("Recovered.");
         expect(screen).not.toContain("Partial reply only.");
       } finally {

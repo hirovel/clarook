@@ -5,14 +5,14 @@
 // 路径按真实路径记:经符号链接、".." 或大小写不同的写法改同一个文件,落在同一条历史上。
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { type AgentEvent, now } from "../src/events.js";
 import { history } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { ContentRef, Recording } from "../src/recording.js";
 import { type DiffLine, diffLines } from "./tools/diff.js";
-import { type BeforeWrite, MAX_READ_BYTES, realPath } from "./tools/fs.js";
+import { type BeforeWrite, inside, MAX_READ_BYTES, realPath } from "./tools/fs.js";
 import { DEFAULT_BYTES } from "./tools/truncate.js";
 
 export const FILES_SOURCE = "files";
@@ -392,7 +392,7 @@ export function fileGroups(
 export function displayPath(path: string, cwd: string): string {
   for (const root of new Set([resolve(cwd), realPath(cwd)])) {
     const rel = relative(root, path);
-    if (rel && !rel.startsWith("..") && !isAbsolute(rel)) return rel;
+    if (rel && inside(root, path)) return rel;
   }
   return path;
 }

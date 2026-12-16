@@ -24,7 +24,6 @@ import {
   resolveModel,
   saveCredential,
   setApiKey,
-  setDefaultModel,
   updateConfig,
 } from "../src/config.js";
 import { toolOutput } from "../src/exchange.js";
@@ -100,15 +99,14 @@ describe("配置文件", () => {
     );
   });
 
-  it("setApiKey 写进凭据文件并去空白,配置不动,未知供应商报错列出选项;setDefaultModel 写回配置", () => {
+  it("setApiKey 写进凭据文件并去空白,配置不动,未知供应商报错列出选项", () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-cfg-"));
     const path = join(tmp, "config.json");
     const creds = join(tmp, "credentials.json");
     expect(() => setApiKey(base, "nope", "k", creds)).toThrow(
       /unknown provider "nope"; options: fake/,
     );
-    const next = setApiKey(base, "fake", "  sk-1  ", creds);
-    expect(next).toBe(base);
+    setApiKey(base, "fake", "  sk-1  ", creds);
     expect(JSON.parse(readFileSync(creds, "utf8")).fake.apiKey).toBe("sk-1");
     expect(loadCredentials(creds).fake?.apiKey).toBe("sk-1");
     saveCredential("other", "sk-2", creds);
@@ -124,12 +122,9 @@ describe("配置文件", () => {
     } catch (error) {
       expect(String(error)).not.toContain("local-private-fixture");
     }
-    writeFileSync(path, JSON.stringify(next));
+    writeFileSync(path, JSON.stringify(base));
     writeFileSync(path, `\uFEFF${readFileSync(path, "utf8")}`);
-    expect(loadConfig(path).config.default).toBe(next.default);
-    const withDefault = setDefaultModel("fake/other", path);
-    expect(withDefault.default).toBe("fake/other");
-    expect(JSON.parse(readFileSync(path, "utf8")).default).toBe("fake/other");
+    expect(loadConfig(path).config.default).toBe(base.default);
     const saveFromChild = () =>
       childProcess.spawnSync(
         process.execPath,
@@ -148,7 +143,7 @@ describe("配置文件", () => {
       const busy = saveFromChild();
       expect(busy.status).not.toBe(0);
       expect(busy.stderr).toContain("File is in use");
-      expect(loadConfig(path).config.default).toBe("fake/other");
+      expect(loadConfig(path).config.default).toBe(base.default);
       return { ...current, defaults: { ...current.defaults, steering: "turn" } };
     }, path);
     const child = saveFromChild();
@@ -312,9 +307,13 @@ describe("bash 工具的其它边界", () => {
     expect(largeFile && readFileSync(largeFile).length).toBeGreaterThan(70000);
     if (file) rmSync(dirname(file), { recursive: true, force: true });
     if (largeFile) rmSync(dirname(largeFile), { recursive: true, force: true });
-    expect(
-      contentText((await tool.execute({ command: "echo unlimited", timeout: 0 }, ctx())).content),
-    ).toBe("unlimited");
+    // timeout 0 不设上限:缺省上限 0.2 s 时 0.5 s 的命令照样跑完。
+    const short = createBashTool({ defaultTimeoutS: 0.2 });
+    const unlimited = await short.execute(
+      { command: "sleep 0.5; echo unlimited", timeout: 0 },
+      ctx(),
+    );
+    expect(contentText(unlimited.content)).toBe("unlimited");
   }, 20000);
 
   it("打断:请求停止不依赖 PATH,及时结束本地等待并保留已产出的输出", async () => {
@@ -389,7 +388,7 @@ setTimeout(() => {}, 5000);
 });
 
 describe("搜索工具的上限", () => {
-  it("grep 的结果上限按整次搜索计算,文件路径可直接复用", async () => {
+  it("grep 的结果上限按整次搜索计算", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-search-"));
     mkdirSync(join(tmp, "src"));
     writeFileSync(join(tmp, "src", "a.ts"), "Needle here\nneedle again");
@@ -398,8 +397,6 @@ describe("搜索工具的上限", () => {
     expect(contentText(capped.content)).toContain("a.ts:1:Needle here");
     expect(contentText(capped.content)).toContain("showing first 1 results");
     expect(contentText(capped.content)).not.toContain("needle again");
-    const inFile = await grep.execute({ pattern: "again", path: join(tmp, "src", "a.ts") }, ctx());
-    expect(contentText(inFile.content)).toContain(":2:needle again");
   });
 
   it("glob 工具:无匹配说明;超过 500 条截断", async () => {
@@ -494,15 +491,13 @@ describe("参数解析的每个开关", () => {
       /unknown prompt section "bogus"/,
     );
     expect(() => parseCommonArgs(["--instructions-as", "sideways"])).toThrow(
-      /accepts system or user/,
+      "prompt.instructionsAs takes system · user",
     );
     expect(() => parseCommonArgs(["--execution", "fast"])).toThrow(
-      /accepts sequential or parallel/,
+      "execution takes sequential · parallel",
     );
     expect(parseCommonArgs(["--trust", "--no-trust"]).trust).toBe(false);
-    expect(() => parseCommonArgs(["--approve", "all"])).toThrow(
-      "Clarook no longer approves tool calls (see 'Safety' in manual/tools.md). Remove --approve.",
-    );
+    expect(() => parseCommonArgs(["--approve", "all"])).toThrow(/--approve/);
     expect(() => parseCommonArgs(["--preservation", "ratio 9"])).toThrow(/between 0 and 1/);
     expect(() => parseCommonArgs(["--preservation", "tokens 0"])).toThrow(/must be positive/);
   });
@@ -583,6 +578,11 @@ describe("参数解析的每个开关", () => {
     expect(applyPreset(parseCommonArgs([]), always, tmp).maxSteps).toBe(4);
     expect(applyPreset(parseCommonArgs(["--no-trust"]), always, tmp)).not.toHaveProperty(
       "maxSteps",
+    );
+    // 项目层的登记键走命令行同一个解析器:写错的值启动即报错,指明键、值、可选值与文件。
+    writeFileSync(join(tmp, ".clarook", "settings.json"), JSON.stringify({ screen: "sideways" }));
+    expect(() => applyPreset(parseCommonArgs(["--trust"]), base, tmp)).toThrow(
+      `Invalid screen "sideways" in ${join(tmp, ".clarook", "settings.json")}: screen takes alt · main`,
     );
   });
 });

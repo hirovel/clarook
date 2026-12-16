@@ -22,6 +22,7 @@ import { ProviderError } from "../src/providers/errors.js";
 import { TaskSessions } from "../src/subagent.js";
 import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
+import { tick, until } from "./helpers/async.js";
 import { testModel } from "./helpers/model.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
@@ -54,12 +55,6 @@ const hang =
       if (signal) signals.push(signal);
       signal?.addEventListener("abort", () => reject(new Error("aborted")));
     });
-
-const tick = () => new Promise((r) => setTimeout(r, 5));
-const until = async (check: () => boolean) => {
-  for (let i = 0; i < 300 && !check(); i++) await tick();
-  expect(check()).toBe(true);
-};
 
 type Sent = { messages: unknown[]; tools: string; last: unknown; check: boolean };
 function scripted(replies: Reply[]) {

@@ -18,11 +18,11 @@ import type { AssistantTurn, Provider, ToolDef } from "../src/provider.js";
 import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
 import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
+import { tick } from "./helpers/async.js";
 import { testImage } from "./helpers/image.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 const at = "2026-09-07T10:00:00.000Z";
-const tick = () => new Promise((r) => setTimeout(r, 5));
 let tmp: string | undefined;
 afterEach(() => {
   if (tmp) rmSync(tmp, { recursive: true, force: true });

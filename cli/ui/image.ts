@@ -19,8 +19,8 @@ export function fitImage(
   image: ImageSize,
   maxColumns: number,
   maxRows: number | undefined,
-  cell: ImageSize = cellSize,
 ): { columns: number; rows: number } {
+  const cell = cellSize;
   const columns = Math.max(1, Math.floor(maxColumns));
   const rows = maxRows === undefined ? undefined : Math.max(1, Math.floor(maxRows));
   const width = Math.max(1, image.widthPx);

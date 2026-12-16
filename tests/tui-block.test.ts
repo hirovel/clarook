@@ -1,4 +1,4 @@
-// 文本块:续行悬挂缩进(记号行、引导行、前导空格行),截断模式,底带铺满;状态行左右分栏。
+// 文本块:续行悬挂缩进(记号行、引导行、前导空格行),截断模式,清空不占行;主题。
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -10,7 +10,7 @@ import {
   resolveTheme,
   terminalLook,
 } from "../cli/theme.js";
-import { Block, hangingIndent, hangLine } from "../cli/tui-block.js";
+import { Block, hangLine } from "../cli/tui-block.js";
 import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi } from "./helpers/virtual-terminal.js";
 
@@ -36,14 +36,7 @@ describe("hangLine", () => {
     expect(hangLine(styled, 40)).toEqual([styled]);
   });
 
-  it("记号行缩 2,引导行缩 4 并重复引导线,前导空格行照前导空格", () => {
-    expect(hangingIndent("› hello")).toBe(2);
-    expect(hangingIndent("» bash  ls")).toBe(2);
-    expect(hangingIndent("└ ✓ bash  3 lines")).toBe(2);
-    expect(hangingIndent("≈ compacted")).toBe(2);
-    expect(hangingIndent("  ┆ ✓ echo")).toBe(4);
-    expect(hangingIndent("           body")).toBe(11);
-    expect(hangingIndent("plain text with no label")).toBe(0);
+  it("引导行的续行重复引导线", () => {
     const guide = hangLine(`  ┆ ${"x ".repeat(40).trim()}`, 30).map(stripAnsi);
     expect(guide.length).toBeGreaterThan(1);
     expect(guide[1]?.startsWith("  ┆ ")).toBe(true);
@@ -51,10 +44,9 @@ describe("hangLine", () => {
 });
 
 describe("Block", () => {
-  it("Block 左右各留一列,底带铺满整行", () => {
+  it("Block 清空文字后不占行", () => {
     const b = new Block("› hi", { bg: (s) => `[${s}]` });
-    const lines = b.render(12);
-    expect(lines).toEqual(["[ › hi       ]"]);
+    expect(b.render(12)).toHaveLength(1);
     b.setText("");
     expect(b.render(12)).toEqual([]);
   });

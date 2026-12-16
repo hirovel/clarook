@@ -15,6 +15,7 @@ import {
   type WireOptions,
 } from "../provider.js";
 import { contentText } from "../tool-result.js";
+import { parseToolArgs } from "../tools.js";
 import { ProviderError } from "./errors.js";
 import { fetchModelIds, postEvents } from "./http.js";
 import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
@@ -164,7 +165,7 @@ export function finishAcc(acc: StreamAcc, aborted: boolean): AssistantTurn {
     id: tc.id,
     name: tc.name,
     // 参数 JSON 解析失败不在这里报错:原样透传,让工具层校验并回喂模型。
-    args: safeParse(tc.argsJson),
+    args: parseToolArgs(tc.argsJson),
   }));
   // length:调用保留在 turn 里 —— 循环需要逐个补错误应答,但绝不执行。
   const stopReason: StopReason = aborted
@@ -215,14 +216,6 @@ export const OPENAI_COMPAT_FIELDS: FieldTable = {
     "GPT 在此协议上不返回任何推理内容,只有 reasoning_tokens 一个数字;要看推理摘要用 openai-responses 协议",
   ],
 };
-
-function safeParse(s: string): unknown {
-  try {
-    return JSON.parse(s);
-  } catch {
-    return { __unparsed: s };
-  }
-}
 
 /**
  * 内部消息 → OpenAI wire。reasoningField 给了(如 DeepSeek 的 reasoning_content)就在每条

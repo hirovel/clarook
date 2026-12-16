@@ -12,6 +12,7 @@ import { prefixBreaks, unchangedTextPrefix } from "./input-comparison.js";
 import { collectCompactions } from "./inspector-compactions.js";
 import { fmtMs, fmtTok } from "./inspector-format.js";
 import { collectRequests, requestUsage } from "./inspector-requests.js";
+import { readRequestRecording } from "./session-records.js";
 import { restoreSessionSetup } from "./session-setup.js";
 
 export type CheckupRow = {
@@ -77,6 +78,38 @@ export type ResponseCoverage = {
   /** 请求事件下标 → 第一次尝试发出的 HTTP 正文;判据 J 用它核对线路层的前缀。 */
   bodies?: ReadonlyMap<number, string>;
 };
+
+/** 从会话的请求录制取判据要的证据:响应行数、有完整录制的请求、第一次尝试的正文。一条录制都没有时为 undefined。 */
+export function recordingCoverage(
+  file: string,
+  events: readonly AgentEvent[],
+): ResponseCoverage | undefined {
+  const requests = events.flatMap((e, i) => (e.type === "request" ? [i] : []));
+  const records = requests.map((i) => readRequestRecording(file, events, i));
+  if (!records.some(Boolean)) return undefined;
+  return {
+    lines: records.reduce(
+      (n, r) =>
+        n + (r?.attempts?.reduce((count, a) => count + a.response.split(/\r?\n/).length, 0) ?? 0),
+      0,
+    ),
+    requests: requests.filter((_, i) => records[i]?.attempts?.length && !records[i]?.error),
+    bodies: new Map(
+      requests.flatMap((index, i) => {
+        const body = records[i]?.bodies?.[0];
+        return body === undefined ? [] : [[index, body] as const];
+      }),
+    ),
+  };
+}
+
+const reshaped = (e: AgentEvent): boolean =>
+  e.type === "compaction" ||
+  e.type === "context/edit" ||
+  e.type === "context/drop" ||
+  e.type === "session/model" ||
+  e.type === "session/slot" ||
+  (e.type === "ext/event" && e.source === "subagent" && e.kind === "identity");
 
 /** 线路正文里构成提示词的部分:列表字段之外的提示词字段,以及消息列表本身。 */
 const PROMPT_FIELDS = ["system", "instructions", "tools", "tool_choice"] as const;
@@ -159,15 +192,7 @@ export function analyze(events: readonly AgentEvent[], recording?: ResponseCover
           previous.request.model === rec.request.model &&
           JSON.stringify(previous.request.tools) === JSON.stringify(rec.request.tools) &&
           !newImage &&
-          !rec.before.some(
-            (e) =>
-              e.type === "compaction" ||
-              e.type === "context/edit" ||
-              e.type === "context/drop" ||
-              e.type === "session/model" ||
-              e.type === "session/slot" ||
-              (e.type === "ext/event" && e.source === "subagent" && e.kind === "identity"),
-          ),
+          !rec.before.some(reshaped),
       ),
       inTok: usage?.inputTokens,
       cacheRead: usage?.cacheReadTokens,
@@ -402,15 +427,7 @@ export function analyze(events: readonly AgentEvent[], recording?: ResponseCover
       const before = previous;
       previous = { rec, shape };
       if (!shape || !before?.shape) continue;
-      const cause = rec.before.some(
-        (e) =>
-          e.type === "compaction" ||
-          e.type === "context/edit" ||
-          e.type === "context/drop" ||
-          e.type === "session/model" ||
-          e.type === "session/slot" ||
-          (e.type === "ext/event" && e.source === "subagent" && e.kind === "identity"),
-      );
+      const cause = rec.before.some(reshaped);
       if (
         cause ||
         before.rec.request.model !== rec.request.model ||

@@ -856,6 +856,26 @@ export type Extension = {
   dispose?: () => void | Promise<void>;
 };
 
+/** 合并后的扩展在 Extension 之外多出的表:各扩展的处理器按来源收集。 */
+type MergedExtensions = {
+  host: ExtensionHost;
+  extensionFlags: LoadedExtensionFlag[];
+  shortcuts: LoadedExtensionShortcut[];
+  lifecycleHandlers: LoadedLifecycleHandler[];
+  resourcesDiscoverHandlers: LoadedResourcesDiscoverHandler[];
+  messageRenderers: Record<string, MessageRenderer>;
+  entryRenderers: Record<string, EntryRenderer>;
+  inputHandlers: LoadedInputHandler[];
+  userShellHandlers: LoadedUserShellHandler[];
+  cacheWarmingHandlers: CacheWarmingDecisionHandler[];
+  markdownTransform?: (text: string) => string;
+  beforeOperationHandlers: LoadedBeforeOperationHandler[];
+  commands: ExtensionCommand[];
+  toolRenderers: ToolRenderers;
+  providers: ExtensionProviders;
+  contextChain?: ContextChain;
+};
+
 /**
  * 装载扩展模块(外部注入):default 导出 `(ctx) => Extension`,ctx 里有工作目录与事件日志。
  * 多个模块按顺序合并,后者的槽覆盖前者;工具重名以后者为准。providers 记下每个槽的全部提供者,
@@ -882,25 +902,8 @@ export async function loadExtensions(
     | "onStream"
     | "onContext"
     | "transformMarkdown"
-  > & {
-    host: ExtensionHost;
-    extensionFlags: LoadedExtensionFlag[];
-    shortcuts: LoadedExtensionShortcut[];
-    lifecycleHandlers: LoadedLifecycleHandler[];
-    resourcesDiscoverHandlers: LoadedResourcesDiscoverHandler[];
-    messageRenderers: Record<string, MessageRenderer>;
-    entryRenderers: Record<string, EntryRenderer>;
-    inputHandlers: LoadedInputHandler[];
-    userShellHandlers: LoadedUserShellHandler[];
-    cacheWarmingHandlers: CacheWarmingDecisionHandler[];
-    markdownTransform?: (text: string) => string;
-    beforeOperationHandlers: LoadedBeforeOperationHandler[];
-    commands: ExtensionCommand[];
-    toolRenderers: ToolRenderers;
-    providers: ExtensionProviders;
-    contextChain?: ContextChain;
-    dispose(): Promise<void>;
-  }
+  > &
+    MergedExtensions & { dispose(): Promise<void> }
 > {
   const definitions = extensionFlagDefinitions(modules);
   const values = resolveExtensionOptions(
@@ -915,24 +918,7 @@ export async function loadExtensions(
   const streams: ((update: GenerationUpdate) => void)[] = [];
   const contexts: { source: string; handler: NonNullable<Extension["onContext"]> }[] = [];
   const markdown: NonNullable<Extension["transformMarkdown"]>[] = [];
-  const merged: Extension & {
-    host: ExtensionHost;
-    extensionFlags: LoadedExtensionFlag[];
-    shortcuts: LoadedExtensionShortcut[];
-    lifecycleHandlers: LoadedLifecycleHandler[];
-    resourcesDiscoverHandlers: LoadedResourcesDiscoverHandler[];
-    messageRenderers: Record<string, MessageRenderer>;
-    entryRenderers: Record<string, EntryRenderer>;
-    inputHandlers: LoadedInputHandler[];
-    userShellHandlers: LoadedUserShellHandler[];
-    cacheWarmingHandlers: CacheWarmingDecisionHandler[];
-    markdownTransform?: (text: string) => string;
-    beforeOperationHandlers: LoadedBeforeOperationHandler[];
-    commands: ExtensionCommand[];
-    toolRenderers: Record<string, ToolRenderers[string]>;
-    providers: ExtensionProviders;
-    contextChain?: ContextChain;
-  } = {
+  const merged: Extension & MergedExtensions = {
     host,
     extensionFlags: definitions,
     shortcuts: [],

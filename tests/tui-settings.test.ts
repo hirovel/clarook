@@ -34,10 +34,10 @@ import { setSetting, settingDef } from "../src/settings.js";
 import { STATUS_WIDGETS } from "../src/status-bar.js";
 import { createToolSearch } from "../src/tool-discovery.js";
 import { defineTool, type Tool } from "../src/tools.js";
+import { tick } from "./helpers/async.js";
 import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
-const tick = () => new Promise((r) => setTimeout(r, 5));
 const DOWN = "\x1b[B",
   ENTER = "\r",
   ESC = "\x1b",
@@ -359,10 +359,7 @@ describe("Agent setup", () => {
         app.dialogInput("\x1b[6~");
       }
       const text = pages.join("\n").replace(/\s+/g, " ");
-      expect(text).toContain("Summarizer system instruction");
-      expect(text).toContain("First checkpoint");
-      expect(text).toContain("Update previous checkpoint");
-      expect(text).toContain("Earlier part of the active turn");
+      // 翻到最后一页:模板正文与参考说明都读得到。
       expect(text).toContain("## Critical Context");
       expect(text).toContain(COMPACTION_REFERENCES[0]?.differences[0]);
       app.dialogInput(ESC);

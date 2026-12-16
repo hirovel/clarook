@@ -12,11 +12,11 @@ import { createTuiApp, type TuiAppDeps } from "../cli/tui-app.js";
 import { Editor, Text } from "../cli/ui/index.js";
 import { EventLog } from "../src/log.js";
 import type { Message } from "../src/messages.js";
+import { tick } from "./helpers/async.js";
 import { testImage } from "./helpers/image.js";
 import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
-const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 async function fixture(options: Partial<TuiAppDeps> = {}) {
   const cwd = testDirectory("extension-ui-");
   const file = join(cwd, "review.mjs");

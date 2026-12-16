@@ -14,6 +14,7 @@ import { EventLog } from "../src/log.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { ProviderError } from "../src/providers/errors.js";
 import { TaskSessions } from "../src/subagent.js";
+import { tick, until } from "./helpers/async.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 let tmp: string | undefined;
@@ -41,13 +42,8 @@ function deferred() {
 const hang: Reply = (signal) =>
   new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
 
-const tick = () => new Promise((r) => setTimeout(r, 5));
 const settle = async () => {
   for (let i = 0; i < 6; i++) await tick();
-};
-const until = async (check: () => boolean) => {
-  for (let i = 0; i < 300 && !check(); i++) await tick();
-  expect(check()).toBe(true);
 };
 
 /** 假时钟:advance 按到点顺序逐个触发,每次触发后让异步工作跑完。 */

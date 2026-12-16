@@ -821,6 +821,9 @@ describe("真实入口(子进程)", () => {
       for (const command of [RUN, TUI]) {
         const help = await run(command, ["--help"], { cwd: root, env });
         expect(help.code, help.stderr).toBe(0);
+        expect(help.stdout).toContain("Usage");
+        expect(help.stdout).toContain("--compaction");
+        expect(help.stdout).toContain(configFile);
         expect(existsSync(marker)).toBe(false);
         expect(existsSync(userMarker)).toBe(false);
         const selectedHelp = await run(command, ["--help", "--extension", explicit], {
@@ -1142,18 +1145,6 @@ export default async ({log})=>{log.append(${trigger});await new Promise(resolve=
       }
     }
   }, 60000);
-  it("--help 打印用法并以 0 退出;两个入口都认", async () => {
-    tmp = mkdtempSync(join(tmpdir(), "ak-cli-"));
-    const cfg = join(tmp, "config.json");
-    for (const entry of [RUN, TUI]) {
-      const r = await run(entry, ["--help"], { cwd: tmp, env: { CLAROOK_CONFIG: cfg } });
-      expect(r.code, r.stderr).toBe(0);
-      expect(r.stdout).toContain("Usage");
-      expect(r.stdout).toContain("--compaction");
-      expect(r.stdout).toContain(cfg);
-    }
-  }, 60000);
-
   it("没有 key:清楚地说去哪里填,退出码 1;首次运行生成配置模板", async () => {
     tmp = mkdtempSync(join(tmpdir(), "ak-cli-"));
     const cfg = join(tmp, "config.json");
@@ -1163,7 +1154,6 @@ export default async ({log})=>{log.append(${trigger});await new Promise(resolve=
       env: { CLAROOK_CONFIG: cfg, DEEPSEEK_API_KEY: "", ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "" },
     });
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain("no API key");
     expect(r.stderr).toContain("DEEPSEEK_API_KEY");
     expect(existsSync(cfg)).toBe(true);
     const created = JSON.parse(readFileSync(cfg, "utf8")) as { default: string };

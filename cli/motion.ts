@@ -110,12 +110,12 @@ export function workLabel(
  * 不会一直淡着。只处理一行里的可见文字,行尾的填充空格不动。
  */
 export const DRY_MS = 450;
-export function inkTail(line: string, sinceMs = 0, columns = 10): string {
+export function inkTail(line: string, sinceMs = 0): string {
   const wet = 1 - easeOut(sinceMs / DRY_MS);
   if (wet <= 0 || currentTheme().ansi) return line;
   const plain = stripTerminalSequences(line);
   const width = visibleWidth(plain.trimEnd());
-  const tailWidth = Math.min(columns, width);
+  const tailWidth = Math.min(10, width);
   if (tailWidth < 2) return line;
   const { text: ink, subtle: faint } = currentTheme();
   const start = width - tailWidth;

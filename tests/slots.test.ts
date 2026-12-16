@@ -13,21 +13,12 @@ import { createTuiApp } from "../cli/tui-app.js";
 import { EventLog } from "../src/log.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { defineTool } from "../src/tools.js";
-import { VirtualTerminal } from "./helpers/virtual-terminal.js";
+import { sleep } from "./helpers/async.js";
+import { scripted as script } from "./helpers/model.js";
+import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
-const ansi = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
-const plain = (s: string) => s.replace(ansi, "");
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-function scripted(turns: AssistantTurn[]): Provider {
-  let i = 0;
-  return {
-    model: "m",
-    async complete() {
-      return turns[i++] ?? { text: "done", toolCalls: [], stopReason: "end" };
-    },
-  };
-}
+// 脚本用完后回 done(原有语义)。
+const scripted = (turns: AssistantTurn[]) => script(turns, { after: "done", model: "m" });
 
 function boot(provider: Provider) {
   const log = new EventLog();
@@ -52,12 +43,12 @@ function boot(provider: Provider) {
     compactionName: "llm",
     onExit: () => {},
   });
-  const text = () => app.lines(110).map(plain).join("\n");
+  const text = () => app.lines(110).map(stripAnsi).join("\n");
   return { app, log, text };
 }
 
 describe("/slots 与切换命令", () => {
-  it("/slots 列出缺省;/execution parallel 记事件并让下一 turn 并行;/steering turn 让插话等到 turn 边界", async () => {
+  it("/inspect slots 列出缺省;/set execution parallel 记事件并让下一 turn 并行;/set steering turn 让插话等到 turn 边界", async () => {
     const two = [
       { id: "a", name: "slow", args: {} },
       { id: "b", name: "slow", args: {} },
@@ -72,9 +63,9 @@ describe("/slots 与切换命令", () => {
     );
     await app.command("/inspect slots");
     let doc = text();
-    expect(doc).toContain("execution     sequential");
-    expect(doc).toContain("compaction    llm");
-    expect(doc).toContain("steering      step");
+    expect(doc).toMatch(/execution\s+sequential/);
+    expect(doc).toMatch(/compaction\s+llm/);
+    expect(doc).toMatch(/steering\s+step/);
 
     // 缺省串行:第一 turn 没有 execution 决策事件
     await app.submit("go");
@@ -101,8 +92,8 @@ describe("/slots 与切换命令", () => {
     });
     await app.command("/inspect slots");
     doc = text();
-    expect(doc).toContain("steering      turn");
-    expect(doc).toContain("execution     parallel");
+    expect(doc).toMatch(/steering\s+turn/);
+    expect(doc).toMatch(/execution\s+parallel/);
     app.stop();
   });
 

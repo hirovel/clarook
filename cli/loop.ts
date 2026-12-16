@@ -146,9 +146,9 @@ export class LoopController {
   }
 
   /** 停一个;id 缺省停全部。返回停了几个。 */
-  stop(id?: number, reason = USER_STOP): number {
+  stop(id?: number): number {
     const targets = this.loops.filter((loop) => id === undefined || loop.id === id);
-    for (const loop of targets) this.remove(loop, reason);
+    for (const loop of targets) this.remove(loop, USER_STOP);
     return targets.length;
   }
 

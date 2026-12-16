@@ -23,7 +23,8 @@ import {
 } from "../src/subagent.js";
 import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
-import { testModel } from "./helpers/model.js";
+import { deferred, immediate as nextTick } from "./helpers/async.js";
+import { scripted, testModel } from "./helpers/model.js";
 
 const PARENT: AgentEvent[] = [
   { type: "session/start", at: "t", model: "m", system: "父系统提示" },
@@ -111,18 +112,6 @@ describe("ContextScope", () => {
     );
   });
 });
-
-function scripted(turns: AssistantTurn[]): Provider {
-  let i = 0;
-  return {
-    model: "fake",
-    async complete() {
-      const t = turns[i++];
-      if (!t) throw new Error("脚本越界");
-      return t;
-    },
-  };
-}
 
 /** 像真实 HTTP 适配器一样经 record 留下线路正文与响应,让父会话有可继承的录制。 */
 function recordedScript(turns: AssistantTurn[]): Provider {
@@ -597,16 +586,6 @@ describe("TaskSessions.tool", () => {
     }
   });
 });
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((yes) => {
-    resolve = yes;
-  });
-  return { promise, resolve };
-}
-
-const nextTick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 describe("后台任务的执行与交付", () => {
   it("工具批闭合后只交付一次报告,报告沿用正文编辑、排除、压缩和路线复制", async () => {

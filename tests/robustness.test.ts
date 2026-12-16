@@ -10,11 +10,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createBashTool, createPowerShellTool, findPowerShell } from "../cli/tools/bash.js";
 import { editTool, readTool } from "../cli/tools/fs.js";
-import { grepTool } from "../cli/tools/search.js";
 import { costOf, fmtCost, UsageAccumulator, usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { toolOutput } from "../src/exchange.js";
@@ -96,7 +95,7 @@ describe("SSE 读流", () => {
     });
   });
 
-  it("停滞会撤销请求;已有输出时停滞、断连和流内错误都不重试", async () => {
+  it("停滞会撤销请求;断流不论流出过什么都保持可重试;失败带上用量且分类不变", async () => {
     let stalled = 0;
     const p = collect(
       sseEvents(chunks(['data: {"a":1}\n\n', 'data: {"a":2}\n\n'], 80), {
@@ -377,7 +376,10 @@ describe("bash 工具的边界", () => {
   });
 
   it("timeout 参数覆盖缺省", async () => {
-    const out = await createBashTool().execute({ command: "echo ok", timeout: 30 }, ctx);
+    const tool = createBashTool({ defaultTimeoutS: 0.2 });
+    const command = "sleep 0.5; echo ok";
+    await expect(tool.execute({ command }, ctx)).rejects.toThrow(/did not finish within 0.2 s/);
+    const out = await tool.execute({ command, timeout: 30 }, ctx);
     expect(contentText(out.content)).toBe("ok");
   });
 
@@ -525,19 +527,6 @@ describe("文件工具的边界", () => {
     const file = join(dir, "empty.txt");
     writeFileSync(file, "");
     expect(contentText((await readTool.execute({ path: file }, ctx)).content)).toBe("1\t");
-  });
-
-  it("grep:搜索根不是工作目录时,路径带上相对前缀", async () => {
-    const sub = join(dir, "sub");
-    mkdirSync(sub, { recursive: true });
-    writeFileSync(join(sub, "hit.txt"), "needle here\n");
-    // 给模型的路径 = 用户给的 path + rg 输出的相对路径,原样可再喂给 read。
-    const out = await grepTool.execute({ pattern: "needle", path: sub }, ctx);
-    const expected = `${sub.split("\\").join("/")}/hit.txt`;
-    expect(contentText(out.content)).toContain(`${expected}:1:needle here`);
-    const rel = relative(process.cwd(), sub).split("\\").join("/");
-    const out2 = await grepTool.execute({ pattern: "needle", path: rel }, ctx);
-    expect(contentText(out2.content)).toContain(`${rel}/hit.txt:1:needle here`);
   });
 });
 
@@ -773,6 +762,16 @@ describe("费用汇总", () => {
       costStatus: "estimated",
     });
     expect(ordinaryTotal.cost).toBeCloseTo(t.cost as number, 9);
+    // 旧格式的回答自带用量、没有请求引用;压缩自带用量。增量累加仍与逐前缀扫描相同。
+    ordinary.append({
+      type: "assistant/message",
+      at: "",
+      text: "legacy",
+      toolCalls: [],
+      stopReason: "end",
+      usage: first,
+    });
+    ordinary.append({ type: "compaction", at: "", summary: "s", usage: second });
     const incremental = new UsageAccumulator(priceFor);
     for (const [index, event] of ordinary.events.entries()) {
       incremental.add(event);

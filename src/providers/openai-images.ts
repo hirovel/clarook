@@ -2,16 +2,15 @@
 import type { Usage } from "../events.js";
 import { imageDataUrl, imageMimeType } from "../images.js";
 import type { ModelOperationRun } from "../model.js";
-import { modelOperationRequest, OPENAI_OPERATIONS_BASE } from "./model-operation-http.js";
+import {
+  count,
+  modelOperationRequest,
+  OPENAI_OPERATIONS_BASE,
+  jsonObject as record,
+} from "./model-operation-http.js";
 
 export const OPENAI_IMAGE_MODEL = "gpt-image-2.6-flare";
 const MAX_WIRE_BYTES = 16 * 1024 * 1024;
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
 
 function rasterType(data: unknown) {
   // 只解码文件头，不在宿主为整张 base64 图再分配一份字节。
@@ -61,10 +60,6 @@ function prepareImages(context: unknown) {
     stream: false,
     ...(images.length && { images }),
   };
-}
-
-function count(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 function imagesUsage(raw: unknown): Usage | undefined {

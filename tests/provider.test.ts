@@ -117,6 +117,17 @@ describe("stream accumulation", () => {
     feedChunk(acc, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
     const turn = finishAcc(acc, false);
     expect(turn.toolCalls[0]?.args).toEqual({ __unparsed: '{"broken' });
+    // 无参工具送来空参数串:与另外两家一样当成 {}
+    const empty = newAcc();
+    feedChunk(empty, {
+      choices: [
+        {
+          delta: { tool_calls: [{ index: 0, id: "c2", function: { name: "now", arguments: "" } }] },
+          finish_reason: "tool_calls",
+        },
+      ],
+    });
+    expect(finishAcc(empty, false).toolCalls[0]?.args).toEqual({});
   });
 
   it("aborted:保留半截文本,丢弃未完成的 toolCalls", () => {

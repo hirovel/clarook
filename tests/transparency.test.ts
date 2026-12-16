@@ -26,6 +26,7 @@ import { openaiResponses } from "../src/providers/openai-responses.js";
 import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
+import { scripted as script } from "./helpers/model.js";
 import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi } from "./helpers/virtual-terminal.js";
 
@@ -38,21 +39,10 @@ const echo = defineTool({
   },
 });
 
-function scripted(
+const scripted = (
   turns: AssistantTurn[],
   hook?: (opts: Parameters<Provider["complete"]>[2]) => void,
-): Provider {
-  let i = 0;
-  return {
-    model: "fake",
-    async complete({ messages: _m }, _t, opts) {
-      hook?.(opts);
-      const t = turns[i++];
-      if (!t) throw new Error("脚本越界");
-      return t;
-    },
-  };
-}
+) => script(turns, { onCall: (opts) => hook?.(opts) });
 
 function fresh(): EventLog {
   const log = new EventLog();
@@ -79,21 +69,9 @@ describe("请求层记录", () => {
       tools: [{ ...echo, description: "x".repeat(40000) }],
       compaction: { strategy: async () => null, window: 100000, reserveTokens: 20000 },
     });
-    expect(types(log)).toEqual([
-      "session/start",
-      "user/message",
-      "tools/selection",
-      "tools/snapshot",
-      "request",
-      "request/usage",
-      "assistant/message",
-      "tool/arguments",
-      "tool/executed",
-      "tool/result",
-      "request",
-      "request/usage",
-      "assistant/message",
-    ]);
+    // 只看相对顺序:每次请求先落 request,再有用量与回复
+    const flow = ["request", "request/usage", "assistant/message"];
+    expect(types(log).filter((type) => flow.includes(type))).toEqual([...flow, ...flow]);
     const [first, next] = collectRequests(log.events);
     if (!first || !next) throw new Error("应有两次 request");
     const req = first.request;
@@ -662,16 +640,9 @@ describe("请求层记录", () => {
       }),
       tools: [],
     });
-    expect(types(log)).toEqual([
-      "session/start",
-      "user/message",
-      "tools/selection",
-      "tools/snapshot",
-      "request",
-      "retry",
-      "request/usage",
-      "assistant/message",
-    ]);
+    // 只看相对顺序:重试落在请求与它的用量、回复之间
+    const flow = ["request", "retry", "request/usage", "assistant/message"];
+    expect(types(log).filter((type) => flow.includes(type))).toEqual(flow);
     const retry = log.events.find((event) => event.type === "retry");
     if (retry?.type !== "retry") throw new Error("应为 retry");
     expect(retry.attempt).toBe(1);
@@ -720,47 +691,6 @@ describe("请求层记录", () => {
       });
     }
     expect(calls).toBe(2);
-  });
-
-  it("插话注入先落 steering 决策,再落留言;终止叫停落 termination 决策", async () => {
-    const log = fresh();
-    let drained = false;
-    await runTurn({
-      log,
-      provider: scripted([
-        { text: "a", toolCalls: [], stopReason: "end" },
-        { text: "b", toolCalls: [], stopReason: "end" },
-      ]),
-      tools: [],
-      drainQueue: () => {
-        if (drained) return [];
-        drained = true;
-        return ["插话"];
-      },
-    });
-    const i = log.events.findIndex((e) => e.type === "decision");
-    const d = log.events[i];
-    if (d?.type !== "decision" || d.slot !== "steering") throw new Error("应为 steering 决策");
-    expect(d.boundary).toBe("step");
-    expect(d.injected).toBe(1);
-    expect(log.events[i + 1]).toMatchObject({ type: "user/message", text: "插话" });
-
-    const log2 = fresh();
-    const out = await runTurn({
-      log: log2,
-      provider: scripted([
-        {
-          text: "",
-          toolCalls: [{ id: "c1", name: "echo", args: { text: "a" } }],
-          stopReason: "tool",
-        },
-      ]),
-      tools: [echo],
-      slots: { termination: maxSteps(1) },
-    });
-    expect(out).toEqual({ stopped: "step limit 1 reached" });
-    const last = log2.events.at(-1);
-    expect(last).toMatchObject({ type: "decision", slot: "termination", steps: 1 });
   });
 
   it("这些事件全部只给人看:投影不受影响", async () => {

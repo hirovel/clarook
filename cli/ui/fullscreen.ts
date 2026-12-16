@@ -319,20 +319,17 @@ export class TuiAltScreen extends TuiBase {
     this.requestRender();
   }
   /** 屏幕角上闪一下的提示,到时自己消失。 */
-  flash(text: string, durationMs = 1000): void {
+  flash(text: string): void {
     const entry = {
       text,
       timer: setTimeout(() => {
         this.flashes = this.flashes.filter((each) => each !== entry);
         this.requestRender();
-      }, durationMs),
+      }, 1000),
     };
     entry.timer.unref();
     this.flashes.push(entry);
     this.requestRender();
-  }
-  hasActiveSelection(): boolean {
-    return this.selectionText() !== undefined;
   }
 
   // ---------- 生命周期 ----------

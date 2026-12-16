@@ -28,11 +28,10 @@ import {
   expandInvocation,
   invocations,
 } from "./command-catalogue.js";
-import { extensionOptionsHelp, resolveExtensionArgs } from "./extension-options.js";
+import { resolveStartupArgs } from "./extension-options.js";
 import {
   commandContext,
   type HostSessionControl,
-  importExtensionModules,
   type LoadedExtensionModule,
   navigationRequest,
   replacementCallbacks,
@@ -76,25 +75,17 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   const explicit = args;
   let preparedExtensions: readonly LoadedExtensionModule[] | undefined;
   try {
-    args = boot.resolve(args);
-    if (!args.offline) boot.refreshCatalog();
-    if (args.help) {
-      preparedExtensions = await importExtensionModules(args.extensions, process.cwd());
-      args = resolveExtensionArgs(
-        process.argv.slice(2),
-        boot.resolve,
-        process.cwd(),
-        preparedExtensions,
-      );
-      if (args.help) {
-        const help = `${USAGE}${extensionOptionsHelp(preparedExtensions)}`;
-        if (wire)
-          await new Promise<void>((done, fail) =>
-            wire.write(`${help}\n`, (error) => (error ? fail(error) : done())),
-          );
-        else console.log(help);
-        process.exit(0);
-      }
+    const startup = await resolveStartupArgs(process.argv.slice(2), args, boot);
+    args = startup.args;
+    preparedExtensions = startup.preparedExtensions;
+    const { help } = startup;
+    if (help) {
+      if (wire)
+        await new Promise<void>((done, fail) =>
+          wire.write(`${help}\n`, (error) => (error ? fail(error) : done())),
+        );
+      else console.log(help);
+      process.exit(0);
     }
   } catch (err) {
     console.error(errorMessage(err));

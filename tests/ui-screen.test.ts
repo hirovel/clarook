@@ -6,17 +6,10 @@ import { type Component, CURSOR_MARKER } from "../cli/ui/component.js";
 import { TuiAltScreen } from "../cli/ui/fullscreen.js";
 import { TuiMainScreen } from "../cli/ui/inline.js";
 import { ScrollView, VStack } from "../cli/ui/layout.js";
+import { random } from "./helpers/random.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 const ESC = "\x1b";
-
-function random(seed: number): () => number {
-  let state = seed;
-  return () => {
-    state = (state * 1664525 + 1013904223) >>> 0;
-    return state / 2 ** 32;
-  };
-}
 
 const SAMPLES = [
   "plain line of text",

@@ -25,7 +25,7 @@ import {
 import { REVIEW_SOURCE } from "./review.js";
 import { c, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
-import { visibleSourceText } from "./tui-format.js";
+import { actionRow, cycleAction, visibleSourceText } from "./tui-format.js";
 import type { SettingChange } from "./tui-settings.js";
 import { setupRead } from "./tui-settings.js";
 import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
@@ -507,13 +507,7 @@ export class PipelineView implements Component {
         this.notice = undefined;
       }
     } else if (pressed(data, "app.view.previous") || pressed(data, "app.view.next")) {
-      const index = actions.findIndex((a) => a.title === this.action);
-      const next = pressed(data, "app.view.next")
-        ? (index + 1) % actions.length
-        : index < 0
-          ? actions.length - 1
-          : (index + actions.length - 1) % actions.length;
-      this.action = actions[next]?.title;
+      this.action = cycleAction(actions, this.action, pressed(data, "app.view.next"));
     } else if (pressed(data, "tui.select.confirm")) {
       if (this.action) {
         const action = actions.find((a) => a.title === this.action);
@@ -801,15 +795,7 @@ export class PipelineView implements Component {
     const footer = [
       pad(c.subtle("─".repeat(inner))),
       ...notice,
-      pad(
-        actions
-          .map((a) =>
-            a.title === this.action
-              ? selectedText(`${G.cursor} ${a.title}`)
-              : c.muted(`[${a.title}]`),
-          )
-          .join("  "),
-      ),
+      pad(actionRow(actions, this.action)),
       pad(c.subtle(this.busy ? "Applying…" : truncateToWidth(hint, inner, "…"))),
     ];
     const top = [...head, pad(c.subtle(trail))];

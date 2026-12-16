@@ -143,9 +143,6 @@ export class KeybindingsManager {
   getKeys(keybinding: Keybinding): KeyId[] {
     return [...(this.keys.get(keybinding) ?? [])];
   }
-  getUserBindings(): KeybindingsConfig {
-    return { ...this.userBindings };
-  }
 }
 
 let current: KeybindingsManager | undefined;

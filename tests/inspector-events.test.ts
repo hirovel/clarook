@@ -298,7 +298,7 @@ describe("事件一句话", () => {
     expect(edit).toContain("replaces the content of event #1");
   });
 
-  it("界面:request 前空一行,右列状态,数字切筛选,Ctrl+↑↓ 在请求间跳,Enter 三页", () => {
+  it("界面:右列状态,数字切筛选,Ctrl+↑↓ 在请求间跳,Enter 三页", () => {
     const e = events();
     const insp = new RequestInspector({
       events: () => e,
@@ -311,11 +311,6 @@ describe("事件一句话", () => {
     insp.showEvents();
     let s = insp.render(130).map(stripAnsi).join("\n");
     expect(s).toContain("[1 all]");
-    expect(s).toMatch(/\n\s*\n\s*#2\s+\d\d:\d\d:\d\d\s+request/); // request 前空一行
-    // request 是章节靠空行分,不靠缩进:类型列与右边的状态列都不许错开
-    const line = (n: number) => s.split("\n").find((l) => l.includes(`#${n} `)) as string;
-    expect(line(2).indexOf("request")).toBe(line(1).indexOf("user/message"));
-    expect(line(2).indexOf("kernel")).toBe(line(1).indexOf("covered"));
     expect(s).toMatch(/#1 .*covered/);
     expect(s).toMatch(/#11 .*kernel/);
     insp.handleInput("4");

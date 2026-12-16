@@ -16,7 +16,8 @@ export type HubDetails = {
 };
 
 /** 访问令牌的查找顺序与 Hugging Face 自己的工具一致。只用于请求头,不打印。 */
-export function hubToken(env: NodeJS.ProcessEnv = process.env): string | undefined {
+export function hubToken(): string | undefined {
+  const env = process.env;
   if (env.HF_TOKEN?.trim()) return env.HF_TOKEN.trim();
   const paths = [
     env.HF_TOKEN_PATH,

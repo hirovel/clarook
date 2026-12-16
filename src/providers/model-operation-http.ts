@@ -11,6 +11,11 @@ export function jsonObject(value: unknown): Record<string, unknown> | undefined 
     : undefined;
 }
 
+/** 用量字段:非负安全整数。 */
+export function count(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 const LIMIT_EXCEEDED = "response exceeded the byte limit.";
 
 async function boundedText(response: Response, limit: number, label: string): Promise<string> {

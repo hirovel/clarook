@@ -2,8 +2,7 @@
 
 import { errorMessage } from "../src/providers/errors.js";
 import { bootstrap, DEFAULT_CONFIG_PATH, parseCommonArgs, USAGE } from "./bootstrap.js";
-import { extensionOptionsHelp, resolveExtensionArgs } from "./extension-options.js";
-import { importExtensionModules, type LoadedExtensionModule } from "./extensions.js";
+import { resolveStartupArgs } from "./extension-options.js";
 import { applyKeybindings, resolveKeybindings } from "./keybindings.js";
 import { themeSources } from "./packages.js";
 import {
@@ -139,22 +138,13 @@ try {
     process.exit(0);
   }
   const boot = bootstrap();
-  let preparedExtensions: readonly LoadedExtensionModule[] | undefined;
   const explicit = args;
-  args = boot.resolve(args);
-  if (!args.offline) boot.refreshCatalog();
-  if (args.help) {
-    preparedExtensions = await importExtensionModules(args.extensions, process.cwd());
-    args = resolveExtensionArgs(
-      process.argv.slice(2),
-      boot.resolve,
-      process.cwd(),
-      preparedExtensions,
-    );
-    if (args.help) {
-      console.log(`${USAGE}${extensionOptionsHelp(preparedExtensions)}`);
-      process.exit(0);
-    }
+  const startup = await resolveStartupArgs(process.argv.slice(2), args, boot);
+  args = startup.args;
+  const { preparedExtensions } = startup;
+  if (startup.help) {
+    console.log(startup.help);
+    process.exit(0);
   }
   if (boot.configCreated) console.log(`config template created: ${DEFAULT_CONFIG_PATH}`);
   if (args.worktree !== undefined) {

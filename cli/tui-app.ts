@@ -9,7 +9,7 @@
 //   tui-slots     策略槽切换与审批提示
 // 本文件只做:建组件树、建 Agent、建 ctx、接检视器与按键、回放历史、返回 TuiApp 接口。
 
-import { isAbsolute, relative, resolve } from "node:path";
+import { resolve } from "node:path";
 import { Agent, type AgentOptions, type DeliverAs, type QueueMode } from "../src/agent.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
 import { type Price, UsageAccumulator } from "../src/cost.js";
@@ -88,6 +88,7 @@ import {
 } from "./terminal-extras.js";
 import { c, editorTheme, followTerminal, G, Retoned, selectedText } from "./theme.js";
 import type { ToolRenderers } from "./tool-renderers.js";
+import { inside } from "./tools/fs.js";
 import type { MemoryFiles } from "./tools/memory.js";
 import { Block } from "./tui-block.js";
 import { cancelSideQuestions } from "./tui-btw.js";
@@ -138,9 +139,6 @@ import {
   VStack,
 } from "./ui/index.js";
 import type { LoadedUserShellHandler } from "./user-shell.js";
-
-export { toolCallDetail } from "./tui-format.js";
-export { childEventLines } from "./tui-render.js";
 
 export type TuiAppDeps = {
   /** 本次执行资源的来源与诊断;正文仍由原字段/日志持有。 */
@@ -837,8 +835,7 @@ export function createTuiApp(
         : contextTag(info);
       const name = sessionName(log.events);
       const tree = deps.worktree;
-      const fromTree = tree && relative(tree.dir, ctx.cwd);
-      const inTree = fromTree !== undefined && !fromTree.startsWith("..") && !isAbsolute(fromTree);
+      const inTree = tree !== undefined && inside(tree.dir, ctx.cwd);
       const location = [
         inTree ? `worktree ${tree?.name} · ${tree?.branch}` : undefined,
         name ? plainDisplayText(name) : undefined,

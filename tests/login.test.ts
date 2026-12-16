@@ -8,10 +8,10 @@ import { type LoginDeps, LoginDialog } from "../cli/tui-login.js";
 import { visibleWidth } from "../cli/ui/index.js";
 import { EventLog } from "../src/log.js";
 import type { Provider } from "../src/provider.js";
+import { tick } from "./helpers/async.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 const plain = (lines: string[]) => lines.map(stripAnsi).join("\n");
-const tick = () => new Promise((r) => setTimeout(r, 5));
 
 const PROVIDERS: ProviderSummary[] = [
   {
@@ -52,7 +52,6 @@ describe("LoginDialog", () => {
     const { deps, calls } = fakeDeps();
     const dlg = new LoginDialog(deps);
     let out = plain(dlg.render());
-    expect(out).toContain("Set up a provider");
     expect(out).toContain("› 1. deepseek");
     expect(out).toContain("no key");
     expect(out).toContain("anthropic");

@@ -4,13 +4,13 @@
 // 证据与实验见 docs/architecture.html 第二十代小节。
 import { type ChildProcess, spawn as nodeSpawn, type SpawnOptions } from "node:child_process";
 import { accessSync, constants, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { errorMessage } from "../src/providers/errors.js";
 import { stopProcessTree } from "./process-tree.js";
 import { type ProjectTrustChoice, projectTrustDecision } from "./project-trust.js";
 import { findGitRoot } from "./prompt.js";
 import type { DiffLine } from "./tools/diff.js";
-import { realPath } from "./tools/fs.js";
+import { inside, realPath } from "./tools/fs.js";
 import { DEFAULT_BYTES } from "./tools/truncate.js";
 
 /** 每条 git 命令的时限与标准输出上限。 */
@@ -107,11 +107,6 @@ export function gitAccess(cwd: string, choice: ProjectTrustChoice | undefined): 
     };
   return { ok: true, ...repo };
 }
-
-const inside = (root: string, path: string) => {
-  const rel = relative(root, path);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-};
 
 /** 按 PATH 顺序找 git 的绝对路径;跳过空条目、相对条目和落在工作树或主检出里的条目。 */
 export function findGit(repo: GitRepo, path: string | undefined): string | undefined {

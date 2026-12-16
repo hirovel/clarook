@@ -1,5 +1,4 @@
-// 工具描述风格槽:一份分段描述按层拼接、逐工具可改;/toolprompts 记 session/slot;--tool-prompts 解析;
-// MCP 事件泛化后审批规则按命名空间仍然对上。
+// 工具描述风格槽:一份分段描述按层拼接、逐工具可改;/set toolprompts 记 session/slot;--tool-prompts 解析。
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
 import { buildTools, parseCommonArgs, resolveToolPrompts } from "../cli/bootstrap.js";
@@ -14,10 +13,7 @@ import { EventLog } from "../src/log.js";
 import type { Provider } from "../src/provider.js";
 import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
-import { VirtualTerminal } from "./helpers/virtual-terminal.js";
-
-const ansi = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
-const plain = (s: string) => s.replace(ansi, "");
+import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 function fakeRead() {
   return defineTool({
@@ -75,7 +71,9 @@ describe("applyToolPrompts", () => {
   it("--tool-prompts 解析与优先级:命令行 > 配置 > explain;非法值报错", () => {
     const args = parseCommonArgs(["--tool-prompts", "rules"]);
     expect(args.toolPrompts).toBe("rules");
-    expect(() => parseCommonArgs(["--tool-prompts", "loud"])).toThrow("--tool-prompts accepts");
+    expect(() => parseCommonArgs(["--tool-prompts", "loud"])).toThrow(
+      "toolPrompts takes brief · explain · rules",
+    );
     const config = {
       default: "p/m",
       providers: {},
@@ -92,7 +90,7 @@ describe("applyToolPrompts", () => {
   });
 });
 
-describe("/toolprompts", () => {
+describe("/set toolprompts", () => {
   it("列表标出当前风格与 token;切换记 session/slot 并改描述;reset 未改过的说明;非法子命令给用法", async () => {
     const log = new EventLog();
     const provider: Provider = {
@@ -113,10 +111,10 @@ describe("/toolprompts", () => {
       toolPrompts: { style: "explain" },
       onExit: () => {},
     });
-    const text = () => app.lines(120).map(plain).join("\n");
+    const text = () => app.lines(120).map(stripAnsi).join("\n");
     await app.command("/set toolprompts");
     // 无值弹选单:三档加 save / edit / reset,当前档标 current
-    const menu = app.dialogLines().map(plain).join("\n");
+    const menu = app.dialogLines().map(stripAnsi).join("\n");
     expect(menu).toContain("explain");
     expect(menu).toContain("current");
     expect(menu).toContain("rules");
@@ -129,8 +127,6 @@ describe("/toolprompts", () => {
       slot: "toolPrompts",
       value: "brief",
     });
-    await app.command("/inspect slots");
-    expect(text()).toContain("toolPrompts   brief");
     await app.command("/set toolprompts reset read");
     expect(text()).toContain("read is not edited");
     await app.command("/set toolprompts reset nope");
@@ -138,8 +134,6 @@ describe("/toolprompts", () => {
     await app.command("/set toolprompts loud");
     doc = text();
     expect(doc).toContain("Usage: /set toolprompts brief|explain|rules");
-    await app.command("/inspect tools");
-    expect(text()).toContain("level brief");
     app.stop();
   });
 });

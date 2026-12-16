@@ -20,7 +20,7 @@ import {
 import { openaiResponses } from "../src/providers/openai-responses.js";
 import { withRetry } from "../src/providers/retry.js";
 
-it("请求取消不累积整轮监听器;本地超时不取消兄弟请求,整轮取消向下传递", async () => {
+it("请求取消不累积整轮监听器;本地超时不取消兄弟请求,整轮取消向下传递;模型列表校验返回并可打断", async () => {
   const turn = new AbortController();
   const requests = Array.from({ length: 12 }, () => linkedAbort(turn.signal));
   expect(getEventListeners(turn.signal, "abort")).toHaveLength(0);
@@ -411,10 +411,7 @@ describe("错误归一", () => {
     expect(isContextOverflow(new Error("fetch failed"))).toBe(false);
   });
 
-  it("可重试判定:状态码集合与网络层失败", () => {
-    expect(new ProviderError("x", { status: 429 }).retryable).toBe(true);
-    expect(new ProviderError("x", { status: 503 }).retryable).toBe(true);
-    expect(new ProviderError("x", { status: 401 }).retryable).toBe(false);
+  it("可重试判定:网络层失败重试,打断不重试", () => {
     expect(isRetryable(new TypeError("fetch failed"))).toBe(true);
     expect(isRetryable(new Error("stream ended without finish_reason"))).toBe(true);
     const abort = new Error("aborted");

@@ -7,9 +7,8 @@ import { EventLog } from "../src/log.js";
 import { deriveMessages } from "../src/messages.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { toAnthropicWire } from "../src/providers/anthropic.js";
+import { stripAnsi } from "./helpers/virtual-terminal.js";
 
-const ansi = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
-const plain = (s: string) => s.replace(ansi, "");
 const thinking = {
   kind: "anthropic-thinking",
   model: "m",
@@ -53,15 +52,20 @@ function base(): AgentEvent[] {
 }
 
 describe("压缩与清除是编辑点", () => {
-  it("摘要消息与被清除的工具结果标 edited;Anthropic 之后的思考块不再回传", () => {
-    const events: AgentEvent[] = [...base(), { type: "compaction", at: "", cleared: [3] }];
-    const msgs = deriveMessages(events);
-    expect(msgs[3]).toMatchObject({ role: "tool", edited: true });
-    const wire = toAnthropicWire(msgs, { model: "m" });
-    const assistants = wire.messages.filter((m) => m.role === "assistant");
-    expect(assistants[0]?.content.some((b) => b.type === "thinking")).toBe(true);
-    expect(assistants[1]?.content.some((b) => b.type === "thinking")).toBe(false);
-    expect(assistants[2]?.content.some((b) => b.type === "thinking")).toBe(false);
+  it("编辑、摘要与被清除的工具结果都标 edited;Anthropic 编辑点之后的思考块不再回传,之前的照常", () => {
+    const points: AgentEvent[] = [
+      { type: "compaction", at: "", cleared: [3] },
+      { type: "context/edit", at: "", target: 3, field: "content", value: "R1 改" },
+    ];
+    for (const point of points) {
+      const msgs = deriveMessages([...base(), point]);
+      expect(msgs[3]).toMatchObject({ role: "tool", edited: true });
+      const wire = toAnthropicWire(msgs, { model: "m" });
+      const assistants = wire.messages.filter((m) => m.role === "assistant");
+      expect(assistants[0]?.content.some((b) => b.type === "thinking")).toBe(true);
+      expect(assistants[1]?.content.some((b) => b.type === "thinking")).toBe(false);
+      expect(assistants[2]?.content.some((b) => b.type === "thinking")).toBe(false);
+    }
 
     const summarized: AgentEvent[] = [
       ...base(),
@@ -109,7 +113,7 @@ describe("变化说明里的编辑点与预计命中", () => {
     const prev = deriveMessages(base());
     const cur = deriveMessages(events);
     // 编辑点信息在变化说明里:改了哪条、从哪起变化、丢几条思考;文字估算不是缓存上限。
-    const edit = plain(
+    const edit = stripAnsi(
       changeNote({
         n: 3,
         request: req,
@@ -134,7 +138,7 @@ describe("变化说明里的编辑点与预计命中", () => {
     ).dropped;
     expect(dropped).toBe(6);
     expect(
-      plain(
+      stripAnsi(
         changeNote({
           n: 4,
           request: req,
@@ -156,7 +160,7 @@ describe("变化说明里的编辑点与预计命中", () => {
     const predicted = predictedCache(prev, cur);
     expect(predicted).toBeGreaterThan(0);
     // 实测命中明显低于预计时才有缓存说明;预计与实测并排。
-    const note = plain(
+    const note = stripAnsi(
       cacheNote({ inputTokens: 5000, outputTokens: 5, cacheReadTokens: 1000 }, 4000) ?? "",
     );
     expect(note).toMatch(/^≈ cache hit 20% · \S+ of \S+ tok · unchanged text ≈\S+ tok/);

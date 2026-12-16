@@ -10,7 +10,7 @@ import {
   setSetting,
 } from "../src/settings.js";
 import { SETUP_SECTIONS } from "../src/setup.js";
-import { K, keyLabel, pressed } from "./keybindings.js";
+import { K, keyLabel, listStep, pressed, stepIndex } from "./keybindings.js";
 import { type SessionSetup, WORK_SETTINGS } from "./session-setup.js";
 import { c, editorTheme, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
@@ -399,6 +399,7 @@ export class SessionSetupReview implements Component {
   }
   handleInput(data: string): void {
     const field = this.fields[this.index];
+    const step = listStep(data, this.page);
     if (this.editing !== undefined && field) {
       if (pressed(data, "tui.select.cancel")) {
         this.editing = undefined;
@@ -422,14 +423,8 @@ export class SessionSetupReview implements Component {
         this.editing = [...this.editing].slice(0, -1).join("");
       else this.editing += printableInput(data);
     } else if (pressed(data, "tui.select.cancel")) this.done();
-    else if (pressed(data, "tui.select.up")) this.index = Math.max(0, this.index - 1);
-    else if (pressed(data, "tui.select.down"))
-      this.index = Math.min(this.fields.length, this.index + 1);
-    else if (pressed(data, "app.list.first")) this.index = 0;
-    else if (pressed(data, "app.list.last")) this.index = this.fields.length;
-    else if (pressed(data, "tui.select.pageUp")) this.index = Math.max(0, this.index - this.page);
-    else if (pressed(data, "tui.select.pageDown"))
-      this.index = Math.min(this.fields.length, this.index + this.page);
+    // 字段之后还有一行继续,所以共 fields.length + 1 行。
+    else if (step !== undefined) this.index = stepIndex(this.index, step, this.fields.length + 1);
     else if (pressed(data, "tui.select.confirm")) {
       if (!field) this.done(this.setup);
       else {

@@ -2,12 +2,13 @@
 // 许可是持久的,所以启动最早的阶段(选主题、解析设置)就能查到。
 // 没记住的目录按本次运行的选择决定:命令行 --trust / --no-trust,再看 projectTrust 设置。
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { join, relative } from "node:path";
 import { loadConfig, type Preset, updateConfig } from "../src/config.js";
 import { errorMessage as message } from "../src/providers/errors.js";
 import { settingDef } from "../src/settings.js";
 import type { ExtensionCandidate } from "./extension-discovery.js";
 import type { ProjectMcpServerListing } from "./mcp/config.js";
+import { inside } from "./tools/fs.js";
 
 /** 真实路径;Windows 路径不分大小写,统一小写。 */
 const realKey = (path: string): string => {
@@ -31,9 +32,8 @@ export function mirrorWorktreeTrust(worktree: string | undefined, main?: string)
 export const projectTrustKey = (path: string): string => {
   const key = realKey(path);
   if (!worktreeMirror) return key;
-  const rel = relative(worktreeMirror.dir, key);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))
-    ? join(worktreeMirror.main, rel)
+  return inside(worktreeMirror.dir, key)
+    ? join(worktreeMirror.main, relative(worktreeMirror.dir, key))
     : key;
 };
 

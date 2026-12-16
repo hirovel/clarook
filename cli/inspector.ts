@@ -84,7 +84,7 @@ import {
   workbenchHeader,
   workbenchLine,
 } from "./inspector-workbench.js";
-import { K, keyLabel, pairLabel, pressed } from "./keybindings.js";
+import { K, keyLabel, listStep, pairLabel, pressed, stepIndex } from "./keybindings.js";
 import type { RecordingSection, RequestRecording } from "./session-records.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
@@ -355,10 +355,6 @@ export class RequestInspector implements Component {
     return this.mode;
   }
 
-  get currentSession(): number {
-    return this.sessionIndex;
-  }
-
   sessions(): SessionSource[] {
     const list = this.deps.sessions?.() ?? [];
     return list.length > 0 ? list : [{ name: "main", events: this.deps.events() }];
@@ -575,6 +571,7 @@ export class RequestInspector implements Component {
     const comps = this.compactions();
     const page = Math.max(1, this.lastViewport - 1);
     const tab = pressed(data, "app.view.cycle");
+    const step = listStep(data, page);
     // 详情视图里换到上一条或下一条;0 表示这次按键不是这对动作。
     const item = pressed(data, "app.inspector.nextItem")
       ? 1
@@ -592,7 +589,6 @@ export class RequestInspector implements Component {
       this.deps.requestRender();
       return;
     }
-    const clampSel = (v: number, len: number) => Math.min(Math.max(0, len - 1), Math.max(0, v));
     const scrollKeys = (): boolean => {
       if (pressed(data, "tui.select.up")) this.scroll = Math.max(0, this.scroll - 1);
       else if (pressed(data, "tui.select.down")) this.scroll += 1;
@@ -607,16 +603,7 @@ export class RequestInspector implements Component {
       case "list":
         if (pressed(data, "tui.select.cancel")) this.deps.onClose();
         else if (tab) this.showEvents();
-        else if (pressed(data, "tui.select.up"))
-          this.selected = clampSel(this.selected - 1, recs.length);
-        else if (pressed(data, "tui.select.down"))
-          this.selected = clampSel(this.selected + 1, recs.length);
-        else if (pressed(data, "tui.select.pageUp"))
-          this.selected = clampSel(this.selected - page, recs.length);
-        else if (pressed(data, "tui.select.pageDown"))
-          this.selected = clampSel(this.selected + page, recs.length);
-        else if (pressed(data, "app.list.first")) this.selected = 0;
-        else if (pressed(data, "app.list.last")) this.selected = Math.max(0, recs.length - 1);
+        else if (step !== undefined) this.selected = stepIndex(this.selected, step, recs.length);
         else if (pressed(data, "tui.select.confirm") && recs.length > 0) {
           this.mode = "detail";
           this.scroll = 0;
@@ -640,7 +627,7 @@ export class RequestInspector implements Component {
           this.section = Number(data) as Section;
           this.scroll = 0;
         } else if (item !== 0) {
-          this.selected = clampSel(this.selected + item, recs.length);
+          this.selected = stepIndex(this.selected, item, recs.length);
           this.scroll = 0;
         }
         break;
@@ -675,19 +662,12 @@ export class RequestInspector implements Component {
           this.mode = "composition";
           break;
         }
-        const move = (step: number) => {
+        if (pressed(data, "tui.select.cancel")) this.mode = "composition";
+        else if (step !== undefined)
           this.eventSelected = Math.max(
             group.from,
             Math.min(group.upTo - 1, this.eventSelected + step),
           );
-        };
-        if (pressed(data, "tui.select.cancel")) this.mode = "composition";
-        else if (pressed(data, "tui.select.up")) move(-1);
-        else if (pressed(data, "tui.select.down")) move(1);
-        else if (pressed(data, "tui.select.pageUp")) move(-page);
-        else if (pressed(data, "tui.select.pageDown")) move(page);
-        else if (pressed(data, "app.list.first")) this.eventSelected = group.from;
-        else if (pressed(data, "app.list.last")) this.eventSelected = group.upTo - 1;
         else if (pressed(data, "tui.select.confirm")) {
           this.mode = "record";
           this.eventSection = 1;
@@ -757,9 +737,9 @@ export class RequestInspector implements Component {
         );
         if (pressed(data, "tui.select.cancel")) this.mode = "composition";
         else if (pressed(data, "tui.select.up"))
-          this.actionSelected = items[clampSel(selected - 1, items.length)]?.action ?? "view";
+          this.actionSelected = items[stepIndex(selected, -1, items.length)]?.action ?? "view";
         else if (pressed(data, "tui.select.down"))
-          this.actionSelected = items[clampSel(selected + 1, items.length)]?.action ?? "view";
+          this.actionSelected = items[stepIndex(selected, 1, items.length)]?.action ?? "view";
         else if (/^[1-9]$/.test(data) && Number(data) <= items.length)
           this.actionSelected = items[Number(data) - 1]?.action ?? "view";
         else if (pressed(data, "tui.select.pageUp")) this.scroll = Math.max(0, this.scroll - page);
@@ -795,16 +775,8 @@ export class RequestInspector implements Component {
         const view = this.sections();
         const n = view.fields.length;
         if (pressed(data, "tui.select.cancel")) this.mode = "composition";
-        else if (pressed(data, "tui.select.up"))
-          this.sectionSelected = clampSel(this.sectionSelected - 1, n);
-        else if (pressed(data, "tui.select.down"))
-          this.sectionSelected = clampSel(this.sectionSelected + 1, n);
-        else if (pressed(data, "tui.select.pageUp"))
-          this.sectionSelected = clampSel(this.sectionSelected - page, n);
-        else if (pressed(data, "tui.select.pageDown"))
-          this.sectionSelected = clampSel(this.sectionSelected + page, n);
-        else if (pressed(data, "app.list.first")) this.sectionSelected = 0;
-        else if (pressed(data, "app.list.last")) this.sectionSelected = Math.max(0, n - 1);
+        else if (step !== undefined)
+          this.sectionSelected = stepIndex(this.sectionSelected, step, n);
         else if (/^[1-9]$/.test(data) && Number(data) <= n) this.sectionSelected = Number(data) - 1;
         else if (pressed(data, "app.inspector.addSection") && !this.contentBlocks) {
           if (view.restrictions.edit) this.busyNote = view.restrictions.edit;
@@ -831,17 +803,8 @@ export class RequestInspector implements Component {
       case "compactions":
         if (pressed(data, "tui.select.cancel")) this.deps.onClose();
         else if (tab) this.showComposition();
-        else if (pressed(data, "tui.select.up"))
-          this.compactionSelected = clampSel(this.compactionSelected - 1, comps.length);
-        else if (pressed(data, "tui.select.down"))
-          this.compactionSelected = clampSel(this.compactionSelected + 1, comps.length);
-        else if (pressed(data, "tui.select.pageUp"))
-          this.compactionSelected = clampSel(this.compactionSelected - page, comps.length);
-        else if (pressed(data, "tui.select.pageDown"))
-          this.compactionSelected = clampSel(this.compactionSelected + page, comps.length);
-        else if (pressed(data, "app.list.first")) this.compactionSelected = 0;
-        else if (pressed(data, "app.list.last"))
-          this.compactionSelected = Math.max(0, comps.length - 1);
+        else if (step !== undefined)
+          this.compactionSelected = stepIndex(this.compactionSelected, step, comps.length);
         else if (pressed(data, "tui.select.confirm") && comps.length > 0) {
           this.mode = "compaction";
           this.compactionSection = 1;
@@ -868,7 +831,7 @@ export class RequestInspector implements Component {
           ) as CompactionSection;
           this.scroll = 0;
         } else if (item !== 0) {
-          this.compactionSelected = clampSel(this.compactionSelected + item, comps.length);
+          this.compactionSelected = stepIndex(this.compactionSelected, item, comps.length);
           this.scroll = 0;
         }
         break;

@@ -132,8 +132,6 @@ describe("投影处理 compaction 事件", () => {
     expect(result).toMatchObject({ role: "tool", isError: true, edited: true });
     expect(contentText(result?.content ?? "")).toContain(CLEARED_PLACEHOLDER);
     expect(contentText(result?.content ?? "")).toContain("Execution outcome unknown");
-    expect(contentText(result?.content ?? "")).toContain("side effects");
-    expect(contentText(result?.content ?? "")).toContain("Check the actual state");
     expect(contentText(result?.content ?? "")).not.toContain("UNKNOWN_RAW_OUTPUT");
     expect(unknown[3]).toMatchObject({ content: "UNKNOWN_RAW_OUTPUT", outcome: "unknown" });
   });

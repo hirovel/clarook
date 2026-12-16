@@ -157,9 +157,9 @@ export function renderToolViews(
   renderers: ToolRenderers,
   view: ExtensionView,
   cwd: string,
-  width = 100,
-  maxLines = 400,
 ): { results: Record<number, string[]>; calls: Record<string, string[]> } {
+  const width = 100;
+  const maxLines = 400;
   const results: Record<number, string[]> = {};
   const calls: Record<string, string[]> = {};
   // 组件按列宽补的行尾空白对导出没有意义。

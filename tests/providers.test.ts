@@ -125,7 +125,6 @@ describe("摘要请求隔离", () => {
           baseUrl: `http://127.0.0.1:${port}/${protocol}`,
           apiKey: "",
           model: "actual",
-          extraBody: { model: "injected", stream: false, tools: [{ name: "injected" }] },
         };
         const provider =
           protocol === "chat"
@@ -141,8 +140,8 @@ describe("摘要请求隔离", () => {
         expect(turn.text).toBe("summary");
         expect(headers.at(-1)).not.toHaveProperty("authorization");
         expect(headers.at(-1)).not.toHaveProperty("x-api-key");
+        // extraBody 在摘要请求里的剔除由下面逐协议的 wire 用例覆盖;complete 走同一个 wire。
         expect(bodies.at(-1)).toMatchObject({ model: "actual", stream: true });
-        expect(bodies.at(-1)).not.toHaveProperty("tools");
         // 一次真实本机HTTP同时验证协议顺序、位置映射和实录正文接线。
         const image = { type: "image" as const, mimeType: "image/png" as const, data: "AQID" };
         const input: PreparedInput = {
@@ -723,6 +722,19 @@ describe("按模型的能力数据与强度映射", () => {
     expect(summary.max_tokens).toBe(321);
     expect(summary.max_completion_tokens).toBeUndefined();
     expect(bare.max_tokens).toBeUndefined();
+    // 配置里的输出上限同样按方言取字段名。
+    const configured = (dialect?: "deepseek") =>
+      openaiCompat({
+        baseUrl: "http://x",
+        apiKey: "k",
+        model: "m",
+        maxTokens: 100,
+        ...(dialect && { dialect }),
+      }).wire?.({ messages: [] }, []);
+    expect(configured()).toMatchObject({ max_completion_tokens: 100 });
+    expect(configured()).not.toHaveProperty("max_tokens");
+    expect(configured("deepseek")).toMatchObject({ max_tokens: 100 });
+    expect(configured("deepseek")).not.toHaveProperty("max_completion_tokens");
   });
 });
 
@@ -801,7 +813,7 @@ describe("Anthropic thinking 块", () => {
     expect(foreign.messages[0]?.content).toEqual([{ type: "text", text: "A" }]);
   });
 
-  it("opaque 经事件日志投影原样回到消息里", () => {
+  it("opaque、reasoning 与 reasoningKind 经事件日志投影原样回到消息里", () => {
     const events: AgentEvent[] = [
       { type: "session/start", at: "t", model: "m", system: "s" },
       {
@@ -810,10 +822,13 @@ describe("Anthropic thinking 块", () => {
         text: "A",
         toolCalls: [],
         stopReason: "end",
+        reasoning: "r",
+        reasoningKind: "summary",
         opaque: { kind: "anthropic-thinking", model: "m", blocks: [] },
       },
     ];
     const m = deriveMessages(events)[1];
+    expect(m).toMatchObject({ reasoning: "r", reasoningKind: "summary" });
     expect(m?.role === "assistant" && m.opaque).toEqual({
       kind: "anthropic-thinking",
       model: "m",

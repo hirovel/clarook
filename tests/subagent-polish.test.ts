@@ -243,20 +243,6 @@ describe("子的审批", () => {
     }
   });
 
-  it("父拒绝则子也被拒", async () => {
-    const denyAll: TurnDeps["slots"] = { approve: () => ({ allowed: false, reason: "no" }) };
-    const inherit = mk({
-      model: testModel(childProvider()),
-      tools: [echo],
-      slots: denyAll,
-    });
-    await inherit.tool.execute({ task: "go" }, ctx());
-    expect(inherit.firstResult()).toMatchObject({
-      isError: true,
-      content: textResult("The user denied this call: no").content,
-    });
-  });
-
   it("子等待父的异步审批时,取消父调用会结束等待并记为未执行", async () => {
     const cancel = new AbortController();
     let waiting = false;
@@ -297,7 +283,7 @@ describe("子的审批", () => {
     }
   });
 
-  it("槽给函数:会话中切换审批对之后派出的子生效", async () => {
+  it("槽给函数:会话中切换审批对之后派出的子生效,父拒绝则子也被拒并带上理由", async () => {
     let current: TurnDeps["slots"] = { approve: () => true };
     const { tool, firstResult } = mk({
       model: testModel(childProvider()),
@@ -308,7 +294,10 @@ describe("子的审批", () => {
     expect(firstResult(1)).toMatchObject({ isError: false });
     current = { approve: () => ({ allowed: false, reason: "switched" }) };
     await tool.execute({ task: "two" }, ctx("c2"));
-    expect(firstResult(2)).toMatchObject({ isError: true });
+    expect(firstResult(2)).toMatchObject({
+      isError: true,
+      content: textResult("The user denied this call: switched").content,
+    });
   });
 });
 

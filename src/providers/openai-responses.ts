@@ -21,6 +21,7 @@ import {
   type WireOptions,
 } from "../provider.js";
 import { contentText } from "../tool-result.js";
+import { parseToolArgs } from "../tools.js";
 import { ProviderError } from "./errors.js";
 import {
   fetchModelIds,
@@ -323,15 +324,6 @@ export function summaryText(acc: ResponsesAcc): string {
     .join("\n\n");
 }
 
-function safeParse(s: string): unknown {
-  if (!s.trim()) return {};
-  try {
-    return JSON.parse(s);
-  } catch {
-    return { __unparsed: s };
-  }
-}
-
 export function finishResponsesAcc(acc: ResponsesAcc, aborted: boolean, model = ""): AssistantTurn {
   const ordered = [...acc.items.entries()].sort(([a], [b]) => a - b).map(([, it]) => it);
   const text = ordered
@@ -340,7 +332,7 @@ export function finishResponsesAcc(acc: ResponsesAcc, aborted: boolean, model = 
     .join("");
   const toolCalls: ToolCall[] = ordered
     .filter((it) => it.type === "function_call")
-    .map((it) => ({ id: it.callId || it.id, name: it.name, args: safeParse(it.argsJson) }));
+    .map((it) => ({ id: it.callId || it.id, name: it.name, args: parseToolArgs(it.argsJson) }));
   const items: ReasoningItem[] = ordered
     .filter((it) => it.type === "reasoning" && (it.encrypted || it.id))
     .map((it) => ({

@@ -221,7 +221,7 @@ export function bootstrap(): Bootstrap {
       Object.entries(config.providers).flatMap(([pn, p]) => modelNames(p).map((m) => `${pn}/${m}`)),
     switchModel: (name) => choose(name),
     setKey: (providerName, key) => {
-      config = setApiKey(config, providerName, key);
+      setApiKey(config, providerName, key);
     },
     providers: () =>
       Object.entries(config.providers).map(([name, p]) => ({
@@ -377,9 +377,9 @@ export function bootstrap(): Bootstrap {
 }
 
 /** 记忆文件:项目级 = git 根(或 cwd)的 AGENTS.md;用户级 = ~/.clarook/AGENTS.md。 */
-export function memoryFiles(cwd = process.cwd(), home = clarookHome()): MemoryFiles {
+export function memoryFiles(cwd = process.cwd()): MemoryFiles {
   const projectRoot = findGitRoot(cwd) ?? resolve(cwd);
-  return { project: join(projectRoot, "AGENTS.md"), user: join(home, "AGENTS.md") };
+  return { project: join(projectRoot, "AGENTS.md"), user: join(clarookHome(), "AGENTS.md") };
 }
 
 /** 创建内置工具。会话和子任务的资源装配由 session-runtime 负责。 */
@@ -464,14 +464,13 @@ function conventionalSystemFile(
 export function systemFileDiagnostics(
   args: Pick<PromptArgs, "systemPromptFile" | "appendSystemPromptFile" | "trust" | "projectTrust">,
   cwd: string,
-  home?: string,
 ): ResourceDiagnostic[] {
   const names = [
     ...(args.systemPromptFile ? [] : [SYSTEM_FILE]),
     ...(args.appendSystemPromptFile ? [] : [APPEND_SYSTEM_FILE]),
   ];
   return names.flatMap((name) => {
-    const { path, shadowed } = conventionalSystemFile(name, cwd, args, home);
+    const { path, shadowed } = conventionalSystemFile(name, cwd, args);
     return path && shadowed
       ? [
           {

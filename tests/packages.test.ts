@@ -5,6 +5,7 @@ import * as http from "node:http";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  changelogSince,
   commandInvocation,
   declaredResources,
   parsePackageSource,
@@ -279,7 +280,6 @@ describe("packages", () => {
     expect((await cli("packages", "list")).out).toContain(`./shared-pack (project)`);
     const skipped = await cli("once", "/team x", "--json");
     expect(skipped.code, skipped.out).toBe(0);
-    expect(skipped.out).toContain("Project resources skipped:");
     expect(bodies.at(-1)).not.toContain("Team rule");
     expect((await cli("once", "/team x", "--json", "--trust")).code).toBe(0);
     expect(bodies.at(-1)).toContain("Team rule: x");
@@ -379,6 +379,17 @@ describe("packages", () => {
     expect(updated).toContain("second fix");
     expect(updated).toContain("added thing");
     expect(updated).not.toContain("- first");
+    // 清单指向包内名为 ..notes 的子目录:仍在包内,照常读。
+    write(
+      join(noted, "package.json"),
+      JSON.stringify({
+        name: "noted",
+        version: "1.3.0",
+        clarook: { changelogPath: "..notes/CHANGES.md" },
+      }),
+    );
+    write(join(noted, "..notes", "CHANGES.md"), "## 1.3.0\n- dotted notes\n");
+    expect(changelogSince(noted, "1.2.0")).toContain("dotted notes");
   }, 120000);
 
   it("Windows 上只有 .cmd 脚本的自定义更新命令经 cmd 启动,有 .exe 的与其他平台原样执行", () => {

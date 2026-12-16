@@ -10,6 +10,7 @@ import {
   discoverSkills,
   environmentFacts,
   findGitRoot,
+  parseSkill,
 } from "../cli/prompt.js";
 import { systemText } from "../src/system-prompt.js";
 
@@ -149,6 +150,19 @@ describe("系统提示词组装", () => {
     ]);
     expect(systemText(full.sections).startsWith("你是助手。")).toBe(true);
     expect(systemText(full.sections).endsWith("追加段")).toBe(true);
+    // 点名的段落里没有技能段,就不注入已经发现的技能目录。
+    const withSkills = {
+      base: "你是助手。",
+      cwd: deep,
+      skills: { mode: "auto" as const },
+      catalog: [parseSkill("/x/deploy/SKILL.md", "---\nname: deploy\ndescription: d\n---\nbody")],
+      discover: { home },
+    };
+    const hasSkills = (sections: { name: string }[]) => sections.some((s) => s.name === "Skills");
+    expect(hasSkills(buildSystemPrompt(withSkills).sections)).toBe(true);
+    expect(
+      hasSkills(buildSystemPrompt({ ...withSkills, sections: ["role", "env"] }).sections),
+    ).toBe(false);
 
     const replaced = buildSystemPrompt({
       base: "x",

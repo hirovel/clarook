@@ -6,6 +6,7 @@ import * as reference from "@earendil-works/pi-tui";
 import { expect, it } from "vitest";
 import { CombinedAutocompleteProvider } from "../cli/ui/autocomplete.js";
 import { Editor } from "../cli/ui/editor.js";
+import { random } from "./helpers/random.js";
 
 const ESC = "\x1b";
 const same = (text: string) => text;
@@ -19,14 +20,6 @@ const theme = {
     noMatch: same,
   },
 };
-
-function random(seed: number): () => number {
-  let state = seed;
-  return () => {
-    state = (state * 1664525 + 1013904223) >>> 0;
-    return state / 2 ** 32;
-  };
-}
 
 function pair(rows = 24) {
   const host = { requestRender() {}, terminal: { rows } };

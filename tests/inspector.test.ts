@@ -29,6 +29,7 @@ import { openaiResponses } from "../src/providers/openai-responses.js";
 import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
+import { scripted as script } from "./helpers/model.js";
 import { stripAnsi } from "./helpers/virtual-terminal.js";
 
 const echo = defineTool({
@@ -43,18 +44,10 @@ const defs: ToolDef[] = [
   { name: echo.name, description: echo.description, parameters: echo.parameters },
 ];
 
-function scripted(turns: AssistantTurn[]): Provider {
-  let i = 0;
-  return {
-    model: "fake",
-    wire: ({ messages }, tools) => ({ model: "fake", messages, tools, stream: true }),
-    async complete() {
-      const t = turns[i++];
-      if (!t) throw new Error("脚本越界");
-      return t;
-    },
-  };
-}
+const scripted = (turns: AssistantTurn[]) =>
+  script(turns, {
+    extra: { wire: ({ messages }, tools) => ({ model: "fake", messages, tools, stream: true }) },
+  });
 
 async function session(): Promise<{ log: EventLog; provider: Provider }> {
   const log = new EventLog();
@@ -122,7 +115,7 @@ function build(log: EventLog, provider: Provider, rows = 30, currentDefs = defs)
 }
 
 describe("请求检视器", () => {
-  it("格式化:token、耗时与图片实际字节数", () => {
+  it("格式化:图片实际字节数、被覆盖的编辑、details 只给人看、token、耗时与缓存命中率", () => {
     const imageBody = messageBodyLines(
       { role: "user", content: "Inspect this image", images: [testImage] },
       false,
@@ -704,33 +697,19 @@ describe("请求检视器", () => {
     expect(insp.currentMode).toBe("events");
     expect(doc).toContain("Events");
     expect(doc).toContain(`${log.events.length} events`);
-    expect(doc).toContain("#0   ");
-    expect(doc).toContain("session/start");
-    expect(doc).toContain("request");
     // 右列:模型眼里的状态;request 行前空一行,一句人读的话
     expect(doc).toContain("kernel");
     expect(doc).toContain("sent");
     expect(doc).toMatch(/→ .+ · \d+ msgs · ≈/);
-    expect(doc).toContain("[1 all]");
-    // 筛选:3 kernel 只留 request 之类
-    insp.handleInput("3");
-    doc = text();
-    expect(doc).not.toContain("session/start");
-    expect(doc).toContain("request");
-    insp.handleInput("1");
+    // 筛选、页签和详情第一、三页由 inspector-events 的界面用例覆盖;这里看真实会话的原样 JSON。
     insp.handleInput("\x1b[H");
     insp.handleInput("\r");
-    doc = text();
     expect(insp.currentMode).toBe("event");
-    expect(doc).toContain("Event #0");
-    expect(doc).toContain("[1 view]");
-    expect(doc).toContain("system prompt");
+    expect(text()).toContain("Event #0");
     insp.handleInput("2");
     doc = text();
     expect(doc).toContain('"type": "session/start"');
     expect(doc).toContain('"text": "你是助手"');
-    insp.handleInput("3");
-    expect(text()).toContain("position");
     insp.handleInput("1");
     insp.handleInput("]");
     expect(text()).toContain("Event #1");
@@ -1617,7 +1596,6 @@ describe("压缩对照", () => {
     insp.reset();
     insp.handleInput("\t");
     insp.handleInput("\t");
-    expect(insp.currentMode).toBe("compactions");
     let doc = insp.render(120).map(stripAnsi).join("\n");
     expect(doc).toContain("Compactions");
     expect(doc).toContain("2 compactions");

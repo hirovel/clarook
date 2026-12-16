@@ -111,15 +111,8 @@ describe("fetch 工具", () => {
   it("HTML → 文本,头行带状态与大小;同主机重定向自动跟", async () => {
     const out = contentText((await tool.execute({ url: `${base}/hop` }, ctx)).content);
     expect(out).toContain(`${base}/hop → ${base}/page · 200 · text/html`);
-    expect(out).toContain("title: Docs & Notes");
+    // 转换形态由 htmlToText 与"转换质量"用例覆盖;这里只确认经工具拿到的是转换后的文本。
     expect(out).toContain("# Hello");
-    expect(out).toContain(`[a link](${base}/rel)`);
-    expect(out).toContain("`x = 1`");
-    expect(out).toContain("- one");
-    expect(out).toContain("```\nline 1\n  line 2\n```");
-    expect(out).toContain("| a | b |");
-    expect(out).not.toContain("skip me");
-    expect(out).not.toContain("footer text");
     const raw = contentText((await tool.execute({ url: `${base}/page`, raw: true }, ctx)).content);
     expect(raw).toContain("<title>");
   });

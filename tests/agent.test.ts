@@ -35,8 +35,6 @@ function newLog(): EventLog {
   return log;
 }
 
-const tick = () => new Promise((r) => setImmediate(r));
-
 describe("Agent", () => {
   it("运行中同模型登记只影响后续请求,在飞返回与子实例保持原适配器", async () => {
     const log = newLog();
@@ -2072,3 +2070,4 @@ describe("Agent", () => {
 });
 
 import { join } from "node:path";
+import { immediate as tick } from "./helpers/async.js";

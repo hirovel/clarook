@@ -171,8 +171,8 @@ class Reader {
     if (this.peek() === "{") return this.nested(this.raw(), display);
     return this.atom() ?? box("");
   }
-  private flat(display = false): string {
-    return this.argument(display).lines.join(" ");
+  private flat(): string {
+    return this.argument(false).lines.join(" ");
   }
 
   all(): Box {

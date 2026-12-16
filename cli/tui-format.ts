@@ -1,7 +1,7 @@
 // 屏幕文本的小工具:工具参数的人读形态、edit/write 的改动详情、任务简报、百分比。渲染、审批提示、编辑命令共用。
 import { isAbsolute } from "node:path";
 import { fileUrl, osc8 } from "./terminal-extras.js";
-import { c } from "./theme.js";
+import { c, G, selectedText } from "./theme.js";
 import { type DiffLine, diffLines, hunks } from "./tools/diff.js";
 import { stripTerminalSequences } from "./ui/index.js";
 
@@ -191,4 +191,28 @@ export function toolCallDetail(
 
 export function pct(share: number): string {
   return `${Math.round(share * 100)}%`;
+}
+
+/** 视图底部的动作栏:左右键在动作间轮换,没选中时按左落到最后一个。返回新选中的动作。 */
+export function cycleAction(
+  actions: readonly { title: string }[],
+  current: string | undefined,
+  forward: boolean,
+): string | undefined {
+  const index = actions.findIndex((a) => a.title === current);
+  const next = forward
+    ? (index + 1) % actions.length
+    : index < 0
+      ? actions.length - 1
+      : (index + actions.length - 1) % actions.length;
+  return actions[next]?.title;
+}
+
+/** 动作栏一行:选中的高亮,其余加方括号。 */
+export function actionRow(actions: readonly { title: string }[], current: string | undefined) {
+  return actions
+    .map((a) =>
+      a.title === current ? selectedText(`${G.cursor} ${a.title}`) : c.muted(`[${a.title}]`),
+    )
+    .join("  ");
 }

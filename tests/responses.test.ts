@@ -13,27 +13,19 @@ import { readRequestRecording } from "../cli/session-records.js";
 import { createProvider, loadConfig } from "../src/config.js";
 import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
-import { deriveMessages } from "../src/messages.js";
 import type { GenerationUpdate, NativeWindow, PreparedInput } from "../src/provider.js";
 import {
-  ANTHROPIC_FIELDS,
   feedAnthropicEvent,
   finishAnthropicAcc,
   newAnthropicAcc,
 } from "../src/providers/anthropic.js";
 import { ProviderError } from "../src/providers/errors.js";
 import type { HttpRecorder } from "../src/providers/http.js";
-import {
-  feedChunk,
-  finishAcc,
-  newAcc,
-  OPENAI_COMPAT_FIELDS,
-} from "../src/providers/openai-chat.js";
+import { feedChunk, finishAcc, newAcc } from "../src/providers/openai-chat.js";
 import {
   feedResponsesEvent,
   finishResponsesAcc,
   newResponsesAcc,
-  OPENAI_RESPONSES_FIELDS,
   openaiResponses,
   type ResponsesEvent,
   toResponsesInput,
@@ -351,33 +343,10 @@ describe("推理来源标记", () => {
     expect(finishAnthropicAcc(a, false, "m", { mode: "adaptive" }).reasoningKind).toBe("summary");
     expect(finishAnthropicAcc(a, false, "m").reasoningKind).toBe("summary");
   });
-
-  it("reasoningKind 经投影原样回到消息", () => {
-    const log = new EventLog();
-    log.append({ type: "session/start", at: "", model: "m", system: "s" });
-    log.append({
-      type: "assistant/message",
-      at: "",
-      text: "",
-      toolCalls: [],
-      stopReason: "end",
-      reasoning: "r",
-      reasoningKind: "summary",
-    });
-    expect(deriveMessages(log.events)[1]).toMatchObject({
-      reasoning: "r",
-      reasoningKind: "summary",
-    });
-  });
 });
 
 describe("字段清单表", () => {
-  it("三个适配器都带 fields,三张表非空,且 provider 对象暴露它", () => {
-    for (const f of [OPENAI_COMPAT_FIELDS, ANTHROPIC_FIELDS, OPENAI_RESPONSES_FIELDS]) {
-      expect(f.sends.length).toBeGreaterThan(3);
-      expect(f.reads.length).toBeGreaterThan(3);
-      expect(f.ignores.length).toBeGreaterThan(0);
-    }
+  it("provider 对象暴露它的字段清单", () => {
     expect(openaiResponses({ apiKey: "k", model: "m" }).fields?.protocol).toBe("openai-responses");
   });
 });

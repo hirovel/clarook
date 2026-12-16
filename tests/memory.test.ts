@@ -103,6 +103,14 @@ describe("记忆节:AGENTS.md 里由工具写入的一节", () => {
         "points outside the project",
       );
       expect(readFileSync(outside, "utf8")).toBe("untouched");
+      // 链接指向同目录里名为 ..shared 的子目录:仍在项目之内,照常写。
+      const shared = join(tmp, "dotted", "..shared", "AGENTS.md");
+      mkdirSync(join(tmp, "dotted", "..shared"), { recursive: true });
+      writeFileSync(shared, "");
+      symlinkSync(shared, join(tmp, "dotted", "AGENTS.md"));
+      const dotted = createRememberTool({ project: join(tmp, "dotted", "AGENTS.md"), user });
+      await dotted.execute({ text: "kept", kind: "project-fact" }, ctx);
+      expect(readFileSync(shared, "utf8")).toContain("kept");
     }
   });
 });
@@ -235,7 +243,6 @@ describe("TUI /memory 与 /prompt", () => {
     await off.command("/memory");
     expect(text(off)).toContain("memory is off. Start with --memory");
     await off.command("/inspect prompt");
-    expect(text(off)).toContain("System prompt");
     expect(text(off)).toContain("memory: off");
     off.stop();
 

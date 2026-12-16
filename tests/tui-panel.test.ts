@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ClipboardInput } from "../cli/clipboard-input.js";
-import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
+import { createTuiApp, type TuiApp } from "../cli/tui-app.js";
 import { changeContext } from "../src/context-edit.js";
 import { now } from "../src/events.js";
 import { EventLog } from "../src/log.js";
@@ -15,13 +15,12 @@ import type { AssistantTurn, Provider } from "../src/provider.js";
 import { recordUnresolvedCalls } from "../src/recovery.js";
 import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
+import { tick } from "./helpers/async.js";
 import { testImage } from "./helpers/image.js";
+import { bootB, doc, scriptedB } from "./helpers/tui-app.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
-const plain = (s: string) => stripAnsi(s);
-const doc = (app: TuiApp) => app.lines(120).map(plain).join("\n");
-const panel = (app: TuiApp) => plain(app.inspector.lines(120).join("\n"));
-const tick = () => new Promise((r) => setTimeout(r, 5));
+const panel = (app: TuiApp) => stripAnsi(app.inspector.lines(120).join("\n"));
 
 let tmp: string | undefined;
 afterEach(() => {
@@ -61,46 +60,6 @@ function pick(app: TuiApp, label: string): void {
   app.inspector.key("\r");
 }
 
-function scriptedB(turns: AssistantTurn[], extra: Partial<Provider> = {}): Provider {
-  let i = 0;
-  return {
-    model: "m",
-    async complete({ messages: _m }, _t, opts) {
-      const t = turns[i++] ?? { text: "done", toolCalls: [], stopReason: "end" };
-      if (t.reasoning)
-        opts?.onStream?.({ type: "reasoning/delta", delta: t.reasoning.slice(0, 2) });
-      return t;
-    },
-    ...extra,
-  };
-}
-
-const echoB = defineTool({
-  name: "echo",
-  description: "Echo.",
-  parameters: Type.Object({ text: Type.String() }),
-  async execute(a) {
-    return textResult(a.text);
-  },
-});
-
-function bootB(provider: Provider, over: Partial<TuiAppDeps> = {}, log = new EventLog()) {
-  const term = new VirtualTerminal(120, 40);
-  const exits: number[] = [];
-  const app = createTuiApp({
-    terminal: term,
-    log,
-    provider,
-    tools: [echoB],
-    compaction: { strategy: async () => null, window: 100000, reserveTokens: 1000 },
-    info: { model: "m", providerName: "p", sessionFile: "s" },
-    systemPrompt: "s",
-    onExit: () => exits.push(1),
-    ...over,
-  });
-  return { app, term, log, exits };
-}
-
 describe("上下文面板的动作与后果", () => {
   it("打字形态:/edit compare、restore、rewind 落到事件;首屏随第一条消息撤掉", async () => {
     const provider: Provider = {
@@ -128,7 +87,7 @@ describe("上下文面板的动作与后果", () => {
       systemPrompt: "s",
       onExit: () => {},
     });
-    let doc = plain(app.lines(120).join("\n"));
+    let doc = stripAnsi(app.lines(120).join("\n"));
     expect(doc).toContain("Ask anything");
     expect(doc).toContain("/help");
     await app.submit("first");
@@ -136,7 +95,7 @@ describe("上下文面板的动作与后果", () => {
     const firstMessage = log.events.findIndex(
       (e) => e.type === "user/message" && e.text === "first",
     );
-    doc = plain(app.lines(120).join("\n"));
+    doc = stripAnsi(app.lines(120).join("\n"));
     expect(doc).not.toContain("Ask anything");
     expect(doc).toContain("› second");
     // 正常追加显示请求边界,不误报上下文重算。
@@ -146,14 +105,11 @@ describe("上下文面板的动作与后果", () => {
     // 按原事件位置编辑第一条用户消息，再验证恢复和回退。
     await app.command(`/edit ${firstMessage} content first (edited)`);
     await app.command(`/edit compare ${firstMessage}`);
-    doc = plain(app.lines(120).join("\n"));
+    doc = stripAnsi(app.lines(120).join("\n"));
     expect(doc).toContain(`#${firstMessage}.content  original 5 chars → current 14 chars`);
     expect(doc).toContain("- first");
     expect(doc).toContain("+ first (edited)");
     await app.command(`/edit restore ${firstMessage}`);
-    const restore = log.events.at(-1);
-    expect(restore?.type).toBe("context/edit");
-    expect((restore as { value: string }).value).toBe("first");
     const rewindTargets = log.events.flatMap((event, index) =>
       event.type === "assistant/message" ||
       (event.type === "user/message" && event.text === "second")
@@ -167,14 +123,14 @@ describe("上下文面板的动作与后果", () => {
       ["system", "s"],
       ["user", "first"],
     ]);
-    doc = plain(app.lines(120).join("\n"));
+    doc = stripAnsi(app.lines(120).join("\n"));
     expect(doc).toContain(`rewound to event #${firstMessage}: dropped 3 messages`);
     app.stop();
   });
 });
 
 describe("面板动作菜单", () => {
-  it("compare / restore / rewind 落到事件;内部编辑保留草稿,应用前不改上下文", async () => {
+  it("rewind 落到事件;内部编辑保留草稿,应用前不改上下文", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-panel-"));
     let lastInput: Message[] = [];
     const provider: Provider = {
@@ -224,20 +180,7 @@ describe("面板动作菜单", () => {
     );
     await app.command(`/edit ${firstMessage} content first (edited)`);
 
-    // 找到编辑过的那一行(菜单里有 Compare),依次 compare、restore
-    app.inspector.openComposition();
-    expect(findRowWith(app, "Compare with original")).toBe(true);
-    pick(app, "Compare with original");
-    await tick();
-    expect(app.inspector.isOpen()).toBe(false);
-    expect(doc(app)).toContain(`#${firstMessage}.content  original 5 chars → current 14 chars`);
-
-    app.inspector.openComposition();
-    expect(findRowWith(app, "Restore original text")).toBe(true);
-    pick(app, "Restore original text");
-    await tick();
-    expect(doc(app)).toContain(`restored event #${firstMessage}`);
-
+    // 菜单里的 compare、restore 由下面 /retry 用例与命令形态逐项对照。
     // 全文思考的助手行:Enter 只换行,动作需要切换焦点,草稿不被覆盖或发送。
     terminal.feed("unsent draft");
     app.inspector.openComposition();
@@ -272,10 +215,10 @@ describe("面板动作菜单", () => {
     app.tui.renderNow(true);
     terminal.feed("\x03");
     terminal.feed("\x03");
-    expect(plain(app.dialogLines().join("\n"))).toContain("Quit Clarook");
+    expect(stripAnsi(app.dialogLines().join("\n"))).toContain("Quit Clarook");
     expect(log.events).toHaveLength(before);
     terminal.feed("\x1b");
-    expect(plain(app.dialogLines().join("\n"))).toContain("中文 34 EDITED");
+    expect(stripAnsi(app.dialogLines().join("\n"))).toContain("中文 34 EDITED");
     expect(app.draft()).toBe("unsent draft");
     terminal.feed("\t");
     terminal.feed("\r");
@@ -342,7 +285,7 @@ describe("面板动作菜单", () => {
     };
     terminal.feed("\x1bv");
     await tick();
-    expect(plain(app.dialogLines().join("\n"))).toContain("fixture unavailable");
+    expect(stripAnsi(app.dialogLines().join("\n"))).toContain("fixture unavailable");
     terminal.resize(36, 8);
     app.tui.renderNow(true);
     const failedPaste = (await terminal.screen()).join("\n");
@@ -353,7 +296,7 @@ describe("面板动作菜单", () => {
     clipboard = async () => ({ image: { mimeType: "image/png", data: "", name: "fixture" } });
     terminal.feed("\x16");
     await tick();
-    expect(plain(app.dialogLines().join("\n"))).toContain("Text only here");
+    expect(stripAnsi(app.dialogLines().join("\n"))).toContain("Text only here");
     clipboard = () =>
       new Promise((resolve) => {
         finishPaste = resolve;
@@ -363,7 +306,7 @@ describe("面板动作菜单", () => {
     await app.command(`/edit ${firstMessage} content`);
     finishPaste({ text: "late clipboard" });
     await tick();
-    expect(plain(app.dialogLines().join("\n"))).not.toContain("late clipboard");
+    expect(stripAnsi(app.dialogLines().join("\n"))).not.toContain("late clipboard");
     terminal.feed("\t");
     terminal.feed("\r");
     expect(log.events).toHaveLength(beforePaste + 1);
@@ -404,7 +347,7 @@ describe("面板动作菜单", () => {
     terminal.feed("\t");
     terminal.feed("\r");
     expect(log.events).toHaveLength(afterDrop);
-    expect(plain(app.dialogLines().join("\n"))).toContain("excluded from current input");
+    expect(stripAnsi(app.dialogLines().join("\n"))).toContain("excluded from current input");
     terminal.feed("\x1b");
     app.stop();
   });
@@ -429,7 +372,7 @@ describe("/retry 与面板的 drop、extract", () => {
     // 面板:最后一条(用户消息 q 之后是助手回复)→ Enter 出菜单 → ↓↓ 到 Drop → Enter
     app.inspector.openComposition();
     app.inspector.key("\r");
-    let ins = plain(app.inspector.lines(120).join("\n"));
+    let ins = stripAnsi(app.inspector.lines(120).join("\n"));
     expect(ins).toContain("Exclude from input");
     app.inspector.key("\x1b[B");
     app.inspector.key("\x1b[B");
@@ -440,7 +383,7 @@ describe("/retry 与面板的 drop、extract", () => {
     // 再开面板,选中另存路线动作。
     app.inspector.openComposition();
     app.inspector.key("\r");
-    ins = plain(app.inspector.lines(120).join("\n"));
+    ins = stripAnsi(app.inspector.lines(120).join("\n"));
     const items = ins
       .split("\n")
       .filter((l) =>

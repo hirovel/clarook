@@ -1,5 +1,7 @@
 // 会话文件:目录、新建、恢复、分叉,以及列表与清理。
-// 会话目录里每个 .jsonl 是一份事件数组,旁边可能有 .trace.jsonl(原始流)与 .mcp/(MCP 图片结果)。
+// 会话目录里每个 .jsonl 是一份事件数组,旁边可能有 .records/(请求录制)、.mcp/(MCP 图片结果)、.inputs.json(待发输入),
+// 以及 0.2.0 以前留下的 .trace.jsonl。旧 trace 文件也以 .jsonl 结尾:不滤掉就会被当成会话列出、被 --continue 选中,
+// 按条数清理时还会占掉一个保留名额,所以列表照旧跳过它,清理时随会话一起删。
 // 列表从各会话文件概括;清理按开始时间或保留条数,连同旁车文件一起删,不加 --yes 只打印计划。
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -163,7 +165,7 @@ export function summarizeSession(
   };
 }
 
-/** 目录里全部会话,新的在前。trace 文件不是会话。 */
+/** 目录里全部会话,新的在前。旧版 trace 文件不是会话。 */
 export function listSessions(
   dir: string,
   options: { includeMessages?: boolean } = {},

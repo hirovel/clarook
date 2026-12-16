@@ -21,6 +21,7 @@ import {
 } from "./file-history.js";
 import { gitAccess, type WorkingTree, workingTree } from "./git-run.js";
 import { keyLabel, pressed } from "./keybindings.js";
+import { oneLine } from "./review.js";
 import { textReview } from "./session-view.js";
 import { c, selectedText } from "./theme.js";
 import type { DiffLine } from "./tools/diff.js";
@@ -43,10 +44,7 @@ function busy(ctx: TuiContext): boolean {
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-const preview = (text: string) => {
-  const flat = plainDisplayText(text).replace(/\s+/g, " ").trim();
-  return flat.length > 60 ? `${flat.slice(0, 59)}…` : flat;
-};
+const preview = (text: string) => oneLine(plainDisplayText(text), 60);
 const listPaths = (paths: string[]) =>
   paths.length > 10
     ? `${paths.slice(0, 10).join(", ")} and ${paths.length - 10} more`

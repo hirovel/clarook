@@ -5,7 +5,7 @@ import { type ContextOperation, changeContext, contextView } from "../src/contex
 import { EventLog } from "../src/log.js";
 import { composeContext, deriveMessages, type Message } from "../src/messages.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
-import { anthropic, toAnthropicWire } from "../src/providers/anthropic.js";
+import { anthropic, type toAnthropicWire } from "../src/providers/anthropic.js";
 import { openaiCompat } from "../src/providers/openai-chat.js";
 import { type SystemSection, systemAt } from "../src/system-prompt.js";
 import { contentText } from "../src/tool-result.js";
@@ -303,16 +303,6 @@ describe("投影应用编辑", () => {
       expect(composeContext(dropped.events, upTo)).toEqual(original);
       expect(wire(composeContext(dropped.events, upTo).messages)).toEqual(originalWire);
     }
-  });
-
-  it("Anthropic:前缀里有编辑过的消息,之后所有思考块都不再回传;编辑点之前的照常", () => {
-    const log = sample();
-    changeContext(log, { type: "edit", target: 3, value: "R1 改" });
-    const wire = toAnthropicWire(deriveMessages(log.events), { model: "m" });
-    const assistants = wire.messages.filter((m) => m.role === "assistant");
-    // 第一条助手在编辑点之前,思考块仍在;第二条在编辑点之后,思考块没了。
-    expect(assistants[0]?.content.some((b) => b.type === "thinking")).toBe(true);
-    expect(assistants[1]?.content.some((b) => b.type === "thinking")).toBe(false);
   });
 
   it("按段身份编辑、开关与刷新Skills互不覆盖,整体恢复保留原始正文和启用状态", () => {

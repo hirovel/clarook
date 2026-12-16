@@ -44,13 +44,40 @@ const KIND_TAG: Record<PaletteKind, string> = {
 /** 只限制可见行,不能删掉用户仍可浏览的匹配结果。 */
 const PALETTE_ROWS = 10;
 
+/** 选单详情区的分页:渲染时按剩余行数定页长,PgUp/PgDn 整页移动。 */
+export class DetailPager {
+  offset = 0;
+  private page = 1;
+  private total = 0;
+
+  /** 定下这一帧的总行数与页长,夹住位置,返回可见的一页。 */
+  fit(lines: readonly string[], page: number): string[] {
+    this.total = lines.length;
+    this.page = page;
+    this.offset = Math.min(this.offset, Math.max(0, this.total - page));
+    return lines.slice(this.offset, this.offset + page);
+  }
+
+  /** 翻页提示里的“页尾/总行数”。 */
+  get position(): string {
+    return `${Math.min(this.offset + this.page, this.total)}/${this.total}`;
+  }
+
+  /** PgUp/PgDn 翻一页;认得这个键就返回 true。 */
+  scroll(data: string): boolean {
+    if (pressed(data, "tui.select.pageUp")) this.offset = Math.max(0, this.offset - this.page);
+    else if (pressed(data, "tui.select.pageDown"))
+      this.offset = Math.min(Math.max(0, this.total - this.page), this.offset + this.page);
+    else return false;
+    return true;
+  }
+}
+
 export class Palette implements Component {
   private query = "";
   protected index = 0;
   protected emptyMessage = "no match";
-  private detailOffset = 0;
-  private detailPage = 1;
-  private detailTotal = 0;
+  private readonly details = new DetailPager();
 
   constructor(
     protected readonly items: PaletteItem[],
@@ -72,7 +99,7 @@ export class Palette implements Component {
   /** 查询范围改变后,保留搜索文字,从第一条匹配重新浏览。 */
   protected resetSelection(): void {
     this.index = 0;
-    this.detailOffset = 0;
+    this.details.offset = 0;
   }
 
   /** 当前匹配的行,按质量排序,导航保留全部结果。 */
@@ -126,7 +153,6 @@ export class Palette implements Component {
       showDetails && selected
         ? wrap([selected.label, selected.note, selected.details].filter(Boolean).join("\n"))
         : [];
-    this.detailTotal = details.length;
     const bodyHeight = Math.max(2, height - 2 - hints.length);
     const page = Math.min(
       PALETTE_ROWS,
@@ -137,8 +163,7 @@ export class Palette implements Component {
     );
     const detailRoom = Math.max(0, bodyHeight - Math.min(page, Math.max(1, rows.length)) - 1);
     const paged = details.length > detailRoom;
-    this.detailPage = Math.max(1, detailRoom - (paged ? 1 : 0));
-    this.detailOffset = Math.min(this.detailOffset, Math.max(0, details.length - this.detailPage));
+    const detailLines = this.details.fit(details, Math.max(1, detailRoom - (paged ? 1 : 0)));
     const start = Math.max(0, Math.min(this.index - Math.floor(page / 2), rows.length - page));
     const visible = rows.slice(start, start + page);
     const labelWidth = Math.max(0, ...visible.map((row) => visibleWidth(row.label)));
@@ -158,18 +183,8 @@ export class Palette implements Component {
       ...(showDetails
         ? [
             "",
-            ...details
-              .slice(this.detailOffset, this.detailOffset + this.detailPage)
-              .map((part) => ` ${part}`),
-            ...(paged
-              ? [
-                  line(
-                    c.subtle(
-                      ` ${K.page} details · ${Math.min(this.detailOffset + this.detailPage, this.detailTotal)}/${this.detailTotal}`,
-                    ),
-                  ),
-                ]
-              : []),
+            ...detailLines.map((part) => ` ${part}`),
+            ...(paged ? [line(c.subtle(` ${K.page} details · ${this.details.position}`))] : []),
           ]
         : []),
       ...hints.map((part) => ` ${c.subtle(part)}`),
@@ -194,21 +209,16 @@ export class Palette implements Component {
     if (up || pressed(data, "tui.select.down")) {
       const count = this.matches().length;
       this.index = count ? (this.index + (up ? count - 1 : 1)) % count : 0;
-    } else if (pressed(data, "tui.select.pageUp"))
-      this.detailOffset = Math.max(0, this.detailOffset - this.detailPage);
-    else if (pressed(data, "tui.select.pageDown"))
-      this.detailOffset = Math.min(
-        Math.max(0, this.detailTotal - this.detailPage),
-        this.detailOffset + this.detailPage,
-      );
-    else if (pressed(data, "tui.editor.deleteCharBackward") || data === "\b") {
+    } else if (this.details.scroll(data)) {
+      // 详情翻页已处理
+    } else if (pressed(data, "tui.editor.deleteCharBackward") || data === "\b") {
       this.query = Array.from(this.query).slice(0, -1).join("");
       this.index = 0;
     } else if (!data.startsWith("\x1b") || data.startsWith("\x1b[200~")) {
       this.query += printableInput(data);
       this.index = 0;
     }
-    if (this.index !== previousIndex || this.query !== previousQuery) this.detailOffset = 0;
+    if (this.index !== previousIndex || this.query !== previousQuery) this.details.offset = 0;
     this.onChange();
   }
 }

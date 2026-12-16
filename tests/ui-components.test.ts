@@ -4,17 +4,9 @@ import { expect, it } from "vitest";
 import { Container, Spacer, Text } from "../cli/ui/component.js";
 import { fuzzyFilter, fuzzyMatch } from "../cli/ui/fuzzy.js";
 import { Input } from "../cli/ui/input.js";
+import { random } from "./helpers/random.js";
 
 const ESC = "\x1b";
-
-/** 固定种子的伪随机数,失败时可以重现。 */
-function random(seed: number): () => number {
-  let state = seed;
-  return () => {
-    state = (state * 1664525 + 1013904223) >>> 0;
-    return state / 2 ** 32;
-  };
-}
 
 it("lays out text, containers and spacers like the reference library", () => {
   const texts = [

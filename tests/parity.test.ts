@@ -11,7 +11,7 @@ import { copySession, loadExtensions } from "../cli/bootstrap.js";
 import { commandCatalogue } from "../cli/command-catalogue.js";
 import { noUI } from "../cli/extension-ui-types.js";
 import { commandContext, ExtensionHost, importExtensionModules } from "../cli/extensions.js";
-import { buildSystemPrompt, discoverSkills, parseSkill } from "../cli/prompt.js";
+import { parseSkill } from "../cli/prompt.js";
 import {
   discoverTemplates,
   expandTemplate,
@@ -25,14 +25,15 @@ import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
 import { deriveMessages } from "../src/messages.js";
-import type { AssistantTurn, Provider, ToolDef } from "../src/provider.js";
+import type { AssistantTurn, ToolDef } from "../src/provider.js";
 import { anthropic } from "../src/providers/anthropic.js";
-import { openaiCompat } from "../src/providers/openai-chat.js";
 import { Recording } from "../src/recording.js";
 import { createToolDefinitionQuery, toolDefinitionsForRequest } from "../src/tool-definitions.js";
 import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
+import { sleep } from "./helpers/async.js";
 import { testImage } from "./helpers/image.js";
+import { scripted as script } from "./helpers/model.js";
 import { expectedSessionIdentity } from "./helpers/session-copy.js";
 import { testDirectory } from "./helpers/setup.js";
 
@@ -41,20 +42,9 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
 });
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 /** 脚本化 provider:按顺序吐出预设的响应。 */
-function scripted(turns: AssistantTurn[]): Provider {
-  let i = 0;
-  return {
-    model: "fake",
-    async complete() {
-      const t = turns[i++];
-      if (!t) return { text: "done", toolCalls: [], stopReason: "end" };
-      return t;
-    },
-  };
-}
+// 脚本用完后回 done(原有语义)。
+const scripted = (turns: AssistantTurn[]) => script(turns, { after: "done" });
 
 function slowTool(name: string, ms: number, concurrency?: "parallel" | "sequential") {
   const order: string[] = [];
@@ -837,47 +827,6 @@ describe("@文件引用", () => {
   });
 });
 
-describe("技能段", () => {
-  it("发现 SKILL.md,frontmatter 取名与描述,注入只放名字、描述与路径", () => {
-    const home = testDirectory("ak-sk-home-");
-    const proj = testDirectory("ak-sk-proj-");
-    mkdirSync(join(proj, ".git"));
-    mkdirSync(join(home, "skills", "deploy"), { recursive: true });
-    mkdirSync(join(proj, ".agents", "skills", "review"), { recursive: true });
-    writeFileSync(
-      join(home, "skills", "deploy", "SKILL.md"),
-      "---\nname: deploy\ndescription: 发布流程\n---\n步骤很长很长",
-    );
-    writeFileSync(join(proj, ".agents", "skills", "review", "SKILL.md"), "没有 frontmatter 的技能");
-    const skills = discoverSkills(proj, { home, root: proj }).items;
-    expect(skills.map((s) => [s.name, s.description])).toEqual([
-      ["deploy", "发布流程"],
-      ["review", ""],
-    ]);
-    const built = buildSystemPrompt({
-      base: "角色",
-      cwd: proj,
-      skills: { mode: "auto" },
-      catalog: skills,
-      discover: { home, root: proj },
-    });
-    const sec = built.sections.find((s) => s.name === "Skills");
-    expect(sec?.text).toContain("- deploy: 发布流程");
-    expect(sec?.text).not.toContain("步骤很长很长");
-    // 不点名技能段就不注入已经发现的目录。
-    const without = buildSystemPrompt({
-      base: "角色",
-      cwd: proj,
-      skills: { mode: "auto" },
-      catalog: skills,
-      discover: { home, root: proj },
-      sections: ["role", "env"],
-    });
-    expect(without.sections.some((s) => s.name === "Skills")).toBe(false);
-    expect(parseSkill("/x/foo/SKILL.md", "no front").name).toBe("foo");
-  });
-});
-
 describe("会话复制与扩展模块", () => {
   it("copySession:提取指定位置路线,复制失败清理新文件,原日志不动", () => {
     const dir = testDirectory("ak-copy-");
@@ -1168,26 +1117,6 @@ describe("会话复制与扩展模块", () => {
         (entry) => entry.name === "shared",
       ),
     ).toMatchObject([{ kind: "template" }]);
-  });
-});
-
-describe("OpenAI 兼容:输出上限字段按方言", () => {
-  it("openai 发 max_completion_tokens,deepseek 发 max_tokens,不配置则都不发", () => {
-    const base = { baseUrl: "http://x", apiKey: "k", model: "m" };
-    const oa = openaiCompat({ ...base, maxTokens: 100 }).wire?.({ messages: [] }, []) as Record<
-      string,
-      unknown
-    >;
-    expect(oa.max_completion_tokens).toBe(100);
-    expect(oa.max_tokens).toBeUndefined();
-    const ds = openaiCompat({ ...base, maxTokens: 100, dialect: "deepseek" }).wire?.(
-      { messages: [] },
-      [],
-    ) as Record<string, unknown>;
-    expect(ds.max_tokens).toBe(100);
-    const none = openaiCompat(base).wire?.({ messages: [] }, []) as Record<string, unknown>;
-    expect(none.max_tokens).toBeUndefined();
-    expect(none.max_completion_tokens).toBeUndefined();
   });
 });
 

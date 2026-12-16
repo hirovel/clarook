@@ -4,6 +4,7 @@ import { type ImageInput, imageDataUrl } from "../images.js";
 
 import type { ModelOperationRun } from "../model.js";
 import {
+  count,
   modelOperationRequest,
   OPENAI_OPERATIONS_BASE,
   jsonObject as object,
@@ -103,9 +104,6 @@ function prepareDecisions(context: unknown) {
 }
 
 type Prepared = ReturnType<typeof prepareDecisions>;
-function count(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
 
 function decisionsUsage(raw: unknown): Usage | undefined {
   const usage = object(raw);

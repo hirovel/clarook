@@ -16,6 +16,7 @@ import { OPENAI_IMAGE_MODEL, openAIImages } from "../src/providers/openai-images
 import { executeCalls } from "../src/tool-execution.js";
 import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool, type Tool, type ToolContext, ToolOutcomeUnknownError } from "../src/tools.js";
+import { deferred } from "./helpers/async.js";
 
 function createRuntime(options: Parameters<typeof createCodemode>[0]): Tool {
   return createCodemode({
@@ -76,14 +77,6 @@ function executable(name: string, execute: Tool["execute"], extra: Partial<Tool>
     execute,
     ...extra,
   });
-}
-
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
 }
 
 const image = {

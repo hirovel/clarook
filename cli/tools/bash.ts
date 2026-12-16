@@ -193,8 +193,8 @@ export function findPowerShell(probe: PowerShellProbe = localProbe()): string {
 }
 
 /** 这台机器能不能提供 powershell 工具。 */
-export function powerShellAvailable(env: NodeJS.ProcessEnv = process.env): boolean {
-  return process.platform === "win32" || Boolean(env.CLAROOK_POWERSHELL);
+export function powerShellAvailable(): boolean {
+  return process.platform === "win32" || Boolean(process.env.CLAROOK_POWERSHELL);
 }
 
 export function createPowerShellTool(

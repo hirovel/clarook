@@ -39,21 +39,10 @@ import {
 } from "../src/tool-result.js";
 import { defineTool, type Tool, type ToolContext, ToolOutcomeUnknownError } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
+import { scripted } from "./helpers/model.js";
 import { testDirectory } from "./helpers/setup.js";
 
 // 脚本化 provider:按序吐出预设的 turn,离线验证循环语义。
-function scripted(turns: AssistantTurn[]): Provider {
-  let i = 0;
-  return {
-    model: "fake",
-    async complete() {
-      const turn = turns[i];
-      if (!turn) throw new Error(`脚本只有 ${turns.length} 个 turn,第 ${i + 1} 次请求越界`);
-      i += 1;
-      return turn;
-    },
-  };
-}
 
 const echoTool = defineTool({
   name: "echo",
@@ -2118,23 +2107,6 @@ describe("runTurn", () => {
     }
   });
 
-  it("审批拒绝→不执行,以错误结果回喂", async () => {
-    const log = newLog();
-    await runTurn({
-      log,
-      provider: scripted([
-        { text: "", toolCalls: [call("echo", { text: "hi" })], stopReason: "tool" },
-        { text: "", toolCalls: [], stopReason: "end" },
-      ]),
-      tools: [echoTool],
-      slots: { approve: () => false },
-    });
-    expect(firstResult(log)).toMatchObject({
-      content: textResult("The user denied this call.").content,
-      isError: true,
-    });
-  });
-
   it("maxSteps 终止策略叫停,返回 stopped 理由", async () => {
     const log = newLog();
     const loopForever: AssistantTurn = {
@@ -2149,6 +2121,7 @@ describe("runTurn", () => {
       slots: { termination: maxSteps(2) },
     });
     expect(outcome).toEqual({ stopped: "step limit 2 reached" });
+    expect(log.events.at(-1)).toMatchObject({ type: "decision", slot: "termination", steps: 2 });
 
     // 自然结束前的钩子(审查):等待期间收到的留言在它返回空之后照样交付,不留在队列里。
     const queued: string[] = [];
@@ -2268,24 +2241,14 @@ describe("runTurn", () => {
       drainQueue: () => queue.splice(0),
     });
     const types = log.events.map((e) => e.type);
-    // 插话紧跟在工具结果之后、下一条请求之前;注入决定先于留言落盘
-    expect(types).toEqual([
-      "session/start",
-      "user/message",
-      "tools/selection",
-      "tools/snapshot",
-      "request",
-      "request/usage",
-      "assistant/message",
-      "tool/arguments",
-      "tool/executed",
-      "tool/result",
-      "decision",
-      "user/message",
-      "request",
-      "request/usage",
-      "assistant/message",
+    // 注入决定先于留言落盘;插话在工具结果之后、下一条请求之前
+    const at = types.indexOf("decision");
+    expect(log.events.slice(at, at + 2)).toMatchObject([
+      { type: "decision", slot: "steering", boundary: "step", injected: 1 },
+      { type: "user/message", text: "插话" },
     ]);
+    expect(types.indexOf("tool/result")).toBeLessThan(at);
+    expect(types.indexOf("request", types.indexOf("tool/result"))).toBeGreaterThan(at + 1);
   });
 
   it("queue 模式:插话等到 turn 末才注入,并触发新一轮", async () => {
@@ -2303,27 +2266,16 @@ describe("runTurn", () => {
       drainQueue: () => queue.splice(0),
     });
     const types = log.events.map((e) => e.type);
-    // 插话出现在第二条 assistant(end)之后
-    expect(types).toEqual([
-      "session/start",
-      "user/message",
-      "tools/selection",
-      "tools/snapshot",
-      "request",
-      "request/usage",
-      "assistant/message",
-      "tool/arguments",
-      "tool/executed",
-      "tool/result",
-      "request",
-      "request/usage",
-      "assistant/message",
-      "decision",
-      "user/message",
-      "request",
-      "request/usage",
-      "assistant/message",
+    // 插话出现在第二条 assistant(end)之后,注入后再请求一次
+    const at = types.indexOf("decision");
+    expect(log.events.slice(at, at + 2)).toMatchObject([
+      { type: "decision", slot: "steering", boundary: "turn", injected: 1 },
+      { type: "user/message", text: "插话" },
     ]);
+    const replies = types.flatMap((t, i) => (t === "assistant/message" ? [i] : []));
+    expect(replies).toHaveLength(3);
+    expect(replies[1]).toBeLessThan(at);
+    expect(replies[2]).toBeGreaterThan(at + 1);
 
     for (const mode of ["notify", "trigger", "mixed"] as const) {
       const customLog = newLog();

@@ -14,7 +14,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { imageMimeType } from "../../src/images.js";
 import { textResult } from "../../src/tool-result.js";
@@ -326,6 +326,15 @@ export function createFileViews(): FileViews {
       return seen.has(key) && seen.get(key) !== stamp(path);
     },
   };
+}
+
+/**
+ * path 是否在 root 之内(root 自身也算);只比较路径,不跟随链接。
+ * 名为 ..foo 的子目录算在内;Windows 上另一盘符的路径 relative 返回绝对路径,算在外。
+ */
+export function inside(root: string, path: string): boolean {
+  const rel = relative(root, path);
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 /** 真实路径:取最近一个存在的上级目录的真实路径,再接上不存在的剩余部分。文件历史、审查与写入检查共用。 */

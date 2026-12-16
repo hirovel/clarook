@@ -66,8 +66,6 @@ Type a task and press Enter to send it. Esc interrupts the turn; `/quit` exits.
 
 Tool calls such as file edits and shell commands run without asking, with your account's permissions; limit what Clarook can reach by where you run it (see [Safety](manual/tools.md#safety)).
 
-Ctrl+R shows what each request sent and received. Ctrl+E shows the current context for the next request and lets you edit or exclude parts of it.
-
 Inside Clarook, use `/help` for commands and keyboard shortcuts, and `/settings` for configuration.
 
 Menus use arrow keys to select, Enter to confirm and Esc to go back. Settings show their actions below the list; use ←→ to select one.
@@ -84,19 +82,15 @@ To update to the latest release, close Clarook and run:
 clarook update
 ```
 
-It asks npm for the latest stable release and, when that is newer, runs `npm install -g clarook@VERSION` with that exact version. `--force` reinstalls the current version. `clarook update --packages` updates every declared package, `clarook update SOURCE` updates one, `clarook update --models` refreshes the model catalog from models.dev now, and `--all` does all three. If Clarook was installed by another package manager, set `selfUpdateCommand` in the config to an argv array, for example `["mise", "use", "-g", "npm:{packageName}@{version}"]`; `{packageName}`, `{version}` and `{installSpec}` are filled in. A source checkout is not updated this way; update it with git. If npm cannot be reached, nothing is changed.
+It asks npm for the latest stable release and, when that is newer, runs `npm install -g clarook@VERSION` with that exact version. `--force` reinstalls the current version. `clarook update --packages` updates every declared package, `clarook update SOURCE` updates one, `clarook update --models` refreshes the model catalog from models.dev now, and `--all` does all three. If Clarook was installed by another package manager, set `selfUpdateCommand` in the config to an argv array, for example `["mise", "use", "-g", "npm:{packageName}@{version}"]`; `{packageName}`, `{version}` and `{installSpec}` are filled in. A source checkout is not updated this way; update it with git. If npm cannot be reached, nothing is changed. After a successful update, `clarook update` prints the changelog sections for the versions it moved across.
 
-After a successful update, `clarook update` prints the changelog sections for the versions it moved across.
-
-Clarook makes two connections on its own: the release check at startup and a daily background refresh of the model catalog. Set `offline` (or pass `--offline`) to stop both; the cached or built-in catalog is used instead. Model requests, tools and commands you run yourself still use the network.
+Clarook makes two connections on its own: the release check at startup and a daily background refresh of the model catalog. The release check shows a manual update command; turn it off in saved defaults with `/settings checkUpdates`, or start with `--no-check-updates`. Set `offline` (or pass `--offline`) to stop both connections; the cached or built-in catalog is used instead. Model requests, tools and commands you run yourself still use the network. `/help update` shows update instructions.
 
 To run without a global installation, use `npx clarook@latest`.
 
 A prebuilt package is also available in [GitHub Releases](https://github.com/hirovel/clarook/releases): `npm install -g https://github.com/hirovel/clarook/releases/latest/download/clarook.tgz`.
 
 An install from the npm registry gets pinned dependencies: the package carries an `npm-shrinkwrap.json`, so every dependency, direct or transitive, is installed at the exact version and checksum Clarook was tested with. `clarook update` installs the same way. npm applies that file only to registry installs; installing the release tarball by URL or from a file pins the direct dependencies only.
-
-Clarook checks for updates after startup and shows a manual update command. Disable the check in saved defaults with `/settings checkUpdates`, or start with `--no-check-updates`. `/help update` shows update instructions.
 
 ## Documentation
 

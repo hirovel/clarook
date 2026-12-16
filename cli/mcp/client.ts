@@ -160,14 +160,6 @@ export class McpClient {
     return "url" in this.transport;
   }
 
-  get protocolVersion(): string {
-    return this.version;
-  }
-
-  get currentEra(): "modern" | "legacy" {
-    return this.era;
-  }
-
   /** 连接并判定时代。startupTimeoutMs 内没有任何应答按旧版处理,再失败才算失败。 */
   async connect(startupTimeoutMs = 10000): Promise<McpConnectInfo> {
     if (!this.isHttp) this.spawnChild();

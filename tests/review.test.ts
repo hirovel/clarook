@@ -25,6 +25,7 @@ import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { TaskSessions } from "../src/subagent.js";
+import { tick, until } from "./helpers/async.js";
 import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
@@ -357,11 +358,6 @@ describe("完成时审查", () => {
 
 // ---------- /review ----------
 
-const tick = () => new Promise((r) => setTimeout(r, 5));
-const until = async (check: () => boolean) => {
-  for (let i = 0; i < 400 && !check(); i++) await tick();
-  expect(check()).toBe(true);
-};
 type Raw = {
   file?: unknown;
   line?: unknown;
@@ -551,7 +547,7 @@ describe("/review", () => {
     await s.close();
   });
 
-  it("不启动 git 的拒绝:未受信、只信子目录、.git 是文件、名字像选项、正在跑一轮;改动为空时什么都不发", async () => {
+  it("不启动 git 的拒绝:未受信、名字像选项、正在跑一轮;改动为空时什么都不发", async () => {
     const r = repo("review-refuse-", { "a.txt": "one\n" });
     const refused = async (
       message: string,
@@ -566,18 +562,7 @@ describe("/review", () => {
       await s.close();
     };
     await refused(`Git runs only in trusted projects. ${r.root} is not trusted.`, {});
-    const sub = join(r.root, "sub");
-    mkdirSync(sub);
-    await refused("Trusting a subfolder does not cover the repository's own configuration.", {
-      cwd: sub,
-      trust: projectTrustKey(sub),
-    });
-    const worktree = testDirectory("review-worktree-");
-    writeFileSync(join(worktree, ".git"), `gitdir: ${join(r.root, ".git")}\n`);
-    await refused("which is not inside a repository's .git/worktrees", {
-      cwd: worktree,
-      trust: projectTrustKey(worktree),
-    });
+    // 只信子目录、.git 是文件等其余拒绝走同一道 git 门,由 git-run 的 /diff 用例覆盖。
     const trust = projectTrustKey(r.root);
     await refused("-x is not a branch, tag or commit name.", { trust, arg: " base -x" });
     await refused("Usage: /review [base REF]", { trust, arg: " base" });

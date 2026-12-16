@@ -663,7 +663,7 @@ describe("EventLog", () => {
     }
   });
 
-  it("订阅读取独立快照:外部修改不能改变事实或恢复后的投影", () => {
+  it("订阅读取独立快照:外部修改不能改变事实或恢复后的投影;保存观察者追加的事实恢复后顺序一致", () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-snapshot-"));
     const file = join(dir, "s.jsonl");
     const event: AgentEvent = {

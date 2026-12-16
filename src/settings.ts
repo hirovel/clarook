@@ -607,8 +607,8 @@ export const SETTINGS: readonly SettingDef[] = [
     type: "enum",
     values: [
       { label: "threshold", note: "automatically past the threshold" },
-      { label: "manual", note: "only on /compact" },
-      { label: "remind", note: "the status line says when you are past it" },
+      { label: "manual", note: "only on /compact; overflow still compacts once" },
+      { label: "remind", note: "never automatically; the status line says when you are past it" },
     ],
     note: "when compaction runs",
     builtin: "threshold",
@@ -1206,10 +1206,6 @@ export const SETTINGS: readonly SettingDef[] = [
 /** 两类目标仍来自同一张登记表;defaults 与会话方案只读 preset 目标。 */
 export const PRESET_SETTINGS = SETTINGS.filter((def) => def.target === "preset");
 export const MCP_SERVER_SETTINGS = SETTINGS.filter((def) => def.target === "mcp-server");
-/** 供配置示例与编辑器呈现原字段;不自动增加服务器或 defaults 值。 */
-export const MCP_SERVER_TEMPLATE = Object.fromEntries(
-  MCP_SERVER_SETTINGS.map((def) => [def.field, structuredClone(def.builtin)]),
-) as McpSettingValues;
 
 export function settingDef(key: string): SettingDef | undefined {
   return SETTINGS.find((s) => s.key === key);

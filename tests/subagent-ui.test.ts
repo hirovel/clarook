@@ -1,29 +1,20 @@
 // 子 agent 视图。
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
-import { childEventLines, createTuiApp } from "../cli/tui-app.js";
+import { createTuiApp } from "../cli/tui-app.js";
+import { childEventLines } from "../cli/tui-render.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { type ChildInfo, childIdentity, TaskSessions } from "../src/subagent.js";
 import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
-import { testModel } from "./helpers/model.js";
+import { scripted as script, testModel } from "./helpers/model.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 /** 父与子共用一个脚本 provider:父先派任务,子跑两步,父收尾。 */
-function scripted(turns: AssistantTurn[]): Provider {
-  let i = 0;
-  return {
-    model: "fake",
-    wire: ({ messages }, tools) => ({ model: "fake", messages, tools }),
-    async complete() {
-      const t = turns[i++];
-      if (!t) throw new Error("脚本越界");
-      return t;
-    },
-  };
-}
+const scripted = (turns: AssistantTurn[]) =>
+  script(turns, { extra: { wire: ({ messages }, tools) => ({ model: "fake", messages, tools }) } });
 
 const echo = defineTool({
   name: "echo",

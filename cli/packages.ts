@@ -29,6 +29,7 @@ import {
   untrustedProjectNotice,
 } from "./project-trust.js";
 import type { ResourceDiagnostic } from "./resource-discovery.js";
+import { inside } from "./tools/fs.js";
 
 export type PackageSource =
   | { kind: "npm"; identity: string; spec: string; pinned: boolean }
@@ -258,7 +259,7 @@ export function changelogSince(root: string, before: string | undefined): string
     ?.changelogPath;
   if (declared === "") return "";
   const file = resolve(root, typeof declared === "string" ? declared : "CHANGELOG.md");
-  if (relative(root, file).startsWith("..") || !existsSync(file)) return "";
+  if (!inside(root, file) || !existsSync(file)) return "";
   const kept: string[] = [];
   let keep = false;
   for (const line of readFileSync(file, "utf8").split("\n")) {
@@ -274,9 +275,9 @@ export function changelogSince(root: string, before: string | undefined): string
 const hasDependencies = (root: string): boolean =>
   Object.keys((manifestOf(root).dependencies as object | undefined) ?? {}).length > 0;
 
-export function removePackage(source: PackageSource, home = clarookHome()): void {
+export function removePackage(source: PackageSource): void {
   if (source.kind === "local") return;
-  rmSync(join(packagesDir(home), source.kind, hash(source.identity)), {
+  rmSync(join(packagesDir(clarookHome()), source.kind, hash(source.identity)), {
     recursive: true,
     force: true,
   });

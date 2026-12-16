@@ -1,4 +1,4 @@
-// 真实供应商测试计划(docs 6.9 之后的 6.10 节)的离线彩排:把不带 key 也能跑的几轮对着本机假模型
+// 真实供应商测试计划的离线彩排:把不带 key 也能跑的几轮对着本机假模型
 // 真跑一遍 —— 真实 HTTP、真实 SSE、真实工具、真实落盘、真实渲染 —— 每轮跑完立刻用 checkup 的判据验一遍,
 // 再把画面渲染成 HTML 逐张核对。
 //
@@ -14,7 +14,7 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readRequestRecording } from "../cli/session-records.js";
-import { analyze, reportLines } from "../cli/checkup.js";
+import { analyze, recordingCoverage, reportLines } from "../cli/checkup.js";
 import { buildTools, RESERVE } from "../cli/bootstrap.js";
 import { llmSummarize } from "../src/compaction.js";
 import { MODEL_SUMMARY_REFERENCE } from "../src/compaction-presets.js";
@@ -47,7 +47,6 @@ function boot(name: string, window: number) {
   const sessionFile = join(outDir, `${name}.jsonl`);
   rmSync(sessionFile, { force: true });
   rmSync(sessionFile.replace(/\.jsonl$/, ".records"), { recursive: true, force: true });
-  rmSync(sessionFile.replace(/\.jsonl$/, ".trace.jsonl"), { force: true });
   const provider = createProvider(resolved, resolveApiKey(resolved.providerName, resolved.provider));
   const log = new EventLog(sessionFile);
   const compaction = { strategy: llmSummarize(), window, reserveTokens: Math.min(RESERVE, window / 4) };
@@ -89,9 +88,7 @@ const verdicts: string[] = [];
 
 /** 跑完一轮:判据打印到终端,画面进 HTML。 */
 function judge(round: string, log: EventLog, file: string) {
-  const requests = log.events.flatMap((e, i) => e.type === "request" ? [i] : []);
-  const saved = requests.map((i) => readRequestRecording(file, log.events, i));
-  const c = analyze(log.events, { lines: saved.reduce((n, r) => n + (r?.attempts?.reduce((count, a) => count + a.response.split(/\r?\n/).length, 0) ?? 0), 0), requests: requests.filter((_, i) => saved[i]?.attempts?.length && !saved[i]?.error), bodies: new Map(requests.flatMap((index, i) => { const body = saved[i]?.bodies?.[0]; return body === undefined ? [] : [[index, body] as const]; })) });
+  const c = analyze(log.events, recordingCoverage(file, log.events));
   const report = reportLines(file, log.events.length, c, usageTotals(log.events));
   verdicts.push(`\n${"=".repeat(96)}\n${round}\n${report.join("\n")}`);
   return c.checks.filter((k) => k.status === "fail");

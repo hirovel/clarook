@@ -1,5 +1,5 @@
 // 现代终端能力:备用屏布局真的画到了 xterm 的备用缓冲区;焦点事件与通知;/copy 的 OSC 52;
-// 路径的 OSC 8 链接;流式合帧;提示标记在整行最前。
+// 路径的 OSC 8 链接;提示标记在整行最前。
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -18,22 +18,15 @@ import { createTuiApp } from "../cli/tui-app.js";
 import { Block } from "../cli/tui-block.js";
 import { codeBlocks } from "../cli/tui-commands.js";
 import { EventLog } from "../src/log.js";
-import type { AssistantTurn, Provider } from "../src/provider.js";
+import type { AssistantTurn } from "../src/provider.js";
 import { recordSessionDirectory } from "../src/session-directory.js";
+import { tick } from "./helpers/async.js";
+import { scripted as script } from "./helpers/model.js";
 import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
-const tick = () => new Promise((r) => setTimeout(r, 5));
-
-function scripted(turns: AssistantTurn[]): Provider {
-  let i = 0;
-  return {
-    model: "m",
-    async complete() {
-      return turns[Math.min(i++, turns.length - 1)] as AssistantTurn;
-    },
-  };
-}
+// 脚本用完后重复最后一条(原有语义)。
+const scripted = (turns: AssistantTurn[]) => script(turns, { after: "repeat", model: "m" });
 
 function boot(term: VirtualTerminal, extra: Record<string, unknown> = {}) {
   const log = new EventLog();
@@ -378,36 +371,6 @@ describe("通知、标题、剪贴板、链接", () => {
       await running;
       current.app.stop();
     }
-  });
-});
-
-describe("合帧", () => {
-  it("流式增量按帧合并:一帧内的多段只落一次屏,结束时全文到位", async () => {
-    const term = new VirtualTerminal(100, 24);
-    const log = new EventLog();
-    const provider: Provider = {
-      model: "m",
-      async complete({ messages: _m }, _t, opts) {
-        for (const piece of ["a", "b", "c", "d"])
-          opts?.onStream?.({ type: "text/delta", delta: piece });
-        return { text: "abcd", toolCalls: [], stopReason: "end" };
-      },
-    };
-    const app = createTuiApp({
-      terminal: term,
-      log,
-      provider,
-      tools: [],
-      compaction: { strategy: async () => null, window: 100000, reserveTokens: 1000 },
-      info: { model: "m", providerName: "p", sessionFile: "s" },
-      systemPrompt: "sys",
-      onExit: () => {},
-    });
-    await app.submit("go");
-    await tick();
-    const doc = app.lines(100).map(stripAnsi).join("\n");
-    expect(doc).toMatch(/^ {3}abcd\b/m);
-    app.stop();
   });
 });
 

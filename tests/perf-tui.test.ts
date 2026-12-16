@@ -1,10 +1,8 @@
 // 界面运行与长会话回放的性能:防止每段增量或每次恢复重复处理累计全文。
 // ① 原样投影按事件对象缓存 → 两次投影里同一事件给同一个消息对象;upTo 参数不复制前缀。
-// ② 会话累计用量增量累加,与一次性扫描结果一致。
-// ③ 界面回放 2000+ 事件的会话在秒级以内(原先 2 秒起,9000 事件 48 秒)。
+// ② 界面回放 2000+ 事件的会话在秒级以内(原先 2 秒起,9000 事件 48 秒)。
 import { describe, expect, it } from "vitest";
 import { createTuiApp } from "../cli/tui-app.js";
-import { UsageAccumulator, usageTotals } from "../src/cost.js";
 import { EventLog } from "../src/log.js";
 import { composeContext } from "../src/messages.js";
 import type { Provider } from "../src/provider.js";
@@ -77,29 +75,6 @@ describe("投影缓存", () => {
   });
 });
 
-describe("用量累计", () => {
-  it("增量累加与一次性扫描逐字段相同,含价格与模型切换", () => {
-    const log = bigSession(20);
-    log.append({ type: "session/model", at: "", model: "m2" });
-    log.append({
-      type: "compaction",
-      at: "",
-      summary: "s",
-      coversFrom: 1,
-      coversUpTo: 10,
-      usage: { inputTokens: 500, outputTokens: 50 },
-    });
-    const priceFor = (model: string) =>
-      model === "m2" ? { input: 2, output: 4 } : { input: 1, output: 2, cacheRead: 0.1 };
-    const acc = new UsageAccumulator(priceFor);
-    for (const e of log.events) acc.add(e);
-    expect(acc.totals()).toEqual(usageTotals(log.events, priceFor));
-    expect(acc.totals().requests).toBe(20);
-    expect(acc.totals()).toMatchObject({ inputTokens: 114500, outputTokens: 450 });
-    expect(new UsageAccumulator().totals().cost).toBeUndefined();
-  });
-});
-
 describe("界面运行与回放", () => {
   it("5000 段思考增量的接收回调在 100ms 内,最终原文与展开内容完整", async () => {
     const reasoning = `${"Reasoning 中文 0123456789.\n".repeat(5000)}FINAL_THINKING`;
@@ -166,8 +141,7 @@ describe("界面运行与回放", () => {
     expect(took).toBeLessThan(1500 * slack);
     const lines = (app as ReturnType<typeof createTuiApp>).lines(120).join("\n");
     expect(lines).toContain("resumed: 2102 events");
-    // 最新三步显示请求边界,其余 697 步各折成一行账目。
-    expect(stripAnsi(lines).match(/── Request #/g)?.length).toBe(3);
+    // 折叠规则由 tui-steps 覆盖;这里只确认计时的回放画出了全部旧步,不是靠少画变快。
     expect(stripAnsi(lines).match(/≡ Request #/g)?.length).toBe(697);
     (app as ReturnType<typeof createTuiApp>).stop();
   });

@@ -8,7 +8,6 @@ import { resolve } from "node:path";
 import { Marked } from "marked";
 import type { DeliverAs } from "../src/agent.js";
 import { formatCacheWarmingStatus } from "../src/cache-warming.js";
-import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction-presets.js";
 import type { ModelConfig, ProviderConfig } from "../src/config.js";
 import { loadConfig } from "../src/config.js";
 import { contextBreakdown, estimateTokens, toolDefinitionTokens } from "../src/context.js";
@@ -687,153 +686,143 @@ function showRaw(ctx: TuiContext, n: number): void {
   ctx.tui.requestRender();
 }
 
-const INSPECT_SECTIONS = [
-  "requests",
-  "events",
-  "context",
-  "usage",
-  "compactions",
-  "prompt",
-  "tools",
-  "slots",
-  "skills",
-  "mcp",
-  "fields",
-  "edits",
-  "sessions",
-  "raw",
-] as const;
-type InspectSection = (typeof INSPECT_SECTIONS)[number];
-
-function isInspectSection(s: string): s is InspectSection {
-  return (INSPECT_SECTIONS as readonly string[]).includes(s);
-}
-
-async function inspectSection(ctx: TuiContext, section: InspectSection, arg = ""): Promise<void> {
-  const { note, log } = ctx;
-  switch (section) {
-    case "requests":
-      openView(ctx, "requests");
-      break;
-    case "events":
-    case "compactions":
-    case "context":
-      openView(ctx, section);
-      break;
-    case "usage":
-      note(renderContext(ctx));
-      break;
-    case "prompt":
-      note(renderPrompt(ctx));
-      break;
-    case "tools":
-      note(toolsList(ctx));
-      break;
-    case "slots":
-      note(slotsList(ctx));
-      break;
-    case "skills":
-      note(skillsList(ctx));
-      break;
-    case "mcp":
-      note(mcpList(ctx));
-      break;
-    case "fields":
-      note(renderFields(ctx));
-      break;
-    case "edits":
-      note(editsList(ctx));
-      break;
-    case "sessions":
-      note(sessionsList(ctx));
-      break;
-    case "raw": {
-      const n = Number(arg);
-      if (Number.isInteger(n) && n >= 1) {
-        showRaw(ctx, n);
-        break;
-      }
-      if (ctx.req.count === 0) {
-        note(c.subtle("no requests yet"));
-        break;
-      }
-      // 选一次请求:编号、模型、停止原因。
-      const rows: PickRow[] = [];
-      let k = 0;
-      for (let i = 0; i < log.events.length; i++) {
-        const e = log.events[i];
-        if (e?.type !== "request") continue;
-        k += 1;
-        const reply = log.events
-          .slice(i + 1)
-          .find(
-            (x) =>
-              x.type === "assistant/message" ||
-              (x.type === "request/error" && (x.request ?? i) === i),
-          );
-        const what =
-          reply?.type === "assistant/message"
-            ? `${reply.stopReason} · ${firstLine(reply.text || reply.toolCalls.map((t) => `» ${t.name}`).join(" "), 40)}`
-            : reply?.type === "request/error"
-              ? `✗ ${reply.kind ?? "error"}`
-              : "…";
-        rows.push({ label: `#${k}`, note: `${e.reason} · ${e.model} · ${what}` });
-      }
-      const picked = await choose(
-        ctx,
-        title("Raw stream", "pick a request; session recording is always enabled"),
-        rows.reverse(),
-      );
-      if (picked) showRaw(ctx, Number(picked.row.label.slice(1)));
-      break;
-    }
+/** 选一次请求看原始流:编号、模型、停止原因。 */
+async function pickRaw(ctx: TuiContext, arg: string): Promise<void> {
+  const { log } = ctx;
+  const n = Number(arg);
+  if (Number.isInteger(n) && n >= 1) {
+    showRaw(ctx, n);
+    return;
   }
+  if (ctx.req.count === 0) {
+    ctx.note(c.subtle("no requests yet"));
+    return;
+  }
+  const rows: PickRow[] = [];
+  let k = 0;
+  for (let i = 0; i < log.events.length; i++) {
+    const e = log.events[i];
+    if (e?.type !== "request") continue;
+    k += 1;
+    const reply = log.events
+      .slice(i + 1)
+      .find(
+        (x) =>
+          x.type === "assistant/message" || (x.type === "request/error" && (x.request ?? i) === i),
+      );
+    const what =
+      reply?.type === "assistant/message"
+        ? `${reply.stopReason} · ${firstLine(reply.text || reply.toolCalls.map((t) => `» ${t.name}`).join(" "), 40)}`
+        : reply?.type === "request/error"
+          ? `✗ ${reply.kind ?? "error"}`
+          : "…";
+    rows.push({ label: `#${k}`, note: `${e.reason} · ${e.model} · ${what}` });
+  }
+  const picked = await choose(
+    ctx,
+    title("Raw stream", "pick a request; session recording is always enabled"),
+    rows.reverse(),
+  );
+  if (picked) showRaw(ctx, Number(picked.row.label.slice(1)));
 }
 
-/** /inspect:选一个分区。行注写它是什么、现在有多少。 */
+const eventCount = (ctx: TuiContext, type: string) =>
+  ctx.log.events.filter((e) => e.type === type).length;
+
+/** /inspect 的分区:选单行注写它是什么、现在有多少;顺序就是选单顺序。 */
+const INSPECT_SECTIONS: {
+  name: string;
+  note: (ctx: TuiContext) => string;
+  run: (ctx: TuiContext, arg: string) => void | Promise<void>;
+}[] = [
+  {
+    name: "requests",
+    note: (ctx) =>
+      `every request as sent and received · ${ctx.req.count} · ${keyLabel("app.inspector")}`,
+    run: (ctx) => openView(ctx, "requests"),
+  },
+  {
+    name: "context",
+    note: () => `every message the model sees next, with actions · ${keyLabel("app.context")}`,
+    run: (ctx) => openView(ctx, "context"),
+  },
+  {
+    name: "usage",
+    note: () => "tokens per part, the session total, the window, definitions never called",
+    run: (ctx) => ctx.note(renderContext(ctx)),
+  },
+  {
+    name: "events",
+    note: (ctx) => `the whole event array, one JSON per event · ${ctx.log.events.length}`,
+    run: (ctx) => openView(ctx, "events"),
+  },
+  {
+    name: "compactions",
+    note: (ctx) => `which span became which summary · ${eventCount(ctx, "compaction")}`,
+    run: (ctx) => openView(ctx, "compactions"),
+  },
+  {
+    name: "edits",
+    note: (ctx) =>
+      `edits and drops in this session · ${eventCount(ctx, "context/edit") + eventCount(ctx, "context/drop")}`,
+    run: (ctx) => ctx.note(editsList(ctx)),
+  },
+  {
+    name: "prompt",
+    note: () => "system prompt sections and where they come from",
+    run: (ctx) => ctx.note(renderPrompt(ctx)),
+  },
+  {
+    name: "tools",
+    note: (ctx) =>
+      `tool definitions and their token cost · ${ctx.tools.length - ctx.slots.disabledTools.size} on`,
+    run: (ctx) => ctx.note(toolsList(ctx)),
+  },
+  {
+    name: "slots",
+    note: () => "quick switches, the part in use for each slot, and hook sources",
+    run: (ctx) => ctx.note(slotsList(ctx)),
+  },
+  {
+    name: "skills",
+    note: (ctx) => `skills found · ${ctx.skills.length}`,
+    run: (ctx) => ctx.note(skillsList(ctx)),
+  },
+  {
+    name: "mcp",
+    note: (ctx) => `MCP servers · ${ctx.deps.mcp?.statuses().length ?? 0}`,
+    run: (ctx) => ctx.note(mcpList(ctx)),
+  },
+  {
+    name: "fields",
+    note: () => "what this protocol sends, reads and knowingly ignores",
+    run: (ctx) => ctx.note(renderFields(ctx)),
+  },
+  {
+    name: "sessions",
+    note: () => "recent session files",
+    run: (ctx) => ctx.note(sessionsList(ctx)),
+  },
+  { name: "raw", note: () => "the raw stream of one request, as received", run: pickRaw },
+];
+
+/** /inspect:选一个分区。 */
 async function inspectCommand(ctx: TuiContext, arg: string): Promise<void> {
   const [section = "", rest = ""] = arg.split(/\s+/, 2);
   if (section) {
-    if (isInspectSection(section)) await inspectSection(ctx, section, rest);
+    const named = INSPECT_SECTIONS.find((s) => s.name === section);
+    if (named) await named.run(ctx, rest);
     else
       ctx.note(
-        c.danger(`unknown section ${section}`) + c.subtle(`  ${INSPECT_SECTIONS.join(" ")}`),
+        c.danger(`unknown section ${section}`) +
+          c.subtle(`  ${INSPECT_SECTIONS.map((s) => s.name).join(" ")}`),
       );
     return;
   }
-  const { log } = ctx;
-  const count = (t: string) => log.events.filter((e) => e.type === t).length;
-  const edits = count("context/edit") + count("context/drop");
-  const rows: PickRow[] = [
-    {
-      label: "requests",
-      note: `every request as sent and received · ${ctx.req.count} · ${keyLabel("app.inspector")}`,
-    },
-    {
-      label: "context",
-      note: `every message the model sees next, with actions · ${keyLabel("app.context")}`,
-    },
-    {
-      label: "usage",
-      note: "tokens per part, the session total, the window, definitions never called",
-    },
-    { label: "events", note: `the whole event array, one JSON per event · ${log.events.length}` },
-    { label: "compactions", note: `which span became which summary · ${count("compaction")}` },
-    { label: "edits", note: `edits and drops in this session · ${edits}` },
-    { label: "prompt", note: "system prompt sections and where they come from" },
-    {
-      label: "tools",
-      note: `tool definitions and their token cost · ${ctx.tools.length - ctx.slots.disabledTools.size} on`,
-    },
-    { label: "slots", note: "quick switches, the part in use for each slot, and hook sources" },
-    { label: "skills", note: `skills found · ${ctx.skills.length}` },
-    { label: "mcp", note: `MCP servers · ${ctx.deps.mcp?.statuses().length ?? 0}` },
-    { label: "fields", note: "what this protocol sends, reads and knowingly ignores" },
-    { label: "sessions", note: "recent session files" },
-    { label: "raw", note: "the raw stream of one request, as received" },
-  ];
+  const rows: PickRow[] = INSPECT_SECTIONS.map((s) => ({ label: s.name, note: s.note(ctx) }));
   const picked = await choose(ctx, title("Inspect", "what do you want to see"), rows);
-  if (picked && isInspectSection(picked.row.label)) await inspectSection(ctx, picked.row.label);
+  const named = INSPECT_SECTIONS.find((s) => s.name === picked?.row.label);
+  if (named) await named.run(ctx, "");
 }
 
 // ---------- 槽(/set) ----------
@@ -853,74 +842,72 @@ function isSlotName(s: string): s is SlotName {
   return (SLOTS as readonly string[]).includes(s);
 }
 
-/** 一个槽的可选值与说明。 */
+/** 槽对应的登记键:值、说明与缺省从登记表取。 */
+const SLOT_SETTING = {
+  compaction: "compaction",
+  trigger: "compactionTrigger",
+  preservation: "preservation",
+  execution: "execution",
+  steering: "steering",
+  effort: "effort",
+  toolprompts: "toolPrompts",
+} as const satisfies Record<SlotName, string>;
+/** 登记表的说明写的是启动值;这两个槽在 /set 里是当场切换,说明留在本地。 */
+const SLOT_NOTES: Partial<Record<SlotName, string>> = {
+  compaction: "how the older context is shrunk",
+  effort: "reasoning effort sent with each request",
+};
+const slotNote = (slot: SlotName): string =>
+  SLOT_NOTES[slot] ?? settingDef(SLOT_SETTING[slot])?.note ?? "";
+const slotBuiltin = (slot: SlotName): string => String(settingDef(SLOT_SETTING[slot])?.builtin);
+
+/** 一个槽的可选值与说明。effort 随模型声明;preservation 的登记值没有逐项说明,留在本地。 */
 function slotValues(ctx: TuiContext, slot: SlotName): { label: string; note?: string }[] {
-  switch (slot) {
-    case "compaction":
-      return settingDef("compaction")?.values?.map((choice) => ({ ...choice })) ?? [];
-    case "trigger":
-      return [
-        { label: "threshold", note: "compact automatically past the threshold" },
-        { label: "manual", note: "only on /compact; overflow still compacts once" },
-        { label: "remind", note: "never automatically; the status line says when you are past it" },
-      ];
-    case "preservation":
-      return [
-        { label: "tokens 20000", note: "keep the most recent 20k tokens verbatim" },
-        { label: "tokens 50000", note: "keep the most recent 50k tokens verbatim" },
-        { label: "ratio 0.3", note: "keep the most recent 30% of the window" },
-        { label: "ratio 0.5", note: "keep the most recent 50% of the window" },
-      ];
-    case "execution":
-      return [
-        { label: "sequential", note: "one tool call at a time" },
-        { label: "parallel", note: "adjacent read-only calls run together" },
-      ];
-    case "steering":
-      return [
-        { label: "step", note: "a queued message is injected at the next step" },
-        { label: "turn", note: "only once the model stops calling tools" },
-      ];
-    case "effort": {
-      const levels = ctx.model.effortLevels;
-      return [
-        { label: "auto", note: "omit the parameter; the provider decides" },
-        ...EFFORT_LEVELS.map((l) => ({
-          label: l,
-          ...(levels &&
-            !levels.includes(l) && { note: "not declared by this model; clamped down" }),
-        })),
-      ];
-    }
-    case "toolprompts":
-      return [
-        { label: "brief", note: "core only: what the tool does and its limits" },
-        { label: "explain", note: "core plus guidance on when to use which" },
-        { label: "rules", note: "explain plus ALWAYS / NEVER rules" },
-        { label: "save", note: "write the level and your edits to the config" },
-        { label: "edit", note: "edit one tool's description here" },
-        { label: "reset", note: "drop your edit of one tool's description" },
-      ];
+  if (slot === "effort") {
+    const levels = ctx.model.effortLevels;
+    return [
+      { label: "auto", note: "omit the parameter; the provider decides" },
+      ...EFFORT_LEVELS.map((l) => ({
+        label: l,
+        ...(levels && !levels.includes(l) && { note: "not declared by this model; clamped down" }),
+      })),
+    ];
   }
+  if (slot === "preservation")
+    return [
+      { label: "tokens 20000", note: "keep the most recent 20k tokens verbatim" },
+      { label: "tokens 50000", note: "keep the most recent 50k tokens verbatim" },
+      { label: "ratio 0.3", note: "keep the most recent 30% of the window" },
+      { label: "ratio 0.5", note: "keep the most recent 50% of the window" },
+    ];
+  const values = settingDef(SLOT_SETTING[slot])?.values?.map((choice) => ({ ...choice })) ?? [];
+  if (slot !== "toolprompts") return values;
+  return [
+    ...values,
+    { label: "save", note: "write the level and your edits to the config" },
+    { label: "edit", note: "edit one tool's description here" },
+    { label: "reset", note: "drop your edit of one tool's description" },
+  ];
 }
 
 function slotCurrent(ctx: TuiContext, slot: SlotName): string {
   const st = ctx.slots.state;
   switch (slot) {
     case "compaction":
-      return st.compaction ?? DEFAULT_COMPACTION_SETTINGS.compaction;
+      return st.compaction ?? slotBuiltin(slot);
     case "trigger":
-      return ctx.compaction.trigger ?? "threshold";
+      return ctx.compaction.trigger ?? slotBuiltin(slot);
     case "preservation":
+      // 未设时按 auto 显示,不是登记表的启动缺省。
       return st.preservation || "auto";
     case "execution":
-      return st.execution ?? "sequential";
+      return st.execution ?? slotBuiltin(slot);
     case "steering":
-      return st.steering ?? "step";
+      return st.steering ?? slotBuiltin(slot);
     case "effort":
       return ctx.agent.effort ?? "auto";
     case "toolprompts":
-      return ctx.slots.toolPrompts.style ?? "explain";
+      return ctx.slots.toolPrompts.style ?? slotBuiltin(slot);
   }
 }
 
@@ -943,13 +930,7 @@ async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
   const [slot, value] = commandParts(arg);
   if (slot) {
     if (!isSlotName(slot)) {
-      ctx.note(
-        c.danger(
-          slot === "approve"
-            ? "Clarook no longer approves tool calls; see 'Safety' in manual/tools.md."
-            : `unknown setting ${slot}`,
-        ) + c.subtle(`  ${SLOTS.join(" ")}`),
-      );
+      ctx.note(c.danger(`unknown setting ${slot}`) + c.subtle(`  ${SLOTS.join(" ")}`));
       return;
     }
     if (value) {
@@ -961,7 +942,7 @@ async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
   if (!chosen) {
     const rows: PickRow[] = SLOTS.map((s) => ({
       label: s,
-      note: `${slotCurrent(ctx, s)} · ${SLOT_NOTES[s]}`,
+      note: `${slotCurrent(ctx, s)} · ${slotNote(s)}`,
     }));
     const picked = await choose(
       ctx,
@@ -974,7 +955,7 @@ async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
   const values = slotValues(ctx, chosen);
   const picked = await choose(
     ctx,
-    title(chosen, `now ${slotCurrent(ctx, chosen)} · ${SLOT_NOTES[chosen]}`),
+    title(chosen, `now ${slotCurrent(ctx, chosen)} · ${slotNote(chosen)}`),
     valueRows(values, slotCurrent(ctx, chosen)),
     chosen === "toolprompts"
       ? `Put task-specific preferences in messages. Definition changes may reduce prompt cache reuse.\n${menuHint()}`
@@ -1002,16 +983,6 @@ async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
   }
   ctx.note(await applySlot(ctx, chosen, v));
 }
-
-const SLOT_NOTES: Record<SlotName, string> = {
-  compaction: "how the older context is shrunk",
-  trigger: "when compaction runs",
-  preservation: "how much recent context compaction keeps",
-  execution: "one tool call at a time or read-only ones together",
-  steering: "when a queued message reaches the model",
-  effort: "reasoning effort sent with each request",
-  toolprompts: "how much of each tool description the model sees",
-};
 
 /** 强度级别:缺省不传;设了就记进每条 request 事件,下一请求生效。 */
 async function setEffort(ctx: TuiContext, arg: string): Promise<string> {

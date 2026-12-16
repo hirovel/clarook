@@ -29,117 +29,30 @@ import { discoverSkills } from "../cli/prompt.js";
 import { SessionInputs } from "../cli/session-inputs.js";
 import { copySession } from "../cli/sessions.js";
 import { appendMemory } from "../cli/tools/memory.js";
-import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
+import { createTuiApp } from "../cli/tui-app.js";
 import type { SessionTarget } from "../cli/tui-context.js";
 import { llmSummarize } from "../src/compaction.js";
 import { DEFAULT_CONFIG_PATH } from "../src/config.js";
 import { EventLog } from "../src/log.js";
 import type { Message } from "../src/messages.js";
 import { deriveMessages } from "../src/messages.js";
-import type { AssistantTurn, Provider } from "../src/provider.js";
+import type { Provider } from "../src/provider.js";
 import { openaiCompat } from "../src/providers/openai-chat.js";
 import { Recording } from "../src/recording.js";
 import type { InputResult } from "../src/session-work.js";
 import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
+import { tick } from "./helpers/async.js";
 import { testImage } from "./helpers/image.js";
 import { expectedSessionIdentity } from "./helpers/session-copy.js";
+import { boot, bootB, doc, scriptedB, scriptedStream, text } from "./helpers/tui-app.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
-
-function scripted(turns: AssistantTurn[]): Provider {
-  let i = 0;
-  return {
-    model: "fake-model",
-    async complete({ messages: _m }, _t, opts) {
-      const t = turns[i++];
-      if (!t) throw new Error("脚本越界");
-      if (t.text) opts?.onStream?.({ type: "text/delta", delta: t.text }); // 模拟流式:整段作为一次增量
-      return t;
-    },
-  };
-}
-
-const echo = defineTool({
-  name: "echo",
-  description: "回显",
-  parameters: Type.Object({ text: Type.String() }),
-  async execute(args) {
-    return textResult(`echo:${args.text}`);
-  },
-});
-
-function boot(
-  provider: Provider,
-  settings?: ModelSettings,
-): { app: TuiApp; term: VirtualTerminal; log: EventLog } {
-  const term = new VirtualTerminal(100, 40);
-  const log = new EventLog();
-  const app = createTuiApp({
-    terminal: term,
-    log,
-    provider,
-    tools: [echo],
-    compaction: { strategy: async () => null, window: 100000, reserveTokens: 32000 },
-    info: { model: "fake-model", providerName: "fake", sessionFile: "sessions/t.jsonl" },
-    ...(settings && { settings }),
-    systemPrompt: "sys",
-    onExit: () => {},
-  });
-  return { app, term, log };
-}
-
-const text = (app: TuiApp) => app.lines(100).map(stripAnsi).join("\n");
-
-const plain = (s: string) => stripAnsi(s);
-const doc = (app: TuiApp) => app.lines(120).map(plain).join("\n");
-const tick = () => new Promise((r) => setTimeout(r, 5));
-
-function scriptedB(turns: AssistantTurn[], extra: Partial<Provider> = {}): Provider {
-  let i = 0;
-  return {
-    model: "m",
-    async complete({ messages: _m }, _t, opts) {
-      const t = turns[i++] ?? { text: "done", toolCalls: [], stopReason: "end" };
-      if (t.reasoning)
-        opts?.onStream?.({ type: "reasoning/delta", delta: t.reasoning.slice(0, 2) });
-      return t;
-    },
-    ...extra,
-  };
-}
-
-const echoB = defineTool({
-  name: "echo",
-  description: "Echo.",
-  parameters: Type.Object({ text: Type.String() }),
-  async execute(a) {
-    return textResult(a.text);
-  },
-});
 
 let tmp: string | undefined;
 afterEach(() => {
   if (tmp) rmSync(tmp, { recursive: true, force: true });
   tmp = undefined;
 });
-
-function bootB(provider: Provider, over: Partial<TuiAppDeps> = {}, log = new EventLog()) {
-  const term =
-    over.terminal instanceof VirtualTerminal ? over.terminal : new VirtualTerminal(120, 40);
-  const exits: number[] = [];
-  const app = createTuiApp({
-    terminal: term,
-    log,
-    provider,
-    tools: [echoB],
-    compaction: { strategy: async () => null, window: 100000, reserveTokens: 1000 },
-    info: { model: "m", providerName: "p", sessionFile: "s" },
-    systemPrompt: "s",
-    onExit: () => exits.push(1),
-    ...over,
-  });
-  return { app, term, log, exits };
-}
 
 describe("命令:帮助、设置、检视器入口、强度、模型", () => {
   it("Ctrl+G 外编后保留图片，失败保留草稿，终端恢复输入", async () => {
@@ -157,7 +70,7 @@ describe("命令:帮助、设置、检视器入口、强度、模型", () => {
       writeFileSync(file, "\uFEFFFirst\nSecond\n");
     `,
     );
-    const { app, term, log } = bootB(scripted([]), {
+    const { app, term, log } = bootB(scriptedStream([]), {
       cwd: tmp,
       readClipboard: async () => ({ image: testImage }),
       externalEditor: `"${process.execPath}" "${program}"`,
@@ -309,13 +222,15 @@ export default () => ({ commands: [{
       await app.command(invocation);
       expect(app.draft()).toBe("");
       app.setDraft("Next user draft");
-      expect(plain(app.dialogLines().join("\n"))).toContain("Choose a target");
+      expect(stripAnsi(app.dialogLines().join("\n"))).toContain("Choose a target");
       app.dialogInput("\x1b[B");
       app.dialogInput("\r");
-      await vi.waitFor(() => expect(plain(app.dialogLines().join("\n"))).toContain("Keep target?"));
+      await vi.waitFor(() =>
+        expect(stripAnsi(app.dialogLines().join("\n"))).toContain("Keep target?"),
+      );
       app.dialogInput("\r");
       await vi.waitFor(() =>
-        expect(plain(app.dialogLines().join("\n"))).toContain("Optional label"),
+        expect(stripAnsi(app.dialogLines().join("\n"))).toContain("Optional label"),
       );
       app.dialogInput("\r");
       await vi.waitFor(() => expect(results).toEqual([[args, "Second", false, ""]]));
@@ -421,7 +336,7 @@ export default () => ({ commands: [{
       await app.command("/delayed-dialog");
       const replacement = app.input("Current session input", "Still owned by the user", "");
       await vi.waitFor(() => expect(results).toHaveLength(4));
-      expect(plain(app.dialogLines().join("\n"))).toContain("Current session input");
+      expect(stripAnsi(app.dialogLines().join("\n"))).toContain("Current session input");
       app.dialogInput("retained input");
       app.dialogInput("\r");
       await expect(replacement).resolves.toBe("retained input");
@@ -433,7 +348,7 @@ export default () => ({ commands: [{
       const newOwner = app.input("New owner after selection", "Keep the newer input", "new value");
       await vi.waitFor(() => expect(results).toHaveLength(5));
       expect(results.at(-1)).toEqual([undefined, undefined, false]);
-      expect(plain(app.dialogLines().join("\n"))).toContain("New owner after selection");
+      expect(stripAnsi(app.dialogLines().join("\n"))).toContain("New owner after selection");
       app.dialogInput("\r");
       await expect(newOwner).resolves.toBe("new value");
       expect(app.draft()).toBe("Keep the draft");
@@ -775,7 +690,7 @@ export default () => ({ commands: [{
       setKey: (p, k) => calls.push(`key:${p}:${k}`),
       setDefault: (m) => calls.push(`default:${m}`),
     };
-    const { app, term, log } = boot(scripted([]), settings);
+    const { app, term, log } = boot(scriptedStream([]), settings);
 
     await app.command("/model");
     // 无参数:弹列表选择器,当前模型带 ›;Esc 关闭
@@ -855,7 +770,7 @@ export default () => ({ commands: [{
 
   it("Ctrl+R 打开请求检视器,检视器接管按键,Esc 关闭后回到编辑器", async () => {
     const { app, term, log } = boot(
-      scripted([
+      scriptedStream([
         {
           text: "ok",
           toolCalls: [],
@@ -1113,7 +1028,7 @@ export default () => ({ commands: [{
 });
 
 describe("按键", () => {
-  it("面板列快捷键,普通字符归草稿;检视器入口;Ctrl+T 切思考;Ctrl+C 确认退出并保留草稿", async () => {
+  it("面板列快捷键,普通字符归草稿;检视器入口;Ctrl+C 确认退出并保留草稿", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-paste-"));
     let clipboard: ClipboardInput = { image: testImage };
     const { app, term, exits, log } = bootB(scriptedB([]), {
@@ -1138,11 +1053,11 @@ describe("按键", () => {
     term.feed("\x10");
     term.feed("Keyboard shortcuts");
     term.feed("\r");
-    expect(plain(app.dialogLines().join("\n"))).toContain("Shortcuts");
+    expect(stripAnsi(app.dialogLines().join("\n"))).toContain("Shortcuts");
     app.tui.renderNow(true);
     expect((await term.screen()).join("\n")).toContain("Esc close");
     term.feed("\x1b[6~");
-    expect(plain(app.dialogLines().join("\n"))).toContain("/help");
+    expect(stripAnsi(app.dialogLines().join("\n"))).toContain("/help");
     // 帮助持有焦点,全局检视快捷键不能盖住它;查看帮助不改变会话记录。
     term.feed("\x12");
     term.feed("\x05");
@@ -1159,9 +1074,9 @@ describe("按键", () => {
     expect(app.draft()).toBe("draft?");
     expect(log.events).toHaveLength(before);
     term.feed("\x1bi");
-    expect(plain(app.dialogLines().join("\n"))).toContain("pixel.png");
+    expect(stripAnsi(app.dialogLines().join("\n"))).toContain("pixel.png");
     term.feed("\x1b[3~");
-    expect(plain(app.dialogLines().join("\n"))).toContain("No images attached");
+    expect(stripAnsi(app.dialogLines().join("\n"))).toContain("No images attached");
     term.feed("\x1b");
     expect(app.draft()).toBe("draft?");
     const imageDir = join(tmp, "images");
@@ -1174,26 +1089,18 @@ describe("按键", () => {
       expect(app.draft()).toBe("draft?");
       expect(log.events).toHaveLength(before);
       term.feed("\x1bi");
-      expect(plain(app.dialogLines().join("\n"))).toContain("pasted image.png");
+      expect(stripAnsi(app.dialogLines().join("\n"))).toContain("pasted image.png");
       term.feed("\x1b[3~");
       term.feed("\x1b");
     } finally {
       rmSync(imageDir, { recursive: true, force: true });
     }
     term.feed("\x15");
-    term.feed("\x12");
-    expect(app.inspector.isOpen()).toBe(true);
-    term.feed("\x12");
-    expect(app.inspector.isOpen()).toBe(false);
     term.feed("\x05");
     expect(app.inspector.isOpen()).toBe(true);
     // 检视器打开时,其余按键归它;? 不再打快捷键
     term.feed("?");
     app.inspector.close();
-    term.feed("\x14");
-    expect(doc(app)).toContain("thinking expanded");
-    term.feed("\x14");
-    expect(doc(app)).toContain("thinking collapsed");
     for (const open of [
       app.inspector.openEvents,
       app.inspector.openCompactions,
@@ -1209,7 +1116,7 @@ describe("按键", () => {
     term.feed("\x03");
     try {
       expect(exits).toEqual([]);
-      expect(plain(app.dialogLines().join("\n"))).toContain("Quit Clarook");
+      expect(stripAnsi(app.dialogLines().join("\n"))).toContain("Quit Clarook");
       term.feed("\x03");
       term.feed("\x16");
       expect(exits).toEqual([]);
@@ -1462,7 +1369,7 @@ describe("提交", () => {
 
       term.feed("\x10");
       term.feed("/first");
-      const palette = plain(app.dialogLines().join("\n"));
+      const palette = stripAnsi(app.dialogLines().join("\n"));
       expect(palette.match(/\/first\s+(?:tmpl|skill)\b/g)).toHaveLength(1);
       expect(palette).toContain("First argument");
       expect(palette).not.toContain("HIDDEN_FIRST_SKILL");
@@ -1472,7 +1379,7 @@ describe("提交", () => {
 
       term.feed("\x10");
       term.feed("/local-info");
-      expect(plain(app.dialogLines().join("\n"))).toContain("Local extension info");
+      expect(stripAnsi(app.dialogLines().join("\n"))).toContain("Local extension info");
       term.feed("\r");
       expect(extensionHandler).toHaveBeenCalledOnce();
       expect(app.draft()).toBe("/first ");
@@ -1648,10 +1555,10 @@ describe("提交", () => {
     );
     app.setDraft("keep the main draft");
     await app.command("/session inputs");
-    expect(plain(app.dialogLines().join("\n"))).toContain("[queued]");
+    expect(stripAnsi(app.dialogLines().join("\n"))).toContain("[queued]");
     term.feed("\r");
     term.feed("\r");
-    expect(plain(app.dialogLines().join("\n"))).toContain("Edit message");
+    expect(stripAnsi(app.dialogLines().join("\n"))).toContain("Edit message");
     term.feed("\x01");
     term.feed("\x0b");
     const unfinishedEdit = "keep my unfinished edit\n    with indentation";
@@ -1662,7 +1569,7 @@ describe("提交", () => {
     expect(calls).toBeGreaterThanOrEqual(2);
     expect(app.agent.queued).toBe(0);
     term.feed("\r"); // 原消息在编辑期间已投递;保存失败不能清空尚未应用的文字。
-    const dialog = plain(app.dialogLines().join("\n"));
+    const dialog = stripAnsi(app.dialogLines().join("\n"));
     expect(dialog).toContain("already been delivered");
     expect(dialog).toContain("keep my unfinished edit");
     expect(dialog).toContain("with indentation");
@@ -1974,7 +1881,7 @@ describe("命令的分支", () => {
     const dialogPath = join(directory, "clarook-session.html");
     const { columns, rows } = term;
     term.resize(dialogPath.length + 10, rows);
-    expect(plain(app.dialogLines().join("\n")).replace(/\s+/g, "")).toContain(
+    expect(stripAnsi(app.dialogLines().join("\n")).replace(/\s+/g, "")).toContain(
       dialogPath.replace(/\s+/g, ""),
     );
     term.resize(columns, rows);
@@ -2026,11 +1933,11 @@ describe("命令的分支", () => {
     const sessionWidth = term.columns;
     const sessionRows = term.rows;
     term.resize(tmp.length + 60, sessionRows);
-    expect(app.dialogLines().map(plain).join("\n").replace(/\s+/g, "")).toContain(tmp);
+    expect(app.dialogLines().map(stripAnsi).join("\n").replace(/\s+/g, "")).toContain(tmp);
     term.resize(sessionWidth, sessionRows);
     const directoryKey = app
       .dialogLines()
-      .map(plain)
+      .map(stripAnsi)
       .join("\n")
       .match(/([1-9])\. directory\b/)?.[1];
     if (!directoryKey) throw new Error("Directory menu item missing");
@@ -2097,7 +2004,7 @@ describe("命令的分支", () => {
     const { app } = bootB(scriptedB([]), { memory: { project, user } });
     // 无参数弹选单:show · forget · clear;打字 show 直接列
     await app.command("/memory");
-    expect(app.dialogLines().map(plain).join("\n")).toContain("forget");
+    expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("forget");
     app.dialogInput("\x1b");
     await app.command("/memory show");
     let d = doc(app);
@@ -2118,7 +2025,7 @@ describe("命令的分支", () => {
 });
 
 describe("槽命令的分支", () => {
-  it("/preservation 三种输入;已删除的 /set approve 说明原因", async () => {
+  it("/preservation 三种输入", async () => {
     const { app, log } = bootB(
       scriptedB([
         { text: "Incomplete summary", toolCalls: [], stopReason: "length" },
@@ -2176,8 +2083,6 @@ describe("槽命令的分支", () => {
     expect(doc(app)).toContain("ratio must be between 0 and 1");
     await app.command("/set preservation lots");
     expect(doc(app)).toContain("Usage: /set preservation tokens 20000 | ratio 0.3");
-    await app.command("/set approve ask");
-    expect(doc(app)).toContain("Clarook no longer approves tool calls");
     app.stop();
   });
 
@@ -2202,7 +2107,7 @@ describe("槽命令的分支", () => {
     expect(doc(app)).toContain("toolPrompts → edit read");
     expect(log.events.at(-1)).toMatchObject({ slot: "toolPrompts", value: "brief, edited: read" });
     await app.command("/set toolprompts");
-    expect(app.dialogLines().map(plain).join("\n")).toContain("edit");
+    expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("edit");
     app.dialogInput("\x1b");
     await app.command("/inspect slots");
     expect(doc(app)).toContain("edited: read");

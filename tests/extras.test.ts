@@ -18,10 +18,7 @@ import {
 } from "../src/providers/openai-responses.js";
 import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
-import { VirtualTerminal } from "./helpers/virtual-terminal.js";
-
-const ansi = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
-const plain = (s: string) => s.replace(ansi, "");
+import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 describe("extras:供应商元数据原样保存", () => {
   it("chat completions:id、model、system_fingerprint、finish_reason 原文", () => {
@@ -39,7 +36,6 @@ describe("extras:供应商元数据原样保存", () => {
       system_fingerprint: "fp_x",
       finish_reason: "stop",
     });
-    expect(() => finishAcc(newAcc(), false)).toThrow("stream ended without finish_reason");
     expect(finishAcc(newAcc(), true)).not.toHaveProperty("extras");
   });
 
@@ -121,23 +117,23 @@ describe("raw 缺省开;/raw N;/tools", () => {
       onExit: () => {},
     });
     await app.command("/inspect tools");
-    let doc = plain(app.lines(120).join("\n"));
+    let doc = stripAnsi(app.lines(120).join("\n"));
     expect(doc).toContain("Tools 1");
     expect(doc).toContain("echo");
     expect(doc).toContain("parallel");
     expect(doc).toContain("params: text");
 
     await app.submit("hi");
-    doc = plain(app.lines(120).join("\n"));
+    doc = stripAnsi(app.lines(120).join("\n"));
     // 供应商元数据与原始流不进对话流,在检视器的接收分区
     expect(doc).not.toContain("finish_reason");
     expect(doc).not.toContain("as received");
 
     await app.command("/inspect raw 9");
-    expect(plain(app.lines(120).join("\n"))).toContain("No request #9");
+    expect(stripAnsi(app.lines(120).join("\n"))).toContain("No request #9");
     await app.command("/inspect raw 1");
     expect(app.inspector.isOpen()).toBe(true);
-    const ins = plain(app.inspector.lines(120).join("\n"));
+    const ins = stripAnsi(app.inspector.lines(120).join("\n"));
     expect(ins).toContain("Request #1");
     expect(ins).toContain("No HTTP response captured");
     expect(ins).toContain("Provider metadata");

@@ -12,22 +12,14 @@ import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
 import { deriveMessages, type Message } from "../src/messages.js";
 import { planState, planText, planTool, stepsSincePlan } from "../src/plan.js";
-import type { AssistantTurn, Provider } from "../src/provider.js";
+import type { AssistantTurn } from "../src/provider.js";
 import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
+import { scripted as script } from "./helpers/model.js";
 import { testDirectory } from "./helpers/setup.js";
 
-function scripted(turns: AssistantTurn[]): Provider {
-  let i = 0;
-  return {
-    model: "fake",
-    async complete() {
-      const turn = turns[Math.min(i, turns.length - 1)] as AssistantTurn;
-      i += 1;
-      return turn;
-    },
-  };
-}
+// 脚本用完后重复最后一条(原有语义)。
+const scripted = (turns: AssistantTurn[]) => script(turns, { after: "repeat" });
 
 const failTool = defineTool({
   name: "fail",

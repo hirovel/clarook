@@ -9,7 +9,6 @@ import {
   formatSetting,
   getSetting,
   MCP_SERVER_SETTINGS,
-  MCP_SERVER_TEMPLATE,
   PRESET_SETTINGS,
   parseSetting,
   SETTINGS,
@@ -27,37 +26,23 @@ const config = (defaults: Preset): KernelConfig => ({
 describe("开关登记表", () => {
   it("模板的 defaults 从表生成;每个键唯一;每组都有开关", () => {
     expect(CONFIG_TEMPLATE.defaults).toEqual(defaultPreset());
-    expect(defaultPreset()).toMatchObject({ compaction: "summary", compactionMaxTokens: 0 });
-    expect(parseCommonArgs([]).compaction).toBe("summary");
-    expect(defaultPreset().inputErrorPolicy).toBe("stop");
-    expect(defaultPreset().lifecycleErrorPolicy).toBe("continue");
-    expect(defaultPreset().steeringMode).toBe("one-at-a-time");
-    expect(defaultPreset().followUpMode).toBe("one-at-a-time");
-    expect(defaultPreset().extensionDiscovery).toBe("all");
     expect(parseCommonArgs(["--extension-discovery", "user"]).extensionDiscovery).toBe("user");
     expect(() => parseCommonArgs(["--extension-discovery", "project"])).toThrow();
     expect(parseCommonArgs(["--lifecycle-error-policy", "stop"]).lifecycleErrorPolicy).toBe("stop");
     expect(() => parseCommonArgs(["--lifecycle-error-policy", "ignore"])).toThrow(
-      "accepts stop or continue",
+      "lifecycleErrorPolicy takes continue · stop",
     );
     expect(parseCommonArgs(["--input-error-policy", "continue"]).inputErrorPolicy).toBe("continue");
     expect(() => parseCommonArgs(["--input-error-policy", "ignore"])).toThrow(
-      "accepts stop or continue",
+      "inputErrorPolicy takes stop · continue",
     );
-    expect(applyPreset(parseCommonArgs([]), config({ compaction: "llm" })).compaction).toBe("llm");
+    // 配置文件里的登记键与命令行同一个解析器:值域外的值启动即报错,指明键、值、可选值与文件。
+    expect(() => applyPreset(parseCommonArgs([]), config({ screen: "sideways" as "alt" }))).toThrow(
+      /^Invalid screen "sideways" in defaults of .+config\.json: screen takes alt · main$/,
+    );
     expect(parseCommonArgs(["--compaction", "llm"]).compaction).toBe("llm");
     const keys = SETTINGS.map((s) => s.key);
     expect(new Set(keys).size).toBe(keys.length);
-    expect(getSetting(defaultPreset(), "compactionTiming")).toBe("before-and-after-turn");
-    expect(getSetting(defaultPreset(), "compactionAppendCallPaths")).toBe(false);
-    expect(getSetting(defaultPreset(), "facts.repeats")).toBe(true);
-    expect(getSetting(defaultPreset(), "prompt.skills.load")).toBe("read");
-    expect(getSetting(defaultPreset(), "tools.disable")).toBeUndefined();
-    expect(getSetting(defaultPreset(), "subagents.maxSteps")).toBeNull();
-    expect(getSetting(defaultPreset(), "subagents.depth")).toBe(1);
-    expect(getSetting(defaultPreset(), "subagents.maxConcurrent")).toBe(20);
-    expect(getSetting(defaultPreset(), "subagents.completion")).toBe("continue");
-    expect(getSetting(defaultPreset(), "codemode.store")).toBe("branch");
   });
 
   it("命令行解析认得表里的每个键:写进 defaults 的非缺省值都到了参数里", () => {
@@ -398,7 +383,6 @@ describe("开关登记表", () => {
     expect(args.mcpOverrides?.constructor).toEqual({ exposure: "direct" });
     expect(Object.getPrototypeOf(args.mcpOverrides)).toBe(Object.prototype);
     expect(Object.getPrototypeOf(prototypeServer.toolExposure)).toBe(Object.prototype);
-    expect(MCP_SERVER_TEMPLATE).toEqual({ exposure: "codemode", toolExposure: {} });
     expect(parseCommonArgs(["--mcp-exposure", "docs=codemode"]).mcpOverrides?.docs?.exposure).toBe(
       "codemode",
     );

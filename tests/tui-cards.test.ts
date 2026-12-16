@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { cacheMissAt } from "../cli/cache-cold.js";
-import { cacheNote, changeNote, firstRunLines, messageMarks, thinkingLines } from "../cli/cards.js";
+import { cacheNote, changeNote, messageMarks, thinkingLines } from "../cli/cards.js";
 import { compareInputs, type InputSnapshot, requestSnapshot } from "../cli/input-comparison.js";
 import type { ModelSettings } from "../cli/model-settings.js";
 import { reviewFeedback } from "../cli/review.js";
@@ -25,100 +25,14 @@ import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool, type Tool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
 import { testDirectory } from "./helpers/setup.js";
+import { boot, bootB, doc, echoB, scriptedB, scriptedStream, text } from "./helpers/tui-app.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
-
-function scripted(turns: AssistantTurn[]): Provider {
-  let i = 0;
-  return {
-    model: "fake-model",
-    async complete({ messages: _m }, _t, opts) {
-      const t = turns[i++];
-      if (!t) throw new Error("脚本越界");
-      if (t.text) opts?.onStream?.({ type: "text/delta", delta: t.text }); // 模拟流式:整段作为一次增量
-      return t;
-    },
-  };
-}
-
-const echo = defineTool({
-  name: "echo",
-  description: "回显",
-  parameters: Type.Object({ text: Type.String() }),
-  async execute(args) {
-    return textResult(`echo:${args.text}`);
-  },
-});
-
-function boot(
-  provider: Provider,
-  settings?: ModelSettings,
-): { app: TuiApp; term: VirtualTerminal; log: EventLog } {
-  const term = new VirtualTerminal(100, 40);
-  const log = new EventLog();
-  const app = createTuiApp({
-    terminal: term,
-    log,
-    provider,
-    tools: [echo],
-    compaction: { strategy: async () => null, window: 100000, reserveTokens: 32000 },
-    info: { model: "fake-model", providerName: "fake", sessionFile: "sessions/t.jsonl" },
-    ...(settings && { settings }),
-    systemPrompt: "sys",
-    onExit: () => {},
-  });
-  return { app, term, log };
-}
-
-const text = (app: TuiApp) => app.lines(100).map(stripAnsi).join("\n");
-
-const plain = (s: string) => stripAnsi(s);
-const doc = (app: TuiApp) => app.lines(120).map(plain).join("\n");
-
-function scriptedB(turns: AssistantTurn[], extra: Partial<Provider> = {}): Provider {
-  let i = 0;
-  return {
-    model: "m",
-    async complete({ messages: _m }, _t, opts) {
-      const t = turns[i++] ?? { text: "done", toolCalls: [], stopReason: "end" };
-      if (t.reasoning)
-        opts?.onStream?.({ type: "reasoning/delta", delta: t.reasoning.slice(0, 2) });
-      return t;
-    },
-    ...extra,
-  };
-}
-
-const echoB = defineTool({
-  name: "echo",
-  description: "Echo.",
-  parameters: Type.Object({ text: Type.String() }),
-  async execute(a) {
-    return textResult(a.text);
-  },
-});
 
 let tmp: string | undefined;
 afterEach(() => {
   if (tmp) rmSync(tmp, { recursive: true, force: true });
   tmp = undefined;
 });
-
-function bootB(provider: Provider, over: Partial<TuiAppDeps> = {}, log = new EventLog()) {
-  const term = new VirtualTerminal(120, 40);
-  const exits: number[] = [];
-  const app = createTuiApp({
-    terminal: term,
-    log,
-    provider,
-    tools: [echoB],
-    compaction: { strategy: async () => null, window: 100000, reserveTokens: 1000 },
-    info: { model: "m", providerName: "p", sessionFile: "s" },
-    systemPrompt: "s",
-    onExit: () => exits.push(1),
-    ...over,
-  });
-  return { app, term, log, exits };
-}
 
 const user = (content: string): Message => ({ role: "user", content });
 const assistant = (content: string): Message => ({ role: "assistant", content, toolCalls: [] });
@@ -213,7 +127,7 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
 
   it("一个完整 turn:用户消息、工具调用与结果、流式回复、状态栏全部呈现且不重复", async () => {
     const { app, term } = boot(
-      scripted([
+      scriptedStream([
         {
           text: "",
           toolCalls: [{ id: "c1", name: "echo", args: { text: "hi" } }],
@@ -568,7 +482,7 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     const app = createTuiApp({
       terminal: term,
       log,
-      provider: scripted([
+      provider: scriptedStream([
         {
           text: "",
           toolCalls: [{ id: "c1", name: "long", args: {} }],
@@ -642,7 +556,7 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
         .find((line) => line.includes("last cache")),
     ).toContain("last cache 80%");
     app.agent.setProvider(
-      scripted([
+      scriptedStream([
         { text: "usage unavailable", toolCalls: [], stopReason: "end" },
         {
           text: "no cache hit",
@@ -703,7 +617,7 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
       .join("\n")
       .replace("L0\n", `L0${control}\n`);
     const { app, log } = boot(
-      scripted([
+      scriptedStream([
         {
           text: "",
           toolCalls: [
@@ -744,8 +658,9 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     expect(toolCallDetail("edit", { edits }).split("\n")).toHaveLength(61);
     expect(doc).not.toContain("+ new-69");
     expect(doc).toContain("+ L0");
+    expect(doc).toContain("+ L11");
+    expect(doc).not.toContain("+ L12");
     expect(doc).toContain("… 20 lines total");
-    expect(doc).not.toContain("+ L19");
     expect(doc).toContain("Reply beforeafter");
     expect(doc).toContain("Progress 10%");
     expect(doc).toContain("Progress 100%");
@@ -1614,7 +1529,7 @@ describe("变化说明与缓存说明", () => {
       estimatedTokens: 40,
       threshold: 1000,
     };
-    const note = (input: Parameters<typeof changeNote>[0]) => plain(changeNote(input) ?? "");
+    const note = (input: Parameters<typeof changeNote>[0]) => stripAnsi(changeNote(input) ?? "");
     // 编辑与压缩同时在:写明编辑和摘要,相同文本估算不冒充缓存上限。
     const changed = note({ n: 2, request, messages: cur, previous: prev, provenance });
     expect(changed.startsWith("✎ ")).toBe(true);
@@ -1653,7 +1568,7 @@ describe("变化说明与缓存说明", () => {
   });
 
   it("缓存说明:命中率低于一半才印;预计太少或供应商不报命中时不评判", () => {
-    const low = plain(
+    const low = stripAnsi(
       cacheNote({ inputTokens: 4000, outputTokens: 5, cacheReadTokens: 400 }, 3000) ?? "",
     );
     expect(low.startsWith("≈ cache hit 10%")).toBe(true);
@@ -1793,24 +1708,20 @@ describe("变化说明与缓存说明", () => {
     });
   });
 
-  it("思考缺省一行,展开后逐行;首屏五个动词", () => {
-    const collapsed = plain(thinkingLines("line one\nline two", "full", false).join("\n"));
-    expect(collapsed.split("\n")).toHaveLength(1);
-    expect(collapsed.startsWith("· ")).toBe(true);
-    expect(collapsed).toContain("line one");
+  it("思考缺省一行带行数提示,只有一行时不提示;摘要展开说明模型读的是不透明块", () => {
+    const collapsed = stripAnsi(thinkingLines("line one\nline two", "full", false).join("\n"));
     expect(collapsed).toContain("(2 lines · Ctrl+T)");
-    expect(plain(thinkingLines("one line only", "full", false).join("\n"))).not.toContain("Ctrl+T");
-    const expanded = plain(thinkingLines("line one\nline two", "summary", true).join("\n"));
+    expect(stripAnsi(thinkingLines("one line only", "full", false).join("\n"))).not.toContain(
+      "Ctrl+T",
+    );
+    const expanded = stripAnsi(thinkingLines("line one\nline two", "summary", true).join("\n"));
     expect(expanded).toContain("summary · the model reads the opaque block");
     expect(expanded).toContain("line two");
-    const first = plain(firstRunLines().join("\n"));
-    expect(first).toContain("Ask anything");
-    expect(first).toContain("/help");
   });
 });
 
 describe("文本小工具", () => {
-  it("formatArgs 的四种形态与截断;brief;toolCallDetail 的 write 长文与超长 diff", () => {
+  it("formatArgs 的四种形态与截断;brief;toolCallDetail 的旧顶层参数超长 diff", () => {
     expect(formatArgs({ command: "ls -la" })).toBe("ls -la");
     // 路径带 OSC 8 链接;剥掉序列后是人读的形态
     expect(stripAnsi(formatArgs({ path: "a.ts", offset: 5, limit: 3 }))).toBe(
@@ -1823,20 +1734,12 @@ describe("文本小工具", () => {
     expect(formatArgs({ other: "y".repeat(200) }).endsWith("…")).toBe(true);
     expect(formatArgs(undefined)).toBe("");
     expect(brief("short")).toBe("short");
-    const write = plain(
-      toolCallDetail("write", {
-        content: Array.from({ length: 15 }, (_, i) => `l${i}`).join("\n"),
-      }),
-    );
-    expect(write).toContain("+ l11");
-    expect(write).not.toContain("+ l12");
-    expect(write).toContain("… 15 lines total");
     const oldText = Array.from({ length: 70 }, (_, i) => `a${i}`).join("\n");
     const newText = Array.from({ length: 70 }, (_, i) => `b${i}`).join("\n");
     // 历史记录的旧顶层参数仍可阅读,执行 schema 不因此接受它。
-    const big = plain(toolCallDetail("edit", { oldText, newText }));
+    const big = stripAnsi(toolCallDetail("edit", { oldText, newText }));
     expect(big).toContain("more changed lines");
-    const scalarFlag = plain(
+    const scalarFlag = stripAnsi(
       toolCallDetail("edit", { edits: [{ oldText: "a", newText: "b", replaceAll: "true" }] }),
     );
     expect(scalarFlag).toContain('Edit 1/1 · replaceAll="true" (raw)');

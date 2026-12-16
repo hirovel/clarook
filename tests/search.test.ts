@@ -121,6 +121,16 @@ describe("只读工具", () => {
       ).content,
     );
     expect(absolute).toBe(`${root.split("\\").join("/")}/README.md:1:alpha in docs`);
+    // 搜索根是目录时,路径带上用户给的目录前缀(绝对或相对原样),可直接交给 read。
+    for (const dir of [join(root, "src"), "src"]) {
+      const out = await grep.execute(
+        { pattern: "beta", path: dir },
+        { signal: new AbortController().signal },
+      );
+      expect(contentText(out.content)).toBe(
+        `${dir.split("\\").join("/")}/a.ts:2:function beta() {}`,
+      );
+    }
     await expect(
       grep.execute({ pattern: "(", path: root }, { signal: new AbortController().signal }),
     ).rejects.toThrow(/search failed/);

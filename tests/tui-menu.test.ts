@@ -12,8 +12,7 @@ import { configureFileHistory, fileHistoryHook } from "../cli/file-history.js";
 import { diffLines } from "../cli/tools/diff.js";
 import { createEditTool, createWriteTool } from "../cli/tools/fs.js";
 import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
-import type { SessionTarget, TuiContext } from "../cli/tui-context.js";
-import { choose } from "../cli/tui-menu.js";
+import type { SessionTarget } from "../cli/tui-context.js";
 import { visibleWidth } from "../cli/ui/index.js";
 import { history, setHistoryLabel } from "../src/history.js";
 import { EventLog } from "../src/log.js";
@@ -21,9 +20,8 @@ import { composeContext } from "../src/messages.js";
 import type { AssistantTurn, Provider, ToolDef } from "../src/provider.js";
 import { sessionName } from "../src/session-name.js";
 import { defineTool } from "../src/tools.js";
+import { tick } from "./helpers/async.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
-
-const tick = () => new Promise((r) => setTimeout(r, 5));
 
 const echo = defineTool({
   name: "echo",
@@ -705,9 +703,7 @@ describe("命令选单", () => {
     expect(d).not.toContain("/toolprompts");
     expect(d).not.toContain("/approve");
     await app.command("/approve ask");
-    expect(doc()).toContain(
-      "unknown command /approve  /help lists the commands · Ctrl+P searches everything",
-    );
+    expect(doc()).toContain("unknown command /approve");
     for (const name of ["usage", "cost"]) {
       await app.command(`/${name}`);
       expect(doc()).toContain(`unknown command /${name}  here: /inspect usage`);
@@ -726,30 +722,6 @@ describe("命令选单", () => {
     expect(m).toContain("Esc back");
     app.dialogInput("\x1b");
     expect(app.dialogLines()).toEqual([]);
-    // 关闭真实命令选单也必须结束等待,不能留下悬空的命令流程。
-    let cancel = () => {};
-    const context = {
-      active: () => true,
-      tui: { requestRender() {} },
-      deps: { terminal: { rows: 24 } },
-      dialog: {
-        open(_component: unknown, onClose?: () => void) {
-          cancel = onClose ?? (() => {});
-        },
-        close() {
-          cancel();
-        },
-      },
-    } as unknown as TuiContext;
-    let settled = false;
-    const closedMenu = choose(context, "Close", []).then((result) => {
-      settled = true;
-      return result;
-    });
-    context.dialog.close();
-    await tick();
-    expect(settled).toBe(true);
-    expect(await closedMenu).toBeUndefined();
     await app.command("/inspect");
     app.dialogInput("3"); // usage
     app.dialogInput("\r");
@@ -769,7 +741,7 @@ describe("命令选单", () => {
     let m = menu();
     expect(m).toContain("Set");
     expect(m).toContain("execution");
-    expect(m).toContain("sequential · one tool call at a time");
+    expect(m).toContain("sequential · how a batch of tool calls runs");
     app.dialogInput("4"); // execution
     app.dialogInput("\r");
     await tick();

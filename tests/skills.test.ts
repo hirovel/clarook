@@ -27,16 +27,14 @@ import { DEFAULT_SKILL_SOURCES, setSetting } from "../src/settings.js";
 import { systemAt, systemText } from "../src/system-prompt.js";
 import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
+import { tick } from "./helpers/async.js";
 import { testDirectory } from "./helpers/setup.js";
-import { VirtualTerminal } from "./helpers/virtual-terminal.js";
+import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return { ...actual, statSync: vi.fn(actual.statSync), readdirSync: vi.fn(actual.readdirSync) };
 });
-
-const ansi = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
-const plain = (s: string) => s.replace(ansi, "");
 
 const DEPLOY = `---
 name: deploy
@@ -171,6 +169,7 @@ describe("SKILL.md 解析与发现", () => {
     ]);
     const sec = skillsSection(skills, { mode: "auto" });
     expect(sec?.text).toContain("- deploy: Ship a release");
+    expect(sec?.text).not.toContain("Deploy to");
     expect(sec?.text).not.toContain("secret");
     expect(skillsSection(skills.filter((x) => x.disableModelInvocation))).toBeUndefined();
     const custom = join(proj, "custom  skills");
@@ -254,7 +253,6 @@ describe("SKILL.md 解析与发现", () => {
       prompt: { skills: { mode: "manual" } },
     };
     const args = applyPreset(parseCommonArgs([]), base);
-    expect(args.skillsMode).toBe("manual");
     const withList = systemPromptFor({ ...parseCommonArgs([]), skillsMode: "auto" }, proj, {
       home,
       root: proj,
@@ -399,8 +397,7 @@ describe("界面里的技能", () => {
       onExit: () => {},
       onSetupChange: (setup) => recordSessionSetup(log, setup),
     });
-    const tick = () => new Promise((r) => setTimeout(r, 5));
-    const menu = () => app.dialogLines().map(plain).join("\n");
+    const menu = () => app.dialogLines().map(stripAnsi).join("\n");
     try {
       const editedInstructions = "My edited base instructions.\nKeep the literal phrase # Skills.";
       await app.command(`/edit 0 system custom ${editedInstructions}`);
@@ -605,10 +602,10 @@ describe("界面里的技能", () => {
       const user = log.events.find((e) => e.type === "user/message");
       expect(user?.type === "user/message" && user.text).toContain('Skill "deploy"');
       expect(user?.type === "user/message" && user.text).toContain("User request:\nstaging");
-      expect(plain(app.lines(110).join("\n"))).toContain("skill /deploy");
+      expect(stripAnsi(app.lines(110).join("\n"))).toContain("skill /deploy");
 
       await app.command("/inspect skills");
-      const doc = plain(app.lines(110).join("\n"));
+      const doc = stripAnsi(app.lines(110).join("\n"));
       expect(doc).toContain("/deploy");
       expect(doc).toContain("/secret");
       expect(doc).toContain("user-only");

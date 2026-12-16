@@ -130,6 +130,16 @@ export function prepareArgs(
   return { ok: true, value };
 }
 
+/** 三家适配器解析工具参数串:空串当无参 {},残缺 JSON 包成 __unparsed,交给 validateArgs 回喂模型。 */
+export function parseToolArgs(s: string): unknown {
+  if (!s.trim()) return {};
+  try {
+    return JSON.parse(s);
+  } catch {
+    return { __unparsed: s };
+  }
+}
+
 /**
  * 参数校验(循环在执行前统一调用):
  * Value.Convert 先做类型强转(模型爱把数字发成字符串),再 Check。

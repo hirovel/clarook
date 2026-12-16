@@ -13,7 +13,7 @@ import {
 } from "./registry.js";
 import { c, G, selectedText } from "./theme.js";
 import { cleanPasteText, printableInput } from "./tui-format.js";
-import { Palette } from "./tui-palette.js";
+import { DetailPager, Palette } from "./tui-palette.js";
 import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
 
 export type PickRow = {
@@ -75,9 +75,7 @@ function nextIndex(rows: PickRow[], from: number, step: 1 | -1, wrap: boolean): 
  */
 export class ListPicker implements Component {
   private index: number;
-  private detailOffset = 0;
-  private detailPage = 1;
-  private detailTotal = 0;
+  private readonly details = new DetailPager();
   private error = "";
 
   constructor(
@@ -101,7 +99,7 @@ export class ListPicker implements Component {
   /** 失败留在当前选择步骤,全文沿用详情分页。 */
   showError(error: string): void {
     this.error = error;
-    this.detailOffset = 0;
+    this.details.offset = 0;
     this.onChange();
   }
 
@@ -127,12 +125,10 @@ export class ListPicker implements Component {
             .join("\n"),
         )
       : [];
-    this.detailTotal = details.length;
     const position = `Selected ${this.rows.length ? this.index + 1 : 0}/${this.rows.length}`;
     const hints = wrap(
       `${position} · ${height < 10 ? `${K.move} choose · ${K.enter} select · ${K.esc} back` : this.hint}`,
     );
-    const pager = (end: number) => `${K.page} details · ${end}/${this.detailTotal}`;
     if (height < 4 + hints.length + (showDetails ? 1 : 0))
       return [
         this.error ? c.danger(this.error) : (selected?.label ?? "No options"),
@@ -148,13 +144,14 @@ export class ListPicker implements Component {
     // 详情区放不下时才占一行翻页提示。
     const detailRoom = Math.max(1, bodyHeight - listPage);
     const paged = details.length > detailRoom;
-    this.detailPage = showDetails ? Math.max(1, detailRoom - (paged ? 1 : 0)) : 1;
-    this.detailOffset = Math.min(this.detailOffset, Math.max(0, details.length - this.detailPage));
     const start = Math.min(
       Math.max(0, this.index - Math.floor(listPage / 2)),
       Math.max(0, this.rows.length - listPage),
     );
-    const visible = details.slice(this.detailOffset, this.detailOffset + this.detailPage);
+    const visible = this.details.fit(
+      details,
+      showDetails ? Math.max(1, detailRoom - (paged ? 1 : 0)) : 1,
+    );
     // 列表只负责定位,原值在详情中完整换行;分页不改变选项或确认行为。
     return [
       truncateToWidth(this.title, width),
@@ -162,14 +159,7 @@ export class ListPicker implements Component {
       ...visible.map((line) => ` ${line}`),
       ...Array<string>(showDetails && !paged ? detailRoom - visible.length : 0).fill(""),
       ...(paged
-        ? [
-            c.subtle(
-              truncateToWidth(
-                ` ${pager(Math.min(details.length, this.detailOffset + this.detailPage))}`,
-                width,
-              ),
-            ),
-          ]
+        ? [c.subtle(truncateToWidth(` ${K.page} details · ${this.details.position}`, width))]
         : []),
       ...hints.map((line) => c.subtle(` ${line}`)),
     ];
@@ -183,14 +173,9 @@ export class ListPicker implements Component {
     else if (pressed(data, "tui.select.down"))
       this.index = nextIndex(this.rows, this.index, 1, this.wrap);
     else if (numbered !== undefined) this.index = numbered;
-    else if (pressed(data, "tui.select.pageUp"))
-      this.detailOffset = Math.max(0, this.detailOffset - this.detailPage);
-    else if (pressed(data, "tui.select.pageDown"))
-      this.detailOffset = Math.min(
-        Math.max(0, this.detailTotal - this.detailPage),
-        this.detailOffset + this.detailPage,
-      );
-    else if (pressed(data, "tui.select.confirm")) {
+    else if (this.details.scroll(data)) {
+      // 详情翻页已处理
+    } else if (pressed(data, "tui.select.confirm")) {
       const row = this.rows[this.index];
       if (row && !row.disabled) this.onPick(row);
       return;
@@ -199,7 +184,7 @@ export class ListPicker implements Component {
       return;
     }
     if (previous !== this.index) {
-      this.detailOffset = 0;
+      this.details.offset = 0;
       this.error = "";
     }
     this.onChange();

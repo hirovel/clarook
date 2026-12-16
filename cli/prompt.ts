@@ -13,7 +13,7 @@ import {
   statSync,
 } from "node:fs";
 import { release, type } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { clarookHome, type PromptSectionName, type SkillsConfig } from "../src/config.js";
 import { estimateTokens } from "../src/context.js";
 import type { Skill } from "../src/resource-types.js";
@@ -21,6 +21,7 @@ import { DEFAULT_SKILL_SOURCES, parseSkillSources } from "../src/settings.js";
 import type { SystemSection } from "../src/system-prompt.js";
 import { parseFrontmatter } from "./frontmatter.js";
 import type { ResourceDiagnostic, ResourceDiscovery } from "./resource-discovery.js";
+import { inside } from "./tools/fs.js";
 import { splitMemory } from "./tools/memory.js";
 
 export type PromptSection = {
@@ -102,8 +103,7 @@ export function parseSkill(
 /** 项目里的文件跟随链接后是否仍在项目根之内。仓库能带着指向 /proc/self/environ 或用户密钥的链接来,这类文件不读。 */
 export function staysInside(root: string, path: string): boolean {
   try {
-    const rel = relative(realpathSync(root), realpathSync(path));
-    return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+    return inside(realpathSync(root), realpathSync(path));
   } catch {
     return false;
   }

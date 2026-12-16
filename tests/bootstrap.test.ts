@@ -37,6 +37,7 @@ import type { AssistantTurn, Provider } from "../src/provider.js";
 import { TaskSessions } from "../src/subagent.js";
 import { systemText } from "../src/system-prompt.js";
 import { contentText } from "../src/tool-result.js";
+import { scripted as script } from "./helpers/model.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 let tmp: string | undefined;
@@ -45,18 +46,8 @@ afterEach(() => {
   tmp = undefined;
 });
 
-function scripted(model: string, turns: AssistantTurn[]): Provider {
-  let i = 0;
-  return {
-    model,
-    wire: ({ messages }, tools) => ({ model, messages, tools }),
-    async complete() {
-      const t = turns[i++];
-      if (!t) throw new Error("脚本越界");
-      return t;
-    },
-  };
-}
+const scripted = (model: string, turns: AssistantTurn[]) =>
+  script(turns, { model, extra: { wire: ({ messages }, tools) => ({ model, messages, tools }) } });
 
 describe("入口参数与会话文件", () => {
   it("parseCommonArgs:选项、-p、位置参数、非法值报错", () => {
@@ -946,21 +937,7 @@ describe("配置里的可选项:命令行 > 预设 > defaults > 内置缺省", (
         },
       },
     };
-    const byDefaults = applyPreset(parseCommonArgs([]), config);
-    expect(byDefaults).toMatchObject({
-      compaction: "clear",
-      projectTrust: "never",
-      execution: "parallel",
-      steering: "turn",
-      preservation: "ratio 0.3",
-      toolPrompts: "brief",
-
-      fold: true,
-      subagent: true,
-      memory: true,
-      instructionsAs: "user",
-      skillsMode: "manual",
-    });
+    // defaults 逐键进参数由 settings 的登记表用例覆盖;这里只看分层。
     const byPreset = applyPreset(parseCommonArgs(["--preset", "fast"]), config);
     expect(byPreset).toMatchObject({
       compaction: "llm",
@@ -990,7 +967,7 @@ describe("配置里的可选项:命令行 > 预设 > defaults > 内置缺省", (
     expect(() =>
       applyPreset(parseCommonArgs([]), { ...config, defaults: { preservation: "lots" } }),
     ).toThrow("preservation must be");
-    expect(() => parseCommonArgs(["--steering", "sideways"])).toThrow("--steering accepts");
+    expect(() => parseCommonArgs(["--steering", "sideways"])).toThrow("steering takes step · turn");
     expect(parsePreservation("tokens 5000").label).toBe("keepCheckpointTokens(5000)");
     expect(parsePreservation("tokens 5000", "llm").label).toBe("keepRecentTokens(5000)");
     expect(parsePreservation("ratio 0.25").label).toBe("keepCheckpointRatio(0.25)");

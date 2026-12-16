@@ -762,9 +762,9 @@ export class ProviderRegistry {
     });
   }
 
-  fork(onChanged?: (name: string) => void): ProviderRegistry {
+  fork(): ProviderRegistry {
     this.assertActive();
-    const fork = new ProviderRegistry(this.boot, onChanged, this.cacheRetention);
+    const fork = new ProviderRegistry(this.boot, undefined, this.cacheRetention);
     for (const [name, registration] of this.registrations)
       fork.registrations.set(name, {
         source: registration.source,

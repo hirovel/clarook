@@ -145,8 +145,8 @@ export class InputSplitter {
 }
 
 /** 经 SSH 时序列更容易被拆开,单独 ESC 的等待放长。 */
-export function escapeTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
-  return env.SSH_CONNECTION || env.SSH_TTY ? 100 : 10;
+export function escapeTimeoutMs(): number {
+  return process.env.SSH_CONNECTION || process.env.SSH_TTY ? 100 : 10;
 }
 
 const KITTY_FLAGS = new RegExp(`^${ESC}\\[\\?(\\d+)u$`);

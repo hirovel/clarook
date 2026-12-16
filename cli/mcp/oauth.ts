@@ -58,7 +58,7 @@ function secureUrl(value: unknown, what: string): string {
   return url.href;
 }
 
-export const mcpAuthPath = (home = clarookHome()): string => join(home, "mcp-auth.json");
+export const mcpAuthPath = (): string => join(clarookHome(), "mcp-auth.json");
 
 /** 凭据按"服务器名 + 地址"归属:同一地址不同名字(例如每个账户一个)各自登录。 */
 export class McpAuthStore {

@@ -7,18 +7,9 @@ import type { CompactionPayload } from "../src/compaction.js";
 import { EventLog } from "../src/log.js";
 import type { Provider } from "../src/provider.js";
 import { beforeOperation, type InputResult, SessionWork } from "../src/session-work.js";
+import { deferred, immediate as tick } from "./helpers/async.js";
 import { testDirectory } from "./helpers/setup.js";
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((yes, no) => {
-    resolve = yes;
-    reject = no;
-  });
-  return { promise, resolve, reject };
-}
-const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 function fixture(provider?: Provider, compaction?: AgentOptions["compaction"]) {
   const log = new EventLog();
   log.append({ type: "session/start", at: "", system: "sys", model: "fake" });
