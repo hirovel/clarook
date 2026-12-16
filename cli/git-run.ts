@@ -91,6 +91,8 @@ function gitArgs(root: string, args: readonly string[]): string[] {
     root,
     `--git-dir=${join(root, ".git")}`,
     `--work-tree=${root}`,
+    // 路径按字面:改动文件所在目录名以 :( 或 :! 开头时,ls-tree 不把它当 pathspec 魔法。
+    "--literal-pathspecs",
     ...GIT_CONFIG.flatMap((setting) => ["-c", setting]),
     ...args,
   ];
@@ -113,10 +115,12 @@ export type GitRunOptions = {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   maxBytes?: number;
+  /** 中止时杀掉进程组,结果与超时同形。 */
+  signal?: AbortSignal;
 };
 export type GitResult = { ok: true; stdout: Buffer } | { ok: false; message: string };
 
-/** stdin 关闭;超时或输出超限时杀掉整个进程组并说明。 */
+/** stdin 关闭;超时、输出超限或中止时杀掉整个进程组并说明。 */
 export function runGit(
   root: string,
   args: readonly string[],
@@ -133,6 +137,8 @@ export function runGit(
     });
   const timeoutMs = opts.timeoutMs ?? GIT_TIMEOUT_MS;
   const maxBytes = opts.maxBytes ?? GIT_MAX_OUTPUT;
+  const signal = opts.signal;
+  if (signal?.aborted) return Promise.resolve(stoppedGit(sub));
   return new Promise((done) => {
     let child: ChildProcess;
     try {
@@ -155,6 +161,7 @@ export function runGit(
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       done(result);
     };
     const kill = () => {
@@ -173,6 +180,11 @@ export function runGit(
         message: `git ${sub} did not finish within ${timeoutMs / 1000} s and was stopped.`,
       });
     }, timeoutMs);
+    const onAbort = () => {
+      kill();
+      finish(stoppedGit(sub));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout?.on("data", (data: Buffer) => {
       size += data.length;
       if (size > maxBytes) {
@@ -204,6 +216,11 @@ export function runGit(
   });
 }
 
+const stoppedGit = (sub: string): GitResult => ({
+  ok: false,
+  message: `git ${sub} was stopped before it finished.`,
+});
+
 // ---------- 工作树 ----------
 
 export type TreeFile = {
@@ -229,20 +246,58 @@ const DIFF = [
   "-M",
 ];
 
-/** name-status -z:状态与路径交替;改名与复制多一个旧路径,取新路径。 */
-function nameStatus(out: Buffer): { status: string; path: string }[] {
+/** name-status -z:状态与路径交替;改名与复制多一个旧路径,取新路径,旧路径只用来认补丁段头。 */
+function nameStatus(out: Buffer): Named[] {
   const parts = out.toString("utf8").split("\0");
-  const entries: { status: string; path: string }[] = [];
+  const entries: Named[] = [];
   for (let i = 0; i + 1 < parts.length; ) {
     const status = parts[i] as string;
     if (!status) break;
     const twoPaths = status.startsWith("R") || status.startsWith("C");
     const path = parts[i + (twoPaths ? 2 : 1)] as string;
-    entries.push({ status: status.slice(0, 1), path });
+    const from = twoPaths ? (parts[i + 1] as string) : path;
     i += twoPaths ? 3 : 2;
+    // 未合并的路径在工作树 diff 里先列 U 再列 M,补丁只有一段 diff --cc:只留 U 那条。
+    const last = entries.at(-1);
+    if (last?.status === "U" && last.path === path) continue;
+    entries.push({ status: status.slice(0, 1), path, from });
   }
   return entries;
 }
+
+/** git 段头里的路径写法(core.quotePath=false):控制字符、双引号、反斜杠要转义并整体加引号。 */
+const NAMED_ESCAPES: Record<string, string> = {
+  "\x07": "a",
+  "\b": "b",
+  "\t": "t",
+  "\n": "n",
+  "\v": "v",
+  "\f": "f",
+  "\r": "r",
+  '"': '"',
+  "\\": "\\",
+};
+function quoted(path: string): string {
+  let body = "";
+  let escaped = false;
+  for (const ch of path) {
+    const code = ch.charCodeAt(0);
+    if (code >= 0x20 && code !== 0x7f && ch !== '"' && ch !== "\\") {
+      body += ch;
+      continue;
+    }
+    escaped = true;
+    body += `\\${NAMED_ESCAPES[ch] ?? code.toString(8).padStart(3, "0")}`;
+  }
+  return escaped ? `"${body}"` : path;
+}
+
+/** 这个文件的补丁段可能的段头:普通的 diff --git,未合并时的 diff --cc / --combined。 */
+const headers = ({ from, path }: Named) => [
+  `diff --git ${quoted(`a/${from}`)} ${quoted(`b/${path}`)}`,
+  `diff --cc ${quoted(path)}`,
+  `diff --combined ${quoted(path)}`,
+];
 
 /** 补丁段不给正文的原因:二进制或超过单文件上限。工作树页与 /review 共用。 */
 function withheld(section: string): string | undefined {
@@ -263,13 +318,23 @@ function patchFile(section: string, entry: Entry): TreeFile {
   if (skip) return { ...file, note: `Content not shown: ${skip}.` };
   const lines = section.split("\n");
   const hunks: DiffLine[][] = [];
+  // 合并冲突的 diff --cc 每行前面有每个父提交一列(@@@ 是两列):任一列是 + 记新增,是 - 记删除。
+  let columns = 1;
+  let hunk: DiffLine[] | undefined;
   for (const line of lines) {
-    if (line.startsWith("@@")) hunks.push([]);
-    const hunk = hunks.at(-1);
-    if (!hunk || line.startsWith("@@")) continue;
-    const kind = line[0];
-    if (kind === "+" || kind === "-" || kind === " ") {
-      hunk.push({ kind, text: line.slice(1) });
+    if (line.startsWith("@@")) {
+      hunk = [];
+      hunks.push(hunk);
+      columns = (/^@+/.exec(line)?.[0].length ?? 2) - 1;
+      continue;
+    }
+    // 类型变更合成的段里,第二段的段头(---、+++)不属于上一段的改动。
+    if (line.startsWith("diff --")) hunk = undefined;
+    if (!hunk) continue;
+    const prefix = line.slice(0, columns);
+    if (prefix.length === columns && /^[-+ ]+$/.test(prefix)) {
+      const kind = prefix.includes("+") ? "+" : prefix.includes("-") ? "-" : " ";
+      hunk.push({ kind, text: line.slice(columns) });
       if (kind === "+") file.added++;
       if (kind === "-") file.removed++;
     }
@@ -287,30 +352,42 @@ function patchFile(section: string, entry: Entry): TreeFile {
 }
 
 type Entry = { status: string; path: string };
+/** name-status 的一条;from 是改名前的路径(没改名时等于 path)。 */
+type Named = Entry & { from: string };
 type Run = (args: string[]) => Promise<GitResult>;
 type Failed = { ok: false; message: string };
 
 /**
- * 一组 diff:先 name-status,再补丁,补丁按 diff --git 切段,与 name-status 同序配对。
- * 段数对不上时 sections 为 undefined,调用方只列名字。
+ * 一组 diff:先 name-status,再补丁。补丁按段头切段,每个文件按自己的段头找段:
+ * 类型变更是两段同头的 diff --git,合成一段;未合并的路径是 diff --cc。
+ * 找不到段的文件 sections[i] 为 undefined,调用方只列名字。
  */
 async function diffPair(
   run: Run,
   before: string[],
   context: string,
   after: string[] = [],
-): Promise<{ ok: true; entries: Entry[]; sections: string[] | undefined } | Failed> {
+): Promise<{ ok: true; entries: Entry[]; sections: (string | undefined)[] } | Failed> {
   const names = await run(["diff", ...before, "--name-status", "-z", ...DIFF, ...after]);
   if (!names.ok) return names;
-  const entries = nameStatus(names.stdout);
+  const named = nameStatus(names.stdout);
+  const entries = named.map(({ status, path }) => ({ status, path }));
   if (!entries.length) return { ok: true, entries, sections: [] };
   const patch = await run(["diff", ...before, context, ...DIFF, ...after]);
   if (!patch.ok) return patch;
-  const sections = patch.stdout
-    .toString("utf8")
-    .split(/^(?=diff --git )/m)
-    .filter((part) => part.startsWith("diff --git "));
-  return { ok: true, entries, sections: sections.length === entries.length ? sections : undefined };
+  const byHeader = new Map<string, string>();
+  for (const part of patch.stdout.toString("utf8").split(/^(?=diff --(?:git|cc|combined) )/m)) {
+    if (!/^diff --(?:git|cc|combined) /.test(part)) continue;
+    const end = part.indexOf("\n");
+    const header = end < 0 ? part : part.slice(0, end);
+    byHeader.set(header, (byHeader.get(header) ?? "") + part);
+  }
+  const sections = named.map((entry) =>
+    headers(entry)
+      .map((header) => byHeader.get(header))
+      .find((section) => section !== undefined),
+  );
+  return { ok: true, entries, sections };
 }
 
 const UNMATCHED = "Content not shown: the patch could not be matched to this file.";
@@ -405,11 +482,12 @@ export async function workingTree(
     const { entries, sections } = pair;
     return {
       ok: true as const,
-      files: entries.map((entry, i) =>
-        sections
-          ? patchFile(sections[i] as string, entry)
-          : { ...entry, added: 0, removed: 0, note: UNMATCHED },
-      ),
+      files: entries.map((entry, i) => {
+        const patch = sections[i];
+        return patch === undefined
+          ? { ...entry, added: 0, removed: 0, note: UNMATCHED }
+          : patchFile(patch, entry);
+      }),
     };
   };
   const staged = await section(true);
@@ -544,7 +622,7 @@ export async function reviewChanges(
   const pair = await diffPair(run, [], "-U3", [from, "--"]);
   if (!pair.ok) return pair;
   const tracked: ReviewFile[] = pair.entries.map((entry, i) => {
-    const section = pair.sections?.[i];
+    const section = pair.sections[i];
     if (section === undefined) return { ...entry, bytes: 0, note: UNMATCHED };
     const skip = withheld(section);
     const bytes = Buffer.byteLength(section);

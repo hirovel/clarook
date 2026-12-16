@@ -14,6 +14,7 @@ import { applyPreset, parseCommonArgs } from "./args.js";
 import { ANSI16 } from "./color.js";
 import { importExtensionModules, loadExtensions } from "./extensions.js";
 import { extensionKeys } from "./keybindings.js";
+import { isLoopRun } from "./loop.js";
 import {
   resolvePackages,
   scanProjectExtensions,
@@ -261,6 +262,8 @@ export function sessionHtml(
     head: route.head,
     views: views.results ?? {},
     callViews: views.calls ?? {},
+    // 循环到点发的 user 消息:对话里画成自动消息,导出页同样不标成用户输入。
+    loopRuns: events.flatMap((_, index) => (isLoopRun(events, index) ? [index] : [])),
   }).replace(
     /[<>&\u2028\u2029]/g,
     (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
@@ -515,7 +518,7 @@ const viewerScript = String.raw`
       return metadata;
     }
     const article = node("article");
-    const heading = node("h2", titles[event.type] || event.type);
+    const heading = node("h2", (data.loopRuns || []).includes(index) ? "Automated loop message" : titles[event.type] || event.type);
     const position = byPosition.get(index);
     if (position && position.label) heading.append(node("span", position.label, "tag"));
     if (event.at) heading.append(node("span", event.at, "time"));

@@ -616,12 +616,16 @@ describe("/review", () => {
     r.git("commit", "-qam", "feature");
     r.put("a.txt", "one\nfeature\nwork\n");
     const base = r.git("merge-base", "main", "HEAD");
-    const s = await reviewApp([findings([])], {
+    // 审查者读了二十多步才给结论:/review 没有自己的固定步数上限,没设上限时照常审完。
+    const probes = Array.from({ length: 21 }, () => call("bash", { command: "true" }));
+    const s = await reviewApp([...probes, findings([])], {
       root: r.root,
       env: r.env,
       trust: projectTrustKey(r.root),
     });
     await s.app.command("/review base main only the parser");
+    expect(s.sent).toHaveLength(22);
+    expect(s.screen()).toContain("Code review · no findings");
     const brief = s.brief(0);
     expect(brief).toContain(`the merge base of main and HEAD (${base.slice(0, 12)})`);
     expect(brief).toContain("<focus>\nonly the parser\n</focus>");
@@ -633,7 +637,7 @@ describe("/review", () => {
     await s.close();
   });
 
-  it("maxCost 已到:启动 git 之前拒绝;审查中按 Esc:审查者停下,卡片说明,不进对话", async () => {
+  it("maxCost 已到:启动 git 之前拒绝;到 subagents.maxSteps 与审查中按 Esc:审查者停下,卡片说明,不进对话", async () => {
     const r = repo("review-cost-", { "a.txt": "one\n" });
     r.put("a.txt", "two\n");
     const trust = projectTrustKey(r.root);
@@ -652,6 +656,18 @@ describe("/review", () => {
     expect(capped.sent).toHaveLength(1);
     expect(capped.spawned).toEqual([]);
     await capped.close();
+
+    // 步数上限照普通子会话的规则取:subagents.maxSteps 到了就停,卡片说明,不进对话。
+    const stepped = await reviewApp([call("bash", { command: "true" })], {
+      root: r.root,
+      env: r.env,
+      trust,
+      defaults: { subagents: { maxSteps: 1 } },
+    });
+    await stepped.app.command("/review");
+    expect(stepped.screen()).toContain("Code review did not finish: step limit 1 reached");
+    expect(stepped.custom()).toEqual([]);
+    await stepped.close();
 
     const signals: AbortSignal[] = [];
     const s = await reviewApp(
@@ -675,6 +691,70 @@ describe("/review", () => {
     expect(s.screen()).toContain("Code review did not finish: stopped with Esc");
     expect(s.custom()).toEqual([]);
     expect(s.screen()).not.toContain("the reviewer is working");
+    await s.close();
+
+    // git 阶段按 Esc:git 进程组被杀,状态栏马上清掉,新的 /review 被接受。
+    const slow = repo("review-slow-", {
+      "a.txt": "one\n",
+      ".gitattributes": "a.txt filter=slow\n",
+    });
+    // 受信仓库的过滤器照常运行;这里只借它让 git diff 慢下来。
+    slow.git("config", "filter.slow.clean", "sleep 20; cat");
+    slow.put("a.txt", "two\n");
+    const g = await reviewApp([], {
+      root: slow.root,
+      env: slow.env,
+      trust: projectTrustKey(slow.root),
+    });
+    for (let round = 0; round < 2; round++) {
+      g.spawned.length = 0;
+      const started = Date.now();
+      const reading = g.app.command("/review");
+      await until(() => g.subcommands().includes("diff"));
+      await new Promise((r) => setTimeout(r, 200));
+      expect(g.screen()).toContain("Code review · reading git · Esc stops");
+      g.term.feed("\x1b");
+      await reading;
+      expect(Date.now() - started).toBeLessThan(5000);
+      expect(g.screen()).not.toContain("reading git");
+      expect(g.screen()).toContain("Code review stopped before the reviewer started.");
+      expect(g.screen()).not.toContain("already running");
+      // 被停的 diff 之后不再启动别的 git 命令。
+      expect(g.subcommands().at(-1)).toBe("diff");
+    }
+    expect(g.sent).toEqual([]);
+    await g.close();
+  }, 30000);
+
+  it("审查期间开的一轮被 Esc 停下:排进那一轮的发现不丢,这一轮结束后进对话恰好一次", async () => {
+    const r = repo("review-esc-turn-", { "a.txt": "one\n" });
+    r.put("a.txt", "two\n");
+    let report: (turn: AssistantTurn) => void = () => {};
+    const s = await reviewApp(
+      [
+        () => new Promise<AssistantTurn>((resolve) => (report = resolve)),
+        (signal) =>
+          new Promise<AssistantTurn>((_, reject) =>
+            signal?.addEventListener("abort", () => reject(new Error("aborted"))),
+          ),
+        end("ack"),
+      ],
+      { root: r.root, env: r.env, trust: projectTrustKey(r.root) },
+    );
+    const reviewing = s.app.command("/review");
+    await until(() => s.sent.length === 1);
+    void s.app.submit("other work");
+    await until(() => s.sent.length === 2);
+    report(findings([{ file: "a.txt", line: 1, severity: "high", title: "T", detail: "d" }]));
+    await reviewing;
+    expect(s.custom()).toEqual([]);
+    s.term.feed("\x1b");
+    await until(() => !s.app.agent.running && s.custom().length === 1);
+    // 下一条用户消息带着它发出,恰好一次。
+    await s.app.submit("fix 1");
+    await until(() => s.sent.length === 3 && !s.app.agent.running);
+    expect(s.sent[2]?.messages.split("Automated code review of the working tree")).toHaveLength(2);
+    expect(s.custom()).toHaveLength(1);
     await s.close();
   });
 

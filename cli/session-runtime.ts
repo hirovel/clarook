@@ -9,7 +9,7 @@ import { fmtUsd, usageTotals } from "../src/cost.js";
 import { now } from "../src/events.js";
 import { setHistoryLabel } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
-import { queueToTurnEnd, type TerminationPolicy, type TurnDeps, waitForHook } from "../src/loop.js";
+import { queueToTurnEnd, type TurnDeps, waitForHook } from "../src/loop.js";
 import { deriveMessages } from "../src/messages.js";
 import type { PreparedModel } from "../src/model.js";
 import { parseEffort } from "../src/provider.js";
@@ -92,7 +92,7 @@ import { ProviderRegistry } from "./provider-registry.js";
 import type { ResourceDiscovery } from "./resource-discovery.js";
 import { discoverExtensionResources, extendResourceDiscovery } from "./resource-paths.js";
 import type { PreparedResourceInfo } from "./resources.js";
-import { createReview, REVIEW_STEPS } from "./review.js";
+import { createReview } from "./review.js";
 import { type DirectoryIssue, prepareSessionDirectory } from "./session-directory.js";
 import { discoverTemplates } from "./templates.js";
 import { applyToolPrompts } from "./tool-prompts.js";
@@ -1219,11 +1219,12 @@ export async function prepareSessionRuntime(options: {
                 ? [t]
                 : [],
           ),
-        termination: () =>
+        termination: (steps) =>
           builtinTermination(
-            REVIEW_STEPS,
+            steps,
             args.maxCost === undefined ? undefined : { limit: args.maxCost, estimate: sessionCost },
-          ) as TerminationPolicy,
+          ),
+        codeSteps: () => args.subagentMaxSteps ?? args.maxSteps,
         budget: (model) => {
           if (args.maxCost === undefined) return undefined;
           const selected = options.current?.()?.choice ?? choice;

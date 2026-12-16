@@ -2,7 +2,7 @@
 // 受信时三组文件与本会话标记正确;仓库配置里的 fsmonitor 与外部 diff 不运行;超时与输出上限给出说明。
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -51,7 +51,10 @@ const write = defineTool({
   },
 });
 
-function boot(cwd: string, deps: { trust?: string; env: NodeJS.ProcessEnv; spawned: string[][] }) {
+function boot(
+  cwd: string,
+  deps: { trust?: string; env: NodeJS.ProcessEnv; spawned: string[][]; children?: ChildProcess[] },
+) {
   const log = EventLog.create([
     { type: "session/start", at: "t", model: "m", system: "sys" },
     { type: "user/message", at: "t", text: "change b" },
@@ -66,7 +69,9 @@ function boot(cwd: string, deps: { trust?: string; env: NodeJS.ProcessEnv; spawn
   ]);
   const counting: GitSpawn = (file, args, options) => {
     deps.spawned.push(args);
-    return spawn(file, args, options);
+    const child = spawn(file, args, options);
+    deps.children?.push(child);
+    return child;
   };
   const provider: Provider = {
     model: "m",
@@ -181,14 +186,20 @@ describe("/diff 工作树页", () => {
     expect(existsSync(marker)).toBe(false);
     // 准备提交本身不能跑仓库里埋的程序:关掉 fsmonitor 与钩子再提交。
     writeFileSync(join(root, "REVIEW.md"), "rules\n");
+    // 目录名以 pathspec 魔法开头(:(glob)、:/):规则按字面路径查,不报错,也不读成顶层的 x/REVIEW.md。
+    for (const dir of [":(glob)d", "x", ":/x"]) mkdirSync(join(root, dir), { recursive: true });
+    writeFileSync(join(root, ":(glob)d", "REVIEW.md"), "glob rules\n");
+    writeFileSync(join(root, "x", "REVIEW.md"), "top x rules\n");
     const safe = (...args: string[]) =>
       execFileSync(
         "git",
         ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args],
         { cwd: root, env: { ...env, GIT_CONFIG_NOSYSTEM: "1" } },
       );
-    safe("add", "REVIEW.md");
+    safe("--literal-pathspecs", "add", "REVIEW.md", ":(glob)d/REVIEW.md", "x/REVIEW.md");
     safe("commit", "-qm", "rules");
+    writeFileSync(join(root, ":(glob)d", "n.txt"), "n\n");
+    writeFileSync(join(root, ":/x", "n.txt"), "n\n");
     writeFileSync(join(root, "big.txt"), "x".repeat(60 * 1024));
     const review = await reviewChanges(root, undefined, { env });
     if (!review.ok) throw new Error(review.message);
@@ -200,7 +211,11 @@ describe("/diff 工作树页", () => {
       bytes: 60 * 1024,
       note: "Content not shown: over 50 KiB.",
     });
-    expect(review.changes.rules).toEqual([{ path: "REVIEW.md", text: "rules\n", bytes: 6 }]);
+    // ls-tree 按树里的顺序列出。
+    expect(review.changes.rules).toEqual([
+      { path: ":(glob)d/REVIEW.md", text: "glob rules\n", bytes: 11 },
+      { path: "REVIEW.md", text: "rules\n", bytes: 6 },
+    ]);
     expect(existsSync(marker)).toBe(false);
     // 还没有提交的仓库:对空树比较,暂存的文件算新增,没有规则可读。
     const fresh = testDirectory("git-fresh-");
@@ -212,6 +227,95 @@ describe("/diff 工作树页", () => {
       first.ok && [first.changes.commit, first.changes.tracked.map((f) => f.status + f.path)],
     ).toEqual([undefined, ["An.txt"]]);
   });
+
+  it("类型变更、合并冲突与要加引号的路径:每个文件配自己的补丁段", async () => {
+    const root = testDirectory("git-pairing-");
+    const env = { ...gitEnv(join(root, ".git")), GIT_CONFIG_NOSYSTEM: "1" };
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env, stdio: "pipe" });
+    git("init", "-q", "-b", "main");
+    git("config", "user.email", "t@example.invalid");
+    git("config", "user.name", "t");
+    const files = { "a.txt": "base\n", "m.txt": "M-OLD\n", 'q"t.txt': "Q-OLD\n", t1: "T1\n" };
+    for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
+    git("add", ".");
+    git("commit", "-qm", "init");
+    git("checkout", "-qb", "side");
+    writeFileSync(join(root, "a.txt"), "side\n");
+    git("commit", "-qam", "side");
+    git("checkout", "-q", "main");
+    writeFileSync(join(root, "a.txt"), "main\n");
+    git("commit", "-qam", "main");
+    expect(() => git("merge", "-q", "side")).toThrow();
+    unlinkSync(join(root, "m.txt"));
+    symlinkSync("t1", join(root, "m.txt"));
+    writeFileSync(join(root, 'q"t.txt'), "Q-NEW\n");
+    const tree = await workingTree(root, { env });
+    if (!tree.ok) throw new Error(tree.message);
+    const shown = (file: { hunks?: { kind: string; text: string }[][]; note?: string }) =>
+      file.hunks?.flat().map((line) => line.kind + line.text) ?? file.note;
+    expect(tree.tree.unstaged.map((file) => [file.status, file.path, shown(file)])).toEqual([
+      ["U", "a.txt", ["+<<<<<<< HEAD", "+main", "+=======", "+side", "+>>>>>>> side"]],
+      ["T", "m.txt", ["-M-OLD", "+t1"]],
+      ["M", 'q"t.txt', ["-Q-OLD", "+Q-NEW"]],
+    ]);
+    // 已暂存一侧的未合并路径没有补丁段:只有它说明配不上,其余照常。
+    expect(tree.tree.staged.map((file) => [file.path, file.note])).toEqual([
+      ["a.txt", "Content not shown: the patch could not be matched to this file."],
+    ]);
+    const review = await reviewChanges(root, undefined, { env });
+    if (!review.ok) throw new Error(review.message);
+    expect(
+      review.changes.tracked.map((file) => [
+        file.path,
+        /^-M-OLD$[\s\S]*^\+t1$/m.test(file.text ?? ""),
+      ]),
+    ).toEqual([
+      ["a.txt", false],
+      ["m.txt", true],
+      ['q"t.txt', false],
+    ]);
+    expect(review.changes.tracked.every((file) => file.text !== undefined)).toBe(true);
+  });
+
+  it("工作树页读到一半时离开这一页或关掉对话框:git 进程组被杀,切回来重读", async () => {
+    const { root, env } = makeRepo("git-leave-");
+    // 受信仓库的过滤器照常运行;这里只借它让 git diff 慢下来。
+    writeFileSync(join(root, ".gitattributes"), "b.txt filter=slow\n");
+    execFileSync("git", ["config", "filter.slow.clean", "sleep 20; cat"], {
+      cwd: root,
+      env: { ...env, GIT_CONFIG_NOSYSTEM: "1" },
+    });
+    const spawned: string[][] = [];
+    const children: ChildProcess[] = [];
+    const { app, page } = boot(root, { trust: projectTrustKey(root), env, spawned, children });
+    const slow = async () => {
+      for (let i = 0; i < 400 && spawned.length < 4; i++)
+        await new Promise((r) => setTimeout(r, 10));
+      await new Promise((r) => setTimeout(r, 200));
+      const child = children.at(-1);
+      expect(child?.exitCode).toBe(null);
+      return child as ChildProcess;
+    };
+    const killed = async (child: ChildProcess) => {
+      for (let i = 0; i < 100 && child.signalCode === null; i++)
+        await new Promise((r) => setTimeout(r, 10));
+      expect(child.signalCode).toBe("SIGKILL");
+    };
+    await app.command("/diff");
+    app.dialogInput("\t");
+    const first = await slow();
+    app.dialogInput("\t");
+    await killed(first);
+    expect(page()).toContain("[This session]");
+    spawned.length = 0;
+    app.dialogInput("\t");
+    const second = await slow();
+    expect(spawned[0]?.[spawned[0].indexOf("core.quotePath=false") + 1]).toBe("rev-parse");
+    app.dialogInput("\x1b");
+    await killed(second);
+    expect(spawned).toHaveLength(4);
+    app.stop();
+  }, 20000);
 
   it("超时 30 秒与 8 MiB 输出上限都停下进程并说明", async () => {
     const root = testDirectory("git-limits-");

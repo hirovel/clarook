@@ -199,6 +199,8 @@ it("离线全树保留原坐标、分支和修订事实,安全呈现顺序内容
       outcome: "unknown",
       durationMs: 7,
     },
+    { type: "ext/event", at: "", source: "loop", kind: "fire", payload: { text: "LOOP RUN" } },
+    { type: "user/message", at: "", text: "LOOP RUN" },
     { type: "request/error", at: "", error: "REQUEST FAILED" },
     { type: "context/label", at: "", target: 2, label: `A LABEL ${attack}` },
     { type: "session/name", at: "", name: "Old name" },
@@ -291,8 +293,13 @@ it("离线全树保留原坐标、分支和修订事实,安全呈现顺序内容
   const shell = route.children.find((article) => article.children[0]?.textContent === "User shell");
   expect(shell?.textContent).toContain("Outcome unknown · 7 ms · stopped");
   expect(route.textContent).toContain("REQUEST FAILED");
+  // 循环到点发的消息不标成用户输入。
+  expect(
+    route.children.find((article) => article.textContent.includes("LOOP RUN"))?.children[0]
+      ?.textContent,
+  ).toBe("Automated loop message");
   const select = get("route");
-  expect(select.children.map((option) => option.value)).toEqual(["4", "11"]);
+  expect(select.children.map((option) => option.value)).toEqual(["4", "14"]);
   select.value = "4";
   select.dispatch("change");
   expect(route.textContent).toContain("BRANCH A");
@@ -302,7 +309,7 @@ it("离线全树保留原坐标、分支和修订事实,安全呈现顺序内容
   expect(select.value).toBe("2");
   get("parent").dispatch("click");
   expect(select.value).toBe("1");
-  expect(select.children.map((option) => option.value)).toEqual(["4", "11", "1"]);
+  expect(select.children.map((option) => option.value)).toEqual(["4", "14", "1"]);
   get("current").dispatch("click");
   expect(route.textContent).toContain("BRANCH B");
   get("journal").expand();

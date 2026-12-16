@@ -23,7 +23,7 @@ import { realPath } from "./tools/fs.js";
 import { DEFAULT_BYTES } from "./tools/truncate.js";
 
 export const REVIEW_SOURCE = "review";
-/** 审查者每次运行的步数上限:够跑几轮测试与探查,循环的审查者到这里就停。 */
+/** 完成时审查每次运行的步数上限:够跑几轮测试与探查,循环的审查者到这里就停。 */
 export const REVIEW_STEPS = 20;
 /** 消息里文件正文与 diff 的总量上限;超出的文件只列路径,由审查者自己读。 */
 export const INPUT_CHARS = 200_000;
@@ -479,8 +479,10 @@ export function createReview(opts: {
   model: string | undefined;
   /** 审查者的工具:read 与会话开着的命令工具,与主会话同样经过 tools.disable 与扩展替换。 */
   tools: () => Tool[];
-  /** 本次审查的终止策略(步数上限,有 maxCost 时还查花费)。 */
-  termination: () => TerminationPolicy;
+  /** 本次审查的终止策略(步数上限,有 maxCost 时还查花费);两个上限都没有时为 undefined。 */
+  termination: (steps: number | undefined) => TerminationPolicy | undefined;
+  /** /review 的步数上限,按普通子会话的规则:subagents.maxSteps,否则会话的 maxSteps,都没设为 undefined。 */
+  codeSteps: () => number | undefined;
   /** 发审查请求前的花费检查;返回理由就不发。审查有异议后再查一次,到了上限就只记结论、不交给模型。 */
   budget: (model: string | undefined) => string | undefined;
   task: Pick<TaskToolOptions, "model" | "modelFor" | "slots" | "onLog" | "onContinuationError">;
@@ -489,13 +491,16 @@ export function createReview(opts: {
   const record = (kind: string, payload: Record<string, unknown>) =>
     opts.log.append({ type: "ext/event", at: now(), source: REVIEW_SOURCE, kind, payload });
   /**
-   * 两种审查共用的派发:一个 review 类型的新子会话,工具是 read 与命令工具,步数上限 REVIEW_STEPS,
-   * 模型是 reviewModel 或会话的模型。返回子会话与它最后一条有字的回答;出错时带 error。
+   * 两种审查共用的派发:一个 review 类型的新子会话,工具是 read 与命令工具,模型是 reviewModel 或会话的模型。
+   * steps 是这次运行的步数上限:完成时审查每轮都跑,固定 REVIEW_STEPS;/review 由用户发起、要读的文件随改动变多,
+   * 按普通子会话的规则取(subagents.maxSteps,否则会话的 maxSteps,都没设就不限)。
+   * 返回子会话与它最后一条有字的回答;出错时带 error。
    */
   const reviewer = async (
     description: string,
     system: (shells: string[]) => string,
     brief: () => string,
+    steps: number | undefined,
     signal: AbortSignal,
   ): Promise<{ child?: ChildInfo; reply: string; error?: unknown }> => {
     let child: ChildInfo | undefined;
@@ -511,15 +516,18 @@ export function createReview(opts: {
             description,
             system: system(tools.flatMap((t) => (t.name === "read" ? [] : [t.name]))),
             tools: tools.map((t) => t.name),
-            maxSteps: REVIEW_STEPS,
+            ...(steps !== undefined && { maxSteps: steps }),
             ...(control.model && { model: control.model }),
           },
         },
         defaultType: "review",
-        slots: () => ({
-          ...(typeof slots === "function" ? slots() : slots),
-          termination: opts.termination(),
-        }),
+        slots: () => {
+          // 审查者不沿用会话的终止件:它的上限是自己的步数加会话的花费上限。
+          const { termination: _parent, ...rest } =
+            (typeof slots === "function" ? slots() : slots) ?? {};
+          const termination = opts.termination(steps);
+          return { ...rest, ...(termination && { termination }) };
+        },
         onChild: (info) => {
           child = info;
           opts.onChild?.(info);
@@ -557,6 +565,7 @@ export function createReview(opts: {
         "independent review of a finished turn",
         reviewPrompt,
         () => reviewInput(opts.log, start, opts.cwd, paths),
+        REVIEW_STEPS,
         signal ?? new AbortController().signal,
       );
       if (error !== undefined) return fail(signal?.aborted ? "interrupted" : errorMessage(error));
@@ -605,6 +614,7 @@ export function createReview(opts: {
         "independent code review of the working tree",
         codeReviewPrompt,
         () => request.brief,
+        opts.codeSteps(),
         signal,
       );
       // 停下的原因由停的一方给(Esc、/stop、界面关闭)。

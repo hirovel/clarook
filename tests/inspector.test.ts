@@ -1131,7 +1131,7 @@ describe("请求检视器", () => {
       stopReason: calls.length ? "tool" : "end",
     });
     const skills =
-      "# Skills\nUse a skill.\n- alpha: A  /s/alpha/SKILL.md\n- beta: B  /s/beta/SKILL.md";
+      "# Skills\nUse a skill.\n- alpha: A.  Two spaces in the description.  /s/alpha/SKILL.md\n- beta: B  /s/beta/SKILL.md";
     const events: AgentEvent[] = [
       {
         type: "session/start",
@@ -1139,35 +1139,40 @@ describe("请求检视器", () => {
         model: "m",
         system: [{ id: "skills", name: "Skills", text: skills, enabled: true }],
       },
+      { type: "session/directory", at, cwd: "/s/project", environment: "" },
       { type: "tools/snapshot", at, tools: [read, bash, edit] },
-      request([read, bash, edit]), // 2
+      request([read, bash, edit]), // 3
       {
         type: "request/usage",
         at,
-        request: 2,
+        request: 3,
         model: "m",
         usage: { inputTokens: 1000, outputTokens: 1, cacheReadTokens: 0 },
       },
-      reply([{ id: "r1", name: "read", args: { path: "/s/alpha/SKILL.md" } }]), // 4
-      request([read, bash, edit]), // 5
+      // 相对路径按会话目录解析:../alpha/SKILL.md 是 alpha;项目里另一个 SKILL.md 不算任何技能。
+      reply([
+        { id: "r1", name: "read", args: { path: "../alpha/SKILL.md" } },
+        { id: "r2", name: "read", args: { path: "SKILL.md" } },
+      ]), // 5
+      request([read, bash, edit]), // 6
       {
         type: "request/usage",
         at,
-        request: 5,
+        request: 6,
         model: "m",
         usage: { inputTokens: 1000, outputTokens: 1, cacheReadTokens: 1000 },
       },
-      reply([{ id: "c1", name: "codemode", args: {} }]), // 7
+      reply([{ id: "c1", name: "codemode", args: {} }]), // 8
       // 脚本里调用的 bash 也算调用过。
       {
         type: "tool/call",
         at,
         call: { id: "b1", name: "bash", args: {} },
-        parent: { callEvent: 7, callId: "c1" },
+        parent: { callEvent: 8, callId: "c1" },
       },
       // tool_search 载入 MCP 工具;同时 edit 的描述变了。
       { type: "tools/snapshot", at, tools: [read, bash, editLonger, search] },
-      request([read, bash, editLonger, search]), // 10:没有用量
+      request([read, bash, editLonger, search]), // 11:没有用量
       reply([]),
     ];
     const report = unusedDefinitions(events, {

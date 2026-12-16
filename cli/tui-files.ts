@@ -429,10 +429,18 @@ function treeText(ctx: TuiContext, root: string, tree: WorkingTree): string {
   ].join("\n");
 }
 
-/** 工作树页:第一次切到它时才过门槛并运行 git;门槛不过时一个进程都不启动,只说原因。 */
-function workingTreePage(ctx: TuiContext): { text: () => string; open: () => void } {
+/**
+ * 工作树页:切到它时才过门槛并运行 git;门槛不过时一个进程都不启动,只说原因。
+ * 读完之前离开这一页或关掉对话框,git 被中止,下次切回来重读。
+ */
+function workingTreePage(ctx: TuiContext): {
+  text: () => string;
+  open: () => void;
+  leave: () => void;
+} {
   let text = c.muted("Reading git…");
   let opened = false;
+  let reading: AbortController | undefined;
   return {
     text: () => text,
     open() {
@@ -443,10 +451,20 @@ function workingTreePage(ctx: TuiContext): { text: () => string; open: () => voi
         text = c.notice(access.message);
         return;
       }
-      void workingTree(access.root, ctx.deps.git).then((result) => {
+      const control = new AbortController();
+      reading = control;
+      void workingTree(access.root, { ...ctx.deps.git, signal: control.signal }).then((result) => {
+        if (control.signal.aborted) return;
+        reading = undefined;
         text = result.ok ? treeText(ctx, access.root, result.tree) : c.danger(result.message);
         if (ctx.active()) ctx.tui.requestRender();
       });
+    },
+    leave() {
+      if (!reading) return;
+      reading.abort();
+      reading = undefined;
+      opened = false;
     },
   };
 }
@@ -454,7 +472,7 @@ function workingTreePage(ctx: TuiContext): { text: () => string; open: () => voi
 /** 两页并列,Tab 切换;每页各自滚动。 */
 function pagedReview(
   ctx: TuiContext,
-  pages: { name: string; text: () => string; open?: () => void }[],
+  pages: { name: string; text: () => string; open?: () => void; leave?: () => void }[],
 ): Component {
   let current = 0;
   const views = pages.map((page, index) =>
@@ -476,6 +494,7 @@ function pagedReview(
     render: (width) => (views[current] as Component).render(width),
     handleInput(data) {
       if (pressed(data, "tui.input.tab")) {
+        pages[current]?.leave?.();
         current = (current + 1) % views.length;
         pages[current]?.open?.();
         ctx.tui.requestRender();
@@ -489,10 +508,13 @@ function pagedReview(
 /** /diff:第一页是本会话的改动(不启动 git);Tab 切到工作树页,受信项目里才运行 git。 */
 export function diffCommand(ctx: TuiContext): void {
   const session = sessionPage(ctx);
+  const tree = workingTreePage(ctx);
+  // 对话框关闭(含界面停止时的关闭)中止还在跑的 git。
   ctx.dialog.open(
     pagedReview(ctx, [
       { name: "This session", text: () => session },
-      { name: "Working tree", ...workingTreePage(ctx) },
+      { name: "Working tree", ...tree },
     ]),
+    tree.leave,
   );
 }

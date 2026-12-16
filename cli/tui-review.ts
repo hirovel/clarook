@@ -93,7 +93,11 @@ export async function reviewCommand(ctx: TuiContext, arg: string): Promise<void>
   running.set(log, entry);
   ctx.updateStatus();
   try {
-    const read = await reviewChanges(access.root, args.base, ctx.deps.git);
+    // Esc、/stop 与界面停止中止这个信号:正在跑的 git 进程组随之被杀,后面的命令不再启动。
+    const read = await reviewChanges(access.root, args.base, {
+      ...ctx.deps.git,
+      signal: entry.abort.signal,
+    });
     if (entry.abort.signal.aborted) {
       if (ctx.active()) ctx.note(c.muted("Code review stopped before the reviewer started."));
       return;
@@ -135,17 +139,34 @@ export async function reviewCommand(ctx: TuiContext, arg: string): Promise<void>
       text: findingsMessage(outcome.findings, base),
       details: { findings: outcome.findings.findings.length },
     };
-    try {
-      // 空闲:直接成为对话里的一条消息,不开新的一轮。
-      // 审查期间用户开了一轮:交给 Agent 的队列,在下一步的边界送进那一轮,不打断正在跑的工具调用。
-      if (!ctx.agent.running)
+    const append = () => {
+      try {
         log.append({ type: "custom/message", at: now(), inputId: randomUUID(), ...message });
-      else ctx.agent.sendMessage(message, { triggerTurn: false });
-    } catch (error) {
-      if (ctx.active())
-        ctx.note(
-          c.danger(`The findings were not added to the conversation: ${errorMessage(error)}`),
-        );
+      } catch (error) {
+        if (ctx.active())
+          ctx.note(
+            c.danger(`The findings were not added to the conversation: ${errorMessage(error)}`),
+          );
+      }
+    };
+    // 空闲:直接成为对话里的一条消息,不开新的一轮。
+    if (!ctx.agent.running) append();
+    else {
+      // 审查期间用户开了一轮:交给 Agent 的队列,在下一步的边界送进那一轮,不打断正在跑的工具调用。
+      // 那一轮被停下时,队列里的自动消息会被丢掉(正在停的一轮也不收):等它结束,没送到的直接补进对话。
+      let queued: string | undefined;
+      try {
+        queued = ctx.agent.sendMessage(message, { triggerTurn: false }).id;
+      } catch {}
+      void ctx.agent
+        .waitForIdle()
+        .catch(() => {})
+        .then(() => {
+          const delivered =
+            queued !== undefined &&
+            log.events.some((e) => e.type === "custom/message" && e.inputId === queued);
+          if (!delivered && ctx.active()) append();
+        });
     }
   } finally {
     if (running.get(log) === entry) running.delete(log);

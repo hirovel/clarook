@@ -1,6 +1,7 @@
 // 声明了但本会话从没调用或载入的定义:工具(内置、扩展、MCP)与系统提示词里的技能目录行。
 // 纯投影:只读主会话事件数组,不进请求、不加状态。每次请求按当时真正发出的目录计数,
 // 所以 tool_search 之后才载入的定义只算携带它的那些请求。子会话不在这份日志里,不计入。
+import { isAbsolute, resolve } from "node:path";
 import { estimateTokens, toolDefinitionTokens } from "../src/context.js";
 import type { Price } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest, type Usage } from "../src/events.js";
@@ -83,7 +84,7 @@ function classify(
   return { kind: "extension", setting: `tools.disable [${name}]` };
 }
 
-/** 系统提示词 # Skills 节的目录行:`- 名字: 描述  路径`。 */
+/** 系统提示词 # Skills 节的目录行:`- 名字: 描述  路径`。描述里可能也有双空格,路径取最后一个双空格之后。 */
 function skillLines(
   prompt: ReturnType<typeof systemAt>,
 ): { name: string; path: string; tokens: number }[] {
@@ -92,24 +93,32 @@ function skillLines(
   );
   if (!section) return [];
   return section.text.split("\n").flatMap((line) => {
-    const match = /^- ([^:]+): .*? {2}(\S.*)$/.exec(line);
+    const match = /^- ([^:]+): .* {2}(\S.*)$/.exec(line);
     return match
       ? [{ name: match[1] as string, path: match[2] as string, tokens: estimateTokens(line) }]
       : [];
   });
 }
 
-/** 技能被载入的证据:read 读了它的 SKILL.md、skill 工具点了它的名字,或用户 /名 展开了它。 */
-function usedSkills(events: readonly AgentEvent[]): { reads: string[]; names: Set<string> } {
-  const reads: string[] = [];
+/**
+ * 技能被载入的证据:read 读了它的 SKILL.md、skill 工具点了它的名字,或用户 /名 展开了它。
+ * read 的路径像 read 工具那样按当时的会话目录解析成绝对路径;还不知道目录时相对路径不算证据。
+ */
+function usedSkills(events: readonly AgentEvent[]): { reads: Set<string>; names: Set<string> } {
+  const reads = new Set<string>();
   const names = new Set<string>();
+  let cwd: string | undefined;
   const call = (name: string, args: unknown) => {
     const a = (args ?? {}) as Record<string, unknown>;
-    if (name === "read" && typeof a.path === "string") reads.push(a.path.replace(/^\.\//, ""));
+    if (name === "read" && typeof a.path === "string") {
+      if (isAbsolute(a.path)) reads.add(resolve(a.path));
+      else if (cwd !== undefined) reads.add(resolve(cwd, a.path));
+    }
     if (name === "skill" && typeof a.name === "string") names.add(a.name);
   };
   for (const e of events) {
-    if (e.type === "assistant/message") for (const tc of e.toolCalls) call(tc.name, tc.args);
+    if (e.type === "session/directory") cwd = e.cwd;
+    else if (e.type === "assistant/message") for (const tc of e.toolCalls) call(tc.name, tc.args);
     else if (e.type === "tool/call") call(e.call.name, e.call.args);
     else if (e.type === "user/message" || e.type === "custom/message") {
       const match = /^Skill "([^"]+)" \(/.exec(e.text);
@@ -118,9 +127,6 @@ function usedSkills(events: readonly AgentEvent[]): { reads: string[]; names: Se
   }
   return { reads, names };
 }
-
-const skillRead = (path: string, reads: readonly string[]) =>
-  reads.some((read) => read === path || path.endsWith(`/${read}`));
 
 /**
  * 声明集合减去调用集合。每一行的 token = 各请求里该定义的估算之和;
@@ -219,8 +225,7 @@ export function unusedDefinitions(
   const unused = [...rows.entries()]
     .filter(([key, row]) =>
       key.startsWith("skill:")
-        ? !skillsUsed.names.has(row.name) &&
-          !skillRead(skillPaths.get(row.name) ?? "", skillsUsed.reads)
+        ? !skillsUsed.names.has(row.name) && !skillsUsed.reads.has(skillPaths.get(row.name) ?? "")
         : !called.has(row.name),
     )
     .map(([, { priced, ...row }]) => {
