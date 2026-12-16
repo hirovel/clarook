@@ -1019,6 +1019,8 @@ describe("Agent setup", () => {
       mode: "off",
       model: undefined,
       beforeIdle: async () => undefined,
+      refusal: () => undefined,
+      code: async () => ({ ok: false, reason: "unused", started: false }),
     };
     const { app, term, menu, doc } = boot(
       {

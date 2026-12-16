@@ -1903,11 +1903,11 @@ describe("命令的分支", () => {
         skills: [
           ...discoverSkills(tmp, { sources }).items,
           {
-            name: "review",
-            description: "review text",
+            name: "proofread",
+            description: "proofread text",
             body: "Read the request exactly.",
-            path: "review/SKILL.md",
-            dir: "review",
+            path: "proofread/SKILL.md",
+            dir: "proofread",
             disableModelInvocation: false,
           },
         ],
@@ -1999,7 +1999,7 @@ describe("命令的分支", () => {
     expect(d).toContain("› Hi world");
     const structured =
       "Read this:\n```python\ndef f():\n    return 'a  b'\n```\n\n| A | B |\n|---|---|";
-    await app.command(`/review ${structured}`);
+    await app.command(`/proofread ${structured}`);
     expect([...log.events].reverse().find((e) => e.type === "user/message")).toMatchObject({
       text: expect.stringContaining(`User request:\n${structured}`),
     });

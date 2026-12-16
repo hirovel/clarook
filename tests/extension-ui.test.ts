@@ -27,7 +27,7 @@ export const flags = { "review-style": { type: "string", default: "compact" } };
 export const state = { starts: 0, releases: 0, ctx: null, ui: null };
 export default (ctx) => {
   state.starts++; state.ctx = ctx; state.ui = ctx.ui; state.flag = ctx.getFlag("review-style");
-  return { shortcuts: [{key: "alt+y", description: "Review locally", handler() { state.keys = (state.keys ?? 0) + 1; ctx.ui.setStatus("key", "Shortcut reviewed"); }}], commands: [{name: "review", description: "Review locally", handler() { ctx.ui.setStatus("review", "Review ready"); }}], dispose() {state.releases++;} };
+  return { shortcuts: [{key: "alt+y", description: "Review locally", handler() { state.keys = (state.keys ?? 0) + 1; ctx.ui.setStatus("key", "Shortcut reviewed"); }}], commands: [{name: "local-review", description: "Review locally", handler() { ctx.ui.setStatus("review", "Review ready"); }}], dispose() {state.releases++;} };
 };`,
   );
   const log = options.log ?? new EventLog();
@@ -93,7 +93,7 @@ describe("扩展UI实例与真实TUI接线", () => {
       expect(doc()).toContain("Review widget");
       expect(doc()).toContain("Review status");
       expect(doc()).toContain("Review header");
-      await app.command("/review");
+      await app.command("/local-review");
       expect(doc()).toContain("Review ready");
       term.feed("\x1by");
       await tick();

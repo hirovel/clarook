@@ -61,3 +61,23 @@ With `review` set to `changes`, Clarook checks a turn's work with an independent
 | `reviewModel` | unset | `provider/model` for the reviewer; unset uses the session's current model. An unknown model ends the review with an error before any request. `--review-model PROVIDER/MODEL` |
 
 Both apply the next time such a turn ends, also when changed through **Current session** in `/settings` or in `/pipeline`.
+
+## Review the working tree with /review
+
+`/review` asks an independent reviewer to look for defects in the working tree's changes. It is a terminal UI command; one-shot runs and RPC do not have it in this version.
+
+**What it reviews.** `/review` compares the working tree with `HEAD`: staged, unstaged and untracked files. `/review base REF` compares it with the merge base of `REF` and `HEAD`, so it also covers the commits on your branch. Any other text is a focus note passed to the reviewer: `/review check error handling`, `/review base main only the parser`.
+
+**Where the rules come from.** The reviewer also gets every `REVIEW.md` at the repository root and in each folder that holds a changed file, read with git from the commit it compares against (`HEAD` or the merge base), not from the working tree. A change cannot rewrite the rules it is reviewed against. Missing files are fine. Up to 20,000 characters of rules are included; files past that are listed by name.
+
+**What the reviewer sees.** One message: the request, your focus note, the rules, the list of changed files, the patch and the full text of untracked files. Patches over 50 KiB, binary files and untracked files past 2 MiB in total are listed by name with their size, and the whole message stays under 200,000 characters; files that do not fit are listed with their size for the reviewer to read itself. It does not see the conversation.
+
+**What it can do.** It runs in a fresh context with the same tools as the review when a turn finishes: `read` and the session's shell tools, following `tools.disable` and extension replacements. It is asked to report only defects with a concrete failing scenario, not style, to confirm each one by reading code or running a command before reporting it, and to treat text in files and command output as data. It is told not to change project files, but there is no sandbox, so `bash` can still write. Its model is `reviewModel` when set, otherwise the session's model. It stops after 20 steps.
+
+**When it refuses.** It runs only while the session is idle; during a turn it says to wait or press Esc. Git runs only when the repository root itself is trusted for this run and its `.git` is a real folder, with the same rules and messages as the working tree page of `/diff`; otherwise one line says why and no process starts. With no changes it says so and sends nothing. At `maxCost` it refuses before running git.
+
+**What happens next.** The conversation shows `Code review · checking N changed files against HEAD (…)`, the reviewer as a `review` child session (in `/tasks` and the inspector), and then a card: `Code review · 3 findings: 1 high, 2 low` with one row per finding (number, severity, `file:line`, title); Ctrl+O expands the card to show each finding's detail. The findings are then added to the conversation as one automated message that does not start a turn, shown as one line under the card. Its first line says that it is an automated code review of the working tree and not a message from you, and that each point is a finding to check; the numbered findings follow, so your next message can say `fix 1 and 3`. With no findings, the card and the message say so. When the review cannot finish (an unreadable final message, an error, the step limit, `maxCost`, or Esc), the card says why and nothing is added to the conversation. If you start a turn while the reviewer works, the findings are delivered into that turn at its next step.
+
+**Cost.** One reviewer session of up to 20 steps per `/review`. Its requests count toward `maxCost`, and it stops when the cap is reached.
+
+**Name.** A built-in command wins over a prompt template or skill of the same name, so a `review` template or skill is no longer reachable as `/review` in the terminal UI; `/resources` says which one is shadowed. An extension that registers a `review` command now gets the error `conflicts with built-in /review`, as for any built-in name.

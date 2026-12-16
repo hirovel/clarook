@@ -106,6 +106,10 @@ steps() { # steps <列> <行>
   step "/diff working tree refuses git in an untrusted project" waitfor "Git runs only in trusted projects" 10
   shot 05d2-diff-untrusted >/dev/null
   step "Esc leaves /diff" back
+  # /review 走同一道门槛:未受信时一行原因,不启动 git、不派审查者。
+  lit "/review"
+  keys Enter
+  step "/review refuses git in an untrusted project" waitfor "Git runs only in trusted projects" 10
 
   # 旁问:假模型看到前面两个工具结果,给出结论;答案在浮层里,不进对话。
   lit "/btw what did you read?"
@@ -192,6 +196,12 @@ steps() { # steps <列> <行>
   step "/diff working tree lists untracked files from git" waitfor "Untracked · 2 files" 15
   shot 09-diff-working-tree >/dev/null
   step "Esc leaves the working tree page" back
+  # 受信仓库里 /review:假模型的审查者回一条发现;卡片列出它,发现作为一条自动消息进对话。
+  lit "/review"
+  keys Enter
+  step "/review shows the reviewer's finding on a card" waitfor "Code review · 1 finding" 30
+  step "/review adds the findings as one automated message" waitfor "findings added to the conversation" 10
+  shot 10-review >/dev/null
   stop
 }
 

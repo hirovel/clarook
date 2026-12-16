@@ -72,6 +72,11 @@ export const COMMANDS: Command[] = [
   },
   { name: "diff", description: "What write and edit changed in files this session, as diffs" },
   {
+    name: "review",
+    description:
+      "An independent reviewer checks the working tree's changes; base REF reviews since a branch",
+  },
+  {
     name: "btw",
     description: "Ask a side question about the conversation; the answer is not added to it",
   },

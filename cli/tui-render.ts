@@ -44,7 +44,7 @@ import { keyLabel } from "./keybindings.js";
 import { isLoopRun } from "./loop.js";
 import { renderMermaidBlocks } from "./mermaid.js";
 import { inkTail } from "./motion.js";
-import { REVIEW_SOURCE, reviewCard, reviewFeedback } from "./review.js";
+import { CODE_REVIEW_TYPE, REVIEW_SOURCE, reviewCard, reviewFeedback } from "./review.js";
 import { PROMPT_MARK } from "./terminal-extras.js";
 import { c, G, markdownTheme } from "./theme.js";
 import {
@@ -1239,6 +1239,14 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
         ctx.note(c.muted("· automated goal message sent to the model · the next round starts"));
         break;
       }
+      // /review 的发现:全文已在上面的卡片里,这里只留一行说明它进了对话、没有开新的一轮。
+      if (e.source === REVIEW_SOURCE && e.customType === CODE_REVIEW_TYPE) {
+        ctx.transcript = ctx.root;
+        ctx.note(
+          c.muted("· findings added to the conversation as an automated message · no turn started"),
+        );
+        break;
+      }
       const renderer = ctx.deps.messageRenderers?.[e.customType];
       const fallback = () => [
         c.muted(plainDisplayText(e.customType)),
@@ -1433,7 +1441,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
         break;
       }
       // 审查结论是一张卡片:标题一行,清单逐项在下面,与工具结果一样按设置折起。
-      const card = e.kind === "verdict" ? reviewCard(e) : undefined;
+      const card = e.kind === "verdict" || e.kind === "code-findings" ? reviewCard(e) : undefined;
       // 标记跟着结论走:通过 ✓,有异议 ✗;不算工具错误,不带 error 字样。
       if (card?.rows.length) {
         const rec = {
@@ -1449,7 +1457,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
         ctx.view.toolNodes.push(node);
         // 结论挂在根上,不属于哪一步:那一步折起之后,审查的结果仍然看得见。
         ctx.root.addChild(node);
-        if (e.payload.status === "objected" && !e.payload.held)
+        if (e.kind === "verdict" && e.payload.status === "objected" && !e.payload.held)
           ctx.view.reviewFeedback = reviewFeedback(String(e.payload.feedback));
         break;
       }

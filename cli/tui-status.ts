@@ -16,6 +16,7 @@ import { c, G } from "./theme.js";
 import { currentDispatch, displayContextWindow, type TuiContext } from "./tui-context.js";
 import { goalStatusLine } from "./tui-goal.js";
 import { loopStatusLine } from "./tui-loop.js";
+import { codeReviewStatusLine } from "./tui-review.js";
 import { shellDraft, shellInput } from "./tui-shell.js";
 import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
 
@@ -239,6 +240,7 @@ export class RuntimeStatus implements Component {
       ).length ?? 0;
     const other = ctx.deps.backgroundInOtherSessions?.() ?? 0;
     const goal = preview ? undefined : goalStatusLine(ctx);
+    const codeReview = preview ? undefined : codeReviewStatusLine(ctx);
     const loop = preview ? undefined : loopStatusLine(ctx);
     const selected =
       view.selectedStep !== undefined
@@ -365,6 +367,10 @@ export class RuntimeStatus implements Component {
         : []),
       // 目标会自己开下一轮并花钱:和后台任务一样常驻,不受 statusWidgets 的选择影响。
       ...(goal ? wrapTextWithAnsi(c.notice(goal), inner).map((line) => ` ${line}`) : []),
+      // /review 在花钱:审查者跑完之前常驻一行,说怎样停。
+      ...(codeReview
+        ? wrapTextWithAnsi(c.notice(codeReview), inner).map((line) => ` ${line}`)
+        : []),
       // 循环同理:到点会自己开一轮。
       ...(loop ? wrapTextWithAnsi(c.notice(loop), inner).map((line) => ` ${line}`) : []),
       ...(other

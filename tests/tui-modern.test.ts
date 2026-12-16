@@ -426,7 +426,7 @@ describe("文件补全", () => {
         { name: "local-info", description: "VISIBLE_EXTENSION", handler: extensionHandler },
       ],
       templates: [
-        { name: "review", description: "WINNING_TEMPLATE", body: "$ARGUMENTS", path: "t.md" },
+        { name: "triage", description: "WINNING_TEMPLATE", body: "$ARGUMENTS", path: "t.md" },
         { name: "help", description: "HIDDEN_HELP_TEMPLATE", body: "hidden", path: "help.md" },
       ],
       skills: [
@@ -439,11 +439,11 @@ describe("文件补全", () => {
           disableModelInvocation: false,
         },
         {
-          name: "review",
-          description: "HIDDEN_REVIEW_SKILL",
+          name: "triage",
+          description: "HIDDEN_TRIAGE_SKILL",
           body: "hidden",
-          path: "review/SKILL.md",
-          dir: "review",
+          path: "triage/SKILL.md",
+          dir: "triage",
           disableModelInvocation: false,
         },
       ],
@@ -451,7 +451,7 @@ describe("文件补全", () => {
     try {
       for (const [prefix, completion, description, hidden] of [
         ["/au", "/audit ", "VISIBLE_SKILL", ""],
-        ["/rev", "/review ", "WINNING_TEMPLATE", "HIDDEN_REVIEW_SKILL"],
+        ["/tri", "/triage ", "WINNING_TEMPLATE", "HIDDEN_TRIAGE_SKILL"],
         ["/hel", "/help ", "Commands and keys", "HIDDEN_HELP_TEMPLATE"],
         ["/local-i", "/local-info ", "VISIBLE_EXTENSION", ""],
       ] as const) {

@@ -7,7 +7,7 @@ import { type AgentEvent, now, sideRequestAsking, sideRequestText } from "../src
 import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { TaskSessions } from "../src/subagent.js";
-import { lastVerdict, looseBoolean } from "./review.js";
+import { lastVerdict, looseBoolean, oneLine } from "./review.js";
 
 export const GOAL_SOURCE = "goal";
 /** 连续这么多个目标轮没有成功的工具调用就暂停。 */
@@ -36,11 +36,7 @@ export const GOAL_REASON_MAX = 500;
  * 理由是模型输出,会进下一轮的自动消息,也上屏幕:所有空白(含换行)压成一个空格,截到上限。
  * 一行写不出能冒充 Goal: 或 User: 的新行;很长的理由也不会每轮原样再发。
  */
-function goalReason(text: string): string {
-  const flat = text.replace(/\s+/g, " ").trim();
-  const chars = [...flat];
-  return chars.length > GOAL_REASON_MAX ? `${chars.slice(0, GOAL_REASON_MAX - 1).join("")}…` : flat;
-}
+const goalReason = (text: string) => oneLine(text, GOAL_REASON_MAX);
 
 /** met 必须有;impossible 缺省为假;reason 缺省为空。最后一个形状对的对象算数。 */
 export function parseGoalVerdict(text: string): GoalVerdict | undefined {

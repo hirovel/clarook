@@ -244,14 +244,24 @@ function nameStatus(out: Buffer): { status: string; path: string }[] {
   return entries;
 }
 
+/** 补丁段不给正文的原因:二进制或超过单文件上限。工作树页与 /review 共用。 */
+function withheld(section: string): string | undefined {
+  if (
+    section
+      .split("\n")
+      .some((line) => /^Binary files .* differ$/.test(line) || line === "GIT binary patch")
+  )
+    return "binary file";
+  if (Buffer.byteLength(section) > DEFAULT_BYTES) return `over ${DEFAULT_BYTES / 1024} KiB`;
+  return undefined;
+}
+
 /** 一个文件的补丁段 → 改动段;超过单文件上限或是二进制时只给说明。 */
-function patchFile(section: string, entry: { status: string; path: string }): TreeFile {
+function patchFile(section: string, entry: Entry): TreeFile {
   const file: TreeFile = { ...entry, added: 0, removed: 0 };
+  const skip = withheld(section);
+  if (skip) return { ...file, note: `Content not shown: ${skip}.` };
   const lines = section.split("\n");
-  if (lines.some((line) => /^Binary files .* differ$/.test(line) || line === "GIT binary patch"))
-    return { ...file, note: "Content not shown: binary file." };
-  if (Buffer.byteLength(section) > DEFAULT_BYTES)
-    return { ...file, note: `Content not shown: over ${DEFAULT_BYTES / 1024} KiB.` };
   const hunks: DiffLine[][] = [];
   for (const line of lines) {
     if (line.startsWith("@@")) hunks.push([]);
@@ -276,63 +286,90 @@ function patchFile(section: string, entry: { status: string; path: string }): Tr
   return { ...file, hunks };
 }
 
-/** 补丁按 diff --git 切段;与 name-status 同序,对不上时只列名字。 */
-function patchFiles(names: { status: string; path: string }[], patch: Buffer): TreeFile[] {
-  const sections = patch
+type Entry = { status: string; path: string };
+type Run = (args: string[]) => Promise<GitResult>;
+type Failed = { ok: false; message: string };
+
+/**
+ * 一组 diff:先 name-status,再补丁,补丁按 diff --git 切段,与 name-status 同序配对。
+ * 段数对不上时 sections 为 undefined,调用方只列名字。
+ */
+async function diffPair(
+  run: Run,
+  before: string[],
+  context: string,
+  after: string[] = [],
+): Promise<{ ok: true; entries: Entry[]; sections: string[] | undefined } | Failed> {
+  const names = await run(["diff", ...before, "--name-status", "-z", ...DIFF, ...after]);
+  if (!names.ok) return names;
+  const entries = nameStatus(names.stdout);
+  if (!entries.length) return { ok: true, entries, sections: [] };
+  const patch = await run(["diff", ...before, context, ...DIFF, ...after]);
+  if (!patch.ok) return patch;
+  const sections = patch.stdout
     .toString("utf8")
     .split(/^(?=diff --git )/m)
     .filter((part) => part.startsWith("diff --git "));
-  if (sections.length !== names.length)
-    return names.map((entry) => ({
-      ...entry,
-      added: 0,
-      removed: 0,
-      note: "Content not shown: the patch could not be matched to this file.",
-    }));
-  return names.map((entry, i) => patchFile(sections[i] as string, entry));
+  return { ok: true, entries, sections: sections.length === entries.length ? sections : undefined };
 }
 
+const UNMATCHED = "Content not shown: the patch could not be matched to this file.";
+
+type Untracked = { path: string; text?: string; note?: string; bytes: number };
+
 /** 未跟踪文件由本进程读,不经 git diff --no-index(那条路径会运行仓库的过滤器)。 */
-function untrackedFiles(root: string, paths: string[]): TreeFile[] {
+function readUntracked(root: string, paths: string[]): Untracked[] {
   let budget = UNTRACKED_TOTAL_BYTES;
   return paths.map((path) => {
-    const file: TreeFile = { path, status: "?", added: 0, removed: 0 };
     const full = join(root, path);
     try {
       const st = lstatSync(full);
-      if (st.isSymbolicLink()) return { ...file, note: "Symbolic link; not followed." };
+      if (st.isSymbolicLink()) return { path, bytes: 0, note: "Symbolic link; not followed." };
       if (!st.isFile())
-        return { ...file, note: "Not a regular file (a nested repository or directory)." };
+        return {
+          path,
+          bytes: 0,
+          note: "Not a regular file (a nested repository or directory).",
+        };
       if (st.size > DEFAULT_BYTES)
-        return { ...file, note: `Content not shown: over ${DEFAULT_BYTES / 1024} KiB.` };
+        return {
+          path,
+          bytes: st.size,
+          note: `Content not shown: over ${DEFAULT_BYTES / 1024} KiB.`,
+        };
       if (st.size > budget)
         return {
-          ...file,
-          note: `Content not shown: this page already shows ${UNTRACKED_TOTAL_BYTES / 1024 / 1024} MiB of untracked files.`,
+          path,
+          bytes: st.size,
+          note: `Content not shown: ${UNTRACKED_TOTAL_BYTES / 1024 / 1024} MiB of untracked files are already shown.`,
         };
       const bytes = readFileSync(full);
       if (bytes.subarray(0, 8192).includes(0))
-        return { ...file, note: "Content not shown: binary file." };
+        return { path, bytes: bytes.length, note: "Content not shown: binary file." };
       budget -= bytes.length;
-      const text = bytes.toString("utf8").replace(/\n$/, "");
-      const lines: DiffLine[] = text ? text.split("\n").map((t) => ({ kind: "+", text: t })) : [];
-      return {
-        ...file,
-        added: lines.length,
-        ...(lines.length ? { hunks: [lines] } : { note: "Empty file." }),
-      };
+      return { path, bytes: bytes.length, text: bytes.toString("utf8") };
     } catch (error) {
-      return { ...file, note: `Cannot read it: ${errorMessage(error)}` };
+      return { path, bytes: 0, note: `Cannot read it: ${errorMessage(error)}` };
     }
   });
 }
 
-/** 已暂存(索引对 HEAD)、未暂存(工作树对索引)、未跟踪。调用方先过 gitAccess。 */
-export async function workingTree(
-  root: string,
-  opts: GitRunOptions = {},
-): Promise<{ ok: true; tree: WorkingTree } | { ok: false; message: string }> {
-  const run = (args: string[]) => runGit(root, args, opts);
+function untrackedFiles(root: string, paths: string[]): TreeFile[] {
+  return readUntracked(root, paths).map(({ path, text, note }) => {
+    const file: TreeFile = { path, status: "?", added: 0, removed: 0 };
+    if (text === undefined) return { ...file, ...(note && { note }) };
+    const body = text.replace(/\n$/, "");
+    const lines: DiffLine[] = body ? body.split("\n").map((t) => ({ kind: "+", text: t })) : [];
+    return {
+      ...file,
+      added: lines.length,
+      ...(lines.length ? { hunks: [lines] } : { note: "Empty file." }),
+    };
+  });
+}
+
+/** 第一条命令:git 报告的仓库必须就是门槛找到的根,否则什么都不显示。 */
+async function pinned(run: Run, root: string): Promise<Failed | undefined> {
   const where = await run(["rev-parse", "--show-toplevel", "--absolute-git-dir"]);
   if (!where.ok) return where;
   const [top, dir] = where.stdout.toString("utf8").trim().split("\n");
@@ -345,29 +382,191 @@ export async function workingTree(
   };
   if (real(top) !== real(root) || real(dir) !== real(join(root, ".git")))
     return { ok: false, message: `git reports a different repository (${top}); nothing is shown.` };
+  return undefined;
+}
+
+const untrackedPaths = async (run: Run): Promise<{ ok: true; paths: string[] } | Failed> => {
+  const others = await run(["ls-files", "-z", "--others", "--exclude-standard"]);
+  if (!others.ok) return others;
+  return { ok: true, paths: others.stdout.toString("utf8").split("\0").filter(Boolean) };
+};
+
+/** 已暂存(索引对 HEAD)、未暂存(工作树对索引)、未跟踪。调用方先过 gitAccess。 */
+export async function workingTree(
+  root: string,
+  opts: GitRunOptions = {},
+): Promise<{ ok: true; tree: WorkingTree } | Failed> {
+  const run: Run = (args) => runGit(root, args, opts);
+  const wrong = await pinned(run, root);
+  if (wrong) return wrong;
   const section = async (cached: boolean) => {
-    const flag = cached ? ["--cached"] : [];
-    const names = await run(["diff", ...flag, "--name-status", "-z", ...DIFF]);
-    if (!names.ok) return names;
-    const entries = nameStatus(names.stdout);
-    if (!entries.length) return { ok: true as const, files: [] };
-    const patch = await run(["diff", ...flag, "-U2", ...DIFF]);
-    if (!patch.ok) return patch;
-    return { ok: true as const, files: patchFiles(entries, patch.stdout) };
+    const pair = await diffPair(run, cached ? ["--cached"] : [], "-U2");
+    if (!pair.ok) return pair;
+    const { entries, sections } = pair;
+    return {
+      ok: true as const,
+      files: entries.map((entry, i) =>
+        sections
+          ? patchFile(sections[i] as string, entry)
+          : { ...entry, added: 0, removed: 0, note: UNMATCHED },
+      ),
+    };
   };
   const staged = await section(true);
   if (!staged.ok) return staged;
   const unstaged = await section(false);
   if (!unstaged.ok) return unstaged;
-  const others = await run(["ls-files", "-z", "--others", "--exclude-standard"]);
+  const others = await untrackedPaths(run);
   if (!others.ok) return others;
-  const paths = others.stdout.toString("utf8").split("\0").filter(Boolean);
   return {
     ok: true,
     tree: {
       staged: staged.files,
       unstaged: unstaged.files,
-      untracked: untrackedFiles(root, paths),
+      untracked: untrackedFiles(root, others.paths),
     },
   };
+}
+
+// ---------- /review 的材料 ----------
+
+/** 审查规则文件的合计上限(字符);超出的只列路径。 */
+export const REVIEW_RULES_CHARS = 20_000;
+/** 最多查这么多个目录里的 REVIEW.md。 */
+const REVIEW_RULE_DIRS = 200;
+
+export type ReviewFile = {
+  /** 相对仓库根。 */
+  path: string;
+  /** git 的状态字母;未跟踪文件是 ?。 */
+  status: string;
+  /** 已跟踪:这个文件的补丁段;未跟踪:文件正文。不给时 note 说明原因。 */
+  text?: string;
+  note?: string;
+  /** 补丁段或文件的字节数。 */
+  bytes: number;
+};
+export type ReviewRule = { path: string; text?: string; bytes: number };
+export type ReviewChanges = {
+  /** 比较起点:HEAD 或 merge base 的提交;仓库还没有提交时为 undefined(对空树比较)。 */
+  commit: string | undefined;
+  /** /review base 给的名字。 */
+  ref: string | undefined;
+  tracked: ReviewFile[];
+  untracked: ReviewFile[];
+  /** 起点提交里的 REVIEW.md:仓库根一份,加每个改动文件所在目录到根之间的。 */
+  rules: ReviewRule[];
+};
+
+/** 改动文件的各级目录里可能有的 REVIEW.md,根的在前。 */
+function ruleCandidates(paths: string[]): string[] {
+  const dirs = new Set<string>([""]);
+  for (const path of paths) {
+    const parts = path.split("/").slice(0, -1);
+    for (let i = 1; i <= parts.length; i++) dirs.add(parts.slice(0, i).join("/"));
+  }
+  return [...dirs]
+    .sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b))
+    .map((dir) => (dir ? `${dir}/REVIEW.md` : "REVIEW.md"))
+    .slice(0, REVIEW_RULE_DIRS);
+}
+
+/** 规则从起点提交里读(ls-tree 找、cat-file 取),不读工作树:被审的改动改不了审它的规则。 */
+async function reviewRules(
+  run: Run,
+  commit: string,
+  paths: string[],
+): Promise<{ ok: true; rules: ReviewRule[] } | Failed> {
+  const listed = await run(["ls-tree", "-z", "-l", commit, "--", ...ruleCandidates(paths)]);
+  if (!listed.ok) return listed;
+  const rules: ReviewRule[] = [];
+  let budget = REVIEW_RULES_CHARS;
+  for (const line of listed.stdout.toString("utf8").split("\0")) {
+    const tab = line.indexOf("\t");
+    if (tab < 0) continue;
+    const [mode, type, sha, size] = line.slice(0, tab).split(/\s+/);
+    const path = line.slice(tab + 1);
+    if (type !== "blob" || mode === "120000" || !sha) continue;
+    const bytes = Number(size);
+    if (!(bytes <= budget)) {
+      rules.push({ path, bytes });
+      continue;
+    }
+    const blob = await run(["cat-file", "blob", sha]);
+    if (!blob.ok) return blob;
+    const text = blob.stdout.toString("utf8");
+    budget -= text.length;
+    rules.push({ path, text, bytes });
+  }
+  return { ok: true, rules };
+}
+
+/**
+ * /review 的材料:起点到工作树的补丁(已暂存与未暂存一起)、未跟踪文件的正文、起点提交里的 REVIEW.md。
+ * 起点是 HEAD;给了 base 时是 base 与 HEAD 的 merge base。调用方先过 gitAccess。
+ */
+export async function reviewChanges(
+  root: string,
+  base: string | undefined,
+  opts: GitRunOptions = {},
+): Promise<{ ok: true; changes: ReviewChanges } | Failed> {
+  const run: Run = (args) => runGit(root, args, opts);
+  // 名字只当修订号:不能以 - 开头被读成选项,也不能带空白或控制字符。
+  if (base !== undefined && (!base || base.startsWith("-") || /[\s\p{Cc}]/u.test(base)))
+    return { ok: false, message: `${base} is not a branch, tag or commit name.` };
+  const wrong = await pinned(run, root);
+  if (wrong) return wrong;
+  let commit: string | undefined;
+  if (base !== undefined) {
+    const target = await run([
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      "--end-of-options",
+      `${base}^{commit}`,
+    ]);
+    if (!target.ok) return { ok: false, message: `${base} is not a commit in this repository.` };
+    const merged = await run(["merge-base", "HEAD", target.stdout.toString("utf8").trim()]);
+    if (!merged.ok)
+      return { ok: false, message: `${base} and HEAD have no common ancestor to compare from.` };
+    commit = merged.stdout.toString("utf8").trim();
+  } else {
+    const head = await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+    if (head.ok) commit = head.stdout.toString("utf8").trim();
+  }
+  // 还没有提交:对空树比较,索引里的文件都算新增。空树的名字由 git 算(sha1 与 sha256 仓库不同)。
+  let from = commit;
+  if (!from) {
+    const empty = await run(["hash-object", "-t", "tree", "--stdin"]);
+    if (!empty.ok) return empty;
+    from = empty.stdout.toString("utf8").trim();
+  }
+  const pair = await diffPair(run, [], "-U3", [from, "--"]);
+  if (!pair.ok) return pair;
+  const tracked: ReviewFile[] = pair.entries.map((entry, i) => {
+    const section = pair.sections?.[i];
+    if (section === undefined) return { ...entry, bytes: 0, note: UNMATCHED };
+    const skip = withheld(section);
+    const bytes = Buffer.byteLength(section);
+    return skip
+      ? { ...entry, bytes, note: `Content not shown: ${skip}.` }
+      : { ...entry, bytes, text: section };
+  });
+  const others = await untrackedPaths(run);
+  if (!others.ok) return others;
+  const untracked: ReviewFile[] = readUntracked(root, others.paths).map((file) => ({
+    ...file,
+    status: "?",
+  }));
+  let rules: ReviewRule[] = [];
+  if (commit) {
+    const read = await reviewRules(
+      run,
+      commit,
+      [...tracked, ...untracked].map((f) => f.path),
+    );
+    if (!read.ok) return read;
+    rules = read.rules;
+  }
+  return { ok: true, changes: { commit, ref: base, tracked, untracked, rules } };
 }

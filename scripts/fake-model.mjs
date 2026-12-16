@@ -72,6 +72,15 @@ const server = createServer((req, res) => {
       sse(res, [...textChunks(verdict), finish("stop", promptTokens, Math.ceil(verdict.length / 4))]);
       return;
     }
+    // /review 的审查者:不调工具,直接给一条发现。
+    if (String(lastUser).startsWith("Review the code changes below")) {
+      const findings = JSON.stringify({
+        findings: [{ file: "README.md", line: 1, severity: "low", title: "README has only a greeting", detail: "The file says hello and nothing about how to run the project." }],
+        summary: "One small documentation gap.",
+      });
+      sse(res, [...textChunks(findings), finish("stop", promptTokens, Math.ceil(findings.length / 4))]);
+      return;
+    }
     if (toolResults.length === 0) {
       sse(res, [...textChunks("先看一下目录。"), toolCall("call_1", "read", { path: "." }), finish("tool_calls", promptTokens, 20)]);
       return;

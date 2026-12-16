@@ -84,6 +84,7 @@ import { LoginDialog, modelUseRows, type PickRow, SAVE_MODEL_DEFAULT } from "./t
 import { loopCommand } from "./tui-loop.js";
 import { choose, confirm, inputLine, menuHint, openDialog, title, valueRows } from "./tui-menu.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
+import { reviewCommand, stopCodeReview } from "./tui-review.js";
 import {
   applySettingNow,
   changeSetting,
@@ -2385,6 +2386,7 @@ async function dispatch(
       ctx.exit();
       break;
     case "stop":
+      if (!ctx.work.busy && stopCodeReview(ctx, "stopped with /stop")) break;
       ctx.work.interrupt();
       break;
     case "tasks":
@@ -2425,6 +2427,9 @@ async function dispatch(
     case "diff":
       if (arg) ctx.note(c.danger("Usage: /diff"));
       else diffCommand(ctx);
+      break;
+    case "review":
+      await reviewCommand(ctx, arg);
       break;
     case "btw":
       btwCommand(ctx, arg);

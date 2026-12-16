@@ -114,6 +114,7 @@ import {
   toggleFold,
   toggleReasoning,
 } from "./tui-render.js";
+import { cancelCodeReviews, stopCodeReview } from "./tui-review.js";
 import { applyModelChoice, captureSessionSetup } from "./tui-settings.js";
 import { shellDraft, shellInput, toggleShellScope } from "./tui-shell.js";
 import { initialSlotState } from "./tui-slots.js";
@@ -930,6 +931,7 @@ export function createTuiApp(
       coldTimer?.clear();
       coldTimer = undefined;
       cancelSideQuestions(ctx);
+      cancelCodeReviews(ctx);
       ctx.goal?.stop();
       ctx.loops?.dispose();
       externalEdit?.abort();
@@ -1539,6 +1541,9 @@ export function createTuiApp(
         work.interrupt();
         return { consume: true };
       }
+      // /review 的审查者不占运行周期:空闲时的 Esc 停下它,没有发现进对话。
+      if (pressed(data, "app.interrupt") && !editor.isShowingAutocomplete() && stopCodeReview(ctx))
+        return { consume: true };
       // 目标评估不占运行周期:空闲时的 Esc 取消它并暂停目标。
       // 这一下 Esc 的意思是“在我下一条消息之前别再自动开工”:与 Esc 停下一轮同样撤销自动接续,循环一并暂停。
       if (

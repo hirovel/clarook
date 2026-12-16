@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type GitSpawn, runGit, workingTree } from "../cli/git-run.js";
+import { type GitSpawn, reviewChanges, runGit, workingTree } from "../cli/git-run.js";
 import { projectTrustKey } from "../cli/project-trust.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { EventLog } from "../src/log.js";
@@ -176,7 +176,41 @@ describe("/diff 工作树页", () => {
     chmodSync(join(root, ".git", "hooks", "post-index-change"), 0o755);
     const result = await workingTree(root, { env });
     expect(result.ok && result.tree.unstaged.map((file) => file.path)).toEqual(["b.txt"]);
+    // /review 的命令(rev-parse、diff 对提交、ls-files、ls-tree、cat-file)同样不运行它们;
+    // 过大的未跟踪文件只给大小,不读正文。
     expect(existsSync(marker)).toBe(false);
+    // 准备提交本身不能跑仓库里埋的程序:关掉 fsmonitor 与钩子再提交。
+    writeFileSync(join(root, "REVIEW.md"), "rules\n");
+    const safe = (...args: string[]) =>
+      execFileSync(
+        "git",
+        ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args],
+        { cwd: root, env: { ...env, GIT_CONFIG_NOSYSTEM: "1" } },
+      );
+    safe("add", "REVIEW.md");
+    safe("commit", "-qm", "rules");
+    writeFileSync(join(root, "big.txt"), "x".repeat(60 * 1024));
+    const review = await reviewChanges(root, undefined, { env });
+    if (!review.ok) throw new Error(review.message);
+    // 那次提交带走了暂存的 a.txt:对 HEAD 只剩未暂存的 b.txt。
+    expect(review.changes.tracked.map((f) => [f.status, f.path])).toEqual([["M", "b.txt"]]);
+    expect(review.changes.untracked).toContainEqual({
+      path: "big.txt",
+      status: "?",
+      bytes: 60 * 1024,
+      note: "Content not shown: over 50 KiB.",
+    });
+    expect(review.changes.rules).toEqual([{ path: "REVIEW.md", text: "rules\n", bytes: 6 }]);
+    expect(existsSync(marker)).toBe(false);
+    // 还没有提交的仓库:对空树比较,暂存的文件算新增,没有规则可读。
+    const fresh = testDirectory("git-fresh-");
+    execFileSync("git", ["init", "-q"], { cwd: fresh, env });
+    writeFileSync(join(fresh, "n.txt"), "n\n");
+    execFileSync("git", ["add", "n.txt"], { cwd: fresh, env });
+    const first = await reviewChanges(fresh, undefined, { env });
+    expect(
+      first.ok && [first.changes.commit, first.changes.tracked.map((f) => f.status + f.path)],
+    ).toEqual([undefined, ["An.txt"]]);
   });
 
   it("超时 30 秒与 8 MiB 输出上限都停下进程并说明", async () => {
