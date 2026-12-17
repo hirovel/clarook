@@ -410,21 +410,28 @@ describe("packages", () => {
     expect(() => commandInvocation("pnpm", ["%PATH%"], "win32", where(["pnpm.cmd"]))).toThrow(
       /not supported on Windows/,
     );
-    // 取 git 包时 git 与 ssh 不在终端上要口令:替身 git 报出它收到的两项设置;用户自己的 GIT_SSH_COMMAND 保留。
+    // 取 git 包时 git 与 ssh 不在终端上要口令:替身 git 报出它收到的两项设置;用户用环境变量或 git 配置
+    // 指定的 ssh 保留(补上的 GIT_SSH_COMMAND 优先级最高,会盖掉 core.sshCommand 与 GIT_SSH)。
     // 替身是 shell 脚本,Windows 上 execFile 起不了它。
     if (process.platform === "win32") return;
     const bin = testDirectory("packages-fake-git-");
     writeFileSync(
       join(bin, "git"),
-      '#!/bin/sh\necho "prompt=$GIT_TERMINAL_PROMPT ssh=$GIT_SSH_COMMAND" >&2\nexit 1\n',
+      '#!/bin/sh\nif [ "$1" = config ]; then [ -n "$FAKE_SSH_CONFIG" ] && echo "$FAKE_SSH_CONFIG" && exit 0; exit 1; fi\necho "prompt=$GIT_TERMINAL_PROMPT ssh=$GIT_SSH_COMMAND" >&2\nexit 1\n',
     );
     chmodSync(join(bin, "git"), 0o755);
     const home = testDirectory("packages-fake-git-home-");
     const source = parsePackageSource("git:http://127.0.0.1:9/owner/repo");
     vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
     vi.stubEnv("GIT_SSH_COMMAND", undefined);
+    vi.stubEnv("GIT_SSH", undefined);
     try {
       expect(() => installPackage(source, { home })).toThrow("prompt=0 ssh=ssh -o BatchMode=yes");
+      vi.stubEnv("FAKE_SSH_CONFIG", "ssh -i configured");
+      expect(() => installPackage(source, { home })).toThrow(/prompt=0 ssh=$/m);
+      vi.stubEnv("FAKE_SSH_CONFIG", undefined);
+      vi.stubEnv("GIT_SSH", "/usr/bin/ssh-wrapper");
+      expect(() => installPackage(source, { home })).toThrow(/prompt=0 ssh=$/m);
       vi.stubEnv("GIT_SSH_COMMAND", "ssh -i key");
       expect(() => installPackage(source, { home })).toThrow("prompt=0 ssh=ssh -i key");
     } finally {

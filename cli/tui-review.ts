@@ -125,7 +125,10 @@ export async function reviewCommand(ctx: TuiContext, arg: string): Promise<void>
     const files = changes.tracked.length + changes.untracked.length;
     const base = reviewBase(changes);
     if (!files) {
-      const within = changes.paths ? ` in ${changes.paths.join(", ")}` : "";
+      // 关注点里写了单独的 -- 时后面的词会被当成路径;说出来,用户才看得出范围是怎么来的。
+      const within = changes.paths
+        ? ` in the paths given after -- (${changes.paths.join(", ")})`
+        : "";
       ctx.note(
         c.muted(`Nothing to review: no changes${within} against ${base}. Nothing was sent.`),
       );

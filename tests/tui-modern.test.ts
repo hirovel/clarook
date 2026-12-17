@@ -242,10 +242,15 @@ describe("终端外观", () => {
       ].join("\n");
       let streamed: string[] | undefined;
       for (let end = 1; end <= source.length; end += 3)
-        streamed = highlightCode(source.slice(0, end), "ts");
-      streamed = highlightCode(source, "ts");
+        streamed = highlightCode(source.slice(0, end), "ts", true);
+      streamed = highlightCode(source, "ts", true);
       expect(streamed).toEqual(highlightCode(source, "typescript"));
       expect(streamed?.map(stripAnsi)).toEqual(source.split("\n"));
+      // 下一行决定上一行颜色的语法(setext 标题):到齐后的那次不接前缀,标题照样着色。
+      const heading = "Title\n=====\ntext";
+      for (let end = 1; end <= heading.length; end++)
+        highlightCode(heading.slice(0, end), "markdown", true);
+      expect(highlightCode(heading, "markdown")?.[0]).not.toBe("Title");
     } finally {
       applyTheme(builtinTheme("eagle", "dark"));
     }

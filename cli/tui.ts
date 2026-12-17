@@ -177,8 +177,10 @@ async function startupActions(args: ReturnType<typeof parseCommonArgs>): Promise
   const report = (error: unknown) => controller?.app().note(errorMessage(error));
   if (args.name !== undefined) await app.command(`/session name ${args.name}`).catch(report);
   if (args.resumePicker) void app.command("/session resume").catch(report);
-  else if (args.rest.length) {
-    const text = args.rest.join(" ");
+  // 文字取会话准备好之后的那份:启动时的第一遍解析不认识扩展旗标,旗标的值会混在里面。
+  const rest = controller.args().rest;
+  if (!args.resumePicker && rest.length) {
+    const text = rest.join(" ");
     app.setDraft(text);
     void app.submit(text).catch(report);
   }

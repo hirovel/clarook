@@ -329,15 +329,20 @@ export function sessionsDir(
   );
 }
 
+/** 子 agent 的会话文件名:<父会话文件名>-sub-<id>.jsonl(src/subagent.ts)。 */
+const isSubagentFile = (name: string): boolean => /-sub-[^/\\]*\.jsonl$/.test(name);
+
 /**
  * --continue 的目标:最近写入(mtime)且有用户输入的会话文件。
  * 文件名是建立时间,旧会话恢复后继续写入时文件名不变;打开就退出的会话只有启动事件,接着它没有意义。
  * 按 mtime 从新到旧逐个读,遇到第一份有用户输入的就停,通常只读一份。
+ * 子 agent 的会话文件(<父>-sub-<id>.jsonl)与父会话同目录,简报在里面是一条用户消息;
+ * 进程被杀时它可能比父会话晚写,接上它等于在子任务的提示词上继续,所以不选。
  */
 export function latestSession(dir = sessionsDir()): string | undefined {
   if (!existsSync(dir)) return undefined;
   const files = readdirSync(dir)
-    .filter((f) => f.endsWith(".jsonl") && !f.endsWith(".trace.jsonl"))
+    .filter((f) => f.endsWith(".jsonl") && !f.endsWith(".trace.jsonl") && !isSubagentFile(f))
     .flatMap((f) => {
       const file = join(dir, f);
       try {
@@ -373,6 +378,9 @@ export function resolveSessionFile(reference: string, dir: string, cwd = process
   if (exact) return resolve(dir, exact);
   const matches = files.filter((file) => file.slice(0, -6).startsWith(reference));
   if (matches.length === 1) return resolve(dir, matches[0] as string);
+  // 父会话的前缀也是它的子 agent 文件的前缀:只剩一份不是子 agent 文件时就是它。
+  const parents = matches.filter((file) => !isSubagentFile(file));
+  if (parents.length === 1) return resolve(dir, parents[0] as string);
   if (matches.length > 1)
     throw new Error(
       `Ambiguous session file prefix "${plainDisplayText(reference)}":\n${matches

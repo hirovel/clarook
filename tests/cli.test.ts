@@ -1180,6 +1180,7 @@ export default async ({log})=>{log.append(${trigger});await new Promise(resolve=
       writeFileSync(
         extension,
         `import { appendFileSync } from "node:fs";
+export const flags = { label: { type: "string" } };
 export default () => ({ onLifecycle(event) { appendFileSync(${JSON.stringify(lifecycle)}, event.type + "\\n"); } });`,
       );
       const cfg = join(tmp, "config.json");
@@ -1203,6 +1204,9 @@ export default () => ({ onLifecycle(event) { appendFileSync(${JSON.stringify(lif
           TUI,
           "--name",
           "hup task",
+          // 扩展旗标的值不是命令行文字:不进第一条消息。
+          "--label",
+          "flag-value",
           "first task from argv",
         ],
         {

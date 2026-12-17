@@ -45,7 +45,7 @@ Loop 站还列出 **Review after a turn**（`Off` 或 `Changes`），即[子代�
 | `VISUAL`、`EDITOR` | 没设 `externalEditor` 时 Ctrl+G 打开的编辑器，按这个顺序取。 | `nano`；Windows 上是 `notepad` |
 | `SSH_CONNECTION`、`SSH_TTY` | 经 SSH 时，Clarook 等 100 毫秒而不是 10 毫秒来区分 Esc 和按键序列的开头。 | 10 毫秒 |
 | `WSL_DISTRO_NAME`、`WSL_INTEROP`、`WSLENV` | 任何一个设了就用 WSL 的缺省按键（见[终端](terminal.md)）。 | 由内核版本判断 |
-| `GIT_SSH_COMMAND` | 取 git 包时照用。没设时 ssh 以批处理模式运行，不会要口令。 | `ssh -o BatchMode=yes` |
+| `GIT_SSH_COMMAND` | 取 git 包时照用。没设、并且 `GIT_SSH` 与 git 的 `core.sshCommand` 也没有指定 ssh 程序时，ssh 以批处理模式运行，不会要口令。 | `ssh -o BatchMode=yes` |
 | `HF_TOKEN`、`HF_TOKEN_PATH`、`HF_HOME`、`HF_ENDPOINT` | `clarook llama search`、`quants` 和 `/llama` 下载用的 Hugging Face 令牌、令牌文件、缓存目录和地址。 | `~/.cache/huggingface/token`、`https://huggingface.co` |
 | `LLAMA_API_KEY`、`LLAMA_BASE_URL` | `clarook llama connect` 用的 key 和地址。 | 无 key，`http://127.0.0.1:8080` |
 | `NODE_DISABLE_COMPILE_CACHE`、`NODE_COMPILE_CACHE` | 前者设 `1` 关掉 Node 的编译缓存，后者指定缓存目录。 | 缓存开，放在 Node 的缺省目录 |

@@ -1,7 +1,7 @@
 // 系统指令资源发现与分段构造。来源由 CLI 读取,段身份与正文一起入日志,全文由内核统一渲染。
 // 哪几段、什么顺序、放 system 还是首条 user 消息,由配置或预设决定。
 // 调查共识直接采用:项目指令文件按目录层级根在前、cwd 在后拼接;向上搜索止于 git 根;总预算加降级;替换与追加并存。
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { release, type } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { clarookHome, type PromptSectionName, type SkillsConfig } from "../src/config.js";
@@ -181,14 +181,29 @@ export function discoverSkills(
     // 照 pi 的 loadSkillsFromDir(core/skills.ts):有 SKILL.md 的目录就是一个技能,不再往下;
     // 没有的往下找,跳过隐藏目录与 node_modules。同一真实目录只进一次,目录链接成环时不打转。
     const visited = new Set<string>();
-    const walk = (parent: string, entries: string[], top: boolean): void => {
+    // 项目里的技能目录:跟随链接后必须仍在项目根之内。真实路径只在根上和遇到链接时解析,普通子目录
+    // 由上一层的真实路径拼出:逐层解析一次要逐段查到根,目录很深时总代价按深度的三次方长。
+    // 两侧都走系统解析,比较才成立。
+    let dirReal: string;
+    let projectReal: string | undefined;
+    try {
+      dirReal = realpathSync.native(dir);
+    } catch {
+      continue;
+    }
+    try {
+      const root = realpathSync.native(projectRoot);
+      if (inside(root, dirReal)) projectReal = root;
+    } catch {}
+    const walk = (parent: string, parentReal: string, entries: string[], top: boolean): void => {
       for (const name of entries) {
-        if (!top && (name.startsWith(".") || name === "node_modules")) continue;
+        const skipped = name.startsWith(".") || name === "node_modules";
+        if (!top && skipped) continue;
         const sub = join(parent, name);
         const file = join(sub, "SKILL.md");
         try {
           if (!statSync(file).isFile()) throw new Error("Expected a file.");
-          if (staysInside(projectRoot, dir) && !staysInside(projectRoot, file))
+          if (projectReal && !inside(projectReal, realpathSync.native(file)))
             throw new Error("The file is a link that points outside the project.");
           const s = parseSkill(file, readFileSync(file, "utf8"));
           const existing = byName.get(s.name);
@@ -211,29 +226,29 @@ export function discoverSkills(
             });
             continue;
           }
-          descend(sub);
+          // 顶层的隐藏目录自己是技能时照常登记,但不往里找:.git 和依赖包里的 SKILL.md 不算。
+          if (!skipped) descend(sub, join(parentReal, name));
         }
       }
     };
-    const descend = (sub: string) => {
+    const descend = (sub: string, lexical: string) => {
       let children: string[];
+      let real = lexical;
       try {
         if (!statSync(sub).isDirectory()) return;
-        const real = realpathSync(sub);
+        if (lstatSync(sub).isSymbolicLink()) real = realpathSync.native(sub);
         if (visited.has(real)) return;
         visited.add(real);
         // 项目里的子目录同样不能经链接走到项目之外。
-        if (staysInside(projectRoot, dir) && !staysInside(projectRoot, sub)) return;
+        if (projectReal && !inside(projectReal, real)) return;
         children = readdirSync(sub).sort();
       } catch {
         return;
       }
-      walk(sub, children, false);
+      walk(sub, real, children, false);
     };
-    try {
-      visited.add(realpathSync(dir));
-    } catch {}
-    walk(dir, names, true);
+    visited.add(dirReal);
+    walk(dir, dirReal, names, true);
   }
   return { items: [...byName.values()], diagnostics };
 }

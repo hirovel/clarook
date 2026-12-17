@@ -1021,9 +1021,12 @@ export class Editor implements EditorComponent, Focusable {
             this.before.slice(0, this.before.length - prefix.length).trim() === "" &&
             prefix.startsWith("/") &&
             !prefix.slice(1).includes("/");
+          const typed = this.state.lines.join("\n");
           this.apply(item, prefix);
           this.closeList();
-          if (tab || !commandName) {
+          // 参数已经打全(补全不改变文字)时,Enter 就是提交:否则打完整条命令还要按两次。
+          const unchanged = this.state.lines.join("\n") === typed;
+          if (tab || (!commandName && !unchanged)) {
             this.changed();
             return;
           }

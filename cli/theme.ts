@@ -755,20 +755,25 @@ function ansiLines(html: string): string[] {
 }
 
 /**
- * 已着色的前缀:text 以换行结尾,且词法器在那里回到顶层(不在字符串或注释里),
- * 所以从这里另起一段着色,结果与整块一起着色相同。流式回复每帧只给新到的行着色。
+ * 已着色的前缀:text 以换行结尾,且词法器在那里回到顶层(不在字符串或注释里)。
+ * 流式回复每帧只给新到的行着色;多数语法下结果与整块一起着色相同,不同的由到齐后的整块重算纠正。
  */
 type ColoredPrefix = { theme: ThemeColors; language: string; text: string; lines: string[] };
 const prefixes: ColoredPrefix[] = [];
 
-/** 认得的语言返回逐行着色;没写语言、语言不认得、NO_COLOR、出错时返回 undefined,照旧整块用 codeBlock。 */
-export function highlightCode(code: string, info?: string): string[] | undefined {
+/**
+ * 认得的语言返回逐行着色;没写语言、语言不认得、NO_COLOR、出错时返回 undefined,照旧整块用 codeBlock。
+ * arriving:正文还在到达,可以接着已着色的前缀只算新到的行。有的语法下一行的颜色取决于上一行
+ * (Markdown 的 setext 标题、YAML 的块标量),前缀续接会偏;所以正文到齐后的那次渲染不传它,整块重算。
+ */
+export function highlightCode(code: string, info?: string, arriving = false): string[] | undefined {
   // 围栏信息串的第一个词是语言(```ts title=x)。
   const language = info?.trim().split(/\s+/)[0];
   if (!enabled || !language) return undefined;
   const hl = loadHighlighter();
   if (!hl?.getLanguage(language)) return undefined;
   try {
+    if (!arriving) return ansiLines(hl.highlight(code, { language, ignoreIllegals: true }).value);
     let base: ColoredPrefix | undefined;
     for (const prefix of prefixes)
       if (

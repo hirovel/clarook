@@ -246,6 +246,8 @@ export async function prepareSessionRuntime(options: {
               const { resume: _resume, extensionOptions: _options, ...saved } = selectedSetup;
               return {
                 ...saved,
+                // 命令行文字取认得扩展旗标之后的这一份:第一遍解析不认识旗标,把它的值也算成了文字。
+                rest: input.rest,
                 continue: input.continue,
                 ...(input.resume !== undefined && { resume: input.resume }),
                 ...(input.extensionOptions && { extensionOptions: input.extensionOptions }),
@@ -255,7 +257,7 @@ export async function prepareSessionRuntime(options: {
         explicitCwd,
         extensionModules,
       );
-      if (options.argv.mode !== "history") args = parsed;
+      args = options.argv.mode === "history" ? { ...args, rest: parsed.rest } : parsed;
       if (options.argv.mode === "rpc" && (args.rest.length || args.events || args.json))
         throw new Error(
           "RPC reads commands from stdin; omit positional prompts, --json and --events.",

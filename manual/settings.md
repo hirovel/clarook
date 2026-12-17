@@ -45,7 +45,7 @@ If a chosen part is not loaded, for example after resuming with a different set 
 | `VISUAL`, `EDITOR` | Editor that Ctrl+G opens when `externalEditor` is not set, in this order. | `nano`; `notepad` on Windows |
 | `SSH_CONNECTION`, `SSH_TTY` | Over SSH, Clarook waits 100 ms instead of 10 ms to tell Esc from the start of a key sequence. | 10 ms |
 | `WSL_DISTRO_NAME`, `WSL_INTEROP`, `WSLENV` | Any of them selects the WSL default keys (see [Terminal](terminal.md)). | the kernel version decides |
-| `GIT_SSH_COMMAND` | Used as set when fetching a git package. When it is not set, ssh runs in batch mode so it never asks for a passphrase. | `ssh -o BatchMode=yes` |
+| `GIT_SSH_COMMAND` | Used as set when fetching a git package. When it is not set, and neither `GIT_SSH` nor git's `core.sshCommand` names an ssh program, ssh runs in batch mode so it never asks for a passphrase. | `ssh -o BatchMode=yes` |
 | `HF_TOKEN`, `HF_TOKEN_PATH`, `HF_HOME`, `HF_ENDPOINT` | Hugging Face token, token file, cache folder and address for `clarook llama search`, `quants` and `/llama` downloads. | `~/.cache/huggingface/token`, `https://huggingface.co` |
 | `LLAMA_API_KEY`, `LLAMA_BASE_URL` | Key and address for `clarook llama connect`. | no key, `http://127.0.0.1:8080` |
 | `NODE_DISABLE_COMPILE_CACHE`, `NODE_COMPILE_CACHE` | `1` turns off Node's compile cache; the other chooses its directory. | cache on, in Node's default directory |

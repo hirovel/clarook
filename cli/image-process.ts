@@ -15,6 +15,21 @@ export const IMAGE_LIMITS: ImageLimits = {
   maxBase64Bytes: 4.5 * 1024 * 1024,
 };
 
+/**
+ * 解码前的像素上限。解码把整张图展开成 RGBA,库实测每像素约占 12 字节,同步跑在主线程上,
+ * 而且 WebAssembly 的内存只增不减:几百 KB 的文件声明两万像素见方,就能占 4 GB、卡 19 秒。
+ * 5000 万像素放得下 8K 截图(3300 万)与 8000×6000 的照片(4800 万),峰值约 600 MB。pi 没有这个上限。
+ */
+const MAX_DECODE_PIXELS = 50_000_000;
+
+/** BMP 头里的宽高:OS/2 的 12 字节头是 16 位,其余是 32 位,高度为负表示自上而下。 */
+function bmpSize(bytes: Buffer): { widthPx: number; heightPx: number } | undefined {
+  if (bytes.length < 26) return undefined;
+  return bytes.readUInt32LE(14) === 12
+    ? { widthPx: bytes.readUInt16LE(18), heightPx: bytes.readUInt16LE(20) }
+    : { widthPx: Math.abs(bytes.readInt32LE(18)), heightPx: Math.abs(bytes.readInt32LE(22)) };
+}
+
 /** 照 pi 的尝试顺序:先取 PNG 与 80 质量 JPEG 中较小的,再依次降 JPEG 质量。 */
 const JPEG_QUALITIES = [80, 85, 70, 55, 40];
 
@@ -47,12 +62,21 @@ export async function prepareImage(
   const mimeType = imageMimeType(bytes);
   const fits = (width: number, height: number, base64Bytes: number) =>
     width <= limits.maxWidth && height <= limits.maxHeight && base64Bytes < limits.maxBase64Bytes;
-  if (mimeType) {
-    const size = imageSize(bytes, mimeType);
-    if (size && fits(size.widthPx, size.heightPx, base64Size(bytes.length)))
-      return { image: { mimeType, data: bytes.toString("base64") } };
-  } else if (!isBmp(bytes))
+  if (!mimeType && !isBmp(bytes))
     return { reason: "the file is not a PNG, JPEG, GIF, WebP or BMP image" };
+  const size = mimeType ? imageSize(bytes, mimeType) : bmpSize(bytes);
+  if (mimeType && size && fits(size.widthPx, size.heightPx, base64Size(bytes.length)))
+    return { image: { mimeType, data: bytes.toString("base64") } };
+  // 解码要占的内存由文件头声明的尺寸决定:读不出尺寸就不解码。没超字节上限的照原字节发,其余不发。
+  if (!size) {
+    if (mimeType && base64Size(bytes.length) < limits.maxBase64Bytes)
+      return { image: { mimeType, data: bytes.toString("base64") } };
+    return { reason: "its pixel size could not be read from the file header" };
+  }
+  if (size.widthPx * size.heightPx > MAX_DECODE_PIXELS)
+    return {
+      reason: `it is ${size.widthPx}×${size.heightPx} pixels and images over ${MAX_DECODE_PIXELS / 1_000_000} megapixels are not decoded; reduce it with another tool first`,
+    };
   let photon: Photon;
   try {
     photon = await (opts.load ?? loadPhoton)();
@@ -72,18 +96,13 @@ export async function prepareImage(
     const width = image.get_width();
     const height = image.get_height();
     const converted = mimeType ? undefined : "image/bmp";
-    if (fits(width, height, 0)) {
-      // 文件头没给出尺寸、解码后才知道没超限:原字节发送(与 pi 相同)。
-      if (mimeType && base64Size(bytes.length) < limits.maxBase64Bytes)
-        return { image: { mimeType, data: bytes.toString("base64") } };
-      if (!mimeType) {
-        const png = Buffer.from(image.get_bytes());
-        if (base64Size(png.length) < limits.maxBase64Bytes)
-          return {
-            image: { mimeType: "image/png", data: png.toString("base64") },
-            note: describe({ converted, width, height, sent: png.length, mimeType: "image/png" }),
-          };
-      }
+    if (!mimeType && fits(width, height, 0)) {
+      const png = Buffer.from(image.get_bytes());
+      if (base64Size(png.length) < limits.maxBase64Bytes)
+        return {
+          image: { mimeType: "image/png", data: png.toString("base64") },
+          note: describe({ converted, width, height, sent: png.length, mimeType: "image/png" }),
+        };
     }
     let w = width;
     let h = height;

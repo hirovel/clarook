@@ -91,12 +91,15 @@ describe("入口参数与会话文件", () => {
     writeFileSync(join(tmp, "2026-09-02T02.jsonl"), used);
     writeFileSync(join(tmp, "2026-09-03T03.trace.jsonl"), used);
     writeFileSync(join(tmp, "2026-09-04T04.jsonl"), empty);
+    // 子 agent 的会话文件比父会话晚写(进程被杀时会这样)也不选它。
+    writeFileSync(join(tmp, "2026-09-01T01-sub-0c1d.jsonl"), used);
     const dir = tmp;
     const at = (file: string, seconds: number) => utimesSync(join(dir, file), seconds, seconds);
     at("2026-09-01T01.jsonl", 3_000_000);
     at("2026-09-02T02.jsonl", 2_000_000);
     at("2026-09-03T03.trace.jsonl", 5_000_000);
     at("2026-09-04T04.jsonl", 4_000_000);
+    at("2026-09-01T01-sub-0c1d.jsonl", 6_000_000);
     expect(latestSession(tmp)?.endsWith("2026-09-01T01.jsonl")).toBe(true);
 
     const file = join(tmp, "s.jsonl");

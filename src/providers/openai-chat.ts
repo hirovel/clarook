@@ -82,6 +82,8 @@ export type SseChunk = {
     };
     finish_reason?: string | null;
   }[];
+  /** 流中途失败时一些服务器(vLLM 等)发一个只带 error 的块,随后照常发 [DONE]。 */
+  error?: unknown;
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
@@ -101,6 +103,8 @@ export type StreamAcc = {
   finishReason?: string;
   /** 读到了 [DONE]:流是正常收完的,不是半截断开。 */
   done?: boolean;
+  /** 流里出现过 error 块:这次回答不完整,不能按正常结束处理。 */
+  error?: string;
   usage?: Usage;
   /** 不解释的响应元数据。 */
   extras: Record<string, unknown>;
@@ -131,6 +135,10 @@ export function feedChunk(
   if (chunk.system_fingerprint && acc.extras.system_fingerprint === undefined)
     acc.extras.system_fingerprint = chunk.system_fingerprint;
   if (choice?.finish_reason) acc.extras.finish_reason = choice.finish_reason;
+  if (chunk.error !== undefined && chunk.error !== null && acc.error === undefined) {
+    const detail = (chunk.error as { message?: unknown }).message;
+    acc.error = typeof detail === "string" ? detail : JSON.stringify(chunk.error);
+  }
   delta = (choice?.delta?.content ?? "") + (choice?.delta?.refusal ?? "");
   acc.text += delta;
   if (delta) onStream?.({ type: "text/delta", delta });
@@ -182,7 +190,23 @@ export function feedChunk(
 
 export function finishAcc(acc: StreamAcc, aborted: boolean): AssistantTurn {
   if (!aborted) {
-    if (!acc.finishReason && !acc.done) {
+    // 流里带了 error 块:后面即使照常发 [DONE],这也是一次失败的回答。还没开始工具调用时整次重来。
+    if (acc.error !== undefined && !acc.finishReason)
+      throw new ProviderError(`provider stream reported an error: ${acc.error.slice(0, 300)}`, {
+        retryable: acc.toolCalls.length === 0,
+        body: acc.error,
+      });
+    // 推断结束理由只在调用参数完整时成立:参数是半截 JSON 说明流在中途断了,[DONE] 是中转站补的。
+    const cut = acc.toolCalls.some((tc) => {
+      if (!tc.argsJson.trim()) return false;
+      try {
+        JSON.parse(tc.argsJson);
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    if (!acc.finishReason && (!acc.done || cut)) {
       // 没有 [DONE] 也没有结束理由:半截断开。不生成完整助手消息;整次重来,半截输出作废。
       throw new ProviderError("stream ended without finish_reason", { retryable: true });
     }

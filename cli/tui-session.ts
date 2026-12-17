@@ -1232,6 +1232,8 @@ export async function startTuiSession(options: {
   }
   return {
     app: () => current.view,
+    /** 当前会话准备好之后的参数:扩展旗标已经认过,rest 里只剩命令行文字。 */
+    args: () => current.args,
     ready,
     switchSession,
     close,

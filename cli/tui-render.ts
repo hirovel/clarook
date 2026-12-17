@@ -49,7 +49,7 @@ import { renderMermaidBlocks } from "./mermaid.js";
 import { inkTail } from "./motion.js";
 import { CODE_REVIEW_TYPE, REVIEW_SOURCE, reviewCard, reviewFeedback } from "./review.js";
 import { PROMPT_MARK } from "./terminal-extras.js";
-import { c, G, markdownTheme } from "./theme.js";
+import { c, G, highlightCode, markdownTheme } from "./theme.js";
 import {
   TOOL_DISPLAY_FALLBACK,
   type ToolRenderer,
@@ -145,6 +145,8 @@ export class ReplyMarkdown implements Component {
   private drawn: { source: string; width: number } | undefined;
   /** 最近一次到字的时刻:墨迹按它变干。 */
   private arrivedAt = Date.now();
+  /** 正文还在到达:代码块着色可以接着上一帧的前缀算。到齐后关掉,最后一次整块重算。 */
+  arriving = false;
 
   constructor(
     text = "",
@@ -166,7 +168,11 @@ export class ReplyMarkdown implements Component {
       this.source,
       0,
       0,
-      { ...markdownTheme, resolveLink },
+      {
+        ...markdownTheme,
+        resolveLink,
+        highlightCode: (code, language) => highlightCode(code, language, this.arriving),
+      },
       {
         color: c.text,
       },
@@ -345,6 +351,7 @@ function streamDelta(ctx: TuiContext, d: string): void {
       (ctx.deps.animation ?? "smooth") === "smooth",
       ctx.cwd,
     );
+    v.streaming.arriving = true;
     ctx.transcript.addChild(v.streaming);
     v.streamBuffer = d;
     flushStream(ctx);
@@ -741,6 +748,7 @@ function finishStream(
   if (v.streaming) {
     v.streaming.diagrams = (ctx.deps.mermaid ?? "streaming") !== "off";
     v.streaming.fresh = false;
+    v.streaming.arriving = false;
     if (e.text) v.streaming.setText(e.text);
     else transcript.removeChild(v.streaming);
     v.streaming = undefined;

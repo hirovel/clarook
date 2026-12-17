@@ -280,6 +280,16 @@ describe("文件工具", () => {
     expect(
       await prepareImage(big, { limits: small, load: () => Promise.reject(new Error("missing")) }),
     ).toEqual({ reason: "the image library could not be loaded (missing)" });
+    // 文件头声明的尺寸过大:不解码(解码要占的内存由声明的尺寸决定),图像库都不加载。
+    const bomb = Buffer.alloc(64);
+    Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(bomb);
+    bomb.writeUInt32BE(20000, 16);
+    bomb.writeUInt32BE(20000, 20);
+    expect(
+      await prepareImage(bomb, { load: () => Promise.reject(new Error("must not load")) }),
+    ).toEqual({
+      reason: expect.stringContaining("20000×20000 pixels and images over 50 megapixels"),
+    });
     for (const range of [{ offset: 1 }, { limit: 1 }])
       await expect(read.execute({ path: "png.bin", ...range }, ctx)).rejects.toThrow(
         "not supported for images",

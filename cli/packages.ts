@@ -155,14 +155,25 @@ export function commandInvocation(
 
 /**
  * 照 pi 的 getNonInteractiveGitEnv(core/package-manager.ts):git 与它调用的 ssh 不在终端上要用户名或口令,
- * 直接失败;输出被截获时那个提示没人能答,还会盖住界面。用户自己设的 GIT_SSH_COMMAND 保留,到达主机可能离不开它。
+ * 直接失败;输出被截获时那个提示没人能答,还会盖住界面。用户自己指定的 ssh 保留,到达主机可能离不开它。
  */
-function gitPackageEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return {
-    ...env,
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_SSH_COMMAND: env.GIT_SSH_COMMAND ?? "ssh -o BatchMode=yes",
-  };
+function gitPackageEnv(env: NodeJS.ProcessEnv, cwd: string): NodeJS.ProcessEnv {
+  const quiet = { ...env, GIT_TERMINAL_PROMPT: "0" };
+  // git 取 ssh 的优先级是 GIT_SSH_COMMAND、core.sshCommand、GIT_SSH。用户用后两种指定了钥匙或跳板机时,
+  // 补一条 GIT_SSH_COMMAND 会盖掉它(pi 会盖掉),所以三种都没有时才补。
+  if (env.GIT_SSH_COMMAND !== undefined || env.GIT_SSH !== undefined) return quiet;
+  let configured = "";
+  try {
+    configured = execFileSync("git", ["config", "--get", "core.sshCommand"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      env: quiet,
+    }).trim();
+  } catch {
+    // 没有这一项时 git 以 1 退出。
+  }
+  return configured ? quiet : { ...quiet, GIT_SSH_COMMAND: "ssh -o BatchMode=yes" };
 }
 
 const run = (command: string, args: readonly string[], cwd: string): string => {
@@ -174,7 +185,7 @@ const run = (command: string, args: readonly string[], cwd: string): string => {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      ...(command === "git" && { env: gitPackageEnv(process.env) }),
+      ...(command === "git" && { env: gitPackageEnv(process.env, cwd) }),
     });
   } catch (error) {
     const detail = (error as { stderr?: string }).stderr?.trim() || errorMessage(error);

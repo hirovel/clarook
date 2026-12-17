@@ -427,8 +427,8 @@ export function createWriteTool(
       content: Type.String({ description: "complete file content" }),
     }),
     async execute(args, ctx) {
-      // 磁盘上已有同名的 macOS 写法时写进那个文件,不在旁边再建一个看起来同名的文件。
-      const { path, note: found } = locate(directory, args.path);
+      // 只按原写法写(与 pi 相同):write 不看旧内容,按变体写法找文件会盖掉模型没读过的另一个文件。
+      const path = resolve(directory, args.path);
       if (opts.views?.changed(path))
         throw new Error(
           `${args.path} changed on disk after you last read or wrote it, so it was not overwritten: the change may be the user's. Read the file again, then write.`,
@@ -448,7 +448,7 @@ export function createWriteTool(
       // 检查命令(格式化之类)改过的样子也算模型写下的:接着再写不该被当成别处的改动。
       opts.views?.note(path);
       return checked(
-        `${found}wrote ${Buffer.byteLength(args.content, "utf8")} bytes to ${args.path}`,
+        `wrote ${Buffer.byteLength(args.content, "utf8")} bytes to ${args.path}`,
         check,
       );
     },

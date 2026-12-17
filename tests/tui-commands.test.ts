@@ -150,6 +150,14 @@ export default () => ({ commands: [{
       await vi.waitFor(() => expect(app.draft()).toBe("/deploy region staging"));
       expect(state.prefixes).toEqual(["region st"]);
 
+      // 参数已经打全、候选列表还开着时,Enter 直接提交,不需要再按一次。
+      app.setDraft("/deploy region stagin");
+      term.feed("g");
+      await vi.waitFor(() => expect(state.prefixes).toContain("region staging"));
+      await tick();
+      term.feed("\r");
+      await vi.waitFor(() => expect(state.handlers).toBe(1));
+
       for (const prefix of ["sync-error", "reject-error", "invalid"]) {
         app.setDraft(`/deploy ${prefix}`);
         term.feed("\t");
@@ -186,7 +194,7 @@ export default () => ({ commands: [{
       await tick();
       expect(app.draft()).toBe("/deploy late-stop");
       expect(doc(app)).not.toContain("LATE_RESULT");
-      expect(state.handlers).toBe(0);
+      expect(state.handlers).toBe(1);
       expect(complete).not.toHaveBeenCalled();
       expect(log.events).toEqual(before);
     } finally {

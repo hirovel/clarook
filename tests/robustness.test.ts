@@ -645,7 +645,7 @@ describe("文件工具的边界", () => {
     );
   });
 
-  it("read、edit、write:按写法找不到时试 macOS 文件名的写法,并写出磁盘上的实际名字", async () => {
+  it("read、edit:按写法找不到时试 macOS 文件名的写法,并写出磁盘上的实际名字;write 只按原写法写", async () => {
     const names = join(dir, "names");
     mkdirSync(names);
     // 文件系统可能改写名字(macOS 把 NFD 与 NFC 当成同一个名字):按目录列出的实际名字断言,不按写入的字节。
@@ -667,14 +667,11 @@ describe("文件工具的边界", () => {
     );
     expect(contentText(edited.content)).toContain(`using ${onDisk("Capture")}, the name on disk.`);
     expect(readFileSync(join(names, onDisk("Capture")), "utf8")).toBe("CURLY\n");
-    // 写进已有的那个文件,不在旁边再建一个看起来同名的。
-    const before = readdirSync(names).length;
-    await createWriteTool(names).execute(
-      { path: "Shot at 10.00.00 AM.txt", content: "new\n" },
-      ctx,
-    );
-    expect(readdirSync(names)).toHaveLength(before);
-    expect(readFileSync(join(names, onDisk("Shot")), "utf8")).toBe("new\n");
+    // write 不看旧内容:按变体写法找文件会盖掉模型没读过的那个,所以只按原写法建文件。
+    // 弯撇号与直撇号在三个平台上都是两个名字。
+    await createWriteTool(names).execute({ path: "Capture d'écran.txt", content: "new\n" }, ctx);
+    expect(readFileSync(join(names, onDisk("Capture d\u2019")), "utf8")).toBe("CURLY\n");
+    expect(readFileSync(join(names, "Capture d'écran.txt"), "utf8")).toBe("new\n");
     // NFC 写的名字找得到 NFD 存的文件(macOS 上按原写法就找得到,不出说明)。
     const cafe = contentText((await read.execute({ path: "caf\u00e9.txt" }, ctx)).content);
     expect(cafe).toMatch(/(^|\]\n)1\tnfd\n2\t$/);

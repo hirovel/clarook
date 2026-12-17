@@ -216,6 +216,8 @@ describe("SKILL.md 解析与发现", () => {
     skill(join(agents, "group", "nested", "inner"), "below-a-skill");
     skill(join(agents, "group", ".hidden", "x"), "hidden");
     skill(join(agents, "group", "node_modules", "dep"), "dependency");
+    skill(join(agents, "node_modules", "pkg", "skills", "top"), "top-level-dependency");
+    skill(join(agents, ".git", "objects", "x"), "inside-git");
     const nested = discoverSkills(proj, {
       home,
       root: proj,

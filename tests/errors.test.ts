@@ -162,15 +162,26 @@ describe("request/error 事件与错误卡", () => {
           return;
         }
         const unfinished = finishReason === "unfinished";
-        const noFinishReason = unfinished || finishReason === "sentinel-only";
+        const streamError = finishReason === "stream-error";
+        const cutArguments = finishReason === "cut-arguments";
+        const noFinishReason =
+          unfinished || streamError || cutArguments || finishReason === "sentinel-only";
         const choice =
           finishCalls === 1
             ? {
                 delta: {
                   content: "Visible partial reply.",
-                  tool_calls: [
-                    { index: 0, id: "c1", function: { name: "count", arguments: "{}" } },
-                  ],
+                  ...(finishWithTools
+                    ? {
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: "c1",
+                            function: { name: "count", arguments: cutArguments ? '{"n":' : "{}" },
+                          },
+                        ],
+                      }
+                    : {}),
                 },
                 finish_reason: noFinishReason ? null : finishReason,
               }
@@ -178,7 +189,7 @@ describe("request/error 事件与错误卡", () => {
         res.writeHead(200, { "content-type": "text/event-stream" });
         const ending = unfinished
           ? 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}'
-          : "data: [DONE]\n\n";
+          : `${streamError ? 'data: {"error":{"message":"stream-error"}}\n\n' : ""}data: [DONE]\n\n`;
         res.end(`data: ${JSON.stringify({ choices: [choice] })}\n\n${ending}`);
         return;
       }
@@ -243,6 +254,11 @@ describe("request/error 事件与错误卡", () => {
         ["chat", "error", true],
         ["chat", "unfinished", true],
         ["chat", "sentinel-only", true],
+        // 流里报了错再发 [DONE]:已有工具调用时不执行也不重试,没有时整次重来。
+        ["chat", "stream-error", true],
+        ["chat", "stream-error", false],
+        // 调用参数是半截 JSON 时 [DONE] 不算正常结束。
+        ["chat", "cut-arguments", true],
         ["chat", "tool_calls", true],
         ["chat", "length", true],
         ["anthropic", "refusal", true],
@@ -318,7 +334,11 @@ describe("request/error 事件与错误卡", () => {
               ]);
             }
             expect(finishLog.events.some((e) => e.type === "request/error")).toBe(false);
-          } else if (reason === "unfinished") {
+          } else if (
+            reason === "unfinished" ||
+            reason === "cut-arguments" ||
+            (reason === "stream-error" && !withTools)
+          ) {
             // 流没有报告结束:当作断流整次重来。半截的工具调用不执行,第二次的回答成为事实。
             expect(await turn).toBe("idle");
             expect(executed).toBe(0);
@@ -344,7 +364,7 @@ describe("request/error 事件与错误卡", () => {
           expect(recording?.attempts?.[0]?.response).toContain(
             reason === "unfinished"
               ? '"finish_reason":"stop"'
-              : reason === "sentinel-only"
+              : reason === "sentinel-only" || reason === "cut-arguments"
                 ? '"finish_reason":null'
                 : reason,
           );
