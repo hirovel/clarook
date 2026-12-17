@@ -25,6 +25,17 @@ export function keyPlatform(
   }
 }
 
+let pinned: KeyPlatform | undefined;
+/**
+ * 把本进程的按键平台定下来,不再探测。测试用它:同一批按键脚本在 Linux、macOS、Windows 与 WSL 上
+ * 都对着同一张缺省表跑;各平台的表另有按平台传参的用例。
+ */
+export function pinKeyPlatform(platform: KeyPlatform | undefined): void {
+  pinned = platform;
+}
+/** 没有明说平台时用的那个:定过就用定下的,否则探测。 */
+export const defaultKeyPlatform = (): KeyPlatform => pinned ?? keyPlatform();
+
 export interface KeybindingDefinition {
   defaultKeys: KeyId | readonly KeyId[];
   /** 这个平台上换用的缺省键;没写的平台用 defaultKeys。 */
@@ -157,7 +168,7 @@ export class KeybindingsManager {
   constructor(
     readonly definitions: KeybindingDefinitions,
     private userBindings: KeybindingsConfig = {},
-    readonly platform: KeyPlatform = keyPlatform(),
+    readonly platform: KeyPlatform = defaultKeyPlatform(),
   ) {
     this.rebuild();
   }

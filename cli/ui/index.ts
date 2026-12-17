@@ -30,6 +30,7 @@ export { expandImageSlots, Image, imageSlot, sliceImageLines } from "./image.js"
 export { TuiMainScreen } from "./inline.js";
 export { Input } from "./input.js";
 export {
+  defaultKeyPlatform,
   defaultKeysOf,
   type Keybinding,
   type KeybindingDefinitions,

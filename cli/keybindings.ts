@@ -1,12 +1,12 @@
 // 应用按键的动作表。监听、扩展保留键和界面提示都从这里读;编辑器内的 tui.* 动作在 cli/ui/keybindings.ts,共用同一份配置。
 import {
+  defaultKeyPlatform,
   type Keybinding,
   type KeybindingDefinitions,
   type KeybindingsConfig,
   KeybindingsManager,
   type KeyId,
   type KeyPlatform,
-  keyPlatform,
   setKeybindings,
   TUI_KEYBINDINGS,
 } from "./ui/index.js";
@@ -245,7 +245,7 @@ function validKey(key: string): boolean {
 /** 校验配置并生成管理器。出错即抛,不带着半份绑定进入界面。platform 决定缺省键。 */
 export function resolveKeybindings(
   config: unknown = {},
-  platform: KeyPlatform = keyPlatform(),
+  platform: KeyPlatform = defaultKeyPlatform(),
 ): KeybindingsManager {
   if (!config || typeof config !== "object" || Array.isArray(config))
     throw new Error("keybindings must be an object mapping action ids to keys");
