@@ -88,9 +88,10 @@ export function imageDimensions(base64: string, mimeType: string): ImageSize | u
   return imageSize(Buffer.from(base64, "base64"), mimeType);
 }
 
-/** 同 imageDimensions,直接读字节。 */
-export function imageSize(data: Buffer, mimeType: string): ImageSize | undefined {
+/** 同 imageDimensions,直接读字节。参数写成 Uint8Array:这份声明随包发布,使用方不一定装了 Node 的类型。 */
+export function imageSize(bytes: Uint8Array, mimeType: string): ImageSize | undefined {
   try {
+    const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     if (mimeType === "image/png") {
       // 签名 8 字节,随后是 IHDR 块:宽高各 4 字节大端。
       if (data.length < 24 || data.readUInt32BE(0) !== 0x89504e47) return undefined;
