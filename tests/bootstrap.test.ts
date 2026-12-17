@@ -167,6 +167,12 @@ describe("会话恢复", () => {
       // 附件块后面还可能跟着缩放过的图片的说明句。
       text: 'see @a.txt @b.png\n\n<file name="a.txt">\nA\n</file>\n\n@b.png: Resized from 4000x3000 to 2000x1500.',
     });
+    // 只附了一张缩放过的图片时没有附件块,说明句直接跟在正文后。
+    firstLog.append({
+      type: "user/message",
+      at: "t",
+      text: "look at @wide.png\n\n@wide.png: Resized from 3000x20 to 2000x13 and sent as image/jpeg (33707 bytes); multiply coordinates by 1.50 to map to the original.",
+    });
     app1.stop();
     firstLog.recording?.dispose();
     const before = readFileSync(file, "utf8").trim().split("\n").length;
@@ -190,6 +196,8 @@ describe("会话恢复", () => {
     expect(log.events.filter((e) => e.type === "session/start")).toHaveLength(1);
     expect(log.events.filter((e) => e.type === "session/model")).toHaveLength(0);
     // 恢复后 ↑ 依次取回这个会话以前的输入,由新到旧。
+    term2.feed("\x1b[A");
+    expect(app2.draft()).toBe("look at @wide.png");
     term2.feed("\x1b[A");
     expect(app2.draft()).toBe("see @a.txt @b.png");
     term2.feed("\x1b[A");

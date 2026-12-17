@@ -340,6 +340,8 @@ export async function prepareSessionRuntime(options: {
           payload: { key, value, scope: "session" },
         });
       const selected = () => options.current?.()?.choice ?? choice;
+      /** 正在调图、还没发出的那条用户消息;之后的消息排在它后面。 */
+      let sending: Promise<unknown> | undefined;
       return {
         isIdle: () => !bound().running,
         hasPendingMessages: () => bound().queued > 0,
@@ -347,9 +349,13 @@ export async function prepareSessionRuntime(options: {
         signal: () => bound().activityReceipt?.signal,
         abort: () => bound().interrupt(),
         sendUserMessage(text, delivery) {
-          const send = (body: string, images: readonly ImageInput[] | undefined) => {
+          const send = (
+            body: string,
+            images: readonly ImageInput[] | undefined,
+            deliverAs = delivery?.deliverAs,
+          ) => {
             const receipt = bound().sendUserMessage(body, {
-              ...delivery,
+              ...(deliverAs && { deliverAs }),
               ...(images && { images }),
             });
             // 这条用户消息与手打的同形;另记是哪个扩展发的。
@@ -371,11 +377,27 @@ export async function prepareSessionRuntime(options: {
             throw new Error(`User message images were rejected: ${errorMessage(error)}`);
           }
           const fitting = images && fitUserMessage(text, images);
-          // 不用调图时当场发出:参数不对照旧同步抛出,由调用它的处理器报告。
-          if (!fitting) return Promise.resolve(send(text, images));
-          const sent = fitting.then((message) => send(message.text, message.images));
-          // 扩展多半不等这个 Promise:调完图后才出的失败报到扩展错误里(照 pi),不留成未处理的拒绝。
-          sent.catch((error) => {
+          // 不用调图、前面也没有在调图的消息时当场发出:参数不对照旧同步抛出,由调用它的处理器报告。
+          if (!fitting && !sending) return Promise.resolve(send(text, images));
+          // 有图要调时,这条和它之后的消息排成一队,按调用顺序发出。
+          const earlier = sending;
+          const sent = (async () => {
+            await earlier?.catch(() => {});
+            const message = fitting ? await fitting : { text, images };
+            // 调用时空闲、调完图时别的输入已经开了一轮:排到这一轮之后,不丢。
+            return send(
+              message.text,
+              message.images,
+              delivery?.deliverAs ?? (bound().running ? "followUp" : undefined),
+            );
+          })();
+          sending = sent;
+          const settle = () => {
+            if (sending === sent) sending = undefined;
+          };
+          sent.then(settle, (error) => {
+            settle();
+            // 扩展多半不等这个 Promise:调完图后才出的失败报到扩展错误里(照 pi),不留成未处理的拒绝。
             const message = `sendUserMessage from ${source} failed: ${errorMessage(error)}`;
             target.append({
               type: "ext/event",

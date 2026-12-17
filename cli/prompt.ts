@@ -3,7 +3,7 @@
 // 调查共识直接采用:项目指令文件按目录层级根在前、cwd 在后拼接;向上搜索止于 git 根;总预算加降级;替换与追加并存。
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { release, type } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { clarookHome, type PromptSectionName, type SkillsConfig } from "../src/config.js";
 import { estimateTokens } from "../src/context.js";
 import type { Skill } from "../src/resource-types.js";
@@ -110,7 +110,7 @@ export function staysInside(root: string, path: string): boolean {
 export function skillSources(
   cwd: string,
   opts: { home?: string; root?: string; sources?: SkillsConfig["sources"] } = {},
-): { name: string; path: string; enabled: boolean }[] {
+): { name: string; path: string; enabled: boolean; project: boolean }[] {
   const home = opts.home ?? clarookHome();
   const root = resolve(opts.root ?? findGitRoot(cwd) ?? cwd);
   // 用户级 .claude/skills 取 clarook 用户目录的同级(~/.clarook 与 ~/.claude 同在家目录);
@@ -140,7 +140,15 @@ export function skillSources(
               ? resolve(dirname(home), name.slice(2))
               : resolve(root, name),
           ]
-      ).map((path) => ({ name, path, enabled: enabled === "on" })),
+      ).map((path) => ({
+        name,
+        path,
+        enabled: enabled === "on",
+        // 项目里的来源:内置的 project-*,以及相对项目根写的自定义路径。
+        project: Object.hasOwn(builtin, name)
+          ? name.startsWith("project-")
+          : !isAbsolute(name) && !name.startsWith("~"),
+      })),
   );
 }
 
@@ -168,6 +176,11 @@ export function discoverSkills(
   const diagnostics: ResourceDiagnostic[] = [];
   const byName = new Map<string, Skill>();
   const projectRoot = opts.root ?? findGitRoot(cwd) ?? resolve(cwd);
+  const projectSources = new Set(
+    skillSources(cwd, opts)
+      .filter((source) => source.project)
+      .map((source) => source.path),
+  );
   for (const dir of skillDirectories(cwd, opts)) {
     let names: string[];
     try {
@@ -198,6 +211,15 @@ export function discoverSkills(
     try {
       const root = realpathSync.native(projectRoot);
       if (inside(root, dirReal)) projectReal = root;
+      else if (projectSources.has(dir)) {
+        // 项目里的来源目录自己(或它上面的 .agents)是指到项目外的链接:里面的文件都在项目外,整个不读。
+        diagnostics.push({
+          kind: "skill",
+          path: dir,
+          message: `Skipped skill directory ${dir}: it is a link that points outside the project.`,
+        });
+        continue;
+      }
     } catch {}
     // 照 pi:每进一层先加这一层的忽略文件,子目录与 SKILL.md 按从来源目录到当前层的规则判断。
     // 只看来源目录里面的忽略文件,仓库根的 .gitignore 不管技能发现。
@@ -480,7 +502,8 @@ export function discoverProjectInstructions(
           statSync(agents).isFile() &&
           (!within || staysInside(within, agents))
         ) {
-          const memory = read(agents).memory;
+          // 这份 AGENTS.md 若是指到已读文件的链接(例如上级的 AGENTS.md),记忆节已经在了,不再接一份。
+          const memory = seen.has(realpathSync(agents)) ? undefined : read(agents).memory;
           if (memory) Object.assign(candidate, { memory, memoryPath: agents });
         }
         candidates.push(candidate);

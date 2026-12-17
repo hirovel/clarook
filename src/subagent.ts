@@ -422,8 +422,8 @@ export type SessionSpendRow = {
  * 会话树的用量与花费:主日志整份,子日志只算自己那一段。花费上限、状态栏与 /inspect usage 读同一个数。
  * 范围是本进程打开着的日志:主会话加本进程跑过或续过的子会话;只在磁盘上的旧子会话不在内。
  * estimate 优先完整估算,有请求缺用量时用已知小计;估算不出来时是 NaN(上限按“到了”处理,不当作零花费放行):
- * 有请求正常返回却不带用量、且没有一个请求报过用量(供应商不回 usage),或有请求的模型查不到价格。
- * 失败或被打断的请求没有返回事实,不算“不回用量”。
+ * 某份日志有请求正常返回却不带用量、它自己又没有一个请求报过用量(那个供应商不回 usage),或有请求的模型查不到价格。
+ * 按日志判断:子会话可以用别的供应商,主会话报过用量不能替它作证。失败或被打断的请求没有返回事实,不算“不回用量”。
  */
 export function sessionSpend(
   root: EventLog,
@@ -433,7 +433,6 @@ export function sessionSpend(
   const rows: SessionSpendRow[] = [];
   let total = 0;
   let blind = false;
-  let reported = false;
   let unpriced = false;
   for (const log of new Set([root, ...logs])) {
     const from = log === root ? 0 : ownEventsStart(log);
@@ -447,11 +446,10 @@ export function sessionSpend(
       }),
     });
     total += totals.cost ?? totals.knownCost ?? 0;
-    reported ||= totals.knownCost !== undefined;
-    blind ||= totals.unreported === true;
+    blind ||= totals.unreported === true && totals.knownCost === undefined;
     unpriced ||= totals.unpriced === true;
   }
-  return { rows, estimate: unpriced || (blind && !reported) ? Number.NaN : total };
+  return { rows, estimate: unpriced || blind ? Number.NaN : total };
 }
 
 const DESCRIPTION: Omit<DescriptionParts, "suffix"> = {

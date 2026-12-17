@@ -224,6 +224,8 @@ describe("模型解析与 key", () => {
       model: "relay/claude-sonnet-5",
       notice: 'Using relay/claude-sonnet-5 for "Sonnet".',
     });
+    // 空名字不匹配所有模型,留给原来的报错。
+    expect(commandLineModel(dated, "")).toEqual({ model: "" });
     // 前缀猜仍在模糊之前:上游新名字原样发给 anthropic 协议那家。
     expect(commandLineModel(dated, "claude-sonnet")).toEqual({ model: "claude-sonnet" });
     expect(() => commandLineModel(relay(["deepseek-v4-max"]), "v4")).toThrow(

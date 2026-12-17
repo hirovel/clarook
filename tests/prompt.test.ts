@@ -122,6 +122,20 @@ describe("系统提示词组装", () => {
       const skills = discoverSkills(project, { home, root: project });
       expect(skills.items).toEqual([]);
       expect(skills.diagnostics[0]?.message).toContain("points outside the project");
+      // 来源目录自己经链接指到项目外(工作目录与根之间任何一级的 .agents 都由仓库内容决定):整个跳过并记一条。
+      const outside = join(home, "outside");
+      mkdirSync(join(outside, "skills", "far"), { recursive: true });
+      writeFileSync(
+        join(outside, "skills", "far", "SKILL.md"),
+        "---\nname: far\ndescription: d\n---\nbody",
+      );
+      mkdirSync(join(project, "pkg"));
+      symlinkSync(outside, join(project, "pkg", ".agents"));
+      const linked = discoverSkills(join(project, "pkg"), { home, root: project });
+      expect(linked.items.map((skill) => skill.name)).not.toContain("far");
+      expect(linked.diagnostics.map((d) => d.message).join("\n")).toContain(
+        `Skipped skill directory ${join(project, "pkg", ".agents", "skills")}: it is a link that points outside the project.`,
+      );
       // 同一个技能经项目内的目录链接再到一次:只收一份,不报重名。
       const real = join(project, ".agents", "skills", "real");
       mkdirSync(real);

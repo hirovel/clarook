@@ -775,7 +775,8 @@ export function commandLineModel(
   config: KernelConfig,
   text: string,
 ): { model: string; notice?: string } {
-  if (text.includes("/")) return { model: text };
+  // 空名字是所有名字的子串:不匹配,留给 resolveModel 报原来的错。
+  if (!text.trim() || text.includes("/")) return { model: text };
   try {
     resolveModel(config, text);
     return { model: text };

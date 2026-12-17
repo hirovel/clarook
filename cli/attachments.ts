@@ -20,11 +20,22 @@ const FILE_REF = /(^|\s)@(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s@"'`<>]+))/g;
 /** source 里的 @引用,按出现顺序。 */
 const BLOCK_OPEN = '<file name="';
 const BLOCK_CLOSE = "</file>";
+/** 缩放或转码过的图片引用的说明句,发送时接在正文后(见 image-process.ts 的 describe)。 */
+const IMAGE_NOTE = /^@.+: .+ and sent as image\/[a-z]+ \(\d+ bytes\)/;
 
 /** 一条消息里用户打的那部分:去掉发送时拼在后面的附件块,以及块后面的图片说明句。 */
 export function withoutAttachments(text: string): string {
   const cut = text.indexOf(`\n\n${BLOCK_OPEN}`);
-  return cut >= 0 && text.includes(BLOCK_CLOSE, cut) ? text.slice(0, cut) : text;
+  if (cut >= 0 && text.includes(BLOCK_CLOSE, cut)) return text.slice(0, cut);
+  // 只附了图片时没有附件块:末段每一行都是图片说明句(@引用: … and sent as image/…)就去掉这一段。
+  const tail = text.lastIndexOf("\n\n");
+  return tail >= 0 &&
+    text
+      .slice(tail + 2)
+      .split("\n")
+      .every((line) => IMAGE_NOTE.test(line))
+    ? text.slice(0, tail)
+    : text;
 }
 
 export function fileRefs(source: string): string[] {
