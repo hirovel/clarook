@@ -14,7 +14,7 @@ import {
 } from "./git-run.js";
 import { mirrorWorktreeTrust, type ProjectTrustChoice } from "./project-trust.js";
 import { findGitRoot } from "./prompt.js";
-import { realPath } from "./tools/fs.js";
+import { inside, realPath } from "./tools/fs.js";
 
 /** 名字直接进目录名与分支名:字母或数字开头,最多 64 个字符;再排除 git 不认的分支名写法。 */
 export function worktreeNameProblem(name: string): string | undefined {
@@ -32,6 +32,8 @@ export function worktreeNameProblem(name: string): string | undefined {
 export const WORKTREES_DIR = join(".clarook", "worktrees");
 /** 建与删要检出或删掉整棵树,大仓库超过普通命令的 30 秒。 */
 const CHECKOUT_TIMEOUT_MS = 300_000;
+/** 退出检查最多把这么多个 reflog 提交放进一条命令。 */
+const REFLOG_LIMIT = 400;
 
 export type WorktreeRun = {
   name: string;
@@ -108,7 +110,11 @@ export async function openWorktree(
   const dir = join(root, WORKTREES_DIR, name);
   const branch = `worktree-${name}`;
   let created = false;
-  if (existsSync(dir)) {
+  // NAME 与上两级一样必须是真实目录:链接会把复用与退出时的删除带到它指向的工作树。
+  const existing = lstatSync(dir, { throwIfNoEntry: false });
+  if (existing && !existing.isDirectory())
+    return fail(`${dir} is not a folder (a link or a file).`);
+  if (existing) {
     // 复用:必须是这个仓库登记过的工作树。
     const list = await run(["worktree", "list", "--porcelain", "-z"]);
     if (!list.ok) return fail(list.message);
@@ -131,10 +137,20 @@ export async function openWorktree(
   // 建好或复用的目录必须过链接工作树的同一道检查,退出时才查得了它。
   const linked = linkedWorktree(dir);
   if ("message" in linked) return fail(linked.message);
+  // 主检出可能留着这个路径的旧登记,而文件夹已换成别的仓库的工作树:那份内容与配置不归这里的许可管。
+  if (realPath(linked.main) !== realPath(root))
+    return fail(
+      `${dir} belongs to the repository ${linked.main}, not ${root}. Choose another name.`,
+    );
   const sub = relative(root, resolve(start));
   const inner = sub ? join(dir, sub) : dir;
-  // 同名子目录必须是工作树里的真实目录:检出的链接不能把会话带到工作树外面。
-  const cwd = sub && lstatSync(inner, { throwIfNoEntry: false })?.isDirectory() ? inner : dir;
+  // 同名子目录的真实路径必须在工作树里:任何一段是检出的链接都不能把会话带到外面。
+  const cwd =
+    sub &&
+    lstatSync(inner, { throwIfNoEntry: false })?.isDirectory() &&
+    inside(realPath(dir), realPath(inner))
+      ? inner
+      : dir;
   return {
     ok: true,
     run: { name, branch, main: root, dir, cwd, from, created, ...(created && { base }) },
@@ -164,7 +180,8 @@ export function worktreeStartNote(run: WorktreeRun): string {
 }
 
 /**
- * 退出时检查:工作树还在自己的分支上,没有未提交、未跟踪或忽略的文件,分支上没有别的分支到不了的提交,
+ * 退出时检查:工作树属于这个仓库、还在自己的分支上,没有未提交、未跟踪或忽略的文件,
+ * 分支与工作树、分支的 reflog 里没有别的分支到不了的提交,
  * 就删掉工作树与分支。否则留着并给出合并与删除的命令。不询问;检查跑不了就留着并说明。
  */
 export async function closeWorktree(run: WorktreeRun, opts: GitRunOptions = {}): Promise<string> {
@@ -183,6 +200,9 @@ export async function closeWorktree(run: WorktreeRun, opts: GitRunOptions = {}):
   }
   const linked = linkedWorktree(run.dir);
   if ("message" in linked) return kept(`it could not be checked: ${linked.message}`);
+  // 属于别的仓库的工作树不在它的 git 目录里跑任何命令。
+  if (realPath(linked.main) !== realPath(run.main))
+    return kept(`it belongs to the repository ${linked.main}; not checked`);
   const inTree = (args: string[]) => runGit(linked, args, opts);
   const inMain = (args: string[], timeoutMs?: number) =>
     runGit(main, args, { ...opts, ...(timeoutMs && { timeoutMs }) });
@@ -200,20 +220,44 @@ export async function closeWorktree(run: WorktreeRun, opts: GitRunOptions = {}):
   ]);
   if (!status.ok) return kept(`it could not be checked: ${status.message}`);
   if (text(status.stdout)) return kept("uncommitted or untracked files");
-  // 分支上有没有删了就找不回的提交:别的分支与建出时的提交都到不了的那些。
-  const unique = await inMain([
-    "rev-list",
-    "--count",
-    `refs/heads/${run.branch}`,
-    "--not",
-    ...(run.base ? [run.base] : []),
-    // 对 --branches 的排除模式不带 refs/heads/ 前缀(git rev-list 文档)。
-    `--exclude=${run.branch}`,
-    "--branches",
+  // 删了就找不回的提交:别的分支与建出时的提交都到不了的那些。先数分支上的,
+  // 再把工作树 HEAD 与分支的 reflog 也算进来:游离 HEAD 上的提交、被 reset 退掉的提交只在那里,删工作树时随之消失。
+  const count = async (tips: string[]) => {
+    const counted = await inMain([
+      "rev-list",
+      "--count",
+      ...tips,
+      "--not",
+      ...(run.base ? [run.base] : []),
+      // 对 --branches 的排除模式不带 refs/heads/ 前缀(git rev-list 文档)。
+      `--exclude=${run.branch}`,
+      "--branches",
+    ]);
+    return counted.ok ? Number(text(counted.stdout)) : counted.message;
+  };
+  const onBranch = await count([`refs/heads/${run.branch}`]);
+  if (typeof onBranch === "string") return kept(`it could not be checked: ${onBranch}`);
+  if (onBranch !== 0) return kept(`${onBranch} new commit${onBranch === 1 ? "" : "s"}`);
+  const logs = await Promise.all([
+    inTree(["reflog", "show", "--format=%H", "HEAD"]),
+    inMain(["reflog", "show", "--format=%H", `refs/heads/${run.branch}`]),
   ]);
-  if (!unique.ok) return kept(`it could not be checked: ${unique.message}`);
-  const commits = Number(text(unique.stdout));
-  if (commits !== 0) return kept(`${commits} new commit${commits === 1 ? "" : "s"}`);
+  const failed = logs.find((log) => !log.ok);
+  if (failed && !failed.ok) return kept(`it could not be checked: ${failed.message}`);
+  const tips = [
+    ...new Set(
+      logs.flatMap((log) => (log.ok ? text(log.stdout).split(/\s+/).filter(Boolean) : [])),
+    ),
+  ];
+  // 命令行长度有上限(Windows 约 32K 字符):历史太长就不数,留着。
+  if (tips.length > REFLOG_LIMIT)
+    return kept(`its reflog has over ${REFLOG_LIMIT} entries; not checked`);
+  const fromLogs = tips.length ? await count(tips) : 0;
+  if (typeof fromLogs === "string") return kept(`it could not be checked: ${fromLogs}`);
+  if (fromLogs !== 0)
+    return kept(
+      `${fromLogs} commit${fromLogs === 1 ? "" : "s"} only in its reflog, made on a detached HEAD or undone with reset`,
+    );
   const removed = await inMain(["worktree", "remove", run.dir], CHECKOUT_TIMEOUT_MS);
   if (!removed.ok) return kept(`removal failed: ${removed.message}`);
   const deleted = await inMain(["branch", "-D", run.branch]);

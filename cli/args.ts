@@ -32,6 +32,7 @@ import {
   parseParts,
   parseSetting,
   parseSkillSources,
+  type SettingType,
   setSetting,
   settingDef,
 } from "../src/settings.js";
@@ -889,15 +890,38 @@ const LAYER_TRUTHY_KEYS = [
   "compactionTrigger",
 ] as const satisfies readonly (keyof Preset & keyof CommonArgs)[];
 
-/** 配置文件与项目层里的登记键:与命令行同一个解析器,出错时指明键、值、可选值与文件。 */
+/** 登记类型在 JSON 里该有的形态。列表项按命令行的规则拆分,所以项里不能有空白或逗号。 */
+const LAYER_SHAPES: Record<SettingType, { fits: (value: unknown) => boolean; text: string }> = {
+  bool: { fits: (v) => typeof v === "boolean", text: "true or false" },
+  number: { fits: (v) => typeof v === "number", text: "a number" },
+  enum: { fits: (v) => typeof v === "string", text: "a string" },
+  text: { fits: (v) => typeof v === "string", text: "a string" },
+  list: {
+    fits: (v) => Array.isArray(v) && v.every((i) => typeof i === "string" && !/[\s,]/.test(i)),
+    text: "a list of names",
+  },
+  map: { fits: (v) => v !== null && typeof v === "object" && !Array.isArray(v), text: "an object" },
+};
+
+/**
+ * 配置文件与项目层里的登记键:先核对 JSON 形态,再走命令行同一个解析器,返回解析结果。
+ * 出错时指明键、值、该有的形态或可选值与文件。
+ */
 function layerSetting(key: string, value: unknown, where: string): unknown {
+  // null 是“这一层不设”:会话方案把会话里清掉的设置记成 null,恢复时经这里传回。
+  // 自带 null 含义的键(model、effort、preservation、maxSteps、maxCost、subagents.maxSteps)不走这里。
+  if (value === null) return undefined;
+  const def = settingDef(key);
+  if (!def) throw new Error(`Unknown setting ${key}`);
+  const shape = LAYER_SHAPES[def.type];
   const text = Array.isArray(value)
     ? value.join(" ")
     : value !== null && typeof value === "object"
       ? Object.entries(value).flat().join(" ")
       : String(value);
   try {
-    return parseRegisteredSetting(key, text);
+    if (!shape.fits(value)) throw new Error(`${key} takes ${shape.text}`);
+    return parseSetting(def, text);
   } catch (error) {
     throw new Error(
       `Invalid ${key} ${JSON.stringify(value)} in ${where}: ${error instanceof Error ? error.message : String(error)}`,
@@ -945,21 +969,18 @@ export function applyPreset(
       out.compaction = layer.compaction;
       settled.add("compaction");
     }
-    if (open("subagent", args.subagentExplicit) && layer.subagent !== undefined) {
+    if (open("subagent", args.subagentExplicit) && layer.subagent != null) {
       out.subagent = setting("subagent", layer.subagent) as boolean;
       settled.add("subagent");
     }
-    if (open("fold", args.foldExplicit) && layer.fold !== undefined) {
+    if (open("fold", args.foldExplicit) && layer.fold != null) {
       out.fold = setting("fold", layer.fold) as boolean;
       settled.add("fold");
     }
-    // 上层没定、本层给了就取;真值组里空串不算给了。布尔、数字、枚举取解析结果,文本、列表、映射保留原值。
+    // 上层没定、本层给了就取解析结果;真值组里空串不算给了。本层是 null 或解析成不设时留给下一层。
     const take = (key: (typeof LAYER_KEYS)[number] | (typeof LAYER_TRUTHY_KEYS)[number]) => {
-      const value = layer[key];
-      const parsed = value === null ? null : setting(key, value);
-      const scalar = ["bool", "number", "enum"].includes(settingDef(key)?.type ?? "");
-      (out as Record<string, unknown>)[key] =
-        value === null || scalar ? parsed : Array.isArray(value) ? [...value] : value;
+      const parsed = setting(key, layer[key]);
+      if (parsed !== undefined) (out as Record<string, unknown>)[key] = parsed;
     };
     for (const key of LAYER_KEYS) if (out[key] === undefined && layer[key] !== undefined) take(key);
     for (const key of LAYER_TRUTHY_KEYS) if (out[key] === undefined && layer[key]) take(key);

@@ -3,6 +3,7 @@
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { applyPreset, parseCommonArgs, settingsFromArgs } from "../cli/args.js";
+import { restoreSessionSetup } from "../cli/session-setup.js";
 import { CONFIG_TEMPLATE, type KernelConfig, type Preset } from "../src/config.js";
 import {
   defaultPreset,
@@ -40,6 +41,40 @@ describe("开关登记表", () => {
     expect(() => applyPreset(parseCommonArgs([]), config({ screen: "sideways" as "alt" }))).toThrow(
       /^Invalid screen "sideways" in defaults of .+config\.json: screen takes alt · main$/,
     );
+    // JSON 形态也要和登记类型一致:列表写成字符串、文本写成数字都报同一种错,不留原值。
+    const shape = (defaults: Record<string, unknown>) => () =>
+      applyPreset(parseCommonArgs([]), config(defaults as Preset));
+    expect(shape({ mcpReconnect: "github" })).toThrow(
+      /^Invalid mcpReconnect "github" in defaults of .+: mcpReconnect takes a list of names$/,
+    );
+    expect(shape({ statusWidgets: "context cache" })).toThrow(
+      "statusWidgets takes a list of names",
+    );
+    expect(shape({ compactionPrompt: 5 })).toThrow(
+      /^Invalid compactionPrompt 5 in defaults of .+: compactionPrompt takes a string$/,
+    );
+    expect(
+      applyPreset(parseCommonArgs([]), config({ mcpReconnect: ["github"] })).mcpReconnect,
+    ).toEqual(["github"]);
+    // 层里的 null 是“这一层不设”:会话里设成 none 的项恢复成 null,换回这份会话时照常解析,落到内置缺省。
+    const at = "2026-12-16T00:00:00Z";
+    const cleared = restoreSessionSetup(
+      ["compactionPrompt", "compactionMaxTokens", "foldLines"].map((key) => ({
+        type: "ext/event" as const,
+        at,
+        source: "setup",
+        kind: "setting",
+        payload: { key, scope: "session" },
+      })),
+      defaultPreset(),
+    ).setup.values;
+    expect(cleared).toMatchObject({ compactionPrompt: null, compactionMaxTokens: null });
+    const back = applyPreset(parseCommonArgs([]), config(cleared));
+    expect([back.compactionPrompt, back.compactionMaxTokens, back.foldLines]).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
     expect(parseCommonArgs(["--compaction", "llm"]).compaction).toBe("llm");
     const keys = SETTINGS.map((s) => s.key);
     expect(new Set(keys).size).toBe(keys.length);

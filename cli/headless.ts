@@ -93,6 +93,12 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   }
   // --worktree:先在启动目录过门槛并建好工作树,再按工作树目录重新解析;会话记录按新目录存放。
   let worktree: WorktreeRun | undefined;
+  /** 准备阶段出错:一行原因;工作树照常做退出检查。 */
+  const quit = async (err: unknown): Promise<never> => {
+    console.error(errorMessage(err));
+    if (worktree) console.error(await closeWorktree(worktree));
+    process.exit(2);
+  };
   if (args.worktree !== undefined) {
     const opened = await openWorktree(
       process.cwd(),
@@ -108,14 +114,18 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     try {
       args = boot.resolve(explicit);
     } catch (err) {
-      console.error(errorMessage(err));
-      console.error(await closeWorktree(worktree));
-      process.exit(2);
+      return quit(err);
     }
     console.error(worktreeStartNote(worktree));
   }
   let choice: ReturnType<typeof boot.choose>;
-  let session = openSession(args, sessionsDir(boot.config));
+  let session: ReturnType<typeof openSession>;
+  try {
+    // --continue 在新工作树里必然找不到会话,--resume 的文件可能不存在:都在这里报一行。
+    session = openSession(args, sessionsDir(boot.config));
+  } catch (err) {
+    return quit(err);
+  }
   let { log, sessionFile } = session;
   // 恢复:显式参数 > 会话记录 > 默认值。准备阶段会按同一规则重新解析 argv。
   // 换会话时改写 inherit:切到已有会话取其记录,新建与复制沿用当前运行值。
@@ -130,8 +140,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       if (resumed.restored.length)
         console.error(`Restored from session: ${resumed.restored.join(", ")}`);
     } catch (err) {
-      console.error(errorMessage(err));
-      process.exit(2);
+      return quit(err);
     }
   }
   let sessions = new TaskSessions(log);

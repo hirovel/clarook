@@ -2,7 +2,15 @@
 // 受信时三组文件与本会话标记正确;仓库配置里的 fsmonitor 与外部 diff 不运行;超时与输出上限给出说明。
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -491,9 +499,19 @@ describe("--worktree", () => {
       `Worktree kept (1 new commit): ${c.run.dir} on branch worktree-c`,
     );
     expect(git("branch", "--list", "worktree-c")).toContain("worktree-c");
+    // 游离 HEAD 上提交、再切回分支:提交只在工作树 HEAD 的 reflog 里,删掉工作树就丢了,所以留下。
+    const e = await openWorktree(root, "e", choice, opts);
+    if (!e.ok) throw new Error(e.message);
+    const inE = plain(e.run.dir, env);
+    inE("-c", "core.hooksPath=/dev/null", "checkout", "-q", "--detach");
+    inE("-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", "detached");
+    inE("-c", "core.hooksPath=/dev/null", "checkout", "-q", "worktree-e");
+    expect((await closeWorktree(e.run, opts)).split("\n")[0]).toBe(
+      `Worktree kept (1 commit only in its reflog, made on a detached HEAD or undone with reset): ${e.run.dir} on branch worktree-e`,
+    );
   });
 
-  it("未受信、只信子目录、从链接工作树启动、名字不合法:一行原因,一个 git 进程都不启动", async () => {
+  it("未受信、只信子目录、从链接工作树启动、名字不合法:一行原因,一个 git 进程都不启动;别的仓库的工作树、链接的名字与子目录不被接手", async () => {
     const { root, env } = makeRepo("wt-refused-");
     const spawned: string[][] = [];
     const opts = { env, spawn: counting(spawned) };
@@ -522,6 +540,50 @@ describe("--worktree", () => {
       trust: true,
     });
     expect(parseCommonArgs(["--worktree", "x-1"]).worktree).toBe("x-1");
+
+    // 主检出留着 .clarook/worktrees/s 的旧登记,文件夹却换成了另一个仓库的工作树:
+    // 打开时拒绝,退出检查留着它,都不在那个仓库的 git 目录里跑命令。
+    const choice = { trust: true, trustRoot: projectTrustKey(root) };
+    const stale = await openWorktree(root, "s", choice, opts);
+    if (!stale.ok) throw new Error(stale.message);
+    rmSync(stale.run.dir, { recursive: true, force: true });
+    const other = makeRepo("wt-other-");
+    plain(other.root, other.env)(
+      "-c",
+      "core.hooksPath=/dev/null",
+      "worktree",
+      "add",
+      "-q",
+      "-b",
+      "worktree-s",
+      stale.run.dir,
+    );
+    spawned.length = 0;
+    const foreign = await openWorktree(root, "s", choice, opts);
+    expect(!foreign.ok && foreign.message).toContain(`belongs to the repository`);
+    expect((await closeWorktree(stale.run, opts)).split("\n")[0]).toContain(
+      "it belongs to the repository",
+    );
+    const otherGitDir = realPath(join(other.root, ".git"));
+    expect(spawned.filter((args) => args.some((arg) => arg.includes(otherGitDir)))).toEqual([]);
+    expect(existsSync(stale.run.dir)).toBe(true);
+
+    // 符号链接在 Windows 上要管理员权限或开发者模式:这两种只在 POSIX 上造。
+    if (process.platform !== "win32") {
+      // 名字本身是指向别处工作树的链接:不当复用。
+      symlinkSync(linked, join(root, ".clarook", "worktrees", "l"));
+      const link = await openWorktree(root, "l", choice, opts);
+      expect(!link.ok && link.message).toContain("is not a folder (a link or a file)");
+      // 检出的子目录 d 是指向仓库外的链接:从 d/e 启动,会话目录不跟着链接走出工作树。
+      const outside = testDirectory("wt-outside-");
+      mkdirSync(join(outside, "e"));
+      symlinkSync(outside, join(root, "d"));
+      plain(root, env)("add", "d");
+      plain(root, env)("-c", "core.hooksPath=/dev/null", "commit", "-qm", "link");
+      const mapped = await openWorktree(join(root, "d", "e"), "m", choice, opts);
+      if (!mapped.ok) throw new Error(mapped.message);
+      expect(mapped.run.cwd).toBe(mapped.run.dir);
+    }
   });
 
   it("仓库里埋的 post-checkout 钩子与 fsmonitor 在建、工作树页、删除时都不运行;普通 git worktree add 会运行钩子", async () => {
