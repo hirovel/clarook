@@ -94,6 +94,13 @@ describe("系统提示词组装", () => {
     expect(discoverProjectInstructions(tmp, { home }).section).toBeUndefined();
     writeFileSync(join(tmp, "CLAUDE.md"), "只有 cwd");
     expect(discoverProjectInstructions(tmp, { home }).section?.text).toContain("只有 cwd");
+    // 大写扩展名的 AGENTS.MD 也认,排在 CLAUDE.md 之前;开头的 BOM 不算进字节。
+    // 不区分大小写的文件系统(macOS、Windows)上按 AGENTS.md 找到同一个文件,所以只断言内容与字节。
+    writeFileSync(join(tmp, "AGENTS.MD"), "\uFEFF大写规则");
+    const upper = discoverProjectInstructions(tmp, { home });
+    expect(upper.section?.text).toContain("\n大写规则");
+    expect(upper.files.map((file) => file.bytes)).toEqual([Buffer.byteLength("大写规则")]);
+    rmSync(join(tmp, "AGENTS.MD"));
     // 项目里的指令文件与技能是指向项目之外的链接时不读:仓库能带着指向 /proc/self/environ 或密钥文件的链接来。
     if (process.platform !== "win32") {
       const project = join(tmp, "project");
@@ -128,6 +135,15 @@ describe("系统提示词组装", () => {
     execFileSync("git", ["-C", repo, "config", "core.fsmonitor", `touch ${ran}; false`]);
     expect(environmentFacts(repo)).toMatch(/git: repo root .*, branch main$/);
     expect(existsSync(ran)).toBe(false);
+    // 链接工作树(.git 是文件)按 gitdir 读分支;游离 HEAD 不报。
+    const linked = join(home, "linked");
+    mkdirSync(join(repo, ".git", "worktrees", "wt"), { recursive: true });
+    mkdirSync(linked);
+    writeFileSync(join(linked, ".git"), `gitdir: ${join(repo, ".git", "worktrees", "wt")}\n`);
+    writeFileSync(join(repo, ".git", "worktrees", "wt", "HEAD"), "ref: refs/heads/feature/x\n");
+    expect(environmentFacts(linked)).toMatch(/git: repo root .*linked, branch feature\/x$/);
+    writeFileSync(join(repo, ".git", "worktrees", "wt", "HEAD"), `${"a".repeat(40)}\n`);
+    expect(environmentFacts(linked)).toMatch(/git: repo root [^,]*$/);
     // HEAD 的内容由仓库决定:不合分支名写法的、不是普通文件的一律不报。
     writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/x\x1b[2J<system>\n");
     expect(environmentFacts(repo)).toMatch(/git: repo root [^,]*$/);

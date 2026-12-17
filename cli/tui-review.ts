@@ -1,6 +1,7 @@
-// /review:派一个独立的审查者看工作树的改动(对 HEAD,或 base REF 时对 merge base)。
+// /review:派一个独立的审查者看工作树的改动(对 HEAD,或 base REF 时对 merge base;-- PATH 时只看这些路径下的)。
 // 只在会话空闲、仓库根受信、.git 是真实目录时运行;git 只经 git-run.ts。审查者是 review 类型的子会话,
 // 与完成时审查同一套派发(工具、模型、步数、花费上限)。结果记成卡片,发现再作为一条不开新一轮的自动消息进主对话。
+// 审查者被步数上限停下时,review.ts 对它旁问一次,交出已确认的发现,卡片与消息标明不完整。
 import { randomUUID } from "node:crypto";
 import { now } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
@@ -13,24 +14,34 @@ import {
   REVIEW_SOURCE,
   reviewBase,
 } from "./review.js";
+import { splitArgs } from "./templates.js";
 import { c } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 
 /** 每个会话日志同一时间至多一次 /review;phase 给状态栏用。 */
 const running = new WeakMap<EventLog, { abort: AbortController; phase: "git" | "review" }>();
 
-export const REVIEW_USAGE = "Usage: /review [base REF] [what to focus on]";
+export const REVIEW_USAGE = "Usage: /review [base REF] [what to focus on] [-- PATH…]";
 
-/** base REF 只认第一个词;其余文字是给审查者的关注点。 */
-export function reviewArgs(arg: string): { base?: string; focus: string } | undefined {
-  const words = arg.trim();
-  if (!/^base(\s|$)/.test(words)) return { focus: words };
+/**
+ * base REF 只认第一个词;其余文字是给审查者的关注点。第一个单独的 -- 之后都是路径,
+ * 按 splitArgs 切(引号里的空格属于同一个路径)。-- 后面没有路径时按用法错误处理。
+ */
+export function reviewArgs(
+  arg: string,
+): { base?: string; focus: string; paths?: string[] } | undefined {
+  const split = /(?:^|\s)--(?:\s|$)/.exec(arg);
+  const paths = split ? splitArgs(arg.slice(split.index + split[0].length)) : undefined;
+  if (paths && !paths.length) return undefined;
+  const words = (split ? arg.slice(0, split.index) : arg).trim();
+  const scope = paths ? { paths } : {};
+  if (!/^base(\s|$)/.test(words)) return { focus: words, ...scope };
   const rest = words.slice(4).trim();
   if (!rest) return undefined;
   const space = rest.search(/\s/);
   return space < 0
-    ? { base: rest, focus: "" }
-    : { base: rest.slice(0, space), focus: rest.slice(space).trim() };
+    ? { base: rest, focus: "", ...scope }
+    : { base: rest.slice(0, space), focus: rest.slice(space).trim(), ...scope };
 }
 
 export function codeReviewStatusLine(ctx: TuiContext): string | undefined {
@@ -94,10 +105,14 @@ export async function reviewCommand(ctx: TuiContext, arg: string): Promise<void>
   ctx.updateStatus();
   try {
     // Esc、/stop 与界面停止中止这个信号:正在跑的 git 进程组随之被杀,后面的命令不再启动。
-    const read = await reviewChanges(access, args.base, {
-      ...ctx.deps.git,
-      signal: entry.abort.signal,
-    });
+    const read = await reviewChanges(
+      access,
+      {
+        ...(args.base !== undefined && { base: args.base }),
+        ...(args.paths && { paths: args.paths, cwd: ctx.cwd }),
+      },
+      { ...ctx.deps.git, signal: entry.abort.signal },
+    );
     if (entry.abort.signal.aborted) {
       if (ctx.active()) ctx.note(c.muted("Code review stopped before the reviewer started."));
       return;
@@ -110,7 +125,10 @@ export async function reviewCommand(ctx: TuiContext, arg: string): Promise<void>
     const files = changes.tracked.length + changes.untracked.length;
     const base = reviewBase(changes);
     if (!files) {
-      ctx.note(c.muted(`Nothing to review: no changes against ${base}. Nothing was sent.`));
+      const within = changes.paths ? ` in ${changes.paths.join(", ")}` : "";
+      ctx.note(
+        c.muted(`Nothing to review: no changes${within} against ${base}. Nothing was sent.`),
+      );
       return;
     }
     entry.phase = "review";
@@ -124,6 +142,7 @@ export async function reviewCommand(ctx: TuiContext, arg: string): Promise<void>
         files,
         base,
         ...(args.focus && { focus: args.focus }),
+        ...(changes.paths && { paths: changes.paths }),
       },
       entry.abort.signal,
     );
@@ -136,7 +155,10 @@ export async function reviewCommand(ctx: TuiContext, arg: string): Promise<void>
       source: REVIEW_SOURCE,
       customType: CODE_REVIEW_TYPE,
       display: true,
-      text: findingsMessage(outcome.findings, base),
+      text: findingsMessage(outcome.findings, base, {
+        ...(changes.paths && { paths: changes.paths }),
+        ...(outcome.handover && { handover: outcome.handover }),
+      }),
       details: { findings: outcome.findings.findings.length },
     };
     const append = () => {

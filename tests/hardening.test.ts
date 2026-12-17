@@ -353,24 +353,34 @@ describe("withRetry", () => {
     expect(calls).toBe(1);
   });
 
-  it("服务端 retry-after 优先于退避;超过上限直接失败", async () => {
+  it("缺省预算 3 次、2 秒起 ×2;服务端要求的等待 60 秒内照等,更长直接失败", async () => {
     const delays: number[] = [];
     let calls = 0;
-    await withRetry(
-      async () => {
-        calls++;
-        if (calls === 1) throw new ProviderError("429", { status: 429, retryAfterMs: 1234 });
-        return 1;
-      },
-      { sleep: async (ms) => void delays.push(ms) },
-    );
-    expect(delays).toEqual([1234]);
+    await expect(
+      withRetry(
+        async () => {
+          calls++;
+          if (calls === 1) throw new ProviderError("429", { status: 429, retryAfterMs: 40_000 });
+          throw new ProviderError("provider 503", { status: 503 });
+        },
+        { sleep: async (ms) => void delays.push(ms) },
+      ),
+    ).rejects.toThrow("provider 503");
+    expect(calls).toBe(4);
+    expect(delays[0]).toBe(40_000);
+    expect(delays[1]).toBeGreaterThanOrEqual(3200);
+    expect(delays[1]).toBeLessThanOrEqual(4800);
+    expect(delays[2]).toBeGreaterThanOrEqual(6400);
+    expect(delays[2]).toBeLessThanOrEqual(9600);
 
+    calls = 0;
     await expect(
       withRetry(async () => {
-        throw new ProviderError("429", { status: 429, retryAfterMs: 999999 });
+        calls++;
+        throw new ProviderError("429", { status: 429, retryAfterMs: 60_001 });
       }, noSleep),
     ).rejects.toThrow("429");
+    expect(calls).toBe(1);
   });
 
   it("用尽 maxRetries 后抛出最后一次错误", async () => {

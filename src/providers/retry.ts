@@ -12,14 +12,17 @@ export type RetryOptions = {
   onRetry?: (info: { attempt: number; delayMs: number; error: Error }) => void;
 };
 
+/** 缺省预算照 pi:3 次,2 秒起 ×2 退避,单次等待最多 60 秒。 */
+const DEFAULT_MAX_RETRIES = 3;
+
 /**
- * 指数退避重试(两大 SDK 与 pi 的共识参数):默认 2 次,×2 退避,加抖动,服务端 retry-after 优先。
- * 溢出不重试(交给压缩恢复),打断不重试,服务端要求等太久(超过上限)直接失败。
+ * 指数退避重试:默认 3 次,2 秒起 ×2 退避,加抖动,单次等待不超过上限;服务端 retry-after 优先。
+ * 溢出不重试(交给压缩恢复),打断不重试,服务端要求的等待超过上限直接失败。
  */
 export async function withRetry<T>(fn: () => Promise<T>, opts: RetryOptions = {}): Promise<T> {
-  const maxRetries = opts.maxRetries ?? 2;
-  const base = opts.baseDelayMs ?? 500;
-  const cap = opts.maxDelayMs ?? 8000;
+  const maxRetries = opts.maxRetries ?? DEFAULT_MAX_RETRIES;
+  const base = opts.baseDelayMs ?? 2000;
+  const cap = opts.maxDelayMs ?? 60_000;
   const sleep = opts.sleep ?? ((ms: number) => delay(ms, undefined, { signal: opts.signal }));
 
   for (let attempt = 0; ; attempt++) {
@@ -30,8 +33,8 @@ export async function withRetry<T>(fn: () => Promise<T>, opts: RetryOptions = {}
       if (opts.signal?.aborted) throw err;
       if (attempt >= maxRetries || isContextOverflow(err) || !isRetryable(err)) throw err;
       const serverWait = err instanceof ProviderError ? err.retryAfterMs : undefined;
-      if (serverWait !== undefined && serverWait > cap * 4) throw err;
-      const backoff = Math.min(base * 2 ** attempt, cap) * (0.8 + Math.random() * 0.4);
+      if (serverWait !== undefined && serverWait > cap) throw err;
+      const backoff = Math.min(base * 2 ** attempt * (0.8 + Math.random() * 0.4), cap);
       const delayMs = Math.round(serverWait ?? backoff);
       opts.onRetry?.({ attempt: attempt + 1, delayMs, error: err as Error });
       await sleep(delayMs);
@@ -57,7 +60,7 @@ export function mergeRetry(
     onRetry,
     ...(opts.signal && { signal: opts.signal }),
     ...(opts.maxRetries !== undefined && {
-      maxRetries: Math.min(base?.maxRetries ?? 2, opts.maxRetries),
+      maxRetries: Math.min(base?.maxRetries ?? DEFAULT_MAX_RETRIES, opts.maxRetries),
     }),
   };
 }

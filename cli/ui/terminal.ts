@@ -63,7 +63,10 @@ const KITTY_PLAIN = new RegExp(`^${ESC}\\[(\\d+)(?::\\d*)?(?::\\d+)?u$`);
  */
 export class InputSplitter {
   private buffer = "";
-  private paste: string | undefined;
+  /** 粘贴中途到达的块。结束标记只在新到的数据加上一段末尾几个字符里找,大粘贴不再每块从头扫一遍。 */
+  private paste: string[] | undefined;
+  private pasted = 0;
+  private pasteTail = "";
   private timer: NodeJS.Timeout | undefined;
   private echoed: number | undefined;
 
@@ -78,19 +81,28 @@ export class InputSplitter {
     this.buffer += data;
     while (this.buffer) {
       if (this.paste !== undefined) {
-        this.paste += this.buffer;
+        const data = this.buffer;
         this.buffer = "";
-        const end = this.paste.indexOf(PASTE_END);
-        if (end === -1) return;
-        const content = this.paste.slice(0, end);
-        this.buffer = this.paste.slice(end + PASTE_END.length);
+        const seam = this.pasteTail + data;
+        const at = seam.indexOf(PASTE_END);
+        this.paste.push(data);
+        if (at === -1) {
+          this.pasted += data.length;
+          this.pasteTail = seam.slice(-(PASTE_END.length - 1));
+          return;
+        }
+        const whole = this.paste.join("");
+        const end = this.pasted - this.pasteTail.length + at;
+        this.buffer = whole.slice(end + PASTE_END.length);
         this.paste = undefined;
+        this.pasted = 0;
+        this.pasteTail = "";
         this.echoed = undefined;
-        this.emit(`${PASTE_START}${content}${PASTE_END}`);
+        this.emit(`${PASTE_START}${whole.slice(0, end)}${PASTE_END}`);
         continue;
       }
       if (this.buffer.startsWith(PASTE_START)) {
-        this.paste = "";
+        this.paste = [];
         this.buffer = this.buffer.slice(PASTE_START.length);
         continue;
       }
@@ -140,6 +152,8 @@ export class InputSplitter {
     this.timer = undefined;
     this.buffer = "";
     this.paste = undefined;
+    this.pasted = 0;
+    this.pasteTail = "";
     this.echoed = undefined;
   }
 }

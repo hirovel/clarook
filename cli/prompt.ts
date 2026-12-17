@@ -1,17 +1,7 @@
 // 系统指令资源发现与分段构造。来源由 CLI 读取,段身份与正文一起入日志,全文由内核统一渲染。
 // 哪几段、什么顺序、放 system 还是首条 user 消息,由配置或预设决定。
 // 调查共识直接采用:项目指令文件按目录层级根在前、cwd 在后拼接;向上搜索止于 git 根;总预算加降级;替换与追加并存。
-import {
-  closeSync,
-  existsSync,
-  lstatSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  readSync,
-  realpathSync,
-  statSync,
-} from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { release, type } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { clarookHome, type PromptSectionName, type SkillsConfig } from "../src/config.js";
@@ -20,6 +10,7 @@ import type { Skill } from "../src/resource-types.js";
 import { DEFAULT_SKILL_SOURCES, parseSkillSources } from "../src/settings.js";
 import type { SystemSection } from "../src/system-prompt.js";
 import { parseFrontmatter } from "./frontmatter.js";
+import { headBranch } from "./git-head.js";
 import type { ResourceDiagnostic, ResourceDiscovery } from "./resource-discovery.js";
 import { inside } from "./tools/fs.js";
 import { splitMemory } from "./tools/memory.js";
@@ -110,8 +101,9 @@ export function staysInside(root: string, path: string): boolean {
 }
 
 /**
- * 技能发现:用户级 ~/.clarook/skills、~/.agents/skills 与 ~/.claude/skills,项目级 <git 根>/.agents/skills 与 <git 根>/.claude/skills;
- * 默认五个来源可关闭,自定义路径按保存顺序添加。每个目录下 <名>/SKILL.md,不递归;同名以先发现的为准。
+ * 技能发现:用户级 ~/.clarook/skills、~/.agents/skills 与 ~/.claude/skills,项目级 <git 根>/.clarook/skills、
+ * <git 根>/.agents/skills 与 <git 根>/.claude/skills;内置来源可关闭,自定义路径按保存顺序添加。
+ * 每个目录下 <名>/SKILL.md;没有 SKILL.md 的子目录往下找,每条分支到第一个 SKILL.md 为止;同名以先发现的为准。
  */
 export function skillSources(
   cwd: string,
@@ -127,6 +119,7 @@ export function skillSources(
     // Agent Skills 约定的用户级位置,与项目级 .agents/skills 对应。
     "user-agents": join(dirname(home), ".agents", "skills"),
     "user-claude": userClaude,
+    "project-clarook": join(root, ".clarook", "skills"),
     "project-agents": join(root, ".agents", "skills"),
     "project-claude": join(root, ".claude", "skills"),
   };
@@ -185,33 +178,62 @@ export function discoverSkills(
       });
       continue;
     }
-    for (const name of names) {
-      const file = join(dir, name, "SKILL.md");
-      try {
-        if (!statSync(file).isFile()) throw new Error("Expected a file.");
-        if (staysInside(projectRoot, dir) && !staysInside(projectRoot, file))
-          throw new Error("The file is a link that points outside the project.");
-        const s = parseSkill(file, readFileSync(file, "utf8"));
-        const existing = byName.get(s.name);
-        if (existing) {
-          diagnostics.push({
-            kind: "skill",
-            path: file,
-            message: `Skipped duplicate skill "${s.name}" at ${file}; using ${existing.path}.`,
-            collision: { name: s.name, winnerPath: existing.path, loserPath: file },
-          });
-          continue;
+    // 照 pi 的 loadSkillsFromDir(core/skills.ts):有 SKILL.md 的目录就是一个技能,不再往下;
+    // 没有的往下找,跳过隐藏目录与 node_modules。同一真实目录只进一次,目录链接成环时不打转。
+    const visited = new Set<string>();
+    const walk = (parent: string, entries: string[], top: boolean): void => {
+      for (const name of entries) {
+        if (!top && (name.startsWith(".") || name === "node_modules")) continue;
+        const sub = join(parent, name);
+        const file = join(sub, "SKILL.md");
+        try {
+          if (!statSync(file).isFile()) throw new Error("Expected a file.");
+          if (staysInside(projectRoot, dir) && !staysInside(projectRoot, file))
+            throw new Error("The file is a link that points outside the project.");
+          const s = parseSkill(file, readFileSync(file, "utf8"));
+          const existing = byName.get(s.name);
+          if (existing) {
+            diagnostics.push({
+              kind: "skill",
+              path: file,
+              message: `Skipped duplicate skill "${s.name}" at ${file}; using ${existing.path}.`,
+              collision: { name: s.name, winnerPath: existing.path, loserPath: file },
+            });
+            continue;
+          }
+          byName.set(s.name, s);
+        } catch (error) {
+          if (!absent(error)) {
+            diagnostics.push({
+              kind: "skill",
+              path: file,
+              message: `Skipped skill ${file}: ${(error as Error).message}`,
+            });
+            continue;
+          }
+          descend(sub);
         }
-        byName.set(s.name, s);
-      } catch (error) {
-        if (absent(error)) continue;
-        diagnostics.push({
-          kind: "skill",
-          path: file,
-          message: `Skipped skill ${file}: ${(error as Error).message}`,
-        });
       }
-    }
+    };
+    const descend = (sub: string) => {
+      let children: string[];
+      try {
+        if (!statSync(sub).isDirectory()) return;
+        const real = realpathSync(sub);
+        if (visited.has(real)) return;
+        visited.add(real);
+        // 项目里的子目录同样不能经链接走到项目之外。
+        if (staysInside(projectRoot, dir) && !staysInside(projectRoot, sub)) return;
+        children = readdirSync(sub).sort();
+      } catch {
+        return;
+      }
+      walk(sub, children, false);
+    };
+    try {
+      visited.add(realpathSync(dir));
+    } catch {}
+    walk(dir, names, true);
   }
   return { items: [...byName.values()], diagnostics };
 }
@@ -263,28 +285,6 @@ export function findGitRoot(dir: string): string | undefined {
 }
 
 /**
- * 不启动 git 读当前分支:.git 是目录且 HEAD 指向分支时才有结果(工作树链接、游离 HEAD 不报)。
- * HEAD 的内容由仓库决定:只读普通文件的前 256 字节,分支名只认常见字符,其余一律不报;否则链接到设备文件能耗尽内存,
- * 控制字符与伪造的标记会原样进入模型看到的环境事实。
- */
-function headBranch(root: string): string | undefined {
-  const file = join(root, ".git", "HEAD");
-  try {
-    if (!lstatSync(join(root, ".git")).isDirectory() || !lstatSync(file).isFile()) return undefined;
-    const fd = openSync(file, "r");
-    try {
-      const buffer = Buffer.alloc(256);
-      const text = buffer.toString("utf8", 0, readSync(fd, buffer, 0, 256, 0));
-      return /^ref: refs\/heads\/([\w./-]{1,200})\r?\n?$/.exec(text)?.[1];
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    return undefined;
-  }
-}
-
-/**
  * 环境事实:OS、shell、日期、git 分支与是否干净。字段都是事实,不含规则。
  * 这些内容每个会话、每天都可能不同,所以不进系统提示词:按前缀缓存的供应商从第一处不同起全部不命中,
  * 放在系统提示词里会让它后面的工具定义也无法跨会话复用。它随会话目录消息发出,排在工具定义之后。
@@ -306,8 +306,10 @@ export function environmentFacts(
     const root = findGitRoot(cwd);
     if (root) {
       // 这里不启动 git:仓库配置能让 git status 运行任意程序(core.fsmonitor),而会话开头早于任何许可。
-      // 分支名直接读 .git/HEAD;工作区是否干净由模型需要时自己查。
-      const branch = headBranch(root);
+      // 分支名直接读 HEAD(链接工作树按 gitdir 读),与状态行同一份读取;游离 HEAD 不报。
+      // 工作区是否干净由模型需要时自己查。
+      const head = headBranch(root);
+      const branch = head === "detached" ? undefined : head;
       lines.push(`git: repo root ${root}${branch ? `, branch ${branch}` : ""}`);
     } else {
       lines.push("git: not in a repository");
@@ -347,7 +349,8 @@ export type DiscoverOptions = {
   claudeInstructions?: boolean;
 };
 
-export const DEFAULT_INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
+// 照 pi 的 resource-loader:大写扩展名的同名文件也认;区分大小写的文件系统上才会是另一个文件。
+export const DEFAULT_INSTRUCTION_FILES = ["AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
 export const DEFAULT_INSTRUCTION_BUDGET = 32 * 1024;
 
 /**
@@ -395,7 +398,8 @@ export function discoverProjectInstructions(
           seen.set(real, candidates.at(-1) as (typeof candidates)[number]);
           return;
         }
-        const split = splitMemory(readFileSync(p, "utf8"));
+        // Windows 编辑器常在开头写 BOM;不去掉它会算进字节预算。
+        const split = splitMemory(readFileSync(p, "utf8").replace(/^\uFEFF/, ""));
         const candidate = { path: p, content: split.rest, memory: split.memory };
         candidates.push(candidate);
         seen.set(real, candidate);

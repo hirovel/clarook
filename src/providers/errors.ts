@@ -195,7 +195,7 @@ export function hintFor(
     case "rate_limit":
       return "Rate limited. Wait a moment and send again, or switch model.";
     case "overflow":
-      return "Context is too long. Open Ctrl+E to inspect or exclude messages; /compact can try another summary, or choose a larger model.";
+      return "Context is too long. Open Alt+E to inspect or exclude messages; /compact can try another summary, or choose a larger model.";
     case "bad_request":
       return "The provider rejected the request body. Open Ctrl+R → wire JSON for this request and compare with the provider's docs; extraBody and effort are the usual suspects.";
     case "server":

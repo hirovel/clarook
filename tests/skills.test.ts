@@ -186,6 +186,7 @@ describe("SKILL.md 解析与发现", () => {
       // 用户级 Agent Skills 位置,与用户目录同级。
       join(dirname(home), ".agents", "skills"),
       deniedDirectory,
+      join(proj, ".clarook", "skills"),
       join(proj, ".agents", "skills"),
       join(proj, ".claude", "skills"),
     ]);
@@ -203,6 +204,25 @@ describe("SKILL.md 解析与发现", () => {
       "Custom deployment instructions.",
     );
     expect(discoverSkills(proj, { home, root: proj, sources: {} }).items).toEqual([]);
+    // 项目的 .clarook/skills 是一个来源;目录里没有 SKILL.md 的子目录往下找,每条分支到第一个 SKILL.md 为止,
+    // 隐藏目录与 node_modules 不进。
+    const skill = (dir: string, name: string) => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: ${name}\n---\nbody`);
+    };
+    const agents = join(proj, ".agents", "skills");
+    skill(join(proj, ".clarook", "skills", "own"), "own");
+    skill(join(agents, "group", "nested"), "nested");
+    skill(join(agents, "group", "nested", "inner"), "below-a-skill");
+    skill(join(agents, "group", ".hidden", "x"), "hidden");
+    skill(join(agents, "group", "node_modules", "dep"), "dependency");
+    const nested = discoverSkills(proj, {
+      home,
+      root: proj,
+      sources: { "project-clarook": "on", "project-agents": "on" },
+    });
+    expect(nested.items.map((x) => x.name)).toEqual(["own", "deploy", "nested", "unreadable"]);
+    expect(nested.items[0]?.path).toBe(join(proj, ".clarook", "skills", "own", "SKILL.md"));
   });
 
   it("技能正文不作模板替换,带来源并完整保留用户要求,无参数时只加载正文", () => {

@@ -14,6 +14,7 @@ import { basename, join, resolve } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
 import { buildTools } from "../cli/bootstrap.js";
+import { imageFromPath } from "../cli/clipboard-input.js";
 import {
   changesAfter,
   chooseFileHistory,
@@ -24,6 +25,7 @@ import {
   planRestore,
   restoreFiles,
 } from "../cli/file-history.js";
+import { loadPhoton, prepareImage } from "../cli/image-process.js";
 import {
   createEditTool,
   createReadTool,
@@ -31,6 +33,7 @@ import {
   editTool,
   MAX_READ_BYTES,
 } from "../cli/tools/fs.js";
+import { imageDimensions, imageTokens } from "../src/images.js";
 import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
 import type { AssistantTurn } from "../src/provider.js";
@@ -173,29 +176,110 @@ describe("文件工具", () => {
     return path;
   }
 
-  it("图片按文件头保留原字节,拒绝行范围和超整读预算;扩展名不放行其他二进制", async () => {
+  it("图片:上限内按文件头保留原字节,超限缩放、BMP 转 PNG、解不开只给一行;拒绝行范围和超整读预算", async () => {
     const root = testDirectory("kernel-images-");
     const read = createReadTool({ cwd: root });
+    // 只有文件头的 1×1 图片:尺寸从头部读出,没超限就原样发送,不解码(这些字节也解不开)。
     const formats = [
-      ["image/png", Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 255])],
-      ["image/jpeg", Buffer.from([255, 216, 255, 224, 0, 255])],
-      ["image/gif", Buffer.from("GIF89a\0original")],
+      [
+        "image/png",
+        Buffer.concat([
+          Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]),
+          Buffer.from("IHDR"),
+          Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 0, 255]),
+        ]),
+      ],
+      ["image/jpeg", Buffer.from([255, 216, 255, 192, 0, 17, 8, 0, 1, 0, 1, 3, 0, 255])],
+      ["image/gif", Buffer.from("GIF89a\x01\0\x01\0original", "latin1")],
       [
         "image/webp",
-        Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBPoriginal")]),
+        Buffer.concat([
+          Buffer.from("RIFF"),
+          Buffer.alloc(4),
+          Buffer.from("WEBPVP8X"),
+          Buffer.alloc(14),
+          Buffer.from("original"),
+        ]),
       ],
     ] as const;
     for (const [mimeType, bytes] of formats) {
       const path = `${mimeType.split("/")[1]}.bin`;
       writeFileSync(join(root, path), bytes);
       const result = await read.execute({ path }, ctx);
-      expect(result.content[1]).toEqual({
-        type: "image",
-        mimeType,
-        data: bytes.toString("base64"),
-        name: path,
-      });
+      expect(result.content).toEqual([
+        { type: "text", text: `Read image ${path} (${mimeType}, ${bytes.length} bytes).` },
+        { type: "image", mimeType, data: bytes.toString("base64"), name: path },
+      ]);
     }
+    // 超过 2000 像素:按比例缩小,结果写明原尺寸与现尺寸;token 估算按新尺寸。
+    const photon = await loadPhoton();
+    const noise = (width: number, height: number) => {
+      const pixels = new Uint8Array(width * height * 4).map((_, i) => (i * 2654435761) >>> 24);
+      return new photon.PhotonImage(pixels, width, height);
+    };
+    const wide = noise(4000, 300);
+    writeFileSync(join(root, "wide.png"), wide.get_bytes());
+    // EXIF 方向 6(顺时针 90 度):缩放前先转正,宽高互换。
+    const tall = noise(2400, 100);
+    const jpeg = Buffer.from(tall.get_bytes_jpeg(90));
+    tall.free();
+    const exif = Buffer.from(
+      "ffe10022457869660000" +
+        "4d4d002a00000008" +
+        "0001" +
+        "011200030000000100060000" +
+        "00000000",
+      "hex",
+    );
+    writeFileSync(
+      join(root, "turned.jpg"),
+      Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)]),
+    );
+    wide.free();
+    const resized = await read.execute({ path: "wide.png" }, ctx);
+    expect(contentText(resized.content)).toMatch(
+      /^Read image wide\.png \(image\/png, \d+ bytes\)\. Resized from 4000x300 to 2000x150 and sent as image\/(png|jpeg) \(\d+ bytes\); multiply coordinates by 2\.00 to map to the original\.$/,
+    );
+    const sent = resized.content[1];
+    if (sent?.type !== "image") throw new Error("no image sent");
+    expect(imageDimensions(sent.data, sent.mimeType)).toEqual({ widthPx: 2000, heightPx: 150 });
+    expect(imageTokens(sent)).toBe(Math.ceil(63 * 5 * 1.2));
+    const turned = (await read.execute({ path: "turned.jpg" }, ctx)).content[1];
+    expect(turned?.type === "image" && imageDimensions(turned.data, turned.mimeType)).toEqual({
+      widthPx: 83,
+      heightPx: 2000,
+    });
+    // BMP 转成 PNG;粘贴路径与 @ 引用走同一个函数。
+    const bmp = Buffer.alloc(54 + 12 * 2);
+    bmp.write("BM");
+    bmp.writeUInt32LE(bmp.length, 2);
+    bmp.writeUInt32LE(54, 10);
+    bmp.writeUInt32LE(40, 14);
+    bmp.writeInt32LE(3, 18);
+    bmp.writeInt32LE(2, 22);
+    bmp.writeUInt16LE(1, 26);
+    bmp.writeUInt16LE(24, 28);
+    writeFileSync(join(root, "pic.bmp"), bmp);
+    const converted = await read.execute({ path: "pic.bmp" }, ctx);
+    expect(contentText(converted.content)).toMatch(
+      /^Read image pic\.bmp \(image\/bmp, 78 bytes\)\. Converted from image\/bmp and sent as image\/png \(\d+ bytes\)\.$/,
+    );
+    expect(converted.content[1]).toMatchObject({ type: "image", mimeType: "image/png" });
+    expect(await imageFromPath("pic.bmp", root)).toMatchObject({
+      image: { mimeType: "image/png", name: "pic.bmp" },
+      note: expect.stringMatching(/^Converted from image\/bmp/),
+    });
+    // 超过字节上限:同尺寸重新编码。图像库加载失败:一句原因,不发图片。
+    const small = { maxWidth: 2000, maxHeight: 2000, maxBase64Bytes: 2000 };
+    const noisy = noise(40, 40);
+    const big = Buffer.from(noisy.get_bytes());
+    noisy.free();
+    const shrunk = await prepareImage(big, { limits: small });
+    expect(shrunk.note).toMatch(/^(Re-encoded|Resized from 40x40 to \d+x\d+) and sent as /);
+    expect(Buffer.byteLength(shrunk.image?.data ?? "x".repeat(4000))).toBeLessThan(2000);
+    expect(
+      await prepareImage(big, { limits: small, load: () => Promise.reject(new Error("missing")) }),
+    ).toEqual({ reason: "the image library could not be loaded (missing)" });
     for (const range of [{ offset: 1 }, { limit: 1 }])
       await expect(read.execute({ path: "png.bin", ...range }, ctx)).rejects.toThrow(
         "not supported for images",
@@ -203,11 +287,14 @@ describe("文件工具", () => {
     const fd = openSync(join(root, "png.bin"), "r+");
     try {
       ftruncateSync(fd, MAX_READ_BYTES);
+      // 20 MiB 的坏 PNG:读得进来,但超过发送上限又解不开,只给一行原因。
       const boundary = await read.execute({ path: "png.bin" }, ctx);
-      const image = boundary.content[1];
-      expect(image?.type === "image" && Buffer.byteLength(image.data, "base64")).toBe(
-        MAX_READ_BYTES,
-      );
+      expect(boundary.content).toEqual([
+        {
+          type: "text",
+          text: `Image png.bin (image/png, ${MAX_READ_BYTES} bytes) was not sent: the file could not be decoded as an image.`,
+        },
+      ]);
       ftruncateSync(fd, MAX_READ_BYTES + 1);
       await expect(read.execute({ path: "png.bin" }, ctx)).rejects.toThrow("maximum is");
     } finally {

@@ -8,6 +8,7 @@ import { DEFAULT_STATUS_WIDGETS, type StatusStyle, type StatusWidget } from "../
 import { isActiveTask } from "../src/subagent.js";
 import { coldCacheHint } from "./cache-cold.js";
 import { shortcutLines } from "./cards.js";
+import { headBranch } from "./git-head.js";
 import { fmtTok } from "./inspector-format.js";
 import { K, keyLabel, pairLabel, pressed } from "./keybindings.js";
 import { attention, runningMark, type WorkKind, workLabel } from "./motion.js";
@@ -57,6 +58,14 @@ export class RuntimeStatus implements Component {
   private unknown = 0;
   /** 状态行是否有连续动效;由界面按 animation 设置打开。 */
   sweeping = false;
+  /** 分支读数:状态行每帧都画,文件最多两秒读一次;切换分支两秒内跟上。 */
+  private branch: { cwd: string; at: number; name: string | undefined } | undefined;
+  private branchOf(cwd: string): string | undefined {
+    const now = Date.now();
+    if (this.branch?.cwd !== cwd || now - this.branch.at > 2000)
+      this.branch = { cwd, at: now, name: headBranch(cwd) };
+    return this.branch.name;
+  }
   private shown: { label: string; at: number; kept: number } | undefined;
   /**
    * 每帧都要上下文估算,它随事件数线性增长。只依赖事件与模型可见工具声明:
@@ -330,6 +339,10 @@ export class RuntimeStatus implements Component {
       }),
       ...(selected && { position: selected }),
     };
+    if (widgets.includes("branch")) {
+      const branch = this.branchOf(ctx.cwd);
+      if (branch) values.branch = `branch ${branch}`;
+    }
     const gaps = logs.reduce(
       (n, log) =>
         n +

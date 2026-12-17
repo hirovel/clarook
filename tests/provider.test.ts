@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { AgentEvent } from "../src/events.js";
+import { deriveMessages } from "../src/messages.js";
 import type { GenerationUpdate } from "../src/provider.js";
-import { feedChunk, finishAcc, newAcc } from "../src/providers/openai-chat.js";
+import { feedChunk, finishAcc, newAcc, toWire } from "../src/providers/openai-chat.js";
 
 // SSE 累积是纯函数,不碰网络即可测:这是把流解析从 fetch 里拆出来的全部理由。
 describe("stream accumulation", () => {
@@ -128,6 +130,94 @@ describe("stream accumulation", () => {
       ],
     });
     expect(finishAcc(empty, false).toolCalls[0]?.args).toEqual({});
+  });
+
+  it("流的结束:[DONE] 无 finish_reason 按工具调用推断;error 未开始工具调用才可重试", () => {
+    const text = newAcc();
+    feedChunk(text, { choices: [{ delta: { content: "hi" } }] });
+    expect(() => finishAcc(text, false)).toThrow("stream ended without finish_reason");
+    text.done = true;
+    expect(finishAcc(text, false)).toMatchObject({ text: "hi", stopReason: "end" });
+    const tool = newAcc();
+    feedChunk(tool, {
+      choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "now" } }] } }],
+    });
+    tool.done = true;
+    expect(finishAcc(tool, false)).toMatchObject({ stopReason: "tool", toolCalls: [{ id: "c1" }] });
+
+    const failed = newAcc();
+    feedChunk(failed, { choices: [{ delta: { content: "par" }, finish_reason: "error" }] });
+    expect(() => finishAcc(failed, false)).toThrow(expect.objectContaining({ retryable: true }));
+    feedChunk(failed, {
+      choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "now" } }] } }],
+    });
+    expect(() => finishAcc(failed, false)).toThrow(expect.objectContaining({ retryable: false }));
+  });
+
+  it("推理字段:先读配置的字段再读常见写法;别的模型产生的推理不回传", () => {
+    for (const [field, configured] of [
+      ["reasoning", undefined],
+      ["reasoning_text", undefined],
+      ["thinking", "thinking"],
+    ] as const) {
+      const acc = newAcc();
+      feedChunk(
+        acc,
+        { choices: [{ delta: { [field]: "想", reasoning_content: "" } }] },
+        undefined,
+        configured,
+      );
+      feedChunk(acc, { choices: [{ delta: { content: "答" }, finish_reason: "stop" }] });
+      expect(finishAcc(acc, false).reasoning).toBe("想");
+    }
+
+    const events: AgentEvent[] = [
+      { type: "user/message", at: "", text: "q" },
+      {
+        type: "request",
+        at: "",
+        model: "claude",
+        messages: 1,
+        tools: [],
+        estimatedTokens: 0,
+        reason: "turn",
+      },
+      {
+        type: "assistant/message",
+        at: "",
+        request: 1,
+        text: "a",
+        toolCalls: [],
+        stopReason: "end",
+        reasoning: "Claude thinking",
+        reasoningKind: "summary",
+      },
+      { type: "user/message", at: "", text: "q2" },
+      {
+        type: "request",
+        at: "",
+        model: "deepseek",
+        messages: 3,
+        tools: [],
+        estimatedTokens: 0,
+        reason: "turn",
+      },
+      {
+        type: "assistant/message",
+        at: "",
+        request: 4,
+        text: "b",
+        toolCalls: [],
+        stopReason: "end",
+        reasoning: "own thinking",
+        reasoningKind: "full",
+      },
+    ];
+    const wire = toWire(deriveMessages(events), "reasoning_content", "deepseek").messages;
+    expect(wire.filter((m) => m.role === "assistant").map((m) => m.reasoning_content)).toEqual([
+      "",
+      "own thinking",
+    ]);
   });
 
   it("aborted:保留半截文本,丢弃未完成的 toolCalls", () => {

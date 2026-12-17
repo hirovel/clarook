@@ -5,6 +5,8 @@ import {
   type KeybindingsConfig,
   KeybindingsManager,
   type KeyId,
+  type KeyPlatform,
+  keyPlatform,
   setKeybindings,
   TUI_KEYBINDINGS,
 } from "./ui/index.js";
@@ -39,6 +41,8 @@ export const APP_KEYBINDINGS = {
   },
   "app.suspend": {
     defaultKeys: "ctrl+z",
+    // Windows 没有作业控制;Ctrl+Z 在那里是撤销。
+    platformKeys: { win32: [] },
     description: "Suspend Clarook to the shell; resume with fg",
     scope: "always",
   },
@@ -53,9 +57,25 @@ export const APP_KEYBINDINGS = {
     scope: "always",
   },
   "app.context": {
-    defaultKeys: "ctrl+e",
+    // Ctrl+E 是编辑器的行尾键,编辑键优先(与 Ctrl+K 同一规则);Alt+E 在 pi 与常见终端里都没有用途。
+    defaultKeys: "alt+e",
     description: "Open or close the context workbench",
     scope: "always",
+  },
+  "app.model.select": { defaultKeys: "ctrl+l", description: "Choose the model" },
+  "app.thinking.cycle": {
+    // pi 用 Shift+Tab;这里 Shift+Tab 已是 shell 草稿的范围切换,同在主屏,所以换 Alt+T。
+    defaultKeys: "alt+t",
+    description: "Cycle the effort level",
+  },
+  "app.message.copy": {
+    defaultKeys: "ctrl+x",
+    description: "Copy the last reply to the clipboard",
+  },
+  "app.message.dequeue": {
+    defaultKeys: "alt+up",
+    platformKeys: { win32: "alt+q", wsl: "alt+q" },
+    description: "Bring queued and paused messages back into the editor",
   },
   "app.tools.expand": {
     defaultKeys: "ctrl+o",
@@ -64,6 +84,8 @@ export const APP_KEYBINDINGS = {
   "app.thinking.toggle": { defaultKeys: "ctrl+t", description: "Expand or collapse thinking" },
   "app.message.followUp": {
     defaultKeys: "alt+enter",
+    // Windows Terminal 把 Alt+Enter 留给全屏。
+    platformKeys: { win32: "ctrl+q", wsl: "ctrl+q" },
     description: "Queue a follow-up for after the current turn",
   },
   "app.request.previous": {
@@ -176,6 +198,12 @@ export const APP_KEYBINDINGS = {
     description: "Session picker: cycle the sort order",
     scope: "session",
   },
+  "app.session.rename": {
+    // pi 用 Ctrl+R;这里 Ctrl+R 是任何界面都生效的检视器。
+    defaultKeys: "alt+r",
+    description: "Session picker: rename the selected session",
+    scope: "session",
+  },
   "app.settings.search": {
     defaultKeys: "/",
     description: "Settings: search settings",
@@ -214,8 +242,11 @@ function validKey(key: string): boolean {
   );
 }
 
-/** 校验配置并生成管理器。出错即抛,不带着半份绑定进入界面。 */
-export function resolveKeybindings(config: unknown = {}): KeybindingsManager {
+/** 校验配置并生成管理器。出错即抛,不带着半份绑定进入界面。platform 决定缺省键。 */
+export function resolveKeybindings(
+  config: unknown = {},
+  platform: KeyPlatform = keyPlatform(),
+): KeybindingsManager {
   if (!config || typeof config !== "object" || Array.isArray(config))
     throw new Error("keybindings must be an object mapping action ids to keys");
   const user: KeybindingsConfig = {};
@@ -230,7 +261,7 @@ export function resolveKeybindings(config: unknown = {}): KeybindingsManager {
         );
     user[id] = keys as KeyId[];
   }
-  const manager = new KeybindingsManager(DEFINITIONS, user);
+  const manager = new KeybindingsManager(DEFINITIONS, user, platform);
   const owners = new Map<string, AppAction[]>();
   for (const id of Object.keys(APP_KEYBINDINGS) as AppAction[]) {
     const keys = manager.getKeys(id);
@@ -358,7 +389,6 @@ const FIXED_NAVIGATION: readonly KeyId[] = [
   "shift+enter",
   "ctrl+up",
   "ctrl+down",
-  "ctrl+l",
   "ctrl+n",
   "ctrl+shift+f",
 ];
@@ -373,12 +403,15 @@ export function extensionKeys() {
     externalEditor: keys("app.editor.external"),
     inspect: keys("app.inspector", "app.context"),
     tools: keys("app.tools.expand"),
-    thinking: keys("app.thinking.toggle"),
+    thinking: keys("app.thinking.toggle", "app.thinking.cycle"),
+    model: keys("app.model.select"),
+    copy: keys("app.message.copy"),
     paste: keys("app.clipboard.pasteImage", "app.images"),
     navigate: [
       ...keys(
         "app.interrupt",
         "app.message.followUp",
+        "app.message.dequeue",
         "app.request.previous",
         "app.request.next",
         "app.shell.scope",

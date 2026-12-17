@@ -2,9 +2,9 @@
 
 ## 技能
 
-Skills 分类集中展示发现目录、调用模式、自动范围和加载方式。`/inspect skills` 与技能详情显示准备正文的字符数，以及描述和正文各自的 token 粗估。这些数字不含调用包装、参数和引用文件；当前实际输入在 Ctrl+E 查看。
+Skills 分类集中展示发现目录、调用模式、自动范围和加载方式。`/inspect skills` 与技能详情显示准备正文的字符数，以及描述和正文各自的 token 粗估。这些数字不含调用包装、参数和引用文件；当前实际输入在 Alt+E 查看。
 
-技能的发现位置：用户级 `~/.clarook/skills`、`~/.agents/skills`、`~/.claude/skills`，项目根下的 `.agents/skills` 与 `.claude/skills`。缺省情况下，系统提示词里每个技能占一行（名字、说明、路径），任务匹配时模型自己去读该技能的 `SKILL.md`；你也可以用 `/名称 你的要求` 手动调用。把 `prompt.skills.mode` 设为 `manual` 则请求里不带技能目录。技能模式、来源目录、自动范围与加载方式保存给以后准备的会话，当前正文和工具保持不变。新会话或明确的当前/默认组合重建可使用保存的设置，历史恢复沿用已记录组合。初始指令与运行技能共享一次发现结果；重启后可重新发现外部资源，但不会改写保存的指令。技能元数据不授予权限。MCP 工具与 JavaScript/TypeScript 扩展可以添加能力或替换策略。
+技能的发现位置：用户级 `~/.clarook/skills`、`~/.agents/skills`、`~/.claude/skills`，项目根下的 `.clarook/skills`、`.agents/skills` 与 `.claude/skills`。技能目录里没有 `SKILL.md` 的子目录会继续往下找，每条分支到第一个 `SKILL.md` 为止，所以 `skills/group/review/SKILL.md` 也能找到；隐藏目录与 `node_modules` 不进。缺省情况下，系统提示词里每个技能占一行（名字、说明、路径），任务匹配时模型自己去读该技能的 `SKILL.md`；你也可以用 `/名称 你的要求` 手动调用。把 `prompt.skills.mode` 设为 `manual` 则请求里不带技能目录。技能模式、来源目录、自动范围与加载方式保存给以后准备的会话，当前正文和工具保持不变。新会话或明确的当前/默认组合重建可使用保存的设置，历史恢复沿用已记录组合。初始指令与运行技能共享一次发现结果；重启后可重新发现外部资源，但不会改写保存的指令。技能元数据不授予权限。MCP 工具与 JavaScript/TypeScript 扩展可以添加能力或替换策略。
 
 ## 模板与资源
 
@@ -14,11 +14,13 @@ Skills 分类集中展示发现目录、调用模式、自动范围和加载方�
 
 发现诊断保留各自来源路径；技能或模板重名时直接显示选中与跳过的文件。项目模板仍优先于个人模板；项目模板无效时，正常个人模板仍可使用。诊断与可用技能、模板来自同一次准备结果。
 
-项目的指令文件（`AGENTS.md`、`CLAUDE.md`）和项目技能，只有在跟随符号链接后仍位于项目根之内时才读取。指向项目之外的链接会被跳过，被跳过的技能列在诊断里。你自己用户目录里的文件不受这条限制。项目的 `AGENTS.md` 是指向项目之外的链接时，`remember` 工具不往里写。
+每个目录里，Clarook 读 `AGENTS.md`、`AGENTS.MD`、`CLAUDE.md`、`CLAUDE.MD` 中第一个存在的；文件开头的 BOM 不算内容。项目的指令文件和项目技能，只有在跟随符号链接后仍位于项目根之内时才读取。指向项目之外的链接会被跳过，被跳过的技能列在诊断里。你自己用户目录里的文件不受这条限制。项目的 `AGENTS.md` 是指向项目之外的链接时，`remember` 工具不往里写。
 
 提示词模板的描述使用 YAML 文件头，支持引号、多行文字和 UTF-8 BOM。文件头不进入展开消息，正文换行与参数替换保持原样。YAML 错误或文件头未闭合会提示并跳过该模板，其他模板仍可使用。
 
-Clarook 也读你的 Claude Code 文件。`~/.claude/CLAUDE.md` 排在 `~/.clarook/AGENTS.md` 之前进入指令段；两份都保留，Clarook 那份最后读。`@path` 引用行不展开，按原文保留。用 `prompt.claudeInstructions` 或 `--no-claude-instructions` 关闭。`~/.claude/commands` 与项目 `.claude/commands` 里的命令可作模板使用。子目录里的文件命名为 `目录:名`，`.claude/commands/git/fix.md` 就是 `/git:fix`。参数按 Claude Code 的写法：`$0` 是第一个参数，`$ARGUMENTS[N]` 按位置取，正文没有占位符时参数以 `ARGUMENTS:` 一行附在末尾。文件头只读 `description`。`` !`命令` `` 不执行，`@文件` 不附加，两者原样留在正文里，`/resources` 逐条列出。同名时 `~/.clarook/prompts` 与 `.clarook/prompts` 的模板优先。项目的 `.claude/commands` 与 `.clarook/prompts` 一样无需信任目录即可读取：命令是纯文本，只在你输入时展开，其中的 shell 行从不执行。用 `prompt.claudeCommands` 或 `--no-claude-commands` 关闭。
+模板正文里，`$1` 到 `$9` 代表单个参数，`$@` 或 `$ARGUMENTS` 代表全部参数。`${1:-默认}` 是第一个参数，没有时用默认；`${@:-默认}` 是全部参数，没有时用默认。`${@:2}` 是从第二个起的全部参数，`${@:2:1}` 是从第二个起取一个。参数按空格分开，引号把一个参数括在一起。参数与默认值按原样插入，不再展开。文件头读 `description` 与 `argument-hint`。斜杠补全把 `argument-hint` 显示在说明前面，模板如此，`SKILL.md` 里声明了它的技能也如此。
+
+Clarook 也读你的 Claude Code 文件。`~/.claude/CLAUDE.md` 排在 `~/.clarook/AGENTS.md` 之前进入指令段；两份都保留，Clarook 那份最后读。`@path` 引用行不展开，按原文保留。用 `prompt.claudeInstructions` 或 `--no-claude-instructions` 关闭。`~/.claude/commands` 与项目 `.claude/commands` 里的命令可作模板使用。子目录里的文件命名为 `目录:名`，`.claude/commands/git/fix.md` 就是 `/git:fix`。参数按 Claude Code 的写法：`$0` 是第一个参数，`$ARGUMENTS[N]` 按位置取，正文没有占位符时参数以 `ARGUMENTS:` 一行附在末尾。文件头只读 `description` 与 `argument-hint`。`` !`命令` `` 不执行，`@文件` 不附加，两者原样留在正文里，`/resources` 逐条列出。同名时 `~/.clarook/prompts` 与 `.clarook/prompts` 的模板优先。项目的 `.claude/commands` 与 `.clarook/prompts` 一样无需信任目录即可读取：命令是纯文本，只在你输入时展开，其中的 shell 行从不执行。用 `prompt.claudeCommands` 或 `--no-claude-commands` 关闭。
 
 模板与命令目录的读取有上限。目录里的目录链接不会进入；真实位置在该目录之外的 `.md` 链接不读；超过 256 KiB 的文件跳过；跳过的项在 `/resources` 里列出。与内置命令或扩展命令同名的模板、命令或技能被它盖过，`/resources` 写明由谁生效。
 

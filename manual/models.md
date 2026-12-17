@@ -4,7 +4,9 @@
 
 Providers support OpenAI Chat Completions, OpenAI Responses and Anthropic Messages. See the [relay configuration example](../examples/config.relay.json) for compatible endpoints.
 
-Transient failures are retried twice with backoff (`autoRetry`, on by default): rate limits, server errors, dropped connections, and a stream that breaks before the reply finishes. A broken stream is retried whatever it had carried: partial text, thinking and a half-received tool call are discarded, nothing from them is executed, and the transcript shows the retry.
+Transient failures are retried up to three times, with backoff starting at 2 seconds and each wait at most 60 seconds (`autoRetry`, on by default): rate limits, server errors, dropped connections, a stream that breaks before the reply finishes, and a Chat Completions stream that ends with `finish_reason: "error"` before any tool call started. When the server asks for a wait (`Retry-After`), Clarook waits that long up to 60 seconds; a longer wait fails at once. A provider's `retry` field changes these numbers. A broken stream is retried whatever it had carried: partial text, thinking and a half-received tool call are discarded, nothing from them is executed, and the transcript shows the retry.
+
+Some local servers and proxies never send `finish_reason`. When such a stream ends with `[DONE]`, Clarook treats it as finished: tool calls that arrived are run, otherwise the reply ends. A stream that stops without `[DONE]` is still retried. On Chat Completions, thinking is read from the provider's `reasoningField` and from `reasoning_content`, `reasoning` or `reasoning_text`, whichever is not empty first. After a model switch, thinking written by another model is not sent back to the new one. To reach a provider through a proxy, set `HTTPS_PROXY` or `HTTP_PROXY` (see [Environment variables](settings.md#environment-variables)).
 
 The `assemble` hook builds readable system/tail messages once per preparation boundary, including an enabled post-turn check. It can run again after a compaction wait, so keep it free of execution side effects. Native windows are carried separately.
 
@@ -14,7 +16,73 @@ The Responses adapter exposes optional `provider.compact(input, options)` and `c
 
 ## Add another provider
 
-Run `/login` and choose **Other provider…**. Clarook lists the providers from the models.dev catalogue that it can talk to: OpenAI chat completions, OpenAI Responses, or Anthropic Messages. Type to filter, then press Enter. Clarook adds the provider to `config.json` with its protocol, base URL and key variable, and opens the key dialog. After the key is checked, choose a model from the provider's list; only the chosen model is written to the config. Providers that need their own SDK (for example Bedrock, Vertex or Gemini) or an account-specific URL are not listed; add those under `providers` by hand. When the catalogue is not available (offline, or not downloaded yet), the entry says so and points to the config file. Settings such as `dialect` and `reasoningField` are left at their defaults; set them by hand for a provider that needs them.
+Run `/login` and choose **Other provider…**. Clarook lists the providers from the models.dev catalogue that it can talk to: OpenAI chat completions, OpenAI Responses, or Anthropic Messages. Type to filter, then press Enter. Clarook adds the provider to `config.json` with its protocol, base URL and key variable, and opens the key dialog. After the key is checked, choose a model from the provider's list; only the chosen model is written to the config. Providers that need an account-specific URL are not listed; add them under `providers` by hand with that URL (see [Provider fields](#provider-fields)). Providers with another protocol, such as Bedrock, Vertex, Gemini or Mistral's own API, are not listed either, because Clarook speaks only the three protocols above. Where such a provider also offers an OpenAI-compatible endpoint, add it under `providers` with `"protocol": "openai"` and that endpoint's `baseUrl`; its native API is not supported. When the catalogue is not available (offline, or not downloaded yet), the entry says so and points to the config file. Settings such as `dialect` and `reasoningField` are left at their defaults; set them by hand for a provider that needs them.
+
+To delete a key that `/login` saved, run `/login` and choose **Remove a saved key…**. The row lists the providers whose key currently comes from the credentials file. Pick one and confirm, and its entry is removed from that file. A key in an environment variable or in the config is not touched and stays in effect.
+
+## Provider fields
+
+Each entry under `providers` in `config.json` describes one endpoint. Startup checks `protocol`, `baseUrl`, `models` and `dialect`; a wrong value stops startup with a message naming the provider. Other fields are read as written.
+
+| Field | Meaning | Default | Example |
+|---|---|---|---|
+| `protocol` | Wire protocol: `openai` (Chat Completions), `openai-responses` or `anthropic` (Messages). Required. | none | `"openai"` |
+| `baseUrl` | Endpoint address. Chat Completions requests go to `baseUrl` + `/chat/completions`. Required. | none | `"https://api.deepseek.com/v1"` |
+| `models` | Model names, or model objects (below). Required. | none | `["deepseek-chat"]` |
+| `apiKeyEnv` | Environment variable that holds the key. It wins over the credentials file. | none | `"RELAY_API_KEY"` |
+| `apiKey` | Key written in the config, for demos and scripts. Used only when neither the variable nor the credentials file has one. | none | `"sk-…"` |
+| `requiresApiKey` | `false` for a local or anonymous endpoint that needs no key. | `true` | `false` |
+| `contextWindow` | Context window for every model of this provider. A model entry and the models.dev catalogue win over it. | the catalogue's value, otherwise 65,536, and a note says it was assumed | `200000` |
+| `maxTokens` | Output limit sent with each request. A model entry and the catalogue win over it. | the catalogue's value; without one, `openai` sends none and `anthropic` sends 8192 | `16384` |
+| `effortLevels` | Effort levels the models accept; a level that is not listed is lowered to the next one that is. A model entry and the catalogue win over it. | the catalogue's list, otherwise not checked | `["off", "low", "high"]` |
+| `dialect` | `openai` only: how the effort level is written: `openai`, `deepseek`, `openrouter`, `qwen` or `zai`. | `openai` | `"deepseek"` |
+| `reasoningField` | `openai` only: the field that carries thinking. Clarook sends it back with every assistant message, which DeepSeek requires during tool use. | not sent back | `"reasoning_content"` |
+| `thinkingMode` | `anthropic` only: `adaptive` or `budget` (budget tokens, for older Claude models). | `adaptive` | `"budget"` |
+| `promptCache` | `anthropic` only: set cache breakpoints. Turn off for a relay that rejects them. | `true` | `false` |
+| `reasoningSummary` | `openai-responses` only: `auto`, `concise`, `detailed` or `none`. | `auto` | `"concise"` |
+| `transport` | `openai-responses` only: `sse`, `websocket`, `websocket-cached` or `auto` (see below). | `sse` | `"auto"` |
+| `websocketConnectTimeoutMs` | `openai-responses` only: WebSocket handshake limit; `0` means none. | `15000` | `30000` |
+| `extraBody` | Fields merged into every request body. A model entry's `extraBody` is merged on top. | none | `{ "top_p": 0.9 }` |
+| `extraHeaders` | Headers added to every request. | none | `{ "X-Team": "docs" }` |
+| `stallTimeoutMs` | A stream that sends nothing for this long fails and is retried; `0` means no limit. | `90000` | `120000` |
+| `retry` | `maxRetries`, `baseDelayMs` and `maxDelayMs` for the retries described above. | `3`, `2000`, `60000` | `{ "maxRetries": 5 }` |
+| `router` | `llama.cpp` marks a llama.cpp router; `clarook llama connect` writes it. | none | `"llama.cpp"` |
+| `decisionModels` | Names of decision models that only answer classifier questions through `/v1/systemone` (see the llama.cpp section below). | none | `["triage-1"]` |
+
+`dialect` decides which fields carry the effort level to an OpenAI-compatible endpoint:
+
+- `openai` sends `reasoning_effort` with the level, and `none` for `off`.
+- `deepseek` sends `thinking: { "type": "enabled" }` with `reasoning_effort` set to `low`, `high` or `max` (`medium` and `xhigh` are sent as `high`), and `thinking: { "type": "disabled" }` for `off`.
+- `openrouter` sends `reasoning: { "effort": LEVEL }`, and `none` for `off`.
+- `qwen`, for Qwen chat templates served by vLLM or SGLang, sends `chat_template_kwargs: { "enable_thinking": true, "preserve_thinking": true }` for any level, and the same object with `enable_thinking: false` for `off`.
+- `zai` sends `thinking: { "type": "enabled", "clear_thinking": false }` for any level and `thinking: { "type": "disabled" }` for `off`.
+
+When no effort level is set, none of these fields is sent. They are written after `extraBody` and replace a field of the same name there. With `openai` the output limit is sent as `max_completion_tokens`, with the other dialects as `max_tokens`. Any other `dialect` value stops startup.
+
+A model entry is a name, or an object with `name` and any of these: `contextWindow`, `maxTokens`, `effortLevels`, `thinkingMode` and `extraBody` (each overrides the provider's), `price` in US dollars per million tokens (`input`, `output`, `cacheRead`, `cacheWrite`), `promptCache` (cache lifetimes, see below), `imageInput` (see below) and `classifier` (see [Code mode](codemode.md)).
+
+`default` names the model a session starts with, as `provider/model`. `--model provider/model` picks another one at start. A suffix of one effort level sets the effort too: `--model deepseek/deepseek-chat:high`. The suffix must be `off`, `low`, `medium`, `high`, `xhigh` or `max`; any other suffix stays part of the model name, so `qwen3:8b` keeps working. An explicit `--effort` wins over the suffix.
+
+## Run a local OpenAI-compatible server
+
+Ollama, LM Studio, the llama.cpp server and vLLM all serve Chat Completions. Add one provider for the server:
+
+```json
+{
+  "default": "local/qwen3:8b",
+  "providers": {
+    "local": {
+      "protocol": "openai",
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "requiresApiKey": false,
+      "contextWindow": 32768,
+      "models": ["qwen3:8b"]
+    }
+  }
+}
+```
+
+Only `baseUrl` and the model name change between servers. The usual addresses are `http://127.0.0.1:11434/v1` for Ollama, `http://127.0.0.1:1234/v1` for LM Studio, `http://127.0.0.1:8080/v1` for the llama.cpp server and `http://127.0.0.1:8000/v1` for vLLM; use the model name the server lists. Set `contextWindow` to the context the server was started with: Clarook does not ask the server, and assumes 65,536 when the model catalogue does not list the model. When the server was started with an API key, replace `requiresApiKey` with `apiKeyEnv` naming the variable that holds it. For a llama.cpp server in router mode, `clarook llama connect` writes this entry for you (see below).
 
 ## Models without image input
 

@@ -20,7 +20,7 @@ import { lockFile } from "./file-lock.js";
 import type { CompactionTiming, CompactionTrigger } from "./loop.js";
 import type { EffortLevel, Provider } from "./provider.js";
 import { anthropic, type ThinkingMode } from "./providers/anthropic.js";
-import { type OpenAIDialect, openaiCompat } from "./providers/openai-chat.js";
+import { OPENAI_DIALECTS, type OpenAIDialect, openaiCompat } from "./providers/openai-chat.js";
 import { openaiResponses } from "./providers/openai-responses.js";
 import {
   defaultPreset,
@@ -107,7 +107,7 @@ export type ProviderConfig = {
   promptCache?: boolean;
   /** 流停滞判定毫秒数,缺省 90000;0 = 不限。 */
   stallTimeoutMs?: number;
-  /** 重试参数;缺省 2 次、500ms 起、×2 退避、上限 8s(与两大官方 SDK 一致)。 */
+  /** 重试参数;缺省 3 次、2 秒起、×2 退避、单次上限 60 秒(见 providers/retry.ts)。 */
   retry?: { maxRetries?: number; baseDelayMs?: number; maxDelayMs?: number };
 };
 
@@ -470,7 +470,8 @@ export function credentialsPath(env = process.env): string {
 
 export type Credentials = Record<string, { apiKey: string }>;
 
-export function loadCredentials(path = credentialsPath()): Credentials {
+/** 凭据文件的原样内容;不存在时为空对象。报错不带原文。 */
+function readCredentialFile(path: string): Record<string, unknown> {
   if (!existsSync(path)) return {};
   let parsed: unknown;
   try {
@@ -482,8 +483,12 @@ export function loadCredentials(path = credentialsPath()): Credentials {
   }
   if (!parsed || typeof parsed !== "object")
     throw new Error(`credentials is not an object: ${path}`);
+  return parsed as Record<string, unknown>;
+}
+
+export function loadCredentials(path = credentialsPath()): Credentials {
   const out: Credentials = {};
-  for (const [name, v] of Object.entries(parsed as Record<string, unknown>)) {
+  for (const [name, v] of Object.entries(readCredentialFile(path))) {
     const key = (v as { apiKey?: unknown } | null)?.apiKey;
     if (typeof key === "string" && key.trim()) out[name] = { apiKey: key.trim() };
   }
@@ -499,6 +504,23 @@ export function saveCredential(
   const writer = lockFile(path);
   try {
     const next = { ...loadCredentials(writer.path), [providerName]: { apiKey: apiKey.trim() } };
+    writer.assertHeld();
+    writeJson(writer.path, next);
+  } finally {
+    writer.release();
+  }
+}
+
+/**
+ * 从凭据文件删掉一家的 key,只按名字;其余条目原样写回。文件里没有这家时什么也不写。
+ * key 的值只在这里经过内存,不返回、不打印。
+ */
+export function removeCredential(providerName: string, path = credentialsPath()): void {
+  const writer = lockFile(path);
+  try {
+    const current = readCredentialFile(writer.path);
+    if (!Object.hasOwn(current, providerName)) return;
+    const { [providerName]: _removed, ...next } = current;
     writer.assertHeld();
     writeJson(writer.path, next);
   } finally {
@@ -632,6 +654,10 @@ function validate(raw: unknown, path: string): KernelConfig {
     ) {
       throw new Error(`provider ${name}: protocol must be openai, openai-responses or anthropic`);
     }
+    if (p.dialect !== undefined && !(OPENAI_DIALECTS as readonly unknown[]).includes(p.dialect))
+      throw new Error(
+        `provider ${name}: dialect must be ${OPENAI_DIALECTS.slice(0, -1).join(", ")} or ${OPENAI_DIALECTS.at(-1)}`,
+      );
     if (typeof p.baseUrl !== "string" || !Array.isArray(p.models)) {
       throw new Error(`provider ${name} is missing baseUrl or models`);
     }

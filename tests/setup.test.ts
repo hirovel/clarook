@@ -1648,13 +1648,18 @@ describe("setup data and persistence", () => {
       await host.switchSession({ kind: "new" });
       const beforeRestore = requests;
       const restoredTerminal = new VirtualTerminal(60, 24);
+      // 命令行这一次明确给的强度盖过会话记录(与 once 的恢复相同);ready 在新视图接手时为 true。
+      const restartArgv = ["--resume", original, "--effort", "high"];
       const restarted = await startTuiSession({
         boot,
-        args: boot.resolve(parseCommonArgs(["--resume", original])),
+        args: boot.resolve(parseCommonArgs(restartArgv)),
+        argv: restartArgv,
         terminal: () => restoredTerminal,
         onExit() {},
       });
       try {
+        expect(await restarted.ready).toBe(true);
+        expect(restarted.app().setup().values.effort).toBe("high");
         await vi.waitFor(() => expect(restarted.app().draft()).toBe("a recovered draft"));
         expect(requests).toBe(beforeRestore);
         expect(restarted.app().agent.pending.every((p) => p.paused)).toBe(true);

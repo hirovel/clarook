@@ -153,6 +153,18 @@ export function commandInvocation(
     : direct;
 }
 
+/**
+ * 照 pi 的 getNonInteractiveGitEnv(core/package-manager.ts):git 与它调用的 ssh 不在终端上要用户名或口令,
+ * 直接失败;输出被截获时那个提示没人能答,还会盖住界面。用户自己设的 GIT_SSH_COMMAND 保留,到达主机可能离不开它。
+ */
+function gitPackageEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return {
+    ...env,
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_SSH_COMMAND: env.GIT_SSH_COMMAND ?? "ssh -o BatchMode=yes",
+  };
+}
+
 const run = (command: string, args: readonly string[], cwd: string): string => {
   const invocation =
     command === "npm" ? npmInvocation(args) : { file: command, args, shell: false };
@@ -162,6 +174,7 @@ const run = (command: string, args: readonly string[], cwd: string): string => {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
+      ...(command === "git" && { env: gitPackageEnv(process.env) }),
     });
   } catch (error) {
     const detail = (error as { stderr?: string }).stderr?.trim() || errorMessage(error);

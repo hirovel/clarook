@@ -4,6 +4,8 @@
 # 用法:bash scripts/walkthrough.sh [输出目录]   缺省 .preview/walkthrough;任何一步失败时退出码非零。
 # 新功能进发版前在 steps() 里加一步:做一个动作,等一段屏幕上应当出现的文字。
 set -u
+# 会话目录只由临时的 CLAROOK_HOME 决定;外面设的 CLAROOK_SESSIONS 会让演练把会话写进真机目录。
+unset CLAROOK_SESSIONS
 REPO="$(git rev-parse --show-toplevel)"
 OUT="${1:-$REPO/.preview/walkthrough}"
 PORT=4117

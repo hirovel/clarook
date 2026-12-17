@@ -179,6 +179,8 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 				}
 				const wanted = comparable(property);
 				const exact = names.filter((name) => comparable(name) === wanted);
+				// 照 pi codemode 1.9.0:只差大小写与标点、且只有一个成员对得上时就是它(别家训练出来的模型写 tools.Bash)。
+				if (exact.length === 1) return Reflect.get(object, exact[0], receiver);
 				const close = exact.length > 0 ? exact : names.filter((name) => wanted && (comparable(name).includes(wanted) || wanted.includes(comparable(name))));
 				let message = label + "." + property + " does not exist.";
 				if (close.length > 0) message += " Did you mean " + close.slice(0, 5).map((name) => label + "." + name).join(", ") + "?";

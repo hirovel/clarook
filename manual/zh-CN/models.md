@@ -4,7 +4,9 @@
 
 支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages。兼容端点可参考[中转配置示例](../../examples/config.relay.json)。
 
-瞬时失败会按退避自动重试两次（`autoRetry`，缺省开）：限流、服务端错误、连接断开，以及回复还没结束就断开的流。断开的流不论已经流出什么都会重试：半截的文字、思考和没收完的工具调用一并作废，其中的内容不会被执行，对话里显示一行重试记录。
+瞬时失败自动重试，最多三次，退避从 2 秒起，每次等待不超过 60 秒（`autoRetry`，缺省开）：限流、服务端错误、连接断开、回复还没结束就断开的流，以及还没开始工具调用就以 `finish_reason: "error"` 结束的 Chat Completions 流。服务端要求等待（`Retry-After`）时最多等 60 秒，要求更久的直接失败。供应商的 `retry` 字段可以改这些数字。断开的流不论已经流出什么都会重试：半截的文字、思考和没收完的工具调用一并作废，其中的内容不会被执行，对话里显示一行重试记录。
+
+有些本地服务器与代理从不发 `finish_reason`。这样的流以 `[DONE]` 结束时按正常结束处理：收到了工具调用就执行，没有就结束回答。没有 `[DONE]` 就断开的流照旧重试。在 Chat Completions 上，思考从供应商配置的 `reasoningField` 读取，也认 `reasoning_content`、`reasoning`、`reasoning_text`，取第一个非空的。换模型之后，别的模型写的思考不再发给新模型。要经代理访问供应商，设 `HTTPS_PROXY` 或 `HTTP_PROXY`（见[环境变量](settings.md#环境变量)）。
 
 `assemble` 在每个准备边界生成一次可读 system 和后续消息，包括已开启的回合后检查。等待压缩后会再次准备，因此该函数只应生成消息，不应执行有副作用的操作。原生窗口独立携带。
 
@@ -14,7 +16,73 @@ Responses 适配器提供可选的 `provider.compact(input, options)` 和 `compa
 
 ## 添加其他供应商
 
-运行 `/login`，选 **Other provider…**。Clarook 列出 models.dev 目录里它能直连的供应商，也就是走 OpenAI chat completions、OpenAI Responses 或 Anthropic Messages 的那些。输入文字过滤，按 Enter 选定。Clarook 把这家写进 `config.json`，带上协议、地址和 key 的环境变量名，然后打开 key 输入框。key 验证通过后，从供应商的模型清单里选一个，只有选中的模型写进配置。需要专用 SDK（如 Bedrock、Vertex、Gemini）或账户专属地址的供应商不在列表里，请在 `providers` 下手写。目录不可用时（离线或尚未下载），这个入口会说明原因，并给出配置文件的位置。`dialect`、`reasoningField` 这类设置保持默认值；供应商需要时请手动填写。
+运行 `/login`，选 **Other provider…**。Clarook 列出 models.dev 目录里它能直连的供应商，也就是走 OpenAI chat completions、OpenAI Responses 或 Anthropic Messages 的那些。输入文字过滤，按 Enter 选定。Clarook 把这家写进 `config.json`，带上协议、地址和 key 的环境变量名，然后打开 key 输入框。key 验证通过后，从供应商的模型清单里选一个，只有选中的模型写进配置。需要账户专属地址的供应商不在列表里，请带上那个地址在 `providers` 下手写（见[供应商字段](#供应商字段)）。走其他协议的供应商，如 Bedrock、Vertex、Gemini 或 Mistral 自己的接口，也不在列表里，因为 Clarook 只会上面三种协议。这类供应商另外提供 OpenAI 兼容端点时，在 `providers` 下写 `"protocol": "openai"` 和那个端点的 `baseUrl` 即可；它们的原生接口不支持。目录不可用时（离线或尚未下载），这个入口会说明原因，并给出配置文件的位置。`dialect`、`reasoningField` 这类设置保持默认值；供应商需要时请手动填写。
+
+要删掉 `/login` 保存的 key，运行 `/login`，选 **Remove a saved key…**。这一行只列出 key 当前取自凭据文件的供应商。选一家并确认，它在该文件里的条目就被删掉。环境变量或配置里的 key 不受影响，仍然生效。
+
+## 供应商字段
+
+`config.json` 里 `providers` 下的每一项描述一个端点。启动时检查 `protocol`、`baseUrl`、`models` 和 `dialect`；值不对就停止启动，说明是哪家供应商。其余字段按原样读取。
+
+| 字段 | 含义 | 缺省 | 示例 |
+|---|---|---|---|
+| `protocol` | 线路协议：`openai`（Chat Completions）、`openai-responses` 或 `anthropic`（Messages）。必填。 | 无 | `"openai"` |
+| `baseUrl` | 端点地址。Chat Completions 请求发到 `baseUrl` + `/chat/completions`。必填。 | 无 | `"https://api.deepseek.com/v1"` |
+| `models` | 模型名，或模型对象（见下文）。必填。 | 无 | `["deepseek-chat"]` |
+| `apiKeyEnv` | 存放 key 的环境变量名。它优先于凭据文件。 | 无 | `"RELAY_API_KEY"` |
+| `apiKey` | 直接写在配置里的 key，供演示与脚本用。只有环境变量和凭据文件都没有 key 时才用。 | 无 | `"sk-…"` |
+| `requiresApiKey` | 本地或匿名端点不需要 key 时设 `false`。 | `true` | `false` |
+| `contextWindow` | 这家所有模型的上下文窗口。模型项和 models.dev 目录优先于它。 | 目录里的值，没有就是 65,536，并有一条说明写明是假设的 | `200000` |
+| `maxTokens` | 每次请求带的输出上限。模型项和目录优先于它。 | 目录里的值；没有时 `openai` 不发，`anthropic` 发 8192 | `16384` |
+| `effortLevels` | 模型接受的强度级别；没列出的级别降到下一个列出的级别。模型项和目录优先于它。 | 目录里的列表，没有就不校验 | `["off", "low", "high"]` |
+| `dialect` | 仅 `openai`：强度参数的写法，`openai`、`deepseek`、`openrouter`、`qwen` 或 `zai`。 | `openai` | `"deepseek"` |
+| `reasoningField` | 仅 `openai`：承载思考的字段。Clarook 在每条助手消息里把它发回去，DeepSeek 在工具调用期间要求这样做。 | 不发回 | `"reasoning_content"` |
+| `thinkingMode` | 仅 `anthropic`：`adaptive` 或 `budget`（按预算 token，用于较早的 Claude 模型）。 | `adaptive` | `"budget"` |
+| `promptCache` | 仅 `anthropic`：是否设缓存断点。中转站拒绝时关掉。 | `true` | `false` |
+| `reasoningSummary` | 仅 `openai-responses`：`auto`、`concise`、`detailed` 或 `none`。 | `auto` | `"concise"` |
+| `transport` | 仅 `openai-responses`：`sse`、`websocket`、`websocket-cached` 或 `auto`（见下文）。 | `sse` | `"auto"` |
+| `websocketConnectTimeoutMs` | 仅 `openai-responses`：WebSocket 握手时限；`0` 表示不限。 | `15000` | `30000` |
+| `extraBody` | 合并进每个请求正文的字段。模型项的 `extraBody` 再合并在上面。 | 无 | `{ "top_p": 0.9 }` |
+| `extraHeaders` | 加到每个请求上的请求头。 | 无 | `{ "X-Team": "docs" }` |
+| `stallTimeoutMs` | 流这么久没有任何数据就判失败并重试；`0` 表示不限。 | `90000` | `120000` |
+| `retry` | 上文重试用的 `maxRetries`、`baseDelayMs`、`maxDelayMs`。 | `3`、`2000`、`60000` | `{ "maxRetries": 5 }` |
+| `router` | `llama.cpp` 表示这是 llama.cpp 路由器；`clarook llama connect` 会写上。 | 无 | `"llama.cpp"` |
+| `decisionModels` | 只经 `/v1/systemone` 回答分类问题的决策模型名（见下文 llama.cpp 一节）。 | 无 | `["triage-1"]` |
+
+`dialect` 决定 OpenAI 兼容端点用哪些字段收强度级别：
+
+- `openai` 发 `reasoning_effort`，值为级别；`off` 发 `none`。
+- `deepseek` 发 `thinking: { "type": "enabled" }`，并把 `reasoning_effort` 设为 `low`、`high` 或 `max`（`medium` 与 `xhigh` 按 `high` 发）；`off` 发 `thinking: { "type": "disabled" }`。
+- `openrouter` 发 `reasoning: { "effort": 级别 }`；`off` 发 `none`。
+- `qwen` 用于 vLLM 或 SGLang 提供的 Qwen 对话模板：任一级别发 `chat_template_kwargs: { "enable_thinking": true, "preserve_thinking": true }`，`off` 发同一个对象，只是 `enable_thinking` 为 `false`。
+- `zai` 任一级别发 `thinking: { "type": "enabled", "clear_thinking": false }`，`off` 发 `thinking: { "type": "disabled" }`。
+
+没有设强度级别时，这些字段都不发。它们写在 `extraBody` 之后，会替换那里的同名字段。`openai` 方言的输出上限以 `max_completion_tokens` 发出，其他方言用 `max_tokens`。`dialect` 写别的值会停止启动。
+
+模型项是一个名字，或一个带 `name` 的对象，可再写这些字段：`contextWindow`、`maxTokens`、`effortLevels`、`thinkingMode`、`extraBody`（各自覆盖供应商级的值），`price`（每百万 token 的美元价格：`input`、`output`、`cacheRead`、`cacheWrite`），`promptCache`（缓存存活时间，见下文），`imageInput`（见下文）和 `classifier`（见[代码模式](codemode.md)）。
+
+`default` 写会话启动时用的模型，形如 `供应商/模型`。启动时 `--model 供应商/模型` 可换一个。末尾加一个强度级别会同时设定强度：`--model deepseek/deepseek-chat:high`。后缀必须是 `off`、`low`、`medium`、`high`、`xhigh` 或 `max`；别的后缀仍算模型名的一部分，所以 `qwen3:8b` 照旧可用。同时给了 `--effort` 时以它为准。
+
+## 运行本地的 OpenAI 兼容服务器
+
+Ollama、LM Studio、llama.cpp server 和 vLLM 都提供 Chat Completions。为这个服务器加一家供应商：
+
+```json
+{
+  "default": "local/qwen3:8b",
+  "providers": {
+    "local": {
+      "protocol": "openai",
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "requiresApiKey": false,
+      "contextWindow": 32768,
+      "models": ["qwen3:8b"]
+    }
+  }
+}
+```
+
+不同服务器之间只有 `baseUrl` 和模型名不同。常见地址：Ollama 是 `http://127.0.0.1:11434/v1`，LM Studio 是 `http://127.0.0.1:1234/v1`，llama.cpp server 是 `http://127.0.0.1:8080/v1`，vLLM 是 `http://127.0.0.1:8000/v1`；模型名用服务器列出的名字。把 `contextWindow` 设成服务器启动时的上下文长度：Clarook 不去问服务器，模型目录里没有这个模型时按 65,536 假设。服务器启动时设了 API key 的，把 `requiresApiKey` 换成 `apiKeyEnv`，写存放 key 的环境变量名。路由模式的 llama.cpp 服务器可以用 `clarook llama connect` 自动写好这一项（见下文）。
 
 ## 不接受图片的模型
 

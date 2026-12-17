@@ -7,6 +7,7 @@ import { forkPoint, history } from "../src/history.js";
 import type { CompactionConfig, TurnOutcome } from "../src/loop.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { SessionLogOwner } from "../src/session-log-owner.js";
+import { setSessionName } from "../src/session-name.js";
 import type { BeforeOperationEvent, InputAdmission } from "../src/session-work.js";
 import { SessionWork } from "../src/session-work.js";
 import { getSetting, PRESET_SETTINGS, setSetting } from "../src/settings.js";
@@ -37,6 +38,7 @@ import {
   replacementCallbacks,
 } from "./extensions.js";
 import { prepareChoice } from "./model-settings.js";
+import { useProxyFromEnv } from "./proxy.js";
 import { reviewLine } from "./review.js";
 import { rpcExtensionUI } from "./rpc-extension-ui.js";
 import { runRpcProtocol } from "./rpc-protocol.js";
@@ -61,6 +63,10 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   let args: ReturnType<typeof parseCommonArgs>;
   try {
     args = parseCommonArgs(process.argv.slice(2), { deferUnknown: true });
+    if (args.resumePicker)
+      throw new Error(
+        "--resume needs a session file outside the interface; use --continue for the latest session",
+      );
   } catch (err) {
     console.error(errorMessage(err));
     process.exit(2);
@@ -71,7 +77,15 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   }
   // 协议单独持有原 stdout 写入；扩展在模块导入或工具执行时打印的诊断走 stderr。
   const wire = rpc ? rpcOutput() : undefined;
-  const boot = bootstrap();
+  let boot: ReturnType<typeof bootstrap>;
+  try {
+    await useProxyFromEnv();
+    // 配置文件读不了(不是合法 JSON 等)是准备阶段的错误:一行原因,退出 2。
+    boot = bootstrap();
+  } catch (err) {
+    console.error(errorMessage(err));
+    process.exit(2);
+  }
   const explicit = args;
   let preparedExtensions: readonly LoadedExtensionModule[] | undefined;
   try {
@@ -369,18 +383,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
             agent?.interrupt();
           }
         },
-        boot: {
-          ...boot,
-          resolve: resolveArgs,
-          choose(model, providers, options) {
-            try {
-              return boot.choose(model, providers, options);
-            } catch (error) {
-              failureCode = 1;
-              throw error;
-            }
-          },
-        },
+        // 选模型失败(缺 key、找不到模型)是准备阶段的错误,沿用退出码 2。
+        boot: { ...boot, resolve: resolveArgs },
         args,
         argv: { values: process.argv.slice(2), mode },
         ...(!session.resumed && { directory }),
@@ -431,6 +435,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           descriptions: structuredClone(runtime.toolPrompts.descriptions ?? {}),
         });
       recordSetup();
+      if (args.name !== undefined) setSessionName(log, args.name);
       const model = runtime.model;
       compaction = model.compaction;
       agent = new Agent({

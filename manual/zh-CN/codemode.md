@@ -1,6 +1,6 @@
 # 代码模式
 
-模型通过请求中的 `codemode` 工具定义认识执行能力，保存的 system 正文不重写。模型提交一段 JavaScript async 函数体，用 `tools.<name>(args)` 调用已允许工具，用 `text()` 或 `image()` 返回选定结果。`ALL_TOOLS`、`searchTools`、`describeTool` 和 `describeNamespace` 描述当前脚本目录。`on` 保留普通直调；`only` 隐藏普通工具直接声明，保留模型专用协调工具。
+模型通过请求中的 `codemode` 工具定义认识执行能力，保存的 system 正文不重写。模型提交一段 JavaScript async 函数体，用 `tools.<name>(args)` 调用已允许工具，用 `text()` 或 `image()` 返回选定结果。工具名只在大小写或标点上与唯一一个工具不同时，就调用那个工具，例如 `tools.Read` 调用 `read`。`ALL_TOOLS`、`searchTools`、`describeTool` 和 `describeNamespace` 描述当前脚本目录。`on` 保留普通直调；`only` 隐藏普通工具直接声明，保留模型专用协调工具。
 
 每个脚本使用新的 Worker 和 QuickJS VM。执行、源码解析与声明生成由 Clarook 本地维护，不依赖 pi 的 codemode 实现包。原参数校验、`approve` 槽、前后置扩展与执行证据共用一条管线。有序输出和失败前的部分输出保留；嵌套调用留在原会话日志，终端显示真实进度，只有外层脚本结果进入模型历史。取消结束本地等待，无法确认的执行保持 unknown，不回滚已发生的副作用。脚本不能调用 task、tool_search 或 codemode 协调器。
 

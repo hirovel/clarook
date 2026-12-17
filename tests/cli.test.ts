@@ -14,11 +14,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import * as http from "node:http";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseCommonArgs } from "../cli/args.js";
 import { projectTrustKey } from "../cli/project-trust.js";
 import { restoreSessionSetup, withCurrentDisplay, withResumedSetup } from "../cli/session-setup.js";
 import { projectSessionsKey } from "../cli/sessions.js";
@@ -1145,20 +1147,93 @@ export default async ({log})=>{log.append(${trigger});await new Promise(resolve=
       }
     }
   }, 60000);
-  it("没有 key:清楚地说去哪里填,退出码 1;首次运行生成配置模板", async () => {
+  it("没有 key 与配置不是合法 JSON:准备阶段错误,一行原因,退出码 2;首次运行生成配置模板", async () => {
     tmp = mkdtempSync(join(tmpdir(), "ak-cli-"));
     const cfg = join(tmp, "config.json");
     expect(existsSync(cfg)).toBe(false);
-    const r = await run(RUN, ["你好"], {
-      cwd: tmp,
-      env: { CLAROOK_CONFIG: cfg, DEEPSEEK_API_KEY: "", ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "" },
-    });
-    expect(r.code).toBe(1);
+    const env = {
+      CLAROOK_CONFIG: cfg,
+      DEEPSEEK_API_KEY: "",
+      ANTHROPIC_API_KEY: "",
+      OPENAI_API_KEY: "",
+    };
+    const r = await run(RUN, ["你好"], { cwd: tmp, env });
+    expect(r.code).toBe(2);
     expect(r.stderr).toContain("DEEPSEEK_API_KEY");
     expect(existsSync(cfg)).toBe(true);
     const created = JSON.parse(readFileSync(cfg, "utf8")) as { default: string };
     expect(created.default).toBe("deepseek-flash");
+    writeFileSync(cfg, "{ not json");
+    const broken = await run(RUN, ["你好"], { cwd: tmp, env });
+    expect(broken.code).toBe(2);
+    expect(broken.stderr.trim()).toBe(`failed to parse config ${cfg}: invalid JSON`);
   }, 60000);
+
+  // SIGHUP 在 Windows 上发不出去(child.kill 会直接结束进程),只在 POSIX 上跑。
+  it.skipIf(process.platform === "win32")(
+    "界面入口:命令行文字成为第一条消息,--name 起名;SIGHUP 走优雅关闭,扩展收到 shutdown,退出 129",
+    async () => {
+      tmp = mkdtempSync(join(tmpdir(), "clarook-hup-"));
+      const model = await fakeModel();
+      const lifecycle = join(tmp, "lifecycle.txt");
+      const extension = join(tmp, "lifecycle.mjs");
+      writeFileSync(
+        extension,
+        `import { appendFileSync } from "node:fs";
+export default () => ({ onLifecycle(event) { appendFileSync(${JSON.stringify(lifecycle)}, event.type + "\\n"); } });`,
+      );
+      const cfg = join(tmp, "config.json");
+      writeFileSync(
+        cfg,
+        JSON.stringify({
+          default: "m",
+          providers: {
+            fake: { protocol: "openai", baseUrl: model.url, apiKey: "k", models: ["m"] },
+          },
+          sessionsDir: join(tmp, "sessions"),
+          defaults: { offline: true, extensions: [extension], prompt: { sections: [] } },
+        }),
+      );
+      // tsx 的命令行不转发 SIGHUP:直接用 node 加载 tsx。
+      const child = spawn(
+        process.execPath,
+        [
+          "--import",
+          pathToFileURL(resolve("node_modules/tsx/dist/loader.mjs")).href,
+          TUI,
+          "--name",
+          "hup task",
+          "first task from argv",
+        ],
+        {
+          cwd: tmp,
+          env: {
+            ...process.env,
+            NO_COLOR: "1",
+            CLAROOK_CONFIG: cfg,
+            CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json"),
+          },
+          stdio: ["pipe", "pipe", "pipe"],
+        },
+      );
+      const timer = setTimeout(() => child.kill("SIGKILL"), 15000);
+      let stdout = "";
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk;
+        if (stdout.includes("收到:first task from argv")) child.kill("SIGHUP");
+      });
+      const [code] = (await once(child, "close")) as [number | null];
+      clearTimeout(timer);
+      await model.close();
+      expect(code).toBe(129);
+      expect(model.calls).toBe(1);
+      expect(readFileSync(lifecycle, "utf8")).toContain("session_shutdown");
+      const session = readdirSync(join(tmp, "sessions")).find((f) => f.endsWith(".jsonl"));
+      const events = EventLog.load(join(tmp, "sessions", session as string)).events;
+      expect(sessionName(events)).toBe("hup task");
+    },
+    30000,
+  );
 
   it("offline 真实入口:界面与一次性模式都不查新版本、不刷新模型目录;关掉 offline 两者照常发出", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-offline-"));
@@ -1377,11 +1452,13 @@ globalThis.fetch = (input, init) => {
       EventLog.load(sessionFile)
         .events.filter((event) => event.type === "request")
         .at(-1)?.effort;
+    // -c 等于 --continue;--model 末尾的 :强度 设强度;--name 给会话起名。
     for (const [flags, effort] of [
-      [[], "low"],
-      [["--effort", "high"], "high"],
+      [["--resume", sessionFile], "low"],
+      [["--resume", sessionFile, "--effort", "high"], "high"],
+      [["-c", "--model", "fake/m:max", "--name", "cli named"], "max"],
     ] as const) {
-      const resumed = await run(RUN, ["继续", "--json", "--resume", sessionFile, ...flags], {
+      const resumed = await run(RUN, ["继续", "--json", ...flags], {
         cwd: project,
         env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
       });
@@ -1389,6 +1466,71 @@ globalThis.fetch = (input, init) => {
       expect(resumed.stderr.includes("effort low")).toBe(effort === "low");
       expect(lastEffort()).toBe(effort);
     }
+    expect(sessionName(EventLog.load(sessionFile).events)).toBe("cli named");
+    // 未知短选项与不带文件的 --resume 在界面之外报错,不发请求;-- 之后以 - 开头的是任务文字。
+    const calls = model.calls;
+    for (const [argv, message] of [
+      [["-x", "hi"], "unknown option -x"],
+      [["--resume"], "--resume needs a session file outside the interface"],
+    ] as const) {
+      const refused = await run(RUN, [...argv], {
+        cwd: project,
+        env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
+      });
+      expect(refused.code).toBe(2);
+      expect(refused.stderr).toContain(message);
+    }
+    expect(model.calls).toBe(calls);
+    // HTTP_PROXY、HTTPS_PROXY 生效:请求经代理的 CONNECT 隧道到达假模型;NO_PROXY 列出的主机直连。
+    const tunnels: string[] = [];
+    const proxy = http.createServer((_req, res) => res.writeHead(405).end());
+    proxy.on("connect", (req, socket, head) => {
+      tunnels.push(String(req.url));
+      const [host, port] = String(req.url).split(":");
+      // 只放行到本机的隧道;别的目标记下后拒绝,测试不出网。
+      if (host !== "127.0.0.1") return socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+      const upstream = connect(Number(port), host as string, () => {
+        socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        upstream.write(head);
+        upstream.pipe(socket).pipe(upstream);
+      });
+    });
+    await new Promise<void>((done) => proxy.listen(0, "127.0.0.1", done));
+    const proxyUrl = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
+    try {
+      for (const noProxy of ["", "127.0.0.1"]) {
+        const viaProxy = await run(RUN, ["代理"], {
+          cwd: project,
+          env: {
+            CLAROOK_CONFIG: cfg,
+            CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json"),
+            HTTP_PROXY: proxyUrl,
+            HTTPS_PROXY: proxyUrl,
+            NO_PROXY: noProxy,
+          },
+        });
+        expect(viaProxy.code, viaProxy.stderr).toBe(0);
+        expect(tunnels).toHaveLength(1);
+      }
+      // 联网的子命令同样走代理:update --models 取模型目录时经隧道请求 models.dev。
+      await run(MAIN, ["update", "--models"], {
+        cwd: project,
+        env: { HTTPS_PROXY: proxyUrl, NO_PROXY: "" },
+      });
+      expect(tunnels[1]).toBe("models.dev:443");
+    } finally {
+      proxy.close();
+    }
+    expect(tunnels[0]).toBe(new URL(model.url).host);
+    expect(parseCommonArgs(["--model", "local/qwen3:8b", "--", "-x"])).toMatchObject({
+      model: "local/qwen3:8b",
+      rest: ["-x"],
+    });
+    expect(parseCommonArgs(["--model", "m:high", "--effort", "low", "-r"])).toMatchObject({
+      model: "m",
+      effort: "low",
+      resumePicker: true,
+    });
     expect(
       withResumedSetup({ preset: "careful" }, { careful: { effort: "max" } }, [
         ...events,

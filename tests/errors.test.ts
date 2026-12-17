@@ -219,6 +219,7 @@ describe("request/error 事件与错误卡", () => {
       baseUrl: `http://127.0.0.1:${port}`,
       apiKey: "bad",
       model: "m",
+      retry: { baseDelayMs: 1 },
     });
     try {
       // 内核层:事件字段
@@ -239,6 +240,7 @@ describe("request/error 事件与错误卡", () => {
         ["chat", "content_filter", true],
         ["chat", "network_error", true],
         ["chat", "unknown_reason", true],
+        ["chat", "error", true],
         ["chat", "unfinished", true],
         ["chat", "sentinel-only", true],
         ["chat", "tool_calls", true],
@@ -283,7 +285,10 @@ describe("request/error 事件与错误卡", () => {
                 : anthropic({ baseUrl: `http://127.0.0.1:${port}`, apiKey: "bad", model: "m" }),
             tools: [count],
           });
-          const executes = withTools && (reason === "tool_calls" || reason === "tool_use");
+          // 读到 [DONE] 却没有 finish_reason:按有工具调用推断为 tool_calls,照常执行。
+          const executes =
+            withTools &&
+            (reason === "tool_calls" || reason === "tool_use" || reason === "sentinel-only");
           const truncated = ["length", "max_tokens", "model_context_window_exceeded"].includes(
             reason,
           );
@@ -313,7 +318,7 @@ describe("request/error 事件与错误卡", () => {
               ]);
             }
             expect(finishLog.events.some((e) => e.type === "request/error")).toBe(false);
-          } else if (reason === "unfinished" || reason === "sentinel-only") {
+          } else if (reason === "unfinished") {
             // 流没有报告结束:当作断流整次重来。半截的工具调用不执行,第二次的回答成为事实。
             expect(await turn).toBe("idle");
             expect(executed).toBe(0);
@@ -328,7 +333,7 @@ describe("request/error 事件与错误卡", () => {
             expect(finishCalls).toBe(1);
             expect(finishLog.events.find((e) => e.type === "request/error")).toMatchObject({
               kind: "stream",
-              ...(!["unfinished", "sentinel-only"].includes(reason) && { body: reason }),
+              body: reason,
             });
             expect(finishLog.events.some((e) => e.type === "assistant/message")).toBe(false);
           }
@@ -410,7 +415,7 @@ describe("request/error 事件与错误卡", () => {
       ] as const) {
         disconnected = scenario;
         networkCalls = 0;
-        const attempts = autoRetry ? 3 : 1;
+        const attempts = autoRetry ? 4 : 1;
         const message =
           scenario === "before" ? "fetch failed [UND_ERR_SOCKET]" : "terminated [UND_ERR_SOCKET]";
         const file = join(directory, `${scenario}-${autoRetry}.jsonl`);

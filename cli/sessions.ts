@@ -329,14 +329,30 @@ export function sessionsDir(
   );
 }
 
-/** 最近一次会话文件(按文件名排序,文件名即时间戳)。 */
+/**
+ * --continue 的目标:最近写入(mtime)且有用户输入的会话文件。
+ * 文件名是建立时间,旧会话恢复后继续写入时文件名不变;打开就退出的会话只有启动事件,接着它没有意义。
+ * 按 mtime 从新到旧逐个读,遇到第一份有用户输入的就停,通常只读一份。
+ */
 export function latestSession(dir = sessionsDir()): string | undefined {
   if (!existsSync(dir)) return undefined;
   const files = readdirSync(dir)
     .filter((f) => f.endsWith(".jsonl") && !f.endsWith(".trace.jsonl"))
-    .sort();
-  const last = files.at(-1);
-  return last ? join(dir, last) : undefined;
+    .flatMap((f) => {
+      const file = join(dir, f);
+      try {
+        return [{ file, mtime: statSync(file).mtimeMs }];
+      } catch {
+        return [];
+      }
+    })
+    .sort((a, b) => b.mtime - a.mtime);
+  for (const { file } of files) {
+    try {
+      if (summarizeSession(file).userMessages > 0) return file;
+    } catch {}
+  }
+  return undefined;
 }
 
 export function newSessionPath(dir = sessionsDir(), suffix = ""): string {

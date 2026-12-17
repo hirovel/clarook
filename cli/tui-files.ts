@@ -57,7 +57,7 @@ export function restorePoint(event: AgentEvent | undefined, text: string): strin
     : `the point after "${preview(text)}"`;
 }
 
-/** Ctrl+E 回退后的一行提示;位置之后没有文件写入时不提示。 */
+/** Alt+E 回退后的一行提示;位置之后没有文件写入时不提示。 */
 export function rewindFilesHint(ctx: TuiContext, target: number): string | undefined {
   return changesAfter(ctx.log.events, target).length
     ? "  · files are unchanged · /files to restore them"

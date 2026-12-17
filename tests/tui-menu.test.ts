@@ -9,6 +9,7 @@ import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
 import { COMMANDS } from "../cli/command-catalogue.js";
 import { configureFileHistory, fileHistoryHook } from "../cli/file-history.js";
+import { listSessions } from "../cli/sessions.js";
 import { diffLines } from "../cli/tools/diff.js";
 import { createEditTool, createWriteTool } from "../cli/tools/fs.js";
 import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
@@ -1088,6 +1089,30 @@ describe("命令选单", () => {
       expect(nextLog.events).toEqual(unchanged);
       expect(restored).toHaveLength(restoredCount);
       expect(next.app.draft()).toBe("Keep my draft");
+      narrow.feed("\x1b");
+      // Alt+R 改选中会话的显示名:Esc 不改;别处正写着的会话拿不到锁,原样报错;保存后列表按新名字显示。
+      const target = listSessions(dir).find((s) => s.lastUser?.includes("checkout 404"))?.file;
+      expect(target).toBeDefined();
+      const before = readFileSync(target as string);
+      await next.app.command("/session resume");
+      narrow.feed("修复 checkout");
+      narrow.feed("\x1br");
+      expect(next.menu()).toContain("Rename session");
+      narrow.feed("\x1b");
+      expect(next.menu()).toContain("› 修复 checkout 404");
+      const held = EventLog.load(target as string, { attach: true });
+      narrow.feed("\x1br");
+      narrow.feed("Renamed by picker");
+      narrow.feed("\r");
+      expect(next.menu()).toContain("in use");
+      expect(readFileSync(target as string)).toEqual(before);
+      held.recording?.dispose();
+      narrow.feed("\r");
+      expect(next.menu()).toContain("Renamed by picker");
+      expect(listSessions(dir).find((s) => s.file === target)?.displayName).toBe(
+        "Renamed by picker",
+      );
+      expect(nextLog.events).toEqual(unchanged);
       narrow.feed("\x1b");
     } finally {
       next.app.stop();

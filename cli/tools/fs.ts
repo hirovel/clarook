@@ -5,6 +5,7 @@
 import {
   closeSync,
   createReadStream,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -16,9 +17,10 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Type } from "@sinclair/typebox";
-import { imageMimeType } from "../../src/images.js";
+import { imageMimeType, isBmp } from "../../src/images.js";
 import { textResult } from "../../src/tool-result.js";
 import { defineTool, described } from "../../src/tools.js";
+import { prepareImage } from "../image-process.js";
 import type { AfterWrite } from "./checks.js";
 import { capLineLength, keepHead, type TruncationPolicy } from "./truncate.js";
 
@@ -94,7 +96,7 @@ async function readLargeRange(
 }
 
 /** 模型仍看到原正文;程序取得同一已批准范围的值,不额外读取全文。 */
-function readText(text: string) {
+function readResult(text: string) {
   return { ...textResult(text), structuredContent: text };
 }
 
@@ -130,7 +132,7 @@ export function createReadTool(
     ...described({
       core:
         "Read a text file as numbered lines, or list a directory. Output stops at 2000 lines or 50 KiB; the result says how to continue. " +
-        "Also returns PNG, JPEG, GIF and WebP images.",
+        "Also returns PNG, JPEG, GIF, WebP and BMP images.",
       guidance:
         "Read a whole file when it fits; for a large file read one large range, not many small slices. " +
         "No need to read a file again right after editing it; the edit result already confirms the change.",
@@ -154,7 +156,8 @@ export function createReadTool(
     }),
     concurrency: "parallel",
     async execute(args, ctx) {
-      const path = resolve(directory, args.path);
+      const { path, note: found } = locate(directory, args.path);
+      const readText = (text: string) => readResult(found + text);
       const st = statSync(path);
       if (st.isDirectory()) {
         const listing = listDirectory(path);
@@ -172,7 +175,7 @@ export function createReadTool(
       // 记下这次读到的样子;只读了一部分也算看过当前这一版。
       opts.views?.note(path);
       const head = readFileHead(path);
-      const mimeType = imageMimeType(head);
+      const mimeType = imageMimeType(head) ?? (isBmp(head) ? "image/bmp" : undefined);
       if (mimeType) {
         if (args.offset !== undefined || args.limit !== undefined)
           throw new Error("offset and limit are not supported for images.");
@@ -183,8 +186,12 @@ export function createReadTool(
         const bytes = readFileSync(path);
         if (bytes.length > MAX_READ_BYTES)
           throw new Error(`image exceeds the ${MAX_READ_BYTES}-byte limit (20 MiB).`);
-        const note = `Read image ${args.path} (${mimeType}, ${bytes.length} bytes).`;
-        const image = { type: "image" as const, mimeType, data: bytes.toString("base64") };
+        const described = `${args.path} (${mimeType}, ${bytes.length} bytes)`;
+        const prepared = await prepareImage(bytes);
+        if (!prepared.image)
+          return readResult(`${found}Image ${described} was not sent: ${prepared.reason}.`);
+        const note = `${found}Read image ${described}.${prepared.note ? ` ${prepared.note}` : ""}`;
+        const image = { type: "image" as const, ...prepared.image };
         return {
           content: [
             { type: "text", text: note },
@@ -209,7 +216,7 @@ export function createReadTool(
       }
       if (head.includes(0)) {
         throw new Error(
-          `${args.path} is a binary file (${st.size} bytes); supported images are PNG, JPEG, GIF and WebP.`,
+          `${args.path} is a binary file (${st.size} bytes); supported images are PNG, JPEG, GIF, WebP and BMP.`,
         );
       }
       const maxLineChars = Math.max(
@@ -352,6 +359,55 @@ export function realPath(path: string): string {
   }
 }
 
+/** Unicode 空格:模型把文件名里的这类空格打成普通空格,或反过来。 */
+const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+
+/**
+ * 照 pi 的 path-utils:macOS 给文件名的写法与模型打出来的常常不同。截图名在 AM/PM 前是窄不换行空格(U+202F),
+ * 重音字母按 NFD 分解存放,“Capture d’écran”用弯撇号。按写法找不到时依次试这些写法,
+ * 再把 Unicode 空格换成普通空格重试一遍;同一位置只试一次,第一个是原写法。
+ */
+function spellings(written: string): string[] {
+  const variants = (p: string) => {
+    const nfd = p.normalize("NFD");
+    return [
+      p,
+      p.replace(/ (AM|PM)\./gi, "\u202F$1."),
+      nfd,
+      p.replace(/'/g, "\u2019"),
+      nfd.replace(/'/g, "\u2019"),
+    ];
+  };
+  return [...new Set([...variants(written), ...variants(written.replace(UNICODE_SPACES, " "))])];
+}
+
+/**
+ * 工具要找的已有文件:原写法存在就用它(note 为空,结果与原来逐字节相同);不存在时用第一个存在的其他写法,
+ * note 写明磁盘上的实际文件名。都不存在、或检查因 ENOENT 以外的原因失败时返回原写法,由调用处照常报错。
+ */
+export function locate(directory: string, written: string): { path: string; note: string } {
+  const asWritten = resolve(directory, written);
+  const tried = new Set<string>();
+  for (const spelling of spellings(written)) {
+    const path = resolve(directory, spelling);
+    if (tried.has(path)) continue;
+    tried.add(path);
+    try {
+      lstatSync(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      break;
+    }
+    return path === asWritten
+      ? { path, note: "" }
+      : {
+          path,
+          note: `[${written} does not exist; using ${spelling}, the name on disk.]\n`,
+        };
+  }
+  return { path: asWritten, note: "" };
+}
+
 export function createWriteTool(
   cwd = process.cwd(),
   opts: { beforeWrite?: BeforeWrite; afterWrite?: AfterWrite; views?: FileViews } = {},
@@ -371,7 +427,8 @@ export function createWriteTool(
       content: Type.String({ description: "complete file content" }),
     }),
     async execute(args, ctx) {
-      const path = resolve(directory, args.path);
+      // 磁盘上已有同名的 macOS 写法时写进那个文件,不在旁边再建一个看起来同名的文件。
+      const { path, note: found } = locate(directory, args.path);
       if (opts.views?.changed(path))
         throw new Error(
           `${args.path} changed on disk after you last read or wrote it, so it was not overwritten: the change may be the user's. Read the file again, then write.`,
@@ -391,7 +448,7 @@ export function createWriteTool(
       // 检查命令(格式化之类)改过的样子也算模型写下的:接着再写不该被当成别处的改动。
       opts.views?.note(path);
       return checked(
-        `wrote ${Buffer.byteLength(args.content, "utf8")} bytes to ${args.path}`,
+        `${found}wrote ${Buffer.byteLength(args.content, "utf8")} bytes to ${args.path}`,
         check,
       );
     },
@@ -465,25 +522,29 @@ export function createEditTool(
     ),
     prepareArguments: prepareEditArguments,
     async execute(args, ctx) {
-      const path = resolve(directory, args.path);
+      const { path, note: found } = locate(directory, args.path);
       // 编辑会重写文件;解码失败时拒绝修改,避免把未知字节变成替换字符。
       const bytes = readFileSync(path);
       if (bytes.includes(0)) {
         throw new Error(`${args.path} contains NUL bytes; edit only handles UTF-8 text.`);
       }
-      let raw: string;
+      let decoded: string;
       try {
-        raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+        decoded = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
       } catch {
         throw new Error(`${args.path} is not valid UTF-8 text; edit refused without writing.`);
       }
-      // 仅对统一 CRLF 文件归一化。混合换行按原文匹配,保留未触及的行。
-      const crlf = raw.includes("\r\n") && !raw.replaceAll("\r\n", "").includes("\n");
-      const content = crlf ? raw.replaceAll("\r\n", "\n") : raw;
+      // 照 pi 的 edit:BOM 不参与匹配,写回时放回原处。含 CR 的文件(全 CRLF 或混用)在 LF 视图上匹配,
+      // 模型看到的 read 结果没有 \r,发来的 oldText 也就没有;替换再按位置拼回原文,未触及的行保留各自的换行。
+      const bom = decoded.startsWith("\uFEFF") ? "\uFEFF" : "";
+      const raw = decoded.slice(bom.length);
+      const hasCr = raw.includes("\r");
+      const toLf = (text: string) => (hasCr ? text.replace(/\r\n?/g, "\n") : text);
+      const content = toLf(raw);
       const matches: { start: number; end: number; newText: string; editIndex: number }[] = [];
       for (const [editIndex, edit] of args.edits.entries()) {
-        const oldText = crlf ? edit.oldText.replaceAll("\r\n", "\n") : edit.oldText;
-        const newText = crlf ? edit.newText.replaceAll("\r\n", "\n") : edit.newText;
+        const oldText = toLf(edit.oldText);
+        const newText = toLf(edit.newText);
         if (!oldText) throw new Error(`edits[${editIndex}].oldText must not be empty.`);
         let count = 0;
         for (
@@ -496,12 +557,12 @@ export function createEditTool(
         }
         if (count === 0) {
           throw new Error(
-            `edits[${editIndex}].oldText not found in ${args.path}; read the file first to confirm it. No edits were applied.`,
+            `${found}edits[${editIndex}].oldText not found in ${args.path}; read the file first to confirm it. No edits were applied.`,
           );
         }
         if (count > 1 && !edit.replaceAll) {
           throw new Error(
-            `edits[${editIndex}].oldText occurs ${count} times in ${args.path}, not unique. Provide more context, or set this item's replaceAll to change every occurrence. No edits were applied.`,
+            `${found}edits[${editIndex}].oldText occurs ${count} times in ${args.path}, not unique. Provide more context, or set this item's replaceAll to change every occurrence. No edits were applied.`,
           );
         }
         if (newText === oldText) {
@@ -534,7 +595,7 @@ export function createEditTool(
           `edits[0] through edits[${args.edits.length - 1}] together produce identical content; nothing written.`,
         );
       }
-      const after = Buffer.from(crlf ? next.replaceAll("\n", "\r\n") : next, "utf8");
+      const after = Buffer.from(bom + (hasCr ? applyToOriginal(raw, matches) : next), "utf8");
       const commit = await opts.beforeWrite?.({
         tool: "edit",
         path,
@@ -548,11 +609,58 @@ export function createEditTool(
       const check = await opts.afterWrite?.(path, ctx);
       opts.views?.note(path);
       return checked(
-        `applied ${args.edits.length} edit${args.edits.length === 1 ? "" : "s"} with ${matches.length} replacement${matches.length === 1 ? "" : "s"} in ${args.path}.`,
+        `${found}applied ${args.edits.length} edit${args.edits.length === 1 ? "" : "s"} with ${matches.length} replacement${matches.length === 1 ? "" : "s"} in ${args.path}.`,
         check,
       );
     },
   });
+}
+
+/**
+ * 照 pi 的 applyReplacementsToOriginal(edit-diff.ts):在 LF 视图上找到的替换拼回含 CR 的原文。
+ * 归一化只让 CRLF 变短一个字符,LF 视图里的偏移加上它之前的 CRLF 个数就是原文偏移;覆盖那个 LF 的范围覆盖整个 CRLF。
+ * 原文在替换范围以外的字节不变;新文字里的换行取替换起点所在行的换行。
+ */
+function applyToOriginal(
+  original: string,
+  replacements: readonly { start: number; end: number; newText: string }[],
+): string {
+  let crlfBefore = 0;
+  let nextCrlf = original.indexOf("\r\n");
+  const toOriginal = (offset: number) => {
+    while (nextCrlf !== -1 && nextCrlf - crlfBefore < offset) {
+      crlfBefore++;
+      nextCrlf = original.indexOf("\r\n", nextCrlf + 2);
+    }
+    return offset + crlfBefore;
+  };
+  const parts: string[] = [];
+  let endsWithCr = false;
+  // 接缝前是 CR、接缝后是 LF 时两者会合成一个 CRLF;补一个 LF,让那个 CR 自成一个换行。
+  const push = (part: string) => {
+    if (!part) return;
+    if (endsWithCr && part[0] === "\n") parts.push("\n");
+    parts.push(part);
+    endsWithCr = part.endsWith("\r");
+  };
+  let position = 0;
+  for (const replacement of replacements) {
+    const start = toOriginal(replacement.start);
+    push(original.slice(position, start));
+    const ending = lineEndingAt(original, start);
+    push(ending === "\n" ? replacement.newText : replacement.newText.replaceAll("\n", ending));
+    position = toOriginal(replacement.end);
+  }
+  push(original.slice(position));
+  return parts.join("");
+}
+
+/** offset 所在行的换行;没有换行的末行取上一行的。孤立的 CR 只在没有 LF 的文件里算换行(旧 Mac 格式)。 */
+function lineEndingAt(content: string, offset: number): "\r\n" | "\n" | "\r" {
+  let lineFeed = content.indexOf("\n", offset);
+  if (lineFeed === -1) lineFeed = content.lastIndexOf("\n", offset);
+  if (lineFeed === -1) return content.includes("\r") ? "\r" : "\n";
+  return content[lineFeed - 1] === "\r" ? "\r\n" : "\n";
 }
 
 export const editTool = createEditTool();

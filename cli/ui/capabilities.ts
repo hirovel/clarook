@@ -31,7 +31,8 @@ export function detectCapabilities(
   const program = env.TERM_PROGRAM?.toLowerCase() ?? "";
   const term = env.TERM?.toLowerCase() ?? "";
   const color = env.COLORTERM?.toLowerCase() ?? "";
-  const hinted = color === "truecolor" || color === "24bit";
+  // 照 pi(packages/tui/src/terminal-image.ts:76-89):COLORTERM 或以 -direct 结尾的 TERM 说明认 24 位色。
+  const hinted = color === "truecolor" || color === "24bit" || term.endsWith("-direct");
   const full = (images: ImageProtocol, hyperlinks = true): TerminalCapabilities => ({
     images,
     trueColor: true,
@@ -40,7 +41,9 @@ export function detectCapabilities(
   // 复用器挡在中间:图片协议穿不过去。
   if (env.TMUX || term.startsWith("tmux"))
     return { images: null, trueColor: hinted, hyperlinks: tmuxHyperlinks() };
-  if (term.startsWith("screen")) return { images: null, trueColor: hinted, hyperlinks: false };
+  // GNU screen 的 truecolor 选项缺省关,继承来的 COLORTERM 说明不了它;只有 -direct 的 TERM 才算。
+  if (term.startsWith("screen"))
+    return { images: null, trueColor: term.endsWith("-direct"), hyperlinks: false };
   if (env.KITTY_WINDOW_ID || program === "kitty") return full("kitty");
   if (program === "ghostty" || term.includes("ghostty") || env.GHOSTTY_RESOURCES_DIR)
     return full("kitty");

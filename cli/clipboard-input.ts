@@ -4,32 +4,52 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { type ImageInput, imageMimeType } from "../src/images.js";
+import { type ImageInput, imageMimeType, isBmp } from "../src/images.js";
+import { prepareImage } from "./image-process.js";
 
-export type ClipboardInput = { text?: string; image?: ImageInput };
+/** note:图片被缩放或转码时的一句说明,与 read 工具结果里的同一句。 */
+export type ClipboardInput = { text?: string; image?: ImageInput; note?: string };
+export type FittedImage = { image: ImageInput; note?: string };
 const run = promisify(execFile);
 const IMAGE_LIMIT = 48 * 1024 * 1024;
 
 export async function imageFromPath(
   text: string,
   cwd = process.cwd(),
-): Promise<ImageInput | undefined> {
+): Promise<FittedImage | undefined> {
   const file = text
     .trim()
     .replace(/^"(.*)"$/, "$1")
     .replace(/^'(.*)'$/, "$1");
-  if (!/\.(png|jpe?g|gif|webp)$/i.test(file) || /[\r\n]/.test(file)) return;
+  if (!/\.(png|jpe?g|gif|webp|bmp)$/i.test(file) || /[\r\n]/.test(file)) return;
   const path = resolve(cwd, file);
   const info = await stat(path).catch(() => undefined);
   if (!info?.isFile()) return;
   if (info.size > IMAGE_LIMIT) throw new Error("Image exceeds the 48 MiB attachment read limit");
   const bytes = await readFile(path);
-  const mimeType = imageMimeType(bytes);
-  if (!mimeType) throw new Error("Unsupported or invalid image signature");
-  return { mimeType, data: bytes.toString("base64"), name: basename(file) };
+  if (!imageMimeType(bytes) && !isBmp(bytes))
+    throw new Error("Unsupported or invalid image signature");
+  const fitted = await fitImage(bytes);
+  return { ...fitted, image: { ...fitted.image, name: basename(file) } };
 }
 
+/** 附件与 read 工具同一个函数:超限的缩小、BMP 转 PNG;做不到时报原因,不附上。 */
+async function fitImage(bytes: Buffer): Promise<FittedImage> {
+  const prepared = await prepareImage(bytes);
+  if (!prepared.image) throw new Error(`Image not attached: ${prepared.reason}`);
+  return { image: prepared.image, ...(prepared.note && { note: prepared.note }) };
+}
+
+/** 剪贴板里的图片与图片文件一样先调到上限以内。 */
 export async function readClipboardInput(): Promise<ClipboardInput> {
+  const input = await readClipboard();
+  if (!input.image) return input;
+  const { name } = input.image;
+  const fitted = await fitImage(Buffer.from(input.image.data, "base64"));
+  return { ...fitted, image: { ...fitted.image, ...(name && { name }) } };
+}
+
+async function readClipboard(): Promise<ClipboardInput> {
   if (process.platform === "win32") {
     const script = `
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)

@@ -25,7 +25,9 @@ import {
   type ConnectOptions,
   contentToResult,
   createMcpBridge,
+  describeStatus,
   type McpEvent,
+  type McpServerStatus,
   mcpEvent,
   resourceToolName,
   toolAllowed,
@@ -2152,6 +2154,45 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       expect(contentText((await find(remoteTools, name).execute({}, ctx)).content)).toBe(rawRemote);
     } finally {
       await remote.close();
+    }
+    // 参数名有供应商不接受的($vectorSearch,嵌套的 a<b)的工具配成直接声明时改走脚本,/mcp 写明原因;合规的照旧直接声明。
+    const mixedTools: Tool[] = [];
+    const mixed = await prepareMcpBridge([stdioServer("db", [], { exposure: "direct" })], {
+      log: new EventLog(),
+      tools: mixedTools,
+      createClient: () =>
+        ({
+          async connect() {
+            return { era: "modern", protocolVersion: "2026-07-28", capabilities: { tools: {} } };
+          },
+          async listTools() {
+            const object = (properties: Record<string, unknown>) => ({
+              type: "object",
+              properties,
+            });
+            return [
+              { name: "find", inputSchema: object({ $vectorSearch: { type: "string" } }) },
+              { name: "nested", inputSchema: object({ q: object({ "a<b": { type: "string" } }) }) },
+              { name: "plain", inputSchema: object({ q: { type: "string", enum: ["$x"] } }) },
+            ];
+          },
+          async callTool(name: string) {
+            return { content: [{ type: "text", text: name }] };
+          },
+          async close() {},
+        }) as unknown as McpClient,
+    });
+    try {
+      expect(mixedTools.map((tool) => [tool.name, tool.exposure])).toEqual([
+        ["mcp__db__find", "codemode"],
+        ["mcp__db__nested", "codemode"],
+        ["mcp__db__plain", "direct"],
+      ]);
+      expect(describeStatus(mixed.statuses()[0] as McpServerStatus)).toContain(
+        "not declared, parameter names a provider rejects; call from codemode scripts: find, nested",
+      );
+    } finally {
+      await mixed.close();
     }
     const longResource = resourceToolName("s".repeat(200), "templates");
     expect(longResource).toHaveLength(64);

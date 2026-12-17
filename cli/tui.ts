@@ -5,15 +5,17 @@ import { bootstrap, DEFAULT_CONFIG_PATH, parseCommonArgs, USAGE } from "./bootst
 import { resolveStartupArgs } from "./extension-options.js";
 import { applyKeybindings, resolveKeybindings } from "./keybindings.js";
 import { themeSources } from "./packages.js";
+import { useProxyFromEnv } from "./proxy.js";
 import {
   applyTheme,
   queryTerminalBackground,
   resolveTheme,
+  setColorDepth,
   setTerminalLook,
   terminalLook,
 } from "./theme.js";
 import { startTuiSession } from "./tui-session.js";
-import { ProcessTerminal, setCapabilityOverrides } from "./ui/index.js";
+import { getCapabilities, ProcessTerminal, setCapabilityOverrides } from "./ui/index.js";
 import { checkForUpdate, UPDATE_COMMAND } from "./update-check.js";
 import {
   closeWorktree,
@@ -119,24 +121,75 @@ const crash = (kind: string) => (error: unknown) => {
 };
 process.on("uncaughtException", crash("uncaught exception"));
 process.on("unhandledRejection", crash("unhandled promise rejection"));
+/** 信号与终端失效共用的优雅关闭:会话收尾、扩展收到 session_shutdown,再退出。 */
+const shutdown = (code: number) => {
+  if (interrupted) return;
+  interrupted = true;
+  exitCode = code;
+  updateCheck.abort();
+  if (controller) void controller.close().then(exit, emergency);
+};
+// 关终端窗口发 SIGHUP;Windows 关控制台窗口时 Node 也以 SIGHUP 通知(照 pi,走同一条优雅关闭)。
 for (const [signal, code] of [
   ["SIGINT", 130],
   ["SIGTERM", 143],
+  ["SIGHUP", 129],
 ] as const)
   process.on(signal, () => {
     // 前台编辑器与宿主同属终端进程组。Ctrl+C 先由接管终端的编辑器处理。
-    if (interrupted || (signal === "SIGINT" && controller?.app().editingExternally)) return;
-    interrupted = true;
-    exitCode = code;
-    updateCheck.abort();
-    if (controller) void controller.close().then(exit, emergency);
+    if (signal === "SIGINT" && controller?.app().editingExternally) return;
+    shutdown(code);
   });
+/**
+ * 终端没了(EIO:挂断后的读写;EPIPE:读端已关,Windows 上控制台宿主退出就是这样;ENOTTY:终端被收回)。
+ * 这些错误出现在标准流上,没有监听就成了未捕获异常。照 pi:当作终端丢失,走优雅关闭并以 129 退出,
+ * 收尾最多等 5 秒;之后的写入失败不再抛。
+ */
+const DEAD_TERMINAL = new Set(["EIO", "EPIPE", "ENOTCONN", "ENOTTY"]);
+let terminalLost = false;
+for (const stream of [process.stdin, process.stdout, process.stderr])
+  stream.on("error", (error: NodeJS.ErrnoException) => {
+    if (!DEAD_TERMINAL.has(error.code ?? "")) {
+      crash("terminal stream error")(error);
+      return;
+    }
+    if (terminalLost) return;
+    terminalLost = true;
+    setTimeout(() => process.exit(129), 5000).unref();
+    shutdown(129);
+  });
+/**
+ * 命令行上交给界面的事:--name 起名,--resume 不带文件时打开会话选择器,
+ * 其余文字作为第一条消息(同一次性模式)。文字先放进输入框:界面还在准备时它留在那里,不会丢。
+ */
+async function startupActions(args: ReturnType<typeof parseCommonArgs>): Promise<void> {
+  if (!controller) return;
+  // 恢复的会话先以只读视图打开,准备完成后换成新视图;准备期间改输入框会让切换放弃,所以等它换完。
+  // 准备失败或被取消时不起名、不发送,文字留在输入框里作为草稿。
+  const ready = await controller.ready;
+  const app = interrupted ? undefined : controller.app();
+  if (!app) return;
+  if (!ready) {
+    if (args.rest.length) app.setDraft(args.rest.join(" "));
+    return;
+  }
+  // 选择器等用户、第一条消息等整轮跑完:都不挡住启动,出错写进对话流。
+  const report = (error: unknown) => controller?.app().note(errorMessage(error));
+  if (args.name !== undefined) await app.command(`/session name ${args.name}`).catch(report);
+  if (args.resumePicker) void app.command("/session resume").catch(report);
+  else if (args.rest.length) {
+    const text = args.rest.join(" ");
+    app.setDraft(text);
+    void app.submit(text).catch(report);
+  }
+}
 try {
   let args = parseCommonArgs(process.argv.slice(2), { deferUnknown: true });
   if (args.help && !args.extensions.length) {
     console.log(USAGE);
     process.exit(0);
   }
+  await useProxyFromEnv();
   const boot = bootstrap();
   const explicit = args;
   const startup = await resolveStartupArgs(process.argv.slice(2), args, boot);
@@ -176,6 +229,8 @@ try {
     // auto 按环境探测;其余三种覆盖探测结果。
     if (args.inlineImages && args.inlineImages !== "auto")
       setCapabilityOverrides({ images: args.inlineImages === "off" ? null : args.inlineImages });
+    // 终端不认 24 位色(探测结果)时,颜色画成最近的 256 色序号。
+    setColorDepth(getCapabilities().trueColor);
   } catch (error) {
     console.error(errorMessage(error));
     await finishWorktree();
@@ -197,15 +252,18 @@ try {
   if (interrupted) {
     await controller.close();
     exit();
-  } else if ((args.checkUpdates ?? true) && !args.offline) {
-    void checkForUpdate({ signal: updateCheck.signal }).then((release) => {
-      if (release && !updateCheck.signal.aborted)
-        controller
-          ?.app()
-          .note(
-            `Update available · ${release.current} → ${release.latest}\nExit Clarook, then run:\n${UPDATE_COMMAND}\n/settings checkUpdates to configure · /help update for instructions`,
-          );
-    });
+  } else {
+    void startupActions(args).catch((error) => controller?.app().note(errorMessage(error)));
+    if ((args.checkUpdates ?? true) && !args.offline) {
+      void checkForUpdate({ signal: updateCheck.signal }).then((release) => {
+        if (release && !updateCheck.signal.aborted)
+          controller
+            ?.app()
+            .note(
+              `Update available · ${release.current} → ${release.latest}\nExit Clarook, then run:\n${UPDATE_COMMAND}\n/settings checkUpdates to configure · /help update for instructions`,
+            );
+      });
+    }
   }
 } catch (error) {
   console.error(errorMessage(error));

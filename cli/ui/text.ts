@@ -469,10 +469,12 @@ export function wrapTextWithAnsi(text: string, width: number): string[] {
   if (!text) return [""];
   const result: string[] = [];
   const state = new StyleState();
-  for (const line of text.split(/\r\n|\r|\n/)) {
+  const lines = text.split(/\r\n|\r|\n/);
+  lines.forEach((line, index) => {
     result.push(...wrapLine((result.length ? state.opening() : "") + line, width));
-    eachSequence(line, (code) => state.apply(code));
-  }
+    // 样式状态只给下一行接续用;最后一行(多数调用只有一行)不必逐个解析序列。
+    if (index < lines.length - 1) eachSequence(line, (code) => state.apply(code));
+  });
   return result.length ? result : [""];
 }
 

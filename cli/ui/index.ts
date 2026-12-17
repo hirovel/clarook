@@ -12,6 +12,7 @@ declare module "./keybindings.js" {
 export const isViewportTUI = (tui: TUI): tui is TuiAltScreen => tui instanceof TuiAltScreen;
 
 export {
+  type AutocompleteItem,
   type AutocompleteProvider,
   CombinedAutocompleteProvider,
   type SlashCommand,
@@ -29,10 +30,13 @@ export { expandImageSlots, Image, imageSlot, sliceImageLines } from "./image.js"
 export { TuiMainScreen } from "./inline.js";
 export { Input } from "./input.js";
 export {
+  defaultKeysOf,
   type Keybinding,
   type KeybindingDefinitions,
   type KeybindingsConfig,
   KeybindingsManager,
+  type KeyPlatform,
+  keyPlatform,
   setKeybindings,
   TUI_KEYBINDINGS,
 } from "./keybindings.js";

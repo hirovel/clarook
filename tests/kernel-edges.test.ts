@@ -73,6 +73,13 @@ describe("配置文件", () => {
       /protocol must be/,
     );
     bad(
+      {
+        default: "m",
+        providers: { p: { protocol: "openai", dialect: "vllm", baseUrl: "x", models: [] } },
+      },
+      /provider p: dialect must be openai, deepseek, openrouter, qwen or zai/,
+    );
+    bad(
       { default: "m", providers: { p: { protocol: "openai", models: [] } } },
       /missing baseUrl or models/,
     );

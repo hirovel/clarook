@@ -1,13 +1,14 @@
 // 包:来源与身份、清单与筛选是纯逻辑;安装、更新、移除与会话加载经真实命令和真实的 git、npm 走一遍。
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   changelogSince,
   commandInvocation,
   declaredResources,
+  installPackage,
   parsePackageSource,
   resolvePackages,
   selectResources,
@@ -409,5 +410,25 @@ describe("packages", () => {
     expect(() => commandInvocation("pnpm", ["%PATH%"], "win32", where(["pnpm.cmd"]))).toThrow(
       /not supported on Windows/,
     );
+    // 取 git 包时 git 与 ssh 不在终端上要口令:替身 git 报出它收到的两项设置;用户自己的 GIT_SSH_COMMAND 保留。
+    // 替身是 shell 脚本,Windows 上 execFile 起不了它。
+    if (process.platform === "win32") return;
+    const bin = testDirectory("packages-fake-git-");
+    writeFileSync(
+      join(bin, "git"),
+      '#!/bin/sh\necho "prompt=$GIT_TERMINAL_PROMPT ssh=$GIT_SSH_COMMAND" >&2\nexit 1\n',
+    );
+    chmodSync(join(bin, "git"), 0o755);
+    const home = testDirectory("packages-fake-git-home-");
+    const source = parsePackageSource("git:http://127.0.0.1:9/owner/repo");
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    vi.stubEnv("GIT_SSH_COMMAND", undefined);
+    try {
+      expect(() => installPackage(source, { home })).toThrow("prompt=0 ssh=ssh -o BatchMode=yes");
+      vi.stubEnv("GIT_SSH_COMMAND", "ssh -i key");
+      expect(() => installPackage(source, { home })).toThrow("prompt=0 ssh=ssh -i key");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

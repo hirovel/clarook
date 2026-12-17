@@ -853,8 +853,9 @@ describe("codemode real worker", () => {
       const hits = await searchTools("project",{namespace:"projects"});
       const ns = await describeNamespace("projects");
       const dash = await tools[canonical]({});
+      const cased = await tools.ReadProject({});
       let withdrawn; try { await tools.my_tool({}); } catch(e) { withdrawn=e.message; }
-      return {catalog,canonical,declaration,hits,ns,dash,withdrawn};
+      return {catalog,canonical,declaration,hits,ns,dash,cased,withdrawn};
     `,
       },
       ctx,
@@ -870,6 +871,8 @@ describe("codemode real worker", () => {
     expect(value.hits.map((entry: { name: string }) => entry.name)).toEqual(["read_project"]);
     expect(value.ns.name).toBe("projects");
     expect(value.dash).toBe("dash");
+    // 只差大小写与标点、且只有一个成员对得上时直接用它(照 pi codemode 1.9.0)。
+    expect(value.cased).toBe("project");
     expect(value.withdrawn).toContain("no longer available");
     const inline = createRuntime({ tools: () => tools, settings: { mode: "only" } });
     const before = prepareCodemodeTool(inline).description;

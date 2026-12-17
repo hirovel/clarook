@@ -7,7 +7,7 @@ Clarook 是一个围绕“看得见”来做的终端 AI agent。每一次请求
 | 想看什么 | 打开 | 能看到什么 |
 |---|---|---|
 | 发出了什么、收到了什么 | Ctrl+R | 每次请求的正文、响应、返回的思考内容、工具结果，以及缓存前缀是否保持 |
-| 下一次请求会带什么 | Ctrl+E | 即将发送的上下文。可以编辑或排除其中的部分，原始历史保留 |
+| 下一次请求会带什么 | Alt+E | 即将发送的上下文。可以编辑或排除其中的部分，原始历史保留 |
 | 这个会话是怎么组装的 | `/pipeline` | 按执行顺序画出各站与当前读数。每一站可以选内置选项或扩展提供的件 |
 | 这个会话改了什么 | `/diff` | `write` 与 `edit` 改过的每个文件，会话前对现在的 diff。在受信项目里按 Tab 看 git 读出的工作树，每个文件标出是不是本会话改的。`/files` 可恢复 |
 | token 和钱花在哪里 | `/inspect usage`、状态栏 | 上下文各部分的 token 与估算花费，以及每次都随请求发出却从没调用过的定义和去掉它的设置。`maxCost` 给会话设上限 |
@@ -97,17 +97,17 @@ Clarook 自己会发起的联网只有两处：启动时的新版本检查，和
 每个主题一页，在 [`manual/zh-CN/`](manual/zh-CN/) 下：
 
 - [查看与编辑上下文](manual/zh-CN/context.md)：请求检视、上下文编辑与压缩策略。
-- [配置组合](manual/zh-CN/settings.md)：`/settings`、已保存的默认值与预设、工具定义与费用估算。
+- [配置组合](manual/zh-CN/settings.md)：`/settings`、已保存的默认值与预设、工具定义与费用估算、环境变量。
 - [系统提示词、技能与模板](manual/zh-CN/prompts.md)：技能的发现与加载、提示词模板、`/resources`、替换或追加系统提示词。
-- [执行任务与恢复会话](manual/zh-CN/sessions.md)：会话、命名、恢复与历史树、导出、会话文件、附件、执行自己的命令。
-- [工具与安全](manual/zh-CN/tools.md)：内置工具、`edit` 与 `bash` 的行为、安全与项目信任、工具事件与结果钩子。
+- [执行任务与恢复会话](manual/zh-CN/sessions.md)：会话、命名、`--continue` 与恢复、历史树、导出、会话文件、附件、执行自己的命令。
+- [工具与安全](manual/zh-CN/tools.md)：内置工具、`edit` 与 `bash` 的行为、`read` 读图片、安全与项目信任、工具事件与结果钩子。
 - [子代理](manual/zh-CN/subagents.md)：`task` 工具、后台任务、子会话范围与上限。
-- [模型与供应商](manual/zh-CN/models.md)：供应商协议、Responses 走 WebSocket、提示缓存保活、用 llama.cpp 运行本地模型。
+- [模型与供应商](manual/zh-CN/models.md)：供应商协议、供应商字段、本地的 OpenAI 兼容服务器、Responses 走 WebSocket、提示缓存保活、用 llama.cpp 运行本地模型。
 - [MCP 服务器](manual/zh-CN/mcp.md)：工具刷新、资源、暴露方式与搜索、由扩展登记的服务器、OAuth 登录。
 - [代码模式](manual/zh-CN/codemode.md)：用脚本调用工具、分类器与图像模型、脚本存储。
 - [扩展](manual/zh-CN/extensions.md)：加载与发现、命令、供应商与虚拟模型、界面、输入与生命周期钩子、工具渲染、会话控制、资源发现。
 - [安装包](manual/zh-CN/packages.md)：安装、更新与移除扩展、技能和模板的包。
-- [终端界面](manual/zh-CN/terminal.md)：主题、动效、重画方式、Mermaid、图片、按键、Windows 上的 PowerShell。
+- [终端界面](manual/zh-CN/terminal.md)：主题、动效、重画方式、Mermaid、代码高亮与链接、图片、按键、tmux 与 Windows Terminal 的终端设置、颜色深度、Windows 上的 PowerShell。
 - [通过标准输入输出控制 Clarook](manual/zh-CN/rpc.md)：从 IDE 或其他进程用 JSONL 控制一个会话。
 - [嵌入式 TypeScript SDK](manual/zh-CN/sdk.md)：在应用里运行 Clarook，以及 Agent 接口迁移。
 

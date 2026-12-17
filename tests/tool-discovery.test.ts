@@ -73,6 +73,18 @@ describe("tool discovery", () => {
     expect(names(declaredTools(switched, log.events))).toEqual(["codemode"]);
     reconcileToolSelection(log, switched);
     expect(names(declaredTools(tools, log.events))).toContain("mcp__docs__read");
+    // 参数名供应商不接受的工具(审计用的 $vectorSearch)搜得到也不加载:声明出去会让每个请求被拒。
+    tools.push(
+      entry("mcp__db__find", "Find vector matches", {
+        exposure: "codemode",
+        parameters: Type.Unsafe({
+          type: "object",
+          properties: { $vectorSearch: { type: "string" } },
+        }),
+      }),
+    );
+    await search.execute({ query: "find vector matches" }, { signal: signal() });
+    expect(names(declaredTools(tools, log.events))).not.toContain("mcp__db__find");
   });
 
   it("BM25按精确名、词覆盖和字段权重排序,检索本地引用、namespace与Unicode", async () => {

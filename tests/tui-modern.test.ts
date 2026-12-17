@@ -12,11 +12,20 @@ vi.hoisted(() => {
 });
 
 import { fileUrl, osc8, PROMPT_MARK } from "../cli/terminal-extras.js";
-import { applyTheme, builtinTheme, currentTheme, resolveTheme } from "../cli/theme.js";
+import {
+  applyTheme,
+  builtinTheme,
+  currentTheme,
+  highlightCode,
+  resolveTheme,
+  setColorDepth,
+} from "../cli/theme.js";
 import { createReadTool } from "../cli/tools/fs.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { Block } from "../cli/tui-block.js";
 import { codeBlocks } from "../cli/tui-commands.js";
+import { ReplyMarkdown, replyLink } from "../cli/tui-render.js";
+import { detectCapabilities, setCapabilityOverrides } from "../cli/ui/capabilities.js";
 import { EventLog } from "../src/log.js";
 import type { AssistantTurn } from "../src/provider.js";
 import { recordSessionDirectory } from "../src/session-directory.js";
@@ -151,6 +160,35 @@ describe("终端外观", () => {
       app.stop();
       expect(term.raw.join("")).toContain("\x1b[?2031l");
 
+      // 终端不认 24 位色:角色画成最近的 xterm-256 序号(eagle 深色的 accent 220;180;105 → 179,
+      // notice 122;186;224 → 110),整份文档没有 24 位颜色。深浅切换时已画出的行按序号换色(notice → 浅色 24);
+      // 旧序号恰好也是新色板某个颜色的序号时分不清,保持不动(accent 179 = 浅色 accentDim)。
+      setColorDepth(false);
+      applyTheme(resolveTheme("eagle", dir, { appearance: "dark" }));
+      const narrowTerm = new VirtualTerminal(100, 24);
+      const narrow = boot(narrowTerm);
+      await narrow.app.submit("hi");
+      const narrowLine = (text: string) =>
+        narrow.app.lines(100).find((line) => stripAnsi(line).includes(text)) ?? "";
+      expect(narrowLine("› hi")).toContain("\x1b[38;5;179m");
+      expect(narrowLine("const a")).toContain("\x1b[38;5;110m");
+      narrowTerm.feed("\x1b[?997;2n");
+      expect(narrowLine("const a")).toContain("\x1b[38;5;24m");
+      expect(narrowLine("const a")).not.toContain("\x1b[38;5;110m");
+      expect(narrow.app.lines(100).join("\n")).not.toContain("38;2;");
+      narrowTerm.feed("\x1b]11;rgb:0000/0000/0000\x07");
+      expect(narrowLine("const a")).toContain("\x1b[38;5;110m");
+      narrow.app.stop();
+      setColorDepth(true);
+      // 探测照 pi:COLORTERM 或 TERM 以 -direct 结尾才算 24 位;GNU screen 只认 -direct,继承来的 COLORTERM 不算。
+      for (const [env, trueColor] of [
+        [{ TERM: "xterm-256color" }, false],
+        [{ TERM: "xterm-256color", COLORTERM: "truecolor" }, true],
+        [{ TERM: "xterm-direct" }, true],
+        [{ TERM: "screen.xterm-256color", COLORTERM: "truecolor" }, false],
+      ] as const)
+        expect(detectCapabilities(env, "linux").trueColor, JSON.stringify(env)).toBe(trueColor);
+
       // system:角色是终端色板的序号,整份文档没有 24 位颜色;深浅通知不需要改写任何行。
       applyTheme(resolveTheme("system", dir, { appearance: "dark" }));
       const second = boot(new VirtualTerminal(100, 24));
@@ -159,6 +197,55 @@ describe("终端外观", () => {
       expect(doc).toContain("\x1b[35m");
       expect(doc).not.toContain("38;2;");
       second.app.stop();
+    } finally {
+      setColorDepth(true);
+      applyTheme(builtinTheme("eagle", "dark"));
+    }
+  });
+
+  it("代码块按语言着色,颜色取主题角色;不认得的语言照旧;逐行到达与整块一次着色结果相同", async () => {
+    const dir = testDirectory("syntax-");
+    const fg = (color: readonly number[]) => `\x1b[38;2;${color.join(";")}m`;
+    const eagle = builtinTheme("eagle", "dark");
+    const reply = "```ts\nconst a = 'x'; // note\n```\n\n```nosuchlang\nconst b = 1;\n```";
+    try {
+      applyTheme(eagle);
+      const { app } = boot(new VirtualTerminal(100, 24), {
+        provider: scripted([{ text: reply, toolCalls: [], stopReason: "end" }]),
+      });
+      await app.submit("show");
+      const lines = app.lines(100);
+      const line = (text: string) => lines.find((l) => stripAnsi(l).includes(text)) ?? "";
+      const ts = line("const a");
+      expect(stripAnsi(ts)).toContain("const a = 'x'; // note");
+      expect(ts).toContain(`${fg(eagle.accent)}const`);
+      expect(ts).toContain(`${fg(eagle.success)}'x'`);
+      expect(ts).toContain(`${fg(eagle.subtle)}// note`);
+      // 不认得的语言整行一种颜色(codeBlock 的 muted),不猜语言。
+      expect(line("const b")).toContain(`${fg(eagle.muted)}const b = 1;`);
+      app.stop();
+
+      // 终端 16 色主题:着色走终端色板,没有 24 位颜色。
+      applyTheme(resolveTheme("system", dir, { appearance: "dark" }));
+      expect(highlightCode("const a = 'x';", "ts")?.join("\n")).not.toContain("38;2;");
+      applyTheme(eagle);
+
+      // 流式:跨块的多行注释与模板字符串,逐行累积着色的最终结果与整块一次着色(另一个语言名,不共用缓存)相同。
+      const source = [
+        "/* open",
+        "   still comment */",
+        "const t = `a",
+        "b ${1 + 2}`;",
+        "export function f(x: number) {",
+        '  return x > 1 ? "big" : 0x1f;',
+        "}",
+      ].join("\n");
+      let streamed: string[] | undefined;
+      for (let end = 1; end <= source.length; end += 3)
+        streamed = highlightCode(source.slice(0, end), "ts");
+      streamed = highlightCode(source, "ts");
+      expect(streamed).toEqual(highlightCode(source, "typescript"));
+      expect(streamed?.map(stripAnsi)).toEqual(source.split("\n"));
     } finally {
       applyTheme(builtinTheme("eagle", "dark"));
     }
@@ -240,6 +327,11 @@ describe("通知、标题、剪贴板、链接", () => {
     expect(term.raw.join("")).toContain(
       `\x1b]52;c;${Buffer.from("const a = 1;").toString("base64")}\x07`,
     );
+    // Ctrl+X 直接复制整条上一条回复,不弹代码块选单。
+    term.raw.length = 0;
+    term.feed("\x18");
+    expect(term.raw.join("")).toContain(`\x1b]52;c;${b64}\x07`);
+    expect(app.dialogLines()).toEqual([]);
     await app.command("/copy 2");
     expect(app.lines(100).map(stripAnsi).join("\n")).toContain("has 1 code block; /copy N");
     expect(codeBlocks("a\n```\nx\ny\n```\nb\n```js\nz\n```")).toEqual(["x\ny", "z"]);
@@ -341,6 +433,33 @@ describe("通知、标题、剪贴板、链接", () => {
       app.stop();
     }
 
+    // 回复里的链接:只有 http、https、mailto、file 与会话目录下真实存在的文件做成超链接;
+    // 其余写成文字加目标,行号后缀去掉再找,没有会话目录时不猜。
+    writeFileSync(join(a, "notes.md"), "x");
+    expect(replyLink("notes.md:12", a)).toBe(fileUrl("notes.md", a));
+    expect(replyLink("notes.md#L3-L5", a)).toBe(fileUrl("notes.md", a));
+    expect(replyLink("missing.md", a)).toBeUndefined();
+    expect(replyLink("notes.md", undefined)).toBeUndefined();
+    expect(replyLink("javascript:alert(1)", a)).toBeUndefined();
+    expect(replyLink("https://example.test/a", undefined)).toBe("https://example.test/a");
+    setCapabilityOverrides({ hyperlinks: true });
+    try {
+      const reply = new ReplyMarkdown(
+        "See [the notes](notes.md), [gone](gone.md) and [site](https://example.test/a).",
+        undefined,
+        false,
+        false,
+        a,
+      )
+        .render(100)
+        .join("\n");
+      expect(reply).toContain(`\x1b]8;;${fileUrl("notes.md", a)}`);
+      expect(reply).toContain("\x1b]8;;https://example.test/a");
+      expect(stripAnsi(reply)).toContain("gone (gone.md)");
+      expect(reply).not.toContain("gone.md\x1b\\");
+    } finally {
+      setCapabilityOverrides({});
+    }
     writeFileSync(join(a, "live.txt"), "SESSION_ROOT");
     const live = new EventLog();
     live.append({ type: "session/start", at: "", model: "m", system: "sys" });
@@ -389,13 +508,20 @@ describe("文件补全", () => {
         { name: "local-info", description: "VISIBLE_EXTENSION", handler: extensionHandler },
       ],
       templates: [
-        { name: "triage", description: "WINNING_TEMPLATE", body: "$ARGUMENTS", path: "t.md" },
+        {
+          name: "triage",
+          description: "WINNING_TEMPLATE",
+          argumentHint: "[focus]",
+          body: "$ARGUMENTS",
+          path: "t.md",
+        },
         { name: "help", description: "HIDDEN_HELP_TEMPLATE", body: "hidden", path: "help.md" },
       ],
       skills: [
         {
           name: "audit",
           description: "VISIBLE_SKILL",
+          argumentHint: "[scope]",
           body: "Audit the request.",
           path: "audit/SKILL.md",
           dir: "audit",
@@ -413,10 +539,15 @@ describe("文件补全", () => {
     });
     try {
       for (const [prefix, completion, description, hidden] of [
-        ["/au", "/audit ", "VISIBLE_SKILL", ""],
-        ["/tri", "/triage ", "WINNING_TEMPLATE", "HIDDEN_TRIAGE_SKILL"],
+        // 模板与技能的 argument-hint 写在说明前面。
+        ["/au", "/audit ", "[scope] — skill: VISIBLE_SKILL", ""],
+        ["/tri", "/triage ", "[focus] — template: WINNING_TEMPLATE", "HIDDEN_TRIAGE_SKILL"],
         ["/hel", "/help ", "Commands and keys", "HIDDEN_HELP_TEMPLATE"],
         ["/local-i", "/local-info ", "VISIBLE_EXTENSION", ""],
+        // 内置命令的参数:/session 的子命令、/set 的槽与值、/inspect 的分区。
+        ["/session res", "/session resume", "search recorded conversations", ""],
+        ["/set effort hi", "/set effort high", "high", ""],
+        ["/inspect eve", "/inspect events", "the whole event array", ""],
       ] as const) {
         app.setDraft("");
         for (const char of prefix) term.feed(char);

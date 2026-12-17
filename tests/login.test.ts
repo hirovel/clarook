@@ -1,7 +1,10 @@
 // 登录对话框:没有 key 也进界面,选供应商、贴 key(遮罩)、验证、选模型;/login 与 /model 的列表选择。
 
-import { describe, expect, it } from "vitest";
-import { noProviderChoice } from "../cli/bootstrap.js";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { bootstrap, noProviderChoice } from "../cli/bootstrap.js";
 import type { ModelSettings, ProviderSummary } from "../cli/model-settings.js";
 import { createTuiApp, type TuiApp } from "../cli/tui-app.js";
 import { type LoginDeps, LoginDialog } from "../cli/tui-login.js";
@@ -272,6 +275,39 @@ describe("LoginDialog", () => {
     dlg.handleInput("\x1b");
     expect(calls.at(-1)).toBe("done");
   });
+
+  it("删除已保存的 key:只列取自凭据文件的供应商,缺省保留,确认后只按名字删", () => {
+    const saved = PROVIDERS.map((p) =>
+      p.name === "deepseek" ? { ...p, keySource: "credentials" as const } : p,
+    );
+    const { deps, calls } = fakeDeps({
+      providers: () => saved,
+      removeKey: (p) => calls.push(`remove:${p}`),
+    });
+    const dlg = new LoginDialog(deps);
+    expect(plain(dlg.render())).toContain("Remove a saved key…");
+    dlg.handleInput("3");
+    dlg.handleInput("\r");
+    const list = plain(dlg.render());
+    expect(list).toContain("deepseek");
+    expect(list).not.toContain("anthropic");
+    dlg.handleInput("\r");
+    expect(plain(dlg.render())).toContain("Remove the saved key for deepseek?");
+    dlg.handleInput("\r"); // 缺省是保留
+    expect(calls.some((x) => x.startsWith("remove:"))).toBe(false);
+    expect(plain(dlg.render())).toContain("Set up a provider");
+    dlg.handleInput("3");
+    dlg.handleInput("\r");
+    dlg.handleInput("\r");
+    dlg.handleInput("\x1b[B");
+    dlg.handleInput("\r");
+    expect(calls.filter((x) => x.startsWith("remove:"))).toEqual(["remove:deepseek"]);
+    expect(plain(dlg.render())).toContain("Set up a provider");
+    // 没有取自凭据文件的 key 时不出现这一行。
+    expect(plain(new LoginDialog(fakeDeps({ removeKey: () => {} }).deps).render())).not.toContain(
+      "Remove a saved key",
+    );
+  });
 });
 
 describe("没有 key 的界面", () => {
@@ -427,5 +463,30 @@ describe("没有 key 的界面", () => {
       "Run /login to add an API key",
     );
     app.stop();
+  });
+
+  it("删除已保存的 key 真实落盘:只删这一家,其余条目原样,文件仍是 0600", () => {
+    const dir = mkdtempSync(join(tmpdir(), "clarook-remove-key-"));
+    const file = join(dir, "credentials.json");
+    vi.stubEnv("CLAROOK_CREDENTIALS", file);
+    try {
+      const other = { apiKey: "other-fixture", note: "kept as written" };
+      writeFileSync(
+        file,
+        JSON.stringify({ deepseek: { apiKey: "removed-fixture" }, openai: other }),
+      );
+      const settings = bootstrap().settings;
+      expect(settings.providers?.().find((p) => p.name === "deepseek")?.keySource).toBe(
+        "credentials",
+      );
+      settings.removeKey?.("deepseek");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ openai: other });
+      // Windows 没有 POSIX 权限位,只在别的平台核对。
+      if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(() => settings.removeKey?.("not-configured")).toThrow("unknown provider");
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

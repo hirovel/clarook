@@ -9,6 +9,7 @@ import {
   type ModelConfig,
   modelNames,
   type ProviderConfig,
+  removeCredential,
   resolveApiKey,
   resolveModel,
   saveCredential,
@@ -202,6 +203,10 @@ export class ProviderRegistry {
       setKey: (name, key) => {
         this.definition(name);
         saveCredential(name, key);
+      },
+      removeKey: (name) => {
+        this.definition(name);
+        removeCredential(name);
       },
       verifyKey: async (name, key, signal) => {
         const p = this.definition(name);

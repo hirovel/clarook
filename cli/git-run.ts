@@ -4,7 +4,7 @@
 // 证据与实验见 docs/architecture.html 第二十代小节。
 import { type ChildProcess, spawn as nodeSpawn, type SpawnOptions } from "node:child_process";
 import { accessSync, constants, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { errorMessage } from "../src/providers/errors.js";
 import { stopProcessTree } from "./process-tree.js";
 import { type ProjectTrustChoice, projectTrustDecision } from "./project-trust.js";
@@ -519,8 +519,18 @@ export async function pinned(run: Run, { root, gitDir }: GitRepo): Promise<Faile
   return undefined;
 }
 
-const untrackedPaths = async (run: Run): Promise<{ ok: true; paths: string[] } | Failed> => {
-  const others = await run(["ls-files", "-z", "--others", "--exclude-standard"]);
+/** scope 给了就只列这些路径下的(/review -- PATH)。 */
+const untrackedPaths = async (
+  run: Run,
+  scope: readonly string[] = [],
+): Promise<{ ok: true; paths: string[] } | Failed> => {
+  const others = await run([
+    "ls-files",
+    "-z",
+    "--others",
+    "--exclude-standard",
+    ...(scope.length ? ["--", ...scope] : []),
+  ]);
   if (!others.ok) return others;
   return { ok: true, paths: others.stdout.toString("utf8").split("\0").filter(Boolean) };
 };
@@ -588,6 +598,8 @@ export type ReviewChanges = {
   commit: string | undefined;
   /** /review base 给的名字。 */
   ref: string | undefined;
+  /** /review -- PATH 的范围:相对仓库根、用 / 分隔;没给范围时为 undefined。 */
+  paths?: string[];
   tracked: ReviewFile[];
   untracked: ReviewFile[];
   /** 起点提交里的 REVIEW.md:仓库根一份,加每个改动文件所在目录到根之间的。 */
@@ -637,20 +649,61 @@ async function reviewRules(
   return { ok: true, rules };
 }
 
+export type ReviewTarget = {
+  /** /review base 给的名字。 */
+  base?: string;
+  /** /review -- 之后的路径,相对 cwd;目录表示它下面的全部文件。 */
+  paths?: readonly string[];
+  /** 路径的起点,缺省是仓库根。 */
+  cwd?: string;
+};
+
+/**
+ * 范围路径换成相对仓库根、用 / 分隔的字面路径;有一个落在根外就拒绝。纯文件系统,不启动进程。
+ * 两侧都取 realpathSync.native 的真实路径再比;最后一段不展开:git 不跟随符号链接,链接本身就是要审的条目。
+ */
+function reviewScope(
+  root: string,
+  cwd: string,
+  paths: readonly string[],
+): { ok: true; paths: string[] } | Failed {
+  const top = realPath(root);
+  const scope: string[] = [];
+  for (const path of paths) {
+    const full = resolve(cwd, path);
+    const real = realPath(full) === top ? top : join(realPath(dirname(full)), basename(full));
+    if (!inside(top, real))
+      return {
+        ok: false,
+        message: `${path} is outside the repository ${root}; /review takes paths inside it only.`,
+      };
+    scope.push(relative(top, real).split(sep).join("/") || ".");
+  }
+  return { ok: true, paths: scope };
+}
+
 /**
  * /review 的材料:起点到工作树的补丁(已暂存与未暂存一起)、未跟踪文件的正文、起点提交里的 REVIEW.md。
- * 起点是 HEAD;给了 base 时是 base 与 HEAD 的 merge base。调用方先过 gitAccess。
+ * 起点是 HEAD;给了 base 时是 base 与 HEAD 的 merge base。给了 paths 时补丁与未跟踪文件都只取这些路径下的,
+ * 路径放在 -- 之后,连同全局的 --literal-pathspecs 一起按字面匹配。调用方先过 gitAccess。
  */
 export async function reviewChanges(
   repo: GitRepo,
-  base: string | undefined,
+  target: ReviewTarget,
   opts: GitRunOptions = {},
 ): Promise<{ ok: true; changes: ReviewChanges } | Failed> {
   const { root } = repo;
+  const { base } = target;
   const run: Run = (args) => runGit(repo, args, opts);
   // 名字只当修订号:不能以 - 开头被读成选项,也不能带空白或控制字符。
   if (base !== undefined && (!base || base.startsWith("-") || /[\s\p{Cc}]/u.test(base)))
     return { ok: false, message: `${base} is not a branch, tag or commit name.` };
+  let scope: string[] = [];
+  if (target.paths?.length) {
+    const resolved = reviewScope(root, target.cwd ?? root, target.paths);
+    if (!resolved.ok) return resolved;
+    scope = resolved.paths;
+  }
   const wrong = await pinned(run, repo);
   if (wrong) return wrong;
   let commit: string | undefined;
@@ -678,7 +731,7 @@ export async function reviewChanges(
     if (!empty.ok) return empty;
     from = empty.stdout.toString("utf8").trim();
   }
-  const pair = await diffPair(run, [], "-U3", [from, "--"]);
+  const pair = await diffPair(run, [], "-U3", [from, "--", ...scope]);
   if (!pair.ok) return pair;
   const tracked: ReviewFile[] = pair.entries.map((entry, i) => {
     const section = pair.sections[i];
@@ -689,7 +742,7 @@ export async function reviewChanges(
       ? { ...entry, bytes, note: `Content not shown: ${skip}.` }
       : { ...entry, bytes, text: section };
   });
-  const others = await untrackedPaths(run);
+  const others = await untrackedPaths(run, scope);
   if (!others.ok) return others;
   const untracked: ReviewFile[] = readUntracked(root, others.paths).map((file) => ({
     ...file,
@@ -705,5 +758,15 @@ export async function reviewChanges(
     if (!read.ok) return read;
     rules = read.rules;
   }
-  return { ok: true, changes: { commit, ref: base, tracked, untracked, rules } };
+  return {
+    ok: true,
+    changes: {
+      commit,
+      ref: base,
+      ...(scope.length && { paths: scope }),
+      tracked,
+      untracked,
+      rules,
+    },
+  };
 }

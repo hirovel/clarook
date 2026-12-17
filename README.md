@@ -7,7 +7,7 @@ Clarook is a terminal AI agent built around views. Each request, each piece of c
 | You want to see | Open | What it shows |
 |---|---|---|
 | What was sent and what came back | Ctrl+R | Every request: body, response, returned reasoning, tool results, and whether the cached prefix held |
-| What the next request will contain | Ctrl+E | The context as it will be sent. Edit or exclude parts; the original history stays |
+| What the next request will contain | Alt+E | The context as it will be sent. Edit or exclude parts; the original history stays |
 | How the session is put together | `/pipeline` | The stages in execution order with live readings. Pick a built-in option or an extension part at each stage |
 | What the session changed | `/diff` | Each file that `write` and `edit` changed, as a diff from before the session to now. Tab shows the working tree from git in a trusted project, each file marked as changed by this session or outside it. `/files` restores a file |
 | Where tokens and money go | `/inspect usage`, status bar | Tokens per part of the context and the estimated cost, plus the definitions sent with every request but never called, with the setting that removes each. `maxCost` stops the session at a ceiling |
@@ -97,17 +97,17 @@ An install from the npm registry gets pinned dependencies: the package carries a
 Each topic has its own page in [`manual/`](manual/):
 
 - [Inspect and edit context](manual/context.md): request inspector, context editing and compaction strategies.
-- [Configure your setup](manual/settings.md): `/settings`, saved defaults and presets, tool definitions and cost estimates.
+- [Configure your setup](manual/settings.md): `/settings`, saved defaults and presets, tool definitions and cost estimates, environment variables.
 - [System prompt, skills and templates](manual/prompts.md): skill discovery and loading, prompt templates, `/resources`, replacing or extending the system prompt.
-- [Work and resume](manual/sessions.md): sessions, names, resume and history tree, export, session files, attachments, your own shell commands.
-- [Tools and safety](manual/tools.md): built-in tools, `edit` and `bash` behaviour, safety and project trust, tool events and result hooks.
+- [Work and resume](manual/sessions.md): sessions, names, `--continue` and resume, history tree, export, session files, attachments, your own shell commands.
+- [Tools and safety](manual/tools.md): built-in tools, `edit` and `bash` behaviour, images read by `read`, safety and project trust, tool events and result hooks.
 - [Sub-agents](manual/subagents.md): the `task` tool, background tasks, child scopes and limits.
-- [Models and providers](manual/models.md): provider protocols, WebSocket for Responses, prompt cache keep-alive, local models through llama.cpp.
+- [Models and providers](manual/models.md): provider protocols, provider fields, local OpenAI-compatible servers, WebSocket for Responses, prompt cache keep-alive, local models through llama.cpp.
 - [MCP servers](manual/mcp.md): tool refresh, resources, exposure and search, servers registered by extensions, OAuth sign-in.
 - [Code mode](manual/codemode.md): scripts over tools, classifier and image models, script storage.
 - [Extensions](manual/extensions.md): loading and discovery, commands, providers and virtual models, UI, input and lifecycle hooks, tool renderers, session control, resource discovery.
 - [Install packages](manual/packages.md): install, update and remove packages of extensions, skills and templates.
-- [Terminal](manual/terminal.md): themes, motion, redraw, Mermaid, images, key bindings, PowerShell on Windows.
+- [Terminal](manual/terminal.md): themes, motion, redraw, Mermaid, code highlighting and links, images, key bindings, terminal setup for tmux and Windows Terminal, color depth, PowerShell on Windows.
 - [Drive Clarook over stdio](manual/rpc.md): JSONL control of one session from an IDE or another process.
 - [Embedded TypeScript SDK](manual/sdk.md): run Clarook inside an application, and the Agent API migration.
 

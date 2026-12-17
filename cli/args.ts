@@ -113,8 +113,12 @@ export type CommonArgs = {
   checkUpdates?: boolean;
   /** 恢复指定会话文件。 */
   resume?: string;
+  /** --resume 没给文件:界面启动后打开会话选择器;界面之外报错。 */
+  resumePicker?: boolean;
   /** 恢复最近一次会话。 */
   continue: boolean;
+  /** --name:启动时给会话起的显示名。 */
+  name?: string;
   systemPromptFile?: string;
   appendSystemPromptFile?: string;
   maxSteps?: number;
@@ -340,15 +344,30 @@ export function parseCommonArgs(
     if (v === undefined) throw new Error(`${name} requires a value`);
     return v;
   };
+  /** --model 名字末尾的 :强度;显式 --effort 优先,解析完再补。 */
+  let modelEffort: EffortLevel | undefined;
+  const finish = () => {
+    if (modelEffort && !out.effort) out.effort = modelEffort;
+    return out;
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i] as string;
     switch (a) {
       case "--":
         out.rest.push(...argv.slice(i + 1));
-        return out;
-      case "--model":
-        out.model = takeValue(i++, a);
+        return finish();
+      case "--model": {
+        // 末尾是登记的强度级别才拆开;别的冒号(如 qwen3:8b)仍是模型名的一部分。
+        const value = takeValue(i++, a);
+        const colon = value.lastIndexOf(":");
+        const suffix = value.slice(colon + 1);
+        const level = (EFFORT_LEVELS as readonly string[]).includes(suffix)
+          ? (suffix as EffortLevel)
+          : undefined;
+        out.model = colon > 0 && level ? value.slice(0, colon) : value;
+        modelEffort = colon > 0 ? level : undefined;
         break;
+      }
       case "--effort": {
         const v = takeValue(i++, a);
         const level = parseEffort(v);
@@ -365,10 +384,23 @@ export function parseCommonArgs(
         break;
       }
       case "--resume":
-        out.resume = takeValue(i++, a);
+      case "-r": {
+        // 文件可省:下一个参数不存在或以 - 开头时,界面里打开会话选择器。
+        const next = argv[i + 1];
+        if (next === undefined || next.startsWith("-")) out.resumePicker = true;
+        else {
+          out.resume = next;
+          i++;
+        }
         break;
+      }
       case "--continue":
+      case "-c":
         out.continue = true;
+        break;
+      case "--name":
+        out.name = takeValue(i++, a);
+        if (!out.name.trim()) throw new Error("--name requires a non-empty value");
         break;
       case "--system-prompt":
         out.systemPromptFile = resolve(takeValue(i++, a));
@@ -744,10 +776,12 @@ export function parseCommonArgs(
           if (extensionParsing.deferUnknown) break;
           throw new UnknownOptionError(a);
         }
+        // 未知短选项报错,不当成任务文字发给模型;以 - 开头的任务文字写在 -- 之后。单独的 - 照旧是文字。
+        if (a.length > 1 && a.startsWith("-")) throw new UnknownOptionError(a);
         out.rest.push(a);
     }
   }
-  return out;
+  return finish();
 }
 
 export const USAGE = `Usage
@@ -757,14 +791,15 @@ export const USAGE = `Usage
   clarook replay <session.jsonl> [--request N] [--compaction N [--json]] [--messages]
 
 Options
-  --model provider/model         default: the config's default model
+  --model provider/model[:LEVEL] default: the config's default model; a :LEVEL suffix such as :high sets --effort
   --effort off|low|medium|high|xhigh|max   default: not sent, provider default applies
   --compaction ${settingDef("compaction")
     ?.values?.map((choice) => choice.label)
     .join(
       "|",
     )}|./strategy.mjs   default ${DEFAULT_COMPACTION_SETTINGS.compaction}; summary uses separate history and active-turn checkpoints
-  --resume <file or unique filename prefix> | --continue   resume and append to the same file
+  -r, --resume [file or unique filename prefix] | -c, --continue   resume and append to the same file; --resume without a file opens the session picker in the UI
+  --name NAME                    name the session at start (shown in the header and the session picker)
   --system-prompt <file> | --append-system-prompt <file>
   --trust | --no-trust           load or skip this folder's .clarook extensions, packages, prompts, settings, themes and .mcp.json servers for this run; nothing is saved; --trust covers the starting folder only
   --project-trust ask|always|never   untrusted project resources: ask in the UI and skip without one (default), always load, never load

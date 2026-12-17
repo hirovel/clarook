@@ -109,6 +109,12 @@ it("splits input into whole sequences, pastes and timed-out escapes", () => {
   splitter.push(`x${ESC}[200~line one\n${ESC}[A`);
   splitter.push(`tail${ESC}[201~y`);
   expect(seen.splice(0)).toEqual(["x", `${ESC}[200~line one\n${ESC}[Atail${ESC}[201~`, "y"]);
+  // 结束标记被拆在几次到达之间,内容与其后的键都不丢。
+  splitter.push(`${ESC}[200~ab`);
+  splitter.push(`c${ESC}[2`);
+  splitter.push("0");
+  splitter.push(`1~z`);
+  expect(seen.splice(0)).toEqual([`${ESC}[200~abc${ESC}[201~`, "z"]);
   // 终端应答:OSC 以 BEL 或 ST 结束。
   splitter.push(`${ESC}]11;rgb:1e1e/1e1e/2e2e${ESC}\\${ESC}]11;rgb:0/0/0\x07`);
   expect(seen.splice(0)).toHaveLength(2);

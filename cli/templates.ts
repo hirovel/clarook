@@ -1,5 +1,6 @@
 // 提示词模板:一个 .md 文件就是一条斜杠命令。用户级在 ~/.clarook/prompts,项目级在 <git 根>/.clarook/prompts。
-// 正文里 $ARGUMENTS / $@ 是全部参数,$1..$9 是按空格切分的第 n 个;可选 frontmatter 只认 description。
+// 正文里 $ARGUMENTS / $@ 是全部参数,$1..$9 是按空格切分的第 n 个;照 pi 另认 ${N:-默认}、${@:-默认}、${@:N}、${@:N:L}。
+// 可选 frontmatter 认 description 与 argument-hint。
 // Claude Code 的命令文件(~/.claude/commands 与项目的 .claude/commands)按它自己的参数写法展开,
 // 子目录按 Claude Code 的规则命名为 目录:名;正文里的 !`命令` 与 @文件 不执行、不附加,原样留在正文里。
 // 展开结果作为普通用户消息进日志,与手打的一样落盘、上屏。
@@ -15,7 +16,7 @@ import type { ResourceDiagnostic, ResourceDiscovery } from "./resource-discovery
 export type { PromptTemplate } from "../src/resource-types.js";
 
 /** Claude Code 命令文件里会被读取的 frontmatter 字段;其余字段只在 /resources 里列为未支持。 */
-const CLAUDE_FIELDS = new Set(["description"]);
+const CLAUDE_FIELDS = new Set(["description", "argument-hint"]);
 
 /** Claude Code 命令目录:用户级取 clarook 用户目录的同级(测试的临时 home 不会漏到真机),项目级在 git 根。 */
 export function claudeCommandDirs(
@@ -53,8 +54,16 @@ function parseWith(
   try {
     const { metadata, body } = parseFrontmatter(raw);
     const description = typeof metadata.description === "string" ? metadata.description.trim() : "";
+    const hint =
+      typeof metadata["argument-hint"] === "string" ? metadata["argument-hint"].trim() : "";
     return {
-      template: { name, description: description || `template ${name}`, body: body.trim(), path },
+      template: {
+        name,
+        description: description || `template ${name}`,
+        body: body.trim(),
+        path,
+        ...(hint && { argumentHint: hint }),
+      },
       metadata,
     };
   } catch (error) {
@@ -217,8 +226,29 @@ export function expandTemplate(t: PromptTemplate, argText: string): string {
     );
     return !placeholder && all ? `${body}\n\nARGUMENTS: ${all}` : body;
   }
-  // 单次替换只解释模板里的占位符,不再次解释插入的用户文本。
-  return t.body.replace(/\$ARGUMENTS|\$@|\$(\d)/g, (_, n: string | undefined) =>
-    n === undefined ? all : (args[Number(n) - 1] ?? ""),
+  // 单次替换只解释模板里的占位符,不再次解释插入的用户文本与默认值。
+  // 带花括号的写法照 pi 的 substituteArgs(core/prompt-templates.ts):${N:-默认} 与 ${@:-默认} 在参数为空时取默认,
+  // ${@:N} 从第 N 个起的全部参数,${@:N:L} 从第 N 个起取 L 个(N 为 0 按 1 算)。
+  return t.body.replace(
+    /\$\{(\d+|@|ARGUMENTS):-([^}]*)\}|\$\{@:(\d+)(?::(\d+))?\}|\$ARGUMENTS|\$@|\$(\d)/g,
+    (
+      _,
+      target: string | undefined,
+      fallback: string | undefined,
+      from: string | undefined,
+      count: string | undefined,
+      n: string | undefined,
+    ) => {
+      if (target !== undefined) {
+        const value = target === "@" || target === "ARGUMENTS" ? all : args[Number(target) - 1];
+        return value || (fallback ?? "");
+      }
+      if (from !== undefined) {
+        const start = Math.max(0, Number(from) - 1);
+        const end = count === undefined ? undefined : start + Number(count);
+        return args.slice(start, end).join(" ");
+      }
+      return n === undefined ? all : (args[Number(n) - 1] ?? "");
+    },
   );
 }

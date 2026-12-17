@@ -32,6 +32,7 @@ import {
   c,
   currentTheme,
   editorTheme,
+  highlightScript,
   mix,
   type Rgb,
   resolveTheme,
@@ -275,18 +276,10 @@ export function sessionHtml(
     /^\/\/# sourceMappingURL=.*$/m,
     "",
   );
-  // 高亮库是随包携带的浏览器构建;源码运行与 dist 运行相对仓库根的层数不同。
-  const highlightScript = ["../assets/highlight.min.js", "../../assets/highlight.min.js"]
-    .map((path) => new URL(path, import.meta.url))
-    .flatMap((url) => {
-      try {
-        // 内联脚本里的 "<!--" 会改变 HTML 对脚本结束标签的判断;它只出现在正则字面量里,转义后含义不变。
-        return [readFileSync(url, "utf8").replaceAll("<!--", "<\\x21--")];
-      } catch {
-        return [];
-      }
-    })[0];
-  if (highlightScript === undefined)
+  // 高亮库是随包携带的浏览器构建,与终端着色同一份。
+  // 内联脚本里的 "<!--" 会改变 HTML 对脚本结束标签的判断;它只出现在正则字面量里,转义后含义不变。
+  const highlightSource = highlightScript()?.replaceAll("<!--", "<\\x21--");
+  if (highlightSource === undefined)
     throw new Error("highlight.min.js is missing from the installation.");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -298,7 +291,7 @@ export function sessionHtml(
 <p id="status" class="note" aria-live="polite"></p></header><div id="messages"></div>
 <details id="journal"><summary id="journal-title">All saved events</summary><div id="journal-events"></div></details>
 <footer>Browsing changes this page only. No network, tools, external attachments, or model requests.</footer></main>
-<script id="session-data" type="application/json">${data}</script><script>/*${markedLicense}*/\n${markedScript}\n${highlightScript}\n${viewerScript}</script></body></html>`;
+<script id="session-data" type="application/json">${data}</script><script>/*${markedLicense}*/\n${markedScript}\n${highlightSource}\n${viewerScript}</script></body></html>`;
 }
 
 const viewerStyle = `

@@ -23,8 +23,13 @@ export interface MarkdownTheme {
   italic: Style;
   strikethrough: Style;
   underline: Style;
-  /** 代码块的语法着色:返回与源码逐行对应的行。不给就整块用 codeBlock。 */
-  highlightCode?: (code: string, language?: string) => string[];
+  /**
+   * 链接目标换成终端能打开的地址;返回 undefined 表示点了没去处,照普通文字画并在后面写出目标。
+   * 不给时只认 http、https、mailto、file。
+   */
+  resolveLink?: (href: string) => string | undefined;
+  /** 代码块的语法着色:返回与源码逐行对应的行。不给或返回 undefined 就整块用 codeBlock。 */
+  highlightCode?: (code: string, language?: string) => string[] | undefined;
 }
 
 /**
@@ -173,8 +178,14 @@ const sum = (values: number[]): number => values.reduce((a, b) => a + b, 0);
 
 const withoutComments = (html: string) => html.replace(/<!--[\s\S]*?-->/g, "");
 
+/** 缺省只把这几种协议做成链接;相对路径之类的目标终端打不开。 */
+export const openableLink = (href: string): string | undefined =>
+  /^(https?|mailto|file):/i.test(href) ? href : undefined;
+
 export class Markdown implements Component {
   private cache: { text: string; width: number; lines: string[] } | undefined;
+  /** 上一次画出的每个逻辑行折行补齐后的结果。流式回复每帧整篇重画,没变的行(包括着色过的代码行)直接取用。 */
+  private wrapped: { width: number; lines: Map<string, string[]> } | undefined;
   private readonly base: Ink;
 
   constructor(
@@ -194,6 +205,7 @@ export class Markdown implements Component {
   }
   invalidate(): void {
     this.cache = undefined;
+    this.wrapped = undefined;
   }
 
   render(width: number): string[] {
@@ -210,18 +222,26 @@ export class Markdown implements Component {
     const margin = " ".repeat(this.paddingX);
     const blank = Array.from({ length: this.paddingY }, () => " ".repeat(width));
     const body: string[] = [];
+    const previous = this.wrapped?.width === width ? this.wrapped.lines : undefined;
+    const reused = new Map<string, string[]>();
     tokens.forEach((token, i) => {
       for (const line of this.block(token, inner, tokens[i + 1]?.type, undefined)) {
         if (isImageLine(line)) {
           body.push(line);
           continue;
         }
-        for (const wrapped of wrapTextWithAnsi(line, inner)) {
-          const padded = margin + wrapped + margin;
-          body.push(padded + " ".repeat(Math.max(0, width - visibleWidth(padded))));
+        let out = reused.get(line) ?? previous?.get(line);
+        if (!out) {
+          out = wrapTextWithAnsi(line, inner).map((wrapped) => {
+            const padded = margin + wrapped + margin;
+            return padded + " ".repeat(Math.max(0, width - visibleWidth(padded)));
+          });
         }
+        reused.set(line, out);
+        body.push(...out);
       }
     });
+    this.wrapped = { width, lines: reused };
     const lines = [...blank, ...body, ...blank];
     return lines.length ? lines : [""];
   }
@@ -340,12 +360,21 @@ export class Markdown implements Component {
           break;
         case "link": {
           const link = token as Tokens.Link;
-          const styled = theme.link(theme.underline(this.inline(link.tokens, ink)));
+          const text = this.inline(link.tokens, ink);
+          const url = theme.resolveLink ? theme.resolveLink(link.href) : openableLink(link.href);
+          const clickable = url !== undefined && getCapabilities().hyperlinks;
           const address = link.href.startsWith("mailto:") ? link.href.slice(7) : link.href;
-          // 终端认超链接就做成可点的;不认时把地址写在后面,除非链接文字本身就是地址。
-          if (getCapabilities().hyperlinks) out += hyperlink(styled, link.href);
-          else if (link.text === link.href || link.text === address) out += styled;
-          else out += styled + theme.linkUrl(` (${link.href})`);
+          // 可点时不写地址;否则把地址写在后面,除非链接文字本身就是地址。
+          const target =
+            clickable || link.text === link.href || link.text === address
+              ? ""
+              : theme.linkUrl(` (${link.href})`);
+          // 没有去处的链接不画成链接样式,免得看起来能点。
+          if (url === undefined) out += text + target;
+          else {
+            const styled = theme.link(theme.underline(text));
+            out += (clickable ? hyperlink(styled, url) : styled) + target;
+          }
           out += ink.prefix;
           break;
         }

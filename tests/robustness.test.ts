@@ -4,6 +4,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -12,8 +13,20 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { createBashTool, createPowerShellTool, findPowerShell } from "../cli/tools/bash.js";
-import { editTool, readTool } from "../cli/tools/fs.js";
+import {
+  bashLookup,
+  createBashTool,
+  createPowerShellTool,
+  findBash,
+  findPowerShell,
+} from "../cli/tools/bash.js";
+import {
+  createEditTool,
+  createReadTool,
+  createWriteTool,
+  editTool,
+  readTool,
+} from "../cli/tools/fs.js";
 import { costOf, fmtCost, UsageAccumulator, usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { toolOutput } from "../src/exchange.js";
@@ -319,16 +332,52 @@ describe("bash 工具的边界", () => {
     expect(failure?.message).toContain("larger timeout parameter");
     const eof = await tool.execute({ command: "cat; echo eof-seen" }, ctx);
     expect(contentText(eof.content)).toContain("eof-seen");
-    // shell 已经退出、是它启动的后台进程占着输出到超时:报告要给出 shell 的退出码,不能只说没跑完。
-    const background = await tool
-      .execute({ command: "(sleep 3; echo late) & echo started" }, ctx)
-      .then(
-        () => undefined,
-        (error: Error) => error,
+    // 工作目录被删:说目录不在,不是 spawn bash ENOENT(那像是没装 bash)。
+    const gone = join(tmpdir(), "kernel-bash-gone-dir");
+    await expect(
+      createBashTool({ cwd: gone }).execute({ command: "echo hi" }, ctx),
+    ).rejects.toThrow(`Working directory does not exist: ${gone}. The command did not run.`);
+    // 后台进程:shell 退出后输出静默 100 ms 就返回,后台进程继续跑。用到 POSIX 的 & 与 kill,Windows 的 Git Bash
+    // 下后台进程不在进程组里、kill -0 的语义也不同,只在 POSIX 上验。
+    if (process.platform !== "win32") {
+      const quietStart = Date.now();
+      const quiet = await tool.execute({ command: "sleep 4 & echo started" }, ctx);
+      expect(Date.now() - quietStart).toBeLessThan(800);
+      expect(contentText(quiet.content)).toBe("started");
+      expect(quiet.structuredContent).toMatchObject({ exit_code: 0 });
+      // 先连着输出三行再安静:读到安静为止,已有输出都在结果里,后台进程仍活着。
+      const pidFile = join(tmpdir(), `kernel-bash-bg-${process.pid}.pid`);
+      try {
+        const served = await tool.execute(
+          {
+            command: `(for i in 1 2 3; do echo tick$i; sleep 0.06; done; exec sleep 30) & echo $! > "${pidFile}"; echo started`,
+          },
+          ctx,
+        );
+        expect(contentText(served.content).split("\n").sort()).toEqual([
+          "started",
+          "tick1",
+          "tick2",
+          "tick3",
+        ]);
+        expect(() => process.kill(Number(readFileSync(pidFile, "utf8")), 0)).not.toThrow();
+      } finally {
+        try {
+          process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
+        } catch {}
+        rmSync(pidFile, { force: true });
+      }
+      // 后台进程一直在写:一直读到超时,杀整组;报告给出 shell 的退出码,不能只说没跑完。
+      const chatty = await tool
+        .execute({ command: "(while :; do echo tick; sleep 0.05; done) & echo started" }, ctx)
+        .then(
+          () => undefined,
+          (error: Error) => error,
+        );
+      expect(chatty?.message).toMatch(
+        /shell exited with code 0 after [\d.]+ s, but background processes it started kept the output open until the 1 s timeout[\s\S]*started\ntick/,
       );
-    expect(background?.message).toMatch(
-      /shell exited with code 0 after [\d.]+ s, but background processes/,
-    );
+    }
     // 被信号终止没有退出码:按 shell 惯例报 128 + 信号号。
     const killed = await tool.execute({ command: "kill -TERM $$" }, ctx);
     // Windows 没有 POSIX 信号:Git Bash 被 kill 后只留退出码(实测 3840,即 15<<8),Node 拿不到信号名。
@@ -354,6 +403,26 @@ describe("bash 工具的边界", () => {
       expect(Buffer.byteLength(contentText(shown.content))).toBeLessThan(60 * 1024);
       expect(statSync(output.path).size).toBeGreaterThan(10 * 1024 * 1024);
       expect(readFileSync(output.path, "utf8")).toContain("END_SENTINEL");
+      // 没有 Recording、临时目录又写不了:照收尾部并说明全文为何没有,命令不被中途停下。
+      // chmod 拿掉写权限只在 POSIX 上有效,root 不受它限制。
+      if (process.platform !== "win32" && process.getuid?.() !== 0) {
+        const locked = join(dir, "locked");
+        mkdirSync(locked, { mode: 0o500 });
+        vi.stubEnv("TMPDIR", locked);
+        try {
+          const tail = await createBashTool().execute({ command: "seq 1 200000; echo done" }, ctx);
+          const text = contentText(tail.content);
+          expect(text).toMatch(
+            /\ndone\n\[showing last \d+ of \d+ captured bytes\. Exit code: 0\. /,
+          );
+          expect(text).toContain("The full output could not be saved: EACCES");
+          expect(text).not.toContain("Full output:");
+          expect(tail.structuredContent).toMatchObject({ truncated: true, exit_code: 0 });
+          expect(readdirSync(locked)).toEqual([]);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      }
     } finally {
       log.recording?.dispose();
       rmSync(dir, { recursive: true, force: true });
@@ -388,7 +457,8 @@ describe("bash 工具的边界", () => {
       platform: "win32" as const,
       env: { ProgramFiles: "C:\\Program Files", SystemRoot: "C:\\Windows" },
       exists: (path: string) => files.includes(path),
-      onPath: (name: string) => onPath[name],
+      onPath: (name: string) => (onPath[name] ? [onPath[name]] : []),
+      gitShell: () => undefined,
     });
     const seven = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
     const legacy = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
@@ -404,6 +474,45 @@ describe("bash 工具的边界", () => {
     expect(() => findPowerShell({ ...probe({}, [legacy]), platform: "linux" })).toThrow(
       /only available on Windows/,
     );
+    // Git Bash:Program Files 优先;Git 装在别处时问 PATH 上的 git 自己的位置;
+    // PATH 上排在前面的 WSL 启动器(System32、WindowsApps)不选。
+    const wsl = "C:\\Windows\\System32\\bash.exe";
+    const store = "C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe";
+    const scoop = "D:\\scoop\\apps\\git\\current";
+    const bashProbe = (onPath: Record<string, string[]>, files: string[], gitShell?: string) => ({
+      ...probe({}, files),
+      onPath: (name: string) => onPath[name] ?? [],
+      gitShell: () => gitShell,
+    });
+    const programFiles = "C:\\Program Files\\Git\\bin\\bash.exe";
+    expect(findBash(bashProbe({ "bash.exe": [wsl] }, [programFiles]))).toBe(programFiles);
+    expect(
+      findBash(
+        bashProbe(
+          { "git.exe": [`${scoop}\\cmd\\git.exe`], "bash.exe": [wsl] },
+          [`${scoop}\\bin\\bash.exe`],
+          `${scoop}/usr/bin/sh.exe`,
+        ),
+      ),
+    ).toBe(`${scoop}\\bin\\bash.exe`);
+    const msys = "C:\\msys64\\usr\\bin\\bash.exe";
+    expect(findBash(bashProbe({ "bash.exe": [wsl, store, msys] }, []))).toBe(msys);
+    expect(findBash(bashProbe({ "bash.exe": [wsl, store] }, []))).toBeNull();
+    // 找到的结果记住,文件还在就不再起 where.exe;文件没了才重新找。
+    let lookups = 0;
+    const files = [programFiles];
+    const lookup = bashLookup(() => ({
+      ...bashProbe({}, files),
+      onPath: (name: string) => {
+        lookups++;
+        return name === "bash.exe" ? [msys] : [];
+      },
+    }));
+    expect([lookup(), lookup()]).toEqual([programFiles, programFiles]);
+    files.length = 0;
+    files.push(msys);
+    expect([lookup(), lookup()]).toEqual([msys, msys]);
+    expect(lookups).toBe(2);
     if (process.platform === "win32") return;
     // 替身核对启动参数与前缀,再把余下的命令交给 sh 执行。
     const dir = mkdtempSync(join(tmpdir(), "kernel-powershell-"));
@@ -450,11 +559,24 @@ describe("文件工具的边界", () => {
     expect(readFileSync(file, "utf8")).toBe("\uFEFFx\r\ny\r\nz\r\nC\r\n");
   });
 
-  it("edit:混合换行时未修改的行保持原样", async () => {
+  it("edit:混合换行时按 LF 匹配跨行原文,未修改的行保持原样,BOM 保留", async () => {
     const file = join(dir, "mixed-eol.txt");
     writeFileSync(file, "first\r\nsecond\nthird\r\n");
     await editTool.execute({ path: file, edits: [{ oldText: "second", newText: "changed" }] }, ctx);
     expect(readFileSync(file, "utf8")).toBe("first\r\nchanged\nthird\r\n");
+    // 模型从 read 看不到 \r,发来的跨行 oldText 只有 \n;新文字的换行取替换起点所在行的换行。
+    writeFileSync(file, "\uFEFFalpha\r\nbeta\r\ngamma\ndelta\r\n");
+    await editTool.execute(
+      {
+        path: file,
+        edits: [
+          { oldText: "alpha\nbeta", newText: "A\nB\nC" },
+          { oldText: "gamma\ndelta", newText: "G\nD" },
+        ],
+      },
+      ctx,
+    );
+    expect(readFileSync(file, "utf8")).toBe("\uFEFFA\r\nB\r\nC\r\nG\nD\r\n");
   });
 
   it("edit:非法 UTF-8 拒绝修改,原始字节不变", async () => {
@@ -521,6 +643,45 @@ describe("文件工具的边界", () => {
     expect(contentText((await readTool.execute({ path: join(sub, "deep") }, ctx)).content)).toBe(
       "(empty directory)",
     );
+  });
+
+  it("read、edit、write:按写法找不到时试 macOS 文件名的写法,并写出磁盘上的实际名字", async () => {
+    const names = join(dir, "names");
+    mkdirSync(names);
+    // 文件系统可能改写名字(macOS 把 NFD 与 NFC 当成同一个名字):按目录列出的实际名字断言,不按写入的字节。
+    writeFileSync(join(names, "Shot at 10.00.00\u202FAM.txt"), "shot\n");
+    writeFileSync(join(names, "Capture d\u2019\u00e9cran.txt"), "curly\n");
+    writeFileSync(join(names, "cafe\u0301.txt"), "nfd\n");
+    const onDisk = (start: string) =>
+      readdirSync(names).find((name) => name.startsWith(start)) as string;
+    const read = createReadTool({ cwd: names });
+    const shot = contentText(
+      (await read.execute({ path: "Shot at 10.00.00 AM.txt" }, ctx)).content,
+    );
+    expect(shot).toBe(
+      `[Shot at 10.00.00 AM.txt does not exist; using ${onDisk("Shot")}, the name on disk.]\n1\tshot\n2\t`,
+    );
+    const edited = await createEditTool(names).execute(
+      { path: "Capture d'écran.txt", edits: [{ oldText: "curly", newText: "CURLY" }] },
+      ctx,
+    );
+    expect(contentText(edited.content)).toContain(`using ${onDisk("Capture")}, the name on disk.`);
+    expect(readFileSync(join(names, onDisk("Capture")), "utf8")).toBe("CURLY\n");
+    // 写进已有的那个文件,不在旁边再建一个看起来同名的。
+    const before = readdirSync(names).length;
+    await createWriteTool(names).execute(
+      { path: "Shot at 10.00.00 AM.txt", content: "new\n" },
+      ctx,
+    );
+    expect(readdirSync(names)).toHaveLength(before);
+    expect(readFileSync(join(names, onDisk("Shot")), "utf8")).toBe("new\n");
+    // NFC 写的名字找得到 NFD 存的文件(macOS 上按原写法就找得到,不出说明)。
+    const cafe = contentText((await read.execute({ path: "caf\u00e9.txt" }, ctx)).content);
+    expect(cafe).toMatch(/(^|\]\n)1\tnfd\n2\t$/);
+    // 原写法存在时结果与原来一样,不带说明。
+    expect(
+      contentText((await read.execute({ path: "Capture d\u2019\u00e9cran.txt" }, ctx)).content),
+    ).toBe("1\tCURLY\n2\t");
   });
 
   it("read:空文件正常返回", async () => {

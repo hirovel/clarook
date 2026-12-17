@@ -252,7 +252,7 @@ function evaluate(
     access.readOnlyReason || (access.running && "cannot edit while running; press Esc first");
   const missing =
     target === undefined || !Number.isInteger(target) || !event
-      ? `no event #${target ?? "?"} (${events.length} events; Ctrl+E shows event numbers)`
+      ? `no event #${target ?? "?"} (${events.length} events; Alt+E shows event numbers)`
       : undefined;
   const omitted = composition.omitted.find((item) => item.event === target);
   const projected = composition.provenance.some((item) => item.event === target);

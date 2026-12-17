@@ -177,6 +177,8 @@ it("renders Markdown like the reference library, and draws formulas", async () =
     "Pending math $x^2 + \\frac{a}{b and unclosed \\( y",
   ];
   let compared = 0;
+  // 同一个实例反复换文、换宽(流式回复的用法)与每次新建画出的结果相同:逐行复用不能留下旧行。
+  const reused = new Markdown("", 2, 1, theme, { color });
   for (const hyperlinks of [false, true]) {
     setCapabilityOverrides({ hyperlinks });
     reference.setCapabilityOverrides({ hyperlinks });
@@ -197,6 +199,10 @@ it("renders Markdown like the reference library, and draws formulas", async () =
               renderLatex: false,
             },
           ).render(width);
+          if (x === 2) {
+            reused.setText(document);
+            expect(reused.render(width)).toEqual(own);
+          }
           if (own.join("\n") !== theirs.join("\n"))
             throw new Error(
               `differs at width ${width} padding ${x},${y}: ${JSON.stringify(document)}\n${JSON.stringify(own)}\n${JSON.stringify(theirs)}`,

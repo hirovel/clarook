@@ -26,13 +26,21 @@ Clarook writes only the character cells that changed between two frames. A line 
 
 A Mermaid code block in a reply is drawn as a diagram made of box-drawing characters. The `mermaid` setting chooses when: `streaming` (default) draws while the reply arrives, `final` draws once it is complete, `off` leaves the code block as written. A diagram wider than the text column, or one the renderer cannot lay out, stays a code block. The setting applies from the next start.
 
+## Code blocks and links in replies
+
+A code block whose fence names a language Clarook knows is colored with the theme's roles: keywords in `accent`, strings in `success`, numbers in `notice`, comments in `subtle`. A block without a language, or in a language Clarook does not know, keeps one color. With `NO_COLOR` nothing is colored.
+
+In a terminal that supports hyperlinks, a link in a reply can be clicked when its target is a web address, a mail address, a `file:` URL or a file that exists under the session directory. A `:12` or `#L12` line suffix is ignored when looking for the file. Other targets are printed after the link text.
+
 ## Show images in the terminal
 
 In terminals with the Kitty graphics protocol or the iTerm2 inline image protocol, images from tool results and from your own messages are drawn in the transcript below their text summary. `inlineImages` chooses the protocol: `auto` (the default) follows what the terminal reports, `kitty` or `iterm2` forces one when a multiplexer hides it, and `off` keeps the text summary only. `imageWidthCells` (default 60) limits the width in terminal columns. Both apply at the next start. Terminals without either protocol show the same text as before. Sub-session views and the inspector show images as text. In terminals with the Kitty graphics protocol, images also appear in the request inspector (event, message and result views) and in the `/tasks` log view, under their text description. They are cropped while scrolling and removed when the viewer closes. iTerm2 keeps the text description in these two viewers. Images produced inside a sub-agent are drawn in the expanded sub-agent block; folded and tail views keep the one-line description.
 
 ## Suspend to the shell
 
-Press Ctrl+Z to return to the shell with Clarook stopped in the background; run `fg` to bring it back. Clarook restores the terminal before it stops and redraws the screen when it resumes. A `SIGTSTP` sent from outside, such as `kill -TSTP`, does the same. Not available on Windows. The key is `app.suspend`.
+Press Ctrl+Z to return to the shell with Clarook stopped in the background; run `fg` to bring it back. Clarook restores the terminal before it stops and redraws the screen when it resumes. A `SIGTSTP` sent from outside, such as `kill -TSTP`, does the same. Not available on Windows, where the action has no key. The key is `app.suspend`.
+
+Closing the terminal window sends `SIGHUP`. Clarook then shuts down as it does on `SIGTERM`: the session is saved, extensions get `session_shutdown`, and the exit code is 129. When the terminal goes away without a signal and reading or writing it fails, Clarook does the same.
 
 ## Rebind keys
 
@@ -46,10 +54,37 @@ A value replaces the default for that action. A list binds several keys and an e
 
 Clarook checks the map at startup and exits with a message when an action id is unknown, a key is malformed, two application actions share a key, or `app.quit` or `app.interrupt` has no key. Changes apply at the next start, or right away with `/reload`; if the map is invalid on reload, the current keys stay and a note says why. Keys inside menus, the inspector and the context workbench that have no `app.*` or `tui.*` action are fixed.
 
-The command palette `app.palette` opens with Ctrl+P, and Ctrl+K deletes to the end of the line (`tui.editor.deleteToLineEnd`). In the main input, the application key `app.context` (Ctrl+E) is checked before the editor, so the editor's `tui.editor.cursorLineEnd` (Ctrl+E) only works in text dialogs such as message editing. In the main input, use End for line end, or rebind one side.
+The command palette `app.palette` opens with Ctrl+P. In the main input, Ctrl+K deletes to the end of the line and Ctrl+E moves to the end of the line, as in other editors; the context workbench `app.context` opens with Alt+E. Ctrl+L opens the model picker (`app.model.select`). Alt+T cycles the effort level: auto, then each level the model declares, then auto again (`app.thinking.cycle`). Ctrl+X copies the last reply to the clipboard (`app.message.copy`). Alt+Up brings queued and paused messages back into the input, ahead of your draft (`app.message.dequeue`).
+
+On Windows and in WSL some defaults differ, because Windows Terminal keeps Alt+Enter for full screen: a follow-up is queued with Ctrl+Q, Alt+Q brings queued messages back, and undo is Ctrl+Z on Windows and Alt+Z in WSL. Elsewhere undo is Ctrl+-. Clarook takes WSL from `WSL_DISTRO_NAME`, `WSL_INTEROP` or `WSLENV`, or from a kernel version that names Microsoft or WSL. `/help keys` shows the keys in effect.
+
+Built-in commands complete their arguments as you type: `/model`, `/login`, `/session`, `/inspect`, and `/set` with the setting name and then its value.
+
+## Set up the terminal
+
+Some keys reach Clarook only when the terminal reports modified keys. At startup Clarook asks for the Kitty keyboard protocol; when the terminal does not offer it, Clarook turns on xterm's `modifyOtherKeys` instead. Without either, Shift+Enter arrives as Enter and Ctrl+Shift combinations such as Ctrl+Shift+F (transcript search in fullscreen mode) arrive as plain Ctrl keys or not at all.
+
+These keys work in any terminal: Ctrl+J inserts a new line, End or Ctrl+E moves to the end of the line, and Alt combinations arrive as Escape followed by the key. On macOS, set the terminal's Option key to act as Meta (Terminal) or Esc+ (iTerm2), otherwise Alt+E, Alt+T, Alt+R and Alt+Enter do not reach Clarook.
+
+Inside tmux, Clarook gets modified keys only when tmux forwards them. tmux 3.2 or newer does so with these lines in `~/.tmux.conf`:
+
+```tmux
+set -s extended-keys on
+set -as terminal-features 'xterm*:extkeys'
+```
+
+Restart the tmux server after adding them. Clarook reads both the `modifyOtherKeys` form and the CSI u form, so `extended-keys-format csi-u` in tmux 3.5 works as well.
+
+In Windows Terminal, if Shift+Enter still sends the message, add this action to the `actions` list in its `settings.json`; Clarook reads `ESC [13;2u` as Shift+Enter:
+
+```json
+{ "command": { "action": "sendInput", "input": "\u001b[13;2u" }, "keys": "shift+enter" }
+```
+
+Clarook draws 24-bit color when the terminal says it supports it: `COLORTERM` is `truecolor` or `24bit`, `TERM` ends in `-direct`, or the terminal is one Clarook recognizes (kitty, Ghostty, WezTerm, Warp, iTerm2, Windows Terminal, VS Code, Alacritty, JetBrains terminals, and every terminal on Windows). Otherwise each color is drawn as the nearest of the 256 standard terminal colors, so a theme looks slightly coarser. Inside tmux only `COLORTERM` and a `-direct` `TERM` count. Inside GNU screen only a `TERM` ending in `-direct` counts, because screen drops 24-bit color unless its truecolor option is on. To get 24-bit color in a terminal that supports it but does not say so, set `COLORTERM=truecolor` before starting Clarook. The `system` theme uses the terminal's own 16 colors and is not affected. `clarook themes show` draws with the same color depth as the interface.
 
 ## Use PowerShell on Windows
 
-On native Windows the built-in `bash` tool runs Git Bash. Set `"powershell": true` under `defaults` to also offer a `powershell` tool, for tasks that depend on PowerShell modules or Windows-native commands. Add `"tools": { "disable": ["bash"] }` to leave the model only PowerShell. Your own `!command` lines keep using Bash.
+On native Windows the built-in `bash` tool runs Git Bash. Clarook looks for it in `%ProgramFiles%` and `%ProgramFiles(x86)%`, then asks the `git` on `PATH` where Git for Windows is installed, then takes the first `bash.exe` on `PATH` that is not the WSL launcher under `System32` or `WindowsApps`. Set `CLAROOK_SHELL` to a bash executable to choose one yourself. The result is kept until that file disappears. Set `"powershell": true` under `defaults` to also offer a `powershell` tool, for tasks that depend on PowerShell modules or Windows-native commands. Add `"tools": { "disable": ["bash"] }` to leave the model only PowerShell. Your own `!command` lines keep using Bash.
 
-Clarook looks for `pwsh.exe` on `PATH`, then `%ProgramFiles%\PowerShell\7\pwsh.exe`, then `powershell.exe` on `PATH`, then Windows PowerShell under `%SystemRoot%`. Set `CLAROOK_POWERSHELL` to use another executable. Each call starts a new process with `-NoProfile -NonInteractive -ExecutionPolicy Bypass` and UTF-8 output; an execution policy enforced by an administrator still applies. The setting is ignored on other systems and takes effect at the next start.
+Clarook looks for `pwsh.exe` on `PATH`, then `%ProgramFiles%\PowerShell\7\pwsh.exe`, then `powershell.exe` on `PATH`, then Windows PowerShell under `%SystemRoot%`. Set `CLAROOK_POWERSHELL` to use another executable. Each call starts a new process with `-NoProfile -NonInteractive -ExecutionPolicy Bypass` and UTF-8 output; an execution policy enforced by an administrator still applies. On other systems the setting offers the tool only when `CLAROOK_POWERSHELL` names an executable, such as a `pwsh` installed there; without it the setting has no effect. A change takes effect at the next start.

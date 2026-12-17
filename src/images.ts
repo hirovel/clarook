@@ -42,6 +42,28 @@ export function imageMimeType(bytes: Uint8Array): ImageInput["mimeType"] | undef
   return undefined;
 }
 
+/**
+ * 认 BMP 文件头:只靠 "BM" 两字节会把普通文本当成图片,再核对头部字段。照 pi utils/mime.ts 的 isBmp。
+ * 模型不收 BMP;读到时转成 PNG(cli/image-process.ts)。
+ */
+export function isBmp(bytes: Uint8Array): boolean {
+  const head = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (head.length < 26 || head.toString("ascii", 0, 2) !== "BM") return false;
+  const fileSize = head.readUInt32LE(2);
+  const pixelOffset = head.readUInt32LE(10);
+  const dibSize = head.readUInt32LE(14);
+  if (fileSize !== 0 && fileSize < 26) return false;
+  if (pixelOffset < 14 + dibSize) return false;
+  if (fileSize !== 0 && pixelOffset >= fileSize) return false;
+  const [planes, bits] =
+    dibSize === 12
+      ? [head.readUInt16LE(22), head.readUInt16LE(24)]
+      : dibSize >= 40 && dibSize <= 124 && head.length >= 30
+        ? [head.readUInt16LE(26), head.readUInt16LE(28)]
+        : [0, 0];
+  return planes === 1 && [1, 4, 8, 16, 24, 32].includes(bits);
+}
+
 /** 外部给出的图片:MIME 必须与文件头一致,不信任声明值。 */
 export function checkedImages(value: unknown): ImageInput[] {
   if (!Array.isArray(value)) throw new Error("images must be an array.");
@@ -63,8 +85,12 @@ export type ImageSize = { widthPx: number; heightPx: number };
 
 /** 读图片头得到像素尺寸;认不出返回 undefined。 */
 export function imageDimensions(base64: string, mimeType: string): ImageSize | undefined {
+  return imageSize(Buffer.from(base64, "base64"), mimeType);
+}
+
+/** 同 imageDimensions,直接读字节。 */
+export function imageSize(data: Buffer, mimeType: string): ImageSize | undefined {
   try {
-    const data = Buffer.from(base64, "base64");
     if (mimeType === "image/png") {
       // 签名 8 字节,随后是 IHDR 块:宽高各 4 字节大端。
       if (data.length < 24 || data.readUInt32BE(0) !== 0x89504e47) return undefined;

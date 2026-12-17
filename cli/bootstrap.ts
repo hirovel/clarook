@@ -16,6 +16,7 @@ import {
   modelNames,
   type ProviderConfig,
   type Resolved,
+  removeCredential,
   resolveApiKey,
   resolveModel,
   setApiKey,
@@ -222,6 +223,10 @@ export function bootstrap(): Bootstrap {
     switchModel: (name) => choose(name),
     setKey: (providerName, key) => {
       setApiKey(config, providerName, key);
+    },
+    removeKey: (providerName) => {
+      if (!config.providers[providerName]) throw new Error(`unknown provider "${providerName}"`);
+      removeCredential(providerName);
     },
     providers: () =>
       Object.entries(config.providers).map(([name, p]) => ({

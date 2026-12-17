@@ -8,6 +8,7 @@ import { type AgentEvent, now } from "../../src/events.js";
 import type { ImageInput } from "../../src/images.js";
 import type { EventLog } from "../../src/log.js";
 import type { ContentRef } from "../../src/recording.js";
+import { declarableSchema } from "../../src/tool-discovery.js";
 import {
   contentText,
   type JsonValue,
@@ -43,6 +44,8 @@ export type McpServerStatus = {
   instructions?: string;
   toolCount: number;
   exposure?: McpExposure;
+  /** 配置要直接声明、但参数名有供应商不接受的工具(原名);它们只经脚本调用。 */
+  undeclarable?: string[];
   error?: string;
   ms: number;
   missingVars: string[];
@@ -599,14 +602,21 @@ export function createMcpBridge(
           ...(status.serverInfo?.name && { description: status.serverInfo.name }),
           ...(status.instructions && { instructions: status.instructions }),
         };
+        const undeclarable: string[] = [];
         const fresh: Tool[] = definitions.map((definition) => {
           const name = bridgedName(server.name, definition.name);
           if (occupied.has(name))
             throw new Error(`mcp ${server.name}: duplicate tool name ${name} (${definition.name})`);
           occupied.add(name);
+          // 照 pi 的 isDemoted(extensions/mcp/index.ts):声明出去会让每个请求整体被拒,改走脚本。
+          let exposure = resolveToolExposure(server.config, definition.name);
+          if (exposure === "direct" && !declarableSchema(definition.inputSchema)) {
+            exposure = "codemode";
+            undeclarable.push(definition.name);
+          }
           return {
             name,
-            exposure: resolveToolExposure(server.config, definition.name),
+            exposure,
             namespace,
             description: definition.description ?? definition.title ?? "",
             parameters: (definition.inputSchema ?? { type: "object" }) as unknown as TSchema,
@@ -730,6 +740,8 @@ export function createMcpBridge(
         binding.installed = installed;
         status.phase = connection.status.phase;
         status.toolCount = fresh.length;
+        if (undeclarable.length) status.undeclarable = undeclarable;
+        else delete status.undeclarable;
         const added = installed.filter((name) => !before.has(name));
         const current = new Set(installed);
         const removed = [...before].filter((name) => !current.has(name));
@@ -1012,5 +1024,8 @@ export function describeStatus(s: McpServerStatus): string {
   ]
     .filter(Boolean)
     .join(" · ");
-  return `${head} ${info}${s.error ? ` · ${s.error}` : ""}${s.missingVars.length > 0 ? ` · unset: ${s.missingVars.join(", ")}` : ""}`;
+  const undeclarable = s.undeclarable?.length
+    ? ` · not declared, parameter names a provider rejects; call from codemode scripts: ${s.undeclarable.join(", ")}`
+    : "";
+  return `${head} ${info}${s.error ? ` · ${s.error}` : ""}${s.missingVars.length > 0 ? ` · unset: ${s.missingVars.join(", ")}` : ""}${undeclarable}`;
 }

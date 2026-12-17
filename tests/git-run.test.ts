@@ -256,7 +256,7 @@ describe("/diff 工作树页", () => {
       writeFileSync(join(root, ":/x", "n.txt"), "n\n");
     }
     writeFileSync(join(root, "big.txt"), "x".repeat(60 * 1024));
-    const review = await reviewChanges(mainCheckout(root), undefined, { env });
+    const review = await reviewChanges(mainCheckout(root), {}, { env });
     if (!review.ok) throw new Error(review.message);
     // 那次提交带走了暂存的 a.txt:对 HEAD 只剩未暂存的 b.txt。
     expect(review.changes.tracked.map((f) => [f.status, f.path])).toEqual([["M", "b.txt"]]);
@@ -272,12 +272,21 @@ describe("/diff 工作树页", () => {
       { path: "REVIEW.md", text: "rules\n", bytes: 6 },
     ]);
     expect(existsSync(marker)).toBe(false);
+    // /review -- PATH:路径在 -- 之后按字面传,--output=… 不是选项,带 * 的名字不是通配(Windows 的文件名不能带 *)。
+    writeFileSync(join(root, "--output=out.txt"), "o\n");
+    if (magic) for (const name of ["s*.txt", "sa.txt"]) writeFileSync(join(root, name), "s\n");
+    const literal = ["--output=out.txt", ...(magic ? ["s*.txt"] : [])];
+    const scoped = await reviewChanges(mainCheckout(root), { paths: literal }, { env });
+    if (!scoped.ok) throw new Error(scoped.message);
+    expect(scoped.changes.tracked).toEqual([]);
+    expect(scoped.changes.untracked.map((f) => f.path).sort()).toEqual(literal.sort());
+    expect(existsSync(join(root, "out.txt"))).toBe(false);
     // 还没有提交的仓库:对空树比较,暂存的文件算新增,没有规则可读。
     const fresh = testDirectory("git-fresh-");
     execFileSync("git", ["init", "-q"], { cwd: fresh, env });
     writeFileSync(join(fresh, "n.txt"), "n\n");
     execFileSync("git", ["add", "n.txt"], { cwd: fresh, env });
-    const first = await reviewChanges(mainCheckout(fresh), undefined, { env });
+    const first = await reviewChanges(mainCheckout(fresh), {}, { env });
     expect(
       first.ok && [first.changes.commit, first.changes.tracked.map((f) => f.status + f.path)],
     ).toEqual([undefined, ["An.txt"]]);
@@ -323,7 +332,7 @@ describe("/diff 工作树页", () => {
       expect(tree.tree.staged.map((file) => [file.path, file.note])).toEqual([
         ["a.txt", "Content not shown: the patch could not be matched to this file."],
       ]);
-      const review = await reviewChanges(mainCheckout(root), undefined, { env });
+      const review = await reviewChanges(mainCheckout(root), {}, { env });
       if (!review.ok) throw new Error(review.message);
       expect(
         review.changes.tracked.map((file) => [

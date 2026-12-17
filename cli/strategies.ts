@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import {
   type CompactionStrategy,
   checkpointSummary,
@@ -13,6 +12,7 @@ import { DEFAULT_COMPACTION_SETTINGS, summaryPrompt } from "../src/compaction-pr
 import type { Preset } from "../src/config.js";
 import type { CompactionConfig } from "../src/loop.js";
 import { isCompactionModulePath, parsePreservation } from "./args.js";
+import { acquireExtensionCode } from "./extension-code.js";
 
 /** 自动压缩阈值之下预留给回复与工具结果的 token 数。 */
 export const RESERVE = DEFAULT_COMPACTION_SETTINGS.compactionReserve;
@@ -76,10 +76,14 @@ export async function loadCompactionStrategy(
   validateCompactionName(name);
   const builtin = Object.hasOwn(BUILTIN_STRATEGIES, name) && BUILTIN_STRATEGIES[name];
   if (builtin) return builtin(options);
-  const mod = (await import(pathToFileURL(resolve(cwd, name)).href)) as {
-    default?: unknown;
-    strategy?: unknown;
-  };
+  // 与扩展同一个入口:TypeScript 策略文件也能用 enum 与不带扩展名的相对导入。
+  const code = acquireExtensionCode();
+  let mod: { default?: unknown; strategy?: unknown };
+  try {
+    mod = (await code.import(resolve(cwd, name))) as typeof mod;
+  } finally {
+    code.dispose();
+  }
   const fn = mod.default ?? mod.strategy;
   if (typeof fn !== "function") {
     throw new Error(`compaction strategy module ${name} must default-export a function`);

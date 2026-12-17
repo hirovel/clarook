@@ -2,6 +2,9 @@
 // 对话流直印:用户、回复、调用、结果;记账不进正文,只在上下文发生了别的工具看不见的事时多一行说明。
 // 这里还有子 agent 视图、流式回复与思考的增量绘制、折叠/展开两个显示开关。
 
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { costOf, fmtCost, type Price } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest, isSideRequest } from "../src/events.js";
 import { history } from "../src/history.js";
@@ -121,6 +124,19 @@ function resultText(ctx: TuiContext, r: ResultRecord, customBody?: readonly stri
   ).join("\n");
 }
 
+/**
+ * 回复里链接的去处:http、https、mailto、file 原样;其余当作文件路径,按会话目录解析,文件在才做成 file:// 链接。
+ * 模型常写的行号后缀(a.ts:12、a.ts#L12)终端打不开,去掉后再找。不知道会话目录时不猜。
+ */
+export function replyLink(href: string, base: string | undefined): string | undefined {
+  if (/^(https?|mailto|file):/i.test(href)) return href;
+  if (!base) return undefined;
+  const path = href.replace(/(:\d+(:\d+)?|#L\d+(-L?\d+)?)$/, "");
+  if (!path) return undefined;
+  const absolute = resolve(base, path);
+  return existsSync(absolute) ? pathToFileURL(absolute).href : undefined;
+}
+
 /** 回复的 Markdown:从正文列起,行宽封顶 PROSE_WIDTH。流式回复与回放都用它;setText 换正文。 */
 export class ReplyMarkdown implements Component {
   private readonly md: Markdown;
@@ -137,11 +153,24 @@ export class ReplyMarkdown implements Component {
     public diagrams = false,
     /** 正文还在到达:最后一行的末尾几个字符画成未干的墨迹。结束时关掉。 */
     public fresh = false,
+    /** 相对路径链接按这个目录解析;流式每帧重画,同一目标只查一次文件。 */
+    linkBase?: string,
   ) {
     this.source = plainDisplayText(transform(text));
-    this.md = new Markdown(this.source, 0, 0, markdownTheme, {
-      color: c.text,
-    });
+    const links = new Map<string, string | undefined>();
+    const resolveLink = (href: string) => {
+      if (!links.has(href)) links.set(href, replyLink(href, linkBase));
+      return links.get(href);
+    };
+    this.md = new Markdown(
+      this.source,
+      0,
+      0,
+      { ...markdownTheme, resolveLink },
+      {
+        color: c.text,
+      },
+    );
   }
 
   setText(text: string): void {
@@ -314,6 +343,7 @@ function streamDelta(ctx: TuiContext, d: string): void {
       ctx.deps.markdownTransform,
       (ctx.deps.mermaid ?? "streaming") === "streaming",
       (ctx.deps.animation ?? "smooth") === "smooth",
+      ctx.cwd,
     );
     ctx.transcript.addChild(v.streaming);
     v.streamBuffer = d;
@@ -682,6 +712,7 @@ function finishStream(
     Extract<AgentEvent, { type: "assistant/message" }>,
     "text" | "reasoning" | "reasoningKind"
   >,
+  cwd?: string,
 ): void {
   clearToolStreams(ctx);
   const { view: v, transcript } = ctx;
@@ -720,6 +751,8 @@ function finishStream(
         e.text,
         ctx.deps.markdownTransform,
         (ctx.deps.mermaid ?? "streaming") !== "off",
+        false,
+        cwd,
       ),
     );
   }
@@ -760,7 +793,7 @@ function renderAssistant(
   cwd: string | undefined,
   index: number,
 ): void {
-  finishStream(ctx, e);
+  finishStream(ctx, e, cwd);
   const { view: v, transcript, req } = ctx;
   v.lastUsage = e.usage;
   if (e.usage) {

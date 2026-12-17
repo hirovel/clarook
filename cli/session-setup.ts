@@ -114,26 +114,54 @@ export function withCurrentDisplay(values: Preset, current: Preset): Preset {
 }
 
 const RESUMED_KEYS = ["model", "effort", "steeringMode", "followUpMode", "parts"] as const;
+type ResumedArgs = { preset?: string } & { [K in (typeof RESUMED_KEYS)[number]]?: unknown };
+
+/** 这一次命令行明确给出的恢复项:显式参数,其次显式 --preset 里的值。 */
+function explicitResumed(
+  args: ResumedArgs,
+  presets: Record<string, Preset> | undefined,
+  key: (typeof RESUMED_KEYS)[number],
+): unknown {
+  const preset = args.preset ? presets?.[args.preset] : undefined;
+  return args[key] !== undefined ? args[key] : preset?.[key];
+}
+
+/**
+ * 界面恢复会话时,会话记录里的方案被命令行这一次明确给出的恢复项覆盖,规则与无界面恢复相同:
+ * 显式参数 > 显式预设 > 会话记录。被覆盖的项不再算缺失。
+ */
+export function withExplicitResumed(
+  restored: { setup: SessionSetup; missing: string[] },
+  args: ResumedArgs,
+  presets: Record<string, Preset> | undefined,
+): { setup: SessionSetup; missing: string[] } {
+  let values = restored.setup.values;
+  let missing = restored.missing;
+  for (const key of RESUMED_KEYS) {
+    const value = explicitResumed(args, presets, key);
+    if (value === undefined) continue;
+    values = setSetting(values, key, value);
+    missing = missing.filter((name) => name !== key);
+  }
+  return { setup: { ...restored.setup, values }, missing };
+}
 
 /**
  * 无界面恢复时把会话记下的模型、思考级别与队列模式补进尚未指定的参数。
  * 命令行与显式预设优先;只取这几项,不从日志恢复扩展清单、项目信任等带权限含义的设置。
  * parts 只是件名:选中的件没装载时照样在请求之前失败,不会悄悄换成别的实现。
  */
-export function withResumedSetup<
-  A extends { preset?: string } & { [K in (typeof RESUMED_KEYS)[number]]?: unknown },
->(
+export function withResumedSetup<A extends ResumedArgs>(
   args: A,
   presets: Record<string, Preset> | undefined,
   events: readonly AgentEvent[],
 ): { args: A; restored: string[] } {
   const saved = restoreSessionSetup(events, {}).setup.values;
-  const preset = args.preset ? presets?.[args.preset] : undefined;
   const out = { ...args };
   const restored: string[] = [];
   for (const key of RESUMED_KEYS) {
     const value = getSetting(saved, key);
-    if (args[key] !== undefined || preset?.[key] !== undefined || value == null) continue;
+    if (explicitResumed(args, presets, key) !== undefined || value == null) continue;
     // 空表等于没有选过件。
     if (typeof value === "object" && Object.keys(value).length === 0) continue;
     (out as Record<string, unknown>)[key] = value;

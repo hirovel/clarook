@@ -6,6 +6,7 @@ import type { SessionSummary } from "./sessions.js";
 import { plainDisplayText } from "./tui-format.js";
 import { ListPicker } from "./tui-login.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
+import { Input, truncateToWidth } from "./ui/index.js";
 
 type SessionItem = PaletteItem & { session: SessionSummary };
 const ORDERS = ["Recent", "Created", "Relevance", "Threaded"] as const;
@@ -89,6 +90,7 @@ function sessionItems(
 export class SessionSelector extends Palette {
   private readonly view: { current: boolean; named: boolean; order: number };
   private confirmation: ListPicker | undefined;
+  private renaming: { file: string; input: Input; error?: string } | undefined;
 
   constructor(
     sessions: readonly SessionSummary[],
@@ -98,6 +100,8 @@ export class SessionSelector extends Palette {
     private readonly changed: () => void,
     private readonly dialogHeight: () => number,
     private readonly remove?: (file: string) => void,
+    /** 给选中的会话改显示名;空串清除。文件名不变。 */
+    private readonly rename?: (file: string, name: string) => void,
   ) {
     const view = { current: false, named: false, order: 0 };
     super(sessionItems(sessions, select), close, changed, dialogHeight, {
@@ -105,7 +109,7 @@ export class SessionSelector extends Palette {
         return `Resume · ${view.current ? "Current folder" : "All folders"} · ${view.named ? "Named only" : "All names"} · ${ORDERS[view.order]}`;
       },
       action: "choose setup",
-      hint: `${keyLabel("app.session.toggleCwdFilter")} folder · ${keyLabel("app.session.toggleNamedFilter")} named · ${keyLabel("app.session.toggleSort")} sort${remove ? ` · ${keyLabel("app.session.delete")} delete` : ""}\nOriginal user/assistant text · "phrase" · re:<pattern>`,
+      hint: `${keyLabel("app.session.toggleCwdFilter")} folder · ${keyLabel("app.session.toggleNamedFilter")} named · ${keyLabel("app.session.toggleSort")} sort${rename ? ` · ${keyLabel("app.session.rename")} rename` : ""}${remove ? ` · ${keyLabel("app.session.delete")} delete` : ""}\nOriginal user/assistant text · "phrase" · re:<pattern>`,
     });
     this.view = view;
   }
@@ -117,7 +121,41 @@ export class SessionSelector extends Palette {
   }
 
   override render(width = 80): string[] {
+    if (this.renaming) {
+      const { file, input, error } = this.renaming;
+      return [
+        truncateToWidth(` Rename session · ${plainDisplayText(file)}`, width),
+        ...input.render(width),
+        ...(error ? [truncateToWidth(` ✗ ${error}`, width)] : []),
+        truncateToWidth(
+          ` ${K.submit} save · ${K.esc} back · empty clears the name; the file stays in place`,
+          width,
+        ),
+      ];
+    }
     return this.confirmation?.render(width) ?? super.render(width);
+  }
+
+  private startRename(session: SessionSummary): void {
+    const input = new Input();
+    input.focused = true;
+    input.setValue(plainDisplayText(session.displayName ?? ""));
+    const back = () => {
+      this.renaming = undefined;
+      this.changed();
+    };
+    input.onEscape = back;
+    input.onSubmit = (value) => {
+      try {
+        this.rename?.(session.file, value);
+        back();
+      } catch (error) {
+        if (this.renaming) this.renaming.error = plainDisplayText(errorMessage(error));
+        this.changed();
+      }
+    };
+    this.renaming = { file: session.file, input };
+    this.changed();
   }
 
   private confirmDeletion(file: string): void {
@@ -187,8 +225,18 @@ export class SessionSelector extends Palette {
   }
 
   override handleInput(data: string): void {
+    if (this.renaming) {
+      this.renaming.input.handleInput(data);
+      this.changed();
+      return;
+    }
     if (this.confirmation) {
       this.confirmation.handleInput(data);
+      return;
+    }
+    if (this.rename && pressed(data, "app.session.rename")) {
+      const selected = this.matches()[this.index] as SessionItem | undefined;
+      if (selected) this.startRename(selected.session);
       return;
     }
     if (this.remove && pressed(data, "app.session.delete")) {

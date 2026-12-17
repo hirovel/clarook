@@ -77,10 +77,13 @@ export type TerminationPolicy = ((state: { steps: number }) => string | null) & 
 /** 缺省不设步数上限,循环到模型不再调工具为止。 */
 export const untilIdle: TerminationPolicy = () => null;
 
+/** 步数上限停下时的理由;判断“是不是被步数上限停下”只拿它逐字比较,不在别处匹配前缀。 */
+export const stepLimitReason = (limit: number) => `step limit ${limit} reached`;
+
 /** 显式步数上限。 */
 export function maxSteps(limit: number): TerminationPolicy {
   return Object.assign(
-    ({ steps }: { steps: number }) => (steps >= limit ? `step limit ${limit} reached` : null),
+    ({ steps }: { steps: number }) => (steps >= limit ? stepLimitReason(limit) : null),
     { maxSteps: limit },
   );
 }

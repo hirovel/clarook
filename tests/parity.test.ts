@@ -632,6 +632,16 @@ describe("提示词模板", () => {
     expect(
       parseTemplate("/x/review.md", "---\ndescription: |\n  Code\n  Tests\n---\nbody").description,
     ).toBe("Code\nTests");
+    // 照 pi 的四种花括号写法,与上面的写法同在一次替换里;默认值与插入的参数都不再被解释。
+    const braces = parseTemplate(
+      "/x/focus.md",
+      '---\ndescription: Focus\nargument-hint: "[area] [files...]"\n---\n${1:-correctness} | ${@:2} | ${@:2:1} | ${@:-all} | ${1:-$2}',
+    );
+    expect(braces.argumentHint).toBe("[area] [files...]");
+    expect(expandTemplate(braces, "")).toBe("correctness |  |  | all | $2");
+    expect(expandTemplate(braces, 'speed a.ts "b c.ts" ${@:1}')).toBe(
+      'speed | a.ts b c.ts ${@:1} | a.ts | speed a.ts "b c.ts" ${@:1} | speed',
+    );
   });
 
   it("发现:用户级 → 项目级,同名以项目级为准", () => {

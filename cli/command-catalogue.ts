@@ -74,7 +74,7 @@ export const COMMANDS: Command[] = [
   {
     name: "review",
     description:
-      "An independent reviewer checks the working tree's changes; base REF reviews since a branch",
+      "An independent reviewer checks the working tree's changes; base REF reviews since a branch, -- PATH limits it to paths",
   },
   {
     name: "btw",

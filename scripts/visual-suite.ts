@@ -1,3 +1,5 @@
+// 第一个 import:用户目录、配置与凭据先指到临时目录,预览不读真机的设置。
+import "./isolated-home.js";
 import { textResult } from "../src/tool-result.js";
 // 视觉专项:脚本化 provider 驱动界面,每个场景一份 HTML,浏览器里逐张核对。
 // 用法:FORCE_COLOR=1 pnpm exec tsx scripts/visual-suite.ts [输出目录,缺省 .preview/visual]

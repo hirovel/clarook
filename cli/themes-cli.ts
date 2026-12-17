@@ -8,11 +8,13 @@ import {
   applyTheme,
   queryTerminalBackground,
   resolveTheme,
+  setColorDepth,
   setTerminalLook,
   terminalLook,
   themeCatalog,
 } from "./theme.js";
 import { specimenHtml, themeSpecimen } from "./theme-specimen.js";
+import { getCapabilities } from "./ui/capabilities.js";
 
 const USAGE = `Usage:
   clarook themes                    list themes with where each comes from; shadowed duplicates are marked
@@ -76,6 +78,8 @@ try {
   } else {
     // 终端里看:按这个终端的底色选深浅并核对对比度,与界面实际用的一致。
     setTerminalLook(terminalLook(await queryTerminalBackground()));
+    // 与界面同一判定:终端不认 24 位色时样张也画 256 色;网页导出不走这里,保持原值。
+    setColorDepth(getCapabilities().trueColor);
     for (const entry of name ? [name] : names) {
       applyTheme(resolveTheme(entry, sources));
       console.log(`\n${themeSpecimen(entry).join("\n")}\n`);

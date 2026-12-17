@@ -200,6 +200,7 @@ export function reportResponse(
 /**
  * 三种流式协议共用的一次 POST:发出请求、拒绝非 2xx、逐个产出 SSE 事件。
  * 错误正文与事件流受同一停滞计时约束;saved 由调用方在 finally 里等,失败路径也留下录制。
+ * done 表示读到了 [DONE]。
  */
 export function postEvents(
   url: string,
@@ -214,8 +215,9 @@ export function postEvents(
     rewrite?: ProviderRequestRewrite | undefined;
     onResponse?: ((response: ProviderResponseInfo) => void) | undefined;
   },
-): { events: AsyncGenerator<unknown>; saved(): Promise<void> } {
+): { events: AsyncGenerator<unknown>; saved(): Promise<void>; done(): boolean } {
   let saved: Promise<void> = Promise.resolve();
+  let finished = false;
   async function* events(): AsyncGenerator<unknown> {
     const ac = linkedAbort(request.signal);
     const stall = {
@@ -246,10 +248,13 @@ export function postEvents(
     yield* sseEvents(res.body as AsyncIterable<Uint8Array>, {
       ...stall,
       ...(request.onRaw && { onRaw: request.onRaw }),
-      onDone: captured.done,
+      onDone: () => {
+        finished = true;
+        captured.done();
+      },
     });
   }
-  return { events: events(), saved: () => saved };
+  return { events: events(), saved: () => saved, done: () => finished };
 }
 
 /** 所有适配器共用的 GET /models:返回 data[].id。 */

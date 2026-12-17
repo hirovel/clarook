@@ -17,13 +17,15 @@ Installed packages are declared in `packages` in your config and load at the nex
 { "name": "my-tools", "clarook": { "extensions": ["./src/extension.mjs"], "prompts": ["./docs/prompts/*.md"] } }
 ```
 
+An extension entry can be a `.ts` file, also in a package installed from npm; it is compiled when it loads (see [Extensions](extensions.md)).
+
 To load only part of a package, use the object form in config. Omit a type to load all of it, use `[]` for none, patterns to keep matches, `!pattern` to exclude, and `+path` or `-path` for one exact path. Filters only narrow what the package declares.
 
 ```json
 { "packages": [{ "source": "npm:@example/tools", "skills": [], "prompts": ["prompts/review.md"] }] }
 ```
 
-A package is identified by its npm name, its git address without the ref, or its absolute local path, so the same package is not loaded twice. Exact npm versions and git tags or commits are pinned: `update` leaves them alone and moves only branches and version ranges. Local packages are used in place, not copied.
+A package is identified by its npm name, its git address without the ref, or its absolute local path, so the same package is not loaded twice. Exact npm versions and git tags or commits are pinned: `update` leaves them alone and moves only branches and version ranges. Local packages are used in place, not copied. Fetching a git package never asks for a user name or passphrase on the terminal: git runs with `GIT_TERMINAL_PROMPT=0`, and ssh in batch mode unless you set `GIT_SSH_COMMAND` yourself. For a private repository, use a git credential helper or an ssh agent.
 
 Packages can run extension code; review one before installing it. npm installs run with `--ignore-scripts`, so package code runs only when loaded as an extension. Clarook never downloads at startup: a declared package that is not installed is skipped with a message naming the install command.
 

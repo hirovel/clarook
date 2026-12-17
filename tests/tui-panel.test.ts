@@ -1,4 +1,4 @@
-// 界面:上下文面板(Ctrl+E)。动作按消息类型增减与后果预告;Enter 出菜单再执行;
+// 界面:上下文面板(Alt+E)。动作按消息类型增减与后果预告;Enter 出菜单再执行;
 // compare / restore / rewind / edit-reasoning / drop / retry 落到事件;extract另存路线,编辑在终端内完成。
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

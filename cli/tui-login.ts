@@ -196,6 +196,8 @@ export type LoginDeps = {
   /** 用这把 key 查供应商模型清单;失败可能来自凭据、接口或网络。返回服务器上的模型名。 */
   verifyKey(providerName: string, key: string, signal?: AbortSignal): Promise<string[]>;
   setKey(providerName: string, key: string, verified: boolean): void;
+  /** 从凭据文件删掉一家的 key,只按名字;key 的值不经过界面。 */
+  removeKey?(providerName: string): void;
   /** 给配置里没有的模型推出配置(带出处);有它,服务器上多出来的模型就可选。 */
   describeModel?(providerName: string, modelId: string): Promise<Inferred>;
   /** 把模型写进配置。 */
@@ -213,6 +215,7 @@ export type LoginDeps = {
 };
 
 export const OTHER_PROVIDER = "Other provider…";
+export const REMOVE_KEY = "Remove a saved key…";
 
 type Step =
   | { kind: "providers" | "models"; picker: ListPicker }
@@ -394,6 +397,12 @@ export class LoginDialog implements Component {
       this.deps.catalogProviders && this.deps.addProvider
         ? { label: OTHER_PROVIDER, note: "add one from the models.dev catalogue" }
         : undefined;
+    // 只列 key 当前取自凭据文件的供应商;环境变量盖住的那份不在这里删。
+    const saved = providers.filter((p) => p.keySource === "credentials");
+    const remove: PickRow | undefined =
+      this.deps.removeKey && saved.length
+        ? { label: REMOVE_KEY, note: "delete a provider's key from the credentials file" }
+        : undefined;
     return {
       kind: "providers",
       picker: new ListPicker(
@@ -405,6 +414,7 @@ export class LoginDialog implements Component {
             note: `${p.protocol}   ${p.requiresApiKey === false ? "no API key required" : p.keySource ? `key: ${p.keySource}` : "no key"}${p.env ? `   ${p.env}` : ""}`,
           })),
           ...(other ? [other] : []),
+          ...(remove ? [remove] : []),
         ],
         `${K.move} choose · ${K.enter} continue · ${K.esc} close (/login opens this again)`,
         (row) => {
@@ -412,11 +422,67 @@ export class LoginDialog implements Component {
             void this.openCatalog();
             return;
           }
+          if (row === remove) {
+            this.step = this.removeStep(saved);
+            this.deps.onChange();
+            return;
+          }
           const provider = providers.find((p) => p.name === row.label);
           if (provider) this.step = this.providerEntry(provider);
           this.deps.onChange();
         },
         () => this.deps.onDone(),
+        () => this.deps.onChange(),
+        () => this.deps.height?.() ?? 24,
+      ),
+    };
+  }
+
+  /** 选一家,再确认;缺省停在保留。删除只传供应商名。 */
+  private removeStep(saved: ProviderSummary[]): Step {
+    const back = () => {
+      this.step = this.providerStep();
+      this.deps.onChange();
+    };
+    const confirm = (name: string): Step => {
+      const picker: ListPicker = new ListPicker(
+        `${c.bold(c.text(`Remove the saved key for ${name}?`))}`,
+        [
+          { label: "Keep key", current: true },
+          {
+            label: "Remove key",
+            note: "Deletes this provider's entry from the credentials file. Requests need a key again.",
+          },
+        ],
+        `${K.move} choose · ${K.enter} confirm · ${K.esc} keep`,
+        (row) => {
+          if (row.label !== "Remove key") return back();
+          try {
+            this.deps.removeKey?.(name);
+            this.step = this.providerStep(name);
+            this.deps.onChange();
+          } catch (error) {
+            picker.showError(cleanPasteText(errorMessage(error)));
+          }
+        },
+        back,
+        () => this.deps.onChange(),
+        () => this.deps.height?.() ?? 24,
+        false,
+      );
+      return { kind: "providers", picker };
+    };
+    return {
+      kind: "providers",
+      picker: new ListPicker(
+        c.bold(c.text("Remove a saved key")),
+        saved.map((p) => ({ label: p.name, note: `${p.protocol}   key: credentials file` })),
+        `${K.move} choose · ${K.enter} continue · ${K.esc} back`,
+        (row) => {
+          this.step = confirm(row.label);
+          this.deps.onChange();
+        },
+        back,
         () => this.deps.onChange(),
         () => this.deps.height?.() ?? 24,
       ),

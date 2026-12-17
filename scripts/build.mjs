@@ -39,7 +39,9 @@ await build({
   target: "node22",
   chunkNames: "chunk-[hash]",
   // ripgrep 按自身 __dirname 找可执行文件;quickjs-wasi 是随包依赖,Worker 直接从 node_modules 加载。
-  external: ["@vscode/ripgrep", "quickjs-wasi"],
+  // jiti 按自身位置 require 同目录的 babel.cjs,打进包会找不到;它是普通依赖,装在 node_modules。
+  // photon-node 按自身 __dirname 读 photon_rs_bg.wasm;打进 ESM 产物后没有 __dirname,加载即失败。
+  external: ["@vscode/ripgrep", "quickjs-wasi", "jiti", "@silvia-odwyer/photon-node"],
   // 打进来的 CommonJS 依赖会 require Node 内置模块,ESM 产物里需要一个真实的 require。
   banner: {
     js: 'import { createRequire as __clarookCreateRequire } from "node:module";\nconst require = __clarookCreateRequire(import.meta.url);',

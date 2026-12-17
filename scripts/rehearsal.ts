@@ -5,6 +5,8 @@
 // 它证明的是"链路与判据本身没问题":工具往返、缓存字段归一、自动压缩、重试恢复、四个新画面。
 // 它证不了供应商特有的部分:真实缓存策略、思考回传、真实限流、Responses 协议 —— 那几轮要带 key 跑。
 // 用法:pnpm rehearsal [输出目录=.preview/rehearsal]
+// 第一个 import:用户目录、配置与凭据先指到临时目录,彩排不读真机的设置。
+import "./isolated-home.js";
 import { spawn } from "node:child_process";
 import {
   mkdirSync,

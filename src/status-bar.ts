@@ -36,6 +36,11 @@ export const STATUS_WIDGETS = [
   { id: "elapsed", name: "Elapsed", note: "Time spent in the current turn." },
   { id: "children", name: "Sub-agents", note: "Number of running child tasks." },
   { id: "position", name: "Reading position", note: "Selected request or history-reading state." },
+  {
+    id: "branch",
+    name: "Git branch",
+    note: "Read from .git/HEAD without running git; shown inside a repository.",
+  },
 ] as const;
 export type StatusWidget = (typeof STATUS_WIDGETS)[number]["id"];
 export const DEFAULT_STATUS_WIDGETS: StatusWidget[] = [
@@ -47,4 +52,5 @@ export const DEFAULT_STATUS_WIDGETS: StatusWidget[] = [
   "cost",
   "queue",
   "position",
+  "branch",
 ];

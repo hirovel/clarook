@@ -87,3 +87,34 @@ export const ANSI16: readonly Rgb[] = (
     "f3eee6",
   ] as const
 ).map((hex) => [0, 2, 4].map((at) => Number.parseInt(hex.slice(at, at + 2), 16)) as unknown as Rgb);
+
+const CUBE = [0, 95, 135, 175, 215, 255] as const;
+const GRAYS = Array.from({ length: 24 }, (_, index) => 8 + index * 10);
+const closest = (values: readonly number[], target: number): number =>
+  values.reduce(
+    (best, value, index) =>
+      Math.abs(target - value) < Math.abs(target - (values[best] as number)) ? index : best,
+    0,
+  );
+/** 按亮度加权的距离平方:绿最显眼,蓝最不显眼。 */
+const distance = (a: Rgb, b: Rgb): number =>
+  (a[0] - b[0]) ** 2 * 0.299 + (a[1] - b[1]) ** 2 * 0.587 + (a[2] - b[2]) ** 2 * 0.114;
+
+/**
+ * 24 位色 → 最近的 xterm-256 序号(16–255,不用终端自己配的前 16 色)。
+ * 照 pi 的 rgbToAnsi256(packages/tui/src/colors.ts:168-169,259-297):各分量取最近的色立方值;
+ * 近乎无彩(最大最小分量差小于 10)且灰阶更近时取 24 级灰阶。
+ */
+export function ansi256(color: Rgb): number {
+  const [r, g, b] = color.map((value) => closest(CUBE, value)) as [number, number, number];
+  const cube = [r, g, b].map((index) => CUBE[index] as number) as unknown as Rgb;
+  const grayOffset = closest(
+    GRAYS,
+    Math.round(0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]),
+  );
+  const gray = GRAYS[grayOffset] as number;
+  const spread = Math.max(...color) - Math.min(...color);
+  return spread < 10 && distance(color, [gray, gray, gray]) < distance(color, cube)
+    ? 232 + grayOffset
+    : 16 + 36 * r + 6 * g + b;
+}

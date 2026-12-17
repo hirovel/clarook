@@ -38,6 +38,21 @@ if (sub === "--version" || sub === "-v") {
   console.log(version);
 } else if (target) {
   process.argv = [process.argv[0] as string, process.argv[1] as string, ...rest];
+  // 会联网的子命令也认代理变量;界面、once、rpc 在各自入口里装,准备失败按它们的退出码处理。
+  if (
+    sub === "update" ||
+    sub === "packages" ||
+    sub === "mcp" ||
+    sub === "llama" ||
+    sub === "themes"
+  ) {
+    try {
+      await (await import("./proxy.js")).useProxyFromEnv();
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(2);
+    }
+  }
   await target();
 } else if (process.stdin.isTTY && process.stdout.isTTY) {
   await import("./tui.js");

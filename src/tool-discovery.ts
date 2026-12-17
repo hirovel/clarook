@@ -97,6 +97,36 @@ export function invalidateToolSelection(log: EventLog, names: readonly string[])
   );
 }
 
+/** 所有供应商都接受的参数名;Anthropic 遇到别的名字会拒绝整个请求。 */
+const PROPERTY_NAME = /^[a-zA-Z0-9_.-]{1,64}$/;
+
+/**
+ * 照 pi 的 isMcpInputSchemaDeclarable(packages/mcp/src/input-schema.ts:16-40):输入 schema 里任意深度的属性名都合供应商的规矩。
+ * 不合的(`$vectorSearch`、`StartTime<`)不能声明给模型,只能由脚本调用。const、enum、default、examples 里是值,不查。
+ */
+export function declarableSchema(schema: unknown): boolean {
+  if (Array.isArray(schema)) return schema.every(declarableSchema);
+  if (typeof schema !== "object" || schema === null) return true;
+  return Object.entries(schema).every(([key, value]) => {
+    if (
+      key === "properties" &&
+      typeof value === "object" &&
+      value !== null &&
+      !Array.isArray(value)
+    )
+      return Object.entries(value).every(
+        ([name, property]) => PROPERTY_NAME.test(name) && declarableSchema(property),
+      );
+    return (
+      key === "const" ||
+      key === "enum" ||
+      key === "default" ||
+      key === "examples" ||
+      declarableSchema(value)
+    );
+  });
+}
+
 /** 同一scope持有目录getter,执行时读取最终许可,不会扩大子首次身份。 */
 export function createToolSearch(options: {
   log: EventLog;
@@ -130,7 +160,9 @@ export function createToolSearch(options: {
         all.filter(
           (entry) =>
             (entry.exposure === "deferred" || entry.exposure === "codemode") &&
-            !names.has(entry.name),
+            !names.has(entry.name) &&
+            // 照 pi 的 tool_search(extensions/tool-search/tool.ts:62-68):加载即声明,不合规的只能由脚本调用。
+            declarableSchema(entry.parameters),
         ),
         max,
       );

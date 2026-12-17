@@ -1,9 +1,34 @@
 // 可改绑的动作表:组件不直接认键,只问"这段输入是不是某个动作"。
 // 编辑器、列表和滚动视图的动作在这里定义;应用自己的动作在 cli/keybindings.ts,两者合成一张表。
+import { readFileSync } from "node:fs";
 import { type KeyId, matchesKey } from "./keys.js";
+
+/**
+ * 缺省键按平台分的三类。Windows 终端把 Alt+Enter 留给全屏、多数发不出 Ctrl+-,也没有作业控制;
+ * WSL 里跑的是 Linux,但按键经过同一批 Windows 终端,所以多数键随 Windows。
+ */
+export type KeyPlatform = "win32" | "wsl" | "other";
+
+/** 判断按键平台。WSL 变量只在经 wsl.exe 启动的 shell 里有,系统服务起的终端没有,所以再看内核版本串。 */
+export function keyPlatform(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  readVersion: () => string = () => readFileSync("/proc/version", "utf8"),
+): KeyPlatform {
+  if (platform === "win32") return "win32";
+  if (platform !== "linux") return "other";
+  if (env.WSL_DISTRO_NAME || env.WSL_INTEROP || env.WSLENV) return "wsl";
+  try {
+    return /microsoft|wsl/i.test(readVersion()) ? "wsl" : "other";
+  } catch {
+    return "other";
+  }
+}
 
 export interface KeybindingDefinition {
   defaultKeys: KeyId | readonly KeyId[];
+  /** 这个平台上换用的缺省键;没写的平台用 defaultKeys。 */
+  platformKeys?: Partial<Record<KeyPlatform, KeyId | readonly KeyId[]>>;
   description?: string;
 }
 export type KeybindingDefinitions = Record<string, KeybindingDefinition>;
@@ -62,7 +87,11 @@ export const TUI_KEYBINDINGS = {
   "tui.editor.deleteToLineEnd": { defaultKeys: "ctrl+k", description: "Delete to line end" },
   "tui.editor.yank": { defaultKeys: "ctrl+y", description: "Yank" },
   "tui.editor.yankPop": { defaultKeys: "alt+y", description: "Yank pop" },
-  "tui.editor.undo": { defaultKeys: "ctrl+-", description: "Undo" },
+  "tui.editor.undo": {
+    defaultKeys: "ctrl+-",
+    platformKeys: { win32: "ctrl+z", wsl: "alt+z" },
+    description: "Undo",
+  },
   "tui.input.newLine": { defaultKeys: ["shift+enter", "ctrl+j"], description: "Insert newline" },
   "tui.input.submit": { defaultKeys: "enter", description: "Submit input" },
   "tui.input.tab": { defaultKeys: "tab", description: "Tab / autocomplete" },
@@ -118,12 +147,17 @@ export type Keybinding = keyof Keybindings;
 const list = (keys: KeyId | readonly KeyId[] | undefined): KeyId[] =>
   keys === undefined ? [] : [...new Set(typeof keys === "string" ? [keys] : keys)];
 
+/** 一个动作在这个平台上的缺省键。 */
+export const defaultKeysOf = (definition: KeybindingDefinition, platform: KeyPlatform): KeyId[] =>
+  list(definition.platformKeys?.[platform] ?? definition.defaultKeys);
+
 export class KeybindingsManager {
   private readonly keys = new Map<string, KeyId[]>();
 
   constructor(
     readonly definitions: KeybindingDefinitions,
     private userBindings: KeybindingsConfig = {},
+    readonly platform: KeyPlatform = keyPlatform(),
   ) {
     this.rebuild();
   }
@@ -133,7 +167,7 @@ export class KeybindingsManager {
     this.keys.clear();
     for (const [id, definition] of Object.entries(this.definitions)) {
       const user = this.userBindings[id];
-      this.keys.set(id, list(user === undefined ? definition.defaultKeys : user));
+      this.keys.set(id, list(user === undefined ? defaultKeysOf(definition, this.platform) : user));
     }
   }
 

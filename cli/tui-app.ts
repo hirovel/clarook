@@ -13,7 +13,7 @@ import { resolve } from "node:path";
 import { Agent, type AgentOptions, type DeliverAs, type QueueMode } from "../src/agent.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
 import { type Price, UsageAccumulator } from "../src/cost.js";
-import { isSideRequest, now } from "../src/events.js";
+import { type AgentEvent, isSideRequest, now } from "../src/events.js";
 import { imageBytes } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
 import { type CompactionConfig, compactionThreshold, type TurnDeps } from "../src/loop.js";
@@ -92,7 +92,16 @@ import { inside } from "./tools/fs.js";
 import type { MemoryFiles } from "./tools/memory.js";
 import { Block } from "./tui-block.js";
 import { cancelSideQuestions } from "./tui-btw.js";
-import { applyTools, command, openLogin, openPalette, submit } from "./tui-commands.js";
+import {
+  applyTools,
+  argumentCompletions,
+  command,
+  copyLastReply,
+  cycleEffort,
+  openLogin,
+  openPalette,
+  submit,
+} from "./tui-commands.js";
 import {
   currentDispatch,
   displayContextWindow,
@@ -373,6 +382,24 @@ function contextTag(info: TuiAppDeps["info"]): string {
   return src === "assumed" ? c.danger(`${w} ctx assumed`) : c.subtle(`${w} ctx (${src})`);
 }
 
+/**
+ * 会话里用户输入过的文字,由旧到新。消息去掉发送时拼上的 @文件 附件块(cli/attachments.ts 的格式),
+ * 用户 shell 按 ! 或 !! 还原成打的样子。
+ */
+function typedInputs(events: readonly AgentEvent[]): string[] {
+  const out: string[] = [];
+  for (const event of events) {
+    if (event.type === "user/message") {
+      const cut = event.text.indexOf('\n\n<file name="');
+      const text =
+        cut >= 0 && event.text.endsWith("</file>") ? event.text.slice(0, cut) : event.text;
+      if (text.trim()) out.push(text);
+    } else if (event.type === "user/shell")
+      out.push(`${event.excludeFromContext ? "!!" : "!"}${event.command}`);
+  }
+  return out;
+}
+
 export function createTuiApp(
   deps: TuiAppDeps,
   savedInputs = deps.inputs?.read(deps.log.events),
@@ -464,6 +491,8 @@ export function createTuiApp(
   const footer = new Container();
   footer.addChild(originalFooter);
   const templates = deps.templates ?? [];
+  // 补全在打字时才调用,那时 ctx 已经建好。
+  const builtinArguments = argumentCompletions(() => ctx);
   const refreshAutocomplete = () =>
     editor.setAutocompleteProvider(
       createAutocompleteProvider(
@@ -475,6 +504,14 @@ export function createTuiApp(
           name: entry.name,
           description:
             entry.kind === "command" ? entry.description : `${entry.kind}: ${entry.description}`,
+          ...(entry.kind === "template" &&
+            entry.template.argumentHint && { argumentHint: entry.template.argumentHint }),
+          ...(entry.kind === "skill" &&
+            entry.skill.argumentHint && { argumentHint: entry.skill.argumentHint }),
+          ...(entry.kind === "command" &&
+            builtinArguments[entry.name] && {
+              getArgumentCompletions: builtinArguments[entry.name],
+            }),
           ...(entry.kind === "extension" &&
             entry.extension.getArgumentCompletions && {
               async getArgumentCompletions(argumentPrefix: string) {
@@ -1147,6 +1184,8 @@ export function createTuiApp(
       render(ctx, e, index, directory);
     });
     if (log.events.length > 0) {
+      // 打开或切换到已有会话:以前的输入按先后进编辑器历史,↑ 与本进程里提交过的一样取得到。
+      for (const text of typedInputs(log.events)) editor.addToHistory(text);
       if (deps.info.resumed) {
         ctx.note(
           c.muted(`· resumed: ${log.events.length} events, appending to ${deps.info.sessionFile}`),
@@ -1303,12 +1342,17 @@ export function createTuiApp(
       tui.requestRender();
       try {
         const value = await get();
-        const image =
-          value.image ?? (value.text ? await imageFromPath(value.text, ctx.cwd) : undefined);
+        const fitted = value.image
+          ? { image: value.image, note: value.note }
+          : value.text
+            ? await imageFromPath(value.text, ctx.cwd)
+            : undefined;
         if (stopped) return;
-        if (image) {
-          ctx.draftImages = [...ctx.draftImages, image];
+        if (fitted) {
+          ctx.draftImages = [...ctx.draftImages, fitted.image];
           deps.inputs?.setDraft(editor.getExpandedText(), ctx.draftImages);
+          // 草稿里的图片不带说明句,只在界面上说一次;模型看不到这一句。
+          if (fitted.note) ctx.note(c.subtle(`· image added. ${fitted.note}`));
         } else if (value.text) {
           editor.handleInput(`\x1b[200~${cleanPasteText(value.text)}\x1b[201~`);
         } else ctx.note(c.muted("No image or text on the clipboard."));
@@ -1319,6 +1363,29 @@ export function createTuiApp(
         ctx.inputReading = false;
         if (!stopped) tui.requestRender();
       }
+    };
+
+    /** app.message.dequeue:排队与暂停的用户消息(不含扩展消息)撤回,按先后接在草稿前面;图片一并回到草稿。 */
+    const dequeueInputs = () => {
+      const items = agent.pending.filter((item) => !item.custom);
+      if (!items.length) {
+        ctx.note(c.muted("· no queued messages to bring back"));
+        return;
+      }
+      for (const item of items) agent.removePending(item.id);
+      ctx.draftImages = [...items.flatMap((item) => item.images ?? []), ...ctx.draftImages];
+      editor.setText(
+        [...items.map((item) => item.text), editor.getExpandedText()]
+          .filter((text) => text.trim())
+          .join("\n\n"),
+      );
+      deps.inputs?.setDraft(editor.getExpandedText(), ctx.draftImages);
+      ctx.note(
+        c.subtle(
+          `· ${items.length} queued message${items.length === 1 ? "" : "s"} back in the editor`,
+        ),
+      );
+      ctx.updateStatus();
     };
 
     tui.addInputListener((data) => {
@@ -1459,7 +1526,7 @@ export function createTuiApp(
       }
       if (pressed(data, "app.context")) {
         if (ctx.dialog.overlay) return undefined;
-        // Ctrl+E:上下文工作台。账簿光标停在某一步时,落在那一步的消息上;再按一次关。
+        // Alt+E:上下文工作台。账簿光标停在某一步时,落在那一步的消息上;再按一次关。
         if (ctx.inspector.overlay && inspector.currentMode === "composition") {
           ctx.inspector.close();
           return { consume: true };
@@ -1508,6 +1575,22 @@ export function createTuiApp(
         if (text.startsWith("/")) {
           void command(ctx, text, { deliverAs: "followUp" });
         } else void submit(ctx, text, { deliverAs: "followUp" });
+        return { consume: true };
+      }
+      if (pressed(data, "app.message.dequeue")) {
+        dequeueInputs();
+        return { consume: true };
+      }
+      if (pressed(data, "app.model.select")) {
+        void command(ctx, "/model");
+        return { consume: true };
+      }
+      if (pressed(data, "app.thinking.cycle")) {
+        void cycleEffort(ctx);
+        return { consume: true };
+      }
+      if (pressed(data, "app.message.copy")) {
+        copyLastReply(ctx);
         return { consume: true };
       }
       if (pressed(data, "app.tools.expand")) {

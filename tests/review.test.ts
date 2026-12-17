@@ -1,6 +1,7 @@
 // 完成时审查:触发条件、审查者看到什么、结论怎样回到主会话、失败与中断不影响用户这一轮、花费计入上限。
 // 主会话与审查者共用同一个脚本模型(不设 reviewModel 时就是同一模型),按请求顺序取回复。
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,11 +14,13 @@ import {
   INPUT_CHARS,
   parseFindings,
   parseVerdict,
+  REVIEW_HANDOVER,
   reviewFeedback,
   reviewInput,
 } from "../cli/review.js";
 import { prepareSessionRuntime } from "../cli/session-runtime.js";
 import { createTuiApp } from "../cli/tui-app.js";
+import { reviewArgs } from "../cli/tui-review.js";
 import { Agent } from "../src/agent.js";
 import type { Preset } from "../src/config.js";
 import type { Price } from "../src/cost.js";
@@ -482,6 +485,7 @@ describe("/review", () => {
         end("ack"),
         findings([], "clean"),
         end("looks fine to me"),
+        findings([], "scoped"),
       ],
       { root: r.root, env: r.env, trust: projectTrustKey(r.root) },
     );
@@ -544,6 +548,27 @@ describe("/review", () => {
       "Code review did not finish: the reviewer's final message is not the expected JSON",
     );
     expect(s.custom()).toHaveLength(2);
+    // 范围:-- 之后是路径。已跟踪与未跟踪都按它筛,材料开头写明范围,卡片与消息写出范围。
+    r.put("other/REVIEW.md", "OTHER-EDIT\n");
+    r.put("other/new.txt", "OTHER-NEW\n");
+    r.put("src/new.txt", "SRC-NEW\n");
+    s.spawned.length = 0;
+    await s.app.command("/review fix auth -- src");
+    const scoped = s.brief(5);
+    expect(scoped.split("\n\n")[1]).toMatch(/^Scope: .*src.*not listed/);
+    expect(scoped).toContain("Changed files (2):");
+    expect(scoped).toContain("+src-change");
+    expect(scoped).toContain("=== src/new.txt ===\nSRC-NEW");
+    expect(scoped).not.toMatch(/OTHER-EDIT|OTHER-NEW|\+staged|\+unstaged|brand new/);
+    // 两次 diff 与 ls-files 的路径在 -- 之后;ls-tree 只查范围里的规则。
+    expect(s.spawned.filter((args) => args.includes("--")).map((args) => args.at(-1))).toEqual([
+      "src",
+      "src",
+      "src",
+      "src/REVIEW.md",
+    ]);
+    expect(s.screen()).toContain("Code review of src · no findings");
+    expect(s.custom()[2]?.text).toContain("Scope: src");
     await s.close();
   });
 
@@ -566,6 +591,7 @@ describe("/review", () => {
     const trust = projectTrustKey(r.root);
     await refused("-x is not a branch, tag or commit name.", { trust, arg: " base -x" });
     await refused("Usage: /review [base REF]", { trust, arg: " base" });
+    await refused("../x is outside the repository", { trust, arg: " -- ../x" });
     // 改动为空:git 跑了,模型一次都没问。
     const clean = await reviewApp([], { root: r.root, env: r.env, trust });
     await clean.app.command("/review");
@@ -642,17 +668,78 @@ describe("/review", () => {
     expect(capped.spawned).toEqual([]);
     await capped.close();
 
-    // 步数上限照普通子会话的规则取:subagents.maxSteps 到了就停,卡片说明,不进对话。
-    const stepped = await reviewApp([call("bash", { command: "true" })], {
+    // 步数上限照普通子会话的规则取(subagents.maxSteps)。到了上限:同一子会话多发一次旁问,
+    // 工具声明与消息前缀与上一个请求相同;交出的发现标明是到上限时交出的。
+    const probes = Array.from({ length: 3 }, () => call("bash", { command: "true" }));
+    const limited = (last: Step[]) =>
+      reviewApp([...probes, ...last], {
+        root: r.root,
+        env: r.env,
+        trust,
+        defaults: { subagents: { maxSteps: 3 } },
+      });
+    const handed = await limited([
+      findings([{ file: "a.txt", line: 1, severity: "high", title: "T", detail: "d" }], "b unread"),
+    ]);
+    await handed.app.command("/review");
+    expect(handed.sent).toHaveLength(4);
+    expect(handed.sent[3]?.tools).toEqual(handed.sent[2]?.tools);
+    const before = JSON.parse(handed.sent[2]?.messages ?? "[]") as unknown[];
+    const after = JSON.parse(handed.sent[3]?.messages ?? "[]") as { content: unknown }[];
+    expect(after.slice(0, before.length)).toEqual(before);
+    expect(after.at(-1)?.content).toBe(REVIEW_HANDOVER);
+    const requests = handed.sessions
+      .logs()[1]
+      ?.events.filter((e) => e.type === "request")
+      .map((e) => e.type === "request" && e.reason);
+    expect(requests?.length).toBe(4);
+    expect(requests?.at(-1)).toBe("side");
+    expect(handed.screen()).toContain(
+      "Code review · partial (step limit 3 reached) · 1 finding: 1 high",
+    );
+    expect(handed.custom()[0]?.text).toContain(
+      "The reviewer stopped at its step limit (step limit 3 reached)",
+    );
+    await handed.close();
+    // 交出的回答不是 JSON:记失败,理由仍写步数上限。
+    const garbled = await limited([end("I ran out of steps")]);
+    await garbled.app.command("/review");
+    expect(garbled.sent).toHaveLength(4);
+    expect(garbled.screen()).toContain(
+      "Code review did not finish: step limit 3 reached; the handover reply is not the expected JSON",
+    );
+    expect(garbled.custom()).toEqual([]);
+    await garbled.close();
+    // 交出途中按 Esc:记失败,没有发现。
+    const waiting: AbortSignal[] = [];
+    const halted = await limited([
+      (signal) =>
+        new Promise<AssistantTurn>((_, reject) => {
+          if (signal) waiting.push(signal);
+          signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    ]);
+    const halting = halted.app.command("/review");
+    await until(() => waiting.length === 1);
+    halted.term.feed("\x1b");
+    await halting;
+    expect(halted.screen()).toContain(
+      "Code review did not finish: step limit 3 reached; stopped with Esc",
+    );
+    expect(halted.custom()).toEqual([]);
+    await halted.close();
+    // 被花费上限停下:不发交出请求。
+    const spent = await reviewApp([call("bash", { command: "true" }, 2000)], {
       root: r.root,
       env: r.env,
       trust,
-      defaults: { subagents: { maxSteps: 1 } },
+      defaults: { maxCost: 0.01, subagents: { maxSteps: 3 } },
+      price,
     });
-    await stepped.app.command("/review");
-    expect(stepped.screen()).toContain("Code review did not finish: step limit 1 reached");
-    expect(stepped.custom()).toEqual([]);
-    await stepped.close();
+    await spent.app.command("/review");
+    expect(spent.sent).toHaveLength(1);
+    expect(spent.screen()).toContain("Code review did not finish: cost limit $0.01 reached");
+    await spent.close();
 
     const signals: AbortSignal[] = [];
     const s = await reviewApp(
@@ -774,6 +861,15 @@ describe("/review", () => {
     expect(brief).toContain("M big.ts · 80.0 KiB · Content not shown: over 50 KiB.");
     expect(brief).toContain("=== n.txt ===\n(empty file)");
     expect(brief).toContain("Changed files (8):");
+    // 不带 -- 时材料与第二十二代之前的代码逐字节相同(哈希取自改动前的 codeReviewInput)。
+    expect(createHash("sha256").update(brief).digest("hex")).toBe(
+      "b5e863f4e601fda1c74e847160a8d26a52aa285f13a369124ed727a578ae4928",
+    );
+    expect(reviewArgs("base main fix auth -- src")).toEqual({
+      base: "main",
+      focus: "fix auth",
+      paths: ["src"],
+    });
     // 清单 300 行之后的文件只列路径,留给审查者自己读;一万个文件时路径也截断,末尾给数目。
     const many = Array.from({ length: 10_000 }, (_, i) => ({
       path: `packages/core/src/module-${i}/index.ts`,

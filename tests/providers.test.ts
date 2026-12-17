@@ -644,6 +644,21 @@ describe("按模型的能力数据与强度映射", () => {
       thinking: { type: "enabled" },
       reasoning_effort: "max",
     });
+    // 三种兼容写法:未设一律不发,off 与开启各一行;qwen、zai 不分级别。
+    for (const dialect of ["openrouter", "qwen", "zai"] as const)
+      expect(openaiEffortParams(undefined, dialect)).toEqual({});
+    expect(openaiEffortParams("xhigh", "openrouter")).toEqual({ reasoning: { effort: "xhigh" } });
+    expect(openaiEffortParams("off", "openrouter")).toEqual({ reasoning: { effort: "none" } });
+    expect(openaiEffortParams("low", "qwen")).toEqual({
+      chat_template_kwargs: { enable_thinking: true, preserve_thinking: true },
+    });
+    expect(openaiEffortParams("off", "qwen")).toEqual({
+      chat_template_kwargs: { enable_thinking: false, preserve_thinking: true },
+    });
+    expect(openaiEffortParams("high", "zai")).toEqual({
+      thinking: { type: "enabled", clear_thinking: false },
+    });
+    expect(openaiEffortParams("off", "zai")).toEqual({ thinking: { type: "disabled" } });
   });
 
   it("anthropic:adaptive 发 output_config.effort;budget 按级别给 budget_tokens 且小于 max_tokens", () => {

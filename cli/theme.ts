@@ -12,7 +12,8 @@
 // 选中项统一泥金加粗与 › 光标,不加反白或底带。说明与正文保留自己的明暗;操作提示放底部。
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { ANSI16, ensureContrast, luminance, oklch, type Rgb } from "./color.js";
+import { runInThisContext } from "node:vm";
+import { ANSI16, ansi256, ensureContrast, luminance, oklch, type Rgb } from "./color.js";
 import {
   Container,
   type EditorTheme,
@@ -285,21 +286,44 @@ export function followTerminalLook(look: TerminalLook): boolean {
   active = next;
   const current = new Set(painted(next).map((role) => rgbKey(next[role])));
   remap = new Map();
+  remap256 = undefined;
   // 仍是当前色值的不动;当前这一组不给这个角色上色时也不动。
   for (const [key, role] of retired)
     if (!current.has(key) && painted(next).includes(role)) remap.set(key, rgbKey(next[role]));
   return true;
 }
 
-const TRUECOLOR_FG = new RegExp(`${String.fromCharCode(27)}\\[38;2;(\\d+;\\d+;\\d+)m`, "g");
+const PAINTED_FG = new RegExp(
+  `${String.fromCharCode(27)}\\[38;(?:2;(\\d+;\\d+;\\d+)|5;(\\d+))m`,
+  "g",
+);
+const rgbOf = (key: string): Rgb => key.split(";").map(Number) as unknown as Rgb;
+/** 256 色下的换色表:旧色值与新色值各取序号;旧序号仍是当前某个颜色的序号时不动(同 24 位的规则)。 */
+let remap256: Map<string, string> | undefined;
+function indexRemap(): Map<string, string> {
+  if (remap256) return remap256;
+  const current = new Set(painted(active).map((role) => String(ansi256(active[role]))));
+  remap256 = new Map();
+  for (const [from, to] of remap) {
+    const index = String(ansi256(rgbOf(from)));
+    if (!current.has(index) && !remap256.has(index))
+      remap256.set(index, String(ansi256(rgbOf(to))));
+  }
+  return remap256;
+}
 /** 把行里旧色板的色值换成当前色板的。没有切换过时返回原数组。 */
 export function retoneLines(lines: string[]): string[] {
   if (remap.size === 0) return lines;
+  const indexes = trueColor ? undefined : indexRemap();
   return lines.map((line) =>
-    line.includes("[38;2;")
-      ? line.replace(TRUECOLOR_FG, (sequence, key: string) => {
-          const next = remap.get(key);
-          return next ? `\x1b[38;2;${next}m` : sequence;
+    line.includes("[38;")
+      ? line.replace(PAINTED_FG, (sequence, key?: string, index?: string) => {
+          if (key !== undefined) {
+            const next = remap.get(key);
+            return next ? `\x1b[38;2;${next}m` : sequence;
+          }
+          const next = index === undefined ? undefined : indexes?.get(index);
+          return next ? `\x1b[38;5;${next}m` : sequence;
         })
       : line,
   );
@@ -342,8 +366,17 @@ export function followTerminal(
 
 export const currentTheme = (): ThemeColors => active;
 
-const paint = (layer: 38 | 48, [r, g, b]: Rgb, text: string): string =>
-  enabled ? `\x1b[${layer};2;${r};${g};${b}m${text}\x1b[${layer + 1}m` : text;
+let trueColor = true;
+/** 终端不认 24 位色时颜色换成最近的 xterm-256 序号;界面启动时按终端能力定,缺省 24 位。 */
+export function setColorDepth(full: boolean): void {
+  trueColor = full;
+}
+
+/** 颜色序列只在这里产生:24 位,或终端不认时最近的 256 色序号。 */
+const paint = (layer: 38 | 48, color: Rgb, text: string): string =>
+  enabled
+    ? `\x1b[${layer};${trueColor ? `2;${color.join(";")}` : `5;${ansi256(color)}`}m${text}\x1b[${layer + 1}m`
+    : text;
 /** 终端色板里的颜色:参数带变淡时收尾一并取消变淡。 */
 const paintAnsi = (params: string, text: string): string =>
   enabled && params
@@ -611,6 +644,164 @@ export const editorTheme: EditorTheme = {
   selectList: selectListTheme,
 };
 
+// ---------- 代码块着色 ----------
+// 词法器用随包携带的 highlight.js 浏览器构建(会话导出页用的同一份),不另加依赖。
+// 记号的类别映射到现有角色,所以内置主题、用户主题、终端 16 色主题都不需要新键;NO_COLOR 下不着色。
+
+type Highlighted = { value: string; _top?: { parent?: unknown } };
+type Highlighter = {
+  highlight(code: string, options: { language: string; ignoreIllegals: boolean }): Highlighted;
+  getLanguage(name: string): unknown;
+};
+/**
+ * 随包携带的 highlight.js 浏览器构建的源码,终端着色与会话导出页共用;读不到返回 undefined。
+ * 源码运行(cli/)与 dist 运行(dist/bundle/)相对仓库根的层数不同,两处都试。
+ */
+export function highlightScript(): string | undefined {
+  for (const path of ["../assets/highlight.min.js", "../../assets/highlight.min.js"]) {
+    try {
+      return readFileSync(new URL(path, import.meta.url), "utf8");
+    } catch {}
+  }
+  return undefined;
+}
+
+let highlighter: Highlighter | null | undefined;
+/** 第一次用到时装入(约 20 ms)。装不上就一直不着色。 */
+function loadHighlighter(): Highlighter | null {
+  if (highlighter !== undefined) return highlighter;
+  highlighter = null;
+  const source = highlightScript();
+  if (source === undefined) return highlighter;
+  try {
+    highlighter = runInThisContext(`(function(){${source}\n;return hljs})()`) as Highlighter;
+  } catch {}
+  return highlighter;
+}
+
+/** highlight.js 的类别 → 角色。带点或连字符的类别(title.function、selector-tag)先找全名,再找前缀。 */
+const SYNTAX_ROLES: Record<string, (s: string) => string> = {
+  keyword: (s) => c.accent(s),
+  "selector-tag": (s) => c.accent(s),
+  section: (s) => c.accent(s),
+  string: (s) => c.success(s),
+  regexp: (s) => c.success(s),
+  symbol: (s) => c.success(s),
+  char: (s) => c.success(s),
+  addition: (s) => c.success(s),
+  number: (s) => c.notice(s),
+  literal: (s) => c.notice(s),
+  title: (s) => c.brand(s),
+  built_in: (s) => c.brand(s),
+  type: (s) => c.brand(s),
+  name: (s) => c.brand(s),
+  comment: (s) => c.subtle(s),
+  doctag: (s) => c.subtle(s),
+  quote: (s) => c.subtle(s),
+  meta: (s) => c.muted(s),
+  punctuation: (s) => c.muted(s),
+  operator: (s) => c.muted(s),
+  tag: (s) => c.muted(s),
+  deletion: (s) => c.danger(s),
+  emphasis: (s) => c.italic(s),
+  strong: (s) => c.bold(s),
+};
+const syntaxRole = (scope: string): ((s: string) => string) | undefined =>
+  SYNTAX_ROLES[scope] ?? SYNTAX_ROLES[scope.split(/[.-]/)[0] ?? ""];
+const ENTITIES: Record<string, string> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#x27;": "'",
+  "&#39;": "'",
+};
+
+/** highlight.js 的 HTML 转成逐行的终端样式;一个记号跨行时每行各自开关样式,行可以单独折行。 */
+function ansiLines(html: string): string[] {
+  const out: string[] = [];
+  let line = "";
+  const scopes: (string | undefined)[] = [];
+  const style = (text: string) => {
+    for (let i = scopes.length - 1; i >= 0; i--) {
+      const role = scopes[i] ? syntaxRole(scopes[i] as string) : undefined;
+      if (role) return role(text);
+    }
+    return c.text(text);
+  };
+  let text = "";
+  const flush = () => {
+    text.split("\n").forEach((piece, i) => {
+      if (i > 0) {
+        out.push(line);
+        line = "";
+      }
+      if (piece) line += style(piece);
+    });
+    text = "";
+  };
+  for (const part of html.split(/(<span[^>]*>|<\/span>)/)) {
+    if (part.startsWith("<span")) {
+      flush();
+      scopes.push(/class="hljs-([^ "]+)/.exec(part)?.[1]);
+    } else if (part === "</span>") {
+      flush();
+      scopes.pop();
+    } else text += part.replace(/&[#\w]+;/g, (entity) => ENTITIES[entity] ?? entity);
+  }
+  flush();
+  out.push(line);
+  return out;
+}
+
+/**
+ * 已着色的前缀:text 以换行结尾,且词法器在那里回到顶层(不在字符串或注释里),
+ * 所以从这里另起一段着色,结果与整块一起着色相同。流式回复每帧只给新到的行着色。
+ */
+type ColoredPrefix = { theme: ThemeColors; language: string; text: string; lines: string[] };
+const prefixes: ColoredPrefix[] = [];
+
+/** 认得的语言返回逐行着色;没写语言、语言不认得、NO_COLOR、出错时返回 undefined,照旧整块用 codeBlock。 */
+export function highlightCode(code: string, info?: string): string[] | undefined {
+  // 围栏信息串的第一个词是语言(```ts title=x)。
+  const language = info?.trim().split(/\s+/)[0];
+  if (!enabled || !language) return undefined;
+  const hl = loadHighlighter();
+  if (!hl?.getLanguage(language)) return undefined;
+  try {
+    let base: ColoredPrefix | undefined;
+    for (const prefix of prefixes)
+      if (
+        prefix.theme === active &&
+        prefix.language === language &&
+        code.startsWith(prefix.text) &&
+        prefix.text.length > (base?.text.length ?? -1)
+      )
+        base = prefix;
+    let lines = base?.lines ?? [];
+    let rest = code.slice(base?.text.length ?? 0);
+    const cut = rest.lastIndexOf("\n");
+    if (cut >= 0) {
+      const complete = rest.slice(0, cut + 1);
+      const result = hl.highlight(complete, { language, ignoreIllegals: true });
+      if (result._top && result._top.parent === undefined) {
+        lines = [...lines, ...ansiLines(result.value).slice(0, -1)];
+        prefixes.push({
+          theme: active,
+          language,
+          text: code.slice(0, code.length - rest.length + cut + 1),
+          lines,
+        });
+        if (prefixes.length > 16) prefixes.shift();
+        rest = rest.slice(cut + 1);
+      }
+    }
+    return [...lines, ...ansiLines(hl.highlight(rest, { language, ignoreIllegals: true }).value)];
+  } catch {
+    return undefined;
+  }
+}
+
 export const markdownTheme: MarkdownTheme = {
   heading: (t) => c.bold(c.text(t)),
   link: (t) => c.underline(c.text(t)),
@@ -619,6 +810,7 @@ export const markdownTheme: MarkdownTheme = {
   code: (t) => c.notice(t),
   codeBlock: (t) => c.muted(t),
   codeBlockBorder: (t) => c.subtle(t),
+  highlightCode,
   quote: (t) => c.italic(c.muted(t)),
   quoteBorder: (t) => c.subtle(t),
   hr: (t) => c.subtle(t),

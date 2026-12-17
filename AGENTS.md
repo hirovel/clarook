@@ -22,7 +22,7 @@ pnpm replay <会话文件>.jsonl                              # 按请求组织�
 ## 规则
 
 - 每次提出方案或修改实现前,先对照相关成熟方案的一手文档、源码与测试,固定来源版本,核对 Clarook 当前行为。在本轮 `docs/architecture.html` 记录问题证据、参考做法、适用差异、采用或不采用的理由及验证方法,再进入 spec → tickets → implement。已有研究可复用,但须确认仍适用;缺少可靠依据时先说明未知并继续调查。禁止先定方案或改实现,再补来源背书。
-- 查 pi 实现优先读取本地缓存的固定版本源码(`.preview/theory-synthesis-20261110/sources/pi/`),引用前用 `git hash-object` 对照上游 blob;只有需要本地没有的内容或核验最新变化时才联网。
+- 查 pi 实现优先读取本地缓存的固定版本源码(完整的一份在 `.preview/pi-src-20261217/`,提交 `fd7f04d3`,coding-agent 1.10.0;`.preview/theory-synthesis-20261110/sources/pi/` 是 1.5.0 的部分文件,只供早期记录引用),引用前用 `git hash-object` 对照上游 blob;只有需要本地没有的内容或核验最新变化时才联网。
 - 界面文案、模型看到的固定文本一律英文;给用户的解释与代码注释用中文。
 - 技术细节写原因,不泛用品牌作背书。用户要求的压缩参考组合需在设置中明确标注参考项目、模板和未移植行为;来源放在组合元数据、许可文件和 `docs/architecture.html`,不放进模型提示词。其他文案不堆砌来源或论文编号。
 - 每个可选项都进配置,并且登记在 `src/settings.ts`:配置模板的 `defaults`、`/settings` 屏、Ctrl+P 条目都从这张表生成;`tests/settings.test.ts` 逐项核对命令行解析认得每个键。

@@ -5,6 +5,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -80,13 +81,23 @@ describe("入口参数与会话文件", () => {
     expect(() => parseCommonArgs(["--model"])).toThrow("requires a value");
   });
 
-  it("latestSession 取最新且跳过 trace 文件;openSession 恢复时挂回同一文件", () => {
+  it("latestSession 取最近写入且有用户消息的会话,跳过 trace 文件;openSession 恢复时挂回同一文件", () => {
     tmp = mkdtempSync(join(tmpdir(), "ak-boot-"));
     expect(latestSession(tmp)).toBeUndefined();
-    writeFileSync(join(tmp, "2026-09-01T01.jsonl"), "");
-    writeFileSync(join(tmp, "2026-09-02T02.jsonl"), "");
-    writeFileSync(join(tmp, "2026-09-03T03.trace.jsonl"), "");
-    expect(latestSession(tmp)?.endsWith("2026-09-02T02.jsonl")).toBe(true);
+    const used = `${JSON.stringify({ type: "user/message", at: "t", text: "hi" })}\n`;
+    const empty = `${JSON.stringify({ type: "session/start", at: "t", model: "m", system: "s" })}\n`;
+    // 文件名较早的会话最后写入;文件名最新的会话没有用户消息(打开就退出)。
+    writeFileSync(join(tmp, "2026-09-01T01.jsonl"), used);
+    writeFileSync(join(tmp, "2026-09-02T02.jsonl"), used);
+    writeFileSync(join(tmp, "2026-09-03T03.trace.jsonl"), used);
+    writeFileSync(join(tmp, "2026-09-04T04.jsonl"), empty);
+    const dir = tmp;
+    const at = (file: string, seconds: number) => utimesSync(join(dir, file), seconds, seconds);
+    at("2026-09-01T01.jsonl", 3_000_000);
+    at("2026-09-02T02.jsonl", 2_000_000);
+    at("2026-09-03T03.trace.jsonl", 5_000_000);
+    at("2026-09-04T04.jsonl", 4_000_000);
+    expect(latestSession(tmp)?.endsWith("2026-09-01T01.jsonl")).toBe(true);
 
     const file = join(tmp, "s.jsonl");
     const first = new EventLog(file);
@@ -146,6 +157,12 @@ describe("会话恢复", () => {
       onExit: () => {},
     });
     await app1.submit("第一轮");
+    // 附件块是发送时拼上的,不是用户打的字;输入历史只取原文。
+    firstLog.append({
+      type: "user/message",
+      at: "t",
+      text: 'see @a.txt\n\n<file name="a.txt">\nA\n</file>',
+    });
     app1.stop();
     firstLog.recording?.dispose();
     const before = readFileSync(file, "utf8").trim().split("\n").length;
@@ -168,6 +185,12 @@ describe("会话恢复", () => {
     expect(doc).toContain(`· resumed: ${before} events, appending to`);
     expect(log.events.filter((e) => e.type === "session/start")).toHaveLength(1);
     expect(log.events.filter((e) => e.type === "session/model")).toHaveLength(0);
+    // 恢复后 ↑ 依次取回这个会话以前的输入,由新到旧。
+    term2.feed("\x1b[A");
+    expect(app2.draft()).toBe("see @a.txt");
+    term2.feed("\x1b[A");
+    expect(app2.draft()).toBe("第一轮");
+    app2.setDraft("");
 
     await app2.submit("第二轮");
     doc = app2.lines(100).map(stripAnsi).join("\n");

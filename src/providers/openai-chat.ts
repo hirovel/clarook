@@ -25,23 +25,40 @@ import { withStreamAttempt } from "./stream.js";
 // ---------- OpenAI-compatible 适配器(先接一家,DeepSeek 走此协议) ----------
 
 /** 同一协议下的方言差异只体现在强度参数上。 */
-export type OpenAIDialect = "openai" | "deepseek";
+export const OPENAI_DIALECTS = ["openai", "deepseek", "openrouter", "qwen", "zai"] as const;
+export type OpenAIDialect = (typeof OPENAI_DIALECTS)[number];
 
 /**
- * 强度 → 请求字段。openai:reasoning_effort 逐字直传,off 发 none。
+ * 强度 → 请求字段。未设(undefined)一律不发,由服务端决定。
+ * openai:reasoning_effort 逐字直传,off 发 none。
  * deepseek:thinking 开关 + reasoning_effort 三档(low/high/max),medium 与 xhigh 按官方定义映射为 high。
+ * openrouter:reasoning.effort 逐字直传,off 发 none。
+ * qwen(vLLM、SGLang 的 Qwen 对话模板):chat_template_kwargs 里的 enable_thinking 开关,不分级别;
+ * preserve_thinking 让模板保留历史轮次的推理。
+ * zai:thinking.type 开关,不分级别;clear_thinking: false 让服务端保留历史轮次的推理。
+ * 后三种的字段与取值照 pi 的 thinkingFormat(packages/ai/src/api/openai-completions.ts:803-870)。
  */
 export function openaiEffortParams(
   level: EffortLevel | undefined,
   dialect: OpenAIDialect,
 ): Record<string, unknown> {
   if (level === undefined) return {};
-  if (dialect === "deepseek") {
-    if (level === "off") return { thinking: { type: "disabled" } };
-    const mapped = level === "medium" || level === "xhigh" ? "high" : level;
-    return { thinking: { type: "enabled" }, reasoning_effort: mapped };
+  const on = level !== "off";
+  switch (dialect) {
+    case "deepseek": {
+      if (!on) return { thinking: { type: "disabled" } };
+      const mapped = level === "medium" || level === "xhigh" ? "high" : level;
+      return { thinking: { type: "enabled" }, reasoning_effort: mapped };
+    }
+    case "openrouter":
+      return { reasoning: { effort: on ? level : "none" } };
+    case "qwen":
+      return { chat_template_kwargs: { enable_thinking: on, preserve_thinking: true } };
+    case "zai":
+      return { thinking: on ? { type: "enabled", clear_thinking: false } : { type: "disabled" } };
+    case "openai":
+      return { reasoning_effort: on ? level : "none" };
   }
-  return { reasoning_effort: level === "off" ? "none" : level };
 }
 
 /** OpenAI 兼容协议流式 chunk 的最小类型。只声明用到的字段,未声明的一律不读。 */
@@ -54,6 +71,9 @@ export type SseChunk = {
       content?: string | null;
       refusal?: string | null;
       reasoning_content?: string | null;
+      /** OpenRouter、Ollama、新版 vLLM 用这两个字段名。 */
+      reasoning?: string | null;
+      reasoning_text?: string | null;
       tool_calls?: {
         index?: number;
         id?: string;
@@ -79,6 +99,8 @@ export type StreamAcc = {
   reasoning: string;
   toolCalls: { id: string; name: string; argsJson: string }[];
   finishReason?: string;
+  /** 读到了 [DONE]:流是正常收完的,不是半截断开。 */
+  done?: boolean;
   usage?: Usage;
   /** 不解释的响应元数据。 */
   extras: Record<string, unknown>;
@@ -88,11 +110,18 @@ export function newAcc(): StreamAcc {
   return { text: "", reasoning: "", toolCalls: [], extras: {} };
 }
 
-/** 喂入一个已解析的 SSE chunk(data: 后面的 JSON 对象)。返回本 chunk 的文本增量。 */
+/** 推理字段的常见写法;取第一个非空的,同时发两个同样内容的端点不会重复。 */
+const REASONING_FIELDS = ["reasoning_content", "reasoning", "reasoning_text"] as const;
+
+/**
+ * 喂入一个已解析的 SSE chunk(data: 后面的 JSON 对象)。返回本 chunk 的文本增量。
+ * reasoningField 是配置的推理字段名,先读它,再按常见写法找。
+ */
 export function feedChunk(
   acc: StreamAcc,
   chunk: SseChunk,
   onStream?: CompleteOptions["onStream"],
+  reasoningField?: string,
 ): string {
   const choice = chunk.choices?.[0];
   let delta = "";
@@ -105,9 +134,13 @@ export function feedChunk(
   delta = (choice?.delta?.content ?? "") + (choice?.delta?.refusal ?? "");
   acc.text += delta;
   if (delta) onStream?.({ type: "text/delta", delta });
-  if (choice?.delta?.reasoning_content) {
-    acc.reasoning += choice.delta.reasoning_content;
-    onStream?.({ type: "reasoning/delta", delta: choice.delta.reasoning_content });
+  const fields = choice?.delta as Record<string, unknown> | undefined;
+  const thinking = [reasoningField, ...REASONING_FIELDS]
+    .map((field) => (field ? fields?.[field] : undefined))
+    .find((value): value is string => typeof value === "string" && value.length > 0);
+  if (thinking) {
+    acc.reasoning += thinking;
+    onStream?.({ type: "reasoning/delta", delta: thinking });
   }
   for (const tc of choice?.delta?.tool_calls ?? []) {
     // 有些中转站不带 index(整段一次发完):带 id 的当新调用,不带的续写最后一个。
@@ -149,14 +182,17 @@ export function feedChunk(
 
 export function finishAcc(acc: StreamAcc, aborted: boolean): AssistantTurn {
   if (!aborted) {
-    if (!acc.finishReason) {
-      // 流没有报告结束时不生成完整助手消息;整次重来,半截输出作废。
+    if (!acc.finishReason && !acc.done) {
+      // 没有 [DONE] 也没有结束理由:半截断开。不生成完整助手消息;整次重来,半截输出作废。
       throw new ProviderError("stream ended without finish_reason", { retryable: true });
     }
+    // 有的本地服务器与代理从不发 finish_reason;收到 [DONE] 就按有无工具调用推断(照 pi)。
+    acc.finishReason ??= acc.toolCalls.length > 0 ? "tool_calls" : "stop";
     if (!["stop", "length", "tool_calls"].includes(acc.finishReason)) {
       // 完整参数不代表调用获准执行;异常或未知结束理由必须留在错误路径。
+      // error 是服务端的临时故障,还没有开始工具调用时可以整次重来;开始了就不重试。
       throw new ProviderError(`provider stream ended with finish_reason=${acc.finishReason}`, {
-        retryable: false,
+        retryable: acc.finishReason === "error" && acc.toolCalls.length === 0,
         body: acc.finishReason,
       });
     }
@@ -191,11 +227,11 @@ export const OPENAI_COMPAT_FIELDS: FieldTable = {
   sends: [
     "model · stream: true · stream_options.include_usage: true",
     "messages[].role / content(投影)",
-    "messages[].reasoning_content:配置 reasoningField 时每条助手消息都带,取自事件 reasoning;没有就发空串",
+    "messages[].reasoning_content:配置 reasoningField 时每条助手消息都带,取自事件 reasoning;没有或由别的模型产生时发空串",
     "messages[].tool_calls[{id, type: function, function{name, arguments}}]",
     "role: tool 的 tool_call_id + content",
     "tools[{type: function, function{name, description, parameters}}]",
-    "reasoning_effort(openai 方言;off → none)/ thinking{type} + reasoning_effort(deepseek 方言)",
+    "reasoning_effort(openai 方言;off → none)/ thinking{type} + reasoning_effort(deepseek 方言)/ reasoning.effort(openrouter;off → none)/ chat_template_kwargs{enable_thinking, preserve_thinking}(qwen)/ thinking{type, clear_thinking}(zai);未设强度不发",
     "max_completion_tokens(openai 方言)/ max_tokens(其余):配置了 maxTokens 才发",
     "prompt_cache_retention: 24h:cacheRetention 为 long 时才发,已知不接受的端点除外",
     "extraBody passes through for ordinary requests; explicit effort and maxTokens take priority",
@@ -203,9 +239,9 @@ export const OPENAI_COMPAT_FIELDS: FieldTable = {
   ],
   reads: [
     "choices[0].delta.content / refusal → text",
-    "choices[0].delta.reasoning_content → reasoning(全文,可编辑)",
+    "choices[0].delta 的 reasoningField、reasoning_content、reasoning、reasoning_text 中第一个非空的 → reasoning(全文,可编辑)",
     "choices[0].delta.tool_calls[{index, id, function{name, arguments}}] → toolCalls",
-    "choices[0].finish_reason → stopReason(length → 截断;异常或未知值 → ProviderError)",
+    "choices[0].finish_reason → stopReason(length → 截断;error 且未开始工具调用 → 可重试;其余异常或未知值 → ProviderError;读到 [DONE] 却没有 → 按有无工具调用推断)",
     "usage.prompt_tokens / completion_tokens → inputTokens / outputTokens",
     "usage.prompt_cache_hit_tokens 或 prompt_tokens_details.cached_tokens → cacheReadTokens",
     "usage.completion_tokens_details.reasoning_tokens → reasoningTokens",
@@ -224,6 +260,7 @@ export const OPENAI_COMPAT_FIELDS: FieldTable = {
 function messageToWire(
   m: Exclude<Message, { role: "tool" }>,
   reasoningField?: string,
+  model?: string,
 ): Record<string, unknown> {
   switch (m.role) {
     case "system":
@@ -245,7 +282,11 @@ function messageToWire(
       return {
         role: "assistant",
         content: m.content,
-        ...(reasoningField && { [reasoningField]: m.reasoning ?? "" }),
+        // 别的模型产生的推理不回传:新模型会把它当成回答的一部分(照 pi);字段照发空串。
+        ...(reasoningField && {
+          [reasoningField]:
+            m.reasoningModel === undefined || m.reasoningModel === model ? (m.reasoning ?? "") : "",
+        }),
         ...(m.toolCalls.length > 0 && {
           tool_calls: m.toolCalls.map((tc) => ({
             id: tc.id,
@@ -261,6 +302,7 @@ function messageToWire(
 export function toWire(
   messages: Message[],
   reasoningField?: string,
+  model?: string,
 ): { messages: Record<string, unknown>[]; map: number[] } {
   const out: Record<string, unknown>[] = [];
   const map: number[] = [];
@@ -273,7 +315,7 @@ export function toWire(
     if (m.role !== "tool") {
       flush();
       map.push(out.length);
-      out.push(messageToWire(m, reasoningField));
+      out.push(messageToWire(m, reasoningField, model));
       continue;
     }
     map.push(out.length);
@@ -359,7 +401,7 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
       throw new Error(
         "This Chat model always searches and cannot provide a tool-free summary. Select a general-purpose model or use Responses.",
       );
-    const { messages } = toWire(messagesOf(input), opts.reasoningField);
+    const { messages } = toWire(messagesOf(input), opts.reasoningField, opts.model);
     const body: Record<string, unknown> = {
       model: opts.model,
       messages,
@@ -415,7 +457,7 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
     wireMap: (input) => {
       if (input.native)
         throw new Error("Chat Completions cannot replay a native Responses window.");
-      return toWire(messagesOf(input), opts.reasoningField).map;
+      return toWire(messagesOf(input), opts.reasoningField, opts.model).map;
     },
     listModels: (signal) => fetchModelIds(`${baseUrl}/models`, headers, signal),
     async complete(
@@ -462,8 +504,9 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
             let turn: AssistantTurn;
             try {
               for await (const chunk of stream.events) {
-                feedChunk(acc, chunk as SseChunk, emit);
+                feedChunk(acc, chunk as SseChunk, emit, opts.reasoningField);
               }
+              acc.done = stream.done();
               turn = finishAcc(acc, Boolean(signal?.aborted));
             } catch (err) {
               // 打断:已流出的部分作为 aborted turn 返回,由循环记入日志,不丢真相。

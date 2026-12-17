@@ -394,7 +394,7 @@ export function systemSectionAction(
   }
 }
 
-/** 上下文面板(Ctrl+E)复用编辑流程;其余动作沿用已有命令。 */
+/** 上下文面板(Alt+E)复用编辑流程;其余动作沿用已有命令。 */
 export async function contextAction(
   ctx: TuiContext,
   action: ContextAction,

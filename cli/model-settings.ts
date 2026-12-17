@@ -56,6 +56,8 @@ export type ModelSettings = {
   switchModel(name: string): ModelChoice;
   /** 写入某供应商的 key 并落盘。 */
   setKey(providerName: string, key: string): void;
+  /** 从凭据文件删掉某供应商的 key;只按名字,不读 key 的值。 */
+  removeKey?(providerName: string): void;
   /** 把某模型设为缺省并落盘。 */
   setDefault(model: string): void;
   /** 供应商清单(名、协议、key 来源、环境变量名、配置里的模型),登录对话框用。 */

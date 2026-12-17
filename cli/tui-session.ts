@@ -41,6 +41,7 @@ import {
   restoreSessionSetup,
   type SessionSetup,
   withCurrentDisplay,
+  withExplicitResumed,
 } from "./session-setup.js";
 import type { ExitState } from "./session-view.js";
 import { applyTheme, currentTheme, resolveTheme, type ThemeColors } from "./theme.js";
@@ -707,10 +708,19 @@ export async function startTuiSession(options: {
           : undefined;
       candidate = session;
       if (session) adoptSession(session);
-      const history =
+      const restored =
         source === "history" && session
           ? restoreSessionSetup(session.log.events, saved.values)
           : undefined;
+      // 启动时的恢复(-c、--resume FILE):命令行这一次明确给出的模型、强度等盖过会话记录,与 once 相同。
+      const history =
+        restored && argv
+          ? withExplicitResumed(
+              restored,
+              parseCommonArgs([...argv], { deferUnknown: true }),
+              boot.config.presets,
+            )
+          : restored;
       let setup = history?.setup ?? (source === "defaults" ? saved : originalSetup);
       if (history?.missing.length) {
         const reviewed = await old.view.reviewSetup(setup, history.missing);
@@ -1136,6 +1146,8 @@ export async function startTuiSession(options: {
     return closing;
   }
   const session = options.session ? withSessions(options.session) : open(options.args);
+  // 启动的界面能收输入时为 true;恢复的会话要等准备完成、只读视图换成新视图,准备取消或失败为 false。
+  let ready: Promise<boolean> = Promise.resolve(true);
   if (session.resumed) {
     try {
       current = { session, args: options.args, view: prepareView(session, options.args)() };
@@ -1144,8 +1156,13 @@ export async function startTuiSession(options: {
       throw error;
     }
     adoptSession(session);
-    void switchSession({ kind: "resume", file: session.sessionFile }).catch((error) =>
-      current.view.note(errorMessage(error)),
+    const readOnly = current.view;
+    ready = switchSession({ kind: "resume", file: session.sessionFile }).then(
+      () => current.view !== readOnly,
+      (error) => {
+        current.view.note(errorMessage(error));
+        return false;
+      },
     );
   } else {
     const failStartup = async (
@@ -1213,5 +1230,11 @@ export async function startTuiSession(options: {
       return failStartup(error, ready.runtime, view);
     }
   }
-  return { app: () => current.view, switchSession, close, file: () => current.session.sessionFile };
+  return {
+    app: () => current.view,
+    ready,
+    switchSession,
+    close,
+    file: () => current.session.sessionFile,
+  };
 }

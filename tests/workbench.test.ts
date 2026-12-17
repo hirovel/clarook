@@ -1,4 +1,4 @@
-// 上下文工作台(Ctrl+E):一列就是下一次请求的正文,系统提示词与工具定义在前,被覆盖与被丢弃的留在原位,
+// 上下文工作台(Alt+E):一列就是下一次请求的正文,系统提示词与工具定义在前,被覆盖与被丢弃的留在原位,
 // 缓存线画在上次发到的那条之下,改动后上移变金;system 行 Enter 翻段,落成对 #0 的编辑。
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -381,7 +381,7 @@ describe("工作台的界面", () => {
     app.stop();
   });
 
-  it("头行有总量与缓存;预览随光标;Enter 在消息上出编号动作单;Ctrl+E 再按关闭", async () => {
+  it("头行有总量与缓存;预览随光标;Enter 在消息上出编号动作单;Alt+E 再按关闭", async () => {
     const { app, log, ins, term } = boot();
     await app.submit("same task");
     await app.submit("same task");
@@ -391,7 +391,7 @@ describe("工作台的界面", () => {
       (last, event, index) => (event.type === "user/message" ? index : last),
       -1,
     );
-    term.feed("\x05");
+    term.feed("\x1be");
     await tick();
     expect(app.inspector.isOpen()).toBe(true);
     let s = ins();
@@ -438,7 +438,7 @@ describe("工作台的界面", () => {
     expect(app.draft()).toBe("未发送的草稿\nsecond line");
     expect(log.events).toHaveLength(count);
     app.inspector.key("\x1b");
-    term.feed("\x05");
+    term.feed("\x1be");
     await tick();
     expect(app.inspector.isOpen()).toBe(false);
     expect(app.draft()).toBe("未发送的草稿\nsecond line");

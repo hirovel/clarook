@@ -2,9 +2,17 @@
 // 截断策略可换:默认保尾,自定义策略经 createBashTool 注入。
 // 每条命令从构造目录开始;cd 只影响本条命令,不从输出恢复运行状态。
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdtempSync, openSync, readSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { Type } from "@sinclair/typebox";
 import type { ToolOutput } from "../../src/exchange.js";
 import { textResult } from "../../src/tool-result.js";
@@ -19,6 +27,8 @@ const PREVIEW_BYTES = 50 * 1024;
 const PROGRAM_BYTES = 1024 * 1024;
 /** 执行中部分输出的最小间隔:输出再密也只按这个节奏交出当前尾部。 */
 const UPDATE_THROTTLE_MS = 100;
+/** shell 退出后输出管道静默多久就返回;与 pi 的 EXIT_STDIO_GRACE_MS 相同。 */
+const EXIT_IDLE_MS = 100;
 
 /** 有人观察才准备部分输出;没有 onUpdate 时 run 不做任何额外工作。 */
 const partialOutput = (ctx: ToolContext) =>
@@ -34,7 +44,7 @@ export async function executeUserShell(
   onPreview?: (text: string) => void,
   truncate: TruncationPolicy = keepTail(),
 ): Promise<{ content: string; isError: boolean; status: string }> {
-  const shell = findBash();
+  const shell = localBash();
   if (!shell) throw new Error("bash not found. Install Git for Windows or set CLAROOK_SHELL.");
   const result = await run(bashLaunch(shell), command, ctx.signal, {
     cwd,
@@ -93,7 +103,7 @@ export function createBashTool(
       ),
     }),
     async execute(args, ctx) {
-      const shell = findBash();
+      const shell = localBash();
       if (!shell) {
         throw new Error(
           "bash not found. Options: 1. install Git for Windows; 2. set CLAROOK_SHELL to a bash executable.",
@@ -149,22 +159,34 @@ const UTF8_OUTPUT_PREFIX =
   "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n";
 
 /** 探测所需的环境。测试注入,缺省读本机。 */
-export type PowerShellProbe = {
+export type ShellProbe = {
   platform: NodeJS.Platform;
   env: NodeJS.ProcessEnv;
   exists: (path: string) => boolean;
-  /** 在 PATH 里找可执行文件,找不到返回 undefined。 */
-  onPath: (name: string) => string | undefined;
+  /** 在 PATH 里找可执行文件,按 where.exe 的顺序返回存在的全部结果。 */
+  onPath: (name: string) => string[];
+  /** `git var GIT_SHELL_PATH` 的输出(Git 2.47 起);问不到返回 undefined。 */
+  gitShell: (git: string) => string | undefined;
 };
 
-const localProbe = (): PowerShellProbe => ({
+const localProbe = (): ShellProbe => ({
   platform: process.platform,
   env: process.env,
   exists: existsSync,
   onPath: (name) => {
     const where = spawnSync("where.exe", [name], { encoding: "utf8", timeout: 5000 });
-    const found = where.stdout?.split(/\r?\n/)[0]?.trim();
-    return found && existsSync(found) ? found : undefined;
+    return (where.stdout ?? "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && existsSync(line));
+  },
+  gitShell: (git) => {
+    const result = spawnSync(git, ["var", "GIT_SHELL_PATH"], {
+      encoding: "utf8",
+      timeout: 5000,
+      windowsHide: true,
+    });
+    return result.status === 0 ? result.stdout.trim() : undefined;
   },
 });
 
@@ -172,7 +194,7 @@ const localProbe = (): PowerShellProbe => ({
  * 找 PowerShell:PATH 上的 pwsh.exe、安装目录里的 PowerShell 7、PATH 上的 powershell.exe、系统自带的 Windows PowerShell。
  * 只在原生 Windows 上可用;其他系统上 bash 已经覆盖同样的用途。
  */
-export function findPowerShell(probe: PowerShellProbe = localProbe()): string {
+export function findPowerShell(probe: ShellProbe = localProbe()): string {
   if (probe.env.CLAROOK_POWERSHELL) return probe.env.CLAROOK_POWERSHELL;
   if (probe.platform !== "win32")
     throw new Error("The powershell tool is only available on Windows.");
@@ -181,9 +203,9 @@ export function findPowerShell(probe: PowerShellProbe = localProbe()): string {
     return path && probe.exists(path) ? path : undefined;
   };
   const found =
-    probe.onPath("pwsh.exe") ??
+    probe.onPath("pwsh.exe")[0] ??
     installed(probe.env.ProgramFiles, "PowerShell", "7", "pwsh.exe") ??
-    probe.onPath("powershell.exe") ??
+    probe.onPath("powershell.exe")[0] ??
     installed(probe.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   if (!found)
     throw new Error(
@@ -258,41 +280,100 @@ function applyTruncation(
     bytes: number;
     missingFrom: number | undefined;
     exitCode: number;
+    /** 全文临时文件写不了的原因。 */
+    error?: string;
   },
 ): string {
   // 先按原文截取窗口,范围说明的行号与字节数才对得上全文文件;再折叠窗口里的连续重复,只缩小给模型看的文字。
   const t = truncate(output);
   const shown = foldRepeats(t.text).trimEnd();
   if (!t.truncated && !capture.omitted && capture.missingFrom === undefined) return shown;
-  // 仅截断展示;无 Recording 的直接调用只在需要时写临时原文。
-  const fullPath = capture.path ?? join(mkdtempSync(join(tmpdir(), "kernel-bash-")), "output.txt");
-  if (!capture.path) writeFileSync(fullPath, output, "utf8");
+  // 仅截断展示;无 Recording 的直接调用只在需要时写临时原文。写不了时与采集途中失败一样,说明原因而不报错。
+  let fullPath = capture.path;
+  let error = capture.error;
+  if (!fullPath && error === undefined) {
+    try {
+      fullPath = join(mkdtempSync(join(tmpdir(), "kernel-bash-")), "output.txt");
+      writeFileSync(fullPath, output, "utf8");
+    } catch (cause) {
+      fullPath = undefined;
+      error = (cause as Error).message;
+    }
+  }
   const range = capture.omitted
     ? `showing last ${Buffer.byteLength(t.text, "utf8")} of ${capture.bytes} captured bytes`
     : t.truncated
       ? (t.note ?? "output truncated")
       : "output shown in full";
-  const location =
-    capture.missingFrom === undefined
+  const location = !fullPath
+    ? `The full output could not be saved: ${error}. To see more, rerun the command with its output narrowed or redirected to a file.`
+    : capture.missingFrom === undefined
       ? `Full output: ${fullPath}`
       : `Recording incomplete from byte ${capture.missingFrom}; available prefix: ${fullPath}`;
   // 截断时说明下一步:带这句话时,下一步更常去查全文而不是重跑命令(观察数据,见架构文档第十七代)。路径留在末尾。
   const next =
-    t.truncated || capture.omitted
+    fullPath && (t.truncated || capture.omitted)
       ? "To see the rest, search the full output or read part of it instead of rerunning the command. "
       : "";
   return `${shown}\n[${range}. ${capture.exitCode === 0 ? "Exit code: 0. " : ""}${next}${location}]`;
 }
 
-function findBash(): string | null {
-  if (process.env.CLAROOK_SHELL) return process.env.CLAROOK_SHELL;
-  if (process.platform !== "win32") return "bash";
-  const gitBash = join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "bin", "bash.exe");
-  if (existsSync(gitBash)) return gitBash;
-  const where = spawnSync("where.exe", ["bash.exe"], { encoding: "utf8" });
-  const found = where.stdout?.split(/\r?\n/)[0]?.trim();
-  return found || null;
+/**
+ * WSL 的启动器:%SystemRoot%\System32(或 Sysnative)\bash.exe,以及 WindowsApps 下的同名别名。
+ * 它们把命令交给 Linux 子系统,Windows 的环境变量与路径都不过去;PATH 里它们通常排在用户装的 Git 之前。
+ */
+function isWslLauncher(path: string, env: NodeJS.ProcessEnv): boolean {
+  const normalized = win32.normalize(path).toLowerCase();
+  if (normalized.split("\\").includes("windowsapps")) return true;
+  const root = env.SystemRoot ?? "C:\\Windows";
+  return ["System32", "Sysnative"].some(
+    (dir) => normalized === win32.join(root, dir, "bash.exe").toLowerCase(),
+  );
 }
+
+/** Git for Windows 报告的 POSIX shell 是 <根>\usr\bin\sh.exe。 */
+const GIT_SHELL_SUFFIX = win32.join("usr", "bin", "sh.exe");
+
+/**
+ * 找 bash,顺序照 pi 的 getShellConfig(utils/shell.ts):CLAROOK_SHELL;非 Windows 用 PATH 上的 bash;
+ * Windows 上先看 Program Files 与 Program Files (x86) 里的 Git Bash,再问 PATH 上的 git.exe 自己装在哪
+ * (`git var GIT_SHELL_PATH`,任何安装目录都对),最后才在 PATH 上找 bash.exe,并跳过 WSL 启动器。
+ * 取 <根>\bin\bash.exe 而不是 git 报告的 sh.exe:前者设好 MSYSTEM 与 PATH,ls 之类才找得到。
+ */
+export function findBash(probe: ShellProbe): string | null {
+  if (probe.env.CLAROOK_SHELL) return probe.env.CLAROOK_SHELL;
+  if (probe.platform !== "win32") return "bash";
+  for (const root of [probe.env.ProgramFiles, probe.env["ProgramFiles(x86)"]]) {
+    const path = root && win32.join(root, "Git", "bin", "bash.exe");
+    if (path && probe.exists(path)) return path;
+  }
+  const git = probe.onPath("git.exe")[0];
+  const reported = git && probe.gitShell(git);
+  if (reported) {
+    const shell = win32.normalize(reported);
+    if (shell.toLowerCase().endsWith(`\\${GIT_SHELL_SUFFIX}`)) {
+      const bash = win32.join(shell.slice(0, -GIT_SHELL_SUFFIX.length), "bin", "bash.exe");
+      if (probe.exists(bash)) return bash;
+    }
+  }
+  return probe.onPath("bash.exe").find((path) => !isWslLauncher(path, probe.env)) ?? null;
+}
+
+/**
+ * Windows 上的查找要同步起 where.exe 与 git(上百毫秒),结果记下来,直到那个文件不在了再找;
+ * 找不到不记。CLAROOK_SHELL 与非 Windows 每次直接取,不缓存。
+ */
+export function bashLookup(probe: () => ShellProbe = localProbe): () => string | null {
+  let found: string | undefined;
+  return () => {
+    const local = probe();
+    if (local.env.CLAROOK_SHELL || local.platform !== "win32") return findBash(local);
+    if (!found || !local.exists(found)) found = findBash(local) ?? undefined;
+    return found ?? null;
+  };
+}
+
+const localBash = bashLookup();
 
 type RunResult = {
   output: string;
@@ -329,6 +410,11 @@ function run(
   },
 ): Promise<RunResult> {
   if (signal.aborted) return Promise.reject(new Error("command interrupted before starting"));
+  // 照 pi:目录被删或移走时 spawn 报 ENOENT 并带着 shell 的名字,看起来像没装 bash。
+  if (!existsSync(limits.cwd))
+    return Promise.reject(
+      new Error(`Working directory does not exist: ${limits.cwd}. The command did not run.`),
+    );
   return new Promise((resolvePromise, rejectPromise) => {
     // POSIX 下 detached 开进程组,打断时整组杀掉;Windows 用 taskkill /T 杀进程树。
     const child = spawn(launch.file, [...launch.args, command], {
@@ -343,6 +429,8 @@ function run(
     let omitted = false;
     let outputPath: string | undefined;
     let outputFd: number | undefined;
+    /** 全文临时文件写不了的原因;此后只采集尾部,命令照常跑完。 */
+    let fullOutputError: string | undefined;
     let captureError: Error | undefined;
     let aborted = false;
     let timedOut = false;
@@ -350,6 +438,13 @@ function run(
     let killError: Error | undefined;
     let updateTimer: NodeJS.Timeout | undefined;
     let lastUpdateAt = 0;
+    /** shell 退出后的静默计时;到时按 shell 的退出码返回。 */
+    let idleTimer: NodeJS.Timeout | undefined;
+    let finished = false;
+    const armIdle = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => shellExit && finish(shellExit), EXIT_IDLE_MS);
+    };
     // shell 本身先退出、而它启动的后台进程还占着输出管道时,超时报告要说清这一点。
     let shellExit: { exitCode: number; signal?: string; afterMs: number } | undefined;
     const startedAt = Date.now();
@@ -382,6 +477,7 @@ function run(
           bytes,
           missingFrom: limits.output?.ref.missingFrom,
           exitCode,
+          ...(fullOutputError !== undefined && { error: fullOutputError }),
         });
       } catch (error) {
         if (!killed) throw error;
@@ -426,17 +522,29 @@ function run(
       try {
         limits.output?.write(d);
         const combined = Buffer.concat([tail, d]);
-        if (!limits.output) {
-          if (outputFd !== undefined) writeFileSync(outputFd, d);
-          else if (combined.length > PREVIEW_BYTES) {
-            outputPath = join(mkdtempSync(join(tmpdir(), "kernel-bash-")), "output.txt");
-            outputFd = openSync(outputPath, "w");
-            writeFileSync(outputFd, combined);
+        if (!limits.output && fullOutputError === undefined) {
+          try {
+            if (outputFd !== undefined) writeFileSync(outputFd, d);
+            else if (combined.length > PREVIEW_BYTES) {
+              outputPath = join(mkdtempSync(join(tmpdir(), "kernel-bash-")), "output.txt");
+              outputFd = openSync(outputPath, "w");
+              writeFileSync(outputFd, combined);
+            }
+          } catch (error) {
+            // 照 pi(1.6.1):临时目录不可写或满时只放弃全文文件,尾部照收。写了一半的文件会被当成全文,不给出它的路径。
+            fullOutputError = (error as Error).message;
+            try {
+              if (outputFd !== undefined) closeSync(outputFd);
+              if (outputPath) rmSync(dirname(outputPath), { recursive: true, force: true });
+            } catch {}
+            outputFd = undefined;
+            outputPath = undefined;
           }
         }
         omitted ||= combined.length > PREVIEW_BYTES;
         tail = combined.subarray(Math.max(0, combined.length - PREVIEW_BYTES));
         bytes += d.length;
+        if (shellExit) armIdle();
         limits.onPreview?.(tailText());
         if (limits.onUpdate && !updateTimer) {
           const delay = UPDATE_THROTTLE_MS - (Date.now() - lastUpdateAt);
@@ -470,6 +578,7 @@ function run(
       signal.removeEventListener("abort", onAbort);
       if (timer) clearTimeout(timer);
       if (updateTimer) clearTimeout(updateTimer);
+      if (idleTimer) clearTimeout(idleTimer);
       if (outputFd !== undefined) {
         try {
           closeSync(outputFd);
@@ -485,14 +594,25 @@ function run(
       cleanup();
       rejectPromise(err);
     });
+    // 照 pi(utils/child-process.ts waitForChildProcess):shell 退出后不等管道关闭,等输出静默 EXIT_IDLE_MS;
+    // 每来一块输出重新计时,还在写的后台进程不会被截掉尾部。静默到时收起管道正常返回,后台进程继续跑。
     child.on("exit", (code, sig) => {
       shellExit = { ...exitStatus(code, sig), afterMs: Date.now() - startedAt };
+      armIdle();
     });
-    child.on("close", (code, sig) => {
+    child.on("close", (code, sig) => finish(exitStatus(code, sig)));
+    const finish = ({ exitCode, signal: exitSignal }: { exitCode: number; signal?: string }) => {
+      if (finished) return;
+      finished = true;
       cleanup();
       if (killError) return;
+      // 后台进程还占着管道:不再读它,也不让它拖住本进程退出。
+      child.stdout.removeListener("data", onData);
+      child.stderr.removeListener("data", onData);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.unref();
       if (captureError) return rejectPromise(captureError);
-      const { exitCode, signal: exitSignal } = exitStatus(code, sig);
       try {
         const path = limits.output?.path ?? outputPath;
         let programText = tail.toString("utf8");
@@ -525,6 +645,6 @@ function run(
       } catch (error) {
         rejectPromise(error);
       }
-    });
+    };
   });
 }

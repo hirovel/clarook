@@ -197,7 +197,7 @@ it("自动扩展可贡献flag但不进入显式选择", async () => {
   expect(args.rest).toEqual(["task"]);
 });
 
-it("显式重载更新本地ESM依赖,候选未提交保原代且旧lazy依赖随租用存活", async () => {
+it("显式重载更新本地ESM与TypeScript依赖,候选未提交保原代且旧lazy依赖随租用存活", async () => {
   const cwd = testDirectory("extension-code-");
   // Node原生hook必须在真实Node中验证,Vite的动态导入缓存不是生产加载器。
   const code = `
@@ -213,16 +213,25 @@ it("显式重载更新本地ESM依赖,候选未提交保原代且旧lazy依赖�
     writeFileSync(join(cwd, "lazy.ts"), "let count: number = 0; export const next = () => ++count;");
     const entry = version => 'import { value } from "./bridge.js"; export const flags = { version: { type: "string", default: "entry-v' + version + '/" + value } }; export default () => ({ readLazy: async () => (await import("./lazy.ts")).next() });';
     writeFileSync(source, entry(1));
+    // TypeScript 扩展走 jiti:enum、不带扩展名与写成 .js 的相对导入、按包名导入宿主模块。
+    const typed = join(cwd, "typed.ts");
+    const typedEntry = version => 'import { value } from "./helper"; import { value as same } from "./helper.js"; import { importExtensionModules as host } from "clarook/dist/cli/extensions.js"; enum Mode { V = "typed-v' + version + '" } export const flags = { typed: { type: "string", default: Mode.V + "/" + value + "/" + (value === same) } }; export default () => host;';
+    writeFileSync(typed, typedEntry(1));
     const baseline = acquireExtensionCode(), candidate = acquireExtensionCode(true);
     const next = acquireExtensionCode(true), failed = acquireExtensionCode(true);
     let old;
     try {
-      const original = await importExtensionModules([source], cwd, [], baseline);
+      const original = await importExtensionModules([source, typed], cwd, [], baseline);
       assert.equal(original[0].flags[0].default, "entry-v1/helper-v1");
+      assert.equal(original[1].flags[0].default, "typed-v1/helper-v1/true");
+      assert.equal(original[1].factory(), importExtensionModules);
       writeFileSync(helper, 'export const value: string = "helper-v2";');
-      const changed = await importExtensionModules([source], cwd, [], candidate);
+      const changed = await importExtensionModules([source, typed], cwd, [], candidate);
       assert.equal(changed[0].flags[0].default, "entry-v1/helper-v2");
-      assert.equal((await importExtensionModules([source], cwd))[0].factory, original[0].factory);
+      assert.equal(changed[1].flags[0].default, "typed-v1/helper-v2/true");
+      const unchanged = await importExtensionModules([source, typed], cwd);
+      assert.equal(unchanged[0].factory, original[0].factory);
+      assert.equal(unchanged[1].factory, original[1].factory);
       candidate.activate();
       baseline.activate();
       assert.equal((await importExtensionModules([source], cwd))[0].factory, changed[0].factory);
@@ -230,8 +239,10 @@ it("显式重载更新本地ESM依赖,候选未提交保原代且旧lazy依赖�
       assert.equal(await readOld(), 1);
       old = acquireExtensionCode();
       writeFileSync(source, entry(2));
-      const replacement = await importExtensionModules([source], cwd, [], next);
+      writeFileSync(typed, typedEntry(2));
+      const replacement = await importExtensionModules([source, typed], cwd, [], next);
       assert.equal(replacement[0].flags[0].default, "entry-v2/helper-v2");
+      assert.equal(replacement[1].flags[0].default, "typed-v2/helper-v2/true");
       next.activate();
       candidate.activate();
       old.activate();
@@ -245,6 +256,9 @@ it("显式重载更新本地ESM依赖,候选未提交保原代且旧lazy依赖�
       const broken = join(cwd, "broken.mjs");
       writeFileSync(broken, 'throw new Error("candidate code failed");');
       await assert.rejects(importExtensionModules([broken], cwd, [], failed), /candidate code failed/);
+      const brokenTyped = join(cwd, "broken.ts");
+      writeFileSync(brokenTyped, "export const = 1;");
+      await assert.rejects(importExtensionModules([brokenTyped], cwd, [], failed), /Unexpected token[\\s\\S]*broken\\.ts:1:/);
       failed.dispose();
       assert.equal((await importExtensionModules([source], cwd))[0].factory, replacement[0].factory);
       process.stdout.write(JSON.stringify({ dependency: changed[0].flags[0].default, entry: replacement[0].flags[0].default, oldLazy, newLazy }));

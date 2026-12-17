@@ -14,6 +14,7 @@ import { contextBreakdown, estimateTokens, toolDefinitionTokens } from "../src/c
 import { fmtCost, fmtCostApprox } from "../src/cost.js";
 import { now } from "../src/events.js";
 import type { ImageInput } from "../src/images.js";
+import { EventLog } from "../src/log.js";
 import { EFFORT_LEVELS, parseEffort } from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { unresolvedCalls } from "../src/recovery.js";
@@ -95,7 +96,13 @@ import { enterShell, runUserShell, shellDraft, shellHelp } from "./tui-shell.js"
 import { slotCommand, slotsList } from "./tui-slots.js";
 import { openShortcutHelp } from "./tui-status.js";
 import { TextEditor } from "./tui-text-editor.js";
-import { Key, matchesKey, truncateToWidth } from "./ui/index.js";
+import {
+  type AutocompleteItem,
+  fuzzyFilter,
+  Key,
+  matchesKey,
+  truncateToWidth,
+} from "./ui/index.js";
 import { unusedDefinitions } from "./unused-definitions.js";
 import { installedVersion, UPDATE_COMMAND } from "./update-check.js";
 
@@ -189,16 +196,19 @@ async function submitMessage(
   const images = fromEditor ? ctx.draftImages.map((image) => ({ ...image })) : [];
   // @引用指向图片文件时作为图片附上,与粘贴图片路径同一条读取路径;读不了的留给下面按文件报告。
   const refImages = new Map<string, ImageInput>();
+  // 缩放或转码过的图片的说明句:界面提示与消息正文各带一份,模型才知道坐标怎么换算。
+  const refNotes = new Map<string, string>();
   // 图片读不了的原因(超过 48 MiB、签名不对)留着:按文件报告时说这个,而不是按文本附件的 50 KiB 上限。
   const imageErrors = new Map<string, string>();
   for (const ref of fileRefs(source)) {
     const path = resolve(ctx.cwd, ref);
     if (refImages.has(path)) continue;
-    const image = await imageFromPath(ref, ctx.cwd).catch((error: unknown) => {
+    const fitted = await imageFromPath(ref, ctx.cwd).catch((error: unknown) => {
       imageErrors.set(path, (error as Error).message);
       return undefined;
     });
-    if (image) refImages.set(path, image);
+    if (fitted) refImages.set(path, fitted.image);
+    if (fitted?.note) refNotes.set(path, fitted.note);
   }
   const inputId = ctx.deps.inputs?.draftId;
   // 非空编辑沿用原draftId;晚A只有仍匹配快照时才可消费该身份,避免吞掉保存的B。
@@ -227,7 +237,10 @@ async function submitMessage(
           transformed ? body : (expand?.() ?? body),
           new Set(refImages.keys()),
         );
+        const notes: string[] = [];
         for (const a of expanded.attachments) {
+          const note = a.image ? refNotes.get(a.path) : undefined;
+          if (note) notes.push(`@${a.ref}: ${note}`);
           ctx.note(
             a.skipped
               ? c.danger(
@@ -235,12 +248,12 @@ async function submitMessage(
                 )
               : c.subtle(
                   a.image
-                    ? `· attached @${a.ref} as an image`
+                    ? `· attached @${a.ref} as an image${note ? `. ${note}` : ""}`
                     : `· attached @${a.ref} (${a.bytes} bytes)`,
                 ),
           );
         }
-        return expanded.text;
+        return notes.length ? `${expanded.text}\n\n${notes.join("\n")}` : expanded.text;
       },
       accepted: (result) => {
         if (result.status === "accepted" && result.queued) {
@@ -984,6 +997,13 @@ async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
   ctx.note(await applySlot(ctx, chosen, v));
 }
 
+/** app.thinking.cycle:auto → 模型声明的各级(没声明就全部)→ auto。 */
+export async function cycleEffort(ctx: TuiContext): Promise<void> {
+  const order = ["auto", ...(ctx.model.effortLevels ?? EFFORT_LEVELS)];
+  const next = order[(order.indexOf(ctx.agent.effort ?? "auto") + 1) % order.length] as string;
+  ctx.note(await setEffort(ctx, next));
+}
+
 /** 强度级别:缺省不传;设了就记进每条 request 事件,下一请求生效。 */
 async function setEffort(ctx: TuiContext, arg: string): Promise<string> {
   const levels = ctx.model.effortLevels;
@@ -1283,6 +1303,17 @@ export function openLogin(ctx: TuiContext, opts: { intro?: string; provider?: st
             ),
           );
       },
+      ...(settings.removeKey && {
+        removeKey: (p: string) => {
+          settings.removeKey?.(p);
+          const left = settings.providers?.().find((provider) => provider.name === p)?.keySource;
+          ctx.note(
+            c.muted(
+              `· key for ${p} removed from the credentials file${left ? ` · a key still comes from the ${left === "env" ? "environment" : left}` : ""}`,
+            ),
+          );
+        },
+      }),
       useModel: (name, setDefault) => {
         if (!useModel(ctx, name, setDefault))
           throw new Error(
@@ -1361,6 +1392,90 @@ async function toolsCommand(ctx: TuiContext, arg: string): Promise<void> {
 
 // ---------- 会话(/session) ----------
 
+/** /session 的子命令与说明;选单与参数补全共用。 */
+function sessionActions(ctx: TuiContext): { label: string; note: string }[] {
+  return [
+    { label: "new", note: "a fresh log with the same model and config" },
+    { label: "tree", note: "browse routes, preview input, select or stop and switch" },
+    { label: "extract", note: "save the current route to a new file; stay here" },
+    { label: "duplicate", note: "save all routes to a new file; stay here" },
+    { label: "export", note: "save all routes as an offline HTML viewer; no upload" },
+    { label: "share", note: "upload that viewer as a secret GitHub gist; asks first" },
+    { label: "resume", note: "search recorded conversations by text, name, model or path" },
+    {
+      label: "name",
+      note: plainDisplayText(
+        sessionName(ctx.log.events) ?? "add a display name; leave empty to clear",
+      ),
+    },
+    { label: "directory", note: `working directory: ${ctx.cwd}` },
+    { label: "list", note: "recent session files" },
+    { label: "inputs", note: `${ctx.agent.queued} pending · continue, edit or remove` },
+    { label: "recovery", note: "tool calls with unknown outcomes" },
+  ];
+}
+
+/**
+ * 内置命令的参数补全:取值固定或能列出的几个命令。与扩展命令走同一个补全接口;
+ * /set 两段(槽、值)都补,补全值写成整段参数。
+ */
+export function argumentCompletions(
+  context: () => TuiContext,
+): Record<string, (typed: string) => AutocompleteItem[] | null> {
+  const pick = (options: { label: string; note?: string }[], typed: string, lead = "") => {
+    const items = fuzzyFilter(options, typed, (option) => option.label).map((option) => ({
+      value: `${lead}${option.label}`,
+      label: option.label,
+      ...(option.note && { description: option.note }),
+    }));
+    return items.length ? items : null;
+  };
+  // 列表来自配置或运行状态,读不到时不补全,不打断输入。
+  const safe =
+    (complete: (typed: string, ctx: TuiContext) => AutocompleteItem[] | null) =>
+    (typed: string): AutocompleteItem[] | null => {
+      try {
+        return complete(typed, context());
+      } catch {
+        return null;
+      }
+    };
+  return {
+    model: safe((typed, ctx) =>
+      pick(
+        [
+          ...(ctx.deps.settings?.listModels() ?? []).map((label) => ({ label })),
+          { label: "list", note: "ask the provider what it serves" },
+          { label: "default", note: "save the current model as the default" },
+        ],
+        typed,
+      ),
+    ),
+    login: safe((typed, ctx) =>
+      pick(
+        (ctx.deps.settings?.providers?.() ?? []).map((p) => ({ label: p.name, note: p.protocol })),
+        typed,
+      ),
+    ),
+    session: safe((typed, ctx) => pick(sessionActions(ctx), typed)),
+    inspect: safe((typed, ctx) =>
+      pick(
+        INSPECT_SECTIONS.map((section) => ({ label: section.name, note: section.note(ctx) })),
+        typed,
+      ),
+    ),
+    set: safe((typed, ctx) => {
+      const [slot, value] = commandParts(typed);
+      if (typed.includes(" ") && isSlotName(slot))
+        return pick(slotValues(ctx, slot), value, `${slot} `);
+      return pick(
+        SLOTS.map((label) => ({ label, note: `${slotCurrent(ctx, label)} · ${slotNote(label)}` })),
+        typed,
+      );
+    }),
+  };
+}
+
 async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false): Promise<void> {
   const sw = ctx.deps.switchSession;
   const [sub, restArg] = commandParts(arg);
@@ -1391,25 +1506,7 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
             [sessionName(ctx.log.events), ctx.deps.info.sessionFile].filter(Boolean).join(" · "),
           ),
         ),
-        [
-          { label: "new", note: "a fresh log with the same model and config" },
-          { label: "tree", note: "browse routes, preview input, select or stop and switch" },
-          { label: "extract", note: "save the current route to a new file; stay here" },
-          { label: "duplicate", note: "save all routes to a new file; stay here" },
-          { label: "export", note: "save all routes as an offline HTML viewer; no upload" },
-          { label: "share", note: "upload that viewer as a secret GitHub gist; asks first" },
-          { label: "resume", note: "search recorded conversations by text, name, model or path" },
-          {
-            label: "name",
-            note: plainDisplayText(
-              sessionName(ctx.log.events) ?? "add a display name; leave empty to clear",
-            ),
-          },
-          { label: "directory", note: `working directory: ${ctx.cwd}` },
-          { label: "list", note: "recent session files" },
-          { label: "inputs", note: `${ctx.agent.queued} pending · continue, edit or remove` },
-          { label: "recovery", note: "tool calls with unknown outcomes" },
-        ],
+        sessionActions(ctx),
         `${K.move} choose · ${K.enter} continue · ${K.esc} back`,
       );
       if (picked) await sessionCommand(ctx, picked.row.label, true);
@@ -1636,6 +1733,20 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
             selector.setSessions(sessions());
           }
         },
+        (file, name) => {
+          if (!ctx.active() || ctx.dialog.component !== selector)
+            throw new Error("This session list is no longer active.");
+          // 取写锁后追加一条 session/name;别的进程或本界面正在写的会话拿不到锁,原样报错。
+          const log = EventLog.load(file, { attach: true });
+          try {
+            setSessionName(log, name);
+            log.recording?.flush();
+            if (log.recording?.error) throw new Error(log.recording.error);
+          } finally {
+            log.recording?.dispose();
+          }
+          selector.setSessions(sessions());
+        },
       );
       ctx.dialog.open(selector);
       return;
@@ -1763,12 +1874,28 @@ export function codeBlocks(text: string): string[] {
 }
 
 /** /copy [N]:上一条回复,或它的第 N 个代码块;没给 N 而有代码块时选。写进系统剪贴板(OSC 52)。 */
-async function copyCommand(ctx: TuiContext, arg: string): Promise<void> {
+function lastReply(ctx: TuiContext): string | undefined {
   const last = [...ctx.log.events].reverse().find((e) => e.type === "assistant/message" && e.text);
-  if (last?.type !== "assistant/message") {
-    ctx.note(c.danger("nothing to copy yet"));
-    return;
-  }
+  if (last?.type === "assistant/message") return last.text;
+  ctx.note(c.danger("nothing to copy yet"));
+  return undefined;
+}
+
+function copyToClipboard(ctx: TuiContext, text: string, what: string): void {
+  ctx.deps.terminal.write(copySequence(text));
+  ctx.note(c.subtle(`· copied ${what} (${text.length} chars) to the clipboard`));
+}
+
+/** app.message.copy:整条上一条回复,不弹代码块选单。 */
+export function copyLastReply(ctx: TuiContext): void {
+  const text = lastReply(ctx);
+  if (text !== undefined) copyToClipboard(ctx, text, "the last reply");
+}
+
+async function copyCommand(ctx: TuiContext, arg: string): Promise<void> {
+  const reply = lastReply(ctx);
+  if (reply === undefined) return;
+  const last = { text: reply };
   const blocks = codeBlocks(last.text);
   let n: number | undefined;
   if (arg.trim()) {
@@ -1793,12 +1920,7 @@ async function copyCommand(ctx: TuiContext, arg: string): Promise<void> {
     if (picked.row.label !== "reply") n = Number(picked.row.label.slice(6));
   }
   const text = n === undefined ? last.text : (blocks[n - 1] as string);
-  ctx.deps.terminal.write(copySequence(text));
-  ctx.note(
-    c.subtle(
-      `· copied ${n === undefined ? "the last reply" : `code block ${n}`} (${text.length} chars) to the clipboard`,
-    ),
-  );
+  copyToClipboard(ctx, text, n === undefined ? "the last reply" : `code block ${n}`);
 }
 
 // ---------- 面板 ----------

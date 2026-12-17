@@ -145,6 +145,7 @@ export const DEFAULT_SKILL_SOURCES: Record<string, "on" | "off"> = {
   "user-clarook": "on",
   "user-agents": "on",
   "user-claude": "on",
+  "project-clarook": "on",
   "project-agents": "on",
   "project-claude": "on",
 };
@@ -231,7 +232,7 @@ export const SETTINGS: readonly SettingDef[] = [
     group: "instructions",
     type: "list",
     items: ["role", "env", "instructions", "memory", "skills", "append"],
-    note: "system prompt sections, in order · Ctrl+E on the system row flips one for this session",
+    note: "system prompt sections, in order · Alt+E on the system row flips one for this session",
     builtin: ["role", "env", "instructions", "memory", "skills", "append"],
     scope: "next start",
   },

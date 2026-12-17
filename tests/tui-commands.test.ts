@@ -22,7 +22,7 @@ import {
   importExtensionModules,
   loadExtensions,
 } from "../cli/extensions.js";
-import { applyKeybindings, resolveKeybindings } from "../cli/keybindings.js";
+import { APP_KEYBINDINGS, applyKeybindings, resolveKeybindings } from "../cli/keybindings.js";
 import { LlamaClient } from "../cli/llama/client.js";
 import type { ModelSettings } from "../cli/model-settings.js";
 import { discoverSkills } from "../cli/prompt.js";
@@ -31,6 +31,13 @@ import { copySession } from "../cli/sessions.js";
 import { appendMemory } from "../cli/tools/memory.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import type { SessionTarget } from "../cli/tui-context.js";
+import {
+  type Keybinding,
+  type KeyId,
+  type KeyPlatform,
+  keyPlatform,
+  TUI_KEYBINDINGS,
+} from "../cli/ui/index.js";
 import { llmSummarize } from "../src/compaction.js";
 import { DEFAULT_CONFIG_PATH } from "../src/config.js";
 import { EventLog } from "../src/log.js";
@@ -697,6 +704,11 @@ export default () => ({ commands: [{
     expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("› 1. fake/fake-model");
     app.dialogInput("\x1b");
     expect(app.dialogLines()).toEqual([]);
+    // Ctrl+L 打开同一个选择器。
+    term.feed("\x0c");
+    await tick();
+    expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("› 1. fake/fake-model");
+    app.dialogInput("\x1b");
 
     await app.command("/model other/big-model");
     expect(calls).toContain("switch:other/big-model");
@@ -841,12 +853,44 @@ export default () => ({ commands: [{
       [{ "app.unknown": "ctrl+y" }, "Unknown keybinding action app.unknown"],
       [{ "app.inspector": "ctrl+ctrl+y" }, "Invalid key"],
       [{ "app.inspector": "hyper+y" }, "Invalid key"],
-      [{ "app.inspector": "ctrl+e" }, "bound to both app.inspector and app.context"],
+      [{ "app.inspector": "alt+e" }, "bound to both app.inspector and app.context"],
       [{ "app.tasks.log": "ctrl+p" }, "bound to both app.palette and app.tasks.log"],
       [{ "app.inspector.edit": "tab" }, "bound to both app.view.cycle and app.inspector.edit"],
       [{ "app.quit": [] }, "app.quit needs at least one key"],
     ] as const)
       expect(() => resolveKeybindings(config)).toThrow(message);
+    // 平台缺省键是表里的数据:Windows 与 WSL 换后续留言、撤销、撤回排队;Windows 没有挂起。
+    const on = (platform: KeyPlatform, action: Keybinding) =>
+      resolveKeybindings({}, platform).getKeys(action);
+    expect(on("other", "app.message.followUp")).toEqual(["alt+enter"]);
+    expect(on("win32", "app.message.followUp")).toEqual(["ctrl+q"]);
+    expect(on("wsl", "app.message.followUp")).toEqual(["ctrl+q"]);
+    expect(on("other", "tui.editor.undo")).toEqual(["ctrl+-"]);
+    expect(on("win32", "tui.editor.undo")).toEqual(["ctrl+z"]);
+    expect(on("wsl", "tui.editor.undo")).toEqual(["alt+z"]);
+    expect(on("win32", "app.suspend")).toEqual([]);
+    expect(on("wsl", "app.message.dequeue")).toEqual(["alt+q"]);
+    expect(keyPlatform("linux", {}, () => "Linux version 5.15.0-microsoft-standard-WSL2")).toBe(
+      "wsl",
+    );
+    expect(keyPlatform("linux", {}, () => "Linux version 6.8.0-generic")).toBe("other");
+    expect(keyPlatform("linux", { WSL_DISTRO_NAME: "Ubuntu" }, () => "")).toBe("wsl");
+    expect(keyPlatform("darwin", { WSL_DISTRO_NAME: "Ubuntu" })).toBe("other");
+    // 编辑键优先(Ctrl+K、Ctrl+E):主屏与全局动作的缺省键不占编辑器的缺省键,三个平台都一样。
+    const scopes = APP_KEYBINDINGS as Record<string, { scope?: string }>;
+    for (const platform of ["other", "win32", "wsl"] as const) {
+      const manager = resolveKeybindings({}, platform);
+      const editing = new Set(
+        Object.keys(TUI_KEYBINDINGS)
+          .filter((id) => id.startsWith("tui.editor."))
+          .flatMap((id) => manager.getKeys(id as Keybinding)),
+      );
+      const taken = Object.keys(APP_KEYBINDINGS)
+        .filter((id) => ["main", "always", undefined].includes(scopes[id]?.scope))
+        .flatMap((id) => manager.getKeys(id as Keybinding).map((key) => `${id} ${key}`))
+        .filter((entry) => editing.has(entry.split(" ")[1] as KeyId));
+      expect(taken).toEqual([]);
+    }
     expect(
       // 只在各自界面生效的动作可以和主屏动作、和别的界面共用一个键。
       resolveKeybindings({
@@ -905,6 +949,13 @@ export default () => ({ commands: [{
     expect(seen).toEqual(["xhigh", undefined]);
     await app.command("/set effort ultra");
     expect(text(app)).toContain('unknown level "ultra"');
+    // Alt+T 按模型声明的级别轮换:auto → low → high → auto。
+    const cycle = async () => {
+      term.feed("\x1bt");
+      await tick();
+      return app.agent.effort ?? "auto";
+    };
+    expect([await cycle(), await cycle(), await cycle()]).toEqual(["low", "high", "auto"]);
     app.stop();
   });
 
@@ -1060,7 +1111,7 @@ describe("按键", () => {
     expect(stripAnsi(app.dialogLines().join("\n"))).toContain("/help");
     // 帮助持有焦点,全局检视快捷键不能盖住它;查看帮助不改变会话记录。
     term.feed("\x12");
-    term.feed("\x05");
+    term.feed("\x1be");
     expect(app.inspector.isOpen()).toBe(false);
     expect(log.events).toHaveLength(before);
     term.feed("\x1b");
@@ -1095,8 +1146,15 @@ describe("按键", () => {
     } finally {
       rmSync(imageDir, { recursive: true, force: true });
     }
-    term.feed("\x15");
+    // Ctrl+E 是编辑器的行尾键,工作台在 Alt+E。
+    app.setDraft("abc def");
+    term.feed("\x01");
     term.feed("\x05");
+    term.feed("X");
+    expect(app.draft()).toBe("abc defX");
+    expect(app.inspector.isOpen()).toBe(false);
+    term.feed("\x15");
+    term.feed("\x1be");
     expect(app.inspector.isOpen()).toBe(true);
     // 检视器打开时,其余按键归它;? 不再打快捷键
     term.feed("?");
@@ -1496,6 +1554,25 @@ describe("提交", () => {
         expect(withImage.images).toEqual([
           { mimeType: "image/png", data: png.toString("base64"), name: "shot.png" },
         ]);
+        // 转码或缩放过的图片:说明句进消息正文,界面提示带同一句。
+        const bmp = Buffer.alloc(54 + 12 * 2);
+        bmp.write("BM");
+        bmp.writeUInt32LE(bmp.length, 2);
+        bmp.writeUInt32LE(54, 10);
+        bmp.writeUInt32LE(40, 14);
+        bmp.writeInt32LE(3, 18);
+        bmp.writeInt32LE(2, 22);
+        bmp.writeUInt16LE(1, 26);
+        bmp.writeUInt16LE(24, 28);
+        writeFileSync(join(tmp, "pic.bmp"), bmp);
+        await app.submit("and @pic.bmp");
+        const note = /Converted from image\/bmp and sent as image\/png \(\d+ bytes\)\./;
+        expect(doc(app)).toMatch(new RegExp(`attached @pic\\.bmp as an image\\. ${note.source}`));
+        const converted = log.events.filter((e) => e.type === "user/message").at(-1);
+        if (converted?.type !== "user/message") throw new Error("Missing user message");
+        expect(converted.text).toMatch(
+          new RegExp(`^and @pic\\.bmp\\n\\n@pic\\.bmp: ${note.source}$`),
+        );
       } finally {
         app.stop();
       }
@@ -1545,6 +1622,13 @@ describe("提交", () => {
     expect(screen.join("\n")).toContain("2 queued");
     expect(screen.at(-1)).toContain("Esc interrupt");
     expect(screen.at(-1)).toContain("Enter add to this turn");
+    // Alt+↑ 把排队的消息按先后撤回到草稿前面,队列清空。
+    app.setDraft("mine");
+    term.feed("\x1b[1;3A");
+    expect(app.draft()).toBe("second\n\nFollow third\n\nmine");
+    expect(app.agent.pending).toEqual([]);
+    expect(doc(app)).toContain("2 queued messages back in the editor");
+    app.setDraft("");
     // 文字与图片都为空才不提交;纯图必须走同一个后续留言通道。
     term.feed("\x1b\r");
     term.feed("\x1bv");

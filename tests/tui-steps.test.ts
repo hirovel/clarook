@@ -1,10 +1,13 @@
 // 请求折叠:PgUp/PgDn 阅读,Shift+PgUp/PgDn 选择;Enter 展开/折起,Esc 放开;foldSteps 0 从不折。
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createTuiApp } from "../cli/tui-app.js";
 import { EventLog } from "../src/log.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { DEFAULT_STATUS_WIDGETS } from "../src/status-bar.js";
 import { testImage } from "./helpers/image.js";
+import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 function counting(): Provider {
@@ -233,7 +236,12 @@ describe("账簿折叠", () => {
 
   it("翻页阅读与请求选择分开,草稿不变;Enter 折起或展开;Esc 放开;手动展开的不再自动折", async () => {
     const log = new EventLog();
-    const { app, term, doc } = boot({ log, readClipboard: async () => ({ image: testImage }) });
+    // 工作目录不在仓库里:状态行不随所在检出的分支名多折一行,翻页高度固定。
+    const { app, term, doc } = boot({
+      log,
+      cwd: testDirectory("pages-"),
+      readClipboard: async () => ({ image: testImage }),
+    });
     await app.command("/help");
     app.setDraft("keep draft");
     app.tui.renderNow(true);
@@ -401,5 +409,30 @@ describe("账簿折叠", () => {
     expect(d).toMatch(open(1));
     expect(d).toMatch(/[▁▂▃▄▅▆▇█]{5}/);
     app.stop();
+  });
+
+  it("分支读数缺省显示,只读文件:主检出、链接工作树的 gitdir、游离 HEAD;不在仓库里不显示", () => {
+    const root = testDirectory("branch-");
+    const main = join(root, "main");
+    mkdirSync(join(main, ".git", "worktrees", "wt"), { recursive: true });
+    mkdirSync(join(main, "src"));
+    writeFileSync(join(main, ".git", "HEAD"), "ref: refs/heads/feature/x\n");
+    const linked = join(root, "linked");
+    mkdirSync(linked);
+    writeFileSync(join(linked, ".git"), `gitdir: ${join(main, ".git", "worktrees", "wt")}\n`);
+    writeFileSync(join(main, ".git", "worktrees", "wt", "HEAD"), `${"a".repeat(40)}\n`);
+    const plain = join(root, "plain");
+    mkdirSync(plain);
+    const status = (cwd: string) => {
+      const { app } = boot({ cwd });
+      const text = stripAnsi(app.lines(110).join("\n"));
+      app.stop();
+      return text;
+    };
+    expect(status(join(main, "src"))).toContain("branch feature/x");
+    expect(status(linked)).toContain("branch detached");
+    writeFileSync(join(main, ".git", "worktrees", "wt", "HEAD"), "ref: refs/heads/wt-1\n");
+    expect(status(linked)).toContain("branch wt-1");
+    expect(status(plain)).not.toContain("branch ");
   });
 });
