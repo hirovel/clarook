@@ -172,7 +172,7 @@ export function listSessions(
 ): SessionSummary[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
-    .filter((f) => f.endsWith(".jsonl") && !f.endsWith(".trace.jsonl"))
+    .filter(isSessionFile)
     .sort()
     .reverse()
     .map((f) => summarizeSession(join(dir, f), options));
@@ -329,6 +329,10 @@ export function sessionsDir(
   );
 }
 
+/** 会话文件:.jsonl,但不是 0.2.0 之前的 .trace.jsonl。 */
+function isSessionFile(name: string): boolean {
+  return name.endsWith(".jsonl") && !name.endsWith(".trace.jsonl");
+}
 /** 子 agent 的会话文件名:<父会话文件名>-sub-<id>.jsonl(src/subagent.ts)。 */
 const isSubagentFile = (name: string): boolean => /-sub-[^/\\]*\.jsonl$/.test(name);
 
@@ -342,7 +346,7 @@ const isSubagentFile = (name: string): boolean => /-sub-[^/\\]*\.jsonl$/.test(na
 export function latestSession(dir = sessionsDir()): string | undefined {
   if (!existsSync(dir)) return undefined;
   const files = readdirSync(dir)
-    .filter((f) => f.endsWith(".jsonl") && !f.endsWith(".trace.jsonl") && !isSubagentFile(f))
+    .filter((f) => isSessionFile(f) && !isSubagentFile(f))
     .flatMap((f) => {
       const file = join(dir, f);
       try {
@@ -371,9 +375,7 @@ export function newSessionPath(dir = sessionsDir(), suffix = ""): string {
 export function resolveSessionFile(reference: string, dir: string, cwd = process.cwd()): string {
   if (!reference.trim()) throw new Error("Session file prefix is empty.");
   if (existsSync(resolve(cwd, reference)) || /[/\\]/.test(reference)) return reference;
-  const files = existsSync(dir)
-    ? readdirSync(dir).filter((file) => file.endsWith(".jsonl") && !file.endsWith(".trace.jsonl"))
-    : [];
+  const files = existsSync(dir) ? readdirSync(dir).filter(isSessionFile) : [];
   const exact = files.find((file) => file === reference || file.slice(0, -6) === reference);
   if (exact) return resolve(dir, exact);
   const matches = files.filter((file) => file.slice(0, -6).startsWith(reference));

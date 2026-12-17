@@ -307,7 +307,7 @@ export function feedResponsesEvent(
       return r?.output?.map((item, index) => finishItem(acc, index, item, onStream)).join("") ?? "";
     }
     case "error":
-      acc.error = `${ev.error?.code ?? "error"}: ${ev.error?.message ?? ev.message ?? ""}`;
+      acc.error = `${ev.error?.code ?? "error"}: ${ev.error?.message || ev.message || "no error details provided"}`;
       return "";
     default:
       return "";

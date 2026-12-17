@@ -7,7 +7,7 @@ Run `clarook rpc` to control one session from an IDE or another process. Write o
 {"id":"b","type":"get_state"}
 ```
 
-A successful input response has `data.disposition` of `started`, `queued`, or `handled` (consumed by an extension). A started activity later emits an `agent_settled` event with status `completed`, `aborted`, `stopped`, or `error`. Queued messages share the activity that delivers them. Journal events and stream updates arrive alongside responses. While working, the client can send `steer` or `follow_up` with a `message`, send `abort`, or query `get_state`. Keep stdin open until you want to stop the session. EOF initiates shutdown and journal saving.
+A successful input response has `data.disposition` of `started`, `queued`, or `handled` (consumed by an extension). A started activity later emits an `agent_settled` event with status `completed`, `aborted`, `stopped`, or `error`. Queued messages share the activity that delivers them. Journal events and stream updates arrive alongside responses. While working, the client can send `steer` or `follow_up` with a `message`, send `abort`, or query `get_state`. `prompt`, `steer` and `follow_up` accept `images` as `{ mimeType, data }` with base64 data; they go through the same size limits as images from `read` (see [Tool calls in detail](tools.md#tool-calls-in-detail)). Keep stdin open until you want to stop the session. EOF initiates shutdown and journal saving.
 
 A client that connects to a resumed session, or reconnects mid-session, can read what happened before it subscribed:
 

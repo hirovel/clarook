@@ -18,6 +18,15 @@ export type Attachment = {
 const FILE_REF = /(^|\s)@(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s@"'`<>]+))/g;
 
 /** source 里的 @引用,按出现顺序。 */
+const BLOCK_OPEN = '<file name="';
+const BLOCK_CLOSE = "</file>";
+
+/** 一条消息里用户打的那部分:去掉发送时拼在后面的附件块,以及块后面的图片说明句。 */
+export function withoutAttachments(text: string): string {
+  const cut = text.indexOf(`\n\n${BLOCK_OPEN}`);
+  return cut >= 0 && text.includes(BLOCK_CLOSE, cut) ? text.slice(0, cut) : text;
+}
+
 export function fileRefs(source: string): string[] {
   return [...source.matchAll(FILE_REF)].map((m) => (m[2] ?? m[3] ?? m[4]) as string);
 }
@@ -85,7 +94,7 @@ export function expandFileRefs(
         .replaceAll('"', "&quot;")
         .replaceAll("<", "&lt;")
         .replaceAll(">", "&gt;");
-      blocks.push(`<file name="${name}">\n${content}\n</file>`);
+      blocks.push(`${BLOCK_OPEN}${name}">\n${content}\n${BLOCK_CLOSE}`);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (size === undefined && (code === "ENOENT" || code === "ENOTDIR")) continue;

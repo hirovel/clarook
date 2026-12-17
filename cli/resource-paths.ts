@@ -1,7 +1,6 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import ignore from "ignore";
 import { errorMessage } from "../src/providers/errors.js";
 import { cancellable } from "../src/session-work.js";
 import type {
@@ -9,6 +8,7 @@ import type {
   LoadedResourcesDiscoverHandler,
   ResourcesDiscoverEvent,
 } from "./extensions.js";
+import { type IgnoreRules, ignored, readIgnoreRules } from "./ignore-files.js";
 import { parseSkill, type Skill } from "./prompt.js";
 import type { ResourceDiagnostic, ResourceDiscovery } from "./resource-discovery.js";
 import { type PromptTemplate, parseTemplate } from "./templates.js";
@@ -24,7 +24,6 @@ type Prepared = {
   templates: ResourceDiscovery<PromptTemplate>;
 };
 type NamedResource = { name: string; path: string; registeredBy?: string };
-type IgnoreRules = { directory: string; matcher: ReturnType<typeof ignore> };
 
 function pathKey(path: string): string {
   return process.platform === "win32" ? path.toLowerCase() : path;
@@ -37,17 +36,6 @@ function resourcePath(raw: string, cwd: string): string {
   if (!isAbsolute(path) && /^[a-z][a-z\d+.-]*:/i.test(path))
     throw new Error("Only file URLs are supported for resource paths.");
   return resolve(cwd, path);
-}
-
-function ignored(path: string, directory: boolean, rules: readonly IgnoreRules[]): boolean {
-  let result = false;
-  for (const rule of rules) {
-    const local = relative(rule.directory, path).split(sep).join("/");
-    const matched = rule.matcher.test(directory ? `${local}/` : local);
-    if (matched.ignored) result = true;
-    else if (matched.unignored) result = false;
-  }
-  return result;
 }
 
 function extend<T extends NamedResource>(
@@ -119,16 +107,10 @@ function extend<T extends NamedResource>(
       const key = pathKey(realpathSync(directory));
       if (visited.has(key)) return;
       visited.add(key);
-      const matcher = ignore();
-      for (const name of [".gitignore", ".ignore", ".fdignore"]) {
-        const path = join(directory, name);
-        try {
-          matcher.add(readFileSync(path, "utf8"));
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") report(path, source, error);
-        }
-      }
-      const rules = [...inherited, { directory, matcher }];
+      const rules = [
+        ...inherited,
+        readIgnoreRules(directory, (path, error) => report(path, source, error)),
+      ];
       const children = readdirSync(directory, { withFileTypes: true }).sort((a, b) =>
         a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
       );

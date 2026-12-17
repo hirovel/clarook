@@ -8,6 +8,7 @@ import {
   addModel,
   type CacheRetention,
   clarookHome,
+  commandLineModel,
   createProvider,
   DEFAULT_CONFIG_PATH,
   findApiKey,
@@ -354,6 +355,7 @@ export function bootstrap(): Bootstrap {
   // 启动先用缓存或内置快照。宿主解析完参数后调用 refreshCatalog 才联网:后台检查 24 小时有效期,
   // 本次启动只请求一次,失败沿用旧数据。offline 时宿主不调用,这里就始终用本地数据。
   let registryNow: Registry = loadRegistrySync();
+  const noticed = new Set<string>();
   let registryOnce: Promise<Registry | undefined> | undefined;
   let online = false;
   const registry = () => {
@@ -377,7 +379,17 @@ export function bootstrap(): Bootstrap {
     chooseOrNone,
     settings,
     settingsFor,
-    resolve: (args) => applyPreset(args, config),
+    // 只有命令行 --model 的值做模糊匹配;会话记录恢复的名字与预设里的不做。
+    // 换会话会重新解析,说明只打一次;第一次解析时界面还没起来,一次性输出也不占 stdout。
+    resolve: (args) => {
+      if (!args.modelExplicit || args.model === undefined) return applyPreset(args, config);
+      const { model, notice } = commandLineModel(config, args.model);
+      if (notice && !noticed.has(notice)) {
+        noticed.add(notice);
+        console.error(notice);
+      }
+      return applyPreset({ ...args, model }, config);
+    },
   };
 }
 

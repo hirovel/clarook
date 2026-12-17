@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { type Static, type TSchema, Type } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import { Agent, type AgentOptions, type QueueMode } from "./agent.js";
+import { logUsage, type Price, type UsageTotals } from "./cost.js";
 import { type AgentEvent, now } from "./events.js";
 import { history } from "./history.js";
 import { jsonSnapshot } from "./json-snapshot.js";
@@ -390,6 +391,67 @@ export function childIdentity(log: EventLog, id: string): ChildIdentity {
   )
     throw new Error(`Sub-agent ${id} has an invalid execution identity; it cannot be resumed.`);
   return event.payload;
+}
+
+/** 已找到的自身身份下标;身份写下后不再移动,之后每帧读不重扫。 */
+const ownStarts = new WeakMap<EventLog, number>();
+
+/**
+ * 子日志里自己那一段的起点:自己的身份事件。之前是派发时复制的继承历史(fork 连父的请求与用量一起复制),
+ * 不能再算一次。还没有身份(准备中)时是日志长度,即自己的部分为空。
+ */
+export function ownEventsStart(log: EventLog): number {
+  const known = ownStarts.get(log);
+  if (known !== undefined) return known;
+  const index = log.events.findIndex(
+    (event) => isIdentity(event) && event.payload?.inherited !== true,
+  );
+  if (index < 0) return log.events.length;
+  ownStarts.set(log, index);
+  return index;
+}
+
+export type SessionSpendRow = {
+  log: EventLog;
+  /** 子会话的身份;主会话没有。 */
+  child?: { id: string; type: string };
+  totals: UsageTotals;
+};
+
+/**
+ * 会话树的用量与花费:主日志整份,子日志只算自己那一段。花费上限、状态栏与 /inspect usage 读同一个数。
+ * 范围是本进程打开着的日志:主会话加本进程跑过或续过的子会话;只在磁盘上的旧子会话不在内。
+ * estimate 优先完整估算,有请求缺用量时用已知小计;估算不出来时是 NaN(上限按“到了”处理,不当作零花费放行):
+ * 有请求正常返回却不带用量、且没有一个请求报过用量(供应商不回 usage),或有请求的模型查不到价格。
+ * 失败或被打断的请求没有返回事实,不算“不回用量”。
+ */
+export function sessionSpend(
+  root: EventLog,
+  logs: readonly EventLog[],
+  priceFor: (model: string) => Price | undefined,
+): { rows: SessionSpendRow[]; estimate: number } {
+  const rows: SessionSpendRow[] = [];
+  let total = 0;
+  let blind = false;
+  let reported = false;
+  let unpriced = false;
+  for (const log of new Set([root, ...logs])) {
+    const from = log === root ? 0 : ownEventsStart(log);
+    const totals = logUsage(log, priceFor, from);
+    const identity = log === root ? undefined : log.events[from];
+    rows.push({
+      log,
+      totals,
+      ...(identity?.type === "ext/event" && {
+        child: { id: String(identity.payload.id), type: String(identity.payload.type) },
+      }),
+    });
+    total += totals.cost ?? totals.knownCost ?? 0;
+    reported ||= totals.knownCost !== undefined;
+    blind ||= totals.unreported === true;
+    unpriced ||= totals.unpriced === true;
+  }
+  return { rows, estimate: unpriced || (blind && !reported) ? Number.NaN : total };
 }
 
 const DESCRIPTION: Omit<DescriptionParts, "suffix"> = {

@@ -49,6 +49,8 @@ export type UsageTotals = {
   unreported?: true;
   /** 有用量却查不到价格;costStatus 只报优先的一种缺失,这里单独给出。 */
   unpriced?: true;
+  /** 至少一次用量带了缓存读取;没有时命中率未知,不当作 0%。 */
+  cacheReported?: true;
 };
 
 /**
@@ -70,6 +72,7 @@ export class UsageAccumulator {
   private readonly unreported = new Set<number>();
   private unreportedLegacy = false;
   private missingPrice = false;
+  private cacheReported = false;
   private index: number;
   private readonly requests = new Map<
     number,
@@ -134,6 +137,7 @@ export class UsageAccumulator {
     this.t.outputTokens += u.outputTokens;
     this.t.cacheReadTokens += u.cacheReadTokens ?? 0;
     this.t.cacheWriteTokens += u.cacheWriteTokens ?? 0;
+    if (u.cacheReadTokens !== undefined) this.cacheReported = true;
     // Flare 直连 PNG 标准费率，按已证实的输入与输出分量估价。
     const amount =
       operation === "generateImages"
@@ -295,6 +299,7 @@ export class UsageAccumulator {
       costStatus,
       ...((this.unreported.size > 0 || this.unreportedLegacy) && { unreported: true }),
       ...(this.missingPrice && { unpriced: true }),
+      ...(this.cacheReported && { cacheReported: true }),
       ...(this.priced && { knownCost: this.cost }),
       ...(costStatus === "estimated" && { cost: this.cost }),
     };
@@ -310,6 +315,49 @@ export function usageTotals(
   const acc = new UsageAccumulator(priceFor, startIndex);
   for (const e of events) acc.add(e);
   return acc.totals();
+}
+
+/** 每份日志按(价格查询, 起点)各留一个累计器;日志只追加,下次只喂新事件。 */
+const tallies = new WeakMap<
+  object,
+  {
+    priceFor: ((model: string) => Price | undefined) | undefined;
+    from: number;
+    fed: number;
+    acc: UsageAccumulator;
+  }[]
+>();
+
+/**
+ * 一份日志从 from 起的累计,按日志对象增量计算:状态栏每帧读、花费上限每次请求前读,都只喂上次之后追加的事件。
+ * 价格在事件喂入时查,与界面累计同一语义。priceFor 要是同一个函数对象才共用累计器。
+ */
+export function logUsage(
+  log: { readonly events: readonly AgentEvent[] },
+  priceFor?: (model: string) => Price | undefined,
+  from = 0,
+): UsageTotals {
+  let list = tallies.get(log);
+  if (!list) {
+    list = [];
+    tallies.set(log, list);
+  }
+  const events = log.events;
+  let entry = list.find((item) => item.priceFor === priceFor && item.from === from);
+  // 日志变短只发生在写入失败回滚时:重算,不沿用已喂过的事件。
+  if (!entry || entry.fed > Math.max(from, events.length)) {
+    if (entry) list.splice(list.indexOf(entry), 1);
+    entry = { priceFor, from, fed: from, acc: new UsageAccumulator(priceFor, from) };
+    list.push(entry);
+  }
+  for (; entry.fed < events.length; entry.fed++) entry.acc.add(events[entry.fed] as AgentEvent);
+  return entry.acc.totals();
+}
+
+/** 屏幕上一段花费的读数:完整估算,或请求等待返回时的已结算部分;价格或用量缺失时没有。 */
+export function costReading(total: UsageTotals): number | undefined {
+  if (total.cost !== undefined) return total.cost;
+  return total.costStatus === "pending" ? total.knownCost : undefined;
 }
 
 /** 美元金额的显示:小额保留到厘,大额到分。 */

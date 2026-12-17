@@ -206,6 +206,10 @@ export type CommonArgs = {
   maxStepsExplicit?: boolean;
   maxCostExplicit?: boolean;
   foldExplicit?: boolean;
+  /** 第一遍解析跳过了不认识的选项(留给扩展旗标):它们的值混在 rest 里,rest 不能当作用户的文字。 */
+  unknownDeferred?: boolean;
+  /** model 来自命令行 --model:只有它在解析不中时做模糊匹配,会话记录与预设里的名字不做。 */
+  modelExplicit?: boolean;
 };
 
 /** 会话快照在登记的设置之外还带这三项。 */
@@ -365,6 +369,7 @@ export function parseCommonArgs(
           ? (suffix as EffortLevel)
           : undefined;
         out.model = colon > 0 && level ? value.slice(0, colon) : value;
+        out.modelExplicit = true;
         modelEffort = colon > 0 ? level : undefined;
         break;
       }
@@ -773,7 +778,10 @@ export function parseCommonArgs(
             };
             break;
           }
-          if (extensionParsing.deferUnknown) break;
+          if (extensionParsing.deferUnknown) {
+            out.unknownDeferred = true;
+            break;
+          }
           throw new UnknownOptionError(a);
         }
         // 未知短选项报错,不当成任务文字发给模型;以 - 开头的任务文字写在 -- 之后。单独的 - 照旧是文字。

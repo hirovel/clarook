@@ -1,23 +1,25 @@
 // 当前 git 分支:只读 .git 下的普通文件,不启动 git,所以不需要项目信任。
 // 内容由仓库决定:只读小文件的开头,分支名只认常见字符;设备文件、超长内容、伪造的控制字符一律不报。
-import { closeSync, lstatSync, openSync, readSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-/** 普通文件的前 limit 字节;不是普通文件或读不了返回 undefined。 */
-function readHead(file: string, limit: number): string | undefined {
+/** .git 下的链接文件、HEAD、commondir 只读这么多;再大就不是 git 写的。 */
+const SMALL_BYTES = 64 * 1024;
+
+/** 读一个小的普通文件(不跟随链接);不是普通文件、超过上限或读不到时返回 undefined。 */
+export function readSmall(file: string): string | undefined {
   try {
-    if (!lstatSync(file).isFile()) return undefined;
-    const fd = openSync(file, "r");
-    try {
-      const buffer = Buffer.alloc(limit);
-      return buffer.toString("utf8", 0, readSync(fd, buffer, 0, limit, 0));
-    } finally {
-      closeSync(fd);
-    }
+    const st = lstatSync(file);
+    if (!st.isFile() || st.size > SMALL_BYTES) return undefined;
+    return readFileSync(file, "utf8");
   } catch {
     return undefined;
   }
 }
+
+/** 链接工作树的 .git 文件内容 → 它指向的 git 目录(原样,可能是相对路径)。 */
+export const gitdirLink = (text: string | undefined): string | undefined =>
+  /^gitdir: (.+?)\r?\n?$/.exec(text ?? "")?.[1];
 
 /**
  * 从 cwd 向上找 .git:目录就读它的 HEAD;文件(链接工作树)就按 gitdir: 指向的目录读 HEAD。
@@ -31,7 +33,7 @@ export function headBranch(cwd: string): string | undefined {
       const stat = lstatSync(dotGit);
       if (stat.isDirectory()) gitDir = dotGit;
       else if (stat.isFile()) {
-        const link = /^gitdir: (.+?)\r?\n?$/.exec(readHead(dotGit, 1024) ?? "")?.[1];
+        const link = gitdirLink(readSmall(dotGit));
         if (!link) return undefined;
         gitDir = resolve(dir, link);
       } else return undefined;
@@ -39,7 +41,7 @@ export function headBranch(cwd: string): string | undefined {
       if (dirname(dir) === dir) return undefined;
       continue;
     }
-    const head = readHead(join(gitDir, "HEAD"), 256);
+    const head = readSmall(join(gitDir, "HEAD"));
     if (head === undefined) return undefined;
     const branch = /^ref: refs\/heads\/([\w./-]{1,200})\r?\n?$/.exec(head)?.[1];
     if (branch) return branch;

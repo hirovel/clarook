@@ -25,7 +25,16 @@ import { withStreamAttempt } from "./stream.js";
 // ---------- OpenAI-compatible 适配器(先接一家,DeepSeek 走此协议) ----------
 
 /** 同一协议下的方言差异只体现在强度参数上。 */
-export const OPENAI_DIALECTS = ["openai", "deepseek", "openrouter", "qwen", "zai"] as const;
+export const OPENAI_DIALECTS = [
+  "openai",
+  "deepseek",
+  "openrouter",
+  "qwen",
+  "zai",
+  "together",
+  "string-thinking",
+  "enable-thinking",
+] as const;
 export type OpenAIDialect = (typeof OPENAI_DIALECTS)[number];
 
 /**
@@ -36,7 +45,12 @@ export type OpenAIDialect = (typeof OPENAI_DIALECTS)[number];
  * qwen(vLLM、SGLang 的 Qwen 对话模板):chat_template_kwargs 里的 enable_thinking 开关,不分级别;
  * preserve_thinking 让模板保留历史轮次的推理。
  * zai:thinking.type 开关,不分级别;clear_thinking: false 让服务端保留历史轮次的推理。
- * 后三种的字段与取值照 pi 的 thinkingFormat(packages/ai/src/api/openai-completions.ts:803-870)。
+ * together:reasoning.enabled 开关,不分级别。pi 只在 supportsReasoningEffort 时另发 reasoning_effort,
+ * 而它对 Together 的地址与目录一律是 false,所以这里不发。
+ * string-thinking:顶层 thinking 直传级别,off 发 none。
+ * enable-thinking:顶层 enable_thinking 开关,不分级别;即 pi 的 qwen(Clarook 的 qwen 是 pi 的 qwen-chat-template)。
+ * pi 对它在 supportsReasoningEffort 时另发按模型映射的 reasoning_effort;Clarook 没有逐模型的这项信息,不发。
+ * openrouter 起的字段与取值照 pi 的 thinkingFormat(packages/ai/src/api/openai-completions.ts:803-886)。
  */
 export function openaiEffortParams(
   level: EffortLevel | undefined,
@@ -56,6 +70,12 @@ export function openaiEffortParams(
       return { chat_template_kwargs: { enable_thinking: on, preserve_thinking: true } };
     case "zai":
       return { thinking: on ? { type: "enabled", clear_thinking: false } : { type: "disabled" } };
+    case "together":
+      return { reasoning: { enabled: on } };
+    case "string-thinking":
+      return { thinking: on ? level : "none" };
+    case "enable-thinking":
+      return { enable_thinking: on };
     case "openai":
       return { reasoning_effort: on ? level : "none" };
   }
@@ -190,8 +210,9 @@ export function feedChunk(
 
 export function finishAcc(acc: StreamAcc, aborted: boolean): AssistantTurn {
   if (!aborted) {
-    // 流里带了 error 块:后面即使照常发 [DONE],这也是一次失败的回答。还没开始工具调用时整次重来。
-    if (acc.error !== undefined && !acc.finishReason)
+    // 流里带了 error 块:前面给过结束理由、后面照常发 [DONE],这也是一次失败的回答(官方 SDK 读到这种块就抛错)。
+    // 还没开始工具调用时整次重来。
+    if (acc.error !== undefined)
       throw new ProviderError(`provider stream reported an error: ${acc.error.slice(0, 300)}`, {
         retryable: acc.toolCalls.length === 0,
         body: acc.error,
@@ -255,7 +276,7 @@ export const OPENAI_COMPAT_FIELDS: FieldTable = {
     "messages[].tool_calls[{id, type: function, function{name, arguments}}]",
     "role: tool 的 tool_call_id + content",
     "tools[{type: function, function{name, description, parameters}}]",
-    "reasoning_effort(openai 方言;off → none)/ thinking{type} + reasoning_effort(deepseek 方言)/ reasoning.effort(openrouter;off → none)/ chat_template_kwargs{enable_thinking, preserve_thinking}(qwen)/ thinking{type, clear_thinking}(zai);未设强度不发",
+    "reasoning_effort(openai 方言;off → none)/ thinking{type} + reasoning_effort(deepseek 方言)/ reasoning.effort(openrouter;off → none)/ chat_template_kwargs{enable_thinking, preserve_thinking}(qwen)/ thinking{type, clear_thinking}(zai)/ reasoning.enabled(together)/ thinking: 级别(string-thinking;off → none)/ enable_thinking(enable-thinking);未设强度不发",
     "max_completion_tokens(openai 方言)/ max_tokens(其余):配置了 maxTokens 才发",
     "prompt_cache_retention: 24h:cacheRetention 为 long 时才发,已知不接受的端点除外",
     "extraBody passes through for ordinary requests; explicit effort and maxTokens take priority",

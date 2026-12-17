@@ -149,8 +149,11 @@ export class SetupView implements Component {
   private sourceNote(def: SettingDef, name: string): string {
     const sources = { ...((this.read(def) ?? {}) as Record<string, "on" | "off">) };
     sources[name] ??= "off";
-    const source = skillSources(this.deps.ctx.cwd, { sources }).find((s) => s.name === name);
-    return `${source?.path ?? name}\n${Object.hasOwn(DEFAULT_SKILL_SOURCES, name) ? "Built-in directory; follows the user or project location. Disable to exclude it." : "Custom directory. Delete removes this source from configuration only."}\nEach folder with a SKILL.md is a skill; other folders are searched further down, skipping hidden folders and node_modules. First discovered name wins.`;
+    // project-agents 从工作目录到仓库根每级一行,同名的路径都列出来。
+    const paths = skillSources(this.deps.ctx.cwd, { sources })
+      .filter((s) => s.name === name)
+      .map((s) => s.path);
+    return `${paths.join("\n") || name}\n${Object.hasOwn(DEFAULT_SKILL_SOURCES, name) ? "Built-in directory; follows the user or project location. Disable to exclude it." : "Custom directory. Delete removes this source from configuration only."}\nEach folder with a SKILL.md is a skill; other folders are searched further down, skipping hidden folders and node_modules. First discovered name wins.`;
   }
 
   private settingRow(def: SettingDef): Row {

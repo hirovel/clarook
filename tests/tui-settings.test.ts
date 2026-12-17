@@ -647,7 +647,27 @@ describe("Agent setup", () => {
 
   it("工具显示 Enabled/Disabled,开关改变下一轮实际发送的工具,并保留未知工具配置", async () => {
     const tools: Tool[] = [echo, planTool];
-    const { app, menu, requests, doc } = boot({ disabledTools: ["missing-mcp-tool"], tools });
+    // 供应商报的缓存读取依次是 0%、90%、3%、95%:换工具之后那一次掉到一半以下。
+    const cached = [0, 900, 30, 950];
+    const requests: string[][] = [];
+    const provider: Provider = {
+      model: "m",
+      async complete(_input, sent): Promise<AssistantTurn> {
+        requests.push(sent.map((t) => t.name));
+        const cacheReadTokens = cached[requests.length - 1] ?? 0;
+        return {
+          text: "ok",
+          toolCalls: [],
+          stopReason: "end",
+          usage: { inputTokens: 1000, outputTokens: 5, cacheReadTokens },
+        };
+      },
+    };
+    const { app, menu, doc } = boot({ disabledTools: ["missing-mcp-tool"], tools, provider });
+    const cacheReading = () =>
+      doc()
+        .split("\n")
+        .find((line) => line.includes("last cache"));
     // 宿主目录变化不一定伴随新事件:状态栏的估算不能停在旧目录上。
     const estimate = () => doc().match(/Text \+ tools ~(\S+)/)?.[1];
     const before = estimate();
@@ -664,6 +684,10 @@ describe("Agent setup", () => {
     expect(estimate()).not.toBe(before);
     tools.pop();
     expect(estimate()).toBe(before);
+    await app.submit("one");
+    await app.submit("two");
+    expect(cacheReading()).toContain("last cache 90%");
+    expect(cacheReading()).not.toMatch(/last cache 90% ·/);
     await app.command("/settings tools.disable");
     app.dialogInput(ENTER);
     expect(menu()).toMatch(/echo\s+Enabled/);
@@ -675,8 +699,15 @@ describe("Agent setup", () => {
     app.dialogInput(ESC);
     app.dialogInput(ESC);
     await app.submit("hi");
-    expect(requests[0]).not.toContain("echo");
-    expect(requests[0]).toContain("plan");
+    expect(requests[2]).not.toContain("echo");
+    expect(requests[2]).toContain("plan");
+    // 命中率掉到上一次的一半以下:读数带上检视器同一套词汇的原因;下一次命中后原因消失。
+    expect(cacheReading()).toContain("last cache 3% · tools changed");
+    await app.submit("again");
+    expect(cacheReading()).toContain("last cache 95%");
+    expect(cacheReading()).not.toContain("tools changed");
+    await app.command("/inspect usage");
+    expect(doc()).toMatch(/Large cache misses[^\n]*\n\s*#3 [^\n]*3% after 90% · tools changed/);
     app.stop();
   });
 

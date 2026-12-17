@@ -159,7 +159,7 @@ const list = (keys: KeyId | readonly KeyId[] | undefined): KeyId[] =>
   keys === undefined ? [] : [...new Set(typeof keys === "string" ? [keys] : keys)];
 
 /** 一个动作在这个平台上的缺省键。 */
-export const defaultKeysOf = (definition: KeybindingDefinition, platform: KeyPlatform): KeyId[] =>
+const defaultKeysOf = (definition: KeybindingDefinition, platform: KeyPlatform): KeyId[] =>
   list(definition.platformKeys?.[platform] ?? definition.defaultKeys);
 
 export class KeybindingsManager {

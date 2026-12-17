@@ -170,7 +170,9 @@ async function startupActions(args: ReturnType<typeof parseCommonArgs>): Promise
   const app = interrupted ? undefined : controller.app();
   if (!app) return;
   if (!ready) {
-    if (args.rest.length) app.setDraft(args.rest.join(" "));
+    // 准备没完成时参数可能还是第一遍解析的:有没认出的选项时,文字里混着旗标的值,不放草稿。
+    const kept = controller.args();
+    if (!kept.unknownDeferred && kept.rest.length) app.setDraft(kept.rest.join(" "));
     return;
   }
   // 选择器等用户、第一条消息等整轮跑完:都不挡住启动,出错写进对话流。
@@ -182,7 +184,7 @@ async function startupActions(args: ReturnType<typeof parseCommonArgs>): Promise
   if (!args.resumePicker && rest.length) {
     const text = rest.join(" ");
     app.setDraft(text);
-    void app.submit(text).catch(report);
+    void app.submit(text, { asText: true }).catch(report);
   }
 }
 try {

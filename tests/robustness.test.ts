@@ -342,7 +342,8 @@ describe("bash 工具的边界", () => {
     if (process.platform !== "win32") {
       const quietStart = Date.now();
       const quiet = await tool.execute({ command: "sleep 4 & echo started" }, ctx);
-      expect(Date.now() - quietStart).toBeLessThan(800);
+      // 上限只要明显小于后台进程的 4 秒:不靠起进程的快慢。
+      expect(Date.now() - quietStart).toBeLessThan(3000);
       expect(contentText(quiet.content)).toBe("started");
       expect(quiet.structuredContent).toMatchObject({ exit_code: 0 });
       // 先连着输出三行再安静:读到安静为止,已有输出都在结果里,后台进程仍活着。

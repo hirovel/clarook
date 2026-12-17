@@ -17,10 +17,10 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Type } from "@sinclair/typebox";
+import { prepareImage } from "../../src/image-process.js";
 import { imageMimeType, isBmp } from "../../src/images.js";
 import { textResult } from "../../src/tool-result.js";
 import { defineTool, described } from "../../src/tools.js";
-import { prepareImage } from "../image-process.js";
 import type { AfterWrite } from "./checks.js";
 import { capLineLength, keepHead, type TruncationPolicy } from "./truncate.js";
 
@@ -385,7 +385,7 @@ function spellings(written: string): string[] {
  * 工具要找的已有文件:原写法存在就用它(note 为空,结果与原来逐字节相同);不存在时用第一个存在的其他写法,
  * note 写明磁盘上的实际文件名。都不存在、或检查因 ENOENT 以外的原因失败时返回原写法,由调用处照常报错。
  */
-export function locate(directory: string, written: string): { path: string; note: string } {
+function locate(directory: string, written: string): { path: string; note: string } {
   const asWritten = resolve(directory, written);
   const tried = new Set<string>();
   for (const spelling of spellings(written)) {

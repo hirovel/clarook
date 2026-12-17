@@ -3,6 +3,7 @@ import type { BranchSummaryDirection, SuppliedBranchSummary } from "./branch-sum
 import { cancellable } from "./cancellable.js";
 import { type CompactionPayload, validateCompactionPayload } from "./compaction.js";
 import { history } from "./history.js";
+import { fitUserMessage } from "./image-process.js";
 import { checkedImages, type ImageInput } from "./images.js";
 import { jsonSnapshot } from "./json-snapshot.js";
 import type { EventLog } from "./log.js";
@@ -318,7 +319,10 @@ export class SessionWork {
         if (!valid()) return { status: "cancelled" };
         if (agent.localRunning) throw new Error("User shell is running; wait or press Esc first");
         if (agent.storagePaused) throw new Error("Recording buffer full; your draft is kept.");
-        const prepared = options.prepare(text, transformed);
+        let prepared = options.prepare(text, transformed);
+        // 输入处理器之后统一调到上限内(照 pi);说明与去掉的原因接在正文后,模型与用户都看得到。
+        const fitting = fitUserMessage(prepared, images);
+        if (fitting) ({ text: prepared, images } = await fitting);
         if (!valid()) return { status: "cancelled" };
         const queued = options.queueOnly || agent.running || paused;
         const inputId = options.inputId?.();

@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { importExtensionModules, loadExtensions } from "../cli/extensions.js";
 import { Agent, type AgentOptions } from "../src/agent.js";
 import type { CompactionPayload } from "../src/compaction.js";
+import { loadPhoton } from "../src/image-process.js";
+import { imageDimensions } from "../src/images.js";
 import { EventLog } from "../src/log.js";
 import type { Provider } from "../src/provider.js";
 import { beforeOperation, type InputResult, SessionWork } from "../src/session-work.js";
@@ -295,6 +297,41 @@ describe("SessionWork", () => {
         "Invalid image MIME or signature",
       );
       expect(users(log)).toHaveLength(3);
+
+      // 用户消息的图片(终端、RPC、输入变换)在这里过同一道上限:超限的缩小,说明句接在正文后;
+      // 文件头声明 2 亿像素的图不解码,去掉并在正文里写明原因。
+      const photon = await loadPhoton();
+      const strip = new photon.PhotonImage(new Uint8Array(2400 * 10 * 4).fill(200), 2400, 10);
+      const wide = Buffer.from(strip.get_bytes()).toString("base64");
+      strip.free();
+      const bomb = Buffer.alloc(64);
+      Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(bomb);
+      bomb.writeUInt32BE(20000, 16);
+      bomb.writeUInt32BE(20000, 20);
+      const fitted = await new SessionWork({
+        agent,
+        inputHandlers: [
+          {
+            source: "big",
+            handler: ({ text }) => ({
+              action: "transform",
+              text,
+              images: [
+                { mimeType: "image/png", data: wide },
+                { mimeType: "image/png", data: bomb.toString("base64") },
+              ],
+            }),
+          },
+        ],
+      }).submit("big image", options);
+      if (fitted.status === "accepted" && !fitted.queued) await fitted.completion;
+      const last = log.events.filter((event) => event.type === "user/message").at(-1);
+      expect(last?.text).toMatch(
+        /^big image\n\nResized from 2400x10 to 2000x8 and sent as image\/(png|jpeg) .*\nImage not attached: it is 20000×20000 pixels and images over 50 megapixels are not decoded/,
+      );
+      expect(last?.images?.map((image) => imageDimensions(image.data, image.mimeType))).toEqual([
+        { widthPx: 2000, heightPx: 8 },
+      ]);
     } finally {
       await loaded.dispose();
     }

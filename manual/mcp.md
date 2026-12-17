@@ -2,7 +2,7 @@
 
 MCP tool refreshes use a complete paginated list. Repeated cursors or more than 100 pages reject the refresh and keep the previous catalog. Sessions sharing a connection publish their tool catalogs independently: a local name conflict keeps only that session’s previous catalog and records its diagnostic there; other sessions still update. Closing a stdio connection also cleans up its local pipes and remaining POSIX process group when the direct server has already exited.
 
-MCP tool-call images are returned as ordered image blocks with their bytes saved in the session log. Audio and unsupported image formats use saved artifacts; reusing a tool-call ID does not replace an earlier file.
+MCP tool-call images are returned as ordered image blocks with their bytes saved in the session log. They go through the same size limits as images from `read` (see [Tool calls in detail](tools.md#tool-calls-in-detail)). Audio and unsupported image formats use saved artifacts; reusing a tool-call ID does not replace an earlier file.
 
 Servers that advertise resources also register `mcp_resource__<server>__list`, `mcp_resource__<server>__templates` and `mcp_resource__<server>__read`. Listing returns one page; pass `nextCursor` unchanged to continue, including an empty string. Templates describe URI patterns; read sends a concrete URI to that server. A resource-only server connects without implementing `tools/list`. Connecting does not list resource inventories or read their contents.
 

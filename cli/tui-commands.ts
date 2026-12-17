@@ -11,8 +11,15 @@ import { formatCacheWarmingStatus } from "../src/cache-warming.js";
 import type { ModelConfig, ProviderConfig } from "../src/config.js";
 import { loadConfig } from "../src/config.js";
 import { contextBreakdown, estimateTokens, toolDefinitionTokens } from "../src/context.js";
-import { fmtCost, fmtCostApprox } from "../src/cost.js";
-import { now } from "../src/events.js";
+import {
+  costReading,
+  fmtCost,
+  fmtCostApprox,
+  type Price,
+  UsageAccumulator,
+  type UsageTotals,
+} from "../src/cost.js";
+import { type AgentEvent, isConversationRequest, now } from "../src/events.js";
 import type { ImageInput } from "../src/images.js";
 import { EventLog } from "../src/log.js";
 import { EFFORT_LEVELS, parseEffort } from "../src/provider.js";
@@ -31,16 +38,25 @@ import {
   settingDef,
 } from "../src/settings.js";
 import { setupGuide } from "../src/setup.js";
+import { ownEventsStart } from "../src/subagent.js";
 import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
 import { contentText } from "../src/tool-result.js";
 import { expandFileRefs, fileRefs } from "./attachments.js";
 import { sessionsDir } from "./bootstrap.js";
+import { hitRate, missCause, missCauseText, sharpCacheDrop } from "./cache-cold.js";
 import { firstLine, thesisLines } from "./cards.js";
 import { imageFromPath } from "./clipboard-input.js";
 import { commandCatalogue, commandParts, expandEntry } from "./command-catalogue.js";
 import { commandUI, extensionView } from "./extension-ui.js";
 import { commandContext, resolveExtensionOptions } from "./extensions.js";
+import { isGoalCheck } from "./goal.js";
 import { fmtTok } from "./inspector-format.js";
+import {
+  collectRequests,
+  type RequestRecord,
+  requestPrefix,
+  requestUsage,
+} from "./inspector-requests.js";
 import { appBindingRows, K, keyLabel, pairLabel } from "./keybindings.js";
 import { describeStatus } from "./mcp/bridge.js";
 import { mcpLogin, mcpLogout } from "./mcp/login.js";
@@ -94,7 +110,7 @@ import {
 } from "./tui-settings.js";
 import { enterShell, runUserShell, shellDraft, shellHelp } from "./tui-shell.js";
 import { slotCommand, slotsList } from "./tui-slots.js";
-import { openShortcutHelp } from "./tui-status.js";
+import { cacheTtlMs, mainUsage, openShortcutHelp, spendPrice, treeSpend } from "./tui-status.js";
 import { TextEditor } from "./tui-text-editor.js";
 import {
   type AutocompleteItem,
@@ -161,9 +177,10 @@ const elsewhere = (cmd: string): string | undefined =>
 export async function submit(
   ctx: TuiContext,
   raw: string,
-  opts: { deliverAs?: DeliverAs } = {},
+  opts: { deliverAs?: DeliverAs; asText?: boolean } = {},
 ): Promise<void> {
-  const shell = shellDraft(ctx, raw);
+  // asText:命令行上给的第一条消息按文字发出,开头的 ! 不当作 shell 命令(与 clarook once 相同)。
+  const shell = opts.asText ? undefined : shellDraft(ctx, raw);
   if (shell) {
     if (inputBlocked(ctx)) return;
     await runUserShell(ctx, shell);
@@ -198,7 +215,7 @@ async function submitMessage(
   const refImages = new Map<string, ImageInput>();
   // 缩放或转码过的图片的说明句:界面提示与消息正文各带一份,模型才知道坐标怎么换算。
   const refNotes = new Map<string, string>();
-  // 图片读不了的原因(超过 48 MiB、签名不对)留着:按文件报告时说这个,而不是按文本附件的 50 KiB 上限。
+  // 图片读不了的原因(超过 48 MiB、不是图片、解不开)留着:按文件报告时说这个,而不是按文本附件的 50 KiB 上限。
   const imageErrors = new Map<string, string>();
   for (const ref of fileRefs(source)) {
     const path = resolve(ctx.cwd, ref);
@@ -243,9 +260,7 @@ async function submitMessage(
           if (note) notes.push(`@${a.ref}: ${note}`);
           ctx.note(
             a.skipped
-              ? c.danger(
-                  `· @${a.ref}: ${imageErrors.has(a.path) ? `${imageErrors.get(a.path)}, not attached` : a.skipped}`,
-                )
+              ? c.danger(`· @${a.ref}: ${imageErrors.get(a.path) ?? a.skipped}`)
               : c.subtle(
                   a.image
                     ? `· attached @${a.ref} as an image${note ? `. ${note}` : ""}`
@@ -404,7 +419,7 @@ function skillsList(ctx: TuiContext): string {
   const mode = effectiveSetting(ctx, settingDef("prompt.skills.mode") as SettingDef);
   const include = effectiveSetting(ctx, settingDef("prompt.skills.include") as SettingDef);
   const sources = [
-    c.subtle("Discovery order · first name wins · direct <name>/SKILL.md only"),
+    c.subtle("Discovery order · first name wins · each branch stops at its first SKILL.md"),
     ...skillSources(ctx.cwd, {
       sources: effectiveSetting(ctx, settingDef("prompt.skills.sources") as SettingDef) as Record<
         string,
@@ -588,7 +603,7 @@ export function renderContext(ctx: TuiContext): string {
     );
   if (b.measuredTokens !== undefined)
     lines.push(c.subtle(`last request measured ${b.measuredTokens} tok in`));
-  const totals = ctx.usage.totals();
+  const totals = mainUsage(ctx);
   if (ctx.req.count > 0) {
     lines.push(
       c.subtle(
@@ -599,12 +614,13 @@ export function renderContext(ctx: TuiContext): string {
       lines.push(
         c.subtle(
           totals.cost !== undefined
-            ? `main session cost estimate ${fmtCost(totals.cost)} · excludes child sessions · reported tokens × configured/catalog rates, not a bill`
+            ? `main session cost estimate ${fmtCost(totals.cost)} · child sessions in By session below · reported tokens × configured/catalog rates, not a bill`
             : totals.knownCost !== undefined
-              ? `main session known cost subtotal ${fmtCost(totals.knownCost)} (${totals.costStatus}) · excludes child sessions · missing amounts are not estimated`
-              : `main session cost estimate unavailable (${totals.costStatus}) · excludes child sessions · see ${keyLabel("app.inspector")} for per-request usage`,
+              ? `main session known cost subtotal ${fmtCost(totals.knownCost)} (${totals.costStatus}) · child sessions in By session below · missing amounts are not estimated`
+              : `main session cost estimate unavailable (${totals.costStatus}) · child sessions in By session below · see ${keyLabel("app.inspector")} for per-request usage`,
         ),
       );
+    lines.push(...bySessionLines(ctx), ...cacheMissLines(ctx));
   }
   if (ctx.agent.cacheWarming !== "off")
     lines.push(
@@ -635,6 +651,147 @@ export function renderContext(ctx: TuiContext): string {
   }
   lines.push(...unusedLines(ctx));
   return lines.join("\n");
+}
+
+/** 主日志里的四类请求:对话本身、旁问、目标评估、保活刷新。 */
+type MainPart = "main" | "side" | "goal" | "warm";
+const MAIN_PARTS: Record<MainPart, string> = {
+  main: "main conversation",
+  side: "side questions",
+  goal: "goal checks",
+  warm: "cache warming",
+};
+/** 占住下标、不属于这一类的事件:累计器按下标认请求,喂不属于的事件时用它顶位。 */
+const NOT_THIS_PART: AgentEvent = { type: "ext/event", at: "", source: "", kind: "", payload: {} };
+
+/**
+ * 把主日志按请求归类再各自累计:每类一个累计器,别类的事件换成顶位事件,计价规则与会话合计同一个 UsageAccumulator。
+ * 旁问与目标评估是 side 请求(isGoalCheck 区分),保活是 cache-warm 用量,其余(含压缩摘要)归对话本身。
+ */
+function mainParts(
+  events: readonly AgentEvent[],
+  priceFor: (model: string) => Price | undefined,
+): { part: MainPart; requests: number; totals: UsageTotals }[] {
+  const parts = (Object.keys(MAIN_PARTS) as MainPart[]).map((part) => ({
+    part,
+    requests: 0,
+    acc: new UsageAccumulator(priceFor),
+  }));
+  const owner = new Map<number, MainPart>();
+  events.forEach((e, index) => {
+    let part: MainPart = "main";
+    if (e.type === "request" && e.reason === "side") {
+      part = isGoalCheck(e) ? "goal" : "side";
+      owner.set(index, part);
+    } else if (e.type === "usage") part = "warm";
+    else if ("request" in e && typeof e.request === "number") part = owner.get(e.request) ?? "main";
+    for (const entry of parts) {
+      const own = entry.part === part;
+      if (own && (e.type === "request" || e.type === "usage")) entry.requests++;
+      entry.acc.add(own ? e : NOT_THIS_PART);
+    }
+  });
+  return parts.map(({ part, requests, acc }) => ({ part, requests, totals: acc.totals() }));
+}
+
+/**
+ * /inspect usage 的 By session 一节:主日志的四类与本进程开着的每个子会话各一行,末行合计。
+ * 合计花费就是花费上限比较的那个数(sessionSpend);缺价格或用量的格写 unknown,不猜。
+ */
+function bySessionLines(ctx: TuiContext): string[] {
+  const spend = treeSpend(ctx);
+  const price = spendPrice(ctx);
+  const rows = [
+    ...mainParts(ctx.log.events, price)
+      .filter((row) => row.part === "main" || row.requests > 0)
+      .map((row) => ({ label: MAIN_PARTS[row.part], requests: row.requests, totals: row.totals })),
+    ...spend.rows.flatMap((row) => {
+      const requests = row.log.events
+        .slice(ownEventsStart(row.log))
+        .filter((e) => e.type === "request").length;
+      // 还没发过请求的子会话没有可列的数。
+      return row.child && requests
+        ? [{ label: `${row.child.type} ${row.child.id}`, requests, totals: row.totals }]
+        : [];
+    }),
+  ];
+  const usd = (cost: number | undefined) =>
+    cost === undefined || Number.isNaN(cost) ? "unknown" : fmtCost(cost);
+  // 60 列也放得下:标签 18,请求 4,三列 token 各 7,花费 9。
+  const line = (label: string, cells: (string | number)[], cost: string) =>
+    `  ${label.slice(0, 18).padEnd(18)}${cells.map((cell, i) => String(cell).padStart(i ? 7 : 4)).join("")}${cost.padStart(9)}`;
+  const sum = (pick: (t: UsageTotals) => number) =>
+    rows.reduce((n, row) => n + pick(row.totals), 0);
+  return [
+    c.muted("By session"),
+    c.subtle(line("", ["req", "input", "cached", "output"], "cost")),
+    ...rows.map((row) =>
+      c.subtle(
+        line(
+          row.label,
+          [
+            row.requests,
+            fmtTok(row.totals.inputTokens),
+            fmtTok(row.totals.cacheReadTokens),
+            fmtTok(row.totals.outputTokens),
+          ],
+          usd(costReading(row.totals)),
+        ),
+      ),
+    ),
+    c.text(
+      line(
+        "total",
+        [
+          rows.reduce((n, row) => n + row.requests, 0),
+          fmtTok(sum((t) => t.inputTokens)),
+          fmtTok(sum((t) => t.cacheReadTokens)),
+          fmtTok(sum((t) => t.outputTokens)),
+        ],
+        usd(spend.estimate),
+      ),
+    ),
+    c.subtle(
+      "Every row counts toward maxCost; the total is the number it compares. Child sessions are the ones run or resumed since this process opened the session, counting their own requests only: history copied in at dispatch is not counted again.",
+    ),
+  ];
+}
+
+/** 一页最多列出的大未命中;更早的合成一行。 */
+const MISS_ROWS = 8;
+
+/** /inspect usage 的一节:命中率掉到上一次正常请求一半以下的请求与原因;门槛与原因函数和状态栏、Cache miss 行同一份。 */
+function cacheMissLines(ctx: TuiContext): string[] {
+  const events = ctx.log.events;
+  const records = collectRequests(events);
+  const ttlMs = cacheTtlMs(ctx);
+  const rate = (u: ReturnType<typeof requestUsage>) => pct(hitRate(u) ?? 0);
+  const rows: string[] = [];
+  let previous: RequestRecord | undefined;
+  records.forEach((rec, position) => {
+    if (!isConversationRequest(rec.request)) return;
+    const usage = requestUsage(rec);
+    const before = previous && requestUsage(previous);
+    previous = rec;
+    if (!sharpCacheDrop(before, usage)) return;
+    // 只为大的未命中投影两次正文,比较前缀;其余请求不算。
+    const prefix = requestPrefix(events, records, position);
+    const cause = missCause(events, rec.index, {
+      prefix:
+        prefix.kind === "first"
+          ? undefined
+          : { kept: prefix.kind === "kept", ...(prefix.kind === "changed" && { at: prefix.at }) },
+      ttlMs,
+    });
+    rows.push(`  #${rec.n} cache ${rate(usage)} after ${rate(before)} · ${missCauseText(cause)}`);
+  });
+  if (!rows.length) return [];
+  const more = rows.length - MISS_ROWS;
+  return [
+    `${c.muted("Large cache misses")} ${c.subtle(`· hit rate below half of the previous request's · ${keyLabel("app.inspector")} shows each request`)}`,
+    ...(more > 0 ? [c.subtle(`  +${more} earlier`)] : []),
+    ...rows.slice(-MISS_ROWS).map((row) => c.subtle(row)),
+  ];
 }
 
 /** 一页最多列出的未调用定义;其余合成一行。 */
@@ -1895,8 +2052,7 @@ export function copyLastReply(ctx: TuiContext): void {
 async function copyCommand(ctx: TuiContext, arg: string): Promise<void> {
   const reply = lastReply(ctx);
   if (reply === undefined) return;
-  const last = { text: reply };
-  const blocks = codeBlocks(last.text);
+  const blocks = codeBlocks(reply);
   let n: number | undefined;
   if (arg.trim()) {
     n = Number(arg.trim());
@@ -1910,7 +2066,7 @@ async function copyCommand(ctx: TuiContext, arg: string): Promise<void> {
     }
   } else if (blocks.length > 0) {
     const picked = await choose(ctx, title("Copy", "to the clipboard"), [
-      { label: "reply", note: `the whole reply · ${last.text.length} chars` },
+      { label: "reply", note: `the whole reply · ${reply.length} chars` },
       ...blocks.map((b, i) => ({
         label: `block ${i + 1}`,
         note: `${firstLine(b, 50)} · ${b.length} chars`,
@@ -1919,7 +2075,7 @@ async function copyCommand(ctx: TuiContext, arg: string): Promise<void> {
     if (!picked) return;
     if (picked.row.label !== "reply") n = Number(picked.row.label.slice(6));
   }
-  const text = n === undefined ? last.text : (blocks[n - 1] as string);
+  const text = n === undefined ? reply : (blocks[n - 1] as string);
   copyToClipboard(ctx, text, n === undefined ? "the last reply" : `code block ${n}`);
 }
 

@@ -861,16 +861,19 @@ for (const width of [110, 60]) {
   const sessions = new TaskSessions(log);
   sessions.configure({ completion: "notify" });
   let calls = 0;
+  // 供应商报的缓存读取:派发 0%,回复 90%,换了工具之后 3%;每百万输入 5 美元。
+  const cached = [0, 900, 30];
   const provider: Provider = {
     model: "local-fake",
     async complete() {
       calls++;
+      const usage = { inputTokens: 1000, outputTokens: 0, cacheReadTokens: cached[calls - 1] ?? 950 };
       return calls === 1
-        ? { text: "I will investigate both areas independently.", stopReason: "tool", toolCalls: [
+        ? { text: "I will investigate both areas independently.", stopReason: "tool", usage, toolCalls: [
             { id: "cancel", name: "task", args: { task: "Inspect cancellation and resource cleanup", background: true } },
             { id: "context", name: "task", args: { task: "Review context projection and route delivery", background: true } },
           ] }
-        : { text: "Both investigations are running. You can keep working here.", stopReason: "end", toolCalls: [] };
+        : { text: calls === 2 ? "Both investigations are running. You can keep working here." : "Checked again with the new tool list.", stopReason: "end", toolCalls: [], usage };
     },
   };
   const releases: (() => void)[] = [];
@@ -879,7 +882,11 @@ for (const width of [110, 60]) {
     model: prepareModel({ provider, modelLocator: provider.model, contextWindow: 131072 }), tools: [], onContinuationError(error) { throw error; },
     onChild: (child) => app?.attachChild(child),
     runner: async (request) => {
-      request.log.append({ type: "assistant/message", at: new Date().toISOString(),
+      const at = new Date().toISOString();
+      const input = releases.length ? 2000 : 6000;
+      const sent = request.log.append({ type: "request", at, model: "local-fake", messages: 2, tools: [], estimatedTokens: input, reason: "turn" });
+      request.log.append({ type: "request/usage", at, request: sent, model: "local-fake", usage: { inputTokens: input, outputTokens: 0, cacheReadTokens: releases.length ? 0 : 5220 } });
+      request.log.append({ type: "assistant/message", at, request: sent,
         text: "The relevant execution paths have been identified. Checking the result.", toolCalls: [], stopReason: "end" });
       await new Promise<void>((resolve) => {
         releases.push(resolve);
@@ -889,19 +896,29 @@ for (const width of [110, 60]) {
         status: request.signal.aborted ? "partial" : "completed" };
     },
   });
+  const tools: Tool[] = [task];
   app = createTuiApp({ terminal, log, tasks: sessions, sessionLogs: () => sessions.logs(),
-    provider, tools: [task], compaction: { strategy: async () => null, window: 131072 },
+    provider, tools, compaction: { strategy: async () => null, window: 131072 },
     info: { model: "local-fake", providerName: "offline", sessionFile: "sessions/release-review.jsonl" },
+    price: { input: 5, output: 0 },
     systemPrompt: "You are a coding assistant.", onExit() {} });
   try {
     await app.submit("Investigate cancellation and context handling in the background.");
-    save(`background-${width}-main`, `Background tasks: parent ready (${width} columns)`, app.lines(width));
+    save(`background-${width}-main`, `Background tasks: parent ready, cost with sub-agents (${width} columns)`, app.lines(width));
     await app.command("/tasks");
-    save(`background-${width}-tasks`, `Tasks: live state and stop controls (${width} columns)`, app.dialogLines());
+    save(`background-${width}-tasks`, `Tasks: live state, requests and cost (${width} columns)`, app.dialogLines());
     releases[0]?.();
     while (sessions.runs()[0]?.status === "running") await tick();
     app.dialogInput("\r");
     save(`background-${width}-result`, `Task result and source (${width} columns)`, app.dialogLines());
+    app.dialogInput("\x1b");
+    app.dialogInput("\x1b");
+    // 换了工具集的下一次请求读到的缓存少:状态栏写出原因,/inspect usage 分会话列出花费与大的未命中。
+    tools.push(echo);
+    await app.submit("Check again.");
+    save(`background-${width}-cache`, `Cache reading names why it dropped (${width} columns)`, app.lines(width).slice(-8));
+    await app.command("/inspect usage");
+    save(`background-${width}-usage`, `/inspect usage: by session and large cache misses (${width} columns)`, app.lines(width).slice(-60));
   } finally {
     sessions.stopAll();
     for (const release of releases) release();

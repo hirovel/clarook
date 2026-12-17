@@ -1,11 +1,18 @@
 // 运行界面的固定状态与输入提示。只投影已有事件与状态,不改变 Agent 的执行策略。
 
 import { type ContextSize, contextSize } from "../src/context.js";
-import { fmtCost, fmtCostApprox, type UsageTotals } from "../src/cost.js";
+import {
+  costReading,
+  fmtCost,
+  fmtCostApprox,
+  logUsage,
+  type Price,
+  type UsageTotals,
+} from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import type { ToolDef } from "../src/provider.js";
 import { DEFAULT_STATUS_WIDGETS, type StatusStyle, type StatusWidget } from "../src/status-bar.js";
-import { isActiveTask } from "../src/subagent.js";
+import { isActiveTask, sessionSpend } from "../src/subagent.js";
 import { coldCacheHint } from "./cache-cold.js";
 import { shortcutLines } from "./cards.js";
 import { headBranch } from "./git-head.js";
@@ -268,8 +275,11 @@ export class RuntimeStatus implements Component {
         .join(" · "),
       inner,
     );
-    const total = ctx.usage.totals();
+    // 主会话与子会话各自按日志增量累计,这里每帧只取合计,不走事件。
+    const spend = treeSpend(ctx);
+    const total = spend.rows[0]?.totals ?? mainUsage(ctx);
     const cost = costReading(total);
+    const sub = childSpend(spend.rows);
     const size = this.contextSize(ctx.log.events, ctx.agent.declaredTools);
     const used = size.tokens;
     const actual = currentDispatch(ctx);
@@ -303,9 +313,10 @@ export class RuntimeStatus implements Component {
             .join("")
         : "";
     const usage = view.lastUsage;
+    const cause = view.cacheCause?.();
     const cache = usage
       ? usage.cacheReadTokens !== undefined && usage.inputTokens > 0
-        ? `last cache ${Math.round((usage.cacheReadTokens / usage.inputTokens) * 100)}%`
+        ? `last cache ${Math.round((usage.cacheReadTokens / usage.inputTokens) * 100)}%${cause ? ` · ${cause}` : ""}`
         : "last cache not reported"
       : ctx.req.count > 0
         ? "last cache not reported"
@@ -325,7 +336,10 @@ export class RuntimeStatus implements Component {
       ...(total.requests && {
         tokens: `session ↑${fmtTok(total.inputTokens)} ↓${fmtTok(total.outputTokens)}`,
       }),
-      ...(cost !== undefined && { cost: `cost ${fmtCostApprox(cost)}` }),
+      // 有子会话花过钱时两段并列,前一个 ≈ 管整条;两段相加就是花费上限比较的数。
+      ...(cost !== undefined && {
+        cost: `cost ${fmtCostApprox(cost)}${sub ? ` + sub ${fmtCostApprox(sub).slice(1)}` : ""}`,
+      }),
       ...(pulse && { trend: pulse }),
       ...(agent.queued && {
         queue: `${agent.pending.filter((p) => p.paused).length} paused · ${agent.pending.filter((p) => !p.paused).length} queued`,
@@ -432,13 +446,36 @@ export class RuntimeStatus implements Component {
   }
 }
 
+/** 会话树花费用的查价:宿主给了花费上限用的那一个就用它,与上限共用同一份累计;独立界面用自己的。 */
+export function spendPrice(ctx: TuiContext): (model: string) => Price | undefined {
+  return ctx.deps.priceOf ?? ctx.priceFor;
+}
+
+/** 主会话的用量合计;按日志增量累计,每帧读不重扫。 */
+export function mainUsage(ctx: TuiContext): UsageTotals {
+  return logUsage(ctx.log, spendPrice(ctx));
+}
+
+/** 会话树:主会话加本进程开着的子会话;合计就是花费上限比较的那个数。 */
+export function treeSpend(ctx: TuiContext): ReturnType<typeof sessionSpend> {
+  return sessionSpend(ctx.log, ctx.logs(), spendPrice(ctx));
+}
+
 /**
- * 状态栏与退出行共用的金额。完整估算直接用;请求等待返回时沿用已结算部分,避免每次请求时读数消失;
- * 价格未知或有请求缺用量时不显示,不猜。
+ * 子会话花费的合计:每个有用量的子会话都有读数才给,缺一个就不给,不猜;没有子会话花过钱时是 0。
+ * 读数规则与主会话同一个 costReading。
  */
-export function costReading(total: UsageTotals): number | undefined {
-  if (total.cost !== undefined) return total.cost;
-  return total.costStatus === "pending" ? total.knownCost : undefined;
+export function childSpend(rows: ReturnType<typeof sessionSpend>["rows"]): number | undefined {
+  let sum = 0;
+  for (const row of rows) {
+    if (!row.child || row.totals.costStatus === "no usage") continue;
+    // 第一个请求还在路上时还没有已结算部分:记 0,读数不因此消失。
+    const cost =
+      row.totals.costStatus === "pending" ? (row.totals.knownCost ?? 0) : costReading(row.totals);
+    if (cost === undefined) return undefined;
+    sum += cost;
+  }
+  return sum;
 }
 
 /** 交互会话退出时打印的一行;没有发过请求时不打印。 */

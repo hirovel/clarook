@@ -2,6 +2,7 @@
 // 都是从事件数组推出来的显示,不进请求、不追加事件、不存状态。门槛沿用 pi 1.6.0 的未命中提示。
 import { costOf, type Price } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest, type Usage } from "../src/events.js";
+import { prefixBreak } from "./input-comparison.js";
 
 /** 重读不到这么多 token、金额也不到 MIN_COST 时不提示。 */
 export const COLD_CACHE_MIN_TOKENS = 20_000;
@@ -21,19 +22,7 @@ const worth = (tokens: number, cost: number | undefined) =>
   tokens >= COLD_CACHE_MIN_TOKENS || (cost !== undefined && cost >= COLD_CACHE_MIN_COST);
 
 /** 有意改变前缀的事实:之后的请求本来就要重读,不算缓存过期或未命中。 */
-function prefixReset(e: AgentEvent): boolean {
-  return (
-    e.type === "compaction" ||
-    e.type === "context/edit" ||
-    e.type === "context/drop" ||
-    e.type === "context/select" ||
-    e.type === "context/branch" ||
-    e.type === "session/model" ||
-    e.type === "tools/snapshot" ||
-    e.type === "tools/replay" ||
-    (e.type === "session/slot" && (e.slot === "tools" || e.slot === "toolPrompts"))
-  );
-}
+const prefixReset = (e: AgentEvent) => prefixBreak(e) !== undefined;
 
 const time = (at: string) => {
   const t = Date.parse(at);
@@ -116,26 +105,51 @@ export function coldCacheExpiry(
   return undefined;
 }
 
-export type CacheMiss = { tokens: number; cost?: number; idleMs?: number };
+/** 供应商报的命中率;没报缓存读取或输入为零时未知。 */
+export function hitRate(u: Usage | undefined): number | undefined {
+  return u?.cacheReadTokens !== undefined && u.inputTokens > 0
+    ? u.cacheReadTokens / u.inputTokens
+    : undefined;
+}
+
+/** 一次大的未命中:命中率掉到上一次正常请求的一半以下。状态栏与 /inspect usage 共用这个门槛。 */
+export function sharpCacheDrop(previous: Usage | undefined, current: Usage | undefined): boolean {
+  const before = hitRate(previous);
+  const now = hitRate(current);
+  return before !== undefined && now !== undefined && now < before / 2;
+}
 
 /**
- * 请求之后:本次是上一次正常请求的延伸(消息正文前缀不变,中间没有压缩、编辑、换模型或换工具),
- * 却只读到少量缓存。未命中 = min(上次输入, 本次输入) − 本次缓存读取。没有用量或供应商不报缓存读取时不判断。
- * keptPrefix 由调用方给出:界面在开这一步时已经比较过消息正文。
+ * 一次请求读到的缓存少的原因,从日志推出,不猜:
+ * changed:与上一次正常请求之间有意改了前缀(压缩、编辑、换模型、换工具……),或消息正文前缀没保住;
+ * expired:前缀没变,但离上一次使用超过了声明的缓存寿命;
+ * provider:前缀没变、也没过期,供应商仍报了未命中,不归到 Clarook 的改动上;
+ * unknown:没有上一次正常请求可比,或调用方给不出正文前缀的比较结果。
  */
-export function cacheMissAt(
+export type MissCause =
+  | { kind: "changed"; breaks: string[]; at?: number }
+  | { kind: "expired"; idleMs: number }
+  | { kind: "provider"; idleMs?: number }
+  | { kind: "unknown" };
+
+/**
+ * 状态栏、/inspect usage 与对话里的 Cache miss 行共用的原因。prefix 是消息正文前缀的比较结果
+ * (界面开这一步时已经比较过;检视器按请求比较);at 是第一条变了的消息,从 1 数。
+ */
+export function missCause(
   events: readonly AgentEvent[],
   requestIndex: number,
-  opts: { keptPrefix: boolean; price: Price | undefined },
-): CacheMiss | undefined {
-  if (!opts.keptPrefix) return undefined;
+  opts: { prefix: { kept: boolean; at?: number } | undefined; ttlMs: number | undefined },
+): MissCause {
   const current = events[requestIndex];
-  if (current?.type !== "request" || !isConversationRequest(current)) return undefined;
+  if (current?.type !== "request" || !isConversationRequest(current)) return { kind: "unknown" };
   let previous: number | undefined;
   let warmedAt: number | undefined;
+  const breaks = new Set<string>();
   for (let i = requestIndex - 1; i >= 0; i--) {
     const e = events[i] as AgentEvent;
-    if (prefixReset(e)) return undefined;
+    const reason = prefixBreak(e);
+    if (reason) breaks.add(reason);
     if (e.type === "usage" && e.kind === "cache-warm" && warmedAt === undefined)
       warmedAt = time(e.at);
     if (e.type === "request" && isConversationRequest(e)) {
@@ -144,22 +158,81 @@ export function cacheMissAt(
     }
   }
   const before = previous === undefined ? undefined : events[previous];
-  if (previous === undefined || before?.type !== "request" || before.model !== current.model)
-    return undefined;
-  const prior = returned(events, previous);
+  if (previous === undefined || before?.type !== "request") return { kind: "unknown" };
+  // 没有切换事件也可能换了实际模型(路由);缓存按模型分开。
+  if (before.model !== current.model) breaks.add("model changed");
+  // 有意的改动在前,按发生顺序;事件是倒着收的。
+  if (breaks.size) return { kind: "changed", breaks: [...breaks].reverse() };
+  if (!opts.prefix) return { kind: "unknown" };
+  if (!opts.prefix.kept)
+    return {
+      kind: "changed",
+      breaks: [],
+      ...(opts.prefix.at !== undefined && { at: opts.prefix.at }),
+    };
+  // 空闲从上一次返回(或之后的保活刷新)到本次发出。
+  const end = Math.max(
+    time(returned(events, previous)?.at ?? "") ?? Number.NaN,
+    warmedAt ?? Number.NEGATIVE_INFINITY,
+  );
+  const sent = time(current.at);
+  const idleMs = Number.isFinite(end) && sent !== undefined ? Math.max(0, sent - end) : undefined;
+  if (idleMs !== undefined && opts.ttlMs !== undefined && idleMs > opts.ttlMs)
+    return { kind: "expired", idleMs };
+  return { kind: "provider", ...(idleMs !== undefined && { idleMs }) };
+}
+
+/** 原因的短句:状态栏与 /inspect usage 原样用,Cache miss 行取同一句。 */
+export function missCauseText(cause: MissCause): string {
+  switch (cause.kind) {
+    case "changed":
+      return cause.breaks.length
+        ? cause.breaks.join(", ")
+        : `prefix changed${cause.at !== undefined ? ` at message ${cause.at}` : ""}`;
+    case "expired":
+      return `cache expired, idle ${fmtIdle(cause.idleMs)}`;
+    case "provider":
+      return "provider miss, prefix kept";
+    case "unknown":
+      return "cause unknown";
+  }
+}
+
+export type CacheMiss = { tokens: number; cost?: number; idleMs?: number; cause: MissCause };
+
+/**
+ * 请求之后:本次是上一次正常请求的延伸(原因是 provider 或 expired:消息正文前缀不变,中间没有压缩、编辑、换模型或换工具),
+ * 却只读到少量缓存。未命中 = min(上次输入, 本次输入) − 本次缓存读取。没有用量或供应商不报缓存读取时不判断。
+ * keptPrefix 由调用方给出:界面在开这一步时已经比较过消息正文。
+ */
+export function cacheMissAt(
+  events: readonly AgentEvent[],
+  requestIndex: number,
+  opts: { keptPrefix: boolean; price: Price | undefined; ttlMs?: number | undefined },
+): CacheMiss | undefined {
+  const cause = missCause(events, requestIndex, {
+    prefix: { kept: opts.keptPrefix },
+    ttlMs: opts.ttlMs,
+  });
+  if (cause.kind !== "provider" && cause.kind !== "expired") return undefined;
+  let previous = requestIndex - 1;
+  while (previous >= 0) {
+    const e = events[previous] as AgentEvent;
+    if (e.type === "request" && isConversationRequest(e)) break;
+    previous--;
+  }
+  const prior = returned(events, previous)?.usage;
   const now = returned(events, requestIndex)?.usage;
-  if (!prior?.usage || !now || now.cacheReadTokens === undefined) return undefined;
-  const tokens = Math.min(prior.usage.inputTokens, now.inputTokens) - now.cacheReadTokens;
+  if (!prior || !now || now.cacheReadTokens === undefined) return undefined;
+  const tokens = Math.min(prior.inputTokens, now.inputTokens) - now.cacheReadTokens;
   if (tokens <= 0) return undefined;
   const cost = rereadCost(opts.price, tokens);
   if (!worth(tokens, cost)) return undefined;
-  // 空闲从上一次返回(或之后的保活刷新)到本次发出。
-  const end = Math.max(time(prior.at) ?? Number.NaN, warmedAt ?? Number.NEGATIVE_INFINITY);
-  const sent = time(current.at);
   return {
     tokens,
     ...(cost !== undefined && { cost }),
-    ...(Number.isFinite(end) && sent !== undefined && { idleMs: Math.max(0, sent - end) }),
+    ...(cause.idleMs !== undefined && { idleMs: cause.idleMs }),
+    cause,
   };
 }
 

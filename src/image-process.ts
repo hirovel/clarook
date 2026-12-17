@@ -2,14 +2,15 @@
 // image-process.ts、exif-orientation.ts:宽高各不超过 2000 像素,base64 不超过 4.5 MB;都没超就原字节发送。
 // 与 pi 的差别:尺寸先从文件头读,没超限就不加载图像库、不解码;pi 每张图都解码一次。
 import type { PhotonImage } from "@silvia-odwyer/photon-node";
-import { type ImageInput, imageMimeType, imageSize, isBmp } from "../src/images.js";
+import { type ImageInput, type ImageSize, imageMimeType, imageSize, isBmp } from "./images.js";
+import type { ToolContent } from "./tool-result.js";
 
 type Photon = typeof import("@silvia-odwyer/photon-node");
 
 export type ImageLimits = { maxWidth: number; maxHeight: number; maxBase64Bytes: number };
 
 /** 4.5 MB 低于 Anthropic 单张 5 MB 的上限,留出余量;2000 像素是 pi 的缺省。 */
-export const IMAGE_LIMITS: ImageLimits = {
+const IMAGE_LIMITS: ImageLimits = {
   maxWidth: 2000,
   maxHeight: 2000,
   maxBase64Bytes: 4.5 * 1024 * 1024,
@@ -21,14 +22,6 @@ export const IMAGE_LIMITS: ImageLimits = {
  * 5000 万像素放得下 8K 截图(3300 万)与 8000×6000 的照片(4800 万),峰值约 600 MB。pi 没有这个上限。
  */
 const MAX_DECODE_PIXELS = 50_000_000;
-
-/** BMP 头里的宽高:OS/2 的 12 字节头是 16 位,其余是 32 位,高度为负表示自上而下。 */
-function bmpSize(bytes: Buffer): { widthPx: number; heightPx: number } | undefined {
-  if (bytes.length < 26) return undefined;
-  return bytes.readUInt32LE(14) === 12
-    ? { widthPx: bytes.readUInt16LE(18), heightPx: bytes.readUInt16LE(20) }
-    : { widthPx: Math.abs(bytes.readInt32LE(18)), heightPx: Math.abs(bytes.readInt32LE(22)) };
-}
 
 /** 照 pi 的尝试顺序:先取 PNG 与 80 质量 JPEG 中较小的,再依次降 JPEG 质量。 */
 const JPEG_QUALITIES = [80, 85, 70, 55, 40];
@@ -50,6 +43,14 @@ export function loadPhoton(): Promise<Photon> {
 
 const base64Size = (bytes: number) => Math.ceil(bytes / 3) * 4;
 
+/** 原字节能直接发:尺寸与字节都在上限内;读不出尺寸的(不解码)只看字节。 */
+function asIs(byteLength: number, size: ImageSize | undefined, limits = IMAGE_LIMITS): boolean {
+  return (
+    base64Size(byteLength) < limits.maxBase64Bytes &&
+    (!size || (size.widthPx <= limits.maxWidth && size.heightPx <= limits.maxHeight))
+  );
+}
+
 /**
  * 把一张图调到上限以内。PNG、JPEG、GIF、WebP 没超限时原字节返回;超限的按比例缩小并重新编码,
  * BMP 转成 PNG。做不到时返回一句原因,调用方不发图片。
@@ -60,19 +61,13 @@ export async function prepareImage(
 ): Promise<PreparedImage> {
   const limits = opts.limits ?? IMAGE_LIMITS;
   const mimeType = imageMimeType(bytes);
-  const fits = (width: number, height: number, base64Bytes: number) =>
-    width <= limits.maxWidth && height <= limits.maxHeight && base64Bytes < limits.maxBase64Bytes;
   if (!mimeType && !isBmp(bytes))
     return { reason: "the file is not a PNG, JPEG, GIF, WebP or BMP image" };
-  const size = mimeType ? imageSize(bytes, mimeType) : bmpSize(bytes);
-  if (mimeType && size && fits(size.widthPx, size.heightPx, base64Size(bytes.length)))
+  const size = imageSize(bytes, mimeType ?? "image/bmp");
+  if (mimeType && asIs(bytes.length, size, limits))
     return { image: { mimeType, data: bytes.toString("base64") } };
-  // 解码要占的内存由文件头声明的尺寸决定:读不出尺寸就不解码。没超字节上限的照原字节发,其余不发。
-  if (!size) {
-    if (mimeType && base64Size(bytes.length) < limits.maxBase64Bytes)
-      return { image: { mimeType, data: bytes.toString("base64") } };
-    return { reason: "its pixel size could not be read from the file header" };
-  }
+  // 解码要占的内存由文件头声明的尺寸决定:读不出尺寸就不解码。
+  if (!size) return { reason: "its pixel size could not be read from the file header" };
   if (size.widthPx * size.heightPx > MAX_DECODE_PIXELS)
     return {
       reason: `it is ${size.widthPx}×${size.heightPx} pixels and images over ${MAX_DECODE_PIXELS / 1_000_000} megapixels are not decoded; reduce it with another tool first`,
@@ -96,7 +91,7 @@ export async function prepareImage(
     const width = image.get_width();
     const height = image.get_height();
     const converted = mimeType ? undefined : "image/bmp";
-    if (!mimeType && fits(width, height, 0)) {
+    if (!mimeType && width <= limits.maxWidth && height <= limits.maxHeight) {
       const png = Buffer.from(image.get_bytes());
       if (base64Size(png.length) < limits.maxBase64Bytes)
         return {
@@ -141,6 +136,84 @@ export async function prepareImage(
   } finally {
     image.free();
   }
+}
+
+/**
+ * 用户消息的图片(终端、RPC、扩展的输入变换与代发):照 pi agent-session.ts 的 _normalizePromptImages。
+ * 没变的原样保留;缩放或转码过的换成新图;做不到的去掉。说明句与原因接在正文后,模型与用户都看得到。
+ * 都不用处理时同步返回 undefined:终端粘贴与 @ 引用的图已在附上时调过,接纳仍同步完成,
+ * 连按两次 Enter 不会撞上"正在准备"。
+ */
+export function fitUserMessage(
+  text: string,
+  images: readonly ImageInput[],
+): Promise<{ text: string; images: ImageInput[] }> | undefined {
+  const ready = (image: ImageInput) => {
+    const bytes = Buffer.from(image.data, "base64");
+    return (
+      imageMimeType(bytes) === image.mimeType &&
+      asIs(bytes.length, imageSize(bytes, image.mimeType))
+    );
+  };
+  if (images.every(ready)) return;
+  return (async () => {
+    const fitted: ImageInput[] = [];
+    const notes: string[] = [];
+    for (const image of images) {
+      const prepared = await prepareImage(Buffer.from(image.data, "base64"));
+      if (!prepared.image) notes.push(`Image not attached: ${prepared.reason}.`);
+      else if (!prepared.note && prepared.image.mimeType === image.mimeType) fitted.push(image);
+      else {
+        fitted.push({ ...image, ...prepared.image });
+        if (prepared.note) notes.push(prepared.note);
+      }
+    }
+    return { text: notes.length ? `${text}\n\n${notes.join("\n")}` : text, images: fitted };
+  })();
+}
+
+/**
+ * 工具结果定稿时的图片(MCP、扩展工具、扩展结果钩子改过的):照 pi utils/tool-result-images.ts。
+ * 缩放或转码过的换成新图,后面紧跟一段说明;没变时返回原数组。
+ * 做不到时 pi 保留原图(可能只是图像库不可用);这里只在原图发出去必被供应商拒绝时
+ * (超过解码像素上限,或超过字节上限)换成一行原因,否则同 pi 保留。
+ */
+export async function fitToolImages(content: ToolContent[]): Promise<ToolContent[]> {
+  if (!content.some((block) => block.type === "image")) return content;
+  const fitted: ToolContent[] = [];
+  let changed = false;
+  for (const block of content) {
+    if (block.type !== "image") {
+      fitted.push(block);
+      continue;
+    }
+    const bytes = Buffer.from(block.data, "base64");
+    const prepared = await prepareImage(bytes);
+    if (!prepared.image) {
+      if (sendable(bytes)) fitted.push(block);
+      else {
+        fitted.push({
+          type: "text",
+          text: `Image${block.name ? ` ${block.name}` : ""} was not sent: ${prepared.reason}.`,
+        });
+        changed = true;
+      }
+    } else if (!prepared.note && prepared.image.mimeType === block.mimeType) fitted.push(block);
+    else {
+      fitted.push({ ...block, ...prepared.image });
+      if (prepared.note) fitted.push({ type: "text", text: prepared.note });
+      changed = true;
+    }
+  }
+  return changed ? fitted : content;
+}
+
+/** 原字节照发时供应商收不收:字节在上限内,且文件头声明的像素不超解码上限。 */
+function sendable(bytes: Buffer): boolean {
+  if (base64Size(bytes.length) >= IMAGE_LIMITS.maxBase64Bytes) return false;
+  const mimeType = imageMimeType(bytes);
+  const size = mimeType && imageSize(bytes, mimeType);
+  return !size || size.widthPx * size.heightPx <= MAX_DECODE_PIXELS;
 }
 
 /** 一个尺寸上按 pi 的顺序试编码,返回第一个放得下的;JPEG 的低质量档只在前两种都放不下时才编码。 */

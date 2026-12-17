@@ -12,7 +12,7 @@
 import { resolve } from "node:path";
 import { Agent, type AgentOptions, type DeliverAs, type QueueMode } from "../src/agent.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
-import { type Price, UsageAccumulator } from "../src/cost.js";
+import type { Price } from "../src/cost.js";
 import { type AgentEvent, isSideRequest, now } from "../src/events.js";
 import { imageBytes } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
@@ -33,6 +33,7 @@ import {
 import { mergeSetup } from "../src/setup.js";
 import type { ChildInfo, TaskSessions } from "../src/subagent.js";
 import type { Tool } from "../src/tools.js";
+import { withoutAttachments } from "./attachments.js";
 import { createAutocompleteProvider } from "./autocomplete.js";
 import { coldCacheExpiry } from "./cache-cold.js";
 import { type CacheWarmingDecisionHandler, cacheWarmingOptions } from "./cache-warming.js";
@@ -128,7 +129,14 @@ import { cancelCodeReviews, stopCodeReview } from "./tui-review.js";
 import { applyModelChoice, captureSessionSetup } from "./tui-settings.js";
 import { shellDraft, shellInput, toggleShellScope } from "./tui-shell.js";
 import { initialSlotState } from "./tui-slots.js";
-import { ColdCacheLine, cacheTtlMs, exitSummary, InputHints, RuntimeStatus } from "./tui-status.js";
+import {
+  ColdCacheLine,
+  cacheTtlMs,
+  exitSummary,
+  InputHints,
+  mainUsage,
+  RuntimeStatus,
+} from "./tui-status.js";
 import { clearStepSelection, FOLD_STEPS, selectStep, toggleSelectedStep } from "./tui-steps.js";
 import { TextEditor } from "./tui-text-editor.js";
 import {
@@ -226,6 +234,8 @@ export type TuiAppDeps = {
   effortLevels?: EffortLevel[];
   /** 起始模型的价格(配置里给了才有)。 */
   price?: Price;
+  /** 宿主花费上限用的查价;给了就用它算会话树的花费,状态栏与上限读同一份累计。 */
+  priceOf?: (model: string) => Price | undefined;
   /** 跨会话记忆已打开时的两个文件,供 /memory 看与删。 */
   memory?: MemoryFiles;
   /** 启动时的压缩策略名(summary / llm / clear / pipeline / native / 模块路径),/slots 显示用;缺省采用内置默认组合。 */
@@ -338,7 +348,7 @@ export type TuiApp = {
   agent: Agent;
   work: SessionWork;
   /** 提交一条用户消息;运行中时 deliverAs 决定是步边界插话(缺省)还是等模型做完再给。 */
-  submit(text: string, opts?: { deliverAs?: DeliverAs }): Promise<void>;
+  submit(text: string, opts?: { deliverAs?: DeliverAs; asText?: boolean }): Promise<void>;
   command(text: string): Promise<void>;
   /** 当前文档的渲染行(带 ANSI),用于离线验证与预览。 */
   lines(width?: number): string[];
@@ -383,16 +393,14 @@ function contextTag(info: TuiAppDeps["info"]): string {
 }
 
 /**
- * 会话里用户输入过的文字,由旧到新。消息去掉发送时拼上的 @文件 附件块(cli/attachments.ts 的格式),
+ * 会话里用户输入过的文字,由旧到新。消息去掉发送时拼上的 @文件 附件块,
  * 用户 shell 按 ! 或 !! 还原成打的样子。
  */
 function typedInputs(events: readonly AgentEvent[]): string[] {
   const out: string[] = [];
   for (const event of events) {
     if (event.type === "user/message") {
-      const cut = event.text.indexOf('\n\n<file name="');
-      const text =
-        cut >= 0 && event.text.endsWith("</file>") ? event.text.slice(0, cut) : event.text;
+      const text = withoutAttachments(event.text);
       if (text.trim()) out.push(text);
     } else if (event.type === "user/shell")
       out.push(`${event.excludeFromContext ? "!!" : "!"}${event.command}`);
@@ -773,6 +781,7 @@ export function createTuiApp(
       reviewFeedback: undefined,
       reasoningNodes: [],
       lastUsage: undefined,
+      cacheCause: undefined,
     },
     req: {
       count: 0,
@@ -784,7 +793,6 @@ export function createTuiApp(
       predictedAt: new Map(),
       lastSent: undefined,
     },
-    usage: new UsageAccumulator((model) => ctx.priceFor(model)),
     slots: {
       state: initialSlotState(deps),
       toolPrompts: {
@@ -1700,7 +1708,7 @@ export function createTuiApp(
         return externalEdit !== undefined;
       },
       draft: () => editor.getExpandedText(),
-      exitSummary: () => exitSummary(ctx.req.count, ctx.usage.totals()),
+      exitSummary: () => exitSummary(ctx.req.count, mainUsage(ctx)),
       setDraft: (text) => {
         editor.setText(text);
         tui.requestRender();

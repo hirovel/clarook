@@ -157,8 +157,10 @@ export function commandInvocation(
  * 照 pi 的 getNonInteractiveGitEnv(core/package-manager.ts):git 与它调用的 ssh 不在终端上要用户名或口令,
  * 直接失败;输出被截获时那个提示没人能答,还会盖住界面。用户自己指定的 ssh 保留,到达主机可能离不开它。
  */
-function gitPackageEnv(env: NodeJS.ProcessEnv, cwd: string): NodeJS.ProcessEnv {
+function gitPackageEnv(env: NodeJS.ProcessEnv, cwd: string, network: boolean): NodeJS.ProcessEnv {
   const quiet = { ...env, GIT_TERMINAL_PROMPT: "0" };
+  // 只有 clone 与 fetch 会起 ssh;其余的 git 调用不必为它多问一次配置。
+  if (!network) return quiet;
   // git 取 ssh 的优先级是 GIT_SSH_COMMAND、core.sshCommand、GIT_SSH。用户用后两种指定了钥匙或跳板机时,
   // 补一条 GIT_SSH_COMMAND 会盖掉它(pi 会盖掉),所以三种都没有时才补。
   if (env.GIT_SSH_COMMAND !== undefined || env.GIT_SSH !== undefined) return quiet;
@@ -185,7 +187,9 @@ const run = (command: string, args: readonly string[], cwd: string): string => {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      ...(command === "git" && { env: gitPackageEnv(process.env, cwd) }),
+      ...(command === "git" && {
+        env: gitPackageEnv(process.env, cwd, args[0] === "clone" || args[0] === "fetch"),
+      }),
     });
   } catch (error) {
     const detail = (error as { stderr?: string }).stderr?.trim() || errorMessage(error);

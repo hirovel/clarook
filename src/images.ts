@@ -44,7 +44,7 @@ export function imageMimeType(bytes: Uint8Array): ImageInput["mimeType"] | undef
 
 /**
  * 认 BMP 文件头:只靠 "BM" 两字节会把普通文本当成图片,再核对头部字段。照 pi utils/mime.ts 的 isBmp。
- * 模型不收 BMP;读到时转成 PNG(cli/image-process.ts)。
+ * 模型不收 BMP;读到时转成 PNG(image-process.ts)。
  */
 export function isBmp(bytes: Uint8Array): boolean {
   const head = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -104,20 +104,39 @@ export function imageSize(bytes: Uint8Array, mimeType: string): ImageSize | unde
     }
     if (mimeType === "image/jpeg") {
       if (data.length < 4 || data[0] !== 0xff || data[1] !== 0xd8) return undefined;
-      // 逐段跳过,直到帧头(SOF0 到 SOF2)。
+      // 逐段跳过,直到帧头。标记前可以有任意个 0xFF 填充字节,解码器会跳过它们,这里也要跳:
+      // 否则一个填充字节就能让段长度读错位,落到注释段里伪造的小尺寸上,绕过像素上限。
       for (let at = 2; at + 9 < data.length; ) {
         if (data[at] !== 0xff) {
           at++;
           continue;
         }
+        while (data[at + 1] === 0xff) at++;
+        if (at + 9 >= data.length) return undefined;
         const marker = data[at + 1] as number;
-        if (marker >= 0xc0 && marker <= 0xc2)
+        // SOF0 到 SOF15 都是帧头,除了 C4(哈夫曼表)、C8(保留)、CC(算术编码条件)。
+        if (
+          marker >= 0xc0 &&
+          marker <= 0xcf &&
+          marker !== 0xc4 &&
+          marker !== 0xc8 &&
+          marker !== 0xcc
+        )
           return { widthPx: data.readUInt16BE(at + 7), heightPx: data.readUInt16BE(at + 5) };
+        // 扫描数据开始了还没有帧头:不是能按头部判断大小的文件。
+        if (marker === 0xda) return undefined;
         const length = data.readUInt16BE(at + 2);
         if (length < 2) return undefined;
         at += 2 + length;
       }
       return undefined;
+    }
+    if (mimeType === "image/bmp") {
+      // OS/2 的 12 字节头里宽高是 16 位,其余是 32 位;高度为负表示自上而下。
+      if (!isBmp(data)) return undefined;
+      return data.readUInt32LE(14) === 12
+        ? { widthPx: data.readUInt16LE(18), heightPx: data.readUInt16LE(20) }
+        : { widthPx: Math.abs(data.readInt32LE(18)), heightPx: Math.abs(data.readInt32LE(22)) };
     }
     if (mimeType === "image/webp") {
       if (data.length < 30 || data.toString("ascii", 0, 4) !== "RIFF") return undefined;

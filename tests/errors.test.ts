@@ -164,6 +164,7 @@ describe("request/error 事件与错误卡", () => {
         const unfinished = finishReason === "unfinished";
         const streamError = finishReason === "stream-error";
         const cutArguments = finishReason === "cut-arguments";
+        const lateError = finishReason === "late-error";
         const noFinishReason =
           unfinished || streamError || cutArguments || finishReason === "sentinel-only";
         const choice =
@@ -183,13 +184,13 @@ describe("request/error 事件与错误卡", () => {
                       }
                     : {}),
                 },
-                finish_reason: noFinishReason ? null : finishReason,
+                finish_reason: noFinishReason ? null : lateError ? "tool_calls" : finishReason,
               }
             : { delta: { content: "Done." }, finish_reason: "stop" };
         res.writeHead(200, { "content-type": "text/event-stream" });
         const ending = unfinished
           ? 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}'
-          : `${streamError ? 'data: {"error":{"message":"stream-error"}}\n\n' : ""}data: [DONE]\n\n`;
+          : `${(streamError || lateError) && finishCalls === 1 ? `data: {"error":{"message":"${finishReason}"}}\n\n` : ""}data: [DONE]\n\n`;
         res.end(`data: ${JSON.stringify({ choices: [choice] })}\n\n${ending}`);
         return;
       }
@@ -257,6 +258,8 @@ describe("request/error 事件与错误卡", () => {
         // 流里报了错再发 [DONE]:已有工具调用时不执行也不重试,没有时整次重来。
         ["chat", "stream-error", true],
         ["chat", "stream-error", false],
+        // 结束理由之后才报错也一样:完整的工具调用不执行。
+        ["chat", "late-error", true],
         // 调用参数是半截 JSON 时 [DONE] 不算正常结束。
         ["chat", "cut-arguments", true],
         ["chat", "tool_calls", true],

@@ -71,11 +71,14 @@ export type ExtensionSession = {
   /** 当前活动的取消信号;空闲时为 undefined。 */
   signal(): AbortSignal | undefined;
   abort(): void;
-  /** 代用户发一条消息。运行中必须给 deliverAs;空闲时开始一轮。图片的 MIME 必须与文件头一致。 */
+  /**
+   * 代用户发一条消息。运行中必须给 deliverAs;空闲时开始一轮。图片的 MIME 必须与文件头一致,
+   * 之后与终端、RPC 的图片同一道上限,所以返回 Promise(照 pi)。
+   */
   sendUserMessage(
     text: string,
     options?: { deliverAs?: "steer" | "followUp"; images?: readonly ImageInput[] },
-  ): { id: string; paused: boolean };
+  ): Promise<{ id: string; paused: boolean }>;
   getModel(): { provider: string | undefined; id: string };
   /** 空闲时切换根会话的模型。 */
   setModel(provider: string, id: string): void;

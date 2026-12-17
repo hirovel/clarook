@@ -22,7 +22,14 @@ import {
 import { systemText } from "../src/system-prompt.js";
 import { sameReplayShape } from "../src/tool-replay.js";
 import { contentText } from "../src/tool-result.js";
-import { type CacheMiss, cacheMissAt, fmtIdle } from "./cache-cold.js";
+import {
+  type CacheMiss,
+  cacheMissAt,
+  fmtIdle,
+  missCause,
+  missCauseText,
+  sharpCacheDrop,
+} from "./cache-cold.js";
 import {
   cacheNote,
   callLine,
@@ -48,6 +55,7 @@ import { isLoopRun } from "./loop.js";
 import { renderMermaidBlocks } from "./mermaid.js";
 import { inkTail } from "./motion.js";
 import { CODE_REVIEW_TYPE, REVIEW_SOURCE, reviewCard, reviewFeedback } from "./review.js";
+import { runUsage } from "./task-view.js";
 import { PROMPT_MARK } from "./terminal-extras.js";
 import { c, G, highlightCode, markdownTheme } from "./theme.js";
 import {
@@ -70,6 +78,7 @@ import {
 } from "./tui-context.js";
 import { formatArgs, plainDisplayText, toolCallDetail } from "./tui-format.js";
 import { shellScope } from "./tui-shell.js";
+import { cacheTtlMs } from "./tui-status.js";
 import { autoFold, beginStep, refreshStep } from "./tui-steps.js";
 import {
   type Component,
@@ -78,6 +87,7 @@ import {
   getCapabilities,
   Image,
   Markdown,
+  openableLink,
   Spacer,
   stripTerminalSequences,
 } from "./ui/index.js";
@@ -129,7 +139,8 @@ function resultText(ctx: TuiContext, r: ResultRecord, customBody?: readonly stri
  * 模型常写的行号后缀(a.ts:12、a.ts#L12)终端打不开,去掉后再找。不知道会话目录时不猜。
  */
 export function replyLink(href: string, base: string | undefined): string | undefined {
-  if (/^(https?|mailto|file):/i.test(href)) return href;
+  const direct = openableLink(href);
+  if (direct) return direct;
   if (!base) return undefined;
   const path = href.replace(/(:\d+(:\d+)?|#L\d+(-L?\d+)?)$/, "");
   if (!path) return undefined;
@@ -474,7 +485,9 @@ export class ChildView {
     }
     const mode = this.ctx.view.childMode;
     const elapsed = fmtMs((this.finishedAt ?? Date.now()) - this.startedAt);
-    const stats = `${this.steps} steps · ${this.toolsUsed} tool calls · ${elapsed}${this.tokens ? ` · last input ${fmtTok(this.tokens)}` : ""}`;
+    // 审查者在花钱:它的卡片带上这次运行的请求读数,与 /tasks 同一份。
+    const usage = run && this.info.type === "review" ? runUsage(this.ctx, run) : "";
+    const stats = `${this.steps} steps · ${this.toolsUsed} tool calls · ${elapsed}${this.tokens ? ` · last input ${fmtTok(this.tokens)}` : ""}${usage ? ` · ${usage}` : ""}`;
     const who = plainDisplayText(
       `sub #${this.info.index}${this.info.type !== "default" ? ` ${this.info.type}` : ""}${this.info.resumed ? " resumed" : ""}${this.info.background ? " · background" : ""}`,
     );
@@ -790,7 +803,11 @@ function requestPrice(
 function cacheMissLine(miss: CacheMiss): string {
   const parts = [
     `re-read ~${fmtTok(miss.tokens)} tokens${miss.cost !== undefined ? ` ≈ ${fmtCost(miss.cost)}` : ""}`,
-    ...(miss.idleMs !== undefined ? [`idle ${fmtIdle(miss.idleMs)}`] : []),
+    // 原因与状态栏同一句;过期的那句自带空闲时长。
+    ...(miss.cause.kind === "provider" && miss.idleMs !== undefined
+      ? [`idle ${fmtIdle(miss.idleMs)}`]
+      : []),
+    missCauseText(miss.cause),
   ];
   return `${c.notice(G.compact)} ${c.notice(`Cache miss · ${parts.join(" · ")}`)}`;
 }
@@ -803,12 +820,15 @@ function renderAssistant(
 ): void {
   finishStream(ctx, e, cwd);
   const { view: v, transcript, req } = ctx;
+  const previousUsage = v.lastUsage;
   v.lastUsage = e.usage;
+  v.cacheCause = undefined;
   if (e.usage) {
     // 缓存命中明显低于预计才说一句;正常命中不出声。前缀没变却漏读了一大段时,换成带金额与空闲时长的那一行。
     const usage = e.usage;
     const index = req.lastTurnIndex;
     const events = ctx.log.events;
+    const ttlMs = cacheTtlMs(ctx);
     const note = (prediction: Prediction | undefined) => {
       const request = events[index];
       const miss =
@@ -817,10 +837,22 @@ function renderAssistant(
         cacheMissAt(events, index, {
           keptPrefix: prediction.kept,
           price: requestPrice(ctx, request),
+          ttlMs,
         });
       return miss ? cacheMissLine(miss) : cacheNote(usage, prediction?.tokens);
     };
     const deferred = req.predictedAt.has(index) ? undefined : predictions.get(req)?.get(index);
+    // 状态栏的原因:命中率掉到上一步一半以下才给,与 Cache miss 行同一个原因函数、同一份前缀比较;读到时才算,只算一次。
+    if (sharpCacheDrop(previousUsage, usage)) {
+      let text: string | undefined;
+      v.cacheCause = () => {
+        const prediction = deferred ? deferred() : req.predictedAt.get(index);
+        text ??= missCauseText(
+          missCause(events, index, { prefix: prediction && { kept: prediction.kept }, ttlMs }),
+        );
+        return text;
+      };
+    }
     if (deferred) transcript.addChild(new Block(() => note(deferred()) ?? ""));
     else {
       const text = note(req.predictedAt.get(index));
@@ -1238,7 +1270,6 @@ function renderExtensionBody(
 
 /** 一条事件 → 屏幕。历史回放与实时订阅都走这里。 */
 export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: string): void {
-  ctx.usage.add(e);
   switch (e.type) {
     case "usage": {
       // 保活的刷新是花了钱的请求,发生一次说一次。
@@ -1483,11 +1514,25 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       }
       // 审查结论是一张卡片:标题一行,清单逐项在下面,与工具结果一样按设置折起。
       const card = e.kind === "verdict" || e.kind === "code-findings" ? reviewCard(e) : undefined;
+      // 结论记着审查者是哪个子会话:末行写它这次运行的请求读数,与 /tasks、子卡片同一份。
+      const reviewer =
+        card && typeof e.payload.child === "string"
+          ? ctx.deps.tasks
+              ?.runs()
+              .filter((run) => run.id === e.payload.child)
+              .at(-1)
+          : undefined;
+      const spent = reviewer ? runUsage(ctx, reviewer) : "";
       // 标记跟着结论走:通过 ✓,有异议 ✗;不算工具错误,不带 error 字样。
       if (card?.rows.length) {
         const rec = {
           name: card.title,
-          content: [{ type: "text" as const, text: card.rows.join("\n") }],
+          content: [
+            {
+              type: "text" as const,
+              text: [...card.rows, ...(spent ? [`Reviewer: ${spent}`] : [])].join("\n"),
+            },
+          ],
           isError: false,
         };
         const node = new Block(
@@ -1503,10 +1548,11 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
         break;
       }
       const r = renderExtEvent(e);
-      // 审查的开始行属于这一步,随它折起;其余说明照旧挂在根上。
+      // 审查的开始行属于这一步,随它折起;其余说明照旧挂在根上。没审完的结论也写审查者花了多少。
       if (r && e.source === REVIEW_SOURCE && e.kind === "start")
         ctx.transcript.addChild(new Block(c[r.tone](plainDisplayText(r.text))));
-      else if (r) ctx.note(c[r.tone](plainDisplayText(r.text)));
+      else if (r)
+        ctx.note(c[r.tone](plainDisplayText(`${r.text}${spent ? ` · reviewer ${spent}` : ""}`)));
       break;
     }
     case "session/interrupt":

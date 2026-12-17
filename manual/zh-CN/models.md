@@ -35,7 +35,7 @@ Responses 适配器提供可选的 `provider.compact(input, options)` 和 `compa
 | `contextWindow` | 这家所有模型的上下文窗口。模型项和 models.dev 目录优先于它。 | 目录里的值，没有就是 65,536，并有一条说明写明是假设的 | `200000` |
 | `maxTokens` | 每次请求带的输出上限。模型项和目录优先于它。 | 目录里的值；没有时 `openai` 不发，`anthropic` 发 8192 | `16384` |
 | `effortLevels` | 模型接受的强度级别；没列出的级别降到下一个列出的级别。模型项和目录优先于它。 | 目录里的列表，没有就不校验 | `["off", "low", "high"]` |
-| `dialect` | 仅 `openai`：强度参数的写法，`openai`、`deepseek`、`openrouter`、`qwen` 或 `zai`。 | `openai` | `"deepseek"` |
+| `dialect` | 仅 `openai`：强度参数的写法，`openai`、`deepseek`、`openrouter`、`qwen`、`zai`、`together`、`string-thinking` 或 `enable-thinking`。 | `openai` | `"deepseek"` |
 | `reasoningField` | 仅 `openai`：承载思考的字段。Clarook 在每条助手消息里把它发回去，DeepSeek 在工具调用期间要求这样做。 | 不发回 | `"reasoning_content"` |
 | `thinkingMode` | 仅 `anthropic`：`adaptive` 或 `budget`（按预算 token，用于较早的 Claude 模型）。 | `adaptive` | `"budget"` |
 | `promptCache` | 仅 `anthropic`：是否设缓存断点。中转站拒绝时关掉。 | `true` | `false` |
@@ -56,12 +56,19 @@ Responses 适配器提供可选的 `provider.compact(input, options)` 和 `compa
 - `openrouter` 发 `reasoning: { "effort": 级别 }`；`off` 发 `none`。
 - `qwen` 用于 vLLM 或 SGLang 提供的 Qwen 对话模板：任一级别发 `chat_template_kwargs: { "enable_thinking": true, "preserve_thinking": true }`，`off` 发同一个对象，只是 `enable_thinking` 为 `false`。
 - `zai` 任一级别发 `thinking: { "type": "enabled", "clear_thinking": false }`，`off` 发 `thinking: { "type": "disabled" }`。
+- `together` 用于 Together AI：任一级别发 `reasoning: { "enabled": true }`，`off` 发 `reasoning: { "enabled": false }`。
+- `string-thinking` 发 `thinking`，值为级别字符串；`off` 发 `"none"`。
+- `enable-thinking` 用于 DashScope 上的 Qwen：任一级别发 `enable_thinking: true`，`off` 发 `enable_thinking: false`。
+
+pi 把 `enable-thinking` 这种写法叫 `qwen`，把 Clarook 的 `qwen` 叫 `qwen-chat-template`。从 pi 的配置搬过来时按写法对照，不按名字。
 
 没有设强度级别时，这些字段都不发。它们写在 `extraBody` 之后，会替换那里的同名字段。`openai` 方言的输出上限以 `max_completion_tokens` 发出，其他方言用 `max_tokens`。`dialect` 写别的值会停止启动。
 
 模型项是一个名字，或一个带 `name` 的对象，可再写这些字段：`contextWindow`、`maxTokens`、`effortLevels`、`thinkingMode`、`extraBody`（各自覆盖供应商级的值），`price`（每百万 token 的美元价格：`input`、`output`、`cacheRead`、`cacheWrite`），`promptCache`（缓存存活时间，见下文），`imageInput`（见下文）和 `classifier`（见[代码模式](codemode.md)）。
 
 `default` 写会话启动时用的模型，形如 `供应商/模型`。启动时 `--model 供应商/模型` 可换一个。末尾加一个强度级别会同时设定强度：`--model deepseek/deepseek-chat:high`。后缀必须是 `off`、`low`、`medium`、`high`、`xhigh` 或 `max`；别的后缀仍算模型名的一部分，所以 `qwen3:8b` 照旧可用。同时给了 `--effort` 时以它为准。
+
+`--model` 也认名字的一部分。名字既不和任何已配置的模型完全相同，也不符合前缀规则（`claude-*` 归 `anthropic` 协议那家，`deepseek-*` 归 DeepSeek，`gpt-*` 归 OpenAI）时，按不分大小写的子串在已配置的模型名里找：`--model sonnet` 选中 `relay/claude-sonnet-5`。不带 `-20261101` 这类日期后缀的名字优先，其次取排序最大的名字，并在 stderr 打一行 `Using relay/claude-sonnet-5 for "sonnet".`。这段文字在几家供应商里都有命中时，启动停止并列出每家最合适的一个，改写成 `供应商/模型`。只有命令行这样找；`default`、预设和 `/model` 只认完整的名字。
 
 ## 运行本地的 OpenAI 兼容服务器
 
@@ -117,7 +124,9 @@ Ollama、LM Studio、llama.cpp server 和 vLLM 都提供 Chat Completions。为�
 同一个事实有两行，一行在请求之前，一行在请求之后。两行都不向模型发送任何内容，也不往会话里加东西。
 
 - 请求之前：模型用 `promptCache` 声明了寿命，距上一次请求发出（或上一次刷新）已经超过这个时长，缓存保活没有在保，而且下一次请求要重读至少 20,000 token 或 $0.10 时，输入框上方出现一行：`Cache likely expired · next request re-reads ~48k tokens ≈ $0.180`。token 数是上一次请求的输入加输出；金额是这些 token 按缓存写入价算，模型没有写入价时按输入价。发出请求后这一行消失。它不倒计时，只在寿命过了之后出现。没有声明寿命时什么都不显示，因为供应商没有给出可比较的时长。DeepSeek 和 Gemini 的隐式缓存就是这样：文档写的是尽力缓存，不是寿命，所以不要给它们声明寿命。压缩、编辑上下文、换模型或换工具之后，下一次请求本来就要重读，这一行不出现。
-- 请求之后：一次请求保留了上一次请求的消息作为前缀，供应商报告的缓存读取却远少于上一次的输入时，那次请求下面出现一行：`Cache miss · re-read ~30k tokens ≈ $0.110 · idle 12m`。漏读量是两次输入中较小的那个减去本次的缓存读取，同样要到 20,000 token 或 $0.10。空闲时长从上一次返回（或上一次刷新）算到本次发出。只要供应商报告缓存读取就适用，声不声明寿命都可以。这一行每次画对话时从会话日志算出，重新打开会话看到的是同样的行。压缩、编辑上下文、换模型或换工具之后的请求，以及没有用量的请求，没有这一行。
+- 请求之后：一次请求保留了上一次请求的消息作为前缀，供应商报告的缓存读取却远少于上一次的输入时，那次请求下面出现一行：`Cache miss · re-read ~30k tokens ≈ $0.110 · idle 2m · provider miss, prefix kept`。模型声明了寿命、空闲已经超过它时，结尾改为 `cache expired, idle 12m`。漏读量是两次输入中较小的那个减去本次的缓存读取，同样要到 20,000 token 或 $0.10。空闲时长从上一次返回（或上一次刷新）算到本次发出。只要供应商报告缓存读取就适用，声不声明寿命都可以。这一行每次画对话时从会话日志算出，重新打开会话看到的是同样的行。压缩、编辑上下文、换模型或换工具之后的请求，以及没有用量的请求，没有这一行。
+
+一次请求的命中率掉到上一次的一半以下时，状态栏的 `cache` 读数写出原因，例如 `last cache 3% · tools changed`。原因从会话日志推出，用检视器的词：两次请求之间的改动（`compaction`、`context edit`、`context drop`、`route selected`、`branch summary`、`model changed`、`tools changed`、`replay state changed`，消息正文开头不再相同时是 `prefix changed`）；超过声明的寿命时是 `cache expired, idle 12m`；什么都没变、供应商仍少读时是 `provider miss, prefix kept`；没有可比的上一次时是 `cause unknown`。供应商一侧的未命中不会算到 Clarook 的改动上。下一次没有掉的请求之后，原因消失。`/inspect usage` 的 **Large cache misses** 列出整个会话里这样的下降，带检视器里的请求编号和同一个原因。`Cache miss` 行、状态栏与这份清单对同一次请求总给出同一个原因。
 
 ## 用 llama.cpp 路由器运行本地模型
 

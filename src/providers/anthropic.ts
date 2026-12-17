@@ -210,7 +210,8 @@ export function feedAnthropicEvent(
       if (ev.usage?.output_tokens !== undefined) acc.outputTokens = ev.usage.output_tokens;
       return "";
     case "error":
-      acc.error = `${ev.error.type}: ${ev.error.message}`;
+      // 代理与兼容服务器发来的 error 事件可能不带错误对象。
+      acc.error = `${ev.error?.type ?? "error"}: ${ev.error?.message ?? "no error details provided"}`;
       return "";
     default:
       return "";

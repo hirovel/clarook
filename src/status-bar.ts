@@ -17,7 +17,11 @@ export const STATUS_WIDGETS = [
     name: "Context",
     note: "Estimated messages; tools are separate until API measurement.",
   },
-  { id: "cache", name: "Cache", note: "Last API-reported cache hit rate; never guessed." },
+  {
+    id: "cache",
+    name: "Cache",
+    note: "Last API-reported cache hit rate; never guessed. After a sharp drop, also why.",
+  },
   { id: "model", name: "Model", note: "The model used for the next request." },
   { id: "effort", name: "Effort", note: "Auto means the request omits an effort level." },
   { id: "compaction", name: "Compaction", note: "Current trigger and its threshold." },
@@ -25,7 +29,7 @@ export const STATUS_WIDGETS = [
   {
     id: "cost",
     name: "Estimated cost",
-    note: "Main session, from reported tokens and known prices; not a bill. Hidden when a price or usage is missing.",
+    note: "Main session plus child sessions, the sum maxCost checks; from reported tokens and known prices, not a bill. Hidden when a price or usage is missing.",
   },
   {
     id: "trend",

@@ -10,6 +10,7 @@ import { clarookHome } from "../src/config.js";
 import type { PromptTemplate } from "../src/resource-types.js";
 import { fileRefs } from "./attachments.js";
 import { parseFrontmatter } from "./frontmatter.js";
+import { absent } from "./ignore-files.js";
 import { findGitRoot, staysInside } from "./prompt.js";
 import type { ResourceDiagnostic, ResourceDiscovery } from "./resource-discovery.js";
 
@@ -103,10 +104,6 @@ export function discoverTemplates(
     { path: join(root, ".clarook", "prompts"), claude: false },
   ];
   const byName = new Map<string, PromptTemplate>();
-  const absent = (error: unknown) => {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code === "ENOENT" || code === "ENOTDIR";
-  };
   const diagnostics: ResourceDiagnostic[] = [];
   const seenDirs = new Set<string>();
   const skip = (path: string, message: string) =>

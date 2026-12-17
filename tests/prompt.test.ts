@@ -12,6 +12,7 @@ import {
   findGitRoot,
   parseSkill,
 } from "../cli/prompt.js";
+import { MEMORY_HEADING } from "../cli/tools/memory.js";
 import { systemText } from "../src/system-prompt.js";
 
 let tmp: string | undefined;
@@ -55,6 +56,15 @@ describe("系统提示词组装", () => {
     expect(text).not.toContain("同目录 CLAUDE.md");
     expect(text).not.toContain("越界规则");
     expect(text).toContain("# Project instructions ");
+    // AGENTS.override.md 只替换同目录的正文;同目录 AGENTS.md 的记忆节照读,上级目录照读。
+    writeFileSync(join(deep, "AGENTS.override.md"), "叶子覆盖");
+    writeFileSync(join(deep, "AGENTS.md"), `叶子规则\n\n${MEMORY_HEADING}\n- 叶子记忆`);
+    const override = discoverProjectInstructions(deep, { home });
+    expect(override.files.at(-1)?.path).toBe(join(deep, "AGENTS.override.md"));
+    expect(override.section?.text).toContain("叶子覆盖");
+    expect(override.section?.text).toContain("仓库规则");
+    expect(override.section?.text).not.toContain("叶子规则");
+    expect(override.memory?.text).toBe(`# Memory ${join(deep, "AGENTS.md")}\n- 叶子记忆`);
   });
 
   it("Claude Code 用户级 CLAUDE.md:缺省排在 ~/.clarook 那份之前,@path 原样;设置关掉就不读", () => {
@@ -112,6 +122,14 @@ describe("系统提示词组装", () => {
       const skills = discoverSkills(project, { home, root: project });
       expect(skills.items).toEqual([]);
       expect(skills.diagnostics[0]?.message).toContain("points outside the project");
+      // 同一个技能经项目内的目录链接再到一次:只收一份,不报重名。
+      const real = join(project, ".agents", "skills", "real");
+      mkdirSync(real);
+      writeFileSync(join(real, "SKILL.md"), "---\nname: real\ndescription: d\n---\nbody");
+      symlinkSync(real, join(project, ".agents", "skills", "alias"));
+      const twice = discoverSkills(project, { home, root: project });
+      expect(twice.items.map((skill) => skill.name)).toEqual(["real"]);
+      expect(twice.diagnostics.filter((d) => d.collision)).toEqual([]);
     }
   });
 

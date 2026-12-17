@@ -4,6 +4,7 @@ import { type AgentEvent, now, type ToolCall } from "./events.js";
 import { recordEvent, toolOutput } from "./exchange.js";
 import { annotateResult, type FactsConfig } from "./facts.js";
 import { originalCall } from "./history.js";
+import { fitToolImages } from "./image-process.js";
 import { jsonSnapshot } from "./json-snapshot.js";
 import type { EventLog } from "./log.js";
 import type { ApproveOrigin, ApprovePolicy, ExecutionPolicy } from "./loop.js";
@@ -660,6 +661,10 @@ async function executeGroup(
           annotate = false;
         }
       }
+      // 图片在结果钩子之后统一调到上限内(照 pi):工具自己产出的图(MCP、扩展)不经 read 的缩放,
+      // 超限图进了历史会让供应商拒绝整段对话。没有图片或都没超限时原样返回。
+      const images = await fitToolImages(result.content);
+      if (images !== result.content) result = { ...result, content: images };
       // 事实附注贴在这条结果上:此前同样的失败有几次、这次比中位耗时慢多少。附注进日志,模型看到的就是它。
       const content = annotate
         ? annotateResult(

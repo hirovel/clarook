@@ -644,9 +644,22 @@ describe("按模型的能力数据与强度映射", () => {
       thinking: { type: "enabled" },
       reasoning_effort: "max",
     });
-    // 三种兼容写法:未设一律不发,off 与开启各一行;qwen、zai 不分级别。
-    for (const dialect of ["openrouter", "qwen", "zai"] as const)
+    // 其余兼容写法:未设一律不发,off 与开启各一行;qwen、zai、together、enable-thinking 不分级别。
+    for (const dialect of [
+      "openrouter",
+      "qwen",
+      "zai",
+      "together",
+      "string-thinking",
+      "enable-thinking",
+    ] as const)
       expect(openaiEffortParams(undefined, dialect)).toEqual({});
+    expect(openaiEffortParams("high", "together")).toEqual({ reasoning: { enabled: true } });
+    expect(openaiEffortParams("off", "together")).toEqual({ reasoning: { enabled: false } });
+    expect(openaiEffortParams("high", "string-thinking")).toEqual({ thinking: "high" });
+    expect(openaiEffortParams("off", "string-thinking")).toEqual({ thinking: "none" });
+    expect(openaiEffortParams("high", "enable-thinking")).toEqual({ enable_thinking: true });
+    expect(openaiEffortParams("off", "enable-thinking")).toEqual({ enable_thinking: false });
     expect(openaiEffortParams("xhigh", "openrouter")).toEqual({ reasoning: { effort: "xhigh" } });
     expect(openaiEffortParams("off", "openrouter")).toEqual({ reasoning: { effort: "none" } });
     expect(openaiEffortParams("low", "qwen")).toEqual({

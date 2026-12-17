@@ -11,6 +11,7 @@ import { DEFAULT_SKILL_SOURCES, parseSkillSources } from "../src/settings.js";
 import type { SystemSection } from "../src/system-prompt.js";
 import { parseFrontmatter } from "./frontmatter.js";
 import { headBranch } from "./git-head.js";
+import { absent, type IgnoreRules, ignored, readIgnoreRules } from "./ignore-files.js";
 import type { ResourceDiagnostic, ResourceDiscovery } from "./resource-discovery.js";
 import { inside } from "./tools/fs.js";
 import { splitMemory } from "./tools/memory.js";
@@ -102,7 +103,8 @@ export function staysInside(root: string, path: string): boolean {
 
 /**
  * 技能发现:用户级 ~/.clarook/skills、~/.agents/skills 与 ~/.claude/skills,项目级 <git 根>/.clarook/skills、
- * <git 根>/.agents/skills 与 <git 根>/.claude/skills;内置来源可关闭,自定义路径按保存顺序添加。
+ * 从工作目录到 git 根每一级的 .agents/skills 与 <git 根>/.claude/skills;内置来源可关闭,自定义路径按保存顺序添加。
+ * project-agents 一个名字对应多行,同名的行共用一个开关。
  * 每个目录下 <名>/SKILL.md;没有 SKILL.md 的子目录往下找,每条分支到第一个 SKILL.md 为止;同名以先发现的为准。
  */
 export function skillSources(
@@ -110,29 +112,35 @@ export function skillSources(
   opts: { home?: string; root?: string; sources?: SkillsConfig["sources"] } = {},
 ): { name: string; path: string; enabled: boolean }[] {
   const home = opts.home ?? clarookHome();
-  const root = opts.root ?? findGitRoot(cwd) ?? resolve(cwd);
+  const root = resolve(opts.root ?? findGitRoot(cwd) ?? cwd);
   // 用户级 .claude/skills 取 clarook 用户目录的同级(~/.clarook 与 ~/.claude 同在家目录);
   // 测试用临时 home(或 CLAROOK_HOME)时就不会漏到真机目录。
   const userClaude = join(dirname(home), ".claude", "skills");
-  const builtin: Record<string, string> = {
-    "user-clarook": join(home, "skills"),
-    // Agent Skills 约定的用户级位置,与项目级 .agents/skills 对应。
-    "user-agents": join(dirname(home), ".agents", "skills"),
-    "user-claude": userClaude,
-    "project-clarook": join(root, ".clarook", "skills"),
-    "project-agents": join(root, ".agents", "skills"),
-    "project-claude": join(root, ".claude", "skills"),
+  // Agent Skills 约定的用户级位置,与项目级 .agents/skills 对应。
+  const userAgents = join(dirname(home), ".agents", "skills");
+  const start = resolve(cwd);
+  const builtin: Record<string, string[]> = {
+    "user-clarook": [join(home, "skills")],
+    "user-agents": [userAgents],
+    "user-claude": [userClaude],
+    "project-clarook": [join(root, ".clarook", "skills")],
+    // 照 pi 的 collectAncestorAgentsSkillDirs:从工作目录逐级到仓库根,近的在前;与用户级相同的那一级去掉。
+    // 不在仓库里时根就是工作目录,不往上走(与指令文件一致)。
+    "project-agents": (inside(root, start) ? directoryLevels(start, root) : [root])
+      .map((level) => join(level, ".agents", "skills"))
+      .filter((path) => path !== userAgents),
+    "project-claude": [join(root, ".claude", "skills")],
   };
-  return Object.entries(parseSkillSources(opts.sources ?? DEFAULT_SKILL_SOURCES)).map(
-    ([name, enabled]) => ({
-      name,
-      path: Object.hasOwn(builtin, name)
-        ? (builtin[name] as string)
-        : name.startsWith("~/") || name.startsWith("~\\")
-          ? resolve(dirname(home), name.slice(2))
-          : resolve(root, name),
-      enabled: enabled === "on",
-    }),
+  return Object.entries(parseSkillSources(opts.sources ?? DEFAULT_SKILL_SOURCES)).flatMap(
+    ([name, enabled]) =>
+      (Object.hasOwn(builtin, name)
+        ? (builtin[name] as string[])
+        : [
+            name.startsWith("~/") || name.startsWith("~\\")
+              ? resolve(dirname(home), name.slice(2))
+              : resolve(root, name),
+          ]
+      ).map((path) => ({ name, path, enabled: enabled === "on" })),
   );
 }
 
@@ -157,10 +165,6 @@ export function discoverSkills(
     sources?: SkillsConfig["sources"];
   } = {},
 ): ResourceDiscovery<Skill> {
-  const absent = (error: unknown) => {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code === "ENOENT" || code === "ENOTDIR";
-  };
   const diagnostics: ResourceDiagnostic[] = [];
   const byName = new Map<string, Skill>();
   const projectRoot = opts.root ?? findGitRoot(cwd) ?? resolve(cwd);
@@ -195,19 +199,44 @@ export function discoverSkills(
       const root = realpathSync.native(projectRoot);
       if (inside(root, dirReal)) projectReal = root;
     } catch {}
-    const walk = (parent: string, parentReal: string, entries: string[], top: boolean): void => {
+    // 照 pi:每进一层先加这一层的忽略文件,子目录与 SKILL.md 按从来源目录到当前层的规则判断。
+    // 只看来源目录里面的忽略文件,仓库根的 .gitignore 不管技能发现。
+    const rulesOf = (directory: string) =>
+      readIgnoreRules(directory, (path, error) =>
+        diagnostics.push({
+          kind: "skill",
+          path,
+          message: `Could not read ignore file ${path}: ${(error as Error).message}`,
+        }),
+      );
+    const walk = (
+      parent: string,
+      parentReal: string,
+      entries: string[],
+      top: boolean,
+      rules: readonly IgnoreRules[],
+    ): void => {
       for (const name of entries) {
         const skipped = name.startsWith(".") || name === "node_modules";
         if (!top && skipped) continue;
         const sub = join(parent, name);
+        if (ignored(sub, true, rules)) continue;
         const file = join(sub, "SKILL.md");
+        let own: IgnoreRules | undefined;
         try {
           if (!statSync(file).isFile()) throw new Error("Expected a file.");
+          own = rulesOf(sub);
+          if (ignored(file, false, [...rules, own])) {
+            if (!skipped) descend(sub, join(parentReal, name), rules, own);
+            continue;
+          }
           if (projectReal && !inside(projectReal, realpathSync.native(file)))
             throw new Error("The file is a link that points outside the project.");
           const s = parseSkill(file, readFileSync(file, "utf8"));
           const existing = byName.get(s.name);
           if (existing) {
+            // 同一个文件经链接再到一次不是重名(照 pi:同一真实路径只收一次),不报。
+            if (realpathSync.native(existing.path) === realpathSync.native(file)) continue;
             diagnostics.push({
               kind: "skill",
               path: file,
@@ -227,11 +256,16 @@ export function discoverSkills(
             continue;
           }
           // 顶层的隐藏目录自己是技能时照常登记,但不往里找:.git 和依赖包里的 SKILL.md 不算。
-          if (!skipped) descend(sub, join(parentReal, name));
+          if (!skipped) descend(sub, join(parentReal, name), rules, own);
         }
       }
     };
-    const descend = (sub: string, lexical: string) => {
+    const descend = (
+      sub: string,
+      lexical: string,
+      rules: readonly IgnoreRules[],
+      own?: IgnoreRules,
+    ) => {
       let children: string[];
       let real = lexical;
       try {
@@ -245,10 +279,10 @@ export function discoverSkills(
       } catch {
         return;
       }
-      walk(sub, real, children, false);
+      walk(sub, real, children, false, [...rules, own ?? rulesOf(sub)]);
     };
     visited.add(dirReal);
-    walk(dir, dirReal, names, true);
+    walk(dir, dirReal, names, true, [rulesOf(dir)]);
   }
   return { items: [...byName.values()], diagnostics };
 }
@@ -286,6 +320,17 @@ export function skillsSection(
 export function expandSkill(skill: Skill, argText: string): string {
   const instructions = `Skill "${skill.name}" (${skill.path}; relative paths are relative to ${skill.dir}):\n\n${skill.body}`;
   return argText.trim() ? `${instructions}\n\nUser request:\n${argText}` : instructions;
+}
+
+/** 从 start 逐级到 root(含两端),近的在前;start 不在 root 之内时一直到文件系统根。 */
+function directoryLevels(start: string, root: string): string[] {
+  const levels: string[] = [];
+  for (let cur = start; ; ) {
+    levels.push(cur);
+    const parent = dirname(cur);
+    if (cur === root || parent === cur) return levels;
+    cur = parent;
+  }
 }
 
 /** 从 dir 向上找含 .git 的目录;找不到返回 undefined。 */
@@ -364,8 +409,16 @@ export type DiscoverOptions = {
   claudeInstructions?: boolean;
 };
 
-// 照 pi 的 resource-loader:大写扩展名的同名文件也认;区分大小写的文件系统上才会是另一个文件。
-export const DEFAULT_INSTRUCTION_FILES = ["AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
+// 照 pi 的 resource-loader:AGENTS.override.md 排第一,只替换同目录的其他文件;
+// 大写扩展名的同名文件也认,区分大小写的文件系统上才会是另一个文件。
+const OVERRIDE_FILE = "AGENTS.override.md";
+export const DEFAULT_INSTRUCTION_FILES = [
+  OVERRIDE_FILE,
+  "AGENTS.md",
+  "AGENTS.MD",
+  "CLAUDE.md",
+  "CLAUDE.MD",
+];
 export const DEFAULT_INSTRUCTION_BUDGET = 32 * 1024;
 
 /**
@@ -385,18 +438,18 @@ export function discoverProjectInstructions(
   const start = resolve(cwd);
   const root = opts.root ? resolve(opts.root) : (findGitRoot(start) ?? start);
 
-  const dirs: string[] = [];
-  let cur = start;
-  while (true) {
-    dirs.unshift(cur);
-    if (cur === root) break;
-    const parent = dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
+  const dirs = directoryLevels(start, root).reverse();
 
-  const candidates: { path: string; content: string; memory: string | undefined }[] = [];
+  const candidates: {
+    path: string;
+    content: string;
+    memory: string | undefined;
+    /** 记忆节来自另一份文件(override 同目录的 AGENTS.md)时的路径。 */
+    memoryPath?: string;
+  }[] = [];
   const seen = new Map<string, (typeof candidates)[number]>();
+  // Windows 编辑器常在开头写 BOM;不去掉它会算进字节预算。
+  const read = (path: string) => splitMemory(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
   // within:项目目录里的指令文件必须在项目根之内(跟随链接后);用户目录里的文件是用户自己的,不限。
   const pick = (dir: string, names = filenames, within?: string) => {
     for (const name of names) {
@@ -413,9 +466,23 @@ export function discoverProjectInstructions(
           seen.set(real, candidates.at(-1) as (typeof candidates)[number]);
           return;
         }
-        // Windows 编辑器常在开头写 BOM;不去掉它会算进字节预算。
-        const split = splitMemory(readFileSync(p, "utf8").replace(/^\uFEFF/, ""));
-        const candidate = { path: p, content: split.rest, memory: split.memory };
+        const split = read(p);
+        const candidate: (typeof candidates)[number] = {
+          path: p,
+          content: split.rest,
+          memory: split.memory,
+        };
+        // override 只替换同目录的正文;remember 写进同目录的 AGENTS.md,那份的记忆节照读,正文不读。
+        const agents = join(dir, "AGENTS.md");
+        if (
+          name === OVERRIDE_FILE &&
+          existsSync(agents) &&
+          statSync(agents).isFile() &&
+          (!within || staysInside(within, agents))
+        ) {
+          const memory = read(agents).memory;
+          if (memory) Object.assign(candidate, { memory, memoryPath: agents });
+        }
         candidates.push(candidate);
         seen.set(real, candidate);
         return;
@@ -433,16 +500,15 @@ export function discoverProjectInstructions(
     bytes: Buffer.byteLength(c.content, "utf8"),
     memoryBytes: c.memory ? Buffer.byteLength(c.memory, "utf8") : 0,
   }));
-  const memories = candidates.filter((c) => c.memory).map((c) => `# Memory ${c.path}\n${c.memory}`);
+  const withMemory = candidates.filter((c) => c.memory);
   const memory: PromptSection | undefined =
-    memories.length > 0
+    withMemory.length > 0
       ? {
           name: SECTION_LABELS.memory,
-          text: memories.join("\n\n"),
-          source: candidates
-            .filter((c) => c.memory)
-            .map((c) => c.path)
-            .join(", "),
+          text: withMemory
+            .map((c) => `# Memory ${c.memoryPath ?? c.path}\n${c.memory}`)
+            .join("\n\n"),
+          source: withMemory.map((c) => c.memoryPath ?? c.path).join(", "),
         }
       : undefined;
 

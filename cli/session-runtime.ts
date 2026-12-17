@@ -5,9 +5,11 @@ import type { Agent, AgentOptions } from "../src/agent.js";
 import { createCodemode } from "../src/codemode.js";
 import { contextSize } from "../src/context.js";
 import { changeContext } from "../src/context-edit.js";
-import { fmtUsd, usageTotals } from "../src/cost.js";
+import { fmtUsd } from "../src/cost.js";
 import { now } from "../src/events.js";
 import { setHistoryLabel } from "../src/history.js";
+import { fitUserMessage } from "../src/image-process.js";
+import { checkedImages, type ImageInput } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
 import { queueToTurnEnd, type TurnDeps, waitForHook } from "../src/loop.js";
 import { deriveMessages } from "../src/messages.js";
@@ -22,6 +24,7 @@ import {
   type ChildInfo,
   type ChildTools,
   isSubagentLog,
+  sessionSpend,
   type TaskSessions,
   type TaskToolOptions,
 } from "../src/subagent.js";
@@ -257,7 +260,15 @@ export async function prepareSessionRuntime(options: {
         explicitCwd,
         extensionModules,
       );
-      args = options.argv.mode === "history" ? { ...args, rest: parsed.rest } : parsed;
+      // 恢复会话时设置取记录里的;这一次命令行上的文字与扩展旗标照用。
+      args =
+        options.argv.mode === "history"
+          ? {
+              ...args,
+              rest: parsed.rest,
+              ...(parsed.extensionOptions && { extensionOptions: parsed.extensionOptions }),
+            }
+          : parsed;
       if (options.argv.mode === "rpc" && (args.rest.length || args.events || args.json))
         throw new Error(
           "RPC reads commands from stdin; omit positional prompts, --json and --events.",
@@ -336,16 +347,46 @@ export async function prepareSessionRuntime(options: {
         signal: () => bound().activityReceipt?.signal,
         abort: () => bound().interrupt(),
         sendUserMessage(text, delivery) {
-          const receipt = bound().sendUserMessage(text, delivery);
-          // 这条用户消息与手打的同形;另记是哪个扩展发的。
-          target.append({
-            type: "ext/event",
-            at: now(),
-            source,
-            kind: "user-message",
-            payload: { inputId: receipt.id },
+          const send = (body: string, images: readonly ImageInput[] | undefined) => {
+            const receipt = bound().sendUserMessage(body, {
+              ...delivery,
+              ...(images && { images }),
+            });
+            // 这条用户消息与手打的同形;另记是哪个扩展发的。
+            target.append({
+              type: "ext/event",
+              at: now(),
+              source,
+              kind: "user-message",
+              payload: { inputId: receipt.id },
+            });
+            return receipt;
+          };
+          bound();
+          // 图片先核对声明的 MIME(不符整条拒绝),再与终端、RPC 同一道上限;说明与原因接在正文后。
+          let images: ImageInput[] | undefined;
+          try {
+            if (delivery?.images?.length) images = checkedImages(delivery.images);
+          } catch (error) {
+            throw new Error(`User message images were rejected: ${errorMessage(error)}`);
+          }
+          const fitting = images && fitUserMessage(text, images);
+          // 不用调图时当场发出:参数不对照旧同步抛出,由调用它的处理器报告。
+          if (!fitting) return Promise.resolve(send(text, images));
+          const sent = fitting.then((message) => send(message.text, message.images));
+          // 扩展多半不等这个 Promise:调完图后才出的失败报到扩展错误里(照 pi),不留成未处理的拒绝。
+          sent.catch((error) => {
+            const message = `sendUserMessage from ${source} failed: ${errorMessage(error)}`;
+            target.append({
+              type: "ext/event",
+              at: now(),
+              source: "extensions",
+              kind: "lifecycle-error",
+              payload: { message },
+            });
+            options.reportExtensionError?.(message);
           });
-          return receipt;
+          return sent;
         },
         getModel: () => ({
           provider: target === log ? selected().providerName : undefined,
@@ -583,8 +624,8 @@ export async function prepareSessionRuntime(options: {
           )
         : {};
     const skillDiscovery = options.skillDiscovery ?? initialized.skillDiscovery;
-    // 花费上限统计本会话树在本进程打开的全部日志:主会话与打开会话后跑过的子会话;
-    // 状态栏仍只显示主会话,所以上限可能先于状态栏显示的数字停下。
+    // 花费上限统计本会话树在本进程打开的全部日志:主会话与打开会话后跑过的子会话(sessionSpend);
+    // 界面经 priceOf 读同一份累计,状态栏的主会话加子会话就是上限比较的那个数。
     // 完整估算优先,有请求缺用量时用已知小计。查价与界面同一条链:配置接口优先,其次所选模型带来的。
     const priceOf = (model: string) => {
       const selected = options.current?.()?.choice ?? choice;
@@ -595,24 +636,8 @@ export async function prepareSessionRuntime(options: {
         (current ? selected.price : undefined)
       );
     };
-    // 估算不出来时返回 NaN,上限按“到了”处理,不当作零花费放行:
-    // 有请求正常返回却不带用量、且没有一个请求报过用量(供应商不回 usage),
-    // 或有请求的模型查不到价格(例如虚拟模型路由到了没有价格的模型)。
-    // 失败或被打断的请求没有返回事实,不算“不回用量”,按已知小计(可能是零)继续。
-    const sessionCost = () => {
-      let total = 0;
-      let blind = false;
-      let reported = false;
-      let unpriced = false;
-      for (const entry of sessions.logs()) {
-        const totals = usageTotals(entry.events, priceOf);
-        total += totals.cost ?? totals.knownCost ?? 0;
-        reported ||= totals.knownCost !== undefined;
-        blind ||= totals.unreported === true;
-        unpriced ||= totals.unpriced === true;
-      }
-      return unpriced || (blind && !reported) ? Number.NaN : total;
-    };
+    // 估算不出来时是 NaN,上限按“到了”处理(规则见 sessionSpend)。
+    const sessionCost = () => sessionSpend(sessions.log, sessions.logs(), priceOf).estimate;
     const compaction = await buildCompaction(args, choice.contextWindow, cwd);
     const memory = args.memory ? memoryFiles(cwd) : undefined;
     if (!skillDiscovery)
@@ -1344,6 +1369,8 @@ export async function prepareSessionRuntime(options: {
         }),
         registry,
         settings: registry.settings,
+        /** 花费上限用的查价;界面拿它算会话树的花费,与上限共用同一份累计。 */
+        priceOf,
         get model() {
           return options.current?.()?.model ?? prepareChoice(choice, compaction);
         },

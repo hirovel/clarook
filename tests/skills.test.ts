@@ -218,6 +218,10 @@ describe("SKILL.md 解析与发现", () => {
     skill(join(agents, "group", "node_modules", "dep"), "dependency");
     skill(join(agents, "node_modules", "pkg", "skills", "top"), "top-level-dependency");
     skill(join(agents, ".git", "objects", "x"), "inside-git");
+    // 技能目录里的忽略文件照读;仓库根的 .gitignore 不管技能发现。
+    writeFileSync(join(agents, ".gitignore"), "drafts/\n");
+    skill(join(agents, "drafts", "wip"), "wip");
+    writeFileSync(join(proj, ".gitignore"), "group/\n");
     const nested = discoverSkills(proj, {
       home,
       root: proj,
@@ -225,6 +229,22 @@ describe("SKILL.md 解析与发现", () => {
     });
     expect(nested.items.map((x) => x.name)).toEqual(["own", "deploy", "nested", "unreadable"]);
     expect(nested.items[0]?.path).toBe(join(proj, ".clarook", "skills", "own", "SKILL.md"));
+    // project-agents 从工作目录逐级读到仓库根,近的在前:同名时用近处那份,远处的记一条重复。
+    // 与用户级 .agents/skills 相同的那一级不算项目来源。
+    const app = join(proj, "packages", "app");
+    skill(join(app, ".agents", "skills", "nested"), "nested");
+    skill(join(app, ".agents", "skills", "near"), "near");
+    const ladder = discoverSkills(app, { home, sources: { "project-agents": "on" } });
+    expect(ladder.items.map((x) => [x.name, x.path])).toEqual([
+      ["near", join(app, ".agents", "skills", "near", "SKILL.md")],
+      ["nested", join(app, ".agents", "skills", "nested", "SKILL.md")],
+      ["deploy", duplicate],
+      ["unreadable", deniedFile],
+    ]);
+    expect(ladder.diagnostics.map((d) => d.collision?.loserPath)).toContain(
+      join(agents, "group", "nested", "SKILL.md"),
+    );
+    expect(skillSources(dirname(home), { home, sources: { "project-agents": "on" } })).toEqual([]);
   });
 
   it("技能正文不作模板替换,带来源并完整保留用户要求,无参数时只加载正文", () => {

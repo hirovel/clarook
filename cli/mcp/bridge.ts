@@ -301,6 +301,10 @@ const EXT: Record<string, string> = {
   "audio/mpeg": "mp3",
 };
 
+/** 模型收的四种图片;其余图片与音频写盘或只给描述。尺寸与字节上限在工具结果定稿处统一处理。 */
+const inlineImage = (mimeType: string | undefined): mimeType is ImageInput["mimeType"] =>
+  ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(mimeType as string);
+
 /** 模型内容保留原顺序;程序值只在本次执行内携带,原始线路另由 Recording 保存。 */
 export function contentToResult(result: McpCallResult, opts: { dir?: string } = {}): ToolResult {
   const parts: ToolContent[] = [];
@@ -308,11 +312,8 @@ export function contentToResult(result: McpCallResult, opts: { dir?: string } = 
     if (c.type === "text") parts.push({ type: "text", text: (c as { text: string }).text });
     else if (c.type === "image" || c.type === "audio") {
       const b = c as { data: string; mimeType: string };
-      if (
-        c.type === "image" &&
-        ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(b.mimeType)
-      ) {
-        parts.push({ type: "image", data: b.data, mimeType: b.mimeType as ImageInput["mimeType"] });
+      if (c.type === "image" && inlineImage(b.mimeType)) {
+        parts.push({ type: "image", data: b.data, mimeType: b.mimeType });
         continue;
       }
       const bytes = Buffer.from(b.data, "base64");
@@ -334,14 +335,9 @@ export function contentToResult(result: McpCallResult, opts: { dir?: string } = 
       const r = (
         c as { resource: { uri: string; text?: string; blob?: string; mimeType?: string } }
       ).resource;
-      if (
-        r.text === undefined &&
-        r.blob !== undefined &&
-        r.mimeType &&
-        ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(r.mimeType)
-      ) {
+      if (r.text === undefined && r.blob !== undefined && inlineImage(r.mimeType)) {
         parts.push({ type: "text", text: `[resource ${r.uri}]` });
-        parts.push({ type: "image", data: r.blob, mimeType: r.mimeType as ImageInput["mimeType"] });
+        parts.push({ type: "image", data: r.blob, mimeType: r.mimeType });
         continue;
       }
       parts.push({

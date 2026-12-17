@@ -7,7 +7,7 @@
 {"id":"b","type":"get_state"}
 ```
 
-成功接纳输入后，回执的 `data.disposition` 为 `started`（已开始）、`queued`（已入队）或 `handled`（扩展已处理）。已启动的活动另发 `agent_settled` 事件，结束状态有 `completed`、`aborted`、`stopped` 或 `error`。排队消息由实际接收它的活动统一结算。回执之间也会收到会话事件和流式更新。运行期间可用带 `message` 的 `steer` 插话或 `follow_up` 追加任务，可发 `abort` 取消，或用 `get_state` 查询。需要等待完整回答时请保持标准输入开启。EOF 会触发停止和日志保存。
+成功接纳输入后，回执的 `data.disposition` 为 `started`（已开始）、`queued`（已入队）或 `handled`（扩展已处理）。已启动的活动另发 `agent_settled` 事件，结束状态有 `completed`、`aborted`、`stopped` 或 `error`。排队消息由实际接收它的活动统一结算。回执之间也会收到会话事件和流式更新。运行期间可用带 `message` 的 `steer` 插话或 `follow_up` 追加任务，可发 `abort` 取消，或用 `get_state` 查询。`prompt`、`steer`、`follow_up` 可带 `images`，每项为 `{ mimeType, data }`，`data` 是 base64；这些图片与 `read` 读到的图片走同一道尺寸上限（见[工具调用细节](tools.md#工具调用细节)）。需要等待完整回答时请保持标准输入开启。EOF 会触发停止和日志保存。
 
 接上已恢复的会话或中途重连的客户端，可以读取订阅之前发生的内容：
 

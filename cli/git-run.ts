@@ -6,6 +6,7 @@ import { type ChildProcess, spawn as nodeSpawn, type SpawnOptions } from "node:c
 import { accessSync, constants, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { errorMessage } from "../src/providers/errors.js";
+import { gitdirLink, readSmall } from "./git-head.js";
 import { stopProcessTree } from "./process-tree.js";
 import { type ProjectTrustChoice, projectTrustDecision } from "./project-trust.js";
 import { findGitRoot } from "./prompt.js";
@@ -30,20 +31,6 @@ export const mainCheckout = (root: string): GitRepo => ({
   main: root,
 });
 
-/** 链接文件与 commondir 只读这么多;再大就不是 git 写的。 */
-const LINK_BYTES = 64 * 1024;
-
-/** 读一个小的普通文件(不跟随链接);不是普通文件、超过上限或读不到时返回 undefined。 */
-function readSmall(file: string): string | undefined {
-  try {
-    const st = lstatSync(file);
-    if (!st.isFile() || st.size > LINK_BYTES) return undefined;
-    return readFileSync(file, "utf8");
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * 链接工作树的 .git 文件 → 主检出。纯文件系统,不启动进程。条件全部成立才认:
  * gitdir 指向 MAIN/.git/worktrees/X(真实路径),那个目录的 commondir 解析回 MAIN/.git,
@@ -51,8 +38,7 @@ function readSmall(file: string): string | undefined {
  */
 export function linkedWorktree(root: string): GitRepo | { message: string } {
   const dotGit = join(root, ".git");
-  const link = readSmall(dotGit);
-  const target = link && /^gitdir: (.+?)\r?\n?$/.exec(link)?.[1];
+  const target = gitdirLink(readSmall(dotGit));
   if (!target)
     return { message: `${dotGit} is not a folder and not a readable gitdir link of up to 64 KiB.` };
   const gitDir = realPath(resolve(root, target));

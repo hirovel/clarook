@@ -4,7 +4,7 @@
 
 import type { Agent } from "../src/agent.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
-import type { Price, UsageAccumulator } from "../src/cost.js";
+import type { Price } from "../src/cost.js";
 import type { AgentEvent, Usage } from "../src/events.js";
 import type { ImageInput } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
@@ -109,6 +109,8 @@ export type ViewState = {
   reviewFeedback: string | undefined;
   reasoningNodes: { node: Block; text: string; kind?: "full" | "summary" }[];
   lastUsage: Usage | undefined;
+  /** 最近一次正常步的命中率掉到上一次一半以下时,它的未命中原因;下一次没掉就清空。按需算一次。 */
+  cacheCause: (() => string) | undefined;
 };
 
 /** 与上一次正常步比较的结果:相同前缀的粗估 token,以及上一次的消息是否整段保留为前缀。 */
@@ -201,8 +203,6 @@ export type TuiContext = {
   model: { info: TuiInfo; effortLevels: EffortLevel[] | undefined; contextWindow: number };
   view: ViewState;
   req: RequestState;
-  /** 会话累计用量与费用,render 每条事件喂一次;状态栏与 /context 读它,不重扫事件数组。 */
-  usage: UsageAccumulator;
   slots: SlotState;
   children: { views: ChildView[]; slots: Map<string, Container> };
   /** 底部对话框(登录、模型选择):同一时间只有一个。 */

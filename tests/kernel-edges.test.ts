@@ -15,6 +15,7 @@ import { createGrepTool, globTool } from "../cli/tools/search.js";
 import { keepTail } from "../cli/tools/truncate.js";
 import {
   CONFIG_TEMPLATE,
+  commandLineModel,
   createProvider,
   findApiKey,
   type KernelConfig,
@@ -77,7 +78,7 @@ describe("配置文件", () => {
         default: "m",
         providers: { p: { protocol: "openai", dialect: "vllm", baseUrl: "x", models: [] } },
       },
-      /provider p: dialect must be openai, deepseek, openrouter, qwen or zai/,
+      /provider p: dialect must be openai, deepseek, openrouter, qwen, zai, together, string-thinking or enable-thinking/,
     );
     bad(
       { default: "m", providers: { p: { protocol: "openai", models: [] } } },
@@ -210,6 +211,23 @@ describe("模型解析与 key", () => {
     expect(resolveModel(cfg, "o5-mini").providerName).toBe("openai");
     expect(() => resolveModel(cfg, "llama")).toThrow(
       /no provider matches model "llama"[\s\S]*deepseek\/deepseek-v4-pro/,
+    );
+  });
+
+  it("命令行 --model:只有原来会报错的名字才模糊匹配;一家之内别名优先、字典序最大;命中落在几家报歧义", () => {
+    const relay = (models: string[]) => ({
+      ...cfg,
+      providers: { ...cfg.providers, relay: { protocol: "openai" as const, baseUrl: "x", models } },
+    });
+    const dated = relay(["claude-sonnet-5-20261101", "claude-sonnet-5", "claude-sonnet-4-5"]);
+    expect(commandLineModel(dated, "Sonnet")).toEqual({
+      model: "relay/claude-sonnet-5",
+      notice: 'Using relay/claude-sonnet-5 for "Sonnet".',
+    });
+    // 前缀猜仍在模糊之前:上游新名字原样发给 anthropic 协议那家。
+    expect(commandLineModel(dated, "claude-sonnet")).toEqual({ model: "claude-sonnet" });
+    expect(() => commandLineModel(relay(["deepseek-v4-max"]), "v4")).toThrow(
+      'Model "v4" matches models of several providers: deepseek/deepseek-v4-pro, relay/deepseek-v4-max. Use provider/model.',
     );
   });
 

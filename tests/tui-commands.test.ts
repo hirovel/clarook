@@ -870,14 +870,10 @@ export default () => ({ commands: [{
     // 平台缺省键是表里的数据:Windows 与 WSL 换后续留言、撤销、撤回排队;Windows 没有挂起。
     const on = (platform: KeyPlatform, action: Keybinding) =>
       resolveKeybindings({}, platform).getKeys(action);
+    // 表本身不逐项抄:只看平台参数确实换了键(应用表与编辑器表各一处)。
     expect(on("other", "app.message.followUp")).toEqual(["alt+enter"]);
     expect(on("win32", "app.message.followUp")).toEqual(["ctrl+q"]);
-    expect(on("wsl", "app.message.followUp")).toEqual(["ctrl+q"]);
-    expect(on("other", "tui.editor.undo")).toEqual(["ctrl+-"]);
-    expect(on("win32", "tui.editor.undo")).toEqual(["ctrl+z"]);
     expect(on("wsl", "tui.editor.undo")).toEqual(["alt+z"]);
-    expect(on("win32", "app.suspend")).toEqual([]);
-    expect(on("wsl", "app.message.dequeue")).toEqual(["alt+q"]);
     expect(keyPlatform("linux", {}, () => "Linux version 5.15.0-microsoft-standard-WSL2")).toBe(
       "wsl",
     );

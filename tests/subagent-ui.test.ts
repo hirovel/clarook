@@ -3,10 +3,11 @@ import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
 import { createTuiApp } from "../cli/tui-app.js";
 import { childEventLines } from "../cli/tui-render.js";
+import { usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
-import { type ChildInfo, childIdentity, TaskSessions } from "../src/subagent.js";
+import { type ChildInfo, childIdentity, sessionSpend, TaskSessions } from "../src/subagent.js";
 import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { scripted as script, testModel } from "./helpers/model.js";
@@ -26,9 +27,11 @@ const echo = defineTool({
 });
 
 describe("子 agent 视图", () => {
-  it("后台ACK保持运行态,任务面板只读结果,单停和本会话Stop all不混同Esc", async () => {
+  it("后台ACK保持运行态,任务面板只读结果,单停和本会话Stop all不混同Esc;花费读数覆盖子会话", async () => {
     let calls = 0;
     let foregroundSignal: AbortSignal | undefined;
+    // 每百万输入 5 美元:主会话两次各 1000 → $0.01;第一个子会话 6000 → $0.03。
+    const price = { input: 5, output: 0 };
     const provider: Provider = {
       model: "fake",
       async complete(_input, _tools, options) {
@@ -44,6 +47,7 @@ describe("子 agent 视图", () => {
           ? {
               text: "Working independently",
               stopReason: "tool",
+              usage: { inputTokens: 1000, outputTokens: 0 },
               toolCalls: [
                 {
                   id: "one",
@@ -57,7 +61,12 @@ describe("子 agent 视图", () => {
                 },
               ],
             }
-          : { text: "Parent can continue", stopReason: "end", toolCalls: [] };
+          : {
+              text: "Parent can continue",
+              stopReason: "end",
+              toolCalls: [],
+              usage: { inputTokens: 1000, outputTokens: 0 },
+            };
       },
     };
     const log = new EventLog();
@@ -76,6 +85,25 @@ describe("子 agent 视图", () => {
       onChild: (child) => app?.attachChild(child),
       runner: async (request) => {
         signals.push(request.signal);
+        if (signals.length === 1) {
+          const at = new Date().toISOString();
+          const sent = request.log.append({
+            type: "request",
+            at,
+            model: "fake",
+            messages: 1,
+            tools: [],
+            estimatedTokens: 6000,
+            reason: "turn",
+          });
+          request.log.append({
+            type: "request/usage",
+            at,
+            request: sent,
+            model: "fake",
+            usage: { inputTokens: 6000, outputTokens: 0, cacheReadTokens: 5220 },
+          });
+        }
         const aborted = new Promise<void>((resolve) =>
           request.signal.addEventListener("abort", () => resolve(), { once: true }),
         );
@@ -92,6 +120,7 @@ describe("子 agent 视图", () => {
       tools: [task],
       compaction: { strategy: async () => null, window: 100000 },
       info: { model: "fake", providerName: "p", sessionFile: "parent.jsonl" },
+      price,
       systemPrompt: "sys",
       onExit() {},
     });
@@ -103,10 +132,21 @@ describe("子 agent 视图", () => {
       expect(main).toContain("Background:");
       expect(main).toContain("background · running");
       expect(main).toContain("Parent can continue");
+      // 状态栏:主会话与子会话两段,相加就是花费上限比较的那个数(同一个 sessionSpend)。
+      expect(main).toContain("cost ≈$0.01 + sub $0.03");
+      expect(sessionSpend(log, sessions.logs(), () => price).estimate).toBeCloseTo(0.04, 12);
+      await app.command("/inspect usage");
+      const usage = app.lines(110).map(stripAnsi).join("\n");
+      expect(usage).toMatch(/main conversation\s+2\s/);
+      expect(usage).toMatch(/default sub-\S*\s+1\s+6\.0k\s+5\.2k\s+0\s+\$0\.030\b/);
+      expect(usage).toMatch(/total\s+3\s.*\$0\.040\b/);
+      expect(usage).not.toContain("excludes child sessions");
       terminal.feed("\x10");
       terminal.feed("tasks");
       terminal.feed("\r");
-      expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("Tasks · current session");
+      const tasks = app.dialogLines().map(stripAnsi).join("\n");
+      expect(tasks).toContain("Tasks · current session");
+      expect(tasks).toContain("1 req · ≈$0.03 · cache 87%");
       app.dialogInput("\r");
       expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("No final result yet");
       expect(calls).toBe(2);
@@ -148,6 +188,7 @@ describe("子 agent 视图", () => {
           { id: "t1", name: "task", args: { task: "统计 echo 两次\n第二行说明", scope: "fork" } },
         ],
         stopReason: "tool",
+        usage: { inputTokens: 100, outputTokens: 1 },
       },
       // 子:两步
       {
@@ -275,6 +316,12 @@ describe("子 agent 视图", () => {
         .filter((event) => event.type === "request")
         .map((event) => event.model),
     ).toEqual(["fake", "child-actual", "child-actual"]);
+    // fork 把父的第一次请求连同用量复制进子日志:整份日志算会多出父的 100;子会话只算自己那一段。
+    expect(usageTotals(children[0]?.log.events ?? []).inputTokens).toBe(820);
+    expect(sessionSpend(log, sessions.logs(), () => undefined).rows[1]?.totals).toMatchObject({
+      requests: 2,
+      inputTokens: 720,
+    });
     expect(all).toContain('┆ » echo  {"text":"one"}');
     expect(all).toContain("┆ ✓ echo");
     expect(all).toContain("┆ 子先回显");

@@ -51,6 +51,8 @@ import type { KernelConfig } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
 import { toolOutput } from "../src/exchange.js";
 import { priorFailures } from "../src/facts.js";
+import { loadPhoton } from "../src/image-process.js";
+import { imageDimensions } from "../src/images.js";
 import { EventLog } from "../src/log.js";
 import type { ToolDef } from "../src/provider.js";
 import { anthropic } from "../src/providers/anthropic.js";
@@ -59,6 +61,7 @@ import { openaiResponses } from "../src/providers/openai-responses.js";
 import { Recording } from "../src/recording.js";
 import { recordUnresolvedCalls, unresolvedCalls } from "../src/recovery.js";
 import { createToolSearch, invalidateToolSelection } from "../src/tool-discovery.js";
+import { executeCalls } from "../src/tool-execution.js";
 import { contentText } from "../src/tool-result.js";
 import { type Tool, ToolOutcomeUnknownError } from "../src/tools.js";
 import { createLogic } from "./helpers/mcp-server.mjs";
@@ -1065,6 +1068,57 @@ console.log("closed");
       });
       await log.checkpoint();
       expect(JSON.parse(readFileSync(output.path, "utf8"))).toEqual(backend);
+
+      // 工具结果定稿处与 read 同一道上限:超限的缩小并在图后附一句说明;
+      // 解不开且发出去会被供应商拒绝的(文件头声明 2 亿像素)换成一行原因;认不出的小图照 pi 原样保留。
+      const photon = await loadPhoton();
+      const strip = new photon.PhotonImage(new Uint8Array(3000 * 20 * 4).fill(90), 3000, 20);
+      const wide = Buffer.from(strip.get_bytes()).toString("base64");
+      strip.free();
+      const bomb = Buffer.alloc(64);
+      Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(bomb);
+      bomb.writeUInt32BE(20000, 16);
+      bomb.writeUInt32BE(20000, 20);
+      backend.content = [
+        { ...image, data: wide },
+        { ...image, data: bomb.toString("base64") },
+        image,
+      ];
+      const calls = [{ id: "fit", name: "mcp__rich__inspect", args: {} }];
+      const callEvent = log.append({
+        type: "assistant/message",
+        at: "t",
+        text: "",
+        toolCalls: calls,
+        stopReason: "tool",
+      });
+      await executeCalls(calls, {
+        log,
+        callEvent,
+        tools,
+        approve: async () => true,
+        execution: "parallel",
+        facts: {},
+      });
+      const recorded = log.events.filter((event) => event.type === "tool/result").at(-1);
+      if (recorded?.type !== "tool/result" || typeof recorded.content === "string")
+        throw new Error("no tool result");
+      const [resized, note, dropped, kept] = recorded.content;
+      expect(resized?.type === "image" && imageDimensions(resized.data, resized.mimeType)).toEqual({
+        widthPx: 2000,
+        heightPx: 13,
+      });
+      expect(note).toMatchObject({
+        type: "text",
+        text: expect.stringMatching(/^Resized from 3000x20 to 2000x13 and sent as /),
+      });
+      expect(dropped).toMatchObject({
+        type: "text",
+        text: expect.stringMatching(
+          /^Image was not sent: it is 20000×20000 pixels and images over 50 megapixels/,
+        ),
+      });
+      expect(kept).toEqual(image);
     } finally {
       await bridge.close();
     }

@@ -765,6 +765,43 @@ export function resolveModel(config: KernelConfig, requested?: string): Resolved
   }
 }
 
+/**
+ * 命令行 --model 的值。三级匹配都不中时,在已配置的模型名里不分大小写找子串。一家之内照 pi 的 selectFuzzy:
+ * 先留别名(不以 -YYYYMMDD 结尾,或以 -latest 结尾),再取 id 字典序最大的。
+ * 命中落在几家时报歧义:pi 用凭据来分,这里解析时不读凭据。前缀猜排在模糊之前,上游新名字照旧原样发出。
+ * 模糊也不中就原样返回,留给扩展登记的模型或 resolveModel 的报错。配置 default、预设与 /model 不走这里。
+ */
+export function commandLineModel(
+  config: KernelConfig,
+  text: string,
+): { model: string; notice?: string } {
+  if (text.includes("/")) return { model: text };
+  try {
+    resolveModel(config, text);
+    return { model: text };
+  } catch {}
+  const lower = text.toLowerCase();
+  const isAlias = (id: string) => id.endsWith("-latest") || !/-\d{8}$/.test(id);
+  // 每家先选出自己最好的一个;命中落在几家时不替用户选,列出来让他写全名。
+  const hits = Object.entries(config.providers).flatMap(([provider, p]) => {
+    const names = modelNames(p).filter((model) => model.toLowerCase().includes(lower));
+    const aliases = names.filter(isAlias);
+    const model = (aliases.length > 0 ? aliases : names).sort().at(-1);
+    return model === undefined ? [] : [{ provider, model }];
+  });
+  const best = hits[0];
+  if (!best) return { model: text };
+  if (hits.length > 1)
+    throw new Error(
+      `Model "${text}" matches models of several providers: ${hits
+        .map((m) => `${m.provider}/${m.model}`)
+        .sort()
+        .join(", ")}. Use provider/model.`,
+    );
+  const model = `${best.provider}/${best.model}`;
+  return { model, notice: `Using ${model} for "${text}".` };
+}
+
 /** 取 key:沿用 findApiKey 的环境变量、凭据文件、配置字段顺序;缺失时指出填写入口。 */
 export function resolveApiKey(
   name: string,

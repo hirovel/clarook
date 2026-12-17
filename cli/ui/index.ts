@@ -31,7 +31,6 @@ export { TuiMainScreen } from "./inline.js";
 export { Input } from "./input.js";
 export {
   defaultKeyPlatform,
-  defaultKeysOf,
   type Keybinding,
   type KeybindingDefinitions,
   type KeybindingsConfig,
@@ -43,7 +42,7 @@ export {
 } from "./keybindings.js";
 export { Key, type KeyId, matchesKey } from "./keys.js";
 export { ScrollView, VStack } from "./layout.js";
-export { Markdown, type MarkdownTheme } from "./markdown.js";
+export { Markdown, type MarkdownTheme, openableLink } from "./markdown.js";
 export type { SelectListTheme } from "./select-list.js";
 export { ProcessTerminal, type Terminal } from "./terminal.js";
 export {

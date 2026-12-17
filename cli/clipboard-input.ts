@@ -4,8 +4,8 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { type ImageInput, imageMimeType, isBmp } from "../src/images.js";
-import { prepareImage } from "./image-process.js";
+import { prepareImage } from "../src/image-process.js";
+import { type ImageInput, imageMimeType } from "../src/images.js";
 
 /** note:图片被缩放或转码时的一句说明,与 read 工具结果里的同一句。 */
 export type ClipboardInput = { text?: string; image?: ImageInput; note?: string };
@@ -25,11 +25,9 @@ export async function imageFromPath(
   const path = resolve(cwd, file);
   const info = await stat(path).catch(() => undefined);
   if (!info?.isFile()) return;
-  if (info.size > IMAGE_LIMIT) throw new Error("Image exceeds the 48 MiB attachment read limit");
-  const bytes = await readFile(path);
-  if (!imageMimeType(bytes) && !isBmp(bytes))
-    throw new Error("Unsupported or invalid image signature");
-  const fitted = await fitImage(bytes);
+  if (info.size > IMAGE_LIMIT)
+    throw new Error("Image not attached: it exceeds the 48 MiB attachment read limit");
+  const fitted = await fitImage(await readFile(path));
   return { ...fitted, image: { ...fitted.image, name: basename(file) } };
 }
 

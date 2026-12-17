@@ -248,16 +248,38 @@ export function textDifferenceLabel(difference: TextDifference): string {
   return `${difference.sameChars} of ${difference.oldChars} chars unchanged before first difference${difference.section ? ` · ${difference.section.name} char ${difference.section.char}` : difference.block !== undefined ? ` · block ${difference.block + 1}` : ""}`;
 }
 
-/** 预期会打断前缀的上下文操作;checkup 判据 A 与检视器的前缀标注共用这张表。 */
-const PREFIX_BREAKS: Partial<Record<AgentEvent["type"], string>> = {
-  "context/edit": "context edit",
-  "context/drop": "context drop",
-  compaction: "compaction",
-};
+/**
+ * 有意改变请求前缀的操作及其名字:之后的请求本来就要重读。checkup 判据 A、检视器的前缀标注、
+ * 冷缓存两行与缓存未命中的原因共用这一张表,名字与检视器同一套词汇。
+ */
+export function prefixBreak(e: AgentEvent): string | undefined {
+  switch (e.type) {
+    case "context/edit":
+      return "context edit";
+    case "context/drop":
+      return "context drop";
+    case "context/select":
+      return "route selected";
+    case "context/branch":
+      return "branch summary";
+    case "compaction":
+      return "compaction";
+    case "session/model":
+      return "model changed";
+    case "tools/snapshot":
+      return "tools changed";
+    case "tools/replay":
+      return "replay state changed";
+    case "session/slot":
+      return e.slot === "tools" || e.slot === "toolPrompts" ? "tools changed" : undefined;
+    default:
+      return undefined;
+  }
+}
 
 /** 一段事件里出现过的前缀打断操作,按首次出现排序去重;空数组表示没有。 */
 export function prefixBreaks(events: readonly AgentEvent[]): string[] {
-  return [...new Set(events.flatMap((e) => PREFIX_BREAKS[e.type] ?? []))];
+  return [...new Set(events.flatMap((e) => prefixBreak(e) ?? []))];
 }
 
 /** 一行概括消息、系统提示词、工具与模型的变化;未知写作 not compared,不并入 unchanged。 */

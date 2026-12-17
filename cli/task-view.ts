@@ -1,5 +1,6 @@
 // 任务面板只读运行所有者与原日志;浏览不投递报告、不恢复任务、不调用模型。
 
+import { costReading, fmtCostApprox, type UsageTotals, usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { isActiveTask, type TaskRun } from "../src/subagent.js";
 import { imageSlots } from "./inspector-format.js";
@@ -7,6 +8,7 @@ import { K, keyLabel, pressed } from "./keybindings.js";
 import { c, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { plainDisplayText } from "./tui-format.js";
+import { spendPrice } from "./tui-status.js";
 import { expandImageSlots, sliceImageLines } from "./ui/image.js";
 import { type Component, truncateToWidth, wrapTextWithAnsi } from "./ui/index.js";
 
@@ -26,7 +28,8 @@ function reportState(run: TaskRun): string {
   return run.reported ? "Reported" : "Report pending";
 }
 
-function progress(ctx: TuiContext, run: TaskRun): string {
+/** 一次运行在子日志里的那一段:task/start 之后到 task/end,还没结束就到末尾;from 是这一段在原日志的起点。 */
+function runEvents(ctx: TuiContext, run: TaskRun): { own: readonly AgentEvent[]; from: number } {
   const events = ctx.deps.tasks?.logFor(run.run)?.events ?? [];
   let start = -1;
   for (let index = events.length - 1; index >= 0; index--) {
@@ -36,11 +39,42 @@ function progress(ctx: TuiContext, run: TaskRun): string {
       break;
     }
   }
+  if (start < 0) return { own: [], from: 0 };
   const end = events.findIndex((event) => event.type === "task/end" && event.run === run.run);
-  const own = start >= 0 ? events.slice(start + 1, end >= 0 ? end : undefined) : [];
-  const steps = own.filter((event) => event.type === "assistant/message").length;
-  const tools = own.filter((event) => event.type === "tool/result").length;
-  return `${steps} ${steps === 1 ? "step" : "steps"} · ${tools} ${tools === 1 ? "tool" : "tools"}`;
+  return { own: events.slice(start + 1, end >= 0 ? end : undefined), from: start + 1 };
+}
+
+/** 一段用量的读数:请求数 · 花费 · 缓存命中率。花费按状态栏同一规则,缺价格或用量就不写;没报缓存读取就不写命中率。 */
+function usageReading(totals: UsageTotals, requests: number): string {
+  const cost = costReading(totals);
+  return [
+    `${requests} req`,
+    ...(cost !== undefined ? [fmtCostApprox(cost)] : []),
+    ...(totals.cacheReported && totals.inputTokens > 0
+      ? [`cache ${Math.round((totals.cacheReadTokens / totals.inputTokens) * 100)}%`]
+      : []),
+  ].join(" · ");
+}
+
+/** 一次运行自己的请求读数;还没发请求时为空。/tasks 的行、审查者的子卡片与结论卡片共用。 */
+export function runUsage(ctx: TuiContext, run: TaskRun): string {
+  return spanUsage(ctx, runEvents(ctx, run));
+}
+
+function spanUsage(ctx: TuiContext, span: ReturnType<typeof runEvents>): string {
+  const requests = span.own.filter((event) => event.type === "request").length;
+  return requests ? usageReading(usageTotals(span.own, spendPrice(ctx), span.from), requests) : "";
+}
+
+/** 步数与工具数(说明行),以及请求读数(放进标题行:60 列时说明行还要放报告状态)。 */
+function progress(ctx: TuiContext, run: TaskRun): { note: string; usage: string } {
+  const span = runEvents(ctx, run);
+  const steps = span.own.filter((event) => event.type === "assistant/message").length;
+  const tools = span.own.filter((event) => event.type === "tool/result").length;
+  return {
+    note: `${steps} ${steps === 1 ? "step" : "steps"} · ${tools} ${tools === 1 ? "tool" : "tools"}`,
+    usage: spanUsage(ctx, span),
+  };
 }
 
 /** 一条日志记录带的图片的占位行;没有图片或终端没有 Kitty 协议时为空。 */
@@ -160,7 +194,8 @@ export class TasksView implements Component {
       const index = start + offset;
       const selected = index === this.selected;
       const state = taskStatus(item);
-      const title = `${item.background ? "BG" : "FG"} ${index + 1} · ${state} · ${elapsed(item)}`;
+      const { note: done, usage } = progress(this.ctx, item);
+      const title = `${item.background ? "BG" : "FG"} ${index + 1} · ${state} · ${elapsed(item)}${usage ? ` · ${usage}` : ""}`;
       const mark =
         item.status === "completed"
           ? G.ok
@@ -180,7 +215,7 @@ export class TasksView implements Component {
               ? c.notice
               : c.text;
       const first = `${selected ? selectedText(G.cursor) : " "} ${selected ? selectedText(`${mark} ${title}`) : paint(`${mark} ${title}`)}`;
-      const note = [progress(this.ctx, item), reportState(item)].filter(Boolean).join(" · ");
+      const note = [done, reportState(item)].filter(Boolean).join(" · ");
       return [
         line(first + (width >= 90 ? `  ${c.muted(plainDisplayText(item.task))}` : "")),
         ...(width < 90 ? [line(`  ${c.muted(plainDisplayText(item.task))}`)] : []),

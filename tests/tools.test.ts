@@ -25,7 +25,6 @@ import {
   planRestore,
   restoreFiles,
 } from "../cli/file-history.js";
-import { loadPhoton, prepareImage } from "../cli/image-process.js";
 import {
   createEditTool,
   createReadTool,
@@ -33,6 +32,7 @@ import {
   editTool,
   MAX_READ_BYTES,
 } from "../cli/tools/fs.js";
+import { loadPhoton, prepareImage } from "../src/image-process.js";
 import { imageDimensions, imageTokens } from "../src/images.js";
 import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
@@ -289,6 +289,16 @@ describe("文件工具", () => {
       await prepareImage(bomb, { load: () => Promise.reject(new Error("must not load")) }),
     ).toEqual({
       reason: expect.stringContaining("20000×20000 pixels and images over 50 megapixels"),
+    });
+    // JPEG 的标记前可以有 0xFF 填充字节。读头时不跳它,段长度就读错位,落到注释段里伪造的 16×16 上。
+    const padded = Buffer.alloc(0x10010);
+    Buffer.from("ffd8fffffefff0", "hex").copy(padded);
+    Buffer.from("ffc000110800100010", "hex").copy(padded, 0xff03);
+    Buffer.from("ffc00011082ee02ee0", "hex").copy(padded, 0xfff5);
+    expect(
+      await prepareImage(padded, { load: () => Promise.reject(new Error("must not load")) }),
+    ).toEqual({
+      reason: expect.stringContaining("12000×12000 pixels and images over 50 megapixels"),
     });
     for (const range of [{ offset: 1 }, { limit: 1 }])
       await expect(read.execute({ path: "png.bin", ...range }, ctx)).rejects.toThrow(
