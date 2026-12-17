@@ -10,9 +10,12 @@ import type { ExtensionCandidate } from "./extension-discovery.js";
 import type { ProjectMcpServerListing } from "./mcp/config.js";
 import { inside } from "./tools/fs.js";
 
-/** 真实路径;Windows 路径不分大小写,统一小写。 */
+/**
+ * 真实路径;Windows 路径不分大小写,统一小写。
+ * 用系统的解析:Windows 上同一个目录的 8.3 短名与长名要落到同一个键,git 门槛从 .git 文件推出的主检出是长名。
+ */
 const realKey = (path: string): string => {
-  const real = realpathSync(path);
+  const real = realpathSync.native(path);
   return process.platform === "win32" ? real.toLowerCase() : real;
 };
 

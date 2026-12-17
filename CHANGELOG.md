@@ -82,6 +82,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - With the Chat Completions protocol, a tool call with an empty arguments string now runs as a call without arguments. It used to come back to the model as `Tool arguments are not valid JSON`; Anthropic and Responses already treated it this way.
 - A value outside a setting's choices in the config file (`defaults` or a preset) or in a trusted project's `.clarook/settings.json` now stops startup with one message naming the setting, the value, the allowed values and the file, for example `Invalid screen "sideways" in defaults of ~/.clarook/config.json: screen takes alt · main`. Such values used to pass through unchecked. A value of the wrong JSON type is refused the same way, for example `Invalid mcpReconnect "github" in defaults of ~/.clarook/config.json: mcpReconnect takes a list of names`. `null` leaves the setting unset in that layer.
 - A folder whose name starts with two dots, such as `..notes`, now counts as inside its parent: a package's `changelogPath`, a project `AGENTS.md` linked into such a folder, and the git lookup that skips binaries inside the repository. On Windows a package `changelogPath` on another drive is no longer read.
+- On Windows, project trust is keyed by the path the system reports for a folder, so the same folder reached through an 8.3 short name and through its long name is one trust entry. A folder reached through a substituted drive may ask for review once more.
 
 ## [0.2.0] - 2026-11-29
 
