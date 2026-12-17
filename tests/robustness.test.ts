@@ -368,8 +368,16 @@ describe("bash 工具的边界", () => {
         rmSync(pidFile, { force: true });
       }
       // 后台进程一直在写:一直读到超时,杀整组;报告给出 shell 的退出码,不能只说没跑完。
+      // 两行之间用 shell 自己的空循环隔开,不起 sleep 进程:macOS 的 CI 机器上起一个进程就可能超过
+      // 100 毫秒,那样静默计时会先到,调用正常返回。
       const chatty = await tool
-        .execute({ command: "(while :; do echo tick; sleep 0.05; done) & echo started" }, ctx)
+        .execute(
+          {
+            command:
+              "(while :; do echo tick; i=0; while [ $i -lt 2000 ]; do i=$((i+1)); done; done) & echo started",
+          },
+          ctx,
+        )
         .then(
           () => undefined,
           (error: Error) => error,

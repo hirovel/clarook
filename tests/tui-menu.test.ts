@@ -901,7 +901,7 @@ describe("命令选单", () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-session-search-"));
     const narrow = new VirtualTerminal(60, 18);
     const restored: SessionTarget[] = [];
-    const older = join(dir, "00-old session.jsonl");
+    const older = join(dir, "00-旧 session.jsonl");
     for (let i = 0; i < 24; i++) {
       const file = i === 0 ? older : join(dir, `${String(i).padStart(2, "0")}.jsonl`);
       writeFileSync(
@@ -959,8 +959,8 @@ describe("命令选单", () => {
       expect(restored).toEqual([]);
       // 摘要相同也必须按路径选对文件,数字是搜索文字而非快捷操作。
       for (const _char of "checkout 404") narrow.feed("\x7f");
-      narrow.feed("00-old session");
-      expect(next.menu()).toContain("› 00-old session");
+      narrow.feed("00-旧 session");
+      expect(next.menu()).toContain("› 00-旧 session");
       narrow.feed("\r");
       await tick();
       expect(next.menu()).toContain("Session setup");
@@ -1044,7 +1044,7 @@ describe("命令选单", () => {
       expect(next.menu()).toContain("no match");
       narrow.feed("\x1b");
       expect(readFileSync(older)).toEqual(savedBytes);
-      await next.app.command("/session resume 00-old");
+      await next.app.command("/session resume 00-旧");
       expect(restored.at(-1)).toEqual({ kind: "resume", file: older });
       const restoredCount = restored.length;
       await next.app.command("/session resume 0");
@@ -1061,16 +1061,16 @@ describe("命令选单", () => {
       expect(next.app.draft()).toBe("Keep my draft");
       // 同一恢复列表确认删除,缺省与Esc保留,执行前才读取owner名单。
       await next.app.command("/session resume");
-      narrow.feed("00-old session");
+      narrow.feed("00-旧 session");
       narrow.feed("\x04");
       expect(next.menu()).toContain("Delete session permanently?");
       expect(next.menu()).toContain("Keep session");
       narrow.feed("\r");
-      expect(next.menu()).toContain("› 00-old session");
+      expect(next.menu()).toContain("› 00-旧 session");
       expect(readFileSync(older)).toEqual(savedBytes);
       narrow.feed("\x04");
       narrow.feed("\x1b");
-      expect(next.menu()).toContain("› 00-old session");
+      expect(next.menu()).toContain("› 00-旧 session");
       narrow.feed("\x04");
       filesInUse = [older];
       narrow.feed("\x1b[B");
@@ -1078,13 +1078,13 @@ describe("命令选单", () => {
       expect(next.menu()).toContain("held by this app");
       expect(readFileSync(older)).toEqual(savedBytes);
       narrow.feed("\x1b");
-      expect(next.menu()).toContain("› 00-old session");
+      expect(next.menu()).toContain("› 00-旧 session");
       filesInUse = [];
       narrow.feed("\x04");
       narrow.feed("\x1b[B");
       narrow.feed("\r");
       expect(existsSync(older)).toBe(false);
-      expect(next.menu()).toContain("› 00-old session");
+      expect(next.menu()).toContain("› 00-旧 session");
       expect(next.menu()).toContain("no match");
       expect(nextLog.events).toEqual(unchanged);
       expect(restored).toHaveLength(restoredCount);
