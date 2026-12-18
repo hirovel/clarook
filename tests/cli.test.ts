@@ -1310,7 +1310,8 @@ export default () => ({ onLifecycle(event) { appendFileSync(${JSON.stringify(lif
       let closedOut = "";
       closed.stdout.on("data", (chunk) => {
         closedOut += chunk;
-        if (closedOut.includes("terminal went away (SIGHUP)")) closed.stdin.end();
+        // 只等行首的几个词:时间的写法随区域设置变长,后面的词会折到下一行。
+        if (closedOut.includes("Clarook exited on")) closed.stdin.end();
       });
       const [closedCode] = (await once(closed, "close")) as [number | null];
       clearTimeout(closedTimer);
