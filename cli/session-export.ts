@@ -5,6 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { type KernelConfig, loadConfig, type PackageDeclaration } from "../src/config.js";
+import { fmtCost, type Price } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { history } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
@@ -13,6 +14,7 @@ import { directoryAt } from "../src/session-directory.js";
 import { applyPreset, parseCommonArgs } from "./args.js";
 import { ANSI16 } from "./color.js";
 import { importExtensionModules, loadExtensions } from "./extensions.js";
+import { fmtMs } from "./inspector-format.js";
 import { extensionKeys } from "./keybindings.js";
 import { isLoopRun } from "./loop.js";
 import {
@@ -39,6 +41,7 @@ import {
   type ThemeColors,
 } from "./theme.js";
 import { assumedBackground } from "./theme-specimen.js";
+import { timelineSummary, turnStarts, turnTimeline } from "./timeline.js";
 import { renderToolViews, type ToolRenderers } from "./tool-renderers.js";
 import { type Terminal, TuiMainScreen } from "./ui/index.js";
 
@@ -208,8 +211,9 @@ export async function writeSessionHtml(
   outputFile: string,
   views?: ExportViews,
   theme?: ThemeColors,
+  priceFor?: (model: string) => Price | undefined,
 ): Promise<string> {
-  const html = sessionHtml(events, views, theme);
+  const html = sessionHtml(events, views, theme, priceFor);
   await writeFile(outputFile, html, { encoding: "utf8", flag: "wx", mode: 0o600 });
   return outputFile;
 }
@@ -241,11 +245,43 @@ function paletteCss(theme: ThemeColors): string {
     .join(";")}}`;
 }
 
+/**
+ * 每个回合的时间线,按回合开始那条消息的下标;耗时与花费在这里格式化成字符串,页面脚本只画。
+ * 不给 priceFor 时不写花费。
+ */
+function exportTimelines(
+  events: readonly AgentEvent[],
+  priceFor: ((model: string) => Price | undefined) | undefined,
+) {
+  const starts = turnStarts(events);
+  const out: Record<number, unknown> = {};
+  for (const turn of starts.keys()) {
+    const t = turnTimeline(events, turn, priceFor ? { priceFor } : {}, starts);
+    if (!t || t.rows.length === 0) continue;
+    out[t.event] = {
+      turn: t.turn,
+      summary: timelineSummary(t),
+      total: t.total,
+      rows: t.rows.map((r) => ({
+        kind: r.kind,
+        label: `${r.failed ? "✗ " : ""}${r.label}`,
+        start: r.start,
+        duration: r.duration,
+        ...(r.wait !== undefined && { wait: r.wait }),
+        ...(r.failed && { failed: true }),
+        text: `${fmtMs(Math.round(r.duration))}${r.cost !== undefined ? ` · ${fmtCost(r.cost)}` : ""}${r.requests !== undefined ? ` · ${r.requests} req` : ""}`,
+      })),
+    };
+  }
+  return out;
+}
+
 /** 不给 theme 时取当前生效的色板:界面里就是用户正在看的那一套。 */
 export function sessionHtml(
   events: readonly AgentEvent[],
   views: ExportViews = {},
   theme: ThemeColors = currentTheme(),
+  priceFor?: (model: string) => Price | undefined,
 ): string {
   const route = history(events);
   // history已校验导航事实;原始父链只用于保留非语义事件,导航仍取positions合同。
@@ -265,6 +301,7 @@ export function sessionHtml(
     callViews: views.calls ?? {},
     // 循环到点发的 user 消息:对话里画成自动消息,导出页同样不标成用户输入。
     loopRuns: events.flatMap((_, index) => (isLoopRun(events, index) ? [index] : [])),
+    timelines: exportTimelines(events, priceFor),
   }).replace(
     /[<>&\u2028\u2029]/g,
     (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
@@ -309,6 +346,9 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font:14px/
 pre.terminal{background:var(--panel);color:var(--ink);padding:12px;border-radius:4px;white-space:pre;overflow:auto;font-size:13px}
 figure{margin:16px 0}img{max-width:100%;height:auto;border:1px solid var(--line);border-radius:4px}figcaption{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 details{margin-top:14px}summary{cursor:pointer;font-size:12px;color:var(--muted);overflow-wrap:anywhere}details pre{font-size:12px}#journal{border-top:1px solid var(--line);padding-top:20px}footer{margin-top:40px}
+.timeline-row{display:grid;grid-template-columns:9em 1fr 9em;gap:8px;align-items:center;font-size:12px}.timeline-row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.timeline-bar{position:relative;height:10px;background:var(--panel);border-radius:2px}.timeline-bar i{position:absolute;top:0;bottom:0;min-width:1px}
+.k-model{background:var(--accent)}.k-wait{background:var(--accent);opacity:.35}.k-tool{background:var(--success)}.k-retry{background:var(--notice)}.k-compaction{background:var(--muted)}.k-side,.k-child{background:var(--subtle)}.k-prepare{background:var(--line)}.k-failed{background:var(--danger)}
 @media(max-width:540px){main{padding:24px 16px}.navigation label{width:100%}.navigation select{flex-basis:100%}.time{display:block;margin:4px 0 0}h1{font-size:25px}}
 `;
 
@@ -490,6 +530,34 @@ const viewerScript = String.raw`
       parent.append(node("pre", part.text));
     }
   }
+  // 回合时间线:横条按回合总时长缩放;等首字那一段颜色浅。展开时才建。
+  function timeline(parent, t) {
+    const details = node("details");
+    details.append(node("summary", "Turn " + t.turn + " timeline · " + t.summary));
+    let built = false;
+    details.addEventListener("toggle", () => {
+      if (!details.open || built) return;
+      built = true;
+      const pct = ms => (t.total > 0 ? Math.min(100, (ms / t.total) * 100) : 0) + "%";
+      for (const row of t.rows) {
+        const line = node("div", undefined, "timeline-row");
+        line.append(node("span", row.label));
+        const bar = node("div", undefined, "timeline-bar");
+        const part = (from, length, kind) => {
+          const cell = node("i", undefined, "k-" + kind);
+          cell.style.left = pct(from); cell.style.width = pct(length);
+          bar.append(cell);
+        };
+        const wait = typeof row.wait === "number" ? row.wait : 0;
+        const kind = row.failed ? "failed" : row.kind;
+        if (wait > 0) part(row.start, wait, "wait");
+        part(row.start + wait, row.duration - wait, kind);
+        line.append(bar, node("span", row.text));
+        details.append(line);
+      }
+    });
+    parent.append(details);
+  }
   function executionStatus(parent, event) {
     const facts = [];
     if (event.outcome === "unknown") facts.push("Outcome unknown");
@@ -571,6 +639,8 @@ const viewerScript = String.raw`
       if (event.excludeFromContext) article.append(node("p", "Excluded from model context.", "note"));
     } else if (event.type === "tool/unresolved") article.append(node("pre", event.content));
     else if (event.type === "request/error") article.append(node("pre", event.error));
+    const turn = data.timelines && data.timelines[index];
+    if (turn) timeline(article, turn);
     raw(article, "Original event JSON · #" + index, event);
     return article;
   }

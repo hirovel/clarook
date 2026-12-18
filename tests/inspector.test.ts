@@ -17,6 +17,7 @@ import { eventSummary, projectionLines } from "../cli/inspector-events.js";
 import { cacheUsageLines, fmtMs, fmtTok } from "../cli/inspector-format.js";
 import { collectRequests, messageBodyLines, requestUsage } from "../cli/inspector-requests.js";
 import { type RequestRecording, readRequestRecording } from "../cli/session-records.js";
+import { timelineLines, timelineSummary, turnStarts, turnTimeline } from "../cli/timeline.js";
 import { unusedDefinitions } from "../cli/unused-definitions.js";
 import { toolDefinitionTokens } from "../src/context.js";
 import type { AgentEvent } from "../src/events.js";
@@ -715,10 +716,12 @@ describe("请求检视器", () => {
     expect(text()).toContain("Event #1");
     insp.handleInput("\x1b");
     expect(insp.currentMode).toBe("events");
-    insp.handleInput("\t"); // 事件视图 → 压缩对照 → 请求视图
+    insp.handleInput("\t"); // 事件视图 → 压缩对照 → 时间线 → 组装 → 请求视图
     expect(insp.currentMode).toBe("compactions");
     insp.handleInput("\t");
-    expect(insp.currentMode).toBe("composition"); // 第四视图:组装
+    expect(insp.currentMode).toBe("timeline");
+    insp.handleInput("\t");
+    expect(insp.currentMode).toBe("composition");
     insp.handleInput("	");
     expect(insp.currentMode).toBe("list");
   });
@@ -1616,5 +1619,294 @@ describe("压缩对照", () => {
     expect(replacement).toContain("摘要:看过 big 文件。");
     insp.handleInput("\x1b");
     expect(insp.currentMode).toBe("compactions");
+  });
+});
+
+describe("回合时间线", () => {
+  // 固定时间戳:相对 T0 的毫秒数。断言不依赖真实计时。
+  const T0 = Date.parse("2026-12-17T00:00:00.000Z");
+  const at = (ms: number) => new Date(T0 + ms).toISOString();
+  const request = (ms: number): AgentEvent => ({
+    type: "request",
+    at: at(ms),
+    model: "m",
+    messages: 1,
+    tools: ["bash"],
+    estimatedTokens: 10,
+    reason: "turn",
+  });
+  const reply = (
+    ms: number,
+    req: number,
+    extra: { firstMs?: number; calls?: string[] } = {},
+  ): AgentEvent[] => [
+    {
+      type: "request/usage",
+      at: at(ms),
+      request: req,
+      model: "m",
+      usage: { inputTokens: 1000, outputTokens: 100 },
+    },
+    {
+      type: "assistant/message",
+      at: at(ms),
+      request: req,
+      text: "",
+      toolCalls: (extra.calls ?? []).map((id) => ({ id, name: "bash", args: {} })),
+      stopReason: extra.calls ? "tool" : "end",
+      latencyMs: 500,
+      ...(extra.firstMs !== undefined && { firstMs: extra.firstMs }),
+    },
+  ];
+  const tool = (end: number, callEvent: number, id: string, durationMs: number): AgentEvent => ({
+    type: "tool/executed",
+    at: at(end),
+    callEvent,
+    callId: id,
+    name: "bash",
+    content: "ok",
+    isError: false,
+    durationMs,
+  });
+  const result = (ms: number, callEvent: number, id: string, executed: number): AgentEvent => {
+    const e = { type: "tool/result", at: at(ms), callEvent, callId: id, name: "bash" } as const;
+    return { ...e, content: "ok", isError: false, durationMs: 0, executionEvent: executed };
+  };
+  /** 两步一回合:每步首字 300ms、输出 200ms;中间一个工具跑 1000ms;第二步前插一条话。 */
+  const twoSteps = (firstMs?: number): AgentEvent[] => {
+    const f = firstMs === undefined ? {} : { firstMs };
+    const events: AgentEvent[] = [
+      { type: "user/message", at: at(0), text: "go" },
+      request(10),
+      ...reply(510, 1, { ...f, calls: ["a"] }),
+      tool(1520, 3, "a", 1000),
+      result(1520, 3, "a", 4),
+      { type: "decision", at: at(1522), slot: "steering", boundary: "step", injected: 1 },
+      { type: "user/message", at: at(1522), text: "also this" },
+      request(1530),
+      ...reply(2030, 8, f),
+    ];
+    // 工具结果按执行事实的耗时画;结果事件自己的 durationMs 写回 1000。
+    (events[5] as Extract<AgentEvent, { type: "tool/result" }>).durationMs = 1000;
+    return events;
+  };
+  const price = { input: 1, output: 2 };
+
+  it("两步一回合:模型行按首字拆成等待与输出,工具行取执行耗时,占比与花费对得上", () => {
+    const events = twoSteps(300);
+    expect(turnStarts(events)).toEqual([0]);
+    const t = turnTimeline(events, 0, { priceFor: () => price });
+    if (!t) throw new Error("no timeline");
+    const rows = t.rows.filter((r) => r.kind !== "prepare");
+    expect(rows.map((r) => [r.kind, r.start, r.duration, r.wait])).toEqual([
+      ["model", 10, 500, 300],
+      ["tool", 520, 1000, undefined],
+      ["model", 1530, 500, 300],
+    ]);
+    expect(t.total).toBe(2030);
+    expect(t.shares.model).toBeCloseTo(1000 / 2030);
+    expect(t.shares.tools).toBeCloseTo(1000 / 2030);
+    // 每次 1000 输入 + 100 输出,按每百万 1 与 2 美元。
+    expect(rows[0]?.cost).toBeCloseTo(0.0012);
+    expect(timelineSummary(t)).toBe("2.0s · model 49% · tools 49% · other 1% · ≈$0.0024");
+    // 插话不另起回合;下一条用户消息才是新回合。
+    expect(turnStarts([...events, { type: "user/message", at: at(9000), text: "next" }])).toEqual([
+      0, 11,
+    ]);
+    // 回合结束一分钟后手动压缩:空闲不上时间轴,压缩接在回合结束处,总时长只多出压缩自己的 500 毫秒。
+    // 压缩的请求不落 assistant/message,有用量就不算失败。
+    const late = turnTimeline(
+      [
+        ...events,
+        { ...request(62040), reason: "compaction" } as AgentEvent,
+        reply(62540, 11)[0] as AgentEvent,
+      ],
+      0,
+    );
+    expect(late?.rows.at(-1)).toMatchObject({ kind: "compaction", start: 2030, duration: 500 });
+    expect(late?.rows.at(-1)?.failed).toBeUndefined();
+    expect(late?.total).toBe(2530);
+    // 扩展消息:空闲时只显示的一条不起回合;随下一轮一起送的留言属于那一轮;自己开了一轮的才算。
+    const custom = (ms: number): AgentEvent => ({
+      type: "custom/message",
+      at: at(ms),
+      inputId: `i${ms}`,
+      source: "ext",
+      customType: "note",
+      text: "n",
+      display: true,
+    });
+    expect(
+      turnStarts([
+        ...events,
+        custom(5000),
+        { type: "user/message", at: at(9000), text: "next" },
+        custom(9001),
+        request(9010),
+        custom(20000),
+        request(20010),
+      ]),
+    ).toEqual([0, 12, 15]);
+    // 子会话的运行事实记在子日志里:这个回合期间跑完的一次运行占一行,请求数与花费取自子日志,回合花费把它算进去。
+    const child: AgentEvent[] = [
+      {
+        type: "ext/event",
+        at: at(600),
+        source: "subagent",
+        kind: "identity",
+        payload: { id: "c" },
+      },
+      {
+        type: "task/start",
+        at: at(600),
+        run: "r",
+        id: "c",
+        task: "count",
+        scope: "taskOnly",
+        agentType: "default",
+        background: false,
+        origin: 3,
+      },
+      request(610),
+      ...reply(1110, 2),
+      {
+        type: "task/end",
+        at: at(1500),
+        run: "r",
+        id: "c",
+        status: "completed",
+        text: "",
+        durationMs: 900,
+      },
+    ];
+    const withChild = turnTimeline(events, 0, { priceFor: () => price, children: [child] });
+    expect(withChild?.rows.find((r) => r.kind === "child")).toMatchObject({
+      label: "sub #1",
+      start: 600,
+      duration: 900,
+      requests: 1,
+    });
+    expect(withChild?.cost).toBeCloseTo(0.0036);
+    expect(withChild?.total).toBe(2030);
+    // 子会话日志开头复制来的父会话消息不算它的回合。
+    expect(
+      turnStarts([
+        { type: "user/message", at: at(0), text: "the parent's turn" },
+        {
+          type: "ext/event",
+          at: at(1),
+          source: "subagent",
+          kind: "identity",
+          payload: { id: "c" },
+        },
+        { type: "user/message", at: at(2), text: "the task" },
+      ]),
+    ).toEqual([2]);
+  });
+
+  it("旧日志没有首字时间:模型行画成一段", () => {
+    const t = turnTimeline(twoSteps(), 0);
+    expect(t?.rows.filter((r) => r.kind === "model").map((r) => [r.duration, r.wait])).toEqual([
+      [500, undefined],
+      [500, undefined],
+    ]);
+  });
+
+  it("重试:失败的尝试、等待各一行,最后一次尝试从等待结束算起;首字落在之前的尝试里不拆", () => {
+    const events: AgentEvent[] = [
+      { type: "user/message", at: at(0), text: "go" },
+      request(0),
+      { type: "retry", at: at(200), request: 1, attempt: 1, delayMs: 1000, error: "503" },
+      ...reply(1700, 1),
+    ];
+    (events[4] as Extract<AgentEvent, { type: "assistant/message" }>).latencyMs = 1700;
+    (events[4] as Extract<AgentEvent, { type: "assistant/message" }>).firstMs = 1400;
+    const t = turnTimeline(events, 0);
+    expect(t?.rows.map((r) => [r.kind, r.start, r.duration, r.wait, r.failed])).toEqual([
+      ["model", 0, 200, undefined, true],
+      ["retry", 200, 1000, undefined, undefined],
+      ["model", 1200, 500, 200, undefined],
+    ]);
+    expect(t?.shares.retry).toBeCloseTo(1000 / 1700);
+    expect(timelineSummary(t as NonNullable<typeof t>)).toBe(
+      "1.7s · model 41% · tools 0% · retry 59%",
+    );
+    // 等待 20 秒的退避在 300 毫秒处被打断:等待只画到请求结束,后面没有再一次尝试。
+    const interrupted = turnTimeline(
+      [
+        { type: "user/message", at: at(0), text: "go" },
+        request(0),
+        { type: "retry", at: at(100), request: 1, attempt: 1, delayMs: 20000, error: "429" },
+        { type: "request/error", at: at(400), request: 1, error: "aborted" },
+      ],
+      0,
+    );
+    expect(interrupted?.rows.map((r) => [r.kind, r.start, r.duration])).toEqual([
+      ["model", 0, 100],
+      ["retry", 100, 300],
+    ]);
+  });
+
+  it("并行工具:各占一行、横条重叠,占比按并集算;没记录的空隙标成 prepare", () => {
+    const events: AgentEvent[] = [
+      { type: "user/message", at: at(0), text: "go" },
+      request(400),
+      ...reply(900, 1, { calls: ["a", "b"] }),
+      tool(1320, 3, "b", 400),
+      tool(1900, 3, "a", 1000),
+      result(1905, 3, "a", 5),
+      result(1905, 3, "b", 4),
+    ];
+    (events[6] as Extract<AgentEvent, { type: "tool/result" }>).durationMs = 1000;
+    (events[7] as Extract<AgentEvent, { type: "tool/result" }>).durationMs = 400;
+    const t = turnTimeline(events, 0);
+    expect(t?.rows.map((r) => [r.kind, r.start, r.duration])).toEqual([
+      ["prepare", 0, 400],
+      ["model", 400, 500],
+      ["tool", 900, 1000],
+      ["tool", 920, 400],
+    ]);
+    expect(t?.total).toBe(1900);
+    expect(t?.shares.tools).toBeCloseTo(1000 / 1900);
+    // 时钟回拨:工具的时刻早于回合开始。裁到回合开始,渲染不抛。
+    const skewed = turnTimeline(
+      [
+        { type: "user/message", at: at(5000), text: "go" },
+        request(5100),
+        ...reply(5600, 1, { calls: ["a"] }),
+        tool(3000, 3, "a", 400),
+        result(3000, 3, "a", 4),
+      ],
+      0,
+    );
+    expect(skewed?.rows.every((r) => r.start >= 0)).toBe(true);
+    expect(() => timelineLines(skewed as NonNullable<typeof skewed>, 60)).not.toThrow();
+  });
+
+  it("检视器的时间线页:最新回合先开,[ ] 换回合,60 列下行尾仍有耗时", () => {
+    const log = new EventLog();
+    for (const e of [...twoSteps(300), { type: "user/message", at: at(9000), text: "next" }])
+      log.append(e as AgentEvent);
+    log.append(request(9010));
+    log.append(reply(9510, 12)[1] as AgentEvent);
+    const insp = new RequestInspector({
+      events: () => log.events,
+      providerFor: () => undefined,
+      tools: () => [],
+      rows: () => 20,
+      priceFor: () => price,
+      onClose: () => {},
+      requestRender: () => {},
+    });
+    insp.showTimeline();
+    let doc = insp.render(60).map(stripAnsi);
+    expect(doc.join("\n")).toContain("turn 2 of 2");
+    expect(doc.every((line) => line.length <= 60)).toBe(true);
+    insp.handleInput("[");
+    doc = insp.render(60).map(stripAnsi);
+    expect(doc.join("\n")).toContain("turn 1 of 2");
+    expect(doc.join("\n")).toContain("2.0s · model 49% · tools 49%");
+    const toolRow = doc.find((line) => line.includes("bash"));
+    expect(toolRow).toMatch(/▓+ +1\.0s/);
   });
 });

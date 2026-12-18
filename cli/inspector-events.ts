@@ -604,6 +604,7 @@ export function eventViewLines(
           ),
         );
       if (e.latencyMs !== undefined) out.push(row("latency", fmtMs(e.latencyMs)));
+      if (e.firstMs !== undefined) out.push(row("first output", fmtMs(e.firstMs)));
       if (e.reasoning)
         out.push(
           ...block(`thinking (${e.reasoningKind ?? "?"})`, e.reasoning, (s) =>

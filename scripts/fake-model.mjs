@@ -3,9 +3,11 @@
 // 行为是脚本化的"像 agent":先 ls 看目录,再 read 一个文件,最后用工具结果写一段回答;
 // 用户消息含 "长" 时故意输出一段长文,方便看压缩;含 "错" 时先发一次 429 让重试可见。
 // 用法:node scripts/fake-model.mjs [端口]   缺省 4111
+// FAKE_FIRST_MS=300 让每个回答的第一块晚 300 毫秒出来,用来对照时间线页的等首字一段。
 import { createServer } from "node:http";
 
 const port = Number(process.argv[2] ?? 4111);
+const firstMs = Number(process.env.FAKE_FIRST_MS ?? 0);
 let rateLimited = false;
 
 const sse = (res, events) => {
@@ -17,7 +19,7 @@ const sse = (res, events) => {
       setTimeout(tick, 12);
     } else res.end("data: [DONE]\n\n");
   };
-  tick();
+  setTimeout(tick, firstMs);
 };
 // 短文按 6 字一块流(看得清逐字);长文按 400 字一块,否则两万字要流四十秒。
 const textChunks = (s) =>

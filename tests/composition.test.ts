@@ -1029,6 +1029,7 @@ describe("检视器组装视图", () => {
       requestRender: () => {},
     });
     insp.showCompactions();
+    insp.handleInput("\t"); // 压缩对照 → 时间线 → 组装
     insp.handleInput("\t");
     const screen = insp.render(120).map(stripAnsi).join("\n");
     expect(screen).toContain("Context · Next request");

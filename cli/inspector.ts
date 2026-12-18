@@ -2,6 +2,7 @@
 //   请求视图  一行一请求 → 七分区(概要 / 决策 / 发送 / 工具定义 / 线路 JSON / 接收 / 写入)   inspector-requests
 //   事件视图  同一条流,每种事件一句人读的话;筛选页签;详情三页(排版 / JSON / 在投影里怎么了)   inspector-events
 //   压缩对照  每次压缩:被覆盖的那一大段原文 ↔ 它变成的摘要,带 token 与压缩比                 inspector-compactions
+//   时间线    一回合一屏:模型请求、工具、重试、准备按时间排开,横条按回合总时长缩放            timeline
 //   工作台    Alt+E:下一次请求的正文按发送顺序一列,token 尺、缓存线、底部预览;Enter 出动作     inspector-workbench
 //   会话切换  通过可见操作切换主会话与子 agent 会话,以上视图作用在选中的数组上
 // 行数爆炸由视口与按键控制,不靠删内容:任何一字节都能翻到。
@@ -9,6 +10,7 @@
 
 import { estimateTokens } from "../src/context.js";
 import { contextView } from "../src/context-edit.js";
+import type { Price } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
 import { type Message, requestInput, requestMessages } from "../src/messages.js";
 import type { Provider, ToolDef } from "../src/provider.js";
@@ -87,6 +89,13 @@ import {
 import { K, keyLabel, listStep, pairLabel, pressed, stepIndex } from "./keybindings.js";
 import type { RecordingSection, RequestRecording } from "./session-records.js";
 import { c, G, selectedText } from "./theme.js";
+import {
+  TIMELINE_LEGEND,
+  timelineLines,
+  timelineSummary,
+  turnStarts,
+  turnTimeline,
+} from "./timeline.js";
 import { visibleSourceText } from "./tui-format.js";
 import { IMAGE_MARK } from "./ui/capabilities.js";
 import { expandImageSlots, sliceImageLines } from "./ui/image.js";
@@ -111,6 +120,8 @@ export type InspectorDeps = {
   /** 已知供应商身份时才能借当前适配器重建同名子模型。 */
   currentModelLocator?: () => string;
   tools: () => ToolDef[];
+  /** 时间线页的花费:与会话合计同一个查价。不给就不写花费。 */
+  priceFor?: (model: string) => Price | undefined;
   /** 可用行数(终端高度)。 */
   rows: () => number;
   /** 图片最宽占几格(设置 imageWidthCells);不给用组件的缺省值。 */
@@ -146,6 +157,7 @@ type Mode =
   | "record"
   | "compactions"
   | "compaction"
+  | "timeline"
   | "composition"
   | "actions"
   | "message"
@@ -168,6 +180,8 @@ export class RequestInspector implements Component {
   private eventFilter: EventFilter = 1;
   private eventSection: EventSection = 1;
   private compactionSelected = 0;
+  /** 时间线页看第几个回合(从 0 起);-1 是最新的一个,回合增加时跟着走。 */
+  private timelineTurn = -1;
   private section: Section = 1;
   private compactionSection: CompactionSection = 1;
   private scroll = 0;
@@ -224,6 +238,13 @@ export class RequestInspector implements Component {
     this.mode = "compactions";
     this.scroll = 0;
     this.compactionSelected = Math.max(0, this.compactions().length - 1);
+  }
+
+  /** 直接进入时间线页(/inspect timeline),从最新的回合开始。 */
+  showTimeline(): void {
+    this.mode = "timeline";
+    this.scroll = 0;
+    this.timelineTurn = -1;
   }
 
   private messageSelected = 0;
@@ -424,6 +445,7 @@ export class RequestInspector implements Component {
     this.selected = Math.max(0, this.records().length - 1);
     this.eventSelected = filteredIndices(this.events(), this.eventFilter).at(-1) ?? 0;
     this.compactionSelected = Math.max(0, this.compactions().length - 1);
+    this.timelineTurn = -1;
     this.scroll = 0;
   }
 
@@ -580,7 +602,7 @@ export class RequestInspector implements Component {
         : 0;
     const edit = pressed(data, "app.inspector.edit");
     if (
-      ["list", "events", "composition", "compactions"].includes(this.mode) &&
+      ["list", "events", "composition", "compactions", "timeline"].includes(this.mode) &&
       this.sessions().length > 1 &&
       (pressed(data, "app.view.previous") || pressed(data, "app.view.next"))
     ) {
@@ -802,7 +824,7 @@ export class RequestInspector implements Component {
         break;
       case "compactions":
         if (pressed(data, "tui.select.cancel")) this.deps.onClose();
-        else if (tab) this.showComposition();
+        else if (tab) this.showTimeline();
         else if (step !== undefined)
           this.compactionSelected = stepIndex(this.compactionSelected, step, comps.length);
         else if (pressed(data, "tui.select.confirm") && comps.length > 0) {
@@ -810,6 +832,17 @@ export class RequestInspector implements Component {
           this.compactionSection = 1;
           this.scroll = 0;
         }
+        break;
+      case "timeline":
+        if (pressed(data, "tui.select.cancel")) this.deps.onClose();
+        else if (tab) this.showComposition();
+        else if (item !== 0) {
+          const n = turnStarts(events).length;
+          const at = this.timelineTurn < 0 ? n - 1 : this.timelineTurn;
+          const next = Math.max(0, Math.min(n - 1, at + item));
+          this.timelineTurn = next >= n - 1 ? -1 : next;
+          this.scroll = 0;
+        } else scrollKeys();
         break;
       case "compaction":
         if (pressed(data, "tui.select.cancel")) {
@@ -1052,7 +1085,7 @@ export class RequestInspector implements Component {
     if (this.mode === "list") {
       const recs = this.records();
       const narrow = w < 90;
-      const title = `${c.bold(c.text("Requests"))}  ${c.muted(`${recs.length} requests`)}  ${c.subtle(narrow ? "two lines per request" : "one line per API request · Tab: events · compactions · context")}`;
+      const title = `${c.bold(c.text("Requests"))}  ${c.muted(`${recs.length} requests`)}  ${c.subtle(narrow ? "two lines per request" : "one line per API request · Tab: events · compactions · timeline · context")}`;
       const columns = c.subtle(
         narrow
           ? "  #    time      model · sent / result · stop · prefix · cache"
@@ -1226,7 +1259,7 @@ export class RequestInspector implements Component {
       const foot = [
         pad(rule),
         ...controls(
-          `${K.enter} details · ${K.esc} close · ${K.move} select · ${K.page} page · ${K.tab} context · ${pairLabel("app.view.previous", "app.view.next")} session`,
+          `${K.enter} details · ${K.esc} close · ${K.move} select · ${K.page} page · ${K.tab} timeline · ${pairLabel("app.view.previous", "app.view.next")} session`,
         ),
       ];
       const viewport = rows - head.length - foot.length;
@@ -1246,6 +1279,63 @@ export class RequestInspector implements Component {
           .slice(start, start + viewport)
           .map((r, i) => pad(compactionRow(events, r, start + i === this.compactionSelected)));
       }
+      return [...head, ...fill(body, viewport), ...foot];
+    }
+
+    if (this.mode === "timeline") {
+      const starts = turnStarts(events);
+      const n = starts.length;
+      const at = this.timelineTurn < 0 ? n - 1 : Math.min(this.timelineTurn, n - 1);
+      const newest = at === n - 1;
+      // 汇总行与各行一起缓存:键里有事件数,回合里多一个事实就重算。
+      const [summary = "", ...content] = this.cached(cacheKey(`timeline:${at}`), () => {
+        const children =
+          this.sessionIndex === 0
+            ? this.sessions()
+                .slice(1)
+                .map((s) => s.events)
+            : undefined;
+        const t =
+          n > 0
+            ? turnTimeline(
+                events,
+                at,
+                {
+                  ...(this.deps.priceFor && { priceFor: this.deps.priceFor }),
+                  ...(children && { children }),
+                },
+                starts,
+              )
+            : undefined;
+        if (!t)
+          return [
+            "",
+            c.subtle(
+              n > 0
+                ? "This turn has no readable start time."
+                : "No turns yet. Send a message first.",
+            ),
+          ];
+        return [timelineSummary(t), ...timelineLines(t, inner)];
+      });
+      const running = newest && n > 0 && this.deps.running?.() === true;
+      const title = `${c.bold(c.text("Timeline"))}  ${c.muted(n > 0 ? `turn ${at + 1} of ${n}` : "no turns")}${running ? c.notice(" · running, finished parts only") : ""}`;
+      const head = withSession([
+        pad(title),
+        ...(summary ? [pad(c.text(summary))] : []),
+        pad(c.subtle(TIMELINE_LEGEND)),
+        pad(rule),
+      ]);
+      const foot = [
+        pad(rule),
+        ...controls(
+          `${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} turn · ${K.move} scroll · ${K.esc} close · ${K.tab} context${this.sessions().length > 1 ? ` · ${pairLabel("app.view.previous", "app.view.next")} session` : ""}`,
+        ),
+      ];
+      const viewport = Math.max(1, rows - head.length - foot.length);
+      this.lastViewport = viewport;
+      this.scroll = Math.min(this.scroll, Math.max(0, content.length - viewport));
+      const body = content.slice(this.scroll, this.scroll + viewport).map(pad);
       return [...head, ...fill(body, viewport), ...foot];
     }
 

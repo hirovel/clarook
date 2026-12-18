@@ -58,14 +58,22 @@ describe("请求层记录", () => {
     const log = fresh();
     await runTurn({
       log,
-      provider: scripted([
-        {
-          text: "",
-          toolCalls: [{ id: "c1", name: "echo", args: { text: "a" } }],
-          stopReason: "tool",
+      provider: scripted(
+        [
+          {
+            text: "",
+            toolCalls: [{ id: "c1", name: "echo", args: { text: "a" } }],
+            stopReason: "tool",
+          },
+          { text: "done", toolCalls: [], stopReason: "end" },
+        ],
+        // 第二次请求流式给出文字:调用方没传 onStream,首段输出时刻照样记下。
+        (opts) => {
+          if (log.events.filter((e) => e.type === "request").length < 2) return;
+          opts?.onStream?.({ type: "attempt/start" });
+          opts?.onStream?.({ type: "text/delta", delta: "done" });
         },
-        { text: "done", toolCalls: [], stopReason: "end" },
-      ]),
+      ),
       tools: [{ ...echo, description: "x".repeat(40000) }],
       compaction: { strategy: async () => null, window: 100000, reserveTokens: 20000 },
     });
@@ -86,6 +94,8 @@ describe("请求层记录", () => {
     const resp = first.response;
     if (!resp) throw new Error("应为 assistant/message");
     expect(typeof resp.latencyMs).toBe("number");
+    expect(resp.firstMs).toBeUndefined();
+    expect(typeof next.response?.firstMs).toBe("number");
   });
 
   it("工具结果与准备参数绑定原调用,拒绝与校验失败没有原文附件也不能遗漏", async () => {

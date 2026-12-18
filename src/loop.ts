@@ -45,6 +45,7 @@ import type {
   AssistantTurn,
   CompleteOptions,
   EffortLevel,
+  GenerationUpdate,
   PreparedInput,
   Provider,
   ProviderRequestRewrite,
@@ -776,6 +777,13 @@ function routeReason(events: readonly AgentEvent[]): "user" | "continuation" {
   return "continuation";
 }
 
+/** 算作首段输出的流更新;尝试的开始与结束不算。 */
+const FIRST_OUTPUT: ReadonlySet<GenerationUpdate["type"]> = new Set([
+  "text/delta",
+  "reasoning/delta",
+  "tool/start",
+]);
+
 const LENGTH_NOTICE =
   "Not executed: the response reached the token or context limit, so the arguments may be incomplete. Issue this tool call again.";
 
@@ -909,6 +917,13 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
     requestReason = "turn";
     failed = undefined;
     const startedAt = Date.now();
+    // 首段输出时刻:每次尝试开始时清掉,留下的是最终那次尝试的。只给时间线看。
+    let firstAt: number | undefined;
+    const timed: NonNullable<CompleteOptions["onStream"]> = (update) => {
+      if (update.type === "attempt/start") firstAt = undefined;
+      else if (firstAt === undefined && FIRST_OUTPUT.has(update.type)) firstAt = Date.now();
+      onStream?.(update);
+    };
 
     let turn: AssistantTurn;
     let requestFailure: RecordedFailure | undefined;
@@ -925,7 +940,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
         input,
         defs,
         {
-          ...(onStream && { onStream }),
+          onStream: timed,
           ...(signal && { signal }),
           ...(deps.onRaw && { onRaw: deps.onRaw }),
           ...(deps.onRequest && { onRequest: deps.onRequest }),
@@ -961,6 +976,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       ...turn,
       request,
       latencyMs: Date.now() - startedAt,
+      ...(firstAt !== undefined && { firstMs: firstAt - startedAt }),
     });
     if (deps.cacheWarmth && turn.stopReason !== "aborted" && !signal?.aborted)
       deps.cacheWarmth.completed({

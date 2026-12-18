@@ -15,6 +15,7 @@ import {
   costReading,
   fmtCost,
   fmtCostApprox,
+  PLACEHOLDER_EVENT,
   type Price,
   UsageAccumulator,
   type UsageTotals,
@@ -661,8 +662,6 @@ const MAIN_PARTS: Record<MainPart, string> = {
   goal: "goal checks",
   warm: "cache warming",
 };
-/** 占住下标、不属于这一类的事件:累计器按下标认请求,喂不属于的事件时用它顶位。 */
-const NOT_THIS_PART: AgentEvent = { type: "ext/event", at: "", source: "", kind: "", payload: {} };
 
 /**
  * 把主日志按请求归类再各自累计:每类一个累计器,别类的事件换成顶位事件,计价规则与会话合计同一个 UsageAccumulator。
@@ -688,7 +687,7 @@ function mainParts(
     for (const entry of parts) {
       const own = entry.part === part;
       if (own && (e.type === "request" || e.type === "usage")) entry.requests++;
-      entry.acc.add(own ? e : NOT_THIS_PART);
+      entry.acc.add(own ? e : PLACEHOLDER_EVENT);
     }
   });
   return parts.map(({ part, requests, acc }) => ({ part, requests, totals: acc.totals() }));
@@ -837,11 +836,15 @@ function unusedLines(ctx: TuiContext): string[] {
 }
 
 /** 打开检视器并切到某个视图。 */
-function openView(ctx: TuiContext, view: "requests" | "events" | "compactions" | "context"): void {
+function openView(
+  ctx: TuiContext,
+  view: "requests" | "events" | "compactions" | "timeline" | "context",
+): void {
   ctx.inspector.open();
   const insp = ctx.inspector.view;
   if (view === "events") insp.showEvents();
   else if (view === "compactions") insp.showCompactions();
+  else if (view === "timeline") insp.showTimeline();
   else if (view === "context") insp.showComposition();
   ctx.tui.requestRender();
 }
@@ -930,6 +933,11 @@ const INSPECT_SECTIONS: {
     name: "compactions",
     note: (ctx) => `which span became which summary · ${eventCount(ctx, "compaction")}`,
     run: (ctx) => openView(ctx, "compactions"),
+  },
+  {
+    name: "timeline",
+    note: () => "one turn on a time axis: model, tools, retries, gaps, with cost",
+    run: (ctx) => openView(ctx, "timeline"),
   },
   {
     name: "edits",
@@ -1793,7 +1801,7 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
       const views = ctx.deps.toolRenderers
         ? renderToolViews(events, ctx.deps.toolRenderers, extensionView(ctx), ctx.cwd)
         : undefined;
-      await writeSessionHtml(events, file, views);
+      await writeSessionHtml(events, file, views, undefined, spendPrice(ctx));
       if (ctx.active())
         ctx.note(
           c.muted(`Exported HTML: ${plainDisplayText(file)} · full recorded tree · no upload`),

@@ -306,6 +306,15 @@ export class UsageAccumulator {
   }
 }
 
+/** 占住下标、不属于所算那一份的事件:累计器按下标认请求,只算一部分时用它顶掉其余事件。 */
+export const PLACEHOLDER_EVENT: AgentEvent = {
+  type: "ext/event",
+  at: "",
+  source: "",
+  kind: "",
+  payload: {},
+};
+
 /** 扫连续事件一次；片段须携原startIndex，且待统计的请求在片段内。界面用增量形态。 */
 export function usageTotals(
   events: readonly AgentEvent[],

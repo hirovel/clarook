@@ -11,6 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import type { Socket } from "node:net";
 import { constants as osConstants, tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { Type } from "@sinclair/typebox";
@@ -29,6 +30,15 @@ const PROGRAM_BYTES = 1024 * 1024;
 const UPDATE_THROTTLE_MS = 100;
 /** shell 退出后输出管道静默多久就返回;与 pi 的 EXIT_STDIO_GRACE_MS 相同。 */
 const EXIT_IDLE_MS = 100;
+/** 调用返回后替后台进程读并丢弃的输出上限;满了收起管道,它的下一次写失败。 */
+const DRAIN_CAP_BYTES = 64 * 1024 * 1024;
+/** 调用返回时还有后台进程占着输出管道:模型据此知道它在跑、输出不再读。 */
+const BACKGROUND_RUNNING =
+  "A background process started by this command is still running. Its output after this point is not read. To keep its output, redirect it to a file";
+export const BACKGROUND_NOTE = `[${BACKGROUND_RUNNING}, for example: cmd > out.log 2>&1 &]`;
+/** 结果正文末尾按需加上后台进程的说明。 */
+const withBackgroundNote = (text: string, r: RunResult, note = BACKGROUND_NOTE) =>
+  r.background ? `${text}\n${note}` : text;
 
 /** 有人观察才准备部分输出;没有 onUpdate 时 run 不做任何额外工作。 */
 const partialOutput = (ctx: ToolContext) =>
@@ -55,7 +65,7 @@ export async function executeUserShell(
   });
   const status = `Exit code: ${result.exitCode}`;
   return {
-    content: `${result.output || "(no output)"}\n[${status}]`,
+    content: withBackgroundNote(`${result.output || "(no output)"}\n[${status}]`, result),
     isError: result.exitCode !== 0,
     status,
   };
@@ -125,12 +135,16 @@ export function createBashTool(
   });
 }
 
-function shellResult(r: RunResult, startedAt: number) {
+function shellResult(r: RunResult, startedAt: number, note?: string) {
   return {
     ...textResult(
-      r.exitCode !== 0
-        ? `${r.output}\ncommand exited with code ${r.exitCode}${r.signal ? ` (${r.signal})` : ""}`
-        : r.output || "(no output)",
+      withBackgroundNote(
+        r.exitCode !== 0
+          ? `${r.output}\ncommand exited with code ${r.exitCode}${r.signal ? ` (${r.signal})` : ""}`
+          : r.output || "(no output)",
+        r,
+        note,
+      ),
     ),
     ...(r.exitCode !== 0 && { isError: true }),
     structuredContent: {
@@ -266,7 +280,8 @@ export function createPowerShellTool(
           ...partialOutput(ctx),
         },
       );
-      return shellResult(r, startedAt);
+      // 例子是 bash 的写法,这里不带。
+      return shellResult(r, startedAt, `[${BACKGROUND_RUNNING}.]`);
     },
   });
 }
@@ -380,6 +395,8 @@ type RunResult = {
   exitCode: number;
   /** shell 被信号终止时的信号名;此时 exitCode 按 shell 惯例为 128 + 信号号。 */
   signal?: string;
+  /** 返回时 close 没来:后台进程还占着输出管道,之后的输出读了丢弃。 */
+  background?: true;
   program: { output: string; truncated: boolean; full_output_path?: string };
 };
 
@@ -443,7 +460,7 @@ function run(
     let finished = false;
     const armIdle = () => {
       if (idleTimer) clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => shellExit && finish(shellExit), EXIT_IDLE_MS);
+      idleTimer = setTimeout(() => shellExit && finish(shellExit, true), EXIT_IDLE_MS);
     };
     // shell 本身先退出、而它启动的后台进程还占着输出管道时,超时报告要说清这一点。
     let shellExit: { exitCode: number; signal?: string; afterMs: number } | undefined;
@@ -590,27 +607,49 @@ function run(
         outputFd = undefined;
       }
     };
+    // 管道留给后台进程:读到的输出计数后丢弃,它的写照常成功;丢满上限收起管道,回到 pi 的做法。
+    // 管道与子进程 unref,不拖住本进程退出;之后的流错误只吞掉,不能变成未处理的 error 事件。
+    const drainAfterReturn = () => {
+      let drained = 0;
+      const discard = (d: Buffer) => {
+        drained += d.length;
+        if (drained < DRAIN_CAP_BYTES) return;
+        child.stdout.destroy();
+        child.stderr.destroy();
+      };
+      for (const stream of [child.stdout, child.stderr] as Socket[]) {
+        stream.on("data", discard);
+        stream.on("error", () => {});
+        stream.unref();
+      }
+    };
     child.on("error", (err) => {
       cleanup();
       rejectPromise(err);
     });
     // 照 pi(utils/child-process.ts waitForChildProcess):shell 退出后不等管道关闭,等输出静默 EXIT_IDLE_MS;
-    // 每来一块输出重新计时,还在写的后台进程不会被截掉尾部。静默到时收起管道正常返回,后台进程继续跑。
+    // 每来一块输出重新计时,还在写的后台进程不会被截掉尾部。静默到时正常返回,后台进程继续跑。
     child.on("exit", (code, sig) => {
       shellExit = { ...exitStatus(code, sig), afterMs: Date.now() - startedAt };
       armIdle();
     });
-    child.on("close", (code, sig) => finish(exitStatus(code, sig)));
-    const finish = ({ exitCode, signal: exitSignal }: { exitCode: number; signal?: string }) => {
+    child.on("close", (code, sig) => finish(exitStatus(code, sig), false));
+    /** 静默计时到时 close 还没来,说明后代进程占着管道。 */
+    const finish = (
+      { exitCode, signal: exitSignal }: { exitCode: number; signal?: string },
+      background: boolean,
+    ) => {
       if (finished) return;
       finished = true;
       cleanup();
       if (killError) return;
-      // 后台进程还占着管道:不再读它,也不让它拖住本进程退出。
       child.stdout.removeListener("data", onData);
       child.stderr.removeListener("data", onData);
-      child.stdout.destroy();
-      child.stderr.destroy();
+      if (background && !captureError) drainAfterReturn();
+      else {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
       child.unref();
       if (captureError) return rejectPromise(captureError);
       try {
@@ -636,6 +675,7 @@ function run(
           output: formatOutput(exitCode),
           exitCode,
           ...(exitSignal && { signal: exitSignal }),
+          ...(background && { background: true as const }),
           program: {
             output: programText,
             truncated,

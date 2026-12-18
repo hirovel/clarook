@@ -2,6 +2,7 @@
 // rg 路径前缀、费用汇总。每一条都对应一次真实环境里会遇到的失败。
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -14,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  BACKGROUND_NOTE,
   bashLookup,
   createBashTool,
   createPowerShellTool,
@@ -39,6 +41,7 @@ import { feedChunk, finishAcc, newAcc } from "../src/providers/openai-chat.js";
 import { StreamStall, sseData, sseEvents, streamError } from "../src/providers/sse.js";
 import { contentText } from "../src/tool-result.js";
 import { ToolOutcomeUnknownError } from "../src/tools.js";
+import { until } from "./helpers/async.js";
 import { testDirectory } from "./helpers/setup.js";
 
 const enc = new TextEncoder();
@@ -344,7 +347,7 @@ describe("bash 工具的边界", () => {
       const quiet = await tool.execute({ command: "sleep 4 & echo started" }, ctx);
       // 上限只要明显小于后台进程的 4 秒:不靠起进程的快慢。
       expect(Date.now() - quietStart).toBeLessThan(3000);
-      expect(contentText(quiet.content)).toBe("started");
+      expect(contentText(quiet.content)).toBe(`started\n${BACKGROUND_NOTE}`);
       expect(quiet.structuredContent).toMatchObject({ exit_code: 0 });
       // 先连着输出三行再安静:读到安静为止,已有输出都在结果里,后台进程仍活着。
       const pidFile = join(tmpdir(), `kernel-bash-bg-${process.pid}.pid`);
@@ -355,7 +358,9 @@ describe("bash 工具的边界", () => {
           },
           ctx,
         );
-        const ticks = contentText(served.content).split("\n").sort();
+        const lines = contentText(served.content).split("\n");
+        expect(lines.pop()).toBe(BACKGROUND_NOTE);
+        const ticks = lines.sort();
         const all = ["started", "tick1", "tick2", "tick3"];
         // 每来一块输出重新计时,所以间隔 60 毫秒的三行都读得到。macOS 的 CI 机器上起一个 sleep 进程
         // 就可能超过 100 毫秒,静默计时先到:那里只要求读到的是开头的若干行。
@@ -367,6 +372,40 @@ describe("bash 工具的边界", () => {
           process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
         } catch {}
         rmSync(pidFile, { force: true });
+      }
+      // 返回后后台进程的输出读了丢弃,它的写照常成功;重定向了的不占管道,结果没有说明。
+      // 后台进程等 go 文件出现才写:写一定发生在调用返回之后,不靠起进程的快慢。
+      const root = testDirectory("kernel-bash-background-");
+      const at = (name: string) => join(root, name);
+      const rooted = createBashTool({ cwd: root });
+      const gate = (name: string) => `while [ ! -e ${name} ]; do sleep 0.05; done`;
+      try {
+        const late = await rooted.execute(
+          { command: `(${gate("go")}; echo late >&2 && echo ok > marker) & echo started` },
+          ctx,
+        );
+        expect(contentText(late.content)).toBe(`started\n${BACKGROUND_NOTE}`);
+        writeFileSync(at("go"), "");
+        await until(() => existsSync(at("marker")), 2000);
+        const redirected = await rooted.execute(
+          { command: `(${gate("stop")}) > /dev/null 2>&1 & echo started` },
+          ctx,
+        );
+        expect(contentText(redirected.content)).toBe("started");
+        // 不停写的后台进程:丢满 64 MiB 后管道被收起,head 写失败,状态非 0。
+        // 写的总量有界(200 MB):上限失效时它自己写完退出,状态为 0,不留下进程。
+        await rooted.execute(
+          {
+            command: `(${gate("flood")}; yes | head -c 200000000; echo $? > flood-status) & echo started`,
+          },
+          ctx,
+        );
+        writeFileSync(at("flood"), "");
+        await until(() => existsSync(at("flood-status")), 4000);
+        expect(readFileSync(at("flood-status"), "utf8").trim()).not.toBe("0");
+      } finally {
+        // 失败时也放行全部后台进程,不留下等文件的循环。
+        for (const name of ["go", "stop", "flood"]) writeFileSync(at(name), "");
       }
       // 后台进程一直在写:一直读到超时,杀整组;报告给出 shell 的退出码,不能只说没跑完。
       // 两行之间用 shell 自己的空循环隔开,不起 sleep 进程:macOS 的 CI 机器上起一个进程就可能超过

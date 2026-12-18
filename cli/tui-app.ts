@@ -136,6 +136,7 @@ import {
   InputHints,
   mainUsage,
   RuntimeStatus,
+  spendPrice,
 } from "./tui-status.js";
 import { clearStepSelection, FOLD_STEPS, selectStep, toggleSelectedStep } from "./tui-steps.js";
 import { TextEditor } from "./tui-text-editor.js";
@@ -701,6 +702,7 @@ export function createTuiApp(
     currentProvider: () => agent.provider,
     currentModelLocator: () => `${ctx.model.info.providerName}/${ctx.model.info.model}`,
     tools: defs,
+    priceFor: (model) => spendPrice(ctx)(model),
     rows: () => deps.terminal.rows,
     ...(deps.imageWidthCells !== undefined && { imageWidthCells: deps.imageWidthCells }),
     lastSent: () => ctx.req.lastSent,

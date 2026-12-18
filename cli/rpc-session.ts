@@ -313,7 +313,7 @@ export function sessionCommands(session: {
       const events = log.events.slice();
       const theme = session.exportTheme();
       const views = headlessToolViews(events, session.toolRenderers(), session.cwd(), theme);
-      return { path: await writeSessionHtml(events, path, views, theme) };
+      return { path: await writeSessionHtml(events, path, views, theme, session.priceFor) };
     },
     set_session_name({ name }) {
       if (typeof name !== "string") throw new Error("name must be a string.");

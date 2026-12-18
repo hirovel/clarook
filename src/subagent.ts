@@ -369,7 +369,8 @@ const IDENTITY_SCHEMA = Type.Object({
 });
 export type ChildIdentity = Static<typeof IDENTITY_SCHEMA>;
 
-function isIdentity(event: AgentEvent): event is Extract<AgentEvent, { type: "ext/event" }> {
+/** 子会话日志里的身份事件;继承来的身份带 inherited。 */
+export function isIdentity(event: AgentEvent): event is Extract<AgentEvent, { type: "ext/event" }> {
   return event.type === "ext/event" && event.source === "subagent" && event.kind === "identity";
 }
 

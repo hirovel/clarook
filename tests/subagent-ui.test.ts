@@ -363,7 +363,9 @@ describe("子 agent 视图", () => {
     const child = children[0]?.log;
     if (!child) throw new Error("missing child");
     const childCount = child.events.length;
-    app.inspector.key("\t"); // 事件 → 压缩 → 上下文,仍查看子会话。
+    app.inspector.key("\t"); // 事件 → 压缩 → 时间线 → 上下文,仍查看子会话。
+    app.inspector.key("\t");
+    expect(app.inspector.lines(110).map(stripAnsi).join("\n")).toMatch(/Timeline[\s\S]*› sub #1/);
     app.inspector.key("\t");
     insp = app.inspector.lines(110).map(stripAnsi).join("\n");
     expect(insp).toContain("Read-only");

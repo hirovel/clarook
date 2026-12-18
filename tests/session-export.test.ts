@@ -319,6 +319,55 @@ it("离线全树保留原坐标、分支和修订事实,安全呈现顺序内容
   expect(JSON.stringify(events)).toBe(original);
 });
 
+it("每个回合的消息下有一块折叠的时间线:展开才建行,横条按回合总时长缩放,带花费", () => {
+  const at = (ms: number) => new Date(Date.parse("2026-12-17T00:00:00.000Z") + ms).toISOString();
+  const events: AgentEvent[] = [
+    { type: "user/message", at: at(0), text: "go" },
+    {
+      type: "request",
+      at: at(0),
+      model: "m",
+      messages: 1,
+      tools: [],
+      estimatedTokens: 1,
+      reason: "turn",
+    },
+    {
+      type: "request/usage",
+      at: at(1000),
+      request: 1,
+      model: "m",
+      usage: { inputTokens: 1000, outputTokens: 0 },
+    },
+    {
+      type: "assistant/message",
+      at: at(1000),
+      request: 1,
+      text: "done",
+      toolCalls: [],
+      stopReason: "end",
+      latencyMs: 1000,
+      firstMs: 250,
+    },
+  ];
+  const { get } = openViewer(
+    sessionHtml(events, {}, builtinTheme("eagle", "dark"), () => ({ input: 1, output: 1 })),
+  );
+  const user = get("messages").children.find((a) => a.children[0]?.textContent.startsWith("User"));
+  const details = user?.children.find((child) => child.textContent.startsWith("Turn 1 timeline"));
+  expect(details?.textContent).toBe("Turn 1 timeline · 1.0s · model 100% · tools 0% · ≈$0.001");
+  details?.expand();
+  const row = details?.children[1];
+  expect(row?.textContent).toBe("model 11.0s · $0.0010");
+  const [wait, output] = row?.children[1]?.children ?? [];
+  expect([wait?.className, wait?.style.width, output?.className, output?.style.left]).toEqual([
+    "k-wait",
+    "25%",
+    "k-model",
+    "25%",
+  ]);
+});
+
 it("排他私有写入,目标失败不改源事件或已有文件,默认路径不创建目录", async () => {
   const dir = await mkdtemp(join(tmpdir(), "clarook-html-export-"));
   try {

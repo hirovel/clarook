@@ -157,6 +157,13 @@ steps() { # steps <列> <行>
   shot 06-usage >/dev/null
   back
 
+  lit "/inspect timeline"
+  keys Enter
+  step "/inspect timeline draws the newest turn" waitany "turn [0-9]+ of [0-9]+" 10
+  step "the timeline sums up model and tool time" waitany "model [0-9]+% · tools [0-9]+%" 5
+  shot 06b-timeline >/dev/null
+  back
+
   lit "/help"
   keys Enter
   step "/help opens" waitany "Esc back|/help" 10
