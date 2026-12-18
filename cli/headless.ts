@@ -157,6 +157,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       return quit(err);
     }
   }
+  // 启动提示只走 stderr:stdout 留给答案、--json 与 --events,RPC 的 stdout 归协议。
+  for (const line of boot.notices ?? []) console.error(line);
   let sessions = new TaskSessions(log);
   // 事件流输出(--events):每条事件一行 JSON,与会话文件逐字节相同;给外部程序订阅内核的全部状态变化。
   if (!rpc && args.events) log.subscribe((e) => process.stdout.write(`${JSON.stringify(e)}\n`));

@@ -1,10 +1,18 @@
 // 开关登记表:配置模板的 defaults 就是它;命令行解析认得表里的每个键(防失步);打字形态与显示;来源判定。
 
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { applyPreset, parseCommonArgs, settingsFromArgs } from "../cli/args.js";
 import { restoreSessionSetup } from "../cli/session-setup.js";
-import { CONFIG_TEMPLATE, type KernelConfig, type Preset } from "../src/config.js";
+import {
+  CONFIG_TEMPLATE,
+  type KernelConfig,
+  type Preset,
+  unknownConfigKeys,
+  unknownKeysNotice,
+  unknownSettingKeys,
+} from "../src/config.js";
 import {
   defaultPreset,
   formatSetting,
@@ -173,6 +181,9 @@ describe("开关登记表", () => {
       expect(probe, `probe value for ${s.key}`).toHaveProperty(s.key);
     let defaults: Preset = {};
     for (const [k, v] of Object.entries(probe)) defaults = setSetting(defaults, k, v);
+    // 未知键清单与登记表同步:登记过的每个键写进 defaults、预设或项目设置层都不报。
+    expect(unknownSettingKeys(defaults)).toEqual([]);
+    expect(unknownConfigKeys({ ...config(defaults), presets: { p: defaults } })).toEqual([]);
     const args = applyPreset(parseCommonArgs([]), config(defaults));
     const seen: Record<string, unknown> = {
       ...Object.fromEntries(
@@ -396,6 +407,61 @@ describe("开关登记表", () => {
       expect(() => applyPreset(parseCommonArgs([]), config({ compactionRatio: value }))).toThrow(
         "compactionRatio",
       );
+  });
+
+  it("配置里不认的键:模板与示例不报;用户取名的表不查;拼错给一行带建议的警告", () => {
+    for (const file of ["config.demo.json", "config.relay.json"])
+      expect(
+        unknownConfigKeys(
+          JSON.parse(readFileSync(new URL(`../examples/${file}`, import.meta.url), "utf8")),
+        ),
+        file,
+      ).toEqual([]);
+    expect(unknownConfigKeys(CONFIG_TEMPLATE)).toEqual([]);
+    // 供应商名、预设名、模型价格、透传正文、工具名、MCP 服务器条目、按键动作都不当作未知键。
+    const open = {
+      ...config({ results: { anyTool: "all" }, extensionOptions: { "./x.mjs": { on: true } } }),
+      providers: {
+        "my relay": {
+          protocol: "openai",
+          baseUrl: "http://x",
+          extraHeaders: { "X-Any": "1" },
+          models: [{ name: "m", price: { input: 1, output: 2 }, extraBody: { anything: 1 } }],
+        },
+      },
+      presets: { "any-name": { prompt: { skills: { sources: { "./my skills": "on" } } } } },
+      toolPrompts: { descriptions: { anyTool: "text" } },
+      subagents: { types: { reviewer: { description: "d", tools: ["read"] } } },
+      mcp: { servers: { s: { command: "x", type: "stdio", exposure: "direct" } } },
+      keybindings: { "app.exit": "ctrl+q" },
+    } as KernelConfig;
+    expect(unknownConfigKeys(open)).toEqual([]);
+    const typo = {
+      ...config({ compactionReserv: 5, facts: { slw: false } } as Preset),
+      defualt: "typo",
+      providers: {
+        p: { protocol: "openai", baseUrl: "http://x", models: [{ name: "m", window: 1 }] },
+      },
+    } as unknown as KernelConfig;
+    expect(unknownKeysNotice("/c.json", unknownConfigKeys(typo))).toBe(
+      "Unknown key in /c.json: providers.p.models[0].window, defaults.compactionReserv (did you mean compactionReserve?), defaults.facts.slw (did you mean slow?), defualt (did you mean default?) · ignored",
+    );
+    expect(unknownSettingKeys({ foldLine: 3, zzzz: 1 })).toEqual([
+      { path: "foldLine", suggestion: "foldLines" },
+      { path: "zzzz" },
+    ]);
+    const many = Object.fromEntries(["a1", "a2", "a3", "a4", "a5", "a6", "a7"].map((k) => [k, 1]));
+    expect(unknownKeysNotice("/s.json", unknownSettingKeys(many))).toBe(
+      "Unknown key in /s.json: a1, a2, a3, a4, a5, and 2 more · ignored",
+    );
+    expect(unknownKeysNotice("/s.json", [])).toBeUndefined();
+    // 键名会打在终端上:控制字符不原样回显,过长的截断且不去猜相近的键。
+    expect(
+      unknownKeysNotice(
+        "/s.json",
+        unknownSettingKeys({ "a\x1b]0;t\x07b\n": 1, ["k".repeat(5000)]: 1 }),
+      ),
+    ).toBe(`Unknown key in /s.json: a?]0;t?b?, ${"k".repeat(79)}… · ignored`);
   });
 
   it("MCP动态目标经CLI校验原服务器字段,不进入defaults或会话方案", () => {

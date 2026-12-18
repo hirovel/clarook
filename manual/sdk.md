@@ -1,6 +1,6 @@
 # Embedded TypeScript SDK
 
-The package root exports a headless host. Supply the model provider, tools and event log from your application.
+The package root exports a headless host. Supply the model provider, tools and event log from your application. To start from your Clarook configuration and the built-in tools instead, see [Default session](#default-session).
 
 ```ts
 import { createSessionHost, EventLog, type Provider } from "clarook";
@@ -61,6 +61,54 @@ Subscriptions follow the active journal. Read `host.events` after switching for 
 When a compaction strategy is configured, call `await host.compact("Keep the release decision")` to request a summary. Supply `beforeCompaction` to allow, veto or replace the summary and `onCompaction` to observe its outcome. Use `onRun` for activity start/end and `onStream` for live provider output. Journal subscribers receive the recorded events.
 
 Existing direct integrations can import `commandContext` from `clarook/dist/cli/extensions.js`. The core modules for `Agent`, `EventLog`, `prepareModel` and `inProcessRunner` remain available at `clarook/dist/src/agent.js`, `clarook/dist/src/log.js`, `clarook/dist/src/model.js` and `clarook/dist/src/subagent.js`.
+
+## Default session
+
+`createDefaultSessionHost` assembles a host the way `clarook once` does: your configuration, your stored credentials and the built-in tools for one folder. It returns the host from `createSessionHost` and what it chose.
+
+```ts
+import { createDefaultSessionHost } from "clarook";
+
+const { host, model, sessionFile } = await createDefaultSessionHost({ cwd: "/path/to/project" });
+host.subscribe((event) => {
+  if (event.type === "assistant/message") console.log(event.text);
+});
+try {
+  await host.prompt("Summarize the README.");
+} finally {
+  await host.close();
+}
+console.log(`${model}, saved to ${sessionFile}`);
+```
+
+The default session gives the model `bash`, `write` and `edit` on `cwd` and runs every call without asking. Decide where it runs as described in [Safety](tools.md#safety). `cwd` must be an existing directory; otherwise the call throws.
+
+It loads:
+
+- The config file named by `CLAROOK_CONFIG`, or `~/.clarook/config.json`. The environment variables are read at each call, so your program can set them after importing Clarook. Like the command line, it creates the file from the template when it is missing. Presets do not apply; `defaults` do.
+- The API key in the same order as the command line: the variable named by `apiKeyEnv`, the credentials file (`CLAROOK_CREDENTIALS` or `~/.clarook/credentials.json`), then `apiKey` in the config. The key goes to the provider only. The returned object, the session file and error messages do not contain it.
+- The model: `model` (a `provider/model` name from your config) or the config's default.
+- The system prompt of a new session, built like `clarook once`: your instructions, the project's `AGENTS.md` or `CLAUDE.md`, and the skill catalog.
+- The compaction strategy and effort from your settings.
+- The built-in tools for `cwd`: `read`, `write`, `edit`, `bash` and `fetch`, plus `grep`, `glob`, `plan`, `remember` and `skill` when your settings turn them on, minus `tools.disable`.
+- A new session file in the sessions directory, the one `clarook --resume` lists. Pass `log: new EventLog()` to keep the session in memory, or a loaded log to continue it.
+
+It does not load extensions, packages, MCP servers, codemode, tool search or the sub-agent tool. Pass trusted extension modules through `extensions` as with `createSessionHost`. It does not read `HTTP_PROXY`: your process owns its network setup.
+
+Project resources follow `trust`. `true` loads this folder's `.clarook/settings.json`, `SYSTEM.md` and `APPEND_SYSTEM.md`; `false` skips them. Without `trust`, the result matches `clarook once` without `--trust`: a folder you trusted before, or `projectTrust: "always"`, loads; otherwise they are skipped without a prompt. The result's `projectResources` says `loaded` or `skipped`. See [Project trust](tools.md#project-trust).
+
+The result also has `model`, `configFile`, `sessionFile` (undefined for a memory-only log), `cwd` and `tools` (the tool names). Every option of `createSessionHost` except `log`, `provider` and `tools` passes through, such as `onStream`, `onRun`, `extensions` and `tasks`. `tools`, `compaction` and `effort` replace what the settings give. Without `onContinuationError`, a failed follow-up activity goes to `report`, or stderr. To use your own provider, call `createSessionHost` with the built-in tools below.
+
+### Built-in tools
+
+`createBuiltinTools(cwd, options)` returns the built-in tools for one folder: `read`, `write`, `edit`, `bash` and `fetch`. Options add `search` (`grep` and `glob`), `plan`, `powershell` on Windows, `afterEdit` (a command run after each edit) and `fetch` (the `fetch` section of the config). `read`, `write` and `edit` from one call share what the model last saw of each file, so a whole-file write notices changes made elsewhere. Select tools by name:
+
+```ts
+import { createBuiltinTools, createSessionHost, EventLog } from "clarook";
+
+const tools = createBuiltinTools(projectRoot).filter((tool) => ["read", "bash"].includes(tool.name));
+const host = await createSessionHost({ log: new EventLog(), provider, tools, onContinuationError: console.error });
+```
 
 ## Agent API migration (Unreleased)
 

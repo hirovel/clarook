@@ -89,7 +89,7 @@ Ollama、LM Studio、llama.cpp server 和 vLLM 都提供 Chat Completions。为�
 }
 ```
 
-不同服务器之间只有 `baseUrl` 和模型名不同。常见地址：Ollama 是 `http://127.0.0.1:11434/v1`，LM Studio 是 `http://127.0.0.1:1234/v1`，llama.cpp server 是 `http://127.0.0.1:8080/v1`，vLLM 是 `http://127.0.0.1:8000/v1`；模型名用服务器列出的名字。把 `contextWindow` 设成服务器启动时的上下文长度：Clarook 不去问服务器，模型目录里没有这个模型时按 65,536 假设。请求仍超出服务器的上下文时，Clarook 认得 Ollama、LM Studio 和 llama.cpp server 的溢出报错，压缩一次后重发。上下文不到约 36,000 token 时，把 `preservation` 设成 `auto`（在 `/settings` 里，或在 `defaults` 下写 `"preservation": "auto"`）：缺省原样保留最近 20,000 token，在这样的窗口里就是整段对话，压缩没有可以摘要的部分。服务器启动时设了 API key 的，把 `requiresApiKey` 换成 `apiKeyEnv`，写存放 key 的环境变量名。路由模式的 llama.cpp 服务器可以用 `clarook llama connect` 自动写好这一项（见下文）。
+不同服务器之间只有 `baseUrl` 和模型名不同。常见地址：Ollama 是 `http://127.0.0.1:11434/v1`，LM Studio 是 `http://127.0.0.1:1234/v1`，llama.cpp server 是 `http://127.0.0.1:8080/v1`，vLLM 是 `http://127.0.0.1:8000/v1`；模型名用服务器列出的名字。把 `contextWindow` 设成服务器启动时的上下文长度：Clarook 不去问服务器，模型目录里没有这个模型时按 65,536 假设。请求仍超出服务器的上下文时，Clarook 认得 Ollama、LM Studio 和 llama.cpp server 的溢出报错，压缩一次后重发。早先版本生成的配置文件在 `defaults` 下写着 `"preservation": "tokens 20000"`；上下文不到约 36,000 token 时这就是整段对话，压缩没有可以摘要的部分，把它改成 `"auto"`（在文件里或 `/settings` 里）。服务器启动时设了 API key 的，把 `requiresApiKey` 换成 `apiKeyEnv`，写存放 key 的环境变量名。路由模式的 llama.cpp 服务器可以用 `clarook llama connect` 自动写好这一项（见下文）。
 
 ## 不接受图片的模型
 

@@ -1,6 +1,6 @@
 # 嵌入式 TypeScript SDK
 
-从包根导入无界面宿主，由应用提供模型、工具与事件日志。
+从包根导入无界面宿主，由应用提供模型、工具与事件日志。要从 Clarook 配置和内置工具起步，见[缺省会话](#缺省会话)。
 
 ```ts
 import { createSessionHost, EventLog, type Provider } from "clarook";
@@ -61,6 +61,54 @@ if (result.status === "accepted") await host.prompt("Review the open changes.");
 配置压缩策略后，可以调用 `await host.compact("Keep the release decision")` 主动整理。用 `beforeCompaction` 允许、否决或替换摘要，用 `onCompaction` 取得最终状态。`onRun` 用来显示活动何时开始和结束；`onStream` 接收供应商的实时输出。日志订阅仍提供已记录的事件。
 
 原有直接集成可从 `clarook/dist/cli/extensions.js` 导入 `commandContext`。`Agent`、`EventLog`、`prepareModel` 和 `inProcessRunner` 的模块路径分别为 `clarook/dist/src/agent.js`、`clarook/dist/src/log.js`、`clarook/dist/src/model.js` 和 `clarook/dist/src/subagent.js`。
+
+## 缺省会话
+
+`createDefaultSessionHost` 按 `clarook once` 的方式组装宿主：用你的配置、已保存的凭据和一个目录的内置工具。返回 `createSessionHost` 的宿主，以及这次选了什么。
+
+```ts
+import { createDefaultSessionHost } from "clarook";
+
+const { host, model, sessionFile } = await createDefaultSessionHost({ cwd: "/path/to/project" });
+host.subscribe((event) => {
+  if (event.type === "assistant/message") console.log(event.text);
+});
+try {
+  await host.prompt("Summarize the README.");
+} finally {
+  await host.close();
+}
+console.log(`${model}, saved to ${sessionFile}`);
+```
+
+缺省会话让模型在 `cwd` 上使用 `bash`、`write` 和 `edit`，每次调用都不先询问。按[安全](tools.md#安全)一节决定它在哪里运行。`cwd` 必须是已有的目录，否则调用抛错。
+
+它载入：
+
+- 配置文件：`CLAROOK_CONFIG` 指定的，否则 `~/.clarook/config.json`。环境变量在每次调用时读取，程序可以在导入 Clarook 之后再设。与命令行相同，文件不存在时按模板创建。预设不生效，`defaults` 生效。
+- API key，顺序与命令行相同：`apiKeyEnv` 指定的环境变量，凭据文件（`CLAROOK_CREDENTIALS` 或 `~/.clarook/credentials.json`），最后是配置里的 `apiKey`。key 只交给供应商。返回值、会话文件和错误信息里都没有它。
+- 模型：`model`（配置里的 `provider/model` 名）或配置的默认模型。
+- 新会话的系统提示词，与 `clarook once` 相同：你的指令、项目的 `AGENTS.md` 或 `CLAUDE.md`、技能目录。
+- 设置里的压缩策略与 effort。
+- `cwd` 上的内置工具：`read`、`write`、`edit`、`bash`、`fetch`；设置打开时另有 `grep`、`glob`、`plan`、`remember`、`skill`；去掉 `tools.disable` 里的。
+- 会话目录里的一份新会话文件，`clarook --resume` 列出的就是这个目录。传 `log: new EventLog()` 只留在内存，传已载入的日志就接着它。
+
+它不载入扩展、包、MCP 服务器、codemode、工具检索和子 agent 工具。受信的扩展模块与 `createSessionHost` 一样经 `extensions` 传入。它不读 `HTTP_PROXY`：网络设置归你的进程。
+
+项目资源按 `trust` 处理。`true` 载入这个目录的 `.clarook/settings.json`、`SYSTEM.md` 和 `APPEND_SYSTEM.md`，`false` 跳过。不给 `trust` 时与不带 `--trust` 的 `clarook once` 相同：以前信任过的目录或设了 `projectTrust: "always"` 时载入，否则不问、直接跳过。返回值的 `projectResources` 是 `loaded` 或 `skipped`。见[项目信任](tools.md#项目信任)。
+
+返回值还有 `model`、`configFile`、`sessionFile`（只在内存的日志为 undefined）、`cwd` 和 `tools`（工具名）。`createSessionHost` 的选项除 `log`、`provider`、`tools` 外都原样传过去，例如 `onStream`、`onRun`、`extensions`、`tasks`。`tools`、`compaction`、`effort` 替换设置给出的值。不给 `onContinuationError` 时，后继活动的失败交给 `report`，没有就写 stderr。要用自己的供应商，调用 `createSessionHost` 并配下面的内置工具。
+
+### 内置工具
+
+`createBuiltinTools(cwd, options)` 返回一个目录的内置工具：`read`、`write`、`edit`、`bash`、`fetch`。选项可加 `search`（`grep` 与 `glob`）、`plan`、Windows 上的 `powershell`、`afterEdit`（每次编辑后运行的命令）和 `fetch`（配置里的 `fetch` 段）。同一次调用得到的 `read`、`write`、`edit` 共用模型上次看到的文件内容，整文件写入时能发现别处的改动。按名字挑选：
+
+```ts
+import { createBuiltinTools, createSessionHost, EventLog } from "clarook";
+
+const tools = createBuiltinTools(projectRoot).filter((tool) => ["read", "bash"].includes(tool.name));
+const host = await createSessionHost({ log: new EventLog(), provider, tools, onContinuationError: console.error });
+```
 
 ## Agent 接口迁移（Unreleased）
 

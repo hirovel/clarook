@@ -1,10 +1,26 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { dirname, join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { expect, it } from "vitest";
 import { changeContext } from "../src/context-edit.js";
 import { usageTotals } from "../src/cost.js";
-import { createSessionHost, EventLog, type Provider, TaskSessions } from "../src/sdk.js";
+import {
+  createDefaultSessionHost,
+  createSessionHost,
+  EventLog,
+  type Provider,
+  TaskSessions,
+} from "../src/sdk.js";
 import { systemAt, systemText } from "../src/system-prompt.js";
 import { textResult } from "../src/tool-result.js";
 import { testModel } from "./helpers/model.js";
@@ -606,5 +622,117 @@ it("摘要中断和关闭审核都返回取消，迟到的批准不改变已保�
   } finally {
     approve.resolve();
     await host.close();
+  }
+});
+
+it("缺省宿主按配置与凭据选模型并带内置工具;未受信项目的设置不生效,key 不进返回值与日志", async () => {
+  const key = "sk-fake-default-host-0000";
+  const project = testDirectory("sdk-default-");
+  writeFileSync(join(project, "a.txt"), "DEFAULT_HOST_MARKER\n");
+  mkdirSync(join(project, ".clarook"));
+  writeFileSync(
+    join(project, ".clarook", "settings.json"),
+    JSON.stringify({ tools: { disable: ["fetch"] } }),
+  );
+  const credentials = join(project, "credentials.json");
+  writeFileSync(credentials, JSON.stringify({ local: { apiKey: key } }));
+  const bodies: { messages: { role: string; content: string }[] }[] = [];
+  const authorization: (string | undefined)[] = [];
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    bodies.push(JSON.parse(body));
+    authorization.push(request.headers.authorization);
+    const delta =
+      bodies.length === 1
+        ? {
+            tool_calls: [
+              {
+                index: 0,
+                id: "r1",
+                type: "function",
+                function: { name: "read", arguments: '{"path":"a.txt"}' },
+              },
+            ],
+          }
+        : { content: "done" };
+    const frames = [
+      { choices: [{ index: 0, delta, finish_reason: null }] },
+      {
+        choices: [
+          { index: 0, delta: {}, finish_reason: bodies.length === 1 ? "tool_calls" : "stop" },
+        ],
+      },
+    ];
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.end(`${frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join("")}data: [DONE]\n\n`);
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address() as AddressInfo;
+  mkdirSync(dirname(process.env.CLAROOK_CONFIG as string), { recursive: true });
+  writeFileSync(
+    process.env.CLAROOK_CONFIG as string,
+    JSON.stringify({
+      default: "local/m",
+      providers: {
+        local: {
+          protocol: "openai",
+          baseUrl: `http://127.0.0.1:${port}`,
+          models: [{ name: "m", contextWindow: 100000 }],
+          retry: { maxRetries: 0 },
+        },
+      },
+      defaults: { checkUpdates: false },
+    }),
+  );
+  const saved = process.env.CLAROOK_CREDENTIALS;
+  const config = process.env.CLAROOK_CONFIG;
+  process.env.CLAROOK_CREDENTIALS = credentials;
+  try {
+    const opened = await createDefaultSessionHost({ cwd: project });
+    try {
+      expect(opened).toMatchObject({ model: "local/m", projectResources: "skipped" });
+      expect(opened.tools).toEqual(["read", "write", "edit", "bash", "fetch"]);
+      await opened.host.prompt("Read a.txt");
+      expect(authorization).toEqual([`Bearer ${key}`, `Bearer ${key}`]);
+      const result = bodies[1]?.messages.find((m) => m.role === "tool");
+      expect(result?.content).toContain("DEFAULT_HOST_MARKER");
+    } finally {
+      await opened.host.close();
+    }
+    expect(JSON.stringify(opened)).not.toContain(key);
+    expect(readFileSync(opened.sessionFile as string, "utf8")).not.toContain(key);
+    // 明确受信时项目的 settings.json 生效:关掉 fetch。
+    const trusted = await createDefaultSessionHost({
+      cwd: project,
+      trust: true,
+      log: new EventLog(),
+    });
+    await trusted.host.close();
+    expect(trusted).toMatchObject({ projectResources: "loaded", sessionFile: undefined });
+    expect(trusted.tools).not.toContain("fetch");
+    await expect(createDefaultSessionHost({ cwd: join(project, "missing") })).rejects.toThrow(
+      "cwd is not a directory",
+    );
+    // 配置路径在调用时取(嵌入方的 import 先于它自己的代码执行);创建中途失败不留会话文件。
+    const sessions = join(project, "broken-sessions");
+    process.env.CLAROOK_CONFIG = join(project, "broken.json");
+    writeFileSync(
+      process.env.CLAROOK_CONFIG,
+      JSON.stringify({
+        ...JSON.parse(readFileSync(config as string, "utf8")),
+        sessionsDir: sessions,
+        defaults: { checkUpdates: false, compactionPrompt: join(project, "missing.md") },
+      }),
+    );
+    await expect(createDefaultSessionHost({ cwd: project })).rejects.toThrow("missing.md");
+    expect(
+      readdirSync(sessions, { recursive: true }).filter((file) => String(file).endsWith(".jsonl")),
+    ).toEqual([]);
+  } finally {
+    process.env.CLAROOK_CONFIG = config;
+    if (saved === undefined) delete process.env.CLAROOK_CREDENTIALS;
+    else process.env.CLAROOK_CREDENTIALS = saved;
+    await new Promise((done) => server.close(done));
   }
 });

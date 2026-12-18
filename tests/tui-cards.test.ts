@@ -1122,7 +1122,8 @@ describe("少见事件与流式思考的渲染", () => {
     expect(d).toContain("compact unchanged: candidate did not reduce text");
     expect(d).toContain("images kept, visual tokens unknown");
     expect(d).toContain("resumed: 10 events");
-    // 刚发生的“没有改动”说出原因:缺省保留 20000 token,比整段对话还多,没有更早的部分可压。
+    // 刚发生的“没有改动”说出原因:固定保留 20000 token,比整段对话还多,没有更早的部分可压。
+    await app.command("/set preservation tokens 20000");
     log.append({
       type: "decision",
       at: "",

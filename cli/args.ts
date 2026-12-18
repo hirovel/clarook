@@ -8,7 +8,7 @@ import {
 } from "../src/compaction.js";
 import { DEFAULT_COMPACTION_SETTINGS, SUMMARY_TEMPLATES } from "../src/compaction-presets.js";
 import {
-  DEFAULT_CONFIG_PATH,
+  defaultConfigPath,
   type ExtensionOptions,
   type KernelConfig,
   type Preset,
@@ -833,7 +833,7 @@ Options
   --part slot=name               choose the part for a slot (repeatable): builtin or an extension part; see /pipeline
   --steering-mode one-at-a-time|all   steering messages per eligible boundary (default: one-at-a-time)
   --follow-up-mode one-at-a-time|all  follow-ups per eligible turn boundary (default: one-at-a-time)
-  --preservation "auto|tokens N|ratio X"   recent history kept verbatim; default tokens 20000
+  --preservation "auto|tokens N|ratio X"   recent history kept verbatim; default auto (20000 tokens, at most a quarter of the window)
   --compaction-trigger threshold|manual|remind   threshold (default) compacts when usage passes window - reserve; manual only on /compact; remind only shows a hint
   --compaction-timing before-request|before-and-after-turn   automatic checks before requests and, by default, after natural turn completion
   --compaction-reserve N         tokens kept free below the window (default 16384)
@@ -881,7 +881,7 @@ Options
   -v, --version                  print the installed version and exit
 
 Config
-  ${DEFAULT_CONFIG_PATH}
+  ${defaultConfigPath()}
   CLAROOK_CONFIG overrides the path; keys come from the env var named by apiKeyEnv, or /login in the UI
   preset settings use defaults.<name> and presets.<name>.<option>; flags > preset > defaults > built-in
   MCP exposure settings use mcp.servers.<server>.exposure and toolExposure; flags override the merged server declaration
@@ -1163,9 +1163,9 @@ export function applyPreset(
       throw new Error(
         `Remove ${key} from ${cwd}/.clarook/settings.json. Clarook no longer approves tool calls (see 'Safety' in manual/tools.md).`,
       );
-  if (preset) applyLayer(preset, `preset ${args.preset} of ${DEFAULT_CONFIG_PATH}`);
+  if (preset) applyLayer(preset, `preset ${args.preset} of ${defaultConfigPath()}`);
   if (project) applyLayer(project, join(cwd, ".clarook", PROJECT_SETTINGS_FILE));
-  if (config.defaults) applyLayer(config.defaults, `defaults of ${DEFAULT_CONFIG_PATH}`);
+  if (config.defaults) applyLayer(config.defaults, `defaults of ${defaultConfigPath()}`);
   // prompt 段同样按 预设 > 项目 > defaults > 配置顶层 prompt 合并;命令行给了的字段不动。
   const prompt = {
     ...config.prompt,

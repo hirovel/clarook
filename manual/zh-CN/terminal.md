@@ -40,7 +40,9 @@ Clarook 只把两帧之间变了的字符格写给终端。一行里若有各终
 
 按 Ctrl+Z 回到 shell，Clarook 在后台停住；运行 `fg` 回来。停住前 Clarook 会先复原终端，回来时整屏重画。从外部发 `SIGTSTP`（例如 `kill -TSTP`）效果相同。Windows 上不可用，这个动作在那里没有按键。按键名是 `app.suspend`。
 
-关掉终端窗口会发 `SIGHUP`。Clarook 这时与收到 `SIGTERM` 一样收尾：会话保存，扩展收到 `session_shutdown`，退出码 129。终端没发信号就消失、读写终端出错时，Clarook 也这样处理。
+关掉终端窗口会发 `SIGHUP`。Clarook 这时与收到 `SIGTERM` 一样收尾：会话保存，扩展收到 `session_shutdown`，退出码 129。终端没发信号就消失，表现为输入结束或读写终端出错时，Clarook 也这样处理。
+
+终端丢失或崩溃（退出码 70）之后，下次启动界面会显示一行：时间、原因，以及恢复那份会话的 `clarook --resume` 命令。只显示一次。记录在 Clarook 用户目录的 `crashes.json`：七天内最近五次，每次记时间、类型、错误信息第一行、会话文件路径和版本，不含提示词、回答或文件内容；原因里形状像 key、令牌或网址中口令的部分会被遮掉。`clarook once` 与 RPC 模式不记也不显示，它们的退出码和 stderr 已经交给调用方。
 
 ## 改绑按键
 

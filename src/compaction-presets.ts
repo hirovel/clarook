@@ -303,14 +303,15 @@ export const MODEL_SUMMARY_REFERENCE: CompactionReference = {
 const structuredSummary: CompactionReference = {
   id: "structured-summary",
   label: "Structured summary",
-  summary: "20,000 recent + old tool results limited to 2,000 chars",
+  summary: "recent tail up to 20,000 + old tool results limited to 2,000 chars",
   values: {
     compaction: "summary",
     compactionTrigger: "threshold",
     compactionTiming: "before-and-after-turn",
     compactionReserve: 16384,
     compactionRatio: 0,
-    preservation: "tokens 20000",
+    // 缺省随窗口缩放:固定 20000 在窗口不到约 36k 的模型上等于整段对话,压缩没有可压的部分。
+    preservation: "auto",
     compactionPrompt: "checkpoint",
     compactionMaxTokens: 0,
     compactionAcceptance: "complete",
@@ -321,6 +322,7 @@ const structuredSummary: CompactionReference = {
   differences: [
     "Automatic checks run before requests and after natural turn completion; completed answers are not retried after threshold compaction.",
     "Reference project: pi, fixed 7d073328. Preserve legal recent exchanges and use separate initial, update and split-turn prompts.",
+    "Recent tail is the smaller of 20,000 tokens and a quarter of the model window; the reference keeps a fixed 20,000, which on a window below about 36,000 tokens is the whole conversation. Set Recent history to tokens 20000 for the reference value.",
     "Only the first 2,000 characters of each old tool result reach the summarizer. Later rules or diagnostic details can be lost; recent retained exchanges stay complete.",
     "Original Clarook events derive cumulative file call paths regardless of the ordinary Append file-call paths setting; unrecorded nested calls cannot be recovered. Paths do not prove execution success.",
     "Provider output settings, cache routing and overflow recovery remain Clarook's; this is not a second Pi runtime. Loaded skills have no special retention in this strategy.",

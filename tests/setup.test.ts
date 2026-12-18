@@ -33,7 +33,7 @@ import { createTuiApp } from "../cli/tui-app.js";
 import { startTuiSession } from "../cli/tui-session.js";
 import { Agent } from "../src/agent.js";
 import { prepareCodemodeTool } from "../src/codemode.js";
-import { DEFAULT_CONFIG_PATH, type KernelConfig } from "../src/config.js";
+import { defaultConfigPath, type KernelConfig } from "../src/config.js";
 import { EventLog } from "../src/log.js";
 import type { CompleteOptions, PreparedInput, Provider } from "../src/provider.js";
 import { Recording } from "../src/recording.js";
@@ -60,8 +60,8 @@ afterEach(() => {
 
 function fixture() {
   vi.spyOn(registry, "fetchRegistry").mockResolvedValue(undefined);
-  vi.stubEnv("CLAROOK_CREDENTIALS", join(dirname(DEFAULT_CONFIG_PATH), "no-credentials.json"));
-  mkdirSync(dirname(DEFAULT_CONFIG_PATH), { recursive: true });
+  vi.stubEnv("CLAROOK_CREDENTIALS", join(dirname(defaultConfigPath()), "no-credentials.json"));
+  mkdirSync(dirname(defaultConfigPath()), { recursive: true });
   const config: KernelConfig = {
     default: "p/m",
     providers: { p: { protocol: "openai", baseUrl: "http://localhost", models: ["m"] } },
@@ -73,7 +73,7 @@ function fixture() {
     },
     presets: { small: { planReminder: 4, prompt: { sections: ["role"] } } },
   };
-  writeFileSync(DEFAULT_CONFIG_PATH, JSON.stringify(config));
+  writeFileSync(defaultConfigPath(), JSON.stringify(config));
   return bootstrap();
 }
 
@@ -292,7 +292,7 @@ describe("setup data and persistence", () => {
         configured: { ...server, exposure: "direct" },
       },
     };
-    writeFileSync(DEFAULT_CONFIG_PATH, JSON.stringify(boot.config));
+    writeFileSync(defaultConfigPath(), JSON.stringify(boot.config));
     const log = new EventLog();
     const sessions = new TaskSessions(log);
     let runtime: Awaited<ReturnType<typeof prepareSessionRuntime>>;
@@ -359,7 +359,7 @@ describe("setup data and persistence", () => {
       expect(seen.every((entry) => !entry.tools.includes("mcp__late__echo"))).toBe(true);
       expect(seen.every((entry) => entry.tools.includes("mcp__configured__echo"))).toBe(true);
       expect(
-        JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).mcp.servers.configured.exposure,
+        JSON.parse(readFileSync(defaultConfigPath(), "utf8")).mcp.servers.configured.exposure,
       ).toBe("hidden");
       expect(seen.find((entry) => entry.user === "grand")?.tools).toContain("probe");
       expect(
@@ -431,7 +431,7 @@ describe("setup data and persistence", () => {
     writeFileSync(projectSettingsFile, JSON.stringify({ maxSteps: 3 }));
     const savedSystem = (file: string) => systemText(systemAt(EventLog.load(file).events));
     boot.config.sessionsDir = join(dir, "sessions");
-    writeFileSync(DEFAULT_CONFIG_PATH, JSON.stringify(boot.config));
+    writeFileSync(defaultConfigPath(), JSON.stringify(boot.config));
     vi.stubEnv("CLAROOK_HOME", join(dir, "home"));
     vi.spyOn(process, "cwd").mockReturnValue(dir);
     let terminal = new VirtualTerminal(200, 60);
@@ -473,7 +473,7 @@ describe("setup data and persistence", () => {
       expect(host.app().setup().values.maxSteps).toBe(7);
       expect(host.app().setup().values.extensions).toEqual([]);
       expect(
-        JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).projectExtensionTrust,
+        JSON.parse(readFileSync(defaultConfigPath(), "utf8")).projectExtensionTrust,
       ).toBeUndefined();
       await host.close();
       host = undefined;
@@ -521,7 +521,7 @@ describe("setup data and persistence", () => {
       // 许可之后:项目声明的包和项目的系统提示词随这次准备生效。
       expect(existsSync(packageMarker)).toBe(true);
       expect(savedSystem(host.file())).toBe("Project system v1.");
-      const approved = JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8"));
+      const approved = JSON.parse(readFileSync(defaultConfigPath(), "utf8"));
       expect(approved.projectExtensionTrust).toEqual({ [projectTrustKey(dir)]: true });
       const persisted = restoreSessionSetup(EventLog.load(host.file()).events, {}).setup;
       expect(persisted.values.extensions).toEqual([]);
@@ -586,7 +586,7 @@ describe("setup data and persistence", () => {
       expect(host.app().draft()).toBe("Keep this unsent draft.");
       expect(directoryAt(EventLog.load(original).events)?.cwd).toBe(dir);
       expect(existsSync(otherMarker)).toBe(false);
-      expect(JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).projectExtensionTrust).toEqual({
+      expect(JSON.parse(readFileSync(defaultConfigPath(), "utf8")).projectExtensionTrust).toEqual({
         [projectTrustKey(dir)]: true,
       });
 
@@ -620,7 +620,7 @@ describe("setup data and persistence", () => {
       host.app().dialogInput("\r");
       await elsewhere;
       expect(existsSync(otherMarker)).toBe(false);
-      expect(JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).projectExtensionTrust).toEqual({
+      expect(JSON.parse(readFileSync(defaultConfigPath(), "utf8")).projectExtensionTrust).toEqual({
         [projectTrustKey(dir)]: true,
       });
     } finally {
@@ -642,7 +642,7 @@ describe("setup data and persistence", () => {
     const helper = resolve("tests/helpers/mcp-server.mjs");
     const dir = mkdtempSync(join(tmpdir(), "clarook-project-review-"));
     boot.config.sessionsDir = join(dir, "sessions");
-    const templateSource = join(dirname(DEFAULT_CONFIG_PATH), "prompts");
+    const templateSource = join(dirname(defaultConfigPath()), "prompts");
     writeFileSync(templateSource, "This template source is a file instead of a directory.");
     const command = join(dir, "never-start.mjs");
     const marker = join(dir, "started");
@@ -715,7 +715,7 @@ describe("setup data and persistence", () => {
       host = undefined;
 
       // 记住的许可只记 true;--no-trust 这一次仍不启动项目命令,也不弹审核。
-      expect(JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).projectExtensionTrust).toEqual({
+      expect(JSON.parse(readFileSync(defaultConfigPath(), "utf8")).projectExtensionTrust).toEqual({
         [projectTrustKey(dir)]: true,
       });
       writeFileSync(
@@ -2145,7 +2145,7 @@ describe("setup data and persistence", () => {
     expect(boot.settings.listPresets?.().map((p) => p.name)).toContain("mine");
     expect(() => boot.settings.savePreset?.("mine", { foldLines: 99 })).toThrow("already exists");
     boot.settings.usePreset?.("mine");
-    const config = JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")) as KernelConfig;
+    const config = JSON.parse(readFileSync(defaultConfigPath(), "utf8")) as KernelConfig;
     expect(config.defaults?.foldLines).toBe(11);
     expect(config.defaults?.planReminder).toBe(0);
     expect(config.defaults?.maxSteps).toBeUndefined();
@@ -2223,24 +2223,24 @@ describe("setup data and persistence", () => {
 
   it("无效模型不写入默认值或方案,合法的自定义模型不需要凭据也可保存", () => {
     const boot = fixture();
-    const original = readFileSync(DEFAULT_CONFIG_PATH, "utf8");
+    const original = readFileSync(defaultConfigPath(), "utf8");
     expect(() => boot.settings.saveSetting?.("model", "unknown-provider/m")).toThrow(
       "unknown provider",
     );
     expect(() => boot.settings.savePreset?.("invalid", { model: "unknown-provider/m" })).toThrow(
       "unknown provider",
     );
-    expect(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).toBe(original);
+    expect(readFileSync(defaultConfigPath(), "utf8")).toBe(original);
     boot.settings.saveSetting?.("model", "p/custom-model");
     expect(boot.config.defaults?.model).toBe("p/custom-model");
   });
 
   it("存储失败不改变内存中的默认值或方案,恢复磁盘后可以重试", () => {
     const boot = fixture();
-    const original = readFileSync(DEFAULT_CONFIG_PATH, "utf8");
+    const original = readFileSync(defaultConfigPath(), "utf8");
     // 测试独占的临时配置路径,用同名空目录模拟不可写入的配置文件。
-    rmSync(DEFAULT_CONFIG_PATH);
-    mkdirSync(DEFAULT_CONFIG_PATH);
+    rmSync(defaultConfigPath());
+    mkdirSync(defaultConfigPath());
     try {
       expect(() => boot.settings.saveSetting?.("planReminder", 0)).toThrow();
       expect(boot.config.defaults?.planReminder).toBe(8);
@@ -2249,8 +2249,8 @@ describe("setup data and persistence", () => {
       expect(() => boot.settings.usePreset?.("recommended")).toThrow();
       expect(boot.config.defaults?.planReminder).toBe(8);
     } finally {
-      rmdirSync(DEFAULT_CONFIG_PATH);
-      writeFileSync(DEFAULT_CONFIG_PATH, original);
+      rmdirSync(defaultConfigPath());
+      writeFileSync(defaultConfigPath(), original);
     }
     boot.settings.saveSetting?.("planReminder", 0);
     expect(boot.config.defaults?.planReminder).toBe(0);

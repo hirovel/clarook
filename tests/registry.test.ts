@@ -35,7 +35,7 @@ import { checkForUpdate, installedVersion, selfUpdate } from "../cli/update-chec
 import {
   addModel,
   CONFIG_TEMPLATE,
-  DEFAULT_CONFIG_PATH,
+  defaultConfigPath,
   type KernelConfig,
   type ProviderConfig,
 } from "../src/config.js";
@@ -514,13 +514,13 @@ describe("写进配置", () => {
 
   it("登录 Other provider…:从目录选一家写进配置,进它的 key 输入;key 未验证时目录模型可选", async () => {
     const dir = testDirectory("clarook-catalog-");
-    const previous = existsSync(DEFAULT_CONFIG_PATH)
-      ? readFileSync(DEFAULT_CONFIG_PATH, "utf8")
+    const previous = existsSync(defaultConfigPath())
+      ? readFileSync(defaultConfigPath(), "utf8")
       : undefined;
     const cache = registryCachePath();
-    mkdirSync(dirname(DEFAULT_CONFIG_PATH), { recursive: true });
+    mkdirSync(dirname(defaultConfigPath()), { recursive: true });
     writeFileSync(
-      DEFAULT_CONFIG_PATH,
+      defaultConfigPath(),
       JSON.stringify({ default: "base/old", providers: { base: { ...DS, apiKey: "fixture" } } }),
     );
     writeFileSync(
@@ -571,7 +571,7 @@ describe("写进配置", () => {
       expect(screen()).not.toMatch(/\bbase\.test/);
       for (const ch of "acme") dlg.handleInput(ch);
       dlg.handleInput("\r");
-      expect(JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).providers.acme).toEqual({
+      expect(JSON.parse(readFileSync(defaultConfigPath(), "utf8")).providers.acme).toEqual({
         protocol: "openai",
         baseUrl: "https://api.acme.test/v1",
         apiKeyEnv: "ACME_API_KEY",
@@ -603,8 +603,8 @@ describe("写进配置", () => {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
       rmSync(cache, { force: true });
-      if (previous === undefined) rmSync(DEFAULT_CONFIG_PATH, { force: true });
-      else writeFileSync(DEFAULT_CONFIG_PATH, previous);
+      if (previous === undefined) rmSync(defaultConfigPath(), { force: true });
+      else writeFileSync(defaultConfigPath(), previous);
     }
   });
 });
@@ -619,14 +619,14 @@ describe("扩展 Provider 作用域", () => {
     ) => Promise<void>,
   ) {
     const dir = testDirectory("provider-scope-");
-    const previous = existsSync(DEFAULT_CONFIG_PATH)
-      ? readFileSync(DEFAULT_CONFIG_PATH, "utf8")
+    const previous = existsSync(defaultConfigPath())
+      ? readFileSync(defaultConfigPath(), "utf8")
       : undefined;
     vi.stubEnv("CLAROOK_HOME", dir);
     vi.stubEnv("CLAROOK_CREDENTIALS", join(dir, "credentials.json"));
-    mkdirSync(dirname(DEFAULT_CONFIG_PATH), { recursive: true });
+    mkdirSync(dirname(defaultConfigPath()), { recursive: true });
     writeFileSync(
-      DEFAULT_CONFIG_PATH,
+      defaultConfigPath(),
       JSON.stringify({
         default: "base/old",
         providers: {
@@ -663,8 +663,8 @@ describe("扩展 Provider 作用域", () => {
       await run(scope, boot, dir);
     } finally {
       scope.dispose();
-      if (previous === undefined) rmSync(DEFAULT_CONFIG_PATH, { force: true });
-      else writeFileSync(DEFAULT_CONFIG_PATH, previous);
+      if (previous === undefined) rmSync(defaultConfigPath(), { force: true });
+      else writeFileSync(defaultConfigPath(), previous);
       vi.unstubAllEnvs();
     }
   }
@@ -752,7 +752,7 @@ describe("扩展 Provider 作用域", () => {
       scope.settings.saveSetting?.("model", "native/chat");
       expect(boot.config.default).toBe("native/chat");
       expect(
-        JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")).providers.native,
+        JSON.parse(readFileSync(defaultConfigPath(), "utf8")).providers.native,
       ).toBeUndefined();
       expect(await scope.settings.verifyKey?.("native", "fixture-login")).toEqual(["remote"]);
       scope.settings.setKey("native", "fixture-login");

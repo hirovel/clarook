@@ -21,6 +21,7 @@ import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseCommonArgs } from "../cli/args.js";
+import { readCrashLog } from "../cli/crash-log.js";
 import { projectTrustKey } from "../cli/project-trust.js";
 import { restoreSessionSetup, withCurrentDisplay, withResumedSetup } from "../cli/session-setup.js";
 import { projectSessionsKey } from "../cli/sessions.js";
@@ -1003,6 +1004,10 @@ describe("真实入口(子进程)", () => {
 
   it("致命异常的真实入口:TUI退出70并恢复终端;once退出1并清理已拥有与正在准备的资源", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-fatal-"));
+    // 三次界面运行共用一个用户目录:每次崩溃记一条,下一次启动提示上一条。
+    const crashHome = join(tmp, "home");
+    const crashLog = join(crashHome, "crashes.json");
+    const shown: boolean[] = [];
     for (const mode of ["graceful", "force", "render-error"] as const) {
       const extension = join(tmp, `${mode}.mjs`);
       writeFileSync(
@@ -1049,7 +1054,11 @@ describe("真实入口(子进程)", () => {
       let forced = false;
       const result = await run(TUI, [], {
         cwd: tmp,
-        env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
+        env: {
+          CLAROOK_CONFIG: cfg,
+          CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json"),
+          CLAROOK_HOME: crashHome,
+        },
         input: ({ stdout }, send) => {
           if (!typed && stdout.includes("clarook")) {
             typed = true;
@@ -1067,6 +1076,12 @@ describe("真实入口(子进程)", () => {
       expect(result.stderr).not.toContain("session saved");
       const session = readdirSync(sessionsDir).find((file) => file.endsWith(".jsonl"));
       expect(session).toBeDefined();
+      shown.push(result.stdout.includes("Clarook crashed on"));
+      expect(readCrashLog(crashLog).at(-1)).toMatchObject({
+        kind: "crash",
+        reason: "Fixture fatal error",
+        sessionFile: join(sessionsDir, session as string),
+      });
       const snapshot = join(sessionsDir, session as string).replace(/\.jsonl$/, ".inputs.json");
       if (mode === "render-error") {
         expect(result.stderr).toContain("Fixture rendering failed");
@@ -1081,6 +1096,13 @@ describe("真实入口(子进程)", () => {
         expect(forced).toBe(mode === "force");
       }
     }
+    // 第一次之前没有记录;之后每次启动提示上一次的崩溃,并标为已提示。
+    expect(shown).toEqual([false, true, true]);
+    expect(readCrashLog(crashLog).map((record) => record.notified ?? false)).toEqual([
+      true,
+      true,
+      false,
+    ]);
     for (const stage of ["input", "preparing"] as const) {
       const directory = join(tmp, `once-${stage}`);
       mkdirSync(directory);
@@ -1135,10 +1157,13 @@ export default async ({log})=>{log.append(${trigger});await new Promise(resolve=
         env: {
           CLAROOK_CONFIG: config,
           CLAROOK_CREDENTIALS: join(directory, "no-credentials.json"),
+          CLAROOK_HOME: crashHome,
         },
         input: () => {},
       });
       expect(result.code, result.stderr).toBe(1);
+      // 照 pi:一次性模式的退出码与 stderr 交给调用方,不记崩溃。
+      expect(readCrashLog(crashLog)).toHaveLength(3);
       expect(result.stderr).toContain("Once observer fatal");
       expect(result.stdout).not.toContain('"ok": true');
       expect(readFileSync(disposed, "utf8")).toBe("disposed\n");
@@ -1234,6 +1259,7 @@ export default () => ({ onLifecycle(event) { appendFileSync(${JSON.stringify(lif
             NO_COLOR: "1",
             CLAROOK_CONFIG: cfg,
             CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json"),
+            CLAROOK_HOME: join(tmp, "home"),
           },
           stdio: ["pipe", "pipe", "pipe"],
         },
@@ -1253,6 +1279,46 @@ export default () => ({ onLifecycle(event) { appendFileSync(${JSON.stringify(lif
       const session = readdirSync(join(tmp, "sessions")).find((f) => f.endsWith(".jsonl"));
       const events = EventLog.load(join(tmp, "sessions", session as string)).events;
       expect(sessionName(events)).toBe("hup task");
+      // 终端丢失记进用户目录,下次启动界面时提示(提示本身由致命异常那条用例覆盖)。
+      const crashLog = join(tmp, "home", "crashes.json");
+      expect(readCrashLog(crashLog)).toMatchObject([
+        {
+          kind: "terminal_lost",
+          reason: "SIGHUP",
+          sessionFile: join(tmp, "sessions", session as string),
+        },
+      ]);
+
+      // 伪终端的主端关掉时输入先读到 EOF,信号常常来不及:同样按终端丢失收尾并记一条。
+      // 这次启动先提示上一条,再关输入。
+      const closed = spawn(
+        process.execPath,
+        ["--import", pathToFileURL(resolve("node_modules/tsx/dist/loader.mjs")).href, TUI],
+        {
+          cwd: tmp,
+          env: {
+            ...process.env,
+            NO_COLOR: "1",
+            CLAROOK_CONFIG: cfg,
+            CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json"),
+            CLAROOK_HOME: join(tmp, "home"),
+          },
+          stdio: ["pipe", "pipe", "pipe"],
+        },
+      );
+      const closedTimer = setTimeout(() => closed.kill("SIGKILL"), 15000);
+      let closedOut = "";
+      closed.stdout.on("data", (chunk) => {
+        closedOut += chunk;
+        if (closedOut.includes("terminal went away (SIGHUP)")) closed.stdin.end();
+      });
+      const [closedCode] = (await once(closed, "close")) as [number | null];
+      clearTimeout(closedTimer);
+      expect(closedCode, closedOut).toBe(129);
+      expect(readCrashLog(crashLog)).toMatchObject([
+        { reason: "SIGHUP", notified: true },
+        { kind: "terminal_lost", reason: "terminal input closed" },
+      ]);
 
       // 一次性模式同样:请求到达假模型时送 SIGHUP,中断记进会话,扩展收到 shutdown,退出 129。
       writeFileSync(lifecycle, "");
@@ -1291,6 +1357,7 @@ export default () => ({ onLifecycle(event) { appendFileSync(${JSON.stringify(lif
             NO_COLOR: "1",
             CLAROOK_CONFIG: onceCfg,
             CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json"),
+            CLAROOK_HOME: join(tmp, "home"),
           },
           stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1310,6 +1377,9 @@ export default () => ({ onLifecycle(event) { appendFileSync(${JSON.stringify(lif
       const onceSession = readdirSync(join(tmp, "once-sessions")).find((f) => f.endsWith(".jsonl"));
       const onceEvents = EventLog.load(join(tmp, "once-sessions", onceSession as string)).events;
       expect(onceEvents.at(-1)).toMatchObject({ type: "assistant/message", stopReason: "aborted" });
+      // 一次性模式不记也不取:记录仍是界面那两条,后一条没有标为已提示。
+      expect(readCrashLog(crashLog)).toHaveLength(2);
+      expect(readCrashLog(crashLog)[1]?.notified).toBeUndefined();
     },
     30000,
   );

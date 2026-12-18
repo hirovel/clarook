@@ -39,7 +39,7 @@ import {
   TUI_KEYBINDINGS,
 } from "../cli/ui/index.js";
 import { llmSummarize } from "../src/compaction.js";
-import { DEFAULT_CONFIG_PATH } from "../src/config.js";
+import { defaultConfigPath } from "../src/config.js";
 import { EventLog } from "../src/log.js";
 import type { Message } from "../src/messages.js";
 import { deriveMessages } from "../src/messages.js";
@@ -761,7 +761,7 @@ export default () => ({ commands: [{
     expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("Restore recommended");
     app.dialogInput("\r");
     await tick();
-    expect(app.setup().values.preservation).toBe("tokens 20000");
+    expect(app.setup().values.preservation).toBe("auto");
     app.dialogInput("\x1b");
     app.dialogInput("\x1b");
     await app.command("/set preservation auto");
@@ -2216,7 +2216,7 @@ describe("槽命令的分支", () => {
     await app.command("/inspect slots");
     expect(doc(app)).toContain("edited: read");
     await app.command("/set toolprompts save");
-    const saved = JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")) as {
+    const saved = JSON.parse(readFileSync(defaultConfigPath(), "utf8")) as {
       toolPrompts?: { style: string; descriptions?: Record<string, string> };
     };
     expect(saved.toolPrompts?.style).toBe("brief");

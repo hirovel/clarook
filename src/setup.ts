@@ -359,7 +359,7 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     effect:
       "Keeps a recent tail verbatim during summarization, with tool calls and their results kept together.",
     reason:
-      "The default keeps about 20,000 recent tokens. Auto uses the smaller of 20,000 and a quarter of the model window. More preserved text leaves less room for a summary.",
+      "The default, auto, keeps the smaller of about 20,000 recent tokens and a quarter of the model window, so small windows still leave something to summarize. More preserved text leaves less room for a summary.",
   },
   compactionPrompt: {
     title: "Summary template",

@@ -10,7 +10,7 @@ import {
   clarookHome,
   commandLineModel,
   createProvider,
-  DEFAULT_CONFIG_PATH,
+  defaultConfigPath,
   findApiKey,
   type KernelConfig,
   loadConfig,
@@ -22,6 +22,9 @@ import {
   resolveModel,
   setApiKey,
   type ToolPromptsConfig,
+  unknownConfigKeys,
+  unknownKeysNotice,
+  unknownSettingKeys,
   updateConfig,
 } from "../src/config.js";
 import { now } from "../src/events.js";
@@ -37,8 +40,10 @@ import { applyPreset, type CommonArgs, parseCommonArgs } from "./args.js";
 import type { ModelChoice, ModelSettings } from "./model-settings.js";
 import {
   APPEND_SYSTEM_FILE,
+  PROJECT_SETTINGS_FILE,
   type ProjectTrustChoice,
   projectDirectoryTrusted,
+  projectSettings,
   SYSTEM_FILE,
 } from "./project-trust.js";
 import {
@@ -87,7 +92,7 @@ export {
   sessionsDir,
 } from "./sessions.js";
 export * from "./strategies.js";
-export { DEFAULT_CONFIG_PATH };
+export { defaultConfigPath };
 
 // 角色与规则。每条都是多家 harness 共有、对应一类实际出过的问题的做法;来源与取舍见 docs/architecture.html。
 // 规则不点工具名:工具可以关掉或换成 PowerShell,而这一段在会话开始时就固定了;哪个工具做什么写在各工具描述里。
@@ -122,6 +127,8 @@ export const MANUAL_PAGES = [
 export type Bootstrap = {
   config: KernelConfig;
   configCreated: boolean;
+  /** 启动时给用户看的提示(配置与已受信项目设置里不认的键),一条一行;界面记进对话流,无界面打到 stderr。 */
+  notices?: readonly string[];
   /** 允许模型目录联网刷新并在后台开始一次;offline 时宿主不调用。 */
   refreshCatalog(): void;
   /** cacheRetention 是本次启动解析出的保留档位;不给就是 short。 */
@@ -159,6 +166,24 @@ export function noProviderChoice(): ModelChoice {
 export function bootstrap(): Bootstrap {
   const loaded = loadConfig();
   let config = loaded.config;
+  // 不认的键只警告不挡启动;项目设置按工作目录各查一次(换工作树会换目录)。
+  const notices: string[] = [];
+  const notice = (line: string | undefined) => {
+    if (line && !notices.includes(line)) notices.push(line);
+  };
+  notice(unknownKeysNotice(defaultConfigPath(), unknownConfigKeys(config)));
+  const checkedProjects = new Set<string>();
+  const checkProject = (args: CommonArgs): CommonArgs => {
+    const cwd = process.cwd();
+    if (checkedProjects.has(cwd)) return args;
+    const settings = projectSettings(cwd, args);
+    if (!settings) return args;
+    checkedProjects.add(cwd);
+    notice(
+      unknownKeysNotice(join(cwd, ".clarook", PROJECT_SETTINGS_FILE), unknownSettingKeys(settings)),
+    );
+    return args;
+  };
   // 能力数据:模型对象里明写的 > models.dev > 供应商级配置 > 假设;出处随选择一起带到界面。
   const choose = (
     name?: string,
@@ -371,6 +396,7 @@ export function bootstrap(): Bootstrap {
       return config;
     },
     configCreated: loaded.created,
+    notices,
     refreshCatalog: () => {
       online = true;
       void registry();
@@ -382,13 +408,14 @@ export function bootstrap(): Bootstrap {
     // 只有命令行 --model 的值做模糊匹配;会话记录恢复的名字与预设里的不做。
     // 换会话会重新解析,说明只打一次;第一次解析时界面还没起来,一次性输出也不占 stdout。
     resolve: (args) => {
-      if (!args.modelExplicit || args.model === undefined) return applyPreset(args, config);
+      if (!args.modelExplicit || args.model === undefined)
+        return checkProject(applyPreset(args, config));
       const { model, notice } = commandLineModel(config, args.model);
       if (notice && !noticed.has(notice)) {
         noticed.add(notice);
         console.error(notice);
       }
-      return applyPreset({ ...args, model }, config);
+      return checkProject(applyPreset({ ...args, model }, config));
     },
   };
 }

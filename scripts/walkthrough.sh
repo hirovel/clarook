@@ -53,6 +53,12 @@ steps() { # steps <列> <行>
   git init -q -b main "$repo"
   echo "hello" > "$repo/README.md"
   sed "s/4111/$PORT/" "$REPO/examples/config.demo.json" > "$home/.clarook/config.json"
+  # 启动时的两行提示:配置里放一个拼错的键,用户目录里放一条上次终端丢失的记录。
+  node -e '
+    const fs = require("fs"), [config, crashes] = process.argv.slice(1);
+    fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config, "utf8")), defualt: "x" }, null, 2));
+    fs.writeFileSync(crashes, JSON.stringify([{ timestamp: new Date().toISOString(), version: null, kind: "terminal_lost", reason: "SIGHUP", sessionFile: null }]));
+  ' "$home/.clarook/config.json" "$home/.clarook/crashes.json"
   export DRIVE_OUT="$OUT/${cols}x${rows}" DRIVE_CWD="$repo"
   export DRIVE_ENV="HOME=$home CLAROOK_HOME=$home/.clarook CLAROOK_CONFIG=$home/.clarook/config.json CLAROOK_CREDENTIALS=$home/none.json"
   rm -rf "$DRIVE_OUT"
@@ -62,6 +68,9 @@ steps() { # steps <列> <行>
 
   start "$cols" "$rows"
   step "starts without a trust question" waitfor "○ Ready" 20
+  step "start says why the last run ended" waitfor "Clarook exited on" 5
+  step "start reports the unknown config key" waitfor "Unknown key in" 5
+  shot 01-start-notices >/dev/null
 
   lit "look around"
   keys Enter

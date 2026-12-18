@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -258,6 +258,53 @@ if (lifecycle.join(",") !== "session_start,discover,session_shutdown,dispose") t
   await execute(process.execPath, [join(repository, "node_modules/typescript/bin/tsc"),
     "-p", "tsconfig.json"], { cwd: consumer, env });
   await execute(process.execPath, ["sdk.mjs"], { cwd: consumer, env });
+  // 缺省宿主:包外十行脚本只用包的公开入口,按配置与凭据文件选本机假模型,用内置 read 走完一轮,不手写工具。
+  const defaultProject = join(consumer, "default-project");
+  mkdirSync(defaultProject);
+  writeFileSync(join(defaultProject, "README.md"), "DEFAULT_SESSION_README\n");
+  writeFileSync(join(consumer, "default-session.mjs"), `import { createDefaultSessionHost } from "clarook";
+const { host, model, tools, sessionFile } = await createDefaultSessionHost();
+let reply = "";
+host.subscribe((event) => { if (event.type === "assistant/message") reply = event.text; });
+try { await host.prompt("Summarize the README."); } finally { await host.close(); }
+const reads = host.events.filter((e) => e.type === "tool/executed" && e.name === "read" && !e.isError).length;
+if (model !== "fake/fake-agent" || !tools.includes("bash") || reads !== 2 || !reply.includes("DEFAULT_SESSION_README"))
+  throw new Error(\`default session failed: \${JSON.stringify({ model, tools, reads, reply })}\`);
+console.log(JSON.stringify({ model, tools, reads, sessionFile }));
+`);
+  const fakePort = await new Promise((resolve) => {
+    const probe = createServer().listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+  const fakeKey = "sk-fake-package-default-0000";
+  const defaultEnv = {
+    ...env,
+    CLAROOK_CONFIG: join(root, "default-config.json"),
+    CLAROOK_CREDENTIALS: join(root, "default-credentials.json"),
+  };
+  writeFileSync(defaultEnv.CLAROOK_CREDENTIALS, JSON.stringify({ fake: { apiKey: fakeKey } }));
+  writeFileSync(defaultEnv.CLAROOK_CONFIG, JSON.stringify({
+    default: "fake/fake-agent",
+    providers: { fake: { protocol: "openai", baseUrl: `http://127.0.0.1:${fakePort}`,
+      models: [{ name: "fake-agent", contextWindow: 128000, maxTokens: 1000 }], retry: { maxRetries: 0 } } },
+    defaults: { checkUpdates: false, prompt: { sections: [] } },
+  }));
+  const fake = spawn(process.execPath, [join(repository, "scripts", "fake-model.mjs"), String(fakePort)], { stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
+  try {
+    await new Promise((resolve, reject) => {
+      fake.once("error", reject);
+      fake.once("exit", (code) => reject(new Error(`Fake model exited with ${code}.`)));
+      fake.stdout.on("data", (chunk) => { if (String(chunk).includes("127.0.0.1")) resolve(); });
+    });
+    const ran = await execute(process.execPath, ["../default-session.mjs"], { cwd: defaultProject, env: defaultEnv, timeout: 60_000 });
+    const opened = JSON.parse(ran.stdout.trim().split("\n").at(-1));
+    assert(opened.sessionFile?.startsWith(env.CLAROOK_SESSIONS), "Default session file is outside the sessions directory.");
+    assert(!readFileSync(opened.sessionFile, "utf8").includes(fakeKey) && !ran.stdout.includes(fakeKey) && !ran.stderr.includes(fakeKey), "The API key reached the session file or the output.");
+  } finally {
+    fake.kill();
+  }
   // 已有低层集成通过原子路径加载，新增根入口后仍可按原方式使用。
   await execute(process.execPath, ["--input-type=module", "-e", `
     import { commandContext } from "clarook/dist/cli/extensions.js";
@@ -388,7 +435,7 @@ export default ({ log }) => {
     pass: true, node: process.version, platform: process.platform, arch: process.arch,
     packageFileCount: packed.files.length, packageBytes: packed.size, compiledFiles: compiled.length,
     localHttpRequests: requests.length, externalModelRequests: 0, costUsd: 0,
-    results: ["installed-sdk-nodenext", "installed-sdk-esm-turn", "installed-sdk-navigation", "installed-sdk-lifecycle", "installed-sdk-project-resources", "installed-sdk-switch-session", "installed-core-imports", "installed-help", "pinned-registry-install", "installed-rpc-state", "installed-extension-identity","installed-dist-bytes", "installed-owned-runtime", "installed-fixed-wasm", "two-attachments", "read-native-grep", "saved-prefix", "resume-saved-root", "compiled-replay", "installed-worker-wasm", "nested-execution-evidence", "outer-only-model-result", "special-key-store-resume", "store-set-load-delete"],
+    results: ["installed-sdk-nodenext", "installed-sdk-esm-turn", "installed-sdk-navigation", "installed-sdk-lifecycle", "installed-sdk-project-resources", "installed-sdk-switch-session", "installed-default-session", "installed-core-imports", "installed-help", "pinned-registry-install", "installed-rpc-state", "installed-extension-identity","installed-dist-bytes", "installed-owned-runtime", "installed-fixed-wasm", "two-attachments", "read-native-grep", "saved-prefix", "resume-saved-root", "compiled-replay", "installed-worker-wasm", "nested-execution-evidence", "outer-only-model-result", "special-key-store-resume", "store-set-load-delete"],
   };
 } finally {
   try {

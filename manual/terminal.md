@@ -40,7 +40,9 @@ In terminals with the Kitty graphics protocol or the iTerm2 inline image protoco
 
 Press Ctrl+Z to return to the shell with Clarook stopped in the background; run `fg` to bring it back. Clarook restores the terminal before it stops and redraws the screen when it resumes. A `SIGTSTP` sent from outside, such as `kill -TSTP`, does the same. Not available on Windows, where the action has no key. The key is `app.suspend`.
 
-Closing the terminal window sends `SIGHUP`. Clarook then shuts down as it does on `SIGTERM`: the session is saved, extensions get `session_shutdown`, and the exit code is 129. When the terminal goes away without a signal and reading or writing it fails, Clarook does the same.
+Closing the terminal window sends `SIGHUP`. Clarook then shuts down as it does on `SIGTERM`: the session is saved, extensions get `session_shutdown`, and the exit code is 129. When the terminal goes away without a signal, so that its input ends or reading or writing it fails, Clarook does the same.
+
+After a lost terminal or a crash (exit code 70), the next start of the interface shows one line with the time, the reason and the `clarook --resume` command for that session. It is shown once. The record is `crashes.json` in the Clarook home directory: the last five exits within seven days, each with the time, the kind, the first line of the error message, the session file path and the version. It holds no prompts, replies or file contents, and the parts of the reason that look like a key, a token or a password in a URL are masked. `clarook once` and RPC mode neither record nor show it; their exit code and stderr already go to the caller.
 
 ## Rebind keys
 

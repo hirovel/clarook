@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { type DefaultSessionInfo, prepareDefaultSession } from "../cli/sdk-default.js";
 import type { Agent, AgentOptions } from "./agent.js";
 import { type HistoryPosition, history, setHistoryLabel } from "./history.js";
 import { EventLog } from "./log.js";
@@ -14,6 +15,11 @@ import {
 } from "./session-work.js";
 import type { Tool } from "./tools.js";
 
+export {
+  type BuiltinToolOptions,
+  createBuiltinTools,
+  type DefaultSessionInfo,
+} from "../cli/sdk-default.js";
 export type { AgentEvent } from "./events.js";
 export type { HistoryPosition } from "./history.js";
 export { EventLog } from "./log.js";
@@ -26,6 +32,58 @@ export type {
 } from "./session-work.js";
 export { TaskSessions } from "./subagent.js";
 export type { Tool } from "./tools.js";
+
+export type DefaultSessionHostOptions = Partial<
+  Omit<SessionHostOptions, "log" | "provider" | "tools" | "onContinuationError">
+> & {
+  /** 工作目录:工具路径、项目指令与会话目录都按它;缺省 process.cwd()。 */
+  cwd?: string;
+  /** 配置里的 provider/model;缺省为配置的默认模型。 */
+  model?: string;
+  /** 缺省在会话目录新建一份文件;传 new EventLog() 只留在内存。 */
+  log?: EventLog;
+  /** 项目资源:true 载入,false 跳过;缺省与不带 --trust 的 `clarook once` 相同。 */
+  trust?: boolean;
+  /** 整张替换内置工具表。 */
+  tools?: readonly Tool[];
+  /** 缺省把后继活动的失败报给 report(没有就 stderr)。 */
+  onContinuationError?: (error: unknown) => void;
+};
+
+/** 按用户配置、凭据与内置工具开一个宿主;返回宿主与这次选了什么。显式注入走 createSessionHost。 */
+export async function createDefaultSessionHost(
+  options: DefaultSessionHostOptions = {},
+): Promise<DefaultSessionInfo & { host: SessionHost }> {
+  const { cwd, model, log, trust, tools, compaction, effort, ...rest } = options;
+  const prepared = await prepareDefaultSession({
+    ...(cwd !== undefined && { cwd }),
+    ...(model !== undefined && { model }),
+    ...(log && { log }),
+    ...(trust !== undefined && { trust }),
+    ...(tools && { tools }),
+    ...(compaction && { compaction }),
+    ...(effort && { effort }),
+  });
+  const report = rest.report ?? ((message: string) => console.error(message));
+  try {
+    const host = await createSessionHost({
+      ...rest,
+      log: prepared.log,
+      provider: prepared.provider,
+      tools: prepared.tools,
+      ...(prepared.compaction && { compaction: prepared.compaction }),
+      ...(prepared.effort && { effort: prepared.effort }),
+      onContinuationError:
+        rest.onContinuationError ??
+        ((error) => report(`Continuation failed: ${errorMessage(error)}`)),
+    });
+    return { ...prepared.info, host };
+  } catch (error) {
+    // 创建失败:自己开的日志自己放掉;调用方传入的仍归调用方。
+    if (prepared.ownsLog) prepared.log.recording?.dispose();
+    throw error;
+  }
+}
 
 export type SessionHostOptions = Pick<
   AgentOptions,

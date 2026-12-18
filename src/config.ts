@@ -338,9 +338,12 @@ export function clarookHome(env = process.env): string {
   return env.CLAROOK_HOME?.trim() || join(homedir(), ".clarook");
 }
 
-/** 配置文件路径;环境变量 CLAROOK_CONFIG 可改(多套配置、测试用)。 */
-export const DEFAULT_CONFIG_PATH =
-  process.env.CLAROOK_CONFIG?.trim() || join(clarookHome(), "config.json");
+/**
+ * 配置文件路径;环境变量 CLAROOK_CONFIG 可改(多套配置、测试用)。
+ * 每次调用现取:嵌入方的静态 import 先于它自己的代码执行,导入时定死就没有机会再设环境变量。
+ */
+export const defaultConfigPath = (env = process.env): string =>
+  env.CLAROOK_CONFIG?.trim() || join(clarookHome(env), "config.json");
 
 export const CONFIG_TEMPLATE: KernelConfig = {
   default: "deepseek-flash",
@@ -432,7 +435,7 @@ function readConfig(path: string): KernelConfig {
   return validate(parsed, path);
 }
 
-export function loadConfig(path = DEFAULT_CONFIG_PATH): { config: KernelConfig; created: boolean } {
+export function loadConfig(path = defaultConfigPath()): { config: KernelConfig; created: boolean } {
   if (existsSync(path)) return { config: readConfig(path), created: false };
   const writer = lockFile(path);
   try {
@@ -447,7 +450,7 @@ export function loadConfig(path = DEFAULT_CONFIG_PATH): { config: KernelConfig; 
 /** 回调只描述本次改动;在锁内读最新值、校验、原子替换,成功后才更新调用方快照。 */
 export function updateConfig(
   change: (current: KernelConfig) => KernelConfig,
-  path = DEFAULT_CONFIG_PATH,
+  path = defaultConfigPath(),
 ): KernelConfig {
   const writer = lockFile(path);
   try {
@@ -567,7 +570,7 @@ export function setApiKey(
 export function addModel(
   providerName: string,
   model: ModelConfig,
-  path = DEFAULT_CONFIG_PATH,
+  path = defaultConfigPath(),
 ): KernelConfig {
   return updateConfig((current) => {
     const p = current.providers[providerName];
@@ -693,6 +696,326 @@ function validate(raw: unknown, path: string): KernelConfig {
     }
   }
   return c as KernelConfig;
+}
+
+// ---------- 未知键:启动时一行警告,不挡启动 ----------
+
+/** 配置里 Clarook 不认的一个键:点分路径,以及同一层足够像的已知键。 */
+export type UnknownKey = { path: string; suggestion?: string };
+
+/**
+ * 一层对象的形状。keys:这一层认得的键;fields:其中值也是固定形状的键。
+ * each:键由用户取名的表(供应商名、预设名),不查键,逐个查值;items:数组里的对象项。
+ */
+type Shape =
+  | { keys: readonly string[]; fields?: Record<string, Shape> }
+  | { each: Shape }
+  | { items: Shape };
+
+// 参数类型对着 TS 类型核对:类型加了字段而这里没加,或这里多写了,tsc 都报错。
+const keysOf = <T>(keys: Record<keyof T, true>): readonly string[] => Object.keys(keys);
+
+const PROMPT_SHAPE: Shape = {
+  keys: keysOf<PromptConfig>({
+    sections: true,
+    instructionsAs: true,
+    memory: true,
+    claudeInstructions: true,
+    claudeCommands: true,
+    skills: true,
+  }),
+  // skills.sources 的键是来源名或目录路径,不查。
+  fields: {
+    skills: {
+      keys: keysOf<SkillsConfig>({ sources: true, mode: true, include: true, load: true }),
+    },
+  },
+};
+
+// codemode 与 parts 的未知键在 validate 里已是启动错误;results、extensionOptions 的键是工具名与模块路径。
+const PRESET_SHAPE: Shape = {
+  keys: keysOf<Preset>({
+    codemode: true,
+    model: true,
+    effort: true,
+    compaction: true,
+    projectTrust: true,
+    execution: true,
+    steering: true,
+    parts: true,
+    steeringMode: true,
+    followUpMode: true,
+    preservation: true,
+    compactionTrigger: true,
+    compactionTiming: true,
+    compactionReserve: true,
+    compactionRatio: true,
+    compactionPrompt: true,
+    compactionMaxTokens: true,
+    compactionAcceptance: true,
+    compactionAppendCallPaths: true,
+    compactionLogPointer: true,
+    fold: true,
+    foldLines: true,
+    results: true,
+    facts: true,
+    plan: true,
+    searchTools: true,
+    powershell: true,
+    fileHistory: true,
+    tools: true,
+    planReminder: true,
+    autoRetry: true,
+    foldSteps: true,
+    externalEditor: true,
+    theme: true,
+    cacheWarming: true,
+    cacheRetention: true,
+    offline: true,
+    inlineImages: true,
+    mermaid: true,
+    animation: true,
+    redraw: true,
+    imageWidthCells: true,
+    statusStyle: true,
+    statusWidgets: true,
+    showCostEstimate: true,
+    screen: true,
+    notify: true,
+    review: true,
+    reviewModel: true,
+    afterEdit: true,
+    checkUpdates: true,
+    extensions: true,
+    extensionDiscovery: true,
+    extensionOptions: true,
+    mcpReconnect: true,
+    saveInputs: true,
+    inputErrorPolicy: true,
+    lifecycleErrorPolicy: true,
+    systemPromptFile: true,
+    appendSystemPromptFile: true,
+    subagent: true,
+    maxSteps: true,
+    maxCost: true,
+    subagents: true,
+    prompt: true,
+    toolPrompts: true,
+  }),
+  fields: {
+    prompt: PROMPT_SHAPE,
+    facts: {
+      keys: keysOf<NonNullable<Preset["facts"]>>({ repeats: true, slow: true, date: true }),
+    },
+    tools: { keys: keysOf<NonNullable<Preset["tools"]>>({ disable: true }) },
+    subagents: {
+      keys: keysOf<NonNullable<Preset["subagents"]>>({
+        maxSteps: true,
+        depth: true,
+        maxConcurrent: true,
+        completion: true,
+      }),
+    },
+  },
+};
+
+// 模型对象里 extraBody 逐字透传、promptCache 在 validate 里已校验;price 的键不查。
+const MODEL_SHAPE: Shape = {
+  keys: keysOf<ModelConfig>({
+    name: true,
+    contextWindow: true,
+    maxTokens: true,
+    effortLevels: true,
+    thinkingMode: true,
+    extraBody: true,
+    price: true,
+    classifier: true,
+    promptCache: true,
+    imageInput: true,
+  }),
+};
+
+const PROVIDER_SHAPE: Shape = {
+  keys: keysOf<ProviderConfig>({
+    protocol: true,
+    reasoningSummary: true,
+    transport: true,
+    websocketConnectTimeoutMs: true,
+    baseUrl: true,
+    router: true,
+    decisionModels: true,
+    apiKey: true,
+    requiresApiKey: true,
+    apiKeyEnv: true,
+    models: true,
+    contextWindow: true,
+    maxTokens: true,
+    reasoningField: true,
+    dialect: true,
+    thinkingMode: true,
+    effortLevels: true,
+    extraBody: true,
+    extraHeaders: true,
+    promptCache: true,
+    stallTimeoutMs: true,
+    retry: true,
+  }),
+  fields: {
+    models: { items: MODEL_SHAPE },
+    retry: {
+      keys: keysOf<NonNullable<ProviderConfig["retry"]>>({
+        maxRetries: true,
+        baseDelayMs: true,
+        maxDelayMs: true,
+      }),
+    },
+  },
+};
+
+// mcp 的形状归 cli/mcp/config.ts,服务器条目与 Claude Code 同形;packages 的对象项由 cli/packages.ts 按资源类别读。
+// keybindings 的未知动作在启动时已报错;projectExtensionTrust 的键是目录。这几处都不查。
+const CONFIG_SHAPE: Shape = {
+  keys: keysOf<KernelConfig>({
+    default: true,
+    verifiedAt: true,
+    providers: true,
+    prompt: true,
+    defaults: true,
+    presets: true,
+    sessionsDir: true,
+    toolPrompts: true,
+    subagents: true,
+    mcp: true,
+    projectExtensionTrust: true,
+    packages: true,
+    keybindings: true,
+    selfUpdateCommand: true,
+    fetch: true,
+  }),
+  fields: {
+    providers: { each: PROVIDER_SHAPE },
+    prompt: PROMPT_SHAPE,
+    defaults: PRESET_SHAPE,
+    presets: { each: PRESET_SHAPE },
+    toolPrompts: { keys: keysOf<ToolPromptsConfig>({ style: true, descriptions: true }) },
+    subagents: {
+      keys: keysOf<SubagentsConfig>({ defaultType: true, types: true }),
+      fields: {
+        types: {
+          each: {
+            keys: keysOf<SubagentType>({
+              description: true,
+              system: true,
+              tools: true,
+              model: true,
+              scope: true,
+              maxSteps: true,
+            }),
+          },
+        },
+      },
+    },
+    fetch: {
+      keys: keysOf<NonNullable<KernelConfig["fetch"]>>({
+        timeoutMs: true,
+        maxBytes: true,
+        maxRedirects: true,
+        userAgent: true,
+        cacheTtlMs: true,
+      }),
+    },
+  },
+};
+
+const plainObject = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+
+/** 一行提示里列出的未知键个数。 */
+const SHOWN_KEYS = 5;
+
+function editDistance(a: string, b: string): number {
+  let previous = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++)
+      row[j] = Math.min(
+        (previous[j] as number) + 1,
+        (row[j - 1] as number) + 1,
+        (previous[j - 1] as number) + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+    previous = row;
+  }
+  return previous[b.length] as number;
+}
+
+/** 同一层最像的已知键;短键差 1、长键差 2 以内才算像,否则不猜。 */
+function nearestKey(key: string, known: readonly string[]): string | undefined {
+  const limit = key.length <= 4 ? 1 : 2;
+  let best: { key: string; distance: number } | undefined;
+  for (const candidate of known) {
+    // 长度差已经超过上限的不可能够像:不算,很长的键也就不花时间。
+    if (Math.abs(key.length - candidate.length) > limit) continue;
+    const distance = editDistance(key.toLowerCase(), candidate.toLowerCase());
+    if (!best || distance < best.distance) best = { key: candidate, distance };
+  }
+  return best && best.distance <= limit ? best.key : undefined;
+}
+
+function unknownKeys(value: unknown, shape: Shape, path: string, out: UnknownKey[]): void {
+  const at = (key: string) => (path ? `${path}.${key}` : key);
+  if ("each" in shape) {
+    if (plainObject(value))
+      for (const [key, entry] of Object.entries(value))
+        unknownKeys(entry, shape.each, at(key), out);
+    return;
+  }
+  if ("items" in shape) {
+    if (Array.isArray(value))
+      value.forEach((item, i) => {
+        unknownKeys(item, shape.items, `${path}[${i}]`, out);
+      });
+    return;
+  }
+  if (!plainObject(value)) return;
+  for (const [key, entry] of Object.entries(value)) {
+    if (!shape.keys.includes(key)) {
+      // 提示只列前几个:后面的不猜。
+      const suggestion = out.length < SHOWN_KEYS ? nearestKey(key, shape.keys) : undefined;
+      out.push({ path: at(key), ...(suggestion && { suggestion }) });
+    } else if (shape.fields?.[key]) unknownKeys(entry, shape.fields[key], at(key), out);
+  }
+}
+
+/** 用户配置里不认的键;退役的键在 validate 里已是启动错误,到不了这里。 */
+export function unknownConfigKeys(config: unknown): UnknownKey[] {
+  const out: UnknownKey[] = [];
+  unknownKeys(config, CONFIG_SHAPE, "", out);
+  return out;
+}
+
+/** 与 defaults 同形的设置层(项目的 .clarook/settings.json)里不认的键。 */
+export function unknownSettingKeys(settings: unknown): UnknownKey[] {
+  const out: UnknownKey[] = [];
+  unknownKeys(settings, PRESET_SHAPE, "", out);
+  return out;
+}
+
+/** 键名来自用户或项目的文件,会打在终端上:控制字符换成 ?,过长的截断。 */
+const printableKey = (path: string) => {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: 正是要去掉控制字符。
+  const plain = path.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?");
+  return plain.length > 80 ? `${plain.slice(0, 79)}…` : plain;
+};
+
+/** 一个文件一行;前 5 个列全,其余只报个数。没有未知键返回 undefined。 */
+export function unknownKeysNotice(file: string, keys: readonly UnknownKey[]): string | undefined {
+  if (keys.length === 0) return undefined;
+  const shown = keys.slice(0, SHOWN_KEYS).map((k) => {
+    const path = printableKey(k.path);
+    return k.suggestion ? `${path} (did you mean ${k.suggestion}?)` : path;
+  });
+  const more = keys.length > SHOWN_KEYS ? `, and ${keys.length - SHOWN_KEYS} more` : "";
+  return `Unknown key in ${file}: ${shown.join(", ")}${more} · ignored`;
 }
 
 export type Resolved = {

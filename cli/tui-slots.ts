@@ -1,7 +1,7 @@
 // 策略槽在会话中切换:每次切换记 session/slot,下一次 turn 起生效。
 
 import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction-presets.js";
-import { DEFAULT_CONFIG_PATH, type Preset, updateConfig } from "../src/config.js";
+import { defaultConfigPath, type Preset, updateConfig } from "../src/config.js";
 import { now } from "../src/events.js";
 import { type CompactionTiming, queueToTurnEnd, steer } from "../src/loop.js";
 import { PART_SLOTS, parseSetting, settingDef } from "../src/settings.js";
@@ -320,7 +320,7 @@ function toolPromptsSlot(ctx: TuiContext, v: string): string {
       },
     }));
 
-    return done("toolPrompts", "saved", `toolPrompts written to ${DEFAULT_CONFIG_PATH}`);
+    return done("toolPrompts", "saved", `toolPrompts written to ${defaultConfigPath()}`);
   }
   return c.danger(
     "Usage: /set toolprompts brief|explain|rules | edit <tool> | reset <tool> | save",

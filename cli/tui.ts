@@ -1,7 +1,8 @@
 // TUI 入口只解析参数并启动会话控制器;资源与切换不再散落在全局闭包中。
 
 import { errorMessage } from "../src/providers/errors.js";
-import { bootstrap, DEFAULT_CONFIG_PATH, parseCommonArgs, USAGE } from "./bootstrap.js";
+import { bootstrap, defaultConfigPath, parseCommonArgs, USAGE } from "./bootstrap.js";
+import { crashNotice, recordCrash, takeUnnotifiedCrash } from "./crash-log.js";
 import { resolveStartupArgs } from "./extension-options.js";
 import { applyKeybindings, resolveKeybindings } from "./keybindings.js";
 import { themeSources } from "./packages.js";
@@ -100,6 +101,17 @@ const emergency = (error: unknown) => {
   );
   exit();
 };
+/** 当前会话文件;界面没起来或已经失效时是 undefined。 */
+const sessionFile = () => {
+  try {
+    return controller?.file();
+  } catch {
+    return undefined;
+  }
+};
+/** 照 pi:崩溃与终端丢失记进 crashes.json,下次启动界面时说一次。每次运行只记第一条原因。 */
+const recordExit = (kind: "crash" | "terminal_lost", error: unknown) =>
+  recordCrash({ kind, error, sessionFile: sessionFile() });
 const crash = (kind: string) => (error: unknown) => {
   updateCheck.abort();
   exitCode = 70;
@@ -109,6 +121,7 @@ const crash = (kind: string) => (error: unknown) => {
     return;
   }
   fatalDetail = detail;
+  if (!interrupted) recordExit("crash", error);
   if (!controller) {
     emergency("Session initialization did not complete.");
     return;
@@ -138,6 +151,8 @@ for (const [signal, code] of [
   process.on(signal, () => {
     // 前台编辑器与宿主同属终端进程组。Ctrl+C 先由接管终端的编辑器处理。
     if (signal === "SIGINT" && controller?.app().editingExternally) return;
+    // pi 只在终端读写报错时记;关窗口与 kill -HUP 常常在报错之前就退完了,所以 SIGHUP 也记。
+    if (signal === "SIGHUP" && !interrupted && !fatalDetail) recordExit("terminal_lost", "SIGHUP");
     shutdown(code);
   });
 /**
@@ -147,17 +162,24 @@ for (const [signal, code] of [
  */
 const DEAD_TERMINAL = new Set(["EIO", "EPIPE", "ENOTCONN", "ENOTTY"]);
 let terminalLost = false;
+const terminalGone = (reason: unknown) => {
+  if (terminalLost) return;
+  terminalLost = true;
+  // 已经在关(信号、崩溃)时照 pi 不另记,记录留给第一个原因。
+  if (!interrupted && !fatalDetail) recordExit("terminal_lost", reason);
+  // 输入流结束后可能没有别的句柄撑着事件循环:收尾没走完就自然退出时也要是 129。
+  process.exitCode = 129;
+  setTimeout(() => process.exit(129), 5000).unref();
+  shutdown(129);
+};
 for (const stream of [process.stdin, process.stdout, process.stderr])
   stream.on("error", (error: NodeJS.ErrnoException) => {
-    if (!DEAD_TERMINAL.has(error.code ?? "")) {
-      crash("terminal stream error")(error);
-      return;
-    }
-    if (terminalLost) return;
-    terminalLost = true;
-    setTimeout(() => process.exit(129), 5000).unref();
-    shutdown(129);
+    if (DEAD_TERMINAL.has(error.code ?? "")) terminalGone(error);
+    else crash("terminal stream error")(error);
   });
+// 伪终端的主端一关,输入先读到 EOF,SIGHUP 与读写错误常常都来不及出现(实测三种关法都是这样)。
+// 界面只在终端上运行,原始模式下 Ctrl+D 是一个字节,所以输入结束只能是终端没了。
+process.stdin.on("end", () => terminalGone("terminal input closed"));
 /**
  * 命令行上交给界面的事:--name 起名,--resume 不带文件时打开会话选择器,
  * 其余文字作为第一条消息(同一次性模式)。文字先放进输入框:界面还在准备时它留在那里,不会丢。
@@ -203,7 +225,7 @@ try {
     console.log(startup.help);
     process.exit(0);
   }
-  if (boot.configCreated) console.log(`config template created: ${DEFAULT_CONFIG_PATH}`);
+  if (boot.configCreated) console.log(`config template created: ${defaultConfigPath()}`);
   if (args.worktree !== undefined) {
     const opened = await openWorktree(
       process.cwd(),
@@ -253,6 +275,10 @@ try {
     ...(worktree && { worktree }),
   });
   if (worktree) controller.app().note(worktreeStartNote(worktree));
+  // 上次崩溃或终端丢失:说一次,标为已提示。只有界面显示,once 与 RPC 不读这份记录。
+  const lastExit = interrupted ? undefined : takeUnnotifiedCrash();
+  if (lastExit) controller.app().note(crashNotice(lastExit, controller.file()));
+  for (const line of boot.notices ?? []) controller.app().note(line);
   if (interrupted) {
     await controller.close();
     exit();

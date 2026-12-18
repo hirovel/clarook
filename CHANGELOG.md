@@ -7,6 +7,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- After a crash or a lost terminal, the next start of the interface says once why the last run ended, for example `Clarook exited on … because its terminal went away (SIGHUP). Resume that session with: clarook --resume …`. The last five such exits are kept in `crashes.json` in the Clarook home folder with the time, the kind, the first line of the error, the session file and the version; nothing else is stored, the parts of the error that look like a key or a token are masked, and entries older than seven days are not shown. `clarook once` and RPC neither record nor show them.
+- A key in the configuration that Clarook does not know is reported at start in one line per file, with the nearest known key when one is close: `Unknown key in …/config.json: defualt (did you mean default?) · ignored`. The start is not blocked. A trusted project's `.clarook/settings.json` is checked the same way. `clarook once` and RPC print the line to stderr. Maps whose keys you name yourself, and the `mcp` and `packages` blocks, are not checked.
+- SDK: `createDefaultSessionHost(options)` opens a session from your configuration and stored credentials with the built-in tools on `cwd`, and `createBuiltinTools(cwd, options)` returns the built-in tools for a host that brings its own provider. Project resources follow the same rule as `clarook once` without `--trust`; extensions, packages, MCP, code mode and the sub-agent tool are not loaded. See the SDK page of the manual.
 - `--disable-tools a,b` leaves built-in tools out of one run; it is the command-line form of the `tools.disable` setting, and `--disable-tools none` clears a configured list.
 - `--resume` also accepts the session ID shown in the interface, the inspector and RPC, in full or as a unique prefix, when no file name matches.
 - `/inspect timeline` ends a turn's top line with `interrupted` when you stopped the turn.
@@ -68,6 +71,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- `preservation` defaults to `auto`: compaction keeps the smaller of about 20,000 recent tokens and a quarter of the model window. The old default, a fixed `tokens 20000`, left nothing to summarize on a window below about 36,000 tokens, so models with small windows (most local ones) never compacted. Windows of 80,000 tokens and more behave as before; between 36,000 and 80,000 the kept tail is smaller. A saved `preservation` is not touched, and a config file created by an earlier version has one: the first-run template wrote `"preservation": "tokens 20000"` under `defaults`. Change it to `"auto"` there or in `/settings` to get the new default; set `tokens 20000` to keep the old value.
 - A sub-agent has one name everywhere: `sub #N` in the chat, the inspector tabs, the timeline and `/tasks`, and `review · sub #N` for the reviewer. Foreground or background is shown as an attribute. `/tasks` used to call them `FG 1` and `BG 3`.
 - `/tasks`: the log shows one readable line per event instead of the raw session file, the stop key is offered only for running tasks, and the detail page starts with the result and the cost.
 - The inspector's events page uses the same request numbers as the requests page and the chat, and shows two lines per event below 90 columns. The compactions page names the strategy as `/settings` does and labels its sizes (`replaced`, `stored`, `before`, summary request in and out). The request detail keeps at least half the screen for the block list. `/inspect fields` is in English.
@@ -117,7 +121,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
-- When compaction changes nothing because the recent history it keeps (20,000 tokens by default) is larger than the whole conversation, the chat line says so and points to `/settings preservation`. This is what happens at every step with a model whose window is below about 36k tokens; set `preservation` to `auto` for such a model.
+- Closing the terminal window now ends the interface the way `SIGHUP` does: the session is saved, extensions get `session_shutdown` and the exit code is 129. Before, the end of terminal input often arrived before the signal and the interface left with code 0 and no shutdown.
+- When compaction changes nothing because the recent history it keeps is larger than the whole conversation, the chat line says so and points to `/settings preservation`. This happens when `preservation` is set to a fixed `tokens N` larger than the trigger point.
 - Expanded result cards (Ctrl+O) wrap long lines instead of cutting them, so the note about a background process can be read in full.
 - `/files` numbered its explanation and file rows as if they were choices, and listed an undo that could not be chosen. `/inspect` showed 10 of its 15 entries. `/help` wrapped descriptions under the command column. Ctrl+P showed the same group prefix for every setting, and Ctrl+U did not clear the search. `/btw` showed half a sentence when the model went on to call a tool. `/diff` showed `+0 −0` for a binary file. Several counts said `1 steps` or `1 compactions`.
 - The status bar cost no longer disappears for the rest of the session after one interrupted or failed request. Such a request returned no usage; the reading now shows the known part, and `/inspect usage` shows the same number on the main session's row as in the total. A request that returned normally without usage still leaves the cost unknown.

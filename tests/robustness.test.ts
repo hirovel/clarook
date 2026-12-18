@@ -15,6 +15,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  type CrashRecord,
+  crashNotice,
+  crashReason,
+  readCrashLog,
+  recordCrash,
+  takeUnnotifiedCrash,
+} from "../cli/crash-log.js";
+import {
   BACKGROUND_NOTE,
   bashLookup,
   createBashTool,
@@ -1088,5 +1096,54 @@ describe("费用汇总", () => {
     expect(fmtCost(0.00123)).toBe("$0.0012");
     expect(fmtCost(0.5)).toBe("$0.500");
     expect(fmtCost(12.345)).toBe("$12.35");
+  });
+});
+
+// 与 crashNotice 约定的写法:POSIX 单引号(单引号本身写成 '\\''),Windows 双引号。
+const quotedForShell = (path: string) =>
+  process.platform === "win32" ? `"${path}"` : `'${path.replaceAll("'", "'\\''")}'`;
+
+describe("崩溃记录", () => {
+  it("坏文件当作空;原因只留一行、去控制字符、遮 key、限长;留最近 5 条;只提示一次,7 天前的不提示", () => {
+    const dir = mkdtempSync(join(tmpdir(), "clarook-crash-log-"));
+    try {
+      const path = join(dir, "crashes.json");
+      writeFileSync(path, "{not json");
+      const error = new Error(
+        `boom \x1b[31mred\x1b[0m key sk-abcdef1234567890 ${"x".repeat(300)}\nstack line`,
+      );
+      expect(recordCrash({ kind: "crash", error, sessionFile: "/s/a.jsonl" }, path)).toBe(true);
+      const [first] = readCrashLog(path);
+      expect(first?.reason).toMatch(/^boom red key \[redacted\] x+…$/);
+      expect(first?.reason.length).toBe(200);
+      for (const n of [1, 2, 3, 4, 5])
+        recordCrash({ kind: "terminal_lost", error: `EIO ${n}` }, path);
+      expect(readCrashLog(path).map((record) => record.reason)).toEqual([
+        "EIO 1",
+        "EIO 2",
+        "EIO 3",
+        "EIO 4",
+        "EIO 5",
+      ]);
+      // 形状像凭据的都遮掉;恢复命令里的路径按 shell 加引号,里面的 $( ) 不会被展开。
+      expect(
+        crashReason(
+          "Authorization: Bearer abcdefghij0123456789 via https://user:hunter2@relay.example/v1 token ghp_1234567890abcdefghij api_key=AIzaSyA1234567890",
+        ),
+      ).toBe(
+        "Authorization: Bearer [redacted] via https://[redacted]@relay.example/v1 token [redacted] api_key=[redacted]",
+      );
+      const odd = join(dir, "a $(id) 'x'.jsonl");
+      writeFileSync(odd, "");
+      const crash = { ...(readCrashLog(path)[0] as CrashRecord), sessionFile: odd };
+      expect(crashNotice(crash).endsWith(`clarook --resume ${quotedForShell(odd)}`)).toBe(true);
+      expect(crashNotice(crash, odd)).not.toContain("--resume");
+      expect(takeUnnotifiedCrash(path)?.reason).toBe("EIO 5");
+      expect(takeUnnotifiedCrash(path)).toBeUndefined();
+      recordCrash({ kind: "crash", error: "old" }, path);
+      expect(takeUnnotifiedCrash(path, Date.now() + 8 * 24 * 60 * 60 * 1000)).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
