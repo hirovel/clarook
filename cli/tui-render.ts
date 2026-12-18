@@ -5,6 +5,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { contextSize } from "../src/context.js";
 import { costOf, fmtCost, type Price } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest, isSideRequest } from "../src/events.js";
 import { history } from "../src/history.js";
@@ -26,6 +27,7 @@ import {
   type CacheMiss,
   cacheMissAt,
   fmtIdle,
+  LOW_HIT_RATE,
   missCause,
   missCauseText,
   sharpCacheDrop,
@@ -49,13 +51,13 @@ import { extensionView } from "./extension-ui.js";
 import type { ExtensionComponent } from "./extension-ui-types.js";
 import { GOAL_SOURCE } from "./goal.js";
 import { compareInputs, requestSnapshot, unchangedTextPrefix } from "./input-comparison.js";
-import { fmtMs, fmtTok, imageSlots, modelOperationLabel } from "./inspector-format.js";
+import { fmtMs, fmtTok, imageSlots, modelOperationLabel, plural } from "./inspector-format.js";
 import { keyLabel } from "./keybindings.js";
 import { isLoopRun } from "./loop.js";
 import { renderMermaidBlocks } from "./mermaid.js";
 import { inkTail } from "./motion.js";
 import { CODE_REVIEW_TYPE, REVIEW_SOURCE, reviewCard, reviewFeedback } from "./review.js";
-import { runUsage } from "./task-view.js";
+import { runUsage, subName } from "./task-view.js";
 import { PROMPT_MARK } from "./terminal-extras.js";
 import { c, G, highlightCode, markdownTheme } from "./theme.js";
 import {
@@ -65,7 +67,7 @@ import {
   ToolRenderRow,
   toolResultInput,
 } from "./tool-renderers.js";
-import { Block } from "./tui-block.js";
+import { Block, hangLine } from "./tui-block.js";
 import {
   CHILD_TAIL,
   type ChildMode,
@@ -78,6 +80,7 @@ import {
 } from "./tui-context.js";
 import { formatArgs, plainDisplayText, toolCallDetail } from "./tui-format.js";
 import { shellScope } from "./tui-shell.js";
+import { currentCompactionSettings } from "./tui-slots.js";
 import { cacheTtlMs } from "./tui-status.js";
 import { autoFold, beginStep, refreshStep } from "./tui-steps.js";
 import {
@@ -122,16 +125,66 @@ export function followHistory(
 }
 
 /** 工具结果的屏幕文本。折叠只是显示状态,内容原封不动留在节点里。 */
-function resultText(ctx: TuiContext, r: ResultRecord, customBody?: readonly string[]): string {
+function resultText(
+  ctx: TuiContext,
+  r: ResultRecord,
+  customBody?: readonly string[],
+  written?: string,
+): string {
   return resultLines(
     r,
     {
       folded: ctx.view.foldResults,
       head: ctx.view.foldLines,
       view: resultView(ctx.view.results, r.name),
+      ...(written && { written }),
     },
     customBody,
   ).join("\n");
+}
+
+/** 展开结果时超宽的行折下来读全;折起时仍截断。卡片节点用截断模式,所以展开态先按宽度折好。 */
+function resultBlock(ctx: TuiContext, text: (width: number) => string): Block {
+  return new Block(
+    (width) => {
+      const body = text(width);
+      return ctx.view.foldResults
+        ? body
+        : body
+            .split("\n")
+            .flatMap((line) => hangLine(line, width))
+            .join("\n");
+    },
+    { truncate: true },
+  );
+}
+
+/** write 写下了什么:参数里的行数,新建的文件另说一句。找不到调用时不写,头里照旧数结果行。 */
+function writtenSummary(
+  events: readonly AgentEvent[],
+  owner: number | undefined,
+  callId: string,
+): string | undefined {
+  const message = owner === undefined ? undefined : events[owner];
+  const call =
+    message?.type === "assistant/message"
+      ? message.toolCalls.find((tc) => tc.id === callId)
+      : message?.type === "tool/call" && message.call.id === callId
+        ? message.call
+        : undefined;
+  const content = (call?.args as { content?: unknown } | undefined)?.content;
+  if (typeof content !== "string") return undefined;
+  const body = content.replace(/\r?\n$/, "");
+  const lines = body ? body.split("\n").length : 0;
+  const created = events.some(
+    (e) =>
+      e.type === "ext/event" &&
+      e.source === "files" &&
+      e.kind === "change" &&
+      e.payload.callId === callId &&
+      e.payload.before === null,
+  );
+  return `${plural(lines, "line")} written${created ? " · new file" : ""}`;
 }
 
 /**
@@ -487,9 +540,9 @@ export class ChildView {
     const elapsed = fmtMs((this.finishedAt ?? Date.now()) - this.startedAt);
     // 审查者在花钱:它的卡片带上这次运行的请求读数,与 /tasks 同一份。
     const usage = run && this.info.type === "review" ? runUsage(this.ctx, run) : "";
-    const stats = `${this.steps} steps · ${this.toolsUsed} tool calls · ${elapsed}${this.tokens ? ` · last input ${fmtTok(this.tokens)}` : ""}${usage ? ` · ${usage}` : ""}`;
+    const stats = `${plural(this.steps, "step")} · ${plural(this.toolsUsed, "tool call")} · ${elapsed}${this.tokens ? ` · last input ${fmtTok(this.tokens)}` : ""}${usage ? ` · ${usage}` : ""}`;
     const who = plainDisplayText(
-      `sub #${this.info.index}${this.info.type !== "default" ? ` ${this.info.type}` : ""}${this.info.resumed ? " resumed" : ""}${this.info.background ? " · background" : ""}`,
+      `${subName(this.info)}${this.info.type !== "default" && this.info.type !== "review" ? ` ${this.info.type}` : ""}${this.info.resumed ? " resumed" : ""}${this.info.background ? " · background" : ""}`,
     );
     const status = run ? run.status : this.info.state.status;
     let original: ChildIdentity | undefined;
@@ -514,7 +567,7 @@ export class ChildView {
       body =
         guide() +
         c.subtle(
-          `sub-session ${this.lines.length} lines · ${keyLabel("app.tools.expand")} to expand`,
+          `sub-session ${plural(this.lines.length, "line")} · ${keyLabel("app.tools.expand")} to expand`,
         );
     } else if (mode === "all") {
       const context =
@@ -809,7 +862,10 @@ function cacheMissLine(miss: CacheMiss): string {
       : []),
     missCauseText(miss.cause),
   ];
-  return `${c.notice(G.compact)} ${c.notice(`Cache miss · ${parts.join(" · ")}`)}`;
+  // 与状态栏同一个命中率;一半以上不叫未命中,只说部分没读到。
+  const hit = `hit ${Math.round(miss.rate * 100)}%`;
+  const head = miss.rate < LOW_HIT_RATE ? `Cache miss · ${hit}` : `Cache partly reused · ${hit}`;
+  return `${c.notice(G.compact)} ${c.notice(`${head} · ${parts.join(" · ")}`)}`;
 }
 
 function renderAssistant(
@@ -969,6 +1025,13 @@ function renderToolResult(
           e.outcome !== "unknown"
         ? []
         : undefined,
+    e.name === "write" && !e.isError && e.outcome !== "unknown"
+      ? writtenSummary(
+          ctx.log.events,
+          e.callEvent ?? history(ctx.log.events, index + 1).callOwner(index),
+          e.callId,
+        )
+      : undefined,
   );
   if (typeof e.content !== "string")
     addImages(
@@ -984,35 +1047,34 @@ function addResult(
   rec: ResultRecord,
   custom?: { renderer: ToolRenderer; input: ToolRenderInput; row: ToolRenderRow },
   collapsedBody?: readonly string[],
+  written?: string,
 ): void {
-  const node = new Block(
-    (width) => {
-      const body =
-        custom && ctx.active()
-          ? custom.row.render(
-              custom.renderer,
-              custom.input,
-              Math.max(1, width - CONTENT.length),
-              !ctx.view.foldResults || resultView(ctx.view.results, rec.name) === "all",
-              () => {
-                node.invalidate();
-                ctx.tui.requestRender();
-              },
-            )
-          : {};
-      return (
-        resultText(
-          ctx,
-          rec,
-          body.lines ??
-            (ctx.view.foldResults && resultView(ctx.view.results, rec.name) !== "all"
-              ? collapsedBody
-              : undefined),
-        ) + (body.failed ? `\n${CONTENT}${c.subtle(TOOL_DISPLAY_FALLBACK)}` : "")
-      );
-    },
-    { truncate: true },
-  );
+  const node = resultBlock(ctx, (width) => {
+    const body =
+      custom && ctx.active()
+        ? custom.row.render(
+            custom.renderer,
+            custom.input,
+            Math.max(1, width - CONTENT.length),
+            !ctx.view.foldResults || resultView(ctx.view.results, rec.name) === "all",
+            () => {
+              node.invalidate();
+              ctx.tui.requestRender();
+            },
+          )
+        : {};
+    return (
+      resultText(
+        ctx,
+        rec,
+        body.lines ??
+          (ctx.view.foldResults && resultView(ctx.view.results, rec.name) !== "all"
+            ? collapsedBody
+            : undefined),
+        written,
+      ) + (body.failed ? `\n${CONTENT}${c.subtle(TOOL_DISPLAY_FALLBACK)}` : "")
+    );
+  });
   ctx.view.toolNodes.push(node);
   ctx.transcript.addChild(node);
 }
@@ -1441,8 +1503,21 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
           ),
         );
       if (e.slot === "facts") ctx.note(c.subtle(`· ${e.note} changed; told the model`));
-      if (e.slot === "compaction")
-        ctx.note(c.notice(`· ${plainDisplayText(compactionDecisionText(e))}`));
+      if (e.slot === "compaction") {
+        // 刚落盘的“没有改动”才查原因:保留量是固定 token 数且不小于整段上下文时,没有更早的部分可压。
+        // 窗口不到保留量两倍的模型在缺省设置下就是这样。重放旧事件时不查,那时的上下文已经不是现在这份。
+        const kept =
+          e.reason === "no-result" && index === ctx.log.events.length - 1
+            ? /^tokens\s+(\d+)$/.exec(currentCompactionSettings(ctx).preservation ?? "")?.[1]
+            : undefined;
+        const size = contextSize(ctx.log.events, ctx.agent.declaredTools).tokens;
+        const whole = kept !== undefined && size !== null && Number(kept) >= size;
+        ctx.note(
+          c.notice(
+            `· ${plainDisplayText(compactionDecisionText(e, whole ? Number(kept) : undefined))}`,
+          ),
+        );
+      }
       break;
     case "request/error":
       if (isSideRequest(ctx.log.events, e.request)) break;
@@ -1535,10 +1610,8 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
           ],
           isError: false,
         };
-        const node = new Block(
-          () =>
-            resultText(ctx, rec).replace(c.muted(G.ok), card.ok ? c.muted(G.ok) : c.danger(G.err)),
-          { truncate: true },
+        const node = resultBlock(ctx, () =>
+          resultText(ctx, rec).replace(c.muted(G.ok), card.ok ? c.muted(G.ok) : c.danger(G.err)),
         );
         ctx.view.toolNodes.push(node);
         // 结论挂在根上,不属于哪一步:那一步折起之后,审查的结果仍然看得见。

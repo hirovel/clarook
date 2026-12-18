@@ -13,10 +13,12 @@ import {
   classifyError,
   errorMessage,
   hintFor,
+  isContextOverflow,
   ProviderError,
   providerMessage,
 } from "../src/providers/errors.js";
 import { openaiCompat } from "../src/providers/openai-chat.js";
+import { withRetry } from "../src/providers/retry.js";
 import { StreamStall } from "../src/providers/sse.js";
 import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
@@ -45,6 +47,75 @@ describe("classifyError", () => {
     expect(classifyError(aborted)).toBe("aborted");
     expect(classifyError(new Error("something else"))).toBe("unknown");
     expect(classifyError("not an error")).toBe("unknown");
+  });
+
+  it("溢出文案逐家识别,限流与相似标识符不算;溢出不按临时错误重试,限流照常重试", async () => {
+    // 样例取 pi 测试与注释里各家的原文;每家一条。
+    const overflow = [
+      "400 `prompt too long; exceeded max context length by 100918 tokens`", // Ollama
+      '400 {"code":"1261","message":"Prompt too long"}', // z.ai
+      '400 {"code":"1261","message":"Prompt exceeds max length"}', // z.ai 国内
+      '400 {"error":{"type":"request_too_large","message":"Request exceeds the maximum size"}}', // Anthropic
+      '400: {"message":"Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes"}', // OpenCode Go
+      "Input is too long for requested model.", // Bedrock
+      "Your input exceeds the context window of this model", // OpenAI
+      "litellm.ContextWindowExceededError: Context Window exceeded for given call.", // LiteLLM
+      "Error: 400 Input length (265330) exceeds model's maximum context length (262144).", // OpenAI 兼容
+      "Prompt contains 140000 tokens, too large for model with 131072 maximum context length", // Mistral
+      "The input token count (1196265) exceeds the maximum number of tokens allowed (1048575)", // Gemini
+      "This model's maximum prompt length is 131072 but the request contains 537812 tokens", // xAI
+      "Please reduce the length of the messages or completion", // Groq
+      "Provider returned error: Input length 131393 exceeds the maximum allowed input length of 131040 tokens.", // Poolside
+      "400 The input (516368 tokens) is longer than the model's context length (262144 tokens).", // Together
+      "prompt token count of 140000 exceeds the limit of 128000", // Copilot
+      "the request exceeds the available context size, try increasing it", // llama.cpp
+      "tokens to keep from the initial prompt is greater than the context length", // LM Studio
+      "invalid params, context window exceeds limit", // MiniMax
+      "Your request exceeded model token limit: 262144 (requested: 300000)", // Kimi
+      "Prompt has 5,958,968 tokens, but the configured context size is 256,000 tokens", // DS4
+      "Range of input length should be [1, 129024]", // DashScope
+      "custom-provider API error (413): Payload Too Large", // 任意家的 413
+      "413", // 只有状态
+    ];
+    const ordinary = [
+      "Throttling error: Too many tokens, please wait before trying again.", // Bedrock 限流
+      "Service unavailable: The service is temporarily unavailable.",
+      "Rate limit exceeded, please retry after 30 seconds.",
+      '400 {"code":"plugin_request_too_large","message":"plugin input rejected"}',
+      "Unknown error code request_too_large2",
+      '400: {"message":"failed to parse request: invalid value 413"}', // 413 只在正文里
+      "4130 failed to parse request",
+      "500 `model runner crashed unexpectedly`",
+      "file size exceeds the limit of 20 MB",
+    ];
+    expect(overflow.filter((text) => !isContextOverflow(new Error(text)))).toEqual([]);
+    expect(ordinary.filter((text) => isContextOverflow(new Error(text)))).toEqual([]);
+    // 状态码先于正文:413 一律是溢出,429 一律不是。
+    const tooLarge = new ProviderError("provider 413: Payload Too Large", { status: 413 });
+    const throttled = new ProviderError("provider 429: Too many tokens, please wait", {
+      status: 429,
+      body: '{"message":"Too many tokens, please wait before trying again."}',
+    });
+    expect([classifyError(tooLarge), classifyError(throttled)]).toEqual(["overflow", "rate_limit"]);
+
+    // 503 包着的溢出不重试,交给压缩;429 限流照常重试。
+    const attempts = async (error: ProviderError) => {
+      let calls = 0;
+      await withRetry(
+        async () => {
+          calls++;
+          if (calls === 1) throw error;
+          return "ok";
+        },
+        { sleep: async () => {} },
+      ).catch(() => {});
+      return calls;
+    };
+    const wrapped = new ProviderError(
+      "provider 503: litellm.ServiceUnavailableError: Requested token count exceeds the model's maximum context length of 131072 tokens.",
+      { status: 503 },
+    );
+    expect([await attempts(wrapped), await attempts(throttled)]).toEqual([1, 2]);
   });
 
   it("错误文案保留供应商正文,只补充安全且不重复的底层错误码", () => {

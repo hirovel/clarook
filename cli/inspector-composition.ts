@@ -13,6 +13,7 @@ import {
   indent,
   messageImageSlots,
   messageTokens,
+  plural,
   roleLabel,
 } from "./inspector-format.js";
 import { c } from "./theme.js";
@@ -164,7 +165,6 @@ export function consequenceOf(
   const changed = effect.prefixFrom ?? r.i - 1;
   const after = messages.slice(r.i);
   const afterTok = after.reduce((sum, message) => sum + messageTokens(message), 0);
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
   const thinking = provider?.fields?.protocol.startsWith("anthropic")
     ? thinkingReplayCounts(messages, provider.model).kept -
       thinkingReplayCounts(

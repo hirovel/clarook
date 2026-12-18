@@ -1419,7 +1419,7 @@ describe("提交", () => {
     try {
       await app.command("/help");
       const help = doc(app);
-      expect(help).toContain("Commands and keys on one screen");
+      expect(help).toContain("List the commands, shell input and main keys");
       expect(help.match(/\/first\b/g)).toHaveLength(1);
       expect(help).toContain("First argument");
       expect(help).toContain("Audit");
@@ -1712,7 +1712,8 @@ describe("命令的分支", () => {
     );
     await app.command("/inspect sessions");
     expect(doc(app)).toContain("1 most recent in");
-    expect(doc(app)).toContain("2026-09-01 00:00");
+    // 行首是可作 /resume 前缀的文件名,文件名已带开始时间。
+    expect(doc(app)).toContain("2026-09-01T00-00-00-000Z");
     await app.command("/mcp");
     const d = doc(app);
     expect(d).toContain("MCP 2 servers");
@@ -1985,6 +1986,21 @@ describe("命令的分支", () => {
     expect(doc(app)).toContain("unknown session action fork");
     await app.command("/fork");
     expect(doc(app)).toContain("unknown command /fork");
+    // 别处常用的命令名只指路,指向真实存在的命令,不执行。
+    await app.command("/export");
+    expect(doc(app)).toContain("unknown command /export  here: /session export");
+    await app.command("/hotkeys");
+    expect(doc(app)).toContain("here: /help keys");
+    // 80×24 的 /inspect 选单:行注按宽度截短,15 项全在屏上,不分出详情区。
+    term.resize(80, 24);
+    const inspectMenu = app.command("/inspect");
+    const menu = stripAnsi(app.dialogLines().join("\n"));
+    expect(menu).toContain("Selected 1/15");
+    expect(menu).toMatch(/\n +raw +the raw stream/);
+    expect(menu).not.toContain("...");
+    term.feed("\x1b");
+    await inspectMenu;
+    term.resize(columns, rows);
     expect(savedFiles()).toHaveLength(3);
     await app.command("/nothing");
     expect(doc(app)).toContain("unknown command /nothing");

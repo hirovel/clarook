@@ -97,7 +97,10 @@ async function fakeModel(): Promise<{
             ["read", { path: "AGENTS.md" }],
             ["edit", { path: "AGENTS.md", edits: [{ oldText: "UNIQUE", newText: "EDITED" }] }],
           ]
-        : undefined;
+        : String(user).includes("BACKGROUND PROBE")
+          ? // 后台进程换到根目录:Windows 上活着的进程占着它的工作目录,临时目录会删不掉。
+            [["bash", { command: "(cd / && sleep 30) & echo started" }]]
+          : undefined;
       if (probe && results.length === 0) {
         const calls = probe.map(([name, args], index) => ({
           index,
@@ -119,8 +122,10 @@ async function fakeModel(): Promise<{
       res.write(
         `data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: null }] })}\n\n`,
       );
+      // 截断探针:回答停在输出上限。
+      const finish = String(user).includes("LENGTH PROBE") ? "length" : "stop";
       res.write(
-        `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 42, completion_tokens: 7 } })}\n\n`,
+        `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: finish }], usage: { prompt_tokens: 42, completion_tokens: 7 } })}\n\n`,
       );
       res.end("data: [DONE]\n\n");
     });
@@ -981,6 +986,19 @@ describe("真实入口(子进程)", () => {
     expect(removed.code).toBe(2);
     expect(removed.stderr).toContain('unknown sessions command "fork"');
     expect(readdirSync(destination).filter((file) => file.endsWith(".jsonl"))).toHaveLength(3);
+    // replay:--help 打印用法退出 0;读不到的文件一行原因退出 2,不打印堆栈。
+    const help = await run(MAIN, ["replay", "--help"], { cwd: tmp, env });
+    expect(help.code, help.stderr).toBe(0);
+    expect(help.stdout).toContain("clarook replay <session.jsonl>");
+    expect(help.stdout).toContain("--compaction N [--json]");
+    for (const argv of [[], [join(tmp, "missing.jsonl")]]) {
+      const failed = await run(MAIN, ["replay", ...argv], { cwd: tmp, env });
+      expect(failed.code).toBe(2);
+      expect(failed.stderr.trim().split("\n")).toHaveLength(1);
+    }
+    const replayed = await run(MAIN, ["replay", source], { cwd: tmp, env });
+    expect(replayed.code, replayed.stderr).toBe(0);
+    expect(replayed.stdout).toContain("5 events");
   }, 60000);
 
   it("致命异常的真实入口:TUI退出70并恢复终端;once退出1并清理已拥有与正在准备的资源", async () => {
@@ -1235,6 +1253,63 @@ export default () => ({ onLifecycle(event) { appendFileSync(${JSON.stringify(lif
       const session = readdirSync(join(tmp, "sessions")).find((f) => f.endsWith(".jsonl"));
       const events = EventLog.load(join(tmp, "sessions", session as string)).events;
       expect(sessionName(events)).toBe("hup task");
+
+      // 一次性模式同样:请求到达假模型时送 SIGHUP,中断记进会话,扩展收到 shutdown,退出 129。
+      writeFileSync(lifecycle, "");
+      let onceChild: ReturnType<typeof spawn> | undefined;
+      const hanging = http.createServer(() => onceChild?.kill("SIGHUP"));
+      await new Promise<void>((done) => hanging.listen(0, "127.0.0.1", done));
+      const onceCfg = join(tmp, "once-config.json");
+      writeFileSync(
+        onceCfg,
+        JSON.stringify({
+          default: "m",
+          providers: {
+            fake: {
+              protocol: "openai",
+              baseUrl: `http://127.0.0.1:${(hanging.address() as { port: number }).port}`,
+              apiKey: "k",
+              models: ["m"],
+            },
+          },
+          sessionsDir: join(tmp, "once-sessions"),
+          defaults: { offline: true, extensions: [extension], prompt: { sections: [] } },
+        }),
+      );
+      onceChild = spawn(
+        process.execPath,
+        [
+          "--import",
+          pathToFileURL(resolve("node_modules/tsx/dist/loader.mjs")).href,
+          RUN,
+          "hang up",
+        ],
+        {
+          cwd: tmp,
+          env: {
+            ...process.env,
+            NO_COLOR: "1",
+            CLAROOK_CONFIG: onceCfg,
+            CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json"),
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      const onceTimer = setTimeout(() => onceChild?.kill("SIGKILL"), 15000);
+      let onceErr = "";
+      onceChild.stderr?.on("data", (chunk) => {
+        onceErr += chunk;
+      });
+      const [onceCode] = (await once(onceChild, "close")) as [number | null];
+      clearTimeout(onceTimer);
+      hanging.closeAllConnections();
+      hanging.close();
+      expect(onceCode, onceErr).toBe(129);
+      expect(onceErr).toContain("Run interrupted by SIGHUP");
+      expect(readFileSync(lifecycle, "utf8")).toContain("session_shutdown");
+      const onceSession = readdirSync(join(tmp, "once-sessions")).find((f) => f.endsWith(".jsonl"));
+      const onceEvents = EventLog.load(join(tmp, "once-sessions", onceSession as string)).events;
+      expect(onceEvents.at(-1)).toMatchObject({ type: "assistant/message", stopReason: "aborted" });
     },
     30000,
   );
@@ -1697,6 +1772,22 @@ globalThis.fetch = (input, init) => {
     expect(plain.code, plain.stderr).toBe(0);
     expect(plain.stdout.trim()).toBe("收到:再来");
     expect(plain.stderr).toContain("[session:");
+    // 回答停在输出上限:已收到的文字照常输出,stderr 说明原因,退出 1,--json 的 ok 为假。
+    const cut = await run(RUN, ["LENGTH PROBE"], { cwd: project, env: { CLAROOK_CONFIG: cfg } });
+    expect(cut.code, cut.stderr).toBe(1);
+    expect(cut.stdout.trim()).toBe("收到:LENGTH PROBE");
+    expect(cut.stderr).toContain("Response incomplete");
+    const cutJson = await run(RUN, ["LENGTH PROBE", "--json"], {
+      cwd: project,
+      env: { CLAROOK_CONFIG: cfg },
+    });
+    expect(cutJson.code, cutJson.stderr).toBe(1);
+    expect(cutJson.stderr).toContain("Response incomplete");
+    expect(JSON.parse(cutJson.stdout)).toMatchObject({
+      ok: false,
+      outcome: expect.stringContaining("Response incomplete"),
+      text: "收到:LENGTH PROBE",
+    });
     const launch = join(tmp, "C");
     const moved = join(tmp, "D");
     mkdirSync(launch);
@@ -1754,6 +1845,17 @@ globalThis.fetch = (input, init) => {
       .map((line) => JSON.parse(line) as AgentEvent);
     expect(directoryAt(reboundEvents)?.cwd).toBe(moved);
     expect(reboundEvents[0]).toEqual(events[0]);
+
+    // 命令留下的后台进程占着输出管道(30 秒):一次性模式照常自然退出,不等它结束。
+    // 三个平台都跑:Windows 的命名管道同样要放手。上限只要明显小于 30 秒,不靠起进程的快慢。
+    const backgroundStart = Date.now();
+    const background = await run(RUN, ["BACKGROUND PROBE", "--json"], {
+      cwd: launch,
+      env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
+    });
+    expect(background.code, background.stderr).toBe(0);
+    expect(JSON.parse(background.stdout).text).toContain("started");
+    expect(Date.now() - backgroundStart).toBeLessThan(20000);
     await model.close();
-  }, 90000);
+  }, 120000);
 });

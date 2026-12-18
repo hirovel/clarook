@@ -91,7 +91,7 @@ describe("备用屏", () => {
     app.tui.renderNow(true);
     const restored = (await term.screen()).join("\n");
     expect(restored).toContain("model deepseek-flash");
-    expect(restored).toContain("effort provider default");
+    expect(restored).toContain("effort Model default");
     expect(restored).not.toContain("Not shown:");
     expect(app.draft()).toBe("keep after resize");
     expect(JSON.stringify(log.events)).toBe(beforeResize);
@@ -547,7 +547,7 @@ describe("文件补全", () => {
         // 模板与技能的 argument-hint 写在说明前面。
         ["/au", "/audit ", "[scope] — skill: VISIBLE_SKILL", ""],
         ["/tri", "/triage ", "[focus] — template: WINNING_TEMPLATE", "HIDDEN_TRIAGE_SKILL"],
-        ["/hel", "/help ", "Commands and keys", "HIDDEN_HELP_TEMPLATE"],
+        ["/hel", "/help ", "List the commands", "HIDDEN_HELP_TEMPLATE"],
         ["/local-i", "/local-info ", "VISIBLE_EXTENSION", ""],
         // 内置命令的参数:/session 的子命令、/set 的槽与值、/inspect 的分区。
         ["/session res", "/session resume", "search recorded conversations", ""],

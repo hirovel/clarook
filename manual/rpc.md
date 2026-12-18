@@ -62,3 +62,35 @@ Extensions can talk to the RPC client. `ctx.hasUI` is true, and `select`, `confi
 ```
 
 Answer `confirm` with `confirmed: true` or `false`, and dismiss any dialog with `cancelled: true`. A dialog with a `timeout`, an aborted signal or a closed connection resolves as cancelled, and a late answer is ignored. `notify`, `setStatus`, `setWidget` (string lines only), `setTitle` and `set_editor_text` are sent without waiting. `custom` returns `undefined`; terminal-only methods do nothing.
+
+## One-shot runs
+
+`clarook once "task"` runs one turn and exits. Stdout carries only the result, in one of three forms. Notes, warnings and errors go to stderr, so `> file` captures the result alone.
+
+- Without options, the reply text streams to stdout. Stderr ends with `[session: FILE]`.
+- `--json` prints one JSON object when the run ends.
+- `--events` writes every session event to stdout as one JSON line, as it is recorded. With `--json` as well, the last line is the summary with `"type": "summary"`.
+
+Fields of the `--json` summary:
+
+| Field | Meaning |
+|---|---|
+| `ok` | `true` when the turn finished. `false` when it failed or the reply was cut at the output limit |
+| `outcome` | `idle` (finished), `aborted`, or `stopped:REASON` (output limit, `--max-steps`, `--max-cost`) |
+| `model`, `provider`, `selectedModel` | The model of the last request; `provider` and `selectedModel` appear when known |
+| `steps`, `requests`, `toolCalls`, `retries`, `compactions` | Counts for this run only |
+| `usage` | `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens` for this run |
+| `estimatedCostUsd`, `knownEstimatedCostUsd`, `estimatedCostStatus` | Only with `--show-cost-estimate` |
+| `text` | The last reply text, also when it was cut |
+| `sessionFile` | The session file to resume with `--resume` |
+| `tasks` | Sub-agent runs started in this session |
+| `error` | Only on failure: the reason. The counts and usage are still reported, because requests made before the failure are billed |
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | The turn finished. A stop at `--max-steps` or `--max-cost` also exits 0; check `outcome` |
+| 1 | The run failed after it started, or the reply was cut at the output limit. Stdout still has the text received; stderr has the reason |
+| 2 | The run did not start: invalid config, missing key, unknown option, missing session file. One line on stderr |
+| 129, 130, 143 | Stopped by SIGHUP, SIGINT or SIGTERM. The session records the interruption |

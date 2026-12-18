@@ -307,10 +307,11 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   };
   process.on("uncaughtException", crash("uncaught exception"));
   process.on("unhandledRejection", crash("unhandled promise rejection"));
+  // 挂断(ssh 断线、关掉终端、timeout -s HUP)与 SIGTERM 同路径收尾:扩展收到关闭通知,会话记下中断。
   for (const [signal, code] of [
     ["SIGINT", 130],
     ["SIGTERM", 143],
-    ...(rpc ? [["SIGHUP", 129] as const] : []),
+    ["SIGHUP", 129],
   ] as const)
     process.on(signal, () => {
       if (rpc) {
@@ -813,16 +814,21 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     const fresh = log.events.slice(startIndex);
     const last = [...fresh].reverse().find((e) => e.type === "assistant/message");
     const text = last?.type === "assistant/message" ? last.text : "";
+    // 回答停在输出上限:已收到的文字照常输出,但不算完成,退出 1。步数与花费上限停下不在此列:
+    // 被截断的回答带工具调用时循环会继续,此后停在步数上限的仍按上限算。
+    const truncated =
+      typeof outcome === "object" &&
+      last?.type === "assistant/message" &&
+      last.stopReason === "length" &&
+      last.toolCalls.length === 0;
+    if (truncated) process.exitCode = 1;
     if (args.json) {
       const summary = summarize(fresh, startIndex, text, outcome, sessionFile, choice.model);
-      emitResult = () => printSummary(summary);
-    } else if (args.events) {
-      console.error(`[session: ${sessionFile}]`);
-    } else {
-      endLine();
-      if (typeof outcome === "object") console.error(`[loop stopped: ${outcome.stopped}]`);
-      console.error(`[session: ${sessionFile}]`);
-    }
+      emitResult = () => printSummary({ ...summary, ok: !truncated });
+    } else if (!args.events) endLine();
+    if (typeof outcome === "object" && (truncated || !(args.json || args.events)))
+      console.error(`[loop stopped: ${outcome.stopped}]`);
+    if (!args.json) console.error(`[session: ${sessionFile}]`);
   }
 
   /** 日志里的模型名不带供应商前缀；当前模型按所选供应商查价。 */

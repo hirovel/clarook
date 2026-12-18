@@ -347,7 +347,7 @@ pre.terminal{background:var(--panel);color:var(--ink);padding:12px;border-radius
 figure{margin:16px 0}img{max-width:100%;height:auto;border:1px solid var(--line);border-radius:4px}figcaption{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 details{margin-top:14px}summary{cursor:pointer;font-size:12px;color:var(--muted);overflow-wrap:anywhere}details pre{font-size:12px}#journal{border-top:1px solid var(--line);padding-top:20px}footer{margin-top:40px}
 .timeline-row{display:grid;grid-template-columns:9em 1fr 9em;gap:8px;align-items:center;font-size:12px}.timeline-row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.timeline-bar{position:relative;height:10px;background:var(--panel);border-radius:2px}.timeline-bar i{position:absolute;top:0;bottom:0;min-width:1px}
+.timeline-bar{position:relative;height:10px;background:var(--panel);border-radius:2px;overflow:hidden}.timeline-bar i{position:absolute;top:0;bottom:0;min-width:1px}
 .k-model{background:var(--accent)}.k-wait{background:var(--accent);opacity:.35}.k-tool{background:var(--success)}.k-retry{background:var(--notice)}.k-compaction{background:var(--muted)}.k-side,.k-child{background:var(--subtle)}.k-prepare{background:var(--line)}.k-failed{background:var(--danger)}
 @media(max-width:540px){main{padding:24px 16px}.navigation label{width:100%}.navigation select{flex-basis:100%}.time{display:block;margin:4px 0 0}h1{font-size:25px}}
 `;

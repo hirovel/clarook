@@ -104,27 +104,49 @@ export function isRetryable(err: unknown): boolean {
   return false;
 }
 
+// 文案表对照 pi 1.10.0 的 ai/src/utils/overflow.ts;宽的一条已覆盖 pi 的窄写法时不重复列。
 const OVERFLOW = [
-  /context_length_exceeded/i,
-  /prompt is too long/i,
-  /maximum context length/i,
-  /exceeds? the (?:model'?s )?(?:maximum )?context/i,
-  /context window/i,
-  /input is too long/i,
-  /too many tokens/i,
-  /model_context_window_exceeded/i,
+  /prompt (?:is )?too long/i, // Anthropic、z.ai;也覆盖 Ollama 的 "prompt too long; exceeded max context length"
+  /prompt exceeds max length/i, // z.ai 国内端点
+  /(?<![a-z0-9_])request_too_large(?![a-z0-9_])/i, // Anthropic 请求体超限的错误码;更长标识符里的不算
+  /decoded body exceeds \d+ bytes/i, // OpenCode Go 请求体超限,以 400 返回
+  /input is too long/i, // Amazon Bedrock 等
+  /context window/i, // OpenAI "exceeds the context window"、LiteLLM "Context Window exceeded"、MiniMax
+  /maximum context length/i, // OpenAI 与兼容代理、LiteLLM、OpenRouter、Mistral
+  /exceeds? the (?:model'?s )?(?:maximum )?context/i, // OpenAI 兼容服务的其他写法
+  /input token count.*exceeds the maximum/i, // Gemini
+  /maximum prompt length is \d+/i, // xAI
+  /reduce the length of the messages/i, // Groq
+  /exceeds (?:the )?maximum allowed input length of [\d,]+ tokens?/i, // OpenRouter 的 Poolside
+  /input \(\d+ tokens\) is longer than the model'?s context length \(\d+ tokens\)/i, // Together
+  /token count of \d+ exceeds the limit of \d+/i, // GitHub Copilot
+  /exceeds the available context size/i, // llama.cpp 服务器
+  /greater than the context length/i, // LM Studio
+  /exceeded model token limit/i, // Kimi For Coding
+  /prompt has [\d,]+ tokens?, but the configured context size is [\d,]+ tokens?/i, // DS4 服务器
+  /model_context_window_exceeded/i, // z.ai、Anthropic 的结束理由出现在错误文案里
+  /range of input length should be/i, // DashScope / Qwen
+  /context[_ ]length[_ ]exceeded/i, // 通用
+  /too many tokens/i, // 通用
+  /token limit exceeded/i, // 通用
+  // HTTP 413 只看开头的状态:Clarook 自己的 "provider 413:"、SDK 原文 "413 …"、"xxx API error (413):"。
+  /^(?:[\w -]+ API error \(413\):|(?:provider )?413(?:\s|:|$))/i,
 ];
-const NOT_OVERFLOW = [/rate.?limit/i, /too many requests/i, /quota/i];
+// 限流不是溢出:Bedrock 限流原文 "Too many tokens, please wait" 会撞上通用的 too many tokens。
+const NOT_OVERFLOW = [/rate.?limit/i, /too many requests/i, /quota/i, /throttl/i];
 
 /**
  * 上下文溢出识别:没有跨家统一错误码,只能靠文案库 + 反例排除。
  * 必须在重试判定之前处理 —— 溢出重试永远不会成功。
+ * 状态码先于文案:429 是限流,不论正文写什么;413 是请求体超限,不论正文写什么。
  */
 export function isContextOverflow(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
+  const status = err instanceof ProviderError ? err.status : undefined;
+  if (status === 429) return false;
   const text = `${err.message} ${err instanceof ProviderError ? (err.body ?? "") : ""}`;
   if (NOT_OVERFLOW.some((re) => re.test(text))) return false;
-  return OVERFLOW.some((re) => re.test(text));
+  return status === 413 || OVERFLOW.some((re) => re.test(text));
 }
 
 /**

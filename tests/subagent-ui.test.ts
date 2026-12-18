@@ -138,7 +138,7 @@ describe("子 agent 视图", () => {
       await app.command("/inspect usage");
       const usage = app.lines(110).map(stripAnsi).join("\n");
       expect(usage).toMatch(/main conversation\s+2\s/);
-      expect(usage).toMatch(/default sub-\S*\s+1\s+6\.0k\s+5\.2k\s+0\s+\$0\.030\b/);
+      expect(usage).toMatch(/sub #1\s+1\s+6\.0k\s+5\.2k\s+0\s+\$0\.030\b/);
       expect(usage).toMatch(/total\s+3\s.*\$0\.040\b/);
       expect(usage).not.toContain("excludes child sessions");
       terminal.feed("\x10");
@@ -147,8 +147,16 @@ describe("子 agent 视图", () => {
       const tasks = app.dialogLines().map(stripAnsi).join("\n");
       expect(tasks).toContain("Tasks · current session");
       expect(tasks).toContain("1 req · ≈$0.03 · cache 87%");
+      // 与对话卡片同一个名字;前台后台是属性。运行中的任务才提示停止。
+      expect(tasks).toMatch(/sub #1 · Running · background/);
+      expect(tasks).toContain("x Stop task");
       app.dialogInput("\r");
       expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("No final result yet");
+      // 日志页是人读的行,不是原样 JSON。
+      app.dialogInput("l");
+      const logPage = app.dialogLines().map(stripAnsi).join("\n");
+      expect(logPage).toContain("task/start");
+      expect(logPage).not.toContain('{"type"');
       expect(calls).toBe(2);
       app.dialogInput("\x1b");
       app.dialogInput("x");
@@ -172,6 +180,9 @@ describe("子 agent 视图", () => {
       expect(
         log.events.filter((event) => event.type === "tool/result" && event.name === "task"),
       ).toHaveLength(2);
+      // 都结束了:不再提示停止单个任务。
+      await app.command("/tasks");
+      expect(app.dialogLines().map(stripAnsi).join("\n")).not.toContain("Stop task");
     } finally {
       sessions.stopAll();
       app.agent.interrupt();
@@ -293,7 +304,7 @@ describe("子 agent 视图", () => {
 
     // 调用行、引导线、完成态进度、尾窗提示
     expect(doc).toContain("» task  scope=fork  统计 echo 两次");
-    expect(doc).toContain("┆ ✓ sub #1 · done · 2 steps · 1 tool calls");
+    expect(doc).toContain("┆ ✓ sub #1 · done · 2 steps · 1 tool call ·");
     expect(doc).toContain("last input 420");
     expect(doc).toContain("┆ sub-session"); // 完成后收起为一行
     expect(doc).toContain("✓ task"); // 父的工具结果

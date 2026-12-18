@@ -18,6 +18,7 @@ import {
   type WireOptions,
 } from "../src/provider.js";
 import {
+  ANTHROPIC_FIELDS,
   type AnthropicEvent,
   anthropic,
   anthropicEffortParams,
@@ -28,8 +29,12 @@ import {
   toAnthropicWire,
 } from "../src/providers/anthropic.js";
 import { ProviderError } from "../src/providers/errors.js";
-import { openaiCompat, openaiEffortParams } from "../src/providers/openai-chat.js";
-import { openaiResponses } from "../src/providers/openai-responses.js";
+import {
+  OPENAI_COMPAT_FIELDS,
+  openaiCompat,
+  openaiEffortParams,
+} from "../src/providers/openai-chat.js";
+import { OPENAI_RESPONSES_FIELDS, openaiResponses } from "../src/providers/openai-responses.js";
 import { textResult } from "../src/tool-result.js";
 
 it("其他协议拒绝原生窗口,不能只发送窗口后的消息", async () => {
@@ -560,6 +565,14 @@ describe("Anthropic 流式累积", () => {
     expect(finishAnthropicAcc(acc, true).usage?.outputTokens).toBe(7);
     feedAnthropicEvent(acc, { type: "message_delta", delta: {}, usage: { output_tokens: 0 } });
     expect(finishAnthropicAcc(acc, true).usage?.outputTokens).toBe(0);
+  });
+});
+
+describe("字段表", () => {
+  it("/inspect fields 直接显示这三张表:界面文案只用英文", () => {
+    for (const table of [OPENAI_COMPAT_FIELDS, ANTHROPIC_FIELDS, OPENAI_RESPONSES_FIELDS])
+      for (const line of [...table.sends, ...table.reads, ...table.ignores])
+        expect(line).not.toMatch(/[\u3000-\u9fff\uff00-\uffef]/);
   });
 });
 

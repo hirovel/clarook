@@ -1378,20 +1378,23 @@ describe("listSessions / pruneSessions", () => {
       expect(searchable?.conversationText).not.toContain(excluded);
     expect(readFileSync(older)).toEqual(originalBytes);
     const rows = sessionRows(list);
-    expect(rows[0]).toContain("2026-09-03 10:00");
+    // 行首是不带 .jsonl 的文件名,可原样作 --resume 的前缀;文件名已以开始时间开头时不再重复一列时间。
+    expect(rows[0]?.startsWith("2026-09-03T10-00-00-000Z-fork  p/m")).toBe(true);
+    expect(rows[1]?.startsWith("2026-09-01T10-00-00-000Z  ")).toBe(true);
     expect(rows[0]).toContain("[copy mcp]");
     expect(rows[0]).toContain("second ask");
     const controlled = sessionRows(
       list.slice(0, 1).map((summary) => ({
         ...summary,
-        startedAt: "\u001b[2J2026-09-03T10:00:00Z",
+        // 开始时间与文件名不同(复制件):时间列照常显示。
+        startedAt: "\u001b[2J2026-09-02T10:00:00Z",
         model: "p/\u001b[2Jm",
         displayName: "\u001b[2JNamed\nnext",
         lastUser: "hello\u001b[2Jinjected\nnext",
       })),
       200,
     );
-    expect(controlled[0]).toContain("2026-09-03 10:00");
+    expect(controlled[0]).toContain("2026-09-03T10-00-00-000Z-fork  2026-09-02 10:00");
     expect(controlled[0]).toContain("p/m");
     expect(controlled[0]).toContain("Named next · helloinjected next");
     expect(controlled[0]).not.toMatch(/\p{Cc}/u);

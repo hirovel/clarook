@@ -198,7 +198,17 @@ export function missCauseText(cause: MissCause): string {
   }
 }
 
-export type CacheMiss = { tokens: number; cost?: number; idleMs?: number; cause: MissCause };
+/** 命中率低于它才叫未命中;一半以上只是部分没读到。对话里的缓存说明共用。 */
+export const LOW_HIT_RATE = 0.5;
+
+/** rate 是本次的命中率,与状态栏的 last cache 同一个数。 */
+export type CacheMiss = {
+  tokens: number;
+  rate: number;
+  cost?: number;
+  idleMs?: number;
+  cause: MissCause;
+};
 
 /**
  * 请求之后:本次是上一次正常请求的延伸(原因是 provider 或 expired:消息正文前缀不变,中间没有压缩、编辑、换模型或换工具),
@@ -230,6 +240,7 @@ export function cacheMissAt(
   if (!worth(tokens, cost)) return undefined;
   return {
     tokens,
+    rate: hitRate(now) ?? 0,
     ...(cost !== undefined && { cost }),
     ...(cause.idleMs !== undefined && { idleMs: cause.idleMs }),
     cause,

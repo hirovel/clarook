@@ -51,7 +51,7 @@ import { commandCatalogue, commandParts, expandEntry } from "./command-catalogue
 import { commandUI, extensionView } from "./extension-ui.js";
 import { commandContext, resolveExtensionOptions } from "./extensions.js";
 import { isGoalCheck } from "./goal.js";
-import { fmtTok } from "./inspector-format.js";
+import { cutAtWord, fmtTok } from "./inspector-format.js";
 import {
   collectRequests,
   type RequestRecord,
@@ -71,11 +71,12 @@ import { sharePreviewText, shareSessionGist } from "./session-share.js";
 import { PendingInputsView, textReview } from "./session-view.js";
 import { deleteSession, listSessions, resolveSessionFile, sessionRows } from "./sessions.js";
 import { SetupView } from "./setup-view.js";
-import { TasksView } from "./task-view.js";
+import { childName, TasksView } from "./task-view.js";
 import { copySequence, openUrl } from "./terminal-extras.js";
 import { c } from "./theme.js";
 import { renderToolViews } from "./tool-renderers.js";
 import { clearMemory, forgetMemory, memoryEntries } from "./tools/memory.js";
+import { Block, hangLine } from "./tui-block.js";
 import { btwCommand } from "./tui-btw.js";
 import type { TuiContext } from "./tui-context.js";
 import {
@@ -119,6 +120,7 @@ import {
   Key,
   matchesKey,
   truncateToWidth,
+  visibleWidth,
 } from "./ui/index.js";
 import { unusedDefinitions } from "./unused-definitions.js";
 import { installedVersion, UPDATE_COMMAND } from "./update-check.js";
@@ -171,6 +173,14 @@ const elsewhere = (cmd: string): string | undefined =>
       context: `${keyLabel("app.context")} opens the context workbench`,
       config: "/settings",
       exit: "/quit",
+      export: "/session export",
+      share: "/session share",
+      name: "/session name",
+      tree: "/session tree",
+      clone: "/session duplicate",
+      import: "/session resume <file> opens a session file",
+      thinking: `/set effort, or ${keyLabel("app.thinking.cycle")} cycles it`,
+      hotkeys: "/help keys",
     }) as Record<string, string>
   )[cmd];
 
@@ -339,12 +349,16 @@ async function runInput(
 
 // ---------- 帮助 ----------
 
-function helpText(ctx: TuiContext): string {
+/** 命令表:续行缩到说明列下面,不顶到命令列,读起来不像又一条命令。 */
+function helpText(ctx: TuiContext, width: number): string {
   const entries = commandCatalogue(ctx);
   const extensions = entries.filter((entry) => entry.kind === "extension");
   const templates = entries.filter((entry) => entry.kind === "template");
   const skills = entries.filter((entry) => entry.kind === "skill");
-  const row = (name: string, what: string) => `  ${c.text(name.padEnd(10))} ${c.muted(what)}`;
+  const row = (name: string, what: string) => {
+    const head = `  ${name.padEnd(10)} `;
+    return hangLine(`${c.text(head)}${c.muted(what)}`, width, visibleWidth(head)).join("\n");
+  };
   return [
     ...thesisLines(),
     "",
@@ -406,7 +420,7 @@ function toolsList(ctx: TuiContext): string {
         : declared.has(t.name)
           ? c.muted("declared  ")
           : c.subtle("discover  ");
-    return `  ${c.text(t.name.padEnd(10))} ${c.muted(String(toolDefinitionTokens([t])).padStart(5))} ${c.subtle("tok")}  ${state} ${c.subtle((t.concurrency === "parallel" ? "parallel" : "sequential").padEnd(10))} ${c.text(t.description.split("\n")[0]?.slice(0, 60) ?? "")}\n${" ".repeat(13)}${c.subtle(`params: ${params.join(", ") || "(none)"}`)}`;
+    return `  ${c.text(t.name.padEnd(10))} ${c.muted(String(toolDefinitionTokens([t])).padStart(5))} ${c.subtle("tok")}  ${state} ${c.subtle((t.concurrency === "parallel" ? "parallel" : "sequential").padEnd(10))} ${c.text(cutAtWord(t.description.split("\n")[0] ?? "", 60))}\n${" ".repeat(13)}${c.subtle(`params: ${params.join(", ") || "(none)"}`)}`;
   });
   return [
     `${c.muted("Tools")} ${c.text(`${declared.size} declared / ${ctx.tools.length} registered`)}  ${c.subtle(`≈${total} tok of current definitions · level ${ctx.slots.state.toolPrompts} (/set) · /tools switches · full JSON in Ctrl+R → tool definitions`)}`,
@@ -710,7 +724,7 @@ function bySessionLines(ctx: TuiContext): string[] {
         .filter((e) => e.type === "request").length;
       // 还没发过请求的子会话没有可列的数。
       return row.child && requests
-        ? [{ label: `${row.child.type} ${row.child.id}`, requests, totals: row.totals }]
+        ? [{ label: childName(ctx, row.child), requests, totals: row.totals }]
         : [];
     }),
   ];
@@ -921,7 +935,7 @@ const INSPECT_SECTIONS: {
   },
   {
     name: "usage",
-    note: () => "tokens per part, the session total, the window, definitions never called",
+    note: () => "tokens per part, session total, window, unused definitions",
     run: (ctx) => ctx.note(renderContext(ctx)),
   },
   {
@@ -936,7 +950,7 @@ const INSPECT_SECTIONS: {
   },
   {
     name: "timeline",
-    note: () => "one turn on a time axis: model, tools, retries, gaps, with cost",
+    note: () => "one turn on a time axis: model, tools, retries, gaps, cost",
     run: (ctx) => openView(ctx, "timeline"),
   },
   {
@@ -958,7 +972,7 @@ const INSPECT_SECTIONS: {
   },
   {
     name: "slots",
-    note: () => "quick switches, the part in use for each slot, and hook sources",
+    note: () => "quick switches, the part in each slot, and hook sources",
     run: (ctx) => ctx.note(slotsList(ctx)),
   },
   {
@@ -997,7 +1011,16 @@ async function inspectCommand(ctx: TuiContext, arg: string): Promise<void> {
       );
     return;
   }
-  const rows: PickRow[] = INSPECT_SECTIONS.map((s) => ({ label: s.name, note: s.note(ctx) }));
+  // 行注按打开时的终端宽度在词边界截短:没有被截断的行,选单就不分出详情区,15 项全用上屏幕。
+  // 只截说明那一段," · " 后面的数目与按键照留。前缀宽度照 ListPicker 的行格式:"  › " + 编号 + 空格 + 名称 + 两个空格。
+  const labelWidth = Math.max(...INSPECT_SECTIONS.map((s) => s.name.length));
+  const noteWidth =
+    ctx.deps.terminal.columns - (8 + String(INSPECT_SECTIONS.length).length + labelWidth);
+  const rows: PickRow[] = INSPECT_SECTIONS.map((s) => {
+    const [what = "", ...facts] = s.note(ctx).split(" · ");
+    const tail = facts.map((fact) => ` · ${fact}`).join("");
+    return { label: s.name, note: cutAtWord(what, Math.max(8, noteWidth - tail.length)) + tail };
+  });
   const picked = await choose(ctx, title("Inspect", "what do you want to see"), rows);
   const named = INSPECT_SECTIONS.find((s) => s.name === picked?.row.label);
   if (named) await named.run(ctx, "");
@@ -2172,7 +2195,7 @@ export function openPalette(ctx: TuiContext): void {
       items.push({
         kind: "setting",
         label: `settings ${def.key}`,
-        note: `${SETTING_GROUPS.find((group) => group.id === def.group)?.title} · ${setupGuide(def).title} · ${def.note}`,
+        note: `${setupGuide(def).title} · ${def.note} · ${SETTING_GROUPS.find((group) => group.id === def.group)?.title}`,
         run: () => void command(ctx, `/settings ${def.key}`),
       });
     }
@@ -2631,13 +2654,17 @@ async function dispatch(
       );
       break;
     case "help":
-      ctx.note(
-        arg === "keys"
-          ? keyActionsText()
-          : arg === "update"
-            ? `Clarook ${installedVersion() ?? "(version unavailable)"}\nExit Clarook, then update:\n${UPDATE_COMMAND}\nCheck at startup: /settings checkUpdates (saved defaults, next start).\nUpdates are never installed automatically. Your config and sessions stay outside the installation. For source checkouts, update the checkout instead.`
-            : helpText(ctx),
-      );
+      if (arg === "keys" || arg === "update")
+        ctx.note(
+          arg === "keys"
+            ? keyActionsText()
+            : `Clarook ${installedVersion() ?? "(version unavailable)"}\nExit Clarook, then update:\n${UPDATE_COMMAND}\nCheck at startup: /settings checkUpdates (saved defaults, next start).\nUpdates are never installed automatically. Your config and sessions stay outside the installation. For source checkouts, update the checkout instead.`,
+        );
+      else {
+        // 命令表按宽度排版:窗口变宽变窄时续行仍缩在说明列下。
+        ctx.transcript.addChild(new Block((width) => helpText(ctx, width)));
+        ctx.tui.requestRender();
+      }
       break;
     case "quit":
       ctx.exit();

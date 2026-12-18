@@ -16,6 +16,8 @@ export const SIDE_PROMPT =
   "Side question from the user, to be answered from the conversation so far. Do not call tools; if answering needs something not in the conversation, say what is missing.\n\n";
 const TOOL_ONLY =
   "The model tried to call a tool instead of answering. Ask this in the conversation.";
+const TOOL_AFTER =
+  "The model then tried to call a tool, so this answer may be incomplete. Ask this in the conversation.";
 const CANCELLED = "Cancelled: the session was closed before the answer arrived.";
 
 type Exchange = {
@@ -135,7 +137,15 @@ export function btwCommand(ctx: TuiContext, question: string): void {
           ex.model = sent.provider ? `${sent.provider}/${sent.model}` : sent.model;
         // 适配器收到取消时可能带着半截回答正常返回;半截不当答案。
         if (turn.stopReason === "aborted") ex.error = CANCELLED;
-        else ex.answer = turn.text.trim() || (turn.toolCalls.length ? TOOL_ONLY : "(empty answer)");
+        else {
+          const text = turn.text.trim();
+          // 先写了半句再调工具:半句照给,后面说明它原本想调工具。
+          ex.answer = !turn.toolCalls.length
+            ? text || "(empty answer)"
+            : text
+              ? `${text}\n\n${TOOL_AFTER}`
+              : TOOL_ONLY;
+        }
       },
       (error: unknown) => {
         ex.error = abort.signal.aborted ? CANCELLED : errorMessage(error);

@@ -1,7 +1,7 @@
 // 命令面板(Ctrl+P):一个模糊搜索框统一命令、模型、技能、模板、登录。
 // 与 / 补全并存:补全是"我知道要敲什么",面板是"我忘了叫什么"。不画框;↑↓ 选,Enter 定,Esc 关。
 
-import { K, pressed } from "./keybindings.js";
+import { K, keyLabel, pressed } from "./keybindings.js";
 import { c, G, selectedText } from "./theme.js";
 import { printableInput } from "./tui-format.js";
 import {
@@ -126,7 +126,7 @@ export class Palette implements Component {
       text.split("\n").flatMap((part) => wrapTextWithAnsi(part, inner));
     const action = `${K.enter} ${this.options.action ?? "run"}`;
     const position = `Selected ${rows.length ? this.index + 1 : 0}/${rows.length}${this.query ? ` · ${this.items.length} total` : ""}`;
-    const hint = `${position} · type to filter · ${K.move} choose · ${action} · ${K.esc} close${this.options.hint ? `\n${this.options.hint}` : ""}`;
+    const hint = `${position} · type to filter${this.query ? ` · ${keyLabel("tui.editor.deleteToLineStart")} clear` : ""} · ${K.move} choose · ${action} · ${K.esc} close${this.options.hint ? `\n${this.options.hint}` : ""}`;
     const hints = wrap(
       height < 12 ? `${position} · ${K.move} choose · ${action} · ${K.esc} close` : hint,
     );
@@ -213,6 +213,10 @@ export class Palette implements Component {
       // 详情翻页已处理
     } else if (pressed(data, "tui.editor.deleteCharBackward") || data === "\b") {
       this.query = Array.from(this.query).slice(0, -1).join("");
+      this.index = 0;
+    } else if (pressed(data, "tui.editor.deleteToLineStart")) {
+      // 与输入框同一个键:清掉整段搜索文字。
+      this.query = "";
       this.index = 0;
     } else if (!data.startsWith("\x1b") || data.startsWith("\x1b[200~")) {
       this.query += printableInput(data);

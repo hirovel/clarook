@@ -72,7 +72,7 @@ Menus use arrow keys to select, Enter to confirm and Esc to go back. Settings sh
 
 Run `clarook --help` for startup options and `clarook --version` for the installed version.
 
-When input or output is not a terminal, `clarook` runs one turn and exits, the same as `clarook once`: `git diff | clarook "Review this change"` or `clarook "Summarize this repository" > summary.txt`. Piped input is placed before the task text in the same message; with no task text, the piped input is the task. `clarook tui` forces the terminal UI.
+When input or output is not a terminal, `clarook` runs one turn and exits, the same as `clarook once`: `git diff | clarook "Review this change"` or `clarook "Summarize this repository" > summary.txt`. Piped input is placed before the task text in the same message; with no task text, the piped input is the task. Only a pipe or a redirected file is read. A Node program that starts Clarook (`spawnSync` with `input`, execa, zx) passes a socket, and Clarook does not read it, because a socket the caller never closes would wait forever. From Node, pass the text with `--prompt`, or write it to a file and redirect it. `clarook tui` forces the terminal UI.
 
 Clarook lets Node keep compiled code in its compile cache so later starts are faster. Set `NODE_DISABLE_COMPILE_CACHE=1` to turn that off, or `NODE_COMPILE_CACHE` to choose the directory.
 
@@ -108,7 +108,7 @@ Each topic has its own page in [`manual/`](manual/):
 - [Extensions](manual/extensions.md): loading and discovery, commands, providers and virtual models, UI, input and lifecycle hooks, tool renderers, session control, resource discovery.
 - [Install packages](manual/packages.md): install, update and remove packages of extensions, skills and templates.
 - [Terminal](manual/terminal.md): themes, motion, redraw, Mermaid, code highlighting and links, images, key bindings, terminal setup for tmux and Windows Terminal, color depth, PowerShell on Windows.
-- [Drive Clarook over stdio](manual/rpc.md): JSONL control of one session from an IDE or another process.
+- [Drive Clarook over stdio](manual/rpc.md): one-shot output, JSON summary and exit codes; JSONL control of one session from an IDE or another process.
 - [Embedded TypeScript SDK](manual/sdk.md): run Clarook inside an application, and the Agent API migration.
 
 ## Development

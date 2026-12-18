@@ -53,6 +53,8 @@ export type Timeline = {
   total: number;
   shares: TimelineShares;
   cost?: number;
+  /** 回合被用户打断:范围里有打断事实,或有一次回答以 aborted 结束。 */
+  interrupted?: true;
   rows: TimelineRow[];
 };
 
@@ -65,26 +67,18 @@ export type TimelineOptions = {
 /** 主线上相邻活动之间短于这个值的空隙不单列,算进汇总的 other。 */
 const GAP_MS = 50;
 
-/** 这条扩展消息之后紧跟着请求(中间没有别的消息):它开了一轮。只显示、留到下一轮的扩展消息不是。 */
-function startsRun(events: readonly AgentEvent[], index: number): boolean {
-  for (let i = index + 1; i < events.length; i++) {
-    const e = events[i] as AgentEvent;
-    if (e.type === "request") return e.reason !== "side";
-    if (e.type === "user/message" || e.type === "custom/message") return false;
-  }
-  return false;
-}
-
 /**
- * 每个回合开始的那条消息的下标。插话、计划复述、事实附注由先落盘的决定认领,不另起回合;
- * 认领数在下一次请求时清零,认领了却没送达的留言不会吞掉后面真正的新回合。
- * 扩展消息只有自己开了一轮才算回合开始。
+ * 每个回合开始的那条消息的下标。一个回合从发出请求之前的那条消息算起:
+ * - 插话、计划复述、事实附注由先落盘的决定认领,不另起回合;认领数在下一次请求时清零。
+ * - 请求之前连着几条消息时取最后一条用户消息(`--instructions-as user` 的前言、排队的留言在它前面);
+ *   没有用户消息时取最后一条扩展消息。空闲时只显示的扩展消息后面没有请求,不起回合。
+ * - 压缩与旁问的请求不起回合:手动压缩归前一个回合,回合前的自动压缩归随后的那次请求所在的回合。
+ * - 末尾还没发出请求的用户消息,在已有回合的会话里算一个刚开始的回合。
  */
 export function turnStarts(events: readonly AgentEvent[]): number[] {
   const starts: number[] = [];
   let claimed = 0;
-  // 上一个回合开始之后发过请求没有:还没发就来的扩展消息(随这一轮一起送的留言)属于它。
-  let requested = true;
+  let pending: number | undefined;
   // 子会话日志开头是派发时复制的继承历史,不是它自己的回合:从它自己的身份事件数起。
   const own = events.findIndex((e) => isIdentity(e) && e.payload.inherited !== true);
   events.forEach((e, i) => {
@@ -94,15 +88,18 @@ export function turnStarts(events: readonly AgentEvent[]): number[] {
         e.slot === "steering" ? e.injected : e.slot === "plan" || e.slot === "facts" ? 1 : 0;
     else if (e.type === "request") {
       claimed = 0;
-      requested = true;
+      if (pending !== undefined && (e.reason === "turn" || e.reason === "overflow-retry")) {
+        starts.push(pending);
+        pending = undefined;
+      }
     } else if (e.type === "user/message" || e.type === "custom/message") {
       if (claimed > 0) claimed -= 1;
-      else if (e.type === "user/message" || (requested && startsRun(events, i))) {
-        starts.push(i);
-        requested = false;
-      }
+      else if (e.type === "user/message" || events[pending ?? i]?.type === "custom/message")
+        pending = i;
     }
   });
+  if (pending !== undefined && starts.length > 0 && events[pending]?.type === "user/message")
+    starts.push(pending);
   return starts;
 }
 
@@ -206,8 +203,9 @@ export function turnTimeline(
   let latest: number | undefined;
   for (let i = from; i < events.length; i++) {
     const e = events[i] as AgentEvent;
-    if (e.type === "request") {
-      latest = i;
+    // 脚本里的模型操作不上时间轴,但它的用量同样可能晚到:登记进来,花费按同一规则认领。
+    if (e.type === "request" || e.type === "model/operation") {
+      if (e.type === "request") latest = i;
       if (i < upTo) replies.set(i, { retries: [] });
       continue;
     }
@@ -229,8 +227,10 @@ export function turnTimeline(
   const spans: Span[] = [];
   let step = 0;
   let compactionRequests = 0;
+  let interrupted = false;
   for (let i = from; i < upTo; i++) {
     const e = events[i] as AgentEvent;
+    if (e.type === "session/interrupt") interrupted = true;
     if (e.type === "request") {
       const r = replies.get(i);
       const begin = time(e.at);
@@ -252,6 +252,7 @@ export function turnTimeline(
             : "model";
       if (kind === "compaction") compactionRequests += 1;
       if (kind === "model") step += 1;
+      if (kind === "model" && r.reply?.event.stopReason === "aborted") interrupted = true;
       const label =
         kind === "side"
           ? isGoalCheck(e)
@@ -396,7 +397,26 @@ export function turnTimeline(
 
   // 回合花费:本日志这一段加上各子会话这次运行的;有一个子会话花了钱却算不出来就不给合计,不猜。
   // 回合之间的缓存保活(usage 事件)不是这个回合的活动,不算进来。
-  const own = partCost(events, from, upTo - 1, (i) => events[i]?.type !== "usage", opts.priceFor);
+  // 按请求认领:本回合发出的请求,回答与用量落在下一个回合开始之后(晚回来的旁问)也归本回合;
+  // 落在本回合范围里、却属于更早请求的,归那个更早的回合。
+  const late = new Set<number>();
+  for (const r of replies.values()) {
+    for (const x of [r.reply?.index, r.error?.index, r.usage?.index])
+      if (x !== undefined) late.add(x);
+    for (const retry of r.retries) late.add(retry.index);
+  }
+  const earlier = (e: AgentEvent | undefined) =>
+    e !== undefined && "request" in e && typeof e.request === "number" && e.request < from;
+  // 不用展开参数:一个回合几万次请求时会超出参数个数上限。
+  let lastOwned = upTo - 1;
+  for (const i of late) if (i > lastOwned) lastOwned = i;
+  const own = partCost(
+    events,
+    from,
+    lastOwned,
+    (i) => (i < upTo ? events[i]?.type !== "usage" && !earlier(events[i]) : late.has(i)),
+    opts.priceFor,
+  );
   const children = kept.filter((s) => s.kind === "child" && (s.requests ?? 0) > 0);
   const cost =
     own === undefined && children.length === 0
@@ -419,13 +439,14 @@ export function turnTimeline(
     total,
     shares: { model, tools, retry, compaction, other },
     ...(cost !== undefined && { cost }),
+    ...(interrupted && { interrupted: true as const }),
     rows,
   };
 }
 
 const pct = (x: number) => Math.round(x * 100);
 
-/** 顶部汇总一行:总时长、主线各类占比、回合花费。model 与 tools 总写出来,其余不到 1% 不写。 */
+/** 顶部汇总一行:总时长、主线各类占比、回合花费、是否被打断。model 与 tools 总写出来,其余不到 1% 不写。 */
 export function timelineSummary(t: Timeline): string {
   const s = t.shares;
   const parts = [
@@ -436,6 +457,7 @@ export function timelineSummary(t: Timeline): string {
     ...(pct(s.compaction) > 0 ? [`compaction ${pct(s.compaction)}%`] : []),
     ...(pct(s.other) > 0 ? [`other ${pct(s.other)}%`] : []),
     ...(t.cost !== undefined ? [fmtCostApprox(t.cost)] : []),
+    ...(t.interrupted ? ["interrupted"] : []),
   ];
   return parts.join(" · ");
 }

@@ -12,6 +12,7 @@ import {
   imageSlots,
   messageTokens,
   pctOf,
+  plural,
   roleLabel,
 } from "./inspector-format.js";
 import { messageBodyLines, type RequestRecord, requestUsage } from "./inspector-requests.js";
@@ -72,7 +73,7 @@ export function nativeInputBlock(window: NativeWindow): BodyBlock {
     "native-window",
     "Native window · full canonical input",
     JSON.stringify(window, null, 2),
-    `${window.output.length} items · token size unknown`,
+    `${plural(window.output.length, "item")} · token size unknown`,
   );
 }
 

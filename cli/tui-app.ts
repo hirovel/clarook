@@ -9,7 +9,7 @@
 //   tui-slots     策略槽切换与审批提示
 // 本文件只做:建组件树、建 Agent、建 ctx、接检视器与按键、回放历史、返回 TuiApp 接口。
 
-import { resolve } from "node:path";
+import { basename, resolve, sep } from "node:path";
 import { Agent, type AgentOptions, type DeliverAs, type QueueMode } from "../src/agent.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
 import type { Price } from "../src/cost.js";
@@ -79,6 +79,7 @@ import {
   SessionSetupReview,
   textReview,
 } from "./session-view.js";
+import { subName } from "./task-view.js";
 import type { PromptTemplate } from "./templates.js";
 import {
   FOCUS_OFF,
@@ -155,6 +156,7 @@ import {
   TuiMainScreen,
   truncateToWidth,
   VStack,
+  visibleWidth,
 } from "./ui/index.js";
 import type { LoadedUserShellHandler } from "./user-shell.js";
 
@@ -409,6 +411,33 @@ function typedInputs(events: readonly AgentEvent[]): string[] {
   return out;
 }
 
+/**
+ * 首行:模型信息之后写会话文件,带上 session 字样,说明这是哪个路径。放不下时先省目录、留文件名,
+ * 文件名再从前面省,末尾总在;连这都放不下就不写位置。
+ */
+function headerLine(
+  lead: string,
+  place: { extras: string[]; file: string },
+  width: number,
+): string {
+  const room = width - visibleWidth(lead) - 3;
+  const file = place.file;
+  if (!file) {
+    const extras = place.extras.join(" · ");
+    return extras ? `${lead}${c.subtle(` · ${extras}`)}` : lead;
+  }
+  const base = basename(file);
+  const candidates = [
+    [...place.extras, `session ${file}`],
+    [...place.extras, `session …${sep}${base}`],
+    [`session …${sep}${base}`],
+  ].map((parts) => parts.join(" · "));
+  const fit = candidates.find((text) => visibleWidth(text) <= room);
+  const tail =
+    fit ?? (room >= 16 ? `session …${base.slice(-(room - "session …".length))}` : undefined);
+  return tail ? `${lead}${c.subtle(` · ${tail}`)}` : lead;
+}
+
 export function createTuiApp(
   deps: TuiAppDeps,
   savedInputs = deps.inputs?.read(deps.log.events),
@@ -445,7 +474,11 @@ export function createTuiApp(
           searchCurrentMatchStyle: (t) => c.inverse(t),
         })
       : new TuiMainScreen(terminal, false, deps.redraw ?? "cells");
-  const header = new Block("", { truncate: true });
+  // 首行按宽度排位置;drawHeader 换掉印章与读数后让它重画。
+  let headerLead = "";
+  const header = new Block((width) => headerLine(headerLead, headerPlace, width), {
+    truncate: true,
+  });
   // 终端深浅切换时,这几个根画出的行跟着换成当前色板的颜色。
   const stopFollowingTerminal = followTerminal(tui);
   const transcript = new Retoned();
@@ -457,6 +490,8 @@ export function createTuiApp(
   let settling: { from: number; at: number; index: number } | undefined;
   let settleTimer: ReturnType<typeof setInterval> | undefined;
   let headerRest = "";
+  /** 首行末尾的位置:工作树、会话名,以及会话文件。按宽度排,见 headerLine。 */
+  let headerPlace: { extras: string[]; file: string } = { extras: [], file: "" };
   const stopSettling = () => {
     if (settleTimer) clearInterval(settleTimer);
     settleTimer = undefined;
@@ -481,7 +516,8 @@ export function createTuiApp(
                   settling?.index ?? 0,
                 )
             : c.accent;
-    header.setText(`${tone(G.seal)} ${headerRest}`);
+    headerLead = `${tone(G.seal)} ${headerRest}`;
+    header.invalidate();
   };
   const inputHints = new InputHints(() => ctx);
   const originalEditor = new Editor(tui, editorTheme, { paddingX: 1 });
@@ -670,10 +706,7 @@ export function createTuiApp(
           : readRecording(log, log.path ?? deps.info.sessionFile, i, section),
     },
     ...ctx.children.views.map((v) => ({
-      name:
-        v.info.type === "review"
-          ? `review · sub #${v.info.index}`
-          : `sub #${v.info.index} ${brief(v.info.task)}`,
+      name: v.info.type === "review" ? subName(v.info) : `${subName(v.info)} ${brief(v.info.task)}`,
       events: v.info.log.events,
       ...(v.info.log.recording && { recordingDirectory: v.info.log.recording.directory }),
       recordingFor: (i: number, section?: RecordingSection) =>
@@ -883,18 +916,18 @@ export function createTuiApp(
       const name = sessionName(log.events);
       const tree = deps.worktree;
       const inTree = tree !== undefined && inside(tree.dir, ctx.cwd);
-      const location = [
-        inTree ? `worktree ${tree?.name} · ${tree?.branch}` : undefined,
-        name ? plainDisplayText(name) : undefined,
-        info.sessionFile,
-      ]
-        .filter(Boolean)
-        .join(" · ");
+      headerPlace = {
+        extras: [
+          inTree ? `worktree ${tree?.name} · ${tree?.branch}` : undefined,
+          name ? plainDisplayText(name) : undefined,
+        ].filter((part): part is string => Boolean(part)),
+        file: info.sessionFile,
+      };
       // 印章之后的部分每次完整更新时算一遍;动画帧只重画印章,不重读模型与会话信息。
       headerRest =
         info.providerName === "none"
-          ? `${c.bold(c.brand("clarook"))}  ${c.danger("no model")}  ${c.subtle(`/login to add an API key · ${location}`)}`
-          : `${c.bold(c.brand("clarook"))}  ${c.text(modelLabel)}  ${[c.subtle(info.providerName), windowLabel, c.subtle(location)].filter(Boolean).join(c.subtle(" · "))}`;
+          ? `${c.bold(c.brand("clarook"))}  ${c.danger("no model")}  ${c.subtle("/login to add an API key")}`
+          : `${c.bold(c.brand("clarook"))}  ${c.text(modelLabel)}  ${[c.subtle(info.providerName), windowLabel].filter(Boolean).join(c.subtle(" · "))}`;
       drawHeader();
     },
     updateStatus,

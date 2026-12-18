@@ -11,13 +11,14 @@ import { messageTokens as estimateMessageTokens } from "../src/context.js";
 import type { AgentEvent } from "../src/events.js";
 import type { Message } from "../src/messages.js";
 import { isAnthropicOpaque, toAnthropicWire } from "../src/providers/anthropic.js";
+import { LOW_HIT_RATE } from "./cache-cold.js";
 import {
   compareInputs,
   type InputComparison,
   textDifferenceLabel,
   unchangedTextPrefix,
 } from "./input-comparison.js";
-import { fmtMs, fmtTok } from "./inspector-format.js";
+import { fmtMs, fmtTok, plural } from "./inspector-format.js";
 import { fmtWindow } from "./registry.js";
 import { c, G } from "./theme.js";
 import { plainDisplayText } from "./tui-format.js";
@@ -25,11 +26,18 @@ import { plainDisplayText } from "./tui-format.js";
 type RequestEvent = Extract<AgentEvent, { type: "request" }>;
 type Usage = NonNullable<Extract<AgentEvent, { type: "assistant/message" }>["usage"]>;
 
+/** 数量加名词,1 用单数。界面里的计数都走它。 */
+
+/** keptTail:保留的最近历史(固定 token 数)不小于整段上下文时给出,文案据此说出没有改动的原因。 */
 export function compactionDecisionText(
   e: Extract<AgentEvent, { type: "decision"; slot: "compaction" }>,
+  keptTail?: number,
 ): string {
   const reason = {
-    "no-result": "strategy returned no change",
+    "no-result":
+      keptTail === undefined
+        ? "strategy returned no change"
+        : `nothing is older than the ${fmtTok(keptTail)} tok kept as recent history · /settings preservation`,
     "no-gain": "candidate did not reduce text",
     "input-changed": "summary input changed while waiting",
     failed: `post-turn summary failed${e.error ? `: ${e.error}` : ""}`,
@@ -170,7 +178,7 @@ export function changeNote(input: ChangeInput): string | undefined {
     return note(
       c.muted(G.note),
       c.subtle(
-        `branch summary request · ${messages.length} messages · ≈${fmtTok(tokensOf(messages))} tok`,
+        `branch summary request · ${plural(messages.length, "message")} · ≈${fmtTok(tokensOf(messages))} tok`,
       ),
       "departing route only; target changes after success",
     );
@@ -179,8 +187,8 @@ export function changeNote(input: ChangeInput): string | undefined {
       c.notice(G.compact),
       c.subtle(
         r.operation === "compact"
-          ? `native compaction request · ${messages.length} readable messages · ${r.estimatedTokens === null ? "context size unknown" : `≈${fmtTok(r.estimatedTokens)} tok`}`
-          : `summary request · ${messages.length} messages · ≈${fmtTok(tokensOf(messages))} tok`,
+          ? `native compaction request · ${plural(messages.length, "readable message")} · ${r.estimatedTokens === null ? "context size unknown" : `≈${fmtTok(r.estimatedTokens)} tok`}`
+          : `summary request · ${plural(messages.length, "message")} · ≈${fmtTok(tokensOf(messages))} tok`,
       ),
     );
   if (r.reason === "overflow-retry")
@@ -260,7 +268,7 @@ export function cacheNote(u: Usage, predicted: number | undefined): string | und
   if (u.cacheReadTokens === undefined || u.inputTokens <= 0) return undefined;
   if (predicted === undefined || predicted < CACHE_MIN_TOKENS) return undefined;
   const ratio = u.cacheReadTokens / u.inputTokens;
-  if (ratio >= 0.5) return undefined;
+  if (ratio >= LOW_HIT_RATE) return undefined;
   return `${c.notice(G.compact)} ${c.subtle(
     `cache hit ${Math.round(ratio * 100)}% · ${fmtTok(u.cacheReadTokens)} of ${fmtTok(u.inputTokens)} tok · unchanged text ≈${fmtTok(predicted)} tok · text estimates do not predict cache hits`,
   )}`;
@@ -288,7 +296,7 @@ export function thinkingLines(
     const first = firstLine(body, width);
     const more =
       all.length > 1 || first.endsWith("…")
-        ? `  ${c.subtle(`(${all.length} line${all.length === 1 ? "" : "s"} · Ctrl+T)`)}`
+        ? `  ${c.subtle(`(${plural(all.length, "line")} · Ctrl+T)`)}`
         : "";
     return [`${sign} ${c.subtle(c.italic(first))}${more}`];
   }
@@ -329,7 +337,7 @@ export function resultLines(
     Extract<AgentEvent, { type: "tool/result" }>,
     "name" | "content" | "isError" | "durationMs" | "outcome"
   >,
-  opts: { folded: boolean; head: number; view: ResultView },
+  opts: { folded: boolean; head: number; view: ResultView; written?: string },
   customBody?: readonly string[],
 ): string[] {
   const unknown = r.outcome === "unknown";
@@ -341,9 +349,8 @@ export function resultLines(
   const all = customBody ?? recorded;
   const meta = [
     ...(unknown ? ["result unknown"] : []),
-    recorded.length > 0
-      ? `${recorded.length} line${recorded.length === 1 ? "" : "s"}`
-      : "no output",
+    // 写文件的结果正文是一句回执;头里写写下了什么,与 /diff 同一种量。
+    opts.written ?? (recorded.length > 0 ? plural(recorded.length, "line") : "no output"),
     ...(r.durationMs !== undefined ? [fmtMs(r.durationMs)] : []),
     ...(r.isError && !unknown ? ["error"] : []),
   ];
@@ -356,7 +363,8 @@ export function resultLines(
   if (all.length === 0) return lines;
   const tone = abnormal ? c.muted : c.subtle;
   const body = (l: string) => `  ${customBody ? l : tone(l)}`;
-  const more = (n: number, where: string) => `  ${c.muted(`… +${n} lines${where} · Ctrl+O`)}`;
+  const more = (n: number, where: string) =>
+    `  ${c.muted(`… +${plural(n, "line")}${where} · Ctrl+O`)}`;
   const view = abnormal ? "head" : opts.view;
   const head = abnormal ? Math.max(opts.head, ERROR_LINES) : opts.head;
   const limit = view === "count" ? 0 : head;

@@ -1,6 +1,6 @@
 // 文件恢复与会话改动的界面:/files 列表、/diff 页、树菜单的两行、确认对话框和恢复后的输入框说明。
 // 恢复逻辑在 file-history.ts;这里只决定问什么、显示什么。对话不变时只预填一句说明,发不发由用户决定。
-import { realpathSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { AgentEvent } from "../src/events.js";
 import { history } from "../src/history.js";
@@ -20,6 +20,7 @@ import {
   sessionDiff,
 } from "./file-history.js";
 import { gitAccess, type WorkingTree, workingTree } from "./git-run.js";
+import { plural } from "./inspector-format.js";
 import { keyLabel, pressed } from "./keybindings.js";
 import { oneLine } from "./review.js";
 import { textReview } from "./session-view.js";
@@ -28,13 +29,13 @@ import type { DiffLine } from "./tools/diff.js";
 import type { TuiContext } from "./tui-context.js";
 import { diffText, plainDisplayText, visibleFormatChars } from "./tui-format.js";
 import { choose, title } from "./tui-menu.js";
-import { type Component, wrapTextWithAnsi } from "./ui/index.js";
+import type { Component } from "./ui/index.js";
 
 const COVERAGE =
   "Only write and edit changes are restored. Changes made by bash, by you, by sub-agents or by other tools stay.";
 const BUSY = "Work is running. Stop it before restoring files.";
 const OTHER_ROUTES =
-  "Changes made on other routes of this conversation stay. Select that route to restore them.";
+  "Changes made on other routes of this conversation stay. Select that route in /session tree to restore them.";
 
 /** 主 agent、用户命令或后台子代理还在运行时不恢复:它们可能正写着要恢复的文件。 */
 function busy(ctx: TuiContext): boolean {
@@ -43,7 +44,6 @@ function busy(ctx: TuiContext): boolean {
   return true;
 }
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const preview = (text: string) => oneLine(plainDisplayText(text), 60);
 const listPaths = (paths: string[]) =>
   paths.length > 10
@@ -158,23 +158,21 @@ async function confirmRestore(
   const picked = await choose(
     ctx,
     title(`Restore ${plural(plan.files.length, "file")}`, `to ${opts.point}`),
-    [
-      ...actions,
-      // 说明与文件行不可选;选单按最长一行截断,窄终端里先按宽度折成多行,保证读得全。
-      ...[
-        COVERAGE,
-        ...(otherRoutes ? [OTHER_ROUTES] : []),
+    actions,
+    // 恢复会覆盖文件:上下键到 Cancel 或覆盖项就停,不绕回。
+    undefined,
+    {
+      wrap: false,
+      // 说明与文件清单是正文,不是选项:不编号、不计数、按宽度折行。
+      body: [
         ...plan.files.map(
           (file) =>
             `${displayPath(file.path, ctx.cwd)} · ${file.change}${file.reason ? ` · ${file.reason}` : ""}`,
         ),
-      ]
-        .flatMap((line) => wrapTextWithAnsi(line, Math.max(20, ctx.deps.terminal.columns - 8)))
-        .map((label) => ({ label, disabled: true })),
-    ],
-    // 恢复会覆盖文件:上下键到 Cancel 或覆盖项就停,不绕回。
-    undefined,
-    { wrap: false },
+        c.subtle(COVERAGE),
+        ...(otherRoutes ? [c.subtle(OTHER_ROUTES)] : []),
+      ],
+    },
   );
   if (!picked || picked.row.label === "Cancel" || !ctx.active()) return undefined;
   if (busy(ctx)) return undefined;
@@ -256,14 +254,17 @@ export async function filesCommand(ctx: TuiContext): Promise<void> {
     );
     return;
   }
+  // 没有可撤销的恢复时不列这一项:不编号、不能选的行只会让数字键落空。说明放进正文。
+  const undo = last
+    ? [
+        {
+          label: "Undo last restore",
+          note: `put back ${plural(last.changes.length, "file")} as they were before ${undoTarget(last.record)}`,
+        },
+      ]
+    : [];
   const rows = [
-    {
-      label: "Undo last restore",
-      note: last
-        ? `put back ${plural(last.changes.length, "file")} as they were before ${undoTarget(last.record)}`
-        : "no file restore on this route yet",
-      ...(!last && { disabled: true }),
-    },
+    ...undo,
     ...groups.map((group) => ({
       label: group.position < 0 ? "Session start" : `User · ${preview(group.text)}`,
       note: `Restore files to here · ${plural(group.paths.length, "file")}: ${listPaths(group.paths.map((path) => displayPath(path, ctx.cwd)))}`,
@@ -271,14 +272,22 @@ export async function filesCommand(ctx: TuiContext): Promise<void> {
   ];
   const picked = await choose(
     ctx,
-    title("Files", "write and edit changes on this route, newest first"),
+    title("Files", "write and edit changes, newest first"),
     rows,
+    undefined,
+    {
+      body: [
+        c.subtle(
+          `Only changes on the current route of this conversation; /session tree shows its routes.${last ? "" : " No restore to undo yet."}`,
+        ),
+      ],
+    },
   );
   if (!picked || !ctx.active()) return;
   try {
     const index = rows.indexOf(picked.row as (typeof rows)[number]);
-    if (index === 0) return await undoLastRestore(ctx);
-    const group = groups[index - 1];
+    if (undo.length && index === 0) return await undoLastRestore(ctx);
+    const group = groups[index - undo.length];
     if (!group) return;
     await restoreAfter(
       ctx,
@@ -386,6 +395,33 @@ function sessionPaths(ctx: TuiContext): Set<string> {
 
 const SECTION_NAMES = { staged: "Staged", unstaged: "Unstaged", untracked: "Untracked" } as const;
 
+/**
+ * 没有改动段的文件(二进制、过大、空文件)不写 +0 −0:写它现在的大小,前 8 KiB 有 NUL 字节时说是二进制,
+ * 与 git 和未跟踪文件的读取同一判据。不是普通文件或读不到时返回 undefined,照旧写行数。
+ */
+function fileSize(full: string): string | undefined {
+  try {
+    const st = lstatSync(full);
+    if (!st.isFile()) return undefined;
+    const head = Buffer.alloc(Math.min(st.size, 8192));
+    const fd = openSync(full, "r");
+    try {
+      readSync(fd, head, 0, head.length, 0);
+    } finally {
+      closeSync(fd);
+    }
+    const size =
+      st.size < 1024
+        ? `${st.size} B`
+        : st.size < 1024 * 1024
+          ? `${(st.size / 1024).toFixed(1)} KB`
+          : `${(st.size / 1024 / 1024).toFixed(1)} MB`;
+    return head.includes(0) ? `binary · ${size}` : size;
+  } catch {
+    return undefined;
+  }
+}
+
 /** 工作树页的正文:三组文件,每个文件标出是不是本会话改的。 */
 function treeText(ctx: TuiContext, root: string, tree: WorkingTree): string {
   const mine = sessionPaths(ctx);
@@ -406,8 +442,9 @@ function treeText(ctx: TuiContext, root: string, tree: WorkingTree): string {
         ? c.notice("this session")
         : c.subtle("outside this session");
       const status = key === "untracked" ? "" : `${file.status} `;
+      const size = file.hunks || file.added || file.removed ? undefined : fileSize(full);
       body.push(
-        `${c.bold(c.text(`${status}${shownPath(full, ctx.cwd)}`))}  ${c.success(`+${file.added}`)} ${c.danger(`−${file.removed}`)} ${c.subtle("·")} ${marker}`,
+        `${c.bold(c.text(`${status}${shownPath(full, ctx.cwd)}`))}  ${size ? c.muted(size) : `${c.success(`+${file.added}`)} ${c.danger(`−${file.removed}`)}`} ${c.subtle("·")} ${marker}`,
       );
       if (file.note) body.push(c.subtle(`  ${visibleFormatChars(plainDisplayText(file.note))}`));
       file.hunks?.forEach((hunk, i) => {

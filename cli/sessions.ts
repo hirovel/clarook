@@ -184,11 +184,18 @@ function fmtBytes(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-/** 一行一会话:开始时间、模型、请求数、大小、旁车、最后一条用户消息。 */
+/**
+ * 一行一会话:不带 .jsonl 的文件名(可原样作 --resume 的前缀)、开始时间、模型、请求数、大小、旁车、最后一条用户消息。
+ * 文件名以建立时间开头;与开始时间同一分钟时不再另列时间,复制件的开始时间不同,照列。
+ */
 export function sessionRows(list: SessionSummary[], width = 100): string[] {
   const text = (value: string) => plainDisplayText(value).replace(/\s+/g, " ").trim();
   return list.map((s) => {
-    const when = text(s.startedAt).slice(0, 16).replace("T", " ");
+    const stem = text(s.name.replace(/\.jsonl$/, ""));
+    const started = text(s.startedAt).slice(0, 16);
+    const when = stem.startsWith(started.replace(":", "-"))
+      ? stem
+      : `${stem}  ${started.replace("T", " ")}`;
     const tags = [
       ...(s.fork ? ["copy"] : []),
       ...s.sidecars.map((p) =>
@@ -342,8 +349,10 @@ const isSubagentFile = (name: string): boolean => /-sub-[^/\\]*\.jsonl$/.test(na
  * 按 mtime 从新到旧逐个读,遇到第一份有用户输入的就停,通常只读一份。
  * 子 agent 的会话文件(<父>-sub-<id>.jsonl)与父会话同目录,简报在里面是一条用户消息;
  * 进程被杀时它可能比父会话晚写,接上它等于在子任务的提示词上继续,所以不选。
+ * 给了 cwd 时跳过记录了别的目录的会话:CLAROOK_SESSIONS 与绝对 sessionsDir 让所有项目共用一个目录,
+ * 接上别处的会话等于让工具在那个项目里跑。没记录目录的旧会话不猜,照旧可选。
  */
-export function latestSession(dir = sessionsDir()): string | undefined {
+export function latestSession(dir = sessionsDir(), cwd?: string): string | undefined {
   if (!existsSync(dir)) return undefined;
   const files = readdirSync(dir)
     .filter((f) => isSessionFile(f) && !isSubagentFile(f))
@@ -356,12 +365,26 @@ export function latestSession(dir = sessionsDir()): string | undefined {
       }
     })
     .sort((a, b) => b.mtime - a.mtime);
+  const here = cwd === undefined ? undefined : realDirectory(cwd);
   for (const { file } of files) {
     try {
-      if (summarizeSession(file).userMessages > 0) return file;
+      const summary = summarizeSession(file);
+      if (summary.userMessages === 0) continue;
+      if (here !== undefined && summary.cwd !== undefined && realDirectory(summary.cwd) !== here)
+        continue;
+      return file;
     } catch {}
   }
   return undefined;
+}
+
+/** 两侧走同一种真实路径解析;目录已不存在时退回绝对路径。 */
+function realDirectory(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return resolve(path);
+  }
 }
 
 export function newSessionPath(dir = sessionsDir(), suffix = ""): string {
@@ -371,7 +394,10 @@ export function newSessionPath(dir = sessionsDir(), suffix = ""): string {
   );
 }
 
-/** 命令按原文件路径或唯一文件名前缀定位，显示用 UUID 不参与匹配。 */
+/**
+ * 命令按原文件路径或唯一文件名前缀定位。文件名一个都不匹配时,再按界面、检视器与 RPC 显示的会话 ID
+ * (全文或唯一前缀)找;这一步要读每份会话,只在文件名找不到时做。
+ */
 export function resolveSessionFile(reference: string, dir: string, cwd = process.cwd()): string {
   if (!reference.trim()) throw new Error("Session file prefix is empty.");
   if (existsSync(resolve(cwd, reference)) || /[/\\]/.test(reference)) return reference;
@@ -383,12 +409,29 @@ export function resolveSessionFile(reference: string, dir: string, cwd = process
   // 父会话的前缀也是它的子 agent 文件的前缀:只剩一份不是子 agent 文件时就是它。
   const parents = matches.filter((file) => !isSubagentFile(file));
   if (parents.length === 1) return resolve(dir, parents[0] as string);
-  if (matches.length > 1)
-    throw new Error(
-      `Ambiguous session file prefix "${plainDisplayText(reference)}":\n${matches
+  const ambiguous = (kind: string, names: string[]) =>
+    new Error(
+      `Ambiguous session ${kind} prefix "${plainDisplayText(reference)}":\n${names
         .sort()
         .map((file) => `  ${plainDisplayText(file)}`)
         .join("\n")}\nUse a longer prefix or an explicit path.`,
+    );
+  if (matches.length > 1) throw ambiguous("file", matches);
+  const ids = files.flatMap((file) => {
+    try {
+      const id = summarizeSession(join(dir, file)).sessionId;
+      return id?.startsWith(reference) ? [{ file, full: id === reference }] : [];
+    } catch {
+      return [];
+    }
+  });
+  const fullId = ids.filter((entry) => entry.full);
+  const byId = fullId.length === 1 ? fullId : ids;
+  if (byId.length === 1) return resolve(dir, (byId[0] as { file: string }).file);
+  if (byId.length > 1)
+    throw ambiguous(
+      "ID",
+      byId.map((entry) => entry.file),
     );
   throw new Error(`session file not found: ${plainDisplayText(reference)}`);
 }
@@ -400,6 +443,7 @@ export function resolveSessionFile(reference: string, dir: string, cwd = process
 export function openSession(
   args: Pick<CommonArgs, "resume" | "continue">,
   dir = sessionsDir(),
+  cwd = process.cwd(),
 ): {
   log: EventLog;
   sessionFile: string;
@@ -409,7 +453,7 @@ export function openSession(
     args.resume !== undefined
       ? resolveSessionFile(args.resume, dir)
       : args.continue
-        ? latestSession(dir)
+        ? latestSession(dir, cwd)
         : undefined;
   if (target) {
     if (!existsSync(target)) throw new Error(`session file not found: ${target}`);
@@ -417,7 +461,8 @@ export function openSession(
     recordUnresolvedCalls(log);
     return { log, sessionFile: target, resumed: true };
   }
-  if (args.continue) throw new Error(`no session to resume in ${dir}/`);
+  if (args.continue)
+    throw new Error(`no session to resume for ${plainDisplayText(cwd)} in ${dir}/`);
   const sessionFile = newSessionPath(dir);
   return { log: new EventLog(sessionFile), sessionFile, resumed: false };
 }

@@ -191,6 +191,9 @@ describe("Palette 组件", () => {
     p.handleInput("z");
     p.handleInput("z");
     expect(plain(p.render())).toContain("no match");
+    // Ctrl+U 与输入框一样清掉整段搜索文字。
+    p.handleInput("\x15");
+    expect(plain(p.render())).toContain("› /model");
     let chosen = -1;
     let height = 18;
     const many = new Palette(

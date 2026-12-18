@@ -2,8 +2,18 @@ import { estimateTokens, messageTokens } from "../src/context.js";
 import type { AgentEvent } from "../src/events.js";
 import { composeContext, type Message, type Provenance } from "../src/messages.js";
 import type { NativeWindow } from "../src/provider.js";
+import { settingDef } from "../src/settings.js";
+import { setupValue } from "../src/setup.js";
 import { contentText } from "../src/tool-result.js";
-import { clock, fmtMs, fmtTok, indent, messageImageSlots, roleLabel } from "./inspector-format.js";
+import {
+  clock,
+  fmtMs,
+  fmtTok,
+  indent,
+  messageImageSlots,
+  plural,
+  roleLabel,
+} from "./inspector-format.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
 
@@ -31,6 +41,25 @@ export type CompactionRecord = {
   event: CompactionEvent;
   summaryTokens: number;
 };
+
+// 内置策略写进事件的标识 → compaction 设置的取值。名字与 /settings、/pipeline 同源(setupValue);
+// 自定义模块的标识认不出,原样显示。
+const STAGE = String.raw`(?:clearToolResults|llmSummarize)\([^)]*\)`;
+const STRATEGY_SETTING: [RegExp, string][] = [
+  [/^llmSummarize\(/, "llm"],
+  [/^clearToolResults\(/, "clear"],
+  [new RegExp(`^pipeline\\(${STAGE}(?: → ${STAGE})*\\)$`), "pipeline"],
+  [/^checkpointSummary$/, "summary"],
+  [/^nativeCompact$/, "native"],
+];
+
+/** 压缩策略给人读的名字;内部标识只在详情的 identifier 行出现。 */
+export function strategyLabel(strategy: string | undefined): string {
+  if (!strategy) return "unnamed strategy";
+  const value = STRATEGY_SETTING.find(([pattern]) => pattern.test(strategy))?.[1];
+  const def = settingDef("compaction");
+  return value && def ? setupValue(def, value) : strategy;
+}
 
 /** 压缩发生前的有效内容;后置编辑不能改写历史对照,原事件另在 Events 阅读。 */
 export function compactionChanges(events: readonly AgentEvent[], index: number): CompactionChanges {
@@ -92,19 +121,21 @@ export function compactionRow(
   const parts: string[] = [];
   if (e.native) {
     parts.push(
-      `known text ${fmtTok(rec.coveredTokens)} tok → native window ${e.native.output.length} items · size unknown`,
+      `known text ${fmtTok(rec.coveredTokens)} tok → native window ${plural(e.native.output.length, "item")} · size unknown`,
     );
   } else if (rec.covered.length > 0) {
     const ratio =
       rec.coveredTokens > 0 ? Math.round((rec.summaryTokens / rec.coveredTokens) * 100) : 0;
     parts.push(
-      `input (${rec.covered.length} messages · ${fmtTok(rec.coveredTokens)} tok) → summary ${fmtTok(rec.summaryTokens)} tok · ${ratio}%`,
+      `replaced ${plural(rec.covered.length, "message")} · ${fmtTok(rec.coveredTokens)} tok → stored summary ${fmtTok(rec.summaryTokens)} tok · ${ratio}%`,
     );
   }
   if (rec.cleared.length > 0) {
-    parts.push(`cleared ${rec.cleared.length} tool results (${fmtTok(rec.clearedTokens)} tok)`);
+    parts.push(
+      `cleared ${plural(rec.cleared.length, "tool result")} (${fmtTok(rec.clearedTokens)} tok)`,
+    );
   }
-  const body = `${`#${rec.n}`.padEnd(4)} ${visibleSourceText(clock(e.at))}  ${visibleSourceText(e.strategy ?? "unnamed strategy")}  ${parts.join("  ")}`;
+  const body = `${`#${rec.n}`.padEnd(4)} ${visibleSourceText(clock(e.at))}  ${visibleSourceText(strategyLabel(e.strategy))}  ${parts.join("  ")}`;
   return `${selected ? selectedText(G.cursor) : " "} ${selected ? selectedText(body) : c.muted(body)}`;
 }
 
@@ -146,10 +177,17 @@ export function compactionLines(
     case 1: {
       const row = (k: string, v: string) =>
         `${c.muted(k.padEnd(12))} ${c.text(visibleSourceText(v))}`;
-      const lines = [row("time", e.at), row("strategy", e.strategy ?? "unnamed")];
+      const lines = [
+        row("time", e.at),
+        row("strategy", strategyLabel(e.strategy)),
+        row("identifier", e.strategy ?? "none recorded"),
+      ];
       if (e.native) {
         lines.push(
-          row("replacement", `native window · ${e.native.output.length} items · size unknown`),
+          row(
+            "replacement",
+            `native window · ${plural(e.native.output.length, "item")} · size unknown`,
+          ),
           row("source", `${e.native.protocol} · ${e.native.provider} · ${e.native.model}`),
           row("endpoint", e.native.endpoint),
           row("known text", `${rec.coveredTokens} tok; excludes prior native window`),
@@ -159,27 +197,33 @@ export function compactionLines(
         lines.push(
           row(
             "covers",
-            `input positions #${e.coversFrom ?? 1} to #${(e.coversUpTo ?? 0) - 1}, ${rec.covered.length} messages`,
+            `input positions #${e.coversFrom ?? 1} to #${(e.coversUpTo ?? 0) - 1}, ${plural(rec.covered.length, "message")}`,
           ),
-          row("original", `${rec.coveredTokens} tok`),
-          row("summary", `${rec.summaryTokens} tok`),
-          row("ratio", `${Math.round(ratio * 100)}% (summary / original)`),
+          row("replaced", `${rec.coveredTokens} tok · estimated text of the replaced messages`),
+          row(
+            "stored",
+            `${rec.summaryTokens} tok · estimated summary text kept in the log, including any appended file lists`,
+          ),
+          row("ratio", `${Math.round(ratio * 100)}% (stored / replaced)`),
         );
       }
       if (rec.cleared.length > 0) {
         lines.push(
           row(
             "cleared",
-            `${rec.cleared.length} tool results, ${rec.clearedTokens} tok, replaced by placeholders in the projection`,
+            `${plural(rec.cleared.length, "tool result")}, ${rec.clearedTokens} tok, replaced by placeholders in the projection`,
           ),
         );
       }
-      if (e.tokensBefore !== undefined) lines.push(row("before", `${fmtTok(e.tokensBefore)} tok`));
+      if (e.tokensBefore !== undefined)
+        lines.push(
+          row("before", `${fmtTok(e.tokensBefore)} tok · whole context when it triggered`),
+        );
       if (e.usage)
         lines.push(
           row(
             "summary request",
-            `${e.usage.inputTokens}→${e.usage.outputTokens} tok · ${fmtMs(e.latencyMs)}`,
+            `${e.usage.inputTokens} in → ${e.usage.outputTokens} out tok · ${fmtMs(e.latencyMs)} · measured model call that wrote the summary`,
           ),
         );
       lines.push("");
@@ -187,10 +231,10 @@ export function compactionLines(
         const max = Math.max(rec.coveredTokens, rec.summaryTokens, 1);
         const bar = (n: number) => "█".repeat(Math.max(1, Math.round((n / max) * 30))).padEnd(30);
         lines.push(
-          `${c.muted("original")} ${c.subtle(bar(rec.coveredTokens))} ${c.subtle(`${rec.coveredTokens} tok`)}`,
+          `${c.muted("replaced")} ${c.subtle(bar(rec.coveredTokens))} ${c.subtle(`${rec.coveredTokens} tok`)}`,
         );
         lines.push(
-          `${c.muted("summary ")} ${c.subtle(bar(rec.summaryTokens))} ${c.subtle(`${rec.summaryTokens} tok`)}`,
+          `${c.muted("stored  ")} ${c.subtle(bar(rec.summaryTokens))} ${c.subtle(`${rec.summaryTokens} tok`)}`,
         );
         lines.push("");
       }
@@ -212,7 +256,7 @@ export function compactionLines(
         ];
       const lines = [
         c.subtle(
-          `Context before this compaction: ${rec.covered.length} effective messages replaced, ${rec.coveredTokens} text tok.`,
+          `Context before this compaction: ${plural(rec.covered.length, "effective message")} replaced, ${rec.coveredTokens} text tok.`,
         ),
         c.subtle(
           "Pipeline stages can change the summary request; inspect that request separately. Raw originals remain in Events.",
@@ -244,7 +288,7 @@ export function compactionLines(
       if (e.summary === undefined) return [c.subtle("This compaction has no summary.")];
       return [
         c.subtle(
-          `Summary, ${rec.summaryTokens} tok; enters every later request as one user message.`,
+          `Stored summary, ${rec.summaryTokens} tok including any appended file lists; enters every later request as one user message.`,
         ),
         "",
         ...indent(visibleSourceText(e.summary), "").map((l) => c.text(l)),
@@ -254,7 +298,7 @@ export function compactionLines(
       if (rec.cleared.length === 0) return [c.subtle("This compaction cleared no tool results.")];
       const lines = [
         c.subtle(
-          `The ${rec.cleared.length} effective tool results before clearing, ${rec.clearedTokens} text tok. Raw originals remain in Events.`,
+          `The ${plural(rec.cleared.length, "effective tool result")} before clearing, ${rec.clearedTokens} text tok. Raw originals remain in Events.`,
         ),
         "",
       ];

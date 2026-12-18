@@ -52,7 +52,7 @@ import type {
   ProviderResponseInfo,
   ToolDef,
 } from "./provider.js";
-import { errorMessage, isContextOverflow } from "./providers/errors.js";
+import { errorMessage, isContextOverflow, ProviderError } from "./providers/errors.js";
 import { captureToolDefinitions } from "./tool-definitions.js";
 import { declaredTools, reconcileToolSelection } from "./tool-discovery.js";
 import {
@@ -787,6 +787,22 @@ const FIRST_OUTPUT: ReadonlySet<GenerationUpdate["type"]> = new Set([
 const LENGTH_NOTICE =
   "Not executed: the response reached the token or context limit, so the arguments may be incomplete. Issue this tool call again.";
 
+const FILLED_WINDOW =
+  "Response incomplete: the input filled the context window and no output was generated.";
+
+/**
+ * 截断且零输出、输入(含缓存读)占满 99% 窗口:服务端先把输入截到窗口再停,按溢出处理(照 pi 的 MiMo 判据)。
+ * 其他截断不算;pi 的"低于期望输出上限就重试"不采用,那会给正常截断多付一次。
+ */
+function filledWindow(turn: AssistantTurn, window: number): boolean {
+  return (
+    turn.stopReason === "length" &&
+    window > 0 &&
+    turn.usage?.outputTokens === 0 &&
+    turn.usage.inputTokens >= window * 0.99
+  );
+}
+
 /**
  * 跑一个 turn:从当前日志出发,循环 step 直到无事可欠(模型不调工具且队列为空)、
  * 被打断、或终止策略叫停。所有状态变化都以事件落盘,函数本身不持有状态。
@@ -932,6 +948,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
         deps.onTerminalFailure?.({ source: "provider", error });
       throw error;
     };
+    let filled: ProviderError | undefined;
     try {
       turn = await completeRecorded(
         log,
@@ -952,10 +969,23 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
           requestFailure = failure;
         },
       );
+      if (cfg && !overflowRecovered && filledWindow(turn, cfg.window)) {
+        // 空回答不记成助手消息,重发里不带它;用量已由 request/usage 计入。
+        filled = new ProviderError(FILLED_WINDOW, { kind: "overflow" });
+        log.append({
+          type: "request/error",
+          at: now(),
+          request,
+          error: FILLED_WINDOW,
+          kind: "overflow",
+        });
+        throw filled;
+      }
     } catch (err) {
       if (signal?.aborted) return "aborted";
       // 溢出恢复:压缩取得进展才许重试,且只重试一次。
-      const overflow = cfg && (cfg.isOverflow ?? defaultIsOverflow)(err as Error);
+      const overflow =
+        cfg && (err === filled || (cfg.isOverflow ?? defaultIsOverflow)(err as Error));
       if (!cfg || !overflow || overflowRecovered) return terminal(err);
       overflowRecovered = true;
       const progressed = await compactContext(deps, cfg, "overflow", undefined, model);

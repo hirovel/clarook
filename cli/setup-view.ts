@@ -1290,11 +1290,15 @@ export class SetupView implements Component {
     const wide = width >= 100 && m.kind !== "text";
     const home =
       m.kind === "browse" && !this.searching && !this.query && this.section === undefined;
-    const rowHeight = home ? 3 : 1;
+    // 首页每组三行(名字、读数、分隔线);矮终端里放不下全部时每组一行,说明栏只留几行,列表拿大部分高度。
+    const tall = home && (wide || room >= rows.length * 3 + 6);
+    const compactHome = home && !tall;
+    const rowHeight = tall ? 3 : 1;
     const listWidth = wide ? Math.floor(inner * 0.45) : inner;
     const activeDef = "def" in m ? m.def : rows[this.index]?.def;
+    const shownDetail = this.detail(rows[this.index], !wide, wide ? inner - listWidth - 3 : inner);
     const details = wrap(
-      this.detail(rows[this.index], !wide, wide ? inner - listWidth - 3 : inner),
+      compactHome ? shownDetail.filter(Boolean) : shownDetail,
       wide ? inner - listWidth - 3 : inner,
     );
     if (m.kind === "presetReview") {
@@ -1306,20 +1310,22 @@ export class SetupView implements Component {
       ? room
       : m.kind === "text"
         ? 0
-        : Math.min(
-            Math.max(
-              1,
-              Math.floor(
-                room *
-                  (m.kind === "members" && m.def.key === "statusWidgets"
-                    ? 0.55
-                    : activeDef
-                      ? 0.3
-                      : 0.55),
+        : compactHome
+          ? Math.max(1, Math.min(rows.length, room - 1 - Math.min(4, details.length)))
+          : Math.min(
+              Math.max(
+                1,
+                Math.floor(
+                  room *
+                    (m.kind === "members" && m.def.key === "statusWidgets"
+                      ? 0.55
+                      : activeDef
+                        ? 0.3
+                        : 0.55),
+                ),
               ),
-            ),
-            Math.max(rows.length * rowHeight, 1),
-          );
+              Math.max(rows.length * rowHeight, 1),
+            );
     // 首页每项占三行;导航仍按设置项移动,视口按实际终端行计算。
     const visible = Math.max(
       1,
@@ -1333,7 +1339,7 @@ export class SetupView implements Component {
     );
     const list = rows.slice(start, start + visible).flatMap((row, offset) => {
       const selected = start + offset === this.index && !this.action;
-      if (home) {
+      if (tall) {
         const title = `${selected ? G.cursor : " "} ${row.title}`;
         return [
           truncateToWidth(selected ? selectedText(title) : c.muted(title), listWidth, "…", true),
@@ -1341,7 +1347,12 @@ export class SetupView implements Component {
           c.subtle("─".repeat(listWidth)),
         ];
       }
-      const titleWidth = Math.max(8, Math.min(29, Math.floor(listWidth * 0.58)));
+      // 首页每组一行时名字列只取最长的组名,读数多留些宽度。
+      const longest = Math.max(...rows.map((r) => visibleWidth(r.title))) + 1;
+      const titleWidth = Math.max(
+        8,
+        Math.min(29, Math.floor(listWidth * 0.58), compactHome ? longest : 29),
+      );
       const title = truncateToWidth(row.title, titleWidth, "…", true);
       const value = row.value ? ` ${row.value}` : "";
       const line = `${selected ? G.cursor : " "} ${title}${value}`;
@@ -1358,7 +1369,12 @@ export class SetupView implements Component {
     const body: string[] = [];
     const clippedDetails = (available: number) => {
       const lines = details.slice(0, available);
-      if ((activeDef || m.kind === "references") && details.length > available && available > 0)
+      // 截掉的说明以 … 收尾,不停在半句上。
+      if (
+        (activeDef || home || m.kind === "references") &&
+        details.length > available &&
+        available > 0
+      )
         lines[available - 1] = c.subtle(
           actions.some((a) => a.title === "Details") ? "… [Details] shows full text" : "…",
         );

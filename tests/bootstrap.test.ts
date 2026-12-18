@@ -101,6 +101,20 @@ describe("入口参数与会话文件", () => {
     at("2026-09-04T04.jsonl", 4_000_000);
     at("2026-09-01T01-sub-0c1d.jsonl", 6_000_000);
     expect(latestSession(tmp)?.endsWith("2026-09-01T01.jsonl")).toBe(true);
+    // 共用会话目录(CLAROOK_SESSIONS、绝对 sessionsDir)时只接当前目录的会话;没记目录的旧会话照旧可选。
+    const here = join(tmp, "a");
+    const there = join(tmp, "b");
+    mkdirSync(here);
+    mkdirSync(there);
+    const bound = `${JSON.stringify({ type: "session/directory", at: "t", cwd: there, environment: "" })}\n${used}`;
+    writeFileSync(join(tmp, "2026-09-05T05.jsonl"), bound);
+    at("2026-09-05T05.jsonl", 7_000_000);
+    expect(latestSession(tmp, here)?.endsWith("2026-09-01T01.jsonl")).toBe(true);
+    expect(latestSession(tmp, there)?.endsWith("2026-09-05T05.jsonl")).toBe(true);
+    const shared = join(tmp, "shared");
+    mkdirSync(shared);
+    writeFileSync(join(shared, "b.jsonl"), bound);
+    expect(() => openSession({ continue: true }, shared, here)).toThrow("no session to resume");
 
     const file = join(tmp, "s.jsonl");
     const first = new EventLog(file);
@@ -128,6 +142,19 @@ describe("入口参数与会话文件", () => {
     expect(ambiguous).toThrow("2026-09-01T01.jsonl");
     expect(ambiguous).toThrow("2026-09-02T02.jsonl");
     expect(() => openSession({ resume: "2026-09-03", continue: false }, tmp)).toThrow("not found");
+    // 界面、检视器与 RPC 显示的会话 ID:文件名都不匹配时按 ID 全文或唯一前缀找;前缀冲突报歧义。
+    const identity = (sessionId: string) =>
+      `${JSON.stringify({ type: "session/identity", at: "t", sessionId })}\n`;
+    writeFileSync(join(tmp, "id-one.jsonl"), identity("0d8f2f9a-75a2-4340-bd49-ae599b52e569"));
+    writeFileSync(join(tmp, "id-two.jsonl"), identity("0d8f7777-0000-4000-8000-000000000000"));
+    for (const reference of ["0d8f2f9a-75a2-4340-bd49-ae599b52e569", "0d8f2f"]) {
+      const selected = openSession({ resume: reference, continue: false }, tmp);
+      expect(selected.sessionFile).toBe(join(tmp, "id-one.jsonl"));
+      selected.log.recording?.dispose();
+    }
+    expect(() => openSession({ resume: "0d8f", continue: false }, tmp)).toThrow(
+      /Ambiguous session ID prefix "0d8f":\n {2}id-one\.jsonl\n {2}id-two\.jsonl\n/,
+    );
     expect(() => openSession({ resume: "", continue: false }, tmp)).toThrow("prefix is empty");
     expect(readFileSync(file)).toEqual(source);
     expect(() => openSession({ resume: join(tmp ?? "", "nope.jsonl"), continue: false })).toThrow(

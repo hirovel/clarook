@@ -624,11 +624,16 @@ describe("命令选单", () => {
       expect(app.dialogLines()).toEqual([]);
       term.resize(110, 40);
 
+      // 还没有可撤销的恢复:撤销不占编号,说明写在正文里。
       await app.command("/files");
       expect(menu()).toContain("Restore files to here · 3 files: a.txt, b.txt, c.txt");
-      await pick("2");
+      expect(menu()).not.toContain("Undo last restore");
+      expect(menu().replace(/\s+/g, " ")).toContain("No restore to undo yet.");
+      await pick("1");
+      // 说明与文件清单是正文:只有两个选项编号、计数。
       expect(menu()).toContain("Only write and edit changes are restored.");
       expect(menu()).toContain("b.txt · created");
+      expect(menu()).toContain("Selected 1/2 · ↑↓ or 1–2 choose");
       await pick("1");
       expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("before");
       expect(existsSync(join(dir, "b.txt"))).toBe(false);

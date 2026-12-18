@@ -12,9 +12,10 @@ import {
   compactionChanges,
   compactionLines,
   compactionRow,
+  strategyLabel,
 } from "../cli/inspector-compactions.js";
 import { eventSummary, projectionLines } from "../cli/inspector-events.js";
-import { cacheUsageLines, fmtMs, fmtTok } from "../cli/inspector-format.js";
+import { cacheUsageLines, cutAtWord, fmtMs, fmtTok } from "../cli/inspector-format.js";
 import { collectRequests, messageBodyLines, requestUsage } from "../cli/inspector-requests.js";
 import { type RequestRecording, readRequestRecording } from "../cli/session-records.js";
 import { timelineLines, timelineSummary, turnStarts, turnTimeline } from "../cli/timeline.js";
@@ -125,6 +126,10 @@ describe("请求检视器", () => {
       .join("\n");
     expect(Buffer.from(testImage.data, "base64")).toHaveLength(68);
     expect(imageBody).toContain("68 bytes");
+    // 截短落在词边界,尾部 …;一个长词没有可用的边界时按字截;放得下原样。
+    expect(cutAtWord("it as text; HTML becomes markdown", 24)).toBe("it as text; HTML…");
+    expect(cutAtWord("abcdefghijklmnop", 8)).toBe("abcdefg…");
+    expect(cutAtWord("short", 8)).toBe("short");
     const rich = [
       { type: "text" as const, text: "before image" },
       { type: "image" as const, ...testImage },
@@ -276,10 +281,11 @@ describe("请求检视器", () => {
     expect(insp.isDetail).toBe(true);
     expect(doc).toContain("Request #1");
     expect(doc).toContain("[1 summary]");
-    expect(doc).toContain("HTTP body: 1 attempt(s) recorded before dispatch");
+    expect(doc).toContain("HTTP body: 1 attempt recorded before dispatch");
     expect(doc).not.toContain("HTTP body: not captured");
-    expect(doc).toContain("2 messages · 1 tools");
-    expect(doc).toContain("threshold 80000");
+    expect(doc).toContain("2 messages · 1 tool ·");
+    // 百分比是已用的份额,剩余写成 tok,不让 90% 读成两种意思。
+    expect(doc).toMatch(/threshold +80000 tok · <?\d+% used · \d+ tok left before compaction/);
     expect(doc).toContain("measured in");
     expect(doc).toContain("cache hit 800 tok");
     expect(doc).toContain("stop reason");
@@ -311,6 +317,17 @@ describe("请求检视器", () => {
     for (const key of ["f", "j", "k", "g", "G", "q", "s", "h", "l"]) insp.handleInput(key);
     expect(text()).toBe(unchanged);
     expect(text()).toContain("[−] 2. user");
+    // 60×20:块列表至少占半屏;放不下的说明行移到块列表末尾,翻页能读到。
+    const small = build(log, provider, 20);
+    small.insp.handleInput("\r");
+    small.insp.handleInput("3");
+    const shown = small.insp.render(60).map(stripAnsi);
+    expect(shown).toHaveLength(20);
+    const [, from, to] = shown.join("\n").match(/lines (\d+)-(\d+) of/) ?? [];
+    expect(Number(to) - Number(from) + 1).toBeGreaterThanOrEqual(10);
+    for (let i = 0; i < 6; i++) small.insp.handleInput("\x1b[6~");
+    expect(small.text(60)).toContain("Request notes (moved here for space)");
+    expect(small.text(60)).toContain("Since request #1");
 
     insp.handleInput("4");
     doc = text();
@@ -702,6 +719,16 @@ describe("请求检视器", () => {
     expect(doc).toContain("kernel");
     expect(doc).toContain("sent");
     expect(doc).toMatch(/→ .+ · \d+ msgs · ≈/);
+    // 用量事件指向的请求用请求页与对话里的编号,不用事件下标。
+    const second = log.events.map((e) => e.type).lastIndexOf("request");
+    expect(doc).toContain("≈ request #2 · fake · 1500 in · 10 out");
+    expect(doc).not.toContain(`request #${second}`);
+    // 60 列:两行一条,一句话独占第二行,不被短列挤成几个字。
+    const narrow = insp.render(60).map(stripAnsi);
+    expect(narrow).toHaveLength(30);
+    expect(narrow.join("\n")).toMatch(
+      /#\d+ +\S+ +request\/usage +kernel *\n +≈ request #2 · fake · 1500 in · 10 out/,
+    );
     // 筛选、页签和详情第一、三页由 inspector-events 的界面用例覆盖;这里看真实会话的原样 JSON。
     insp.handleInput("\x1b[H");
     insp.handleInput("\r");
@@ -1548,10 +1575,21 @@ describe("压缩对照", () => {
     if (!a || !b) throw new Error("应有两条");
     const row = stripAnsi(compactionRow(events, a, true));
     expect(row).toContain("#1");
-    expect(row).toContain("llmSummarize(structuredFull, replay)");
-    expect(row).toContain("input (3 messages");
-    expect(row).toContain("→ summary");
+    // 策略用 /settings 与 /pipeline 的名字,内部标识只在详情的 identifier 行。
+    expect(row).toContain("Model summary");
+    expect(row).not.toContain("llmSummarize");
+    expect(row).toContain("replaced 3 messages");
+    expect(row).toContain("→ stored summary");
+    expect(stripAnsi(compactionRow(events, b, false))).toContain("Clear tool results");
+    expect(
+      strategyLabel(
+        "pipeline(clearToolResults(keepRecent=0, clearAtLeast=1) → llmSummarize(structuredFull, replay))",
+      ),
+    ).toBe("Clear then summarize");
+    expect(strategyLabel("checkpointSummary")).toBe("Structured summary");
+    expect(strategyLabel("./my-strategy.mjs")).toBe("./my-strategy.mjs");
     const overview = compactionLines(events, a, 1).map(stripAnsi).join("\n");
+    expect(overview).toMatch(/identifier +llmSummarize\(structuredFull, replay\)/);
     expect(overview).toContain("ratio");
     expect(overview).toContain("summary request");
     expect(overview).toContain("Raw originals remain in Events");
@@ -1747,6 +1785,25 @@ describe("回合时间线", () => {
         request(20010),
       ]),
     ).toEqual([0, 12, 15]);
+    // `--instructions-as user` 的前言是会话开头的一条用户消息:它不是回合,回合从随后那条算起。
+    const preamble: AgentEvent = { type: "user/message", at: at(0), text: "project instructions" };
+    expect(turnStarts([preamble])).toEqual([]);
+    expect(
+      turnStarts([preamble, { type: "user/message", at: at(5000), text: "go" }, request(5010)]),
+    ).toEqual([1]);
+    // 回合里发出的旁问在下一个回合开始之后才回来:花费归发出它的回合,各回合之和不丢这一笔。
+    const side: AgentEvent[] = [
+      { type: "user/message", at: at(0), text: "one" },
+      request(10),
+      { ...request(20), reason: "side" } as AgentEvent,
+      ...reply(510, 1),
+      { type: "user/message", at: at(600), text: "two" },
+      request(610),
+      reply(1500, 2)[0] as AgentEvent,
+      ...reply(1110, 6),
+    ];
+    expect(turnTimeline(side, 0, { priceFor: () => price })?.cost).toBeCloseTo(0.0024);
+    expect(turnTimeline(side, 1, { priceFor: () => price })?.cost).toBeCloseTo(0.0012);
     // 子会话的运行事实记在子日志里:这个回合期间跑完的一次运行占一行,请求数与花费取自子日志,回合花费把它算进去。
     const child: AgentEvent[] = [
       {
@@ -1800,6 +1857,7 @@ describe("回合时间线", () => {
           payload: { id: "c" },
         },
         { type: "user/message", at: at(2), text: "the task" },
+        request(3),
       ]),
     ).toEqual([2]);
   });
@@ -1838,6 +1896,7 @@ describe("回合时间线", () => {
         request(0),
         { type: "retry", at: at(100), request: 1, attempt: 1, delayMs: 20000, error: "429" },
         { type: "request/error", at: at(400), request: 1, error: "aborted" },
+        { type: "session/interrupt", at: at(400) },
       ],
       0,
     );
@@ -1845,6 +1904,10 @@ describe("回合时间线", () => {
       ["model", 0, 100],
       ["retry", 100, 300],
     ]);
+    // 被打断的回合在汇总行里写明,不与正常结束的回合混在一起。
+    expect(timelineSummary(interrupted as NonNullable<typeof interrupted>)).toContain(
+      "interrupted",
+    );
   });
 
   it("并行工具:各占一行、横条重叠,占比按并集算;没记录的空隙标成 prepare", () => {

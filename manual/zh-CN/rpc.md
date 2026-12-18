@@ -62,3 +62,35 @@
 ```
 
 `confirm` 用 `confirmed: true` 或 `false` 答复，任何对话都可用 `cancelled: true` 取消。带 `timeout` 的对话到时、signal 中止或连接关闭都按取消结算，迟到的答复被忽略。`notify`、`setStatus`、`setWidget`（仅字符串行）、`setTitle`、`set_editor_text` 只发送不等待。`custom` 返回 `undefined`，终端专属方法不做任何事。
+
+## 一次性运行
+
+`clarook once "任务"` 跑一轮就退出。标准输出只放结果，形式有三种。说明、警告与错误写到标准错误，所以 `> 文件` 只收到结果。
+
+- 不加选项时，回答文字流式写到标准输出。标准错误最后一行是 `[session: 文件]`。
+- `--json` 在运行结束时打印一个 JSON 对象。
+- `--events` 把每条会话事件按记录顺序写到标准输出，一行一个 JSON。同时加 `--json` 时，最后一行是带 `"type": "summary"` 的汇总。
+
+`--json` 汇总的字段：
+
+| 字段 | 含义 |
+|---|---|
+| `ok` | 这一轮完成时为 `true`。失败或回答停在输出上限时为 `false` |
+| `outcome` | `idle`（完成）、`aborted`，或 `stopped:原因`（输出上限、`--max-steps`、`--max-cost`） |
+| `model`、`provider`、`selectedModel` | 最后一次请求的模型；`provider` 与 `selectedModel` 已知时才有 |
+| `steps`、`requests`、`toolCalls`、`retries`、`compactions` | 只算本次运行 |
+| `usage` | 本次运行的 `inputTokens`、`outputTokens`、`cacheReadTokens`、`cacheWriteTokens` |
+| `estimatedCostUsd`、`knownEstimatedCostUsd`、`estimatedCostStatus` | 只在加了 `--show-cost-estimate` 时出现 |
+| `text` | 最后一条回答的文字，被截断时也有 |
+| `sessionFile` | 会话文件，可交给 `--resume` |
+| `tasks` | 这个会话里启动的子 agent 运行 |
+| `error` | 只在失败时出现，写原因。计数与用量照报，因为失败前发出的请求已经计费 |
+
+退出码：
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | 这一轮完成。停在 `--max-steps` 或 `--max-cost` 也是 0，看 `outcome` |
+| 1 | 开始之后失败，或回答停在输出上限。标准输出仍有已收到的文字，标准错误写原因 |
+| 2 | 没有开始：配置无效、缺 key、未知选项、会话文件不存在。标准错误一行原因 |
+| 129、130、143 | 被 SIGHUP、SIGINT 或 SIGTERM 停下。会话记下这次中断 |

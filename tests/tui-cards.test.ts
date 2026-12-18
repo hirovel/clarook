@@ -109,6 +109,9 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     expect(doc(app)).not.toContain("cost ≈$");
     expect(app.exitSummary()).toBe("Session: 2 requests · 1.0k in · 10 out tokens");
     await app.command("/settings showCostEstimate on");
+    // 对话里记下改了什么,用设置页的名字,不露内部事件名。
+    expect(doc(app)).toContain("· Cost details → On");
+    expect(doc(app)).not.toContain("setup/setting");
     await app.command("/inspect usage");
     expect(doc(app)).toContain("known cost subtotal");
     expect(doc(app)).toContain("missing usage");
@@ -473,7 +476,11 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
         // 执行中交出部分结果,当场取屏:尾窗只在调用结束前存在。
         ctx.onUpdate?.(textResult(Array.from({ length: 7 }, (_, i) => `live${i + 1}`).join("\n")));
         running = text(app);
-        return textResult(Array.from({ length: 10 }, (_, i) => `行${i + 1}`).join("\n"));
+        // 末行超宽:折起时截断,展开后折行读全。
+        return textResult(
+          Array.from({ length: 10 }, (_, i) => `行${i + 1}`).join("\n") +
+            ` ${"long note ".repeat(12)}END`,
+        );
       },
     });
     let running = "";
@@ -532,6 +539,7 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     term.feed("\x0f"); // Ctrl+O
     doc = text(app);
     expect(doc).toContain("行10");
+    expect(doc).toContain("END");
     expect(doc).not.toContain("+5 lines");
     expect(doc).toContain("· tool results unfolded");
     term.feed("\x0f");
@@ -1114,6 +1122,17 @@ describe("少见事件与流式思考的渲染", () => {
     expect(d).toContain("compact unchanged: candidate did not reduce text");
     expect(d).toContain("images kept, visual tokens unknown");
     expect(d).toContain("resumed: 10 events");
+    // 刚发生的“没有改动”说出原因:缺省保留 20000 token,比整段对话还多,没有更早的部分可压。
+    log.append({
+      type: "decision",
+      at: "",
+      slot: "compaction",
+      reason: "no-result",
+      images: false,
+    });
+    expect(doc(app)).toContain(
+      "compact unchanged: nothing is older than the 20k tok kept as recent history",
+    );
     log.append({ type: "user/message", at: "", text: "live before stop" });
     expect(doc(app)).toContain("live before stop");
     const pending = app.submit("run before stop");
@@ -1667,8 +1686,8 @@ describe("变化说明与缓存说明", () => {
         ...(cacheReadTokens !== undefined && { cacheReadTokens }),
       },
     });
-    const run = async (second: AssistantTurn) => {
-      const { app, log } = bootB(scriptedB([turn(30_000, 0), second]), {
+    const run = async (second: AssistantTurn, first = turn(30_000, 0)) => {
+      const { app, log } = bootB(scriptedB([first, second]), {
         price: { input: 2, output: 0 },
       });
       await app.submit("first");
@@ -1678,7 +1697,7 @@ describe("变化说明与缓存说明", () => {
       return { screen, log };
     };
     const { screen, log } = await run(turn(31_000, 0));
-    const missLine = /Cache miss · re-read ~30k tokens ≈ \$0\.060 · idle \d+s/;
+    const missLine = /Cache miss · hit 0% · re-read ~30k tokens ≈ \$0\.060 · idle \d+s/;
     expect(screen.match(new RegExp(missLine, "g"))).toHaveLength(1);
     // 重开:同一份日志回放,同一行。
     const reopened = bootB(
@@ -1689,6 +1708,11 @@ describe("变化说明与缓存说明", () => {
     expect(doc(reopened.app)).toMatch(missLine);
     reopened.app.stop();
 
+    // 输入变大、命中一半以上但漏读过门槛:说部分没读到,不叫未命中,命中率与状态栏同一个数。
+    const partly = (await run(turn(66_000, 40_000), turn(70_000, 0))).screen;
+    expect(partly).toMatch(/Cache partly reused · hit 61% · re-read ~26k tokens/);
+    expect(partly).not.toContain("Cache miss");
+    expect(partly).toContain("last cache 61%");
     // 漏读不到门槛、没有缓存读取字段:没有这一行。
     expect((await run(turn(31_000, 15_000))).screen).not.toContain("Cache miss");
     expect((await run(turn(31_000))).screen).not.toContain("Cache miss");

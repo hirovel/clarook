@@ -1441,6 +1441,71 @@ describe("循环触发", () => {
           : ["turn", "overflow-retry", "turn"],
       );
     }
+
+    // 截断且零输出、输入(含缓存读)占满窗口:服务端截了输入,按溢出压缩重发一次。
+    // 空回答不进投影,它的用量照记;有输出或远未占满的截断照旧停下。
+    for (const [input, output, recovers] of [
+      [99_000, 0, true],
+      [99_000, 5, false],
+      [500, 0, false],
+    ] as const) {
+      const l = log();
+      const sent: Message[][] = [];
+      const outcome = await runTurn({
+        log: l,
+        tools: [],
+        facts: { date: false },
+        provider: {
+          model: "fake",
+          async complete(prepared) {
+            sent.push(prepared.messages);
+            return sent.length === 1
+              ? {
+                  text: output ? "Partial" : "",
+                  toolCalls: [],
+                  stopReason: "length",
+                  usage: { inputTokens: input, outputTokens: output, cacheReadTokens: 90_000 },
+                }
+              : {
+                  text: "Recovered",
+                  toolCalls: [],
+                  stopReason: "end",
+                  usage: { inputTokens: 10, outputTokens: 2 },
+                };
+          },
+        },
+        compaction: {
+          strategy: clearToolResults({ keepRecent: 0, clearAtLeast: 10 }),
+          window: 100000,
+          reserveTokens: 100,
+        },
+      });
+      const replies = l.events
+        .slice(BASE.length)
+        .flatMap((e) => (e.type === "assistant/message" ? [e.text] : []));
+      const billed = l.events.flatMap((e) => (e.type === "request/usage" ? [e.usage] : []));
+      if (recovers) {
+        expect(outcome).toBe("idle");
+        expect(l.events.filter((e) => e.type === "request").map((e) => e.reason)).toEqual([
+          "turn",
+          "overflow-retry",
+        ]);
+        expect(l.events.some((e) => e.type === "compaction")).toBe(true);
+        expect(l.events.find((e) => e.type === "request/error")).toMatchObject({
+          request: l.events.findIndex((e) => e.type === "request"),
+          kind: "overflow",
+        });
+        expect(replies).toEqual(["Recovered"]);
+        expect(sent[1]?.at(-1)?.role).toBe("user");
+        expect(billed[0]).toMatchObject({ inputTokens: 99_000, outputTokens: 0 });
+      } else {
+        expect(outcome).toEqual({
+          stopped: "Response incomplete: generation reached the token or context limit.",
+        });
+        expect(sent).toHaveLength(1);
+        expect(replies).toEqual([output ? "Partial" : ""]);
+      }
+    }
   });
 
   it("溢出但压缩无进展:原样抛出", async () => {

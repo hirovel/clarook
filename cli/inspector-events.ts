@@ -20,6 +20,7 @@ import { contentBlocks, contentText } from "../src/tool-result.js";
 import { compactionDecisionText } from "./cards.js";
 import { renderExtEvent } from "./ext-events.js";
 import { isGoalCheck } from "./goal.js";
+import { strategyLabel } from "./inspector-compactions.js";
 import {
   clock,
   firstLine,
@@ -29,7 +30,9 @@ import {
   indent,
   modelOperationLabel,
   pctOf,
+  plural,
 } from "./inspector-format.js";
+import { collectRequests, type RequestRecord } from "./inspector-requests.js";
 import { keyLabel } from "./keybindings.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
@@ -146,13 +149,34 @@ export function modelSees(
   return { text: "sent", changed: false };
 }
 
-/** 一句人读的话与记号。 */
+/**
+ * 请求的人读编号,与请求页、对话里的 Request #n 同源(collectRequests 的 n)。
+ * 调用方已有记录就传进来;没有时现算一次。找不到就退回事件下标并写明。
+ */
+export function requestLabel(
+  events: readonly AgentEvent[],
+  index: number,
+  records?: readonly RequestRecord[],
+): string {
+  const n = requestNumber(events, index, records);
+  return n === undefined ? `event #${index}` : `request #${n}`;
+}
+
+function requestNumber(
+  events: readonly AgentEvent[],
+  index: number,
+  records?: readonly RequestRecord[],
+): number | undefined {
+  return (records ?? collectRequests(events)).find((r) => r.index === index)?.n;
+}
+
+/** 一句人读的话与记号。records 用于把请求事件下标换成请求编号。 */
 export function eventSummary(
   events: readonly AgentEvent[],
   i: number,
+  records?: readonly RequestRecord[],
 ): { sign: string; text: string; tok: number | undefined } {
   const e = events[i] as AgentEvent;
-  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
   switch (e.type) {
     case "session/directory":
       return {
@@ -163,7 +187,7 @@ export function eventSummary(
     case "session/start":
       return {
         sign: G.note,
-        text: `system prompt · ${e.model} · ${systemParts(e.system).length} sections`,
+        text: `system prompt · ${e.model} · ${plural(systemParts(e.system).length, "section")}`,
         tok: eventTokens(e),
       };
     case "user/message":
@@ -231,7 +255,7 @@ export function eventSummary(
       const request = events[e.request];
       return {
         sign: G.note,
-        text: `${modelOperationLabel(request?.type === "model/operation" ? request.operation : undefined)} ${e.status} · request #${e.request}${e.durationMs === undefined ? "" : ` · ${fmtMs(e.durationMs)}`}`,
+        text: `${modelOperationLabel(request?.type === "model/operation" ? request.operation : undefined)} ${e.status} · event #${e.request}${e.durationMs === undefined ? "" : ` · ${fmtMs(e.durationMs)}`}`,
         tok: undefined,
       };
     }
@@ -329,7 +353,7 @@ export function eventSummary(
     case "request/usage":
       return {
         sign: G.compact,
-        text: `request #${e.request} · ${e.model} · ${e.usage ? `${e.usage.inputTokens} in · ${e.usage.outputTokens} out` : "usage not provided"}`,
+        text: `${requestLabel(events, e.request, records)} · ${e.model} · ${e.usage ? `${e.usage.inputTokens} in · ${e.usage.outputTokens} out` : "usage not provided"}`,
         tok: undefined,
       };
     case "usage":
@@ -353,10 +377,10 @@ export function eventSummary(
         tok: undefined,
       };
     case "compaction": {
-      const parts: string[] = [e.strategy ?? "compaction"];
+      const parts: string[] = [e.strategy ? strategyLabel(e.strategy) : "compaction"];
       if (e.native)
         parts.push(
-          `native window ${e.native.output.length} items · size unknown · ${e.native.provider}/${e.native.model}`,
+          `native window ${plural(e.native.output.length, "item")} · size unknown · ${e.native.provider}/${e.native.model}`,
         );
       if (e.summary && e.coversUpTo !== undefined) {
         const from = e.coversFrom ?? 1;
@@ -365,7 +389,7 @@ export function eventSummary(
           .filter((item) => isProjected(item, events)).length;
         const stok = estimateTokens(e.summary);
         parts.push(
-          `#${from}–#${e.coversUpTo - 1} (${plural(n, "message")}${e.tokensBefore !== undefined ? `, ${fmtTok(e.tokensBefore)} tok` : ""}) → summary ${stok} tok${e.tokensBefore ? ` · ${pctOf(stok, e.tokensBefore)}` : ""}`,
+          `#${from}–#${e.coversUpTo - 1} (${plural(n, "message")}${e.tokensBefore !== undefined ? `, context ${fmtTok(e.tokensBefore)} tok before` : ""}) → stored summary ${stok} tok${e.tokensBefore ? ` · ${pctOf(stok, e.tokensBefore)} of before` : ""}`,
         );
       }
       if (e.cleared && e.cleared.length > 0)
@@ -447,7 +471,7 @@ export function eventSummary(
           text =
             e.reason === "compacted"
               ? "plan restated after the compaction"
-              : `plan restated · ${e.steps} steps without an update`;
+              : `plan restated · ${plural(e.steps, "step")} without an update`;
           break;
         case "facts":
           text = "date changed · one line appended";
@@ -500,32 +524,42 @@ export function eventSummary(
   }
 }
 
-/** 一行:下标、时间、类型、一句话、token、模型眼里的状态。 */
+/**
+ * 事件列表的行:下标、时间、类型、一句话、token、模型眼里的状态。
+ * 宽屏一行;narrow 时与请求页一样两行一条:第一行是短列,第二行整行给一句话。
+ */
 export function eventLine(
   events: readonly AgentEvent[],
   i: number,
-  opts: { selected: boolean; width: number },
-): string {
+  opts: { selected: boolean; width: number; narrow?: boolean; records?: readonly RequestRecord[] },
+): string[] {
   const e = events[i] as AgentEvent;
-  const s = eventSummary(events, i);
+  const s = eventSummary(events, i, opts.records);
   const sees = modelSees(events, i);
   const cursor = opts.selected ? selectedText(G.cursor) : " ";
   // request 是章节:靠上面的空行与正文色区分,不靠缩进 —— 缩进会把右边每一列都错开。
   const isRequest = e.type === "request";
+  const tone = (body: string) =>
+    opts.selected
+      ? selectedText(body)
+      : isRequest
+        ? c.text(body)
+        : isProjected(e, events)
+          ? c.muted(body)
+          : c.subtle(body);
+  const seesText = sees.changed ? c.notice(sees.text) : c.subtle(sees.text);
+  const tok = (s.tok === undefined ? "" : String(s.tok)).padStart(5);
+  if (opts.narrow) {
+    const head = `${`#${i}`.padEnd(5)} ${clock(e.at)}  ${e.type.padEnd(16)} ${tok}`;
+    const what = truncateToWidth(`${s.sign} ${s.text}`, Math.max(10, opts.width - 6), "…");
+    return [`${cursor}   ${tone(head)}  ${seesText}`, `      ${tone(what)}`];
+  }
   const fixed = 2 + 6 + 10 + 17 + 2 + 6 + 2 + 13;
   const w = Math.max(10, opts.width - fixed);
   // 第四个参数按显示宽度补齐:宽字符(中日韩)一个字占两列,按码元补会把右边的列顶歪。
   const what = truncateToWidth(`${s.sign} ${s.text}`, w, "…", true);
-  const body = `${`#${i}`.padEnd(5)} ${clock(e.at)}  ${e.type.padEnd(16)} ${what} ${(s.tok === undefined ? "" : String(s.tok)).padStart(5)}`;
-  const seesText = sees.changed ? c.notice(sees.text) : c.subtle(sees.text);
-  const tone = opts.selected
-    ? selectedText(body)
-    : isRequest
-      ? c.text(body)
-      : isProjected(e, events)
-        ? c.muted(body)
-        : c.subtle(body);
-  return `${cursor}   ${tone}  ${seesText}`;
+  const body = `${`#${i}`.padEnd(5)} ${clock(e.at)}  ${e.type.padEnd(16)} ${what} ${tok}`;
+  return [`${cursor}   ${tone(body)}  ${seesText}`];
 }
 
 /** 详情第一页:按字段排版。 */
@@ -533,9 +567,15 @@ export function eventViewLines(
   events: readonly AgentEvent[],
   i: number,
   recordingDirectory?: string,
+  records?: readonly RequestRecord[],
 ): string[] {
   const e = events[i] as AgentEvent;
   const row = (k: string, v: string) => `${c.muted(k.padEnd(12))} ${c.text(v)}`;
+  // 请求编号给人读,事件下标给 Events 页定位;两个都写。
+  const requestRow = (index: number) => {
+    const n = requestNumber(events, index, records);
+    return row("request", n === undefined ? `event #${index}` : `#${n} · event #${index}`);
+  };
   const block = (title: string, text: string, tone: (s: string) => string = c.muted) => [
     "",
     c.bold(c.muted(title)),
@@ -594,7 +634,7 @@ export function eventViewLines(
       out.push(...block("report", e.text));
       break;
     case "assistant/message":
-      if (e.request !== undefined) out.push(row("request", `event #${e.request}`));
+      if (e.request !== undefined) out.push(requestRow(e.request));
       out.push(row("stop", e.stopReason));
       if (e.usage)
         out.push(
@@ -778,7 +818,7 @@ export function eventViewLines(
       );
       break;
     case "request/usage":
-      out.push(row("request", `event #${e.request}`));
+      out.push(requestRow(e.request));
       out.push(row("model", e.model));
       out.push(
         row(
@@ -813,10 +853,13 @@ export function eventViewLines(
       if (e.body) out.push(...block("body", e.body, c.subtle));
       break;
     case "compaction": {
-      out.push(row("strategy", e.strategy ?? "?"));
+      out.push(row("strategy", e.strategy ? `${strategyLabel(e.strategy)} · ${e.strategy}` : "?"));
       if (e.native) {
         out.push(
-          row("replacement", `native window ${e.native.output.length} items · size unknown`),
+          row(
+            "replacement",
+            `native window ${plural(e.native.output.length, "item")} · size unknown`,
+          ),
         );
         out.push(
           ...JSON.stringify(e.native, null, 2)
@@ -829,16 +872,15 @@ export function eventViewLines(
         const n = events
           .slice(from, e.coversUpTo)
           .filter((item) => isProjected(item, events)).length;
+        out.push(row("covers", `#${from} – #${e.coversUpTo - 1} · ${plural(n, "message")}`));
+        if (e.tokensBefore !== undefined)
+          out.push(
+            row("before", `≈${fmtTok(e.tokensBefore)} tok · whole context when it triggered`),
+          );
         out.push(
           row(
-            "covers",
-            `#${from} – #${e.coversUpTo - 1} · ${n} messages${e.tokensBefore !== undefined ? ` · ≈${fmtTok(e.tokensBefore)} tok` : ""}`,
-          ),
-        );
-        out.push(
-          row(
-            "summary",
-            `≈${estimateTokens(e.summary)} tok${e.tokensBefore ? ` · ${pctOf(estimateTokens(e.summary), e.tokensBefore)} of the original` : ""}`,
+            "stored",
+            `≈${estimateTokens(e.summary)} tok summary text${e.tokensBefore ? ` · ${pctOf(estimateTokens(e.summary), e.tokensBefore)} of before` : ""}`,
           ),
         );
       }
@@ -885,7 +927,7 @@ export function eventViewLines(
       break;
     case "context/branch":
       out.push(row("target", `after #${e.target} · ${events[e.target]?.type ?? "?"}`));
-      if (e.request !== undefined) out.push(row("request", `event #${e.request}`));
+      if (e.request !== undefined) out.push(requestRow(e.request));
       if (e.extensionSource) out.push(row("extension", visibleSourceText(e.extensionSource)));
       out.push(
         row(

@@ -9,7 +9,7 @@ import { type PartSlot, type SettingDef, settingDef } from "../src/settings.js";
 import { type SetupScope, sameSetting, setupGuide, setupValue } from "../src/setup.js";
 import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
 import { goalReading } from "./goal.js";
-import { fmtTok } from "./inspector-format.js";
+import { fmtTok, plural } from "./inspector-format.js";
 import { K, pressed } from "./keybindings.js";
 import { loopReading } from "./loop.js";
 import {
@@ -189,7 +189,6 @@ export class PipelineView implements Component {
     const events = ctx.log.events;
     const stage = (id: PipelineStageId) =>
       PIPELINE_STAGES.find((s) => s.id === id) as PipelineStage;
-    const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
     const handlers =
       (ctx.deps.inputHandlers?.length ?? 0) + (ctx.deps.userShellHandlers?.length ?? 0);
     const system = systemAt(events);
@@ -206,7 +205,6 @@ export class PipelineView implements Component {
     }
     const usage = ctx.view.lastUsage;
     const assemble = this.active("assemble");
-    const approve = this.active("approve");
     const limit = ctx.agent.slots.termination?.maxSteps;
     const lines: Record<PipelineStageId, [string, string]> = {
       // 有循环时第二行给循环读数;排队数仍在状态栏。
@@ -237,7 +235,8 @@ export class PipelineView implements Component {
       ],
       tools: [
         this.primary(stage("tools")),
-        `approve ${approve.kind === "builtin" ? "none" : this.slotLabel("approve")}`,
+        // 与站下说明同一个函数:同一个槽只有一种说法。
+        `approve ${this.slotLabel("approve")}`,
       ],
       loop: [
         `${this.primary(stage("loop"))} · ${limit ? `${limit} max` : "no cap"}`,
@@ -546,15 +545,26 @@ export class PipelineView implements Component {
       lines.flatMap((line) => (line ? wrapTextWithAnsi(line, inner) : [""]));
     const stage = PIPELINE_STAGES[this.stage] as PipelineStage;
     const edited = this.edited(stage);
-    const scopeLine = `${this.scope === "session" ? c.bold(c.notice("[This session]")) : c.muted("This session")}  ${this.scope === "defaults" ? c.bold(c.notice("[Saved defaults]")) : c.muted("Saved defaults")}  ${c.subtle(`${K.tab} to switch`)}`;
+    const scopes = `${this.scope === "session" ? c.bold(c.notice("[This session]")) : c.muted("This session")}  ${this.scope === "defaults" ? c.bold(c.notice("[Saved defaults]")) : c.muted("Saved defaults")}`;
+    const name = c.bold(c.text("Pipeline"));
+    const where = this.detail
+      ? c.muted(` / ${stage.title}${edited ? ` ${G.edited}` : ""}`)
+      : width >= 80
+        ? c.subtle("  /pipeline")
+        : "";
+    // 窄屏先把切换提示缩成键名,再省掉它,最后才省站名(下一行的站串里有);不截在半个词上。
+    const title =
+      [
+        `${name}${where}   ${scopes}  ${c.subtle(`${K.tab} to switch`)}`,
+        `${name}${where}   ${scopes}  ${c.subtle(K.tab)}`,
+        `${name}${where}   ${scopes}`,
+      ].find((line) => visibleWidth(line) <= inner) ?? `${name}   ${scopes}`;
     const head = [
-      pad(
-        `${c.bold(c.text("Pipeline"))}${this.detail ? c.muted(` / ${stage.title}${edited ? ` ${G.edited}` : ""}`) : width >= 80 ? c.subtle("  /pipeline") : ""}   ${scopeLine}`,
-      ),
+      pad(title),
       pad(
         c.subtle(
           this.scope === "session"
-            ? `${ctx.model.info.model} · ${ctx.agent.running ? "Running" : "Idle"} · ${ctx.req.count} requests`
+            ? `${ctx.model.info.model} · ${ctx.agent.running ? "Running" : "Idle"} · ${plural(ctx.req.count, "request")}`
             : "Saved defaults · future starts only",
         ),
       ),
@@ -565,15 +575,23 @@ export class PipelineView implements Component {
           .slice(0, 3)
           .map((l) => pad(this.notice?.ok ? c.muted(l) : c.danger(l)))
       : [];
-    if (this.detail) return this.renderDetail(width, height, inner, head, notice, pad, wrap);
+    if (this.detail) return this.renderDetail(width, height, inner, head, notice, pad);
     const lines = this.readings();
     const box = Math.min(28, Math.floor((inner - 9) / 4));
-    const gridBody = 15;
-    this.grid = box >= 16 && height >= head.length + gridBody + 4;
-    const body = this.grid ? this.renderGrid(box, lines) : this.renderList(inner, lines, height);
-    const hint = this.grid
-      ? `${K.move}${K.sides} move · ${K.enter} parts · ${K.tab} scope · ${K.esc} close`
-      : `${K.move} move · ${K.enter} parts · ${K.tab} scope · ${K.esc} close`;
+    // 框里每个读数最多折成两行;折两行还放不下,或终端不够高,就换成列表,读数整行写全。
+    const cells = boxCells(lines, box - 4);
+    this.grid = box >= 16 && cells !== undefined && height >= head.length + gridHeight(cells) + 5;
+    const body =
+      this.grid && cells ? this.renderGrid(box, cells) : this.renderList(inner, lines, height);
+    const hint = fitHint(
+      [
+        `${K.move}${this.grid ? K.sides : ""} move`,
+        `${K.enter} parts`,
+        `${K.tab} scope`,
+        `${K.esc} close`,
+      ],
+      inner,
+    );
     const missing = this.missing(stage);
     const choices = [
       ...stage.choices.map((key) => this.primaryFor(stage, key)),
@@ -616,64 +634,66 @@ export class PipelineView implements Component {
   private renderBox(
     stage: PipelineStage,
     w: number,
-    lines: [string, string],
+    content: string[],
+    rows: number,
     joint: boolean,
   ): string[] {
     const selected = PIPELINE_STAGES[this.stage] === stage;
     const border = (s: string) => (selected ? selectedText(s) : c.subtle(s));
     const title = truncateToWidth(this.boxTitle(stage, selected), w - 3, "…");
     const top = `${border("┌")}${selected ? selectedText(title) : c.text(title)} ${border(`${"─".repeat(Math.max(0, w - 3 - visibleWidth(title)))}┐`)}`;
-    const cell = (text: string, color: (s: string) => string) =>
-      `${border("│")} ${color(truncateToWidth(text, w - 4, "…", true))} ${border("│")}`;
-    const missing = lines[1].startsWith("missing ");
+    const cell = (text: string) =>
+      `${border("│")} ${truncateToWidth(text, w - 4, "…", true)} ${border("│")}`;
     const mid = Math.floor((w - 2) / 2);
     const bottom = joint
       ? `${border(`└${"─".repeat(mid)}┬${"─".repeat(w - 3 - mid)}┘`)}`
       : border(`└${"─".repeat(w - 2)}┘`);
-    return [top, cell(lines[0], c.text), cell(lines[1], missing ? c.danger : c.muted), bottom];
+    const filled = [...content, ...Array<string>(Math.max(0, rows - content.length)).fill("")];
+    return [top, ...filled.map(cell), bottom];
   }
 
-  private renderGrid(w: number, lines: Record<PipelineStageId, [string, string]>): string[] {
+  private renderGrid(w: number, cells: Record<PipelineStageId, string[]>): string[] {
     const stage = (id: PipelineStageId) =>
       PIPELINE_STAGES.find((s) => s.id === id) as PipelineStage;
     const blank = " ".repeat(w);
     const center = 1 + Math.floor((w - 2) / 2);
     const x = (col: number) => col * (w + 3) + center;
     const joints = new Set<PipelineStageId>(["input", "instructions", "context", "model"]);
-    const box = (id: PipelineStageId) => this.renderBox(stage(id), w, lines[id], joints.has(id));
-    const join = (cells: string[][], gaps: string[][]) =>
-      [0, 1, 2, 3].map((i) =>
-        cells
-          .map(
-            (cell, k) =>
-              `${cell[i] ?? blank}${k < cells.length - 1 ? (gaps[k]?.[i] ?? "   ") : ""}`,
-          )
+    // 同一行的框一样高:按这一行最多的读数行数。
+    const rowsOf = (ids: PipelineStageId[]) => Math.max(...ids.map((id) => cells[id].length));
+    const box = (id: PipelineStageId, rows: number) =>
+      this.renderBox(stage(id), w, cells[id], rows, joints.has(id));
+    const join = (boxes: string[][], gap: (i: number, k: number) => string) =>
+      (boxes[0] ?? []).map((_, i) =>
+        boxes
+          .map((cell, k) => `${cell[i] ?? blank}${k < boxes.length - 1 ? gap(i, k) : ""}`)
           .join(""),
       );
-    const arrow = ["   ", " → ", "   ", "   "];
-    const none = ["   ", "   ", "   ", "   "];
-    const rowA = join([box("input"), box("instructions")], [none]).map(
+    const topRows = rowsOf(["input", "instructions"]);
+    const rowA = join([box("input", topRows), box("instructions", topRows)], () => "   ").map(
       (line, i) => `${line}${i === 1 ? c.subtle("   prepared once per session") : ""}`,
     );
     const a = x(0);
     const b = x(1);
     const feed = `${" ".repeat(a)}${c.subtle(`↓←${"─".repeat(Math.max(0, b - a - 2))}┘`)}`;
+    const midRows = rowsOf(["context", "compaction", "request", "model"]);
     const rowB = join(
-      [box("context"), box("compaction"), box("request"), box("model")],
-      [arrow, arrow, arrow].map((g) => g.map((s) => c.subtle(s))),
+      (["context", "compaction", "request", "model"] as const).map((id) => box(id, midRows)),
+      (i) => c.subtle(i === 1 ? " → " : "   "),
     );
     const back = `${" ".repeat(a)}${c.subtle("↑")}${" ".repeat(Math.max(0, x(3) - a - 1))}${c.subtle("↓")}`;
     const span = 3 * 3 + 2 * w;
-    const loop = box("loop");
-    const tools = box("tools");
-    const rowC = [0, 1, 2, 3].map((i) => {
+    const lowRows = rowsOf(["loop", "tools"]);
+    const loop = box("loop", lowRows);
+    const tools = box("tools", lowRows);
+    const rowC = loop.map((line, i) => {
       const gap =
         i === 0
           ? c.subtle(` ←${"─".repeat(span - 3)} `)
           : i === 2
             ? c.muted(truncateToWidth(" → idle: the turn ends", span, "", true))
             : " ".repeat(span);
-      return `${loop[i]}${gap}${tools[i]}`;
+      return `${line}${gap}${tools[i]}`;
     });
     return [...rowA, feed, ...rowB, back, ...rowC];
   }
@@ -701,12 +721,19 @@ export class PipelineView implements Component {
               : "│ ";
       const title = truncateToWidth(this.boxTitle(stage, selected), titleWidth, "…", true);
       const value = `${lines[stage.id][0]} · ${lines[stage.id][1]}${stage.once ? " · once" : stage.id === "loop" ? " · → idle" : ""}`;
-      const room = Math.max(0, inner - visibleWidth(prefix) - titleWidth - 1);
+      const room = Math.max(1, inner - visibleWidth(prefix) - titleWidth - 1);
       const missing = lines[stage.id][1].startsWith("missing ");
+      const tone = missing ? c.danger : c.muted;
+      // 读数整行写全:放不下时折到下一行,续行对齐读数列;矮终端才截断。
+      const parts = roomy ? wrapTextWithAnsi(value, room) : [truncateToWidth(value, room, "…")];
+      const rail = !roomy ? "" : loopIndex >= 0 && stage.id !== "loop" ? "│ " : "  ";
       out.push(
-        `${c.subtle(prefix)}${selected ? selectedText(title) : c.text(title)} ${(missing ? c.danger : c.muted)(truncateToWidth(value, room, "…"))}`,
+        `${c.subtle(prefix)}${selected ? selectedText(title) : c.text(title)} ${tone(parts[0] ?? "")}`,
+        ...parts
+          .slice(1)
+          .map((part) => `${c.subtle(rail)}${" ".repeat(titleWidth + 1)}${tone(part)}`),
       );
-      if (selected) selectedLine = out.length - 1;
+      if (selected) selectedLine = out.length - parts.length;
       if (roomy && loopIndex < 0) out.push(c.subtle("   ↓"));
     });
     // 很矮的终端放不下八行:只留一个包含选中站的窗口,选中项始终可见。
@@ -723,7 +750,6 @@ export class PipelineView implements Component {
     head: string[],
     notice: string[],
     pad: (line: string) => string,
-    wrap: (lines: string[]) => string[],
   ): string[] {
     const stage = PIPELINE_STAGES[this.stage] as PipelineStage;
     // 阶段串以当前站为中心向两侧展开,放不下的一侧用 … 代替。
@@ -756,6 +782,7 @@ export class PipelineView implements Component {
     const labelWidth = Math.min(30, Math.max(16, Math.floor(inner * 0.4)));
     const body: string[] = [];
     let selectedLine = 0;
+    let selectedEnd = 0;
     let index = 0;
     for (const group of groups) {
       body.push(
@@ -778,36 +805,102 @@ export class PipelineView implements Component {
               ? c.text
               : c.muted;
         if (selected) selectedLine = body.length;
+        const noteRoom = Math.max(0, inner - labelWidth - 1);
+        const cut = wide && option.note ? visibleWidth(option.note) > noteRoom : true;
+        const inline = wide && option.note && !(selected && cut);
         body.push(
-          `${color(shown)}${wide && option.note ? ` ${c.subtle(truncateToWidth(option.note, Math.max(0, inner - labelWidth - 1), "…"))}` : ""}`,
+          `${color(shown)}${inline ? ` ${c.subtle(truncateToWidth(option.note ?? "", noteRoom, "…"))}` : ""}`,
         );
-        if (!wide && selected && option.note)
-          body.push(...wrap([c.subtle(`    ${option.note}`)]).slice(0, 2));
+        // 选中项的说明写全:行里放不下的部分在下面按缩进折行。
+        if (selected && option.note && cut) {
+          body.push(
+            ...wrapTextWithAnsi(option.note, Math.max(1, inner - 4)).map((l) =>
+              c.subtle(`    ${l}`),
+            ),
+          );
+        }
+        if (selected) selectedEnd = body.length - 1;
         index++;
       }
       for (const text of group.text ?? [])
         body.push(c.muted(`  ${truncateToWidth(text, Math.max(1, inner - 2), "…")}`));
     }
     const actions = this.actions();
-    const hint = this.action
-      ? `${K.enter} ${this.action.toLowerCase()} · ${K.sides} actions · ${K.esc} list`
-      : `${K.move} choose · ${K.enter} apply · ${K.sides} actions · ${K.tab} scope · ${K.esc} diagram`;
+    const hint = fitHint(
+      this.action
+        ? [`${K.enter} ${this.action.toLowerCase()}`, `${K.sides} actions`, `${K.esc} list`]
+        : // 动作行就在上面,窄屏先省它的提示。
+          [
+            `${K.move} choose`,
+            `${K.enter} apply`,
+            `${K.tab} scope`,
+            `${K.sides} actions`,
+            `${K.esc} diagram`,
+          ],
+      inner,
+    );
     const footer = [
       pad(c.subtle("─".repeat(inner))),
       ...notice,
       pad(actionRow(actions, this.action)),
-      pad(c.subtle(this.busy ? "Applying…" : truncateToWidth(hint, inner, "…"))),
+      pad(c.subtle(this.busy ? "Applying…" : hint)),
     ];
     const top = [...head, pad(c.subtle(trail))];
     const room = Math.max(1, height - top.length - footer.length);
     // 选中项始终可见;翻页键只在此基础上滚动。
     if (selectedLine < this.offset) this.offset = selectedLine;
-    if (selectedLine >= this.offset + room) this.offset = selectedLine - room + 1;
+    // 选中项连同它折下来的说明一起露出;说明比一页长时从选中行起。
+    if (selectedEnd >= this.offset + room)
+      this.offset = Math.min(selectedLine, selectedEnd - room + 1);
     this.offset = Math.max(0, Math.min(this.offset, Math.max(0, body.length - room)));
     const shown = body.slice(this.offset, this.offset + room).map(pad);
     while (shown.length < room) shown.push(pad(""));
     return [...top, ...shown, ...footer].slice(0, height);
   }
+}
+
+/**
+ * 一行按键提示:放不下时从退出键前面一项起往前省,退出键(最后一项)永远留着;仍放不下才截断前面的部分。
+ */
+function fitHint(parts: string[], width: number): string {
+  const exit = parts.at(-1) ?? "";
+  const rest = parts.slice(0, -1);
+  while (rest.length > 0 && visibleWidth([...rest, exit].join(" · ")) > width) rest.pop();
+  const head = rest.join(" · ");
+  if (!head) return truncateToWidth(exit, width, "…");
+  const room = width - visibleWidth(exit) - 3;
+  return room > 0 ? `${truncateToWidth(head, room, "…")} · ${exit}` : truncateToWidth(exit, width);
+}
+
+/**
+ * 每站框里的读数行:两个读数各按框宽折行,最多两行。有读数折两行也放不下时返回 undefined,改用列表。
+ */
+function boxCells(
+  lines: Record<PipelineStageId, [string, string]>,
+  width: number,
+): Record<PipelineStageId, string[]> | undefined {
+  if (width < 1) return undefined;
+  const out = {} as Record<PipelineStageId, string[]>;
+  for (const id of Object.keys(lines) as PipelineStageId[]) {
+    const [first, second] = lines[id];
+    const missing = second.startsWith("missing ");
+    const a = wrapTextWithAnsi(first, width);
+    const b = wrapTextWithAnsi(second, width);
+    if (a.length > 2 || b.length > 2) return undefined;
+    out[id] = [...a.map((l) => c.text(l)), ...b.map((l) => (missing ? c.danger(l) : c.muted(l)))];
+  }
+  return out;
+}
+
+/** 网格的总行数:三行框各自的读数行加上下边框,加中间两条连线。 */
+function gridHeight(cells: Record<PipelineStageId, string[]>): number {
+  const rows = (ids: PipelineStageId[]) => Math.max(...ids.map((id) => cells[id].length)) + 2;
+  return (
+    rows(["input", "instructions"]) +
+    rows(["context", "compaction", "request", "model"]) +
+    rows(["loop", "tools"]) +
+    2
+  );
 }
 
 function timing(def: SettingDef): string {

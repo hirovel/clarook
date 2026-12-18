@@ -5,6 +5,16 @@ import { enableCompileCache } from "node:module";
 
 // 让 Node 把编译结果存在它的缓存目录里,之后启动不再重新编译打包产物。NODE_DISABLE_COMPILE_CACHE=1 可关。
 enableCompileCache();
+// 工作目录已被删掉时,各入口在加载时取 process.cwd() 会抛出带堆栈的 ENOENT:在分派前报一行原因。
+try {
+  process.cwd();
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  console.error(
+    "The current working directory no longer exists. Change to an existing directory and try again.",
+  );
+  process.exit(2);
+}
 const [sub, ...rest] = process.argv.slice(2);
 // 写成字面量 import,打包时每个子命令各成一个按需加载的块。
 const entries: Record<string, () => Promise<unknown>> = {

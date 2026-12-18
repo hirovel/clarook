@@ -37,6 +37,7 @@ import {
   indent,
   messageTokens,
   pctOf,
+  plural,
   roleLabel,
 } from "./inspector-format.js";
 import type { RequestRecording } from "./session-records.js";
@@ -344,7 +345,7 @@ export function prefixCacheLabel(state: PrefixState, rec: RequestRecord): string
 function listParts(rec: RequestRecord, compare?: string): { head: string; tail: string } {
   const head = `#${rec.n}`.padEnd(4);
   const model = `${rec.request.selectedModel ? `${rec.request.selectedModel} → ` : ""}${rec.request.provider ? `${rec.request.provider}/` : ""}${rec.request.model}`;
-  const sent = `${rec.request.messages} msgs  ${rec.request.estimatedTokens === null ? "native context size unknown" : `≈${fmtTok(rec.request.estimatedTokens)}`}`;
+  const sent = `${plural(rec.request.messages, "msg")}  ${rec.request.estimatedTokens === null ? "native context size unknown" : `≈${fmtTok(rec.request.estimatedTokens)}`}`;
   const u = requestUsage(rec);
   const measured = u
     ? `→ ${fmtTok(u.inputTokens)}${!compare && u.cacheReadTokens !== undefined ? ` (cache ${fmtTok(u.cacheReadTokens)})` : ""}  +${fmtTok(u.outputTokens)}`
@@ -414,7 +415,9 @@ export function exchangeLines(
   const keep = unchangedTextPrefix(previous?.messages, messages);
   return [
     c.bold(c.text("Round trip")),
-    c.text(`Input: ${messages.length} messages from the log · ${rec.request.tools.length} tools`),
+    c.text(
+      `Input: ${plural(messages.length, "message")} from the log · ${plural(rec.request.tools.length, "tool")}`,
+    ),
     c.muted(
       previous
         ? `vs #${previous.n}: ${keep}/${previous.messages.length} previous message texts kept as prefix · ${messages.length - keep} following messages`
@@ -428,10 +431,10 @@ export function exchangeLines(
     ),
     ...cacheUsageLines(requestUsage(rec)).map(c.muted),
     c.subtle(
-      `HTTP body: ${recording?.attempts?.length ? `${recording.attempts.length} attempt(s) recorded before dispatch; open 5 to read` : "not captured; 5 shows reconstruction when possible"}`,
+      `HTTP body: ${recording?.attempts?.length ? `${plural(recording.attempts.length, "attempt")} recorded before dispatch; open 5 to read` : "not captured; 5 shows reconstruction when possible"}`,
     ),
     c.subtle(
-      `HTTP responses: ${recording?.attempts?.length ? `${recording.attempts.length} attempt(s) recorded` : "not available here"}`,
+      `HTTP responses: ${recording?.attempts?.length ? `${plural(recording.attempts.length, "attempt")} recorded` : "not available here"}`,
     ),
     ...(recording?.error ? [c.danger(recording.error)] : []),
     ...(recording?.attempts?.map((a) =>
@@ -478,7 +481,7 @@ export function summaryLines(rec: RequestRecord, messages: Message[]): string[] 
       : []),
     row(
       "sent",
-      `${r.messages} messages · ${r.tools.length} tools · ${r.estimatedTokens === null ? "native context size unknown" : `estimated ${r.estimatedTokens} tok`}`,
+      `${plural(r.messages, "message")} · ${plural(r.tools.length, "tool")} · ${r.estimatedTokens === null ? "native context size unknown" : `estimated ${r.estimatedTokens} tok`}`,
     ),
     row(
       "estimate",
@@ -504,8 +507,8 @@ export function summaryLines(rec: RequestRecord, messages: Message[]): string[] 
       row(
         "threshold",
         room > 0
-          ? `threshold ${r.threshold}, ${room} tok to go (${pctOf(room, r.threshold)})`
-          : `threshold ${r.threshold}, over by ${-room} tok; recorded compaction actions are in 2 decisions`,
+          ? `${r.threshold} tok · ${pctOf(r.estimatedTokens, r.threshold)} used · ${room} tok left before compaction`
+          : `${r.threshold} tok · over by ${-room} tok; recorded compaction actions are in 2 decisions`,
       ),
     );
   }
@@ -571,7 +574,8 @@ export function decisionLines(rec: RequestRecord): string[] {
           parts.push(`summary covers events ${e.coversFrom ?? 1}-${e.coversUpTo}`);
         if (e.cleared?.length) parts.push(`cleared ${e.cleared.length} tool results`);
         if (e.tokensBefore !== undefined) parts.push(`${fmtTok(e.tokensBefore)} tok before`);
-        if (e.native) parts.push(`native window ${e.native.output.length} items; size unknown`);
+        if (e.native)
+          parts.push(`native window ${plural(e.native.output.length, "item")}; size unknown`);
         if (e.usage)
           parts.push(
             `operation total (known usage) ${e.usage.inputTokens}→${e.usage.outputTokens} tok`,
@@ -616,7 +620,7 @@ export function decisionLines(rec: RequestRecord): string[] {
         lines.push(`${c.muted("·")} slot ${e.slot} → ${e.value}`);
         break;
       case "tools/snapshot":
-        lines.push(`${c.muted("·")} tool definitions captured: ${e.tools.length} tools`);
+        lines.push(`${c.muted("·")} tool definitions captured: ${plural(e.tools.length, "tool")}`);
         break;
       case "tools/replay":
         lines.push(
@@ -677,7 +681,7 @@ export function sentLines(
       "Input reconstructed from recorded events. Provider formatting is shown in 5 wire JSON.",
     ),
     c.subtle(
-      `${messages.length} messages, estimated ${total} tok. ${folded ? "body previews" : "full bodies"}`,
+      `${plural(messages.length, "message")}, estimated ${total} tok. ${folded ? "body previews" : "full bodies"}`,
     ),
     "",
   ];

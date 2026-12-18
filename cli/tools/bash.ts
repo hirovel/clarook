@@ -34,7 +34,7 @@ const EXIT_IDLE_MS = 100;
 const DRAIN_CAP_BYTES = 64 * 1024 * 1024;
 /** 调用返回时还有后台进程占着输出管道:模型据此知道它在跑、输出不再读。 */
 const BACKGROUND_RUNNING =
-  "A background process started by this command is still running. Its output after this point is not read. To keep its output, redirect it to a file";
+  "A background process started by this command is still running. Its output after this point is not read, and its next write after Clarook exits will stop it. To keep it running and keep its output, redirect it to a file";
 export const BACKGROUND_NOTE = `[${BACKGROUND_RUNNING}, for example: cmd > out.log 2>&1 &]`;
 /** 结果正文末尾按需加上后台进程的说明。 */
 const withBackgroundNote = (text: string, r: RunResult, note = BACKGROUND_NOTE) =>

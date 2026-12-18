@@ -89,7 +89,7 @@ Ollama、LM Studio、llama.cpp server 和 vLLM 都提供 Chat Completions。为�
 }
 ```
 
-不同服务器之间只有 `baseUrl` 和模型名不同。常见地址：Ollama 是 `http://127.0.0.1:11434/v1`，LM Studio 是 `http://127.0.0.1:1234/v1`，llama.cpp server 是 `http://127.0.0.1:8080/v1`，vLLM 是 `http://127.0.0.1:8000/v1`；模型名用服务器列出的名字。把 `contextWindow` 设成服务器启动时的上下文长度：Clarook 不去问服务器，模型目录里没有这个模型时按 65,536 假设。服务器启动时设了 API key 的，把 `requiresApiKey` 换成 `apiKeyEnv`，写存放 key 的环境变量名。路由模式的 llama.cpp 服务器可以用 `clarook llama connect` 自动写好这一项（见下文）。
+不同服务器之间只有 `baseUrl` 和模型名不同。常见地址：Ollama 是 `http://127.0.0.1:11434/v1`，LM Studio 是 `http://127.0.0.1:1234/v1`，llama.cpp server 是 `http://127.0.0.1:8080/v1`，vLLM 是 `http://127.0.0.1:8000/v1`；模型名用服务器列出的名字。把 `contextWindow` 设成服务器启动时的上下文长度：Clarook 不去问服务器，模型目录里没有这个模型时按 65,536 假设。请求仍超出服务器的上下文时，Clarook 认得 Ollama、LM Studio 和 llama.cpp server 的溢出报错，压缩一次后重发。上下文不到约 36,000 token 时，把 `preservation` 设成 `auto`（在 `/settings` 里，或在 `defaults` 下写 `"preservation": "auto"`）：缺省原样保留最近 20,000 token，在这样的窗口里就是整段对话，压缩没有可以摘要的部分。服务器启动时设了 API key 的，把 `requiresApiKey` 换成 `apiKeyEnv`，写存放 key 的环境变量名。路由模式的 llama.cpp 服务器可以用 `clarook llama connect` 自动写好这一项（见下文）。
 
 ## 不接受图片的模型
 
@@ -124,7 +124,7 @@ Ollama、LM Studio、llama.cpp server 和 vLLM 都提供 Chat Completions。为�
 同一个事实有两行，一行在请求之前，一行在请求之后。两行都不向模型发送任何内容，也不往会话里加东西。
 
 - 请求之前：模型用 `promptCache` 声明了寿命，距上一次请求发出（或上一次刷新）已经超过这个时长，缓存保活没有在保，而且下一次请求要重读至少 20,000 token 或 $0.10 时，输入框上方出现一行：`Cache likely expired · next request re-reads ~48k tokens ≈ $0.180`。token 数是上一次请求的输入加输出；金额是这些 token 按缓存写入价算，模型没有写入价时按输入价。发出请求后这一行消失。它不倒计时，只在寿命过了之后出现。没有声明寿命时什么都不显示，因为供应商没有给出可比较的时长。DeepSeek 和 Gemini 的隐式缓存就是这样：文档写的是尽力缓存，不是寿命，所以不要给它们声明寿命。压缩、编辑上下文、换模型或换工具之后，下一次请求本来就要重读，这一行不出现。
-- 请求之后：一次请求保留了上一次请求的消息作为前缀，供应商报告的缓存读取却远少于上一次的输入时，那次请求下面出现一行：`Cache miss · re-read ~30k tokens ≈ $0.110 · idle 2m · provider miss, prefix kept`。模型声明了寿命、空闲已经超过它时，结尾改为 `cache expired, idle 12m`。漏读量是两次输入中较小的那个减去本次的缓存读取，同样要到 20,000 token 或 $0.10。空闲时长从上一次返回（或上一次刷新）算到本次发出。只要供应商报告缓存读取就适用，声不声明寿命都可以。这一行每次画对话时从会话日志算出，重新打开会话看到的是同样的行。压缩、编辑上下文、换模型或换工具之后的请求，以及没有用量的请求，没有这一行。
+- 请求之后：一次请求保留了上一次请求的消息作为前缀，供应商报告的缓存读取却远少于上一次的输入时，那次请求下面出现一行：`Cache miss · hit 0% · re-read ~30k tokens ≈ $0.110 · idle 2m · provider miss, prefix kept`。命中率与状态栏的 `last cache` 是同一个数；到一半或以上时，开头写 `Cache partly reused`，不写 `Cache miss`。模型声明了寿命、空闲已经超过它时，结尾改为 `cache expired, idle 12m`。漏读量是两次输入中较小的那个减去本次的缓存读取，同样要到 20,000 token 或 $0.10。空闲时长从上一次返回（或上一次刷新）算到本次发出。只要供应商报告缓存读取就适用，声不声明寿命都可以。这一行每次画对话时从会话日志算出，重新打开会话看到的是同样的行。压缩、编辑上下文、换模型或换工具之后的请求，以及没有用量的请求，没有这一行。
 
 一次请求的命中率掉到上一次的一半以下时，状态栏的 `cache` 读数写出原因，例如 `last cache 3% · tools changed`。原因从会话日志推出，用检视器的词：两次请求之间的改动（`compaction`、`context edit`、`context drop`、`route selected`、`branch summary`、`model changed`、`tools changed`、`replay state changed`，消息正文开头不再相同时是 `prefix changed`）；超过声明的寿命时是 `cache expired, idle 12m`；什么都没变、供应商仍少读时是 `provider miss, prefix kept`；没有可比的上一次时是 `cause unknown`。供应商一侧的未命中不会算到 Clarook 的改动上。下一次没有掉的请求之后，原因消失。`/inspect usage` 的 **Large cache misses** 列出整个会话里这样的下降，带检视器里的请求编号和同一个原因。`Cache miss` 行、状态栏与这份清单对同一次请求总给出同一个原因。
 

@@ -49,6 +49,8 @@ export type UsageTotals = {
   unreported?: true;
   /** 有用量却查不到价格;costStatus 只报优先的一种缺失,这里单独给出。 */
   unpriced?: true;
+  /** 用量缺口只来自没有返回事实就结束的请求(失败、被打断、进程中途退出),价格齐全:屏幕读数给已知小计。 */
+  endedOnly?: true;
   /** 至少一次用量带了缓存读取;没有时命中率未知,不当作 0%。 */
   cacheReported?: true;
 };
@@ -68,8 +70,12 @@ export class UsageAccumulator {
   private cost = 0;
   private priced = false;
   private missingUsage = false;
+  /** 缺用量却对不上任何一个请求:不能当作“只是请求没返回”。 */
+  private unexplained = false;
   /** 正常返回却不带用量的请求;被打断(stopReason aborted)的不算,随后的回答把它移出。 */
   private readonly unreported = new Set<number>();
+  /** 没有返回事实就结束、至今未结算的请求;晚到的用量照常结算并把它移出。 */
+  private readonly ended = new Set<number>();
   private unreportedLegacy = false;
   private missingPrice = false;
   private cacheReported = false;
@@ -118,8 +124,14 @@ export class UsageAccumulator {
     if (!request || request.settled) return;
     this.pending.delete(index);
     this.operations.delete(index);
+    this.ended.delete(index);
     request.settled = true;
     this.settled += 1;
+  }
+
+  private end(indexes: Iterable<number>): void {
+    for (const index of indexes)
+      if (this.requests.get(index)?.settled === false) this.ended.add(index);
   }
 
   private accumulate(
@@ -164,6 +176,8 @@ export class UsageAccumulator {
         this.pending.clear();
         this.stopped = false;
       }
+      // 上一个普通请求还在等就来了下一个:进程中途退出后续接,它不会再返回。
+      if (e.reason !== "side" && e.reason !== "compaction") this.end(this.pending);
       if (e.reason === "side") {
         const price = this.priceFor?.(model);
         this.requests.set(index, {
@@ -202,6 +216,7 @@ export class UsageAccumulator {
     if (e.type === "usage") {
       // 独立用量自成一笔:不占请求坐标,也不影响正在等待的请求。
       const model = e.provider ? `${e.provider}/${e.model}` : e.model;
+      if (!e.usage) this.unexplained = true;
       this.accumulate(e.usage, this.priceFor?.(model), true);
       return;
     }
@@ -217,6 +232,11 @@ export class UsageAccumulator {
     }
     if (e.type === "model/operation-end") {
       this.operations.delete(e.request);
+      // 失败或本地等待被打断的操作没有返回用量事实:与没返回就结束的请求同样对待,晚到的用量照常结算。
+      if (e.status !== "success") {
+        this.unreported.delete(e.request);
+        this.end([e.request]);
+      }
       return;
     }
     if (e.type === "request/usage") {
@@ -254,8 +274,14 @@ export class UsageAccumulator {
       this.finishSummary();
       if (e.request !== undefined) {
         const request = this.requests.get(e.request);
-        if (request?.reason !== "ordinary") this.missingUsage = true;
-        if (e.stopReason === "aborted") this.unreported.delete(e.request);
+        if (request?.reason !== "ordinary") {
+          this.missingUsage = true;
+          this.unexplained = true;
+        }
+        if (e.stopReason === "aborted") {
+          this.unreported.delete(e.request);
+          this.end([e.request]);
+        } else this.ended.delete(e.request);
         this.pending.delete(e.request);
       } else {
         if (!e.usage) this.unreportedLegacy = true;
@@ -270,11 +296,13 @@ export class UsageAccumulator {
     }
     if (e.type === "request/error" && e.request !== undefined && this.sides.has(e.request)) {
       // 失败的旁问不再等待;没有用量照常记为缺用量。
+      this.end([e.request]);
       this.pending.delete(e.request);
       return;
     }
     if (e.type === "request/error" || e.type === "session/interrupt" || e.type === "session/exit") {
       // 宿主先写打断,适配器随后才返回usage;这里只结束等待展示,保留请求身份供结算。
+      this.end(e.type === "request/error" && e.request !== undefined ? [e.request] : this.pending);
       this.stopped = true;
       return;
     }
@@ -299,6 +327,12 @@ export class UsageAccumulator {
       costStatus,
       ...((this.unreported.size > 0 || this.unreportedLegacy) && { unreported: true }),
       ...(this.missingPrice && { unpriced: true }),
+      ...(costStatus === "missing usage" &&
+        !this.missingPrice &&
+        !this.unexplained &&
+        !this.unreportedLegacy &&
+        this.unreported.size === 0 &&
+        this.requests.size - this.settled === this.ended.size && { endedOnly: true }),
       ...(this.cacheReported && { cacheReported: true }),
       ...(this.priced && { knownCost: this.cost }),
       ...(costStatus === "estimated" && { cost: this.cost }),
@@ -363,10 +397,13 @@ export function logUsage(
   return entry.acc.totals();
 }
 
-/** 屏幕上一段花费的读数:完整估算,或请求等待返回时的已结算部分;价格或用量缺失时没有。 */
+/**
+ * 屏幕上一段花费的读数:完整估算,或已结算部分(请求还在等返回,或缺口只是失败、被打断的请求);
+ * 价格缺失、或有请求正常返回却不带用量时没有。
+ */
 export function costReading(total: UsageTotals): number | undefined {
   if (total.cost !== undefined) return total.cost;
-  return total.costStatus === "pending" ? total.knownCost : undefined;
+  return total.costStatus === "pending" || total.endedOnly ? total.knownCost : undefined;
 }
 
 /** 美元金额的显示:小额保留到厘,大额到分。 */

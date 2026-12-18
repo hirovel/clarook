@@ -6,6 +6,7 @@ import { SESSION_DIRECTORY_PREFIX } from "../src/session-directory.js";
 import type { RecordedToolContent } from "../src/tool-result.js";
 import { getCapabilities } from "./ui/capabilities.js";
 import { imageSlot } from "./ui/image.js";
+import { sliceByColumn, visibleWidth } from "./ui/text.js";
 
 // ---------- 纯格式化 ----------
 
@@ -111,4 +112,18 @@ export function indent(s: string, pad = "    "): string[] {
 
 export function firstLine(s: string): string {
   return s.split("\n")[0] ?? "";
+}
+
+/** 计数加名词,1 用单数。 */
+export function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
+/** 按显示宽度截到词边界,尾部加 …;放得下就原样。词边界太靠前(不到一半)时按字截。 */
+export function cutAtWord(text: string, width: number): string {
+  if (visibleWidth(text) <= width) return text;
+  const head = sliceByColumn(text, 0, Math.max(1, width - 1), true);
+  const space = head.lastIndexOf(" ");
+  const cut = space > head.length / 2 ? head.slice(0, space) : head;
+  return `${cut.replace(/[\s,;:·]+$/, "")}…`;
 }

@@ -6,12 +6,13 @@ import { K } from "./keybindings.js";
 import { c } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { ListPicker, type PickRow } from "./tui-login.js";
-import { type Component, Input, Text, truncateToWidth } from "./ui/index.js";
+import { type Component, Input, Text, truncateToWidth, wrapTextWithAnsi } from "./ui/index.js";
 
 export type Picked = { row: PickRow };
 
-/** 每次打开菜单时按当前绑定生成,不在模块加载时定死。 */
-export const menuHint = (): string => `${K.move} or 1–9 choose · ${K.enter} pick · ${K.esc} back`;
+/** 每次打开菜单时按当前绑定生成,不在模块加载时定死;给出项数时数字键只写到实际有的那么多。 */
+export const menuHint = (count = 9): string =>
+  `${K.move} or ${count >= 9 ? "1–9" : count > 1 ? `1–${count}` : "1"} choose · ${K.enter} pick · ${K.esc} back`;
 
 /** 一次对话框只关闭自己的组件;替换、退出和迟到回调共用同一结算。 */
 export function openDialog<T>(
@@ -35,28 +36,51 @@ export function openDialog<T>(
   });
 }
 
-/** 弹一个列表,resolve 选中的行;Esc 取消 resolve undefined。wrap=false 用于破坏性确认。 */
+/**
+ * 弹一个列表,resolve 选中的行;Esc 取消 resolve undefined。wrap=false 用于破坏性确认。
+ * body 是标题下的说明行:不编号、不能选、不计入 Selected,按宽度折行;太长时留够选项的高度,末行写还剩几行。
+ */
 export function choose(
   ctx: TuiContext,
   title: string,
   rows: PickRow[],
-  hint = menuHint(),
-  opts: { wrap?: boolean } = {},
+  hint = menuHint(rows.length),
+  opts: { wrap?: boolean; body?: string[] } = {},
 ): Promise<Picked | undefined> {
-  return openDialog<Picked>(
-    ctx,
-    (done) =>
-      new ListPicker(
-        title,
-        rows,
-        hint,
-        (row) => done({ row }),
-        () => done(),
-        () => ctx.tui.requestRender(),
-        () => ctx.deps.terminal.rows,
-        opts.wrap ?? true,
-      ),
-  );
+  return openDialog<Picked>(ctx, (done) => {
+    let note: string[] = [];
+    const picker = new ListPicker(
+      title,
+      rows,
+      hint,
+      (row) => done({ row }),
+      () => done(),
+      () => ctx.tui.requestRender(),
+      () => Math.max(1, ctx.deps.terminal.rows - note.length),
+      opts.wrap ?? true,
+    );
+    if (!opts.body?.length) return picker;
+    const body = opts.body;
+    return {
+      invalidate() {},
+      render(width: number): string[] {
+        const all = body.flatMap((line) =>
+          line ? wrapTextWithAnsi(line, Math.max(1, width - 2)).map((l) => ` ${l}`) : [""],
+        );
+        // 选项、标题与页脚至少要这么多行;说明只用剩下的。
+        const room = Math.max(0, ctx.deps.terminal.rows - 2 - (rows.length + 4));
+        note =
+          all.length <= room
+            ? all
+            : room < 1
+              ? []
+              : [...all.slice(0, room - 1), c.subtle(` … ${all.length - room + 1} more lines`)];
+        const lines = picker.render(width);
+        return [lines[0] ?? "", ...note, ...lines.slice(1)];
+      },
+      handleInput: (data: string) => picker.handleInput(data),
+    };
+  });
 }
 
 /** 单行输入与现有session controller共用;提示不是初值,空串提交与取消分开。 */

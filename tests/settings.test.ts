@@ -262,6 +262,14 @@ describe("开关登记表", () => {
         config({ steeringMode: "all", followUpMode: "one-at-a-time" }),
       ),
     ).toMatchObject({ steeringMode: "one-at-a-time", followUpMode: "all" });
+    // tools.disable 的命令行入口:优先于配置;none 清空配置里的列表。
+    for (const [flag, disabled] of [
+      ["write,edit", ["write", "edit"]],
+      ["none", []],
+    ] as const)
+      expect(
+        applyPreset(parseCommonArgs(["--disable-tools", flag]), config(defaults)).disabledTools,
+      ).toEqual(disabled);
     expect(() => parseCommonArgs(["--steering-mode", "batch"])).toThrow("steeringMode takes");
     // --part 可重复,与配置按槽合并:命令行给的槽优先,其余槽沿用配置;未知槽在入口报错。
     expect(

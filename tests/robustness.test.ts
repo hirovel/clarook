@@ -29,7 +29,7 @@ import {
   editTool,
   readTool,
 } from "../cli/tools/fs.js";
-import { costOf, fmtCost, UsageAccumulator, usageTotals } from "../src/cost.js";
+import { costOf, costReading, fmtCost, UsageAccumulator, usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { toolOutput } from "../src/exchange.js";
 import { EventLog } from "../src/log.js";
@@ -876,6 +876,10 @@ describe("费用汇总", () => {
         knownCost: costOf(first, price),
       });
       expect(acc.totals().cost).toBeUndefined();
+      // 失败或被打断的请求没有返回事实:屏幕读数仍给已知小计,不让一次打断抹掉整段会话的花费。
+      expect(costReading(acc.totals())).toBe(
+        ending.type === "decision" ? undefined : costOf(first, price),
+      );
       // 操作先结束,adapter随后仍能返回已知用量;结束不能抹掉请求身份。
       acc.add({ type: "request/usage", at: "", request: 3, model: "m", usage: second });
       expect(acc.totals()).toMatchObject({
@@ -887,7 +891,35 @@ describe("费用汇总", () => {
       });
       expect(acc.totals().cost).toBeCloseTo(costOf(first, price) + costOf(second, price), 9);
     }
-    // 旧操作的晚返回不能污染新操作的合计判断,同一引用也不能重复计费。
+    // 被打断的请求返回了却不带用量:读数照给;正常返回却不带用量的,读数没有。
+    for (const stopReason of ["aborted", "end"] as const) {
+      const acc = new UsageAccumulator(() => price);
+      for (const e of [
+        ...events.slice(0, 3),
+        { ...request(), reason: "turn" } as AgentEvent,
+        { type: "request/usage", at: "", request: 3, model: "m" },
+        { type: "assistant/message", at: "", request: 3, text: "", toolCalls: [], stopReason },
+      ] satisfies AgentEvent[])
+        acc.add(e);
+      expect(costReading(acc.totals())).toBe(
+        stopReason === "aborted" ? costOf(first, price) : undefined,
+      );
+    }
+    // 脚本里的模型操作同理:等待被打断(没有用量事实)或失败(用量事实不带用量)后读数照给。
+    for (const failed of [false, true]) {
+      const acc = new UsageAccumulator(() => price);
+      for (const e of [
+        ...events.slice(0, 3),
+        { type: "model/operation", at: "", operation: "classify", provider: "p", model: "m" },
+        ...(failed
+          ? [{ type: "request/usage", at: "", request: 3, model: "m" } as AgentEvent]
+          : []),
+        { type: "model/operation-end", at: "", request: 3, status: failed ? "error" : "unknown" },
+      ] as AgentEvent[])
+        acc.add(e);
+      expect(acc.totals().costStatus).toBe("missing usage");
+      expect(costReading(acc.totals())).toBe(costOf(first, price));
+    }
     const late: AgentEvent = {
       type: "request/usage",
       at: "",

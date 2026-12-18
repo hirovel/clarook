@@ -169,7 +169,9 @@ try {
     } else {
       console.log(`${list.length} sessions in ${dir}/ (newest first)`);
       for (const line of sessionRows(list, 120)) console.log(`  ${line}`);
-      console.log("resume one with: clarook --resume <file>");
+      console.log(
+        "resume one with: clarook --resume NAME (the first column; a unique prefix works)",
+      );
     }
   } else {
     throw new Error(`unknown sessions command "${sub}"\n${USAGE_SESSIONS}`);

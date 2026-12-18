@@ -1,6 +1,8 @@
 // 可选装模块的事件如何画:内核只有一种 ext/event,来源自己决定哪些值得在主屏与检视器露一行。
 // 新模块在这里登记一个渲染函数;没登记的来源画成 "source/kind"。
 import type { AgentEvent } from "../src/events.js";
+import { settingDef } from "../src/settings.js";
+import { setupGuide, setupValue } from "../src/setup.js";
 import { goalLine } from "./goal.js";
 import { loopLine } from "./loop.js";
 import { renderMcpEvent } from "./mcp/bridge.js";
@@ -50,8 +52,30 @@ const renderers: Record<string, Renderer> = {
   // 旁问的问与答只进日志;对话里留一行,告诉人在哪里重开。
   btw: () => ({ tone: "subtle", text: "· side question asked · /btw to reopen" }),
   setup: (event) =>
-    event.kind === "snapshot" ? undefined : { tone: "subtle", text: `· setup/${event.kind}` },
+    event.kind === "snapshot"
+      ? undefined
+      : event.kind === "setting"
+        ? { tone: "subtle", text: settingLine(event.payload) }
+        : { tone: "subtle", text: `· setup/${event.kind}` },
 };
+
+/** 改了一项设置:用设置页的名字和取值说改了什么、改在哪一层。 */
+function settingLine(payload: Record<string, unknown>): string {
+  const key = String(payload.key);
+  const def = settingDef(key);
+  const value = payload.value;
+  // 件的选择是槽到件名的表;逐槽写出来,不写成“2 chosen”。
+  const shown =
+    key === "parts" && value && typeof value === "object"
+      ? Object.entries(value as Record<string, unknown>)
+          .map(([slot, name]) => `${slot} ${String(name)}`)
+          .join(", ") || "last loaded parts"
+      : def
+        ? setupValue(def, value)
+        : JSON.stringify(value);
+  // 会话层的事实不写范围:同一次改动可能同时存进了配置,那句话由命令的回执说。
+  return `· ${def ? setupGuide(def).title : key} → ${shown}${payload.scope === "defaults" ? " · saved for future starts" : ""}`;
+}
 
 /** 值得给人看的一行;undefined = 这条只进日志,不上屏(如每次 RPC 往返)。 */
 export function renderExtEvent(e: AgentEvent): ExtLine | undefined {

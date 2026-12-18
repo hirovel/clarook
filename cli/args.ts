@@ -732,6 +732,12 @@ export function parseCommonArgs(
         };
         break;
       }
+      case "--disable-tools":
+        // 设置 tools.disable 的命令行入口;none 清空配置里的列表。
+        out.disabledTools =
+          (parseRegisteredSetting("tools.disable", takeValue(i++, a)) as string[] | undefined) ??
+          [];
+        break;
       case "--mcp-reconnect":
         out.mcpReconnect = takeValue(i++, a)
           .split(",")
@@ -821,6 +827,7 @@ Options
   --claude-commands | --no-claude-commands           Claude Code commands (~/.claude/commands, project .claude/commands) as templates; default on
   --prompt-sections role,env,instructions,memory,skills,append   which system prompt sections, in which order
   --instructions-as system|user  put project instructions and memory in system (default) or in the first user message
+  --disable-tools a,b|none        built-in tools not offered in this run (setting tools.disable); none clears the configured list
   --execution sequential|parallel  tool execution: default one at a time; parallel = adjacent read-only calls run together
   --steering step|turn           steering: step (default) injects queued messages at the next step; turn waits until the model stops calling tools
   --part slot=name               choose the part for a slot (repeatable): builtin or an extension part; see /pipeline
@@ -885,9 +892,11 @@ Config
   clarook mcp login|logout NAME                   sign in to or out of an OAuth MCP server
   prompt templates: ~/.clarook/prompts/*.md and <git root>/.clarook/prompts/*.md; /name args in the UI
   Claude Code commands: ~/.claude/commands and <git root>/.claude/commands; sub/x.md is /sub:x; Clarook templates win
-  skills (first name wins): ~/.clarook/skills, ~/.claude/skills, <git root>/.agents/skills, <git root>/.claude/skills
-  each location loads direct <name>/SKILL.md; invoke with /name args (manual by default); /inspect skills shows sources
-  automatic skills: enable in /settings; selected catalogs go in the system prompt (read mode) or the skill tool definition (tool mode)`;
+  skills (first name wins): ~/.clarook/skills, ~/.agents/skills, ~/.claude/skills, <git root>/.clarook/skills,
+    .agents/skills in the working directory and each parent up to <git root> (nearer wins), <git root>/.claude/skills
+  each location loads <name>/SKILL.md; a folder without SKILL.md is searched further down; /inspect skills shows sources
+  invoke with /name args; by default the model also sees the skill catalog (prompt.skills.mode manual turns it off),
+    in the system prompt (prompt.skills.load read) or the skill tool definition (tool)`;
 
 // applyLayer 原样逐层取的登记键;值都过登记表的解析器。
 const LAYER_KEYS = [

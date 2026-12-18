@@ -32,6 +32,7 @@ import {
   collectCompactions,
   compactionLines,
   compactionRow,
+  strategyLabel,
 } from "./inspector-compactions.js";
 import {
   type ActionItem,
@@ -54,7 +55,14 @@ import {
   filteredIndices,
   projectionLines,
 } from "./inspector-events.js";
-import { cacheUsageLines, clock, fmtTok, messageTokens, pctOf } from "./inspector-format.js";
+import {
+  cacheUsageLines,
+  clock,
+  fmtTok,
+  messageTokens,
+  pctOf,
+  plural,
+} from "./inspector-format.js";
 import {
   collectRequests,
   decisionLines,
@@ -976,7 +984,7 @@ export class RequestInspector implements Component {
           ...(input.native
             ? [
                 c.notice(
-                  `Native window · ${input.native.output.length} items · complete JSON in 5 HTTP body`,
+                  `Native window · ${plural(input.native.output.length, "item")} · complete JSON in 5 HTTP body`,
                 ),
                 ...JSON.stringify(input.native, null, 2)
                   .split("\n")
@@ -1038,6 +1046,7 @@ export class RequestInspector implements Component {
     names: readonly string[],
     current: number,
     width = Number.POSITIVE_INFINITY,
+    keys = `${K.sides} or 1–${names.length}`,
   ): string {
     const full = names
       .map((name, i) => {
@@ -1047,7 +1056,7 @@ export class RequestInspector implements Component {
       .join(" ");
     return visibleWidth(full) <= width
       ? full
-      : `${selectedText(`[${current} ${names[current - 1]}]`)} ${c.subtle(`· ${current}/${names.length} · ${K.sides} or 1–${names.length}`)}`;
+      : `${selectedText(`[${current} ${names[current - 1]}]`)} ${c.subtle(`· ${current}/${names.length} · ${keys}`)}`;
   }
 
   render(width: number): string[] {
@@ -1085,7 +1094,7 @@ export class RequestInspector implements Component {
     if (this.mode === "list") {
       const recs = this.records();
       const narrow = w < 90;
-      const title = `${c.bold(c.text("Requests"))}  ${c.muted(`${recs.length} requests`)}  ${c.subtle(narrow ? "two lines per request" : "one line per API request · Tab: events · compactions · timeline · context")}`;
+      const title = `${c.bold(c.text("Requests"))}  ${c.muted(plural(recs.length, "request"))}  ${c.subtle(narrow ? "two lines per request" : "one line per API request · Tab: events · compactions · timeline · context")}`;
       const columns = c.subtle(
         narrow
           ? "  #    time      model · sent / result · stop · prefix · cache"
@@ -1119,11 +1128,25 @@ export class RequestInspector implements Component {
 
     if (this.mode === "events") {
       const idx = filteredIndices(events, this.eventFilter);
-      const title = `${c.bold(c.text("Events"))}  ${c.muted(`${events.length} events · recorded session history`)}   ${this.tabs(EVENT_FILTERS, this.eventFilter)}`;
+      // 窄屏与请求页同样处理:两行一条,筛选页签单独一行,一句话占满第二行。
+      const narrow = w < 90;
+      const count = c.muted(plural(events.length, "event"));
+      // 事件页的 ←/→ 切会话,筛选只认数字键。
+      const tabs = this.tabs(EVENT_FILTERS, this.eventFilter, inner, "1–5 filter");
+      const title = narrow
+        ? `${c.bold(c.text("Events"))}  ${count}  ${c.subtle("two lines per event")}`
+        : `${c.bold(c.text("Events"))}  ${count} ${c.muted("· recorded session history")}   ${tabs}`;
       const columns = c.subtle(
-        "   #     time      type             what                                                   ≈tok  model sees",
+        narrow
+          ? "   #     time      type              ≈tok  model sees"
+          : "   #     time      type             what                                                   ≈tok  model sees",
       );
-      const head = withSession([pad(title), pad(columns), pad(rule)]);
+      const head = withSession([
+        pad(title),
+        ...(narrow ? [pad(tabs)] : []),
+        pad(columns),
+        pad(rule),
+      ]);
       const foot = [
         pad(rule),
         ...controls(
@@ -1131,7 +1154,9 @@ export class RequestInspector implements Component {
         ),
       ];
       const viewport = rows - head.length - foot.length;
-      this.lastViewport = viewport;
+      // 窄屏一条占两行;分页按实际放得下的条目数。
+      const pageItems = narrow ? Math.max(1, Math.floor(viewport / 2)) : viewport;
+      this.lastViewport = pageItems;
       // 请求前空一行:条目里 undefined 就是空行。
       const entries: (number | undefined)[] = [];
       for (const i of idx) {
@@ -1141,15 +1166,22 @@ export class RequestInspector implements Component {
       let body: string[];
       if (entries.length === 0) body = [pad(c.subtle("no events match this filter"))];
       else {
+        const records = this.records();
         const selPos = Math.max(0, entries.indexOf(this.eventSelected));
-        const start = windowStart(selPos, entries.length, viewport);
+        const start = windowStart(selPos, entries.length, pageItems);
         body = entries
-          .slice(start, start + viewport)
-          .map((i) =>
+          .slice(start, start + pageItems)
+          .flatMap((i) =>
             i === undefined
-              ? pad("")
-              : pad(eventLine(events, i, { selected: i === this.eventSelected, width: inner })),
-          );
+              ? [pad("")]
+              : eventLine(events, i, {
+                  selected: i === this.eventSelected,
+                  width: inner,
+                  narrow,
+                  records,
+                }).map(pad),
+          )
+          .slice(0, viewport);
       }
       return [...head, ...fill(body, viewport), ...foot];
     }
@@ -1186,7 +1218,7 @@ export class RequestInspector implements Component {
         const e = events[i];
         if (!e) continue;
         const kind = e.type === "ext/event" ? e.kind : e.type;
-        const summary = eventSummary(events, i).text;
+        const summary = eventSummary(events, i, this.records()).text;
         const duplicate = e.type === "ext/event" && summary === `${e.source} · ${e.kind}`;
         const text = `#${i}  ${kind}${duplicate ? "" : ` · ${summary}`}`;
         body.push(
@@ -1232,6 +1264,7 @@ export class RequestInspector implements Component {
                   events,
                   this.eventSelected,
                   this.sessions()[this.sessionIndex]?.recordingDirectory,
+                  this.records(),
                 )
               : this.eventSection === 2
                 ? eventLines(events, this.eventSelected)
@@ -1251,9 +1284,9 @@ export class RequestInspector implements Component {
 
     if (this.mode === "compactions") {
       const comps = this.compactions();
-      const title = `${c.bold(c.text("Compactions"))}  ${c.muted(`${comps.length} compactions`)}  ${c.subtle("what became what; the original always stays in the array")}`;
+      const title = `${c.bold(c.text("Compactions"))}  ${c.muted(plural(comps.length, "compaction"))}  ${c.subtle("what became what; the original always stays in the array")}`;
       const columns = c.subtle(
-        "  #    time      strategy  input (messages · tok) → summary tok · ratio  cleared",
+        "  #    time      strategy  replaced (messages · tok) → stored summary tok · ratio  cleared",
       );
       const head = withSession([pad(title), pad(columns), pad(rule)]);
       const foot = [
@@ -1287,14 +1320,15 @@ export class RequestInspector implements Component {
       const n = starts.length;
       const at = this.timelineTurn < 0 ? n - 1 : Math.min(this.timelineTurn, n - 1);
       const newest = at === n - 1;
-      // 汇总行与各行一起缓存:键里有事件数,回合里多一个事实就重算。
-      const [summary = "", ...content] = this.cached(cacheKey(`timeline:${at}`), () => {
-        const children =
-          this.sessionIndex === 0
-            ? this.sessions()
-                .slice(1)
-                .map((s) => s.events)
-            : undefined;
+      const children =
+        this.sessionIndex === 0
+          ? this.sessions()
+              .slice(1)
+              .map((s) => s.events)
+          : undefined;
+      // 汇总行与各行一起缓存:键里有本日志与各子会话日志的事件数,多一个事实就重算。
+      const lengths = children?.map((list) => list.length).join(",") ?? "";
+      const [summary = "", ...content] = this.cached(cacheKey(`timeline:${at}:${lengths}`), () => {
         const t =
           n > 0
             ? turnTimeline(
@@ -1329,7 +1363,7 @@ export class RequestInspector implements Component {
       const foot = [
         pad(rule),
         ...controls(
-          `${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} turn · ${K.move} scroll · ${K.esc} close · ${K.tab} context${this.sessions().length > 1 ? ` · ${pairLabel("app.view.previous", "app.view.next")} session` : ""}`,
+          `${n > 0 ? `${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} turn · ${K.move} scroll · ` : ""}${K.esc} close · ${K.tab} context${this.sessions().length > 1 ? ` · ${pairLabel("app.view.previous", "app.view.next")} session` : ""}`,
         ),
       ];
       const viewport = Math.max(1, rows - head.length - foot.length);
@@ -1599,8 +1633,8 @@ export class RequestInspector implements Component {
       const view = this.sections();
       const list = view.fields;
       const title = this.contentBlocks
-        ? `${c.bold(c.text("Content blocks"))}  ${c.muted(`event #${this.systemTarget} · ${list.length} blocks`)}`
-        : `${c.bold(c.text("System prompt"))}  ${c.muted(`${list.length} sections · ≈${estimateTokens(systemText(systemAt(events)))} text tok`)}`;
+        ? `${c.bold(c.text("Content blocks"))}  ${c.muted(`event #${this.systemTarget} · ${plural(list.length, "block")}`)}`
+        : `${c.bold(c.text("System prompt"))}  ${c.muted(`${plural(list.length, "section")} · ≈${estimateTokens(systemText(systemAt(events)))} text tok`)}`;
       const head = [pad(title), focusLine, pad(rule)];
       const foot = [
         pad(rule),
@@ -1664,7 +1698,7 @@ export class RequestInspector implements Component {
         this.mode = "composition";
         return this.render(width);
       }
-      const title = `${c.bold(c.text("Earlier context"))}  ${c.muted(`${row.count} messages · ≈${fmtTok(row.tok)} tok`)}  ${c.subtle("originals kept after compaction")}`;
+      const title = `${c.bold(c.text("Earlier context"))}  ${c.muted(`${plural(row.count, "message")} · ≈${fmtTok(row.tok)} tok`)}  ${c.subtle("originals kept after compaction")}`;
       const head = [pad(title), focusLine, pad(rule)];
       const content = this.cached(cacheKey(`covered:${row.from}:${row.upTo}`), () =>
         coveredLines(events, row).flatMap((l) => wrapTextWithAnsi(l, inner)),
@@ -1687,7 +1721,7 @@ export class RequestInspector implements Component {
         return this.render(width);
       }
       const tabs = this.tabs(COMPACTION_SECTIONS, this.compactionSection);
-      const title = `${c.bold(c.text(`Compaction #${rec.n}`))}  ${c.text(visibleSourceText(rec.event.strategy ?? ""))}  ${c.subtle(visibleSourceText(clock(rec.event.at)))}  ${c.subtle(`(${this.compactionSelected + 1}/${comps.length})`)}`;
+      const title = `${c.bold(c.text(`Compaction #${rec.n}`))}  ${c.text(visibleSourceText(strategyLabel(rec.event.strategy)))}  ${c.subtle(visibleSourceText(clock(rec.event.at)))}  ${c.subtle(`(${this.compactionSelected + 1}/${comps.length})`)}`;
       const head = [pad(title), focusLine, pad(tabs), pad(rule)];
       const content = this.cached(
         cacheKey(`compaction:${rec.index}:${this.compactionSection}`),
@@ -1727,29 +1761,34 @@ export class RequestInspector implements Component {
             "…",
           )
         : `${body.position} · ${this.bodyEvidence}`;
-      const evidence = wrapTextWithAnsi(c.muted(context), inner).map(pad);
+      const evidence = wrapTextWithAnsi(c.muted(context), inner);
       const cache =
         this.section === 3
-          ? cacheUsageLines(requestUsage(rec), inner)
-              .flatMap((line) => wrapTextWithAnsi(c.muted(line), inner))
-              .map(pad)
+          ? cacheUsageLines(requestUsage(rec), inner).flatMap((line) =>
+              wrapTextWithAnsi(c.muted(line), inner),
+            )
           : [];
-      // 先给身份、选中目标、两行正文及真实换行后的操作提示留位置。
-      // 次要信息按优先级整组加入,渲染时仍保持原来的阅读顺序。
+      // 先给身份、选中目标、块列表及真实换行后的操作提示留位置;块列表至少占屏幕的一半。
+      // 次要信息按优先级整组加入,渲染时仍保持原来的阅读顺序;放不下的组移到块列表末尾,滚动可读。
       const footerHeight = wrapTextWithAnsi(c.muted(action), inner).length + 1;
-      let room = Math.max(0, rows - footerHeight - 4);
-      const takeRows = (lines: string[]): string[] => {
-        if (lines.length > room) return [];
+      let room = Math.max(0, rows - footerHeight - 2 - Math.max(2, Math.ceil(rows / 2)));
+      // 说明行放不下就移到块列表末尾;页签、分隔线和焦点提示是界面框架,放不下就不画。
+      const moved: string[] = [];
+      const takeRows = (lines: string[], movable = true): string[] => {
+        if (lines.length > room) {
+          if (movable) moved.push(...lines);
+          return [];
+        }
         room -= lines.length;
-        return lines;
+        return lines.map(pad);
       };
-      const sectionHead = takeRows([pad(tabs)]);
+      const sectionHead = takeRows([tabs], false);
       const origin = takeRows(evidence.slice(0, 1));
       const definitions = takeRows(evidence.slice(1));
       const measured = takeRows(cache.slice(0, 1));
       const scale = takeRows(cache.slice(1));
-      const separator = takeRows([pad(rule)]);
-      const focus = takeRows([focusLine]);
+      const separator = takeRows([rule], false);
+      const focus = room >= 1 ? [focusLine] : [];
       const bodyHead = [
         pad(title),
         ...focus,
@@ -1765,7 +1804,10 @@ export class RequestInspector implements Component {
         ),
         ...separator,
       ];
-      return this.scrollable(bodyHead, body.lines, action, rows, pad, rule, true, body.focus);
+      const lines = moved.length
+        ? [...body.lines, "", c.muted(`── Request notes (moved here for space) ──`), ...moved]
+        : body.lines;
+      return this.scrollable(bodyHead, lines, action, rows, pad, rule, true, body.focus);
     }
     const build = () =>
       this.sectionLines(rec, this.section).flatMap((l) => wrapTextWithAnsi(l, inner));
@@ -1830,7 +1872,7 @@ export class RequestInspector implements Component {
     while (slice.length < viewport) slice.push("");
     const pos =
       content.length <= viewport
-        ? `${content.length} lines`
+        ? plural(content.length, "line")
         : `lines ${this.scroll + 1}-${Math.min(content.length, this.scroll + viewport)} of ${content.length}`;
     // 返回入口常驻,其余按键换行,不让位置计数截掉操作说明。
     const foot = [

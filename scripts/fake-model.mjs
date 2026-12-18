@@ -2,6 +2,8 @@
 // 用途:没有 key 也能把 内核 → 工具 → 日志 → 界面 → 检视器 整条链路跑起来看。
 // 行为是脚本化的"像 agent":先 ls 看目录,再 read 一个文件,最后用工具结果写一段回答;
 // 用户消息含 "长" 时故意输出一段长文,方便看压缩;含 "错" 时先发一次 429 让重试可见。
+// 含 "(写)" 时先 write 新建 fake-notes.md、再 edit 改它一行,让 /diff 与 /files 有内容(只动这一个文件);
+// 含 "(派)" 时调一次子 agent 工具 task,让 /tasks 有一条记录。
 // 用法:node scripts/fake-model.mjs [端口]   缺省 4111
 // FAKE_FIRST_MS=300 让每个回答的第一块晚 300 毫秒出来,用来对照时间线页的等首字一段。
 import { createServer } from "node:http";
@@ -82,6 +84,19 @@ const server = createServer((req, res) => {
       });
       sse(res, [...textChunks(findings), finish("stop", promptTokens, Math.ceil(findings.length / 4))]);
       return;
+    }
+    // 这两条按本轮(最后一条用户消息之后)的工具结果数走步骤,不受前几轮影响。
+    const afterUser = messages.slice(messages.map((m) => m.role).lastIndexOf("user") + 1).filter((m) => m.role === "tool").length;
+    const step = (name, args) => sse(res, [toolCall(`call_${name}_${Date.now()}`, name, args), finish("tool_calls", promptTokens, 15)]);
+    const say = (text) => sse(res, [...textChunks(text), finish("stop", promptTokens, Math.ceil(text.length / 4))]);
+    if (String(lastUser).includes("(写)")) {
+      if (afterUser === 0) return step("write", { path: "fake-notes.md", content: "# Notes\n\nline one\nline two\n" });
+      if (afterUser === 1) return step("edit", { path: "fake-notes.md", edits: [{ oldText: "line two", newText: "line two, edited" }] });
+      return say("改好了:新建 fake-notes.md,又改了其中一行。");
+    }
+    if (String(lastUser).includes("(派)")) {
+      if (afterUser === 0) return step("task", { task: "List the files in the current folder and report the first line of README.md." });
+      return say("子任务已经交出去了,结果见上。");
     }
     if (toolResults.length === 0) {
       sse(res, [...textChunks("先看一下目录。"), toolCall("call_1", "read", { path: "." }), finish("tool_calls", promptTokens, 20)]);

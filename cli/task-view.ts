@@ -3,7 +3,8 @@
 import { costReading, fmtCostApprox, type UsageTotals, usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { isActiveTask, type TaskRun } from "../src/subagent.js";
-import { imageSlots } from "./inspector-format.js";
+import { eventSummary } from "./inspector-events.js";
+import { imageSlots, plural } from "./inspector-format.js";
 import { K, keyLabel, pressed } from "./keybindings.js";
 import { c, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
@@ -11,6 +12,39 @@ import { plainDisplayText } from "./tui-format.js";
 import { spendPrice } from "./tui-status.js";
 import { expandImageSlots, sliceImageLines } from "./ui/image.js";
 import { type Component, truncateToWidth, wrapTextWithAnsi } from "./ui/index.js";
+
+/** 子 agent 的名字:对话卡片、检视器标签与 /tasks 共用;审查者带 review 前缀。前台后台是属性,不进名字。 */
+export function subName(info: { index: number; type: string }): string {
+  return info.type === "review" ? `review · sub #${info.index}` : `sub #${info.index}`;
+}
+
+/**
+ * 子会话在界面上的名字:按对话里那张子卡片的序号。本进程没有它的卡片时(续接之前跑的)用会话 id 的前五位,
+ * 行里还要放状态、耗时与花费,不写全长的 id。/tasks 与 /inspect usage 共用。
+ */
+export function childName(
+  ctx: TuiContext,
+  child: { id: string; type: string },
+  run?: string,
+): string {
+  const views = ctx.children.views;
+  const view =
+    (run === undefined ? undefined : views.find((v) => v.info.run === run)) ??
+    views.find((v) => v.info.id === child.id);
+  if (view) return subName(view.info);
+  const short = `sub ${child.id.replace(/^sub-/, "").slice(0, 5)}`;
+  return child.type === "review" ? `review · ${short}` : short;
+}
+
+function runName(ctx: TuiContext, run: TaskRun): string {
+  return childName(ctx, run, run.run);
+}
+
+/** 日志页的一行:类型加检视器事件页同一句人读的话;原文 JSON 在检视器里。正文显示前去掉终端控制。 */
+function logLine(events: readonly AgentEvent[], index: number): string {
+  const s = eventSummary(events, index);
+  return `${(events[index] as AgentEvent).type} ${s.sign} ${s.text}`;
+}
 
 export function taskStatus(run: TaskRun): string {
   return run.status[0]?.toUpperCase() + run.status.slice(1);
@@ -72,7 +106,7 @@ function progress(ctx: TuiContext, run: TaskRun): { note: string; usage: string 
   const steps = span.own.filter((event) => event.type === "assistant/message").length;
   const tools = span.own.filter((event) => event.type === "tool/result").length;
   return {
-    note: `${steps} ${steps === 1 ? "step" : "steps"} · ${tools} ${tools === 1 ? "tool" : "tools"}`,
+    note: `${plural(steps, "step")} · ${plural(tools, "tool")}`,
     usage: spanUsage(ctx, span),
   };
 }
@@ -131,30 +165,39 @@ export class TasksView implements Component {
       ].slice(0, height);
     if (this.mode !== "list" && run) {
       const state = reportState(run);
-      const metadata = [
-        `${taskStatus(run)} · ${run.background ? "Background" : "Foreground"} · ${elapsed(run)}`,
+      const name = runName(this.ctx, run);
+      const { usage } = progress(this.ctx, run);
+      // 先给结果与花费;编号与路径放在后面,矮终端的首屏是结果。
+      const summary = [
+        `${name} · ${taskStatus(run)} · ${run.background ? "Background" : "Foreground"} · ${elapsed(run)}${usage ? ` · ${usage}` : ""}`,
         run.task,
+        ...(state ? [state] : []),
+        ...(run.reason ? [`Reason: ${run.reason}`] : []),
+        "",
+      ];
+      const details = [
+        "",
+        "Details",
         `Task: ${run.id}`,
         `Run: ${run.run}`,
         `Source session: ${run.parentPath ?? this.ctx.deps.info.sessionFile}`,
         `Context: ${run.scope} · type: ${run.type}`,
         `Log: ${run.sessionPath ?? "In memory"}`,
-        ...(state ? [state] : []),
-        ...(run.reason ? [`Reason: ${run.reason}`] : []),
-        "",
       ];
       const events = this.ctx.deps.tasks?.logFor(run.run)?.events;
+      const logNote = `Each record in full: /inspect events, then ${K.sides} to ${name}`;
       const content =
         this.mode === "log"
-          ? (events?.map((event) => JSON.stringify(event)).join("\n") ??
-            "Log is not open in this process.")
+          ? events
+            ? [...events.map((_, index) => logLine(events, index)), "", logNote].join("\n")
+            : "Log is not open in this process."
           : run.text ||
             (isActiveTask(run)
               ? "No final result yet. The task is still active."
               : "No output was recorded.");
-      const text = [...metadata, content].flatMap(wrap);
+      const text = [...summary, content, ...details].flatMap(wrap);
       const controls = wrap(
-        `${K.move} scroll · ${keyLabel("app.tasks.log")} log/result · ${keyLabel("app.tasks.stop")} Stop task · ${K.esc} list`,
+        `${K.move} scroll · ${keyLabel("app.tasks.log")} ${this.mode === "log" ? "result" : "log"}${isActiveTask(run) ? ` · ${keyLabel("app.tasks.stop")} Stop task` : ""} · ${K.esc} list`,
       );
       this.page = Math.max(1, height - heading.length - controls.length - 2);
       // 日志里带图片的记录:图片接在那条记录的文字下面,一张图最高占满这一页。
@@ -162,11 +205,13 @@ export class TasksView implements Component {
       const body = slots.some((each) => each.length > 0)
         ? expandImageSlots(
             [
-              ...metadata.flatMap(wrap),
-              ...(events ?? []).flatMap((event, index) => [
-                ...wrap(JSON.stringify(event)),
+              ...summary.flatMap(wrap),
+              ...(events ?? []).flatMap((_, index) => [
+                ...wrap(logLine(events ?? [], index)),
                 ...(slots[index] as string[]),
               ]),
+              ...wrap(logNote),
+              ...details.flatMap(wrap),
             ],
             inner,
             this.page,
@@ -181,11 +226,14 @@ export class TasksView implements Component {
         ...controls.map(c.subtle),
       ];
     }
+    // 停止只对还在跑的任务有意义:选中的任务已结束时不提示。
     const controls = [
       ...wrap(
-        `${K.move} choose · ${K.enter} result · ${keyLabel("app.tasks.log")} log · ${keyLabel("app.tasks.stop")} Stop task`,
+        `${K.move} choose · ${K.enter} result · ${keyLabel("app.tasks.log")} log${run && isActiveTask(run) ? ` · ${keyLabel("app.tasks.stop")} Stop task` : ""}`,
       ),
-      ...wrap(`${keyLabel("app.tasks.stopAll")} Stop all tasks in this session · ${K.esc} back`),
+      ...wrap(
+        `${runs.some(isActiveTask) ? `${keyLabel("app.tasks.stopAll")} Stop all tasks in this session · ` : ""}${K.esc} back`,
+      ),
     ];
     const perRun = width >= 90 ? 2 : 3;
     const page = Math.max(1, Math.floor((height - heading.length - controls.length - 2) / perRun));
@@ -195,7 +243,7 @@ export class TasksView implements Component {
       const selected = index === this.selected;
       const state = taskStatus(item);
       const { note: done, usage } = progress(this.ctx, item);
-      const title = `${item.background ? "BG" : "FG"} ${index + 1} · ${state} · ${elapsed(item)}${usage ? ` · ${usage}` : ""}`;
+      const title = `${runName(this.ctx, item)} · ${state} · ${item.background ? "background" : "foreground"} · ${elapsed(item)}${usage ? ` · ${usage}` : ""}`;
       const mark =
         item.status === "completed"
           ? G.ok
@@ -249,7 +297,8 @@ export class TasksView implements Component {
         this.mode = "list";
         this.ctx.updateStatus();
       }
-    } else if (pressed(data, "app.tasks.stopAll")) this.mode = "stop-all";
+    } else if (pressed(data, "app.tasks.stopAll") && runs.some(isActiveTask))
+      this.mode = "stop-all";
     else if (pressed(data, "app.tasks.stop") && run && isActiveTask(run)) {
       this.ctx.deps.tasks?.cancel(run.run);
       this.ctx.updateStatus();

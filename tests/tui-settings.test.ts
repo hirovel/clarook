@@ -860,9 +860,11 @@ describe("Agent setup", () => {
     const { app, menu, term, saved } = boot({ tools }, [60, 24]);
     app.setDraft("unrelated draft");
     await app.command("/settings");
-    // 分隔线不占导航项;翻页、跳到末尾及返回仍指向正确的模块或操作。
-    expect(menu()).toContain("1–2 of 11");
-    app.dialogInput("\x1b[6~");
+    // 矮终端里首页每组一行:十一组都在,说明栏只留几行;跳到末尾及返回仍指向正确的模块或操作。
+    expect(menu()).toContain("Load preset");
+    expect(menu()).not.toContain("of 11");
+    app.dialogInput(DOWN);
+    app.dialogInput(DOWN);
     expect(menu()).toMatch(/›\s+Instructions & memory/);
     app.dialogInput(ENTER);
     expect(menu()).toContain("Agent setup / Instructions & memory");
@@ -1077,8 +1079,8 @@ describe("Agent setup", () => {
     const selected = (title: string) => expect(menu()).toContain(`›${title}`);
     await app.command("/pipeline");
     for (const [cols, rows] of [
+      [120, 40],
       [100, 30],
-      [80, 24],
     ] as const) {
       term.resize(cols, rows);
       for (const title of titles) expect(menu()).toContain(title);
@@ -1104,6 +1106,13 @@ describe("Agent setup", () => {
       app.dialogInput(key);
       selected(title);
     }
+    // 80 列的框装不下读数:换成列表,读数整行写全;工具站的审批与站下说明同一种说法。
+    term.resize(80, 24);
+    expect(menu()).toContain("┌→");
+    expect(menu()).toContain("approve built-in");
+    expect(menu()).not.toContain("approve none");
+    expect(fits(80)).toBe(true);
+    term.resize(100, 30);
     // 60×20 换成列表与左侧回环线;上下走遍八站。
     term.resize(60, 20);
     expect(menu()).toContain("┌→");
@@ -1131,6 +1140,8 @@ describe("Agent setup", () => {
     expect(menu()).toContain("After the turn");
     expect(menu()).toMatch(/› ● ◇ steer\.mjs/);
     expect(fits(60)).toBe(true);
+    // 窄屏的提示先省别的,退出键留着。
+    expect(menu()).toContain("Esc diagram");
     app.dialogInput("\x1b[A");
     app.dialogInput(ENTER);
     await tick();
@@ -1186,10 +1197,10 @@ describe("Agent setup", () => {
     expect(review.mode).toBe("changes");
     expect(menu()).toMatch(/● Changes/);
     app.dialogInput(ESC);
-    term.resize(80, 24);
-    expect(menu()).toContain("│ review 0✓ 0✗ │");
+    term.resize(120, 40);
+    expect(menu()).toMatch(/│ review 0✓ 0✗ +│/);
     expect(menu()).toContain("After the turn · review changes");
-    expect(fits(80)).toBe(true);
+    expect(fits(120)).toBe(true);
     app.dialogInput(ESC);
     expect(app.dialogLines()).toEqual([]);
     app.stop();

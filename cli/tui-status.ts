@@ -11,6 +11,8 @@ import {
 } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import type { ToolDef } from "../src/provider.js";
+import { settingDef } from "../src/settings.js";
+import { setupValue } from "../src/setup.js";
 import { DEFAULT_STATUS_WIDGETS, type StatusStyle, type StatusWidget } from "../src/status-bar.js";
 import { isActiveTask, sessionSpend } from "../src/subagent.js";
 import { coldCacheHint } from "./cache-cold.js";
@@ -46,6 +48,12 @@ function capacityMeter(used: number, window: number): string {
   const partial = units % 8;
   const ink = "█".repeat(full) + (partial ? ("▏▎▍▌▋▊▉"[partial - 1] ?? "") : "");
   return c.notice(ink) + c.subtle("░".repeat(8 - full - Number(partial > 0)));
+}
+
+/** 推理强度的读数:设置页与状态栏共用 setupValue,没设时都写同一句。 */
+function effortLabel(effort: string | undefined): string {
+  const def = settingDef("effort");
+  return def ? setupValue(def, effort) : (effort ?? "");
 }
 
 export class RuntimeStatus implements Component {
@@ -328,9 +336,10 @@ export class RuntimeStatus implements Component {
       model: actual
         ? `model ${ctx.model.info.model} → ${actual.provider ? `${actual.provider}/` : ""}${actual.model}`
         : `model ${ctx.model.info.model}`,
+      // 与 /settings 同一个取值函数:没设时同一种说法。
       effort: actual
-        ? `effort ${agent.effort ?? "provider default"} → ${actual.effort ?? "provider default"}`
-        : `effort ${agent.effort ?? "provider default"}`,
+        ? `effort ${effortLabel(agent.effort)} → ${effortLabel(actual.effort)}`
+        : `effort ${effortLabel(agent.effort)}`,
       ...(cache && { cache }),
       ...(compaction && { compaction }),
       ...(total.requests && {
