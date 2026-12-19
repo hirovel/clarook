@@ -34,6 +34,24 @@ function flag(name: string): string | undefined {
   return v;
 }
 
+/** 列表与 prune 的参数核对:只认给出的选项,带值的跳过其值;别的选项与多出的词报错(退出 2)。
+ *  选项拼错时不能静默落到默认会话目录上。 */
+function checkOptions(from: number, options: Record<string, "value" | "switch">): void {
+  for (let index = from; index < argv.length; index++) {
+    const word = argv[index] as string;
+    // "--" 结束选项,与改前一样放过;查表只认自有的键,constructor 这类词不算选项。
+    if (word === "--") continue;
+    const kind = Object.hasOwn(options, word) ? options[word] : undefined;
+    if (kind === "value") index++;
+    else if (kind === undefined)
+      throw new Error(
+        word.startsWith("-")
+          ? `unknown option ${word}\n${USAGE_SESSIONS}`
+          : `unexpected argument "${word}"\n${USAGE_SESSIONS}`,
+      );
+  }
+}
+
 try {
   if (argv.includes("--help") || argv.includes("-h")) {
     console.log(USAGE_SESSIONS);
@@ -138,8 +156,17 @@ try {
       return sessionsDir();
     }
   };
-  const dir: string = flag("--dir") ?? configuredDir();
   const sub = argv[0];
+  if (sub === "prune")
+    checkOptions(1, {
+      "--dir": "value",
+      "--older-than": "value",
+      "--keep": "value",
+      "--yes": "switch",
+    });
+  else if (sub === undefined || sub === "list" || sub.startsWith("--"))
+    checkOptions(sub === "list" ? 1 : 0, { "--dir": "value" });
+  const dir: string = flag("--dir") ?? configuredDir();
   if (sub === "prune") {
     const older = flag("--older-than");
     const keep = flag("--keep");

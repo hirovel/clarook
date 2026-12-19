@@ -1,16 +1,7 @@
 // 只编辑原服务器声明。运行目录、审核和连接仍归会话资源所有者。
-import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  fsyncSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { statSync } from "node:fs";
 import { join } from "node:path";
+import { readJsonFile, writeFileAtomic } from "../../src/config.js";
 import { lockFile } from "../../src/file-lock.js";
 import {
   type McpExposure,
@@ -45,9 +36,10 @@ export function saveProjectMcpSetting(
 ): void {
   const parsed = parseMcpSetting(field, value);
   const lock = lockFile(join(cwd, ".mcp.json"));
-  const temporary = `${lock.path}.${randomUUID()}.tmp`;
   try {
-    const project = JSON.parse(readFileSync(lock.path, "utf8"));
+    const project = readJsonFile(lock.path) as {
+      mcpServers?: Record<string, Record<string, unknown> | undefined>;
+    } | null;
     const current = project?.mcpServers;
     if (
       !current ||
@@ -63,17 +55,14 @@ export function saveProjectMcpSetting(
       ...project,
       mcpServers: { ...current, [server]: { ...current[server], [field]: parsed } },
     };
-    const fd = openSync(temporary, "wx", statSync(lock.path).mode & 0o777);
-    try {
-      writeFileSync(fd, `${JSON.stringify(next, null, 2)}\n`);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
+    // 改名前确认锁仍归本进程;新文件沿用原文件的权限位。
     lock.assertHeld();
-    renameSync(temporary, lock.path);
+    writeFileAtomic(
+      lock.path,
+      `${JSON.stringify(next, null, 2)}\n`,
+      statSync(lock.path).mode & 0o777,
+    );
   } finally {
-    rmSync(temporary, { force: true });
     lock.release();
   }
 }

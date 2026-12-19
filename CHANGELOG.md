@@ -71,6 +71,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- Less work per request and per frame, with the same results. Preparing a request builds the context once instead of twice. Describing a request whose body differs from the plain context (an extension with `onContext`, a Model summary compaction, a side question during a tool run) no longer rebuilds the context once per earlier event: with 1,500 events it took about 640 ms per request and now takes about 3 ms. The `/tasks` log page draws a 4,390-event log in about 18 ms per frame instead of about 103 ms. Start reads the model catalogue cache once instead of twice.
 - `preservation` defaults to `auto`: compaction keeps the smaller of about 20,000 recent tokens and a quarter of the model window. The old default, a fixed `tokens 20000`, left nothing to summarize on a window below about 36,000 tokens, so models with small windows (most local ones) never compacted. Windows of 80,000 tokens and more behave as before; between 36,000 and 80,000 the kept tail is smaller. A saved `preservation` is not touched, and a config file created by an earlier version has one: the first-run template wrote `"preservation": "tokens 20000"` under `defaults`. Change it to `"auto"` there or in `/settings` to get the new default; set `tokens 20000` to keep the old value.
 - A sub-agent has one name everywhere: `sub #N` in the chat, the inspector tabs, the timeline and `/tasks`, and `review · sub #N` for the reviewer. Foreground or background is shown as an attribute. `/tasks` used to call them `FG 1` and `BG 3`.
 - `/tasks`: the log shows one readable line per event instead of the raw session file, the stop key is offered only for running tasks, and the detail page starts with the result and the cost.
@@ -121,6 +122,19 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- `clarook sessions` rejects an option it does not know and exits with code 2. Before, the option was ignored: `clarook sessions prune --dri DIR --yes`, with `--dir` misspelt, deleted sessions in the default session folder.
+- Cache warming stops after the tool set changes (a `/set tools` change, MCP tools added or removed). Before, it kept resending the old tool declarations and paid for a cache the next request could not use.
+- A classifier that is not the OpenAI Decisions endpoint (a chat model used as a classifier, a local llama.cpp model) is priced with that model's own price, or no price when it has none. Before, every classification was priced at the Decisions rate. Chat classifiers also count the cached input the endpoint reports.
+- `prompt.*` values in the config, in a preset and in a trusted project's settings are checked at start like every other setting; a value outside the allowed set is an error that names the file. Before, they were accepted without a check. `--prompt-sections` reports the same message as the config, and `--prompt-sections none` leaves the setting unset like other list settings.
+- A project's `.clarook/settings.json`, `.clarook/packages.json`, `.mcp.json`, a theme file and `mcp-auth.json` are read when they start with a byte order mark, as the user config already was.
+- Key hints in cards, `/help` and the inspect text show the key you bound, not the default one.
+- One-line summaries of thinking and tool output are cut by display width and no longer split an emoji or run to twice the width with Chinese text.
+- The model list writes a context window the way the header does: `200k` for 200,000 (was `195k`), `66k` for the assumed 65,536 (was `64k`).
+- One-line summaries of model and tool text (folded steps, the inspector's message rows, tool descriptions in menus) drop terminal control sequences, as the conversation text already did. Before, a reply could carry a sequence such as a clipboard write into the folded step line.
+- A cached-input or reasoning count that is not a non-negative number in a Chat Completions usage report is treated as not reported. Before, a string was joined onto the running count.
+- `mcp-auth.json`, the project `packages.json` and the model catalogue cache are replaced through a temporary file in the same folder, like the configuration and credentials files, so a failed write leaves the old file. When one of them is a symbolic link, the link is replaced by a regular file and the file it pointed to is left alone.
+- The status bar, `/pipeline` and `/tasks` write a cache share between 0 and 1% as `<1%`, like the inspector; before they wrote `0%`.
+- `clarook --help` lists `clarook llama`, `clarook themes`, `--codemode-store`, `--mcp-reconnect`, `--save-inputs`, `--hide-cost-estimate` and `-p`.
 - Closing the terminal window now ends the interface the way `SIGHUP` does: the session is saved, extensions get `session_shutdown` and the exit code is 129. Before, the end of terminal input often arrived before the signal and the interface left with code 0 and no shutdown.
 - When compaction changes nothing because the recent history it keeps is larger than the whole conversation, the chat line says so and points to `/settings preservation`. This happens when `preservation` is set to a fixed `tokens N` larger than the trigger point.
 - Expanded result cards (Ctrl+O) wrap long lines instead of cutting them, so the note about a background process can be read in full.

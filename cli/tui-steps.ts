@@ -4,8 +4,8 @@
 // 请求号与事件号分开标注;这里只使用供应商报告的用量。
 
 import type { AgentEvent, StopReason } from "../src/events.js";
-import { firstLine } from "./cards.js";
-import { fmtTok } from "./inspector-format.js";
+import { summaryLine } from "./cards.js";
+import { fmtTok, pctOf, plural } from "./inspector-format.js";
 import { c, G, selectedText } from "./theme.js";
 import { Block } from "./tui-block.js";
 import type { StepView, TuiContext } from "./tui-context.js";
@@ -71,7 +71,7 @@ export function stepSummary(ctx: TuiContext, step: StepView): string {
       }
     } else if (e.type === "context/branch" && e.request === step.requestIndex) {
       branched = true;
-      reply = firstLine(e.summary, 50);
+      reply = summaryLine(e.summary, 50);
     } else if (
       e.type === "assistant/message" &&
       req?.type === "request" &&
@@ -81,14 +81,14 @@ export function stepSummary(ctx: TuiContext, step: StepView): string {
       calls += e.toolCalls.length;
       const tc = e.toolCalls[0];
       if (tc && !firstCall)
-        firstCall = `${G.call} ${tc.name} ${firstLine(formatArgs(tc.args), 40)}`;
+        firstCall = `${G.call} ${summaryLine(tc.name, 40)} ${summaryLine(formatArgs(tc.args), 40)}`;
       if (e.usage && e.request === undefined) {
         input += e.usage.inputTokens;
         output += e.usage.outputTokens;
         if (e.usage.cacheReadTokens !== undefined)
           cacheRead = (cacheRead ?? 0) + e.usage.cacheReadTokens;
       }
-      if (e.text && !reply) reply = firstLine(e.text, 50);
+      if (e.text && !reply) reply = summaryLine(e.text, 50);
     } else if (e.type === "request/error" && (e.request ?? step.requestIndex) === step.requestIndex)
       failed = e.kind ?? "error";
     else if (e.type === "session/interrupt") returned = true;
@@ -109,11 +109,9 @@ export function stepSummary(ctx: TuiContext, step: StepView): string {
           : "waiting";
   const parts = [
     failed ? c.danger(`✗ ${failed}`) : kind,
-    ...(calls > 0 ? [`${calls} call${calls === 1 ? "" : "s"}`] : []),
+    ...(calls > 0 ? [`${plural(calls, "call")}`] : []),
     ...(input > 0 ? [`in ${fmtTok(input)} · out ${fmtTok(output)} tok`] : []),
-    ...(cacheRead !== undefined && input > 0
-      ? [`cache ${Math.round((cacheRead / input) * 100)}%`]
-      : []),
+    ...(cacheRead !== undefined && input > 0 ? [`cache ${pctOf(cacheRead, input)}`] : []),
     ...(compacted ? ["≈ compacted"] : []),
     ...(reply ? [reply] : firstCall ? [firstCall] : []),
   ];

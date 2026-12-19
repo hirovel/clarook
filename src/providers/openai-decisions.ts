@@ -1,4 +1,5 @@
 // OpenAI Decisions GA; 脚本问题与答案沿用固定 pi 分类外观。
+import { DECISIONS_MODEL } from "../cost.js";
 import type { Usage } from "../events.js";
 import { type ImageInput, imageDataUrl } from "../images.js";
 
@@ -9,7 +10,7 @@ import {
   OPENAI_OPERATIONS_BASE,
   jsonObject as object,
 } from "./model-operation-http.js";
-export const DECISIONS_MODEL = "gpt-6-luna";
+import { type ResponsesUsage, responseUsage } from "./openai-responses.js";
 
 function stringMap(value: unknown, min: number, max: number) {
   const fields = object(value);
@@ -123,13 +124,8 @@ function decisionsUsage(raw: unknown): Usage | undefined {
     (read ?? 0) + (write ?? 0) > inTokens
   )
     return;
-  return {
-    inputTokens: inTokens,
-    outputTokens: outTokens,
-    ...(read !== undefined && { cacheReadTokens: read }),
-    ...(write !== undefined && { cacheWriteTokens: write }),
-    ...(reasoning !== undefined && { reasoningTokens: reasoning }),
-  };
+  // 非流式回执逐项校验,不合法整体丢弃;校验过的字段与流式回答同一份映射。
+  return responseUsage(usage as ResponsesUsage);
 }
 
 function numberIn(value: unknown, max = 1): number {

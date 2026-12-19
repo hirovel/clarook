@@ -4,6 +4,7 @@
 // 控制器不认识界面:依赖由宿主注入,现在只有 TUI 接线。
 import type { Agent, AgentRunNotice } from "../src/agent.js";
 import { type AgentEvent, now, sideRequestAsking, sideRequestText } from "../src/events.js";
+import { isNavigation } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { TaskSessions } from "../src/subagent.js";
@@ -90,7 +91,6 @@ export type GoalDeps = {
 
 /** 由用户明确发起的工作:只有它能让暂停的目标恢复。 */
 const EXPLICIT: ReadonlySet<AgentRunNotice["source"]> = new Set(["user", "queued", "retry"]);
-const NAVIGATION: ReadonlySet<string> = new Set(["context/select", "context/branch"]);
 
 export class GoalController {
   private goal: GoalState | undefined;
@@ -107,7 +107,7 @@ export class GoalController {
   constructor(private readonly deps: GoalDeps) {
     // 换到历史上的另一处:对话不再是设目标时那条,目标就此结束。
     this.unsubscribe = deps.log.subscribe((event) => {
-      if (NAVIGATION.has(event.type) && this.live) queueMicrotask(() => this.end("navigated"));
+      if (isNavigation(event) && this.live) queueMicrotask(() => this.end("navigated"));
     });
     this.unsubscribeTasks = deps.tasks?.subscribe(() => this.tasksChanged());
   }

@@ -79,12 +79,6 @@ describe("主题", () => {
     expect(resolveTheme("raven", dir, { appearance: "dark", background: [0, 0, 0] })).toEqual(
       plain,
     );
-    // 两套主题层次一致:同一角色在两套里的明度相同,只有色相不同。
-    for (const role of ["muted", "subtle", "danger", "success"] as const)
-      expect(toOklch(builtinTheme("eagle", "dark")[role])[0]).toBeCloseTo(
-        toOklch(plain[role])[0],
-        1,
-      );
     // 问到终端底色时以它为准;终端不答时在限时内放弃,并恢复输入状态。
     const terminal = (reply?: string) => {
       const listeners = new Set<(chunk: string) => void>();

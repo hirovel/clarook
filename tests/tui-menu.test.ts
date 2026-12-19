@@ -1125,7 +1125,7 @@ describe("命令选单", () => {
     }
   });
 
-  it("/edit 选单:retry 与 list;/copy 无代码块时直接复制;/memory 关着时选单不弹", async () => {
+  it("/edit 选单:retry 与 list;/copy 无代码块时直接复制", async () => {
     const { app, doc, menu } = boot();
     await app.submit("hi");
     await app.command("/edit");
@@ -1137,9 +1137,6 @@ describe("命令选单", () => {
     await app.command("/copy");
     expect(app.dialogLines()).toEqual([]);
     expect(doc()).toContain("copied the last reply");
-    await app.command("/memory");
-    expect(app.dialogLines()).toEqual([]);
-    expect(doc()).toContain("memory is off");
     app.stop();
   });
 });

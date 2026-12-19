@@ -2,7 +2,7 @@
 // 顺序:模型对象里明写的 > models.dev(内置快照 + 每天刷新的缓存)> 供应商级配置 > 假设;每一级都有出处,上屏可见。
 // 服务器上有、配置里没有的模型:models.dev 命中就只把名字写进配置(数据保持活的);
 // 没命中抄最像的已配置模型(最长公共前缀)写进去;再不行只写名字,运行时按假设值并标红。
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   clarookHome,
@@ -10,8 +10,10 @@ import {
   type ModelPrice,
   modelConfig,
   type ProviderConfig,
+  writeFileAtomic,
 } from "../src/config.js";
 import type { EffortLevel } from "../src/provider.js";
+import { fmtTok } from "./inspector-format.js";
 import { SNAPSHOT, SNAPSHOT_DATE } from "./models.snapshot.js";
 
 export const REGISTRY_URL = "https://models.dev/api.json";
@@ -57,11 +59,18 @@ export function registryCachePath(env = process.env): string {
  * 4 秒超时,不阻塞登录对话框太久。
  */
 export async function fetchRegistry(
-  opts: { cachePath?: string; ttlMs?: number; timeoutMs?: number; fetchImpl?: typeof fetch } = {},
+  opts: {
+    cachePath?: string;
+    ttlMs?: number;
+    timeoutMs?: number;
+    fetchImpl?: typeof fetch;
+    /** 调用方启动时已经读过的缓存(null 是“读过,没有”):不再整份重读、重解析一遍。 */
+    cached?: RegistryCache | null;
+  } = {},
 ): Promise<Registry | undefined> {
   const path = opts.cachePath ?? registryCachePath();
   const ttl = opts.ttlMs ?? REGISTRY_TTL_MS;
-  const cached = readCache(path);
+  const cached = opts.cached === undefined ? readRegistryCache(path) : (opts.cached ?? undefined);
   // 0.2.0 之前的缓存不存 npm,登录目录推不出任何供应商的协议;这种缓存不论新旧都当场重取一次。
   if (cached && Date.now() - cached.mtime < ttl && hasCatalogue(cached.data)) return cached.data;
   return (await refreshRegistry(opts)) ?? cached?.data;
@@ -91,7 +100,8 @@ export async function refreshRegistry(
     // 原文近七兆字节,每次启动都要整份解析;缓存只留用到的字段。
     const data = slimRegistry(full);
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify(data), "utf8");
+    // 原子替换:两个进程同时刷新时,另一个读不到半份缓存。
+    writeFileAtomic(path, JSON.stringify(data), 0o666);
     return data;
   } catch {
     return undefined;
@@ -151,12 +161,15 @@ export function slimRegistry(full: Registry, only?: readonly string[]): Registry
 
 /** 同步取登记簿:缓存文件能读就用它(新旧不论),否则内置快照。启动时用,不等网络。 */
 export function loadRegistrySync(cachePath = registryCachePath()): Registry {
-  return readCache(cachePath)?.data ?? SNAPSHOT;
+  return readRegistryCache(cachePath)?.data ?? SNAPSHOT;
 }
 
 export { SNAPSHOT, SNAPSHOT_DATE };
 
-function readCache(path: string): { data: Registry; mtime: number } | undefined {
+export type RegistryCache = { data: Registry; mtime: number };
+
+/** 读缓存文件与它的修改时间;不在或读不了是 undefined。 */
+export function readRegistryCache(path = registryCachePath()): RegistryCache | undefined {
   if (!existsSync(path)) return undefined;
   try {
     return {
@@ -288,7 +301,7 @@ export function resolveCapabilities(
 
 /** 模型选择器只显示可核对的窗口与出处;静态价目不在默认界面出现。 */
 export function describeCapabilities(caps: Capabilities): string {
-  return [`${fmtWindow(caps.contextWindow)} ctx`, caps.source].join(" · ");
+  return [`${fmtTok(caps.contextWindow)} ctx`, caps.source].join(" · ");
 }
 
 export type Inferred = {
@@ -343,17 +356,13 @@ export function inferModelConfig(
   }
   const model: ModelConfig = { name: modelId };
   const caps = resolveCapabilities(providerName, withIt(model), modelId, registry);
-  return { model, caps, source: `assumed ${fmtWindow(caps.contextWindow)} context` };
+  return { model, caps, source: `assumed ${fmtTok(caps.contextWindow)} context` };
 }
 
 /** 一行说明:窗口与出处,给选择器的行注。 */
 export function describeInferred(inf: Inferred): string {
   const k = inf.caps;
-  return [`${fmtWindow(k.contextWindow)} ctx`, inf.source].join(" · ");
-}
-
-export function fmtWindow(n: number): string {
-  return n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : `${Math.round(n / 1024)}k`;
+  return [`${fmtTok(k.contextWindow)} ctx`, inf.source].join(" · ");
 }
 
 /** 已配置模型的一行注:生效的窗口、价格、出处;配置覆盖了登记簿且两者不同时,把登记簿的值也带上。 */
@@ -370,7 +379,7 @@ export function capabilityNote(
   const reg = hit?.limit?.context;
   const note = describeCapabilities(caps);
   return caps.source === "config" && reg !== undefined && reg !== caps.contextWindow
-    ? `${note} (models.dev says ${fmtWindow(reg)})`
+    ? `${note} (models.dev says ${fmtTok(reg)})`
     : note;
 }
 

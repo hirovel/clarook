@@ -13,6 +13,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { runInThisContext } from "node:vm";
+import { readJsonFile } from "../src/config.js";
 import { ANSI16, ansi256, ensureContrast, luminance, oklch, type Rgb } from "./color.js";
 import {
   Container,
@@ -542,7 +543,7 @@ export function resolveTheme(
         .join("")}, or add ${join(list[0] ?? ".", `${name}.json`)}`,
     );
   try {
-    return adapt(parseTheme(JSON.parse(readFileSync(file, "utf8")), look.appearance));
+    return adapt(parseTheme(readJsonFile(file), look.appearance));
   } catch (error) {
     throw new Error(`Theme ${file}: ${(error as Error).message}`);
   }

@@ -4,7 +4,7 @@
 import type { Usage } from "../events.js";
 import { classifyError, errorMessage, isRetryable, ProviderError } from "./errors.js";
 
-export const DEFAULT_STALL_MS = 90_000;
+const DEFAULT_STALL_MS = 90_000;
 
 export class StreamStall extends ProviderError {
   constructor(ms: number) {
@@ -25,7 +25,7 @@ export type SseOptions = {
 };
 
 /** JSON与SSE共用字节停滞及释放逻辑,不把录制落盘等待计入网络停滞。 */
-export async function* bodyChunks(
+async function* bodyChunks(
   body: AsyncIterable<Uint8Array>,
   opts: Pick<SseOptions, "stallTimeoutMs" | "onStall"> = {},
 ): AsyncGenerator<Uint8Array> {

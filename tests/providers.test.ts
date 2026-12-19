@@ -605,21 +605,6 @@ describe("toAnthropicWire", () => {
   });
 });
 
-describe("config 解析", () => {
-  it("按 models 列表匹配、按前缀猜、供应商/模型显式写法", () => {
-    expect(resolveModel(CONFIG_TEMPLATE, "deepseek-v4-pro").providerName).toBe("deepseek");
-    expect(resolveModel(CONFIG_TEMPLATE, "claude-opus-5").providerName).toBe("anthropic");
-    expect(resolveModel(CONFIG_TEMPLATE, "claude-unlisted-9").providerName).toBe("anthropic");
-    const explicit = resolveModel(CONFIG_TEMPLATE, "openai/gpt-x");
-    expect(explicit).toMatchObject({
-      providerName: "openai",
-      model: "gpt-x",
-      contextWindow: 128000,
-    });
-    expect(resolveModel(CONFIG_TEMPLATE).model).toBe("deepseek-flash");
-  });
-});
-
 describe("按模型的能力数据与强度映射", () => {
   it("模型对象:强度集合与 thinking 模式取模型级;模板不预填窗口,配置层只给内置缺省,真值由登记簿层给", () => {
     const r = resolveModel(CONFIG_TEMPLATE, "claude-haiku-4-5-20251001");

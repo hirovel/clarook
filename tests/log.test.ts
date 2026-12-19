@@ -23,7 +23,7 @@ import { copySession } from "../cli/sessions.js";
 import { Agent } from "../src/agent.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
-import { deriveMessages } from "../src/messages.js";
+import { composeContext, deriveMessages } from "../src/messages.js";
 import { type ContentRef, Recording } from "../src/recording.js";
 import { recordUnresolvedCalls } from "../src/recovery.js";
 import { textResult } from "../src/tool-result.js";
@@ -812,7 +812,7 @@ describe("deriveMessages", () => {
     expect(msgs[2]).toEqual({ role: "assistant", content: "我正要", toolCalls: [] });
   });
 
-  it("同一日志投影不受读取者修改影响,显式编辑仍生效", () => {
+  it("同一日志投影不受读取者修改影响,原样消息复用同一对象;upTo 与切片前缀等价;显式编辑只换被编辑的那条", () => {
     for (const rich of [false, true]) {
       const log = new EventLog();
       for (const event of SESSION)
@@ -835,11 +835,20 @@ describe("deriveMessages", () => {
     const first = deriveMessages(log.events);
     const original = structuredClone(first);
     for (const message of first) Reflect.set(message, "content", "changed by reader");
-    expect(deriveMessages(log.events)).toEqual(original);
+    const again = deriveMessages(log.events);
+    expect(again).toEqual(original);
+    for (const [i, message] of again.entries()) expect(message).toBe(first[i]);
+    const prefix = composeContext(log.events.slice(0, 3));
+    const bounded = composeContext(log.events, 3);
+    expect(bounded.messages).toEqual(prefix.messages);
+    expect(bounded.provenance).toEqual(prefix.provenance);
+    expect(bounded.messages.length).toBeLessThan(first.length);
 
     log.append({ type: "context/edit", at: "t5", target: 1, field: "content", value: "新问题" });
     const edited = deriveMessages(log.events);
     expect(edited[1]).toEqual({ role: "user", content: "新问题", edited: true });
+    expect(edited[1]).not.toBe(first[1]);
+    expect(edited[2]).toBe(first[2]);
     expect(first).toEqual(original);
     expect(log.events[1]).toEqual(ASK);
   });

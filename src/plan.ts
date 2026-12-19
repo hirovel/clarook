@@ -7,12 +7,12 @@ import { history } from "./history.js";
 import { textResult } from "./tool-result.js";
 import { defineTool, described } from "./tools.js";
 
-export const PLAN_STATUSES = ["pending", "in_progress", "done", "cancelled"] as const;
+const PLAN_STATUSES = ["pending", "in_progress", "done", "cancelled"] as const;
 export type PlanStatus = (typeof PLAN_STATUSES)[number];
 export type PlanItem = { id: string; text: string; status: PlanStatus };
 
 /** 复述正文的可读标记;计数通过 decision 事件识别,不猜测用户文本。 */
-export const PLAN_MARK = "[plan]";
+const PLAN_MARK = "[plan]";
 /** 连续这么多步没碰计划且还有未完成项就复述一次;配置 planReminder,0 = 从不。 */
 export const DEFAULT_PLAN_REMINDER = 0;
 

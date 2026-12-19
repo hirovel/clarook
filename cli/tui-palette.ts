@@ -44,7 +44,10 @@ const KIND_TAG: Record<PaletteKind, string> = {
 /** 只限制可见行,不能删掉用户仍可浏览的匹配结果。 */
 const PALETTE_ROWS = 10;
 
-/** 选单详情区的分页:渲染时按剩余行数定页长,PgUp/PgDn 整页移动。 */
+/**
+ * 文字页的偏移:渲染时按剩余行数定页长并夹住位置;PgUp/PgDn 整页、↑/↓ 一行,按键时按上一帧的总行数夹住。
+ * 选单详情区、快捷键帮助、textReview 文字页与 /tasks 的结果和日志页共用。
+ */
 export class DetailPager {
   offset = 0;
   private page = 1;
@@ -68,6 +71,15 @@ export class DetailPager {
     if (pressed(data, "tui.select.pageUp")) this.offset = Math.max(0, this.offset - this.page);
     else if (pressed(data, "tui.select.pageDown"))
       this.offset = Math.min(Math.max(0, this.total - this.page), this.offset + this.page);
+    else return false;
+    return true;
+  }
+
+  /** ↑/↓ 移一行;认得这个键就返回 true。 */
+  line(data: string): boolean {
+    if (pressed(data, "tui.select.up")) this.offset = Math.max(0, this.offset - 1);
+    else if (pressed(data, "tui.select.down"))
+      this.offset = Math.min(Math.max(0, this.total - this.page), this.offset + 1);
     else return false;
     return true;
   }

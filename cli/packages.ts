@@ -1,7 +1,7 @@
 // 包:把扩展、技能与提示词模板作为一个单元安装、更新与加载。
 // 声明在用户配置的 packages 里,或项目的 .clarook/packages.json 里;安装目录在 ~/.clarook/packages。
 // 启动时只读已安装内容,不联网、不自动安装。项目声明的加载许可由项目扩展审核管。
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -16,7 +16,13 @@ import {
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import gt from "semver/functions/gt.js";
 import valid from "semver/functions/valid.js";
-import { clarookHome, loadConfig, type PackageDeclaration } from "../src/config.js";
+import {
+  clarookHome,
+  loadConfig,
+  type PackageDeclaration,
+  readJsonFile,
+  writeFileAtomic,
+} from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { discoverExtensions, type ExtensionCandidate } from "./extension-discovery.js";
 import {
@@ -29,6 +35,7 @@ import {
   untrustedProjectNotice,
 } from "./project-trust.js";
 import type { ResourceDiagnostic } from "./resource-discovery.js";
+import { whereOnPath } from "./tools/bash.js";
 import { inside } from "./tools/fs.js";
 
 export type PackageSource =
@@ -124,12 +131,6 @@ function cmdInvocation(program: string, args: readonly string[]) {
   // 经 shell 时把整条命令拼成一个字符串:数组参数加 shell 在新版 Node 上会报弃用警告。
   return { file: [program, ...args.map((arg) => `"${arg}"`)].join(" "), args: [], shell: true };
 }
-
-const whereOnPath = (program: string): string[] =>
-  (spawnSync("where.exe", [program], { encoding: "utf8", timeout: 5000 }).stdout ?? "")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
 
 /**
  * 用户配置的命令的启动参数。Windows 上 pnpm、yarn 这类命令在 PATH 里只有 .cmd 脚本,直接启动会找不到文件;
@@ -431,7 +432,7 @@ export function readProjectPackages(cwd: string): PackageDeclaration[] {
   if (!existsSync(file)) return [];
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(file, "utf8"));
+    parsed = readJsonFile(file);
   } catch (error) {
     throw new Error(`${file} is not valid JSON: ${errorMessage(error)}`);
   }
@@ -455,7 +456,8 @@ export function writeProjectPackages(
     return;
   }
   mkdirSync(join(cwd, ".clarook"), { recursive: true });
-  writeFileSync(file, `${JSON.stringify(declarations, null, 2)}\n`);
+  // 项目文件随仓库提交,权限照普通新文件(0666 减 umask)。
+  writeFileAtomic(file, `${JSON.stringify(declarations, null, 2)}\n`, 0o666);
 }
 
 export function resolvePackages(

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { codemodeStore } from "./codemode-store.js";
 import type { AgentEvent } from "./events.js";
-import { history } from "./history.js";
+import { history, isNavigation } from "./history.js";
 import { jsonSnapshot } from "./json-snapshot.js";
 import {
   composeContext,
@@ -59,8 +59,7 @@ export function copyHistory(events: readonly AgentEvent[], scope: SessionCopy): 
   if (position < 0) throw new Error("Cannot extract an empty history route");
   route.assertPosition(position);
   // 选择与分支摘要都会改变父链;真正线性时I/B恒等,无需重建旧请求。
-  if (!source.some((event) => event.type === "context/select" || event.type === "context/branch"))
-    return captureCopy(events, source);
+  if (!source.some(isNavigation)) return captureCopy(events, source);
   const keep = new Set<number>();
   for (const [index, event] of route.entries()) {
     // 迟到分类收尾可能追加在另一条路线;保留范围由发起调用决定。

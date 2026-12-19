@@ -15,7 +15,8 @@ import { type SessionSetup, WORK_SETTINGS } from "./session-setup.js";
 import { c, editorTheme, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { cleanPasteText, printableInput } from "./tui-format.js";
-import { ListPicker } from "./tui-login.js";
+import { ListPicker } from "./tui-list-picker.js";
+import { DetailPager } from "./tui-palette.js";
 import {
   type Component,
   Editor,
@@ -450,33 +451,24 @@ export function textReview(
   close: () => void,
   change: () => void,
 ): Component {
-  let offset = 0;
-  let page = 1;
-  let total = 0;
+  const pager = new DetailPager();
   return {
     invalidate() {},
     render(width) {
       const inner = Math.max(1, width - 4);
       const body = typeof text === "function" ? text(inner) : text;
       const lines = body.split("\n").flatMap((line) => wrapTextWithAnsi(line, inner));
-      total = lines.length;
-      page = Math.max(1, rows() - 4);
-      offset = Math.min(offset, Math.max(0, total - page));
+      const visible = pager.fit(lines, Math.max(1, rows() - 4));
       return [
         ` ${truncateToWidth(c.bold(title), inner)}`,
         "",
-        ...lines.slice(offset, offset + page).map((line) => ` ${line}`),
-        ` ${c.subtle(`${K.page} scroll · ${K.esc} back · ${Math.min(offset + page, total)}/${total}`)}`,
+        ...visible.map((line) => ` ${line}`),
+        ` ${c.subtle(`${K.page} scroll · ${K.esc} back · ${pager.position}`)}`,
       ];
     },
     handleInput(data) {
       if (pressed(data, "tui.select.cancel")) close();
-      else if (pressed(data, "tui.select.pageUp")) offset = Math.max(0, offset - page);
-      else if (pressed(data, "tui.select.pageDown"))
-        offset = Math.min(Math.max(0, total - page), offset + page);
-      else if (pressed(data, "tui.select.up")) offset = Math.max(0, offset - 1);
-      else if (pressed(data, "tui.select.down"))
-        offset = Math.min(Math.max(0, total - page), offset + 1);
+      else pager.scroll(data) || pager.line(data);
       change();
     },
   };

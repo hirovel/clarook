@@ -36,7 +36,13 @@ import { defaultPreset, parseMcpSetting, setSetting } from "../src/settings.js";
 import { replaceSetup } from "../src/setup.js";
 import type { SystemSection } from "../src/system-prompt.js";
 import type { Tool } from "../src/tools.js";
-import { applyPreset, type CommonArgs, parseCommonArgs } from "./args.js";
+import {
+  applyPreset,
+  type CommonArgs,
+  parseCommonArgs,
+  resolveToolPrompts,
+  skillsConfig,
+} from "./args.js";
 import type { ModelChoice, ModelSettings } from "./model-settings.js";
 import {
   APPEND_SYSTEM_FILE,
@@ -47,6 +53,7 @@ import {
   SYSTEM_FILE,
 } from "./project-trust.js";
 import {
+  automaticSkills,
   buildSystemPrompt,
   type DiscoverOptions,
   discoverSkills,
@@ -59,9 +66,10 @@ import {
   catalogProviders,
   fetchRegistry,
   inferModelConfig,
-  loadRegistrySync,
   type Registry,
+  readRegistryCache,
   resolveCapabilities,
+  SNAPSHOT,
 } from "./registry.js";
 import type { ResourceDiagnostic, ResourceDiscovery } from "./resource-discovery.js";
 import { openSession, sessionsDir } from "./sessions.js";
@@ -379,13 +387,15 @@ export function bootstrap(): Bootstrap {
   });
   // 启动先用缓存或内置快照。宿主解析完参数后调用 refreshCatalog 才联网:后台检查 24 小时有效期,
   // 本次启动只请求一次,失败沿用旧数据。offline 时宿主不调用,这里就始终用本地数据。
-  let registryNow: Registry = loadRegistrySync();
+  // 缓存只读一次、解析一次:数据与 mtime 一并交给 fetchRegistry 判断新鲜度。
+  const registryCache = readRegistryCache() ?? null;
+  let registryNow: Registry = registryCache?.data ?? SNAPSHOT;
   const noticed = new Set<string>();
   let registryOnce: Promise<Registry | undefined> | undefined;
   let online = false;
   const registry = () => {
     if (!online) return Promise.resolve(registryNow);
-    registryOnce ??= fetchRegistry().then((r) => {
+    registryOnce ??= fetchRegistry({ cached: registryCache }).then((r) => {
       if (r) registryNow = r;
       return registryNow;
     });
@@ -426,23 +436,54 @@ export function memoryFiles(cwd = process.cwd()): MemoryFiles {
   return { project: join(projectRoot, "AGENTS.md"), user: join(clarookHome(), "AGENTS.md") };
 }
 
-/** 创建内置工具。会话和子任务的资源装配由 session-runtime 负责。 */
-export function buildTools(
-  opts: {
-    cwd?: string;
-    memory?: MemoryFiles;
-    skills?: Skill[];
-    fetchConfig?: FetchConfig;
+export type BuildToolsOptions = {
+  cwd?: string;
+  memory?: MemoryFiles;
+  skills?: Skill[];
+  fetchConfig?: FetchConfig;
+  toolPrompts?: ToolPromptsConfig;
+  plan?: boolean;
+  search?: boolean;
+  powershell?: boolean;
+  /** write 与 edit 改动文件之前的回调(文件历史)。 */
+  beforeWrite?: BeforeWrite;
+  /** write 与 edit 写入成功后运行的检查命令(设置 afterEdit)。 */
+  afterEdit?: string;
+};
+
+/**
+ * 由参数与配置拼内置工具选项(beforeWrite 除外,文件历史只归界面与无界面的主会话)。
+ * SDK 缺省会话与 once 经这一处得到同一份工具集。skill 工具只在 prompt.skills.load 为 tool 时装,
+ * 这时才调 catalog 取技能目录;memory 与 toolPrompts 调用方已算好时传进来,不重算。
+ */
+export function builtinToolOptions(
+  args: CommonArgs,
+  config: KernelConfig,
+  cwd: string,
+  given: {
+    catalog: () => readonly Skill[];
+    memory?: MemoryFiles | undefined;
     toolPrompts?: ToolPromptsConfig;
-    plan?: boolean;
-    search?: boolean;
-    powershell?: boolean;
-    /** write 与 edit 改动文件之前的回调(文件历史)。 */
-    beforeWrite?: BeforeWrite;
-    /** write 与 edit 写入成功后运行的检查命令(设置 afterEdit)。 */
-    afterEdit?: string;
-  } = {},
-): Tool[] {
+  },
+): BuildToolsOptions {
+  const memory = "memory" in given ? given.memory : args.memory ? memoryFiles(cwd) : undefined;
+  return {
+    cwd,
+    ...(memory && { memory }),
+    ...(args.skillsLoad === "tool" && {
+      skills: automaticSkills(given.catalog(), skillsConfig(args)),
+    }),
+    ...(config.fetch && { fetchConfig: config.fetch }),
+    toolPrompts: given.toolPrompts ?? resolveToolPrompts(args, config),
+    plan: args.plan ?? false,
+    search: args.searchTools ?? false,
+    powershell: args.powershell ?? false,
+    ...(args.afterEdit && { afterEdit: args.afterEdit }),
+  };
+}
+
+/** 创建内置工具。会话和子任务的资源装配由 session-runtime 负责。 */
+export function buildTools(opts: BuildToolsOptions = {}): Tool[] {
   const cwd = opts.cwd ?? process.cwd();
   // 读、写、改共用一份“模型上次看到的样子”,整文件写入前据此发现别处的改动。
   const views = createFileViews();
@@ -566,12 +607,7 @@ export function systemPromptFor(
     memory: args.memory ?? false,
     ...(args.instructionsAs && { instructionsAs: args.instructionsAs }),
     catalog: skillDiscovery.items,
-    skills: {
-      ...(args.skillsMode && { mode: args.skillsMode }),
-      ...(args.skillsInclude !== undefined && { include: args.skillsInclude }),
-      ...(args.skillsLoad && { load: args.skillsLoad }),
-      ...(args.skillsSources && { sources: args.skillsSources }),
-    },
+    skills: skillsConfig(args),
   });
   return {
     system: built.sections,
@@ -629,8 +665,8 @@ export function initializeSession(
 }
 
 /**
- * 开始会话:新建时落 session/start(系统提示词与分段构成);恢复时沿用日志里的系统提示词,
- * 只在当前模型与日志最后记录的不同时追加 session/model。两个入口共用,界面层不再碰 session/start。
+ * 开始会话:openSession 取得日志,再由 initializeSession 落 session/start 或在恢复时补 session/model。
+ * 生产路径(session-runtime、sdk-default)已分开调用这两步;这个合起来的写法目前只有测试在用。
  */
 export function beginSession(
   args: Pick<CommonArgs, "resume" | "continue"> & PromptArgs,

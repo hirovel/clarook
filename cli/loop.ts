@@ -6,6 +6,7 @@
 // 时钟与计时器可注入,测试用假时钟;不认识界面,宿主注入依赖。
 import type { Agent, AgentRunNotice } from "../src/agent.js";
 import { type AgentEvent, now as stamp } from "../src/events.js";
+import { isNavigation } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 
@@ -74,7 +75,6 @@ export type LoopDeps = {
 };
 
 const EXPLICIT: ReadonlySet<AgentRunNotice["source"]> = new Set(["user", "queued", "retry"]);
-const NAVIGATION: ReadonlySet<string> = new Set(["context/select", "context/branch"]);
 
 export class LoopController {
   private loops: LoopState[] = [];
@@ -101,7 +101,7 @@ export class LoopController {
       });
     // 与目标一致:换到历史上的另一处,循环随设它时的那条对话一起结束。
     this.unsubscribe = deps.log.subscribe((event) => {
-      if (NAVIGATION.has(event.type) && this.loops.length)
+      if (isNavigation(event) && this.loops.length)
         queueMicrotask(() => this.stopAll("the session moved to another point in its history"));
     });
   }

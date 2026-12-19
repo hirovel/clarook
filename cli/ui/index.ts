@@ -19,6 +19,7 @@ export {
 } from "./autocomplete.js";
 export {
   getCapabilities,
+  IMAGE_MARK,
   parseOsc11BackgroundColor,
   setCapabilityOverrides,
 } from "./capabilities.js";

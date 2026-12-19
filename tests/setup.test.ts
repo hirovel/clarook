@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import * as fs from "node:fs";
 import {
   existsSync,
   mkdirSync,
@@ -686,7 +685,10 @@ describe("setup data and persistence", () => {
       expect(existsSync(marker)).toBe(false);
       expect(host.app().lines(80).join("\n")).toContain("project MCP skipped");
       expect(host.app().lines(80).join("\n")).toContain("Skipped template directory");
-      expect(host.app().lines(80).join("\n")).toContain("Expected a directory.");
+      // 这句接在含临时目录的路径后面,80 列下折在哪里随路径长度变:去掉空白再比。
+      expect(host.app().lines(80).join("\n").replace(/\s+/g, "")).toContain(
+        "Expected a directory.".replace(/\s+/g, ""),
+      );
       await host.close();
       host = undefined;
 
@@ -949,30 +951,36 @@ describe("setup data and persistence", () => {
       const beforeResources = EventLog.load(running.file()).events;
       const beforeFactories = control.created;
       const beforeRequests = seen.length;
-      const reads = vi.spyOn(fs, "readFileSync");
-      const scans = vi.spyOn(fs, "readdirSync");
-      const stats = vi.spyOn(fs, "statSync");
+      // 准备之后改磁盘:删模板与坏技能,另加一个模板和一个技能。资源页显示的仍是准备时的那份。
+      const changedTemplate = readFileSync(template, "utf8");
+      const badSkillText = readFileSync(badSkill, "utf8");
+      const lateTemplate = join(dir, "home", "prompts", "late-template.md");
+      const lateSkill = join(dir, "home", "skills", "late", "SKILL.md");
+      rmSync(template);
+      rmSync(dirname(badSkill), { recursive: true });
+      writeFileSync(lateTemplate, "Added after preparation.");
+      mkdirSync(dirname(lateSkill), { recursive: true });
+      writeFileSync(lateSkill, "---\nname: late-skill\ndescription: Late\n---\nbody");
       let resourcePages = "";
-      try {
-        await running.app().command("/resources");
-        for (;;) {
-          const page = running.app().dialogLines().join("\n");
-          resourcePages += `${page}\n`;
-          running.app().dialogInput("\u001b[6~");
-          const next = running.app().dialogLines().join("\n");
-          if (next === page) break;
-        }
-        running.app().dialogInput("\u001b");
-        expect(reads).not.toHaveBeenCalled();
-        expect(scans).not.toHaveBeenCalled();
-        expect(stats).not.toHaveBeenCalled();
-      } finally {
-        reads.mockRestore();
-        scans.mockRestore();
-        stats.mockRestore();
+      await running.app().command("/resources");
+      for (;;) {
+        const page = running.app().dialogLines().join("\n");
+        resourcePages += `${page}\n`;
+        running.app().dialogInput("\u001b[6~");
+        const next = running.app().dialogLines().join("\n");
+        if (next === page) break;
       }
+      running.app().dialogInput("\u001b");
+      rmSync(lateTemplate);
+      rmSync(dirname(lateSkill), { recursive: true });
+      writeFileSync(template, changedTemplate);
+      mkdirSync(dirname(badSkill), { recursive: true });
+      writeFileSync(badSkill, badSkillText);
+      const compactPages = resourcePages.replace(/\s+/g, "");
+      expect(compactPages).not.toContain("late-template");
+      expect(compactPages).not.toContain("late-skill");
       expect(resourcePages).toContain("Runtime: Prepared");
-      expect(resourcePages).toContain("runtime-proof.md");
+      expect(compactPages).toContain("runtime-proof.md");
       expect(resourcePages).toContain("proof");
       expect(resourcePages).toContain("fixture");
       expect(resourcePages).toContain("config.json");

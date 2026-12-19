@@ -70,7 +70,7 @@ export class ProviderError extends Error {
 }
 
 /** 各家与两大 SDK 一致的可重试状态码集合。 */
-export function retryableStatus(status: number): boolean {
+function retryableStatus(status: number): boolean {
   return status === 408 || status === 409 || status === 429 || status >= 500;
 }
 

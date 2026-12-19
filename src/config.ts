@@ -406,15 +406,25 @@ export function modelConfig(p: ProviderConfig, name: string): ModelConfig {
   return typeof found === "object" ? found : { name };
 }
 
-/** 读配置;文件不存在时写入模板并返回它(key 字段留空,由用户填)。 */
-// 临时文件与目标同目录;失败保留旧文件,不会留下半份 JSON。
-function writeJson(path: string, value: unknown): void {
+/**
+ * 整份替换一个文件:同目录的唯一临时名(wx,不跟随已有文件)、写入、fsync、改名。
+ * 任何一步失败都删掉临时文件、保留旧文件,读者不会看到半份内容。mode 是新文件的权限位(照常受 umask 约束);
+ * 目标所在目录由调用方负责建好。与直接覆盖写的差别:目标是符号链接时换掉链接本身,不写到链接指向的文件;
+ * 只读的旧文件也会被换掉;目录不可写时失败;旧文件的权限位不保留。
+ */
+export function writeFileAtomic(
+  path: string,
+  text: string,
+  mode = 0o600,
+  /** 改名前刷盘。打字时每秒存几次的草稿传 false:慢盘上刷盘会卡住输入,掉电丢一份草稿可以接受。 */
+  sync = true,
+): void {
   const temp = `${path}.${randomUUID()}.tmp`;
   let fd: number | undefined;
   try {
-    fd = openSync(temp, "wx", 0o600);
-    writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-    fsyncSync(fd);
+    fd = openSync(temp, "wx", mode);
+    writeFileSync(fd, text, "utf8");
+    if (sync) fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
     renameSync(temp, path);
@@ -424,10 +434,24 @@ function writeJson(path: string, value: unknown): void {
   }
 }
 
+function writeJson(path: string, value: unknown): void {
+  writeFileAtomic(path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/** 用户与项目写的 JSON 文本:去掉开头的 BOM(Windows 编辑器常写)再解析。语法错原样抛 SyntaxError,
+ *  文案由调用方定:凭据与配置不能把解析器带的原文片段打出来。 */
+export function parseJsonText(text: string): unknown {
+  return JSON.parse(text.replace(/^\uFEFF/, ""));
+}
+
+export function readJsonFile(path: string): unknown {
+  return parseJsonText(readFileSync(path, "utf8"));
+}
+
 function readConfig(path: string): KernelConfig {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
+    parsed = readJsonFile(path);
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
     throw new Error(`failed to parse config ${path}: invalid JSON`);
@@ -435,6 +459,7 @@ function readConfig(path: string): KernelConfig {
   return validate(parsed, path);
 }
 
+/** 读配置;文件不存在时写入模板并返回它(key 字段留空,由用户填)。 */
 export function loadConfig(path = defaultConfigPath()): { config: KernelConfig; created: boolean } {
   if (existsSync(path)) return { config: readConfig(path), created: false };
   const writer = lockFile(path);
@@ -478,7 +503,7 @@ function readCredentialFile(path: string): Record<string, unknown> {
   if (!existsSync(path)) return {};
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
+    parsed = readJsonFile(path);
   } catch (err) {
     if (!(err instanceof SyntaxError)) throw err;
     // JSON 解析器会带上原文片段,其中可能包含凭据。

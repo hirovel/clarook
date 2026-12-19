@@ -18,7 +18,7 @@ import { isActiveTask, sessionSpend } from "../src/subagent.js";
 import { coldCacheHint } from "./cache-cold.js";
 import { shortcutLines } from "./cards.js";
 import { headBranch } from "./git-head.js";
-import { fmtTok } from "./inspector-format.js";
+import { fmtTok, pctOf, plural } from "./inspector-format.js";
 import { K, keyLabel, pairLabel, pressed } from "./keybindings.js";
 import { attention, runningMark, type WorkKind, workLabel } from "./motion.js";
 import { renderStatusLayout } from "./status-layout.js";
@@ -26,6 +26,7 @@ import { c, G } from "./theme.js";
 import { currentDispatch, displayContextWindow, type TuiContext } from "./tui-context.js";
 import { goalStatusLine } from "./tui-goal.js";
 import { loopStatusLine } from "./tui-loop.js";
+import { DetailPager } from "./tui-palette.js";
 import { codeReviewStatusLine } from "./tui-review.js";
 import { shellDraft, shellInput } from "./tui-shell.js";
 import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
@@ -324,7 +325,7 @@ export class RuntimeStatus implements Component {
     const cause = view.cacheCause?.();
     const cache = usage
       ? usage.cacheReadTokens !== undefined && usage.inputTokens > 0
-        ? `last cache ${Math.round((usage.cacheReadTokens / usage.inputTokens) * 100)}%${cause ? ` · ${cause}` : ""}`
+        ? `last cache ${pctOf(usage.cacheReadTokens, usage.inputTokens)}${cause ? ` · ${cause}` : ""}`
         : "last cache not reported"
       : ctx.req.count > 0
         ? "last cache not reported"
@@ -492,7 +493,7 @@ export function exitSummary(requests: number, total: UsageTotals): string | unde
   if (!requests) return undefined;
   const cost = costReading(total);
   return [
-    `Session: ${requests} request${requests === 1 ? "" : "s"}`,
+    `Session: ${plural(requests, "request")}`,
     `${fmtTok(total.inputTokens)} in`,
     `${fmtTok(total.outputTokens)} out tokens`,
     ...(cost !== undefined ? [`estimated ${fmtCostApprox(cost)}`] : []),
@@ -556,10 +557,10 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
       : ctx.agent.localRunning
         ? `Wait or ${keyLabel("app.interrupt")} first · draft kept`
         : text.startsWith("/")
-          ? "Enter command"
+          ? `${K.submit} command`
           : ctx.agent.running
-            ? `Enter ${boundary}`
-            : "Enter send";
+            ? `${K.submit} ${boundary}`
+            : `${K.submit} send`;
   let parts: string[];
   if (shell) {
     const selected = (label: string, excluded: boolean) =>
@@ -567,7 +568,11 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
     // 按完整操作换行,窄屏不能把按键和作用拆开。
     const actions = ctx.work.busy
       ? [`Wait / ${keyLabel("app.interrupt")} interrupt`, "draft kept"]
-      : ["Enter run", `${keyLabel("app.shell.scope")} scope`, `${keyLabel("app.interrupt")} chat`];
+      : [
+          `${K.submit} run`,
+          `${keyLabel("app.shell.scope")} scope`,
+          `${keyLabel("app.interrupt")} chat`,
+        ];
     const actionLines: string[] = [];
     for (const action of actions) {
       const previous = actionLines.at(-1);
@@ -603,7 +608,7 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
       text || ctx.draftImages.length
         ? send
         : step
-          ? `Enter ${step.folded ? "expand" : "collapse"}`
+          ? `${K.submit} ${step.folded ? "expand" : "collapse"}`
           : "",
       `${keyLabel("app.interrupt")} return live`,
       `${pairLabel("tui.altScreen.pageUp", "tui.altScreen.pageDown")} page`,
@@ -635,7 +640,7 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
   const attachments = ctx.inputReading
     ? "Preparing paste…"
     : ctx.draftImages.length
-      ? `${ctx.draftImages.length} image(s) ${shell ? "kept for chat · not sent to shell" : `attached · ${keyLabel("app.images")} inspect/remove · Enter sends`}`
+      ? `${ctx.draftImages.length} image(s) ${shell ? "kept for chat · not sent to shell" : `attached · ${keyLabel("app.images")} inspect/remove · ${K.submit} sends`}`
       : "";
   return [
     ...(attachments ? [` ${c.notice(truncateToWidth(attachments, Math.max(1, width - 2)))}`] : []),
@@ -645,9 +650,7 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
 
 /** 帮助占用独立焦点,不把反复查看的说明追加到工作记录。 */
 export function openShortcutHelp(ctx: TuiContext): void {
-  let offset = 0;
-  let page = 1;
-  let length = 0;
+  const pager = new DetailPager();
   const help: Component = {
     invalidate() {},
     render(width) {
@@ -655,28 +658,19 @@ export function openShortcutHelp(ctx: TuiContext): void {
       const lines = shortcutLines()
         .slice(1)
         .flatMap((line) => wrapTextWithAnsi(line, inner));
-      page = Math.max(1, ctx.deps.terminal.rows - 5);
-      length = lines.length;
-      offset = Math.min(offset, Math.max(0, length - page));
+      const visible = pager.fit(lines, Math.max(1, ctx.deps.terminal.rows - 5));
       return [
         c.bold(c.text(" Shortcuts")),
         "",
-        ...lines.slice(offset, offset + page).map((line) => ` ${line}`),
+        ...visible.map((line) => ` ${line}`),
         "",
-        c.subtle(
-          ` ${K.move} scroll · ${K.esc} close · ${Math.min(length, offset + page)}/${length}`,
-        ),
+        c.subtle(` ${K.move} scroll · ${K.esc} close · ${pager.position}`),
       ];
     },
     handleInput(data) {
       if (pressed(data, "tui.select.cancel")) ctx.dialog.close();
       else {
-        if (pressed(data, "tui.select.up")) offset = Math.max(0, offset - 1);
-        if (pressed(data, "tui.select.down"))
-          offset = Math.min(Math.max(0, length - page), offset + 1);
-        if (pressed(data, "tui.select.pageUp")) offset = Math.max(0, offset - page);
-        if (pressed(data, "tui.select.pageDown"))
-          offset = Math.min(Math.max(0, length - page), offset + page);
+        pager.line(data) || pager.scroll(data);
         ctx.tui.requestRender();
       }
     },

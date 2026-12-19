@@ -11,6 +11,7 @@ import { history } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { ContentRef, Recording } from "../src/recording.js";
+import { pathKey } from "./resource-paths.js";
 import { type DiffLine, diffLines } from "./tools/diff.js";
 import { type BeforeWrite, inside, MAX_READ_BYTES, realPath } from "./tools/fs.js";
 import { DEFAULT_BYTES } from "./tools/truncate.js";
@@ -64,10 +65,7 @@ const hash = (bytes: Buffer | null): string | null =>
 const label = (path: string) => `file before ${path}`;
 
 /** 目录比较用的键:真实路径;Windows 路径不分大小写,统一小写(与 projectTrustKey 一致,但目录不存在时不报错)。 */
-const directoryKey = (path: string): string => {
-  const real = realPath(path);
-  return process.platform === "win32" ? real.toLowerCase() : real;
-};
+const directoryKey = (path: string): string => pathKey(realPath(path));
 
 /** 不存在返回 null;超过读取上限返回 "too large",不把大文件整份读进内存。 */
 export function readCurrent(path: string): Buffer | null | "too large" {

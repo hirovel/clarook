@@ -7,7 +7,7 @@ import { estimateAfter } from "../src/compaction.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { describeRequestBody } from "../src/loop.js";
-import { deriveMessages } from "../src/messages.js";
+import { composeContext, deriveMessages } from "../src/messages.js";
 import type { Provider } from "../src/provider.js";
 
 function bigSession(turns: number): EventLog {
@@ -80,6 +80,20 @@ describe("性能:2000 事件的会话", () => {
         expect(describeRequestBody(log.events, messages)).toEqual({
           prefixEvents: 0,
           tail: messages,
+        });
+      }),
+    ).toBeLessThan(100 * slack);
+    // 回放式摘要:切点前的投影加一条指令,正文在切点处分叉,同样不能逐前缀回扫尾部。
+    const cut = 2 + 3 * 490; // 第 490 步的 request,之后的第一条投影事件是它的回答
+    const replay = [
+      ...composeContext(log.events, cut).messages,
+      { role: "user" as const, content: "Summarize the conversation above." },
+    ];
+    expect(
+      ms(() => {
+        expect(describeRequestBody(log.events, replay)).toEqual({
+          prefixEvents: cut + 1,
+          tail: replay.slice(-1),
         });
       }),
     ).toBeLessThan(100 * slack);

@@ -56,7 +56,7 @@ import { editDraftExternally } from "./external-editor.js";
 import type { GitRunOptions } from "./git-run.js";
 import { GoalController, unfinishedGoal } from "./goal.js";
 import { RequestInspector, type SessionSource } from "./inspector.js";
-import { fmtTok } from "./inspector-format.js";
+import { fmtTok, plural } from "./inspector-format.js";
 import { extensionKeys, K, keyLabel, pressed } from "./keybindings.js";
 import { LoopController, unfinishedLoops } from "./loop.js";
 import type { McpServerStatus } from "./mcp/bridge.js";
@@ -94,12 +94,12 @@ import { inside } from "./tools/fs.js";
 import type { MemoryFiles } from "./tools/memory.js";
 import { Block } from "./tui-block.js";
 import { cancelSideQuestions } from "./tui-btw.js";
+import { attachChild } from "./tui-child.js";
 import {
   applyTools,
   argumentCompletions,
   command,
   copyLastReply,
-  cycleEffort,
   openLogin,
   openPalette,
   submit,
@@ -116,20 +116,14 @@ import {
 import { contentBlockAction, contextAction, systemSectionAction } from "./tui-edit.js";
 import { brief, cleanPasteText, plainDisplayText } from "./tui-format.js";
 import { extensionSessionControl } from "./tui-history.js";
-import { ListPicker, LoginDialog } from "./tui-login.js";
+import { ListPicker } from "./tui-list-picker.js";
+import { LoginDialog } from "./tui-login.js";
 import { inputLine, openDialog } from "./tui-menu.js";
-import {
-  attachChild,
-  followHistory,
-  render,
-  streamUpdate,
-  toggleFold,
-  toggleReasoning,
-} from "./tui-render.js";
+import { followHistory, render, streamUpdate, toggleFold, toggleReasoning } from "./tui-render.js";
 import { cancelCodeReviews, stopCodeReview } from "./tui-review.js";
 import { applyModelChoice, captureSessionSetup } from "./tui-settings.js";
 import { shellDraft, shellInput, toggleShellScope } from "./tui-shell.js";
-import { initialSlotState } from "./tui-slots.js";
+import { cycleEffort, initialSlotState } from "./tui-slots.js";
 import {
   ColdCacheLine,
   cacheTtlMs,
@@ -193,7 +187,7 @@ export type TuiAppDeps = {
   startupSettings?: Preset;
   /** 项目设置层盖住的设置在没有项目层时的值;会话快照写这一份(见 captureSessionSetup)。 */
   withoutProject?: Record<string, unknown>;
-  /** 日志为空时用它落 session/start;入口已经落过(bootstrap.beginSession)就不需要。 */
+  /** 日志为空时用它落 session/start;入口已经落过(bootstrap.initializeSession)就不需要。 */
   systemPrompt?: string;
   onExit?: () => void;
   /** 工具结果初始是否折叠。缺省折叠;Ctrl+O 随时切换。 */
@@ -1423,11 +1417,7 @@ export function createTuiApp(
           .join("\n\n"),
       );
       deps.inputs?.setDraft(editor.getExpandedText(), ctx.draftImages);
-      ctx.note(
-        c.subtle(
-          `· ${items.length} queued message${items.length === 1 ? "" : "s"} back in the editor`,
-        ),
-      );
+      ctx.note(c.subtle(`· ${plural(items.length, "queued message")} back in the editor`));
       ctx.updateStatus();
     };
 

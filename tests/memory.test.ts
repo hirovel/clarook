@@ -15,11 +15,8 @@ import {
   memoryEntries,
   splitMemory,
 } from "../cli/tools/memory.js";
-import { createTuiApp } from "../cli/tui-app.js";
-import { EventLog } from "../src/log.js";
 import { systemParts, systemText } from "../src/system-prompt.js";
 import { contentText } from "../src/tool-result.js";
-import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 let tmp: string | undefined;
 afterEach(() => {
@@ -211,53 +208,5 @@ describe("系统提示词段控制", () => {
     } finally {
       process.chdir(cwdBefore);
     }
-  });
-});
-
-describe("TUI /memory 与 /prompt", () => {
-  it("列出、删一条、清空;未打开时提示", async () => {
-    tmp = mkdtempSync(join(tmpdir(), "ak-mem-"));
-    const project = join(tmp, "AGENTS.md");
-    const user = join(tmp, "home", "AGENTS.md");
-    appendMemory(project, "correction", "一", new Date("2026-09-03T00:00:00Z"));
-    appendMemory(user, "preference", "二", new Date("2026-09-03T00:00:00Z"));
-    const make = (memory: boolean) =>
-      createTuiApp({
-        terminal: new VirtualTerminal(100, 40),
-        log: new EventLog(),
-        provider: {
-          model: "m",
-          async complete() {
-            throw new Error("x");
-          },
-        },
-        tools: [],
-        compaction: { strategy: async () => null, window: 100000, reserveTokens: 20000 },
-        info: { model: "m", providerName: "p", sessionFile: "s" },
-        systemPrompt: "sys",
-        onExit: () => {},
-        ...(memory && { memory: { project, user } }),
-      });
-    const text = (app: ReturnType<typeof make>) => app.lines(100).map(stripAnsi).join("\n");
-    const off = make(false);
-    await off.command("/memory");
-    expect(text(off)).toContain("memory is off. Start with --memory");
-    await off.command("/inspect prompt");
-    expect(text(off)).toContain("memory: off");
-    off.stop();
-
-    const on = make(true);
-    await on.command("/memory show");
-    const doc = text(on);
-    expect(doc).toContain("Memory 2 entries");
-    expect(doc).toContain("[correction] 2026-09-03 一");
-    expect(doc).toContain("[preference] 2026-09-03 二");
-    await on.command("/memory forget 2");
-    expect(text(on)).toContain("· removed: [preference] 2026-09-03 二");
-    expect(memoryEntries(readFileSync(user, "utf8"))).toHaveLength(0);
-    await on.command("/memory clear");
-    expect(text(on)).toContain("· cleared 1 memories");
-    expect(memoryEntries(readFileSync(project, "utf8"))).toHaveLength(0);
-    on.stop();
   });
 });

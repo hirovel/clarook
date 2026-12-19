@@ -1,26 +1,24 @@
 import { resolve } from "node:path";
 import { errorMessage } from "../src/providers/errors.js";
 import { K, keyLabel, pressed } from "./keybindings.js";
+import { pathKey } from "./resource-paths.js";
 import { parseSessionSearch, scoreSessionSearch } from "./session-search.js";
 import type { SessionSummary } from "./sessions.js";
 import { plainDisplayText } from "./tui-format.js";
-import { ListPicker } from "./tui-login.js";
+import { ListPicker } from "./tui-list-picker.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
 import { Input, truncateToWidth } from "./ui/index.js";
 
 type SessionItem = PaletteItem & { session: SessionSummary };
 const ORDERS = ["Recent", "Created", "Relevance", "Threaded"] as const;
 
-function pathKey(file: string): string {
-  const absolute = resolve(file);
-  return process.platform === "win32" ? absolute.toLowerCase() : absolute;
-}
+const sessionKey = (file: string): string => pathKey(resolve(file));
 
 // 输入按最近活动降序。每次把尚未展示的祖先链加入已有父节点，兄弟自然按整棵子树的最新活动排序。
 function threadedItems(recent: SessionItem[]): SessionItem[] {
   type Node = { item: SessionItem; children: Node[] };
   const nodes = new Map<string, Node>();
-  for (const item of recent) nodes.set(pathKey(item.session.file), { item, children: [] });
+  for (const item of recent) nodes.set(sessionKey(item.session.file), { item, children: [] });
   const roots: Node[] = [];
   const placed = new Set<Node>();
   for (const node of nodes.values()) {
@@ -31,7 +29,7 @@ function threadedItems(recent: SessionItem[]): SessionItem[] {
       placed.add(ancestor);
       chain.push(ancestor);
       const parent: string | undefined = ancestor.item.session.parentSession;
-      ancestor = parent ? nodes.get(pathKey(parent)) : undefined;
+      ancestor = parent ? nodes.get(sessionKey(parent)) : undefined;
     }
     // 文件被手工替换时可能形成环，从本次链上断开一次以保留所有可选文件。
     let siblings = ancestor && !chain.includes(ancestor) ? ancestor.children : roots;
@@ -56,7 +54,7 @@ function sessionItems(
   sessions: readonly SessionSummary[],
   select: (file: string) => void,
 ): SessionItem[] {
-  const listed = new Set(sessions.map((session) => pathKey(session.file)));
+  const listed = new Set(sessions.map((session) => sessionKey(session.file)));
   return sessions.map((session) => ({
     kind: "session",
     session,
@@ -76,7 +74,7 @@ function sessionItems(
     details: plainDisplayText(
       [
         session.parentSession &&
-          `Parent${listed.has(pathKey(session.parentSession)) ? "" : " (not in list)"}: ${session.parentSession}`,
+          `Parent${listed.has(sessionKey(session.parentSession)) ? "" : " (not in list)"}: ${session.parentSession}`,
         session.sessionId && `Session ID: ${session.sessionId}`,
       ]
         .filter(Boolean)

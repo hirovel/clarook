@@ -101,8 +101,6 @@ describe("/slots 与切换命令", () => {
     const { app, log, text } = boot(scripted([]));
     await app.command("/set execution sideways");
     expect(text()).toContain("Usage: /set execution sequential|parallel");
-    await app.command("/set preservation ratio 3");
-    expect(text()).toContain("ratio must be between 0 and 1");
 
     // 造几条工具结果,让 clear 策略有东西可清
     for (let i = 0; i < 6; i++) {

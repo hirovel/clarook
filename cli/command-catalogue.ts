@@ -5,17 +5,18 @@ import { expandTemplate, type PromptTemplate } from "./templates.js";
 export type Command = {
   name: string;
   description: string;
-  /** 有次级选项:无参数时弹选单。 */
-  picks?: boolean;
+  /** 只看不改:历史审阅等只读会话里照常可用。没有标记的内置命令、扩展、模板与技能在只读会话里被拒。 */
+  readOnly?: true;
 };
 
-export const COMMANDS: Command[] = [
-  { name: "help", description: "List the commands, shell input and main keys" },
+const BUILTIN_COMMANDS = [
+  { name: "help", description: "List the commands, shell input and main keys", readOnly: true },
   { name: "mcp", description: "View MCP connection status, tools and sources" },
   { name: "llama", description: "Load, unload and download llama.cpp router models" },
   {
     name: "resources",
     description: "View prepared resource sources, saved instructions and diagnostics",
+    readOnly: true,
   },
   {
     name: "reload",
@@ -24,19 +25,17 @@ export const COMMANDS: Command[] = [
   {
     name: "inspect",
     description: "Look inside: requests, events, context, usage, prompt, tools, sessions",
-    picks: true,
+    readOnly: true,
   },
   {
     name: "set",
     description:
       "Quick switch for this session: compaction, execution, steering, effort, tool prompts",
-    picks: true,
   },
   {
     name: "settings",
     description:
       "Every setting, for this session or saved defaults, with recommended values and presets",
-    picks: true,
   },
   {
     name: "pipeline",
@@ -46,25 +45,24 @@ export const COMMANDS: Command[] = [
     name: "edit",
     description:
       "Edit the context: pick a message, then view, edit, compare, restore, drop, rewind",
-    picks: true,
   },
-  { name: "model", description: "Switch model; the list can ask the provider", picks: true },
+  { name: "model", description: "Switch model; the list can ask the provider" },
   {
     name: "login",
     description: "Add a provider key: pick the provider, paste, checked, saved",
-    picks: true,
+    readOnly: true,
   },
-  { name: "tools", description: "Turn tools on or off for this session", picks: true },
+  { name: "tools", description: "Turn tools on or off for this session" },
   {
     name: "tasks",
     description: "View task progress, results, logs and stop controls",
-    picks: true,
+    readOnly: true,
   },
   {
     name: "session",
     description:
       "Name a session, browse routes, extract, duplicate, export, resume or change directory",
-    picks: true,
+    readOnly: true,
   },
   {
     name: "files",
@@ -88,20 +86,26 @@ export const COMMANDS: Command[] = [
     name: "goal",
     description: "Work toward a condition; after each turn a check decides whether to continue",
   },
-  { name: "memory", description: "Cross-session memory: show, forget one, clear", picks: true },
+  { name: "memory", description: "Cross-session memory: show, forget one, clear" },
   { name: "compact", description: "Compact the context now; words after it are instructions" },
-  { name: "copy", description: "Copy the last reply or one of its code blocks", picks: true },
+  { name: "copy", description: "Copy the last reply or one of its code blocks", readOnly: true },
   {
     name: "shell",
     description: "Prepare a shell command; choose whether its output enters context",
   },
-  { name: "stop", description: "Interrupt the running turn" },
-  { name: "quit", description: "Quit" },
-];
+  { name: "stop", description: "Interrupt the running turn", readOnly: true },
+  { name: "quit", description: "Quit", readOnly: true },
+] as const satisfies readonly Command[];
+
+/** 内置命令的名字;分发处按它做穷尽检查,表里加了命令而分发漏了分支时编译报错。 */
+export type CommandName = (typeof BUILTIN_COMMANDS)[number]["name"];
+
+/** 对外的命令表按普通字符串名字给出:读者拿它与任意文字比较。 */
+export const COMMANDS: readonly Command[] = BUILTIN_COMMANDS;
 
 export type CommandEntry = Command &
   (
-    | { kind: "command" }
+    | { kind: "command"; name: CommandName }
     | { kind: "extension"; extension: ExtensionCommand }
     | { kind: "template"; template: PromptTemplate }
     | { kind: "skill"; skill: Skill }
@@ -137,7 +141,7 @@ export function commandCatalogue(resources: {
     seen.add(entry.name);
     entries.push(entry);
   };
-  for (const command of COMMANDS) add({ ...command, kind: "command" });
+  for (const command of BUILTIN_COMMANDS) add({ ...command, kind: "command" });
   for (const extension of resources.commands ?? [])
     add({ name: extension.name, description: extension.description, kind: "extension", extension });
   for (const template of resources.templates)

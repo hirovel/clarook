@@ -2,6 +2,7 @@ import { type Dirent, readdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { clarookHome, type Preset } from "../src/config.js";
 import type { ResourceDiscovery } from "./resource-discovery.js";
+import { pathKey } from "./resource-paths.js";
 
 export type ExtensionCandidate = {
   path: string;
@@ -12,8 +13,6 @@ const extensions = [".ts", ".js", ".mjs"] as const;
 const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === "ENOENT";
 const message = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
-const pathKey = (path: string): string =>
-  process.platform === "win32" ? path.toLowerCase() : path;
 const canonicalKey = (path: string): string => pathKey(realpathSync(path));
 
 /** 只读路径与来源;发现不执行模块,自动候选也不写入显式选择列表。 */

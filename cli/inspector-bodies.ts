@@ -315,7 +315,7 @@ export function receivedBlocks(rec: RequestRecord, saved?: RequestRecording): Bo
         group,
         title: `${edit ? (prepared ? "Prepared replacement" : "Requested replacement") : prepared ? "Prepared file content" : "Submitted file content"} · ${state}`,
         meta: edit
-          ? `Parameter preview · ${edits.length} edit${edits.length === 1 ? "" : "s"} · not a full-file diff`
+          ? `Parameter preview · ${plural(edits.length, "edit")} · not a full-file diff`
           : "Previous file content not recorded · not a full-file diff",
         preview: `${K.enter} to inspect · complete parameters in ${prepared ? "Prepared arguments" : "Model arguments"}`,
         version: prepared ?? call,

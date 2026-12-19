@@ -10,6 +10,13 @@ export type HistoryPosition = {
   label?: string;
 };
 
+/** 移动路线的事件:选择历史上的另一处,或带摘要分支。父链由它们改写。 */
+export function isNavigation(
+  event: AgentEvent,
+): event is Extract<AgentEvent, { type: "context/select" | "context/branch" }> {
+  return event.type === "context/select" || event.type === "context/branch";
+}
+
 function isPosition(event: AgentEvent | undefined, events: readonly AgentEvent[]): boolean {
   if (
     (event?.type === "tool/result" || event?.type === "tool/unresolved") &&
@@ -87,7 +94,7 @@ class History {
     for (let index = 0; index < this.before; index++) {
       const event = events[index];
       if (event?.type === "context/label") this.labelsByTarget.set(event.target, event);
-      if (event?.type === "context/select" || event?.type === "context/branch") {
+      if (event && isNavigation(event)) {
         if (
           !Number.isInteger(event.target) ||
           event.target >= index ||

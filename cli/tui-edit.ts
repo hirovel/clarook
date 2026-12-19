@@ -1,6 +1,7 @@
 // 编辑上下文:改的是投影,不是历史。每个动作都是追加一条 context/edit 或 context/drop 事件,
 // 原文永远留在数组里。/edit /drop /compare /restore /rewind /retry /edits,以及上下文面板的动作菜单。
 
+import { estimateTokens } from "../src/context.js";
 import {
   type ContextAccess,
   type ContextEffect,
@@ -12,6 +13,7 @@ import {
 import { errorMessage } from "../src/providers/errors.js";
 import { type SystemPrompt, systemAt, systemParts, systemText } from "../src/system-prompt.js";
 import type { CompositionRow, ContextAction } from "./inspector-composition.js";
+import { plural } from "./inspector-format.js";
 import { c, G } from "./theme.js";
 import { diffLines } from "./tools/diff.js";
 import type { TuiContext } from "./tui-context.js";
@@ -266,7 +268,7 @@ function rewindContext(ctx: TuiContext, target: ContextTarget): string {
   const hint = rewindFilesHint(ctx, effect.target);
   return [
     c.muted(
-      `· rewound to event #${effect.target}: dropped ${effect.dropped.length} message${effect.dropped.length === 1 ? "" : "s"} after it (tool results go with their calls)`,
+      `· rewound to event #${effect.target}: dropped ${plural(effect.dropped.length, "message")} after it (tool results go with their calls)`,
     ),
     c.subtle(
       "  · nothing is deleted; the next request starts from here · send your next message to use this context",
@@ -383,7 +385,7 @@ export function systemSectionAction(
     ctx.note(
       [
         c.muted(
-          `${G.edited} system prompt · ${state?.name ?? section} ${state?.enabled ? "on" : "off"} · ≈${Math.ceil(systemText(systemAt(ctx.log.events)).length / 4)} tok`,
+          `${G.edited} system prompt · ${state?.name ?? section} ${state?.enabled ? "on" : "off"} · ≈${estimateTokens(systemText(systemAt(ctx.log.events)))} tok`,
         ),
         c.subtle("  · recorded as an edit; the next request uses the enabled sections"),
         c.subtle("  · /settings prompt.sections makes it the start value for every session"),

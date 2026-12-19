@@ -215,6 +215,7 @@ describe("请求检视器", () => {
     expect(fmtTok(999)).toBe("999");
     expect(fmtTok(1200)).toBe("1.2k");
     expect(fmtTok(48200)).toBe("48k");
+    expect(fmtTok(999_600)).toBe("1.0M");
     expect(fmtTok(undefined)).toBe("—");
     expect(fmtMs(80)).toBe("80ms");
     expect(fmtMs(2340)).toBe("2.3s");

@@ -281,7 +281,14 @@ describe("codemode real worker", () => {
           },
         },
       ],
-      usage: { prompt_tokens: 100, completion_tokens: 1 },
+      // 分类提示词的前缀对同一请求的所有问题相同,缓存命中要计入。
+      // 附加计数不是数字时当作没报:字符串进了累加会被拼接,再进日志与费用。
+      usage: {
+        prompt_tokens: 100,
+        completion_tokens: 1,
+        prompt_cache_hit_tokens: 90,
+        completion_tokens_details: { reasoning_tokens: "5" },
+      },
     });
     const server = createServer(async (req, res) => {
       let wire = "";
@@ -344,7 +351,7 @@ describe("codemode real worker", () => {
       );
       const value = JSON.parse(contentText(result.content));
       expect(value.api).toBe("chat-classify");
-      expect(value.usage).toEqual({ inputTokens: 300, outputTokens: 3 });
+      expect(value.usage).toEqual({ inputTokens: 300, outputTokens: 3, cacheReadTokens: 270 });
       expect(value.answers.route.choice).toBe("bug");
       expect(value.answers.route.probabilities.bug).toBeCloseTo(0.75);
       expect(value.answers.route.confidence).toBeCloseTo(0.5);

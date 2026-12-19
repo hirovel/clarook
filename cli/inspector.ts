@@ -105,9 +105,15 @@ import {
   turnTimeline,
 } from "./timeline.js";
 import { visibleSourceText } from "./tui-format.js";
-import { IMAGE_MARK } from "./ui/capabilities.js";
-import { expandImageSlots, sliceImageLines } from "./ui/image.js";
-import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
+import {
+  type Component,
+  expandImageSlots,
+  IMAGE_MARK,
+  sliceImageLines,
+  truncateToWidth,
+  visibleWidth,
+  wrapTextWithAnsi,
+} from "./ui/index.js";
 
 export type SessionSource = {
   name: string;

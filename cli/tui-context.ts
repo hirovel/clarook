@@ -30,7 +30,8 @@ import { c } from "./theme.js";
 import type { ToolRenderRow } from "./tool-renderers.js";
 import type { TuiAppDeps } from "./tui-app.js";
 import type { Block } from "./tui-block.js";
-import type { ChildView, ReplyMarkdown } from "./tui-render.js";
+import type { ChildView } from "./tui-child.js";
+import type { ReplyMarkdown } from "./tui-render.js";
 import type { RuntimeStatus } from "./tui-status.js";
 import type { Component, Container, OverlayHandle, ScrollView, Text, TUI } from "./ui/index.js";
 

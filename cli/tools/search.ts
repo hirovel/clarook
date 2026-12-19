@@ -189,8 +189,6 @@ export function createGrepTool(opts: { maxResults?: number; cwd?: string } = {})
   });
 }
 
-export const grepTool = createGrepTool();
-
 export function createGlobTool(cwd = process.cwd()) {
   const directory = resolve(cwd);
   return defineTool({

@@ -202,8 +202,17 @@ describe("模型解析与 key", () => {
     },
   };
 
-  it("显式 供应商/模型;未知供应商报错;按前缀猜到 anthropic / deepseek / openai;猜不到列出全部", () => {
+  it("不给名字取 default;显式 供应商/模型;未知供应商报错;models 列表命中先于前缀猜;按前缀猜到 anthropic / deepseek / openai;猜不到列出全部", () => {
+    expect(resolveModel(cfg).model).toBe("deepseek-v4-pro");
     expect(resolveModel(cfg, "anthropic/claude-y").model).toBe("claude-y");
+    const listed = {
+      ...cfg,
+      providers: {
+        ...cfg.providers,
+        relay: { protocol: "openai" as const, baseUrl: "x", models: ["deepseek-relay"] },
+      },
+    };
+    expect(resolveModel(listed, "deepseek-relay").providerName).toBe("relay");
     expect(() => resolveModel(cfg, "nope/x")).toThrow(/unknown provider "nope"/);
     expect(resolveModel(cfg, "claude-z").providerName).toBe("anthropic");
     expect(resolveModel(cfg, "deepseek-new").providerName).toBe("deepseek");
@@ -355,12 +364,17 @@ describe("bash 工具的其它边界", () => {
     const output = toolOutput(log, "abort", "bash");
     if (!output) throw new Error("Recording output unavailable");
     const pidFile = join(tmp, "descendant.pid");
+    // 迟到输出由测试在打断之后放行:子孙进程看到 go 文件才打印 late,不靠固定延迟赌先后。
+    const goFile = join(tmp, "go");
+    const descendant = `const fs = require('node:fs');
+setInterval(() => { if (fs.existsSync(${JSON.stringify(goFile)})) { console.log('late'); process.exit(); } }, 20);
+setTimeout(() => process.exit(), 5000);`;
     const runner = join(tmp, "runner.cjs");
     writeFileSync(
       runner,
       `const { spawn } = require('node:child_process');
 const { writeFileSync } = require('node:fs');
-const child = spawn(process.execPath, ['-e', "setTimeout(() => console.log('late'), 2000)"], {
+const child = spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], {
   detached: true, stdio: ['ignore', 'inherit', 'inherit']
 });
 writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
@@ -388,7 +402,8 @@ setTimeout(() => {}, 5000);
         else process.env.PATH = originalPath;
       }
       const failure = await pending;
-      expect(Date.now() - started).toBeLessThan(process.platform === "win32" ? 3000 : 1000);
+      // 要防的是挂到超时;杀进程树加收尾在 macOS 与 Windows 的 CI 上可能超过 1 秒。
+      expect(Date.now() - started).toBeLessThan(3000);
       expect(failure).toBeInstanceOf(ToolOutcomeUnknownError);
       expect(failure?.message).toMatch(/command interrupted[\s\S]*started/);
       expect(failure?.message).toContain(`Full output: ${output.path}`);
@@ -396,7 +411,8 @@ setTimeout(() => {}, 5000);
       expect(failure?.message).not.toContain("late");
       const received = log.recording?.read(output.ref);
       expect(received).toContain("KEEP_PREFIX");
-      await new Promise((resolve) => setTimeout(resolve, 2100));
+      writeFileSync(goFile, "");
+      await new Promise((resolve) => setTimeout(resolve, 400));
       expect(log.recording?.read(output.ref)).toBe(received);
       expect(log.recording?.read(output.ref)).not.toContain("late");
     } finally {
@@ -515,7 +531,7 @@ describe("参数解析的每个开关", () => {
       claudeCommands: false,
     });
     expect(() => parseCommonArgs(["--prompt-sections", "role,bogus"])).toThrow(
-      /unknown prompt section "bogus"/,
+      "prompt.sections: bogus is not one of role env instructions memory skills append",
     );
     expect(() => parseCommonArgs(["--instructions-as", "sideways"])).toThrow(
       "prompt.instructionsAs takes system · user",

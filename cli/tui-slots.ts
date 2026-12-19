@@ -1,11 +1,15 @@
-// 策略槽在会话中切换:每次切换记 session/slot,下一次 turn 起生效。
+// 策略槽在会话中切换:每次切换记 session/slot,下一次 turn 起生效。/set 的槽名、取值、当前值与落地都在这里。
 
 import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction-presets.js";
 import { defaultConfigPath, type Preset, updateConfig } from "../src/config.js";
+import { estimateTokens } from "../src/context.js";
 import { now } from "../src/events.js";
 import { type CompactionTiming, queueToTurnEnd, steer } from "../src/loop.js";
-import { PART_SLOTS, parseSetting, settingDef } from "../src/settings.js";
+import { EFFORT_LEVELS, parseEffort } from "../src/provider.js";
+import { PART_SLOTS, parseSetting, type SettingDef, settingDef } from "../src/settings.js";
 import { isCompactionTrigger, parsePreservation } from "./bootstrap.js";
+import { summaryLine } from "./cards.js";
+import { commandParts } from "./command-catalogue.js";
 import { HOOK_NAMES } from "./extensions.js";
 import { keyLabel } from "./keybindings.js";
 import { activeLabel, describeSlot, hookSources, terminationLimits } from "./parts.js";
@@ -21,6 +25,9 @@ import {
 } from "./tool-prompts.js";
 import type { TuiAppDeps } from "./tui-app.js";
 import type { TuiContext } from "./tui-context.js";
+import type { PickRow } from "./tui-list-picker.js";
+import { choose, menuHint, title, valueRows } from "./tui-menu.js";
+import { applySettingNow } from "./tui-settings.js";
 import { TextEditor } from "./tui-text-editor.js";
 
 // ---------- 槽的当前形态与切换 ----------
@@ -285,7 +292,7 @@ function toolPromptsSlot(ctx: TuiContext, v: string): string {
       recordSlot(ctx, "toolPrompts", describeToolPrompts(cfg));
       return done(
         "toolPrompts",
-        `${sub} ${name} (${Math.ceil(t.description.length / 4)} tok)`,
+        `${sub} ${name} (${estimateTokens(t.description)} tok)`,
         `takes effect from the next request; /tools shows the first line, ${keyLabel("app.inspector")} → tool definitions the full text`,
       );
     };
@@ -327,12 +334,17 @@ function toolPromptsSlot(ctx: TuiContext, v: string): string {
   );
 }
 
-/** 一个槽命令:返回要打到屏幕上的文本。运行中拒绝切换。 */
-export async function slotCommand(ctx: TuiContext, slot: string, arg: string): Promise<string> {
+/**
+ * 把一个槽设成一个值:打字形态与选单都走这里,返回要打到屏幕上的文本。
+ * 按 /set 的槽名分派,漏一个槽时函数缺少返回值,编译报错。强度只改下一请求的参数,运行中也能切;其余运行中拒绝。
+ */
+async function slotCommand(ctx: TuiContext, slot: SlotName, arg: string): Promise<string> {
+  if (slot === "effort") return setEffort(ctx, arg);
   if (ctx.work.busy) return c.danger("Cannot change this while running; press Esc first.");
   const v = arg.trim();
   switch (slot) {
     case "compaction":
+    case "trigger":
       return compactionSlot(ctx, v);
     case "preservation":
       return preservationSlot(ctx, v);
@@ -340,9 +352,179 @@ export async function slotCommand(ctx: TuiContext, slot: string, arg: string): P
       return executionSlot(ctx, v);
     case "steering":
       return steeringSlot(ctx, v);
-    case "toolPrompts":
+    case "toolprompts":
       return toolPromptsSlot(ctx, v);
-    default:
-      return c.danger(`unknown setting ${slot}`);
   }
+}
+
+// ---------- /set:槽名、取值、当前值与落地 ----------
+
+export const SLOTS = [
+  "compaction",
+  "trigger",
+  "preservation",
+  "execution",
+  "steering",
+  "effort",
+  "toolprompts",
+] as const;
+type SlotName = (typeof SLOTS)[number];
+
+export function isSlotName(s: string): s is SlotName {
+  return (SLOTS as readonly string[]).includes(s);
+}
+
+/** 槽对应的登记键:值、说明与缺省从登记表取。 */
+const SLOT_SETTING = {
+  compaction: "compaction",
+  trigger: "compactionTrigger",
+  preservation: "preservation",
+  execution: "execution",
+  steering: "steering",
+  effort: "effort",
+  toolprompts: "toolPrompts",
+} as const satisfies Record<SlotName, string>;
+/** 登记表的说明写的是启动值;这两个槽在 /set 里是当场切换,说明留在本地。 */
+const SLOT_NOTES: Partial<Record<SlotName, string>> = {
+  compaction: "how the older context is shrunk",
+  effort: "reasoning effort sent with each request",
+};
+export const slotNote = (slot: SlotName): string =>
+  SLOT_NOTES[slot] ?? settingDef(SLOT_SETTING[slot])?.note ?? "";
+const slotBuiltin = (slot: SlotName): string => String(settingDef(SLOT_SETTING[slot])?.builtin);
+
+/** 一个槽的可选值与说明。effort 随模型声明;preservation 的登记值没有逐项说明,留在本地。 */
+export function slotValues(ctx: TuiContext, slot: SlotName): { label: string; note?: string }[] {
+  if (slot === "effort") {
+    const levels = ctx.model.effortLevels;
+    return [
+      { label: "auto", note: "omit the parameter; the provider decides" },
+      ...EFFORT_LEVELS.map((l) => ({
+        label: l,
+        ...(levels && !levels.includes(l) && { note: "not declared by this model; clamped down" }),
+      })),
+    ];
+  }
+  if (slot === "preservation")
+    return [
+      { label: "tokens 20000", note: "keep the most recent 20k tokens verbatim" },
+      { label: "tokens 50000", note: "keep the most recent 50k tokens verbatim" },
+      { label: "ratio 0.3", note: "keep the most recent 30% of the window" },
+      { label: "ratio 0.5", note: "keep the most recent 50% of the window" },
+    ];
+  const values = settingDef(SLOT_SETTING[slot])?.values?.map((choice) => ({ ...choice })) ?? [];
+  if (slot !== "toolprompts") return values;
+  return [
+    ...values,
+    { label: "save", note: "write the level and your edits to the config" },
+    { label: "edit", note: "edit one tool's description here" },
+    { label: "reset", note: "drop your edit of one tool's description" },
+  ];
+}
+
+export function slotCurrent(ctx: TuiContext, slot: SlotName): string {
+  const st = ctx.slots.state;
+  switch (slot) {
+    case "compaction":
+      return st.compaction ?? slotBuiltin(slot);
+    case "trigger":
+      return ctx.compaction.trigger ?? slotBuiltin(slot);
+    case "preservation":
+      // 未设时按 auto 显示,不是登记表的启动缺省。
+      return st.preservation || "auto";
+    case "execution":
+      return st.execution ?? slotBuiltin(slot);
+    case "steering":
+      return st.steering ?? slotBuiltin(slot);
+    case "effort":
+      return ctx.agent.effort ?? "auto";
+    case "toolprompts":
+      return ctx.slots.toolPrompts.style ?? slotBuiltin(slot);
+  }
+}
+
+/** /set:选槽 → 选值。工具描述编辑多一层。 */
+export async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
+  const [slot, value] = commandParts(arg);
+  if (slot) {
+    if (!isSlotName(slot)) {
+      ctx.note(c.danger(`unknown setting ${slot}`) + c.subtle(`  ${SLOTS.join(" ")}`));
+      return;
+    }
+    if (value) {
+      ctx.note(await slotCommand(ctx, slot, value));
+      return;
+    }
+  }
+  let chosen: SlotName | undefined = isSlotName(slot) ? slot : undefined;
+  if (!chosen) {
+    const rows: PickRow[] = SLOTS.map((s) => ({
+      label: s,
+      note: `${slotCurrent(ctx, s)} · ${slotNote(s)}`,
+    }));
+    const picked = await choose(
+      ctx,
+      title("Set", "quick switches for this session; each row shows the current value"),
+      rows,
+    );
+    if (!picked || !isSlotName(picked.row.label)) return;
+    chosen = picked.row.label;
+  }
+  const values = slotValues(ctx, chosen);
+  const picked = await choose(
+    ctx,
+    title(chosen, `now ${slotCurrent(ctx, chosen)} · ${slotNote(chosen)}`),
+    valueRows(values, slotCurrent(ctx, chosen)),
+    chosen === "toolprompts"
+      ? `Put task-specific preferences in messages. Definition changes may reduce prompt cache reuse.\n${menuHint()}`
+      : undefined,
+  );
+  if (!picked) return;
+  const v = picked.row.label;
+  if (chosen === "toolprompts" && (v === "edit" || v === "reset")) {
+    const edited = new Set(Object.keys(ctx.slots.toolPrompts.descriptions ?? {}));
+    const tools = ctx.tools.filter((t) => v === "edit" || edited.has(t.name));
+    if (tools.length === 0) {
+      ctx.note(c.subtle("· no edited descriptions"));
+      return;
+    }
+    const t = await choose(
+      ctx,
+      title(`${v} description`, v === "edit" ? "edit here" : "drops your edit"),
+      tools.map((x) => ({
+        label: x.name,
+        note: `${edited.has(x.name) ? "edited · " : ""}${summaryLine(x.description, 50)}`,
+      })),
+    );
+    if (t) ctx.note(await slotCommand(ctx, chosen, `${v} ${t.row.label}`));
+    return;
+  }
+  ctx.note(await slotCommand(ctx, chosen, v));
+}
+
+/** app.thinking.cycle:auto → 模型声明的各级(没声明就全部)→ auto。 */
+export async function cycleEffort(ctx: TuiContext): Promise<void> {
+  const order = ["auto", ...(ctx.model.effortLevels ?? EFFORT_LEVELS)];
+  const next = order[(order.indexOf(ctx.agent.effort ?? "auto") + 1) % order.length] as string;
+  ctx.note(await setEffort(ctx, next));
+}
+
+/** 强度级别:缺省不传;设了就记进每条 request 事件,下一请求生效。 */
+async function setEffort(ctx: TuiContext, arg: string): Promise<string> {
+  const levels = ctx.model.effortLevels;
+  if (arg === "auto") {
+    await applySettingNow(ctx, settingDef("effort") as SettingDef, undefined);
+    return c.muted("· effort omitted again");
+  }
+  const level = parseEffort(arg);
+  if (!level)
+    return (
+      c.danger(`unknown level "${arg}"`) + c.subtle(`  options: ${EFFORT_LEVELS.join(" ")} auto`)
+    );
+  await applySettingNow(ctx, settingDef("effort") as SettingDef, level);
+  const clamped =
+    levels && !levels.includes(level)
+      ? c.subtle(` · this model declares ${levels.join("/")}; clamped down when sending`)
+      : "";
+  return c.muted(`· effort ${level} from the next request`) + clamped;
 }

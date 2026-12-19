@@ -8,7 +8,7 @@ import {
   finishAnthropicAcc,
   newAnthropicAcc,
 } from "../src/providers/anthropic.js";
-import { isContextOverflow, isRetryable, ProviderError } from "../src/providers/errors.js";
+import { isRetryable, ProviderError } from "../src/providers/errors.js";
 import { linkedAbort, withoutCredentials } from "../src/providers/http.js";
 import {
   feedChunk,
@@ -411,16 +411,6 @@ describe("错误归一", () => {
     const ok = new Response(key, { status: 200 });
     expect(await withoutCredentials(ok, init)).toBe(ok);
   });
-  it("溢出文案库覆盖三家,排除限流误判", () => {
-    expect(isContextOverflow(new Error('400 {"code":"context_length_exceeded"}'))).toBe(true);
-    expect(isContextOverflow(new Error("prompt is too long: 210000 tokens > 200000"))).toBe(true);
-    expect(
-      isContextOverflow(new Error("This model's maximum context length is 131072 tokens")),
-    ).toBe(true);
-    expect(isContextOverflow(new Error("Rate limit reached for tokens per minute"))).toBe(false);
-    expect(isContextOverflow(new Error("fetch failed"))).toBe(false);
-  });
-
   it("可重试判定:网络层失败重试,打断不重试", () => {
     expect(isRetryable(new TypeError("fetch failed"))).toBe(true);
     expect(isRetryable(new Error("stream ended without finish_reason"))).toBe(true);

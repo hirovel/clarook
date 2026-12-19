@@ -263,8 +263,8 @@ describe("packages", () => {
     expect((await cli("packages", "update", `git:${repo}`)).out).toContain("updated");
     expect(await once("/plan again")).toContain("Plan two: again");
 
-    // Claude Code 命令:用户级与项目级都不经目录许可,未受信目录里一次性运行照常;
-    // 子目录名成 目录:名,正文里的 !`命令` 不执行,原样发出。
+    // Claude Code 命令:用户级与项目级都不经目录许可,未受信目录里一次性运行照常;正文里的 !`命令` 不执行,原样发出。
+    // 用户级那一次看的是真实入口从环境推出用户目录这段接线;命名与参数展开的细节在 parity.test.ts。
     write(join(dir, ".claude", "commands", "tools", "lint.md"), "Lint $ARGUMENTS\n");
     write(join(work, ".claude", "commands", "release.md"), "Release $0 now. Diff: !`git diff`\n");
     expect(await once("/tools:lint a b")).toContain("Lint a b");
@@ -304,8 +304,11 @@ describe("packages", () => {
     );
     const trustedBody = await once("/team first");
     expect(trustedBody).toContain("Team rule: first");
-    // 受信项目的设置层盖过个人缺省,命令行仍然优先。
-    write(join(work, ".clarook", "settings.json"), JSON.stringify({ model: "p/project-model" }));
+    // 受信项目的设置层盖过个人缺省,命令行仍然优先。项目 JSON 开头带 BOM 也能读。
+    write(
+      join(work, ".clarook", "settings.json"),
+      `\uFEFF${JSON.stringify({ model: "p/project-model" })}`,
+    );
     await once("plain");
     expect(JSON.parse(bodies.at(-1) ?? "{}").model).toBe("project-model");
     expect((await cli("once", "plain", "--json", "--model", "p/m")).code).toBe(0);
@@ -318,7 +321,10 @@ describe("packages", () => {
     for (const file of [join(work, ".clarook", "SYSTEM.md"), join(home, "SYSTEM.md")]) rmSync(file);
     rmSync(join(home, "APPEND_SYSTEM.md"));
     expect(await cli("packages", "install", shared)).toMatchObject({ code: 0 });
-    writeFileSync(projectFile, JSON.stringify([{ source: "./shared-pack", prompts: [] }]));
+    writeFileSync(
+      projectFile,
+      `\uFEFF${JSON.stringify([{ source: "./shared-pack", prompts: [] }])}`,
+    );
     expect(await once("/team second")).toContain("/team second");
     // 移除项目声明:用户仍声明,内容保留并回到用户条目;写坏的项目文件只留诊断。
     expect((await cli("packages", "remove", "-l", shared)).out).toContain("installed files kept");

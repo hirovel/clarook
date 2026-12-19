@@ -1471,7 +1471,7 @@ describe("listSessions / pruneSessions", () => {
     const day = 24 * 60 * 60 * 1000;
     session(tmp, "s1", new Date(now - 60 * day).toISOString());
     session(tmp, "s2", new Date(now - day).toISOString());
-    const run = (args: string[]) =>
+    const run = (args: string[], env: Record<string, string> = {}) =>
       new Promise<{ code: number | null; out: string }>((done) => {
         const child = spawn(
           process.execPath,
@@ -1482,6 +1482,7 @@ describe("listSessions / pruneSessions", () => {
               ...process.env,
               NO_COLOR: "1",
               CLAROOK_CREDENTIALS: join(tmp as string, "missing-credentials.json"),
+              ...env,
             },
             stdio: ["ignore", "pipe", "pipe"],
           },
@@ -1536,5 +1537,15 @@ describe("listSessions / pruneSessions", () => {
     const bad = await run(["prune", "--dir", tmp as string]);
     expect(bad.code).toBe(2);
     expect(bad.out).toContain("prune needs");
+    // 拼错的选项退出 2;--dir 拼成 --dri 时不能落到默认目录上删会话。
+    const other = join(tmp, "other");
+    const typo = await run(["prune", "--dri", other, "--older-than", "30d", "--yes"], {
+      CLAROOK_SESSIONS: tmp,
+    });
+    expect(typo.code, typo.out).toBe(2);
+    expect(typo.out).toContain("unknown option --dri");
+    expect(existsSync(join(tmp, "s1.jsonl"))).toBe(true);
+    const listTypo = await run(["--bogus-flag"], { CLAROOK_SESSIONS: tmp });
+    expect(listTypo.code, listTypo.out).toBe(2);
   }, 60000);
 });

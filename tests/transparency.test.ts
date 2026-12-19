@@ -813,6 +813,53 @@ describe("策略请求的真实正文与策略名", () => {
       body,
     });
     expect(requestMessages(JSON.parse(JSON.stringify(log.events)), request)).toEqual(independent);
+
+    // 未解决调用的合成结果在迟到的结果到达后消失:较早的消息变了却没有改写事实,
+    // 前缀坐标仍取最晚的那个可用切点,不停在分叉消息的来源事件上。
+    const late = fresh();
+    const turn = (text: string, toolCalls: { id: string; name: string; args: object }[]) => {
+      const request = late.append({
+        type: "request",
+        at: "t",
+        model: "fake",
+        messages: 1,
+        tools: ["bash"],
+        estimatedTokens: 1,
+        reason: "turn",
+      });
+      return late.append({
+        type: "assistant/message",
+        at: "t",
+        request,
+        text,
+        toolCalls,
+        stopReason: toolCalls.length ? "tool" : "end",
+      });
+    };
+    const callEvent = turn("a1", [{ id: "c1", name: "bash", args: {} }]);
+    late.append({
+      type: "tool/unresolved",
+      at: "t",
+      callEvent,
+      callId: "c1",
+      name: "bash",
+      content: "unknown",
+    });
+    late.append({ type: "user/message", at: "t", text: "again" });
+    turn("a2", []);
+    const cut = late.events.length;
+    late.append({
+      type: "tool/result",
+      at: "t",
+      callId: "c1",
+      name: "bash",
+      content: "late",
+      isError: false,
+    });
+    const instruction = { role: "user" as const, content: "Summarize." };
+    expect(
+      describeRequestBody(late.events, [...deriveMessages(late.events.slice(0, cut)), instruction]),
+    ).toEqual({ prefixEvents: cut, tail: [instruction] });
   });
 
   it("recordingProvider 把摘要请求的真实正文记进 request.body;压缩事件带策略名", async () => {

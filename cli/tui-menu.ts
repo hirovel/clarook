@@ -5,7 +5,7 @@
 import { K } from "./keybindings.js";
 import { c } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
-import { ListPicker, type PickRow } from "./tui-login.js";
+import { ListPicker, type PickRow } from "./tui-list-picker.js";
 import { type Component, Input, Text, truncateToWidth, wrapTextWithAnsi } from "./ui/index.js";
 
 export type Picked = { row: PickRow };

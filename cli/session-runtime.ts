@@ -31,11 +31,12 @@ import {
 import { systemAt, systemParts } from "../src/system-prompt.js";
 import { createToolSearch, invalidateToolSelection } from "../src/tool-discovery.js";
 import type { Tool } from "../src/tools.js";
-import { type CommonArgs, settingsFromArgs } from "./args.js";
+import { type CommonArgs, settingsFromArgs, skillsConfig } from "./args.js";
 import {
   type bootstrap,
   buildCompaction,
   buildTools,
+  builtinToolOptions,
   initializeSession,
   loadExtensions,
   memoryFiles,
@@ -861,10 +862,7 @@ export async function prepareSessionRuntime(options: {
           // 内置目录可替换;同名扩展工具仍由扩展拥有。
           if (args.skillsLoad === "tool" && !ext.tools?.some((tool) => tool.name === "skill")) {
             const index = tools.findIndex((tool) => skillCatalog(tool) !== undefined);
-            const selected = automaticSkills(skills.items, {
-              ...(args.skillsMode && { mode: args.skillsMode }),
-              ...(args.skillsInclude !== undefined && { include: args.skillsInclude }),
-            });
+            const selected = automaticSkills(skills.items, skillsConfig(args));
             if (index >= 0) tools.splice(index, 1);
             if (selected.length) {
               const tool = createSkillTool(selected);
@@ -977,21 +975,12 @@ export async function prepareSessionRuntime(options: {
         const fileHistory = target === log && !isSubagentLog(target);
         if (fileHistory) configureFileHistory(target, args.fileHistory ?? true);
         const base = buildTools({
-          cwd,
-          ...(memory && { memory }),
-          ...(args.skillsLoad === "tool" && {
-            skills: automaticSkills(skills.items, {
-              ...(args.skillsMode && { mode: args.skillsMode }),
-              ...(args.skillsInclude !== undefined && { include: args.skillsInclude }),
-            }),
+          ...builtinToolOptions(args, boot.config, cwd, {
+            catalog: () => skills.items,
+            memory,
+            toolPrompts,
           }),
-          ...(boot.config.fetch && { fetchConfig: boot.config.fetch }),
-          toolPrompts,
-          plan: args.plan ?? false,
-          search: args.searchTools ?? false,
-          powershell: args.powershell ?? false,
           ...(fileHistory && { beforeWrite: fileHistoryHook(target) }),
-          ...(args.afterEdit && { afterEdit: args.afterEdit }),
         });
         // 两个入口共用同scope目录与MCP就绪等待,不另外持有工具或会话状态。
         const scopeTools = () =>

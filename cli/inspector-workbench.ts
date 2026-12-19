@@ -16,7 +16,7 @@ import { compactionState, editState, type Message } from "../src/messages.js";
 import type { Provider, ToolDef } from "../src/provider.js";
 import { systemAt, systemParts } from "../src/system-prompt.js";
 import { contentText } from "../src/tool-result.js";
-import { firstLine } from "./cards.js";
+import { summaryLine } from "./cards.js";
 import {
   type ChangeStatus,
   compareInputs,
@@ -28,7 +28,7 @@ import {
 import { compactionChanges, compactionSourceLines } from "./inspector-compactions.js";
 import { type CompositionRow, compositionRows } from "./inspector-composition.js";
 import { eventSummary } from "./inspector-events.js";
-import { fmtTok, isEnvironmentMessage } from "./inspector-format.js";
+import { fmtTok, isEnvironmentMessage, plural } from "./inspector-format.js";
 import { K, keyLabel } from "./keybindings.js";
 import { SECTION_LABELS } from "./prompt.js";
 import { c, G, selectedText } from "./theme.js";
@@ -321,7 +321,7 @@ function describe(
         text:
           r.sections.length > 0
             ? r.sections.join(" · ")
-            : firstLine(contentText(r.row.message.content, { images: true }), 70),
+            : summaryLine(contentText(r.row.message.content, { images: true }), 70),
         faint: false,
         ...(r.edited && { gold: true }),
       };
@@ -329,7 +329,7 @@ function describe(
       return {
         sign: "·",
         role: "tools",
-        text: `${r.count} definition${r.count === 1 ? "" : "s"}${r.change ? ` · ${r.change === "same" ? "unchanged" : r.change}` : ""}  ${r.names.join(" ")}`,
+        text: `${plural(r.count, "definition")}${r.change ? ` · ${r.change === "same" ? "unchanged" : r.change}` : ""}  ${r.names.join(" ")}`,
         faint: false,
         ...(r.change === "changed" && { gold: true }),
       };
@@ -341,7 +341,7 @@ function describe(
           const event = events[r.compaction];
           return event?.type === "compaction" && event.native
             ? `Native window · ${event.native.output.length} items · size unknown · ${K.enter} inspect`
-            : `${r.count} earlier message${r.count === 1 ? "" : "s"} · ${fmtTok(r.tok)} → summary · ${K.enter} shows them`;
+            : `${plural(r.count, "earlier message")} · ${fmtTok(r.tok)} → summary · ${K.enter} shows them`;
         })(),
         faint: true,
       };
@@ -390,8 +390,8 @@ function describe(
           sign: edited ? G.edited : G.body,
           role: "result",
           text: m.isError
-            ? `${G.err} ${m.name} · ${firstLine(contentText(m.content, { images: true }), 60)}`
-            : `${m.name} · ${lines} line${lines === 1 ? "" : "s"}`,
+            ? `${G.err} ${m.name} · ${summaryLine(contentText(m.content, { images: true }), 60)}`
+            : `${m.name} · ${plural(lines, "line")}`,
           faint: false,
           ...(edited && { gold: true }),
         };
@@ -399,7 +399,7 @@ function describe(
       if (m.role === "assistant") {
         const calls = m.toolCalls.map((t) => t.name).join(" ");
         const text = m.content
-          ? `${firstLine(contentText(m.content, { images: true }), 60)}${calls ? `  ${G.call} ${calls}` : ""}`
+          ? `${summaryLine(contentText(m.content, { images: true }), 60)}${calls ? `  ${G.call} ${calls}` : ""}`
           : `${G.call} ${calls}`;
         return {
           sign: edited ? G.edited : m.content ? " " : G.call,
@@ -414,7 +414,7 @@ function describe(
       return {
         sign: edited ? G.edited : m.role === "user" && !environment ? G.you : "·",
         role: environment ? "environment" : roleOf(m),
-        text: firstLine(m.content, 80),
+        text: summaryLine(m.content, 80),
         faint: false,
         ...(edited && { gold: true }),
       };
@@ -437,7 +437,7 @@ function summaryPreview(content: string): string {
     .split("\n")
     .map((l) => l.trim())
     .find((l) => l && !l.startsWith("["));
-  return line ? firstLine(line, 80) : firstLine(content, 80);
+  return line ? summaryLine(line, 80) : summaryLine(content, 80);
 }
 
 /** 默认行展示内容与占用;事件引用只供操作定位和显式诊断。 */
@@ -449,7 +449,7 @@ export function workbenchLine(
   const { selected, width } = opts;
   if (r.kind === "records") {
     const count = r.upTo - r.from;
-    const text = `⋯ ${count} log record${count === 1 ? "" : "s"} · ${K.enter} inspect`;
+    const text = `⋯ ${plural(count, "log record")} · ${K.enter} inspect`;
     return `${selected ? selectedText(G.cursor) : " "}   ${(selected ? selectedText : c.subtle)(truncateToWidth(text, width - 4, "…"))}`;
   }
   if (r.kind === "prefix") {
@@ -500,7 +500,7 @@ export function previewLines(
       out.push(
         head(
           "system",
-          `${secs > 0 ? `${secs} section${secs === 1 ? "" : "s"} · ` : ""}≈${r.tok} tok${r.edited ? ` · ${c.notice("edited")}` : ""} · ${K.enter} shows the sections${secs > 0 ? " and flips one for this session" : ""}`,
+          `${secs > 0 ? `${plural(secs, "section")} · ` : ""}≈${r.tok} tok${r.edited ? ` · ${c.notice("edited")}` : ""} · ${K.enter} shows the sections${secs > 0 ? " and flips one for this session" : ""}`,
         ),
       );
       const difference = wb.comparison?.text.first;
@@ -513,7 +513,7 @@ export function previewLines(
       out.push(
         head(
           "tools",
-          `${r.count} definition${r.count === 1 ? "" : "s"} · ≈${r.tok} tok in candidate · ${r.change === "same" ? "unchanged" : (r.change ?? "not compared")} · ${K.enter} opens /tools`,
+          `${plural(r.count, "definition")} · ≈${r.tok} tok in candidate · ${r.change === "same" ? "unchanged" : (r.change ?? "not compared")} · ${K.enter} opens /tools`,
         ),
       );
       out.push(...body(r.names.join("  ")));

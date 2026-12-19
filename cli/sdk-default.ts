@@ -14,15 +14,14 @@ import {
   bootstrap,
   buildCompaction,
   buildTools,
+  builtinToolOptions,
   initializeSession,
-  memoryFiles,
   newSessionPath,
   parseCommonArgs,
-  resolveToolPrompts,
   sessionsDir,
 } from "./bootstrap.js";
 import { projectTrustDecision } from "./project-trust.js";
-import { automaticSkills, discoverSkills } from "./prompt.js";
+import { discoverSkills } from "./prompt.js";
 import { deleteSession } from "./sessions.js";
 import type { FetchConfig } from "./tools/fetch.js";
 
@@ -108,32 +107,17 @@ export async function prepareDefaultSession(input: DefaultSessionInput): Promise
   try {
     const resumed = log.events.some((event) => event.type === "session/start");
     const { skillDiscovery } = initializeSession({ log, resumed }, args, choice, cwd);
-    const skills =
-      args.skillsLoad === "tool"
-        ? automaticSkills(
+    const tools =
+      input.tools ??
+      buildTools(
+        builtinToolOptions(args, boot.config, cwd, {
+          catalog: () =>
             (
               skillDiscovery ??
               discoverSkills(cwd, { ...(args.skillsSources && { sources: args.skillsSources }) })
             ).items,
-            {
-              ...(args.skillsMode && { mode: args.skillsMode }),
-              ...(args.skillsInclude !== undefined && { include: args.skillsInclude }),
-            },
-          )
-        : undefined;
-    const tools =
-      input.tools ??
-      buildTools({
-        cwd,
-        ...(args.memory && { memory: memoryFiles(cwd) }),
-        ...(skills && { skills }),
-        ...(boot.config.fetch && { fetchConfig: boot.config.fetch }),
-        toolPrompts: resolveToolPrompts(args, boot.config),
-        plan: args.plan ?? false,
-        search: args.searchTools ?? false,
-        powershell: args.powershell ?? false,
-        ...(args.afterEdit && { afterEdit: args.afterEdit }),
-      }).filter((tool) => !args.disabledTools?.includes(tool.name));
+        }),
+      ).filter((tool) => !args.disabledTools?.includes(tool.name));
     const compaction = input.compaction ?? (await buildCompaction(args, choice.contextWindow, cwd));
     const effort = input.effort ?? args.effort;
     return {

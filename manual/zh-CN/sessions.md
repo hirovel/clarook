@@ -42,7 +42,7 @@
 
 会话文件放在项目之外：`~/.clarook/sessions/<项目>/`，每个工作目录一个文件夹。日志和记录下来的 API 往来不会出现在工作区里，模型也不会在项目里看到它们。要放到别处，在配置里设 `sessionsDir`（相对路径相对工作目录）或设环境变量 `CLAROOK_SESSIONS`。设成绝对路径时所有项目共用这一个目录；`--continue` 仍只选当前目录的会话。会话会记住目录。从其他目录恢复时，工具、附件、补全和项目资源仍使用保存的根。用 `/session directory` 选择新根，也可直接输入 `/session directory /路径`。旧会话缺少目录或原目录已经搬走，都使用同一选择流程；确认的目录保存在原历史中。非交互使用时，先运行 `clarook sessions directory 会话文件 目录`，再恢复。
 
-`clarook sessions` 列出会话目录里的会话文件，新的在前。每行开头是不带 `.jsonl` 的文件名，原样或取唯一前缀交给 `--resume` 即可。`clarook sessions prune --older-than 30d` 删除 30 天前开始的会话（`12h` 按小时算）。`clarook sessions prune --keep 20` 只留最新的 20 份。两个条件都给时，满足任一条就删。不加 `--yes` 时只打印将要删除的会话。删掉的会话连同它的 trace、MCP、录制与待发输入文件一起删。`--dir D` 换一个目录列出或清理。
+`clarook sessions` 列出会话目录里的会话文件，新的在前。每行开头是不带 `.jsonl` 的文件名，原样或取唯一前缀交给 `--resume` 即可。`clarook sessions prune --older-than 30d` 删除 30 天前开始的会话（`12h` 按小时算）。`clarook sessions prune --keep 20` 只留最新的 20 份。两个条件都给时，满足任一条就删。不加 `--yes` 时只打印将要删除的会话。删掉的会话连同它的 trace、MCP、录制与待发输入文件一起删。`--dir D` 换一个目录列出或清理。`clarook sessions` 不认识的选项会报错并以 2 退出，什么都不删。
 
 `clarook replay 文件` 按请求逐个打印一份保存的会话，再打印模型现在看到的内容。它不发送任何东西，也不改文件。`--request N` 加印第 N 次请求的完整输入，`--compaction N` 把第 N 次压缩覆盖的原文与摘要并排显示（`--json` 给脚本用），`--messages` 加印当前的消息列表。界面里的 `/inspect` 显示同样的内容。
 

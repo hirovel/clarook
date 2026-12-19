@@ -1,5 +1,5 @@
-// 登录对话框与列表选择器:没有 key 也能进界面,在界面里选供应商、贴 key、验证、选模型。
-// 两个组件都不画框线;↑↓ 选,Enter 定,Esc 退。key 输入遮罩,只露尾四位,从不上屏、不进日志。
+// 登录对话框:没有 key 也能进界面,在界面里选供应商、贴 key、验证、选模型。列表选择器在 tui-list-picker.ts。
+// 不画框线;↑↓ 选,Enter 定,Esc 退。key 输入遮罩,只露尾四位,从不上屏、不进日志。
 
 import { defaultConfigPath, type ModelConfig, type ProviderConfig } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
@@ -11,21 +11,41 @@ import {
   describeInferred,
   type Inferred,
 } from "./registry.js";
-import { c, G, selectedText } from "./theme.js";
+import { c } from "./theme.js";
 import { cleanPasteText, printableInput } from "./tui-format.js";
-import { DetailPager, Palette } from "./tui-palette.js";
-import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
-
-export type PickRow = {
-  label: string;
-  note?: string;
-  /** 不可选的行(只作说明)。 */
-  disabled?: boolean;
-  /** 高亮显示(如当前模型)。 */
-  current?: boolean;
-};
+import { ListPicker, type PickRow } from "./tui-list-picker.js";
+import { Palette } from "./tui-palette.js";
+import { type Component, truncateToWidth, wrapTextWithAnsi } from "./ui/index.js";
 
 export const SAVE_MODEL_DEFAULT = "Use and save as default";
+
+/**
+ * 服务器上(或目录里)多出来、配置里没有的模型行:能推出配置就可选,行注写窗口与出处并记进 inferred;
+ * 推不出(没有 describeModel 或 addModel)就只列出。登录对话框与 /model list 共用;行顺序按 names。
+ */
+export async function extraModelRows(
+  provider: string,
+  names: readonly string[],
+  deps: {
+    describeModel?(providerName: string, modelId: string): Promise<Inferred>;
+    addModel?(providerName: string, model: ModelConfig): void;
+  },
+): Promise<{ rows: PickRow[]; inferred: Map<string, ModelConfig> }> {
+  const inferred = new Map<string, ModelConfig>();
+  const describe = deps.describeModel;
+  if (!describe || !deps.addModel)
+    return {
+      rows: names.map((m) => ({ label: m, note: "not in config", disabled: true })),
+      inferred,
+    };
+  const described = await Promise.all(names.map((m) => describe(provider, m)));
+  const rows = names.map((m, i) => {
+    const d = described[i] as Inferred;
+    inferred.set(m, d.model);
+    return { label: m, note: `not in config · ${describeInferred(d)}` };
+  });
+  return { rows, inferred };
+}
 
 /** 登录与模型菜单共用显式动作,切换和保存作用域不靠隐藏键区分。 */
 export function modelUseRows(): PickRow[] {
@@ -33,162 +53,6 @@ export function modelUseRows(): PickRow[] {
     { label: "Use for this session", note: "Saved defaults stay unchanged." },
     { label: SAVE_MODEL_DEFAULT, note: "Also use this model for future starts." },
   ];
-}
-
-/** 渲染一列可选行:› 标当前光标并泥金加粗,行前编号(1–9 直接按),disabled 淡显,current 泥金。 */
-function renderRows(rows: PickRow[], index: number): string[] {
-  const width = Math.max(0, ...rows.map((r) => visibleWidth(r.label)));
-  const numWidth = String(rows.length).length;
-  return rows.map((r, i) => {
-    const mark = i === index ? selectedText(G.cursor) : " ";
-    const num = i < 9 ? `${i + 1}.`.padStart(numWidth + 1) : " ".repeat(numWidth + 1);
-    const label = r.label + " ".repeat(Math.max(0, width - visibleWidth(r.label)));
-    const text = r.disabled ? c.subtle(label) : i === index ? selectedText(label) : c.text(label);
-    return `  ${mark} ${i === index ? selectedText(num) : c.subtle(num)} ${text}${r.note ? `  ${c.subtle(r.note)}` : ""}`;
-  });
-}
-
-/** 数字键 1–9 直接选中对应行;不可选的行不响应。 */
-function numberedIndex(rows: PickRow[], data: string): number | undefined {
-  if (!/^[1-9]$/.test(data)) return undefined;
-  const i = Number(data) - 1;
-  return i < rows.length && !rows[i]?.disabled ? i : undefined;
-}
-
-function nextIndex(rows: PickRow[], from: number, step: 1 | -1, wrap: boolean): number {
-  let i = from;
-  for (let n = 0; n < rows.length; n++) {
-    i += step;
-    if (i < 0 || i >= rows.length) {
-      // 破坏性确认停在首尾;普通选单绕回另一端。
-      if (!wrap) return from;
-      i = (i + rows.length) % rows.length;
-    }
-    if (!rows[i]?.disabled) return i;
-  }
-  return from;
-}
-
-/**
- * 通用列表选择器:/model 与 /models 用。
- * 数字只选择,Enter 执行;普通字母不触发动作。
- */
-export class ListPicker implements Component {
-  private index: number;
-  private readonly details = new DetailPager();
-  private error = "";
-
-  constructor(
-    private readonly title: string,
-    private readonly rows: PickRow[],
-    private readonly hint: string,
-    private readonly onPick: (row: PickRow) => void,
-    private readonly onCancel: () => void,
-    private readonly onChange: () => void = () => {},
-    private readonly height: () => number = () => 24,
-    /** false 时上下键在首尾停住,用于破坏性动作的确认框。 */
-    private readonly wrap = true,
-  ) {
-    const current = rows.findIndex((r) => r.current && !r.disabled);
-    const first = rows.findIndex((r) => !r.disabled);
-    this.index = current >= 0 ? current : Math.max(0, first);
-  }
-
-  invalidate(): void {}
-
-  /** 失败留在当前选择步骤,全文沿用详情分页。 */
-  showError(error: string): void {
-    this.error = error;
-    this.details.offset = 0;
-    this.onChange();
-  }
-
-  render(width = 80): string[] {
-    const inner = Math.max(1, width - 2);
-    const height = Math.max(1, this.height() - 2);
-    const selected = this.rows[this.index];
-    const wrap = (text: string) =>
-      text.split("\n").flatMap((line) => wrapTextWithAnsi(line, inner));
-    const lines = renderRows(this.rows, this.index);
-    // 行已经显示名称与说明;只有出错或有行被截断时,详情区才带来行里看不到的内容。
-    // 按全部行判断而不是只看选中行,移动光标时列表高度不跳。
-    const showDetails = Boolean(this.error) || lines.some((line) => visibleWidth(line) > width);
-    const details = showDetails
-      ? wrap(
-          // 有行被截断时名称可能就是被截的那部分,详情里写全。
-          [
-            this.error && c.danger(this.error),
-            selected?.label,
-            selected?.note ?? (selected ? "" : "No options"),
-          ]
-            .filter(Boolean)
-            .join("\n"),
-        )
-      : [];
-    const position = `Selected ${this.rows.length ? this.index + 1 : 0}/${this.rows.length}`;
-    const hints = wrap(
-      `${position} · ${height < 10 ? `${K.move} choose · ${K.enter} select · ${K.esc} back` : this.hint}`,
-    );
-    if (height < 4 + hints.length + (showDetails ? 1 : 0))
-      return [
-        this.error ? c.danger(this.error) : (selected?.label ?? "No options"),
-        `${K.enter} select · ${K.esc} back`,
-      ]
-        .slice(0, height)
-        .map((line) => truncateToWidth(line, width));
-    const bodyHeight = Math.max(2, height - 1 - hints.length);
-    const listPage = Math.min(
-      this.rows.length,
-      Math.max(1, showDetails ? Math.floor(bodyHeight / 2) : bodyHeight),
-    );
-    // 详情区放不下时才占一行翻页提示。
-    const detailRoom = Math.max(1, bodyHeight - listPage);
-    const paged = details.length > detailRoom;
-    const start = Math.min(
-      Math.max(0, this.index - Math.floor(listPage / 2)),
-      Math.max(0, this.rows.length - listPage),
-    );
-    const visible = this.details.fit(
-      details,
-      showDetails ? Math.max(1, detailRoom - (paged ? 1 : 0)) : 1,
-    );
-    // 列表只负责定位,原值在详情中完整换行;分页不改变选项或确认行为。
-    return [
-      truncateToWidth(this.title, width),
-      ...lines.slice(start, start + listPage).map((line) => truncateToWidth(line, width)),
-      ...visible.map((line) => ` ${line}`),
-      ...Array<string>(showDetails && !paged ? detailRoom - visible.length : 0).fill(""),
-      ...(paged
-        ? [c.subtle(truncateToWidth(` ${K.page} details · ${this.details.position}`, width))]
-        : []),
-      ...hints.map((line) => c.subtle(` ${line}`)),
-    ];
-  }
-
-  handleInput(data: string): void {
-    const previous = this.index;
-    const numbered = numberedIndex(this.rows, data);
-    if (pressed(data, "tui.select.up"))
-      this.index = nextIndex(this.rows, this.index, -1, this.wrap);
-    else if (pressed(data, "tui.select.down"))
-      this.index = nextIndex(this.rows, this.index, 1, this.wrap);
-    else if (numbered !== undefined) this.index = numbered;
-    else if (this.details.scroll(data)) {
-      // 详情翻页已处理
-    } else if (pressed(data, "tui.select.confirm")) {
-      const row = this.rows[this.index];
-      if (row && !row.disabled) this.onPick(row);
-      return;
-    } else if (pressed(data, "tui.select.cancel")) {
-      this.onCancel();
-      return;
-    }
-    if (previous !== this.index) {
-      this.details.offset = 0;
-      this.error = "";
-    }
-    this.onChange();
-  }
 }
 
 export type LoginDeps = {
@@ -602,9 +466,9 @@ export class LoginDialog implements Component {
             : { note: "not on the server" }),
       }));
       const extra = remote.filter((m) => !provider.models.includes(m));
-      const inferred = await this.describeExtras(provider, rows, extra);
+      const extras = await extraModelRows(provider.name, extra, this.deps);
       if (this.closed || this.step !== checking) return;
-      this.saveAndSelect(provider, key, rows, remote.length, inferred);
+      this.saveAndSelect(provider, key, [...rows, ...extras.rows], remote.length, extras.inferred);
       this.deps.onChange();
     } catch (err) {
       if (this.closed || this.step !== checking) return;
@@ -613,52 +477,28 @@ export class LoginDialog implements Component {
     }
   }
 
-  /** 服务器上(或目录里)多出来的:能推出配置就可选,行上写窗口与出处;推不出就只列出。 */
-  private async describeExtras(
-    provider: ProviderSummary,
-    rows: PickRow[],
-    extra: string[],
-  ): Promise<Map<string, ModelConfig>> {
-    const inferred = new Map<string, ModelConfig>();
-    if (!this.deps.describeModel || !this.deps.addModel) {
-      for (const m of extra) rows.push({ label: m, note: "not in config", disabled: true });
-      return inferred;
-    }
-    const described = await Promise.all(
-      extra.map((m) => this.deps.describeModel?.(provider.name, m)),
-    );
-    extra.forEach((m, i) => {
-      const d = described[i];
-      if (d) {
-        inferred.set(m, d.model);
-        rows.push({ label: m, note: `not in config · ${describeInferred(d)}` });
-      } else rows.push({ label: m, note: "not in config", disabled: true });
-    });
-    return inferred;
-  }
-
   /** 不验证就保存。刚从目录加的供应商配置里还没有模型,用目录里的模型作候选。 */
   private saveUnverified(step: Extract<Step, { kind: "key" }>, key: string): void {
     const { provider } = step;
-    const rows = provider.models.map((label) => ({ label }));
+    const rows: PickRow[] = provider.models.map((label) => ({ label }));
     const extra = (this.catalogModels.get(provider.name) ?? []).filter(
       (m) => !provider.models.includes(m),
     );
-    const save = (inferred: Map<string, ModelConfig>) => {
+    const save = (extras: PickRow[], inferred: Map<string, ModelConfig>) => {
       try {
-        this.saveAndSelect(provider, key, rows, undefined, inferred);
+        this.saveAndSelect(provider, key, [...rows, ...extras], undefined, inferred);
       } catch (error) {
         this.keyFailure(provider, key, error, true);
       }
     };
     if (!extra.length) {
-      save(new Map());
+      save([], new Map());
       return;
     }
-    this.describeExtras(provider, rows, extra).then(
-      (inferred) => {
+    extraModelRows(provider.name, extra, this.deps).then(
+      (extras) => {
         if (this.closed || this.step !== step) return;
-        save(inferred);
+        save(extras.rows, extras.inferred);
         this.deps.onChange();
       },
       (error) => {

@@ -59,6 +59,36 @@ function assertSame(
     );
 }
 
+// 补全是异步的:等到两边都没有挂着的去抖计时、排队的查询都已返回再比较。
+// 读两个编辑器的私有字段只为同步,不作断言;字段改名时先在这里报错,而不是比较半途状态。
+type OwnPending = { debounce?: unknown; queue: Promise<void> };
+type ReferencePending = {
+  autocompleteDebounceTimer?: unknown;
+  autocompleteRequestTask: Promise<void>;
+};
+async function settle(own: Editor, theirs?: reference.Editor): Promise<void> {
+  const a = own as unknown as OwnPending;
+  const b = theirs as unknown as ReferencePending | undefined;
+  expect(a.queue).toBeInstanceOf(Promise);
+  if (b) expect(b.autocompleteRequestTask).toBeInstanceOf(Promise);
+  for (;;) {
+    if (a.debounce || b?.autocompleteDebounceTimer) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      continue;
+    }
+    const tasks = [a.queue, b?.autocompleteRequestTask] as const;
+    await Promise.all(tasks);
+    await new Promise((resolve) => setImmediate(resolve));
+    if (
+      !a.debounce &&
+      !b?.autocompleteDebounceTimer &&
+      a.queue === tasks[0] &&
+      b?.autocompleteRequestTask === tasks[1]
+    )
+      return;
+  }
+}
+
 // Windows CI 上随机按键脚本超过缺省的 5 秒。
 it("edits multiple lines like the reference library over random key scripts", {
   timeout: 30000,
@@ -174,7 +204,6 @@ it("completes commands and paths like the reference library", async () => {
             .map((name) => ({ value: name, label: name })),
       },
     ];
-    const settle = () => new Promise((resolve) => setTimeout(resolve, 40));
     const scripts: string[][] = [
       ["/", "s", "e", `${ESC}[B`, "\t"],
       ["/", "m", "o", "\t", "s", "\t"],
@@ -194,7 +223,7 @@ it("completes commands and paths like the reference library", async () => {
         done.push(data);
         own.handleInput(data);
         theirs.handleInput(data);
-        await settle();
+        await settle(own, theirs);
         expect(own.isShowingAutocomplete()).toBe(theirs.isShowingAutocomplete());
         assertSame(own, theirs, 70, () => JSON.stringify(done));
       }
@@ -205,12 +234,12 @@ it("completes commands and paths like the reference library", async () => {
       const { own, submitted } = pair();
       own.setAutocompleteProvider(new CombinedAutocompleteProvider(commands, root));
       for (const data of typed) own.handleInput(data);
-      await settle();
+      await settle(own);
       own.handleInput("\t");
-      await settle();
+      await settle(own);
       expect(own.isShowingAutocomplete()).toBe(true);
       own.handleInput("\r");
-      await settle();
+      await settle(own);
       expect(submitted.own).toEqual([]);
       // 补全写回的路径统一用正斜线;Windows 的临时目录带反斜线。
       expect(own.getText()).toBe(`${typed.slice(0, -2).replace(/\\/g, "/")}alpha.ts`);

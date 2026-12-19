@@ -7,23 +7,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Marked } from "marked";
 import type { DeliverAs } from "../src/agent.js";
-import { formatCacheWarmingStatus } from "../src/cache-warming.js";
 import type { ModelConfig, ProviderConfig } from "../src/config.js";
 import { loadConfig } from "../src/config.js";
-import { contextBreakdown, estimateTokens, toolDefinitionTokens } from "../src/context.js";
-import {
-  costReading,
-  fmtCost,
-  fmtCostApprox,
-  PLACEHOLDER_EVENT,
-  type Price,
-  UsageAccumulator,
-  type UsageTotals,
-} from "../src/cost.js";
-import { type AgentEvent, isConversationRequest, now } from "../src/events.js";
+import { toolDefinitionTokens } from "../src/context.js";
+import { now } from "../src/events.js";
 import type { ImageInput } from "../src/images.js";
 import { EventLog } from "../src/log.js";
-import { EFFORT_LEVELS, parseEffort } from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { unresolvedCalls } from "../src/recovery.js";
 import { sessionName, setSessionName } from "../src/session-name.js";
@@ -39,39 +28,31 @@ import {
   settingDef,
 } from "../src/settings.js";
 import { setupGuide } from "../src/setup.js";
-import { ownEventsStart } from "../src/subagent.js";
-import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
 import { contentText } from "../src/tool-result.js";
 import { expandFileRefs, fileRefs } from "./attachments.js";
 import { sessionsDir } from "./bootstrap.js";
-import { hitRate, missCause, missCauseText, sharpCacheDrop } from "./cache-cold.js";
-import { firstLine, thesisLines } from "./cards.js";
+import { summaryLine, thesisLines } from "./cards.js";
 import { imageFromPath } from "./clipboard-input.js";
-import { commandCatalogue, commandParts, expandEntry } from "./command-catalogue.js";
+import {
+  type CommandName,
+  commandCatalogue,
+  commandParts,
+  expandEntry,
+} from "./command-catalogue.js";
 import { commandUI, extensionView } from "./extension-ui.js";
 import { commandContext, resolveExtensionOptions } from "./extensions.js";
-import { isGoalCheck } from "./goal.js";
-import { cutAtWord, fmtTok } from "./inspector-format.js";
-import {
-  collectRequests,
-  type RequestRecord,
-  requestPrefix,
-  requestUsage,
-} from "./inspector-requests.js";
+import { plural } from "./inspector-format.js";
 import { appBindingRows, K, keyLabel, pairLabel } from "./keybindings.js";
-import { describeStatus } from "./mcp/bridge.js";
 import { mcpLogin, mcpLogout } from "./mcp/login.js";
 import { PipelineView } from "./pipeline-view.js";
-import { skillSizeHint, skillSources } from "./prompt.js";
-import { describeInferred } from "./registry.js";
 import { resourcesText } from "./resources.js";
 import { defaultSessionHtmlPath, writeSessionHtml } from "./session-export.js";
 import { SessionSelector } from "./session-selector.js";
 import { sharePreviewText, shareSessionGist } from "./session-share.js";
 import { PendingInputsView, textReview } from "./session-view.js";
-import { deleteSession, listSessions, resolveSessionFile, sessionRows } from "./sessions.js";
+import { deleteSession, listSessions, resolveSessionFile } from "./sessions.js";
 import { SetupView } from "./setup-view.js";
-import { childName, TasksView } from "./task-view.js";
+import { TasksView } from "./task-view.js";
 import { copySequence, openUrl } from "./terminal-extras.js";
 import { c } from "./theme.js";
 import { renderToolViews } from "./tool-renderers.js";
@@ -89,7 +70,7 @@ import {
   rewindCommand,
 } from "./tui-edit.js";
 import { diffCommand, filesCommand } from "./tui-files.js";
-import { pct, plainDisplayText } from "./tui-format.js";
+import { plainDisplayText } from "./tui-format.js";
 import { goalCommand } from "./tui-goal.js";
 import {
   extensionSessionControl,
@@ -97,22 +78,24 @@ import {
   saveSessionCopy,
   selectRoute,
 } from "./tui-history.js";
+import {
+  INSPECT_SECTIONS,
+  inspectCommand,
+  mcpList,
+  openView,
+  sessionsList,
+} from "./tui-inspect.js";
+import type { PickRow } from "./tui-list-picker.js";
 import { llamaCommand } from "./tui-llama.js";
-import { LoginDialog, modelUseRows, type PickRow, SAVE_MODEL_DEFAULT } from "./tui-login.js";
+import { extraModelRows, LoginDialog, modelUseRows, SAVE_MODEL_DEFAULT } from "./tui-login.js";
 import { loopCommand } from "./tui-loop.js";
-import { choose, confirm, inputLine, menuHint, openDialog, title, valueRows } from "./tui-menu.js";
+import { choose, confirm, inputLine, openDialog, title } from "./tui-menu.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
 import { reviewCommand, stopCodeReview } from "./tui-review.js";
-import {
-  applySettingNow,
-  changeSetting,
-  effectiveSetting,
-  parseTyped,
-  switchModel,
-} from "./tui-settings.js";
+import { changeSetting, parseTyped, switchModel } from "./tui-settings.js";
 import { enterShell, runUserShell, shellDraft, shellHelp } from "./tui-shell.js";
-import { slotCommand, slotsList } from "./tui-slots.js";
-import { cacheTtlMs, mainUsage, openShortcutHelp, spendPrice, treeSpend } from "./tui-status.js";
+import { isSlotName, SLOTS, setCommand, slotCurrent, slotNote, slotValues } from "./tui-slots.js";
+import { openShortcutHelp, spendPrice } from "./tui-status.js";
 import { TextEditor } from "./tui-text-editor.js";
 import {
   type AutocompleteItem,
@@ -122,7 +105,6 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "./ui/index.js";
-import { unusedDefinitions } from "./unused-definitions.js";
 import { installedVersion, UPDATE_COMMAND } from "./update-check.js";
 
 // ---------- 提交 ----------
@@ -392,8 +374,8 @@ function helpText(ctx: TuiContext, width: number): string {
       `inspector · ${keyLabel("app.context")} context · ${keyLabel("app.tools.expand")} results · ${keyLabel("app.thinking.toggle")} thinking`,
     ),
     row(
-      "PgUp PgDn",
-      `page in fullscreen · ${pairLabel("app.request.previous", "app.request.next")} select request · Enter fold/unfold · ${keyLabel("app.interrupt")} live`,
+      pairLabel("tui.altScreen.pageUp", "tui.altScreen.pageDown", " "),
+      `page in fullscreen · ${pairLabel("app.request.previous", "app.request.next")} select request · ${K.submit} fold/unfold · ${keyLabel("app.interrupt")} live`,
     ),
     row(
       keyLabel("app.message.followUp"),
@@ -401,815 +383,6 @@ function helpText(ctx: TuiContext, width: number): string {
     ),
     row("?", "every key"),
   ].join("\n");
-}
-
-// ---------- 查看(/inspect) ----------
-
-function toolsList(ctx: TuiContext): string {
-  const off = ctx.slots.disabledTools;
-  const declared = new Set(ctx.agent.declaredTools.map((tool) => tool.name));
-  const total = toolDefinitionTokens(ctx.agent.declaredTools);
-  const rows = ctx.tools.map((t) => {
-    const params = Object.keys(
-      (t.parameters as { properties?: Record<string, unknown> }).properties ?? {},
-    );
-    const state = off.has(t.name)
-      ? c.danger("off       ")
-      : t.exposure === "hidden"
-        ? c.subtle("hidden    ")
-        : declared.has(t.name)
-          ? c.muted("declared  ")
-          : c.subtle("discover  ");
-    return `  ${c.text(t.name.padEnd(10))} ${c.muted(String(toolDefinitionTokens([t])).padStart(5))} ${c.subtle("tok")}  ${state} ${c.subtle((t.concurrency === "parallel" ? "parallel" : "sequential").padEnd(10))} ${c.text(cutAtWord(t.description.split("\n")[0] ?? "", 60))}\n${" ".repeat(13)}${c.subtle(`params: ${params.join(", ") || "(none)"}`)}`;
-  });
-  return [
-    `${c.muted("Tools")} ${c.text(`${declared.size} declared / ${ctx.tools.length} registered`)}  ${c.subtle(`≈${total} tok of current definitions · level ${ctx.slots.state.toolPrompts} (/set) · /tools switches · full JSON in Ctrl+R → tool definitions`)}`,
-    ...rows,
-  ].join("\n");
-}
-
-function skillsList(ctx: TuiContext): string {
-  const { skills } = ctx;
-  const commands = commandCatalogue(ctx);
-  const mode = effectiveSetting(ctx, settingDef("prompt.skills.mode") as SettingDef);
-  const include = effectiveSetting(ctx, settingDef("prompt.skills.include") as SettingDef);
-  const sources = [
-    c.subtle("Discovery order · first name wins · each branch stops at its first SKILL.md"),
-    ...skillSources(ctx.cwd, {
-      sources: effectiveSetting(ctx, settingDef("prompt.skills.sources") as SettingDef) as Record<
-        string,
-        "on" | "off"
-      >,
-    }).map((source, i) =>
-      c.subtle(`  ${i + 1}. ${source.enabled ? "[x]" : "[ ]"} ${source.name}: ${source.path}`),
-    ),
-  ];
-  if (skills.length === 0) {
-    return [
-      ...sources,
-      c.subtle(
-        "No skills found. Use /settings prompt.skills.sources to enable or add directories.",
-      ),
-    ].join("\n");
-  }
-  const rows = skills.map((s) => {
-    const winner = commands.find((command) => command.name === s.name);
-    const flags = [
-      s.disableModelInvocation
-        ? "user-only"
-        : mode === "auto" &&
-            (include === "all" || (Array.isArray(include) && include.includes(s.name)))
-          ? "in automatic range + manual"
-          : "manual invocation",
-      ...(s.argumentHint ? [`args: ${s.argumentHint}`] : []),
-      ...(winner?.kind !== "skill"
-        ? [
-            `manual /name unavailable: ${winner?.kind === "command" ? "reserved built-in command" : "a template has priority"}; read the skill path instead`,
-          ]
-        : []),
-    ].join(" · ");
-    return `  ${c.text(`/${s.name}`.padEnd(16))} ${c.text(s.description || "(no description)")}\n${" ".repeat(19)}${c.muted(skillSizeHint(s))}\n${" ".repeat(19)}${c.subtle(`${s.path} · ${flags}`)}`;
-  });
-  return [
-    `${c.muted("Skills")} ${c.text(`${skills.length}`)}  ${c.subtle(`Mode: ${mode} · /<name> args to run one now; /settings to change the automatic range`)}`,
-    c.subtle(
-      `Prepared text sizes; ~tok is a rough estimate. Current input is shown in ${keyLabel("app.context")}.`,
-    ),
-    c.subtle("Body sizes exclude invocation text, arguments and referenced files."),
-    ...sources,
-    "",
-    ...rows,
-  ].join("\n");
-}
-
-function sessionsList(ctx: TuiContext): string {
-  const dir = ctx.deps.sessionsDir ?? sessionsDir();
-  const list = listSessions(dir).slice(0, 15);
-  if (list.length === 0) return c.subtle(`No sessions in ${dir}/.`);
-  return [
-    `${c.muted("Sessions")} ${c.text(`${list.length} most recent in ${dir}/`)}  ${c.subtle("/session opens history and saved sessions; prune: clarook sessions prune --older-than 30d --yes")}`,
-    ...sessionRows(list).map((l) => `  ${c.text(l)}`),
-  ].join("\n");
-}
-
-function mcpList(ctx: TuiContext): string {
-  const skipped = ctx.deps.resources?.mcp.filter((server) => server.skipped) ?? [];
-  const list = (ctx.deps.mcp?.statuses() ?? []).filter(
-    (server) => !skipped.some((entry) => entry.name === server.name),
-  );
-  const policies = ctx.deps.mcpPolicy?.entries() ?? [];
-  const declared = new Set(ctx.agent.declaredTools.map((tool) => tool.name));
-  if (list.length + skipped.length === 0)
-    return c.subtle(
-      "No MCP servers. Configure mcp.servers in ~/.clarook/config.json, mcpServers in ./.mcp.json, or register a server from an extension.",
-    );
-  return [
-    `${c.muted("MCP")} ${c.text(`${list.length + skipped.length} servers`)}  ${c.subtle("tools are named mcp__<server>__<tool>; every RPC is an ext/event with source mcp")}`,
-    ...list.flatMap((s) => {
-      const mark =
-        s.phase === "ready"
-          ? c.muted("✓")
-          : s.phase === "starting"
-            ? c.subtle("◌")
-            : s.phase === "closed"
-              ? c.subtle("·")
-              : c.danger("✗");
-      const source =
-        ctx.deps.resources?.mcp.find((server) => server.name === s.name)?.source ?? s.source;
-      const tools = ctx.agent.tools.filter(
-        (tool) =>
-          tool.namespace?.name === s.name &&
-          (tool.name.startsWith("mcp__") || tool.name.startsWith("mcp_resource__")),
-      );
-      const shown = tools.filter((tool) => declared.has(tool.name)).length;
-      const hidden = tools.filter((tool) => tool.exposure === "hidden").length;
-      const deferred = tools.filter(
-        (tool) =>
-          (tool.exposure === "deferred" || tool.exposure === "codemode") &&
-          !declared.has(tool.name),
-      ).length;
-      return [
-        `  ${mark} ${c.text(plainDisplayText(describeStatus(s)))}`,
-        `    ${c.muted(`${shown} declared`)} · ${c.subtle(`${deferred} discoverable · ${hidden} hidden · ${tools.length} catalog tools`)}`,
-        ...(source ? [`    ${c.subtle(`Source: ${plainDisplayText(source)}`)}`] : []),
-      ];
-    }),
-    ...skipped.flatMap((server) => [
-      `  ${c.subtle("·")} ${c.muted(plainDisplayText(server.name))} ${c.subtle(policies.find((entry) => entry.name === server.name)?.enabled === false ? "Disabled" : "Skipped")}`,
-      `    ${c.subtle(`Source: ${plainDisplayText(server.source)} · 0 declared`)}`,
-    ]),
-    c.subtle(
-      "/settings mcp manages exposure and per-tool rules. Loading tools never authorizes their execution.",
-    ),
-  ].join("\n");
-}
-
-/** 当前适配器的三张字段表。数据是适配器自己维护的静态清单,与代码同步。 */
-function renderFields(ctx: TuiContext): string {
-  const f = ctx.agent.provider.fields;
-  if (!f) return c.subtle("this provider has no field table");
-  const block = (head: string, rows: string[]) => [
-    c.bold(c.text(head)),
-    ...rows.map((r) => `  ${c.muted("·")} ${c.text(r)}`),
-  ];
-  return [
-    `${c.muted("protocol")} ${c.text(f.protocol)}  ${c.subtle(`model ${ctx.model.info.model} · byte-exact body in Ctrl+R → wire JSON`)}`,
-    ...block("sends", f.sends),
-    ...block("reads", f.reads),
-    ...block("known but ignored", f.ignores),
-  ].join("\n");
-}
-
-/** 当前系统提示词的明确段身份,与模型投影使用同一份事实。 */
-function renderPrompt(ctx: TuiContext): string {
-  const { log } = ctx;
-  const start = log.events.find((e) => e.type === "session/start");
-  if (start?.type !== "session/start") return c.subtle("no session yet");
-  const prompt = systemAt(log.events);
-  const sections = systemParts(prompt);
-  const total = sections
-    .filter((section) => section.enabled)
-    .reduce((n, section) => n + section.text.length, 0);
-  const lines = [
-    `${c.muted("System prompt")}  ${c.text(`${sections.length} sections · ≈${estimateTokens(systemText(prompt))} tok`)}`,
-  ];
-  for (const s of sections) {
-    lines.push(
-      `  ${c.text(`${s.name} [${s.id}]`.padEnd(16))} ${c.muted(`${s.enabled ? "on" : "off"} · ${String(estimateTokens(s.text)).padStart(6)} tok · ${pct(total > 0 && s.enabled ? s.text.length / total : 0).padStart(4)}`)}${s.source ? c.subtle(`  ${s.source}`) : ""}`,
-    );
-  }
-  const preamble = log.events[1];
-  if (
-    preamble?.type === "user/message" &&
-    sections.every((section) => section.id !== "instructions")
-  ) {
-    lines.push(
-      c.subtle(
-        "  project instructions and memory are in the first user message (--instructions-as user); see the first › line above",
-      ),
-    );
-  }
-  lines.push(
-    c.subtle(
-      `  memory: ${ctx.deps.memory ? "on (remember tool available)" : "off (--memory enables it; the memory section of AGENTS.md is not injected)"}  · full text in ${keyLabel("app.inspector")} → sent`,
-    ),
-  );
-  return lines.join("\n");
-}
-
-export function renderContext(ctx: TuiContext): string {
-  const { log } = ctx;
-  const b = contextBreakdown(log.events, ctx.model.contextWindow, ctx.agent.declaredTools);
-  const lines = [
-    b.size.basis === "unknown"
-      ? c.notice("Native context size unknown")
-      : b.nativeItems !== undefined
-        ? `${c.muted("Context")} ${c.text(`~${b.size.tokens} tok`)} ${c.subtle(`/ window ${b.window}; usage-calibrated`)}`
-        : `${c.muted("Context")}  ${c.text(`estimated ${b.estimatedTokens} tok`)} ${c.subtle(`/ window ${b.window} · ${pct(b.usedShare)}`)}`,
-    c.subtle(
-      "Estimated from message text and tool definitions at about 4 characters per token; the provider reports the real total after each request. Images, opaque blocks and provider framing are not counted.",
-    ),
-  ];
-  if (b.nativeItems !== undefined)
-    lines.push(
-      c.subtle(
-        `Native window: ${b.nativeItems} items; known text below excludes the opaque window.`,
-      ),
-    );
-  if (b.measuredTokens !== undefined)
-    lines.push(c.subtle(`last request measured ${b.measuredTokens} tok in`));
-  const totals = mainUsage(ctx);
-  if (ctx.req.count > 0) {
-    lines.push(
-      c.subtle(
-        `main session total: ${ctx.req.count} requests (${totals.requests} with individual usage) · in ${totals.inputTokens} · out ${totals.outputTokens} · cache read ${totals.cacheReadTokens} · cache write ${totals.cacheWriteTokens}`,
-      ),
-    );
-    if (ctx.deps.showCostEstimate)
-      lines.push(
-        c.subtle(
-          totals.cost !== undefined
-            ? `main session cost estimate ${fmtCost(totals.cost)} · child sessions in By session below · reported tokens × configured/catalog rates, not a bill`
-            : totals.knownCost !== undefined
-              ? `main session known cost subtotal ${fmtCost(totals.knownCost)} (${totals.costStatus}) · child sessions in By session below · missing amounts are not estimated`
-              : `main session cost estimate unavailable (${totals.costStatus}) · child sessions in By session below · see ${keyLabel("app.inspector")} for per-request usage`,
-        ),
-      );
-    lines.push(...bySessionLines(ctx), ...cacheMissLines(ctx));
-  }
-  if (ctx.agent.cacheWarming !== "off")
-    lines.push(
-      c.subtle(
-        `cache warming (${ctx.agent.cacheWarming}): ${formatCacheWarmingStatus(ctx.agent.cacheWarmingStatus)}`,
-      ),
-    );
-  for (const p of b.parts) {
-    const bar = "█".repeat(Math.max(1, Math.round(p.share * 24))).padEnd(24);
-    lines.push(
-      `${c.subtle(bar)} ${pct(p.share).padStart(4)}  ${c.muted(`${p.tokens} tok · ${p.count} · ${p.label}`)}`,
-    );
-  }
-  const sections = systemParts(systemAt(log.events));
-  if (sections.length > 0) {
-    const total = sections
-      .filter((section) => section.enabled)
-      .reduce((n, section) => n + section.text.length, 0);
-    lines.push(c.muted("System prompt sections"));
-    for (const s of sections) {
-      const tok = estimateTokens(s.text);
-      lines.push(
-        c.subtle(
-          `  ├ ${s.name.padEnd(8)} ${s.enabled ? "on" : "off"} · ${String(tok).padStart(6)} tok · ${pct(total > 0 && s.enabled ? s.text.length / total : 0).padStart(4)}${s.source ? `  ${s.source}` : ""}`,
-        ),
-      );
-    }
-  }
-  lines.push(...unusedLines(ctx));
-  return lines.join("\n");
-}
-
-/** 主日志里的四类请求:对话本身、旁问、目标评估、保活刷新。 */
-type MainPart = "main" | "side" | "goal" | "warm";
-const MAIN_PARTS: Record<MainPart, string> = {
-  main: "main conversation",
-  side: "side questions",
-  goal: "goal checks",
-  warm: "cache warming",
-};
-
-/**
- * 把主日志按请求归类再各自累计:每类一个累计器,别类的事件换成顶位事件,计价规则与会话合计同一个 UsageAccumulator。
- * 旁问与目标评估是 side 请求(isGoalCheck 区分),保活是 cache-warm 用量,其余(含压缩摘要)归对话本身。
- */
-function mainParts(
-  events: readonly AgentEvent[],
-  priceFor: (model: string) => Price | undefined,
-): { part: MainPart; requests: number; totals: UsageTotals }[] {
-  const parts = (Object.keys(MAIN_PARTS) as MainPart[]).map((part) => ({
-    part,
-    requests: 0,
-    acc: new UsageAccumulator(priceFor),
-  }));
-  const owner = new Map<number, MainPart>();
-  events.forEach((e, index) => {
-    let part: MainPart = "main";
-    if (e.type === "request" && e.reason === "side") {
-      part = isGoalCheck(e) ? "goal" : "side";
-      owner.set(index, part);
-    } else if (e.type === "usage") part = "warm";
-    else if ("request" in e && typeof e.request === "number") part = owner.get(e.request) ?? "main";
-    for (const entry of parts) {
-      const own = entry.part === part;
-      if (own && (e.type === "request" || e.type === "usage")) entry.requests++;
-      entry.acc.add(own ? e : PLACEHOLDER_EVENT);
-    }
-  });
-  return parts.map(({ part, requests, acc }) => ({ part, requests, totals: acc.totals() }));
-}
-
-/**
- * /inspect usage 的 By session 一节:主日志的四类与本进程开着的每个子会话各一行,末行合计。
- * 合计花费就是花费上限比较的那个数(sessionSpend);缺价格或用量的格写 unknown,不猜。
- */
-function bySessionLines(ctx: TuiContext): string[] {
-  const spend = treeSpend(ctx);
-  const price = spendPrice(ctx);
-  const rows = [
-    ...mainParts(ctx.log.events, price)
-      .filter((row) => row.part === "main" || row.requests > 0)
-      .map((row) => ({ label: MAIN_PARTS[row.part], requests: row.requests, totals: row.totals })),
-    ...spend.rows.flatMap((row) => {
-      const requests = row.log.events
-        .slice(ownEventsStart(row.log))
-        .filter((e) => e.type === "request").length;
-      // 还没发过请求的子会话没有可列的数。
-      return row.child && requests
-        ? [{ label: childName(ctx, row.child), requests, totals: row.totals }]
-        : [];
-    }),
-  ];
-  const usd = (cost: number | undefined) =>
-    cost === undefined || Number.isNaN(cost) ? "unknown" : fmtCost(cost);
-  // 60 列也放得下:标签 18,请求 4,三列 token 各 7,花费 9。
-  const line = (label: string, cells: (string | number)[], cost: string) =>
-    `  ${label.slice(0, 18).padEnd(18)}${cells.map((cell, i) => String(cell).padStart(i ? 7 : 4)).join("")}${cost.padStart(9)}`;
-  const sum = (pick: (t: UsageTotals) => number) =>
-    rows.reduce((n, row) => n + pick(row.totals), 0);
-  return [
-    c.muted("By session"),
-    c.subtle(line("", ["req", "input", "cached", "output"], "cost")),
-    ...rows.map((row) =>
-      c.subtle(
-        line(
-          row.label,
-          [
-            row.requests,
-            fmtTok(row.totals.inputTokens),
-            fmtTok(row.totals.cacheReadTokens),
-            fmtTok(row.totals.outputTokens),
-          ],
-          usd(costReading(row.totals)),
-        ),
-      ),
-    ),
-    c.text(
-      line(
-        "total",
-        [
-          rows.reduce((n, row) => n + row.requests, 0),
-          fmtTok(sum((t) => t.inputTokens)),
-          fmtTok(sum((t) => t.cacheReadTokens)),
-          fmtTok(sum((t) => t.outputTokens)),
-        ],
-        usd(spend.estimate),
-      ),
-    ),
-    c.subtle(
-      "Every row counts toward maxCost; the total is the number it compares. Child sessions are the ones run or resumed since this process opened the session, counting their own requests only: history copied in at dispatch is not counted again.",
-    ),
-  ];
-}
-
-/** 一页最多列出的大未命中;更早的合成一行。 */
-const MISS_ROWS = 8;
-
-/** /inspect usage 的一节:命中率掉到上一次正常请求一半以下的请求与原因;门槛与原因函数和状态栏、Cache miss 行同一份。 */
-function cacheMissLines(ctx: TuiContext): string[] {
-  const events = ctx.log.events;
-  const records = collectRequests(events);
-  const ttlMs = cacheTtlMs(ctx);
-  const rate = (u: ReturnType<typeof requestUsage>) => pct(hitRate(u) ?? 0);
-  const rows: string[] = [];
-  let previous: RequestRecord | undefined;
-  records.forEach((rec, position) => {
-    if (!isConversationRequest(rec.request)) return;
-    const usage = requestUsage(rec);
-    const before = previous && requestUsage(previous);
-    previous = rec;
-    if (!sharpCacheDrop(before, usage)) return;
-    // 只为大的未命中投影两次正文,比较前缀;其余请求不算。
-    const prefix = requestPrefix(events, records, position);
-    const cause = missCause(events, rec.index, {
-      prefix:
-        prefix.kind === "first"
-          ? undefined
-          : { kept: prefix.kind === "kept", ...(prefix.kind === "changed" && { at: prefix.at }) },
-      ttlMs,
-    });
-    rows.push(`  #${rec.n} cache ${rate(usage)} after ${rate(before)} · ${missCauseText(cause)}`);
-  });
-  if (!rows.length) return [];
-  const more = rows.length - MISS_ROWS;
-  return [
-    `${c.muted("Large cache misses")} ${c.subtle(`· hit rate below half of the previous request's · ${keyLabel("app.inspector")} shows each request`)}`,
-    ...(more > 0 ? [c.subtle(`  +${more} earlier`)] : []),
-    ...rows.slice(-MISS_ROWS).map((row) => c.subtle(row)),
-  ];
-}
-
-/** 一页最多列出的未调用定义;其余合成一行。 */
-const UNUSED_ROWS = 8;
-
-/** /inspect usage 末尾一节:随请求发出、本会话却从没调用或载入的定义,按累计 token 排序。 */
-function unusedLines(ctx: TuiContext): string[] {
-  const report = unusedDefinitions(ctx.log.events, {
-    priceFor: (model) => ctx.priceFor(model),
-    tools: ctx.tools,
-  });
-  if (report.requests === 0) return [];
-  const head = c.muted("Declared, never called");
-  if (report.rows.length === 0)
-    return [
-      `${head} ${c.subtle(`· every one of the ${report.declared} declared definitions was called or loaded at least once`)}`,
-    ];
-  const largest = report.rows[0]?.tokens ?? 1;
-  const tok = (n: number) => fmtTok(Math.round(n));
-  const rows = report.rows.slice(0, UNUSED_ROWS).flatMap((row) => {
-    const bar = "█".repeat(Math.max(1, Math.round((row.tokens / largest) * 12))).padEnd(12);
-    const split = [
-      `${tok(row.cached)} cached`,
-      `${tok(row.fresh)} fresh`,
-      ...(row.unreported > 0 ? [`${tok(row.unreported)} unreported`] : []),
-    ].join(", ");
-    return [
-      `${c.subtle(bar)} ${c.text(row.name)} ${c.subtle(`${row.kind} · ≈${tok(row.tokens)} tok over ${row.requests} request${row.requests === 1 ? "" : "s"} (${split})`)}`,
-      c.subtle(
-        `${" ".repeat(13)}${row.cost !== undefined ? `${fmtCostApprox(row.cost)} · ` : ""}remove: /settings ${row.setting}`,
-      ),
-    ];
-  });
-  const more = report.rows.length - UNUSED_ROWS;
-  return [
-    `${head} ${c.subtle(`· ${report.rows.length} of ${report.declared} declared definitions · ${report.requests} requests`)}`,
-    ...rows,
-    ...(more > 0 ? [c.subtle(`+${more} more`)] : []),
-    c.subtle(
-      `Estimate: definition text at about 4 characters per token, summed over the requests that carried it. Cached part = each request's reported cache reads ÷ its input; cost = cached × cache-read rate + fresh × input rate.${report.unreportedRequests ? ` ${report.unreportedRequests} request${report.unreportedRequests === 1 ? "" : "s"} without usage counted as unreported.` : ""}${report.unknownCatalog ? ` ${report.unknownCatalog} without a recorded tool list are not counted.` : ""} Cache-warming refreshes and child sessions are not included.`,
-    ),
-  ];
-}
-
-/** 打开检视器并切到某个视图。 */
-function openView(
-  ctx: TuiContext,
-  view: "requests" | "events" | "compactions" | "timeline" | "context",
-): void {
-  ctx.inspector.open();
-  const insp = ctx.inspector.view;
-  if (view === "events") insp.showEvents();
-  else if (view === "compactions") insp.showCompactions();
-  else if (view === "timeline") insp.showTimeline();
-  else if (view === "context") insp.showComposition();
-  ctx.tui.requestRender();
-}
-
-/** 第 N 次请求的原始流,直接落到检视器接收分区。 */
-function showRaw(ctx: TuiContext, n: number): void {
-  if (!ctx.inspector.view.showRequest(n, 6)) {
-    ctx.note(c.danger(`No request #${n} (${ctx.req.count} so far)`));
-    return;
-  }
-  ctx.inspector.open({ keep: true });
-  ctx.tui.requestRender();
-}
-
-/** 选一次请求看原始流:编号、模型、停止原因。 */
-async function pickRaw(ctx: TuiContext, arg: string): Promise<void> {
-  const { log } = ctx;
-  const n = Number(arg);
-  if (Number.isInteger(n) && n >= 1) {
-    showRaw(ctx, n);
-    return;
-  }
-  if (ctx.req.count === 0) {
-    ctx.note(c.subtle("no requests yet"));
-    return;
-  }
-  const rows: PickRow[] = [];
-  let k = 0;
-  for (let i = 0; i < log.events.length; i++) {
-    const e = log.events[i];
-    if (e?.type !== "request") continue;
-    k += 1;
-    const reply = log.events
-      .slice(i + 1)
-      .find(
-        (x) =>
-          x.type === "assistant/message" || (x.type === "request/error" && (x.request ?? i) === i),
-      );
-    const what =
-      reply?.type === "assistant/message"
-        ? `${reply.stopReason} · ${firstLine(reply.text || reply.toolCalls.map((t) => `» ${t.name}`).join(" "), 40)}`
-        : reply?.type === "request/error"
-          ? `✗ ${reply.kind ?? "error"}`
-          : "…";
-    rows.push({ label: `#${k}`, note: `${e.reason} · ${e.model} · ${what}` });
-  }
-  const picked = await choose(
-    ctx,
-    title("Raw stream", "pick a request; session recording is always enabled"),
-    rows.reverse(),
-  );
-  if (picked) showRaw(ctx, Number(picked.row.label.slice(1)));
-}
-
-const eventCount = (ctx: TuiContext, type: string) =>
-  ctx.log.events.filter((e) => e.type === type).length;
-
-/** /inspect 的分区:选单行注写它是什么、现在有多少;顺序就是选单顺序。 */
-const INSPECT_SECTIONS: {
-  name: string;
-  note: (ctx: TuiContext) => string;
-  run: (ctx: TuiContext, arg: string) => void | Promise<void>;
-}[] = [
-  {
-    name: "requests",
-    note: (ctx) =>
-      `every request as sent and received · ${ctx.req.count} · ${keyLabel("app.inspector")}`,
-    run: (ctx) => openView(ctx, "requests"),
-  },
-  {
-    name: "context",
-    note: () => `every message the model sees next, with actions · ${keyLabel("app.context")}`,
-    run: (ctx) => openView(ctx, "context"),
-  },
-  {
-    name: "usage",
-    note: () => "tokens per part, session total, window, unused definitions",
-    run: (ctx) => ctx.note(renderContext(ctx)),
-  },
-  {
-    name: "events",
-    note: (ctx) => `the whole event array, one JSON per event · ${ctx.log.events.length}`,
-    run: (ctx) => openView(ctx, "events"),
-  },
-  {
-    name: "compactions",
-    note: (ctx) => `which span became which summary · ${eventCount(ctx, "compaction")}`,
-    run: (ctx) => openView(ctx, "compactions"),
-  },
-  {
-    name: "timeline",
-    note: () => "one turn on a time axis: model, tools, retries, gaps, cost",
-    run: (ctx) => openView(ctx, "timeline"),
-  },
-  {
-    name: "edits",
-    note: (ctx) =>
-      `edits and drops in this session · ${eventCount(ctx, "context/edit") + eventCount(ctx, "context/drop")}`,
-    run: (ctx) => ctx.note(editsList(ctx)),
-  },
-  {
-    name: "prompt",
-    note: () => "system prompt sections and where they come from",
-    run: (ctx) => ctx.note(renderPrompt(ctx)),
-  },
-  {
-    name: "tools",
-    note: (ctx) =>
-      `tool definitions and their token cost · ${ctx.tools.length - ctx.slots.disabledTools.size} on`,
-    run: (ctx) => ctx.note(toolsList(ctx)),
-  },
-  {
-    name: "slots",
-    note: () => "quick switches, the part in each slot, and hook sources",
-    run: (ctx) => ctx.note(slotsList(ctx)),
-  },
-  {
-    name: "skills",
-    note: (ctx) => `skills found · ${ctx.skills.length}`,
-    run: (ctx) => ctx.note(skillsList(ctx)),
-  },
-  {
-    name: "mcp",
-    note: (ctx) => `MCP servers · ${ctx.deps.mcp?.statuses().length ?? 0}`,
-    run: (ctx) => ctx.note(mcpList(ctx)),
-  },
-  {
-    name: "fields",
-    note: () => "what this protocol sends, reads and knowingly ignores",
-    run: (ctx) => ctx.note(renderFields(ctx)),
-  },
-  {
-    name: "sessions",
-    note: () => "recent session files",
-    run: (ctx) => ctx.note(sessionsList(ctx)),
-  },
-  { name: "raw", note: () => "the raw stream of one request, as received", run: pickRaw },
-];
-
-/** /inspect:选一个分区。 */
-async function inspectCommand(ctx: TuiContext, arg: string): Promise<void> {
-  const [section = "", rest = ""] = arg.split(/\s+/, 2);
-  if (section) {
-    const named = INSPECT_SECTIONS.find((s) => s.name === section);
-    if (named) await named.run(ctx, rest);
-    else
-      ctx.note(
-        c.danger(`unknown section ${section}`) +
-          c.subtle(`  ${INSPECT_SECTIONS.map((s) => s.name).join(" ")}`),
-      );
-    return;
-  }
-  // 行注按打开时的终端宽度在词边界截短:没有被截断的行,选单就不分出详情区,15 项全用上屏幕。
-  // 只截说明那一段," · " 后面的数目与按键照留。前缀宽度照 ListPicker 的行格式:"  › " + 编号 + 空格 + 名称 + 两个空格。
-  const labelWidth = Math.max(...INSPECT_SECTIONS.map((s) => s.name.length));
-  const noteWidth =
-    ctx.deps.terminal.columns - (8 + String(INSPECT_SECTIONS.length).length + labelWidth);
-  const rows: PickRow[] = INSPECT_SECTIONS.map((s) => {
-    const [what = "", ...facts] = s.note(ctx).split(" · ");
-    const tail = facts.map((fact) => ` · ${fact}`).join("");
-    return { label: s.name, note: cutAtWord(what, Math.max(8, noteWidth - tail.length)) + tail };
-  });
-  const picked = await choose(ctx, title("Inspect", "what do you want to see"), rows);
-  const named = INSPECT_SECTIONS.find((s) => s.name === picked?.row.label);
-  if (named) await named.run(ctx, "");
-}
-
-// ---------- 槽(/set) ----------
-
-const SLOTS = [
-  "compaction",
-  "trigger",
-  "preservation",
-  "execution",
-  "steering",
-  "effort",
-  "toolprompts",
-] as const;
-type SlotName = (typeof SLOTS)[number];
-
-function isSlotName(s: string): s is SlotName {
-  return (SLOTS as readonly string[]).includes(s);
-}
-
-/** 槽对应的登记键:值、说明与缺省从登记表取。 */
-const SLOT_SETTING = {
-  compaction: "compaction",
-  trigger: "compactionTrigger",
-  preservation: "preservation",
-  execution: "execution",
-  steering: "steering",
-  effort: "effort",
-  toolprompts: "toolPrompts",
-} as const satisfies Record<SlotName, string>;
-/** 登记表的说明写的是启动值;这两个槽在 /set 里是当场切换,说明留在本地。 */
-const SLOT_NOTES: Partial<Record<SlotName, string>> = {
-  compaction: "how the older context is shrunk",
-  effort: "reasoning effort sent with each request",
-};
-const slotNote = (slot: SlotName): string =>
-  SLOT_NOTES[slot] ?? settingDef(SLOT_SETTING[slot])?.note ?? "";
-const slotBuiltin = (slot: SlotName): string => String(settingDef(SLOT_SETTING[slot])?.builtin);
-
-/** 一个槽的可选值与说明。effort 随模型声明;preservation 的登记值没有逐项说明,留在本地。 */
-function slotValues(ctx: TuiContext, slot: SlotName): { label: string; note?: string }[] {
-  if (slot === "effort") {
-    const levels = ctx.model.effortLevels;
-    return [
-      { label: "auto", note: "omit the parameter; the provider decides" },
-      ...EFFORT_LEVELS.map((l) => ({
-        label: l,
-        ...(levels && !levels.includes(l) && { note: "not declared by this model; clamped down" }),
-      })),
-    ];
-  }
-  if (slot === "preservation")
-    return [
-      { label: "tokens 20000", note: "keep the most recent 20k tokens verbatim" },
-      { label: "tokens 50000", note: "keep the most recent 50k tokens verbatim" },
-      { label: "ratio 0.3", note: "keep the most recent 30% of the window" },
-      { label: "ratio 0.5", note: "keep the most recent 50% of the window" },
-    ];
-  const values = settingDef(SLOT_SETTING[slot])?.values?.map((choice) => ({ ...choice })) ?? [];
-  if (slot !== "toolprompts") return values;
-  return [
-    ...values,
-    { label: "save", note: "write the level and your edits to the config" },
-    { label: "edit", note: "edit one tool's description here" },
-    { label: "reset", note: "drop your edit of one tool's description" },
-  ];
-}
-
-function slotCurrent(ctx: TuiContext, slot: SlotName): string {
-  const st = ctx.slots.state;
-  switch (slot) {
-    case "compaction":
-      return st.compaction ?? slotBuiltin(slot);
-    case "trigger":
-      return ctx.compaction.trigger ?? slotBuiltin(slot);
-    case "preservation":
-      // 未设时按 auto 显示,不是登记表的启动缺省。
-      return st.preservation || "auto";
-    case "execution":
-      return st.execution ?? slotBuiltin(slot);
-    case "steering":
-      return st.steering ?? slotBuiltin(slot);
-    case "effort":
-      return ctx.agent.effort ?? "auto";
-    case "toolprompts":
-      return ctx.slots.toolPrompts.style ?? slotBuiltin(slot);
-  }
-}
-
-/** 把一个槽设成一个值;打字形态与选单都走这里。返回要打到屏幕上的文本。 */
-async function applySlot(ctx: TuiContext, slot: SlotName, value: string): Promise<string> {
-  switch (slot) {
-    case "effort":
-      return setEffort(ctx, value);
-    case "trigger":
-      return slotCommand(ctx, "compaction", value);
-    case "toolprompts":
-      return slotCommand(ctx, "toolPrompts", value);
-    default:
-      return slotCommand(ctx, slot, value);
-  }
-}
-
-/** /set:选槽 → 选值。工具描述编辑多一层。 */
-async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
-  const [slot, value] = commandParts(arg);
-  if (slot) {
-    if (!isSlotName(slot)) {
-      ctx.note(c.danger(`unknown setting ${slot}`) + c.subtle(`  ${SLOTS.join(" ")}`));
-      return;
-    }
-    if (value) {
-      ctx.note(await applySlot(ctx, slot, value));
-      return;
-    }
-  }
-  let chosen: SlotName | undefined = isSlotName(slot) ? slot : undefined;
-  if (!chosen) {
-    const rows: PickRow[] = SLOTS.map((s) => ({
-      label: s,
-      note: `${slotCurrent(ctx, s)} · ${slotNote(s)}`,
-    }));
-    const picked = await choose(
-      ctx,
-      title("Set", "quick switches for this session; each row shows the current value"),
-      rows,
-    );
-    if (!picked || !isSlotName(picked.row.label)) return;
-    chosen = picked.row.label;
-  }
-  const values = slotValues(ctx, chosen);
-  const picked = await choose(
-    ctx,
-    title(chosen, `now ${slotCurrent(ctx, chosen)} · ${slotNote(chosen)}`),
-    valueRows(values, slotCurrent(ctx, chosen)),
-    chosen === "toolprompts"
-      ? `Put task-specific preferences in messages. Definition changes may reduce prompt cache reuse.\n${menuHint()}`
-      : undefined,
-  );
-  if (!picked) return;
-  const v = picked.row.label;
-  if (chosen === "toolprompts" && (v === "edit" || v === "reset")) {
-    const edited = new Set(Object.keys(ctx.slots.toolPrompts.descriptions ?? {}));
-    const tools = ctx.tools.filter((t) => v === "edit" || edited.has(t.name));
-    if (tools.length === 0) {
-      ctx.note(c.subtle("· no edited descriptions"));
-      return;
-    }
-    const t = await choose(
-      ctx,
-      title(`${v} description`, v === "edit" ? "edit here" : "drops your edit"),
-      tools.map((x) => ({
-        label: x.name,
-        note: `${edited.has(x.name) ? "edited · " : ""}${firstLine(x.description, 50)}`,
-      })),
-    );
-    if (t) ctx.note(await applySlot(ctx, chosen, `${v} ${t.row.label}`));
-    return;
-  }
-  ctx.note(await applySlot(ctx, chosen, v));
-}
-
-/** app.thinking.cycle:auto → 模型声明的各级(没声明就全部)→ auto。 */
-export async function cycleEffort(ctx: TuiContext): Promise<void> {
-  const order = ["auto", ...(ctx.model.effortLevels ?? EFFORT_LEVELS)];
-  const next = order[(order.indexOf(ctx.agent.effort ?? "auto") + 1) % order.length] as string;
-  ctx.note(await setEffort(ctx, next));
-}
-
-/** 强度级别:缺省不传;设了就记进每条 request 事件,下一请求生效。 */
-async function setEffort(ctx: TuiContext, arg: string): Promise<string> {
-  const levels = ctx.model.effortLevels;
-  if (arg === "auto") {
-    await applySettingNow(ctx, settingDef("effort") as SettingDef, undefined);
-    return c.muted("· effort omitted again");
-  }
-  const level = parseEffort(arg);
-  if (!level)
-    return (
-      c.danger(`unknown level "${arg}"`) + c.subtle(`  options: ${EFFORT_LEVELS.join(" ")} auto`)
-    );
-  await applySettingNow(ctx, settingDef("effort") as SettingDef, level);
-  const clamped =
-    levels && !levels.includes(level)
-      ? c.subtle(` · this model declares ${levels.join("/")}; clamped down when sending`)
-      : "";
-  return c.muted(`· effort ${level} from the next request`) + clamped;
 }
 
 // ---------- 编辑(/edit) ----------
@@ -1383,7 +556,7 @@ async function listRemoteModels(ctx: TuiContext): Promise<void> {
   ctx.dialog.open(waiting, () => controller.abort());
   const s = ctx.deps.settings;
   const rows: PickRow[] = [];
-  const inferred = new Map<string, ModelConfig>();
+  let inferred: Map<string, ModelConfig>;
   let remote: string[];
   let configured: string[];
   try {
@@ -1410,15 +583,14 @@ async function listRemoteModels(ctx: TuiContext): Promise<void> {
       });
     }
     // 新模型只在选中后写入配置;异步查能力期间保持取消入口。
-    for (const m of remote) {
-      if (configured.includes(m)) continue;
-      if (s?.describeModel && s.addModel) {
-        const d = await s.describeModel(providerName, m);
-        if (!active()) return;
-        inferred.set(m, d.model);
-        rows.push({ label: m, note: `not in config · ${describeInferred(d)}` });
-      } else rows.push({ label: m, note: "not in config", disabled: true });
-    }
+    const extras = await extraModelRows(
+      providerName,
+      remote.filter((m) => !configured.includes(m)),
+      s ?? {},
+    );
+    if (!active()) return;
+    rows.push(...extras.rows);
+    inferred = extras.inferred;
   } catch (err) {
     if (active())
       ctx.note(
@@ -1558,7 +730,7 @@ async function toolsCommand(ctx: TuiContext, arg: string): Promise<void> {
   while (true) {
     const rows: PickRow[] = ctx.tools.map((t) => ({
       label: t.name,
-      note: `${off.has(t.name) ? c.danger("off") : "on "} · ≈${toolDefinitionTokens([t])} tok · ${firstLine(t.description, 50)}`,
+      note: `${off.has(t.name) ? c.danger("off") : "on "} · ≈${toolDefinitionTokens([t])} tok · ${summaryLine(t.description, 50)}`,
     }));
     const picked = await choose(
       ctx,
@@ -2090,7 +1262,7 @@ async function copyCommand(ctx: TuiContext, arg: string): Promise<void> {
     if (!Number.isInteger(n) || n < 1 || n > blocks.length) {
       ctx.note(
         c.danger(
-          `the last reply has ${blocks.length} code block${blocks.length === 1 ? "" : "s"}; /copy N with N in that range`,
+          `the last reply has ${plural(blocks.length, "code block")}; /copy N with N in that range`,
         ),
       );
       return;
@@ -2100,7 +1272,7 @@ async function copyCommand(ctx: TuiContext, arg: string): Promise<void> {
       { label: "reply", note: `the whole reply · ${reply.length} chars` },
       ...blocks.map((b, i) => ({
         label: `block ${i + 1}`,
-        note: `${firstLine(b, 50)} · ${b.length} chars`,
+        note: `${summaryLine(b, 50)} · ${b.length} chars`,
       })),
     ]);
     if (!picked) return;
@@ -2533,17 +1705,13 @@ async function dispatch(
   opts: { deliverAs?: DeliverAs },
 ): Promise<void> {
   const [cmd, arg] = commandParts(text.replace(/^\//, ""));
-  if (
-    ctx.deps.readOnlyReason &&
-    !["help", "resources", "quit", "stop", "inspect", "session", "tasks", "copy", "login"].includes(
-      cmd,
-    )
-  ) {
+  // 自定义命令保留原始调用,供消息接纳后清理草稿;内置命令仍立即接管输入。
+  const entry = commandCatalogue(ctx).find((entry) => entry.name === cmd);
+  // 只读会话只放行命令表上标了 readOnly 的内置命令;未知名、扩展、模板与技能都被拒。
+  if (ctx.deps.readOnlyReason && !(entry?.kind === "command" && entry.readOnly)) {
     ctx.note(c.danger(ctx.deps.readOnlyReason));
     return;
   }
-  // 自定义命令保留原始调用,供消息接纳后清理草稿;内置命令仍立即接管输入。
-  const entry = commandCatalogue(ctx).find((entry) => entry.name === cmd);
   if (entry?.kind === "extension") {
     if (!ctx.active()) return;
     if (ctx.work.busy) {
@@ -2573,7 +1741,19 @@ async function dispatch(
   }
   if (cmd !== "shell" && ctx.editor.getExpandedText().trim() === text.trim())
     ctx.editor.setText("");
-  switch (cmd) {
+  if (!entry) {
+    ctx.note(
+      c.danger(`unknown command /${cmd}`) +
+        c.subtle(
+          elsewhere(cmd)
+            ? `  here: ${elsewhere(cmd)}`
+            : `  /help lists the commands · ${keyLabel("app.palette")} searches everything`,
+        ),
+    );
+    return;
+  }
+  const name: CommandName = entry.name;
+  switch (name) {
     case "mcp": {
       const [action, server, ...more] = arg.split(/\s+/).filter(Boolean);
       const usage = "Usage: /mcp · /mcp login SERVER [REDIRECT_ADDRESS] · /mcp logout SERVER";
@@ -2787,13 +1967,7 @@ async function dispatch(
       await enterShell(ctx, arg);
       break;
     default:
-      ctx.note(
-        c.danger(`unknown command /${cmd}`) +
-          c.subtle(
-            elsewhere(cmd)
-              ? `  here: ${elsewhere(cmd)}`
-              : `  /help lists the commands · ${keyLabel("app.palette")} searches everything`,
-          ),
-      );
+      // 穷尽检查:COMMANDS 里每个名字都要有分支,漏了这里的类型不是 never,编译报错。
+      throw new Error(`unhandled command /${name satisfies never}`);
   }
 }

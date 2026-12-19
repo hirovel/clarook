@@ -15,7 +15,7 @@ import { extensionKeys, K, keyLabel, pressed } from "./keybindings.js";
 import { c, editorTheme } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { cleanPasteText, plainDisplayText } from "./tui-format.js";
-import { ListPicker } from "./tui-login.js";
+import { ListPicker } from "./tui-list-picker.js";
 import { choose, confirmChoice, inputLine } from "./tui-menu.js";
 import {
   type Component,

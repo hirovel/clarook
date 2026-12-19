@@ -21,7 +21,8 @@ export function modelOperationLabel(operation?: ModelOperation): string {
 export function fmtTok(n: number | null | undefined): string {
   if (n === null) return "unknown";
   if (n === undefined) return "—";
-  if (n >= 1000000) return `${(n / 1000000).toFixed(n < 10000000 ? 1 : 0)}M`;
+  // 999500 起按 k 四舍五入会写成 1000k,归到 M。
+  if (n >= 999500) return `${(n / 1000000).toFixed(n < 9950000 ? 1 : 0)}M`;
   if (n < 1000) return String(n);
   return `${(n / 1000).toFixed(n < 10000 ? 1 : 0)}k`;
 }

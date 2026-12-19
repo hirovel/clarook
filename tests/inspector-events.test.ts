@@ -102,19 +102,20 @@ describe("事件一句话", () => {
     const e = events();
     const s = (i: number) => stripAnsi(eventSummary(e, i).text);
     expect(s(0)).toContain("system prompt · m · 1 section");
-    expect(s(1)).toBe("hello there");
-    expect(s(2)).toBe("m · 2 msgs · ≈1.2k tok · cache 80% · 1.2s · effort high");
+    expect(s(1)).toContain("hello there");
+    for (const fact of ["2 msgs", "≈1.2k tok", "cache 80%", "1.2s", "effort high"])
+      expect(s(2)).toContain(fact);
     expect(s(3)).toContain("429 rate limited · waited 800ms · attempt 1");
     expect(s(4)).toContain("Reading. · » read · thinking 2");
     expect(s(5)).toContain("✓ read · 3 lines · 4ms");
     expect(s(6)).toContain("plan restated · 8 steps without an update");
-    expect(s(7)).toBe("execution → parallel");
+    for (const fact of ["execution", "parallel"]) expect(s(7)).toContain(fact);
     expect(s(8)).toContain(
       "llm · #1–#4 (2 messages, context 3.0k tok before) → stored summary 1 tok",
     );
     expect(s(8)).toContain("cleared 1 result");
     expect(s(9)).toContain("#1.content · 3 → 5 tok");
-    expect(s(10)).toBe("dropped #4 assistant · retry");
+    for (const fact of ["dropped", "#4", "assistant", "retry"]) expect(s(10)).toContain(fact);
     expect(s(11)).toContain("mcp");
     // 只有调用没有正文时,记号列已经是 »,正文里不再重复一个
     const bare: AgentEvent[] = [

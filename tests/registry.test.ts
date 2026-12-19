@@ -302,15 +302,15 @@ describe("能力数据的顺序", () => {
       contextWindow: 131072,
       source: "config",
     });
-    expect(describeCapabilities(vis)).toBe("1M ctx · models.dev");
+    expect(describeCapabilities(vis)).toBe("1.0M ctx · models.dev");
   });
 
   it("行注:生效值与出处;配置覆盖了登记簿且不同时带上登记簿的值", () => {
     expect(capabilityNote(REG, "deepseek", DS, "deepseek-v4-pro")).toBe(
-      "128k ctx · config (models.dev says 1M)",
+      "131k ctx · config (models.dev says 1.0M)",
     );
-    expect(capabilityNote(REG, "deepseek", DS, "deepseek-v4-flash")).toBe("64k ctx · assumed");
-    expect(capabilityNote(undefined, "deepseek", DS, "deepseek-v4-pro")).toBe("128k ctx · config");
+    expect(capabilityNote(REG, "deepseek", DS, "deepseek-v4-flash")).toBe("66k ctx · assumed");
+    expect(capabilityNote(undefined, "deepseek", DS, "deepseek-v4-pro")).toBe("131k ctx · config");
   });
 
   it("内置快照:模板里的三家模型都能从快照拿到窗口与价格,出处 models.dev", () => {
@@ -337,7 +337,7 @@ describe("推导", () => {
     expect(inf.source).toBe("models.dev");
     expect(inf.model).toEqual({ name: "deepseek-v4-flash-vision-exp" });
     expect(inf.caps.contextWindow).toBe(1_000_000);
-    expect(describeInferred(inf)).toBe("1M ctx · models.dev");
+    expect(describeInferred(inf)).toBe("1.0M ctx · models.dev");
   });
 
   it("登记簿没有:抄最长公共前缀的已配置模型(不带名字)写进配置;没有相似的只写名字按假设", () => {
@@ -348,9 +348,9 @@ describe("推导", () => {
       contextWindow: 131072,
       price: { input: 1, output: 2 },
     });
-    expect(describeInferred(copied)).toBe("128k ctx · copied from deepseek-v4-pro");
+    expect(describeInferred(copied)).toBe("131k ctx · copied from deepseek-v4-pro");
     const assumed = inferModelConfig("deepseek", DS, "totally-new", undefined);
-    expect(assumed.source).toBe("assumed 64k context");
+    expect(assumed.source).toBe("assumed 66k context");
     expect(assumed.model).toEqual({ name: "totally-new" });
     expect(assumed.caps.source).toBe("assumed");
     expect(closestConfigured(DS, "deep")).toBeUndefined(); // 少于 6 个字符不算像
@@ -442,7 +442,7 @@ describe("写进配置", () => {
     for (let i = 0; i < 20 && !stripAnsi(dlg.render().join("\n")).includes("key saved"); i++)
       await new Promise((r) => setTimeout(r, 5));
     const out = stripAnsi(dlg.render().join("\n"));
-    expect(out).toContain("deepseek-v4-flash-vision-exp  not in config · 1M ctx · models.dev");
+    expect(out).toContain("deepseek-v4-flash-vision-exp  not in config · 1.0M ctx · models.dev");
     dlg.handleInput("\x1b[B");
     dlg.handleInput("\r");
     expect(calls).toEqual([]);
@@ -585,7 +585,7 @@ describe("写进配置", () => {
       dlg.handleInput("\x13");
       for (let i = 0; i < 20 && !screen().includes("key saved"); i++)
         await new Promise((r) => setTimeout(r, 5));
-      expect(screen()).toContain("coder  not in config · 195k ctx · models.dev");
+      expect(screen()).toContain("coder  not in config · 200k ctx · models.dev");
       dlg.handleInput("\r");
       dlg.handleInput("\r");
       expect(boot.config.providers.acme?.models).toEqual([{ name: "coder" }]);

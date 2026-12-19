@@ -12,7 +12,7 @@ import {
   validateCompactionPayload,
 } from "./compaction.js";
 import { type CompactionAcceptance, DEFAULT_COMPACTION_SETTINGS } from "./compaction-presets.js";
-import { contextTokens, estimateInput } from "./context.js";
+import { contextTokens, estimateInput, rewritesPrefix } from "./context.js";
 import type { Price } from "./cost.js";
 import {
   type AgentEvent,
@@ -32,6 +32,7 @@ import {
   deriveMessages,
   type Message,
   prepareToolReplay,
+  toolReplayEvidence,
 } from "./messages.js";
 import {
   assertNativeSource,
@@ -118,7 +119,7 @@ export type ApprovePolicy = (
 ) => ApproveDecision | Promise<ApproveDecision>;
 
 /** 缺省不弹确认;隔离由运行环境负责。 */
-export const allowAll: ApprovePolicy = () => true;
+const allowAll: ApprovePolicy = () => true;
 
 /**
  * 执行策略:sequential = 一批调用逐个跑(默认,行为最可预测);
@@ -702,8 +703,7 @@ export function buildRequestContext(deps: TurnDeps, model?: ResolvedModel) {
       log.events !== events)
       ? description
       : undefined;
-  const baseCfg = model?.compaction ?? deps.compaction;
-  const cfg = baseCfg && model ? { ...baseCfg, window: model.contextWindow } : baseCfg;
+  const { threshold } = requestCompaction(deps, model);
   return {
     tools,
     defs,
@@ -714,9 +714,22 @@ export function buildRequestContext(deps: TurnDeps, model?: ResolvedModel) {
       ? input.native
         ? null
         : estimateInput(input.messages, defs)
-      : contextTokens(events, defs),
-    threshold: cfg ? compactionThreshold(cfg.window, cfg.reserveTokens, cfg.ratio) : undefined,
+      : contextTokens(events, defs, prepared.standard),
+    threshold,
     effort: model ? model.effort : typeof deps.effort === "function" ? deps.effort() : deps.effort,
+  };
+}
+
+/** 本次请求用哪份压缩配置:解析出的模型自带的优先,窗口取该模型的。 */
+function requestCompaction(
+  deps: TurnDeps,
+  model?: ResolvedModel,
+): { cfg: CompactionConfig | undefined; threshold: number | undefined } {
+  const base = model?.compaction ?? deps.compaction;
+  const cfg = base && model ? { ...base, window: model.contextWindow } : base;
+  return {
+    cfg,
+    threshold: cfg ? compactionThreshold(cfg.window, cfg.reserveTokens, cfg.ratio) : undefined,
   };
 }
 
@@ -875,18 +888,8 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       requestReason === "overflow-retry" ? failed : undefined,
     );
     if (signal?.aborted) return "aborted";
-    if (model) {
-      const actualCfg = model.compaction ?? deps.compaction;
-      prepared = {
-        ...prepared,
-        threshold: actualCfg
-          ? compactionThreshold(model.contextWindow, actualCfg.reserveTokens, actualCfg.ratio)
-          : undefined,
-        effort: model.effort,
-      };
-    }
-    const baseCfg = model?.compaction ?? deps.compaction;
-    const cfg = baseCfg && model ? { ...baseCfg, window: model.contextWindow } : baseCfg;
+    const { cfg, threshold } = requestCompaction(deps, model);
+    if (model) prepared = { ...prepared, threshold, effort: model.effort };
     // 预算与发送消费同一份准备。未执行压缩时不让异步空检查拆开这个边界。
     if (
       !skipAutoCompaction &&
@@ -1218,6 +1221,28 @@ export function describeRequestBody(
   if (opaqueOnly && candidate !== undefined && candidate >= 0) {
     const prefix = composeContext(events, candidate).messages;
     if (
+      prefix.length <= messages.length &&
+      prefix.every((message, index) => same(message, messages[index] as Message))
+    )
+      return { prefixEvents: candidate, tail: messages.slice(prefix.length) };
+  }
+  // 分叉点之后前缀没被改写时,更晚的投影在 first 处仍是当前那一条,与正文不等,回扫必然越过它们;
+  // 分叉消息的来源事件 candidate 处的投影若是正文前缀,它就是回扫的答案,只需验这一次。
+  // 另有两类改动不写改写事实,同样会动到较早的消息,有它们就走回扫:未解决调用的合成结果
+  // (迟到的结果会让它消失),和由带正文的请求推出的回传省略。
+  if (
+    candidate !== undefined &&
+    candidate >= 0 &&
+    !events.some(
+      (event, index) =>
+        event.type === "tool/unresolved" || (index >= candidate && rewritesPrefix(event)),
+    ) &&
+    ![...toolReplayEvidence(events).omittedAt.values()].some((at) => at >= candidate)
+  ) {
+    const head = history(events, candidate).head;
+    const prefix = composeContext(events, candidate).messages;
+    if (
+      (head < 0 || route.has(head)) &&
       prefix.length <= messages.length &&
       prefix.every((message, index) => same(message, messages[index] as Message))
     )

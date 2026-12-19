@@ -1,5 +1,7 @@
 // 屏幕文本的小工具:工具参数的人读形态、edit/write 的改动详情、任务简报、百分比。渲染、审批提示、编辑命令共用。
 import { isAbsolute } from "node:path";
+import { plural } from "./inspector-format.js";
+import { keyLabel } from "./keybindings.js";
 import { fileUrl, osc8 } from "./terminal-extras.js";
 import { c, G, selectedText } from "./theme.js";
 import { type DiffLine, diffLines, hunks } from "./tools/diff.js";
@@ -73,7 +75,7 @@ export function formatArgs(args: unknown, location?: { cwd: string | undefined }
   } else if (Array.isArray(a.items)) {
     const items = a.items as { status?: string }[];
     const done = items.filter((i) => i.status === "done").length;
-    s = `${items.length} step${items.length === 1 ? "" : "s"} · ${done} done`;
+    s = `${plural(items.length, "step")} · ${done} done`;
   } else s = JSON.stringify(args) ?? "";
   s = visibleFormatChars(plainDisplayText(s));
   return s.length > ARG_SUMMARY_MAX ? `${s.slice(0, ARG_SUMMARY_MAX)}…` : s;
@@ -148,7 +150,7 @@ export function toolCallDetail(
     const all = plainDisplayText(a.code).split("\n");
     lines = (view === "full" ? all : all.slice(0, 10)).map((line) => c.text(line));
     if (view === "preview" && all.length > 10)
-      lines.push(c.subtle(`… ${all.length - 10} more lines · Ctrl+O`));
+      lines.push(c.subtle(`… ${all.length - 10} more lines · ${keyLabel("app.tools.expand")}`));
   } else if (name === "edit") {
     const edits = editPreviewItems(args);
     if (edits.length) {

@@ -2,10 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import { type AgentEvent, isConversationRequest, type Usage } from "./events.js";
 import { history } from "./history.js";
 import {
+  type Composition,
   compactionState,
   composeContext,
   customMessageText,
-  deriveMessages,
   type Message,
   taskReportText,
   userShellText,
@@ -84,10 +84,43 @@ export function estimateInput(
   );
 }
 
+/**
+ * 这条事件之后,下一次请求的模型可见前缀(系统提示词、工具声明、既有消息)不再是之前请求的延伸。
+ * 新消息只会延长前缀,不在此列。缓存保活、上下文测量与请求正文的前缀回溯共用这一张表。
+ */
+export function rewritesPrefix(e: AgentEvent): boolean {
+  switch (e.type) {
+    case "session/start":
+    case "session/model":
+    case "compaction":
+    case "context/edit":
+    case "context/drop":
+    case "context/select":
+    case "context/branch":
+      return true;
+    case "tools/replay":
+      return e.omitted.length > 0;
+    case "session/slot":
+      return e.slot === "tools" || e.slot === "toolPrompts";
+    case "ext/event":
+      if (e.source === "subagent") return e.kind === "identity";
+      return (
+        e.source === "mcp" &&
+        e.kind === "tools" &&
+        ((Array.isArray(e.payload.added) && e.payload.added.length > 0) ||
+          (Array.isArray(e.payload.removed) && e.payload.removed.length > 0))
+      );
+    default:
+      return false;
+  }
+}
+
 /** 有效实测已包含工具;失效时回退到当前已知文本与工具声明的粗估。 */
 export function contextSize(
   events: readonly AgentEvent[],
   tools?: readonly ToolDef[],
+  /** 调用方已算好的 composeContext(events);必须出自同一个 events 数组。 */
+  composition?: Composition,
 ): ContextSize {
   // 省略目录不等于明确空目录;只在现有输入屏障内解析最近可证的事实。
   let current: readonly ToolDef[] | undefined =
@@ -97,25 +130,13 @@ export function contextSize(
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
     if (!e) continue;
+    // 前缀改写之外,图片的估算不可信,同样让实测失效。
     if (
-      e.type === "compaction" ||
-      e.type === "context/edit" ||
-      e.type === "context/drop" ||
-      e.type === "context/select" ||
-      e.type === "context/branch" ||
-      (e.type === "tools/replay" && e.omitted.length > 0) ||
-      e.type === "session/model" ||
-      (e.type === "session/slot" && (e.slot === "tools" || e.slot === "toolPrompts")) ||
+      rewritesPrefix(e) ||
       ((e.type === "user/message" || e.type === "custom/message") && e.images?.length) ||
       (e.type === "tool/result" &&
         !(e.callEvent !== undefined && events[e.callEvent]?.type === "tool/call") &&
-        contentBlocks(e.content).some((block) => block.type === "image")) ||
-      (e.type === "ext/event" && e.source === "subagent" && e.kind === "identity") ||
-      (e.type === "ext/event" &&
-        e.source === "mcp" &&
-        e.kind === "tools" &&
-        ((Array.isArray(e.payload.added) && e.payload.added.length > 0) ||
-          (Array.isArray(e.payload.removed) && e.payload.removed.length > 0)))
+        contentBlocks(e.content).some((block) => block.type === "image"))
     )
       break;
     if (e.type === "tools/snapshot" && !currentResolved) {
@@ -170,7 +191,7 @@ export function contextSize(
       )
         break;
       // 先在原坐标投影再取新增消息;截事件尾段会破坏回传限制等事实里的来源引用。
-      const currentContext = composeContext(events);
+      const currentContext = composition ?? composeContext(events);
       const added = currentContext.messages.filter(
         (_message, index) => (currentContext.provenance[index]?.event ?? -1) > i,
       );
@@ -181,15 +202,19 @@ export function contextSize(
     }
   }
   if (compactionState(events).native) return { tokens: null, basis: "unknown" };
-  return { tokens: estimateInput(deriveMessages(events), current ?? []), basis: "estimate" };
+  return {
+    tokens: estimateInput((composition ?? composeContext(events)).messages, current ?? []),
+    basis: "estimate",
+  };
 }
 
 /** 当前上下文占用;自动压缩与 request 事件共用这个数值口径。 */
 export function contextTokens(
   events: readonly AgentEvent[],
   tools?: readonly ToolDef[],
+  composition?: Composition,
 ): number | null {
-  return contextSize(events, tools).tokens;
+  return contextSize(events, tools, composition).tokens;
 }
 
 /** 一条事件里模型可见文本的估算 token;只给人看的事件为 0。 */

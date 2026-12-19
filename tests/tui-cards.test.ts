@@ -5,14 +5,14 @@ import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { cacheMissAt } from "../cli/cache-cold.js";
-import { cacheNote, changeNote, messageMarks, thinkingLines } from "../cli/cards.js";
+import { cacheNote, changeNote, messageMarks, summaryLine, thinkingLines } from "../cli/cards.js";
 import { compareInputs, type InputSnapshot, requestSnapshot } from "../cli/input-comparison.js";
 import type { ModelSettings } from "../cli/model-settings.js";
 import { reviewFeedback } from "../cli/review.js";
 import type { ToolRenderer } from "../cli/tool-renderers.js";
 import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
 import { brief, formatArgs, toolCallDetail } from "../cli/tui-format.js";
-import { setCapabilityOverrides, Text } from "../cli/ui/index.js";
+import { setCapabilityOverrides, Text, visibleWidth } from "../cli/ui/index.js";
 import { createCodemode } from "../src/codemode.js";
 import { toolDefinitionTokens } from "../src/context.js";
 import { type AgentEvent, now } from "../src/events.js";
@@ -1581,7 +1581,7 @@ describe("变化说明与缓存说明", () => {
       contextWindow: 65536,
     });
     expect(assumed.startsWith("? ")).toBe(true);
-    expect(assumed).toContain("context window assumed 64k");
+    expect(assumed).toContain("context window assumed 66k");
     expect(
       changeNote({ n: 2, request, messages: cur, limitSource: "assumed", contextWindow: 65536 }),
     ).toBeUndefined();
@@ -1739,6 +1739,17 @@ describe("变化说明与缓存说明", () => {
     expect(stripAnsi(thinkingLines("one line only", "full", false).join("\n"))).not.toContain(
       "Ctrl+T",
     );
+    // 折叠的一行按显示宽度截:中文不超出给定列数(加一个省略号),表情不切开代理对。
+    const han = stripAnsi(thinkingLines(`${"思".repeat(70)}\nmore`, "full", false, 60)[0] ?? "");
+    expect(visibleWidth(han.split("  (")[0] ?? "")).toBe(2 + 61);
+    const emoji = stripAnsi(thinkingLines(`ok ${"😀".repeat(40)}`, "full", false, 60)[0] ?? "");
+    expect(emoji).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    // 折叠步与检视器的摘要直接取模型或工具的文字:写剪贴板的终端序列不能进屏,长短两种都一样。
+    for (const text of [
+      "\x1b]52;c;ZXZpbA==\x07 done",
+      `\x1b]52;c;ZXZpbA==\x07 ${"long ".repeat(30)}`,
+    ])
+      expect(summaryLine(text, 50)).not.toContain("\x1b");
     const expanded = stripAnsi(thinkingLines("line one\nline two", "summary", true).join("\n"));
     expect(expanded).toContain("summary · the model reads the opaque block");
     expect(expanded).toContain("line two");

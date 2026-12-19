@@ -3,6 +3,7 @@
 import type { Usage } from "../events.js";
 import type { ModelOperationResult, ModelOperationRun } from "../model.js";
 import { modelOperationRequest, jsonObject as object } from "./model-operation-http.js";
+import { chatCompletionUsage } from "./openai-chat.js";
 
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 /** 兼容端点普遍接受的上限;选项更多时排在后面的标签概率记为 0。 */
@@ -80,7 +81,7 @@ function labelsOf(question: Question): { label: string; text: string }[] {
 }
 
 /** 状态在问题前后各出现一次:第二次是带着问题读的。前缀对同一请求的所有问题相同。 */
-export function classifyPrompt(
+function classifyPrompt(
   state: string,
   questions: readonly Question[],
   current: Question,
@@ -141,11 +142,12 @@ function answerOf(question: Question, p: readonly number[]): object {
   };
 }
 
+/** 非流式回执:两个主计数齐全才算报了用量;字段映射与流式回答同一份。 */
 const chatUsage = (value: unknown): Usage | undefined => {
   const reported = object(value);
   return typeof reported?.prompt_tokens === "number" &&
     typeof reported.completion_tokens === "number"
-    ? { inputTokens: reported.prompt_tokens, outputTokens: reported.completion_tokens }
+    ? chatCompletionUsage(reported)
     : undefined;
 };
 
@@ -201,6 +203,10 @@ export function chatClassifier(options: {
         if (result.usage) {
           usage.inputTokens += result.usage.inputTokens;
           usage.outputTokens += result.usage.outputTokens;
+          if (result.usage.cacheReadTokens !== undefined)
+            usage.cacheReadTokens = (usage.cacheReadTokens ?? 0) + result.usage.cacheReadTokens;
+          if (result.usage.reasoningTokens !== undefined)
+            usage.reasoningTokens = (usage.reasoningTokens ?? 0) + result.usage.reasoningTokens;
           counted = true;
         }
         // 中途失败时带上已经发生的用量:前面的问题已经被执行。

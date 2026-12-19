@@ -1,7 +1,7 @@
 // /loop 的界面:命令、列表浮层、状态栏的一行。控制器在 loop.ts,这里只读它的状态与日志里的事实。
 import { costOf, fmtCostApprox } from "../src/cost.js";
 import { errorMessage } from "../src/providers/errors.js";
-import { fmtTok } from "./inspector-format.js";
+import { fmtTok, plural } from "./inspector-format.js";
 import { fmtWait, type LoopState, parseLoop } from "./loop.js";
 import { textReview } from "./session-view.js";
 import { c } from "./theme.js";
@@ -38,7 +38,7 @@ function spend(ctx: TuiContext, loop: Readonly<LoopState>): string {
         : undefined;
     cost = price && cost !== undefined ? cost + costOf(e.usage, price) : undefined;
   }
-  const parts = [`${requests.size} request${requests.size === 1 ? "" : "s"}`];
+  const parts = [`${plural(requests.size, "request")}`];
   if (receipts) parts.push(`${fmtTok(input)} tokens in`, `${fmtTok(output)} out`);
   // 有请求没报用量时不给金额,不猜。
   if (cost !== undefined && receipts === requests.size) parts.push(fmtCostApprox(cost));

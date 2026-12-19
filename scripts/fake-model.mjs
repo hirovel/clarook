@@ -31,13 +31,19 @@ const textChunks = (s) =>
 const toolCall = (id, name, args) => ({
   choices: [
     {
-      delta: { tool_calls: [{ index: 0, id, function: { name, arguments: JSON.stringify(args) } }] },
+      delta: {
+        tool_calls: [{ index: 0, id, function: { name, arguments: JSON.stringify(args) } }],
+      },
     },
   ],
 });
 const finish = (reason, prompt, completion) => ({
   choices: [{ delta: {}, finish_reason: reason }],
-  usage: { prompt_tokens: prompt, completion_tokens: completion, prompt_cache_hit_tokens: Math.floor(prompt * 0.6) },
+  usage: {
+    prompt_tokens: prompt,
+    completion_tokens: completion,
+    prompt_cache_hit_tokens: Math.floor(prompt * 0.6),
+  },
 });
 
 const server = createServer((req, res) => {
@@ -66,50 +72,101 @@ const server = createServer((req, res) => {
     }
     rateLimited = false;
     // 摘要请求(压缩策略发的)直接给一段摘要。
-    if (/Summarize only the conversation before this instruction\.|Create a structured context checkpoint summary|# Instructions\nThe messages above are earlier context|NEW conversation messages to incorporate/.test(lastUser)) {
-      sse(res, [...textChunks("## Goal\nInspect the directory and summarize the README.\n## Next Steps\nContinue answering the user."), finish("stop", promptTokens, 30)]);
+    if (
+      /Summarize only the conversation before this instruction\.|Create a structured context checkpoint summary|# Instructions\nThe messages above are earlier context|NEW conversation messages to incorporate/.test(
+        lastUser,
+      )
+    ) {
+      sse(res, [
+        ...textChunks(
+          "## Goal\nInspect the directory and summarize the README.\n## Next Steps\nContinue answering the user.",
+        ),
+        finish("stop", promptTokens, 30),
+      ]);
       return;
     }
     // 目标评估(/goal):只按对话判断,回一个"已达成"的结论。
     if (String(lastUser).startsWith("Goal check from the harness")) {
-      const verdict = JSON.stringify({ met: true, impossible: false, reason: "the answer above quotes the README" });
-      sse(res, [...textChunks(verdict), finish("stop", promptTokens, Math.ceil(verdict.length / 4))]);
+      const verdict = JSON.stringify({
+        met: true,
+        impossible: false,
+        reason: "the answer above quotes the README",
+      });
+      sse(res, [
+        ...textChunks(verdict),
+        finish("stop", promptTokens, Math.ceil(verdict.length / 4)),
+      ]);
       return;
     }
     // /review 的审查者:不调工具,直接给一条发现。
     if (String(lastUser).startsWith("Review the code changes below")) {
       const findings = JSON.stringify({
-        findings: [{ file: "README.md", line: 1, severity: "low", title: "README has only a greeting", detail: "The file says hello and nothing about how to run the project." }],
+        findings: [
+          {
+            file: "README.md",
+            line: 1,
+            severity: "low",
+            title: "README has only a greeting",
+            detail: "The file says hello and nothing about how to run the project.",
+          },
+        ],
         summary: "One small documentation gap.",
       });
-      sse(res, [...textChunks(findings), finish("stop", promptTokens, Math.ceil(findings.length / 4))]);
+      sse(res, [
+        ...textChunks(findings),
+        finish("stop", promptTokens, Math.ceil(findings.length / 4)),
+      ]);
       return;
     }
     // 这两条按本轮(最后一条用户消息之后)的工具结果数走步骤,不受前几轮影响。
-    const afterUser = messages.slice(messages.map((m) => m.role).lastIndexOf("user") + 1).filter((m) => m.role === "tool").length;
-    const step = (name, args) => sse(res, [toolCall(`call_${name}_${Date.now()}`, name, args), finish("tool_calls", promptTokens, 15)]);
-    const say = (text) => sse(res, [...textChunks(text), finish("stop", promptTokens, Math.ceil(text.length / 4))]);
+    const afterUser = messages
+      .slice(messages.map((m) => m.role).lastIndexOf("user") + 1)
+      .filter((m) => m.role === "tool").length;
+    const step = (name, args) =>
+      sse(res, [
+        toolCall(`call_${name}_${Date.now()}`, name, args),
+        finish("tool_calls", promptTokens, 15),
+      ]);
+    const say = (text) =>
+      sse(res, [...textChunks(text), finish("stop", promptTokens, Math.ceil(text.length / 4))]);
     if (String(lastUser).includes("(写)")) {
-      if (afterUser === 0) return step("write", { path: "fake-notes.md", content: "# Notes\n\nline one\nline two\n" });
-      if (afterUser === 1) return step("edit", { path: "fake-notes.md", edits: [{ oldText: "line two", newText: "line two, edited" }] });
+      if (afterUser === 0)
+        return step("write", { path: "fake-notes.md", content: "# Notes\n\nline one\nline two\n" });
+      if (afterUser === 1)
+        return step("edit", {
+          path: "fake-notes.md",
+          edits: [{ oldText: "line two", newText: "line two, edited" }],
+        });
       return say("改好了:新建 fake-notes.md,又改了其中一行。");
     }
     if (String(lastUser).includes("(派)")) {
-      if (afterUser === 0) return step("task", { task: "List the files in the current folder and report the first line of README.md." });
+      if (afterUser === 0)
+        return step("task", {
+          task: "List the files in the current folder and report the first line of README.md.",
+        });
       return say("子任务已经交出去了,结果见上。");
     }
     if (toolResults.length === 0) {
-      sse(res, [...textChunks("先看一下目录。"), toolCall("call_1", "read", { path: "." }), finish("tool_calls", promptTokens, 20)]);
+      sse(res, [
+        ...textChunks("先看一下目录。"),
+        toolCall("call_1", "read", { path: "." }),
+        finish("tool_calls", promptTokens, 20),
+      ]);
       return;
     }
     if (toolResults.length === 1) {
-      sse(res, [toolCall("call_2", "read", { path: "README.md", limit: 8 }), finish("tool_calls", promptTokens, 15)]);
+      sse(res, [
+        toolCall("call_2", "read", { path: "README.md", limit: 8 }),
+        finish("tool_calls", promptTokens, 15),
+      ]);
       return;
     }
     const last = toolResults.at(-1)?.content ?? "";
     const firstLine = last.split("\n")[0]?.replace(/^\d+\t/, "") ?? "";
     // "长":约 2 万字填充(≈5000 tok),小窗口下一步就越过压缩阈值。
-    const long = /长/.test(lastUser) ? `\n\n${"这是一段用来撑大上下文的填充文字。".repeat(1200)}` : "";
+    const long = /长/.test(lastUser)
+      ? `\n\n${"这是一段用来撑大上下文的填充文字。".repeat(1200)}`
+      : "";
     const answer = `## 结论\n\n目录里有 ${messages.find((m) => m.role === "tool")?.content.split("\n").length ?? 0} 项,README 第一行是:\n\n> ${firstLine}\n\n这是本机假模型生成的回答,全部内容来自工具结果。${long}`;
     sse(res, [...textChunks(answer), finish("stop", promptTokens, Math.ceil(answer.length / 4))]);
   });

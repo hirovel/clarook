@@ -183,17 +183,18 @@ export type ShellProbe = {
   gitShell: (git: string) => string | undefined;
 };
 
+/** Windows 上 where.exe 按 PATH 顺序列出的结果(不核对文件在不在);找不到或超时是空表。 */
+export const whereOnPath = (program: string): string[] =>
+  (spawnSync("where.exe", [program], { encoding: "utf8", timeout: 5000 }).stdout ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
 const localProbe = (): ShellProbe => ({
   platform: process.platform,
   env: process.env,
   exists: existsSync,
-  onPath: (name) => {
-    const where = spawnSync("where.exe", [name], { encoding: "utf8", timeout: 5000 });
-    return (where.stdout ?? "")
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line && existsSync(line));
-  },
+  onPath: (name) => whereOnPath(name).filter((line) => existsSync(line)),
   gitShell: (git) => {
     const result = spawnSync(git, ["var", "GIT_SHELL_PATH"], {
       encoding: "utf8",

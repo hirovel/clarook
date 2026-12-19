@@ -1,23 +1,21 @@
 // 项目目录的许可:项目能带来的代码、提示词、设置、主题与 .mcp.json 服务器都在同一次审核里批准,按目录的真实路径记住。
 // 许可是持久的,所以启动最早的阶段(选主题、解析设置)就能查到。
 // 没记住的目录按本次运行的选择决定:命令行 --trust / --no-trust,再看 projectTrust 设置。
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { join, relative } from "node:path";
-import { loadConfig, type Preset, updateConfig } from "../src/config.js";
+import { loadConfig, type Preset, readJsonFile, updateConfig } from "../src/config.js";
 import { errorMessage as message } from "../src/providers/errors.js";
 import { settingDef } from "../src/settings.js";
 import type { ExtensionCandidate } from "./extension-discovery.js";
 import type { ProjectMcpServerListing } from "./mcp/config.js";
+import { pathKey } from "./resource-paths.js";
 import { inside } from "./tools/fs.js";
 
 /**
  * 真实路径;Windows 路径不分大小写,统一小写。
  * 用系统的解析:Windows 上同一个目录的 8.3 短名与长名要落到同一个键,git 门槛从 .git 文件推出的主检出是长名。
  */
-const realKey = (path: string): string => {
-  const real = realpathSync.native(path);
-  return process.platform === "win32" ? real.toLowerCase() : real;
-};
+const realKey = (path: string): string => pathKey(realpathSync.native(path));
 
 /**
  * --worktree 的这次运行:工作树是受信仓库的一份检出,里面的目录按主检出里同一相对路径的键查许可、记许可。
@@ -94,7 +92,7 @@ export function projectSettings(cwd: string, choice?: ProjectTrustChoice): Prese
   if (!existsSync(file) || !projectDirectoryTrusted(cwd, choice)) return undefined;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(file, "utf8"));
+    parsed = readJsonFile(file);
   } catch (error) {
     throw new Error(`${file} is not valid JSON: ${message(error)}`);
   }

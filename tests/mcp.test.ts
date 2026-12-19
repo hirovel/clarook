@@ -2054,11 +2054,12 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       command,
       `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "yes");`,
     );
+    // 文件开头带 BOM(Windows 编辑器常写):与用户配置一样能读。
     writeFileSync(
       join(dir, ".mcp.json"),
-      JSON.stringify({
+      `\uFEFF${JSON.stringify({
         mcpServers: { local: { command: process.execPath, args: [command] } },
-      }),
+      })}`,
     );
     // 假模型:一段文字就结束,一次性运行能正常退出。
     const model = createServer((req, res) => {

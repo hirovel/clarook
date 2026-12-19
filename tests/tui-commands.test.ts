@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resultLines, shortcutLines, thinkingLines } from "../cli/cards.js";
 import type { ClipboardInput } from "../cli/clipboard-input.js";
 import {
   type ExtensionCommand,
@@ -28,9 +29,10 @@ import type { ModelSettings } from "../cli/model-settings.js";
 import { discoverSkills } from "../cli/prompt.js";
 import { SessionInputs } from "../cli/session-inputs.js";
 import { copySession } from "../cli/sessions.js";
-import { appendMemory } from "../cli/tools/memory.js";
+import { appendMemory, memoryEntries } from "../cli/tools/memory.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import type { SessionTarget } from "../cli/tui-context.js";
+import { toolCallDetail } from "../cli/tui-format.js";
 import {
   type Keybinding,
   type KeyId,
@@ -835,8 +837,35 @@ export default () => ({ commands: [{
     // 改绑后新键生效、原键回到编辑器,提示跟着显示新键;有错的配置在进入界面前被拒。
     try {
       applyKeybindings(
-        resolveKeybindings({ "app.inspector": "ctrl+y", "app.images": [], "app.view.cycle": "v" }),
+        resolveKeybindings({
+          "app.inspector": "ctrl+y",
+          "app.images": [],
+          "app.view.cycle": "v",
+          "app.tools.expand": "alt+o",
+          "app.thinking.toggle": "alt+j",
+          "tui.altScreen.previousPrompt": "alt+up",
+          "tui.altScreen.nextPrompt": "alt+down",
+          "tui.input.newLine": "ctrl+j",
+        }),
       );
+      // 屏幕上的折叠提示、快捷键说明也写新键。
+      const folded = resultLines(
+        {
+          name: "bash",
+          content: Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n"),
+          isError: false,
+        },
+        { folded: true, head: 4, view: "tail" },
+      ).map(stripAnsi);
+      expect(folded.find((l) => l.includes("…"))).toContain("· Alt+O");
+      expect(stripAnsi(thinkingLines("first\nsecond", "full", false).join(""))).toContain(
+        "· Alt+J)",
+      );
+      const code = Array.from({ length: 14 }, (_, i) => `x${i}`).join("\n");
+      expect(stripAnsi(toolCallDetail("codemode", { code }))).toContain("more lines · Alt+O");
+      const shortcuts = shortcutLines().map(stripAnsi).join("\n");
+      expect(shortcuts).toMatch(/Alt\+↑ ↓\s+jump between user prompts/);
+      expect(shortcuts).toMatch(/Ctrl\+J\s+new line/);
       term.feed("\x12");
       expect(app.inspector.isOpen()).toBe(false);
       term.feed("\x19"); // Ctrl+Y
@@ -854,6 +883,8 @@ export default () => ({ commands: [{
       const keys = app.lines(140).map(stripAnsi).join("\n");
       expect(keys).toMatch(/Ctrl\+Y\s+app\.inspector/);
       expect(keys).toMatch(/unbound\s+app\.images/);
+      await app.command("/inspect tools");
+      expect(app.lines(140).map(stripAnsi).join("\n")).toMatch(/Ctrl\+Y → tool\s+definitions/);
     } finally {
       applyKeybindings(resolveKeybindings());
     }
@@ -2094,16 +2125,20 @@ describe("命令的分支", () => {
     app.stop();
   });
 
-  it("/memory:关着时说明;开着时列出、forget N、越界、clear", async () => {
+  it("/memory:关着时说明且不弹选单,/inspect prompt 标 off;开着时列出、forget N、越界、clear,删除落到文件", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-tui-"));
     const project = join(tmp, "AGENTS.md");
     const user = join(tmp, "home", "AGENTS.md");
     mkdirSync(join(tmp, "home"));
-    appendMemory(project, "preference", "likes short answers");
-    appendMemory(user, "project-fact", "uses pnpm");
+    const day = new Date("2026-09-03T00:00:00Z");
+    appendMemory(project, "preference", "likes short answers", day);
+    appendMemory(user, "project-fact", "uses pnpm", day);
     const off = bootB(scriptedB([]));
     await off.app.command("/memory");
-    expect(doc(off.app)).toContain("memory is off");
+    expect(off.app.dialogLines()).toEqual([]);
+    expect(doc(off.app)).toContain("memory is off. Start with --memory");
+    await off.app.command("/inspect prompt");
+    expect(doc(off.app)).toContain("memory: off");
     off.app.stop();
     const { app } = bootB(scriptedB([]), { memory: { project, user } });
     // 无参数弹选单:show · forget · clear;打字 show 直接列
@@ -2113,15 +2148,18 @@ describe("命令的分支", () => {
     await app.command("/memory show");
     let d = doc(app);
     expect(d).toContain("Memory 2 entries");
-    expect(d).toContain("likes short answers");
+    expect(d).toContain("[preference] 2026-09-03 likes short answers");
+    expect(d).toContain("[project-fact] 2026-09-03 uses pnpm");
     await app.command("/memory forget 9");
     expect(doc(app)).toContain("no entry 9 (2 total)");
     await app.command("/memory forget 1");
-    expect(doc(app)).toContain("removed:");
-    expect(doc(app)).toContain("likes short answers");
+    expect(doc(app)).toContain("removed: [preference] 2026-09-03 likes short answers");
+    expect(memoryEntries(readFileSync(project, "utf8"))).toHaveLength(0);
+    expect(memoryEntries(readFileSync(user, "utf8"))).toHaveLength(1);
     await app.command("/memory clear");
     d = doc(app);
     expect(d).toContain("cleared 1 memories");
+    expect(memoryEntries(readFileSync(user, "utf8"))).toHaveLength(0);
     await app.command("/memory show");
     expect(doc(app)).toContain("no memories");
     app.stop();

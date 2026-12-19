@@ -10,7 +10,7 @@ import {
   type CacheWarmingMode,
   type CacheWarmingStatus,
 } from "./cache-warming.js";
-import { estimateInput } from "./context.js";
+import { estimateInput, rewritesPrefix } from "./context.js";
 import { type ContextAccess, changeContext } from "./context-edit.js";
 import type { Price } from "./cost.js";
 import { type AgentEvent, now } from "./events.js";
@@ -151,17 +151,6 @@ export type PendingInput = {
  * 薄类层:持有留言队列与 AbortController,把 runTurn 串成会话。
  * 已投递内容在事件日志里;尚未投递的输入由宿主选择是否持久化。
  */
-/** 这些事件出现在请求之后,就说明模型下一次看到的不再是那次请求的延伸。 */
-const REWRITES_CONTEXT: ReadonlySet<string> = new Set([
-  "context/edit",
-  "context/drop",
-  "context/select",
-  "context/branch",
-  "compaction",
-  "session/start",
-  "session/model",
-]);
-
 export class Agent {
   private queue: PendingInput[] = [];
   /** 初建只收通知;显式工作才可续跑;停止后拒收迟到的扩展消息。 */
@@ -246,8 +235,10 @@ export class Agent {
       // 日志只追加:新的回答与工具结果只会延长前缀,只有这几类事件会改写它。
       isCurrent: () => {
         if (this.provider.model !== request.provider.model) return false;
-        for (let index = from; index < log.events.length; index++)
-          if (REWRITES_CONTEXT.has(log.events[index]?.type ?? "")) return false;
+        for (let index = from; index < log.events.length; index++) {
+          const event = log.events[index];
+          if (event && rewritesPrefix(event)) return false;
+        }
         return true;
       },
     });

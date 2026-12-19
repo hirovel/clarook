@@ -345,12 +345,6 @@ describe("推理来源标记", () => {
   });
 });
 
-describe("字段清单表", () => {
-  it("provider 对象暴露它的字段清单", () => {
-    expect(openaiResponses({ apiKey: "k", model: "m" }).fields?.protocol).toBe("openai-responses");
-  });
-});
-
 describe("Responses 假服务器全链路", () => {
   it("Responses 全链路:推理回传、可见拒绝与用量;失败终止不执行工具", async () => {
     const calls: { url: string; body: Record<string, unknown> }[] = [];

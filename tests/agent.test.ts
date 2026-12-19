@@ -1515,7 +1515,32 @@ describe("Agent", () => {
     off.agent.configure({ cacheWarming: "off" });
     await advance(270_000);
     expect(off.agent.cacheWarmingStatus.reason).toBe("cache warming disabled");
-    for (const session of [streaming, cheap, noLifetime, fixedBudget, late, off])
+    // 空闲时换了工具集或 MCP 增删工具:下一次请求的工具声明已变,旧前缀不再值得保。
+    const retooled = boot(400_000, "idle");
+    await retooled.agent.prompt("x");
+    retooled.log.append({ type: "session/slot", at: "", slot: "tools", value: "off: beta" });
+    const remoteTools = boot(400_000, "idle");
+    await remoteTools.agent.prompt("x");
+    remoteTools.log.append({
+      type: "ext/event",
+      at: "",
+      source: "mcp",
+      kind: "tools",
+      payload: { added: ["docs_search"], removed: [] },
+    });
+    await advance(270_000);
+    for (const session of [retooled, remoteTools])
+      expect(session.agent.cacheWarmingStatus.reason).toBe("conversation context changed");
+    for (const session of [
+      streaming,
+      cheap,
+      noLifetime,
+      fixedBudget,
+      late,
+      off,
+      retooled,
+      remoteTools,
+    ])
       expect(session.calls).toHaveLength(1);
 
     // 扩展改写决定:不划算也发,并在记账里注明;改成 stop 则一直停到下一次真实请求。

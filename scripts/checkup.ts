@@ -2,9 +2,11 @@
 // 再跑一组自动判据(判据与报告在 cli/checkup.ts)。离线、只读:不联网、不改文件、不读凭据;
 // key 从不进会话文件,也不进这里的输出,报告可以原样贴回对话。
 // 用法:pnpm checkup sessions/<文件>.jsonl [--json]
+
+import { existsSync } from "node:fs";
 import { analyze, recordingCoverage, reportLines } from "../cli/checkup.js";
 import { loadRegistrySync, resolveCapabilities } from "../cli/registry.js";
-import { type KernelConfig, loadConfig, resolveModel } from "../src/config.js";
+import { defaultConfigPath, type KernelConfig, loadConfig, resolveModel } from "../src/config.js";
 import { type Price, usageTotals } from "../src/cost.js";
 import { EventLog } from "../src/log.js";
 
@@ -16,6 +18,8 @@ if (!file) {
 
 /** 价格只用来算费用;配置与登记簿都读不到就不算,不报错。 */
 function priceLookup(): (model: string) => Price | undefined {
+  // 配置不存在时 loadConfig 会写出模板;这里只读,没有配置就不算价格。
+  if (!existsSync(defaultConfigPath())) return () => undefined;
   let config: KernelConfig | undefined;
   try {
     config = loadConfig().config;

@@ -928,6 +928,32 @@ describe("费用汇总", () => {
       expect(acc.totals().costStatus).toBe("missing usage");
       expect(costReading(acc.totals())).toBe(costOf(first, price));
     }
+    // 分类只有官方 Decisions 按它的价目表;本地聊天模型等别家分类器按该模型自己的价格,查不到就是没有价格。
+    const classified = { inputTokens: 1_000_000, outputTokens: 1 };
+    const classify = (provider: string, model: string) =>
+      [
+        ...events.slice(0, 3),
+        { type: "model/operation", at: "", operation: "classify", provider, model },
+        { type: "request/usage", at: "", request: 3, provider, model, usage: classified },
+        { type: "model/operation-end", at: "", request: 3, status: "success" },
+      ] as AgentEvent[];
+    const local = { input: 0.05, output: 0.1 };
+    const localPrice = (model: string) =>
+      model === "llama.cpp/qwen3-8b" ? local : model === "m" ? price : undefined;
+    expect(usageTotals(classify("llama.cpp", "qwen3-8b"), localPrice).cost).toBeCloseTo(
+      costOf(first, price) + costOf(classified, local),
+      9,
+    );
+    expect(
+      usageTotals(classify("llama.cpp", "qwen3-8b"), (model) =>
+        model === "m" ? price : undefined,
+      ),
+    ).toMatchObject({ costStatus: "missing price", knownCost: costOf(first, price) });
+    // 超过 272k 输入的长上下文档:每百万 0.2 美元。
+    expect(usageTotals(classify("openai", "gpt-6-luna"), localPrice).cost).toBeCloseTo(
+      costOf(first, price) + 0.2,
+      9,
+    );
     const late: AgentEvent = {
       type: "request/usage",
       at: "",

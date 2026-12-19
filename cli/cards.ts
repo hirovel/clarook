@@ -1,5 +1,5 @@
 import { contentText } from "../src/tool-result.js";
-import { actionKeys, K, keyLabel, pairLabel } from "./keybindings.js";
+import { actionKeys, joinPair, K, keyLabel, pairLabel } from "./keybindings.js";
 // 主屏的文字:直印的对话流。原则是"安静的流,响的变化":用户消息、回复、调用、结果直接印,记账不进正文;
 // 只有上下文发生了别的工具看不见的事(前缀被重算、压缩、消息被编辑、缓存命中率掉、窗口是假设值)才多出一行说明。
 // 版式:两列标记列(› 用户,» 调用,└ 结果,· 思考与说明,≈ 上下文变化,✎ 编辑,✗ 失败,≡ 折起的步),
@@ -19,9 +19,9 @@ import {
   unchangedTextPrefix,
 } from "./input-comparison.js";
 import { fmtMs, fmtTok, plural } from "./inspector-format.js";
-import { fmtWindow } from "./registry.js";
 import { c, G } from "./theme.js";
 import { plainDisplayText } from "./tui-format.js";
+import { sliceByColumn, visibleWidth } from "./ui/index.js";
 
 type RequestEvent = Extract<AgentEvent, { type: "request" }>;
 type Usage = NonNullable<Extract<AgentEvent, { type: "assistant/message" }>["usage"]>;
@@ -56,13 +56,18 @@ export function liveTail(text: string): string {
   );
 }
 
-export function firstLine(s: string, max = 60): string {
+/**
+ * 一行摘要:首个非空行去掉首尾空白,超过 max 列时截到 max 列再加省略号。
+ * 按字素与显示宽度截:不切开表情的代理对,中文一字两列。原样取首行用 inspector-format 的 firstLine。
+ * 来源是模型、工具或 MCP 的文字,先去掉终端控制序列:摘要只是纯文本,不带链接与样式。
+ */
+export function summaryLine(s: string, max = 60): string {
   const l =
-    s
+    plainDisplayText(s)
       .split("\n")
       .find((x) => x.trim())
       ?.trim() ?? "";
-  return l.length > max ? `${l.slice(0, max)}…` : l;
+  return visibleWidth(l) <= max ? l : `${sliceByColumn(l, 0, max, true)}…`;
 }
 
 // 消息对象在一次投影里是固定的,复用原有的 token 估算。
@@ -202,7 +207,7 @@ export function changeNote(input: ChangeInput): string | undefined {
       note(
         c.danger(G.ask),
         c.subtle(
-          `context window assumed ${fmtWindow(input.contextWindow ?? 0)} · set contextWindow in the config to be sure`,
+          `context window assumed ${fmtTok(input.contextWindow ?? 0)} · set contextWindow in the config to be sure`,
         ),
       ),
     );
@@ -244,7 +249,7 @@ export function changeNote(input: ChangeInput): string | undefined {
     keep < input.previous.length || comparison.providerState === "changed"
       ? (input.droppedThinking ?? 0)
       : 0;
-  if (thinking > 0) parts.push(`${thinking} thinking block${thinking > 1 ? "s" : ""} dropped`);
+  if (thinking > 0) parts.push(`${plural(thinking, "thinking block")} dropped`);
   if (parts.length === 0) return lines[0];
   const recomputed = messages.length - keep;
   lines.push(
@@ -282,7 +287,7 @@ export function thinkingKind(kind: "full" | "summary" | undefined): string {
   return "kind unknown";
 }
 
-/** 思考:缺省一行淡斜体首句,多于一行或被截断时带 (N lines · Ctrl+T);Ctrl+T 展开成全文。 */
+/** 思考:缺省一行淡斜体首句,多于一行或被截断时带 (N lines · 展开键);按 app.thinking.toggle 展开成全文。 */
 export function thinkingLines(
   text: string,
   kind: "full" | "summary" | undefined,
@@ -293,10 +298,10 @@ export function thinkingLines(
   const all = body ? body.split("\n") : [];
   const sign = c.subtle(G.note);
   if (!expanded) {
-    const first = firstLine(body, width);
+    const first = summaryLine(body, width);
     const more =
       all.length > 1 || first.endsWith("…")
-        ? `  ${c.subtle(`(${plural(all.length, "line")} · Ctrl+T)`)}`
+        ? `  ${c.subtle(`(${plural(all.length, "line")} · ${keyLabel("app.thinking.toggle")})`)}`
         : "";
     return [`${sign} ${c.subtle(c.italic(first))}${more}`];
   }
@@ -364,7 +369,7 @@ export function resultLines(
   const tone = abnormal ? c.muted : c.subtle;
   const body = (l: string) => `  ${customBody ? l : tone(l)}`;
   const more = (n: number, where: string) =>
-    `  ${c.muted(`… +${plural(n, "line")}${where} · Ctrl+O`)}`;
+    `  ${c.muted(`… +${plural(n, "line")}${where} · ${keyLabel("app.tools.expand")}`)}`;
   const view = abnormal ? "head" : opts.view;
   const head = abnormal ? Math.max(opts.head, ERROR_LINES) : opts.head;
   const limit = view === "count" ? 0 : head;
@@ -396,7 +401,7 @@ export function errorCardLines(
   const status = e.status !== undefined ? ` · HTTP ${e.status}` : "";
   return [
     `${c.danger(G.err)} ${c.bold(c.danger(`request #${ctx.n} failed`))}  ${c.muted(`${kind}${status}`)}`,
-    `  ${c.text(plainDisplayText(e.provider ?? firstLine(e.error, 120)))}`,
+    `  ${c.text(plainDisplayText(e.provider ?? summaryLine(e.error, 120)))}`,
     `  ${c.muted("next")}  ${c.text(ctx.hint)}`,
     `  ${c.subtle(
       e.body
@@ -427,14 +432,24 @@ export function thesisLines(): string[] {
   ];
 }
 
+/**
+ * 在用户消息间跳转的键。缺省第一个键 Ctrl+Shift+↑ 常被终端自己用掉,动作有两个键时写第二个,
+ * 与粘贴图片的提示同一规则;只有一个键时写它。
+ */
+function promptJumpLabel(): string {
+  const label = (action: "tui.altScreen.previousPrompt" | "tui.altScreen.nextPrompt") =>
+    keyLabel(action, actionKeys(action).length > 1 ? 1 : 0);
+  return joinPair(label("tui.altScreen.previousPrompt"), label("tui.altScreen.nextPrompt"), " ");
+}
+
 /** 命令面板的快捷键说明。 */
 export function shortcutLines(): string[] {
   const k = (key: string, what: string) => `  ${c.text(key.padEnd(12))} ${c.muted(what)}`;
   return [
     c.muted("Shortcuts"),
-    k("Enter", "send; while running, add to the current turn"),
+    k(K.submit, "send; while running, add to the current turn"),
     k(keyLabel("app.message.followUp"), "follow-up after the current turn"),
-    k("Shift+Enter", "new line"),
+    k(keyLabel("tui.input.newLine"), "new line"),
     k(
       actionKeys("app.clipboard.pasteImage").length > 1
         ? keyLabel("app.clipboard.pasteImage", 1)
@@ -448,12 +463,15 @@ export function shortcutLines(): string[] {
     k(`${K.move} / ${K.enter}`, "select and confirm menu actions; numbers select only"),
     k(K.sides, "select settings actions or inspector sessions and sections"),
     k(keyLabel("app.palette"), "search commands, models, skills and templates"),
-    k("PgUp PgDn", "page through transcript in fullscreen mode"),
+    k(
+      pairLabel("tui.altScreen.pageUp", "tui.altScreen.pageDown", " "),
+      "page through transcript in fullscreen mode",
+    ),
     k(
       pairLabel("app.request.previous", "app.request.next", " "),
       `select request · ${K.submit} folds or unfolds`,
     ),
-    k("Ctrl+↑ ↓", "jump between user prompts"),
+    k(promptJumpLabel(), "jump between user prompts"),
     k(keyLabel("app.editor.external"), "edit draft in external editor"),
     k(keyLabel("app.context"), "context workbench · inspect or edit messages"),
     k(

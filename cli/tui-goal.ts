@@ -3,7 +3,8 @@ import { costOf, fmtCostApprox } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { GoalState } from "./goal.js";
-import { fmtTok, pctOf } from "./inspector-format.js";
+import { fmtTok, pctOf, plural } from "./inspector-format.js";
+import { keyLabel } from "./keybindings.js";
 import { textReview } from "./session-view.js";
 import { c } from "./theme.js";
 import { hangLine } from "./tui-block.js";
@@ -46,7 +47,7 @@ function checkCost(ctx: TuiContext, g: Readonly<GoalState>): string {
     );
     cost = price && cost !== undefined ? cost + costOf(receipt.usage, price) : undefined;
   }
-  const parts = [`${g.checks.length} check${g.checks.length === 1 ? "" : "s"}`];
+  const parts = [`${plural(g.checks.length, "check")}`];
   if (reported) {
     parts.push(`${fmtTok(input)} tokens in`, `${fmtTok(output)} out`);
     if (input > 0 && cached !== undefined) parts.push(`cache ${pctOf(cached, input)}`);
@@ -101,7 +102,7 @@ function open(ctx: TuiContext): void {
       c.subtle(
         g.phase === "ended"
           ? "/goal CONDITION sets a new goal"
-          : "Each check is one request, listed as goal check in the inspector (Ctrl+R) · /goal clear ends it",
+          : `Each check is one request, listed as goal check in the inspector (${keyLabel("app.inspector")}) · /goal clear ends it`,
       ),
     ].join("\n");
   };

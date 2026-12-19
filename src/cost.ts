@@ -28,6 +28,9 @@ export function costOf(u: Usage, price: Price): number {
   );
 }
 
+/** 官方 Decisions 端点的固定模型名;它的价目不在模型目录里,就是下面这张表。 */
+export const DECISIONS_MODEL = "gpt-6-luna";
+
 /** OpenAI 官方全球 Decisions Standard 基础估价,2026-11-17 核对。 */
 function decisionsPrice(inputTokens: number): Price {
   const factor = inputTokens > 272_000 ? 2 : 1;
@@ -87,6 +90,8 @@ export class UsageAccumulator {
       reason: "compaction" | "ordinary" | ModelOperation;
       settled: boolean;
       price: Price | undefined;
+      /** 官方 Decisions 分类:按回执里的输入量取它自己的价目档,不用 price。 */
+      decisions?: true;
     }
   >();
   private readonly pending = new Set<number>();
@@ -221,11 +226,17 @@ export class UsageAccumulator {
       return;
     }
     if (e.type === "model/operation") {
+      const model = `${e.provider}/${e.model}`;
+      // 官方 Decisions 只以这个固定模型名登记(cli/provider-registry.ts 的 openAIOperations);
+      // 别家的分类器(聊天模型读下一个 token、决策端点)按该模型自己的价格。
+      const decisions = e.operation === "classify" && e.model === DECISIONS_MODEL;
+      const price = e.operation === "classify" && !decisions ? this.priceFor?.(model) : undefined;
       this.requests.set(index, {
-        model: `${e.provider}/${e.model}`,
+        model,
         reason: e.operation,
         settled: false,
-        price: undefined,
+        price: price && { ...price },
+        ...(decisions && { decisions: true as const }),
       });
       this.operations.add(index);
       return;
@@ -249,9 +260,7 @@ export class UsageAccumulator {
       if (!e.usage) this.unreported.add(e.request);
       // Decisions 的计价独立于同名聊天模型,按已返回的完整输入决定长上下文档。
       const price =
-        request.reason === "classify" && e.usage
-          ? decisionsPrice(e.usage.inputTokens)
-          : request.price;
+        request.decisions && e.usage ? decisionsPrice(e.usage.inputTokens) : request.price;
       this.accumulate(
         e.usage,
         price,

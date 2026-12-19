@@ -291,7 +291,6 @@ export function llmSummarize(
     callStyle?: "replay" | "standalone";
     /** 独立调用时可换便宜摘要模型;缺省用主 provider。 */
     provider?: Provider;
-    exemptFirstUserMessage?: boolean;
     /** 只用于本次摘要请求;0 沿用 provider 配置,未设置时用内置摘要额度。 */
     maxTokens?: number;
     /** reduced 保留 10% 收益门;smaller 与 reduced 都要求整体上下文变小。 */
@@ -304,7 +303,6 @@ export function llmSummarize(
   const {
     prompt = summaryPrompt("checkpoint"),
     callStyle = "replay",
-    exemptFirstUserMessage = true,
     acceptance = "complete",
     maxTokens = MODEL_SUMMARY_REFERENCE.values.compactionMaxTokens,
     appendCallPaths = MODEL_SUMMARY_REFERENCE.values.compactionAppendCallPaths,
@@ -330,7 +328,7 @@ export function llmSummarize(
         break;
       }
     }
-    const from = exemptFirstUserMessage && firstUser >= 0 ? firstUser + 1 : 1;
+    const from = firstUser >= 0 ? firstUser + 1 : 1;
     if (cut <= from + 1) return null; // 可覆盖区太小
     if (cut <= state.coversUpTo) return null; // 相比上次压缩无进展
 

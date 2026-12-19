@@ -14,6 +14,7 @@ import {
   type Preset,
   type PromptSectionName,
   type ResultView,
+  type SkillsConfig,
   type ToolPromptStyle,
   type ToolPromptsConfig,
 } from "../src/config.js";
@@ -47,15 +48,6 @@ function parseRegisteredSetting(key: string, value: string): unknown {
   if (!def) throw new Error(`Unknown setting ${key}`);
   return parseSetting(def, value);
 }
-
-export const PROMPT_SECTION_NAMES: PromptSectionName[] = [
-  "role",
-  "env",
-  "instructions",
-  "memory",
-  "skills",
-  "append",
-];
 
 export type CommonArgs = {
   /** 代码执行设置按字段合并,显式 CLI 值优先。 */
@@ -297,6 +289,18 @@ export function parsePreservation(
   return {
     policy: ratio(n),
     label: `${strategy === "summary" ? "keepCheckpointRatio" : "keepRatio"}(${n})`,
+  };
+}
+
+/** 参数里的技能设置 → SkillsConfig。系统提示词的技能段与 skill 工具共用这一份映射。 */
+export function skillsConfig(
+  args: Pick<CommonArgs, "skillsMode" | "skillsInclude" | "skillsLoad" | "skillsSources">,
+): SkillsConfig {
+  return {
+    ...(args.skillsMode && { mode: args.skillsMode }),
+    ...(args.skillsInclude !== undefined && { include: args.skillsInclude }),
+    ...(args.skillsLoad && { load: args.skillsLoad }),
+    ...(args.skillsSources && { sources: args.skillsSources }),
   };
 }
 
@@ -661,19 +665,9 @@ export function parseCommonArgs(
         out.claudeCommands = false;
         break;
       case "--prompt-sections": {
-        const v = takeValue(i++, a);
-        const names = v
-          .split(",")
-          .map((x) => x.trim())
-          .filter(Boolean);
-        for (const n of names) {
-          if (!PROMPT_SECTION_NAMES.includes(n as PromptSectionName)) {
-            throw new Error(
-              `unknown prompt section "${n}"; choices: ${PROMPT_SECTION_NAMES.join(" ")}`,
-            );
-          }
-        }
-        out.promptSections = names as PromptSectionName[];
+        // none 在登记表里是“不设”,与配置里同义:落到下一层或内置顺序。
+        const sections = parseRegisteredSetting("prompt.sections", takeValue(i++, a));
+        if (sections) out.promptSections = sections as PromptSectionName[];
         break;
       }
       case "--instructions-as":
@@ -803,6 +797,8 @@ export const USAGE = `Usage
   clarook rpc [options]                  bidirectional JSONL control over stdin/stdout
   clarook once "task" [options]          one-shot mode: run one turn and exit; stdout is the reply
   clarook replay <session.jsonl> [--request N] [--compaction N [--json]] [--messages]
+  clarook llama connect|list|load|unload|search|quants|download   manage a llama.cpp router server; --help for details
+  clarook themes [show [NAME] | --html FILE]   list themes, print a specimen, or write the specimens as a web page
 
 Options
   --model provider/model[:LEVEL] default: the config's default model; a :LEVEL suffix such as :high sets --effort
@@ -857,24 +853,27 @@ Options
   --subagent-completion MODE     continue or notify when background work finishes (default: continue)
   --mcp-exposure server=direct|deferred|codemode|hidden  override one merged MCP server for this start; default codemode
   --mcp-tool-exposure 'server={"read_*":"deferred"}'  raw-tool rules: exact name, then first matching * pattern
+  --mcp-reconnect a,b            MCP servers to reconnect when switching sessions; other healthy connections are reused
   --codemode-availability auto|on|off  enable code automatically for code-mode tools; default auto
   --codemode-mode on|only             keep direct tools or route them through code; default on
+  --codemode-store branch|ephemeral   save successful script JSON on the current branch, or keep it within one script; default branch
   --codemode-memory-limit-mib N       worker heap limit; default 256
   --codemode-timeout-ms N             script deadline; default 0 (unlimited)
   --codemode-max-workers N            process-wide simultaneous workers; default 2
   --codemode-queue-timeout-ms N        worker admission wait; default 60000
   --codemode-max-output-tokens N       explicit script output budget; default 10000
   --codemode-inline-budget N          inline tool declaration budget; default 3000
-  --no-save-inputs               disable local draft and pending-input saving (default: on)
+  --save-inputs | --no-save-inputs   local draft and pending-input saving (default: on)
   --file-history true|false      save files before write and edit change them, for /files (default true)
   --fold                         tool results start folded (the default; config fold: false starts unfolded; Ctrl+O toggles)
-  --show-cost-estimate           add cost details to /inspect usage and JSON summaries (default: off)
+  --show-cost-estimate | --hide-cost-estimate   cost details in /inspect usage and JSON summaries (default: off)
   --screen alt|main              alt (default): fixed header and status, own scrolling, mouse, search; main keeps the terminal scrollback
   --external-editor COMMAND     edit the current draft with Ctrl+G (uses VISUAL or EDITOR by default)
   --after-edit COMMAND           run after each write or edit; {file} is the changed file, already quoted; a failing exit code appends the output to the tool result
   --notify unfocused|always|off  desktop notification when a turn ends (default: only while the terminal is unfocused)
   --check-updates | --no-check-updates  check for a newer release at TUI startup (default: on); never installs automatically
   --offline                      no automatic network activity: no release check, no model catalog refresh
+  -p, --prompt TEXT              one-shot mode: the task, for text that starts with - or would follow --worktree
   --json                         one-shot mode: print a structured result
   --events                       one-shot mode: write every event to stdout as a JSON line
   -h, --help
@@ -1167,11 +1166,33 @@ export function applyPreset(
   if (project) applyLayer(project, join(cwd, ".clarook", PROJECT_SETTINGS_FILE));
   if (config.defaults) applyLayer(config.defaults, `defaults of ${defaultConfigPath()}`);
   // prompt 段同样按 预设 > 项目 > defaults > 配置顶层 prompt 合并;命令行给了的字段不动。
+  // 每个字段与别的登记键一样经 layerSetting 核对,出错时指明给出这个值的那一层。
+  const promptLayers: [Preset["prompt"], string][] = [
+    [preset?.prompt, `preset ${args.preset} of ${defaultConfigPath()}`],
+    [project?.prompt, join(cwd, ".clarook", PROJECT_SETTINGS_FILE)],
+    [config.defaults?.prompt, `defaults of ${defaultConfigPath()}`],
+    [config.prompt, defaultConfigPath()],
+  ];
+  // 取给出该字段的最高一层:[值, 层的位置]。
+  const promptTop = (pick: (prompt: NonNullable<Preset["prompt"]>) => unknown) =>
+    promptLayers
+      .map(([layer, where]) => [layer && pick(layer), where] as const)
+      .find(([value]) => value !== undefined);
+  const promptSetting = (key: string, pick: (prompt: NonNullable<Preset["prompt"]>) => unknown) => {
+    const top = promptTop(pick);
+    return top && layerSetting(`prompt.${key}`, top[0], top[1]);
+  };
   const prompt = {
-    ...config.prompt,
-    ...config.defaults?.prompt,
-    ...project?.prompt,
-    ...preset?.prompt,
+    memory: promptSetting("memory", (p) => p.memory) as boolean | undefined,
+    claudeInstructions: promptSetting("claudeInstructions", (p) => p.claudeInstructions) as
+      | boolean
+      | undefined,
+    claudeCommands: promptSetting("claudeCommands", (p) => p.claudeCommands) as boolean | undefined,
+    sections: promptSetting("sections", (p) => p.sections) as PromptSectionName[] | undefined,
+    instructionsAs: promptSetting("instructionsAs", (p) => p.instructionsAs) as
+      | "system"
+      | "user"
+      | undefined,
   };
   if (out.memory === undefined && prompt.memory !== undefined) out.memory = prompt.memory;
   if (out.claudeInstructions === undefined && prompt.claudeInstructions !== undefined)
@@ -1182,18 +1203,28 @@ export function applyPreset(
   if (out.instructionsAs === undefined && prompt.instructionsAs) {
     out.instructionsAs = prompt.instructionsAs;
   }
-  const skills = {
-    ...config.prompt?.skills,
-    ...config.defaults?.prompt?.skills,
-    ...project?.prompt?.skills,
-    ...preset?.prompt?.skills,
-  };
-  if ("list" in skills)
+  if (promptLayers.some(([layer]) => layer?.skills && "list" in layer.skills))
     throw new Error("prompt.skills.list was removed; use prompt.skills.mode: manual or auto.");
+  // "all" 是 include 的字符串取值,登记类型是列表,形态核对放不过它,原样取用。
+  // 名字数组也原样取用:它已经是结构化的值,经文本解析的话名叫 none、unset、- 的技能会被当成记号。
+  const include = promptTop((p) => p.skills?.include)?.[0];
+  const skills = {
+    mode: promptSetting("skills.mode", (p) => p.skills?.mode) as CommonArgs["skillsMode"],
+    include:
+      include === "all" || (Array.isArray(include) && include.every((n) => typeof n === "string"))
+        ? (include as CommonArgs["skillsInclude"])
+        : (promptSetting(
+            "skills.include",
+            (p) => p.skills?.include,
+          ) as CommonArgs["skillsInclude"]),
+    load: promptSetting("skills.load", (p) => p.skills?.load) as CommonArgs["skillsLoad"],
+  };
   if (skills.mode) out.skillsMode = skills.mode;
   if (skills.include !== undefined) out.skillsInclude = skills.include;
   if (skills.load) out.skillsLoad = skills.load;
-  if (skills.sources !== undefined) out.skillsSources = parseSkillSources(skills.sources);
+  // sources 是对象:layerSetting 把对象摊成文本,登记解析器却要 JSON;它自己的解析器已逐项核对。
+  const sources = promptTop((p) => p.skills?.sources)?.[0];
+  if (sources !== undefined) out.skillsSources = parseSkillSources(sources);
   if (project) {
     // 同一份参数不读项目层再解析一遍;两边不同的键就是项目层给的。
     const [mine, theirs] = [out, applyPreset({ ...args, trust: false }, config, cwd)].map(

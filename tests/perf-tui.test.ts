@@ -1,10 +1,9 @@
 // 界面运行与长会话回放的性能:防止每段增量或每次恢复重复处理累计全文。
-// ① 原样投影按事件对象缓存 → 两次投影里同一事件给同一个消息对象;upTo 参数不复制前缀。
-// ② 界面回放 2000+ 事件的会话在秒级以内(原先 2 秒起,9000 事件 48 秒)。
+// 原样投影的缓存同一性与 upTo 等价在 log.test.ts「同一日志投影不受读取者修改影响…」。
+// 界面回放 2000+ 事件的会话在秒级以内(原先 2 秒起,9000 事件 48 秒)。
 import { describe, expect, it } from "vitest";
 import { createTuiApp } from "../cli/tui-app.js";
 import { EventLog } from "../src/log.js";
-import { composeContext } from "../src/messages.js";
 import type { Provider } from "../src/provider.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
@@ -52,28 +51,6 @@ const ms = (fn: () => void): number => {
   fn();
   return performance.now() - t;
 };
-
-describe("投影缓存", () => {
-  it("原样消息在两次投影里是同一个对象;改过的不缓存;upTo 与切片前缀等价", () => {
-    const log = bigSession(5);
-    const a = composeContext(log.events);
-    const b = composeContext(log.events);
-    expect(a.messages.length).toBe(b.messages.length);
-    for (let i = 0; i < a.messages.length; i++) expect(a.messages[i]).toBe(b.messages[i]);
-    const prefix = composeContext(log.events.slice(0, 8));
-    const bounded = composeContext(log.events, 8);
-    expect(bounded.messages).toEqual(prefix.messages);
-    expect(bounded.provenance).toEqual(prefix.provenance);
-    expect(bounded.messages.length).toBeLessThan(a.messages.length);
-    log.append({ type: "context/edit", at: "", target: 1, field: "content", value: "changed" });
-    const c = composeContext(log.events);
-    expect(c.messages[1]).not.toBe(a.messages[1]);
-    expect(c.messages[1]).toMatchObject({ content: "changed", edited: true });
-    expect(c.messages[2]).toBe(a.messages[2]);
-    // 缓存的对象不会被投影改动:再来一次,内容一致
-    expect(composeContext(log.events).messages[2]).toEqual(a.messages[2]);
-  });
-});
 
 describe("界面运行与回放", () => {
   it("5000 段思考增量的接收回调在 100ms 内,最终原文与展开内容完整", async () => {

@@ -8,7 +8,7 @@ import {
   type Price,
   usageTotals,
 } from "../src/cost.js";
-import type { AgentEvent } from "../src/events.js";
+import { type AgentEvent, isConversationRequest } from "../src/events.js";
 import { isIdentity } from "../src/subagent.js";
 import { isGoalCheck } from "./goal.js";
 import { fmtMs } from "./inspector-format.js";
@@ -88,7 +88,7 @@ export function turnStarts(events: readonly AgentEvent[]): number[] {
         e.slot === "steering" ? e.injected : e.slot === "plan" || e.slot === "facts" ? 1 : 0;
     else if (e.type === "request") {
       claimed = 0;
-      if (pending !== undefined && (e.reason === "turn" || e.reason === "overflow-retry")) {
+      if (pending !== undefined && isConversationRequest(e)) {
         starts.push(pending);
         pending = undefined;
       }

@@ -2,7 +2,7 @@
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
 import { createTuiApp } from "../cli/tui-app.js";
-import { childEventLines } from "../cli/tui-render.js";
+import { childEventLines } from "../cli/tui-child.js";
 import { usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";

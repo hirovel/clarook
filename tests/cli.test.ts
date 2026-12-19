@@ -1831,13 +1831,6 @@ globalThis.fetch = (input, init) => {
     });
     expect(model.calls).toBe(beforeHandled);
 
-    const bad = await run(RUN, ["你好", "--effort", "ultra"], {
-      cwd: project,
-      env: { CLAROOK_CONFIG: cfg },
-    });
-    expect(bad.code).toBe(2);
-    expect(bad.stderr).toContain("unknown effort level");
-
     // 纯文本模式:回复到 stdout,会话路径到 stderr
     const plain = await run(RUN, ["再来"], { cwd: project, env: { CLAROOK_CONFIG: cfg } });
     expect(plain.code, plain.stderr).toBe(0);

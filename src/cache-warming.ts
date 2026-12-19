@@ -24,13 +24,13 @@ export type CacheWarmingDecision = {
 };
 
 /** 运行中的保活自真实请求起最多持续一小时。 */
-export const WARM_MAX_AGE_MS = 60 * 60_000;
+const WARM_MAX_AGE_MS = 60 * 60_000;
 /** 空闲时的续用估计随时间变差,时限更短。 */
-export const WARM_MAX_IDLE_AGE_MS = 30 * 60_000;
+const WARM_MAX_IDLE_AGE_MS = 30 * 60_000;
 /** 预期节省不到这个数(美元)就不发。 */
-export const WARM_MINIMUM_SAVINGS = 0.05;
+const WARM_MINIMUM_SAVINGS = 0.05;
 /** 空闲时条目过期前有真实请求到来的概率,取自参考实现的实测常数。 */
-export const WARM_IDLE_CONTINUATION = 0.15;
+const WARM_IDLE_CONTINUATION = 0.15;
 
 /** 在存活期的 90% 处刷新,且至少留 10 秒余量;存活期太短则没有可用时刻。 */
 export function warmDelayMs(ttlMs: number): number | undefined {

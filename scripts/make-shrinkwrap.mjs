@@ -38,7 +38,9 @@ function problems(lock) {
   const found = [];
   const top = lock.packages?.[""] ?? {};
   if (lock.name !== manifest.name || lock.version !== manifest.version)
-    found.push(`records ${lock.name}@${lock.version}, package.json is ${manifest.name}@${manifest.version}`);
+    found.push(
+      `records ${lock.name}@${lock.version}, package.json is ${manifest.name}@${manifest.version}`,
+    );
   if (JSON.stringify(top.dependencies ?? {}) !== JSON.stringify(manifest.dependencies ?? {}))
     found.push("dependency list differs from package.json");
   if (top.devDependencies) found.push("contains development dependencies");
@@ -49,7 +51,9 @@ function problems(lock) {
     // 别的平台的可选包本机不会装,无从对照。
     if (entry.optional && !installed.has(name)) continue;
     if (!installed.get(name)?.has(entry.version))
-      found.push(`${name}@${entry.version} is not the tested version (${[...(installed.get(name) ?? ["not installed"])].join(", ")})`);
+      found.push(
+        `${name}@${entry.version} is not the tested version (${[...(installed.get(name) ?? ["not installed"])].join(", ")})`,
+      );
   }
   return found;
 }
@@ -61,7 +65,9 @@ if (process.argv.includes("--check")) {
   }
   const found = problems(JSON.parse(readFileSync(target, "utf8")));
   if (found.length) {
-    console.error(`npm-shrinkwrap.json is out of date:\n  ${found.join("\n  ")}\nRun: node scripts/make-shrinkwrap.mjs`);
+    console.error(
+      `npm-shrinkwrap.json is out of date:\n  ${found.join("\n  ")}\nRun: node scripts/make-shrinkwrap.mjs`,
+    );
     process.exit(1);
   }
   console.log("npm-shrinkwrap.json matches package.json and the installed versions.");
@@ -96,11 +102,15 @@ if (process.argv.includes("--check")) {
     const found = problems(lock);
     if (found.length) {
       // 只设退出码:在这里直接退出会跳过下面对临时目录的回收。
-      console.error(`Resolved versions differ from the tested ones; nothing written:\n  ${found.join("\n  ")}`);
+      console.error(
+        `Resolved versions differ from the tested ones; nothing written:\n  ${found.join("\n  ")}`,
+      );
       process.exitCode = 1;
     } else {
       writeFileSync(target, `${JSON.stringify(lock, null, 2)}\n`);
-      console.log(`Wrote npm-shrinkwrap.json with ${Object.keys(lock.packages).length - 1} packages.`);
+      console.log(
+        `Wrote npm-shrinkwrap.json with ${Object.keys(lock.packages).length - 1} packages.`,
+      );
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

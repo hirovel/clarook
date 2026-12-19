@@ -8,20 +8,20 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { Type, type Static } from "@sinclair/typebox";
+import { type Static, Type } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
-import { stopProcessTree } from "../cli/process-tree.js";
 import { parsePreservation } from "../cli/args.js";
+import { stopProcessTree } from "../cli/process-tree.js";
 import { credentialsPath } from "../src/config.js";
 import { usageTotals } from "../src/cost.js";
 import { EventLog } from "../src/log.js";
@@ -288,7 +288,7 @@ function collectMetrics(trial: Trial, evidence: string): void {
       : [];
     if (files.length !== 1)
       throw new Error(`Expected one session recording; found ${files.length}.`);
-    const log = EventLog.load(join(directory, files[0]!));
+    const log = EventLog.load(join(directory, files[0] as string));
     try {
       const totals = usageTotals(log.events);
       trial.requests = log.events.filter((e) => e.type === "request").length;

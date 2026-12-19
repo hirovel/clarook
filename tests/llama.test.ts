@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { llamaCatalog } from "../cli/llama/catalog.js";
 import { LlamaClient, type LlamaModel } from "../cli/llama/client.js";
-import { runLlama } from "../cli/llama/manage.js";
+import { hubReference, runLlama } from "../cli/llama/manage.js";
 import { systemOneClassifier } from "../src/providers/system-one.js";
 import { clarookCli } from "./helpers/cli.js";
 import { testDirectory } from "./helpers/setup.js";
@@ -192,6 +192,7 @@ it("路由器:连接后目录跟随加载状态;加载、卸载、下载、搜�
   expect((await cli("llama", "unload", "b")).out).toContain("b: unloaded");
   expect(await available()).toEqual(["a"]);
   expect(find("b")?.status.value).toBe("unloaded");
+  // 出错退出 1 的接线只起这一次子进程;下载写法的校验在下面进程内看。
   expect((await cli("llama", "load", "missing")).code).toBe(1);
 
   // 搜索与量化档位:分片合并,投影文件跳过,Q4_K_M 排最前,受限仓库给出提示。
@@ -204,7 +205,8 @@ it("路由器:连接后目录跟随加载状态;加载、卸载、下载、搜�
   const downloaded = await cli("llama", "download", "owner/repo:Q4_K_M");
   expect(downloaded.out).toContain("25%");
   expect(downloaded.out).toContain("owner/repo:Q4_K_M: downloaded");
-  expect((await cli("llama", "download", "not a reference")).code).toBe(1);
+  expect(hubReference("not a reference")).toBe(false);
+  expect(hubReference("owner/repo")).toBe(true);
 
   // 下载中取消:结果是取消而不是完成;路由器收到对这个模型的卸载请求;不做完成后才有的目录重读。
   const abort = new AbortController();

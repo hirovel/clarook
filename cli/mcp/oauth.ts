@@ -1,10 +1,10 @@
 // MCP 的 OAuth 登录:按受保护资源元数据找到授权服务器,注册或使用配置的客户端,
 // 授权码加 PKCE 换取令牌,到期或被拒时刷新。令牌只写进 mcp-auth.json,不进日志、事件与报错文字。
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import * as http from "node:http";
 import { dirname, join } from "node:path";
-import { clarookHome } from "../../src/config.js";
+import { clarookHome, readJsonFile, writeFileAtomic } from "../../src/config.js";
 
 export type McpOAuthConfig = {
   /** 已在授权服务器登记的客户端;不写则动态注册。 */
@@ -69,7 +69,7 @@ export class McpAuthStore {
   private read(): Record<string, StoredAuth> {
     if (!existsSync(this.path)) return {};
     try {
-      const data = JSON.parse(readFileSync(this.path, "utf8"));
+      const data = readJsonFile(this.path) as Record<string, StoredAuth> | null;
       return data && typeof data === "object" && !Array.isArray(data) ? data : {};
     } catch {
       throw new Error(`${this.path} is not valid JSON. Fix or remove it, then sign in again.`);
@@ -77,9 +77,8 @@ export class McpAuthStore {
   }
   private write(data: Record<string, StoredAuth>): void {
     mkdirSync(dirname(this.path), { recursive: true });
-    writeFileSync(this.path, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-    // 文件早已存在时 mode 不生效,补一次。
-    chmodSync(this.path, 0o600);
+    // 原子替换:写到一半中断不会留下读不了的半份;新文件按 0600 建,不沿用旧文件的权限位。
+    writeFileAtomic(this.path, `${JSON.stringify(data, null, 2)}\n`);
   }
   get(name: string, url: string): StoredAuth | undefined {
     return this.read()[this.key(name, url)];

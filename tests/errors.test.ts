@@ -76,6 +76,9 @@ describe("classifyError", () => {
       "Range of input length should be [1, 129024]", // DashScope
       "custom-provider API error (413): Payload Too Large", // 任意家的 413
       "413", // 只有状态
+      '400 {"code":"context_length_exceeded"}', // OpenAI 错误码
+      "prompt is too long: 210000 tokens > 200000", // Anthropic
+      "This model's maximum context length is 131072 tokens", // OpenAI 旧文案
     ];
     const ordinary = [
       "Throttling error: Too many tokens, please wait before trying again.", // Bedrock 限流
@@ -87,6 +90,8 @@ describe("classifyError", () => {
       "4130 failed to parse request",
       "500 `model runner crashed unexpectedly`",
       "file size exceeds the limit of 20 MB",
+      "Rate limit reached for tokens per minute", // OpenAI 限流
+      "fetch failed",
     ];
     expect(overflow.filter((text) => !isContextOverflow(new Error(text)))).toEqual([]);
     expect(ordinary.filter((text) => isContextOverflow(new Error(text)))).toEqual([]);

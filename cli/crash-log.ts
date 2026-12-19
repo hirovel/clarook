@@ -1,9 +1,8 @@
 // 崩溃与终端丢失的记录(照 pi 的 crash-log):界面异常退出时记一条,下次启动界面时说一次上次为什么退出。
 // 只记时间、类型、错误信息那一行、会话文件路径与版本;不记提示词、模型输出、文件内容、环境变量或堆栈。
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { clarookHome } from "../src/config.js";
+import { clarookHome, writeFileAtomic } from "../src/config.js";
 import { stripTerminalSequences } from "./ui/text.js";
 import { installedVersion } from "./update-check.js";
 
@@ -85,16 +84,10 @@ export function readCrashLog(path = crashLogPath()): CrashRecord[] {
   }
 }
 
-// 临时文件同目录再改名:并发的两个进程最多丢一条,不会留下半份 JSON。
+// 原子替换:并发的两个进程最多丢一条,不会留下半份 JSON。
 function writeCrashLog(records: readonly CrashRecord[], path: string): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temp = `${path}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temp, `${JSON.stringify(records, null, 2)}\n`, { mode: 0o600 });
-    renameSync(temp, path);
-  } finally {
-    rmSync(temp, { force: true });
-  }
+  writeFileAtomic(path, `${JSON.stringify(records, null, 2)}\n`);
 }
 
 /** 已经在崩溃的调用方用:只尽力写,从不抛,记不下不能盖住原来的错误。 */

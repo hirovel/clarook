@@ -25,7 +25,8 @@ type Prepared = {
 };
 type NamedResource = { name: string; path: string; registeredBy?: string };
 
-function pathKey(path: string): string {
+/** 路径比较用的键:Windows 路径不分大小写,统一小写;别的平台原样。先做哪种解析(resolve、真实路径)由调用方定。 */
+export function pathKey(path: string): string {
   return process.platform === "win32" ? path.toLowerCase() : path;
 }
 

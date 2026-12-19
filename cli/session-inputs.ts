@@ -1,7 +1,8 @@
 // 待发送内容是会话的工作状态,不是模型上下文。快照只存最新值,投递凭日志中的 inputId 去重。
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import type { PendingInput } from "../src/agent.js";
+import { writeFileAtomic } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
 import type { ImageInput } from "../src/images.js";
 
@@ -136,21 +137,15 @@ export class SessionInputs {
     clearTimeout(this.timer);
     this.timer = undefined;
     if (!this.dirty || !this.enabled) return;
-    const temp = `${this.file}.tmp`;
     try {
       if (!this.state.draft.text && !this.state.draft.images?.length && !this.state.pending.length)
         rmSync(this.file, { force: true });
-      else {
-        writeFileSync(temp, JSON.stringify(this.state), { mode: 0o600 });
-        renameSync(temp, this.file);
-      }
+      else writeFileAtomic(this.file, JSON.stringify(this.state), 0o600, false);
       this.dirty = false;
       this.error = undefined;
     } catch (error) {
       this.error = (error as Error).message;
       throw error;
-    } finally {
-      rmSync(temp, { force: true });
     }
   }
   private saveQuietly(): void {

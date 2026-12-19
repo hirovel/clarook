@@ -11,6 +11,7 @@ vi.hoisted(() => {
   process.env.FORCE_COLOR = "1";
 });
 
+import { ansi256, type Rgb } from "../cli/color.js";
 import { fileUrl, osc8, PROMPT_MARK } from "../cli/terminal-extras.js";
 import {
   applyTheme,
@@ -160,24 +161,28 @@ describe("终端外观", () => {
       app.stop();
       expect(term.raw.join("")).toContain("\x1b[?2031l");
 
-      // 终端不认 24 位色:角色画成最近的 xterm-256 序号(eagle 深色的 accent 220;180;105 → 179,
-      // notice 122;186;224 → 110),整份文档没有 24 位颜色。深浅切换时已画出的行按序号换色(notice → 浅色 24);
-      // 旧序号恰好也是新色板某个颜色的序号时分不清,保持不动(accent 179 = 浅色 accentDim)。
+      // 终端不认 24 位色:角色画成最近的 xterm-256 序号,整份文档没有 24 位颜色。深浅切换时已画出的行按序号换色;
+      // 旧序号恰好也是新色板某个颜色的序号时分不清,保持不动。期望序号从当前主题的角色值换算,不写死色板。
       setColorDepth(false);
       applyTheme(resolveTheme("eagle", dir, { appearance: "dark" }));
+      const indexed = (color: Rgb) => `\x1b[38;5;${ansi256(color)}m`;
+      const darkAccent = indexed(currentTheme().accent);
+      const darkNotice = indexed(currentTheme().notice);
       const narrowTerm = new VirtualTerminal(100, 24);
       const narrow = boot(narrowTerm);
       await narrow.app.submit("hi");
       const narrowLine = (text: string) =>
         narrow.app.lines(100).find((line) => stripAnsi(line).includes(text)) ?? "";
-      expect(narrowLine("› hi")).toContain("\x1b[38;5;179m");
-      expect(narrowLine("const a")).toContain("\x1b[38;5;110m");
+      expect(narrowLine("› hi")).toContain(darkAccent);
+      expect(narrowLine("const a")).toContain(darkNotice);
       narrowTerm.feed("\x1b[?997;2n");
-      expect(narrowLine("const a")).toContain("\x1b[38;5;24m");
-      expect(narrowLine("const a")).not.toContain("\x1b[38;5;110m");
+      const lightNotice = indexed(currentTheme().notice);
+      expect(lightNotice).not.toBe(darkNotice);
+      expect(narrowLine("const a")).toContain(lightNotice);
+      expect(narrowLine("const a")).not.toContain(darkNotice);
       expect(narrow.app.lines(100).join("\n")).not.toContain("38;2;");
       narrowTerm.feed("\x1b]11;rgb:0000/0000/0000\x07");
-      expect(narrowLine("const a")).toContain("\x1b[38;5;110m");
+      expect(narrowLine("const a")).toContain(indexed(currentTheme().notice));
       narrow.app.stop();
       setColorDepth(true);
       // 探测照 pi:COLORTERM 或 TERM 以 -direct 结尾才算 24 位;GNU screen 只认 -direct,继承来的 COLORTERM 不算。

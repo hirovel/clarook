@@ -14,8 +14,9 @@ import {
   resolveModel,
   saveCredential,
 } from "../src/config.js";
-import { type AgentEvent, now } from "../src/events.js";
-import { history } from "../src/history.js";
+import { DECISIONS_MODEL } from "../src/cost.js";
+import { type AgentEvent, isConversationRequest, now } from "../src/events.js";
+import { history, isNavigation } from "../src/history.js";
 import { freezeJson, losslessJsonSnapshot } from "../src/json-snapshot.js";
 import type { EventLog } from "../src/log.js";
 import { composeContext, type Message } from "../src/messages.js";
@@ -29,7 +30,7 @@ import {
 } from "../src/provider.js";
 import { chatClassifier } from "../src/providers/chat-classify.js";
 import { OPENAI_OPERATIONS_BASE } from "../src/providers/model-operation-http.js";
-import { DECISIONS_MODEL, openAIDecisions } from "../src/providers/openai-decisions.js";
+import { openAIDecisions } from "../src/providers/openai-decisions.js";
 import { OPENAI_IMAGE_MODEL, openAIImages } from "../src/providers/openai-images.js";
 import { systemOneClassifier } from "../src/providers/system-one.js";
 import type { JsonValue } from "../src/tool-result.js";
@@ -92,11 +93,7 @@ function previousModel(events: readonly AgentEvent[]): ModelIdentity | undefined
     const requestIndex = event.request;
     if (requestIndex === undefined || requestIndex >= index || !route.has(requestIndex)) continue;
     const request = events[requestIndex];
-    if (
-      request?.type !== "request" ||
-      (request.reason !== "turn" && request.reason !== "overflow-retry")
-    )
-      continue;
+    if (request?.type !== "request" || !isConversationRequest(request)) continue;
     const effort = request.effort as EffortLevel | undefined;
     return {
       modelLocator: request.provider ? `${request.provider}/${request.model}` : request.model,
@@ -512,7 +509,7 @@ export class ProviderRegistry {
       if (log && baseline) {
         for (let index = request.events.length; index < log.events.length; index++) {
           const event = log.events[index];
-          if (event?.type === "context/select" || event?.type === "context/branch")
+          if (event && isNavigation(event))
             throw new Error("Model context changed during routing.");
         }
         const current = composeContext(log.events);

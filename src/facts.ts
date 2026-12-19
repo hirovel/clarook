@@ -11,9 +11,9 @@ export type FactsConfig = { repeats?: boolean; slow?: boolean; date?: boolean };
 export const DEFAULT_FACTS: Required<FactsConfig> = { repeats: true, slow: true, date: true };
 
 /** 慢调用的判据:至少 30 秒,且超过本会话该工具中位耗时的五倍;样本少于三个不评判。 */
-export const SLOW_FLOOR_MS = 30_000;
-export const SLOW_FACTOR = 5;
-export const SLOW_MIN_SAMPLES = 3;
+const SLOW_FLOOR_MS = 30_000;
+const SLOW_FACTOR = 5;
+const SLOW_MIN_SAMPLES = 3;
 
 const argsKey = (args: unknown): string => JSON.stringify(args ?? null);
 

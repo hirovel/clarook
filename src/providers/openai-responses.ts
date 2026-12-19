@@ -51,7 +51,7 @@ export type OpenAIReasoningOpaque = {
   items: ReasoningItem[];
 };
 
-export function isOpenAIReasoningOpaque(x: unknown): x is OpenAIReasoningOpaque {
+function isOpenAIReasoningOpaque(x: unknown): x is OpenAIReasoningOpaque {
   return (
     typeof x === "object" &&
     x !== null &&
@@ -71,15 +71,15 @@ type OutputItem = {
   content?: { type: string; text?: string; refusal?: string }[];
 };
 
-type ResponsesUsage = {
+export type ResponsesUsage = {
   input_tokens?: number;
   output_tokens?: number;
   input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
   output_tokens_details?: { reasoning_tokens?: number };
 };
 
-/** 普通回答和独立压缩共用计费口径;压缩用量不表示新窗口大小。 */
-function responseUsage(u: ResponsesUsage | undefined): Usage | undefined {
+/** 普通回答、独立压缩与 Decisions 回执共用字段映射;压缩用量不表示新窗口大小。 */
+export function responseUsage(u: ResponsesUsage | undefined): Usage | undefined {
   if (!u) return undefined;
   const cached = u.input_tokens_details?.cached_tokens;
   const written = u.input_tokens_details?.cache_write_tokens;
@@ -504,7 +504,7 @@ function requestRest(request: Record<string, unknown>): string {
 }
 
 /** 新输入以"上次输入加上次回答"为前缀时,返回新增的那一段;否则 undefined。 */
-export function continuationDelta(
+function continuationDelta(
   request: Record<string, unknown>,
   previous: Continuation,
 ): unknown[] | undefined {

@@ -2,6 +2,7 @@
 // 同名以 config.json 为准且整条覆盖。${VAR} 与 ${VAR:-default} 展开;缺失的变量原样保留并报出来。
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { parseJsonText } from "../../src/config.js";
 import { type McpExposure, parseMcpSetting } from "../../src/settings.js";
 
 export type { McpExposure } from "../../src/settings.js";
@@ -112,7 +113,7 @@ export function readProjectMcpFile(cwd: string): ProjectMcpFile | undefined {
   if (!existsSync(file)) return undefined;
   const raw = readFileSync(file, "utf8");
   try {
-    const parsed = JSON.parse(raw) as { mcpServers?: ProjectMcpFile["servers"] };
+    const parsed = parseJsonText(raw) as { mcpServers?: ProjectMcpFile["servers"] };
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
       throw new Error("expected a JSON object");
     const servers = parsed.mcpServers ?? {};

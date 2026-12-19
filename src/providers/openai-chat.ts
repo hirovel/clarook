@@ -193,19 +193,24 @@ export function feedChunk(
     }
   }
   if (choice?.finish_reason) acc.finishReason = choice.finish_reason;
-  if (chunk.usage) {
-    const u = chunk.usage;
-    // prompt_tokens 含缓存命中部分,直接作为"占用窗口的输入";缓存命中单列供展示。
-    const cacheRead = u.prompt_cache_hit_tokens ?? u.prompt_tokens_details?.cached_tokens;
-    const reasoning = u.completion_tokens_details?.reasoning_tokens;
-    acc.usage = {
-      inputTokens: u.prompt_tokens ?? 0,
-      outputTokens: u.completion_tokens ?? 0,
-      ...(cacheRead !== undefined && { cacheReadTokens: cacheRead }),
-      ...(reasoning !== undefined && { reasoningTokens: reasoning }),
-    };
-  }
+  if (chunk.usage) acc.usage = chatCompletionUsage(chunk.usage);
   return delta;
+}
+
+/** Chat Completions 的 usage 字段映射;流式回答与分类请求共用。 */
+export function chatCompletionUsage(u: NonNullable<SseChunk["usage"]>): Usage {
+  // prompt_tokens 含缓存命中部分,直接作为"占用窗口的输入";缓存命中单列供展示。
+  // 附加计数来自线路,类型没有保证:只收非负的有限数,别的当作没报(字符串会在累加时被拼接)。
+  const count = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+  const cacheRead = count(u.prompt_cache_hit_tokens ?? u.prompt_tokens_details?.cached_tokens);
+  const reasoning = count(u.completion_tokens_details?.reasoning_tokens);
+  return {
+    inputTokens: u.prompt_tokens ?? 0,
+    outputTokens: u.completion_tokens ?? 0,
+    ...(cacheRead !== undefined && { cacheReadTokens: cacheRead }),
+    ...(reasoning !== undefined && { reasoningTokens: reasoning }),
+  };
 }
 
 export function finishAcc(acc: StreamAcc, aborted: boolean): AssistantTurn {

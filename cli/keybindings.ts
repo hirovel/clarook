@@ -351,8 +351,11 @@ export const keyLabels = (action: Keybinding): string =>
 const ARROW = /^[↑↓←→]$/;
 /** 成对动作共用修饰键时只写一次:Shift+PgUp/PgDn。空分隔只用于两个箭头(↑↓),其他键退回斜线。 */
 export function pairLabel(first: Keybinding, second: Keybinding, separator = "/"): string {
-  const a = keyLabel(first);
-  const b = keyLabel(second);
+  return joinPair(keyLabel(first), keyLabel(second), separator);
+}
+
+/** 两个已写好的键名按 pairLabel 的规则合成一个;调用方要挑每个动作的第几个键时用。 */
+export function joinPair(a: string, b: string, separator = "/"): string {
   const prefix = a.slice(0, a.lastIndexOf("+") + 1);
   const rest = prefix && b.startsWith(prefix) ? b.slice(prefix.length) : b;
   const tight = ARROW.test(a.slice(prefix.length)) && ARROW.test(rest);

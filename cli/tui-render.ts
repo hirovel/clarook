@@ -1,6 +1,6 @@
 // 呈现:UI 是事件流的订阅者。每条事件到屏幕的映射都在 render 里;历史回放与新事件走同一个函数。
 // 对话流直印:用户、回复、调用、结果;记账不进正文,只在上下文发生了别的工具看不见的事时多一行说明。
-// 这里还有子 agent 视图、流式回复与思考的增量绘制、折叠/展开两个显示开关。
+// 这里还有流式回复与思考的增量绘制、折叠/展开两个显示开关;子 agent 块在 tui-child.ts。
 
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
@@ -13,13 +13,7 @@ import { type ImageInput, imageSummary } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
 import { compactionState, composeContext, type Message, requestMessages } from "../src/messages.js";
 import type { GenerationUpdate } from "../src/provider.js";
-import { classifyError, type ErrorKind, errorMessage, hintFor } from "../src/providers/errors.js";
-import {
-  type ChildIdentity,
-  type ChildInfo,
-  childIdentity,
-  isActiveTask,
-} from "../src/subagent.js";
+import { classifyError, type ErrorKind, hintFor } from "../src/providers/errors.js";
 import { systemText } from "../src/system-prompt.js";
 import { sameReplayShape } from "../src/tool-replay.js";
 import { contentText } from "../src/tool-result.js";
@@ -51,13 +45,13 @@ import { extensionView } from "./extension-ui.js";
 import type { ExtensionComponent } from "./extension-ui-types.js";
 import { GOAL_SOURCE } from "./goal.js";
 import { compareInputs, requestSnapshot, unchangedTextPrefix } from "./input-comparison.js";
-import { fmtMs, fmtTok, imageSlots, modelOperationLabel, plural } from "./inspector-format.js";
+import { fmtMs, fmtTok, modelOperationLabel, plural } from "./inspector-format.js";
 import { keyLabel } from "./keybindings.js";
 import { isLoopRun } from "./loop.js";
 import { renderMermaidBlocks } from "./mermaid.js";
 import { inkTail } from "./motion.js";
 import { CODE_REVIEW_TYPE, REVIEW_SOURCE, reviewCard, reviewFeedback } from "./review.js";
-import { runUsage, subName } from "./task-view.js";
+import { runUsage } from "./task-view.js";
 import { PROMPT_MARK } from "./terminal-extras.js";
 import { c, G, highlightCode, markdownTheme } from "./theme.js";
 import {
@@ -69,9 +63,7 @@ import {
 } from "./tool-renderers.js";
 import { Block, hangLine } from "./tui-block.js";
 import {
-  CHILD_TAIL,
   type ChildMode,
-  guide,
   type Prediction,
   PULSE_STEPS,
   type RequestState,
@@ -86,7 +78,6 @@ import { autoFold, beginStep, refreshStep } from "./tui-steps.js";
 import {
   type Component,
   Container,
-  expandImageSlots,
   getCapabilities,
   Image,
   Markdown,
@@ -439,296 +430,8 @@ function streamReasoning(ctx: TuiContext, d: string): void {
   if (!v.streamTimer) v.streamTimer = setTimeout(() => flushStream(ctx), STREAM_FRAME_MS);
 }
 
-// ---------- 子 agent 视图 ----------
-
-export class ChildView {
-  readonly block = new Container();
-  private readonly progress = new Block("");
-  private readonly body = new Block("");
-  private readonly lines: string[] = [];
-  /** 图片占位行,键是它接在第几行文字之后。单独存:尾窗与行数只算文字,只有展开时才插进正文。 */
-  private readonly slots = new Map<number, string[]>();
-  private steps = 0;
-  private toolsUsed = 0;
-  private tokens = 0;
-  private readonly startedAt: number;
-  private finishedAt: number | undefined;
-  private timer: ReturnType<typeof setInterval> | undefined;
-  private unsubscribe: (() => void) | undefined;
-
-  constructor(
-    private readonly ctx: TuiContext,
-    readonly info: ChildInfo,
-  ) {
-    const run = info.run ? ctx.deps.tasks?.runs().find((item) => item.run === info.run) : undefined;
-    this.startedAt = run ? Date.parse(run.startedAt) : Date.now();
-    this.block.addChild(this.progress);
-    // 正文是折好行的文字块:占位行在这里知道宽度后换成图片记号,缩进沿用引导线。高度不设上限,由图片自己的宽度封顶。
-    this.block.addChild({
-      render: (width) =>
-        expandImageSlots(
-          this.body.render(width),
-          width,
-          Number.POSITIVE_INFINITY,
-          ctx.deps.imageWidthCells,
-        ),
-      invalidate: () => this.body.invalidate(),
-    });
-    // 起始事件(继承的父上下文、任务简报)不重画:父屏幕上已经有它们;只画子自己产生的。
-    // 结束即退订:续聊在同一日志上再跑,新事件归新的视图,旧视图定格。
-    let directory: string | undefined;
-    for (const e of info.log.events) if (e.type === "session/directory") directory = e.cwd;
-    this.unsubscribe = followHistory(info.log, info.log.events.length, (e) => {
-      if (e.type === "session/directory") directory = e.cwd;
-      this.absorb(e, directory);
-      if (e.type === "task/end" && e.run === info.run) this.finish(Date.parse(e.at));
-      this.refresh();
-    });
-    this.timer = setInterval(() => this.refresh(), 1000);
-    this.refresh();
-  }
-
-  get running(): boolean {
-    const run = this.info.run
-      ? this.ctx.deps.tasks?.runs().find((item) => item.run === this.info.run)
-      : undefined;
-    return this.finishedAt === undefined && isActiveTask(run ?? this.info.state);
-  }
-
-  private absorb(e: AgentEvent, cwd: string | undefined): void {
-    if (e.type === "assistant/message") {
-      this.steps += 1;
-      if (e.usage) this.tokens = e.usage.inputTokens;
-    }
-    if (e.type === "tool/result") this.toolsUsed += 1;
-    this.lines.push(...childEventLines(e, cwd, this.info.log.events).map((l) => guide() + l));
-    // 只有 Kitty 协议时才有占位行;其余终端这里为空,输出与只有文字时相同。
-    const slots =
-      e.type === "user/message"
-        ? imageSlots(e.images, guide())
-        : e.type === "tool/result" || e.type === "user/shell"
-          ? imageSlots(e.content, guide())
-          : [];
-    if (slots.length > 0) this.slots.set(this.lines.length, slots);
-  }
-
-  finish(at = Date.now()): void {
-    this.finishedAt ??= at;
-    this.unsubscribe?.();
-    this.unsubscribe = undefined;
-    if (this.timer) clearInterval(this.timer);
-    this.timer = undefined;
-    this.refresh();
-  }
-
-  dispose(): void {
-    this.unsubscribe?.();
-    this.unsubscribe = undefined;
-    if (this.timer) clearInterval(this.timer);
-    this.timer = undefined;
-  }
-
-  refresh(): void {
-    const run = this.info.run
-      ? this.ctx.deps.tasks?.runs().find((item) => item.run === this.info.run)
-      : undefined;
-    if (run?.endedAt && this.finishedAt === undefined) {
-      this.finish(Date.parse(run.endedAt));
-      return;
-    }
-    const mode = this.ctx.view.childMode;
-    const elapsed = fmtMs((this.finishedAt ?? Date.now()) - this.startedAt);
-    // 审查者在花钱:它的卡片带上这次运行的请求读数,与 /tasks 同一份。
-    const usage = run && this.info.type === "review" ? runUsage(this.ctx, run) : "";
-    const stats = `${plural(this.steps, "step")} · ${plural(this.toolsUsed, "tool call")} · ${elapsed}${this.tokens ? ` · last input ${fmtTok(this.tokens)}` : ""}${usage ? ` · ${usage}` : ""}`;
-    const who = plainDisplayText(
-      `${subName(this.info)}${this.info.type !== "default" && this.info.type !== "review" ? ` ${this.info.type}` : ""}${this.info.resumed ? " resumed" : ""}${this.info.background ? " · background" : ""}`,
-    );
-    const status = run ? run.status : this.info.state.status;
-    let original: ChildIdentity | undefined;
-    let unavailable = "";
-    if (mode === "all" || status === "stopped") {
-      try {
-        original = childIdentity(this.info.log, this.info.id);
-      } catch (error) {
-        unavailable = errorMessage(error);
-      }
-    }
-    const head = this.running
-      ? `${c.danger("●")} ${c.muted(`${who} · ${status} · ${stats}`)}`
-      : status === "completed"
-        ? `${c.muted(G.ok)} ${c.muted(`${who} · done · ${stats}`)}`
-        : status === "stopped"
-          ? `${c.muted(G.note)} ${c.muted(`${who} · stopped (${plainDisplayText(this.info.state.reason ?? "termination policy")})${original ? " · resumable" : ""} · ${stats}`)}`
-          : `${c.danger("✗")} ${c.muted(`${who} · ${status} · ${stats}`)}`;
-    this.progress.setText(guide() + head);
-    let body: string;
-    if (mode === "progress" || (!this.running && mode !== "all")) {
-      body =
-        guide() +
-        c.subtle(
-          `sub-session ${plural(this.lines.length, "line")} · ${keyLabel("app.tools.expand")} to expand`,
-        );
-    } else if (mode === "all") {
-      const context =
-        original?.scope === "taskOnly"
-          ? "Built-in meaning: system prompt + brief; no parent conversation."
-          : original?.scope === "fork"
-            ? "Built-in meaning: parent conversation snapshot at dispatch + brief."
-            : original?.scope === "userMessagesOnly"
-              ? "Built-in meaning: effective user requirements at dispatch + system prompt + brief."
-              : "Custom scope; inspect the child log for its initial context.";
-      const details = original
-        ? [
-            `Task id: ${original.id}`,
-            `Initial context: ${original.scope} · ${context}`,
-            `Original type: ${original.type}`,
-            `Original model: ${original.model}`,
-            `Original effort: ${original.effort ?? "Provider default"}`,
-            `Original tools (${original.tools.length}): ${original.tools.join(", ") || "(none)"}`,
-            `Steps per run: ${original.maxSteps === null ? "No numeric limit" : original.maxSteps}`,
-            `Delegation depth left: ${original.remainingDepth}`,
-          ]
-        : [`Original constraints: unrecorded or invalid. ${unavailable}`];
-      // 只读首次身份;不从fork祖先或当前父设置推测,终端协议不进入元数据行。
-      body = [
-        ...details.map(
-          (line) => guide() + c.subtle(plainDisplayText(line).replace(/[\n\t]/g, " ")),
-        ),
-        guide() +
-          c.subtle(
-            `Scope names can be customized. ${keyLabel("app.inspector")} inspects actual requests; select this sub-session.`,
-          ),
-        this.lines.length > 0
-          ? (this.slots.size > 0
-              ? this.lines.flatMap((line, index) => [line, ...(this.slots.get(index + 1) ?? [])])
-              : this.lines
-            ).join("\n")
-          : guide() + c.subtle("(no output yet)"),
-      ].join("\n");
-      if (this.info.log.path)
-        body += `\n${guide()}${c.subtle(`Log: ${plainDisplayText(this.info.log.path)}`)}`;
-    } else {
-      const tail = this.lines.slice(-CHILD_TAIL);
-      const more =
-        this.lines.length > CHILD_TAIL
-          ? [
-              guide() +
-                c.subtle(
-                  `… ${this.lines.length} lines in the sub-session · ${keyLabel("app.tools.expand")} for all`,
-                ),
-            ]
-          : [];
-      body = [...tail, ...more].join("\n") || guide() + c.subtle("(no output yet)");
-    }
-    this.body.setText(body);
-    this.ctx.tui.requestRender();
-  }
-}
-
-/** 子 agent 开跑时由 task 工具通知:挂到对应调用行下面的槽,没有槽就接在末尾。 */
-export function attachChild(ctx: TuiContext, child: ChildInfo): void {
-  const view = new ChildView(ctx, child);
-  ctx.children.views.push(view);
-  const slot = child.callId ? ctx.children.slots.get(child.callId) : undefined;
-  if (slot) slot.addChild(view.block);
-  else ctx.transcript.addChild(view.block);
-  ctx.updateStatus();
-}
-
-/** 子 agent 事件的屏幕行(不含引导线),与主屏同一套记号:› » ✓ ✗ ·。 */
-export function childEventLines(
-  e: AgentEvent,
-  cwd?: string,
-  events?: readonly AgentEvent[],
-): string[] {
-  switch (e.type) {
-    case "session/directory":
-      return [c.muted(`· Session directory: ${plainDisplayText(e.cwd)}`)];
-    case "user/message":
-      return [
-        `${c.accent(G.you)} ${c.text(plainDisplayText([e.text, imageSummary(e.images)].filter(Boolean).join("\n")))}`,
-      ];
-    case "assistant/message": {
-      const lines: string[] = [];
-      if (e.reasoning)
-        lines.push(
-          ...plainDisplayText(e.reasoning)
-            .trim()
-            .split("\n")
-            .map((l) => c.subtle(c.italic(l))),
-        );
-      if (e.text)
-        lines.push(
-          ...plainDisplayText(e.text)
-            .trim()
-            .split("\n")
-            .map((l) => c.text(l)),
-        );
-      for (const tc of e.toolCalls) {
-        lines.push(callLine(tc.name, formatArgs(tc.args, { cwd })));
-      }
-      if (e.stopReason === "aborted") lines.push(c.subtle("— interrupted —"));
-      return lines;
-    }
-    case "tool/call":
-      return [
-        c.subtle("  ↳ ") +
-          callLine(e.call.name, formatArgs(e.call.args, { cwd })) +
-          c.subtle(" · nested"),
-      ];
-    case "tool/arguments": {
-      const line = preparedLine(events ?? [], e, cwd);
-      return line ? [line] : [];
-    }
-    case "tool/result": {
-      const mark =
-        e.outcome === "unknown" ? c.notice("?") : e.isError ? c.danger(G.err) : c.muted(G.ok);
-      const body = plainDisplayText(contentText(e.content, { images: true }))
-        .trim()
-        .split("\n");
-      const meta = [
-        ...(body.length > 1 ? [`${body.length} lines`] : []),
-        ...(e.durationMs !== undefined ? [fmtMs(e.durationMs)] : []),
-      ];
-      return [
-        `${mark} ${c.muted(plainDisplayText(e.name))}${meta.length ? c.subtle(`  ${meta.join(" · ")}`) : ""}`,
-        ...body.map((l) => (e.isError ? c.muted(`  ${l}`) : c.subtle(`  ${l}`))),
-      ];
-    }
-    case "user/shell":
-      return [
-        c.muted(`User shell · ${shellScope(e.excludeFromContext)} · ${e.status}`),
-        c.muted(plainDisplayText(e.command)),
-        ...plainDisplayText(contentText(e.content, { images: true }))
-          .trim()
-          .split("\n")
-          .map((line) => c.subtle(`  ${line}`)),
-      ];
-    case "retry":
-      return [
-        c.subtle(
-          `· retry ${e.attempt}: ${e.status ?? ""} ${plainDisplayText(e.error).split("\n")[0]}`,
-        ),
-      ];
-    case "request/error":
-      return [c.danger(`✗ request failed: ${plainDisplayText(e.error).split("\n")[0]}`)];
-    case "compaction":
-      return [c.notice(`≈ compacted${e.strategy ? ` (${plainDisplayText(e.strategy)})` : ""}`)];
-    case "context/branch":
-      return [
-        c.muted("· Conversation branch summary"),
-        ...plainDisplayText(e.summary)
-          .split("\n")
-          .map((line) => c.muted(line)),
-      ];
-    default:
-      return [];
-  }
-}
-
 /** 变更准备值才补一行;原模型调用仍保留在前面,不把准备解释成执行。 */
-function preparedLine(
+export function preparedLine(
   events: readonly AgentEvent[],
   e: Extract<AgentEvent, { type: "tool/arguments" }>,
   cwd?: string,

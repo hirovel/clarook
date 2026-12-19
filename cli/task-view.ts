@@ -4,14 +4,21 @@ import { costReading, fmtCostApprox, type UsageTotals, usageTotals } from "../sr
 import type { AgentEvent } from "../src/events.js";
 import { isActiveTask, type TaskRun } from "../src/subagent.js";
 import { eventSummary } from "./inspector-events.js";
-import { imageSlots, plural } from "./inspector-format.js";
+import { imageSlots, pctOf, plural } from "./inspector-format.js";
+import { collectRequests, type RequestRecord } from "./inspector-requests.js";
 import { K, keyLabel, pressed } from "./keybindings.js";
 import { c, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { plainDisplayText } from "./tui-format.js";
+import { DetailPager } from "./tui-palette.js";
 import { spendPrice } from "./tui-status.js";
-import { expandImageSlots, sliceImageLines } from "./ui/image.js";
-import { type Component, truncateToWidth, wrapTextWithAnsi } from "./ui/index.js";
+import {
+  type Component,
+  expandImageSlots,
+  sliceImageLines,
+  truncateToWidth,
+  wrapTextWithAnsi,
+} from "./ui/index.js";
 
 /** 子 agent 的名字:对话卡片、检视器标签与 /tasks 共用;审查者带 review 前缀。前台后台是属性,不进名字。 */
 export function subName(info: { index: number; type: string }): string {
@@ -40,9 +47,16 @@ function runName(ctx: TuiContext, run: TaskRun): string {
   return childName(ctx, run, run.run);
 }
 
-/** 日志页的一行:类型加检视器事件页同一句人读的话;原文 JSON 在检视器里。正文显示前去掉终端控制。 */
-function logLine(events: readonly AgentEvent[], index: number): string {
-  const s = eventSummary(events, index);
+/**
+ * 日志页的一行:类型加检视器事件页同一句人读的话;原文 JSON 在检视器里。正文显示前去掉终端控制。
+ * records 由调用方每帧算一次传入:不传时 eventSummary 会对每条请求事件重算整份请求表,帧耗时随日志长度平方增长。
+ */
+function logLine(
+  events: readonly AgentEvent[],
+  index: number,
+  records: readonly RequestRecord[],
+): string {
+  const s = eventSummary(events, index, records);
   return `${(events[index] as AgentEvent).type} ${s.sign} ${s.text}`;
 }
 
@@ -85,7 +99,7 @@ function usageReading(totals: UsageTotals, requests: number): string {
     `${requests} req`,
     ...(cost !== undefined ? [fmtCostApprox(cost)] : []),
     ...(totals.cacheReported && totals.inputTokens > 0
-      ? [`cache ${Math.round((totals.cacheReadTokens / totals.inputTokens) * 100)}%`]
+      ? [`cache ${pctOf(totals.cacheReadTokens, totals.inputTokens)}`]
       : []),
   ].join(" · ");
 }
@@ -130,8 +144,7 @@ function eventImageSlots(event: AgentEvent): string[] {
 export class TasksView implements Component {
   private selected = 0;
   private mode: "list" | "result" | "log" | "stop-all" = "list";
-  private offset = 0;
-  private page = 1;
+  private readonly pager = new DetailPager();
 
   constructor(private readonly ctx: TuiContext) {}
 
@@ -186,43 +199,47 @@ export class TasksView implements Component {
       ];
       const events = this.ctx.deps.tasks?.logFor(run.run)?.events;
       const logNote = `Each record in full: /inspect events, then ${K.sides} to ${name}`;
+      // 日志行每帧只算一次:纯文字与带图两种排版共用。
+      const records = this.mode === "log" && events ? collectRequests(events) : [];
+      const logLines =
+        this.mode === "log" && events
+          ? events.map((_, index) => logLine(events, index, records))
+          : [];
       const content =
         this.mode === "log"
           ? events
-            ? [...events.map((_, index) => logLine(events, index)), "", logNote].join("\n")
+            ? [...logLines, "", logNote].join("\n")
             : "Log is not open in this process."
           : run.text ||
             (isActiveTask(run)
               ? "No final result yet. The task is still active."
               : "No output was recorded.");
-      const text = [...summary, content, ...details].flatMap(wrap);
       const controls = wrap(
         `${K.move} scroll · ${keyLabel("app.tasks.log")} ${this.mode === "log" ? "result" : "log"}${isActiveTask(run) ? ` · ${keyLabel("app.tasks.stop")} Stop task` : ""} · ${K.esc} list`,
       );
-      this.page = Math.max(1, height - heading.length - controls.length - 2);
+      const page = Math.max(1, height - heading.length - controls.length - 2);
       // 日志里带图片的记录:图片接在那条记录的文字下面,一张图最高占满这一页。
       const slots = this.mode === "log" ? (events ?? []).map(eventImageSlots) : [];
       const body = slots.some((each) => each.length > 0)
         ? expandImageSlots(
             [
               ...summary.flatMap(wrap),
-              ...(events ?? []).flatMap((_, index) => [
-                ...wrap(logLine(events ?? [], index)),
-                ...(slots[index] as string[]),
-              ]),
+              ...logLines.flatMap((text, index) => [...wrap(text), ...(slots[index] as string[])]),
               ...wrap(logNote),
               ...details.flatMap(wrap),
             ],
             inner,
-            this.page,
+            page,
             this.ctx.deps.imageWidthCells,
           )
-        : text;
-      this.offset = Math.min(this.offset, Math.max(0, body.length - this.page));
+        : [...summary, content, ...details].flatMap(wrap);
+      // 夹住位置;图片占位行要按 sliceImageLines 切,不用 fit 返回的那一页。
+      this.pager.fit(body, page);
+      const offset = this.pager.offset;
       return [
         ...heading,
         "",
-        ...sliceImageLines(body, this.offset, this.offset + this.page),
+        ...sliceImageLines(body, offset, offset + page),
         ...controls.map(c.subtle),
       ];
     }
@@ -305,18 +322,14 @@ export class TasksView implements Component {
     } else if (this.mode !== "list") {
       if (log) {
         this.mode = this.mode === "log" ? "result" : "log";
-        this.offset = 0;
-      } else if (pressed(data, "tui.select.up")) this.offset = Math.max(0, this.offset - 1);
-      else if (pressed(data, "tui.select.down")) this.offset += 1;
-      else if (pressed(data, "tui.select.pageUp"))
-        this.offset = Math.max(0, this.offset - this.page);
-      else if (pressed(data, "tui.select.pageDown")) this.offset += this.page;
+        this.pager.offset = 0;
+      } else this.pager.line(data) || this.pager.scroll(data);
     } else if (pressed(data, "tui.select.up")) this.selected = Math.max(0, this.selected - 1);
     else if (pressed(data, "tui.select.down"))
       this.selected = Math.min(runs.length - 1, this.selected + 1);
     else if (run && (pressed(data, "tui.select.confirm") || log)) {
       this.mode = log ? "log" : "result";
-      this.offset = 0;
+      this.pager.offset = 0;
     }
     this.ctx.tui.requestRender();
   }

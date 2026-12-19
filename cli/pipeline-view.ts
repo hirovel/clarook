@@ -9,7 +9,7 @@ import { type PartSlot, type SettingDef, settingDef } from "../src/settings.js";
 import { type SetupScope, sameSetting, setupGuide, setupValue } from "../src/setup.js";
 import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
 import { goalReading } from "./goal.js";
-import { fmtTok, plural } from "./inspector-format.js";
+import { fmtTok, pctOf, plural } from "./inspector-format.js";
 import { K, pressed } from "./keybindings.js";
 import { loopReading } from "./loop.js";
 import {
@@ -230,7 +230,7 @@ export class PipelineView implements Component {
       model: [
         this.primary(stage("model")),
         usage?.cacheReadTokens !== undefined && usage.inputTokens > 0
-          ? `cache ${Math.round((usage.cacheReadTokens / usage.inputTokens) * 100)}%`
+          ? `cache ${pctOf(usage.cacheReadTokens, usage.inputTokens)}`
           : `${plural(ctx.req.count, "request")}`,
       ],
       tools: [

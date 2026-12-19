@@ -257,9 +257,17 @@ export function composeContext(
   /** 只看前 upTo 条:回放历史请求时不用复制前缀。 */
   upTo = events.length,
 ): Composition {
+  return standardComposition(events, upTo).standard;
+}
+
+/** 标准投影:基础投影叠加回传限制;请求准备还要同一次算出的回传资格。 */
+function standardComposition(
+  events: readonly AgentEvent[],
+  upTo: number,
+): { standard: Composition; replay: ReturnType<typeof toolReplay> } {
   const base = (before: number) => baseComposition(events, before);
   const replay = toolReplay(events, upTo, base);
-  return applyToolOmissions(base(upTo), replay.omittedAt, upTo);
+  return { standard: applyToolOmissions(base(upTo), replay.omittedAt, upTo), replay };
 }
 
 /** 副本保留已有见证的时点;只复用既有资格算法,不把查询当成新省略决定。 */
@@ -304,10 +312,10 @@ export function prepareToolReplay(
   native?: NativeWindow;
   changed: boolean;
   replay?: Pick<Extract<AgentEvent, { type: "tools/replay" }>, "invalid" | "omitted">;
+  /** 同一 events 上的标准投影(即 composeContext(events)),供测量复用,不再算第二遍。 */
+  standard: Composition;
 } {
-  const base = (before: number) => baseComposition(events, before);
-  const replay = toolReplay(events, events.length, base);
-  const standard = applyToolOmissions(base(events.length), replay.omittedAt, events.length);
+  const { standard, replay } = standardComposition(events, events.length);
   const projected = assemble ? assemble(events) : standard.messages;
   const messages = prepareReplay(events, projected, replay.invalid);
   const omitted = new Set(replay.omittedAt.keys());
@@ -339,6 +347,7 @@ export function prepareToolReplay(
     ...(standard.native && { native: standard.native }),
     changed: messages !== projected,
     ...(invalid.length > 0 && { replay: { invalid, omitted: newlyOmitted } }),
+    standard,
   };
 }
 

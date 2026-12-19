@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { applyPreset, parseCommonArgs, settingsFromArgs } from "../cli/args.js";
+import { applyPreset, parseCommonArgs, settingsFromArgs, USAGE } from "../cli/args.js";
 import { restoreSessionSetup } from "../cli/session-setup.js";
 import {
   CONFIG_TEMPLATE,
@@ -64,6 +64,21 @@ describe("开关登记表", () => {
     expect(
       applyPreset(parseCommonArgs([]), config({ mcpReconnect: ["github"] })).mcpReconnect,
     ).toEqual(["github"]);
+    // prompt 段与 prompt.skills 段同样过登记表:命令行报的那一句(tests/kernel-edges.test.ts),配置里也报。
+    expect(shape({ prompt: { instructionsAs: "sideways" } })).toThrow(
+      /^Invalid prompt\.instructionsAs "sideways" in defaults of .+: prompt\.instructionsAs takes system · user$/,
+    );
+    expect(shape({ prompt: { sections: ["role", "bogus"] } })).toThrow(
+      "prompt.sections: bogus is not one of",
+    );
+    expect(shape({ prompt: { memory: "yes" } })).toThrow("prompt.memory takes true or false");
+    expect(shape({ prompt: { skills: { mode: "sometimes" } } })).toThrow(
+      "prompt.skills.mode takes manual · auto",
+    );
+    expect(
+      applyPreset(parseCommonArgs([]), config({ prompt: { skills: { include: "all" } } }))
+        .skillsInclude,
+    ).toBe("all");
     // 层里的 null 是“这一层不设”:会话里设成 none 的项恢复成 null,换回这份会话时照常解析,落到内置缺省。
     const at = "2026-12-16T00:00:00Z";
     const cleared = restoreSessionSetup(
@@ -267,6 +282,25 @@ describe("开关登记表", () => {
       model: args.model,
     };
     for (const s of PRESET_SETTINGS) expect(seen[s.key], s.key).toEqual(probe[s.key]);
+    // 帮助与解析同步:parseCommonArgs 认得的每个旗标都写在 --help 里;报“已移除”的旧名不列。
+    const source = readFileSync(resolve("cli/args.ts"), "utf8");
+    const parser = source.slice(
+      source.indexOf("export function parseCommonArgs"),
+      source.indexOf("export const USAGE"),
+    );
+    const flags = [...parser.matchAll(/case "(--?[a-zA-Z][\w-]*)"/g)].map((m) => m[1] as string);
+    const removed = (flag: string) => {
+      try {
+        parseCommonArgs([flag, "x"]);
+        return false;
+      } catch (error) {
+        return /removed|no longer/.test((error as Error).message);
+      }
+    };
+    const undocumented = flags.filter(
+      (flag) => !removed(flag) && !new RegExp(`(?<![\\w-])${flag}(?![\\w-])`).test(USAGE),
+    );
+    expect(undocumented, "add a line for these flags to USAGE in cli/args.ts").toEqual([]);
     expect(
       applyPreset(
         parseCommonArgs(["--steering-mode", "one-at-a-time", "--follow-up-mode", "all"]),
