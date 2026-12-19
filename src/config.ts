@@ -259,6 +259,8 @@ export type Preset = {
   /** 切换会话时重新连接的 MCP 服务器名;其它正常连接默认复用。 */
   mcpReconnect?: string[];
   saveInputs?: boolean;
+  /** 会话文件何时同步到盘上;见 src/recording.ts 的 SessionSync。 */
+  sessionSync?: "full" | "turn" | "off";
   inputErrorPolicy?: "stop" | "continue";
   lifecycleErrorPolicy?: "stop" | "continue";
   systemPromptFile?: string;
@@ -850,6 +852,7 @@ const PRESET_SHAPE: Shape = {
     extensionOptions: true,
     mcpReconnect: true,
     saveInputs: true,
+    sessionSync: true,
     inputErrorPolicy: true,
     lifecycleErrorPolicy: true,
     systemPromptFile: true,

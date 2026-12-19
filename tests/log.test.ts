@@ -24,7 +24,7 @@ import { Agent } from "../src/agent.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { composeContext, deriveMessages } from "../src/messages.js";
-import { type ContentRef, Recording } from "../src/recording.js";
+import { type ContentRef, Recording, setSessionSync } from "../src/recording.js";
 import { recordUnresolvedCalls } from "../src/recovery.js";
 import { textResult } from "../src/tool-result.js";
 import { expectedSessionIdentity } from "./helpers/session-copy.js";
@@ -420,6 +420,110 @@ describe("EventLog", () => {
       vi.mocked(openSync).mockImplementation(fs.openSync);
       vi.mocked(fsyncSync).mockImplementation(fs.fsyncSync);
       log.recording?.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("sessionSync:turn 档回合中途不同步、收尾与释放时同步,off 档从不同步、换回 full 后补齐;两档写给操作系统的内容都完整", async () => {
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const dir = mkdtempSync(join(tmpdir(), "clarook-session-sync-"));
+    let syncs = 0;
+    // 同步过哪些文件:按打开时的路径记。
+    const opened = new Map<number, string>();
+    const synced = new Set<string>();
+    vi.mocked(openSync).mockImplementation((...args: Parameters<typeof fs.openSync>) => {
+      const fd = fs.openSync(...args);
+      opened.set(fd, String(args[0]));
+      return fd;
+    });
+    vi.mocked(fsyncSync).mockImplementation((fd) => {
+      syncs++;
+      synced.add(opened.get(fd) as string);
+      fs.fsyncSync(fd);
+    });
+    try {
+      // full 档留下的正文文件(按扩展名)作对照:另两档推迟删除的明文响应最后也要删掉。
+      let kept: string[] | undefined;
+      for (const mode of ["full", "turn", "off"] as const) {
+        setSessionSync(mode);
+        syncs = 0;
+        synced.clear();
+        // 请求发出时与工具开始时各记一次当时的同步次数。
+        const during: number[] = [];
+        let requests = 0;
+        const log = new EventLog(join(dir, `${mode}.jsonl`));
+        const agent = new Agent({
+          onContinuationError: (error) => {
+            throw error;
+          },
+          log,
+          provider: {
+            model: "m",
+            async complete(_input, _tools, opts) {
+              const record = await opts?.record?.("{}");
+              during.push(syncs);
+              await record?.chunk(Buffer.from("data: {}\n\n"));
+              await record?.end("complete");
+              return ++requests === 1
+                ? {
+                    text: "",
+                    toolCalls: [{ id: "one", name: "act", args: {} }],
+                    stopReason: "tool",
+                  }
+                : { text: "done", toolCalls: [], stopReason: "end" };
+            },
+          },
+          tools: [
+            {
+              name: "act",
+              description: "act",
+              parameters: Type.Object({}),
+              async execute() {
+                during.push(syncs);
+                return textResult("acted");
+              },
+            },
+          ],
+        });
+        try {
+          log.append(START);
+          expect(await agent.prompt("go"), mode).toBe("idle");
+          if (mode !== "full") expect(during, mode).toEqual([0, 0, 0]);
+          if (mode === "off") expect(syncs).toBe(0);
+          else expect(syncs, mode).toBeGreaterThan(0);
+          // 进程此刻被杀也不丢:文件里已有全部事件。
+          expect(EventLog.load(log.path as string).events, mode).toEqual(log.events);
+          const records = (log.path as string).replace(/\.jsonl$/, ".records");
+          const kinds = readdirSync(records)
+            .map((name) => name.replace(/^.*\./, ""))
+            .sort();
+          kept ??= kinds;
+          expect(kinds, mode).toEqual(kept);
+          const journal = log.path as string;
+          // turn 档的回合收尾同步到 journal 为止。
+          if (mode === "turn") expect(synced.has(journal)).toBe(true);
+          synced.clear();
+          log.append({ type: "user/message", at: "t9", text: "tail" });
+          if (mode === "turn") {
+            // 回合之外追加的尾部没有持久点:释放时补上。
+            log.recording?.dispose();
+            expect(synced.has(journal)).toBe(true);
+          }
+          if (mode === "off") {
+            // 换回 full:off 期间跳过的正文和 journal 在下一个持久点补齐,盘上的事件不指向没同步的正文。
+            setSessionSync("full");
+            await log.checkpoint();
+            expect([...synced].sort()).toEqual(
+              [journal, ...readdirSync(records).map((name) => join(records, name))].sort(),
+            );
+          }
+        } finally {
+          log.recording?.dispose();
+        }
+      }
+    } finally {
+      setSessionSync("full");
+      vi.mocked(fsyncSync).mockImplementation(fs.fsyncSync);
+      vi.mocked(openSync).mockImplementation(fs.openSync);
       rmSync(dir, { recursive: true, force: true });
     }
   });

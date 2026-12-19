@@ -66,8 +66,9 @@ export class EventLog {
     return index;
   }
 
-  async checkpoint(signal?: AbortSignal): Promise<void> {
-    await this.recording?.checkpoint(signal);
+  /** point 为 "turn" 标出回合收尾;sessionSync 为 turn 时只有这一处同步。 */
+  async checkpoint(signal?: AbortSignal, point?: "turn"): Promise<void> {
+    await this.recording?.checkpoint(signal, point);
   }
 
   subscribe(fn: (e: AgentEvent, index: number) => void): () => void {

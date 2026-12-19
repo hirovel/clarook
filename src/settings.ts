@@ -1202,6 +1202,28 @@ export const SETTINGS: readonly SettingDef[] = [
     scope: "now",
     note: "save drafts and pending inputs locally; restored inputs wait for you",
   },
+  {
+    target: "preset",
+    key: "sessionSync",
+    group: "recording",
+    type: "enum",
+    values: [
+      {
+        label: "full",
+        note: "sync at every point: a sent request, a tool call before it runs and its result before the next request survive a power loss",
+      },
+      {
+        label: "turn",
+        note: "sync when a turn ends and once a second in between; a power loss can lose about the last second",
+      },
+      { label: "off", note: "never sync; the operating system writes when it chooses" },
+    ],
+    note: "when the session file is forced to disk; a killed or crashed process loses nothing at any level, the levels differ only after a power loss or system crash",
+    builtin: "turn",
+    scope: "now",
+    // 落盘的强度是这台机器和用户的事:项目文件不能替用户改弱,/settings 里选的档换会话后也不被项目层盖掉。
+    userOnly: true,
+  },
 ];
 
 /** 两类目标仍来自同一张登记表;defaults 与会话方案只读 preset 目标。 */

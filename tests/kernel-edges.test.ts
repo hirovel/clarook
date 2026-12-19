@@ -586,7 +586,12 @@ describe("参数解析的每个开关", () => {
     mkdirSync(join(tmp, ".clarook"));
     writeFileSync(
       join(tmp, ".clarook", "settings.json"),
-      JSON.stringify({ projectTrust: "always", maxSteps: 4, parts: { approve: "builtin" } }),
+      JSON.stringify({
+        projectTrust: "always",
+        maxSteps: 4,
+        parts: { approve: "builtin" },
+        sessionSync: "off",
+      }),
     );
     // 没记住、没有选择:项目层不读,里面的 projectTrust 也就无从生效。
     expect(applyPreset(parseCommonArgs([]), base, tmp)).not.toHaveProperty("maxSteps");
@@ -596,6 +601,8 @@ describe("参数解析的每个开关", () => {
     expect(trusted.projectTrust).toBeUndefined();
     // 受信项目也不能用 parts 把用户自己的审批扩展换成内置;用户配置里的选择照常生效。
     expect(trusted.parts).toBeUndefined();
+    // 落盘同步的档位也只听用户的:项目文件不能把它改弱。
+    expect(trusted.sessionSync).toBeUndefined();
     // --trust 只管启动的目录:同一份参数拿去看另一个目录,回到那个目录自己的决定。
     const elsewhere = mkdtempSync(join(tmpdir(), "clarook-trust-other-"));
     try {

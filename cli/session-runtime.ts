@@ -16,6 +16,7 @@ import { deriveMessages } from "../src/messages.js";
 import type { PreparedModel } from "../src/model.js";
 import { parseEffort } from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
+import { setSessionSync } from "../src/recording.js";
 import { recordSessionDirectory } from "../src/session-directory.js";
 import { sessionName, setSessionName } from "../src/session-name.js";
 import { beforeOperation, cancellable, type LifecycleErrorPolicy } from "../src/session-work.js";
@@ -971,6 +972,8 @@ export async function prepareSessionRuntime(options: {
           skills: skills.items,
           commands: ext.commands,
         });
+        // 落盘同步是进程级的一档:主会话、子会话与之后打开的会话都按当前设置。
+        setSessionSync(args.sessionSync ?? "turn");
         // 文件历史只记主会话;子代理的写入不保存改前内容。
         const fileHistory = target === log && !isSubagentLog(target);
         if (fileHistory) configureFileHistory(target, args.fileHistory ?? true);

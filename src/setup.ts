@@ -133,6 +133,13 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
       "Keeps the latest draft and pending messages beside the session. Restoring never sends them. Turning this off removes the saved snapshot; inputs remain in this process.",
     reason: "Keep work across switches and restarts. Turn off to keep unsent text only in memory.",
   },
+  sessionSync: {
+    title: "Sync the session file",
+    effect:
+      "Every event is handed to the operating system as it is recorded, so a killed or crashed process loses nothing at any level. full also forces the file to disk before each request and before each tool runs. turn forces it when a turn ends and once a second in between. off never forces it.",
+    reason:
+      "turn is the default: after a power loss or system crash about the last second can be missing, and a tool that had just run may not be in the session. Choose full when that matters more than speed on a slow disk.",
+  },
   mcpReconnect: {
     title: "Reconnect MCP servers",
     effect: "Listed servers get a new connection at the next session switch.",

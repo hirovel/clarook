@@ -101,6 +101,12 @@ steps() { # steps <列> <行>
   shot 05-settings >/dev/null
   step "Esc leaves settings" back
 
+  lit "/settings sessionSync"
+  keys Enter
+  step "/settings sessionSync opens the sync level" waitfor "Sync the session" 10
+  shot 05b-session-sync >/dev/null
+  step "Esc leaves the sync level" back
+
   lit "/pipeline"
   keys Enter
   step "/pipeline draws the stages" waitfor "Compaction" 10

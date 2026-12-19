@@ -192,6 +192,8 @@ export type CommonArgs = {
   /** CLI 对合并后的原服务器声明作临时覆盖,不保存另一层配置。 */
   mcpOverrides?: Record<string, Partial<McpSettingValues>>;
   saveInputs?: boolean;
+  /** 会话文件何时同步到盘上(配置 sessionSync)。 */
+  sessionSync?: "full" | "turn" | "off";
   /** 一次性模式:把每条事件以 JSON 行写到 stdout(事件流输出)。 */
   events: boolean;
   /** 非选项参数(一次性模式的任务文本)。 */
@@ -750,6 +752,11 @@ export function parseCommonArgs(
       case "--no-save-inputs":
         out.saveInputs = false;
         break;
+      case "--session-sync":
+        out.sessionSync = parseRegisteredSetting("sessionSync", takeValue(i++, a)) as NonNullable<
+          Preset["sessionSync"]
+        >;
+        break;
       case "--events":
         out.events = true;
         break;
@@ -872,6 +879,7 @@ Options
   --codemode-max-output-tokens N       explicit script output budget; default 10000
   --codemode-inline-budget N          inline tool declaration budget; default 3000
   --save-inputs | --no-save-inputs   local draft and pending-input saving (default: on)
+  --session-sync full|turn|off   when the session file is forced to disk (default turn: at the end of a turn and once a second)
   --file-history true|false      save files before write and edit change them, for /files (default true)
   --fold                         tool results start folded (the default; config fold: false starts unfolded; Ctrl+O toggles)
   --show-cost-estimate | --hide-cost-estimate   cost details in /inspect usage and JSON summaries (default: off)
@@ -915,6 +923,7 @@ const LAYER_KEYS = [
   "searchTools",
   "mcpReconnect",
   "saveInputs",
+  "sessionSync",
   "planReminder",
   "cacheWarming",
   "cacheRetention",
@@ -1154,7 +1163,7 @@ export function applyPreset(
     }
   };
   // projectTrust 只取 命令行 > 预设 > defaults,不进 applyLayer:要先有它才能决定读不读项目层。
-  // 项目层里登记为 userOnly 的键(projectTrust、parts)在 projectSettings 里就去掉了。
+  // 项目层里登记为 userOnly 的键(projectTrust、parts、sessionSync)在 projectSettings 里就去掉了。
   const projectTrust =
     args.projectTrust ?? preset?.projectTrust ?? config.defaults?.projectTrust ?? undefined;
   if (projectTrust !== undefined)

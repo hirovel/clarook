@@ -85,7 +85,7 @@ export function untrustedProjectNotice(cwd: string): string {
 export const PROJECT_SETTINGS_FILE = "settings.json";
 /**
  * 已受信项目的设置层:与配置 defaults 同形。未受信或没有文件时是 undefined;写坏了报错,不当作空。
- * 登记为 userOnly 的键不从这里读:项目不能宣布自己受信(projectTrust),也不能换掉用户选的件(parts)。
+ * 登记为 userOnly 的键不从这里读:项目不能宣布自己受信(projectTrust),不能换掉用户选的件(parts),也不能改落盘同步的档位(sessionSync)。
  */
 export function projectSettings(cwd: string, choice?: ProjectTrustChoice): Preset | undefined {
   const file = join(cwd, ".clarook", PROJECT_SETTINGS_FILE);

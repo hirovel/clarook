@@ -8,6 +8,7 @@ import { defaultConfigPath } from "../src/config.js";
 import { EventLog } from "../src/log.js";
 import type { CompactionConfig } from "../src/loop.js";
 import type { EffortLevel, Provider } from "../src/provider.js";
+import { setSessionSync } from "../src/recording.js";
 import type { Tool } from "../src/tools.js";
 import {
   applyPreset,
@@ -102,6 +103,8 @@ export async function prepareDefaultSession(input: DefaultSessionInput): Promise
     undefined,
     args.cacheRetention ? { cacheRetention: args.cacheRetention } : undefined,
   );
+  // 落盘同步按配置;进程级,同一进程里的会话用同一档。
+  setSessionSync(args.sessionSync ?? "turn");
   const ownsLog = !input.log;
   const log = input.log ?? new EventLog(newSessionPath(sessionsDir(boot.config, cwd)));
   try {

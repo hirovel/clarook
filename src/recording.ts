@@ -42,6 +42,22 @@ const BOUNDED_CHAINS = 64;
 // zstd 把以字典魔数开头的字典当作格式化字典解析,Node 不提供按原文字典压缩的选项;这种上一份不作字典。
 const ZSTD_DICT_MAGIC = Buffer.from([0x37, 0xa4, 0x30, 0xec]);
 const BODY_FILE = /^[a-f0-9-]+\.(body|zst)$/;
+
+/**
+ * 会话文件何时同步到盘上。每条事件追加时都已写给操作系统,三档下进程被杀或崩溃都不丢;区别只在断电或系统崩溃。
+ * full:每个持久点都同步(发出的请求、执行前的工具调用、下一次请求前的工具结果断电后都在)。
+ * turn:回合收尾同步,中途靠一秒一次的后台同步,最多丢最近约一秒。
+ * off:从不同步,交给操作系统回写。
+ */
+export type SessionSync = "full" | "turn" | "off";
+// 进程级:主会话、子会话与之后新开的会话用同一档。内核缺省 full;宿主按设置改。
+let sessionSync: SessionSync = "full";
+export function setSessionSync(mode: SessionSync): void {
+  sessionSync = mode;
+}
+export function currentSessionSync(): SessionSync {
+  return sessionSync;
+}
 export const RECORDING_FULL = new Error("Recording buffer full; saving must recover");
 type Write = { file: string; data: Buffer; offset?: number; written: number; truncate?: number };
 
@@ -67,6 +83,8 @@ export class Recording {
   private replaced = new Map<string, string>();
   /** 等 journal 同步后才删除的明文:删除不能早于引用副本的事件落盘。 */
   private removals = new Set<string>();
+  /** off 档跳过同步的文件:换回会同步的档位后,下一轮同步补上,不让之后落盘的事件指向没同步的正文。 */
+  private skipped = new Set<string>();
   /** 解压结果的小缓存:顺序读取一串请求时,每份只需解压一次。 */
   private decoded = new Map<string, Buffer>();
   revision = 0;
@@ -122,15 +140,23 @@ export class Recording {
       this.claim();
       rmSync(this.journal, { force: true });
       rmSync(this.directory, { recursive: true, force: true });
+      // 文件已删:没有要收尾的同步。
       this.removals.clear();
+      this.dirty.clear();
+      this.skipped.clear();
     } finally {
       this.dispose();
     }
   }
 
   dispose(): void {
-    // 还有等 journal 同步才能删的明文:释放前补一轮同步把它们删掉,否则它们永远留在盘上。
-    if (this.removals.size && !this.error && !this.disposed) this.flush();
+    // 释放前补一轮同步:释放后不再有后台同步,还没同步的尾部和等着删的明文都在这里收尾。
+    if (
+      (this.dirty.size || this.queue.length || this.removals.size) &&
+      !this.error &&
+      !this.disposed
+    )
+      this.flush();
     this.disposed = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
@@ -364,6 +390,7 @@ export class Recording {
   private remove(file: string): void {
     rmSync(file, { force: true });
     this.dirty.delete(file);
+    this.skipped.delete(file);
     this.replaced.delete(file);
     this.removals.delete(file);
   }
@@ -408,6 +435,10 @@ export class Recording {
         }
       }
       if (durable) {
+        if (sessionSync !== "off" && this.skipped.size) {
+          for (const file of this.skipped) this.dirty.add(file);
+          this.skipped.clear();
+        }
         // journal 最后同步:同一轮里事件引用的正文先落盘,断电时不会留下指向未落盘正文的事件。
         const bodies = [...this.dirty].filter((file) => file !== this.journal);
         // 被副本取代的明文排在后面:副本同步成功后它不再需要同步。
@@ -422,12 +453,15 @@ export class Recording {
             this.dirty.delete(file);
             continue;
           }
-          const fd = openSync(file, "r+");
-          try {
-            fsyncSync(fd);
-          } finally {
-            closeSync(fd);
-          }
+          // off 档不同步;其余的收尾(清脏标记、恢复出错状态、删被取代的明文)照走。
+          if (sessionSync !== "off") {
+            const fd = openSync(file, "r+");
+            try {
+              fsyncSync(fd);
+            } finally {
+              closeSync(fd);
+            }
+          } else this.skipped.add(file);
           this.dirty.delete(file);
         }
       }
@@ -461,14 +495,15 @@ export class Recording {
     }
   }
 
-  async checkpoint(signal?: AbortSignal): Promise<void> {
-    if (!this.error) this.flush();
+  /** 持久点。full 档每个持久点都同步;其余两档只有回合收尾(point 为 "turn")走同步那一轮,中途只把队列写给操作系统。 */
+  async checkpoint(signal?: AbortSignal, point?: "turn"): Promise<void> {
+    if (!this.error) this.flush(sessionSync === "full" || point === "turn");
     signal?.throwIfAborted();
   }
 
   /** 只让已接纳的正文落盘;随后追加引用它们的事件,由下一个 checkpoint 一并同步 journal。 */
   async checkpointBodies(signal?: AbortSignal): Promise<void> {
-    if (!this.error) this.flush("bodies");
+    if (!this.error) this.flush(sessionSync === "full" ? "bodies" : false);
     signal?.throwIfAborted();
   }
 

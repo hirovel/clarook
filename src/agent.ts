@@ -1127,7 +1127,7 @@ export class Agent {
         fail(error);
       }
       try {
-        await log.checkpoint();
+        await log.checkpoint(undefined, "turn");
       } catch (error) {
         fail(error);
       }
@@ -1150,7 +1150,7 @@ export class Agent {
       if (started) await notify("end", result);
       if (log.events !== completed) {
         try {
-          await log.checkpoint();
+          await log.checkpoint(undefined, "turn");
         } catch (error) {
           fail(error);
         }

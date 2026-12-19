@@ -11,6 +11,7 @@ import { now } from "../src/events.js";
 import { DEFAULT_PLAN_REMINDER } from "../src/plan.js";
 import type { EffortLevel } from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
+import { currentSessionSync, type SessionSync, setSessionSync } from "../src/recording.js";
 import {
   formatSetting,
   getSetting,
@@ -80,6 +81,8 @@ export function effectiveSetting(ctx: TuiContext, def: SettingDef): unknown {
       return ctx.work.inputErrorPolicy;
     case "saveInputs":
       return ctx.deps.inputs?.saving ?? ctx.deps.saveInputs ?? true;
+    case "sessionSync":
+      return currentSessionSync();
     case "fileHistory":
       return fileHistoryEnabled(ctx.log);
     case "model":
@@ -217,6 +220,8 @@ export function settingTiming(ctx: TuiContext, def: SettingDef, scope: SetupScop
       : "Saved for future starts; this session stays unchanged.";
   if (def.key === "saveInputs")
     return "Changes local input saving now. Turning off removes the saved snapshot, keeping inputs in memory.";
+  if (def.key === "sessionSync")
+    return "Applies now to this session, its sub-agent sessions and sessions opened later in this run.";
   if (def.key === "mcpReconnect") return "Applies when the next session connection is prepared.";
   if (def.key === "fileHistory")
     return "Applies to the next write or edit. Files saved earlier stay restorable.";
@@ -282,6 +287,9 @@ export async function applySettingNow(
     case "saveInputs":
       ctx.deps.inputs?.configure(value as boolean);
       ctx.deps.saveInputs = value as boolean;
+      return;
+    case "sessionSync":
+      setSessionSync(value as SessionSync);
       return;
     case "fileHistory":
       chooseFileHistory(ctx.log, value as boolean);
