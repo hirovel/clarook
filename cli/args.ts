@@ -791,7 +791,9 @@ export function parseCommonArgs(
           throw new UnknownOptionError(a);
         }
         // 未知短选项报错,不当成任务文字发给模型;以 - 开头的任务文字写在 -- 之后。单独的 - 照旧是文字。
-        if (a.length > 1 && a.startsWith("-")) throw new UnknownOptionError(a);
+        // 第一遍里扩展旗标还不认识:它后面以 - 开头的词可能是它的值(--offset -5),留给第二遍判断。
+        if (a.length > 1 && a.startsWith("-") && !out.unknownDeferred)
+          throw new UnknownOptionError(a);
         out.rest.push(a);
     }
   }

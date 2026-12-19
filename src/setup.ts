@@ -440,7 +440,7 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     effect:
       "Stops the turn after a step once the session's estimated cost, as the status bar counts it, reaches this many US dollars. A new turn at or over the limit is refused before any request.",
     reason:
-      "No limit by default. Use it for unattended runs. The step that crosses the limit still finishes, and child sessions are not counted.",
+      "No limit by default. Use it for unattended runs. The step that crosses the limit still finishes. Child sessions count toward it.",
     example:
       "0.5 stops once the estimate reaches $0.50; none removes the cap. It needs a price for the model.",
   },

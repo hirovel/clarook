@@ -13,7 +13,7 @@ import {
   rmSync,
   statSync,
 } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { clarookHome, type KernelConfig } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
 import { lockFile } from "../src/file-lock.js";
@@ -66,6 +66,21 @@ function sidecarsOf(file: string): string[] {
   if (existsSync(`${base}.inputs.json`)) out.push(`${base}.inputs.json`);
   if (existsSync(`${base}.inputs.json.tmp`)) out.push(`${base}.inputs.json.tmp`);
   return out;
+}
+
+/**
+ * 这份会话的子 agent 留下的全部路径:各级子会话文件与它们的旁车,都以 <会话名>-sub- 开头(src/subagent.ts)。
+ * 它们属于父会话:列表与清理不把它们当独立会话,删父会话时一起删。
+ */
+function subSessionPaths(file: string): string[] {
+  const prefix = `${basename(file).replace(/\.jsonl$/, "")}-sub-`;
+  try {
+    return readdirSync(dirname(file))
+      .filter((name) => name.startsWith(prefix))
+      .map((name) => join(dirname(file), name));
+  } catch {
+    return [];
+  }
 }
 
 /** 读一份会话并概括;坏行跳过,不抛。 */
@@ -171,8 +186,12 @@ export function listSessions(
   options: { includeMessages?: boolean } = {},
 ): SessionSummary[] {
   if (!existsSync(dir)) return [];
-  return readdirSync(dir)
-    .filter(isSessionFile)
+  const names = readdirSync(dir).filter(isSessionFile);
+  const present = new Set(names);
+  // 子会话文件跟着父会话走,不单列;父会话已经不在的孤儿照列,好让清理看得见。
+  const parentOf = (name: string) => `${name.slice(0, name.indexOf("-sub-"))}.jsonl`;
+  return names
+    .filter((name) => !isSubagentFile(name) || !present.has(parentOf(name)))
     .sort()
     .reverse()
     .map((f) => summarizeSession(join(dir, f), options));
@@ -251,7 +270,7 @@ export function deleteSession(file: string, protectedFiles: readonly string[] = 
     const writer = lockFile(file);
     try {
       // 旁车在取锁后发现;先清旁车,主日志留到最后,不追日志里的外部引用。
-      const paths = [...sidecarsOf(file), file];
+      const paths = [...sidecarsOf(file), ...subSessionPaths(file), file];
       total = paths.length;
       for (const path of paths) {
         writer.assertHeld();
@@ -290,7 +309,7 @@ export function pruneSessions(
   let bytes = 0;
   for (const s of removed) {
     bytes += s.bytes;
-    for (const side of s.sidecars) {
+    for (const side of [...s.sidecars, ...subSessionPaths(s.file)]) {
       try {
         bytes += storedBytes(side);
       } catch {}

@@ -24,7 +24,7 @@ A client that connects to a resumed session, or reconnects mid-session, can read
 
 These commands change the running session. They are recorded in the session journal and never rewrite your saved defaults.
 
-`clarook rpc --resume FILE` and `clarook once --resume FILE` continue with the model, thinking level and queue modes recorded in that session. A value given on the command line, or by a preset named there, takes precedence; stderr lists what was restored. Extension lists are never taken from a journal.
+`clarook rpc --resume FILE` and `clarook once --resume FILE` continue with the model, thinking level and queue modes recorded in that session. A value given on the command line, or by a preset named there, takes precedence; stderr lists what was restored. Extension lists and `afterEdit` are never taken from a journal, in these modes or in the interface.
 
 | Command | Fields | Notes |
 |---|---|---|

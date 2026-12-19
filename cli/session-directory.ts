@@ -70,7 +70,11 @@ export async function prepareSessionDirectory(
       // 写出实际的会话文件:--continue 时用户并不知道选中的是哪一份。
       // 文件名可能来自别人的仓库(项目里的旧 sessions/):去掉终端控制序列,命令里的路径加引号。
       const file = log.path === undefined ? undefined : plainDisplayText(log.path);
-      const reason = detail ?? `This session has no recorded directory${file ? `: ${file}` : ""}.`;
+      // 空文件没有任何记录:说文件是空的,不只说缺目录。
+      const missing = log.events.length
+        ? "This session has no recorded directory"
+        : "This session file is empty";
+      const reason = detail ?? `${missing}${file ? `: ${file}` : ""}.`;
       throw new Error(
         `${reason} Bind a directory with clarook sessions directory ${file ? shellArg(file) : "<file>"} <directory>, then resume the session.`,
       );

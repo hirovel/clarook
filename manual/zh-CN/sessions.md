@@ -8,7 +8,7 @@
 
 恢复列表默认按最近对话活动排序。Ctrl+W 切换全部目录和当前会话目录，Ctrl+N 只看已命名会话，Ctrl+O 依次切换 Recent、Created、Relevance 和 Threaded。Threaded 按记录的父文件路径将副本归在来源之下，各分支按最近活动排序。输入查询后平铺显示匹配项。切换时保留搜索文字，只影响当前打开的列表。目录未知的旧会话仍可在 All folders 中找到。全部目录指已配置的会话存储目录，不扫描其他项目。`--resume` 和 `/session resume` 接受明确路径、完整文件名或唯一文件名前缀。文件名都不匹配时，也接受会话详情、检视器和 RPC `get_state` 显示的会话 ID，全文或唯一前缀都行。前缀有歧义时列出候选，不打开文件。新会话、路线副本和整树副本各有自己的 UUID。副本记录直接来源文件的绝对路径。修改显示名后关系照常显示。移动或删除父文件后，副本保留原路径，仍可独立选择。旧日志可以浏览、续聊或复制。
 
-`clarook --continue`（`-c`）打开最近用过的会话（按文件最后写入的时间），跳过打开后你什么都没输入就关掉的会话。它只选记录的目录是当前目录的会话；没有记录目录的旧会话照旧可选。`--resume FILE`（`-r FILE`）打开那个会话。`--resume` 不带文件时在界面里打开恢复列表；界面之外必须给文件。`--name 名字` 在启动时给会话起名。选项之后的文字作为第一条消息，界面里与 `clarook once` 相同：`clarook -c "run the tests again"`。恢复会话的准备失败或被你取消时，这段文字留在输入框里作为草稿，`--name` 不生效；命令行上还带着只有扩展认识的选项时不留草稿，因为分不清哪些是它们的值、哪些是文字。恢复会话时，这一次命令行给的选项（`--model`、`--effort`、`--steering-mode`、`--follow-up-mode`、`--part`、扩展定义的旗标，或命令行上 `--preset` 指定的预设里的同名项）优先于会话里记下的方案，界面与 `clarook once` 相同。打开或恢复会话后，在输入框按 ↑ 能取回你在这个会话里发过的消息和 `!` 命令。
+`clarook --continue`（`-c`）打开最近用过的会话（按文件最后写入的时间），跳过打开后你什么都没输入就关掉的会话。它只选记录的目录是当前目录的会话；没有记录目录的旧会话照旧可选。`--resume FILE`（`-r FILE`）打开那个会话。`--resume` 不带文件时在界面里打开恢复列表；界面之外必须给文件。`--name 名字` 在启动时给会话起名。选项之后的文字作为第一条消息，界面里与 `clarook once` 相同：`clarook -c "run the tests again"`。恢复会话的准备失败或被你取消时，这段文字留在输入框里作为草稿，`--name` 不生效；命令行上还带着只有扩展认识的选项时不留草稿，因为分不清哪些是它们的值、哪些是文字。恢复会话时，这一次命令行给的选项（`--model`、`--effort`、`--steering-mode`、`--follow-up-mode`、`--part`、扩展定义的旗标，或命令行上 `--preset` 指定的预设里的同名项）优先于会话里记下的方案，界面与 `clarook once` 相同。扩展清单、扩展发现范围、扩展选项与 `afterEdit` 从不取自会话文件：文件可能是别人给的，这几项只听你当前的设置。会话的某个子 agent 的会话文件读不了时，会话照常打开：一行写出文件与原因，`/tasks` 里列着它，文件原样不动。会话自己的文件中间有读不了的记录时，仍然不恢复。打开或恢复会话后，在输入框按 ↑ 能取回你在这个会话里发过的消息和 `!` 命令。
 
 在 `clarook once` 与 `clarook rpc` 里，配置文件不是合法 JSON、缺 API key、`-x` 这类未知选项、不带文件的 `--resume`，都会让运行在开始前停下：stderr 一行，退出码 2。以 `-` 开头的任务文字写在 `--` 之后：`clarook once -- "-v means verbose; explain it"`。
 
@@ -42,7 +42,7 @@
 
 会话文件放在项目之外：`~/.clarook/sessions/<项目>/`，每个工作目录一个文件夹。日志和记录下来的 API 往来不会出现在工作区里，模型也不会在项目里看到它们。要放到别处，在配置里设 `sessionsDir`（相对路径相对工作目录）或设环境变量 `CLAROOK_SESSIONS`。0.2.0 之前的版本把会话放在工作目录下的 `sessions/` 里。会话目录里没有会话、而那个文件夹里有时，`clarook sessions`、`--continue` 和 `--resume` 会说明，并打出列出与恢复它们的命令：`clarook sessions --dir sessions`、`clarook --resume sessions/FILE.jsonl`。那些版本的会话没有记录目录；第一次恢复时要你绑定一个，报错里写着是哪个会话文件。设成绝对路径时所有项目共用这一个目录；`--continue` 仍只选当前目录的会话。会话会记住目录。从其他目录恢复时，工具、附件、补全和项目资源仍使用保存的根。用 `/session directory` 选择新根，也可直接输入 `/session directory /路径`。旧会话缺少目录或原目录已经搬走，都使用同一选择流程；确认的目录保存在原历史中。非交互使用时，先运行 `clarook sessions directory 会话文件 目录`，再恢复。
 
-`clarook sessions` 列出会话目录里的会话文件，新的在前。每行开头是不带 `.jsonl` 的文件名，原样或取唯一前缀交给 `--resume` 即可。`clarook sessions prune --older-than 30d` 删除 30 天前开始的会话（`12h` 按小时算）。`clarook sessions prune --keep 20` 只留最新的 20 份。两个条件都给时，满足任一条就删。不加 `--yes` 时只打印将要删除的会话。删掉的会话连同它的 trace、MCP、录制与待发输入文件一起删。`--dir D` 换一个目录列出或清理；这样列出的会话按路径恢复：`clarook --resume D/NAME.jsonl`。`clarook sessions` 不认识的选项会报错并以 2 退出，什么都不删。
+`clarook sessions` 列出会话目录里的会话文件，新的在前。每行开头是不带 `.jsonl` 的文件名，原样或取唯一前缀交给 `--resume` 即可。`clarook sessions prune --older-than 30d` 删除 30 天前开始的会话（`12h` 按小时算）。`clarook sessions prune --keep 20` 只留最新的 20 份。两个条件都给时，满足任一条就删。不加 `--yes` 时只打印将要删除的会话。删掉的会话连同它的 trace、MCP、录制与待发输入文件一起删，它的子 agent 的会话文件也一起删；这些文件属于父会话，不单独列出，也不单独占名额。`--dir D` 换一个目录列出或清理；这样列出的会话按路径恢复：`clarook --resume D/NAME.jsonl`。`clarook sessions` 不认识的选项会报错并以 2 退出，什么都不删。
 
 `clarook replay 文件` 按请求逐个打印一份保存的会话，再打印模型现在看到的内容。它不发送任何东西，也不改文件。`--request N` 加印第 N 次请求的完整输入，`--compaction N` 把第 N 次压缩覆盖的原文与摘要并排显示（`--json` 给脚本用），`--messages` 加印当前的消息列表。界面里的 `/inspect` 显示同样的内容。
 

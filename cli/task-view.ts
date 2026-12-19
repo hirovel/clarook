@@ -2,7 +2,7 @@
 
 import { costReading, fmtCostApprox, type UsageTotals, usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
-import { isActiveTask, type TaskRun } from "../src/subagent.js";
+import { isActiveTask, type TaskRun, unreadableChildNotice } from "../src/subagent.js";
 import { eventSummary } from "./inspector-events.js";
 import { imageSlots, pctOf, plural } from "./inspector-format.js";
 import { collectRequests, type RequestRecord } from "./inspector-requests.js";
@@ -263,8 +263,15 @@ export class TasksView implements Component {
         `${runs.some(isActiveTask) ? `${keyLabel("app.tasks.stopAll")} Stop all tasks in this session · ` : ""}${K.esc} back`,
       ),
     ];
+    // 打开会话时读不了的子会话文件:不是任务行,选不中;原因里有文件与行号,折行不截断。
+    const unreadable = (this.ctx.deps.tasks?.unreadable() ?? []).flatMap((child) =>
+      wrap(`✗ ${unreadableChildNotice(child)}`).map(c.danger),
+    );
     const perRun = width >= 90 ? 2 : 3;
-    const page = Math.max(1, Math.floor((height - heading.length - controls.length - 2) / perRun));
+    const page = Math.max(
+      1,
+      Math.floor((height - heading.length - controls.length - unreadable.length - 2) / perRun),
+    );
     const start = Math.max(0, Math.min(this.selected - Math.floor(page / 2), runs.length - page));
     const rows = runs.slice(start, start + page).flatMap((item, offset) => {
       const index = start + offset;
@@ -302,6 +309,7 @@ export class TasksView implements Component {
       ...heading,
       "",
       ...(rows.length ? rows : [c.muted("No tasks in this session yet.")]),
+      ...unreadable,
       c.subtle(
         line(
           `Selected ${runs.length ? this.selected + 1 : 0}/${runs.length} · ${K.enter} shows full source and result`,

@@ -447,10 +447,11 @@ export function sessionDiff(
   if (!was.length && !now.length) return "Only the line ending at the end of the file differs.";
   return [
     ...same(a.slice(0, head)),
+    // 中间这段已经是行数组:一侧为空时逐行标增删。空行也是一行,不走 whole 的整段文本规则。
     ...(!was.length
-      ? whole("+", now.join("\n"))
+      ? now.map((text): DiffLine => ({ kind: "+", text }))
       : !now.length
-        ? whole("-", was.join("\n"))
+        ? was.map((text): DiffLine => ({ kind: "-", text }))
         : diffLines(was.join("\n"), now.join("\n"))),
     ...same(a.slice(a.length - tail)),
   ];

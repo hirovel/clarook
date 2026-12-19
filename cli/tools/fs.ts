@@ -283,7 +283,9 @@ export function createReadTool(
 export function listDirectory(dir: string): string {
   const entries = readdirSync(dir)
     .map((name) => {
-      const st = statSync(join(dir, name));
+      // 悬空的符号链接照样列出:跟随失败时取链接自身,不让一项坏掉整个目录。
+      const path = join(dir, name);
+      const st = statSync(path, { throwIfNoEntry: false }) ?? lstatSync(path);
       return { name, dir: st.isDirectory(), size: st.size };
     })
     .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
@@ -313,7 +315,11 @@ export type BeforeWrite = (change: {
  * 不一样就是别处改过(多半是用户在编辑器里),拿着旧内容覆盖会丢掉那次改动。
  * 只在本进程里记;恢复会话后是空的,没读过的文件不拦。
  */
-export type FileViews = { note(path: string): void; changed(path: string): boolean };
+export type FileViews = {
+  note(path: string): void;
+  /** 读过之后别处改了内容,或文件被删了。被删只报一次:记录随即清掉,模型再写一次就是有意新建。 */
+  changed(path: string): false | "changed" | "deleted";
+};
 
 export function createFileViews(): FileViews {
   const seen = new Map<string, string>();
@@ -330,7 +336,12 @@ export function createFileViews(): FileViews {
     note: (path) => void seen.set(realPath(path), stamp(path)),
     changed: (path) => {
       const key = realPath(path);
-      return seen.has(key) && seen.get(key) !== stamp(path);
+      const now = stamp(path);
+      if (!seen.has(key) || seen.get(key) === now) return false;
+      if (now !== "missing") return "changed";
+      // 文件不在了没法重读:拦这一次并说明,之后不再拦,否则这个路径整场会话都写不了。
+      seen.delete(key);
+      return "deleted";
     },
   };
 }
@@ -429,7 +440,12 @@ export function createWriteTool(
     async execute(args, ctx) {
       // 只按原写法写(与 pi 相同):write 不看旧内容,按变体写法找文件会盖掉模型没读过的另一个文件。
       const path = resolve(directory, args.path);
-      if (opts.views?.changed(path))
+      const stale = opts.views?.changed(path);
+      if (stale === "deleted")
+        throw new Error(
+          `${args.path} was deleted after you last read or wrote it, so it was not recreated: the deletion may be the user's. Write again if the file should exist.`,
+        );
+      if (stale)
         throw new Error(
           `${args.path} changed on disk after you last read or wrote it, so it was not overwritten: the change may be the user's. Read the file again, then write.`,
         );

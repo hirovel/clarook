@@ -78,7 +78,7 @@ async function recordedRequest<T extends { usage?: Usage }>(
         throw error;
       }
     };
-  const returnedUsage = (usage?: Usage) => {
+  const returnedUsage = (usage?: Usage, aborted = false) => {
     const requested = log.events[request];
     if (requested?.type === "request")
       log.append({
@@ -90,6 +90,7 @@ async function recordedRequest<T extends { usage?: Usage }>(
         ...(requested.selectedModel && { selectedModel: requested.selectedModel }),
         ...(requested.contextWindow !== undefined && { contextWindow: requested.contextWindow }),
         ...(usage && { usage }),
+        ...(!usage && aborted && { aborted: true as const }),
       });
   };
   try {
@@ -134,7 +135,7 @@ async function recordedRequest<T extends { usage?: Usage }>(
       invocationFailed = true;
       throw error;
     }
-    returnedUsage(result.usage);
+    returnedUsage(result.usage, (result as { stopReason?: string }).stopReason === "aborted");
     return result;
   } catch (err) {
     if (err instanceof ProviderError && err.usage) returnedUsage(err.usage);

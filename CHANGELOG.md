@@ -62,6 +62,10 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Security
 
+- Resuming a session in the interface no longer takes the extension list, extension discovery, extension options or `afterEdit` from the session file. A session file written by someone else could name a module to load or a command to run after edits; these settings now always follow your current settings, as they already did in `clarook once` and `clarook rpc`.
+- Text that reaches the screen without being cleaned can no longer send control characters to the terminal. The screen layer drops control characters such as ESC, BEL, backspace and carriage return, and only treats a CSI sequence as one when it ends in a letter it knows. Before, skill and template descriptions from an untrusted project, file names in `/files`, model names from a provider, memory entries and the inspector's event and context pages could reset the terminal, change its title or write the clipboard.
+- A skills directory nested a thousand levels deep in a project no longer makes startup take about 20 seconds; it takes about 0.4 seconds again. Directories without ignore files no longer add a rule layer to every check below them.
+- Windows: `clarook packages install` and `packages update` no longer run a `git.exe` or `npm.cmd` that sits inside a git package. Windows looks in the working directory before `PATH` when a program is started by name, and these commands run in the package's directory. `git` and `npm` are now resolved on `PATH` first, and a match inside the package directory is not used.
 - Project instruction files (`AGENTS.md`, `CLAUDE.md`) and project skills that are symbolic links to somewhere outside the project root are no longer read. A cloned repository could carry `AGENTS.md` as a link to `/proc/self/environ` or a key file, and its content was sent to the model and written to the session file.
 - When a provider endpoint answers with an error that echoes the request headers, the API key in that text is replaced with `[redacted credential]` before it reaches error messages, `--json` output, the session file, the request recording or an exported page.
 - The `remember` tool no longer writes through a project `AGENTS.md` that links outside the project.
@@ -71,6 +75,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- A sub-agent session file that cannot be read no longer stops its parent session from opening. The session opens, one line names the file and the reason, `/tasks` lists it, and the file is left as it is; `clarook once --resume` and `clarook sessions export` print the same line. A record that cannot be read in the middle of the session's own file still stops the resume.
+- `clarook sessions` and `clarook sessions prune` no longer list or count the session files of sub-agents as sessions of their own, and deleting a session deletes them with it. Before, `prune --keep 1` could keep a session and delete its sub-agent sessions, and deleting a session left them behind.
+- `write` refuses once, and says so, when the file was deleted after the model last read or wrote it; writing again creates the file. Before, the path could not be written for the rest of the session.
 - The config written on the first start has an empty `defaults`. Before, it listed every built-in default, and a config created that way kept the old value when a later version changed a default. Loading the `recommended` preset, or restoring one setting to its recommended value as a saved default, now removes the key instead of writing the current built-in value. Existing configs are not changed; remove a key from `defaults` to follow the built-in default again.
 - Less work per request and per frame, with the same results. Preparing a request builds the context once instead of twice. Describing a request whose body differs from the plain context (an extension with `onContext`, a Model summary compaction, a side question during a tool run) no longer rebuilds the context once per earlier event: with 1,500 events it took about 640 ms per request and now takes about 3 ms. The `/tasks` log page draws a 4,390-event log in about 18 ms per frame instead of about 103 ms. Start reads the model catalogue cache once instead of twice.
 - `preservation` defaults to `auto`: compaction keeps the smaller of about 20,000 recent tokens and a quarter of the model window. The old default, a fixed `tokens 20000`, left nothing to summarize on a window below about 36,000 tokens, so models with small windows (most local ones) never compacted. Windows of 80,000 tokens and more behave as before; between 36,000 and 80,000 the kept tail is smaller. A saved `preservation` is not touched, and a config file created by an earlier version has one: the first-run template wrote `"preservation": "tokens 20000"` under `defaults`. Change it to `"auto"` there or in `/settings` to get the new default; set `tokens 20000` to keep the old value.
@@ -123,6 +130,22 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- A side question (`/btw`, a goal check, a review hand-off) that was interrupted before the provider reported usage no longer hides the cost reading for the rest of the session, and no longer makes `maxCost` refuse every later request.
+- A sub-agent whose step limit differs from its parent's now keeps the session cost limit. Before, `maxCost` with `subagents.maxSteps` let the sub-agent run all its steps after the limit was reached.
+- An image more than about 2000 times wider than tall (or the reverse) is resized instead of failing inside the image library; a tool that returned such an image no longer ends the turn without a result.
+- `/goal CONDITION` typed while a `!` command is running, while input is being prepared or with no provider no longer sets a goal that never starts; the line stays in the input.
+- `/review` and the working-tree page show file contents again when your git configuration sets `diff.noprefix` or `diff.mnemonicPrefix`.
+- A failing `afterEdit` check with more than 50 KiB of output now shows the model the start of the output, where the first error is, and the path of the full output. Before, it showed a stretch from the middle.
+- A worktree kept because of uncommitted files now prints commands that work: commit in the worktree, then merge, or discard it with `--force`.
+- `/files` and `/review` show inserted or deleted blank lines.
+- An extension flag whose value starts with `-`, such as `--offset -5`, is accepted without writing it as `--offset=-5`.
+- `read` lists a directory that contains a dangling symbolic link.
+- The exit line counts sub-agent spending the same way as the status bar (`≈$0.01 + sub $0.03`).
+- The `maxCost` note in `/settings` now says that sub-agent sessions count toward the limit, which they always did.
+- Token counts from a Chat Completions endpoint that are not non-negative numbers are counted as 0 instead of being joined as text or subtracted.
+- A config file whose `defaults`, a preset or a provider is not an object now names that key instead of failing with a JavaScript type error.
+- `clarook sessions export` and the other `sessions` subcommands say `session file not found` for a missing file, and resuming an empty session file in `clarook once` says the file is empty.
+- A timeline row longer than about 2.8 hours writes its duration in hours and no longer pushes the cost off the line.
 - The timeline of a turn (`/inspect timeline`) gives the same total cost and the same sub-agent rows live, after `--resume` and in the HTML export. Before, a resumed session and the export left the sub-agent runs out, so the same turn showed a lower cost. When a sub-agent's session file is missing, the turn shows no total instead of a low one.
 - A sub-agent has one name everywhere, also after a resume: `sub #N` on its card, in `/tasks`, on the inspector tab, in the timeline and in the export. Before, `/tasks` named sub-agents from before the resume by the first characters of their ID, and a sub-agent started after a resume was numbered from `#1` again.
 - `/session share` uploads the same timeline as the local export: sub-agent runs are listed by name with timing and request count. Their messages are not included.

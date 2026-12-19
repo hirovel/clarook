@@ -257,7 +257,8 @@ export class UsageAccumulator {
       if (this.pending.has(e.request) && request.reason === "compaction")
         this.summaryHasUsage = true;
       this.settle(e.request);
-      if (!e.usage) this.unreported.add(e.request);
+      // 被打断的请求没有用量不算不报:主回合靠随后的 aborted 回答,旁问没有回答事件,靠这里的标记。
+      if (!e.usage && !e.aborted) this.unreported.add(e.request);
       // Decisions 的计价独立于同名聊天模型,按已返回的完整输入决定长上下文档。
       const price =
         request.decisions && e.usage ? decisionsPrice(e.usage.inputTokens) : request.price;

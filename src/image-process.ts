@@ -102,11 +102,12 @@ export async function prepareImage(
     let w = width;
     let h = height;
     if (w > limits.maxWidth) {
-      h = Math.round((h * limits.maxWidth) / w);
+      // 极细长的图按比例会取整成 0,图片库不接受:每边至少 1。
+      h = Math.max(1, Math.round((h * limits.maxWidth) / w));
       w = limits.maxWidth;
     }
     if (h > limits.maxHeight) {
-      w = Math.round((w * limits.maxHeight) / h);
+      w = Math.max(1, Math.round((w * limits.maxHeight) / h));
       h = limits.maxHeight;
     }
     for (;;) {

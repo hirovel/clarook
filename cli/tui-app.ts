@@ -31,7 +31,7 @@ import {
   SessionWork,
 } from "../src/session-work.js";
 import { mergeSetup } from "../src/setup.js";
-import type { ChildInfo, TaskSessions } from "../src/subagent.js";
+import { type ChildInfo, type TaskSessions, unreadableChildNotice } from "../src/subagent.js";
 import type { Tool } from "../src/tools.js";
 import { withoutAttachments } from "./attachments.js";
 import { createAutocompleteProvider } from "./autocomplete.js";
@@ -127,11 +127,13 @@ import { cycleEffort, initialSlotState } from "./tui-slots.js";
 import {
   ColdCacheLine,
   cacheTtlMs,
+  childSpend,
   exitSummary,
   InputHints,
   mainUsage,
   RuntimeStatus,
   spendPrice,
+  treeSpend,
 } from "./tui-status.js";
 import { clearStepSelection, FOLD_STEPS, selectStep, toggleSelectedStep } from "./tui-steps.js";
 import { TextEditor } from "./tui-text-editor.js";
@@ -1231,6 +1233,9 @@ export function createTuiApp(
           c.muted(`· resumed: ${log.events.length} events, appending to ${deps.info.sessionFile}`),
         );
       }
+      // 读不了的子会话文件:会话照常打开,这里各说一行,/tasks 里也列着。
+      for (const child of deps.tasks?.unreadable() ?? [])
+        ctx.note(c.danger(`· ${plainDisplayText(unreadableChildNotice(child))}`));
       // 日志里还没结束的目标以暂停接回:不发请求,对话里那一行由它记下的 pause 事件画。
       const goal = unfinishedGoal(log.events);
       if (goal !== undefined) ctx.goal?.restore(goal);
@@ -1736,7 +1741,8 @@ export function createTuiApp(
         return externalEdit !== undefined;
       },
       draft: () => editor.getExpandedText(),
-      exitSummary: () => exitSummary(ctx.req.count, mainUsage(ctx)),
+      exitSummary: () =>
+        exitSummary(ctx.req.count, mainUsage(ctx), childSpend(treeSpend(ctx).rows)),
       setDraft: (text) => {
         editor.setText(text);
         tui.requestRender();

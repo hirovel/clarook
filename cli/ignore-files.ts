@@ -3,7 +3,12 @@ import { readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import ignore from "ignore";
 
-export type IgnoreRules = { directory: string; matcher: ReturnType<typeof ignore> };
+export type IgnoreRules = {
+  directory: string;
+  matcher: ReturnType<typeof ignore>;
+  /** 这一层没有忽略文件:判断时跳过。深目录链上每层都算一次相对路径,总代价按深度的三次方长。 */
+  empty: boolean;
+};
 
 /** 目录或文件不存在:发现资源时这不算错,跳过。 */
 export function absent(error: unknown): boolean {
@@ -20,22 +25,32 @@ export function readIgnoreRules(
   report: (path: string, error: unknown) => void,
 ): IgnoreRules {
   const matcher = ignore();
+  let empty = true;
   for (const name of [".gitignore", ".ignore", ".fdignore"]) {
     const path = join(directory, name);
     try {
       matcher.add(readFileSync(path, "utf8"));
+      empty = false;
     } catch (error) {
       if (!absent(error)) report(path, error);
     }
   }
-  return { directory, matcher };
+  return { directory, matcher, empty };
 }
 
 /** 逐层规则按从外到内的顺序判断,内层的 ! 规则可以取消外层的忽略。 */
 export function ignored(path: string, directory: boolean, rules: readonly IgnoreRules[]): boolean {
   let result = false;
   for (const rule of rules) {
-    const local = relative(rule.directory, path).split(sep).join("/");
+    if (rule.empty) continue;
+    // 路径在这一层目录之下时直接截掉前缀;relative 每次都要解析两条路径,深目录里是主要开销。
+    const local = (
+      path.startsWith(rule.directory + sep)
+        ? path.slice(rule.directory.length + 1)
+        : relative(rule.directory, path)
+    )
+      .split(sep)
+      .join("/");
     const matched = rule.matcher.test(directory ? `${local}/` : local);
     if (matched.ignored) result = true;
     else if (matched.unignored) result = false;

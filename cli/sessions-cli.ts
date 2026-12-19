@@ -2,14 +2,13 @@
 // 用法:clarook sessions [--dir D]
 //       clarook sessions prune (--older-than 30d | --keep 20) [--dir D] [--yes]
 
+import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { loadConfig } from "../src/config.js";
-import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
-import { errorMessage } from "../src/providers/errors.js";
 import { Recording } from "../src/recording.js";
 import { sessionName, setSessionName } from "../src/session-name.js";
-import { TaskSessions } from "../src/subagent.js";
+import { TaskSessions, unreadableChildNotice } from "../src/subagent.js";
 import { sessionsDir } from "./bootstrap.js";
 import { environmentFor } from "./prompt.js";
 import { prepareSessionDirectory } from "./session-directory.js";
@@ -35,6 +34,12 @@ const USAGE_SESSIONS = `Usage
   clarook sessions duplicate FILE [--dir D]                 duplicate all routes and the saved selection
   clarook sessions export FILE [OUTPUT.html]               export the full session tree to a new local HTML file
   Without --yes, prune only prints what it would delete. Trace files and .mcp folders go with their session.`;
+
+/** 子命令读会话文件:文件不在时与 --resume 同一句话。 */
+function loadSession(file: string, attach = false): EventLog {
+  if (!existsSync(file)) throw new Error(`session file not found: ${plainDisplayText(file)}`);
+  return EventLog.load(file, { attach });
+}
 
 function flag(name: string): string | undefined {
   const i = argv.indexOf(name);
@@ -71,20 +76,14 @@ try {
     if (!argv[1] || argv.length > 3)
       throw new Error("Usage: clarook sessions export FILE [OUTPUT.html]");
     const file = resolve(argv[1]);
-    const log = EventLog.load(file);
+    const log = loadSession(file);
     const output = resolve(argv[2] ?? defaultSessionHtmlPath(file, process.cwd()));
     // 时间线的子会话行:与续接时同一个来源(会话文件旁的子会话文件),只读。
-    // 有子会话文件读不了时导出照做,只是不带子会话行,并说明一行;续接仍会拒绝这份会话。
-    let children: (readonly AgentEvent[])[] | undefined;
-    try {
-      children = new TaskSessions(log, undefined, undefined, file)
-        .childLogs()
-        .map((child) => child.events);
-    } catch (error) {
-      console.error(
-        `Sub-session rows left out, a sub-session file could not be read: ${plainDisplayText(errorMessage(error))}`,
-      );
-    }
+    // 有子会话文件读不了时导出照做,少那几行,并各说明一行;续接时也是同一句话。
+    const tasks = new TaskSessions(log, undefined, undefined, file);
+    for (const child of tasks.unreadable())
+      console.error(plainDisplayText(unreadableChildNotice(child)));
+    const children = tasks.childLogs().map((child) => child.events);
     // 扩展的显示随导出带上;带不上的原因单独一行,不影响导出本身。
     for (const notice of (await exportSessionFile(log, output, children)).notices)
       console.error(notice);
@@ -95,7 +94,7 @@ try {
   }
   if (argv[0] === "name") {
     if (!argv[1]) throw new Error("Usage: clarook sessions name FILE [NAME]");
-    const log = EventLog.load(resolve(argv[1]), { attach: argv.length > 2 });
+    const log = loadSession(resolve(argv[1]), argv.length > 2);
     try {
       if (argv.length > 2) {
         setSessionName(log, argv.slice(2).join(" "));
@@ -130,7 +129,7 @@ try {
         `Usage: clarook sessions ${scope} FILE${scope === "extract" ? " [POSITION]" : ""} [--dir D]`,
       );
     const file = resolve(positional[0]);
-    const log = EventLog.load(file);
+    const log = loadSession(file);
     const source = new Recording(file);
     try {
       const copied = copySession(
@@ -155,7 +154,7 @@ try {
   if (argv[0] === "directory") {
     if (argv.length !== 3 || !argv[1] || !argv[2])
       throw new Error("Usage: clarook sessions directory FILE DIRECTORY");
-    const log = EventLog.load(resolve(argv[1]), { attach: true });
+    const log = loadSession(resolve(argv[1]), true);
     try {
       const directory = await prepareSessionDirectory(log, {
         entryCwd: process.cwd(),

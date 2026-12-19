@@ -89,7 +89,7 @@ function summary(record: RestoreRecord, cwd: string, undo: boolean): string {
   const reasons = [...new Set(skipped.map((file) => short(file.reason)))];
   const head = `Restored ${plural(done, "file")}${skipped.length ? `, skipped ${skipped.length} (${reasons.join(", ")})` : ""}.${!undo && done ? " /files → Undo last restore puts them back." : ""}`;
   const details = skipped.map(
-    (file) => `  ${displayPath(file.path, cwd)} · ${plainDisplayText(file.reason ?? "")}`,
+    (file) => `  ${shownPath(file.path, cwd)} · ${plainDisplayText(file.reason ?? "")}`,
   );
   return [c.muted(head), ...details.map((line) => c.subtle(line))].join("\n");
 }
@@ -167,7 +167,7 @@ async function confirmRestore(
       body: [
         ...plan.files.map(
           (file) =>
-            `${displayPath(file.path, ctx.cwd)} · ${file.change}${file.reason ? ` · ${file.reason}` : ""}`,
+            `${shownPath(file.path, ctx.cwd)} · ${file.change}${file.reason ? ` · ${plainDisplayText(file.reason)}` : ""}`,
         ),
         c.subtle(COVERAGE),
         ...(otherRoutes ? [c.subtle(OTHER_ROUTES)] : []),
@@ -267,7 +267,7 @@ export async function filesCommand(ctx: TuiContext): Promise<void> {
     ...undo,
     ...groups.map((group) => ({
       label: group.position < 0 ? "Session start" : `User · ${preview(group.text)}`,
-      note: `Restore files to here · ${plural(group.paths.length, "file")}: ${listPaths(group.paths.map((path) => displayPath(path, ctx.cwd)))}`,
+      note: `Restore files to here · ${plural(group.paths.length, "file")}: ${listPaths(group.paths.map((path) => shownPath(path, ctx.cwd)))}`,
     })),
   ];
   const picked = await choose(

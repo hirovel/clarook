@@ -29,7 +29,9 @@ export function fmtTok(n: number | null | undefined): string {
 
 export function fmtMs(ms: number | undefined): string {
   if (ms === undefined) return "—";
-  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
+  if (ms < 1000) return `${ms}ms`;
+  // 一万秒以上写小时:秒数会到 8 个字符,时间线的耗时栏只有 7 列。
+  return ms < 9_999_950 ? `${(ms / 1000).toFixed(1)}s` : `${(ms / 3_600_000).toFixed(1)}h`;
 }
 
 export function clock(at: string): string {

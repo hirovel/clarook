@@ -24,8 +24,12 @@ start() { # start <cols> <rows> <clarook args…>
   local c=$1 r=$2
   shift 2
   $DRIVE_TM kill-server 2>/dev/null
-  $DRIVE_TM new-session -d -s s -x "$c" -y "$r" -c "$DRIVE_CWD" \
-    "env TERM=xterm-256color COLORTERM=truecolor ${DRIVE_ENV:-} node $DRIVE_REPO/bin/clarook.js $*; echo EXITED-\$?; sleep 600"
+  local run="env TERM=xterm-256color COLORTERM=truecolor ${DRIVE_ENV:-} node $DRIVE_REPO/bin/clarook.js $*; echo EXITED-\$?; sleep 600"
+  # 上一个服务器还没退干净时,新会话会连上它并报 server exited unexpectedly:等一下再开一次。
+  $DRIVE_TM new-session -d -s s -x "$c" -y "$r" -c "$DRIVE_CWD" "$run" 2>/dev/null || {
+    sleep 0.5
+    $DRIVE_TM new-session -d -s s -x "$c" -y "$r" -c "$DRIVE_CWD" "$run"
+  }
   # 逐字记录:终端收到的全部输出,事后可查,不依赖转述。
   $DRIVE_TM pipe-pane -t s "sed -u -E 's/sk-[A-Za-z0-9_-]{6,}/sk-***/g' >> '$DRIVE_OUT/transcript.raw'"
 }

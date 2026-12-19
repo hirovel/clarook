@@ -405,6 +405,18 @@ export function childDisplayOrder(
   return numbers;
 }
 
+/** 读不了的子会话文件:文件在,记录读不全。 */
+export interface UnreadableChild {
+  id: string;
+  path: string;
+  reason: string;
+}
+
+/** 说明一行,界面、一次性模式与导出共用;原因里已有文件与行号。显示前由调用方去掉终端控制。 */
+export function unreadableChildNotice(child: UnreadableChild): string {
+  return `Sub-session ${child.id} left out, its file could not be read: ${child.reason}`;
+}
+
 export function isSubagentLog(log: EventLog): boolean {
   return log.events.some((event) => isIdentity(event) && event.payload?.inherited !== true);
 }
@@ -548,6 +560,7 @@ type OwnedRun = {
 export class TaskSessions {
   private children = new Map<string, TaskSessions>();
   private archived = new Map<string, TaskSessions>();
+  private unread: UnreadableChild[] = [];
   private preparing = new Set<string>();
   /** 仅供当前持有者展示;身份不由计数分配,重建持有者也不重新分配身份。 */
   private counter = 0;
@@ -585,9 +598,19 @@ export class TaskSessions {
       if (!/^sub-(?:\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(id)) continue;
       const path = join(dirname(this.sourcePath), file);
       const held = retained?.findRetired(path);
-      // 子日志坏了就抛:恢复要接管整棵日志树,读不全时不打开父会话,文件修好后重试。
-      if (held) this.children.set(id, new TaskSessions(held, retained, this.root, path));
-      else this.archived.set(id, new TaskSessions(EventLog.load(path), retained, this.root, path));
+      if (held) {
+        this.children.set(id, new TaskSessions(held, retained, this.root, path));
+        continue;
+      }
+      // 读不了的子日志不挡父会话:父会话的上下文只来自父日志。记下原因给界面说明,不读它的下级,不改文件。
+      let log: EventLog;
+      try {
+        log = EventLog.load(path);
+      } catch (error) {
+        this.unread.push({ id, path, reason: errorMessage(error) });
+        continue;
+      }
+      this.archived.set(id, new TaskSessions(log, retained, this.root, path));
     }
     // 已有子会话按同一规则定序号,本进程新开的从已有数量之后接着编。
     const known = [...new Map([...this.archived, ...this.children]).values()];
@@ -853,6 +876,11 @@ export class TaskSessions {
     return new Date(this.lastIdentityAt).toISOString();
   }
 
+  /** 打开时读不了的子会话文件,含各级子会话之下的。只在内存里;文件修好后重新打开会话就回来。 */
+  unreadable(): UnreadableChild[] {
+    return this.allKnown().flatMap((owner) => owner.unread);
+  }
+
   /** 直接子会话的日志:打开时从磁盘读到的与本进程开的,同一身份取本进程那份。只读,不重新读盘。 */
   childLogs(): EventLog[] {
     return Array.from(new Map([...this.archived, ...this.children]).values(), (child) => child.log);
@@ -1101,14 +1129,17 @@ export class TaskSessions {
               );
             const slots: NonNullable<TurnDeps["slots"]> = {
               ...inherited,
-              // 继承的终止已是同一步数上限时原样保留:它可能还带着花费上限。
+              // 继承的终止已是同一步数上限时原样保留。步数不同时让它自己换步数(withSteps),
+              // 它带着的花费检查才不丢;没有这个方法的自定义策略照旧整个换掉。
               ...(limit !== null &&
-                limit !== inherited.termination?.maxSteps && { termination: maxSteps(limit) }),
+                limit !== inherited.termination?.maxSteps && {
+                  termination: inherited.termination?.withSteps?.(limit) ?? maxSteps(limit),
+                }),
               // 首轮无数值限制时,续聊不能从新父模型重新继承一个步数限制。
               ...(identity &&
                 limit === null &&
                 inherited.termination?.maxSteps !== undefined && {
-                  termination: () => null,
+                  termination: inherited.termination.withSteps?.(null) ?? (() => null),
                 }),
             };
 

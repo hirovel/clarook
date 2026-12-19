@@ -1409,6 +1409,8 @@ describe("listSessions / pruneSessions", () => {
     writeFileSync(join(tmp, "a-old.inputs.json.tmp"), "{}");
     mkdirSync(join(tmp, "a-old.records"));
     writeFileSync(join(tmp, "a-old.records", "fixture.body"), "x".repeat(8192));
+    // 子 agent 的会话文件属于父会话:不单独占名额,随父会话一起删。
+    const child = session(tmp, "a-old-sub-1", "2026-07-01T00:00:01.000Z");
     const mid = session(tmp, "b-mid", "2026-08-20T00:00:00.000Z");
     const fresh = session(tmp, "c-new", "2026-09-03T00:00:00.000Z");
     const now = new Date("2026-09-04T00:00:00.000Z");
@@ -1446,6 +1448,7 @@ describe("listSessions / pruneSessions", () => {
     expect(existsSync(join(tmp, "a-old.inputs.json"))).toBe(false);
     expect(existsSync(join(tmp, "a-old.inputs.json.tmp"))).toBe(false);
     expect(existsSync(join(tmp, "a-old.records"))).toBe(false);
+    expect(existsSync(child)).toBe(false);
     expect(existsSync(mid)).toBe(true);
     expect(existsSync(fresh)).toBe(true);
     const independentTask = session(tmp, "b-mid-task-independent", now.toISOString());

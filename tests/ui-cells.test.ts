@@ -87,6 +87,14 @@ it("按格差量:重放后等于目标屏幕;宽字符、样式、超链接、�
   // 没有变化就没有输出;放不下的宽字符不会画出半个。
   expect(diffScreens(shown, shown)).toBe("");
   expect(lineToCells("宽宽宽", 5).map((cell) => cell.text)).toEqual(["宽", "", "宽", "", " "]);
+  // 漏了清洗的外部文字:控制字符不进格子;别的字母结尾的 CSI 不当成序列,也不吞掉后面的字。
+  const leaked = lineToCells("a\x1bcb\x07\x1b[?1049lc\x1b]52;c;eA==", 30);
+  expect(
+    leaked
+      .map((cell) => cell.text)
+      .join("")
+      .trimEnd(),
+  ).toBe("acb[?1049lc]52;c;eA==");
 
   // 真实的一帧动效:头部印章换色、状态行光带移动。按格输出应明显少于整行重写。
   applyTheme(builtinTheme("raven", "dark"));

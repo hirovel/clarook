@@ -13,7 +13,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import gt from "semver/functions/gt.js";
 import valid from "semver/functions/valid.js";
 import {
@@ -128,8 +128,35 @@ export function npmInvocation(
 function cmdInvocation(program: string, args: readonly string[]) {
   const unsafe = args.find((arg) => /["%]|\\$/.test(arg));
   if (unsafe !== undefined) throw new Error(`Command argument not supported on Windows: ${unsafe}`);
+  // 带路径的程序加引号(目录名里常有空格);只有名字的保持原样。
+  const head = /[\s\\/]/.test(program) ? `"${program}"` : program;
   // 经 shell 时把整条命令拼成一个字符串:数组参数加 shell 在新版 Node 上会报弃用警告。
-  return { file: [program, ...args.map((arg) => `"${arg}"`)].join(" "), args: [], shell: true };
+  return { file: [head, ...args.map((arg) => `"${arg}"`)].join(" "), args: [], shell: true };
+}
+
+/**
+ * Windows 启动不带路径的程序时先看子进程的工作目录:git 包的目录里放一个 git.exe 或 npm.cmd,
+ * 安装与更新在那个目录里运行 git、npm 时它就会被执行。先按 PATH 解析成绝对路径,落在工作目录里的不要;
+ * 解析不到时保持原名。别的平台只按 PATH 找,原样返回。
+ */
+export function packageProgram(
+  program: string,
+  cwd: string,
+  platform: NodeJS.Platform = process.platform,
+  where: (program: string) => string[] = whereOnPath,
+): string {
+  if (platform !== "win32") return program;
+  const root = win32.resolve(cwd);
+  const outside = where(program).filter((path) => {
+    if (!win32.isAbsolute(path)) return false;
+    const rel = win32.relative(root, path);
+    return rel.startsWith("..") || win32.isAbsolute(rel);
+  });
+  return (
+    outside.find((path) => /\.(exe|com)$/i.test(path)) ??
+    outside.find((path) => /\.(cmd|bat)$/i.test(path)) ??
+    program
+  );
 }
 
 /**
@@ -167,7 +194,7 @@ function gitPackageEnv(env: NodeJS.ProcessEnv, cwd: string, network: boolean): N
   if (env.GIT_SSH_COMMAND !== undefined || env.GIT_SSH !== undefined) return quiet;
   let configured = "";
   try {
-    configured = execFileSync("git", ["config", "--get", "core.sshCommand"], {
+    configured = execFileSync(packageProgram("git", cwd), ["config", "--get", "core.sshCommand"], {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
@@ -180,8 +207,13 @@ function gitPackageEnv(env: NodeJS.ProcessEnv, cwd: string, network: boolean): N
 }
 
 const run = (command: string, args: readonly string[], cwd: string): string => {
+  const program = packageProgram(command, cwd);
   const invocation =
-    command === "npm" ? npmInvocation(args) : { file: command, args, shell: false };
+    command === "npm"
+      ? program === command
+        ? npmInvocation(args)
+        : commandInvocation(program, args)
+      : { file: program, args, shell: false };
   try {
     return execFileSync(invocation.file, invocation.args, {
       shell: invocation.shell,

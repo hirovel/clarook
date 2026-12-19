@@ -71,7 +71,11 @@ export function builtinTermination(
         ? `cost limit ${fmtUsd(cost.limit)} reached (estimated ${fmtUsd(spent)})`
         : null;
     },
-    { ...(steps !== undefined && { maxSteps: steps }), maxCost: cost.limit },
+    {
+      ...(steps !== undefined && { maxSteps: steps }),
+      maxCost: cost.limit,
+      withSteps: (limit: number | null) => builtinTermination(limit ?? undefined, cost),
+    },
   );
 }
 

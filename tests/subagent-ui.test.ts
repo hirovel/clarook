@@ -138,6 +138,8 @@ describe("子 agent 视图", () => {
       expect(main).toContain("Parent can continue");
       // 状态栏:主会话与子会话两段,相加就是花费上限比较的那个数(同一个 sessionSpend)。
       expect(main).toContain("cost ≈$0.01 + sub $0.03");
+      // 退出行与状态栏同一种写法,子会话的花费不漏。
+      expect(app.exitSummary()).toMatch(/estimated ≈\$0\.01 \+ sub \$0\.03$/);
       expect(sessionSpend(log, sessions.logs(), () => price).estimate).toBeCloseTo(0.04, 12);
       await app.command("/inspect usage");
       const usage = app.lines(110).map(stripAnsi).join("\n");

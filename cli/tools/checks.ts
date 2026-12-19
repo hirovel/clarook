@@ -31,9 +31,11 @@ export function createEditCheck(command: string, cwd: string): AfterWrite {
       return `Check did not run (${(error as Error).message}): ${command}`;
     }
     if (!result.isError) return undefined;
+    // 末尾方括号里那一行说全文在哪:只取开头一段时把它带上。
+    const where = result.content.match(/\n\[[^\n]*\]$/)?.[0] ?? "";
     const output =
       result.content.length > CHECK_OUTPUT_MAX
-        ? `${result.content.slice(0, CHECK_OUTPUT_MAX)}\n… (${result.content.length - CHECK_OUTPUT_MAX} more characters not shown)`
+        ? `${result.content.slice(0, CHECK_OUTPUT_MAX)}\n… (${result.content.length - CHECK_OUTPUT_MAX} more characters not shown)${where}`
         : result.content;
     return `Check failed after this change (${command}):\n${output}`;
   };

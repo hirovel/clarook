@@ -613,6 +613,24 @@ function validate(raw: unknown, path: string): KernelConfig {
   if (!c || typeof c !== "object" || typeof c.default !== "string" || !c.providers) {
     throw new Error(`config is missing default or providers: ${path}`);
   }
+  // 形状先查:下面的检查按对象读这几层,写成字符串或 null 时说出是哪个键,不让 TypeError 露出去。
+  const isObject = (value: unknown) =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  const shapes: (readonly [string, unknown])[] = [
+    ["providers", c.providers],
+    ...(isObject(c.providers)
+      ? Object.entries(c.providers).map(([name, p]) => [`providers.${name}`, p] as const)
+      : []),
+    ...(c.defaults === undefined ? [] : [["defaults", c.defaults] as const]),
+    ...(c.presets === undefined ? [] : [["presets", c.presets] as const]),
+    ...(isObject(c.presets)
+      ? Object.entries(c.presets as object).map(
+          ([name, preset]) => [`presets.${name}`, preset] as const,
+        )
+      : []),
+  ];
+  for (const [label, value] of shapes)
+    if (!isObject(value)) throw new Error(`${label} must be an object in the config: ${path}`);
   // 退役的键与改名的值一次全部列出,每条一行说怎么改:旧配置往往同时带着好几处,逐个报要改一处跑一次。
   const retired: string[] = [];
   // 内核不再审批工具调用;旧的审批配置启动即报错,说明换成什么。

@@ -122,6 +122,8 @@ export async function goalCommand(
   ctx: TuiContext,
   arg: string,
   submit: (text: string) => Promise<void>,
+  /** 现在发不出消息(已说明原因)时为 true:目标不设,否则状态栏写着一轮在跑,模型却没收到条件。 */
+  refused: () => boolean = () => false,
 ): Promise<void> {
   const goal = ctx.goal;
   if (!goal) {
@@ -137,6 +139,7 @@ export async function goalCommand(
     if (!goal.clear()) ctx.note(c.muted("No goal is active."));
     return;
   }
+  if (refused()) return;
   try {
     goal.set(arg);
   } catch (error) {

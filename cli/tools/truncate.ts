@@ -9,7 +9,10 @@ export type Truncation = {
   note?: string;
 };
 
-export type TruncationPolicy = (output: string, override?: TruncationLimits) => Truncation;
+export type TruncationPolicy = ((output: string, override?: TruncationLimits) => Truncation) & {
+  /** 保头的策略标出来:采集方只在内存里留一个窗口,要知道该留开头还是结尾。 */
+  readonly side?: "head";
+};
 
 export type TruncationLimits = { maxLines?: number; maxBytes?: number };
 
@@ -59,6 +62,10 @@ export function keepTail(limits: TruncationLimits = {}): TruncationPolicy {
 /** 保头:适合文件内容与列表 —— 开头是结构所在。read 工具的默认。 */
 export function keepHead(limits: TruncationLimits = {}): TruncationPolicy {
   const { maxLines = DEFAULT_LINES, maxBytes = DEFAULT_BYTES } = limits;
+  return Object.assign(keepHeadOf(maxLines, maxBytes), { side: "head" as const });
+}
+
+function keepHeadOf(maxLines: number, maxBytes: number): TruncationPolicy {
   return (output, override) => {
     const byteLimit = override?.maxBytes ?? maxBytes;
     const lines = output.split("\n");

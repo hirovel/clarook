@@ -186,11 +186,20 @@ export function worktreeStartNote(run: WorktreeRun): string {
  */
 export async function closeWorktree(run: WorktreeRun, opts: GitRunOptions = {}): Promise<string> {
   const main = mainCheckout(run.main);
-  const kept = (why: string) =>
+  // dirty:留下的原因是没提交的文件。合并前要先在工作树里提交;不提交就删要 --force,改动随之丢掉。
+  const kept = (why: string, dirty = false) =>
     [
       `Worktree kept (${why}): ${run.dir} on branch ${run.branch}`,
-      `  merge:  git -C ${quote(run.main)} merge ${run.branch}`,
-      `  remove: git -C ${quote(run.main)} worktree remove ${quote(run.dir)} && git -C ${quote(run.main)} branch -D ${run.branch}`,
+      ...(dirty
+        ? [
+            `  commit first: git -C ${quote(run.dir)} add -A && git -C ${quote(run.dir)} commit`,
+            `  then merge:   git -C ${quote(run.main)} merge ${run.branch}`,
+            `  or discard, losing the uncommitted files: git -C ${quote(run.main)} worktree remove --force ${quote(run.dir)} && git -C ${quote(run.main)} branch -D ${run.branch}`,
+          ]
+        : [
+            `  merge:  git -C ${quote(run.main)} merge ${run.branch}`,
+            `  remove: git -C ${quote(run.main)} worktree remove ${quote(run.dir)} && git -C ${quote(run.main)} branch -D ${run.branch}`,
+          ]),
     ].join("\n");
   // Windows 删不掉进程当前所在的目录:先回到主检出。
   try {
@@ -219,7 +228,7 @@ export async function closeWorktree(run: WorktreeRun, opts: GitRunOptions = {}):
     "--ignore-submodules=none",
   ]);
   if (!status.ok) return kept(`it could not be checked: ${status.message}`);
-  if (text(status.stdout)) return kept("uncommitted or untracked files");
+  if (text(status.stdout)) return kept("uncommitted or untracked files", true);
   // 删了就找不回的提交:别的分支与建出时的提交都到不了的那些。先数分支上的,
   // 再把工作树 HEAD 与分支的 reflog 也算进来:游离 HEAD 上的提交、被 reset 退掉的提交只在那里,删工作树时随之消失。
   const count = async (tips: string[]) => {

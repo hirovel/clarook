@@ -40,16 +40,23 @@ function isRgiEmoji(segment: string): boolean {
   return rgiEmoji.test(segment);
 }
 
-/** 位置 at 处的控制序列长度;不是完整的序列时为 0。认 CSI(以 m G K H J 结尾)、OSC 与 APC。 */
+/**
+ * 位置 at 处的控制序列长度;不是完整的序列时为 0。认 CSI(以 m G K H J 结尾)和以 ST 或 BEL 收尾的
+ * 字符串序列(OSC、APC、DCS、PM、SOS)。CSI 按文法读:参数与中间字节之后才是结尾字母,
+ * 别的字母结尾的不算序列,不会一路扫到后面的 m 把中间的文字吞掉。
+ */
 export function sequenceLength(text: string, at: number): number {
   if (text[at] !== "\x1b") return 0;
   const kind = text[at + 1];
   if (kind === "[") {
-    for (let end = at + 2; end < text.length; end++)
-      if ("mGKHJ".includes(text[end] as string)) return end + 1 - at;
-    return 0;
+    let end = at + 2;
+    for (; end < text.length; end++) {
+      const code = text.charCodeAt(end);
+      if (code < 0x20 || code > 0x3f) break;
+    }
+    return end < text.length && "mGKHJ".includes(text[end] as string) ? end + 1 - at : 0;
   }
-  if (kind !== "]" && kind !== "_") return 0;
+  if (kind !== "]" && kind !== "_" && kind !== "P" && kind !== "^" && kind !== "X") return 0;
   for (let end = at + 2; end < text.length; end++) {
     if (text[end] === "\x07") return end + 1 - at;
     if (text[end] === "\x1b" && text[end + 1] === "\\") return end + 2 - at;

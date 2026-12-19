@@ -286,6 +286,9 @@ export type TreeFile = {
 export type WorkingTree = { staged: TreeFile[]; unstaged: TreeFile[]; untracked: TreeFile[] };
 
 const DIFF = [
+  // 段头前缀钉成 a/ 与 b/:用户配置里的 diff.noprefix、diff.mnemonicPrefix 会改它,补丁就对不上文件。
+  "--src-prefix=a/",
+  "--dst-prefix=b/",
   "--no-ext-diff",
   "--no-textconv",
   "--no-color",

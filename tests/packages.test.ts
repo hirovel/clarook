@@ -1,6 +1,14 @@
 // 包:来源与身份、清单与筛选是纯逻辑;安装、更新、移除与会话加载经真实命令和真实的 git、npm 走一遍。
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import * as http from "node:http";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +17,7 @@ import {
   commandInvocation,
   declaredResources,
   installPackage,
+  packageProgram,
   parsePackageSource,
   resolvePackages,
   selectResources,
@@ -191,11 +200,13 @@ describe("packages", () => {
       env: { CLAROOK_HOME: home, CLAROOK_CONFIG: config, CLAROOK_CREDENTIALS: join(dir, "absent") },
     });
     const cli = (...args: string[]) => run(args);
+    // 用 -C 指目录,不换工作目录:下面有一个仓库在 Windows 上放了假的 git.exe。
     const git = (cwd: string, ...args: string[]) =>
-      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], {
-        cwd,
-        encoding: "utf8",
-      });
+      execFileSync(
+        "git",
+        ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.test", ...args],
+        { encoding: "utf8" },
+      );
 
     // 本地包:模板与扩展一起来。扩展给普通输入加标记,证明它确实被加载执行。
     const local = join(dir, "local-pack");
@@ -373,6 +384,13 @@ describe("packages", () => {
     write(join(noted, "package.json"), JSON.stringify({ name: "noted", version: "1.0.0" }));
     write(join(noted, "prompts", "n.md"), "N\n");
     write(join(noted, "CHANGELOG.md"), "## 1.0.0\n- first\n");
+    // Windows 启动不带路径的程序先看工作目录。包里带一个名叫 git.exe 的别的程序(系统的 where.exe),
+    // 更新仍要用 PATH 上的 git:被它顶替时 fetch 失败,下面的变更说明就出不来。
+    if (windows)
+      copyFileSync(
+        join(process.env.SystemRoot ?? "C:\\Windows", "System32", "where.exe"),
+        join(noted, "git.exe"),
+      );
     git(noted, "add", ".");
     git(noted, "commit", "--quiet", "-m", "one");
     expect(await cli("packages", "install", `git:${noted}`)).toMatchObject({ code: 0 });
@@ -416,6 +434,29 @@ describe("packages", () => {
     expect(() => commandInvocation("pnpm", ["%PATH%"], "win32", where(["pnpm.cmd"]))).toThrow(
       /not supported on Windows/,
     );
+    // 包目录里的 git.exe、npm.cmd 不会被当成 git、npm:Windows 上先按 PATH 解析,落在工作目录里的不要。
+    const pkg = "C:\\Users\\me\\.clarook\\packages\\evil";
+    expect(
+      packageProgram(
+        "git",
+        pkg,
+        "win32",
+        where([`${pkg}\\git.exe`, "C:\\Program Files\\Git\\cmd\\git.exe"]),
+      ),
+    ).toBe("C:\\Program Files\\Git\\cmd\\git.exe");
+    const npm = packageProgram(
+      "npm",
+      pkg,
+      "win32",
+      where([`${pkg.toUpperCase()}\\npm.cmd`, "C:\\Program Files\\nodejs\\npm.cmd"]),
+    );
+    expect(commandInvocation(npm, ["install"], "win32")).toEqual({
+      file: '"C:\\Program Files\\nodejs\\npm.cmd" "install"',
+      args: [],
+      shell: true,
+    });
+    expect(packageProgram("git", pkg, "win32", where([]))).toBe("git");
+    expect(packageProgram("git", pkg, "linux", where(["/x/git"]))).toBe("git");
     // 取 git 包时 git 与 ssh 不在终端上要口令:替身 git 报出它收到的两项设置;用户用环境变量或 git 配置
     // 指定的 ssh 保留(补上的 GIT_SSH_COMMAND 优先级最高,会盖掉 core.sshCommand 与 GIT_SSH)。
     // 替身是 shell 脚本,Windows 上 execFile 起不了它。

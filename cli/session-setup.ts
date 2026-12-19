@@ -28,6 +28,8 @@ export const DISPLAY_KEYS = new Set([
   // 项目信任的缺省值是用户此刻的决定,不随会话恢复:旧会话里记过 always 不该让项目代码在之后不经询问就加载。
   "projectTrust",
 ]);
+/** 能让进程执行代码或命令的设置:续接时取用户当前的值,不取会话记录里的。 */
+const CODE_KEYS = ["extensions", "extensionDiscovery", "extensionOptions", "afterEdit"] as const;
 export const WORK_SETTINGS = PRESET_SETTINGS.filter((def) => !DISPLAY_KEYS.has(def.key));
 export type SessionSetup = {
   values: Preset;
@@ -101,10 +103,15 @@ export function restoreSessionSetup(
   );
   for (const key of missing) values = setSetting(values, key, getSetting(defaults, key) ?? null);
   // 老日志未记录外部扩展清单时也必须让用户看到补全来源。
-  if (values.extensions === undefined) {
-    missing.push("extensions");
-    values.extensions = [...(defaults.extensions ?? [])];
+  if (values.extensions === undefined) missing.push("extensions");
+  // 会话文件可能是别人给的:能执行代码或命令的键不从记录里取,只听用户此刻的设置。
+  // 一次性模式与 RPC 本来就不从日志取扩展清单;项目信任同理,不随会话恢复。
+  const current = values as Record<string, unknown>;
+  for (const key of CODE_KEYS) {
+    if (defaults[key] === undefined) delete current[key];
+    else current[key] = structuredClone(defaults[key]);
   }
+  values.extensions ??= [];
   return { setup: { values, tools, ...(descriptions && { descriptions }) }, missing };
 }
 

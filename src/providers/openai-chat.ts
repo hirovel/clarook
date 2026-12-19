@@ -205,9 +205,10 @@ export function chatCompletionUsage(u: NonNullable<SseChunk["usage"]>): Usage {
     typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
   const cacheRead = count(u.prompt_cache_hit_tokens ?? u.prompt_tokens_details?.cached_tokens);
   const reasoning = count(u.completion_tokens_details?.reasoning_tokens);
+  // 主计数同一口径:不是非负有限数的记 0,不让字符串或负数进累计。
   return {
-    inputTokens: u.prompt_tokens ?? 0,
-    outputTokens: u.completion_tokens ?? 0,
+    inputTokens: count(u.prompt_tokens) ?? 0,
+    outputTokens: count(u.completion_tokens) ?? 0,
     ...(cacheRead !== undefined && { cacheReadTokens: cacheRead }),
     ...(reasoning !== undefined && { reasoningTokens: reasoning }),
   };

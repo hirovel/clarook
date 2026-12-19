@@ -298,6 +298,8 @@ function applyTruncation(
     exitCode: number;
     /** 全文临时文件写不了的原因。 */
     error?: string;
+    /** 内存里留的是开头的窗口。 */
+    head?: boolean;
   },
 ): string {
   // 先按原文截取窗口,范围说明的行号与字节数才对得上全文文件;再折叠窗口里的连续重复,只缩小给模型看的文字。
@@ -317,7 +319,7 @@ function applyTruncation(
     }
   }
   const range = capture.omitted
-    ? `showing last ${Buffer.byteLength(t.text, "utf8")} of ${capture.bytes} captured bytes`
+    ? `showing ${capture.head ? "first" : "last"} ${Buffer.byteLength(t.text, "utf8")} of ${capture.bytes} captured bytes`
     : t.truncated
       ? (t.note ?? "output truncated")
       : "output shown in full";
@@ -443,6 +445,9 @@ function run(
     // 没有人在另一端输入:关掉 stdin,等输入的命令立刻读到 EOF,不挂到超时。
     child.stdin.end();
     let tail = Buffer.alloc(0);
+    // 保头的策略(编辑后的检查)另留开头的一个窗口:只留结尾时,第一条错误不在给模型的文字里。
+    const keepsHead = limits.truncate.side === "head";
+    let head = Buffer.alloc(0);
     let bytes = 0;
     let omitted = false;
     let outputPath: string | undefined;
@@ -486,12 +491,16 @@ function run(
     const formatOutput = (exitCode: number) => {
       let start = 0;
       while (start < tail.length && ((tail[start] as number) & 0xc0) === 0x80) start++;
-      const raw = tail.subarray(start).toString("utf8");
+      const fromHead = keepsHead && omitted;
+      const raw = fromHead
+        ? new TextDecoder().decode(head, { stream: true })
+        : tail.subarray(start).toString("utf8");
       let shown = raw;
       try {
         shown = applyTruncation(raw, limits.truncate, {
           path: limits.output?.path ?? outputPath,
           omitted,
+          ...(fromHead && { head: true }),
           bytes,
           missingFrom: limits.output?.ref.missingFrom,
           exitCode,
@@ -539,6 +548,8 @@ function run(
       if (killed || captureError) return;
       try {
         limits.output?.write(d);
+        if (keepsHead && head.length < PREVIEW_BYTES)
+          head = Buffer.concat([head, d]).subarray(0, PREVIEW_BYTES);
         const combined = Buffer.concat([tail, d]);
         if (!limits.output && fullOutputError === undefined) {
           try {

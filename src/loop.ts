@@ -74,6 +74,8 @@ export type TerminationPolicy = ((state: { steps: number }) => string | null) & 
   readonly maxSteps?: number;
   /** 宿主给的花费上限(美元),只供展示;估算由宿主闭包提供,内核不懂价格。 */
   readonly maxCost?: number;
+  /** 同一个策略换一个步数上限(null 为不限),其余检查原样保留。子 agent 的步数上限与父不同时用它,花费检查才不丢。 */
+  readonly withSteps?: (limit: number | null) => TerminationPolicy | undefined;
 };
 
 /** 缺省不设步数上限,循环到模型不再调工具为止。 */

@@ -325,6 +325,8 @@ export type AgentEvent =
       selectedModel?: string;
       contextWindow?: number;
       usage?: Usage;
+      /** 请求被打断后返回、没有用量:不算供应商不报用量。旁问不写回答事件,这个事实只能记在这里。 */
+      aborted?: true;
     }
   /** 不属于任何一步的模型用量,例如缓存保活的刷新。计入总账,不进模型上下文。 */
   | {

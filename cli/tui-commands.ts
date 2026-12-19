@@ -110,6 +110,21 @@ import { installedVersion, UPDATE_COMMAND } from "./update-check.js";
 // ---------- 提交 ----------
 
 /** 原始输入与生成消息共用接纳条件,读取附件前就拒绝不可接纳的提交。 */
+/** 现在收不了一条消息时说明原因并返回 true。提交与 /goal 共用:目标只在条件发得出去时才设。 */
+function submitRefused(ctx: TuiContext): boolean {
+  if (inputBlocked(ctx)) return true;
+  if (ctx.agent.localRunning) {
+    ctx.note(c.muted("User shell is running. Wait or press Esc first; your draft is kept."));
+    return true;
+  }
+  if (ctx.model.info.providerName === "none") {
+    ctx.note(c.danger("no provider yet: add an API key first"));
+    openLogin(ctx, {});
+    return true;
+  }
+  return false;
+}
+
 function inputBlocked(ctx: TuiContext): boolean {
   if (ctx.work.preparing) {
     ctx.note(
@@ -190,17 +205,8 @@ async function submitMessage(
   opts: { deliverAs?: DeliverAs },
   expand?: () => string,
 ): Promise<void> {
-  if (inputBlocked(ctx)) return;
+  if (submitRefused(ctx)) return;
   const { agent } = ctx;
-  if (agent.localRunning) {
-    ctx.note(c.muted("User shell is running. Wait or press Esc first; your draft is kept."));
-    return;
-  }
-  if (ctx.model.info.providerName === "none") {
-    ctx.note(c.danger("no provider yet: add an API key first"));
-    openLogin(ctx, {});
-    return;
-  }
   const draft = ctx.editor.getExpandedText();
   const fromEditor = draft.trim() === source.trim();
   const images = fromEditor ? ctx.draftImages.map((image) => ({ ...image })) : [];
@@ -1910,7 +1916,17 @@ async function dispatch(
       loopCommand(ctx, arg);
       break;
     case "goal":
-      await goalCommand(ctx, arg, (condition) => submitMessage(ctx, condition, condition, opts));
+      await goalCommand(
+        ctx,
+        arg,
+        (condition) => submitMessage(ctx, condition, condition, opts),
+        () => {
+          if (!submitRefused(ctx)) return false;
+          // 提示里说草稿留着:这一行已被清掉,放回去。
+          if (!ctx.editor.getExpandedText()) ctx.editor.setText(text);
+          return true;
+        },
+      );
       break;
     case "memory":
       await memoryCommand(ctx, arg);

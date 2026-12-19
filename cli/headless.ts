@@ -4,6 +4,7 @@ import { Agent } from "../src/agent.js";
 import { usageTotals } from "../src/cost.js";
 import { type AgentEvent, now } from "../src/events.js";
 import { forkPoint, history } from "../src/history.js";
+import type { EventLog } from "../src/log.js";
 import type { CompactionConfig, TurnOutcome } from "../src/loop.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { SessionLogOwner } from "../src/session-log-owner.js";
@@ -12,7 +13,7 @@ import type { BeforeOperationEvent, InputAdmission } from "../src/session-work.j
 import { SessionWork } from "../src/session-work.js";
 import { getSetting, PRESET_SETTINGS, setSetting } from "../src/settings.js";
 import { setupSnapshot } from "../src/setup.js";
-import { TaskSessions } from "../src/subagent.js";
+import { TaskSessions, unreadableChildNotice } from "../src/subagent.js";
 import { expandFileRefs } from "./attachments.js";
 import {
   bootstrap,
@@ -47,6 +48,7 @@ import { headlessTheme } from "./session-export.js";
 import { prepareSessionRuntime } from "./session-runtime.js";
 import { recordSessionSetup, withResumedSetup } from "./session-setup.js";
 import { copySession, deleteSession, resolveSessionFile } from "./sessions.js";
+import { plainDisplayText } from "./tui-format.js";
 import { runShellCommand } from "./user-shell.js";
 import {
   closeWorktree,
@@ -163,7 +165,19 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   }
   // 启动提示只走 stderr:stdout 留给答案、--json 与 --events,RPC 的 stdout 归协议。
   for (const line of boot.notices ?? []) console.error(line);
-  let sessions = new TaskSessions(log);
+  // 子会话文件读不了时照常恢复,各说明一行;目录读不了这类错误与恢复失败走同一个出口。
+  const openTasks = (source: EventLog) => {
+    const tasks = new TaskSessions(source);
+    for (const child of tasks.unreadable())
+      console.error(plainDisplayText(unreadableChildNotice(child)));
+    return tasks;
+  };
+  let sessions: TaskSessions;
+  try {
+    sessions = openTasks(log);
+  } catch (err) {
+    return quit(err);
+  }
   // 事件流输出(--events):每条事件一行 JSON,与会话文件逐字节相同;给外部程序订阅内核的全部状态变化。
   if (!rpc && args.events) log.subscribe((e) => process.stdout.write(`${JSON.stringify(e)}\n`));
   // 一次性纯文本输出:流式回复写到 stdout,末尾不一定有换行。stderr 行之前先补上,免得接在回复后面。
@@ -618,7 +632,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           sessionLogs.release(log);
           session = next;
           ({ log, sessionFile } = next);
-          sessions = new TaskSessions(log);
+          sessions = openTasks(log);
           offSkillErrors = log.subscribe(reportSkillError);
           watchSaving(log);
           inherit =

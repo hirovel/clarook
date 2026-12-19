@@ -942,6 +942,8 @@ describe("策略请求的真实正文与策略名", () => {
         at: expect.any(String),
         request: log.events.length - 2,
         model: "fake",
+        // 打断而没有用量的记录带标记,花费累计不把它当成“正常返回却不报用量”。
+        ...(stopReason === "aborted" && { aborted: true }),
       });
     }
     expect(captured).toHaveLength(1);

@@ -33,6 +33,9 @@ export function lineToCells(line: string, width: number): Cell[] {
     let end = at;
     while (end < line.length && !sequenceLength(line, end)) end++;
     for (const segment of graphemesOf(line.slice(at, end))) {
+      // 控制字符不进格子:漏了清洗的外部文字(ESC c、BEL、退格、回车)到这里为止,不写给终端。
+      const code = segment.charCodeAt(0);
+      if (segment !== "\t" && (code < 0x20 || (code >= 0x7f && code < 0xa0))) continue;
       const w = segment === "\t" ? 3 : graphemeWidth(segment);
       if (w === 0) {
         // 零宽的附着在前一个字上;行首的零宽字符丢弃。

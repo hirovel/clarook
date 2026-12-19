@@ -348,7 +348,7 @@ export class RuntimeStatus implements Component {
       }),
       // 有子会话花过钱时两段并列,前一个 ≈ 管整条;两段相加就是花费上限比较的数。
       ...(cost !== undefined && {
-        cost: `cost ${fmtCostApprox(cost)}${sub ? ` + sub ${fmtCostApprox(sub).slice(1)}` : ""}`,
+        cost: `cost ${costWithSub(cost, sub)}`,
       }),
       ...(pulse && { trend: pulse }),
       ...(agent.queued && {
@@ -488,15 +488,24 @@ export function childSpend(rows: ReturnType<typeof sessionSpend>["rows"]): numbe
   return sum;
 }
 
-/** 交互会话退出时打印的一行;没有发过请求时不打印。 */
-export function exitSummary(requests: number, total: UsageTotals): string | undefined {
+/** 主会话花费加子会话花费的写法,状态栏与退出行共用。 */
+function costWithSub(cost: number, sub: number | undefined): string {
+  return `${fmtCostApprox(cost)}${sub ? ` + sub ${fmtCostApprox(sub).slice(1)}` : ""}`;
+}
+
+/** 交互会话退出时打印的一行;没有发过请求时不打印。请求数与 token 是主会话的,花费与状态栏同一种写法。 */
+export function exitSummary(
+  requests: number,
+  total: UsageTotals,
+  sub?: number,
+): string | undefined {
   if (!requests) return undefined;
   const cost = costReading(total);
   return [
     `Session: ${plural(requests, "request")}`,
     `${fmtTok(total.inputTokens)} in`,
     `${fmtTok(total.outputTokens)} out tokens`,
-    ...(cost !== undefined ? [`estimated ${fmtCostApprox(cost)}`] : []),
+    ...(cost !== undefined ? [`estimated ${costWithSub(cost, sub)}`] : []),
   ].join(" · ");
 }
 

@@ -277,6 +277,11 @@ describe("文件工具", () => {
     const shrunk = await prepareImage(big, { limits: small });
     expect(shrunk.note).toMatch(/^(Re-encoded|Resized from 40x40 to \d+x\d+) and sent as /);
     expect(Buffer.byteLength(shrunk.image?.data ?? "x".repeat(4000))).toBeLessThan(2000);
+    // 极细长的图:按比例缩放后另一边不会取整成 0。
+    const thin = noise(4001, 1);
+    const line = await prepareImage(Buffer.from(thin.get_bytes()));
+    thin.free();
+    expect(line.note).toMatch(/^Resized from 4001x1 to 2000x1 /);
     expect(
       await prepareImage(big, { limits: small, load: () => Promise.reject(new Error("missing")) }),
     ).toEqual({ reason: "the image library could not be loaded (missing)" });
@@ -388,15 +393,16 @@ describe("文件工具", () => {
     expect(await run("write", { path: "notes.md", content: "model 2\n" })).toContain("wrote 8");
     writeFileSync(join(root, "unread.md"), "x");
     expect(await run("write", { path: "unread.md", content: "y" })).toContain("wrote 1 bytes");
-    // 经符号链接目录读过、随后被用户删掉的文件:键仍是同一个真实路径,写入照样被拦。
+    // 经符号链接目录读过、随后被用户删掉的文件:键仍是同一个真实路径,写入被拦一次并说明;再写一次是有意新建。
     mkdirSync(join(root, "real"));
     symlinkSync(join(root, "real"), join(root, "link"), "junction");
     writeFileSync(join(root, "real", "x.txt"), "keep\n");
     await run("read", { path: "link/x.txt" });
     rmSync(join(root, "real", "x.txt"));
     await expect(run("write", { path: "link/x.txt", content: "model\n" })).rejects.toThrow(
-      "changed on disk",
+      "was deleted after you last read",
     );
+    expect(await run("write", { path: "link/x.txt", content: "model\n" })).toContain("wrote 6");
     // edit 靠 oldText 与当前内容匹配,不另设这道检查:别处改过但片段仍唯一时照改。
     writeFileSync(file, "model 2\nappended by the user\n");
     expect(
