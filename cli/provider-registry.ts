@@ -500,13 +500,16 @@ export class ProviderRegistry {
   ): Promise<ResolvedModel> {
     this.assertActive();
     const virtual = this.virtualDefinition(selectedLocator);
-    const baseline = log ? composeContext(request.events) : undefined;
+    // 日志追加必换新的冻结数组:引用没变就没有新事实,投影必然相同,不必重算比较。
+    // 基线只在日志确实变了时才算一次,request.events 冻结,晚算与早算结果相同。
+    let baseline: ReturnType<typeof composeContext> | undefined;
     const valid = () => {
       request.signal?.throwIfAborted();
       this.assertActive();
       if (isCurrentSelection && !isCurrentSelection())
         throw new Error("Model selection changed during routing.");
-      if (log && baseline) {
+      if (log && log.events !== request.events) {
+        baseline ??= composeContext(request.events);
         for (let index = request.events.length; index < log.events.length; index++) {
           const event = log.events[index];
           if (event && isNavigation(event))

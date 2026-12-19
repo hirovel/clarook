@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
-  existsSync,
+  constants,
   fstatSync,
   fsyncSync,
   ftruncateSync,
@@ -63,6 +63,10 @@ export class Recording {
     { file: string; data: Buffer; depth: number; bounded: boolean }
   >();
   private boundedBytes = 0;
+  /** 已有压缩副本取代的明文:路径 → 副本路径。副本已同步时明文不再同步,随后删除。 */
+  private replaced = new Map<string, string>();
+  /** 等 journal 同步后才删除的明文:删除不能早于引用副本的事件落盘。 */
+  private removals = new Set<string>();
   /** 解压结果的小缓存:顺序读取一串请求时,每份只需解压一次。 */
   private decoded = new Map<string, Buffer>();
   revision = 0;
@@ -118,12 +122,15 @@ export class Recording {
       this.claim();
       rmSync(this.journal, { force: true });
       rmSync(this.directory, { recursive: true, force: true });
+      this.removals.clear();
     } finally {
       this.dispose();
     }
   }
 
   dispose(): void {
+    // 还有等 journal 同步才能删的明文:释放前补一轮同步把它们删掉,否则它们永远留在盘上。
+    if (this.removals.size && !this.error && !this.disposed) this.flush();
     this.disposed = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
@@ -332,7 +339,16 @@ export class Recording {
       bytes: raw.length,
       encoding: "zstd",
     };
-    return this.append(join(this.directory, stored.file), encodeBody(raw)) ? stored : undefined;
+    const target = join(this.directory, stored.file);
+    if (!this.append(target, encodeBody(raw))) return undefined;
+    this.replaced.set(join(this.directory, ref.file), target);
+    return stored;
+  }
+
+  /** 压缩副本最终没被事件引用时,明文仍是唯一副本,恢复同步。 */
+  keepBody(ref: ContentRef): void {
+    const file = join(this.directory, ref.file);
+    if (this.replaced.delete(file)) this.dirty.add(file);
   }
 
   /** 删除已被压缩副本取代的明文正文;还有待写字节或写盘出错时保留。 */
@@ -340,8 +356,16 @@ export class Recording {
     if (!BODY_FILE.test(ref.file) || ref.encoding || this.error) return;
     const file = join(this.directory, ref.file);
     if (this.queue.some((op) => op.file === file)) return;
+    // 引用副本的事件还没同步时推迟到下一次 journal 同步之后。
+    if (this.dirty.has(this.journal)) this.removals.add(file);
+    else this.remove(file);
+  }
+
+  private remove(file: string): void {
     rmSync(file, { force: true });
     this.dirty.delete(file);
+    this.replaced.delete(file);
+    this.removals.delete(file);
   }
 
   // 保存失败是状态,不能成为模型或工具继续执行的门槛。
@@ -356,7 +380,8 @@ export class Recording {
         mkdirSync(dirname(op.file), { recursive: true });
         let fd: number | undefined;
         try {
-          fd = openSync(op.file, existsSync(op.file) ? "r+" : "w+");
+          // O_CREAT 不带 O_TRUNC:已有文件原样打开,没有时创建;不必先查是否存在。
+          fd = openSync(op.file, constants.O_RDWR | constants.O_CREAT);
           const stat = fstatSync(fd);
           if (!stat.isFile()) throw new Error(`Recording path is not a file: ${op.file}`);
           if (op.truncate !== undefined) {
@@ -384,9 +409,19 @@ export class Recording {
       }
       if (durable) {
         // journal 最后同步:同一轮里事件引用的正文先落盘,断电时不会留下指向未落盘正文的事件。
-        const files = [...this.dirty].filter((file) => file !== this.journal);
+        const bodies = [...this.dirty].filter((file) => file !== this.journal);
+        // 被副本取代的明文排在后面:副本同步成功后它不再需要同步。
+        const files = [
+          ...bodies.filter((file) => !this.replaced.has(file)),
+          ...bodies.filter((file) => this.replaced.has(file)),
+        ];
         if (durable === true && this.dirty.has(this.journal)) files.push(this.journal);
         for (const file of files) {
+          const copy = this.replaced.get(file);
+          if (copy !== undefined && !this.dirty.has(copy)) {
+            this.dirty.delete(file);
+            continue;
+          }
           const fd = openSync(file, "r+");
           try {
             fsyncSync(fd);
@@ -399,6 +434,8 @@ export class Recording {
       if (durable === true) {
         this.error = undefined;
         this.rejectedBody = false;
+        for (const file of this.removals)
+          if (!this.queue.some((op) => op.file === file)) this.remove(file);
       }
     } catch (error) {
       this.error = (error as Error).message;

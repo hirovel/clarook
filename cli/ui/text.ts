@@ -4,10 +4,50 @@ import { eastAsianWidth } from "get-east-asian-width";
 
 export const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
-/** 一段文字的各个字素。全是可见 ASCII 时就是逐个字符,不走分词器(界面上的大多数片段如此)。 */
+/**
+ * 自成一个字素的码元:可见 ASCII、拉丁、希腊、西里尔、标点、箭头、制表符号、假名、汉字、全角形式。
+ * 这些区段里没有组合符、连接符、变体选择符、谚文字母和代理项,没有哪条字素规则能把两个这样的码元连起来。
+ */
+function standalone(code: number): boolean {
+  if (code >= 0x20 && code <= 0x7e) return true;
+  if (code >= 0xa0 && code <= 0x2ff) return code !== 0xad;
+  if (code >= 0x370 && code <= 0x52f) return code < 0x483 || code > 0x489;
+  if (code >= 0x2010 && code <= 0x2bff)
+    return (
+      !(code >= 0x2028 && code <= 0x202e) &&
+      !(code >= 0x2060 && code <= 0x206f) &&
+      !(code >= 0x20d0 && code <= 0x20ff)
+    );
+  return (
+    (code >= 0x3040 && code <= 0x3096) ||
+    (code >= 0x30a0 && code <= 0x30ff) ||
+    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0xff01 && code <= 0xff60)
+  );
+}
+
+/**
+ * 一段文字的各个字素。前后都是自成字素的码元的那个码元单独成段,只有夹在中间的复杂片段才走分词器:
+ * 两侧切口都是字素边界,结果与整段分词相同。分词器的开销约是切片的十几倍,一个"·"就会让整行走慢路。
+ */
 export function graphemesOf(text: string): Iterable<string> {
   if (PRINTABLE_ASCII.test(text)) return text;
-  return Array.from(graphemes.segment(text), (each) => each.segment);
+  const alone = (index: number) =>
+    index < 0 || index >= text.length || standalone(text.charCodeAt(index));
+  const out: string[] = [];
+  let complex = -1;
+  for (let index = 0; index < text.length; index++) {
+    if (alone(index) && alone(index - 1) && alone(index + 1)) {
+      if (complex >= 0) {
+        for (const { segment } of graphemes.segment(text.slice(complex, index))) out.push(segment);
+        complex = -1;
+      }
+      out.push(text[index] as string);
+    } else if (complex < 0) complex = index;
+  }
+  if (complex >= 0)
+    for (const { segment } of graphemes.segment(text.slice(complex))) out.push(segment);
+  return out;
 }
 export const words = new Intl.Segmenter(undefined, { granularity: "word" });
 
@@ -33,9 +73,14 @@ const MARK_CHAR = pattern("^\\p{Mark}$");
 const SPACING_MARK = pattern(
   "^(?:[\\p{Spacing_Mark}--[\\u1734\\u302E\\u302F]]|[\\u065F\\u0F7F\\u102B\\u102C\\u1031\\u1033-\\u1035\\u1038\\u103A-\\u103E])+$",
 );
-// 这一个类编译要二十毫秒左右,第一次遇到可能是表情的字素时才建。
+// 这一个类编译要二十毫秒左右,第一次遇到多码位、可能是表情的字素时才建。
 let rgiEmoji: RegExp | undefined;
+// 单个码位属于 RGI_Emoji,当且仅当它有 Emoji_Presentation 且不是区域指示符(逐码位核对过);
+// 区域指示符单独出现时下面本来也按两列,所以单码位只查这个便宜的属性,✓ 之类的符号不再触发上面的编译。
+const EMOJI_PRESENTATION = /^\p{Emoji_Presentation}$/u;
 function isRgiEmoji(segment: string): boolean {
+  const first = segment.codePointAt(0) ?? 0;
+  if (segment.length === (first > 0xffff ? 2 : 1)) return EMOJI_PRESENTATION.test(segment);
   rgiEmoji ??= pattern("^\\p{RGI_Emoji}$");
   return rgiEmoji.test(segment);
 }
@@ -157,7 +202,7 @@ export function visibleWidth(text: string): number {
   let width = 0;
   // 带样式的英文行很常见:去掉序列后全是可见 ASCII 就直接数长度,不走分词器。
   if (PRINTABLE_ASCII.test(clean)) width = clean.length;
-  else for (const { segment } of graphemes.segment(clean)) width += graphemeWidth(segment);
+  else for (const segment of graphemesOf(clean)) width += graphemeWidth(segment);
   if (widths.size >= CACHE_SIZE) {
     const oldest = widths.keys().next().value;
     if (oldest !== undefined) widths.delete(oldest);

@@ -699,7 +699,7 @@ async function executeGroup(
           ...(r.outcome && { outcome: r.outcome }),
         });
     }
-    await ctx.log.checkpoint(signal?.aborted ? undefined : signal);
+    // 结果不在这里单独同步:下一次请求发送前、下一个工具开始前与回合收尾的同步都先覆盖它。
   };
 
   for (const call of calls) {

@@ -856,7 +856,10 @@ export async function startTuiSession(options: {
             } catch (error) {
               old.view.note(`Theme not reloaded: ${errorMessage(error)}`);
             }
-          old.view.stop();
+          // 只读视图换成同一个会话准备好的视图(启动恢复):内容马上由新视图整屏重画,不再抄进终端回滚。
+          // 换到别的会话时照旧抄一份。
+          const sameHistory = !old.runtime && old.session.sessionFile === session.sessionFile;
+          old.view.stop(sameHistory ? { preserveScreen: true } : undefined);
           let view: TuiApp | undefined;
           const previousBoot = boot;
           try {

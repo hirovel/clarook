@@ -75,6 +75,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- Tool-heavy turns and resuming long sessions are faster. A line with a symbol such as `·`, `─` or `✓` is no longer segmented as a whole; routing a request no longer rebuilds the context three extra times; replaying history no longer refreshes the status bar for every event; and the placeholder view shown while a resumed session prepares is no longer rendered into the terminal scrollback. Measured on one machine against the previous build: 40 tool calls in the interface 557 → 467 ms, resuming a 300-step session 824 → 600 ms.
+- Each request now syncs the session to disk 7 times instead of 10, with the same guarantees after a power loss: a sent request is in the session, a tool's call is on disk before it runs and its result before the next request, and no event on disk points to a body that is not. The uncompressed copy of a response is deleted after the next sync of the session file rather than at once; if the process is killed in between, that copy stays in the session's `.records` folder.
+
 - A sub-agent session file that cannot be read no longer stops its parent session from opening. The session opens, one line names the file and the reason, `/tasks` lists it, and the file is left as it is; `clarook once --resume` and `clarook sessions export` print the same line. A record that cannot be read in the middle of the session's own file still stops the resume.
 - `clarook sessions` and `clarook sessions prune` no longer list or count the session files of sub-agents as sessions of their own, and deleting a session deletes them with it. Before, `prune --keep 1` could keep a session and delete its sub-agent sessions, and deleting a session left them behind.
 - `write` refuses once, and says so, when the file was deleted after the model last read or wrote it; writing again creates the file. Before, the path could not be written for the rest of the session.
@@ -129,6 +132,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - The per-file `.mcp.json` approval and its `mcp.trustedProjects` config key are removed. A config that still has `mcp.trustedProjects` stops startup; delete the key, and trust the folder (choose **Trust and remember**, pass `--trust` or set `projectTrust`) to keep using its servers.
 
 ### Fixed
+
+- `--resume` no longer leaves about eight lines of the placeholder screen (`no model`, `/login to add an API key`) in the terminal scrollback each time.
 
 - A side question (`/btw`, a goal check, a review hand-off) that was interrupted before the provider reported usage no longer hides the cost reading for the rest of the session, and no longer makes `maxCost` refuse every later request.
 - A sub-agent whose step limit differs from its parent's now keeps the session cost limit. Before, `maxCost` with `subagents.maxSteps` let the sub-agent run all its steps after the limit was reached.

@@ -2,6 +2,8 @@
 import * as reference from "@earendil-works/pi-tui";
 import { expect, it } from "vitest";
 import {
+  graphemes,
+  graphemesOf,
   sliceByColumn,
   stripTerminalSequences,
   truncateToWidth,
@@ -65,6 +67,20 @@ it("文本度量与基准一致:去控制序列、显示宽度、按列切分(�
             `${JSON.stringify(text)} @${start}+${length} strict=${strict}`,
           ).toBe(reference.sliceByColumn(text, start, length, strict));
   }
+  // 字素的快路只把复杂片段交给分词器:切口落在组合符、变体选择符、连接符旁边时,结果仍与整段分词相同。
+  const EDGES = [
+    "·\u0301x·",
+    "a\u200d✓\ufe0f·b",
+    "✓\ufe0f✓✓\u20e3",
+    "ｶﾞ·ก\u0e33·",
+    "─\u2028─\u00ad─",
+    "д\u0483д·é·e\u0301",
+    "中\u3099文·👍🏽·🇨🇳",
+  ];
+  for (const text of [...CORPUS.map(stripTerminalSequences), ...EDGES])
+    expect([...graphemesOf(text)], JSON.stringify(text)).toEqual(
+      Array.from(graphemes.segment(text), (each) => each.segment),
+    );
 });
 
 it("折行与截断与基准一致:样式与超链接跨行续接、长词逐字断开、省略号与填充", () => {

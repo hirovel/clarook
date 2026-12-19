@@ -380,7 +380,8 @@ export type TuiApp = {
   toggleReasoning(): void;
   /** 往对话流追加一行说明(入口层报错用)。 */
   note(text: string): void;
-  stop(): void;
+  /** preserveScreen:换到下一个视图时不把这一屏抄进终端回滚(全屏模式;行内模式下是不清掉已画的内容)。 */
+  stop(options?: { preserveScreen?: boolean }): void;
 };
 
 /** 头部的窗口标签:1M ctx (models.dev);假设值用朱色,提醒去配置里写。 */
@@ -1008,7 +1009,7 @@ export function createTuiApp(
     // 构造与回放只准备界面;启动成功后才允许保存所选配置。
     persistSetup() {},
     active: () => !stopped && !exiting,
-    stop() {
+    stop(options) {
       stopped = true;
       if (onSuspendSignal) process.removeListener("SIGTSTP", onSuspendSignal);
       // 停止的界面不再为这个会话发保活请求,也不再等它的旁问。
@@ -1050,7 +1051,7 @@ export function createTuiApp(
           if (!externalEdit) deps.terminal.write(FOCUS_OFF);
         } finally {
           stopFollowingTerminal();
-          if (!externalEdit) tui.stop();
+          if (!externalEdit) tui.stop(options);
         }
       }
     },
@@ -1124,9 +1125,11 @@ export function createTuiApp(
   }
 
   let wasRunning = false;
+  let replaying = false;
   /** 通知和标题跟随执行状态;固定状态区自己按实际宽度投影。 */
   function updateStatus(): void {
-    if (stopped) return;
+    // 历史回放期间每条事件都会走到这里;结果只在回放结束后的那一次 updateStatus 有用。
+    if (stopped || replaying) return;
     // 运行中的扩展对话可能新开覆盖层;确认仍应位于顶层,防止看到对话却操作了退出。
     if (quitPrompt && !quitPrompt.overlay.isFocused()) quitPrompt.overlay.focus();
     // 兜底记录会话方案:运行中每条事件都会走到这里,只在空闲时比对。改设置的入口自己会立即记录。
@@ -1213,18 +1216,23 @@ export function createTuiApp(
 
     // ---------- 历史回放与订阅:屏幕即历史,历史与新事件长得一样 ----------
     let directory: string | undefined;
-    unsubscribeLog = followHistory(log, 0, (e, index) => {
-      if (e.type === "session/directory") directory = e.cwd;
-      // 旁问的重试与失败不改主回合的状态。
-      if (
-        !(
-          (e.type === "retry" || e.type === "request/error") &&
-          isSideRequest(log.events, e.request)
+    replaying = true;
+    try {
+      unsubscribeLog = followHistory(log, 0, (e, index) => {
+        if (e.type === "session/directory") directory = e.cwd;
+        // 旁问的重试与失败不改主回合的状态。
+        if (
+          !(
+            (e.type === "retry" || e.type === "request/error") &&
+            isSideRequest(log.events, e.request)
+          )
         )
-      )
-        status.observe(e);
-      render(ctx, e, index, directory);
-    });
+          status.observe(e);
+        render(ctx, e, index, directory);
+      });
+    } finally {
+      replaying = false;
+    }
     if (log.events.length > 0) {
       // 打开或切换到已有会话:以前的输入按先后进编辑器历史,↑ 与本进程里提交过的一样取得到。
       for (const text of typedInputs(log.events)) editor.addToHistory(text);
@@ -1869,7 +1877,7 @@ export function createTuiApp(
       openLogin: (provider) => openLogin(ctx, provider ? { provider } : {}),
       toggleFold: () => toggleFold(ctx),
       toggleReasoning: () => toggleReasoning(ctx),
-      stop: () => ctx.stop(),
+      stop: (options) => ctx.stop(options),
     };
   } catch (error) {
     try {

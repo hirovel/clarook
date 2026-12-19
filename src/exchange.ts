@@ -190,7 +190,7 @@ export function exchangeRecorder(
         // 收尾保留收到的字节数和缺口;写盘失败不阻断完成事件。
         // 收完的响应压缩另存(SSE 每个增量块一整段 JSON,压缩后约为原来的 1/90),
         // 记下压缩副本之后才删明文;任何一步失败都保留明文。
-        // 压缩副本与明文先落盘,http/end 才引用副本;journal 在 http/end 之后同步一次。
+        // 压缩副本先落盘,http/end 才引用副本;副本同步后明文不再同步。
         const raw = { ...received.ref, bytes: received.bytes };
         const stored = store.compress(raw);
         if (stored) await store.checkpointBodies();
@@ -204,8 +204,9 @@ export function exchangeRecorder(
           ...(kept && { stored: kept }),
           ...(error && { error }),
         });
-        await log.checkpoint();
-        if (kept && !log.recording?.error) store.removeBody(raw);
+        // 明文在 http/end 同步之后才删(下一次 journal 同步);这里不单独同步一轮。
+        if (kept) store.removeBody(raw);
+        else if (stored) store.keepBody(raw);
       },
     };
   };

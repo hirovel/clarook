@@ -151,7 +151,9 @@ export function compareInputs(
     tools:
       before?.tools === undefined || after.tools === undefined
         ? "unknown"
-        : isDeepStrictEqual(modelToolDefinitions(before.tools), modelToolDefinitions(after.tools))
+        : // 两次请求指向同一份目录快照(同一个冻结数组)时不必展开比较。
+          before.tools === after.tools ||
+            isDeepStrictEqual(modelToolDefinitions(before.tools), modelToolDefinitions(after.tools))
           ? "same"
           : "changed",
     model:

@@ -243,7 +243,7 @@ export type TuiContext = {
   exit(): void;
   /** 读取现有宿主生命周期;异步等待后不得向已释放的视图提交操作。 */
   active(): boolean;
-  stop(): void;
+  stop(options?: { preserveScreen?: boolean }): void;
 };
 
 /** 虚拟选择的实际显示从原请求事实派生,不另存一份路由结果。 */
