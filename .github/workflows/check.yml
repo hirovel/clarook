@@ -83,3 +83,19 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: npm run check:package
+
+  # 生产依赖的已知漏洞(与随包 npm-shrinkwrap.json 同一棵树):high 及以上失败。
+  # 推送与 PR 上审计服务出错不算失败,免得无关提交变红;每周定时那次严格,服务出错也报红。
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # pnpm audit 只读锁文件,不需要先装依赖。
+      - run: pnpm audit --prod --audit-level high ${{ github.event_name != 'schedule' && '--ignore-registry-errors' || '' }}

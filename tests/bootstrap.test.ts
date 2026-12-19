@@ -370,7 +370,7 @@ describe("会话恢复", () => {
     expect(captured[0]).toContain(CHECKPOINT_PROMPTS.initial);
     expect(captured[0]).not.toContain("[User]: Continue.");
     await expect(buildCompaction({ compactionPrompt: "pi" }, 100000)).rejects.toThrow(
-      "Unknown summary template",
+      'renamed to "checkpoint"',
     );
     writeFileSync(template, " ");
     await expect(buildCompaction({ compactionPrompt: template }, 100000)).rejects.toThrow("empty");

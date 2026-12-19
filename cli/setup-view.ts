@@ -80,7 +80,8 @@ type Row = {
 };
 export type SetupViewDeps = {
   ctx: TuiContext;
-  set(def: SettingDef, value: unknown, scope: SetupScope): Promise<SettingChange>;
+  /** follow:恢复成跟随内置缺省。存进配置时清掉这个键,不写入当前的内置值。 */
+  set(def: SettingDef, value: unknown, scope: SetupScope, follow?: boolean): Promise<SettingChange>;
   open(command: string): void;
   /** 打开管线图;从那里按 Esc 回到这里。 */
   pipeline?: () => void;
@@ -374,7 +375,8 @@ export class SetupView implements Component {
         {
           title: m.kind === "restore" ? "Restore recommended value" : "Use for saved defaults",
           run: () => {
-            if (m.kind === "restore") void this.commit(m.def, structuredClone(m.def.builtin), true);
+            if (m.kind === "restore")
+              void this.commit(m.def, structuredClone(m.def.builtin), true, true);
             else
               void this.run(async () => {
                 if (!ctx.deps.settings?.usePreset)
@@ -656,10 +658,15 @@ export class SetupView implements Component {
     }
   }
 
-  private async commit(def: SettingDef, value: unknown, back: boolean): Promise<void> {
+  private async commit(
+    def: SettingDef,
+    value: unknown,
+    back: boolean,
+    follow = false,
+  ): Promise<void> {
     const scope = this.scope;
     await this.run(async () => {
-      const result = await this.deps.set(def, value, scope);
+      const result = await this.deps.set(def, value, scope, follow);
       if (result.ok && back) {
         this.mode = { kind: "browse" };
         this.index = this.returnIndex;

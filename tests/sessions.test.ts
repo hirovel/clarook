@@ -1171,7 +1171,7 @@ describe("listSessions / pruneSessions", () => {
       ).toBeUndefined();
       expect(log.events).toEqual(history);
       await expect(prepareSessionDirectory(log, { entryCwd })).rejects.toThrow(
-        "clarook sessions directory <file> <directory>",
+        `clarook sessions directory ${file} <directory>`,
       );
 
       const issues: DirectoryIssue[] = [];
@@ -1207,7 +1207,7 @@ describe("listSessions / pruneSessions", () => {
       expect(issues.at(-1)).toMatchObject({ kind: "unavailable", recorded: first });
       expect(log.events).toEqual(beforeMove);
       await expect(prepareSessionDirectory(log, { entryCwd })).rejects.toThrow(
-        "clarook sessions directory <file> <directory>",
+        `clarook sessions directory ${file} <directory>`,
       );
       answers.push("moved");
       const migration = await prepareSessionDirectory(log, { entryCwd, chooseDirectory });

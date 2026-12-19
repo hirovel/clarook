@@ -2184,6 +2184,16 @@ describe("setup data and persistence", () => {
     expect(() => other.settings.savePreset?.("concurrent", { foldLines: 99 })).toThrow(
       "already exists",
     );
+    // recommended 是跟随内置缺省:登记的键从配置里清掉,不写入当前的内置值(写了就钉住,
+    // 内置缺省以后再改它不跟着变);没登记的配置细节保留。
+    boot.settings.usePreset?.("recommended");
+    const followed = (JSON.parse(readFileSync(defaultConfigPath(), "utf8")) as KernelConfig)
+      .defaults;
+    expect(followed).not.toHaveProperty("foldLines");
+    expect(followed).not.toHaveProperty("steering");
+    expect(followed?.systemPromptFile).toBe("instructions.md");
+    // 启动参数里也没有这个键:用的地方各自回落到内置值。
+    expect(boot.resolve(parseCommonArgs([])).foldLines).toBeUndefined();
   });
 
   it("保存的无上限和自动选项在 --preset 与界面载入中一致,显式命令行仍优先", () => {

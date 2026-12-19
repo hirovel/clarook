@@ -1,13 +1,15 @@
-// 开关登记表:配置模板的 defaults 就是它;命令行解析认得表里的每个键(防失步);打字形态与显示;来源判定。
+// 开关登记表:配置模板不钉表里的内置缺省;命令行解析认得表里的每个键(防失步);打字形态与显示;来源判定。
 
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { applyPreset, parseCommonArgs, settingsFromArgs, USAGE } from "../cli/args.js";
 import { restoreSessionSetup } from "../cli/session-setup.js";
 import {
   CONFIG_TEMPLATE,
   type KernelConfig,
+  loadConfig,
   type Preset,
   unknownConfigKeys,
   unknownKeysNotice,
@@ -33,8 +35,21 @@ const config = (defaults: Preset): KernelConfig => ({
 });
 
 describe("开关登记表", () => {
-  it("模板的 defaults 从表生成;每个键唯一;每组都有开关", () => {
-    expect(CONFIG_TEMPLATE.defaults).toEqual(defaultPreset());
+  it("模板不钉内置缺省;每个键唯一;每组都有开关", () => {
+    // 首次写出的配置不写内置缺省:之后改一个内置缺省,由模板生成的配置解析出的值跟着变。
+    const def = settingDef("foldLines") as { builtin: unknown };
+    const builtin = def.builtin;
+    const dir = mkdtempSync(join(tmpdir(), "clarook-template-"));
+    try {
+      def.builtin = 7;
+      const written = loadConfig(join(dir, "config.json")).config;
+      const resolved = settingsFromArgs(applyPreset(parseCommonArgs([]), written));
+      expect(getSetting(resolved, "foldLines")).toBe(getSetting(defaultPreset(), "foldLines"));
+    } finally {
+      def.builtin = builtin;
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(CONFIG_TEMPLATE.defaults).toEqual({});
     expect(parseCommonArgs(["--extension-discovery", "user"]).extensionDiscovery).toBe("user");
     expect(() => parseCommonArgs(["--extension-discovery", "project"])).toThrow();
     expect(parseCommonArgs(["--lifecycle-error-policy", "stop"]).lifecycleErrorPolicy).toBe("stop");

@@ -15,7 +15,7 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { CodemodeSettings } from "./codemode.js";
-import type { CompactionAcceptance } from "./compaction-presets.js";
+import { type CompactionAcceptance, renamedSummaryTemplate } from "./compaction-presets.js";
 import { lockFile } from "./file-lock.js";
 import type { CompactionTiming, CompactionTrigger } from "./loop.js";
 import type { EffortLevel, Provider } from "./provider.js";
@@ -23,7 +23,6 @@ import { anthropic, type ThinkingMode } from "./providers/anthropic.js";
 import { OPENAI_DIALECTS, type OpenAIDialect, openaiCompat } from "./providers/openai-chat.js";
 import { openaiResponses } from "./providers/openai-responses.js";
 import {
-  defaultPreset,
   type PartSlot,
   parseParts,
   parseSetting,
@@ -348,8 +347,9 @@ export const defaultConfigPath = (env = process.env): string =>
 export const CONFIG_TEMPLATE: KernelConfig = {
   default: "deepseek-flash",
 
-  // 每个可选项的内置缺省值,从开关登记表(settings.ts)生成。命令行与预设可以覆盖;删掉某一项等于用内置缺省。
-  defaults: defaultPreset(),
+  // 留空:没写的键跟随内置缺省(登记表 settings.ts),以后版本改缺省时新值照常生效。
+  // 用户在 /settings 存的值只写进这里那一个键。
+  defaults: {},
   subagents: {
     defaultType: "default",
     types: {},
@@ -418,6 +418,8 @@ export function writeFileAtomic(
   mode = 0o600,
   /** 改名前刷盘。打字时每秒存几次的草稿传 false:慢盘上刷盘会卡住输入,掉电丢一份草稿可以接受。 */
   sync = true,
+  /** 写完临时文件、改名之前调用;抛错就不改名。持锁的写入在这里确认锁仍归本进程:刷盘可能很久,期间锁会被判为失效。 */
+  beforeRename?: () => void,
 ): void {
   const temp = `${path}.${randomUUID()}.tmp`;
   let fd: number | undefined;
@@ -427,6 +429,7 @@ export function writeFileAtomic(
     if (sync) fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
+    beforeRename?.();
     renameSync(temp, path);
   } finally {
     if (fd !== undefined) closeSync(fd);
@@ -434,8 +437,8 @@ export function writeFileAtomic(
   }
 }
 
-function writeJson(path: string, value: unknown): void {
-  writeFileAtomic(path, `${JSON.stringify(value, null, 2)}\n`);
+function writeJson(path: string, value: unknown, beforeRename?: () => void): void {
+  writeFileAtomic(path, `${JSON.stringify(value, null, 2)}\n`, 0o600, true, beforeRename);
 }
 
 /** 用户与项目写的 JSON 文本:去掉开头的 BOM(Windows 编辑器常写)再解析。语法错原样抛 SyntaxError,
@@ -483,8 +486,7 @@ export function updateConfig(
       ? readConfig(writer.path)
       : structuredClone(CONFIG_TEMPLATE);
     const next = validate(change(current), path);
-    writer.assertHeld();
-    writeJson(writer.path, next);
+    writeJson(writer.path, next, () => writer.assertHeld());
     return next;
   } finally {
     writer.release();
@@ -532,8 +534,7 @@ export function saveCredential(
   const writer = lockFile(path);
   try {
     const next = { ...loadCredentials(writer.path), [providerName]: { apiKey: apiKey.trim() } };
-    writer.assertHeld();
-    writeJson(writer.path, next);
+    writeJson(writer.path, next, () => writer.assertHeld());
   } finally {
     writer.release();
   }
@@ -549,8 +550,7 @@ export function removeCredential(providerName: string, path = credentialsPath())
     const current = readCredentialFile(writer.path);
     if (!Object.hasOwn(current, providerName)) return;
     const { [providerName]: _removed, ...next } = current;
-    writer.assertHeld();
-    writeJson(writer.path, next);
+    writeJson(writer.path, next, () => writer.assertHeld());
   } finally {
     writer.release();
   }
@@ -613,30 +613,54 @@ function validate(raw: unknown, path: string): KernelConfig {
   if (!c || typeof c !== "object" || typeof c.default !== "string" || !c.providers) {
     throw new Error(`config is missing default or providers: ${path}`);
   }
+  // 退役的键与改名的值一次全部列出,每条一行说怎么改:旧配置往往同时带着好几处,逐个报要改一处跑一次。
+  const retired: string[] = [];
   // 内核不再审批工具调用;旧的审批配置启动即报错,说明换成什么。
   const noApproval =
     "Clarook no longer approves tool calls; limit what the process can reach instead (see 'Safety' in manual/tools.md), or supply an approve slot from an extension.";
   for (const key of ["approval", "projectApproval"])
-    if (key in c) throw new Error(`Remove ${key} from the config. ${noApproval}`);
+    if (key in c) retired.push(`Remove ${key} from the config. ${noApproval}`);
   if (c.subagents && "approval" in c.subagents)
-    throw new Error(`Remove subagents.approval from the config. ${noApproval}`);
-  for (const [label, values] of [
+    retired.push(`Remove subagents.approval from the config. ${noApproval}`);
+  const layers = [
     ["defaults", c.defaults],
     ...Object.entries(c.presets ?? {}).map(
       ([name, preset]) => [`presets.${name}`, preset] as const,
     ),
-  ] as const)
+  ] as const;
+  for (const [label, values] of layers)
     for (const key of ["approve", "approval"])
       if (values && key in values)
-        throw new Error(`Remove ${label}.${key} from the config. ${noApproval}`);
+        retired.push(`Remove ${label}.${key} from the config. ${noApproval}`);
   if (c.mcp && typeof c.mcp === "object" && "trustedProjects" in c.mcp)
-    throw new Error(
+    retired.push(
       "Remove mcp.trustedProjects from the config. A project's .mcp.json now loads under project trust (--trust, projectTrust or the project review), so saved file digests are no longer read.",
     );
   if (c.subagents && ("maxSteps" in c.subagents || "depth" in c.subagents))
-    throw new Error(
+    retired.push(
       "subagents.maxSteps and subagents.depth moved to defaults.subagents; remove the old top-level fields.",
     );
+  for (const [label, values] of layers) {
+    if (values && "trace" in values)
+      retired.push(
+        `Remove obsolete ${label}.trace from the config; session recording is now always enabled.`,
+      );
+    const renamed =
+      typeof values?.compactionPrompt === "string"
+        ? renamedSummaryTemplate(values.compactionPrompt)
+        : undefined;
+    if (renamed)
+      retired.push(
+        `Change ${label}.compactionPrompt from "${values?.compactionPrompt}" to "${renamed}"; the summary template was renamed.`,
+      );
+  }
+  for (const [name, p] of Object.entries(c.providers))
+    for (const m of Array.isArray(p?.models) ? p.models : [])
+      if (m && typeof m === "object" && "cacheTtlSeconds" in m)
+        retired.push(
+          `provider ${name}, model ${m.name}: cacheTtlSeconds was replaced by promptCache: { "short": seconds, "long": seconds }`,
+        );
+  if (retired.length) throw new Error(retired.join("\n"));
   for (const values of [c.defaults, ...Object.values(c.presets ?? {})]) {
     if (values?.codemode !== undefined) {
       if (!values.codemode || typeof values.codemode !== "object" || Array.isArray(values.codemode))
@@ -649,10 +673,6 @@ function validate(raw: unknown, path: string): KernelConfig {
         parseSetting(def, String(value));
       }
     }
-    if (values && "trace" in values)
-      throw new Error(
-        "Remove obsolete trace from defaults/presets; session recording is now always enabled",
-      );
     if (values?.maxSteps !== undefined && values.maxSteps !== null)
       positiveIntegerSetting("maxSteps", values.maxSteps);
     if (
@@ -694,10 +714,6 @@ function validate(raw: unknown, path: string): KernelConfig {
       if (!ok)
         throw new Error(`provider ${name}: models entries must be strings or objects with a name`);
       if (typeof m === "string") continue;
-      if ("cacheTtlSeconds" in m)
-        throw new Error(
-          `provider ${name}, model ${m.name}: cacheTtlSeconds was replaced by promptCache: { "short": seconds, "long": seconds }`,
-        );
       if (m.imageInput !== undefined && typeof m.imageInput !== "boolean")
         throw new Error(`provider ${name}, model ${m.name}: imageInput must be true or false`);
       if (m.promptCache !== undefined) {

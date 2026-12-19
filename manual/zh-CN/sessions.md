@@ -38,11 +38,11 @@
 
 使用 `/session export [FILE.html]` 或 `clarook sessions export FILE [OUTPUT.html]`，把整棵已记录会话树导出为本地独立 HTML 查看器。TUI 未指定目标时先显示路径输入；CLI 默认在源文件旁生成 `.html`。内存会话也能导出。已有文件不会被覆盖，父目录须存在。无需供应商 key，可在工作运行时截取一个已提交前缀，不停止当前任务。页面默认打开已选路线，可浏览其他分支、标签、原始消息、上下文修订与顺序图文；原执行详情和最终模型结果分开，错误及未知状态保持可见。其他元数据和原事件按需展开。用户、助手消息和摘要按 Markdown 显示列表、表格和代码块；标明了 highlight.js 认识的语言的代码块，由随页面内嵌的 highlight.js 着色。工具输出、内嵌 HTML 及外部图片引用保留字面内容。页面不请求外部资源，不上传内容。产物可能包含已保存指令、文件正文和命令输出；它是查看副本，不是可恢复备份或供应商请求重建。不会读取录制正文旁车。从 TUI 导出时，带扩展 renderer 的工具会在已记录内容下显示 renderer 对调用和结果的输出：按 100 列渲染出的终端行，保留颜色，作为文字写入。CLI 与 RPC 导出不运行 renderer。要保留可恢复 JSONL 及其录制正文，使用 `duplicate`。 三种方式（含 RPC 的 `export_html`）都带上扩展的工具显示（调用与结果）。命令行导出按会话目录装载用户级、配置点名和包里的扩展；项目扩展只在项目已受信时装载，否则照常导出并在 stderr 提示一行。导出页的配色取自主题：界面导出用屏幕上正在用的色板，命令行与 RPC 用配置主题的深色组。
 
-`/session share` 经你已登录的 `gh` 命令把同一份查看器上传成不公开列出的 GitHub gist，并打印 gist 地址。每次上传前都会询问，因为文件里有提示词、回复、工具参数、命令输出和文件内容，拿到链接的人都能读。从 gist 下载 HTML 文件即可查看。Clarook 没有托管的查看器。 上传前先展示将要发出的内容：去向与可见范围、生成的文件及其大小、消息、工具结果、图片和分支的数量，以及页面的路径，可以先打开查看。拒绝则不上传任何内容。
+`/session share` 经你已登录的 `gh` 命令把同一份查看器上传成不公开列出的 GitHub gist，并打印 gist 地址。每次上传前都会询问，因为文件里有提示词、回复、工具参数、命令输出和文件内容，拿到链接的人都能读。回合时间线里还列出每次子 agent 运行的名字、耗时和请求数，不含子会话自己的消息。从 gist 下载 HTML 文件即可查看。Clarook 没有托管的查看器。 上传前先展示将要发出的内容：去向与可见范围、生成的文件及其大小、消息、工具结果、图片和分支的数量，以及页面的路径，可以先打开查看。拒绝则不上传任何内容。
 
-会话文件放在项目之外：`~/.clarook/sessions/<项目>/`，每个工作目录一个文件夹。日志和记录下来的 API 往来不会出现在工作区里，模型也不会在项目里看到它们。要放到别处，在配置里设 `sessionsDir`（相对路径相对工作目录）或设环境变量 `CLAROOK_SESSIONS`。设成绝对路径时所有项目共用这一个目录；`--continue` 仍只选当前目录的会话。会话会记住目录。从其他目录恢复时，工具、附件、补全和项目资源仍使用保存的根。用 `/session directory` 选择新根，也可直接输入 `/session directory /路径`。旧会话缺少目录或原目录已经搬走，都使用同一选择流程；确认的目录保存在原历史中。非交互使用时，先运行 `clarook sessions directory 会话文件 目录`，再恢复。
+会话文件放在项目之外：`~/.clarook/sessions/<项目>/`，每个工作目录一个文件夹。日志和记录下来的 API 往来不会出现在工作区里，模型也不会在项目里看到它们。要放到别处，在配置里设 `sessionsDir`（相对路径相对工作目录）或设环境变量 `CLAROOK_SESSIONS`。0.2.0 之前的版本把会话放在工作目录下的 `sessions/` 里。会话目录里没有会话、而那个文件夹里有时，`clarook sessions`、`--continue` 和 `--resume` 会说明，并打出列出与恢复它们的命令：`clarook sessions --dir sessions`、`clarook --resume sessions/FILE.jsonl`。那些版本的会话没有记录目录；第一次恢复时要你绑定一个，报错里写着是哪个会话文件。设成绝对路径时所有项目共用这一个目录；`--continue` 仍只选当前目录的会话。会话会记住目录。从其他目录恢复时，工具、附件、补全和项目资源仍使用保存的根。用 `/session directory` 选择新根，也可直接输入 `/session directory /路径`。旧会话缺少目录或原目录已经搬走，都使用同一选择流程；确认的目录保存在原历史中。非交互使用时，先运行 `clarook sessions directory 会话文件 目录`，再恢复。
 
-`clarook sessions` 列出会话目录里的会话文件，新的在前。每行开头是不带 `.jsonl` 的文件名，原样或取唯一前缀交给 `--resume` 即可。`clarook sessions prune --older-than 30d` 删除 30 天前开始的会话（`12h` 按小时算）。`clarook sessions prune --keep 20` 只留最新的 20 份。两个条件都给时，满足任一条就删。不加 `--yes` 时只打印将要删除的会话。删掉的会话连同它的 trace、MCP、录制与待发输入文件一起删。`--dir D` 换一个目录列出或清理。`clarook sessions` 不认识的选项会报错并以 2 退出，什么都不删。
+`clarook sessions` 列出会话目录里的会话文件，新的在前。每行开头是不带 `.jsonl` 的文件名，原样或取唯一前缀交给 `--resume` 即可。`clarook sessions prune --older-than 30d` 删除 30 天前开始的会话（`12h` 按小时算）。`clarook sessions prune --keep 20` 只留最新的 20 份。两个条件都给时，满足任一条就删。不加 `--yes` 时只打印将要删除的会话。删掉的会话连同它的 trace、MCP、录制与待发输入文件一起删。`--dir D` 换一个目录列出或清理；这样列出的会话按路径恢复：`clarook --resume D/NAME.jsonl`。`clarook sessions` 不认识的选项会报错并以 2 退出，什么都不删。
 
 `clarook replay 文件` 按请求逐个打印一份保存的会话，再打印模型现在看到的内容。它不发送任何东西，也不改文件。`--request N` 加印第 N 次请求的完整输入，`--compaction N` 把第 N 次压缩覆盖的原文与摘要并排显示（`--json` 给脚本用），`--messages` 加印当前的消息列表。界面里的 `/inspect` 显示同样的内容。
 
@@ -58,7 +58,7 @@
 
 `clarook --worktree NAME` 让会话在自己的 git 工作树里运行，它的改动碰不到你的主检出。界面和 `clarook once` 都能用。不给名字时，Clarook 按日期和时间取一个，例如 `wt-1216-1730`。一次性运行里，把任务写在 `--worktree` 前面，或用 `--prompt` 传，因为紧跟 `--worktree` 的词会被当成名字。
 
-Clarook 在仓库根的 `.clarook/worktrees/NAME` 建工作树，放在新分支 `worktree-NAME` 上，从当前的 `HEAD` 开始。它还写一个只含 `*` 的 `.clarook/worktrees/.gitignore`，主检出的 `git status` 不会列出工作树，你自己的忽略文件不变。那个目录已经是这个仓库的工作树时，Clarook 复用它并写明。会话从工作树开始；在子目录启动 Clarook、而工作树里有同一个子目录时，会话从那个子目录开始。头部显示 `worktree NAME · worktree-NAME`，第一条说明写出工作树在哪、从哪个分支和提交建出。`/diff` 的 Working tree 页和 `/review base main`（或它建出时的分支）在里面照常可用。
+Clarook 在仓库根的 `.clarook/worktrees/NAME` 建工作树，放在新分支 `worktree-NAME` 上，从当前的 `HEAD` 开始。它还写一个只含 `*` 的 `.clarook/worktrees/.gitignore`，主检出的 `git status` 不会列出工作树，你自己的忽略文件不变。那个目录已经是这个仓库的工作树时，Clarook 复用它并写明。会话从工作树开始；在子目录启动 Clarook、而工作树里有同一个子目录时，会话从那个子目录开始。头部在放得下时显示 `worktree NAME · worktree-NAME`，状态栏显示分支，第一条说明写出工作树在哪、从哪个分支和提交建出。`/diff` 的 Working tree 页和 `/review base main`（或它建出时的分支）在里面照常可用。
 
 下面几种情况 Clarook 只写一行原因并退出，不启动任何 git 进程：目录不在 git 仓库里；仓库根在这次运行里不受信；根上的 `.git` 是文件（你在链接工作树或子模块里启动）；名字不是 1 到 64 个字母、数字、点、横线或下划线；`.clarook`、`.clarook/worktrees` 或 `.clarook/worktrees/NAME` 是链接；那个目录里是另一个仓库的工作树。信任的判断与 `/diff` 相同：在仓库根给了 `--trust`、根已被记住为受信，或 `projectTrust` 设为 `always`。只信任子目录不够。
 

@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import type { Agent, QueueMode } from "../src/agent.js";
 import { formatCacheWarmingStatus } from "../src/cache-warming.js";
 import { type Price, usageTotals } from "../src/cost.js";
+import type { AgentEvent } from "../src/events.js";
 import { forkPoint, history } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
 import type { TurnOutcome } from "../src/loop.js";
@@ -32,6 +33,8 @@ export function sessionCommands(session: {
   model(): { id: string; provider: string };
   compacting(): boolean;
   priceFor(model: string): Price | undefined;
+  /** 直接子会话的事件数组,含磁盘上续接前的;导出的时间线画子会话行用。 */
+  childLogs(): readonly (readonly AgentEvent[])[];
   /** 模型声明的级别；未声明时不限制。 */
   effortLevels(): readonly EffortLevel[] | undefined;
   /** "供应商/模型" 列表。 */
@@ -313,7 +316,16 @@ export function sessionCommands(session: {
       const events = log.events.slice();
       const theme = session.exportTheme();
       const views = headlessToolViews(events, session.toolRenderers(), session.cwd(), theme);
-      return { path: await writeSessionHtml(events, path, views, theme, session.priceFor) };
+      return {
+        path: await writeSessionHtml(
+          events,
+          path,
+          views,
+          theme,
+          session.priceFor,
+          session.childLogs(),
+        ),
+      };
     },
     set_session_name({ name }) {
       if (typeof name !== "string") throw new Error("name must be a string.");

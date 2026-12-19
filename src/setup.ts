@@ -2,7 +2,6 @@
 import type { Preset } from "./config.js";
 import { fmtUsd } from "./cost.js";
 import {
-  defaultPreset,
   getSetting,
   MCP_EXPOSURE_LABELS,
   type McpExposure,
@@ -766,11 +765,14 @@ export function setupSnapshot(
   return preset as Preset;
 }
 
-/** 方案替换登记的设置,未纳入组装界面的配置细节继续保留。 */
+/**
+ * 方案替换登记的设置,未纳入组装界面的配置细节继续保留。
+ * 方案没写的键清掉,不补成内置缺省:写进配置的值会钉住,内置缺省以后再改它就不跟着变。
+ */
 export function replaceSetup(base: Preset | undefined, values: Preset): Preset {
   let remaining = base ?? {};
   for (const def of PRESET_SETTINGS) remaining = setSetting(remaining, def.key, undefined);
-  return mergeSetup(remaining, mergeSetup(defaultPreset(), values));
+  return mergeSetup(remaining, values);
 }
 
 export function configuredValue(def: SettingDef, defaults: Preset | undefined): unknown {

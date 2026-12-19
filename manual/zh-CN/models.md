@@ -114,7 +114,7 @@ Ollama、LM Studio、llama.cpp server 和 vLLM 都提供 Chat Completions。为�
 - 把 `cacheWarming` 设为 `streaming` 只在运行中刷新，设为 `idle` 则在你两条消息之间也刷新。`/settings cacheWarming` 对当前会话立即生效。
 - 只有在配置里用 `promptCache` 为模型声明了当前保留档位的存活秒数才有资格，例如 `{ "name": "claude-sonnet-5", "promptCache": { "short": 300, "long": 3600 } }`。公布的是范围时取保守的一端。`cacheRetention` 选择档位：`short`（缺省）用供应商的默认存活期；`long` 请求长保留，Anthropic 的缓存断点带 `ttl: "1h"`，OpenAI Responses 与 Chat Completions 请求带 `prompt_cache_retention: "24h"`。Anthropic 对一小时档的缓存写入按输入单价的两倍计费，会话费用按这个价格累计。`cacheTtlSeconds` 已由 `promptCache` 取代，启动时遇到旧名会报错。`cacheRetention` 下次启动生效。
 - 每次刷新前，Clarook 用模型价格和上一次的提示大小估算能省多少，预期节省不到 0.05 美元就不发。运行中下一次请求必然到来；空闲时按 15% 的概率估计你会及时继续。
-- 运行中自真实请求起最多保 1 小时，空闲时最多 30 分钟；定时器来得太晚、已不可能命中缓存时放弃；你编辑或压缩上下文、切换路线、换模型或更换工具集（包括 MCP 工具增删）后立即停止。新的请求会重新开始计时。
+- 运行中自真实请求起最多保 1 小时，空闲时最多 30 分钟；定时器来得太晚、已不可能命中缓存时放弃；你编辑或压缩上下文、切换路线、换模型后立即停止；下一次请求的工具声明与上一次发出的不同（更换工具集、工具搜索加载了工具、MCP 服务器增删工具或改了工具描述）时也立即停止。新的请求会重新开始计时。
 - 由虚拟模型路由出去的请求、使用供应商侧上下文窗口的请求，以及 Anthropic 预算式思考的请求不刷新，因为重发它们命中不了同一个缓存条目。
 
 刷新成功后正文里会多一行 `cache warmed` 和它的费用，用量计入会话总账，但不会进入模型上下文。`/inspect usage` 显示下一次决定，没有安排时说明原因。扩展可以用 `onCacheWarmingDecision({ warmCost, missCost, continuationProbability, action })` 改写每次决定，返回 `{ action: "warm" }` 或 `{ action: "stop" }`；`stop` 一直停到下一次真实请求。

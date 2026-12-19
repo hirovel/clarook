@@ -56,11 +56,12 @@ export function saveProjectMcpSetting(
       mcpServers: { ...current, [server]: { ...current[server], [field]: parsed } },
     };
     // 改名前确认锁仍归本进程;新文件沿用原文件的权限位。
-    lock.assertHeld();
     writeFileAtomic(
       lock.path,
       `${JSON.stringify(next, null, 2)}\n`,
       statSync(lock.path).mode & 0o777,
+      true,
+      () => lock.assertHeld(),
     );
   } finally {
     lock.release();

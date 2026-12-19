@@ -1241,7 +1241,7 @@ export function setSetting(preset: Preset | undefined, key: string, value: unkno
   return write(preset as Record<string, unknown> | undefined, 0) as Preset;
 }
 
-/** 内置缺省组成的预设:配置模板的 defaults 就是它。 */
+/** 内置缺省组成的预设:/settings 的 recommended 方案用它;配置模板不写它,没写的键照样落到这些值。 */
 export function defaultPreset(): Preset {
   let out: Preset = {};
   for (const s of PRESET_SETTINGS)

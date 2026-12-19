@@ -790,11 +790,21 @@ export async function startTuiSession(options: {
                 { label: "Cancel", note: "keep the current session" },
               ]);
               if (picked === "Review details") {
+                // grep 与 glob 现在要开 searchTools 才提供:旧会话记着它们,只列名字看不出怎么找回来。
+                const search = args.searchTools
+                  ? []
+                  : missingTools.filter((name) => name === "grep" || name === "glob");
                 await old.view.showText(
                   "Unavailable capabilities",
-                  [...missingTools, ...failed.map((s) => `${s.name}: ${s.error ?? s.phase}`)].join(
-                    "\n",
-                  ),
+                  [
+                    ...missingTools,
+                    ...failed.map((s) => `${s.name}: ${s.error ?? s.phase}`),
+                    ...(search.length
+                      ? [
+                          `${search.join(" and ")} ${search.length > 1 ? "are" : "is"} offered only with searchTools on: turn it on in /settings or set "searchTools": true under defaults in the config, then start again.`,
+                        ]
+                      : []),
+                  ].join("\n"),
                 );
               }
             } while (picked === "Review details" && !closed);

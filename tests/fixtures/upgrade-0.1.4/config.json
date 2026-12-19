@@ -1,0 +1,121 @@
+{
+  "default": "deepseek-flash",
+  "defaults": {
+    "saveInputs": true,
+    "screen": "alt",
+    "fold": true,
+    "foldLines": 5,
+    "foldSteps": 3,
+    "statusStyle": "rail",
+    "statusWidgets": ["context", "cache", "model", "effort", "compaction", "queue", "position"],
+    "showCostEstimate": false,
+    "results": {
+      "read": "count",
+      "edit": "count",
+      "write": "count",
+      "glob": "count",
+      "grep": "count",
+      "bash": "tail"
+    },
+    "compactionRatio": 0,
+    "compactionReserve": 16384,
+    "compactionPrompt": "pi",
+    "compactionMaxTokens": 13107,
+    "compactionAcceptance": "complete",
+    "facts": {
+      "repeats": true,
+      "slow": true,
+      "date": true
+    },
+    "plan": true,
+    "planReminder": 0,
+    "prompt": {
+      "sections": ["role", "env", "instructions", "memory", "skills", "append"],
+      "instructionsAs": "system",
+      "memory": false,
+      "skills": {
+        "mode": "manual",
+        "sources": {
+          "user-clarook": "on",
+          "user-claude": "on",
+          "project-agents": "on",
+          "project-claude": "on"
+        },
+        "include": "all",
+        "load": "read"
+      }
+    },
+    "toolPrompts": "explain",
+    "mcpReconnect": [],
+    "subagent": false,
+    "approve": "all",
+    "compaction": "llm",
+    "compactionTrigger": "threshold",
+    "preservation": "tokens 20000",
+    "execution": "sequential",
+    "steering": "step",
+    "checkUpdates": true,
+    "notify": "unfocused"
+  },
+  "subagents": {
+    "approval": "inherit",
+    "depth": 1,
+    "defaultType": "default",
+    "types": {}
+  },
+  "providers": {
+    "deepseek": {
+      "protocol": "openai",
+      "baseUrl": "https://api.deepseek.com",
+      "apiKeyEnv": "DEEPSEEK_API_KEY",
+      "dialect": "deepseek",
+      "reasoningField": "reasoning_content",
+      "models": [
+        {
+          "name": "deepseek-flash",
+          "effortLevels": ["off", "low", "high", "max"]
+        },
+        {
+          "name": "deepseek-v4-pro",
+          "effortLevels": ["off", "low", "high", "max"]
+        }
+      ]
+    },
+    "anthropic": {
+      "protocol": "anthropic",
+      "baseUrl": "https://api.anthropic.com",
+      "apiKeyEnv": "ANTHROPIC_API_KEY",
+      "models": [
+        {
+          "name": "claude-opus-5",
+          "effortLevels": ["off", "low", "medium", "high", "xhigh", "max"]
+        },
+        {
+          "name": "claude-sonnet-5",
+          "effortLevels": ["off", "low", "medium", "high", "xhigh", "max"]
+        },
+        {
+          "name": "claude-haiku-4-5-20251001",
+          "thinkingMode": "budget",
+          "effortLevels": ["off", "low", "medium", "high"]
+        }
+      ]
+    },
+    "openai": {
+      "protocol": "openai-responses",
+      "baseUrl": "https://api.openai.com/v1",
+      "apiKeyEnv": "OPENAI_API_KEY",
+      "reasoningSummary": "auto",
+      "models": [
+        {
+          "name": "gpt-5.5",
+          "effortLevels": ["off", "low", "medium", "high", "xhigh"]
+        },
+        {
+          "name": "gpt-5.6",
+          "effortLevels": ["off", "low", "medium", "high", "xhigh", "max"]
+        }
+      ]
+    }
+  }
+}

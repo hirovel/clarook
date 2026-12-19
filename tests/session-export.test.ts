@@ -536,6 +536,7 @@ export default () => ({ toolRenderers: {
       cwd: () => project,
       toolRenderers: () => loaded.default().toolRenderers,
       exportTheme: () => theme,
+      childLogs: () => [],
     } as unknown as Parameters<typeof sessionCommands>[0]);
     const exported = await commands.export_html?.({ outputPath: join(dir, "rpc.html") });
     const { path } = exported as { path: string };

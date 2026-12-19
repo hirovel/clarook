@@ -527,6 +527,8 @@ export async function changeSetting(
   def: SettingDef,
   value: unknown,
   scope: SetupScope | "both",
+  /** 恢复缺省:存进配置时清掉这个键(跟随内置缺省),value 仍是当前的内置值,用于回执与记录。 */
+  follow = false,
 ): Promise<SettingChange> {
   try {
     validate(def, value);
@@ -538,7 +540,7 @@ export async function changeSetting(
         throw new Error(
           "Saving is not available here. Use This session to make a temporary change.",
         );
-      await save(def.key, value);
+      await save(def.key, follow ? undefined : value);
       ctx.log.append({
         type: "ext/event",
         at: now(),
@@ -559,7 +561,7 @@ export async function changeSetting(
         throw new Error(
           "This setting cannot change in this session, and saving is not available here.",
         );
-      await save(def.key, value);
+      await save(def.key, follow ? undefined : value);
       return { ok: true, message: describeChange(def, value, undefined, true) };
     }
     if (ctx.work.busy && SLOT_SETTINGS.has(def.key))
@@ -575,7 +577,7 @@ export async function changeSetting(
     ctx.persistSetup();
     if (scope === "both" && save) {
       try {
-        await save(def.key, value);
+        await save(def.key, follow ? undefined : value);
       } catch (err) {
         return {
           ok: false,

@@ -374,6 +374,37 @@ export function isIdentity(event: AgentEvent): event is Extract<AgentEvent, { ty
   return event.type === "ext/event" && event.source === "subagent" && event.kind === "identity";
 }
 
+/**
+ * 同一父会话下各直接子会话的显示序号(从 1 起),按下标对应 children;排不上的(既无身份事件也无运行)为 undefined。
+ * 规则:按各自第一条非继承身份事件的时间排,没有身份事件的旧日志按第一次 task/start 的时间,同一时刻按 id。
+ * 新子会话的身份事件与派发时的计数在同一步写下,所以一个进程里跑完的会话,这个顺序就是当时卡片的编号。
+ * 卡片、/tasks、检视器标签、时间线与导出都用它,只读日志里已有的事实。
+ */
+export function childDisplayOrder(
+  children: readonly (readonly AgentEvent[])[],
+): (number | undefined)[] {
+  const keys = children.flatMap((events, index) => {
+    const identity = events.find((e) => isIdentity(e) && e.payload?.inherited !== true);
+    const start = events.find((e) => e.type === "task/start");
+    const head = identity ?? start;
+    if (!head) return [];
+    const time = Date.parse(head.at);
+    const id =
+      identity?.type === "ext/event" && typeof identity.payload?.id === "string"
+        ? identity.payload.id
+        : start?.type === "task/start"
+          ? start.id
+          : "";
+    return [{ index, time: Number.isFinite(time) ? time : Number.POSITIVE_INFINITY, id }];
+  });
+  keys.sort((a, b) => a.time - b.time || (a.id < b.id ? -1 : a.id > b.id ? 1 : a.index - b.index));
+  const numbers: (number | undefined)[] = children.map(() => undefined);
+  keys.forEach((key, rank) => {
+    numbers[key.index] = rank + 1;
+  });
+  return numbers;
+}
+
 export function isSubagentLog(log: EventLog): boolean {
   return log.events.some((event) => isIdentity(event) && event.payload?.inherited !== true);
 }
@@ -520,6 +551,8 @@ export class TaskSessions {
   private preparing = new Set<string>();
   /** 仅供当前持有者展示;身份不由计数分配,重建持有者也不重新分配身份。 */
   private counter = 0;
+  /** 本会话给子会话写下的上一条身份事件的时刻(毫秒)。 */
+  private lastIdentityAt = 0;
   private displayIndex = 0;
   private running = false;
   private readonly root: TaskSessions;
@@ -552,9 +585,19 @@ export class TaskSessions {
       if (!/^sub-(?:\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(id)) continue;
       const path = join(dirname(this.sourcePath), file);
       const held = retained?.findRetired(path);
+      // 子日志坏了就抛:恢复要接管整棵日志树,读不全时不打开父会话,文件修好后重试。
       if (held) this.children.set(id, new TaskSessions(held, retained, this.root, path));
       else this.archived.set(id, new TaskSessions(EventLog.load(path), retained, this.root, path));
     }
+    // 已有子会话按同一规则定序号,本进程新开的从已有数量之后接着编。
+    const known = [...new Map([...this.archived, ...this.children]).values()];
+    childDisplayOrder(known.map((child) => child.log.events)).forEach((number, index) => {
+      const child = known[index];
+      if (child && number !== undefined) {
+        child.displayIndex = number;
+        this.counter = Math.max(this.counter, number);
+      }
+    });
   }
 
   configure(options: { maxConcurrent?: number; completion?: "continue" | "notify" }): void {
@@ -801,6 +844,26 @@ export class TaskSessions {
     return [this.log, ...Array.from(this.children.values()).flatMap((child) => child.logs())];
   }
 
+  /**
+   * 新子会话身份事件的时刻:同一个父会话下严格递增。显示序号按这个时刻排(childDisplayOrder),
+   * 并行派发的两个子会话常落在同一毫秒,不错开就只能按随机的 id 决胜,与卡片当时的先后对不上。
+   */
+  private identityAt(): string {
+    this.lastIdentityAt = Math.max(Date.now(), this.lastIdentityAt + 1);
+    return new Date(this.lastIdentityAt).toISOString();
+  }
+
+  /** 直接子会话的日志:打开时从磁盘读到的与本进程开的,同一身份取本进程那份。只读,不重新读盘。 */
+  childLogs(): EventLog[] {
+    return Array.from(new Map([...this.archived, ...this.children]).values(), (child) => child.log);
+  }
+
+  /** 直接子会话的显示序号(sub #N);不是本会话的直接子会话或还没开跑时为 undefined。 */
+  displayNumber(id: string): number | undefined {
+    const child = this.children.get(id) ?? this.archived.get(id);
+    return child && child.displayIndex > 0 ? child.displayIndex : undefined;
+  }
+
   tool(opts: TaskToolOptions): TaskTool {
     const sessions = this;
     const parent = this.log;
@@ -997,6 +1060,8 @@ export class TaskSessions {
           try {
             if (log && !child) {
               child = new TaskSessions(log, sessions.retained, sessions.root);
+              // 续聊打开时已在磁盘上的子会话:沿用它的序号。
+              child.displayIndex = sessions.archived.get(id)?.displayIndex ?? 0;
               children.set(id, child);
               // 先在同步边界接回整棵树；后续异步准备期间保存重试不能释放这些写入者。
               if (sessions.retained)
@@ -1234,7 +1299,7 @@ export class TaskSessions {
             } else {
               log.append({
                 type: "ext/event",
-                at: now(),
+                at: sessions.identityAt(),
                 source: "subagent",
                 kind: "identity",
                 payload: {

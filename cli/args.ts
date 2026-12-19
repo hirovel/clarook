@@ -6,7 +6,11 @@ import {
   keepRecentTokens,
   type PreservationPolicy,
 } from "../src/compaction.js";
-import { DEFAULT_COMPACTION_SETTINGS, SUMMARY_TEMPLATES } from "../src/compaction-presets.js";
+import {
+  DEFAULT_COMPACTION_SETTINGS,
+  renamedSummaryTemplateError,
+  SUMMARY_TEMPLATES,
+} from "../src/compaction-presets.js";
 import {
   defaultConfigPath,
   type ExtensionOptions,
@@ -553,6 +557,8 @@ export function parseCommonArgs(
       }
       case "--compaction-prompt": {
         const value = takeValue(i++, a);
+        const renamed = renamedSummaryTemplateError(value);
+        if (renamed) throw new Error(renamed);
         out.compactionPrompt =
           !Object.hasOwn(SUMMARY_TEMPLATES, value) && /\.md$/i.test(value) ? resolve(value) : value;
         break;
@@ -1162,6 +1168,15 @@ export function applyPreset(
       throw new Error(
         `Remove ${key} from ${cwd}/.clarook/settings.json. Clarook no longer approves tool calls (see 'Safety' in manual/tools.md).`,
       );
+  // 用户配置里的旧模板名在 loadConfig 就报了;项目设置不经那里,在这里同样说出新名。
+  const renamedPrompt =
+    typeof project?.compactionPrompt === "string"
+      ? renamedSummaryTemplateError(project.compactionPrompt)
+      : undefined;
+  if (renamedPrompt)
+    throw new Error(
+      `Invalid compactionPrompt in ${join(cwd, ".clarook", PROJECT_SETTINGS_FILE)}: ${renamedPrompt}`,
+    );
   if (preset) applyLayer(preset, `preset ${args.preset} of ${defaultConfigPath()}`);
   if (project) applyLayer(project, join(cwd, ".clarook", PROJECT_SETTINGS_FILE));
   if (config.defaults) applyLayer(config.defaults, `defaults of ${defaultConfigPath()}`);

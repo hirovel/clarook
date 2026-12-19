@@ -378,6 +378,27 @@ export function latestSession(dir = sessionsDir(), cwd?: string): string | undef
   return undefined;
 }
 
+/**
+ * 0.2.0 以前缺省把会话写在工作目录的 sessions/ 里,现在缺省在用户目录下。会话目录里找不到会话、
+ * 而工作目录下的 sessions/ 有会话文件时,报错后多一行说出那里有旧会话与能直接用的命令;
+ * 会话目录就是它时不提示。只是一次目录探测,不搬文件、不记状态。
+ */
+export function legacySessionsHint(dir: string, cwd = process.cwd()): string | undefined {
+  const legacy = join(cwd, "sessions");
+  if (realDirectory(resolve(cwd, dir)) === realDirectory(legacy)) return undefined;
+  try {
+    if (!readdirSync(legacy).some(isSessionFile)) return undefined;
+  } catch {
+    return undefined;
+  }
+  return "Older Clarook versions kept sessions in sessions/ under this directory: list them with clarook sessions --dir sessions, resume one with clarook --resume sessions/FILE.jsonl";
+}
+
+const withLegacyHint = (message: string, dir: string, cwd: string): Error => {
+  const hint = legacySessionsHint(dir, cwd);
+  return new Error(hint ? `${message}\n${hint}` : message);
+};
+
 /** 两侧走同一种真实路径解析;目录已不存在时退回绝对路径。 */
 function realDirectory(path: string): string {
   try {
@@ -433,7 +454,7 @@ export function resolveSessionFile(reference: string, dir: string, cwd = process
       "ID",
       byId.map((entry) => entry.file),
     );
-  throw new Error(`session file not found: ${plainDisplayText(reference)}`);
+  throw withLegacyHint(`session file not found: ${plainDisplayText(reference)}`, dir, cwd);
 }
 
 /**
@@ -462,7 +483,7 @@ export function openSession(
     return { log, sessionFile: target, resumed: true };
   }
   if (args.continue)
-    throw new Error(`no session to resume for ${plainDisplayText(cwd)} in ${dir}/`);
+    throw withLegacyHint(`no session to resume for ${plainDisplayText(cwd)} in ${dir}/`, dir, cwd);
   const sessionFile = newSessionPath(dir);
   return { log: new EventLog(sessionFile), sessionFile, resumed: false };
 }

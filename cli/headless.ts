@@ -46,7 +46,7 @@ import { sessionCommands } from "./rpc-session.js";
 import { headlessTheme } from "./session-export.js";
 import { prepareSessionRuntime } from "./session-runtime.js";
 import { recordSessionSetup, withResumedSetup } from "./session-setup.js";
-import { copySession, resolveSessionFile } from "./sessions.js";
+import { copySession, deleteSession, resolveSessionFile } from "./sessions.js";
 import { runShellCommand } from "./user-shell.js";
 import {
   closeWorktree,
@@ -141,18 +141,22 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     return quit(err);
   }
   let { log, sessionFile } = session;
+  /** 本次新建的会话;准备阶段失败时它只有开头几条事实,退出前删掉。 */
+  const createdLog = session.resumed ? undefined : log;
   // 恢复:显式参数 > 会话记录 > 默认值。准备阶段会按同一规则重新解析 argv。
   // 换会话时改写 inherit:切到已有会话取其记录,新建与复制沿用当前运行值。
   let inherit: (input: typeof args) => typeof args = session.resumed
     ? (input) => withResumedSetup(input, boot.config.presets, session.log.events).args
     : (input) => input;
   const resolveArgs: typeof boot.resolve = (input) => boot.resolve(inherit(input));
+  // 恢复了哪些设置:准备成功之后才说,免得准备失败时先打出一行像是已经恢复成功的话。
+  let restoredNote: string | undefined;
   if (session.resumed) {
     try {
       const resumed = withResumedSetup(explicit, boot.config.presets, log.events);
       args = boot.resolve(resumed.args);
       if (resumed.restored.length)
-        console.error(`Restored from session: ${resumed.restored.join(", ")}`);
+        restoredNote = `Restored from session: ${resumed.restored.join(", ")}`;
     } catch (err) {
       return quit(err);
     }
@@ -411,6 +415,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       });
       const prepared = await preparation;
       if (!prepared) throw new Error("Session preparation cancelled.");
+      if (restoredNote) console.error(restoredNote);
+      restoredNote = undefined;
       args = prepared.args;
       choice = prepared.choice;
       prompt = args.rest.join(" ").trim();
@@ -649,6 +655,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           model: () => ({ id: choice.model, provider: choice.providerName }),
           compacting: () => compacting,
           priceFor,
+          childLogs: () => sessions.childLogs().map((child) => child.events),
           effortLevels: () => choice.effortLevels,
           models: () => runtime.settings.listModels(),
           ready: whenReady,
@@ -885,6 +892,22 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
                 [finalFailure, error],
                 `${detailOf(finalFailure)}\nShutdown failed: ${detailOf(error)}`,
               );
+    }
+  }
+  // 新建的会话在准备阶段就失败(模板文件、策略模块、扩展参数等):删掉这份只有开头的文件,
+  // 不给会话列表留一份 0 请求的会话。与 sdk-default 删自己新建的会话文件同一做法。
+  // 不按有没有用户消息判断:instructionsAs user 时项目说明在准备阶段就以用户消息写进了开头。
+  if (
+    finalFailure !== undefined &&
+    failureCode === 2 &&
+    log === createdLog &&
+    !log.events.some((event) => event.type === "request")
+  ) {
+    log.recording?.dispose();
+    try {
+      deleteSession(sessionFile);
+    } catch {
+      // 删不掉不能盖住原来的错误。
     }
   }
   if (!fatalDetail) {

@@ -9,20 +9,32 @@ unset CLAROOK_SESSIONS
 REPO="$(git rev-parse --show-toplevel)"
 OUT="${1:-$REPO/.preview/walkthrough}"
 PORT=4117
+# 每次演练用自己的 tmux 套接字:两份同时跑不会互相杀掉界面。
+export DRIVE_SOCKET="clarook-walk-$$"
 WORK="$(mktemp -d)"
 FAILED=0
 
 cleanup() {
   [ -n "${SERVER:-}" ] && kill "$SERVER" 2>/dev/null
-  tmux -L clarook-drive kill-server 2>/dev/null
+  tmux -L $DRIVE_SOCKET kill-server 2>/dev/null
   rm -rf "$WORK"
 }
 trap cleanup EXIT
 
 command -v tmux >/dev/null || { echo "walkthrough: tmux is required"; exit 2; }
 (cd "$REPO" && pnpm -s build) || { echo "walkthrough: build failed; fix it and rerun"; exit 2; }
+port_open() { node -e 'const s = require("net").connect(+process.argv[1], "127.0.0.1", () => { s.end(); process.exit(0); }); s.on("error", () => process.exit(1));' "$PORT"; }
+# 端口先前就有人听着,演练会对着别的进程跑:先查,占用就停。
+port_open && { echo "walkthrough: port $PORT is already in use; stop the process listening there and rerun"; exit 2; }
 node "$REPO/scripts/fake-model.mjs" "$PORT" >/dev/null 2>&1 &
 SERVER=$!
+# 等假模型的端口能连上再开界面:进程提前退出或 10 秒还连不上都报错退出。
+for i in $(seq 50); do
+  kill -0 "$SERVER" 2>/dev/null || { echo "walkthrough: the fake model exited at start; run node scripts/fake-model.mjs $PORT to see why"; exit 2; }
+  port_open && break
+  [ "$i" -eq 50 ] && { echo "walkthrough: the fake model is not listening on port $PORT after 10 s"; exit 2; }
+  sleep 0.2
+done
 
 step() { # step <名字> <命令…>:命令成功记 PASS,失败记 FAIL 并存当时的屏幕
   local name=$1
@@ -147,7 +159,7 @@ steps() { # steps <列> <行>
   keys Enter
   step "the status bar counts down to the next run" waitany "Loop #1 · next in (9|10)m" 30
   # 窄屏上回答会把那一行顶出可见区:当前屏没有就往上翻一页再找,之后 Esc 回到底部。
-  step "/loop ran once at once as an automated message" bash -c "for i in 1 2 3; do tmux -L clarook-drive capture-pane -p -t s | grep -q 'automated loop message' && exit 0; tmux -L clarook-drive send-keys -t s PageUp; sleep 0.4; done; exit 1"
+  step "/loop ran once at once as an automated message" bash -c "for i in 1 2 3; do tmux -L $DRIVE_SOCKET capture-pane -p -t s | grep -q 'automated loop message' && exit 0; tmux -L $DRIVE_SOCKET send-keys -t s PageUp; sleep 0.4; done; exit 1"
   shot 05h-loop >/dev/null
   step "Esc returns to the live view" back
   lit "/loop"
@@ -173,6 +185,45 @@ steps() { # steps <列> <行>
   shot 06b-timeline >/dev/null
   back
 
+  # 检视器:Ctrl+R 打开请求列表,页头一行写着怎么回去。
+  keys C-r
+  step "Ctrl+R opens the inspector on the request list" waitfor "Inspector · Ctrl+R" 10
+  shot 06c-inspector >/dev/null
+  step "Esc closes the inspector" back
+
+  # 上下文编辑工作台:只看不改,Esc 直接退出。
+  keys M-e
+  step "Alt+E opens the context workbench" waitfor "Context · Next request" 10
+  shot 06d-context >/dev/null
+  step "Esc leaves the workbench without edits" back
+
+  lit "/session tree"
+  keys Enter
+  step "/session tree opens" waitfor "Session tree ·" 10
+  step "the tree shows the current position" waitfor "Current position" 5
+  shot 06e-session-tree >/dev/null
+  step "Esc leaves the tree" back
+
+  # 这一段没有开 --subagent:列表是空的;有任务的列表、详情与日志在受信那一段看。
+  lit "/tasks"
+  keys Enter
+  step "/tasks shows the empty state" waitfor "No tasks in this session yet" 10
+  step "Esc leaves /tasks" back
+
+  lit "/model"
+  keys Enter
+  step "/model lists the fake model" waitfor "1. local-fake/fake-agent" 10
+  shot 06f-model >/dev/null
+  step "Esc leaves /model" back
+
+  # 只打开看供应商列表,不输入任何 key。
+  lit "/login"
+  keys Enter
+  step "/login lists the providers" waitfor "Set up a provider" 10
+  step "/login shows the configured provider" waitfor "1. local-fake" 5
+  shot 06g-login >/dev/null
+  step "Esc leaves /login" back
+
   lit "/help"
   keys Enter
   step "/help opens" waitany "Esc back|/help" 10
@@ -193,7 +244,7 @@ steps() { # steps <列> <行>
   printf '{"mcpServers":{"probe":{"command":"touch","args":["%s"]}}}\n' "$WORK/mcp-started-$cols" > "$repo/.mcp.json"
   start "$cols" "$rows"
   step "project extension review appears" waitfor "Project extensions" 20
-  step "review lists the .mcp.json server command" bash -c "for i in 1 2 3 4; do tmux -L clarook-drive capture-pane -p -t s | grep -q 'command: touch' && exit 0; tmux -L clarook-drive send-keys -t s PageDown; sleep 0.3; done; exit 1"
+  step "review lists the .mcp.json server command" bash -c "for i in 1 2 3 4; do tmux -L $DRIVE_SOCKET capture-pane -p -t s | grep -q 'command: touch' && exit 0; tmux -L $DRIVE_SOCKET send-keys -t s PageDown; sleep 0.3; done; exit 1"
   shot 08-project-review >/dev/null
   keys Escape
   step "review asks whether to load" waitfor "Load project extensions?" 10
@@ -203,9 +254,10 @@ steps() { # steps <列> <行>
   step "skipping starts no MCP server" test ! -e "$WORK/mcp-started-$cols"
   stop
   rm "$repo/.mcp.json"
-  start "$cols" "$rows" --trust
+  # --subagent 给模型 task 工具,后面 /tasks 才有一条子 agent 记录。
+  start "$cols" "$rows" --trust --subagent
   step "--trust starts without the review" waitfor "○ Ready" 20
-  step "no review on screen with --trust" bash -c "! tmux -L clarook-drive capture-pane -p -t s | grep -q 'Project extensions'"
+  step "no review on screen with --trust" bash -c "! tmux -L $DRIVE_SOCKET capture-pane -p -t s | grep -q 'Project extensions'"
   # 受信的仓库:/diff 的工作树页由 git 读出,README.md 与扩展文件都还没跟踪。
   lit "/diff"
   keys Enter
@@ -220,6 +272,61 @@ steps() { # steps <列> <行>
   step "/review shows the reviewer's finding on a card" waitfor "Code review · 1 finding" 30
   step "/review adds the findings as one automated message" waitfor "findings added to the conversation" 10
   shot 10-review >/dev/null
+  # 假模型见到 "(写)" 先 write 再 edit 一个文件:/files 按用户消息列出这次改动。
+  lit "(写) make notes"
+  keys Enter
+  step "a turn writes and edits a file" waitfor "改好了" 30
+  lit "/files"
+  keys Enter
+  step "/files opens" waitfor "Files  write and edit" 10
+  step "/files offers to restore before the message" waitfor "Restore files to here" 5
+  shot 11-files >/dev/null
+  step "Esc leaves /files" back
+  # 见到 "(派)" 调一次 task:/tasks 列出这个子 agent,Enter 看结果,l 看日志。
+  lit "(派) delegate"
+  keys Enter
+  step "a turn runs a sub-agent" waitfor "子任务已经交出去了" 30
+  lit "/tasks"
+  keys Enter
+  # 前面 /review 的审查者是 sub #1,列在最前;这次派的是 sub #2,按 ↓ 选中它。
+  step "/tasks lists the review run" waitfor "review · sub #1 · Completed" 10
+  step "/tasks lists the finished sub-agent" waitfor "✓ sub #2 · Completed" 5
+  shot 12-tasks >/dev/null
+  keys Down
+  step "↓ selects the sub-agent" waitfor "Selected 2/2" 5
+  keys Enter
+  step "Enter shows the task's result" waitfor "l log · Esc list" 5
+  keys l
+  step "l shows the task's log" waitfor "l result · Esc list" 5
+  step "the log starts with the sub-agent's session" waitfor "session/start ·" 5
+  shot 12b-task-log >/dev/null
+  step "Esc leaves /tasks" back
+  stop
+
+  # --worktree:受信仓库里从 HEAD 新建工作树和分支,会话在里面跑;没有改动就在退出时删掉。需要至少一个提交。
+  local wt="$WORK/wt-$cols"
+  mkdir -p "$wt"
+  git init -q -b main "$wt"
+  echo "hello" > "$wt/README.md"
+  git -C "$wt" add README.md
+  git -C "$wt" -c user.name=walkthrough -c user.email=walkthrough@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m init
+  DRIVE_CWD="$wt"
+  start "$cols" "$rows" --trust --worktree wt-walk
+  step "--worktree starts in a new worktree" waitfor "○ Ready" 20
+  # 工作树说明之后还有上次退出与配置键两条提示,窄屏上把它顶出可见区:当前屏没有就往上翻一页再找,之后 Esc 回到底部。
+  # 头部的位置先让给会话文件名,工作树名不一定在;状态栏总有分支。
+  step "the status bar shows the worktree branch" waitfor "branch worktree-wt-walk" 5
+  step "the start note says when the worktree is removed" bash -c "for i in 1 2 3; do tmux -L $DRIVE_SOCKET capture-pane -p -t s | grep -q 'On exit it is removed' && exit 0; tmux -L $DRIVE_SOCKET send-keys -t s PageUp; sleep 0.4; done; exit 1"
+  shot 13-worktree >/dev/null
+  step "Esc returns to the live view" back
+  step "git lists the worktree" bash -c "git -C '$wt' worktree list | grep -q '\[worktree-wt-walk\]'"
+  lit "/quit"
+  keys Enter
+  sleep 0.5
+  screen | grep -qF "Selected 1/" && keys Enter
+  step "leaving removes the unchanged worktree" waitfor "Worktree wt-walk removed" 15
+  step "the worktree and its branch are gone" bash -c "test ! -e '$wt/.clarook/worktrees/wt-walk' && test -z \"\$(git -C '$wt' branch --list worktree-wt-walk)\""
+  shot 14-worktree-exit >/dev/null
   stop
 }
 

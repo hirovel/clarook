@@ -8,10 +8,12 @@
 #   DRIVE_CWD   Clarook 的工作目录,缺省为仓库根
 #   DRIVE_ENV   额外的环境变量串。演练用假模型时在这里换掉 HOME、CLAROOK_HOME、CLAROOK_CREDENTIALS;
 #               自用留空,用真实配置。
+#   DRIVE_SOCKET  tmux 的套接字名,缺省 clarook-drive。同时跑两份驱动时各给一个名字,否则会杀掉对方的界面。
 : "${DRIVE_OUT:?set DRIVE_OUT to the folder for screens and the transcript}"
 DRIVE_REPO="$(git rev-parse --show-toplevel)"
 DRIVE_CWD="${DRIVE_CWD:-$DRIVE_REPO}"
-DRIVE_TM="tmux -L clarook-drive -f /dev/null"
+DRIVE_SOCKET="${DRIVE_SOCKET:-clarook-drive}"
+DRIVE_TM="tmux -L $DRIVE_SOCKET -f /dev/null"
 mkdir -p "$DRIVE_OUT"
 DRIVE_OUT="$(cd "$DRIVE_OUT" && pwd)"
 

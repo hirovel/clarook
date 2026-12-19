@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   type BranchSummaryAdmission,
   type BranchSummaryDirection,
@@ -43,6 +44,7 @@ import type { AssistantTurn, CompleteOptions, EffortLevel, Provider } from "./pr
 import { errorMessage } from "./providers/errors.js";
 import { RECORDING_FULL } from "./recording.js";
 import type { TaskSessions } from "./subagent.js";
+import { modelToolDefinitions, toolDefinitionsForRequest } from "./tool-definitions.js";
 import { declaredTools } from "./tool-discovery.js";
 import type { Tool } from "./tools.js";
 
@@ -213,6 +215,8 @@ export class Agent {
     const log = this.opts.log;
     const facts = warming.facts(request);
     const from = log.events.length;
+    // 这次请求记下的工具声明;adapter 拿到的对象可能被改过,以日志事实为准。
+    const declared = toolDefinitionsForRequest(log.events, request.request);
     this.warmer.start({
       model: request.provider.model,
       ...(facts.providerName && { provider: facts.providerName }),
@@ -239,7 +243,12 @@ export class Agent {
           const event = log.events[index];
           if (event && rewritesPrefix(event)) return false;
         }
-        return true;
+        // 工具声明排在消息之前,变了整段不命中。搜索加载、MCP 刷新与改描述都不一定有改写事件,
+        // 按下一次请求的同一投影直接比对;只增删隐藏或未加载的工具时声明不变,保活照常。
+        return (
+          declared === undefined ||
+          isDeepStrictEqual(modelToolDefinitions(this.declaredTools), declared)
+        );
       },
     });
   }

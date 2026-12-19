@@ -16,7 +16,7 @@ import type { Provider } from "../src/provider.js";
 import { directoryAt, recordSessionDirectory } from "../src/session-directory.js";
 import { SessionWork } from "../src/session-work.js";
 import { contentText, textResult } from "../src/tool-result.js";
-import { defineTool } from "../src/tools.js";
+import { defineTool, type Tool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
 import { testDirectory } from "./helpers/setup.js";
 
@@ -1401,6 +1401,7 @@ describe("Agent", () => {
         ttlMs?: number | undefined;
         replayable?: boolean;
         decide?: () => "warm" | "stop";
+        tools?: Tool[];
       } = {},
     ) => {
       const log = newLog();
@@ -1430,7 +1431,7 @@ describe("Agent", () => {
         },
         log,
         provider,
-        tools: [],
+        tools: extra.tools ?? [],
         cacheWarming: {
           mode,
           facts: () => ({
@@ -1515,21 +1516,50 @@ describe("Agent", () => {
     off.agent.configure({ cacheWarming: "off" });
     await advance(270_000);
     expect(off.agent.cacheWarmingStatus.reason).toBe("cache warming disabled");
-    // 空闲时换了工具集或 MCP 增删工具:下一次请求的工具声明已变,旧前缀不再值得保。
+    // 空闲时下一次请求的工具声明变了就停:换工具集、MCP 加了声明的工具、刷新原地改了描述(没有增删事件)、
+    // 工具搜索加载了按需工具(运行停在搜索之后,只写下了选择事实)。工具声明在消息之前,变了整段不命中。
     const retooled = boot(400_000, "idle");
     await retooled.agent.prompt("x");
     retooled.log.append({ type: "session/slot", at: "", slot: "tools", value: "off: beta" });
-    const remoteTools = boot(400_000, "idle");
+    const mcpTools = (added: string[]) => ({
+      type: "ext/event" as const,
+      at: "",
+      source: "mcp",
+      kind: "tools",
+      payload: { added, removed: [] },
+    });
+    const remoteTools = boot(400_000, "idle", { tools: [] });
     await remoteTools.agent.prompt("x");
-    remoteTools.log.append({
+    (remoteTools.agent.tools as Tool[]).push({ ...echoTool, name: "docs_search" });
+    remoteTools.log.append(mcpTools(["docs_search"]));
+    const redescribed = boot(400_000, "idle", { tools: [echoTool] });
+    await redescribed.agent.prompt("x");
+    (redescribed.agent.tools as Tool[])[0] = { ...echoTool, description: "Echo, v2." };
+    const searched = boot(400_000, "idle", {
+      tools: [echoTool, { ...echoTool, name: "docs_read", exposure: "deferred" }],
+    });
+    await searched.agent.prompt("x");
+    searched.log.append({
+      type: "tools/selection",
+      at: "",
+      names: ["echo", "docs_read"],
+      reason: "search",
+    });
+    // 只增删隐藏工具、或断开重连后声明原样:前缀仍是延伸,照常保活。
+    const hidden = boot(400_000, "idle", { tools: [echoTool] });
+    await hidden.agent.prompt("x");
+    (hidden.agent.tools as Tool[]).push({ ...echoTool, name: "docs_hidden", exposure: "hidden" });
+    hidden.log.append(mcpTools(["docs_hidden"]));
+    hidden.log.append({
       type: "ext/event",
       at: "",
       source: "mcp",
       kind: "tools",
-      payload: { added: ["docs_search"], removed: [] },
+      payload: { added: [], removed: ["echo"] },
     });
+    hidden.log.append(mcpTools(["echo"]));
     await advance(270_000);
-    for (const session of [retooled, remoteTools])
+    for (const session of [retooled, remoteTools, redescribed, searched])
       expect(session.agent.cacheWarmingStatus.reason).toBe("conversation context changed");
     for (const session of [
       streaming,
@@ -1540,8 +1570,11 @@ describe("Agent", () => {
       off,
       retooled,
       remoteTools,
+      redescribed,
+      searched,
     ])
       expect(session.calls).toHaveLength(1);
+    expect(hidden.calls).toHaveLength(2);
 
     // 扩展改写决定:不划算也发,并在记账里注明;改成 stop 则一直停到下一次真实请求。
     const forced = boot(100_000, "idle", { decide: () => "warm" });

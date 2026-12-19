@@ -79,7 +79,7 @@ import {
   SessionSetupReview,
   textReview,
 } from "./session-view.js";
-import { subName } from "./task-view.js";
+import { childSessionEvents, subName } from "./task-view.js";
 import type { PromptTemplate } from "./templates.js";
 import {
   FOCUS_OFF,
@@ -426,6 +426,8 @@ function headerLine(
     [...place.extras, `session …${sep}${base}`],
     [`session …${sep}${base}`],
   ].map((parts) => parts.join(" · "));
+  // 都放不下时,有工作树或会话名就只写它们:会话在哪个工作树里比一截文件名有用。
+  if (place.extras.length > 0) candidates.push(place.extras.join(" · "));
   const fit = candidates.find((text) => visibleWidth(text) <= room);
   const tail =
     fit ?? (room >= 16 ? `session …${base.slice(-(room - "session …".length))}` : undefined);
@@ -714,6 +716,7 @@ export function createTuiApp(
   const inspector = new RequestInspector({
     events: () => log.events,
     sessions,
+    childLogs: () => childSessionEvents(ctx),
     // 恢复的会话拿不到当时的 provider 对象;模型名相同就用当前的重建线路正文,否则如实缺省。
     providerFor: (i) => {
       const known = ctx.req.providersAt.get(i);

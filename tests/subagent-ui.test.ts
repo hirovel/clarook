@@ -1,4 +1,8 @@
 // 子 agent 视图。
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
 import { createTuiApp } from "../cli/tui-app.js";
@@ -443,6 +447,191 @@ describe("子 agent 视图", () => {
       expect(child.events).toHaveLength(childCount);
     } finally {
       app.stop();
+    }
+  });
+
+  it("时间线上同一轮的子会话行与汇总花费:实时、续接后、HTML 导出三处一致;子会话文件不在时不给合计", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "clarook-timeline-children-"));
+    const file = join(dir, "parent.jsonl");
+    // 每百万输入 1 美元:主会话三次各 1000、两个子会话各 2000 与 3000。
+    const price = { input: 1, output: 0 };
+    const usage = (inputTokens: number) => ({ inputTokens, outputTokens: 0 });
+    const task = (id: string, args: Record<string, unknown>): AssistantTurn => ({
+      text: "",
+      toolCalls: [{ id, name: "task", args }],
+      stopReason: "tool",
+      usage: usage(1000),
+    });
+    const reply = (text: string, tokens: number): AssistantTurn => ({
+      text,
+      toolCalls: [],
+      stopReason: "end",
+      usage: usage(tokens),
+    });
+    // 父与子按顺序取同一份脚本;续接后再往里补。
+    const turns: AssistantTurn[] = [
+      task("t1", { task: "first" }),
+      reply("one", 2000),
+      task("t2", { task: "second" }),
+      reply("two", 3000),
+      reply("done", 1000),
+    ];
+    const provider: Provider = {
+      model: "fake",
+      async complete() {
+        const turn = turns.shift();
+        if (!turn) throw new Error("script exhausted");
+        return turn;
+      },
+    };
+    const open = (log: EventLog, sessions: TaskSessions) => {
+      let app: ReturnType<typeof createTuiApp> | undefined;
+      const task = sessions.tool({
+        model: testModel(provider),
+        tools: [],
+        onContinuationError(error) {
+          throw error;
+        },
+        onChild: (child) => app?.attachChild(child),
+      });
+      app = createTuiApp({
+        terminal: new VirtualTerminal(110, 40),
+        log,
+        tasks: sessions,
+        provider,
+        tools: [task],
+        compaction: { strategy: async () => null, window: 100000 },
+        info: { model: "fake", providerName: "p", sessionFile: file },
+        price,
+        systemPrompt: "sys",
+        onExit() {},
+      });
+      return app;
+    };
+    /** 时间线页的汇总行与子会话行(名字、花费、请求数);back 是从最新一轮往前翻几轮。 */
+    const timeline = async (app: ReturnType<typeof createTuiApp>, back = 0) => {
+      await app.command("/inspect timeline");
+      for (let i = 0; i < back; i++) app.inspector.key("[");
+      const lines = app.inspector.lines(110).map(stripAnsi);
+      app.inspector.close();
+      return {
+        summary: lines.find((l) => l.includes(" · model "))?.trim(),
+        children: lines.flatMap((l) => {
+          const m = l.match(/^\s*(sub #\d+)\b.*?(\$[\d.]+)?\s+(\d+) req\s*$/);
+          return m ? [`${m[1]} ${m[2] ?? "-"} ${m[3]} req`] : [];
+        }),
+      };
+    };
+    /** 导出页数据里第 index 轮的汇总与子会话行。 */
+    const exported = (html: string, index = 0) => {
+      const data = JSON.parse(
+        html.match(/<script id="session-data" type="application\/json">([^<]*)<\/script>/)?.[1] ??
+          "{}",
+      ) as {
+        timelines: Record<
+          string,
+          { summary: string; rows: { kind: string; label: string; text: string }[] }
+        >;
+      };
+      const turn = Object.values(data.timelines)[index];
+      return {
+        summary: turn?.summary,
+        children: (turn?.rows ?? [])
+          .filter((r) => r.kind === "child")
+          .map((r) => {
+            const m = r.text.match(/^\S+(?: · (\$[\d.]+))? · (\d+) req$/);
+            return `${r.label} ${m?.[1] ?? "-"} ${m?.[2]} req`;
+          }),
+      };
+    };
+    try {
+      const log = new EventLog(file);
+      const sessions = new TaskSessions(log);
+      const app = open(log, sessions);
+      await app.submit("go");
+      const live = await timeline(app);
+      // 主会话 $0.003,子会话 $0.002 与 $0.003。
+      expect(live.summary).toMatch(/≈\$0\.008$/);
+      expect(live.children).toEqual(["sub #1 $0.0020 1 req", "sub #2 $0.0030 1 req"]);
+      const html = join(dir, "live.html");
+      await app.command(`/session export ${html}`);
+      expect(exported(await readFile(html, "utf8"))).toEqual(live);
+      app.stop();
+      for (const owned of [log, ...sessions.logs()]) {
+        owned.recording?.flush();
+        owned.recording?.dispose();
+      }
+
+      // 续接:子会话只在磁盘上,本进程没有它们的卡片。
+      const resumedLog = EventLog.load(file, { attach: true });
+      const resumedTasks = new TaskSessions(resumedLog);
+      const resumed = open(resumedLog, resumedTasks);
+      expect(await timeline(resumed)).toEqual(live);
+      const again = join(dir, "resumed.html");
+      await resumed.command(`/session export ${again}`);
+      expect(exported(await readFile(again, "utf8"))).toEqual(live);
+
+      // 续接后新开一个子会话、再续聊第一个:新的接着编 #3,旧的沿用 #1;卡片、检视器标签、/tasks、时间线、导出同一个名字。
+      const firstId = readdirSync(dir)
+        .find(
+          (f) =>
+            f.startsWith("parent-sub-") &&
+            readFileSync(join(dir, f), "utf8").includes('"task":"first"'),
+        )
+        ?.slice("parent-".length, -".jsonl".length);
+      if (!firstId) throw new Error("missing first child file");
+      turns.push(
+        task("t3", { task: "third" }),
+        reply("three", 4000),
+        task("t4", { task: "again", resume: firstId }),
+        reply("again", 5000),
+        reply("done", 1000),
+      );
+      await resumed.submit("more");
+      const cards = resumed.lines(110).map(stripAnsi).join("\n");
+      expect(cards).toContain("sub #3 · done");
+      expect(cards).toContain("sub #1 resumed · done");
+      resumed.inspector.open();
+      const tabs = resumed.inspector.lines(110).map(stripAnsi).join("\n");
+      resumed.inspector.close();
+      expect(tabs).toContain("sub #3 third");
+      expect(tabs).toContain("sub #1 again");
+      await resumed.command("/tasks");
+      const tasks = resumed.dialogLines().map(stripAnsi).join("\n");
+      resumed.dialogInput("\x1b");
+      expect(tasks.match(/sub (?:#\d+|[0-9a-f]{5}) · Completed/g)).toEqual([
+        "sub #1 · Completed",
+        "sub #2 · Completed",
+        "sub #3 · Completed",
+        "sub #1 · Completed",
+      ]);
+      const later = await timeline(resumed);
+      expect(later.children).toEqual(["sub #3 $0.0040 1 req", "sub #1 $0.0050 1 req"]);
+      const latest = join(dir, "later.html");
+      await resumed.command(`/session export ${latest}`);
+      expect(exported(await readFile(latest, "utf8"), 1)).toEqual(later);
+      resumed.stop();
+      for (const owned of [resumedLog, ...resumedTasks.logs()]) {
+        owned.recording?.flush();
+        owned.recording?.dispose();
+      }
+
+      // 第二个子会话的文件不在了:照常画剩下的那行,合计不完整就不写。
+      const second = readdirSync(dir)
+        .filter((f) => f.startsWith("parent-sub-"))
+        .find((f) => readFileSync(join(dir, f), "utf8").includes('"task":"second"'));
+      if (!second) throw new Error("missing second child file");
+      rmSync(join(dir, second));
+      const partialLog = EventLog.load(file, { attach: true });
+      const partial = open(partialLog, new TaskSessions(partialLog));
+      const missing = await timeline(partial, 1);
+      expect(missing.summary).toBeDefined();
+      expect(missing.summary).not.toContain("$");
+      expect(missing.children).toEqual(["sub #1 $0.0020 1 req"]);
+      partial.stop();
+      partialLog.recording?.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

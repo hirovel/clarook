@@ -8,7 +8,11 @@ import {
   nativeCompact,
   pipeline,
 } from "../src/compaction.js";
-import { DEFAULT_COMPACTION_SETTINGS, summaryPrompt } from "../src/compaction-presets.js";
+import {
+  DEFAULT_COMPACTION_SETTINGS,
+  renamedSummaryTemplateError,
+  summaryPrompt,
+} from "../src/compaction-presets.js";
 import type { Preset } from "../src/config.js";
 import type { CompactionConfig } from "../src/loop.js";
 import { isCompactionModulePath, parsePreservation } from "./args.js";
@@ -54,6 +58,8 @@ export type CompactionSettings = Pick<
 export async function loadSummaryPrompt(value: string, cwd = process.cwd()): Promise<string> {
   const builtin = summaryPrompt(value);
   if (builtin !== undefined) return builtin;
+  const renamed = renamedSummaryTemplateError(value);
+  if (renamed) throw new Error(renamed);
   if (!/\.md$/i.test(value))
     throw new Error(
       `Unknown summary template "${value}"; choose a built-in template or a .md file.`,

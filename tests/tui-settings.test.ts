@@ -712,7 +712,7 @@ describe("Agent setup", () => {
   });
 
   it("自定义值报错留在编辑器,推荐值恢复有明确预览且可以取消", async () => {
-    const { app, menu } = boot();
+    const { app, menu, saved } = boot();
     await app.command("/settings planReminder");
     app.dialogInput(ENTER);
     app.dialogInput("\x1b[C");
@@ -737,6 +737,14 @@ describe("Agent setup", () => {
     app.dialogInput(ENTER);
     await tick();
     expect(app.agent.planReminder).toBe(0);
+    // 存成缺省时恢复推荐值是清掉这个键:写入当前的内置值会钉住它,内置缺省以后再改就不跟着变。
+    app.dialogInput(TAB);
+    app.dialogInput("\x1b[D");
+    app.dialogInput(ENTER);
+    expect(menu()).toContain("Restore recommended value");
+    app.dialogInput(ENTER);
+    await tick();
+    expect(saved.at(-1)).toEqual(["planReminder", undefined]);
     app.stop();
   });
 

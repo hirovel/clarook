@@ -32,7 +32,7 @@ import type { EventLog } from "../src/log.js";
 import { planTool } from "../src/plan.js";
 import { recordSessionDirectory } from "../src/session-directory.js";
 import { newSessionIdentity } from "../src/session-identity.js";
-import { defaultPreset, parseMcpSetting, setSetting } from "../src/settings.js";
+import { parseMcpSetting, setSetting } from "../src/settings.js";
 import { replaceSetup } from "../src/setup.js";
 import type { SystemSection } from "../src/system-prompt.js";
 import type { Tool } from "../src/tools.js";
@@ -368,7 +368,8 @@ export function bootstrap(): Bootstrap {
     },
     usePreset: (name) => {
       config = updateConfig((current) => {
-        const values = name === "recommended" ? defaultPreset() : current.presets?.[name];
+        // recommended 就是跟随内置缺省:清掉登记的键,不把当前的内置值写进配置。
+        const values = name === "recommended" ? {} : current.presets?.[name];
         if (!values) throw new Error(`No preset named ${name}.`);
         const next = { ...current, defaults: replaceSetup(current.defaults, values) };
         const args = applyPreset(parseCommonArgs([]), next);

@@ -60,7 +60,7 @@ export function crashReason(value: unknown): string {
  * 要用户复制执行的命令里的一个参数:只有安全字符时原样;否则按所在平台的 shell 加引号。
  * POSIX 用单引号(里面什么都不展开),Windows 用双引号(路径里不会有双引号)。
  */
-const shellArg = (text: string) => {
+export const shellArg = (text: string) => {
   const windows = process.platform === "win32";
   if ((windows ? /^[A-Za-z0-9_/.:@+=,~\\-]+$/ : /^[A-Za-z0-9_/.:@%+=,-]+$/).test(text)) return text;
   return windows ? `"${text}"` : `'${text.replaceAll("'", "'\\''")}'`;

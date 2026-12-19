@@ -1618,10 +1618,12 @@ globalThis.fetch = (input, init) => {
     }
     expect(sessionName(EventLog.load(sessionFile).events)).toBe("cli named");
     // 未知短选项与不带文件的 --resume 在界面之外报错,不发请求;-- 之后以 - 开头的是任务文字。
+    // 准备阶段才发现的参数错误(模板文件不存在)同样退出 2,且不留下一份 0 请求的新会话。
     const calls = model.calls;
     for (const [argv, message] of [
       [["-x", "hi"], "unknown option -x"],
       [["--resume"], "--resume needs a session file outside the interface"],
+      [["hi", "--compaction-prompt", "missing.md"], "missing.md"],
     ] as const) {
       const refused = await run(RUN, [...argv], {
         cwd: project,
@@ -1631,6 +1633,7 @@ globalThis.fetch = (input, init) => {
       expect(refused.stderr).toContain(message);
     }
     expect(model.calls).toBe(calls);
+    expect(readdirSync(sessionsHome).filter((f) => f.endsWith(".jsonl"))).toEqual(sessions);
     // HTTP_PROXY、HTTPS_PROXY 生效:请求经代理的 CONNECT 隧道到达假模型;NO_PROXY 列出的主机直连。
     const tunnels: string[] = [];
     const proxy = http.createServer((_req, res) => res.writeHead(405).end());

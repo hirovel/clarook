@@ -127,6 +127,8 @@ export type InspectorDeps = {
   events: () => readonly AgentEvent[];
   /** 全部会话(主 + 子)。不给则只有主会话。 */
   sessions?: () => SessionSource[];
+  /** 主会话的直接子会话的事件数组,含磁盘上续接前的;时间线画子会话行用。不给就不画。 */
+  childLogs?: () => readonly (readonly AgentEvent[])[];
   /** 主会话某次请求当时的 provider;拿不到就退回内核层视图。 */
   providerFor: (requestIndex: number) => Provider | undefined;
   /** 当前 provider:子会话或恢复的会话在模型名相同时用它重建线路正文。 */
@@ -1326,12 +1328,8 @@ export class RequestInspector implements Component {
       const n = starts.length;
       const at = this.timelineTurn < 0 ? n - 1 : Math.min(this.timelineTurn, n - 1);
       const newest = at === n - 1;
-      const children =
-        this.sessionIndex === 0
-          ? this.sessions()
-              .slice(1)
-              .map((s) => s.events)
-          : undefined;
+      // 子会话行只画在主会话上;来源含续接前跑的子会话,编号由时间线按日志事实定。
+      const children = this.sessionIndex === 0 ? this.deps.childLogs?.() : undefined;
       // 汇总行与各行一起缓存:键里有本日志与各子会话日志的事件数,多一个事实就重算。
       const lengths = children?.map((list) => list.length).join(",") ?? "";
       const [summary = "", ...content] = this.cached(cacheKey(`timeline:${at}:${lengths}`), () => {

@@ -138,6 +138,7 @@ const usesTools = (events: readonly AgentEvent[]): boolean =>
 export async function exportSessionFile(
   log: EventLog,
   outputFile: string,
+  children?: readonly (readonly AgentEvent[])[],
 ): Promise<{ notices: string[] }> {
   // 扩展工厂拿到的是这份未落盘的日志;导出只取装载之前的事实。
   const events = log.events.slice();
@@ -150,7 +151,7 @@ export async function exportSessionFile(
     notices.push(
       `Configuration not read (${errorMessage(error)}); exported without extension views.`,
     );
-    await writeSessionHtml(events, outputFile);
+    await writeSessionHtml(events, outputFile, undefined, undefined, undefined, children);
     return { notices };
   }
   const recorded = directoryAt(events)?.cwd;
@@ -160,13 +161,18 @@ export async function exportSessionFile(
   const theme = headlessTheme(args.theme, config.packages, cwd ?? process.cwd(), args);
   let views: ExportViews | undefined;
   const finish = async () => {
-    await writeSessionHtml(events, outputFile, views, theme);
+    await writeSessionHtml(events, outputFile, views, theme, undefined, children);
     return { notices };
   };
   // 没有工具调用的会话用不到渲染器,不为它执行扩展代码。
   if (!usesTools(events)) return finish();
   if (cwd === undefined) {
-    notices.push("Extension views skipped: the session directory is not available.");
+    // 没记目录(0.2.0 之前的会话)与记下的目录已不可用是两回事,各说各的。
+    notices.push(
+      recorded === undefined
+        ? "Extension views skipped: this session has no recorded directory. Bind one with clarook sessions directory SESSION_FILE DIRECTORY."
+        : "Extension views skipped: the session directory is not available.",
+    );
     return finish();
   }
   try {
@@ -212,8 +218,9 @@ export async function writeSessionHtml(
   views?: ExportViews,
   theme?: ThemeColors,
   priceFor?: (model: string) => Price | undefined,
+  children?: readonly (readonly AgentEvent[])[],
 ): Promise<string> {
-  const html = sessionHtml(events, views, theme, priceFor);
+  const html = sessionHtml(events, views, theme, priceFor, children);
   await writeFile(outputFile, html, { encoding: "utf8", flag: "wx", mode: 0o600 });
   return outputFile;
 }
@@ -247,16 +254,22 @@ function paletteCss(theme: ThemeColors): string {
 
 /**
  * 每个回合的时间线,按回合开始那条消息的下标;耗时与花费在这里格式化成字符串,页面脚本只画。
- * 不给 priceFor 时不写花费。
+ * 不给 priceFor 时不写花费;children 是直接子会话的事件数组,与界面的时间线同一来源。
  */
 function exportTimelines(
   events: readonly AgentEvent[],
   priceFor: ((model: string) => Price | undefined) | undefined,
+  children: readonly (readonly AgentEvent[])[] | undefined,
 ) {
   const starts = turnStarts(events);
   const out: Record<number, unknown> = {};
   for (const turn of starts.keys()) {
-    const t = turnTimeline(events, turn, priceFor ? { priceFor } : {}, starts);
+    const t = turnTimeline(
+      events,
+      turn,
+      { ...(priceFor && { priceFor }), ...(children && { children }) },
+      starts,
+    );
     if (!t || t.rows.length === 0) continue;
     out[t.event] = {
       turn: t.turn,
@@ -282,6 +295,7 @@ export function sessionHtml(
   views: ExportViews = {},
   theme: ThemeColors = currentTheme(),
   priceFor?: (model: string) => Price | undefined,
+  children?: readonly (readonly AgentEvent[])[],
 ): string {
   const route = history(events);
   // history已校验导航事实;原始父链只用于保留非语义事件,导航仍取positions合同。
@@ -301,7 +315,7 @@ export function sessionHtml(
     callViews: views.calls ?? {},
     // 循环到点发的 user 消息:对话里画成自动消息,导出页同样不标成用户输入。
     loopRuns: events.flatMap((_, index) => (isLoopRun(events, index) ? [index] : [])),
-    timelines: exportTimelines(events, priceFor),
+    timelines: exportTimelines(events, priceFor, children),
   }).replace(
     /[<>&\u2028\u2029]/g,
     (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,

@@ -267,16 +267,6 @@ describe("上下文口径:实测优先", () => {
         event: { type: "session/slot", at: "", slot: "toolPrompts", value: "reset r" },
         expected: 210,
       },
-      {
-        event: {
-          type: "ext/event",
-          at: "",
-          source: "mcp",
-          kind: "tools",
-          payload: { server: "fixture", added: ["new"], removed: [], total: 1 },
-        },
-        expected: 210,
-      },
       { event: { type: "user/message", at: "", text: "next", images: [testImage] }, expected: 211 },
     ];
     for (const { event, expected } of changes) {
@@ -318,6 +308,19 @@ describe("上下文口径:实测优先", () => {
     // 活动目录先变化,尚未追加快照;自动 gate 也必须在这个边界放弃旧实测。
     expect(contextSize(known, changed)).toEqual({ tokens: 10222, basis: "estimate" });
     expect(contextSize(known)).toEqual({ tokens: 5120, basis: "usage" });
+    // MCP 工具事件不等于声明变了:增删的是隐藏或未加载的工具时实测照用;声明真变了由目录比对放弃。
+    const remote: AgentEvent[] = [
+      ...known,
+      {
+        type: "ext/event",
+        at: "",
+        source: "mcp",
+        kind: "tools",
+        payload: { server: "fixture", added: ["hidden"], removed: [], total: 1 },
+      },
+    ];
+    expect(contextSize(remote, definitions)).toEqual({ tokens: 5120, basis: "usage" });
+    expect(contextSize(remote, changed)).toEqual({ tokens: 10222, basis: "estimate" });
     const request = known[3] as Extract<AgentEvent, { type: "request" }>;
     const linked: AgentEvent[] = [
       ...known.slice(0, 4),

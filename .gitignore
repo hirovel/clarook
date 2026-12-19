@@ -1,5 +1,7 @@
 node_modules/
 sessions/
+# 升级演练的夹具照 0.1.4 的布局放在 sessions/ 里,要进仓库。
+!tests/fixtures/**/sessions/
 .preview/
 .scratch/
 dist/

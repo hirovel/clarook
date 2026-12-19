@@ -9,7 +9,8 @@ import {
   usageTotals,
 } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
-import { isIdentity } from "../src/subagent.js";
+import { originalCall } from "../src/history.js";
+import { childDisplayOrder, isIdentity } from "../src/subagent.js";
 import { isGoalCheck } from "./goal.js";
 import { fmtMs } from "./inspector-format.js";
 import { c } from "./theme.js";
@@ -60,7 +61,10 @@ export type Timeline = {
 
 export type TimelineOptions = {
   priceFor?: (model: string) => Price | undefined;
-  /** 本进程开着的子会话的事件数组,顺序与检视器的会话页签一致;不给就没有子会话行。 */
+  /**
+   * 本会话的直接子会话的事件数组,含续接前跑的(磁盘上的),每个一份,顺序不论。
+   * 不给就没有子会话行,也不核对子会话是否齐全。
+   */
   children?: readonly (readonly AgentEvent[])[];
 };
 
@@ -131,6 +135,33 @@ type Reply = {
 type Span = Omit<TimelineRow, "start" | "duration"> & { from: number; to: number; main: boolean };
 
 /**
+ * 本回合里开始了运行的 task 调用,在给出的子会话里找不到对应的 task/start:那个子会话的文件不在或没读到。
+ * 子日志的 task/start 记着派发它的调用(origin 是父日志里调用所在的下标,callId 是调用 id)。
+ * 失败的调用多半没开始运行,查询、等待、取消不开新运行,这几种不算缺。
+ */
+function missingChild(
+  events: readonly AgentEvent[],
+  from: number,
+  to: number,
+  children: readonly (readonly AgentEvent[])[],
+): boolean {
+  const started = new Set<string>();
+  for (const list of children)
+    for (const e of list)
+      if (e.type === "task/start" && e.callId !== undefined) started.add(`${e.origin}:${e.callId}`);
+  for (let i = from; i < to; i++) {
+    const e = events[i];
+    // 旧日志的结果不带调用下标,对不上派发记录,不核对。
+    if (e?.type !== "tool/result" || e.name !== "task" || e.isError || e.callEvent === undefined)
+      continue;
+    const args = originalCall(events, e.callEvent, e.callId)?.args;
+    if (typeof args === "object" && args !== null && "action" in args) continue;
+    if (!started.has(`${e.callEvent}:${e.callId}`)) return true;
+  }
+  return false;
+}
+
+/**
  * 子会话在 [from, to) 里开始并已结束的运行。运行的起止事实(task/start、task/end)记在子日志里,
  * 父日志没有;请求数与花费取子日志里这两条事实之间的事件。
  */
@@ -141,6 +172,8 @@ function childSpans(
   priceFor: ((model: string) => Price | undefined) | undefined,
 ): Span[] {
   const spans: Span[] = [];
+  // 编号与卡片、/tasks 同一条规则。
+  const numbers = childDisplayOrder(children);
   children.forEach((events, child) => {
     events.forEach((e, i) => {
       if (e.type !== "task/start") return;
@@ -154,8 +187,7 @@ function childSpans(
       const cost = partCost(events, i, j, () => true, priceFor);
       spans.push({
         kind: "child",
-        // 与检视器会话页签的编号一致。
-        label: `sub #${child + 1}`,
+        label: `sub #${numbers[child] ?? "?"}`,
         from: begin,
         to: time(end.at),
         ...(end.status === "failed" && { failed: true as const }),
@@ -395,7 +427,7 @@ export function turnTimeline(
   const compaction = share(["compaction"]);
   const other = total > 0 ? Math.max(0, 1 - model - tools - retry - compaction) : 0;
 
-  // 回合花费:本日志这一段加上各子会话这次运行的;有一个子会话花了钱却算不出来就不给合计,不猜。
+  // 回合花费:本日志这一段加上各子会话这次运行的;有一个子会话花了钱却算不出来、或没读到,就不给合计,不猜。
   // 回合之间的缓存保活(usage 事件)不是这个回合的活动,不算进来。
   // 按请求认领:本回合发出的请求,回答与用量落在下一个回合开始之后(晚回来的旁问)也归本回合;
   // 落在本回合范围里、却属于更早请求的,归那个更早的回合。
@@ -418,10 +450,12 @@ export function turnTimeline(
     opts.priceFor,
   );
   const children = kept.filter((s) => s.kind === "child" && (s.requests ?? 0) > 0);
+  // 有子会话没读到时,它这次运行的花费不知道:合计按不完整处理,不写。
   const cost =
     own === undefined && children.length === 0
       ? undefined
-      : children.some((s) => s.cost === undefined)
+      : children.some((s) => s.cost === undefined) ||
+          (opts.children !== undefined && missingChild(events, from, upTo, opts.children))
         ? undefined
         : children.reduce((sum, s) => sum + (s.cost ?? 0), own ?? 0);
 

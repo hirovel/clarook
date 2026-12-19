@@ -240,6 +240,21 @@ export const SUMMARY_TEMPLATES: Record<SummaryTemplateId, SummaryTemplate> = {
   },
 };
 
+/** 改过名的内置模板:旧名照旧拒绝(不做别名),这张表只让报错说出新名。 */
+const RENAMED_SUMMARY_TEMPLATES: Readonly<Record<string, SummaryTemplateId>> = { pi: "checkpoint" };
+
+export function renamedSummaryTemplate(name: string): SummaryTemplateId | undefined {
+  return Object.hasOwn(RENAMED_SUMMARY_TEMPLATES, name)
+    ? RENAMED_SUMMARY_TEMPLATES[name]
+    : undefined;
+}
+
+/** 旧模板名的拒绝原因;不是旧名返回 undefined。 */
+export function renamedSummaryTemplateError(name: string): string | undefined {
+  const next = renamedSummaryTemplate(name);
+  return next && `Summary template "${name}" was renamed to "${next}"; use ${next}.`;
+}
+
 export function summaryPrompt(id: SummaryTemplateId): string;
 export function summaryPrompt(id: string): string | undefined;
 export function summaryPrompt(id: string): string | undefined {

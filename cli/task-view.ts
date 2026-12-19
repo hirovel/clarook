@@ -26,8 +26,8 @@ export function subName(info: { index: number; type: string }): string {
 }
 
 /**
- * 子会话在界面上的名字:按对话里那张子卡片的序号。本进程没有它的卡片时(续接之前跑的)用会话 id 的前五位,
- * 行里还要放状态、耗时与花费,不写全长的 id。/tasks 与 /inspect usage 共用。
+ * 子会话在界面上的名字 sub #N:卡片、/tasks、/inspect usage、检视器标签与时间线同一个序号(`childDisplayOrder`)。
+ * 本进程没有它的卡片时(续接之前跑的)取任务持有者定好的序号;都没有的(孙会话)用会话 id 的前五位。
  */
 export function childName(
   ctx: TuiContext,
@@ -39,8 +39,19 @@ export function childName(
     (run === undefined ? undefined : views.find((v) => v.info.run === run)) ??
     views.find((v) => v.info.id === child.id);
   if (view) return subName(view.info);
+  const index = ctx.deps.tasks?.displayNumber(child.id);
+  if (index !== undefined) return subName({ index, type: child.type });
   const short = `sub ${child.id.replace(/^sub-/, "").slice(0, 5)}`;
   return child.type === "review" ? `review · ${short}` : short;
+}
+
+/**
+ * 本会话的直接子会话的事件数组:任务持有者打开会话时从磁盘读到的与本进程开的,和 /tasks 同一来源。
+ * 时间线与 HTML 导出共用。宿主没给任务持有者时取对话里的子卡片,续聊同一子会话的几张卡片只算一份。
+ */
+export function childSessionEvents(ctx: TuiContext): (readonly AgentEvent[])[] {
+  const logs = ctx.deps.tasks?.childLogs() ?? new Set(ctx.children.views.map((v) => v.info.log));
+  return Array.from(logs, (log) => log.events);
 }
 
 function runName(ctx: TuiContext, run: TaskRun): string {

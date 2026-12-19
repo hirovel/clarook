@@ -2,6 +2,8 @@
 
 `/settings` 分开当前会话与已保存默认值。勾选工具和自动技能范围，配置技能目录、模型思考强度和上下文策略。状态栏提供布局预览与组件开关，组合可保存为命名预设，随时加载。
 
+首次启动时 Clarook 写出 `config.json`：缺省模型、内置供应商和空的 `defaults`。`defaults` 里没写的设置用内置缺省值，以后的版本改了缺省值，你这里跟着变。在 `/settings` 里保存一项设置，只把这一个键写进 `defaults`。写进去的值一直有效，直到你改掉或删掉。在 `/settings` 里把一项恢复成推荐值，或载入 `recommended` 方案，会把这个键从 `defaults` 里删掉，它就重新跟随内置缺省值。早先版本生成的配置文件在 `defaults` 下列着全部内置缺省值，这些值保持原样；删掉某个键，它就重新跟随内置缺省值。
+
 会话中尽量保持工具定义稳定。单次任务的偏好写进消息；需要改变工具的一般使用建议时，再编辑描述。定义变化可能减少提示词缓存复用。MCP 刷新会保留已有工具的相对顺序，同时应用新的定义和执行器。
 
 配置文件或已受信项目的 `.clarook/settings.json` 里有 Clarook 不认识的键时，启动时报一次，然后忽略，照常启动。每个文件一行，写文件的完整路径，例如 `Unknown key in /home/you/.clarook/config.json: defaults.compactionReserv (did you mean compactionReserve?) · ignored`。列出前五个键，其余只报个数。界面里显示在对话流中；`clarook once` 和 RPC 模式打到 stderr。由你自己取名的部分不检查：供应商、预设、模型价格、`extraBody` 与 `extraHeaders`、工具名、技能来源、扩展选项、`mcp` 与 `packages` 的条目、按键。已从 Clarook 移除的键仍然让启动报错，并说明换成什么。

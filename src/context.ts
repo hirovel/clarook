@@ -87,6 +87,8 @@ export function estimateInput(
 /**
  * 这条事件之后,下一次请求的模型可见前缀(系统提示词、工具声明、既有消息)不再是之前请求的延伸。
  * 新消息只会延长前缀,不在此列。缓存保活、上下文测量与请求正文的前缀回溯共用这一张表。
+ * 工具目录的变化(搜索加载、MCP 增删与刷新)不按事件判:事件名单与实际声明不一致,
+ * 保活拿下一次请求的声明、上下文测量拿调用方给的目录,各自与请求时记下的声明直接比对。
  */
 export function rewritesPrefix(e: AgentEvent): boolean {
   switch (e.type) {
@@ -103,13 +105,7 @@ export function rewritesPrefix(e: AgentEvent): boolean {
     case "session/slot":
       return e.slot === "tools" || e.slot === "toolPrompts";
     case "ext/event":
-      if (e.source === "subagent") return e.kind === "identity";
-      return (
-        e.source === "mcp" &&
-        e.kind === "tools" &&
-        ((Array.isArray(e.payload.added) && e.payload.added.length > 0) ||
-          (Array.isArray(e.payload.removed) && e.payload.removed.length > 0))
-      );
+      return e.source === "subagent" && e.kind === "identity";
     default:
       return false;
   }

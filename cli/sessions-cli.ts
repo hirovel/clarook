@@ -4,14 +4,24 @@
 
 import { dirname, resolve } from "node:path";
 import { loadConfig } from "../src/config.js";
+import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
+import { errorMessage } from "../src/providers/errors.js";
 import { Recording } from "../src/recording.js";
 import { sessionName, setSessionName } from "../src/session-name.js";
+import { TaskSessions } from "../src/subagent.js";
 import { sessionsDir } from "./bootstrap.js";
 import { environmentFor } from "./prompt.js";
 import { prepareSessionDirectory } from "./session-directory.js";
 import { defaultSessionHtmlPath, exportSessionFile } from "./session-export.js";
-import { copySession, listSessions, parseAge, pruneSessions, sessionRows } from "./sessions.js";
+import {
+  copySession,
+  legacySessionsHint,
+  listSessions,
+  parseAge,
+  pruneSessions,
+  sessionRows,
+} from "./sessions.js";
 import { plainDisplayText } from "./tui-format.js";
 
 const argv = process.argv.slice(2);
@@ -63,8 +73,21 @@ try {
     const file = resolve(argv[1]);
     const log = EventLog.load(file);
     const output = resolve(argv[2] ?? defaultSessionHtmlPath(file, process.cwd()));
+    // 时间线的子会话行:与续接时同一个来源(会话文件旁的子会话文件),只读。
+    // 有子会话文件读不了时导出照做,只是不带子会话行,并说明一行;续接仍会拒绝这份会话。
+    let children: (readonly AgentEvent[])[] | undefined;
+    try {
+      children = new TaskSessions(log, undefined, undefined, file)
+        .childLogs()
+        .map((child) => child.events);
+    } catch (error) {
+      console.error(
+        `Sub-session rows left out, a sub-session file could not be read: ${plainDisplayText(errorMessage(error))}`,
+      );
+    }
     // 扩展的显示随导出带上;带不上的原因单独一行,不影响导出本身。
-    for (const notice of (await exportSessionFile(log, output)).notices) console.error(notice);
+    for (const notice of (await exportSessionFile(log, output, children)).notices)
+      console.error(notice);
     console.log(
       `Exported HTML: ${plainDisplayText(output)}\nSource unchanged: ${plainDisplayText(file)}`,
     );
@@ -193,11 +216,16 @@ try {
     const list = listSessions(dir);
     if (list.length === 0) {
       console.log(`no sessions in ${dir}/`);
+      const hint = legacySessionsHint(dir);
+      if (hint) console.log(hint);
     } else {
       console.log(`${list.length} sessions in ${dir}/ (newest first)`);
       for (const line of sessionRows(list, 120)) console.log(`  ${line}`);
+      // --resume 按名字找的是缺省的会话目录;用 --dir 列出的别的目录要给出文件路径。
       console.log(
-        "resume one with: clarook --resume NAME (the first column; a unique prefix works)",
+        flag("--dir") === undefined
+          ? "resume one with: clarook --resume NAME (the first column; a unique prefix works)"
+          : `resume one with: clarook --resume ${dir}/NAME.jsonl (NAME is the first column)`,
       );
     }
   } else {

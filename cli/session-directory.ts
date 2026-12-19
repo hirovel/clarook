@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { directoryAt, recordSessionDirectory } from "../src/session-directory.js";
+import { shellArg } from "./crash-log.js";
+import { plainDisplayText } from "./tui-format.js";
 
 export type DirectoryIssue = {
   kind: "unrecorded" | "unavailable";
@@ -65,9 +67,12 @@ export async function prepareSessionDirectory(
       ...(detail && { detail }),
     };
     if (!options.chooseDirectory) {
-      const reason = detail ?? "This session has no recorded directory.";
+      // 写出实际的会话文件:--continue 时用户并不知道选中的是哪一份。
+      // 文件名可能来自别人的仓库(项目里的旧 sessions/):去掉终端控制序列,命令里的路径加引号。
+      const file = log.path === undefined ? undefined : plainDisplayText(log.path);
+      const reason = detail ?? `This session has no recorded directory${file ? `: ${file}` : ""}.`;
       throw new Error(
-        `${reason} Bind a directory with clarook sessions directory <file> <directory>, then resume the session.`,
+        `${reason} Bind a directory with clarook sessions directory ${file ? shellArg(file) : "<file>"} <directory>, then resume the session.`,
       );
     }
     const selected = await options.chooseDirectory(issue);

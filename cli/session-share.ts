@@ -102,6 +102,8 @@ export async function shareSessionGist(
     signal?: AbortSignal;
     /** 上传前的确认;不给就直接上传(调用方已自行确认)。 */
     confirm?: (preview: SharePreview) => Promise<boolean>;
+    /** 直接子会话的事件数组:时间线的子会话行只带名字、时间与请求数,不带子会话内容。 */
+    children?: readonly (readonly AgentEvent[])[];
   } = {},
 ): Promise<string | undefined> {
   const gh = options.gh ?? "gh";
@@ -111,7 +113,14 @@ export async function shareSessionGist(
   if (auth.code !== 0) throw new Error("GitHub CLI is not logged in. Run `gh auth login` first.");
   const dir = await mkdtemp(join(tmpdir(), "clarook-share-"));
   try {
-    const file = await writeSessionHtml(events, join(dir, "clarook-session.html"), views);
+    const file = await writeSessionHtml(
+      events,
+      join(dir, "clarook-session.html"),
+      views,
+      undefined,
+      undefined,
+      options.children,
+    );
     if (options.confirm) {
       const preview = { file, bytes: (await stat(file)).size, ...shareContents(events) };
       if (!(await options.confirm(preview))) return undefined;

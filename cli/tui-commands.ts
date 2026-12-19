@@ -52,7 +52,7 @@ import { sharePreviewText, shareSessionGist } from "./session-share.js";
 import { PendingInputsView, textReview } from "./session-view.js";
 import { deleteSession, listSessions, resolveSessionFile } from "./sessions.js";
 import { SetupView } from "./setup-view.js";
-import { TasksView } from "./task-view.js";
+import { childSessionEvents, TasksView } from "./task-view.js";
 import { copySequence, openUrl } from "./terminal-extras.js";
 import { c } from "./theme.js";
 import { renderToolViews } from "./tool-renderers.js";
@@ -996,7 +996,14 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
       const views = ctx.deps.toolRenderers
         ? renderToolViews(events, ctx.deps.toolRenderers, extensionView(ctx), ctx.cwd)
         : undefined;
-      await writeSessionHtml(events, file, views, undefined, spendPrice(ctx));
+      await writeSessionHtml(
+        events,
+        file,
+        views,
+        undefined,
+        spendPrice(ctx),
+        childSessionEvents(ctx),
+      );
       if (ctx.active())
         ctx.note(
           c.muted(`Exported HTML: ${plainDisplayText(file)} · full recorded tree · no upload`),
@@ -1016,6 +1023,7 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
       ctx.showLoader("Preparing share");
       try {
         const url = await shareSessionGist(events, views, {
+          children: childSessionEvents(ctx),
           confirm: async (preview) => {
             ctx.hideLoader();
             await openDialog<void>(ctx, (done) =>
@@ -1624,7 +1632,7 @@ async function settingsCommand(ctx: TuiContext, arg: string): Promise<void> {
 function settingsView(ctx: TuiContext, onClose = () => ctx.dialog.close()): SetupView {
   const view: SetupView = new SetupView({
     ctx,
-    set: (def, value, scope) => changeSetting(ctx, def, value, scope),
+    set: (def, value, scope, follow) => changeSetting(ctx, def, value, scope, follow),
     open: (text) => {
       void command(ctx, text);
     },
