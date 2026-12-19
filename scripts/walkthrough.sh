@@ -303,6 +303,20 @@ steps() { # steps <列> <行>
   step "Esc leaves /tasks" back
   stop
 
+  # 读不了的子会话文件不挡父会话:往一个子 agent 的会话文件中间插一行坏内容,续接照常打开,对话里和 /tasks 里各有一行说明。
+  local child
+  child="$(find "$home/.clarook/sessions" -name '*-sub-*.jsonl' | sort | tail -1)"
+  { head -n 1 "$child"; echo "not json"; tail -n +2 "$child"; } > "$child.tmp" && mv "$child.tmp" "$child"
+  start "$cols" "$rows" --trust --subagent --continue
+  step "resuming with an unreadable sub-session file still opens" waitfor "○ Ready" 20
+  step "the resume says which sub-session was left out" waitfor "Sub-session sub-" 5
+  lit "/tasks"
+  keys Enter
+  step "/tasks names the unreadable sub-session" waitfor "✗ Sub-session" 10
+  shot 12c-tasks-unreadable >/dev/null
+  step "Esc leaves /tasks" back
+  stop
+
   # --worktree:受信仓库里从 HEAD 新建工作树和分支,会话在里面跑;没有改动就在退出时删掉。需要至少一个提交。
   local wt="$WORK/wt-$cols"
   mkdir -p "$wt"
