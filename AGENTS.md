@@ -14,6 +14,7 @@ FORCE_COLOR=1 pnpm exec tsx scripts/visual-suite.ts   # 组件与实际运行场
 pnpm rehearsal                                        # 不带 key 的彩排:对着假模型真跑几轮,判据加截图
 pnpm walkthrough                                      # 发版关卡的实机演练:伪终端里走主要对话框,两种终端尺寸(需要 tmux)
 pnpm checkup <会话文件>.jsonl                             # 跑完一次真实会话之后的对照:预测 vs 实测,十条判据
+pnpm signals <会话目录或文件…>                          # 跨会话找重复出现的问题;待办行里写 signal:编号,修好后写 signal:编号@日期,再出现会报重开
 pnpm replay <会话文件>.jsonl                              # 按请求组织地打印一份会话
 ```
 

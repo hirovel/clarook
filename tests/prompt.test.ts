@@ -159,6 +159,16 @@ describe("系统提示词组装", () => {
     expect(env).toContain("host shell: /bin/zsh");
     expect(env).toContain("built-in bash tool executes Bash commands");
     expect(env).toContain("date: 2026-09-02");
+    // 只有 python3 时说一声;两个都有时这一行不出现,请求内容与别的机器相同。Windows 上不查。
+    if (process.platform !== "win32") {
+      const bin = join(home, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "python3"), "");
+      const facts = () => environmentFacts(deep, { env: { PATH: bin }, git: false });
+      expect(facts()).toContain("there is no `python`");
+      writeFileSync(join(bin, "python"), "");
+      expect(facts()).not.toContain("python");
+    }
 
     // 会话开头不启动 git(仓库配置能让 git status 运行任意程序),分支名读自 .git/HEAD。
     const repo = join(home, "repo");

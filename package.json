@@ -76,7 +76,8 @@
     "coverage": "vitest run --coverage --coverage.include=src/** --coverage.include=cli/** --coverage.reporter=text-summary --coverage.reporter=html",
     "checkup": "tsx scripts/checkup.ts",
     "rehearsal": "tsx scripts/rehearsal.ts",
-    "evaluate": "tsx scripts/evaluate.ts"
+    "evaluate": "tsx scripts/evaluate.ts",
+    "signals": "tsx scripts/signals.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",

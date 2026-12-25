@@ -3,7 +3,7 @@
 // 调查共识直接采用:项目指令文件按目录层级根在前、cwd 在后拼接;向上搜索止于 git 根;总预算加降级;替换与追加并存。
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { release, type } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { clarookHome, type PromptSectionName, type SkillsConfig } from "../src/config.js";
 import { estimateTokens } from "../src/context.js";
 import type { Skill } from "../src/resource-types.js";
@@ -367,6 +367,17 @@ export function findGitRoot(dir: string): string | undefined {
 }
 
 /**
+ * 有 python3、没有 python(多数新 Linux 发行版与 macOS)。模型常先试 python,白费一次请求;
+ * 155 份跑分会话里有 18 份如此。只查 PATH,不启动进程;两个都有或都没有时不说。
+ */
+function onlyPython3(path: string | undefined): boolean {
+  if (process.platform === "win32") return false;
+  const dirs = (path ?? "").split(delimiter).filter(isAbsolute);
+  const has = (name: string) => dirs.some((dir) => existsSync(join(dir, name)));
+  return has("python3") && !has("python");
+}
+
+/**
  * 环境事实:OS、shell、日期、git 分支与是否干净。字段都是事实,不含规则。
  * 这些内容每个会话、每天都可能不同,所以不进系统提示词:按前缀缓存的供应商从第一处不同起全部不命中,
  * 放在系统提示词里会让它后面的工具定义也无法跨会话复用。它随会话目录消息发出,排在工具定义之后。
@@ -384,6 +395,8 @@ export function environmentFacts(
     `host shell: ${shell}; built-in bash tool executes Bash commands`,
     `date: ${now.toISOString().slice(0, 10)}`,
   ];
+  if (onlyPython3(env.PATH))
+    lines.push("python: only `python3` is installed, there is no `python`");
   if (opts.git !== false) {
     const root = findGitRoot(cwd);
     if (root) {
