@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { collectSignals, worthReporting } from "../scripts/signals.js";
+import { collectSignals, compareSignals, worthReporting } from "../scripts/signals.js";
 
 let dir: string;
 beforeEach(() => {
@@ -98,5 +98,27 @@ describe("跨会话的重复问题", () => {
       evidence: ["c.jsonl:3"],
     });
     expect(() => reported(before, row("@2026-99-99"))).toThrow("B-900");
+    // 编号对不上任何记录时要说出来:归一规则改过之后,旧编号会静默失效。
+    expect(collectSignals(before, "| B-901 | signal:00000000 |").unseen).toMatchObject([
+      { id: "00000000", item: "B-901" },
+    ]);
+  });
+
+  it("新旧对比:6/6 对 0/6 判为变少,2/6 对 0/6 证据不够;正常试错不进比较", () => {
+    const run = (arm: string, hits: number) =>
+      collectSignals(
+        Array.from({ length: 6 }, (_, i) =>
+          session(`${arm}${i}.jsonl`, "2026-01-01T00:00:00Z", [
+            i < hits
+              ? { command: "python x.py", output: "bash: line 1: python: command not found" }
+              : { command: "false", output: "Command exited with code 1" },
+          ]),
+        ),
+      );
+    const clean = run("new", 0);
+    const [clear, ...rest] = compareSignals(run("old", 6), clean);
+    expect(rest).toEqual([]);
+    expect(clear?.less).toBeCloseTo(1 / 924, 6);
+    expect(compareSignals(run("weak", 2), clean)[0]?.less).toBeCloseTo(15 / 66, 6);
   });
 });

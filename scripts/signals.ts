@@ -2,6 +2,7 @@
 // 离线、只读:不联网、不调模型、不写文件。次数、首末出现与证据每次从日志重算;
 // 人的决定(记过没有、哪天修好)只在 docs/backlog.md:待办行里写 signal:编号,修好后写 signal:编号@日期。
 // 用法:pnpm signals <会话目录或文件…> [--min 3] [--all] [--json]
+//      pnpm signals <新版会话目录> --against <旧版会话目录>   同一批题新旧两版各跑一遍后,比较每个问题的出现率
 //
 // 签名的归一规则取自 agentlog(MIT,d27647e8,src/sig.rs:21-56);错误类别照 Cursor 2026-04-30 的公开做法,
 // 另加 program(模型自己写的程序失败)与 probe(末尾探测可能不存在的文件)。
@@ -213,16 +214,67 @@ export function collectSignals(files: { path: string; name: string }[], backlog 
     };
   });
   signals.sort((a, b) => b.sessions - a.sessions || b.count - a.count);
-  return { files: files.length, unreadable, rates: [...rates.values()], signals };
+  // 归一规则一改编号就变,待办里的旧编号再也对不上;列出来让人去改,不静默失效。
+  const unseen = [...known].filter(([id]) => !groups.has(id)).map(([id, d]) => ({ id, ...d }));
+  return { files: files.length, unreadable, rates: [...rates.values()], signals, unseen };
+}
+
+/**
+ * 旧版 a/n 份会话出现、新版 b/m 份出现:没有真实差别时,新版碰巧这么少或更少的概率(单侧 Fisher 精确检验)。
+ * 用出现率而不用通过率判断:34 题各跑一遍时,没用的改动有三成到七成会被“通过数更高就收”收下。
+ */
+export function fisher(a: number, n: number, b: number, m: number): number {
+  const logs = [0];
+  for (let i = 1; i <= n + m; i++) logs.push((logs[i - 1] as number) + Math.log(i));
+  const choose = (x: number, y: number) =>
+    (logs[x] as number) - (logs[y] as number) - (logs[x - y] as number);
+  let p = 0;
+  for (let k = Math.max(0, a + b - n); k <= b; k++)
+    p += Math.exp(choose(m, k) + choose(n, a + b - k) - choose(n + m, a + b));
+  return Math.min(1, p);
+}
+
+export function compareSignals(
+  before: ReturnType<typeof collectSignals>,
+  after: ReturnType<typeof collectSignals>,
+) {
+  const all = new Map([...before.signals, ...after.signals].map((s) => [s.id, s]));
+  const sessions = (report: typeof before, id: string) =>
+    report.signals.find((s) => s.id === id)?.sessions ?? 0;
+  return [...all.values()]
+    .filter((s) => !EXPECTED.has(s.class))
+    .map((s) => {
+      const old = sessions(before, s.id);
+      const now = sessions(after, s.id);
+      return {
+        id: s.id,
+        signature: s.signature,
+        before: old,
+        after: now,
+        less: fisher(old, before.files, now, after.files),
+        more: fisher(now, after.files, old, before.files),
+      };
+    })
+    .sort((a, b) => Math.min(a.less, a.more) - Math.min(b.less, b.more));
 }
 
 /** 重开的一律报;其余要够会话数,而且不是正常试错。 */
 export const worthReporting = (s: Signal, min: number) =>
   s.state === "reopened" || (s.sessions >= min && s.state !== "fixed" && !EXPECTED.has(s.class));
 
+function sessionFiles(path: string): { path: string; name: string }[] {
+  if (!statSync(path).isDirectory()) return [{ path, name: path }];
+  return readdirSync(path, { recursive: true, encoding: "utf8" })
+    .filter((name) => name.endsWith(".jsonl"))
+    .sort()
+    .map((name) => ({ path: join(path, name), name }));
+}
+
 function main(argv: string[]): void {
-  const usage = "Usage: pnpm signals <session directory or file...> [--min 3] [--all] [--json]";
+  const usage =
+    "Usage: pnpm signals <session directory or file...> [--min 3] [--all] [--json] [--against <sessions of the old version>]";
   const paths: string[] = [];
+  let against: string | undefined;
   let min = 3;
   let all = false;
   let json = false;
@@ -231,20 +283,34 @@ function main(argv: string[]): void {
     if (arg === "--all") all = true;
     else if (arg === "--json") json = true;
     else if (arg === "--min") min = Number(argv[++i]);
+    else if (arg === "--against") against = argv[++i];
     else if (arg.startsWith("-")) throw new Error(`Unknown option ${arg}. ${usage}`);
     else paths.push(arg);
   }
   if (!paths.length || !Number.isInteger(min) || min < 1) throw new Error(usage);
-  const files = paths.flatMap((path) =>
-    statSync(path).isDirectory()
-      ? readdirSync(path, { recursive: true, encoding: "utf8" })
-          .filter((name) => name.endsWith(".jsonl"))
-          .sort()
-          .map((name) => ({ path: join(path, name), name }))
-      : [{ path, name: path }],
-  );
+  const files = paths.flatMap(sessionFiles);
   const backlog = readFileSync(new URL("../docs/backlog.md", import.meta.url), "utf8");
   const report = collectSignals(files, backlog);
+  if (against) {
+    const before = collectSignals(sessionFiles(against), backlog);
+    const rows = compareSignals(before, report);
+    if (json) {
+      console.log(JSON.stringify(rows, null, 2));
+      return;
+    }
+    console.log(
+      `${before.files} old sessions, ${report.files} new sessions; chance = probability of a difference this large when nothing changed`,
+    );
+    for (const r of rows) {
+      const chance = Math.min(r.less, r.more);
+      const verdict =
+        chance >= 0.05 ? "no evidence" : r.less < r.more ? "LESS OFTEN" : "MORE OFTEN";
+      console.log(
+        `${verdict.padEnd(11)} ${r.before}/${before.files} -> ${r.after}/${report.files}  chance ${chance.toFixed(4)}  signal:${r.id}\n            ${r.signature}`,
+      );
+    }
+    return;
+  }
   const shown = report.signals.filter((s) => all || worthReporting(s, min));
   if (json) {
     console.log(JSON.stringify({ ...report, signals: shown }, null, 2));
@@ -261,6 +327,10 @@ function main(argv: string[]): void {
     );
     for (const e of s.evidence) console.log(`  ${e}`);
   }
+  if (report.unseen.length)
+    console.log(
+      `\nIn docs/backlog.md but not in these sessions (check the number if the grouping rules changed): ${report.unseen.map((u) => `${u.item} signal:${u.id}`).join(", ")}`,
+    );
   console.log("\nTool results by model:");
   for (const r of report.rates.sort((a, b) => b.calls - a.calls))
     console.log(
