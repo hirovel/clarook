@@ -103,13 +103,13 @@ export interface ScrollViewOptions {
   overscroll?: "chain" | "contain";
 }
 
-/** 内容里不再细分的组件与它们的起始行。自己排版的容器算一个整体。 */
+/** 内容里不再细分的组件与它们的起始行。自己排版的容器算一个整体;只给行换色的(stacks)照样细分。 */
 function* leaves(
   component: Component,
   width: number,
   from = 0,
 ): Generator<{ leaf: Component; lines: string[]; from: number }> {
-  if (component instanceof Container && component.render === Container.prototype.render) {
+  if (component instanceof Container && component.stacks) {
     let at = from;
     for (const child of component.children)
       for (const found of leaves(child, width, at)) {
@@ -118,8 +118,9 @@ function* leaves(
       }
   } else yield { leaf: component, lines: component.render(width), from };
 }
-/** 一行里看得见的字数。空白不算:折行与补齐只增减空白。 */
-const inked = (line: string): number => stripTerminalSequences(line).replace(/\s/g, "").length;
+/** 一行里看得见的字数。空白与框线不算:它们的个数随宽度变。 */
+const inked = (line: string): number =>
+  stripTerminalSequences(line).replace(/[\s\u2500-\u257f]/g, "").length;
 
 /** 滚动区:只显示内容的一段。位置由布局在每帧开始时按内容与视口高度校正。 */
 export class ScrollView implements Component {
@@ -219,7 +220,8 @@ export class ScrollView implements Component {
         ink += inked(line);
         return ink > (this.mark as { ink: number }).ink;
       });
-      this.top = from + Math.max(0, row);
+      // 截断的行变窄后字数会不够,那时停在这个组件的末行。
+      this.top = from + (row < 0 ? Math.max(0, lines.length - 1) : row);
       this.mark.top = this.top;
       return;
     }
@@ -228,7 +230,10 @@ export class ScrollView implements Component {
   update(contentHeight: number, viewportHeight: number): void {
     this.contentHeight = Math.max(0, Math.floor(contentHeight));
     this.height = Math.max(0, Math.floor(viewportHeight));
+    const marked = this.mark?.top === this.top;
     this.top = this.following ? this.maxTop : Math.max(0, Math.min(this.top, this.maxTop));
+    // 位置只因内容变短而收回,记下的内容仍是读者停的地方。
+    if (this.mark && marked) this.mark.top = this.top;
     if (this.top < this.maxTop) this.pinned = false;
     if (this.followEnd && this.top === this.maxTop && !this.pinned) this.following = true;
   }

@@ -226,7 +226,12 @@ export class CacheWarmer {
   private obstacle(entry: Entry | undefined): string | undefined {
     const reason = this.barred(entry);
     if (reason || !entry) return reason;
-    return entry.request.isCurrent() ? undefined : "conversation context changed";
+    try {
+      if (entry.request.isCurrent()) return undefined;
+    } catch {
+      // 判断不了就不保:发一次付费请求要有把握,何况这里抛错没有人接。
+    }
+    return "conversation context changed";
   }
 
   private expired(entry: Entry): string | undefined {

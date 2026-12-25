@@ -108,6 +108,16 @@ describe("codemode declarations", () => {
     const limited = renderToolOutputType(repeated);
     expect(limited.match(/: boolean;/g)).toHaveLength(32);
     expect(limited.match(/: unknown;/g)).toHaveLength(8);
+    // MCP 服务器给的 schema 不可信:重复的类型名让耗时按层数翻倍,过深的嵌套撑爆调用栈,两者都只能降为 unknown。
+    const nested = (depth: number, type: unknown) => {
+      let inner: Record<string, unknown> = { type: "string" };
+      for (let i = 0; i < depth; i++) inner = { type, properties: { a: inner } };
+      return inner;
+    };
+    const started = performance.now();
+    renderToolOutputType(nested(26, ["object", "object"]));
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(renderToolOutputType(nested(5000, "object"))).toContain("a?: unknown;");
   });
 
   it("keeps constraint information until the input budget requires dropping it or the type", () => {

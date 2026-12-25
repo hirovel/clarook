@@ -141,6 +141,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- Code mode has limits where a script or an MCP server could exhaust Clarook: a tool schema with repeated type names or very deep nesting no longer freezes or breaks scripts, unfinished calls may hold at most 16 MiB of arguments, the keys changed by one script total at most 1,048,576 characters, and an error message returned to the model is cut to about 4,000 characters.
 - Editing a very long prompt was slow: in a 1,000-line prompt the Up key took 340 ms and a typed character 113 ms. Both now take under 1 ms. Undo keeps the last 1,000 steps instead of every step.
 - Model search ranked by the first place the letters matched, so `opus55` listed Sonnet before Opus. It now uses the best match in each name.
 - In fullscreen mode, changing the window width while reading earlier messages jumped to other content. The same text now stays at the top, and returning to the old width returns to the same line.

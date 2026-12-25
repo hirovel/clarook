@@ -322,7 +322,23 @@ function limitOutput(
       type: "text",
       text: `[Output truncated to ${budget} estimated text tokens.${ctx.output ? ` Full output: ${ctx.output.path}` : " Full output recording is unavailable."}]`,
     });
-  return [...visible, ...diagnostics];
+  return [
+    ...visible,
+    ...diagnostics.map((item) =>
+      item.type === "text" ? { ...item, text: clippedError(item.text) } : item,
+    ),
+  ];
+}
+
+/** 错误不占输出预算,但脚本可以把整份工具输出塞进错误里。开头是原因,末尾是行号,都留下。 */
+function clippedError(text: string): string {
+  const [head, tail] = [3000, 1000];
+  const omitted = text.length - head - tail;
+  if (omitted <= 0) return text;
+  // 不留下切开的半个代理对。
+  const start = text.slice(0, head).replace(/[\ud800-\udbff]$/, "");
+  const end = text.slice(-tail).replace(/^[\udc00-\udfff]/, "");
+  return `${start}\n[${omitted} characters omitted]\n${end}`;
 }
 
 function checkedSettings(input?: Partial<CodemodeSettings>): Readonly<CodemodeSettings> {

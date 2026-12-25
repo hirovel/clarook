@@ -8,6 +8,9 @@ export interface FuzzyMatch {
 const NO_MATCH: FuzzyMatch = { matches: false, score: 0 };
 const BOUNDARY = /[\s\-_./:]/;
 
+/** 只在开头这么多字里换起点:每个起点都要扫一遍,长文本会变成平方级。 */
+const STARTS_WITHIN = 256;
+
 /** 从查询首字符的每次出现处各对一遍,取最好的:只从最早一处对起,opus55 的字母会被 anthropic 与 claude 拆走。 */
 function scan(query: string, text: string): FuzzyMatch {
   if (!query) return { matches: true, score: 0 };
@@ -21,6 +24,7 @@ function scan(query: string, text: string): FuzzyMatch {
     // 从这里对不上,更靠后的位置也对不上。
     if (!match.matches) break;
     if (!best.matches || match.score < best.score) best = match;
+    if (at >= STARTS_WITHIN) break;
   }
   return best;
 }

@@ -715,9 +715,11 @@ describe("codemode real worker", () => {
        JSON.stringify = JSON.parse = Object.defineProperty = broken;
        Promise.prototype.then = () => {};
        Object.prototype.get = broken;
+       let exposed = false; Error.prepareStackTrace = () => { exposed = true; };
        text(await tools.echo({ n: 1 })); text({ a: [1] }); image(${JSON.stringify(image)});
        console.log("c", { b: 2 }); store("review", { items: [4] }); store("constructor", undefined);
        if (load("review").items[0] !== 4) throw new Error("load");
+       new Error("x").stack; if (exposed) throw new Error("call sites reach the prelude's functions");
        return tools.echo({ n: 2 });`,
       { callableTools: [echo] },
     );
@@ -1128,6 +1130,28 @@ describe("codemode real worker", () => {
     expect(flood.isError).toBe(true);
     expect(contentText(flood.content)).toContain("before output limit");
     expect(contentText(flood.content)).toMatch(/output.*limit/i);
+    // 改动的键与未返回的调用都占宿主内存,VM 的上限管不到,要各自有上限;错误文字进模型上下文,也要截短。
+    const never = executable(
+      "never",
+      (_args, ctx) =>
+        new Promise((resolve) =>
+          ctx.signal.addEventListener("abort", () => resolve(textResult("")), { once: true }),
+        ),
+    );
+    const limited = createRuntime({ tools: () => [never] });
+    for (const [code, problem] of [
+      ['for (let i = 0; ; i++) store("k".repeat(1000) + i, undefined);', /changed keys/],
+      ['const big = "x".repeat(1024 * 1024); for (;;) tools.never(big);', /unfinished calls/],
+      [
+        'throw new Error("head" + "x".repeat(1e6) + "tail");',
+        /head[\s\S]*characters omitted[\s\S]*tail/,
+      ],
+    ] as const) {
+      const result = await limited.execute({ code }, host([never]));
+      expect(result.isError).toBe(true);
+      expect(contentText(result.content)).toMatch(problem);
+      expect(contentText(result.content).length).toBeLessThan(10_000);
+    }
   });
 
   it("keeps a process-wide FIFO queue and cancels unawaited host calls when the script ends", async () => {

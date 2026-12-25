@@ -5,6 +5,8 @@ import { resolvePointer } from "./json-pointer.js";
 
 const MAX_INPUT_CHARS = 16_000;
 const MAX_REF_EXPANSIONS = 32;
+/** 更深的部分写 unknown。schema 可以来自 MCP 服务器,不能让它撑爆调用栈。 */
+const MAX_DEPTH = 64;
 const MAX_TAG_CHARS = 80;
 
 type Schema = Record<string, unknown>;
@@ -124,6 +126,7 @@ function constraintTags(schema: Schema): string[] {
 function renderType(root: CodemodeJsonSchema, showConstraints: boolean): string {
   const open = new Set(["#"]);
   let expansions = 0;
+  let depth = 0;
 
   function reference(ref: string): Members {
     if (open.has(ref) || expansions >= MAX_REF_EXPANSIONS) return UNKNOWN;
@@ -194,15 +197,23 @@ function renderType(root: CodemodeJsonSchema, showConstraints: boolean): string 
 
   function typeOf(schema: unknown): Members {
     if (schema === false) return ["never"];
-    if (!isSchema(schema)) return UNKNOWN;
+    if (!isSchema(schema) || depth >= MAX_DEPTH) return UNKNOWN;
+    depth++;
+    const members = membersOf(schema);
+    depth--;
+    return members;
+  }
+
+  function membersOf(schema: Schema): Members {
     if ("const" in schema) return [literal(schema.const)];
     if (Array.isArray(schema.enum)) return union(schema.enum.map((value) => [literal(value)]));
 
     const objectLike = ["properties", "additionalProperties", "required"].some((k) => k in schema);
     const arrayLike = "items" in schema || "prefixItems" in schema;
     const inferred = objectLike ? "object" : arrayLike ? "array" : undefined;
-    const types = Array.isArray(schema.type) ? schema.type : [schema.type ?? inferred];
-    const own = () => union(types.map((type) => [namedType(type, schema)]));
+    // 去重不只为好看:重复的类型名会把整棵子树再画一遍,每层翻一倍。
+    const types = new Set(Array.isArray(schema.type) ? schema.type : [schema.type ?? inferred]);
+    const own = () => union([...types].map((type) => [namedType(type, schema)]));
 
     const parts: Members[] = [];
     if (typeof schema.$ref === "string") parts.push(reference(schema.$ref));

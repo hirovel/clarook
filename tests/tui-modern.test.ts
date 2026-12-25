@@ -124,10 +124,16 @@ describe("备用屏", () => {
     const text = Array.from({ length: 40 }, (_, part) =>
       Array.from({ length: 60 }, (_, word) => `p${part}w${word}`).join(" "),
     ).join("\n\n");
+    // 前一条回答是表格:边框的字数随宽度变,不能影响后一条的位置。
+    const table = `| key | value |\n|---|---|\n${"| row | many words in one cell that wrap when narrow |\n".repeat(60)}`;
     const { app } = boot(term, {
-      provider: scripted([{ text, toolCalls: [], stopReason: "end" }]),
+      provider: scripted([
+        { text: table, toolCalls: [], stopReason: "end" },
+        { text, toolCalls: [], stopReason: "end" },
+      ]),
     });
-    await app.submit("hi");
+    await app.submit("table");
+    await app.submit("text");
     app.tui.renderNow(true);
     for (let page = 0; page < 3; page++) {
       term.feed("\x1b[5~");

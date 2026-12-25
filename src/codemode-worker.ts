@@ -11,6 +11,8 @@ const MAX_OUTPUT_CHARS = 16 * 1024 * 1024;
 const MAX_OUTPUT_ITEMS = 100_000;
 const MAX_VALUE_CHARS = 256 * 1024;
 const MAX_STORE_CHARS = 1024 * 1024;
+/** 未返回的调用的参数留在宿主内存里,VM 的内存上限管不到。 */
+const MAX_PENDING_CHARS = 16 * 1024 * 1024;
 const LISTED_NAMES = 20;
 
 const input = workerData as ScriptWorkerData;
@@ -96,10 +98,15 @@ function imageUri(uri: string): string | undefined {
 const stored = new Map(Object.entries(input.store));
 const writes = new Map<string, string | undefined>();
 let storedChars = 0;
+let changedChars = 0;
 for (const [key, json] of stored) storedChars += key.length + json.length;
 
 function save(key: string, json?: string): string | undefined {
   const previous = stored.get(key);
+  // 删除也要写进会话事件,所以改动过的键另有总长。
+  const changed = changedChars + (writes.has(key) ? 0 : key.length);
+  if (changed > MAX_STORE_CHARS)
+    return `The changed keys total more than ${MAX_STORE_CHARS} characters. Change fewer keys in one script.`;
   const without = storedChars - (previous === undefined ? 0 : key.length + previous.length);
   if (json === undefined) {
     stored.delete(key);
@@ -115,6 +122,7 @@ function save(key: string, json?: string): string | undefined {
   }
   // Map 对已有的键保留首次写入的位置。
   writes.set(key, json);
+  changedChars = changed;
   return undefined;
 }
 
@@ -188,13 +196,22 @@ function unknownMember(owner: string, key: string): string {
 
 // ---- VM ----
 
-const pendingCalls = new Set<number>();
+/** 调用编号与它的参数长度。 */
+const pendingCalls = new Map<number, number>();
+let pendingChars = 0;
 
 /** 前导脚本与 Worker 之间只传字符串和 undefined。 */
 const hostFunctions: Record<string, (...args: string[]) => unknown> = {
   call(id, target, name, args) {
     if (stopped()) return;
-    pendingCalls.add(Number(id));
+    const size = args?.length ?? 0;
+    pendingCalls.set(Number(id), size);
+    pendingChars += size;
+    if (pendingChars > MAX_PENDING_CHARS || pendingCalls.size > MAX_OUTPUT_ITEMS)
+      return fail(
+        `The unfinished calls exceed the limit of ${MAX_PENDING_CHARS} argument characters or ${MAX_OUTPUT_ITEMS} calls. Await calls before starting more.`,
+        "RangeError",
+      );
     send({ type: "call", id: Number(id), target: target as "tool" | "global", name, args });
   },
   text: (text) => output({ type: "text", text }),
@@ -295,7 +312,10 @@ async function main(): Promise<void> {
 
   parentPort?.on("message", (reply: ScriptReply) =>
     guarded(() => {
-      if (!pendingCalls.delete(reply.id)) return;
+      const size = pendingCalls.get(reply.id);
+      if (size === undefined) return;
+      pendingCalls.delete(reply.id);
+      pendingChars -= size;
       const payload = reply.payload === undefined ? vm.undefined : vm.newString(reply.payload);
       vm.callFunction(
         settle,

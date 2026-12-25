@@ -332,6 +332,7 @@ export function retoneLines(lines: string[]): string[] {
 
 /** 画出的行跟随当前色板的容器;界面的几个根用它。 */
 export class Retoned extends Container {
+  override readonly stacks = true;
   override render(width: number): string[] {
     return retoneLines(super.render(width));
   }

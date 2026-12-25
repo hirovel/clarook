@@ -21,6 +21,8 @@ export const CURSOR_MARKER = "\x1b_pi:c\x07";
 
 export class Container implements Component {
   children: Component[] = [];
+  /** 画出的行就是各子组件的行依次接起来。只给行换色的子类也可以声明为真。 */
+  readonly stacks: boolean = this.render === Container.prototype.render;
 
   addChild(component: Component): void {
     this.children.push(component);

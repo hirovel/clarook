@@ -17,6 +17,9 @@ const { has } = scope.Reflect;
 const { isError } = Error;
 const { then } = Promise.prototype;
 
+// 引擎把调用点交给 prepareStackTrace,脚本能从中拿到这里的函数,替别的调用兑现结果。
+defineProperty(Error, "prepareStackTrace", { __proto__: null, value: undefined, writable: false, configurable: false });
+
 const put = (object, name, value, writable) =>
   defineProperty(object, name, { __proto__: null, value, writable, configurable: writable, enumerable: true });
 

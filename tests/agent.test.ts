@@ -3,7 +3,12 @@ import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
 import { SessionInputs } from "../cli/session-inputs.js";
 import { Agent, type AgentRunNotice, type QueueMode } from "../src/agent.js";
-import { evaluateWarming, formatCacheWarmingStatus, warmDelayMs } from "../src/cache-warming.js";
+import {
+  CacheWarmer,
+  evaluateWarming,
+  formatCacheWarmingStatus,
+  warmDelayMs,
+} from "../src/cache-warming.js";
 import { checkpointSummary, keepCheckpointTokens } from "../src/compaction.js";
 import { contextSize } from "../src/context.js";
 import { changeContext, contextView } from "../src/context-edit.js";
@@ -1587,6 +1592,20 @@ describe("Agent", () => {
     await advance(270_000);
     expect(vetoed.calls).toHaveLength(1);
     expect(vetoed.agent.cacheWarmingStatus.reason).toBe("stopped by extension");
+    // 判断上下文时出错不能成为未处理的拒绝,那会让进程退出;当作上下文已变。
+    const broken = new CacheWarmer({ mode: () => "idle", record: () => {} });
+    broken.start({
+      model: "m",
+      promptTokens: 1,
+      ttlMs: 300_000,
+      replayable: true,
+      send: async () => undefined,
+      isCurrent: () => {
+        throw new Error("projection failed");
+      },
+    });
+    await tick();
+    expect(broken.status.reason).toBe("conversation context changed");
   });
 
   it("interrupt:记 session/interrupt 事件并让 turn 以 aborted 收场", async () => {

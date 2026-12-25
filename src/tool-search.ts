@@ -44,22 +44,23 @@ function terms(text: string): string[] {
 function schemaWords(root: unknown): string[] {
   const found: string[] = [];
   const visited = new Set<unknown>();
-  const visit = (node: unknown): void => {
-    if (typeof node !== "object" || node === null || visited.has(node)) return;
+  // 用列表而不是递归:MCP 服务器给的 schema 可以任意深。
+  const queue = [root];
+  while (queue.length) {
+    const node = queue.pop();
+    if (Array.isArray(node)) for (const child of node) queue.push(child);
+    if (typeof node !== "object" || node === null || visited.has(node)) continue;
     visited.add(node);
     const schema = node as Record<string, unknown>;
-    if (typeof schema.$ref === "string") visit(resolvePointer(root, schema.$ref));
     if (typeof schema.description === "string") found.push(schema.description);
     if (typeof schema.properties === "object" && schema.properties !== null)
       for (const [name, property] of Object.entries(schema.properties)) {
         found.push(name);
-        visit(property);
+        queue.push(property);
       }
-    for (const child of [schema.items, schema.anyOf, schema.oneOf, schema.allOf])
-      if (Array.isArray(child)) child.forEach(visit);
-      else visit(child);
-  };
-  visit(root);
+    if (typeof schema.$ref === "string") queue.push(resolvePointer(root, schema.$ref));
+    queue.push(schema.items, schema.anyOf, schema.oneOf, schema.allOf);
+  }
   return found;
 }
 
