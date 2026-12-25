@@ -47,6 +47,7 @@ import type { TaskSessions } from "./subagent.js";
 import { modelToolDefinitions, toolDefinitionsForRequest } from "./tool-definitions.js";
 import { declaredTools } from "./tool-discovery.js";
 import type { Tool } from "./tools.js";
+import { VERSION } from "./version.js";
 
 export type AgentOptions = {
   tasks?: TaskSessions;
@@ -297,6 +298,7 @@ export class Agent {
     const request = log.append({
       type: "request",
       at: now(),
+      version: VERSION,
       model: provider.model,
       ...(model && modelRequestFacts(model)),
       messages: messages.length,

@@ -65,6 +65,7 @@ import {
 import { type JsonValue, textResult } from "./tool-result.js";
 import { cloneToolValue } from "./tool-values.js";
 import type { Tool } from "./tools.js";
+import { VERSION } from "./version.js";
 
 // ---------- 策略槽(全部是开放接口,内置实现无特权,自定义实现从外部注入) ----------
 
@@ -397,6 +398,7 @@ export function recordingProvider(
     const request = log.append({
       type: "request",
       at: now(),
+      version: VERSION,
       model: provider.model,
       ...(opts.model && modelRequestFacts(opts.model)),
       messages: input.messages.length,
@@ -438,6 +440,7 @@ export function recordingProvider(
         const request = log.append({
           type: "request",
           at: now(),
+          version: VERSION,
           model: provider.model,
           ...(opts.model && modelRequestFacts(opts.model)),
           messages: messages.length,
@@ -923,6 +926,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
     const request = log.append({
       type: "request",
       at: now(),
+      version: VERSION,
       model: provider.model,
       ...(model && modelRequestFacts(model)),
       messages: input.messages.length,

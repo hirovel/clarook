@@ -20,6 +20,7 @@ import { errorMessage } from "./providers/errors.js";
 import { contentText, type JsonValue } from "./tool-result.js";
 
 import type { Tool } from "./tools.js";
+import { VERSION } from "./version.js";
 
 export type SuppliedBranchSummary = Readonly<{
   text: string;
@@ -233,6 +234,7 @@ export async function summarizeBranch(
   const request = log.append({
     type: "request",
     at: now(),
+    version: VERSION,
     model: (model?.provider ?? provider).model,
     ...(model && modelRequestFacts(model)),
     reason: "branch-summary",

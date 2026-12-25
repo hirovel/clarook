@@ -1,28 +1,14 @@
 // 更新检查属于界面启动,不进入模型上下文或会话事实。
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import gt from "semver/functions/gt.js";
 import prerelease from "semver/functions/prerelease.js";
 import valid from "semver/functions/valid.js";
+import { clarookPackage } from "../src/version.js";
 import { changelogSince } from "./packages.js";
 
 const VERSION_URL = "https://registry.npmjs.org/clarook/latest";
 export const UPDATE_COMMAND = "clarook update";
-
-/** 包根目录与它的 package.json:源码运行(cli/)与 dist/bundle 安装运行分别在上一层与上两层。 */
-function clarookPackage(): { root: string; version: unknown } | undefined {
-  for (const path of ["..", "../.."]) {
-    const root = fileURLToPath(new URL(`${path}/`, import.meta.url));
-    try {
-      const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-      if (pkg.name === "clarook") return { root, version: pkg.version };
-    } catch {
-      // 没有元数据就看上一层;更新提示不可阻止缺少元数据的开发环境启动。
-    }
-  }
-  return undefined;
-}
 
 /** 包根目录:源码运行与安装运行都指向带 package.json 的那一层。 */
 export function installedRoot(): string | undefined {
@@ -30,8 +16,7 @@ export function installedRoot(): string | undefined {
 }
 
 export function installedVersion(): string | undefined {
-  const version = clarookPackage()?.version;
-  return typeof version === "string" ? (valid(version) ?? undefined) : undefined;
+  return valid(clarookPackage()?.version ?? "") ?? undefined;
 }
 
 /** 注册表上的最新稳定版;查不到时是 undefined,不区分离线、超时与格式错误。 */

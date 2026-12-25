@@ -286,6 +286,8 @@ export type AgentEvent =
   | {
       type: "request";
       at: string;
+      /** 发出请求的 Clarook 版本,写法见 version.ts;只给人与诊断脚本看,不进模型。早期会话没有。 */
+      version?: string;
       model: string;
       provider?: string;
       selectedModel?: string;

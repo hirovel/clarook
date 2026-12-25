@@ -4,6 +4,8 @@
 // 用法:pnpm signals <会话目录或文件…> [--min 3] [--all] [--json]
 //      pnpm signals <新版会话目录> --against <旧版会话目录>   同一批题新旧两版各跑一遍后,比较每个问题的出现率
 //
+// 重开看代码的时间:会话里的版本带构建戳时用它的提交时间,修好之后再跑旧产物不算复发(照 Sentry 按版本判断回归)。
+//
 // 签名的归一规则取自 agentlog(MIT,d27647e8,src/sig.rs:21-56);错误类别照 Cursor 2026-04-30 的公开做法,
 // 另加 program(模型自己写的程序失败)与 probe(末尾探测可能不存在的文件)。
 // user、program、probe 是正常情况,缺省不列,--all 才列。
@@ -28,6 +30,8 @@ type Outcome = {
   at: string;
   tool: string;
   model: string;
+  /** 产物所含代码的时间:有构建戳用提交时间,没有就用事件时间。 */
+  code: number;
   command: string;
   text: string;
   isError: boolean;
@@ -70,7 +74,7 @@ const MISSING_MODULE = /^ModuleNotFoundError: No module named '([^'.]+)/m;
 const EXCEPTION = /^(?:\w+\.)*(\w*(?:Error|Exception|Violation|Interrupt))(?::|$)/gm;
 const TEMP_PATH = /(?:^|[\s"'=(])\/(?:private\/)?(?:var\/)?tmp(?=[/\s;&|"')]|$)/;
 
-export function classify(o: Omit<Outcome, "session" | "line" | "at" | "model">): {
+export function classify(o: Omit<Outcome, "session" | "line" | "at" | "model" | "code">): {
   class: SignalClass;
   detail: string;
 } | null {
@@ -103,10 +107,17 @@ export function classify(o: Omit<Outcome, "session" | "line" | "at" | "model">):
   return { class: "program", detail: "non-zero exit" };
 }
 
+/** 版本里的构建戳(写法见 src/version.ts)换成毫秒。 */
+function builtAt(version: string | undefined): number | undefined {
+  const m = /\+(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)\./.exec(version ?? "");
+  return m ? Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`) : undefined;
+}
+
 function outcomes(file: string, name: string): { rows: Outcome[]; unreadable: number } {
   const rows: Outcome[] = [];
   const commands = new Map<string, string>();
   let model = "unknown";
+  let built: number | undefined;
   let unreadable = 0;
   const lines = readFileSync(file, "utf8").split("\n");
   // 事件按数组下标互相引用;坏行也占一个下标。
@@ -119,8 +130,16 @@ function outcomes(file: string, name: string): { rows: Outcome[]; unreadable: nu
       unreadable++;
       continue;
     }
-    const base = { session: name, line: index + 1, at: e.at, model, unknown: false };
+    const base = {
+      session: name,
+      line: index + 1,
+      at: e.at,
+      model,
+      code: built ?? Date.parse(e.at),
+      unknown: false,
+    };
     if (e.type === "session/start" || e.type === "session/model") model = e.model;
+    else if (e.type === "request") built = builtAt(e.version);
     else if (e.type === "assistant/message")
       for (const call of e.toolCalls) {
         const command = (call.args as { command?: unknown } | undefined)?.command;
@@ -191,7 +210,7 @@ export function collectSignals(files: { path: string; name: string }[], backlog 
     const hits = group.hits.sort((a, b) => a.at.localeCompare(b.at));
     const decision = known.get(id);
     const fixedAt = decision?.fixedAt;
-    const after = fixedAt === undefined ? [] : hits.filter((o) => Date.parse(o.at) > fixedAt);
+    const after = fixedAt === undefined ? [] : hits.filter((o) => o.code >= fixedAt);
     const latest = new Map((after.length ? after : hits).map((o) => [o.session, o]));
     return {
       id,

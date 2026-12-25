@@ -13,8 +13,11 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 type Call = { command: string; output: string; isError?: boolean };
 /** 一份会话文件:每次调用一条助手消息加一条结果。 */
-function session(name: string, at: string, calls: Call[], extra = "") {
-  const lines: unknown[] = [{ type: "session/start", at, model: "m", system: "s" }];
+function session(name: string, at: string, calls: Call[], extra = "", version?: string) {
+  const lines: unknown[] = [
+    { type: "session/start", at, model: "m", system: "s" },
+    ...(version ? [{ type: "request", at, version }] : []),
+  ];
   for (const [i, call] of calls.entries()) {
     const callEvent = lines.length;
     const id = `c${i}`;
@@ -98,6 +101,19 @@ describe("跨会话的重复问题", () => {
       evidence: ["c.jsonl:3"],
     });
     expect(() => reported(before, row("@2026-99-99"))).toThrow("B-900");
+    // 有构建戳时看代码的时间:修好之后再跑旧产物不算复发,含修复的产物再出现才算。
+    const build = (name: string, version: string) =>
+      session(name, "2026-02-01T00:00:00Z", missing, "", version);
+    const old = [before[0], build("old.jsonl", "0.2.0+20260105115959.aaaaaaa")].flatMap(
+      (file) => file ?? [],
+    );
+    const fix = row("@2026-01-05T12:00:00Z");
+    expect(reported(old, fix)).toEqual([]);
+    const fresh = build("new.jsonl", "0.2.0+20260105120000.bbbbbbb.dirty");
+    expect(reported([...old, fresh], fix)[0]).toMatchObject({
+      state: "reopened",
+      evidence: ["new.jsonl:4"],
+    });
     // 编号对不上任何记录时要说出来:归一规则改过之后,旧编号会静默失效。
     expect(collectSignals(before, "| B-901 | signal:00000000 |").unseen).toMatchObject([
       { id: "00000000", item: "B-901" },

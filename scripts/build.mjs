@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
@@ -14,6 +14,17 @@ const result = spawnSync(
 );
 if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);
+
+// 构建戳:提交时间(UTC)与提交号,照 Go 的伪版本;已跟踪的文件有未提交的改动时加 .dirty(与 git describe --dirty 同一口径)。根目录不是仓库就不盖,免得取到外层仓库的提交。
+function buildStamp() {
+  if (!existsSync(new URL(".git", root))) return "";
+  const git = (...args) =>
+    spawnSync("git", args, { cwd: fileURLToPath(root), encoding: "utf8" }).stdout?.trim() ?? "";
+  const [seconds, commit] = git("show", "-s", "--abbrev=7", "--format=%ct %h", "HEAD").split(" ");
+  if (!commit) return "";
+  const time = new Date(Number(seconds) * 1000).toISOString().replace(/\D/g, "").slice(0, 14);
+  return `+${time}.${commit}${git("status", "--porcelain", "--untracked-files=no") ? ".dirty" : ""}`;
+}
 
 // 命令行与公开入口一起打包并拆分共用块:扩展经包名导入的模块与命令行是同一份实例。
 // 所有产物平铺在 dist/bundle/,源码里相对 import.meta.url 的路径(Worker、包根)因此对任何块都成立。
@@ -37,6 +48,7 @@ await build({
   format: "esm",
   platform: "node",
   target: "node22",
+  define: { __CLAROOK_BUILD__: JSON.stringify(buildStamp()) },
   chunkNames: "chunk-[hash]",
   // ripgrep 按自身 __dirname 找可执行文件;quickjs-wasi 是随包依赖,Worker 直接从 node_modules 加载。
   // jiti 按自身位置 require 同目录的 babel.cjs,打进包会找不到;它是普通依赖,装在 node_modules。

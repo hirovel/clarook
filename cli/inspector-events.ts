@@ -794,6 +794,7 @@ export function eventViewLines(
       break;
     case "request":
       out.push(row("reason", e.reason));
+      if (e.version) out.push(row("clarook", visibleSourceText(e.version)));
       out.push(row("model", e.model));
       out.push(
         row(
