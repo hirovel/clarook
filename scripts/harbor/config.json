@@ -1,0 +1,13 @@
+{
+  "default": "deepseek/deepseek-flash",
+  "providers": {
+    "deepseek": {
+      "protocol": "openai",
+      "baseUrl": "http://model",
+      "requiresApiKey": false,
+      "dialect": "deepseek",
+      "reasoningField": "reasoning_content",
+      "models": [{ "name": "deepseek-flash", "effortLevels": ["off", "low", "high", "max"] }]
+    }
+  }
+}

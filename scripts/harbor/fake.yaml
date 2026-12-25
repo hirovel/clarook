@@ -1,0 +1,11 @@
+# 不花钱的运行:代理的上游换成假模型,其余全部相同。
+services:
+  upstream:
+    image: docker.io/library/node:22-trixie-slim@sha256:4fa781329bf1a95b21f588c5594c9e4985b2c52f8bcf9ae894281814224359de
+    # 假模型只听 127.0.0.1,所以与代理共用网络空间。
+    network_mode: service:model
+    depends_on: [model]
+    stop_signal: SIGKILL
+    command: ["node", "/fake-model.mjs", "4111"]
+    volumes:
+      - ${EVAL_DIR}/../fake-model.mjs:/fake-model.mjs:ro,z

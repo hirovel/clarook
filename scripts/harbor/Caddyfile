@@ -1,0 +1,28 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+:80 {
+	@chat {
+		method POST
+		path /chat/completions
+	}
+	# 每行一个请求,Authorization 由 Caddy 抹掉;run.sh 用行数核对各次运行自报的请求数。
+	log {
+		output file /log/{$HOSTNAME}.jsonl {
+			mode 0644
+		}
+	}
+	handle @chat {
+		rewrite * /chat/completions
+		reverse_proxy {$UPSTREAM} {
+			header_up Host {upstream_hostport}
+			header_up Authorization "Bearer {file./run/secrets/clarook-eval-key}"
+			flush_interval -1
+		}
+	}
+	handle {
+		respond 403
+	}
+}

@@ -78,7 +78,8 @@
     "rehearsal": "tsx scripts/rehearsal.ts",
     "evaluate": "tsx scripts/evaluate.ts",
     "signals": "tsx scripts/signals.ts",
-    "redgreen": "bash scripts/red-green.sh"
+    "redgreen": "bash scripts/red-green.sh",
+    "compare": "bash scripts/harbor/run.sh"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",

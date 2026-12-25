@@ -8,7 +8,7 @@ commit=$(git rev-parse --verify "${1:-HEAD}^{commit}")
 parent=$(git rev-parse --verify "$commit^")
 
 guards=$(git diff --name-status "$parent" "$commit" -- .github tests/helpers vitest.config.ts biome.json tsconfig.json \
-  scripts/accept.sh scripts/publish-public.sh scripts/tag-release.sh scripts/check-package.mjs scripts/red-green.sh scripts/signals.ts scripts/evaluation.ts)
+  scripts/accept.sh scripts/publish-public.sh scripts/tag-release.sh scripts/check-package.mjs scripts/red-green.sh scripts/signals.ts scripts/evaluation.ts scripts/harbor)
 deleted=$(git diff --name-status --diff-filter=D "$parent" "$commit" -- tests)
 if [ -n "$guards$deleted" ]; then
   echo "Read these line by line; they decide what counts as passing:"

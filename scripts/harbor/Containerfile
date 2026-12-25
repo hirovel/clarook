@@ -1,0 +1,6 @@
+# agent 与判分共用的基础镜像。Clarook 本身不在里面:新旧两个产物由 compose.yaml 只读挂载,镜像只构建一次。
+FROM docker.io/library/node:22-trixie-slim@sha256:4fa781329bf1a95b21f588c5594c9e4985b2c52f8bcf9ae894281814224359de
+RUN apt-get update && apt-get install -y --no-install-recommends git python3 curl ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+# 主进程是 sleep,不理会 SIGTERM;不改的话每次停容器要等满 10 秒。
+STOPSIGNAL SIGKILL
