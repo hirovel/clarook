@@ -41,6 +41,8 @@ export interface EditorComponent extends Component {
 const MARKERS = /\[paste #(\d+)( (\+\d+ lines|\d+ chars))?\]/g;
 const MARKER = /^\[paste #(\d+)( (\+\d+ lines|\d+ chars))?\]$/;
 const isMarker = (segment: string): boolean => segment.length >= 10 && MARKER.test(segment);
+/** 每步撤销记着全部行的引用;不设上限的话,在长输入里打字会一直占内存。 */
+const MAX_UNDO = 1000;
 const KITTY_CONTROL = new RegExp(`${String.fromCharCode(27)}\\[(\\d+);5u`, "g");
 
 type Part = Intl.SegmentData;
@@ -181,6 +183,7 @@ export class Editor implements EditorComponent, Focusable {
   /** 上次渲染时正文的可用宽度:上下移动按它折行。 */
   private layoutWidth = 80;
   private scroll = 0;
+  private wrapped = { width: 0, lines: new Map<string, Chunk[]>() };
 
   private provider: AutocompleteProvider | undefined;
   private triggers: string[] = ["@", "#"];
@@ -321,6 +324,7 @@ export class Editor implements EditorComponent, Focusable {
       pastes: new Map(this.pastes),
       pasteCounter: this.pasteCounter,
     });
+    if (this.undoStack.length > MAX_UNDO) this.undoStack.shift();
   }
   private undo(): void {
     this.leaveHistory();
@@ -408,16 +412,21 @@ export class Editor implements EditorComponent, Focusable {
 
   // ---------- 视觉行与光标移动 ----------
 
+  /** 全文的视觉行。折行只取决于这一行的文字与宽度,所以只重折改过的行;带粘贴记号的行还取决于记号是否有效,每次重折。 */
   private visualLines(): VisualLine[] {
+    const width = this.layoutWidth;
+    const known = this.wrapped.width === width ? this.wrapped.lines : undefined;
+    // 每次只留下仍在文中的行,记录不会越积越多。
+    const lines = new Map<string, Chunk[]>();
     const out: VisualLine[] = [];
     this.state.lines.forEach((text, line) => {
-      if (visibleWidth(text) <= this.layoutWidth) {
-        out.push({ line, start: 0, length: text.length });
-        return;
-      }
-      for (const chunk of wrapLine(text, this.layoutWidth, this.graphemesOf(text)))
-        out.push({ line, start: chunk.start, length: chunk.end - chunk.start });
+      let chunks = lines.get(text) ?? known?.get(text);
+      if (!chunks || text.includes("[paste #"))
+        chunks = wrapLine(text, width, visibleWidth(text) > width ? this.graphemesOf(text) : []);
+      lines.set(text, chunks);
+      for (const { start, end } of chunks) out.push({ line, start, length: end - start });
     });
+    this.wrapped = { width, lines };
     return out;
   }
   private lastOfLine(lines: VisualLine[], index: number): boolean {
@@ -1099,12 +1108,9 @@ export class Editor implements EditorComponent, Focusable {
     const contentWidth = Math.max(1, width - padding * 2);
     // 没有留白时让出一列给行尾的光标。
     this.layoutWidth = Math.max(1, contentWidth - (padding ? 0 : 1));
-    const rows = this.layout();
+    const rows = this.visualLines();
     const visible = this.pageSize();
-    const cursorRow = Math.max(
-      0,
-      rows.findIndex((row) => row.cursor !== undefined),
-    );
+    const cursorRow = this.currentVisual(rows);
     if (cursorRow < this.scroll) this.scroll = cursorRow;
     else if (cursorRow >= this.scroll + visible) this.scroll = cursorRow - visible + 1;
     this.scroll = Math.max(0, Math.min(this.scroll, Math.max(0, rows.length - visible)));
@@ -1115,13 +1121,14 @@ export class Editor implements EditorComponent, Focusable {
         ? this.borderColor(scrollBorder(arrow, hidden, width))
         : this.borderColor("─").repeat(width);
     const out = [rule("↑", this.scroll)];
-    for (const row of shown) {
-      let text = row.text;
+    for (const [index, row] of shown.entries()) {
+      let text = (this.state.lines[row.line] ?? "").slice(row.start, row.start + row.length);
       let size = visibleWidth(text);
       let right = margin;
-      if (row.cursor !== undefined) {
-        const head = text.slice(0, row.cursor);
-        const tail = text.slice(row.cursor);
+      if (this.scroll + index === cursorRow) {
+        const cursor = this.state.col - row.start;
+        const head = text.slice(0, cursor);
+        const tail = text.slice(cursor);
         const marker = this.focused ? CURSOR_MARKER : "";
         if (tail) {
           const at = this.graphemesOf(tail)[0]?.segment ?? "";
@@ -1141,27 +1148,6 @@ export class Editor implements EditorComponent, Focusable {
         out.push(
           `${margin}${line}${" ".repeat(Math.max(0, contentWidth - visibleWidth(line)))}${margin}`,
         );
-    return out;
-  }
-
-  /** 折行后的显示行;光标所在的行带着光标在该行里的位置。 */
-  private layout(): { text: string; cursor?: number }[] {
-    const { lines, line, col } = this.state;
-    if (this.isEmpty()) return [{ text: "", cursor: 0 }];
-    const out: { text: string; cursor?: number }[] = [];
-    lines.forEach((text, index) => {
-      const here = index === line;
-      if (visibleWidth(text) <= this.layoutWidth) {
-        out.push(here ? { text, cursor: col } : { text });
-        return;
-      }
-      const chunks = wrapLine(text, this.layoutWidth, this.graphemesOf(text));
-      chunks.forEach((chunk, at) => {
-        const last = at === chunks.length - 1;
-        const inside = here && col >= chunk.start && (last || col < chunk.end);
-        out.push(inside ? { text: chunk.text, cursor: col - chunk.start } : { text: chunk.text });
-      });
-    });
     return out;
   }
 }

@@ -2,7 +2,7 @@
 import * as reference from "@earendil-works/pi-tui";
 import { expect, it } from "vitest";
 import { Container, Spacer, Text } from "../cli/ui/component.js";
-import { fuzzyFilter, fuzzyMatch } from "../cli/ui/fuzzy.js";
+import { fuzzyFilter } from "../cli/ui/fuzzy.js";
 import { Input } from "../cli/ui/input.js";
 import { random } from "./helpers/random.js";
 
@@ -99,42 +99,25 @@ it("edits a single line like the reference library over random key scripts", () 
   expect(seen).toEqual(["submit:ok", "escape"]);
 });
 
-it("scores and orders fuzzy matches like the reference library", () => {
-  const texts = [
-    "claude-opus-4-1",
-    "claude-sonnet-4-5",
-    "gpt-5.1-codex",
-    "/settings",
-    "/session share",
-    "src/providers/openai.ts",
-    "README.zh-CN.md",
+it("ranks fuzzy matches by the best alignment", () => {
+  const models = [
+    "anthropic/claude-sonnet-5-5",
+    "anthropic/claude-opus-5-5",
+    "anthropic/claude-sonnet-4-5",
+    "openai/gpt-5.5",
     "Open the request inspector",
-    "4-opus",
     "中文 标题",
     "",
   ];
-  const queries = [
-    "",
-    "o",
-    "opus",
-    "opus4",
-    "4opus",
-    "set",
-    "ss",
-    "src/op",
-    "read md",
-    "xyz",
-    "中",
-    "OPEN req",
-    "s e",
-  ];
-  for (const query of queries) {
-    for (const text of texts)
-      expect(fuzzyMatch(query, text)).toEqual(reference.fuzzyMatch(query, text));
-    expect(fuzzyFilter(texts, query, (text) => text)).toEqual(
-      reference.fuzzyFilter(texts, query, (text) => text),
-    );
-  }
+  const first = (query: string) => fuzzyFilter(models, query, (text) => text)[0];
+  // opus 的字母在 anthropic 与 claude 里也能依次找到:从最早一处对起会把 Sonnet 排在前面。
+  expect(first("opus55")).toBe("anthropic/claude-opus-5-5");
+  expect(first("55opus")).toBe("anthropic/claude-opus-5-5");
+  expect(first("claude son 4")).toBe("anthropic/claude-sonnet-4-5");
+  expect(first("open REQ")).toBe("Open the request inspector");
+  expect(first("中")).toBe("中文 标题");
+  expect(first("xyz")).toBeUndefined();
+  expect(fuzzyFilter(models, " ", (text) => text)).toEqual(models);
 });
 
 it("renders Markdown like the reference library, and draws formulas", async () => {

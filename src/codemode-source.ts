@@ -1,90 +1,55 @@
-// 改编自 pi-codemode 1.5.0 (7d073328), packages/codemode/src/source.ts。
-// Copyright (c) 2025 Mario Zechner. MIT; 见 licenses/pi-MIT.txt。
+// 脚本源码的第一行可以带运行选项。写错的选项必须报错,静默忽略会让脚本按别的期限和预算运行。
 
-const OPTIONS_PREFIX = "// @options:";
-const FIELDS = ["max_output_tokens", "timeout_ms"];
-const FIELDS_TEXT = "`max_output_tokens` and `timeout_ms`";
-// Node 定时器超过此值会回绕，不能将更长的期限静默变成 1 ms。
-const MAX_TIMEOUT_MS = 2_147_483_647;
+type SourceOptions = { maxOutputTokens?: number; timeoutMs?: number };
 
-interface SourceOptions {
-  maxOutputTokens?: number;
-  timeoutMs?: number;
-}
+const DIRECTIVE = /^\s*\/\/\s*@options:(.*?)\s*$/;
+const EXAMPLE = '// @options: {"timeout_ms":30000,"max_output_tokens":2000}';
 
-class CodemodeSourceError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "CodemodeSourceError";
-  }
-}
+/** max 是 Node 定时器的上限,超过它会变成 1 ms。 */
+const FIELDS: Record<string, { option: keyof SourceOptions; min: number; max: number }> = {
+  max_output_tokens: { option: "maxOutputTokens", min: 0, max: Number.MAX_SAFE_INTEGER },
+  timeout_ms: { option: "timeoutMs", min: 1, max: 2_147_483_647 },
+};
 
-function nonnegativeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function parseOptions(directive: string): SourceOptions {
-  if (!directive)
-    throw new CodemodeSourceError(
-      `@options must be a JSON object with supported fields ${FIELDS_TEXT}`,
-    );
+function parseOptions(json: string): SourceOptions {
   let value: unknown;
   try {
-    value = JSON.parse(directive);
+    value = JSON.parse(json);
   } catch (error) {
-    throw new CodemodeSourceError(
-      `@options must be valid JSON with supported fields ${FIELDS_TEXT}: ${error instanceof Error ? error.message : String(error)}`,
+    throw new Error(
+      `@options is not valid JSON (${(error as Error).message}). Write it like ${EXAMPLE}`,
     );
   }
   if (typeof value !== "object" || value === null || Array.isArray(value))
-    throw new CodemodeSourceError(
-      `@options must be a JSON object with supported fields ${FIELDS_TEXT}`,
-    );
-  const fields = value as Record<string, unknown>;
-  for (const key of Object.keys(fields)) {
-    if (!FIELDS.includes(key))
-      throw new CodemodeSourceError(`@options only supports ${FIELDS_TEXT}; got \`${key}\``);
-  }
+    throw new Error(`@options must be a JSON object. Write it like ${EXAMPLE}`);
   const options: SourceOptions = {};
-  const { max_output_tokens, timeout_ms } = fields;
-  if (max_output_tokens !== undefined) {
-    if (!nonnegativeInteger(max_output_tokens))
-      throw new CodemodeSourceError(
-        "@options field `max_output_tokens` must be a non-negative safe integer",
+  for (const [name, setting] of Object.entries(value)) {
+    const field = Object.hasOwn(FIELDS, name) ? FIELDS[name] : undefined;
+    if (!field)
+      throw new Error(
+        `@options only supports ${Object.keys(FIELDS).join(" and ")}; remove ${JSON.stringify(name)}.`,
       );
-    options.maxOutputTokens = max_output_tokens;
-  }
-  if (timeout_ms !== undefined) {
-    if (!nonnegativeInteger(timeout_ms) || timeout_ms === 0 || timeout_ms > MAX_TIMEOUT_MS)
-      throw new CodemodeSourceError(
-        `@options field \`timeout_ms\` must be a positive integer up to ${MAX_TIMEOUT_MS}`,
-      );
-    options.timeoutMs = timeout_ms;
+    if (!Number.isSafeInteger(setting) || setting < field.min || setting > field.max)
+      throw new Error(`@options ${name} must be an integer from ${field.min} to ${field.max}.`);
+    options[field.option] = setting;
   }
   return options;
 }
 
-/** 选项仅允许在首行。保留换行，确保 VM 报错行号仍指向输入源码。 */
 export function parseCodemodeSource(input: string): { code: string; options: SourceOptions } {
-  if (!input.trim())
-    throw new CodemodeSourceError(
-      'Expected JavaScript source text (non-empty). Provide JS only, optionally with a first line `// @options: {"max_output_tokens": 1000}`.',
-    );
+  if (!input.trim()) throw new Error("The script source is empty. Pass JavaScript code.");
   const lines = input.split("\n");
-  const misplaced = lines.findIndex(
-    (line, index) => index > 0 && line.trimStart().startsWith(OPTIONS_PREFIX),
-  );
-  if (misplaced !== -1)
-    throw new CodemodeSourceError(
-      `The ${OPTIONS_PREFIX} line must be the first line of the input; found one on line ${misplaced + 1}`,
+  const misplaced = lines.findIndex((line, index) => index > 0 && DIRECTIVE.test(line));
+  if (misplaced > 0)
+    throw new Error(
+      `@options must be the first line of the script; it is on line ${misplaced + 1}. Move it to the top and use it once.`,
     );
-  const firstLine = (lines[0] ?? "").replace(/\r$/, "").trimStart();
-  if (!firstLine.startsWith(OPTIONS_PREFIX)) return { code: input, options: {} };
-  const newline = input.indexOf("\n");
-  const code = newline === -1 ? "" : input.slice(newline);
+  const directive = DIRECTIVE.exec(lines[0] as string);
+  if (!directive) return { code: input, options: {} };
+  const options = parseOptions(directive[1] as string);
+  // 留下首行的换行符,报错的行号仍对应输入。
+  const code = ["", ...lines.slice(1)].join("\n");
   if (!code.trim())
-    throw new CodemodeSourceError(
-      "The @options line must be followed by JavaScript source on subsequent lines",
-    );
-  return { code, options: parseOptions(firstLine.slice(OPTIONS_PREFIX.length).trim()) };
+    throw new Error("The script source has only an @options line. Add JavaScript code below it.");
+  return { code, options };
 }

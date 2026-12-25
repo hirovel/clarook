@@ -3,6 +3,7 @@
 // 界面回放 2000+ 事件的会话在秒级以内(原先 2 秒起,9000 事件 48 秒)。
 import { describe, expect, it } from "vitest";
 import { createTuiApp } from "../cli/tui-app.js";
+import { Editor } from "../cli/ui/editor.js";
 import { EventLog } from "../src/log.js";
 import type { Provider } from "../src/provider.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
@@ -121,5 +122,22 @@ describe("界面运行与回放", () => {
     // 折叠规则由 tui-steps 覆盖;这里只确认计时的回放画出了全部旧步,不是靠少画变快。
     expect(stripAnsi(lines).match(/≡ Request #/g)?.length).toBe(697);
     (app as ReturnType<typeof createTuiApp>).stop();
+  });
+
+  it("一千行的输入框里按 60 次键在 1 秒内:只重折改过的行", () => {
+    const editor = new Editor(
+      { requestRender() {}, terminal: { rows: 40 } },
+      { borderColor: (text) => text, selectList: {} as never },
+    );
+    editor.setText(`${"长到要折行的一行 long enough to wrap ".repeat(6)}\n`.repeat(1000));
+    editor.render(80);
+    const took = ms(() => {
+      for (let i = 0; i < 60; i++) {
+        editor.handleInput(i % 2 ? "x" : "\x1b[A");
+        editor.render(80);
+      }
+    });
+    // 每次按键都重折全文时要 20 秒以上。
+    expect(took).toBeLessThan(1000 * slack);
   });
 });

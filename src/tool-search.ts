@@ -1,152 +1,125 @@
-// BM25检索实现只保存一份,模型发现与脚本目录共享相同排名。
-// 改编自pi1.5.0,固定来源与许可见THIRD_PARTY_NOTICES.md。
+// 按关键词给工具排序。模型的 tool_search 与脚本的 searchTools 用同一份,排名一致。
+// 打分是 BM25(Robertson 与 Zaragoza,2009):正文按词频与长度算,名字和命名空间命中另加固定分。
+import { resolvePointer } from "./json-pointer.js";
 import type { Tool } from "./tools.js";
 
-// 建分词器要十几毫秒,只有遇到非 ASCII 文本时才用得上。
-let segmenter: Intl.Segmenter | undefined;
-function wordSegmenter(): Intl.Segmenter {
-  segmenter ??= new Intl.Segmenter(undefined, { granularity: "word" });
-  return segmenter;
-}
-const stopWords = new Set(
+/** 词频饱和的快慢与长度归一的强弱,取 BM25 的常用值。 */
+const SATURATION = 1.2;
+const LENGTH_WEIGHT = 0.75;
+const NAME_SCORE = 3;
+/** 同一命名空间的工具共有这份文字,分不出它们,只给一点。 */
+const NAMESPACE_SCORE = 0.5;
+
+const STOP_WORDS = new Set(
   "a an and are as at be by for from in is it of on or that the this to with".split(" "),
 );
 
-function tokenize(text: string): string[] {
-  const normalized = text
+/** 英文复数还原成单数,别的词原样。 */
+function singular(word: string): string {
+  if (!/^[a-z0-9]{4,}$/.test(word) || !word.endsWith("s") || word.endsWith("ss")) return word;
+  if (word.length === 4) return word.slice(0, -1);
+  if (word.endsWith("ies")) return `${word.slice(0, -3)}y`;
+  return word.replace(/(?<=ch|sh|ss|x|z)es$|s$/, "");
+}
+
+// 建分词器要十几毫秒,只有遇到非 ASCII 文本时才用得上。
+let segmenter: Intl.Segmenter | undefined;
+
+function terms(text: string): string[] {
+  const spaced = text
     .normalize("NFC")
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    // camelCase 与 HTTPServer 在词界断开。
+    .replace(/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/g, " ")
     .toLowerCase()
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ");
-  const words = /^[a-z0-9 ]*$/.test(normalized)
-    ? normalized.split(" ")
-    : Array.from(wordSegmenter().segment(normalized), (part) =>
-        part.isWordLike ? part.segment : "",
-      );
-  return words
-    .filter((word) => word && !stopWords.has(word))
-    .map((word) => {
-      if (!/^[a-z0-9]+$/.test(word)) return word;
-      if (word.length > 4 && word.endsWith("ies")) return `${word.slice(0, -3)}y`;
-      if (word.length > 4 && /(ches|shes|sses|xes|zes)$/.test(word)) return word.slice(0, -2);
-      if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) return word.slice(0, -1);
-      return word;
-    });
-}
-
-function object(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function localRef(ref: string, root: unknown): unknown {
-  if (ref === "#") return root;
-  if (!ref.startsWith("#/")) return;
-  try {
-    let current = root;
-    for (const part of decodeURIComponent(ref.slice(2)).split("/")) {
-      const key = part.replace(/~1/g, "/").replace(/~0/g, "~");
-      if (!object(current) || !Object.hasOwn(current, key)) return;
-      current = current[key];
-    }
-    return current;
-  } catch {
-    return;
+  let words = spaced.split(" ");
+  if (/[^a-z0-9 ]/.test(spaced)) {
+    segmenter ??= new Intl.Segmenter(undefined, { granularity: "word" });
+    words = [...segmenter.segment(spaced)].flatMap((part) => (part.isWordLike ? part.segment : []));
   }
+  return words.filter((word) => word && !STOP_WORDS.has(word)).map(singular);
 }
 
-function schemaText(schema: unknown, root: unknown, parts: string[], seen: Set<unknown>): void {
-  if (!object(schema)) return;
-  if (typeof schema.$ref === "string") {
-    const target = localRef(schema.$ref, root);
-    if (object(target) && !seen.has(target)) {
-      seen.add(target);
-      schemaText(target, root, parts, seen);
-    }
-  }
-  if (typeof schema.description === "string") parts.push(schema.description);
-  if (object(schema.properties))
-    for (const [name, property] of Object.entries(schema.properties)) {
-      parts.push(name);
-      schemaText(property, root, parts, seen);
-    }
-  schemaText(schema.items, root, parts, seen);
-  for (const key of ["anyOf", "oneOf", "allOf"]) {
-    const variants = schema[key];
-    if (Array.isArray(variants))
-      for (const variant of variants) schemaText(variant, root, parts, seen);
-  }
+/** 参数 schema 里给人看的文字:字段名与描述,跟随本地引用,每个节点只取一次。 */
+function schemaWords(root: unknown): string[] {
+  const found: string[] = [];
+  const visited = new Set<unknown>();
+  const visit = (node: unknown): void => {
+    if (typeof node !== "object" || node === null || visited.has(node)) return;
+    visited.add(node);
+    const schema = node as Record<string, unknown>;
+    if (typeof schema.$ref === "string") visit(resolvePointer(root, schema.$ref));
+    if (typeof schema.description === "string") found.push(schema.description);
+    if (typeof schema.properties === "object" && schema.properties !== null)
+      for (const [name, property] of Object.entries(schema.properties)) {
+        found.push(name);
+        visit(property);
+      }
+    for (const child of [schema.items, schema.anyOf, schema.oneOf, schema.allOf])
+      if (Array.isArray(child)) child.forEach(visit);
+      else visit(child);
+  };
+  visit(root);
+  return found;
 }
 
-function indexTool(tool: Tool) {
-  const parts = [tool.description];
-  schemaText(tool.parameters, tool.parameters, parts, new Set([tool.parameters]));
+function indexed(tool: Tool) {
+  const body = terms([tool.description, ...schemaWords(tool.parameters)].join(" "));
   const counts = new Map<string, number>();
-  for (const term of tokenize(parts.join(" "))) counts.set(term, (counts.get(term) ?? 0) + 1);
-  const namespace = tool.namespace;
+  for (const word of body) counts.set(word, (counts.get(word) ?? 0) + 1);
+  const { name = "", description = "", instructions = "" } = tool.namespace ?? {};
   return {
     tool,
-    nameTerms: new Set(tokenize(tool.name)),
-    localTerms: [...new Set(tokenize(tool.name.split("__").at(-1) ?? ""))],
-    namespaceTerms: new Set(
-      tokenize(
-        namespace ? [namespace.name, namespace.description, namespace.instructions].join(" ") : "",
-      ),
-    ),
     counts,
-    length: [...counts.values()].reduce((sum, count) => sum + count, 0),
+    length: body.length,
+    name: new Set(terms(tool.name)),
+    /** `服务器__工具` 里工具自己的那一段。 */
+    ownName: terms(tool.name.split("__").at(-1) ?? ""),
+    namespace: new Set(terms(`${name} ${description} ${instructions}`)),
   };
 }
 
-function normalizedName(name: string): string {
-  return name
+const plainName = (name: string) =>
+  name
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9_$]/g, "_");
-}
+    .replace(/[^\w$]/g, "_");
 
+/** 名字完全对上的在最前,其次命中的查询词多的,再按分数。一个词都不命中的不返回。 */
 export function rankToolSearch(query: string, tools: readonly Tool[], limit: number): Tool[] {
-  const terms = new Set(tokenize(query));
-  if (!terms.size || !tools.length) return [];
-  const indexed = tools.map(indexTool);
-  const average = indexed.reduce((sum, entry) => sum + entry.length, 0) / indexed.length || 1;
-  const idf = new Map(
-    [...terms].map((term) => {
-      const frequency = indexed.filter(
-        (entry) =>
-          entry.nameTerms.has(term) || entry.namespaceTerms.has(term) || entry.counts.has(term),
-      ).length;
-      return [term, Math.log(1 + (indexed.length - frequency + 0.5) / (frequency + 0.5))];
-    }),
-  );
-  const bonus = [...idf.values()].reduce((sum, value) => sum + value, 0);
-  const exactQuery = normalizedName(query);
-  return indexed
-    .map((entry) => {
-      const norm = 1.2 * (1 - 0.75 + (0.75 * entry.length) / average);
-      let score = 0;
-      let covered = 0;
-      for (const term of terms) {
-        const count = entry.counts.get(term) ?? 0;
-        const weight =
-          (entry.nameTerms.has(term) ? 3 : 0) +
-          (entry.namespaceTerms.has(term) ? 0.5 : 0) +
-          (count * 2.2) / (count + norm);
-        if (weight > 0) covered++;
-        score += (idf.get(term) ?? 0) * weight;
-      }
-      if (score && entry.localTerms.length && entry.localTerms.every((term) => terms.has(term)))
-        score += bonus;
-      const name = normalizedName(entry.tool.name);
-      return {
-        tool: entry.tool,
-        score,
-        covered,
-        exact: name === exactQuery || name.endsWith(`__${exactQuery}`),
-      };
-    })
-    .filter((entry) => entry.score > 0)
-    .sort((a, b) => Number(b.exact) - Number(a.exact) || b.covered - a.covered || b.score - a.score)
-    .slice(0, limit)
-    .map((entry) => entry.tool);
+  const wanted = new Set(terms(query));
+  const index = tools.map(indexed);
+  const averageLength = index.reduce((sum, { length }) => sum + length, 0) / index.length || 1;
+
+  // 越少工具含有的词越能区分工具。
+  const rarity = new Map<string, number>();
+  for (const word of wanted) {
+    const having = index.filter(
+      ({ name, namespace, counts }) => name.has(word) || namespace.has(word) || counts.has(word),
+    ).length;
+    rarity.set(word, Math.log(1 + (index.length - having + 0.5) / (having + 0.5)));
+  }
+  const wholeName = [...rarity.values()].reduce((sum, value) => sum + value, 0);
+  const asked = plainName(query);
+
+  const ranked = index.flatMap(({ tool, counts, length, name, ownName, namespace }) => {
+    const damping = SATURATION * (1 - LENGTH_WEIGHT + (LENGTH_WEIGHT * length) / averageLength);
+    let hits = 0;
+    let score = 0;
+    for (const [word, weight] of rarity) {
+      const count = counts.get(word) ?? 0;
+      const matched =
+        (count * (SATURATION + 1)) / (count + damping) +
+        (name.has(word) ? NAME_SCORE : 0) +
+        (namespace.has(word) ? NAMESPACE_SCORE : 0);
+      if (matched) hits++;
+      score += weight * matched;
+    }
+    if (!hits) return [];
+    if (ownName.length && ownName.every((word) => wanted.has(word))) score += wholeName;
+    const own = plainName(tool.name);
+    return [{ tool, hits, score, exact: own === asked || own.endsWith(`__${asked}`) }];
+  });
+  ranked.sort((a, b) => Number(b.exact) - Number(a.exact) || b.hits - a.hits || b.score - a.score);
+  return ranked.slice(0, limit).map(({ tool }) => tool);
 }

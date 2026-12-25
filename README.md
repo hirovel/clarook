@@ -132,15 +132,6 @@ Run `npm run check:package` to build and pack Clarook, install it in a temporary
 
 After changing a dependency or the package version, run `pnpm shrinkwrap` to regenerate `npm-shrinkwrap.json` from the installed versions; the package check fails when the file is out of date.
 
-Compare configurations with real API calls from the source checkout:
-
-```sh
-pnpm evaluate validate evals/tool-descriptions.json
-pnpm evaluate run evals/tool-descriptions.json .preview/evaluations/run-01
-```
-
-The experiment file sets the model, baseline, candidates, tasks and repetitions. Results include independent artifact checks, session records, CSV and an HTML report. `pnpm evaluate report <result-directory>` rebuilds the report without API calls. Each run needs a new output directory. Results apply to the tested model and tasks; configurations are never adopted automatically.
-
 ## License
 
 [MIT](LICENSE)

@@ -1,5 +1,6 @@
 // 全屏模式的布局:竖直堆叠与滚动区。布局的结果是一屏的行,外加每个滚动区占了哪几行,供滚轮、选择和搜索定位。
 import { type Component, Container, CURSOR_MARKER } from "./component.js";
+import { stripTerminalSequences } from "./text.js";
 
 export interface StackEntry {
   component: Component;
@@ -102,6 +103,24 @@ export interface ScrollViewOptions {
   overscroll?: "chain" | "contain";
 }
 
+/** 内容里不再细分的组件与它们的起始行。自己排版的容器算一个整体。 */
+function* leaves(
+  component: Component,
+  width: number,
+  from = 0,
+): Generator<{ leaf: Component; lines: string[]; from: number }> {
+  if (component instanceof Container && component.render === Container.prototype.render) {
+    let at = from;
+    for (const child of component.children)
+      for (const found of leaves(child, width, at)) {
+        yield found;
+        at = found.from + found.lines.length;
+      }
+  } else yield { leaf: component, lines: component.render(width), from };
+}
+/** 一行里看得见的字数。空白不算:折行与补齐只增减空白。 */
+const inked = (line: string): number => stripTerminalSequences(line).replace(/\s/g, "").length;
+
 /** 滚动区:只显示内容的一段。位置由布局在每帧开始时按内容与视口高度校正。 */
 export class ScrollView implements Component {
   readonly primary: boolean;
@@ -113,6 +132,9 @@ export class ScrollView implements Component {
   private pinned = false;
   private contentHeight = 0;
   private height = 0;
+  private width = 0;
+  /** 改宽之前视口顶端的内容:哪个组件的第几个可见字。没有再滚动过就一直用它,来回改宽不漂移。 */
+  private mark: { leaf: Component; ink: number; top: number } | undefined;
   /** 位置被改动时叫渲染器重画;由挂载它的渲染器设置。 */
   changed: (() => void) | undefined;
 
@@ -170,6 +192,37 @@ export class ScrollView implements Component {
     this.top = this.maxTop;
     this.following = this.followEnd;
     this.pinned = false;
+  }
+  /** 布局在按新宽度取内容之前调用:还能按旧宽度量出视口顶端是什么。 */
+  rewrap(width: number): void {
+    if (width === this.width) return;
+    if (this.following || this.top === 0) this.mark = undefined;
+    else if (this.width && this.mark?.top !== this.top) {
+      this.mark = undefined;
+      for (const { leaf, lines, from } of leaves(this.child, this.width)) {
+        if (this.top >= from + lines.length) continue;
+        const above = lines.slice(0, this.top - from);
+        this.mark = {
+          leaf,
+          ink: above.reduce((sum, line) => sum + inked(line), 0),
+          top: this.top,
+        };
+        break;
+      }
+    }
+    this.width = width;
+    if (!this.mark) return;
+    for (const { leaf, lines, from } of leaves(this.child, width)) {
+      if (leaf !== this.mark.leaf) continue;
+      let ink = 0;
+      const row = lines.findIndex((line) => {
+        ink += inked(line);
+        return ink > (this.mark as { ink: number }).ink;
+      });
+      this.top = from + Math.max(0, row);
+      this.mark.top = this.top;
+      return;
+    }
   }
   /** 布局每帧调用:内容或视口变了之后把位置收回合法范围,跟随末尾时贴住末尾。 */
   update(contentHeight: number, viewportHeight: number): void {
@@ -233,13 +286,17 @@ export function layoutFrame(root: Component, width: number, height: number): Fra
     }
     return lines;
   };
+  const contentOf = (view: ScrollView): string[] => {
+    view.rewrap(width);
+    return linesOf(view.child);
+  };
   const natural = (component: Component): number =>
     component instanceof VStack
       ? allocate(
           component.entries,
           component.entries.map((entry) => natural(entry.component)),
         ).reduce((sum, size) => sum + size, 0)
-      : linesOf(component instanceof ScrollView ? component.child : component).length;
+      : (component instanceof ScrollView ? contentOf(component) : linesOf(component)).length;
   const paint = (
     lines: string[],
     offset: number,
@@ -271,7 +328,7 @@ export function layoutFrame(root: Component, width: number, height: number): Fra
       return rows ?? at - top;
     }
     if (component instanceof ScrollView) {
-      const lines = linesOf(component.child);
+      const lines = contentOf(component);
       const viewport = rows ?? lines.length;
       component.update(lines.length, viewport);
       const region: ScrollRegion = { view: component, top, height: viewport, lines };

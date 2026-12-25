@@ -76,6 +76,11 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- Code mode, cache warming and tool search were rewritten as Clarook's own code. They had stayed close to pi's source. Their behaviour is the same except for the entries below, and tool search returns the same order.
+- In code mode, a script can replace built-in objects such as `JSON.stringify` or `Array.prototype.push` without breaking its tool calls, output or stored values. Before, those objects were frozen and such an assignment failed.
+- A failed script reports the error name and the line it came from, for example `TypeError: … at script.js:3`, not only the message.
+- When the model directly calls a tool that only scripts can use, the error says so and shows the call to write in a script, instead of `Unknown tool`.
+- The built-in model list is refreshed from models.dev and now includes Claude Opus 5.6 and Claude Sonnet 5.6.
 - When a machine has `python3` but no `python`, the environment note now says so, so the model no longer starts with a `python` command that fails. Nothing changes on machines that have both, or neither. Clarook only looks for the two names on `PATH`; it does not run them.
 - Tool-heavy turns and resuming long sessions are faster. A line with a symbol such as `·`, `─` or `✓` is no longer segmented as a whole; routing a request no longer rebuilds the context three extra times; replaying history no longer refreshes the status bar for every event; and the placeholder view shown while a resumed session prepares is no longer rendered into the terminal scrollback. Measured on one machine against the previous build: 40 tool calls in the interface 557 → 467 ms, resuming a 300-step session 824 → 600 ms.
 - The session file is no longer forced to disk before every request and every tool by default. The new `sessionSync` setting (`--session-sync full|turn|off`, default `turn`) forces it when a turn ends and once a second in between. A killed or crashed Clarook still loses nothing, because every event is handed to the operating system as it is recorded; after a power loss or system crash about the last second can be missing, and a tool that had just run may not be in the session. `full` keeps the earlier guarantees (a sent request, a tool call before it runs and its result before the next request are on disk) and now needs 7 syncs per request instead of 10; `off` never syncs. The setting applies to the whole process including sub-agent sessions, is changed in `/settings`, is not restored from a session file, and cannot be set by a project's `settings.json`. The uncompressed copy of a response is deleted after the next sync of the session file rather than at once; if the process is killed in between, that copy stays in the session's `.records` folder.
@@ -130,11 +135,15 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Removed
 
+- `pnpm evaluate` and its exercises. It compared two configurations without isolation; `pnpm compare` compares two commits inside containers.
 - Clarook no longer approves tool calls. The `approve` setting and `--approve all|ask|policy|readonly`, the approval rules (`approval`, `projectApproval`, `subagents.approval`), `/set approve`, the approval dialog and the `approval` status reading are gone. Every tool call runs with your account's permissions; confine Clarook by where you run it (a container, a virtual machine or a dedicated user, with scoped credentials). To gate calls, an extension can supply `slots.approve`; the tools manual page has an example that asks before matching `bash` commands. The old flag and config keys stop startup with a message saying what replaced them.
 - The per-file `.mcp.json` approval and its `mcp.trustedProjects` config key are removed. A config that still has `mcp.trustedProjects` stops startup; delete the key, and trust the folder (choose **Trust and remember**, pass `--trust` or set `projectTrust`) to keep using its servers.
 
 ### Fixed
 
+- Editing a very long prompt was slow: in a 1,000-line prompt the Up key took 340 ms and a typed character 113 ms. Both now take under 1 ms. Undo keeps the last 1,000 steps instead of every step.
+- Model search ranked by the first place the letters matched, so `opus55` listed Sonnet before Opus. It now uses the best match in each name.
+- In fullscreen mode, changing the window width while reading earlier messages jumped to other content. The same text now stays at the top, and returning to the old width returns to the same line.
 - `--resume` no longer leaves about eight lines of the placeholder screen (`no model`, `/login to add an API key`) in the terminal scrollback each time.
 
 - A side question (`/btw`, a goal check, a review hand-off) that was interrupted before the provider reported usage no longer hides the cost reading for the rest of the session, and no longer makes `maxCost` refuse every later request.

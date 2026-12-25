@@ -1,452 +1,200 @@
-// 派生自 pi-codemode 1.5.0 runtime/prelude-source.ts，固定来源见 THIRD_PARTY_NOTICES.md。
-// Copyright (c) 2025 Mario Zechner. MIT，许可见 licenses/pi-MIT.txt。
-// 此闭包保管桥接函数；冻结内建对象，防止脚本改写序列化与输出行为。
-const MAX_STORE_VALUE_CHARS = 256 * 1024;
-const MAX_STORE_TOTAL_CHARS = 1024 * 1024;
-const MAX_OUTPUT_CHARS = 16 * 1024 * 1024;
-const MAX_OUTPUT_ITEMS = 100_000;
+// 在脚本之前先跑的 VM 内代码。只做三件事:把脚本的值变成文字交给 Worker,把 Worker 的文字变回值,安装全局。
+// 上限、存储、图片检查、名字纠错和结束状态都在 codemode-worker.ts,脚本碰不到。
+//
+// 脚本可以改写任何内建对象,所以这段代码遵守四条规则(思路同 Node 的 primordials):
+// 1. 内建函数在脚本运行前取成局部常量,运行期不再经过全局或原型查找。
+// 2. 交给引擎读取的对象(属性描述符、Proxy 处理器)写 __proto__: null,免得读到 Object.prototype 上的字段。
+// 3. 运行期不用 for-of、展开、数组下标赋值和正则,它们会经过可改写的原型;拼字符串用加号。
+// 4. 交给脚本的 Promise 自带 then 与 constructor,await 和 return 都不查 Promise.prototype。
+//
+// 正文是字符串而不是函数的 toString:打包器会改写函数正文并引入 VM 里没有的辅助函数。
+export const PRELUDE_SOURCE = String.raw`(function (scope, host, catalogJson) {
+"use strict";
+const { Error, Object, Promise, Proxy, RangeError, String, TypeError } = scope;
+const { parse, stringify } = scope.JSON;
+const { defineProperty, freeze } = Object;
+const { has } = scope.Reflect;
+const { isError } = Error;
+const { then } = Promise.prototype;
 
-const IMAGE_HELPER_EXPECTS =
-  'image expects a non-empty image URL string, an object with image_url, or an image block { type: "image", data, mimeType }';
+const put = (object, name, value, writable) =>
+  defineProperty(object, name, { __proto__: null, value, writable, configurable: writable, enumerable: true });
 
-export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson, storeJson) {
-	"use strict";
+// ---- 值与文字 ----
 
-	(function lockdown() {
-		const OVERRIDABLE = new Set(["constructor", "name", "message", "toString", "toLocaleString", "valueOf", "toJSON"]);
-		const seen = new Set([globalThis]);
-		const queue = [];
-		const add = (value) => {
-			if ((typeof value === "object" && value !== null) || typeof value === "function") {
-				if (!seen.has(value)) {
-					seen.add(value);
-					queue.push(value);
-				}
-			}
-		};
+const field = (error, key) => {
+  try {
+    const value = error[key];
+    return value === undefined ? "" : String(value);
+  } catch {
+    return "";
+  }
+};
 
-		function allowOverride(object, key, value, enumerable) {
-			const { get, set } = Object.getOwnPropertyDescriptor(
-				{
-					get accessor() {
-						return value;
-					},
-					set accessor(next) {
-						if (this === object) {
-							throw new TypeError("Cannot assign to read only property '" + String(key) + "' of a built-in");
-						}
-						if ((typeof this !== "object" || this === null) && typeof this !== "function") return;
-						Object.defineProperty(this, key, { value: next, writable: true, enumerable: true, configurable: true });
-					},
-				},
-				"accessor",
-			);
-			Object.defineProperty(object, key, { get, set, enumerable, configurable: false });
-			add(get);
-			add(set);
-		}
+const show = (value) => {
+  if (typeof value === "string") return value;
+  if (isError(value)) {
+    const message = field(value, "message");
+    const stack = host.frames(field(value, "stack"));
+    return (field(value, "name") || "Error") + (message && ": " + message) + (stack && "\n" + stack);
+  }
+  try {
+    if (typeof value === "object") {
+      const json = stringify(value);
+      if (json !== undefined) return json;
+    }
+    return String(value);
+  } catch {
+    return "[unprintable " + typeof value + "]";
+  }
+};
 
-		for (const key of Reflect.ownKeys(globalThis)) {
-			const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
-			add(descriptor.value);
-			add(descriptor.get);
-			add(descriptor.set);
-			if ("value" in descriptor && descriptor.configurable) {
-				Object.defineProperty(globalThis, key, { writable: false, configurable: false });
-			}
-		}
-		add(Object.getPrototypeOf(function* () {}));
-		add(Object.getPrototypeOf(async function () {}));
-		add(Object.getPrototypeOf(async function* () {}));
-		add(Object.getPrototypeOf(Int8Array));
-		add(Object.getPrototypeOf([][Symbol.iterator]()));
-		add(Object.getPrototypeOf(new Map()[Symbol.iterator]()));
-		add(Object.getPrototypeOf(new Set()[Symbol.iterator]()));
-		add(Object.getPrototypeOf(""[Symbol.iterator]()));
-		add(Object.getPrototypeOf(/a/[Symbol.matchAll]("")));
-		if (typeof Iterator === "function") {
-			if (typeof Iterator.prototype.map === "function") add(Object.getPrototypeOf([].values().map((x) => x)));
-			if (typeof Iterator.from === "function") add(Object.getPrototypeOf(Iterator.from({ next() {} })));
-		}
+const toJson = (value, subject) => {
+  let json;
+  try {
+    json = stringify(value);
+  } catch (error) {
+    throw new TypeError(subject + " cannot be converted to JSON: " + (isError(error) ? field(error, "message") : show(error)));
+  }
+  if (json === undefined)
+    throw new TypeError(subject + " cannot be converted to JSON: it is a " + typeof value + ". Pass plain data.");
+  return json;
+};
 
-		while (queue.length > 0) {
-			const object = queue.pop();
-			add(Object.getPrototypeOf(object));
-			const descriptors = Object.getOwnPropertyDescriptors(object);
-			for (const key of Reflect.ownKeys(descriptors)) {
-				const descriptor = descriptors[key];
-				if ("value" in descriptor) {
-					add(descriptor.value);
-					if (
-						descriptor.writable &&
-						descriptor.configurable &&
-						(object === Object.prototype || OVERRIDABLE.has(key))
-					) {
-						allowOverride(object, key, descriptor.value, descriptor.enumerable);
-					}
-				} else {
-					add(descriptor.get);
-					add(descriptor.set);
-				}
-			}
-			Object.freeze(object);
-		}
-	})();
-	const stringify = JSON.stringify;
-	const parse = JSON.parse;
-	const promiseThen = Promise.prototype.then;
-	const ErrorCtor = Error;
-	const TypeErrorCtor = TypeError;
-	const RangeErrorCtor = RangeError;
-	const pending = new Map();
-	let nextId = 1;
-	let finished = false;
-	const EXIT = Object.freeze({});
+// ---- 宿主调用 ----
 
-	function done(ok, payload, writes) {
-		if (finished) return;
-		finished = true;
-		bridge("done", ok, payload, writes);
-	}
+const waiting = { __proto__: null };
+let lastId = 0;
 
-	function serialize(value) {
-		return value === undefined ? undefined : stringify(value);
-	}
+const hide = (object, name, value) =>
+  defineProperty(object, name, { __proto__: null, value, writable: true, configurable: true });
 
-	function errorText(error) {
-		const head = error.message ? error.name + ": " + error.message : String(error.name);
-		const frames =
-			typeof error.stack === "string"
-				? error.stack.split("\\n").filter((line) => line.trim() && !line.includes("codemode-prelude.js"))
-				: [];
-		return [head, ...frames].join("\\n");
-	}
+const pinned = (promise) => hide(hide(promise, "constructor", Promise), "then", then);
 
-	function format(value) {
-		if (typeof value === "string") return value;
-		if (value instanceof ErrorCtor) return errorText(value);
-		try {
-			const json = stringify(value);
-			return json === undefined ? String(value) : json;
-		} catch {
-			return String(value);
-		}
-	}
+const request = (target, name, encode) =>
+  pinned(new Promise((resolve, reject) => {
+    const json = encode();
+    const id = ++lastId;
+    // 在发起处建错误对象,栈里才有脚本的行号。
+    waiting[id] = { resolve, reject, error: new Error() };
+    host.call(String(id), target, name, json);
+  }));
 
-	function describeError(error) {
-		try {
-			if (error instanceof ErrorCtor) {
-				return stringify({ name: String(error.name), message: String(error.message), stack: errorText(error) });
-			}
-			return stringify({ message: String(format(error)) });
-		} catch {
-			return stringify({ message: "The script threw a value that cannot be described" });
-		}
-	}
+const single = (target, name) => (value) =>
+  request(target, name, () => (value === undefined ? undefined : toJson(value, "The argument of " + name + "()")));
 
-	function caller(kind, name, spread) {
-		return (...args) =>
-			new Promise((resolve, reject) => {
-				let json;
-				try {
-					json = serialize(spread ? args : args[0]);
-				} catch (error) {
-					reject(error);
-					return;
-				}
-				const id = nextId++;
-				pending.set(id, { resolve, reject });
-				bridge(kind, id, name, json);
-			});
-	}
+const variadic = (target, name) => (...values) =>
+  request(target, name, () => {
+    let json = "[";
+    for (let i = 0; i < values.length; i++)
+      json += (i ? "," : "") + (values[i] === undefined ? "null" : toJson(values[i], "Argument " + (i + 1) + " of " + name + "()"));
+    return json + "]";
+  });
 
-	const tools = Object.create(null);
-	const allTools = [];
-	for (const { name, description } of parse(toolsJson)) {
-		const fn = caller("call", name);
-		tools[name] = fn;
-		allTools.push(Object.freeze({ name, description }));
-	}
-	Object.freeze(tools);
-	Object.freeze(allTools);
+const settle = (id, ok, payload) => {
+  const { resolve, reject, error } = waiting[id];
+  delete waiting[id];
+  if (ok) resolve(payload === undefined ? undefined : parse(payload));
+  else reject(hide(error, "message", payload));
+};
 
-	const comparable = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
-	function guard(target, label, names, hint) {
-		return new Proxy(target, {
-			get(object, property, receiver) {
-				if (typeof property !== "string" || property in object || property in Object.prototype || property === "then" || property === "toJSON") {
-					return Reflect.get(object, property, receiver);
-				}
-				const wanted = comparable(property);
-				const exact = names.filter((name) => comparable(name) === wanted);
-				// 照 pi codemode 1.9.0:只差大小写与标点、且只有一个成员对得上时就是它(别家训练出来的模型写 tools.Bash)。
-				if (exact.length === 1) return Reflect.get(object, exact[0], receiver);
-				const close = exact.length > 0 ? exact : names.filter((name) => wanted && (comparable(name).includes(wanted) || wanted.includes(comparable(name))));
-				let message = label + "." + property + " does not exist.";
-				if (close.length > 0) message += " Did you mean " + close.slice(0, 5).map((name) => label + "." + name).join(", ") + "?";
-				else if (names.length <= 20) message += " Available: " + names.join(", ") + ".";
-				if (hint) message += " " + hint;
-				message += ' Check for a member with "' + property + '" in ' + label + ".";
-				throw new TypeErrorCtor(message);
-			},
-		});
-	}
-	const toolsProxy = guard(
-		tools,
-		"tools",
-		allTools.map((tool) => tool.name),
-		"ALL_TOOLS lists every tool; searchTools(query) finds tools by topic.",
-	);
+// ---- 全局 ----
 
-	const namespaces = new Map();
-	for (const { name, spread } of parse(globalsJson)) {
-		const fn = caller("global", name, spread);
-		const dot = name.indexOf(".");
-		if (dot === -1) {
-			Object.defineProperty(globalThis, name, { value: fn, enumerable: true });
-			continue;
-		}
-		const namespace = name.slice(0, dot);
-		if (!namespaces.has(namespace)) namespaces.set(namespace, Object.create(null));
-		namespaces.get(namespace)[name.slice(dot + 1)] = fn;
-	}
-	for (const [namespace, members] of namespaces) {
-		Object.freeze(members);
-		const value = guard(members, namespace, Object.keys(members));
-		Object.defineProperty(globalThis, namespace, { value, enumerable: true });
-	}
+const members = (owner, table) =>
+  new Proxy(table, {
+    __proto__: null,
+    get(target, key) {
+      if (typeof key !== "string" || has(target, key)) return target[key];
+      // await 与 JSON.stringify 会探这两个名字,不是脚本写错。
+      if (key === "then" || key === "toJSON") return undefined;
+      const name = host.alias(owner, key);
+      if (name !== undefined) return target[name];
+      throw new TypeError(host.unknown(owner, key));
+    },
+  });
 
-	const stored = new Map(Object.entries(parse(storeJson)));
-	const writes = new Map();
-	let storedChars = 0;
-	for (const [key, json] of stored) storedChars += key.length + json.length;
+const log = (...values) => {
+  let line = "";
+  for (let i = 0; i < values.length; i++) line += (i ? " " : "") + show(values[i]);
+  if (host.log(line) !== undefined) throw new RangeError("Output limit reached");
+};
 
-	const STORE_HINT =
-		"store() is for small state such as IDs or summaries. Show images with image(), keep large data in variables, or write it to a file with a tool.";
+const text = (value) => {
+  const plain = typeof value === "object" && value !== null && !isError(value);
+  if (host.text(plain ? toJson(value, "The text() value") : show(value)) !== undefined)
+    throw new RangeError("Output limit reached");
+};
 
-	function checkKey(name, key) {
-		if (typeof key !== "string") throw new TypeError(name + "() key must be a string");
-	}
+const image = (value) => {
+  let uri;
+  let data;
+  if (typeof value === "string") uri = value;
+  else if (typeof value === "object" && value !== null) {
+    uri = value.image_url;
+    data = value.data;
+  }
+  if (typeof uri !== "string" && typeof data !== "string")
+    throw new TypeError('image() expects a base64 data URI, {image_url: dataUri}, or an image block {type: "image", data, mimeType}.');
+  const problem = typeof uri === "string" ? host.imageUri(uri) : host.imageData(data);
+  if (problem !== undefined) throw new TypeError(problem);
+};
 
-	function store(key, value) {
-		checkKey("store", key);
-		const previous = stored.has(key) ? key.length + stored.get(key).length : 0;
-		if (value === undefined) {
-			stored.delete(key);
-			storedChars -= previous;
-			writes.set(key, undefined);
-			return;
-		}
-		let json;
-		try {
-			json = stringify(value);
-		} catch (error) {
-			throw new TypeError("store(" + stringify(key) + ") value is not JSON-serializable: " + format(error));
-		}
-		if (json === undefined) {
-			throw new TypeError("store(" + stringify(key) + ") value is not JSON-serializable");
-		}
-		if (json.length > ${MAX_STORE_VALUE_CHARS}) {
-			throw new RangeError(
-				"store(" + stringify(key) + ") value has " + json.length + " characters of JSON, more than the limit of ${MAX_STORE_VALUE_CHARS}. " +
-					STORE_HINT,
-			);
-		}
-		const next = storedChars - previous + key.length + json.length;
-		if (next > ${MAX_STORE_TOTAL_CHARS}) {
-			throw new RangeError(
-				"store is full: stored values would exceed ${MAX_STORE_TOTAL_CHARS} characters of JSON. Delete keys with store(key, undefined). " +
-					STORE_HINT,
-			);
-		}
-		stored.set(key, json);
-		storedChars = next;
-		writes.set(key, json);
-	}
+const checkKey = (name, key) => {
+  if (typeof key !== "string") throw new TypeError(name + "() key must be a string, got " + typeof key + ".");
+};
 
-	function load(key) {
-		checkKey("load", key);
-		const json = stored.get(key);
-		return json === undefined ? undefined : parse(json);
-	}
+const store = (key, value) => {
+  checkKey("store", key);
+  const problem = host.save(key, value === undefined ? undefined : toJson(value, "The store() value"));
+  if (problem !== undefined) throw new RangeError(problem);
+};
 
-	function serializeWrites() {
-		const entries = [];
-		for (const [key, json] of writes) entries.push(json === undefined ? [key] : [key, json]);
-		return stringify(entries);
-	}
+const load = (key) => {
+  checkKey("load", key);
+  const json = host.load(key);
+  return json === undefined ? undefined : parse(json);
+};
 
-	Object.defineProperty(globalThis, "store", { value: store, enumerable: true });
-	Object.defineProperty(globalThis, "load", { value: load, enumerable: true });
+// Worker 收到 finish 就定了结果;抛错只为离开脚本,被脚本接住也不影响。
+const exit = () => {
+  host.finish(undefined);
+  throw new Error("exit() ended the script");
+};
 
-	let outputChars = 0;
-	let outputItems = 0;
+const catalog = parse(catalogJson);
+const tools = {};
+for (const { name } of catalog.tools) put(tools, name, single("tool", name), true);
+const console = {};
+for (const level of ["log", "info", "warn", "error", "debug"]) put(console, level, log, true);
+const globals = { tools: members("tools", tools), console, text, image, store, load, exit };
+const namespaces = new scope.Map();
+for (const { name, spread } of catalog.globals) {
+  const call = (spread ? variadic : single)("global", name);
+  const [owner, member] = name.split(".");
+  if (member === undefined) put(globals, name, call, true);
+  else {
+    if (!namespaces.has(owner)) namespaces.set(owner, {});
+    put(namespaces.get(owner), member, call, true);
+  }
+}
+for (const [owner, table] of namespaces) put(globals, owner, members(owner, table), true);
+for (const name of Object.keys(globals)) put(scope, name, globals[name], true);
+put(scope, "ALL_TOOLS", freeze(catalog.tools.map(freeze)), false);
 
-	function output(kind, data, mimeType) {
-		if (finished) return;
-		outputChars += data.length;
-		outputItems++;
-		if (outputChars > ${MAX_OUTPUT_CHARS} || outputItems > ${MAX_OUTPUT_ITEMS}) {
-			const error = new RangeErrorCtor(
-				"script output exceeded the limit of ${MAX_OUTPUT_CHARS} characters or ${MAX_OUTPUT_ITEMS} text(), image(), and console calls. " +
-					"Print a summary instead, or write large data to a file with a tool.",
-			);
-			done(false, describeError(error));
-			throw error;
-		}
-		bridge("output", kind, data, mimeType);
-	}
+// ---- 运行 ----
 
-	function outputText(value) {
-		if (value === undefined || value === null || typeof value !== "object" && typeof value !== "function") {
-			return String(value);
-		}
-		const json = stringify(value);
-		return json === undefined ? String(value) : json;
-	}
+const run = async (body) => {
+  let json;
+  try {
+    const value = await pinned(body(globals.tools, console));
+    json = value === undefined ? undefined : toJson(value, "The return value");
+  } catch (error) {
+    if (isError(error)) host.fail(field(error, "message"), field(error, "name"), field(error, "stack"));
+    else host.fail(show(error), "", "");
+    return;
+  }
+  host.finish(json);
+};
 
-	function text(value) {
-		let rendered;
-		try {
-			rendered = outputText(value);
-		} catch (error) {
-			throw new TypeErrorCtor(error instanceof ErrorCtor ? error.message : String(error));
-		}
-		output("text", rendered);
-	}
-
-	function imageUrl(value) {
-		if (typeof value === "string") return value;
-		if (typeof value !== "object" || value === null || Array.isArray(value)) {
-			throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
-		}
-		if (value.image_url !== undefined) {
-			if (typeof value.image_url !== "string") throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
-			return value.image_url;
-		}
-		if (typeof value.type !== "string") throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
-		if (value.type !== "image") {
-			throw new TypeErrorCtor('image only accepts image blocks, got "' + value.type + '"');
-		}
-		if (typeof value.data !== "string" || value.data === "") throw new TypeErrorCtor("image expected image block data");
-		if (value.data.toLowerCase().startsWith("data:")) return value.data;
-		return "data:;base64," + value.data;
-	}
-
-	const IMAGE_SIGNATURES = [
-		["image/png", /^iVBORw0KGg/],
-		["image/jpeg", /^[/]9j[/](?!9)/],
-		["image/gif", /^R0lGOD[dl]h/],
-		["image/webp", /^UklG.{8}RUJQ/],
-	];
-
-	function image(value) {
-		const url = imageUrl(value);
-		if (url === "") throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
-		const colon = url.indexOf(":");
-		const scheme = colon === -1 ? "" : url.slice(0, colon).toLowerCase();
-		if (scheme === "http" || scheme === "https") {
-			throw new TypeErrorCtor("remote image URLs are not supported in tool outputs. Pass a base64 data URI instead");
-		}
-		const comma = url.indexOf(",");
-		const header = comma === -1 ? [] : url.slice(colon + 1, comma).split(";");
-		if (scheme !== "data" || comma === -1 || header.slice(1).every((part) => part.toLowerCase() !== "base64")) {
-			throw new TypeErrorCtor("invalid image output. Pass a base64 data URI instead");
-		}
-		const data = url.slice(comma + 1).replace(/\\s+/g, "");
-		if (data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
-			throw new TypeErrorCtor("invalid image output. The image data is not valid base64 (truncated or corrupted?)");
-		}
-		const head = data.slice(0, 16);
-		const signature = IMAGE_SIGNATURES.find(([, pattern]) => pattern.test(head));
-		if (!signature) {
-			throw new TypeErrorCtor("invalid image output. The image data is not a PNG, JPEG, GIF, or WebP image");
-		}
-		output("image", data, signature[0]);
-	}
-
-	function exit() {
-		let writesJson;
-		try {
-			writesJson = serializeWrites();
-		} catch (error) {
-			done(false, describeError(error));
-			throw EXIT;
-		}
-		done(true, undefined, writesJson);
-		throw EXIT;
-	}
-
-	const console = {};
-	for (const level of ["log", "info", "warn", "error", "debug"]) {
-		console[level] = (...args) => {
-			output("console", args.map(format).join(" "));
-		};
-	}
-	Object.freeze(console);
-
-	Object.defineProperty(globalThis, "tools", { value: toolsProxy, enumerable: true });
-	Object.defineProperty(globalThis, "ALL_TOOLS", { value: allTools, enumerable: true });
-	Object.defineProperty(globalThis, "console", { value: console, enumerable: true });
-	Object.defineProperty(globalThis, "text", { value: text, enumerable: true });
-	Object.defineProperty(globalThis, "image", { value: image, enumerable: true });
-	Object.defineProperty(globalThis, "exit", { value: exit, enumerable: true });
-
-	return {
-		settle(id, ok, payload) {
-			const entry = pending.get(id);
-			if (!entry) return;
-			pending.delete(id);
-			if (!ok) {
-				const error = new ErrorCtor(payload);
-				entry.reject(error);
-				return;
-			}
-			let value;
-			try {
-				value = payload === undefined ? undefined : parse(payload);
-			} catch (error) {
-				entry.reject(error);
-				return;
-			}
-			entry.resolve(value);
-		},
-		run(fn) {
-			let promise;
-			try {
-				promise = fn(toolsProxy, console);
-			} catch (error) {
-				done(false, describeError(error));
-				return;
-			}
-			promiseThen.call(
-				promise,
-				(value) => {
-					let json;
-					try {
-						json = serialize(value);
-					} catch (error) {
-						done(false, describeError(error));
-						return;
-					}
-					done(true, json, serializeWrites());
-				},
-				(error) => {
-					done(false, describeError(error));
-				},
-			);
-		},
-		stalled() {
-			if (finished || pending.size > 0) return false;
-			done(
-				false,
-				stringify({
-					name: "Error",
-					message:
-						"The script is waiting on a promise that can never settle: no tool call is pending, and timers do not exist here.",
-				}),
-			);
-			return true;
-		},
-	};
+return { run, settle };
 })`;

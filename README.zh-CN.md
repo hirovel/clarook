@@ -132,15 +132,6 @@ pnpm check
 
 改动依赖或包版本后，运行 `pnpm shrinkwrap` 按已安装的版本重新生成 `npm-shrinkwrap.json`；文件过期时打包检查会失败。
 
-在源码目录用真实 API 比较配置：
-
-```sh
-pnpm evaluate validate evals/tool-descriptions.json
-pnpm evaluate run evals/tool-descriptions.json .preview/evaluations/run-01
-```
-
-实验文件设置模型、基线、候选、任务与重复次数。结果包含独立产物验收、会话记录、CSV 和 HTML 报告。`pnpm evaluate report <结果目录>` 不调用 API，只重建报告。每轮使用新输出目录。结论限定于测试的模型和任务，不自动采用配置。
-
 ## 许可证
 
 [MIT](LICENSE)

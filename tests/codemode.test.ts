@@ -662,7 +662,7 @@ describe("codemode real worker", () => {
     }
   });
 
-  it("persists JSON snapshots with all string keys and keeps ephemeral values separate", async () => {
+  it("persists JSON snapshots with all string keys, keeps ephemeral values separate and survives scripts that overwrite built-ins", async () => {
     const log = new EventLog();
     // 此例不指定store,核对实际默认而不是测试helper的ephemeral选择。
     const runtime = createCodemode({ log, tools: () => [], settings: { maxWorkers: 1 } });
@@ -702,6 +702,31 @@ describe("codemode real worker", () => {
     expect(codemodeStore(log.events).review).toEqual({ items: [1], nan: null });
     await script(log, runtime, 'store("__proto__",undefined); store("review",undefined);');
     expect(codemodeStore(log.events)).toEqual({ constructor: 3, "": null });
+    // 脚本改写内建对象只影响它自己的代码,调用、输出、存储和结束都不经过被改写的方法。
+    const echo = executable("echo", async (args) => textResult(JSON.stringify(args)));
+    const tampering = createCodemode({ log, tools: () => [echo], settings: { maxWorkers: 1 } });
+    const tampered = await script(
+      log,
+      tampering,
+      `const define = Object.defineProperty, broken = () => { throw new Error("tampered"); };
+       for (const target of [Map.prototype, String.prototype, RegExp.prototype, Array.prototype])
+         for (const key of Reflect.ownKeys(target))
+           if (key !== "length") define(target, key, { value: broken, writable: true });
+       JSON.stringify = JSON.parse = Object.defineProperty = broken;
+       Promise.prototype.then = () => {};
+       Object.prototype.get = broken;
+       text(await tools.echo({ n: 1 })); text({ a: [1] }); image(${JSON.stringify(image)});
+       console.log("c", { b: 2 }); store("review", { items: [4] }); store("constructor", undefined);
+       if (load("review").items[0] !== 4) throw new Error("load");
+       return tools.echo({ n: 2 });`,
+      { callableTools: [echo] },
+    );
+    expect(tampered.content).toEqual([
+      ...['{"n":1}', '{"a":[1]}'].map((text) => ({ type: "text", text })),
+      image,
+      ...['c {"b":2}', '{"n":2}'].map((text) => ({ type: "text", text })),
+    ]);
+    expect(codemodeStore(log.events)).toEqual({ review: { items: [4] }, "": null });
     await expect(
       createCodemode({ tools: () => [], settings: { maxWorkers: 1 } }).execute(
         { code: "return 1;" },
@@ -893,6 +918,30 @@ describe("codemode real worker", () => {
       host(tools),
     );
     expect(contentText(dynamic.content)).toBe("new");
+    // 模型不经脚本直接调用:没有执行,并写明脚本里的调用;隐藏的工具仍答不认识。
+    const calls = ["my-tool", "withheld"].map((name) => ({ id: name, name, args: {} }));
+    const log = new EventLog();
+    const [direct, withheld] = await executeCalls(calls, {
+      log,
+      callEvent: log.append({
+        type: "assistant/message",
+        at: "t",
+        text: "",
+        toolCalls: calls,
+        stopReason: "tool",
+      }),
+      tools: [inline],
+      callableTools: [
+        ...tools,
+        executable("withheld", async () => textResult("no"), { exposure: "hidden" }),
+      ],
+      approve: () => true,
+      execution: "parallel",
+      facts: {},
+    });
+    expect(direct?.isError).toBe(true);
+    expect(contentText(direct?.content ?? [])).toContain(`await tools.${value.canonical}(args)`);
+    expect(contentText(withheld?.content ?? [])).toBe('Unknown tool "withheld".');
   });
 
   it("preserves partial output on failure and marks caught unknown as an error", async () => {
@@ -922,7 +971,8 @@ describe("codemode real worker", () => {
     );
     expect(failed.isError).toBe(true);
     expect(contentText(failed.content)).toContain("before failure");
-    expect(contentText(failed.content)).toContain("boom");
+    // 错误带名称与脚本里的行号,模型据此改脚本。
+    expect(contentText(failed.content)).toMatch(/Error: boom\n.*script\.js:1/);
   });
 
   it("records full ordered output before truncation and validates options before starting a worker", async () => {

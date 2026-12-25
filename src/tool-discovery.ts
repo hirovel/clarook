@@ -1,4 +1,4 @@
-// BM25 与 schema 文本遍历改编自 pi 1.5.0 固定源码,来源和许可见 THIRD_PARTY_NOTICES.md。
+// 工具发现:哪些工具随请求声明,哪些要先搜到才声明;选择记进会话事件。
 import { Type } from "@sinclair/typebox";
 import { codemodeSettings, prepareCodemodeTool } from "./codemode.js";
 import { type AgentEvent, now } from "./events.js";

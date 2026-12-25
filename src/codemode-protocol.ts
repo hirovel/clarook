@@ -12,7 +12,6 @@ export type ScriptWorkerData = {
 };
 
 export type ScriptReply = {
-  type: "result";
   id: number;
   ok: boolean;
   payload: string | undefined;
@@ -27,6 +26,7 @@ export type ScriptMessage =
       args: string | undefined;
     }
   | { type: "output"; item: CodemodeOutputItem }
-  | { type: "done"; ok: true; value: string | undefined; writes: string }
-  | { type: "done"; ok: false; error: string }
+  /** writes 按首次写入的顺序:[键, JSON] 是写入,[键] 是删除。 */
+  | { type: "done"; ok: true; value: string | undefined; writes: [key: string, json?: string][] }
+  | { type: "done"; ok: false; message: string }
   | { type: "crash"; message: string };

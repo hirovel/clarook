@@ -8,14 +8,29 @@ export interface FuzzyMatch {
 const NO_MATCH: FuzzyMatch = { matches: false, score: 0 };
 const BOUNDARY = /[\s\-_./:]/;
 
+/** 从查询首字符的每次出现处各对一遍,取最好的:只从最早一处对起,opus55 的字母会被 anthropic 与 claude 拆走。 */
 function scan(query: string, text: string): FuzzyMatch {
   if (!query) return { matches: true, score: 0 };
-  if (query.length > text.length) return NO_MATCH;
+  let best = NO_MATCH;
+  for (
+    let at = text.indexOf(query[0] as string);
+    at >= 0;
+    at = text.indexOf(query[0] as string, at + 1)
+  ) {
+    const match = scanFrom(query, text, at);
+    // 从这里对不上,更靠后的位置也对不上。
+    if (!match.matches) break;
+    if (!best.matches || match.score < best.score) best = match;
+  }
+  return best;
+}
+
+function scanFrom(query: string, text: string, from: number): FuzzyMatch {
   let score = 0;
   let found = 0;
   let last = -1;
   let run = 0;
-  for (let i = 0; i < text.length && found < query.length; i++) {
+  for (let i = from; i < text.length && found < query.length; i++) {
     if (text[i] !== query[found]) continue;
     if (last === i - 1) {
       // 连续命中逐个加码奖励。
@@ -35,16 +50,17 @@ function scan(query: string, text: string): FuzzyMatch {
   return { matches: true, score: query === text ? score - 100 : score };
 }
 
-/** 不分大小写。"字母加数字"的查询匹配不上时,把两段对调再试一次(opus4 能找到 4-opus)。 */
+/** 不分大小写。"字母加数字"的查询把两段对调也试一次(opus4 能找到 4-opus),哪个好用哪个。 */
 export function fuzzyMatch(query: string, text: string): FuzzyMatch {
   const q = query.toLowerCase();
   const t = text.toLowerCase();
   const direct = scan(q, t);
-  if (direct.matches) return direct;
   const parts = /^([a-z]+)([0-9]+)$/.exec(q) ?? /^([0-9]+)([a-z]+)$/.exec(q);
   if (!parts) return direct;
   const swapped = scan(`${parts[2]}${parts[1]}`, t);
-  return swapped.matches ? { matches: true, score: swapped.score + 5 } : direct;
+  return swapped.matches && (!direct.matches || swapped.score + 5 < direct.score)
+    ? { matches: true, score: swapped.score + 5 }
+    : direct;
 }
 
 /** 查询按空白与斜线分成词,每个词都要匹配;结果按总分从好到差排,同分保持原顺序。 */

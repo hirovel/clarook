@@ -1,10 +1,10 @@
-// Worker/VM在仓库内维护,行为参考及派生许可见THIRD_PARTY_NOTICES.md。
+// 代码模式的工具一侧:列出脚本可用的工具,排队取得 Worker,把脚本的调用转给工具执行层,把结果交回模型。
 
 import { createHash } from "node:crypto";
 import { Type } from "@sinclair/typebox";
 import { renderDeclarations, renderToolSample } from "./codemode-declarations.js";
 import { type CodemodeModelCatalog, modelGlobals, modelGuidance } from "./codemode-models.js";
-import { ScriptRuntime } from "./codemode-runtime.js";
+import { runScript } from "./codemode-runtime.js";
 import { parseCodemodeSource } from "./codemode-source.js";
 import { assertCodemodeCall, prepareCodemodeStore } from "./codemode-store.js";
 import type { CodemodeOutputItem, CodemodeTool } from "./codemode-types.js";
@@ -136,31 +136,46 @@ function reserve(signal: AbortSignal, timeoutMs: number): Promise<void> {
 type Entry = { tool: Tool; name: string; declaration: CodemodeTool; sample: string };
 const identifier = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
+const scriptable = (tool: Tool): boolean =>
+  !tool.modelOnly && !tool.coordinator && tool.exposure !== "hidden";
+
+/** 工具在脚本里的名字。保留可读词干,用原名摘要消歧;库只收到唯一canonical名,没有旧名别名。 */
+function scriptName(name: string): string {
+  if (identifier.test(name)) return name;
+  const normalized = name.replace(/[^A-Za-z0-9_$]/g, "_");
+  const stem = /^[A-Za-z_$]/.test(normalized) ? normalized : `_${normalized}`;
+  const hash = createHash("sha256").update(name).digest("hex").slice(0, 12);
+  return `${stem.slice(0, 51)}_${hash}`;
+}
+
+/** 模型直接调用了只有脚本能用的工具:告诉它怎么调。没有脚本工具、或脚本也用不了它时不给说明。 */
+export function scriptCallHint(
+  name: string,
+  declared: readonly Tool[],
+  reachable: readonly Tool[],
+): string | undefined {
+  const runner = declared.find((tool) => codemodeSettings(tool));
+  return runner && reachable.some((tool) => tool.name === name && scriptable(tool))
+    ? `Tool "${name}" cannot be called directly. Call it from a ${runner.name} script: await tools.${scriptName(name)}(args).`
+    : undefined;
+}
+
 function catalog(tools: readonly Tool[]): Entry[] {
   const names = new Set<string>();
-  return tools
-    .filter((tool) => !tool.modelOnly && !tool.coordinator && tool.exposure !== "hidden")
-    .map((tool) => {
-      // 保留可读词干,用原名摘要消歧;库只收到唯一canonical名,没有旧名别名。
-      let name = tool.name;
-      if (!identifier.test(name)) {
-        const normalized = name.replace(/[^A-Za-z0-9_$]/g, "_");
-        const stem = /^[A-Za-z_$]/.test(normalized) ? normalized : `_${normalized}`;
-        const hash = createHash("sha256").update(name).digest("hex").slice(0, 12);
-        name = `${stem.slice(0, 51)}_${hash}`;
-      }
-      if (names.has(name)) throw new Error(`Ambiguous codemode identifier: ${name}`);
-      names.add(name);
-      const declaration: CodemodeTool = {
-        name,
-        description:
-          name === tool.name ? tool.description : `Wire tool: ${tool.name}. ${tool.description}`,
-        inputSchema: tool.parameters,
-        ...(tool.outputSchema && { outputSchema: tool.outputSchema }),
-        execute: () => undefined,
-      };
-      return { tool, name, declaration, sample: renderToolSample(declaration) };
-    });
+  return tools.filter(scriptable).map((tool) => {
+    const name = scriptName(tool.name);
+    if (names.has(name)) throw new Error(`Ambiguous codemode identifier: ${name}`);
+    names.add(name);
+    const declaration: CodemodeTool = {
+      name,
+      description:
+        name === tool.name ? tool.description : `Wire tool: ${tool.name}. ${tool.description}`,
+      inputSchema: tool.parameters,
+      ...(tool.outputSchema && { outputSchema: tool.outputSchema }),
+      execute: () => undefined,
+    };
+    return { tool, name, declaration, sample: renderToolSample(declaration) };
+  });
 }
 
 const RUNTIME_DESCRIPTION = [
@@ -479,75 +494,65 @@ export function createCodemode(options: {
           isError: true,
         };
       }
-      let reserved = true;
-      const sandbox = new ScriptRuntime({
-        tools: sandboxTools,
-        globals,
-        memoryLimitBytes: settings.memoryLimitMiB * 1024 * 1024,
-        timeoutMs: Math.max(1, deadline - (performance.now() - started)),
-        acquireWorker() {
-          if (!reserved) throw new Error("The script already settled.");
-          reserved = false;
-          return release;
-        },
-      });
+      let store: Readonly<Record<string, unknown>> = {};
       try {
         // 在真正取得worker槽后取快照,排队时间不冻结旧值。
         ctx.signal.throwIfAborted();
         assertActive();
-        const store = log ? prepareCodemodeStore(log.events, ctx.callEvent, ctx.callId) : undefined;
-        const result = await sandbox.execute(source.code, {
-          signal: ctx.signal,
-          ...(store && { store }),
-        });
-        await sandbox.close();
-        // close中止未await的宿主调用;gateway先写unknown,然后才形成外层可见结果。
-        await Promise.allSettled([...pending]);
-        if (log && result.ok && !ctx.signal.aborted && !unknown.size && !modelUnknown) {
-          assertActive();
-          assertCodemodeCall(log.events, ctx.callEvent, ctx.callId);
-          const writes = result.storeWrites;
-          if (Object.keys(writes.set).length || writes.delete.length)
-            log.append({
-              type: "codemode/store",
-              at: now(),
-              callEvent: ctx.callEvent,
-              callId: ctx.callId as string,
-              set: writes.set as Record<string, JsonValue>,
-              delete: writes.delete,
-            });
-        }
-        const content = outputContent(result.output);
-        if (result.ok && result.value !== undefined)
-          content.push({ type: "text", text: valueText(result.value) });
-        const diagnostics: ToolContent[] = [];
-        if (!result.ok)
-          diagnostics.push({
-            type: "text",
-            text: `Script error (${result.error.kind}): ${result.error.message}`,
-          });
-        // 失败诊断不受脚本输出预算影响;unknown固定正文由gateway统一追加。
-        const visible = limitOutput(
-          content,
-          source.options.maxOutputTokens ?? settings.maxOutputTokens,
-          ctx,
-          diagnostics,
-        );
-        if (modelUnknown)
-          throw new ToolOutcomeUnknownError("A model operation has no confirmed result.", {
-            partial: visible,
-          });
-        return {
-          content: visible,
-          ...(!result.ok || unknown.size ? { isError: true } : {}),
-        } satisfies ToolResult;
-      } finally {
-        await sandbox.close();
-        if (reserved) {
-          reserved = false;
-          release();
-        }
+        if (log) store = prepareCodemodeStore(log.events, ctx.callEvent, ctx.callId);
+      } catch (error) {
+        release();
+        throw error;
       }
+      const result = await runScript({
+        code: source.code,
+        tools: sandboxTools,
+        globals,
+        store,
+        memoryLimitBytes: settings.memoryLimitMiB * 1024 * 1024,
+        timeoutMs: Math.max(1, deadline - (performance.now() - started)),
+        signal: ctx.signal,
+        onExit: release,
+      });
+      // 脚本结束时未await的宿主调用已取消;gateway先写unknown,然后才形成外层可见结果。
+      await Promise.allSettled([...pending]);
+      if (log && result.ok && !ctx.signal.aborted && !unknown.size && !modelUnknown) {
+        assertActive();
+        assertCodemodeCall(log.events, ctx.callEvent, ctx.callId);
+        if (Object.keys(result.set).length || result.deleted.length)
+          log.append({
+            type: "codemode/store",
+            at: now(),
+            callEvent: ctx.callEvent,
+            callId: ctx.callId as string,
+            set: result.set as Record<string, JsonValue>,
+            delete: result.deleted,
+          });
+      }
+      const content = outputContent(result.output);
+      if (result.ok && result.value !== undefined)
+        content.push({ type: "text", text: valueText(result.value) });
+      const diagnostics: ToolContent[] = [];
+      if (!result.ok)
+        diagnostics.push({
+          type: "text",
+          text: `Script error (${result.kind}): ${result.message}`,
+        });
+      // 失败诊断不受脚本输出预算影响;unknown固定正文由gateway统一追加。
+      const visible = limitOutput(
+        content,
+        source.options.maxOutputTokens ?? settings.maxOutputTokens,
+        ctx,
+        diagnostics,
+      );
+      if (modelUnknown)
+        throw new ToolOutcomeUnknownError("A model operation has no confirmed result.", {
+          partial: visible,
+        });
+      return {
+        content: visible,
+        ...(!result.ok || unknown.size ? { isError: true } : {}),
+      } satisfies ToolResult;
     },
   });
   return Object.assign(tool, {

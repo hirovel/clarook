@@ -1,5 +1,6 @@
 // 工具执行的准备、审批、调度和原始输出归同一个 module,循环只交付调用及其固定身份。
 import { randomUUID } from "node:crypto";
+import { scriptCallHint } from "./codemode.js";
 import { type AgentEvent, now, type ToolCall } from "./events.js";
 import { recordEvent, toolOutput } from "./exchange.js";
 import { annotateResult, type FactsConfig } from "./facts.js";
@@ -410,8 +411,17 @@ async function executeGroup(
   const prepare = async (call: ToolCall): Promise<Prepared> => {
     if (signal.aborted) return { call, immediate: interruptedNotice(signal) };
     const tool = ctx.tools.find((t) => t.name === call.name);
-    if (!tool || (parent && tool.exposure === "hidden"))
-      return { call, immediate: `Unknown tool "${call.name}".` };
+    if (!tool || (parent && tool.exposure === "hidden")) {
+      const { callableTools: reachable = [] } = ctx;
+      const hint =
+        !parent &&
+        scriptCallHint(
+          call.name,
+          ctx.tools,
+          typeof reachable === "function" ? reachable() : reachable,
+        );
+      return { call, immediate: hint || `Unknown tool "${call.name}".` };
+    }
     if (parent && tool.modelOnly)
       return { call, immediate: `Tool "${call.name}" is only available for direct model calls.` };
     let checked: ReturnType<typeof prepareArgs>;

@@ -10,7 +10,7 @@ The checkpoint system, initial, update and turn-prefix instructions are copied f
 
 The explicit branch-summary format in `src/branch-summary.ts` is copied and adapted from `core/compaction/branch-summarization.ts` at the same commit. Clarook keeps its event-after-target navigation, source edits/exclusions, single-fact commit, original-log request receipts and current effort. It includes readable tool results, uses its existing context reserve, rejects unreadable native source windows, and omits Pi extension overrides and cumulative file-list trailers.
 
-Tool discovery in `src/tool-discovery.ts` adapts BM25 ranking, Unicode/identifier tokenization and local schema-reference text extraction from `packages/coding-agent/src/extensions/tool-search/tool.ts` at the same fixed commit. Clarook uses its existing TypeBox, tool execution and request snapshots. Active selections are written to its original route journal when accepted or invalidated; no Pi system-message store, script runtime, persistent search index or permanent loaded-intent cache is transplanted. Ordinary request ordering and per-server resource entry points remain Clarook's existing contracts.
+Tool search in `src/tool-search.ts`, cache warming in `src/cache-warming.ts` and the code mode parser, type rendering, runner, worker and prelude in `src/codemode-{source,declarations,runtime,worker,prelude}.ts` are Clarook's own implementations. Their behavior was written with Pi as a reference: field weights and result order of the search, the timing limits and savings threshold of cache warming, and the names of the script globals follow it. Earlier builds contained code adapted from Pi at the same commit. `src/codemode.ts` still adapts the worker queue, tool listing, discovery and store write rules from `packages/coding-agent/src/extensions/codemode/{execute,tool}.ts`. The license below covers both.
 
 License: MIT. See [licenses/pi-MIT.txt](licenses/pi-MIT.txt).
 
@@ -54,13 +54,9 @@ Ignore-file matching is delegated to `ignore` version `7.0.8` ([kaelzhang/node-i
 
 ## Codemode runtime
 
-Clarook maintains its own Node Worker/QuickJS implementation in `src/codemode-{runtime,worker,protocol,prelude,types,source,declarations}.ts`. Source parsing, declaration rendering and VM/RPC behavior are adapted from `packages/codemode/src` at Pi version `1.5.0`, commit `7d073328e44337d3292a7db9b0f0308f679c5e97`. Clarook does not depend on or bundle `@earendil-works/pi-codemode`. Local implementation retains only the Node execution path needed by Clarook; portable hosts, remote execution, durable workflows and snapshot facilities are not transplanted.
+Clarook runs scripts with its own Node Worker and QuickJS code; see the note on code mode under [Pi](#pi). It does not depend on or bundle `@earendil-works/pi-codemode`. Published packages bundle the exact `quickjs-wasi@3.6.2` engine dependency.
 
-`src/codemode.ts` adapts worker admission, tool-to-script values, discovery and successful branch-store write sets from `packages/coding-agent/src/extensions/codemode/{execute,tool}.ts` at that commit. Nested execution and persistent store writes use Clarook's original tool gateway and event log. Own JSON data properties preserve every string key, including `__proto__`, without a dependency patch. Published packages bundle the exact `quickjs-wasi@3.6.2` engine dependency.
-
-Copyright (c) 2025 Mario Zechner. License: MIT. See [licenses/pi-MIT.txt](licenses/pi-MIT.txt).
-
-`src/codemode-models.ts` follows the typed model operations contract in Pi's `packages/coding-agent/src/extensions/codemode/execute.ts` at the same version. `src/providers/openai-decisions.ts` follows its classifier mapping from `packages/ai/src/api/openai-decisions.ts`. Clarook maintains the current official OpenAI Decisions and Images adapters, uses the original journal for each operation receipt, and retains images through its existing tool output.
+`src/codemode-models.ts` follows the typed model operations contract in Pi's `packages/coding-agent/src/extensions/codemode/execute.ts` at version `1.5.0`. `src/providers/openai-decisions.ts` follows its classifier mapping from `packages/ai/src/api/openai-decisions.ts`. Clarook maintains the current official OpenAI Decisions and Images adapters, uses the original journal for each operation receipt, and retains images through its existing tool output.
 
 The runtime depends on `quickjs-wasi` version `3.6.2` ([vercel-labs/quickjs-wasi](https://github.com/vercel-labs/quickjs-wasi)), distributed under the MIT License. See [licenses/quickjs-wasi-MIT.txt](licenses/quickjs-wasi-MIT.txt) for its included copyright and license notice. This is a QuickJS VM heap limit, not a process-wide memory or external-side-effect guarantee.
 

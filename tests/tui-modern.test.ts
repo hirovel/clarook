@@ -119,6 +119,34 @@ describe("备用屏", () => {
     main.app.stop();
   });
 
+  it("往上翻看时改窗口宽度,视口顶端仍是同一段话,改回来不漂移", async () => {
+    const term = new VirtualTerminal(100, 24);
+    const text = Array.from({ length: 40 }, (_, part) =>
+      Array.from({ length: 60 }, (_, word) => `p${part}w${word}`).join(" "),
+    ).join("\n\n");
+    const { app } = boot(term, {
+      provider: scripted([{ text, toolCalls: [], stopReason: "end" }]),
+    });
+    await app.submit("hi");
+    app.tui.renderNow(true);
+    for (let page = 0; page < 3; page++) {
+      term.feed("\x1b[5~");
+      app.tui.renderNow(true);
+    }
+    const first = async () => (await term.screen()).join(" ").match(/p\d+w\d+/)?.[0] ?? "";
+    const before = await first();
+    expect(before).not.toBe("");
+    for (const width of [60, 140, 45]) {
+      term.resize(width, 24);
+      app.tui.renderNow(true);
+      expect((await first()).split("w")[0], `宽 ${width}`).toBe(before.split("w")[0]);
+    }
+    term.resize(100, 24);
+    app.tui.renderNow(true);
+    expect(await first()).toBe(before);
+    app.stop();
+  });
+
   it("请求卡头行带 OSC 133 提示标记,标记在整行最前", () => {
     const b = new Block(`${PROMPT_MARK}Request #1   m · turn\nchanged    x`);
     const lines = b.render(60);

@@ -1,59 +1,20 @@
-// 改编自 pi-codemode 1.5.0 (7d073328), packages/codemode/src/types.ts。
-// Copyright (c) 2025 Mario Zechner. MIT; 见 licenses/pi-MIT.txt。
+// 代码模式各文件共用的数据:交给脚本的函数,与脚本产生的输出。
 
 export type CodemodeJsonSchema = Record<string, unknown> | boolean;
 
-export interface CodemodeToolContext {
-  signal: AbortSignal;
-}
-
-/** 宿主函数仅接收 JSON 值与本轮取消信号。spread 供发现函数接收完整参数数组。 */
+/** 脚本可以调用的宿主函数:一个工具,或一个全局。参数与返回值都经过 JSON。 */
 export interface CodemodeTool {
   name: string;
   description?: string;
   inputSchema?: CodemodeJsonSchema;
   outputSchema?: CodemodeJsonSchema;
+  /** 把全部实参作为一个数组传入;缺省只传第一个。 */
   spread?: boolean;
-  execute(args: unknown, context: CodemodeToolContext): Promise<unknown> | unknown;
+  /** signal 在脚本结束时触发,不管是怎么结束的。 */
+  execute(input: unknown, context: { signal: AbortSignal }): unknown;
 }
 
-/** 保留脚本产生的原图文顺序，失败也返回已产生的输出。 */
+/** 按脚本产生的先后排列。console 标出来自 console.log 等的文字。 */
 export type CodemodeOutputItem =
   | { type: "text"; text: string; console?: true }
   | { type: "image"; data: string; mimeType: string };
-
-export type CodemodeCallStatus = "ok" | "error" | "cancelled";
-export interface CodemodeCall {
-  name: string;
-  status: CodemodeCallStatus;
-  durationMs: number;
-}
-
-export type CodemodeErrorKind = "script" | "timeout" | "aborted" | "sandbox";
-export interface CodemodeError {
-  kind: CodemodeErrorKind;
-  name?: string;
-  message: string;
-  stack?: string;
-}
-
-/** 只有成功执行形成写集，持久化仍由会话事件负责。 */
-export interface CodemodeStoreWrites {
-  set: Record<string, unknown>;
-  delete: string[];
-}
-
-export type CodemodeResult =
-  | {
-      ok: true;
-      value: unknown;
-      output: CodemodeOutputItem[];
-      calls: CodemodeCall[];
-      storeWrites: CodemodeStoreWrites;
-    }
-  | {
-      ok: false;
-      error: CodemodeError;
-      output: CodemodeOutputItem[];
-      calls: CodemodeCall[];
-    };
