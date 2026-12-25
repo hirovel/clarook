@@ -8,7 +8,7 @@
 // 另加 program(模型自己写的程序失败)与 probe(末尾探测可能不存在的文件)。
 // user、program、probe 是正常情况,缺省不列,--all 才列。
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentEvent } from "../src/events.js";
@@ -289,7 +289,9 @@ function main(argv: string[]): void {
   }
   if (!paths.length || !Number.isInteger(min) || min < 1) throw new Error(usage);
   const files = paths.flatMap(sessionFiles);
-  const backlog = readFileSync(new URL("../docs/backlog.md", import.meta.url), "utf8");
+  // 公开仓库不带 docs/:没有待办时所有问题都算新的。
+  const list = new URL("../docs/backlog.md", import.meta.url);
+  const backlog = existsSync(list) ? readFileSync(list, "utf8") : "";
   const report = collectSignals(files, backlog);
   if (against) {
     const before = collectSignals(sessionFiles(against), backlog);
