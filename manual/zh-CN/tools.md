@@ -36,14 +36,14 @@ podman build -t clarook - < Containerfile
 read -rs DEEPSEEK_API_KEY && export DEEPSEEK_API_KEY
 podman run --rm -it --init \
   -v "$PWD:$PWD:Z" -w "$PWD" \
-  -v clarook-home:/clarook \
+  -v "clarook-$(basename "$PWD"):/clarook" \
   -e DEEPSEEK_API_KEY \
   clarook
 ```
 
-- **项目。** 目录在容器里的路径不变。agent 在里面的改动就是对你真实文件的改动。`:Z` 让容器在开启 SELinux 的系统（例如 Fedora）上也能使用这个目录。
-- **key。** `-e` 后面只写名字，值取自你的 shell。key 不在镜像里，也不在进程列表里。换别的供应商就用它的变量，例如 `ANTHROPIC_API_KEY`。也可以去掉与 key 有关的两行，改用 `/login`，key 会存在 `clarook-home` 卷里。两种方式下，agent 运行的命令都读得到 key，所以用一个有额度上限的 key。
-- **会话。** 配置、登录信息和会话文件都在 `clarook-home` 卷里，不在你的主目录里。会话在 `/clarook/sessions` 下。容器删除后它们还在。`podman volume export clarook-home -o clarook-home.tar` 把它们复制出来。`podman volume rm clarook-home` 删除它们。
+- **项目。** 目录在容器里的路径不变。agent 在里面的改动就是对你真实文件的改动。其中有些文件之后会在你的机器上运行：git 钩子与 `.git/config`、包脚本、构建文件。在容器外运行 git 或脚本之前，先看一遍改动。`:Z` 让容器在开启 SELinux 的系统（例如 Fedora）上也能使用这个目录。
+- **key。** `-e` 后面只写名字，值取自你的 shell。key 不在镜像里，也不在进程列表里。换别的供应商就用它的变量，例如 `ANTHROPIC_API_KEY`。也可以去掉与 key 有关的两行，改用 `/login`，key 会存在卷里。两种方式下，agent 运行的命令都读得到 key，所以用一个有额度上限的 key。
+- **会话。** 配置、登录信息、会话和个人扩展都在一个卷里，不在你的主目录里。卷以项目目录命名。每个项目用自己的卷，因为 agent 能写这个卷：共用一个卷时，一个项目里留下的扩展会在下一个项目里运行。两个目录同名时会共用一个卷，需要分开就改名字。会话在 `/clarook/sessions` 下。容器删除后它们还在。目录名为 `app` 时，`podman volume export clarook-app -o clarook-app.tar` 把它们复制出来，`podman volume rm clarook-app` 删除它们。
 - **`--init`。** 先起一个小进程，转发停止信号，并清理已结束的后台命令。
 - **网络。** 容器需要网络才能连到供应商。agent 的命令也能使用同一个网络，包括你局域网里的其他机器。
 

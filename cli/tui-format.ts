@@ -122,11 +122,11 @@ export function diffText(lines: DiffLine[]): string[] {
 /** 已经写进文件的改动:带行号与上下文,段与段之间空一行标记。 */
 export function appliedDiff(diff: string): string {
   const parts = numberedDiff(diff);
-  const width = String(Math.max(0, ...parts.flat().map(({ line }) => line))).length;
+  const width = String(parts.flat().reduce((most, { line }) => Math.max(most, line), 0)).length;
   const lines = parts.flatMap((part, i) => [
     ...(i > 0 ? [c.subtle(`${" ".repeat(width)} …`)] : []),
-    ...part.map(({ kind, text, line }) => {
-      const shown = `${String(line).padStart(width)} ${kind} ${plainDisplayText(text)}`;
+    ...part.map(({ kind, text, line, noNewline }) => {
+      const shown = `${String(line).padStart(width)} ${kind} ${plainDisplayText(text)}${noNewline ? "  (no newline at end of file)" : ""}`;
       return kind === "-" ? DEL(shown) : kind === "+" ? ADD(shown) : c.subtle(shown);
     }),
   ]);

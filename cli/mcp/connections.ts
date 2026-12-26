@@ -12,6 +12,7 @@ import {
 } from "./client.js";
 import type { McpConfig, ResolvedServer } from "./config.js";
 import { mcpBearer } from "./oauth.js";
+import { connectionFailure } from "./redact.js";
 
 export type ConnectionOptions = {
   log: EventLog;
@@ -187,9 +188,11 @@ export class Connection {
         toolCount: this.definitions.length,
         ms: Date.now() - started,
       });
-    } catch (error) {
+    } catch (caught) {
+      // 原错误不挂在 cause 上:它的文字里可能有配置里的密钥。
+      const error = new Error(connectionFailure(this.server, caught));
       this.status.phase = "failed";
-      this.status.error = (error as Error).message;
+      this.status.error = error.message;
       this.status.ms = Date.now() - started;
       this.emit({
         kind: "server",

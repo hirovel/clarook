@@ -87,17 +87,22 @@ function saveSelection(
   log.append({ type: "tools/selection", at: now(), names, reason });
 }
 
+/** 声明中的工具,加上先前选过、服务器还在连接的:它们只是没到,不算缺失。 */
+function selectedNames(tools: readonly Tool[], previous: readonly string[] | undefined): string[] {
+  const connecting = sourcesOf(tools).filter((source) => source.state === "connecting");
+  const present = new Set(tools.map((tool) => tool.name));
+  return [
+    ...projectTools(tools, previous).map((tool) => tool.name),
+    ...(previous ?? []).filter(
+      (name) => !present.has(name) && connecting.some((source) => ownsTool(source, name)),
+    ),
+  ];
+}
+
 /** 请求才接纳当前有效目录;恢复缺失名至此失效,不保存第二份 pending 状态。 */
 export function reconcileToolSelection(log: EventLog, tools: readonly Tool[]): void {
   const previous = selection(log.events);
-  const names = projectTools(tools, previous).map((tool) => tool.name);
-  // 服务器还在连接时,先前选过的工具只是没到,不算缺失。
-  const connecting = sourcesOf(tools).filter((source) => source.state === "connecting");
-  const present = new Set(tools.map((tool) => tool.name));
-  const expected = (previous ?? []).filter(
-    (name) => !present.has(name) && connecting.some((source) => ownsTool(source, name)),
-  );
-  saveSelection(log, [...names, ...expected], "reconcile", previous);
+  saveSelection(log, selectedNames(tools, previous), "reconcile", previous);
 }
 
 /** 撤回来自实际目录生命周期,dispose/reload候选不得借此修改旧路线。 */
@@ -165,13 +170,12 @@ export function createToolSearch(options: {
       if (!Number.isInteger(max) || max <= 0) throw new Error("limit must be a positive integer");
       signal.throwIfAborted();
       const sources = () => options.sources?.() ?? [];
-      await waitForSources(sources(), signal, SOURCE_WAIT_MS);
+      await waitForSources(sources, signal, SOURCE_WAIT_MS);
       signal.throwIfAborted();
       if (options.active && !options.active()) throw new Error("Tool discovery scope is inactive.");
       const all = options.tools();
       const previous = selection(options.log.events);
-      const active = projectTools(all, previous);
-      const names = new Set(active.map((entry) => entry.name));
+      const names = new Set(selectedNames(all, previous));
       const matches = rankToolSearch(
         query,
         all.filter(

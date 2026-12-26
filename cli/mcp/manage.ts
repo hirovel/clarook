@@ -1,9 +1,9 @@
 // clarook mcp add / remove / list:只改服务器声明,或把声明的服务器各连一次报告结果;不开会话。
-import { existsSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { defaultConfigPath, type KernelConfig, updateConfig } from "../../src/config.js";
 import { EventLog } from "../../src/log.js";
-import { crashReason } from "../crash-log.js";
 import { plainDisplayText } from "../tui-format.js";
 import { visibleWidth } from "../ui/index.js";
 import { toolAllowed } from "./bridge.js";
@@ -96,8 +96,13 @@ function userServers(config: Pick<KernelConfig, "mcp">): Servers {
 }
 
 function updateServers(cwd: string, local: boolean, change: (servers: Servers) => Servers): void {
-  if (local) updateProjectMcpServers(cwd, change);
-  else
+  if (local) {
+    const file = projectFile(cwd);
+    // 克隆来的仓库里它可能是指向别处 JSON 的链接;写穿它就改了用户的别的文件。
+    if (existsSync(file) && dirname(realpathSync.native(file)) !== realpathSync.native(cwd))
+      throw new Error(`${file} is a link to a file outside this folder. Edit that file directly.`);
+    updateProjectMcpServers(cwd, change);
+  } else
     updateConfig((config) => ({
       ...config,
       mcp: { ...config.mcp, servers: change(userServers(config)) },
@@ -188,55 +193,6 @@ export function removeMcpServer(
   }`;
 }
 
-/** 这台服务器的配置与登录里不能打出来的值。三个字符以内的(1、on)当不成凭据,遮掉只会弄坏原因。 */
-function secretsOf({ name, config }: ResolvedServer): string[] {
-  const headers = Object.values(config.headers ?? {});
-  const values = [
-    ...Object.values(config.env ?? {}),
-    ...headers,
-    // "Bearer xxx" 里服务器可能只回显后一段。
-    ...headers.map((value) => value.trim().split(/\s+/).at(-1)),
-    config.oauth?.clientSecret,
-  ];
-  if (config.url) {
-    if (URL.canParse(config.url)) {
-      const url = new URL(config.url);
-      values.push(url.password, ...url.searchParams.values());
-    }
-    try {
-      const stored = new McpAuthStore().get(name, config.url);
-      values.push(stored?.tokens?.accessToken, stored?.tokens?.refreshToken, stored?.client.secret);
-    } catch {
-      // 凭据文件写坏时连接本身已经报错。
-    }
-  }
-  return (
-    values
-      // 多行的值(证书)可能只回显其中一行。
-      .flatMap((value) => (value === undefined ? [] : [value, ...value.split(/\r?\n/)]))
-      .filter((value) => value.trim().length > 3)
-      .sort((a, b) => b.length - a.length)
-  );
-}
-
-/** 失败原因来自服务器的 stderr 或响应正文:先去控制字符,再遮配置里的值,最后按形状再遮一遍并限长。 */
-function failureReason(server: ResolvedServer, error: unknown): string {
-  let text = plainDisplayText(error instanceof Error ? error.message : String(error));
-  const prefix = `mcp ${server.name}: `;
-  if (text.startsWith(prefix)) text = text.slice(prefix.length);
-  for (const raw of secretsOf(server)) {
-    const secret = plainDisplayText(raw);
-    text = text.replaceAll(secret, "[redacted]");
-    // 客户端只留服务器输出的前几百个字符,值可能正好断在末尾。
-    for (let length = secret.length - 1; length > 3; length--)
-      if (text.endsWith(secret.slice(0, length))) {
-        text = `${text.slice(0, -length)}[redacted]`;
-        break;
-      }
-  }
-  return crashReason(text);
-}
-
 /**
  * 同时连接全部服务器,每台一行。trusted 为 false 时项目的 .mcp.json 连读都不读:
  * 未受信目录里的命令不该因为一条查看命令就被启动。
@@ -250,7 +206,11 @@ export async function listMcpServers(
   const project: ProjectMcpFile | null = options.trusted ? (readProjectMcpFile(cwd) ?? null) : null;
   const mcp = mcpConfigOf(config.mcp);
   const servers = new Map(
-    loadMcpServers(mcp, cwd, process.env, project).map((server) => [server.name, server]),
+    // npx 会先用当前目录 node_modules 里的同名程序,所以没受信时连自己的服务器也不在这个目录里起。
+    loadMcpServers(mcp, options.trusted ? cwd : homedir(), process.env, project).map((server) => [
+      server.name,
+      server,
+    ]),
   );
   const connections = new McpConnections();
   let failed = false;
@@ -273,7 +233,7 @@ export async function listMcpServers(
     } catch (error) {
       failed = true;
       const unset = server.missing.length ? ` · unset variables: ${server.missing.join(", ")}` : "";
-      return `failed · ${where}${unset} · ${failureReason(server, error)}`;
+      return `failed · ${where}${unset} · ${(error as Error).message.replace(`mcp ${server.name}: `, "")}`;
     }
   };
   try {

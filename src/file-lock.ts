@@ -4,7 +4,7 @@ import lockfile from "proper-lockfile";
 
 /** 本机文件的写入资格;长持有靠心跳恢复崩溃遗留,调用方在写入和释放时检查归属。 */
 export function lockFile(file: string) {
-  mkdirSync(dirname(resolve(file)), { recursive: true });
+  mkdirSync(dirname(resolve(file)), { recursive: true, mode: 0o700 });
   const path = existsSync(file)
     ? realpathSync(file)
     : join(realpathSync(dirname(resolve(file))), basename(file));

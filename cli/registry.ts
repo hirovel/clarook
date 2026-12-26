@@ -102,7 +102,7 @@ export async function refreshRegistry(
       throw new Error("models.dev returned an unexpected body");
     // 原文近七兆字节,每次启动都要整份解析;缓存只留用到的字段。
     const data = slimRegistry(full);
-    mkdirSync(dirname(path), { recursive: true });
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     // 原子替换:两个进程同时刷新时,另一个读不到半份缓存。
     writeFileAtomic(path, JSON.stringify(data), 0o666);
     return data;

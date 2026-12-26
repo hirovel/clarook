@@ -69,6 +69,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Security
 
+- The reason an MCP server failed to start no longer contains values from its configuration. `clarook once` and the interface showed it, and a script or `tool_search` that needed the server passed it on to the model. `env`, `headers`, sign-in tokens, credentials in the URL, and arguments that look like a key are replaced with `[redacted]`, and the reason is one line of up to 300 characters.
+- The data folder, `~/.clarook` by default, is created so that only your user can open it. An existing folder keeps its permissions; `chmod 700 ~/.clarook` changes them.
+- Error messages of extensions that fail to load no longer send control characters to the terminal.
 - An API key or token with a line break inside it, such as a token file with two lines, is no longer shown in the error message. The request is not sent, and the error names the header only. This applies to model providers, the model list, MCP servers, the llama.cpp router and Hugging Face.
 - `clarook llama` removes control characters from model names, search results and error messages that come from the server before printing them.
 - Resuming a session in the interface no longer takes the extension list, extension discovery, extension options or `afterEdit` from the session file. A session file written by someone else could name a module to load or a command to run after edits; these settings now always follow your current settings, as they already did in `clarook once` and `clarook rpc`.
@@ -154,6 +157,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- An MCP server that writes to stderr without line breaks no longer uses memory without limit and ends Clarook. A line is logged at 64 KiB at the latest.
 - A syntax error in `.mcp.json` no longer quotes the file's content, which could contain a key.
 - When an MCP server exits at startup, the message shows its exit code and the last line it wrote to stderr, for example `process exited (code 3): missing API token`. It used to say only `process is not running`. `clarook once` now prints failed MCP servers on stderr; the run continues.
 - An extension that fails to load is named in the error, together with `--extension-discovery off`, which starts without the extensions found in folders.

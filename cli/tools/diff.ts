@@ -75,6 +75,8 @@ export function hunks(lines: DiffLine[], context = 2): (DiffLine | { kind: "…"
   return out;
 }
 
+/** 跟在缺末尾换行的那一行后面,自成一行;不算进行号。 */
+const NO_NEWLINE = "\n\\ No newline at end of file";
 /** 改动上下各留几行。 */
 const CONTEXT = 3;
 /** 超过这么多字符就不记:整份重写之类,看 /diff。 */
@@ -127,6 +129,19 @@ export function replacementsDiff(
       atEnd && text === ""
         ? removed.map((each): DiffLine => ({ kind: "-", text: each }))
         : diffLines(removed.join("\n"), atEnd ? text.replace(/\n$/, "") : text);
+    // 只加或只去掉了末尾的换行:没有一行的文字变了,照 diff 的惯例写成最后一行换成自己,并标出缺换行的那一侧。
+    const tail = changed.at(-1);
+    if (atEnd && tail && changed.every(({ kind }) => kind === " ")) {
+      const endsNow = text.endsWith("\n");
+      if (endsNow !== content.endsWith("\n")) {
+        const mark = NO_NEWLINE;
+        changed.pop();
+        changed.push(
+          { kind: "-", text: endsNow ? tail.text + mark : tail.text },
+          { kind: "+", text: endsNow ? tail.text : tail.text + mark },
+        );
+      }
+    }
     const head = Math.max(0, first - CONTEXT);
     const all = [
       ...same(old.slice(head, first)),
@@ -144,9 +159,12 @@ export function replacementsDiff(
   return out.join("\n");
 }
 
+/** noNewline:文件在这一行结束,末尾没有换行。 */
+type NumberedLine = DiffLine & { line: number; noNewline?: true };
+
 /** 读回 unified diff,每行带上行号:删掉的行用改前的,其余用改后的。 */
-export function numberedDiff(diff: string): (DiffLine & { line: number })[][] {
-  const hunks: (DiffLine & { line: number })[][] = [];
+export function numberedDiff(diff: string): NumberedLine[][] {
+  const hunks: NumberedLine[][] = [];
   let was = 0;
   let now = 0;
   for (const text of diff.split("\n")) {
@@ -154,6 +172,11 @@ export function numberedDiff(diff: string): (DiffLine & { line: number })[][] {
     if (header) {
       [was, now] = [Number(header[1]), Number(header[2])];
       hunks.push([]);
+      continue;
+    }
+    if (text.startsWith("\\")) {
+      const last = hunks.at(-1)?.at(-1);
+      if (last) last.noNewline = true;
       continue;
     }
     const kind = text[0] as DiffLine["kind"];

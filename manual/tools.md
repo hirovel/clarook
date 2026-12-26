@@ -36,14 +36,14 @@ Then start it in the project folder. Do not start it in your home directory, bec
 read -rs DEEPSEEK_API_KEY && export DEEPSEEK_API_KEY
 podman run --rm -it --init \
   -v "$PWD:$PWD:Z" -w "$PWD" \
-  -v clarook-home:/clarook \
+  -v "clarook-$(basename "$PWD"):/clarook" \
   -e DEEPSEEK_API_KEY \
   clarook
 ```
 
-- **Project.** The folder has the same path inside the container. Changes the agent makes there are changes to your real files. `:Z` lets the container use the folder on systems with SELinux, such as Fedora.
-- **Key.** `-e` with only the name takes the value from your shell. The key is not in the image and not in the process list. For another provider, use its variable, such as `ANTHROPIC_API_KEY`. You can also leave out both key lines and use `/login`, which saves the key in the `clarook-home` volume. Either way, commands the agent runs can read the key, so use one with a spending limit.
-- **Sessions.** Config, login and session files are in the `clarook-home` volume, not in your home directory. Sessions are under `/clarook/sessions`. They stay when the container is removed. `podman volume export clarook-home -o clarook-home.tar` copies them out. `podman volume rm clarook-home` deletes them.
+- **Project.** The folder has the same path inside the container. Changes the agent makes there are changes to your real files. Some of those files run on your machine later: git hooks and `.git/config`, package scripts, build files. Read the changes before you run git or a script outside the container. `:Z` lets the container use the folder on systems with SELinux, such as Fedora.
+- **Key.** `-e` with only the name takes the value from your shell. The key is not in the image and not in the process list. For another provider, use its variable, such as `ANTHROPIC_API_KEY`. You can also leave out both key lines and use `/login`, which saves the key in the volume. Either way, commands the agent runs can read the key, so use one with a spending limit.
+- **Sessions.** Config, login, sessions and personal extensions are in a volume, not in your home directory. The volume is named after the project folder. Each project gets its own, because the agent can write to it: with a shared volume, an extension left by one project would run in the next. Two folders with the same name share a volume unless you change the name. Sessions are under `/clarook/sessions`. They stay when the container is removed. For a folder named `app`, `podman volume export clarook-app -o clarook-app.tar` copies them out and `podman volume rm clarook-app` deletes them.
 - **`--init`.** Runs a small first process that passes on stop signals and cleans up finished background commands.
 - **Network.** The container needs the network to reach the provider. The agent's commands can use the same network, including other machines on your local network.
 

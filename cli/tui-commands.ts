@@ -718,7 +718,8 @@ export function applyTools(ctx: TuiContext): void {
 async function toolsCommand(ctx: TuiContext, arg: string): Promise<void> {
   const off = ctx.slots.disabledTools;
   const [sub = "", ...names] = arg.split(/\s+/).filter(Boolean);
-  const known = (n: string) => ctx.tools.some((t) => t.name === n);
+  const late = ctx.slots.lateTools;
+  const known = (n: string) => ctx.tools.some((t) => t.name === n) || late.expects(n);
   if (sub === "on" || sub === "off" || sub === "only") {
     const bad = names.filter((n) => !known(n));
     if (bad.length > 0 || names.length === 0) {
@@ -731,7 +732,14 @@ async function toolsCommand(ctx: TuiContext, arg: string): Promise<void> {
     if (sub === "only") {
       off.clear();
       for (const t of ctx.tools) if (!names.includes(t.name)) off.add(t.name);
-    } else for (const n of names) sub === "on" ? off.delete(n) : off.add(n);
+      late.only(names);
+    } else
+      for (const n of names)
+        if (sub === "off") off.add(n);
+        else {
+          off.delete(n);
+          late.allow(n);
+        }
     applyTools(ctx);
     ctx.note(c.muted(`· tools ${ctx.slots.state.tools}; applies from the next request`));
     return;

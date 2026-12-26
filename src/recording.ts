@@ -404,7 +404,7 @@ export class Recording {
       if (this.queue.length || this.dirty.size) this.claim();
       while (this.queue.length) {
         const op = this.queue[0] as Write;
-        mkdirSync(dirname(op.file), { recursive: true });
+        mkdirSync(dirname(op.file), { recursive: true, mode: 0o700 });
         let fd: number | undefined;
         try {
           // O_CREAT 不带 O_TRUNC:已有文件原样打开,没有时创建;不必先查是否存在。

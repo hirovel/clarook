@@ -32,6 +32,7 @@ import {
 } from "../src/session-work.js";
 import { mergeSetup } from "../src/setup.js";
 import { type ChildInfo, type TaskSessions, unreadableChildNotice } from "../src/subagent.js";
+import type { ToolSource } from "../src/tool-sources.js";
 import type { Tool } from "../src/tools.js";
 import { withoutAttachments } from "./attachments.js";
 import { createAutocompleteProvider } from "./autocomplete.js";
@@ -58,6 +59,7 @@ import { GoalController, unfinishedGoal } from "./goal.js";
 import { RequestInspector, type SessionSource } from "./inspector.js";
 import { fmtTok, plural } from "./inspector-format.js";
 import { extensionKeys, K, keyLabel, pressed } from "./keybindings.js";
+import { LateTools } from "./late-tools.js";
 import { LoopController, unfinishedLoops } from "./loop.js";
 import type { McpServerStatus } from "./mcp/bridge.js";
 import type { McpPolicyAccess } from "./mcp/policy.js";
@@ -291,6 +293,8 @@ export type TuiAppDeps = {
   /** MCP 桥接:/mcp 列状态,登录后重开那一台失败的服务器。工具本身已在 tools 里。 */
   mcp?: {
     statuses(): McpServerStatus[];
+    sources?(): ToolSource[];
+    waitForDeclared?(selected: readonly string[], signal?: AbortSignal): Promise<void>;
     waitingFor?(): string[];
     reconnect?(name: string): Promise<McpServerStatus | undefined>;
   };
@@ -837,6 +841,16 @@ export function createTuiApp(
         descriptions: { ...deps.toolPrompts?.descriptions },
       },
       disabledTools,
+      lateTools: new LateTools(
+        () => deps.mcp?.sources?.() ?? [],
+        () => tools,
+        (names) => {
+          if (!ctx.active()) return;
+          for (const name of names) disabledTools.add(name);
+          applyTools(ctx);
+          ctx.updateStatus();
+        },
+      ),
     },
     children: { views: [], slots: new Map() },
     dialog: {
@@ -1369,9 +1383,12 @@ export function createTuiApp(
       )
         return false;
       const images = ctx.draftImages;
+      const { shellAsText } = ctx.view;
       ctx.draftImages = [];
       const cleared = editor.clear(() => {
         ctx.draftImages = [...images, ...ctx.draftImages];
+        // 标成聊天文字的 "!…" 找回来仍是聊天文字,不变成 shell 命令。
+        ctx.view.shellAsText = shellAsText;
       });
       if (!cleared) ctx.draftImages = images;
       else tui.requestRender();
@@ -1803,6 +1820,7 @@ export function createTuiApp(
         const off = ctx.slots.disabledTools;
         off.clear();
         for (const tool of ctx.tools) if (!names.includes(tool.name)) off.add(tool.name);
+        ctx.slots.lateTools.only(names);
         applyTools(ctx);
         ctx.updateStatus();
       },

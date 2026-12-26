@@ -83,13 +83,23 @@ async function run(): Promise<number> {
   }
   if (command === "list" && name === undefined && plain && !local) {
     const abort = new AbortController();
-    process.once("SIGINT", () => abort.abort());
+    let stopped = 0;
+    // 服务器各在自己的进程组里,关掉终端不会带走它们,三种停止信号都要走清理。
+    for (const [name, code] of [
+      ["SIGINT", 130],
+      ["SIGTERM", 143],
+      ["SIGHUP", 129],
+    ] as const)
+      process.once(name, () => {
+        stopped ||= code;
+        abort.abort();
+      });
     const { config } = loadConfig();
     const result = await listMcpServers(config, cwd, {
       trusted: trusted(config),
       signal: abort.signal,
     });
-    if (abort.signal.aborted) return 130;
+    if (stopped) return stopped;
     console.log(result.lines.join("\n") || "No MCP servers configured.");
     if (result.skipped) console.error(result.skipped);
     return result.failed ? 1 : 0;

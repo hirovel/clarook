@@ -38,6 +38,7 @@ import {
   navigationRequest,
   replacementCallbacks,
 } from "./extensions.js";
+import { LateTools } from "./late-tools.js";
 import { mcpEvent, renderMcpEvent } from "./mcp/bridge.js";
 import { prepareChoice } from "./model-settings.js";
 import { useProxyFromEnv } from "./proxy.js";
@@ -380,6 +381,21 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       transformed ? text : (expandInvocation(source, invocable()) ?? text);
     /** 为当前 session 建立运行绑定;换会话时在同一组变量上重建。返回 false 表示已在退出。 */
     const bind = async (directory = process.cwd()): Promise<boolean> => {
+      const lateTools = new LateTools(
+        () => runtime.mcp.sources(),
+        () => runtime.tools,
+        (names) => {
+          args = { ...args, disabledTools: [...(args.disabledTools ?? []), ...names] };
+          recordTools();
+        },
+      );
+      const recordTools = () =>
+        log.append({
+          type: "session/slot",
+          at: now(),
+          slot: "tools",
+          value: args.disabledTools?.length ? `off: ${args.disabledTools.join(" ")}` : "all",
+        });
       preparation = prepareSessionRuntime({
         reportExtensionError: (message) => console.error(message),
         startup: (perform) => {
@@ -398,12 +414,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
             .map((tool) => tool.name)
             .filter((name) => !names.includes(name));
           args = { ...args, disabledTools: off };
-          log.append({
-            type: "session/slot",
-            at: now(),
-            slot: "tools",
-            value: off.length ? `off: ${off.join(" ")}` : "all",
-          });
+          lateTools.only(names);
+          recordTools();
         },
         requestShutdown() {
           if (rpc) shutdown.abort();
@@ -843,6 +855,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     if (admission.status === "accepted") outcome = await settle(admission.completion);
     else await settle(Promise.resolve(outcome));
     if (fatalDetail) return;
+    // 工具表里补上运行中才连上的服务器,恢复会话时才知道少了什么。
+    recordSetup();
     const fresh = log.events.slice(startIndex);
     const last = [...fresh].reverse().find((e) => e.type === "assistant/message");
     const text = last?.type === "assistant/message" ? last.text : "";

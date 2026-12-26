@@ -4,6 +4,7 @@ import { costOf, fmtCostApprox } from "../src/cost.js";
 import { type AgentEvent, now, sideRequestAsking } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
+import { selection } from "../src/tool-discovery.js";
 import { fmtTok, pctOf } from "./inspector-format.js";
 import { textReview } from "./session-view.js";
 import { c, markdownTheme } from "./theme.js";
@@ -127,8 +128,9 @@ export function btwCommand(ctx: TuiContext, question: string): void {
   const from = log.events.length;
   open(ctx, log, ex);
   const prompt = SIDE_PROMPT + question;
-  ctx.agent
-    .ask(prompt, abort.signal)
+  // 与正常请求同一份工具声明:旁问是第一次请求时,同样先等声明给模型的 MCP 服务器。
+  Promise.resolve(ctx.deps.mcp?.waitForDeclared?.(selection(log.events) ?? [], abort.signal))
+    .then(() => ctx.agent.ask(prompt, abort.signal))
     .then(
       ({ request, turn }) => {
         ex.request = request;

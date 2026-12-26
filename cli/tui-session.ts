@@ -213,7 +213,10 @@ export async function startTuiSession(options: {
   const defaults = (): SessionSetup => {
     const args = boot.resolve(runArgs());
     // 新会话与换会话的起点是用户自己的设置;项目层只在目标目录受信时由那次准备再给。
-    const model = args.model ?? firstRunModel(boot.config)?.model ?? boot.config.default;
+    // 会话开着时问它的登记簿:扩展也可能登记了供应商。
+    const registry = current?.runtime?.registry;
+    const start = registry ? registry.startModel() : firstRunModel(boot.config);
+    const model = args.model ?? start?.model ?? boot.config.default;
     const values = { ...userSettings(args), model };
     return { values, tools: [], descriptions: boot.config.toolPrompts?.descriptions ?? {} };
   };
@@ -669,7 +672,9 @@ export async function startTuiSession(options: {
     // hook等待期间的新稿在这里成为基线;原准备阶段的变化检查保持不变。
     const draft = old.view.draft();
     const originalSetup = old.view.setup();
-    const setupBefore = JSON.stringify(originalSetup);
+    // 工具表不算:服务器随时可能连上,那不是用户改了设置;用户的开关在 values 里。
+    const comparable = ({ tools: _, ...setup }: SessionSetup) => JSON.stringify(setup);
+    const setupBefore = comparable(originalSetup);
     const position = sessionHistory(old.session.log.events).position;
     const source = selected.target.source;
     const reloading = selected.action === "reload";
@@ -835,7 +840,7 @@ export async function startTuiSession(options: {
             old.view.work.busy ||
             old.view.inputReading ||
             (!reloading && old.view.draft() !== draft) ||
-            JSON.stringify(old.view.setup()) !== setupBefore ||
+            comparable(old.view.setup()) !== setupBefore ||
             (reloading &&
               (old.session.sessions.busy ||
                 current !== old ||

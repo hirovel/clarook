@@ -1228,6 +1228,16 @@ describe("按键", () => {
       expect(app.draft()).toBe(`keep ${long}`);
       expect(doc(app)).toContain("[paste #1 +12 lines]");
       expect(doc(app)).toContain("1 image(s) attached");
+      // 改成聊天文字的 ! 开头草稿,清掉再撤销仍是聊天文字,Enter 不会把它当命令跑。
+      app.setDraft("");
+      term.feed("!echo hi");
+      term.feed("\x1b");
+      await vi.waitFor(() => expect(doc(app)).toContain("Chat text"));
+      term.feed("\x03");
+      term.feed("\x1f");
+      expect(app.draft()).toBe("!echo hi");
+      expect(doc(app)).toContain("Chat text");
+      app.setDraft(`keep ${long}`);
       // 有界面盖着输入框时,Ctrl+C 不动看不见的草稿,照旧确认退出。
       term.feed("\x1bi");
       term.feed("\x03");

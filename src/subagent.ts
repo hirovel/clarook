@@ -300,7 +300,7 @@ export type TaskToolOptions = {
   /** 可重新解析的模型定位符与本次实际执行预算一起交付。 */
   model: ResolvedModel | (() => ResolvedModel);
   /** 每次派发装配自己的资源,结束时释放。数组适用于无状态的内核工具。 */
-  tools: Tool[] | ((log: EventLog) => Promise<ChildTools>);
+  tools: Tool[] | ((log: EventLog, signal: AbortSignal) => Promise<ChildTools>);
   runner?: SubagentRunner;
   scopes?: ScopeRegistry;
   defaultScope?: string;
@@ -1272,7 +1272,7 @@ export class TaskSessions {
             controller.signal.throwIfAborted();
             resources = Array.isArray(opts.tools)
               ? { tools: opts.tools, dispose: async () => {} }
-              : await opts.tools(childLog);
+              : await opts.tools(childLog, controller.signal);
             controller.signal.throwIfAborted();
             if (!Array.isArray(opts.tools)) {
               delete slots.beforeToolCall;
@@ -1309,8 +1309,8 @@ export class TaskSessions {
                   level: level + 1,
                   tools:
                     typeof factory === "function"
-                      ? async (nestedLog) => {
-                          const nested = await factory(nestedLog);
+                      ? async (nestedLog, signal) => {
+                          const nested = await factory(nestedLog, signal);
                           return {
                             ...nested,
                             tools: nested.tools.filter((tool) => allowed.has(tool.name)),

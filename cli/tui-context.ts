@@ -23,6 +23,7 @@ import type {
 } from "./extensions.js";
 import type { GoalController } from "./goal.js";
 import type { RequestInspector } from "./inspector.js";
+import type { LateTools } from "./late-tools.js";
 import type { LoopController } from "./loop.js";
 import type { Skill } from "./prompt.js";
 import type { PromptTemplate } from "./templates.js";
@@ -142,6 +143,8 @@ export type SlotState = {
   toolPrompts: ToolPromptsConfig;
   /** 本会话关掉的工具(/tools、配置 tools.disable);关掉的不随请求发出。 */
   disabledTools: Set<string>;
+  /** 还没连上的服务器的工具怎么跟着“只留这些”走。 */
+  lateTools: LateTools;
 };
 
 /** 会话准备的目标;目录变更复用入口的准备与激活,不在当前视图改根。 */

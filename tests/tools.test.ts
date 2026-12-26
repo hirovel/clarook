@@ -209,6 +209,16 @@ describe("文件工具", () => {
       },
     });
     expect(JSON.stringify((edited as { content: unknown }).content)).not.toContain("@@");
+    // 只补上文件末尾的换行也是改动。
+    writeFileSync(path, "one\ntwo", "utf8");
+    expect(
+      await createEditTool(root).execute(
+        { path: "f.txt", edits: [{ oldText: "two", newText: "two\n" }] },
+        { signal: new AbortController().signal } as never,
+      ),
+    ).toMatchObject({
+      details: { diff: "@@ -1,2 +1,2 @@\n one\n-two\n\\ No newline at end of file\n+two" },
+    });
   });
 
   function tempFile(content: string): string {

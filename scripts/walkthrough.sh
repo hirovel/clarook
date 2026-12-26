@@ -90,6 +90,14 @@ steps() { # steps <列> <行>
   step "status bar shows the estimated cost" waitfor "cost ≈" 5
   shot 03-done >/dev/null
 
+  lit "a draft to keep"
+  step "the draft is in the input" waitfor "a draft to keep" 5
+  keys C-c
+  step "Ctrl+C clears the draft without asking to quit" bash -c "sleep 0.5; tmux -L $DRIVE_SOCKET capture-pane -p -t s | grep -qF 'Enter send' && ! tmux -L $DRIVE_SOCKET capture-pane -p -t s | grep -qF 'a draft to keep'"
+  keys C-_
+  step "undo brings the draft back" waitfor "a draft to keep" 5
+  keys C-c
+
   keys C-p
   step "Ctrl+P opens the palette" waitany "Selected 1/" 10
   shot 04-palette >/dev/null
@@ -257,6 +265,7 @@ steps() { # steps <列> <行>
   keys Down
   keys Enter
   step "skipping continues to Ready" waitfor "○ Ready" 15
+  sleep 1 # 服务器在后台连接,命令要稍后才会留下痕迹
   step "skipping starts no MCP server" test ! -e "$WORK/mcp-started-$cols"
   stop
   rm "$repo/.mcp.json"
@@ -347,6 +356,22 @@ steps() { # steps <列> <行>
   step "leaving removes the unchanged worktree" waitfor "Worktree wt-walk removed" 15
   step "the worktree and its branch are gone" bash -c "test ! -e '$wt/.clarook/worktrees/wt-walk' && test -z \"\$(git -C '$wt' branch --list worktree-wt-walk)\""
   shot 14-worktree-exit >/dev/null
+  stop
+
+  # MCP 服务器在后台连接:界面立刻可用,第一次请求等声明给模型的那台,状态栏写着在等谁。
+  printf '{"mcpServers":{"slow":{"command":"sh","args":["-c","sleep 5; exec node \\"$0\\" --era modern --tools 1","%s"],"exposure":"direct"}}}\n' "$REPO/tests/helpers/mcp-server.mjs" > "$wt/.mcp.json"
+  start "$cols" "$rows" --trust
+  step "the session opens while an MCP server connects" waitfor "○ Ready" 4
+  lit "look around"
+  keys Enter
+  step "the first request says which server it waits for" waitfor "Connecting MCP server slow" 3
+  shot 15-mcp-connecting >/dev/null
+  step "the server becomes ready" waitfor "mcp slow: ready" 10
+  step "the turn runs after the server is ready" waitfor "cost ≈" 20
+  lit "/mcp"
+  keys Enter
+  step "/mcp shows the server's declared tools" waitfor "declared ·" 5
+  shot 16-mcp >/dev/null
   stop
 }
 

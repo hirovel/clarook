@@ -31,6 +31,7 @@ import {
 } from "../src/subagent.js";
 import { systemAt, systemParts } from "../src/system-prompt.js";
 import { createToolSearch, invalidateToolSelection, selection } from "../src/tool-discovery.js";
+import { ownsTool, SOURCE_WAIT_MS, type ToolSource, waitForSources } from "../src/tool-sources.js";
 import type { Tool } from "../src/tools.js";
 import { type CommonArgs, settingsFromArgs, skillsConfig } from "./args.js";
 import {
@@ -326,7 +327,12 @@ export async function prepareSessionRuntime(options: {
     const sessionActions = (
       source: string,
       target: EventLog,
-      state: { agent: Agent | undefined; closed: boolean; tools: Tool[] | undefined },
+      state: {
+        agent: Agent | undefined;
+        closed: boolean;
+        tools: Tool[] | undefined;
+        sources(): ToolSource[];
+      },
       commands: () => readonly ExtensionCommand[],
     ): ExtensionSession => {
       const bound = () => {
@@ -446,7 +452,10 @@ export async function prepareSessionRuntime(options: {
           if (target !== log || !options.setActiveTools)
             throw new Error("Tool switching is not available in this session.");
           const known = state.tools?.map((tool) => tool.name) ?? [];
-          const unknown = names.find((name) => !known.includes(name));
+          const late = state.sources().filter((entry) => entry.state === "connecting");
+          const unknown = names.find(
+            (name) => !known.includes(name) && !late.some((entry) => ownsTool(entry, name)),
+          );
           if (unknown !== undefined) throw new Error(`Unknown tool "${unknown}"`);
           bound();
           options.setActiveTools([...names]);
@@ -496,6 +505,7 @@ export async function prepareSessionRuntime(options: {
         activated: target !== log,
         lifetime: new AbortController(),
         mcpChanged: () => {},
+        sources: (): ToolSource[] => [],
         /** 作用域工具数组;准备完成后才可运行期登记。 */
         tools: undefined as Tool[] | undefined,
         registered: new Map<string, string>(),
@@ -1034,6 +1044,7 @@ export async function prepareSessionRuntime(options: {
           ...(reconnect && args.mcpReconnect && { reconnect: args.mcpReconnect }),
         });
         mcp = bridge;
+        state.sources = () => bridge.sources();
         state.mcpChanged = () => {
           if (state.closed) return;
           bridge.updateServers(scopeServers(scope));
@@ -1177,7 +1188,10 @@ export async function prepareSessionRuntime(options: {
           followUpMode: () =>
             options.current?.()?.agent?.followUpMode ?? args.followUpMode ?? "one-at-a-time",
           model: () => current().model,
-          tools: (childLog) => {
+          tools: async (childLog, signal) => {
+            // 子代理的工具以派发时父会话有的为准:父会话的服务器还在连接时先等它们。
+            await waitForSources(() => root.mcp.sources(), signal, SOURCE_WAIT_MS);
+            signal.throwIfAborted();
             // 初始化前固定名称与描述;执行闭包由 assemble 重新创建。
             const enabled = current().tools.filter((tool) => tool.exposure !== "hidden");
             const selected = new Map(enabled.map((t) => [t.name, t.description]));
@@ -1247,7 +1261,10 @@ export async function prepareSessionRuntime(options: {
           slots: () => options.slots?.() ?? slots,
         });
         applyToolPrompts([task], toolPrompts);
-        root.tools.push(task);
+        // 排在 MCP 工具之前:它们连上得有早有晚,task 的位置不能跟着变。
+        const mcpNames = new Set(root.mcp.toolNames());
+        const first = root.tools.findIndex((tool) => mcpNames.has(tool.name));
+        root.tools.splice(first < 0 ? root.tools.length : first, 0, task);
       }
       // 完成时审查复用 task 的子会话:单独派发,不给模型新工具;花费上限照样数它。
       const review = createReview({

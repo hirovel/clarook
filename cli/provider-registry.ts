@@ -463,12 +463,16 @@ export class ProviderRegistry {
     }
   }
 
+  /** 没定过默认模型时换用的模型;扩展登记的供应商与虚拟模型都算上。 */
+  startModel(): ReturnType<typeof firstRunModel> {
+    if (this.virtualDefinition(this.boot.config.default)) return undefined;
+    return firstRunModel(this.boot.config, this.configProviders());
+  }
+
   choose(name?: string, retained?: ModelChoice): ModelChoice {
     this.assertActive();
-    if (name === undefined && !this.virtualDefinition(this.boot.config.default)) {
-      const start = firstRunModel(this.boot.config, this.configProviders());
-      if (start) return { ...this.choose(start.model), startNotice: start.notice };
-    }
+    const start = name === undefined ? this.startModel() : undefined;
+    if (start) return { ...this.choose(start.model), startNotice: start.notice };
     const requested = name ?? this.boot.config.default;
     const keep =
       retained && requested === `${retained.providerName}/${retained.model}` ? retained : undefined;

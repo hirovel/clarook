@@ -10,6 +10,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
@@ -20,6 +21,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eventViewLines } from "../cli/inspector-events.js";
+import { LateTools } from "../cli/late-tools.js";
 import {
   bridgedName,
   type ConnectOptions,
@@ -300,7 +302,7 @@ describe("stdio · modern", () => {
     const servers = [
       stdioServer("direct", [], { exposure: "direct" }),
       stdioServer("slow", []),
-      stdioServer("gone", []),
+      stdioServer("gone", [], { env: { TOKEN: "made-up value" } }),
       stdioServer("fast", [], { exposure: "deferred" }),
     ];
     const createClient = (server: ResolvedServer) =>
@@ -308,7 +310,7 @@ describe("stdio · modern", () => {
         async connect() {
           if (server.name !== "fast")
             await new Promise<void>((resolve) => gates.set(server.name, resolve));
-          if (server.name === "gone") throw new Error("mcp gone: missing API token");
+          if (server.name === "gone") throw new Error("mcp gone: refused\x07 made-up value");
           return { era: "modern", protocolVersion: "2026-07-28", capabilities: { tools: {} } };
         },
         async listTools() {
@@ -368,6 +370,16 @@ describe("stdio · modern", () => {
       reconcileToolSelection(log, all());
       expect(selection(log.events)).toContain(chosen);
 
+      // 只留 slow 的工具:direct 还没连上,它的工具到了也关掉。
+      const off: string[] = [];
+      const late = new LateTools(
+        sources,
+        () => tools,
+        (names) => off.push(...names),
+      );
+      expect([late.expects(chosen), late.expects("mcp__fast__echo")]).toEqual([true, false]);
+      late.only([chosen]);
+
       // 第一次请求等 direct 和 slow(它的工具已选过),不等 gone。
       const first = bridge.waitForDeclared(selection(log.events) ?? []);
       gates.get("slow")?.();
@@ -375,6 +387,7 @@ describe("stdio · modern", () => {
       gates.get("direct")?.();
       await first;
       expect(mcpTools()).toEqual(["mcp__direct__echo", chosen, "mcp__fast__echo"]);
+      expect(off).toEqual(["mcp__direct__echo"]);
       expect(declared()).toEqual(["codemode", "tool_search", "mcp__direct__echo", chosen]);
 
       // gone 仍在连接:没用到它的脚本马上跑完,用到的等到它有结果。
@@ -382,11 +395,14 @@ describe("stdio · modern", () => {
       expect(
         await script('return tools[["echo", "gone", "mcp"].reverse().join("__")]({})'),
       ).toContain("Still connecting: gone.");
+      expect(
+        await script('// @options: {"timeout_ms":100}\nreturn tools.mcp__gone__echo({})'),
+      ).toContain("so it did not start. Still connecting: gone.");
       const waiting = script("return tools.mcp__gone__echo({})");
       expect(await settledYet(waiting)).toBe(false);
       const before = declared();
       gates.get("gone")?.();
-      expect(await waiting).toContain("Not connected: gone (missing API token).");
+      expect(await waiting).toContain("Not connected: gone (refused [redacted]).");
       expect(declared()).toEqual(before);
     } finally {
       for (const open of gates.values()) open();
@@ -2359,16 +2375,24 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
 
     // 失败的服务器把环境变量的值连同终端控制序列写到 stderr:原因要在,值与控制字符不能在。
     const noisy =
-      "process.stderr.write('\\x1b[31mbad ' + process.env.PASS + '\\x07 missing setup\\n'); process.exit(3)";
+      "process.stderr.write('\\x1b[31mbad ' + process.cwd() + process.env.PASS + '\\x07 missing setup\\n'); process.exit(3)";
     await run("add", "bad", "--env", "PASS=plain words", "--", process.execPath, "-e", noisy);
     const echo = createServer((req, res) => {
-      res.writeHead(400).end(`refused ${req.headers["x-team"]}`);
+      res.writeHead(400).end(`refused ${req.headers["x-team"]} ${req.url}`);
     });
     await new Promise<void>((r) => echo.listen(0, "127.0.0.1", r));
-    const url = `http://127.0.0.1:${(echo.address() as AddressInfo).port}/mcp`;
+    const url = `http://127.0.0.1:${(echo.address() as AddressInfo).port}/s/Tok3nInThePath/mcp?k=query%2Bvalue`;
     await run("add", "web", "--header", "X-Team: ${FIXTURE_HEADER}", url);
     expect(saved().web).toEqual({ url, headers: { "X-Team": "${FIXTURE_HEADER}" } });
-    // 项目文件:其余字段留着,未受信时不启动。
+    // 项目文件:其余字段留着,未受信时不启动。指向目录外的链接不写穿;Windows 上建链接要另外的权限。
+    if (process.platform !== "win32") {
+      const outside = join(dir, "other.json");
+      writeFileSync(outside, "{}");
+      symlinkSync(outside, join(cwd, ".mcp.json"));
+      expect((await run("add", "--local", "mine", "--", "cmd")).code).toBe(1);
+      expect(readFileSync(outside, "utf8")).toBe("{}");
+      rmSync(join(cwd, ".mcp.json"));
+    }
     const marker = join(dir, "started");
     writeFileSync(join(cwd, ".mcp.json"), JSON.stringify({ keep: 1, mcpServers: {} }));
     const start = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'yes')`;
@@ -2384,7 +2408,16 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       expect(failed.out).toMatch(/^good +ready/m);
       expect(failed.out).toMatch(/^bad +failed .*code 3.*missing setup$/m);
       expect(failed.out).toMatch(/^web +failed .*HTTP 400/m);
-      for (const hidden of ["plain words", "header-value-1234", "\x1b", "\x07"])
+      // cwd:没受信的目录里可能有同名程序,自己的服务器也不在那里启动。
+      for (const hidden of [
+        "plain words",
+        "header-value-1234",
+        "Tok3nInThePath",
+        "query%2Bvalue",
+        "project[redacted]",
+        "\x1b",
+        "\x07",
+      ])
         expect(failed.out).not.toContain(hidden);
       expect(failed.out).toContain("not trusted");
       expect(existsSync(marker)).toBe(false);

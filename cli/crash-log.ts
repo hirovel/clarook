@@ -49,11 +49,11 @@ const SECRETS: readonly [RegExp, string][] = [
 ];
 
 /** 一行原因:错误信息的第一行,遮掉形状像凭据的部分,限长。 */
-export function crashReason(value: unknown): string {
+export function crashReason(value: unknown, limit = MAX_REASON): string {
   const raw = value instanceof Error ? value.message || value.name : String(value);
   let line = plainLine(raw);
   for (const [pattern, replacement] of SECRETS) line = line.replace(pattern, replacement);
-  return line.length > MAX_REASON ? `${line.slice(0, MAX_REASON - 1)}…` : line || "unknown error";
+  return line.length > limit ? `${line.slice(0, limit - 1)}…` : line || "unknown error";
 }
 
 /**

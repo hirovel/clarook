@@ -40,6 +40,7 @@ import type {
   LoadedInputHandler,
 } from "../src/session-work.js";
 import type { ToolRenderers } from "./tool-renderers.js";
+import { plainDisplayText } from "./tui-format.js";
 import type { LoadedUserShellHandler, UserShellHandler } from "./user-shell.js";
 
 export type {
@@ -511,7 +512,7 @@ function builtinFlag(name: string): boolean {
 /** 有好几个扩展时,只有原来的报错看不出是哪一个坏了,也看不出怎样先绕过它。 */
 function loadFailure(source: string, error: unknown): Error {
   return new Error(
-    `Extension ${source} failed to load: ${errorMessage(error)}. Fix or remove it; --extension-discovery off starts without extensions found in folders.`,
+    `Extension ${plainDisplayText(source)} failed to load: ${plainDisplayText(errorMessage(error))}. Fix or remove it; --extension-discovery off starts without extensions found in folders.`,
     { cause: error },
   );
 }

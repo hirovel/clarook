@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { sendableHeaders } from "../../src/providers/http.js";
 import { sseData } from "../../src/providers/sse.js";
 import { stopProcessTree } from "../process-tree.js";
-import { type McpBearer, signInHint } from "./oauth.js";
+import { type McpBearer, MORE_PERMISSION, signInHint } from "./oauth.js";
 
 export const MODERN_VERSION = "2026-07-28";
 export const LEGACY_VERSION = "2025-06-18";
@@ -21,6 +21,7 @@ const META_SERVER_INFO = "io.modelcontextprotocol/serverInfo";
 const UNSUPPORTED_VERSION = -32022;
 /** 进程退出后等它的 stderr 读完,最多这么久。 */
 const LAST_WORDS_MS = 200;
+const MAX_LOG_LINE = 64 * 1024;
 
 export type McpTransportConfig =
   | { command: string; args?: string[]; env?: Record<string, string>; cwd?: string }
@@ -478,9 +479,7 @@ export class McpClient {
     if (auth && (res.status === 401 || needsScope)) {
       this.authChallenge = res.headers.get("www-authenticate") ?? this.authChallenge;
       await res.body?.cancel().catch(() => {});
-      const error = new Error(
-        signInHint(this.name, needsScope ? "additional permission required" : undefined),
-      );
+      const error = new Error(signInHint(this.name, needsScope ? MORE_PERMISSION : undefined));
       if (message.id === undefined) throw error;
       this.pending.get(message.id as number)?.reject(error);
       return;
@@ -583,11 +582,22 @@ export class McpClient {
       });
     }
     if (child.stderr) {
-      const rl = createInterface({ input: child.stderr });
-      rl.on("line", (line) => {
+      const report = (line: string) => {
         if (line.trim()) lastLine = line.trim().slice(0, 300);
         this.opts.onLog?.(line);
+      };
+      // readline 会把没有换行的输出一直攒在内存里;stderr 只是日志,攒够一段就当一行。
+      let rest = "";
+      child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+        const lines = (rest + chunk).split(/\r?\n/);
+        rest = lines.pop() ?? "";
+        lines.forEach(report);
+        if (rest.length > MAX_LOG_LINE) {
+          report(rest);
+          rest = "";
+        }
       });
+      child.stderr.on("end", () => rest && report(rest));
     }
   }
 

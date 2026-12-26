@@ -710,13 +710,17 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
         ...same,
         isError,
         ...(!isError && {
-          details: { diff: "@@ -41,3 +41,3 @@\n context\n-was applied\n+now applied" },
+          details: {
+            diff: "@@ -41,3 +41,3 @@\n context\n-was applied\n\\ No newline at end of file\n+now applied",
+          },
         }),
       });
       log.append({ type: "tool/result", ...same, isError, executionEvent });
     }
     const [, shown = "", refused = ""] = text(app).split(/(?:applied|refused)\.ts/);
-    expect(shown).toMatch(/41 {3}context *\n.*42 - was applied *\n.*42 \+ now applied/);
+    expect(shown).toMatch(
+      /41 {3}context *\n.*42 - was applied {2}\(no newline at end of file\) *\n.*42 \+ now applied/,
+    );
     expect(shown).not.toContain("Parameter preview");
     expect(refused).toContain("Parameter preview");
     app.stop();

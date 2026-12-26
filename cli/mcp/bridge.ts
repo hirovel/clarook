@@ -482,7 +482,7 @@ export function createMcpBridge(
   /** ready 之前只登记,不连接。 */
   let started = false;
   /** 第一次请求等的服务器;undefined 是还没到第一次请求。 */
-  let declaredWait: Binding[] | undefined;
+  let declaredWait: (() => ToolSource[]) | undefined;
   /** ready 尚未返回:这期间 required 的失败使会话不能开始。 */
   let preparing = true;
   let updateRevision = 0;
@@ -1010,24 +1010,26 @@ export function createMcpBridge(
         settled: binding.settled,
       };
     });
-  const waitingFor = () => (declaredWait ?? []).filter(({ live, preparing }) => live && preparing);
+  const waitingFor = () => (declaredWait?.() ?? []).filter(({ state }) => state === "connecting");
   const waitForDeclared = async (selected: readonly string[], signal?: AbortSignal) => {
     if (declaredWait) return;
-    const declared = sources().filter(
-      (source) =>
-        source.exposures.includes("direct") || selected.some((name) => ownsTool(source, name)),
-    );
-    declaredWait = declared.map((source) => current.get(source.name) as Binding);
+    const declared = () =>
+      sources().filter(
+        (source) =>
+          source.exposures.includes("direct") || selected.some((name) => ownsTool(source, name)),
+      );
+    declaredWait = declared;
     const all = await waitForSources(declared, signal, DIRECT_WAIT_MS);
     const late = waitingFor();
-    declaredWait = [];
+    // 被用户中断时一个请求也没发出,下一条消息照样要等。
+    declaredWait = signal?.aborted ? undefined : () => [];
     if (all || closed || signal?.aborted) return;
-    for (const { server, status } of late)
+    for (const { name } of late)
       emit(opts.log, {
         kind: "server",
-        server: server.name,
+        server: name,
         phase: "starting",
-        transport: status.transport,
+        transport: statuses.get(name)?.transport ?? "stdio",
         warning: "not waiting any longer; its tools apply from the first request after it is ready",
       });
   };
@@ -1074,7 +1076,7 @@ export function createMcpBridge(
     },
     ready,
     waitForDeclared,
-    waitingFor: () => waitingFor().map((binding) => binding.server.name),
+    waitingFor: () => waitingFor().map(({ name }) => name),
     updateServers,
     reconnect,
     reconnectSignedIn,

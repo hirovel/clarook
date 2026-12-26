@@ -76,7 +76,7 @@ export class McpAuthStore {
     }
   }
   private write(data: Record<string, StoredAuth>): void {
-    mkdirSync(dirname(this.path), { recursive: true });
+    mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
     // 原子替换:写到一半中断不会留下读不了的半份;新文件按 0600 建,不沿用旧文件的权限位。
     writeFileAtomic(this.path, `${JSON.stringify(data, null, 2)}\n`);
   }
@@ -529,6 +529,9 @@ const loginCommands = (name: string): string =>
 /** 给用户看的登录提示;不含任何令牌内容。 */
 export const signInHint = (name: string, reason = SIGN_IN_REQUIRED): string =>
   `mcp ${name}: ${reason}. ${loginCommands(name)}`;
+export const MORE_PERMISSION = "additional permission required";
+export const isSignInHint = (name: string, message: string): boolean =>
+  message === signInHint(name) || message === signInHint(name, MORE_PERMISSION);
 /** 这条失败原因是不是在等用户登录(缺登录或缺权限);连接层可能给原文加前缀,所以按登录命令那一段认。 */
 export const asksForSignIn = (name: string, error: string): boolean =>
   error.includes(loginCommands(name));

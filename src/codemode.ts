@@ -432,13 +432,20 @@ export function createCodemode(options: {
       const started = performance.now();
       const configured = settings.timeoutMs || Number.POSITIVE_INFINITY;
       const deadline = Math.min(configured, source.options.timeoutMs ?? Number.POSITIVE_INFINITY);
-      const sources = options.sources?.() ?? [];
-      await waitForSources(
-        sourcesUsedBy(source.code, sources),
+      const sources = () => options.sources?.() ?? [];
+      const arrived = await waitForSources(
+        () => sourcesUsedBy(source.code, sources()),
         ctx.signal,
         Math.min(SOURCE_WAIT_MS, deadline),
       );
       ctx.signal.throwIfAborted();
+      if (!arrived && deadline <= SOURCE_WAIT_MS)
+        return {
+          ...textResult(
+            `Script failed: its ${deadline} ms limit passed while it waited for tools, so it did not start. ${missingSources(sources()) ?? ""}`.trim(),
+          ),
+          isError: true,
+        };
       assertActive();
       const entries = catalog(options.tools());
       const unknown = new Set<string>();
@@ -534,7 +541,7 @@ export function createCodemode(options: {
         release();
         throw error;
       }
-      const missing = missingSources(options.sources?.() ?? []);
+      const missing = missingSources(sources());
       const result = await runScript({
         code: source.code,
         ...(missing && { missing }),

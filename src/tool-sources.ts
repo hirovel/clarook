@@ -39,26 +39,37 @@ export function sourcesOf(tools: readonly Tool[]): readonly ToolSource[] {
 export const ownsTool = (source: ToolSource, name: string): boolean =>
   source.prefixes.some((prefix) => name.startsWith(prefix));
 
-/** 等到这些来源都有结果,或到时。取消时也返回,由调用方检查信号。返回是否都有了结果。 */
+/**
+ * 等到这些来源都有结果,或到时。取消时也返回,由调用方检查信号。返回是否都有了结果。
+ * 名单每次重新读:等待期间换了定义的服务器,接着等新的那台。
+ */
 export async function waitForSources(
-  sources: readonly ToolSource[],
+  sources: () => readonly ToolSource[],
   signal: AbortSignal | undefined,
   ms: number,
 ): Promise<boolean> {
-  const waiting = sources.filter((source) => source.state === "connecting");
+  const connecting = () => sources().filter((source) => source.state === "connecting");
+  let waiting = connecting();
   if (!waiting.length) return true;
   if (signal?.aborted) return false;
+  let ended = false;
   let stop = () => {};
-  const stopped = new Promise<false>((resolve) => {
-    stop = () => resolve(false);
+  const stopped = new Promise<void>((resolve) => {
+    stop = () => {
+      ended = true;
+      resolve();
+    };
   });
   const timer = setTimeout(stop, ms);
   signal?.addEventListener("abort", stop, { once: true });
   try {
-    return await Promise.race([
-      Promise.all(waiting.map((source) => source.settled)).then(() => true),
-      stopped,
-    ]);
+    while (waiting.length && !ended) {
+      await Promise.race([Promise.all(waiting.map((source) => source.settled)), stopped]);
+      waiting = connecting();
+      // 让出一轮:定时器与取消要有机会触发。
+      if (waiting.length && !ended) await new Promise((resolve) => setImmediate(resolve));
+    }
+    return !waiting.length;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", stop);
@@ -78,8 +89,7 @@ export function sourcesUsedBy(code: string, sources: readonly ToolSource[]): Too
   const named = sources.filter((source) =>
     ['"', "'", "`"].some((quote) => code.includes(`${quote}${source.name}${quote}`)),
   );
-  const used = new Set([...called, ...named]);
-  return used.size ? [...used] : [...sources];
+  return named.length ? [...new Set([...called, ...named])] : [...sources];
 }
 
 /** 给模型的一句话:哪些来源的工具现在不在。都在时是 undefined。 */
