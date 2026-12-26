@@ -7,6 +7,12 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Models from the catalogue also appear in Ctrl+P, in the model choices of `/settings` and in RPC `get_available_models`. RPC `set_model` and an extension's `setModel` accept them, and `--model` finds them by part of a name when no configured model matches.
+- `modelCycle` lists the models to rotate through, with `*` and `?` wildcards and an optional effort suffix. The new key actions `app.model.cycleForward` and `app.model.cycleBackward` have no default key.
+- Two more `dialect` values for OpenAI-compatible endpoints: `chat-template` and `baseten`. `chatTemplateArgs` describes the arguments for the server's chat template.
+- `/settings` shows and edits `extensions`, `systemPromptFile` and `appendSystemPromptFile`.
+- `/loop INTERVAL` accepts a prompt template or a skill as its prompt and expands it again for each run. Commands and skills marked `disable-model-invocation` are refused.
+- `--worktree` copies ignored files listed in `.worktreeinclude` (`.gitignore` syntax) into a new worktree.
 - `/model` also lists models from the models.dev catalogue for DeepSeek, Anthropic and OpenAI when the provider has an API key and uses its official address. They are marked `from the catalogue`, and only models that support tools and are not deprecated appear.
 - When the built-in default provider, DeepSeek, has no API key and you have not chosen another default model, Clarook starts with the first provider that has a key and says so in one line. Nothing is written to the configuration.
 - `clarook mcp add`, `clarook mcp remove` and `clarook mcp list` manage MCP servers from the shell. `list` connects to every server and exits with 1 if one fails.
@@ -87,6 +93,10 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- Turns with many tools end sooner: with `sessionSync` at `turn`, the recorded bodies are forced to disk in the background, and only the session file at the very end holds up the turn.
+- Typing in the `/model` list narrows it. Rows are no longer numbered, so a digit filters instead of picking a row.
+- RPC `cycle_model` stays within `modelCycle` and skips models whose provider has no API key.
+- On exit, an ignored file in a worktree that is identical to the one in the main checkout no longer keeps the worktree.
 - Ctrl+C clears a draft first, also while a turn runs; one undo restores text, pasted blocks and images. With an empty input it asks before exiting, as before.
 - MCP servers connect at the same time in the background, and the session starts right away. Before, they connected one after another and nothing could be sent until the last one was done: three servers that take 2 seconds each delayed `clarook once` by 6 seconds. The first request still waits up to 10 seconds for servers whose tools are declared to the model, a codemode script waits up to a minute for the servers it uses, and `"required": true` still holds the start. The status line shows which server a request is waiting for. A tool name conflict in a server that is not `required` no longer stops the session; the server shows as Failed. `codemode` and `tool_search` are declared according to the configuration, also when the server that needs them has failed.
 - `@` file completion puts the closest name first: a file called `loop.ts` comes before names that only start with or contain `loop`, and those before files that merely sit in such a folder. Among equals, files nearer to the top come first. It used to list folders first and then everything by alphabet.
@@ -157,6 +167,16 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- The installed package starts when `HTTP_PROXY` or `HTTPS_PROXY` is set. It used to stop with `HTTP_PROXY or HTTPS_PROXY is not a valid proxy URL` for every address.
+- Restoring files no longer deletes a file that was removed and written again with different letter case on a case-insensitive disk, and no longer removes a dangling link that a write went through.
+- Setting the system clock back no longer makes a loop run an extra time or stall.
+- Ctrl+C while a worktree is being created stops at once and removes the unfinished worktree and its branch. A failed creation no longer leaves the branch behind.
+- A worktree with files marked `assume-unchanged` or `skip-worktree` is kept on exit instead of being removed with their changes.
+- Hooks defined in git configuration (`hook.NAME.command`) no longer run when Clarook runs git (git 2.55 or later).
+- A git process still running when Clarook exits is stopped.
+- Sub-agents keep their `sub #N` when another sub-agent's session file is missing, and new ones no longer reuse a number.
+- A wrong value for `extensions`, `systemPromptFile`, `appendSystemPromptFile`, `model` or `compaction` in the config stops the start with a message that names the file.
+- The folder of a new session file is forced to disk before the events that refer to the file, except on Windows.
 - An MCP server that writes to stderr without line breaks no longer uses memory without limit and ends Clarook. A line is logged at 64 KiB at the latest.
 - A syntax error in `.mcp.json` no longer quotes the file's content, which could contain a key.
 - When an MCP server exits at startup, the message shows its exit code and the last line it wrote to stderr, for example `process exited (code 3): missing API token`. It used to say only `process is not running`. `clarook once` now prints failed MCP servers on stderr; the run continues.
