@@ -4,7 +4,7 @@ import { plural } from "./inspector-format.js";
 import { keyLabel } from "./keybindings.js";
 import { fileUrl, osc8 } from "./terminal-extras.js";
 import { c, G, selectedText } from "./theme.js";
-import { type DiffLine, diffLines, hunks } from "./tools/diff.js";
+import { type DiffLine, diffLines, hunks, numberedDiff } from "./tools/diff.js";
 import { stripTerminalSequences } from "./ui/index.js";
 
 /** 单行设置输入保留粘贴正文,过滤终端标记和控制字符。 */
@@ -117,6 +117,20 @@ export function diffText(lines: DiffLine[]): string[] {
         ? ADD(`+ ${text}`)
         : c.subtle(`  ${text}`);
   });
+}
+
+/** 已经写进文件的改动:带行号与上下文,段与段之间空一行标记。 */
+export function appliedDiff(diff: string): string {
+  const parts = numberedDiff(diff);
+  const width = String(Math.max(0, ...parts.flat().map(({ line }) => line))).length;
+  const lines = parts.flatMap((part, i) => [
+    ...(i > 0 ? [c.subtle(`${" ".repeat(width)} …`)] : []),
+    ...part.map(({ kind, text, line }) => {
+      const shown = `${String(line).padStart(width)} ${kind} ${plainDisplayText(text)}`;
+      return kind === "-" ? DEL(shown) : kind === "+" ? ADD(shown) : c.subtle(shown);
+    }),
+  ]);
+  return detailLines(lines, "preview").join("\n");
 }
 
 type EditPreviewItem = { oldText: string; newText: string; replaceAll?: unknown };

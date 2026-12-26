@@ -6,6 +6,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import { sendableHeaders } from "../../src/providers/http.js";
 import { sseData } from "../../src/providers/sse.js";
 import { stopProcessTree } from "../process-tree.js";
@@ -18,6 +19,8 @@ const META_CAPS = "io.modelcontextprotocol/clientCapabilities";
 const META_INFO = "io.modelcontextprotocol/clientInfo";
 const META_SERVER_INFO = "io.modelcontextprotocol/serverInfo";
 const UNSUPPORTED_VERSION = -32022;
+/** 进程退出后等它的 stderr 读完,最多这么久。 */
+const LAST_WORDS_MS = 200;
 
 export type McpTransportConfig =
   | { command: string; args?: string[]; env?: Record<string, string>; cwd?: string }
@@ -144,6 +147,8 @@ const DEFAULT_ENV_WHITELIST = [
 export class McpClient {
   private nextId = 1;
   private pending = new Map<number, Pending>();
+  /** 进程退出后的说明:退出码与它最后写到 stderr 的一行。 */
+  private exited: Promise<Error> | undefined;
   private child: ChildProcess | undefined;
   private era: "modern" | "legacy" = "modern";
   private version = MODERN_VERSION;
@@ -413,7 +418,7 @@ export class McpClient {
     signal?.throwIfAborted();
     const child = this.child;
     if (!this.isHttp && !child?.stdin?.writable)
-      throw new Error(`mcp ${this.name}: process is not running`);
+      throw (await this.exited) ?? new Error(`mcp ${this.name}: process is not running`);
     const body = JSON.stringify(message);
     this.opts.onRpc?.("send", message);
     signal?.throwIfAborted();
@@ -541,14 +546,27 @@ export class McpClient {
     this.child = child;
     child.on("error", (err) => this.failAll(new Error(`mcp ${this.name}: ${err.message}`)));
     // 服务器已退出或关掉了输入时,写入的错误从 stdin 这条流上报出来;不接就成了整个进程的未捕获异常。
-    child.stdin?.on("error", (err) => this.failAll(new Error(`mcp ${this.name}: ${err.message}`)));
+    // 退出的消息随后就到,它带着退出码与原因,让它先说。
+    child.stdin?.on("error", (err) =>
+      setTimeout(
+        () => this.failAll(new Error(`mcp ${this.name}: ${err.message}`)),
+        2 * LAST_WORDS_MS,
+      ).unref(),
+    );
+    let lastLine = "";
     child.on("exit", (code, signal) => {
-      this.failAll(
-        new Error(
-          `mcp ${this.name}: process exited (code ${code ?? "null"}${signal ? `, signal ${signal}` : ""})`,
-        ),
-      );
-      this.opts.onExit?.(code, signal);
+      // 退出时 stderr 可能还没读完;等管道关上再报,后代占着管道时只等一小会儿。
+      this.exited = Promise.race([
+        new Promise((done) => child.once("close", done)),
+        delay(LAST_WORDS_MS, undefined, { ref: false }),
+      ]).then(() => {
+        const reason = `process exited (code ${code ?? "null"}${signal ? `, signal ${signal}` : ""})`;
+        return new Error(`mcp ${this.name}: ${reason}${lastLine && `: ${lastLine}`}`);
+      });
+      void this.exited.then((error) => {
+        this.failAll(error);
+        this.opts.onExit?.(code, signal);
+      });
     });
     if (child.stdout) {
       const rl = createInterface({ input: child.stdout });
@@ -566,7 +584,10 @@ export class McpClient {
     }
     if (child.stderr) {
       const rl = createInterface({ input: child.stderr });
-      rl.on("line", (line) => this.opts.onLog?.(line));
+      rl.on("line", (line) => {
+        if (line.trim()) lastLine = line.trim().slice(0, 300);
+        this.opts.onLog?.(line);
+      });
     }
   }
 

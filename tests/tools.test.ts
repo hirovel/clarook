@@ -168,6 +168,47 @@ describe("文件工具", () => {
     expect(
       assistant?.type === "assistant/message" && assistant.toolCalls.map((c) => c.args),
     ).toEqual(calls.map((c) => c.args));
+    // 实际改动写进执行记录,不给模型:相近的几处合成一段,行号按改前与改后各自计。
+    const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+    writeFileSync(path, `${lines.join("\n")}\n`, "utf8");
+    const edited = await createEditTool(root).execute(
+      {
+        path: "f.txt",
+        edits: [
+          { oldText: "line 28\nline 29", newText: "line 28\nLINE" },
+          { oldText: "ne 5\n", newText: "ne 5\nadded\n" },
+          { oldText: "line 7", newText: "seven" },
+        ],
+      },
+      { signal: new AbortController().signal } as never,
+    );
+    expect(edited).toMatchObject({
+      details: {
+        diff: [
+          "@@ -2,9 +2,10 @@",
+          " line 2",
+          " line 3",
+          " line 4",
+          " line 5",
+          "+added",
+          " line 6",
+          "-line 7",
+          "+seven",
+          " line 8",
+          " line 9",
+          " line 10",
+          "@@ -25,6 +26,6 @@",
+          " line 25",
+          " line 26",
+          " line 27",
+          " line 28",
+          "-line 29",
+          "+LINE",
+          " line 30",
+        ].join("\n"),
+      },
+    });
+    expect(JSON.stringify((edited as { content: unknown }).content)).not.toContain("@@");
   });
 
   function tempFile(content: string): string {

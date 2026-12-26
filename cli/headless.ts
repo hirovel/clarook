@@ -38,6 +38,7 @@ import {
   navigationRequest,
   replacementCallbacks,
 } from "./extensions.js";
+import { mcpEvent, renderMcpEvent } from "./mcp/bridge.js";
 import { prepareChoice } from "./model-settings.js";
 import { useProxyFromEnv } from "./proxy.js";
 import { reviewLine } from "./review.js";
@@ -180,6 +181,13 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   }
   // 事件流输出(--events):每条事件一行 JSON,与会话文件逐字节相同;给外部程序订阅内核的全部状态变化。
   if (!rpc && args.events) log.subscribe((e) => process.stdout.write(`${JSON.stringify(e)}\n`));
+  // 没连上的 MCP 服务器不拦住运行,但要说一声:少了它的工具,答案可能不一样。
+  if (!rpc)
+    log.subscribe((e) => {
+      const change = mcpEvent(e);
+      if (change?.kind === "server" && change.phase === "failed")
+        console.error(plainDisplayText(renderMcpEvent(e)?.text ?? ""));
+    });
   // 一次性纯文本输出:流式回复写到 stdout,末尾不一定有换行。stderr 行之前先补上,免得接在回复后面。
   let lineOpen = false;
   const endLine = () => {

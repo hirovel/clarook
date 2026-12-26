@@ -1,4 +1,4 @@
-// 行级 diff:只为屏幕展示"模型改了什么",不进日志、不进内核。
+// 行级 diff:给屏幕展示"模型改了什么"。edit 把实际改动记进执行记录,不给模型。
 // 最长公共子序列的经典算法,片段很小;超过上限退化为整段删除加整段新增。
 
 export type DiffLine = { kind: "+" | "-" | " "; text: string };
@@ -73,4 +73,93 @@ export function hunks(lines: DiffLine[], context = 2): (DiffLine | { kind: "…"
     } else skipping++;
   });
   return out;
+}
+
+/** 改动上下各留几行。 */
+const CONTEXT = 3;
+/** 超过这么多字符就不记:整份重写之类,看 /diff。 */
+const MAX_DIFF_CHARS = 20_000;
+
+/** 把一组替换写成标准的 unified diff。位置是原文里的偏移,已排序、不重叠;太长时返回 undefined。 */
+export function replacementsDiff(
+  content: string,
+  replacements: readonly { start: number; end: number; newText: string }[],
+): string | undefined {
+  const old = content.split("\n");
+  // 末尾的换行不算多出一行。
+  if (old.at(-1) === "") old.pop();
+  const out: string[] = [];
+  let size = 0;
+  let line = 0;
+  let offset = 0;
+  /** 前面的改动让后面的行号移动了多少。 */
+  let shift = 0;
+  /** 走到含有 position 的那一行。 */
+  const lineAt = (position: number) => {
+    while (line < old.length - 1 && offset + (old[line] as string).length < position) {
+      offset += (old[line] as string).length + 1;
+      line++;
+    }
+    return line;
+  };
+  for (let i = 0; i < replacements.length; ) {
+    // 上下文会相接的几处合成一段。
+    let { start, end } = replacements[i] as (typeof replacements)[number];
+    const first = lineAt(start);
+    start = offset;
+    let text = "";
+    let from = start;
+    let last = first;
+    for (; i < replacements.length; i++) {
+      const each = replacements[i] as (typeof replacements)[number];
+      if (from > start && lineAt(each.start) - last > 2 * CONTEXT) break;
+      text += content.slice(from, each.start) + each.newText;
+      from = end = each.end;
+      last = lineAt(end);
+    }
+    const lineEnd = content.indexOf("\n", end);
+    text += content.slice(end, lineEnd < 0 ? content.length : lineEnd);
+    const same = (lines: string[]): DiffLine[] => lines.map((each) => ({ kind: " ", text: each }));
+    const removed = old.slice(first, last + 1);
+    // 改到文件末尾时,结尾的换行同样不算多出一行;末尾几行整个删掉就只有删除。
+    const atEnd = end === content.length;
+    const changed =
+      atEnd && text === ""
+        ? removed.map((each): DiffLine => ({ kind: "-", text: each }))
+        : diffLines(removed.join("\n"), atEnd ? text.replace(/\n$/, "") : text);
+    const head = Math.max(0, first - CONTEXT);
+    const all = [
+      ...same(old.slice(head, first)),
+      ...changed,
+      ...same(old.slice(last + 1, last + 1 + CONTEXT)),
+    ];
+    const was = all.filter(({ kind }) => kind !== "+").length;
+    const now = all.filter(({ kind }) => kind !== "-").length;
+    out.push(`@@ -${head + 1},${was} +${head + 1 + shift},${now} @@`);
+    for (const each of all) out.push(each.kind + each.text);
+    shift += now - was;
+    size += all.reduce((sum, each) => sum + each.text.length + 1, 0);
+    if (size > MAX_DIFF_CHARS) return undefined;
+  }
+  return out.join("\n");
+}
+
+/** 读回 unified diff,每行带上行号:删掉的行用改前的,其余用改后的。 */
+export function numberedDiff(diff: string): (DiffLine & { line: number })[][] {
+  const hunks: (DiffLine & { line: number })[][] = [];
+  let was = 0;
+  let now = 0;
+  for (const text of diff.split("\n")) {
+    const header = /^@@ -(\d+),\d+ \+(\d+),\d+ @@$/.exec(text);
+    if (header) {
+      [was, now] = [Number(header[1]), Number(header[2])];
+      hunks.push([]);
+      continue;
+    }
+    const kind = text[0] as DiffLine["kind"];
+    hunks.at(-1)?.push({ kind, text: text.slice(1), line: kind === "-" ? was : now });
+    if (kind !== "+") was++;
+    if (kind !== "-") now++;
+  }
+  return hunks;
 }

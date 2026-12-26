@@ -813,6 +813,7 @@ export function createTuiApp(
       reasoningBuffer: "",
       loaderTimer: undefined,
       toolNodes: [],
+      pendingEdits: new Map(),
       reviewFeedback: undefined,
       reasoningNodes: [],
       lastUsage: undefined,

@@ -929,6 +929,27 @@ console.log("closed");
     ]);
     expect(img.details).toEqual({ server: "fake", tool: "image" });
     expect(existsSync(artifacts)).toBe(false);
+    // 起不来的服务器:原因是它自己最后写到 stderr 的那句,不只是“没在运行”。
+    const refusing = await prepareMcpBridge(
+      [
+        {
+          name: "refusing",
+          config: {
+            command: process.execPath,
+            args: [
+              "-e",
+              "console.error('starting'); console.error('missing API token'); process.exit(3)",
+            ],
+          },
+          missing: [],
+          source: "test",
+        },
+      ],
+      { log: new EventLog(), tools: [] },
+    );
+    expect(refusing.statuses()[0]).toMatchObject({ phase: "failed" });
+    expect(refusing.statuses()[0]?.error).toMatch(/exited \(code 3\).*missing API token$/);
+    await refusing.close();
     const nextLog = new EventLog();
     const nextTools: Tool[] = [];
     const servers = [

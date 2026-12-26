@@ -136,7 +136,8 @@ export function renderMcpEvent(
     if (m.phase === "failed" || m.phase === "closed")
       return {
         tone: "danger",
-        text: `◇ mcp ${m.server}: ${m.phase}${m.error ? ` · ${m.error}` : ""}`,
+        // 错误本身多半已经以服务器名开头,这一行前面写过了。
+        text: `◇ mcp ${m.server}: ${m.phase}${m.error ? ` · ${m.error.replace(`mcp ${m.server}: `, "")}` : ""}`,
       };
     return {
       tone: "subtle",

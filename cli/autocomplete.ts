@@ -7,6 +7,14 @@ import {
   type SlashCommand,
 } from "./ui/index.js";
 
+/** 名字与输入有多近:整名(可不写扩展名)、名字开头、名字中间,最后才是只有上级目录里有。 */
+function closeness(path: string, query: string): number | undefined {
+  if (!path.includes(query)) return undefined;
+  const name = path.replace(/\/$/, "").split("/").at(-1) ?? "";
+  if (name === query || name.startsWith(`${query}.`)) return 0;
+  return name.startsWith(query) ? 1 : name.includes(query) ? 2 : 3;
+}
+
 /** @ 只查文件名;命令和普通路径仍使用编辑器的公开补全接口。 */
 export function createAutocompleteProvider(
   commands: SlashCommand[],
@@ -60,11 +68,23 @@ export function createAutocompleteProvider(
             entries.add(path.slice(0, i + 1));
           }
         }
+        const folder = (path: string) => Number(path.endsWith("/"));
         const items = [...entries]
-          .filter((path) => path.toLowerCase().includes(query))
-          .sort((a, b) => Number(b.endsWith("/")) - Number(a.endsWith("/")) || a.localeCompare(b))
-          .slice(0, 100)
           .flatMap((path) => {
+            const rank = closeness(path.toLowerCase(), query);
+            return rank === undefined ? [] : [{ path, rank, depth: path.split("/").length }];
+          })
+          .sort(
+            query
+              ? (a, b) =>
+                  a.rank - b.rank ||
+                  a.depth - folder(a.path) - (b.depth - folder(b.path)) ||
+                  a.path.length - b.path.length ||
+                  a.path.localeCompare(b.path)
+              : (a, b) => folder(b.path) - folder(a.path) || a.path.localeCompare(b.path),
+          )
+          .slice(0, 100)
+          .flatMap(({ path }) => {
             const shown = base + path;
             let delimiter = quote || (/[\s@"'`<>]/.test(shown) ? '"' : "");
             if (delimiter && shown.includes(delimiter)) delimiter = delimiter === '"' ? "'" : '"';

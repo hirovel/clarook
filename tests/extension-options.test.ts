@@ -176,6 +176,21 @@ it("扩展flag的未知项、类型和内置或跨来源重名在工厂运行前
   expect(() => parseExtensionOptions({ [source]: { enabled: 1 } })).toThrow(
     "must be boolean or string",
   );
+  // 坏掉的扩展:报错写明是哪个文件,以及怎样先不带它启动。
+  for (const [name, code] of [
+    ["throws.mjs", `throw new Error("boom");`],
+    ["syntax.mjs", "export default ( =>"],
+    ["factory.mjs", `export default () => { throw new Error("boom"); };`],
+    ["empty.mjs", "export default 1;"],
+  ] as const) {
+    const broken = join(cwd, name);
+    writeFileSync(broken, code);
+    const error = await importExtensionModules([broken], cwd)
+      .then((loaded) => loadExtensions(loaded, { cwd, log: new EventLog() }))
+      .catch(String);
+    expect(error, name).toContain(broken);
+    expect(error, name).toContain("--extension-discovery off");
+  }
 });
 
 it("自动扩展可贡献flag但不进入显式选择", async () => {

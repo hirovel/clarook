@@ -70,7 +70,7 @@ import {
   type ResultRecord,
   type TuiContext,
 } from "./tui-context.js";
-import { formatArgs, plainDisplayText, toolCallDetail } from "./tui-format.js";
+import { appliedDiff, formatArgs, plainDisplayText, toolCallDetail } from "./tui-format.js";
 import { shellScope } from "./tui-shell.js";
 import { currentCompactionSettings } from "./tui-slots.js";
 import { cacheTtlMs } from "./tui-status.js";
@@ -535,8 +535,10 @@ function finishStream(
   }
 }
 
+const toolKey = (event: number, callId: string) => JSON.stringify([event, callId]);
+
 function toolRenderRow(ctx: TuiContext, event: number, callId: string): ToolRenderRow {
-  const key = JSON.stringify([event, callId]);
+  const key = toolKey(event, callId);
   let row = ctx.toolRenderRows.get(key);
   if (!row) {
     row = new ToolRenderRow(extensionView(ctx), ctx.cwd);
@@ -621,7 +623,7 @@ function renderAssistant(
   for (const tc of e.toolCalls) {
     transcript.addChild(new Block(callLine(tc.name, formatArgs(tc.args, { cwd }))));
     // edit/write 的改动内容直接可见:diff 从参数算出,不进日志。代码不折行,超宽截断。
-    const detail = toolCallDetail(tc.name, tc.args);
+    let detail = toolCallDetail(tc.name, tc.args);
     const renderer = ctx.deps.toolRenderers?.[tc.name];
     if (detail || renderer) {
       const input = Object.freeze({ phase: "call" as const, call: tc });
@@ -657,6 +659,11 @@ function renderAssistant(
       );
       v.toolNodes.push(node);
       transcript.addChild(node);
+      if (tc.name === "edit" && !renderer)
+        v.pendingEdits.set(toolKey(index, tc.id), (diff) => {
+          detail = appliedDiff(diff);
+          node.invalidate();
+        });
     }
     // task 调用行下面留一个槽,子 agent 开跑时把它的块挂进来。
     if (tc.name === "task") {
@@ -676,12 +683,26 @@ function renderAssistant(
     );
 }
 
+/** 写进文件的改动替掉调用下面的参数预览;失败、结果不明或太长没记的,预览留着。 */
+function showAppliedEdit(ctx: TuiContext, e: Extract<AgentEvent, { type: "tool/result" }>): void {
+  if (e.name !== "edit" || e.callEvent === undefined) return;
+  const key = toolKey(e.callEvent, e.callId);
+  const show = ctx.view.pendingEdits.get(key);
+  ctx.view.pendingEdits.delete(key);
+  const execution = e.executionEvent === undefined ? undefined : ctx.log.events[e.executionEvent];
+  if (!show || e.isError || execution?.type !== "tool/executed") return;
+  const details = execution.details;
+  if (!details || typeof details !== "object" || Array.isArray(details)) return;
+  if (typeof details.diff === "string") show(details.diff);
+}
+
 function renderToolResult(
   ctx: TuiContext,
   e: Extract<AgentEvent, { type: "tool/result" }>,
   index: number,
 ): void {
   clearToolTail(ctx, e.callId);
+  showAppliedEdit(ctx, e);
   // 可见度按工具定(配置 results);Ctrl+O 切换折叠,内容仍在节点里。工具输出不折行,超宽截断。
   const renderer =
     !e.isError && e.outcome !== "unknown" ? ctx.deps.toolRenderers?.[e.name] : undefined;

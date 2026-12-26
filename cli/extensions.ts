@@ -508,6 +508,14 @@ function builtinFlag(name: string): boolean {
   }
 }
 
+/** 有好几个扩展时,只有原来的报错看不出是哪一个坏了,也看不出怎样先绕过它。 */
+function loadFailure(source: string, error: unknown): Error {
+  return new Error(
+    `Extension ${source} failed to load: ${errorMessage(error)}. Fix or remove it; --extension-discovery off starts without extensions found in folders.`,
+    { cause: error },
+  );
+}
+
 /** 调用方先决定来源许可;这里是唯一模块导入入口,尚不创建会话实例。 */
 export async function importExtensionModules(
   paths: readonly string[],
@@ -528,7 +536,9 @@ export async function importExtensionModules(
       const existing = prepared.find((module) => module.source === source);
       const mod = existing
         ? undefined
-        : ((await importer.import(source)) as {
+        : ((await importer.import(source).catch((error: unknown) => {
+            throw loadFailure(source, error);
+          })) as {
             flags?: ExtensionFlags;
             default?: unknown;
           });
@@ -962,14 +972,18 @@ export async function loadExtensions(
   try {
     for (const { source: p, factory } of modules) {
       if (typeof factory !== "function") {
-        throw new Error(
-          `extension module ${p} must default-export a function (ctx) => ({ tools?, commands?, toolRenderers?, slots?, onEvent?, onInput?, onBeforeOperation? })`,
+        throw loadFailure(
+          p,
+          "it must default-export a function (ctx) => ({ tools?, commands?, toolRenderers?, slots?, onEvent?, onInput?, onBeforeOperation? })",
         );
       }
       const context = host.context(p);
-      const ext = (await (factory as (c: ExtensionContext) => Extension | Promise<Extension>)(
-        context,
-      )) as Extension;
+      let ext: Extension;
+      try {
+        ext = await (factory as (c: ExtensionContext) => Extension | Promise<Extension>)(context);
+      } catch (error) {
+        throw loadFailure(p, error);
+      }
       if (ext.dispose) cleanup.push(() => ext.dispose?.());
       for (const t of ext.tools ?? []) {
         merged.tools = [...(merged.tools ?? []).filter((x) => x.name !== t.name), t];

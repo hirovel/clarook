@@ -1705,11 +1705,22 @@ globalThis.fetch = (input, init) => {
     // 一次性入口同样展开模板的斜杠调用。
     mkdirSync(join(project, ".clarook", "prompts"), { recursive: true });
     writeFileSync(join(project, ".clarook", "prompts", "greet.md"), "Say hello to $ARGUMENTS\n");
+    // 顺带:配置里有一台起不来的 MCP 服务器时照常回答,原因在 stderr 上说一声。
+    const withBroken = join(tmp, "broken-mcp.json");
+    const failing = {
+      command: process.execPath,
+      args: ["-e", "console.error('no API token'); process.exit(3)"],
+    };
+    writeFileSync(
+      withBroken,
+      JSON.stringify({ ...JSON.parse(readFileSync(cfg, "utf8")), mcp: { servers: { failing } } }),
+    );
     const invoked = await run(RUN, ["/greet 世界", "--json"], {
       cwd: project,
-      env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
+      env: { CLAROOK_CONFIG: withBroken, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
     });
     expect(JSON.parse(invoked.stdout)).toMatchObject({ text: "收到:Say hello to 世界" });
+    expect(invoked.stderr).toMatch(/mcp failing: failed.*no API token/);
 
     // 内核不审批;扩展给的 approve 槽逐个裁决:读放行,改被拒,理由回喂模型,文件不变。
     const gate = join(tmp, "gate.mjs");

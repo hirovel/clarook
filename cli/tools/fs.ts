@@ -22,6 +22,7 @@ import { imageMimeType, isBmp } from "../../src/images.js";
 import { textResult } from "../../src/tool-result.js";
 import { defineTool, described } from "../../src/tools.js";
 import type { AfterWrite } from "./checks.js";
+import { replacementsDiff } from "./diff.js";
 import { capLineLength, keepHead, type TruncationPolicy } from "./truncate.js";
 
 /** 整读上限;大文件走按行流式读取,不把整个文件拉进内存。 */
@@ -624,10 +625,14 @@ export function createEditTool(
       commit?.();
       const check = await opts.afterWrite?.(path, ctx);
       opts.views?.note(path);
-      return checked(
-        `${found}applied ${args.edits.length} edit${args.edits.length === 1 ? "" : "s"} with ${matches.length} replacement${matches.length === 1 ? "" : "s"} in ${args.path}.`,
-        check,
-      );
+      const diff = replacementsDiff(content, matches);
+      return {
+        ...checked(
+          `${found}applied ${args.edits.length} edit${args.edits.length === 1 ? "" : "s"} with ${matches.length} replacement${matches.length === 1 ? "" : "s"} in ${args.path}.`,
+          check,
+        ),
+        ...(diff && { details: { diff } }),
+      };
     },
   });
 }

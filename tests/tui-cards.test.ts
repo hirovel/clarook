@@ -690,6 +690,35 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     expect(log.events.filter((event) => event.type === "assistant/message").at(-1)?.text).toContain(
       control,
     );
+    // 真的改了文件以后,参数预览换成带行号的实际改动;失败的调用仍显示参数。
+    const callEvent = log.append({
+      type: "assistant/message",
+      at: now(),
+      text: "",
+      toolCalls: ["applied", "refused"].map((id) => ({
+        id,
+        name: "edit",
+        args: { path: `${id}.ts`, edits: [{ oldText: `was ${id}`, newText: `now ${id}` }] },
+      })),
+      stopReason: "tool",
+    });
+    for (const id of ["applied", "refused"]) {
+      const same = { at: now(), callEvent, callId: id, name: "edit", content: id, durationMs: 1 };
+      const isError = id === "refused";
+      const executionEvent = log.append({
+        type: "tool/executed",
+        ...same,
+        isError,
+        ...(!isError && {
+          details: { diff: "@@ -41,3 +41,3 @@\n context\n-was applied\n+now applied" },
+        }),
+      });
+      log.append({ type: "tool/result", ...same, isError, executionEvent });
+    }
+    const [, shown = "", refused = ""] = text(app).split(/(?:applied|refused)\.ts/);
+    expect(shown).toMatch(/41 {3}context *\n.*42 - was applied *\n.*42 \+ now applied/);
+    expect(shown).not.toContain("Parameter preview");
+    expect(refused).toContain("Parameter preview");
     app.stop();
   });
 

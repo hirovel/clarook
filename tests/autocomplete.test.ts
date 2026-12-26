@@ -86,6 +86,37 @@ describe("文件补全路径规则", () => {
     ]);
   });
 
+  it("名字越贴近输入越靠前,同样贴近时浅的在前;还没输入时目录在前", async () => {
+    const root = testDirectory("completion-order-");
+    for (const path of [
+      ".agents/loops/a.md",
+      "src/loop.ts",
+      "cli/tools/loop.ts",
+      "cli/loop-view.ts",
+      "docs/for-loops.md",
+      "zloop.ts",
+    ]) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), "");
+    }
+    const provider = createAutocompleteProvider([], root);
+    const labels = async (typed: string) => {
+      const options = { signal: new AbortController().signal };
+      const found = await provider.getSuggestions([typed], 0, typed.length, options);
+      return found?.items.map((item) => item.label);
+    };
+    expect(await labels("@loop")).toEqual([
+      "src/loop.ts",
+      "cli/tools/loop.ts",
+      ".agents/loops/",
+      "cli/loop-view.ts",
+      "zloop.ts",
+      "docs/for-loops.md",
+      ".agents/loops/a.md",
+    ]);
+    expect((await labels("@"))?.slice(0, 3)).toEqual([".agents/", ".agents/loops/", "cli/"]);
+  });
+
   it("取消旧查询得到空结果,新的查询仍返回自己的候选", async () => {
     const root = testDirectory("completion-abort-");
     writeFileSync(join(root, "alpha.txt"), "");

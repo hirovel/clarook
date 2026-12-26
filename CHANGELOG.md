@@ -78,6 +78,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- `@` file completion puts the closest name first: a file called `loop.ts` comes before names that only start with or contain `loop`, and those before files that merely sit in such a folder. Among equals, files nearer to the top come first. It used to list folders first and then everything by alphabet.
+- After an `edit` succeeds, the transcript shows the change as it was applied, with line numbers and the lines around it, instead of the parameters of the call. The change is saved with the tool result in the session file and is not sent to the model; very large ones are not saved, and the parameters stay.
 - The llama.cpp router client and the Hugging Face search were rewritten as Clarook's own code from the llama.cpp and huggingface_hub documentation. The commands and `/llama` stay the same except for the entries under Fixed.
 - Code mode, cache warming and tool search were rewritten as Clarook's own code. They had stayed close to pi's source. Their behaviour is the same except for the entries below, and tool search returns the same order.
 - In code mode, a script can replace built-in objects such as `JSON.stringify` or `Array.prototype.push` without breaking its tool calls, output or stored values. Before, those objects were frozen and such an assignment failed.
@@ -144,6 +146,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- When an MCP server exits at startup, the message shows its exit code and the last line it wrote to stderr, for example `process exited (code 3): missing API token`. It used to say only `process is not running`. `clarook once` now prints failed MCP servers on stderr; the run continues.
+- An extension that fails to load is named in the error, together with `--extension-discovery off`, which starts without the extensions found in folders.
 - Markdown tables follow the column alignment written in the separator row (`:---:` centers, `---:` aligns right), also in cells that wrap.
 - The up, down and page keys in the input keep the screen column. Between Chinese, emoji and Latin lines the cursor used to jump sideways, because the column was counted in characters.
 - A llama.cpp download that stopped before it finished was reported as finished. It now fails with a message, `/llama` and `clarook llama list` show the model as `incomplete`, and picking it again continues it.
