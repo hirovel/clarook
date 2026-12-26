@@ -1839,7 +1839,8 @@ describe("setup data and persistence", () => {
       const rejectedSwitch = host.switchSession({ kind: "new", source: "defaults" });
       try {
         await vi.waitFor(() =>
-          expect(view.dialogLines().join("\n")).toContain("initialization rejected"),
+          // 报错带着扩展的路径,路径长时这两个词会折成两行。
+          expect(view.dialogLines().join("\n")).toMatch(/initialization\s+rejected/),
         );
       } finally {
         view.dialogInput("\x1b");
