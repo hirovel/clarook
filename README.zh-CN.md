@@ -20,23 +20,25 @@ Clarook 是一个围绕“看得见”来做的终端 AI agent。每一次请求
 
 ```
   Pipeline  /pipeline   [This session]  Saved defaults  Tab to switch
-  ┌›Input ───────┐   ┌ Instructions ┐
-  │ 0 handlers   │   │ 1/1 sections │   prepared once per session
-  │ queue 0      │   │ system ~222  │
-  └───────┬──────┘   └───────┬──────┘
-          ↓←─────────────────┘
-  ┌ Context ─────┐   ┌ Compaction ──┐   ┌ Request ─────┐   ┌ Model ───────┐
-  │ ~468 / 8.0k  │ → │ Structured … │ → │ 5 tools · w… │ → │ fake-agent   │
-  │ built-in pr… │   │ auto ~4.0k … │   │ cache short  │   │ cache 60%    │
-  └───────┬──────┘   └──────────────┘   └──────────────┘   └───────┬──────┘
-          ↑                                                        ↓
-  ┌ Loop ────────┐ ←────────────────────────────────────── ┌ Tools ───────┐
-  │ After each … │                                         │ One at a ti… │
-  │ last turn 3… │ → idle: the turn ends                   │ approve none │
-  └──────────────┘                                         └──────────────┘
+  ┌›Input ────────────┐   ┌ Instructions ─────┐
+  │ 0 handlers        │   │ 1/1 sections      │   prepared once per session
+  │ queue 0           │   │ system ~223       │
+  └─────────┬─────────┘   └─────────┬─────────┘
+            ↓←──────────────────────┘
+  ┌ Context ──────────┐   ┌ Compaction ───────┐   ┌ Request ──────────┐   ┌ Model ────────────┐
+  │ ~1.3k / 8.0k      │ → │ Structured        │ → │ 5 tools · with    │ → │ fake-agent        │
+  │ built-in          │   │ summary           │   │ guidance          │   │ cache 0%          │
+  │ projection        │   │ auto ~4.0k · 0x   │   │ cache short       │   │                   │
+  └─────────┬─────────┘   └───────────────────┘   └───────────────────┘   └─────────┬─────────┘
+            ↑                                                                       ↓
+  ┌ Loop ─────────────┐ ←──────────────────────────────────────────────── ┌ Tools ────────────┐
+  │ After each step · │                                                   │ One at a time     │
+  │ no cap            │ → idle: the turn ends                             │ approve built-in  │
+  │ last turn 1 step  │                                                   │                   │
+  └───────────────────┘                                                   └───────────────────┘
 ```
 
-80 列终端里的 `/pipeline`。每个框显示这一站在当前会话里的状态；按 Enter 打开它的选项。
+100 列终端里的 `/pipeline`。每个框显示这一站在当前会话里的状态；按 Enter 打开它的选项。终端窄于约 84 列，或高度放不下这些框时，同样的各站画成列表。
 
 **组装自己的 agent。** 在 `/settings` 里选择模型、工具、技能和策略，应用于当前会话或保存为默认值，再把组合保存为预设。
 

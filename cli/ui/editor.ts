@@ -111,8 +111,8 @@ export function wrapLine(line: string, maxWidth: number, segments?: Part[]): Chu
       }
       breakAt = -1;
     }
-    if (size > maxWidth) {
-      // 单个单位(粘贴记号)比整行还宽:在它内部按字断开。
+    if (size > maxWidth && isMarker(text)) {
+      // 粘贴记号比整行还宽:在它内部按字断开。单个字放不下时没法再断,自成一段。
       const inner = wrapLine(text, maxWidth);
       for (const piece of inner.slice(0, -1)) cut(part.index + piece.start, part.index + piece.end);
       const last = inner[inner.length - 1] as Chunk;

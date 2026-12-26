@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/hirovel/clarook/security/advisories/new
+    about: Report it privately. Do not open a public issue.
+  - name: Manual
+    url: https://github.com/hirovel/clarook/tree/main/manual
+    about: Settings, keys, models, sessions, MCP, extensions and the SDK.

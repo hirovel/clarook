@@ -48,9 +48,9 @@ These commands change the running session. They are recorded in the session jour
 | `switch_session` | `sessionPath` | Continues an existing session file with its recorded settings. A missing file leaves the current session untouched |
 | `fork` | `position` from `get_fork_messages` | Opens a new session holding the route before that input, and returns the input `text` for editing |
 | `clone` | | Copies the current route into a new session and switches to it |
+| `get_commands` | | Extension commands, prompt templates and skills that a `prompt` can invoke as `/name arguments` |
 
 The four session commands need an idle session with no background tasks; send `abort` and wait first. `cancelled: true` means an extension vetoed the change. After a switch, events come from the new session; use `get_entries` to load its earlier history. If the old session has been released and the new one cannot be prepared, the command fails and the RPC process exits with code 1.
-| `get_commands` | | Extension commands, prompt templates and skills that a `prompt` can invoke as `/name arguments` |
 
 `once` and `rpc` expand `/template` and `/skill` invocations the same way the terminal does. In `rpc`, a `prompt` that invokes an extension command runs it while idle and responds with `disposition: "handled"`.
 
@@ -67,7 +67,7 @@ Answer `confirm` with `confirmed: true` or `false`, and dismiss any dialog with 
 
 `clarook once "task"` runs one turn and exits. Stdout carries only the result, in one of three forms. Notes, warnings and errors go to stderr, so `> file` captures the result alone.
 
-- Without options, the reply text streams to stdout. Stderr ends with `[session: FILE]`.
+- Without options, the reply text streams to stdout. Stderr ends with `[session: FILE]`, also when a request fails.
 - `--json` prints one JSON object when the run ends.
 - `--events` writes every session event to stdout as one JSON line, as it is recorded. With `--json` as well, the last line is the summary with `"type": "summary"`.
 

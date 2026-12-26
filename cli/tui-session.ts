@@ -1146,6 +1146,7 @@ export async function startTuiSession(options: {
       await persist(() => logOwner.flush(), true);
       if (forced) return;
       const errors = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
+      let stopping = false;
       try {
         if (errors.length) {
           const detail = (error: unknown): string =>
@@ -1156,13 +1157,17 @@ export async function startTuiSession(options: {
                 : String(error);
           throw new AggregateError(errors, errors.map(detail).join("\n"));
         }
+        stopping = true;
         view.stop();
+        stopping = false;
         for (const entry of retained.values()) entry.off?.();
         retained.clear();
         for (const off of savingObservers.values()) off();
         savingObservers.clear();
         logOwner.close();
       } catch (error) {
+        // 崩溃之后界面又停不下来(比如画不出画面):终端已经收回,没人能选强制退出,交给宿主兜底。
+        if (failure && stopping) throw error;
         state.error = errorMessage(error);
         view.setExitState(state);
         await forceDone;

@@ -5,6 +5,7 @@ import type { PendingInput } from "../src/agent.js";
 import { writeFileAtomic } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
 import type { ImageInput } from "../src/images.js";
+import { errorMessage } from "../src/providers/errors.js";
 
 type InputSnapshot = {
   draft: { id: string; text: string; images?: ImageInput[] };
@@ -28,6 +29,49 @@ function validImages(value: unknown): boolean {
   );
 }
 
+const inputsFile = (sessionFile: string): string =>
+  `${sessionFile.replace(/\.jsonl$/, "")}.inputs.json`;
+
+/** 读旁车文件并核对形状。读不了时报错带路径与处理办法:坏的只是草稿与排队消息,对话在另一个文件里。 */
+function readSnapshot(file: string): InputSnapshot {
+  try {
+    const s = JSON.parse(readFileSync(file, "utf8")) as InputSnapshot;
+    if (
+      !s?.draft ||
+      typeof s.draft.id !== "string" ||
+      typeof s.draft.text !== "string" ||
+      !validImages(s.draft.images) ||
+      !Array.isArray(s.pending) ||
+      s.pending.some(
+        (p) =>
+          !p ||
+          typeof p.id !== "string" ||
+          typeof p.text !== "string" ||
+          !validImages(p.images) ||
+          !["steer", "followUp"].includes(p.deliverAs),
+      )
+    )
+      throw new Error("not a saved input file");
+    return s;
+  } catch (error) {
+    throw new Error(
+      `Cannot read the saved draft and queued messages in ${file}: ${errorMessage(error)}. Move this file away to open the session; the conversation is not affected.`,
+    );
+  }
+}
+
+/** 会话旁边有没有没发出的草稿或排队消息。读不了的文件不算,列会话不因它失败。 */
+export function hasSavedInputs(sessionFile: string): boolean {
+  const file = inputsFile(sessionFile);
+  if (!existsSync(file)) return false;
+  try {
+    const { draft, pending } = readSnapshot(file);
+    return Boolean(draft.text.trim() || draft.images?.length || pending.length);
+  } catch {
+    return false;
+  }
+}
+
 export class SessionInputs {
   private state: InputSnapshot = { draft: { id: randomUUID(), text: "" }, pending: [] };
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -39,30 +83,12 @@ export class SessionInputs {
     sessionFile: string,
     private enabled: boolean,
   ) {
-    this.file = `${sessionFile.replace(/\.jsonl$/, "")}.inputs.json`;
+    this.file = inputsFile(sessionFile);
     if (!enabled) this.configure(false);
   }
   read(events: readonly AgentEvent[]): InputSnapshot {
     if (this.enabled && !this.dirty && existsSync(this.file)) {
-      const data: unknown = JSON.parse(readFileSync(this.file, "utf8"));
-      const s = data as InputSnapshot;
-      if (
-        !s?.draft ||
-        typeof s.draft.id !== "string" ||
-        typeof s.draft.text !== "string" ||
-        !validImages(s.draft.images) ||
-        !Array.isArray(s.pending) ||
-        s.pending.some(
-          (p) =>
-            !p ||
-            typeof p.id !== "string" ||
-            typeof p.text !== "string" ||
-            !validImages(p.images) ||
-            !["steer", "followUp"].includes(p.deliverAs),
-        )
-      )
-        throw new Error(`Invalid saved input: ${this.file}`);
-      this.state = s;
+      this.state = readSnapshot(this.file);
     } else if (this.enabled && !this.dirty) {
       this.state = { draft: { id: randomUUID(), text: "" }, pending: [] };
     }

@@ -411,7 +411,12 @@ describe("错误归一", () => {
     const ok = new Response(key, { status: 200 });
     expect(await withoutCredentials(ok, init)).toBe(ok);
     // 状态 200 的流里用 error 事件回显的,三种协议都换掉;正文与 body 字段一样处理。
-    const server = createServer((_req, res) => {
+    const server = createServer((req, res) => {
+      // 列模型:失败正文里回显请求头。
+      if (req.method === "GET") {
+        res.writeHead(401).end(`denied ${JSON.stringify(req.headers)}`);
+        return;
+      }
       res.writeHead(200, { "content-type": "text/event-stream" });
       // 后一次出现正好跨过 300 字的截断处:留在末尾的半截也算凭据。
       const message = `you sent ${key} ${".".repeat(255)} ${key}`;
@@ -429,6 +434,10 @@ describe("错误归一", () => {
           message: expect.stringContaining("you sent [redacted credential]"),
         });
         expect(`${error} ${JSON.stringify(error)}`).not.toContain(key.slice(0, 8));
+        const listing = create({ baseUrl, apiKey: key, model: "m" }).listModels?.();
+        const refused = await Promise.resolve(listing).catch((reason: Error) => reason.message);
+        expect(refused).toContain("provider 401: denied");
+        expect(refused).not.toContain(key.slice(0, 8));
       }
     } finally {
       server.close();

@@ -6,6 +6,8 @@ import { mcpLogin, mcpLogout } from "./mcp/login.js";
 import { addMcpServer, listMcpServers, removeMcpServer } from "./mcp/manage.js";
 import { projectDirectoryTrusted } from "./project-trust.js";
 import { openUrl } from "./terminal-extras.js";
+import { plainDisplayText } from "./tui-format.js";
+import { wrongUsage } from "./usage-error.js";
 
 const USAGE = `Usage:
   clarook mcp add NAME [--env KEY=VALUE]... -- COMMAND [ARGS...]   add a server started with a command
@@ -123,28 +125,29 @@ async function run(): Promise<number> {
       if (!process.stdin.isTTY) return;
       process.stdin.setEncoding("utf8").once("data", (line) => resolve(String(line)));
     });
-    console.log(
-      await mcpLogin(name, config, cwd, {
-        project: trusted(config),
-        signal: abort.signal,
-        pasted,
-        open: (url) => {
-          console.log(`Open this page to sign in:\n${url}\n`);
-          openUrl(url);
-        },
-      }),
-    );
+    const signedIn = await mcpLogin(name, config, cwd, {
+      project: trusted(config),
+      signal: abort.signal,
+      pasted,
+      open: (url) => {
+        console.log(`Open this page to sign in:\n${url}\n`);
+        openUrl(url);
+      },
+    });
+    // 授权服务器给的范围在这一行里。
+    console.log(plainDisplayText(signedIn));
     process.stdin.pause();
     return 0;
   }
-  console.log(USAGE);
+  console.error(wrongUsage("mcp", command, USAGE));
   return 2;
 }
 
 run().then(
   (code) => process.exit(code),
   (error) => {
-    console.error(errorMessage(error));
+    // 报错里可能有服务器给的文字。
+    console.error(plainDisplayText(errorMessage(error)));
     if (error instanceof UsageError) console.error(`\n${USAGE}`);
     process.exit(error instanceof UsageError ? 2 : 1);
   },

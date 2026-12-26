@@ -1,0 +1,44 @@
+name: Bug report
+description: Something does not work as the manual says
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Remove API keys and private text before you paste output. Report security problems [privately](https://github.com/hirovel/clarook/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include the exact error message.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The shortest way to see it. `pnpm demo tui` starts the interface with a fake model.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `clarook --version`
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System and terminal
+      placeholder: macOS 26, iTerm2
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Provider and model
+      placeholder: deepseek/deepseek-flash

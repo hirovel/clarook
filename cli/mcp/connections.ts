@@ -12,7 +12,7 @@ import {
 } from "./client.js";
 import type { McpConfig, ResolvedServer } from "./config.js";
 import { mcpBearer } from "./oauth.js";
-import { connectionFailure } from "./redact.js";
+import { callFailure, connectionFailure } from "./redact.js";
 
 export type ConnectionOptions = {
   log: EventLog;
@@ -224,7 +224,7 @@ export class Connection {
           this.emit({
             kind: "log",
             server: this.server.name,
-            line: `tools/list after list_changed failed: ${(error as Error).message}`,
+            line: `tools/list after list_changed failed: ${connectionFailure(this.server, error)}`,
           });
         }
       }
@@ -234,12 +234,19 @@ export class Connection {
     }
   }
 
+  /** 服务器或它前面的网关可能在报错里回显请求头:每次调用的报错都遮过才交出去。 */
+  private run<T>(log: EventLog, operation: () => Promise<T>): Promise<T> {
+    return this.scope.run(log, operation).catch((error: unknown) => {
+      throw callFailure(this.server, error);
+    });
+  }
+
   call(log: EventLog, name: string, args: unknown, signal: AbortSignal, timeoutMs: number) {
-    return this.scope.run(log, () => this.client.callTool(name, args, { signal, timeoutMs }));
+    return this.run(log, () => this.client.callTool(name, args, { signal, timeoutMs }));
   }
 
   listResources(log: EventLog, cursor: string | undefined, signal: AbortSignal, timeoutMs: number) {
-    return this.scope.run(log, () => this.client.listResources(cursor, { signal, timeoutMs }));
+    return this.run(log, () => this.client.listResources(cursor, { signal, timeoutMs }));
   }
 
   listResourceTemplates(
@@ -248,13 +255,11 @@ export class Connection {
     signal: AbortSignal,
     timeoutMs: number,
   ) {
-    return this.scope.run(log, () =>
-      this.client.listResourceTemplates(cursor, { signal, timeoutMs }),
-    );
+    return this.run(log, () => this.client.listResourceTemplates(cursor, { signal, timeoutMs }));
   }
 
   readResource(log: EventLog, uri: string, signal: AbortSignal, timeoutMs: number) {
-    return this.scope.run(log, () => this.client.readResource(uri, { signal, timeoutMs }));
+    return this.run(log, () => this.client.readResource(uri, { signal, timeoutMs }));
   }
 
   close(): Promise<void> {

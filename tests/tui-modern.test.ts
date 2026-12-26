@@ -12,6 +12,7 @@ vi.hoisted(() => {
 });
 
 import { ansi256, type Rgb } from "../cli/color.js";
+import { applyKeybindings, resolveKeybindings } from "../cli/keybindings.js";
 import { fileUrl, osc8, PROMPT_MARK } from "../cli/terminal-extras.js";
 import {
   applyTheme,
@@ -151,6 +152,25 @@ describe("备用屏", () => {
     term.resize(100, 24);
     app.tui.renderNow(true);
     expect(await first()).toBe(before);
+    // Home 与 End:输入框里有字时移光标,对话不动;输入框空时滚动对话。用户给滚动写的键照旧滚动。
+    const [home, end] = ["\x1b[H", "\x1b[F"];
+    app.setDraft("abc def");
+    for (const key of [home, "Q", end, "Z"]) term.feed(key);
+    app.tui.renderNow(true);
+    expect(app.draft()).toBe("Qabc defZ");
+    expect(await first()).toBe(before);
+    try {
+      applyKeybindings(resolveKeybindings({ "tui.altScreen.bottom": "end" }));
+      term.feed(end);
+      app.tui.renderNow(true);
+      expect(await first()).not.toBe(before);
+    } finally {
+      applyKeybindings(resolveKeybindings());
+    }
+    app.setDraft("");
+    term.feed(home);
+    app.tui.renderNow(true);
+    expect((await term.screen()).join("\n")).toContain("› table");
     app.stop();
   });
 

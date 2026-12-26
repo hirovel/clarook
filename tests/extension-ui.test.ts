@@ -180,7 +180,12 @@ describe("扩展UI实例与真实TUI接线", () => {
       await tick();
       expect(doc()).toContain("Outer review");
       const inner = state.ui.select("Inner review", ["First", "Second"]);
+      const second = state.ui.select("Second review", ["First", "Second"]);
       await tick();
+      // Kitty 协议的 Esc:按下关一层,松开不再关下一层。
+      term.feed("\x1b[27;1:1u");
+      term.feed("\x1b[27;1:3u");
+      await expect(second).resolves.toBeUndefined();
       term.feed("\r");
       await expect(inner).resolves.toBe("First");
       expect(doc()).toContain("Outer review");

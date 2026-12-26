@@ -1,4 +1,4 @@
-"""Harbor 的接入层:被测的两个产物、隔离探针、花费上限。容器、隔离、判分、重跑与续跑都是 Harbor 的。"""
+"""Harbor 的接入层:被测的两个产物、pi 对照、隔离探针、花费上限。容器、隔离、判分、重跑与续跑都是 Harbor 的。"""
 
 import json
 import math
@@ -11,12 +11,18 @@ from harbor.agents.installed.base import BaseInstalledAgent, with_prompt_templat
 from harbor.models.job.plugin import BaseJobPlugin
 
 
+def price(usage):
+    """两边用同一张价目:deepseek-flash 每百万 token 的新输入、缓存读取、输出。"""
+    cached = usage["cacheReadTokens"]
+    return ((usage["inputTokens"] - cached) * 0.15 + cached * 0.003 + usage["outputTokens"] * 0.6) / 1e6
+
+
 class Arm(BaseInstalledAgent):
     """在容器里跑 `clarook once --json`;产物只读挂在 /opt/arms/<名字>。"""
 
-    def __init__(self, *args, sessions, per_run, extra="", **kwargs):
+    def __init__(self, *args, sessions, per_run, effort="high", **kwargs):
         super().__init__(*args, **kwargs)
-        self.sessions, self.per_run, self.extra = Path(sessions), per_run, extra
+        self.sessions, self.per_run, self.effort = Path(sessions), per_run, effort
 
     @property
     def cli(self):
@@ -34,7 +40,7 @@ class Arm(BaseInstalledAgent):
         await self.exec_as_agent(
             environment,
             f"{self.cli} once {shlex.quote(instruction)} --json --offline --show-cost-estimate"
-            f" --effort high --max-cost {self.per_run} {self.extra}"
+            f" --effort {self.effort} --max-cost {self.per_run}"
             " </dev/null >/logs/agent/reply.json 2>/logs/agent/stderr.txt",
             env={
                 "CLAROOK_CONFIG": "/tmp/clarook-config.json",
@@ -60,7 +66,12 @@ class Arm(BaseInstalledAgent):
         if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
             return
         context.cost_usd = cost
-        context.metadata = {"requests": requests, "usage": usage, "outcome": out.get("outcome")}
+        context.metadata = {
+            "requests": requests,
+            "toolCalls": out.get("toolCalls"),
+            "usage": usage,
+            "outcome": out.get("outcome"),
+        }
 
 
 # 两个产物要用不同的名字,同名会被 Harbor 的汇总并成一行。名字等长,系统提示词里的手册路径因此一样长。
@@ -74,6 +85,57 @@ class New(Arm):
     @staticmethod
     def name():
         return "new"
+
+
+class Pi(Arm):
+    """pi 作对照。只把内置 deepseek 供应商的地址换成代理(pi 的 docs/models.md),模型参数用它自己的。
+    pi 没有花费上限,靠单题时限与总账兜底。"""
+
+    @staticmethod
+    def name():
+        return "pi"
+
+    @property
+    def cli(self):
+        return "node /opt/arms/pi/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
+
+    async def install(self, environment):
+        models = {"providers": {"deepseek": {"baseUrl": "http://model", "apiKey": "unused"}}}
+        text = shlex.quote(json.dumps(models))
+        await self.exec_as_agent(environment, f"mkdir -p /tmp/pi && printf %s {text} >/tmp/pi/models.json")
+
+    @with_prompt_template
+    async def run(self, instruction, environment, context):
+        # 逐字的更新事件每条都带整条消息,不落盘。
+        await self.exec_as_agent(
+            environment,
+            f"{self.cli} --provider deepseek --model deepseek-flash --thinking {self.effort} --mode json"
+            f" --session /logs/agent/sessions/pi.jsonl {shlex.quote(instruction)}"
+            " </dev/null 2>/logs/agent/stderr.txt | grep -v '^{\"type\":\"message_update\"' >/logs/agent/reply.jsonl",
+            env={"PI_CODING_AGENT_DIR": "/tmp/pi", "PI_OFFLINE": "1"},
+        )
+
+    def populate_context_post_run(self, context):
+        usage = {"inputTokens": 0, "cacheReadTokens": 0, "outputTokens": 0}
+        requests = calls = 0
+        try:
+            lines = (self.logs_dir / "reply.jsonl").read_text().splitlines()
+            for event in map(json.loads, lines):
+                message = event.get("message") or {}
+                if event.get("type") != "message_end" or message.get("role") != "assistant":
+                    continue
+                told = message.get("usage") or {}
+                requests += 1
+                calls += sum(1 for part in message.get("content") or [] if part.get("type") == "toolCall")
+                # pi 的 input 不含缓存,这里换成 Clarook 的口径:全部输入。
+                usage["inputTokens"] += sum(told.get(key) or 0 for key in ("input", "cacheRead", "cacheWrite"))
+                usage["cacheReadTokens"] += told.get("cacheRead") or 0
+                usage["outputTokens"] += told.get("output") or 0
+        except (OSError, ValueError, AttributeError, TypeError):
+            return
+        if requests:
+            context.cost_usd = price(usage)
+            context.metadata = {"requests": requests, "toolCalls": calls, "usage": usage}
 
 
 class Probe(BaseAgent):

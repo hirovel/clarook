@@ -41,7 +41,7 @@ export {
   setKeybindings,
   TUI_KEYBINDINGS,
 } from "./keybindings.js";
-export { Key, type KeyId, matchesKey } from "./keys.js";
+export { isKeyRelease, Key, type KeyId, matchesKey } from "./keys.js";
 export { ScrollView, VStack } from "./layout.js";
 export { Markdown, type MarkdownTheme, openableLink } from "./markdown.js";
 export type { SelectListTheme } from "./select-list.js";

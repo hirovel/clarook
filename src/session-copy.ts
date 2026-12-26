@@ -17,6 +17,16 @@ export type SessionCopy = { kind: "tree" } | { kind: "route"; position?: number 
 
 const requestRecords = new Set(["http/start", "http/response", "http/end"]);
 
+const attemptOf = (
+  event: AgentEvent,
+  kind: string,
+): { request: number; key: string } | undefined => {
+  if (event.type !== "ext/event" || event.source !== "recording" || event.kind !== kind)
+    return undefined;
+  const request = event.payload.request as number;
+  return { request, key: `${request}:${event.payload.attempt}` };
+};
+
 /** 先保持所选历史坐标,末尾继承当前全局元数据,再捕获独立事实。 */
 function captureCopy(
   events: readonly AgentEvent[],
@@ -31,6 +41,22 @@ function captureCopy(
       if ((event.name || undefined) !== sessionName(selected)) additions.push(event);
       break;
     }
+    // 截断点落在一次请求中途(旁问比主回答晚结束):它的收尾在截断点之后,带上才找得到响应的压缩副本,明文那时已经删了。
+    const open = new Set<string>();
+    for (const event of selected) {
+      const start = attemptOf(event, "http/start");
+      if (start) open.add(start.key);
+      const end = attemptOf(event, "http/end");
+      if (end) open.delete(end.key);
+    }
+    if (open.size)
+      for (const event of events) {
+        const end = attemptOf(event, "http/end");
+        if (!end || event.type !== "ext/event") continue;
+        const request = mapped ? mapped.get(end.request) : end.request;
+        if (request === undefined || !open.delete(`${request}:${event.payload.attempt}`)) continue;
+        additions.push({ ...event, payload: { ...event.payload, request } });
+      }
     const original = history(events);
     const copied = history(selected);
     for (const event of original.labels()) {

@@ -6,7 +6,15 @@ import { K } from "./keybindings.js";
 import { c } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { ListPicker, type PickRow } from "./tui-list-picker.js";
-import { type Component, Input, Text, truncateToWidth, wrapTextWithAnsi } from "./ui/index.js";
+import {
+  type Component,
+  Input,
+  Key,
+  matchesKey,
+  Text,
+  truncateToWidth,
+  wrapTextWithAnsi,
+} from "./ui/index.js";
 
 export type Picked = { row: PickRow };
 
@@ -115,6 +123,40 @@ export function inputLine(
     input.onEscape = () => done();
     return input;
   });
+}
+
+/** 等外部回应时的弹窗:一行说明,Esc 关掉。请求归这个弹窗所有,由调用者在关闭回调里取消。 */
+export function waitingView(ctx: TuiContext, heading: string, label: string): Component {
+  return {
+    invalidate() {},
+    render: (width) =>
+      [heading, c.muted(`${label} · ${K.esc} cancel`)].map((line) => truncateToWidth(line, width)),
+    handleInput(data) {
+      if (matchesKey(data, Key.escape)) ctx.dialog.close();
+    },
+  };
+}
+
+/** 开着等待弹窗做一件事。弹窗被关掉或换掉时取消,返回 undefined。 */
+export async function waitFor<T>(
+  ctx: TuiContext,
+  heading: string,
+  label: string,
+  work: (signal: AbortSignal) => Promise<T>,
+): Promise<{ value: T } | undefined> {
+  const controller = new AbortController();
+  const waiting = waitingView(ctx, heading, label);
+  ctx.dialog.open(waiting, () => controller.abort());
+  try {
+    const value = await work(controller.signal);
+    return controller.signal.aborted ? undefined : { value };
+  } catch (error) {
+    if (controller.signal.aborted) return undefined;
+    throw error;
+  } finally {
+    // 迟到的结束不能关闭用户随后打开的界面。
+    if (ctx.dialog.component === waiting) ctx.dialog.close();
+  }
 }
 
 /** 标题:粗体名字加淡色说明。 */

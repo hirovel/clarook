@@ -279,6 +279,20 @@ describe("能力数据的顺序", () => {
       resolveCapabilities("deepseek", withIt, "deepseek-v4-flash-vision-exp", noToggle)
         .effortLevels,
     ).toEqual(["low", "high", "max"]);
+    // OpenAI 没有开关项,档位里的 none 就是关:选 off 不能落到 low。
+    const none: Registry = {
+      deepseek: {
+        models: {
+          "deepseek-v4-flash-vision-exp": {
+            ...model,
+            reasoning_options: [{ type: "effort", values: ["none", "low", "high"] }],
+          },
+        },
+      },
+    };
+    expect(
+      resolveCapabilities("deepseek", withIt, "deepseek-v4-flash-vision-exp", none).effortLevels,
+    ).toEqual(["off", "low", "high"]);
     const toggleOnly: Registry = {
       deepseek: {
         models: {

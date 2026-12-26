@@ -4,7 +4,15 @@
 // 恢复本身也按同样方式先存被覆盖的内容,所以可以撤销。bash、用户、子代理和其他工具的改动不在范围内。
 // 路径按真实路径记:经符号链接、".." 或大小写不同的写法改同一个文件,落在同一条历史上。
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  type BigIntStats,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { type AgentEvent, now } from "../src/events.js";
 import { history } from "../src/history.js";
@@ -183,6 +191,43 @@ export type RestoreFile = {
 export type RestorePlan = { files: RestoreFile[]; directory?: string };
 
 /**
+ * 写下去会落到别的文件上的项及原因;做计划与写入前用同一个判断。
+ * 记录的是真实路径,用户本来就经链接编辑时记的是链接指到的文件;所以现在是符号链接的路径是后来换上的。
+ * 几项指到同一个文件(后来连成的硬链接)而要写的内容不同时,后写的会盖掉先写的,一项都不写;内容相同就没有冲突。
+ */
+function misdirected(files: readonly RestoreFile[]): Map<string, string> {
+  const reasons = new Map<string, string>();
+  const shared = new Map<string, RestoreFile[]>();
+  for (const file of files) {
+    let st: BigIntStats;
+    try {
+      st = lstatSync(file.path, { bigint: true });
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink()) {
+      reasons.set(file.path, "changed since Clarook wrote it: now a symbolic link");
+      continue;
+    }
+    // 恢复成“不存在”只去掉这个名字,不碰内容。有的文件系统不给 inode。
+    if (!file.before || !st.ino) continue;
+    const key = `${st.dev}:${st.ino}`;
+    shared.set(key, [...(shared.get(key) ?? []), file]);
+  }
+  for (const group of shared.values())
+    if (group.some((file) => file.beforeHash !== group[0]?.beforeHash))
+      for (const file of group)
+        reasons.set(
+          file.path,
+          `changed since Clarook wrote it: now the same file as ${group
+            .filter((other) => other !== file)
+            .map((other) => other.path)
+            .join(", ")}`,
+        );
+  return reasons;
+}
+
+/**
  * 每个文件(同一文件的不同写法算一个)取所给写入里最早一条的改前内容作为恢复目标;期望的当前内容是整份日志里
  * Clarook 最后一次写下的内容(日志顺序就是时间顺序,跨路线也成立)。磁盘已等于目标的不列出。
  * 撤销(undo)时期望的是那次恢复自己写下的内容:恢复之后 Clarook 又改过的文件算作 changed。
@@ -272,7 +317,13 @@ export function planRestore(
       });
     else files.push({ ...shape, state: "ready" });
   }
-  return { files };
+  const redirected = misdirected(files.filter((file) => file.state === "ready"));
+  return {
+    files: files.map((file) => {
+      const reason = redirected.get(file.path);
+      return reason ? { ...file, state: "changed", reason } : file;
+    }),
+  };
 }
 
 /** 计划里没有选中的文件也写进恢复记录,结果提示据此说明跳过原因。 */
@@ -290,6 +341,7 @@ export async function restoreFiles(
     ...(opts.undoes && { undoes: opts.undoes }),
     files: [],
   };
+  const blocked = misdirected(plan.filter((file) => include.has(file.path)));
   for (const file of plan) {
     if (!include.has(file.path)) {
       record.files.push({
@@ -297,6 +349,11 @@ export async function restoreFiles(
         action: "skipped",
         reason: file.reason ?? "not chosen",
       });
+      continue;
+    }
+    const reason = blocked.get(file.path);
+    if (reason) {
+      record.files.push({ path: file.path, action: "skipped", reason });
       continue;
     }
     try {

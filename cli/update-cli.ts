@@ -4,6 +4,7 @@ import { loadConfig } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { commandInvocation, npmInvocation, updateDeclaredPackages } from "./packages.js";
 import { refreshRegistry } from "./registry.js";
+import { plainDisplayText } from "./tui-format.js";
 import { selfUpdate } from "./update-check.js";
 
 const USAGE = `Usage:
@@ -25,16 +26,22 @@ const sources = argv.filter((arg) => !arg.startsWith("-"));
 const known = ["--force", "--packages", "--all", "--models"];
 
 try {
+  if (flags.has("--help") || flags.has("-h")) {
+    console.log(USAGE);
+    process.exit(0);
+  }
+  const unknown = [...flags].find((flag) => !known.includes(flag));
   if (
-    flags.has("--help") ||
-    flags.has("-h") ||
-    [...flags].some((flag) => !known.includes(flag)) ||
+    unknown ||
     sources.length > 1 ||
     (sources.length === 1 &&
       (flags.has("--packages") || flags.has("--all") || flags.has("--models")))
   ) {
-    console.log(USAGE);
-    process.exit(flags.has("--help") || flags.has("-h") ? 0 : 2);
+    const reason = unknown
+      ? `unknown option ${plainDisplayText(unknown)}`
+      : "wrong arguments for clarook update";
+    console.error(`${reason}\n${USAGE}`);
+    process.exit(2);
   }
   let ok = true;
   if (flags.has("--models") || flags.has("--all")) {

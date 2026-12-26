@@ -276,7 +276,8 @@ export async function fetchModelIds(
   headers: Record<string, string>,
   signal?: AbortSignal,
 ): Promise<string[]> {
-  const res = await fetch(url, { headers: sendableHeaders(headers), signal: signal ?? null });
+  const init = { headers: sendableHeaders(headers), signal: signal ?? null };
+  const res = await withoutCredentials(await fetch(url, init), init);
   if (!res.ok) {
     throw new ProviderError(`provider ${res.status}: ${await res.text()}`, { status: res.status });
   }

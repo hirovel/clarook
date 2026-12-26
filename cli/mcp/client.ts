@@ -612,14 +612,19 @@ export class McpClient {
       const rl = createInterface({ input: child.stdout });
       rl.on("line", (line) => {
         if (!line.trim()) return;
-        let msg: JsonRpcMessage;
+        let msg: JsonRpcMessage | undefined;
         try {
           msg = JSON.parse(line) as JsonRpcMessage;
-        } catch {
+          this.receive(msg);
+        } catch (error) {
+          // 这里在流的回调里,抛出去就是整个进程的未捕获异常(嵌套太深的 JSON 写不进记录)。
           this.opts.onLog?.(`[stdout, not JSON-RPC] ${line}`);
-          return;
+          this.pending
+            .get(Number(msg?.id))
+            ?.reject(
+              new Error(`mcp ${this.name}: unreadable response: ${(error as Error).message}`),
+            );
         }
-        this.receive(msg);
       });
     }
     if (child.stderr) {
@@ -643,6 +648,7 @@ export class McpClient {
   }
 
   private receive(msg: JsonRpcMessage): void {
+    if (!msg || typeof msg !== "object") throw new Error("not a JSON-RPC message");
     this.opts.onRpc?.("receive", msg);
     if (msg.id !== undefined && (msg.result !== undefined || msg.error !== undefined)) {
       const p = this.pending.get(Number(msg.id));

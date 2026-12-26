@@ -270,6 +270,8 @@ export class TuiAltScreen extends TuiBase {
   private autoDirection = 0;
 
   private search: Search | undefined;
+  /** 主输入框里有没有文字;由应用给出。 */
+  hasDraft: () => boolean = () => false;
   private flashes: { text: string; timer: NodeJS.Timeout }[] = [];
 
   private readonly wheelLines: number;
@@ -455,6 +457,16 @@ export class TuiAltScreen extends TuiBase {
         return { consume: true };
     }
     if (deferred) return undefined;
+    // 编辑键优先:输入框里有文字时,行首行尾键归它。用户自己给滚动动作写的键不让。
+    const editing = (scroll: Keybinding, edit: Keybinding) =>
+      !keys.isCustomized(scroll) && keys.matches(data, scroll) && keys.matches(data, edit);
+    if (
+      !this.overlayFocused() &&
+      (editing("tui.altScreen.top", "tui.editor.cursorLineStart") ||
+        editing("tui.altScreen.bottom", "tui.editor.cursorLineEnd")) &&
+      this.hasDraft()
+    )
+      return undefined;
     const page = () => Math.max(1, this.primary.viewportHeight - PAGE_OVERLAP);
     const half = () => Math.max(1, Math.floor(this.primary.viewportHeight / 2));
     const handled =
@@ -788,6 +800,12 @@ export class TuiAltScreen extends TuiBase {
       anchorRow: this.primary.scrollTop,
       pending: "query",
     };
+  }
+  /** 搜索框拿着焦点时关掉它;返回是否关了。 */
+  dismissSearch(): boolean {
+    if (!this.search?.overlay.isFocused()) return false;
+    this.closeSearch();
+    return true;
   }
   private closeSearch(): void {
     const search = this.search;

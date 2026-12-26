@@ -7,7 +7,7 @@ import { hubReference, modelLine, othersLoaded, runLlama } from "./llama/manage.
 import { c } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { plainDisplayText } from "./tui-format.js";
-import { choose, confirm, inputLine, title } from "./tui-menu.js";
+import { choose, confirm, inputLine, title, waitFor } from "./tui-menu.js";
 
 /** 跑一次加载或下载。进行中留一个只有"停止"的选单;Esc 或 Enter 先确认再取消。 */
 async function llamaRun(
@@ -129,6 +129,7 @@ export async function llamaCommand(ctx: TuiContext, arg: string): Promise<void> 
     router = found;
   }
   const { client } = router;
+  const heading = title("llama.cpp", `${router.name} · ${client.serverUrl}`);
   const DOWNLOAD = "Download model…";
   const [sub, ...rest] = arg.split(/\s+/).filter(Boolean);
   let pendingDownload = sub === "download" || sub === "search" ? rest.join(" ") : undefined;
@@ -146,8 +147,12 @@ export async function llamaCommand(ctx: TuiContext, arg: string): Promise<void> 
         continue;
       }
       // 路由器可能被别的客户端共用:每次都显示它当前报告的状态。
-      const models = await client.list();
-      const problems = await llama.sync(router.name);
+      const answer = await waitFor(ctx, heading, "Waiting for the router", async (signal) => {
+        const models = await client.list({ signal });
+        return { models, problems: await llama.sync(router.name) };
+      });
+      if (!answer) return;
+      const { models, problems } = answer.value;
       for (const problem of problems) ctx.note(c.danger(problem));
       const picked = await choose(
         ctx,
@@ -179,7 +184,10 @@ export async function llamaCommand(ctx: TuiContext, arg: string): Promise<void> 
         continue;
       }
       if (model.status.value !== "unloaded") {
-        await client.unload(model.id);
+        const stopped = await waitFor(ctx, heading, "Waiting for the router", (signal) =>
+          client.unload(model.id, signal),
+        );
+        if (!stopped) continue;
         const done =
           model.status.value === "downloading"
             ? "download stopped; pick it again to continue"

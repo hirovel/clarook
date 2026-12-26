@@ -35,7 +35,7 @@ import { prepareCodemodeTool } from "../src/codemode.js";
 import { defaultConfigPath, type KernelConfig } from "../src/config.js";
 import { EventLog } from "../src/log.js";
 import type { CompleteOptions, PreparedInput, Provider } from "../src/provider.js";
-import { Recording } from "../src/recording.js";
+import { currentSessionSync, Recording, setSessionSync } from "../src/recording.js";
 import { directoryAt } from "../src/session-directory.js";
 import { sessionName } from "../src/session-name.js";
 import type { BeforeOperationHandler } from "../src/session-work.js";
@@ -1039,7 +1039,10 @@ describe("setup data and persistence", () => {
         await running.app().command("/tools off read");
         await running.app().command("/model p/old");
       };
+      // 运行中在 /settings 选过的落盘档位,派子任务不改回启动时的值。
+      setSessionSync("off");
       await task.execute({ task: "first" }, ctx);
+      expect(currentSessionSync()).toBe("off");
       expect(control.active).toBe(1);
       await running.app().command("/runtime-owner after-child");
       expect(control.commands.at(-1)).toEqual({
@@ -2129,6 +2132,11 @@ describe("setup data and persistence", () => {
       expect(existsSync(sidecar)).toBe(false);
       expect(existsSync(`${sidecar}.tmp`)).toBe(false);
       inputs.detach();
+      // 截断与形状不对都要说出是哪个文件,用户才知道移开什么。
+      for (const broken of ['{"draft":{"te', "{}"]) {
+        writeFileSync(sidecar, broken);
+        expect(() => new SessionInputs(file, true).read([])).toThrow(sidecar);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

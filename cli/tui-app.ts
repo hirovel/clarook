@@ -152,6 +152,7 @@ import {
   Container,
   Editor,
   Input,
+  isKeyRelease,
   isViewportTUI,
   matchesKey,
   ScrollView,
@@ -640,6 +641,7 @@ export function createTuiApp(
     top.addChild(headerRoot);
     top.addChild(new Spacer(1));
     scroll = new ScrollView(body, { follow: "end", primary: true, overscroll: "chain" });
+    tui.hasDraft = () => editor.getText() !== "";
     tui.setLayoutRoot(
       new VStack([
         { component: top, basis: "auto" },
@@ -1532,6 +1534,7 @@ export function createTuiApp(
 
     tui.addInputListener((data) => {
       const originalData = data;
+      const released = isKeyRelease(data);
       // 终止/保存等宿主按键先处理;扩展不能绕过已有对话与登录焦点。
       if (
         ctx.active() &&
@@ -1549,13 +1552,15 @@ export function createTuiApp(
           ctx.extensionUI?.hasDialog || !protectedInput ? ctx.extensionUI?.input(data) : false;
         if (result === true) return { consume: true };
         if (result && typeof result === "object") data = result.data;
-        if (!ctx.extensionUI?.hasDialog)
+        if (!ctx.extensionUI?.hasDialog && !released)
           for (const shortcut of deps.shortcuts ?? [])
             if (matchesKey(data, shortcut.key)) {
               ctx.runShortcut(shortcut);
               return { consume: true };
             }
       }
+      // Kitty 协议也报告松开。应用动作只认按下,否则一次 Ctrl+C 先清草稿、松手又弹退出框。
+      if (released) return data === originalData ? undefined : { data };
       if (!exiting && !quitPrompt && !ctx.inspector.overlay && !ctx.dialog.overlay) {
         if (pressed(data, "app.suspend")) {
           suspend();
@@ -1633,7 +1638,8 @@ export function createTuiApp(
       if (pressed(data, "app.quit")) {
         // 已开始收尾时复用宿主的幂等关闭请求,不另开确认或强退。
         if (exiting) ctx.exit();
-        else if (!clearDraft()) askToQuit();
+        // 搜索框开着时这一下是关它,不动草稿。
+        else if (!(isViewportTUI(tui) && tui.dismissSearch()) && !clearDraft()) askToQuit();
         return { consume: true };
       }
       if (exiting) {

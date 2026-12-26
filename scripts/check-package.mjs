@@ -105,6 +105,20 @@ try {
     !packed.files.some(({ path }) => path.startsWith("patches/")),
     "Package contains obsolete runtime patches.",
   );
+  // 打包器把依赖的路径写进注释:node_modules 是链接时,它指到的那个仓库的绝对路径(含用户名)会进产物。
+  // 路径可能带盘符、反斜杠或转义过的反斜杠,统一成斜杠再比。
+  const slashes = (text) => text.replace(/\\+/g, "/");
+  const checkouts = [repository, join(realpathSync(join(repository, "node_modules")), "..")].map(
+    (path) => `${slashes(path).replace(/^[A-Za-z]:/, "")}/`,
+  );
+  const leaking = packed.files.filter(({ path }) => {
+    const text = slashes(readFileSync(join(repository, path), "utf8"));
+    return checkouts.some((checkout) => text.includes(checkout));
+  });
+  assert(
+    leaking.length === 0,
+    `Package contains the absolute path of this checkout in: ${leaking.map(({ path }) => path).join(", ")}. Build it in a directory whose dependencies were installed there (pnpm install), not one with a linked node_modules.`,
+  );
   const compiled = packed.files.filter(({ path }) => path.startsWith("dist/"));
   assert(compiled.length > 0, "Package has no compiled files.");
   const built = readdirSync(join(repository, "dist"), { recursive: true, withFileTypes: true })

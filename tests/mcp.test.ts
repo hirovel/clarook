@@ -1578,7 +1578,32 @@ describe("Streamable HTTP · modern", () => {
       "mcp-name": "echo",
       accept: "application/json, text/event-stream",
     });
-    expect(JSON.stringify(log.events)).not.toContain("secret-token");
+    // 单次调用失败时回显请求头:报错会发给模型并写进会话,遮掉凭据,其余原文(含换行)留着。
+    let body = "";
+    intercept = (message, res) => {
+      if (message.method !== "tools/call") return false;
+      body = body.replace("ID", String(message.id));
+      res.writeHead(500, { "content-type": "application/json" }).end(body);
+      return true;
+    };
+    try {
+      const failure = () =>
+        find(tools, "mcp__web__echo")
+          .execute({ text: "x" }, ctx)
+          .then(
+            () => undefined,
+            (error: Error) => error,
+          );
+      body = "gateway refused Bearer secret-token";
+      const unknown = await failure();
+      expect(unknown).toBeInstanceOf(ToolOutcomeUnknownError);
+      expect(unknown?.message).toContain("HTTP 500 gateway refused [redacted]");
+      body =
+        '{"jsonrpc":"2.0","id":ID,"error":{"code":-32602,"message":"bad header\\nsent: secret-token"}}';
+      expect((await failure())?.message).toBe("mcp web: bad header\nsent: [redacted]");
+    } finally {
+      intercept = undefined;
+    }
     await bridge.close();
 
     // 重定向:同一来源照跟,头与正文都在;另一来源收不到任何东西,报错说出它的地址。
@@ -2176,6 +2201,25 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       state.wrongIssuer = true;
       await expect(discover(server)).rejects.toThrow(/names issuer https:\/\/elsewhere\.example/);
       state.wrongIssuer = false;
+      // 元数据说的必须是配置的这台服务器:同源且路径按段是前缀。否则会把别家资源的令牌要来交给它。
+      const claims = (resource: string) =>
+        discover(server, {
+          fetchImpl: async (input, init) =>
+            String(input).includes("oauth-protected-resource")
+              ? Response.json({ resource, authorization_servers: [base] })
+              : fetch(input, init),
+        }).then(
+          (found) => found.resource,
+          (error: Error) => error.message,
+        );
+      for (const own of [`${base}/mcp/`, base]) expect(await claims(own)).toBe(own);
+      for (const other of [
+        "https://api.example/mcp",
+        `${base}/mc`,
+        `${base}/mcp/other`,
+        "not a url",
+      ])
+        expect(await claims(other)).toMatch(/names .* does not match the configured server/);
       await expect(
         discover(server, {
           fetchImpl: async () =>
@@ -2253,6 +2297,41 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       await expect(client.connect(700)).rejects.toThrow(/mcp gone/);
     } finally {
       await client.close().catch(() => {});
+    }
+  });
+
+  it("stdio 服务器的坏行:多写的 null 记一行日志照常工作;嵌套太深的应答让那次调用失败,进程与连接都在", async () => {
+    const log = new EventLog();
+    const connections = new McpConnections();
+    const script = `
+      require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method, params } = JSON.parse(line);
+        if (id === undefined) return;
+        const reply = (result) => console.log('{"jsonrpc":"2.0","id":' + id + ',"result":' + result + "}");
+        console.log("null");
+        if (method === "server/discover") reply('{"supportedVersions":["2026-07-28"],"capabilities":{}}');
+        else reply(params.name === "deep" ? "[".repeat(50000) + "]".repeat(50000) : '{"content":[]}');
+      });`;
+    const { connection, ready } = connections.acquire(
+      {
+        name: "odd",
+        config: { command: process.execPath, args: ["-e", script] },
+        missing: [],
+        source: "test",
+      },
+      { log },
+    );
+    const call = (name: string) =>
+      connection.call(log, name, {}, new AbortController().signal, 10_000);
+    try {
+      await ready;
+      await expect(call("deep")).rejects.toThrow(/mcp odd: unreadable response/);
+      expect((await call("plain")).content).toEqual([]);
+      expect(mcpEvents(log.events)).toContainEqual(
+        expect.objectContaining({ kind: "log", line: "[stdout, not JSON-RPC] null" }),
+      );
+    } finally {
+      await connections.close();
     }
   });
 
@@ -2438,6 +2517,10 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       "postgres://me:db-pass@h/db",
     );
     const echo = createServer((req, res) => {
+      if (req.url?.includes("oauth-authorization-server")) {
+        res.writeHead(200).end(JSON.stringify({ issuer: "x\x1b]52;c;QQ==\x07" }));
+        return;
+      }
       res.writeHead(400).end(`refused ${req.headers["x-team"]} ${req.url}`);
     });
     await new Promise<void>((r) => echo.listen(0, "127.0.0.1", r));
@@ -2482,6 +2565,11 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       ])
         expect(failed.out).not.toContain(hidden);
       expect(failed.out).toContain("not trusted");
+      // 登录报错里有授权服务器给的文字:终端序列不能原样写出去。
+      const login = await run("login", "web");
+      expect(login.code).toBe(1);
+      expect(login.out).toContain("names issuer x,");
+      expect(login.out).not.toContain("\x1b");
       expect(existsSync(marker)).toBe(false);
       const config = JSON.parse(readFileSync(file, "utf8"));
       writeFileSync(file, JSON.stringify({ ...config, defaults: { projectTrust: "always" } }));

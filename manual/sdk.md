@@ -110,7 +110,7 @@ const tools = createBuiltinTools(projectRoot).filter((tool) => ["read", "bash"].
 const host = await createSessionHost({ log: new EventLog(), provider, tools, onContinuationError: console.error });
 ```
 
-## Agent API migration (Unreleased)
+## Agent API migration from 0.1.4
 
 Source integrations separate queue admission from activity completion. `agent.prompt(text, { inputId?, images? })` starts work only while idle and returns that activity's `Promise<TurnOutcome>`, preserving its original rejection. It rejects while busy. Move former busy `prompt` calls to `agent.enqueue(text, { deliverAs?, inputId?, images?, paused? })`; the old `prompt` options `deliverAs` and `paused` are rejected without aliases.
 

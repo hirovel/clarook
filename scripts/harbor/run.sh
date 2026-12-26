@@ -4,7 +4,8 @@
 # 需要 podman 与 uv。用法:
 #   pnpm compare --probe                                  隔离探针,用假模型,不花钱
 #   pnpm compare --old 提交 --new 提交 --fake              整条链路用假模型跑一遍,不花钱
-#   pnpm compare --old 提交 --new 提交 --tasks 目录 --cap 美元 [--per-run 0.05] [--samples 1] [--jobs 2] [--out 目录]
+#   pnpm compare --old 提交 --new 提交 --tasks 目录 --cap 美元 [--per-run 0.05] [--samples 1] [--jobs 2] [--effort high] [--out 目录]
+#   --old pi@版本 让 pi 作对照,例如 --old pi@1.12.0
 # --out 指向已有的一次运行就续跑:产物与账本沿用,已花的钱不清零。
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -12,7 +13,7 @@ root=$(cd "$here/../.." && pwd)
 image=docker.io/local/clarook-eval:1
 secret=clarook-eval-key
 
-old="" new="" tasks="$here/smoke" cap="" per_run=0.05 samples=1 jobs=2 out="" fake="" probe=""
+old="" new="" tasks="$here/smoke" cap="" per_run=0.05 samples=1 jobs=2 effort=high out="" fake="" probe=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --probe) probe=1 fake=1; shift; continue ;;
@@ -21,7 +22,7 @@ while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || { echo "$1 needs a value." >&2; exit 2; }
   case "$1" in
     --old) old=$2 ;; --new) new=$2 ;; --tasks) tasks=$(realpath "$2") ;; --cap) cap=$2 ;;
-    --per-run) per_run=$2 ;; --samples) samples=$2 ;; --jobs) jobs=$2 ;; --out) out=$2 ;;
+    --per-run) per_run=$2 ;; --samples) samples=$2 ;; --jobs) jobs=$2 ;; --effort) effort=$2 ;; --out) out=$2 ;;
     *) echo "Unknown option $1. The options are listed at the top of scripts/harbor/run.sh." >&2; exit 2 ;;
   esac
   shift 2
@@ -69,6 +70,12 @@ trap 'exit 130' INT TERM HUP
 # 每个产物:从提交构建、打包,再按用户的安装方式装进 arms/<名字>。
 build_arm() {
   local name=$1 commit=$2 tree=$work/$1 to=$out/arms/$1
+  if [[ $commit == pi@* ]]; then
+    mkdir -p "$out/arms/pi" && echo '{"private":true}' >"$out/arms/pi/package.json" &&
+      npm install --prefix "$out/arms/pi" --omit=dev --ignore-scripts --no-audit --no-fund --silent \
+        "@earendil-works/pi-coding-agent@${commit#pi@}"
+    return
+  fi
   # 逐步用 && 连接:这里在 || 左边,set -e 不起作用。
   {
     git -C "$root" worktree add -q --detach "$tree" "$commit" &&
@@ -88,7 +95,8 @@ if [ -z "$probe" ] && [ ! -e "$out/arms/ready" ]; then
   wait "${running[0]}"
   wait "${running[1]}"
   running=()
-  printf 'old %s\nnew %s\n' "$(git -C "$root" rev-parse "$old")" "$(git -C "$root" rev-parse "$new")" >"$out/arms/ready"
+  [[ $old == pi@* ]] && first=$old || first=$(git -C "$root" rev-parse "$old")
+  printf 'old %s\nnew %s\n' "$first" "$(git -C "$root" rev-parse "$new")" >"$out/arms/ready"
 fi
 
 # 密钥直接从 Clarook 的凭据进 podman secret,不打印、不进命令行参数与环境变量;只有代理容器挂它,结束时删掉。
@@ -145,7 +153,7 @@ if [ -e "$job/config.json" ]; then
   harbor job resume -p "$job" "${plugin[@]}" & running=($!)
 else
   node -e '
-    const [out, tasks, samples, jobs, perRun, here, fake, probe, port] = process.argv.slice(1);
+    const [out, tasks, samples, jobs, perRun, here, fake, probe, port, effort] = process.argv.slice(1);
     const { existsSync, readdirSync, writeFileSync } = require("node:fs");
     const { join } = require("node:path");
     const one = existsSync(join(tasks, "task.toml"));
@@ -153,9 +161,9 @@ else
     const arm = (name) => ({
       import_path: `clarook_harbor:${name}`,
       model_name: "deepseek/deepseek-flash",
-      kwargs: { sessions: join(out, "sessions"), per_run: perRun },
+      kwargs: { sessions: join(out, "sessions"), per_run: perRun, effort },
     });
-    const agents = probe ? [{ import_path: "clarook_harbor:Probe", kwargs: { host_port: port } }] : [arm("Old"), arm("New")];
+    const agents = probe ? [{ import_path: "clarook_harbor:Probe", kwargs: { host_port: port } }] : [arm(existsSync(join(out, "arms/pi")) ? "Pi" : "Old"), arm("New")];
     writeFileSync(join(out, "job.json"), JSON.stringify({
       schema_version: 2, job_name: "job", jobs_dir: out, n_samples: +samples, n_concurrent_trials: +jobs,
       environment: {
@@ -165,7 +173,7 @@ else
       },
       agents, tasks: paths.map((path) => ({ path })),
     }, null, 2));
-  ' "$out" "$tasks" "$samples" "$jobs" "$per_run" "$here" "$fake" "$probe" "$port"
+  ' "$out" "$tasks" "$samples" "$jobs" "$per_run" "$here" "$fake" "$probe" "$port" "$effort"
   harbor run -y -q -c "$out/job.json" "${plugin[@]}" & running=($!)
 fi
 wait "${running[0]}"
@@ -193,5 +201,6 @@ if [ -n "$probe" ]; then
     [ "$(cat "$job"/*/verifier/reward.txt)" = 0 ] || { echo "Isolation probe FAILED." >&2; exit 1; }
   echo "Isolation probe passed."
 else
-  (cd "$root" && node_modules/.bin/tsx scripts/signals.ts "$out/sessions/new" --against "$out/sessions/old")
+  python "$here/table.py" "$job"
+  [ -d "$out/arms/pi" ] || (cd "$root" && node_modules/.bin/tsx scripts/signals.ts "$out/sessions/new" --against "$out/sessions/old")
 fi

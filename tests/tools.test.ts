@@ -818,6 +818,43 @@ describe("文件工具", () => {
       [true, "ready"],
     ]);
     rmSync(file("a.md"));
+    // 两项都能恢复而内容不同:写后一项会盖掉前一项,都不写。做完计划才连上的在写入前拦下。
+    writeFileSync(file("a.md"), "a original");
+    writeFileSync(file("b.md"), "b original");
+    const merged = log.append({ type: "user/message", at: "t", text: "merged" });
+    await write.execute({ path: "a.md", content: "shared" }, ctx);
+    await write.execute({ path: "b.md", content: "shared" }, ctx);
+    const relink = async (link: () => void) => {
+      const early = planRestore(log.events, changesAfter(log.events, merged), root).files;
+      rmSync(file("a.md"));
+      link();
+      const late = planRestore(log.events, changesAfter(log.events, merged), root).files;
+      const result = await restoreFiles(log, early, new Set(early.map((f) => f.path)), {
+        cwd: root,
+        point: "p",
+      });
+      return [early, late, result.files.map((f) => ({ state: f.action }))].map((files) =>
+        files.map((f) => f.state),
+      );
+    };
+    expect(await relink(() => linkSync(file("b.md"), file("a.md")))).toEqual([
+      ["ready", "ready"],
+      ["changed", "changed"],
+      ["skipped", "skipped"],
+    ]);
+    expect(readFileSync(file("b.md"), "utf8")).toBe("shared");
+    // 换成符号链接的那一项不写,它指到的文件照常恢复成自己的原文。Windows 上建文件链接要额外权限。
+    if (process.platform !== "win32") {
+      rmSync(file("a.md"));
+      writeFileSync(file("a.md"), "shared");
+      expect(await relink(() => symlinkSync("b.md", file("a.md")))).toEqual([
+        ["ready", "ready"],
+        ["changed", "ready"],
+        ["skipped", "wrote"],
+      ]);
+      expect(readFileSync(file("b.md"), "utf8")).toBe("b original");
+    }
+    rmSync(file("a.md"));
 
     // 换过会话目录:当前目录里的改动照常恢复,别处的列为 elsewhere 并写明目录;全在别处才整体拒绝。
     const other = file("other");

@@ -100,7 +100,20 @@ describe("入口参数与会话文件", () => {
     at("2026-09-03T03.trace.jsonl", 5_000_000);
     at("2026-09-04T04.jsonl", 4_000_000);
     at("2026-09-01T01-sub-0c1d.jsonl", 6_000_000);
+    // 旁车文件读不了时当它不存在,不挡住找会话。
+    const inputs = join(tmp, "2026-09-04T04.inputs.json");
+    writeFileSync(inputs, '{"draft":{"te');
     expect(latestSession(tmp)?.endsWith("2026-09-01T01.jsonl")).toBe(true);
+    // 没发过消息但留着草稿或排队消息:退出时说好留到下次,接得上。
+    const queued = { id: "q", text: "later", deliverAs: "followUp", paused: true };
+    for (const saved of [
+      { draft: { id: "d", text: "unsent" }, pending: [] },
+      { draft: { id: "d", text: "" }, pending: [queued] },
+    ]) {
+      writeFileSync(inputs, JSON.stringify(saved));
+      expect(latestSession(tmp)?.endsWith("2026-09-04T04.jsonl")).toBe(true);
+    }
+    rmSync(inputs);
     // 共用会话目录(CLAROOK_SESSIONS、绝对 sessionsDir)时只接当前目录的会话;没记目录的旧会话照旧可选。
     const here = join(tmp, "a");
     const there = join(tmp, "b");

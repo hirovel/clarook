@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { Writable } from "node:stream";
 import { Agent } from "../src/agent.js";
@@ -120,7 +121,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   let worktree: WorktreeRun | undefined;
   /** 准备阶段出错:一行原因;工作树照常做退出检查。 */
   const quit = async (err: unknown): Promise<never> => {
-    console.error(errorMessage(err));
+    // 续接的会话里的模型名会进报错。
+    console.error(plainDisplayText(errorMessage(err)));
     if (worktree) console.error(await closeWorktree(worktree));
     process.exit(2);
   };
@@ -467,12 +469,16 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       });
       const prepared = await preparation;
       if (!prepared) throw new Error("Session preparation cancelled.");
-      if (restoredNote) console.error(restoredNote);
+      // 会话文件可能是别人给的:值里的终端序列不执行。
+      if (restoredNote) console.error(plainDisplayText(restoredNote));
       restoredNote = undefined;
       args = prepared.args;
       choice = prepared.choice;
       if (choice.startNotice) console.error(choice.startNotice);
-      prompt = args.rest.join(" ").trim();
+      // 管道内容自带空行收尾,后面的任务文字顶格写。
+      prompt = args.rest
+        .reduce((text, part) => `${text}${/^$|\n$/.test(text) ? "" : " "}${part}`, "")
+        .trim();
       if (!rpc && !prompt) throw new Error(USAGE);
       if (interruption) throw new Error("Run was interrupted during preparation.");
       if (fatalDetail || shutdown.signal.aborted) return false;
@@ -988,10 +994,18 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           sessionFile,
           tasks: sessions.runs(),
         });
-      else
+      else {
         console.error(
-          failureCode === 2 ? detailOf(finalFailure) : `request failed: ${detailOf(finalFailure)}`,
+          plainDisplayText(
+            failureCode === 2
+              ? detailOf(finalFailure)
+              : `request failed: ${detailOf(finalFailure)}`,
+          ),
         );
+        // 请求失败也说出会话在哪:可以接着它重试。准备阶段的错误(退出 2)只有原因一行。
+        if (!rpc && !args.json && failureCode === 1 && existsSync(sessionFile))
+          console.error(`[session: ${sessionFile}]`);
+      }
     } else emitResult?.();
   }
   // 运行结束:工作树没有改动就删掉,否则留着;结果打在 stderr,不混进回复。

@@ -6,6 +6,7 @@ import { DEFAULT_LLAMA_URL, formatBytes, LlamaClient, llamaServerUrl } from "./l
 import { hubDetails, searchHub } from "./llama/huggingface.js";
 import { hubReference, modelLine, othersLoaded, runLlama } from "./llama/manage.js";
 import { plainDisplayText } from "./tui-format.js";
+import { wrongUsage } from "./usage-error.js";
 
 const USAGE = `Usage:
   clarook llama connect [URL]            add the router as provider "llama.cpp" (default ${DEFAULT_LLAMA_URL})
@@ -46,8 +47,10 @@ try {
     extra.length ||
     (needsTarget ? !target : command !== "connect" && (command !== "list" || target))
   ) {
-    console.log(USAGE);
-    process.exit(!command || command === "--help" ? 0 : 2);
+    const help = !command || command === "--help";
+    if (help) console.log(USAGE);
+    else console.error(wrongUsage("llama", command, USAGE));
+    process.exit(help ? 0 : 2);
   }
   const abort = new AbortController();
   process.once("SIGINT", () => abort.abort());

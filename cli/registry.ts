@@ -225,8 +225,11 @@ export function modelConfigFromRegistry(modelId: string, m: RegistryModel): Mode
   const effort = m.reasoning_options
     ?.find((o) => o.type === "effort")
     ?.values?.filter((v): v is EffortLevel => EFFORTS.has(v));
-  // 开关与档位是两项能力;仅有开关时不猜测可用档位。
-  if (effort?.length && m.reasoning_options?.some((o) => o.type === "toggle")) {
+  // 开关与档位是两项能力;仅有开关时不猜测可用档位。档位里的 none 就是关(OpenAI 的写法)。
+  if (
+    effort?.length &&
+    m.reasoning_options?.some((o) => o.type === "toggle" || o.values?.includes("none"))
+  ) {
     effort.unshift("off");
   }
   // 只列思考预算、没有强度档的模型(Haiku 4.5)不认 adaptive,按那种写法发会被拒。

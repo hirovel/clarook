@@ -22,6 +22,7 @@ import {
   type Container,
   Editor,
   Input,
+  isKeyRelease,
   type OverlayHandle,
   Text,
 } from "./ui/index.js";
@@ -133,6 +134,8 @@ export class ExtensionUIHost {
     if (!this.alive) return false;
     const top = this.dialogs.at(-1);
     if (top && !this.ctx.dialog.overlay && !this.ctx.inspector.overlay) {
+      // 松开不是第二次按键:否则一次 Esc 会接着关掉下一层对话框。
+      if (isKeyRelease(data)) return true;
       if (pressed(data, "tui.select.cancel")) top.finish();
       else top.component.handleInput(data);
       this.refresh();

@@ -1000,18 +1000,18 @@ export async function prepareSessionRuntime(options: {
           skills: skills.items,
           commands: ext.commands,
         });
-        // 落盘同步是进程级的一档:主会话、子会话与之后打开的会话都按当前设置。
-        setSessionSync(args.sessionSync ?? "turn");
+        const main = target === log && !isSubagentLog(target);
+        // 落盘同步是进程级的一档,子会话跟着用:只在装配主会话时设,派子任务不改掉 /settings 里选过的值。
+        if (main) setSessionSync(args.sessionSync ?? "turn");
         // 文件历史只记主会话;子代理的写入不保存改前内容。
-        const fileHistory = target === log && !isSubagentLog(target);
-        if (fileHistory) configureFileHistory(target, args.fileHistory ?? true);
+        if (main) configureFileHistory(target, args.fileHistory ?? true);
         const base = buildTools({
           ...builtinToolOptions(args, boot.config, cwd, {
             catalog: () => skills.items,
             memory,
             toolPrompts,
           }),
-          ...(fileHistory && { beforeWrite: fileHistoryHook(target) }),
+          ...(main && { beforeWrite: fileHistoryHook(target) }),
         });
         // 两个入口共用同scope目录与MCP来源,不另外持有工具或会话状态。
         const scopeTools = () =>
@@ -1024,11 +1024,10 @@ export async function prepareSessionRuntime(options: {
             tools: scopeTools,
             sources,
             active: scopeActive,
-            ...(target === log &&
-              !isSubagentLog(target) && {
-                // 退出期间状态栏仍会投影工具说明；已关闭的会话没有可用模型操作。
-                models: (provider) => (state.closed ? [] : scope.registry.codemodeModels(provider)),
-              }),
+            ...(main && {
+              // 退出期间状态栏仍会投影工具说明；已关闭的会话没有可用模型操作。
+              models: (provider) => (state.closed ? [] : scope.registry.codemodeModels(provider)),
+            }),
             ...(args.codemode && { settings: args.codemode }),
           }),
           createToolSearch({
@@ -1429,7 +1428,7 @@ export async function prepareSessionRuntime(options: {
           const refuse = (message: string) =>
             new Error(
               request.reason === "user" && !lastUserMessageIsLoopRun(request.events)
-                ? `${message} Your message stays in the conversation and is sent together with your next one.`
+                ? `${message}${/[.!?]$/.test(message) ? "" : "."} Your message stays in the conversation and is sent together with your next one.`
                 : message,
             );
           // 选中的件不在就不发请求:审批之类的件不能悄悄换成内置实现。

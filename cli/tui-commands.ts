@@ -89,7 +89,7 @@ import type { PickRow } from "./tui-list-picker.js";
 import { llamaCommand } from "./tui-llama.js";
 import { extraModelRows, LoginDialog, modelUseRows, SAVE_MODEL_DEFAULT } from "./tui-login.js";
 import { loopCommand } from "./tui-loop.js";
-import { choose, confirm, inputLine, openDialog, title } from "./tui-menu.js";
+import { choose, confirm, inputLine, openDialog, title, waitingView } from "./tui-menu.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
 import { reviewCommand, stopCodeReview } from "./tui-review.js";
 import { changeSetting, parseTyped, switchModel } from "./tui-settings.js";
@@ -105,14 +105,7 @@ import {
 } from "./tui-slots.js";
 import { openShortcutHelp, spendPrice } from "./tui-status.js";
 import { TextEditor } from "./tui-text-editor.js";
-import {
-  type AutocompleteItem,
-  fuzzyFilter,
-  Key,
-  matchesKey,
-  truncateToWidth,
-  visibleWidth,
-} from "./ui/index.js";
+import { type AutocompleteItem, fuzzyFilter, visibleWidth } from "./ui/index.js";
 import { installedVersion, UPDATE_COMMAND } from "./update-check.js";
 
 // ---------- 提交 ----------
@@ -408,7 +401,6 @@ function helpText(ctx: TuiContext, width: number): string {
       keyLabel("app.message.followUp"),
       "queue a follow-up for after the current turn · @path attaches a file",
     ),
-    row("?", "every key"),
   ].join("\n");
 }
 
@@ -614,17 +606,7 @@ async function listRemoteModels(ctx: TuiContext): Promise<void> {
   const controller = new AbortController();
   const active = () => !controller.signal.aborted && ctx.agent.provider === p;
   // 请求和后续元数据查询共同归这个弹窗所有,关闭或替换时取消。
-  const waiting = {
-    invalidate() {},
-    render(width: number) {
-      return [title("Models", providerName), c.muted(`Listing models · ${K.esc} cancel`)].map(
-        (line) => truncateToWidth(line, width),
-      );
-    },
-    handleInput(data: string) {
-      if (matchesKey(data, Key.escape)) ctx.dialog.close();
-    },
-  };
+  const waiting = waitingView(ctx, title("Models", providerName), "Listing models");
   ctx.dialog.open(waiting, () => controller.abort());
   const s = ctx.deps.settings;
   const rows: PickRow[] = [];

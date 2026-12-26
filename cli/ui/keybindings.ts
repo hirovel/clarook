@@ -185,6 +185,10 @@ export class KeybindingsManager {
   matches(data: string, keybinding: Keybinding): boolean {
     return (this.keys.get(keybinding) ?? []).some((key) => matchesKey(data, key));
   }
+  /** 用户在配置里写过这个动作的键。 */
+  isCustomized(keybinding: Keybinding): boolean {
+    return this.userBindings[keybinding] !== undefined;
+  }
   getKeys(keybinding: Keybinding): KeyId[] {
     return [...(this.keys.get(keybinding) ?? [])];
   }

@@ -1,7 +1,9 @@
 // 连接失败的原因来自服务器的 stderr 或响应正文,会进会话文件、stderr、界面,也会随脚本报错发给模型。
 // 在连接失败的那一处清理一次,后面各处用同一份文字。
+import { errorMessage } from "../../src/providers/errors.js";
 import { crashReason } from "../crash-log.js";
 import { plainDisplayText } from "../tui-format.js";
+import { McpOutcomeUnknownError } from "./client.js";
 import type { ResolvedServer } from "./config.js";
 import { isSignInHint, McpAuthStore } from "./oauth.js";
 
@@ -90,11 +92,8 @@ function secretsOf({ name, config }: ResolvedServer): string[] {
   );
 }
 
-/** 先去控制字符,再遮配置里的值,最后按形状再遮一遍、只留一行并限长。 */
-export function connectionFailure(server: ResolvedServer, error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  // 登录提示是自己写的固定文字,后面按整句认它。
-  if (isSignInHint(server.name, message)) return message;
+/** 去控制字符,再遮配置里的值。开头自己写的 "mcp 名字: " 不参与遮盖,单独交回。 */
+function withoutSecrets(server: ResolvedServer, message: string): [prefix: string, text: string] {
   const prefix = `mcp ${server.name}: `;
   const prefixed = message.startsWith(prefix);
   let text = plainDisplayText(prefixed ? message.slice(prefix.length) : message).trim();
@@ -108,5 +107,28 @@ export function connectionFailure(server: ResolvedServer, error: unknown): strin
         break;
       }
   }
-  return (prefixed ? prefix : "") + crashReason(text, MAX_REASON);
+  return [prefixed ? prefix : "", text];
+}
+
+/** 连接失败的原因:遮过配置里的值以后,按形状再遮一遍、只留一行并限长。 */
+export function connectionFailure(server: ResolvedServer, error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  // 登录提示是自己写的固定文字,后面按整句认它。
+  if (isSignInHint(server.name, message)) return message;
+  const [prefix, text] = withoutSecrets(server, message);
+  return prefix + crashReason(text, MAX_REASON);
+}
+
+/**
+ * 单次调用的报错会发给模型并写进会话:遮掉配置里的值,多行与长度照旧,模型要靠它改参数。
+ * 结果未知的类别保留;原错误不挂在 cause 上,只留它的错误码。
+ */
+export function callFailure(server: ResolvedServer, error: unknown): Error {
+  const message = errorMessage(error);
+  const text = isSignInHint(server.name, message)
+    ? message
+    : withoutSecrets(server, message).join("");
+  return error instanceof McpOutcomeUnknownError
+    ? new McpOutcomeUnknownError(text)
+    : new Error(text);
 }

@@ -100,6 +100,10 @@ async function fakeModel(): Promise<{
     req.on("end", () => {
       state.calls += 1;
       state.bodies.push(raw);
+      if (raw.includes("REJECT PROBE")) {
+        res.writeHead(400, { "content-type": "application/json" });
+        return res.end('{"error":{"message":"rejected"}}');
+      }
       res.writeHead(200, { "content-type": "text/event-stream" });
       const body = JSON.parse(raw) as { messages: { role: string; content: string }[] };
       const user = [...body.messages].reverse().find((m) => m.role === "user")?.content ?? "";
@@ -1051,6 +1055,10 @@ describe("真实入口(子进程)", () => {
     });
     expect(removed.code).toBe(2);
     expect(removed.stderr).toContain('unknown sessions command "fork"');
+    // 各子命令写错时一样:原因在 stderr,标准输出留空,脚本不会把用法当结果。
+    const unknown = await run(MAIN, ["packages", "frobnicate"], { cwd: tmp, env });
+    expect(unknown).toMatchObject({ code: 2, stdout: "" });
+    expect(unknown.stderr).toContain('"frobnicate"');
     expect(readdirSync(destination).filter((file) => file.endsWith(".jsonl"))).toHaveLength(3);
     // replay:--help 打印用法退出 0;读不到的文件一行原因退出 2,不打印堆栈。
     const help = await run(MAIN, ["replay", "--help"], { cwd: tmp, env });
@@ -1069,11 +1077,11 @@ describe("真实入口(子进程)", () => {
 
   it("致命异常的真实入口:TUI退出70并恢复终端;once退出1并清理已拥有与正在准备的资源", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-fatal-"));
-    // 三次界面运行共用一个用户目录:每次崩溃记一条,下一次启动提示上一条。
+    // 几次界面运行共用一个用户目录:每次崩溃记一条,下一次启动提示上一条。
     const crashHome = join(tmp, "home");
     const crashLog = join(crashHome, "crashes.json");
     const shown: boolean[] = [];
-    for (const mode of ["graceful", "force", "render-error"] as const) {
+    for (const mode of ["graceful", "force", "render-error", "stop-error"] as const) {
       const extension = join(tmp, `${mode}.mjs`);
       writeFileSync(
         extension,
@@ -1090,6 +1098,21 @@ describe("真实入口(子进程)", () => {
                 if (String(chunk).includes("Fatal error")) {
                   process.stdout.write = write;
                   throw new Error("Fixture rendering failed");
+                }
+                return write.call(this, chunk, ...args);
+              };
+            `
+                : ""
+            }
+            ${
+              // 界面已经收回终端才失败:没有人能再按键,只能由宿主退出。
+              mode === "stop-error"
+                ? `
+              const write = process.stdout.write;
+              process.stdout.write = function(chunk, ...args) {
+                if (String(chunk).includes("\\x1b[?1049l")) {
+                  process.stdout.write = write;
+                  throw new Error("Fixture stop failed");
                 }
                 return write.call(this, chunk, ...args);
               };
@@ -1159,11 +1182,13 @@ describe("真实入口(子进程)", () => {
           "Keep this unsent draft.",
         );
         expect(forced).toBe(mode === "force");
+        if (mode === "stop-error") expect(result.stderr).toContain("Fixture stop failed");
       }
     }
     // 第一次之前没有记录;之后每次启动提示上一次的崩溃,并标为已提示。
-    expect(shown).toEqual([false, true, true]);
+    expect(shown).toEqual([false, true, true, true]);
     expect(readCrashLog(crashLog).map((record) => record.notified ?? false)).toEqual([
+      true,
       true,
       true,
       false,
@@ -1228,7 +1253,7 @@ export default async ({log})=>{log.append(${trigger});await new Promise(resolve=
       });
       expect(result.code, result.stderr).toBe(1);
       // 照 pi:一次性模式的退出码与 stderr 交给调用方,不记崩溃。
-      expect(readCrashLog(crashLog)).toHaveLength(3);
+      expect(readCrashLog(crashLog)).toHaveLength(4);
       expect(result.stderr).toContain("Once observer fatal");
       expect(result.stdout).not.toContain('"ok": true');
       expect(readFileSync(disposed, "utf8")).toBe("disposed\n");
@@ -1668,7 +1693,7 @@ globalThis.fetch = (input, init) => {
         });
         child.on("close", () => done(out));
       });
-      expect(piped).toContain("PIPED DIFF\n\n review it");
+      expect(piped).toContain("PIPED DIFF\n\nreview it");
       expect(piped).not.toContain("\x1b[");
       // 两个不同目录的会话:系统提示词与工具定义逐字节相同,按前缀缓存的供应商才能跨会话命中;
       // 目录、日期这些会变的事实排在它们之后的目录消息里。
@@ -1708,6 +1733,21 @@ globalThis.fetch = (input, init) => {
       expect(lastEffort()).toBe(effort);
     }
     expect(sessionName(EventLog.load(sessionFile).events)).toBe("cli named");
+    // 别人给的会话文件:记录的设置值里带终端序列,恢复说明里不能原样写出去。
+    const forged = join(tmp, "forged.jsonl");
+    writeFileSync(
+      forged,
+      readFileSync(sessionFile, "utf8").replaceAll(
+        '"effort":"max"',
+        '"effort":"max\\u001b]52;c;QQ==\\u0007"',
+      ),
+    );
+    const theirs = await run(RUN, ["继续", "--json", "--resume", forged], {
+      cwd: project,
+      env: { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") },
+    });
+    expect(theirs.stderr).toContain("effort max");
+    expect(theirs.stderr).not.toContain("\x1b");
     // 未知短选项与不带文件的 --resume 在界面之外报错,不发请求;-- 之后以 - 开头的是任务文字。
     // 准备阶段才发现的参数错误(模板文件不存在)同样退出 2,且不留下一份 0 请求的新会话。
     const calls = model.calls;
@@ -2016,6 +2056,14 @@ globalThis.fetch = (input, init) => {
     expect(plain.code, plain.stderr).toBe(0);
     expect(plain.stdout.trim()).toBe("收到:再来");
     expect(plain.stderr).toContain("[session:");
+    // 请求失败时会话已经在盘上:最后一行照样写出它,可以接着重试。
+    const rejected = await run(RUN, ["REJECT PROBE"], {
+      cwd: project,
+      env: { CLAROOK_CONFIG: cfg },
+    });
+    expect(rejected.code, rejected.stderr).toBe(1);
+    const saved = /\[session: (.+)\]$/.exec(rejected.stderr.trimEnd())?.[1];
+    expect(existsSync(resolve(project, saved ?? "missing"))).toBe(true);
     // 回答停在输出上限:已收到的文字照常输出,stderr 说明原因,退出 1,--json 的 ok 为假。
     const cut = await run(RUN, ["LENGTH PROBE"], { cwd: project, env: { CLAROOK_CONFIG: cfg } });
     expect(cut.code, cut.stderr).toBe(1);

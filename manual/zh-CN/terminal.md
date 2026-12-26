@@ -48,19 +48,23 @@ Clarook 只把两帧之间变了的字符格写给终端。一行里若有各终
 
 ## 改绑按键
 
-应用按键是具名动作。`/help keys` 列出每个动作和它当前的键。要改某一个，在配置里加 `keybindings`： 检视器、上下文工作台、任务面板、会话选择器、设置和其他对话框内部的按键也是具名动作（`app.inspector.*`、`app.tasks.*`、`app.session.*`、`app.settings.search`、`app.list.*`、`app.view.*`），列表移动跟随 `tui.select.*`。只在某个界面内生效的动作可以和主屏动作共用一个键，但不能占用退出、保存、面板、检视器、上下文这五个键。`/help keys` 列出每个动作当前的键。
+应用按键是具名动作。`/help keys` 列出每个动作和它当前的键。要改某一个，在配置里加 `keybindings`：
 
 ```json
 { "keybindings": { "app.inspector": "ctrl+y", "app.clipboard.pasteImage": ["alt+v"], "app.images": [] } }
 ```
 
+检视器、上下文工作台、任务面板、会话选择器、设置和其他对话框内部的按键也是具名动作（`app.inspector.*`、`app.tasks.*`、`app.session.*`、`app.settings.search`、`app.list.*`、`app.view.*`），列表移动跟随 `tui.select.*`。只在某个界面内生效的动作可以和主屏动作共用一个键，但不能占用退出、保存、面板、检视器、上下文这五个键。
+
 写了的值整体替换该动作的默认键。列表可以绑多个键，空列表停用这个动作。键写成 `修饰键+键`，修饰键有 `ctrl`、`shift`、`alt`、`super`，例如 `ctrl+shift+x`、`alt+enter`、`shift+pageUp`、`f5`。编辑器自己的 `tui.*` 动作（如 `tui.editor.undo`、`tui.input.newLine`）用同一张表。界面上的按键提示跟随你的绑定；设置项说明和 `--help` 文字写的是默认键。
 
 Clarook 在启动时检查这张表，遇到未知动作、写法不对的键、两个应用动作共用一个键，或 `app.quit`、`app.interrupt` 没有键，会给出说明并退出。改动在下次启动时生效，也可以用 `/reload` 立即生效；重载时如果这张表有错，保留当前按键并给出原因。菜单、检视器和上下文工作台内部没有 `app.*` 或 `tui.*` 动作的按键是固定的。
 
-命令面板 `app.palette` 用 Ctrl+P 打开。主输入框里 Ctrl+K 删到行尾、Ctrl+E 移到行尾，与常见编辑器相同；上下文工作台 `app.context` 用 Alt+E 打开。Ctrl+L 打开模型选择（`app.model.select`）。`app.model.cycleForward` 与 `app.model.cycleBackward` 不开列表直接换模型，没有缺省按键（见[模型](models.md)）。Alt+T 轮换思考强度：auto、模型声明的各级、再回到 auto（`app.thinking.cycle`）。Ctrl+X 把上一条回复复制到剪贴板（`app.message.copy`）。Alt+↑ 把排队与暂停的消息拉回输入框，放在草稿前面（`app.message.dequeue`）。
+命令面板 `app.palette` 用 Ctrl+P 打开。主输入框里 Ctrl+K 删到行尾、Ctrl+E 移到行尾，与常见编辑器相同；上下文工作台 `app.context` 用 Alt+E 打开。全屏模式下，输入框里有文字时 Home 与 End 在行内移动光标，输入框为空时把对话滚到顶或底。你自己绑到 `tui.altScreen.top`、`tui.altScreen.bottom` 的键始终滚动。Ctrl+L 打开模型选择（`app.model.select`）。`app.model.cycleForward` 与 `app.model.cycleBackward` 不开列表直接换模型，没有缺省按键（见[模型](models.md)）。Alt+T 轮换思考强度：auto、模型声明的各级、再回到 auto（`app.thinking.cycle`）。Ctrl+X 把上一条回复复制到剪贴板（`app.message.copy`）。Alt+↑ 把排队与暂停的消息拉回输入框，放在草稿前面（`app.message.dequeue`）。
 
-输入框里有文字或图片时，Ctrl+C（`app.quit`）清空它；一轮正在运行时也一样，那一轮继续跑。撤销会把文字、粘贴块和图片都找回来。输入框为空时，Ctrl+C 询问是否退出，选 **Exit** 才退出。想退出并把没发送的草稿留到下次启动，用 Ctrl+P 打开面板，选 `/quit`。
+输入框里有文字或图片时，Ctrl+C（`app.quit`）清空它；一轮正在运行时也一样，那一轮继续跑。撤销会把文字、粘贴块和图片都找回来。对话搜索框开着时，Ctrl+C 关掉搜索框，不动草稿。输入框为空时，Ctrl+C 询问是否退出，选 **Exit** 才退出。想退出并留下没发送的草稿，用 Ctrl+P 打开面板，选 `/quit`；之后用 `clarook -c` 打开这个会话，草稿还在。
+
+粘贴文字里的制表符会变成四个空格。要连同制表符一起发送，用 `@路径` 附上文件。
 
 Windows 与 WSL 上有几个缺省键不同，因为 Windows Terminal 把 Alt+Enter 留给全屏：后续留言用 Ctrl+Q 排队，Alt+Q 拉回排队消息，撤销在 Windows 是 Ctrl+Z、在 WSL 是 Alt+Z。其他系统上撤销是 Ctrl+-。Clarook 根据 `WSL_DISTRO_NAME`、`WSL_INTEROP` 或 `WSLENV`，或者写着 Microsoft 或 WSL 的内核版本判断 WSL。`/help keys` 显示实际生效的键。
 

@@ -9,7 +9,7 @@ import { CombinedAutocompleteProvider } from "../cli/ui/autocomplete.js";
 import { CURSOR_MARKER } from "../cli/ui/component.js";
 import { Editor, type EditorOptions, wrapLine } from "../cli/ui/editor.js";
 import { KeybindingsManager, setKeybindings, TUI_KEYBINDINGS } from "../cli/ui/keybindings.js";
-import { CJK, stripTerminalSequences, visibleWidth } from "../cli/ui/text.js";
+import { CJK, graphemesOf, stripTerminalSequences, visibleWidth } from "../cli/ui/text.js";
 import { bytesOf, type EditAction, EditModel } from "./helpers/edit-model.js";
 
 const ESC = "\x1b";
@@ -60,10 +60,10 @@ it("wraps input lines at words, losing nothing", async () => {
   await fc.assert(
     fc.property(
       fc.array(fc.constantFrom(...pieces), { maxLength: 40 }).map((each) => each.join("")),
-      fc.integer({ min: 2, max: 24 }),
+      fc.integer({ min: 1, max: 24 }),
       (line, width) => {
         const chunks = wrapLine(line, width);
-        // 各段首尾相接,拼起来就是原文,每段不超宽。
+        // 各段首尾相接,拼起来就是原文,每段不超宽;比整行还宽的单个字自成一段。
         expect(chunks.map((chunk) => chunk.text).join("")).toBe(line);
         chunks.forEach((chunk, i) => {
           expect(chunk).toEqual({
@@ -71,7 +71,8 @@ it("wraps input lines at words, losing nothing", async () => {
             start: i ? chunks[i - 1]?.end : 0,
             end: chunk.end,
           });
-          expect(visibleWidth(chunk.text)).toBeLessThanOrEqual(width);
+          if (visibleWidth(chunk.text) > width)
+            expect([...graphemesOf(chunk.text)]).toHaveLength(1);
           const next = chunks[i + 1]?.text;
           if (next === undefined) return;
           // 断在词中间,只能是因为这个词自己就放不进一行。

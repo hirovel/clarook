@@ -15,6 +15,7 @@ import {
 } from "./theme.js";
 import { specimenHtml, themeSpecimen } from "./theme-specimen.js";
 import { getCapabilities } from "./ui/capabilities.js";
+import { wrongUsage } from "./usage-error.js";
 
 const USAGE = `Usage:
   clarook themes                    list themes with where each comes from; shadowed duplicates are marked
@@ -38,8 +39,10 @@ try {
     (command !== undefined && command !== "show") ||
     (command === undefined && name !== undefined)
   ) {
-    console.log(USAGE);
-    process.exit(command === "--help" ? 0 : 2);
+    const help = command === "--help";
+    if (help) console.log(USAGE);
+    else console.error(wrongUsage("themes", command, USAGE));
+    process.exit(help ? 0 : 2);
   }
   const { config } = loadConfig();
   const labelled = labelledThemeSources(config.packages, undefined, process.cwd(), {

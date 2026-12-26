@@ -110,7 +110,7 @@ const tools = createBuiltinTools(projectRoot).filter((tool) => ["read", "bash"].
 const host = await createSessionHost({ log: new EventLog(), provider, tools, onContinuationError: console.error });
 ```
 
-## Agent 接口迁移（Unreleased）
+## 从 0.1.4 迁移 Agent 接口
 
 源码集成将入队接纳与活动完成分开。`agent.prompt(text, { inputId?, images? })` 只在空闲时启动工作，返回该活动的 `Promise<TurnOutcome>`，保留原拒绝值；忙时拒绝。原来用 `prompt` 插话的调用须迁到 `agent.enqueue(text, { deliverAs?, inputId?, images?, paused? })`。旧 `prompt` 的 `deliverAs`、`paused` 参数明确报错，不留别名。
 

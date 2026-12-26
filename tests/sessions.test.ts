@@ -26,6 +26,7 @@ import {
 import { createEditTool, createReadTool, createWriteTool } from "../cli/tools/fs.js";
 import { codemodeStore, prepareCodemodeStore } from "../src/codemode-store.js";
 import type { AgentEvent } from "../src/events.js";
+import { exchangeRecorder } from "../src/exchange.js";
 import { history, setHistoryLabel } from "../src/history.js";
 import { EventLog } from "../src/log.js";
 import { composeContext, prepareToolReplay, requestInput } from "../src/messages.js";
@@ -1251,6 +1252,20 @@ describe("listSessions / pruneSessions", () => {
       { path: "b.txt", content: "new" },
       { signal },
     );
+    // 旁问比主回答晚结束:主回答处的提取点落在旁问的响应中途,响应的明文在收完后已经删了。
+    const side = log.append({
+      type: "request",
+      at: "t",
+      model: "p/m",
+      messages: 1,
+      tools: [],
+      estimatedTokens: 1,
+      reason: "side",
+    });
+    const received = await exchangeRecorder(log, side)?.("{}");
+    if (!received) throw new Error("recorder missing");
+    received.response(200, "text/event-stream");
+    await received.chunk(Buffer.from("side reply "));
     const done = log.append({
       type: "assistant/message",
       at: "t",
@@ -1258,6 +1273,11 @@ describe("listSessions / pruneSessions", () => {
       toolCalls: [],
       stopReason: "end",
     });
+    await received.chunk(Buffer.from("finished late"));
+    await received.end("complete");
+    await log.checkpoint(undefined, "turn");
+    const midResponse = { kind: "route", position: done } as const;
+    const cut = [copySession(log.events, midResponse, tmp, log.recording).file];
     // 选择让提取走路线保留规则,而不是整份照抄。
     log.append({ type: "context/select", at: "t", target: done });
     await log.checkpoint();
@@ -1265,8 +1285,38 @@ describe("listSessions / pruneSessions", () => {
       copySession(log.events, { kind: "tree" }, tmp, log.recording).file,
       copySession(log.events, { kind: "route" }, tmp, log.recording).file,
     ];
+    // 走过别的路线以后事件号要重排,收尾仍要指回同一个请求。
+    log.append({ type: "user/message", at: "t", text: "other route" });
+    log.append({ type: "context/select", at: "t", target: ask });
+    const again = log.append({ type: "user/message", at: "t", text: "again" });
+    const retried = await exchangeRecorder(
+      log,
+      log.append({ ...(log.events[side] as Extract<AgentEvent, { type: "request" }>) }),
+    )?.("{}");
+    const later = log.append({
+      type: "assistant/message",
+      at: "t",
+      text: "later",
+      toolCalls: [],
+      stopReason: "end",
+    });
+    await retried?.chunk(Buffer.from("side reply finished late"));
+    await retried?.end("complete");
+    await log.checkpoint(undefined, "turn");
+    expect(again).toBeLessThan(later);
+    cut.push(copySession(log.events, { kind: "route", position: later }, tmp, log.recording).file);
     log.recording?.dispose();
     rmSync(join(tmp, "source.records"), { recursive: true, force: true });
+    for (const file of cut) {
+      const copy = EventLog.load(file, { attach: true });
+      const requests = copy.events.flatMap((event, index) =>
+        event.type === "request" ? [index] : [],
+      );
+      expect(readRequestRecording(file, copy.events, requests.at(-1) as number)).toMatchObject({
+        attempts: [{ state: "complete", response: "side reply finished late" }],
+      });
+      copy.recording?.dispose();
+    }
     for (const file of copies) {
       writeFileSync(join(work, "a.txt"), "after");
       writeFileSync(join(work, "b.txt"), "new");

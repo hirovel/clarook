@@ -20,23 +20,25 @@ Clarook is a terminal AI agent built around views. Each request, each piece of c
 
 ```
   Pipeline  /pipeline   [This session]  Saved defaults  Tab to switch
-  ┌›Input ───────┐   ┌ Instructions ┐
-  │ 0 handlers   │   │ 1/1 sections │   prepared once per session
-  │ queue 0      │   │ system ~222  │
-  └───────┬──────┘   └───────┬──────┘
-          ↓←─────────────────┘
-  ┌ Context ─────┐   ┌ Compaction ──┐   ┌ Request ─────┐   ┌ Model ───────┐
-  │ ~468 / 8.0k  │ → │ Structured … │ → │ 5 tools · w… │ → │ fake-agent   │
-  │ built-in pr… │   │ auto ~4.0k … │   │ cache short  │   │ cache 60%    │
-  └───────┬──────┘   └──────────────┘   └──────────────┘   └───────┬──────┘
-          ↑                                                        ↓
-  ┌ Loop ────────┐ ←────────────────────────────────────── ┌ Tools ───────┐
-  │ After each … │                                         │ One at a ti… │
-  │ last turn 3… │ → idle: the turn ends                   │ approve none │
-  └──────────────┘                                         └──────────────┘
+  ┌›Input ────────────┐   ┌ Instructions ─────┐
+  │ 0 handlers        │   │ 1/1 sections      │   prepared once per session
+  │ queue 0           │   │ system ~223       │
+  └─────────┬─────────┘   └─────────┬─────────┘
+            ↓←──────────────────────┘
+  ┌ Context ──────────┐   ┌ Compaction ───────┐   ┌ Request ──────────┐   ┌ Model ────────────┐
+  │ ~1.3k / 8.0k      │ → │ Structured        │ → │ 5 tools · with    │ → │ fake-agent        │
+  │ built-in          │   │ summary           │   │ guidance          │   │ cache 0%          │
+  │ projection        │   │ auto ~4.0k · 0x   │   │ cache short       │   │                   │
+  └─────────┬─────────┘   └───────────────────┘   └───────────────────┘   └─────────┬─────────┘
+            ↑                                                                       ↓
+  ┌ Loop ─────────────┐ ←──────────────────────────────────────────────── ┌ Tools ────────────┐
+  │ After each step · │                                                   │ One at a time     │
+  │ no cap            │ → idle: the turn ends                             │ approve built-in  │
+  │ last turn 1 step  │                                                   │                   │
+  └───────────────────┘                                                   └───────────────────┘
 ```
 
-`/pipeline` in an 80-column terminal. Each box shows what that stage is doing in the current session; Enter opens its choices.
+`/pipeline` in a 100-column terminal. Each box shows what that stage is doing in the current session; Enter opens its choices. Below about 84 columns, or when the window is too short for the boxes, the same stages are drawn as a list.
 
 **Build your agent.** Choose models, tools, skills and strategies in `/settings`, for the current session or as a saved default, then save the setup as a preset.
 

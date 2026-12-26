@@ -156,6 +156,20 @@ async function firstJson(
   return undefined;
 }
 
+/**
+ * 元数据里的 resource 必须说的是用户配置的这台服务器(RFC 9728 §3.3),否则会替它去要别家资源的令牌再交给它。
+ * 允许写得更宽:同源,路径按段是配置地址路径的前缀;末尾斜杠不算差别。
+ */
+function assertOwnResource(resource: string, serverUrl: string): void {
+  const segments = (url: URL) => `${url.pathname.replace(/\/+$/, "")}/`;
+  const server = new URL(serverUrl);
+  const named = URL.canParse(resource) ? new URL(resource) : undefined;
+  if (named?.origin === server.origin && segments(server).startsWith(segments(named))) return;
+  throw new Error(
+    `Protected resource metadata names ${resource}, which does not match the configured server ${server.origin}${server.pathname}. Sign-in was refused.`,
+  );
+}
+
 /** 从 MCP 服务器地址找到它的授权服务器与可用范围。 */
 export async function discover(
   serverUrl: string,
@@ -178,6 +192,7 @@ export async function discover(
   );
   const resource =
     typeof protectedResource?.resource === "string" ? protectedResource.resource : serverUrl;
+  assertOwnResource(resource, serverUrl);
   const advertised = Array.isArray(protectedResource?.scopes_supported)
     ? protectedResource.scopes_supported.filter((item) => typeof item === "string").join(" ")
     : "";

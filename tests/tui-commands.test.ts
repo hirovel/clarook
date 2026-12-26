@@ -1303,6 +1303,15 @@ describe("按键", () => {
       expect(app.draft()).toBe("!echo hi");
       expect(doc(app)).toContain("Chat text");
       app.setDraft(`keep ${long}`);
+      // 全屏搜索框开着时 Ctrl+C 关搜索框,草稿不动。Kitty 协议还报告松开,不能算第二次按键。
+      term.feed("\x1b[102;6u");
+      app.tui.renderNow(true);
+      expect((await term.screen()).join("\n")).toContain("Find transcript");
+      term.feed("\x1b[99;5u");
+      term.feed("\x1b[99;5:3u");
+      app.tui.renderNow(true);
+      expect((await term.screen()).join("\n")).not.toContain("Find transcript");
+      expect(app.draft()).toBe(`keep ${long}`);
       // 有界面盖着输入框时,Ctrl+C 不动看不见的草稿,照旧确认退出。
       term.feed("\x1bi");
       term.feed("\x03");
@@ -1881,6 +1890,7 @@ describe("命令的分支", () => {
       { id: "alpha", status: { value: "unloaded" } },
       { id: "beta", status: { value: "loaded" } },
     ];
+    let hung = false;
     const router = createServer((req, res) => {
       let raw = "";
       req.on("data", (chunk) => {
@@ -1891,6 +1901,7 @@ describe("命令的分支", () => {
         const target = models.find(({ id }) => id === (raw ? JSON.parse(raw).model : ""));
         const known = ["/models", "/models/load", "/models/unload"].includes(path);
         res.writeHead(known ? 200 : 404, { "content-type": "application/json" });
+        if (hung) return;
         if (path === "/models" && req.method === "GET") {
           // 加载在下一次查询时完成,选单必须靠轮询看到结果。
           const snapshot = structuredClone(models);
@@ -1963,6 +1974,16 @@ describe("命令的分支", () => {
       expect(app.dialogLines()).toEqual([]);
       // 会话的模型目录在每次列出和关闭时按路由器状态重建。
       expect(synced).toBeGreaterThan(1);
+
+      // 路由器不回应:等待期间屏幕上有说明,Esc 结束等待,不留选单。
+      hung = true;
+      const waiting = app.command("/llama");
+      await vi.waitFor(() =>
+        expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("Waiting for the router"),
+      );
+      app.dialogInput("\x1b");
+      await waiting;
+      expect(app.dialogLines()).toEqual([]);
     } finally {
       router.closeAllConnections();
       await new Promise<void>((done) => router.close(() => done()));

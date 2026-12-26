@@ -24,6 +24,7 @@ import { recordUnresolvedCalls } from "../src/recovery.js";
 import { copyHistory, type SessionCopy } from "../src/session-copy.js";
 import { identifyNewSession } from "../src/session-identity.js";
 import type { CommonArgs } from "./args.js";
+import { hasSavedInputs } from "./session-inputs.js";
 import { normalizeSessionSearch } from "./session-search.js";
 import { plainDisplayText } from "./tui-format.js";
 
@@ -366,6 +367,7 @@ const isSubagentFile = (name: string): boolean => /-sub-[^/\\]*\.jsonl$/.test(na
 /**
  * --continue 的目标:最近写入(mtime)且有用户输入的会话文件。
  * 文件名是建立时间,旧会话恢复后继续写入时文件名不变;打开就退出的会话只有启动事件,接着它没有意义。
+ * 没发过消息但留着草稿或排队消息的会话算有输入:退出时说好了留到下次。
  * 按 mtime 从新到旧逐个读,遇到第一份有用户输入的就停,通常只读一份。
  * 子 agent 的会话文件(<父>-sub-<id>.jsonl)与父会话同目录,简报在里面是一条用户消息;
  * 进程被杀时它可能比父会话晚写,接上它等于在子任务的提示词上继续,所以不选。
@@ -389,7 +391,7 @@ export function latestSession(dir = sessionsDir(), cwd?: string): string | undef
   for (const { file } of files) {
     try {
       const summary = summarizeSession(file);
-      if (summary.userMessages === 0) continue;
+      if (summary.userMessages === 0 && !hasSavedInputs(file)) continue;
       if (here !== undefined && summary.cwd !== undefined && realDirectory(summary.cwd) !== here)
         continue;
       return file;

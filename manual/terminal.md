@@ -48,19 +48,23 @@ After a lost terminal or a crash (exit code 70), the next start of the interface
 
 ## Rebind keys
 
-Application keys are named actions. `/help keys` lists every action with its current keys. To change one, add a `keybindings` map to your config: Keys inside the inspector, the context workbench, the task panel, the session picker, settings and other dialogs are named actions too (`app.inspector.*`, `app.tasks.*`, `app.session.*`, `app.settings.search`, `app.list.*`, `app.view.*`); list navigation follows `tui.select.*`. An action that only works inside one screen may share a key with a main-screen action, but not with quit, save, palette, inspector or context. `/help keys` lists every action with its current keys.
+Application keys are named actions. `/help keys` lists every action with its current keys. To change one, add a `keybindings` map to your config:
 
 ```json
 { "keybindings": { "app.inspector": "ctrl+y", "app.clipboard.pasteImage": ["alt+v"], "app.images": [] } }
 ```
 
+Keys inside the inspector, the context workbench, the task panel, the session picker, settings and other dialogs are named actions too (`app.inspector.*`, `app.tasks.*`, `app.session.*`, `app.settings.search`, `app.list.*`, `app.view.*`); list navigation follows `tui.select.*`. An action that only works inside one screen may share a key with a main-screen action, but not with quit, save, palette, inspector or context.
+
 A value replaces the default for that action. A list binds several keys and an empty list disables the action. Write keys as `modifier+key` with `ctrl`, `shift`, `alt` or `super`, for example `ctrl+shift+x`, `alt+enter`, `shift+pageUp` or `f5`. The editor's own `tui.*` actions, such as `tui.editor.undo` or `tui.input.newLine`, use the same map. Hints on screen follow your bindings; setting notes and `--help` text name the default keys.
 
 Clarook checks the map at startup and exits with a message when an action id is unknown, a key is malformed, two application actions share a key, or `app.quit` or `app.interrupt` has no key. Changes apply at the next start, or right away with `/reload`; if the map is invalid on reload, the current keys stay and a note says why. Keys inside menus, the inspector and the context workbench that have no `app.*` or `tui.*` action are fixed.
 
-The command palette `app.palette` opens with Ctrl+P. In the main input, Ctrl+K deletes to the end of the line and Ctrl+E moves to the end of the line, as in other editors; the context workbench `app.context` opens with Alt+E. Ctrl+L opens the model picker (`app.model.select`). `app.model.cycleForward` and `app.model.cycleBackward` switch models without a list and have no default key (see [Models](models.md)). Alt+T cycles the effort level: auto, then each level the model declares, then auto again (`app.thinking.cycle`). Ctrl+X copies the last reply to the clipboard (`app.message.copy`). Alt+Up brings queued and paused messages back into the input, ahead of your draft (`app.message.dequeue`).
+The command palette `app.palette` opens with Ctrl+P. In the main input, Ctrl+K deletes to the end of the line and Ctrl+E moves to the end of the line, as in other editors; the context workbench `app.context` opens with Alt+E. In fullscreen mode, Home and End move within the line while the input holds text, and scroll the conversation to its top or bottom when the input is empty. Keys you bind to `tui.altScreen.top` or `tui.altScreen.bottom` yourself always scroll. Ctrl+L opens the model picker (`app.model.select`). `app.model.cycleForward` and `app.model.cycleBackward` switch models without a list and have no default key (see [Models](models.md)). Alt+T cycles the effort level: auto, then each level the model declares, then auto again (`app.thinking.cycle`). Ctrl+X copies the last reply to the clipboard (`app.message.copy`). Alt+Up brings queued and paused messages back into the input, ahead of your draft (`app.message.dequeue`).
 
-Ctrl+C (`app.quit`) clears the input when it holds text or images, also while a turn runs; the turn goes on. Undo brings the text, pasted blocks and images back. With an empty input, Ctrl+C asks before exiting; choose **Exit** to leave. To exit and keep an unsent draft for the next start, open the palette with Ctrl+P and choose `/quit`.
+Ctrl+C (`app.quit`) clears the input when it holds text or images, also while a turn runs; the turn goes on. Undo brings the text, pasted blocks and images back. While the transcript search is open, Ctrl+C closes the search and leaves the draft alone. With an empty input, Ctrl+C asks before exiting; choose **Exit** to leave. To exit and keep an unsent draft, open the palette with Ctrl+P and choose `/quit`; `clarook -c` brings the session and its draft back.
+
+Tab characters in pasted text become four spaces. To send text with its tabs, attach the file with `@path`.
 
 On Windows and in WSL some defaults differ, because Windows Terminal keeps Alt+Enter for full screen: a follow-up is queued with Ctrl+Q, Alt+Q brings queued messages back, and undo is Ctrl+Z on Windows and Alt+Z in WSL. Elsewhere undo is Ctrl+-. Clarook takes WSL from `WSL_DISTRO_NAME`, `WSL_INTEROP` or `WSLENV`, or from a kernel version that names Microsoft or WSL. `/help keys` shows the keys in effect.
 

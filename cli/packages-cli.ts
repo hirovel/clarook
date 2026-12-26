@@ -14,6 +14,7 @@ import {
   withPackage,
   writeProjectPackages,
 } from "./packages.js";
+import { wrongUsage } from "./usage-error.js";
 
 const USAGE = `Usage:
   clarook packages install [--local] SOURCE   add a package and fetch it
@@ -77,8 +78,10 @@ try {
   } else if (command === "update" && rest.length <= 1) {
     if (!updateDeclaredPackages(cwd, rest[0])) process.exit(1);
   } else {
-    console.log(USAGE);
-    process.exit(command === undefined || command === "--help" ? 0 : 2);
+    const help = command === undefined || command === "--help";
+    if (help) console.log(USAGE);
+    else console.error(wrongUsage("packages", command, USAGE));
+    process.exit(help ? 0 : 2);
   }
 } catch (error) {
   console.error(errorMessage(error));
