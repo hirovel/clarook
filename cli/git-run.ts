@@ -265,12 +265,18 @@ export function runGit(
           ? { ok: true, stdout: Buffer.concat(chunks) }
           : {
               ok: false,
-              message: `git ${sub} failed (exit ${code}): ${stderr.trim().split("\n")[0] ?? ""}`,
+              message: `git ${sub} failed (exit ${code}): ${gitReason(stderr)}`,
             },
       ),
     );
   });
 }
+
+/** 出错那一行;有的命令先写进度(worktree add 的 Preparing worktree),第一行不是原因。 */
+const gitReason = (stderr: string): string => {
+  const lines = stderr.trim().split("\n");
+  return lines.find((line) => /^(fatal|error):/.test(line)) ?? lines[0] ?? "";
+};
 
 const stoppedGit = (sub: string): GitResult => ({
   ok: false,

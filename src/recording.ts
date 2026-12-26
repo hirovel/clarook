@@ -14,7 +14,7 @@ import {
   rmSync,
   writeSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import type { AgentEvent } from "./events.js";
 import { lockFile } from "./file-lock.js";
@@ -63,17 +63,17 @@ export const RECORDING_FULL = new Error("Recording buffer full; saving must reco
 // Node 的线程池缺省四个线程;留一半给读文件与搜索。
 const SYNC_WORKERS = 2;
 const syncFile = (file: string): Promise<boolean> =>
-  new Promise((resolve) => {
+  new Promise((done) => {
     let fd: number;
     try {
       fd = openSync(file, "r+");
     } catch {
-      resolve(false);
+      done(false);
       return;
     }
     fsync(fd, (error) => {
       closeSync(fd);
-      resolve(!error);
+      done(!error);
     });
   });
 type Write = { file: string; data: Buffer; offset?: number; written: number; truncate?: number };
@@ -138,6 +138,7 @@ export class Recording {
   /** 恢复可写历史必须先独占文件,再读取事件下标;只读查看不获取写入资格。 */
   claim(): void {
     if (this.disposed) throw new Error(`Recording is closed: ${this.journal}`);
+    if (!this.writer) this.makeFolder(dirname(resolve(this.journal)));
     this.writer ??= lockFile(this.journal);
     this.writer.assertHeld();
   }
@@ -428,8 +429,7 @@ export class Recording {
       if (this.queue.length || this.dirty.size) this.claim();
       while (this.queue.length) {
         const op = this.queue[0] as Write;
-        const made = mkdirSync(dirname(op.file), { recursive: true, mode: 0o700 });
-        if (made) this.folders.add(dirname(made));
+        this.makeFolder(dirname(op.file));
         let fd: number | undefined;
         try {
           // O_CREAT 不带 O_TRUNC:已有文件原样打开,没有时创建;不必先查是否存在。
@@ -512,6 +512,14 @@ export class Recording {
       this.notify();
     }
     this.schedule();
+  }
+
+  /** 建目录,并记下每一级新目录的上级:新目录自己也是上级里的一条。 */
+  private makeFolder(folder: string): void {
+    const first = mkdirSync(folder, { recursive: true, mode: 0o700 });
+    if (!first) return;
+    for (let made = folder; made.length >= first.length; made = dirname(made))
+      this.folders.add(dirname(made));
   }
 
   /** Windows 打不开目录;有的文件系统不支持同步目录。都不算保存失败。 */

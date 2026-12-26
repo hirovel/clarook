@@ -540,6 +540,20 @@ describe("--worktree", () => {
     if (!h.ok) throw new Error(h.message);
     writeFileSync(join(h.run.dir, ".env"), "KEY=2\n");
     expect(await closeWorktree(h.run, opts)).toContain("Worktree kept (uncommitted or untracked");
+    // 同时起两个会话:自动名字各拿各的;同一个新名字只有一个建成,没建成的一方不动它。
+    const pair = await Promise.all([
+      openWorktree(root, undefined, choice, opts),
+      openWorktree(root, undefined, choice, opts),
+    ]);
+    const dirs = pair.map((one) => (one.ok ? one.run.dir : one.message));
+    expect(new Set(dirs).size).toBe(2);
+    expect(dirs.every((dir) => existsSync(join(dir, ".git")))).toBe(true);
+    const race = await Promise.all([
+      openWorktree(root, "race", choice, opts),
+      openWorktree(root, "race", choice, opts),
+    ]);
+    const winner = race.find((one) => one.ok);
+    expect(winner?.ok && existsSync(join(winner.run.dir, ".git"))).toBe(true);
     // 游离 HEAD 上提交、再切回分支:提交只在工作树 HEAD 的 reflog 里,删掉工作树就丢了,所以留下。
     const e = await openWorktree(root, "e", choice, opts);
     if (!e.ok) throw new Error(e.message);

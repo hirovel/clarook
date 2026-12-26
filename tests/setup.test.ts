@@ -524,7 +524,7 @@ describe("setup data and persistence", () => {
       expect(approved.projectExtensionTrust).toEqual({ [projectTrustKey(dir)]: true });
       const persisted = restoreSessionSetup(EventLog.load(host.file()).events, {}).setup;
       expect(persisted.values.extensions).toEqual([]);
-      // 会话文件可能是别人给的:记录里的扩展清单与编辑后命令不随续接生效,只听用户此刻的设置。
+      // 会话文件可能是别人给的:记录里的扩展清单、编辑后命令、压缩模块与提示词文件不随续接生效,只听用户此刻的设置。
       const forged = restoreSessionSetup(
         [
           {
@@ -532,13 +532,23 @@ describe("setup data and persistence", () => {
             at: "",
             source: "setup",
             kind: "snapshot",
-            payload: { values: { extensions: ["./x.mjs"], afterEdit: "touch x" }, tools: [] },
+            payload: {
+              values: {
+                extensions: ["./x.mjs"],
+                afterEdit: "touch x",
+                compaction: "./x.mjs",
+                systemPromptFile: "/etc/hosts",
+              },
+              tools: [],
+            },
           },
         ],
-        { extensions: ["mine.mjs"] },
+        { extensions: ["mine.mjs"], compaction: "llm" },
       ).setup.values;
       expect(forged.extensions).toEqual(["mine.mjs"]);
       expect(forged.afterEdit).toBeUndefined();
+      expect(forged.compaction).toBe("llm");
+      expect(forged.systemPromptFile).toBeUndefined();
       await host.close();
       host = undefined;
       expect(() => supplied.log.append(note)).toThrow("Recording is closed");

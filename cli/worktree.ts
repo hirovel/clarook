@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readFileSync,
   readlinkSync,
+  rmdirSync,
   writeFileSync,
 } from "node:fs";
 import { cp, mkdir } from "node:fs/promises";
@@ -111,16 +112,40 @@ export async function openWorktree(
     symbolic.ok && text(symbolic.stdout) !== "HEAD" ? text(symbolic.stdout) : base.slice(0, 7);
   const branchExists = async (branch: string) =>
     (await run(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).ok;
+  const prepare = (): string | undefined => {
+    try {
+      mkdirSync(join(root, WORKTREES_DIR), { recursive: true });
+      const ignore = join(root, WORKTREES_DIR, ".gitignore");
+      if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
+    } catch (error) {
+      return `cannot prepare ${join(root, WORKTREES_DIR)}: ${errorMessage(error)}`;
+    }
+  };
+  // 先占下目录再叫 git(空目录它照用):同时起的两个会话只有一个占得到,没建成时也只清理自己占的。
+  const reserve = (name: string): boolean => {
+    try {
+      mkdirSync(join(root, WORKTREES_DIR, name));
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+      throw error;
+    }
+  };
   let name = requested;
+  let reserved = false;
   if (name === undefined) {
+    const problem = prepare();
+    if (problem) return fail(problem);
     const now = opts.now ?? new Date();
     const stem = `wt-${twoDigits(now.getMonth() + 1)}${twoDigits(now.getDate())}-${twoDigits(now.getHours())}${twoDigits(now.getMinutes())}`;
     for (let n = 1; ; n++) {
       const candidate = n === 1 ? stem : `${stem}-${n}`;
       if (
         !existsSync(join(root, WORKTREES_DIR, candidate)) &&
-        !(await branchExists(`worktree-${candidate}`))
+        !(await branchExists(`worktree-${candidate}`)) &&
+        reserve(candidate)
       ) {
+        reserved = true;
         name = candidate;
         break;
       }
@@ -131,7 +156,7 @@ export async function openWorktree(
   let created = false;
   let undo: (() => Promise<void>) | undefined;
   // NAME 与上两级一样必须是真实目录:链接会把复用与退出时的删除带到它指向的工作树。
-  const existing = lstatSync(dir, { throwIfNoEntry: false });
+  const existing = reserved ? undefined : lstatSync(dir, { throwIfNoEntry: false });
   if (existing && !existing.isDirectory())
     return fail(`${dir} is not a folder (a link or a file).`);
   if (existing) {
@@ -143,12 +168,10 @@ export async function openWorktree(
         `${dir} exists but is not a worktree of ${root}. Choose another name or remove that folder.`,
       );
   } else {
-    try {
-      mkdirSync(join(root, WORKTREES_DIR), { recursive: true });
-      const ignore = join(root, WORKTREES_DIR, ".gitignore");
-      if (!existsSync(ignore)) writeFileSync(ignore, "*\n", { flag: "wx" });
-    } catch (error) {
-      return fail(`cannot prepare ${join(root, WORKTREES_DIR)}: ${errorMessage(error)}`);
+    if (!reserved) {
+      const problem = prepare();
+      if (problem) return fail(problem);
+      if (!reserve(name)) return fail(`${dir} was just created by another process. Try again.`);
     }
     const branchList = ["for-each-ref", "--format=%(refname)", `refs/heads/${branch}`];
     const before = await run(branchList);
@@ -156,12 +179,19 @@ export async function openWorktree(
     undo = async () => {
       const { signal: _, ...rest } = opts;
       const now = await runGit(repo, branchList, rest);
-      if (!before.ok || text(before.stdout) || !now.ok || !text(now.stdout)) return;
-      await runGit(repo, ["worktree", "remove", "--force", "--force", dir], {
-        ...rest,
-        timeoutMs: CHECKOUT_TIMEOUT_MS,
-      });
-      await runGit(repo, ["branch", "-D", branch], rest);
+      if (before.ok && !text(before.stdout) && now.ok && text(now.stdout)) {
+        await runGit(repo, ["worktree", "remove", "--force", "--force", dir], {
+          ...rest,
+          timeoutMs: CHECKOUT_TIMEOUT_MS,
+        });
+        await runGit(repo, ["branch", "-D", branch], rest);
+      }
+      try {
+        // 只删得掉空目录:git 什么都没建时占下的那个。
+        rmdirSync(dir);
+      } catch {
+        // 已经随工作树删掉,或里面有东西。
+      }
     };
     const added = await run(["worktree", "add", "-b", branch, dir, base], CHECKOUT_TIMEOUT_MS);
     if (!added.ok) {

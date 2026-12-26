@@ -24,7 +24,6 @@ import {
   setSetting,
   settingDef,
   settingSource,
-  validateCompactionName,
 } from "../src/settings.js";
 import {
   configuredValue,
@@ -561,7 +560,6 @@ export async function changeSetting(
     }
     const save = ctx.deps.settings?.saveSetting;
     if (scope === "defaults") {
-      if (def.key === "compaction") validateCompactionName(String(value));
       if (!save)
         throw new Error(
           "Saving is not available here. Use This session to make a temporary change.",

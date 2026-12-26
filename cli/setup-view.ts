@@ -593,7 +593,13 @@ export class SetupView implements Component {
                   ]),
                 ]
               : def.key === "modelCycle"
-                ? [...new Set([...this.models().map((model) => model.name), ...configured])]
+                ? [
+                    ...new Set([
+                      // 列表项不能有空白与逗号:这样的模型名用通配符写。
+                      ...this.models().map((model) => model.name.replace(/[\s,]/g, "?")),
+                      ...configured,
+                    ]),
+                  ]
                 : def.items
                   ? [...def.items]
                   : [

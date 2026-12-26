@@ -2,6 +2,7 @@ import {
   closeSync,
   existsSync,
   ftruncateSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -794,6 +795,25 @@ describe("文件工具", () => {
     if (process.platform !== "win32")
       expect(lstatSync(file("dangling.txt")).isSymbolicLink()).toBe(true);
     expect(readFileSync(file("Case.txt"), "utf8")).toBe("original");
+
+    // 改过的两个文件后来换成了硬链接:仍是两个文件,各自按自己的原文恢复,不拿一个的原文写另一个。
+    const joined = log.append({ type: "user/message", at: "t", text: "joined" });
+    writeFileSync(file("a.md"), "a original");
+    writeFileSync(file("b.md"), "b original");
+    await write.execute({ path: "a.md", content: "a new" }, ctx);
+    await write.execute({ path: "b.md", content: "b new" }, ctx);
+    rmSync(file("a.md"));
+    linkSync(file("b.md"), file("a.md"));
+    expect(
+      planRestore(log.events, changesAfter(log.events, joined), root).files.map((f) => [
+        f.path === file("b.md"),
+        f.state,
+      ]),
+    ).toEqual([
+      [false, "changed"],
+      [true, "ready"],
+    ]);
+    rmSync(file("a.md"));
 
     // 换过会话目录:当前目录里的改动照常恢复,别处的列为 elsewhere 并写明目录;全在别处才整体拒绝。
     const other = file("other");

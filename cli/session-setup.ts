@@ -2,7 +2,13 @@
 import type { Preset } from "../src/config.js";
 import { type AgentEvent, now } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
-import { getSetting, isPathSetting, PRESET_SETTINGS, setSetting } from "../src/settings.js";
+import {
+  getSetting,
+  isCompactionModulePath,
+  isPathSetting,
+  PRESET_SETTINGS,
+  setSetting,
+} from "../src/settings.js";
 
 export const DISPLAY_KEYS = new Set([
   "saveInputs",
@@ -32,6 +38,8 @@ export const DISPLAY_KEYS = new Set([
 ]);
 /** 能让进程执行代码或命令的设置:续接时取用户当前的值,不取会话记录里的。 */
 const CODE_KEYS = ["extensions", "extensionDiscovery", "extensionOptions", "afterEdit"] as const;
+/** 指向磁盘上文件的提示词设置:别人给的会话不能指定读哪个文件发给模型。 */
+const FILE_KEYS = ["systemPromptFile", "appendSystemPromptFile"] as const;
 export const WORK_SETTINGS = PRESET_SETTINGS.filter((def) => !DISPLAY_KEYS.has(def.key));
 export type SessionSetup = {
   values: Preset;
@@ -109,7 +117,17 @@ export function restoreSessionSetup(
   // 会话文件可能是别人给的:能执行代码或命令的键不从记录里取,只听用户此刻的设置。
   // 一次性模式与 RPC 本来就不从日志取扩展清单;项目信任同理,不随会话恢复。
   const current = values as Record<string, unknown>;
-  for (const key of CODE_KEYS) {
+  const keys: (keyof Preset)[] = [...CODE_KEYS, ...FILE_KEYS];
+  // 压缩策略写成模块路径时同样执行代码;内置名照记录恢复。
+  if (
+    values.compaction !== undefined &&
+    isCompactionModulePath(values.compaction) &&
+    values.compaction !== defaults.compaction
+  ) {
+    keys.push("compaction");
+    missing.push("compaction");
+  }
+  for (const key of keys) {
     if (defaults[key] === undefined) delete current[key];
     else current[key] = structuredClone(defaults[key]);
   }

@@ -156,7 +156,9 @@ describe("/slots 与切换命令", () => {
       expect(app.setup().values.compaction).toBe(path);
       expect(app.setup().values.preservation).toBe("ratio 0.00000001");
       // 在快照之前也能从槽事件恢复,不靠解析显示文字补齐。
-      const slots = restoreSessionSetup(log.events, {}).setup;
+      // 模块路径会执行代码:只在用户此刻的设置也选了它时沿用。
+      expect(restoreSessionSetup(log.events, {}).setup.values.compaction).toBeUndefined();
+      const slots = restoreSessionSetup(log.events, { compaction: path }).setup;
       expect(slots.values.compaction).toBe(path);
       expect(slots.values.compactionTrigger).toBe("manual");
       expect(slots.values.preservation).toBe("ratio 0.00000001");
@@ -167,7 +169,7 @@ describe("/slots 与切换命令", () => {
       await stored.checkpoint();
       stored.recording?.dispose();
       const reloaded = EventLog.load(file);
-      const saved = restoreSessionSetup(reloaded.events, {}).setup;
+      const saved = restoreSessionSetup(reloaded.events, { compaction: path }).setup;
       if (!saved.values.compaction || !saved.values.preservation)
         throw new Error("Restored strategy values are missing");
       const compaction = await buildCompaction(

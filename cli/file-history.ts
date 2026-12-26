@@ -4,7 +4,7 @@
 // 恢复本身也按同样方式先存被覆盖的内容,所以可以撤销。bash、用户、子代理和其他工具的改动不在范围内。
 // 路径按真实路径记:经符号链接、".." 或大小写不同的写法改同一个文件,落在同一条历史上。
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { type AgentEvent, now } from "../src/events.js";
 import { history } from "../src/history.js";
@@ -67,11 +67,14 @@ const label = (path: string) => `file before ${path}`;
 /** 目录比较用的键:真实路径;Windows 路径不分大小写,统一小写(与 projectTrustKey 一致,但目录不存在时不报错)。 */
 const directoryKey = (path: string): string => pathKey(realPath(path));
 
-/** 磁盘上是不是同一个文件:按设备与 inode 认。大小写不同的写法在不分大小写的卷上是同一个;文件不在时按路径。 */
+/**
+ * 只差大小写的两个路径在不分大小写的卷上是同一个文件:再按设备与 inode 认。名字不同的从不合并:
+ * 记下的是写入时的真实路径,现在指到一处的是后来换上的符号链接或硬链接,原来是两个文件。文件不在时按路径。
+ */
 function fileKey(path: string): string {
   try {
-    const st = statSync(path, { bigint: true });
-    return `${st.dev}:${st.ino}`;
+    const st = lstatSync(path, { bigint: true });
+    return `${path.toLowerCase()} ${st.dev}:${st.ino}`;
   } catch {
     return path;
   }
