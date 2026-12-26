@@ -4,6 +4,7 @@ import {
   closeSync,
   constants,
   fstatSync,
+  fsync,
   fsyncSync,
   ftruncateSync,
   lstatSync,
@@ -46,7 +47,7 @@ const BODY_FILE = /^[a-f0-9-]+\.(body|zst)$/;
 /**
  * 会话文件何时同步到盘上。每条事件追加时都已写给操作系统,三档下进程被杀或崩溃都不丢;区别只在断电或系统崩溃。
  * full:每个持久点都同步(发出的请求、执行前的工具调用、下一次请求前的工具结果断电后都在)。
- * turn:回合收尾同步,中途靠一秒一次的后台同步,最多丢最近约一秒。
+ * turn:回合收尾与中途每秒一次,在后台同步,不让界面等;最多丢最近约一秒。
  * off:从不同步,交给操作系统回写。
  */
 export type SessionSync = "full" | "turn" | "off";
@@ -59,11 +60,30 @@ export function currentSessionSync(): SessionSync {
   return sessionSync;
 }
 export const RECORDING_FULL = new Error("Recording buffer full; saving must recover");
+// Node 的线程池缺省四个线程;留一半给读文件与搜索。
+const SYNC_WORKERS = 2;
+const syncFile = (file: string): Promise<boolean> =>
+  new Promise((resolve) => {
+    let fd: number;
+    try {
+      fd = openSync(file, "r+");
+    } catch {
+      resolve(false);
+      return;
+    }
+    fsync(fd, (error) => {
+      closeSync(fd);
+      resolve(!error);
+    });
+  });
 type Write = { file: string; data: Buffer; offset?: number; written: number; truncate?: number };
 
 export class Recording {
   private queue: Write[] = [];
   private dirty = new Set<string>();
+  /** 后台正在同步的正文。这期间要当场同步时,它们仍算没落盘。 */
+  private inflight = new Set<string>();
+  private settling = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private listeners = new Set<() => void>();
   private queuedBytes = 0;
@@ -143,6 +163,7 @@ export class Recording {
       // 文件已删:没有要收尾的同步。
       this.removals.clear();
       this.dirty.clear();
+      this.inflight.clear();
       this.skipped.clear();
     } finally {
       this.dispose();
@@ -152,7 +173,7 @@ export class Recording {
   dispose(): void {
     // 释放前补一轮同步:释放后不再有后台同步,还没同步的尾部和等着删的明文都在这里收尾。
     if (
-      (this.dirty.size || this.queue.length || this.removals.size) &&
+      (this.dirty.size || this.inflight.size || this.queue.length || this.removals.size) &&
       !this.error &&
       !this.disposed
     )
@@ -257,7 +278,7 @@ export class Recording {
     if (!this.disposed && !this.timer && (this.queue.length || this.dirty.size)) {
       this.timer = setTimeout(() => {
         this.timer = undefined;
-        this.flush();
+        this.sync();
         this.schedule();
       }, 1000);
       this.timer.unref();
@@ -390,6 +411,7 @@ export class Recording {
   private remove(file: string): void {
     rmSync(file, { force: true });
     this.dirty.delete(file);
+    this.inflight.delete(file);
     this.skipped.delete(file);
     this.replaced.delete(file);
     this.removals.delete(file);
@@ -435,6 +457,7 @@ export class Recording {
         }
       }
       if (durable) {
+        for (const file of this.inflight) this.dirty.add(file);
         if (sessionSync !== "off" && this.skipped.size) {
           for (const file of this.skipped) this.dirty.add(file);
           this.skipped.clear();
@@ -485,6 +508,39 @@ export class Recording {
     this.schedule();
   }
 
+  /** turn 档在后台同步;其余两档与出错之后的重试当场做完。 */
+  private sync(): void {
+    if (sessionSync === "turn" && !this.error) void this.settle();
+    else this.flush();
+  }
+
+  /**
+   * 正文在线程池里同步,全部落盘后当场同步 journal。journal 不放进后台:
+   * 它同步期间若又追加了事件,落盘的事件会指向没同步的正文。
+   */
+  private async settle(): Promise<void> {
+    this.flush(false);
+    if (this.settling || this.error || this.disposed) return;
+    this.settling = true;
+    // 被副本取代的明文留给最后一步:那时副本已落盘,明文不用再同步。
+    const files = [...this.dirty].filter(
+      (file) => file !== this.journal && !this.replaced.has(file),
+    );
+    const worker = async () => {
+      for (let file = files.pop(); file !== undefined; file = files.pop()) {
+        // 期间被删掉或已由当场同步处理的不再管。
+        if (!this.dirty.delete(file)) continue;
+        this.inflight.add(file);
+        const synced = await syncFile(file);
+        // 没同步成的交给最后一步重试,由它报错。
+        if (this.inflight.delete(file) && !synced) this.dirty.add(file);
+      }
+    };
+    await Promise.all(Array.from({ length: SYNC_WORKERS }, worker));
+    this.settling = false;
+    if (!this.disposed && (this.dirty.size || this.removals.size)) this.flush();
+  }
+
   private notify(): void {
     for (const fn of this.listeners) {
       try {
@@ -495,9 +551,12 @@ export class Recording {
     }
   }
 
-  /** 持久点。full 档每个持久点都同步;其余两档只有回合收尾(point 为 "turn")走同步那一轮,中途只把队列写给操作系统。 */
+  /** 持久点。full 档每个持久点都同步完才返回;其余两档只有回合收尾(point 为 "turn")同步,中途只把队列写给操作系统。 */
   async checkpoint(signal?: AbortSignal, point?: "turn"): Promise<void> {
-    if (!this.error) this.flush(sessionSync === "full" || point === "turn");
+    if (!this.error) {
+      if (point === "turn") this.sync();
+      else this.flush(sessionSync === "full");
+    }
     signal?.throwIfAborted();
   }
 

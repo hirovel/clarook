@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  fsync,
   fsyncSync,
   mkdirSync,
   mkdtempSync,
@@ -32,7 +33,12 @@ import { expectedSessionIdentity } from "./helpers/session-copy.js";
 // 断电模拟:只有 fsync 过的字节算落盘。默认原样转发,只有断电用例接管。
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
-  return { ...fs, openSync: vi.fn(fs.openSync), fsyncSync: vi.fn(fs.fsyncSync) };
+  return {
+    ...fs,
+    openSync: vi.fn(fs.openSync),
+    fsync: vi.fn(fs.fsync),
+    fsyncSync: vi.fn(fs.fsyncSync),
+  };
 });
 
 const START: AgentEvent = {
@@ -423,7 +429,7 @@ describe("EventLog", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-  it("sessionSync:turn 档回合中途不同步、收尾与释放时同步,off 档从不同步、换回 full 后补齐;两档写给操作系统的内容都完整", async () => {
+  it("sessionSync:turn 档回合中途不同步、收尾时在后台同步且正文先于 journal、释放时补齐,off 档从不同步、换回 full 后补齐;两档写给操作系统的内容都完整", async () => {
     const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
     const dir = mkdtempSync(join(tmpdir(), "clarook-session-sync-"));
     let syncs = 0;
@@ -439,6 +445,15 @@ describe("EventLog", () => {
       syncs++;
       synced.add(opened.get(fd) as string);
       fs.fsyncSync(fd);
+    });
+    // 后台同步停在这里,放行后才算落盘。
+    const held: (() => void)[] = [];
+    vi.mocked(fsync).mockImplementation((fd, done) => {
+      syncs++;
+      held.push(() => {
+        synced.add(opened.get(fd) as string);
+        fs.fsync(fd, done);
+      });
     });
     try {
       // full 档留下的正文文件(按扩展名)作对照:另两档推迟删除的明文响应最后也要删掉。
@@ -490,6 +505,23 @@ describe("EventLog", () => {
           if (mode !== "full") expect(during, mode).toEqual([0, 0, 0]);
           if (mode === "off") expect(syncs).toBe(0);
           else expect(syncs, mode).toBeGreaterThan(0);
+          if (mode === "turn") {
+            // 后台还在同步正文时回合已经结束;这时又记下的正文与事件,落盘次序也不能反。
+            const journal = log.path as string;
+            expect(synced.has(journal)).toBe(false);
+            const late = log.recording?.open("late");
+            late?.write("late body");
+            log.append({ type: "user/message", at: "t8", text: "late" });
+            const body = join(journal.replace(/\.jsonl$/, ".records"), late?.ref.file as string);
+            await vi.waitFor(() => {
+              for (const release of held.splice(0)) release();
+              expect(synced.has(journal)).toBe(true);
+            });
+            const order = [...synced];
+            expect(order.indexOf(journal)).toBe(order.length - 1);
+            expect(order).toContain(body);
+            fs.rmSync(body);
+          }
           // 进程此刻被杀也不丢:文件里已有全部事件。
           expect(EventLog.load(log.path as string).events, mode).toEqual(log.events);
           const records = (log.path as string).replace(/\.jsonl$/, ".records");
@@ -499,8 +531,6 @@ describe("EventLog", () => {
           kept ??= kinds;
           expect(kinds, mode).toEqual(kept);
           const journal = log.path as string;
-          // turn 档的回合收尾同步到 journal 为止。
-          if (mode === "turn") expect(synced.has(journal)).toBe(true);
           synced.clear();
           log.append({ type: "user/message", at: "t9", text: "tail" });
           if (mode === "turn") {
@@ -523,6 +553,7 @@ describe("EventLog", () => {
     } finally {
       setSessionSync("full");
       vi.mocked(fsyncSync).mockImplementation(fs.fsyncSync);
+      vi.mocked(fsync).mockImplementation(fs.fsync);
       vi.mocked(openSync).mockImplementation(fs.openSync);
       rmSync(dir, { recursive: true, force: true });
     }

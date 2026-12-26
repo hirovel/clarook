@@ -1214,7 +1214,7 @@ export const SETTINGS: readonly SettingDef[] = [
       },
       {
         label: "turn",
-        note: "sync when a turn ends and once a second in between; a power loss can lose about the last second",
+        note: "sync in the background when a turn ends and once a second in between; a power loss can lose about the last second",
       },
       { label: "off", note: "never sync; the operating system writes when it chooses" },
     ],
