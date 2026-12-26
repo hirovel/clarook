@@ -84,6 +84,8 @@ export class Recording {
   /** 后台正在同步的正文。这期间要当场同步时,它们仍算没落盘。 */
   private inflight = new Set<string>();
   private settling = false;
+  /** 里面有新建条目的目录:文件自己落盘不保证目录项也落盘。 */
+  private folders = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private listeners = new Set<() => void>();
   private queuedBytes = 0;
@@ -426,7 +428,8 @@ export class Recording {
       if (this.queue.length || this.dirty.size) this.claim();
       while (this.queue.length) {
         const op = this.queue[0] as Write;
-        mkdirSync(dirname(op.file), { recursive: true, mode: 0o700 });
+        const made = mkdirSync(dirname(op.file), { recursive: true, mode: 0o700 });
+        if (made) this.folders.add(dirname(made));
         let fd: number | undefined;
         try {
           // O_CREAT 不带 O_TRUNC:已有文件原样打开,没有时创建;不必先查是否存在。
@@ -437,6 +440,7 @@ export class Recording {
             ftruncateSync(fd, op.truncate);
             delete op.truncate;
           }
+          if (!stat.size) this.folders.add(dirname(op.file));
           op.offset ??= stat.size;
           while (op.written < op.data.length) {
             const n = writeSync(
@@ -471,6 +475,8 @@ export class Recording {
         ];
         if (durable === true && this.dirty.has(this.journal)) files.push(this.journal);
         for (const file of files) {
+          // 指向正文的事件落盘之前,正文的目录项也要落盘。
+          if (file === this.journal) this.syncFolders();
           const copy = this.replaced.get(file);
           if (copy !== undefined && !this.dirty.has(copy)) {
             this.dirty.delete(file);
@@ -506,6 +512,24 @@ export class Recording {
       this.notify();
     }
     this.schedule();
+  }
+
+  /** Windows 打不开目录;有的文件系统不支持同步目录。都不算保存失败。 */
+  private syncFolders(): void {
+    if (sessionSync === "off" || process.platform === "win32") return;
+    for (const folder of this.folders) {
+      try {
+        const fd = openSync(folder, "r");
+        try {
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
+      } catch {
+        /* 见上。 */
+      }
+    }
+    this.folders.clear();
   }
 
   /** turn 档在后台同步;其余两档与出错之后的重试当场做完。 */

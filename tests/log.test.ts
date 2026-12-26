@@ -329,8 +329,9 @@ describe("EventLog", () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-power-loss-"));
     const file = join(dir, "s.jsonl");
     const paths = new Map<number, string>();
-    // 每次 fsync 后的落盘状态:文件路径 → 当时的完整内容。
+    // 每次 fsync 后的落盘状态:文件路径 → 当时的完整内容。文件所在目录同步过才算有这个文件(Windows 不同步目录)。
     const durable = new Map<string, Buffer>();
+    const listed = new Set<string>();
     const points: Map<string, Buffer>[] = [];
     vi.mocked(openSync).mockImplementation((path, flags, mode) => {
       const fd = fs.openSync(path, flags, mode);
@@ -341,8 +342,14 @@ describe("EventLog", () => {
       fs.fsyncSync(fd);
       const path = paths.get(fd as number);
       if (!path) throw new Error("fsync of an unknown descriptor");
+      if (fs.statSync(path).isDirectory()) {
+        for (const name of fs.readdirSync(path)) listed.add(join(path, name));
+        return;
+      }
       durable.set(path, fs.readFileSync(path));
-      points.push(new Map(durable));
+      points.push(
+        new Map([...durable].filter(([at]) => process.platform === "win32" || listed.has(at))),
+      );
     });
     const durableEvents = () =>
       (durable.get(file)?.toString("utf8") ?? "")
@@ -400,6 +407,7 @@ describe("EventLog", () => {
       expect([requests, started]).toEqual([2, 2]);
       // 每个同步点之后断电:按当时落盘的字节重建会话,恢复、投影并整树复制(复制读取每份被引用的正文)。
       expect(points.length).toBeGreaterThan(5);
+      expect(points.at(-1)?.has(file)).toBe(true);
       for (const [n, point] of points.entries()) {
         const crashed = join(dir, `crash-${n}`);
         for (const [path, bytes] of point) {
@@ -442,9 +450,10 @@ describe("EventLog", () => {
       return fd;
     });
     vi.mocked(fsyncSync).mockImplementation((fd) => {
+      fs.fsyncSync(fd);
+      if (fs.fstatSync(fd as number).isDirectory()) return;
       syncs++;
       synced.add(opened.get(fd) as string);
-      fs.fsyncSync(fd);
     });
     // 后台同步停在这里,放行后才算落盘。
     const held: (() => void)[] = [];
