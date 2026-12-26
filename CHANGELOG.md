@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Extensions can call `ctx.session.getToolInfo(name)` to read a tool's description, exposure and the hints its MCP server declares (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
 - Models from the catalogue also appear in Ctrl+P, in the model choices of `/settings` and in RPC `get_available_models`. RPC `set_model` and an extension's `setModel` accept them, and `--model` finds them by part of a name when no configured model matches.
 - `modelCycle` lists the models to rotate through, with `*` and `?` wildcards and an optional effort suffix. The new key actions `app.model.cycleForward` and `app.model.cycleBackward` have no default key.
 - Two more `dialect` values for OpenAI-compatible endpoints: `chat-template` and `baseten`. `chatTemplateArgs` describes the arguments for the server's chat template.
@@ -93,6 +94,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- Images are decoded and scaled in a worker thread, so the interface keeps responding. Esc cancels the step and keeps your draft.
+- Images stored rotated (EXIF orientation) are turned upright before they are sent, even when they are within the size limits.
+- A remote MCP server's redirect is followed only within the same address, or from http to https on the same host. Other redirects fail and name the target.
 - Turns with many tools end sooner: with `sessionSync` at `turn`, the recorded bodies are forced to disk in the background, and only the session file at the very end holds up the turn.
 - Typing in the `/model` list narrows it. Rows are no longer numbered, so a digit filters instead of picking a row.
 - RPC `cycle_model` stays within `modelCycle` and skips models whose provider has no API key.
@@ -167,6 +171,10 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- Tool results labelled as images whose bytes are not an image are replaced by a one-line reason.
+- An API key echoed in a stream's error event or a WebSocket error frame is redacted in the error text.
+- A small WebP file whose frame is far larger than its header says can no longer take gigabytes of memory.
+- Cache warming stops after the `assemble` part is swapped.
 - The installed package starts when `HTTP_PROXY` or `HTTPS_PROXY` is set. It used to stop with `HTTP_PROXY or HTTPS_PROXY is not a valid proxy URL` for every address.
 - Restoring files no longer deletes a file that was removed and written again with different letter case on a case-insensitive disk, and no longer removes a dangling link that a write went through.
 - Setting the system clock back no longer makes a loop run an extra time or stall.
