@@ -481,8 +481,10 @@ export function createMcpBridge(
   const owner = {};
   /** ready 之前只登记,不连接。 */
   let started = false;
-  /** 第一次请求等的服务器;undefined 是还没到第一次请求。 */
-  let declaredWait: (() => ToolSource[]) | undefined;
+  /** 第一次请求此刻在等的服务器;主请求与旁问可能同时在等。 */
+  const declaredWaits = new Set<() => ToolSource[]>();
+  /** 第一次请求已经等过。 */
+  let declaredWaited = false;
   /** ready 尚未返回:这期间 required 的失败使会话不能开始。 */
   let preparing = true;
   let updateRevision = 0;
@@ -1010,21 +1012,29 @@ export function createMcpBridge(
         settled: binding.settled,
       };
     });
-  const waitingFor = () => (declaredWait?.() ?? []).filter(({ state }) => state === "connecting");
+  const waitingFor = () => [
+    ...new Set(
+      [...declaredWaits]
+        .flatMap((servers) => servers())
+        .filter(({ state }) => state === "connecting")
+        .map(({ name }) => name),
+    ),
+  ];
   const waitForDeclared = async (selected: readonly string[], signal?: AbortSignal) => {
-    if (declaredWait) return;
+    if (declaredWaited) return;
     const declared = () =>
       sources().filter(
         (source) =>
           source.exposures.includes("direct") || selected.some((name) => ownsTool(source, name)),
       );
-    declaredWait = declared;
+    declaredWaits.add(declared);
     const all = await waitForSources(declared, signal, DIRECT_WAIT_MS);
-    const late = waitingFor();
+    declaredWaits.delete(declared);
     // 被用户中断时一个请求也没发出,下一条消息照样要等。
-    declaredWait = signal?.aborted ? undefined : () => [];
-    if (all || closed || signal?.aborted) return;
-    for (const { name } of late)
+    if (signal?.aborted || declaredWaited) return;
+    declaredWaited = true;
+    if (all || closed) return;
+    for (const { name } of declared().filter(({ state }) => state === "connecting"))
       emit(opts.log, {
         kind: "server",
         server: name,
@@ -1076,7 +1086,7 @@ export function createMcpBridge(
     },
     ready,
     waitForDeclared,
-    waitingFor: () => waitingFor().map(({ name }) => name),
+    waitingFor,
     updateServers,
     reconnect,
     reconnectSignedIn,

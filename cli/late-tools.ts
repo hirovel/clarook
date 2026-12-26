@@ -24,17 +24,40 @@ export class LateTools {
   only(names: readonly string[]): void {
     const kept = new Set(names);
     this.kept = kept;
-    for (const source of this.connecting())
-      void source.settled.then(() => {
-        if (this.kept !== kept) return;
+    for (const { name } of this.connecting()) void this.follow(name, kept);
+  }
+
+  /** 等待期间服务器可能换了定义,所以每次按名字重新找。连上后要立刻关,第一次请求紧接着就发。 */
+  private async follow(name: string, kept: ReadonlySet<string>): Promise<void> {
+    let waited: Promise<void> | undefined;
+    // 先看点名还算不算数:会话已经换掉时,它的来源与工具都不能再读。
+    while (this.kept === kept) {
+      const source = this.sources().find((entry) => entry.name === name);
+      if (!source) return;
+      if (source.state !== "connecting") {
         const off = this.tools()
           .map((tool) => tool.name)
-          .filter((name) => ownsTool(source, name) && !kept.has(name));
+          .filter((tool) => ownsTool(source, tool) && !kept.has(tool));
         if (off.length) this.switchOff(off);
-      });
+        return;
+      }
+      if (waited === source.settled) await new Promise((resolve) => setImmediate(resolve));
+      waited = source.settled;
+      await waited;
+    }
   }
 
   allow(name: string): void {
     this.kept?.add(name);
+  }
+
+  /** 全部打开、名单由设置重写或会话结束之后,点名不再算数。 */
+  forget(): void {
+    this.kept = undefined;
+  }
+
+  /** 重载后的会话接着用同一份点名。 */
+  names(): string[] | undefined {
+    return this.kept && [...this.kept];
   }
 }

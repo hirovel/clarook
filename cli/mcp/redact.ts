@@ -6,23 +6,35 @@ import type { ResolvedServer } from "./config.js";
 import { isSignInHint, McpAuthStore } from "./oauth.js";
 
 const MAX_REASON = 300;
-const CREDENTIAL_FLAG = /^-.*(key|token|secret|passw|auth)/i;
+const CREDENTIAL_NAME = /key|token|secret|passw|auth|credential/i;
 /** 字母数字混排、没有分隔符的长串:包名、路径、地址里都有分隔符,密钥多半没有。 */
 const opaque = (text: string) =>
   /^[A-Za-z0-9_+=~]{12,}$/.test(text) && /\d/.test(text) && /[A-Za-z]/.test(text);
 
+/** 一个参数里的凭据:--flag=值、名=值、"头: 值" 逐层拆开,地址按地址拆;named 是前面的名字像凭据。 */
+function credentialsIn(text: string, named: boolean): string[] {
+  if (text.includes("://") && URL.canParse(text)) return urlSecrets(text);
+  const [, name, value] = /^-{0,2}([\w.-]+)\s*[=:]\s*(.+)$/s.exec(text) ?? [];
+  return [
+    ...(named || opaque(text) ? [text, ...text.trim().split(/\s+/).slice(-1)] : []),
+    ...(name && value ? credentialsIn(value, named || CREDENTIAL_NAME.test(name)) : []),
+  ];
+}
+
 function argumentSecrets(args: readonly string[]): string[] {
   return args.flatMap((arg, index) => {
-    const [, flag = "", value = arg] = /^(-[^=]*)=(.*)$/s.exec(arg) ?? [];
-    const before = flag || (args[index - 1] ?? "");
-    const named = CREDENTIAL_FLAG.test(before) && (flag !== "" || !arg.startsWith("-"));
-    return named || opaque(value) ? [value] : [];
+    const before = args[index - 1] ?? "";
+    return credentialsIn(
+      arg,
+      /^-[^=]*$/.test(before) && CREDENTIAL_NAME.test(before) && !arg.startsWith("-"),
+    );
   });
 }
 
 /** 服务器可能照原样回显地址,也可能回显解码后的值,两种写法都要认。 */
 function urlSecrets(address: string): string[] {
-  if (!URL.canParse(address)) return [];
+  // 解析不了的地址会被整段写进报错。
+  if (!URL.canParse(address)) return [address];
   const url = new URL(address);
   const raw = [
     url.username,
@@ -50,7 +62,10 @@ function urlSecrets(address: string): string[] {
 function secretsOf({ name, config }: ResolvedServer): string[] {
   const headers = Object.values(config.headers ?? {});
   const values = [
-    ...Object.values(config.env ?? {}),
+    // LOG_LEVEL=error 这样的普通单词会出现在任何报错里。
+    ...Object.entries(config.env ?? {}).flatMap(([key, value]) =>
+      /^[a-z]{1,10}$/.test(value) && !CREDENTIAL_NAME.test(key) ? [] : [value],
+    ),
     ...argumentSecrets(config.args ?? []),
     ...headers,
     // "Bearer xxx" 里服务器可能只回显后一段。
@@ -82,7 +97,7 @@ export function connectionFailure(server: ResolvedServer, error: unknown): strin
   if (isSignInHint(server.name, message)) return message;
   const prefix = `mcp ${server.name}: `;
   const prefixed = message.startsWith(prefix);
-  let text = plainDisplayText(prefixed ? message.slice(prefix.length) : message);
+  let text = plainDisplayText(prefixed ? message.slice(prefix.length) : message).trim();
   for (const raw of secretsOf(server)) {
     const secret = plainDisplayText(raw);
     text = text.replaceAll(secret, "[redacted]");

@@ -119,6 +119,8 @@ export type McpClientOptions = {
   /** 请求结束后释放适配器持有的调用归属,包含取消、超时和传输失败。 */
   onRequestSettled?: (id: number) => void;
   onLog?: (line: string) => void;
+  /** 服务器退出前的最后一行写进报错之前先经过它。 */
+  cleanReason?: (line: string) => string;
   onNotification?: (method: string, params: unknown) => void;
   onExit?: (code: number | null, signal: string | null) => void;
   /** 只透传这些环境变量给 stdio 子进程(加上配置里显式给的)。 */
@@ -560,7 +562,9 @@ export class McpClient {
         delay(LAST_WORDS_MS, undefined, { ref: false }),
       ]).then(() => {
         const reason = `process exited (code ${code ?? "null"}${signal ? `, signal ${signal}` : ""})`;
-        return new Error(`mcp ${this.name}: ${reason}${lastLine && `: ${lastLine}`}`);
+        return new Error(
+          `mcp ${this.name}: ${reason}${lastLine && `: ${this.opts.cleanReason?.(lastLine) ?? lastLine}`}`,
+        );
       });
       void this.exited.then((error) => {
         this.failAll(error);
@@ -589,7 +593,7 @@ export class McpClient {
       // readline 会把没有换行的输出一直攒在内存里;stderr 只是日志,攒够一段就当一行。
       let rest = "";
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-        const lines = (rest + chunk).split(/\r?\n/);
+        const lines = (rest + chunk).split(/\r?\n|\r/);
         rest = lines.pop() ?? "";
         lines.forEach(report);
         if (rest.length > MAX_LOG_LINE) {

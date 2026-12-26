@@ -370,6 +370,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     };
     let values: ReturnType<typeof setupSnapshot> = {};
     let recordSetup = () => {};
+    let lateTools: LateTools | undefined;
     let prompt = "";
     const invocable = () => ({
       templates: runtime.templates.items,
@@ -381,7 +382,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       transformed ? text : (expandInvocation(source, invocable()) ?? text);
     /** 为当前 session 建立运行绑定;换会话时在同一组变量上重建。返回 false 表示已在退出。 */
     const bind = async (directory = process.cwd()): Promise<boolean> => {
-      const lateTools = new LateTools(
+      const late = new LateTools(
         () => runtime.mcp.sources(),
         () => runtime.tools,
         (names) => {
@@ -389,6 +390,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           recordTools();
         },
       );
+      lateTools = late;
       const recordTools = () =>
         log.append({
           type: "session/slot",
@@ -414,7 +416,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
             .map((tool) => tool.name)
             .filter((name) => !names.includes(name));
           args = { ...args, disabledTools: off };
-          lateTools.only(names);
+          late.only(names);
           recordTools();
         },
         requestShutdown() {
@@ -637,6 +639,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
         const directory = runtime.cwd;
         try {
           detach();
+          lateTools?.forget();
           sessions.stopAll();
           await sessions.waitForIdle();
           await agent.waitForIdle();

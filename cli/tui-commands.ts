@@ -710,6 +710,7 @@ export function openLogin(ctx: TuiContext, opts: { intro?: string; provider?: st
 export function applyTools(ctx: TuiContext): void {
   const off = ctx.slots.disabledTools;
   ctx.agent.setTools(() => ctx.tools.filter((t) => !off.has(t.name)));
+  if (off.size === 0) ctx.slots.lateTools.forget();
   const value = off.size === 0 ? "all" : `off: ${[...off].join(" ")}`;
   ctx.slots.state.tools = value;
   ctx.log.append({ type: "session/slot", at: now(), slot: "tools", value });
@@ -732,7 +733,6 @@ async function toolsCommand(ctx: TuiContext, arg: string): Promise<void> {
     if (sub === "only") {
       off.clear();
       for (const t of ctx.tools) if (!names.includes(t.name)) off.add(t.name);
-      late.only(names);
     } else
       for (const n of names)
         if (sub === "off") off.add(n);
@@ -741,6 +741,7 @@ async function toolsCommand(ctx: TuiContext, arg: string): Promise<void> {
           late.allow(n);
         }
     applyTools(ctx);
+    if (sub === "only") late.only(names);
     ctx.note(c.muted(`· tools ${ctx.slots.state.tools}; applies from the next request`));
     return;
   }
@@ -766,8 +767,10 @@ async function toolsCommand(ctx: TuiContext, arg: string): Promise<void> {
     );
     if (!picked) break;
     const n = picked.row.label;
-    if (off.has(n)) off.delete(n);
-    else off.add(n);
+    if (off.has(n)) {
+      off.delete(n);
+      late.allow(n);
+    } else off.add(n);
     applyTools(ctx);
   }
   ctx.note(c.muted(`· tools ${ctx.slots.state.tools ?? "all"}; applies from the next request`));

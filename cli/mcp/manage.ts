@@ -1,9 +1,10 @@
 // clarook mcp add / remove / list:只改服务器声明,或把声明的服务器各连一次报告结果;不开会话。
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import { defaultConfigPath, type KernelConfig, updateConfig } from "../../src/config.js";
 import { EventLog } from "../../src/log.js";
+import { inside } from "../tools/fs.js";
 import { plainDisplayText } from "../tui-format.js";
 import { visibleWidth } from "../ui/index.js";
 import { toolAllowed } from "./bridge.js";
@@ -99,7 +100,7 @@ function updateServers(cwd: string, local: boolean, change: (servers: Servers) =
   if (local) {
     const file = projectFile(cwd);
     // 克隆来的仓库里它可能是指向别处 JSON 的链接;写穿它就改了用户的别的文件。
-    if (existsSync(file) && dirname(realpathSync.native(file)) !== realpathSync.native(cwd))
+    if (existsSync(file) && !inside(realpathSync.native(cwd), realpathSync.native(file)))
       throw new Error(`${file} is a link to a file outside this folder. Edit that file directly.`);
     updateProjectMcpServers(cwd, change);
   } else

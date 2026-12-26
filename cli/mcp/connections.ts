@@ -103,6 +103,8 @@ export class Connection {
         );
       },
       onRequestSettled: (id) => this.requests.delete(id),
+      // 连上以后才退出时,最后一行会随工具的报错发给模型。
+      cleanReason: (line) => connectionFailure(server, line),
       onLog: (line) => this.emit({ kind: "log", server: server.name, line }),
       onNotification: (method) => {
         if (method === "notifications/tools/list_changed" && this.capabilities.tools)

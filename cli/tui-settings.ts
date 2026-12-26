@@ -379,6 +379,7 @@ export async function applySettingNow(
       ctx.slots.disabledTools.clear();
       for (const name of (value as string[] | undefined) ?? []) ctx.slots.disabledTools.add(name);
       if (plan) ctx.slots.disabledTools.add("plan");
+      ctx.slots.lateTools.forget();
       ctx.applyTools?.();
       return;
     }

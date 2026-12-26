@@ -309,7 +309,10 @@ describe("stdio · modern", () => {
       ({
         async connect() {
           if (server.name !== "fast")
-            await new Promise<void>((resolve) => gates.set(server.name, resolve));
+            await new Promise<void>((resolve) => {
+              gates.get(server.name)?.();
+              gates.set(server.name, resolve);
+            });
           if (server.name === "gone") throw new Error("mcp gone: refused\x07 made-up value");
           return { era: "modern", protocolVersion: "2026-07-28", capabilities: { tools: {} } };
         },
@@ -379,16 +382,39 @@ describe("stdio · modern", () => {
       );
       expect([late.expects(chosen), late.expects("mcp__fast__echo")]).toEqual([true, false]);
       late.only([chosen]);
+      // 会话在服务器连上之前就换掉了:不再去读它的来源。
+      let over = false;
+      const retired = new LateTools(
+        () => {
+          if (over) throw new Error("this session is gone");
+          return sources();
+        },
+        () => tools,
+        () => {},
+      );
+      retired.only([]);
+      retired.forget();
+      over = true;
 
       // 第一次请求等 direct 和 slow(它的工具已选过),不等 gone。
+      // 旁问同时在等,不占掉主请求的那一次;等待期间换了定义,接着等新的。
+      const aside = bridge.waitForDeclared(selection(log.events) ?? []);
       const first = bridge.waitForDeclared(selection(log.events) ?? []);
       gates.get("slow")?.();
-      expect(await settledYet(first)).toBe(false);
+      bridge.updateServers(
+        servers.map((server) =>
+          server.name === "direct"
+            ? { ...server, config: { ...server.config, toolTimeoutMs: 5000 } }
+            : server,
+        ),
+      );
+      expect(await settledYet(Promise.race([aside, first]))).toBe(false);
       gates.get("direct")?.();
       await first;
-      expect(mcpTools()).toEqual(["mcp__direct__echo", chosen, "mcp__fast__echo"]);
+      // slow 比 fast 晚连上,仍在它前面;换过定义的算新加的,排在最后。
+      expect(mcpTools()).toEqual([chosen, "mcp__fast__echo", "mcp__direct__echo"]);
       expect(off).toEqual(["mcp__direct__echo"]);
-      expect(declared()).toEqual(["codemode", "tool_search", "mcp__direct__echo", chosen]);
+      expect(declared()).toEqual(["codemode", "tool_search", chosen, "mcp__direct__echo"]);
 
       // gone 仍在连接:没用到它的脚本马上跑完,用到的等到它有结果。
       expect(await script("return tools.mcp__slow__echo({})")).toContain("slow echoed");
@@ -2375,8 +2401,21 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
 
     // 失败的服务器把环境变量的值连同终端控制序列写到 stderr:原因要在,值与控制字符不能在。
     const noisy =
-      "process.stderr.write('\\x1b[31mbad ' + process.cwd() + process.env.PASS + '\\x07 missing setup\\n'); process.exit(3)";
-    await run("add", "bad", "--env", "PASS=plain words", "--", process.execPath, "-e", noisy);
+      "process.stderr.write('\\x1b[31mbad ' + process.cwd() + process.env.PASS + process.argv.slice(1).join(' ') + '\\x07 missing setup\\n'); process.exit(3)";
+    await run(
+      "add",
+      "bad",
+      "--env",
+      "PASS=plain words",
+      "--",
+      process.execPath,
+      "-e",
+      noisy,
+      "--",
+      "--header",
+      "Authorization: Bearer dashed-token",
+      "postgres://me:db-pass@h/db",
+    );
     const echo = createServer((req, res) => {
       res.writeHead(400).end(`refused ${req.headers["x-team"]} ${req.url}`);
     });
@@ -2414,6 +2453,8 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
         "header-value-1234",
         "Tok3nInThePath",
         "query%2Bvalue",
+        "dashed-token",
+        "db-pass",
         "project[redacted]",
         "\x1b",
         "\x07",

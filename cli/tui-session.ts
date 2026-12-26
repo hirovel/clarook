@@ -881,6 +881,8 @@ export async function startTuiSession(options: {
             prepared.binding.view = view;
             current = { session, args, view, runtime: prepared.runtime, binding: prepared.binding };
             prepared.runtime.activate();
+            const kept = source === "current" ? old.view.lateTools.names() : undefined;
+            if (kept) view.lateTools.only(kept);
             boot = preparedBoot;
           } catch (error) {
             view?.stop();

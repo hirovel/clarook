@@ -69,7 +69,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Security
 
-- The reason an MCP server failed to start no longer contains values from its configuration. `clarook once` and the interface showed it, and a script or `tool_search` that needed the server passed it on to the model. `env`, `headers`, sign-in tokens, credentials in the URL, and arguments that look like a key are replaced with `[redacted]`, and the reason is one line of up to 300 characters.
+- The reason an MCP server failed to start no longer contains values from its configuration. `clarook once` and the interface showed it, and a script or `tool_search` that needed the server passed it on to the model. `env`, `headers`, sign-in tokens, credentials in the URL, and credentials in the arguments are replaced with `[redacted]`, and the reason is one line of up to 300 characters. The same holds for the last line a server writes before it exits during a session.
 - The data folder, `~/.clarook` by default, is created so that only your user can open it. An existing folder keeps its permissions; `chmod 700 ~/.clarook` changes them.
 - Error messages of extensions that fail to load no longer send control characters to the terminal.
 - An API key or token with a line break inside it, such as a token file with two lines, is no longer shown in the error message. The request is not sent, and the error names the header only. This applies to model providers, the model list, MCP servers, the llama.cpp router and Hugging Face.

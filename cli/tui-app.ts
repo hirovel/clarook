@@ -340,6 +340,8 @@ export type TuiApp = {
   refreshModel(choice: ModelChoice): void;
   /** 扩展请求只保留这些工具;走界面自己的工具开关与记录。 */
   setActiveTools(names: readonly string[]): void;
+  /** “只留这些工具”的点名;重载时交给新界面。 */
+  lateTools: LateTools;
   /** 扩展请求退出;等同用户确认退出。 */
   requestExit(): void;
   /** 这个视图的扩展会话控制;替换后的 withSession 上下文用它。 */
@@ -1820,10 +1822,11 @@ export function createTuiApp(
         const off = ctx.slots.disabledTools;
         off.clear();
         for (const tool of ctx.tools) if (!names.includes(tool.name)) off.add(tool.name);
-        ctx.slots.lateTools.only(names);
         applyTools(ctx);
+        ctx.slots.lateTools.only(names);
         ctx.updateStatus();
       },
+      lateTools: ctx.slots.lateTools,
       requestExit: () => ctx.exit(),
       modelLocator: () => `${ctx.model.info.providerName}/${ctx.model.info.model}`,
       choose: (heading, rows) =>
