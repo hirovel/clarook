@@ -1830,14 +1830,14 @@ describe("runTurn", () => {
         { type: "text", text: "before" },
         { type: "image", ...testImage },
         { type: "text", text: "after" },
-        { type: "image", ...testImage, data: "BAUG", name: "second.png" },
+        { type: "image", ...testImage, data: `${testImage.data}BAUG`, name: "second.png" },
       ],
       structuredContent: { source: ["runtime-only"] },
       details: { source: { label: "raw details" } },
       isError: true,
     };
     const replacement: ToolContent[] = [
-      { type: "image", ...testImage, data: "BwgJ" },
+      { type: "image", ...testImage, data: `${testImage.data}BwgJ` },
       { type: "text", text: "recovered" },
     ];
     const returned: ToolResult[] = [];

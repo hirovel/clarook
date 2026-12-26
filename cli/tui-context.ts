@@ -201,7 +201,8 @@ export type TuiContext = {
   toolRenderRows: Map<string, ToolRenderRow>;
   extensionComponents: Set<{ dispose(): void }>;
   draftImages: ImageInput[];
-  inputReading: boolean;
+  /** 正在读剪贴板,或在读取、缩放附上的图片;abort 停下它。 */
+  inputReading: AbortController | undefined;
   templates: PromptTemplate[];
   commands: ExtensionCommand[];
   runShortcut(shortcut: LoadedExtensionShortcut): void;

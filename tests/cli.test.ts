@@ -197,13 +197,13 @@ describe("真实入口(子进程)", () => {
         session.setSessionName("named by extension");
         session.setThinkingLevel("low");
         const tool = (name) => ({ name, description: "Fixture tool", parameters: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text", text: "ok" }] }; } });
-        host.registerTool(tool("stamp"));
-        const stamp = session.getAllTools().includes("stamp");
+        host.registerTool({ ...tool("stamp"), annotations: { readOnlyHint: true } });
+        const stamp = session.getAllTools().includes("stamp") && session.getToolInfo("stamp");
         let refused = ""; try { host.registerTool(tool("read")); } catch (error) { refused = error.message; }
         host.unregisterTool("stamp");
         session.setActiveTools(session.getAllTools().filter((name) => name !== "write"));
         const narrowed = !session.getActiveTools().includes("write") && session.getActiveTools().includes("read");
-        ctx.ui.setStatus("ask", JSON.stringify({ pick, sure, late: late ?? null, hasUI: ctx.hasUI, stamp, refused, narrowed, gone: !session.getAllTools().includes("stamp"),
+        ctx.ui.setStatus("ask", JSON.stringify({ pick, sure, late: late ?? null, hasUI: ctx.hasUI, stamp, refused, narrowed, gone: !session.getAllTools().includes("stamp") && !session.getToolInfo("stamp"),
           prompt: (({ cwd, sections }) => cwd === host.cwd && Object.isFrozen(sections) && sections.filter((part) => part.enabled && part.text).map((part) => part.text).join("\\n\\n") === session.getSystemPrompt())(session.getSystemPromptOptions()),
           model: session.getModel(), idle: session.isIdle(), read: session.getAllTools().includes("read"),
           commands: session.getCommands().map((command) => command.name) }));
@@ -363,7 +363,12 @@ describe("真实入口(子进程)", () => {
         sure: true,
         late: null,
         hasUI: true,
-        stamp: true,
+        stamp: {
+          name: "stamp",
+          description: "Fixture tool",
+          exposure: "direct",
+          annotations: { readOnlyHint: true },
+        },
         refused: "Tool read is already provided by another source.",
         narrowed: true,
         gone: true,

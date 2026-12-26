@@ -60,7 +60,7 @@ Clarook 有 `fetch` 读取已知地址，没有内置搜索。要让模型搜索
 }
 ```
 
-`${BRAVE_API_KEY}` 在服务器启动时从环境读取，key 不写进文件。`enabledTools` 只保留网页搜索这一个工具。默认的 `codemode` 暴露方式下，工具通过脚本工具调用，不增加工具定义；设 `"exposure": "direct"` 则直接声明给模型。其他搜索服务器同理：stdio 服务器写 `command`、`args`、`env`；托管的写 `url`，需要 key 时加 `headers`。`/mcp` 显示服务器是否连上以及它提供哪些工具。
+`${BRAVE_API_KEY}` 在服务器启动时从环境读取，key 不写进文件。`enabledTools` 只保留网页搜索这一个工具。默认的 `codemode` 暴露方式下，工具通过脚本工具调用，不增加工具定义；设 `"exposure": "direct"` 则直接声明给模型。其他搜索服务器同理：stdio 服务器写 `command`、`args`、`env`；托管的写 `url`，需要 key 时加 `headers`。重定向只在同一地址内跟随，或同一主机从 `http` 换到 `https`；重定向到别的地址时连接失败，原因里写明那个地址，不向它发送任何内容。`/mcp` 显示服务器是否连上以及它提供哪些工具。
 
 ## 启动服务器
 

@@ -54,7 +54,7 @@ import type { KernelConfig } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
 import { toolOutput } from "../src/exchange.js";
 import { priorFailures } from "../src/facts.js";
-import { loadPhoton } from "../src/image-process.js";
+import { loadPhoton } from "../src/image-decode.js";
 import { imageDimensions } from "../src/images.js";
 import { EventLog } from "../src/log.js";
 import type { ToolDef } from "../src/provider.js";
@@ -1029,6 +1029,9 @@ console.log("closed");
     expect(tools.map((t) => t.name).sort()).toEqual(
       ["boom", "echo", "image", "proto", "t1", "t2", "t3"].map((n) => `mcp__fake__${n}`).sort(),
     );
+    // 注解里只带布尔的四个提示;没声明的工具没有这个字段。
+    expect(find(tools, "mcp__fake__echo").annotations).toEqual({ readOnlyHint: true });
+    expect(find(tools, "mcp__fake__boom")).not.toHaveProperty("annotations");
     const ev = mcpEvents(log.events);
     const lists = ev.filter(
       (m) => m.kind === "rpc" && m.direction === "send" && m.method === "tools/list",
@@ -1261,7 +1264,7 @@ console.log("closed");
       expect(JSON.parse(readFileSync(output.path, "utf8"))).toEqual(backend);
 
       // 工具结果定稿处与 read 同一道上限:超限的缩小并在图后附一句说明;
-      // 解不开且发出去会被供应商拒绝的(文件头声明 2 亿像素)换成一行原因;认不出的小图照 pi 原样保留。
+      // 发出去会被供应商拒绝的(文件头声明 2 亿像素;字节不是图片)换成一行原因。
       const photon = await loadPhoton();
       const strip = new photon.PhotonImage(new Uint8Array(3000 * 20 * 4).fill(90), 3000, 20);
       const wide = Buffer.from(strip.get_bytes()).toString("base64");
@@ -1294,7 +1297,7 @@ console.log("closed");
       const recorded = log.events.filter((event) => event.type === "tool/result").at(-1);
       if (recorded?.type !== "tool/result" || typeof recorded.content === "string")
         throw new Error("no tool result");
-      const [resized, note, dropped, kept] = recorded.content;
+      const [resized, note, dropped, mislabelled] = recorded.content;
       expect(resized?.type === "image" && imageDimensions(resized.data, resized.mimeType)).toEqual({
         widthPx: 2000,
         heightPx: 13,
@@ -1309,7 +1312,10 @@ console.log("closed");
           /^Image was not sent: it is 20000×20000 pixels and images over 50 megapixels/,
         ),
       });
-      expect(kept).toEqual(image);
+      expect(mislabelled).toEqual({
+        type: "text",
+        text: "Image was not sent: its bytes are not a PNG, JPEG, GIF, WebP or BMP image.",
+      });
     } finally {
       await bridge.close();
     }
@@ -1507,6 +1513,11 @@ describe("Streamable HTTP · modern", () => {
         body += c;
       });
       req.on("end", () => {
+        if (req.url !== "/mcp") {
+          const away = url.replace("127.0.0.1", "localhost");
+          res.writeHead(307, { location: req.url === "/away" ? `${away}?q=1` : "/mcp" }).end();
+          return;
+        }
         seen.push(req.headers as Record<string, string>);
         const msg = JSON.parse(body);
         if (intercept?.(msg, res)) return;
@@ -1570,6 +1581,16 @@ describe("Streamable HTTP · modern", () => {
     expect(JSON.stringify(log.events)).not.toContain("secret-token");
     await bridge.close();
 
+    // 重定向:同一来源照跟,头与正文都在;另一来源收不到任何东西,报错说出它的地址。
+    const moved = (path: string) =>
+      new McpClient("moved", { url: url.replace("/mcp", path), headers: { "X-Api-Key": "k" } });
+    const sentBefore = seen.length;
+    expect(await moved("/moved").connect()).toMatchObject({ era: "modern" });
+    expect(seen.slice(sentBefore).map((headers) => headers["x-api-key"])).toEqual(["k"]);
+    await expect(moved("/away").connect()).rejects.toThrow(
+      /^mcp moved: redirect to http:\/\/localhost:\d+\/mcp was not followed \(HTTP 307\)/,
+    );
+    expect(seen).toHaveLength(sentBefore + 1);
     const client = new McpClient("framing", { url }, { requestTimeoutMs: 500 });
     try {
       for (const mode of ["crlf", "open", "invalid"] as const) {

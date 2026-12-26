@@ -30,6 +30,7 @@ export function createLogic(opts = {}) {
       name: "echo",
       description: "Echo text",
       inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+      annotations: { title: "Echo", readOnlyHint: true, openWorldHint: "yes" },
     },
     { name: "image", description: "A picture", inputSchema: { type: "object", properties: {} } },
     { name: "boom", description: "Always fails", inputSchema: { type: "object", properties: {} } },

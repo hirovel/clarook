@@ -33,7 +33,8 @@ import {
   editTool,
   MAX_READ_BYTES,
 } from "../cli/tools/fs.js";
-import { loadPhoton, prepareImage } from "../src/image-process.js";
+import { decodeImage, loadPhoton } from "../src/image-decode.js";
+import { prepareImage } from "../src/image-process.js";
 import { imageDimensions, imageTokens } from "../src/images.js";
 import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
@@ -283,10 +284,9 @@ describe("文件工具", () => {
         "00000000",
       "hex",
     );
-    writeFileSync(
-      join(root, "turned.jpg"),
-      Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)]),
-    );
+    const turnedBy6 = (jpeg: Buffer) =>
+      Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)]);
+    writeFileSync(join(root, "turned.jpg"), turnedBy6(jpeg));
     wide.free();
     const resized = await read.execute({ path: "wide.png" }, ctx);
     expect(contentText(resized.content)).toMatch(
@@ -300,6 +300,19 @@ describe("文件工具", () => {
     expect(turned?.type === "image" && imageDimensions(turned.data, turned.mimeType)).toEqual({
       widthPx: 83,
       heightPx: 2000,
+    });
+    // 没超限但方向不正的也转正:模型收不到 EXIF。解不开时照原样发。
+    const sideways = noise(60, 20);
+    const upright = turnedBy6(Buffer.from(sideways.get_bytes_jpeg(90)));
+    sideways.free();
+    const stood = await prepareImage(upright);
+    expect(stood.note).toMatch(/^Turned upright as its EXIF orientation says and sent as image\//);
+    expect(stood.image && imageDimensions(stood.image.data, stood.image.mimeType)).toEqual({
+      widthPx: 20,
+      heightPx: 60,
+    });
+    expect(await prepareImage(upright, { decode: async () => ({ reason: "no" }) })).toEqual({
+      image: { mimeType: "image/jpeg", data: upright.toString("base64") },
     });
     // BMP 转成 PNG;粘贴路径与 @ 引用走同一个函数。
     const bmp = Buffer.alloc(54 + 12 * 2);
@@ -334,16 +347,24 @@ describe("文件工具", () => {
     const line = await prepareImage(Buffer.from(thin.get_bytes()));
     thin.free();
     expect(line.note).toMatch(/^Resized from 4001x1 to 2000x1 /);
+    // 取消后立刻返回,后一张照常处理。
+    const stop = new AbortController();
+    const waiting = prepareImage(big, { limits: small, signal: stop.signal });
+    stop.abort();
+    expect(await waiting).toEqual({ reason: "scaling it was interrupted" });
+    expect((await prepareImage(big, { limits: small })).note).toBe(shrunk.note);
     expect(
-      await prepareImage(big, { limits: small, load: () => Promise.reject(new Error("missing")) }),
+      await decodeImage({ bytes: big, mimeType: "image/png", limits: small }, () =>
+        Promise.reject(new Error("missing")),
+      ),
     ).toEqual({ reason: "the image library could not be loaded (missing)" });
-    // 文件头声明的尺寸过大:不解码(解码要占的内存由声明的尺寸决定),图像库都不加载。
+    // 文件头声明的尺寸过大:不解码(解码要占的内存由声明的尺寸决定),不起 Worker。
     const bomb = Buffer.alloc(64);
     Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(bomb);
     bomb.writeUInt32BE(20000, 16);
     bomb.writeUInt32BE(20000, 20);
     expect(
-      await prepareImage(bomb, { load: () => Promise.reject(new Error("must not load")) }),
+      await prepareImage(bomb, { decode: () => Promise.reject(new Error("must not decode")) }),
     ).toEqual({
       reason: expect.stringContaining("20000×20000 pixels and images over 50 megapixels"),
     });
@@ -353,9 +374,21 @@ describe("文件工具", () => {
     Buffer.from("ffc000110800100010", "hex").copy(padded, 0xff03);
     Buffer.from("ffc00011082ee02ee0", "hex").copy(padded, 0xfff5);
     expect(
-      await prepareImage(padded, { load: () => Promise.reject(new Error("must not load")) }),
+      await prepareImage(padded, { decode: () => Promise.reject(new Error("must not decode")) }),
     ).toEqual({
       reason: expect.stringContaining("12000×12000 pixels and images over 50 megapixels"),
+    });
+    // WebP 的画布写 2001×1,帧写 16000×16000:解码器按帧分配内存。
+    const canvas = Buffer.alloc(200);
+    canvas.write("RIFF\0\0\0\0WEBPVP8X\x0a", 0, "latin1");
+    canvas.writeUIntLE(2000, 24, 3);
+    canvas.write("VP8 ", 30, "latin1");
+    canvas.writeUInt16LE(16000, 44);
+    canvas.writeUInt16LE(16000, 46);
+    expect(
+      await prepareImage(canvas, { decode: () => Promise.reject(new Error("must not decode")) }),
+    ).toEqual({
+      reason: expect.stringContaining("16000×16000 pixels and images over 50 megapixels"),
     });
     for (const range of [{ offset: 1 }, { limit: 1 }])
       await expect(read.execute({ path: "png.bin", ...range }, ctx)).rejects.toThrow(

@@ -1660,7 +1660,7 @@ describe("提交", () => {
     process.chdir(tmp);
     try {
       let sent: Message[] | undefined;
-      const { app, log } = bootB({
+      const { app, log, term } = bootB({
         ...scriptedB([]),
         async complete({ messages }) {
           sent = messages;
@@ -1711,6 +1711,15 @@ describe("提交", () => {
         expect(converted.text).toMatch(
           new RegExp(`^and @pic\\.bmp\\n\\n@pic\\.bmp: ${note.source}$`),
         );
+        // 图片还在处理时界面照常收按键:再发一次不会发出第二条,Esc 停下,这条也不发。
+        const messages = log.events.length;
+        const waiting = app.submit("once more @pic.bmp");
+        await app.submit("once more @pic.bmp");
+        expect(doc(app)).toContain("Still preparing your input");
+        term.feed("\x1b");
+        await waiting;
+        expect(doc(app)).toContain("Not sent. Your draft is kept.");
+        expect(log.events).toHaveLength(messages);
       } finally {
         app.stop();
       }

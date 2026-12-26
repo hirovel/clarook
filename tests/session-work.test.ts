@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { importExtensionModules, loadExtensions } from "../cli/extensions.js";
 import { Agent, type AgentOptions } from "../src/agent.js";
 import type { CompactionPayload } from "../src/compaction.js";
-import { loadPhoton } from "../src/image-process.js";
+import { loadPhoton } from "../src/image-decode.js";
 import { imageDimensions } from "../src/images.js";
 import { EventLog } from "../src/log.js";
 import type { Provider } from "../src/provider.js";

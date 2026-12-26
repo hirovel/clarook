@@ -694,7 +694,7 @@ export function anthropic(opts: AnthropicOptions): Provider {
               turn = finishAnthropicAcc(acc, Boolean(signal?.aborted), opts.model, { mode });
             } catch (err) {
               if (signal?.aborted) turn = finishAnthropicAcc(acc, true, opts.model, { mode });
-              else throw streamError(err, anthropicUsage(acc));
+              else throw streamError(err, anthropicUsage(acc), headers);
             } finally {
               await stream.saved();
             }

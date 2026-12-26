@@ -2,7 +2,13 @@
 // 网络层的三种失败在这里归一成 ProviderError:停滞(可重试)、烂 JSON(不可重试)、打断(交给调用方判定)。
 
 import type { Usage } from "../events.js";
-import { classifyError, errorMessage, isRetryable, ProviderError } from "./errors.js";
+import {
+  classifyError,
+  errorMessage,
+  isRetryable,
+  ProviderError,
+  redactCredentials,
+} from "./errors.js";
 
 const DEFAULT_STALL_MS = 90_000;
 
@@ -152,21 +158,32 @@ async function nextChunk(
 }
 
 /**
+ * 三个流式适配器的错误都从这里出去(WebSocket 帧、状态 200 的流里的 error 事件、解析失败)。
  * 断流都按可重试的网络错误处理,不论已经流出了文字、思考还是工具调用参数:
  * 半截输出随这次尝试作废,半截的工具调用从未交给执行,新尝试开始时界面清掉预览。
- * 这里只负责把已收到的用量挂到错误上,错误的可重试性与归属不变。
+ * 这里只负责把已收到的用量挂到错误上,并把文字里回显的凭据换成占位;错误的可重试性与归属不变。
  */
-export function streamError(err: unknown, usage?: Usage): unknown {
+export function streamError(
+  err: unknown,
+  usage?: Usage,
+  headers: Record<string, string> = {},
+): unknown {
   const original = err instanceof ProviderError ? err : undefined;
-  if (!usage || original?.usage) return err;
-  const error = new ProviderError(errorMessage(err), {
+  const text = errorMessage(err);
+  const message = redactCredentials(text, headers);
+  const body = original?.body && redactCredentials(original.body, headers);
+  const echoed = message !== text || body !== original?.body;
+  const known = original?.usage ?? usage;
+  if (!echoed && known === original?.usage) return err;
+  const error = new ProviderError(message, {
     retryable: isRetryable(err),
     kind: classifyError(err),
     ...(original?.status !== undefined && { status: original.status }),
     ...(original?.retryAfterMs !== undefined && { retryAfterMs: original.retryAfterMs }),
-    ...(original?.body !== undefined && { body: original.body }),
-    usage,
+    ...(body !== undefined && { body }),
+    ...(known && { usage: known }),
   });
-  error.cause = err;
+  // 原错误带着凭据时不留。
+  if (!echoed) error.cause = err;
   return error;
 }

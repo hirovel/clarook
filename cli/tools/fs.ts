@@ -189,7 +189,7 @@ export function createReadTool(
         if (bytes.length > MAX_READ_BYTES)
           throw new Error(`image exceeds the ${MAX_READ_BYTES}-byte limit (20 MiB).`);
         const described = `${args.path} (${mimeType}, ${bytes.length} bytes)`;
-        const prepared = await prepareImage(bytes);
+        const prepared = await prepareImage(bytes, { signal: ctx.signal });
         if (!prepared.image)
           return readResult(`${found}Image ${described} was not sent: ${prepared.reason}.`);
         const note = `${found}Read image ${described}.${prepared.note ? ` ${prepared.note}` : ""}`;

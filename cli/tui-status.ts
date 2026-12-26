@@ -650,7 +650,7 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
       "/help",
     ];
   const attachments = ctx.inputReading
-    ? "Preparing paste…"
+    ? `Preparing input… ${K.esc} cancels`
     : ctx.draftImages.length
       ? `${ctx.draftImages.length} image(s) ${shell ? "kept for chat · not sent to shell" : `attached · ${keyLabel("app.images")} inspect/remove · ${K.submit} sends`}`
       : "";

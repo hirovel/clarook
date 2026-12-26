@@ -742,6 +742,8 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
               );
             const { output: _output, usage: _usage, ...extras } = result;
             return { window: { ...source, output }, ...(usage && { usage }), extras };
+          } catch (err) {
+            throw streamError(err, undefined, headers);
           } finally {
             await saved;
           }
@@ -901,7 +903,7 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
               turn = finishResponsesAcc(acc, Boolean(signal?.aborted), opts.model);
             } catch (err) {
               if (signal?.aborted) turn = finishResponsesAcc(acc, true, opts.model);
-              else throw streamError(err, acc.usage);
+              else throw streamError(err, acc.usage, headers);
             } finally {
               await stream.saved();
             }

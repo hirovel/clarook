@@ -321,7 +321,7 @@ export class SessionWork {
         if (agent.storagePaused) throw new Error("Recording buffer full; your draft is kept.");
         let prepared = options.prepare(text, transformed);
         // 输入处理器之后统一调到上限内(照 pi);说明与去掉的原因接在正文后,模型与用户都看得到。
-        const fitting = fitUserMessage(prepared, images);
+        const fitting = fitUserMessage(prepared, images, signal);
         if (fitting) ({ text: prepared, images } = await fitting);
         if (!valid()) return { status: "cancelled" };
         const queued = options.queueOnly || agent.running || paused;

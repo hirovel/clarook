@@ -448,6 +448,18 @@ export async function prepareSessionRuntime(options: {
         setLabel: (position, label) => setHistoryLabel(target, position, label),
         getActiveTools: () => bound().tools.map((tool) => tool.name),
         getAllTools: () => bound().declaredTools.map((tool) => tool.name),
+        getToolInfo(name) {
+          const tool = bound().tools.find((entry) => entry.name === name);
+          if (!tool) return undefined;
+          const { description, exposure = "direct", namespace, annotations } = tool;
+          return structuredClone({
+            name,
+            description,
+            exposure,
+            ...(namespace && { namespace }),
+            ...(annotations && { annotations }),
+          });
+        },
         setActiveTools(names) {
           if (target !== log || !options.setActiveTools)
             throw new Error("Tool switching is not available in this session.");

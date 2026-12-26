@@ -41,6 +41,7 @@ await build({
     // Worker 与它的前导脚本按文件名在运行时定位,各自是入口。
     "codemode-worker": "src/codemode-worker.ts",
     "codemode-prelude": "src/codemode-prelude.ts",
+    "image-decode": "src/image-decode.ts",
   },
   outdir: "dist/bundle",
   bundle: true,

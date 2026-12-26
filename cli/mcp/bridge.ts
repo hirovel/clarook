@@ -16,7 +16,12 @@ import {
   type ToolResult,
 } from "../../src/tool-result.js";
 import { ownsTool, type ToolSource, waitForSources } from "../../src/tool-sources.js";
-import { type Tool, type ToolContext, ToolOutcomeUnknownError } from "../../src/tools.js";
+import {
+  type Tool,
+  type ToolAnnotations,
+  type ToolContext,
+  ToolOutcomeUnknownError,
+} from "../../src/tools.js";
 import { wildcard } from "../wildcard.js";
 import {
   type McpCallResult,
@@ -25,6 +30,7 @@ import {
   type McpContent,
   McpOutcomeUnknownError,
   type McpReadResult,
+  type McpToolDef,
 } from "./client.js";
 import {
   type McpConfig,
@@ -383,6 +389,23 @@ export function contentToResult(result: McpCallResult, opts: { dir?: string } = 
   };
 }
 
+const ANNOTATION_HINTS = [
+  "readOnlyHint",
+  "destructiveHint",
+  "idempotentHint",
+  "openWorldHint",
+] as const;
+
+/** 服务器给的注解里只取四个布尔提示(照 pi);一个都没有时不带这个字段。 */
+function annotationHints({ annotations }: McpToolDef): { annotations?: ToolAnnotations } {
+  const hints = Object.fromEntries(
+    ANNOTATION_HINTS.flatMap((hint) =>
+      typeof annotations?.[hint] === "boolean" ? [[hint, annotations[hint]]] : [],
+    ),
+  );
+  return Object.keys(hints).length ? { annotations: hints } : {};
+}
+
 /** 文字预算沿原调用结果口径,图片位置和字节不参与字符截断。 */
 function limitResult(converted: ToolResult, ctx: ToolContext, max: number): ToolResult {
   const length = contentText(converted.content).length;
@@ -638,6 +661,7 @@ export function createMcpBridge(
             exposure,
             namespace,
             description: definition.description ?? definition.title ?? "",
+            ...annotationHints(definition),
             parameters: (definition.inputSchema ?? { type: "object" }) as unknown as TSchema,
             outputSchema: createMcpResultSchema(definition.outputSchema),
             concurrency: "sequential",

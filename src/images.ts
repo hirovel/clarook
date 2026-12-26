@@ -142,22 +142,46 @@ export function imageSize(bytes: Uint8Array, mimeType: string): ImageSize | unde
       if (data.length < 30 || data.toString("ascii", 0, 4) !== "RIFF") return undefined;
       if (data.toString("ascii", 8, 12) !== "WEBP") return undefined;
       const chunk = data.toString("ascii", 12, 16);
-      if (chunk === "VP8 ")
-        return {
-          widthPx: data.readUInt16LE(26) & 0x3fff,
-          heightPx: data.readUInt16LE(28) & 0x3fff,
-        };
-      if (chunk === "VP8L") {
-        const bits = data.readUInt32LE(21);
-        return { widthPx: (bits & 0x3fff) + 1, heightPx: ((bits >> 14) & 0x3fff) + 1 };
-      }
-      if (chunk === "VP8X")
-        return { widthPx: data.readUIntLE(24, 3) + 1, heightPx: data.readUIntLE(27, 3) + 1 };
+      if (chunk === "VP8 " || chunk === "VP8L") return webpFrameSize(data, 12);
+      if (chunk === "VP8X") return extendedWebpSize(data);
     }
   } catch {
     // 数据不完整:当作认不出。
   }
   return undefined;
+}
+
+/** 一个 VP8 或 VP8L 块里写的帧尺寸;at 指向块名。 */
+function webpFrameSize(data: Buffer, at: number): ImageSize {
+  if (data.toString("ascii", at, at + 4) === "VP8 ")
+    return {
+      widthPx: data.readUInt16LE(at + 14) & 0x3fff,
+      heightPx: data.readUInt16LE(at + 16) & 0x3fff,
+    };
+  const bits = data.readUInt32LE(at + 9);
+  return { widthPx: (bits & 0x3fff) + 1, heightPx: ((bits >> 14) & 0x3fff) + 1 };
+}
+
+/**
+ * 带扩展头的 WebP:画布与第一帧取大的。规范要求单帧图的两者相等,但解码器按帧的尺寸分配内存:
+ * 54 字节的文件写着 2001×1 的画布、16000×16000 的帧,能占 2 GB、跑 6 秒。
+ */
+function extendedWebpSize(data: Buffer): ImageSize {
+  const canvas = { widthPx: data.readUIntLE(24, 3) + 1, heightPx: data.readUIntLE(27, 3) + 1 };
+  for (let at = 12; at + 18 <= data.length; ) {
+    const chunk = data.toString("ascii", at, at + 4);
+    if (chunk === "VP8 " || chunk === "VP8L") {
+      const frame = webpFrameSize(data, at);
+      return {
+        widthPx: Math.max(canvas.widthPx, frame.widthPx),
+        heightPx: Math.max(canvas.heightPx, frame.heightPx),
+      };
+    }
+    // 动画帧的 16 字节参数之后就是它自己的图像块。
+    const size = data.readUInt32LE(at + 4);
+    at += chunk === "ANMF" ? 24 : 8 + size + (size % 2);
+  }
+  return canvas;
 }
 
 /** 认不出尺寸时每张图的估算(token)。 */

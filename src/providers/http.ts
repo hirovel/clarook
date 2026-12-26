@@ -1,6 +1,12 @@
 import { cancellable } from "../cancellable.js";
 import type { ProviderRequestRewrite, ProviderResponseInfo } from "../provider.js";
-import { errorMessage, ProviderError, parseRetryAfter } from "./errors.js";
+import {
+  CREDENTIAL_HEADER,
+  errorMessage,
+  ProviderError,
+  parseRetryAfter,
+  redactCredentials,
+} from "./errors.js";
 import { readTextBody, type SseOptions, sseEvents } from "./sse.js";
 
 // 记录发生在协议解析之前。三个适配器共用,正文错误与流中断也留下实际收到的部分。
@@ -125,16 +131,9 @@ export async function recordedFetch(
  */
 export async function withoutCredentials(res: Response, init: RequestInit): Promise<Response> {
   if (res.ok) return res;
-  const secrets = new Set<string>();
-  new Headers(init.headers).forEach((value, name) => {
-    if (!CREDENTIAL_HEADER.test(name)) return;
-    for (const secret of [value, value.replace(/^\S+\s+/, "")])
-      if (secret.length >= 8) secrets.add(secret);
-  });
-  if (secrets.size === 0) return res;
-  let text = await res.text();
-  for (const secret of secrets) text = text.replaceAll(secret, "[redacted credential]");
-  return new Response(text, {
+  const headers = Object.fromEntries(new Headers(init.headers));
+  if (!Object.keys(headers).some((name) => CREDENTIAL_HEADER.test(name))) return res;
+  return new Response(redactCredentials(await res.text(), headers), {
     status: res.status,
     statusText: res.statusText,
     headers: res.headers,
@@ -150,8 +149,6 @@ export function responseError(res: Response, text: string): ProviderError {
     ...(retryAfterMs !== undefined && { retryAfterMs }),
   });
 }
-
-const CREDENTIAL_HEADER = /^(authorization|proxy-authorization|x-api-key|api-key|cookie)$/i;
 
 /**
  * 发出前改写:凭据头不交给改写器,也不接受它返回的同名头。

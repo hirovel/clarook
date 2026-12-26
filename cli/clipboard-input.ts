@@ -16,6 +16,7 @@ const IMAGE_LIMIT = 48 * 1024 * 1024;
 export async function imageFromPath(
   text: string,
   cwd = process.cwd(),
+  signal?: AbortSignal,
 ): Promise<FittedImage | undefined> {
   const file = text
     .trim()
@@ -27,23 +28,23 @@ export async function imageFromPath(
   if (!info?.isFile()) return;
   if (info.size > IMAGE_LIMIT)
     throw new Error("Image not attached: it exceeds the 48 MiB attachment read limit");
-  const fitted = await fitImage(await readFile(path));
+  const fitted = await fitImage(await readFile(path), signal);
   return { ...fitted, image: { ...fitted.image, name: basename(file) } };
 }
 
 /** 附件与 read 工具同一个函数:超限的缩小、BMP 转 PNG;做不到时报原因,不附上。 */
-async function fitImage(bytes: Buffer): Promise<FittedImage> {
-  const prepared = await prepareImage(bytes);
+async function fitImage(bytes: Buffer, signal?: AbortSignal): Promise<FittedImage> {
+  const prepared = await prepareImage(bytes, { ...(signal && { signal }) });
   if (!prepared.image) throw new Error(`Image not attached: ${prepared.reason}`);
   return { image: prepared.image, ...(prepared.note && { note: prepared.note }) };
 }
 
 /** 剪贴板里的图片与图片文件一样先调到上限以内。 */
-export async function readClipboardInput(): Promise<ClipboardInput> {
+export async function readClipboardInput(signal?: AbortSignal): Promise<ClipboardInput> {
   const input = await readClipboard();
   if (!input.image) return input;
   const { name } = input.image;
-  const fitted = await fitImage(Buffer.from(input.image.data, "base64"));
+  const fitted = await fitImage(Buffer.from(input.image.data, "base64"), signal);
   return { ...fitted, image: { ...fitted.image, ...(name && { name }) } };
 }
 

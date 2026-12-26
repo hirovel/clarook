@@ -76,12 +76,12 @@ try {
   mkdirSync(env.CLAROOK_HOME, { recursive: true });
   writeFileSync(join(env.CLAROOK_HOME, "models.dev.json"), "{}");
   const execute = promisify(execFile);
-  async function npm(args, cwd = consumer, extra = {}) {
+  async function npm(args, cwd = consumer) {
     try {
       return (
         await execute(process.execPath, [npmCli, ...args], {
           cwd,
-          env: { ...env, ...extra },
+          env,
           windowsHide: true,
           timeout: 180_000,
           maxBuffer: 8 * 1024 * 1024,
@@ -93,8 +93,7 @@ try {
       );
     }
   }
-  const cli = (args, cwd = projectA, extra = {}) =>
-    npm(["exec", "--offline", "--", "clarook", ...args], cwd, extra);
+  const cli = (args, cwd = projectA) => npm(["exec", "--offline", "--", "clarook", ...args], cwd);
   const [packed] = JSON.parse(
     await npm(["pack", "--json", "--pack-destination", root], repository),
   );
@@ -237,8 +236,10 @@ try {
     );
   }
   assert(
-    compiled.some(({ path }) => path === "dist/bundle/codemode-worker.js"),
-    "Package omitted its owned Worker.",
+    ["codemode-worker", "image-decode"].every((worker) =>
+      compiled.some(({ path }) => path === `dist/bundle/${worker}.js`),
+    ),
+    "Package omitted one of its owned Workers.",
   );
   assert(
     readFileSync(join(installedDependencies, "quickjs-wasi", "quickjs.wasm")).equals(
@@ -633,6 +634,21 @@ console.log(JSON.stringify({ model, tools, reads, sessionFile }));
       },
     }),
   );
+  // 打包后的 undici 只有 default 导出,从源码跑的测试碰不到:用安装好的命令行确认请求进了代理。代理一律拒绝,不出网。
+  const tunnels = [];
+  server.on("connect", (request, socket) => {
+    tunnels.push(request.url);
+    socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+  });
+  const proxied = await execute(
+    process.execPath,
+    [join(consumer, "node_modules", "clarook", "bin", "clarook.js"), "update", "--models"],
+    {
+      cwd: consumer,
+      env: { ...env, HTTPS_PROXY: `http://127.0.0.1:${server.address().port}`, NO_PROXY: "" },
+    },
+  ).catch((error) => error);
+  assert(tunnels.includes("models.dev:443"), `Packaged CLI ignored its proxy: ${proxied.stderr}`);
   const rpc = execute(
     process.execPath,
     [join(consumer, "node_modules", "clarook", "bin", "clarook.js"), "rpc"],
@@ -689,8 +705,6 @@ export default ({ log }) => {
     await cli(
       ["once", "Read a.txt again from the saved root.", "--resume", first.sessionFile, "--json"],
       projectB,
-      // 设了代理变量时另走一条加载路径;打包后的 undici 曾在这里加载失败,任何命令都起不来。
-      { HTTPS_PROXY: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1" },
     ),
   );
   assert(

@@ -608,7 +608,7 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
             } catch (err) {
               // 打断:已流出的部分作为 aborted turn 返回,由循环记入日志,不丢真相。
               if (signal?.aborted) turn = finishAcc(acc, true);
-              else throw streamError(err, acc.usage);
+              else throw streamError(err, acc.usage, headers);
             } finally {
               await stream.saved();
             }

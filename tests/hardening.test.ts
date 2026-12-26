@@ -410,6 +410,27 @@ describe("错误归一", () => {
     expect(await failed.text()).toBe("you sent [redacted credential] and [redacted credential]");
     const ok = new Response(key, { status: 200 });
     expect(await withoutCredentials(ok, init)).toBe(ok);
+    // 状态 200 的流里用 error 事件回显的,三种协议都换掉;正文与 body 字段一样处理。
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const error = { type: "auth", code: "auth", message: `you sent ${key}` };
+      res.end(`data: ${JSON.stringify({ type: "error", error })}\n\ndata: [DONE]\n\n`);
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try {
+      for (const create of [openaiCompat, openaiResponses, anthropic]) {
+        const error = await create({ baseUrl, apiKey: key, model: "m" })
+          .complete({ messages: [] }, [], { maxRetries: 0 })
+          .catch((reason: ProviderError) => reason);
+        expect(error).toMatchObject({
+          message: expect.stringContaining("you sent [redacted credential]"),
+        });
+        expect(JSON.stringify(error)).not.toContain(key);
+      }
+    } finally {
+      server.close();
+    }
   });
   it("密钥里夹着换行时不发请求,报错只有请求头的名字;列模型与生成都一样", async () => {
     const provider = openaiResponses({

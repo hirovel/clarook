@@ -103,7 +103,7 @@ export function rewritesPrefix(e: AgentEvent): boolean {
     case "tools/replay":
       return e.omitted.length > 0;
     case "session/slot":
-      return e.slot === "tools" || e.slot === "toolPrompts";
+      return e.slot === "tools" || e.slot === "toolPrompts" || e.slot === "parts.assemble";
     case "ext/event":
       return e.source === "subagent" && e.kind === "identity";
     default:

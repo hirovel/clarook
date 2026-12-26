@@ -75,6 +75,16 @@ export function described(parts: DescriptionParts): {
 }
 
 export type ToolExposure = "direct" | "deferred" | "codemode" | "hidden";
+/**
+ * MCP 工具注解里的四个提示。来自工具作者,未经核实:只给扩展参考,不进模型请求,内核不按它改变执行。
+ * 缺了的按 MCP 的缺省理解:不是只读,可能破坏,不幂等,会接触外部。
+ */
+export type ToolAnnotations = {
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+};
 export type ToolNamespace = { name: string; description?: string; instructions?: string };
 
 export type Tool<S extends TSchema = TSchema> = {
@@ -84,6 +94,7 @@ export type Tool<S extends TSchema = TSchema> = {
   exposure?: ToolExposure;
   /** 检索元数据,不作为额外模型提示段。 */
   namespace?: ToolNamespace;
+  annotations?: ToolAnnotations;
   /** 分段的描述;给了它,风格槽按层拼接,description 只是缺省档(explain)的拼接结果。 */
   describe?: DescriptionParts;
   /** TypeBox schema,本身就是 JSON Schema 对象,原样进 wire 请求。 */

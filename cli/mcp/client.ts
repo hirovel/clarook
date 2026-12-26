@@ -22,6 +22,16 @@ const UNSUPPORTED_VERSION = -32022;
 /** 进程退出后等它的 stderr 读完,最多这么久。 */
 const LAST_WORDS_MS = 200;
 const MAX_LOG_LINE = 64 * 1024;
+const MAX_REDIRECTS = 5;
+
+/** 同一来源,或同一主机从 http 换到 https(都用缺省端口)。照官方 TypeScript SDK 1.32.3 的 isWithinOrigin。 */
+const withinOrigin = (from: URL, to: URL) =>
+  from.origin === to.origin ||
+  (from.hostname === to.hostname &&
+    from.protocol === "http:" &&
+    to.protocol === "https:" &&
+    !from.port &&
+    !to.port);
 
 export type McpTransportConfig =
   | { command: string; args?: string[]; env?: Record<string, string>; cwd?: string }
@@ -47,6 +57,7 @@ export type McpToolDef = {
   description?: string;
   inputSchema: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
+  annotations?: Record<string, unknown>;
 };
 
 export type McpContent =
@@ -433,6 +444,33 @@ export class McpClient {
   /** 服务器最近一次拒绝时给出的 WWW-Authenticate;登录流程从中取元数据地址与范围。 */
   authChallenge: string | null = null;
 
+  /**
+   * 重定向只在同一来源内跟随(官方 SDK 的缺省做法):交给 fetch 自己跟,配置里的头、会话号和工具参数会一起到别处。
+   * 301、302、303 会把 POST 变成没有正文的 GET,也不跟。
+   */
+  private async post(
+    address: string,
+    init: { headers: Record<string, string>; body: string; signal?: AbortSignal },
+  ): Promise<Response> {
+    let url = new URL(address);
+    for (let hop = 0; ; hop++) {
+      const res = await fetch(url, { ...init, method: "POST", redirect: "manual" });
+      const location = [301, 302, 303, 307, 308].includes(res.status)
+        ? res.headers.get("location")
+        : null;
+      if (!location || !URL.canParse(location, url)) return res;
+      await res.body?.cancel().catch(() => {});
+      const target = new URL(location, url);
+      if (res.status < 307 || hop === MAX_REDIRECTS || !withinOrigin(url, target)) {
+        target.username = target.password = target.search = target.hash = "";
+        throw new Error(
+          `mcp ${this.name}: redirect to ${target.href} was not followed (HTTP ${res.status}). If you trust that address, set it as this server's url.`,
+        );
+      }
+      url = target;
+    }
+  }
+
   private async sendHttp(
     message: JsonRpcMessage,
     body: string,
@@ -458,8 +496,7 @@ export class McpClient {
       ...t.headers,
     };
     const post = (token: string | undefined) =>
-      fetch(t.url, {
-        method: "POST",
+      this.post(t.url, {
         headers: sendableHeaders({
           ...headers,
           ...(token && { authorization: `Bearer ${token}` }),

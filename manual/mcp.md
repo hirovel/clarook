@@ -60,7 +60,7 @@ Clarook has `fetch` for a known address and no built-in search. To let the model
 }
 ```
 
-`${BRAVE_API_KEY}` is read from the environment when the server starts, so the key is not written in the file. `enabledTools` keeps only the web search tool. With the default `codemode` exposure the tool is called through the script tool and adds nothing to the tool definitions; set `"exposure": "direct"` to declare it to the model directly. Other search servers work the same way: a stdio server takes `command`, `args` and `env`; a hosted one takes `url` and, when it needs a key, `headers`. `/mcp` shows whether the server connected and which tools it offers.
+`${BRAVE_API_KEY}` is read from the environment when the server starts, so the key is not written in the file. `enabledTools` keeps only the web search tool. With the default `codemode` exposure the tool is called through the script tool and adds nothing to the tool definitions; set `"exposure": "direct"` to declare it to the model directly. Other search servers work the same way: a stdio server takes `command`, `args` and `env`; a hosted one takes `url` and, when it needs a key, `headers`. A redirect is followed only within the same address, or from `http` to `https` on the same host; a redirect to another address fails with that address in the reason, and nothing is sent there. `/mcp` shows whether the server connected and which tools it offers.
 
 ## Starting servers
 

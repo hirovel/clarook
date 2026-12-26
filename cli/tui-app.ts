@@ -230,7 +230,7 @@ export type TuiAppDeps = {
     requestIndex: number,
     section?: RecordingSection,
   ) => RequestRecording | undefined;
-  readClipboard?: () => Promise<ClipboardInput>;
+  readClipboard?: (signal?: AbortSignal) => Promise<ClipboardInput>;
   /** 初始强度级别;缺省不传。 */
   effort?: EffortLevel;
   effortLevels?: EffortLevel[];
@@ -798,7 +798,7 @@ export function createTuiApp(
     skills: deps.skills ?? [],
     model: { info: deps.info, effortLevels: deps.effortLevels, contextWindow: compaction.window },
     draftImages: savedInputs?.draft.images ?? [],
-    inputReading: false,
+    inputReading: undefined,
     view: {
       foldResults: deps.fold ?? true,
       foldLines: deps.foldLines ?? FOLD_HEAD,
@@ -1300,7 +1300,7 @@ export function createTuiApp(
       editor.setText(raw);
       const text = raw.trim();
       if (ctx.inputReading) {
-        ctx.note(c.muted("Preparing paste; send after it appears."));
+        ctx.note(c.muted("Still preparing your input; send after it is ready."));
         return;
       }
       if (!text && !ctx.draftImages.length) return;
@@ -1435,18 +1435,20 @@ export function createTuiApp(
       };
     }
 
-    const pasteInput = async (get: () => Promise<ClipboardInput>) => {
+    const pasteInput = async (get: (signal: AbortSignal) => Promise<ClipboardInput>) => {
       if (ctx.inputReading) return;
-      ctx.inputReading = true;
+      const reading = new AbortController();
+      ctx.inputReading = reading;
       tui.requestRender();
       try {
-        const value = await get();
+        const value = await get(reading.signal);
         const fitted = value.image
           ? { image: value.image, note: value.note }
           : value.text
-            ? await imageFromPath(value.text, ctx.cwd)
+            ? await imageFromPath(value.text, ctx.cwd, reading.signal)
             : undefined;
         if (stopped) return;
+        reading.signal.throwIfAborted();
         if (fitted) {
           ctx.draftImages = [...ctx.draftImages, fitted.image];
           deps.inputs?.setDraft(editor.getExpandedText(), ctx.draftImages);
@@ -1457,9 +1459,13 @@ export function createTuiApp(
         } else ctx.note(c.muted("No image or text on the clipboard."));
       } catch (error) {
         if (!stopped)
-          ctx.note(c.danger(`Paste failed: ${(error as Error).message}. Draft unchanged.`));
+          ctx.note(
+            reading.signal.aborted
+              ? c.muted("Paste cancelled. Draft unchanged.")
+              : c.danger(`Paste failed: ${(error as Error).message}. Draft unchanged.`),
+          );
       } finally {
-        ctx.inputReading = false;
+        ctx.inputReading = undefined;
         if (!stopped) tui.requestRender();
       }
     };
@@ -1660,7 +1666,7 @@ export function createTuiApp(
       }
       if (pressed(data, "app.message.followUp")) {
         if (ctx.inputReading) {
-          ctx.note(c.muted("Preparing paste; send after it appears."));
+          ctx.note(c.muted("Still preparing your input; send after it is ready."));
           return { consume: true };
         }
         // 后续留言:不打断当前步,等模型不再调工具时才给它。空闲时与普通提交等价。
@@ -1725,6 +1731,11 @@ export function createTuiApp(
         toggleReasoning(ctx);
         return { consume: true };
       }
+      // 正在读图或缩放:先停下这一步,运行中的回合不受影响,再按一次才打断它。
+      if (pressed(data, "app.interrupt") && ctx.inputReading && !editor.isShowingAutocomplete()) {
+        ctx.inputReading.abort();
+        return { consume: true };
+      }
       if (pressed(data, "app.interrupt") && work.busy && !editor.isShowingAutocomplete()) {
         work.interrupt();
         return { consume: true };
@@ -1770,7 +1781,7 @@ export function createTuiApp(
 
     return {
       get inputReading() {
-        return ctx.inputReading;
+        return Boolean(ctx.inputReading);
       },
       tui,
       sessionControl: () => extensionSessionControl(ctx),

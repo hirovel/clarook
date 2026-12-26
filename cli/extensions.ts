@@ -22,7 +22,7 @@ import type {
 } from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { SystemSection } from "../src/system-prompt.js";
-import type { Tool } from "../src/tools.js";
+import type { Tool, ToolExposure } from "../src/tools.js";
 import { parseCommonArgs, UnknownOptionError } from "./args.js";
 import { commandCatalogue, type Invocation } from "./command-catalogue.js";
 import { acquireExtensionCode, type ExtensionCode } from "./extension-code.js";
@@ -64,6 +64,10 @@ export type SystemPromptOptions = Readonly<{
   sections: readonly Readonly<SystemSection>[];
 }>;
 
+export type ExtensionToolInfo = Readonly<
+  Pick<Tool, "name" | "description" | "namespace" | "annotations"> & { exposure: ToolExposure }
+>;
+
 /** 当前会话的读取与控制。读取来自既有投影;写入留下与界面操作相同的事实。 */
 export type ExtensionSession = {
   isIdle(): boolean;
@@ -90,6 +94,8 @@ export type ExtensionSession = {
   setLabel(position: number, label: string): void;
   getActiveTools(): string[];
   getAllTools(): string[];
+  /** 一个工具的说明与 MCP 提示;没有这个工具时为 undefined。提示来自工具作者,未经核实。 */
+  getToolInfo(name: string): ExtensionToolInfo | undefined;
   /** 会话准备时生效的设置快照。 */
   getSettings(): Preset;
   /** 改写一条消息的正文,等同界面里的上下文编辑:原文留在日志,下一次请求用改后的。 */
@@ -121,6 +127,7 @@ const SESSION_METHODS = [
   "setLabel",
   "getActiveTools",
   "getAllTools",
+  "getToolInfo",
   "setActiveTools",
   "shutdown",
   "getSettings",

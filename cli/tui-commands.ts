@@ -148,7 +148,7 @@ function inputBlocked(ctx: TuiContext): boolean {
     return true;
   }
   if (ctx.inputReading) {
-    ctx.note(c.muted("Preparing paste; send after it appears."));
+    ctx.note(c.muted("Still preparing your input; send after it is ready."));
     return true;
   }
   if (ctx.deps.readOnlyReason) {
@@ -225,15 +225,27 @@ async function submitMessage(
   const refNotes = new Map<string, string>();
   // 图片读不了的原因(超过 48 MiB、不是图片、解不开)留着:按文件报告时说这个,而不是按文本附件的 50 KiB 上限。
   const imageErrors = new Map<string, string>();
-  for (const ref of fileRefs(source)) {
-    const path = resolve(ctx.cwd, ref);
-    if (refImages.has(path)) continue;
-    const fitted = await imageFromPath(ref, ctx.cwd).catch((error: unknown) => {
-      imageErrors.set(path, (error as Error).message);
-      return undefined;
-    });
-    if (fitted) refImages.set(path, fitted.image);
-    if (fitted?.note) refNotes.set(path, fitted.note);
+  // 大图要缩放几秒,界面照常收按键:期间不接第二次发送,Esc 停下并留着草稿。
+  const reading = new AbortController();
+  ctx.inputReading = reading;
+  ctx.tui.requestRender();
+  try {
+    for (const ref of fileRefs(source)) {
+      const path = resolve(ctx.cwd, ref);
+      if (refImages.has(path)) continue;
+      const fitted = await imageFromPath(ref, ctx.cwd, reading.signal).catch((error: unknown) => {
+        imageErrors.set(path, (error as Error).message);
+        return undefined;
+      });
+      if (fitted) refImages.set(path, fitted.image);
+      if (fitted?.note) refNotes.set(path, fitted.note);
+    }
+  } finally {
+    ctx.inputReading = undefined;
+  }
+  if (reading.signal.aborted) {
+    ctx.note(c.muted("Not sent. Your draft is kept."));
+    return;
   }
   const inputId = ctx.deps.inputs?.draftId;
   // 非空编辑沿用原draftId;晚A只有仍匹配快照时才可消费该身份,避免吞掉保存的B。

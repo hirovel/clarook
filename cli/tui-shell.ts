@@ -36,7 +36,7 @@ export function toggleShellScope(ctx: TuiContext): void {
 /** /shell 只准备输入,不执行;面板入口保留现有草稿,参数覆盖须明确确认。 */
 export async function enterShell(ctx: TuiContext, arg: string): Promise<void> {
   if (ctx.inputReading) {
-    ctx.note(c.muted("Preparing paste; enter Shell after it appears."));
+    ctx.note(c.muted("Still preparing your input; enter Shell after it is ready."));
     return;
   }
   const draft = ctx.editor.getExpandedText();

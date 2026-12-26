@@ -1526,6 +1526,10 @@ describe("Agent", () => {
     const retooled = boot(400_000, "idle");
     await retooled.agent.prompt("x");
     retooled.log.append({ type: "session/slot", at: "", slot: "tools", value: "off: beta" });
+    // 换了消息组装件,下一次请求的消息不再是上一次的延伸。
+    const reassembled = boot(400_000, "idle");
+    await reassembled.agent.prompt("x");
+    reassembled.log.append({ type: "session/slot", at: "", slot: "parts.assemble", value: "x.ts" });
     const mcpTools = (added: string[]) => ({
       type: "ext/event" as const,
       at: "",
@@ -1564,7 +1568,7 @@ describe("Agent", () => {
     });
     hidden.log.append(mcpTools(["echo"]));
     await advance(270_000);
-    for (const session of [retooled, remoteTools, redescribed, searched])
+    for (const session of [retooled, reassembled, remoteTools, redescribed, searched])
       expect(session.agent.cacheWarmingStatus.reason).toBe("conversation context changed");
     for (const session of [
       streaming,
@@ -1574,6 +1578,7 @@ describe("Agent", () => {
       late,
       off,
       retooled,
+      reassembled,
       remoteTools,
       redescribed,
       searched,

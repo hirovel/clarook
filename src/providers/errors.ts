@@ -37,6 +37,20 @@ function errorCodes(error: unknown): string[] {
   return codes;
 }
 
+export const CREDENTIAL_HEADER = /^(authorization|proxy-authorization|x-api-key|api-key|cookie)$/i;
+
+/** 有的端点在报错里回显请求头。错误文字随后会进会话日志、界面与导出页面:把请求发出的凭据换成占位。 */
+export function redactCredentials(text: string, headers: Record<string, string>): string {
+  let clean = text;
+  for (const [name, value] of Object.entries(headers)) {
+    if (!CREDENTIAL_HEADER.test(name)) continue;
+    const sent = value.trim();
+    for (const secret of [sent, sent.replace(/^\S+\s+/, "")])
+      if (secret.length >= 8) clean = clean.replaceAll(secret, "[redacted credential]");
+  }
+  return clean;
+}
+
 export class ProviderError extends Error {
   readonly status: number | undefined;
   readonly retryable: boolean;
