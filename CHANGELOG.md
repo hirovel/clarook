@@ -7,6 +7,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- Double Esc on the empty input opens the session tree. `doubleEscape: none` turns it off.
+- `/inspect timeline` zooms: ↑↓ select a row, `+` zooms in around it, `-` zooms out.
+- A user theme file is read again when you save it.
 - Extensions can call `ctx.session.getToolInfo(name)` to read a tool's description, exposure and the hints its MCP server declares (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
 - Models from the catalogue also appear in Ctrl+P, in the model choices of `/settings` and in RPC `get_available_models`. RPC `set_model` and an extension's `setModel` accept them, and `--model` finds them by part of a name when no configured model matches.
 - `modelCycle` lists the models to rotate through, with `*` and `?` wildcards and an optional effort suffix. The new key actions `app.model.cycleForward` and `app.model.cycleBackward` have no default key.
@@ -76,6 +79,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Security
 
+- Resuming a session file in the interface no longer runs a compaction module named in it, and no longer takes `systemPromptFile` or `appendSystemPromptFile` from it. These follow your current settings, like the extension list.
 - The reason an MCP server failed to start no longer contains values from its configuration. `clarook once` and the interface showed it, and a script or `tool_search` that needed the server passed it on to the model. `env`, `headers`, sign-in tokens, credentials in the URL, and credentials in the arguments are replaced with `[redacted]`, and the reason is one line of up to 300 characters. The same holds for the last line a server writes before it exits during a session.
 - The data folder, `~/.clarook` by default, is created so that only your user can open it. An existing folder keeps its permissions; `chmod 700 ~/.clarook` changes them.
 - Error messages of extensions that fail to load no longer send control characters to the terminal.
@@ -94,6 +98,11 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- `/tasks` lists reviewers after the tasks the agent started. A session started by a sub-agent is named `sub #1.1`.
+- Menus number only the rows you can choose.
+- The settings group page shows more settings on small terminals.
+- `clarook sessions` shortens the names of sub-agent sessions.
+- Ctrl+Z and the external editor in fullscreen mode no longer print part of the screen to the shell.
 - Images are decoded and scaled in a worker thread, so the interface keeps responding. Esc cancels the step and keeps your draft.
 - Images stored rotated (EXIF orientation) are turned upright before they are sent, even when they are within the size limits.
 - A remote MCP server's redirect is followed only within the same address, or from http to https on the same host. Other redirects fail and name the target.
@@ -171,6 +180,14 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- Exiting fullscreen mode left only the first line of the conversation in the terminal. The whole conversation is printed now.
+- The HTML export of a session with thousands of turns took time that grew with the square of the number of turns.
+- "compact unchanged" was repeated at every step of a turn, and its reason was missing after a resume.
+- `/settings key value` printed the change twice.
+- At 60 columns the header left out the session file, and the compactions page and the `/inspect` menu cut off text.
+- A `crashes.json` that is a FIFO or very large blocked or slowed the start; entries dated in the future were announced.
+- The resume command in the crash notice wrapped inside a word.
+- When git fails to create a worktree, the message shows git's reason instead of its progress line.
 - Tool results labelled as images whose bytes are not an image are replaced by a one-line reason.
 - An API key echoed in a stream's error event or a WebSocket error frame is redacted in the error text.
 - A small WebP file whose frame is far larger than its header says can no longer take gigabytes of memory.
