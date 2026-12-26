@@ -76,12 +76,12 @@ try {
   mkdirSync(env.CLAROOK_HOME, { recursive: true });
   writeFileSync(join(env.CLAROOK_HOME, "models.dev.json"), "{}");
   const execute = promisify(execFile);
-  async function npm(args, cwd = consumer) {
+  async function npm(args, cwd = consumer, extra = {}) {
     try {
       return (
         await execute(process.execPath, [npmCli, ...args], {
           cwd,
-          env,
+          env: { ...env, ...extra },
           windowsHide: true,
           timeout: 180_000,
           maxBuffer: 8 * 1024 * 1024,
@@ -93,7 +93,8 @@ try {
       );
     }
   }
-  const cli = (args, cwd = projectA) => npm(["exec", "--offline", "--", "clarook", ...args], cwd);
+  const cli = (args, cwd = projectA, extra = {}) =>
+    npm(["exec", "--offline", "--", "clarook", ...args], cwd, extra);
   const [packed] = JSON.parse(
     await npm(["pack", "--json", "--pack-destination", root], repository),
   );
@@ -688,6 +689,8 @@ export default ({ log }) => {
     await cli(
       ["once", "Read a.txt again from the saved root.", "--resume", first.sessionFile, "--json"],
       projectB,
+      // 设了代理变量时另走一条加载路径;打包后的 undici 曾在这里加载失败,任何命令都起不来。
+      { HTTPS_PROXY: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1" },
     ),
   );
   assert(

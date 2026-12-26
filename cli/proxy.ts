@@ -9,7 +9,8 @@ import { EventEmitter } from "node:events";
  */
 export async function useProxyFromEnv(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
   if (!(env.HTTP_PROXY || env.http_proxy || env.HTTPS_PROXY || env.https_proxy)) return false;
-  const undici = await import("undici");
+  // 它是 CommonJS:打包之后动态导入只有 default,没有具名导出。
+  const undici = (await import("undici")).default as unknown as typeof import("undici");
   // 中途断开的流体会让 undici 的内部连接发 error 事件;读取方已经从 reader 拿到失败,这里只防进程崩溃。
   const quiet = <T extends object>(dispatcher: T): T => {
     if (dispatcher instanceof EventEmitter)
