@@ -2,6 +2,7 @@ import {
   closeSync,
   existsSync,
   ftruncateSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -737,6 +738,29 @@ describe("文件工具", () => {
     ).toEqual([["real/t.txt", "ready"]]);
     await restoreFiles(log, linked.files, new Set([file("real/t.txt")]), { cwd: root, point: "p" });
     expect(readFileSync(file("real/t.txt"), "utf8")).toBe("A");
+
+    // 经悬空链接新建的文件记在链接指的位置:恢复删掉建出的文件,链接留着。Windows 上建文件链接要额外权限。
+    const alias = log.append({ type: "user/message", at: "t", text: "alias" });
+    if (process.platform !== "win32") {
+      symlinkSync("made.txt", file("dangling.txt"));
+      await write.execute({ path: "dangling.txt", content: "1" }, ctx);
+      await write.execute({ path: "dangling.txt", content: "2" }, ctx);
+    }
+    // 删掉后换大小写重建:不分大小写的卷(macOS、Windows)上是同一个文件,恢复回最初内容而不是删掉它。
+    writeFileSync(file("Case.txt"), "original");
+    await write.execute({ path: "Case.txt", content: "1" }, ctx);
+    const foldsCase = existsSync(file("case.TXT"));
+    rmSync(file("Case.txt"));
+    if (foldsCase) await write.execute({ path: "case.txt", content: "2" }, ctx);
+    const aliased = planRestore(log.events, changesAfter(log.events, alias), root);
+    await restoreFiles(log, aliased.files, new Set(aliased.files.map((f) => f.path)), {
+      cwd: root,
+      point: "p",
+    });
+    expect(existsSync(file("made.txt"))).toBe(false);
+    if (process.platform !== "win32")
+      expect(lstatSync(file("dangling.txt")).isSymbolicLink()).toBe(true);
+    expect(readFileSync(file("Case.txt"), "utf8")).toBe("original");
 
     // 换过会话目录:当前目录里的改动照常恢复,别处的列为 elsewhere 并写明目录;全在别处才整体拒绝。
     const other = file("other");

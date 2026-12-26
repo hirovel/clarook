@@ -60,6 +60,13 @@ import {
   worktreeStartNote,
 } from "./worktree.js";
 
+/** 结束运行的信号与对应的退出码。 */
+const SIGNALS = [
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+  ["SIGHUP", 129],
+] as const;
+
 export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   const rpc = mode === "rpc";
   const shutdown = new AbortController();
@@ -118,14 +125,27 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     process.exit(2);
   };
   if (args.worktree !== undefined) {
+    // 会话的信号处理还没装上:这一段收到信号就停下 git、撤掉半成的工作树再退出。
+    const stop = new AbortController();
+    let code = 2;
+    const handlers = SIGNALS.map(([signal, exit]) => {
+      const handler = () => {
+        code = exit;
+        stop.abort();
+      };
+      process.on(signal, handler);
+      return () => process.off(signal, handler);
+    });
     const opened = await openWorktree(
       process.cwd(),
       args.worktree === true ? undefined : args.worktree,
       args,
+      { signal: stop.signal },
     );
+    for (const off of handlers) off();
     if (!opened.ok) {
       console.error(opened.message);
-      process.exit(2);
+      process.exit(code);
     }
     worktree = opened.run;
     enterWorktree(worktree);
@@ -337,11 +357,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   process.on("uncaughtException", crash("uncaught exception"));
   process.on("unhandledRejection", crash("unhandled promise rejection"));
   // 挂断(ssh 断线、关掉终端、timeout -s HUP)与 SIGTERM 同路径收尾:扩展收到关闭通知,会话记下中断。
-  for (const [signal, code] of [
-    ["SIGINT", 130],
-    ["SIGTERM", 143],
-    ["SIGHUP", 129],
-  ] as const)
+  for (const [signal, code] of SIGNALS)
     process.on(signal, () => {
       if (rpc) {
         // 关停已经开始(扩展请求、连接重挂失败)时,第一个信号也不打断收尾;第二个信号才立即退出。

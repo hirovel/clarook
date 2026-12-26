@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyPreset, type Bootstrap, parseCommonArgs } from "../cli/bootstrap.js";
 import { isLoopRun, LoopController, loopText } from "../cli/loop.js";
+import type { Skill } from "../cli/prompt.js";
 import { prepareSessionRuntime } from "../cli/session-runtime.js";
+import type { PromptTemplate } from "../cli/templates.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { Agent } from "../src/agent.js";
 import type { AgentEvent } from "../src/events.js";
@@ -49,10 +51,15 @@ const settle = async () => {
 /** 假时钟:advance 按到点顺序逐个触发,每次触发后让异步工作跑完。 */
 function fakeClock() {
   let t = 0;
+  let behind = 0;
   let seq = 0;
   const timers = new Map<number, { at: number; run: () => void }>();
   return {
-    now: () => t,
+    now: () => t + behind,
+    /** 时钟相对计时器偏开这么多毫秒。 */
+    skew: (ms: number) => {
+      behind = ms;
+    },
     setTimer(run: () => void, delayMs: number) {
       const id = seq++;
       timers.set(id, { at: t + delayMs, run });
@@ -94,6 +101,21 @@ function scripted(replies: Reply[]) {
   return { provider, sent };
 }
 
+const review: PromptTemplate = {
+  name: "review-pr",
+  description: "",
+  body: "Review PR $1.",
+  path: "review-pr.md",
+};
+const deploy: Skill = {
+  name: "deploy",
+  description: "",
+  path: "deploy/SKILL.md",
+  dir: "deploy",
+  body: "Ship it.",
+  disableModelInvocation: true,
+};
+
 function boot(replies: Reply[], log = new EventLog(), clock = fakeClock()) {
   const { provider, sent } = scripted(replies);
   const term = new VirtualTerminal(110, 30);
@@ -108,6 +130,8 @@ function boot(replies: Reply[], log = new EventLog(), clock = fakeClock()) {
     price: { input: 10, output: 10 },
     onExit: () => {},
     clock,
+    templates: [review],
+    skills: [deploy],
   });
   const screen = () => app.lines(110).map(stripAnsi).join("\n");
   const loopEvents = () =>
@@ -201,15 +225,16 @@ describe("循环提示", () => {
     expect(reopened.app.dialogLines().map(stripAnsi).join("\n")).toContain("No loop is running.");
   });
 
-  it("不合格的间隔与斜杠提示被拒,不建计时器也不记事件;没有循环时没有计时器;换到历史别处时循环停下", async () => {
-    const s = boot([say("plain"), say("loop run")]);
+  it("不合格的间隔与不能自动运行的斜杠提示被拒,不建计时器也不记事件;模板每次到点展开;换到历史别处时循环停下", async () => {
+    const s = boot([say("plain"), say("r1"), say("r2"), say("r3"), say("one too many")]);
     await s.app.submit("hello");
     expect(s.clock.pending()).toBe(0);
     for (const [command, reason] of [
       ["/loop 30s X", "at least 60s"],
       ["/loop 5 X", "needs a whole number and a unit"],
       ["/loop 25h X", "at most 24h"],
-      ["/loop 5m /compact", "Loop prompts are plain text"],
+      ["/loop 5m /compact", "/compact is a command"],
+      ["/loop 5m /deploy now", "/deploy is marked disable-model-invocation"],
     ] as const) {
       await s.app.command(command);
       expect(s.screen()).toContain(reason);
@@ -217,9 +242,15 @@ describe("循环提示", () => {
     expect(s.clock.pending()).toBe(0);
     expect(s.loopEvents()).toEqual([]);
     expect(s.sent).toHaveLength(1);
-    await s.app.command("/loop 10m keep watching");
+    await s.app.command("/loop 10m /review-pr 7");
     await until(() => s.sent.length === 2);
     await settle();
+    await s.clock.advance(600_000);
+    // 时钟比计时器慢一点(计时器早响、系统时间回拨):到点只跑一次。
+    s.clock.skew(-100);
+    await s.clock.advance(600_000);
+    const body = JSON.stringify({ role: "user", content: loopText(1, "10m", "Review PR 7.") });
+    expect(s.sent.slice(1).map((x) => x.last)).toEqual([body, body, body]);
     s.app.agent.selectHistory(
       s.log.events.findIndex((e) => e.type === "assistant/message" && e.text === "plain"),
     );

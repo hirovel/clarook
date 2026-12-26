@@ -1,8 +1,9 @@
 // /loop 的界面:命令、列表浮层、状态栏的一行。控制器在 loop.ts,这里只读它的状态与日志里的事实。
 import { costOf, fmtCostApprox } from "../src/cost.js";
 import { errorMessage } from "../src/providers/errors.js";
+import { commandCatalogue, commandParts, expandEntry } from "./command-catalogue.js";
 import { fmtTok, plural } from "./inspector-format.js";
-import { fmtWait, type LoopState, parseLoop } from "./loop.js";
+import { fmtWait, type LoopSpec, type LoopState, parseLoop } from "./loop.js";
 import { textReview } from "./session-view.js";
 import { c } from "./theme.js";
 import { hangLine } from "./tui-block.js";
@@ -89,6 +90,21 @@ function open(ctx: TuiContext): void {
   );
 }
 
+/**
+ * 以 / 开头的提示:模板与技能每次到点展开;其余的说明原因,不建循环。
+ * 照 Claude Code,标了 disable-model-invocation 的技能不由循环自动运行。
+ */
+function slashPrompt(ctx: TuiContext, prompt: string): Pick<LoopSpec, "expand"> | string {
+  if (!prompt.startsWith("/")) return {};
+  const [name, arg] = commandParts(prompt.slice(1));
+  const entry = commandCatalogue(ctx).find((candidate) => candidate.name === name);
+  if (entry?.kind !== "template" && entry?.kind !== "skill")
+    return `A loop runs plain text, a prompt template or a skill; /${name} is ${entry ? "a command" : "none of these"}.`;
+  if (entry.kind === "skill" && entry.skill.disableModelInvocation)
+    return `/${name} is marked disable-model-invocation: it runs only when you type it, not from a loop.`;
+  return { expand: () => expandEntry(entry, arg) };
+}
+
 export function loopCommand(ctx: TuiContext, arg: string): void {
   const loops = ctx.loops;
   if (!loops) {
@@ -112,12 +128,13 @@ export function loopCommand(ctx: TuiContext, arg: string): void {
     return;
   }
   const spec = parseLoop(arg);
-  if ("error" in spec) {
-    ctx.note(c.danger(`✗ ${spec.error}`));
+  const slash = "error" in spec ? spec.error : slashPrompt(ctx, spec.prompt);
+  if ("error" in spec || typeof slash === "string") {
+    ctx.note(c.danger(`✗ ${plainDisplayText(String(slash))}`));
     return;
   }
   try {
-    loops.start(spec);
+    loops.start({ ...spec, ...slash });
   } catch (error) {
     ctx.note(c.danger(`✗ The loop was not started: ${errorMessage(error)}`));
   }

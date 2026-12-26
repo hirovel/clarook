@@ -67,6 +67,16 @@ const label = (path: string) => `file before ${path}`;
 /** 目录比较用的键:真实路径;Windows 路径不分大小写,统一小写(与 projectTrustKey 一致,但目录不存在时不报错)。 */
 const directoryKey = (path: string): string => pathKey(realPath(path));
 
+/** 磁盘上是不是同一个文件:按设备与 inode 认。大小写不同的写法在不分大小写的卷上是同一个;文件不在时按路径。 */
+function fileKey(path: string): string {
+  try {
+    const st = statSync(path, { bigint: true });
+    return `${st.dev}:${st.ino}`;
+  } catch {
+    return path;
+  }
+}
+
 /** 不存在返回 null;超过读取上限返回 "too large",不把大文件整份读进内存。 */
 export function readCurrent(path: string): Buffer | null | "too large" {
   const st = statSync(path, { throwIfNoEntry: false });
@@ -170,7 +180,7 @@ export type RestoreFile = {
 export type RestorePlan = { files: RestoreFile[]; directory?: string };
 
 /**
- * 每个路径取所给写入里最早一条的改前内容作为恢复目标;期望的当前内容是整份日志里
+ * 每个文件(同一文件的不同写法算一个)取所给写入里最早一条的改前内容作为恢复目标;期望的当前内容是整份日志里
  * Clarook 最后一次写下的内容(日志顺序就是时间顺序,跨路线也成立)。磁盘已等于目标的不列出。
  * 撤销(undo)时期望的是那次恢复自己写下的内容:恢复之后 Clarook 又改过的文件算作 changed。
  * 在别的会话目录里做的改动列为 elsewhere;全部在别处时整体拒绝,directory 说明在哪里。
@@ -181,10 +191,16 @@ export function planRestore(
   cwd: string,
   opts: { undo?: boolean } = {},
 ): RestorePlan {
+  const same = new Map<string, string>();
+  const fileOf = (path: string) => {
+    const key = same.get(path) ?? fileKey(path);
+    same.set(path, key);
+    return key;
+  };
   const earliest = new Map<string, FileChange>();
   for (const index of [...indices].sort((a, b) => a - b)) {
     const change = changeAt(events, index);
-    if (change && !earliest.has(change.path)) earliest.set(change.path, change);
+    if (change && !earliest.has(fileOf(change.path))) earliest.set(fileOf(change.path), change);
   }
   const root = directoryKey(cwd);
   const keys = new Map<string, string>();
@@ -197,12 +213,11 @@ export function planRestore(
   if (elsewhere.length && elsewhere.length === earliest.size)
     return { files: [], directory: (elsewhere[0] as FileChange).cwd };
   const expected = new Map<string, string | null>();
-  if (opts.undo)
-    for (const change of earliest.values()) expected.set(change.path, change.afterHash);
+  if (opts.undo) for (const [file, change] of earliest) expected.set(file, change.afterHash);
   else
     events.forEach((_, index) => {
       const change = changeAt(events, index);
-      if (change) expected.set(change.path, change.afterHash);
+      if (change) expected.set(fileOf(change.path), change.afterHash);
     });
   const files: RestoreFile[] = [];
   for (const change of earliest.values()) {
@@ -246,7 +261,7 @@ export function planRestore(
     else if (current === beforeHash) continue;
     else if (before?.missingFrom !== undefined)
       files.push({ ...shape, state: "incomplete", reason: "saved copy incomplete" });
-    else if (current !== expected.get(change.path))
+    else if (current !== expected.get(fileOf(change.path)))
       files.push({
         ...shape,
         state: "changed",

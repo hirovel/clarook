@@ -1,4 +1,4 @@
-// 循环提示:用户给一个间隔和一段纯文本,到点时以一条普通 user 消息开一轮(前缀写明循环编号与间隔)。
+// 循环提示:用户给一个间隔和一段文字(或一个模板、技能的斜杠调用),到点时以一条普通 user 消息开一轮(前缀写明循环编号与间隔)。
 // 提示是用户自己写、自己排的,所以按用户消息送给模型,不带扩展数据的前言;
 // 那一轮的来源仍是自动的(extension),不算用户的下一条消息,不恢复暂停的目标与循环。
 // 正在跑或自动接续被撤销(Esc、上限)时只记“欠一次”,空闲后一轮一轮补;错过多少次都只补一次。
@@ -17,7 +17,14 @@ export const LOOP_MAX_MS = 24 * 60 * 60_000;
 export const LOOP_REFRESH_MS = 30_000;
 
 export type Timer = { clear(): void };
-export type LoopSpec = { intervalMs: number; label: string; prompt: string };
+export type LoopSpec = {
+  intervalMs: number;
+  label: string;
+  /** 用户写的原文;界面上显示它。 */
+  prompt: string;
+  /** 提示是模板或技能时:每次到点展开成发给模型的正文。 */
+  expand?: () => string;
+};
 
 const UNIT = { s: 1000, m: 60_000, h: 3_600_000 } as const;
 
@@ -35,24 +42,16 @@ export function parseLoop(arg: string): LoopSpec | { error: string } {
   const intervalMs = Number(parts[1]) * UNIT[parts[2] as keyof typeof UNIT];
   if (intervalMs < LOOP_MIN_MS) return { error: "The interval must be at least 60s." };
   if (intervalMs > LOOP_MAX_MS) return { error: "The interval must be at most 24h." };
-  const prompt = rest.trim();
-  if (prompt.startsWith("/"))
-    return {
-      error: "Loop prompts are plain text. Commands, templates and skills are not run by a loop.",
-    };
-  return { intervalMs, label: interval, prompt };
+  return { intervalMs, label: interval, prompt: rest.trim() };
 }
 
 /** 发给模型的正文:一条 user 消息的全文。 */
 export const loopText = (id: number, label: string, prompt: string) =>
   `[Loop #${id} · every ${label}] ${prompt}`;
 
-export type LoopState = {
+export type LoopState = LoopSpec & {
   id: number;
-  label: string;
-  intervalMs: number;
-  prompt: string;
-  /** 下一个到点时刻(毫秒,注入的时钟)。 */
+  /** 下一个到点时刻(毫秒,控制器的时钟)。 */
   nextAt: number;
   fired: number;
   /** 欠的那一次;错过多次也只欠一次。 */
@@ -91,7 +90,8 @@ export class LoopController {
   private readonly unsubscribe: () => void;
 
   constructor(private readonly deps: LoopDeps) {
-    this.now = deps.now ?? Date.now;
+    // 单调时钟:系统时间被改时,到点与倒计时仍与计时器一致。
+    this.now = deps.now ?? (() => performance.now());
     this.setTimer =
       deps.setTimer ??
       ((run, delayMs) => {
@@ -123,10 +123,8 @@ export class LoopController {
     this.deps.agent.allowExtensionWork();
     this.pausedFlag = false;
     const loop: LoopState = {
+      ...spec,
       id: this.nextId++,
-      label: spec.label,
-      intervalMs: spec.intervalMs,
-      prompt: spec.prompt,
       nextAt: this.now() + spec.intervalMs,
       fired: 0,
       owed: false,
@@ -221,8 +219,10 @@ export class LoopController {
       this.setTimer(
         () => {
           // 从上一个到点时刻往后排,不从触发时刻算;跳过已经过去的点。
+          // 至少往后排一次:计时器可能比时钟早响不到 1 毫秒,不排就会紧接着再响一次。
           const at = this.now();
-          while (loop.nextAt <= at) loop.nextAt += loop.intervalMs;
+          do loop.nextAt += loop.intervalMs;
+          while (loop.nextAt <= at);
           this.arm(loop);
           this.due(loop);
         },
@@ -250,7 +250,7 @@ export class LoopController {
 
   private fire(loop: LoopState): void {
     const from = this.deps.log.events.length;
-    const text = loopText(loop.id, loop.label, loop.prompt);
+    const text = loopText(loop.id, loop.label, loop.expand?.() ?? loop.prompt);
     // fire 记在 user 消息之前、紧挨着它,带同一段正文:对话与花费上限的拒绝据此认出这是循环的一轮。
     // 内核在追加 user 消息的同一次调用里才决定收不收,fire 只能先记;被拒时紧跟一条 refused 说明这次没发出,
     // 同一个编号留给下一次。

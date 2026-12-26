@@ -618,14 +618,17 @@ describe("子 agent 视图", () => {
         owned.recording?.dispose();
       }
 
-      // 第二个子会话的文件不在了:照常画剩下的那行,合计不完整就不写。
+      // 第二个子会话的文件不在了:照常画剩下的那行,合计不完整就不写;第三个仍叫 #3,不前移。
       const second = readdirSync(dir)
         .filter((f) => f.startsWith("parent-sub-"))
         .find((f) => readFileSync(join(dir, f), "utf8").includes('"task":"second"'));
       if (!second) throw new Error("missing second child file");
       rmSync(join(dir, second));
       const partialLog = EventLog.load(file, { attach: true });
-      const partial = open(partialLog, new TaskSessions(partialLog));
+      const partialTasks = new TaskSessions(partialLog);
+      const numbers = partialTasks.runs().map((run) => partialTasks.displayNumber(run.id));
+      expect([...new Set(numbers)].sort()).toEqual([1, 3]);
+      const partial = open(partialLog, partialTasks);
       const missing = await timeline(partial, 1);
       expect(missing.summary).toBeDefined();
       expect(missing.summary).not.toContain("$");

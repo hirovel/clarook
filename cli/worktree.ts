@@ -1,10 +1,20 @@
 // --worktree [NAME]:在受信仓库里建一个 git 工作树,会话在里面跑;退出时没有改动就删掉。
 // git 只经 git-run 的加固运行器启动(钩子与 fsmonitor 关掉,过滤器照常)。门槛不过时一个进程都不启动。
-import { existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { cp, mkdir } from "node:fs/promises";
+import { dirname, join, relative, resolve } from "node:path";
 import { errorMessage } from "../src/providers/errors.js";
+import { shellArg } from "./crash-log.js";
 import {
   type Failed,
+  type GitRepo,
   type GitRunOptions,
   gitAccess,
   linkedWorktree,
@@ -14,7 +24,8 @@ import {
 } from "./git-run.js";
 import { mirrorWorktreeTrust, type ProjectTrustChoice } from "./project-trust.js";
 import { findGitRoot } from "./prompt.js";
-import { inside, realPath } from "./tools/fs.js";
+import { inside, MAX_READ_BYTES, realPath } from "./tools/fs.js";
+import { plainDisplayText } from "./tui-format.js";
 
 /** 名字直接进目录名与分支名:字母或数字开头,最多 64 个字符;再排除 git 不认的分支名写法。 */
 export function worktreeNameProblem(name: string): string | undefined {
@@ -34,6 +45,10 @@ export const WORKTREES_DIR = join(".clarook", "worktrees");
 const CHECKOUT_TIMEOUT_MS = 300_000;
 /** 退出检查最多把这么多个 reflog 提交放进一条命令。 */
 const REFLOG_LIMIT = 400;
+/** 列出全部文件的命令:大仓库的清单超过普通命令的 8 MiB。 */
+const LIST_BYTES = 128 * 1024 * 1024;
+/** 仓库根的这个文件用 .gitignore 写法列出要带进新工作树的被忽略文件(与 Claude Code 同名同义)。 */
+const INCLUDE_FILE = ".worktreeinclude";
 
 export type WorktreeRun = {
   name: string;
@@ -49,9 +64,13 @@ export type WorktreeRun = {
   /** 主检出当时的分支名(游离 HEAD 时是短提交号)。 */
   from: string;
   created: boolean;
+  /** 按 .worktreeinclude 复制进来的文件,与没复制成的(带原因)。 */
+  copied?: string[];
+  notCopied?: string[];
 };
 
 const text = (out: Buffer) => out.toString("utf8").trim();
+const zeroList = (out: Buffer) => out.toString("utf8").split("\0").filter(Boolean);
 const twoDigits = (n: number) => String(n).padStart(2, "0");
 
 /** 门槛 → 钉住仓库 → 建或复用。返回会话该用的目录;任何一步不过都只给一行原因。 */
@@ -110,6 +129,7 @@ export async function openWorktree(
   const dir = join(root, WORKTREES_DIR, name);
   const branch = `worktree-${name}`;
   let created = false;
+  let undo: (() => Promise<void>) | undefined;
   // NAME 与上两级一样必须是真实目录:链接会把复用与退出时的删除带到它指向的工作树。
   const existing = lstatSync(dir, { throwIfNoEntry: false });
   if (existing && !existing.isDirectory())
@@ -130,8 +150,24 @@ export async function openWorktree(
     } catch (error) {
       return fail(`cannot prepare ${join(root, WORKTREES_DIR)}: ${errorMessage(error)}`);
     }
+    const branchList = ["for-each-ref", "--format=%(refname)", `refs/heads/${branch}`];
+    const before = await run(branchList);
+    // 没建成(出错、超时或 Ctrl+C):被杀掉的 git 不自己清理。分支是这次建出来的,就连同半成的工作树一起撤掉。
+    undo = async () => {
+      const { signal: _, ...rest } = opts;
+      const now = await runGit(repo, branchList, rest);
+      if (!before.ok || text(before.stdout) || !now.ok || !text(now.stdout)) return;
+      await runGit(repo, ["worktree", "remove", "--force", "--force", dir], {
+        ...rest,
+        timeoutMs: CHECKOUT_TIMEOUT_MS,
+      });
+      await runGit(repo, ["branch", "-D", branch], rest);
+    };
     const added = await run(["worktree", "add", "-b", branch, dir, base], CHECKOUT_TIMEOUT_MS);
-    if (!added.ok) return fail(added.message);
+    if (!added.ok) {
+      await undo();
+      return fail(added.message);
+    }
     created = true;
   }
   // 建好或复用的目录必须过链接工作树的同一道检查,退出时才查得了它。
@@ -142,6 +178,11 @@ export async function openWorktree(
     return fail(
       `${dir} belongs to the repository ${linked.main}, not ${root}. Choose another name.`,
     );
+  const included = created ? await copyIncluded(repo, dir, opts) : {};
+  if (opts.signal?.aborted) {
+    await undo?.();
+    return fail("stopped before it was ready.");
+  }
   const sub = relative(root, resolve(start));
   const inner = sub ? join(dir, sub) : dir;
   // 同名子目录的真实路径必须在工作树里:任何一段是检出的链接都不能把会话带到外面。
@@ -153,8 +194,76 @@ export async function openWorktree(
       : dir;
   return {
     ok: true,
-    run: { name, branch, main: root, dir, cwd, from, created, ...(created && { base }) },
+    run: {
+      name,
+      branch,
+      main: root,
+      dir,
+      cwd,
+      from,
+      created,
+      ...(created && { base }),
+      ...included,
+    },
   };
+}
+
+/**
+ * 按主检出的 .worktreeinclude 把被忽略的文件(如 .env)复制进新工作树。两份清单都由 git 列:
+ * 匹配这些模式的未跟踪文件,与被忽略的文件;只取两份都有的,所以跟踪的文件不会重复。
+ * 工作树里已有的不覆盖;链接照原样复制,不跟随。复制不成只记下来,不影响建树。
+ */
+async function copyIncluded(
+  repo: GitRepo,
+  dir: string,
+  opts: GitRunOptions,
+): Promise<Pick<WorktreeRun, "copied" | "notCopied">> {
+  const patterns = join(repo.root, INCLUDE_FILE);
+  if (!lstatSync(patterns, { throwIfNoEntry: false })?.isFile()) return {};
+  const list = (exclude: string) =>
+    runGit(repo, ["ls-files", "-z", "--others", "--ignored", exclude], {
+      ...opts,
+      maxBytes: LIST_BYTES,
+    });
+  const wanted = await list(`--exclude-from=${patterns}`);
+  if (!wanted.ok) return { notCopied: [wanted.message] };
+  const ignored = await list("--exclude-standard");
+  if (!ignored.ok) return { notCopied: [ignored.message] };
+  const ignoredPaths = new Set(zeroList(ignored.stdout));
+  const copied: string[] = [];
+  const notCopied: string[] = [];
+  for (const path of zeroList(wanted.stdout)) {
+    if (opts.signal?.aborted) break;
+    // 以 / 结尾的是嵌套的仓库;别的工作树里的文件也不带。
+    if (!ignoredPaths.has(path) || path.endsWith("/") || path.startsWith(".clarook/worktrees/"))
+      continue;
+    const target = join(dir, path);
+    try {
+      if (lstatSync(target, { throwIfNoEntry: false })) continue;
+      // 检出的目录可能是指向外面的链接。
+      if (!inside(realPath(dir), realPath(dirname(target))))
+        throw new Error("its folder is a link that leaves the worktree");
+      await mkdir(dirname(target), { recursive: true });
+      await cp(join(repo.root, path), target, { verbatimSymlinks: true });
+      copied.push(path);
+    } catch (error) {
+      notCopied.push(`${path}: ${errorMessage(error)}`);
+    }
+  }
+  return { ...(copied.length && { copied }), ...(notCopied.length && { notCopied }) };
+}
+
+/** 工作树里的这个文件与主检出里的一样:删掉工作树不丢东西。超过读取上限的不比,算不一样。 */
+function sameInMain(run: WorktreeRun, path: string): boolean {
+  const [a, b] = [join(run.dir, path), join(run.main, path)];
+  try {
+    const [x, y] = [lstatSync(a), lstatSync(b)];
+    if (x.isSymbolicLink() && y.isSymbolicLink()) return readlinkSync(a) === readlinkSync(b);
+    if (!x.isFile() || !y.isFile() || x.size !== y.size || x.size > MAX_READ_BYTES) return false;
+    return readFileSync(a).equals(readFileSync(b));
+  } catch {
+    return false;
+  }
 }
 
 /** worktree list --porcelain -z:每条以 "worktree 路径" 开头。 */
@@ -176,11 +285,22 @@ export function worktreeStartNote(run: WorktreeRun): string {
   const origin = run.created
     ? `created from ${run.from} at ${run.base?.slice(0, 7)}`
     : "reused from an earlier run";
-  return `Worktree ${run.name} · branch ${run.branch} · ${origin}\n${run.dir}\nOn exit it is removed if it has no changes and no new commits; otherwise it is kept.`;
+  const some = (items: string[]) =>
+    `${items.slice(0, 5).join(", ")}${items.length > 5 ? ` and ${items.length - 5} more` : ""}`;
+  return plainDisplayText(
+    [
+      `Worktree ${run.name} · branch ${run.branch} · ${origin}`,
+      run.dir,
+      ...(run.copied ? [`Copied from ${INCLUDE_FILE}: ${some(run.copied)}`] : []),
+      ...(run.notCopied ? [`Not copied from ${INCLUDE_FILE}: ${some(run.notCopied)}`] : []),
+      "On exit it is removed if it has no changes and no new commits; otherwise it is kept.",
+    ].join("\n"),
+  );
 }
 
 /**
- * 退出时检查:工作树属于这个仓库、还在自己的分支上,没有未提交、未跟踪或忽略的文件,
+ * 退出时检查:工作树属于这个仓库、还在自己的分支上,没有未提交、未跟踪或忽略的文件
+ * (与主检出里同一文件相同的忽略文件不算),没有标了 assume-unchanged 或 skip-worktree 的文件,
  * 分支与工作树、分支的 reflog 里没有别的分支到不了的提交,
  * 就删掉工作树与分支。否则留着并给出合并与删除的命令。不询问;检查跑不了就留着并说明。
  */
@@ -188,19 +308,21 @@ export async function closeWorktree(run: WorktreeRun, opts: GitRunOptions = {}):
   const main = mainCheckout(run.main);
   // dirty:留下的原因是没提交的文件。合并前要先在工作树里提交;不提交就删要 --force,改动随之丢掉。
   const kept = (why: string, dirty = false) =>
-    [
-      `Worktree kept (${why}): ${run.dir} on branch ${run.branch}`,
-      ...(dirty
-        ? [
-            `  commit first: git -C ${quote(run.dir)} add -A && git -C ${quote(run.dir)} commit`,
-            `  then merge:   git -C ${quote(run.main)} merge ${run.branch}`,
-            `  or discard, losing the uncommitted files: git -C ${quote(run.main)} worktree remove --force ${quote(run.dir)} && git -C ${quote(run.main)} branch -D ${run.branch}`,
-          ]
-        : [
-            `  merge:  git -C ${quote(run.main)} merge ${run.branch}`,
-            `  remove: git -C ${quote(run.main)} worktree remove ${quote(run.dir)} && git -C ${quote(run.main)} branch -D ${run.branch}`,
-          ]),
-    ].join("\n");
+    plainDisplayText(
+      [
+        `Worktree kept (${why}): ${run.dir} on branch ${run.branch}`,
+        ...(dirty
+          ? [
+              `  commit first: git -C ${shellArg(run.dir)} add -A && git -C ${shellArg(run.dir)} commit`,
+              `  then merge:   git -C ${shellArg(run.main)} merge ${run.branch}`,
+              `  or discard, losing the uncommitted files: git -C ${shellArg(run.main)} worktree remove --force ${shellArg(run.dir)} && git -C ${shellArg(run.main)} branch -D ${run.branch}`,
+            ]
+          : [
+              `  merge:  git -C ${shellArg(run.main)} merge ${run.branch}`,
+              `  remove: git -C ${shellArg(run.main)} worktree remove ${shellArg(run.dir)} && git -C ${shellArg(run.main)} branch -D ${run.branch}`,
+            ]),
+      ].join("\n"),
+    );
   // Windows 删不掉进程当前所在的目录:先回到主检出。
   try {
     process.chdir(run.main);
@@ -223,12 +345,27 @@ export async function closeWorktree(run: WorktreeRun, opts: GitRunOptions = {}):
   const status = await inTree([
     "status",
     "--porcelain",
+    "-z",
     "--untracked-files=all",
     "--ignored",
     "--ignore-submodules=none",
   ]);
   if (!status.ok) return kept(`it could not be checked: ${status.message}`);
-  if (text(status.stdout)) return kept("uncommitted or untracked files", true);
+  if (zeroList(status.stdout).some((e) => !e.startsWith("!! ") || !sameInMain(run, e.slice(3))))
+    return kept("uncommitted or untracked files", true);
+  // 标了 assume-unchanged(小写字母)或 skip-worktree(S)的文件 git status 不比较;新建的工作树没有这种标记,
+  // 稀疏检出带来的那些不在磁盘上。
+  const listed = await runGit(linked, ["ls-files", "-v", "-z"], { ...opts, maxBytes: LIST_BYTES });
+  if (!listed.ok) return kept(`it could not be checked: ${listed.message}`);
+  const flagged = zeroList(listed.stdout).find(
+    (entry) =>
+      /^[a-zS] /.test(entry) &&
+      lstatSync(join(run.dir, entry.slice(2)), { throwIfNoEntry: false }) !== undefined,
+  );
+  if (flagged)
+    return kept(
+      `${flagged.slice(2)} is marked assume-unchanged or skip-worktree, so git does not show its changes`,
+    );
   // 删了就找不回的提交:别的分支与建出时的提交都到不了的那些。先数分支上的,
   // 再把工作树 HEAD 与分支的 reflog 也算进来:游离 HEAD 上的提交、被 reset 退掉的提交只在那里,删工作树时随之消失。
   const count = async (tips: string[]) => {
@@ -274,6 +411,3 @@ export async function closeWorktree(run: WorktreeRun, opts: GitRunOptions = {}):
     return `Worktree ${run.name} removed; branch ${run.branch} kept: ${deleted.message}`;
   return `Worktree ${run.name} removed: no changes and no new commits; branch ${run.branch} deleted.`;
 }
-
-/** 命令里的路径:有空白或引号时加双引号。 */
-const quote = (path: string) => (/\s/.test(path) ? `"${path}"` : path);

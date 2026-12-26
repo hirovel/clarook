@@ -124,7 +124,12 @@ export function findGit(repo: GitRepo, path: string | undefined): string | undef
 /** 命令行 -c 的优先级高于仓库与 includeIf 引入的配置。 */
 const GIT_CONFIG = [
   "core.fsmonitor=false",
+  // Windows 上它解析成当前盘根下不存在的 \dev\null\钩子名,同样什么都不运行。
   "core.hooksPath=/dev/null",
+  // git 2.54 起钩子还能写在配置里(hook.NAME.command),hooksPath 管不到;按事件关掉这些命令会触发的(2.55 起认)。
+  "hook.post-checkout.enabled=false",
+  "hook.post-index-change.enabled=false",
+  "hook.reference-transaction.enabled=false",
   "safe.bareRepository=explicit",
   "log.showSignature=false",
   "core.quotePath=false",
@@ -210,6 +215,7 @@ export function runGit(
       finished = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
+      process.off("exit", kill);
       done(result);
     };
     const kill = () => {
@@ -233,6 +239,8 @@ export function runGit(
       finish(stoppedGit(sub));
     };
     signal?.addEventListener("abort", onAbort, { once: true });
+    // git 自成进程组,不随 Clarook 结束:没等它就退出(崩溃、第二个信号)时一起停。
+    process.once("exit", kill);
     child.stdout?.on("data", (data: Buffer) => {
       size += data.length;
       if (size > maxBytes) {

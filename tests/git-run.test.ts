@@ -1,11 +1,12 @@
 // 受信项目里按命令运行 git:/diff 的工作树页。门槛不过时一个进程都不启动;
 // 受信时三组文件与本会话标记正确;仓库配置里的 fsmonitor 与外部 diff 不运行;超时与输出上限给出说明。
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -441,14 +442,18 @@ describe("--worktree", () => {
     };
   const plain =
     (root: string, env: NodeJS.ProcessEnv) =>
-    (...args: string[]) =>
-      execFileSync("git", args, {
+    (...args: string[]) => {
+      const done = spawnSync("git", args, {
         cwd: root,
         env: { ...env, GIT_CONFIG_NOSYSTEM: "1" },
-        stdio: "pipe",
-      })
-        .toString()
-        .trim();
+        encoding: "utf8",
+      });
+      if (done.status !== 0)
+        throw new Error(
+          `git ${args.join(" ")} exited ${done.status} ${done.error ?? ""}\nstdout: ${done.stdout}\nstderr: ${done.stderr}`,
+        );
+      return done.stdout.trim();
+    };
 
   it("受信仓库:建在 .clarook/worktrees、从子目录进同一子目录;无改动退出删掉,有改动或新提交留下;同名复用", async () => {
     const { root, env } = makeRepo("wt-trusted-");
@@ -508,6 +513,33 @@ describe("--worktree", () => {
       `Worktree kept (1 new commit): ${c.run.dir} on branch worktree-c`,
     );
     expect(git("branch", "--list", "worktree-c")).toContain("worktree-c");
+    // 标了 assume-unchanged 的文件 git status 不报:改动不能随工作树一起删掉。
+    const f = await openWorktree(root, "f", choice, opts);
+    if (!f.ok) throw new Error(f.message);
+    plain(f.run.dir, env)("update-index", "--assume-unchanged", "a.txt");
+    writeFileSync(join(f.run.dir, "a.txt"), "edited\n");
+    expect((await closeWorktree(f.run, opts)).split("\n")[0]).toContain(
+      "Worktree kept (a.txt is marked assume-unchanged",
+    );
+    // .worktreeinclude:只带既匹配又被忽略的文件;没改过就不挡住退出时的删除,改过就留下。
+    writeFileSync(join(root, ".gitignore"), ".home-outside/\n.env\nconfig/\n");
+    writeFileSync(join(root, ".worktreeinclude"), ".env\nconfig/secret.json\nc.txt\nb.txt\n");
+    writeFileSync(join(root, ".env"), "KEY=1\n");
+    mkdirSync(join(root, "config"));
+    writeFileSync(join(root, "config", "secret.json"), "{}");
+    writeFileSync(join(root, "config", "other.json"), "{}");
+    const g = await openWorktree(root, "g", choice, opts);
+    if (!g.ok) throw new Error(g.message);
+    expect(g.run.copied).toEqual([".env", "config/secret.json"]);
+    expect(g.run.notCopied).toBeUndefined();
+    expect(readFileSync(join(g.run.dir, ".env"), "utf8")).toBe("KEY=1\n");
+    // 新工作树里的 .gitignore 是提交里那份:先换成会忽略这些文件的一份,与用户提交过它时一样。
+    plain(g.run.dir, env)("config", "core.excludesFile", join(root, ".gitignore"));
+    expect(await closeWorktree(g.run, opts)).toContain("Worktree g removed");
+    const h = await openWorktree(root, "h", choice, opts);
+    if (!h.ok) throw new Error(h.message);
+    writeFileSync(join(h.run.dir, ".env"), "KEY=2\n");
+    expect(await closeWorktree(h.run, opts)).toContain("Worktree kept (uncommitted or untracked");
     // 游离 HEAD 上提交、再切回分支:提交只在工作树 HEAD 的 reflog 里,删掉工作树就丢了,所以留下。
     const e = await openWorktree(root, "e", choice, opts);
     if (!e.ok) throw new Error(e.message);
@@ -557,12 +589,12 @@ describe("--worktree", () => {
     if (!stale.ok) throw new Error(stale.message);
     rmSync(stale.run.dir, { recursive: true, force: true });
     const other = makeRepo("wt-other-");
-    plain(other.root, other.env)(
+    // 这一步在 Windows 的 CI 上无输出地失败过一次:带上 git 的跟踪,失败信息里能看到它停在哪。
+    plain(other.root, { ...other.env, GIT_TRACE: "1" })(
       "-c",
       "core.hooksPath=/dev/null",
       "worktree",
       "add",
-      "-q",
       "-b",
       "worktree-s",
       stale.run.dir,
@@ -606,6 +638,15 @@ describe("--worktree", () => {
     mkdirSync(join(root, ".git", "hooks"), { recursive: true });
     writeFileSync(join(root, ".git", "hooks", "post-checkout"), `#!/bin/sh\ntouch ${marker}\n`);
     chmodSync(join(root, ".git", "hooks", "post-checkout"), 0o755);
+    // 写在配置里的钩子(git 2.54 起)不看 hooksPath;2.55 起才有按事件关的开关。
+    const [major = 0, minor = 0] = (/\d+\.\d+/.exec(git("--version"))?.[0] ?? "")
+      .split(".")
+      .map(Number);
+    if (major > 2 || minor !== 54)
+      for (const event of ["post-checkout", "post-index-change", "reference-transaction"]) {
+        git("config", `hook.mark-${event}.event`, event);
+        git("config", `hook.mark-${event}.command`, `touch ${marker}`);
+      }
     const choice = { trust: true, trustRoot: projectTrustKey(root) };
     const opened = await openWorktree(root, undefined, choice, {
       env,
@@ -619,6 +660,24 @@ describe("--worktree", () => {
     expect(tree.ok && tree.tree.untracked).toEqual([]);
     expect(await closeWorktree(opened.run, { env })).toContain("removed");
     expect(existsSync(marker)).toBe(false);
+    // 检出到一半被中止(Ctrl+C):马上返回,半成的工作树与刚建的分支都撤掉;本来就有的同名分支不动。
+    // Windows 上强杀之后文件句柄何时放开不定,只在 POSIX 上断言。
+    if (process.platform !== "win32") {
+      git("branch", "worktree-mine");
+      git("config", "filter.slow.smudge", "sleep 30; cat");
+      writeFileSync(join(root, ".git", "info", "attributes"), "a.txt filter=slow\n");
+      for (const name of ["half", "mine"]) {
+        const stop = new AbortController();
+        const slow = openWorktree(root, name, choice, { env, signal: stop.signal });
+        const dir = join(root, ".clarook", "worktrees", name);
+        if (name === "half") await vi.waitUntil(() => existsSync(join(dir, ".git")), 5000);
+        stop.abort();
+        expect((await slow).ok).toBe(false);
+        expect(existsSync(dir)).toBe(false);
+      }
+      expect(git("branch", "--list", "worktree-*")).toBe("worktree-mine");
+      git("config", "--remove-section", "filter.slow");
+    }
     // 对照:同一个仓库里直接 git worktree add,钩子运行。Windows 上钩子要经 Git 自带的 sh,这里只在 POSIX 上断言。
     git("worktree", "add", "-q", join(testDirectory("wt-control-"), "ctl"));
     if (process.platform !== "win32") expect(existsSync(marker)).toBe(true);

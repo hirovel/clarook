@@ -34,7 +34,8 @@ let interrupted = false;
 let summarized = false;
 /** --worktree 建好或复用的工作树;退出时检查一次。 */
 let worktree: WorktreeRun | undefined;
-const updateCheck = new AbortController();
+/** 开始退出时中止:还在建的工作树与更新检查。 */
+const leaving = new AbortController();
 const detailOf = (error: unknown) => (error as Error)?.stack ?? String(error);
 /** 等排队中的终端输出写完再退出,最多 1 秒。Windows 的终端写入是异步的,直接退出会丢掉关鼠标与键盘协议的复位序列。 */
 const flushOutput = () =>
@@ -48,7 +49,7 @@ const flushOutput = () =>
     process.stdout.write("", () => process.stderr.write("", done));
   });
 const exit = () => {
-  updateCheck.abort();
+  leaving.abort();
   // 退出行只打一次;界面已经失效时不让它挡住退出。
   if (!summarized) {
     summarized = true;
@@ -77,7 +78,7 @@ const finishWorktree = async () => {
   }
 };
 const emergency = (error: unknown) => {
-  updateCheck.abort();
+  leaving.abort();
   const errors = [`Shutdown failed: ${detailOf(error)}`];
   const attempt = (label: string, action: () => void) => {
     try {
@@ -113,7 +114,7 @@ const sessionFile = () => {
 const recordExit = (kind: "crash" | "terminal_lost", error: unknown) =>
   recordCrash({ kind, error, sessionFile: sessionFile() });
 const crash = (kind: string) => (error: unknown) => {
-  updateCheck.abort();
+  leaving.abort();
   exitCode = 70;
   const detail = `${kind}: ${detailOf(error)}`;
   if (fatalDetail) {
@@ -139,7 +140,7 @@ const shutdown = (code: number) => {
   if (interrupted) return;
   interrupted = true;
   exitCode = code;
-  updateCheck.abort();
+  leaving.abort();
   if (controller) void controller.close().then(exit, emergency);
 };
 // 关终端窗口发 SIGHUP;Windows 关控制台窗口时 Node 也以 SIGHUP 通知(照 pi,走同一条优雅关闭)。
@@ -231,10 +232,11 @@ try {
       process.cwd(),
       args.worktree === true ? undefined : args.worktree,
       args,
+      { signal: leaving.signal },
     );
     if (!opened.ok) {
       console.error(opened.message);
-      process.exit(2);
+      process.exit(interrupted ? exitCode : 2);
     }
     worktree = opened.run;
     enterWorktree(worktree);
@@ -285,8 +287,8 @@ try {
   } else {
     void startupActions(args).catch((error) => controller?.app().note(errorMessage(error)));
     if ((args.checkUpdates ?? true) && !args.offline) {
-      void checkForUpdate({ signal: updateCheck.signal }).then((release) => {
-        if (release && !updateCheck.signal.aborted)
+      void checkForUpdate({ signal: leaving.signal }).then((release) => {
+        if (release && !leaving.signal.aborted)
           controller
             ?.app()
             .note(

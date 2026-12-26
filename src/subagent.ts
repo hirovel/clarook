@@ -366,6 +366,8 @@ const IDENTITY_SCHEMA = Type.Object({
   tools: Type.Array(Type.String(), { uniqueItems: true }),
   maxSteps: Type.Union([Type.Number(), Type.Null()]),
   remainingDepth: Type.Integer({ minimum: 0 }),
+  /** 开出时的显示序号(sub #N);第三十五代之前的记录没有。 */
+  index: Type.Optional(Type.Integer({ minimum: 1 })),
 });
 export type ChildIdentity = Static<typeof IDENTITY_SCHEMA>;
 
@@ -376,8 +378,8 @@ export function isIdentity(event: AgentEvent): event is Extract<AgentEvent, { ty
 
 /**
  * 同一父会话下各直接子会话的显示序号(从 1 起),按下标对应 children;排不上的(既无身份事件也无运行)为 undefined。
- * 规则:按各自第一条非继承身份事件的时间排,没有身份事件的旧日志按第一次 task/start 的时间,同一时刻按 id。
- * 新子会话的身份事件与派发时的计数在同一步写下,所以一个进程里跑完的会话,这个顺序就是当时卡片的编号。
+ * 身份事件里记着序号的就用它,别的子会话文件不在了也不改号。没记的旧日志按各自第一条非继承身份事件的时间排,
+ * 没有身份事件的按第一次 task/start 的时间,同一时刻按 id。
  * 卡片、/tasks、检视器标签、时间线与导出都用它,只读日志里已有的事实。
  */
 export function childDisplayOrder(
@@ -395,12 +397,20 @@ export function childDisplayOrder(
         : start?.type === "task/start"
           ? start.id
           : "";
-    return [{ index, time: Number.isFinite(time) ? time : Number.POSITIVE_INFINITY, id }];
+    const recorded = identity?.type === "ext/event" ? identity.payload?.index : undefined;
+    return [
+      {
+        index,
+        time: Number.isFinite(time) ? time : Number.POSITIVE_INFINITY,
+        id,
+        recorded: typeof recorded === "number" ? recorded : undefined,
+      },
+    ];
   });
   keys.sort((a, b) => a.time - b.time || (a.id < b.id ? -1 : a.id > b.id ? 1 : a.index - b.index));
   const numbers: (number | undefined)[] = children.map(() => undefined);
   keys.forEach((key, rank) => {
-    numbers[key.index] = rank + 1;
+    numbers[key.index] = key.recorded ?? rank + 1;
   });
   return numbers;
 }
@@ -612,7 +622,16 @@ export class TaskSessions {
       }
       this.archived.set(id, new TaskSessions(log, retained, this.root, path));
     }
-    // 已有子会话按同一规则定序号,本进程新开的从已有数量之后接着编。
+    // 已有子会话按同一规则定序号,本进程新开的从用过的最大号之后接着编。
+    // 文件不在了的子会话也占过号:task 结果里写着每个子会话的 id,父日志总是完整的。
+    const used = new Set<string>();
+    for (const event of this.log.events)
+      if (event.type === "tool/result" && event.name === "task")
+        for (const [, id] of contentText(event.content).matchAll(
+          /(?:^Sub-agent: |resume: ")(sub-[0-9a-f-]+)/gm,
+        ))
+          used.add(id as string);
+    this.counter = used.size;
     const known = [...new Map([...this.archived, ...this.children]).values()];
     childDisplayOrder(known.map((child) => child.log.events)).forEach((number, index) => {
       const child = known[index];
@@ -1328,6 +1347,7 @@ export class TaskSessions {
                   `Sub-agent ${id} requires unavailable tools: ${missing.join(", ")}. Restore them before resuming.`,
                 );
             } else {
+              (child as TaskSessions).displayIndex = ++sessions.counter;
               log.append({
                 type: "ext/event",
                 at: sessions.identityAt(),
@@ -1342,6 +1362,7 @@ export class TaskSessions {
                   tools: childTools.map((tool) => tool.name),
                   maxSteps: limit,
                   remainingDepth,
+                  index: (child as TaskSessions).displayIndex,
                 } satisfies ChildIdentity,
               });
             }

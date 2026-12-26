@@ -10,6 +10,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   readSync,
   realpathSync,
   statSync,
@@ -356,14 +357,25 @@ export function inside(root: string, path: string): boolean {
   return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-/** 真实路径:取最近一个存在的上级目录的真实路径,再接上不存在的剩余部分。文件历史、审查与写入检查共用。 */
+/**
+ * 真实路径:取最近一个存在的上级目录的真实路径,再接上不存在的剩余部分。文件历史、审查与写入检查共用。
+ * 悬空链接解到它指的位置:写它会在那里建出文件。成环的链接最多跟 40 次(与 Linux 相同),之后按名字算。
+ */
 export function realPath(path: string): string {
   const rest: string[] = [];
+  let links = 0;
   for (let head = resolve(path); ; ) {
     try {
       return join(realpathSync.native(head), ...rest);
     } catch {
       const parent = dirname(head);
+      if (links < 40)
+        try {
+          // 不是链接时 readlink 抛错。
+          head = resolve(realpathSync.native(parent), readlinkSync(head));
+          links++;
+          continue;
+        } catch {}
       if (parent === head) return resolve(path);
       rest.unshift(basename(head));
       head = parent;
