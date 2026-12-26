@@ -79,7 +79,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Security
 
-- Resuming a session file in the interface no longer runs a compaction module named in it, and no longer takes `systemPromptFile` or `appendSystemPromptFile` from it. These follow your current settings, like the extension list.
+- Resuming a session file in the interface no longer runs a compaction module named in it, and no longer takes `systemPromptFile`, `appendSystemPromptFile` or a summary template file from it. These follow your current settings, like the extension list.
 - The reason an MCP server failed to start no longer contains values from its configuration. `clarook once` and the interface showed it, and a script or `tool_search` that needed the server passed it on to the model. `env`, `headers`, sign-in tokens, credentials in the URL, and credentials in the arguments are replaced with `[redacted]`, and the reason is one line of up to 300 characters. The same holds for the last line a server writes before it exits during a session.
 - The data folder, `~/.clarook` by default, is created so that only your user can open it. An existing folder keeps its permissions; `chmod 700 ~/.clarook` changes them.
 - Error messages of extensions that fail to load no longer send control characters to the terminal.
@@ -105,7 +105,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - Ctrl+Z and the external editor in fullscreen mode no longer print part of the screen to the shell.
 - Images are decoded and scaled in a worker thread, so the interface keeps responding. Esc cancels the step and keeps your draft.
 - Images stored rotated (EXIF orientation) are turned upright before they are sent, even when they are within the size limits.
-- A remote MCP server's redirect is followed only within the same address, or from http to https on the same host. Other redirects fail and name the target.
+- A remote MCP server's redirect is followed only within the same address, or from http to https on the same host. Other redirects fail and name the target. Token requests of the MCP sign-in follow no redirect.
 - Turns with many tools end sooner: with `sessionSync` at `turn`, the recorded bodies are forced to disk in the background, and only the session file at the very end holds up the turn.
 - Typing in the `/model` list narrows it. Rows are no longer numbered, so a digit filters instead of picking a row.
 - RPC `cycle_model` stays within `modelCycle` and skips models whose provider has no API key.

@@ -128,7 +128,8 @@ export function restoreSessionSetup(
   };
   for (const key of ["compaction", "compactionPrompt"] as const) {
     const value = values[key];
-    if (value === undefined || value === defaults[key] || names[key](value)) continue;
+    // null 是“这一项不设”。
+    if (value == null || value === defaults[key] || names[key](value)) continue;
     keys.push(key);
     missing.push(key);
   }
