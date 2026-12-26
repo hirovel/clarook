@@ -40,6 +40,9 @@ export class GuardedComponent implements ExtensionComponent {
     private readonly onFailure: (error: unknown) => void,
     private readonly fallback: () => string[] = () => [],
   ) {}
+  get wantsKeyRelease(): boolean {
+    return this.component.wantsKeyRelease === true;
+  }
   get focused(): boolean {
     return this.focus;
   }

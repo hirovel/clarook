@@ -82,6 +82,8 @@ pi 把 `enable-thinking` 这种写法叫 `qwen`，把 Clarook 的 `qwen` 叫 `qw
 
 模型项是一个名字，或一个带 `name` 的对象，可再写这些字段：`contextWindow`、`maxTokens`、`effortLevels`、`thinkingMode`、`chatTemplateArgs`、`extraBody`（各自覆盖供应商级的值），`price`（每百万 token 的美元价格：`input`、`output`、`cacheRead`、`cacheWrite`），`promptCache`（缓存存活时间，见下文），`imageInput`（见下文）和 `classifier`（见[代码模式](codemode.md)）。
 
+费用是按每个模型一个价格估算的。DeepSeek 在周一到周五 01:00–04:00 与 06:00–10:00（UTC，中国法定节假日除外）按两倍价格收费。Clarook 用的是低的那个价格，所以这些时段的实际费用约是状态栏与 `maxCost` 所计的两倍。如果你多在这些时段工作，在模型上把 `price` 设成高的那组。
+
 `default` 写会话启动时用的模型，形如 `供应商/模型`。启动时 `--model 供应商/模型` 可换一个。末尾加一个强度级别会同时设定强度：`--model deepseek/deepseek-chat:high`。后缀必须是 `off`、`low`、`medium`、`high`、`xhigh` 或 `max`；别的后缀仍算模型名的一部分，所以 `qwen3:8b` 照旧可用。同时给了 `--effort` 时以它为准。
 
 首次启动的默认模型是 `deepseek-flash`。DeepSeek 没有 API key、你又没选过别的默认模型时，Clarook 用配置里第一家有 key 的供应商，取它列出的第一个模型：配置文件没改过时是 `anthropic/claude-opus-5` 或 `openai/gpt-5.5`。界面里用一条提示说明，`clarook once` 在 stderr 打一行。这个选择不写进配置，所以 DeepSeek 有了 key 之后，内置默认照常生效。`default` 是别的值时从不替换；`/model default` 会写入一个。`"default": "deepseek-flash"` 算作没选过，因为自动生成的配置文件里就有这一行；要固定用这个模型，写 `deepseek/deepseek-flash`。

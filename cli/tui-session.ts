@@ -133,7 +133,7 @@ export async function startTuiSession(options: {
           new TaskSessions(session.log, logOwner)),
   });
   const open = (args: Pick<CommonArgs, "resume" | "continue">): Session => {
-    const opened = openSession(args, dir);
+    const opened = openSession(args, dir, process.cwd(), true);
     try {
       return withSessions(opened);
     } catch (error) {

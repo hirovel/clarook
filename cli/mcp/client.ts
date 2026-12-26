@@ -619,11 +619,13 @@ export class McpClient {
         } catch (error) {
           // 这里在流的回调里,抛出去就是整个进程的未捕获异常(嵌套太深的 JSON 写不进记录)。
           this.opts.onLog?.(`[stdout, not JSON-RPC] ${line}`);
-          this.pending
-            .get(Number(msg?.id))
-            ?.reject(
-              new Error(`mcp ${this.name}: unreadable response: ${(error as Error).message}`),
-            );
+          // 服务器自己发来的请求也有编号,与我们的无关。
+          if (msg?.method === undefined)
+            this.pending
+              .get(Number(msg?.id))
+              ?.reject(
+                new Error(`mcp ${this.name}: unreadable response: ${(error as Error).message}`),
+              );
         }
       });
     }

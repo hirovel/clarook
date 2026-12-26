@@ -1549,7 +1549,7 @@ describe("Streamable HTTP · modern", () => {
       [
         {
           name: "web",
-          config: { url, headers: { Authorization: "Bearer secret-token" } },
+          config: { url, headers: { Authorization: "Bearer secret-token", "X-Mode": "read" } },
           missing: [],
           source: "t",
         },
@@ -1594,10 +1594,13 @@ describe("Streamable HTTP · modern", () => {
             () => undefined,
             (error: Error) => error,
           );
-      body = "gateway refused Bearer secret-token";
+      // 普通值(X-Mode: read)不是凭据,遮掉会让模型读不懂报错。
+      body = "thread is read only, gateway refused Bearer secret-token";
       const unknown = await failure();
       expect(unknown).toBeInstanceOf(ToolOutcomeUnknownError);
-      expect(unknown?.message).toContain("HTTP 500 gateway refused [redacted]");
+      expect(unknown?.message).toContain(
+        "HTTP 500 thread is read only, gateway refused [redacted]",
+      );
       body =
         '{"jsonrpc":"2.0","id":ID,"error":{"code":-32602,"message":"bad header\\nsent: secret-token"}}';
       expect((await failure())?.message).toBe("mcp web: bad header\nsent: [redacted]");
@@ -2310,7 +2313,10 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
         const reply = (result) => console.log('{"jsonrpc":"2.0","id":' + id + ',"result":' + result + "}");
         console.log("null");
         if (method === "server/discover") reply('{"supportedVersions":["2026-07-28"],"capabilities":{}}');
-        else reply(params.name === "deep" ? "[".repeat(50000) + "]".repeat(50000) : '{"content":[]}');
+        // 服务器自己的请求恰好用了同一个编号:读不了也不算这次调用失败。
+        if (params?.name === "plain")
+          console.log('{"id":' + id + ',"method":"x","params":' + "[".repeat(50000) + "]".repeat(50000) + "}");
+        if (method === "tools/call") reply(params.name === "deep" ? "[".repeat(50000) + "]".repeat(50000) : '{"content":[]}');
       });`;
     const { connection, ready } = connections.acquire(
       {

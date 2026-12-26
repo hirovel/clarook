@@ -119,8 +119,11 @@ class Pi(Arm):
         usage = {"inputTokens": 0, "cacheReadTokens": 0, "outputTokens": 0}
         requests = calls = 0
         try:
-            lines = (self.logs_dir / "reply.jsonl").read_text().splitlines()
-            for event in map(json.loads, lines):
+            for line in (self.logs_dir / "reply.jsonl").read_text().splitlines():
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue  # 被时限杀掉时最后一行可能只有半截
                 message = event.get("message") or {}
                 if event.get("type") != "message_end" or message.get("role") != "assistant":
                     continue

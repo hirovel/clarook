@@ -2,6 +2,15 @@ import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import lockfile from "proper-lockfile";
 
+/** 文件现在是否被某个写入者占着;只看不拿。 */
+export function isFileLocked(file: string): boolean {
+  try {
+    return lockfile.checkSync(realpathSync(file), { realpath: false, stale: 60000 });
+  } catch {
+    return false;
+  }
+}
+
 /** 本机文件的写入资格;长持有靠心跳恢复崩溃遗留,调用方在写入和释放时检查归属。 */
 export function lockFile(file: string) {
   mkdirSync(dirname(resolve(file)), { recursive: true, mode: 0o700 });

@@ -16,7 +16,7 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { clarookHome, type KernelConfig } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
-import { lockFile } from "../src/file-lock.js";
+import { isFileLocked, lockFile } from "../src/file-lock.js";
 import { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { Recording } from "../src/recording.js";
@@ -367,14 +367,19 @@ const isSubagentFile = (name: string): boolean => /-sub-[^/\\]*\.jsonl$/.test(na
 /**
  * --continue 的目标:最近写入(mtime)且有用户输入的会话文件。
  * 文件名是建立时间,旧会话恢复后继续写入时文件名不变;打开就退出的会话只有启动事件,接着它没有意义。
- * 没发过消息但留着草稿或排队消息的会话算有输入:退出时说好了留到下次。
+ * drafts:没发过消息但留着草稿或排队消息的会话也算,退出时说好了留到下次。只有界面用得上草稿;
+ * 正被另一个界面开着的那份不算,它的草稿还在写。
  * 按 mtime 从新到旧逐个读,遇到第一份有用户输入的就停,通常只读一份。
  * 子 agent 的会话文件(<父>-sub-<id>.jsonl)与父会话同目录,简报在里面是一条用户消息;
  * 进程被杀时它可能比父会话晚写,接上它等于在子任务的提示词上继续,所以不选。
  * 给了 cwd 时跳过记录了别的目录的会话:CLAROOK_SESSIONS 与绝对 sessionsDir 让所有项目共用一个目录,
  * 接上别处的会话等于让工具在那个项目里跑。没记录目录的旧会话不猜,照旧可选。
  */
-export function latestSession(dir = sessionsDir(), cwd?: string): string | undefined {
+export function latestSession(
+  dir = sessionsDir(),
+  cwd?: string,
+  drafts = false,
+): string | undefined {
   if (!existsSync(dir)) return undefined;
   const files = readdirSync(dir)
     .filter((f) => isSessionFile(f) && !isSubagentFile(f))
@@ -391,7 +396,8 @@ export function latestSession(dir = sessionsDir(), cwd?: string): string | undef
   for (const { file } of files) {
     try {
       const summary = summarizeSession(file);
-      if (summary.userMessages === 0 && !hasSavedInputs(file)) continue;
+      if (summary.userMessages === 0 && !(drafts && hasSavedInputs(file) && !isFileLocked(file)))
+        continue;
       if (here !== undefined && summary.cwd !== undefined && realDirectory(summary.cwd) !== here)
         continue;
       return file;
@@ -487,6 +493,7 @@ export function openSession(
   args: Pick<CommonArgs, "resume" | "continue">,
   dir = sessionsDir(),
   cwd = process.cwd(),
+  drafts = false,
 ): {
   log: EventLog;
   sessionFile: string;
@@ -496,7 +503,7 @@ export function openSession(
     args.resume !== undefined
       ? resolveSessionFile(args.resume, dir)
       : args.continue
-        ? latestSession(dir, cwd)
+        ? latestSession(dir, cwd, drafts)
         : undefined;
   if (target) {
     if (!existsSync(target)) throw new Error(`session file not found: ${target}`);

@@ -172,10 +172,16 @@ describe("扩展UI实例与真实TUI接线", () => {
       );
       expect(app.draft()).toBe("Keep draft");
       expect(doc()).toContain("Custom editor");
+      const keys: string[] = [];
       let outerDone: ((value: string) => void) | undefined;
       const outer = state.ui.custom<string>((_view, done) => {
         outerDone = done;
-        return Object.freeze({ render: () => ["Outer review"], invalidate() {} });
+        return Object.freeze({
+          render: () => ["Outer review"],
+          invalidate() {},
+          wantsKeyRelease: true,
+          handleInput: (data: string) => void keys.push(data),
+        });
       });
       await tick();
       expect(doc()).toContain("Outer review");
@@ -189,6 +195,10 @@ describe("扩展UI实例与真实TUI接线", () => {
       term.feed("\r");
       await expect(inner).resolves.toBe("First");
       expect(doc()).toContain("Outer review");
+      // 声明了要松开事件的组件照样收到。
+      term.feed("\x1b[97;1:1u");
+      term.feed("\x1b[97;1:3u");
+      expect(keys).toEqual(["\x1b[97;1:1u", "\x1b[97;1:3u"]);
       outerDone?.("accepted");
       await expect(outer).resolves.toBe("accepted");
       expect(doc()).toContain("Custom editor");

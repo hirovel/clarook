@@ -23,7 +23,7 @@ Clarook does promise the following. A way around one of these is a vulnerability
 - A folder you have not trusted cannot load its extensions, packages, system prompt files, settings, themes or MCP servers, and cannot declare itself trusted.
 - A session file from someone else cannot choose code to run or prompt files to read when you resume it.
 - Clarook does not write your API keys to session files, logs or exports, and removes them from error messages. The same holds for credentials in an MCP server's `headers`.
-- Credentials for an MCP server are sent only to that server, also when it redirects.
+- The `headers` you configure for an MCP server are sent only to that server, also when it redirects. Sign-in sends tokens only to that server and to the authorization server it names.
 - Git commands that Clarook runs for its own features do not run the repository's hooks or file system monitor.
 - Installing a package does not run its install scripts.
 - Text from models, files and servers cannot control your terminal through the interface.

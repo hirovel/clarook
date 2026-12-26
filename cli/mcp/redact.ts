@@ -1,5 +1,7 @@
 // 连接失败的原因来自服务器的 stderr 或响应正文,会进会话文件、stderr、界面,也会随脚本报错发给模型。
 // 在连接失败的那一处清理一次,后面各处用同一份文字。
+import { existsSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { errorMessage } from "../../src/providers/errors.js";
 import { crashReason } from "../crash-log.js";
 import { plainDisplayText } from "../tui-format.js";
@@ -12,6 +14,11 @@ const CREDENTIAL_NAME = /key|token|secret|passw|auth|credential/i;
 /** 字母数字混排、没有分隔符的长串:包名、路径、地址里都有分隔符,密钥多半没有。 */
 const opaque = (text: string) =>
   /^[A-Za-z0-9_+=~]{12,}$/.test(text) && /\d/.test(text) && /[A-Za-z]/.test(text);
+
+/** 名字不像凭据时,短的小写单词(error、read)与本机上真有的路径不算:遮掉只会弄坏报错。 */
+const ordinary = (name: string, value: string) =>
+  !CREDENTIAL_NAME.test(name) &&
+  (/^[a-z]{1,10}$/.test(value) || (isAbsolute(value) && existsSync(value)));
 
 /** 一个参数里的凭据:--flag=值、名=值、"头: 值" 逐层拆开,地址按地址拆;named 是前面的名字像凭据。 */
 function credentialsIn(text: string, named: boolean): string[] {
@@ -33,6 +40,12 @@ function argumentSecrets(args: readonly string[]): string[] {
   });
 }
 
+/** 没有等号时整段当作值。 */
+const pair = (part: string): [name: string, value: string] => {
+  const at = part.indexOf("=");
+  return [part.slice(0, Math.max(0, at)), part.slice(at + 1)];
+};
+
 /** 服务器可能照原样回显地址,也可能回显解码后的值,两种写法都要认。 */
 function urlSecrets(address: string): string[] {
   // 解析不了的地址会被整段写进报错。
@@ -44,12 +57,13 @@ function urlSecrets(address: string): string[] {
     ...url.search
       .slice(1)
       .split("&")
-      .map((part) => part.slice(part.indexOf("=") + 1)),
+      .filter((part) => !ordinary(...pair(part)))
+      .map((part) => pair(part)[1]),
     ...url.pathname.split("/").filter(opaque),
   ];
   return [
     ...raw,
-    ...url.searchParams.values(),
+    ...[...url.searchParams].flatMap(([name, value]) => (ordinary(name, value) ? [] : [value])),
     ...raw.flatMap((value) => {
       try {
         return [decodeURIComponent(value)];
@@ -62,12 +76,11 @@ function urlSecrets(address: string): string[] {
 
 /** 这台服务器的配置与登录里不能打出来的值。三个字符以内的(1、on)当不成凭据,遮掉只会弄坏原因。 */
 function secretsOf({ name, config }: ResolvedServer): string[] {
-  const headers = Object.values(config.headers ?? {});
+  const named = (map: Record<string, string> = {}) =>
+    Object.entries(map).flatMap(([key, value]) => (ordinary(key, value) ? [] : [value]));
+  const headers = named(config.headers);
   const values = [
-    // LOG_LEVEL=error 这样的普通单词会出现在任何报错里。
-    ...Object.entries(config.env ?? {}).flatMap(([key, value]) =>
-      /^[a-z]{1,10}$/.test(value) && !CREDENTIAL_NAME.test(key) ? [] : [value],
-    ),
+    ...named(config.env),
     ...argumentSecrets(config.args ?? []),
     ...headers,
     // "Bearer xxx" 里服务器可能只回显后一段。

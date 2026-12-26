@@ -33,6 +33,7 @@ import { Agent } from "../src/agent.js";
 import { CHECKPOINT_PROMPTS, COMPACTION_REFERENCES } from "../src/compaction-presets.js";
 import type { Preset } from "../src/config.js";
 import type { Price } from "../src/cost.js";
+import { lockFile } from "../src/file-lock.js";
 import { EventLog } from "../src/log.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { TaskSessions } from "../src/subagent.js";
@@ -111,8 +112,14 @@ describe("入口参数与会话文件", () => {
       { draft: { id: "d", text: "" }, pending: [queued] },
     ]) {
       writeFileSync(inputs, JSON.stringify(saved));
-      expect(latestSession(tmp)?.endsWith("2026-09-04T04.jsonl")).toBe(true);
+      expect(latestSession(tmp, undefined, true)?.endsWith("2026-09-04T04.jsonl")).toBe(true);
+      // 一次性运行用不上草稿,接上去等于丢掉上一次对话。
+      expect(latestSession(tmp)?.endsWith("2026-09-01T01.jsonl")).toBe(true);
     }
+    // 另一个界面正开着它写草稿:接上一次对话,不报被占用。
+    const held = lockFile(join(tmp, "2026-09-04T04.jsonl"));
+    expect(latestSession(tmp, undefined, true)?.endsWith("2026-09-01T01.jsonl")).toBe(true);
+    held.release();
     rmSync(inputs);
     // 共用会话目录(CLAROOK_SESSIONS、绝对 sessionsDir)时只接当前目录的会话;没记目录的旧会话照旧可选。
     const here = join(tmp, "a");
