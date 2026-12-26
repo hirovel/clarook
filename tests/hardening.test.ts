@@ -414,7 +414,7 @@ describe("错误归一", () => {
     const server = createServer((_req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream" });
       // 后一次出现正好跨过 300 字的截断处:留在末尾的半截也算凭据。
-      const message = `you sent ${key} ${".".repeat(220)} ${key}`;
+      const message = `you sent ${key} ${".".repeat(210)} ${key}`;
       const error = { type: "auth", code: "auth", message };
       res.end(`data: ${JSON.stringify({ type: "error", error })}\n\ndata: [DONE]\n\n`);
     });
