@@ -45,8 +45,14 @@ export function redactCredentials(text: string, headers: Record<string, string>)
   for (const [name, value] of Object.entries(headers)) {
     if (!CREDENTIAL_HEADER.test(name)) continue;
     const sent = value.trim();
-    for (const secret of [sent, sent.replace(/^\S+\s+/, "")])
-      if (secret.length >= 8) clean = clean.replaceAll(secret, "[redacted credential]");
+    for (const secret of [sent, sent.replace(/^\S+\s+/, "")]) {
+      if (secret.length < 8) continue;
+      clean = clean.replaceAll(secret, "[redacted credential]");
+      // 错误文字截断过:末尾可能只剩凭据的前一段。
+      for (let n = secret.length - 1; n >= 8; n--)
+        if (clean.endsWith(secret.slice(0, n)))
+          clean = `${clean.slice(0, -n)}[redacted credential]`;
+    }
   }
   return clean;
 }

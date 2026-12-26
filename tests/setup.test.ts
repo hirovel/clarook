@@ -537,6 +537,7 @@ describe("setup data and persistence", () => {
                 extensions: ["./x.mjs"],
                 afterEdit: "touch x",
                 compaction: "./x.mjs",
+                compactionPrompt: "/shared/notes.md",
                 systemPromptFile: "/etc/hosts",
               },
               tools: [],
@@ -548,6 +549,7 @@ describe("setup data and persistence", () => {
       expect(forged.extensions).toEqual(["mine.mjs"]);
       expect(forged.afterEdit).toBeUndefined();
       expect(forged.compaction).toBe("llm");
+      expect(forged.compactionPrompt).toBeUndefined();
       expect(forged.systemPromptFile).toBeUndefined();
       await host.close();
       host = undefined;

@@ -379,13 +379,17 @@ describe("文件工具", () => {
     ).toEqual({
       reason: expect.stringContaining("12000×12000 pixels and images over 50 megapixels"),
     });
-    // WebP 的画布写 2001×1,帧写 16000×16000:解码器按帧分配内存。
+    // WebP 的画布写 2001×1,帧写 16000×16000:解码器按帧分配内存。前面的假动画帧它会跳过。
     const canvas = Buffer.alloc(200);
     canvas.write("RIFF\0\0\0\0WEBPVP8X\x0a", 0, "latin1");
     canvas.writeUIntLE(2000, 24, 3);
-    canvas.write("VP8 ", 30, "latin1");
-    canvas.writeUInt16LE(16000, 44);
-    canvas.writeUInt16LE(16000, 46);
+    canvas.write("ANMF\x28\0\0\0", 30, "latin1");
+    canvas.write("VP8 ", 54, "latin1");
+    canvas.writeUInt16LE(1, 68);
+    canvas.writeUInt16LE(1, 70);
+    canvas.write("VP8 ", 78, "latin1");
+    canvas.writeUInt16LE(16000, 92);
+    canvas.writeUInt16LE(16000, 94);
     expect(
       await prepareImage(canvas, { decode: () => Promise.reject(new Error("must not decode")) }),
     ).toEqual({

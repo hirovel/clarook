@@ -275,6 +275,8 @@ async function tokenRequest(
     method: "POST",
     headers,
     body,
+    // 正文里有刷新令牌或授权码:不跟着重定向到别处。
+    redirect: "error",
     ...(signal && { signal }),
   });
   if (!response.ok) {

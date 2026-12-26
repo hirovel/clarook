@@ -155,6 +155,8 @@ function gitArgs({ root, gitDir }: GitRepo, args: readonly string[]): string[] {
 function gitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return {
     ...Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith("GIT_"))),
+    // 报错按英文认出原因那一行;只换界面文字的语言,不动字符集。
+    LANGUAGE: "en",
     GIT_TERMINAL_PROMPT: "0",
     GIT_NO_LAZY_FETCH: "1",
     GIT_OPTIONAL_LOCKS: "0",

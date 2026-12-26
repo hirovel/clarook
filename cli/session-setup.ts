@@ -1,4 +1,6 @@
 // 只保存可序列化工作配置。连接、凭据、界面偏好都不从历史恢复。
+
+import { summaryPrompt } from "../src/compaction-presets.js";
 import type { Preset } from "../src/config.js";
 import { type AgentEvent, now } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
@@ -119,14 +121,16 @@ export function restoreSessionSetup(
   // 一次性模式与 RPC 本来就不从日志取扩展清单;项目信任同理,不随会话恢复。
   const current = values as Record<string, unknown>;
   const keys: (keyof Preset)[] = [...CODE_KEYS, ...FILE_KEYS];
-  // 压缩策略写成模块路径时同样执行代码;内置名照记录恢复。
-  if (
-    values.compaction !== undefined &&
-    isCompactionModulePath(values.compaction) &&
-    values.compaction !== defaults.compaction
-  ) {
-    keys.push("compaction");
-    missing.push("compaction");
+  // 压缩策略写成模块路径时同样执行代码,摘要模板写成 .md 路径时同样读文件;内置名照记录恢复。
+  const names = {
+    compaction: (value: string) => !isCompactionModulePath(value),
+    compactionPrompt: (value: string) => summaryPrompt(value) !== undefined,
+  };
+  for (const key of ["compaction", "compactionPrompt"] as const) {
+    const value = values[key];
+    if (value === undefined || value === defaults[key] || names[key](value)) continue;
+    keys.push(key);
+    missing.push(key);
   }
   for (const key of keys) {
     if (defaults[key] === undefined) delete current[key];

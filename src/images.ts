@@ -163,24 +163,26 @@ function webpFrameSize(data: Buffer, at: number): ImageSize {
 }
 
 /**
- * 带扩展头的 WebP:画布与第一帧取大的。规范要求单帧图的两者相等,但解码器按帧的尺寸分配内存:
+ * 带扩展头的 WebP:画布与各帧取大的。规范要求单帧图的两者相等,但解码器按帧的尺寸分配内存,
+ * 没有动画标志时还会跳过动画帧去解后面的:
  * 54 字节的文件写着 2001×1 的画布、16000×16000 的帧,能占 2 GB、跑 6 秒。
  */
 function extendedWebpSize(data: Buffer): ImageSize {
   const canvas = { widthPx: data.readUIntLE(24, 3) + 1, heightPx: data.readUIntLE(27, 3) + 1 };
-  for (let at = 12; at + 18 <= data.length; ) {
-    const chunk = data.toString("ascii", at, at + 4);
-    if (chunk === "VP8 " || chunk === "VP8L") {
-      const frame = webpFrameSize(data, at);
-      return {
-        widthPx: Math.max(canvas.widthPx, frame.widthPx),
-        heightPx: Math.max(canvas.heightPx, frame.heightPx),
-      };
+  const scan = (from: number, end: number) => {
+    for (let at = from; at + 18 <= end; ) {
+      const chunk = data.toString("ascii", at, at + 4);
+      const size = data.readUInt32LE(at + 4);
+      const next = at + 8 + size + (size % 2);
+      if (chunk === "VP8 " || chunk === "VP8L") {
+        const frame = webpFrameSize(data, at);
+        canvas.widthPx = Math.max(canvas.widthPx, frame.widthPx);
+        canvas.heightPx = Math.max(canvas.heightPx, frame.heightPx);
+      } else if (chunk === "ANMF") scan(at + 24, Math.min(end, next)); // 16 字节参数之后是它自己的图像块。
+      at = next;
     }
-    // 动画帧的 16 字节参数之后就是它自己的图像块。
-    const size = data.readUInt32LE(at + 4);
-    at += chunk === "ANMF" ? 24 : 8 + size + (size % 2);
-  }
+  };
+  scan(12, data.length);
   return canvas;
 }
 

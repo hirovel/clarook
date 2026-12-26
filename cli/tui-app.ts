@@ -1429,7 +1429,11 @@ export function createTuiApp(
         ctx.view.shellAsText = shellAsText;
       });
       if (!cleared) ctx.draftImages = images;
-      else tui.requestRender();
+      else {
+        // 刚发出的消息还在读图时,清掉草稿就是不发了。
+        ctx.inputReading?.abort();
+        tui.requestRender();
+      }
       return cleared;
     }
 
@@ -1470,7 +1474,10 @@ export function createTuiApp(
     }
 
     const pasteInput = async (get: (signal: AbortSignal) => Promise<ClipboardInput>) => {
-      if (ctx.inputReading) return;
+      if (ctx.inputReading) {
+        ctx.note(c.muted("Still preparing your input; paste again after it is ready."));
+        return;
+      }
       const reading = new AbortController();
       ctx.inputReading = reading;
       tui.requestRender();
@@ -1564,7 +1571,12 @@ export function createTuiApp(
         }
         if (data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~")) {
           const pasted = data.slice(6, -6);
-          if (/\.(png|jpe?g|gif|webp)["']?\s*$/i.test(pasted.trim()) && !/[\r\n]/.test(pasted)) {
+          // 上一次输入还在读图时当普通文字放进输入框,不丢掉。
+          if (
+            !ctx.inputReading &&
+            /\.(png|jpe?g|gif|webp)["']?\s*$/i.test(pasted.trim()) &&
+            !/[\r\n]/.test(pasted)
+          ) {
             void pasteInput(async () => ({ text: pasted }));
             return { consume: true };
           }

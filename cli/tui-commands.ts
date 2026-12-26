@@ -243,7 +243,8 @@ async function submitMessage(
     ctx.inputReading = undefined;
   }
   if (reading.signal.aborted) {
-    ctx.note(c.muted("Not sent. Your draft is kept."));
+    const kept = ctx.editor.getExpandedText().trim() !== "";
+    ctx.note(c.muted(kept ? "Not sent. Your draft is kept." : "Not sent."));
     return;
   }
   const inputId = ctx.deps.inputs?.draftId;

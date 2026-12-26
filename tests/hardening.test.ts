@@ -413,7 +413,9 @@ describe("错误归一", () => {
     // 状态 200 的流里用 error 事件回显的,三种协议都换掉;正文与 body 字段一样处理。
     const server = createServer((_req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream" });
-      const error = { type: "auth", code: "auth", message: `you sent ${key}` };
+      // 后一次出现正好跨过 300 字的截断处:留在末尾的半截也算凭据。
+      const message = `you sent ${key} ${".".repeat(220)} ${key}`;
+      const error = { type: "auth", code: "auth", message };
       res.end(`data: ${JSON.stringify({ type: "error", error })}\n\ndata: [DONE]\n\n`);
     });
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -426,7 +428,7 @@ describe("错误归一", () => {
         expect(error).toMatchObject({
           message: expect.stringContaining("you sent [redacted credential]"),
         });
-        expect(JSON.stringify(error)).not.toContain(key);
+        expect(`${error} ${JSON.stringify(error)}`).not.toContain(key.slice(0, 8));
       }
     } finally {
       server.close();

@@ -50,7 +50,7 @@ import { applyTheme, currentTheme, resolveTheme, type ThemeColors } from "./them
 import { createTuiApp, type TuiApp } from "./tui-app.js";
 import type { SessionTarget, SwitchedSession, SwitchHooks } from "./tui-context.js";
 import { visibleFormatChars, visibleSourceText } from "./tui-format.js";
-import type { Terminal } from "./ui/index.js";
+import { isViewportTUI, type Terminal } from "./ui/index.js";
 
 type Session = ReturnType<typeof openSession> & { sessions: TaskSessions };
 type Runtime = NonNullable<Awaited<ReturnType<typeof prepareSessionRuntime>>>;
@@ -873,8 +873,10 @@ export async function startTuiSession(options: {
               old.view.note(`Theme not reloaded: ${errorMessage(error)}`);
             }
           // 只读视图换成同一个会话准备好的视图(启动恢复):内容马上由新视图整屏重画,不再抄进终端回滚。
-          // 换到别的会话时照旧抄一份。
-          const sameHistory = !old.runtime && old.session.sessionFile === session.sessionFile;
+          // 全屏模式下同一会话重载也一样;换到别的会话时照旧抄一份。
+          const sameHistory =
+            old.session.sessionFile === session.sessionFile &&
+            (!old.runtime || (reloading && isViewportTUI(old.view.tui)));
           old.view.stop(sameHistory ? { preserveScreen: true } : undefined);
           let view: TuiApp | undefined;
           const previousBoot = boot;

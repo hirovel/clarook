@@ -10,8 +10,15 @@
 // 以上是 dark 色板;light 的规则写在色板旁。颜色函数在调用时读取当前色板。
 // 不用外框包正文;短连接线表达归属,层次主要靠明暗。
 // 选中项统一泥金加粗与 › 光标,不加反白或底带。说明与正文保留自己的明暗;操作提示放底部。
-import { existsSync, type FSWatcher, readdirSync, readFileSync, watch } from "node:fs";
-import { basename, join } from "node:path";
+import {
+  existsSync,
+  type FSWatcher,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  watch,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { runInThisContext } from "node:vm";
 import { clarookHome, readJsonFile } from "../src/config.js";
 import { ANSI16, ansi256, ensureContrast, luminance, oklch, type Rgb } from "./color.js";
@@ -402,22 +409,25 @@ export function watchUserTheme(
       reported = message;
     }
   };
-  let watcher: FSWatcher;
+  const watchers: FSWatcher[] = [];
   try {
-    watcher = watch(dir, { persistent: false }, (_event, changed) => {
-      // 有的平台不给文件名:当作命中。
-      if (changed && changed !== `${name}.json`) return;
-      clearTimeout(timer);
-      timer = setTimeout(reread, 100);
-    });
+    // 文件是链接时(dotfiles),改动发生在它指的那个目录。
+    for (const path of new Set([file, realpathSync(file)])) {
+      const watcher = watch(dirname(path), { persistent: false }, (_event, changed) => {
+        // 有的平台不给文件名:当作命中。
+        if (changed && changed !== basename(path)) return;
+        clearTimeout(timer);
+        timer = setTimeout(reread, 100);
+      });
+      watcher.on("error", () => watcher.close());
+      watchers.push(watcher);
+    }
   } catch {
     // 监视数用完或文件系统不支持:没有自动重读,仍可 /reload。
-    return () => {};
   }
-  watcher.on("error", () => watcher.close());
   return () => {
     clearTimeout(timer);
-    watcher.close();
+    for (const watcher of watchers) watcher.close();
   };
 }
 

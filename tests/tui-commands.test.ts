@@ -1716,6 +1716,9 @@ describe("提交", () => {
         const waiting = app.submit("once more @pic.bmp");
         await app.submit("once more @pic.bmp");
         expect(doc(app)).toContain("Still preparing your input");
+        // 这时粘贴一行以图片路径结尾的文字不丢。
+        term.feed("\x1b[200~then look at other.png\x1b[201~");
+        expect(doc(app)).toContain("then look at other.png");
         term.feed("\x1b");
         await waiting;
         expect(doc(app)).toContain("Not sent. Your draft is kept.");
