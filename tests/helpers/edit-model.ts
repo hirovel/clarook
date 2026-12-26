@@ -1,6 +1,6 @@
 // 编辑动作的朴素模型:一整个字符串、一个光标、一叠快照。单行输入框与多行编辑器都拿它核对。
 // 它不分行存、不缓存、不管显示,所以每个动作只有一两行;被测代码的结果必须与它相同。
-import { graphemes } from "../../cli/ui/text.js";
+import { graphemes, visibleWidth } from "../../cli/ui/text.js";
 
 /** 字母数字连成的词,或一串符号。汉字没有空格,另外按词典分。 */
 const LATIN = "(?:(?!\\p{Script=Han})[\\p{L}\\p{M}\\p{N}_])+";
@@ -74,7 +74,7 @@ export class EditModel {
   private readonly past: { text: string; at: number }[] = [];
   private readonly killed: string[] = [];
   private last: "type" | "kill" | "yank" | undefined;
-  /** 连续上下移动时想停的列。 */
+  /** 连续上下移动时想停的屏幕列。 */
   private goal: number | undefined;
 
   constructor(
@@ -151,14 +151,15 @@ export class EditModel {
     else {
       const target = rows[Math.max(0, Math.min(rows.length - 1, wanted))] as (typeof rows)[number];
       if (target === rows[from]) return;
-      const goal = this.goal ?? this.at - (rows[from] as (typeof rows)[number]).start;
-      // 折行处的那一列属于下一段,所以不是最后一段时停在它前面一列。
-      const at = Math.min(target.start + goal, target.last ? target.end : target.end - 1);
-      // 不停在一个字素中间。
+      const source = rows[from] as (typeof rows)[number];
+      const goal = this.goal ?? visibleWidth(this.text.slice(source.start, this.at));
+      // 停在那一列,或它左边最近的字界。折行处的那一列属于下一段,所以不是最后一段时停在末字之前。
       let start = target.start;
       for (const { segment } of graphemes.segment(this.text.slice(target.start, target.end))) {
-        if (start + segment.length > at) break;
-        start += segment.length;
+        const next = start + segment.length;
+        if (visibleWidth(this.text.slice(target.start, next)) > goal) break;
+        if (next === target.end && !target.last) break;
+        start = next;
       }
       this.at = start;
       this.goal = goal;

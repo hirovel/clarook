@@ -489,7 +489,10 @@ export class Markdown implements Component {
       return Array.from({ length: height }, (_, at) => {
         const parts = cells.map((cell, i) => {
           const text = cell[at] ?? "";
-          return style(text + " ".repeat(Math.max(0, (widths[i] as number) - visibleWidth(text))));
+          const room = Math.max(0, (widths[i] as number) - visibleWidth(text));
+          const align = table.align[i];
+          const left = align === "right" ? room : align === "center" ? Math.floor(room / 2) : 0;
+          return style(" ".repeat(left) + text + " ".repeat(room - left));
         });
         return `│ ${parts.join(" │ ")} │`;
       });

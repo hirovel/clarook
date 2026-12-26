@@ -210,10 +210,8 @@ export class Editor implements EditorComponent, Focusable {
   private readonly killRing = new KillRing();
   private lastAction: "type" | "kill" | "yank" | undefined;
   private jump: "forward" | "backward" | undefined;
-  /** 上下移动途中经过较短的行时,记住原先想停的列。 */
-  private preferredCol: number | undefined;
-  /** 落点在一个多单元字素中间时被挪到它的开头;记住原来的列,继续上下移动时从那里算。 */
-  private snappedFrom: number | undefined;
+  /** 连续上下移动时想停的屏幕列,从第一次移动时算起;较短的行与宽字符会让实际停的列更靠左。 */
+  private goalCol: number | undefined;
   private readonly undoStack: Snapshot[] = [];
 
   constructor(
@@ -315,8 +313,7 @@ export class Editor implements EditorComponent, Focusable {
   /** 改列并忘掉上下移动留下的列记忆。 */
   private setCol(col: number): void {
     this.state.col = col;
-    this.preferredCol = undefined;
-    this.snappedFrom = undefined;
+    this.goalCol = undefined;
   }
   private remember(): void {
     this.undoStack.push({
@@ -404,8 +401,7 @@ export class Editor implements EditorComponent, Focusable {
       return;
     }
     this.state = draft;
-    this.preferredCol = undefined;
-    this.snappedFrom = undefined;
+    this.goalCol = undefined;
     this.scroll = 0;
     this.changed();
   }
@@ -453,48 +449,33 @@ export class Editor implements EditorComponent, Focusable {
   private moveToVisual(lines: VisualLine[], from: number, to: number): void {
     const source = lines[from];
     const target = lines[to];
-    if (!source || !target) return;
-    const column =
-      this.snappedFrom !== undefined
-        ? this.snappedFrom -
-          (lines[this.visualIndex(lines, source.line, this.snappedFrom)] as VisualLine).start
-        : this.state.col - source.start;
-    // 折行段的最后一列留给"下一段的开头",所以非末段能停的最大列少一。
-    const reach = (index: number, each: VisualLine) =>
-      this.lastOfLine(lines, index) ? each.length : Math.max(0, each.length - 1);
-    const sourceMax = reach(from, source);
-    const targetMax = reach(to, target);
-    let goal: number;
-    if (this.preferredCol === undefined || column < sourceMax) {
-      // 目标行不够长:停在它的末尾,并记住本来想去的列。
-      this.preferredCol = targetMax < column ? column : undefined;
-      goal = Math.min(column, targetMax);
-    } else if (targetMax < column || targetMax < this.preferredCol) goal = targetMax;
-    else {
-      goal = this.preferredCol;
-      this.preferredCol = undefined;
-    }
+    if (!source || !target || from === to) return;
+    this.goalCol ??= visibleWidth(this.current.slice(source.start, this.state.col));
     const text = this.state.lines[target.line] ?? "";
+    const rowEnd = target.start + target.length;
     this.state.line = target.line;
-    this.state.col = Math.min(target.start + goal, text.length);
-    for (const part of this.graphemesOf(text)) {
-      if (part.index > this.state.col) break;
-      const end = part.index + part.segment.length;
-      if (part.segment.length <= 1 || this.state.col >= end) continue;
-      if (part.index < target.start && to > from) {
-        // 一个粘贴记号折了好几行,往下走时落在它的后续行上:直接跳到记号之后的那一行。
+    this.state.col = target.start;
+    // 从这一行开头数到想停的列,停在它或它左边最近的字界。
+    let used = 0;
+    for (const { index, segment } of this.graphemesOf(text)) {
+      const end = index + segment.length;
+      if (end <= target.start) continue;
+      used += visibleWidth(text.slice(Math.max(index, target.start), Math.min(end, rowEnd)));
+      // 折行处的那一列属于下一段,所以不是最后一段时停在末字之前。
+      const beyond = end > rowEnd || (end === rowEnd && !this.lastOfLine(lines, to));
+      if (used <= this.goalCol && !beyond) {
+        this.state.col = end;
+        continue;
+      }
+      if (index < target.start) {
+        // 一个粘贴记号折了好几行,落在它的后续行上:往下走时跳到记号之后的那一行,否则停在记号开头。
         let next = to + 1;
         while (lines[next]?.line === target.line && (lines[next] as VisualLine).start < end) next++;
-        if (next < lines.length) {
-          this.moveToVisual(lines, from, next);
-          return;
-        }
+        if (to > from && next < lines.length) this.moveToVisual(lines, from, next);
+        else this.state.col = index;
       }
-      this.snappedFrom = this.state.col;
-      this.state.col = part.index;
       return;
     }
-    this.snappedFrom = undefined;
   }
 
   private vertical(delta: number): void {
@@ -514,12 +495,7 @@ export class Editor implements EditorComponent, Focusable {
       else if (line < lines.length - 1) {
         this.state.line++;
         this.setCol(0);
-      } else {
-        // 已经在全文末尾:再按上键时,回到这一列而不是更短行的行尾。
-        const visual = this.visualLines();
-        const here = visual[this.currentVisual(visual)];
-        if (here) this.preferredCol = col - here.start;
-      }
+      } else this.setCol(col);
     } else if (col > 0) {
       const before = this.graphemesOf(this.before);
       this.setCol(col - (before[before.length - 1]?.segment.length ?? 1));

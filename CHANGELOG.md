@@ -144,6 +144,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- Markdown tables follow the column alignment written in the separator row (`:---:` centers, `---:` aligns right), also in cells that wrap.
+- The up, down and page keys in the input keep the screen column. Between Chinese, emoji and Latin lines the cursor used to jump sideways, because the column was counted in characters.
 - A llama.cpp download that stopped before it finished was reported as finished. It now fails with a message, `/llama` and `clarook llama list` show the model as `incomplete`, and picking it again continues it.
 - Stopping a llama.cpp download no longer waits forever.
 - Stopping a llama.cpp download while the server is still checking the files stops it as soon as the server answers. It used to say "cancelled" while the download went on.
