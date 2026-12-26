@@ -658,6 +658,35 @@ describe("按模型的能力数据与强度映射", () => {
     expect(openaiEffortParams("off", "string-thinking")).toEqual({ thinking: "none" });
     expect(openaiEffortParams("high", "enable-thinking")).toEqual({ enable_thinking: true });
     expect(openaiEffortParams("off", "enable-thinking")).toEqual({ enable_thinking: false });
+    // 模板参数由配置给:常量原样发,引用按这次请求的强度解析;没设强度时引用不发。
+    const template = {
+      enable_thinking: { $var: "thinking.enabled" },
+      budget_mode: { $var: "thinking.enabled", omitWhenOff: true },
+      reasoning_effort: { $var: "thinking.effort" },
+      keep: "all",
+    } as const;
+    expect(openaiEffortParams("low", "chat-template", template)).toEqual({
+      chat_template_kwargs: {
+        enable_thinking: true,
+        budget_mode: true,
+        reasoning_effort: "low",
+        keep: "all",
+      },
+    });
+    expect(openaiEffortParams("off", "chat-template", template)).toEqual({
+      chat_template_kwargs: { enable_thinking: false, keep: "all" },
+    });
+    expect(openaiEffortParams(undefined, "chat-template", template)).toEqual({
+      chat_template_kwargs: { keep: "all" },
+    });
+    expect(openaiEffortParams("high", "chat-template")).toEqual({});
+    expect(openaiEffortParams("off", "baseten", template)).toEqual({
+      chat_template_args: { enable_thinking: false, keep: "all" },
+    });
+    // 声明了级别的模型另收 reasoning_effort。
+    expect(
+      openaiEffortParams("high", "baseten", { on: template.enable_thinking }, ["high"]),
+    ).toEqual({ chat_template_args: { on: true }, reasoning_effort: "high" });
     expect(openaiEffortParams("xhigh", "openrouter")).toEqual({ reasoning: { effort: "xhigh" } });
     expect(openaiEffortParams("off", "openrouter")).toEqual({ reasoning: { effort: "none" } });
     expect(openaiEffortParams("low", "qwen")).toEqual({

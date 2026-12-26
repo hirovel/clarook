@@ -3,6 +3,7 @@ import type { Preset } from "./config.js";
 import { fmtUsd } from "./cost.js";
 import {
   getSetting,
+  isPathSetting,
   MCP_EXPOSURE_LABELS,
   type McpExposure,
   PRESET_SETTINGS,
@@ -91,6 +92,28 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
     reason:
       "Project resources run code, start MCP servers or change instructions with your permissions. A project's own settings.json cannot set this; only your config, a preset or the command line can.",
   },
+  systemPromptFile: {
+    title: "System prompt file",
+    effect:
+      "Replaces the whole built-in system prompt with this file, including project instructions and skills. SYSTEM.md files are not read then. A relative path starts at the session folder.",
+    reason: "Leave it unset unless you maintain a complete prompt of your own.",
+    example: "/home/me/prompts/system.md",
+  },
+  appendSystemPromptFile: {
+    title: "Appended prompt file",
+    effect:
+      "Adds the text of this file to the system prompt. APPEND_SYSTEM.md files are not read then. A relative path starts at the session folder.",
+    reason: "Use it to add standing rules and keep the built-in prompt.",
+    example: "/home/me/prompts/rules.md",
+  },
+  extensions: {
+    title: "Extension modules",
+    effect:
+      "Loads these modules at start, in this order, after automatic extensions. An --extension flag replaces the list. A relative path starts at the session folder.",
+    reason:
+      "Modules in an extensions folder load on their own; list only the ones that live elsewhere. An extension runs with your user's permissions.",
+    example: '["/home/me/tools/review.mjs", "./dev/note.ts"]',
+  },
   extensionDiscovery: {
     title: "Automatic extensions",
     effect:
@@ -159,6 +182,14 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
       "Requests a reasoning level for ordinary turns and built-in summary calls. Unset follows provider settings. Supported levels depend on the model.",
     reason:
       "Leave effort unset to use the model's default. More effort can cost more time and tokens; quality must be compared on your tasks.",
+  },
+  modelCycle: {
+    title: "Models to cycle through",
+    effect:
+      "Limits the models that the cycle keys and the RPC cycle_model command rotate through. An entry is provider/model, a bare name, or a pattern with * and ?. A :high style suffix also sets the effort when that model's turn comes. Models without an API key are skipped.",
+    reason:
+      "The empty list cycles through every configured model. The keys are unbound: bind app.model.cycleForward and app.model.cycleBackward under keybindings in the config.",
+    example: "anthropic/* openai/gpt-5.5:high",
   },
   "prompt.sections": {
     title: "Prompt sections",
@@ -718,12 +749,15 @@ export function setupValue(def: SettingDef, value: unknown): string {
     screen: { alt: "Alternate screen", main: "Terminal scrollback" },
   };
   if (labels[def.key]?.[String(value)]) return labels[def.key]?.[String(value)] as string;
+  if (def.key === "modelCycle" && !(value as string[] | undefined)?.length)
+    return "All configured models";
   if (def.type === "bool") return value ? "On" : "Off";
   if (def.type === "list")
     return `${Array.isArray(value) ? value.length : 0} ${def.key === "tools.disable" ? "disabled" : "selected"}`;
   if (def.type === "map") return `${Object.keys((value ?? {}) as object).length} custom previews`;
   // 文本项没有缺省就是没设;不能显示成选出来的 "Automatic"(见 afterEdit)。
-  if (def.type === "text" && value === undefined) return "Not set";
+  if ((def.type === "text" || def.type === "path") && value == null) return "Not set";
+  if (def.type === "paths") return `${Array.isArray(value) ? value.length : 0} listed`;
   return value === undefined ? "Automatic" : String(value);
 }
 
@@ -750,6 +784,10 @@ export function mergeSetup(base: Preset, next: Preset): Preset {
   return merge(base as Record<string, unknown>, next as Record<string, unknown>) as Preset;
 }
 
+/** 记录里的“没设”:列表是空表,其余是 null。 */
+export const emptySetting = (def: SettingDef): [] | null =>
+  def.type === "list" || def.type === "paths" ? [] : null;
+
 /** 只保存登记的设置,避免把供应商连接信息或凭据混进方案。 */
 export function setupSnapshot(
   defs: readonly SettingDef[],
@@ -767,7 +805,7 @@ export function setupSnapshot(
       at = at[part] as Record<string, unknown>;
     }
     // JSON 会丢弃 undefined;快照要保留“无限制/自动”,不能在下次启动继承后来改的 defaults。
-    at[parts.at(-1) as string] = structuredClone(value ?? (def.type === "list" ? [] : null));
+    at[parts.at(-1) as string] = structuredClone(value ?? emptySetting(def));
   }
   return preset as Preset;
 }
@@ -778,7 +816,8 @@ export function setupSnapshot(
  */
 export function replaceSetup(base: Preset | undefined, values: Preset): Preset {
   let remaining = base ?? {};
-  for (const def of PRESET_SETTINGS) remaining = setSetting(remaining, def.key, undefined);
+  for (const def of PRESET_SETTINGS)
+    if (!isPathSetting(def)) remaining = setSetting(remaining, def.key, undefined);
   return mergeSetup(remaining, values);
 }
 

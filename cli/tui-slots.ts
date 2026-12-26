@@ -510,7 +510,7 @@ export async function cycleEffort(ctx: TuiContext): Promise<void> {
 }
 
 /** 强度级别:缺省不传;设了就记进每条 request 事件,下一请求生效。 */
-async function setEffort(ctx: TuiContext, arg: string): Promise<string> {
+export async function setEffort(ctx: TuiContext, arg: string): Promise<string> {
   const levels = ctx.model.effortLevels;
   if (arg === "auto") {
     await applySettingNow(ctx, settingDef("effort") as SettingDef, undefined);

@@ -76,6 +76,17 @@ describe("开关登记表", () => {
     expect(shape({ compactionPrompt: 5 })).toThrow(
       /^Invalid compactionPrompt 5 in defaults of .+: compactionPrompt takes a string$/,
     );
+    // 写错形态时不能照用:字符串的 extensions 会被拆成一个个字符。
+    expect(shape({ extensions: "a.mjs" })).toThrow(
+      /^Invalid extensions "a\.mjs" in defaults of .+: extensions takes a list of paths$/,
+    );
+    expect(shape({ systemPromptFile: 5 })).toThrow("systemPromptFile takes a path");
+    expect(shape({ model: 5 })).toThrow(
+      /^Invalid model 5 in defaults of .+: model takes a string$/,
+    );
+    expect(shape({ compaction: "zip" })).toThrow(
+      /^Invalid compaction "zip" in defaults of .+: unknown compaction strategy "zip"; choices: summary llm clear pipeline native, or a module path$/,
+    );
     expect(
       applyPreset(parseCommonArgs([]), config({ mcpReconnect: ["github"] })).mcpReconnect,
     ).toEqual(["github"]);
@@ -174,6 +185,10 @@ describe("开关登记表", () => {
 
       "tools.disable": ["bash"],
       mcpReconnect: ["browser"],
+      modelCycle: ["p/*", "m:high"],
+      extensions: ["./my tools/a, b.mjs"],
+      systemPromptFile: "./my prompts/system.md",
+      appendSystemPromptFile: "append.md",
       saveInputs: false,
       sessionSync: "full",
       toolPrompts: "rules",
@@ -264,6 +279,10 @@ describe("开关登记表", () => {
 
       "tools.disable": args.disabledTools,
       mcpReconnect: args.mcpReconnect,
+      modelCycle: args.modelCycle,
+      extensions: args.extensions,
+      systemPromptFile: args.systemPromptFile,
+      appendSystemPromptFile: args.appendSystemPromptFile,
       saveInputs: args.saveInputs,
       sessionSync: args.sessionSync,
       toolPrompts: args.toolPrompts,
@@ -685,6 +704,13 @@ describe("开关登记表", () => {
     });
     expect(parseSetting(def("prompt.sections"), "role,env")).toEqual(["role", "env"]);
     expect(parseSetting(def("tools.disable"), "bash fetch")).toEqual(["bash", "fetch"]);
+    // 带空格的一个路径不拆;多个路径写成 JSON 列表。
+    expect(parseSetting(def("extensions"), "./my tools/a.mjs")).toEqual(["./my tools/a.mjs"]);
+    expect(parseSetting(def("extensions"), '["a.mjs","./b, c.mjs"]')).toEqual([
+      "a.mjs",
+      "./b, c.mjs",
+    ]);
+    expect(() => parseSetting(def("extensions"), '["a.mjs",1]')).toThrow("list of paths");
     expect(
       parseSetting(def("prompt.skills.sources"), '{"./custom  skills":"on","user-clarook":"off"}'),
     ).toEqual({ "./custom  skills": "on", "user-clarook": "off" });

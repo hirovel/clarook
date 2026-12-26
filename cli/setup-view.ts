@@ -11,12 +11,14 @@ import {
   DEFAULT_SKILL_SOURCES,
   defaultPreset,
   formatSetting,
+  isPathSetting,
   MCP_SERVER_SETTINGS,
   PRESET_SETTINGS,
   parseSetting,
   type SettingDef,
   setSetting,
   settingDef,
+  settingText,
 } from "../src/settings.js";
 import {
   configuredValue,
@@ -29,6 +31,7 @@ import {
 } from "../src/setup.js";
 import { STATUS_WIDGETS, type StatusStyle } from "../src/status-bar.js";
 import { K, keyLabel, listStep, pressed, stepIndex } from "./keybindings.js";
+import { selectableModels } from "./model-settings.js";
 import { skillSizeHint, skillSources } from "./prompt.js";
 import { loadSummaryPrompt } from "./strategies.js";
 import { c, G, selectedText } from "./theme.js";
@@ -155,6 +158,11 @@ export class SetupView implements Component {
       .filter((s) => s.name === name)
       .map((s) => s.path);
     return `${paths.join("\n") || name}\n${Object.hasOwn(DEFAULT_SKILL_SOURCES, name) ? "Built-in directory; follows the user or project location. Disable to exclude it." : "Custom directory. Delete removes this source from configuration only."}\nEach folder with a SKILL.md is a skill; other folders are searched further down, skipping hidden folders and node_modules. First discovered name wins.`;
+  }
+
+  private models(): ReturnType<typeof selectableModels> {
+    const { settings } = this.deps.ctx.deps;
+    return settings ? selectableModels(settings) : [];
   }
 
   private settingRow(def: SettingDef): Row {
@@ -509,7 +517,7 @@ export class SetupView implements Component {
       ];
     if (!def) return [];
     return [
-      ...(m.kind === "choices" && ["number", "text"].includes(def.type)
+      ...(m.kind === "choices" && ["number", "text", "path", "paths"].includes(def.type)
         ? [{ title: "Custom value", run: () => this.startText("value", def) }]
         : []),
       {
@@ -584,24 +592,26 @@ export class SetupView implements Component {
                     ...configured,
                   ]),
                 ]
-              : def.items
-                ? [...def.items]
-                : [
-                    ...new Set([
-                      ...this.deps.ctx.tools
-                        .filter((t) => def.key !== "tools.disable" || t.name !== "plan")
-                        .map((t) => t.name),
-                      ...configured,
-                    ]),
-                  ];
+              : def.key === "modelCycle"
+                ? [...new Set([...this.models().map((model) => model.name), ...configured])]
+                : def.items
+                  ? [...def.items]
+                  : [
+                      ...new Set([
+                        ...this.deps.ctx.tools
+                          .filter((t) => def.key !== "tools.disable" || t.name !== "plan")
+                          .map((t) => t.name),
+                        ...configured,
+                      ]),
+                    ];
       this.mode = { kind: "members", def, names };
       return;
     }
     const values =
       def.key === "model"
-        ? (this.deps.ctx.deps.settings?.listModels() ?? []).map((label) => ({
-            label,
-            note: "Configured model",
+        ? this.models().map(({ name, catalogue }) => ({
+            label: name,
+            note: catalogue ? "From the model catalogue" : "Configured model",
           }))
         : (def.values ?? []);
     const items: Choice[] = values.map((v) => {
@@ -635,7 +645,7 @@ export class SetupView implements Component {
       kind: "text",
       purpose,
       ...(def && { def }),
-      text: purpose === "value" && def ? String(this.read(def) ?? "") : "",
+      text: purpose === "value" && def ? settingText(def, this.read(def)) : "",
     };
   }
 
@@ -709,7 +719,10 @@ export class SetupView implements Component {
       const name = m.text.trim();
       const settings = this.deps.ctx.deps.settings;
       if (!settings?.savePreset) throw new Error("Saving presets is not available here.");
-      const values = setupSnapshot(PRESET_SETTINGS, (def) => this.read(def));
+      const values = setupSnapshot(
+        PRESET_SETTINGS.filter((def) => !isPathSetting(def)),
+        (def) => this.read(def),
+      );
       // 模型只记录名字;凭据始终留在登录入口。
       const model =
         this.scope === "session"

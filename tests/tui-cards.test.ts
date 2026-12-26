@@ -728,6 +728,7 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
 
   it("请求失败保留错误和恢复入口,执行结束后仍可继续输入", async () => {
     let attempt = 0;
+    let midFrame = "";
     const provider: Provider = {
       model: "fake-model",
       async complete({ messages: _messages }, _tools, opts) {
@@ -750,6 +751,7 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
           opts?.onStream?.({ type: "reasoning/delta", delta: "FAILED_TAIL" });
           opts?.onStream?.({ type: "text/delta", delta: "FAILED_REPLY " });
           opts?.onStream?.({ type: "text/delta", delta: "LAST_FRAGMENT" });
+          midFrame = text(app);
           opts?.onStream?.({ type: "attempt/end", state: "error" });
           throw new Error("网络断了");
         }
@@ -762,6 +764,9 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     const { app, term, log } = boot(provider);
     try {
       await app.submit("x");
+      // 同一帧里后到的增量先攒着,不逐个重排累计全文;请求结束时补齐。
+      expect(midFrame).toContain("FAILED_REPLY");
+      expect(midFrame).not.toContain("LAST_FRAGMENT");
       let shown = text(app);
       expect(shown).toContain("✗ request #1 failed");
       expect(shown).toContain("网络断了");

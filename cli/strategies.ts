@@ -15,7 +15,8 @@ import {
 } from "../src/compaction-presets.js";
 import type { Preset } from "../src/config.js";
 import type { CompactionConfig } from "../src/loop.js";
-import { isCompactionModulePath, parsePreservation } from "./args.js";
+import { validateCompactionName } from "../src/settings.js";
+import { parsePreservation } from "./args.js";
 import { acquireExtensionCode } from "./extension-code.js";
 
 /** 自动压缩阈值之下预留给回复与工具结果的 token 数。 */
@@ -30,14 +31,6 @@ export const BUILTIN_STRATEGIES: Record<string, (options?: SummaryOptions) => Co
     summary: (options) => checkpointSummary(options),
     native: () => nativeCompact(),
   };
-
-/** 保存配置只验证名称语法,不能为检查模块路径提前执行用户脚本。 */
-export function validateCompactionName(name: string): void {
-  if (Object.hasOwn(BUILTIN_STRATEGIES, name) || isCompactionModulePath(name)) return;
-  throw new Error(
-    `unknown compaction strategy "${name}"; choices: ${Object.keys(BUILTIN_STRATEGIES).join(" ")}, or a module path`,
-  );
-}
 
 export type CompactionSettings = Pick<
   Preset,

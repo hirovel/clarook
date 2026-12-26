@@ -28,14 +28,14 @@
 
 | 命令 | 字段 | 说明 |
 |---|---|---|
-| `get_available_models` | | `models`：`provider` 与 `id` |
+| `get_available_models` | | `models`：`provider` 与 `id`，先是已配置的模型，然后是[目录里的模型](models.md) |
 | `set_model` | `provider`、`modelId` | 运行中、模型不在列表内或供应商缺少 key 时拒绝 |
 | `get_available_thinking_levels` | | 当前模型声明的 `levels`；未声明时给出全部六级 |
 | `set_thinking_level` | `level`：`off`、`low`、`medium`、`high`、`xhigh`、`max`，或用 `auto` 表示不再发送 | 下一次请求生效 |
 | `set_steering_mode`、`set_follow_up_mode` | `mode`：`all` 或 `one-at-a-time` | |
 | `clear_queue` | | 返回被清掉的 `steering` 与 `followUp` 文本。扩展排入的消息保留 |
 | `compact` | `customInstructions`（可选） | 运行中拒绝，请先发 `abort`。压缩结束后回执，含 `summary`、`tokensBefore`、`coversFrom`、`coversUpTo`、`strategy`。会话太短无可压缩时 `success` 为 false |
-| `cycle_model`、`cycle_thinking_level` | | 切到下一个可选项。没有可轮换项时 `model` 或 `level` 为 `null` |
+| `cycle_model`、`cycle_thinking_level` | | 切到下一个可选项。`cycle_model` 只在 `modelCycle` 设置的范围里换，跳过没有 key 的供应商；条目带强度后缀时一并设定级别。没有可轮换项时 `model` 或 `level` 为 `null` |
 | `set_auto_compaction` | `enabled` | 在自动压缩与仅手动压缩之间切换 |
 | `set_auto_retry` | `enabled` | 开关主请求的自动重试（即 `autoRetry` 设置） |
 | `abort_retry` | | 取消下一次重试前的等待并结束本轮。没有重试在等待时不做任何事 |

@@ -44,6 +44,7 @@ import { commandContext, resolveExtensionOptions } from "./extensions.js";
 import { plural } from "./inspector-format.js";
 import { appBindingRows, K, keyLabel, pairLabel } from "./keybindings.js";
 import { mcpLogin, mcpLogout } from "./mcp/login.js";
+import { nextInCycle, selectableModels } from "./model-settings.js";
 import { PipelineView } from "./pipeline-view.js";
 import { resourcesText } from "./resources.js";
 import { defaultSessionHtmlPath, writeSessionHtml } from "./session-export.js";
@@ -94,7 +95,15 @@ import { Palette, type PaletteItem } from "./tui-palette.js";
 import { reviewCommand, stopCodeReview } from "./tui-review.js";
 import { changeSetting, parseTyped, switchModel } from "./tui-settings.js";
 import { enterShell, runUserShell, shellDraft, shellHelp } from "./tui-shell.js";
-import { isSlotName, SLOTS, setCommand, slotCurrent, slotNote, slotValues } from "./tui-slots.js";
+import {
+  isSlotName,
+  SLOTS,
+  setCommand,
+  setEffort,
+  slotCurrent,
+  slotNote,
+  slotValues,
+} from "./tui-slots.js";
 import { openShortcutHelp, spendPrice } from "./tui-status.js";
 import { TextEditor } from "./tui-text-editor.js";
 import {
@@ -508,34 +517,70 @@ async function modelCommand(ctx: TuiContext, arg: string): Promise<void> {
     useModel(ctx, arg, false);
     return;
   }
-  const current = `${model.info.providerName}/${model.info.model}`;
-  const rows: PickRow[] = deps.settings.listModels().map((m) => ({
-    label: m,
-    ...(m === current && { current: true, note: "current" }),
-  }));
-  // 配置写的在前、原样不动;目录里的只列出来,选中也不写进配置。
-  const catalogue = deps.settings.catalogueModels?.() ?? [];
-  for (const m of catalogue)
-    rows.push({
-      label: m,
-      ...(m === current && { current: true }),
-      note: m === current ? `current · ${FROM_CATALOGUE}` : FROM_CATALOGUE,
-    });
+  // 目录里的只列出来,选中也不写进配置。
+  const models = selectableModels(deps.settings);
+  const items = modelItems(ctx, models, async (name) => {
+    const save = await modelUse(ctx, name);
+    if (save !== undefined) useModel(ctx, name, save);
+  });
   if (!model.info.virtual)
-    rows.push({
+    items.push({
+      kind: "command",
       label: ASK_PROVIDER,
       note: `${model.info.providerName} lists what it serves; new ones get added to the config`,
+      run: () => void command(ctx, "/model list"),
     });
-  const picked = await choose(
-    ctx,
-    title("Model", catalogue.length ? "configured and catalogue models" : "configured models"),
-    rows,
-    `${K.move} choose · ${K.enter} actions · ${K.esc} back`,
+  const current = `${model.info.providerName}/${model.info.model}`;
+  const catalogue = models.some((m) => m.catalogue);
+  // 与 Ctrl+P 同一个组件:打字缩小列表。
+  ctx.dialog.open(
+    new Palette(
+      items,
+      () => ctx.dialog.close(),
+      () => ctx.tui.requestRender(),
+      () => deps.terminal.rows,
+      {
+        heading: catalogue
+          ? "Model · configured and catalogue models"
+          : "Model · configured models",
+        action: "actions",
+        initialIndex: Math.max(
+          0,
+          models.findIndex((m) => m.name === current),
+        ),
+      },
+    ),
   );
-  if (!picked) return;
-  if (picked.row.label === ASK_PROVIDER) return listRemoteModels(ctx);
-  const save = await modelUse(ctx, picked.row.label);
-  if (save !== undefined) useModel(ctx, picked.row.label, save);
+}
+
+/** 模型行:/model 与 Ctrl+P 共用,当前的与目录里的各有行注。 */
+function modelItems(
+  ctx: TuiContext,
+  models: ReturnType<typeof selectableModels>,
+  pick: (name: string) => unknown,
+): PaletteItem[] {
+  const current = `${ctx.model.info.providerName}/${ctx.model.info.model}`;
+  return models.map(({ name, catalogue }) => {
+    const note = [name === current && "current", catalogue && FROM_CATALOGUE]
+      .filter(Boolean)
+      .join(" · ");
+    return { kind: "model", label: name, ...(note && { note }), run: () => void pick(name) };
+  });
+}
+
+/** 轮换键:在 modelCycle 的范围里换到下一个或上一个;条目带强度时一并设。 */
+export async function cycleModel(ctx: TuiContext, step: 1 | -1): Promise<void> {
+  const { settings, modelCycle } = ctx.deps;
+  if (!settings) return;
+  try {
+    const { providerName, model } = ctx.model.info;
+    const next = nextInCycle(modelCycle ?? [], settings, `${providerName}/${model}`, step);
+    if (!next) ctx.note(c.subtle("· Only one model to cycle through"));
+    else if (useModel(ctx, next.name, false) && next.effort)
+      ctx.note(await setEffort(ctx, next.effort));
+  } catch (error) {
+    ctx.note(c.danger(`✗ ${errorMessage(error)}`));
+  }
 }
 
 /** 向供应商查当前模型列表,配置里有、服务器没有的标出来;然后列表选。 */
@@ -830,11 +875,9 @@ export function argumentCompletions(
     model: safe((typed, ctx) =>
       pick(
         [
-          ...(ctx.deps.settings?.listModels() ?? []).map((label) => ({ label })),
-          ...(ctx.deps.settings?.catalogueModels?.() ?? []).map((label) => ({
-            label,
-            note: FROM_CATALOGUE,
-          })),
+          ...(ctx.deps.settings ? selectableModels(ctx.deps.settings) : []).map(
+            ({ name, catalogue }) => ({ label: name, ...(catalogue && { note: FROM_CATALOGUE }) }),
+          ),
           { label: "list", note: "ask the provider what it serves" },
           { label: "default", note: "save the current model as the default" },
         ],
@@ -1428,17 +1471,8 @@ export function openPalette(ctx: TuiContext): void {
         });
     }
     const s = ctx.deps.settings;
-    for (const name of s?.listModels() ?? []) {
-      const current = name === `${ctx.model.info.providerName}/${ctx.model.info.model}`;
-      items.push({
-        kind: "model",
-        label: name,
-        ...(current && { note: "current" }),
-        run: () => {
-          useModel(ctx, name, false);
-        },
-      });
-    }
+    if (s)
+      items.push(...modelItems(ctx, selectableModels(s), (name) => useModel(ctx, name, false)));
     for (const p of s?.providers?.() ?? []) {
       items.push({
         kind: "login",

@@ -17,6 +17,7 @@ import {
 } from "../../src/tool-result.js";
 import { ownsTool, type ToolSource, waitForSources } from "../../src/tool-sources.js";
 import { type Tool, type ToolContext, ToolOutcomeUnknownError } from "../../src/tools.js";
+import { wildcard } from "../wildcard.js";
 import {
   type McpCallResult,
   type McpClient,
@@ -298,15 +299,6 @@ function toolPrefixes(server: string): string[] {
     `mcp__${sanitizeName(server)}__`.slice(0, MAX_NAME - 13),
     resourceToolName(server, "list").slice(0, -"list".length),
   ];
-}
-
-function wildcard(pattern: string): RegExp {
-  return new RegExp(
-    `^${pattern
-      .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-      .replace(/\*/g, ".*")
-      .replace(/\?/g, ".")}$`,
-  );
 }
 
 export function toolAllowed(name: string, enabled?: string[], disabled?: string[]): boolean {

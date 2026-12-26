@@ -64,6 +64,13 @@ export function parseEffort(s: string): EffortLevel | undefined {
   return (EFFORT_LEVELS as readonly string[]).includes(s) ? (s as EffortLevel) : undefined;
 }
 
+/** 模型名末尾的 :强度。只认登记的级别,别的冒号(如 qwen3:8b)仍是名字的一部分。 */
+export function splitEffortSuffix(text: string): { name: string; effort?: EffortLevel } {
+  const colon = text.lastIndexOf(":");
+  const effort = EFFORT_LEVELS.find((level) => level === text.slice(colon + 1));
+  return colon > 0 && effort ? { name: text.slice(0, colon), effort } : { name: text };
+}
+
 /**
  * 模型声明了支持集合时,不支持的级别向下回退到最近的支持项;没有更低的就取最低。
  * 回退结果进入请求正文,检视器的线路分区能看到;调用方负责提示用户。

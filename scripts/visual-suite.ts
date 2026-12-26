@@ -731,7 +731,7 @@ scene = "9";
   app.dialogInput("\x1b");
   await app.command("/model");
   shots.push(
-    ...divider("/model: configured models; Enter asks the scope, the last row asks the provider"),
+    ...divider("/model: type to filter; Enter asks the scope, the last row asks the provider"),
     ...app.dialogLines(),
   );
   app.dialogInput("\x1b");

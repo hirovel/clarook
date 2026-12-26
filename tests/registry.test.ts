@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { parseCommonArgs } from "../cli/args.js";
 import { bootstrap } from "../cli/bootstrap.js";
 import {
   ProviderRegistry,
@@ -354,6 +355,10 @@ describe("目录模型与首次运行", () => {
       expect(listed).not.toContain("anthropic/claude-opus-5");
       expect(scope.settings.listModels()).toContain("anthropic/claude-opus-5");
       expect(scope.settings.listModels()).not.toContain("anthropic/claude-opus-5-6");
+      // --model 的子串先在配置里找:目录每天刷新,不能改掉配置已经答得出的名字;配置里没有才看目录。
+      const named = (text: string) => bootstrap().resolve(parseCommonArgs(["--model", text])).model;
+      expect(named("opus")).toBe("anthropic/claude-opus-5");
+      expect(named("sonnet-5-6")).toBe("anthropic/claude-sonnet-5-6");
       const picked = scope.choose("anthropic/claude-opus-5-6");
       expect(picked).toMatchObject({
         contextWindow: 1_000_000,

@@ -28,9 +28,15 @@ import {
   type CompactionTrigger,
   type ExecutionPolicy,
 } from "../src/loop.js";
-import { EFFORT_LEVELS, type EffortLevel, parseEffort } from "../src/provider.js";
+import {
+  EFFORT_LEVELS,
+  type EffortLevel,
+  parseEffort,
+  splitEffortSuffix,
+} from "../src/provider.js";
 import {
   getSetting,
+  isCompactionModulePath,
   type McpSettingValues,
   PRESET_SETTINGS,
   parseExtensionOptions,
@@ -189,6 +195,8 @@ export type CommonArgs = {
   extensionDiscovery?: Preset["extensionDiscovery"];
   extensionOptions?: ExtensionOptions;
   mcpReconnect?: string[];
+  /** 轮换键与 RPC cycle_model 的范围(配置 modelCycle)。 */
+  modelCycle?: string[];
   /** CLI 对合并后的原服务器声明作临时覆盖,不保存另一层配置。 */
   mcpOverrides?: Record<string, Partial<McpSettingValues>>;
   saveInputs?: boolean;
@@ -210,25 +218,12 @@ export type CommonArgs = {
   modelExplicit?: boolean;
 };
 
-/** 会话快照在登记的设置之外还带这三项。 */
-const SETUP_EXTRA_KEYS = ["extensions", "systemPromptFile", "appendSystemPromptFile"] as const;
-
-/** 启动时生效的设置:登记的设置加扩展清单与提示词文件。 */
-export function startupSettings(args: CommonArgs): Preset {
-  return {
-    ...settingsFromArgs(args),
-    extensions: args.extensions,
-    ...(args.systemPromptFile && { systemPromptFile: args.systemPromptFile }),
-    ...(args.appendSystemPromptFile && { appendSystemPromptFile: args.appendSystemPromptFile }),
-  };
-}
-
 /**
  * 同一份设置,项目设置层盖住的键换回用户自己那几层的值。会话快照与换会话用这一份:
  * 项目定的命令、扩展与设置只在项目受信的那次准备里由项目层给出,不跟着会话走到 --no-trust 或别的目录。
  */
 export function userSettings(args: CommonArgs): Preset {
-  let values = startupSettings(args);
+  let values = settingsFromArgs(args);
   for (const [key, value] of Object.entries(args.withoutProject ?? {}))
     values = setSetting(values, key, value);
   return values;
@@ -322,11 +317,6 @@ export function isCompactionTrigger(v: string): v is CompactionTrigger {
   return (COMPACTION_TRIGGERS as string[]).includes(v);
 }
 
-/** 外部策略的既有路径语法由参数解析与装载校验共用,内置名称不改写。 */
-export function isCompactionModulePath(name: string): boolean {
-  return /[\\/]|\.(m?js|ts)$/.test(name);
-}
-
 export class UnknownOptionError extends Error {
   constructor(option: string) {
     super(`unknown option ${option}`);
@@ -371,16 +361,10 @@ export function parseCommonArgs(
         out.rest.push(...argv.slice(i + 1));
         return finish();
       case "--model": {
-        // 末尾是登记的强度级别才拆开;别的冒号(如 qwen3:8b)仍是模型名的一部分。
-        const value = takeValue(i++, a);
-        const colon = value.lastIndexOf(":");
-        const suffix = value.slice(colon + 1);
-        const level = (EFFORT_LEVELS as readonly string[]).includes(suffix)
-          ? (suffix as EffortLevel)
-          : undefined;
-        out.model = colon > 0 && level ? value.slice(0, colon) : value;
+        const { name, effort } = splitEffortSuffix(takeValue(i++, a));
+        out.model = name;
         out.modelExplicit = true;
-        modelEffort = colon > 0 ? level : undefined;
+        modelEffort = effort;
         break;
       }
       case "--effort": {
@@ -922,6 +906,7 @@ const LAYER_KEYS = [
   "fileHistory",
   "searchTools",
   "mcpReconnect",
+  "modelCycle",
   "saveInputs",
   "sessionSync",
   "planReminder",
@@ -968,6 +953,11 @@ const LAYER_SHAPES: Record<SettingType, { fits: (value: unknown) => boolean; tex
     fits: (v) => Array.isArray(v) && v.every((i) => typeof i === "string" && !/[\s,]/.test(i)),
     text: "a list of names",
   },
+  path: { fits: (v) => typeof v === "string", text: "a path" },
+  paths: {
+    fits: (v) => Array.isArray(v) && v.every((i) => typeof i === "string"),
+    text: "a list of paths",
+  },
   map: { fits: (v) => v !== null && typeof v === "object" && !Array.isArray(v), text: "an object" },
 };
 
@@ -983,7 +973,9 @@ function layerSetting(key: string, value: unknown, where: string): unknown {
   if (!def) throw new Error(`Unknown setting ${key}`);
   const shape = LAYER_SHAPES[def.type];
   const text = Array.isArray(value)
-    ? value.join(" ")
+    ? def.type === "paths"
+      ? JSON.stringify(value)
+      : value.join(" ")
     : value !== null && typeof value === "object"
       ? Object.entries(value).flat().join(" ")
       : String(value);
@@ -1022,7 +1014,8 @@ export function applyPreset(
       }
     }
     if (out.model === undefined && !settled.has("model") && layer.model !== undefined) {
-      if (layer.model !== null) out.model = layer.model;
+      const model = setting("model", layer.model);
+      if (model !== undefined) out.model = model as string;
       settled.add("model");
     }
     if (out.effort === undefined && !settled.has("effort") && layer.effort !== undefined) {
@@ -1034,7 +1027,7 @@ export function applyPreset(
       }
     }
     if (open("compaction", args.compactionExplicit) && layer.compaction) {
-      out.compaction = layer.compaction;
+      out.compaction = (setting("compaction", layer.compaction) as string) ?? out.compaction;
       settled.add("compaction");
     }
     if (open("subagent", args.subagentExplicit) && layer.subagent != null) {
@@ -1056,9 +1049,12 @@ export function applyPreset(
     if (out.disabledTools === undefined && layer.tools?.disable)
       out.disabledTools = layer.tools.disable;
     if (out.systemPromptFile === undefined && layer.systemPromptFile)
-      out.systemPromptFile = layer.systemPromptFile;
+      out.systemPromptFile = setting("systemPromptFile", layer.systemPromptFile) as string;
     if (out.appendSystemPromptFile === undefined && layer.appendSystemPromptFile)
-      out.appendSystemPromptFile = layer.appendSystemPromptFile;
+      out.appendSystemPromptFile = setting(
+        "appendSystemPromptFile",
+        layer.appendSystemPromptFile,
+      ) as string;
     if (
       out.maxSteps === undefined &&
       open("maxSteps", args.maxStepsExplicit) &&
@@ -1140,7 +1136,8 @@ export function applyPreset(
         "compactionAcceptance",
         layer.compactionAcceptance,
       ) as NonNullable<Preset["compactionAcceptance"]>;
-    if (out.extensions.length === 0 && layer.extensions) out.extensions = [...layer.extensions];
+    if (out.extensions.length === 0 && layer.extensions)
+      out.extensions = (setting("extensions", layer.extensions) as string[]) ?? [];
     if (out.extensionDiscovery === undefined && layer.extensionDiscovery !== undefined)
       out.extensionDiscovery = setting(
         "extensionDiscovery",
@@ -1254,10 +1251,10 @@ export function applyPreset(
   if (project) {
     // 同一份参数不读项目层再解析一遍;两边不同的键就是项目层给的。
     const [mine, theirs] = [out, applyPreset({ ...args, trust: false }, config, cwd)].map(
-      startupSettings,
+      settingsFromArgs,
     ) as [Preset, Preset];
     out.withoutProject = Object.fromEntries(
-      [...PRESET_SETTINGS.map((def) => def.key), ...SETUP_EXTRA_KEYS]
+      PRESET_SETTINGS.map((def) => def.key)
         .filter((key) => !sameSetting(getSetting(mine, key), getSetting(theirs, key)))
         .map((key) => [key, getSetting(theirs, key)]),
     );

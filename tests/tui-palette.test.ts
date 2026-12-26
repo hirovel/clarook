@@ -252,7 +252,8 @@ describe("Ctrl+P", () => {
     };
     const switched: string[] = [];
     const settings: ModelSettings = {
-      listModels: () => ["fake/fake-model", "other/big-model"],
+      listModels: () => ["fake/fake-model"],
+      catalogueModels: () => ["other/big-model"],
       switchModel: (name) => {
         switched.push(name);
         return { provider: real, model: "big-model", providerName: "other", contextWindow: 1000 };

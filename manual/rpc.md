@@ -28,14 +28,14 @@ These commands change the running session. They are recorded in the session jour
 
 | Command | Fields | Notes |
 |---|---|---|
-| `get_available_models` | | `models`: `provider` and `id` pairs |
+| `get_available_models` | | `models`: `provider` and `id` pairs, the configured models and then the [catalogue models](models.md) |
 | `set_model` | `provider`, `modelId` | Rejected while work is running, for a model outside the list, or when the provider has no key |
 | `get_available_thinking_levels` | | `levels` the current model declares, or all six when it declares none |
 | `set_thinking_level` | `level`: `off`, `low`, `medium`, `high`, `xhigh`, `max`, or `auto` to stop sending one | Applies from the next request |
 | `set_steering_mode`, `set_follow_up_mode` | `mode`: `all` or `one-at-a-time` | |
 | `clear_queue` | | Returns the removed `steering` and `followUp` texts. Messages queued by extensions stay |
 | `compact` | `customInstructions` (optional) | Rejected while work is running; send `abort` first. Responds when compaction ends with `summary`, `tokensBefore`, `coversFrom`, `coversUpTo` and `strategy`. A session too short to compact gets `success: false` |
-| `cycle_model`, `cycle_thinking_level` | | Move to the next choice. `model` or `level` is `null` when there is nothing to cycle to |
+| `cycle_model`, `cycle_thinking_level` | | Move to the next choice. `cycle_model` stays within the `modelCycle` setting and skips providers without a key; an entry with an effort suffix also sets the level. `model` or `level` is `null` when there is nothing to cycle to |
 | `set_auto_compaction` | `enabled` | Switches between automatic and manual-only compaction |
 | `set_auto_retry` | `enabled` | Turns automatic retry of a turn's request on or off (the `autoRetry` setting) |
 | `abort_retry` | | Cancels the wait before the next retry and ends the turn. Does nothing when no retry is waiting |

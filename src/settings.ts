@@ -18,7 +18,8 @@ export type SettingGroup =
   | "display"
   | "recording";
 
-export type SettingType = "bool" | "enum" | "number" | "text" | "list" | "map";
+/** path 与 paths 指向这台机器上的文件,路径可含空白与逗号;见 isPathSetting。 */
+export type SettingType = "bool" | "enum" | "number" | "text" | "list" | "map" | "path" | "paths";
 
 export type SettingValue = { label: string; note?: string };
 
@@ -225,6 +226,15 @@ export const SETTINGS: readonly SettingDef[] = [
     builtin: undefined,
     scope: "now",
   },
+  {
+    target: "preset",
+    key: "modelCycle",
+    group: "model",
+    type: "list",
+    note: "models the cycle keys rotate through: provider/model, a bare name, or * and ? wildcards; an optional :LEVEL sets the effort for that model",
+    builtin: [],
+    scope: "now",
+  },
   // ---------- instructions ----------
   {
     target: "preset",
@@ -247,6 +257,24 @@ export const SETTINGS: readonly SettingDef[] = [
     ],
     note: "where project instructions go",
     builtin: "system",
+    scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "systemPromptFile",
+    group: "instructions",
+    type: "path",
+    note: "file that replaces the whole built-in system prompt · overrides SYSTEM.md",
+    builtin: undefined,
+    scope: "next start",
+  },
+  {
+    target: "preset",
+    key: "appendSystemPromptFile",
+    group: "instructions",
+    type: "path",
+    note: "file appended to the system prompt · overrides APPEND_SYSTEM.md",
+    builtin: undefined,
     scope: "next start",
   },
   {
@@ -946,6 +974,15 @@ export const SETTINGS: readonly SettingDef[] = [
   },
   {
     target: "preset",
+    key: "extensions",
+    group: "execution",
+    type: "paths",
+    note: "extension modules to load at start, in order; relative paths start at the session folder",
+    builtin: undefined,
+    scope: "next start",
+  },
+  {
+    target: "preset",
     key: "extensionDiscovery",
     group: "execution",
     type: "enum",
@@ -1234,6 +1271,13 @@ export function settingDef(key: string): SettingDef | undefined {
   return SETTINGS.find((s) => s.key === key);
 }
 
+/**
+ * 指向文件的设置。方案不带它们,载入方案也不清掉它们:方案是一组做法,这些是这台机器上的文件。
+ * 会话记录里没有这一项就是没设,不拿现在的缺省去补。
+ */
+export const isPathSetting = (def: SettingDef): boolean =>
+  def.type === "path" || def.type === "paths";
+
 /** 按路径读一个预设里的值;没写返回 undefined。 */
 export function getSetting(preset: Preset | undefined, key: string): unknown {
   let cur: unknown = preset;
@@ -1276,6 +1320,20 @@ export function positiveIntegerSetting(key: string, value: unknown): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1)
     throw new Error(`${key} takes a positive whole number`);
   return value;
+}
+
+/** 外部策略按路径认:含斜杠或模块扩展名。 */
+export function isCompactionModulePath(name: string): boolean {
+  return /[\\/]|\.(m?js|ts)$/.test(name);
+}
+
+/** 只验证名称语法,不能为检查模块路径提前执行用户脚本。 */
+export function validateCompactionName(name: string): void {
+  const names = settingDef("compaction")?.values?.map((v) => v.label) ?? [];
+  if (names.includes(name) || isCompactionModulePath(name)) return;
+  throw new Error(
+    `unknown compaction strategy "${name}"; choices: ${names.join(" ")}, or a module path`,
+  );
 }
 
 /** 打字形态 → 值。抛错的话信息就是给人看的那一句。 */
@@ -1334,14 +1392,24 @@ export function parseSetting(def: SettingDef, text: string): unknown {
       return t;
     }
     case "text":
+    case "path":
       if (/^(none|unset|-)$/i.test(t)) return undefined;
+      if (def.key === "compaction") validateCompactionName(t);
       return t;
+    case "paths": {
+      if (/^(none|unset|-)$/i.test(t)) return undefined;
+      const paths: unknown = t.startsWith("[") ? JSON.parse(t) : [t];
+      if (!Array.isArray(paths) || paths.some((p) => typeof p !== "string" || !p.trim()))
+        throw new Error(`${def.key} takes one path or a JSON list of paths`);
+      return paths;
+    }
     case "list": {
       if (def.key === "prompt.skills.include") {
         if (t === "all") return "all";
         if (t === "[]" || t === "none") return [];
       }
-      if (def.key === "statusWidgets" && (t === "[]" || t === "none")) return [];
+      if (["statusWidgets", "modelCycle"].includes(def.key) && (t === "[]" || t === "none"))
+        return [];
       if (/^(none|unset|-)$/i.test(t)) return undefined;
       const items = t.split(/[\s,]+/).filter(Boolean);
       if (def.items) {
@@ -1372,6 +1440,13 @@ export function parseSetting(def: SettingDef, text: string): unknown {
   }
 }
 
+/** 值 → parseSetting 读得回来的打字形态,编辑框的初值。 */
+export function settingText(def: SettingDef, value: unknown): string {
+  if (value == null) return "";
+  if (!Array.isArray(value)) return String(value);
+  return def.type === "paths" ? JSON.stringify(value) : value.join(" ");
+}
+
 /** 值 → 屏上的一小段。 */
 export function formatSetting(def: SettingDef, value: unknown): string {
   if (def.key === "extensionOptions" || (def.target === "mcp-server" && def.type === "map"))
@@ -1381,6 +1456,7 @@ export function formatSetting(def: SettingDef, value: unknown): string {
   switch (def.type) {
     case "bool":
       return value ? "on" : "off";
+    case "paths":
     case "list":
       if (value === "all" && def.key === "prompt.skills.include") return "all";
       return Array.isArray(value) && value.length > 0 ? value.join(" · ") : "none";

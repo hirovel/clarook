@@ -22,7 +22,7 @@ To delete a key that `/login` saved, run `/login` and choose **Remove a saved ke
 
 ## Provider fields
 
-Each entry under `providers` in `config.json` describes one endpoint. Startup checks `protocol`, `baseUrl`, `models` and `dialect`; a wrong value stops startup with a message naming the provider. Other fields are read as written.
+Each entry under `providers` in `config.json` describes one endpoint. Startup checks `protocol`, `baseUrl`, `models`, `dialect` and `chatTemplateArgs`; a wrong value stops startup with a message naming the provider. Other fields are read as written.
 
 | Field | Meaning | Default | Example |
 |---|---|---|---|
@@ -35,7 +35,8 @@ Each entry under `providers` in `config.json` describes one endpoint. Startup ch
 | `contextWindow` | Context window for every model of this provider. A model entry and the models.dev catalogue win over it. | the catalogue's value, otherwise 65,536, and a note says it was assumed | `200000` |
 | `maxTokens` | Output limit sent with each request. A model entry and the catalogue win over it. | the catalogue's value; without one, `openai` sends none and `anthropic` sends 8192 | `16384` |
 | `effortLevels` | Effort levels the models accept; a level that is not listed is lowered to the next one that is. A model entry and the catalogue win over it. | the catalogue's list, otherwise not checked | `["off", "low", "high"]` |
-| `dialect` | `openai` only: how the effort level is written: `openai`, `deepseek`, `openrouter`, `qwen`, `zai`, `together`, `string-thinking` or `enable-thinking`. | `openai` | `"deepseek"` |
+| `dialect` | `openai` only: how the effort level is written: `openai`, `deepseek`, `openrouter`, `qwen`, `zai`, `together`, `string-thinking`, `enable-thinking`, `chat-template` or `baseten`. | `openai` | `"deepseek"` |
+| `chatTemplateArgs` | `chat-template` and `baseten` dialects only: the arguments for the server's chat template (below). A model entry's `chatTemplateArgs` is merged on top. | none | `{ "enable_thinking": { "$var": "thinking.enabled" } }` |
 | `reasoningField` | `openai` only: the field that carries thinking. Clarook sends it back with every assistant message, which DeepSeek requires during tool use. | not sent back | `"reasoning_content"` |
 | `thinkingMode` | `anthropic` only: `adaptive` or `budget` (budget tokens, for older Claude models). | `adaptive` | `"budget"` |
 | `promptCache` | `anthropic` only: set cache breakpoints. Turn off for a relay that rejects them. | `true` | `false` |
@@ -59,20 +60,46 @@ Each entry under `providers` in `config.json` describes one endpoint. Startup ch
 - `together`, for Together AI, sends `reasoning: { "enabled": true }` for any level and `reasoning: { "enabled": false }` for `off`.
 - `string-thinking` sends `thinking` with the level as a string, and `"none"` for `off`.
 - `enable-thinking`, for Qwen on DashScope, sends `enable_thinking: true` for any level and `enable_thinking: false` for `off`.
+- `chat-template` sends `chat_template_kwargs` with the entries of `chatTemplateArgs`.
+- `baseten`, for Baseten, sends the same entries as `chat_template_args`. When `effortLevels` is known for the model, it also sends `reasoning_effort` with the level, and `none` for `off`.
+
+A value in `chatTemplateArgs` is a string, number, boolean or `null`, sent as written, or a reference that Clarook fills in for each request. `{ "$var": "thinking.enabled" }` becomes `true` for any level and `false` for `off`. `{ "$var": "thinking.effort" }` becomes the level and is left out for `off`. Add `"omitWhenOff": true` to leave a reference out when the level is `off`. Any other reference stops startup. For a template that takes a switch and a level:
+
+```json
+{
+  "dialect": "chat-template",
+  "chatTemplateArgs": {
+    "enable_thinking": { "$var": "thinking.enabled" },
+    "reasoning_effort": { "$var": "thinking.effort" },
+    "preserve_thinking": true
+  }
+}
+```
 
 pi names the `enable-thinking` format `qwen` and names Clarook's `qwen` format `qwen-chat-template`. Copy the format, not the name, from a pi configuration.
 
-When no effort level is set, none of these fields is sent. They are written after `extraBody` and replace a field of the same name there. With `openai` the output limit is sent as `max_completion_tokens`, with the other dialects as `max_tokens`. Any other `dialect` value stops startup.
+When no effort level is set, none of these fields is sent, except the fixed values in `chatTemplateArgs`. They are written after `extraBody` and replace a field of the same name there. With `openai` the output limit is sent as `max_completion_tokens`, with the other dialects as `max_tokens`. Any other `dialect` value stops startup.
 
-A model entry is a name, or an object with `name` and any of these: `contextWindow`, `maxTokens`, `effortLevels`, `thinkingMode` and `extraBody` (each overrides the provider's), `price` in US dollars per million tokens (`input`, `output`, `cacheRead`, `cacheWrite`), `promptCache` (cache lifetimes, see below), `imageInput` (see below) and `classifier` (see [Code mode](codemode.md)).
+A model entry is a name, or an object with `name` and any of these: `contextWindow`, `maxTokens`, `effortLevels`, `thinkingMode`, `chatTemplateArgs` and `extraBody` (each overrides the provider's), `price` in US dollars per million tokens (`input`, `output`, `cacheRead`, `cacheWrite`), `promptCache` (cache lifetimes, see below), `imageInput` (see below) and `classifier` (see [Code mode](codemode.md)).
 
 `default` names the model a session starts with, as `provider/model`. `--model provider/model` picks another one at start. A suffix of one effort level sets the effort too: `--model deepseek/deepseek-chat:high`. The suffix must be `off`, `low`, `medium`, `high`, `xhigh` or `max`; any other suffix stays part of the model name, so `qwen3:8b` keeps working. An explicit `--effort` wins over the suffix.
 
 On a first start the default is `deepseek-flash`. When DeepSeek has no API key and you never chose another default, Clarook starts with the first provider in your config that has a key, and with the first model listed for it: `anthropic/claude-opus-5` or `openai/gpt-5.5` with an unchanged config file. One line says so, on stderr in `clarook once` and as a note in the interface. The choice is not written to the config, so the built-in default applies again once DeepSeek has a key. A `default` with any other value is never replaced; `/model default` writes one. `"default": "deepseek-flash"` counts as never chosen, because the generated config file contains it; write `deepseek/deepseek-flash` to pin that model.
 
-`--model` also takes part of a name. A name that matches no configured model exactly and fits none of the prefix rules (`claude-*` goes to the provider with the `anthropic` protocol, `deepseek-*` to DeepSeek, `gpt-*` to OpenAI) is looked up as a substring of the configured model names, ignoring case: `--model sonnet` picks `relay/claude-sonnet-5`. A name without a date suffix such as `-20261101` is preferred, then the greatest name in sort order, and Clarook prints `Using relay/claude-sonnet-5 for "sonnet".` on stderr. When the text matches models of several providers, startup stops and lists the best match of each; write `provider/model`. Only the command line does this. `default`, presets and `/model` take exact names.
+`--model` also takes part of a name. A name that matches no configured model exactly and fits none of the prefix rules (`claude-*` goes to the provider with the `anthropic` protocol, `deepseek-*` to DeepSeek, `gpt-*` to OpenAI) is looked up as a substring of the configured model names, ignoring case: `--model sonnet` picks `relay/claude-sonnet-5`. A name without a date suffix such as `-20261101` is preferred, then the greatest name in sort order, and Clarook prints `Using relay/claude-sonnet-5 for "sonnet".` on stderr. When the text matches models of several providers, startup stops and lists the best match of each; write `provider/model`. When no configured model matches, the catalogue models described below are searched the same way, so a catalogue update never changes a name that your config already answers. Only the command line does this. `default`, presets and `/model NAME` take exact names.
 
-`/model` lists the models from your config first. Below them it adds models from the models.dev catalogue, marked `from the catalogue`, for DeepSeek, Anthropic and OpenAI when that provider has an API key. Only models that support tool calls and are not deprecated appear. The provider entry must use the official address and the protocol from the generated config; relays and other providers get no added models. A catalogue model works with its full name in `/model`, `--model`, presets and `default`, and in a resumed session. Its price, context window and thinking format come from the catalogue. Picking one does not add it to your config; to change its settings, add it to the provider's `models`.
+`/model` lists the models from your config first. Type to narrow the list. Below them it adds models from the models.dev catalogue, marked `from the catalogue`, for DeepSeek, Anthropic and OpenAI when that provider has an API key. Only models that support tool calls and are not deprecated appear. The provider entry must use the official address and the protocol from the generated config; relays and other providers get no added models. The same models appear in Ctrl+P, in the model choices of `/settings` and in RPC `get_available_models`, and an extension can select them with `setModel`. A catalogue model works with its full name in `/model`, `--model`, presets and `default`, and in a resumed session. Its price, context window and thinking format come from the catalogue. Picking one does not add it to your config; to change its settings, add it to the provider's `models`.
+
+Two key actions switch to the next or previous model without opening a list: `app.model.cycleForward` and `app.model.cycleBackward`. They have no default key; bind them under `keybindings` (see [Terminal](terminal.md)). They go through every configured model, or through the `modelCycle` setting when it lists something:
+
+```json
+{
+  "defaults": { "modelCycle": ["anthropic/*", "openai/gpt-5.5:high"] },
+  "keybindings": { "app.model.cycleForward": "alt+m", "app.model.cycleBackward": "alt+shift+m" }
+}
+```
+
+An entry is `provider/model`, a model name alone, or either with `*` and `?` as wildcards, ignoring case. Entries also match catalogue models. A suffix such as `:high` sets that effort when the model's turn comes. The order is the order of the list. Models whose provider has no API key are skipped. When the current model is not in the range, the next one is the first of the range and the previous one is the last. RPC `cycle_model` uses the same range. A switch applies to the current session and is not saved as the default.
 
 ## Run a local OpenAI-compatible server
 

@@ -34,8 +34,35 @@ export const OPENAI_DIALECTS = [
   "together",
   "string-thinking",
   "enable-thinking",
+  "baseten",
+  "chat-template",
 ] as const;
 export type OpenAIDialect = (typeof OPENAI_DIALECTS)[number];
+
+/** 对话模板参数的一项:常量原样发;$var 按本次请求的强度填,omitWhenOff 让 off 时不发这一项。 */
+export type ChatTemplateArg =
+  | string
+  | number
+  | boolean
+  | null
+  | { $var: "thinking.enabled" | "thinking.effort"; omitWhenOff?: boolean };
+export type ChatTemplateArgs = Record<string, ChatTemplateArg>;
+
+/** 没设强度时只留常量;off 没有级别可写,thinking.effort 不发(照 pi)。一项都不剩就整个字段不发。 */
+function chatTemplateParams(
+  field: string,
+  level: EffortLevel | undefined,
+  args: ChatTemplateArgs = {},
+): Record<string, unknown> {
+  const values: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(args)) {
+    if (value === null || typeof value !== "object") values[name] = value;
+    else if (level === undefined || (level === "off" && value.omitWhenOff)) continue;
+    else if (value.$var === "thinking.enabled") values[name] = level !== "off";
+    else if (level !== "off") values[name] = level;
+  }
+  return Object.keys(values).length ? { [field]: values } : {};
+}
 
 /**
  * 强度 → 请求字段。未设(undefined)一律不发,由服务端决定。
@@ -50,12 +77,24 @@ export type OpenAIDialect = (typeof OPENAI_DIALECTS)[number];
  * string-thinking:顶层 thinking 直传级别,off 发 none。
  * enable-thinking:顶层 enable_thinking 开关,不分级别;即 pi 的 qwen(Clarook 的 qwen 是 pi 的 qwen-chat-template)。
  * pi 对它在 supportsReasoningEffort 时另发按模型映射的 reasoning_effort;Clarook 没有逐模型的这项信息,不发。
+ * chat-template:chat_template_kwargs 的内容由配置 chatTemplateArgs 给,可引用本次强度。
+ * baseten:同样的内容写在 chat_template_args;模型声明了级别时另发 reasoning_effort,off 发 none。
+ * pi 按 models.dev 有没有列出强度档决定发不发,effortLevels 就是同一份数据。
  * openrouter 起的字段与取值照 pi 的 thinkingFormat(packages/ai/src/api/openai-completions.ts:803-886)。
  */
 export function openaiEffortParams(
   level: EffortLevel | undefined,
   dialect: OpenAIDialect,
+  template?: ChatTemplateArgs,
+  levels?: readonly EffortLevel[],
 ): Record<string, unknown> {
+  if (dialect === "chat-template")
+    return chatTemplateParams("chat_template_kwargs", level, template);
+  if (dialect === "baseten")
+    return {
+      ...chatTemplateParams("chat_template_args", level, template),
+      ...(levels?.length && openaiEffortParams(level, "openai")),
+    };
   if (level === undefined) return {};
   const on = level !== "off";
   switch (dialect) {
@@ -282,7 +321,7 @@ export const OPENAI_COMPAT_FIELDS: FieldTable = {
     "messages[].tool_calls[{id, type: function, function{name, arguments}}]",
     "tool_call_id + content on role: tool messages",
     "tools[{type: function, function{name, description, parameters}}]",
-    "reasoning_effort (openai dialect; off → none) / thinking{type} + reasoning_effort (deepseek dialect) / reasoning.effort (openrouter; off → none) / chat_template_kwargs{enable_thinking, preserve_thinking} (qwen) / thinking{type, clear_thinking} (zai) / reasoning.enabled (together) / thinking: level (string-thinking; off → none) / enable_thinking (enable-thinking); nothing is sent when effort is not set",
+    "reasoning_effort (openai dialect; off → none) / thinking{type} + reasoning_effort (deepseek dialect) / reasoning.effort (openrouter; off → none) / chat_template_kwargs{enable_thinking, preserve_thinking} (qwen) / thinking{type, clear_thinking} (zai) / reasoning.enabled (together) / thinking: level (string-thinking; off → none) / enable_thinking (enable-thinking) / chat_template_kwargs from chatTemplateArgs (chat-template) / chat_template_args from chatTemplateArgs, plus reasoning_effort when effortLevels is known (baseten); when effort is not set, only constant chatTemplateArgs are sent",
     "max_completion_tokens (openai dialect) / max_tokens (other dialects): sent only when maxTokens is set",
     "prompt_cache_retention: 24h: sent only when cacheRetention is long, except to endpoints known to reject it",
     "extraBody passes through for ordinary requests; explicit effort and maxTokens take priority",
@@ -409,6 +448,8 @@ export type OpenAICompatOptions = {
   reasoningField?: string;
   retry?: RetryOptions;
   dialect?: OpenAIDialect;
+  /** baseten 与 chat-template 方言的对话模板参数。 */
+  chatTemplateArgs?: ChatTemplateArgs;
   /** 该模型支持的强度级别;请求了不支持的就向下回退。 */
   effortLevels?: EffortLevel[];
   /** 逐字合并进请求正文的字段(透传):API 新参数不必等代码。 */
@@ -472,7 +513,12 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
       // 排在 extraBody 之前:配置里明写的保留策略优先。
       ...(longRetention && { prompt_cache_retention: "24h" }),
       ...opts.extraBody,
-      ...openaiEffortParams(w.effort && clampEffort(w.effort, opts.effortLevels), dialect),
+      ...openaiEffortParams(
+        w.effort && clampEffort(w.effort, opts.effortLevels),
+        dialect,
+        opts.chatTemplateArgs,
+        opts.effortLevels,
+      ),
     };
     if (w.maxTokens !== undefined) {
       // 每次调用的显式额度优先;只发当前方言的一个字段,不影响下一次请求。

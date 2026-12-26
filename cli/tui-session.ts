@@ -17,7 +17,7 @@ import {
   applyPreset,
   type CommonArgs,
   parseCommonArgs,
-  startupSettings,
+  settingsFromArgs,
   userSettings,
 } from "./args.js";
 import {
@@ -291,7 +291,7 @@ export async function startTuiSession(options: {
               project: projectSettings(process.cwd(), args),
             }),
           },
-          startupSettings: startupSettings(args),
+          startupSettings: settingsFromArgs(args),
           projectTrust: {
             ...(args.trust !== undefined && { trust: args.trust }),
             ...(args.trustRoot !== undefined && { trustRoot: args.trustRoot }),
@@ -319,6 +319,7 @@ export async function startTuiSession(options: {
           ...(args.cacheWarming && { cacheWarming: args.cacheWarming }),
           ...(args.disabledTools && { disabledTools: args.disabledTools }),
           ...(args.mcpReconnect && { mcpReconnect: args.mcpReconnect }),
+          ...(args.modelCycle && { modelCycle: args.modelCycle }),
           ...(args.screen && { screen: args.screen }),
           ...(args.notify && { notify: args.notify }),
           compactionName: args.compaction,

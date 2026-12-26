@@ -209,7 +209,8 @@ describe("真实入口(子进程)", () => {
           commands: session.getCommands().map((command) => command.name) }));
       } }, { name: "say", description: "Speak for the user", handler(args) {
         host.session.sendUserMessage(args, { images: [${JSON.stringify(testImage)}] });
-      } }, { name: "heard", description: "Report stream deltas", handler(_args, ctx) {
+      } }, { name: "heard", description: "Report stream deltas", handler(args, ctx) {
+        if (args) return host.session.setModel("official", args);
         ctx.ui.setStatus("heard", String(deltas));
       } }, { name: "fresh", description: "Start over", async handler(args, ctx) {
         if (args === "broken") return void (await ctx.newSession({ setup() { throw new Error("seed failed"); }, withSession() { throw new Error("must not run"); } }));
@@ -270,13 +271,27 @@ describe("真实入口(子进程)", () => {
       config,
       JSON.stringify({
         default: "local",
-        defaults: { extensions: [extension], extensionDiscovery: "off", preservation: "tokens 1" },
+        defaults: {
+          extensions: [extension],
+          extensionDiscovery: "off",
+          preservation: "tokens 1",
+          modelCycle: ["local:low"],
+          // 模型目录只用随包的那份,不随线上刷新变。
+          offline: true,
+        },
         providers: {
           test: {
             protocol: "openai",
             baseUrl: `http://127.0.0.1:${addr.port}`,
             apiKey: "fixture",
             models: ["local"],
+          },
+          // 只有目录里的模型;不发请求。
+          official: {
+            protocol: "anthropic",
+            baseUrl: "https://api.anthropic.com",
+            apiKey: "fixture",
+            models: [],
           },
         },
       }),
@@ -503,6 +518,28 @@ describe("真实入口(子进程)", () => {
       await expect(response("again")).resolves.toMatchObject({ success: false });
       send("one-model", "cycle_model");
       expect((await response("one-model")).data).toEqual({ model: null });
+      // 目录里的模型与 /model 列的是同一批:客户端列得出,也选得中;扩展的 setModel 同样认。
+      send("models", "get_available_models");
+      expect((await response("models")).data?.models).toEqual(
+        expect.arrayContaining([
+          { provider: "test", id: "local" },
+          { provider: "official", id: "claude-opus-5-6" },
+        ]),
+      );
+      send("catalogue", "set_model", { provider: "official", modelId: "claude-opus-5-6" });
+      await expect(response("catalogue")).resolves.toMatchObject({
+        data: { id: "claude-opus-5-6" },
+      });
+      send("use", "prompt", { message: "/heard claude-sonnet-5-6" });
+      await response("use");
+      send("used", "get_state");
+      expect((await response("used")).data).toMatchObject({ model: { id: "claude-sonnet-5-6" } });
+      // 轮换只走 modelCycle 的范围:当前模型不在范围里就回到第一个,带上它的强度。
+      send("local-again", "cycle_model");
+      expect((await response("local-again")).data).toMatchObject({
+        model: { id: "local" },
+        thinkingLevel: "low",
+      });
       send("cycle", "cycle_thinking_level");
       expect((await response("cycle")).data).toEqual({ level: "medium" });
       send("auto", "set_auto_compaction", { enabled: false });
@@ -624,6 +661,10 @@ describe("真实入口(子进程)", () => {
           e.type === "ext/event" && e.source === "setup" && e.kind === "setting" ? [e.payload] : [],
         ),
       ).toEqual([
+        { key: "effort", value: "low", scope: "session" },
+        { key: "model", value: "official/claude-opus-5-6", scope: "session" },
+        { key: "model", value: "official/claude-sonnet-5-6", scope: "session" },
+        { key: "model", value: "test/local", scope: "session" },
         { key: "effort", value: "low", scope: "session" },
         { key: "effort", value: "medium", scope: "session" },
         { key: "compactionTrigger", value: "manual", scope: "session" },

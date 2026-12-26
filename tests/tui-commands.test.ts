@@ -712,17 +712,23 @@ export default () => ({ commands: [{
 
     await app.command("/model");
     // 无参数:弹列表选择器,当前模型带 ›;Esc 关闭
-    expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("› 1. fake/fake-model");
+    const list = () => app.dialogLines().map(stripAnsi).join("\n");
+    expect(list()).toMatch(/› fake\/fake-model .*current/);
     // 目录里的模型排在配置写的之后,并标明来源。
-    expect(app.dialogLines().map(stripAnsi).join("\n")).toMatch(
-      /2\. other\/big-model\s*\n.*3\. other\/new-model +from the catalogue/,
-    );
+    expect(list()).toMatch(/other\/big-model .*\n.*other\/new-model .*from the catalogue/);
+    // 打字缩小列表;选中后照旧问只用于本会话还是存为缺省。
+    app.dialogInput("new");
+    expect(list()).toContain("other/new-model");
+    expect(list()).not.toContain("other/big-model");
+    app.dialogInput("\r");
+    expect(list()).toContain("Use model  other/new-model");
     app.dialogInput("\x1b");
+    expect(calls).toEqual([]);
     expect(app.dialogLines()).toEqual([]);
     // Ctrl+L 打开同一个选择器。
     term.feed("\x0c");
     await tick();
-    expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("› 1. fake/fake-model");
+    expect(list()).toMatch(/› fake\/fake-model .*current/);
     app.dialogInput("\x1b");
 
     await app.command("/model other/big-model");
@@ -997,6 +1003,65 @@ export default () => ({ commands: [{
     };
     expect([await cycle(), await cycle(), await cycle()]).toEqual(["low", "high", "auto"]);
     app.stop();
+  });
+
+  it("模型轮换键:按 modelCycle 的范围与强度走,跳过没有 key 的;空范围是全部已配置模型;不匹配的条目不保存", async () => {
+    const saved: unknown[] = [];
+    const models = ["a/one", "a/two", "b/m", "c/locked"];
+    const settings: ModelSettings = {
+      listModels: () => models,
+      catalogueModels: () => ["a/new"],
+      switchModel: (name) => {
+        const [providerName = "", model = ""] = name.split("/");
+        if (providerName === "c") throw new Error("no API key for provider c");
+        return { provider: scriptedStream([]), model, providerName, contextWindow: 100000 };
+      },
+      providers: () => [
+        { name: "a", protocol: "openai", models: ["one", "two"], keySource: "env" },
+        { name: "b", protocol: "openai", models: ["m"], requiresApiKey: false },
+        { name: "c", protocol: "openai", models: ["locked"] },
+      ],
+      setKey: () => {},
+      setDefault: () => {},
+      saveSetting: (key, value) => saved.push([key, value]),
+    };
+    const { app, term } = boot(scriptedStream([]), settings);
+    applyKeybindings(
+      resolveKeybindings({
+        "app.model.cycleForward": "alt+n",
+        "app.model.cycleBackward": "alt+k",
+      }),
+    );
+    try {
+      const press = async (key: string) => {
+        term.feed(`\x1b${key}`);
+        await tick();
+        const { model } = app.setup().values;
+        return `${model} ${app.agent.effort ?? "auto"}`;
+      };
+      expect([await press("n"), await press("n"), await press("n"), await press("n")]).toEqual([
+        "a/one auto",
+        "a/two auto",
+        "b/m auto",
+        "a/one auto",
+      ]);
+      await app.command("/settings modelCycle A/* m:high c/*");
+      expect(saved).toEqual([["modelCycle", ["A/*", "m:high", "c/*"]]]);
+      expect([await press("k"), await press("k"), await press("k")]).toEqual([
+        "b/m high",
+        "a/new high",
+        "a/two high",
+      ]);
+      await app.command("/settings modelCycle a/one zzz*");
+      expect(text(app)).toContain('No model matches "zzz*".');
+      expect(saved).toHaveLength(1);
+      await app.command("/settings modelCycle a/two");
+      expect(await press("n")).toBe("a/two high");
+      expect(text(app)).toContain("Only one model to cycle through");
+    } finally {
+      applyKeybindings(resolveKeybindings());
+      app.stop();
+    }
   });
 
   it("/model list 对照服务器与配置,可取消并丢弃迟到结果", async () => {

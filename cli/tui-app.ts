@@ -102,6 +102,7 @@ import {
   argumentCompletions,
   command,
   copyLastReply,
+  cycleModel,
   openLogin,
   openPalette,
   submit,
@@ -308,6 +309,7 @@ export type TuiAppDeps = {
   /** 启动时关掉的工具(配置 tools.disable)。 */
   disabledTools?: string[];
   mcpReconnect?: string[];
+  modelCycle?: string[];
   onSetupChange?: (setup: SessionSetup) => void;
   readOnlyReason?: string;
   inputs?: SessionInputs;
@@ -1676,6 +1678,10 @@ export function createTuiApp(
       }
       if (pressed(data, "app.model.select")) {
         void command(ctx, "/model");
+        return { consume: true };
+      }
+      if (pressed(data, "app.model.cycleForward") || pressed(data, "app.model.cycleBackward")) {
+        void cycleModel(ctx, pressed(data, "app.model.cycleForward") ? 1 : -1);
         return { consume: true };
       }
       if (pressed(data, "app.thinking.cycle")) {

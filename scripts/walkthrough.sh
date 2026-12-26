@@ -226,7 +226,7 @@ steps() { # steps <列> <行>
 
   lit "/model"
   keys Enter
-  step "/model lists the fake model" waitfor "1. local-fake/fake-agent" 10
+  step "/model lists the fake model" waitfor "› local-fake/fake-agent" 10
   shot 06f-model >/dev/null
   step "Esc leaves /model" back
 

@@ -10,6 +10,7 @@ import { composeContext, deriveMessages } from "../src/messages.js";
 import { EFFORT_LEVELS, type EffortLevel, parseEffort } from "../src/provider.js";
 import { sessionName, setSessionName } from "../src/session-name.js";
 import type { Invocation } from "./command-catalogue.js";
+import type { CycleEntry } from "./model-settings.js";
 import { defaultSessionHtmlPath, headlessToolViews, writeSessionHtml } from "./session-export.js";
 import type { ThemeColors } from "./theme.js";
 import type { ToolRenderers } from "./tool-renderers.js";
@@ -39,6 +40,8 @@ export function sessionCommands(session: {
   effortLevels(): readonly EffortLevel[] | undefined;
   /** "供应商/模型" 列表。 */
   models(): string[];
+  /** 设置 modelCycle 范围里的下一个;没有可换的返回 undefined。 */
+  nextModel(current: string): CycleEntry | undefined;
   /** 启动完成后才接受会改变会话的命令；宿主关闭中则拒绝。 */
   ready(): Promise<void>;
   busy(): boolean;
@@ -182,13 +185,13 @@ export function sessionCommands(session: {
       return switchModel(name);
     },
     async cycle_model() {
-      const models = session.models();
       const current = session.model();
-      const next =
-        models[(models.indexOf(`${current.provider}/${current.id}`) + 1) % models.length];
-      if (models.length < 2 || !next) return { model: null };
+      const next = session.nextModel(`${current.provider}/${current.id}`);
+      if (!next) return { model: null };
+      const model = await switchModel(next.name);
+      if (next.effort) await setLevel(next.effort);
       return {
-        model: await switchModel(next),
+        model,
         ...(agent.effort && { thinkingLevel: agent.effort }),
       };
     },

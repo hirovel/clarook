@@ -40,7 +40,7 @@ import {
 } from "./extensions.js";
 import { LateTools } from "./late-tools.js";
 import { mcpEvent, renderMcpEvent } from "./mcp/bridge.js";
-import { prepareChoice } from "./model-settings.js";
+import { nextInCycle, prepareChoice, selectableModels } from "./model-settings.js";
 import { useProxyFromEnv } from "./proxy.js";
 import { reviewLine } from "./review.js";
 import { rpcExtensionUI } from "./rpc-extension-ui.js";
@@ -469,11 +469,6 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       // 模型由项目层选定时不写进快照(与界面一致):会话自己的模型事实仍在 session/start 里。
       if (!args.withoutProject || !("model" in args.withoutProject))
         values.model = `${runtime.choice.providerName}/${runtime.choice.model}`;
-      values.extensions = [...(resolvedSettings.extensions ?? [])];
-      if (resolvedSettings.systemPromptFile)
-        values.systemPromptFile = resolvedSettings.systemPromptFile;
-      if (resolvedSettings.appendSystemPromptFile)
-        values.appendSystemPromptFile = resolvedSettings.appendSystemPromptFile;
       recordSetup = () =>
         recordSessionSetup(log, {
           values,
@@ -695,7 +690,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           priceFor,
           childLogs: () => sessions.childLogs().map((child) => child.events),
           effortLevels: () => choice.effortLevels,
-          models: () => runtime.settings.listModels(),
+          models: () => selectableModels(runtime.settings).map((model) => model.name),
+          nextModel: (current) => nextInCycle(args.modelCycle ?? [], runtime.settings, current, 1),
           ready: whenReady,
           replace: replaceSession,
           toolRenderers: () => runtime.toolRenderers,

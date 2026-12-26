@@ -476,7 +476,8 @@ describe("Agent setup", () => {
         },
       },
       settings: {
-        listModels: () => ["p/m", "p/other"],
+        listModels: () => ["p/m"],
+        catalogueModels: () => ["p/other"],
         defaultModel: () => "p/m",
         switchModel: (name) => {
           chosen++;

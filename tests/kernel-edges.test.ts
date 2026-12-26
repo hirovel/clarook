@@ -78,7 +78,7 @@ describe("配置文件", () => {
         default: "m",
         providers: { p: { protocol: "openai", dialect: "vllm", baseUrl: "x", models: [] } },
       },
-      /provider p: dialect must be openai, deepseek, openrouter, qwen, zai, together, string-thinking or enable-thinking/,
+      /provider p: dialect must be openai, deepseek, openrouter, qwen, zai, together, string-thinking, enable-thinking, baseten or chat-template/,
     );
     bad(
       { default: "m", providers: { p: { protocol: "openai", models: [] } } },
@@ -87,6 +87,21 @@ describe("配置文件", () => {
     bad(
       { default: "m", providers: { p: { protocol: "openai", baseUrl: "x", models: [42] } } },
       /models entries/,
+    );
+    // 模板参数的引用写错会让强度设置悄悄失效,启动时就报。
+    bad(
+      {
+        default: "m",
+        providers: {
+          p: {
+            protocol: "openai",
+            dialect: "chat-template",
+            baseUrl: "x",
+            models: [{ name: "m", chatTemplateArgs: { on: { $var: "thinking.budget" } } }],
+          },
+        },
+      },
+      /provider p, model m: chatTemplateArgs\.on takes a string, number, boolean, null or \{ "\$var": "thinking\.enabled" or "thinking\.effort" \}/,
     );
     // 旧字段名不做别名,启动时指向新写法;存活期必须是正的秒数。
     const model = (fields: object) => ({

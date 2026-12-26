@@ -433,7 +433,11 @@ export function bootstrap(): Bootstrap {
     resolve: (args) => {
       if (!args.modelExplicit || args.model === undefined)
         return checkProject(applyPreset(args, config));
-      const { model, notice } = commandLineModel(config, args.model);
+      const { model, notice } = commandLineModel(
+        config,
+        args.model,
+        () => settings.catalogueModels?.() ?? [],
+      );
       if (notice && !noticed.has(notice)) {
         noticed.add(notice);
         console.error(notice);

@@ -22,7 +22,7 @@ Responses 适配器提供可选的 `provider.compact(input, options)` 和 `compa
 
 ## 供应商字段
 
-`config.json` 里 `providers` 下的每一项描述一个端点。启动时检查 `protocol`、`baseUrl`、`models` 和 `dialect`；值不对就停止启动，说明是哪家供应商。其余字段按原样读取。
+`config.json` 里 `providers` 下的每一项描述一个端点。启动时检查 `protocol`、`baseUrl`、`models`、`dialect` 和 `chatTemplateArgs`；值不对就停止启动，说明是哪家供应商。其余字段按原样读取。
 
 | 字段 | 含义 | 缺省 | 示例 |
 |---|---|---|---|
@@ -35,7 +35,8 @@ Responses 适配器提供可选的 `provider.compact(input, options)` 和 `compa
 | `contextWindow` | 这家所有模型的上下文窗口。模型项和 models.dev 目录优先于它。 | 目录里的值，没有就是 65,536，并有一条说明写明是假设的 | `200000` |
 | `maxTokens` | 每次请求带的输出上限。模型项和目录优先于它。 | 目录里的值；没有时 `openai` 不发，`anthropic` 发 8192 | `16384` |
 | `effortLevels` | 模型接受的强度级别；没列出的级别降到下一个列出的级别。模型项和目录优先于它。 | 目录里的列表，没有就不校验 | `["off", "low", "high"]` |
-| `dialect` | 仅 `openai`：强度参数的写法，`openai`、`deepseek`、`openrouter`、`qwen`、`zai`、`together`、`string-thinking` 或 `enable-thinking`。 | `openai` | `"deepseek"` |
+| `dialect` | 仅 `openai`：强度参数的写法，`openai`、`deepseek`、`openrouter`、`qwen`、`zai`、`together`、`string-thinking`、`enable-thinking`、`chat-template` 或 `baseten`。 | `openai` | `"deepseek"` |
+| `chatTemplateArgs` | 仅 `chat-template` 与 `baseten` 两种写法：给服务器对话模板的参数（见下文）。模型项的 `chatTemplateArgs` 再合并在上面。 | 无 | `{ "enable_thinking": { "$var": "thinking.enabled" } }` |
 | `reasoningField` | 仅 `openai`：承载思考的字段。Clarook 在每条助手消息里把它发回去，DeepSeek 在工具调用期间要求这样做。 | 不发回 | `"reasoning_content"` |
 | `thinkingMode` | 仅 `anthropic`：`adaptive` 或 `budget`（按预算 token，用于较早的 Claude 模型）。 | `adaptive` | `"budget"` |
 | `promptCache` | 仅 `anthropic`：是否设缓存断点。中转站拒绝时关掉。 | `true` | `false` |
@@ -59,20 +60,46 @@ Responses 适配器提供可选的 `provider.compact(input, options)` 和 `compa
 - `together` 用于 Together AI：任一级别发 `reasoning: { "enabled": true }`，`off` 发 `reasoning: { "enabled": false }`。
 - `string-thinking` 发 `thinking`，值为级别字符串；`off` 发 `"none"`。
 - `enable-thinking` 用于 DashScope 上的 Qwen：任一级别发 `enable_thinking: true`，`off` 发 `enable_thinking: false`。
+- `chat-template` 发 `chat_template_kwargs`，内容是 `chatTemplateArgs` 里的各项。
+- `baseten` 用于 Baseten：同样的各项写在 `chat_template_args` 里。知道模型的 `effortLevels` 时，另发 `reasoning_effort`，值为级别；`off` 发 `none`。
+
+`chatTemplateArgs` 里的值可以是字符串、数字、布尔或 `null`，原样发出；也可以是引用，由 Clarook 按每次请求填写。`{ "$var": "thinking.enabled" }` 在任一级别为 `true`，`off` 为 `false`。`{ "$var": "thinking.effort" }` 填级别，`off` 时不发这一项。引用里加 `"omitWhenOff": true`，级别是 `off` 时就不发这一项。写别的引用会停止启动。模板同时收开关和级别时这样写：
+
+```json
+{
+  "dialect": "chat-template",
+  "chatTemplateArgs": {
+    "enable_thinking": { "$var": "thinking.enabled" },
+    "reasoning_effort": { "$var": "thinking.effort" },
+    "preserve_thinking": true
+  }
+}
+```
 
 pi 把 `enable-thinking` 这种写法叫 `qwen`，把 Clarook 的 `qwen` 叫 `qwen-chat-template`。从 pi 的配置搬过来时按写法对照，不按名字。
 
-没有设强度级别时，这些字段都不发。它们写在 `extraBody` 之后，会替换那里的同名字段。`openai` 方言的输出上限以 `max_completion_tokens` 发出，其他方言用 `max_tokens`。`dialect` 写别的值会停止启动。
+没有设强度级别时，这些字段都不发，只有 `chatTemplateArgs` 里的固定值照发。它们写在 `extraBody` 之后，会替换那里的同名字段。`openai` 方言的输出上限以 `max_completion_tokens` 发出，其他方言用 `max_tokens`。`dialect` 写别的值会停止启动。
 
-模型项是一个名字，或一个带 `name` 的对象，可再写这些字段：`contextWindow`、`maxTokens`、`effortLevels`、`thinkingMode`、`extraBody`（各自覆盖供应商级的值），`price`（每百万 token 的美元价格：`input`、`output`、`cacheRead`、`cacheWrite`），`promptCache`（缓存存活时间，见下文），`imageInput`（见下文）和 `classifier`（见[代码模式](codemode.md)）。
+模型项是一个名字，或一个带 `name` 的对象，可再写这些字段：`contextWindow`、`maxTokens`、`effortLevels`、`thinkingMode`、`chatTemplateArgs`、`extraBody`（各自覆盖供应商级的值），`price`（每百万 token 的美元价格：`input`、`output`、`cacheRead`、`cacheWrite`），`promptCache`（缓存存活时间，见下文），`imageInput`（见下文）和 `classifier`（见[代码模式](codemode.md)）。
 
 `default` 写会话启动时用的模型，形如 `供应商/模型`。启动时 `--model 供应商/模型` 可换一个。末尾加一个强度级别会同时设定强度：`--model deepseek/deepseek-chat:high`。后缀必须是 `off`、`low`、`medium`、`high`、`xhigh` 或 `max`；别的后缀仍算模型名的一部分，所以 `qwen3:8b` 照旧可用。同时给了 `--effort` 时以它为准。
 
 首次启动的默认模型是 `deepseek-flash`。DeepSeek 没有 API key、你又没选过别的默认模型时，Clarook 用配置里第一家有 key 的供应商，取它列出的第一个模型：配置文件没改过时是 `anthropic/claude-opus-5` 或 `openai/gpt-5.5`。界面里用一条提示说明，`clarook once` 在 stderr 打一行。这个选择不写进配置，所以 DeepSeek 有了 key 之后，内置默认照常生效。`default` 是别的值时从不替换；`/model default` 会写入一个。`"default": "deepseek-flash"` 算作没选过，因为自动生成的配置文件里就有这一行；要固定用这个模型，写 `deepseek/deepseek-flash`。
 
-`--model` 也认名字的一部分。名字既不和任何已配置的模型完全相同，也不符合前缀规则（`claude-*` 归 `anthropic` 协议那家，`deepseek-*` 归 DeepSeek，`gpt-*` 归 OpenAI）时，按不分大小写的子串在已配置的模型名里找：`--model sonnet` 选中 `relay/claude-sonnet-5`。不带 `-20261101` 这类日期后缀的名字优先，其次取排序最大的名字，并在 stderr 打一行 `Using relay/claude-sonnet-5 for "sonnet".`。这段文字在几家供应商里都有命中时，启动停止并列出每家最合适的一个，改写成 `供应商/模型`。只有命令行这样找；`default`、预设和 `/model` 只认完整的名字。
+`--model` 也认名字的一部分。名字既不和任何已配置的模型完全相同，也不符合前缀规则（`claude-*` 归 `anthropic` 协议那家，`deepseek-*` 归 DeepSeek，`gpt-*` 归 OpenAI）时，按不分大小写的子串在已配置的模型名里找：`--model sonnet` 选中 `relay/claude-sonnet-5`。不带 `-20261101` 这类日期后缀的名字优先，其次取排序最大的名字，并在 stderr 打一行 `Using relay/claude-sonnet-5 for "sonnet".`。这段文字在几家供应商里都有命中时，启动停止并列出每家最合适的一个，改写成 `供应商/模型`。已配置的模型都不匹配时，再按同样的办法在下文说的目录模型里找，所以目录更新不会改变配置里已有答案的名字。只有命令行这样找；`default`、预设和 `/model 名字` 只认完整的名字。
 
-`/model` 先列配置里的模型。DeepSeek、Anthropic、OpenAI 有 API key 时，下面再列出 models.dev 目录里这一家的模型，标着 `from the catalogue`。只列支持工具调用、没有弃用的模型。供应商项必须用官方地址和自动生成的配置里的协议；中转站和其他供应商不会多出模型。目录里的模型用全名可以写在 `/model`、`--model`、预设和 `default` 里，恢复会话时也照用。价格、上下文窗口和思考参数的写法取自目录。选中它不会写进配置；要改它的设置，把它加进供应商的 `models`。
+`/model` 先列配置里的模型，打字可以缩小列表。DeepSeek、Anthropic、OpenAI 有 API key 时，下面再列出 models.dev 目录里这一家的模型，标着 `from the catalogue`。只列支持工具调用、没有弃用的模型。供应商项必须用官方地址和自动生成的配置里的协议；中转站和其他供应商不会多出模型。Ctrl+P、`/settings` 的模型选项和 RPC 的 `get_available_models` 里是同一批模型，扩展也可以用 `setModel` 选中它们。目录里的模型用全名可以写在 `/model`、`--model`、预设和 `default` 里，恢复会话时也照用。价格、上下文窗口和思考参数的写法取自目录。选中它不会写进配置；要改它的设置，把它加进供应商的 `models`。
+
+有两个按键动作不打开列表就换到下一个或上一个模型：`app.model.cycleForward` 与 `app.model.cycleBackward`。它们没有缺省按键，在 `keybindings` 里绑定（见[终端](terminal.md)）。轮换范围是全部已配置的模型；`modelCycle` 设置里列了内容时，只在列出的范围里换：
+
+```json
+{
+  "defaults": { "modelCycle": ["anthropic/*", "openai/gpt-5.5:high"] },
+  "keybindings": { "app.model.cycleForward": "alt+m", "app.model.cycleBackward": "alt+shift+m" }
+}
+```
+
+每一项写 `供应商/模型` 或单独的模型名，都可以用 `*` 和 `?` 作通配符，不分大小写。目录里的模型也能匹配。末尾加 `:high` 这样的后缀，换到那个模型时一并设定强度。顺序就是列表的顺序。供应商没有 API key 的模型会跳过。当前模型不在范围里时，下一个是范围里的第一个，上一个是最后一个。RPC 的 `cycle_model` 用同一个范围。切换只作用于当前会话，不存为缺省。
 
 ## 运行本地的 OpenAI 兼容服务器
 

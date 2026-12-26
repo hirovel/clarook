@@ -2,7 +2,7 @@
 
 ## 加载扩展与添加命令
 
-用 `--extension ./release.mjs` 加载 JavaScript 或 TypeScript 扩展。除工具与槽外，扩展可以返回 `commands`，在 `/help`、斜杠补全和 Ctrl+P 中显示。命令在空闲时调用 `handler(args, { cwd, log, hasUI, ui })`；参数是普通文字，不自动展开附件、模板或 shell。名称是无空白、斜杠或控制符的单个 token。与内置命令、模板、技能或其他扩展重名会报错，并显示双方来源。
+用 `--extension ./release.mjs` 加载 JavaScript 或 TypeScript 扩展。每次启动都要加载的模块，把路径列在 `/settings` 的 `extensions` 里；给了 `--extension` 时以它为准，不用这份列表。除工具与槽外，扩展可以返回 `commands`，在 `/help`、斜杠补全和 Ctrl+P 中显示。命令在空闲时调用 `handler(args, { cwd, log, hasUI, ui })`；参数是普通文字，不自动展开附件、模板或 shell。名称是无空白、斜杠或控制符的单个 token。与内置命令、模板、技能或其他扩展重名会报错，并显示双方来源。
 
 TypeScript 扩展（`.ts`、`.mts`、`.cts`）在加载时编译，完整的语法都能用：enum、namespace、构造参数属性，相对导入可以不写扩展名，也可以写成 `.js`。JavaScript 扩展（`.js`、`.mjs`）由 Node 原样导入。一次运行里第一个 TypeScript 扩展会加载编译器，约需 140 毫秒；之后每个文件多几毫秒。编译结果不缓存到磁盘。
 

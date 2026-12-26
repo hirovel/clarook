@@ -2,7 +2,7 @@
 import type { Preset } from "../src/config.js";
 import { type AgentEvent, now } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
-import { getSetting, PRESET_SETTINGS, setSetting } from "../src/settings.js";
+import { getSetting, isPathSetting, PRESET_SETTINGS, setSetting } from "../src/settings.js";
 
 export const DISPLAY_KEYS = new Set([
   "saveInputs",
@@ -26,6 +26,7 @@ export const DISPLAY_KEYS = new Set([
   "notify",
   "checkUpdates",
   "offline",
+  "modelCycle",
   // 项目信任的缺省值是用户此刻的决定,不随会话恢复:旧会话里记过 always 不该让项目代码在之后不经询问就加载。
   "projectTrust",
 ]);
@@ -99,9 +100,9 @@ export function restoreSessionSetup(
       else if (slot === "preservation") values = setSetting(values, slot, value || null);
     }
   }
-  const missing = WORK_SETTINGS.filter((def) => getSetting(values, def.key) === undefined).map(
-    (def) => def.key,
-  );
+  const missing = WORK_SETTINGS.filter(
+    (def) => !isPathSetting(def) && getSetting(values, def.key) === undefined,
+  ).map((def) => def.key);
   for (const key of missing) values = setSetting(values, key, getSetting(defaults, key) ?? null);
   // 老日志未记录外部扩展清单时也必须让用户看到补全来源。
   if (values.extensions === undefined) missing.push("extensions");

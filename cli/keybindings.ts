@@ -67,6 +67,15 @@ export const APP_KEYBINDINGS = {
     scope: "always",
   },
   "app.model.select": { defaultKeys: "ctrl+l", description: "Choose the model" },
+  // 缺省不占键:只用一两个模型的人用不到,键位留给他们自己。
+  "app.model.cycleForward": {
+    defaultKeys: [],
+    description: "Switch to the next model in modelCycle",
+  },
+  "app.model.cycleBackward": {
+    defaultKeys: [],
+    description: "Switch to the previous model in modelCycle",
+  },
   "app.thinking.cycle": {
     // pi 用 Shift+Tab;这里 Shift+Tab 已是 shell 草稿的范围切换,同在主屏,所以换 Alt+T。
     defaultKeys: "alt+t",

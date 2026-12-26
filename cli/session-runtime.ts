@@ -71,7 +71,7 @@ import {
 import { McpConnections } from "./mcp/connections.js";
 import { type McpPolicyAccess, saveProjectMcpSetting } from "./mcp/policy.js";
 import { McpServerRegistry, type RegisteredMcpServer } from "./mcp/registry.js";
-import { type ModelChoice, prepareChoice } from "./model-settings.js";
+import { type ModelChoice, prepareChoice, selectableModels } from "./model-settings.js";
 import {
   resolvePackages,
   resolveTryPackages,
@@ -426,7 +426,7 @@ export async function prepareSessionRuntime(options: {
           if (target !== log)
             throw new Error("Model switching is available in the root session only.");
           const name = `${provider}/${id}`;
-          if (!registry.settings.listModels().includes(name))
+          if (!selectableModels(registry.settings).some((model) => model.name === name))
             throw new Error(`Model not found: ${name}`);
           const next = registry.choose(name);
           if (next.unavailable) throw new Error(next.unavailable);

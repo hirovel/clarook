@@ -20,7 +20,12 @@ import { lockFile } from "./file-lock.js";
 import type { CompactionTiming, CompactionTrigger } from "./loop.js";
 import type { EffortLevel, Provider } from "./provider.js";
 import { anthropic, type ThinkingMode } from "./providers/anthropic.js";
-import { OPENAI_DIALECTS, type OpenAIDialect, openaiCompat } from "./providers/openai-chat.js";
+import {
+  type ChatTemplateArgs,
+  OPENAI_DIALECTS,
+  type OpenAIDialect,
+  openaiCompat,
+} from "./providers/openai-chat.js";
 import { openaiResponses } from "./providers/openai-responses.js";
 import {
   type PartSlot,
@@ -53,6 +58,8 @@ export type ModelConfig = {
   effortLevels?: EffortLevel[];
   /** Anthropic:adaptive(4.7+/5 系)或 budget(4.6 及更早)。 */
   thinkingMode?: ThinkingMode;
+  /** baseten 与 chat-template 方言的对话模板参数,按项盖过供应商级的。 */
+  chatTemplateArgs?: ChatTemplateArgs;
   /** 逐字合并进请求正文。 */
   extraBody?: Record<string, unknown>;
   /** 价格数据,只用于显示费用;变价是常态,verifiedAt 标核对日期。 */
@@ -98,6 +105,8 @@ export type ProviderConfig = {
   reasoningField?: string;
   /** openai 协议的方言:强度参数写法不同。 */
   dialect?: OpenAIDialect;
+  /** baseten 与 chat-template 方言:对话模板参数,值可以引用本次请求的强度。模型级的按项盖过这里。 */
+  chatTemplateArgs?: ChatTemplateArgs;
   thinkingMode?: ThinkingMode;
   effortLevels?: EffortLevel[];
   extraBody?: Record<string, unknown>;
@@ -258,6 +267,8 @@ export type Preset = {
   extensionOptions?: ExtensionOptions;
   /** 切换会话时重新连接的 MCP 服务器名;其它正常连接默认复用。 */
   mcpReconnect?: string[];
+  /** 轮换键与 RPC cycle_model 走的模型:全名、模型名或通配符,可带 :强度;空清单是全部已配置的模型。 */
+  modelCycle?: string[];
   saveInputs?: boolean;
   /** 会话文件何时同步到盘上;见 src/recording.ts 的 SessionSync。 */
   sessionSync?: "full" | "turn" | "off";
@@ -726,6 +737,7 @@ function validate(raw: unknown, path: string): KernelConfig {
       throw new Error(
         `provider ${name}: dialect must be ${OPENAI_DIALECTS.slice(0, -1).join(", ")} or ${OPENAI_DIALECTS.at(-1)}`,
       );
+    checkTemplateArgs(`provider ${name}`, p.chatTemplateArgs);
     if (typeof p.baseUrl !== "string" || !Array.isArray(p.models)) {
       throw new Error(`provider ${name} is missing baseUrl or models`);
     }
@@ -734,6 +746,7 @@ function validate(raw: unknown, path: string): KernelConfig {
       if (!ok)
         throw new Error(`provider ${name}: models entries must be strings or objects with a name`);
       if (typeof m === "string") continue;
+      checkTemplateArgs(`provider ${name}, model ${m.name}`, m.chatTemplateArgs);
       if (m.imageInput !== undefined && typeof m.imageInput !== "boolean")
         throw new Error(`provider ${name}, model ${m.name}: imageInput must be true or false`);
       if (m.promptCache !== undefined) {
@@ -757,6 +770,26 @@ function validate(raw: unknown, path: string): KernelConfig {
     }
   }
   return c as KernelConfig;
+}
+
+/** 引用写错时那一项会原样发给服务器,强度设置就悄悄失效,所以启动时报。 */
+function checkTemplateArgs(where: string, args: unknown): void {
+  if (args === undefined) return;
+  if (!args || typeof args !== "object" || Array.isArray(args))
+    throw new Error(`${where}: chatTemplateArgs must be an object`);
+  for (const [name, value] of Object.entries(args)) {
+    const reference = value && typeof value === "object" && (value as { $var?: unknown }).$var;
+    if (
+      reference === "thinking.enabled" ||
+      reference === "thinking.effort" ||
+      value === null ||
+      ["string", "number", "boolean"].includes(typeof value)
+    )
+      continue;
+    throw new Error(
+      `${where}: chatTemplateArgs.${name} takes a string, number, boolean, null or { "$var": "thinking.enabled" or "thinking.effort" }`,
+    );
+  }
 }
 
 // ---------- 未知键:启动时一行警告,不挡启动 ----------
@@ -851,6 +884,7 @@ const PRESET_SHAPE: Shape = {
     extensionDiscovery: true,
     extensionOptions: true,
     mcpReconnect: true,
+    modelCycle: true,
     saveInputs: true,
     sessionSync: true,
     inputErrorPolicy: true,
@@ -890,6 +924,7 @@ const MODEL_SHAPE: Shape = {
     effortLevels: true,
     thinkingMode: true,
     extraBody: true,
+    chatTemplateArgs: true,
     price: true,
     classifier: true,
     promptCache: true,
@@ -917,6 +952,7 @@ const PROVIDER_SHAPE: Shape = {
     thinkingMode: true,
     effortLevels: true,
     extraBody: true,
+    chatTemplateArgs: true,
     extraHeaders: true,
     promptCache: true,
     stallTimeoutMs: true,
@@ -1089,6 +1125,7 @@ export type Resolved = {
   effortLevels?: EffortLevel[];
   thinkingMode?: ThinkingMode;
   extraBody?: Record<string, unknown>;
+  chatTemplateArgs?: ChatTemplateArgs;
   price?: ModelPrice;
   promptCache?: PromptCacheLifetimes;
   /** 本次启动生效的保留档位;宿主在选模型时填入,缺省 short。 */
@@ -1134,6 +1171,10 @@ export function resolveModel(config: KernelConfig, requested?: string): Resolved
     const effortLevels = m.effortLevels ?? p.effortLevels;
     const thinkingMode = m.thinkingMode ?? p.thinkingMode;
     const extraBody = p.extraBody || m.extraBody ? { ...p.extraBody, ...m.extraBody } : undefined;
+    const chatTemplateArgs =
+      p.chatTemplateArgs || m.chatTemplateArgs
+        ? { ...p.chatTemplateArgs, ...m.chatTemplateArgs }
+        : undefined;
     return {
       providerName: pn,
       provider: p,
@@ -1143,6 +1184,7 @@ export function resolveModel(config: KernelConfig, requested?: string): Resolved
       ...(effortLevels && { effortLevels }),
       ...(thinkingMode && { thinkingMode }),
       ...(extraBody && { extraBody }),
+      ...(chatTemplateArgs && { chatTemplateArgs }),
       ...(m.price && { price: m.price }),
       ...(m.promptCache && { promptCache: m.promptCache }),
       ...(m.imageInput !== undefined && { imageInput: m.imageInput }),
@@ -1154,11 +1196,13 @@ export function resolveModel(config: KernelConfig, requested?: string): Resolved
  * 命令行 --model 的值。三级匹配都不中时,在已配置的模型名里不分大小写找子串。一家之内照 pi 的 selectFuzzy:
  * 先留别名(不以 -YYYYMMDD 结尾,或以 -latest 结尾),再取 id 字典序最大的。
  * 命中落在几家时报歧义:pi 用凭据来分,这里解析时不读凭据。前缀猜排在模糊之前,上游新名字照旧原样发出。
+ * 配置里没有才看 catalogue(目录里的 供应商/模型):目录每天刷新,不能改掉配置已经答得出的名字。
  * 模糊也不中就原样返回,留给扩展登记的模型或 resolveModel 的报错。配置 default、预设与 /model 不走这里。
  */
 export function commandLineModel(
   config: KernelConfig,
   text: string,
+  catalogue: () => string[] = () => [],
 ): { model: string; notice?: string } {
   // 空名字是所有名字的子串:不匹配,留给 resolveModel 报原来的错。
   if (!text.trim() || text.includes("/")) return { model: text };
@@ -1169,12 +1213,22 @@ export function commandLineModel(
   const lower = text.toLowerCase();
   const isAlias = (id: string) => id.endsWith("-latest") || !/-\d{8}$/.test(id);
   // 每家先选出自己最好的一个;命中落在几家时不替用户选,列出来让他写全名。
-  const hits = Object.entries(config.providers).flatMap(([provider, p]) => {
-    const names = modelNames(p).filter((model) => model.toLowerCase().includes(lower));
-    const aliases = names.filter(isAlias);
-    const model = (aliases.length > 0 ? aliases : names).sort().at(-1);
-    return model === undefined ? [] : [{ provider, model }];
-  });
+  const search = (models: (provider: string, p: ProviderConfig) => string[]) =>
+    Object.entries(config.providers).flatMap(([provider, p]) => {
+      const names = models(provider, p).filter((model) => model.toLowerCase().includes(lower));
+      const aliases = names.filter(isAlias);
+      const model = (aliases.length > 0 ? aliases : names).sort().at(-1);
+      return model === undefined ? [] : [{ provider, model }];
+    });
+  let hits = search((_, p) => modelNames(p));
+  if (!hits.length) {
+    const listed = catalogue();
+    hits = search((provider) =>
+      listed.flatMap((name) =>
+        name.startsWith(`${provider}/`) ? [name.slice(provider.length + 1)] : [],
+      ),
+    );
+  }
   const best = hits[0];
   if (!best) return { model: text };
   if (hits.length > 1)
@@ -1207,6 +1261,7 @@ export function createProvider(r: Resolved, apiKey: string): Provider {
   // 手工构造的 Resolved 可能只填了供应商级字段,这里统一回落。
   const effortLevels = r.effortLevels ?? r.provider.effortLevels;
   const extraBody = r.extraBody ?? r.provider.extraBody;
+  const chatTemplateArgs = r.chatTemplateArgs ?? r.provider.chatTemplateArgs;
   const maxTokens = r.maxTokens ?? r.provider.maxTokens;
   const thinkingMode = r.thinkingMode ?? r.provider.thinkingMode;
   const shared = {
@@ -1246,5 +1301,6 @@ export function createProvider(r: Resolved, apiKey: string): Provider {
     ...shared,
     ...(r.provider.reasoningField && { reasoningField: r.provider.reasoningField }),
     ...(r.provider.dialect && { dialect: r.provider.dialect }),
+    ...(chatTemplateArgs && { chatTemplateArgs }),
   });
 }

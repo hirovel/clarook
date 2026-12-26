@@ -1,6 +1,6 @@
 import type { QueueMode } from "../src/agent.js";
 import type { CacheWarmingMode } from "../src/cache-warming.js";
-import type { ModelChoice } from "./model-settings.js";
+import { type ModelChoice, resolveModelCycle } from "./model-settings.js";
 import type { SessionSetup } from "./session-setup.js";
 
 // 设置的读写语义与终端布局分离。运行值来自现有状态;保存值来自配置;变化进入事件日志。
@@ -24,14 +24,21 @@ import {
   setSetting,
   settingDef,
   settingSource,
+  validateCompactionName,
 } from "../src/settings.js";
-import { configuredValue, type SetupScope, sameSetting, setupSnapshot } from "../src/setup.js";
+import {
+  configuredValue,
+  emptySetting,
+  type SetupScope,
+  sameSetting,
+  setupSnapshot,
+} from "../src/setup.js";
 import { parsePreservation } from "./args.js";
 import { DEFAULT_RESULT_VIEWS } from "./cards.js";
 import { chooseFileHistory, fileHistoryEnabled } from "./file-history.js";
 import type { Parts } from "./parts.js";
 import type { ReviewMode } from "./review.js";
-import { buildCompaction, loadSummaryPrompt, validateCompactionName } from "./strategies.js";
+import { buildCompaction, loadSummaryPrompt } from "./strategies.js";
 import type { TuiContext } from "./tui-context.js";
 import { applySlotValue, currentCompactionSettings } from "./tui-slots.js";
 
@@ -89,6 +96,8 @@ export function effectiveSetting(ctx: TuiContext, def: SettingDef): unknown {
       return `${ctx.model.info.providerName}/${ctx.model.info.model}`;
     case "mcpReconnect":
       return ctx.deps.mcpReconnect ?? [];
+    case "modelCycle":
+      return ctx.deps.modelCycle ?? [];
     case "screen":
       return ctx.deps.screen ?? "alt";
     case "fold":
@@ -223,6 +232,7 @@ export function settingTiming(ctx: TuiContext, def: SettingDef, scope: SetupScop
   if (def.key === "sessionSync")
     return "Applies now to this session, its sub-agent sessions and sessions opened later in this run.";
   if (def.key === "mcpReconnect") return "Applies when the next session connection is prepared.";
+  if (def.key === "modelCycle") return "Used the next time a cycle key is pressed.";
   if (def.key === "fileHistory")
     return "Applies to the next write or edit. Files saved earlier stay restorable.";
   if (def.scope === "next start")
@@ -297,6 +307,9 @@ export async function applySettingNow(
     case "mcpReconnect":
       ctx.deps.mcpReconnect = value as string[];
       break;
+    case "modelCycle":
+      ctx.deps.modelCycle = value as string[];
+      return;
     case "model": {
       const name = value ?? ctx.deps.settings?.defaultModel?.();
       if (!name)
@@ -542,6 +555,10 @@ export async function changeSetting(
   try {
     validate(def, value);
     if (def.key === "compactionPrompt") await loadSummaryPrompt(String(value), ctx.cwd);
+    if (def.key === "modelCycle" && ctx.deps.settings) {
+      const [pattern] = resolveModelCycle(value as string[], ctx.deps.settings).unmatched;
+      if (pattern) throw new Error(`No model matches "${pattern}".`);
+    }
     const save = ctx.deps.settings?.saveSetting;
     if (scope === "defaults") {
       if (def.key === "compaction") validateCompactionName(String(value));
@@ -640,10 +657,6 @@ const startedSetup = new WeakMap<TuiContext, Preset>();
 
 export function captureSessionSetup(ctx: TuiContext): SessionSetup {
   let values = setupSnapshot(PRESET_SETTINGS, (def) => effectiveSetting(ctx, def));
-  values.extensions = [...(ctx.setupBase.extensions ?? [])];
-  if (ctx.setupBase.systemPromptFile) values.systemPromptFile = ctx.setupBase.systemPromptFile;
-  if (ctx.setupBase.appendSystemPromptFile)
-    values.appendSystemPromptFile = ctx.setupBase.appendSystemPromptFile;
   // 项目设置层给的值不随会话保存:启动后没被改过的键写用户自己那几层的值。
   // 恢复时项目受信,项目层照常盖在上面;不受信,项目定的命令和扩展不会从旧会话里回来。
   // 与启动时的同一种读数比较:生效值有自己的规整(工具表不含 plan、模型带供应商名),和参数形态对不上。
@@ -652,11 +665,7 @@ export function captureSessionSetup(ctx: TuiContext): SessionSetup {
   for (const [key, value] of Object.entries(ctx.deps.withoutProject ?? {})) {
     if (!sameSetting(getSetting(values, key), getSetting(started, key))) continue;
     const def = settingDef(key);
-    values = setSetting(
-      values,
-      key,
-      value ?? (def ? (def.type === "list" ? [] : null) : undefined),
-    );
+    values = setSetting(values, key, value ?? (def ? emptySetting(def) : undefined));
   }
   return {
     values,

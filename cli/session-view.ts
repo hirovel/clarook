@@ -8,8 +8,9 @@ import {
   parseSetting,
   type SettingDef,
   setSetting,
+  settingText,
 } from "../src/settings.js";
-import { SETUP_SECTIONS } from "../src/setup.js";
+import { emptySetting, SETUP_SECTIONS } from "../src/setup.js";
 import { K, keyLabel, listStep, pressed, stepIndex } from "./keybindings.js";
 import { type SessionSetup, WORK_SETTINGS } from "./session-setup.js";
 import { c, editorTheme, G, selectedText } from "./theme.js";
@@ -342,15 +343,6 @@ export class SessionSetupReview implements Component {
         (right < 0 ? SETUP_FIELD_ORDER.length : right)
       );
     }),
-    {
-      target: "preset",
-      key: "extensions",
-      group: "tools",
-      type: "list",
-      builtin: [],
-      scope: "next start",
-      note: "Extension module paths",
-    },
   ];
   constructor(
     setup: SessionSetup,
@@ -411,7 +403,7 @@ export class SessionSetupReview implements Component {
           this.setup.values = setSetting(
             this.setup.values,
             field.key,
-            value ?? (field.type === "list" ? [] : null),
+            value ?? emptySetting(field),
           );
           this.editing = undefined;
           this.error = "";
@@ -430,12 +422,7 @@ export class SessionSetupReview implements Component {
       if (!field) this.done(this.setup);
       else {
         const value = getSetting(this.setup.values, field.key);
-        this.editing =
-          value === undefined || value === null
-            ? "none"
-            : Array.isArray(value)
-              ? value.join(" ")
-              : String(value);
+        this.editing = value == null ? "none" : settingText(field, value);
         this.error = field.values ? `Options: ${field.values.map((v) => v.label).join(" / ")}` : "";
       }
     }

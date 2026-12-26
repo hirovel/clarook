@@ -56,7 +56,7 @@ Clarook 只把两帧之间变了的字符格写给终端。一行里若有各终
 
 Clarook 在启动时检查这张表，遇到未知动作、写法不对的键、两个应用动作共用一个键，或 `app.quit`、`app.interrupt` 没有键，会给出说明并退出。改动在下次启动时生效，也可以用 `/reload` 立即生效；重载时如果这张表有错，保留当前按键并给出原因。菜单、检视器和上下文工作台内部没有 `app.*` 或 `tui.*` 动作的按键是固定的。
 
-命令面板 `app.palette` 用 Ctrl+P 打开。主输入框里 Ctrl+K 删到行尾、Ctrl+E 移到行尾，与常见编辑器相同；上下文工作台 `app.context` 用 Alt+E 打开。Ctrl+L 打开模型选择（`app.model.select`）。Alt+T 轮换思考强度：auto、模型声明的各级、再回到 auto（`app.thinking.cycle`）。Ctrl+X 把上一条回复复制到剪贴板（`app.message.copy`）。Alt+↑ 把排队与暂停的消息拉回输入框，放在草稿前面（`app.message.dequeue`）。
+命令面板 `app.palette` 用 Ctrl+P 打开。主输入框里 Ctrl+K 删到行尾、Ctrl+E 移到行尾，与常见编辑器相同；上下文工作台 `app.context` 用 Alt+E 打开。Ctrl+L 打开模型选择（`app.model.select`）。`app.model.cycleForward` 与 `app.model.cycleBackward` 不开列表直接换模型，没有缺省按键（见[模型](models.md)）。Alt+T 轮换思考强度：auto、模型声明的各级、再回到 auto（`app.thinking.cycle`）。Ctrl+X 把上一条回复复制到剪贴板（`app.message.copy`）。Alt+↑ 把排队与暂停的消息拉回输入框，放在草稿前面（`app.message.dequeue`）。
 
 输入框里有文字或图片时，Ctrl+C（`app.quit`）清空它；一轮正在运行时也一样，那一轮继续跑。撤销会把文字、粘贴块和图片都找回来。输入框为空时，Ctrl+C 询问是否退出，选 **Exit** 才退出。想退出并把没发送的草稿留到下次启动，用 Ctrl+P 打开面板，选 `/quit`。
 

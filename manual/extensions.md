@@ -2,7 +2,7 @@
 
 ## Load extensions and add commands
 
-Load a JavaScript or TypeScript extension with `--extension ./release.mjs`. Extensions can return `commands` as well as tools and slots. Commands appear in `/help`, slash completion and Ctrl+P. A command runs while idle with `handler(args, { cwd, log, hasUI, ui })`; arguments are plain text, without automatic attachment, template or shell expansion. Names must be single tokens without whitespace, slashes or control characters. Conflicts with built-ins, templates, skills or another extension fail with both sources shown.
+Load a JavaScript or TypeScript extension with `--extension ./release.mjs`. To load the same modules at every start, list their paths under `extensions` in `/settings`; an `--extension` flag replaces that list. Extensions can return `commands` as well as tools and slots. Commands appear in `/help`, slash completion and Ctrl+P. A command runs while idle with `handler(args, { cwd, log, hasUI, ui })`; arguments are plain text, without automatic attachment, template or shell expansion. Names must be single tokens without whitespace, slashes or control characters. Conflicts with built-ins, templates, skills or another extension fail with both sources shown.
 
 TypeScript extensions (`.ts`, `.mts`, `.cts`) are compiled when they load, so the whole language works: enums, namespaces, parameter properties, and relative imports without an extension or written as `.js`. JavaScript extensions (`.js`, `.mjs`) are imported by Node as they are. The first TypeScript extension in a run loads the compiler, which takes about 140 ms; each further file adds a few milliseconds. Compiled code is not cached on disk.
 

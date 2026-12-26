@@ -4,10 +4,12 @@ import type { ModelConfig, Preset, ProviderConfig } from "../src/config.js";
 import type { Price } from "../src/cost.js";
 import type { CompactionConfig } from "../src/loop.js";
 import { type PreparedModel, prepareModel } from "../src/model.js";
+import { type EffortLevel, splitEffortSuffix } from "../src/provider.js";
 import type { ThinkingMode } from "../src/providers/anthropic.js";
 import type { McpSettingField, SettingLayers } from "../src/settings.js";
 import type { LlamaClient } from "./llama/client.js";
 import type { CapabilitySource, CatalogListing, Inferred } from "./registry.js";
+import { wildcard } from "./wildcard.js";
 
 export type ModelChoice = Pick<
   PreparedModel,
@@ -46,7 +48,7 @@ export type ModelSettings = {
     routers(): { name: string; client: LlamaClient }[];
     sync(only?: string): Promise<string[]>;
   };
-  /** "供应商/模型" 列表,供 /model 与补全使用。 */
+  /** 配置写的模型,写作 "供应商/模型"。给用户或客户端选的清单用 selectableModels。 */
   listModels(): string[];
   /** 有 key 的官方供应商在模型目录里、没写进配置的模型,同样写作 "供应商/模型"。 */
   catalogueModels?(): string[];
@@ -107,3 +109,65 @@ export type ProviderSummary = {
   /** 同一供应商下无需独立凭据的虚拟目录项。 */
   virtualModels?: string[];
 };
+
+/** 各入口列出的同一批模型:配置写的在前,目录里的在后。 */
+export function selectableModels(
+  settings: Pick<ModelSettings, "listModels" | "catalogueModels">,
+): { name: string; catalogue: boolean }[] {
+  return [
+    ...settings.listModels().map((name) => ({ name, catalogue: false })),
+    ...(settings.catalogueModels?.() ?? []).map((name) => ({ name, catalogue: true })),
+  ];
+}
+
+export type CycleEntry = { name: string; effort?: EffortLevel };
+
+/**
+ * modelCycle 的条目 → 要轮换的模型,按条目的先后,同一个模型只算一次。
+ * 条目对全名或供应商之后的名字匹配,不分大小写;空清单是全部已配置的模型。
+ */
+export function resolveModelCycle(
+  patterns: readonly string[],
+  settings: Pick<ModelSettings, "listModels" | "catalogueModels">,
+): { entries: CycleEntry[]; unmatched: string[] } {
+  if (!patterns.length)
+    return { entries: settings.listModels().map((name) => ({ name })), unmatched: [] };
+  const names = selectableModels(settings).map((model) => model.name);
+  const entries = new Map<string, CycleEntry>();
+  const unmatched: string[] = [];
+  for (const pattern of patterns) {
+    const { name: text, effort } = splitEffortSuffix(pattern);
+    const match = wildcard(text, "i");
+    const found = names.filter(
+      (name) => match.test(name) || match.test(name.slice(name.indexOf("/") + 1)),
+    );
+    if (!found.length) unmatched.push(pattern);
+    for (const name of found)
+      if (!entries.has(name)) entries.set(name, { name, ...(effort && { effort }) });
+  }
+  return { entries: [...entries.values()], unmatched };
+}
+
+/** 轮换的下一个;没有可换的返回 undefined。没有 key 的供应商跳过,否则会一直停在切不过去的那一个上。 */
+export function nextInCycle(
+  patterns: readonly string[],
+  settings: Pick<ModelSettings, "listModels" | "catalogueModels" | "providers">,
+  current: string,
+  step: 1 | -1,
+): CycleEntry | undefined {
+  const providers = settings.providers?.();
+  const usable = ({ name }: CycleEntry) => {
+    const slash = name.indexOf("/");
+    const provider = providers?.find((p) => p.name === name.slice(0, slash));
+    return (
+      !provider ||
+      provider.requiresApiKey === false ||
+      provider.keySource !== undefined ||
+      provider.virtualModels?.includes(name.slice(slash + 1)) === true
+    );
+  };
+  const range = resolveModelCycle(patterns, settings).entries.filter(usable);
+  const at = range.findIndex((entry) => entry.name === current);
+  if (at < 0) return range.at(step === 1 ? 0 : -1);
+  return range.length < 2 ? undefined : range[(at + step + range.length) % range.length];
+}
