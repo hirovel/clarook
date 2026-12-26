@@ -58,6 +58,7 @@ import {
 import {
   cacheUsageLines,
   clock,
+  fmtMs,
   fmtTok,
   messageTokens,
   pctOf,
@@ -98,9 +99,12 @@ import { K, keyLabel, listStep, pairLabel, pressed, stepIndex } from "./keybindi
 import type { RecordingSection, RequestRecording } from "./session-records.js";
 import { c, G, selectedText } from "./theme.js";
 import {
+  maxZoom,
   TIMELINE_LEGEND,
+  type Timeline,
   timelineLines,
   timelineSummary,
+  timelineWindow,
   turnStarts,
   turnTimeline,
 } from "./timeline.js";
@@ -198,6 +202,10 @@ export class RequestInspector implements Component {
   private compactionSelected = 0;
   /** 时间线页看第几个回合(从 0 起);-1 是最新的一个,回合增加时跟着走。 */
   private timelineTurn = -1;
+  /** 时间线页选中的行与放大的次数;换回合时都回到开头。 */
+  private timelineRow = 0;
+  private timelineZoom = 0;
+  private timelineCache: { key: string; timeline: Timeline | undefined } | undefined;
   private section: Section = 1;
   private compactionSection: CompactionSection = 1;
   private scroll = 0;
@@ -260,7 +268,13 @@ export class RequestInspector implements Component {
   showTimeline(): void {
     this.mode = "timeline";
     this.scroll = 0;
-    this.timelineTurn = -1;
+    this.openTurn(-1);
+  }
+
+  private openTurn(turn: number): void {
+    this.timelineTurn = turn;
+    this.timelineRow = 0;
+    this.timelineZoom = 0;
   }
 
   private messageSelected = 0;
@@ -461,7 +475,7 @@ export class RequestInspector implements Component {
     this.selected = Math.max(0, this.records().length - 1);
     this.eventSelected = filteredIndices(this.events(), this.eventFilter).at(-1) ?? 0;
     this.compactionSelected = Math.max(0, this.compactions().length - 1);
-    this.timelineTurn = -1;
+    this.openTurn(-1);
     this.scroll = 0;
   }
 
@@ -856,9 +870,16 @@ export class RequestInspector implements Component {
           const n = turnStarts(events).length;
           const at = this.timelineTurn < 0 ? n - 1 : this.timelineTurn;
           const next = Math.max(0, Math.min(n - 1, at + item));
-          this.timelineTurn = next >= n - 1 ? -1 : next;
-          this.scroll = 0;
-        } else scrollKeys();
+          this.openTurn(next >= n - 1 ? -1 : next);
+        } else if (pressed(data, "app.inspector.zoomIn")) this.timelineZoom += 1;
+        else if (pressed(data, "app.inspector.zoomOut"))
+          this.timelineZoom = Math.max(0, this.timelineZoom - 1);
+        else if (step !== undefined)
+          this.timelineRow = stepIndex(
+            this.timelineRow,
+            step,
+            this.timelineCache?.timeline?.rows.length ?? 0,
+          );
         break;
       case "compaction":
         if (pressed(data, "tui.select.cancel")) {
@@ -1294,7 +1315,7 @@ export class RequestInspector implements Component {
       const comps = this.compactions();
       const title = `${c.bold(c.text("Compactions"))}  ${c.muted(plural(comps.length, "compaction"))}  ${c.subtle("what became what; the original always stays in the array")}`;
       const columns = c.subtle(
-        "  #    time      strategy  replaced (messages · tok) → stored summary tok · ratio  cleared",
+        "  #    time      replaced → stored summary · ratio  cleared  strategy",
       );
       const head = withSession([pad(title), pad(columns), pad(rule)]);
       const foot = [
@@ -1330,51 +1351,61 @@ export class RequestInspector implements Component {
       const newest = at === n - 1;
       // 子会话行只画在主会话上;来源含续接前跑的子会话,编号由时间线按日志事实定。
       const children = this.sessionIndex === 0 ? this.deps.childLogs?.() : undefined;
-      // 汇总行与各行一起缓存:键里有本日志与各子会话日志的事件数,多一个事实就重算。
+      // 键里有本日志与各子会话日志的事件数,多一个事实就重算;选行与放大不重算。
       const lengths = children?.map((list) => list.length).join(",") ?? "";
-      const [summary = "", ...content] = this.cached(cacheKey(`timeline:${at}:${lengths}`), () => {
-        const t =
-          n > 0
-            ? turnTimeline(
-                events,
-                at,
-                {
+      const key = cacheKey(`timeline:${at}:${lengths}`);
+      if (this.timelineCache?.key !== key)
+        this.timelineCache = {
+          key,
+          timeline:
+            n > 0
+              ? turnTimeline(events, at, {
                   ...(this.deps.priceFor && { priceFor: this.deps.priceFor }),
                   ...(children && { children }),
-                },
-                starts,
-              )
-            : undefined;
-        if (!t)
-          return [
-            "",
-            c.subtle(
-              n > 0
-                ? "This turn has no readable start time."
-                : "No turns yet. Send a message first.",
-            ),
-          ];
-        return [timelineSummary(t), ...timelineLines(t, inner)];
-      });
+                })
+              : undefined,
+        };
+      const t = this.timelineCache.timeline;
+      this.timelineRow = stepIndex(this.timelineRow, 0, t?.rows.length ?? 0);
+      this.timelineZoom = t ? Math.min(this.timelineZoom, maxZoom(t)) : 0;
+      const window = t && timelineWindow(t, this.timelineRow, this.timelineZoom);
+      const shown =
+        window && this.timelineZoom > 0
+          ? ` · ${fmtMs(Math.round(window.from))} to ${fmtMs(Math.round(window.from + window.span))}`
+          : "";
       const running = newest && n > 0 && this.deps.running?.() === true;
-      const title = `${c.bold(c.text("Timeline"))}  ${c.muted(n > 0 ? `turn ${at + 1} of ${n}` : "no turns")}${running ? c.notice(" · running, finished parts only") : ""}`;
+      const title = `${c.bold(c.text("Timeline"))}  ${c.muted(n > 0 ? `turn ${at + 1} of ${n}${shown}` : "no turns")}${running ? c.notice(" · running, finished parts only") : ""}`;
       const head = withSession([
         pad(title),
-        ...(summary ? [pad(c.text(summary))] : []),
+        ...(t ? [pad(c.text(timelineSummary(t)))] : []),
         pad(c.subtle(TIMELINE_LEGEND)),
         pad(rule),
       ]);
       const foot = [
         pad(rule),
         ...controls(
-          `${n > 0 ? `${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} turn · ${K.move} scroll · ` : ""}${K.esc} close · ${K.tab} context${this.sessions().length > 1 ? ` · ${pairLabel("app.view.previous", "app.view.next")} session` : ""}`,
+          `${n > 0 ? `${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} turn · ${K.move} select · ${pairLabel("app.inspector.zoomIn", "app.inspector.zoomOut", " ")} zoom · ` : ""}${K.esc} close · ${K.tab} context${this.sessions().length > 1 ? ` · ${pairLabel("app.view.previous", "app.view.next")} session` : ""}`,
         ),
       ];
       const viewport = Math.max(1, rows - head.length - foot.length);
       this.lastViewport = viewport;
-      this.scroll = Math.min(this.scroll, Math.max(0, content.length - viewport));
-      const body = content.slice(this.scroll, this.scroll + viewport).map(pad);
-      return [...head, ...fill(body, viewport), ...foot];
+      let body: string[];
+      if (!t)
+        body = [
+          c.subtle(
+            n > 0 ? "This turn has no readable start time." : "No turns yet. Send a message first.",
+          ),
+        ];
+      else {
+        const first = windowStart(this.timelineRow, t.rows.length, viewport);
+        const part = t.rows.slice(first, first + viewport);
+        body = timelineLines(t, inner - 2, window, part).map((line, i) =>
+          part.length > 0 && first + i === this.timelineRow
+            ? `${selectedText(G.cursor)} ${line}`
+            : `  ${line}`,
+        );
+      }
+      return [...head, ...fill(body.map(pad), viewport), ...foot];
     }
 
     if (this.mode === "composition") {

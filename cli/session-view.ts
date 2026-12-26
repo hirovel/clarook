@@ -15,7 +15,7 @@ import { K, keyLabel, listStep, pressed, stepIndex } from "./keybindings.js";
 import { type SessionSetup, WORK_SETTINGS } from "./session-setup.js";
 import { c, editorTheme, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
-import { cleanPasteText, printableInput } from "./tui-format.js";
+import { cleanPasteText, plainDisplayText, printableInput } from "./tui-format.js";
 import { ListPicker } from "./tui-list-picker.js";
 import { DetailPager } from "./tui-palette.js";
 import {
@@ -215,7 +215,7 @@ export class PendingInputsView implements Component {
     const start = Math.max(0, index - page + 1);
     const selected = items[index];
     const preview = selected
-      ? wrapTextWithAnsi(selected.text.replace(/\t/g, "  "), inner).slice(0, page)
+      ? wrapTextWithAnsi(plainDisplayText(selected.text), inner).slice(0, page)
       : [];
     return [
       ...header,
@@ -225,7 +225,7 @@ export class PendingInputsView implements Component {
             .map((p, offset) =>
               line(
                 (p.id === this.selected ? selectedText : c.subtle)(
-                  `${p.id === this.selected ? G.cursor : " "} ${start + offset + 1}. [${p.paused ? "paused" : "queued"}] ${p.deliverAs === "followUp" ? "follow-up" : "steering"}${p.images?.length ? ` · ${p.images.length} image(s)` : ""} · ${p.text.split("\n")[0]}`,
+                  `${p.id === this.selected ? G.cursor : " "} ${start + offset + 1}. [${p.paused ? "paused" : "queued"}] ${p.deliverAs === "followUp" ? "follow-up" : "steering"}${p.images?.length ? ` · ${p.images.length} image(s)` : ""} · ${plainDisplayText(p.text).split("\n")[0]}`,
                 ),
               ),
             )

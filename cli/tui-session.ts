@@ -309,6 +309,7 @@ export async function startTuiSession(options: {
           ...(args.redraw && { redraw: args.redraw }),
           ...(args.foldSteps !== undefined && { foldSteps: args.foldSteps }),
           ...(args.externalEditor && { externalEditor: args.externalEditor }),
+          ...(args.doubleEscape && { doubleEscape: args.doubleEscape }),
           ...(args.statusStyle && { statusStyle: args.statusStyle }),
           ...(args.statusWidgets && { statusWidgets: args.statusWidgets }),
           showCostEstimate: args.showCostEstimate ?? false,

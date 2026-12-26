@@ -19,20 +19,22 @@ export type PickRow = {
 function renderRows(rows: PickRow[], index: number): string[] {
   const width = Math.max(0, ...rows.map((r) => visibleWidth(r.label)));
   const numWidth = String(rows.length).length;
+  let n = 0;
   return rows.map((r, i) => {
     const mark = i === index ? selectedText(G.cursor) : " ";
-    const num = i < 9 ? `${i + 1}.`.padStart(numWidth + 1) : " ".repeat(numWidth + 1);
+    // 只给选得中的行编号:数字键按的就是屏幕上的号。
+    const num = (!r.disabled && ++n <= 9 ? `${n}.` : "").padStart(numWidth + 1);
     const label = r.label + " ".repeat(Math.max(0, width - visibleWidth(r.label)));
     const text = r.disabled ? c.subtle(label) : i === index ? selectedText(label) : c.text(label);
     return `  ${mark} ${i === index ? selectedText(num) : c.subtle(num)} ${text}${r.note ? `  ${c.subtle(r.note)}` : ""}`;
   });
 }
 
-/** 数字键 1–9 直接选中对应行;不可选的行不响应。 */
+/** 数字键 1–9 选中第几个可选的行。 */
 function numberedIndex(rows: PickRow[], data: string): number | undefined {
   if (!/^[1-9]$/.test(data)) return undefined;
-  const i = Number(data) - 1;
-  return i < rows.length && !rows[i]?.disabled ? i : undefined;
+  const row = rows.filter((r) => !r.disabled)[Number(data) - 1];
+  return row && rows.indexOf(row);
 }
 
 function nextIndex(rows: PickRow[], from: number, step: 1 | -1, wrap: boolean): number {
@@ -105,7 +107,8 @@ export class ListPicker implements Component {
             .join("\n"),
         )
       : [];
-    const position = `Selected ${this.rows.length ? this.index + 1 : 0}/${this.rows.length}`;
+    const enabled = this.rows.filter((r) => !r.disabled);
+    const position = `Selected ${selected ? enabled.indexOf(selected) + 1 : 0}/${enabled.length}`;
     const hints = wrap(
       `${position} · ${height < 10 ? `${K.move} choose · ${K.enter} select · ${K.esc} back` : this.hint}`,
     );

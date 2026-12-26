@@ -114,6 +114,25 @@ export function legalizeCut(events: readonly AgentEvent[], cut: number): number 
   return c;
 }
 
+/** 保留的最近历史之前没有还能整理的内容:策略返回空时用它说明原因。 */
+export function nothingBeforeKept(
+  events: readonly AgentEvent[],
+  window: number,
+  preservation: PreservationPolicy = keepCheckpointTokens(),
+): boolean {
+  const cut = legalizeCut(events, preservation(events, window));
+  const covered = Math.max(1, compactionState(events).coversUpTo);
+  for (const [index, event] of history(events).entries())
+    if (
+      index >= covered &&
+      index < cut &&
+      event.type !== "compaction" &&
+      isProjected(event, events)
+    )
+      return false;
+  return true;
+}
+
 // ---------- 压缩策略槽:内核管 WHEN,策略管 HOW ----------
 
 export type CompactionPayload = Omit<Extract<AgentEvent, { type: "compaction" }>, "type" | "at">;

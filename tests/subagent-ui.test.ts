@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
+import { TasksView } from "../cli/task-view.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { childEventLines } from "../cli/tui-child.js";
+import type { TuiContext } from "../cli/tui-context.js";
 import { usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
@@ -627,7 +629,7 @@ describe("子 agent 视图", () => {
       const partialLog = EventLog.load(file, { attach: true });
       const partialTasks = new TaskSessions(partialLog);
       const numbers = partialTasks.runs().map((run) => partialTasks.displayNumber(run.id));
-      expect([...new Set(numbers)].sort()).toEqual([1, 3]);
+      expect([...new Set(numbers)].sort()).toEqual(["1", "3"]);
       const partial = open(partialLog, partialTasks);
       const missing = await timeline(partial, 1);
       expect(missing.summary).toBeDefined();
@@ -681,4 +683,43 @@ describe("子 agent 视图", () => {
       }),
     ).toEqual([]);
   });
+});
+
+it("/tasks:审查者排在派出的任务后面;后来的任务插在它前面时,光标跟着原来那一行", () => {
+  const run = (n: number, type: string) => ({
+    run: `r${n}`,
+    id: `sub-${n}`,
+    task: `brief ${n}`,
+    scope: "none",
+    type,
+    background: false,
+    reported: true,
+    status: "completed",
+    startedAt: new Date(n).toISOString(),
+    durationMs: 5000,
+  });
+  const runs = [run(1, "review"), run(2, "default")];
+  const tasks = {
+    runs: () => runs,
+    displayNumber: (id: string) => id.slice(4),
+    unreadable: () => [],
+    logFor: () => undefined,
+  };
+  const deps = { terminal: { rows: 40 }, info: {}, tasks };
+  const ctx = {
+    deps,
+    children: { views: [] },
+    tui: { requestRender() {} },
+  } as unknown as TuiContext;
+  const view = new TasksView(ctx);
+  const names = () =>
+    view
+      .render(80)
+      .map(stripAnsi)
+      .join("\n")
+      .match(/. . (review · )?sub #\d/g);
+  expect(names()).toEqual(["› ✓ sub #2", "  ✓ review · sub #1"]);
+  view.handleInput("\x1b[B");
+  runs.push(run(3, "default"));
+  expect(names()).toEqual(["  ✓ sub #2", "  ✓ sub #3", "› ✓ review · sub #1"]);
 });

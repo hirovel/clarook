@@ -10,10 +10,10 @@
 // 以上是 dark 色板;light 的规则写在色板旁。颜色函数在调用时读取当前色板。
 // 不用外框包正文;短连接线表达归属,层次主要靠明暗。
 // 选中项统一泥金加粗与 › 光标,不加反白或底带。说明与正文保留自己的明暗;操作提示放底部。
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, type FSWatcher, readdirSync, readFileSync, watch } from "node:fs";
 import { basename, join } from "node:path";
 import { runInThisContext } from "node:vm";
-import { readJsonFile } from "../src/config.js";
+import { clarookHome, readJsonFile } from "../src/config.js";
 import { ANSI16, ansi256, ensureContrast, luminance, oklch, type Rgb } from "./color.js";
 import {
   Container,
@@ -264,14 +264,18 @@ const painted = (theme: ThemeColors): ColorRole[] =>
  */
 export function followTerminalLook(look: TerminalLook): boolean {
   observed = look;
-  const origin = origins.get(active);
-  if (!origin) return false;
-  let next: ThemeColors;
   try {
-    next = resolveTheme(origin.name, origin.sources, look);
+    return resolveAgain();
   } catch {
     return false;
   }
+}
+
+/** 按原来的名字与来源重新解析当前主题;色值变了就换上并返回 true。解析失败抛错,原色板不动。 */
+function resolveAgain(): boolean {
+  const origin = origins.get(active);
+  if (!origin) return false;
+  const next = resolveTheme(origin.name, origin.sources, observed);
   const previous = active;
   if (
     next === previous ||
@@ -363,6 +367,57 @@ export function followTerminal(
   return () => {
     off();
     tui.setColorSchemeNotifications(false);
+  };
+}
+
+/**
+ * 当前主题是用户目录里的文件时,保存后自动重读并把屏幕换色;内置、项目与包里的主题不看。
+ * 监视的是目录:多数编辑器先写临时文件再改名。写到一半或写错的文件不生效,原色板保留,同一条原因只报一次。
+ * 返回停止函数。
+ */
+export function watchUserTheme(
+  tui: Pick<TUI, "invalidate" | "requestRender">,
+  report: (message: string) => void,
+  home = clarookHome(),
+): () => void {
+  const name = origins.get(active)?.name;
+  const dir = join(home, "themes");
+  const file = join(dir, `${name}.json`);
+  if (!name || THEME_NAMES.some((builtin) => builtin === name) || !existsSync(file))
+    return () => {};
+  let timer: NodeJS.Timeout | undefined;
+  let reported = "";
+  const reread = () => {
+    // 改名保存的中途文件会短暂不在:等下一次事件。
+    if (!existsSync(file)) return;
+    try {
+      const changed = resolveAgain();
+      reported = "";
+      if (!changed) return;
+      tui.invalidate();
+      tui.requestRender();
+    } catch (error) {
+      const message = (error as Error).message;
+      if (message !== reported) report(message);
+      reported = message;
+    }
+  };
+  let watcher: FSWatcher;
+  try {
+    watcher = watch(dir, { persistent: false }, (_event, changed) => {
+      // 有的平台不给文件名:当作命中。
+      if (changed && changed !== `${name}.json`) return;
+      clearTimeout(timer);
+      timer = setTimeout(reread, 100);
+    });
+  } catch {
+    // 监视数用完或文件系统不支持:没有自动重读,仍可 /reload。
+    return () => {};
+  }
+  watcher.on("error", () => watcher.close());
+  return () => {
+    clearTimeout(timer);
+    watcher.close();
   };
 }
 

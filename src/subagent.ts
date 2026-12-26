@@ -905,10 +905,15 @@ export class TaskSessions {
     return Array.from(new Map([...this.archived, ...this.children]).values(), (child) => child.log);
   }
 
-  /** 直接子会话的显示序号(sub #N);不是本会话的直接子会话或还没开跑时为 undefined。 */
-  displayNumber(id: string): number | undefined {
+  /** 子会话的显示序号:直接子会话是 N,它派出的第 M 个是 N.M,逐级类推;不在这棵树里或还没开跑时为 undefined。 */
+  displayNumber(id: string): string | undefined {
     const child = this.children.get(id) ?? this.archived.get(id);
-    return child && child.displayIndex > 0 ? child.displayIndex : undefined;
+    if (child) return child.displayIndex > 0 ? String(child.displayIndex) : undefined;
+    for (const known of new Map([...this.archived, ...this.children]).values()) {
+      const inner = known.displayIndex > 0 ? known.displayNumber(id) : undefined;
+      if (inner) return `${known.displayIndex}.${inner}`;
+    }
+    return undefined;
   }
 
   tool(opts: TaskToolOptions): TaskTool {

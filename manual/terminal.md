@@ -4,7 +4,7 @@
 
 Set `theme` in `/settings` or in your config. Two themes are built in: `eagle` (the default), feather gold with sky-blue notices, and `raven`, a deep feather purple with steel-blue notices. While Clarook works, the mark and the sweep on the status line pass through the colors a feather shows as it turns in the light: indigo, steel blue, peacock green and plum for the raven, amber and straw for the eagle. They share one structure and differ only in those two hues; errors are red and success is green in both. Each theme has a set for dark terminals and a set for light ones. At startup Clarook asks the terminal for its background color, picks the matching set, and raises the contrast of any color that would be too faint on that background by changing its lightness only. A terminal that does not answer within 100 ms is judged by its `COLORFGBG` value, and treated as dark when that is missing too. The change applies at the next start, or right away with `/reload`, which redraws the transcript in the new colors. The set also switches when the terminal reports a light/dark change while Clarook runs (DEC mode 2031; terminals without it keep the set chosen at startup), and text already on screen is recolored in place. A third built-in theme, `system`, draws with the terminal's own 16 colors instead: magenta accents, red errors, yellow notices, green success, faint secondary text and default-foreground body text; nothing is contrast-adjusted and marks do not animate between shades. `clarook themes` lists every theme with its source (built-in, user, project, package) and marks same-named themes that are shadowed. Built-in names win over files; among files the order is user, trusted project, packages. HTML exports of `system` use a fixed stand-in color table.
 
-For your own colors, save `~/.clarook/themes/NAME.json` and set `theme` to `NAME`. Start from a built-in palette and override the roles you want with six-digit hex values:
+For your own colors, save `~/.clarook/themes/NAME.json` and set `theme` to `NAME`. While Clarook runs with that theme, saving the file recolors the screen, including text already on it; a file with a mistake is not applied and one line says why. Themes from a project or a package need `/reload`. Start from a built-in palette and override the roles you want with six-digit hex values:
 
 ```json
 { "base": "raven", "colors": { "accent": "#8fb4ff", "brand": "#8fb4ff" } }
@@ -39,6 +39,8 @@ In terminals with the Kitty graphics protocol or the iTerm2 inline image protoco
 ## Suspend to the shell
 
 Press Ctrl+Z to return to the shell with Clarook stopped in the background; run `fg` to bring it back. Clarook restores the terminal before it stops and redraws the screen when it resumes. A `SIGTSTP` sent from outside, such as `kill -TSTP`, does the same. Not available on Windows, where the action has no key. The key is `app.suspend`.
+
+When you exit, the whole conversation is printed to the normal screen, so you can still scroll through it in the terminal.
 
 Closing the terminal window sends `SIGHUP`. Clarook then shuts down as it does on `SIGTERM`: the session is saved, extensions get `session_shutdown`, and the exit code is 129. When the terminal goes away without a signal, so that its input ends or reading or writing it fails, Clarook does the same.
 

@@ -474,7 +474,7 @@ export function summaryLines(rec: RequestRecord, messages: Message[]): string[] 
       "effort",
       r.operation === "compact"
         ? "not applicable to native compact"
-        : (r.effort ?? "not set (omitted; provider default)"),
+        : (r.effort ?? "not sent (Model default)"),
     ),
     ...(r.maxTokens !== undefined
       ? [row("output limit", `${r.maxTokens} tokens (this request)`)]

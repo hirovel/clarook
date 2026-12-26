@@ -96,6 +96,7 @@ export type CommonArgs = {
   /** 账簿保持展开的最新步数(配置 foldSteps)。 */
   foldSteps?: number;
   externalEditor?: string;
+  doubleEscape?: Preset["doubleEscape"];
   statusStyle?: Preset["statusStyle"];
   theme?: string;
   inlineImages?: Preset["inlineImages"];
@@ -801,7 +802,7 @@ export const USAGE = `Usage
 
 Options
   --model provider/model[:LEVEL] default: the config's default model; a :LEVEL suffix such as :high sets --effort
-  --effort off|low|medium|high|xhigh|max   default: not sent, provider default applies
+  --effort off|low|medium|high|xhigh|max   default: not sent, the model default applies
   --compaction ${settingDef("compaction")
     ?.values?.map((choice) => choice.label)
     .join(
@@ -915,6 +916,7 @@ const LAYER_KEYS = [
   "autoRetry",
   "foldSteps",
   "externalEditor",
+  "doubleEscape",
   "statusStyle",
   "theme",
   "offline",

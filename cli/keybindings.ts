@@ -166,6 +166,17 @@ export const APP_KEYBINDINGS = {
     description: "Inspector events: jump to the next request event",
     scope: "inspector",
   },
+  "app.inspector.zoomIn": {
+    // "=" 是 "+" 不按 Shift 的那个键。
+    defaultKeys: ["+", "="],
+    description: "Inspector timeline: zoom in on the selected row",
+    scope: "inspector",
+  },
+  "app.inspector.zoomOut": {
+    defaultKeys: "-",
+    description: "Inspector timeline: zoom out",
+    scope: "inspector",
+  },
   "app.inspector.edit": {
     defaultKeys: "e",
     description: "Context workbench: edit the selected message or section text",

@@ -44,7 +44,7 @@ export function choose(
   ctx: TuiContext,
   title: string,
   rows: PickRow[],
-  hint = menuHint(rows.length),
+  hint = menuHint(rows.filter((row) => !row.disabled).length),
   opts: { wrap?: boolean; body?: string[] } = {},
 ): Promise<Picked | undefined> {
   return openDialog<Picked>(ctx, (done) => {

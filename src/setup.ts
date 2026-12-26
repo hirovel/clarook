@@ -567,6 +567,13 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
       "Leave the command empty to use VISUAL or EDITOR. Set it here to choose a different editor for Clarook.",
     example: "code --wait",
   },
+  doubleEscape: {
+    title: "Double Esc",
+    effect:
+      "While Clarook is idle and the input is empty, pressing Esc twice within half a second opens the session tree, where you can continue from an earlier point.",
+    reason:
+      "Tree is the quickest way back to an earlier message. Choose none if you press Esc repeatedly out of habit; /session tree still opens it.",
+  },
   cacheWarming: {
     title: "Cache warming",
     effect:

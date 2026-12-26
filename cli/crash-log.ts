@@ -1,7 +1,7 @@
 // 崩溃与终端丢失的记录(照 pi 的 crash-log):界面异常退出时记一条,下次启动界面时说一次上次为什么退出。
 // 只记时间、类型、错误信息那一行、会话文件路径与版本;不记提示词、模型输出、文件内容、环境变量或堆栈。
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { clarookHome, writeFileAtomic } from "../src/config.js";
 import { stripTerminalSequences } from "./ui/text.js";
 import { installedVersion } from "./update-check.js";
@@ -20,6 +20,8 @@ export type CrashRecord = {
 const MAX_RECORDS = 5;
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_REASON = 200;
+/** 五条记录远小于此;更大的不是这里写的,不读。 */
+const MAX_BYTES = 1024 * 1024;
 
 export const crashLogPath = (home = clarookHome()) => join(home, "crashes.json");
 
@@ -68,6 +70,9 @@ export const shellArg = (text: string) => {
 
 export function readCrashLog(path = crashLogPath()): CrashRecord[] {
   try {
+    // 被换成 FIFO 或特别大的文件时读它会卡住启动:只读大小正常的普通文件。
+    const stat = statSync(path);
+    if (!stat.isFile() || stat.size > MAX_BYTES) return [];
     const records: unknown = JSON.parse(readFileSync(path, "utf8"));
     return Array.isArray(records)
       ? records.filter(
@@ -110,15 +115,16 @@ export function recordCrash(
   }
 }
 
-/** 取最近一条没提示过、7 天内的记录,并把所有待提示的标为已提示。 */
+/** 取最近一条没提示过、7 天内的记录,并把所有待提示的标为已提示。时间在未来的不提示。 */
 export function takeUnnotifiedCrash(
   path = crashLogPath(),
   now = Date.now(),
 ): CrashRecord | undefined {
   const records = readCrashLog(path);
-  const crash = [...records]
-    .reverse()
-    .find((record) => !record.notified && now - Date.parse(record.timestamp) <= MAX_AGE_MS);
+  const crash = [...records].reverse().find((record) => {
+    const age = now - Date.parse(record.timestamp);
+    return !record.notified && age >= 0 && age <= MAX_AGE_MS;
+  });
   if (!crash) return undefined;
   try {
     writeCrashLog(
@@ -131,8 +137,15 @@ export function takeUnnotifiedCrash(
   return crash;
 }
 
-/** 启动提示的那一行。currentFile 是这次打开的会话:就是上次那份时不再教怎么恢复。 */
-export function crashNotice(crash: CrashRecord, currentFile?: string): string {
+/**
+ * 启动提示。currentFile 是这次打开的会话:就是上次那份时不再教怎么恢复。
+ * 恢复命令自己占一行;会话在 --resume 按名字找的目录(sessionsDir)里时只写文件名,窄屏上也不折行。
+ */
+export function crashNotice(
+  crash: CrashRecord,
+  currentFile?: string,
+  sessionsDir?: string,
+): string {
   const when = new Date(crash.timestamp).toLocaleString();
   // 文件可能被手改过:显示前再清一遍。
   const reason = crashReason(crash.reason);
@@ -142,5 +155,6 @@ export function crashNotice(crash: CrashRecord, currentFile?: string): string {
       : `Clarook crashed on ${when} (${reason}).`;
   const file = crash.sessionFile ? plainLine(crash.sessionFile) : undefined;
   if (!file || !existsSync(file) || file === currentFile) return head;
-  return `${head} Resume that session with: clarook --resume ${shellArg(file)}`;
+  const reference = dirname(file) === sessionsDir ? basename(file, ".jsonl") : file;
+  return `${head} Resume that session with:\nclarook --resume ${shellArg(reference)}`;
 }

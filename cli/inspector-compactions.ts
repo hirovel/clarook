@@ -127,7 +127,7 @@ export function compactionRow(
     const ratio =
       rec.coveredTokens > 0 ? Math.round((rec.summaryTokens / rec.coveredTokens) * 100) : 0;
     parts.push(
-      `replaced ${plural(rec.covered.length, "message")} · ${fmtTok(rec.coveredTokens)} tok → stored summary ${fmtTok(rec.summaryTokens)} tok · ${ratio}%`,
+      `${plural(rec.covered.length, "message")} · ${fmtTok(rec.coveredTokens)} → ${fmtTok(rec.summaryTokens)} tok · ${ratio}%`,
     );
   }
   if (rec.cleared.length > 0) {
@@ -135,7 +135,12 @@ export function compactionRow(
       `cleared ${plural(rec.cleared.length, "tool result")} (${fmtTok(rec.clearedTokens)} tok)`,
     );
   }
-  const body = `${`#${rec.n}`.padEnd(4)} ${visibleSourceText(clock(e.at))}  ${visibleSourceText(strategyLabel(e.strategy))}  ${parts.join("  ")}`;
+  // 数字在前、策略名在后:窄屏截掉的是名字,它在详情页也有。
+  const body = [
+    `${`#${rec.n}`.padEnd(4)} ${visibleSourceText(clock(e.at))}`,
+    ...parts,
+    visibleSourceText(strategyLabel(e.strategy)),
+  ].join("  ");
   return `${selected ? selectedText(G.cursor) : " "} ${selected ? selectedText(body) : c.muted(body)}`;
 }
 

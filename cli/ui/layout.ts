@@ -67,7 +67,7 @@ export function allocate(entries: StackEntry[], natural: number[], available?: n
   return sizes;
 }
 
-/** 竖直堆叠。不经布局直接渲染时没有总高度可分,各项按自己的起始高度依次排下去。 */
+/** 竖直堆叠。不经布局直接渲染时没有总高度可分,各项的行全部依次排下去:退出全屏后整段对话留在终端里。 */
 export class VStack extends Container {
   readonly entries: StackEntry[] = [];
 
@@ -81,18 +81,7 @@ export class VStack extends Container {
   }
 
   override render(width: number): string[] {
-    const rendered = this.entries.map((entry) => entry.component.render(width));
-    const sizes = allocate(
-      this.entries,
-      rendered.map((lines) => lines.length),
-    );
-    return rendered.flatMap((lines, index) => {
-      const size = sizes[index] as number;
-      return [
-        ...lines.slice(0, size),
-        ...Array.from({ length: Math.max(0, size - lines.length) }, () => ""),
-      ];
-    });
+    return this.entries.flatMap((entry) => entry.component.render(width));
   }
 }
 

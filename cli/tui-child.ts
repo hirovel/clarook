@@ -167,7 +167,7 @@ export class ChildView {
             `Initial context: ${original.scope} · ${context}`,
             `Original type: ${original.type}`,
             `Original model: ${original.model}`,
-            `Original effort: ${original.effort ?? "Provider default"}`,
+            `Original effort: ${original.effort ?? "Model default"}`,
             `Original tools (${original.tools.length}): ${original.tools.join(", ") || "(none)"}`,
             `Steps per run: ${original.maxSteps === null ? "No numeric limit" : original.maxSteps}`,
             `Delegation depth left: ${original.remainingDepth}`,

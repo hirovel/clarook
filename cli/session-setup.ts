@@ -19,6 +19,7 @@ export const DISPLAY_KEYS = new Set([
   "foldLines",
   "foldSteps",
   "externalEditor",
+  "doubleEscape",
   "statusStyle",
   "theme",
   "inlineImages",

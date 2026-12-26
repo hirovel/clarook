@@ -1,7 +1,7 @@
 // 现代终端能力:备用屏布局真的画到了 xterm 的备用缓冲区;焦点事件与通知;/copy 的 OSC 52;
 // 路径的 OSC 8 链接;提示标记在整行最前。
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
@@ -27,6 +27,7 @@ import { Block } from "../cli/tui-block.js";
 import { codeBlocks } from "../cli/tui-commands.js";
 import { ReplyMarkdown, replyLink } from "../cli/tui-render.js";
 import { detectCapabilities, setCapabilityOverrides } from "../cli/ui/capabilities.js";
+import { clarookHome } from "../src/config.js";
 import { EventLog } from "../src/log.js";
 import type { AssistantTurn } from "../src/provider.js";
 import { recordSessionDirectory } from "../src/session-directory.js";
@@ -163,6 +164,50 @@ describe("备用屏", () => {
 });
 
 describe("终端外观", () => {
+  it("用户主题文件保存后屏幕原地换色;写坏的文件不生效,说明一次", async () => {
+    const dir = join(clarookHome(), "themes");
+    const file = join(dir, "mine.json");
+    const save = (accent: string) =>
+      writeFileSync(file, JSON.stringify({ base: "raven", colors: { accent } }));
+    mkdirSync(dir, { recursive: true });
+    save("#8fb4ff");
+    applyTheme(resolveTheme("mine", dir, { appearance: "dark" }));
+    const term = new VirtualTerminal(100, 24);
+    const { app } = boot(term);
+    try {
+      await app.submit("hi");
+      const userLine = () => app.lines(100).find((line) => stripAnsi(line).includes("› hi")) ?? "";
+      expect(userLine()).toContain("38;2;143;180;255m");
+      // 每次尝试都重新保存:macOS 的监视器起来之前的写入收不到。
+      const until = (write: () => void, check: () => void) =>
+        vi.waitFor(
+          async () => {
+            write();
+            await new Promise((r) => setTimeout(r, 300));
+            check();
+          },
+          { timeout: 5000, interval: 10 },
+        );
+      await until(
+        () => save("#ff8800"),
+        () => expect(userLine()).toContain("38;2;255;136;0m"),
+      );
+      const notes = () => app.lines(200).filter((l) => stripAnsi(l).includes("Colors unchanged"));
+      await until(
+        () => writeFileSync(file, '{"base":'),
+        () => expect(notes()).toHaveLength(1),
+      );
+      writeFileSync(file, '{"base":');
+      await new Promise((r) => setTimeout(r, 300));
+      expect(notes()).toHaveLength(1);
+      expect(userLine()).toContain("38;2;255;136;0m");
+    } finally {
+      app.stop();
+      rmSync(dir, { recursive: true, force: true });
+      applyTheme(builtinTheme("eagle", "dark"));
+    }
+  });
+
   it("深浅通知换到同一主题的另一组,已画出的行跟着换色;system 只用终端色板;停止时关掉通知", async () => {
     const dir = testDirectory("look-");
     const fg = (color: readonly number[]) => `\x1b[38;2;${color.join(";")}m`;
@@ -591,7 +636,7 @@ describe("文件补全", () => {
         // 内置命令的参数:/session 的子命令、/set 的槽与值、/inspect 的分区。
         ["/session res", "/session resume", "search recorded conversations", ""],
         ["/set effort hi", "/set effort high", "high", ""],
-        ["/inspect eve", "/inspect events", "the whole event array", ""],
+        ["/inspect eve", "/inspect events", "the whole event log", ""],
       ] as const) {
         app.setDraft("");
         for (const char of prefix) term.feed(char);

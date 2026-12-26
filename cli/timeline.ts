@@ -135,6 +135,61 @@ type Reply = {
 type Span = Omit<TimelineRow, "start" | "duration"> & { from: number; to: number; main: boolean };
 
 /**
+ * 一份日志里各回合共用的归拢,整份只扫一遍;逐回合重扫时导出的耗时随回合数平方增长。
+ * replies 按请求下标归拢回答、失败、用量与重试;runs 是各子会话的运行,started 是它们记下的派发调用。
+ */
+export type TimelineIndex = {
+  starts: readonly number[];
+  replies: ReadonlyMap<number, Reply>;
+  runs: { begin: number; events: readonly AgentEvent[]; from: number; number?: number }[];
+  started: ReadonlySet<string>;
+};
+
+export function timelineIndex(
+  events: readonly AgentEvent[],
+  children: readonly (readonly AgentEvent[])[] = [],
+): TimelineIndex {
+  // 旁问可能在下一个回合的范围里才返回,所以按请求认领,不按位置。
+  // 旧日志的重试与失败不带请求下标,归给最近的一次请求。
+  const replies = new Map<number, Reply>();
+  let latest = -1;
+  events.forEach((e, i) => {
+    // 脚本里的模型操作不上时间轴,但它的用量同样可能晚到:登记进来,花费按同一规则认领。
+    if (e.type === "request" || e.type === "model/operation") {
+      if (e.type === "request") latest = i;
+      replies.set(i, { retries: [] });
+      return;
+    }
+    if (
+      e.type !== "assistant/message" &&
+      e.type !== "retry" &&
+      e.type !== "request/error" &&
+      e.type !== "request/usage"
+    )
+      return;
+    const owner = replies.get(e.request ?? latest);
+    if (!owner) return;
+    if (e.type === "assistant/message") owner.reply ??= { index: i, event: e };
+    else if (e.type === "retry") owner.retries.push({ index: i, at: e.at, delayMs: e.delayMs });
+    else if (e.type === "request/error") owner.error ??= { index: i, at: e.at };
+    else owner.usage ??= { index: i, at: e.at };
+  });
+  // 编号与卡片、/tasks 同一条规则。
+  const numbers = childDisplayOrder(children);
+  const runs: TimelineIndex["runs"] = [];
+  const started = new Set<string>();
+  children.forEach((list, child) => {
+    const number = numbers[child];
+    list.forEach((e, from) => {
+      if (e.type !== "task/start") return;
+      if (e.callId !== undefined) started.add(`${e.origin}:${e.callId}`);
+      runs.push({ begin: time(e.at), events: list, from, ...(number !== undefined && { number }) });
+    });
+  });
+  return { starts: turnStarts(events), replies, runs, started };
+}
+
+/**
  * 本回合里开始了运行的 task 调用,在给出的子会话里找不到对应的 task/start:那个子会话的文件不在或没读到。
  * 子日志的 task/start 记着派发它的调用(origin 是父日志里调用所在的下标,callId 是调用 id)。
  * 失败的调用多半没开始运行,查询、等待、取消不开新运行,这几种不算缺。
@@ -143,12 +198,8 @@ function missingChild(
   events: readonly AgentEvent[],
   from: number,
   to: number,
-  children: readonly (readonly AgentEvent[])[],
+  started: ReadonlySet<string>,
 ): boolean {
-  const started = new Set<string>();
-  for (const list of children)
-    for (const e of list)
-      if (e.type === "task/start" && e.callId !== undefined) started.add(`${e.origin}:${e.callId}`);
   for (let i = from; i < to; i++) {
     const e = events[i];
     // 旧日志的结果不带调用下标,对不上派发记录,不核对。
@@ -166,38 +217,38 @@ function missingChild(
  * 父日志没有;请求数与花费取子日志里这两条事实之间的事件。
  */
 function childSpans(
-  children: readonly (readonly AgentEvent[])[],
+  runs: TimelineIndex["runs"],
   from: number,
   to: number,
   priceFor: ((model: string) => Price | undefined) | undefined,
 ): Span[] {
   const spans: Span[] = [];
-  // 编号与卡片、/tasks 同一条规则。
-  const numbers = childDisplayOrder(children);
-  children.forEach((events, child) => {
-    events.forEach((e, i) => {
-      if (e.type !== "task/start") return;
-      const begin = time(e.at);
-      if (!(begin >= from && begin < to)) return;
-      const j = events.findIndex((x, k) => k > i && x.type === "task/end" && x.run === e.run);
-      const end = events[j];
-      if (end?.type !== "task/end") return;
-      let requests = 0;
-      for (let k = i; k <= j; k++) if (events[k]?.type === "request") requests += 1;
-      const cost = partCost(events, i, j, () => true, priceFor);
-      spans.push({
-        kind: "child",
-        label: `sub #${numbers[child] ?? "?"}`,
-        from: begin,
-        to: time(end.at),
-        ...(end.status === "failed" && { failed: true as const }),
-        requests,
-        ...(cost !== undefined && { cost }),
-        event: i,
-        main: false,
-      });
+  for (const { begin, events, from: i, number } of runs) {
+    if (!(begin >= from && begin < to)) continue;
+    const start = events[i];
+    if (start?.type !== "task/start") continue;
+    let requests = 0;
+    let j = i + 1;
+    for (; j < events.length; j++) {
+      const e = events[j] as AgentEvent;
+      if (e.type === "request") requests += 1;
+      if (e.type === "task/end" && e.run === start.run) break;
+    }
+    const end = events[j];
+    if (end?.type !== "task/end") continue;
+    const cost = partCost(events, i, j, () => true, priceFor);
+    spans.push({
+      kind: "child",
+      label: `sub #${number ?? "?"}`,
+      from: begin,
+      to: time(end.at),
+      ...(end.status === "failed" && { failed: true as const }),
+      requests,
+      ...(cost !== undefined && { cost }),
+      event: i,
+      main: false,
     });
-  });
+  }
   return spans;
 }
 
@@ -219,8 +270,9 @@ export function turnTimeline(
   events: readonly AgentEvent[],
   turn: number,
   opts: TimelineOptions = {},
-  starts: readonly number[] = turnStarts(events),
+  index: TimelineIndex = timelineIndex(events, opts.children),
 ): Timeline | undefined {
+  const { starts, replies } = index;
   const from = starts[turn];
   const head = from === undefined ? undefined : events[from];
   if (from === undefined || !head) return undefined;
@@ -228,33 +280,6 @@ export function turnTimeline(
   const t0 = time(head.at);
   // 没有可读时间的日志(手写或损坏)画不出时间线。
   if (!Number.isFinite(t0)) return undefined;
-
-  // 回答、失败、用量与重试按请求下标归拢。旁问可能在下一个回合的范围里才返回,所以扫到数组末尾。
-  // 旧日志的重试与失败不带请求下标,归给最近的一次请求。
-  const replies = new Map<number, Reply>();
-  let latest: number | undefined;
-  for (let i = from; i < events.length; i++) {
-    const e = events[i] as AgentEvent;
-    // 脚本里的模型操作不上时间轴,但它的用量同样可能晚到:登记进来,花费按同一规则认领。
-    if (e.type === "request" || e.type === "model/operation") {
-      if (e.type === "request") latest = i;
-      if (i < upTo) replies.set(i, { retries: [] });
-      continue;
-    }
-    if (
-      e.type !== "assistant/message" &&
-      e.type !== "retry" &&
-      e.type !== "request/error" &&
-      e.type !== "request/usage"
-    )
-      continue;
-    const owner = replies.get(e.request ?? latest ?? -1);
-    if (!owner) continue;
-    if (e.type === "assistant/message") owner.reply ??= { index: i, event: e };
-    else if (e.type === "retry") owner.retries.push({ index: i, at: e.at, delayMs: e.delayMs });
-    else if (e.type === "request/error") owner.error ??= { index: i, at: e.at };
-    else owner.usage ??= { index: i, at: e.at };
-  }
 
   const spans: Span[] = [];
   let step = 0;
@@ -373,12 +398,7 @@ export function turnTimeline(
     // 窗口到下一个回合开始为止;回合结束后才起的后台运行也归这个回合。
     const next = events[upTo];
     spans.push(
-      ...childSpans(
-        opts.children,
-        t0,
-        next ? time(next.at) : Number.POSITIVE_INFINITY,
-        opts.priceFor,
-      ),
+      ...childSpans(index.runs, t0, next ? time(next.at) : Number.POSITIVE_INFINITY, opts.priceFor),
     );
   }
 
@@ -432,7 +452,9 @@ export function turnTimeline(
   // 按请求认领:本回合发出的请求,回答与用量落在下一个回合开始之后(晚回来的旁问)也归本回合;
   // 落在本回合范围里、却属于更早请求的,归那个更早的回合。
   const late = new Set<number>();
-  for (const r of replies.values()) {
+  for (let i = from; i < upTo; i++) {
+    const r = replies.get(i);
+    if (!r) continue;
     for (const x of [r.reply?.index, r.error?.index, r.usage?.index])
       if (x !== undefined) late.add(x);
     for (const retry of r.retries) late.add(retry.index);
@@ -455,7 +477,7 @@ export function turnTimeline(
     own === undefined && children.length === 0
       ? undefined
       : children.some((s) => s.cost === undefined) ||
-          (opts.children !== undefined && missingChild(events, from, upTo, opts.children))
+          (opts.children !== undefined && missingChild(events, from, upTo, index.started))
         ? undefined
         : children.reduce((sum, s) => sum + (s.cost ?? 0), own ?? 0);
 
@@ -509,10 +531,30 @@ const GLYPH: Record<TimelineKind, { cell: string; paint: (s: string) => string }
 
 export const TIMELINE_LEGEND = "░ wait  █ model output  ▓ tool  ▒ retry, side  · prepare";
 
-/** 一行:标签、按回合总时长缩放的横条、耗时、花费。超出回合结束的旁线画到边上并以 › 收尾。 */
+/** 横条画的那一段时间:相对回合开始的毫秒。 */
+export type TimelineWindow = { from: number; span: number };
+
+/** 放大一次是四倍;一段短于这个值就不再放大。 */
+const ZOOM_STEP = 4;
+const MIN_SPAN_MS = 100;
+
+/** 还能放大几次。 */
+export const maxZoom = (t: Timeline): number =>
+  Math.max(0, Math.floor(Math.log(t.total / MIN_SPAN_MS) / Math.log(ZOOM_STEP)) || 0);
+
+/** 放大 zoom 次后的那一段:选中的行居中;行比这一段还长时从行的开头看起。两头不越出回合。 */
+export function timelineWindow(t: Timeline, row: number, zoom: number): TimelineWindow {
+  const span = t.total / ZOOM_STEP ** zoom;
+  const at = t.rows[row];
+  if (!at || zoom === 0) return { from: 0, span: t.total };
+  const from = at.start - Math.max(0, span - at.duration) / 2;
+  return { from: Math.max(0, Math.min(t.total - span, from)), span };
+}
+
+/** 一行:标签、按 window 缩放的横条、耗时、花费。伸出这一段的那头画到边上,以 ‹ 或 › 收尾。 */
 function rowLine(
   row: TimelineRow,
-  total: number,
+  window: TimelineWindow,
   width: number,
   costs: boolean,
   requests: boolean,
@@ -523,9 +565,10 @@ function rowLine(
   // 子会话行尾的请求数占一栏:有这样的行时每行都让出来,不超出可用宽度。
   const reqWidth = requests ? 7 : 0;
   const cells = Math.max(8, width - labelWidth - 1 - 1 - durWidth - costWidth - reqWidth);
-  const scale = total > 0 ? cells / total : 0;
-  const at = Math.max(0, Math.min(cells - 1, Math.floor(row.start * scale)));
-  const end = Math.max(at + 1, Math.round((row.start + row.duration) * scale));
+  const scale = window.span > 0 ? cells / window.span : 0;
+  const start = row.start - window.from;
+  const at = Math.max(0, Math.min(cells - 1, Math.floor(start * scale)));
+  const end = Math.max(at + 1, Math.round((start + row.duration) * scale));
   const clipped = end > cells;
   const stop = Math.min(cells, end);
   const glyph = GLYPH[row.kind];
@@ -536,14 +579,15 @@ function rowLine(
       ? at
       : Math.min(
           row.duration > row.wait || clipped ? stop - 1 : stop,
-          Math.max(at, Math.round((row.start + row.wait) * scale)),
+          Math.max(at, Math.round((start + row.wait) * scale)),
         );
-  const bar =
-    " ".repeat(at) +
-    paint("░".repeat(waitEnd - at)) +
-    paint(glyph.cell.repeat(Math.max(0, stop - waitEnd - (clipped ? 1 : 0)))) +
-    (clipped ? paint("›") : "") +
-    " ".repeat(cells - stop);
+  const drawn = [
+    ..."░".repeat(waitEnd - at),
+    ...glyph.cell.repeat(Math.max(0, stop - waitEnd - (clipped ? 1 : 0))),
+    ...(clipped ? "›" : ""),
+  ];
+  if (start < 0) drawn[0] = "‹";
+  const bar = " ".repeat(at) + paint(drawn.join("")) + " ".repeat(cells - stop);
   const label = truncateToWidth(`${row.failed ? "✗ " : ""}${row.label}`, labelWidth, "…");
   const dur = fmtMs(Math.round(row.duration)).padStart(durWidth);
   const extra = (row.requests !== undefined ? ` ${row.requests} req` : "").padStart(reqWidth);
@@ -554,10 +598,15 @@ function rowLine(
   return `${text(padded)} ${bar} ${c.muted(dur)}${c.subtle(cost)}${c.subtle(extra)}`;
 }
 
-/** 检视器一页的正文行;width 是可用列数。 */
-export function timelineLines(t: Timeline, width: number): string[] {
+/** 检视器一页的正文行;width 是可用列数。不给 window 时画整个回合;rows 是要画的那几行。 */
+export function timelineLines(
+  t: Timeline,
+  width: number,
+  window: TimelineWindow = { from: 0, span: t.total },
+  rows: readonly TimelineRow[] = t.rows,
+): string[] {
   if (t.rows.length === 0) return [c.subtle("Nothing in this turn has finished yet.")];
   const costs = t.rows.some((r) => r.cost !== undefined);
   const requests = t.rows.some((r) => r.requests !== undefined);
-  return t.rows.map((r) => rowLine(r, t.total, width, costs, requests));
+  return rows.map((r) => rowLine(r, window, width, costs, requests));
 }

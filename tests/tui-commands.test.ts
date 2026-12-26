@@ -2139,7 +2139,7 @@ describe("命令的分支", () => {
     const inspectMenu = app.command("/inspect");
     const menu = stripAnsi(app.dialogLines().join("\n"));
     expect(menu).toContain("Selected 1/15");
-    expect(menu).toMatch(/\n +raw +the raw stream/);
+    expect(menu).toMatch(/\n +raw +one request/);
     expect(menu).not.toContain("...");
     term.feed("\x1b");
     await inspectMenu;

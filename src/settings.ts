@@ -1029,6 +1029,19 @@ export const SETTINGS: readonly SettingDef[] = [
   },
   {
     target: "preset",
+    key: "doubleEscape",
+    group: "display",
+    type: "enum",
+    values: [
+      { label: "tree", note: "opens the session tree" },
+      { label: "none", note: "does nothing" },
+    ],
+    note: "what pressing Esc twice does while idle with an empty input",
+    builtin: "tree",
+    scope: "now",
+  },
+  {
+    target: "preset",
     key: "theme",
     group: "display",
     type: "text",

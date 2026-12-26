@@ -471,16 +471,12 @@ it("searches, selects by character, word and line, copies and opens links", asyn
   w.body.push("29: back", "30: more");
   expect((await send())[0]).toBe(20);
 
-  // 退出全屏后留在主屏上的内容:各项按自己的起始高度排,滚动区的起始高度是它的下限一行。
+  // 退出全屏后留在主屏上的内容:整篇都在,不只是滚动区当时露出的几行。
   tui.stop();
-  expect((await terminal.screen()).map((line) => line.trimEnd())).toEqual([
-    "header 0",
-    "",
-    "0: word Needle path/to-file.ts",
-    "─".repeat(20),
-    ">",
-    "status line",
-  ]);
+  const left = (await terminal.screen()).map((line) => line.trimEnd());
+  expect(left.slice(0, 3)).toEqual(["header 0", "", "0: word Needle path/to-file.ts"]);
+  expect(left.slice(-5)).toEqual(["29: back", "30: more", "─".repeat(20), ">", "status line"]);
+  expect(left).toHaveLength(2 + w.body.length + 3);
 
   // 没有别的写剪贴板的办法时用 OSC 52;关掉"选中即复制"就只加亮。
   for (const copyOnSelect of [true, false]) {

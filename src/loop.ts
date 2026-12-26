@@ -7,6 +7,7 @@ import {
   contextPosition,
   estimateAfter,
   logPointerLine,
+  nothingBeforeKept,
   type PreservationPolicy,
   stripLogPointer,
   validateCompactionPayload,
@@ -611,6 +612,11 @@ async function compactContext(
         at: now(),
         slot: "compaction",
         reason,
+        ...(boundary === "manual" && { manual: true as const }),
+        ...(reason === "no-result" &&
+          nothingBeforeKept(events, window, summaryCfg.preservation) && {
+            nothingOlder: true as const,
+          }),
         images: current.messages.some((m) => m.role === "user" && !!m.images?.length),
       });
       return finish(reason, unchanged);

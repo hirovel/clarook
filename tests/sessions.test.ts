@@ -1382,6 +1382,10 @@ describe("listSessions / pruneSessions", () => {
     expect(rows[0]?.startsWith("2026-09-03T10-00-00-000Z-fork  p/m")).toBe(true);
     expect(rows[1]?.startsWith("2026-09-01T10-00-00-000Z  ")).toBe(true);
     expect(rows[0]).toContain("[copy mcp]");
+    // 父会话不在的子会话:名字只写到 id 前八位,最后一条消息仍在 100 列以内;截短的名字是原名的前缀。
+    const orphan = "2026-09-03T10-00-00-000Z-sub-7d1c0d52-9d5e-4a4b-8a41-0c3b7f9e2d11.jsonl";
+    const [row = ""] = sessionRows(list.slice(0, 1).map((s) => ({ ...s, name: orphan })));
+    expect(row).toMatch(/^2026-09-03T10-00-00-000Z-sub-7d1c0d52 {2}p\/m .*sec/);
     expect(rows[0]).toContain("second ask");
     const controlled = sessionRows(
       list.slice(0, 1).map((summary) => ({

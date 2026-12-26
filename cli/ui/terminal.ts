@@ -47,11 +47,8 @@ function escapeLength(data: string, start: number): number {
     return st === -1 ? 0 : st + ST.length - start;
   }
   if (kind === "O") return data.length - start >= 3 ? 3 : 0;
-  if (kind === ESC) {
-    // 两个 ESC 后面若是另一段序列的开头,第一个 ESC 是单独的一次按键。
-    const next = data[start + 2];
-    return next !== undefined && "[]OP_".includes(next) ? 1 : 2;
-  }
+  // 连着两个 ESC:第一个是单独的一次按键。经 SSH 时两下快按常常一次到达。
+  if (kind === ESC) return 1;
   return 1 + String.fromCodePoint(data.codePointAt(start + 1) as number).length;
 }
 

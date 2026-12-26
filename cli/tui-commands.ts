@@ -24,7 +24,6 @@ import {
   PRESET_SETTINGS,
   parseSetting,
   SETTING_GROUPS,
-  type SettingDef,
   settingDef,
 } from "../src/settings.js";
 import { setupGuide } from "../src/setup.js";
@@ -1517,12 +1516,6 @@ export function openPalette(ctx: TuiContext): void {
 
 // ---------- 设置(/settings) ----------
 
-/** 落一个开关:当场生效(能的话),写回配置,回一句说明。 */
-async function setSetting(ctx: TuiContext, def: SettingDef, value: unknown): Promise<string> {
-  const result = await changeSetting(ctx, def, value, "both");
-  return result.ok ? result.message : c.danger(result.message);
-}
-
 /** /settings:无参数开全屏设置表;/settings key 定位到那一行;/settings key value 直接落。 */
 async function extensionFlagSetting(
   ctx: TuiContext,
@@ -1693,7 +1686,10 @@ async function settingsCommand(ctx: TuiContext, arg: string): Promise<void> {
       ctx.note(c.danger(parsed));
       return;
     }
-    ctx.note(c.muted(`· ${await setSetting(ctx, parsed.def, parsed.value)}`));
+    // 当场生效,能存就写回配置。改了什么已由设置事实那一行说明,这里只接着说何时生效、存没存。
+    const result = await changeSetting(ctx, parsed.def, parsed.value, "both");
+    if (!result.ok) ctx.note(c.danger(`· ${result.message}`));
+    else ctx.note(c.muted(result.detail ? `  ${result.detail}` : `· ${result.message}`));
     return;
   }
   const view = settingsView(ctx);

@@ -314,6 +314,10 @@ it("splits input into whole sequences, pastes and timed-out escapes", () => {
   expect(seen.splice(0)).toEqual([ESC]);
   splitter.push(`${ESC}${ESC}[B`);
   expect(seen.splice(0)).toEqual([ESC, `${ESC}[B`]);
+  // 两下 Esc 一次到达仍是两次按键。
+  splitter.push(`${ESC}${ESC}`);
+  vi.advanceTimersByTime(11);
+  expect(seen.splice(0)).toEqual([ESC, ESC]);
   // 粘贴跨多次到达,内容里的转义序列不被当成按键;粘贴前后的键照常。
   splitter.push(`x${ESC}[200~line one\n${ESC}[A`);
   splitter.push(`tail${ESC}[201~y`);

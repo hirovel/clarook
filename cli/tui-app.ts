@@ -90,7 +90,15 @@ import {
   openUrl,
   withFocusTracking,
 } from "./terminal-extras.js";
-import { c, editorTheme, followTerminal, G, Retoned, selectedText } from "./theme.js";
+import {
+  c,
+  editorTheme,
+  followTerminal,
+  G,
+  Retoned,
+  selectedText,
+  watchUserTheme,
+} from "./theme.js";
 import type { ToolRenderers } from "./tool-renderers.js";
 import { inside } from "./tools/fs.js";
 import type { MemoryFiles } from "./tools/memory.js";
@@ -118,7 +126,7 @@ import {
 } from "./tui-context.js";
 import { contentBlockAction, contextAction, systemSectionAction } from "./tui-edit.js";
 import { brief, cleanPasteText, plainDisplayText } from "./tui-format.js";
-import { extensionSessionControl } from "./tui-history.js";
+import { extensionSessionControl, openHistoryTree } from "./tui-history.js";
 import { ListPicker } from "./tui-list-picker.js";
 import { LoginDialog } from "./tui-login.js";
 import { inputLine, openDialog } from "./tui-menu.js";
@@ -148,6 +156,7 @@ import {
   matchesKey,
   ScrollView,
   Spacer,
+  sliceByColumn,
   type Terminal,
   Text,
   type TUI,
@@ -218,6 +227,8 @@ export type TuiAppDeps = {
   /** 账簿保持展开的最新步数;缺省 3,0 = 从不自动折。 */
   foldSteps?: number;
   externalEditor?: string;
+  /** 空闲且输入为空时连按两次 Esc;缺省 tree。 */
+  doubleEscape?: Preset["doubleEscape"];
   statusStyle?: Preset["statusStyle"];
   statusWidgets?: string[];
   showCostEstimate?: boolean;
@@ -425,7 +436,11 @@ function headerLine(
   lead: string,
   place: { extras: string[]; file: string },
   width: number,
+  /** 不带窗口大小的模型信息:带着它放不下会话文件时改用这份,窗口大小状态栏也写。 */
+  short?: string,
 ): string {
+  if (short && place.file && width - visibleWidth(lead) - 3 < 16)
+    return headerLine(short, place, width);
   const room = width - visibleWidth(lead) - 3;
   const file = place.file;
   if (!file) {
@@ -441,8 +456,13 @@ function headerLine(
   // 都放不下时,有工作树或会话名就只写它们:会话在哪个工作树里比一截文件名有用。
   if (place.extras.length > 0) candidates.push(place.extras.join(" · "));
   const fit = candidates.find((text) => visibleWidth(text) <= room);
+  // 按显示列从前面省:会话文件可以由用户起名,中文与表情不能按码元切。
+  const keep = room - "session …".length;
   const tail =
-    fit ?? (room >= 16 ? `session …${base.slice(-(room - "session …".length))}` : undefined);
+    fit ??
+    (room >= 16
+      ? `session …${sliceByColumn(base, visibleWidth(base) - keep, keep, true)}`
+      : undefined);
   return tail ? `${lead}${c.subtle(` · ${tail}`)}` : lead;
 }
 
@@ -483,12 +503,18 @@ export function createTuiApp(
         })
       : new TuiMainScreen(terminal, false, deps.redraw ?? "cells");
   // 首行按宽度排位置;drawHeader 换掉印章与读数后让它重画。
+  /** 空闲时上一次没有别的用途的 Esc 的时刻;双击判断用。 */
+  let lastEscapeAt = 0;
   let headerLead = "";
-  const header = new Block((width) => headerLine(headerLead, headerPlace, width), {
+  let headerShort: string | undefined;
+  const header = new Block((width) => headerLine(headerLead, headerPlace, width, headerShort), {
     truncate: true,
   });
   // 终端深浅切换时,这几个根画出的行跟着换成当前色板的颜色。
   const stopFollowingTerminal = followTerminal(tui);
+  const stopWatchingTheme = watchUserTheme(tui, (message) =>
+    ctx.note(c.danger(`Colors unchanged · ${message}`)),
+  );
   const transcript = new Retoned();
   const live = new Retoned();
   const status = new RuntimeStatus(() => ctx);
@@ -498,6 +524,8 @@ export function createTuiApp(
   let settling: { from: number; at: number; index: number } | undefined;
   let settleTimer: ReturnType<typeof setInterval> | undefined;
   let headerRest = "";
+  /** headerRest 去掉窗口大小的写法;窗口是假设值时没有,提醒不能省。 */
+  let headerRestShort = "";
   /** 首行末尾的位置:工作树、会话名,以及会话文件。按宽度排,见 headerLine。 */
   let headerPlace: { extras: string[]; file: string } = { extras: [], file: "" };
   const stopSettling = () => {
@@ -525,6 +553,7 @@ export function createTuiApp(
                 )
             : c.accent;
     headerLead = `${tone(G.seal)} ${headerRest}`;
+    headerShort = headerRestShort && `${tone(G.seal)} ${headerRestShort}`;
     header.invalidate();
   };
   const inputHints = new InputHints(() => ctx);
@@ -944,10 +973,12 @@ export function createTuiApp(
         file: info.sessionFile,
       };
       // 印章之后的部分每次完整更新时算一遍;动画帧只重画印章,不重读模型与会话信息。
-      headerRest =
-        info.providerName === "none"
-          ? `${c.bold(c.brand("clarook"))}  ${c.danger("no model")}  ${c.subtle("/login to add an API key")}`
-          : `${c.bold(c.brand("clarook"))}  ${c.text(modelLabel)}  ${[c.subtle(info.providerName), windowLabel].filter(Boolean).join(c.subtle(" · "))}`;
+      const named = `${c.bold(c.brand("clarook"))}  ${c.text(modelLabel)}  ${c.subtle(info.providerName)}`;
+      const none = info.providerName === "none";
+      headerRest = none
+        ? `${c.bold(c.brand("clarook"))}  ${c.danger("no model")}  ${c.subtle("/login to add an API key")}`
+        : [named, windowLabel].filter(Boolean).join(c.subtle(" · "));
+      headerRestShort = none || (!info.virtual && info.capabilitySource === "assumed") ? "" : named;
       drawHeader();
     },
     updateStatus,
@@ -1071,6 +1102,7 @@ export function createTuiApp(
           if (!externalEdit) deps.terminal.write(FOCUS_OFF);
         } finally {
           stopFollowingTerminal();
+          stopWatchingTheme();
           if (!externalEdit) tui.stop(options);
         }
       }
@@ -1328,7 +1360,8 @@ export function createTuiApp(
     function suspend(): void {
       if (process.platform === "win32" || stopped || externalEdit) return;
       terminal.write(FOCUS_OFF);
-      tui.stop();
+      // 只是暂时离开:全屏模式不把整段对话抄进回滚,否则每离开一次多一份。
+      tui.stop({ preserveScreen: isViewportTUI(tui) });
       try {
         process.kill(process.pid, "SIGSTOP");
       } finally {
@@ -1351,7 +1384,8 @@ export function createTuiApp(
       const text = editor.getExpandedText();
       try {
         terminal.write(FOCUS_OFF);
-        tui.stop();
+        // 与挂起一样只是暂时离开,不抄进回滚。
+        tui.stop({ preserveScreen: isViewportTUI(tui) });
         const edited = await editDraftExternally(
           deps.externalEditor,
           text,
@@ -1753,6 +1787,22 @@ export function createTuiApp(
         agent.pauseBackground();
         ctx.loops?.pause();
         return { consume: true };
+      }
+      // 空闲、输入为空:半秒内连按两次 Esc 打开会话树。上面各支用掉的 Esc 不算第一下。
+      if (
+        pressed(data, "app.interrupt") &&
+        (deps.doubleEscape ?? "tree") === "tree" &&
+        !editor.isShowingAutocomplete() &&
+        editor.getText().trim() === "" &&
+        !ctx.draftImages.length
+      ) {
+        const at = Date.now();
+        if (at - lastEscapeAt < 500) {
+          lastEscapeAt = 0;
+          openHistoryTree(ctx);
+          return { consume: true };
+        }
+        lastEscapeAt = at;
       }
       return data === originalData ? undefined : { data };
     });

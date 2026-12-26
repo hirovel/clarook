@@ -217,6 +217,12 @@ steps() { # steps <列> <行>
   step "the tree shows the current position" waitfor "Current position" 5
   shot 06e-session-tree >/dev/null
   step "Esc leaves the tree" back
+  sleep 0.6
+  keys Escape
+  sleep 0.1
+  keys Escape
+  step "double Esc on the empty input opens the tree" waitfor "Session tree ·" 10
+  step "Esc leaves the tree again" back
 
   # 这一段没有开 --subagent:列表是空的;有任务的列表、详情与日志在受信那一段看。
   lit "/tasks"
@@ -303,12 +309,11 @@ steps() { # steps <列> <行>
   step "a turn runs a sub-agent" waitfor "子任务已经交出去了" 30
   lit "/tasks"
   keys Enter
-  # 前面 /review 的审查者是 sub #1,列在最前;这次派的是 sub #2,按 ↓ 选中它。
+  # 前面 /review 的审查者是 sub #1,列在最后;这次派的是 sub #2,打开时就选中它。
   step "/tasks lists the review run" waitfor "review · sub #1 · Completed" 10
   step "/tasks lists the finished sub-agent" waitfor "✓ sub #2 · Completed" 5
   shot 12-tasks >/dev/null
-  keys Down
-  step "↓ selects the sub-agent" waitfor "Selected 2/2" 5
+  step "the sub-agent is selected first" waitfor "› ✓ sub #2" 5
   keys Enter
   step "Enter shows the task's result" waitfor "l log · Esc list" 5
   keys l

@@ -41,7 +41,7 @@ import {
   type ThemeColors,
 } from "./theme.js";
 import { assumedBackground } from "./theme-specimen.js";
-import { timelineSummary, turnStarts, turnTimeline } from "./timeline.js";
+import { timelineIndex, timelineSummary, turnTimeline } from "./timeline.js";
 import { renderToolViews, type ToolRenderers } from "./tool-renderers.js";
 import { type Terminal, TuiMainScreen } from "./ui/index.js";
 
@@ -261,14 +261,14 @@ function exportTimelines(
   priceFor: ((model: string) => Price | undefined) | undefined,
   children: readonly (readonly AgentEvent[])[] | undefined,
 ) {
-  const starts = turnStarts(events);
+  const index = timelineIndex(events, children);
   const out: Record<number, unknown> = {};
-  for (const turn of starts.keys()) {
+  for (const turn of index.starts.keys()) {
     const t = turnTimeline(
       events,
       turn,
       { ...(priceFor && { priceFor }), ...(children && { children }) },
-      starts,
+      index,
     );
     if (!t || t.rows.length === 0) continue;
     out[t.event] = {

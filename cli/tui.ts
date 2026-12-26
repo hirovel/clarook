@@ -1,7 +1,8 @@
 // TUI 入口只解析参数并启动会话控制器;资源与切换不再散落在全局闭包中。
 
+import { resolve } from "node:path";
 import { errorMessage } from "../src/providers/errors.js";
-import { bootstrap, defaultConfigPath, parseCommonArgs, USAGE } from "./bootstrap.js";
+import { bootstrap, defaultConfigPath, parseCommonArgs, sessionsDir, USAGE } from "./bootstrap.js";
 import { crashNotice, recordCrash, takeUnnotifiedCrash } from "./crash-log.js";
 import { resolveStartupArgs } from "./extension-options.js";
 import { applyKeybindings, resolveKeybindings } from "./keybindings.js";
@@ -217,6 +218,7 @@ try {
     process.exit(0);
   }
   await useProxyFromEnv();
+  const launchCwd = process.cwd();
   const boot = bootstrap();
   const explicit = args;
   const startup = await resolveStartupArgs(process.argv.slice(2), args, boot);
@@ -279,7 +281,10 @@ try {
   if (worktree) controller.app().note(worktreeStartNote(worktree));
   // 上次崩溃或终端丢失:说一次,标为已提示。只有界面显示,once 与 RPC 不读这份记录。
   const lastExit = interrupted ? undefined : takeUnnotifiedCrash();
-  if (lastExit) controller.app().note(crashNotice(lastExit, controller.file()));
+  if (lastExit) {
+    const sessions = resolve(launchCwd, sessionsDir(boot.config, launchCwd));
+    controller.app().note(crashNotice(lastExit, controller.file(), sessions));
+  }
   for (const line of boot.notices ?? []) controller.app().note(line);
   if (interrupted) {
     await controller.close();

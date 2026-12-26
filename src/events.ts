@@ -392,6 +392,10 @@ export type AgentEvent =
       slot: "compaction";
       reason: "no-result" | "no-gain" | "input-changed" | "failed";
       images: boolean;
+      /** 用户用 /compact 要求的那一次。 */
+      manual?: true;
+      /** no-result 的原因:保留的最近历史之前没有可以整理的内容。 */
+      nothingOlder?: true;
       /** 回合已完成后的摘要失败;不把原回答改成失败或自动重跑。 */
       error?: string;
     }

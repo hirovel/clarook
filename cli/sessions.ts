@@ -210,7 +210,8 @@ function fmtBytes(n: number): string {
 export function sessionRows(list: SessionSummary[], width = 100): string[] {
   const text = (value: string) => plainDisplayText(value).replace(/\s+/g, " ").trim();
   return list.map((s) => {
-    const stem = text(s.name.replace(/\.jsonl$/, ""));
+    // 子会话的文件名是父会话名加完整 id,有 70 多个字符:只写到 id 前八位,仍可作 --resume 的前缀。
+    const stem = text(s.name.replace(/\.jsonl$/, "").replace(/(-sub-[^-]{8}).*$/, "$1"));
     const started = text(s.startedAt).slice(0, 16);
     const when = stem.startsWith(started.replace(":", "-"))
       ? stem

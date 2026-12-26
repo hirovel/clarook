@@ -28,16 +28,13 @@ type Usage = NonNullable<Extract<AgentEvent, { type: "assistant/message" }>["usa
 
 /** 数量加名词,1 用单数。界面里的计数都走它。 */
 
-/** keptTail:保留的最近历史(固定 token 数)不小于整段上下文时给出,文案据此说出没有改动的原因。 */
 export function compactionDecisionText(
   e: Extract<AgentEvent, { type: "decision"; slot: "compaction" }>,
-  keptTail?: number,
 ): string {
   const reason = {
-    "no-result":
-      keptTail === undefined
-        ? "strategy returned no change"
-        : `nothing is older than the ${fmtTok(keptTail)} tok kept as recent history · /settings preservation`,
+    "no-result": e.nothingOlder
+      ? "nothing is older than the recent history kept · /settings preservation"
+      : "strategy returned no change",
     "no-gain": "candidate did not reduce text",
     "input-changed": "summary input changed while waiting",
     failed: `post-turn summary failed${e.error ? `: ${e.error}` : ""}`,

@@ -924,6 +924,9 @@ it.each([false, true])("后台孙任务后的综合等待真正收尾且不隐�
   await agent.prompt("explicitly receive the original session's report");
   const child = tasks.runs().find((run) => run.task === "CHILD_BRIEF");
   expect(child?.status).toBe(fail ? "failed" : "completed");
+  // 孙会话的编号带上派出它的那个子会话,不写 id 前缀。
+  const nested = tasks.runs().find((run) => run.task === "GRAND_BRIEF");
+  expect([child, nested].map((run) => tasks.displayNumber(run?.id ?? ""))).toEqual(["1", "1.1"]);
   if (fail) {
     expect(child?.reason).toContain("SYNTHESIS_FAILED");
     expect(errors).toHaveLength(1);

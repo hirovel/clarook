@@ -1160,18 +1160,22 @@ describe("少见事件与流式思考的渲染", () => {
     expect(d).toContain("compact unchanged: candidate did not reduce text");
     expect(d).toContain("images kept, visual tokens unknown");
     expect(d).toContain("resumed: 10 events");
-    // 刚发生的“没有改动”说出原因:固定保留 20000 token,比整段对话还多,没有更早的部分可压。
-    await app.command("/set preservation tokens 20000");
-    log.append({
+    // 原因随事件落盘;一轮里每一步重复的自动尝试只写一行,用户自己要求的那次总有回执。
+    const unchanged = {
       type: "decision",
       at: "",
       slot: "compaction",
       reason: "no-result",
       images: false,
-    });
-    expect(doc(app)).toContain(
-      "compact unchanged: nothing is older than the 20k tok kept as recent history",
-    );
+      nothingOlder: true,
+    } as const;
+    const shown = () =>
+      doc(app).split("compact unchanged: nothing is older than the recent history kept").length - 1;
+    log.append(unchanged);
+    log.append(unchanged);
+    expect(shown()).toBe(1);
+    log.append({ ...unchanged, manual: true });
+    expect(shown()).toBe(2);
     log.append({ type: "user/message", at: "", text: "live before stop" });
     expect(doc(app)).toContain("live before stop");
     const pending = app.submit("run before stop");

@@ -1579,8 +1579,7 @@ describe("压缩对照", () => {
     // 策略用 /settings 与 /pipeline 的名字,内部标识只在详情的 identifier 行。
     expect(row).toContain("Model summary");
     expect(row).not.toContain("llmSummarize");
-    expect(row).toContain("replaced 3 messages");
-    expect(row).toContain("→ stored summary");
+    expect(row).toMatch(/3 messages · \S+ → \d+ tok/);
     expect(stripAnsi(compactionRow(events, b, false))).toContain("Clear tool results");
     expect(
       strategyLabel(
@@ -1972,5 +1971,25 @@ describe("回合时间线", () => {
     expect(doc.join("\n")).toContain("2.0s · model 49% · tools 49%");
     const toolRow = doc.find((line) => line.includes("bash"));
     expect(toolRow).toMatch(/▓+ +1\.0s/);
+    // 在选中的那一行周围放大:横条变长,别处的行收成一个箭头;缩小到头回到整个回合。
+    const whole = doc;
+    const cells = (line?: string) => line?.match(/▓/g)?.length ?? 0;
+    while (!doc.some((line) => /› bash/.test(line))) {
+      insp.handleInput("\x1b[B");
+      doc = insp.render(60).map(stripAnsi);
+    }
+    insp.handleInput("+");
+    doc = insp.render(60).map(stripAnsi);
+    expect(doc.join("\n")).toContain("turn 1 of 2 · 520ms to 1.0s");
+    expect(cells(doc.find((line) => line.includes("bash")))).toBeGreaterThan(cells(toolRow));
+    expect(doc.find((line) => line.includes("model 1"))).toMatch(/model 1 +‹ +500ms/);
+    expect(doc.find((line) => line.includes("model 2"))).toMatch(/model 2 +› +500ms/);
+    expect(doc.every((line) => line.length <= 60)).toBe(true);
+    insp.handleInput("-");
+    insp.handleInput("-");
+    doc = insp.render(60).map(stripAnsi);
+    expect(doc.map((line) => line.replace("›", " "))).toEqual(
+      whole.map((line) => line.replace("›", " ")),
+    );
   });
 });

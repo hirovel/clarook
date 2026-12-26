@@ -1323,10 +1323,12 @@ export class SetupView implements Component {
     const listWidth = wide ? Math.floor(inner * 0.45) : inner;
     const activeDef = "def" in m ? m.def : rows[this.index]?.def;
     const shownDetail = this.detail(rows[this.index], !wide, wide ? inner - listWidth - 3 : inner);
-    const details = wrap(
-      compactHome ? shownDetail.filter(Boolean) : shownDetail,
-      wide ? inner - listWidth - 3 : inner,
-    );
+    // 分组页与搜索结果同样以列表为主:说明放不下时去掉空行,至少留五行(名字、现值、缺省、何时生效)。
+    const browsing = m.kind === "browse" && !home && !wide;
+    const detailWidth = wide ? inner - listWidth - 3 : inner;
+    const full = wrap(shownDetail, detailWidth);
+    const tight = compactHome || (browsing && full.length > room - 1 - rows.length);
+    const details = tight ? wrap(shownDetail.filter(Boolean), detailWidth) : full;
     if (m.kind === "presetReview") {
       const available = wide ? room : Math.max(1, room - 2);
       m.offset = Math.min(m.offset, Math.max(0, details.length - available));
@@ -1336,8 +1338,8 @@ export class SetupView implements Component {
       ? room
       : m.kind === "text"
         ? 0
-        : compactHome
-          ? Math.max(1, Math.min(rows.length, room - 1 - Math.min(4, details.length)))
+        : compactHome || browsing
+          ? Math.max(1, Math.min(rows.length, room - 1 - Math.min(home ? 4 : 5, details.length)))
           : Math.min(
               Math.max(
                 1,

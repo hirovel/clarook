@@ -5,7 +5,6 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { contextSize } from "../src/context.js";
 import { costOf, fmtCost, type Price } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest, isSideRequest } from "../src/events.js";
 import { history } from "../src/history.js";
@@ -72,7 +71,6 @@ import {
 } from "./tui-context.js";
 import { appliedDiff, formatArgs, plainDisplayText, toolCallDetail } from "./tui-format.js";
 import { shellScope } from "./tui-shell.js";
-import { currentCompactionSettings } from "./tui-slots.js";
 import { cacheTtlMs } from "./tui-status.js";
 import { autoFold, beginStep, refreshStep } from "./tui-steps.js";
 import {
@@ -1054,6 +1052,24 @@ function renderExtensionBody(
   ctx.transcript.addChild(node);
 }
 
+/** 这一轮里上一次自动压缩的尝试也是同样的“没有改动”。中间压成过、换了原因或来了新消息都不算重复。 */
+function repeatedDecision(events: readonly AgentEvent[], index: number): boolean {
+  const current = events[index];
+  for (let i = index - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e?.type === "user/message" || e?.type === "compaction") return false;
+    if (e?.type !== "decision" || e.slot !== "compaction" || e.manual) continue;
+    return (
+      current?.type === "decision" &&
+      current.slot === "compaction" &&
+      e.reason === current.reason &&
+      e.nothingOlder === current.nothingOlder &&
+      e.error === current.error
+    );
+  }
+  return false;
+}
+
 /** 一条事件 → 屏幕。历史回放与实时订阅都走这里。 */
 export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: string): void {
   switch (e.type) {
@@ -1228,19 +1244,9 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
         );
       if (e.slot === "facts") ctx.note(c.subtle(`· ${e.note} changed; told the model`));
       if (e.slot === "compaction") {
-        // 刚落盘的“没有改动”才查原因:保留量是固定 token 数且不小于整段上下文时,没有更早的部分可压。
-        // 窗口不到保留量两倍的模型在缺省设置下就是这样。重放旧事件时不查,那时的上下文已经不是现在这份。
-        const kept =
-          e.reason === "no-result" && index === ctx.log.events.length - 1
-            ? /^tokens\s+(\d+)$/.exec(currentCompactionSettings(ctx).preservation ?? "")?.[1]
-            : undefined;
-        const size = contextSize(ctx.log.events, ctx.agent.declaredTools).tokens;
-        const whole = kept !== undefined && size !== null && Number(kept) >= size;
-        ctx.note(
-          c.notice(
-            `· ${plainDisplayText(compactionDecisionText(e, whole ? Number(kept) : undefined))}`,
-          ),
-        );
+        // 超过阈值而压不动时每一步都会再试一次:同一轮里同样的结果只写一行,每次都在 /inspect events 里。
+        if (!e.manual && repeatedDecision(ctx.log.events, index)) break;
+        ctx.note(c.notice(`· ${plainDisplayText(compactionDecisionText(e))}`));
       }
       break;
     case "request/error":

@@ -565,23 +565,22 @@ export const INSPECT_SECTIONS: {
 }[] = [
   {
     name: "requests",
-    note: (ctx) =>
-      `every request as sent and received · ${ctx.req.count} · ${keyLabel("app.inspector")}`,
+    note: (ctx) => `sent and received · ${ctx.req.count} · ${keyLabel("app.inspector")}`,
     run: (ctx) => openView(ctx, "requests"),
   },
   {
     name: "context",
-    note: () => `every message the model sees next, with actions · ${keyLabel("app.context")}`,
+    note: () => `what the model sees next · ${keyLabel("app.context")}`,
     run: (ctx) => openView(ctx, "context"),
   },
   {
     name: "usage",
-    note: () => "tokens per part, session total, window, unused definitions",
+    note: () => "tokens per part, totals, unused tools",
     run: (ctx) => ctx.note(renderContext(ctx)),
   },
   {
     name: "events",
-    note: (ctx) => `the whole event array, one JSON per event · ${ctx.log.events.length}`,
+    note: (ctx) => `the whole event log as JSON · ${ctx.log.events.length}`,
     run: (ctx) => openView(ctx, "events"),
   },
   {
@@ -591,7 +590,7 @@ export const INSPECT_SECTIONS: {
   },
   {
     name: "timeline",
-    note: () => "one turn on a time axis: model, tools, retries, gaps, cost",
+    note: () => "one turn on a time axis, with cost",
     run: (ctx) => openView(ctx, "timeline"),
   },
   {
@@ -602,18 +601,18 @@ export const INSPECT_SECTIONS: {
   },
   {
     name: "prompt",
-    note: () => "system prompt sections and where they come from",
+    note: () => "system prompt sections and sources",
     run: (ctx) => ctx.note(renderPrompt(ctx)),
   },
   {
     name: "tools",
     note: (ctx) =>
-      `tool definitions and their token cost · ${ctx.tools.length - ctx.slots.disabledTools.size} on`,
+      `definitions and token cost · ${ctx.tools.length - ctx.slots.disabledTools.size} on`,
     run: (ctx) => ctx.note(toolsList(ctx)),
   },
   {
     name: "slots",
-    note: () => "quick switches, the part in each slot, and hook sources",
+    note: () => "the part in each slot, hook sources",
     run: (ctx) => ctx.note(slotsList(ctx)),
   },
   {
@@ -628,7 +627,7 @@ export const INSPECT_SECTIONS: {
   },
   {
     name: "fields",
-    note: () => "what this protocol sends, reads and knowingly ignores",
+    note: () => "what the protocol sends and ignores",
     run: (ctx) => ctx.note(renderFields(ctx)),
   },
   {
@@ -636,7 +635,7 @@ export const INSPECT_SECTIONS: {
     note: () => "recent session files",
     run: (ctx) => ctx.note(sessionsList(ctx)),
   },
-  { name: "raw", note: () => "the raw stream of one request, as received", run: pickRaw },
+  { name: "raw", note: () => "one request's raw stream as received", run: pickRaw },
 ];
 
 /** /inspect:选一个分区。 */

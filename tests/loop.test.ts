@@ -445,9 +445,11 @@ describe("runTurn", () => {
   });
 
   it("压缩无结果或没有缩小文字时记录原因,保留图片并继续请求", async () => {
-    for (const [strategy, reason] of [
-      [async () => null, "no-result"],
-      [async () => ({ cleared: [] }), "no-gain"],
+    // 没有结果时一并记下是不是保留区之前已无内容:续接后与事件页据此说明原因。
+    for (const [strategy, reason, keep, nothingOlder] of [
+      [async () => null, "no-result", 1, true],
+      [async () => null, "no-result", 2, undefined],
+      [async () => ({ cleared: [] }), "no-gain", 1, undefined],
     ] as const) {
       const log = newLog();
       log.append({ type: "user/message", at: "t", text: "x".repeat(200), images: [testImage] });
@@ -462,12 +464,14 @@ describe("runTurn", () => {
           },
         },
         tools: [],
-        compaction: { strategy, window: 50, reserveTokens: 10 },
+        compaction: { strategy, window: 50, reserveTokens: 10, preservation: () => keep },
       });
       expect(outcome).toBe("idle");
       expect(sentImages).toBe(1);
-      expect(log.events).toContainEqual(
-        expect.objectContaining({ type: "decision", slot: "compaction", reason, images: true }),
+      const decision = log.events.find((e) => e.type === "decision" && e.slot === "compaction");
+      expect(decision).toMatchObject({ reason, images: true });
+      expect(decision?.type === "decision" && "nothingOlder" in decision).toBe(
+        nothingOlder === true,
       );
       expect(log.events.some((e) => e.type === "compaction")).toBe(false);
     }

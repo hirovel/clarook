@@ -225,6 +225,8 @@ export type Preset = {
   /** 账簿:保持展开的最新步数,更早的折成一行;缺省 3,0 = 从不自动折。 */
   foldSteps?: number;
   externalEditor?: string;
+  /** 空闲且输入为空时连按两次 Esc:tree 打开会话树,none 不做。缺省 tree。 */
+  doubleEscape?: "tree" | "none";
   /** 界面色板:eagle、raven、system,或 themes 目录下的自定义名称。 */
   theme?: string;
   /** 提示缓存保活:off 不做;streaming 只在运行中保;idle 运行结束后也保,最多 30 分钟。 */
@@ -862,6 +864,7 @@ const PRESET_SHAPE: Shape = {
     autoRetry: true,
     foldSteps: true,
     externalEditor: true,
+    doubleEscape: true,
     theme: true,
     cacheWarming: true,
     cacheRetention: true,

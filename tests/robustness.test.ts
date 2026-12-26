@@ -1164,10 +1164,24 @@ describe("崩溃记录", () => {
       const crash = { ...(readCrashLog(path)[0] as CrashRecord), sessionFile: odd };
       expect(crashNotice(crash).endsWith(`clarook --resume ${quotedForShell(odd)}`)).toBe(true);
       expect(crashNotice(crash, odd)).not.toContain("--resume");
+      // 会话在按名字找的目录里:命令只写文件名,单独一行。
+      const plain = join(dir, "2026-01-01T00-00-00-000Z-abcd1234.jsonl");
+      writeFileSync(plain, "");
+      expect(crashNotice({ ...crash, sessionFile: plain }, undefined, dir)).toMatch(
+        /\nclarook --resume 2026-01-01T00-00-00-000Z-abcd1234$/,
+      );
       expect(takeUnnotifiedCrash(path)?.reason).toBe("EIO 5");
       expect(takeUnnotifiedCrash(path)).toBeUndefined();
       recordCrash({ kind: "crash", error: "old" }, path);
       expect(takeUnnotifiedCrash(path, Date.now() + 8 * 24 * 60 * 60 * 1000)).toBeUndefined();
+      // 时间在未来的记录不提示。
+      expect(takeUnnotifiedCrash(path, Date.now() - 60_000)).toBeUndefined();
+      expect(takeUnnotifiedCrash(path)?.reason).toBe("old");
+      // 特别大的文件不读,也不挡下一次写入。
+      writeFileSync(path, `[${" ".repeat(2 * 1024 * 1024)}]`);
+      expect(readCrashLog(path)).toEqual([]);
+      recordCrash({ kind: "crash", error: "after" }, path);
+      expect(readCrashLog(path)).toHaveLength(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

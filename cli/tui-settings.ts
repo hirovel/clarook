@@ -107,6 +107,8 @@ export function effectiveSetting(ctx: TuiContext, def: SettingDef): unknown {
       return ctx.view.foldSteps;
     case "externalEditor":
       return ctx.deps.externalEditor ?? "";
+    case "doubleEscape":
+      return ctx.deps.doubleEscape ?? "tree";
     case "statusStyle":
       return ctx.deps.statusStyle ?? "rail";
     case "statusWidgets":
@@ -212,6 +214,7 @@ const DISPLAY_SETTINGS = new Set([
   "foldLines",
   "foldSteps",
   "externalEditor",
+  "doubleEscape",
   "statusStyle",
   "statusWidgets",
   "results",
@@ -329,6 +332,9 @@ export async function applySettingNow(
       return;
     case "externalEditor":
       ctx.deps.externalEditor = String(value ?? "");
+      return;
+    case "doubleEscape":
+      ctx.deps.doubleEscape = value as "tree" | "none";
       return;
     case "statusStyle":
       ctx.deps.statusStyle = value as "rail" | "capsules" | "tiles" | "classic";
@@ -453,7 +459,12 @@ function applyParts(ctx: TuiContext, next: Parts): void {
   ctx.updateStatus();
 }
 
-export type SettingChange = { ok: boolean; message: string };
+export type SettingChange = {
+  ok: boolean;
+  message: string;
+  /** 改动本身已作为事实画在对话里时,只剩何时生效与存没存。 */
+  detail?: string;
+};
 
 /** 先准备完整策略再替换全部组成项,避免组合只切换了一半。 */
 export async function changeCompactionReference(
@@ -609,9 +620,11 @@ export async function changeSetting(
         };
       }
     }
+    const detail = `${settingTiming(ctx, def, "session").replace(/\.$/, "")}${scope === "both" ? (save ? " · saved to config" : " · not saved: no config here") : " · this session only"}`;
     return {
       ok: true,
-      message: `${def.key} → ${formatSetting(def, value)} · ${settingTiming(ctx, def, "session")}${scope === "both" ? (save ? " · saved to config" : " · not saved: no config here") : " · this session only"}`,
+      message: `${def.key} → ${formatSetting(def, value)} · ${detail}`,
+      detail,
     };
   } catch (err) {
     return { ok: false, message: errorMessage(err) };

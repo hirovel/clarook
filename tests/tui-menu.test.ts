@@ -14,6 +14,7 @@ import { diffLines } from "../cli/tools/diff.js";
 import { createEditTool, createWriteTool } from "../cli/tools/fs.js";
 import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
 import type { SessionTarget } from "../cli/tui-context.js";
+import { ListPicker } from "../cli/tui-list-picker.js";
 import { visibleWidth } from "../cli/ui/index.js";
 import { history, setHistoryLabel } from "../src/history.js";
 import { EventLog } from "../src/log.js";
@@ -361,7 +362,16 @@ describe("命令选单", () => {
       ])
         expect(filtered.menu()).not.toContain(text);
       filtered.app.dialogInput("\x1b");
-      await filtered.app.command("/session tree");
+      // 空闲且输入为空:连按两次 Esc 打开会话树;输入里有字时不开。
+      const escTwice = () => {
+        filtered.term.feed("\x1b");
+        filtered.term.feed("\x1b");
+      };
+      filtered.app.setDraft("draft");
+      escTwice();
+      expect(filtered.menu()).toBe("");
+      filtered.app.setDraft("");
+      escTwice();
       expect(filtered.menu()).toContain("Session tree · All nodes");
       filtered.app.dialogInput("echo result");
       expect(filtered.menu()).toContain("RESULT_ONLY");
@@ -724,7 +734,7 @@ describe("命令选单", () => {
     const m = menu();
     expect(m).toContain("Inspect");
     expect(m).toContain("requests");
-    expect(m).toContain("every request as sent and received · 1");
+    expect(m).toContain("sent and received · 1");
     expect(m).toContain("Esc back");
     app.dialogInput("\x1b");
     expect(app.dialogLines()).toEqual([]);
@@ -1139,4 +1149,21 @@ describe("命令选单", () => {
     expect(doc()).toContain("copied the last reply");
     app.stop();
   });
+});
+
+it("菜单只给选得中的行编号,数字键选的就是屏幕上那个号", () => {
+  const picked: string[] = [];
+  const rows = [{ label: "Send", disabled: true }, { label: "Edit" }, { label: "Remove" }];
+  const menu = new ListPicker(
+    "Pending",
+    rows,
+    "",
+    (row) => picked.push(row.label),
+    () => {},
+  );
+  const text = menu.render(60).map(stripAnsi).join("\n");
+  expect(text).toMatch(/^ +Send *\n.*1\. Edit *\n.*2\. Remove/m);
+  menu.handleInput("2");
+  menu.handleInput("\r");
+  expect(picked).toEqual(["Remove"]);
 });
