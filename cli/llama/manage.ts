@@ -5,7 +5,12 @@ export const stateLabel = (model: LlamaModel): string =>
   model.status.failed ? "failed" : model.status.value;
 
 export const modelLine = (model: LlamaModel): string =>
-  [stateLabel(model), model.meta?.size ? formatBytes(model.meta.size) : ""]
+  [
+    stateLabel(model),
+    model.status.value === "incomplete" ? "download it again to continue" : "",
+    // 目录来自服务端,大小不一定是数字。
+    typeof model.meta?.size === "number" && model.meta.size ? formatBytes(model.meta.size) : "",
+  ]
     .filter(Boolean)
     .join(" · ");
 

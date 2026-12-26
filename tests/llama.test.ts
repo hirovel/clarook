@@ -36,6 +36,8 @@ it("路由器:连接后目录跟随加载状态;加载、卸载、下载、搜�
   const systemOne: unknown[] = [];
   const unloads: string[] = [];
   let reloads = 0;
+  let progressSeen = false;
+  let validating: (() => void) | undefined;
   server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (chunk) => {
@@ -51,12 +53,23 @@ it("路由器:连接后目录跟随加载状态;加载、卸载、下载、搜�
       if (url.pathname === "/models" && req.method === "GET") {
         // 加载与下载在下一次查询时完成,命令必须靠轮询看到结果。
         if (url.searchParams.has("reload")) reloads += 1;
+        for (const model of models)
+          if (model.status.value === "downloaded") model.status = { value: "incomplete" };
         const snapshot = structuredClone(models);
         for (const model of models) {
-          if (model.status.value === "loading") model.status = { value: "loaded" };
+          // 名字带 watched 的加载等测试看到进度才完成。
+          if (model.status.value === "loading" && (model.id !== "watched" || progressSeen))
+            model.status = model.id.includes("broken")
+              ? { value: "unloaded", failed: true, exit_code: 1 }
+              : { value: "loaded" };
           // 名字带 slow 的下载一直不完成,留给取消。
-          if (model.status.value === "downloading" && !model.id.includes("slow"))
+          if (model.status.value === "downloading" && !model.id.includes("slow")) {
             model.status = { value: "unloaded" };
+            // 与真实路由器一样:下完后按缓存里的文件列名,档位是大写,请求里的写法不保留。
+            const [repository, tag = "Q4_K_M"] = model.id.split(":");
+            model.id = `${repository}:${tag.toUpperCase()}`;
+            if (model.id.includes("sidecar")) model.incomplete_sidecars = ["mmproj"];
+          }
         }
         return json({ data: snapshot });
       }
@@ -64,30 +77,42 @@ it("路由器:连接后目录跟随加载状态;加载、卸载、下载、搜�
       if (url.pathname === "/models/sse") {
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.write(
-          `data: ${JSON.stringify({ model: "a", event: "status_change", data: { status: "loading", progress: { stages: ["weights"], current: "weights", value: 0.5 } } })}\n\n`,
+          `data: not json\n\ndata: ${JSON.stringify({ model: "watched", event: "status_change", data: { status: "loading", progress: { stages: ["weights"], current: "weights", value: 0.5 } } })}\n\n`,
         );
         return;
       }
       if (url.pathname === "/models/load") {
         const model = find(body.model);
-        if (!model) return json({ error: { message: "model not found" } }, 404);
+        if (!model) return json({ error: { message: "model not found\u001b[2J" } }, 404);
         model.status = { value: "loading" };
         return json({ success: true });
       }
       if (url.pathname === "/models/unload") {
         unloads.push(body.model);
         const model = find(body.model);
-        // 下载中的条目被卸载请求停掉后不留在目录里。
-        if (model?.status.value === "downloading") models.splice(models.indexOf(model), 1);
-        else if (model) model.status = { value: "unloaded" };
+        if (!model || ["unloaded", "incomplete"].includes(model.status.value))
+          return json({ error: { message: "model is not running" } }, 400);
+        // 下载中的停下后先叫 downloaded,重读目录才列为没下完。
+        model.status = {
+          value: model.status.value === "downloading" ? "downloaded" : "unloaded",
+        };
         return json({ success: true });
       }
       if (url.pathname === "/models" && req.method === "POST") {
-        models.push({
-          id: body.model,
-          status: { value: "downloading", progress: { f: { done: 512, total: 2048 } } },
-        });
-        return json({ success: true });
+        const status: LlamaModel["status"] = {
+          value: "downloading",
+          progress: { f: { done: 512, total: 2048 } },
+        };
+        const register = () => {
+          const known = find(body.model);
+          if (known) known.status = status;
+          else models.push({ id: body.model, status });
+          json({ success: true });
+        };
+        // 真实路由器先向 Hugging Face 核对文件,之后才登记;客户端断开也照样登记。
+        if (!body.model.includes("checked")) return register();
+        validating = register;
+        return;
       }
       if (url.pathname === "/v1/systemone") {
         systemOne.push(JSON.parse(raw));
@@ -114,7 +139,7 @@ it("路由器:连接后目录跟随加载状态;加载、卸载、下载、搜�
       if (url.pathname === "/hf/api/models")
         return json([
           { id: "owner/repo", downloads: 42 },
-          { id: "other/thing", downloads: 7 },
+          { id: "other/\u001b]0;title\u0007thing", downloads: 7 },
         ]);
       if (url.pathname === "/hf/api/models/owner/repo")
         return json({
@@ -125,7 +150,10 @@ it("路由器:连接后目录跟随加载状态;加载、卸载、下载、搜�
             { rfilename: "repo-Q4_K_M-00001-of-00002.gguf", size: 3000 },
             { rfilename: "repo-Q4_K_M-00002-of-00002.gguf", size: 3000 },
             { rfilename: "mmproj-F16.gguf", size: 10 },
+            { rfilename: "repo-UD-Q8_0.gguf", size: 2048 },
             { rfilename: "README.md", size: 1 },
+            { rfilename: "gguf/repo.IQ2_XS.gguf" },
+            { rfilename: "mtp-repo-Q2_K.gguf", size: 5 },
           ],
         });
       json({ error: { message: "not found" } }, 404);
@@ -193,15 +221,27 @@ it("路由器:连接后目录跟随加载状态;加载、卸载、下载、搜�
   expect(await available()).toEqual(["a"]);
   expect(find("b")?.status.value).toBe("unloaded");
   // 出错退出 1 的接线只起这一次子进程;下载写法的校验在下面进程内看。
-  expect((await cli("llama", "load", "missing")).code).toBe(1);
+  // 服务端的文字进终端前去掉控制序列:这里是报错,下面的搜索结果是正常输出。
+  const missing = await cli("llama", "load", "missing");
+  expect(missing.code).toBe(1);
+  expect(missing.out).toContain("model not found");
+  expect(missing.out).not.toContain("\u001b");
 
   // 搜索与量化档位:分片合并,投影文件跳过,Q4_K_M 排最前,受限仓库给出提示。
-  expect((await cli("llama", "search", "repo")).out).toContain("owner/repo  42 downloads");
+  const search = (await cli("llama", "search", "repo")).out;
+  expect(search).toContain("owner/repo  42 downloads");
+  expect(search).toContain("7 downloads");
+  expect(search).not.toContain("\u001b");
   const quants = (await cli("llama", "quants", "owner/repo")).out;
   expect(quants).toContain("Gated repository");
   expect(quants.indexOf("owner/repo:Q4_K_M  5.86 KiB")).toBeGreaterThan(-1);
   expect(quants.indexOf("owner/repo:Q4_K_M")).toBeLessThan(quants.indexOf("owner/repo:Q8_0"));
-  expect(quants).not.toContain("F16");
+  expect(quants).not.toMatch(/F16|Q2_K/);
+  // UD- 是另一组文件,不并进同名的普通档位。
+  expect(quants).toContain("owner/repo:Q8_0  4.00 KiB");
+  expect(quants).toContain("owner/repo:UD-Q8_0  2.00 KiB");
+  // 大小不明的档位照样列出,排在最后。
+  expect(quants.trimEnd().endsWith("owner/repo:IQ2_XS")).toBe(true);
   const downloaded = await cli("llama", "download", "owner/repo:Q4_K_M");
   expect(downloaded.out).toContain("25%");
   expect(downloaded.out).toContain("owner/repo:Q4_K_M: downloaded");
@@ -225,7 +265,48 @@ it("路由器:连接后目录跟随加载状态;加载、卸载、下载、搜�
   expect(cancelled).toBe(false);
   expect(unloads.at(-1)).toBe("owner/slow:Q8_0");
   expect(reloads).toBe(reloadsBefore);
-  expect((await cli("llama", "list")).out).not.toContain("owner/slow");
+  expect((await cli("llama", "list")).out).toContain("owner/slow:Q8_0  incomplete");
+  // 别的客户端停掉这次下载:不能报成下完,也不能一直等;停下的一方同样要能返回。
+  const client = new LlamaClient(origin, undefined, 5);
+  const paused = client.download("owner/slow:Q8_0");
+  const outcome = expect(paused).rejects.toThrow("stopped before it finished");
+  await expect.poll(() => find("owner/slow:Q8_0")?.status.value).toBe("downloading");
+  await client.unload("owner/slow:Q8_0");
+  await outcome;
+  // 下完后列出的名字与请求的写法不同,仍是下完;附带文件没下完则不是。
+  await client.download("owner/plain");
+  await client.download("owner/lower:q8_0");
+  await expect(client.download("owner/sidecar:Q8_0")).rejects.toThrow("stopped before it finished");
+  // 路由器还在核对文件时取消:这时它不认识这个模型。等它登记之后再停,不能留下一个继续跑的下载。
+  const early = new AbortController();
+  const stopping: string[] = [];
+  const stopped = runLlama(client, "download", "owner/checked-slow:Q8_0", {
+    signal: early.signal,
+    onProgress: (line) => stopping.push(line),
+  });
+  await expect.poll(() => validating).toBeDefined();
+  early.abort();
+  expect(stopping.at(-1)).toContain("Stopping");
+  validating?.();
+  expect(await stopped).toBe(false);
+  expect(find("owner/checked-slow:Q8_0")?.status.value).toBe("downloaded");
+  for (const name of ["plain:Q4_K_M", "lower:Q8_0", "sidecar:Q8_0", "checked-slow:Q8_0"])
+    models.splice(models.indexOf(find(`owner/${name}`) as LlamaModel), 1);
+  // 事件流里有一帧不是 JSON:后面的进度照常显示。
+  models.push({ id: "watched", status: { value: "unloaded" } });
+  await client.load("watched", ({ ratio }) => {
+    if (ratio === 0.5) progressSeen = true;
+  });
+  models.pop();
+  // 密钥中间夹着换行:报错里不能有它的内容。
+  const refusal = await new LlamaClient(origin, "fake\nINNER").list().catch(String);
+  expect(refusal).toContain("authorization");
+  expect(refusal).not.toMatch(/fake|INNER/);
+  // 加载时进程退出:报出退出码。
+  models.push({ id: "broken", aliases: ["bad"], status: { value: "unloaded" } });
+  await expect(client.load("bad-name")).rejects.toThrow("model not found");
+  await expect(client.load("broken")).rejects.toThrow("exited with code 1");
+  models.pop();
 
   // 目录规则:决策模型只作分类器;自动加载开着时未加载的聊天模型也可选。
   const current = await new LlamaClient(origin).list();

@@ -1,107 +1,91 @@
-// llama.cpp 路由器的管理接口:模型目录、加载、卸载、下载与状态事件。
-// 推理仍走 OpenAI 兼容的 /v1;这里只管路由器自己的端点。
+// llama.cpp 路由器的管理接口:列出、加载、卸载、下载。推理走 OpenAI 兼容的 /v1,不在这里。
+// 照 ggml-org/llama.cpp 26d4e030 的 tools/server/README.md 与 server-models.cpp 写。
+//
+// 结果只看 GET /models:路由器在回应加载、下载请求之前就改好了状态,之后的每一步都能从目录读到。
+// 事件流可能断开、可能漏:用来报进度,失败事件只作补充。
+import { setTimeout as delay } from "node:timers/promises";
 import { errorMessage } from "../../src/providers/errors.js";
-import { jsonObject as record } from "../../src/providers/model-operation-http.js";
-
-export type LlamaStatus = "unloaded" | "loading" | "loaded" | "downloading" | "sleeping";
-export type LlamaModel = {
-  id: string;
-  status: {
-    value: LlamaStatus;
-    args?: string[];
-    failed?: boolean;
-    exit_code?: number;
-    progress?: Record<string, { done: number; total: number }>;
-  };
-  architecture?: { input_modalities?: string[]; output_modalities?: string[] };
-  meta?: { n_ctx?: number; n_ctx_train?: number; size?: number };
-};
-export type LlamaProgress = { message: string; ratio?: number; detail?: string };
-type ModelEvent = { model: string; event: string; data?: unknown };
+import { sendableHeaders } from "../../src/providers/http.js";
+import { jsonObject } from "../../src/providers/model-operation-http.js";
+import { sseData } from "../../src/providers/sse.js";
 
 export const DEFAULT_LLAMA_URL = "http://127.0.0.1:8080";
 
-const serverError = (payload: unknown, fallback: string): string => {
-  const message = record(record(payload)?.error)?.message;
-  return typeof message === "string" && message ? message : fallback;
-};
+export interface LlamaModel {
+  id: string;
+  aliases?: string[];
+  status: {
+    /** incomplete:没下完的下载,再下一次会从已有的部分接着来。downloaded:刚停下,成败要重读目录才知道。 */
+    value:
+      | "unloaded"
+      | "loading"
+      | "loaded"
+      | "sleeping"
+      | "downloading"
+      | "downloaded"
+      | "incomplete";
+    args?: string[];
+    failed?: boolean;
+    exit_code?: number;
+    /** 每个文件一项,可能同时下几个。 */
+    progress?: Record<string, { done: number; total: number }>;
+  };
+  /** 模型本身在,附带文件(投影、草稿)没下完。 */
+  incomplete_sidecars?: string[];
+  architecture?: { input_modalities?: string[]; output_modalities?: string[] };
+  meta?: { n_ctx?: number; n_ctx_train?: number; size?: number };
+}
 
-/** 服务地址写成不带 /v1 的根;用户贴推理地址也认。 */
+export interface LlamaProgress {
+  message: string;
+  /** 0 到 1;不知道总量时没有。 */
+  ratio?: number;
+  detail?: string;
+}
+type Report = (progress: LlamaProgress) => void;
+
+/** 服务的根地址。用户常贴推理地址,末尾的 /v1 去掉。 */
 export function llamaServerUrl(value: string): string {
-  const url = new URL(value.trim());
-  if (url.protocol !== "http:" && url.protocol !== "https:")
-    throw new Error("Server URL must use http or https");
-  url.hash = "";
-  url.search = "";
-  url.pathname = url.pathname.replace(/\/+$/, "").replace(/\/v1$/, "") || "/";
-  return url.toString().replace(/\/$/, "");
+  const { protocol, origin, pathname } = new URL(value.trim());
+  if (!/^https?:$/.test(protocol)) throw new Error("Server URL must use http or https");
+  return origin + pathname.replace(/(\/v1)?\/*$/, "");
 }
 
 export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KiB", "MiB", "GiB", "TiB"];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (unit < units.length - 1 && value >= 1024) {
-    value /= 1024;
-    unit++;
-  }
-  return `${value >= 10 ? value.toFixed(1) : value.toFixed(2)} ${units[unit]}`;
+  const power = bytes < 1024 ? 0 : Math.min(4, Math.floor(Math.log2(bytes) / 10));
+  if (!power) return `${bytes} B`;
+  const value = bytes / 1024 ** power;
+  return `${value.toFixed(value < 10 ? 2 : 1)} ${"KMGT"[power - 1]}iB`;
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(signal.reason ?? new Error("Cancelled"));
-    const abort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason ?? new Error("Cancelled"));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", abort);
-      resolve();
-    }, ms);
-    signal?.addEventListener("abort", abort, { once: true });
-  });
-}
-
-function loadProgress(data: unknown): LlamaProgress | undefined {
-  const progress = record(record(data)?.progress);
-  if (!progress) return undefined;
-  const stage =
-    typeof progress.current === "string"
-      ? progress.current
-      : typeof progress.stage === "string"
-        ? progress.stage
-        : undefined;
-  const stages = Array.isArray(progress.stages)
-    ? progress.stages.filter((entry): entry is string => typeof entry === "string")
-    : [];
-  const within =
-    typeof progress.value === "number" ? Math.max(0, Math.min(1, progress.value)) : undefined;
-  const index = stage ? stages.indexOf(stage) : -1;
-  const ratio = index >= 0 ? (index + (within ?? 0)) / stages.length : within;
+/** 加载分几段,每段各报 0 到 1;合成一个总进度。 */
+function loadingProgress(value: unknown): LlamaProgress {
+  const { stages, current, value: within } = jsonObject(value) ?? {};
+  const part = typeof within === "number" ? Math.min(1, Math.max(0, within)) : undefined;
+  if (typeof current !== "string")
+    return { message: "Loading model", ...(part !== undefined && { ratio: part }) };
+  const index = Array.isArray(stages) ? stages.indexOf(current) : -1;
+  const ratio = index < 0 ? part : (index + (part ?? 0)) / (stages as unknown[]).length;
   return {
-    message: stage ? `Loading ${stage.replaceAll("_", " ")}` : "Loading model",
+    message: `Loading ${current.replaceAll("_", " ")}`,
     ...(ratio !== undefined && { ratio }),
   };
 }
 
-function downloadProgress(data: unknown): LlamaProgress | undefined {
-  const files = record(record(data)?.progress) ?? record(data);
-  if (!files) return undefined;
-  let done = 0;
-  let total = 0;
-  for (const value of Object.values(files)) {
-    const entry = record(value);
-    if (typeof entry?.done !== "number" || typeof entry.total !== "number") continue;
-    done += entry.done;
-    total += entry.total;
+function downloadingProgress(files: unknown): LlamaProgress {
+  const sum = { done: 0, total: 0 };
+  for (const file of Object.values(jsonObject(files) ?? {})) {
+    const { done, total } = jsonObject(file) ?? {};
+    if (typeof done !== "number" || typeof total !== "number") continue;
+    sum.done += done;
+    sum.total += total;
   }
-  if (total <= 0) return undefined;
   return {
     message: "Downloading model",
-    ratio: done / total,
-    detail: `${formatBytes(done)} / ${formatBytes(total)}`,
+    ...(sum.total > 0 && {
+      ratio: sum.done / sum.total,
+      detail: `${formatBytes(sum.done)} / ${formatBytes(sum.total)}`,
+    }),
   };
 }
 
@@ -111,203 +95,193 @@ export class LlamaClient {
   constructor(
     serverUrl: string,
     private readonly apiKey?: string,
-    /** 状态轮询的间隔;测试里调小。 */
+    /** 两次读目录之间等多久;测试里调小。 */
     private readonly pollMs = 250,
   ) {
     this.serverUrl = llamaServerUrl(serverUrl);
   }
 
-  private async send(path: string, init: RequestInit): Promise<Response> {
+  private async fetch(path: string, signal: AbortSignal, body?: object): Promise<Response> {
+    const headers = sendableHeaders({
+      ...(this.apiKey && { authorization: `Bearer ${this.apiKey}` }),
+      ...(body && { "content-type": "application/json" }),
+    });
     try {
-      return await fetch(`${this.serverUrl}${path}`, {
-        ...init,
-        headers: {
-          ...(init.body !== undefined && { "content-type": "application/json" }),
-          ...(this.apiKey && { authorization: `Bearer ${this.apiKey}` }),
-        },
+      return await fetch(this.serverUrl + path, {
+        signal,
+        headers,
+        ...(body && { method: "POST", body: JSON.stringify(body) }),
       });
     } catch (error) {
-      if (init.signal?.aborted) throw error;
-      const cause = (error as { cause?: { message?: string; code?: string } }).cause;
-      throw new Error(
-        `Could not reach llama.cpp server at ${this.serverUrl}: ${cause?.message || cause?.code || errorMessage(error)}`,
-      );
+      if (signal.aborted) throw error;
+      // fetch 自己只说 "fetch failed",原因在 cause 里。
+      const reason = errorMessage((error as Error).cause ?? error);
+      throw new Error(`Could not reach llama.cpp server at ${this.serverUrl}: ${reason}`);
     }
   }
 
-  private async request(
+  private async json(
     path: string,
-    init: { method?: string; body?: string; signal?: AbortSignal | undefined } = {},
-  ): Promise<unknown> {
-    const timeout = AbortSignal.timeout(15_000);
-    const response = await this.send(path, {
-      ...(init.method && { method: init.method }),
-      ...(init.body !== undefined && { body: init.body }),
-      signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
-    });
-    const payload = await response.json().catch(() => undefined);
-    if (!response.ok)
-      throw new Error(serverError(payload, `llama.cpp returned HTTP ${response.status}`));
-    return payload;
+    options: { signal?: AbortSignal | undefined; body?: object; timeoutMs?: number } = {},
+  ): Promise<Record<string, unknown> | undefined> {
+    const timeout = AbortSignal.timeout(options.timeoutMs ?? 15_000);
+    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    const response = await this.fetch(path, signal, options.body);
+    const payload = jsonObject(await response.json().catch(() => undefined));
+    if (response.ok) return payload;
+    const message = jsonObject(payload?.error)?.message;
+    throw new Error(
+      typeof message === "string" && message
+        ? message
+        : `llama.cpp returned HTTP ${response.status}`,
+    );
   }
 
-  async list(options: { reload?: boolean; signal?: AbortSignal | undefined } = {}) {
-    const payload = record(
-      await this.request(`/models${options.reload ? "?reload=1" : ""}`, { signal: options.signal }),
+  async list(
+    options: { reload?: boolean; signal?: AbortSignal | undefined } = {},
+  ): Promise<LlamaModel[]> {
+    const path = options.reload ? "/models?reload=1" : "/models";
+    const models = (await this.json(path, { signal: options.signal }))?.data;
+    if (!Array.isArray(models)) throw new Error("llama.cpp returned an invalid model catalog");
+    for (const model of models) {
+      const { id, status } = jsonObject(model) ?? {};
+      // 只服务一个模型的 llama-server 也有 /models,但没有 status。
+      if (typeof id !== "string" || typeof jsonObject(status)?.value !== "string")
+        throw new Error("Server is not running in llama.cpp router mode");
+    }
+    return models;
+  }
+
+  private async find(
+    name: string,
+    options?: { reload?: boolean; signal?: AbortSignal | undefined },
+  ): Promise<LlamaModel | undefined> {
+    const models = await this.list(options);
+    return (
+      models.find(({ id }) => id === name) ?? models.find(({ aliases }) => aliases?.includes(name))
     );
-    if (!Array.isArray(payload?.data))
-      throw new Error("llama.cpp returned an invalid model catalog");
-    const valid = (value: unknown): value is LlamaModel =>
-      typeof record(value)?.id === "string" &&
-      typeof record(record(value)?.status)?.value === "string";
-    // 单模型模式的 /models 没有 status 字段。
-    if (!payload.data.every(valid))
-      throw new Error("Server is not running in llama.cpp router mode");
-    return payload.data as LlamaModel[];
   }
 
   /** 路由器是否在首次请求时自动加载未加载的模型。 */
   async autoload(signal?: AbortSignal): Promise<boolean> {
-    return record(await this.request("/props", { signal }))?.models_autoload === true;
+    return (await this.json("/props", { signal }))?.models_autoload === true;
   }
 
-  private post(path: string, model: string, signal?: AbortSignal): Promise<unknown> {
-    return this.request(path, { method: "POST", body: JSON.stringify({ model }), signal });
-  }
-
+  /** 停下模型,等它的进程退出。对正在下载的模型是暂停:已下的部分留着。 */
   async unload(model: string, signal?: AbortSignal): Promise<void> {
-    await this.post("/models/unload", model, signal);
-    for (;;) {
-      const entry = (await this.list({ signal })).find((candidate) => candidate.id === model);
-      if (!entry || entry.status.value === "unloaded") return;
-      await sleep(Math.min(100, this.pollMs), signal);
-    }
+    await this.cancel(model, signal);
+    while (
+      ["loading", "loaded", "sleeping", "downloading"].includes(
+        (await this.find(model, { signal }))?.status.value ?? "",
+      )
+    )
+      await delay(this.pollMs, undefined, { signal });
   }
 
-  /** 取消进行中的加载或下载:路由器用同一个卸载请求停掉它。 */
-  async cancel(model: string): Promise<void> {
-    await this.post("/models/unload", model);
+  /** 只请求停下,不等结果。 */
+  async cancel(model: string, signal?: AbortSignal): Promise<void> {
+    await this.json("/models/unload", { body: { model }, signal });
   }
 
-  /** 状态事件流。断开或格式不对都不报错:目录轮询才是依据,事件只用来报进度。 */
-  private async watch(onEvent: (event: ModelEvent) => void, signal: AbortSignal): Promise<void> {
-    const response = await this.send("/models/sse", { signal });
-    if (!response.ok || !response.body) return;
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) return;
-      buffer += decoder.decode(chunk.value, { stream: true }).replaceAll("\r\n", "\n");
-      for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
-        const data = buffer
-          .slice(0, end)
-          .split("\n")
-          .filter((line) => line.startsWith("data:"))
-          .map((line) => line.slice(5).trimStart())
-          .join("\n");
-        buffer = buffer.slice(end + 2);
-        try {
-          const event = JSON.parse(data) as ModelEvent;
-          if (typeof event?.model === "string" && typeof event.event === "string") onEvent(event);
-        } catch {
-          // 坏帧跳过。
-        }
+  async load(model: string, report: Report = () => {}, signal?: AbortSignal): Promise<void> {
+    await this.following(model, signal, reportStatus, async () => {
+      await this.json("/models/load", { body: { model }, signal });
+      report({ message: "Loading model" });
+      for (;;) {
+        const status = (await this.find(model, { signal }))?.status;
+        // 设了很短的空闲时限时,可能已经从 loaded 变成 sleeping。
+        if (status?.value === "loaded" || status?.value === "sleeping") return;
+        if (status?.value !== "loading")
+          throw new Error(
+            status?.failed && status.exit_code !== undefined
+              ? `Model exited with code ${status.exit_code}`
+              : "Model stopped before it finished loading",
+          );
+        await delay(this.pollMs, undefined, { signal });
       }
+    });
+
+    function reportStatus({ data }: RouterEvent): void {
+      const progress = jsonObject(data)?.progress;
+      if (progress) report(loadingProgress(progress));
     }
   }
 
-  private async watching<T>(
+  /** 让路由器从 Hugging Face 下载 owner/repository[:quant]。没下完的会接着下。 */
+  async download(model: string, report: Report = () => {}, signal?: AbortSignal): Promise<void> {
+    let failed = false;
+    await this.following(model, signal, onEvent, async () => {
+      // 路由器先向 Hugging Face 核对文件,登记之后才回应,比别的请求慢。
+      // 登记之前它不认识这个模型,停不了;断开连接也拦不住。所以取消时等它回应,再由调用者去停。
+      const stopping = () => report({ message: "Stopping when the server has checked the files" });
+      signal?.throwIfAborted();
+      signal?.addEventListener("abort", stopping, { once: true });
+      try {
+        await this.json("/models", { body: { model }, timeoutMs: 60_000 });
+      } finally {
+        signal?.removeEventListener("abort", stopping);
+      }
+      signal?.throwIfAborted();
+      report({ message: "Downloading model" });
+      for (;;) {
+        const current = await this.find(model, { signal });
+        if (current?.status.value !== "downloading") break;
+        if (current.status.progress) report(downloadingProgress(current.status.progress));
+        await delay(this.pollMs * 2, undefined, { signal });
+      }
+      // 停下时成败都叫 downloaded,重读之后才分得开。没下完的仍用请求里的名字列为 incomplete;
+      // 下完的按缓存里的文件列为 仓库:档位,可能与请求的写法不同,所以找不到不算失败。
+      const result = await this.find(model, { reload: true, signal });
+      if (failed || result?.status.value === "incomplete" || result?.incomplete_sidecars?.length)
+        throw new Error(
+          "The download stopped before it finished. Download it again to continue from the files already there; the llama.cpp server log has the reason.",
+        );
+    });
+
+    function onEvent({ event, data }: RouterEvent): void {
+      if (event === "download_failed") failed = true;
+      if (event === "download_progress")
+        report(downloadingProgress(jsonObject(data)?.progress ?? data));
+    }
+  }
+
+  /** 做 work 期间把这个模型的事件交给 onEvent。连不上或中途断开都不影响 work。 */
+  private async following(
     model: string,
-    onEvent: (event: ModelEvent) => void,
     signal: AbortSignal | undefined,
-    work: () => Promise<T>,
-  ): Promise<T> {
-    const watcher = new AbortController();
-    const abort = () => watcher.abort(signal?.reason);
-    signal?.addEventListener("abort", abort, { once: true });
-    void this.watch((event) => event.model === model && onEvent(event), watcher.signal).catch(
-      () => {},
-    );
+    onEvent: (event: RouterEvent) => void,
+    work: () => Promise<void>,
+  ): Promise<void> {
+    const over = new AbortController();
+    const listen = async () => {
+      const response = await this.fetch("/models/sse", over.signal);
+      if (!response.ok || !response.body) return;
+      for await (const data of sseData(response.body, { stallTimeoutMs: 0 })) {
+        const event = jsonObject(parsed(data));
+        if (event?.model === model && !over.signal.aborted && !signal?.aborted)
+          onEvent(event as unknown as RouterEvent);
+      }
+    };
+    listen().catch(() => {});
     try {
-      return await work();
+      await work();
     } finally {
-      signal?.removeEventListener("abort", abort);
-      watcher.abort();
+      over.abort();
     }
   }
+}
 
-  async load(
-    model: string,
-    onProgress: (progress: LlamaProgress) => void = () => {},
-    signal?: AbortSignal,
-  ): Promise<void> {
-    let failed: string | undefined;
-    await this.watching(
-      model,
-      (event) => {
-        if (event.event !== "model_status" && event.event !== "status_change") return;
-        if (record(event.data)?.status === "unloaded") failed = "Model failed to load";
-        const progress = loadProgress(event.data);
-        if (progress) onProgress(progress);
-      },
-      signal,
-      async () => {
-        await this.post("/models/load", model, signal);
-        onProgress({ message: "Loading model" });
-        for (;;) {
-          const entry = (await this.list({ signal })).find((candidate) => candidate.id === model);
-          if (entry?.status.value === "loaded") return;
-          if (entry?.status.failed || failed)
-            throw new Error(
-              entry?.status.exit_code === undefined
-                ? (failed ?? "Model failed to load")
-                : `Model exited with code ${entry.status.exit_code}`,
-            );
-          await sleep(this.pollMs, signal);
-        }
-      },
-    );
+/** 不是 JSON 的一帧跳过,后面的照常读。 */
+function parsed(data: string): unknown {
+  try {
+    return JSON.parse(data);
+  } catch {
+    return undefined;
   }
+}
 
-  /** 让路由器从 Hugging Face 下载 owner/repository[:quant];下载由服务端进程执行。 */
-  async download(
-    model: string,
-    onProgress: (progress: LlamaProgress) => void = () => {},
-    signal?: AbortSignal,
-  ): Promise<void> {
-    let finished = false;
-    let failure: string | undefined;
-    let seen = false;
-    await this.watching(
-      model,
-      (event) => {
-        if (event.event === "download_finished") finished = true;
-        if (event.event === "download_failed") failure = serverError(event.data, "Download failed");
-        if (event.event !== "download_progress") return;
-        seen = true;
-        const progress = downloadProgress(event.data);
-        if (progress) onProgress(progress);
-      },
-      signal,
-      async () => {
-        await this.post("/models", model, signal);
-        onProgress({ message: "Downloading model" });
-        for (let polls = 1; ; polls++) {
-          if (failure) throw new Error(failure);
-          const entry = (await this.list({ signal })).find((candidate) => candidate.id === model);
-          if (entry?.status.value === "downloading") {
-            seen = true;
-            const progress = downloadProgress(entry.status.progress);
-            if (progress) onProgress(progress);
-          } else if (finished || (entry && (seen || polls >= 2))) {
-            await this.list({ reload: true, signal });
-            return;
-          }
-          await sleep(this.pollMs * 2, signal);
-        }
-      },
-    );
-  }
+interface RouterEvent {
+  model: string;
+  event: string;
+  data?: unknown;
 }

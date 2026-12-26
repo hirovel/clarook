@@ -1,81 +1,290 @@
-// 自己的按键解析与此前使用的界面库对照,再加上输入切分的行为。库在迁移期间只作基准。
-import * as reference from "@earendil-works/pi-tui";
+// 按键解析按三份协议的编码表核对:Kitty 键盘协议、xterm 的 modifyOtherKeys、各终端的传统序列。
+// 每段字节写明它是哪些键,然后拿全部键名去问:只有写明的那些该匹配。再加上输入切分的行为。
 import { afterEach, expect, it, vi } from "vitest";
-import { type KeyId, matchesKey, setKittyProtocolActive } from "../cli/ui/keys.js";
+import {
+  decodePrintableKey,
+  isKeyRelease,
+  Key,
+  type KeyId,
+  matchesKey,
+  setKittyProtocolActive,
+} from "../cli/ui/keys.js";
 import { InputSplitter } from "../cli/ui/terminal.js";
 
 const ESC = "\x1b";
-
-function sequences(): string[] {
-  const out = new Set<string>();
-  for (let i = 0; i < 128; i++) {
-    out.add(String.fromCharCode(i));
-    out.add(ESC + String.fromCharCode(i));
-  }
-  for (const letter of "ABCDEFHPQRSZabcde")
-    for (const lead of ["[", "O", "[["]) out.add(`${ESC}${lead}${letter}`);
-  out.add(`${ESC}OM`);
-  for (let n = 1; n <= 24; n++) for (const tail of "~$^") out.add(`${ESC}[${n}${tail}`);
-  const codepoints = [27, 9, 13, 32, 127, 97, 65, 122, 49, 45, 91, 47, 43, 57414, 57417, 57399];
-  for (const codepoint of codepoints)
-    for (const mod of ["", ";1", ";2", ";3", ";5", ";6", ";7", ";8", ";9", ";66", ";69", ";17"])
-      for (const event of mod ? ["", ":2", ":3"] : [""])
-        out.add(`${ESC}[${codepoint}${mod}${event}u`);
-  out.add(`${ESC}[1089::99;5u`).add(`${ESC}[1089;5u`).add(`${ESC}[97:65;2u`).add(`${ESC}[65u`);
-  for (const letter of "ABCDHFPQRS")
-    for (const mod of [1, 2, 3, 5, 6, 9]) out.add(`${ESC}[1;${mod}${letter}`);
-  for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 15, 24])
-    for (const mod of [1, 2, 3, 5, 6, 9]) out.add(`${ESC}[${n};${mod}~`);
-  for (const codepoint of [27, 9, 13, 32, 127, 97, 65, 49, 45])
-    for (const mod of [1, 2, 3, 5, 6, 7, 8]) out.add(`${ESC}[27;${mod};${codepoint}~`);
-  return [...out];
-}
-
-const BASES = [
-  ..."abcxyz019`-=[];',./!@#$%^&*()_+|~{}:<>?",
-  ...["escape", "esc", "enter", "return", "tab", "space", "backspace", "delete", "insert"],
-  ...["clear", "home", "end", "pageUp", "pageDown", "up", "down", "left", "right", "f1", "f5"],
+const LETTERS = [..."abcdefghijklmnopqrstuvwxyz"];
+const DIGITS = [..."0123456789"];
+const SYMBOLS = [..."`-=[]\\;',./!@#$%^&*()_+|~{}:<>?"];
+const CHARACTERS = [...LETTERS, ...DIGITS, ...SYMBOLS];
+const CONTROLS: Record<string, number> = {
+  escape: 27,
+  tab: 9,
+  enter: 13,
+  space: 32,
+  backspace: 127,
+};
+/** CSI 1;修饰 字母。没有修饰时还有 CSI 字母与 SS3 字母两种写法。 */
+const BY_LETTER: Record<string, string> = {
+  A: "up",
+  B: "down",
+  C: "right",
+  D: "left",
+  E: "clear",
+  F: "end",
+  H: "home",
+  P: "f1",
+  Q: "f2",
+  R: "f3",
+  S: "f4",
+};
+/** CSI 编号;修饰 ~。 */
+const BY_NUMBER: Record<number, string> = {
+  1: "home",
+  2: "insert",
+  3: "delete",
+  4: "end",
+  5: "pageUp",
+  6: "pageDown",
+  7: "home",
+  8: "end",
+  11: "f1",
+  12: "f2",
+  13: "f3",
+  14: "f4",
+  15: "f5",
+  17: "f6",
+  18: "f7",
+  19: "f8",
+  20: "f9",
+  21: "f10",
+  23: "f11",
+  24: "f12",
+};
+const KEYPAD = [...DIGITS, ".", "/", "*", "-", "+", "enter", "=", ","];
+const KEYPAD_MOVES = [
+  "left",
+  "right",
+  "up",
+  "down",
+  "pageUp",
+  "pageDown",
+  "home",
+  "end",
+  "insert",
+  "delete",
 ];
-const MODS = ["", "ctrl+", "shift+", "alt+", "super+", "ctrl+shift+", "ctrl+alt+", "shift+alt+"];
+const NAMES = [...new Set([...Object.values(BY_LETTER), ...Object.values(BY_NUMBER)])];
+const BASES = [...CHARACTERS, ...Object.keys(CONTROLS), ...NAMES];
 
-/** 自己多认的几类:库不认带修饰键的 Esc 与功能键、"+" 键、\x1b[1~ 与 \x1b[4~ 的带修饰形式、修饰为空的 modifyOtherKeys。 */
-function intendedExtra(sequence: string, id: string): boolean {
-  if (id.endsWith("+") || /(^|\+)f\d+$/.test(id)) return true;
-  if (/(escape|esc)$/.test(id) && id.includes("+")) return true;
-  if (/\[[14];\d+~$/.test(sequence) || /\[27;1;\d+~$/.test(sequence)) return true;
-  return false;
-}
+/** 修饰参数减一之后的各位:Shift 1、Alt 2、Ctrl 4、Super 8。 */
+const named = (key: string, bits: number): string =>
+  `${bits & 4 ? "ctrl+" : ""}${bits & 1 ? "shift+" : ""}${bits & 2 ? "alt+" : ""}${bits & 8 ? "super+" : ""}${key}`;
+const ALL_KEYS = BASES.flatMap((key) =>
+  Array.from({ length: 16 }, (_, bits) => named(key, bits) as KeyId),
+);
 
 afterEach(() => {
   setKittyProtocolActive(false);
-  reference.setKittyProtocolActive(false);
   vi.useRealTimers();
 });
 
-it("matches every key the reference library matches, and only adds the intended cases", () => {
-  const corpus = sequences();
-  const unexpected: string[] = [];
-  let compared = 0;
-  for (const kitty of [false, true]) {
-    setKittyProtocolActive(kitty);
-    reference.setKittyProtocolActive(kitty);
-    for (const sequence of corpus)
-      for (const base of BASES)
-        for (const mods of MODS) {
-          const id = `${mods}${base}` as KeyId;
-          const own = matchesKey(sequence, id);
-          compared++;
-          if (own === reference.matchesKey(sequence, id)) continue;
-          if (!own || !intendedExtra(sequence, id))
-            unexpected.push(`${kitty ? "kitty" : "legacy"} ${JSON.stringify(sequence)} ${id}`);
-        }
+it("reads every encoding of a key as exactly that key", () => {
+  // 每段字节 → 它是哪些键。同一段写了两次的,含义合在一起。
+  const expected = new Map<string, Set<string>>();
+  const is = (sequence: string, ...keys: string[]) => {
+    const known = expected.get(sequence) ?? new Set();
+    for (const key of keys) known.add(key);
+    expected.set(sequence, known);
+  };
+  const common = () => {
+    for (let bits = 0; bits < 16; bits++) {
+      const mod = bits + 1;
+      // 事件类型(按下、重复、松开)与 Caps Lock、Num Lock 不改变是哪个键;挑两种修饰核对。
+      const written = [0, 5].includes(bits)
+        ? [`${mod}`, `${mod}:2`, `${mod}:3`, `${mod + 64}`, `${mod + 128}`]
+        : [`${mod}`];
+      for (const each of written) {
+        for (const [key, code] of Object.entries(CONTROLS))
+          is(`${ESC}[${code};${each}u`, named(key, bits));
+        for (const [letter, key] of Object.entries(BY_LETTER))
+          is(`${ESC}[1;${each}${letter}`, named(key, bits));
+        for (const [number, key] of Object.entries(BY_NUMBER))
+          is(`${ESC}[${number};${each}~`, named(key, bits));
+      }
+      for (const [key, code] of Object.entries(CONTROLS))
+        is(`${ESC}[27;${mod};${code}~`, named(key, bits));
+      for (const key of [0, 1, 4].includes(bits) ? CHARACTERS : ["a", "0", "/", "+"]) {
+        is(`${ESC}[27;${mod};${key.charCodeAt(0)}~`, named(key, bits));
+        is(`${ESC}[${key.charCodeAt(0)};${mod}u`, named(key, bits));
+      }
+    }
+    for (const key of CHARACTERS) is(`${ESC}[${key.charCodeAt(0)}u`, key);
+    [...KEYPAD, ...KEYPAD_MOVES].forEach((key, i) => {
+      is(`${ESC}[${57399 + i}u`, key);
+      is(`${ESC}[${57399 + i};5u`, named(key, 4));
+    });
+    // 大写码位带 Shift 是同一个字母键,不带就认不出;Hyper、Meta 位不认。
+    is(`${ESC}[65;2u`, "shift+a");
+    is(`${ESC}[65u`);
+    is(`${ESC}[97;17u`);
+    is(`${ESC}[27;17;97~`);
+    is(`${ESC}[1;33A`);
+    // 非拉丁键盘布局:第三个子参数是同一个物理键在标准布局上的字符。
+    is(`${ESC}[1089::99;5u`, "ctrl+c");
+    is(`${ESC}[1089;5u`);
+    is(`${ESC}[97:65;2u`, "shift+a");
+
+    for (const [letter, key] of Object.entries(BY_LETTER)) {
+      is(`${ESC}[${letter}`, key);
+      is(`${ESC}O${letter}`, key);
+    }
+    for (const [number, key] of Object.entries(BY_NUMBER)) is(`${ESC}[${number}~`, key);
+    // rxvt:小写字母、$ 与 ^ 结尾表示 Shift 与 Ctrl。
+    for (const letter of ["a", "b", "c", "d", "e"]) {
+      const key = BY_LETTER[letter.toUpperCase()] as string;
+      is(`${ESC}[${letter}`, `shift+${key}`);
+      is(`${ESC}O${letter}`, `ctrl+${key}`);
+    }
+    for (const number of [2, 3, 5, 6, 7, 8]) {
+      is(`${ESC}[${number}$`, `shift+${BY_NUMBER[number]}`);
+      is(`${ESC}[${number}^`, `ctrl+${BY_NUMBER[number]}`);
+    }
+    // Linux 控制台的功能键与翻页键。
+    for (const [i, letter] of [..."ABCDE"].entries()) is(`${ESC}[[${letter}`, `f${i + 1}`);
+    is(`${ESC}[[5~`, "pageUp");
+    is(`${ESC}[[6~`, "pageDown");
+    is(`${ESC}[Z`, "shift+tab");
+    is(`${ESC}OM`, "enter");
+
+    for (const key of CHARACTERS) is(key, key);
+    for (const key of LETTERS) is(key.toUpperCase(), `shift+${key}`);
+    is(" ", "space");
+    is("\x7f", "backspace");
+    is("\b", "backspace");
+    is("\t", "tab");
+    is("\r", "enter");
+    is(ESC, "escape");
+    // 控制字符是 Ctrl 加上比它大 0x40 的那个字符;0x1f 在键盘上是 Ctrl+- 或 Ctrl+_。
+    LETTERS.forEach((key, i) => {
+      is(String.fromCharCode(i + 1), `ctrl+${key}`);
+    });
+    is("\x1b", "ctrl+[");
+    is("\x1c", "ctrl+\\");
+    is("\x1d", "ctrl+]");
+    is("\x1f", "ctrl+-", "ctrl+_");
+    is(`${ESC}\x7f`, "alt+backspace");
+    is(`${ESC}\b`, "alt+backspace");
+    // readline 的按词移动。
+    is(`${ESC}b`, "alt+left");
+    is(`${ESC}f`, "alt+right");
+    is(`${ESC}p`, "alt+up");
+    is(`${ESC}n`, "alt+down");
+    is("中");
+    is(`${ESC}中`);
+    is("ab");
+    is(`${ESC}ab`);
+    is(`${ESC}[99z`);
+    is("");
+  };
+  const check = (mode: string) => {
+    const wrong: string[] = [];
+    let index = 0;
+    for (const [sequence, keys] of expected) {
+      // CSI 序列的读法与 Kitty 协议开没开无关,第二遍只抽查。
+      if (mode === "kitty" && sequence.startsWith(`${ESC}[`) && index++ % 10) continue;
+      const found = ALL_KEYS.filter((id) => matchesKey(sequence, id));
+      if (found.length !== keys.size || found.some((id) => !keys.has(id)))
+        wrong.push(`${mode} ${JSON.stringify(sequence)} is [${[...keys]}], matched [${found}]`);
+    }
+    expect(wrong).toEqual([]);
+    expect(expected.size).toBeGreaterThan(1500);
+  };
+
+  // 传统终端:Alt 是前面加一个 ESC。
+  common();
+  is("\n", "enter");
+  is("\x00", "ctrl+space");
+  for (const key of CHARACTERS) is(`${ESC}${key}`, `alt+${key}`);
+  LETTERS.forEach((key, i) => {
+    is(`${ESC}${String.fromCharCode(i + 1)}`, `ctrl+alt+${key}`);
+  });
+  is(`${ESC}${ESC}`, "ctrl+alt+[");
+  is(`${ESC}\x1c`, "ctrl+alt+\\");
+  is(`${ESC}\x1d`, "ctrl+alt+]");
+  is(`${ESC}\x1f`, "ctrl+alt+-", "ctrl+alt+_");
+  is(`${ESC}\r`, "alt+enter");
+  is(`${ESC} `, "alt+space");
+  is(`${ESC}B`, "alt+left");
+  is(`${ESC}F`, "alt+right");
+  check("legacy");
+
+  // Kitty 协议启用后 Alt 组合有自己的编码:ESC 前缀不再当 Alt,换行符是 Shift+Enter。
+  setKittyProtocolActive(true);
+  expected.clear();
+  common();
+  is("\n", "shift+enter");
+  is("\x00");
+  is(`${ESC}a`);
+  is(`${ESC} `);
+  is(`${ESC}B`);
+  is(`${ESC}\x01`);
+  is(`${ESC}\r`, "shift+enter");
+  check("kitty");
+});
+
+it("accepts key names in any spelling, and turns reported characters back into text", () => {
+  for (const [sequence, ids] of [
+    [ESC, ["esc", "escape", Key.escape]],
+    ["\r", ["return", "enter", Key.return]],
+    [`${ESC}[5~`, ["pageUp", Key.pageUp]],
+    ["\x03", [Key.ctrl("c"), "ctrl+c"]],
+    [`${ESC}[43;6u`, ["ctrl+shift++", Key.ctrlShift("+"), Key.shiftCtrl(Key.plus)]],
+    [`${ESC}[97;16u`, ["ctrl+shift+alt+super+a", "super+alt+shift+ctrl+a"]],
+  ] as [string, KeyId[]][])
+    for (const id of ids) expect(matchesKey(sequence, id), id).toBe(true);
+  for (const id of ["hyper+a", "", "ctrl+"]) expect(matchesKey("a", id as KeyId), id).toBe(false);
+
+  // 退格的 \b:Windows Terminal 本机里是 Ctrl+Backspace,经过 SSH 就是普通退格。
+  vi.stubEnv("SSH_CONNECTION", undefined);
+  vi.stubEnv("SSH_CLIENT", undefined);
+  vi.stubEnv("SSH_TTY", undefined);
+  vi.stubEnv("WT_SESSION", "1");
+  try {
+    expect(matchesKey("\b", "ctrl+backspace")).toBe(true);
+    expect(matchesKey("\b", "backspace")).toBe(false);
+    vi.stubEnv("SSH_TTY", "/dev/pts/1");
+    expect(matchesKey("\b", "backspace")).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
   }
-  expect(unexpected).toEqual([]);
-  expect(compared).toBeGreaterThan(500_000);
-  // 多认的那几类确实认得出。
-  expect(matchesKey(`${ESC}[1;2P`, "shift+f1")).toBe(true);
-  expect(matchesKey(`${ESC}[15;5~`, "ctrl+f5")).toBe(true);
-  expect(matchesKey("+", "+")).toBe(true);
+
+  for (const [sequence, text] of [
+    [`${ESC}[97u`, "a"],
+    [`${ESC}[97:65;2u`, "A"],
+    [`${ESC}[97;65u`, "a"],
+    [`${ESC}[97;5u`, undefined],
+    [`${ESC}[20013u`, "中"],
+    [`${ESC}[57400u`, "1"],
+    [`${ESC}[57414u`, undefined],
+    [`${ESC}[57417u`, undefined],
+    [`${ESC}[57361u`, undefined],
+    [`${ESC}[13u`, undefined],
+    [`${ESC}[127u`, undefined],
+    [`${ESC}[1114112u`, undefined],
+    [`${ESC}[32;2u`, " "],
+    [`${ESC}[27;2;65~`, "A"],
+    [`${ESC}[27;5;65~`, undefined],
+    [`${ESC}[A`, undefined],
+    ["a", undefined],
+  ] as const)
+    expect([sequence, decodePrintableKey(sequence)]).toEqual([sequence, text]);
+
+  expect(isKeyRelease(`${ESC}[97;1:3u`)).toBe(true);
+  expect(isKeyRelease(`${ESC}[1;1:3A`)).toBe(true);
+  expect(isKeyRelease(`${ESC}[97;1:2u`)).toBe(false);
+  expect(isKeyRelease(`${ESC}[97u`)).toBe(false);
+  // 粘贴的文字里出现同样的字符不算松开。
+  expect(isKeyRelease(`${ESC}[200~90:3F${ESC}[201~`)).toBe(false);
 });
 
 it("splits input into whole sequences, pastes and timed-out escapes", () => {

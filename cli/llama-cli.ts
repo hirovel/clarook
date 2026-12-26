@@ -3,8 +3,9 @@ import { loadConfig, updateConfig } from "../src/config.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { LLAMA_ROUTER, llamaRouters } from "./llama/catalog.js";
 import { DEFAULT_LLAMA_URL, formatBytes, LlamaClient, llamaServerUrl } from "./llama/client.js";
-import { HubClient } from "./llama/huggingface.js";
+import { hubDetails, searchHub } from "./llama/huggingface.js";
 import { hubReference, modelLine, othersLoaded, runLlama } from "./llama/manage.js";
+import { plainDisplayText } from "./tui-format.js";
 
 const USAGE = `Usage:
   clarook llama connect [URL]            add the router as provider "llama.cpp" (default ${DEFAULT_LLAMA_URL})
@@ -19,6 +20,9 @@ The router is a llama.cpp server started without a model. Loaded and sleeping mo
 Use --provider NAME when more than one provider has "router": "llama.cpp".
 The server performs downloads itself; it needs HF_TOKEN in its own environment for gated repositories.
 Set LLAMA_API_KEY when the server was started with --api-key.`;
+
+/** 模型名、搜索结果与报错都来自服务端:去掉控制序列再写到终端。 */
+const print = (text: string, write = console.log) => write(plainDisplayText(text));
 
 const argv = process.argv.slice(2);
 const take = (flag: string): string | undefined => {
@@ -82,29 +86,29 @@ try {
         },
       },
     }));
-    console.log(
+    print(
       `Connected ${name} to ${server} · ${models.length} models. Load one with: clarook llama load MODEL`,
     );
   } else if (command === "list") {
     const models = await router().list({ signal: abort.signal });
     if (!models.length)
-      console.log("The router reports no models. Check its --models-dir and restart it.");
-    for (const model of models) console.log(`${model.id}  ${modelLine(model)}`);
+      print("The router reports no models. Check its --models-dir and restart it.");
+    for (const model of models) print(`${model.id}  ${modelLine(model)}`);
   } else if (command === "unload") {
     await router().unload(target as string, abort.signal);
-    console.log(`${target}: unloaded`);
+    print(`${target}: unloaded`);
   } else if (command === "search") {
-    const found = await new HubClient().search(target as string, abort.signal);
-    if (!found.length) console.log("No GGUF repositories found.");
-    for (const model of found) console.log(`${model.id}  ${model.downloads} downloads`);
+    const found = await searchHub(target as string, abort.signal);
+    if (!found.length) print("No GGUF repositories found.");
+    for (const model of found) print(`${model.id}  ${model.downloads} downloads`);
   } else if (command === "quants") {
-    const details = await new HubClient().details(target as string, abort.signal);
+    const details = await hubDetails(target as string, abort.signal);
     if (details.gated)
-      console.log(
+      print(
         `Gated repository: request access at https://huggingface.co/${details.id} and give the server HF_TOKEN.`,
       );
     for (const quant of details.quantizations)
-      console.log(
+      print(
         `${details.id}:${quant.name}${quant.size !== undefined ? `  ${formatBytes(quant.size)}` : ""}`,
       );
   } else {
@@ -115,22 +119,22 @@ try {
     const others =
       command === "load" ? othersLoaded(await client.list({ signal: abort.signal }), model) : [];
     if (others.length && !unloadOthers)
-      console.log(`Kept loaded: ${others.join(", ")} (add --unload-others to unload them first)`);
+      print(`Kept loaded: ${others.join(", ")} (add --unload-others to unload them first)`);
     let last = "";
     const done = await runLlama(client, command as "load" | "download", model, {
       unloadFirst: unloadOthers ? others : [],
       signal: abort.signal,
       onProgress: (line) => {
-        if (line !== last) console.log(line);
+        if (line !== last) print(line);
         last = line;
       },
     });
-    console.log(
+    print(
       done ? `${model}: ${command === "load" ? "loaded" : "downloaded"}` : `${model}: cancelled`,
     );
     if (!done) process.exit(130);
   }
 } catch (error) {
-  console.error(errorMessage(error));
+  print(errorMessage(error), console.error);
   process.exit(1);
 }

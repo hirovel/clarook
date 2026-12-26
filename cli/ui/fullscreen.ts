@@ -774,7 +774,8 @@ export class TuiAltScreen extends TuiBase {
     const overlay = this.showOverlay(box, {
       anchor: "top-right",
       width: "40%",
-      minWidth: 24,
+      // 放得下标题与 "No matches"。
+      minWidth: 28,
       margin: 1,
     });
     this.search = {

@@ -11,11 +11,27 @@ export type HttpRecord = {
 };
 export type HttpRecorder = (body: string) => Promise<HttpRecord>;
 
+/**
+ * 头的值含有不能发送的字符时(多半是密钥中间夹着换行)拒绝,只报头的名字。
+ * 交给 fetch 去拒绝的话,它的错误里是整个值,密钥会跟着进终端与会话记录。
+ */
+export function sendableHeaders(headers: Record<string, string>): Record<string, string> {
+  // 首尾的空格、制表符与换行由 fetch 自己去掉;只去这四种,与它一致。
+  for (const [name, value] of Object.entries(headers))
+    if (/[^\t -~\x80-\xff]/.test(value.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "")))
+      throw new ProviderError(
+        `The ${name} header contains a line break or another character that cannot be sent. Check the configured key or header value.`,
+        { retryable: false },
+      );
+  return headers;
+}
+
 export async function recordedFetch(
   url: string,
-  init: RequestInit,
+  init: RequestInit & { headers?: Record<string, string> },
   record?: HttpRecorder,
 ): Promise<{ response: Response; saved: Promise<void>; done(): void }> {
+  sendableHeaders(init.headers ?? {});
   if (!record)
     return {
       response: await withoutCredentials(await fetch(url, init), init),
@@ -263,7 +279,7 @@ export async function fetchModelIds(
   headers: Record<string, string>,
   signal?: AbortSignal,
 ): Promise<string[]> {
-  const res = await fetch(url, { headers, signal: signal ?? null });
+  const res = await fetch(url, { headers: sendableHeaders(headers), signal: signal ?? null });
   if (!res.ok) {
     throw new ProviderError(`provider ${res.status}: ${await res.text()}`, { status: res.status });
   }

@@ -2,7 +2,7 @@
 import { errorMessage } from "../src/providers/errors.js";
 import { K } from "./keybindings.js";
 import { formatBytes, type LlamaClient } from "./llama/client.js";
-import { HubClient } from "./llama/huggingface.js";
+import { hubDetails, searchHub } from "./llama/huggingface.js";
 import { hubReference, modelLine, othersLoaded, runLlama } from "./llama/manage.js";
 import { c } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
@@ -72,8 +72,7 @@ async function llamaRun(
 /** 搜索 Hugging Face,选仓库与量化档位;返回路由器下载接口用的写法。 */
 async function llamaPickDownload(ctx: TuiContext, query: string): Promise<string | undefined> {
   if (hubReference(query)) return query.trim();
-  const hub = new HubClient();
-  const found = await hub.search(query);
+  const found = await searchHub(query);
   if (!found.length) {
     ctx.note(c.subtle("No GGUF repositories found."));
     return undefined;
@@ -84,7 +83,7 @@ async function llamaPickDownload(ctx: TuiContext, query: string): Promise<string
     found.map((model) => ({ label: model.id, note: `${model.downloads} downloads` })),
   );
   if (!repo) return undefined;
-  const details = await hub.details(repo.row.label);
+  const details = await hubDetails(repo.row.label);
   if (details.gated)
     ctx.note(
       c.danger(
@@ -175,9 +174,17 @@ export async function llamaCommand(ctx: TuiContext, arg: string): Promise<void> 
       }
       const model = models.find(({ id }) => id === picked.row.label);
       if (!model) continue;
+      if (model.status.value === "incomplete") {
+        await llamaRun(ctx, client, "download", model.id, []);
+        continue;
+      }
       if (model.status.value !== "unloaded") {
         await client.unload(model.id);
-        ctx.note(c.muted(`· ${plainDisplayText(model.id)} unloaded`));
+        const done =
+          model.status.value === "downloading"
+            ? "download stopped; pick it again to continue"
+            : "unloaded";
+        ctx.note(c.muted(`· ${plainDisplayText(model.id)} ${done}`));
         continue;
       }
       const others = othersLoaded(models, model.id);

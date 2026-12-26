@@ -142,7 +142,7 @@ clarook llama quants OWNER/REPO
 clarook llama download OWNER/REPO:Q4_K_M
 ```
 
-`connect` adds a provider named `llama.cpp` with `"router": "llama.cpp"` to your config. Inside the TUI, `/llama` shows the router's current models: pick an unloaded model to load it, a loaded one to unload it, or **Download model…** to search Hugging Face. While a load or download runs, Enter or Esc asks whether to stop it. When other models are loaded, Clarook asks whether to unload them first; it never unloads silently and never deletes model files.
+`connect` adds a provider named `llama.cpp` with `"router": "llama.cpp"` to your config. Inside the TUI, `/llama` shows the router's current models: pick an unloaded model to load it, a loaded one to unload it, or **Download model…** to search Hugging Face. While a load or download runs, Enter or Esc asks whether to stop it. A stopped or interrupted download stays in the list as `incomplete`; pick it again to continue it. When other models are loaded, Clarook asks whether to unload them first; it never unloads silently and never deletes model files.
 
 Loaded and sleeping models appear in `/model` as `llama.cpp/NAME`. With router autoload on, unloaded models appear too and load on first use. The list is rebuilt from the router's state at session start, on `/reload` and after each `/llama` action. Every chat model is also offered to scripts as a classifier; decision models, which the router reports with `decisions` output, are offered only as classifiers and answer through `/v1/systemone`. To use that endpoint on another server, list the names under `decisionModels` on the provider.
 

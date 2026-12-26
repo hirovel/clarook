@@ -292,7 +292,6 @@ const FLAGS = [
 type Flag = (typeof FLAGS)[number][1];
 // 关闭码 → 它关掉的属性。22 同时关粗体与暗淡。
 const OFF: Record<number, readonly Flag[]> = {
-  21: ["bold"],
   22: ["bold", "dim"],
   23: ["italic"],
   24: ["underline"],
@@ -344,6 +343,8 @@ export class StyleState {
       }
       const on = FLAGS.find(([flag]) => flag === String(value));
       if (value === 0) this.reset();
+      // 21 是双下划线(ECMA-48),不是关闭粗体;续行时用单下划线。
+      else if (value === 21) this.flags.add("underline");
       else if (on && value >= 1 && value <= 9) this.flags.add(on[1]);
       else if (OFF[value]) for (const flag of OFF[value]) this.flags.delete(flag);
       else if (value === 39) this.fg = undefined;
@@ -488,24 +489,29 @@ function wrapLine(line: string, width: number): string[] {
   let used = 0;
   for (const token of tokens(line)) {
     const w = visibleWidth(token);
-    const blank = token.trim() === "";
+    // 样式常在空格处切换:空格上挂着的序列不算字。
+    const blank = stripTerminalSequences(token).trim() === "";
     if (w > width && !blank) {
-      if (current) wrapped.push(current + state.lineEnd());
+      // 只有续接样式的序列、还没有字的行不算一行。
+      if (used > 0) wrapped.push(current + state.lineEnd());
       const broken = breakWord(token, width, state);
       wrapped.push(...broken.slice(0, -1));
       current = broken.at(-1) ?? "";
       used = visibleWidth(current);
       continue;
     }
-    if (used + w > width && used > 0) {
-      wrapped.push(current.trimEnd() + state.lineEnd());
+    // 比整行还宽的空白也在这里丢掉:它前面没有字时,不为它多出一行。
+    if (used + w > width && (used > 0 || blank)) {
+      if (used > 0) wrapped.push(current.trimEnd() + state.lineEnd());
+      const opening = state.opening();
+      eachSequence(token, (code) => state.apply(code));
       // 新的一行不以空白开头。
-      current = state.opening() + (blank ? "" : token);
+      current = blank ? state.opening() : opening + token;
       used = blank ? 0 : w;
-    } else {
-      current += token;
-      used += w;
+      continue;
     }
+    current += token;
+    used += w;
     eachSequence(token, (code) => state.apply(code));
   }
   if (current) wrapped.push(current);

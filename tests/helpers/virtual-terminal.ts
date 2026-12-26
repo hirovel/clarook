@@ -2,14 +2,14 @@
 // 让 TUI 的整条渲染管线(组件 → 差分渲染 → ANSI → 终端状态)在没有 TTY 的环境里可验证。
 
 import * as headless from "@xterm/headless";
-import type { Terminal as PiTerminal } from "../../cli/ui/index.js";
+import type { Terminal } from "../../cli/ui/index.js";
 
 // 该包是 CJS/UMD 发行,ESM 下具名导出可能挂在 default 上,两种形态都接住。
 const XTerm: typeof headless.Terminal = (
   (headless as unknown as { default?: typeof headless }).default ?? headless
 ).Terminal;
 
-export class VirtualTerminal implements PiTerminal {
+export class VirtualTerminal implements Terminal {
   private xterm: headless.Terminal;
   private onInput: ((data: string) => void) | undefined;
   private pending: Promise<void>[] = [];
@@ -94,47 +94,69 @@ export class VirtualTerminal implements PiTerminal {
   }
 
   /**
-   * 可见屏幕的逐格快照:字符加样式(粗体、反显、下划线、前景与背景色),外加光标位置。
-   * 用来比较两种渲染方式画出来的屏幕是否完全一样。
+   * 可见屏幕的每一格:字符、样式与占的列数。没有字的格子,样式只记看得见的反显与背景色。
+   * all 为真时连同滚出屏幕的部分,从最早的一行起。
    */
-  async snapshot(): Promise<{ rows: string[]; cursor: string }> {
+  async cells(all = false): Promise<ScreenCell[][]> {
     await Promise.all(this.pending);
     this.pending = [];
     const buf = this.xterm.buffer.active;
-    const rows: string[] = [];
-    for (let y = 0; y < this.rowCount; y++) {
-      const line = buf.getLine(buf.viewportY + y);
-      let out = "";
-      let style = "";
-      for (let x = 0; x < this.cols; x++) {
+    return Array.from({ length: all ? buf.length : this.rowCount }, (_, y) => {
+      const line = buf.getLine(all ? y : buf.viewportY + y);
+      return Array.from({ length: this.cols }, (_, x) => {
         const cell = line?.getCell(x);
-        if (!cell || cell.getWidth() === 0) continue;
+        if (!cell) return { chars: " ", style: "0:-1", width: 1 };
         const chars = cell.getChars() || " ";
-        const next = [
-          cell.isBold() ? "b" : "",
-          cell.isDim() ? "d" : "",
-          cell.isItalic() ? "i" : "",
-          cell.isUnderline() ? "u" : "",
-          cell.isInverse() ? "v" : "",
-          cell.isStrikethrough() ? "s" : "",
-          `${cell.getFgColorMode()}:${cell.getFgColor()}`,
-          `${cell.getBgColorMode()}:${cell.getBgColor()}`,
-        ].join(",");
-        // 没有字的格子,样式只有反显和背景色看得见。
-        const shown =
+        const background = `${cell.getBgColorMode()}:${cell.getBgColor()}`;
+        const style =
           chars === " "
-            ? `${cell.isInverse() ? "v" : ""}${cell.getBgColorMode()}:${cell.getBgColor()}`
-            : next;
-        if (shown !== style) {
-          out += `{${shown}}`;
-          style = shown;
-        }
-        out += chars;
-      }
-      rows.push(out.replace(/(\{0:0\})?\s+$/, ""));
-    }
-    return { rows, cursor: `${buf.cursorX},${buf.cursorY}` };
+            ? `${cell.isInverse() ? "v" : ""}${background}`
+            : [
+                cell.isBold() ? "b" : "",
+                cell.isDim() ? "d" : "",
+                cell.isItalic() ? "i" : "",
+                cell.isUnderline() ? "u" : "",
+                cell.isInverse() ? "v" : "",
+                cell.isStrikethrough() ? "s" : "",
+                `${cell.getFgColorMode()}:${cell.getFgColor()}`,
+                background,
+              ].join(",");
+        return { chars, style, width: cell.getWidth() };
+      });
+    });
   }
+  /** 光标所在的列与行,从 0 起;line 连同滚出屏幕的行数。先等 cells() 或 screen(),输出才已经消化完。 */
+  get cursor(): { x: number; y: number; line: number } {
+    const buf = this.xterm.buffer.active;
+    return { x: buf.cursorX, y: buf.cursorY, line: buf.baseY + buf.cursorY };
+  }
+
+  /** 可见屏幕的快照:每行一个字符串,样式变化处写成 {样式},外加光标位置。用来比较两块屏幕。 */
+  async snapshot(): Promise<{ rows: string[]; cursor: string }> {
+    const rows = (await this.cells()).map(describeCells);
+    return { rows, cursor: `${this.cursor.x},${this.cursor.y}` };
+  }
+}
+
+export interface ScreenCell {
+  chars: string;
+  style: string;
+  /** 宽字符的前半格是 2,后半格是 0。 */
+  width: number;
+}
+/** 一行格子写成字符串:样式变化处写成 {样式},行尾没有样式的空白去掉。 */
+export function describeCells(cells: readonly ScreenCell[]): string {
+  let out = "";
+  let style = "";
+  for (const cell of cells) {
+    if (cell.width === 0) continue;
+    if (cell.style !== style) {
+      out += `{${cell.style}}`;
+      style = cell.style;
+    }
+    out += cell.chars;
+  }
+  return out.replace(/(\{0:-1\})?\s+$/, "");
 }
 
 /** 去掉 ANSI 序列,便于内容断言。 */

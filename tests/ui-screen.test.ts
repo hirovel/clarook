@@ -1,13 +1,13 @@
-// 自己的两种渲染器与此前使用的界面库对照:同样的组件树与同样的操作,
-// 输出各自喂进 xterm 无头模拟器,模拟器里的屏幕(字符、样式、光标)逐步相同。库在迁移期间只作基准。
-import * as reference from "@earendil-works/pi-tui";
-import { expect, it } from "vitest";
+// 两种渲染器。预期的屏幕用最直接的办法拼出来:标题、正文的一段、页脚、叠层各是几行字,整行写进一个空终端;
+// 渲染器增量画出来的屏幕必须与它逐格相同(字符、样式、光标)。选择、搜索、链接按写明的结果核对。
+import * as fc from "fast-check";
+import { afterEach, expect, it, vi } from "vitest";
 import { type Component, CURSOR_MARKER } from "../cli/ui/component.js";
 import { TuiAltScreen } from "../cli/ui/fullscreen.js";
 import { TuiMainScreen } from "../cli/ui/inline.js";
-import { ScrollView, VStack } from "../cli/ui/layout.js";
-import { random } from "./helpers/random.js";
-import { VirtualTerminal } from "./helpers/virtual-terminal.js";
+import { allocate, ScrollView, VStack } from "../cli/ui/layout.js";
+import { sliceByColumn, truncateToWidth, visibleWidth } from "../cli/ui/text.js";
+import { describeCells, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 const ESC = "\x1b";
 
@@ -20,18 +20,18 @@ const SAMPLES = [
   `link ${ESC}]8;;https://example.test${ESC}\\here${ESC}]8;;${ESC}\\ after`,
   "",
   "a much longer line that will be cut at the edge of a narrow terminal because it keeps going and going",
-  "tab\tseparated\tcolumns",
+  "tab   separated   columns",
   `${ESC}[38;2;120;120;120m· dim note${ESC}[39m`,
+  `${ESC}[48;2;40;40;60mbackground 背景${ESC}[49m`,
 ];
 
-/** 两边共用的内容:一组行,由步骤修改;组件只是把它读出来。 */
+/** 一组行,由步骤修改;组件只是把它读出来。 */
 function world() {
   const body: string[] = [];
   // 有对话框时焦点在它那里:光标记号同一时刻只出现一处,和真实界面一样。
-  const state = { header: "header 0", input: "", dialog: false };
-  const cut = (line: string, width: number) => reference.truncateToWidth(line, width, "");
+  const state = { header: "header 0", input: "", dialog: undefined as Placement | undefined };
   const component = (lines: (width: number) => string[]): Component => ({
-    render: (width) => lines(width).map((line) => cut(line, width)),
+    render: (width) => lines(width).map((line) => truncateToWidth(line, width, "")),
     invalidate() {},
   });
   return {
@@ -45,394 +45,481 @@ function world() {
       "status line",
     ]),
     dialog: component((width) => [
-      `${ESC}[7m${" dialog".padEnd(width)}${ESC}[27m`,
+      `${ESC}[7m${" dialog".padEnd(width - 1)}×${ESC}[27m`,
       `choose 选项 ${CURSOR_MARKER}`,
     ]),
   };
 }
 
-async function compare(own: VirtualTerminal, theirs: VirtualTerminal, context: () => string) {
-  const a = await own.snapshot();
-  const b = await theirs.snapshot();
-  for (let row = 0; row < Math.max(a.rows.length, b.rows.length); row++)
-    if (a.rows[row] !== b.rows[row])
-      throw new Error(
-        `row ${row} differs ${context()}\nown    ${JSON.stringify(a.rows[row])}\ntheirs ${JSON.stringify(b.rows[row])}`,
-      );
-  if (a.cursor !== b.cursor) throw new Error(`cursor ${a.cursor} vs ${b.cursor} ${context()}`);
+/** 叠层的写法,与它在一屏里该占的位置。对话框高两行。 */
+const PLACEMENTS = {
+  bottom: {
+    options: { width: "100%", anchor: "bottom-left" },
+    at: (cols: number, rows: number) => ({ row: rows - 2, col: 0, width: cols }),
+  },
+  center: {
+    options: { width: 30, anchor: "center" },
+    at: (cols: number, rows: number) => ({
+      row: Math.floor((rows - 2) / 2),
+      col: Math.floor((cols - 30) / 2),
+      width: 30,
+    }),
+  },
+  corner: {
+    options: { width: "50%", anchor: "top-right", margin: 1 },
+    at: (cols: number) => ({ row: 1, col: cols - 1 - cols / 2, width: cols / 2 }),
+  },
+} as const;
+type Placement = keyof typeof PLACEMENTS;
+
+/** 把一段文字盖到一行的若干列上:左边、中间、右边三截拼起来,被切开的宽字符留空格。 */
+function cover(line: string, over: string, col: number, width: number): string {
+  const pad = (text: string, size: number) =>
+    `${text}${ESC}[0m${" ".repeat(Math.max(0, size - visibleWidth(text)))}`;
+  const right = sliceByColumn(line, col + width, 999);
+  const gap = Math.max(0, visibleWidth(line) - col - width - visibleWidth(right));
+  return `${pad(sliceByColumn(line, 0, col, true), col)}${pad(over, width)}${" ".repeat(gap)}${right}`;
+}
+/** 盖上对话框;top 是这一屏的第一行在 lines 里的位置。 */
+function withDialog(w: ReturnType<typeof world>, lines: string[], cols: number, rows: number) {
+  if (!w.state.dialog) return lines;
+  const place = PLACEMENTS[w.state.dialog].at(cols, rows);
+  const out = [...lines];
+  w.dialog.render(place.width).forEach((line, i) => {
+    const row = lines.length - rows + place.row + i;
+    out[row] = cover(out[row] ?? "", line, place.col, place.width);
+  });
+  return out;
 }
 
-it("draws the fullscreen layout like the reference library, in both redraw modes", async () => {
-  let steps = 0;
-  for (const redraw of ["cells", "rows"] as const)
-    for (let seed = 1; seed <= 4; seed++) {
-      const next = random(seed * 7);
-      const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)] as T;
-      const w = world();
-      const ownTerminal = new VirtualTerminal(60, 16);
-      const theirTerminal = new VirtualTerminal(60, 16);
-      const own = new TuiAltScreen(ownTerminal, true, { redraw });
-      const theirs = new reference.TuiAltScreen(theirTerminal, true);
-      own.setLayoutRoot(
-        new VStack([
-          { component: w.header, basis: "auto" },
-          {
-            component: new ScrollView(w.content, { follow: "end", primary: true }),
-            basis: 0,
-            grow: 1,
-            minSize: 1,
-          },
-          { component: w.footer, basis: "auto", shrink: 1, minSize: 1 },
-        ]),
-      );
-      theirs.setLayoutRoot(
-        new reference.VStack([
-          { component: w.header, basis: "auto" },
-          {
-            component: new reference.ScrollView(w.content, { follow: "end", primary: true }),
-            basis: 0,
-            grow: 1,
-            minSize: 1,
-          },
-          { component: w.footer, basis: "auto", shrink: 1, minSize: 1 },
-        ]),
-      );
-      own.start();
-      theirs.start();
-      let overlays: { hide(): void }[] = [];
-      const log: string[] = [];
-      const feed = (data: string) => {
-        ownTerminal.feed(data);
-        theirTerminal.feed(data);
-      };
-      const actions: [string, () => void][] = [
-        ["append", () => w.body.push(`${w.body.length}: ${pick(SAMPLES)}`)],
-        [
-          "append many",
-          () => {
-            for (let n = 0; n < 9; n++) w.body.push(`${w.body.length}: ${pick(SAMPLES)}`);
-          },
-        ],
-        [
-          "change",
-          () => {
-            if (w.body.length)
-              w.body[Math.floor(next() * w.body.length)] = `changed ${pick(SAMPLES)}`;
-          },
-        ],
-        [
-          "change last",
-          () => {
-            if (w.body.length) w.body[w.body.length - 1] += " +more";
-          },
-        ],
-        [
-          "remove",
-          () => {
-            w.body.splice(Math.floor(next() * w.body.length), 2);
-          },
-        ],
-        [
-          "header",
-          () => {
-            w.state.header = `${ESC}[1m▪${ESC}[22m header ${Math.floor(next() * 100)}`;
-          },
-        ],
-        [
-          "type",
-          () => {
-            w.state.input += pick(["a", "中", " ", "😀"]);
-          },
-        ],
-        ["page up", () => feed(`${ESC}[5~`)],
-        ["page down", () => feed(`${ESC}[6~`)],
-        ["wheel up", () => feed(`${ESC}[<64;10;6M`)],
-        ["wheel down", () => feed(`${ESC}[<65;10;6M`)],
-        ["end", () => feed(`${ESC}[F`)],
-        ["home", () => feed(`${ESC}[H`)],
-        [
-          "overlay",
-          () => {
-            const options = pick([
-              { width: "100%", anchor: "bottom-left" },
-              { width: 30, anchor: "center" },
-              { width: "50%", anchor: "top-right", margin: 1 },
-            ] as const);
-            for (const overlay of overlays.splice(0)) overlay.hide();
-            w.state.dialog = true;
-            overlays = [own.showOverlay(w.dialog, options), theirs.showOverlay(w.dialog, options)];
-          },
-        ],
-        [
-          "hide overlay",
-          () => {
-            w.state.dialog = false;
-            for (const overlay of overlays.splice(0)) overlay.hide();
-          },
-        ],
-        [
-          "select",
-          () => {
-            feed(`${ESC}[<0;4;5M`);
-            feed(`${ESC}[<32;22;7M`);
-          },
-        ],
-        [
-          "resize",
-          () => {
-            const size = pick([
-              [60, 16],
-              [44, 12],
-              [80, 20],
-            ] as const);
-            ownTerminal.resize(size[0], size[1]);
-            theirTerminal.resize(size[0], size[1]);
-          },
-        ],
-      ];
-      for (let step = 0; step < 70; step++) {
-        const [name, run] = pick(actions);
-        log.push(name);
-        run();
-        own.renderNow();
-        theirs.renderNow();
-        await compare(
-          ownTerminal,
-          theirTerminal,
-          () => `${redraw} seed ${seed} after ${log.join(", ")}`,
-        );
-        steps++;
-      }
-      own.stop({ preserveScreen: true });
-      theirs.stop({ preserveScreen: true });
-    }
-  expect(steps).toBe(560);
-});
+/** 这些行直接写进空终端后的样子,与光标记号所在的位置。 */
+async function paint(lines: string[], cols: number) {
+  const terminal = new VirtualTerminal(cols, Math.max(1, lines.length));
+  terminal.write(
+    `${ESC}[?7l${lines.map((line, i) => `${ESC}[${i + 1};1H${line}${ESC}[0m`).join("")}`,
+  );
+  const y = lines.findIndex((line) => line.includes(CURSOR_MARKER));
+  const before = lines[y]?.split(CURSOR_MARKER)[0] ?? "";
+  return {
+    rows: (await terminal.cells()).map(describeCells),
+    cursor: y < 0 ? undefined : { x: Math.min(cols - 1, visibleWidth(before)), y },
+  };
+}
 
-it("draws inline output like the reference library, including scrollback", async () => {
-  let steps = 0;
-  for (let seed = 1; seed <= 6; seed++) {
-    const next = random(seed * 13);
-    const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)] as T;
-    const w = world();
-    const ownTerminal = new VirtualTerminal(60, 14);
-    const theirTerminal = new VirtualTerminal(60, 14);
-    const own = new TuiMainScreen(ownTerminal, true);
-    const theirs = new reference.TuiMainScreen(theirTerminal, true);
-    for (const tui of [own, theirs]) {
-      tui.addChild(w.header);
-      tui.addChild(w.content);
-      tui.addChild(w.footer);
-      tui.start();
-    }
-    let overlays: { hide(): void }[] = [];
-    const log: string[] = [];
-    const actions: [string, () => void][] = [
-      ["append", () => w.body.push(`${w.body.length}: ${pick(SAMPLES)}`)],
-      ["append", () => w.body.push(`${w.body.length}: ${pick(SAMPLES)}`)],
-      [
-        "append many",
-        () => {
-          for (let n = 0; n < 6; n++) w.body.push(`${w.body.length}: ${pick(SAMPLES)}`);
-        },
-      ],
-      [
-        "change last",
-        () => {
-          if (w.body.length) w.body[w.body.length - 1] += " +more";
-        },
-      ],
-      [
-        "change recent",
-        () => {
-          if (w.body.length)
-            w.body[Math.max(0, w.body.length - 1 - Math.floor(next() * 4))] =
-              `changed ${pick(SAMPLES)}`;
-        },
-      ],
-      [
-        "change old",
-        () => {
-          if (w.body.length) w.body[Math.floor(next() * w.body.length)] = `old ${pick(SAMPLES)}`;
-        },
-      ],
-      [
-        "remove tail",
-        () => {
-          w.body.splice(Math.max(0, w.body.length - 2), 2);
-        },
-      ],
-      [
-        "type",
-        () => {
-          w.state.input += pick(["a", "中", " ", "😀"]);
-        },
-      ],
-      [
-        "erase",
-        () => {
-          w.state.input = w.state.input.slice(0, -1);
-        },
-      ],
-      [
-        "overlay",
-        () => {
-          const options = pick([
-            { width: "100%", anchor: "bottom-left" },
-            { width: 30, anchor: "center" },
-          ] as const);
-          for (const overlay of overlays.splice(0)) overlay.hide();
-          w.state.dialog = true;
-          overlays = [own.showOverlay(w.dialog, options), theirs.showOverlay(w.dialog, options)];
-        },
-      ],
-      [
-        "hide overlay",
-        () => {
-          w.state.dialog = false;
-          for (const overlay of overlays.splice(0)) overlay.hide();
-        },
-      ],
-      [
-        "resize",
-        () => {
-          const size = pick([
-            [60, 14],
-            [44, 10],
-            [72, 18],
-          ] as const);
-          ownTerminal.resize(size[0], size[1]);
-          theirTerminal.resize(size[0], size[1]);
-        },
-      ],
-    ];
-    for (let step = 0; step < 80; step++) {
-      const [name, run] = pick(actions);
-      log.push(name);
-      run();
-      own.renderNow();
-      theirs.renderNow();
-      const context = () => `seed ${seed} after ${log.join(", ")}`;
-      await compare(ownTerminal, theirTerminal, context);
-      // 回滚里的内容也要一样:滚出视口的行只写一次,写错了改不回来。
-      // 行尾没有样式的空格自己不写出去,库会写;比较时不计。
-      const a = (await ownTerminal.screen()).map((line) => line.trimEnd());
-      const b = (await theirTerminal.screen()).map((line) => line.trimEnd());
-      if (a.join("\n") !== b.join("\n"))
-        throw new Error(`scrollback differs ${context()}\n${a.join("\n")}\n---\n${b.join("\n")}`);
-      steps++;
-    }
-    own.stop({ preserveScreen: true });
-    theirs.stop({ preserveScreen: true });
+/** 两种界面共用的步骤:改内容、开关对话框、换尺寸。 */
+type Step =
+  | { kind: "append"; samples: string[] }
+  | { kind: "change"; at: number; sample: string }
+  | { kind: "grow" }
+  | { kind: "remove"; at: number }
+  | { kind: "header"; n: number }
+  | { kind: "type"; text: string }
+  | { kind: "dialog"; place: Placement | undefined }
+  | { kind: "resize"; size: readonly [number, number] }
+  | { kind: "key"; key: keyof typeof KEYS };
+const KEYS = {
+  pageUp: `${ESC}[5~`,
+  pageDown: `${ESC}[6~`,
+  wheelUp: `${ESC}[<64;10;6M`,
+  wheelDown: `${ESC}[<65;10;6M`,
+  end: `${ESC}[F`,
+  home: `${ESC}[H`,
+};
+function steps(places: Placement[], sizes: (readonly [number, number])[], keys: boolean) {
+  const sample = fc.constantFrom(...SAMPLES);
+  const of = (weight: number, arbitrary: fc.Arbitrary<Step>) => ({ weight, arbitrary });
+  const kind = <K extends Step["kind"]>(value: K) => fc.constant(value);
+  return fc.array(
+    fc.oneof(
+      of(
+        3,
+        fc.record({
+          kind: kind("append"),
+          samples: fc.array(sample, { minLength: 1, maxLength: 9, size: "max" }),
+        }),
+      ),
+      of(2, fc.record({ kind: kind("change"), at: fc.nat(40), sample })),
+      of(1, fc.record({ kind: kind("grow") })),
+      of(1, fc.record({ kind: kind("remove"), at: fc.nat(40) })),
+      of(1, fc.record({ kind: kind("header"), n: fc.nat(99) })),
+      of(2, fc.record({ kind: kind("type"), text: fc.constantFrom("a", "中", " ", "😀") })),
+      of(2, fc.record({ kind: kind("dialog"), place: fc.constantFrom(undefined, ...places) })),
+      of(1, fc.record({ kind: kind("resize"), size: fc.constantFrom(...sizes) })),
+      ...(keys
+        ? [
+            of(
+              5,
+              fc.record({
+                kind: kind("key"),
+                key: fc.constantFrom(...(Object.keys(KEYS) as (keyof typeof KEYS)[])),
+              }),
+            ),
+          ]
+        : []),
+    ),
+    { maxLength: 60, size: "max" },
+  );
+}
+function change(
+  w: ReturnType<typeof world>,
+  step: Step,
+  terminal: VirtualTerminal,
+  tui: TuiAltScreen | TuiMainScreen,
+  overlay: { hide?: (() => void) | undefined },
+) {
+  const { body, state } = w;
+  if (step.kind === "append")
+    for (const sample of step.samples) body.push(`${body.length}: ${sample}`);
+  else if (step.kind === "change" && body.length)
+    body[body.length - 1 - (step.at % body.length)] = `changed ${step.sample}`;
+  else if (step.kind === "grow" && body.length) body[body.length - 1] += " +more";
+  else if (step.kind === "remove") body.splice(step.at % (body.length + 1), 2);
+  else if (step.kind === "header") state.header = `${ESC}[1m▪${ESC}[22m header ${step.n}`;
+  else if (step.kind === "type") state.input += step.text;
+  else if (step.kind === "resize") terminal.resize(step.size[0], step.size[1]);
+  else if (step.kind === "dialog") {
+    overlay.hide?.();
+    state.dialog = step.place;
+    overlay.hide = undefined;
+    if (!step.place) return;
+    const handle = tui.showOverlay(w.dialog, PLACEMENTS[step.place].options);
+    overlay.hide = () => handle.hide();
   }
-  expect(steps).toBe(480);
-});
+}
 
-it("searches, selects by word and line, copies and opens links like the reference library", async () => {
-  const w = world();
-  for (let n = 0; n < 30; n++) w.body.push(`${n}: ${SAMPLES[n % SAMPLES.length]} path/to-file.ts`);
-  const ownTerminal = new VirtualTerminal(60, 16);
-  const theirTerminal = new VirtualTerminal(60, 16);
-  const seen = { own: [] as string[], theirs: [] as string[] };
-  const hooks = (log: string[]) => ({
-    copySelection: async (text: string) => {
-      log.push(`copy:${text}`);
-      return true;
-    },
-    openUrl: (url: string) => {
-      log.push(`open:${url}`);
-    },
-  });
-  const own = new TuiAltScreen(ownTerminal, true, hooks(seen.own));
-  const theirs = new reference.TuiAltScreen(theirTerminal, true, undefined, hooks(seen.theirs));
-  own.setLayoutRoot(
+/** 标题、滚动的正文、页脚:全屏界面的布局。 */
+function fullscreen(w: ReturnType<typeof world>, terminal: VirtualTerminal, options = {}) {
+  const tui = new TuiAltScreen(terminal, true, options);
+  const scroll = new ScrollView(w.content, { follow: "end", primary: true });
+  tui.setLayoutRoot(
     new VStack([
       { component: w.header, basis: "auto" },
-      {
-        component: new ScrollView(w.content, { follow: "end", primary: true }),
-        basis: 0,
-        grow: 1,
-        minSize: 1,
-      },
+      { component: scroll, basis: 0, grow: 1, minSize: 1 },
       { component: w.footer, basis: "auto", shrink: 1, minSize: 1 },
     ]),
   );
-  theirs.setLayoutRoot(
-    new reference.VStack([
-      { component: w.header, basis: "auto" },
-      {
-        component: new reference.ScrollView(w.content, { follow: "end", primary: true }),
-        basis: 0,
-        grow: 1,
-        minSize: 1,
+  tui.start();
+  return { tui, scroll };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it("draws the fullscreen layout, scrolled and under dialogs, in both redraw modes", {
+  timeout: 30000,
+}, async () => {
+  await fc.assert(
+    fc.asyncProperty(
+      steps(
+        ["bottom", "center", "corner"],
+        [
+          [60, 16],
+          [44, 12],
+          [80, 20],
+        ],
+        true,
+      ),
+      fc.constantFrom("cells", "rows"),
+      async (script, redraw) => {
+        const w = world();
+        const terminal = new VirtualTerminal(60, 16);
+        const { tui, scroll } = fullscreen(w, terminal, { redraw });
+        const overlay = {};
+        // 滚动位置的朴素算法:贴着末尾时跟着末尾走,翻页保留四行,滚到末尾又重新贴住。
+        let top = 0;
+        let follow = true;
+        let last = w.body.length;
+        for (const step of script) {
+          const view = terminal.rows - 5;
+          const width = terminal.columns;
+          const max = Math.max(0, last - view);
+          change(w, step, terminal, tui, overlay);
+          // 对话框拿着焦点时,滚动键归它。
+          if (step.kind === "key") {
+            terminal.feed(KEYS[step.key]);
+            const by = {
+              pageUp: 4 - view,
+              pageDown: view - 4,
+              wheelUp: -1,
+              wheelDown: 1,
+              end: max,
+              home: -max,
+            }[step.key];
+            if (!w.state.dialog) {
+              top = Math.max(0, Math.min(max, (follow ? max : top) + by));
+              follow = top === max;
+            }
+          }
+          tui.renderNow();
+          const height = terminal.rows - 5;
+          // 改宽度时按内容重找位置,另有用例;这里只要求结果合法。
+          if (terminal.columns !== width && !follow) top = scroll.scrollTop;
+          last = w.body.length;
+          const end = Math.max(0, last - height);
+          top = follow ? end : Math.min(top, end);
+          follow ||= top === end;
+          const cols = terminal.columns;
+          const lines = [
+            ...w.header.render(cols),
+            ...Array.from({ length: height }, (_, i) => w.content.render(cols)[top + i] ?? ""),
+            ...w.footer.render(cols),
+          ];
+          const wanted = await paint(withDialog(w, lines, cols, terminal.rows), cols);
+          expect((await terminal.cells()).map(describeCells)).toEqual(wanted.rows);
+          if (wanted.cursor) expect(terminal.cursor).toMatchObject(wanted.cursor);
+          expect(scroll.isFollowingEnd).toBe(follow);
+        }
+        tui.stop({ preserveScreen: true });
       },
-      { component: w.footer, basis: "auto", shrink: 1, minSize: 1 },
-    ]),
+    ),
+    { numRuns: 20, seed: 20261225 },
   );
-  own.start();
-  theirs.start();
-  const press = (x: number, y: number) => `${ESC}[<0;${x};${y}M`;
-  const drag = (x: number, y: number) => `${ESC}[<32;${x};${y}M`;
-  const release = (x: number, y: number) => `${ESC}[<0;${x};${y}m`;
-  // 每一项是一次到达终端的输入;逐项比较屏幕。
-  const script: [string, string[]][] = [
-    ["first frame", []],
-    ["open search", [`${ESC}[102;6u`]],
-    ["query", [..."words"]],
-    ["next match", ["\r", "\r"]],
-    ["previous match", [`${ESC}[13;2u`]],
-    ["query with extra spaces", ["\x15", ..."line  of   text"]],
-    ["no match", [..."zzz"]],
-    ["close search", [ESC]],
-    ["page up", [`${ESC}[5~`]],
-    ["drag select two rows", [press(4, 5), drag(20, 6), release(20, 6)]],
-    ["double click a path", [press(40, 7), release(40, 7), press(40, 7), release(40, 7)]],
-    ["triple click the line", [press(40, 7), release(40, 7)]],
-    ["drag past the bottom edge", [press(6, 6), drag(30, 13)]],
-    ["release", [release(30, 13)]],
-    ["click elsewhere clears", [press(2, 4), release(2, 4)]],
-    ["jump to end", [`${ESC}[F`]],
-  ];
-  for (const [name, inputs] of script) {
-    for (const data of inputs) {
-      ownTerminal.feed(data);
-      theirTerminal.feed(data);
-    }
-    own.renderNow();
-    theirs.renderNow();
-    // 复制是异步的,让它落地再比。
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    own.renderNow();
-    theirs.renderNow();
-    await compare(ownTerminal, theirTerminal, () => `after ${name}`);
-  }
-  // 命中处带颜色时,库把颜色漏到这一行的后半段;按格画不会。这一处不与库比,单独断言。
-  for (const data of [`${ESC}[102;6u`, ..."violet"]) ownTerminal.feed(data);
-  own.renderNow();
-  const colored = (await ownTerminal.snapshot()).rows.find(
-    (row) => row.includes("violet") && row.includes("words"),
+});
+
+it("draws inline output and never leaves a wrong line in the scrollback", {
+  timeout: 30000,
+}, async () => {
+  await fc.assert(
+    fc.asyncProperty(
+      steps(
+        ["bottom", "center"],
+        [
+          [60, 14],
+          [44, 10],
+          [72, 18],
+        ],
+        false,
+      ),
+      fc.constantFrom("cells" as const, "rows" as const),
+      async (script, redraw) => {
+        const w = world();
+        const terminal = new VirtualTerminal(60, 14);
+        const tui = new TuiMainScreen(terminal, true, redraw);
+        for (const each of [w.header, w.content, w.footer]) tui.addChild(each);
+        tui.start();
+        const overlay = {};
+        for (const step of script) {
+          change(w, step, terminal, tui, overlay);
+          tui.renderNow();
+          const cols = terminal.columns;
+          const lines = [w.header, w.content, w.footer].flatMap((each) => each.render(cols));
+          // 叠层画在最后一屏上;内容不足一屏时先补空行。
+          while (w.state.dialog && lines.length < terminal.rows) lines.push("");
+          const wanted = await paint(withDialog(w, lines, cols, terminal.rows), cols);
+          const drawn = (await terminal.cells(true)).map(describeCells);
+          // 内容变短后下面可以留着空行。
+          expect(drawn.splice(lines.length).join("")).toBe("");
+          expect(drawn).toEqual(wanted.rows);
+          if (wanted.cursor)
+            expect(terminal.cursor).toMatchObject({ x: wanted.cursor.x, line: wanted.cursor.y });
+        }
+        tui.stop({ preserveScreen: true });
+      },
+    ),
+    { numRuns: 20, seed: 20261225 },
   );
+});
+
+it("searches, selects by character, word and line, copies and opens links", async () => {
+  // 只固定日期:双击按间隔判断;xterm 与自动滚动要用真的计时器。
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const w = world();
+  for (let n = 0; n < 30; n++)
+    w.body.push(`${n}: word${n % 5 === 0 ? " Needle" : ""} path/to-file.ts`);
+  w.body[12] = "12: 中文needle字";
+  w.body[20] = "20: split hay";
+  w.body[21] = "stack\tof 21";
+  w.body[27] = `27: ${ESC}[38;2;162;115;243mviolet${ESC}[39m words`;
+  w.body[28] = `28: see ${ESC}]8;;https://example.test${ESC}\\here${ESC}]8;;${ESC}\\ now`;
+  const terminal = new VirtualTerminal(60, 16);
+  const log: string[] = [];
+  const { tui, scroll } = fullscreen(w, terminal, {
+    copySelection: async (text: string) => {
+      log.push(`copy ${text}`);
+      return !text.includes("status");
+    },
+    openUrl: (url: string) => log.push(`open ${url}`),
+  });
+  tui.renderNow();
+  /** 送进一批输入,画一帧;返回正文第一行的行号,与加亮的文字。右上角的提示、搜索框与超链接不算。 */
+  const send = async (...inputs: string[]) => {
+    for (const data of inputs) terminal.feed(data);
+    await new Promise((resolve) => setImmediate(resolve));
+    tui.renderNow();
+    const cells = await terminal.cells();
+    const lit = cells.flatMap((row, y) => {
+      const text = (has: (style: string) => boolean) =>
+        row
+          .filter((cell, x) => x < 31 && cell.width > 0 && has(cell.style))
+          .map((cell) => cell.chars)
+          .join("");
+      const inverse = text((style) => style.includes("v"));
+      const underlined = text((style) => style.includes("u"));
+      if (inverse) return [`${y} ${inverse}`];
+      return underlined && underlined !== "here" ? [`${y} _${underlined}_`] : [];
+    });
+    return [scroll.scrollTop, ...lit];
+  };
+  const screen = async () =>
+    (await terminal.cells()).map((row) => row.map((c) => c.chars).join(""));
+  const mouse = (code: number, end: "M" | "m") => (x: number, y: number) =>
+    `${ESC}[<${code};${x + 1};${y + 1}${end}`;
+  const [press, drag, release] = [mouse(0, "M"), mouse(32, "M"), mouse(0, "m")];
+  const click = (x: number, y: number) => [press(x, y), release(x, y)];
+
+  // 正文占第 2 到 12 行,停在末尾时第一行是 19。从视口顶往后找第一处;全部命中加下划线,选中的那处反显。
+  expect(await send(`${ESC}[102;6u`, ..."needle")).toEqual([19, "8 Needle"]);
+  expect((await screen()).slice(1, 3).map((line) => line.slice(31).trim())).toEqual([
+    "Find transcript        6/6",
+    "> needle",
+  ]);
+  // 下一处绕回第一处;上一处绕回来。滚到命中处位于视口上三分之一。
+  expect(await send("\r")).toEqual([0, "2 Needle", "7 _Needle_", "12 _Needle_"]);
+  expect(await send(`${ESC}[13;2u`)).toEqual([19, "8 Needle"]);
+  expect(await send(`${ESC}[13;2u`)).toEqual([12, "2 _needle_", "5 Needle"]);
+  // 搜索停在末尾时不跟着新内容走;关掉搜索再滚到末尾才跟。
+  await send(`${ESC}[13;2u`, "\r");
+  w.body.push("30: later");
+  expect((await send())[0]).toBe(19);
+  w.body.pop();
+  expect(await send(`${ESC}[13;2u`)).toEqual([12, "2 _needle_", "5 Needle"]);
+  // 改了查询就从当前命中处往后找;被折到两行的词组也找得到,多余的空白不计。
+  expect(await send("\x15", ..."hay   STACK")).toEqual([12, "10 hay", "11 stack"]);
+  expect(await send(..."zzz")).toEqual([12]);
+  expect((await screen())[1]).toMatch(/ No matches +$/);
+  // 命中处带颜色时,颜色不漏到这一行的后半段。
+  await send("\x15", ..."violet");
+  const colored = (await terminal.snapshot()).rows.find((row) => /}27:.*violet/.test(row));
   expect(colored).toMatch(/violet\{0:-1\} \{,,,,,,0:-1,0:-1\}words/);
-  ownTerminal.feed(ESC);
-  own.renderNow();
-  // 点击超链接:找到屏幕上那一行,点在链接文字上。
-  const rows = (await ownTerminal.screen()).map((line) => line.trimEnd());
-  const linkRow = rows.findIndex((line) => line.includes("link here"));
-  expect(linkRow).toBeGreaterThan(0);
-  const column = (rows[linkRow] as string).indexOf("here") + 2;
-  for (const data of [press(column, linkRow + 1), release(column, linkRow + 1)]) {
-    ownTerminal.feed(data);
-    theirTerminal.feed(data);
+  expect(await send(ESC)).toEqual([19]);
+  expect((await screen())[1]).not.toContain("Find");
+
+  // 拖选:从右下往左上拖也一样;松开即复制,制表符原样。点一下取消选择,不复制。
+  expect(await send(press(8, 4), drag(10, 3))).toEqual([19, "3 hay", "4 stack   o"]);
+  expect(log).toEqual([]);
+  await send(release(10, 3));
+  expect(log.splice(0)).toEqual(["copy hay\nstack\to"]);
+  expect((await screen())[0]).toMatch(/ Copied! $/);
+  expect(await send(...click(2, 6))).toEqual([19]);
+  expect(log).toEqual([]);
+  // 选区跟着内容走:滚动之后加亮的还是那几行。行尾之外的空白选不中。
+  expect(await send(press(50, 5), drag(1, 6), release(1, 6))).toEqual([19, "6 23"]);
+  expect(await send(`${ESC}[<64;10;6M`)).toEqual([18, "7 23"]);
+  expect(await send(`${ESC}[<65;10;6M`)).toEqual([19, "6 23"]);
+  log.length = 0;
+  // 宽字符从哪一半开始拖都算整个字。
+  await send(`${ESC}[5~`);
+  expect(await send(press(7, 2), drag(5, 2), release(5, 2))).toEqual([12, "2 中文"]);
+  expect(log.splice(0)).toEqual(["copy 中文"]);
+
+  // 双击选词,路径当成一个词;三击选整行;隔太久的两下只是两次单击。
+  expect(await send(...click(12, 3), ...click(14, 3))).toEqual([12, "3 path/to-file.ts"]);
+  expect(await send(...click(14, 3))).toEqual([12, "3 13: word path/to-file.ts"]);
+  expect(log.splice(0)).toEqual(["copy path/to-file.ts", "copy 13: word path/to-file.ts"]);
+  await send(...click(5, 4));
+  vi.setSystemTime(Date.now() + 501);
+  expect(await send(...click(5, 4))).toEqual([12]);
+  expect(log).toEqual([]);
+  // 双击后按住拖:按词扩展,往回拖时起点那个词仍在选区里。
+  expect(await send(press(5, 4), drag(12, 5))).toEqual([
+    12,
+    "4 word path/to-file.ts",
+    "5 15: word Needle",
+  ]);
+  expect(await send(drag(0, 3), release(0, 3))).toEqual([
+    12,
+    "3 13: word path/to-file.ts",
+    "4 14: word",
+  ]);
+  expect(log.splice(0)).toEqual(["copy 13: word path/to-file.ts\n14: word"]);
+
+  // 按住拖到正文的上边缘:一直往上滚,选区跟着长。窗口失焦就放弃这次拖选。
+  await send(press(3, 6), drag(3, 1));
+  await vi.waitFor(() => expect(scroll.scrollTop).toBeLessThan(10));
+  expect((await send())[1]).toMatch(/^2 /);
+  expect(await send(`${ESC}[O`, `${ESC}[I`)).toHaveLength(1);
+  const stopped = scroll.scrollTop;
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  expect(scroll.scrollTop).toBe(stopped);
+  expect(await send(release(3, 1))).toEqual([stopped]);
+  expect(log).toEqual([]);
+
+  // 拖到下边缘往下滚,拖回中间就停。
+  await send(press(3, 6), drag(3, 12));
+  await vi.waitFor(() => expect(scroll.scrollTop).toBeGreaterThan(stopped));
+  await send(drag(3, 6));
+  const paused = scroll.scrollTop;
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  expect(scroll.scrollTop).toBe(paused);
+  await send(`${ESC}[O`);
+
+  // 页脚不在滚动区里,照样能选;复制失败时说失败。
+  expect(await send(...click(1, 15), ...click(1, 15))).toEqual([paused, "15 status"]);
+  expect(log.splice(0)).toEqual(["copy status"]);
+  expect((await screen()).join("\n")).toContain(" Copy failed ");
+  // 点超链接打开它,不复制;在链接上按下再拖开是选择。
+  await send(`${ESC}[F`);
+  expect(await send(...click(9, 11))).toEqual([19]);
+  expect(log.splice(0)).toEqual(["open https://example.test"]);
+  await send(press(9, 11), drag(10, 11), release(9, 11));
+  expect(log.filter((entry) => entry.startsWith("open"))).toEqual([]);
+  // 往上滚过一行之后,内容缩短到又停在末尾:重新跟着末尾走。
+  await send(`${ESC}[<64;10;6M`);
+  w.body.length = 29;
+  expect((await send())[0]).toBe(18);
+  w.body.push("29: back", "30: more");
+  expect((await send())[0]).toBe(20);
+
+  // 退出全屏后留在主屏上的内容:各项按自己的起始高度排,滚动区的起始高度是它的下限一行。
+  tui.stop();
+  expect((await terminal.screen()).map((line) => line.trimEnd())).toEqual([
+    "header 0",
+    "",
+    "0: word Needle path/to-file.ts",
+    "─".repeat(20),
+    ">",
+    "status line",
+  ]);
+
+  // 没有别的写剪贴板的办法时用 OSC 52;关掉"选中即复制"就只加亮。
+  for (const copyOnSelect of [true, false]) {
+    const plain = new VirtualTerminal(30, 8);
+    const opened = fullscreen(w, plain, { copyOnSelect });
+    opened.tui.renderNow();
+    for (const data of [press(0, 0), drag(5, 0), release(5, 0)]) plain.feed(data);
+    expect(plain.raw.join("").includes(`${ESC}]52;c;${btoa("header")}\x07`)).toBe(copyOnSelect);
+    opened.tui.stop({ preserveScreen: true });
   }
-  expect(seen.own).toEqual(seen.theirs);
-  expect(seen.own.filter((entry) => entry.startsWith("copy:")).length).toBeGreaterThan(2);
-  expect(seen.own.at(-1)).toBe("open:https://example.test");
-  // 退出全屏后留在主屏上的内容:各项按自己的起始高度渲染,滚动区的起始高度是它的下限一行。
-  own.stop();
-  theirs.stop();
-  const left = (await ownTerminal.screen()).map((line) => line.trimEnd());
-  expect(left).toEqual((await theirTerminal.screen()).map((line) => line.trimEnd()));
-  expect(left.at(-1)).toBe("status line");
+});
+
+it("divides the height by weight within the limits of each part", () => {
+  const part = { render: () => [], invalidate() {} };
+  const sizes = (entries: object[], natural: number[], available?: number) =>
+    allocate(
+      entries.map((entry) => ({ component: part, ...entry })),
+      natural,
+      available,
+    );
+  // 没有总高度时按起始高度;起始高度受上下限约束。
+  expect(sizes([{}, { basis: 4 }, { minSize: 3 }, { maxSize: 2 }], [5, 9, 1, 8])).toEqual([
+    5, 4, 3, 2,
+  ]);
+  // 多出来的只分给要长的,按权重,到上限为止,余下的给别人。
+  expect(sizes([{}, { grow: 1 }, { grow: 3 }], [2, 0, 0], 10)).toEqual([2, 2, 6]);
+  expect(sizes([{ grow: 1, maxSize: 2 }, { grow: 1 }], [0, 0], 10)).toEqual([2, 8]);
+  expect(sizes([{}, {}], [2, 3], 10)).toEqual([2, 3]);
+  // 不够时按权重乘高度收,到下限为止;不肯收的不动。
+  expect(sizes([{}, {}], [8, 4], 6)).toEqual([4, 2]);
+  expect(sizes([{ minSize: 7 }, {}, { shrink: 0 }], [8, 6, 3], 12)).toEqual([7, 2, 3]);
+  expect(sizes([{ shrink: 0 }, { shrink: 0 }], [4, 4], 5)).toEqual([4, 4]);
+  // 页脚被压到一行时,露出来的是有光标的那一行。
+  const w = world();
+  const terminal = new VirtualTerminal(20, 4);
+  const { tui, scroll } = fullscreen(w, terminal);
+  tui.renderNow();
+  expect(scroll.viewportHeight).toBe(1);
+  tui.stop({ preserveScreen: true });
 });
 
 it("places Kitty images once, crops them while scrolling and removes them when they leave", async () => {

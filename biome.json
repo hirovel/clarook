@@ -33,7 +33,7 @@
               "level": "error",
               "options": {
                 "paths": {
-                  "@earendil-works/pi-tui": "The interface is built on cli/ui. This library is only a reference for tests."
+                  "@earendil-works/pi-tui": "The interface is built on cli/ui."
                 }
               }
             }

@@ -411,6 +411,29 @@ describe("错误归一", () => {
     const ok = new Response(key, { status: 200 });
     expect(await withoutCredentials(ok, init)).toBe(ok);
   });
+  it("密钥里夹着换行时不发请求,报错只有请求头的名字;列模型与生成都一样", async () => {
+    const provider = openaiResponses({
+      baseUrl: "http://127.0.0.1:9",
+      apiKey: "sk-test\nINNER",
+      model: "m",
+    });
+    const attempts: (() => Promise<unknown> | undefined)[] = [
+      () => provider.complete({ messages: [] }, []),
+      () => provider.listModels?.(),
+    ];
+    for (const attempt of attempts) {
+      const error = await Promise.resolve()
+        .then(attempt)
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown,
+        );
+      expect(String(error)).toContain("authorization");
+      expect(String(error)).not.toMatch(/sk-test|INNER/);
+      // 重试同一个密钥没有用。
+      expect(isRetryable(error)).toBe(false);
+    }
+  });
   it("可重试判定:网络层失败重试,打断不重试", () => {
     expect(isRetryable(new TypeError("fetch failed"))).toBe(true);
     expect(isRetryable(new Error("stream ended without finish_reason"))).toBe(true);

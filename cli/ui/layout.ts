@@ -32,11 +32,13 @@ function distribute(sizes: number[], entries: StackEntry[], amount: number, grow
     const weight = (each: (typeof able)[number]) =>
       grow ? whole(each.entry.grow, 0) : whole(each.entry.shrink, 1) * Math.max(1, each.size);
     const total = able.reduce((sum, each) => sum + weight(each), 0);
+    // 这一轮各项的份额都按轮首的总数算,先分到的不影响后面的。
+    const pool = left;
     let moved = 0;
     for (const each of able) {
       if (left <= 0) break;
       const room = grow ? high(each.entry) - each.size : each.size - low(each.entry);
-      const delta = Math.min(left, room, Math.max(1, Math.floor((left * weight(each)) / total)));
+      const delta = Math.min(left, room, Math.max(1, Math.floor((pool * weight(each)) / total)));
       if (delta <= 0) continue;
       sizes[each.index] = each.size + (grow ? delta : -delta);
       left -= delta;

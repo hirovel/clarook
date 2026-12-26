@@ -334,7 +334,7 @@ export class Editor implements EditorComponent, Focusable {
     this.pastes = snapshot.pastes;
     this.pasteCounter = snapshot.pasteCounter;
     this.lastAction = undefined;
-    this.preferredCol = undefined;
+    this.setCol(this.state.col);
     this.changed();
   }
   private expand(text: string): string {
@@ -880,9 +880,11 @@ export class Editor implements EditorComponent, Focusable {
       this.theme.selectList,
       prefix.startsWith("/") ? { minPrimaryColumnWidth: 12, maxPrimaryColumnWidth: 32 } : undefined,
     );
-    // 先选完全相同的,其次选第一个以已敲内容开头的。
-    const exact = items.findIndex((item) => item.value === prefix);
-    const starts = items.findIndex((item) => item.value.startsWith(prefix));
+    // 先选完全相同的,其次选第一个以已敲内容开头的。带空格的路径加了引号,比较时不算引号。
+    const bare = (text: string) => text.replace(/^(@?)"|"$/g, "$1");
+    const typed = bare(prefix);
+    const exact = items.findIndex((item) => bare(item.value) === typed);
+    const starts = items.findIndex((item) => bare(item.value).startsWith(typed));
     const best = !prefix ? -1 : exact >= 0 ? exact : starts;
     if (best >= 0) this.list.setSelectedIndex(best);
     this.listMode = mode;

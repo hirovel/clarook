@@ -63,6 +63,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Security
 
+- An API key or token with a line break inside it, such as a token file with two lines, is no longer shown in the error message. The request is not sent, and the error names the header only. This applies to model providers, the model list, MCP servers, the llama.cpp router and Hugging Face.
+- `clarook llama` removes control characters from model names, search results and error messages that come from the server before printing them.
 - Resuming a session in the interface no longer takes the extension list, extension discovery, extension options or `afterEdit` from the session file. A session file written by someone else could name a module to load or a command to run after edits; these settings now always follow your current settings, as they already did in `clarook once` and `clarook rpc`.
 - Text that reaches the screen without being cleaned can no longer send control characters to the terminal. The screen layer drops control characters such as ESC, BEL, backspace and carriage return, and only treats a CSI sequence as one when it ends in a letter it knows. Before, skill and template descriptions from an untrusted project, file names in `/files`, model names from a provider, memory entries and the inspector's event and context pages could reset the terminal, change its title or write the clipboard.
 - A skills directory nested a thousand levels deep in a project no longer makes startup take about 20 seconds; it takes about 0.4 seconds again. Directories without ignore files no longer add a rule layer to every check below them.
@@ -76,6 +78,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- The llama.cpp router client and the Hugging Face search were rewritten as Clarook's own code from the llama.cpp and huggingface_hub documentation. The commands and `/llama` stay the same except for the entries under Fixed.
 - Code mode, cache warming and tool search were rewritten as Clarook's own code. They had stayed close to pi's source. Their behaviour is the same except for the entries below, and tool search returns the same order.
 - In code mode, a script can replace built-in objects such as `JSON.stringify` or `Array.prototype.push` without breaking its tool calls, output or stored values. Before, those objects were frozen and such an assignment failed.
 - A failed script reports the error name and the line it came from, for example `TypeError: … at script.js:3`, not only the message.
@@ -141,6 +144,17 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- A llama.cpp download that stopped before it finished was reported as finished. It now fails with a message, `/llama` and `clarook llama list` show the model as `incomplete`, and picking it again continues it.
+- Stopping a llama.cpp download no longer waits forever.
+- Stopping a llama.cpp download while the server is still checking the files stops it as soon as the server answers. It used to say "cancelled" while the download went on.
+- llama.cpp models are also found by the aliases the router reports.
+- Wrapped text no longer gets an extra blank line before a word longer than the line, or a leading space where bold, code or another style ends at the wrap. Both happened only in styled text.
+- Text after a double-underline code (`ESC[21m`) keeps its underline and its bold when it wraps. The code was read as "bold off".
+- List items inside a Markdown quote keep the quote's color after the bullet.
+- Tab completion lists folders whose names contain spaces among the folders, and preselects the first match when it is one of them.
+- After an undo, the up and down keys no longer aim for a column remembered from before it.
+- The transcript search box shows `No matches` in full in a 60-column terminal.
+- Spare rows in the fullscreen layout are shared by the declared weights. Later parts used to get less than their share.
 - Code mode has limits where a script or an MCP server could exhaust Clarook: a tool schema with repeated type names or very deep nesting no longer freezes or breaks scripts, unfinished calls may hold at most 16 MiB of arguments, the keys changed by one script total at most 1,048,576 characters, and an error message returned to the model is cut to about 4,000 characters.
 - Editing a very long prompt was slow: in a 1,000-line prompt the Up key took 340 ms and a typed character 113 ms. Both now take under 1 ms. Undo keeps the last 1,000 steps instead of every step.
 - Model search ranked by the first place the letters matched, so `opus55` listed Sonnet before Opus. It now uses the best match in each name.

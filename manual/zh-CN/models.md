@@ -142,7 +142,7 @@ clarook llama quants OWNER/REPO
 clarook llama download OWNER/REPO:Q4_K_M
 ```
 
-`connect` 在配置里加一个名为 `llama.cpp`、带 `"router": "llama.cpp"` 的供应商。在 TUI 里，`/llama` 显示路由器当前的模型：选未加载的模型就加载，选已加载的就卸载，选 **Download model…** 搜索 Hugging Face。加载或下载进行中按 Enter 或 Esc 会询问是否停止。已有其他模型加载着时，Clarook 会问是否先卸载它们；它不会悄悄卸载，也从不删除模型文件。
+`connect` 在配置里加一个名为 `llama.cpp`、带 `"router": "llama.cpp"` 的供应商。在 TUI 里，`/llama` 显示路由器当前的模型：选未加载的模型就加载，选已加载的就卸载，选 **Download model…** 搜索 Hugging Face。加载或下载进行中按 Enter 或 Esc 会询问是否停止。停下或中断的下载留在列表里，标为 `incomplete`；再选它一次就接着下载。已有其他模型加载着时，Clarook 会问是否先卸载它们；它不会悄悄卸载，也从不删除模型文件。
 
 已加载和休眠的模型以 `llama.cpp/名称` 出现在 `/model` 里。路由器开着自动加载时，未加载的模型也会出现，首次使用时加载。这份列表在会话启动、`/reload` 和每次 `/llama` 操作之后按路由器的状态重建。每个聊天模型同时作为分类器提供给脚本；路由器标明输出为 `decisions` 的决策模型只作为分类器，经 `/v1/systemone` 作答。想在别的服务上使用这个端点，把模型名列在供应商的 `decisionModels` 下。
 

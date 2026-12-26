@@ -398,7 +398,8 @@ export class Markdown implements Component {
     const start = typeof list.start === "number" ? list.start : 1;
     list.items.forEach((item, i) => {
       const marker = `${list.ordered ? `${start + i}. ` : "- "}${item.task ? `[${item.checked ? "x" : " "}] ` : ""}`;
-      const first = indent + this.theme.listBullet(marker);
+      // 符号收尾时会重置前景色;在引用里要把引用的颜色接回来。
+      const first = indent + this.theme.listBullet(marker) + (ink?.prefix ?? "");
       const rest = indent + " ".repeat(visibleWidth(marker));
       const inner = Math.max(1, width - visibleWidth(first));
       let started = false;

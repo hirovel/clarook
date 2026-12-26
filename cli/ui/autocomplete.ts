@@ -173,7 +173,7 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
           label: entry.name + (isDirectory ? "/" : ""),
         });
       }
-      const isDir = (item: AutocompleteItem) => item.value.endsWith("/");
+      const isDir = (item: AutocompleteItem) => item.label.endsWith("/");
       return items.sort(
         (a, b) => Number(isDir(b)) - Number(isDir(a)) || a.label.localeCompare(b.label),
       );

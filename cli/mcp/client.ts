@@ -6,6 +6,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { sendableHeaders } from "../../src/providers/http.js";
 import { sseData } from "../../src/providers/sse.js";
 import { stopProcessTree } from "../process-tree.js";
 import { type McpBearer, signInHint } from "./oauth.js";
@@ -451,7 +452,10 @@ export class McpClient {
     const post = (token: string | undefined) =>
       fetch(t.url, {
         method: "POST",
-        headers: { ...headers, ...(token && { authorization: `Bearer ${token}` }) },
+        headers: sendableHeaders({
+          ...headers,
+          ...(token && { authorization: `Bearer ${token}` }),
+        }),
         body,
         ...(signal && { signal }),
       });
