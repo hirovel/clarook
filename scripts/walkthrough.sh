@@ -366,8 +366,8 @@ steps() { # steps <列> <行>
   keys Enter
   step "the first request says which server it waits for" waitfor "Connecting MCP server slow" 3
   shot 15-mcp-connecting >/dev/null
-  step "the server becomes ready" waitfor "mcp slow: ready" 10
-  step "the turn runs after the server is ready" waitfor "cost ≈" 20
+  # 不看“ready”那一行:屏幕矮时它很快滚走;/mcp 那一步核对服务器已就绪。
+  step "the turn runs after the server is ready" waitfor "cost ≈" 30
   lit "/mcp"
   keys Enter
   step "/mcp shows the server's declared tools" waitfor "declared ·" 5
