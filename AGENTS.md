@@ -17,7 +17,7 @@ pnpm checkup <会话文件>.jsonl                             # 跑完一次真�
 pnpm signals <会话目录或文件…>                          # 跨会话找重复出现的问题;待办行里写 signal:编号,修好后写 signal:编号@日期,再出现会报重开
 pnpm signals <新版会话目录> --against <旧版会话目录>       # 同一批题新旧各跑一遍后,比较每个问题的出现率
 pnpm redgreen [提交]                                   # 新测试放到旧代码上应当失败;列出碰到检查与评分的改动
-pnpm compare --old 提交 --new 提交 --tasks 目录 --cap 美元   # 两个提交的产物在隔离容器里同题交替跑,再比较问题出现率(Harbor + podman);--fake 不花钱,--probe 只验隔离
+pnpm compare --old 提交 --new 提交 --tasks 目录 --cap 美元   # 两个提交的产物在隔离容器里同题交替跑,再比较问题出现率(Harbor + podman);--old pi@版本 与 pi 对照;--fake 不花钱,--probe 只验隔离
 pnpm replay <会话文件>.jsonl                              # 按请求组织地打印一份会话
 ```
 
