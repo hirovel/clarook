@@ -46,6 +46,7 @@ import { mcpLogin, mcpLogout } from "../cli/mcp/login.js";
 import { discover, loginMcp, McpAuthStore, mcpBearer, parseChallenge } from "../cli/mcp/oauth.js";
 import { copySession } from "../cli/sessions.js";
 import { Agent } from "../src/agent.js";
+import { createCodemode } from "../src/codemode.js";
 import { renderToolOutputType } from "../src/codemode-declarations.js";
 import type { KernelConfig } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
@@ -60,10 +61,17 @@ import { openaiCompat } from "../src/providers/openai-chat.js";
 import { openaiResponses } from "../src/providers/openai-responses.js";
 import { Recording } from "../src/recording.js";
 import { recordUnresolvedCalls, unresolvedCalls } from "../src/recovery.js";
-import { createToolSearch, invalidateToolSelection } from "../src/tool-discovery.js";
+import {
+  createToolSearch,
+  declaredTools,
+  invalidateToolSelection,
+  reconcileToolSelection,
+  selection,
+} from "../src/tool-discovery.js";
 import { executeCalls } from "../src/tool-execution.js";
 import { contentText } from "../src/tool-result.js";
 import { type Tool, ToolOutcomeUnknownError } from "../src/tools.js";
+import { clarookCli } from "./helpers/cli.js";
 import { createLogic } from "./helpers/mcp-server.mjs";
 
 const helper = resolve("tests/helpers/mcp-server.mjs");
@@ -98,6 +106,8 @@ const find = (tools: Tool[], name: string) => tools.find((t) => t.name === name)
 async function prepareMcpBridge(servers: readonly ResolvedServer[], opts: ConnectOptions) {
   const bridge = createMcpBridge(servers, opts);
   await bridge.ready();
+  // 会话开始不等服务器;多数用例要的是全部连完之后的样子。
+  await bridge.waitForPending();
   return bridge;
 }
 
@@ -281,6 +291,132 @@ describe("stdio · modern", () => {
         log.recording?.dispose();
         childLog.recording?.dispose();
       }
+    }
+  });
+  it("启动不等服务器:声明给模型的让第一次请求等且有上限,脚本只等用到的,声明与工具顺序不随先后变", async () => {
+    const log = new EventLog();
+    const tools: Tool[] = [];
+    const gates = new Map<string, () => void>();
+    const servers = [
+      stdioServer("direct", [], { exposure: "direct" }),
+      stdioServer("slow", []),
+      stdioServer("gone", []),
+      stdioServer("fast", [], { exposure: "deferred" }),
+    ];
+    const createClient = (server: ResolvedServer) =>
+      ({
+        async connect() {
+          if (server.name !== "fast")
+            await new Promise<void>((resolve) => gates.set(server.name, resolve));
+          if (server.name === "gone") throw new Error("mcp gone: missing API token");
+          return { era: "modern", protocolVersion: "2026-07-28", capabilities: { tools: {} } };
+        },
+        async listTools() {
+          return [{ name: "echo", description: "Echo", inputSchema: { type: "object" } }];
+        },
+        async callTool() {
+          return { content: [{ type: "text", text: `${server.name} echoed` }] };
+        },
+        async close() {},
+      }) as unknown as McpClient;
+    const connections = new McpConnections();
+    const bridge = createMcpBridge(servers, { log, tools, createClient, connections });
+    const sources = () => bridge.sources();
+    const discovery = [
+      createCodemode({ log, tools: () => tools, sources }),
+      createToolSearch({ log, tools: () => tools, sources }),
+    ];
+    const all = () => [...discovery, ...tools];
+    const declared = () => declaredTools(all(), log.events).map((tool) => tool.name);
+    const mcpTools = () => tools.map((tool) => tool.name);
+    const script = async (code: string) => {
+      const call = { id: `script-${log.events.length}`, name: "codemode", args: { code } };
+      const callEvent = log.append({
+        type: "assistant/message",
+        at: "t",
+        text: "",
+        toolCalls: [call],
+        stopReason: "tool",
+      });
+      const [result] = await executeCalls([call], {
+        log,
+        callEvent,
+        tools: declaredTools(all(), log.events),
+        callableTools: all,
+        approve: () => true,
+        execution: "parallel",
+        facts: {},
+      });
+      return contentText(result?.content ?? []);
+    };
+    const settledYet = async (work: Promise<unknown>) => {
+      let done = false;
+      void work.then(() => {
+        done = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return done;
+    };
+    try {
+      // 恢复的会话先前选过 slow 的工具。
+      const chosen = "mcp__slow__echo";
+      log.append({ type: "tools/selection", at: "t", names: [chosen], reason: "search" });
+      await bridge.ready();
+      await expect.poll(() => bridge.statuses().at(-1)?.phase).toBe("ready");
+      expect([...gates.keys()]).toEqual(["direct", "slow", "gone"]);
+      expect(declared()).toEqual(["codemode", "tool_search"]);
+      reconcileToolSelection(log, all());
+      expect(selection(log.events)).toContain(chosen);
+
+      // 第一次请求等 direct 和 slow(它的工具已选过),不等 gone。
+      const first = bridge.waitForDeclared(selection(log.events) ?? []);
+      gates.get("slow")?.();
+      expect(await settledYet(first)).toBe(false);
+      gates.get("direct")?.();
+      await first;
+      expect(mcpTools()).toEqual(["mcp__direct__echo", chosen, "mcp__fast__echo"]);
+      expect(declared()).toEqual(["codemode", "tool_search", "mcp__direct__echo", chosen]);
+
+      // gone 仍在连接:没用到它的脚本马上跑完,用到的等到它有结果。
+      expect(await script("return tools.mcp__slow__echo({})")).toContain("slow echoed");
+      expect(
+        await script('return tools[["echo", "gone", "mcp"].reverse().join("__")]({})'),
+      ).toContain("Still connecting: gone.");
+      const waiting = script("return tools.mcp__gone__echo({})");
+      expect(await settledYet(waiting)).toBe(false);
+      const before = declared();
+      gates.get("gone")?.();
+      expect(await waiting).toContain("Not connected: gone (missing API token).");
+      expect(declared()).toEqual(before);
+    } finally {
+      for (const open of gates.values()) open();
+      await bridge.close();
+    }
+
+    // 一直不回应的 direct 服务器只拦第一次请求十秒,之后照常运行,并记一条说明。
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const stuckLog = new EventLog();
+    const stuck = createMcpBridge(servers.slice(0, 1), {
+      log: stuckLog,
+      tools: [],
+      createClient,
+      connections,
+    });
+    try {
+      await stuck.ready();
+      const first = stuck.waitForDeclared([]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await first;
+      expect(
+        mcpEvents(stuckLog.events).some(
+          (event) => event.kind === "server" && event.warning?.includes("not waiting any longer"),
+        ),
+      ).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      gates.get("direct")?.();
+      await stuck.close();
+      await connections.close();
     }
   });
   it("deferred选择在真实撤下与服务器替换时失效,定义刷新和释放资源保留选择", async () => {
@@ -594,22 +730,14 @@ describe("stdio · modern", () => {
         prepareMcpBridge(
           [
             stdioServer("required", [], { command: "broken", required: true }),
-            stdioServer("must-not-start", [], { command: "forbidden-after-required" }),
+            stdioServer("sibling", [], { command: "closed-after-required" }),
           ],
           { log: new EventLog(), tools: [], connections: dynamicPool, createClient: dynamicClient },
         ),
       ).rejects.toThrow(/required but failed/);
-      expect(attempts.some((attempt) => attempt.command === "forbidden-after-required")).toBe(
-        false,
-      );
-      await expect(
-        prepareMcpBridge([stdioServer("duplicate", [], { command: "duplicate" })], {
-          log: new EventLog(),
-          tools: [],
-          connections: dynamicPool,
-          createClient: dynamicClient,
-        }),
-      ).rejects.toThrow(/duplicate tool name/);
+      expect(
+        attempts.filter((attempt) => attempt.command === "closed-after-required"),
+      ).toMatchObject([{ closes: 1 }]);
       dynamic.updateServers([stdioServer("dynamic", [], { command: "duplicate" })]);
       await expect(dynamic.waitForPending()).resolves.toBeUndefined();
       expect(dynamic.statuses()[0]).toMatchObject({
@@ -1832,6 +1960,7 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
     try {
       // 开着的会话:没有凭据的那台连接失败并提示登录,另一台正常。
       await session.ready();
+      await session.waitForPending();
       expect(session.statuses()).toMatchObject([
         { name: "docs", phase: "failed", error: expect.stringContaining("/mcp login docs") },
         { name: "open", phase: "ready" },
@@ -2142,10 +2271,13 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       const skipped = await once();
       expect(skipped.code, skipped.stderr).toBe(0);
       expect(skipped.stderr.match(/Project resources skipped/g)).toHaveLength(1);
+      // 连接在后台进行,只看标记文件可能看得太早;连过就会有一行失败或仍在连接。
+      expect(skipped.stderr).not.toContain("mcp local");
       expect(existsSync(marker)).toBe(false);
       const trusted = await once("--trust");
       expect(trusted.code, trusted.stderr).toBe(0);
       expect(trusted.stderr).not.toContain("Project resources skipped");
+      expect(trusted.stderr).toContain("mcp local");
       expect(existsSync(marker)).toBe(true);
       // 写坏的 .mcp.json:没人可问、目录不受信时照样跳过并说明;用户说了受信才报这个文件的错。
       writeFileSync(join(dir, ".mcp.json"), "{ not json");
@@ -2175,6 +2307,106 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
     expect(review?.servers).toEqual([{ name: "local", command: "first", args: ["${TOKEN}"] }]);
     expect(review?.snapshot.servers.local?.command).toBe("first");
   });
+
+  it("clarook mcp add、list、remove:写进配置或项目文件,不覆盖同名;list 真连一次,失败给原因并以 1 退出,不启动未受信项目的服务器,不打出凭据", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "clarook-mcp-cli-"));
+    tempDirs.push(dir);
+    const cwd = join(dir, "project");
+    const home = join(dir, "home");
+    mkdirSync(cwd);
+    const file = join(home, "config.json");
+    const mcp = clarookCli({
+      cwd,
+      env: {
+        CLAROOK_HOME: home,
+        CLAROOK_CONFIG: file,
+        CLAROOK_CREDENTIALS: join(home, "missing.json"),
+        FIXTURE_HEADER: "header-value-1234",
+      },
+    });
+    const run = (...args: string[]) => mcp(["mcp", ...args]);
+    const saved = () => JSON.parse(readFileSync(file, "utf8")).mcp.servers;
+
+    const added = await run("add", "good", "--env", "MODE=a=b", "--", process.execPath, helper);
+    expect(added, added.out).toMatchObject({ code: 0 });
+    expect(saved().good).toEqual({
+      command: process.execPath,
+      args: [helper],
+      env: { MODE: "a=b" },
+    });
+    const again = await run("add", "good", "https://example.com/mcp");
+    expect(again.code).toBe(1);
+    expect(again.out).toContain("already");
+    // 写法不对时什么也不写,报错不带值。
+    for (const args of [
+      ["x", "--header", "secret-without-colon", "https://example.com/mcp"],
+      ["x", "--env", "secret-without-equals", "--", "cmd"],
+      ["x", "--header", "A: secret-header", "--", "cmd"],
+      ["x", "--env", "A=secret-env", "https://example.com/mcp"],
+      ["x", "npx"],
+      ["x", "--"],
+      [" ", "--", "cmd"],
+      ["__proto__", "--", "cmd"],
+    ]) {
+      const bad = await run("add", ...args);
+      expect(bad.code, args.join(" ")).not.toBe(0);
+      expect(bad.out).not.toContain("secret-");
+    }
+    expect(Object.keys(saved())).toEqual(["good"]);
+    const ok = await run("list");
+    expect(ok, ok.out).toMatchObject({ code: 0 });
+    expect(ok.out).toMatch(/^good +ready · 6 tools · stdio · config\.json$/m);
+
+    // 失败的服务器把环境变量的值连同终端控制序列写到 stderr:原因要在,值与控制字符不能在。
+    const noisy =
+      "process.stderr.write('\\x1b[31mbad ' + process.env.PASS + '\\x07 missing setup\\n'); process.exit(3)";
+    await run("add", "bad", "--env", "PASS=plain words", "--", process.execPath, "-e", noisy);
+    const echo = createServer((req, res) => {
+      res.writeHead(400).end(`refused ${req.headers["x-team"]}`);
+    });
+    await new Promise<void>((r) => echo.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${(echo.address() as AddressInfo).port}/mcp`;
+    await run("add", "web", "--header", "X-Team: ${FIXTURE_HEADER}", url);
+    expect(saved().web).toEqual({ url, headers: { "X-Team": "${FIXTURE_HEADER}" } });
+    // 项目文件:其余字段留着,未受信时不启动。
+    const marker = join(dir, "started");
+    writeFileSync(join(cwd, ".mcp.json"), JSON.stringify({ keep: 1, mcpServers: {} }));
+    const start = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'yes')`;
+    const local = await run("add", "--local", "mine", "--", process.execPath, "-e", start);
+    expect(local, local.out).toMatchObject({ code: 0 });
+    expect(JSON.parse(readFileSync(join(cwd, ".mcp.json"), "utf8"))).toEqual({
+      keep: 1,
+      mcpServers: { mine: { command: process.execPath, args: ["-e", start] } },
+    });
+    try {
+      const failed = await run("list");
+      expect(failed.code).toBe(1);
+      expect(failed.out).toMatch(/^good +ready/m);
+      expect(failed.out).toMatch(/^bad +failed .*code 3.*missing setup$/m);
+      expect(failed.out).toMatch(/^web +failed .*HTTP 400/m);
+      for (const hidden of ["plain words", "header-value-1234", "\x1b", "\x07"])
+        expect(failed.out).not.toContain(hidden);
+      expect(failed.out).toContain("not trusted");
+      expect(existsSync(marker)).toBe(false);
+      const config = JSON.parse(readFileSync(file, "utf8"));
+      writeFileSync(file, JSON.stringify({ ...config, defaults: { projectTrust: "always" } }));
+      expect((await run("list")).out).toMatch(/^mine +failed .*\.mcp\.json/m);
+      expect(existsSync(marker)).toBe(true);
+    } finally {
+      await new Promise<void>((r) => echo.close(() => r()));
+    }
+
+    const elsewhere = await run("remove", "mine");
+    expect(elsewhere.code).toBe(1);
+    expect(elsewhere.out).toContain("--local");
+    expect((await run("remove", "--local", "mine")).code).toBe(0);
+    expect((await run("remove", "bad")).code).toBe(0);
+    expect(Object.keys(saved())).toEqual(["good", "web"]);
+    expect(JSON.parse(readFileSync(join(cwd, ".mcp.json"), "utf8"))).toEqual({
+      keep: 1,
+      mcpServers: {},
+    });
+  }, 60000);
 
   it("bridgedName 稳定消歧;刷新保留请求顺序,真实增删与定义更新生效;toolAllowed;contentToResult 各类型", async () => {
     const long = bridgedName("s", "x".repeat(200));

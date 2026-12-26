@@ -12,6 +12,7 @@ import { SessionLogOwner } from "../src/session-log-owner.js";
 import type { BeforeOperationEvent } from "../src/session-work.js";
 import { isActiveTask, TaskSessions } from "../src/subagent.js";
 import { contentText } from "../src/tool-result.js";
+import { ownsTool } from "../src/tool-sources.js";
 import {
   applyPreset,
   type CommonArgs,
@@ -33,6 +34,7 @@ import { McpConnections } from "./mcp/connections.js";
 import { type ModelChoice, prepareChoice } from "./model-settings.js";
 import { themeSources } from "./packages.js";
 import { type ProjectExtensionReview, projectSettings, projectTrustKey } from "./project-trust.js";
+import { firstRunModel } from "./provider-registry.js";
 import type { DirectoryIssue } from "./session-directory.js";
 import { SessionInputs } from "./session-inputs.js";
 import { prepareSessionRuntime } from "./session-runtime.js";
@@ -211,7 +213,8 @@ export async function startTuiSession(options: {
   const defaults = (): SessionSetup => {
     const args = boot.resolve(runArgs());
     // 新会话与换会话的起点是用户自己的设置;项目层只在目标目录受信时由那次准备再给。
-    const values = { ...userSettings(args), model: args.model ?? boot.config.default };
+    const model = args.model ?? firstRunModel(boot.config)?.model ?? boot.config.default;
+    const values = { ...userSettings(args), model };
     return { values, tools: [], descriptions: boot.config.toolPrompts?.descriptions ?? {} };
   };
   const prepareView = (
@@ -376,6 +379,7 @@ export async function startTuiSession(options: {
         },
         snapshot,
       );
+      if (runtime?.choice.startNotice) view.note(runtime.choice.startNotice);
       for (const { message } of runtime?.templates.diagnostics ?? []) view.note(message);
       return view;
     };
@@ -765,17 +769,22 @@ export async function startTuiSession(options: {
                   skillDiscovery: prepared.runtime.skills,
                 })
               : undefined;
+          const connecting = prepared.runtime.mcp
+            .sources()
+            .filter((source) => source.state === "connecting");
           const removedTools = setup.tools.filter(
             (name) =>
               !args.disabledTools?.includes(name) &&
-              !prepared?.runtime.tools.some((tool) => tool.name === name),
+              !prepared?.runtime.tools.some((tool) => tool.name === name) &&
+              // 还在连接的服务器,工具只是没到。
+              !connecting.some((source) => ownsTool(source, name)),
           );
           if (reloading && removedTools.length)
             old.view.note(`Removed capabilities: ${removedTools.join(", ")}`);
           const missingTools = reloading ? [] : removedTools;
           const failed = prepared.runtime.mcp
             .statuses()
-            .filter((status) => status.phase !== "ready");
+            .filter((status) => status.phase !== "ready" && status.phase !== "starting");
           if (missingTools.length || failed.length) {
             let picked: string | undefined;
             do {

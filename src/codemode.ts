@@ -19,6 +19,14 @@ import {
   textResult,
 } from "./tool-result.js";
 import { rankToolSearch } from "./tool-search.js";
+import {
+  missingSources,
+  SOURCE_WAIT_MS,
+  sourcesUsedBy,
+  type ToolSource,
+  waitForSources,
+  withSources,
+} from "./tool-sources.js";
 import { defineTool, type Tool, type ToolContext, ToolOutcomeUnknownError } from "./tools.js";
 
 export type CodemodeSettings = {
@@ -373,7 +381,8 @@ function checkedSettings(input?: Partial<CodemodeSettings>): Readonly<CodemodeSe
 export function createCodemode(options: {
   log?: EventLog;
   tools: () => readonly Tool[];
-  ready?: (signal: AbortSignal) => Promise<void>;
+  /** 工具还可能陆续到齐的来源;脚本开始前只等它用到的那些。 */
+  sources?: () => readonly ToolSource[];
   active?: () => boolean;
   models?: CodemodeModelCatalog;
   settings?: Partial<CodemodeSettings>;
@@ -420,7 +429,15 @@ export function createCodemode(options: {
       const source = parseCodemodeSource(code);
       ctx.signal.throwIfAborted();
       assertActive();
-      await options.ready?.(ctx.signal);
+      const started = performance.now();
+      const configured = settings.timeoutMs || Number.POSITIVE_INFINITY;
+      const deadline = Math.min(configured, source.options.timeoutMs ?? Number.POSITIVE_INFINITY);
+      const sources = options.sources?.() ?? [];
+      await waitForSources(
+        sourcesUsedBy(source.code, sources),
+        ctx.signal,
+        Math.min(SOURCE_WAIT_MS, deadline),
+      );
       ctx.signal.throwIfAborted();
       assertActive();
       const entries = catalog(options.tools());
@@ -499,9 +516,6 @@ export function createCodemode(options: {
           }),
         );
       }
-      const configured = settings.timeoutMs || Number.POSITIVE_INFINITY;
-      const deadline = Math.min(configured, source.options.timeoutMs ?? Number.POSITIVE_INFINITY);
-      const started = performance.now();
       try {
         await reserve(ctx.signal, Math.min(deadline, settings.queueTimeoutMs));
       } catch (error) {
@@ -520,8 +534,10 @@ export function createCodemode(options: {
         release();
         throw error;
       }
+      const missing = missingSources(options.sources?.() ?? []);
       const result = await runScript({
         code: source.code,
+        ...(missing && { missing }),
         tools: sandboxTools,
         globals,
         store,
@@ -571,7 +587,7 @@ export function createCodemode(options: {
       } satisfies ToolResult;
     },
   });
-  return Object.assign(tool, {
+  return Object.assign(withSources(tool, options.sources), {
     [CORE_CODEMODE]: {
       settings,
       tools: options.tools,

@@ -19,6 +19,8 @@ export type ModelChoice = Pick<
   virtual?: boolean;
   /** 窗口数据的出处:config / models.dev / assumed。 */
   capabilitySource?: CapabilitySource;
+  /** 没定过默认模型、换用了有 key 的供应商时的一行说明;入口打一次。 */
+  startNotice?: string;
   /** 拿不到 provider 的原因(缺 key);界面据此打开登录对话框,发消息时提示。 */
   unavailable?: string;
 };
@@ -46,6 +48,8 @@ export type ModelSettings = {
   };
   /** "供应商/模型" 列表,供 /model 与补全使用。 */
   listModels(): string[];
+  /** 有 key 的官方供应商在模型目录里、没写进配置的模型,同样写作 "供应商/模型"。 */
+  catalogueModels?(): string[];
   /** 顶层配置的默认模型;defaults.model 是可移除的覆盖。 */
   defaultModel?(): string;
   /** 某模型的价格;没配置返回 undefined。会话里换过模型时按各自价格累计。 */

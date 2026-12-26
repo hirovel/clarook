@@ -23,9 +23,23 @@ MCP servers support `exposure: "direct" | "deferred" | "codemode" | "hidden"`. T
 
 Search uses local BM25 over names, descriptions, schema fields and namespace metadata; it does not execute a discovered tool, call a model or fetch remote schema references. A guessed deferred name in the same response as `tool_search` cannot execute before the next request. `/mcp` and `/inspect tools` distinguish current declarations, discoverable tools and hidden entries; context estimates use only current declarations. Loading adds definitions and may require an extra model round trip, so it does not guarantee faster tasks.
 
-Selections are branch-local facts in the original journal. Restart, session copies and text/native compaction preserve the selected route's choices without relying on summary text or editable search results. Live hiding, withdrawal and server replacement remove active choices; returning deferred tools require discovery again. Restored names that remain absent at the first request are discarded, so late registration does not resurrect them. Reload preserves selections for definitions that return in time. Children receive the dispatch-time permitted catalogue, including known unloaded deferred names, and retain their first whitelist; later unknown names do not expand it.
+Selections are branch-local facts in the original journal. Restart, session copies and text/native compaction preserve the selected route's choices without relying on summary text or editable search results. Live hiding, withdrawal and server replacement remove active choices; returning deferred tools require discovery again. Restored names that remain absent at the first request are discarded, so late registration does not resurrect them; names of a server that is still connecting are kept until it is ready or has failed. Reload preserves selections for definitions that return in time. Children receive the dispatch-time permitted catalogue, including known unloaded deferred names, and retain their first whitelist; later unknown names do not expand it.
 
 Use `/settings mcp` or the MCP rows in Settings and Ctrl+P to change server exposure or its JSON `toolExposure` map. Changes update the original user/project declaration, preserve other fields and apply to subsequent requests. Project servers can be edited only while the folder is trusted; in an untrusted folder they are not in use and the edit is refused. The same holds for signing in: `/mcp login` and `clarook mcp login` send requests to a project server's address only when the folder is trusted. Extension-owned declarations are read-only. CLI flags `--mcp-exposure 'docs=deferred'` and `--mcp-tool-exposure 'docs={"delete_*":"hidden"}'` override effective fields after source precedence, including later registrations; an overridden field is read-only in the running settings screen. These fields are registered centrally and are not copied into `defaults`.
+
+## Manage servers from the shell
+
+```sh
+clarook mcp add files -- npx -y @modelcontextprotocol/server-filesystem .
+clarook mcp add search --env 'BRAVE_API_KEY=${BRAVE_API_KEY}' -- npx -y @brave/brave-search-mcp-server
+clarook mcp add docs --header 'Authorization: Bearer ${DOCS_TOKEN}' https://mcp.example.com/mcp
+clarook mcp list
+clarook mcp remove docs
+```
+
+`add` writes the server to `mcp.servers` in your config. With `--local` (`-l`), `add` and `remove` use `mcpServers` in `./.mcp.json` instead. Everything after `--` is the command and its arguments. `--env` works for commands and `--header` for URLs; repeat them for more values. Single quotes keep the shell from replacing `${NAME}`, so the file holds the reference and not the key. A name that already exists in that file is refused; remove it first. Set other fields, such as `exposure`, in the file or with `/settings mcp`. `remove` keeps credentials stored by a sign-in and prints how to delete them.
+
+`list` connects to all configured servers at the same time and prints one line for each: `ready` with the number of tools, `failed` with the reason, or `disabled`. It starts the servers' commands and closes them afterwards. Servers from `./.mcp.json` are included only when the folder is trusted; otherwise one line on stderr says they were skipped. Configured values of `env` and `headers` and tokens are replaced with `[redacted]` in the reasons; values of up to three characters are not. The exit code is 0 when no server failed, 1 when one did, and 2 for wrong usage.
 
 ## Add web search
 
@@ -48,6 +62,17 @@ Clarook has `fetch` for a known address and no built-in search. To let the model
 
 `${BRAVE_API_KEY}` is read from the environment when the server starts, so the key is not written in the file. `enabledTools` keeps only the web search tool. With the default `codemode` exposure the tool is called through the script tool and adds nothing to the tool definitions; set `"exposure": "direct"` to declare it to the model directly. Other search servers work the same way: a stdio server takes `command`, `args` and `env`; a hosted one takes `url` and, when it needs a key, `headers`. `/mcp` shows whether the server connected and which tools it offers.
 
+## Starting servers
+
+All enabled servers connect at the same time in the background, and the session starts right away. What waits, and for whom:
+
+- The first request waits up to 10 seconds for servers with `direct` tools, and for servers whose tools an earlier part of a resumed session had already loaded. The status line shows `Connecting MCP server NAME`; Esc interrupts. A server that takes longer adds its tools to the first request after it is ready.
+- A codemode script waits only for the servers it uses, up to one minute: those whose tool names it contains, or, when it looks tools up (`searchTools`, `ALL_TOOLS`, `describeTool`, `describeNamespace`), those it names in quotes, or all of them when it names none. A script that builds a tool name at run time is not recognized; its error lists the servers that are still connecting or failed.
+- `tool_search` waits for all servers, up to one minute, and lists the ones that are missing.
+- A server with `"required": true` is always waited for, and its failure stops the session from starting.
+
+Whether `codemode` and `tool_search` are declared depends on the configuration, not on which servers have connected, so a server that becomes ready does not change the beginning of the prompt unless it has `direct` tools. `clarook once` prints on stderr the servers that failed or were still connecting when the run ended. A sub-agent waits for its servers before it starts, because its tool list is fixed at that point.
+
 A project's `.mcp.json` loads under [project trust](tools.md#project-trust), the same decision as `.clarook` extensions: `--trust`, `--no-trust`, a remembered folder or the `projectTrust` setting. With `ask`, the **Project extensions** review lists each server's `command`, `args`, `cwd`, `url`, `env` and `headers` as written in the file, so a reference such as `${AWS_SECRET_ACCESS_KEY}` is visible before you approve: on connection it is replaced with the value from your environment and handed to the command or sent to the remote server. Control characters in the file are shown escaped. The session connects from the copy of the file that the review showed. One-shot, JSON and RPC runs skip the servers of an untrusted folder and continue. Trust is remembered per folder, not per file version: after you trust a folder, later edits to its `.mcp.json` connect without another review.
 
 ## Register servers from an extension
@@ -69,7 +94,7 @@ Use `ctx.unregisterMcpServer("docs")` to withdraw it, and `ctx.getMcpServers()` 
 
 A trusted extension may start its MCP process or network connection without a second dynamic-config review. Registrations stay in this runtime, are rebuilt on reload or restart, and do not write connection definitions or credentials into the session log. Tool exposure follows the same configured rules for file and extension registrations. `/mcp login` cannot sign in to a server that an extension registered; it finds only servers declared in your config or in a trusted project's `.mcp.json`.
 
-Replacing or withdrawing a server retires its old entry points immediately. A captured call that has not been dispatched fails explicitly; an already-sent call keeps its original connection and can finish while another holder retains it. Closing the last reference can produce an unknown tool outcome; no call is redirected or automatically rerun. Opening attempts are cancelled and late results discarded. Connection failures after live registration appear as Failed without restoring the old address; required startup or initial tool-installation failures still reject candidate preparation.
+Replacing or withdrawing a server retires its old entry points immediately. A captured call that has not been dispatched fails explicitly; an already-sent call keeps its original connection and can finish while another holder retains it. Closing the last reference can produce an unknown tool outcome; no call is redirected or automatically rerun. Opening attempts are cancelled and late results discarded. Connection failures after live registration appear as Failed without restoring the old address; the failure of a `required` server at startup, including a tool name conflict, still rejects candidate preparation; for other servers it shows as Failed.
 
 Children start from their immediate parent's registration snapshot, then run their own extension factory. Subsequent changes stay local. Every dynamic child tool view remains intersected with its first allowed names, including continuation and nested tasks. Idle-tree reload prepares a candidate before replacement; failure keeps the old host, success invalidates old registration methods, and other retained sessions keep their own resources. Cleanup failures retain their connection owner for an explicit retry.
 

@@ -124,7 +124,9 @@ export function readProjectMcpFile(cwd: string): ProjectMcpFile | undefined {
         throw new Error(`mcpServers.${name} must be an object`);
     return { file, raw, servers };
   } catch (error) {
-    throw new Error(`failed to parse ${file}: ${(error as Error).message}`);
+    // 解析器的报错带着原文片段,里面可能是请求头或环境变量的值。
+    const reason = error instanceof SyntaxError ? "invalid JSON" : (error as Error).message;
+    throw new Error(`failed to parse ${file}: ${reason}`);
   }
 }
 

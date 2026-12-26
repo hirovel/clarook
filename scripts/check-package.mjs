@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -152,6 +153,13 @@ try {
     packed.files.some(({ path }) => path === "manual/extensions.md") &&
       packed.files.some(({ path }) => path === "manual/zh-CN/extensions.md"),
     "Package omitted the manual.",
+  );
+  const installedExamples = join(consumer, "node_modules", "clarook", "examples");
+  const extensionExamples = readdirSync(join(repository, "examples", "extensions"));
+  assert.deepEqual(
+    readdirSync(join(installedExamples, "extensions")).sort(),
+    extensionExamples.sort(),
+    "Package omitted example extensions.",
   );
   // npm 只对来自注册表的包执行随包的固定文件(注册表在包信息里标出 _hasShrinkwrap),本地 tarball 不执行。
   // 所以起一个本机注册表只提供 clarook,其余包转给公共注册表,再按名字安装一次。
@@ -384,6 +392,25 @@ if (lifecycle.join(",") !== "session_start,discover,session_shutdown,dispose") t
     { cwd: consumer, env },
   );
   await execute(process.execPath, ["sdk.mjs"], { cwd: consumer, env });
+  // 示例按手册给作者的那条命令检查类型:复制到包外,只有安装目录里的声明可用;@types/node 取自构建工具链。
+  const authored = join(consumer, "authored");
+  mkdirSync(authored);
+  for (const name of extensionExamples)
+    copyFileSync(join(installedExamples, "extensions", name), join(authored, name));
+  copyFileSync(join(installedExamples, "sdk", "run-turn.mts"), join(consumer, "run-turn.mts"));
+  await execute(
+    process.execPath,
+    [
+      join(repository, "node_modules/typescript/bin/tsc"),
+      ...["--noEmit", "--strict", "--target", "es2022", "--module", "preserve", "--types", "node"],
+      ...["--typeRoots", join(repository, "node_modules/@types")],
+      ...extensionExamples.map((name) => join(authored, name)),
+      join(consumer, "run-turn.mts"),
+    ],
+    { cwd: consumer, env },
+  ).catch((error) => {
+    throw new Error(`Examples do not type-check against the package:\n${error.stdout}`);
+  });
   // 缺省宿主:包外十行脚本只用包的公开入口,按配置与凭据文件选本机假模型,用内置 read 走完一轮,不手写工具。
   const defaultProject = join(consumer, "default-project");
   mkdirSync(defaultProject);
@@ -458,6 +485,13 @@ console.log(JSON.stringify({ model, tools, reads, sessionFile }));
         !ran.stderr.includes(fakeKey),
       "The API key reached the session file or the output.",
     );
+    // SDK 示例照手册的用法:复制进装了包的项目,由 Node 直接运行。
+    const example = await execute(process.execPath, ["../run-turn.mts"], {
+      cwd: defaultProject,
+      env: defaultEnv,
+      timeout: 60_000,
+    });
+    assert(example.stdout.includes("DEFAULT_SESSION_README"), "SDK example run failed.");
   } finally {
     fake.kill();
   }
@@ -495,6 +529,7 @@ console.log(JSON.stringify({ model, tools, reads, sessionFile }));
           ? [
               { name: "read", args: { path: "a.txt" } },
               { name: "grep", args: { pattern: markerB } },
+              { name: "find_todos", args: { path: "a.txt", limit: "1" } },
             ]
           : step === 3
             ? [{ name: "read", args: { path: "a.txt" } }]
@@ -633,6 +668,11 @@ export default ({ log }) => {
       "Read and search @a.txt @b.txt",
       "--extension",
       "./identity-extension.mjs",
+      // 示例直接从安装目录装载:TypeBox 与 defineTool 取自打包产物。
+      ...extensionExamples.flatMap((name) => [
+        "--extension",
+        join(installedExamples, "extensions", name),
+      ]),
       "--json",
     ]),
   );
@@ -640,7 +680,7 @@ export default ({ log }) => {
     first.ok &&
       first.text === "PACKAGE_FIRST_DONE" &&
       first.requests === 2 &&
-      first.toolCalls === 2,
+      first.toolCalls === 3,
     "Installed read/grep turn failed.",
   );
   const prefix = readFileSync(first.sessionFile);
@@ -682,10 +722,15 @@ export default ({ log }) => {
       attached.includes(`<file name="b.txt">\n${markerB}`),
     "Both attachments must reach the installed provider.",
   );
-  assert.deepEqual(initial.tools.map((tool) => tool.function.name).sort(), ["grep", "read"]);
+  assert.deepEqual(initial.tools.map((tool) => tool.function.name).sort(), [
+    "find_todos",
+    "grep",
+    "read",
+  ]);
   const results = requests[1].messages.filter((message) => message.role === "tool");
   assert(
-    results.length === 2 &&
+    results.length === 3 &&
+      results.some((message) => message.content === "No TODO or FIXME in a.txt.") &&
       results.some((message) => message.content.includes(markerA)) &&
       results.some((message) => message.content.includes(`b.txt:1:${markerB}`)),
     "Real read and native grep results did not return to the model.",
@@ -821,6 +866,7 @@ export default ({ log }) => {
       "pinned-registry-install",
       "installed-rpc-state",
       "installed-extension-identity",
+      "installed-examples",
       "installed-dist-bytes",
       "installed-owned-runtime",
       "installed-fixed-wasm",

@@ -58,6 +58,8 @@ Clarook checks the map at startup and exits with a message when an action id is 
 
 The command palette `app.palette` opens with Ctrl+P. In the main input, Ctrl+K deletes to the end of the line and Ctrl+E moves to the end of the line, as in other editors; the context workbench `app.context` opens with Alt+E. Ctrl+L opens the model picker (`app.model.select`). Alt+T cycles the effort level: auto, then each level the model declares, then auto again (`app.thinking.cycle`). Ctrl+X copies the last reply to the clipboard (`app.message.copy`). Alt+Up brings queued and paused messages back into the input, ahead of your draft (`app.message.dequeue`).
 
+Ctrl+C (`app.quit`) clears the input when it holds text or images, also while a turn runs; the turn goes on. Undo brings the text, pasted blocks and images back. With an empty input, Ctrl+C asks before exiting; choose **Exit** to leave. To exit and keep an unsent draft for the next start, open the palette with Ctrl+P and choose `/quit`.
+
 On Windows and in WSL some defaults differ, because Windows Terminal keeps Alt+Enter for full screen: a follow-up is queued with Ctrl+Q, Alt+Q brings queued messages back, and undo is Ctrl+Z on Windows and Alt+Z in WSL. Elsewhere undo is Ctrl+-. Clarook takes WSL from `WSL_DISTRO_NAME`, `WSL_INTEROP` or `WSLENV`, or from a kernel version that names Microsoft or WSL. `/help keys` shows the keys in effect.
 
 Built-in commands complete their arguments as you type: `/model`, `/login`, `/session`, `/inspect`, and `/set` with the setting name and then its value.

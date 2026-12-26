@@ -441,6 +441,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       restoredNote = undefined;
       args = prepared.args;
       choice = prepared.choice;
+      if (choice.startNotice) console.error(choice.startNotice);
       prompt = args.rest.join(" ").trim();
       if (!rpc && !prompt) throw new Error(USAGE);
       if (interruption) throw new Error("Run was interrupted during preparation.");
@@ -857,6 +858,10 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       const summary = summarize(fresh, startIndex, text, outcome, sessionFile, choice.model);
       emitResult = () => printSummary({ ...summary, ok: !truncated });
     } else if (!args.events) endLine();
+    // 答案是在没有这些服务器的情况下给出的。
+    for (const { name, state } of runtime.mcp.sources())
+      if (state === "connecting")
+        console.error(plainDisplayText(`◇ mcp ${name}: still connecting when the run ended`));
     if (typeof outcome === "object" && (truncated || !(args.json || args.events)))
       console.error(`[loop stopped: ${outcome.stopped}]`);
     if (!args.json) console.error(`[session: ${sessionFile}]`);

@@ -19,7 +19,7 @@ import { errorMessage } from "../src/providers/errors.js";
 import { setSessionSync } from "../src/recording.js";
 import { recordSessionDirectory } from "../src/session-directory.js";
 import { sessionName, setSessionName } from "../src/session-name.js";
-import { beforeOperation, cancellable, type LifecycleErrorPolicy } from "../src/session-work.js";
+import { beforeOperation, type LifecycleErrorPolicy } from "../src/session-work.js";
 import { parseMcpSetting } from "../src/settings.js";
 import {
   type ChildInfo,
@@ -30,7 +30,7 @@ import {
   type TaskToolOptions,
 } from "../src/subagent.js";
 import { systemAt, systemParts } from "../src/system-prompt.js";
-import { createToolSearch, invalidateToolSelection } from "../src/tool-discovery.js";
+import { createToolSearch, invalidateToolSelection, selection } from "../src/tool-discovery.js";
 import type { Tool } from "../src/tools.js";
 import { type CommonArgs, settingsFromArgs, skillsConfig } from "./args.js";
 import {
@@ -937,7 +937,13 @@ export async function prepareSessionRuntime(options: {
         });
       const onRun: NonNullable<AgentOptions["onRun"]> = async (notice) => {
         // 会话外完成的 MCP 登录在运行开始时接上:早于这次运行的第一个请求,工具表此时才定。
-        if (notice.phase === "start") await mcp?.reconnectSignedIn();
+        if (notice.phase === "start") {
+          await mcp?.reconnectSignedIn();
+          await mcp?.waitForDeclared(
+            selection(target.events) ?? [],
+            state.agent?.activityReceipt?.signal,
+          );
+        }
         return notify({ ...notice, type: notice.phase === "start" ? "agent_start" : "agent_end" });
       };
       let mcp: McpBridge | undefined;
@@ -985,18 +991,16 @@ export async function prepareSessionRuntime(options: {
           }),
           ...(fileHistory && { beforeWrite: fileHistoryHook(target) }),
         });
-        // 两个入口共用同scope目录与MCP就绪等待,不另外持有工具或会话状态。
+        // 两个入口共用同scope目录与MCP来源,不另外持有工具或会话状态。
         const scopeTools = () =>
           state.agent?.tools ?? tools.filter((tool) => !args.disabledTools?.includes(tool.name));
-        const resourcesReady = async (signal: AbortSignal) => {
-          await cancellable(() => mcp?.waitForPending() ?? Promise.resolve(), signal);
-        };
+        const sources = () => mcp?.sources() ?? [];
         const scopeActive = () => state.activated && !state.closed;
         base.push(
           createCodemode({
             log: target,
             tools: scopeTools,
-            ready: resourcesReady,
+            sources,
             active: scopeActive,
             ...(target === log &&
               !isSubagentLog(target) && {
@@ -1008,7 +1012,7 @@ export async function prepareSessionRuntime(options: {
           createToolSearch({
             log: target,
             tools: scopeTools,
-            ready: resourcesReady,
+            sources,
             active: scopeActive,
           }),
         );
@@ -1036,6 +1040,8 @@ export async function prepareSessionRuntime(options: {
           options.onResourcesChanged?.();
         };
         await bridge.ready();
+        // 子代理的工具表在建立时定下,之后连上的加不进去。
+        if (target !== log) await bridge.waitForPending();
         // 子任务可独立恢复;只在其资源准备成功后记录实际使用的同一根。
         if (target !== log)
           recordSessionDirectory(target, cwd, environmentFor(args.promptSections)(cwd));
@@ -1367,7 +1373,7 @@ export async function prepareSessionRuntime(options: {
               )
               .map((tool) => tool.name),
           );
-          await root.mcp.waitForPending();
+          await root.mcp.waitForPending(name);
           options.onResourcesChanged?.();
         },
       };

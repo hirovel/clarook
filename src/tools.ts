@@ -5,7 +5,7 @@ import type { ToolOutput } from "./exchange.js";
 import { jsonSnapshot } from "./json-snapshot.js";
 import type { ResolvedModel } from "./model.js";
 import type { ToolExecutionResult } from "./tool-execution.js";
-import type { ToolContent, ToolResult } from "./tool-result.js";
+import { type ToolContent, type ToolResult, textResult } from "./tool-result.js";
 import { cloneToolValue, convertToolValue } from "./tool-values.js";
 
 /**
@@ -107,9 +107,22 @@ export type Tool<S extends TSchema = TSchema> = {
   concurrency?: "parallel" | "sequential";
 };
 
-/** 定义处获得 Static<S> 的参数类型推导;运行期原样返回。 */
-export function defineTool<S extends TSchema>(tool: Tool<S>): Tool<S> {
-  return tool;
+/**
+ * 定义处获得 Static<S> 的参数类型推导。execute 可以直接返回一段文字,在这里变成一个文字块:
+ * Tool 的执行合同仍只有 ToolResult 一种,执行器不认字符串。
+ */
+export function defineTool<S extends TSchema>(
+  tool: Omit<Tool<S>, "execute"> & {
+    execute(args: Static<S>, ctx: ToolContext): Promise<ToolResult | string>;
+  },
+): Tool<S> {
+  return {
+    ...tool,
+    async execute(args, ctx) {
+      const result = await tool.execute(args, ctx);
+      return typeof result === "string" ? textResult(result) : result;
+    },
+  };
 }
 
 export type ValidationResult = { ok: true; value: unknown } | { ok: false; error: string };

@@ -231,6 +231,9 @@ export class RuntimeStatus implements Component {
             : view.reasoningView
               ? "Receiving thinking"
               : this.phase;
+      // 第一次请求前在等声明给模型的 MCP 服务器,还没有发给模型。
+      const servers = ctx.deps.mcp?.waitingFor?.() ?? [];
+      if (servers.length) label = `Connecting MCP server ${servers.join(", ")}`;
     }
     const urgent = this.outcome === "failed" || this.outcome === "local-failed";
     if (busy && !urgent && this.working.message !== undefined) label = this.working.message;

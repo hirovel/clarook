@@ -331,6 +331,95 @@ describe("能力数据的顺序", () => {
   });
 });
 
+describe("目录模型与首次运行", () => {
+  // 这一处覆盖真实配置、凭据与目录三方的接线:改用手写的 ModelSettings 就看不出中转站被塞进官方模型。
+  it("有 key 的官方供应商列出目录里能用的模型,选中即按目录数据工作;中转站不列;没定过默认时用第一家有 key 的", async () => {
+    const dir = testDirectory("catalogue-models-");
+    vi.stubEnv("CLAROOK_HOME", dir);
+    vi.stubEnv("CLAROOK_CONFIG", join(dir, "config.json"));
+    vi.stubEnv("CLAROOK_CREDENTIALS", join(dir, "credentials.json"));
+    for (const name of ["DEEPSEEK_API_KEY", "OPENAI_API_KEY"]) vi.stubEnv(name, "");
+    vi.stubEnv("ANTHROPIC_API_KEY", "fixture-only");
+    const opened = (config?: object) => {
+      if (config) writeFileSync(join(dir, "config.json"), JSON.stringify(config));
+      return new ProviderRegistry(bootstrap());
+    };
+    try {
+      const scope = opened();
+      const listed = scope.settings.catalogueModels?.() ?? [];
+      expect(listed).toContain("anthropic/claude-opus-5-6");
+      // 没有 key 的两家不列;已弃用的、已写在配置里的不列。
+      expect(listed.filter((name) => !name.startsWith("anthropic/"))).toEqual([]);
+      expect(listed).not.toContain("anthropic/claude-opus-4-5");
+      expect(listed).not.toContain("anthropic/claude-opus-5");
+      expect(scope.settings.listModels()).toContain("anthropic/claude-opus-5");
+      expect(scope.settings.listModels()).not.toContain("anthropic/claude-opus-5-6");
+      const picked = scope.choose("anthropic/claude-opus-5-6");
+      expect(picked).toMatchObject({
+        contextWindow: 1_000_000,
+        capabilitySource: "models.dev",
+        price: { input: 4, output: 20, cacheRead: 0.2 },
+        effortLevels: ["low", "medium", "high", "xhigh", "max"],
+      });
+      expect(picked.provider.wire?.({ messages: [] }, [], { effort: "high" })).toMatchObject({
+        thinking: { type: "adaptive" },
+        max_tokens: 128_000,
+      });
+      // 目录只列 budget_tokens 的模型不认 adaptive:按预算写法发。
+      expect(
+        scope
+          .choose("anthropic/claude-haiku-4-5")
+          .provider.wire?.({ messages: [] }, [], { effort: "low" }),
+      ).toMatchObject({ thinking: { type: "enabled", budget_tokens: 2048 } });
+
+      // 首次运行:内置默认的 deepseek 没有 key,按配置里的先后取第一家有 key 的、它列表里的第一个。
+      const first = scope.choose();
+      expect(`${first.providerName}/${first.model}`).toBe("anthropic/claude-opus-5");
+      expect(first.startNotice).toMatch(/anthropic\/claude-opus-5.*deepseek/);
+      expect(readFileSync(join(dir, "config.json"), "utf8")).toContain(
+        '"default": "deepseek-flash"',
+      );
+      // 用户写过的默认(哪怕指向同一个模型)不换。
+      expect(() =>
+        opened({ ...CONFIG_TEMPLATE, default: "deepseek/deepseek-flash" }).choose(),
+      ).toThrow(/no API key for provider deepseek/);
+      // 登记供应商的扩展自己定模型表。
+      scope.register("plugin", "anthropic", { models: ["only-this"] });
+      expect(scope.settings.catalogueModels?.()).toEqual([]);
+      scope.dispose();
+
+      const relay = opened({
+        default: "relay/claude-opus-5",
+        providers: {
+          relay: {
+            protocol: "anthropic",
+            baseUrl: "https://relay.example.com",
+            apiKey: "fixture-only",
+            models: ["claude-opus-5"],
+          },
+          // 官方地址配了另一种协议:目录说的是 Responses,不替它列。
+          chat: {
+            protocol: "openai",
+            baseUrl: "https://api.openai.com/v1",
+            apiKey: "fixture-only",
+            models: ["gpt-5.6"],
+          },
+          mine: {
+            protocol: "openai",
+            baseUrl: "https://api.deepseek.com/v1/",
+            apiKey: "fixture-only",
+            models: ["deepseek-flash"],
+          },
+        },
+      });
+      expect(relay.settings.catalogueModels?.()).toEqual(["mine/deepseek-v4-pro"]);
+      relay.dispose();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe("推导", () => {
   it("models.dev 命中:配置里只写名字,生效数据全来自登记簿;出处 models.dev", () => {
     const inf = inferModelConfig("deepseek", DS, "deepseek-v4-flash-vision-exp", REG);

@@ -31,7 +31,7 @@ export type {
   NavigationResult,
 } from "./session-work.js";
 export { TaskSessions } from "./subagent.js";
-export type { Tool } from "./tools.js";
+export { defineTool, type Tool } from "./tools.js";
 
 export type DefaultSessionHostOptions = Partial<
   Omit<SessionHostOptions, "log" | "provider" | "tools" | "onContinuationError">

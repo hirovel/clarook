@@ -24,7 +24,11 @@ export const APP_KEYBINDINGS = {
     defaultKeys: "escape",
     description: "Interrupt the run, release the selection or return to live output",
   },
-  "app.quit": { defaultKeys: "ctrl+c", description: "Confirm exit", scope: "always" },
+  "app.quit": {
+    defaultKeys: "ctrl+c",
+    description: "Clear the draft; with an empty draft, confirm exit",
+    scope: "always",
+  },
   "app.save": {
     defaultKeys: "ctrl+s",
     description: "Retry saving session records; save an unverified key in the login dialog",

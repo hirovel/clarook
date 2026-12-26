@@ -219,9 +219,19 @@ describe("tool discovery", () => {
       log,
       tools: () => tools,
       active: () => !retired,
-      ready: async (readySignal) => {
-        if (readySignal === controller.signal) controller.abort();
-      },
+      sources: () => [
+        {
+          name: "docs",
+          prefixes: ["mcp__docs__"],
+          exposures: ["deferred"],
+          // 等这台服务器的时候用户取消。
+          state: controller.signal.aborted ? "ready" : "connecting",
+          get settled() {
+            queueMicrotask(() => controller.abort());
+            return new Promise<void>(() => {});
+          },
+        },
+      ],
     });
     for (const args of [{ query: " " }, { query: "read", limit: 0 }, { query: "read", limit: 1.5 }])
       await expect(search.execute(args, { signal: signal() })).rejects.toThrow();

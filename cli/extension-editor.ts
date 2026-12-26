@@ -118,6 +118,13 @@ export class ExtensionEditor implements EditorComponent {
     this.call((editor) => editor.setText(text));
     this.text = this.getExpandedText();
   }
+  /** 扩展换上的编辑器没有 clear 时返回 false:撤销找不回草稿,宿主就不清。 */
+  clear(restored?: () => void): boolean {
+    if (!this.current.clear) return false;
+    this.call((editor) => editor.clear?.(restored));
+    this.text = this.getExpandedText();
+    return true;
+  }
   handleInput(data: string): void {
     if (this.guarded) this.guarded.handleInput(data);
     else this.call((editor) => editor.handleInput(data));

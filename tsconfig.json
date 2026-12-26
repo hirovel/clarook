@@ -11,7 +11,11 @@
     "noUnusedParameters": true,
     "skipLibCheck": true,
     "types": ["node"],
-    "noEmit": true
+    "noEmit": true,
+    "paths": {
+      "clarook": ["./src/sdk.ts"],
+      "clarook/dist/*.js": ["./*.ts"]
+    }
   },
-  "include": ["src", "cli", "tests", "scripts"]
+  "include": ["src", "cli", "tests", "scripts", "examples"]
 }

@@ -27,10 +27,19 @@ let current: Generation = { references: 1, typescript: new Map() };
 const typescriptFiles = [".ts", ".mts", ".cts"];
 let typescriptLoader: Promise<Jiti> | undefined;
 
-/** 扩展按包名导入 Clarook 时拿到本进程已加载的那一份模块,类与注册表才相同。 */
-async function hostModules(): Promise<
-  { alias: Record<string, string> } | { virtualModules: Record<string, unknown> }
-> {
+/**
+ * 扩展按包名导入 Clarook 时拿到本进程已加载的那一份模块,类与注册表才相同。
+ * 随包类型里的 schema 来自 @sinclair/typebox,所以这个名字也给同一份;只认这一个:
+ * typebox 是另一个包(1.x),类型与这里不通;/value、/compiler 工具用不到,内核在执行前已校验参数。
+ */
+async function hostModules(): Promise<{
+  alias?: Record<string, string>;
+  virtualModules: Record<string, unknown>;
+}> {
+  // 不走 alias:它按前缀替换,会把扩展自己装的 @sinclair/typebox/value 改成不存在的路径。
+  const virtualModules: Record<string, unknown> = {
+    "@sinclair/typebox": await import("@sinclair/typebox"),
+  };
   // 源码运行时本文件在 cli/,打包后所有块平铺在 dist/bundle/。
   const fromSource = import.meta.url.endsWith(".ts");
   const root = new URL(fromSource ? "../" : "../../", import.meta.url);
@@ -47,9 +56,9 @@ async function hostModules(): Promise<
       alias: Object.fromEntries(
         entries.map(([name, target]) => [name, fileURLToPath(new URL(target.import, root))]),
       ),
+      virtualModules,
     };
   // 源码的 .ts 会被 jiti 再转译出第二份实例;改为交出已由宿主装载器导入的模块。
-  const virtualModules: Record<string, unknown> = {};
   for (const [name, target] of entries)
     virtualModules[name] = await import(
       new URL(target.types.replace(/^\.\/dist\//, "./").replace(/\.d\.ts$/, ".ts"), root).href

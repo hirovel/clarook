@@ -6,7 +6,7 @@
 
 TypeScript 扩展（`.ts`、`.mts`、`.cts`）在加载时编译，完整的语法都能用：enum、namespace、构造参数属性，相对导入可以不写扩展名，也可以写成 `.js`。JavaScript 扩展（`.js`、`.mjs`）由 Node 原样导入。一次运行里第一个 TypeScript 扩展会加载编译器，约需 140 毫秒；之后每个文件多几毫秒。编译结果不缓存到磁盘。
 
-TypeScript 扩展可以按包名导入 Clarook，拿到的是正在运行的那一份：`import { EventLog } from "clarook";` 或 `import { commandContext } from "clarook/dist/cli/extensions.js";`。其余可用的名字是 `clarook/dist/src/agent.js`、`clarook/dist/src/log.js`、`clarook/dist/src/model.js`、`clarook/dist/src/subagent.js`。JavaScript 扩展没有这层映射。包的 `dependencies` 里不要写 `clarook`。
+TypeScript 扩展可以按包名导入 Clarook，拿到的是正在运行的那一份：`import { EventLog } from "clarook";` 或 `import { commandContext } from "clarook/dist/cli/extensions.js";`。其余可用的名字是 `clarook/dist/src/agent.js`、`clarook/dist/src/log.js`、`clarook/dist/src/model.js`、`clarook/dist/src/subagent.js`。描述工具参数用的 `@sinclair/typebox` 也指向正在运行的那一份。JavaScript 扩展没有这层映射。包的 `dependencies` 里不要写 `clarook`。
 
 自动扩展来自 `CLAROOK_HOME/extensions`（通常为 `~/.clarook/extensions`）与 `<会话根>/.clarook/extensions`。支持平铺 `.ts`、`.js`、`.mjs` 文件，以及直接子目录中的一个 `index.ts`、`index.js` 或 `index.mjs`，按此优先顺序选择。不向祖先搜索、不递归、不读取包清单。来源按路径排序，依次加载个人、项目、显式选择。同一物理文件的自动引用只加载一次，显式选择优先；已有显式重复与名称冲突仍报错。
 
@@ -37,6 +37,75 @@ export default () => ({
   }],
 });
 ```
+
+## 添加工具
+
+下面是一个完整的扩展，带一个工具。存成 `find-todos.ts`，运行 `clarook --extension ./find-todos.ts`。不需要安装别的东西。
+
+```ts
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { Type } from "@sinclair/typebox";
+import { defineTool } from "clarook";
+import type { Extension, ExtensionContext } from "clarook/dist/cli/extensions.js";
+
+export default ({ cwd }: ExtensionContext): Extension => ({
+  tools: [
+    defineTool({
+      name: "find_todos",
+      description: "List the TODO and FIXME comments in one file, with line numbers.",
+      parameters: Type.Object({
+        path: Type.String({ description: "File to read, relative to the project folder" }),
+        limit: Type.Optional(
+          Type.Integer({ minimum: 1, description: "Most lines to return. Default: 20" }),
+        ),
+      }),
+      concurrency: "parallel",
+      async execute({ path, limit = 20 }, { signal }) {
+        const text = await readFile(resolve(cwd, path), { encoding: "utf8", signal });
+        const found = text
+          .split("\n")
+          .map((line, index) => `${index + 1}: ${line.trim()}`)
+          .filter((line) => /\b(TODO|FIXME)\b/.test(line));
+        if (found.length === 0) return `No TODO or FIXME in ${path}.`;
+        return {
+          content: [{ type: "text", text: found.slice(0, limit).join("\n") }],
+          details: { total: found.length },
+        };
+      },
+    }),
+  ],
+});
+```
+
+- `name` 与 `description` 是模型挑选工具时读到的内容。
+- `parameters` 列出参数。Clarook 把它作为 JSON Schema 发给模型。每个参数都写 `description`，模型才知道该填什么。`Type.Optional` 表示这个参数可以不给。
+- `execute` 运行之前，Clarook 先校验参数。简单的不符会转换，例如把 `"20"` 转成 `20`。仍然不符时工具不运行，模型收到原因。
+- `defineTool` 让 `execute` 的参数带上 `parameters` 里的类型。
+- `execute` 返回一段文字，或一个对象，对象的 `content` 是文字块与图片块的列表。`details` 存进会话供界面使用，不发给模型。要报告失败，就抛出错误，或返回 `isError: true`。
+- 用户中断时 `signal` 会取消。把它传给可能耗时的操作。
+- `concurrency: "parallel"` 表示 `execution` 设置为 `parallel` 时，这个工具可以和别的工具同时运行。只给不改动任何东西的工具用。
+
+只提供 `@sinclair/typebox` 这一个名字。另一个包 `typebox`，以及 `@sinclair/typebox/value` 这样的子路径，都不提供。JavaScript 扩展把 `parameters` 写成普通的 JSON Schema 对象，返回对象形式的结果。Clarook 把这份 schema 发给模型，但不按它校验参数。
+
+要在编辑器里看到类型，或用 `tsc` 检查，就把类型装在扩展旁边。TypeBox 要用下面这个确切版本，别的版本类型对不上：
+
+```bash
+npm install --save-dev clarook @sinclair/typebox@0.34.52 @types/node typescript
+npx tsc --noEmit --strict --target es2022 --module preserve --types node find-todos.ts
+```
+
+Clarook 的安装包里有这个文件和另外几个示例。全局安装时，它们在 `$(npm root -g)/clarook/examples`。
+
+| 文件 | 内容 |
+|---|---|
+| [`extensions/find-todos.ts`](../../examples/extensions/find-todos.ts) | 上面的工具 |
+| [`extensions/note.ts`](../../examples/extensions/note.ts) | 命令 `/note`，把笔记存进会话文件 |
+| [`extensions/tool-count.ts`](../../examples/extensions/tool-count.ts) | 状态文字，统计已完成的工具调用 |
+| [`extensions/protect-files.ts`](../../examples/extensions/protect-files.ts) | 审批钩子，`write` 或 `edit` 要改 `.env` 或锁文件时先询问 |
+| [`sdk/run-turn.mts`](../../examples/sdk/run-turn.mts) | 用 [SDK](sdk.md) 执行一个任务的脚本 |
+
+把 SDK 脚本复制到装有 `clarook` 的项目里，运行 `node run-turn.mts "Summarize the README."`。
 
 ## 登记供应商与虚拟模型
 

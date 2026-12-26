@@ -6,9 +6,48 @@
 
 Clarook 以你账户的权限执行每个工具调用，事先不询问。`bash` 命令能读、改、删你的用户能碰到的任何东西，也能访问本机能访问的任何网络。Clarook 没有沙箱，也没有危险命令表；提示词不能让模型可靠到足以替代沙箱。要限定 agent 能碰什么，就限定它在哪里运行：
 
-- 放进容器、虚拟机，或只能看到项目的专用用户下运行。把 `CLAROOK_HOME` 指到那个环境里的目录，配置与登录信息留在那里，看不到你真实的主目录。
+- 放进[容器](#在容器里运行)、虚拟机，或只能看到项目的专用用户下运行。把 `CLAROOK_HOME` 指到那个环境里的目录，配置与登录信息留在那里，看不到你真实的主目录。
 - 给它只够完成任务的凭据：只能推送一个仓库的令牌，只读不删的云端角色。
 - 项目放在版本控制下。`/files` 能恢复 `write` 和 `edit` 改过的文件，撤销不了 `bash` 做的事。
+
+### 在容器里运行
+
+这个做法用不需要 root 的 Podman。agent 看得到项目目录和它自己的数据，看不到你主目录里的其他内容。把下面的内容存成 `Containerfile`，项目需要的工具加在 `apt-get install` 那一行：
+
+```dockerfile
+FROM docker.io/library/node:22-trixie-slim
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates git \
+  && rm -rf /var/lib/apt/lists/*
+RUN npm install -g clarook
+ENV CLAROOK_HOME=/clarook
+ENTRYPOINT ["clarook"]
+```
+
+镜像构建一次即可。要换成更新的 Clarook，加上 `--no-cache` 再构建一次：
+
+```bash
+podman build -t clarook - < Containerfile
+```
+
+然后在项目目录里启动。不要在主目录里启动，因为容器拿到的就是当前目录。第一行读入 key，不显示出来：
+
+```bash
+read -rs DEEPSEEK_API_KEY && export DEEPSEEK_API_KEY
+podman run --rm -it --init \
+  -v "$PWD:$PWD:Z" -w "$PWD" \
+  -v clarook-home:/clarook \
+  -e DEEPSEEK_API_KEY \
+  clarook
+```
+
+- **项目。** 目录在容器里的路径不变。agent 在里面的改动就是对你真实文件的改动。`:Z` 让容器在开启 SELinux 的系统（例如 Fedora）上也能使用这个目录。
+- **key。** `-e` 后面只写名字，值取自你的 shell。key 不在镜像里，也不在进程列表里。换别的供应商就用它的变量，例如 `ANTHROPIC_API_KEY`。也可以去掉与 key 有关的两行，改用 `/login`，key 会存在 `clarook-home` 卷里。两种方式下，agent 运行的命令都读得到 key，所以用一个有额度上限的 key。
+- **会话。** 配置、登录信息和会话文件都在 `clarook-home` 卷里，不在你的主目录里。会话在 `/clarook/sessions` 下。容器删除后它们还在。`podman volume export clarook-home -o clarook-home.tar` 把它们复制出来。`podman volume rm clarook-home` 删除它们。
+- **`--init`。** 先起一个小进程，转发停止信号，并清理已结束的后台命令。
+- **网络。** 容器需要网络才能连到供应商。agent 的命令也能使用同一个网络，包括你局域网里的其他机器。
+
+参数写在末尾，例如把最后一行换成 `clarook once "Run the tests"`。rootless 模式的 Docker 接受同样的选项。如果 Docker 守护进程以 root 运行，agent 写的文件归 root 所有，git 也会拒绝这个目录，所以那种情况不要原样照用。
 
 ### 项目信任
 

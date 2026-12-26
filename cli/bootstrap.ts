@@ -14,6 +14,7 @@ import {
   findApiKey,
   type KernelConfig,
   loadConfig,
+  loadCredentials,
   modelNames,
   type ProviderConfig,
   type Resolved,
@@ -64,6 +65,7 @@ import {
 import {
   capabilityNote,
   catalogProviders,
+  catalogueModels,
   fetchRegistry,
   inferModelConfig,
   type Registry,
@@ -206,6 +208,7 @@ export function bootstrap(): Bootstrap {
       contextWindow: caps.contextWindow,
       ...(caps.maxTokens !== undefined && { maxTokens: caps.maxTokens }),
       ...(caps.effortLevels && { effortLevels: caps.effortLevels }),
+      ...(caps.thinkingMode && !r.thinkingMode && { thinkingMode: caps.thinkingMode }),
       ...(caps.price && { price: caps.price }),
       ...(options?.cacheRetention && { cacheRetention: options.cacheRetention }),
       ...(caps.imageInput !== undefined && { imageInput: caps.imageInput }),
@@ -254,6 +257,15 @@ export function bootstrap(): Bootstrap {
     },
     listModels: () =>
       Object.entries(config.providers).flatMap(([pn, p]) => modelNames(p).map((m) => `${pn}/${m}`)),
+    // 与能力数据用同一份登记簿:列出来的模型一定查得到窗口、价格与写法。
+    catalogueModels: () => {
+      const credentials = loadCredentials();
+      return Object.entries(config.providers).flatMap(([name, p]) =>
+        findApiKey(name, p, process.env, credentials)
+          ? catalogueModels(registryNow, p).map((model) => `${name}/${model}`)
+          : [],
+      );
+    },
     switchModel: (name) => choose(name),
     setKey: (providerName, key) => {
       setApiKey(config, providerName, key);

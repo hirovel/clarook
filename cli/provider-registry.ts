@@ -4,8 +4,11 @@ import { isDeepStrictEqual } from "node:util";
 import type { CodemodeModel } from "../src/codemode-models.js";
 import {
   type CacheRetention,
+  CONFIG_TEMPLATE,
   createProvider,
   findApiKey,
+  type KernelConfig,
+  loadCredentials,
   type ModelConfig,
   modelNames,
   type ProviderConfig,
@@ -103,6 +106,32 @@ function previousModel(events: readonly AgentEvent[]): ModelIdentity | undefined
   return undefined;
 }
 
+/**
+ * 用户没定过默认模型,而内置默认的供应商没有 key:换用配置里第一家有 key 的供应商,取它模型列表的第一个。
+ * 供应商与模型的先后都照配置文件;没改过的文件就是模板的先后(deepseek、anthropic、openai)。
+ * “没定过”按 default 与模板逐字相同判断:/model default 写的是 供应商/模型,手写别的值也不同,都不换。
+ * 不写配置:下次启动重新判断,用户补上 deepseek 的 key 后内置默认照常生效。
+ */
+export function firstRunModel(
+  config: KernelConfig,
+  providers: Record<string, ProviderConfig> = config.providers,
+): { model: string; notice: string } | undefined {
+  if (config.default !== CONFIG_TEMPLATE.default) return undefined;
+  const credentials = loadCredentials();
+  const usable = ([name, p]: [string, ProviderConfig]) =>
+    findApiKey(name, p, process.env, credentials) !== undefined;
+  const entries = Object.entries(providers);
+  const builtin = entries.find(([, p]) => modelNames(p).includes(config.default));
+  if (!builtin || builtin[1].requiresApiKey === false || usable(builtin)) return undefined;
+  const found = entries.find((entry) => entry[1].models.length > 0 && usable(entry));
+  if (!found) return undefined;
+  const model = `${found[0]}/${modelNames(found[1])[0]}`;
+  return {
+    model,
+    notice: `Using ${model}: no API key for ${builtin[0]}, the built-in default. Change it with /model or --model.`,
+  };
+}
+
 function native(definition: ProviderRegistration): definition is NativeProviderRegistration {
   return "create" in definition;
 }
@@ -146,6 +175,13 @@ export class ProviderRegistry {
         if (!this.virtualDefinition(name)) this.resolve(name);
       }),
       listModels: () => this.summaries().flatMap((p) => p.models.map((m) => `${p.name}/${m}`)),
+      // 扩展登记的供应商由扩展定模型表,目录不往里加;与虚拟模型同名的也不列。
+      catalogueModels: () =>
+        (boot.settings.catalogueModels?.() ?? []).filter(
+          (locator) =>
+            !this.registrations.has(locator.slice(0, locator.indexOf("/"))) &&
+            !this.virtuals.has(locator),
+        ),
       llama: {
         routers: () => llamaRouters(boot.config),
         sync: (only) =>
@@ -429,6 +465,10 @@ export class ProviderRegistry {
 
   choose(name?: string, retained?: ModelChoice): ModelChoice {
     this.assertActive();
+    if (name === undefined && !this.virtualDefinition(this.boot.config.default)) {
+      const start = firstRunModel(this.boot.config, this.configProviders());
+      if (start) return { ...this.choose(start.model), startNotice: start.notice };
+    }
     const requested = name ?? this.boot.config.default;
     const keep =
       retained && requested === `${retained.providerName}/${retained.model}` ? retained : undefined;

@@ -44,7 +44,13 @@ function run(
   opts: {
     cwd: string;
     env: Record<string, string>;
-    input?: (output: { stdout: string; stderr: string }, send: (text: string) => void) => void;
+    input?: (
+      output: { stdout: string; stderr: string },
+      send: (text: string) => void,
+      end: () => void,
+    ) => void;
+    /** 起动后立刻写进标准输入;有些入口收到第一行之前不输出。 */
+    start?: string;
   },
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolveRun) => {
@@ -55,9 +61,15 @@ function run(
     });
     const timeout = opts.input ? setTimeout(() => child.kill(), 15000) : undefined;
     child.stdin?.on("error", () => {});
+    if (opts.start) child.stdin?.write(opts.start);
     let stdout = "";
     let stderr = "";
-    const interact = () => opts.input?.({ stdout, stderr }, (text) => child.stdin?.write(text));
+    const interact = () =>
+      opts.input?.(
+        { stdout, stderr },
+        (text) => child.stdin?.write(text),
+        () => child.stdin?.end(),
+      );
     child.stdout?.on("data", (d) => {
       stdout += d;
       interact();
@@ -101,7 +113,14 @@ async function fakeModel(): Promise<{
         : String(user).includes("BACKGROUND PROBE")
           ? // 后台进程换到根目录:Windows 上活着的进程占着它的工作目录,临时目录会删不掉。
             [["bash", { command: "(cd / && sleep 30) & echo started" }]]
-          : undefined;
+          : String(user).includes("EXAMPLES PROBE")
+            ? // limit 发成字符串:按 schema 转成整数,说明扩展里的 Type 与内核认得的是同一套。
+              [
+                ["find_todos", { path: "app.ts", limit: "1" }],
+                ["find_todos", { path: "AGENTS.md" }],
+                ["write", { path: ".env", content: "KEY=1" }],
+              ]
+            : undefined;
       if (probe && results.length === 0) {
         const calls = probe.map(([name, args], index) => ({
           index,
@@ -1206,6 +1225,32 @@ export default async ({log})=>{log.append(${trigger});await new Promise(resolve=
     expect(existsSync(cfg)).toBe(true);
     const created = JSON.parse(readFileSync(cfg, "utf8")) as { default: string };
     expect(created.default).toBe("deepseek-flash");
+    // 没定过默认、另一家有 key:换用那一家,stderr 说一行,stdout 只有答案,配置不动;续接时沿用记下的模型。
+    const model = await fakeModel();
+    const sessions = join(tmp, "first-run-sessions");
+    const keyed = JSON.stringify({
+      ...created,
+      providers: {
+        ...(created as { providers?: object }).providers,
+        other: { protocol: "openai", baseUrl: model.url, apiKey: "k", models: ["m1", "m2"] },
+      },
+      sessionsDir: sessions,
+      defaults: { offline: true },
+    });
+    writeFileSync(cfg, keyed);
+    const started = await run(RUN, ["你好"], { cwd: tmp, env });
+    expect(started.code, started.stderr).toBe(0);
+    expect(started.stderr.match(/^Using other\/m1: .*deepseek.*$/gm)).toHaveLength(1);
+    expect(started.stdout).not.toContain("Using other/m1");
+    expect(readFileSync(cfg, "utf8")).toBe(keyed);
+    const resumed = await run(RUN, ["--continue", "再来"], { cwd: tmp, env });
+    expect(resumed.code, resumed.stderr).toBe(0);
+    expect(resumed.stderr).not.toContain("Using other/m1");
+    expect(model.bodies.map((body) => (JSON.parse(body) as { model: string }).model)).toEqual([
+      "m1",
+      "m1",
+    ]);
+    await model.close();
     writeFileSync(cfg, "{ not json");
     const broken = await run(RUN, ["你好"], { cwd: tmp, env });
     expect(broken.code).toBe(2);
@@ -1702,6 +1747,74 @@ globalThis.fetch = (input, init) => {
       followUpMode: "one-at-a-time",
     });
 
+    // 随包的示例扩展一起装载:工具两种返回写法、命令、状态、写保护;SDK 示例对着同一个假模型跑一轮。
+    writeFileSync(join(project, "app.ts"), "// TODO: first\nlet a = 1;\n// FIXME second\n");
+    const examples = readdirSync("examples/extensions").map((name) =>
+      resolve("examples/extensions", name),
+    );
+    const env = { CLAROOK_CONFIG: cfg, CLAROOK_CREDENTIALS: join(tmp, "no-credentials.json") };
+    const pending = [
+      // 命令回执到了再开始一轮;写保护的确认回答"否"。
+      [/"id":"list"/, () => '{"id":"go","type":"prompt","message":"EXAMPLES PROBE"}'],
+      [
+        /"id":"([^"]+)","method":"confirm"/,
+        (id: string) => `{"type":"extension_ui_response","id":"${id}","confirmed":false}`,
+      ],
+    ] as [RegExp, (id: string) => string][];
+    const shown = await run(
+      MAIN,
+      ["rpc", "--offline", ...examples.flatMap((path) => ["--extension", path])],
+      {
+        cwd: project,
+        env,
+        input: ({ stdout }, send, end) => {
+          const [seen, reply] = pending[0] ?? [];
+          const match = seen?.exec(stdout);
+          if (match && reply) {
+            pending.shift();
+            send(`${reply(match[1] ?? "")}\n`);
+          }
+          if (stdout.includes('"agent_settled"')) end();
+        },
+        start:
+          '{"id":"save","type":"prompt","message":"/note buy milk"}\n{"id":"list","type":"prompt","message":"/note"}\n',
+      },
+    );
+    expect(shown.code, shown.stderr).toBe(0);
+    const requests = shown.stdout
+      .trim()
+      .split("\n")
+      .map(
+        (line) => JSON.parse(line) as { method?: string; message?: string; statusText?: string },
+      );
+    expect(requests.flatMap((r) => (r.method === "notify" ? [r.message] : []))).toEqual([
+      "Note saved.",
+      "- buy milk",
+    ]);
+    expect(requests.filter((r) => r.method === "setStatus").at(-1)?.statusText).toBe("tools 2");
+    const answers = (JSON.parse(model.bodies.at(-1) as string).messages as { content: string }[])
+      .slice(-3)
+      .map((message) => message.content);
+    expect(answers[0]).toBe("1: // TODO: first");
+    expect(answers[1]).toBe("No TODO or FIXME in AGENTS.md.");
+    expect(answers[2]).toContain(".env is protected");
+    expect(existsSync(join(project, ".env"))).toBe(false);
+    const embedded = await run(resolve("examples/sdk/run-turn.mts"), ["你好"], {
+      cwd: project,
+      // tsx 只在当前目录找 tsconfig;示例按包名导入,映射写在仓库的那一份里。
+      env: { ...env, TSX_TSCONFIG_PATH: resolve("tsconfig.json") },
+    });
+    expect(embedded.code, embedded.stderr).toBe(0);
+    expect(embedded.stdout).toBe("收到:你好\n");
+    // 手册里的完整示例就是示例文件;类型检查命令里的 TypeBox 版本就是所依赖的版本,差一个补丁号类型就对不上。
+    const { dependencies } = JSON.parse(readFileSync("package.json", "utf8"));
+    for (const page of ["manual/extensions.md", "manual/zh-CN/extensions.md"]) {
+      const text = readFileSync(page, "utf8").replaceAll("\r\n", "\n");
+      const example = readFileSync("examples/extensions/find-todos.ts", "utf8");
+      expect(text).toContain(`\`\`\`ts\n${example.replaceAll("\r\n", "\n")}\`\`\``);
+      expect(text).toContain(`@sinclair/typebox@${dependencies["@sinclair/typebox"]} `);
+    }
+
     // 一次性入口同样展开模板的斜杠调用。
     mkdirSync(join(project, ".clarook", "prompts"), { recursive: true });
     writeFileSync(join(project, ".clarook", "prompts", "greet.md"), "Say hello to $ARGUMENTS\n");
@@ -1710,10 +1823,16 @@ globalThis.fetch = (input, init) => {
     const failing = {
       command: process.execPath,
       args: ["-e", "console.error('no API token'); process.exit(3)"],
+      // 声明给模型的服务器让第一次请求等,失败一定早于回答。
+      exposure: "direct",
     };
+    const stuck = { command: process.execPath, args: ["-e", "setTimeout(() => {}, 9000)"] };
     writeFileSync(
       withBroken,
-      JSON.stringify({ ...JSON.parse(readFileSync(cfg, "utf8")), mcp: { servers: { failing } } }),
+      JSON.stringify({
+        ...JSON.parse(readFileSync(cfg, "utf8")),
+        mcp: { servers: { failing, stuck } },
+      }),
     );
     const invoked = await run(RUN, ["/greet 世界", "--json"], {
       cwd: project,
@@ -1721,6 +1840,7 @@ globalThis.fetch = (input, init) => {
     });
     expect(JSON.parse(invoked.stdout)).toMatchObject({ text: "收到:Say hello to 世界" });
     expect(invoked.stderr).toMatch(/mcp failing: failed.*no API token/);
+    expect(invoked.stderr).toContain("mcp stuck: still connecting when the run ended");
 
     // 内核不审批;扩展给的 approve 槽逐个裁决:读放行,改被拒,理由回喂模型,文件不变。
     const gate = join(tmp, "gate.mjs");

@@ -32,6 +32,8 @@ export interface EditorComponent extends Component {
   insertTextAtCursor?(text: string): void;
   getExpandedText?(): string;
   setAutocompleteProvider?(provider: AutocompleteProvider): void;
+  /** 清空草稿,一次撤销整份找回;撤到这一步时先调用 restored,由宿主放回编辑器不记的东西。 */
+  clear?(restored?: () => void): void;
   borderColor?: (text: string) => string;
   setPaddingX?(padding: number): void;
   setAutocompleteMaxVisible?(maxVisible: number): void;
@@ -149,6 +151,7 @@ interface Snapshot {
   state: State;
   pastes: Map<number, string>;
   pasteCounter: number;
+  restored?: () => void;
 }
 
 const escapeClass = (value: string): string => value.replace(/[\\^$.*+?()[\]{}|-]/g, "\\$&");
@@ -282,6 +285,16 @@ export class Editor implements EditorComponent, Focusable {
     this.pasteCounter = 0;
     this.load(next, "end");
   }
+  /** 文字已空时照样记一步:宿主可能只有附件要清。 */
+  clear(restored?: () => void): void {
+    this.closeList();
+    this.lastAction = undefined;
+    this.remember(restored);
+    this.leaveHistory();
+    this.pastes.clear();
+    this.pasteCounter = 0;
+    this.load("", "end");
+  }
   insertTextAtCursor(text: string): void {
     if (!text) return;
     this.closeList();
@@ -315,8 +328,9 @@ export class Editor implements EditorComponent, Focusable {
     this.state.col = col;
     this.goalCol = undefined;
   }
-  private remember(): void {
+  private remember(restored?: () => void): void {
     this.undoStack.push({
+      ...(restored && { restored }),
       state: { ...this.state, lines: [...this.state.lines] },
       pastes: new Map(this.pastes),
       pasteCounter: this.pasteCounter,
@@ -332,6 +346,8 @@ export class Editor implements EditorComponent, Focusable {
     this.pasteCounter = snapshot.pasteCounter;
     this.lastAction = undefined;
     this.setCol(this.state.col);
+    // 先放回附件再通知:onChange 会把文字与图片一起存成草稿。
+    snapshot.restored?.();
     this.changed();
   }
   private expand(text: string): string {

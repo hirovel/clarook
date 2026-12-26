@@ -689,6 +689,7 @@ export default () => ({ commands: [{
     const calls: string[] = [];
     const settings: ModelSettings = {
       listModels: () => ["fake/fake-model", "other/big-model"],
+      catalogueModels: () => ["other/new-model"],
       switchModel: (name) => {
         calls.push(`switch:${name}`);
         const model = name.endsWith("small-model") ? "small-model" : "big-model";
@@ -712,6 +713,10 @@ export default () => ({ commands: [{
     await app.command("/model");
     // 无参数:弹列表选择器,当前模型带 ›;Esc 关闭
     expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("› 1. fake/fake-model");
+    // 目录里的模型排在配置写的之后,并标明来源。
+    expect(app.dialogLines().map(stripAnsi).join("\n")).toMatch(
+      /2\. other\/big-model\s*\n.*3\. other\/new-model +from the catalogue/,
+    );
     app.dialogInput("\x1b");
     expect(app.dialogLines()).toEqual([]);
     // Ctrl+L 打开同一个选择器。
@@ -1114,7 +1119,7 @@ export default () => ({ commands: [{
 });
 
 describe("按键", () => {
-  it("面板列快捷键,普通字符归草稿;检视器入口;Ctrl+C 确认退出并保留草稿", async () => {
+  it("面板列快捷键,普通字符归草稿;检视器入口;Ctrl+C 先清草稿、可撤销,草稿空时确认退出", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-paste-"));
     let clipboard: ClipboardInput = { image: testImage };
     const { app, term, exits, log } = bootB(scriptedB([]), {
@@ -1205,15 +1210,39 @@ describe("按键", () => {
       app.inspector.close();
     }
     expect(app.inspector.lines(120)).toEqual([]);
-    app.setDraft("keep this draft");
+    // Ctrl+C 清空整份草稿:长粘贴的占位与图片一起清掉,撤销一次全部回来。
+    app.setDraft("");
+    const long = Array.from({ length: 12 }, (_, i) => `line ${i}`).join("\n");
+    term.feed("keep ");
+    term.feed(`\x1b[200~${long}\x1b[201~`);
+    clipboard = { image: testImage };
+    term.feed("\x1bv");
+    await vi.waitFor(() => expect(doc(app)).toContain("1 image(s) attached"));
+    expect(app.draft()).toBe(`keep ${long}`);
     term.feed("\x03");
     try {
+      expect(app.dialogLines()).toEqual([]);
+      expect(app.draft()).toBe("");
+      expect(doc(app)).not.toContain("image(s) attached");
+      term.feed("\x1f");
+      expect(app.draft()).toBe(`keep ${long}`);
+      expect(doc(app)).toContain("[paste #1 +12 lines]");
+      expect(doc(app)).toContain("1 image(s) attached");
+      // 有界面盖着输入框时,Ctrl+C 不动看不见的草稿,照旧确认退出。
+      term.feed("\x1bi");
+      term.feed("\x03");
+      expect(stripAnsi(app.dialogLines().join("\n"))).toContain("Quit Clarook");
+      term.feed("\x1b");
+      term.feed("\x1b");
+      expect(app.draft()).toBe(`keep ${long}`);
+      term.feed("\x03");
+      term.feed("\x03");
       expect(exits).toEqual([]);
       expect(stripAnsi(app.dialogLines().join("\n"))).toContain("Quit Clarook");
       term.feed("\x03");
       term.feed("\x16");
       expect(exits).toEqual([]);
-      expect(app.draft()).toBe("keep this draft");
+      expect(app.draft()).toBe("");
       term.feed("\r"); // 默认继续,不退出。
       expect(app.dialogLines()).toEqual([]);
       expect(exits).toEqual([]);
@@ -1221,7 +1250,6 @@ describe("按键", () => {
       term.feed("\x1b[B");
       term.feed("\x1b"); // 即使选中了退出,Esc 仍回到原界面。
       expect(exits).toEqual([]);
-      expect(app.draft()).toBe("keep this draft");
       term.feed("\x03");
       term.feed("\x1b[B");
       term.feed("\r");

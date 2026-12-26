@@ -11,6 +11,8 @@ export interface ScriptOptions {
   code: string;
   tools: readonly CodemodeTool[];
   globals: readonly CodemodeTool[];
+  /** 哪些来源的工具现在不在;脚本用了不存在的工具时一并告诉它。 */
+  missing?: string;
   store: Readonly<Record<string, unknown>>;
   memoryLimitBytes: number;
   /** Infinity 表示不限时。 */
@@ -112,6 +114,7 @@ export async function runScript(options: ScriptOptions): Promise<ScriptResult> {
       ),
       tools: tools.map(({ name, description = "" }) => ({ name, description })),
       globals: globals.map(({ name, spread = false }) => ({ name, spread })),
+      ...(options.missing && { missing: options.missing }),
     };
     worker = new Worker(WORKER, { workerData });
     worker.on("message", (message: ScriptMessage) => {

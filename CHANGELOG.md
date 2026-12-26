@@ -7,6 +7,12 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- `/model` also lists models from the models.dev catalogue for DeepSeek, Anthropic and OpenAI when the provider has an API key and uses its official address. They are marked `from the catalogue`, and only models that support tools and are not deprecated appear.
+- When the built-in default provider, DeepSeek, has no API key and you have not chosen another default model, Clarook starts with the first provider that has a key and says so in one line. Nothing is written to the configuration.
+- `clarook mcp add`, `clarook mcp remove` and `clarook mcp list` manage MCP servers from the shell. `list` connects to every server and exits with 1 if one fails.
+- TypeScript extensions can import `Type` from `@sinclair/typebox` without installing it, and `defineTool` from `clarook`. `defineTool` types the arguments from the schema, and `execute` may return a string.
+- The package contains example extensions (a tool, a command, a status text, an approval hook) and an SDK script in `examples/`. The manual has a complete tool example.
+- The manual has a Podman recipe that shows the agent only the project folder.
 - Session files record which Clarook version sent each request, for example `0.2.0+20261225093000.b4890e4` (version, commit time in UTC, commit). `/inspect events` shows it in the detail of a request. It is not sent to the model.
 - After a crash or a lost terminal, the next start of the interface says once why the last run ended, for example `Clarook exited on … because its terminal went away (SIGHUP). Resume that session with: clarook --resume …`. The last five such exits are kept in `crashes.json` in the Clarook home folder with the time, the kind, the first line of the error, the session file and the version; nothing else is stored, the parts of the error that look like a key or a token are masked, and entries older than seven days are not shown. `clarook once` and RPC neither record nor show them.
 - A key in the configuration that Clarook does not know is reported at start in one line per file, with the nearest known key when one is close: `Unknown key in …/config.json: defualt (did you mean default?) · ignored`. The start is not blocked. A trusted project's `.clarook/settings.json` is checked the same way. `clarook once` and RPC print the line to stderr. Maps whose keys you name yourself, and the `mcp` and `packages` blocks, are not checked.
@@ -78,6 +84,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- Ctrl+C clears a draft first, also while a turn runs; one undo restores text, pasted blocks and images. With an empty input it asks before exiting, as before.
+- MCP servers connect at the same time in the background, and the session starts right away. Before, they connected one after another and nothing could be sent until the last one was done: three servers that take 2 seconds each delayed `clarook once` by 6 seconds. The first request still waits up to 10 seconds for servers whose tools are declared to the model, a codemode script waits up to a minute for the servers it uses, and `"required": true` still holds the start. The status line shows which server a request is waiting for. A tool name conflict in a server that is not `required` no longer stops the session; the server shows as Failed. `codemode` and `tool_search` are declared according to the configuration, also when the server that needs them has failed.
 - `@` file completion puts the closest name first: a file called `loop.ts` comes before names that only start with or contain `loop`, and those before files that merely sit in such a folder. Among equals, files nearer to the top come first. It used to list folders first and then everything by alphabet.
 - After an `edit` succeeds, the transcript shows the change as it was applied, with line numbers and the lines around it, instead of the parameters of the call. The change is saved with the tool result in the session file and is not sent to the model; very large ones are not saved, and the parameters stay.
 - The llama.cpp router client and the Hugging Face search were rewritten as Clarook's own code from the llama.cpp and huggingface_hub documentation. The commands and `/llama` stay the same except for the entries under Fixed.
@@ -146,6 +154,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- A syntax error in `.mcp.json` no longer quotes the file's content, which could contain a key.
 - When an MCP server exits at startup, the message shows its exit code and the last line it wrote to stderr, for example `process exited (code 3): missing API token`. It used to say only `process is not running`. `clarook once` now prints failed MCP servers on stderr; the run continues.
 - An extension that fails to load is named in the error, together with `--extension-discovery off`, which starts without the extensions found in folders.
 - Markdown tables follow the column alignment written in the separator row (`:---:` centers, `---:` aligns right), also in cells that wrap.

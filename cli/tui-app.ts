@@ -291,6 +291,7 @@ export type TuiAppDeps = {
   /** MCP 桥接:/mcp 列状态,登录后重开那一台失败的服务器。工具本身已在 tools 里。 */
   mcp?: {
     statuses(): McpServerStatus[];
+    waitingFor?(): string[];
     reconnect?(name: string): Promise<McpServerStatus | undefined>;
   };
   mcpPolicy?: McpPolicyAccess;
@@ -1354,6 +1355,29 @@ export function createTuiApp(
       }
     }
 
+    /**
+     * 输入框在前台且草稿不空:清掉文字与图片,一次撤销全部找回。返回 false 时没有动草稿。
+     * 有界面盖着输入框时不清:用户看不见的草稿不该因为一次按键消失。
+     */
+    function clearDraft(): boolean {
+      if (
+        quitPrompt ||
+        ctx.dialog.overlay ||
+        ctx.inspector.overlay ||
+        ctx.extensionUI?.hasDialog ||
+        (!editor.getText() && !ctx.draftImages.length)
+      )
+        return false;
+      const images = ctx.draftImages;
+      ctx.draftImages = [];
+      const cleared = editor.clear(() => {
+        ctx.draftImages = [...images, ...ctx.draftImages];
+      });
+      if (!cleared) ctx.draftImages = images;
+      else tui.requestRender();
+      return cleared;
+    }
+
     function askToQuit(): void {
       if (exiting || quitPrompt) return;
       const picker = new ListPicker(
@@ -1536,7 +1560,7 @@ export function createTuiApp(
       if (pressed(data, "app.quit")) {
         // 已开始收尾时复用宿主的幂等关闭请求,不另开确认或强退。
         if (exiting) ctx.exit();
-        else askToQuit();
+        else if (!clearDraft()) askToQuit();
         return { consume: true };
       }
       if (exiting) {

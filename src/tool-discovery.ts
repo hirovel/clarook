@@ -6,13 +6,23 @@ import { history } from "./history.js";
 import type { EventLog } from "./log.js";
 import { textResult } from "./tool-result.js";
 import { rankToolSearch } from "./tool-search.js";
-import { defineTool, type Tool } from "./tools.js";
+import {
+  missingSources,
+  ownsTool,
+  SOURCE_WAIT_MS,
+  sourcesOf,
+  type ToolSource,
+  waitForSources,
+  withSources,
+} from "./tool-sources.js";
+import { defineTool, type Tool, type ToolExposure } from "./tools.js";
 
 // 私有标记随工具描述的浅复制保留;同名扩展仍按原覆盖规则拥有自己的实现。
 const CORE_SEARCH = Symbol("core tool search");
 type SearchTool = Tool & { [CORE_SEARCH]?: true };
 
-function selection(events: readonly AgentEvent[]): readonly string[] | undefined {
+/** 当前路线上声明给模型的工具名;还没有选择过时是 undefined。 */
+export function selection(events: readonly AgentEvent[]): readonly string[] | undefined {
   for (const [, event] of history(events).entries(true))
     if (event.type === "tools/selection") return event.names;
   return undefined;
@@ -40,13 +50,17 @@ export function declaredTools(tools: readonly Tool[], events: readonly AgentEven
 
 function projectTools(tools: readonly Tool[], names: readonly string[] | undefined): Tool[] {
   const selected = new Set(names);
-  const searchable = tools.some((tool) => tool.exposure === "deferred");
+  // 配置里有这样的服务器就算有,不等它连上:声明随连接变动会断开提示缓存。
+  const sources = sourcesOf(tools);
+  const offered = (exposure: ToolExposure) =>
+    tools.some((tool) => tool.exposure === exposure) ||
+    sources.some((source) => source.exposures.includes(exposure));
+  const searchable = offered("deferred");
   return tools.filter((tool) => {
     const code = codemodeSettings(tool);
     if (
       code &&
-      (code.availability === "off" ||
-        (code.availability === "auto" && !tools.some((entry) => entry.exposure === "codemode")))
+      (code.availability === "off" || (code.availability === "auto" && !offered("codemode")))
     )
       return false;
     if ((tool as SearchTool)[CORE_SEARCH] && !searchable) return false;
@@ -76,12 +90,14 @@ function saveSelection(
 /** 请求才接纳当前有效目录;恢复缺失名至此失效,不保存第二份 pending 状态。 */
 export function reconcileToolSelection(log: EventLog, tools: readonly Tool[]): void {
   const previous = selection(log.events);
-  saveSelection(
-    log,
-    projectTools(tools, previous).map((tool) => tool.name),
-    "reconcile",
-    previous,
+  const names = projectTools(tools, previous).map((tool) => tool.name);
+  // 服务器还在连接时,先前选过的工具只是没到,不算缺失。
+  const connecting = sourcesOf(tools).filter((source) => source.state === "connecting");
+  const present = new Set(tools.map((tool) => tool.name));
+  const expected = (previous ?? []).filter(
+    (name) => !present.has(name) && connecting.some((source) => ownsTool(source, name)),
   );
+  saveSelection(log, [...names, ...expected], "reconcile", previous);
 }
 
 /** 撤回来自实际目录生命周期,dispose/reload候选不得借此修改旧路线。 */
@@ -131,7 +147,7 @@ export function declarableSchema(schema: unknown): boolean {
 export function createToolSearch(options: {
   log: EventLog;
   tools: () => readonly Tool[];
-  ready?: (signal: AbortSignal) => Promise<void>;
+  sources?: () => readonly ToolSource[];
   active?: () => boolean;
 }): Tool {
   const tool = defineTool({
@@ -148,7 +164,8 @@ export function createToolSearch(options: {
       const max = limit ?? 8;
       if (!Number.isInteger(max) || max <= 0) throw new Error("limit must be a positive integer");
       signal.throwIfAborted();
-      await options.ready?.(signal);
+      const sources = () => options.sources?.() ?? [];
+      await waitForSources(sources(), signal, SOURCE_WAIT_MS);
       signal.throwIfAborted();
       if (options.active && !options.active()) throw new Error("Tool discovery scope is inactive.");
       const all = options.tools();
@@ -166,7 +183,9 @@ export function createToolSearch(options: {
         ),
         max,
       );
-      if (!matches.length) return textResult("No matching tools found.");
+      const missing = missingSources(sources());
+      const absent = missing ? `\n${missing}` : "";
+      if (!matches.length) return textResult(`No matching tools found.${absent}`);
       // 从检查至append之间没有异步空隙;追加失败时没有第二份选择状态。
       signal.throwIfAborted();
       if (options.active && !options.active()) throw new Error("Tool discovery scope is inactive.");
@@ -177,9 +196,9 @@ export function createToolSearch(options: {
         previous,
       );
       return textResult(
-        `Loaded ${matches.length} tool${matches.length === 1 ? "" : "s"}. They are available from your next call:\n${matches.map((entry) => `- ${entry.name}: ${entry.description.trim().split(/\r?\n/)[0]}`).join("\n")}`,
+        `Loaded ${matches.length} tool${matches.length === 1 ? "" : "s"}. They are available from your next call:\n${matches.map((entry) => `- ${entry.name}: ${entry.description.trim().split(/\r?\n/)[0]}`).join("\n")}${absent}`,
       );
     },
   });
-  return Object.assign(tool, { [CORE_SEARCH]: true as const });
+  return Object.assign(withSources(tool, options.sources), { [CORE_SEARCH]: true as const });
 }

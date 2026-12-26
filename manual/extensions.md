@@ -6,7 +6,7 @@ Load a JavaScript or TypeScript extension with `--extension ./release.mjs`. Exte
 
 TypeScript extensions (`.ts`, `.mts`, `.cts`) are compiled when they load, so the whole language works: enums, namespaces, parameter properties, and relative imports without an extension or written as `.js`. JavaScript extensions (`.js`, `.mjs`) are imported by Node as they are. The first TypeScript extension in a run loads the compiler, which takes about 140 ms; each further file adds a few milliseconds. Compiled code is not cached on disk.
 
-A TypeScript extension can import Clarook by its package name and gets the copy that is running: `import { EventLog } from "clarook";` or `import { commandContext } from "clarook/dist/cli/extensions.js";`. The other names are `clarook/dist/src/agent.js`, `clarook/dist/src/log.js`, `clarook/dist/src/model.js` and `clarook/dist/src/subagent.js`. JavaScript extensions do not get this mapping. Do not list `clarook` in a package's `dependencies`.
+A TypeScript extension can import Clarook by its package name and gets the copy that is running: `import { EventLog } from "clarook";` or `import { commandContext } from "clarook/dist/cli/extensions.js";`. The other names are `clarook/dist/src/agent.js`, `clarook/dist/src/log.js`, `clarook/dist/src/model.js` and `clarook/dist/src/subagent.js`. `@sinclair/typebox`, which describes tool parameters, also resolves to the running copy. JavaScript extensions do not get this mapping. Do not list `clarook` in a package's `dependencies`.
 
 Automatic extensions come from `CLAROOK_HOME/extensions` (normally `~/.clarook/extensions`) and `<session-root>/.clarook/extensions`. Discovery reads flat `.ts`, `.js` and `.mjs` files plus one `index.ts`, `index.js` or `index.mjs` per immediate subdirectory, in that priority order. It does not search ancestors, recurse or read package manifests. Sources load in path order: personal, project, then explicit selections. Automatic references to the same physical file load once; explicit selection takes precedence. Existing explicit duplicates and name conflicts remain errors.
 
@@ -37,6 +37,75 @@ export default () => ({
   }],
 });
 ```
+
+## Add a tool
+
+This is a complete extension with one tool. Save it as `find-todos.ts` and run `clarook --extension ./find-todos.ts`. Nothing has to be installed for it.
+
+```ts
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { Type } from "@sinclair/typebox";
+import { defineTool } from "clarook";
+import type { Extension, ExtensionContext } from "clarook/dist/cli/extensions.js";
+
+export default ({ cwd }: ExtensionContext): Extension => ({
+  tools: [
+    defineTool({
+      name: "find_todos",
+      description: "List the TODO and FIXME comments in one file, with line numbers.",
+      parameters: Type.Object({
+        path: Type.String({ description: "File to read, relative to the project folder" }),
+        limit: Type.Optional(
+          Type.Integer({ minimum: 1, description: "Most lines to return. Default: 20" }),
+        ),
+      }),
+      concurrency: "parallel",
+      async execute({ path, limit = 20 }, { signal }) {
+        const text = await readFile(resolve(cwd, path), { encoding: "utf8", signal });
+        const found = text
+          .split("\n")
+          .map((line, index) => `${index + 1}: ${line.trim()}`)
+          .filter((line) => /\b(TODO|FIXME)\b/.test(line));
+        if (found.length === 0) return `No TODO or FIXME in ${path}.`;
+        return {
+          content: [{ type: "text", text: found.slice(0, limit).join("\n") }],
+          details: { total: found.length },
+        };
+      },
+    }),
+  ],
+});
+```
+
+- `name` and `description` are what the model reads when it chooses a tool.
+- `parameters` lists the arguments. Clarook sends it to the model as JSON Schema. Write a `description` for each argument, so the model knows what to put there. `Type.Optional` marks an argument that can be left out.
+- Clarook checks the arguments before `execute` runs. It converts simple mismatches, such as `"20"` to `20`. If the arguments still do not fit, the tool does not run and the model gets the reason.
+- `defineTool` gives the arguments of `execute` the types from `parameters`.
+- `execute` returns a string, or an object whose `content` is a list of text and image blocks. `details` is saved in the session for the interface and is not sent to the model. To report a failure, throw an error or return `isError: true`.
+- `signal` is aborted when the user interrupts. Pass it to anything that can take long.
+- `concurrency: "parallel"` allows the tool to run at the same time as others when the `execution` setting is `parallel`. Use it only for tools that change nothing.
+
+Only the name `@sinclair/typebox` is provided. The separate package `typebox` and subpaths such as `@sinclair/typebox/value` are not. A JavaScript extension writes `parameters` as a plain JSON Schema object and returns the object form. Clarook sends that schema to the model but does not check the arguments against it.
+
+To see the types in your editor or check them with `tsc`, install them next to the extension. Use exactly this TypeBox version, because the types of another version do not match:
+
+```bash
+npm install --save-dev clarook @sinclair/typebox@0.34.52 @types/node typescript
+npx tsc --noEmit --strict --target es2022 --module preserve --types node find-todos.ts
+```
+
+The Clarook package contains this file and a few more examples. For a global install they are in `$(npm root -g)/clarook/examples`.
+
+| File | What it shows |
+|---|---|
+| [`extensions/find-todos.ts`](../examples/extensions/find-todos.ts) | The tool above |
+| [`extensions/note.ts`](../examples/extensions/note.ts) | A command, `/note`, that saves notes in the session file |
+| [`extensions/tool-count.ts`](../examples/extensions/tool-count.ts) | A status text that counts tool calls as they finish |
+| [`extensions/protect-files.ts`](../examples/extensions/protect-files.ts) | An approval hook that asks before `write` or `edit` changes `.env` or a lock file |
+| [`sdk/run-turn.mts`](../examples/sdk/run-turn.mts) | A script that runs one task through the [SDK](sdk.md) |
+
+Copy the SDK script into a project that has `clarook` installed, then run `node run-turn.mts "Summarize the README."`.
 
 ## Register providers and virtual models
 

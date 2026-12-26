@@ -480,6 +480,7 @@ function saveDefaultModel(ctx: TuiContext): void {
 }
 
 const ASK_PROVIDER = "ask the provider";
+const FROM_CATALOGUE = "from the catalogue";
 
 async function modelUse(ctx: TuiContext, name: string): Promise<boolean | undefined> {
   const picked = await choose(
@@ -512,6 +513,14 @@ async function modelCommand(ctx: TuiContext, arg: string): Promise<void> {
     label: m,
     ...(m === current && { current: true, note: "current" }),
   }));
+  // 配置写的在前、原样不动;目录里的只列出来,选中也不写进配置。
+  const catalogue = deps.settings.catalogueModels?.() ?? [];
+  for (const m of catalogue)
+    rows.push({
+      label: m,
+      ...(m === current && { current: true }),
+      note: m === current ? `current · ${FROM_CATALOGUE}` : FROM_CATALOGUE,
+    });
   if (!model.info.virtual)
     rows.push({
       label: ASK_PROVIDER,
@@ -519,7 +528,7 @@ async function modelCommand(ctx: TuiContext, arg: string): Promise<void> {
     });
   const picked = await choose(
     ctx,
-    title("Model", "configured models"),
+    title("Model", catalogue.length ? "configured and catalogue models" : "configured models"),
     rows,
     `${K.move} choose · ${K.enter} actions · ${K.esc} back`,
   );
@@ -811,6 +820,10 @@ export function argumentCompletions(
       pick(
         [
           ...(ctx.deps.settings?.listModels() ?? []).map((label) => ({ label })),
+          ...(ctx.deps.settings?.catalogueModels?.() ?? []).map((label) => ({
+            label,
+            note: FROM_CATALOGUE,
+          })),
           { label: "list", note: "ask the provider what it serves" },
           { label: "default", note: "save the current model as the default" },
         ],

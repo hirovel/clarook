@@ -15,6 +15,7 @@ import {
   type ToolContent,
   type ToolResult,
 } from "../../src/tool-result.js";
+import { ownsTool, type ToolSource, waitForSources } from "../../src/tool-sources.js";
 import { type Tool, type ToolContext, ToolOutcomeUnknownError } from "../../src/tools.js";
 import {
   type McpCallResult,
@@ -56,8 +57,18 @@ export type McpBridge = {
   statuses(): McpServerStatus[];
   /** 全部工具名(桥接后的)。 */
   toolNames(): string[];
+  /** 每台启用的服务器一项,按声明顺序;供脚本与工具搜索决定等谁。 */
+  sources(): ToolSource[];
   activate(): void;
+  /** 让所有服务器同时开始连接,只等 required 的;其中一台失败就关闭并抛错。 */
   ready(): Promise<void>;
+  /**
+   * 第一次请求前调用:等工具要直接声明给模型的服务器,包括 selected 里的工具所属的。
+   * 只等一次,最多 DIRECT_WAIT_MS;到时还没连上的记一条事件。
+   */
+  waitForDeclared(selected: readonly string[], signal?: AbortSignal): Promise<void>;
+  /** waitForDeclared 此刻在等的服务器,状态栏用。 */
+  waitingFor(): string[];
   updateServers(servers: readonly ResolvedServer[]): void;
   /**
    * 只重开这一台连接失败的服务器(例如登录之后),不动其他服务器。
@@ -69,7 +80,8 @@ export type McpBridge = {
    * 没有服务器在等登录时不读文件;重开失败照常留在 failed,不抛错。
    */
   reconnectSignedIn(): Promise<void>;
-  waitForPending(): Promise<void>;
+  /** 等这台服务器(不写就是全部)的连接与清理结束。 */
+  waitForPending(name?: string): Promise<void>;
   close(): Promise<void>;
 };
 
@@ -155,6 +167,8 @@ export function renderMcpEvent(
 }
 
 const MAX_NAME = 64;
+/** 第一次请求最多等声明给模型的服务器这么久,与 pi 相同;一定要等的写 required。 */
+const DIRECT_WAIT_MS = 10_000;
 
 export function sanitizeName(s: string): string {
   return s.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -276,6 +290,14 @@ export function resourceToolName(
     segment = `${stem}_${hash}`;
   }
   return `${prefix}${segment}__${operation}`;
+}
+
+/** 这台服务器的工具名开头;名字过长或要消歧时,bridgedName 只留前 MAX_NAME - 13 个字符。 */
+function toolPrefixes(server: string): string[] {
+  return [
+    `mcp__${sanitizeName(server)}__`.slice(0, MAX_NAME - 13),
+    resourceToolName(server, "list").slice(0, -"list".length),
+  ];
 }
 
 function wildcard(pattern: string): RegExp {
@@ -438,10 +460,11 @@ export function createMcpBridge(
     key: string;
     status: McpServerStatus;
     live: boolean;
-    started: boolean;
     preparing: boolean;
     controller: AbortController;
     installed: string[];
+    /** 最近一次准备结束时兑现,从不拒绝。 */
+    settled: Promise<void>;
     /** 上次失败是在等登录时,当时存储里这台凭据的指纹;其余情况没有这个键。 */
     signIn?: string;
     connection?: Connection;
@@ -456,7 +479,12 @@ export function createMcpBridge(
   const pending = new Set<Promise<void>>();
   const names = new Set<string>();
   const owner = {};
-  let initializing = true;
+  /** ready 之前只登记,不连接。 */
+  let started = false;
+  /** 第一次请求等的服务器;undefined 是还没到第一次请求。 */
+  let declaredWait: Binding[] | undefined;
+  /** ready 尚未返回:这期间 required 的失败使会话不能开始。 */
+  let preparing = true;
   let updateRevision = 0;
   let active = opts.activate !== false;
   let closed = false;
@@ -732,7 +760,13 @@ export function createMcpBridge(
             remaining.delete(name);
           } else opts.tools.splice(i, 1);
         }
-        opts.tools.push(...remaining.values());
+        // 首次装入时谁先连上不影响顺序:插在声明在后的服务器的工具之前。之后新增的排在最后,已有的顺序不动。
+        const order = [...current.values()];
+        const later = before.size
+          ? undefined
+          : new Set(order.slice(order.indexOf(binding) + 1).flatMap((next) => next.installed));
+        const at = opts.tools.findIndex((tool) => later?.has(tool.name));
+        opts.tools.splice(at < 0 ? opts.tools.length : at, 0, ...remaining.values());
         installed = fresh.map((t) => t.name);
         binding.installed = installed;
         status.phase = connection.status.phase;
@@ -740,8 +774,8 @@ export function createMcpBridge(
         if (undeclarable.length) status.undeclarable = undeclarable;
         else delete status.undeclarable;
         const added = installed.filter((name) => !before.has(name));
-        const current = new Set(installed);
-        const removed = [...before].filter((name) => !current.has(name));
+        const present = new Set(installed);
+        const removed = [...before].filter((name) => !present.has(name));
         opts.onToolsRemoved?.([
           ...removed,
           ...fresh
@@ -823,11 +857,9 @@ export function createMcpBridge(
           error: status.error,
           ms: status.ms,
         });
-      if (initial && (installing || server.config.required))
+      if (initial && server.config.required)
         binding.initialError = new Error(
-          server.config.required && !installing
-            ? `mcp server ${server.name} is required but failed: ${status.error}`
-            : status.error,
+          `mcp server ${server.name} is required but failed: ${status.error}`,
           { cause: error },
         );
     } finally {
@@ -836,17 +868,18 @@ export function createMcpBridge(
     }
   };
   const start = (binding: Binding, initial: boolean) => {
-    binding.started = true;
     binding.preparing = true;
-    return track(Promise.resolve().then(() => prepare(binding, initial)));
+    const work = track(Promise.resolve().then(() => prepare(binding, initial)));
+    binding.settled = work.catch(() => {});
+    return work;
   };
   const add = (server: ResolvedServer): void => {
     const binding: Binding = {
       server: structuredClone(server),
       key: mcpServerKey(server),
       live: true,
-      started: false,
       preparing: false,
+      settled: Promise.resolve(),
       controller: new AbortController(),
       installed: [],
       status: {
@@ -863,7 +896,7 @@ export function createMcpBridge(
     bindings.add(binding);
     current.set(server.name, binding);
     statuses.set(server.name, binding.status);
-    if (!initializing) void start(binding, false).catch(() => {});
+    if (started) void start(binding, preparing).catch(() => {});
   };
   const updateServers = (next: readonly ResolvedServer[]) => {
     if (closed) throw new Error("This MCP session is closed");
@@ -888,8 +921,14 @@ export function createMcpBridge(
       }
     }
   };
-  const waitForPending = async () => {
-    await settle();
+  const waitForPending = async (name?: string) => {
+    if (name === undefined) await settle();
+    else
+      await Promise.allSettled(
+        [...bindings]
+          .filter((binding) => binding.server.name === name)
+          .flatMap((binding) => [binding.settled, binding.releasing]),
+      );
     const errors = [...bindings].flatMap((binding) =>
       binding.cleanupError ? [binding.cleanupError] : [],
     );
@@ -923,21 +962,22 @@ export function createMcpBridge(
   const ready = (): Promise<void> =>
     (preparation ??= (async () => {
       try {
-        // 初装沿原声明顺序准备;变更后的最新binding仍纳入同一轮首装校验。
-        do {
-          for (const binding of current.values()) {
-            if (!binding.live || binding.started) continue;
-            await start(binding, true);
-            if (binding.live && binding.initialError) throw binding.initialError;
-          }
-          await settle();
-        } while ([...current.values()].some((binding) => binding.live && !binding.started));
+        started = true;
+        for (const binding of current.values()) void start(binding, true).catch(() => {});
+        // 等待期间换上的定义也算;先失败的那台立即结束等待。
+        const required = () =>
+          [...current.values()].filter((binding) => binding.server.config.required);
+        const failure = () => required().find((binding) => binding.initialError)?.initialError;
+        for (;;) {
+          const waiting = required().filter((binding) => binding.preparing);
+          if (closed || failure() || !waiting.length) break;
+          await Promise.race(waiting.map((binding) => binding.settled));
+        }
         if (closed) throw new Error("MCP connection preparation cancelled");
-        const errors = [...current.values()].flatMap((binding) =>
-          binding.initialError ? [binding.initialError] : [],
-        );
-        if (errors.length) throw errors[0];
-        initializing = false;
+        const failed = failure();
+        if (failed) throw failed;
+        // 别的会话已经连着的服务器只差几个微任务:让出一轮,它们的工具在会话开始前就装好。
+        await new Promise((resolve) => setImmediate(resolve));
       } catch (error) {
         try {
           await close();
@@ -948,8 +988,49 @@ export function createMcpBridge(
           );
         }
         throw error;
+      } finally {
+        preparing = false;
       }
     })());
+  const sources = (): ToolSource[] =>
+    [...current.values()].map((binding) => {
+      const { config, name } = binding.server;
+      const { phase, error } = snapshot(binding.status);
+      return {
+        name,
+        prefixes: toolPrefixes(name),
+        exposures: [config.exposure ?? "codemode", ...Object.values(config.toolExposure ?? {})],
+        state:
+          binding.preparing || phase === "starting"
+            ? "connecting"
+            : phase === "ready"
+              ? "ready"
+              : "failed",
+        ...(error && { error: error.replace(`mcp ${name}: `, "") }),
+        settled: binding.settled,
+      };
+    });
+  const waitingFor = () => (declaredWait ?? []).filter(({ live, preparing }) => live && preparing);
+  const waitForDeclared = async (selected: readonly string[], signal?: AbortSignal) => {
+    if (declaredWait) return;
+    const declared = sources().filter(
+      (source) =>
+        source.exposures.includes("direct") || selected.some((name) => ownsTool(source, name)),
+    );
+    declaredWait = declared.map((source) => current.get(source.name) as Binding);
+    const all = await waitForSources(declared, signal, DIRECT_WAIT_MS);
+    const late = waitingFor();
+    declaredWait = [];
+    if (all || closed || signal?.aborted) return;
+    for (const { server, status } of late)
+      emit(opts.log, {
+        kind: "server",
+        server: server.name,
+        phase: "starting",
+        transport: status.transport,
+        warning: "not waiting any longer; its tools apply from the first request after it is ready",
+      });
+  };
   const snapshot = (status: McpServerStatus): McpServerStatus => {
     const connection = current.get(status.name)?.connection;
     return {
@@ -964,7 +1045,6 @@ export function createMcpBridge(
     // 失败的准备已经放掉连接:同一个绑定重新走一遍准备即可,不需要先撤再登记。
     if (
       closed ||
-      initializing ||
       !binding?.live ||
       binding.preparing ||
       binding.connection ||
@@ -986,12 +1066,15 @@ export function createMcpBridge(
   const bridge: McpBridge = {
     statuses: () => [...statuses.values()].map(snapshot),
     toolNames: () => [...names],
+    sources,
     activate: () => {
       if (closed) throw new Error("This MCP session is closed");
       active = true;
       for (const binding of current.values()) binding.connection?.activate(owner, opts.log);
     },
     ready,
+    waitForDeclared,
+    waitingFor: () => waitingFor().map((binding) => binding.server.name),
     updateServers,
     reconnect,
     reconnectSignedIn,

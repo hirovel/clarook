@@ -189,7 +189,10 @@ function unknownMember(owner: string, key: string): string {
     ...(near.length ? [`Similar names: ${near.join(", ")}.`] : []),
     ...(names.length && names.length <= LISTED_NAMES ? [`Available: ${names.join(", ")}.`] : []),
     ...(owner === "tools"
-      ? ["ALL_TOOLS lists every tool and await searchTools(query) finds one."]
+      ? [
+          "ALL_TOOLS lists every tool and await searchTools(query) finds one.",
+          ...(input.missing ? [input.missing] : []),
+        ]
       : []),
   ].join(" ");
 }

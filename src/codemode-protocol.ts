@@ -5,6 +5,7 @@ export type ScriptWorkerData = {
   code: string;
   tools: { name: string; description: string }[];
   globals: { name: string; spread: boolean }[];
+  missing?: string;
   store: Record<string, string>;
   memoryLimitBytes: number | undefined;
   wasm: object;

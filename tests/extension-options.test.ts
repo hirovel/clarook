@@ -219,6 +219,7 @@ it("显式重载更新本地ESM与TypeScript依赖,候选未提交保原代且�
     import assert from "node:assert/strict";
     import { writeFileSync } from "node:fs";
     import { join } from "node:path";
+    import { Type } from "@sinclair/typebox";
     import { acquireExtensionCode } from ${JSON.stringify(pathToFileURL(resolve("cli/extension-code.ts")).href)};
     import { importExtensionModules } from ${JSON.stringify(pathToFileURL(resolve("cli/extensions.ts")).href)};
     const cwd = process.argv[1], source = join(cwd, "entry.mjs"), helper = join(cwd, "helper.ts");
@@ -228,9 +229,9 @@ it("显式重载更新本地ESM与TypeScript依赖,候选未提交保原代且�
     writeFileSync(join(cwd, "lazy.ts"), "let count: number = 0; export const next = () => ++count;");
     const entry = version => 'import { value } from "./bridge.js"; export const flags = { version: { type: "string", default: "entry-v' + version + '/" + value } }; export default () => ({ readLazy: async () => (await import("./lazy.ts")).next() });';
     writeFileSync(source, entry(1));
-    // TypeScript 扩展走 jiti:enum、不带扩展名与写成 .js 的相对导入、按包名导入宿主模块。
+    // TypeScript 扩展走 jiti:enum、不带扩展名与写成 .js 的相对导入、按包名导入宿主模块与它用的 TypeBox。
     const typed = join(cwd, "typed.ts");
-    const typedEntry = version => 'import { value } from "./helper"; import { value as same } from "./helper.js"; import { importExtensionModules as host } from "clarook/dist/cli/extensions.js"; enum Mode { V = "typed-v' + version + '" } export const flags = { typed: { type: "string", default: Mode.V + "/" + value + "/" + (value === same) } }; export default () => host;';
+    const typedEntry = version => 'import { value } from "./helper"; import { value as same } from "./helper.js"; import { importExtensionModules as host } from "clarook/dist/cli/extensions.js"; import { Type } from "@sinclair/typebox"; enum Mode { V = "typed-v' + version + '" } export const flags = { typed: { type: "string", default: Mode.V + "/" + value + "/" + (value === same) } }; export default () => [host, Type];';
     writeFileSync(typed, typedEntry(1));
     const baseline = acquireExtensionCode(), candidate = acquireExtensionCode(true);
     const next = acquireExtensionCode(true), failed = acquireExtensionCode(true);
@@ -239,7 +240,9 @@ it("显式重载更新本地ESM与TypeScript依赖,候选未提交保原代且�
       const original = await importExtensionModules([source, typed], cwd, [], baseline);
       assert.equal(original[0].flags[0].default, "entry-v1/helper-v1");
       assert.equal(original[1].flags[0].default, "typed-v1/helper-v1/true");
-      assert.equal(original[1].factory(), importExtensionModules);
+      const [sameHost, sameType] = original[1].factory();
+      assert.equal(sameHost, importExtensionModules);
+      assert.equal(sameType, Type);
       writeFileSync(helper, 'export const value: string = "helper-v2";');
       const changed = await importExtensionModules([source, typed], cwd, [], candidate);
       assert.equal(changed[0].flags[0].default, "entry-v1/helper-v2");

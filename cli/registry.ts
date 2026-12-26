@@ -5,14 +5,17 @@
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
+  CONFIG_TEMPLATE,
   clarookHome,
   type ModelConfig,
   type ModelPrice,
   modelConfig,
+  modelNames,
   type ProviderConfig,
   writeFileAtomic,
 } from "../src/config.js";
 import type { EffortLevel } from "../src/provider.js";
+import type { ThinkingMode } from "../src/providers/anthropic.js";
 import { fmtTok } from "./inspector-format.js";
 import { SNAPSHOT, SNAPSHOT_DATE } from "./models.snapshot.js";
 
@@ -226,8 +229,12 @@ export function modelConfigFromRegistry(modelId: string, m: RegistryModel): Mode
   if (effort?.length && m.reasoning_options?.some((o) => o.type === "toggle")) {
     effort.unshift("off");
   }
+  // 只列思考预算、没有强度档的模型(Haiku 4.5)不认 adaptive,按那种写法发会被拒。
+  const budgetOnly =
+    !effort?.length && m.reasoning_options?.some((o) => o.type === "budget_tokens");
   return {
     name: modelId,
+    ...(budgetOnly && { thinkingMode: "budget" as const }),
     ...(m.limit?.context && { contextWindow: m.limit.context }),
     ...(m.limit?.output && { maxTokens: m.limit.output }),
     ...(effort && effort.length > 0 && { effortLevels: effort }),
@@ -256,6 +263,8 @@ export type Capabilities = {
   price?: ModelPrice;
   /** 是否接受图片输入;未知(配置与目录都没写)时不出现,照常发送图片。 */
   imageInput?: boolean;
+  /** 目录给出的思考写法;只用于没写进配置的模型,写进配置的照配置原样发。 */
+  thinkingMode?: ThinkingMode;
   /** 窗口的出处;上屏显示的就是它。 */
   source: CapabilitySource;
   priceSource?: CapabilitySource;
@@ -289,9 +298,12 @@ export function resolveCapabilities(
   const effortLevels = m.effortLevels ?? reg?.effortLevels ?? p.effortLevels;
   const price = m.price ?? reg?.price;
   const imageInput = m.imageInput ?? reg?.imageInput;
+  const thinkingMode =
+    p.thinkingMode ?? (modelNames(p).includes(modelId) ? undefined : reg?.thinkingMode);
   return {
     contextWindow,
     source,
+    ...(thinkingMode && { thinkingMode }),
     ...(imageInput !== undefined && { imageInput }),
     ...(maxTokens !== undefined && { maxTokens }),
     ...(effortLevels && { effortLevels }),
@@ -383,6 +395,41 @@ export function capabilityNote(
     : note;
 }
 
+// ---------- /model 里的目录模型 ----------
+
+/** 这一家在目录里、能用供应商级线路调工具、没有弃用的模型;换了包或地址的模型不走供应商级线路。 */
+function usableModels(provider: Registry[string]): string[] {
+  return Object.entries(provider.models ?? {})
+    .filter(
+      ([, m]) =>
+        m.tool_call === true &&
+        m.status !== "deprecated" &&
+        (m.provider?.npm ?? provider.npm) === provider.npm &&
+        (m.provider?.api ?? provider.api) === provider.api,
+    )
+    .map(([modelId]) => modelId);
+}
+
+/** 末尾的斜杠与 /v1 不算差别:DeepSeek 两种写法都公布。 */
+const endpoint = (url: string) => url.trim().toLowerCase().replace(/\/+$/, "").replace(/\/v1$/, "");
+
+/**
+ * 一家供应商在目录里、但没写进配置的可用模型,按名字排。只认内置目录带的三家,并且协议与地址都是那一家自己的:
+ * 中转站卖哪些模型目录不知道,替它列就是编造。官方地址以配置模板为准,这里不另抄一份。
+ */
+export function catalogueModels(registry: Registry, p: ProviderConfig): string[] {
+  const id = Object.keys(SNAPSHOT).find((name) => {
+    const own = CONFIG_TEMPLATE.providers[name];
+    return own?.protocol === p.protocol && endpoint(own.baseUrl) === endpoint(p.baseUrl);
+  });
+  const entry = id === undefined ? undefined : registry[id];
+  if (!entry) return [];
+  const configured = new Set(modelNames(p));
+  return usableModels(entry)
+    .filter((name) => !configured.has(name))
+    .sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+}
+
 // ---------- 登录目录:models.dev 里 Clarook 能直连的供应商 ----------
 // 协议按 models.dev 的 npm 字段推:它写的是 opencode 用哪个 AI SDK 包连这一家,包决定线路格式。
 // 只认三种包对应的线路;其余包(Bedrock、Vertex、Gemini 等各家 SDK)是 Clarook 不说的协议。
@@ -444,16 +491,6 @@ export function catalogProviders(registry: Registry | undefined): CatalogListing
       unavailable += 1;
       continue;
     }
-    const models = Object.entries(p.models ?? {})
-      .filter(
-        ([, m]) =>
-          m.tool_call === true &&
-          m.status !== "deprecated" &&
-          // 换了包或地址的模型不走供应商级线路。
-          (m.provider?.npm ?? p.npm) === p.npm &&
-          (m.provider?.api ?? p.api) === p.api,
-      )
-      .map(([modelId]) => modelId);
     usable.push({
       id,
       name: p.name ?? id,
@@ -462,7 +499,7 @@ export function catalogProviders(registry: Registry | undefined): CatalogListing
         ...(p.env?.[0] && { apiKeyEnv: p.env[0] }),
         models: [],
       },
-      models,
+      models: usableModels(p),
     });
   }
   usable.sort((a, b) => a.name.localeCompare(b.name));

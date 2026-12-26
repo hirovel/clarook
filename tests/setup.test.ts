@@ -697,6 +697,11 @@ describe("setup data and persistence", () => {
       host = await starting;
       expect(dirname(resolve(host.file()))).toBe(join(dir, "sessions"));
       expect(existsSync(resolve(host.file()))).toBe(true);
+      // 连接在后台进行,标记文件要稍后才会出现;连接开始的事件则在会话打开前就记下。
+      const connected = () =>
+        host !== undefined &&
+        /"source":"mcp","kind":"server"/.test(readFileSync(resolve(host.file()), "utf8"));
+      expect(connected()).toBe(false);
       expect(existsSync(marker)).toBe(false);
       expect(host.app().lines(80).join("\n")).toContain("project MCP skipped");
       expect(host.app().lines(80).join("\n")).toContain("Skipped template directory");
@@ -727,7 +732,11 @@ describe("setup data and persistence", () => {
       );
       approvedTerminal.feed("\r");
       host = await approving;
-      expect(host.app().agent.tools.some((tool) => tool.name === "mcp__local__echo")).toBe(true);
+      const trusted = host.app();
+      expect(connected()).toBe(true);
+      await expect
+        .poll(() => trusted.agent.tools.some((tool) => tool.name === "mcp__local__echo"))
+        .toBe(true);
       await host.close();
       host = undefined;
 
@@ -745,6 +754,7 @@ describe("setup data and persistence", () => {
         terminal: () => new VirtualTerminal(80, 24),
         onExit() {},
       });
+      expect(connected()).toBe(false);
       expect(existsSync(marker)).toBe(false);
     } finally {
       if (host) await host.close();
@@ -1354,10 +1364,15 @@ describe("setup data and persistence", () => {
               expect(host.app().dialogLines().join("\n")).not.toContain("Cannot exit:"),
             );
           } else {
+            // 运行中也先清草稿,不打断;草稿空了才问要不要退出。
+            term.feed("\x03");
+            expect(host.app().draft()).toBe("");
+            expect(host.app().dialogLines()).toEqual([]);
             term.feed("\x03");
             expect(host.app().dialogLines().join("\n")).toContain("Quit Clarook");
             expect(host.app().agent.running).toBe(true);
             expect(exits).toBe(0);
+            host.app().setDraft("Keep this draft.");
             term.feed("\x1b[B");
             term.feed("\r");
           }

@@ -6,9 +6,48 @@ Built-in tools read, write and edit files, run commands and fetch pages: `read`,
 
 Clarook runs every tool call with your account's permissions and does not ask first. A `bash` command can read, change or delete anything your user can, and reach any network your machine can. Clarook has no sandbox and no list of dangerous commands, and a prompt cannot make a model reliable enough to replace one. Decide what the agent may touch by deciding where it runs:
 
-- Run it in a container, a virtual machine or under a dedicated user that can see only the project. Point `CLAROOK_HOME` at a directory inside that environment so the agent's config and login stay there, away from your real home directory.
+- Run it in a [container](#run-in-a-container), a virtual machine or under a dedicated user that can see only the project. Point `CLAROOK_HOME` at a directory inside that environment so the agent's config and login stay there, away from your real home directory.
 - Give it credentials scoped to the task: a token that can push to one repository, a cloud role that can read but not delete.
 - Keep the project under version control. `/files` restores files that `write` and `edit` changed; it does not undo `bash`.
+
+### Run in a container
+
+This recipe uses Podman without root. The agent sees the project folder and its own data, and nothing else from your home directory. Save this as `Containerfile`, and add the tools your project needs to the `apt-get install` line:
+
+```dockerfile
+FROM docker.io/library/node:22-trixie-slim
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates git \
+  && rm -rf /var/lib/apt/lists/*
+RUN npm install -g clarook
+ENV CLAROOK_HOME=/clarook
+ENTRYPOINT ["clarook"]
+```
+
+Build the image once. Build it again with `--no-cache` to get a newer Clarook:
+
+```bash
+podman build -t clarook - < Containerfile
+```
+
+Then start it in the project folder. Do not start it in your home directory, because the current folder is what the container gets. The first line reads the key without showing it:
+
+```bash
+read -rs DEEPSEEK_API_KEY && export DEEPSEEK_API_KEY
+podman run --rm -it --init \
+  -v "$PWD:$PWD:Z" -w "$PWD" \
+  -v clarook-home:/clarook \
+  -e DEEPSEEK_API_KEY \
+  clarook
+```
+
+- **Project.** The folder has the same path inside the container. Changes the agent makes there are changes to your real files. `:Z` lets the container use the folder on systems with SELinux, such as Fedora.
+- **Key.** `-e` with only the name takes the value from your shell. The key is not in the image and not in the process list. For another provider, use its variable, such as `ANTHROPIC_API_KEY`. You can also leave out both key lines and use `/login`, which saves the key in the `clarook-home` volume. Either way, commands the agent runs can read the key, so use one with a spending limit.
+- **Sessions.** Config, login and session files are in the `clarook-home` volume, not in your home directory. Sessions are under `/clarook/sessions`. They stay when the container is removed. `podman volume export clarook-home -o clarook-home.tar` copies them out. `podman volume rm clarook-home` deletes them.
+- **`--init`.** Runs a small first process that passes on stop signals and cleans up finished background commands.
+- **Network.** The container needs the network to reach the provider. The agent's commands can use the same network, including other machines on your local network.
+
+Arguments go at the end, for example `clarook once "Run the tests"` in place of the last line. Docker in rootless mode takes the same options. With a Docker daemon that runs as root, the agent's files belong to root and git refuses the folder, so do not use the recipe unchanged there.
 
 ### Project trust
 

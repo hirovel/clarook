@@ -68,7 +68,11 @@ pi 把 `enable-thinking` 这种写法叫 `qwen`，把 Clarook 的 `qwen` 叫 `qw
 
 `default` 写会话启动时用的模型，形如 `供应商/模型`。启动时 `--model 供应商/模型` 可换一个。末尾加一个强度级别会同时设定强度：`--model deepseek/deepseek-chat:high`。后缀必须是 `off`、`low`、`medium`、`high`、`xhigh` 或 `max`；别的后缀仍算模型名的一部分，所以 `qwen3:8b` 照旧可用。同时给了 `--effort` 时以它为准。
 
+首次启动的默认模型是 `deepseek-flash`。DeepSeek 没有 API key、你又没选过别的默认模型时，Clarook 用配置里第一家有 key 的供应商，取它列出的第一个模型：配置文件没改过时是 `anthropic/claude-opus-5` 或 `openai/gpt-5.5`。界面里用一条提示说明，`clarook once` 在 stderr 打一行。这个选择不写进配置，所以 DeepSeek 有了 key 之后，内置默认照常生效。`default` 是别的值时从不替换；`/model default` 会写入一个。`"default": "deepseek-flash"` 算作没选过，因为自动生成的配置文件里就有这一行；要固定用这个模型，写 `deepseek/deepseek-flash`。
+
 `--model` 也认名字的一部分。名字既不和任何已配置的模型完全相同，也不符合前缀规则（`claude-*` 归 `anthropic` 协议那家，`deepseek-*` 归 DeepSeek，`gpt-*` 归 OpenAI）时，按不分大小写的子串在已配置的模型名里找：`--model sonnet` 选中 `relay/claude-sonnet-5`。不带 `-20261101` 这类日期后缀的名字优先，其次取排序最大的名字，并在 stderr 打一行 `Using relay/claude-sonnet-5 for "sonnet".`。这段文字在几家供应商里都有命中时，启动停止并列出每家最合适的一个，改写成 `供应商/模型`。只有命令行这样找；`default`、预设和 `/model` 只认完整的名字。
+
+`/model` 先列配置里的模型。DeepSeek、Anthropic、OpenAI 有 API key 时，下面再列出 models.dev 目录里这一家的模型，标着 `from the catalogue`。只列支持工具调用、没有弃用的模型。供应商项必须用官方地址和自动生成的配置里的协议；中转站和其他供应商不会多出模型。目录里的模型用全名可以写在 `/model`、`--model`、预设和 `default` 里，恢复会话时也照用。价格、上下文窗口和思考参数的写法取自目录。选中它不会写进配置；要改它的设置，把它加进供应商的 `models`。
 
 ## 运行本地的 OpenAI 兼容服务器
 

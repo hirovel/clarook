@@ -483,7 +483,10 @@ export function shortcutLines(): string[] {
     ...(process.platform === "win32"
       ? []
       : [k(keyLabel("app.suspend"), "suspend to the shell · fg resumes")]),
-    k(keyLabel("app.quit"), "confirm exit"),
+    k(
+      keyLabel("app.quit"),
+      `clear the draft (${keyLabel("tui.editor.undo")} brings it back) · confirm exit when empty`,
+    ),
     k("@path", "attach a file to the message"),
     k("/help", "all commands"),
   ];
