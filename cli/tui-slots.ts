@@ -1,19 +1,22 @@
 // 策略槽在会话中切换:每次切换记 session/slot,下一次 turn 起生效。/set 的槽名、取值、当前值与落地都在这里。
 
+import { nothingBeforeKept } from "../src/compaction.js";
 import { DEFAULT_COMPACTION_SETTINGS } from "../src/compaction-presets.js";
 import { defaultConfigPath, type Preset, updateConfig } from "../src/config.js";
 import { estimateTokens } from "../src/context.js";
 import { now } from "../src/events.js";
 import { type CompactionTiming, queueToTurnEnd, steer } from "../src/loop.js";
 import { EFFORT_LEVELS, parseEffort } from "../src/provider.js";
+import { errorMessage } from "../src/providers/errors.js";
 import { PART_SLOTS, parseSetting, type SettingDef, settingDef } from "../src/settings.js";
 import { isCompactionTrigger, parsePreservation } from "./bootstrap.js";
 import { summaryLine } from "./cards.js";
 import { commandParts } from "./command-catalogue.js";
 import { HOOK_NAMES } from "./extensions.js";
+import { fmtTok } from "./inspector-format.js";
 import { keyLabel } from "./keybindings.js";
 import { activeLabel, describeSlot, hookSources, terminationLimits } from "./parts.js";
-import { buildCompaction } from "./strategies.js";
+import { buildCompaction, rehearseCompaction } from "./strategies.js";
 import { c } from "./theme.js";
 import {
   applyToolPrompts,
@@ -24,7 +27,7 @@ import {
   TOOL_PROMPT_STYLES,
 } from "./tool-prompts.js";
 import type { TuiAppDeps } from "./tui-app.js";
-import type { TuiContext } from "./tui-context.js";
+import { displayContextWindow, type TuiContext } from "./tui-context.js";
 import type { PickRow } from "./tui-list-picker.js";
 import { choose, menuHint, title, valueRows } from "./tui-menu.js";
 import { applySettingNow } from "./tui-settings.js";
@@ -77,6 +80,62 @@ export function currentCompactionSettings(ctx: TuiContext): Preset {
         ? initial.compactionAppendCallPaths
         : ctx.slots.state.compactionAppendCallPaths === "true",
     compactionLogPointer: ctx.compaction.logPointer ?? initial.compactionLogPointer,
+  };
+}
+
+/**
+ * 压缩预告:short 给管线图的窄框,算不准时为空;text 是一整句,站下说明与 /compact 开始前共用。
+ * reason 为真时 text 是压不动或算不准的原因。
+ */
+export type CompactionPreview = { short: string; text: string; reason: boolean };
+
+/** 现在压缩大约换掉多少;扩展的 onBeforeOperation 能换掉整次压缩,这里只说当前策略自己会怎样。 */
+export async function compactionPreview(ctx: TuiContext): Promise<CompactionPreview> {
+  const { events } = ctx.log;
+  const window = displayContextWindow(ctx);
+  const settings = currentCompactionSettings(ctx);
+  let result: Awaited<ReturnType<typeof rehearseCompaction>>;
+  try {
+    result = await rehearseCompaction(ctx.compaction, events, window);
+  } catch (error) {
+    // 例如历史里已有原生窗口而当前是文字摘要:真压缩也以同一句失败。
+    return { short: "", text: errorMessage(error), reason: true };
+  }
+  if (!result)
+    return {
+      short: "",
+      reason: true,
+      text: !window
+        ? "how much can be compacted is unknown until a model is routed"
+        : settings.compaction === "native"
+          ? "the provider decides what its native window replaces"
+          : `the strategy ${settings.compaction} decides what to replace`,
+    };
+  const { payload, tokens } = result;
+  if (payload) {
+    const amount = `≈${fmtTok(tokens)} tok`;
+    return {
+      short: `${amount} compactable`,
+      reason: false,
+      text: !payload.cleared
+        ? `${amount} of older history can be replaced by a summary`
+        : payload.summary
+          ? `${amount} can be cleared from old tool output or replaced by a summary`
+          : `${amount} of old tool output can be cleared`,
+    };
+  }
+  const { policy, kept } = parsePreservation(settings.preservation ?? "auto", settings.compaction);
+  const amount = kept(window);
+  const tail = `the kept ${amount < 1 ? `${Math.round(amount * 100)}%` : fmtTok(amount)} tail`;
+  return {
+    short: "nothing to compact",
+    reason: true,
+    text:
+      settings.compaction === "clear"
+        ? "too little old tool output to clear"
+        : nothingBeforeKept(events, window, policy)
+          ? `nothing older than ${tail}`
+          : `too little history before ${tail}`,
   };
 }
 

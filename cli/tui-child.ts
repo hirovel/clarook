@@ -252,6 +252,7 @@ export function childEventLines(
         lines.push(callLine(tc.name, formatArgs(tc.args, { cwd })));
       }
       if (e.stopReason === "aborted") lines.push(c.subtle("— interrupted —"));
+      if (e.stopReason === "length") lines.push(c.subtle("— cut by the output limit —"));
       return lines;
     }
     case "tool/call":

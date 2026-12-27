@@ -52,7 +52,7 @@ import { sharePreviewText, shareSessionGist } from "./session-share.js";
 import { PendingInputsView, textReview } from "./session-view.js";
 import { deleteSession, listSessions, resolveSessionFile } from "./sessions.js";
 import { SetupView } from "./setup-view.js";
-import { childSessionEvents, TasksView } from "./task-view.js";
+import { childSessionEvents } from "./task-view.js";
 import { copySequence, openUrl } from "./terminal-extras.js";
 import { c } from "./theme.js";
 import { renderToolViews } from "./tool-renderers.js";
@@ -95,6 +95,7 @@ import { reviewCommand, stopCodeReview } from "./tui-review.js";
 import { changeSetting, parseTyped, switchModel } from "./tui-settings.js";
 import { enterShell, runUserShell, shellDraft, shellHelp } from "./tui-shell.js";
 import {
+  compactionPreview,
   isSlotName,
   SLOTS,
   setCommand,
@@ -104,6 +105,7 @@ import {
   slotValues,
 } from "./tui-slots.js";
 import { openShortcutHelp, spendPrice } from "./tui-status.js";
+import { TasksView } from "./tui-tasks.js";
 import { TextEditor } from "./tui-text-editor.js";
 import { type AutocompleteItem, fuzzyFilter, visibleWidth } from "./ui/index.js";
 import { installedVersion, UPDATE_COMMAND } from "./update-check.js";
@@ -1990,6 +1992,7 @@ async function dispatch(
         async () => {
           const log = ctx.log;
           const events = log.events;
+          const preview = await compactionPreview(ctx);
           const checked = await ctx.work.runOperation(
             {
               action: "compact",
@@ -2011,6 +2014,9 @@ async function dispatch(
                   throw new Error("The session changed; no compaction was started.");
               },
               accept(event, replacement) {
+                // 扩展给了替换正文时,当前策略不会跑,它的预告不适用;压不动的原因由压缩后的回执说。
+                if (!replacement && !preview.reason)
+                  ctx.note(c.muted(`· compact: ${plainDisplayText(preview.text)}`));
                 return ctx.agent.compact(event.target.instructions, {
                   events,
                   result:

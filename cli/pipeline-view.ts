@@ -25,9 +25,10 @@ import {
 import { REVIEW_SOURCE } from "./review.js";
 import { c, G, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
-import { actionRow, cycleAction, visibleSourceText } from "./tui-format.js";
+import { actionRow, cycleAction, plainDisplayText, visibleSourceText } from "./tui-format.js";
 import type { SettingChange } from "./tui-settings.js";
 import { setupRead } from "./tui-settings.js";
+import { type CompactionPreview, compactionPreview } from "./tui-slots.js";
 import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
 
 export type PipelineViewDeps = {
@@ -53,6 +54,8 @@ type Option = {
   opens?: true;
   apply?: () => Promise<SettingChange>;
 };
+/** 一站的读数:两行;压缩站算得出时再加一行预告。 */
+type Reading = [string, string, (string | undefined)?];
 type Group = { title: string; meta: string; edited: boolean; options: Option[]; text?: string[] };
 
 /** 网格坐标(行、列):输入与指令在上,循环四站在中间一行,工具与循环在下。 */
@@ -104,7 +107,10 @@ export class PipelineView implements Component {
   private action: string | undefined;
   private notice: SettingChange | undefined;
   private busy = false;
-  private cached: { key: string; lines: Record<PipelineStageId, [string, string]> } | undefined;
+  private cached: { key: string; lines: Record<PipelineStageId, Reading> } | undefined;
+  private preview: CompactionPreview | undefined;
+  private previewAt = 0;
+  private previewTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly deps: PipelineViewDeps) {}
   invalidate(): void {}
@@ -178,8 +184,30 @@ export class PipelineView implements Component {
     );
   }
 
-  /** 框内两行读数;只在事件追加或作用域切换后重算。 */
-  private readings(): Record<PipelineStageId, [string, string]> {
+  /**
+   * 压缩预告要把策略跑一遍,比其余读数贵几倍;运行中事件成串追加,一秒最多重算一次,其间沿用上一个。
+   * 打开后的第一次立即算:预演不等外部,结果赶在下一帧之前。
+   */
+  private refreshPreview(): void {
+    if (this.previewTimer) return;
+    const run = () => {
+      this.previewTimer = undefined;
+      this.previewAt = Date.now();
+      void compactionPreview(this.deps.ctx).then((preview) => {
+        this.preview = preview;
+        this.deps.onChange();
+      });
+    };
+    const wait = this.previewAt + 1000 - Date.now();
+    if (wait <= 0) run();
+    else {
+      this.previewTimer = setTimeout(run, wait);
+      this.previewTimer.unref?.();
+    }
+  }
+
+  /** 框内的读数;只在事件追加或作用域切换后重算。 */
+  private readings(): Record<PipelineStageId, Reading> {
     const { ctx } = this.deps;
     // 目标的读数(评估中、等子任务)不一定伴随新事件,一并进缓存键。
     const goal = goalReading(ctx.goal?.state);
@@ -206,7 +234,7 @@ export class PipelineView implements Component {
     const usage = ctx.view.lastUsage;
     const assemble = this.active("assemble");
     const limit = ctx.agent.slots.termination?.maxSteps;
-    const lines: Record<PipelineStageId, [string, string]> = {
+    const lines: Record<PipelineStageId, Reading> = {
       // 有循环时第二行给循环读数;排队数仍在状态栏。
       input: [plural(handlers, "handler"), loops ?? `queue ${ctx.agent.pending.length}`],
       instructions: [
@@ -250,6 +278,7 @@ export class PipelineView implements Component {
       if (missing) lines[s.id][1] = missing;
     }
     this.cached = { key, lines };
+    this.refreshPreview();
     return lines;
   }
 
@@ -432,6 +461,12 @@ export class PipelineView implements Component {
       this.notice = { ok: false, message: (err as Error).message };
     } finally {
       this.busy = false;
+      // 换过策略或保留量:上一个预告不再适用,下一帧立即重算。
+      clearTimeout(this.previewTimer);
+      this.previewTimer = undefined;
+      this.preview = undefined;
+      this.previewAt = 0;
+      this.cached = undefined;
       this.deps.onChange();
     }
   }
@@ -577,10 +612,15 @@ export class PipelineView implements Component {
       : [];
     if (this.detail) return this.renderDetail(width, height, inner, head, notice, pad);
     const lines = this.readings();
+    // 保存值不是本会话在用的策略,那一页不预告。
+    const preview = this.scope === "session" ? this.preview : undefined;
+    lines.compaction[2] = preview?.short;
     const box = Math.min(28, Math.floor((inner - 9) / 4));
     // 框里每个读数最多折成两行;折两行还放不下,或终端不够高,就换成列表,读数整行写全。
     const cells = boxCells(lines, box - 4);
     this.grid = box >= 16 && cells !== undefined && height >= head.length + gridHeight(cells) + 5;
+    // 列表一行放得下整句:压不动或算不准时直接写原因,矮终端没有站下说明的位置。
+    if (!this.grid && preview?.reason) lines.compaction[2] = plainDisplayText(preview.text);
     const body =
       this.grid && cells ? this.renderGrid(box, cells) : this.renderList(inner, lines, height);
     const hint = fitHint(
@@ -602,6 +642,9 @@ export class PipelineView implements Component {
     const summary = wrap([
       `${G.cursor} ${c.text(stage.title)}${edited ? ` ${G.edited}` : ""}  ${c.muted(stage.description)}`,
       ...(choices.length ? [c.subtle(choices.join(" · "))] : []),
+      ...(stage.id === "compaction" && preview
+        ? [c.muted(`Now: ${plainDisplayText(preview.text)}`)]
+        : []),
       ...(missing ? [c.danger(`${missing}: sending fails until it is loaded or replaced`)] : []),
     ]);
     const footer = [pad(c.subtle("─".repeat(inner))), ...notice];
@@ -700,7 +743,7 @@ export class PipelineView implements Component {
 
   private renderList(
     inner: number,
-    lines: Record<PipelineStageId, [string, string]>,
+    lines: Record<PipelineStageId, Reading>,
     height: number,
   ): string[] {
     const roomy = height >= 14;
@@ -720,7 +763,7 @@ export class PipelineView implements Component {
               ? "└─"
               : "│ ";
       const title = truncateToWidth(this.boxTitle(stage, selected), titleWidth, "…", true);
-      const value = `${lines[stage.id][0]} · ${lines[stage.id][1]}${stage.once ? " · once" : stage.id === "loop" ? " · → idle" : ""}`;
+      const value = `${lines[stage.id].filter(Boolean).join(" · ")}${stage.once ? " · once" : stage.id === "loop" ? " · → idle" : ""}`;
       const room = Math.max(1, inner - visibleWidth(prefix) - titleWidth - 1);
       const missing = lines[stage.id][1].startsWith("missing ");
       const tone = missing ? c.danger : c.muted;
@@ -873,21 +916,26 @@ function fitHint(parts: string[], width: number): string {
 }
 
 /**
- * 每站框里的读数行:两个读数各按框宽折行,最多两行。有读数折两行也放不下时返回 undefined,改用列表。
+ * 每站框里的读数行:每个读数按框宽折行,最多两行。有读数折两行也放不下时返回 undefined,改用列表。
  */
 function boxCells(
-  lines: Record<PipelineStageId, [string, string]>,
+  lines: Record<PipelineStageId, Reading>,
   width: number,
 ): Record<PipelineStageId, string[]> | undefined {
   if (width < 1) return undefined;
   const out = {} as Record<PipelineStageId, string[]>;
   for (const id of Object.keys(lines) as PipelineStageId[]) {
-    const [first, second] = lines[id];
+    const [first, second, third = ""] = lines[id];
     const missing = second.startsWith("missing ");
     const a = wrapTextWithAnsi(first, width);
     const b = wrapTextWithAnsi(second, width);
-    if (a.length > 2 || b.length > 2) return undefined;
-    out[id] = [...a.map((l) => c.text(l)), ...b.map((l) => (missing ? c.danger(l) : c.muted(l)))];
+    const extra = third ? wrapTextWithAnsi(third, width) : [];
+    if (a.length > 2 || b.length > 2 || extra.length > 2) return undefined;
+    out[id] = [
+      ...a.map((l) => c.text(l)),
+      ...b.map((l) => (missing ? c.danger(l) : c.muted(l))),
+      ...extra.map((l) => c.muted(l)),
+    ];
   }
   return out;
 }

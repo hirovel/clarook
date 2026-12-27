@@ -10,6 +10,8 @@ import { parsePreservation } from "../cli/args.js";
 import { recordSessionSetup, restoreSessionSetup } from "../cli/session-setup.js";
 import { buildCompaction } from "../cli/strategies.js";
 import { createTuiApp } from "../cli/tui-app.js";
+import { estimateAfter } from "../src/compaction.js";
+import { estimateTokens } from "../src/context.js";
 import { EventLog } from "../src/log.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { defineTool } from "../src/tools.js";
@@ -242,6 +244,67 @@ describe("/slots 与切换命令", () => {
       restoredApp?.stop();
       app.stop();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("压缩预告与真压缩一致:说有约 N 时换掉的就是 N;说没有时 /compact 不发摘要请求,原因只写一次", async () => {
+    const summarizing: Provider = {
+      model: "m",
+      complete: async () => ({ text: "short summary", toolCalls: [], stopReason: "end" }),
+    };
+    for (const strategy of ["summary", "llm", "pipeline", "clear"]) {
+      const { app, log, text } = boot(summarizing);
+      try {
+        await app.command(`/set compaction ${strategy}`);
+        // 约 60k token:一半是工具结果,清掉它们之后仍超过缺省保留的 20k,流水线两步都走到。
+        for (let i = 0; i < 60; i++) {
+          if (i % 10 === 0) log.append({ type: "user/message", at: "", text: `question ${i}` });
+          log.append({
+            type: "assistant/message",
+            at: "",
+            text: "a".repeat(8000),
+            toolCalls: [{ id: `c${i}`, name: "slow", args: {} }],
+            stopReason: "tool",
+          });
+          log.append({
+            type: "tool/result",
+            at: "",
+            callId: `c${i}`,
+            name: "slow",
+            content: "x".repeat(4000),
+            isError: false,
+          });
+        }
+        const pipeline = async () => {
+          await app.command("/pipeline");
+          app.dialogLines();
+          await sleep(0);
+          const shown = app.dialogLines().map(stripAnsi).join("\n");
+          app.dialogInput("\x1b");
+          return shown;
+        };
+        const requests = () => log.events.filter((e) => e.type === "request").length;
+
+        const predicted = Number((await pipeline()).match(/≈(\d+)k tok/)?.[1]) * 1000;
+        const before = estimateAfter(log.events);
+        await app.command("/compact");
+        const compaction = log.events.at(-1);
+        if (compaction?.type !== "compaction") throw new Error(`${strategy} did not compact`);
+        const replaced =
+          before - estimateAfter(log.events) + estimateTokens(compaction.summary ?? "");
+        expect(Math.abs(replaced - predicted), strategy).toBeLessThan(1000);
+        expect(text()).toContain(`compact: ≈${predicted / 1000}k tok`);
+
+        // 刚压过:没有更早的内容,预告说没有,/compact 也不发请求。
+        expect(await pipeline()).toContain("nothing to compact");
+        const sent = requests();
+        await app.command("/compact");
+        expect(requests(), strategy).toBe(sent);
+        expect(text().split("· compact: ")).toHaveLength(2);
+        expect(log.events.at(-1)).toMatchObject({ type: "decision", reason: "no-result" });
+      } finally {
+        app.stop();
+      }
     }
   });
 });

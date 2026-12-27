@@ -1,9 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
+  type CompactionPayload,
   type CompactionStrategy,
   checkpointSummary,
   clearToolResults,
+  estimateAfter,
   llmSummarize,
   nativeCompact,
   pipeline,
@@ -14,7 +16,9 @@ import {
   summaryPrompt,
 } from "../src/compaction-presets.js";
 import type { Preset } from "../src/config.js";
-import type { CompactionConfig } from "../src/loop.js";
+import type { AgentEvent } from "../src/events.js";
+import { type CompactionConfig, compactionThreshold } from "../src/loop.js";
+import type { Provider } from "../src/provider.js";
 import { validateCompactionName } from "../src/settings.js";
 import { parsePreservation } from "./args.js";
 import { acquireExtensionCode } from "./extension-code.js";
@@ -31,6 +35,34 @@ export const BUILTIN_STRATEGIES: Record<string, (options?: SummaryOptions) => Co
     summary: (options) => checkpointSummary(options),
     native: () => nativeCompact(),
   };
+
+/** 可以预演的策略:本文件造出的内置文字策略。原生压缩由供应商决定,外部模块可能有副作用,都不预演。 */
+const rehearsable = new WeakSet<CompactionStrategy>();
+const rehearsalProvider: Provider = {
+  model: "rehearsal",
+  complete: async () => ({ text: "…", toolCalls: [], stopReason: "end" }),
+};
+
+/**
+ * 现在压缩会换掉多少:把真正的策略对着一个不联网、摘要只回一个字的 provider 跑一遍。
+ * 切点、保留策略与“无事可做”的判断因此就是压缩时的那一份;payload 为 null 时真压缩也走不到摘要请求。
+ * tokens 是被替换部分的估算,不含摘要自己的长度。不能预演的策略返回 undefined。
+ */
+export async function rehearseCompaction(
+  config: CompactionConfig,
+  events: readonly AgentEvent[],
+  window: number,
+): Promise<{ payload: CompactionPayload | null; tokens: number } | undefined> {
+  if (!rehearsable.has(config.strategy) || !window) return undefined;
+  const payload = await config.strategy({
+    events,
+    window,
+    targetTokens: compactionThreshold(window, config.reserveTokens, config.ratio),
+    provider: rehearsalProvider,
+    ...(config.preservation && { preservation: config.preservation }),
+  });
+  return { payload, tokens: payload ? estimateAfter(events) - estimateAfter(events, payload) : 0 };
+}
 
 export type CompactionSettings = Pick<
   Preset,
@@ -74,7 +106,11 @@ export async function loadCompactionStrategy(
 ): Promise<CompactionStrategy> {
   validateCompactionName(name);
   const builtin = Object.hasOwn(BUILTIN_STRATEGIES, name) && BUILTIN_STRATEGIES[name];
-  if (builtin) return builtin(options);
+  if (builtin) {
+    const strategy = builtin(options);
+    if (!strategy.native) rehearsable.add(strategy);
+    return strategy;
+  }
   // 与扩展同一个入口:TypeScript 策略文件也能用 enum 与不带扩展名的相对导入。
   const code = acquireExtensionCode();
   let mod: { default?: unknown; strategy?: unknown };

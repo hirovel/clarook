@@ -9,14 +9,14 @@ unset CLAROOK_SESSIONS
 REPO="$(git rev-parse --show-toplevel)"
 OUT="${1:-$REPO/.preview/walkthrough}"
 PORT=4117
-# 每次演练用自己的 tmux 套接字:两份同时跑不会互相杀掉界面。
-export DRIVE_SOCKET="clarook-walk-$$"
+# 每次演练、每种尺寸用自己的 tmux 套接字:同时跑不会互相杀掉界面。
+SOCKET="clarook-walk-$$"
 WORK="$(mktemp -d)"
 FAILED=0
 
 cleanup() {
   [ -n "${SERVER:-}" ] && kill "$SERVER" 2>/dev/null
-  tmux -L $DRIVE_SOCKET kill-server 2>/dev/null
+  for cols in 80 60; do tmux -L "$SOCKET-$cols" kill-server 2>/dev/null; done
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -71,7 +71,7 @@ steps() { # steps <列> <行>
     fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config, "utf8")), defualt: "x" }, null, 2));
     fs.writeFileSync(crashes, JSON.stringify([{ timestamp: new Date().toISOString(), version: null, kind: "terminal_lost", reason: "SIGHUP", sessionFile: null }]));
   ' "$home/.clarook/config.json" "$home/.clarook/crashes.json"
-  export DRIVE_OUT="$OUT/${cols}x${rows}" DRIVE_CWD="$repo"
+  export DRIVE_OUT="$OUT/${cols}x${rows}" DRIVE_CWD="$repo" DRIVE_SOCKET="$SOCKET-$cols"
   export DRIVE_ENV="HOME=$home CLAROOK_HOME=$home/.clarook CLAROOK_CONFIG=$home/.clarook/config.json CLAROOK_CREDENTIALS=$home/none.json"
   rm -rf "$DRIVE_OUT"
   # shellcheck source=scripts/tui-drive.sh
@@ -118,6 +118,8 @@ steps() { # steps <列> <行>
   lit "/pipeline"
   keys Enter
   step "/pipeline draws the stages" waitfor "Compaction" 10
+  # 窄屏的列表直接写原因;这时历史还短,没有可压的。
+  step "/pipeline says why nothing can be compacted" waitfor "nothing older" 5
   shot 05b-pipeline >/dev/null
   keys Right
   keys Enter
@@ -132,6 +134,12 @@ steps() { # steps <列> <行>
   shot 05c2-pipeline-loop >/dev/null
   keys Escape
   step "Esc leaves the pipeline" back
+
+  # 没有可压的:说原因,不发摘要请求。
+  lit "/compact"
+  keys Enter
+  step "/compact without older history sends nothing" waitfor "compact unchanged" 5
+  shot 05c3-compact >/dev/null
 
   # 假模型只读不写:/diff 应当说没有改动。
   lit "/diff"
@@ -323,10 +331,15 @@ steps() { # steps <列> <行>
   step "the sub-agent is selected first" waitfor "› ✓ sub #2" 5
   keys Enter
   step "Enter shows the task's result" waitfor "l log · Esc list" 5
+  step "the result is on the first screen" waitfor "结论" 5
+  shot 12a-task-result >/dev/null
   keys l
   step "l shows the task's log" waitfor "l result · Esc list" 5
   step "the log starts with the sub-agent's session" waitfor "session/start ·" 5
   shot 12b-task-log >/dev/null
+  # 60×20 上第一段请求在下一屏。
+  step "the log is divided by request" bash -c "for i in 1 2 3; do tmux -L $DRIVE_SOCKET capture-pane -p -t s | grep -q -- '── Request #1' && exit 0; tmux -L $DRIVE_SOCKET send-keys -t s PageDown; sleep 0.4; done; exit 1"
+  shot 12b2-task-log-cards >/dev/null
   step "Esc leaves /tasks" back
   stop
 
@@ -389,8 +402,14 @@ steps() { # steps <列> <行>
   stop
 }
 
-steps 80 24
-steps 60 20
+# 两种尺寸同时跑,各自的目录、界面与失败数互不相干;输出先存下,跑完按顺序打印。
+(steps 80 24; exit "$FAILED") > "$WORK/80.log" 2>&1 &
+wide=$!
+(steps 60 20; exit "$FAILED") > "$WORK/60.log" 2>&1 &
+narrow=$!
+wait "$wide"; FAILED=$?
+wait "$narrow"; FAILED=$((FAILED + $?))
+cat "$WORK/80.log" "$WORK/60.log"
 
 echo
 if [ "$FAILED" -eq 0 ]; then

@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
-import { TasksView } from "../cli/task-view.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { childEventLines } from "../cli/tui-child.js";
 import type { TuiContext } from "../cli/tui-context.js";
+import { TasksView } from "../cli/tui-tasks.js";
 import { usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
@@ -736,4 +736,142 @@ it("/tasks:审查者排在派出的任务后面;后来的任务插在它前面�
   view.handleInput("\x1b[B");
   runs.push(run(3, "default"));
   expect(names()).toEqual(["  ✓ sub #2", "  ✓ sub #3", "› ✓ review · sub #1"]);
+});
+
+it("/tasks 详情:四种状态的首屏都有结论与花费,编号、路径与简报全文在后面;日志按请求分段,展开后写全", () => {
+  const events: AgentEvent[] = [
+    { type: "session/start", at: "t", model: "m", system: "sys" },
+    {
+      type: "task/start",
+      at: "t",
+      run: "r1",
+      id: "sub-1",
+      task: "brief",
+      scope: "taskOnly",
+      agentType: "default",
+      background: false,
+      origin: 0,
+    },
+    {
+      type: "request",
+      at: "t",
+      model: "m",
+      messages: 1,
+      tools: [],
+      estimatedTokens: 1,
+      reason: "turn",
+    },
+    {
+      type: "request/usage",
+      at: "t",
+      request: 2,
+      model: "m",
+      usage: { inputTokens: 6000, outputTokens: 0 },
+    },
+    {
+      type: "assistant/message",
+      at: "t",
+      text: "Looking at the suite",
+      toolCalls: [{ id: "c1", name: "bash", args: { command: "pnpm test" } }],
+      stopReason: "tool",
+      request: 2,
+    },
+  ];
+  const run = {
+    run: "r1",
+    id: "sub-1",
+    // 简报比一屏还长:首屏不能被它占掉。
+    task: Array.from({ length: 40 }, (_, i) => `brief line ${i}`).join("\n"),
+    scope: "taskOnly",
+    type: "default",
+    background: false,
+    reported: true,
+    startedAt: new Date().toISOString(),
+    sessionPath: "/logs/child.jsonl",
+  };
+  const deps = { terminal: { rows: 24 }, info: { sessionFile: "/logs/parent.jsonl" }, tasks: {} };
+  const ctx = {
+    deps,
+    children: { views: [] },
+    tui: { requestRender() {} },
+    view: { foldResults: true, foldLines: 5, results: {} },
+    model: { info: { model: "m", providerName: "p" } },
+    priceFor: () => ({ input: 5, output: 0 }),
+  } as unknown as TuiContext;
+  const open = (state: object, log: AgentEvent[]) => {
+    deps.tasks = {
+      runs: () => [{ ...run, ...state }],
+      displayNumber: () => 1,
+      unreadable: () => [],
+      logFor: () => ({ events: log }),
+    };
+    const view = new TasksView(ctx);
+    view.render(80);
+    view.handleInput("\r");
+    return view;
+  };
+  const page = (view: TasksView, cols: number) => view.render(cols).map(stripAnsi).join("\n");
+  /** 从头翻到尾看到的全部文字。 */
+  const whole = (view: TasksView) => {
+    let text = "";
+    for (let i = 0; i < 12; i++) {
+      text += `${page(view, 80)}\n`;
+      view.handleInput("\x1b[6~");
+    }
+    return text;
+  };
+  const states: [object, string][] = [
+    [{ status: "completed", durationMs: 5000, text: "All 12 tests pass" }, "All 12 tests pass"],
+    [{ status: "failed", durationMs: 5000, reason: "socket closed" }, "Reason: socket closed"],
+    [{ status: "stopped", durationMs: 5000, reason: "step limit 4 reached" }, "Reason: step limit"],
+    [{ status: "running" }, "running bash"],
+  ];
+  for (const [cols, rows] of [
+    [80, 24],
+    [60, 20],
+  ] as const) {
+    deps.terminal.rows = rows;
+    for (const [state, conclusion] of states) {
+      const first = page(open(state, events), cols);
+      expect(first).toContain(conclusion);
+      expect(first).toContain("1 req");
+      expect(first).toContain("≈$0.03");
+      expect(first.split("\n").length).toBeLessThanOrEqual(rows);
+    }
+  }
+  const done = states[0]?.[0] ?? {};
+  const full = whole(open(done, events));
+  for (const kept of [
+    "Task: sub-1",
+    "Run: r1",
+    "Source session: /logs/parent.jsonl",
+    "Context: taskOnly · type: default",
+    "Log: /logs/child.jsonl",
+    "brief line 39",
+  ])
+    expect(full).toContain(kept);
+
+  // 日志:请求标题下面是这一步的回复、调用与结果;长结果与回执先折起,展开后每条都在。
+  const view = open(done, [
+    ...events,
+    {
+      type: "tool/result",
+      at: "t",
+      callId: "c1",
+      name: "bash",
+      content: Array.from({ length: 30 }, (_, i) => `out ${i}.`).join("\n"),
+      isError: false,
+    },
+  ]);
+  view.handleInput("l");
+  const log = whole(view);
+  expect(log).toMatch(/── Request #1 [\s\S]*Looking at the suite[\s\S]*» bash {2}pnpm test/);
+  for (const type of ["session/start", "task/start"]) expect(log).toContain(type);
+  expect(log).toContain("out 4.");
+  expect(log).not.toContain("out 20.");
+  view.handleInput("\x0f");
+  for (let i = 0; i < 12; i++) view.handleInput("\x1b[5~");
+  const unfolded = whole(view);
+  expect(unfolded).toContain("out 20.");
+  expect(unfolded).toContain("request/usage");
 });

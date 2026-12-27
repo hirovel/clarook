@@ -8,6 +8,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 ### Added
 
 - `/inspect` opens on pages you can turn: `Tab` moves between requests, events, compactions, the timeline, composition and the overview pages, and each page updates while a turn runs.
+- `/pipeline` shows about how many tokens compacting now would replace, or why nothing can be compacted. `/compact` writes the same estimate before it starts.
+- A sub-agent in `/tasks` opens on its outcome: state, time, requests, cost, failure reason and result, or what it is doing now. IDs, paths and the full brief moved to **Details**. Its log is divided by request and drawn like the conversation; `Ctrl+O` shows every record.
 - `t` on a request opens it on the timeline, and `Enter` on a timeline row opens that request.
 
 ### Fixed

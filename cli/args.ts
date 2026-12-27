@@ -264,18 +264,21 @@ export function settingsFromArgs(args: CommonArgs): Preset {
   return snapshot;
 }
 
-/** 保留策略的文字形态 → 实现与显示名:配置、预设、命令行、/preservation 共用一种写法。 */
+/** 保留策略的文字形态 → 实现、显示名与保留量(kept:token 数,ratio 时是小于 1 的比例):配置、预设、命令行、/preservation 共用一种写法。 */
 export function parsePreservation(
   spec: string,
   strategy = DEFAULT_COMPACTION_SETTINGS.compaction,
-): { policy: PreservationPolicy; label: string } {
+): { policy: PreservationPolicy; label: string; kept(window: number): number } {
   const tokens = strategy === "summary" ? keepCheckpointTokens : keepRecentTokens;
   const ratio = strategy === "summary" ? keepCheckpointRatio : keepRatio;
-  if (spec === "auto")
+  if (spec === "auto") {
+    const budget = (window: number) => Math.min(20000, Math.floor(window / 4));
     return {
-      policy: (events, window) => tokens(Math.min(20000, Math.floor(window / 4)))(events, window),
+      policy: (events, window) => tokens(budget(window))(events, window),
       label: "Automatic token tail",
+      kept: budget,
     };
+  }
   const m = spec.trim().match(/^(tokens|ratio)\s+([\d.]+)$/);
   if (!m) throw new Error(`preservation must be "auto", "tokens N" or "ratio X", got "${spec}"`);
   const n = Number(m[2]);
@@ -285,12 +288,14 @@ export function parsePreservation(
     return {
       policy: tokens(n),
       label: `${strategy === "summary" ? "keepCheckpointTokens" : "keepRecentTokens"}(${n})`,
+      kept: () => n,
     };
   }
   if (n <= 0 || n >= 1) throw new Error("preservation ratio must be between 0 and 1");
   return {
     policy: ratio(n),
     label: `${strategy === "summary" ? "keepCheckpointRatio" : "keepRatio"}(${n})`,
+    kept: () => n,
   };
 }
 
