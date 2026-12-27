@@ -39,7 +39,7 @@ import {
 } from "./config.js";
 import { type Connection, McpConnections, mcpServerKey } from "./connections.js";
 import { McpOutcomeUnknownError } from "./errors.js";
-import { asksForSignIn, McpAuthStore } from "./oauth.js";
+import { asksForSignIn, McpAuthStore, unlessAborted } from "./oauth.js";
 
 export type McpServerStatus = {
   name: string;
@@ -71,7 +71,7 @@ export type McpBridge = {
   ready(): Promise<void>;
   /**
    * 第一次请求前调用:等工具要直接声明给模型的服务器,包括 selected 里的工具所属的。
-   * 只等一次,最多 DIRECT_WAIT_MS;到时还没连上的记一条事件。
+   * 只等一次,最多 DIRECT_WAIT_MS;到时还没连上的记一条事件。正在自动再试的不等:reopenServers 已等过。
    */
   waitForDeclared(selected: readonly string[], signal?: AbortSignal): Promise<void>;
   /** waitForDeclared 此刻在等的服务器,状态栏用。 */
@@ -86,8 +86,9 @@ export type McpBridge = {
    * 每次运行开始时调用,重开现在值得再试的服务器;重开失败照常留在 failed,不抛错。
    * 等登录的:存储里的凭据自上次失败后变了才重开;没有服务器在等登录时不读文件。
    * 暂时连不上的(HTTP)与中途退出的(stdio):按次数退避,最多等 RETRY_WAIT_MS,其余在后台连完。
+   * signal 只结束等待。
    */
-  reopenServers(): Promise<void>;
+  reopenServers(signal?: AbortSignal): Promise<void>;
   /** 等这台服务器(不写就是全部)的连接与清理结束。 */
   waitForPending(name?: string): Promise<void>;
   close(): Promise<void>;
@@ -1073,7 +1074,8 @@ export function createMcpBridge(
     const declared = () =>
       sources().filter(
         (source) =>
-          source.exposures.includes("direct") || selected.some((name) => ownsTool(source, name)),
+          !current.get(source.name)?.retries &&
+          (source.exposures.includes("direct") || selected.some((name) => ownsTool(source, name))),
       );
     declaredWaits.add(declared);
     const all = await waitForSources(declared, signal, DIRECT_WAIT_MS);
@@ -1115,11 +1117,11 @@ export function createMcpBridge(
   };
   /** 现在该不该自动再试这一台;该就记下这一次。 */
   const takeRetry = (binding: Binding): boolean => {
-    const exited = binding.connection !== undefined;
-    if (!isDown(binding) || !(exited || binding.retry)) return false;
+    const { connection } = binding;
+    if (!isDown(binding) || !(connection || binding.retry)) return false;
     const idle = Date.now() - binding.retriedAt;
     // 重启后好好跑过一阵才退出的,从头算。
-    if (exited && idle > RETRY_MAX_MS) binding.retries = 0;
+    if ((connection?.exitedAt ?? 0) - binding.retriedAt > RETRY_MAX_MS) binding.retries = 0;
     if (
       binding.retries &&
       idle < Math.min(RETRY_BASE_MS * 2 ** (binding.retries - 1), RETRY_MAX_MS)
@@ -1129,7 +1131,8 @@ export function createMcpBridge(
     binding.retriedAt = Date.now();
     return true;
   };
-  const reopenServers = async (): Promise<void> => {
+  const reopenServers = async (signal?: AbortSignal): Promise<void> => {
+    if (signal?.aborted) return;
     const reopen = (due: Binding[]) =>
       Promise.allSettled(due.map((binding) => reconnect(binding.server.name)));
     const servers = [...current.values()];
@@ -1144,9 +1147,11 @@ export function createMcpBridge(
     const limit = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, RETRY_WAIT_MS);
     });
-    await Promise.race([retried, limit]);
+    // 取消也走等待结束这一条路,不抛错:运行自己会停。
+    await unlessAborted(Promise.all([signedIn, Promise.race([retried, limit])]), signal).catch(
+      () => {},
+    );
     clearTimeout(timer);
-    await signedIn;
   };
   const bridge: McpBridge = {
     statuses: () => [...statuses.values()].map(snapshot),

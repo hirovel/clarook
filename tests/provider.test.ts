@@ -140,6 +140,18 @@ describe("stream accumulation", () => {
           { ...at, id: "a", function: { name: "read", arguments: '"a"}' } },
         ),
       ).toEqual([["read", { path: "a" }]]);
+    // 不带 index、每个完整调用都用同一个 id:各是各的调用。
+    expect(
+      calls(
+        { id: "call_0", function: { name: "read", arguments: '{"path":"a"}' } },
+        { id: "call_0", function: { name: "read", arguments: '{"path":"b"}' } },
+        { id: "call_0", function: { name: "bash", arguments: "{}" } },
+      ),
+    ).toEqual([
+      ["read", { path: "a" }],
+      ["read", { path: "b" }],
+      ["bash", {}],
+    ]);
   });
 
   it("参数 JSON 残缺不抛错,包成 __unparsed 交给工具层回喂", () => {

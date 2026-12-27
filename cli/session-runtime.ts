@@ -960,11 +960,9 @@ export async function prepareSessionRuntime(options: {
       const onRun: NonNullable<AgentOptions["onRun"]> = async (notice) => {
         // 会话外完成的 MCP 登录、恢复了的与退出过的服务器在运行开始时接上:早于这次运行的第一个请求,工具表此时才定。
         if (notice.phase === "start") {
-          await mcp?.reopenServers();
-          await mcp?.waitForDeclared(
-            selection(target.events) ?? [],
-            state.agent?.activityReceipt?.signal,
-          );
+          const signal = state.agent?.activityReceipt?.signal;
+          await mcp?.reopenServers(signal);
+          await mcp?.waitForDeclared(selection(target.events) ?? [], signal);
         }
         return notify({ ...notice, type: notice.phase === "start" ? "agent_start" : "agent_end" });
       };

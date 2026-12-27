@@ -782,19 +782,20 @@ function exceedsThreshold(prepared: ReturnType<typeof buildRequestContext>): boo
 }
 
 /**
- * 上次压缩之后的第一次请求起,历史还没长出阈值的 10%,却又超了阈值:系统提示词、工具与保留的近期历史
- * 本身就占满了它,再压一次只多付一次摘要。阈值变过(换了模型或设置)不算。说明每次压缩后只记一次。
+ * 上次压缩之后占用最低的那次请求起,还没长出阈值的 10%,却又超了阈值:系统提示词、工具与保留的近期历史
+ * 本身就快占满它,再压一次只多付一次摘要。占用取回复里的实测,没有实测才用发送前的估算:估算按字符数算,
+ * 中文会少算一半以上。阈值、压缩策略或保留量在这之后变过不算。说明每次压缩后只记一次。
  */
 function compactionStuck(log: EventLog, prepared: ReturnType<typeof buildRequestContext>): boolean {
-  const { threshold } = prepared;
-  if (threshold === undefined) return false;
-  let first: Extract<AgentEvent, { type: "request" }> | undefined;
+  const { threshold, estimatedTokens } = prepared;
+  if (threshold === undefined || estimatedTokens === null) return false;
+  let firstThreshold: number | undefined;
+  let lowest = Number.POSITIVE_INFINITY;
+  let measured: number | undefined;
   let explained = false;
   for (const [, event] of history(log.events).entries(true)) {
     if (event.type === "compaction") {
-      if (first?.threshold !== threshold) return false;
-      const grown = estimateInput(prepared.input.messages.slice(first.messages));
-      if (grown >= threshold * 0.1) return false;
+      if (firstThreshold !== threshold || estimatedTokens - lowest >= threshold * 0.1) return false;
       if (!explained)
         log.append({
           type: "decision",
@@ -805,7 +806,15 @@ function compactionStuck(log: EventLog, prepared: ReturnType<typeof buildRequest
         });
       return true;
     }
-    if (event.type === "request" && isConversationRequest(event)) first = event;
+    if (event.type === "session/slot" && ["compaction", "preservation"].includes(event.slot))
+      return false;
+    // 倒着走,回复先于它的请求出现。
+    if (event.type === "assistant/message") measured = event.usage?.inputTokens || undefined;
+    if (event.type === "request" && isConversationRequest(event)) {
+      firstThreshold = event.threshold;
+      lowest = Math.min(lowest, measured ?? event.estimatedTokens ?? lowest);
+      measured = undefined;
+    }
     if (event.type === "decision" && event.slot === "compaction" && event.reason === "still-over")
       explained = true;
   }

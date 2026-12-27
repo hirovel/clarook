@@ -14,7 +14,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
-- **A session no longer gets stuck on content a server rejects.** Half an emoji left by truncation, NUL bytes in command output, text blocks with only whitespace, and damaged PNG files stayed in the history, so every later request failed too. The first two are replaced in the request, blank blocks are left out, and a damaged PNG is re-encoded or reported instead of sent.
+- **A session no longer gets stuck on content a server rejects.** Half an emoji left by truncation, NUL bytes in command output or tool arguments, text blocks with only whitespace, and damaged PNG files stayed in the history, so every later request failed too. The first two are replaced in the request, blank blocks are left out, and a damaged PNG is re-encoded or reported instead of sent.
 - Compaction no longer runs at every step when the system prompt, tools and recent history alone exceed the threshold. It waits until the history has grown by 10% of the threshold and says why once.
 - Searching a directory that Clarook cannot enter ended the whole process; it is now a tool error. One unreadable subdirectory no longer empties `@` completion or fails `grep`: the results that were found are returned with the paths that were not read.
 - **An MCP sign-in is no longer lost by accident.** An outage of the token endpoint, two Clarook processes refreshing at once, or a call cancelled during a refresh deleted the stored sign-in. Now only an explicit `invalid_grant` does, processes take turns, and a refresh finishes even when the call that started it is cancelled.

@@ -702,6 +702,9 @@ describe("命令选单", () => {
       const empty = boot({ log: emptyLog, cwd: dir });
       await empty.app.command("/diff");
       expect(empty.menu()).toContain("empty.txt  +2 −0");
+      rmSync(join(dir, "empty.txt"));
+      await empty.app.command("/diff");
+      expect(empty.menu()).toContain("empty.txt  +0 −0");
       empty.app.stop();
       emptyLog.recording?.dispose();
 

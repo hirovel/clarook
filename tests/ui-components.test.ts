@@ -415,6 +415,7 @@ it("renders Markdown at any width without losing text or styles, and draws formu
     ["(https://e.test/路径)后面", "https://e.test/路径"],
     ["www.e.test를 열기", "http://www.e.test"],
     ["见 https://e例.test/x 与", "https://e例.test/x"],
+    ["见 https://e.中国/x 与", "https://e.中国/x"],
   ] as const) {
     const [line = ""] = new Markdown(source, 0, 0, theme).render(80);
     expect(line).toContain(`${ESC}]8;;${target}${ESC}\\`);

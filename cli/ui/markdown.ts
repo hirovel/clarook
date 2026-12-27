@@ -111,29 +111,25 @@ function blockLatex(source: string): LatexToken | undefined {
 
 /** 删除线只认成对的两个波浪号,而且紧贴文字。单个波浪号常见于"~5 分钟"这样的写法。 */
 const STRIKE = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/;
-/** 裸网址到中日韩标点为止;路径里的中文可以是地址的一部分,标点几乎不会。 */
-const CJK_PUNCTUATION =
-  /[\u3001-\u3003\u3008-\u3011\u3014-\u301f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65“”]/u;
+/** 裸网址到空白或中日韩标点为止;路径里的中文可以是地址的一部分,标点几乎不会。 */
+const URL_STOP =
+  /[\s\u3001-\u3003\u3008-\u3011\u3014-\u301f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65“”]/u;
 const CJK = String.raw`[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]`;
 /** 主机或端口后面直接跟中日韩文字:后面的是正文。含点的剩余部分可能是国际化域名,不切。 */
 const HOST_THEN_TEXT = new RegExp(
-  String.raw`^((?:https?://|ftp://|www\.)(?:[\w.-]+|\[[\da-f:.]+\])(?::\d+)?)${CJK}[^\s./?#]*(?:[/?#]|$)`,
+  String.raw`^((?:https?://|ftp://|www\.)(?:[\w.-]*[\w-]|\[[\da-f:.]+\])(?::\d+)?)${CJK}[^\s./?#]*(?:[/?#]|$)`,
   "iu",
 );
 /** 没有配对的右括号后面直接跟中日韩文字:括号属于正文。 */
 const PAREN_THEN_TEXT = new RegExp(String.raw`^([^()]*(?:\([^()]*\)[^()]*)*)\)${CJK}`, "u");
-function bareUrlEnd(raw: string): number {
-  const punctuation = raw.search(CJK_PUNCTUATION);
-  const url = punctuation < 0 ? raw : raw.slice(0, punctuation);
-  return (HOST_THEN_TEXT.exec(url) ?? PAREN_THEN_TEXT.exec(url))?.[1]?.length ?? url.length;
-}
-
 class StrictTokenizer extends Tokenizer {
   override url(source: string): Tokens.Link | undefined {
-    const token = super.url(source);
+    // 先截到终点再认:连着写的许多网址不必每次都扫到段尾。
+    const stop = source.search(URL_STOP);
+    const token = super.url(stop < 0 ? source : source.slice(0, stop));
     if (!token) return undefined;
-    const end = bareUrlEnd(token.raw);
-    return end === token.raw.length ? token : super.url(token.raw.slice(0, end));
+    const url = (HOST_THEN_TEXT.exec(token.raw) ?? PAREN_THEN_TEXT.exec(token.raw))?.[1];
+    return url === undefined ? token : super.url(url);
   }
 
   override del(source: string): Tokens.Del | undefined {

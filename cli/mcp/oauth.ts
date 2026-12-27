@@ -1,9 +1,9 @@
 // MCP 的 OAuth 登录:按受保护资源元数据找到授权服务器,注册或使用配置的客户端,
 // 授权码加 PKCE 换取令牌,到期或被拒时刷新。令牌只写进 mcp-auth.json,不进日志、事件与报错文字。
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import * as http from "node:http";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { clarookHome, readJsonFile, writeFileAtomic } from "../../src/config.js";
 import { lockFile } from "../../src/file-lock.js";
@@ -54,10 +54,27 @@ const REFRESH_LOCK_RETRY_MS = 100;
 /** 写凭据文件的锁只占几毫秒。 */
 const WRITE_LOCK_RETRY_MS = 20;
 const WRITE_LOCK_RETRIES = 100;
+/** 换来的令牌只有这一份,丢了登录就失效:等到别的进程崩溃留下的写锁(60 秒后算作废)能接管为止。 */
+const SETTLE_LOCK_WAIT_MS = 65_000;
 const MAX_REDIRECTS = 5;
 
 const isLockBusy = (error: unknown): boolean =>
   (error as NodeJS.ErrnoException | undefined)?.code === "ELOCKED";
+
+/** 占着就隔一会儿再试,不挡住事件循环;到时还占着返回 undefined。 */
+async function waitForLock(
+  path: string,
+  limitMs: number,
+): Promise<ReturnType<typeof lockFile> | undefined> {
+  for (let waited = 0; ; waited += REFRESH_LOCK_RETRY_MS)
+    try {
+      return lockFile(path);
+    } catch (error) {
+      if (!isLockBusy(error)) throw error;
+      if (waited >= limitMs) return undefined;
+      await delay(REFRESH_LOCK_RETRY_MS);
+    }
+}
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const b64url = (data: Buffer) => data.toString("base64url");
@@ -94,9 +111,11 @@ export class McpAuthStore {
     }
   }
   /** 读改写放在文件锁里,别的进程同时改另一台服务器时不互相盖掉。返回 false 表示没有改动,不写。 */
-  private change(apply: (data: Record<string, StoredAuth>) => boolean): void {
-    mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-    let lock: ReturnType<typeof lockFile> | undefined;
+  private change(
+    apply: (data: Record<string, StoredAuth>) => boolean,
+    held?: ReturnType<typeof lockFile>,
+  ): void {
+    let lock = held;
     for (let tries = 0; !lock; tries++)
       try {
         lock = lockFile(this.path);
@@ -135,28 +154,29 @@ export class McpAuthStore {
    * 写下一次刷新的结果:换来的令牌,或没有令牌(登录失效,客户端登记留着)。
    * 存储里已经不是用掉的那个刷新令牌时不动它:期间有人重新登录或登出了。返回此刻存着的访问令牌。
    */
-  settle(name: string, url: string, used: string, tokens?: Tokens): string | undefined {
+  async settle(
+    name: string,
+    url: string,
+    used: string,
+    tokens?: Tokens,
+  ): Promise<string | undefined> {
+    const lock = await waitForLock(this.path, SETTLE_LOCK_WAIT_MS);
+    if (!lock) throw new McpUnavailableError(`${this.path} is in use by another process`);
     this.change((data) => {
       const auth = data[this.key(name, url)];
       if (auth?.tokens?.refreshToken !== used) return false;
       const { tokens: _used, ...rest } = auth;
       data[this.key(name, url)] = { ...rest, ...(tokens && { tokens }) };
       return true;
-    });
+    }, lock);
     return this.get(name, url)?.tokens?.accessToken;
   }
   /** 刷新期间占着的锁,每台服务器一把,放开后不留文件。别的进程占着就等,到时报错。 */
   async refreshLock(name: string, url: string): Promise<{ release(): void }> {
     const id = createHash("sha256").update(this.key(name, url)).digest("hex").slice(0, 16);
-    for (let waited = 0; ; waited += REFRESH_LOCK_RETRY_MS)
-      try {
-        return lockFile(`${this.path}.${id}`);
-      } catch (error) {
-        if (!isLockBusy(error)) throw error;
-        if (waited >= REFRESH_LOCK_WAIT_MS)
-          throw new McpUnavailableError("another Clarook process is still refreshing it");
-        await delay(REFRESH_LOCK_RETRY_MS);
-      }
+    const lock = await waitForLock(`${this.path}.${id}`, REFRESH_LOCK_WAIT_MS);
+    if (!lock) throw new McpUnavailableError("another Clarook process is still refreshing it");
+    return lock;
   }
 }
 
@@ -609,7 +629,7 @@ export type McpBearer = {
 const expiring = ({ expiresAt }: Tokens): boolean =>
   expiresAt !== undefined && expiresAt - Date.now() < 60_000;
 
-function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return work;
   return new Promise((resolve, reject) => {
     const stop = () => reject(signal.reason);
@@ -663,7 +683,7 @@ export function mcpBearer(
           );
         throw error;
       });
-      return store.settle(name, serverUrl, used, answer && tokensFrom(answer, tokens));
+      return await store.settle(name, serverUrl, used, answer && tokensFrom(answer, tokens));
     } finally {
       try {
         lock.release();

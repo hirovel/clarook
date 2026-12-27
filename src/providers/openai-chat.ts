@@ -182,16 +182,30 @@ type ToolDelta = NonNullable<
   NonNullable<NonNullable<SseChunk["choices"]>[number]["delta"]>["tool_calls"]
 >[number];
 
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 这一块属于第几个调用。
  * - 不带 index(有些中转站整段一次发完):按 id 认,没见过的 id 是新调用;不带 id 的续写最后一个。
+ *   id 相同而名字不同,或前一个的参数已经完整又来了参数:是另一个调用(有的中转站给每个调用同一个 id)。
  * - index 已有调用,来的块换了 id 又带名字:是另一个调用(Ollama 给每个并行调用都写 index 0),
  *   之后这个 index 指它。只换 id 不带名字的仍是同一个(旧版 vLLM 每一块都换随机 id)。
  */
 function toolSlot(acc: StreamAcc, tc: ToolDelta): number {
   const byId = () => {
-    const seen = tc.id ? acc.toolCalls.findIndex((call) => call.id === tc.id) : -1;
-    return seen < 0 ? acc.toolCalls.length : seen;
+    const seen = tc.id ? acc.toolCalls.map((call) => call.id).lastIndexOf(tc.id) : -1;
+    const call = acc.toolCalls[seen];
+    const name = tc.function?.name;
+    const another =
+      call && name && (call.name !== name || (tc.function?.arguments && isJson(call.argsJson)));
+    return !call || another ? acc.toolCalls.length : seen;
   };
   if (typeof tc.index !== "number") return tc.id ? byId() : Math.max(0, acc.toolCalls.length - 1);
   const slot = acc.toolSlots.get(tc.index);
@@ -289,15 +303,7 @@ export function finishAcc(acc: StreamAcc, aborted: boolean): AssistantTurn {
         body: acc.error,
       });
     // 推断结束理由只在调用参数完整时成立:参数是半截 JSON 说明流在中途断了,[DONE] 是中转站补的。
-    const cut = acc.toolCalls.some((tc) => {
-      if (!tc.argsJson.trim()) return false;
-      try {
-        JSON.parse(tc.argsJson);
-        return false;
-      } catch {
-        return true;
-      }
-    });
+    const cut = acc.toolCalls.some((tc) => tc.argsJson.trim() && !isJson(tc.argsJson));
     if (!acc.finishReason && (!acc.done || cut)) {
       // 没有 [DONE] 也没有结束理由:半截断开。不生成完整助手消息;整次重来,半截输出作废。
       throw new ProviderError("stream ended without finish_reason", { retryable: true });
@@ -408,7 +414,7 @@ function messageToWire(
           tool_calls: m.toolCalls.map((tc) => ({
             id: tc.id,
             type: "function",
-            function: { name: tc.name, arguments: JSON.stringify(tc.args) },
+            function: { name: tc.name, arguments: requestBody(tc.args ?? {}) },
           })),
         }),
       };

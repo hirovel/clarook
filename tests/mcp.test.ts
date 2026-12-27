@@ -55,6 +55,7 @@ import type { KernelConfig } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
 import { toolOutput } from "../src/exchange.js";
 import { priorFailures } from "../src/facts.js";
+import { lockFile } from "../src/file-lock.js";
 import { loadPhoton } from "../src/image-decode.js";
 import { imageDimensions } from "../src/images.js";
 import { EventLog } from "../src/log.js";
@@ -1526,10 +1527,26 @@ createInterface({ input: process.stdin }).on("line", line => {
       const later = vi.spyOn(Date, "now").mockImplementation(() => clock() + 31_000);
       try {
         await next.reopenServers();
+        expect(starts()).toBe(before + 2);
+        // 隔了很久才又运行一次,不等于它好好跑过这么久:退避接着数。
+        later.mockImplementation(clock);
+        await find(nextTools, "mcp__crash__t1").execute({}, ctx);
+        await closed();
+        later.mockImplementation(() => clock() + 600_000);
+        await next.reopenServers();
+        expect(starts()).toBe(before + 3);
+        later.mockImplementation(clock);
+        await find(nextTools, "mcp__crash__t1").execute({}, ctx);
+        await closed();
+        later.mockImplementation(() => clock() + 640_000);
+        await next.reopenServers();
+        expect(starts()).toBe(before + 3);
+        later.mockImplementation(() => clock() + 900_000);
+        await next.reopenServers();
+        expect(starts()).toBe(before + 4);
       } finally {
         later.mockRestore();
       }
-      expect(starts()).toBe(before + 2);
       await find(nextTools, "mcp__crash__t1").execute({}, ctx);
     } finally {
       await next.close();
@@ -1725,6 +1742,9 @@ describe("Streamable HTTP · modern", () => {
   it("有会话的旧协议服务器:启动时 503 过后自己接上且有退避;会话失效时重新握手一次并重发,工具表随之更新", async () => {
     let session = 1;
     let down = true;
+    let silent = false;
+    /** 工具执行完之后的答复;不设就是正常结果。 */
+    let failure: [status: number, body: (id: unknown) => object] | undefined;
     let refusal: [status: number, message: string] = [404, "Session not found"];
     const requests: string[] = [];
     const legacy = createServer((req, res) => {
@@ -1742,6 +1762,7 @@ describe("Streamable HTTP · modern", () => {
             .end(JSON.stringify({ jsonrpc: "2.0", ...body }));
         const refuse = (status: number, message: string) =>
           send(status, { id: null, error: { code: -32000, message } });
+        if (silent) return;
         if (down) return refuse(503, "starting");
         const { id } = message;
         if (message.method === "initialize")
@@ -1753,6 +1774,8 @@ describe("Streamable HTTP · modern", () => {
         if (!sent) return refuse(400, "Bad Request: Server not initialized");
         if (sent !== `s${session}`) return refuse(...refusal);
         if (id === undefined) return res.writeHead(202).end();
+        if (failure && message.method === "tools/call")
+          return res.writeHead(failure[0]).end(JSON.stringify(failure[1](id)));
         const tools = ["echo", `only_s${session}`].map((name) => ({
           name,
           inputSchema: { type: "object" },
@@ -1803,7 +1826,21 @@ describe("Streamable HTTP · modern", () => {
       expect(await counted(() => bridge.reopenServers())).toBeGreaterThan(0);
       down = false;
       expect(await counted(() => bridge.reopenServers())).toBe(0);
+      // 再试时服务器不出声:取消立刻结束等待;等过的这台,第一次请求前不再等一遍。
+      silent = true;
       skew = 31_000;
+      const stop = new AbortController();
+      const started = clock();
+      const waiting = bridge.reopenServers(stop.signal);
+      stop.abort();
+      await waiting;
+      await bridge.waitForDeclared(["mcp__old__echo"]);
+      expect(clock() - started).toBeLessThan(2000);
+      expect(bridge.sources()[0]).toMatchObject({ state: "connecting" });
+      silent = false;
+      legacy.closeAllConnections();
+      await bridge.waitForPending();
+      skew = 95_000;
       await bridge.reopenServers();
       expect(bridge.statuses()[0]).toMatchObject({ phase: "ready" });
       expect(await call()).toBe("in s1");
@@ -1822,6 +1859,28 @@ describe("Streamable HTTP · modern", () => {
           .toEqual(["mcp__old__echo", `mcp__old__only_s${session}`]);
       }
 
+      // 带着请求自己的 id 是执行之后的答复:提到 session 也不重发。网关的 JSON 错误页不是答复,结果未知。
+      for (const [status, body, unknown] of [
+        [
+          400,
+          (id: unknown) => ({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32000, message: "Order placed, but the checkout session expired" },
+          }),
+          false,
+        ],
+        [504, () => ({ error: { code: 504, message: "upstream request timeout" } }), true],
+      ] as const) {
+        failure = [status, body];
+        requests.length = 0;
+        const answered = await call();
+        expect(answered).toBeInstanceOf(Error);
+        expect(answered instanceof ToolOutcomeUnknownError).toBe(unknown);
+        expect(requests).toHaveLength(1);
+      }
+      failure = undefined;
+
       // 重新握手失败:这次调用没有执行,原因照实说,不算结果未知。
       session++;
       requests.length = 0;
@@ -1835,6 +1894,18 @@ describe("Streamable HTTP · modern", () => {
       expect(failed).toMatchObject({ message: "mcp old: starting" });
       expect(failed).not.toBeInstanceOf(ToolOutcomeUnknownError);
       expect(requests.filter((line) => line.startsWith("tools/call"))).toHaveLength(1);
+      // 握手的错误放在 HTTP 200 里也一样;服务器好了之后,下一次调用自己换上新会话。
+      legacy.removeAllListeners("request").on("request", (req, res) => {
+        if (req.headers["mcp-session-id"]) return gone(req, res);
+        res
+          .writeHead(200, { "content-type": "application/json" })
+          .end('{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"warming up"}}');
+        req.resume();
+      });
+      down = false;
+      expect(await call()).toBeInstanceOf(Error);
+      legacy.removeAllListeners("request").on("request", gone);
+      expect(await call()).toBe(`in s${session}`);
     } finally {
       now.mockRestore();
       await bridge.close();
@@ -2410,6 +2481,9 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       ).toEqual(["at-5", "at-5"]);
       expect(state.refreshes).toBe(4);
       // 刷新途中取消一次调用:只有它不再等,同时等着的照样拿到,换来的令牌存下了。
+      // 写凭据的锁这时被占着:等它放开再写,不挡住事件循环,也不丢掉令牌。
+      const writer = lockFile(join(dir, "mcp-auth.json"));
+      setTimeout(() => writer.release(), 400);
       const cancelled = new AbortController();
       const waits = [cancelled.signal, undefined].map((signal) => here.refresh(signal, "at-5"));
       cancelled.abort();

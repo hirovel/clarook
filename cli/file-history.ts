@@ -507,7 +507,7 @@ export function sessionDiff(
   if (sides.some((side) => side.subarray(0, 8192).includes(0)))
     return "Content not shown: binary file.";
   // 空文件没有行,和没有文件一样按整份增删。
-  if (!before?.length) return whole("+", (after as Buffer).toString("utf8"));
+  if (!before?.length) return whole("+", after?.toString("utf8") ?? "");
   if (!after?.length) return whole("-", before.toString("utf8"));
   // 先去掉两侧相同的开头与结尾行,只比较中间:diffLines 超过 400 行就按整份替换,
   // 这个上限应当落在真正改动的部分,而不是整个文件。

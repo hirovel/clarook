@@ -134,6 +134,7 @@ export function fitUserMessage(
     const bytes = Buffer.from(image.data, "base64");
     return (
       imageMimeType(bytes) === image.mimeType &&
+      (image.mimeType !== "image/png" || isIntactPng(bytes)) &&
       withinLimits(bytes, imageSize(bytes, image.mimeType)) &&
       exifOrientation(bytes) === 1
     );
@@ -143,11 +144,11 @@ export function fitUserMessage(
     const fitted: ImageInput[] = [];
     const notes: string[] = [];
     for (const image of images) {
-      const prepared = await prepareImage(Buffer.from(image.data, "base64"), {
-        ...(signal && { signal }),
-      });
+      const bytes = Buffer.from(image.data, "base64");
+      const prepared = await prepareImage(bytes, { ...(signal && { signal }) });
       if (!prepared.image) notes.push(`Image not attached: ${prepared.reason}.`);
-      else if (!prepared.note && prepared.image.mimeType === image.mimeType) fitted.push(image);
+      else if (!prepared.note && prepared.image.data === bytes.toString("base64"))
+        fitted.push(image);
       else {
         fitted.push({ ...image, ...prepared.image });
         if (prepared.note) notes.push(prepared.note);
@@ -186,7 +187,8 @@ export async function fitToolImages(
         });
         changed = true;
       }
-    } else if (!prepared.note && prepared.image.mimeType === block.mimeType) fitted.push(block);
+    } else if (!prepared.note && prepared.image.data === bytes.toString("base64"))
+      fitted.push(block);
     else {
       fitted.push({ ...block, ...prepared.image });
       if (prepared.note) fitted.push({ type: "text", text: prepared.note });
@@ -196,10 +198,11 @@ export async function fitToolImages(
   return changed ? fitted : content;
 }
 
-/** 原字节照发时供应商收不收:是它们认的格式,字节在上限内,且文件头声明的像素不超解码上限。 */
+/** 原字节照发时供应商收不收:是它们认的格式,没有损坏,字节在上限内,且文件头声明的像素不超解码上限。 */
 function sendable(bytes: Buffer): boolean {
   const mimeType = imageMimeType(bytes);
   if (!mimeType || base64Size(bytes.length) >= IMAGE_LIMITS.maxBase64Bytes) return false;
+  if (mimeType === "image/png" && !isIntactPng(bytes)) return false;
   const size = imageSize(bytes, mimeType);
   return !size || size.widthPx * size.heightPx <= MAX_DECODE_PIXELS;
 }

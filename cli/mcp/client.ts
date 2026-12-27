@@ -33,13 +33,25 @@ const MAX_REDIRECTS = 5;
 /** 关闭时等正在做的令牌刷新,最多这么久。 */
 const REFRESH_SETTLE_MS = 2000;
 
+/** 错误正文是不是一条 JSON-RPC 消息;网关自己的错误页也常是带数字 code 的 JSON。 */
+function parseMessage(body: string): Partial<JsonRpcMessage> | undefined {
+  try {
+    const parsed = JSON.parse(body) as Partial<JsonRpcMessage> | null;
+    return parsed?.jsonrpc === "2.0" ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * 服务器说这个会话号已经无效。规范 2025-06-18(Transports, Session Management 第 3、4 条)定的是 404;
- * 也有服务器回 400 并在正文里说明。两种都是在执行之前拒绝的。
+ * 也有服务器回 400 并在正文里说明,那时还没读到请求,正文不带它的 id。带着这次请求的 id 是对它的答复:
+ * 工具可能已经执行过,错误里提到 session 也不重发。
  */
-const sessionRefused = (status: number, body: string): boolean =>
+const sessionRefused = (status: number, body: string, id: number | string): boolean =>
   status === 404 ||
   (status === 400 &&
+    parseMessage(body)?.id !== id &&
     /(invalid|unknown|expired|no valid|not found)[^.]{0,40}\bsession|\bsession\b[^.]{0,40}(invalid|unknown|expired|not found|not exist|terminated)|not initialized/i.test(
       body,
     ));
@@ -544,8 +556,13 @@ export class McpClient {
       return { res, text, session };
     };
     let { res, text, session } = await exchange();
-    const request = message.method !== undefined && message.id !== undefined;
-    if (request && session && this.era === "legacy" && sessionRefused(res.status, text)) {
+    if (
+      message.method !== undefined &&
+      message.id !== undefined &&
+      session &&
+      this.era === "legacy" &&
+      sessionRefused(res.status, text, message.id)
+    ) {
       onDispatch?.(false);
       await this.renewSession(session);
       ({ res, text } = await exchange());
@@ -592,12 +609,7 @@ export class McpClient {
 
   /** HTTP 状态说明这次请求失败了,正文里的 id 可能是 null 或缺失:一律用请求自己的 id 结束它。 */
   private rejectHttp(id: number | string, status: number, text: string): void {
-    let error: { code?: unknown; message?: unknown } | undefined;
-    try {
-      error = (JSON.parse(text) as { error?: typeof error } | null)?.error;
-    } catch {
-      // 不是 JSON 的错误体
-    }
+    const error: { code?: unknown; message?: unknown } | undefined = parseMessage(text)?.error;
     const reason = typeof error?.message === "string" ? error.message : text;
     if (typeof error?.code !== "number")
       throw httpFailure(status, `mcp ${this.name}: HTTP ${status} ${reason.slice(0, 200)}`);
@@ -611,7 +623,14 @@ export class McpClient {
   private async renewSession(gone: string): Promise<void> {
     if (this.sessionId === gone)
       this.renewing ??= this.legacyHandshake(this.startupTimeoutMs)
-        .then((info) => this.opts.onSessionRenewed?.(info))
+        .then(
+          (info) => this.opts.onSessionRenewed?.(info),
+          (error: unknown) => {
+            // 放回旧会话号:下一次请求被拒时再换。留空的话,请求不带会话号,就再也不会重新握手。
+            this.sessionId = gone;
+            throw error;
+          },
+        )
         .finally(() => {
           this.renewing = undefined;
         });

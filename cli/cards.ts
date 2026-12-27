@@ -38,7 +38,7 @@ export function compactionDecisionText(
     "no-gain": "candidate did not reduce text",
     "input-changed": "summary input changed while waiting",
     "still-over":
-      "still over the threshold after the last summary; the system prompt, tools and recent history fill it. The next one waits for more history · /settings preservation",
+      "the last summary freed too little: the system prompt, tools and recent history nearly fill the threshold. The next one waits for more history · /settings preservation",
     failed: `post-turn summary failed${e.error ? `: ${e.error}` : ""}`,
   }[e.reason];
   return `compact unchanged: ${reason} · ${e.images ? `images kept, visual tokens unknown · ${keyLabel("app.context")} edit` : "context kept"}`;

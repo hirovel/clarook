@@ -36,7 +36,11 @@ import {
   openaiEffortParams,
   toWire,
 } from "../src/providers/openai-chat.js";
-import { OPENAI_RESPONSES_FIELDS, openaiResponses } from "../src/providers/openai-responses.js";
+import {
+  OPENAI_RESPONSES_FIELDS,
+  openaiResponses,
+  toResponsesInput,
+} from "../src/providers/openai-responses.js";
 import { textResult } from "../src/tool-result.js";
 
 it("其他协议拒绝原生窗口,不能只发送窗口后的消息", async () => {
@@ -626,6 +630,12 @@ describe("toAnthropicWire", () => {
     expect(JSON.parse(requestBody({ [text]: [text] }))).toEqual({
       "a\ufffdb\ufffd c\\u0000 \\\ufffd 😀": ["a\ufffdb\ufffd c\\u0000 \\\ufffd 😀"],
     });
+    // 工具参数在正文里是 JSON 字符串,里层也要换。
+    const call: Message[] = [
+      { role: "assistant", content: "", toolCalls: [{ id: "a", name: "bash", args: { text } }] },
+    ];
+    for (const wire of [toWire(call), toResponsesInput(call)])
+      expect(JSON.stringify(wire)).not.toMatch(/a\\+u0000/);
   });
 });
 

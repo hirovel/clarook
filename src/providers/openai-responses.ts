@@ -436,7 +436,7 @@ export function toResponsesInput(
             type: "function_call",
             call_id: tc.id,
             name: tc.name,
-            arguments: JSON.stringify(tc.args ?? {}),
+            arguments: requestBody(tc.args ?? {}),
           });
         }
         break;
@@ -685,7 +685,7 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
       input,
       { signal, onRetry, onRequest, record, rewrite, onResponse }: CompactOptions = {},
     ) {
-      const original = JSON.stringify(compactWire(input));
+      const original = requestBody(compactWire(input));
       return withRetry(
         async () => {
           const ac = linkedAbort(signal);

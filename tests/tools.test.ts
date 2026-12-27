@@ -35,7 +35,7 @@ import {
   MAX_READ_BYTES,
 } from "../cli/tools/fs.js";
 import { decodeImage, loadPhoton } from "../src/image-decode.js";
-import { prepareImage } from "../src/image-process.js";
+import { fitToolImages, fitUserMessage, prepareImage } from "../src/image-process.js";
 import { imageDimensions, imageTokens } from "../src/images.js";
 import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
@@ -266,6 +266,13 @@ describe("文件工具", () => {
       const damaged = await prepareImage(bytes);
       expect(damaged.image?.data).not.toBe(bytes.toString("base64"));
       expect(damaged.image ?? damaged.reason).toBeTruthy();
+      // 用户消息与工具结果的入口同样不把原字节带进历史。
+      const image = { mimeType: "image/png" as const, data: bytes.toString("base64") };
+      expect(JSON.stringify(await fitUserMessage("look", [image]))).toMatch(/^\{"text":"look/);
+      expect(JSON.stringify(await fitUserMessage("look", [image]))).not.toContain(image.data);
+      expect(JSON.stringify(await fitToolImages([{ type: "image", ...image }]))).not.toContain(
+        image.data,
+      );
     }
     // 超过 2000 像素:按比例缩小,结果写明原尺寸与现尺寸;token 估算按新尺寸。
     const photon = await loadPhoton();

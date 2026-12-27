@@ -39,6 +39,8 @@ export class Connection {
   private refreshing = false;
   private refreshAgain = false;
   private preparationCancelled = false;
+  /** 连上以后进程退出的时刻。 */
+  exitedAt?: number;
 
   constructor(
     readonly key: string,
@@ -119,6 +121,7 @@ export class Connection {
       },
       onExit: (code, signal) => {
         if (this.status.phase !== "ready") return;
+        this.exitedAt = Date.now();
         this.status.phase = "closed";
         this.status.error = `process exited (code ${code ?? "null"}${signal ? `, signal ${signal}` : ""})`;
         this.emit({

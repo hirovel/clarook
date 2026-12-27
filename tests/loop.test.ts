@@ -477,51 +477,77 @@ describe("runTurn", () => {
     }
   });
 
-  it("压缩后仍超阈值:长出阈值的一成之前不再自动压,原因只记一次;长够了再压", async () => {
-    const log = new EventLog();
-    log.append({ type: "session/start", at: "t", model: "fake", system: "s".repeat(4000) });
-    log.append({ type: "user/message", at: "t", text: "old ".repeat(400) });
-    let step = 0;
-    const compactedAt: number[] = [];
-    const provider: Provider = {
-      model: "fake",
-      async complete() {
-        step++;
-        // 每步长约 50 token,阈值 800:固定开头 1000 token,压缩永远到不了阈值以下。
-        return {
-          text: "x".repeat(150),
-          toolCalls: step < 9 ? [{ id: `c${step}`, name: "noop", args: {} }] : [],
-          stopReason: step < 9 ? "tool" : "end",
-        };
-      },
-    };
-    const noop: Tool = {
+  it("压缩腾不出多少:长出阈值的一成之前不再自动压,原因只记一次;长够了或改了保留量再压", async () => {
+    const noop = (execute: () => void): Tool => ({
       name: "noop",
       description: "n",
       parameters: Type.Object({}),
-      execute: async () => textResult("ok"),
-    };
-    await runTurn({
-      log,
-      provider,
-      tools: [noop],
-      compaction: {
-        window: 1000,
-        reserveTokens: 200,
-        ratio: 1,
-        timing: "before-request",
-        strategy: async ({ events }) => {
-          compactedAt.push(step);
-          return { summary: "Short.", coversFrom: 1, coversUpTo: history(events).head + 1 };
-        },
+      execute: async () => {
+        execute();
+        return textResult("ok");
       },
     });
-    const reasons = log.events.flatMap((e) =>
-      e.type === "decision" && e.slot === "compaction" ? [e.reason] : [],
-    );
+    // 每步长约 50 token,阈值 800:固定开头 1000 token,压缩永远到不了阈值以下。
+    const run = async (measured: boolean, change?: number) => {
+      const log = new EventLog();
+      log.append({ type: "session/start", at: "t", model: "fake", system: "s".repeat(4000) });
+      log.append({ type: "user/message", at: "t", text: "old ".repeat(400) });
+      let step = 0;
+      const compactedAt: number[] = [];
+      await runTurn({
+        log,
+        provider: {
+          model: "fake",
+          async complete({ messages }) {
+            step++;
+            return {
+              text: "x".repeat(150),
+              toolCalls: step < 9 ? [{ id: `c${step}`, name: "noop", args: {} }] : [],
+              stopReason: step < 9 ? "tool" : "end",
+              // 实测是字符估算的三倍,同中文正文。
+              ...(measured && {
+                usage: {
+                  inputTokens: Math.round(JSON.stringify(messages).length * 0.75),
+                  outputTokens: 120,
+                },
+              }),
+            };
+          },
+        },
+        tools: [
+          noop(() => {
+            if (step === change)
+              log.append({
+                type: "session/slot",
+                at: "t",
+                slot: "preservation",
+                value: "tokens 1",
+              });
+          }),
+        ],
+        compaction: {
+          window: 1000,
+          reserveTokens: 200,
+          ratio: 1,
+          timing: "before-request",
+          strategy: async ({ events }) => {
+            compactedAt.push(step);
+            return { summary: "Short.", coversFrom: 1, coversUpTo: history(events).head + 1 };
+          },
+        },
+      });
+      const reasons = log.events.flatMap((e) =>
+        e.type === "decision" && e.slot === "compaction" ? [e.reason] : [],
+      );
+      return { compactedAt, reasons };
+    };
+    const { compactedAt, reasons } = await run(false);
     expect(compactedAt).toEqual([0, 2, 4, 6, 8]);
     expect(reasons.length).toBeLessThanOrEqual(compactedAt.length);
     expect(new Set(reasons)).toEqual(new Set(["still-over"]));
+    expect((await run(false, 1)).compactedAt.slice(0, 3)).toEqual([0, 1, 3]);
+    // 长了多少按实测算:一步就长过一成,每步都该压。
+    expect((await run(true)).compactedAt).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
   });
 
   it("压缩等待中打断:不记无进展、不应用摘要、不再派发请求", async () => {
