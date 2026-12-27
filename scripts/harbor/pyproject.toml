@@ -2,4 +2,4 @@
 name = "clarook-harbor"
 version = "0"
 requires-python = ">=3.12"
-dependencies = ["harbor==0.31.0", "podman-compose==1.6.0"]
+dependencies = ["harbor==0.31.0", "podman-compose==1.6.0", "scipy==1.18.1"]
