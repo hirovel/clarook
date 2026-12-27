@@ -31,8 +31,11 @@ export function lockFile(file: string) {
     });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ELOCKED")
-      throw new Error(
-        `File is in use: ${path}. Close the other writer and retry. After a crash, recovery may take up to 60 seconds.`,
+      throw Object.assign(
+        new Error(
+          `File is in use: ${path}. Close the other writer and retry. After a crash, recovery may take up to 60 seconds.`,
+        ),
+        { code: "ELOCKED" },
       );
     throw error;
   }

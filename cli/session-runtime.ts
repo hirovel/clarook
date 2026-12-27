@@ -958,9 +958,9 @@ export async function prepareSessionRuntime(options: {
           type: notice.phase === "start" ? "compaction_start" : "compaction_end",
         });
       const onRun: NonNullable<AgentOptions["onRun"]> = async (notice) => {
-        // 会话外完成的 MCP 登录在运行开始时接上:早于这次运行的第一个请求,工具表此时才定。
+        // 会话外完成的 MCP 登录、恢复了的与退出过的服务器在运行开始时接上:早于这次运行的第一个请求,工具表此时才定。
         if (notice.phase === "start") {
-          await mcp?.reconnectSignedIn();
+          await mcp?.reopenServers();
           await mcp?.waitForDeclared(
             selection(target.events) ?? [],
             state.agent?.activityReceipt?.signal,

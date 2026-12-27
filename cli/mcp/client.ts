@@ -10,6 +10,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { sendableHeaders } from "../../src/providers/http.js";
 import { sseData } from "../../src/providers/sse.js";
 import { stopProcessTree } from "../process-tree.js";
+import {
+  httpFailure,
+  isUnavailable,
+  McpOutcomeUnknownError,
+  McpProtocolError,
+  McpUnavailableError,
+} from "./errors.js";
 import { type McpBearer, MORE_PERMISSION, signInHint } from "./oauth.js";
 
 export const MODERN_VERSION = "2026-07-28";
@@ -23,6 +30,19 @@ const UNSUPPORTED_VERSION = -32022;
 const LAST_WORDS_MS = 200;
 const MAX_LOG_LINE = 64 * 1024;
 const MAX_REDIRECTS = 5;
+/** 关闭时等正在做的令牌刷新,最多这么久。 */
+const REFRESH_SETTLE_MS = 2000;
+
+/**
+ * 服务器说这个会话号已经无效。规范 2025-06-18(Transports, Session Management 第 3、4 条)定的是 404;
+ * 也有服务器回 400 并在正文里说明。两种都是在执行之前拒绝的。
+ */
+const sessionRefused = (status: number, body: string): boolean =>
+  status === 404 ||
+  (status === 400 &&
+    /(invalid|unknown|expired|no valid|not found)[^.]{0,40}\bsession|\bsession\b[^.]{0,40}(invalid|unknown|expired|not found|not exist|terminated)|not initialized/i.test(
+      body,
+    ));
 
 /** 同一来源,或同一主机从 http 换到 https(都用缺省端口)。照官方 TypeScript SDK 1.32.3 的 isWithinOrigin。 */
 const withinOrigin = (from: URL, to: URL) =>
@@ -107,19 +127,6 @@ export type McpConnectInfo = {
   capabilities?: McpCapabilities;
 };
 
-export class McpProtocolError extends Error {
-  constructor(
-    readonly code: number,
-    message: string,
-    readonly data?: unknown,
-  ) {
-    super(message);
-  }
-}
-
-/** 请求已经交给传输层,但没有收到可确认结果的协议应答。 */
-export class McpOutcomeUnknownError extends Error {}
-
 export type McpClientOptions = {
   clientVersion?: string;
   /** 我们愿意说的版本,优先级从前到后。 */
@@ -133,6 +140,8 @@ export type McpClientOptions = {
   /** 服务器退出前的最后一行写进报错之前先经过它。 */
   cleanReason?: (line: string) => string;
   onNotification?: (method: string, params: unknown) => void;
+  /** 会话失效后重新握手成功;新会话的能力与工具表可能不同。 */
+  onSessionRenewed?: (info: McpConnectInfo) => void;
   onExit?: (code: number | null, signal: string | null) => void;
   /** 只透传这些环境变量给 stdio 子进程(加上配置里显式给的)。 */
   envWhitelist?: string[];
@@ -167,6 +176,9 @@ export class McpClient {
   private era: "modern" | "legacy" = "modern";
   private version = MODERN_VERSION;
   private sessionId: string | undefined;
+  /** 正在换会话;并行的请求等同一次。 */
+  private renewing: Promise<void> | undefined;
+  private startupTimeoutMs = 10000;
   private closed = false;
   private closing: Promise<void> | undefined;
 
@@ -182,6 +194,7 @@ export class McpClient {
 
   /** 连接并判定时代。startupTimeoutMs 内没有任何应答按旧版处理,再失败才算失败。 */
   async connect(startupTimeoutMs = 10000): Promise<McpConnectInfo> {
+    this.startupTimeoutMs = startupTimeoutMs;
     if (!this.isHttp) this.spawnChild();
     const versions = this.opts.protocolVersions ?? [MODERN_VERSION, LEGACY_VERSION];
     this.version = versions[0] ?? MODERN_VERSION;
@@ -381,16 +394,19 @@ export class McpClient {
         this.opts.onRequestSettled?.(id);
         transport.abort();
       };
-      const cancel = (reason: string) => {
+      const cancel = (reason: string, Failure: new (message: string) => Error = Error) => {
         const pending = this.pending.get(id);
         if (!pending) return;
-        pending.reject(new Error(`mcp ${this.name}: ${method} ${reason}`));
+        pending.reject(new Failure(`mcp ${this.name}: ${method} ${reason}`));
         if (dispatched)
           void this.notify("notifications/cancelled", { requestId: id, reason }).catch(() => {});
       };
       // 外部 signal 的触发位置可能已换会话;取消通知仍归创建请求时的异步作用域。
       const onAbort = AsyncLocalStorage.bind(() => cancel("aborted"));
-      const timer = setTimeout(() => cancel(`timed out after ${timeoutMs}ms`), timeoutMs);
+      const timer = setTimeout(
+        () => cancel(`timed out after ${timeoutMs}ms`, McpUnavailableError),
+        timeoutMs,
+      );
       this.pending.set(id, {
         resolve: (v) => {
           if (!this.pending.has(id)) return;
@@ -408,8 +424,8 @@ export class McpClient {
         },
       });
       signal?.addEventListener("abort", onAbort, { once: true });
-      this.send(message, toolName, transport.signal, () => {
-        dispatched = true;
+      this.send(message, toolName, transport.signal, (sent) => {
+        dispatched = sent;
       }).catch((err) => this.pending.get(id)?.reject(err as Error));
     });
   }
@@ -427,7 +443,8 @@ export class McpClient {
     message: JsonRpcMessage,
     toolName?: string,
     signal?: AbortSignal,
-    onDispatch?: () => void,
+    /** 发出前报 true;服务器在执行之前就拒绝了这一次时报 false。 */
+    onDispatch?: (sent: boolean) => void,
   ): Promise<void> {
     signal?.throwIfAborted();
     const child = this.child;
@@ -436,8 +453,8 @@ export class McpClient {
     const body = JSON.stringify(message);
     this.opts.onRpc?.("send", message);
     signal?.throwIfAborted();
-    onDispatch?.();
-    if (this.isHttp) return this.sendHttp(message, body, toolName, signal);
+    if (this.isHttp) return this.sendHttp(message, body, toolName, signal, onDispatch);
+    onDispatch?.(true);
     child?.stdin?.write(`${body}\n`);
   }
 
@@ -476,6 +493,7 @@ export class McpClient {
     body: string,
     toolName?: string,
     signal?: AbortSignal,
+    onDispatch?: (sent: boolean) => void,
   ): Promise<void> {
     const t = this.transport as {
       url: string;
@@ -486,79 +504,118 @@ export class McpClient {
     const auth = Object.keys(t.headers ?? {}).some((key) => key.toLowerCase() === "authorization")
       ? undefined
       : t.auth;
-    const headers: Record<string, string> = {
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-      "mcp-protocol-version": this.version,
-      ...(this.era === "modern" && message.method && { "mcp-method": message.method }),
-      ...(this.era === "modern" && toolName && { "mcp-name": toolName }),
-      ...(this.sessionId && { "mcp-session-id": this.sessionId }),
-      ...t.headers,
+    const initialize = message.method === "initialize";
+    // 正在换会话:换完再发。握手自己的两条消息除外。
+    if (!initialize && message.method !== "notifications/initialized") await this.renewing;
+    const exchange = async () => {
+      const session = initialize ? undefined : this.sessionId;
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": this.version,
+        ...(this.era === "modern" && message.method && { "mcp-method": message.method }),
+        ...(this.era === "modern" && toolName && { "mcp-name": toolName }),
+        ...(session && { "mcp-session-id": session }),
+        ...t.headers,
+      };
+      const post = (token: string | undefined) => {
+        const request = {
+          headers: sendableHeaders({
+            ...headers,
+            ...(token && { authorization: `Bearer ${token}` }),
+          }),
+          body,
+          ...(signal && { signal }),
+        };
+        onDispatch?.(true);
+        return this.post(t.url, request);
+      };
+      const sent = await auth?.token(signal);
+      let res = await post(sent);
+      if (res.status === 401 && auth) {
+        // 令牌被拒:刷新一次再发。刷新不了就是需要登录,留下服务器的要求给登录流程用。
+        this.authChallenge = res.headers.get("www-authenticate");
+        await res.body?.cancel().catch(() => {});
+        onDispatch?.(false);
+        const fresh = await auth.refresh(signal, sent);
+        if (fresh) res = await post(fresh);
+      }
+      const text = res.ok || res.bodyUsed ? "" : await res.text().catch(() => "");
+      return { res, text, session };
     };
-    const post = (token: string | undefined) =>
-      this.post(t.url, {
-        headers: sendableHeaders({
-          ...headers,
-          ...(token && { authorization: `Bearer ${token}` }),
-        }),
-        body,
-        ...(signal && { signal }),
-      });
-    const sent = await auth?.token(signal);
-    let res = await post(sent);
-    if (res.status === 401 && auth) {
-      // 令牌被拒:刷新一次再发。刷新不了就是需要登录,留下服务器的要求给登录流程用。
-      this.authChallenge = res.headers.get("www-authenticate");
-      await res.body?.cancel().catch(() => {});
-      const fresh = await auth.refresh(signal, sent);
-      if (fresh) res = await post(fresh);
+    let { res, text, session } = await exchange();
+    const request = message.method !== undefined && message.id !== undefined;
+    if (request && session && this.era === "legacy" && sessionRefused(res.status, text)) {
+      onDispatch?.(false);
+      await this.renewSession(session);
+      ({ res, text } = await exchange());
     }
-    const needsScope =
-      res.status === 403 && /insufficient_scope/i.test(res.headers.get("www-authenticate") ?? "");
+    const challenge = res.headers.get("www-authenticate");
+    const needsScope = res.status === 403 && /insufficient_scope/i.test(challenge ?? "");
     if (auth && (res.status === 401 || needsScope)) {
-      this.authChallenge = res.headers.get("www-authenticate") ?? this.authChallenge;
-      await res.body?.cancel().catch(() => {});
-      const error = new Error(signInHint(this.name, needsScope ? MORE_PERMISSION : undefined));
-      if (message.id === undefined) throw error;
-      this.pending.get(message.id as number)?.reject(error);
-      return;
+      this.authChallenge = challenge ?? this.authChallenge;
+      onDispatch?.(false);
+      throw new Error(signInHint(this.name, needsScope ? MORE_PERMISSION : undefined));
     }
-    const sid = res.headers.get("mcp-session-id");
-    if (sid) this.sessionId = sid;
+    // 会话号只在握手时发;旧会话里迟到的应答不能把它改回去。
+    const sid = res.headers.get("mcp-session-id") ?? undefined;
+    if (initialize ? res.ok : sid && this.era === "modern") this.sessionId = sid;
     if (message.id === undefined) {
       await res.body?.cancel().catch(() => {});
       return;
     }
-    const ct = (res.headers.get("content-type") ?? "").toLowerCase();
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      let parsed: JsonRpcMessage | undefined;
-      try {
-        parsed = JSON.parse(text) as JsonRpcMessage;
-      } catch {
-        // 不是 JSON 的错误体
-      }
-      if (parsed?.error) {
-        this.receive(parsed);
-        return;
-      }
-      this.pending
-        .get(message.id as number)
-        ?.reject(new Error(`mcp ${this.name}: HTTP ${res.status} ${text.slice(0, 200)}`));
-      return;
-    }
-    if (ct.startsWith("text/event-stream")) {
+    if (!res.ok) return this.rejectHttp(message.id, res.status, text);
+    if ((res.headers.get("content-type") ?? "").toLowerCase().startsWith("text/event-stream")) {
       if (!res.body) throw new Error(`mcp ${this.name}: empty SSE response`);
-      for await (const data of sseData(res.body, { stallTimeoutMs: 0 })) {
-        this.receive(JSON.parse(data) as JsonRpcMessage);
-        // 匹配结果已经完成请求并撤销传输;不等待服务器关闭长连接。
-        if (!this.pending.has(message.id as number)) return;
+      try {
+        for await (const data of sseData(res.body, { stallTimeoutMs: 0 })) {
+          // 没有内容的事件只用来开流或给出续传位置。
+          if (!data.trim()) continue;
+          this.receive(JSON.parse(data) as JsonRpcMessage);
+          // 匹配结果已经完成请求并撤销传输;不等待服务器关闭长连接。
+          if (!this.pending.has(message.id as number)) return;
+        }
+      } catch (error) {
+        // 读到一半断开与正常收尾却没有答案是同一回事,下面一起报。
+        if (!isUnavailable(error)) throw error;
       }
-      return;
+    } else {
+      const answer = await res.text();
+      const parsed = answer.trim() ? (JSON.parse(answer) as JsonRpcMessage | JsonRpcMessage[]) : [];
+      for (const m of Array.isArray(parsed) ? parsed : [parsed]) this.receive(m);
     }
-    const text = await res.text();
-    const parsed = JSON.parse(text) as JsonRpcMessage | JsonRpcMessage[];
-    for (const m of Array.isArray(parsed) ? parsed : [parsed]) this.receive(m);
+    if (this.pending.has(message.id as number))
+      throw new McpUnavailableError(
+        `mcp ${this.name}: connection closed before the response arrived`,
+      );
+  }
+
+  /** HTTP 状态说明这次请求失败了,正文里的 id 可能是 null 或缺失:一律用请求自己的 id 结束它。 */
+  private rejectHttp(id: number | string, status: number, text: string): void {
+    let error: { code?: unknown; message?: unknown } | undefined;
+    try {
+      error = (JSON.parse(text) as { error?: typeof error } | null)?.error;
+    } catch {
+      // 不是 JSON 的错误体
+    }
+    const reason = typeof error?.message === "string" ? error.message : text;
+    if (typeof error?.code !== "number")
+      throw httpFailure(status, `mcp ${this.name}: HTTP ${status} ${reason.slice(0, 200)}`);
+    this.receive(
+      { jsonrpc: "2.0", id, error: { ...error, code: error.code, message: reason } },
+      status,
+    );
+  }
+
+  /** 会话 gone 已失效:重新握手。别的请求已经在换就等它,已经换好就直接回去重发。 */
+  private async renewSession(gone: string): Promise<void> {
+    if (this.sessionId === gone)
+      this.renewing ??= this.legacyHandshake(this.startupTimeoutMs)
+        .then((info) => this.opts.onSessionRenewed?.(info))
+        .finally(() => {
+          this.renewing = undefined;
+        });
+    await this.renewing;
   }
 
   private spawnChild(): void {
@@ -649,7 +706,7 @@ export class McpClient {
     }
   }
 
-  private receive(msg: JsonRpcMessage): void {
+  private receive(msg: JsonRpcMessage, status?: number): void {
     if (!msg || typeof msg !== "object") throw new Error("not a JSON-RPC message");
     this.opts.onRpc?.("receive", msg);
     if (msg.id !== undefined && (msg.result !== undefined || msg.error !== undefined)) {
@@ -661,6 +718,7 @@ export class McpClient {
             msg.error.code,
             `mcp ${this.name}: ${msg.error.message}`,
             msg.error.data,
+            status,
           ),
         );
       else p.resolve(msg.result);
@@ -698,6 +756,12 @@ export class McpClient {
   private async stop(): Promise<void> {
     this.closed = true;
     this.failAll(new Error(`mcp ${this.name}: closed`));
+    // 服务器可能已经换发了刷新令牌,等新的存下再走。
+    if ("url" in this.transport)
+      await Promise.race([
+        this.transport.auth?.settled(),
+        delay(REFRESH_SETTLE_MS, undefined, { ref: false }),
+      ]);
     const child = this.child;
     if (!child) return;
     await new Promise<void>((resolve, reject) => {

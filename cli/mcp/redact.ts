@@ -5,8 +5,8 @@ import { isAbsolute } from "node:path";
 import { errorMessage } from "../../src/providers/errors.js";
 import { crashReason } from "../crash-log.js";
 import { plainDisplayText } from "../tui-format.js";
-import { McpOutcomeUnknownError } from "./client.js";
 import type { ResolvedServer } from "./config.js";
+import { McpOutcomeUnknownError } from "./errors.js";
 import { isSignInHint, McpAuthStore } from "./oauth.js";
 
 const MAX_REASON = 300;

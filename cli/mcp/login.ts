@@ -1,7 +1,7 @@
 // MCP 登录与登出的入口逻辑:界面命令和 clarook mcp 共用。
 import type { KernelConfig } from "../../src/config.js";
 import { loadMcpServers, mcpConfigOf, readProjectMcpFile } from "./config.js";
-import { loginMcp, McpAuthStore, parseChallenge } from "./oauth.js";
+import { loginMcp, McpAuthStore, parseChallenge, serverFetch } from "./oauth.js";
 
 /**
  * 按名字找一台可以 OAuth 登录的 HTTP 服务器。project 为 false 时不认项目 .mcp.json 里的服务器:
@@ -27,7 +27,7 @@ function httpServer(config: KernelConfig, cwd: string, name: string, project: bo
     throw new Error(
       `MCP server ${name} has an Authorization header in its configuration; remove it to use OAuth.`,
     );
-  return { url, oauth: oauth ?? {} };
+  return { url, headers: headers ?? {}, oauth: oauth ?? {} };
 }
 
 export async function mcpLogin(
@@ -50,7 +50,7 @@ export async function mcpLogin(
   const server = httpServer(config, cwd, name, options.project);
   const { connect, project: _project, ...login } = options;
   // 先不带凭据问一次:服务器的拒绝里有元数据地址和它要的范围。问不到也能靠 well-known 继续。
-  const challenge = await fetch(server.url, {
+  const challenge = await serverFetch(server.url, server.headers)(server.url, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
     body: "{}",
@@ -61,7 +61,11 @@ export async function mcpLogin(
       return parseChallenge(response.headers.get("www-authenticate"));
     })
     .catch(() => ({}));
-  const granted = await loginMcp(name, server.url, server.oauth, { ...login, challenge });
+  const granted = await loginMcp(name, server.url, server.oauth, {
+    ...login,
+    headers: server.headers,
+    challenge,
+  });
   const next =
     (await connect?.()) ?? "Its tools are available after the next reconnect or /reload.";
   return `Signed in to MCP server ${name}${granted.scope ? ` · scope ${granted.scope}` : ""}. ${next}`;

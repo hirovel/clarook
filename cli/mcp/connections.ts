@@ -11,6 +11,7 @@ import {
   type McpToolDef,
 } from "./client.js";
 import type { McpConfig, ResolvedServer } from "./config.js";
+import { isUnavailable } from "./errors.js";
 import { mcpBearer } from "./oauth.js";
 import { callFailure, connectionFailure } from "./redact.js";
 
@@ -28,6 +29,8 @@ export class Connection {
   capabilities: McpCapabilities = {};
   readonly listeners = new Set<() => void>();
   references = 0;
+  /** 没连上是因为服务器此刻用不了,过一会儿再试可能就好。 */
+  unavailable = false;
   private active: { log: EventLog; owner: object } | undefined;
   private readonly owners = new Map<object, EventLog>();
   private readonly scope = new AsyncLocalStorage<EventLog>();
@@ -110,6 +113,10 @@ export class Connection {
         if (method === "notifications/tools/list_changed" && this.capabilities.tools)
           void this.refreshTools();
       },
+      onSessionRenewed: (info) => {
+        this.capabilities = info.capabilities ?? {};
+        void this.refreshTools();
+      },
       onExit: (code, signal) => {
         if (this.status.phase !== "ready") return;
         this.status.phase = "closed";
@@ -128,7 +135,7 @@ export class Connection {
       ? {
           url: c.url,
           ...(c.headers && { headers: c.headers }),
-          auth: mcpBearer(server.name, c.url),
+          auth: mcpBearer(server.name, c.url, { ...(c.headers && { headers: c.headers }) }),
         }
       : {
           command: c.command ?? "",
@@ -183,14 +190,19 @@ export class Connection {
       const info = await this.client.connect(config.startupTimeoutMs ?? 10000);
       if (this.preparationCancelled) throw new Error("MCP connection preparation cancelled");
       this.capabilities = info.capabilities ?? {};
-      this.definitions = this.capabilities.tools ? await this.client.listTools() : [];
+      // 取第一份工具表时就占着:期间的变化通知只记下,连上以后再取,旧表不会后到盖掉新的。
+      this.refreshing = true;
+      this.definitions = await this.listTools();
       if (this.preparationCancelled) throw new Error("MCP connection preparation cancelled");
       Object.assign(this.status, info, {
         phase: "ready",
         toolCount: this.definitions.length,
         ms: Date.now() - started,
       });
+      this.refreshing = false;
+      if (this.refreshAgain) void this.refreshTools();
     } catch (caught) {
+      this.unavailable = isUnavailable(caught);
       // 原错误不挂在 cause 上:它的文字里可能有配置里的密钥。
       const error = new Error(connectionFailure(this.server, caught));
       this.status.phase = "failed";
@@ -208,6 +220,10 @@ export class Connection {
     }
   }
 
+  private async listTools(): Promise<McpToolDef[]> {
+    return this.capabilities.tools ? this.client.listTools() : [];
+  }
+
   private async refreshTools(): Promise<void> {
     this.refreshAgain = true;
     if (this.refreshing) return;
@@ -216,7 +232,7 @@ export class Connection {
       while (this.refreshAgain && !this.closing) {
         this.refreshAgain = false;
         try {
-          const definitions = await this.client.listTools();
+          const definitions = await this.listTools();
           if (this.closing) return;
           this.definitions = definitions;
           for (const listener of this.listeners) listener();

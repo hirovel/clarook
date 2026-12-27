@@ -44,6 +44,7 @@ import {
   resolveToolExposure,
 } from "../cli/mcp/config.js";
 import { McpConnections, mcpServerKey } from "../cli/mcp/connections.js";
+import { McpOutcomeUnknownError } from "../cli/mcp/errors.js";
 import { mcpLogin, mcpLogout } from "../cli/mcp/login.js";
 import { discover, loginMcp, McpAuthStore, mcpBearer, parseChallenge } from "../cli/mcp/oauth.js";
 import { copySession } from "../cli/sessions.js";
@@ -1419,6 +1420,33 @@ createInterface({ input: process.stdin }).on("line", line => {
     } finally {
       await bridge.close();
     }
+
+    // 第一份工具表还没答完就来了变化通知:旧表后到,也不能盖掉新的。
+    const racing = `
+      const tool = (name) => ({ name, inputSchema: { type: "object" } });
+      const send = (message) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
+      let lists = 0;
+      require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method } = JSON.parse(line);
+        if (id === undefined) return;
+        if (method === "server/discover")
+          return send({ id, result: { supportedVersions: ["2026-07-28"], capabilities: { tools: {} } } });
+        if (++lists > 1) return send({ id, result: { tools: [tool("a"), tool("b")] } });
+        send({ method: "notifications/tools/list_changed" });
+        setTimeout(() => send({ id, result: { tools: [tool("a")] } }), 100);
+      });`;
+    const raced: Tool[] = [];
+    const race = await prepareMcpBridge([stdioServer("race", [], { args: ["-e", racing] })], {
+      log: new EventLog(),
+      tools: raced,
+    });
+    try {
+      await expect
+        .poll(() => raced.map((tool) => tool.name))
+        .toEqual(["mcp__race__a", "mcp__race__b"]);
+    } finally {
+      await race.close();
+    }
   });
 
   it("enabledTools / disabledTools;启动失败只记事件,required 才抛;进程崩溃 → closed", async () => {
@@ -1478,6 +1506,31 @@ createInterface({ input: process.stdin }).on("line", line => {
       await expect(find(nextTools, "mcp__crash__t1").execute({}, ctx)).rejects.toThrow(
         /process|closed|not running/,
       );
+      // 下一次运行开始时重启,工具留在原位;它又马上退出,30 秒内的运行不再起进程。
+      const order = nextTools.map((tool) => tool.name);
+      const starts = () =>
+        mcpEvents(log.events).filter(
+          (event) =>
+            event.kind === "server" && event.server === "crash" && event.phase === "starting",
+        ).length;
+      const before = starts();
+      const closed = () => expect.poll(() => next.statuses()[0]?.phase).toBe("closed");
+      await next.reopenServers();
+      expect(next.statuses()[0]).toMatchObject({ phase: "ready", connection: "reconnected" });
+      expect(nextTools.map((tool) => tool.name)).toEqual(order);
+      await find(nextTools, "mcp__crash__t1").execute({}, ctx);
+      await closed();
+      await next.reopenServers();
+      expect(starts()).toBe(before + 1);
+      const clock = Date.now;
+      const later = vi.spyOn(Date, "now").mockImplementation(() => clock() + 31_000);
+      try {
+        await next.reopenServers();
+      } finally {
+        later.mockRestore();
+      }
+      expect(starts()).toBe(before + 2);
+      await find(nextTools, "mcp__crash__t1").execute({}, ctx);
     } finally {
       await next.close();
       await bridge.close();
@@ -1604,6 +1657,9 @@ describe("Streamable HTTP · modern", () => {
       body =
         '{"jsonrpc":"2.0","id":ID,"error":{"code":-32602,"message":"bad header\\nsent: secret-token"}}';
       expect((await failure())?.message).toBe("mcp web: bad header\nsent: [redacted]");
+      // 会话层的错误正文 id 是 null:照样立刻结束这次请求。
+      body = '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"not for this server"}}';
+      expect((await failure())?.message).toBe("mcp web: not for this server");
     } finally {
       intercept = undefined;
     }
@@ -1621,7 +1677,7 @@ describe("Streamable HTTP · modern", () => {
     expect(seen).toHaveLength(sentBefore + 1);
     const client = new McpClient("framing", { url }, { requestTimeoutMs: 500 });
     try {
-      for (const mode of ["crlf", "open", "invalid"] as const) {
+      for (const mode of ["crlf", "open", "invalid", "primed", "ended", "broken"] as const) {
         let disconnected!: () => void;
         const closed = new Promise<void>((resolve) => {
           disconnected = resolve;
@@ -1641,18 +1697,149 @@ describe("Streamable HTTP · modern", () => {
             result: { content: [{ type: "text", text: mode }] },
           });
           if (mode === "invalid") res.write("data: {broken}\n\n");
+          else if (mode === "primed") res.end(`id: 1\ndata: \n\ndata: ${result}\n\n`);
+          else if (mode === "ended") res.end(`data: ${notification}\n\n`);
+          else if (mode === "broken") res.write(`data: ${notification}\n\n`, () => res.destroy());
           else if (mode === "crlf") res.end(`data: ${notification}\r\n\r\ndata: ${result}\r\n\r\n`);
           else res.write(`data: ${notification}\n\ndata: ${result}\n\n`);
           return true;
         };
         const result = client.callTool("echo", { text: mode });
         if (mode === "invalid") await expect(result).rejects.toThrow(/JSON/);
-        else expect((await result).content).toEqual([{ type: "text", text: mode }]);
+        else if (mode === "ended" || mode === "broken") {
+          // 没有答案就断开:不等到超时,也不当作没有执行。
+          const lost = await result.catch((error: Error) => error);
+          expect(lost).toBeInstanceOf(McpOutcomeUnknownError);
+          expect(lost).toMatchObject({
+            message: "mcp framing: connection closed before the response arrived",
+          });
+        } else expect((await result).content).toEqual([{ type: "text", text: mode }]);
         await closed;
       }
     } finally {
       intercept = undefined;
       await client.close();
+    }
+  });
+
+  it("有会话的旧协议服务器:启动时 503 过后自己接上且有退避;会话失效时重新握手一次并重发,工具表随之更新", async () => {
+    let session = 1;
+    let down = true;
+    let refusal: [status: number, message: string] = [404, "Session not found"];
+    const requests: string[] = [];
+    const legacy = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => {
+        raw += chunk;
+      });
+      req.on("end", () => {
+        const message = JSON.parse(raw) as JsonRpcMessage;
+        const sent = req.headers["mcp-session-id"];
+        requests.push(`${message.method} ${sent ?? "-"}`);
+        const send = (status: number, body: object, headers = {}) =>
+          res
+            .writeHead(status, { "content-type": "application/json", ...headers })
+            .end(JSON.stringify({ jsonrpc: "2.0", ...body }));
+        const refuse = (status: number, message: string) =>
+          send(status, { id: null, error: { code: -32000, message } });
+        if (down) return refuse(503, "starting");
+        const { id } = message;
+        if (message.method === "initialize")
+          return send(
+            200,
+            { id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } },
+            { "mcp-session-id": `s${session}` },
+          );
+        if (!sent) return refuse(400, "Bad Request: Server not initialized");
+        if (sent !== `s${session}`) return refuse(...refusal);
+        if (id === undefined) return res.writeHead(202).end();
+        const tools = ["echo", `only_s${session}`].map((name) => ({
+          name,
+          inputSchema: { type: "object" },
+        }));
+        send(200, {
+          id,
+          result:
+            message.method === "tools/list"
+              ? { tools }
+              : { content: [{ type: "text", text: `in s${session}` }] },
+        });
+      });
+    });
+    await new Promise<void>((done) => legacy.listen(0, "127.0.0.1", done));
+    const tools: Tool[] = [];
+    const bridge = await prepareMcpBridge(
+      [
+        {
+          name: "old",
+          config: {
+            url: `http://127.0.0.1:${(legacy.address() as AddressInfo).port}/mcp`,
+            toolTimeoutMs: 3000,
+          },
+          missing: [],
+          source: "test",
+        },
+      ],
+      { log: new EventLog(), tools },
+    );
+    const clock = Date.now;
+    let skew = 0;
+    const now = vi.spyOn(Date, "now").mockImplementation(() => clock() + skew);
+    const call = () =>
+      find(tools, "mcp__old__echo")
+        .execute({}, ctx)
+        .then(
+          (result) => contentText(result.content),
+          (error: Error) => error,
+        );
+    const counted = async (run: () => Promise<unknown>) => {
+      const before = requests.length;
+      await run();
+      return requests.length - before;
+    };
+    try {
+      expect(bridge.statuses()[0]).toMatchObject({ phase: "failed", error: "mcp old: starting" });
+      // 失败后的第一次运行就再试;还不行,30 秒内的运行不发请求。
+      expect(await counted(() => bridge.reopenServers())).toBeGreaterThan(0);
+      down = false;
+      expect(await counted(() => bridge.reopenServers())).toBe(0);
+      skew = 31_000;
+      await bridge.reopenServers();
+      expect(bridge.statuses()[0]).toMatchObject({ phase: "ready" });
+      expect(await call()).toBe("in s1");
+
+      // 服务器重启:并行的调用都重发成功,只重新握手一次,握手不带旧会话号。
+      for (const answer of [refusal, [400, "Bad Request: Invalid session ID"]] as const) {
+        refusal = [...answer];
+        session++;
+        requests.length = 0;
+        expect(await Promise.all([call(), call(), call()])).toEqual(
+          Array(3).fill(`in s${session}`),
+        );
+        expect(requests.filter((line) => line.startsWith("initialize"))).toEqual(["initialize -"]);
+        await expect
+          .poll(() => tools.map((tool) => tool.name))
+          .toEqual(["mcp__old__echo", `mcp__old__only_s${session}`]);
+      }
+
+      // 重新握手失败:这次调用没有执行,原因照实说,不算结果未知。
+      session++;
+      requests.length = 0;
+      const gone = legacy.listeners("request")[0] as (...args: unknown[]) => void;
+      legacy.removeAllListeners("request").on("request", (req, res) => {
+        if (req.headers["mcp-session-id"]) down = false;
+        else down = true;
+        gone(req, res);
+      });
+      const failed = await call();
+      expect(failed).toMatchObject({ message: "mcp old: starting" });
+      expect(failed).not.toBeInstanceOf(ToolOutcomeUnknownError);
+      expect(requests.filter((line) => line.startsWith("tools/call"))).toHaveLength(1);
+    } finally {
+      now.mockRestore();
+      await bridge.close();
+      legacy.closeAllConnections();
+      legacy.close();
     }
   });
 
@@ -1914,7 +2101,27 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       docs: 0,
       needScope: false,
       scopeRejected: 0,
+      /** 令牌端点此刻:正常、回 503,还是直接断开。 */
+      tokenDown: "" as "" | "503" | "drop",
+      tokenDelay: 0,
+      /** 前面有网关:没有配置里那个头的请求一律挡下。 */
+      gateway: false,
+      blocked: 0,
+      metadataAt: "",
     };
+    /** 另一个来源:发授权服务器元数据,记下收到的头。 */
+    const elsewhere: (string | undefined)[] = [];
+    const other = createServer((req, res) => {
+      elsewhere.push(req.headers["x-gateway"] as string | undefined);
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          issuer: base,
+          authorization_endpoint: `${base}/authorize`,
+          token_endpoint: `${base}/token`,
+          registration_endpoint: `${base}/register`,
+        }),
+      );
+    });
     // 握手与目录由协议逻辑回答;tools/call 仍是下面的固定结果。
     const protocol = createLogic({ era: "modern", tools: 1 });
     let base = "";
@@ -1929,6 +2136,15 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
         raw += chunk;
       });
       req.on("end", () => {
+        // 授权页由浏览器打开,不经过网关的头。
+        if (
+          state.gateway &&
+          url.pathname !== "/authorize" &&
+          req.headers["x-gateway"] !== "gateway-pass"
+        ) {
+          state.blocked += 1;
+          return send(403, {});
+        }
         const message = url.pathname === "/mcp" || url.pathname === "/open" ? JSON.parse(raw) : {};
         if (url.pathname === "/open") {
           // 不要凭据的另一台服务器:用来确认重开 docs 时没有碰它。
@@ -1966,6 +2182,8 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
             });
         } else if (url.pathname === "/.well-known/oauth-protected-resource/mcp")
           send(200, { resource: `${base}/mcp`, authorization_servers: [base] });
+        else if (url.pathname === "/.well-known/oauth-authorization-server" && state.metadataAt)
+          res.writeHead(307, { location: state.metadataAt }).end();
         else if (url.pathname === "/.well-known/oauth-authorization-server")
           send(200, {
             issuer: state.wrongIssuer ? "https://elsewhere.example" : base,
@@ -1992,7 +2210,9 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
             createHash("sha256")
               .update(form.get("code_verifier") ?? "")
               .digest("base64url") === state.challenge;
-          if (grant === "authorization_code" && form.get("code") === "code-1" && pkce)
+          if (state.tokenDown === "drop") res.destroy();
+          else if (state.tokenDown) send(503, { error: "temporarily_unavailable" });
+          else if (grant === "authorization_code" && form.get("code") === "code-1" && pkce)
             send(200, {
               access_token: "at-1",
               refresh_token: "rt-1",
@@ -2005,16 +2225,18 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
             state.issued += 1;
             state.valid = `at-${state.issued}`;
             state.refresh = `rt-${state.issued}`;
-            send(200, {
+            const answer = {
               access_token: state.valid,
               refresh_token: state.refresh,
               expires_in: 3600,
-            });
+            };
+            setTimeout(() => send(200, answer), state.tokenDelay);
           } else send(400, { error: "invalid_grant", error_description: "secret detail" });
         } else send(404, {});
       });
     });
-    await new Promise<void>((done) => auth.listen(0, "127.0.0.1", done));
+    for (const listener of [auth, other])
+      await new Promise<void>((done) => listener.listen(0, "127.0.0.1", done));
     base = `http://127.0.0.1:${(auth.address() as AddressInfo).port}`;
     const server = `${base}/mcp`;
     const store = new McpAuthStore(join(dir, "mcp-auth.json"));
@@ -2059,7 +2281,7 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       expect(await session.reconnect("docs")).toMatchObject({ phase: "failed" });
       // 运行开始时的检查:凭据没变就不再连,一个请求也不发。
       const beforeLogin = state.docs;
-      await session.reconnectSignedIn();
+      await session.reopenServers();
       expect(state.docs).toBe(beforeLogin);
 
       // 没登录:提示登录命令,并留下服务器的要求。
@@ -2109,10 +2331,10 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       const openRequests = state.open;
       const openTools = sessionTools.filter((tool) => tool.name.startsWith("mcp__open__"));
       expect(await session.reconnect("open")).toBeUndefined();
-      await session.reconnectSignedIn();
+      await session.reopenServers();
       expect(session.statuses()[0]).toMatchObject({ name: "docs", phase: "ready", toolCount: 5 });
       const afterLogin = state.docs;
-      await session.reconnectSignedIn();
+      await session.reopenServers();
       expect(state.docs).toBe(afterLogin);
       expect(sessionTools.filter((tool) => tool.name.startsWith("mcp__open__"))).toEqual(openTools);
       expect(state.open).toBe(openRequests);
@@ -2159,6 +2381,51 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       await call();
       expect(state.refreshes).toBe(2);
       expect(state.unauthorized).toBe(rejected);
+
+      // 令牌端点暂时不行(503、断开):登录留着,说明原因,恢复后不用重新登录。
+      state.valid = "revoked-for-a-while";
+      state.tokenDown = "503";
+      const kept = store.get("docs", server);
+      const temporary = await call().catch((error: Error) => error);
+      expect(temporary).toMatchObject({
+        message:
+          "mcp docs: could not refresh the sign-in: Token request failed: HTTP 503: temporarily_unavailable. The stored sign-in is kept.",
+      });
+      expect(temporary).not.toBeInstanceOf(McpOutcomeUnknownError);
+      state.tokenDown = "drop";
+      await expect(call()).rejects.toThrow(/could not refresh the sign-in: fetch failed/);
+      expect(store.get("docs", server)).toEqual(kept);
+      state.tokenDown = "";
+      expect(await call()).toEqual([{ type: "text", text: "authorized" }]);
+      expect(state.refreshes).toBe(3);
+
+      // 另一个进程(各自的存储对象,同一份文件)同时刷新:只向服务器换一次,两边拿到同一个新令牌。
+      state.tokenDelay = 100;
+      const here = mcpBearer("docs", server, { store });
+      const there = mcpBearer("docs", server, {
+        store: new McpAuthStore(join(dir, "mcp-auth.json")),
+      });
+      expect(
+        await Promise.all([here, there].map((bearer) => bearer.refresh(undefined, state.valid))),
+      ).toEqual(["at-5", "at-5"]);
+      expect(state.refreshes).toBe(4);
+      // 刷新途中取消一次调用:只有它不再等,同时等着的照样拿到,换来的令牌存下了。
+      const cancelled = new AbortController();
+      const waits = [cancelled.signal, undefined].map((signal) => here.refresh(signal, "at-5"));
+      cancelled.abort();
+      await expect(waits[0]).rejects.toThrow(/abort/i);
+      expect(await waits[1]).toBe("at-6");
+      // 刷新期间别处登出:换来的令牌不把登录写回来。
+      const signedOut = here.refresh(undefined, "at-6");
+      const before = store.get("docs", server);
+      if (!before) throw new Error("credentials missing");
+      store.delete("docs", server);
+      expect(await signedOut).toBeUndefined();
+      expect(store.get("docs", server)).toBeUndefined();
+      state.refresh = "rt-6";
+      state.tokenDelay = 0;
+      store.set("docs", before);
+      expect(readdirSync(dir)).toEqual(["mcp-auth.json"]);
 
       // 刷新令牌失效:提示重新登录,令牌清掉,客户端登记留着;报错里没有令牌与服务器的细节。
       state.valid = "revoked-again";
@@ -2257,11 +2524,61 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       );
       expect(store.delete("docs", server)).toBe(true);
       expect(store.delete("docs", server)).toBe(false);
+
+      // 网关后面的服务器:探测、发现、注册、换令牌与刷新都带配置的头;元数据被重定向到别的来源时不带过去。
+      state.gateway = true;
+      state.metadataAt = `http://127.0.0.1:${(other.address() as AddressInfo).port}/metadata`;
+      const headers = { "X-Gateway": "gateway-pass" };
+      const behind = {
+        mcp: { servers: { gated: { url: server, headers } } },
+      } as unknown as KernelConfig;
+      expect(
+        await mcpLogin("gated", behind, dir, {
+          project: false,
+          open: async (url) => {
+            const redirect = await fetch(url, { redirect: "manual" });
+            await fetch(redirect.headers.get("location") ?? "");
+          },
+        }),
+      ).toContain("Signed in to MCP server gated · scope tools.read.");
+      state.refresh = "rt-1";
+      expect(await mcpBearer("gated", server, { headers }).refresh(undefined, "at-1")).toBe(
+        state.valid,
+      );
+      expect(state.blocked).toBe(0);
+      expect(elsewhere).toEqual([undefined]);
+
+      // Entra 的多租户元数据把租户写成字面的 {tenantid}:只有这一段可以不同。
+      const entra = (issuer: string) =>
+        discover("https://mcp.example/mcp", {
+          fetchImpl: async () =>
+            Response.json({
+              resource: "https://mcp.example/mcp",
+              authorization_servers: ["https://login.example/organizations/v2.0"],
+              issuer,
+              authorization_endpoint: "https://login.example/authorize",
+              token_endpoint: "https://login.example/token",
+            }),
+        }).then(
+          (found) => found.server.issuer,
+          (error: Error) => error.message,
+        );
+      const template = "https://login.example/{tenantid}/v2.0";
+      expect(await entra(template)).toBe(template);
+      for (const issuer of [
+        "https://{tenantid}/organizations/v2.0",
+        "https://login.example/{tenantid}/v1.0",
+        "https://login.example/{tenantid}",
+        "https://login.example/common/v2.0",
+      ])
+        expect(await entra(issuer)).toMatch(/names issuer .*, expected/);
     } finally {
       await session.close().catch(() => {});
       await client.close();
-      auth.closeAllConnections();
-      await new Promise<void>((done) => auth.close(() => done()));
+      for (const listener of [auth, other]) {
+        listener.closeAllConnections();
+        await new Promise<void>((done) => listener.close(() => done()));
+      }
       rmSync(dir, { recursive: true, force: true });
     }
   });

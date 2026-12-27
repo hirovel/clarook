@@ -4,7 +4,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import * as http from "node:http";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { clarookHome, readJsonFile, writeFileAtomic } from "../../src/config.js";
+import { lockFile } from "../../src/file-lock.js";
+import { errorMessage } from "../../src/providers/errors.js";
+import { sendableHeaders } from "../../src/providers/http.js";
+import { httpFailure, isUnavailable, McpUnavailableError } from "./errors.js";
 
 export type McpOAuthConfig = {
   /** 已在授权服务器登记的客户端;不写则动态注册。 */
@@ -41,6 +46,19 @@ export type StoredAuth = {
   tokens?: Tokens;
 };
 
+/** 刷新请求自己的时限,与 pi 相同:服务器换发后没读到答复,旧的刷新令牌多半已经作废,所以不随调用方放弃。 */
+const REFRESH_TIMEOUT_MS = 15_000;
+/** 等别的进程刷新完,最多这么久:比一次刷新的时限长,占着锁的那次一定已经有了结果。 */
+const REFRESH_LOCK_WAIT_MS = 20_000;
+const REFRESH_LOCK_RETRY_MS = 100;
+/** 写凭据文件的锁只占几毫秒。 */
+const WRITE_LOCK_RETRY_MS = 20;
+const WRITE_LOCK_RETRIES = 100;
+const MAX_REDIRECTS = 5;
+
+const isLockBusy = (error: unknown): boolean =>
+  (error as NodeJS.ErrnoException | undefined)?.code === "ELOCKED";
+
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const b64url = (data: Buffer) => data.toString("base64url");
 
@@ -75,10 +93,24 @@ export class McpAuthStore {
       throw new Error(`${this.path} is not valid JSON. Fix or remove it, then sign in again.`);
     }
   }
-  private write(data: Record<string, StoredAuth>): void {
+  /** 读改写放在文件锁里,别的进程同时改另一台服务器时不互相盖掉。返回 false 表示没有改动,不写。 */
+  private change(apply: (data: Record<string, StoredAuth>) => boolean): void {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-    // 原子替换:写到一半中断不会留下读不了的半份;新文件按 0600 建,不沿用旧文件的权限位。
-    writeFileAtomic(this.path, `${JSON.stringify(data, null, 2)}\n`);
+    let lock: ReturnType<typeof lockFile> | undefined;
+    for (let tries = 0; !lock; tries++)
+      try {
+        lock = lockFile(this.path);
+      } catch (error) {
+        if (!isLockBusy(error) || tries === WRITE_LOCK_RETRIES) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, WRITE_LOCK_RETRY_MS);
+      }
+    try {
+      const data = this.read();
+      // 原子替换:写到一半中断不会留下读不了的半份;新文件按 0600 建,不沿用旧文件的权限位。
+      if (apply(data)) writeFileAtomic(this.path, `${JSON.stringify(data, null, 2)}\n`);
+    } finally {
+      lock.release();
+    }
   }
   get(name: string, url: string): StoredAuth | undefined {
     return this.read()[this.key(name, url)];
@@ -89,15 +121,85 @@ export class McpAuthStore {
     return tokens ? createHash("sha256").update(JSON.stringify(tokens)).digest("hex") : "";
   }
   set(name: string, auth: StoredAuth): void {
-    this.write({ ...this.read(), [this.key(name, auth.url)]: auth });
+    this.change((data) => {
+      data[this.key(name, auth.url)] = auth;
+      return true;
+    });
   }
   delete(name: string, url: string): boolean {
-    const data = this.read();
-    if (!(this.key(name, url) in data)) return false;
-    delete data[this.key(name, url)];
-    this.write(data);
+    if (!this.get(name, url)) return false;
+    this.change((data) => delete data[this.key(name, url)]);
     return true;
   }
+  /**
+   * 写下一次刷新的结果:换来的令牌,或没有令牌(登录失效,客户端登记留着)。
+   * 存储里已经不是用掉的那个刷新令牌时不动它:期间有人重新登录或登出了。返回此刻存着的访问令牌。
+   */
+  settle(name: string, url: string, used: string, tokens?: Tokens): string | undefined {
+    this.change((data) => {
+      const auth = data[this.key(name, url)];
+      if (auth?.tokens?.refreshToken !== used) return false;
+      const { tokens: _used, ...rest } = auth;
+      data[this.key(name, url)] = { ...rest, ...(tokens && { tokens }) };
+      return true;
+    });
+    return this.get(name, url)?.tokens?.accessToken;
+  }
+  /** 刷新期间占着的锁,每台服务器一把,放开后不留文件。别的进程占着就等,到时报错。 */
+  async refreshLock(name: string, url: string): Promise<{ release(): void }> {
+    const id = createHash("sha256").update(this.key(name, url)).digest("hex").slice(0, 16);
+    for (let waited = 0; ; waited += REFRESH_LOCK_RETRY_MS)
+      try {
+        return lockFile(`${this.path}.${id}`);
+      } catch (error) {
+        if (!isLockBusy(error)) throw error;
+        if (waited >= REFRESH_LOCK_WAIT_MS)
+          throw new McpUnavailableError("another Clarook process is still refreshing it");
+        await delay(REFRESH_LOCK_RETRY_MS);
+      }
+  }
+}
+
+/**
+ * 登录流量用的 fetch:发往服务器自己这个来源的请求带上配置的 headers(前面的网关可能要它们),
+ * 发往别处的不带,重定向到别处之后也不带。请求自己写的头优先。
+ */
+export function serverFetch(
+  serverUrl: string,
+  headers: Record<string, string> = {},
+  fetchImpl: typeof fetch = fetch,
+): typeof fetch {
+  if (!Object.keys(headers).length) return fetchImpl;
+  sendableHeaders(headers);
+  const { origin } = new URL(serverUrl);
+  return async (input, init = {}) => {
+    let url = new URL(String(input));
+    let request = init;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      if (url.origin !== origin) return fetchImpl(url.href, request);
+      const merged = new Headers(headers);
+      new Headers(request.headers).forEach((value, name) => {
+        merged.set(name, value);
+      });
+      const response = await fetchImpl(url.href, {
+        ...request,
+        headers: merged,
+        redirect: init.redirect ?? "manual",
+      });
+      const location = [301, 302, 303, 307, 308].includes(response.status)
+        ? response.headers.get("location")
+        : null;
+      if (init.redirect || !location || !URL.canParse(location, url)) return response;
+      await response.body?.cancel().catch(() => {});
+      url = new URL(location, url);
+      // 与 fetch 自己跟随时相同:301、302、303 之后改用没有正文的 GET。
+      if (response.status < 307) {
+        const { body: _body, ...rest } = request;
+        request = { ...rest, method: "GET" };
+      }
+    }
+    throw new Error("Too many redirects.");
+  };
 }
 
 async function json(response: Response, what: string): Promise<Record<string, unknown>> {
@@ -170,6 +272,22 @@ function assertOwnResource(resource: string, serverUrl: string): void {
   );
 }
 
+/**
+ * 签发者是不是要找的那个。末尾斜杠不算差别;Entra 的多租户元数据把租户那一段写成字面的 {tenantid},
+ * 只有这一段路径可以不同。
+ */
+function sameIssuer(declared: string, expected: string): boolean {
+  const [own, wanted] = [declared, expected].map((issuer) => issuer.replace(/\/+$/, "").split("/"));
+  if (!own || !wanted || own.length !== wanted.length) return false;
+  const different = own.flatMap((part, index) => (part === wanted[index] ? [] : [index]));
+  const [at = 0] = different;
+  // 前三段是协议与主机。
+  return (
+    !different.length ||
+    (different.length === 1 && at >= 3 && own[at] === "{tenantid}" && Boolean(wanted[at]))
+  );
+}
+
 /** 从 MCP 服务器地址找到它的授权服务器与可用范围。 */
 export async function discover(
   serverUrl: string,
@@ -228,10 +346,7 @@ export async function discover(
         `No authorization server metadata found for ${expectedIssuer}. Set oauth.authServerMetadataUrl for this server.`,
       );
     // 元数据必须自称是我们要找的那个签发者,否则可能被引到别处(RFC 8414 §3.3)。
-    if (
-      typeof metadata.issuer !== "string" ||
-      metadata.issuer.replace(/\/+$/, "") !== expectedIssuer.replace(/\/+$/, "")
-    )
+    if (typeof metadata.issuer !== "string" || !sameIssuer(metadata.issuer, expectedIssuer))
       throw new Error(
         `Authorization server metadata names issuer ${String(metadata.issuer)}, expected ${expectedIssuer}.`,
       );
@@ -271,6 +386,9 @@ function tokensFrom(data: Record<string, unknown>, previous?: Tokens): Tokens {
   };
 }
 
+/** 令牌端点明确说这个刷新令牌(或授权码)不能再用。 */
+class InvalidGrantError extends Error {}
+
 async function tokenRequest(
   auth: Pick<StoredAuth, "server" | "client">,
   fields: Record<string, string>,
@@ -294,20 +412,24 @@ async function tokenRequest(
     redirect: "error",
     ...(signal && { signal }),
   });
-  if (!response.ok) {
-    // 只取标准错误码,不把响应正文原样带进报错。
-    const detail = await response
-      .json()
-      .then((data) => (typeof data?.error === "string" ? `: ${data.error}` : ""))
-      .catch(() => "");
-    throw new Error(`Token request failed: HTTP ${response.status}${detail}`);
-  }
-  return json(response, "Token request");
+  if (response.ok) return json(response, "Token request");
+  // 只取标准错误码,不把响应正文原样带进报错。
+  const code = await response.json().then(
+    (data) => (typeof data?.error === "string" ? data.error : ""),
+    () => "",
+  );
+  const message = `Token request failed: HTTP ${response.status}${code && `: ${code}`}`;
+  const failure = httpFailure(response.status, message);
+  throw code === "invalid_grant" && !isUnavailable(failure)
+    ? new InvalidGrantError(message)
+    : failure;
 }
 
 export type LoginOptions = {
   store?: McpAuthStore;
   fetchImpl?: typeof fetch;
+  /** 配置里这台服务器的 headers。 */
+  headers?: Record<string, string>;
   signal?: AbortSignal;
   /** 把授权页地址交给用户:打开浏览器,或显示出来让用户自己打开。 */
   open: (url: string) => void | Promise<void>;
@@ -325,7 +447,7 @@ export async function loginMcp(
   options: LoginOptions,
 ): Promise<{ scope?: string }> {
   const store = options.store ?? new McpAuthStore();
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = serverFetch(serverUrl, options.headers, options.fetchImpl);
   const found = await discover(serverUrl, {
     ...(options.challenge && { challenge: options.challenge }),
     ...(config.authServerMetadataUrl && { authServerMetadataUrl: config.authServerMetadataUrl }),
@@ -443,10 +565,7 @@ export async function loginMcp(
     const answer = await answered;
     if (answer.state !== state) throw new Error("Sign-in response does not match this request.");
     // 授权服务器给了 iss 就必须是我们找的那个(RFC 9207),防止把授权码交给别的服务器。
-    if (
-      answer.iss !== null &&
-      answer.iss.replace(/\/+$/, "") !== found.server.issuer.replace(/\/+$/, "")
-    )
+    if (answer.iss !== null && !sameIssuer(found.server.issuer, answer.iss))
       throw new Error("Sign-in response came from a different authorization server.");
     const auth = { url: serverUrl, resource: found.resource, server: found.server, client };
     const tokens = tokensFrom(
@@ -478,65 +597,109 @@ export type McpBearer = {
   /** 当前可用的访问令牌;快到期时先刷新。没有登录过返回 undefined。 */
   token(signal?: AbortSignal): Promise<string | undefined>;
   /**
-   * 服务器拒绝了令牌:刷新并返回新的;刷新不了返回 undefined。
-   * rejected 是被拒的那个令牌:它已经不是当前令牌时(另一个调用刚刷新过),直接返回当前的,不再刷新一次。
+   * 服务器拒绝了 rejected 这个令牌:返回能用的另一个,需要时刷新。要重新登录才行时返回 undefined;
+   * 暂时刷新不了就抛错,登录留着。signal 只取消这一次等待,刷新本身照样做完。
    */
   refresh(signal?: AbortSignal, rejected?: string): Promise<string | undefined>;
+  /** 正在做的刷新有了结果时兑现,从不拒绝;关闭前等它,换来的令牌才存得下。 */
+  settled(): Promise<void>;
 };
 
-/** 一台服务器的令牌来源。同时到来的刷新合并成一次,因为刷新令牌多半只能用一次。 */
+/** 留一分钟余量,不把马上到期的令牌发出去。 */
+const expiring = ({ expiresAt }: Tokens): boolean =>
+  expiresAt !== undefined && expiresAt - Date.now() < 60_000;
+
+function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return work;
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) return stop();
+    signal.addEventListener("abort", stop, { once: true });
+    void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
+}
+
+/** 一台服务器的令牌来源。刷新令牌多半只能用一次:本进程同时到来的刷新合并成一次,进程之间用锁排队。 */
 export function mcpBearer(
   name: string,
   serverUrl: string,
-  options: { store?: McpAuthStore; fetchImpl?: typeof fetch } = {},
+  options: {
+    store?: McpAuthStore;
+    fetchImpl?: typeof fetch;
+    headers?: Record<string, string>;
+  } = {},
 ): McpBearer {
   const store = options.store ?? new McpAuthStore();
   let refreshing: Promise<string | undefined> | undefined;
-  const refresh = (signal?: AbortSignal, rejected?: string) => {
-    const current = store.get(name, serverUrl)?.tokens?.accessToken;
-    if (!refreshing && rejected !== undefined && current !== undefined && current !== rejected)
-      return Promise.resolve(current);
-    refreshing ??= (async () => {
-      const auth = store.get(name, serverUrl);
-      if (!auth?.tokens?.refreshToken) return undefined;
+  /** 存储里此刻的情形:已有能用的令牌(或只能重新登录)就给 token,否则给要拿去刷新的那份。 */
+  const look = (
+    rejected: string | undefined,
+  ): { token: string | undefined } | { auth: StoredAuth; tokens: Tokens; used: string } => {
+    const auth = store.get(name, serverUrl);
+    const tokens = auth?.tokens;
+    if (tokens && tokens.accessToken !== rejected && !expiring(tokens))
+      return { token: tokens.accessToken };
+    return auth && tokens?.refreshToken
+      ? { auth, tokens, used: tokens.refreshToken }
+      : { token: undefined };
+  };
+  const renew = async (rejected: string | undefined): Promise<string | undefined> => {
+    const lock = await store.refreshLock(name, serverUrl);
+    try {
+      // 等锁的时候别的进程可能已经换好了。
+      const found = look(rejected);
+      if ("token" in found) return found.token;
+      const { auth, tokens, used } = found;
+      const answer = await tokenRequest(
+        auth,
+        { grant_type: "refresh_token", refresh_token: used, resource: auth.resource },
+        serverFetch(serverUrl, options.headers, options.fetchImpl),
+        AbortSignal.timeout(REFRESH_TIMEOUT_MS),
+      ).catch((error: unknown) => {
+        if (error instanceof InvalidGrantError) return undefined;
+        if (error instanceof DOMException && error.name === "TimeoutError")
+          throw new McpUnavailableError(
+            `the token endpoint did not answer within ${REFRESH_TIMEOUT_MS / 1000} seconds`,
+          );
+        throw error;
+      });
+      return store.settle(name, serverUrl, used, answer && tokensFrom(answer, tokens));
+    } finally {
       try {
-        const tokens = tokensFrom(
-          await tokenRequest(
-            auth,
-            {
-              grant_type: "refresh_token",
-              refresh_token: auth.tokens.refreshToken,
-              resource: auth.resource,
-            },
-            options.fetchImpl ?? fetch,
-            signal,
-          ),
-          auth.tokens,
-        );
-        store.set(name, { ...auth, tokens });
-        return tokens.accessToken;
-      } catch (error) {
-        if (signal?.aborted) throw error;
-        // 刷新令牌已失效:留下客户端登记,清掉令牌,等用户重新登录。
-        const { tokens: _tokens, ...rest } = auth;
-        store.set(name, rest);
-        return undefined;
+        lock.release();
+      } catch {
+        // 进程停顿太久,锁已被别人接管;写入前核对过刷新令牌,这里不用再管。
       }
-    })().finally(() => {
-      refreshing = undefined;
-    });
-    return refreshing;
+    }
+  };
+  const refresh = async (signal?: AbortSignal, rejected?: string) => {
+    if (!refreshing) {
+      const found = look(rejected);
+      if ("token" in found) return found.token;
+      refreshing = renew(rejected)
+        .catch((error: unknown) => {
+          const reason = `mcp ${name}: could not refresh the sign-in: ${errorMessage(error)}. The stored sign-in is kept.`;
+          throw isUnavailable(error)
+            ? new McpUnavailableError(reason)
+            : new Error(`${reason} If this continues, sign in again. ${loginCommands(name)}`);
+        })
+        .finally(() => {
+          refreshing = undefined;
+        });
+      // 等它的调用可能都已取消。
+      refreshing.catch(() => {});
+    }
+    return unlessAborted(refreshing, signal);
   };
   return {
     async token(signal) {
       const tokens = store.get(name, serverUrl)?.tokens;
-      if (!tokens) return undefined;
-      // 留一分钟余量,不把马上到期的令牌发出去。
-      if (tokens.expiresAt !== undefined && tokens.expiresAt - Date.now() < 60_000)
-        return (await refresh(signal)) ?? undefined;
-      return tokens.accessToken;
+      return tokens && expiring(tokens) ? refresh(signal, tokens.accessToken) : tokens?.accessToken;
     },
     refresh,
+    settled: async () => {
+      await refreshing?.catch(() => {});
+    },
   };
 }
 

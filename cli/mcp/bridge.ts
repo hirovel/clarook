@@ -23,14 +23,13 @@ import {
   ToolOutcomeUnknownError,
 } from "../../src/tools.js";
 import { wildcard } from "../wildcard.js";
-import {
-  type McpCallResult,
-  type McpClient,
-  type McpClient as McpClientType,
-  type McpContent,
-  McpOutcomeUnknownError,
-  type McpReadResult,
-  type McpToolDef,
+import type {
+  McpCallResult,
+  McpClient,
+  McpClient as McpClientType,
+  McpContent,
+  McpReadResult,
+  McpToolDef,
 } from "./client.js";
 import {
   type McpConfig,
@@ -39,6 +38,7 @@ import {
   resolveToolExposure,
 } from "./config.js";
 import { type Connection, McpConnections, mcpServerKey } from "./connections.js";
+import { McpOutcomeUnknownError } from "./errors.js";
 import { asksForSignIn, McpAuthStore } from "./oauth.js";
 
 export type McpServerStatus = {
@@ -78,15 +78,16 @@ export type McpBridge = {
   waitingFor(): string[];
   updateServers(servers: readonly ResolvedServer[]): void;
   /**
-   * 只重开这一台连接失败的服务器(例如登录之后),不动其他服务器。
-   * 没有这台、它没有失败或仍在准备时返回 undefined,什么都不做。
+   * 只重开这一台连接失败或已退出的服务器(例如登录之后),不动其他服务器。
+   * 没有这台、它还连着或仍在准备时返回 undefined,什么都不做。
    */
   reconnect(name: string): Promise<McpServerStatus | undefined>;
   /**
-   * 每次运行开始时调用:等登录的服务器,存储里的凭据自上次失败后变了才重开那一台。
-   * 没有服务器在等登录时不读文件;重开失败照常留在 failed,不抛错。
+   * 每次运行开始时调用,重开现在值得再试的服务器;重开失败照常留在 failed,不抛错。
+   * 等登录的:存储里的凭据自上次失败后变了才重开;没有服务器在等登录时不读文件。
+   * 暂时连不上的(HTTP)与中途退出的(stdio):按次数退避,最多等 RETRY_WAIT_MS,其余在后台连完。
    */
-  reconnectSignedIn(): Promise<void>;
+  reopenServers(): Promise<void>;
   /** 等这台服务器(不写就是全部)的连接与清理结束。 */
   waitForPending(name?: string): Promise<void>;
   close(): Promise<void>;
@@ -176,6 +177,11 @@ export function renderMcpEvent(
 const MAX_NAME = 64;
 /** 第一次请求最多等声明给模型的服务器这么久,与 pi 相同;一定要等的写 required。 */
 const DIRECT_WAIT_MS = 10_000;
+/** 自动再试:失败或退出后的第一次运行就试,之后隔 30 秒、1 分、2 分、4 分,封顶 5 分钟。 */
+const RETRY_BASE_MS = 30_000;
+const RETRY_MAX_MS = 5 * 60_000;
+/** 运行开始时最多为再试停这么久。能连上的多半在一秒内;没反应的那台留在后台,连上后从下一次请求起可用。 */
+const RETRY_WAIT_MS = 3000;
 
 export function sanitizeName(s: string): string {
   return s.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -480,6 +486,11 @@ export function createMcpBridge(
     installed: string[];
     /** 最近一次准备结束时兑现,从不拒绝。 */
     settled: Promise<void>;
+    /** 上次没连上是暂时的,或它连上过、后来退出又没能重启:运行开始时按退避再试。 */
+    retry?: boolean;
+    /** 已经自动再试的次数与上一次的时刻。 */
+    retries: number;
+    retriedAt: number;
     /** 上次失败是在等登录时,当时存储里这台凭据的指纹;其余情况没有这个键。 */
     signIn?: string;
     connection?: Connection;
@@ -557,15 +568,17 @@ export function createMcpBridge(
       });
     return binding.releasing;
   };
+  /** 不再收这条连接的工具表变化与事件;引用由 release 归还。 */
+  const detach = ({ connection, refresh }: Binding) => {
+    if (refresh) connection?.listeners.delete(refresh);
+    connection?.deactivate(owner);
+  };
   const retire = (binding: Binding, invalidate = false) => {
     if (!binding.live) return;
     // 入口先同步失活,旧模型批次持有的闭包同样不能继续dispatch。
     binding.live = false;
     binding.controller.abort();
-    if (binding.connection) {
-      if (binding.refresh) binding.connection.listeners.delete(binding.refresh);
-      binding.connection.deactivate(owner);
-    }
+    detach(binding);
     const removed = new Set(binding.installed);
     for (let index = opts.tools.length - 1; index >= 0; index--)
       if (removed.has(opts.tools[index]?.name ?? "")) opts.tools.splice(index, 1);
@@ -606,10 +619,28 @@ export function createMcpBridge(
   const prepare = async (binding: Binding, initial: boolean) => {
     const { server, status } = binding;
     const started = Date.now();
-    let installed: string[] = [];
+    // 重启的服务器原来的工具还在表里,新的就地替换。
+    let installed = binding.installed;
     let installing = false;
+    const restarted = binding.connection !== undefined || installed.length > 0;
     delete binding.signIn;
+    delete binding.retry;
+    /** 这台服务器现在能接调用的连接;没有就说明原因,什么也不发。 */
+    const available = (): Connection => {
+      if (closed) throw new Error("This MCP session is closed");
+      const { connection } = binding;
+      if (!binding.live || !connection || connection.status.phase === "starting") {
+        const reason = binding.live && status.error?.replace(`mcp ${server.name}: `, "");
+        throw new Error(`MCP server ${server.name} is unavailable${reason ? `: ${reason}` : ""}`);
+      }
+      return connection;
+    };
     try {
+      if (binding.connection) {
+        detach(binding);
+        await release(binding);
+        if (!binding.live || closed) return;
+      }
       const { connection, reused, ready } = pool.acquire(
         server,
         opts,
@@ -625,7 +656,7 @@ export function createMcpBridge(
       Object.assign(status, connection.status, {
         connection: reused
           ? "reused"
-          : opts.reconnect?.includes(server.name)
+          : restarted || opts.reconnect?.includes(server.name)
             ? "reconnected"
             : "new",
       });
@@ -666,9 +697,7 @@ export function createMcpBridge(
             outputSchema: createMcpResultSchema(definition.outputSchema),
             concurrency: "sequential",
             async execute(args, ctx) {
-              if (closed) throw new Error("This MCP session is closed");
-              if (!binding.live) throw new Error(`MCP server ${server.name} is unavailable`);
-              const result = await connection
+              const result = await available()
                 .call(
                   opts.log,
                   definition.name,
@@ -718,8 +747,7 @@ export function createMcpBridge(
               concurrency: "sequential",
               outputSchema: resourceResultSchema(operation),
               async execute(args, ctx) {
-                if (closed) throw new Error("This MCP session is closed");
-                if (!binding.live) throw new Error(`MCP server ${server.name} is unavailable`);
+                const connection = available();
                 const input = args as { uri?: string; cursor?: string };
                 const timeout = server.config.toolTimeoutMs ?? 60000;
                 const raw = read
@@ -846,9 +874,9 @@ export function createMcpBridge(
     } catch (caught) {
       let error: unknown = caught;
       if (!binding.live || closed) return;
+      const unavailable = binding.connection?.unavailable;
       if (binding.connection) {
-        if (binding.refresh) binding.connection.listeners.delete(binding.refresh);
-        binding.connection.deactivate(owner);
+        detach(binding);
         try {
           await release(binding);
         } catch (cleanupError) {
@@ -860,11 +888,13 @@ export function createMcpBridge(
       }
       if (!binding.live || closed) return;
       status.phase = "failed";
-      status.toolCount = 0;
+      status.toolCount = binding.installed.length;
       status.ms = Date.now() - started;
       status.error = (error as Error).message;
       if (server.config.url && asksForSignIn(server.name, status.error))
         binding.signIn = authStamp(binding);
+      else if (server.config.url ? unavailable : restarted || binding.retries > 0)
+        binding.retry = true;
       // 连接失败原事件由Connection记;安装失败属于scope,在这里记录。
       if (installing)
         emit(opts.log, {
@@ -900,6 +930,8 @@ export function createMcpBridge(
       settled: Promise.resolve(),
       controller: new AbortController(),
       installed: [],
+      retries: 0,
+      retriedAt: 0,
       status: {
         name: server.name,
         source: server.source,
@@ -1068,28 +1100,53 @@ export function createMcpBridge(
       ...(connection?.status.error && { error: connection.status.error }),
     };
   };
+  /** 没连上,或连上以后退出了。连不上的准备已经放掉连接;退出的还占着,重新准备时先放。 */
+  const isDown = ({ live, preparing, connection, status }: Binding): boolean =>
+    live &&
+    !preparing &&
+    (connection ? connection.status.phase === "closed" : status.phase === "failed");
   const reconnect = async (name: string): Promise<McpServerStatus | undefined> => {
     const binding = current.get(name);
-    // 失败的准备已经放掉连接:同一个绑定重新走一遍准备即可,不需要先撤再登记。
-    if (
-      closed ||
-      !binding?.live ||
-      binding.preparing ||
-      binding.connection ||
-      binding.status.phase !== "failed"
-    )
-      return undefined;
+    if (closed || !binding || !isDown(binding)) return undefined;
     binding.status.phase = "starting";
     delete binding.status.error;
     await start(binding, false);
     return current.get(name) === binding ? snapshot(binding.status) : undefined;
   };
-  const reconnectSignedIn = async (): Promise<void> => {
+  /** 现在该不该自动再试这一台;该就记下这一次。 */
+  const takeRetry = (binding: Binding): boolean => {
+    const exited = binding.connection !== undefined;
+    if (!isDown(binding) || !(exited || binding.retry)) return false;
+    const idle = Date.now() - binding.retriedAt;
+    // 重启后好好跑过一阵才退出的,从头算。
+    if (exited && idle > RETRY_MAX_MS) binding.retries = 0;
+    if (
+      binding.retries &&
+      idle < Math.min(RETRY_BASE_MS * 2 ** (binding.retries - 1), RETRY_MAX_MS)
+    )
+      return false;
+    binding.retries++;
+    binding.retriedAt = Date.now();
+    return true;
+  };
+  const reopenServers = async (): Promise<void> => {
+    const reopen = (due: Binding[]) =>
+      Promise.allSettled(due.map((binding) => reconnect(binding.server.name)));
+    const servers = [...current.values()];
     // 指纹没变就不再试:同一份凭据再连一次结果相同。
-    const signedIn = [...current.values()].filter(
-      (binding) => binding.signIn !== undefined && authStamp(binding) !== binding.signIn,
+    const signedIn = reopen(
+      servers.filter(
+        (binding) => binding.signIn !== undefined && authStamp(binding) !== binding.signIn,
+      ),
     );
-    await Promise.allSettled(signedIn.map((binding) => reconnect(binding.server.name)));
+    const retried = reopen(servers.filter(takeRetry));
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, RETRY_WAIT_MS);
+    });
+    await Promise.race([retried, limit]);
+    clearTimeout(timer);
+    await signedIn;
   };
   const bridge: McpBridge = {
     statuses: () => [...statuses.values()].map(snapshot),
@@ -1105,7 +1162,7 @@ export function createMcpBridge(
     waitingFor,
     updateServers,
     reconnect,
-    reconnectSignedIn,
+    reopenServers,
     waitForPending,
     close,
   };
