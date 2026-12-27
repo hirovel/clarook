@@ -1,5 +1,6 @@
 import type { Usage } from "../events.js";
 import type { ModelOperationResult } from "../model.js";
+import { requestBody } from "./http.js";
 
 // 非聊天模型操作共用的一次 HTTP 请求:OpenAI 的 Decisions 与 Images、聊天模型作分类器、决策模型端点都走这里。
 // 结果分三种:success、error(服务端明确拒绝)、unknown(没有收到完整回应,请求可能已被执行并计费)。
@@ -75,7 +76,7 @@ export async function modelOperationRequest(options: {
         ...(options.apiKey && { Authorization: `Bearer ${options.apiKey}` }),
         ...options.extraHeaders,
       },
-      body: JSON.stringify(options.input),
+      body: requestBody(options.input),
     });
     text =
       options.maxBytes === undefined

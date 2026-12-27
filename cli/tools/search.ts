@@ -11,20 +11,38 @@ import { capLineLength } from "./truncate.js";
 
 const SKIP_DIRS = [".git", "node_modules", "dist", "build", ".preview", "sessions"];
 const SEARCH_ARGS = [
+  // 用户的 ripgrep 配置可以排除文件、改写匹配内容或指定预处理程序,工具的结果不能随它变。
+  "--no-config",
   "--hidden",
   "--no-ignore",
   ...SKIP_DIRS.flatMap((dir) => ["--glob", `!${dir}`]),
 ];
 
-/** 读取 rg 的逐行输出;达到搜索边界或收到 Esc 时停止同一个子进程。 */
+/** 搜索范围里读不了的路径:总数与前几条原因。 */
+type Unread = { count: number; examples: string[] };
+
+/** 单个路径读不了时 rg 照常搜完其余文件,只是以 2 退出;错误的正则与 glob 没有系统错误号。 */
+const UNREAD_PATH = /^rg: (.+): (.+) \(os error \d+\)$/;
+
+function unreadNote({ count, examples }: Unread, target: string): string {
+  if (!count) return "";
+  const more = count > examples.length ? `; ${count - examples.length} more` : "";
+  return `\n[not ${target}, unreadable: ${examples.join("; ")}${more}]`;
+}
+
+/**
+ * 读取 rg 的逐行输出;达到搜索边界或收到 Esc 时停止同一个子进程。root 是相对 cwd 的搜索起点,放在 -- 之后:
+ * 名为 --pre=sh 的文件不能被 rg 当成选项。起点本身读不了算失败,起点下面有读不了的路径时返回它们。
+ */
 async function searchLines(
   args: string[],
+  root: string,
   cwd: string,
   signal: AbortSignal,
   onLine: (line: string) => boolean,
-): Promise<void> {
+): Promise<Unread> {
   if (signal.aborted) throw new Error("search interrupted before starting");
-  const child = spawn(rgPath, [...SEARCH_ARGS, ...args], {
+  const child = spawn(rgPath, [...SEARCH_ARGS, ...args, "--", root], {
     cwd,
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
@@ -32,14 +50,19 @@ async function searchLines(
   let stderr = "";
   let stoppedAtLimit = false;
   let interrupted = false;
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk: string) => {
-    stderr = (stderr + chunk).slice(-4000);
+  const unread: Unread = { count: 0, examples: [] };
+  createInterface({ input: child.stderr, crlfDelay: Infinity }).on("line", (line) => {
+    const [, path, reason] = UNREAD_PATH.exec(line) ?? [];
+    if (!path || path === root) stderr = `${stderr}${line}\n`.slice(-4000);
+    else if (unread.count++ < 3)
+      unread.examples.push(`${path.split(sep).join("/").replace(/^\.\//, "")} (${reason})`);
   });
   const closed = new Promise<number>((done, fail) => {
     child.once("error", fail);
     child.once("close", (code) => done(code ?? 2));
   });
+  // 进程起不来(例如目录进不去)时,拒绝发生在下面等它之前;不先接住会成为未处理的拒绝,整个进程退出。
+  closed.catch(() => undefined);
   const onAbort = () => {
     interrupted = true;
     child.kill();
@@ -57,8 +80,9 @@ async function searchLines(
     }
     const code = await closed;
     if (interrupted) throw new Error("search interrupted");
-    if (!stoppedAtLimit && code > 1)
+    if (!stoppedAtLimit && code > 1 && (stderr || !unread.count))
       throw new Error(`search failed: ${stderr.trim() || `rg exited with code ${code}`}`);
+    return unread;
   } catch (error) {
     child.kill();
     await closed.catch(() => undefined);
@@ -95,14 +119,14 @@ const capLine = capLineLength(500);
 export async function listFiles(
   root: string,
   signal: AbortSignal,
-): Promise<{ paths: string[]; limited: boolean }> {
-  if (!existsSync(root)) return { paths: [], limited: false };
+): Promise<{ paths: string[]; limited: boolean; unread: Unread }> {
+  if (!existsSync(root)) return { paths: [], limited: false, unread: { count: 0, examples: [] } };
   const rootIsFile = statSync(root).isFile();
   const paths: string[] = [];
   let limited = false;
-  await searchLines(
-    // 路径放在 -- 之后:名为 --pre=sh 的文件不能被 rg 当成选项。
-    ["--files", "--", rootIsFile ? basename(root) : "."],
+  const unread = await searchLines(
+    ["--files"],
+    rootIsFile ? basename(root) : ".",
     rootIsFile ? dirname(root) : root,
     signal,
     (line) => {
@@ -114,7 +138,7 @@ export async function listFiles(
       return true;
     },
   );
-  return { paths, limited };
+  return { paths, limited, unread };
 }
 
 export function createGrepTool(opts: { maxResults?: number; cwd?: string } = {}) {
@@ -148,7 +172,7 @@ export function createGrepTool(opts: { maxResults?: number; cwd?: string } = {})
       const base = rootIsFile || given === "." || given === "" ? "" : given;
       const shown: string[] = [];
       let more = false;
-      await searchLines(
+      const unread = await searchLines(
         [
           "--line-number",
           "--with-filename",
@@ -157,12 +181,11 @@ export function createGrepTool(opts: { maxResults?: number; cwd?: string } = {})
           "--color",
           "never",
           ...(args.ignoreCase ? ["--ignore-case"] : []),
-          // 模型给的值都不能被 rg 读成选项:值用 = 连在选项上,路径放在 -- 之后(名为 --pre=sh 的文件会让 rg 执行程序)。
+          // 模型给的值都不能被 rg 读成选项:值用 = 连在选项上。
           ...(args.glob ? [`--glob=${args.glob}`] : []),
           `--regexp=${args.pattern}`,
-          "--",
-          rootIsFile ? basename(root) : ".",
         ],
+        rootIsFile ? basename(root) : ".",
         rootIsFile ? dirname(root) : root,
         ctx.signal,
         (line) => {
@@ -180,10 +203,12 @@ export function createGrepTool(opts: { maxResults?: number; cwd?: string } = {})
           return true;
         },
       );
-      if (shown.length === 0) return textResult("(no matches)");
+      const note = unreadNote(unread, "searched");
+      if (shown.length === 0) return textResult(`(no matches)${note}`);
       return textResult(
         shown.join("\n") +
-          (more ? `\n[showing first ${maxResults} results; more exist; narrow the search]` : ""),
+          (more ? `\n[showing first ${maxResults} results; more exist; narrow the search]` : "") +
+          note,
       );
     },
   });
@@ -209,13 +234,17 @@ export function createGlobTool(cwd = process.cwd()) {
     concurrency: "parallel",
     async execute(args, ctx) {
       const root = resolve(directory, args.path ?? ".");
+      // 目录不存在时与 grep、read 一样报错,不说成没有匹配。
+      statSync(root);
       const re = globToRegExp(args.pattern);
-      const { paths, limited: scanLimited } = await listFiles(root, ctx.signal);
+      const { paths, limited: scanLimited, unread } = await listFiles(root, ctx.signal);
       const files = paths.filter((path) => re.test(path));
       files.sort();
+      const note = unreadNote(unread, "listed");
       if (files.length === 0)
         return textResult(
-          scanLimited ? "(no matches in first 20000 files; scan incomplete)" : "(no matches)",
+          (scanLimited ? "(no matches in first 20000 files; scan incomplete)" : "(no matches)") +
+            note,
         );
       const shown = files.slice(0, 500);
       if (files.length > 500) ctx.output?.write(files.join("\n"));
@@ -229,7 +258,8 @@ export function createGlobTool(cwd = process.cwd()) {
           (files.length > 500
             ? `\n[showing first 500 of ${files.length} scanned matches${saved}]`
             : "") +
-          (scanLimited ? "\n[scan stopped at 20000 files; results may be incomplete]" : ""),
+          (scanLimited ? "\n[scan stopped at 20000 files; results may be incomplete]" : "") +
+          note,
       );
     },
   });

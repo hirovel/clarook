@@ -1,4 +1,6 @@
 // 用户与工具共用同一图片值,不经 OCR 或路径占位替代。
+import { crc32 } from "node:zlib";
+
 export type ImageInput = {
   mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif";
   data: string;
@@ -79,6 +81,19 @@ export function checkedImages(value: unknown): ImageInput[] {
       ...(typeof image.name === "string" && { name: image.name }),
     };
   });
+}
+
+/** PNG 的分块校验和都对,并且以 IEND 结尾:下载中断或损坏的文件在这里就能认出,不用解码。 */
+export function isIntactPng(bytes: Uint8Array): boolean {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let at = 8; at + 12 <= bytes.length; ) {
+    const end = at + 8 + view.getUint32(at);
+    if (end + 4 > bytes.length || crc32(bytes.subarray(at + 4, end)) !== view.getUint32(end))
+      return false;
+    if (view.getUint32(at + 4) === 0x49454e44) return true;
+    at = end + 4;
+  }
+  return false;
 }
 
 export type ImageSize = { widthPx: number; heightPx: number };

@@ -29,10 +29,12 @@ import {
   toAnthropicWire,
 } from "../src/providers/anthropic.js";
 import { ProviderError } from "../src/providers/errors.js";
+import { requestBody } from "../src/providers/http.js";
 import {
   OPENAI_COMPAT_FIELDS,
   openaiCompat,
   openaiEffortParams,
+  toWire,
 } from "../src/providers/openai-chat.js";
 import { OPENAI_RESPONSES_FIELDS, openaiResponses } from "../src/providers/openai-responses.js";
 import { textResult } from "../src/tool-result.js";
@@ -602,6 +604,28 @@ describe("toAnthropicWire", () => {
       { type: "tool_result", tool_use_id: "b", content: "E", is_error: true },
     ]);
     expect(wire.messages[3]?.content).toEqual([{ type: "text", text: "(empty)" }]);
+    // 只有空白的文字块会被拒收:系统提示词与调用前的空白不发,别处换成占位。
+    const blank: Message[] = [
+      { role: "system", content: " \n" },
+      { role: "user", content: "\n" },
+      { role: "assistant", content: "\n\n", toolCalls: [{ id: "a", name: "read", args: {} }] },
+      { role: "tool", callId: "a", name: "read", content: textResult(" ").content, isError: false },
+    ];
+    const cleaned = toAnthropicWire(blank, { cache: true });
+    expect(cleaned.system).toBeUndefined();
+    expect(cleaned.messages[0]?.content).toEqual([{ type: "text", text: "(empty)" }]);
+    expect(cleaned.messages[1]?.content.map((b) => b.type)).toEqual(["tool_use"]);
+    expect(cleaned.messages[2]?.content[0]).toMatchObject({ content: "(empty)" });
+    // Chat 线路:正文与调用都没有的回答(出字前被打断)也用占位。
+    const chat = toWire([{ role: "assistant", content: "", toolCalls: [] }]).messages;
+    expect(chat).toEqual([{ role: "assistant", content: "(empty)" }]);
+  });
+
+  it("请求正文里的半个 emoji 与 NUL 换成替换字符,写成文字的转义与完整 emoji 不动", () => {
+    const text = "a\0b\ud83d c\\u0000 \\\0 😀";
+    expect(JSON.parse(requestBody({ [text]: [text] }))).toEqual({
+      "a\ufffdb\ufffd c\\u0000 \\\ufffd 😀": ["a\ufffdb\ufffd c\\u0000 \\\ufffd 😀"],
+    });
   });
 });
 

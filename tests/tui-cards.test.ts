@@ -25,7 +25,16 @@ import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool, type Tool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
 import { testDirectory } from "./helpers/setup.js";
-import { boot, bootB, doc, echoB, scriptedB, scriptedStream, text } from "./helpers/tui-app.js";
+import {
+  boot,
+  bootB,
+  doc,
+  echoB,
+  inspectPage,
+  scriptedB,
+  scriptedStream,
+  text,
+} from "./helpers/tui-app.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 let tmp: string | undefined;
@@ -112,13 +121,13 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     // 对话里记下改了什么,用设置页的名字,不露内部事件名。
     expect(doc(app)).toContain("· Cost details → On");
     expect(doc(app)).not.toContain("setup/setting");
-    await app.command("/inspect usage");
-    expect(doc(app)).toContain("known cost subtotal");
-    expect(doc(app)).toContain("missing usage");
+    const usage = await inspectPage(app, "usage");
+    expect(usage).toContain("known cost subtotal");
+    expect(usage).toContain("missing usage");
     // 末尾一节:声明过却没调用的 echo,带去掉它的设置;第二次请求没有用量,如实写出。
-    expect(doc(app)).toContain("Declared, never called · 1 of 1 declared definitions · 2 requests");
-    expect(doc(app)).toContain("remove: /settings tools.disable [echo]");
-    expect(doc(app)).toContain("32 unreported");
+    expect(usage).toContain("Declared, never called · 1 of 1 declared definitions · 2 requests");
+    expect(usage).toContain("remove: /settings tools.disable [echo]");
+    expect(usage).toContain("32 unreported");
     app.stop();
 
     const unpriced = bootB(replies()).app;
@@ -669,6 +678,13 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     expect(doc).toContain("+ L11");
     expect(doc).not.toContain("+ L12");
     expect(doc).toContain("… 20 lines total");
+    // 结尾的换行不另算一行;看不见的字符写成编号。
+    const preview = (name: string, args: object) => stripAnsi(toolCallDetail(name, args));
+    expect(preview("write", { content: "one\n\ntwo\n" })).toBe("+ one\n+ \n+ two");
+    const hidden = "a\u202eb\u00ad\u3164\u{e0068}";
+    const seen = "a\\u202eb\\u00ad\\u3164\\u{e0068}";
+    expect(preview("write", { content: hidden })).toBe(`+ ${seen}`);
+    expect(preview("edit", { edits: [{ oldText: "x", newText: hidden }] })).toContain(`+ ${seen}`);
     expect(doc).toContain("Reply beforeafter");
     expect(doc).toContain("Progress 10%");
     expect(doc).toContain("Progress 100%");

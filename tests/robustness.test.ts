@@ -348,6 +348,10 @@ describe("bash 工具的边界", () => {
     await expect(
       createBashTool({ cwd: gone }).execute({ command: "echo hi" }, ctx),
     ).rejects.toThrow(`Working directory does not exist: ${gone}. The command did not run.`);
+    // 超过系统对命令行长度的限制:说清原因与做法,不只给错误码。
+    await expect(
+      createBashTool({ cwd: tmpdir() }).execute({ command: `: ${"x".repeat(2 << 20)}` }, ctx),
+    ).rejects.toThrow("The command did not run: at 2049 KiB it is longer than the system allows.");
     // 后台进程:shell 退出后输出静默 100 ms 就返回,后台进程继续跑。用到 POSIX 的 & 与 kill,Windows 的 Git Bash
     // 下后台进程不在进程组里、kill -0 的语义也不同,只在 POSIX 上验。
     if (process.platform !== "win32") {

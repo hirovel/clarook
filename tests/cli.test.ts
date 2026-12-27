@@ -124,15 +124,18 @@ async function fakeModel(): Promise<{
                 ["find_todos", { path: "AGENTS.md" }],
                 ["write", { path: ".env", content: "KEY=1" }],
               ]
-            : undefined;
+            : String(user).includes("NARRATED PROBE")
+              ? [["read", { path: "AGENTS.md" }]]
+              : undefined;
       if (probe && results.length === 0) {
         const calls = probe.map(([name, args], index) => ({
           index,
           id: `probe_${index}`,
           function: { name, arguments: JSON.stringify(args) },
         }));
+        const content = String(user).includes("NARRATED PROBE") ? "Reading first." : null;
         res.write(
-          `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: calls }, finish_reason: null }] })}\n\n`,
+          `data: ${JSON.stringify({ choices: [{ delta: { content, tool_calls: calls }, finish_reason: null }] })}\n\n`,
         );
         res.write(
           `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 42, completion_tokens: 7 } })}\n\n`,
@@ -2148,6 +2151,12 @@ globalThis.fetch = (input, init) => {
     expect(background.code, background.stderr).toBe(0);
     expect(JSON.parse(background.stdout).text).toContain("started");
     expect(Date.now() - backgroundStart).toBeLessThan(20000);
+    // 调用工具之前说过话:下一段回答另起一行。
+    const narrated = await run(RUN, ["NARRATED PROBE"], {
+      cwd: launch,
+      env: { CLAROOK_CONFIG: cfg },
+    });
+    expect(narrated.stdout.split("\n")[0], narrated.stderr).toBe("Reading first.");
     await model.close();
   }, 120000);
 });

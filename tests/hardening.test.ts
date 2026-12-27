@@ -124,7 +124,7 @@ it("原生生成流隔离尝试、分片工具与最终权威参数;取消不交
         ? [
             { type: "content_block_start", index: 0, content_block: { type: "text" } },
             { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "draft" } },
-            { type: "error", error: { type: "overloaded_error", message: "retry" } },
+            { type: "error", error: { type: "timeout_error", message: "retry" } },
           ]
         : [
             {

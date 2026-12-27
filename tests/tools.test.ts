@@ -14,9 +14,9 @@ import {
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { Type } from "@sinclair/typebox";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildTools } from "../cli/bootstrap.js";
-import { imageFromPath } from "../cli/clipboard-input.js";
+import { imageFromPath, isImagePath, readClipboardInput } from "../cli/clipboard-input.js";
 import {
   changesAfter,
   chooseFileHistory,
@@ -42,6 +42,7 @@ import { runTurn } from "../src/loop.js";
 import type { AssistantTurn } from "../src/provider.js";
 import { contentText } from "../src/tool-result.js";
 import { prepareArgs, type Tool, validateArgs } from "../src/tools.js";
+import { testImage } from "./helpers/image.js";
 import { testDirectory } from "./helpers/setup.js";
 
 const SCHEMA = Type.Object({
@@ -233,16 +234,9 @@ describe("文件工具", () => {
   it("图片:上限内按文件头保留原字节,超限缩放、BMP 转 PNG、解不开只给一行;拒绝行范围和超整读预算", async () => {
     const root = testDirectory("kernel-images-");
     const read = createReadTool({ cwd: root });
-    // 只有文件头的 1×1 图片:尺寸从头部读出,没超限就原样发送,不解码(这些字节也解不开)。
+    // 1×1 的图片没超限就原样发送,不解码(后三种只有文件头,也解不开)。
     const formats = [
-      [
-        "image/png",
-        Buffer.concat([
-          Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]),
-          Buffer.from("IHDR"),
-          Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 0, 255]),
-        ]),
-      ],
+      ["image/png", Buffer.from(testImage.data, "base64")],
       ["image/jpeg", Buffer.from([255, 216, 255, 192, 0, 17, 8, 0, 1, 0, 1, 3, 0, 255])],
       ["image/gif", Buffer.from("GIF89a\x01\0\x01\0original", "latin1")],
       [
@@ -264,6 +258,14 @@ describe("文件工具", () => {
         { type: "text", text: `Read image ${path} (${mimeType}, ${bytes.length} bytes).` },
         { type: "image", mimeType, data: bytes.toString("base64"), name: path },
       ]);
+    }
+    // 损坏的 PNG 不原样发:中途截断、像素数据改坏一个字节。
+    const broken = Buffer.from(testImage.data, "base64");
+    broken[45] = (broken[45] ?? 0) ^ 255;
+    for (const bytes of [broken, broken.subarray(0, 50)]) {
+      const damaged = await prepareImage(bytes);
+      expect(damaged.image?.data).not.toBe(bytes.toString("base64"));
+      expect(damaged.image ?? damaged.reason).toBeTruthy();
     }
     // 超过 2000 像素:按比例缩小,结果写明原尺寸与现尺寸;token 估算按新尺寸。
     const photon = await loadPhoton();
@@ -335,6 +337,38 @@ describe("文件工具", () => {
       image: { mimeType: "image/png", name: "pic.bmp" },
       note: expect.stringMatching(/^Converted from image\/bmp/),
     });
+    expect([" 'a b.BMP' ", "a.bmp\nb", "a.txt"].map(isImagePath)).toEqual([true, false, false]);
+    // 剪贴板命令用假的顶替(shell 脚本,只在 Linux 上跑):只有 BMP 时照样转码;空剪贴板不是错误;
+    // WSL 里 Linux 一侧没有内容或没有命令时问 Windows,两边都不行时报 Linux 一侧的原因。
+    if (process.platform === "linux") {
+      const bin = join(root, "bin");
+      mkdirSync(bin);
+      const fake = (name: string, body: string) =>
+        writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      vi.stubEnv("PATH", bin);
+      vi.stubEnv("WAYLAND_DISPLAY", "wayland-0");
+      for (const name of ["WSL_DISTRO_NAME", "WSL_INTEROP", "WSLENV"]) vi.stubEnv(name, "");
+      try {
+        fake("wl-paste", `[ "$1" = --list-types ] && echo image/bmp || /bin/cat "${root}/pic.bmp"`);
+        expect(await readClipboardInput()).toMatchObject({
+          image: { mimeType: "image/png", name: "Clipboard image" },
+          note: expect.stringMatching(/^Converted from image\/bmp/),
+        });
+        const png = readFileSync(join(root, "wide.png")).toString("base64");
+        fake("wl-paste", "echo 'Nothing is copied' >&2; exit 1");
+        expect(await readClipboardInput()).toEqual({});
+        vi.stubEnv("WSL_DISTRO_NAME", "test");
+        expect(await readClipboardInput()).toEqual({});
+        fake("powershell.exe", `echo '{"png":"${png}"}'`);
+        expect((await readClipboardInput()).note).toMatch(/^Resized from 4000x300/);
+        rmSync(join(bin, "wl-paste"));
+        expect((await readClipboardInput()).note).toMatch(/^Resized from 4000x300/);
+        rmSync(join(bin, "powershell.exe"));
+        await expect(readClipboardInput()).rejects.toThrow("wl-paste ENOENT");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
     // 超过字节上限:同尺寸重新编码。图像库加载失败:一句原因,不发图片。
     const small = { maxWidth: 2000, maxHeight: 2000, maxBase64Bytes: 2000 };
     const noisy = noise(40, 40);
@@ -399,6 +433,7 @@ describe("文件工具", () => {
       await expect(read.execute({ path: "png.bin", ...range }, ctx)).rejects.toThrow(
         "not supported for images",
       );
+    writeFileSync(join(root, "png.bin"), broken);
     const fd = openSync(join(root, "png.bin"), "r+");
     try {
       ftruncateSync(fd, MAX_READ_BYTES);

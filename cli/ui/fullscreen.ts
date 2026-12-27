@@ -433,7 +433,8 @@ export class TuiAltScreen extends TuiBase {
       const y = Number(mouse[3]) - 1;
       if (button & 64) {
         const direction = button & 3;
-        if (direction > 1) return { consume: true };
+        // 移动位:有的终端转过滚轮后,移动鼠标也带着滚轮位上报,不是又转了一格。
+        if (direction > 1 || button & 32) return { consume: true };
         if (deferred) return undefined;
         this.wheel(direction === 0 ? -1 : 1, y);
       } else this.press({ button, x, y, release: mouse[4] === "m" });

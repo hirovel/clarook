@@ -1,7 +1,7 @@
 // bash 与 powershell 工具:Windows 找 Git Bash 或 PowerShell,打断杀进程树。两者共用同一套执行、捕获与截断。
 // 截断策略可换:默认保尾,自定义策略经 createBashTool 注入。
 // 每条命令从构造目录开始;cd 只影响本条命令,不从输出恢复运行状态。
-import { spawn, spawnSync } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import {
   closeSync,
   existsSync,
@@ -437,11 +437,27 @@ function run(
     );
   return new Promise((resolvePromise, rejectPromise) => {
     // POSIX 下 detached 开进程组,打断时整组杀掉;Windows 用 taskkill /T 杀进程树。
-    const child = spawn(launch.file, [...launch.args, command], {
-      cwd: limits.cwd,
-      windowsHide: true,
-      detached: process.platform !== "win32",
-    });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(launch.file, [...launch.args, command], {
+        cwd: limits.cwd,
+        windowsHide: true,
+        detached: process.platform !== "win32",
+      });
+    } catch (error) {
+      // 系统限制一个参数的长度(Linux 128 KiB,Windows 整行约 32 KiB):多半是把文件内容写进了命令。
+      const tooLong = ["E2BIG", "ENAMETOOLONG"].includes(
+        (error as NodeJS.ErrnoException).code ?? "",
+      );
+      rejectPromise(
+        tooLong
+          ? new Error(
+              `The command did not run: at ${Math.ceil(Buffer.byteLength(command) / 1024)} KiB it is longer than the system allows. Save long content with the write tool, then run a short command that uses the file.`,
+            )
+          : error,
+      );
+      return;
+    }
     // 没有人在另一端输入:关掉 stdin,等输入的命令立刻读到 EOF,不挂到超时。
     child.stdin.end();
     let tail = Buffer.alloc(0);

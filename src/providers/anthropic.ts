@@ -18,7 +18,7 @@ import {
 import { contentText } from "../tool-result.js";
 import { parseToolArgs } from "../tools.js";
 import { ProviderError } from "./errors.js";
-import { fetchModelIds, postEvents } from "./http.js";
+import { fetchModelIds, postEvents, requestBody } from "./http.js";
 import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
 import { streamError } from "./sse.js";
 import { withStreamAttempt } from "./stream.js";
@@ -203,7 +203,7 @@ export function feedAnthropicEvent(
     }
     case "message_delta":
       if (ev.delta.stop_reason) {
-        acc.stopReason = ev.delta.stop_reason;
+        acc.stopReason = ev.delta.stop_reason.toLowerCase();
         acc.extras.stop_reason = ev.delta.stop_reason;
       }
       if (ev.delta.stop_sequence) acc.extras.stop_sequence = ev.delta.stop_sequence;
@@ -395,8 +395,8 @@ export function toAnthropicWire(
         out.push({
           role: "user",
           content: [
-            ...(m.content || !m.images?.length
-              ? [{ type: "text" as const, text: m.content || "(empty)" }]
+            ...(m.content.trim() || !m.images?.length
+              ? [{ type: "text" as const, text: m.content.trim() ? m.content : "(empty)" }]
               : []),
             ...(m.images ?? []).map((image) => ({
               type: "image" as const,
@@ -415,35 +415,39 @@ export function toAnthropicWire(
         ) {
           content.push(...m.opaque.blocks);
         }
-        if (m.content) content.push({ type: "text", text: m.content });
+        // 只有空白的文字块会被拒收(模型常在调用前只写两个换行)。
+        if (m.content.trim()) content.push({ type: "text", text: m.content });
         for (const tc of m.toolCalls) {
           content.push({ type: "tool_use", id: tc.id, name: tc.name, input: tc.args ?? {} });
         }
-        if (!m.content && m.toolCalls.length === 0) content.push({ type: "text", text: "(empty)" });
+        if (!m.content.trim() && m.toolCalls.length === 0)
+          content.push({ type: "text", text: "(empty)" });
         out.push({ role: "assistant", content });
         break;
       }
       case "tool": {
         const hasImages = m.content.some((part) => part.type === "image");
-        const content: string | WireContent[] =
-          hasImages && !m.isError
+        const blank = !hasImages && !contentText(m.content).trim();
+        const content: string | WireContent[] = blank
+          ? "(empty)"
+          : hasImages && !m.isError
             ? m.content.map((part) =>
                 part.type === "text"
-                  ? { type: "text", text: part.text || "(empty)" }
+                  ? { type: "text", text: part.text.trim() ? part.text : "(empty)" }
                   : {
                       type: "image",
                       source: { type: "base64", media_type: part.mimeType, data: part.data },
                     },
               )
-            : (hasImages
-                ? m.content
-                    .map((part, index) =>
-                      part.type === "text"
-                        ? part.text
-                        : `[Image at content block ${index + 1} attached below]`,
-                    )
-                    .join("\n")
-                : contentText(m.content)) || "(empty)";
+            : hasImages
+              ? m.content
+                  .map((part, index) =>
+                    part.type === "text"
+                      ? part.text
+                      : `[Image at content block ${index + 1} attached below]`,
+                  )
+                  .join("\n")
+              : contentText(m.content);
         if (m.isError)
           m.content.forEach((part, index) => {
             if (part.type !== "image") return;
@@ -477,8 +481,9 @@ export function toAnthropicWire(
     }
   }
   flushErrorImages();
-  const system: WireSystem | undefined =
-    systemText === undefined ? undefined : [{ type: "text", text: systemText }];
+  const system: WireSystem | undefined = systemText?.trim()
+    ? [{ type: "text", text: systemText }]
+    : undefined;
   if (opts.cache) {
     // long 档请求一小时保留;不带 ttl 就是供应商缺省的五分钟。
     const mark = <T extends object>(b: T): T & CacheControl => ({
@@ -656,7 +661,7 @@ export function anthropic(opts: AnthropicOptions): Provider {
         onResponse,
       } = {},
     ) {
-      const body = JSON.stringify(
+      const body = requestBody(
         wire(input, tools, {
           ...(purpose && { purpose }),
           ...(effort && { effort }),
@@ -687,7 +692,7 @@ export function anthropic(opts: AnthropicOptions): Provider {
               if (acc.error) {
                 // HTTP 200 之后流内报错(如 overloaded_error):整次重来。
                 throw new ProviderError(`provider stream error: ${acc.error}`, {
-                  retryable: /overloaded|api_error|rate_limit/i.test(acc.error),
+                  retryable: /overloaded|api_error|rate_limit|timeout/i.test(acc.error),
                   body: acc.error,
                 });
               }

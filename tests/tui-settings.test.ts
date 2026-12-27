@@ -36,6 +36,7 @@ import { createToolSearch } from "../src/tool-discovery.js";
 import { defineTool, type Tool } from "../src/tools.js";
 import { tick } from "./helpers/async.js";
 import { testDirectory } from "./helpers/setup.js";
+import { inspectPage } from "./helpers/tui-app.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 const DOWN = "\x1b[B",
@@ -707,8 +708,9 @@ describe("Agent setup", () => {
     await app.submit("again");
     expect(cacheReading()).toContain("last cache 95%");
     expect(cacheReading()).not.toContain("tools changed");
-    await app.command("/inspect usage");
-    expect(doc()).toMatch(/Large cache misses[^\n]*\n\s*#3 [^\n]*3% after 90% · tools changed/);
+    expect(await inspectPage(app, "usage")).toMatch(
+      /Large cache misses[^\n]*\n\s*#3 [^\n]*3% after 90% · tools changed/,
+    );
     app.stop();
   });
 

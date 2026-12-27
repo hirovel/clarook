@@ -29,6 +29,7 @@ import {
   postEvents,
   recordedFetch,
   reportResponse,
+  requestBody,
   responseError,
   rewrittenRequest,
 } from "./http.js";
@@ -769,7 +770,7 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
         onResponse,
       } = {},
     ) {
-      const body = JSON.stringify(
+      const body = requestBody(
         wire(input, tools, {
           ...(purpose && { purpose }),
           ...(effort && { effort }),

@@ -151,6 +151,18 @@ export function responseError(res: Response, text: string): ProviderError {
 }
 
 /**
+ * 请求正文的唯一序列化出口。半个 emoji(孤立代理项)与 NUL 在 JSON 里合法,但有的服务器整份拒收;
+ * 它们一旦进了历史,之后每次请求都会失败。JSON.stringify 只把这两类写成 \\u0000 与 \\ud8xx 至 \\udfxx,
+ * 在这里换成替换字符;日志与工具的完整输出保留原文。
+ */
+export function requestBody(value: unknown): string {
+  return JSON.stringify(value).replace(
+    /(?<!\\)((?:\\\\)*)\\u(?:0000|d[89a-f][\da-f]{2})/g,
+    "$1\ufffd",
+  );
+}
+
+/**
  * 发出前改写:凭据头不交给改写器,也不接受它返回的同名头。
  * 改写器出错按不可重试的请求失败处理,不照原样发出。
  */
@@ -192,7 +204,7 @@ export async function rewrittenRequest(
   );
   return {
     headers: { ...replaced, ...credentials },
-    body: next?.body === undefined ? body : JSON.stringify(next.body),
+    body: next?.body === undefined ? body : requestBody(next.body),
   };
 }
 

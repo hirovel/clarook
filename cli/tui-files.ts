@@ -25,7 +25,6 @@ import { keyLabel, pressed } from "./keybindings.js";
 import { oneLine } from "./review.js";
 import { textReview } from "./session-view.js";
 import { c, selectedText } from "./theme.js";
-import type { DiffLine } from "./tools/diff.js";
 import type { TuiContext } from "./tui-context.js";
 import { diffText, plainDisplayText, visibleFormatChars } from "./tui-format.js";
 import { choose, title } from "./tui-menu.js";
@@ -334,7 +333,7 @@ function sessionPage(ctx: TuiContext): string {
       removed += minus;
       body.push(
         `${c.bold(c.text(shownPath(change.path, ctx.cwd)))}  ${c.success(`+${plus}`)} ${c.danger(`−${minus}`)}`,
-        ...shownDiff(diff),
+        ...diffText(diff),
       );
     }
     const off = fileHistoryEnabled(ctx.log) ? "" : HISTORY_OFF;
@@ -354,10 +353,6 @@ function sessionPage(ctx: TuiContext): string {
 
 const shownPath = (path: string, cwd: string) =>
   visibleFormatChars(plainDisplayText(displayPath(path, cwd)).replace(/\s/g, " "));
-
-// 项目文件里的双向控制与零宽字符写成 \uXXXX,不改变这一页的显示顺序。
-const shownDiff = (lines: DiffLine[]) =>
-  diffText(lines.map((line) => ({ ...line, text: visibleFormatChars(line.text) })));
 
 /** 真实路径;文件已删时用所在目录的真实路径拼回文件名。 */
 function realish(path: string): string {
@@ -449,7 +444,7 @@ function treeText(ctx: TuiContext, root: string, tree: WorkingTree): string {
       if (file.note) body.push(c.subtle(`  ${visibleFormatChars(plainDisplayText(file.note))}`));
       file.hunks?.forEach((hunk, i) => {
         if (i > 0) body.push(c.subtle("  …"));
-        body.push(...shownDiff(hunk));
+        body.push(...diffText(hunk));
       });
     }
   }

@@ -39,7 +39,12 @@ import { createAutocompleteProvider } from "./autocomplete.js";
 import { coldCacheExpiry } from "./cache-cold.js";
 import { type CacheWarmingDecisionHandler, cacheWarmingOptions } from "./cache-warming.js";
 import { DEFAULT_RESULT_VIEWS, firstRunLines, thinkingLines } from "./cards.js";
-import { type ClipboardInput, imageFromPath, readClipboardInput } from "./clipboard-input.js";
+import {
+  type ClipboardInput,
+  imageFromPath,
+  isImagePath,
+  readClipboardInput,
+} from "./clipboard-input.js";
 import { commandCatalogue } from "./command-catalogue.js";
 import { ExtensionEditor } from "./extension-editor.js";
 import { ExtensionUIHost } from "./extension-ui.js";
@@ -127,6 +132,7 @@ import {
 import { contentBlockAction, contextAction, systemSectionAction } from "./tui-edit.js";
 import { brief, cleanPasteText, plainDisplayText } from "./tui-format.js";
 import { extensionSessionControl, openHistoryTree } from "./tui-history.js";
+import { inspectorPages } from "./tui-inspect.js";
 import { ListPicker } from "./tui-list-picker.js";
 import { LoginDialog } from "./tui-login.js";
 import { inputLine, openDialog } from "./tui-menu.js";
@@ -786,6 +792,7 @@ export function createTuiApp(
     onAction: (action, row) => void contextAction(ctx, action, row),
     onBlock: (target, block) => contentBlockAction(ctx, target, block),
     onSection: (target, section, action) => systemSectionAction(ctx, target, section, action),
+    pages: inspectorPages(() => ctx),
     onTools: () => {
       ctx.inspector.close();
       void command(ctx, "/tools");
@@ -1577,11 +1584,7 @@ export function createTuiApp(
         if (data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~")) {
           const pasted = data.slice(6, -6);
           // 上一次输入还在读图时当普通文字放进输入框,不丢掉。
-          if (
-            !ctx.inputReading &&
-            /\.(png|jpe?g|gif|webp)["']?\s*$/i.test(pasted.trim()) &&
-            !/[\r\n]/.test(pasted)
-          ) {
+          if (!ctx.inputReading && isImagePath(pasted)) {
             void pasteInput(async () => ({ text: pasted }));
             return { consume: true };
           }

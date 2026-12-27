@@ -593,7 +593,7 @@ describe("listSessions / pruneSessions", () => {
     const file = join(tmp, "source.jsonl");
     const imagePath = join(tmp, "original.png");
     const imageBytes = Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+afoQAAAAASUVORK5CYII=",
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
       "base64",
     );
     writeFileSync(imagePath, imageBytes);

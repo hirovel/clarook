@@ -102,6 +102,9 @@ export async function refreshRegistry(
       throw new Error("models.dev returned an unexpected body");
     // 原文近七兆字节,每次启动都要整份解析;缓存只留用到的字段。
     const data = slimRegistry(full);
+    // 维护页与出错正文也是 JSON 对象:没有一个带模型的供应商就不算目录,不覆盖好的缓存。
+    if (!Object.values(data).some((p) => Object.keys(p?.models ?? {}).length > 0))
+      throw new Error("models.dev returned no models");
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     // 原子替换:两个进程同时刷新时,另一个读不到半份缓存。
     writeFileAtomic(path, JSON.stringify(data), 0o666);

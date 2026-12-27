@@ -15,6 +15,7 @@ import type { AssistantTurn, Provider } from "../src/provider.js";
 import { defineTool } from "../src/tools.js";
 import { sleep } from "./helpers/async.js";
 import { scripted as script } from "./helpers/model.js";
+import { inspectPage } from "./helpers/tui-app.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 // 脚本用完后回 done(原有语义)。
@@ -61,8 +62,7 @@ describe("/slots 与切换命令", () => {
         { text: "second", toolCalls: [], stopReason: "end" },
       ]),
     );
-    await app.command("/inspect slots");
-    let doc = text();
+    let doc = await inspectPage(app, "slots");
     expect(doc).toMatch(/execution\s+sequential/);
     expect(doc).toMatch(/compaction\s+llm/);
     expect(doc).toMatch(/steering\s+step/);
@@ -90,8 +90,7 @@ describe("/slots 与切换命令", () => {
       slot: "steering",
       value: "turn",
     });
-    await app.command("/inspect slots");
-    doc = text();
+    doc = await inspectPage(app, "slots");
     expect(doc).toMatch(/steering\s+turn/);
     expect(doc).toMatch(/execution\s+parallel/);
     app.stop();

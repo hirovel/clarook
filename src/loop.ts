@@ -781,6 +781,37 @@ function exceedsThreshold(prepared: ReturnType<typeof buildRequestContext>): boo
   );
 }
 
+/**
+ * 上次压缩之后的第一次请求起,历史还没长出阈值的 10%,却又超了阈值:系统提示词、工具与保留的近期历史
+ * 本身就占满了它,再压一次只多付一次摘要。阈值变过(换了模型或设置)不算。说明每次压缩后只记一次。
+ */
+function compactionStuck(log: EventLog, prepared: ReturnType<typeof buildRequestContext>): boolean {
+  const { threshold } = prepared;
+  if (threshold === undefined) return false;
+  let first: Extract<AgentEvent, { type: "request" }> | undefined;
+  let explained = false;
+  for (const [, event] of history(log.events).entries(true)) {
+    if (event.type === "compaction") {
+      if (first?.threshold !== threshold) return false;
+      const grown = estimateInput(prepared.input.messages.slice(first.messages));
+      if (grown >= threshold * 0.1) return false;
+      if (!explained)
+        log.append({
+          type: "decision",
+          at: now(),
+          slot: "compaction",
+          reason: "still-over",
+          images: prepared.input.messages.some((m) => m.role === "user" && !!m.images?.length),
+        });
+      return true;
+    }
+    if (event.type === "request" && isConversationRequest(event)) first = event;
+    if (event.type === "decision" && event.slot === "compaction" && event.reason === "still-over")
+      explained = true;
+  }
+  return false;
+}
+
 function routeReason(events: readonly AgentEvent[]): "user" | "continuation" {
   for (const [index, event] of history(events).entries(true)) {
     if (event.type === "user/message") {
@@ -906,7 +937,8 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       !skipAutoCompaction &&
       cfg &&
       (cfg.trigger ?? "threshold") === "threshold" &&
-      exceedsThreshold(prepared)
+      exceedsThreshold(prepared) &&
+      !compactionStuck(log, prepared)
     ) {
       const compacted = await compactContext(deps, cfg, "before-request", undefined, model);
       if (signal?.aborted) return "aborted";
@@ -1095,7 +1127,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       ) {
         try {
           const next = buildRequestContext(deps, model);
-          if (exceedsThreshold(next)) {
+          if (exceedsThreshold(next) && !compactionStuck(log, next)) {
             const compacted = await compactContext(deps, cfg, "after-turn", undefined, model);
             if (compacted.applied) restatePlan(log, "compacted", steps);
           }

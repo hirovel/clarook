@@ -1,7 +1,15 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { diffLines, hunks } from "../cli/tools/diff.js";
 import { createGlobTool, createGrepTool, globTool } from "../cli/tools/search.js";
 import { contentText } from "../src/tool-result.js";
@@ -146,6 +154,41 @@ describe("只读工具", () => {
     );
     expect(contentText(listed.content)).toBe("--pre=sh");
     expect(existsSync(join(root, "PWNED"))).toBe(false);
+    // 用户的 ripgrep 配置不改变工具的结果;目录不存在时 glob 报错,不说没有匹配。
+    writeFileSync(join(root, "rgrc"), "--glob=!*.ts\n--replace=X\n");
+    vi.stubEnv("RIPGREP_CONFIG_PATH", join(root, "rgrc"));
+    try {
+      const found = await grep.execute({ pattern: "beta", path: "src" }, { signal });
+      expect(contentText(found.content)).toBe("src/a.ts:2:function beta() {}");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    await expect(
+      createGlobTool(root).execute({ pattern: "*", path: "gone" }, { signal }),
+    ).rejects.toThrow("ENOENT");
+    // 一个读不了的目录不作废其余结果,也不当作没有:列出它;起点本身读不了仍是失败。权限位在 Windows 与 root 下不生效。
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const locked = join(root, "locked");
+      mkdirSync(locked);
+      chmodSync(locked, 0o000);
+      const unreadable = "unreadable: locked (Permission denied)]";
+      try {
+        for (const [pattern, found] of [
+          ["beta", "src/a.ts:2:function beta() {}"],
+          ["absent-word", "(no matches)"],
+        ] as const)
+          expect(contentText((await grep.execute({ pattern }, { signal })).content)).toBe(
+            `${found}\n[not searched, ${unreadable}`,
+          );
+        const files = await createGlobTool(root).execute({ pattern: "src/*.ts" }, { signal });
+        expect(contentText(files.content)).toBe(`src/a.ts\n[not listed, ${unreadable}`);
+        await expect(
+          grep.execute({ pattern: "beta", path: "locked" }, { signal }),
+        ).rejects.toThrow();
+      } finally {
+        chmodSync(locked, 0o755);
+      }
+    }
   });
 
   it("执行中的搜索可被取消", async () => {

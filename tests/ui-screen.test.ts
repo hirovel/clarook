@@ -407,6 +407,8 @@ it("searches, selects by character, word and line, copies and opens links", asyn
   expect(await send(press(50, 5), drag(1, 6), release(1, 6))).toEqual([19, "6 23"]);
   expect(await send(`${ESC}[<64;10;6M`)).toEqual([18, "7 23"]);
   expect(await send(`${ESC}[<65;10;6M`)).toEqual([19, "6 23"]);
+  // urxvt 转过滚轮后,移动鼠标的上报还带着滚轮位:不滚动。
+  expect(await send(`${ESC}[<96;10;6M`, `${ESC}[<96;11;6M`)).toEqual([19, "6 23"]);
   log.length = 0;
   // 宽字符从哪一半开始拖都算整个字。
   await send(`${ESC}[5~`);

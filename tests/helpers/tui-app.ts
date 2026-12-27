@@ -94,3 +94,22 @@ export function bootB(provider: Provider, over: Partial<TuiAppDeps> = {}, log = 
 export const text = (app: TuiApp) => app.lines(100).map(stripAnsi).join("\n");
 /** 120 列下的去色屏幕文本。 */
 export const doc = (app: TuiApp) => app.lines(120).map(stripAnsi).join("\n");
+
+/** /inspect 的一页概览:打开、从头翻到尾取全文、关上。 */
+export async function inspectPage(app: TuiApp, name: string, width = 120): Promise<string> {
+  await app.command(`/inspect ${name}`);
+  const lines: string[] = [];
+  let last = "";
+  for (;;) {
+    const screen = app.inspector.lines(width).map(stripAnsi);
+    if (screen.join("\n") === last) break;
+    last = screen.join("\n");
+    const more = /lines (\d+)-(\d+) of/.exec(last);
+    // 页头四行(标题、焦点、页签、横线);每屏从自己的起始行接上,翻页重叠的行不重复。
+    const body = screen.slice(screen.findIndex((line) => /^ ─+ $/.test(line)) + 1);
+    lines.splice(more ? Number(more[1]) - 1 : 0, Number.POSITIVE_INFINITY, ...body);
+    app.inspector.key("\x1b[6~");
+  }
+  app.inspector.close();
+  return lines.join("\n");
+}

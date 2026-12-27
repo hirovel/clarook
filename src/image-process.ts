@@ -13,7 +13,14 @@ import {
   type ImageLimits,
   type PreparedImage,
 } from "./image-decode.js";
-import { type ImageInput, type ImageSize, imageMimeType, imageSize, isBmp } from "./images.js";
+import {
+  type ImageInput,
+  type ImageSize,
+  imageMimeType,
+  imageSize,
+  isBmp,
+  isIntactPng,
+} from "./images.js";
 import type { ToolContent } from "./tool-result.js";
 
 /** 4.5 MB 低于 Anthropic 单张 5 MB 的上限,留出余量;2000 像素是 pi 的缺省。 */
@@ -93,8 +100,11 @@ export async function prepareImage(
   if (!mimeType && !isBmp(bytes))
     return { reason: "its bytes are not a PNG, JPEG, GIF, WebP or BMP image" };
   const size = imageSize(bytes, mimeType ?? "image/bmp");
+  // 损坏的 PNG 不原样发:服务器拒收后它留在历史里,之后每次请求都失败。交给解码,解得开就重新编码。
   const original =
-    mimeType && withinLimits(bytes, size, limits)
+    mimeType &&
+    withinLimits(bytes, size, limits) &&
+    (mimeType !== "image/png" || isIntactPng(bytes))
       ? { image: { mimeType, data: bytes.toString("base64") } }
       : undefined;
   if (original && (!size || exifOrientation(bytes) === 1)) return original;

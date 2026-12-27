@@ -188,8 +188,11 @@ steps() { # steps <列> <行>
   lit "/inspect usage"
   keys Enter
   step "/inspect usage shows token counts" waitany "tok ·|requests" 10
-  step "/inspect usage lists definitions never called" waitany "remove: /settings|was called or loaded" 10
   shot 06-usage >/dev/null
+  keys End
+  step "/inspect usage lists definitions never called" waitany "remove: /settings|was called or loaded" 10
+  keys Right Right
+  step "the next overview pages open with the arrow keys" waitfor "Overview  prompt" 5
   back
 
   lit "/inspect timeline"
@@ -197,6 +200,10 @@ steps() { # steps <列> <行>
   step "/inspect timeline draws the newest turn" waitany "turn [0-9]+ of [0-9]+" 10
   step "the timeline sums up model and tool time" waitany "model [0-9]+% · tools [0-9]+%" 5
   shot 06b-timeline >/dev/null
+  keys Home Enter
+  step "Enter on a timeline row opens its request" waitany "Request #[0-9]+" 5
+  keys t
+  step "t on a request returns to its timeline row" waitany "› model [0-9]+" 5
   back
 
   # 检视器:Ctrl+R 打开请求列表,页头一行写着怎么回去。
@@ -373,6 +380,8 @@ steps() { # steps <列> <行>
   shot 15-mcp-connecting >/dev/null
   # 不看“ready”那一行:屏幕矮时它很快滚走;/mcp 那一步核对服务器已就绪。
   step "the turn runs after the server is ready" waitfor "cost ≈" 30
+  # 花费在第一次请求返回时就有了;等回合结束,后面的输出才不会把 /mcp 的列表顶出矮屏幕。
+  step "the turn ends" waitfor "○ Ready" 20
   lit "/mcp"
   keys Enter
   step "/mcp shows the server's declared tools" waitfor "declared ·" 5

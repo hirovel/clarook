@@ -17,7 +17,7 @@ import {
 import { contentText } from "../tool-result.js";
 import { parseToolArgs } from "../tools.js";
 import { ProviderError } from "./errors.js";
-import { fetchModelIds, postEvents } from "./http.js";
+import { fetchModelIds, postEvents, requestBody } from "./http.js";
 import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
 import { streamError } from "./sse.js";
 import { withStreamAttempt } from "./stream.js";
@@ -159,6 +159,8 @@ export type StreamAcc = {
   text: string;
   reasoning: string;
   toolCalls: { id: string; name: string; argsJson: string }[];
+  /** 线路上的 index → 它现在指的是 toolCalls 里第几个;调用按到达顺序排,不拿 index 当下标。 */
+  toolSlots: Map<number, number>;
   finishReason?: string;
   /** 读到了 [DONE]:流是正常收完的,不是半截断开。 */
   done?: boolean;
@@ -170,11 +172,39 @@ export type StreamAcc = {
 };
 
 export function newAcc(): StreamAcc {
-  return { text: "", reasoning: "", toolCalls: [], extras: {} };
+  return { text: "", reasoning: "", toolCalls: [], toolSlots: new Map(), extras: {} };
 }
 
 /** 推理字段的常见写法;取第一个非空的,同时发两个同样内容的端点不会重复。 */
 const REASONING_FIELDS = ["reasoning_content", "reasoning", "reasoning_text"] as const;
+
+type ToolDelta = NonNullable<
+  NonNullable<NonNullable<SseChunk["choices"]>[number]["delta"]>["tool_calls"]
+>[number];
+
+/**
+ * 这一块属于第几个调用。
+ * - 不带 index(有些中转站整段一次发完):按 id 认,没见过的 id 是新调用;不带 id 的续写最后一个。
+ * - index 已有调用,来的块换了 id 又带名字:是另一个调用(Ollama 给每个并行调用都写 index 0),
+ *   之后这个 index 指它。只换 id 不带名字的仍是同一个(旧版 vLLM 每一块都换随机 id)。
+ */
+function toolSlot(acc: StreamAcc, tc: ToolDelta): number {
+  const byId = () => {
+    const seen = tc.id ? acc.toolCalls.findIndex((call) => call.id === tc.id) : -1;
+    return seen < 0 ? acc.toolCalls.length : seen;
+  };
+  if (typeof tc.index !== "number") return tc.id ? byId() : Math.max(0, acc.toolCalls.length - 1);
+  const slot = acc.toolSlots.get(tc.index);
+  if (slot === undefined) {
+    acc.toolSlots.set(tc.index, acc.toolCalls.length);
+    return acc.toolCalls.length;
+  }
+  const occupant = acc.toolCalls[slot];
+  if (!tc.id || !tc.function?.name || !occupant?.id || occupant.id === tc.id) return slot;
+  const other = byId();
+  acc.toolSlots.set(tc.index, other);
+  return other;
+}
 
 /**
  * 喂入一个已解析的 SSE chunk(data: 后面的 JSON 对象)。返回本 chunk 的文本增量。
@@ -210,20 +240,16 @@ export function feedChunk(
     onStream?.({ type: "reasoning/delta", delta: thinking });
   }
   for (const tc of choice?.delta?.tool_calls ?? []) {
-    // 有些中转站不带 index(整段一次发完):带 id 的当新调用,不带的续写最后一个。
-    const index =
-      typeof tc.index === "number"
-        ? tc.index
-        : tc.id
-          ? acc.toolCalls.length
-          : Math.max(0, acc.toolCalls.length - 1);
+    const index = toolSlot(acc, tc);
     const existing = acc.toolCalls[index];
     acc.toolCalls[index] ??= { id: "", name: "", argsJson: "" };
     const slot = acc.toolCalls[index] as StreamAcc["toolCalls"][number];
     const previousId = slot.id;
     const previousName = slot.name;
     if (tc.id) slot.id = tc.id;
-    if (tc.function?.name) slot.name += tc.function.name;
+    // 名字一般一次给全;有的服务器每一块都重发整个名字,重发的不接上去。
+    const name = tc.function?.name ?? "";
+    if (name !== slot.name) slot.name += name;
     const input = tc.function?.arguments ?? "";
     slot.argsJson += input;
     if (!existing) onStream?.({ type: "tool/start", index, id: slot.id, name: slot.name });
@@ -231,7 +257,7 @@ export function feedChunk(
       onStream?.({ type: "tool/delta", index, id: slot.id, name: slot.name, delta: input });
     }
   }
-  if (choice?.finish_reason) acc.finishReason = choice.finish_reason;
+  if (choice?.finish_reason) acc.finishReason = choice.finish_reason.toLowerCase();
   if (chunk.usage) acc.usage = chatCompletionUsage(chunk.usage);
   return delta;
 }
@@ -371,7 +397,8 @@ function messageToWire(
     case "assistant":
       return {
         role: "assistant",
-        content: m.content,
+        // 回答还没出字就被打断:正文与调用都没有的消息,有的供应商拒收(照 pi 的说明)。
+        content: m.content || m.toolCalls.length > 0 ? m.content : "(empty)",
         // 别的模型产生的推理不回传:新模型会把它当成回答的一部分(照 pi);字段照发空串。
         ...(reasoningField && {
           [reasoningField]:
@@ -575,7 +602,7 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
         onResponse,
       } = {},
     ) {
-      const body = JSON.stringify(
+      const body = requestBody(
         wire(input, tools, {
           ...(purpose && { purpose }),
           ...(effort && { effort }),

@@ -98,7 +98,10 @@ export function capLineLength(maxChars: number): (text: string) => string {
     text
       .split("\n")
       .map((l) =>
-        l.length > maxChars ? `${l.slice(0, maxChars)}…[line truncated to ${maxChars} chars]` : l,
+        // 切点落在代理对中间时少取一个码元,不留半个 emoji。
+        l.length > maxChars
+          ? `${l.slice(0, maxChars).replace(/[\ud800-\udbff]$/, "")}…[line truncated to ${maxChars} chars]`
+          : l,
       )
       .join("\n");
 }

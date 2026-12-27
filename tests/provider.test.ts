@@ -104,6 +104,44 @@ describe("stream accumulation", () => {
     }
   });
 
+  it("并行调用共用一个 index 时不拼到一起;同一调用换 id、重发名字时不拆开", () => {
+    type Delta = { index?: number; id?: string; function: { name?: string; arguments?: string } };
+    const calls = (...deltas: Delta[]) => {
+      const acc = newAcc();
+      for (const delta of deltas) feedChunk(acc, { choices: [{ delta: { tool_calls: [delta] } }] });
+      feedChunk(acc, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+      return finishAcc(acc, false).toolCalls.map((call) => [call.name, call.args]);
+    };
+    // Ollama:每个并行调用都写 index 0,各有新 id;后面不带 id 的分片归最近那个。
+    expect(
+      calls(
+        { index: 0, id: "a", function: { name: "read", arguments: '{"path":"a"}' } },
+        { index: 0, id: "b", function: { name: "read", arguments: '{"path":' } },
+        { index: 0, function: { arguments: '"b"}' } },
+        { index: 1, id: "c", function: { name: "bash", arguments: "{}" } },
+      ),
+    ).toEqual([
+      ["read", { path: "a" }],
+      ["read", { path: "b" }],
+      ["bash", {}],
+    ]);
+    // 旧版 vLLM:同一调用的每一块都换随机 id,只有第一块带名字;index 也不一定从 0 起。
+    expect(
+      calls(
+        { index: 1, id: "x1", function: { name: "read", arguments: '{"path":' } },
+        { index: 1, id: "x2", function: { arguments: '"a"}' } },
+      ),
+    ).toEqual([["read", { path: "a" }]]);
+    // 每一块都重发同一个 id 与整个名字,带不带 index 都一样。
+    for (const at of [{ index: 0 }, {}])
+      expect(
+        calls(
+          { ...at, id: "a", function: { name: "read", arguments: '{"path":' } },
+          { ...at, id: "a", function: { name: "read", arguments: '"a"}' } },
+        ),
+      ).toEqual([["read", { path: "a" }]]);
+  });
+
   it("参数 JSON 残缺不抛错,包成 __unparsed 交给工具层回喂", () => {
     const acc = newAcc();
     feedChunk(acc, {
@@ -138,6 +176,9 @@ describe("stream accumulation", () => {
     expect(() => finishAcc(text, false)).toThrow("stream ended without finish_reason");
     text.done = true;
     expect(finishAcc(text, false)).toMatchObject({ text: "hi", stopReason: "end" });
+    // 有的网关把结束理由写成大写。
+    feedChunk(text, { choices: [{ delta: {}, finish_reason: "LENGTH" }] });
+    expect(finishAcc(text, false)).toMatchObject({ stopReason: "length" });
     const tool = newAcc();
     feedChunk(tool, {
       choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "now" } }] } }],

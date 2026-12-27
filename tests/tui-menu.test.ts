@@ -23,6 +23,7 @@ import type { AssistantTurn, Provider, ToolDef } from "../src/provider.js";
 import { sessionName } from "../src/session-name.js";
 import { defineTool } from "../src/tools.js";
 import { tick } from "./helpers/async.js";
+import { inspectPage } from "./helpers/tui-app.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 const echo = defineTool({
@@ -691,6 +692,19 @@ describe("命令选单", () => {
       app.stop();
       log.recording?.dispose();
 
+      // 原本就有的空文件:写进两行就是两行新增,没有删除。
+      const emptyLog = new EventLog(join(dir, "empty.jsonl"));
+      writeFileSync(join(dir, "empty.txt"), "");
+      await createWriteTool(dir, { beforeWrite: fileHistoryHook(emptyLog) }).execute(
+        { path: "empty.txt", content: "one\ntwo\n" },
+        { signal },
+      );
+      const empty = boot({ log: emptyLog, cwd: dir });
+      await empty.app.command("/diff");
+      expect(empty.menu()).toContain("empty.txt  +2 −0");
+      empty.app.stop();
+      emptyLog.recording?.dispose();
+
       // 文件历史关着:写入不记,/diff 什么都不列,说怎么打开。
       const offLog = new EventLog(join(dir, "off.jsonl"));
       configureFileHistory(offLog, false);
@@ -727,7 +741,7 @@ describe("命令选单", () => {
     app.stop();
   });
 
-  it("/inspect 弹分区选单,行注带数量;选 usage 直接印;选 requests 开检视器;Esc 回去", async () => {
+  it("/inspect 弹分区选单,行注带数量;选 usage 开概览页,对话不变;选 requests 开请求页;Esc 回去", async () => {
     const { app, doc, menu } = boot();
     await app.submit("hi");
     await app.command("/inspect");
@@ -739,10 +753,19 @@ describe("命令选单", () => {
     app.dialogInput("\x1b");
     expect(app.dialogLines()).toEqual([]);
     await app.command("/inspect");
+    const before = doc();
     app.dialogInput("3"); // usage
     app.dialogInput("\r");
     await tick();
-    expect(doc()).toContain("Context  estimated");
+    const page = () => app.inspector.lines(100).map(stripAnsi).join("\n");
+    expect(page()).toContain("Context  estimated");
+    app.inspector.key("\x1b[C");
+    expect(page()).toContain("No edits");
+    app.inspector.key("4");
+    expect(page()).toContain("definitions");
+    app.inspector.key("\x1b");
+    expect(app.inspector.isOpen()).toBe(false);
+    expect(doc()).toBe(before);
     await app.command("/inspect");
     app.dialogInput("\r"); // requests(第一行)
     await tick();
@@ -837,8 +860,7 @@ describe("命令选单", () => {
     expect(doc()).toContain("tools off: shout");
     await app.submit("go");
     expect(seen.at(-1)?.map((t) => t.name)).toEqual(["echo"]);
-    await app.command("/inspect tools");
-    expect(doc()).toMatch(/shout.*off/);
+    expect(await inspectPage(app, "tools")).toMatch(/shout.*off/);
     await app.command("/tools only shout");
     await app.submit("go");
     expect(seen.at(-1)?.map((t) => t.name)).toEqual(["shout"]);

@@ -217,10 +217,12 @@ scene = "1";
   );
   await app.command("/set toolprompts brief");
   await app.command("/inspect tools");
+  const tools = app.inspector.lines(W);
+  app.inspector.close();
   await app.submit("Say one line.");
   shots.push(
-    ...divider("after /toolprompts brief: /tools with the new token totals"),
-    ...app.lines(W).slice(-26),
+    ...divider("after /toolprompts brief: /inspect tools with the new token totals"),
+    ...tools,
   );
   app.stop();
   save("1-cards", "1 Cards, thinking, tool results, description levels", shots);
@@ -384,7 +386,7 @@ scene = "4";
   await app.command("/inspect usage");
   shots.push(
     ...divider("next request after compaction and /inspect usage"),
-    ...app.lines(W).slice(-30),
+    ...app.inspector.lines(W),
   );
   app.inspector.openCompactions();
   shots.push(...divider("Ctrl+R Tab Tab: compactions"), ...app.inspector.lines(W));
@@ -916,8 +918,9 @@ scene = "10";
   await app.command("/inspect skills");
   skillShots.push(
     ...divider("Prepared skills: character counts and separate description/body token estimates"),
-    ...app.lines(W).slice(-24),
+    ...app.inspector.lines(W),
   );
+  app.inspector.close();
   save("10-skills", "10 Skills: configuration categories and prepared text sizes", skillShots);
   app.stop();
   save("10-workbench", "10 Context workbench, events and settings", shots);
@@ -1561,7 +1564,7 @@ for (const width of [110, 60]) {
     save(
       `background-${width}-usage`,
       `/inspect usage: by session and large cache misses (${width} columns)`,
-      app.lines(width).slice(-60),
+      app.inspector.lines(width),
     );
   } finally {
     sessions.stopAll();

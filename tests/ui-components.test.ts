@@ -407,8 +407,20 @@ it("renders Markdown at any width without losing text or styles, and draws formu
   // 终端能点链接时不写地址;没有去处的链接照样写出目标。
   setCapabilityOverrides({ hyperlinks: true });
   const linked = new Markdown("[a](https://e.test/x) [b](./c.md)", 0, 0, theme).render(40)[0] ?? "";
-  setCapabilityOverrides({});
   expect(linked).toContain(`${ESC}]8;;https://e.test/x${ESC}\\`);
+  // 裸网址后面的中日韩标点与紧跟主机、端口的文字是正文;路径里的中文与国际化域名属于地址。
+  for (const [source, target] of [
+    ["打开 http://localhost:3000查看结果", "http://localhost:3000"],
+    ["見る https://e.test/a。次", "https://e.test/a"],
+    ["(https://e.test/路径)后面", "https://e.test/路径"],
+    ["www.e.test를 열기", "http://www.e.test"],
+    ["见 https://e例.test/x 与", "https://e例.test/x"],
+  ] as const) {
+    const [line = ""] = new Markdown(source, 0, 0, theme).render(80);
+    expect(line).toContain(`${ESC}]8;;${target}${ESC}\\`);
+    expect(stripTerminalSequences(line).trimEnd()).toBe(source);
+  }
+  setCapabilityOverrides({});
   expect(stripTerminalSequences(linked).trimEnd()).toBe("a b (./c.md)");
 
   const plain = (text: string) =>

@@ -752,6 +752,27 @@ describe("请求检视器", () => {
     expect(insp.currentMode).toBe("composition");
     insp.handleInput("	");
     expect(insp.currentMode).toBe("list");
+    // 请求页与时间线互跳:第一次请求 → 它那一行;下一行工具归发出它的请求;Esc 回到时间线原来那一行。
+    insp.handleInput("\x1b[H");
+    insp.handleInput("t");
+    expect(insp.currentMode).toBe("timeline");
+    expect(text()).toMatch(/› model 1 /);
+    insp.handleInput("\x1b[B");
+    expect(text()).toMatch(/› echo /);
+    insp.handleInput("\r");
+    expect(insp.currentMode).toBe("detail");
+    expect(text()).toContain("Request #1");
+    insp.handleInput("\x1b");
+    expect(insp.currentMode).toBe("timeline");
+    expect(text()).toMatch(/› echo /);
+    // 从详情跳时落在详情里的那一次;从列表打开的详情,Esc 仍回列表。
+    insp.handleInput("\r");
+    insp.handleInput("]");
+    insp.handleInput("t");
+    expect(text()).toMatch(/› model 2 /);
+    insp.showRequest(1, 1);
+    insp.handleInput("\x1b");
+    expect(insp.currentMode).toBe("list");
   });
 
   it("摘要和普通返回按原请求归属,发送输入同源,已知用量不覆盖失败", () => {

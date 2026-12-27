@@ -54,7 +54,15 @@ import { defineTool } from "../src/tools.js";
 import { tick } from "./helpers/async.js";
 import { testImage } from "./helpers/image.js";
 import { expectedSessionIdentity } from "./helpers/session-copy.js";
-import { boot, bootB, doc, scriptedB, scriptedStream, text } from "./helpers/tui-app.js";
+import {
+  boot,
+  bootB,
+  doc,
+  inspectPage,
+  scriptedB,
+  scriptedStream,
+  text,
+} from "./helpers/tui-app.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 let tmp: string | undefined;
@@ -894,8 +902,7 @@ export default () => ({ commands: [{
       const keys = app.lines(140).map(stripAnsi).join("\n");
       expect(keys).toMatch(/Ctrl\+Y\s+app\.inspector/);
       expect(keys).toMatch(/unbound\s+app\.images/);
-      await app.command("/inspect tools");
-      expect(app.lines(140).map(stripAnsi).join("\n")).toMatch(/Ctrl\+Y → tool\s+definitions/);
+      expect(await inspectPage(app, "tools", 140)).toMatch(/Ctrl\+Y → tool\s+definitions/);
     } finally {
       applyKeybindings(resolveKeybindings());
     }
@@ -1859,25 +1866,26 @@ describe("命令的分支", () => {
     expect(doc(app)).toContain("no requests yet");
     await app.command("/inspect raw 3");
     expect(doc(app)).toContain("No request #3 (0 so far)");
-    await app.command("/inspect sessions");
-    expect(doc(app).replace(/\s+/g, "")).toContain(`No sessions in ${tmp}/`.replace(/\s+/g, ""));
+    expect((await inspectPage(app, "sessions")).replace(/\s+/g, "")).toContain(
+      `No sessions in ${tmp}/`.replace(/\s+/g, ""),
+    );
     writeFileSync(
       join(tmp, "2026-09-01T00-00-00-000Z.jsonl"),
       `${JSON.stringify({ type: "session/start", at: "2026-09-01T00:00:00.000Z", model: "p/m", system: "" })}\n`,
     );
-    await app.command("/inspect sessions");
-    expect(doc(app)).toContain("1 most recent in");
+    const sessions = await inspectPage(app, "sessions");
+    expect(sessions).toContain("1 most recent in");
     // 行首是可作 /resume 前缀的文件名,文件名已带开始时间。
-    expect(doc(app)).toContain("2026-09-01T00-00-00-000Z");
+    expect(sessions).toContain("2026-09-01T00-00-00-000Z");
     await app.command("/mcp");
     const d = doc(app);
     expect(d).toContain("MCP 2 servers");
     expect(d).toContain("✓ s1");
     expect(d).toContain("✗ s2");
     expect(d).toContain("boom");
-    await app.command("/inspect fields");
-    expect(doc(app)).toContain("known but ignored");
-    expect(doc(app)).toContain("logprobs");
+    const fields = await inspectPage(app, "fields");
+    expect(fields).toContain("known but ignored");
+    expect(fields).toContain("logprobs");
     await app.submit("go");
     await app.command("/inspect raw 1");
     expect(app.inspector.isOpen()).toBe(true);
@@ -1996,14 +2004,13 @@ describe("命令的分支", () => {
     await app.command("/model default");
     await app.command("/model list");
     await app.command("/mcp");
-    await app.command("/inspect mcp");
-    await app.command("/inspect fields");
     const d = doc(app);
     expect(d.match(/settings interface not configured/g)?.length).toBe(2);
     expect(d).toContain("this provider cannot list models");
     // 键入的 /inspect mcp 与 /mcp 走同一份列表,不报 unknown section
-    expect(d.match(/No MCP servers/g)?.length).toBe(2);
-    expect(d).toContain("this provider has no field table");
+    expect(d).toContain("No MCP servers");
+    expect(await inspectPage(app, "mcp")).toContain("No MCP servers");
+    expect(await inspectPage(app, "fields")).toContain("this provider has no field table");
     app.stop();
   });
 
@@ -2077,8 +2084,7 @@ describe("命令的分支", () => {
       },
       log,
     );
-    await app.command("/inspect prompt");
-    let d = doc(app);
+    let d = await inspectPage(app, "prompt");
     expect(d).toContain("2 sections");
     expect(d).toContain("role");
     expect(d).toContain("cwd");
@@ -2273,8 +2279,7 @@ describe("命令的分支", () => {
     await off.app.command("/memory");
     expect(off.app.dialogLines()).toEqual([]);
     expect(doc(off.app)).toContain("memory is off. Start with --memory");
-    await off.app.command("/inspect prompt");
-    expect(doc(off.app)).toContain("memory: off");
+    expect(await inspectPage(off.app, "prompt")).toContain("memory: off");
     off.app.stop();
     const { app } = bootB(scriptedB([]), { memory: { project, user } });
     // 无参数弹选单:show · forget · clear;打字 show 直接列
@@ -2387,8 +2392,7 @@ describe("槽命令的分支", () => {
     await app.command("/set toolprompts");
     expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("edit");
     app.dialogInput("\x1b");
-    await app.command("/inspect slots");
-    expect(doc(app)).toContain("edited: read");
+    expect(await inspectPage(app, "slots")).toContain("edited: read");
     await app.command("/set toolprompts save");
     const saved = JSON.parse(readFileSync(defaultConfigPath(), "utf8")) as {
       toolPrompts?: { style: string; descriptions?: Record<string, string> };

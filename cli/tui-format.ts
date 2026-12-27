@@ -29,15 +29,22 @@ export function plainDisplayText(text: string): string {
 }
 
 /**
- * 改变显示顺序或不可见的格式字符(双向控制、零宽空格、BOM)写成 \\uXXXX:审批人看到的文字必须就是将要执行的文字。
- * 组合表情用的零宽连接符不动。
+ * 改变显示顺序或不可见的字符(双向控制、零宽空格、BOM、软连字符、空白的谚文填充符、标签字符)写成 \\uXXXX:
+ * 看到的文字必须就是将要执行的文字。组合表情用的零宽连接符与变体选择符不动。
  */
 export function visibleFormatChars(text: string): string {
   return text.replace(
-    /[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g,
-    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+    // biome-ignore lint/suspicious/noMisleadingCharacterClass: 逐个匹配不可见字符,不是组合字符。
+    /[\u00ad\u034f\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\u3164\ufeff\u{e0000}-\u{e007f}]/gu,
+    (char) => {
+      const code = (char.codePointAt(0) as number).toString(16);
+      return code.length > 4 ? `\\u{${code}}` : `\\u${code.padStart(4, "0")}`;
+    },
   );
 }
+
+/** 文件内容的一行:diff 与 write 预览共用。 */
+const contentLine = (text: string) => visibleFormatChars(plainDisplayText(text));
 
 /** 原文阅读保留控制字符的可见表示;LF/Tab 留给排版,精确核对仍用 JSON 或原文复制。 */
 export function visibleSourceText(text: string): string {
@@ -110,7 +117,7 @@ export function textDiff(
 /** 已算好的行级 diff 按改动段排版;/diff 与工具详情共用同一种样子。 */
 export function diffText(lines: DiffLine[]): string[] {
   return hunks(lines).map((line) => {
-    const text = plainDisplayText(line.text);
+    const text = contentLine(line.text);
     return line.kind === "-"
       ? DEL(`- ${text}`)
       : line.kind === "+"
@@ -126,7 +133,7 @@ export function appliedDiff(diff: string): string {
   const lines = parts.flatMap((part, i) => [
     ...(i > 0 ? [c.subtle(`${" ".repeat(width)} …`)] : []),
     ...part.map(({ kind, text, line, noNewline }) => {
-      const shown = `${String(line).padStart(width)} ${kind} ${plainDisplayText(text)}${noNewline ? "  (no newline at end of file)" : ""}`;
+      const shown = `${String(line).padStart(width)} ${kind} ${contentLine(text)}${noNewline ? "  (no newline at end of file)" : ""}`;
       return kind === "-" ? DEL(shown) : kind === "+" ? ADD(shown) : c.subtle(shown);
     }),
   ]);
@@ -185,8 +192,9 @@ export function toolCallDetail(
       ];
     }
   } else if (name === "write" && typeof a.content === "string") {
-    const all = a.content.split("\n");
-    lines = (view === "full" ? all : all.slice(0, 12)).map((l) => ADD(`+ ${plainDisplayText(l)}`));
+    // 结尾的换行属于最后一行,不另算一行。
+    const all = a.content.replace(/\n$/, "").split("\n");
+    lines = (view === "full" ? all : all.slice(0, 12)).map((l) => ADD(`+ ${contentLine(l)}`));
     if (view === "preview" && all.length > 12) lines.push(c.subtle(`… ${all.length} lines total`));
   } else if (name === "plan" && Array.isArray(a.items)) {
     // 计划整张可见:进行中的是墨色,其余淡色。

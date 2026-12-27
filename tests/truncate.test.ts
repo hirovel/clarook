@@ -51,6 +51,8 @@ describe("truncation policies", () => {
     expect(cap(`short\n${"y".repeat(30)}`)).toBe(
       `short\n${"y".repeat(10)}…[line truncated to 10 chars]`,
     );
+    // 切点落在 emoji 中间:整个去掉,不留半个字符。
+    expect(cap(`${"y".repeat(9)}😀z`)).toBe(`${"y".repeat(9)}…[line truncated to 10 chars]`);
   });
 });
 

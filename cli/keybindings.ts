@@ -166,6 +166,11 @@ export const APP_KEYBINDINGS = {
     description: "Inspector events: jump to the next request event",
     scope: "inspector",
   },
+  "app.inspector.timeline": {
+    defaultKeys: "t",
+    description: "Inspector requests: show the selected request on its turn's timeline",
+    scope: "inspector",
+  },
   "app.inspector.zoomIn": {
     // "=" 是 "+" 不按 Shift 的那个键。
     defaultKeys: ["+", "="],

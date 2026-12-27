@@ -81,7 +81,7 @@ function executable(name: string, execute: Tool["execute"], extra: Partial<Tool>
 
 const image = {
   type: "image" as const,
-  data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZpAAAAABJRU5ErkJggg==",
+  data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
   mimeType: "image/png" as const,
 };
 

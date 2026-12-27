@@ -3,7 +3,9 @@
 //   事件视图  同一条流,每种事件一句人读的话;筛选页签;详情三页(排版 / JSON / 在投影里怎么了)   inspector-events
 //   压缩对照  每次压缩:被覆盖的那一大段原文 ↔ 它变成的摘要,带 token 与压缩比                 inspector-compactions
 //   时间线    一回合一屏:模型请求、工具、重试、准备按时间排开,横条按回合总时长缩放            timeline
+//             请求页按 t 跳到它在时间线上的一行;时间线上按 Enter 打开那一行所属的请求
 //   工作台    Alt+E:下一次请求的正文按发送顺序一列,token 尺、缓存线、底部预览;Enter 出动作     inspector-workbench
+//   概览页    用量、提示词、工具、槽等各节文字,一节一页;文字由界面层给(tui-inspect)
 //   会话切换  通过可见操作切换主会话与子 agent 会话,以上视图作用在选中的数组上
 // 行数爆炸由视口与按键控制,不靠删内容:任何一字节都能翻到。
 // 本文件只剩覆盖层组件 RequestInspector:模式、选中、滚动、按键、行缓存;各视图的行由上面的模块算。
@@ -126,6 +128,8 @@ export type SessionSource = {
   recordingFor?: (index: number, section?: RecordingSection) => RequestRecording | undefined;
 };
 
+export type InspectorPage = { name: string; text: () => string };
+
 export type InspectorDeps = {
   /** 主会话的事件。 */
   events: () => readonly AgentEvent[];
@@ -160,6 +164,8 @@ export type InspectorDeps = {
   onSection?: (target: number, section: string, action: "toggle" | "edit" | "add") => void;
   /** 工具结果按原块下标编辑文字。 */
   onBlock?: (target: number, block: number) => void;
+  /** 概览各页:页签名与现算的正文。不给就没有这个视图。 */
+  pages?: readonly InspectorPage[];
   /** 工作台的 tools 行:开 /tools 选单(界面层关掉检视器再开)。 */
   onTools?: () => void;
   onClose: () => void;
@@ -178,6 +184,7 @@ type Mode =
   | "compactions"
   | "compaction"
   | "timeline"
+  | "page"
   | "composition"
   | "actions"
   | "message"
@@ -206,6 +213,12 @@ export class RequestInspector implements Component {
   private timelineRow = 0;
   private timelineZoom = 0;
   private timelineCache: { key: string; timeline: Timeline | undefined } | undefined;
+  /** 从请求页跳来时要选中的请求(事件下标);时间线算好之后在 render 里换成行号。 */
+  private timelineTarget: number | undefined;
+  /** 请求详情是从时间线打开的:Esc 回时间线,不回列表。 */
+  private detailFromTimeline = false;
+  private pageSelected = 0;
+  private pageCache: { key: string; at: number; took: number; lines: string[] } | undefined;
   private section: Section = 1;
   private compactionSection: CompactionSection = 1;
   private scroll = 0;
@@ -271,10 +284,80 @@ export class RequestInspector implements Component {
     this.openTurn(-1);
   }
 
+  /** 从请求页跳到这次请求所在的回合,选中它那一行。 */
+  private showOnTimeline(rec: RequestRecord): void {
+    const starts = turnStarts(this.events());
+    if (starts.length === 0) return;
+    const turn = Math.max(
+      0,
+      lastIndexWhere(starts, (start) => start <= rec.index),
+    );
+    this.mode = "timeline";
+    this.scroll = 0;
+    this.openTurn(turn === starts.length - 1 ? -1 : turn);
+    this.timelineTarget = rec.index;
+  }
+
+  /**
+   * 时间线选中行所属的请求:在哪个会话、请求事件的下标。请求行就是它自己;工具、重试与空隙归它前面
+   * 最近的一次对话请求(旁问与压缩夹在中间时不归它们);子会话行是那次运行的第一个请求。
+   * 子会话没在本进程打开时没有可去的地方。
+   */
+  private timelineRequest(): { session: number; index: number } | undefined {
+    const timeline = this.timelineCache?.timeline;
+    const row = timeline?.rows[this.timelineRow];
+    if (!timeline || !row) return undefined;
+    const child = row.kind === "child";
+    const session = child
+      ? this.sessions().findIndex((s) => `${s.name} `.startsWith(`${row.label} `))
+      : this.sessionIndex;
+    const events = this.sessions()[session]?.events;
+    if (!events) return undefined;
+    let at = row.event;
+    if (child) at = events.findIndex((e, i) => i > row.event && e.type === "request");
+    else if (events[at]?.type !== "request")
+      for (; at >= timeline.event; at--) {
+        const e = events[at];
+        if (e?.type === "request" && isConversationRequest(e)) break;
+      }
+    return at < (child ? 0 : timeline.event) ? undefined : { session, index: at };
+  }
+
+  private openTimelineRow(): void {
+    const target = this.timelineRequest();
+    if (!target) return;
+    // 子会话停在它的请求列表,与主会话的时间线不是同一份日志,Esc 不回这里。
+    this.mode = target.session === this.sessionIndex ? "detail" : "list";
+    this.detailFromTimeline = this.mode === "detail";
+    this.sessionIndex = target.session;
+    this.selected = Math.max(
+      0,
+      this.records().findIndex((r) => r.index === target.index),
+    );
+    this.section = 1;
+    this.scroll = 0;
+  }
+
   private openTurn(turn: number): void {
+    this.timelineTarget = undefined;
     this.timelineTurn = turn;
     this.timelineRow = 0;
     this.timelineZoom = 0;
+  }
+
+  /** 打开概览的一页(/inspect usage 等);没有这一页返回 false。 */
+  showPage(name: string): boolean {
+    const at = (this.deps.pages ?? []).findIndex((page) => page.name === name);
+    if (at < 0) return false;
+    this.openPage(at);
+    return true;
+  }
+
+  private openPage(at: number): void {
+    this.mode = "page";
+    this.scroll = 0;
+    this.pageSelected = at;
+    this.pageCache = undefined;
   }
 
   private messageSelected = 0;
@@ -289,6 +372,7 @@ export class RequestInspector implements Component {
     this.section = section;
     this.mode = "detail";
     this.scroll = 0;
+    this.detailFromTimeline = false;
     return true;
   }
 
@@ -659,12 +743,19 @@ export class RequestInspector implements Component {
         else if (pressed(data, "tui.select.confirm") && recs.length > 0) {
           this.mode = "detail";
           this.scroll = 0;
+          this.detailFromTimeline = false;
+        } else if (pressed(data, "app.inspector.timeline")) {
+          const rec = recs[this.selected];
+          if (rec) this.showOnTimeline(rec);
         }
         break;
       case "detail":
         if (pressed(data, "tui.select.cancel")) {
-          this.mode = "list";
+          this.mode = this.detailFromTimeline ? "timeline" : "list";
           this.scroll = 0;
+        } else if (pressed(data, "app.inspector.timeline")) {
+          const rec = recs[this.selected];
+          if (rec) this.showOnTimeline(rec);
         } else if (
           (this.section === 3 || this.section === 6) &&
           this.prepareBodies(recs[this.selected]) &&
@@ -758,7 +849,8 @@ export class RequestInspector implements Component {
         const row = this.selectedRow();
         if (pressed(data, "tui.select.cancel")) this.deps.onClose();
         else if (tab) {
-          this.mode = "list";
+          if (this.deps.pages?.length) this.openPage(0);
+          else this.mode = "list";
           this.scroll = 0;
         } else if (pressed(data, "tui.select.up")) this.moveRow(-1);
         else if (pressed(data, "tui.select.down")) this.moveRow(1);
@@ -866,6 +958,7 @@ export class RequestInspector implements Component {
       case "timeline":
         if (pressed(data, "tui.select.cancel")) this.deps.onClose();
         else if (tab) this.showComposition();
+        else if (pressed(data, "tui.select.confirm")) this.openTimelineRow();
         else if (item !== 0) {
           const n = turnStarts(events).length;
           const at = this.timelineTurn < 0 ? n - 1 : this.timelineTurn;
@@ -881,6 +974,20 @@ export class RequestInspector implements Component {
             this.timelineCache?.timeline?.rows.length ?? 0,
           );
         break;
+      case "page": {
+        const count = this.deps.pages?.length ?? 0;
+        if (pressed(data, "tui.select.cancel")) this.deps.onClose();
+        else if (tab) {
+          this.mode = "list";
+          this.scroll = 0;
+        } else if (scrollKeys()) {
+          // 已处理
+        } else if (pressed(data, "app.view.previous") || pressed(data, "app.view.next")) {
+          const step = pressed(data, "app.view.previous") ? -1 : 1;
+          this.openPage((this.pageSelected + step + count) % count);
+        } else if (/^[1-9]$/.test(data) && Number(data) <= count) this.openPage(Number(data) - 1);
+        break;
+      }
       case "compaction":
         if (pressed(data, "tui.select.cancel")) {
           this.mode = "compactions";
@@ -1123,7 +1230,7 @@ export class RequestInspector implements Component {
     if (this.mode === "list") {
       const recs = this.records();
       const narrow = w < 90;
-      const title = `${c.bold(c.text("Requests"))}  ${c.muted(plural(recs.length, "request"))}  ${c.subtle(narrow ? "two lines per request" : "one line per API request · Tab: events · compactions · timeline · context")}`;
+      const title = `${c.bold(c.text("Requests"))}  ${c.muted(plural(recs.length, "request"))}  ${c.subtle(narrow ? "two lines per request" : "one line per API request · Tab: events · compactions · timeline · context · overview")}`;
       const columns = c.subtle(
         narrow
           ? "  #    time      model · sent / result · stop · prefix · cache"
@@ -1133,7 +1240,7 @@ export class RequestInspector implements Component {
       const foot = [
         pad(rule),
         ...controls(
-          `${K.enter} details · ${K.esc} close · ${K.move} select · ${K.page} page · ${K.tab} views · ${pairLabel("app.view.previous", "app.view.next")} session`,
+          `${K.enter} details · ${keyLabel("app.inspector.timeline")} timeline · ${K.esc} close · ${K.move} select · ${K.page} page · ${K.tab} views · ${pairLabel("app.view.previous", "app.view.next")} session`,
         ),
       ];
       const viewport = rows - head.length - foot.length;
@@ -1366,6 +1473,13 @@ export class RequestInspector implements Component {
               : undefined,
         };
       const t = this.timelineCache.timeline;
+      if (t && this.timelineTarget !== undefined) {
+        // 重试过的请求有几行,停在最后一次尝试;还没结束的请求没有行,停在末行。
+        const target = this.timelineTarget;
+        const found = lastIndexWhere(t.rows, (row) => row.kind !== "child" && row.event === target);
+        this.timelineRow = found < 0 ? t.rows.length - 1 : found;
+        this.timelineTarget = undefined;
+      }
       this.timelineRow = stepIndex(this.timelineRow, 0, t?.rows.length ?? 0);
       this.timelineZoom = t ? Math.min(this.timelineZoom, maxZoom(t)) : 0;
       const window = t && timelineWindow(t, this.timelineRow, this.timelineZoom);
@@ -1384,7 +1498,7 @@ export class RequestInspector implements Component {
       const foot = [
         pad(rule),
         ...controls(
-          `${n > 0 ? `${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} turn · ${K.move} select · ${pairLabel("app.inspector.zoomIn", "app.inspector.zoomOut", " ")} zoom · ` : ""}${K.esc} close · ${K.tab} context${this.sessions().length > 1 ? ` · ${pairLabel("app.view.previous", "app.view.next")} session` : ""}`,
+          `${n > 0 ? `${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} turn · ${K.move} select · ${this.timelineRequest() ? `${K.enter} request · ` : ""}${pairLabel("app.inspector.zoomIn", "app.inspector.zoomOut", " ")} zoom · ` : ""}${K.esc} close · ${K.tab} context${this.sessions().length > 1 ? ` · ${pairLabel("app.view.previous", "app.view.next")} session` : ""}`,
         ),
       ];
       const viewport = Math.max(1, rows - head.length - foot.length);
@@ -1406,6 +1520,43 @@ export class RequestInspector implements Component {
         );
       }
       return [...head, ...fill(body.map(pad), viewport), ...foot];
+    }
+
+    if (this.mode === "page") {
+      const pages = this.deps.pages ?? [];
+      const page = pages[this.pageSelected];
+      const head = [
+        pad(`${c.bold(c.text("Overview"))}  ${c.muted(page?.name ?? "")}`),
+        focusLine,
+        pad(
+          this.tabs(
+            pages.map((p) => p.name),
+            this.pageSelected + 1,
+            inner,
+          ),
+        ),
+        pad(rule),
+      ];
+      // 正文读的不只是事件(服务器状态、开关、磁盘上的会话):打开与换页时现算,停留时最多每秒重算一次。
+      // 用量页随会话变慢(3000 步约 0.26 秒):间隔至少是上次耗时的 20 倍,跑着的时候不占住界面。
+      const key = `${this.pageSelected}:${inner}`;
+      const last = this.pageCache;
+      const now = performance.now();
+      if (last?.key !== key || now - last.at >= Math.max(1000, last.took * 20)) {
+        const lines = (page?.text() ?? "")
+          .split("\n")
+          .flatMap((line) => wrapTextWithAnsi(line, inner));
+        const at = performance.now();
+        this.pageCache = { key, at, took: at - now, lines };
+      }
+      return this.scrollable(
+        head,
+        this.pageCache?.lines ?? [],
+        `${K.move} scroll · ${K.page} page · ${pairLabel("app.view.previous", "app.view.next")} or 1–${pages.length} section · ${K.tab} requests · ${K.esc} close`,
+        rows,
+        pad,
+        rule,
+      );
     }
 
     if (this.mode === "composition") {
@@ -1455,7 +1606,7 @@ export class RequestInspector implements Component {
       const hints = controls(
         inner < 48
           ? `${action} · ${K.esc} close`
-          : `${action} · ${K.esc} close · ${K.move} select · ${K.page} page · ${K.tab} requests${this.sessions().length > 1 ? ` · ${pairLabel("app.view.previous", "app.view.next")} session` : ""}`,
+          : `${action} · ${K.esc} close · ${K.move} select · ${K.page} page · ${K.tab} ${this.deps.pages?.length ? "overview" : "requests"}${this.sessions().length > 1 ? ` · ${pairLabel("app.view.previous", "app.view.next")} session` : ""}`,
       );
       const comparison = wb.comparison;
       const difference = comparison?.text.first;
@@ -1861,7 +2012,7 @@ export class RequestInspector implements Component {
       content,
       width < 90
         ? `${K.move} read · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request · ${K.esc} back`
-        : `${K.move} scroll · ${K.page} · ${K.sides} 1-7 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request · ${K.esc} back`,
+        : `${K.move} scroll · ${K.page} · ${K.sides} 1-7 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request · ${keyLabel("app.inspector.timeline")} timeline · ${K.esc} back`,
       rows,
       pad,
       rule,

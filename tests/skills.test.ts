@@ -29,6 +29,7 @@ import { contentText, textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { tick } from "./helpers/async.js";
 import { testDirectory } from "./helpers/setup.js";
+import { inspectPage } from "./helpers/tui-app.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -646,8 +647,7 @@ describe("界面里的技能", () => {
       expect(user?.type === "user/message" && user.text).toContain("User request:\nstaging");
       expect(stripAnsi(app.lines(110).join("\n"))).toContain("skill /deploy");
 
-      await app.command("/inspect skills");
-      const doc = stripAnsi(app.lines(110).join("\n"));
+      const doc = await inspectPage(app, "skills", 110);
       expect(doc).toContain("/deploy");
       expect(doc).toContain("/secret");
       expect(doc).toContain("user-only");

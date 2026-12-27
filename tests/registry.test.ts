@@ -475,7 +475,7 @@ describe("缓存", () => {
   it("新鲜缓存直接用;过期或缺目录字段的旧格式缓存联网并重写;联网失败退回旧缓存;没有缓存且失败返回 undefined", async () => {
     const dir = testDirectory("clarook-reg-");
     const path = join(dir, "models.dev.json");
-    const FRESH = { fresh: { npm: "@ai-sdk/openai-compatible", models: {} } };
+    const FRESH = { fresh: { npm: "@ai-sdk/openai-compatible", models: { m: { id: "m" } } } };
     let calls = 0;
     const fetchImpl = (async () => {
       calls += 1;
@@ -502,6 +502,11 @@ describe("缓存", () => {
     expect(await refreshRegistry({ cachePath: path, fetchImpl })).toEqual(FRESH);
     expect(calls).toBe(2);
     expect(await refreshRegistry({ cachePath: path, fetchImpl: failing })).toBeUndefined();
+    // 维护页也是 200 与 JSON 对象:没有带模型的供应商就不覆盖缓存。
+    for (const body of [{}, { error: { message: "maintenance" } }, { fresh: { models: {} } }]) {
+      const empty = (async () => ({ ok: true, json: async () => body })) as unknown as typeof fetch;
+      expect(await refreshRegistry({ cachePath: path, fetchImpl: empty })).toBeUndefined();
+    }
     expect(loadRegistrySync(path)).toEqual(FRESH);
     // 0.2.0 之前写的缓存没有 npm:就算刚写过也重取,否则登录目录一家都列不出;取不到时目录明确报缺。
     writeFileSync(path, JSON.stringify({ fresh: { models: {} } }));

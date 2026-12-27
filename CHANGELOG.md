@@ -5,6 +5,27 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ## [Unreleased]
 
+### Added
+
+- `/inspect` opens on pages you can turn: `Tab` moves between requests, events, compactions, the timeline, composition and the overview pages, and each page updates while a turn runs.
+- `t` on a request opens it on the timeline, and `Enter` on a timeline row opens that request.
+
+### Fixed
+
+- **A session no longer gets stuck on content a server rejects.** Half an emoji left by truncation, NUL bytes in command output, text blocks with only whitespace, and damaged PNG files stayed in the history, so every later request failed too. The first two are replaced in the request, blank blocks are left out, and a damaged PNG is re-encoded or reported instead of sent.
+- Compaction no longer runs at every step when the system prompt, tools and recent history alone exceed the threshold. It waits until the history has grown by 10% of the threshold and says why once.
+- Searching a directory that Clarook cannot enter ended the whole process; it is now a tool error. One unreadable subdirectory no longer empties `@` completion or fails `grep`: the results that were found are returned with the paths that were not read.
+- `grep` and `glob` ignore your ripgrep configuration file, which could hide files or rewrite matches. `glob` reports a missing directory instead of `(no matches)`.
+- Parallel tool calls that share one `index` in a Chat Completions stream are kept apart instead of being joined into one broken call.
+- Stop reasons in capital letters no longer fail a finished answer, and a `timeout_error` in the middle of an Anthropic stream is retried.
+- An empty model catalogue from models.dev no longer replaces the saved one, which had reset context windows to the assumed 65,536 tokens.
+- A bash command longer than the system allows reports its size and what to do instead of `spawn E2BIG`.
+- `clarook once` starts each answer on its own line when the model speaks before and after a tool call.
+- A bare URL ends where Chinese, Japanese or Korean punctuation begins, or text that directly follows the host, so the link opens the right address.
+- Pasting a screenshot works in WSL when the image is a bitmap, when it is only on the Windows clipboard, or when `xclip` is missing. An empty Wayland clipboard is no longer an error, and pasting the path of a `.bmp` file attaches it.
+- The `write` preview and `/diff` no longer count one line too many for a trailing newline or a previously empty file. File contents show invisible characters as code points, as command lines already did.
+- Moving the mouse after using the wheel no longer scrolls in rxvt-unicode.
+
 ## [0.2.0] - 2026-12-26
 
 ### Highlights

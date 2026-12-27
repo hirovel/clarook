@@ -390,7 +390,8 @@ export type AgentEvent =
       type: "decision";
       at: string;
       slot: "compaction";
-      reason: "no-result" | "no-gain" | "input-changed" | "failed";
+      /** still-over:上次压缩后仍超阈值,再长出一段之前不自动压。 */
+      reason: "no-result" | "no-gain" | "input-changed" | "failed" | "still-over";
       images: boolean;
       /** 用户用 /compact 要求的那一次。 */
       manual?: true;

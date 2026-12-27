@@ -18,6 +18,7 @@ import {
 } from "../src/providers/openai-responses.js";
 import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
+import { inspectPage } from "./helpers/tui-app.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 describe("extras:供应商元数据原样保存", () => {
@@ -116,8 +117,7 @@ describe("raw 缺省开;/raw N;/tools", () => {
 
       onExit: () => {},
     });
-    await app.command("/inspect tools");
-    let doc = stripAnsi(app.lines(120).join("\n"));
+    let doc = await inspectPage(app, "tools");
     expect(doc).toContain("Tools 1");
     expect(doc).toContain("echo");
     expect(doc).toContain("parallel");

@@ -17,6 +17,7 @@ import { type ChildInfo, childIdentity, sessionSpend, TaskSessions } from "../sr
 import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { scripted as script, testModel } from "./helpers/model.js";
+import { inspectPage } from "./helpers/tui-app.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 /** 父与子共用一个脚本 provider:父先派任务,子跑两步,父收尾。 */
@@ -143,8 +144,7 @@ describe("子 agent 视图", () => {
       // 退出行与状态栏同一种写法,子会话的花费不漏。
       expect(app.exitSummary()).toMatch(/estimated ≈\$0\.01 \+ sub \$0\.03$/);
       expect(sessionSpend(log, sessions.logs(), () => price).estimate).toBeCloseTo(0.04, 12);
-      await app.command("/inspect usage");
-      const usage = app.lines(110).map(stripAnsi).join("\n");
+      const usage = await inspectPage(app, "usage", 110);
       expect(usage).toMatch(/main conversation\s+2\s/);
       expect(usage).toMatch(/sub #1\s+1\s+6\.0k\s+5\.2k\s+0\s+\$0\.030\b/);
       expect(usage).toMatch(/total\s+3\s.*\$0\.040\b/);
@@ -557,6 +557,20 @@ describe("子 agent 视图", () => {
       // 主会话 $0.003,子会话 $0.002 与 $0.003。
       expect(live.summary).toMatch(/≈\$0\.008$/);
       expect(live.children).toEqual(["sub #1 $0.0020 1 req", "sub #2 $0.0030 1 req"]);
+      // 子会话行按 Enter 到那个会话的请求列表。
+      await app.command("/inspect timeline");
+      while (
+        !app.inspector
+          .lines(110)
+          .map(stripAnsi)
+          .some((l) => /› sub #2 /.test(l))
+      )
+        app.inspector.key("\x1b[B");
+      app.inspector.key("\r");
+      const child = app.inspector.lines(110).map(stripAnsi).join("\n");
+      expect(child).toMatch(/Requests\s+1 request/);
+      expect(child).toMatch(/› sub #2 /);
+      app.inspector.close();
       const html = join(dir, "live.html");
       await app.command(`/session export ${html}`);
       expect(exported(await readFile(html, "utf8"))).toEqual(live);

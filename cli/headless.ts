@@ -536,6 +536,11 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           : !args.json &&
             !args.events && {
               onStream: (update) => {
+                // 上一段回答没有以换行结尾:下一次请求的文字另起一行。
+                if (update.type === "attempt/start" && lineOpen) {
+                  process.stdout.write("\n");
+                  lineOpen = false;
+                }
                 if (!fatalDetail && update.type === "text/delta" && update.delta) {
                   process.stdout.write(update.delta);
                   lineOpen = !update.delta.endsWith("\n");

@@ -21,6 +21,7 @@ import { hitRate, missCause, missCauseText, sharpCacheDrop } from "./cache-cold.
 import { summaryLine } from "./cards.js";
 import { commandCatalogue } from "./command-catalogue.js";
 import { isGoalCheck } from "./goal.js";
+import type { InspectorPage } from "./inspector.js";
 import { cutAtWord, fmtTok, plural } from "./inspector-format.js";
 import {
   collectRequests,
@@ -557,12 +558,17 @@ async function pickRaw(ctx: TuiContext, arg: string): Promise<void> {
 const eventCount = (ctx: TuiContext, type: string) =>
   ctx.log.events.filter((e) => e.type === type).length;
 
-/** /inspect 的分区:选单行注写它是什么、现在有多少;顺序就是选单顺序。 */
-export const INSPECT_SECTIONS: {
+/**
+ * /inspect 的分区:选单行注写它是什么、现在有多少;顺序就是选单顺序。
+ * 有 text 的是检视器“概览”视图的一页,页的顺序也照这张表;其余自己打开对应的视图。
+ */
+export const INSPECT_SECTIONS: ({
   name: string;
   note: (ctx: TuiContext) => string;
-  run: (ctx: TuiContext, arg: string) => void | Promise<void>;
-}[] = [
+} & (
+  | { text: (ctx: TuiContext) => string }
+  | { run: (ctx: TuiContext, arg: string) => void | Promise<void> }
+))[] = [
   {
     name: "requests",
     note: (ctx) => `sent and received · ${ctx.req.count} · ${keyLabel("app.inspector")}`,
@@ -576,7 +582,7 @@ export const INSPECT_SECTIONS: {
   {
     name: "usage",
     note: () => "tokens per part, totals, unused tools",
-    run: (ctx) => ctx.note(renderContext(ctx)),
+    text: renderContext,
   },
   {
     name: "events",
@@ -597,53 +603,73 @@ export const INSPECT_SECTIONS: {
     name: "edits",
     note: (ctx) =>
       `edits and drops in this session · ${eventCount(ctx, "context/edit") + eventCount(ctx, "context/drop")}`,
-    run: (ctx) => ctx.note(editsList(ctx)),
+    text: editsList,
   },
   {
     name: "prompt",
     note: () => "system prompt sections and sources",
-    run: (ctx) => ctx.note(renderPrompt(ctx)),
+    text: renderPrompt,
   },
   {
     name: "tools",
     note: (ctx) =>
       `definitions and token cost · ${ctx.tools.length - ctx.slots.disabledTools.size} on`,
-    run: (ctx) => ctx.note(toolsList(ctx)),
+    text: toolsList,
   },
   {
     name: "slots",
     note: () => "the part in each slot, hook sources",
-    run: (ctx) => ctx.note(slotsList(ctx)),
+    text: slotsList,
   },
   {
     name: "skills",
     note: (ctx) => `skills found · ${ctx.skills.length}`,
-    run: (ctx) => ctx.note(skillsList(ctx)),
+    text: skillsList,
   },
   {
     name: "mcp",
     note: (ctx) => `MCP servers · ${ctx.deps.mcp?.statuses().length ?? 0}`,
-    run: (ctx) => ctx.note(mcpList(ctx)),
+    text: mcpList,
   },
   {
     name: "fields",
     note: () => "what the protocol sends and ignores",
-    run: (ctx) => ctx.note(renderFields(ctx)),
+    text: renderFields,
   },
   {
     name: "sessions",
     note: () => "recent session files",
-    run: (ctx) => ctx.note(sessionsList(ctx)),
+    text: sessionsList,
   },
   { name: "raw", note: () => "one request's raw stream as received", run: pickRaw },
 ];
+
+/** 检视器“概览”视图的各页。 */
+export const inspectorPages = (ctx: () => TuiContext): InspectorPage[] =>
+  INSPECT_SECTIONS.flatMap((s) =>
+    "text" in s ? [{ name: s.name, text: () => s.text(ctx()) }] : [],
+  );
+
+async function openSection(
+  ctx: TuiContext,
+  section: (typeof INSPECT_SECTIONS)[number],
+  arg: string,
+): Promise<void> {
+  if ("run" in section) {
+    await section.run(ctx, arg);
+    return;
+  }
+  ctx.inspector.open();
+  ctx.inspector.view.showPage(section.name);
+  ctx.tui.requestRender();
+}
 
 /** /inspect:选一个分区。 */
 export async function inspectCommand(ctx: TuiContext, arg: string): Promise<void> {
   const [section = "", rest = ""] = arg.split(/\s+/, 2);
   if (section) {
     const named = INSPECT_SECTIONS.find((s) => s.name === section);
-    if (named) await named.run(ctx, rest);
+    if (named) await openSection(ctx, named, rest);
     else
       ctx.note(
         c.danger(`unknown section ${section}`) +
@@ -663,5 +689,5 @@ export async function inspectCommand(ctx: TuiContext, arg: string): Promise<void
   });
   const picked = await choose(ctx, title("Inspect", "what do you want to see"), rows);
   const named = INSPECT_SECTIONS.find((s) => s.name === picked?.row.label);
-  if (named) await named.run(ctx, "");
+  if (named) await openSection(ctx, named, "");
 }
