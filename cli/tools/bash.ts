@@ -19,7 +19,12 @@ import type { ToolOutput } from "../../src/exchange.js";
 import { textResult } from "../../src/tool-result.js";
 import type { ToolContext } from "../../src/tools.js";
 import { defineTool, described, ToolOutcomeUnknownError } from "../../src/tools.js";
-import { trackProcessGroup } from "../background-processes.js";
+import {
+  type GroupMembers,
+  stillGroup,
+  survivingGroup,
+  trackProcessGroup,
+} from "../background-processes.js";
 import { stopProcessTree } from "../process-tree.js";
 import { foldRepeats, keepTail, type TruncationPolicy } from "./truncate.js";
 
@@ -531,12 +536,19 @@ function run(
       return shown;
     };
 
+    /** shell 退出那一刻组里剩下的进程。 */
+    let survivors: GroupMembers;
     const killTree = () => {
       if (killed) return;
       killed = true;
       let stopDetail: string | undefined;
       try {
-        stopProcessTree(child, process.platform !== "win32");
+        // shell 退出之后组号可能已经空出来、分给了别人:认得出留下的那些进程才停。
+        if (!shellExit || stillGroup(child.pid as number, survivors))
+          stopProcessTree(child, process.platform !== "win32");
+        else
+          stopDetail =
+            "nothing was stopped, because none of the processes left in the command's group could be identified; processes it started may still be running";
       } catch (error) {
         stopDetail = (error as Error).message;
       }
@@ -660,6 +672,7 @@ function run(
     // 每来一块输出重新计时,还在写的后台进程不会被截掉尾部。静默到时正常返回,后台进程继续跑。
     child.on("exit", (code, sig) => {
       shellExit = { ...exitStatus(code, sig), afterMs: Date.now() - startedAt };
+      if (child.pid !== undefined) survivors = survivingGroup(child.pid);
       armIdle();
     });
     child.on("close", (code, sig) => finish(exitStatus(code, sig), false));
@@ -681,7 +694,7 @@ function run(
       }
       child.unref();
       // 这次调用到此为止;组里还有活着的,就是命令留在后台的进程。
-      if (child.pid !== undefined) trackProcessGroup(child.pid, command, startedAt);
+      if (child.pid !== undefined) trackProcessGroup(child.pid, command, startedAt, survivors);
       if (captureError) return rejectPromise(captureError);
       try {
         const path = limits.output?.path ?? outputPath;

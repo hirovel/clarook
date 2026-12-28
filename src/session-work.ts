@@ -240,6 +240,11 @@ export class SessionWork {
       deliverAs?: DeliverAs;
       queueOnly?: boolean;
       images?: readonly ImageInput[];
+      /**
+       * 还要读盘的图片,接在 images 后面。在准备阶段里读:后到的输入、中断与换会话按已有规则处理,
+       * 不会越过这一条。没有要读的就返回 undefined,提交仍当场完成。
+       */
+      loadImages?: (signal: AbortSignal) => Promise<readonly ImageInput[]> | undefined;
       /** 只解释原始调用;变换正文不能再次选择命令或附件。 */
       prepare: (text: string, transformed: boolean) => string;
       inputId?: () => string | undefined;
@@ -269,6 +274,9 @@ export class SessionWork {
         }, cancel);
       }
       try {
+        const loading = options.loadImages?.(signal);
+        if (loading) images = frozen([...images, ...(await loading)]);
+        if (!valid()) return { status: "cancelled" };
         let transformed = false;
         for (const loaded of this.options.inputHandlers ?? []) {
           if (!valid()) return { status: "cancelled" };

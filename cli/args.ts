@@ -1075,7 +1075,7 @@ export function applyPreset(
       if (out.facts === undefined) out.facts = checked;
     }
     const disable = section("tools", layer.tools)?.disable;
-    if (disable !== undefined) {
+    if (disable !== undefined && disable !== null) {
       const names = setting("tools.disable", disable) as string[] | undefined;
       if (out.disabledTools === undefined) out.disabledTools = names ?? [];
     }

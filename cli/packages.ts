@@ -13,7 +13,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import gt from "semver/functions/gt.js";
 import valid from "semver/functions/valid.js";
 import {
@@ -34,7 +34,9 @@ import {
   projectReviewDecision,
   untrustedProjectNotice,
 } from "./project-trust.js";
+import { parseSkill } from "./prompt.js";
 import type { ResourceDiagnostic } from "./resource-discovery.js";
+import { skillFiles } from "./resource-paths.js";
 import { whereOnPath } from "./tools/bash.js";
 import { inside } from "./tools/fs.js";
 
@@ -345,31 +347,44 @@ export function removePackage(source: PackageSource): void {
 }
 
 const globbed = (pattern: string): boolean => /[*?]/.test(pattern);
-/** 只支持 *、**、?:够表达清单与筛选,不引入第二套匹配规则。 */
+/** 清单与筛选里的路径统一写法:a//b、./a、a/ 指的都是同一个 a,换个写法不能绕过排除。 */
+const tidy = (path: string): string =>
+  posix.normalize(path.replaceAll(sep, "/")).replace(/(.)\/$/, "$1");
+
+/**
+ * 只支持 *、**、?:够表达清单与筛选,不引入第二套匹配规则。
+ * 按字符推进一组可能的位置,不用正则:多个 ** 的正则在不匹配的长名字上回溯,时间随段数成倍增长。
+ */
 function matcher(pattern: string): (path: string) => boolean {
-  const normalized = pattern.replace(/^\.\//, "").replaceAll(sep, "/");
+  const normalized = tidy(pattern);
   // 不带通配符的名字指它自己和它下面的一切:写目录名就是整个目录。
-  if (!globbed(normalized)) {
-    const whole = normalized.replace(/\/$/, "");
-    return (path) => path === whole || path.startsWith(`${whole}/`);
-  }
-  // 逐段翻译:** 跨目录,* 与 ? 不跨。**/ 可以一层目录都不占,结尾的 ** 是余下的整段路径。
-  const expression = normalized
-    .split(/(\*\*\/?|\*|\?)/)
-    .map((part) =>
-      part === "**/"
-        ? "(?:.*/)?"
-        : part === "**"
-          ? ".*"
-          : part === "*"
-            ? "[^/]*"
-            : part === "?"
-              ? "[^/]"
-              : part.replace(/[.+^${}()|[\]\\]/g, "\\$&"),
-    )
-    .join("");
-  const regex = new RegExp(`^${expression}$`);
-  return (path) => regex.test(path);
+  if (!globbed(normalized))
+    return (path) => path === normalized || path.startsWith(`${normalized}/`);
+  // ** 跨目录,* 与 ? 不跨。**/ 可以一层目录都不占,结尾的 ** 是余下的整段路径。
+  const parts = normalized.match(/\*\*\/|\*\*|[\s\S]/gu) ?? [];
+  const spans = (part: string | undefined) => part === "**/" || part === "**" || part === "*";
+  return (path) => {
+    let at = new Set<number>();
+    // 走到一个可以不占字符的部分,也就同时走到了它后面。
+    const enter = (to: Set<number>, index: number) => {
+      to.add(index);
+      if (spans(parts[index])) enter(to, index + 1);
+    };
+    enter(at, 0);
+    for (const char of path) {
+      const next = new Set<number>();
+      for (const index of at) {
+        const part = parts[index];
+        if (part === "**/") {
+          next.add(index);
+          if (char === "/") enter(next, index + 1);
+        } else if (part === "**" || (part === "*" && char !== "/")) enter(next, index);
+        else if (part === char || (part === "?" && char !== "/")) enter(next, index + 1);
+      }
+      at = next;
+    }
+    return at.has(parts.length);
+  };
 }
 function walk(root: string): string[] {
   const found: string[] = [];
@@ -404,29 +419,38 @@ function extensionEntries(root: string, directory: string): string[] {
 
 /**
  * 目录形式的声明展开成里面的一条条资源,筛选才对得上单个文件;要筛选时才展开,不筛选的目录原样交给加载器。
- * 收哪些与加载器一致(resource-paths.ts):技能是含 SKILL.md 的目录和顶层 .md,模板与主题是顶层文件。
+ * 技能用加载器自己的列法(resource-paths.ts),模板与主题是顶层的普通文件:筛选只能去掉,不能多出加载器不收的。
+ * 读不了的那一处原样留在列表里,由加载器报告。
  */
 function listedEntries(root: string, kind: ResourceKind, declared: readonly string[]): string[] {
   const suffix = kind === "themes" ? ".json" : ".md";
-  const skillsIn = (directory: string, top: boolean): string[] => {
-    const entries = readdirSync(join(root, directory), { withFileTypes: true });
-    if (entries.some((entry) => entry.name === "SKILL.md")) return [directory];
-    return entries.flatMap((entry) => {
-      if (entry.name.startsWith(".") || entry.name === "node_modules") return [];
-      const path = `${directory}/${entry.name}`;
-      if (entry.isDirectory()) return skillsIn(path, false);
-      return top && entry.name.toLowerCase().endsWith(suffix) ? [path] : [];
-    });
-  };
+  const local = (path: string) => relative(root, path).replaceAll(sep, "/");
   return declared
     .flatMap((path) => {
-      if (kind === "extensions" || !existsSync(join(root, path)) || !isDirectory(root, path))
+      const directory = join(root, path);
+      if (kind === "extensions" || !statSync(directory, { throwIfNoEntry: false })?.isDirectory())
         return [path];
-      const directory = path.replace(/\/$/, "");
-      if (kind === "skills") return skillsIn(directory, true);
-      return readdirSync(join(root, directory))
-        .filter((name) => name.toLowerCase().endsWith(suffix))
-        .map((name) => `${directory}/${name}`);
+      const unread: string[] = [];
+      if (kind === "skills") {
+        const files = skillFiles(directory, (failed) => void unread.push(local(failed)));
+        const listed = files.flatMap(({ path: file, top }) => {
+          if (!top) return [local(dirname(file))];
+          try {
+            return parseSkill(file, readFileSync(file, "utf8"), true) ? [local(file)] : [];
+          } catch {
+            return [local(file)];
+          }
+        });
+        return [...listed, ...unread];
+      }
+      try {
+        return readdirSync(directory)
+          .filter((name) => name.toLowerCase().endsWith(suffix))
+          .filter((name) => statSync(join(directory, name), { throwIfNoEntry: false })?.isFile())
+          .map((name) => `${path}/${name}`);
+      } catch {
+        return [path];
+      }
     })
     .sort();
 }
@@ -453,7 +477,7 @@ export function declaredResources(root: string): PackageResources {
       .map((entry) => matcher(entry.slice(1)));
     const selected: string[] = [];
     for (const entry of (listed as string[]).filter((entry) => !entry.startsWith("!"))) {
-      const path = entry.replace(/^\.\//, "");
+      const path = tidy(entry);
       if (globbed(path)) selected.push(...files.filter(matcher(path)));
       else if (kind === "extensions" && existsSync(join(root, path)) && isDirectory(root, path))
         selected.push(...extensionEntries(root, path));
@@ -477,11 +501,10 @@ export function selectResources(
 ): string[] {
   if (filter === undefined) return [...declared];
   if (filter.length === 0) return [];
-  const clean = (entry: string) => entry.replace(/^\.\//, "");
-  const includes = filter.filter((entry) => !/^[!+-]/.test(entry)).map((e) => matcher(clean(e)));
-  const excludes = filter.filter((e) => e.startsWith("!")).map((e) => matcher(clean(e.slice(1))));
-  const added = new Set(filter.filter((e) => e.startsWith("+")).map((e) => clean(e.slice(1))));
-  const removed = new Set(filter.filter((e) => e.startsWith("-")).map((e) => clean(e.slice(1))));
+  const includes = filter.filter((entry) => !/^[!+-]/.test(entry)).map(matcher);
+  const excludes = filter.filter((e) => e.startsWith("!")).map((e) => matcher(e.slice(1)));
+  const added = new Set(filter.filter((e) => e.startsWith("+")).map((e) => tidy(e.slice(1))));
+  const removed = new Set(filter.filter((e) => e.startsWith("-")).map((e) => tidy(e.slice(1))));
   return declared.filter(
     (path) =>
       !removed.has(path) &&

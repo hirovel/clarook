@@ -23,6 +23,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - **A write that fails halfway no longer destroys the file.** When the disk is full or a quota is reached, `write`, `edit` and `/files` put the earlier contents back, and say so when they cannot.
 - `clarook once` and `clarook rpc` attach images named with `@shot.png`, as the interface does, and say on stderr which files were not attached. Both used to drop them silently.
 - `clarook once` prints the reply of a provider that sends no partial text; it printed nothing.
+- When a command timed out or was stopped after its shell had already exited, Clarook sent `SIGKILL` to the shell's process group without checking it. The system may have given that number to another program by then. The signal is now sent only when a process seen at the shell's exit is still in the group.
+- An edit you save while `write` or `edit` is still storing the earlier contents is no longer overwritten; the call returns an error instead.
+- An exclusion in a package filter also applies when the package spells the path differently, such as `extensions//name.ts`.
 - Package filters work on single prompts, skills and themes of a package that declares whole directories, and a pattern ending in `**` matches everything below it.
 - Settings of the wrong type under `tools`, `facts` and `prompt` stop startup and name the file. `tools: "bash"` was ignored, and `facts.repeats: "off"` turned the fact on.
 - Pressing Enter after `@file` and a space sends the message instead of inserting the first file of the directory.

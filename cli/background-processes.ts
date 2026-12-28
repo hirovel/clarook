@@ -1,8 +1,8 @@
 // 内置 shell 调用返回之后还活着的后台进程:只记在内存里,给状态行、/tasks 与退出行看,可以停整组。
 // 模型不知道这份清单;退出时不停任何进程(B-097)。只支持 Linux 与 macOS:Windows 没有进程组。
 // 停错进程比停不掉严重得多:组空了就永久忘掉;发信号之前重新核对,认不出是原来那些进程就不发。
-import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { execFile, spawnSync } from "node:child_process";
+import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { stopProcessGroup } from "./process-tree.js";
 
 type Member = { pid: number; group: number; started: string };
@@ -46,10 +46,26 @@ function statOf(pid: number): Member | undefined {
   }
 }
 
+const PS_ARGS = ["-A", "-o", "pid=,pgid=,stat=,lstart="];
+const psOptions = () => ({
+  encoding: "utf8" as const,
+  timeout: 5000,
+  env: { ...process.env, LC_ALL: "C" },
+});
+const parsePs = (output: string): Member[] =>
+  output.split("\n").flatMap((line) => {
+    const [, pid, group, state, started] = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line) ?? [];
+    return started && !state?.startsWith("Z")
+      ? [{ pid: Number(pid), group: Number(group), started }]
+      : [];
+  });
+
 /** 本机全部活着的进程;查不了时是 undefined,不能当成都不在了。 */
 function allProcesses(): Member[] | undefined {
   if (process.platform === "linux") {
     try {
+      // /proc 没有挂好,或属于外层的进程命名空间:里面的号码说的不是这里的进程。
+      if (readlinkSync("/proc/self") !== String(process.pid)) return undefined;
       return readdirSync("/proc")
         .filter((name) => /^\d+$/.test(name))
         .flatMap((name) => statOf(Number(name)) ?? []);
@@ -57,18 +73,8 @@ function allProcesses(): Member[] | undefined {
       return undefined;
     }
   }
-  const ps = spawnSync("ps", ["-A", "-o", "pid=,pgid=,stat=,lstart="], {
-    encoding: "utf8",
-    timeout: 5000,
-    env: { ...process.env, LC_ALL: "C" },
-  });
-  if (ps.status !== 0) return undefined;
-  return ps.stdout.split("\n").flatMap((line) => {
-    const [, pid, group, state, started] = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line) ?? [];
-    return started && !state?.startsWith("Z")
-      ? [{ pid: Number(pid), group: Number(group), started }]
-      : [];
-  });
+  const ps = spawnSync("ps", PS_ARGS, psOptions());
+  return ps.status === 0 ? parsePs(ps.stdout) : undefined;
 }
 
 /** 0 号信号只查组在不在;没有权限说明有成员。 */
@@ -81,21 +87,48 @@ function groupExists(group: number): boolean {
   }
 }
 
-/** 完整核对一组;组空了,或组号已经被别人拿去用,就忘掉。first:刚登记,此刻的成员就是认识的成员。 */
-function check(entry: Tracked, processes: readonly Member[] | undefined, first = false): void {
+/** 一组里的进程,pid → 启动时刻;组已经空了是空表,查不了是 undefined。 */
+export type GroupMembers = ReadonlyMap<number, string> | undefined;
+const membersOf = (group: number, processes: readonly Member[]): Map<number, string> =>
+  new Map(
+    processes.flatMap((each) =>
+      each.group === group ? [[each.pid, each.started] as [number, string]] : [],
+    ),
+  );
+
+/**
+ * shell 刚退出时它那一组里剩下的进程。从这一刻起组号随时可能空出来、被系统分给别人,
+ * 所以之后要停这一组或登记它,都得先认出这里记下的某一个还在。
+ */
+export function survivingGroup(group: number): GroupMembers {
+  if (process.platform === "win32") return undefined;
+  if (!groupExists(group)) return new Map();
+  const processes = allProcesses();
+  return processes && membersOf(group, processes);
+}
+
+/** 组里还有没有记下的那些进程;认不出或查不了都算没有。 */
+export function stillGroup(group: number, known: GroupMembers): boolean {
+  if (!known?.size || !groupExists(group)) return false;
+  const now = allProcesses();
+  return !!now?.some((each) => each.group === group && known.get(each.pid) === each.started);
+}
+
+/** 完整核对一组;组空了,或组号已经被别人拿去用,就忘掉。 */
+function check(entry: Tracked, processes: readonly Member[] | undefined): void {
   if (!processes) {
     entry.verified = false;
     return;
   }
-  const members = processes.filter((each) => each.group === entry.group);
+  const members = membersOf(entry.group, processes);
   // 那次调用的 shell 已经退出:组里又有活着的同号进程,就是系统把号给了别人。
-  if (members.length === 0 || members.some((each) => each.pid === entry.group)) {
+  if (members.size === 0 || members.has(entry.group)) {
     tracked.delete(entry.group);
     return;
   }
-  entry.verified = first || members.some((each) => entry.members.get(each.pid) === each.started);
+  entry.verified = [...members].some(([pid, started]) => entry.members.get(pid) === started);
   // 认得出时才更新:一个新来的成员只有与认识的成员同时在场,才算这一组的。
-  if (entry.verified) entry.members = new Map(members.map((each) => [each.pid, each.started]));
+  if (entry.verified) entry.members = members;
 }
 
 /** full 为假时只在认识的成员少了的情况下才做完整核对。 */
@@ -122,14 +155,29 @@ function schedule(): void {
     clearInterval(timer);
     timer = undefined;
   } else if (!timer) {
-    timer = setInterval(() => {
-      polls += 1;
-      const before = signature();
-      refresh(polls % FULL_EVERY === 0);
-      notify(signature() !== before);
-    }, POLL_MS);
+    timer = setInterval(poll, POLL_MS);
     timer.unref();
   }
+}
+
+let asking = false;
+function poll(): void {
+  polls += 1;
+  const full = polls % FULL_EVERY === 0;
+  const before = signature();
+  refresh(full && process.platform === "linux");
+  notify(signature() !== before);
+  if (!full || process.platform === "linux" || asking || tracked.size === 0) return;
+  // ps 可能卡住:定时核对在旁边等它,不停住界面。等的时候新登记的不在这次的结果里,留给下一次。
+  asking = true;
+  const asked = [...tracked.values()];
+  execFile("ps", PS_ARGS, psOptions(), (error, output) => {
+    asking = false;
+    const known = signature();
+    const processes = error ? undefined : parsePs(output);
+    for (const entry of asked) if (tracked.get(entry.group) === entry) check(entry, processes);
+    notify(signature() !== known);
+  });
 }
 
 const signature = (): string =>
@@ -140,13 +188,23 @@ function notify(changed: boolean): void {
   for (const listener of listeners) listener(changed);
 }
 
-/** 一次 shell 调用刚返回:组里还有进程就登记。只有调用自己结束之后才会到这里,被打断或超时的不会。 */
-export function trackProcessGroup(group: number, command: string, startedAt: number): void {
+/**
+ * 一次 shell 调用刚返回:组里还有进程就登记。只有调用自己结束之后才会到这里,被打断或超时的不会。
+ * survivors 是 shell 退出那一刻组里的进程;那时已经空了的组号不再属于这次调用。
+ */
+export function trackProcessGroup(
+  group: number,
+  command: string,
+  startedAt: number,
+  survivors: GroupMembers,
+): void {
+  if (survivors?.size === 0) return;
   if (!watching || (process.platform !== "linux" && process.platform !== "darwin")) return;
   if (!groupExists(group)) return;
-  const entry: Tracked = { group, command, startedAt, members: new Map(), verified: false };
+  const members = new Map(survivors);
+  const entry: Tracked = { group, command, startedAt, members, verified: false };
   tracked.set(group, entry);
-  check(entry, allProcesses(), true);
+  check(entry, allProcesses());
   if (tracked.has(group)) notify(true);
 }
 

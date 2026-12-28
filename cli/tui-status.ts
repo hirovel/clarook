@@ -1,5 +1,6 @@
 // 运行界面的固定状态与输入提示。只投影已有事件与状态,不改变 Agent 的执行策略。
 
+import { existsSync } from "node:fs";
 import { type ContextSize, contextSize } from "../src/context.js";
 import {
   costReading,
@@ -30,7 +31,13 @@ import { loopStatusLine } from "./tui-loop.js";
 import { DetailPager } from "./tui-palette.js";
 import { codeReviewStatusLine } from "./tui-review.js";
 import { shellDraft, shellInput } from "./tui-shell.js";
-import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
+import {
+  type Component,
+  truncateToWidth,
+  visibleFormatChars,
+  visibleWidth,
+  wrapTextWithAnsi,
+} from "./ui/index.js";
 
 /** 按优先级取完整片段;次要信息放不下就留在检视器,不截出半个操作。 */
 export function fitParts(parts: string[], width: number): string {
@@ -534,13 +541,15 @@ export function costWithSub(cost: number, sub: number | undefined): string {
 
 /** 后台进程那条命令的一行写法:换行与连续空白收成一个空格。 */
 export const processCommand = (command: string, max?: number): string =>
-  summaryLine(command.replace(/\s+/g, " "), max);
+  summaryLine(visibleFormatChars(command.replace(/\s+/g, " ")), max);
 
-/** 退出时每个还在跑的后台进程一行,带停掉它的命令。 */
-export function runningProcessLines(): string[] {
+/** 退出时每个还在跑的后台进程一行,带停掉它的命令。在容器里时写明:组号只在容器里有效,拿到宿主机上会停掉别的进程。 */
+export function runningProcessLines(
+  container = ["/run/.containerenv", "/.dockerenv"].some((file) => existsSync(file)),
+): string[] {
   return backgroundProcesses(true).map(
     (entry) =>
-      `Still running: ${processCommand(entry.command)} · ${fmtDuration(Date.now() - entry.startedAt)} · ${byHand(entry)}`,
+      `Still running${container ? " in this container" : ""}: ${processCommand(entry.command)} · ${fmtDuration(Date.now() - entry.startedAt)} · ${container ? "inside the container, " : ""}${byHand(entry)}`,
   );
 }
 

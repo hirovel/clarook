@@ -7,7 +7,7 @@ Run `clarook rpc` to control one session from an IDE or another process. Write o
 {"id":"b","type":"get_state"}
 ```
 
-A successful input response has `data.disposition` of `started`, `queued`, or `handled` (consumed by an extension). A started activity later emits an `agent_settled` event with status `completed`, `aborted`, `stopped`, or `error`. Queued messages share the activity that delivers them. Journal events and stream updates arrive alongside responses. While working, the client can send `steer` or `follow_up` with a `message`, send `abort`, or query `get_state`. `prompt`, `steer` and `follow_up` accept `images` as `{ mimeType, data }` with base64 data; they go through the same size limits as images from `read` (see [Tool calls in detail](tools.md#tool-calls-in-detail)). Keep stdin open until you want to stop the session. EOF initiates shutdown and journal saving.
+A successful input response has `data.disposition` of `started`, `queued`, or `handled` (consumed by an extension). A started activity later emits an `agent_settled` event with status `completed`, `aborted`, `stopped`, or `error`. Queued messages share the activity that delivers them. Journal events and stream updates arrive alongside responses. While working, the client can send `steer` or `follow_up` with a `message`, send `abort`, or query `get_state`. `prompt`, `steer` and `follow_up` accept `images` as `{ mimeType, data }` with base64 data; they go through the same size limits as images from `read` (see [Tool calls in detail](tools.md#tool-calls-in-detail)). Keep stdin open until you want to stop the session. EOF initiates shutdown and journal saving. Reading an image named with `@` takes a moment. Until the response to that message arrives, `abort` cancels it, and another message, `new_session` or `switch_session` is rejected, so nothing overtakes it.
 
 A client that connects to a resumed session, or reconnects mid-session, can read what happened before it subscribed:
 
@@ -29,7 +29,7 @@ These commands change the running session. They are recorded in the session jour
 | Command | Fields | Notes |
 |---|---|---|
 | `get_available_models` | | `models`: `provider` and `id` pairs, the configured models and then the [catalogue models](models.md) |
-| `set_model` | `provider`, `modelId` | Applies from the next request, also in the middle of a turn. Rejected while a summary is being written, for a model outside the list, when the provider has no key, or when only the current model can read the compacted context |
+| `set_model` | `provider`, `modelId` | Applies from the next request, also in the middle of a turn. Rejected while a summary is being written, for a model outside the list, when the provider has no key, when `maxCost` is set and the model has no price, or when only the current model can read the compacted context |
 | `get_available_thinking_levels` | | `levels` the current model declares, or all six when it declares none |
 | `set_thinking_level` | `level`: `off`, `low`, `medium`, `high`, `xhigh`, `max`, or `auto` to stop sending one | Applies from the next request |
 | `set_steering_mode`, `set_follow_up_mode` | `mode`: `all` or `one-at-a-time` | |

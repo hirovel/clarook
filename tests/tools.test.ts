@@ -11,6 +11,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -689,6 +690,8 @@ describe("文件工具", () => {
       const [small, large] = ["line\n".repeat(100_000), "line\n".repeat(300_000)];
       for (const tool of ["write", "edit"]) writeFileSync(join(root, `${tool}.txt`), small);
       writeFileSync(join(root, "large.txt"), large);
+      writeFileSync(join(root, "huge.txt"), "");
+      truncateSync(join(root, "huge.txt"), 21 * 1024 * 1024);
       const code = `
         import { fileHistoryHook } from ${JSON.stringify(pathToFileURL(resolve("cli/file-history.ts")).href)};
         import * as fs from ${JSON.stringify(pathToFileURL(resolve("cli/tools/fs.ts")).href)};
@@ -708,6 +711,9 @@ describe("文件工具", () => {
         await write("write.txt");
         await write("fresh.txt");
         await write("large.txt");
+        // 超过读取上限、没有改前内容可写回的:剩下的半份是这里写的,不当成别处的改动。
+        views.note(root + "/huge.txt");
+        await write("huge.txt");
         const edits = [{ oldText: "line", newText: "n".repeat(100), replaceAll: true }];
         await attempt("edit.txt", fs.createEditTool(root, options).execute({ path: "edit.txt", edits }, ctx));
         said.recorded = log.events.filter((e) => e.kind === "change").map((e) => e.payload.path);
@@ -736,12 +742,14 @@ describe("文件工具", () => {
         expect(said[`${path} blocked`]).toBe(false);
         expect(readFileSync(join(root, path), "utf8") === small).toBe(true);
       }
+      expect(said["huge.txt"]).toMatch(/^EFBIG.* The file may now be incomplete\.$/);
+      expect(said["huge.txt blocked"]).toBe(false);
       expect(said["fresh.txt"]).toMatch(/^EFBIG.* No file was created\.$/);
       expect(existsSync(join(root, "fresh.txt"))).toBe(false);
       expect(said["large.txt"]).toMatch(
         /^EFBIG.* The file is now incomplete: its earlier contents could not be put back \(EFBIG/,
       );
-      expect(said.recorded).toEqual([join(root, "large.txt")]);
+      expect(said.recorded).toEqual([join(root, "large.txt"), join(root, "huge.txt")]);
     },
   );
 
@@ -754,6 +762,19 @@ describe("文件工具", () => {
     const edit = createEditTool(root, { beforeWrite: hook });
     const file = (name: string) => join(root, name);
     const original = "\uFEFFa\r\nb\r\n";
+    // 保存改前内容的那一会儿里别处改了文件:不写,那次改动留着,也不记成模型的改动。
+    writeFileSync(file("raced.txt"), "old text");
+    const racing = createEditTool(root, {
+      beforeWrite: async (change) => {
+        const commit = await hook(change);
+        writeFileSync(file("raced.txt"), "saved by the user");
+        return commit;
+      },
+    });
+    await expect(
+      racing.execute({ path: "raced.txt", edits: [{ oldText: "old", newText: "new" }] }, ctx),
+    ).rejects.toThrow(/changed on disk while this call was waiting to write/);
+    expect(readFileSync(file("raced.txt"), "utf8")).toBe("saved by the user");
     writeFileSync(file("crlf.txt"), original);
     writeFileSync(file("kept.txt"), "one");
     const changes = () =>

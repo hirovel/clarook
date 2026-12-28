@@ -437,6 +437,18 @@ describe("bash 工具的边界", () => {
       expect(chatty?.message).toMatch(
         /shell exited with code 0 after [\d.]+ s, but background processes it started kept the output open until the 1 s timeout[\s\S]*started\ntick/,
       );
+      // 后台进程自己换了进程组:原来的组空了,组号可能已经是别人的,超时后不发信号,照实说。
+      if (process.platform === "linux") {
+        const left = rooted.execute(
+          {
+            command: `(setsid sh -c '${gate("enough").replace("sleep 0.05", "echo tick; sleep 0.05")}' &); echo started`,
+            timeout: 1,
+          },
+          ctx,
+        );
+        await expect(left).rejects.toThrow(/until the [\d.]+ s timeout; nothing was stopped/);
+        writeFileSync(at("enough"), "");
+      }
     }
     // 被信号终止没有退出码:按 shell 惯例报 128 + 信号号。
     const killed = await tool.execute({ command: "kill -TERM $$" }, ctx);

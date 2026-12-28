@@ -1,7 +1,7 @@
 // 跨会话用量:从会话目录里的文件现算,不存汇总。/inspect usage-all 与 clarook sessions usage 共用。
 // 记账与单个会话的用量页是同一个 UsageAccumulator;这里只做三件事:挑出带用量的行、认出复制来的请求、按日与模型与项目归类。
 import { open, readdir, stat } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, win32 } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { clarookHome } from "../src/config.js";
 import {
@@ -17,7 +17,7 @@ import { fmtTok, plural } from "./inspector-format.js";
 import { isSessionFile, isSubagentFile, projectSessionsKey } from "./sessions.js";
 import { c } from "./theme.js";
 import { plainDisplayText } from "./tui-format.js";
-import { sliceByColumn, visibleWidth } from "./ui/index.js";
+import { sliceByColumn, visibleFormatChars, visibleWidth } from "./ui/index.js";
 
 /** 累计器读的事件,加上项目目录;子 agent 的身份事件另按来源认。其余的行只占下标,不解析。 */
 const READ = new Set([
@@ -40,6 +40,8 @@ const READ = new Set([
 const HEAD_BYTES = 128;
 /** 一次读取的大小。处理一块只占几毫秒,块之间让出事件循环。 */
 const CHUNK_BYTES = 1024 * 1024;
+/** 要读的事件一行不会这么长;更长的是损坏的文件,跳过,不整行放进内存。 */
+const MAX_LINE_BYTES = 32 * 1024 * 1024;
 
 /** 一次请求(或一笔没有请求引用的旧记录)。复制到别的文件里的同一次请求共用一条。 */
 type UsageRecord = Omit<UsageEntry, "request"> & {
@@ -107,6 +109,20 @@ export async function usageDirectories(dir: string): Promise<string[]> {
   return entries.filter((entry) => entry.isDirectory()).map((entry) => join(root, entry.name));
 }
 
+const isCount = (value: unknown): boolean =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0;
+/** 名字是文字、用量是非负有限数才算数;损坏或别处写的行按没有这条记录处理,不影响其余文件的合计。 */
+function sound(value: unknown): value is AgentEvent {
+  const event = value as Record<string, unknown> | null;
+  if (!event || typeof event !== "object" || typeof event.type !== "string") return false;
+  for (const key of ["at", "model", "provider", "cwd"])
+    if (event[key] !== undefined && typeof event[key] !== "string") return false;
+  if (event.usage === undefined) return true;
+  const usage = event.usage as Record<string, unknown> | null;
+  if (!usage || !isCount(usage.inputTokens) || !isCount(usage.outputTokens)) return false;
+  return Object.values(usage).every((part) => typeof part === "object" || isCount(part));
+}
+
 /** 逐行交出一份文件的事件:用不到的行给 PLACEHOLDER_EVENT 占住下标。signal 中止时提前返回。 */
 async function readUsageEvents(
   file: string,
@@ -128,13 +144,13 @@ async function readUsageEvents(
     }
     const text = view.toString("utf8", start, end).trim();
     if (!text) return;
-    let value: AgentEvent | undefined;
+    let value: unknown;
     try {
-      value = JSON.parse(text) as AgentEvent;
+      value = JSON.parse(text);
     } catch {
       // 正在写的末行或坏行:照样占一个下标,后面的引用不错位。
     }
-    onEvent(typeof value?.type === "string" ? value : PLACEHOLDER_EVENT);
+    onEvent(sound(value) ? value : PLACEHOLDER_EVENT);
   };
   const handle = await open(file, "r");
   try {
@@ -161,7 +177,7 @@ async function readUsageEvents(
       }
       held = view.length - start;
       const type = held >= HEAD_BYTES ? typeOf(view, start, view.length) : undefined;
-      if (type !== undefined && !READ.has(type)) {
+      if ((type !== undefined && !READ.has(type)) || held > MAX_LINE_BYTES) {
         onEvent(PLACEHOLDER_EVENT);
         skipping = true;
         held = 0;
@@ -208,9 +224,16 @@ function addRecord(row: UsageRow, record: UsageRecord): void {
   }
 }
 
+/** 表里的名字来自会话文件:去掉终端序列,改变显示顺序的字符写成编号,换行收成空格。 */
+const tableName = (text: string): string =>
+  visibleFormatChars(plainDisplayText(text)).replace(/\s+/g, " ").trim();
+
 /** 项目写目录名;同名的几个目录用会话目录的写法(目录名加短散列)区分,不写全路径。 */
 function nameProjects(rows: Map<string, UsageRow>): void {
-  const label = (path: string) => plainDisplayText(basename(path)) || path;
+  // Windows 上写的会话拿到别的系统上看,也只写目录名。
+  const label = (path: string) =>
+    tableName(/^([A-Za-z]:)?\\/.test(path) ? win32.basename(path) : basename(path)) ||
+    projectSessionsKey(path);
   const seen = new Map<string, number>();
   for (const path of rows.keys()) seen.set(label(path), (seen.get(label(path)) ?? 0) + 1);
   for (const [path, row] of rows)
@@ -336,7 +359,7 @@ export async function scanUsage(
   const rowOf = (rows: Map<string, UsageRow>, key: string) => {
     let row = rows.get(key);
     if (!row) {
-      row = emptyRow(plainDisplayText(key));
+      row = emptyRow(tableName(key));
       rows.set(key, row);
     }
     return row;

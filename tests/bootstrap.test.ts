@@ -656,7 +656,7 @@ describe("会话恢复", () => {
           : undefined,
       };
       await runtime.dispose();
-      return outcome;
+      return { ...outcome, refusal: runtime.switchRefusal(choice) };
     };
     // 未选:与改动前相同,后装载的 b 胜出;两个提供者都列出。
     const unset = await run([a, b]);
@@ -700,6 +700,9 @@ describe("会话恢复", () => {
       "maxCost is set, but p/m has no price, so spending cannot be estimated. Set a price for the model or unset maxCost.",
     );
     expect(unpriced.log.events.some((e) => e.type === "request")).toBe(false);
+    // 途中换到这样的模型,下一次请求必定发不出:换的时候就拒绝。没设上限时可以换。
+    expect(unpriced.refusal).toMatch(/^maxCost is set, but p\/m has no price\./);
+    expect((await run([loop])).refusal).toBeUndefined();
     const chosen = await run([loop], { maxCost: 1, parts: { termination: "loop.mjs" } });
     expect(chosen.parts.active("termination").kind).toBe("part");
     // 花费上限:每个请求 1000 输入 token × $10/百万 = $0.01。到 $0.035 时第 4 个请求之后停,不发第 5 个。

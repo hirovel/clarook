@@ -941,6 +941,8 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       requestReason === "overflow-retry" ? failed : undefined,
     );
     if (signal?.aborted) return "aborted";
+    // 这一步用的模型;途中换过之后,不再按旧窗口压缩,下一次请求前的检查会按新模型判断。
+    const selected = deps.provider;
     const { cfg, threshold } = requestCompaction(deps, model);
     if (model) prepared = { ...prepared, threshold, effort: model.effort };
     // 预算与发送消费同一份准备。未执行压缩时不让异步空检查拆开这个边界。
@@ -1045,11 +1047,13 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       const overflow =
         cfg && (err === filled || (cfg.isOverflow ?? defaultIsOverflow)(err as Error));
       if (!cfg || !overflow || overflowRecovered) return terminal(err);
-      overflowRecovered = true;
-      const progressed = await compactContext(deps, cfg, "overflow", undefined, model);
-      if (signal?.aborted) return "aborted";
-      if (!progressed.retryable) terminal(err);
-      restatePlan(log, "compacted", steps);
+      if (deps.provider === selected) {
+        overflowRecovered = true;
+        const progressed = await compactContext(deps, cfg, "overflow", undefined, model);
+        if (signal?.aborted) return "aborted";
+        if (!progressed.retryable) terminal(err);
+        restatePlan(log, "compacted", steps);
+      }
       requestReason = "overflow-retry";
       failed = {
         modelLocator: model?.modelLocator ?? provider.model,
@@ -1133,6 +1137,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       if (
         injected === 0 &&
         cfg &&
+        deps.provider === selected &&
         (cfg.trigger ?? "threshold") === "threshold" &&
         (cfg.timing ?? "before-and-after-turn") === "before-and-after-turn"
       ) {

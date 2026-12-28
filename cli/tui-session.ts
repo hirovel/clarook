@@ -332,6 +332,7 @@ export async function startTuiSession(options: {
             ? {
                 slots: runtime.slots,
                 priceOf: runtime.priceOf,
+                switchRefusal: runtime.switchRefusal,
                 parts: runtime.parts,
                 mcp: runtime.mcp,
                 mcpPolicy: runtime.mcpPolicy,

@@ -39,6 +39,65 @@ function resourcePath(raw: string, cwd: string): string {
   return resolve(cwd, path);
 }
 
+/**
+ * 一个目录里的技能文件:含 SKILL.md 的目录到此为止;top 是顶层直接放着的 .md,有声明的才算技能。
+ * 忽略文件逐层生效,链接跟着走。包的筛选(packages.ts)也用它列条目,两处收的一样。
+ */
+export function skillFiles(
+  top: string,
+  report: (path: string, error: unknown) => void,
+  signal?: AbortSignal,
+): { path: string; top: boolean }[] {
+  const found: { path: string; top: boolean }[] = [];
+  const visited = new Set<string>();
+  const visit = (directory: string, inherited: readonly IgnoreRules[]) => {
+    signal?.throwIfAborted();
+    try {
+      const key = pathKey(realpathSync(directory));
+      if (visited.has(key)) return;
+      visited.add(key);
+      const rules = [...inherited, readIgnoreRules(directory, report)];
+      const children = readdirSync(directory, { withFileTypes: true }).sort((a, b) =>
+        a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+      );
+      const root = children.find((entry) => entry.name === "SKILL.md");
+      if (root) {
+        const path = join(directory, root.name);
+        try {
+          const stat = root.isSymbolicLink() ? statSync(path) : root;
+          if (stat.isFile() && !ignored(path, false, rules)) {
+            found.push({ path, top: false });
+            return;
+          }
+        } catch (error) {
+          report(path, error);
+          children.splice(children.indexOf(root), 1);
+        }
+      }
+      for (const entry of children) {
+        signal?.throwIfAborted();
+        if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+        const path = join(directory, entry.name);
+        try {
+          const stat = entry.isSymbolicLink() ? statSync(path) : entry;
+          if (ignored(path, stat.isDirectory(), rules)) continue;
+          if (stat.isDirectory()) visit(path, rules);
+          else if (stat.isFile() && directory === top && /\.md$/i.test(entry.name))
+            found.push({ path, top: true });
+        } catch (error) {
+          signal?.throwIfAborted();
+          report(path, error);
+        }
+      }
+    } catch (error) {
+      signal?.throwIfAborted();
+      report(directory, error);
+    }
+  };
+  visit(top, []);
+  return found;
+}
+
 function extend<T extends NamedResource>(
   base: ResourceDiscovery<T>,
   entries: readonly RegisteredResourcePaths[],
@@ -96,58 +155,6 @@ function extend<T extends NamedResource>(
       report(path, source, error);
     }
   };
-  const skillDirectory = (
-    directory: string,
-    source: string,
-    includeFiles: boolean,
-    inherited: readonly IgnoreRules[],
-    visited: Set<string>,
-  ) => {
-    signal?.throwIfAborted();
-    try {
-      const key = pathKey(realpathSync(directory));
-      if (visited.has(key)) return;
-      visited.add(key);
-      const rules = [
-        ...inherited,
-        readIgnoreRules(directory, (path, error) => report(path, source, error)),
-      ];
-      const children = readdirSync(directory, { withFileTypes: true }).sort((a, b) =>
-        a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
-      );
-      const root = children.find((entry) => entry.name === "SKILL.md");
-      if (root) {
-        const path = join(directory, root.name);
-        try {
-          const stat = root.isSymbolicLink() ? statSync(path) : root;
-          if (stat.isFile() && !ignored(path, false, rules)) {
-            file(path, source);
-            return;
-          }
-        } catch (error) {
-          report(path, source, error);
-          children.splice(children.indexOf(root), 1);
-        }
-      }
-      for (const entry of children) {
-        signal?.throwIfAborted();
-        if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
-        const path = join(directory, entry.name);
-        try {
-          const stat = entry.isSymbolicLink() ? statSync(path) : entry;
-          if (ignored(path, stat.isDirectory(), rules)) continue;
-          if (stat.isDirectory()) skillDirectory(path, source, false, rules, visited);
-          else if (stat.isFile() && includeFiles && /\.md$/i.test(entry.name))
-            file(path, source, true);
-        } catch (error) {
-          report(path, source, error);
-        }
-      }
-    } catch (error) {
-      report(directory, source, error);
-    }
-  };
-
   for (const entry of entries) {
     for (const raw of (kind === "skill" ? entry.skillPaths : entry.promptPaths) ?? []) {
       signal?.throwIfAborted();
@@ -162,7 +169,13 @@ function extend<T extends NamedResource>(
           const key = pathKey(realpathSync(path));
           if (roots.has(key)) continue;
           roots.add(key);
-          if (kind === "skill") skillDirectory(path, entry.source, true, [], new Set());
+          if (kind === "skill")
+            for (const found of skillFiles(
+              path,
+              (failed, error) => report(failed, entry.source, error),
+              signal,
+            ))
+              file(found.path, entry.source, found.top);
           else
             for (const child of readdirSync(path).sort()) {
               signal?.throwIfAborted();

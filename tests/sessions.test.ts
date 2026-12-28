@@ -1817,6 +1817,34 @@ describe("listSessions / pruneSessions", () => {
       ]);
       expect(report?.total.cost).toBeCloseTo(34 / 1e6, 12);
       expect(localDay(new Date(at))).toBe("2026-11-30");
+
+      // 会话文件里的坏字段只影响那一条;名字里的终端序列与改变显示顺序的字符不进表格,也不写出全路径。
+      const osc = "\x1b]52;c;cHduZWQ=\x07";
+      const damaged = [
+        { cwd: `/home/u/secret/${osc}`, model: "m\u202e\nx" },
+        { cwd: "C:\\Users\\u\\secret\\acme", model: "m" },
+        { cwd: 5, model: "m" },
+        { cwd: "/w/app", model: { name: "m" } },
+        { cwd: "/w/app", model: "m", usage: { inputTokens: "7", outputTokens: -1 } },
+      ].map(({ cwd, model, usage = { inputTokens: 10, outputTokens: 1 } }, index) =>
+        [
+          { type: "session/start", at: `${at}${index}`, model: "m", system: "s" },
+          { type: "session/directory", at, cwd },
+          { type: "request", at, model, messages: 1, tools: [], reason: "turn" },
+          { type: "request/usage", at, request: 2, model, usage },
+        ]
+          .map((line) => JSON.stringify(line))
+          .join("\n"),
+      );
+      damaged.forEach((text, index) => {
+        writeFileSync(join(tmp as string, `${index}.jsonl`), text);
+      });
+      const read = (await scanUsage([tmp], { priceFor: () => undefined })) as UsageReport;
+      expect(read).toMatchObject({ unreadable: 0, total: { inputTokens: 30, requests: 4 } });
+      const table = usageText(read, 78);
+      expect(table).toContain("acme");
+      expect(table).toContain("m\\u202e x");
+      expect(table).not.toMatch(/secret\/|secret\\|52;c|NaN|Infinity/);
     } finally {
       rmSync(sessions, { recursive: true, force: true });
     }

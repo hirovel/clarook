@@ -11,7 +11,7 @@ clarook packages update
 clarook packages remove npm:@example/tools
 ```
 
-已安装的包记在配置的 `packages` 里，下次会话启动时加载。包就是普通目录或 npm 包。没有清单时，Clarook 加载 `extensions/`（代码文件与 `名称/index.*`）、`skills/` 和 `prompts/`。要指定别的路径，在 `package.json` 里加 `clarook` 键；条目相对包根，支持 `*`、`**`、`?` 和 `!排除`：
+已安装的包记在配置的 `packages` 里，下次会话启动时加载。包就是普通目录或 npm 包。没有清单时，Clarook 加载 `extensions/`（代码文件与 `名称/index.*`）、`skills/` 和 `prompts/`。要指定别的路径，在 `package.json` 里加 `clarook` 键；条目相对包根，支持 `*`、`**`、`?` 和 `!排除`；`./a`、`a/`、`a//b` 按 `a`、`a/b` 算：
 
 ```json
 { "name": "my-tools", "clarook": { "extensions": ["./src/extension.mjs"], "prompts": ["./docs/prompts/*.md"] } }

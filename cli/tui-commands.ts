@@ -448,6 +448,8 @@ function useModel(ctx: TuiContext, name: string, setDefault: boolean): boolean {
     ctx.note(c.danger(`✗ ${errorMessage(err)}`));
     return false;
   }
+  // 会话文件里的切换事实只有裸模型名;供应商在设置快照里,当场写,进程中途没了也恢复得对。
+  ctx.persistSetup();
   // 页头立即显示新名字,正在输出的回答仍来自原来的模型,所以运行中要说明从哪里开始用。
   if (ctx.work.busy) {
     const { providerName, model } = ctx.model.info;

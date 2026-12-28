@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import * as http from "node:http";
@@ -167,6 +168,23 @@ describe("packages", () => {
       skills: [join(conventional, "skills", "group", "two")],
       themes: [join(conventional, "themes", "paper.json")],
     });
+    // 筛选只能去掉资源:加载器本来不收的不会因为写了筛选而出现,换一种写法也绕不过排除。
+    const skills = join(conventional, "skills");
+    write(join(skills, ".gitignore"), "draft/\n");
+    write(join(skills, "draft", "SKILL.md"), "---\nname: draft\n---\nBody");
+    write(join(skills, "README.md"), "About these skills");
+    write(join(conventional, "prompts", "folder.md", "inner.md"), "Inner");
+    write(join(dir, "shared", "SKILL.md"), "---\nname: zlinked\n---\nBody");
+    if (process.platform !== "win32") symlinkSync(join(dir, "shared"), join(skills, "zlinked"));
+    const shown = narrowed({ prompts: ["!prompts//other.md"], skills: ["!./skills/group/"] });
+    expect(shown?.prompts).toEqual([join(conventional, "prompts", "review.md")]);
+    expect(shown?.skills).toEqual(
+      ["one", ...(process.platform === "win32" ? [] : ["zlinked"])].map((name) =>
+        join(skills, name),
+      ),
+    );
+    // 多个 ** 对不上时也要很快:正则写法在这里要几分钟。
+    expect(selectResources([`skills/${"a".repeat(60)}`], [`${"**a".repeat(12)}b`])).toEqual([]);
     expect(resolved.diagnostics.map(({ message }) => message)).toEqual([
       "Package npm:never-installed is not installed; run: clarook packages install npm:never-installed",
     ]);

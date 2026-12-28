@@ -11,7 +11,7 @@ clarook packages update
 clarook packages remove npm:@example/tools
 ```
 
-Installed packages are declared in `packages` in your config and load at the next session start. A package is an ordinary directory or npm package. Without a manifest, Clarook loads `extensions/` (code files and `name/index.*`), `skills/` and `prompts/`. To choose other paths, add a `clarook` key to `package.json`; entries are relative to the package root and accept `*`, `**`, `?` and `!exclusions`:
+Installed packages are declared in `packages` in your config and load at the next session start. A package is an ordinary directory or npm package. Without a manifest, Clarook loads `extensions/` (code files and `name/index.*`), `skills/` and `prompts/`. To choose other paths, add a `clarook` key to `package.json`; entries are relative to the package root and accept `*`, `**`, `?` and `!exclusions`; `./a`, `a/` and `a//b` count as `a` and `a/b`:
 
 ```json
 { "name": "my-tools", "clarook": { "extensions": ["./src/extension.mjs"], "prompts": ["./docs/prompts/*.md"] } }

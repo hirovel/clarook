@@ -429,7 +429,8 @@ export async function prepareSessionRuntime(options: {
           if (!selectableModels(registry.settings).some((model) => model.name === name))
             throw new Error(`Model not found: ${name}`);
           const next = registry.choose(name);
-          if (next.unavailable) throw new Error(next.unavailable);
+          const refusal = switchRefusal(next);
+          if (refusal) throw new Error(refusal);
           bound().setProvider(next.provider);
           choice = next;
           compaction.window = next.contextWindow;
@@ -681,6 +682,15 @@ export async function prepareSessionRuntime(options: {
         registry.settings.priceFor?.(current ? locator : model) ??
         (current ? selected.price : undefined)
       );
+    };
+    /** 换过去之后下一次请求必定发不出的模型:没有 key,或设了花费上限却查不到价格。 */
+    const switchRefusal = (next: ModelChoice): string | undefined => {
+      const locator = `${next.providerName}/${next.model}`;
+      if (next.unavailable) return next.unavailable;
+      if (args.maxCost === undefined || next.virtual) return undefined;
+      return next.price || registry.settings.priceFor?.(locator)
+        ? undefined
+        : `maxCost is set, but ${locator} has no price. Set a price for the model or unset maxCost.`;
     };
     // 估算不出来时是 NaN,上限按“到了”处理(规则见 sessionSpend)。
     const sessionCost = () => sessionSpend(sessions.log, sessions.logs(), priceOf).estimate;
@@ -1417,6 +1427,7 @@ export async function prepareSessionRuntime(options: {
         settings: registry.settings,
         /** 花费上限用的查价;界面拿它算会话树的花费,与上限共用同一份累计。 */
         priceOf,
+        switchRefusal,
         get model() {
           return options.current?.()?.model ?? prepareChoice(choice, compaction);
         },

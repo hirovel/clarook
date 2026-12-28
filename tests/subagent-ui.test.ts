@@ -9,6 +9,7 @@ import { createBashTool } from "../cli/tools/bash.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { childEventLines } from "../cli/tui-child.js";
 import type { TuiContext } from "../cli/tui-context.js";
+import { runningProcessLines } from "../cli/tui-status.js";
 import { TasksView } from "../cli/tui-tasks.js";
 import { usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
@@ -763,7 +764,11 @@ it.skipIf(process.platform === "win32")(
       {
         text: "",
         toolCalls: [
-          { id: "a", name: "bash", args: { command: "sleep 300 & echo $! > one; true" } },
+          {
+            id: "a",
+            name: "bash",
+            args: { command: "sleep 300 & echo $! > one; true # \u202epots" },
+          },
           { id: "b", name: "bash", args: { command: "echo nothing left behind" } },
         ],
         stopReason: "tool",
@@ -790,7 +795,11 @@ it.skipIf(process.platform === "win32")(
       // 只有一条:没留下进程的那次调用不登记。
       expect(doc(app)).toMatch(/Background: 1 process\b/);
       expect(exitLines()).toHaveLength(1);
-      expect(exitLines()[0]).toMatch(/sleep 300.*kill -- -\d+/);
+      expect(exitLines()[0]).toMatch(/sleep 300.*# \\u202epots.* · stop: kill -- -\d+/);
+      // 容器里的组号拿到宿主机上是别的进程:写明在哪里用。
+      expect(runningProcessLines(true)[0]).toMatch(
+        /^Still running in this container: .* · inside the container, stop: kill -- -\d+$/,
+      );
       await app.command("/tasks");
       expect(tasks()).toContain("sleep 300");
       expect(tasks()).toContain(`pid ${pidIn("one")}`);

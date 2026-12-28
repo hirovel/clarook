@@ -369,16 +369,18 @@ export type FileViews = {
   changed(path: string): false | "changed" | "deleted";
 };
 
+/** 文件此刻的样子:修改时间与大小;不在或读不了是 missing。 */
+const stamp = (path: string): string => {
+  try {
+    const st = statSync(path);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "missing";
+  }
+};
+
 export function createFileViews(): FileViews {
   const seen = new Map<string, string>();
-  const stamp = (path: string) => {
-    try {
-      const st = statSync(path);
-      return `${st.mtimeMs}:${st.size}`;
-    } catch {
-      return "missing";
-    }
-  };
   // 按真实路径记:经符号链接读、经目标路径写是同一个文件;文件被删后,所在目录的链接仍解析成同一个键。
   return {
     note: (path) => void seen.set(realPath(path), stamp(path)),
@@ -509,6 +511,7 @@ export function createWriteTool(
           `${args.path} changed on disk after you last read or wrote it, so it was not overwritten: the change may be the user's. Read the file again, then write.`,
         );
       const after = Buffer.from(args.content, "utf8");
+      const found = stamp(path);
       let before: Buffer | null | undefined;
       try {
         const current = readCurrent(path);
@@ -525,7 +528,7 @@ export function createWriteTool(
         ...(ctx.callId && { callId: ctx.callId }),
       });
       mkdirSync(dirname(path), { recursive: true });
-      replace(path, after, before, commit, opts.views);
+      replace(path, after, before, found, commit, opts.views);
       const check = await opts.afterWrite?.(path, ctx);
       // 检查命令(格式化之类)改过的样子也算模型写下的:接着再写不该被当成别处的改动。
       opts.views?.note(path);
@@ -537,18 +540,26 @@ export function createWriteTool(
   });
 }
 
-/** write 与 edit 的写盘:成功,或失败又写不回时才记下改动;写回之后的样子算这里写的,不当成别处的改动。 */
+/**
+ * write 与 edit 的写盘:成功,或失败又写不回时才记下改动;失败之后留下的样子算这里写的,不当成别处的改动。
+ * found 是取改前内容之前文件的样子。保存改前内容要等一会儿,其间别处改过就不写:覆盖和写回都会丢掉那次改动。
+ */
 function replace(
   path: string,
   after: Buffer,
   before: Buffer | null | undefined,
+  found: string,
   commit: (() => void) | undefined,
   views: FileViews | undefined,
 ): void {
+  if (stamp(path) !== found)
+    throw new Error(
+      `${path} changed on disk while this call was waiting to write, so it was not overwritten: the change may be the user's. Read the file again, then write.`,
+    );
   try {
     overwrite(path, after, before, commit);
   } catch (error) {
-    if (before) views?.note(path);
+    if (before !== null && stamp(path) !== found) views?.note(path);
     throw error;
   }
   commit?.();
@@ -623,6 +634,7 @@ export function createEditTool(
     async execute(args, ctx) {
       const { path, note: found } = locate(directory, args.path);
       // 编辑会重写文件;解码失败时拒绝修改,避免把未知字节变成替换字符。
+      const stamped = stamp(path);
       const bytes = readFileSync(path);
       if (bytes.includes(0)) {
         throw new Error(`${args.path} contains NUL bytes; edit only handles UTF-8 text.`);
@@ -703,7 +715,7 @@ export function createEditTool(
         before: bytes,
         ...(ctx.callId && { callId: ctx.callId }),
       });
-      replace(path, after, bytes, commit, opts.views);
+      replace(path, after, bytes, stamped, commit, opts.views);
       const check = await opts.afterWrite?.(path, ctx);
       opts.views?.note(path);
       const diff = replacementsDiff(content, matches);

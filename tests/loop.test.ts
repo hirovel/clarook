@@ -620,16 +620,18 @@ describe("runTurn", () => {
   });
 
   it("自动收尾按时机和触发模式执行,摘要继承会话强度且不重发已完成回答", async () => {
-    for (const [timing, trigger, expected] of [
+    for (const [timing, trigger, expected, switched] of [
       ["before-request", "threshold", 0],
       [undefined, "threshold", 1],
       ["before-and-after-turn", "manual", 0],
       ["before-and-after-turn", "remind", 0],
+      // 回答途中换了模型:旧窗口不再作数,不拿旧模型写摘要。
+      [undefined, "threshold", 0, true],
     ] as const) {
       const log = newLog();
       let ordinary = 0;
       let summaries = 0;
-      const outcome = await runTurn({
+      const deps: Parameters<typeof runTurn>[0] = {
         log,
         tools: [],
         effort: "high",
@@ -649,6 +651,7 @@ describe("runTurn", () => {
               };
             }
             ordinary++;
+            if (switched) deps.provider = { ...deps.provider, model: "larger" };
             return {
               text: "Task completed.",
               toolCalls: [],
@@ -676,7 +679,8 @@ describe("runTurn", () => {
             };
           },
         },
-      });
+      };
+      const outcome = await runTurn(deps);
       expect(outcome).toBe("idle");
       expect(ordinary).toBe(1);
       expect(summaries).toBe(expected);

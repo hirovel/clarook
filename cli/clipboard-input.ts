@@ -94,6 +94,29 @@ export function attachRefs(
   return notes.length ? `${expanded.text}\n\n${notes.join("\n")}` : expanded.text;
 }
 
+/** 无界面入口提交一条消息要的两步:准备阶段里读图片,接纳时把附件接到正文后。 */
+export function refAttachments(
+  source: string,
+  cwd: string,
+  report: (line: string, skipped: boolean) => void,
+): {
+  loadImages(signal: AbortSignal): Promise<readonly ImageInput[]> | undefined;
+  attach(message: string): string;
+} {
+  let read: RefImages = { images: new Map(), notes: new Map(), errors: new Map() };
+  return {
+    loadImages(signal) {
+      const reading = readRefImages(source, cwd, signal);
+      if (!(reading instanceof Promise)) return undefined;
+      return reading.then((done) => {
+        read = done;
+        return [...done.images.values()];
+      });
+    },
+    attach: (message) => attachRefs(source, cwd, message, read, report),
+  };
+}
+
 /** 附件与 read 工具同一个函数:超限的缩小、BMP 转 PNG;做不到时报原因,不附上。 */
 async function fitImage(bytes: Buffer, signal?: AbortSignal): Promise<FittedImage> {
   const prepared = await prepareImage(bytes, { ...(signal && { signal }) });

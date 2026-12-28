@@ -49,7 +49,8 @@ export function switchModel(ctx: TuiContext, name: string): void {
   if (!ctx.deps.settings) throw new Error("settings interface not configured");
   const choice = ctx.deps.settings.switchModel(name);
   // 空闲时可以先选上再登录;运行中选一个没有 key 的,下一次请求就会让这一轮失败。
-  if (ctx.work.busy && choice.unavailable) throw new Error(choice.unavailable);
+  const refusal = ctx.work.busy && (ctx.deps.switchRefusal?.(choice) ?? choice.unavailable);
+  if (refusal) throw new Error(refusal);
   ctx.agent.setProvider(choice.provider);
   applyModelChoice(ctx, choice);
 }

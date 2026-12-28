@@ -436,6 +436,21 @@ describe("真实入口(子进程)", () => {
           records.some((r) => r.type === "agent_settled" && r.status === "aborted"),
       );
 
+      // 正文里 @ 的图片还在读时,后到的命令看得到这一条:不许换会话,中断取消它,消息不会随后发出。
+      writeFileSync(join(tmp, "shot.png"), Buffer.from(testImage.data, "base64"));
+      child.stdin.write(
+        [
+          { id: "pictured", type: "prompt", message: "Look at @shot.png" },
+          { id: "early-new", type: "new_session" },
+          { id: "early-stop", type: "abort" },
+        ]
+          .map((line) => `${JSON.stringify(line)}\n`)
+          .join(""),
+      );
+      const cancelled = await response("pictured");
+      expect(cancelled.success, JSON.stringify(cancelled)).toBe(false);
+      expect(records.find((r) => r.id === "early-new")?.success).toBe(false);
+
       // 查询读的是同一份日志与投影:重连或恢复的客户端靠它补齐连接前的历史。
       send("all", "get_entries");
       const all = (await response("all")).data as { entries: unknown[]; total: number };

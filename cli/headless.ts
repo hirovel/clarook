@@ -24,7 +24,7 @@ import {
   userSettings,
 } from "./bootstrap.js";
 import { cacheWarmingOptions } from "./cache-warming.js";
-import { attachRefs, readRefImages } from "./clipboard-input.js";
+import { refAttachments } from "./clipboard-input.js";
 import {
   commandCatalogue,
   commandParts,
@@ -207,6 +207,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   // 没连上的 MCP 服务器不拦住运行,但要说一声:少了它的工具,答案可能不一样。
   if (!rpc)
     log.subscribe((e) => {
+      // 有的供应商不发任何流更新:换请求时就清掉,不指望它报开始。
+      if (e.type === "request") printed = false;
       const change = mcpEvent(e);
       if (change?.kind === "server" && change.phase === "failed")
         console.error(plainDisplayText(renderMcpEvent(e)?.text ?? ""));
@@ -734,7 +736,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           busy: () => current().busy,
           setModel(name) {
             const next = runtime.settings.switchModel(name);
-            if (next.unavailable) throw new Error(next.unavailable);
+            const refusal = runtime.switchRefusal(next);
+            if (refusal) throw new Error(refusal);
             agent.setProvider(next.provider);
             choice = next;
             if (compaction) compaction.window = next.contextWindow;
@@ -846,25 +849,19 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           }
           const deliverAs =
             type === "steer" ? "steer" : type === "follow_up" ? "followUp" : streamingBehavior;
-          const refs = await readRefImages(message, runtime.cwd);
-          const attached = [...(images ?? []), ...refs.images.values()];
+          const refs = refAttachments(message, runtime.cwd, reportAttachment);
           return current().submit(message, {
             source: "rpc",
             ...(deliverAs && { deliverAs }),
             ...(type !== "prompt" && { queueOnly: true }),
-            ...(attached.length && { images: attached }),
+            ...(images && { images }),
+            loadImages: refs.loadImages,
             prepare(text, transformed) {
               if (type === "prompt" && agent.running && !streamingBehavior)
                 throw new Error(
                   "Agent is streaming. Specify streamingBehavior to steer or follow up.",
                 );
-              return attachRefs(
-                message,
-                runtime.cwd,
-                invoked(message, text, transformed),
-                refs,
-                reportAttachment,
-              );
+              return refs.attach(invoked(message, text, transformed));
             },
           });
         },
@@ -886,12 +883,11 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     recordSetup();
     const startIndex = log.events.length;
     onceStart = startIndex;
-    const refs = await readRefImages(prompt, runtime.cwd, shutdown.signal);
+    const refs = refAttachments(prompt, runtime.cwd, reportAttachment);
     const admission = await work.submit(prompt, {
       source: "once",
-      ...(refs.images.size && { images: [...refs.images.values()] }),
-      prepare: (text, transformed) =>
-        attachRefs(prompt, runtime.cwd, invoked(prompt, text, transformed), refs, reportAttachment),
+      loadImages: refs.loadImages,
+      prepare: (text, transformed) => refs.attach(invoked(prompt, text, transformed)),
     });
     if (admission.status === "accepted" && admission.queued)
       throw new Error("One-shot input was queued without starting a turn");

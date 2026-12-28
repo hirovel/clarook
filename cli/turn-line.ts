@@ -2,7 +2,8 @@
 // 每条事件只认一次边界;回合结束时才读这一回合的那一段日志,不按帧扫。
 import { usageTotals } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest, isSideRequest } from "../src/events.js";
-import type { TaskSessions } from "../src/subagent.js";
+import type { EventLog } from "../src/log.js";
+import { ownEventsStart, type TaskSessions } from "../src/subagent.js";
 import { fmtDuration, plural } from "./inspector-format.js";
 import { c } from "./theme.js";
 import { claimedMessages, missingChild, partCost } from "./timeline.js";
@@ -40,13 +41,15 @@ const time = (event: AgentEvent | undefined): number => Date.parse(event?.at ?? 
 
 /** 一份子日志里的各次运行;事件数组冻结、追加即换新引用,所以按数组记住,回放不重扫。 */
 const runsMemo = new WeakMap<readonly AgentEvent[], { runs: Run[]; started: string[] }>();
-function childRuns(events: readonly AgentEvent[]): { runs: Run[]; started: string[] } {
+function childRuns(log: EventLog): { runs: Run[]; started: string[] } {
+  const { events } = log;
   let known = runsMemo.get(events);
   if (known) return known;
   known = { runs: [], started: [] };
   // 同一个子会话的运行一次接一次;没有结束事实的(进程被杀)到下一次开始为止。
   let open: Run | undefined;
-  for (let i = 0; i < events.length; i++) {
+  // 派发时抄进来的历史不是它自己的:里面可能有父会话的 task/start 与请求。
+  for (let i = ownEventsStart(log); i < events.length; i++) {
     const e = events[i] as AgentEvent;
     if (e.type !== "task/start" && e.type !== "task/end") continue;
     if (open) Object.assign(open, { end: time(e), to: i });
@@ -74,7 +77,7 @@ function subCost(
   };
   for (const child of children) {
     const events = child.log.events;
-    for (const run of childRuns(events).runs) {
+    for (const run of childRuns(child.log).runs) {
       if (!(run.begin >= from && run.begin <= to)) continue;
       running ||= run.end === Number.POSITIVE_INFINITY;
       add(childCost(usageTotals(events.slice(run.from, run.to), priceFor, run.from)));
@@ -293,7 +296,7 @@ export class TurnLines {
     const children = ctx.deps.tasks?.childSessions() ?? [];
     const sub = subCost(children, time(events[start]), ended, priceFor);
     if (sub.running) this.unsettled.add(turn);
-    const started = new Set(children.flatMap((child) => childRuns(child.log.events).started));
+    const started = new Set(children.flatMap((child) => childRuns(child.log).started));
     const whole =
       own !== undefined && sub.cost !== undefined && !missingChild(events, start, to + 1, started);
     return { requests, cost: whole ? costWithSub(own, sub.cost) : undefined };

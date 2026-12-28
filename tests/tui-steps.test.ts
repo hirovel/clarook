@@ -634,6 +634,18 @@ describe("回合结束行与工具用时", () => {
       toolCalls: [],
     });
     const run = { origin: 2, task: "t", scope: "none", agentType: "default" };
+    const identity = (of: EventLog, seconds: number, id: string) =>
+      add(of, seconds, {
+        type: "ext/event",
+        source: "subagent",
+        kind: "identity",
+        payload: { id, type: "default" },
+      });
+    identity(child, 1, "x");
+    // fork 范围的子会话先抄进父会话的历史:里面的运行与请求是父会话的,不再算一遍。
+    add(nested, 1, { type: "task/start", run: "a", id: "x", background: true, ...run });
+    paid(nested, 2, request(nested, 2), 2000);
+    identity(nested, 21, "y");
     add(child, 1, { type: "task/start", run: "a", id: "x", background: true, ...run });
     paid(child, 2, request(child, 2), 2000);
     const last = request(child, 20);

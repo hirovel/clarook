@@ -260,6 +260,8 @@ export type TuiAppDeps = {
   price?: Price;
   /** 宿主花费上限用的查价;给了就用它算会话树的花费,状态栏与上限读同一份累计。 */
   priceOf?: (model: string) => Price | undefined;
+  /** 换到这个模型后请求必定发不出时的原因;运行中据此不换。 */
+  switchRefusal?: (choice: ModelChoice) => string | undefined;
   /** 跨会话记忆已打开时的两个文件,供 /memory 看与删。 */
   memory?: MemoryFiles;
   /** 启动时的压缩策略名(summary / llm / clear / pipeline / native / 模块路径),/slots 显示用;缺省采用内置默认组合。 */

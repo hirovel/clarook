@@ -363,6 +363,13 @@ describe("开关登记表", () => {
         applyPreset(parseCommonArgs(["--disable-tools", flag]), config(defaults)).disabledTools,
       ).toEqual(disabled);
     expect(() => parseCommonArgs(["--steering-mode", "batch"])).toThrow("steeringMode takes");
+    // 预设里写 null 等于没写:沿用 defaults 里的列表,不解除它。
+    expect(
+      applyPreset(parseCommonArgs(["--preset", "open"]), {
+        ...config({ tools: { disable: ["write"] } }),
+        presets: { open: { tools: { disable: null } } as unknown as Preset },
+      }).disabledTools,
+    ).toEqual(["write"]);
     // --part 可重复,与配置按槽合并:命令行给的槽优先,其余槽沿用配置;未知槽在入口报错。
     expect(
       applyPreset(
