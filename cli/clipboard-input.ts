@@ -6,6 +6,7 @@ import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { prepareImage } from "../src/image-process.js";
 import type { ImageInput } from "../src/images.js";
+import { expandFileRefs, fileRefs } from "./attachments.js";
 import { keyPlatform } from "./ui/keybindings.js";
 
 /** note:图片被缩放或转码时的一句说明,与 read 工具结果里的同一句。 */
@@ -38,6 +39,59 @@ export async function imageFromPath(
     throw new Error("Image not attached: it exceeds the 48 MiB attachment read limit");
   const fitted = await fitImage(await readFile(path), signal);
   return { ...fitted, image: { ...fitted.image, name: basename(file) } };
+}
+
+export type RefImages = {
+  /** 绝对路径 → 图片。 */
+  images: Map<string, ImageInput>;
+  /** 缩放或转码过的图片的说明句:界面提示与消息正文各带一份,模型才知道坐标怎么换算。 */
+  notes: Map<string, string>;
+  /** 图片读不了的原因(超过 48 MiB、不是图片、解不开):按文件报告时说这个,而不是文本附件的 50 KiB 上限。 */
+  errors: Map<string, string>;
+};
+
+/** source 里 @引用指向的图片文件,与粘贴图片路径同一条读取路径;各入口(界面、once、RPC)共用。没有图片引用时直接返回。 */
+export function readRefImages(
+  source: string,
+  cwd: string,
+  signal?: AbortSignal,
+): RefImages | Promise<RefImages> {
+  const read: RefImages = { images: new Map(), notes: new Map(), errors: new Map() };
+  const refs = fileRefs(source).filter(isImagePath);
+  if (!refs.length) return read;
+  return (async () => {
+    for (const ref of refs) {
+      const path = resolve(cwd, ref);
+      if (read.images.has(path)) continue;
+      const fitted = await imageFromPath(ref, cwd, signal).catch((error: unknown) => {
+        read.errors.set(path, (error as Error).message);
+        return undefined;
+      });
+      if (fitted) read.images.set(path, fitted.image);
+      if (fitted?.note) read.notes.set(path, fitted.note);
+    }
+    return read;
+  })();
+}
+
+/** 正文接上附件与图片说明句;report 逐个收到附上了什么、没附上的为什么。 */
+export function attachRefs(
+  source: string,
+  cwd: string,
+  message: string,
+  read: RefImages,
+  report: (line: string, skipped: boolean) => void,
+): string {
+  const expanded = expandFileRefs(source, cwd, message, new Set(read.images.keys()));
+  const notes: string[] = [];
+  for (const a of expanded.attachments) {
+    const note = a.image ? read.notes.get(a.path) : undefined;
+    if (note) notes.push(`@${a.ref}: ${note}`);
+    if (a.skipped) report(`@${a.ref}: ${read.errors.get(a.path) ?? a.skipped}`, true);
+    else if (a.image) report(`attached @${a.ref} as an image${note ? `. ${note}` : ""}`, false);
+    else report(`attached @${a.ref} (${a.bytes} bytes)`, false);
+  }
+  return notes.length ? `${expanded.text}\n\n${notes.join("\n")}` : expanded.text;
 }
 
 /** 附件与 read 工具同一个函数:超限的缩小、BMP 转 PNG;做不到时报原因,不附上。 */

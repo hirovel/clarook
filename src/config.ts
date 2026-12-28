@@ -623,6 +623,41 @@ export function addModel(
   }, path);
 }
 
+/** 一层设置里不经登记表核对形态的几项。 */
+function checkLayer(values: Preset | undefined): void {
+  if (values?.codemode !== undefined) {
+    if (!values.codemode || typeof values.codemode !== "object" || Array.isArray(values.codemode))
+      throw new Error("codemode must be an object of code execution settings");
+    for (const [key, value] of Object.entries(values.codemode)) {
+      const def = settingDef(`codemode.${key}`);
+      if (!def) throw new Error(`Unknown setting codemode.${key}`);
+      if (typeof value !== (def.type === "enum" ? "string" : "number"))
+        throw new Error(`${def.key} takes a ${def.type === "enum" ? "string" : "number"}`);
+      parseSetting(def, String(value));
+    }
+  }
+  if (values?.maxSteps !== undefined && values.maxSteps !== null)
+    positiveIntegerSetting("maxSteps", values.maxSteps);
+  if (
+    values?.maxCost !== undefined &&
+    values.maxCost !== null &&
+    !(typeof values.maxCost === "number" && Number.isFinite(values.maxCost) && values.maxCost > 0)
+  )
+    throw new Error("maxCost takes US dollars above 0, or null");
+  if (values?.parts !== undefined) parseParts(values.parts);
+  if (values?.subagents?.maxSteps !== undefined && values.subagents.maxSteps !== null)
+    positiveIntegerSetting("subagents.maxSteps", values.subagents.maxSteps);
+  if (values?.subagents?.depth !== undefined)
+    positiveIntegerSetting("subagents.depth", values.subagents.depth);
+  if (values?.subagents?.maxConcurrent !== undefined)
+    positiveIntegerSetting("subagents.maxConcurrent", values.subagents.maxConcurrent);
+  if (
+    values?.subagents?.completion !== undefined &&
+    !["continue", "notify"].includes(values.subagents.completion)
+  )
+    throw new Error("subagents.completion takes continue or notify");
+}
+
 function validate(raw: unknown, path: string): KernelConfig {
   const c = raw as Partial<KernelConfig>;
   if (!c || typeof c !== "object" || typeof c.default !== "string" || !c.providers) {
@@ -694,39 +729,18 @@ function validate(raw: unknown, path: string): KernelConfig {
           `provider ${name}, model ${m.name}: cacheTtlSeconds was replaced by promptCache: { "short": seconds, "long": seconds }`,
         );
   if (retired.length) throw new Error(retired.join("\n"));
-  for (const values of [c.defaults, ...Object.values(c.presets ?? {})]) {
-    if (values?.codemode !== undefined) {
-      if (!values.codemode || typeof values.codemode !== "object" || Array.isArray(values.codemode))
-        throw new Error("codemode must be an object of code execution settings");
-      for (const [key, value] of Object.entries(values.codemode)) {
-        const def = settingDef(`codemode.${key}`);
-        if (!def) throw new Error(`Unknown setting codemode.${key}`);
-        if (typeof value !== (def.type === "enum" ? "string" : "number"))
-          throw new Error(`${def.key} takes a ${def.type === "enum" ? "string" : "number"}`);
-        parseSetting(def, String(value));
-      }
+  for (const [label, values] of [
+    ["defaults", c.defaults] as const,
+    ...Object.entries(c.presets ?? {}).map(
+      ([name, preset]) => [`presets.${name}`, preset] as const,
+    ),
+  ])
+    try {
+      checkLayer(values);
+    } catch (error) {
+      // 同一项可以写在 defaults 和每个方案里:说出是哪一段、哪个文件。
+      throw new Error(`${(error as Error).message} (${label} in ${path})`);
     }
-    if (values?.maxSteps !== undefined && values.maxSteps !== null)
-      positiveIntegerSetting("maxSteps", values.maxSteps);
-    if (
-      values?.maxCost !== undefined &&
-      values.maxCost !== null &&
-      !(typeof values.maxCost === "number" && Number.isFinite(values.maxCost) && values.maxCost > 0)
-    )
-      throw new Error("maxCost takes US dollars above 0, or null");
-    if (values?.parts !== undefined) parseParts(values.parts);
-    if (values?.subagents?.maxSteps !== undefined && values.subagents.maxSteps !== null)
-      positiveIntegerSetting("subagents.maxSteps", values.subagents.maxSteps);
-    if (values?.subagents?.depth !== undefined)
-      positiveIntegerSetting("subagents.depth", values.subagents.depth);
-    if (values?.subagents?.maxConcurrent !== undefined)
-      positiveIntegerSetting("subagents.maxConcurrent", values.subagents.maxConcurrent);
-    if (
-      values?.subagents?.completion !== undefined &&
-      !["continue", "notify"].includes(values.subagents.completion)
-    )
-      throw new Error("subagents.completion takes continue or notify");
-  }
   for (const [name, p] of Object.entries(c.providers)) {
     if (
       p.protocol !== "openai" &&

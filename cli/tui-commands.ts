@@ -11,7 +11,6 @@ import type { ModelConfig, ProviderConfig } from "../src/config.js";
 import { loadConfig } from "../src/config.js";
 import { toolDefinitionTokens } from "../src/context.js";
 import { now } from "../src/events.js";
-import type { ImageInput } from "../src/images.js";
 import { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { unresolvedCalls } from "../src/recovery.js";
@@ -28,10 +27,9 @@ import {
 } from "../src/settings.js";
 import { setupGuide } from "../src/setup.js";
 import { contentText } from "../src/tool-result.js";
-import { expandFileRefs, fileRefs } from "./attachments.js";
 import { sessionsDir } from "./bootstrap.js";
 import { summaryLine, thesisLines } from "./cards.js";
-import { imageFromPath } from "./clipboard-input.js";
+import { attachRefs, type RefImages, readRefImages } from "./clipboard-input.js";
 import {
   type CommandName,
   commandCatalogue,
@@ -213,30 +211,20 @@ async function submitMessage(
   const draft = ctx.editor.getExpandedText();
   const fromEditor = draft.trim() === source.trim();
   const images = fromEditor ? ctx.draftImages.map((image) => ({ ...image })) : [];
-  // @引用指向图片文件时作为图片附上,与粘贴图片路径同一条读取路径;读不了的留给下面按文件报告。
-  const refImages = new Map<string, ImageInput>();
-  // 缩放或转码过的图片的说明句:界面提示与消息正文各带一份,模型才知道坐标怎么换算。
-  const refNotes = new Map<string, string>();
-  // 图片读不了的原因(超过 48 MiB、不是图片、解不开)留着:按文件报告时说这个,而不是按文本附件的 50 KiB 上限。
-  const imageErrors = new Map<string, string>();
-  // 大图要缩放几秒,界面照常收按键:期间不接第二次发送,Esc 停下并留着草稿。
+  // @引用指向图片文件时作为图片附上;读不了的留给下面按文件报告。
+  // 大图要缩放几秒,界面照常收按键:期间不接第二次发送,Esc 停下并留着草稿。没有图片引用时不等,当场提交。
   const reading = new AbortController();
-  ctx.inputReading = reading;
-  ctx.tui.requestRender();
-  try {
-    for (const ref of fileRefs(source)) {
-      const path = resolve(ctx.cwd, ref);
-      if (refImages.has(path)) continue;
-      const fitted = await imageFromPath(ref, ctx.cwd, reading.signal).catch((error: unknown) => {
-        imageErrors.set(path, (error as Error).message);
-        return undefined;
-      });
-      if (fitted) refImages.set(path, fitted.image);
-      if (fitted?.note) refNotes.set(path, fitted.note);
+  const pendingRefs = readRefImages(source, ctx.cwd, reading.signal);
+  let refs: RefImages;
+  if (pendingRefs instanceof Promise) {
+    ctx.inputReading = reading;
+    ctx.tui.requestRender();
+    try {
+      refs = await pendingRefs;
+    } finally {
+      ctx.inputReading = undefined;
     }
-  } finally {
-    ctx.inputReading = undefined;
-  }
+  } else refs = pendingRefs;
   if (reading.signal.aborted) {
     const kept = ctx.editor.getExpandedText().trim() !== "";
     ctx.note(c.muted(kept ? "Not sent. Your draft is kept." : "Not sent."));
@@ -260,31 +248,16 @@ async function submitMessage(
     const admission = await ctx.work.submit(text, {
       source: "interactive",
       ...opts,
-      images: [...images, ...refImages.values()],
+      images: [...images, ...refs.images.values()],
       inputId: () => (sameDraft() ? inputId : undefined),
-      prepare: (body, transformed) => {
-        const expanded = expandFileRefs(
+      prepare: (body, transformed) =>
+        attachRefs(
           source,
           ctx.cwd,
           transformed ? body : (expand?.() ?? body),
-          new Set(refImages.keys()),
-        );
-        const notes: string[] = [];
-        for (const a of expanded.attachments) {
-          const note = a.image ? refNotes.get(a.path) : undefined;
-          if (note) notes.push(`@${a.ref}: ${note}`);
-          ctx.note(
-            a.skipped
-              ? c.danger(`· @${a.ref}: ${imageErrors.get(a.path) ?? a.skipped}`)
-              : c.subtle(
-                  a.image
-                    ? `· attached @${a.ref} as an image${note ? `. ${note}` : ""}`
-                    : `· attached @${a.ref} (${a.bytes} bytes)`,
-                ),
-          );
-        }
-        return notes.length ? `${expanded.text}\n\n${notes.join("\n")}` : expanded.text;
-      },
+          refs,
+          (line, skipped) => ctx.note(skipped ? c.danger(`· ${line}`) : c.subtle(`· ${line}`)),
+        ),
       accepted: (result) => {
         if (result.status === "accepted" && result.queued) {
           ctx.note(
@@ -474,6 +447,15 @@ function useModel(ctx: TuiContext, name: string, setDefault: boolean): boolean {
   } catch (err) {
     ctx.note(c.danger(`✗ ${errorMessage(err)}`));
     return false;
+  }
+  // 页头立即显示新名字,正在输出的回答仍来自原来的模型,所以运行中要说明从哪里开始用。
+  if (ctx.work.busy) {
+    const { providerName, model } = ctx.model.info;
+    ctx.note(
+      c.muted(
+        `· Model · ${providerName}/${model} from the next request · its first request cannot use the old model's cache`,
+      ),
+    );
   }
   if (setDefault) saveDefaultModel(ctx);
   return true;

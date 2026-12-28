@@ -128,6 +128,9 @@ describe("packages", () => {
     expect(selectResources(all, undefined)).toEqual(all);
     expect(selectResources(all, [])).toEqual([]);
     expect(selectResources(all, ["a/*.md", "!a/two.md"])).toEqual(["a/one.md"]);
+    // 结尾的 ** 是目录下的一切;目录名自己也是。
+    expect(selectResources(all, ["!a/**"])).toEqual(["b/three.md"]);
+    expect(selectResources(all, ["a"])).toEqual(["a/one.md", "a/two.md"]);
     expect(selectResources(all, ["-b/three.md"])).toEqual(["a/one.md", "a/two.md"]);
     expect(selectResources(all, ["b/*", "+a/one.md", "+not/declared.md"])).toEqual([
       "a/one.md",
@@ -150,6 +153,20 @@ describe("packages", () => {
       },
       { extensions: [join(explicit, "src", "main.mjs")], skills: [], prompts: [], themes: [] },
     ]);
+    // 没有清单的包按目录声明,筛选仍按里面的单个文件和单个技能算。
+    write(join(conventional, "prompts", "other.md"), "Other");
+    for (const name of ["one", "group/two"])
+      write(join(conventional, "skills", name, "SKILL.md"), `---\nname: ${name}\n---\nBody`);
+    const narrowed = (filters: object) =>
+      resolvePackages([{ source: conventional, ...filters }], join(dir, "home")).packages[0]
+        ?.resources;
+    expect(
+      narrowed({ prompts: ["prompts/review.md"], skills: ["!skills/one"], themes: ["-themes/x"] }),
+    ).toMatchObject({
+      prompts: [join(conventional, "prompts", "review.md")],
+      skills: [join(conventional, "skills", "group", "two")],
+      themes: [join(conventional, "themes", "paper.json")],
+    });
     expect(resolved.diagnostics.map(({ message }) => message)).toEqual([
       "Package npm:never-installed is not installed; run: clarook packages install npm:never-installed",
     ]);

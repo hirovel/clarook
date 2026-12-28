@@ -127,9 +127,8 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
   /** 最后一个记号看起来像路径才补全;强制(按 Tab)时什么记号都当路径。 */
   private pathPrefix(before: string, force: boolean): string | undefined {
     const token = before.slice(tokenStart(before));
-    if (force || token.includes("/") || token.startsWith(".") || token.startsWith("~/"))
-      return token;
-    return token === "" && before.endsWith(" ") ? token : undefined;
+    // 光标前是空格就没有正在敲的路径:这时弹出目录清单,回车会补上第一项而不是发送。
+    return force || token.includes("/") || token.startsWith(".") ? token : undefined;
   }
 
   private paths(prefix: string): AutocompleteItem[] {

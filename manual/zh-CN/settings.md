@@ -39,7 +39,7 @@ Loop 站还列出 **Review after a turn**（`Off` 或 `Changes`），即[子代�
 | `CLAROOK_CREDENTIALS` | `/login` 保存 key 的文件路径。 | `CLAROOK_HOME` 下的 `credentials.json` |
 | `CLAROOK_SESSIONS` | 会话文件目录，优先于配置里的 `sessionsDir`。 | `CLAROOK_HOME` 下的 `sessions/<项目>/` |
 | `CLAROOK_SHELL` | `bash` 工具和你的 `!` 命令所用的 bash 可执行文件。 | `PATH` 上的 `bash`；Windows 上是 Git Bash（见[终端](terminal.md)） |
-| `CLAROOK_POWERSHELL` | `powershell` 工具所用的 PowerShell 可执行文件。设了它，Windows 以外也提供这个工具。 | 在 `PATH` 或标准目录里找 |
+| `CLAROOK_POWERSHELL` | `powershell` 工具所用的 PowerShell 可执行文件。设了它，`powershell` 设置在 Windows 以外也有效。 | 在 `PATH` 或标准目录里找 |
 | `CLAROOK_CONTEXT_WINDOW` | `clarook replay` 统计上下文构成时用的窗口大小。 | `131072` |
 | 供应商 `apiKeyEnv` 指定的变量 | 这家供应商的 key，优先于凭据文件。内置供应商用 `DEEPSEEK_API_KEY`、`ANTHROPIC_API_KEY` 和 `OPENAI_API_KEY`。 | 无 |
 | `HTTPS_PROXY`、`HTTP_PROXY`（或小写） | Clarook 自己发出的请求走这个代理：模型供应商、模型目录、版本检查、`fetch` 和 MCP 服务器，覆盖界面、`once`、`rpc` 以及 `update`、`packages`、`mcp`、`llama`、`themes` 命令。Clarook 启动的程序（如 npm、git）按它们自己的代理规则。代理地址里的账号口令会使用，但不会打印；地址解析不了时停止启动，一行说明，不带地址。 | 直连 |

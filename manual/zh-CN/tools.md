@@ -1,6 +1,6 @@
 # 工具与安全
 
-内置五个工具：`read`、`write`、`edit`、`bash`、`fetch`，分别读、写、改文件，执行命令，读取网页。模型用 `bash` 搜索。另有三个工具缺省关闭，在 `/settings` 里打开：`searchTools` 加上 `grep` 与 `glob`（自带 ripgrep，适合没装 `rg` 或关掉了 `bash` 的环境），`plan` 加上一份可见的清单。Agent 持续调用工具，直到模型结束回复。全屏模式中，PgUp/PgDn 翻阅正文；Shift+PgUp/PgDn 选择请求，输入为空时按 Enter 折叠或展开。Esc 先关闭视图或返回实时位置，再中断正在运行的当前轮。`/session` 新建、恢复、浏览路线和复制会话。在恢复列表输入文字，按原始用户及助手正文、名称、模型、目录或路径搜索全部已保存会话。历史、API 正文及原始工具输出保存在本地。
+内置五个工具：`read`、`write`、`edit`、`bash`、`fetch`，分别读、写、改文件，执行命令，读取网页。模型用 `bash` 搜索。还有几个工具缺省关闭，在 `/settings` 里打开：`searchTools` 加上 `grep` 与 `glob`（自带 ripgrep，适合没装 `rg` 或关掉了 `bash` 的环境），`plan` 加上一份可见的清单，`subagent` 加上 `task`（见[子 agent](subagents.md)），`prompt.memory` 加上 `remember`，`powershell` 在 Windows 上加上同名工具。Agent 持续调用工具，直到模型结束回复。全屏模式中，PgUp/PgDn 翻阅正文；Shift+PgUp/PgDn 选择请求，输入为空时按 Enter 折叠或展开。Esc 先关闭视图或返回实时位置，再中断正在运行的当前轮。`/session` 新建、恢复、浏览路线和复制会话。在恢复列表输入文字，按原始用户及助手正文、名称、模型、目录或路径搜索全部已保存会话。历史、API 正文及原始工具输出保存在本地。
 
 ## 安全
 

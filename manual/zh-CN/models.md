@@ -92,6 +92,8 @@ pi 把 `enable-thinking` 这种写法叫 `qwen`，把 Clarook 的 `qwen` 叫 `qw
 
 `/model` 先列配置里的模型，打字可以缩小列表。DeepSeek、Anthropic、OpenAI 有 API key 时，下面再列出 models.dev 目录里这一家的模型，标着 `from the catalogue`。只列支持工具调用、没有弃用的模型。供应商项必须用官方地址和自动生成的配置里的协议；中转站和其他供应商不会多出模型。Ctrl+P、`/settings` 的模型选项和 RPC 的 `get_available_models` 里是同一批模型，扩展也可以用 `setModel` 选中它们。目录里的模型用全名可以写在 `/model`、`--model`、预设和 `default` 里，恢复会话时也照用。价格、上下文窗口和思考参数的写法取自目录。选中它不会写进配置；要改它的设置，把它加进供应商的 `models`。
 
+一轮进行中也可以换模型。已经发出的请求由原来的模型答完，同一轮的下一次请求起用新模型。供应商的缓存只属于一个模型，所以换过之后的第一次请求按全价读整份上下文。三种情况会拒绝：正在写摘要；新模型没有 key；上下文由供应商压缩过，结果只有原来的模型能读。
+
 有两个按键动作不打开列表就换到下一个或上一个模型：`app.model.cycleForward` 与 `app.model.cycleBackward`。它们没有缺省按键，在 `keybindings` 里绑定（见[终端](terminal.md)）。轮换范围是全部已配置的模型；`modelCycle` 设置里列了内容时，只在列出的范围里换：
 
 ```json
@@ -126,7 +128,7 @@ Ollama、LM Studio、llama.cpp server 和 vLLM 都提供 Chat Completions。为�
 
 ## 不接受图片的模型
 
-模型不接受图片时，每次请求把你消息里和工具结果里的图片换成一句占位文字 `(image omitted: model does not support images)`，连续几张只留一句。会话里保留原图：换成接受图片的模型后照常发送。是否接受图片取自模型目录（models.dev 的输入模态）；在模型条目里写 `imageInput` 可以覆盖，例如 `{ "name": "my-model", "imageInput": false }`。配置和目录都没有写时照常发送图片。请求检视器的 HTTP JSON 里能看到实际发出的内容。
+模型不接受图片时，每次请求把你消息里和工具结果里的图片换成一句占位文字 `(image omitted: model does not support images)`，连续几张只留一句；工具结果里是 `(tool image omitted: model does not support images)`。会话里保留原图：换成接受图片的模型后照常发送。是否接受图片取自模型目录（models.dev 的输入模态）；在模型条目里写 `imageInput` 可以覆盖，例如 `{ "name": "my-model", "imageInput": false }`。配置和目录都没有写时照常发送图片。请求检视器的 HTTP JSON 里能看到实际发出的内容。
 
 ## Responses 走 WebSocket 连接
 

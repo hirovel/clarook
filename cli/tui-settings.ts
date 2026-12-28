@@ -43,9 +43,13 @@ import { applySlotValue, currentCompactionSettings } from "./tui-slots.js";
 
 /** 模型切换只更新实际运行值;显示和保存默认值由各入口负责。 */
 export function switchModel(ctx: TuiContext, name: string): void {
-  if (ctx.work.busy) throw new Error("cannot switch models while running; press Esc first");
+  // 会话正在换或资源还在准备时,切换会落到旧会话上;回合进行中可以切。
+  if (ctx.work.preparing)
+    throw new Error("Cannot switch models while the session is preparing; try again in a moment.");
   if (!ctx.deps.settings) throw new Error("settings interface not configured");
   const choice = ctx.deps.settings.switchModel(name);
+  // 空闲时可以先选上再登录;运行中选一个没有 key 的,下一次请求就会让这一轮失败。
+  if (ctx.work.busy && choice.unavailable) throw new Error(choice.unavailable);
   ctx.agent.setProvider(choice.provider);
   applyModelChoice(ctx, choice);
 }
@@ -192,7 +196,6 @@ export function setupRead(ctx: TuiContext, def: SettingDef, scope: SetupScope): 
 }
 
 const SLOT_SETTINGS = new Set([
-  "model",
   "compaction",
   "compactionTrigger",
   "compactionTiming",
@@ -246,7 +249,7 @@ export function settingTiming(ctx: TuiContext, def: SettingDef, scope: SetupScop
   if (ctx.work.busy && SLOT_SETTINGS.has(def.key))
     return "This strategy cannot change mid-turn. Wait, or close setup and press Esc to interrupt.";
   if (DISPLAY_SETTINGS.has(def.key)) return "Changes the interface immediately.";
-  if (def.key === "effort") return "Used by the next model request.";
+  if (def.key === "effort" || def.key === "model") return "Used by the next model request.";
   if (def.key === "review" || def.key === "reviewModel")
     return "Used the next time a turn that changed files ends.";
   if (def.key === "subagents.maxConcurrent")

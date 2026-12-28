@@ -92,6 +92,8 @@ On a first start the default is `deepseek-flash`. When DeepSeek has no API key a
 
 `/model` lists the models from your config first. Type to narrow the list. Below them it adds models from the models.dev catalogue, marked `from the catalogue`, for DeepSeek, Anthropic and OpenAI when that provider has an API key. Only models that support tool calls and are not deprecated appear. The provider entry must use the official address and the protocol from the generated config; relays and other providers get no added models. The same models appear in Ctrl+P, in the model choices of `/settings` and in RPC `get_available_models`, and an extension can select them with `setModel`. A catalogue model works with its full name in `/model`, `--model`, presets and `default`, and in a resumed session. Its price, context window and thinking format come from the catalogue. Picking one does not add it to your config; to change its settings, add it to the provider's `models`.
 
+You can switch while a turn is running. The request already sent finishes with the old model, and the next request in the same turn uses the new one. The provider's cache belongs to one model, so the first request after a switch reads the whole context at the full input price. A switch is refused while a summary is being written, when the new model has no key, and when the context was compacted by the provider in a form only the old model can read.
+
 Two key actions switch to the next or previous model without opening a list: `app.model.cycleForward` and `app.model.cycleBackward`. They have no default key; bind them under `keybindings` (see [Terminal](terminal.md)). They go through every configured model, or through the `modelCycle` setting when it lists something:
 
 ```json
@@ -126,7 +128,7 @@ Only `baseUrl` and the model name change between servers. The usual addresses ar
 
 ## Models without image input
 
-When a model does not accept images, each request replaces the images in your messages and in tool results with a short placeholder, `(image omitted: model does not support images)`, one per run of images. The session keeps the original images: switch to a model that accepts them and they are sent again. Clarook takes this from the model catalog (models.dev input modalities). Set `imageInput` on a model entry to override it, for example `{ "name": "my-model", "imageInput": false }`. When neither the config nor the catalog says, images are sent. The request inspector's HTTP JSON shows what was sent.
+When a model does not accept images, each request replaces the images in your messages and in tool results with a short placeholder, `(image omitted: model does not support images)`, one per run of images; in tool results it reads `(tool image omitted: model does not support images)`. The session keeps the original images: switch to a model that accepts them and they are sent again. Clarook takes this from the model catalog (models.dev input modalities). Set `imageInput` on a model entry to override it, for example `{ "name": "my-model", "imageInput": false }`. When neither the config nor the catalog says, images are sent. The request inspector's HTTP JSON shows what was sent.
 
 ## Use a WebSocket connection for Responses
 

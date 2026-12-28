@@ -19,10 +19,10 @@ clarook packages remove npm:@example/tools
 
 扩展条目可以是 `.ts` 文件，从 npm 安装的包也一样；它在加载时编译（见[扩展](extensions.md)）。
 
-只想加载包的一部分时，在配置里用对象形式。省略某类表示全部加载，`[]` 表示不加载，模式表示只保留匹配项，`!模式` 排除，`+路径` 与 `-路径` 精确增减。筛选只能收窄包自己声明的内容。
+只想加载包的一部分时，在配置里用对象形式。省略某类表示全部加载，`[]` 表示不加载，模式表示只保留匹配项，`!模式` 排除，`+路径` 与 `-路径` 精确增减。不带通配符的名字也匹配它下面的一切，`skills/review` 就是那个技能。包声明的是整个目录时，筛选同样按里面的单个文件和单个技能算；它只能收窄包自己声明的内容。
 
 ```json
-{ "packages": [{ "source": "npm:@example/tools", "skills": [], "prompts": ["prompts/review.md"] }] }
+{ "packages": [{ "source": "npm:@example/tools", "skills": [], "prompts": ["prompts/checklist.md"] }] }
 ```
 
 包的身份取 npm 包名、去掉 ref 的 git 地址或本地绝对路径，同一个包不会加载两次。精确的 npm 版本以及 git 标签或提交是固定的：`update` 不动它们，只推进分支和版本范围。本地包原地使用，不复制。取 git 包时不会在终端上要用户名或口令：git 带 `GIT_TERMINAL_PROMPT=0` 运行，ssh 用批处理模式，除非你自己设了 `GIT_SSH_COMMAND`。私有仓库请用 git 凭据助手或 ssh agent。

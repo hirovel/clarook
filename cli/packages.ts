@@ -348,17 +348,24 @@ const globbed = (pattern: string): boolean => /[*?]/.test(pattern);
 /** 只支持 *、**、?:够表达清单与筛选,不引入第二套匹配规则。 */
 function matcher(pattern: string): (path: string) => boolean {
   const normalized = pattern.replace(/^\.\//, "").replaceAll(sep, "/");
-  // 逐段翻译:** 跨目录,* 与 ? 不跨。
+  // 不带通配符的名字指它自己和它下面的一切:写目录名就是整个目录。
+  if (!globbed(normalized)) {
+    const whole = normalized.replace(/\/$/, "");
+    return (path) => path === whole || path.startsWith(`${whole}/`);
+  }
+  // 逐段翻译:** 跨目录,* 与 ? 不跨。**/ 可以一层目录都不占,结尾的 ** 是余下的整段路径。
   const expression = normalized
     .split(/(\*\*\/?|\*|\?)/)
     .map((part) =>
-      part === "**" || part === "**/"
+      part === "**/"
         ? "(?:.*/)?"
-        : part === "*"
-          ? "[^/]*"
-          : part === "?"
-            ? "[^/]"
-            : part.replace(/[.+^${}()|[\]\\]/g, "\\$&"),
+        : part === "**"
+          ? ".*"
+          : part === "*"
+            ? "[^/]*"
+            : part === "?"
+              ? "[^/]"
+              : part.replace(/[.+^${}()|[\]\\]/g, "\\$&"),
     )
     .join("");
   const regex = new RegExp(`^${expression}$`);
@@ -395,6 +402,35 @@ function extensionEntries(root: string, directory: string): string[] {
   return found.sort();
 }
 
+/**
+ * 目录形式的声明展开成里面的一条条资源,筛选才对得上单个文件;要筛选时才展开,不筛选的目录原样交给加载器。
+ * 收哪些与加载器一致(resource-paths.ts):技能是含 SKILL.md 的目录和顶层 .md,模板与主题是顶层文件。
+ */
+function listedEntries(root: string, kind: ResourceKind, declared: readonly string[]): string[] {
+  const suffix = kind === "themes" ? ".json" : ".md";
+  const skillsIn = (directory: string, top: boolean): string[] => {
+    const entries = readdirSync(join(root, directory), { withFileTypes: true });
+    if (entries.some((entry) => entry.name === "SKILL.md")) return [directory];
+    return entries.flatMap((entry) => {
+      if (entry.name.startsWith(".") || entry.name === "node_modules") return [];
+      const path = `${directory}/${entry.name}`;
+      if (entry.isDirectory()) return skillsIn(path, false);
+      return top && entry.name.toLowerCase().endsWith(suffix) ? [path] : [];
+    });
+  };
+  return declared
+    .flatMap((path) => {
+      if (kind === "extensions" || !existsSync(join(root, path)) || !isDirectory(root, path))
+        return [path];
+      const directory = path.replace(/\/$/, "");
+      if (kind === "skills") return skillsIn(directory, true);
+      return readdirSync(join(root, directory))
+        .filter((name) => name.toLowerCase().endsWith(suffix))
+        .map((name) => `${directory}/${name}`);
+    })
+    .sort();
+}
+
 /** 包自己声明的资源,路径相对包根:有 clarook 清单按清单,否则按约定目录。 */
 export function declaredResources(root: string): PackageResources {
   const section = manifestOf(root).clarook as Partial<Record<ResourceKind, unknown>> | undefined;
@@ -423,7 +459,8 @@ export function declaredResources(root: string): PackageResources {
         selected.push(...extensionEntries(root, path));
       else selected.push(path);
     }
-    declared[kind] = [...new Set(selected)].filter((path) => !excluded.some((test) => test(path)));
+    const listing = excluded.length ? listedEntries(root, kind, selected) : selected;
+    declared[kind] = [...new Set(listing)].filter((path) => !excluded.some((test) => test(path)));
   }
   return declared;
 }
@@ -539,7 +576,10 @@ export function resolvePackages(
         typeof declared === "string" ? {} : declared;
       const resources = { extensions: [], skills: [], prompts: [], themes: [] } as PackageResources;
       for (const kind of KINDS)
-        resources[kind] = selectResources(all[kind], filters[kind]).map((path) => join(root, path));
+        resources[kind] = selectResources(
+          filters[kind]?.length ? listedEntries(root, kind, all[kind]) : all[kind],
+          filters[kind],
+        ).map((path) => join(root, path));
       packages.push({ source: text, identity: source.identity, root, resources, scope });
     } catch (error) {
       diagnostics.push({

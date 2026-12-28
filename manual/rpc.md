@@ -13,7 +13,7 @@ A client that connects to a resumed session, or reconnects mid-session, can read
 
 | Command | Fields | Response data |
 |---|---|---|
-| `get_state` | | `isStreaming`, `isCompacting`, `sessionFile`, `sessionId`, `sessionName`, `model`, `thinkingLevel`, `steeringMode`, `followUpMode`, `messageCount`, `pendingMessageCount` |
+| `get_state` | | `isStreaming`, `isCompacting`, `sessionFile`, `sessionId`, `sessionName`, `model`, `thinkingLevel`, `steeringMode`, `followUpMode`, `messageCount`, `pendingMessageCount`, `autoCompactionEnabled`, `autoRetryEnabled`, `cacheWarming` (`mode` and `status`) |
 | `get_messages` | | `messages`: the context the next request would send |
 | `get_last_assistant_text` | | `text`, or `null` when no reply has text |
 | `get_session_stats` | | message and tool counts, `tokens`, `costStatus`, and `cost` when every request has usage and a price |
@@ -29,7 +29,7 @@ These commands change the running session. They are recorded in the session jour
 | Command | Fields | Notes |
 |---|---|---|
 | `get_available_models` | | `models`: `provider` and `id` pairs, the configured models and then the [catalogue models](models.md) |
-| `set_model` | `provider`, `modelId` | Rejected while work is running, for a model outside the list, or when the provider has no key |
+| `set_model` | `provider`, `modelId` | Applies from the next request, also in the middle of a turn. Rejected while a summary is being written, for a model outside the list, when the provider has no key, or when only the current model can read the compacted context |
 | `get_available_thinking_levels` | | `levels` the current model declares, or all six when it declares none |
 | `set_thinking_level` | `level`: `off`, `low`, `medium`, `high`, `xhigh`, `max`, or `auto` to stop sending one | Applies from the next request |
 | `set_steering_mode`, `set_follow_up_mode` | `mode`: `all` or `one-at-a-time` | |
@@ -67,7 +67,7 @@ Answer `confirm` with `confirmed: true` or `false`, and dismiss any dialog with 
 
 `clarook once "task"` runs one turn and exits. Stdout carries only the result, in one of three forms. Notes, warnings and errors go to stderr, so `> file` captures the result alone.
 
-- Without options, the reply text streams to stdout. Stderr ends with `[session: FILE]`, also when a request fails.
+- Without options, the reply text streams to stdout; a provider that sends no partial text has its reply printed at the end. Stderr ends with `[session: FILE]`, also when a request fails.
 - `--json` prints one JSON object when the run ends.
 - `--events` writes every session event to stdout as one JSON line, as it is recorded. With `--json` as well, the last line is the summary with `"type": "summary"`.
 

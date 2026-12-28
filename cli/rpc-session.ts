@@ -87,7 +87,6 @@ export function sessionCommands(session: {
   };
   const switchModel = async (name: string) => {
     await session.ready();
-    if (session.busy()) throw new Error("Work is running; send abort before switching models.");
     const model = session.setModel(name);
     session.changed("model", `${model.provider}/${model.id}`);
     return model;

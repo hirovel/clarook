@@ -418,7 +418,14 @@ describe("会话恢复", () => {
             } }; }
           });
         register("first");
-        return { commands: [{ name: "update-provider", description: "Update provider",
+        // 选路途中换了模型:这次选路作废,按新选的模型发。
+        ctx.registerVirtualModel({ provider: "auto", id: "pick", route() {
+          ctx.session.setModel("plugin", "x");
+          return { model: "plugin/x" };
+        } });
+        return { commands: [{ name: "route", description: "Use the router",
+          handler() { ctx.session.setModel("auto", "pick"); }
+        }, { name: "update-provider", description: "Update provider",
           handler() { register("second", [{ name: "y", contextWindow: 128000 }]); }
         }, { name: "remove-provider", description: "Remove provider",
           handler() { ctx.unregisterProvider("plugin"); }
@@ -485,6 +492,17 @@ describe("会话恢复", () => {
       runtime.bindAgent(agent);
       await agent.prompt("First");
       await runtime.commands
+        .find((command) => command.name === "route")
+        ?.handler("", commandContext({ cwd: tmp, log }));
+      expect(runtime.choice.virtual).toBe(true);
+      const rerouted = await runtime.resolveModel({
+        events: log.events,
+        input: { messages: [] },
+        reason: "user",
+      });
+      expect(rerouted).toMatchObject({ modelLocator: "plugin/x" });
+      expect(rerouted).not.toHaveProperty("selectedModel");
+      await runtime.commands
         .find((command) => command.name === "update-provider")
         ?.handler("", commandContext({ cwd: tmp, log }));
       expect(runtime.choice).toMatchObject({ model: "x", contextWindow: 64000 });
@@ -499,7 +517,7 @@ describe("会话恢复", () => {
       expect(runtime.choice.model).toBe("x");
       expect(runtime.choice.unavailable).toBeTruthy();
       await expect(agent.prompt("Unavailable")).rejects.toThrow(/provider/i);
-      expect(refreshed).toEqual(["x", "x"]);
+      expect(refreshed).toEqual(["pick", "x", "x", "x"]);
     } finally {
       await runtime.dispose();
     }

@@ -30,6 +30,8 @@ describe("文件补全路径规则", () => {
       expect(suggestions?.items.map((item) => item.value)).toEqual([expected]);
     }
     expect(await provider.getSuggestions(["@missing/"], 0, 9, options)).toBeNull();
+    // 路径后面敲了空格就是写完了:不再弹目录清单,回车照常发送。
+    expect(await provider.getSuggestions(["Read @docs/ "], 0, 12, options)).toBeNull();
     const fileAsDirectory = "@other/notes.txt/";
     expect(
       await provider.getSuggestions([fileAsDirectory], 0, fileAsDirectory.length, options),

@@ -39,7 +39,8 @@ import {
   waitForHook,
 } from "./loop.js";
 import type { Message } from "./messages.js";
-import { type ModelResolver, modelRequestFacts } from "./model.js";
+import { compactionState } from "./messages.js";
+import { assertNativeSource, type ModelResolver, modelRequestFacts } from "./model.js";
 import type { AssistantTurn, CompleteOptions, EffortLevel, Provider } from "./provider.js";
 import { errorMessage } from "./providers/errors.js";
 import { RECORDING_FULL } from "./recording.js";
@@ -698,9 +699,21 @@ export class Agent {
     return this.opts.autoRetry ?? true;
   }
 
-  /** 手动切换模型只在空闲时进行,并记录选择事实。 */
+  /**
+   * 切换模型并记录选择事实。回合进行中也能切:已发出的请求仍用自己的适配器,从下一次请求起用新的。
+   * 正在写摘要时不能切:摘要的多次请求要用同一个模型。
+   */
   setProvider(provider: Provider): void {
-    if (this.running) throw new Error("cannot switch models while running; press Esc first");
+    if (this.running) {
+      const purpose = this.activity?.purpose;
+      if (purpose === "compact" || purpose === "branch-summary")
+        throw new Error(
+          "Cannot switch models while a summary is being written; wait or interrupt it first.",
+        );
+      // 加密的压缩结果只有原来的模型能读;现在换掉,正在跑的回合下一次请求就会失败。
+      const { native } = compactionState(this.opts.log.events);
+      if (native) assertNativeSource(provider, { messages: [], native });
+    }
     const previous = this.opts.provider;
     this.opts.provider = provider;
     try {

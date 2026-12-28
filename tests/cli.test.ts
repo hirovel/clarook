@@ -412,8 +412,12 @@ describe("真实入口(子进程)", () => {
       const state = await response("state");
       expect(state.data).toMatchObject({ isStreaming: true, pendingMessageCount: 2 });
       // 会打断或改写运行中工作的命令在忙时被拒,连接继续;清队列只交回用户输入。
+      // 换模型不打断:正在输出的请求照旧,从下一次请求起用新的。
       send("busy-model", "set_model", { provider: "test", modelId: "local" });
-      await expect(response("busy-model")).resolves.toMatchObject({ success: false });
+      await expect(response("busy-model")).resolves.toMatchObject({
+        success: true,
+        data: { provider: "test", id: "local" },
+      });
       send("busy-compact", "compact");
       await expect(response("busy-compact")).resolves.toMatchObject({ success: false });
       send("busy-shell", "bash", { command: "echo not-run" });
@@ -674,6 +678,7 @@ describe("真实入口(子进程)", () => {
         ),
       ).toEqual([
         { key: "effort", value: "low", scope: "session" },
+        { key: "model", value: "test/local", scope: "session" },
         { key: "model", value: "official/claude-opus-5-6", scope: "session" },
         { key: "model", value: "official/claude-sonnet-5-6", scope: "session" },
         { key: "model", value: "test/local", scope: "session" },
@@ -2059,6 +2064,25 @@ globalThis.fetch = (input, init) => {
     expect(plain.code, plain.stderr).toBe(0);
     expect(plain.stdout.trim()).toBe("收到:再来");
     expect(plain.stderr).toContain("[session:");
+    // 只在结束时给出整段回答的供应商也要有输出;@图片 作为图片附上,没附上的文件在 stderr 说明。
+    const quiet = join(tmp, "quiet.mjs");
+    writeFileSync(
+      quiet,
+      `export default (ctx) => { ctx.registerProvider("quiet", { models: ["whole"], requiresApiKey: false,
+        create(model) { return { model, async complete({ messages }) {
+          const user = messages.filter((m) => m.role === "user").at(-1);
+          return { text: "images " + JSON.stringify(user).split(${JSON.stringify(testImage.data)}).length, toolCalls: [], stopReason: "end" };
+        } }; } }); return {}; };`,
+    );
+    writeFileSync(join(project, "shot.png"), Buffer.from(testImage.data, "base64"));
+    writeFileSync(join(project, "big.txt"), "x".repeat(60 * 1024));
+    const attached = await run(
+      RUN,
+      ["Compare @shot.png @big.txt", "--extension", quiet, "--model", "quiet/whole"],
+      { cwd: project, env: { CLAROOK_CONFIG: cfg } },
+    );
+    expect(attached.stdout, attached.stderr).toBe("images 2\n");
+    expect(attached.stderr).toContain("@big.txt: exceeds");
     // 请求失败时会话已经在盘上:最后一行照样写出它,可以接着重试。
     const rejected = await run(RUN, ["REJECT PROBE"], {
       cwd: project,

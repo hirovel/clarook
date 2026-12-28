@@ -977,7 +977,7 @@ function layerSetting(key: string, value: unknown, where: string): unknown {
   // 自带 null 含义的键(model、effort、preservation、maxSteps、maxCost、subagents.maxSteps)不走这里。
   if (value === null) return undefined;
   const def = settingDef(key);
-  if (!def) throw new Error(`Unknown setting ${key}`);
+  if (!def) throw new Error(`Unknown setting ${key} in ${where}`);
   const shape = LAYER_SHAPES[def.type];
   const text = Array.isArray(value)
     ? def.type === "paths"
@@ -1052,9 +1052,33 @@ export function applyPreset(
     };
     for (const key of LAYER_KEYS) if (out[key] === undefined && layer[key] !== undefined) take(key);
     for (const key of LAYER_TRUTHY_KEYS) if (out[key] === undefined && layer[key]) take(key);
-    if (out.facts === undefined && layer.facts !== undefined) out.facts = layer.facts;
-    if (out.disabledTools === undefined && layer.tools?.disable)
-      out.disabledTools = layer.tools.disable;
+    // 这两段是整段取用的对象,逐键核对:写成字符串的开关、写成对象的列表不能带着原值跑到用的时候才出错。
+    const section = <T extends object>(
+      name: string,
+      value: T | null | undefined,
+    ): T | undefined => {
+      if (value === null || value === undefined) return undefined;
+      if (typeof value !== "object" || Array.isArray(value))
+        throw new Error(
+          `Invalid ${name} ${JSON.stringify(value)} in ${where}: ${name} takes an object`,
+        );
+      return value;
+    };
+    section("prompt", layer.prompt);
+    const facts = section("facts", layer.facts);
+    if (facts) {
+      const checked = Object.fromEntries(
+        Object.entries(facts)
+          .map(([key, value]) => [key, setting(`facts.${key}`, value)])
+          .filter(([, value]) => value !== undefined),
+      );
+      if (out.facts === undefined) out.facts = checked;
+    }
+    const disable = section("tools", layer.tools)?.disable;
+    if (disable !== undefined) {
+      const names = setting("tools.disable", disable) as string[] | undefined;
+      if (out.disabledTools === undefined) out.disabledTools = names ?? [];
+    }
     if (out.systemPromptFile === undefined && layer.systemPromptFile)
       out.systemPromptFile = setting("systemPromptFile", layer.systemPromptFile) as string;
     if (out.appendSystemPromptFile === undefined && layer.appendSystemPromptFile)

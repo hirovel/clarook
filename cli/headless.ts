@@ -15,7 +15,6 @@ import { SessionWork } from "../src/session-work.js";
 import { getSetting, PRESET_SETTINGS, setSetting } from "../src/settings.js";
 import { setupSnapshot } from "../src/setup.js";
 import { TaskSessions, unreadableChildNotice } from "../src/subagent.js";
-import { expandFileRefs } from "./attachments.js";
 import {
   bootstrap,
   openSession,
@@ -25,6 +24,7 @@ import {
   userSettings,
 } from "./bootstrap.js";
 import { cacheWarmingOptions } from "./cache-warming.js";
+import { attachRefs, readRefImages } from "./clipboard-input.js";
 import {
   commandCatalogue,
   commandParts,
@@ -213,6 +213,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     });
   // 一次性纯文本输出:流式回复写到 stdout,末尾不一定有换行。stderr 行之前先补上,免得接在回复后面。
   let lineOpen = false;
+  /** 这次请求的文字已经边收边写出去了。 */
+  let printed = false;
   const endLine = () => {
     if (lineOpen) process.stdout.write("\n");
     lineOpen = false;
@@ -398,6 +400,10 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     // 只有原始输入能调用模板或技能;扩展变换过的正文不再解释。
     const invoked = (source: string, text: string, transformed: boolean) =>
       transformed ? text : (expandInvocation(source, invocable()) ?? text);
+    // 没附上的写到标准错误,标准输出只有回答;图片被缩放过也说一句。
+    const reportAttachment = (line: string, skipped: boolean) => {
+      if (skipped || line.includes(" as an image. ")) console.error(plainDisplayText(`◇ ${line}`));
+    };
     /** 为当前 session 建立运行绑定;换会话时在同一组变量上重建。返回 false 表示已在退出。 */
     const bind = async (directory = process.cwd()): Promise<boolean> => {
       const late = new LateTools(
@@ -537,13 +543,15 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
             !args.events && {
               onStream: (update) => {
                 // 上一段回答没有以换行结尾:下一次请求的文字另起一行。
-                if (update.type === "attempt/start" && lineOpen) {
-                  process.stdout.write("\n");
+                if (update.type === "attempt/start") {
+                  if (lineOpen) process.stdout.write("\n");
                   lineOpen = false;
+                  printed = false;
                 }
                 if (!fatalDetail && update.type === "text/delta" && update.delta) {
                   process.stdout.write(update.delta);
                   lineOpen = !update.delta.endsWith("\n");
+                  printed = true;
                 }
               },
             }),
@@ -838,17 +846,25 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
           }
           const deliverAs =
             type === "steer" ? "steer" : type === "follow_up" ? "followUp" : streamingBehavior;
+          const refs = await readRefImages(message, runtime.cwd);
+          const attached = [...(images ?? []), ...refs.images.values()];
           return current().submit(message, {
             source: "rpc",
             ...(deliverAs && { deliverAs }),
             ...(type !== "prompt" && { queueOnly: true }),
-            ...(images && { images }),
+            ...(attached.length && { images: attached }),
             prepare(text, transformed) {
               if (type === "prompt" && agent.running && !streamingBehavior)
                 throw new Error(
                   "Agent is streaming. Specify streamingBehavior to steer or follow up.",
                 );
-              return expandFileRefs(message, runtime.cwd, invoked(message, text, transformed)).text;
+              return attachRefs(
+                message,
+                runtime.cwd,
+                invoked(message, text, transformed),
+                refs,
+                reportAttachment,
+              );
             },
           });
         },
@@ -870,10 +886,12 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     recordSetup();
     const startIndex = log.events.length;
     onceStart = startIndex;
+    const refs = await readRefImages(prompt, runtime.cwd, shutdown.signal);
     const admission = await work.submit(prompt, {
       source: "once",
+      ...(refs.images.size && { images: [...refs.images.values()] }),
       prepare: (text, transformed) =>
-        expandFileRefs(prompt, runtime.cwd, invoked(prompt, text, transformed)).text,
+        attachRefs(prompt, runtime.cwd, invoked(prompt, text, transformed), refs, reportAttachment),
     });
     if (admission.status === "accepted" && admission.queued)
       throw new Error("One-shot input was queued without starting a turn");
@@ -897,7 +915,12 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     if (args.json) {
       const summary = summarize(fresh, startIndex, text, outcome, sessionFile, choice.model);
       emitResult = () => printSummary({ ...summary, ok: !truncated });
-    } else if (!args.events) endLine();
+    } else if (!args.events) {
+      // 有的供应商只在结束时给出整段回答,没有逐段的文字可写:这里补上。
+      if (text && !printed) process.stdout.write(text);
+      lineOpen ||= !!text && !printed && !text.endsWith("\n");
+      endLine();
+    }
     // 答案是在没有这些服务器的情况下给出的。
     for (const { name, state } of runtime.mcp.sources())
       if (state === "connecting")

@@ -1694,7 +1694,15 @@ describe("Streamable HTTP · modern", () => {
     expect(seen).toHaveLength(sentBefore + 1);
     const client = new McpClient("framing", { url }, { requestTimeoutMs: 500 });
     try {
-      for (const mode of ["crlf", "open", "invalid", "primed", "ended", "broken"] as const) {
+      for (const mode of [
+        "crlf",
+        "open",
+        "invalid",
+        "primed",
+        "ended",
+        "broken",
+        "asks",
+      ] as const) {
         let disconnected!: () => void;
         const closed = new Promise<void>((resolve) => {
           disconnected = resolve;
@@ -1711,7 +1719,10 @@ describe("Streamable HTTP · modern", () => {
           const result = JSON.stringify({
             jsonrpc: "2.0",
             id: message.id,
-            result: { content: [{ type: "text", text: mode }] },
+            result:
+              mode === "asks"
+                ? { resultType: "input_required", inputRequests: {} }
+                : { content: [{ type: "text", text: mode }] },
           });
           if (mode === "invalid") res.write("data: {broken}\n\n");
           else if (mode === "primed") res.end(`id: 1\ndata: \n\ndata: ${result}\n\n`);
@@ -1723,6 +1734,9 @@ describe("Streamable HTTP · modern", () => {
         };
         const result = client.callTool("echo", { text: mode });
         if (mode === "invalid") await expect(result).rejects.toThrow(/JSON/);
+        // 服务器还要问用户:不是空的成功。
+        else if (mode === "asks")
+          await expect(result).rejects.toThrow("requires unsupported additional interaction");
         else if (mode === "ended" || mode === "broken") {
           // 没有答案就断开:不等到超时,也不当作没有执行。
           const lost = await result.catch((error: Error) => error);

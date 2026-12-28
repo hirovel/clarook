@@ -1420,7 +1420,9 @@ export async function prepareSessionRuntime(options: {
         get model() {
           return options.current?.()?.model ?? prepareChoice(choice, compaction);
         },
-        resolveModel: (request: import("../src/model.js").ModelResolveRequest) => {
+        resolveModel: function resolve(
+          request: import("../src/model.js").ModelResolveRequest,
+        ): ReturnType<import("../src/model.js").ModelResolver> {
           // 这些拒绝都发生在用户消息入日志之后:日志只追加,它留在对话里,随下一条一起发出。报错照实说。
           // 循环开的一轮也是 user 消息,但不是用户亲手发的:不对它说这句。
           const refuse = (message: string) =>
@@ -1452,13 +1454,18 @@ export async function prepareSessionRuntime(options: {
                 `This session's estimated cost ${fmtUsd(spent)} has reached maxCost ${fmtUsd(args.maxCost)}, so nothing was sent. Raise maxCost with --max-cost, or save a higher one in /settings and restart, to continue.`,
               );
           }
-          const resolved = registry.resolveModel(locator, request, log, () => {
+          const unchanged = () => {
             const current = options.current?.()?.choice ?? choice;
-            return (
-              !rootExtensions.state.closed &&
-              locator === `${current.providerName}/${current.model}` &&
-              !current.unavailable
-            );
+            return locator === `${current.providerName}/${current.model}`;
+          };
+          const attempt = registry.resolveModel(locator, request, log, () => {
+            const current = options.current?.()?.choice ?? choice;
+            return !rootExtensions.state.closed && unchanged() && !current.unavailable;
+          });
+          // 运行中可以换模型:虚拟模型还在选路时换掉了,就按新选的重新解析,不让这一轮失败。
+          const resolved = attempt.catch((error: unknown) => {
+            if (rootExtensions.state.closed || request.signal?.aborted || unchanged()) throw error;
+            return resolve(request);
           });
           if (args.maxCost === undefined || !selected.virtual) return resolved;
           return Promise.resolve(resolved).then((model) => {

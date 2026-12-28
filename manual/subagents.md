@@ -2,7 +2,7 @@
 
 The `userMessagesOnly` child scope inherits prior user messages with current edits and exclusions applied, including early requirements covered by compaction. Tool results and assistant steps are omitted. Those early messages can increase child input size.
 
-The `task` tool delegates work to a child context. Follow up by passing the exact ID from its result as `resume`. New children use `sub-` plus a full UUID, so copying parent history cannot reassign an earlier child's handle to a new task. The terminal shows short `sub #N` labels; these are display numbers, not resume IDs. Existing `sub-N` handles still refer only to their original child logs. Copying parent history does not copy child logs.
+The `task` tool delegates work to a child context. It is off by default: turn on `subagent` in `/settings`, or start with `--subagent`. Follow up by passing the exact ID from its result as `resume`. New children use `sub-` plus a full UUID, so copying parent history cannot reassign an earlier child's handle to a new task. The terminal shows short `sub #N` labels; these are display numbers, not resume IDs. Existing `sub-N` handles still refer only to their original child logs. Copying parent history does not copy child logs.
 
 In the TUI, use Ctrl+O to fully expand a child card and inspect its own recorded scope name, original model and tools, steps per run and remaining delegation depth. Built-in scope descriptions are references; custom scopes can reuse those names. `No numeric limit` does not override a custom termination policy. Missing or invalid identity is shown as unavailable and does not enable resume. Ctrl+R inspects the child’s actual requests and context in read-only mode.
 

@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- You can switch models while a turn is running, with `/model`, `set_model` over RPC or `setModel` in an extension. The request already sent finishes with the old model and the next one uses the new model. RPC clients no longer get an error for `set_model` during a turn.
 - `/inspect` opens on pages you can turn: `Tab` moves between requests, events, compactions, the timeline, composition and the overview pages, and each page updates while a turn runs.
 - `/pipeline` shows about how many tokens compacting now would replace, or why nothing can be compacted. `/compact` writes the same estimate before it starts.
 - A sub-agent in `/tasks` opens on its outcome: state, time, requests, cost, failure reason and result, or what it is doing now. IDs, paths and the full brief moved to **Details**. Its log is divided by request and drawn like the conversation; `Ctrl+O` shows every record.
@@ -16,6 +17,13 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 ### Fixed
 
 - **A write that fails halfway no longer destroys the file.** When the disk is full or a quota is reached, `write`, `edit` and `/files` put the earlier contents back, and say so when they cannot.
+- `clarook once` and `clarook rpc` attach images named with `@shot.png`, as the interface does, and say on stderr which files were not attached. Both used to drop them silently.
+- `clarook once` prints the reply of a provider that sends no partial text; it printed nothing.
+- Package filters work on single prompts, skills and themes of a package that declares whole directories, and a pattern ending in `**` matches everything below it.
+- Settings of the wrong type under `tools`, `facts` and `prompt` stop startup and name the file. `tools: "bash"` was ignored, and `facts.repeats: "off"` turned the fact on.
+- Pressing Enter after `@file` and a space sends the message instead of inserting the first file of the directory.
+- An MCP tool that asks for more input from the user returns an error instead of an empty success.
+- The manual was checked against the program statement by statement; the ones that were wrong or missing are corrected.
 - Code blocks in replies show hidden and direction-changing characters as code points, so the code you read is the code you copy.
 - **A session no longer gets stuck on content a server rejects.** Half an emoji left by truncation, NUL bytes in command output or tool arguments, text blocks with only whitespace, and damaged PNG files stayed in the history, so every later request failed too. The first two are replaced in the request, blank blocks are left out, and a damaged PNG is re-encoded or reported instead of sent.
 - Compaction no longer runs at every step when the system prompt, tools and recent history alone exceed the threshold. It waits until the history has grown by 10% of the threshold and says why once.

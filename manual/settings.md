@@ -39,7 +39,7 @@ If a chosen part is not loaded, for example after resuming with a different set 
 | `CLAROOK_CREDENTIALS` | Path of the file where `/login` saves keys. | `credentials.json` in `CLAROOK_HOME` |
 | `CLAROOK_SESSIONS` | Directory for session files. Wins over `sessionsDir` in the config. | `sessions/<project>/` in `CLAROOK_HOME` |
 | `CLAROOK_SHELL` | Bash executable for the `bash` tool and your `!` commands. | `bash` on `PATH`; Git Bash on Windows (see [Terminal](terminal.md)) |
-| `CLAROOK_POWERSHELL` | PowerShell executable for the `powershell` tool. Setting it also offers the tool outside Windows. | found on `PATH` or in the standard folders |
+| `CLAROOK_POWERSHELL` | PowerShell executable for the `powershell` tool. With it set, the `powershell` setting works outside Windows too. | found on `PATH` or in the standard folders |
 | `CLAROOK_CONTEXT_WINDOW` | Context window that `clarook replay` uses for its context breakdown. | `131072` |
 | the variable named by a provider's `apiKeyEnv` | That provider's key. It wins over the credentials file. The built-in providers use `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`. | none |
 | `HTTPS_PROXY`, `HTTP_PROXY` (or lowercase) | Proxy for the requests Clarook makes itself: model providers, the model catalogue, the release check, `fetch` and MCP servers, in the interface, `once`, `rpc` and the `update`, `packages`, `mcp`, `llama` and `themes` commands. Programs Clarook starts, such as npm and git, follow their own proxy rules. Credentials in the proxy URL are used and never printed; an address that cannot be parsed stops startup with one line that does not repeat it. | direct connection |

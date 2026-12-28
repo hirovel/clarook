@@ -168,7 +168,7 @@ export class SessionSelector extends Palette {
         { label: "Keep session", note: path, current: true },
         {
           label: "Delete permanently",
-          note: `${path}\nDelete this log and its trace, MCP, recording and input sidecars.\nIndependent tasks and project files stay. This cannot be undone.`,
+          note: `${path}\nDeletes this session's log, its trace, MCP, recording and input files, and the sessions of its sub-agents.\nProject files stay. This cannot be undone.`,
         },
       ],
       `${K.move} choose · ${K.enter} confirm · ${K.esc} keep session`,

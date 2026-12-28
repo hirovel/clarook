@@ -13,7 +13,7 @@
 
 | 命令 | 字段 | 回执 data |
 |---|---|---|
-| `get_state` | | `isStreaming`、`isCompacting`、`sessionFile`、`sessionId`、`sessionName`、`model`、`thinkingLevel`、`steeringMode`、`followUpMode`、`messageCount`、`pendingMessageCount` |
+| `get_state` | | `isStreaming`、`isCompacting`、`sessionFile`、`sessionId`、`sessionName`、`model`、`thinkingLevel`、`steeringMode`、`followUpMode`、`messageCount`、`pendingMessageCount`、`autoCompactionEnabled`、`autoRetryEnabled`、`cacheWarming`（`mode` 与 `status`） |
 | `get_messages` | | `messages`：下一次请求将发送的上下文 |
 | `get_last_assistant_text` | | `text`；没有带正文的回答时为 `null` |
 | `get_session_stats` | | 消息与工具计数、`tokens`、`costStatus`；全部请求都有用量和价格时给出 `cost` |
@@ -29,7 +29,7 @@
 | 命令 | 字段 | 说明 |
 |---|---|---|
 | `get_available_models` | | `models`：`provider` 与 `id`，先是已配置的模型，然后是[目录里的模型](models.md) |
-| `set_model` | `provider`、`modelId` | 运行中、模型不在列表内或供应商缺少 key 时拒绝 |
+| `set_model` | `provider`、`modelId` | 从下一次请求起生效，一轮进行中也可以换。正在写摘要、模型不在列表内、供应商缺少 key，或压缩过的上下文只有当前模型能读时拒绝 |
 | `get_available_thinking_levels` | | 当前模型声明的 `levels`；未声明时给出全部六级 |
 | `set_thinking_level` | `level`：`off`、`low`、`medium`、`high`、`xhigh`、`max`，或用 `auto` 表示不再发送 | 下一次请求生效 |
 | `set_steering_mode`、`set_follow_up_mode` | `mode`：`all` 或 `one-at-a-time` | |
@@ -67,7 +67,7 @@
 
 `clarook once "任务"` 跑一轮就退出。标准输出只放结果，形式有三种。说明、警告与错误写到标准错误，所以 `> 文件` 只收到结果。
 
-- 不加选项时，回答文字流式写到标准输出。标准错误最后一行是 `[session: 文件]`，请求失败时也有。
+- 不加选项时，回答文字流式写到标准输出。供应商不给逐段文字时，结束后打印整段回答。标准错误最后一行是 `[session: 文件]`，请求失败时也有。
 - `--json` 在运行结束时打印一个 JSON 对象。
 - `--events` 把每条会话事件按记录顺序写到标准输出，一行一个 JSON。同时加 `--json` 时，最后一行是带 `"type": "summary"` 的汇总。
 

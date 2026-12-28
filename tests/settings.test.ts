@@ -98,6 +98,15 @@ describe("开关登记表", () => {
       "prompt.sections: bogus is not one of",
     );
     expect(shape({ prompt: { memory: "yes" } })).toThrow("prompt.memory takes true or false");
+    // 整段是对象的键:段本身和段里的每一项都核对。
+    expect(shape({ prompt: "short" })).toThrow(/^Invalid prompt "short" in defaults of .+object$/);
+    expect(shape({ tools: ["bash"] })).toThrow(
+      /^Invalid tools \["bash"\] in defaults of .+object$/,
+    );
+    expect(shape({ tools: { disable: { bash: true } } })).toThrow(
+      "tools.disable takes a list of names",
+    );
+    expect(shape({ facts: { repeats: "off" } })).toThrow("facts.repeats takes true or false");
     expect(shape({ prompt: { skills: { mode: "sometimes" } } })).toThrow(
       "prompt.skills.mode takes manual · auto",
     );

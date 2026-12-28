@@ -304,7 +304,10 @@ export class McpClient {
       opts.timeoutMs,
       opts.signal,
       name,
-    )) as McpCallResult;
+    )) as McpCallResult & { resultType?: unknown };
+    // 服务器还要问用户才算完:这时没有结果,不能当成空的成功交给模型。
+    if (r.resultType !== undefined && r.resultType !== "complete")
+      throw new Error(`mcp ${this.name}: tools/call requires unsupported additional interaction`);
     return { ...r, content: Array.isArray(r.content) ? r.content : [] };
   }
 

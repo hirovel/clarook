@@ -19,10 +19,10 @@ Installed packages are declared in `packages` in your config and load at the nex
 
 An extension entry can be a `.ts` file, also in a package installed from npm; it is compiled when it loads (see [Extensions](extensions.md)).
 
-To load only part of a package, use the object form in config. Omit a type to load all of it, use `[]` for none, patterns to keep matches, `!pattern` to exclude, and `+path` or `-path` for one exact path. Filters only narrow what the package declares.
+To load only part of a package, use the object form in config. Omit a type to load all of it, use `[]` for none, patterns to keep matches, `!pattern` to exclude, and `+path` or `-path` for one exact path. A name without wildcards also matches everything below it, so `skills/review` is that skill. Filters see single files and single skills even when the package declares whole directories, and they only narrow what it declares.
 
 ```json
-{ "packages": [{ "source": "npm:@example/tools", "skills": [], "prompts": ["prompts/review.md"] }] }
+{ "packages": [{ "source": "npm:@example/tools", "skills": [], "prompts": ["prompts/checklist.md"] }] }
 ```
 
 A package is identified by its npm name, its git address without the ref, or its absolute local path, so the same package is not loaded twice. Exact npm versions and git tags or commits are pinned: `update` leaves them alone and moves only branches and version ranges. Local packages are used in place, not copied. Fetching a git package never asks for a user name or passphrase on the terminal: git runs with `GIT_TERMINAL_PROMPT=0`, and ssh in batch mode unless you set `GIT_SSH_COMMAND` yourself. For a private repository, use a git credential helper or an ssh agent.

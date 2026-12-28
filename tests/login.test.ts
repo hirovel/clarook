@@ -334,9 +334,12 @@ describe("没有 key 的界面", () => {
   it("启动即弹登录对话框;发消息被拦住并重新打开;走完流程后模型切过去", async () => {
     const calls: string[] = [];
     let failSwitch = false;
+    let keyless = false;
+    let held: Promise<void> | undefined;
     const real: Provider = {
       model: "deepseek-v4-pro",
       async complete() {
+        await held;
         return { text: "hello from the real model", toolCalls: [], stopReason: "end" };
       },
     };
@@ -350,6 +353,7 @@ describe("没有 key 的界面", () => {
           model: "deepseek-v4-pro",
           providerName: "deepseek",
           contextWindow: 128000,
+          ...(keyless && { unavailable: "Fixture model has no key" }),
         };
       },
       setKey: (p, k) => calls.push(`set:${p}:${k}`),
@@ -421,6 +425,26 @@ describe("没有 key 的界面", () => {
     term.feed("\r");
     term.feed("\r");
     expect(app.dialogLines()).toEqual([]);
+
+    // 回合进行中可以换模型,并说明从哪里起用;没有 key 的不换,免得下一次请求让这一轮失败。
+    let release = () => {};
+    held = new Promise((done) => {
+      release = done;
+    });
+    const turn = app.submit("long task");
+    await tick();
+    const switches = () => log.events.filter((e) => e.type === "session/model").length;
+    const before = switches();
+    keyless = true;
+    await app.command("/model deepseek/deepseek-v4-pro");
+    expect(doc(app)).toContain("Fixture model has no key");
+    expect(switches()).toBe(before);
+    keyless = false;
+    await app.command("/model deepseek/deepseek-v4-pro");
+    expect(doc(app)).toContain("from the next request");
+    expect(switches()).toBe(before + 1);
+    release();
+    await turn;
     app.stop();
   });
 

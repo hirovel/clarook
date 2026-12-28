@@ -162,6 +162,10 @@ describe("Agent", () => {
     });
     const work = agent.compact();
     await tick();
+    // 摘要的几次请求要用同一个模型:这时不能换。
+    expect(() => agent.setProvider({ ...refreshed, model: "other" })).toThrow(
+      "while a summary is being written",
+    );
     agent.refreshProvider(refreshed);
     release();
     await expect(work).resolves.toBe("idle");
@@ -919,11 +923,12 @@ describe("Agent", () => {
         return { text: "new model reply", toolCalls: [], stopReason: "end" };
       },
     };
-    const beforeSwitch = JSON.stringify(log.events);
-    expect(() => agent.setProvider(replacement)).toThrow("cannot switch models while running");
+    const beforeSelect = JSON.stringify(log.events);
     expect(() => agent.selectHistory(0)).toThrow(/running|idle|finish/);
-    expect(agent.provider).toBe(provider);
-    expect(JSON.stringify(log.events)).toBe(beforeSwitch);
+    expect(JSON.stringify(log.events)).toBe(beforeSelect);
+    // 运行中可以换模型:已发出的请求仍由原来的回答,下一次请求起用新的。
+    agent.setProvider(replacement);
+    expect(agent.provider).toBe(replacement);
 
     agent.enqueue("插话", { images: [testImage] }); // 运行中 → 排队
     const viewed = agent.pending.find((item) => item.text === "插话")?.images;
@@ -948,15 +953,17 @@ describe("Agent", () => {
     expect(types.indexOf("user/message", types.indexOf("tool/result"))).toBeLessThan(
       types.lastIndexOf("assistant/message"),
     );
-    expect(calls).toBe(4);
-    expect(replacementCalls).toBe(0);
+    expect([calls, replacementCalls]).toEqual([1, 3]);
     expect(
       log.events.filter((event) => event.type === "request").map((event) => event.model),
-    ).toEqual(["fake", "fake", "fake", "fake"]);
+    ).toEqual(["fake", "replacement", "replacement", "replacement"]);
+    agent.setProvider(provider);
     agent.setProvider(replacement);
     await agent.prompt("空闲后切换模型");
-    expect(replacementCalls).toBe(1);
+    expect(replacementCalls).toBe(4);
     expect(log.events.filter((event) => event.type === "session/model")).toMatchObject([
+      { model: "replacement" },
+      { model: "fake" },
       { model: "replacement" },
     ]);
     expect(log.events.filter((event) => event.type === "request").at(-1)?.model).toBe(
@@ -974,7 +981,7 @@ describe("Agent", () => {
     await agent.retry();
     await Promise.all([immediate, ...reentrant]);
     expect(observedRunning).toEqual([true, true]);
-    expect(replacementCalls).toBe(3);
+    expect(replacementCalls).toBe(6);
     expect(log.events.filter((event) => event.type === "context/drop")).toHaveLength(1);
     expect(
       log.events.filter(
