@@ -58,6 +58,16 @@ Attachments come from your original input, independently of prompt-template subs
 
 A text-only response that reaches its output or context limit is kept as incomplete and stops without automatic continuation. Tool calls in a truncated response are not executed. One case is handled as a context overflow instead: the response stopped at the limit with no output at all and the input filled the context window. Clarook then compacts once and sends the request again; the empty response is not kept.
 
+## Usage across sessions
+
+`/inspect usage-all` and `clarook sessions usage` add up every saved session. A calendar shows tokens per local day, one column per week, with as many weeks as fit the width: 36 in an interface of 80 columns, at most 53. The legend under it gives the token range of each shade; each shade starts at three times the one before, and the darkest reaches the busiest day shown. Below it, one table by model and one by project give requests, input plus output tokens, the cached share of the input, and the estimated cost. A project is the directory name of the session's working directory; two directories with the same name get a short suffix. Twelve rows are listed and the rest summed in one row.
+
+The numbers are worked out from the session files each time and no summary is stored. The page reads in the background, shows its progress and stops when you leave it. With the default session folder it reads the folders of all projects. With `sessionsDir` or `CLAROOK_SESSIONS` set, or `clarook sessions usage --dir D`, it reads that one directory. Deleted sessions and sessions kept elsewhere are not counted, and pruning lowers the totals.
+
+Each request counts once. A fork, a duplicate, an extracted session or a sub-agent that starts from the conversation carries copies of earlier requests; the copies add nothing. Requests a sub-agent makes itself are counted, once. A session open across midnight is split by the time each request was sent. Failed and interrupted requests count as requests, with the tokens they reported. As in **By session**, cache-warming refreshes count as requests, and model calls made by scripts add tokens and cost but no requests.
+
+`price unknown` marks a model without a price. A cost with `≥` leaves something out, and a line below the tables says how many tokens had no price and how many requests came back without usage. Costs use the current prices, not the prices of the day, and are not a bill. The command knows prices from the config and the model catalogue; a model registered by an extension has its price only in the interface.
+
 ## Sessions in a worktree
 
 `clarook --worktree NAME` runs the session in its own git worktree, so its edits do not touch your main checkout. It works for the interface and for `clarook once`. Without a name Clarook picks one from the date and time, such as `wt-1216-1730`. In a one-shot run, write the task before `--worktree` or pass it with `--prompt`, because the word after `--worktree` is read as the name.

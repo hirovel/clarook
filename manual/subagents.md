@@ -87,3 +87,11 @@ When the review cannot finish (an unreadable final message, an error, `maxCost`,
 **Cost.** One reviewer session per `/review`; a change of 22 files took a small model more than 20 steps. Its requests count toward `maxCost`, and it stops when the cap is reached.
 
 **Name.** A built-in command wins over a prompt template or skill of the same name, so a `review` template or skill is no longer reachable as `/review` in the terminal UI; `/resources` says which one is shadowed. An extension that registers a `review` command now gets the error `conflicts with built-in /review`, as for any built-in name.
+
+## Background processes
+
+A command such as `npm run dev > dev.log 2>&1 &` leaves a process running after the call returns. On Linux and macOS the TUI remembers it in memory: the status line shows `Background: 1 process`, and `/tasks` lists it after the tasks with its command, age and one process ID. This covers the model's `bash` calls, commands you run with `!`, checks after an edit and the `bash` calls of sub-agents. All of them belong to this Clarook process, so the list stays the same when you switch sessions. The model is not told about it.
+
+Select the row and press `x` to stop the process and everything else in its process group. This sends `SIGKILL`, as Esc does for a running command. Just before the signal, Clarook checks that at least one process it saw earlier is still there, by process ID and start time. If it finds none, it sends nothing and shows a command to look at the group yourself. A process that ends leaves the list within a few seconds.
+
+Clarook stops none of these when it exits. It prints one line for each, such as `Still running: npm run dev > dev.log 2>&1 & · 4m 10s · stop: kill -- -48213`. A program that starts its own session or process group, for example with `setsid`, is not listed. Neither are commands stopped by Esc or a timeout, processes from an earlier run of Clarook, or anything on Windows.

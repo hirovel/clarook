@@ -1,18 +1,21 @@
 // `clarook sessions`:列出会话目录,或按时间 / 条数清理。不加 --yes 只打印将要删什么。
 // 用法:clarook sessions [--dir D]
+//       clarook sessions usage [--dir D]
 //       clarook sessions prune (--older-than 30d | --keep 20) [--dir D] [--yes]
 
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { loadConfig } from "../src/config.js";
+import type { Price } from "../src/cost.js";
 import { EventLog } from "../src/log.js";
 import { Recording } from "../src/recording.js";
 import { sessionName, setSessionName } from "../src/session-name.js";
 import { TaskSessions, unreadableChildNotice } from "../src/subagent.js";
-import { sessionsDir } from "./bootstrap.js";
+import { bootstrap, sessionsDir } from "./bootstrap.js";
 import { environmentFor } from "./prompt.js";
 import { prepareSessionDirectory } from "./session-directory.js";
 import { defaultSessionHtmlPath, exportSessionFile } from "./session-export.js";
+import { scanUsage, usageDirectories, usageText } from "./session-usage.js";
 import {
   copySession,
   legacySessionsHint,
@@ -22,10 +25,12 @@ import {
   sessionRows,
 } from "./sessions.js";
 import { plainDisplayText } from "./tui-format.js";
+import { wrapTextWithAnsi } from "./ui/index.js";
 
 const argv = process.argv.slice(2);
 const USAGE_SESSIONS = `Usage
   clarook sessions [--dir D]                                 list session files, newest first
+  clarook sessions usage [--dir D]                           tokens and cost of all saved sessions by day, model and project
   clarook sessions prune --older-than 30d [--dir D] [--yes]  delete sessions started more than 30 days ago (12h = hours)
   clarook sessions prune --keep 20 [--dir D] [--yes]         keep only the 20 most recent
   clarook sessions directory FILE DIRECTORY                bind a session to this directory
@@ -186,8 +191,8 @@ try {
       "--keep": "value",
       "--yes": "switch",
     });
-  else if (sub === undefined || sub === "list" || sub.startsWith("--"))
-    checkOptions(sub === "list" ? 1 : 0, { "--dir": "value" });
+  else if (sub === undefined || sub === "list" || sub === "usage" || sub.startsWith("--"))
+    checkOptions(sub === "list" || sub === "usage" ? 1 : 0, { "--dir": "value" });
   const dir: string = flag("--dir") ?? configuredDir();
   if (sub === "prune") {
     const older = flag("--older-than");
@@ -211,6 +216,22 @@ try {
           : `would delete ${r.removed.length} sessions (${mb} MB) from ${dir}/; ${r.kept} kept. Add --yes to delete.`,
       );
     }
+  } else if (sub === "usage") {
+    let priceFor: ((model: string) => Price | undefined) | undefined;
+    try {
+      priceFor = bootstrap().settings.priceFor;
+    } catch (error) {
+      console.error(`Prices are not available: ${(error as Error).message}`);
+    }
+    // 明写的目录只读那一个;缺省的会话目录按项目分开,读全部项目。
+    const report = await scanUsage(
+      flag("--dir") === undefined ? await usageDirectories(dir) : [dir],
+      { priceFor: (model) => priceFor?.(model) },
+    );
+    const width = Math.min(process.stdout.columns || 100, 120);
+    if (report)
+      for (const line of usageText(report, width).split("\n"))
+        console.log(wrapTextWithAnsi(line, width).join("\n"));
   } else if (sub === undefined || sub === "list" || sub.startsWith("--")) {
     const list = listSessions(dir);
     if (list.length === 0) {

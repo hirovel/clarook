@@ -2,9 +2,15 @@
 
 import type { AgentEvent } from "../src/events.js";
 import { isActiveTask, type TaskRun, unreadableChildNotice } from "../src/subagent.js";
+import {
+  type BackgroundProcess,
+  backgroundProcesses,
+  byHand,
+  stopBackgroundProcess,
+} from "./background-processes.js";
 import { resultLines, resultView, summaryLine } from "./cards.js";
 import { eventSummary } from "./inspector-events.js";
-import { imageSlots, plural } from "./inspector-format.js";
+import { fmtDuration, imageSlots, plural } from "./inspector-format.js";
 import { collectRequests } from "./inspector-requests.js";
 import { K, keyLabel, pressed } from "./keybindings.js";
 import { childName, runEvents, spanUsage } from "./task-view.js";
@@ -14,6 +20,7 @@ import { childEventLines } from "./tui-child.js";
 import type { TuiContext } from "./tui-context.js";
 import { plainDisplayText } from "./tui-format.js";
 import { DetailPager } from "./tui-palette.js";
+import { processCommand } from "./tui-status.js";
 import {
   type Component,
   expandImageSlots,
@@ -107,9 +114,7 @@ function taskStatus(run: TaskRun): string {
 }
 
 function elapsed(run: TaskRun): string {
-  const milliseconds = run.durationMs ?? Date.now() - Date.parse(run.startedAt);
-  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
-  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  return fmtDuration(run.durationMs ?? Date.now() - Date.parse(run.startedAt));
 }
 
 function reportState(run: TaskRun): string {
@@ -144,11 +149,16 @@ function eventImageSlots(event: AgentEvent): string[] {
   }
 }
 
+/** 列表里的一行:一次任务运行,或一个仍在跑的后台进程组。 */
+type Row = { key: string; run: TaskRun } | { key: string; process: BackgroundProcess };
+
 /** 单一列表/详情状态;实时重画从TaskSessions取得新快照,不复制运行状态。 */
 export class TasksView implements Component {
   private selected = 0;
-  /** 选中的那次运行:行序变化(新任务插在审查者之前)时光标跟着它走。 */
-  private selectedRun: string | undefined;
+  /** 选中的那一行:行序变化(新任务插在审查者之前)时光标跟着它走。 */
+  private selectedKey: string | undefined;
+  /** 停后台进程没有成功的原因;下一次按键清掉。 */
+  private refusal: string | undefined;
   private mode: "list" | "result" | "log" | "stop-all" = "list";
   private readonly pager = new DetailPager();
   /** 日志里的工具结果与对话此刻的折叠状态相反;只在这一页切换,不动对话。 */
@@ -158,22 +168,23 @@ export class TasksView implements Component {
 
   invalidate(): void {}
 
-  /** 模型派的任务按开始时间在前,审查者在后:打开时选中的是派出去的任务。 */
-  private runs(): TaskRun[] {
+  /** 模型派的任务按开始时间在前,审查者其次,后台进程最后:打开时选中的是派出去的任务。 */
+  private rows(): Row[] {
     const all = this.ctx.deps.tasks?.runs() ?? [];
-    const runs = [
+    const rows: Row[] = [
       ...all.filter((run) => run.type !== "review"),
       ...all.filter((run) => run.type === "review"),
-    ];
-    const at = runs.findIndex((run) => run.run === this.selectedRun);
-    this.selected = at >= 0 ? at : Math.min(this.selected, Math.max(0, runs.length - 1));
-    this.selectedRun = runs[this.selected]?.run;
-    return runs;
+    ].map((run) => ({ key: run.run, run }));
+    for (const process of backgroundProcesses())
+      rows.push({ key: `group ${process.group}`, process });
+    const at = rows.findIndex((row) => row.key === this.selectedKey);
+    this.select(rows, at >= 0 ? at : this.selected);
+    return rows;
   }
 
-  private select(runs: readonly TaskRun[], index: number): void {
-    this.selected = Math.max(0, Math.min(runs.length - 1, index));
-    this.selectedRun = runs[this.selected]?.run;
+  private select(rows: readonly Row[], index: number): void {
+    this.selected = Math.max(0, Math.min(rows.length - 1, index));
+    this.selectedKey = rows[this.selected]?.key;
   }
 
   render(width: number): string[] {
@@ -184,13 +195,20 @@ export class TasksView implements Component {
         .split("\n")
         .flatMap((line) => wrapTextWithAnsi(line, inner));
     const line = (value: string) => truncateToWidth(value, inner, "…");
-    const runs = this.runs();
-    const run = runs[this.selected];
+    const rows = this.rows();
+    const current = rows[this.selected];
+    const run = current && "run" in current ? current.run : undefined;
+    const runs = rows.flatMap((row) => ("run" in row ? row.run : []));
+    const processes = rows.length - runs.length;
     const running = runs.filter((item) => isActiveTask(item)).length;
     const pending = runs.filter((item) => reportState(item) === "Report pending").length;
     const heading = [
       c.bold(c.text("Tasks · current session")),
-      c.subtle(line(`${running} active · ${pending} reports pending · ${runs.length} total`)),
+      c.subtle(
+        line(
+          `${running} active · ${pending} reports pending · ${runs.length} total${processes ? ` · ${processes === 1 ? "1 process" : `${processes} processes`}` : ""}`,
+        ),
+      ),
     ];
     if (this.mode === "stop-all")
       return [
@@ -264,28 +282,39 @@ export class TasksView implements Component {
         ...controls.map(c.subtle),
       ];
     }
-    // 停止只对还在跑的任务有意义:选中的任务已结束时不提示。
+    // 停止只对还在跑的任务有意义:选中的任务已结束时不提示。后台进程没有结果与日志可看。
+    const stop = run
+      ? isActiveTask(run) && "Stop task"
+      : current && "process" in current && "Stop process and its children";
     const controls = [
       ...wrap(
-        `${K.move} choose · ${K.enter} result · ${keyLabel("app.tasks.log")} log${run && isActiveTask(run) ? ` · ${keyLabel("app.tasks.stop")} Stop task` : ""}`,
+        [
+          `${K.move} choose`,
+          ...(run || !current ? [`${K.enter} result`, `${keyLabel("app.tasks.log")} log`] : []),
+          ...(stop ? [`${keyLabel("app.tasks.stop")} ${stop}`] : []),
+        ].join(" · "),
       ),
       ...wrap(
         `${runs.some(isActiveTask) ? `${keyLabel("app.tasks.stopAll")} Stop all tasks in this session · ` : ""}${K.esc} back`,
       ),
     ];
     // 打开会话时读不了的子会话文件:不是任务行,选不中;原因里有文件与行号,折行不截断。
-    const unreadable = (this.ctx.deps.tasks?.unreadable() ?? []).flatMap((child) =>
-      wrap(`✗ ${unreadableChildNotice(child)}`).map(c.danger),
-    );
+    const notices = [
+      ...(this.ctx.deps.tasks?.unreadable() ?? []).map(
+        (child) => `✗ ${unreadableChildNotice(child)}`,
+      ),
+      ...(this.refusal ? [`✗ ${this.refusal}`] : []),
+    ].flatMap((text) => wrap(text).map(c.danger));
     const perRun = width >= 90 ? 2 : 3;
     const page = Math.max(
       1,
-      Math.floor((height - heading.length - controls.length - unreadable.length - 2) / perRun),
+      Math.floor((height - heading.length - controls.length - notices.length - 2) / perRun),
     );
-    const start = Math.max(0, Math.min(this.selected - Math.floor(page / 2), runs.length - page));
-    const rows = runs.slice(start, start + page).flatMap((item, offset) => {
-      const index = start + offset;
-      const selected = index === this.selected;
+    const start = Math.max(0, Math.min(this.selected - Math.floor(page / 2), rows.length - page));
+    const listed = rows.slice(start, start + page).flatMap((row, offset) => {
+      const selected = start + offset === this.selected;
+      if ("process" in row) return this.processRow(row.process, selected, width, line);
+      const item = row.run;
       const state = taskStatus(item);
       const { note: done, usage } = progress(this.ctx, item);
       const title = `${runName(this.ctx, item)} · ${state} · ${item.background ? "background" : "foreground"} · ${elapsed(item)}${usage ? ` · ${usage}` : ""}`;
@@ -318,20 +347,39 @@ export class TasksView implements Component {
     return [
       ...heading,
       "",
-      ...(rows.length ? rows : [c.muted("No tasks in this session yet.")]),
-      ...unreadable,
+      ...(listed.length ? listed : [c.muted("No tasks in this session yet.")]),
+      ...notices,
       c.subtle(
         line(
-          `Selected ${runs.length ? this.selected + 1 : 0}/${runs.length} · ${K.enter} shows full source and result`,
+          `Selected ${rows.length ? this.selected + 1 : 0}/${rows.length}${run ? ` · ${K.enter} shows full source and result` : ""}`,
         ),
       ),
       ...controls.map(c.subtle),
     ].slice(0, height);
   }
 
+  /** 一个后台进程组:标题、命令,以及不经过 Clarook 时怎样停或怎样查。 */
+  private processRow(
+    item: BackgroundProcess,
+    selected: boolean,
+    width: number,
+    line: (value: string) => string,
+  ): string[] {
+    const title = `${G.running} Process · ${item.verified ? "running" : "not verified"} · ${fmtDuration(Date.now() - item.startedAt)} · pid ${item.pid}`;
+    const first = `${selected ? selectedText(G.cursor) : " "} ${selected ? selectedText(title) : (item.verified ? c.text : c.notice)(title)}`;
+    const command = c.muted(processCommand(item.command, width));
+    return [
+      line(first + (width >= 90 ? `  ${command}` : "")),
+      ...(width < 90 ? [line(`  ${command}`)] : []),
+      line(`  ${c.subtle(byHand(item))}`),
+    ];
+  }
+
   handleInput(data: string): void {
-    const runs = this.runs();
-    const run = runs[this.selected];
+    const rows = this.rows();
+    const current = rows[this.selected];
+    const run = current && "run" in current ? current.run : undefined;
+    this.refusal = undefined;
     const log = pressed(data, "app.tasks.log");
     if (pressed(data, "tui.select.cancel")) {
       if (this.mode === "list") this.ctx.dialog.close();
@@ -343,8 +391,13 @@ export class TasksView implements Component {
         this.mode = "list";
         this.ctx.updateStatus();
       }
-    } else if (pressed(data, "app.tasks.stopAll") && runs.some(isActiveTask))
+    } else if (
+      pressed(data, "app.tasks.stopAll") &&
+      rows.some((row) => "run" in row && isActiveTask(row.run))
+    )
       this.mode = "stop-all";
+    else if (pressed(data, "app.tasks.stop") && current && "process" in current)
+      this.refusal = stopBackgroundProcess(current.process.group);
     else if (pressed(data, "app.tasks.stop") && run && isActiveTask(run)) {
       this.ctx.deps.tasks?.cancel(run.run);
       this.ctx.updateStatus();
@@ -355,8 +408,8 @@ export class TasksView implements Component {
       } else if (this.mode === "log" && pressed(data, "app.tools.expand"))
         this.flipped = !this.flipped;
       else this.pager.line(data) || this.pager.scroll(data);
-    } else if (pressed(data, "tui.select.up")) this.select(runs, this.selected - 1);
-    else if (pressed(data, "tui.select.down")) this.select(runs, this.selected + 1);
+    } else if (pressed(data, "tui.select.up")) this.select(rows, this.selected - 1);
+    else if (pressed(data, "tui.select.down")) this.select(rows, this.selected + 1);
     else if (run && (pressed(data, "tui.select.confirm") || log)) {
       this.mode = log ? "log" : "result";
       this.pager.offset = 0;

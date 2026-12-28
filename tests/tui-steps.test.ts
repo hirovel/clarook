@@ -1,11 +1,15 @@
 // 请求折叠:PgUp/PgDn 阅读,Shift+PgUp/PgDn 选择;Enter 展开/折起,Esc 放开;foldSteps 0 从不折。
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { Type } from "@sinclair/typebox";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTuiApp } from "../cli/tui-app.js";
+import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { DEFAULT_STATUS_WIDGETS } from "../src/status-bar.js";
+import { textResult } from "../src/tool-result.js";
+import { defineTool } from "../src/tools.js";
 import { testImage } from "./helpers/image.js";
 import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
@@ -434,5 +438,229 @@ describe("账簿折叠", () => {
     writeFileSync(join(main, ".git", "worktrees", "wt", "HEAD"), "ref: refs/heads/wt-1\n");
     expect(status(linked)).toContain("branch wt-1");
     expect(status(plain)).not.toContain("branch ");
+  });
+});
+
+describe("回合结束行与工具用时", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const TURN = /^ (Done in|Interrupted after|Failed after|Stopped after) /;
+  /** 屏幕上的用户消息与回合结束行,按先后。 */
+  const outline = (app: { lines(width: number): string[] }, width = 110) =>
+    app
+      .lines(width)
+      .map((line) => stripAnsi(line).trimEnd())
+      .filter((line) => TURN.test(line) || /\bask \w+$/.test(line))
+      .map((line) => (TURN.test(line) ? line.trim() : (/ask \w+$/.exec(line)?.[0] ?? "")));
+
+  it("工具跑着时状态行写已跑秒数;长回合结束留一行,折起与重开都在原处,短回合没有", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 0, 2, 9, 0, 0) });
+    const pass = (seconds: number) => vi.setSystemTime(Date.now() + seconds * 1000);
+    const usage = { inputTokens: 1000, outputTokens: 0 };
+    let during = "";
+    let hang = false;
+    const log = new EventLog();
+    const wait = defineTool({
+      name: "wait",
+      description: "Wait.",
+      parameters: Type.Object({}),
+      async execute(_args, ctx) {
+        during = doc();
+        pass(42);
+        during = doc();
+        if (hang) await new Promise((resolve) => ctx.signal.addEventListener("abort", resolve));
+        return textResult("waited");
+      },
+    });
+    let n = 0;
+    const provider: Provider = {
+      model: "m",
+      async complete({ messages }): Promise<AssistantTurn> {
+        n += 1;
+        const last = messages.at(-1);
+        return last?.role === "user" && /slow/.test(String(last.content))
+          ? {
+              text: "",
+              toolCalls: [{ id: `w${n}`, name: "wait", args: {} }],
+              stopReason: "tool",
+              usage,
+            }
+          : { text: `reply number ${n}`, toolCalls: [], stopReason: "end", usage };
+      },
+    };
+    const setup = { log, provider, tools: [wait], price: { input: 5, output: 0 } };
+    const { app, doc } = boot(setup);
+    await app.submit("ask slow");
+    expect(during).toMatch(/Tools · wait \(1 pending\) · 42s/);
+    for (const word of ["b", "c", "d", "e"]) await app.submit(`ask ${word}`);
+    expect(doc()).toContain("≡ Request #");
+    hang = true;
+    during = "";
+    const stopped = app.submit("ask slow");
+    await vi.waitFor(() => expect(during).toContain("(1 pending) · 42s"));
+    app.agent.interrupt();
+    await stopped;
+    const live = outline(app);
+    expect(live).toEqual([
+      "ask slow",
+      "Done in 42s · 09:00 · 2 requests · ≈$0.01",
+      "ask b",
+      "ask c",
+      "ask d",
+      "ask e",
+      "ask slow",
+      "Interrupted after 42s · 09:01 · 1 request · ≈$0.005",
+    ]);
+    app.stop();
+    const again = boot(setup);
+    expect(outline(again.app)).toEqual(live);
+    again.app.stop();
+  });
+
+  it("只凭日志划分:回合后的自动压缩算进去,手动压缩不算;插话同一行;后台报告、失败后重试各一行;续接前没跑完的写停止", () => {
+    const day = new Date(2026, 0, 2, 9, 0, 0).getTime();
+    vi.useFakeTimers({ toFake: ["Date"], now: day + 3 * 3600_000 });
+    const log = new EventLog();
+    const at = (seconds: number) => new Date(day + seconds * 1000).toISOString();
+    const add = (seconds: number, event: Record<string, unknown>) =>
+      log.append({ at: at(seconds), ...event } as unknown as AgentEvent);
+    const ask = (seconds: number, text: string) => add(seconds, { type: "user/message", text });
+    const request = (seconds: number, reason = "turn") =>
+      add(seconds, {
+        type: "request",
+        model: "m",
+        messages: 1,
+        tools: [],
+        estimatedTokens: 1,
+        reason,
+      });
+    const reply = (seconds: number, stopReason = "end", toolCalls: unknown[] = []) =>
+      add(seconds, { type: "assistant/message", text: "ok", stopReason, toolCalls });
+    const compaction = (seconds: number) =>
+      add(seconds, { type: "compaction", cutoff: 1, summary: "s", tokensBefore: 9 });
+    add(0, { type: "session/start", model: "m", system: "s" });
+    ask(0, "ask one");
+    request(1);
+    reply(30);
+    request(31, "compaction");
+    compaction(40);
+    request(100, "compaction");
+    compaction(130);
+    add(200, { type: "task/report", run: "r", id: "sub-1", status: "completed", text: "found" });
+    request(200);
+    const answered = reply(215);
+    ask(300, "ask two");
+    request(300);
+    reply(305);
+    add(306, { type: "decision", slot: "steering", boundary: "turn", injected: 1 });
+    ask(306, "ask also");
+    request(306);
+    reply(320);
+    ask(400, "ask three");
+    request(400);
+    add(412, { type: "request/error", error: "no route", kind: "network" });
+    add(500, { type: "context/drop", target: answered, note: "retry" });
+    request(500);
+    reply(511);
+    ask(600, "ask four");
+    request(600);
+    reply(615, "tool", [{ id: "t", name: "wait", args: {} }]);
+    add(9000, { type: "tool/unresolved", callId: "t", name: "wait" });
+    ask(9100, "ask five");
+    request(9100);
+    reply(9105);
+    const { app } = boot({ log, foldSteps: 0 });
+    const expected = [
+      "ask one",
+      "Done in 40s · 09:00 · 2 requests",
+      "Done in 15s · 09:03 · 1 request",
+      "ask two",
+      "ask also",
+      "Done in 20s · 09:05 · 2 requests",
+      "ask three",
+      "Failed after 12s · 09:06 · 1 request",
+      "Done in 11s · 09:08 · 1 request",
+      "ask four",
+      "Stopped after 15s · 09:10 · 1 request",
+      "ask five",
+    ];
+    expect(outline(app)).toEqual(expected);
+    // 窄屏丢掉放不下的项,不折行。
+    expect(outline(app, 30).filter((line) => line.startsWith("Done in 40s"))).toEqual([
+      "Done in 40s · 09:00",
+    ]);
+    app.stop();
+    // 不是当天结束的回合写上日期。
+    vi.setSystemTime(day + 30 * 3600_000);
+    const later = boot({ log, foldSteps: 0 });
+    expect(outline(later.app)[1]).toBe("Done in 40s · Jan 2, 09:00 · 2 requests");
+    later.app.stop();
+  });
+
+  it("后台子 agent 晚于回合结束:它与它再派出的子 agent 的花费归派出的那一回合,结束后那一行跟着更新", () => {
+    const start = Date.now() - 60_000;
+    const add = (log: EventLog, seconds: number, event: Record<string, unknown>) =>
+      log.append({
+        at: new Date(start + seconds * 1000).toISOString(),
+        ...event,
+      } as unknown as AgentEvent);
+    const request = (log: EventLog, seconds: number) =>
+      add(log, seconds, {
+        type: "request",
+        model: "m",
+        messages: 1,
+        tools: [],
+        estimatedTokens: 1,
+        reason: "turn",
+      });
+    const paid = (log: EventLog, seconds: number, sent: number, inputTokens: number) =>
+      add(log, seconds, {
+        type: "request/usage",
+        request: sent,
+        model: "m",
+        usage: { inputTokens, outputTokens: 0 },
+      });
+    const [log, child, nested] = [new EventLog(), new EventLog(), new EventLog()];
+    add(log, 0, { type: "session/start", model: "m", system: "s" });
+    add(log, 0, { type: "user/message", text: "ask delegate" });
+    const sent = request(log, 0);
+    paid(log, 12, sent, 1000);
+    add(log, 12, {
+      type: "assistant/message",
+      request: sent,
+      text: "ok",
+      stopReason: "end",
+      toolCalls: [],
+    });
+    const run = { origin: 2, task: "t", scope: "none", agentType: "default" };
+    add(child, 1, { type: "task/start", run: "a", id: "x", background: true, ...run });
+    paid(child, 2, request(child, 2), 2000);
+    const last = request(child, 20);
+    add(nested, 21, { type: "task/start", run: "b", id: "y", background: false, ...run });
+    paid(nested, 22, request(nested, 21), 4000);
+    let changed = () => {};
+    const owner = (of: EventLog, children: unknown[]) => ({
+      log: of,
+      childSessions: () => children,
+      runs: () => [],
+      unreadable: () => [],
+      attach() {},
+      subscribe(listener: () => void) {
+        changed = listener;
+        return () => {};
+      },
+    });
+    const { app, doc } = boot({
+      log,
+      tasks: owner(log, [owner(child, [owner(nested, [])])]),
+      price: { input: 1, output: 0 },
+    });
+    expect(doc()).toMatch(/^ Done in 12s · .* · 1 request · ≈\$0\.001 \+ sub \$0\.006 *$/m);
+    paid(child, 23, last, 8000);
+    add(child, 23, { type: "task/end", run: "a", id: "x", status: "completed", text: "" });
+    changed();
+    expect(doc()).toMatch(/^ Done in 12s · .* · 1 request · ≈\$0\.001 \+ sub \$0\.014 *$/m);
+    app.stop();
   });
 });

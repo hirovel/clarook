@@ -58,6 +58,14 @@ export type UsageTotals = {
   cacheReported?: true;
 };
 
+/** 一笔入账:哪次请求(没有请求引用的独立记录缺省)、按哪个模型计价、用量与估价;缺用量或缺价格时对应字段缺省。 */
+export type UsageEntry = {
+  request?: number;
+  model: string | undefined;
+  usage?: Usage;
+  cost?: number;
+};
+
 /**
  * 会话累计的增量形态:界面每收到一条事件喂一次,状态栏读 totals() 是 O(1)。
  * 返回事实按原请求结算;无请求引用的独立消息及只有合计的摘要仍按其已有证据累计。
@@ -75,8 +83,8 @@ export class UsageAccumulator {
   private missingUsage = false;
   /** 缺用量却对不上任何一个请求:不能当作“只是请求没返回”。 */
   private unexplained = false;
-  /** 正常返回却不带用量的请求;被打断(stopReason aborted)的不算,随后的回答把它移出。 */
-  private readonly unreported = new Set<number>();
+  /** 正常返回却不带用量的请求;被打断(stopReason aborted)的不算,随后的回答把它移出。跨会话用量按请求读它。 */
+  readonly unreported = new Set<number>();
   /** 没有返回事实就结束、至今未结算的请求;晚到的用量照常结算并把它移出。 */
   private readonly ended = new Set<number>();
   private unreportedLegacy = false;
@@ -105,10 +113,11 @@ export class UsageAccumulator {
   private summaryActive = false;
   private model = "";
 
-  /** 连续片段从原日志startIndex开始；整日志及普通增量流从0开始。 */
+  /** 连续片段从原日志startIndex开始；整日志及普通增量流从0开始。onEntry 逐笔得到入账,与合计同一份计算。 */
   constructor(
     private readonly priceFor?: (model: string) => Price | undefined,
     startIndex = 0,
+    private readonly onEntry?: (entry: UsageEntry) => void,
   ) {
     this.index = startIndex;
   }
@@ -143,10 +152,12 @@ export class UsageAccumulator {
     u: Usage | undefined,
     price: Price | undefined,
     individual: boolean,
+    source: Pick<UsageEntry, "request" | "model">,
     operation?: "generateImages",
   ): void {
     if (!u) {
       this.missingUsage = true;
+      this.onEntry?.(source);
       return;
     }
     if (individual) this.t.requests += 1;
@@ -164,6 +175,7 @@ export class UsageAccumulator {
             u.image.imageOutputTokens * 30) /
             1_000_000
         : price && costOf(u, price);
+    this.onEntry?.({ ...source, usage: u, ...(amount !== undefined && { cost: amount }) });
     if (amount === undefined) this.missingPrice = true;
     else {
       this.priced = true;
@@ -222,7 +234,7 @@ export class UsageAccumulator {
       // 独立用量自成一笔:不占请求坐标,也不影响正在等待的请求。
       const model = e.provider ? `${e.provider}/${e.model}` : e.model;
       if (!e.usage) this.unexplained = true;
-      this.accumulate(e.usage, this.priceFor?.(model), true);
+      this.accumulate(e.usage, this.priceFor?.(model), true, { model });
       return;
     }
     if (e.type === "model/operation") {
@@ -266,6 +278,7 @@ export class UsageAccumulator {
         e.usage,
         price,
         true,
+        { request: e.request, model: request.model },
         request.reason === "generateImages" ? request.reason : undefined,
       );
       return;
@@ -273,7 +286,8 @@ export class UsageAccumulator {
     if (e.type === "compaction") {
       if (!this.summaryHasUsage && e.usage) {
         const model = this.summaryActive ? this.summaryModel : this.model;
-        this.accumulate(e.usage, model === undefined ? undefined : this.priceFor?.(model), false);
+        const price = model === undefined ? undefined : this.priceFor?.(model);
+        this.accumulate(e.usage, price, false, { model });
         for (const index of this.pending)
           if (this.requests.get(index)?.reason === "compaction") this.settle(index);
       }
@@ -300,7 +314,7 @@ export class UsageAccumulator {
           model = this.requests.get(index)?.model ?? model;
           this.settle(index);
         }
-        this.accumulate(e.usage, this.priceFor?.(model), true);
+        this.accumulate(e.usage, this.priceFor?.(model), true, { model });
       }
       return;
     }

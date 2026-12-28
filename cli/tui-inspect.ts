@@ -13,6 +13,7 @@ import {
   type UsageTotals,
 } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
+import { errorMessage } from "../src/providers/errors.js";
 import { type SettingDef, settingDef } from "../src/settings.js";
 import { ownEventsStart } from "../src/subagent.js";
 import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
@@ -32,6 +33,7 @@ import {
 import { keyLabel } from "./keybindings.js";
 import { describeStatus } from "./mcp/bridge.js";
 import { skillSizeHint, skillSources } from "./prompt.js";
+import { scanUsage, type UsageReport, usageDirectories, usageText } from "./session-usage.js";
 import { listSessions, sessionRows } from "./sessions.js";
 import { childName } from "./task-view.js";
 import { c } from "./theme.js";
@@ -279,6 +281,7 @@ export function renderContext(ctx: TuiContext): string {
       );
     lines.push(...bySessionLines(ctx), ...cacheMissLines(ctx));
   }
+  lines.push(c.subtle("All saved sessions, by day, model and project: /inspect usage-all"));
   if (ctx.agent.cacheWarming !== "off")
     lines.push(
       c.subtle(
@@ -491,6 +494,61 @@ function unusedLines(ctx: TuiContext): string[] {
   ];
 }
 
+/**
+ * 跨会话用量页:第一次画时开始在后台读会话文件,块与块之间让出事件循环,按键照常;读完换上结果。
+ * 结果只在停在这一页时留着,离开就停读、丢掉,回来重新读。
+ */
+function usageAllPage(ctx: () => TuiContext): Omit<InspectorPage, "name"> {
+  let reading: AbortController | undefined;
+  let progress = "";
+  let report: UsageReport | undefined;
+  let failure = "";
+  const start = () => {
+    const work = new AbortController();
+    reading = work;
+    const { inspector, deps } = ctx();
+    let shownAt = 0;
+    const refresh = () => {
+      shownAt = performance.now();
+      inspector.view.refreshPage();
+    };
+    void (async () => {
+      try {
+        const result = await scanUsage(await usageDirectories(deps.sessionsDir ?? sessionsDir()), {
+          priceFor: spendPrice(ctx()),
+          signal: work.signal,
+          onProgress: (done, total) => {
+            if (performance.now() - shownAt < 100) return;
+            const mb = (bytes: number) => Math.round(bytes / 1024 / 1024);
+            progress = ` ${pct(total ? Math.min(1, done / total) : 1)} · ${mb(done)} of ${mb(total)} MB`;
+            refresh();
+          },
+        });
+        if (work.signal.aborted) return;
+        report = result;
+      } catch (error) {
+        if (work.signal.aborted) return;
+        failure = errorMessage(error);
+      }
+      refresh();
+    })();
+  };
+  return {
+    text: (width) => {
+      if (!reading) start();
+      if (failure) return c.danger(`Session files could not be read: ${plainDisplayText(failure)}`);
+      return report ? usageText(report, width) : c.muted(`Reading session files…${progress}`);
+    },
+    leave: () => {
+      reading?.abort();
+      reading = undefined;
+      report = undefined;
+      progress = "";
+      failure = "";
+    },
+  };
+}
+
 /** 打开检视器并切到某个视图。 */
 export function openView(
   ctx: TuiContext,
@@ -560,13 +618,15 @@ const eventCount = (ctx: TuiContext, type: string) =>
 
 /**
  * /inspect 的分区:选单行注写它是什么、现在有多少;顺序就是选单顺序。
- * 有 text 的是检视器“概览”视图的一页,页的顺序也照这张表;其余自己打开对应的视图。
+ * 有 text 或 page 的是检视器“概览”视图的一页,页的顺序也照这张表;其余自己打开对应的视图。
+ * page 用于在后台读数据的页:每个界面各建一份。
  */
 export const INSPECT_SECTIONS: ({
   name: string;
   note: (ctx: TuiContext) => string;
 } & (
   | { text: (ctx: TuiContext) => string }
+  | { page: (ctx: () => TuiContext) => Omit<InspectorPage, "name"> }
   | { run: (ctx: TuiContext, arg: string) => void | Promise<void> }
 ))[] = [
   {
@@ -641,13 +701,23 @@ export const INSPECT_SECTIONS: ({
     note: () => "recent session files",
     text: sessionsList,
   },
+  {
+    // 排在概览的最后一页:从第一页(usage)按 ← 就到,原有各页的数字键不变。
+    name: "usage-all",
+    note: () => "all sessions by day, model, project",
+    page: usageAllPage,
+  },
   { name: "raw", note: () => "one request's raw stream as received", run: pickRaw },
 ];
 
 /** 检视器“概览”视图的各页。 */
 export const inspectorPages = (ctx: () => TuiContext): InspectorPage[] =>
   INSPECT_SECTIONS.flatMap((s) =>
-    "text" in s ? [{ name: s.name, text: () => s.text(ctx()) }] : [],
+    "text" in s
+      ? [{ name: s.name, text: () => s.text(ctx()) }]
+      : "page" in s
+        ? [{ name: s.name, ...s.page(ctx) }]
+        : [],
   );
 
 async function openSection(

@@ -23,6 +23,7 @@ import type { AssistantTurn, Provider, ToolDef } from "../src/provider.js";
 import { sessionName } from "../src/session-name.js";
 import { defineTool } from "../src/tools.js";
 import { tick } from "./helpers/async.js";
+import { testDirectory } from "./helpers/setup.js";
 import { inspectPage } from "./helpers/tui-app.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
@@ -745,7 +746,27 @@ describe("命令选单", () => {
   });
 
   it("/inspect 弹分区选单,行注带数量;选 usage 开概览页,对话不变;选 requests 开请求页;Esc 回去", async () => {
-    const { app, doc, menu } = boot();
+    const sessionsDir = testDirectory("usage-");
+    const at = new Date().toISOString();
+    writeFileSync(
+      join(sessionsDir, "a.jsonl"),
+      [
+        { type: "session/start", at, model: "old", system: "s" },
+        {
+          type: "request",
+          at,
+          provider: "p",
+          model: "old",
+          messages: 1,
+          tools: [],
+          reason: "turn",
+        },
+        { type: "request/usage", at, request: 1, usage: { inputTokens: 10, outputTokens: 2 } },
+      ]
+        .map((event) => `${JSON.stringify(event)}\n`)
+        .join(""),
+    );
+    const { app, doc, menu } = boot({ sessionsDir });
     await app.submit("hi");
     await app.command("/inspect");
     const m = menu();
@@ -766,6 +787,14 @@ describe("命令选单", () => {
     expect(page()).toContain("No edits");
     app.inspector.key("4");
     expect(page()).toContain("definitions");
+    // 跨会话用量:后台读,读完自己换上;离开这一页就丢掉,回来重新读。
+    app.inspector.key("0");
+    expect(page()).toContain("Reading session files");
+    app.inspector.key("1");
+    expect(page()).toContain("/inspect usage-all");
+    app.inspector.key("\x1b[D");
+    expect(page()).toContain("Reading session files");
+    await vi.waitFor(() => expect(page()).toMatch(/p\/old +1 +12 /));
     app.inspector.key("\x1b");
     expect(app.inspector.isOpen()).toBe(false);
     expect(doc()).toBe(before);

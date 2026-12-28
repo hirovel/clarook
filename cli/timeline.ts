@@ -68,6 +68,12 @@ export type TimelineOptions = {
   children?: readonly (readonly AgentEvent[])[];
 };
 
+/** 这条决定认领随后几条消息:它们是插话、计划复述或事实附注,不另起回合。 */
+export function claimedMessages(e: AgentEvent): number {
+  if (e.type !== "decision") return 0;
+  return e.slot === "steering" ? e.injected : e.slot === "plan" || e.slot === "facts" ? 1 : 0;
+}
+
 /** 主线上相邻活动之间短于这个值的空隙不单列,算进汇总的 other。 */
 const GAP_MS = 50;
 
@@ -87,10 +93,8 @@ export function turnStarts(events: readonly AgentEvent[]): number[] {
   const own = events.findIndex((e) => isIdentity(e) && e.payload.inherited !== true);
   events.forEach((e, i) => {
     if (i < own) return;
-    if (e.type === "decision")
-      claimed +=
-        e.slot === "steering" ? e.injected : e.slot === "plan" || e.slot === "facts" ? 1 : 0;
-    else if (e.type === "request") {
+    claimed += claimedMessages(e);
+    if (e.type === "request") {
       claimed = 0;
       if (pending !== undefined && isConversationRequest(e)) {
         starts.push(pending);
@@ -110,7 +114,7 @@ export function turnStarts(events: readonly AgentEvent[]): number[] {
 const time = (at: string): number => Date.parse(at);
 
 /** 只算 owned 认领的事件的花费:其余换成顶位事件,计价规则与会话合计同一个累计器。 */
-function partCost(
+export function partCost(
   events: readonly AgentEvent[],
   from: number,
   to: number,
@@ -194,7 +198,7 @@ export function timelineIndex(
  * 子日志的 task/start 记着派发它的调用(origin 是父日志里调用所在的下标,callId 是调用 id)。
  * 失败的调用多半没开始运行,查询、等待、取消不开新运行,这几种不算缺。
  */
-function missingChild(
+export function missingChild(
   events: readonly AgentEvent[],
   from: number,
   to: number,

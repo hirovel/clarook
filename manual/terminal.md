@@ -18,6 +18,14 @@ Roles are named by purpose: `text`, `muted` and `subtle` for three levels of tex
 
 While Clarook works, the mark in the header breathes and a light sweeps across the working label, slowly while waiting for the model, faster while the reply arrives, and tinted while tools run. A changed label reveals only the part that changed, the newest characters of a streaming reply appear faint and dry within half a second, and the mark returns to full brightness when the work ends. The `animation` setting chooses how much of this you get: `smooth` (default) redraws the mark and the status line about fifteen times a second, `steady` steps twice a second with none of the other effects, and `off` keeps everything still while the elapsed time still updates. Choose `steady` or `off` over a slow connection or when motion distracts you. The setting applies from the next start.
 
+## See how long things take
+
+While a tool runs, the status line ends with how long it has been running, such as `Tools · bash (1 pending) · 18s`. With several tools at once, it shows the longest.
+
+When a turn took 10 seconds or more, one quiet line follows it: `Done in 42s · 14:05 · 6 requests · ≈$0.031`. The clock time is when the turn ended, with the date if that was not today. A turn you interrupted says `Interrupted after`, a failed request says `Failed after`, and a turn stopped by a limit or by the end of the process says `Stopped after`. Shorter turns get no line. Messages you queue while the turn runs belong to the same line; a background report that wakes the agent later gets its own.
+
+The requests are the main session's, including automatic compaction. The cost uses the same estimate as the status bar and adds a second part for the sub-agents started during the turn, such as `≈$0.031 + sub $0.081`, even when a background one finishes later. `/btw`, goal checks, cache warming and a manual `/compact` are not part of a turn. Without a price or complete usage, the cost is left out. A narrow terminal drops the parts that do not fit. The line is computed from the session file, so it is the same when you reopen the session.
+
 ## Choose how the screen is redrawn
 
 Clarook writes only the character cells that changed between two frames. A line that contains characters whose width terminals disagree on, such as emoji with a skin tone, is rewritten in full. If text still appears shifted or leaves stray characters, set `redraw` to `rows`: every changed line is rewritten in full, at the cost of more output.

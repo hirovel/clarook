@@ -4,6 +4,7 @@
 // 用户消息含 "长" 时故意输出一段长文,方便看压缩;含 "错" 时先发一次 429 让重试可见。
 // 含 "(写)" 时先 write 新建 fake-notes.md、再 edit 改它一行,让 /diff 与 /files 有内容(只动这一个文件);
 // 含 "(派)" 时调一次子 agent 工具 task,让 /tasks 有一条记录。
+// 含 "(久)" 时用 bash 起一个留在后台的进程再等 11 秒,让工具用时、回合结束行与 /tasks 的进程行有内容。
 // 用法:node scripts/fake-model.mjs [端口]   缺省 4111
 // FAKE_FIRST_MS=300 让每个回答的第一块晚 300 毫秒出来,用来对照时间线页的等首字一段。
 import { createServer } from "node:http";
@@ -145,6 +146,11 @@ const server = createServer((req, res) => {
           task: "List the files in the current folder and report the first line of README.md.",
         });
       return say("子任务已经交出去了,结果见上。");
+    }
+    if (String(lastUser).includes("(久)")) {
+      if (afterUser === 0)
+        return step("bash", { command: "sleep 600 > /dev/null 2>&1 & sleep 11" });
+      return say("服务已经在后台运行。");
     }
     if (toolResults.length === 0) {
       sse(res, [

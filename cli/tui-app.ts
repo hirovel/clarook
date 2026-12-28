@@ -36,6 +36,7 @@ import type { ToolSource } from "../src/tool-sources.js";
 import type { Tool } from "../src/tools.js";
 import { withoutAttachments } from "./attachments.js";
 import { createAutocompleteProvider } from "./autocomplete.js";
+import { watchBackgroundProcesses } from "./background-processes.js";
 import { coldCacheExpiry } from "./cache-cold.js";
 import { type CacheWarmingDecisionHandler, cacheWarmingOptions } from "./cache-warming.js";
 import { DEFAULT_RESULT_VIEWS, firstRunLines, thinkingLines } from "./cards.js";
@@ -149,11 +150,14 @@ import {
   InputHints,
   mainUsage,
   RuntimeStatus,
+  runningProcessLines,
   spendPrice,
   treeSpend,
 } from "./tui-status.js";
 import { clearStepSelection, FOLD_STEPS, selectStep, toggleSelectedStep } from "./tui-steps.js";
+import { TasksView } from "./tui-tasks.js";
 import { TextEditor } from "./tui-text-editor.js";
+import { TurnLines } from "./turn-line.js";
 import {
   Container,
   Editor,
@@ -350,7 +354,7 @@ export type TuiApp = {
   refreshResources(): void;
   readonly editingExternally: boolean;
   draft(): string;
-  /** 退出时打印的一行:请求数、token 与估算金额;没有请求时为空。 */
+  /** 退出时打印的内容:请求数、token 与估算金额一行(没有请求时没有),仍在跑的后台进程各一行。 */
   exitSummary(): string | undefined;
   setDraft(text: string): void;
   setup(): SessionSetup;
@@ -485,6 +489,7 @@ export function createTuiApp(
   let externalEdit: AbortController | undefined;
   let unsubscribeLog: (() => void) | undefined;
   let unsubscribeTasks: (() => void) | undefined;
+  let unwatchProcesses: (() => void) | undefined;
   let detachExtensions: (() => void) | undefined;
   let cancelDialog: (() => void) | undefined;
   let exiting = false;
@@ -937,6 +942,7 @@ export function createTuiApp(
         if (!ctx.inspector.overlay) return;
         ctx.inspector.overlay.hide();
         ctx.inspector.overlay = undefined;
+        inspector.leavePage();
         tui.requestRender();
       },
     },
@@ -1078,6 +1084,7 @@ export function createTuiApp(
       coldTimer = undefined;
       cancelSideQuestions(ctx);
       cancelCodeReviews(ctx);
+      inspector.leavePage();
       ctx.goal?.stop();
       ctx.loops?.dispose();
       externalEdit?.abort();
@@ -1097,6 +1104,9 @@ export function createTuiApp(
         unsubscribeLog = undefined;
         unsubscribeTasks?.();
         unsubscribeTasks = undefined;
+        stopRunTimer();
+        unwatchProcesses?.();
+        unwatchProcesses = undefined;
         try {
           detachExtensions?.();
           detachExtensions = undefined;
@@ -1187,6 +1197,13 @@ export function createTuiApp(
 
   let wasRunning = false;
   let replaying = false;
+  const turnLines = new TurnLines(ctx);
+  let runTimer: NodeJS.Timeout | undefined;
+  const tickRun = () => tui.requestRender();
+  const stopRunTimer = () => {
+    clearInterval(runTimer);
+    runTimer = undefined;
+  };
   /** 通知和标题跟随执行状态;固定状态区自己按实际宽度投影。 */
   function updateStatus(): void {
     // 历史回放期间每条事件都会走到这里;结果只在回放结束后的那一次 updateStatus 有用。
@@ -1199,7 +1216,11 @@ export function createTuiApp(
     if (wasRunning && !agent.running) {
       ctx.notify("turn finished");
       ctx.transcript = ctx.root;
+      turnLines.settle();
     }
+    // 后台报告、目标与循环自己开的一轮没有工作动效的计时器:每秒重画一次,工具的已跑时间才会走。
+    if (agent.running && !ctx.view.loaderTimer) runTimer ??= setInterval(tickRun, 1000);
+    else stopRunTimer();
     wasRunning = agent.running;
     updateTitle();
     scheduleColdCache();
@@ -1270,8 +1291,13 @@ export function createTuiApp(
     // 焦点事件:通知只在终端失焦时发。
     deps.terminal.write(FOCUS_ON);
     for (const source of ctx.logs()) watchRecording(source);
+    unwatchProcesses = watchBackgroundProcesses((changed) => {
+      if (changed) ctx.updateStatus();
+      else if (ctx.dialog.component instanceof TasksView) tui.requestRender();
+    });
     unsubscribeTasks = deps.tasks?.subscribe(() => {
       for (const child of ctx.children.views) child.refresh();
+      turnLines.refresh();
       ctx.updateStatus();
     });
 
@@ -1290,7 +1316,9 @@ export function createTuiApp(
         )
           status.observe(e);
         render(ctx, e, index, directory);
+        turnLines.observe(e, index);
       });
+      turnLines.settle();
     } finally {
       replaying = false;
     }
@@ -1882,7 +1910,12 @@ export function createTuiApp(
       },
       draft: () => editor.getExpandedText(),
       exitSummary: () =>
-        exitSummary(ctx.req.count, mainUsage(ctx), childSpend(treeSpend(ctx).rows)),
+        [
+          exitSummary(ctx.req.count, mainUsage(ctx), childSpend(treeSpend(ctx).rows)),
+          ...runningProcessLines(),
+        ]
+          .filter(Boolean)
+          .join("\n") || undefined,
       setDraft: (text) => {
         editor.setText(text);
         tui.requestRender();

@@ -199,7 +199,7 @@ export const APP_KEYBINDINGS = {
   },
   "app.tasks.stop": {
     defaultKeys: "x",
-    description: "Tasks: stop the selected task",
+    description: "Tasks: stop the selected task or background process",
     scope: "tasks",
   },
   "app.tasks.stopAll": {

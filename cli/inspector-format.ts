@@ -34,6 +34,16 @@ export function fmtMs(ms: number | undefined): string {
   return ms < 9_999_950 ? `${(ms / 1000).toFixed(1)}s` : `${(ms / 3_600_000).toFixed(1)}h`;
 }
 
+/** 给人看的用时:整秒起,不写小数。 */
+export function fmtDuration(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60
+    ? `${minutes}m ${seconds % 60}s`
+    : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
 export function clock(at: string): string {
   const d = new Date(at);
   if (Number.isNaN(d.getTime())) return at;

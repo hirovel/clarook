@@ -129,7 +129,8 @@ export type SessionSource = {
   recordingFor?: (index: number, section?: RecordingSection) => RequestRecording | undefined;
 };
 
-export type InspectorPage = { name: string; text: () => string };
+/** 概览的一页。leave:换页、换视图或关掉检视器时调用一次,后台在读的页据此停下。 */
+export type InspectorPage = { name: string; text: (width: number) => string; leave?: () => void };
 
 export type InspectorDeps = {
   /** 主会话的事件。 */
@@ -194,6 +195,9 @@ type Mode =
 
 /** 工作台底部预览区的行数(来历一行加正文四行)。 */
 const PREVIEW_LINES = 5;
+
+/** 数字键的写法:第十项是 0。 */
+const digitRange = (count: number): string => (count > 9 ? "0–9" : `1–${count}`);
 
 function lastIndexWhere<T>(arr: readonly T[], pred: (x: T) => boolean): number {
   for (let i = arr.length - 1; i >= 0; i--) if (pred(arr[i] as T)) return i;
@@ -352,6 +356,21 @@ export class RequestInspector implements Component {
     if (at < 0) return false;
     this.openPage(at);
     return true;
+  }
+
+  /** 画着的那一页;与 render 要画的不同就说明离开了。 */
+  private shownPage: InspectorPage | undefined;
+  /** 离开概览页;检视器关掉与界面停止时由宿主调用。 */
+  leavePage(next?: InspectorPage): void {
+    if (this.shownPage === next) return;
+    this.shownPage?.leave?.();
+    this.shownPage = next;
+  }
+
+  /** 页的内容在后台变了:下一帧重算,不等每秒一次的更新。 */
+  refreshPage(): void {
+    this.pageCache = undefined;
+    this.deps.requestRender();
   }
 
   private openPage(at: number): void {
@@ -986,7 +1005,8 @@ export class RequestInspector implements Component {
         } else if (pressed(data, "app.view.previous") || pressed(data, "app.view.next")) {
           const step = pressed(data, "app.view.previous") ? -1 : 1;
           this.openPage((this.pageSelected + step + count) % count);
-        } else if (/^[1-9]$/.test(data) && Number(data) <= count) this.openPage(Number(data) - 1);
+        } else if (/^[0-9]$/.test(data) && (Number(data) || 10) <= count)
+          this.openPage((Number(data) || 10) - 1);
         break;
       }
       case "compaction":
@@ -1183,7 +1203,7 @@ export class RequestInspector implements Component {
     names: readonly string[],
     current: number,
     width = Number.POSITIVE_INFINITY,
-    keys = `${K.sides} or 1–${names.length}`,
+    keys = `${K.sides} or ${digitRange(names.length)}`,
   ): string {
     const full = names
       .map((name, i) => {
@@ -1197,6 +1217,7 @@ export class RequestInspector implements Component {
   }
 
   render(width: number): string[] {
+    this.leavePage(this.mode === "page" ? this.deps.pages?.[this.pageSelected] : undefined);
     const provider = this.deps.currentProvider?.();
     const locator = this.deps.currentModelLocator?.();
     if (provider !== this.cacheProvider || locator !== this.cacheModelLocator) {
@@ -1546,7 +1567,7 @@ export class RequestInspector implements Component {
       const last = this.pageCache;
       const now = performance.now();
       if (last?.key !== key || now - last.at >= Math.max(1000, last.took * 20)) {
-        const lines = (page?.text() ?? "")
+        const lines = (page?.text(inner) ?? "")
           .split("\n")
           .flatMap((line) => wrapTextWithAnsi(line, inner));
         const at = performance.now();
@@ -1555,7 +1576,7 @@ export class RequestInspector implements Component {
       return this.scrollable(
         head,
         this.pageCache?.lines ?? [],
-        `${K.move} scroll · ${K.page} page · ${pairLabel("app.view.previous", "app.view.next")} or 1–${pages.length} section · ${K.tab} requests · ${K.esc} close`,
+        `${K.move} scroll · ${K.page} page · ${pairLabel("app.view.previous", "app.view.next")} or ${digitRange(pages.length)} section · ${K.tab} requests · ${K.esc} close`,
         rows,
         pad,
         rule,

@@ -7,6 +7,10 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- The status line shows how long the running tool has been running.
+- A turn of 10 seconds or more ends with one line: duration, clock time, requests and estimated cost, including the sub-agents it started. Reopening the session shows the same line.
+- On Linux and macOS, processes that a `bash` or `!` command leaves running are counted in the status line and listed in `/tasks`, where `x` stops the whole process group. On exit Clarook prints one line for each, with the command to stop it. It still stops none of them itself.
+- `/inspect usage-all` and `clarook sessions usage` add up all saved sessions: a calendar of tokens per local day, then requests, tokens, cached share and cost by model and by project. Requests copied into forks, duplicates and sub-agents count once. A model without a price says `price unknown`, and a cost that leaves something out starts with `≥`. The numbers are read from the session files each time; nothing is stored.
 - You can switch models while a turn is running, with `/model`, `set_model` over RPC or `setModel` in an extension. The request already sent finishes with the old model and the next one uses the new model. RPC clients no longer get an error for `set_model` during a turn.
 - `/inspect` opens on pages you can turn: `Tab` moves between requests, events, compactions, the timeline, composition and the overview pages, and each page updates while a turn runs.
 - `/pipeline` shows about how many tokens compacting now would replace, or why nothing can be compacted. `/compact` writes the same estimate before it starts.

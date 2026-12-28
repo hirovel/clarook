@@ -2164,11 +2164,11 @@ describe("命令的分支", () => {
     expect(doc(app)).toContain("unknown command /export  here: /session export");
     await app.command("/hotkeys");
     expect(doc(app)).toContain("here: /help keys");
-    // 80×24 的 /inspect 选单:行注按宽度截短,15 项全在屏上,不分出详情区。
+    // 80×24 的 /inspect 选单:行注按宽度截短,16 项全在屏上,不分出详情区。
     term.resize(80, 24);
     const inspectMenu = app.command("/inspect");
     const menu = stripAnsi(app.dialogLines().join("\n"));
-    expect(menu).toContain("Selected 1/15");
+    expect(menu).toContain("Selected 1/16");
     expect(menu).toMatch(/\n +raw +one request/);
     expect(menu).not.toContain("...");
     term.feed("\x1b");

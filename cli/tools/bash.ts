@@ -19,6 +19,7 @@ import type { ToolOutput } from "../../src/exchange.js";
 import { textResult } from "../../src/tool-result.js";
 import type { ToolContext } from "../../src/tools.js";
 import { defineTool, described, ToolOutcomeUnknownError } from "../../src/tools.js";
+import { trackProcessGroup } from "../background-processes.js";
 import { stopProcessTree } from "../process-tree.js";
 import { foldRepeats, keepTail, type TruncationPolicy } from "./truncate.js";
 
@@ -679,6 +680,8 @@ function run(
         child.stderr.destroy();
       }
       child.unref();
+      // 这次调用到此为止;组里还有活着的,就是命令留在后台的进程。
+      if (child.pid !== undefined) trackProcessGroup(child.pid, command, startedAt);
       if (captureError) return rejectPromise(captureError);
       try {
         const path = limits.output?.path ?? outputPath;

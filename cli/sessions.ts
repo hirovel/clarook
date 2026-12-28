@@ -377,11 +377,11 @@ export function sessionsDir(
 }
 
 /** 会话文件:.jsonl,但不是 0.2.0 之前的 .trace.jsonl。 */
-function isSessionFile(name: string): boolean {
+export function isSessionFile(name: string): boolean {
   return name.endsWith(".jsonl") && !name.endsWith(".trace.jsonl");
 }
 /** 子 agent 的会话文件名:<父会话文件名>-sub-<id>.jsonl(src/subagent.ts)。 */
-const isSubagentFile = (name: string): boolean => /-sub-[^/\\]*\.jsonl$/.test(name);
+export const isSubagentFile = (name: string): boolean => /-sub-[^/\\]*\.jsonl$/.test(name);
 
 /**
  * --continue 的目标:最近写入(mtime)且有用户输入的会话文件。

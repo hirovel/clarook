@@ -632,7 +632,7 @@ export class TaskSessions {
         ))
           used.add(id as string);
     this.counter = used.size;
-    const known = [...new Map([...this.archived, ...this.children]).values()];
+    const known = this.childSessions();
     childDisplayOrder(known.map((child) => child.log.events)).forEach((number, index) => {
       const child = known[index];
       if (child && number !== undefined) {
@@ -685,9 +685,13 @@ export class TaskSessions {
     return [this, ...Array.from(this.children.values()).flatMap((child) => child.all())];
   }
 
+  /** 直接子会话:打开时从磁盘读到的与本进程开的,同一个只算一份。 */
+  childSessions(): TaskSessions[] {
+    return [...new Map([...this.archived, ...this.children]).values()];
+  }
+
   private allKnown(): TaskSessions[] {
-    const children = new Map([...this.archived, ...this.children]);
-    return [this, ...Array.from(children.values()).flatMap((child) => child.allKnown())];
+    return [this, ...this.childSessions().flatMap((child) => child.allKnown())];
   }
 
   private changed(): void {
@@ -905,14 +909,14 @@ export class TaskSessions {
 
   /** 直接子会话的日志:打开时从磁盘读到的与本进程开的,同一身份取本进程那份。只读,不重新读盘。 */
   childLogs(): EventLog[] {
-    return Array.from(new Map([...this.archived, ...this.children]).values(), (child) => child.log);
+    return this.childSessions().map((child) => child.log);
   }
 
   /** 子会话的显示序号:直接子会话是 N,它派出的第 M 个是 N.M,逐级类推;不在这棵树里或还没开跑时为 undefined。 */
   displayNumber(id: string): string | undefined {
     const child = this.children.get(id) ?? this.archived.get(id);
     if (child) return child.displayIndex > 0 ? String(child.displayIndex) : undefined;
-    for (const known of new Map([...this.archived, ...this.children]).values()) {
+    for (const known of this.childSessions()) {
       const inner = known.displayIndex > 0 ? known.displayNumber(id) : undefined;
       if (inner) return `${known.displayIndex}.${inner}`;
     }

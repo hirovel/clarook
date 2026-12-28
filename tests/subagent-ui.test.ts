@@ -1,10 +1,11 @@
 // 子 agent 视图。
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
+import { createBashTool } from "../cli/tools/bash.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { childEventLines } from "../cli/tui-child.js";
 import type { TuiContext } from "../cli/tui-context.js";
@@ -17,7 +18,8 @@ import { type ChildInfo, childIdentity, sessionSpend, TaskSessions } from "../sr
 import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { scripted as script, testModel } from "./helpers/model.js";
-import { inspectPage } from "./helpers/tui-app.js";
+import { testDirectory } from "./helpers/setup.js";
+import { bootB, doc, inspectPage } from "./helpers/tui-app.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 /** 父与子共用一个脚本 provider:父先派任务,子跑两步,父收尾。 */
@@ -454,7 +456,9 @@ describe("子 agent 视图", () => {
     }
   });
 
-  it("时间线上同一轮的子会话行与汇总花费:实时、续接后、HTML 导出三处一致;子会话文件不在时不给合计", async () => {
+  it("时间线上同一轮的子会话行与汇总花费:实时、续接后、HTML 导出三处一致,回合结束行同一笔账;子会话文件不在时不给合计", async () => {
+    // 第一个子会话回答时时钟走 20 秒:这一轮够长,结束时留一行。
+    vi.useFakeTimers({ toFake: ["Date"] });
     const dir = mkdtempSync(join(tmpdir(), "clarook-timeline-children-"));
     const file = join(dir, "parent.jsonl");
     // 每百万输入 1 美元:主会话三次各 1000、两个子会话各 2000 与 3000。
@@ -485,9 +489,16 @@ describe("子 agent 视图", () => {
       async complete() {
         const turn = turns.shift();
         if (!turn) throw new Error("script exhausted");
+        vi.setSystemTime(Date.now() + (turn.text === "one" ? 20_000 : 10));
         return turn;
       },
     };
+    const turnLine = (app: ReturnType<typeof createTuiApp>) =>
+      app
+        .lines(110)
+        .map((line) => stripAnsi(line).trim())
+        .find((line) => line.startsWith("Done in 20s"))
+        ?.replace(/\d\d:\d\d/, "HH:MM");
     const open = (log: EventLog, sessions: TaskSessions) => {
       let app: ReturnType<typeof createTuiApp> | undefined;
       const task = sessions.tool({
@@ -557,6 +568,8 @@ describe("子 agent 视图", () => {
       // 主会话 $0.003,子会话 $0.002 与 $0.003。
       expect(live.summary).toMatch(/≈\$0\.008$/);
       expect(live.children).toEqual(["sub #1 $0.0020 1 req", "sub #2 $0.0030 1 req"]);
+      const line = "Done in 20s · HH:MM · 3 requests · ≈$0.003 + sub $0.005";
+      expect(turnLine(app)).toBe(line);
       // 子会话行按 Enter 到那个会话的请求列表。
       await app.command("/inspect timeline");
       while (
@@ -585,6 +598,7 @@ describe("子 agent 视图", () => {
       const resumedTasks = new TaskSessions(resumedLog);
       const resumed = open(resumedLog, resumedTasks);
       expect(await timeline(resumed)).toEqual(live);
+      expect(turnLine(resumed)).toBe(line);
       const again = join(dir, "resumed.html");
       await resumed.command(`/session export ${again}`);
       expect(exported(await readFile(again, "utf8"))).toEqual(live);
@@ -649,9 +663,11 @@ describe("子 agent 视图", () => {
       expect(missing.summary).toBeDefined();
       expect(missing.summary).not.toContain("$");
       expect(missing.children).toEqual(["sub #1 $0.0020 1 req"]);
+      expect(turnLine(partial)).toBe("Done in 20s · HH:MM · 3 requests");
       partial.stop();
       partialLog.recording?.dispose();
     } finally {
+      vi.useRealTimers();
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -737,6 +753,80 @@ it("/tasks:审查者排在派出的任务后面;后来的任务插在它前面�
   runs.push(run(3, "default"));
   expect(names()).toEqual(["  ✓ sub #2", "  ✓ sub #3", "› ✓ review · sub #1"]);
 });
+
+// Windows 没有进程组,不登记,也就没有可列的。
+it.skipIf(process.platform === "win32")(
+  "后台进程:调用返回后还活着的列进状态行与 /tasks,x 停整组,退出时各写一行;认不出是不是原来那个就不发信号",
+  async () => {
+    const root = testDirectory("background-processes-");
+    const provider = script([
+      {
+        text: "",
+        toolCalls: [
+          { id: "a", name: "bash", args: { command: "sleep 300 & echo $! > one; true" } },
+          { id: "b", name: "bash", args: { command: "echo nothing left behind" } },
+        ],
+        stopReason: "tool",
+      },
+      { text: "started", toolCalls: [], stopReason: "end" },
+    ]);
+    const { app } = bootB(provider, { tools: [createBashTool({ cwd: root })], cwd: root });
+    const pidIn = (name: string) => Number(readFileSync(join(root, name), "utf8"));
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const tasks = () => app.dialogLines().map(stripAnsi).join("\n");
+    const exitLines = () =>
+      (app.exitSummary() ?? "").split("\n").filter((line) => line.startsWith("Still running"));
+    let orphan: number | undefined;
+    try {
+      expect(exitLines()).toEqual([]);
+      await app.submit("start the server");
+      // 只有一条:没留下进程的那次调用不登记。
+      expect(doc(app)).toMatch(/Background: 1 process\b/);
+      expect(exitLines()).toHaveLength(1);
+      expect(exitLines()[0]).toMatch(/sleep 300.*kill -- -\d+/);
+      await app.command("/tasks");
+      expect(tasks()).toContain("sleep 300");
+      expect(tasks()).toContain(`pid ${pidIn("one")}`);
+      expect(alive(pidIn("one"))).toBe(true);
+      app.dialogInput("x");
+      await vi.waitFor(() => expect(tasks()).not.toContain("sleep 300"), 10_000);
+      await vi.waitFor(() => expect(alive(pidIn("one"))).toBe(false), 10_000);
+      expect(exitLines()).toEqual([]);
+      app.dialogInput("\x1b");
+
+      // 用户的 ! 命令同样登记。登记时见过的进程全都换掉之后,组号还在用也不能证明是原来那个。
+      await app.submit(
+        "!(sh -c 'echo $PPID' > outer; while [ ! -e go ]; do sleep 0.05; done; sleep 300 & echo $! > two) > /dev/null 2>&1 &",
+      );
+      expect(exitLines()).toHaveLength(1);
+      writeFileSync(join(root, "go"), "");
+      await vi.waitFor(() => expect(pidIn("two")).toBeGreaterThan(0), 10_000);
+      orphan = pidIn("two");
+      await vi.waitFor(() => expect(alive(pidIn("outer"))).toBe(false), 10_000);
+      await app.command("/tasks");
+      app.dialogInput("x");
+      expect(tasks()).toMatch(/not stopped/i);
+      expect(alive(orphan)).toBe(true);
+      expect(exitLines()[0]).not.toContain("kill --");
+      // 组空了就永久忘掉。
+      process.kill(orphan, "SIGKILL");
+      await vi.waitFor(() => expect(exitLines()).toEqual([]), 10_000);
+    } finally {
+      writeFileSync(join(root, "go"), "");
+      for (const pid of [orphan, existsSync(join(root, "one")) ? pidIn("one") : undefined])
+        if (pid && alive(pid)) process.kill(pid, "SIGKILL");
+      app.stop();
+    }
+  },
+  40_000,
+);
 
 it("/tasks 详情:四种状态的首屏都有结论与花费,编号、路径与简报全文在后面;日志按请求分段,展开后写全", () => {
   const events: AgentEvent[] = [

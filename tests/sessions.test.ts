@@ -16,6 +16,13 @@ import { changesAfter, fileHistoryHook, planRestore, restoreFiles } from "../cli
 import { type DirectoryIssue, prepareSessionDirectory } from "../cli/session-directory.js";
 import { readRequestRecording } from "../cli/session-records.js";
 import {
+  localDay,
+  scanUsage,
+  type UsageReport,
+  usageDirectories,
+  usageText,
+} from "../cli/session-usage.js";
+import {
   copySession,
   deleteSession,
   listSessions,
@@ -25,6 +32,7 @@ import {
 } from "../cli/sessions.js";
 import { createEditTool, createReadTool, createWriteTool } from "../cli/tools/fs.js";
 import { codemodeStore, prepareCodemodeStore } from "../src/codemode-store.js";
+import { type Price, usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { exchangeRecorder } from "../src/exchange.js";
 import { history, setHistoryLabel } from "../src/history.js";
@@ -35,7 +43,7 @@ import { recordUnresolvedCalls, unresolvedCalls } from "../src/recovery.js";
 import { copyHistory } from "../src/session-copy.js";
 import { directoryAt, recordSessionDirectory } from "../src/session-directory.js";
 import { sessionName, setSessionName } from "../src/session-name.js";
-import { fork, taskOnly, userMessagesOnly } from "../src/subagent.js";
+import { fork, ownEventsStart, taskOnly, userMessagesOnly } from "../src/subagent.js";
 import { toolDefinitionsForRequest } from "../src/tool-definitions.js";
 import type { JsonValue } from "../src/tool-result.js";
 import { expectedSessionIdentity } from "./helpers/session-copy.js";
@@ -1522,6 +1530,298 @@ describe("listSessions / pruneSessions", () => {
     expect(() => parseAge("soon")).toThrow("--older-than");
   });
 
+  it("跨会话用量:每次请求只算一次,合计等于各会话单页之和;按本地日、模型、项目分", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-usage-"));
+    const dir = join(tmp, "sessions");
+    mkdirSync(dir);
+    const priceFor = (model: string): Price | undefined =>
+      model === "p/paid" || model === "p/silent"
+        ? { input: 1, output: 2, cacheRead: 0.1 }
+        : undefined;
+    // 时刻按本地时区构造:用例在任何 TZ 下都跨过同一个午夜。
+    const at = (day: number, hour: number, minute: number) =>
+      new Date(2026, 10, day, hour, minute).toISOString();
+    const request = (when: string, model: string): AgentEvent => ({
+      type: "request",
+      at: when,
+      provider: "p",
+      model,
+      messages: 1,
+      tools: [],
+      estimatedTokens: 10,
+      reason: "turn",
+    });
+    const answer = (when: string, target: number, stopReason: "end" | "aborted" = "end") =>
+      ({
+        type: "assistant/message",
+        at: when,
+        request: target,
+        text: "ok",
+        toolCalls: [],
+        stopReason,
+      }) as AgentEvent;
+    /** 发一次请求并结算;usage 缺省表示正常返回却没报用量。 */
+    const settled = (
+      log: EventLog,
+      when: string,
+      model: string,
+      usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number },
+      returned = when,
+    ) => {
+      const index = log.append(request(when, model));
+      log.append({
+        type: "request/usage",
+        at: returned,
+        request: index,
+        provider: "p",
+        model,
+        ...(usage && { usage }),
+      });
+      log.append(answer(returned, index));
+    };
+    const identity = (id: string, when: string, inherited = false): AgentEvent => ({
+      type: "ext/event",
+      at: when,
+      source: "subagent",
+      kind: "identity",
+      payload: { id, type: "general", ...(inherited && { inherited: true }) },
+    });
+
+    const app = join(tmp, "work", "app");
+    const root = EventLog.create(
+      [
+        { type: "session/start", at: at(29, 23, 50), model: "paid", system: "s" },
+        { type: "session/identity", at: at(29, 23, 50), sessionId: "root" },
+        { type: "session/directory", at: at(29, 23, 50), cwd: app, environment: "" },
+        { type: "user/message", at: at(29, 23, 51), text: "go" },
+      ],
+      { filePath: join(dir, "root.jsonl") },
+    );
+    // 午夜前发出、午夜后返回:算在发出的那天。
+    settled(
+      root,
+      at(29, 23, 58),
+      "paid",
+      { inputTokens: 100_000, outputTokens: 1000, cacheReadTokens: 50_000 },
+      at(30, 0, 1),
+    );
+    settled(root, at(30, 0, 5), "unlisted", { inputTokens: 7000, outputTokens: 70 });
+    // 比一次读取的块大、正文里有像事件的字样:只跳过,不影响后面的下标。
+    root.append({
+      type: "ext/event",
+      at: at(30, 0, 5),
+      source: "x",
+      kind: "big",
+      payload: { text: '\n{"type":"request"}界'.repeat(150_000) },
+    });
+    // 脚本并行发出的两次分类在同一毫秒,字段都一样:是两次。
+    const calls = [0, 1].map(() =>
+      root.append({
+        type: "model/operation",
+        at: at(30, 0, 5),
+        operation: "classify",
+        provider: "p",
+        model: "paid",
+        callEvent: 6,
+        callId: "script",
+      }),
+    );
+    for (const call of calls)
+      root.append({
+        type: "request/usage",
+        at: at(30, 0, 5),
+        request: call,
+        provider: "p",
+        model: "paid",
+        usage: { inputTokens: 30, outputTokens: 1 },
+      });
+    const failed = root.append(request(at(30, 0, 6), "paid"));
+    root.append({ type: "request/error", at: at(30, 0, 6), request: failed, error: "down" });
+    const stopped = root.append(request(at(30, 0, 7), "paid"));
+    root.append(answer(at(30, 0, 7), stopped, "aborted"));
+    root.append({
+      type: "usage",
+      at: at(30, 0, 8),
+      kind: "cache-warm",
+      provider: "p",
+      model: "paid",
+      usage: { inputTokens: 500, outputTokens: 1, cacheReadTokens: 500 },
+    });
+    root.append({ type: "user/message", at: at(30, 0, 9), text: "delegate" });
+    settled(root, at(30, 0, 9), "silent");
+
+    // 子会话:一份带着复制来的父历史;两份同一毫秒派出、请求也在同一毫秒,是两次真实请求。
+    const childLogs = [
+      EventLog.create(
+        [
+          ...fork()({ events: root.events, system: "s", model: "paid" }),
+          identity("c1", at(30, 1, 0)),
+        ],
+        { filePath: join(dir, "root-sub-c1.jsonl") },
+      ),
+      ...["c2", "c3"].map((id) =>
+        EventLog.create(
+          [
+            { type: "session/start", at: at(30, 1, 0), model: "paid", system: "s" },
+            { type: "session/directory", at: at(30, 1, 0), cwd: app, environment: "" },
+            identity(id, at(30, 1, 0)),
+          ],
+          { filePath: join(dir, `root-sub-${id}.jsonl`) },
+        ),
+      ),
+    ];
+    for (const log of childLogs)
+      settled(log, at(30, 1, 1), "paid", { inputTokens: 2000, outputTokens: 20 });
+    // 孙会话复制了子会话自己的请求;身份标成继承来的。
+    const grandchild = EventLog.create(
+      [
+        ...(childLogs[1] as EventLog).events.map((event) =>
+          event.type === "ext/event"
+            ? { ...event, payload: { ...event.payload, inherited: true } }
+            : event,
+        ),
+        identity("g", at(30, 1, 2)),
+      ],
+      { filePath: join(dir, "root-sub-c2-sub-g.jsonl") },
+    );
+    settled(grandchild, at(30, 1, 3), "paid", { inputTokens: 300, outputTokens: 3 });
+
+    // 整树副本、路线副本与手工复制的文件都不带来新请求;整树副本里又发了一次,在另一个项目里。
+    const source = root.recording as Recording;
+    root.recording?.flush();
+    const copy = copySession(root.events, { kind: "tree" }, dir, source);
+    copySession(root.events, { kind: "route", position: 9 }, dir, source);
+    writeFileSync(join(dir, "same.jsonl"), readFileSync(join(dir, "root.jsonl")));
+    const forked = EventLog.load(copy.file, { attach: true });
+    const copied = forked.events.length;
+    forked.append({
+      type: "session/directory",
+      at: at(30, 2, 0),
+      cwd: join(tmp, "other", "app"),
+      environment: "",
+    });
+    settled(forked, at(30, 2, 1), "paid", { inputTokens: 40, outputTokens: 4 });
+    const logs = [root, ...childLogs, grandchild, forked];
+    for (const log of logs) log.recording?.flush();
+    // 正在写的最后一行、不是会话的文件与旧版 trace 都不算。
+    writeFileSync(join(dir, "root.trace.jsonl"), `${JSON.stringify(request(at(30, 3, 0), "x"))}\n`);
+    writeFileSync(
+      join(dir, "partial.jsonl"),
+      `${JSON.stringify(request(at(30, 3, 0), "paid"))}\n{"type":"request","at":"20`,
+    );
+
+    const report = (await scanUsage([dir], { priceFor })) as UsageReport;
+    // 单页的数:主会话整份,子会话从自己的身份起,分叉只看复制之后。
+    const pages = logs.map((log) => {
+      const from = log === root ? 0 : log === forked ? copied : ownEventsStart(log);
+      return {
+        requests: log.events
+          .slice(from)
+          .filter((event) => event.type === "request" || event.type === "usage").length,
+        totals: usageTotals(log.events.slice(from), priceFor, from),
+      };
+    });
+    const sum = (pick: (page: (typeof pages)[number]) => number) =>
+      pages.reduce((total, page) => total + pick(page), 0);
+    // partial.jsonl 里那次请求没有返回:多一次请求,没有 token。
+    expect(report.total.requests).toBe(sum((page) => page.requests) + 1);
+    expect(report.total.inputTokens).toBe(sum((page) => page.totals.inputTokens));
+    expect(report.total.outputTokens).toBe(sum((page) => page.totals.outputTokens));
+    expect(report.total.cost).toBeCloseTo(
+      sum((page) => page.totals.knownCost ?? 0),
+      12,
+    );
+    for (const rows of [report.models, report.projects]) {
+      expect(rows.reduce((n, row) => n + row.requests, 0)).toBe(report.total.requests);
+      expect(rows.reduce((n, row) => n + row.inputTokens, 0)).toBe(report.total.inputTokens);
+      expect(rows.reduce((n, row) => n + row.cost, 0)).toBeCloseTo(report.total.cost, 12);
+    }
+    expect(report.days).toEqual(
+      new Map([
+        ["2026-11-29", 101_000],
+        ["2026-11-30", report.total.inputTokens + report.total.outputTokens - 101_000],
+      ]),
+    );
+    expect(report.models.find((row) => row.name === "p/unlisted")).toMatchObject({
+      requests: 1,
+      cost: 0,
+      unpriced: 7070,
+    });
+    expect(report.models.find((row) => row.name === "p/silent")?.unreported).toBe(1);
+    // 同名的两个目录分两行;没记录目录的会话不猜。
+    expect(report.projects.map((row) => [row.name.slice(0, 4), row.requests])).toEqual([
+      ["app-", report.total.requests - 2],
+      ["app-", 1],
+      ["not ", 1],
+    ]);
+    expect(report).toMatchObject({ sessions: 5, children: 4 });
+
+    for (const width of [58, 78]) {
+      const shown = usageText(report, width, new Date(2026, 10, 30, 12)).split("\n");
+      expect(shown.join("\n")).toMatch(/p\/unlisted +1 .*price unknown/);
+      expect(shown.join("\n")).not.toContain(tmp);
+      const monday = shown.findIndex((line) => line.startsWith("Mon "));
+      const grid = shown.slice(monday, monday + 7);
+      expect(Math.max(...shown.slice(0, 11).map((line) => line.length))).toBeLessThanOrEqual(width);
+      // 11 月 30 日 2026 是周一:它在最后一列第一行,前一天在倒数第二列最后一行。
+      expect(grid[0]?.trimEnd()).toMatch(/[░▒▓█]$/);
+      expect(grid[6]?.trimEnd()).toMatch(/█$/);
+      expect((grid[1]?.trimEnd().length as number) - 3).toBeGreaterThanOrEqual(12 * 2);
+    }
+
+    // 读的过程中离开:停下,不给结果。
+    const leaving = new AbortController();
+    expect(
+      await scanUsage([dir], {
+        priceFor,
+        signal: leaving.signal,
+        onProgress: () => leaving.abort(),
+      }),
+    ).toBeUndefined();
+    for (const log of logs) log.recording?.dispose();
+  });
+
+  it("跨会话用量:0.2.0 以前没有单独用量事实的记录照旧结算;缺省目录下读全部项目", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-usage-"));
+    const at = new Date(2026, 10, 30, 12).toISOString();
+    const lines = [
+      { type: "session/start", at, model: "old", system: "s" },
+      { type: "request", at, model: "old", messages: 1, tools: [], reason: "turn" },
+      {
+        type: "assistant/message",
+        at,
+        text: "ok",
+        toolCalls: [],
+        stopReason: "end",
+        usage: { inputTokens: 10, outputTokens: 1 },
+      },
+      { type: "compaction", at, summary: "s", usage: { inputTokens: 5, outputTokens: 1 } },
+    ];
+    const sessions = join(process.env.CLAROOK_HOME as string, "sessions");
+    const folders = ["one-1", "two-2"].map((name) => join(sessions, name));
+    try {
+      folders.forEach((folder, index) => {
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(
+          join(folder, "s.jsonl"),
+          lines
+            .map((line) => JSON.stringify({ ...line, at: line.at.replace("000Z", `00${index}Z`) }))
+            .join("\r\n"),
+        );
+      });
+      expect((await usageDirectories(folders[0] as string)).sort()).toEqual(folders);
+      expect(await usageDirectories(tmp)).toEqual([tmp]);
+      const report = await scanUsage(folders, { priceFor: () => ({ input: 1, output: 1 }) });
+      expect(report?.models).toMatchObject([
+        { name: "old", requests: 2, inputTokens: 30, outputTokens: 4 },
+      ]);
+      expect(report?.total.cost).toBeCloseTo(34 / 1e6, 12);
+      expect(localDay(new Date(at))).toBe("2026-11-30");
+    } finally {
+      rmSync(sessions, { recursive: true, force: true });
+    }
+  });
+
   it("子进程入口:clarook sessions 列表;prune 不带 --yes 只打印计划", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-sessions-"));
     const now = Date.now();
@@ -1557,6 +1857,12 @@ describe("listSessions / pruneSessions", () => {
     expect(list.code, list.out).toBe(0);
     expect(list.out).toContain("2 sessions in");
     expect(list.out).toContain("clarook --resume");
+    // 用量:同一份统计打印出来;没有价格的模型写明,多出来的词与选项照旧报错。
+    const usage = await run(["usage", "--dir", tmp]);
+    expect(usage.code, usage.out).toBe(0);
+    expect(usage.out).toMatch(/By model/);
+    expect(usage.out).toMatch(/2 saved sessions/);
+    expect((await run(["usage", "--json"])).code).toBe(2);
     const namedFile = join(tmp, "s1.jsonl");
     const oldInput = composeContext(EventLog.load(namedFile).events);
     const named = await run(["name", namedFile, "登录重构"]);

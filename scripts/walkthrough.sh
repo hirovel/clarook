@@ -202,6 +202,11 @@ steps() { # steps <列> <行>
   keys Right Right
   step "the next overview pages open with the arrow keys" waitfor "Overview  prompt" 5
   back
+  lit "/inspect usage-all"
+  keys Enter
+  step "/inspect usage-all draws the calendar of all sessions" waitfor "tokens/day" 10
+  shot 06a-usage-all >/dev/null
+  back
 
   lit "/inspect timeline"
   keys Enter
@@ -259,6 +264,31 @@ steps() { # steps <列> <行>
   shot 06g-login >/dev/null
   step "Esc leaves /login" back
 
+  # 见到 "(久)" 起一个后台进程再等 11 秒:状态行写工具已跑多久,够长的回合结束时留一行。
+  lit "(久) start a server"
+  keys Enter
+  step "the status line counts how long the tool has run" waitany "Tools · bash \(1 pending\) · [0-9]+s" 10
+  # 这一轮没结束就换模型:这次请求照旧,下一次用新的;再换回来,后面的步骤不受影响。
+  lit "/model local-fake/fake-agent-mini"
+  keys Enter
+  step "a running turn can switch models" waitfor "from the next request" 5
+  step "a long turn ends with its duration" waitany "Done in 1[0-9]s · [0-9][0-9]:[0-9][0-9] · 2 requests" 30
+  shot 06h-turn-line >/dev/null
+  lit "/model local-fake/fake-agent"
+  keys Enter
+  # 命令返回后还活着的进程:状态行计数,/tasks 列出,x 停掉;退出时仍在跑的写一行。
+  step "the status line counts the background process" waitfor "Background: 1 process" 5
+  lit "/tasks"
+  keys Enter
+  step "/tasks lists the background process" waitfor "Process · running" 10
+  shot 06i-process >/dev/null
+  keys x
+  step "x stops the background process" waitfor "No tasks in this session yet" 10
+  step "Esc leaves /tasks again" back
+  lit "!sleep 20 > /dev/null 2>&1 &"
+  keys Enter
+  step "a user command leaves a process too" waitfor "Background: 1 process" 10
+
   lit "/help"
   keys Enter
   step "/help opens" waitany "Esc back|/help" 10
@@ -269,6 +299,7 @@ steps() { # steps <列> <行>
   sleep 0.5
   screen | grep -qF "Selected 1/" && keys Enter
   step "leaving prints the session line" waitany "Session: [0-9]+ requests" 15
+  step "leaving names the process still running" waitfor "Still running: sleep 20" 5
   shot 07-exit >/dev/null
   stop
 

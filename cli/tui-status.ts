@@ -15,10 +15,11 @@ import { settingDef } from "../src/settings.js";
 import { setupValue } from "../src/setup.js";
 import { DEFAULT_STATUS_WIDGETS, type StatusStyle, type StatusWidget } from "../src/status-bar.js";
 import { isActiveTask, sessionSpend } from "../src/subagent.js";
+import { backgroundProcesses, byHand } from "./background-processes.js";
 import { coldCacheHint } from "./cache-cold.js";
-import { shortcutLines } from "./cards.js";
+import { shortcutLines, summaryLine } from "./cards.js";
 import { headBranch } from "./git-head.js";
-import { fmtTok, pctOf, plural } from "./inspector-format.js";
+import { fmtDuration, fmtTok, pctOf, plural } from "./inspector-format.js";
 import { K, keyLabel, pairLabel, pressed } from "./keybindings.js";
 import { attention, runningMark, type WorkKind, workLabel } from "./motion.js";
 import { renderStatusLayout } from "./status-layout.js";
@@ -32,7 +33,7 @@ import { shellDraft, shellInput } from "./tui-shell.js";
 import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "./ui/index.js";
 
 /** 按优先级取完整片段;次要信息放不下就留在检视器,不截出半个操作。 */
-function fitParts(parts: string[], width: number): string {
+export function fitParts(parts: string[], width: number): string {
   let out = "";
   for (const part of parts.filter((part) => visibleWidth(part) > 0)) {
     const next = out ? `${out} · ${part}` : part;
@@ -70,6 +71,8 @@ export class RuntimeStatus implements Component {
   private work: string | undefined;
   private outcome: "failed" | "local-failed" | "interrupted" | undefined;
   private pending = new Map<string, string>();
+  /** 正在执行的调用从什么时候开始(毫秒);还在排队的不在里面。 */
+  private started = new Map<string, number>();
   private waitCalls = new Set<string>();
   private unknown = 0;
   /** 状态行是否有连续动效;由界面按 animation 设置打开。 */
@@ -128,6 +131,7 @@ export class RuntimeStatus implements Component {
     this.phase = message === "thinking" ? "Waiting for model" : message;
     this.outcome = undefined;
     this.pending.clear();
+    this.started.clear();
     this.waitCalls.clear();
     this.unknown = 0;
   }
@@ -155,6 +159,7 @@ export class RuntimeStatus implements Component {
               ? "Compacting context"
               : "Waiting for model";
         this.pending.clear();
+        this.started.clear();
         this.waitCalls.clear();
         this.outcome = undefined;
         break;
@@ -174,8 +179,23 @@ export class RuntimeStatus implements Component {
         );
         if (e.stopReason === "aborted") this.outcome = "interrupted";
         break;
+      case "tool/arguments":
+        if (this.pending.has(e.callId)) this.started.set(e.callId, Date.parse(e.at));
+        break;
+      case "ext/event": {
+        // 参数备好之后可能还要等扩展放行;有记录时以真正开始执行的那一刻为准。
+        const id = String(e.payload.callId);
+        if (e.source === "recording" && e.kind === "tool/start" && this.started.has(id))
+          this.started.set(id, Date.parse(e.at));
+        break;
+      }
+      case "tool/executed":
+        // 一批并行调用的结果等全部执行完才落盘,执行完的不再计时。
+        this.started.delete(e.callId);
+        break;
       case "tool/result":
         this.pending.delete(e.callId);
+        this.started.delete(e.callId);
         this.waitCalls.delete(e.callId);
         if (e.outcome === "unknown") this.unknown++;
         break;
@@ -209,6 +229,8 @@ export class RuntimeStatus implements Component {
       logs.find((log) => log.recording?.full) ?? logs.find((log) => log.recording?.error);
     const busy = ctx.work.busy || this.work !== undefined;
     let label = "Ready";
+    /** 跑得最久的那个工具已跑多久;不写进标签,标签变了动效会重新显现。 */
+    let toolTime = "";
     if (!busy && this.unknown)
       label = `${this.outcome === "interrupted" ? "Interrupted · " : ""}${this.unknown} ${this.unknown === 1 ? "result" : "results"} unknown`;
     else if (this.outcome === "failed") label = "Request failed";
@@ -231,12 +253,21 @@ export class RuntimeStatus implements Component {
             : view.reasoningView
               ? "Receiving thinking"
               : this.phase;
+      const ran =
+        this.waitingForTask || names.length ? Date.now() - Math.min(...this.started.values()) : 0;
+      if (ran >= 1000) toolTime = fmtDuration(ran);
       // 第一次请求前在等声明给模型的 MCP 服务器,还没有发给模型。
       const servers = ctx.deps.mcp?.waitingFor?.() ?? [];
-      if (servers.length) label = `Connecting MCP server ${servers.join(", ")}`;
+      if (servers.length) {
+        label = `Connecting MCP server ${servers.join(", ")}`;
+        toolTime = "";
+      }
     }
     const urgent = this.outcome === "failed" || this.outcome === "local-failed";
-    if (busy && !urgent && this.working.message !== undefined) label = this.working.message;
+    if (busy && !urgent && this.working.message !== undefined) {
+      label = this.working.message;
+      toolTime = "";
+    }
     const frames = this.working.indicator?.frames;
     const mark =
       busy && frames
@@ -266,6 +297,7 @@ export class RuntimeStatus implements Component {
       runs?.filter(
         (run) => run.background && !isActiveTask(run) && run.status !== "unknown" && !run.reported,
       ).length ?? 0;
+    const processes = backgroundProcesses().length;
     const other = ctx.deps.backgroundInOtherSessions?.() ?? 0;
     const goal = preview ? undefined : goalStatusLine(ctx);
     const codeReview = preview ? undefined : codeReviewStatusLine(ctx);
@@ -279,6 +311,7 @@ export class RuntimeStatus implements Component {
     const first = wrapTextWithAnsi(
       [
         state,
+        state && toolTime ? c.muted(toolTime) : "",
         !busy && this.unknown ? c.notice("/session recovery") : "",
         ctx.deps.inputs?.error ? c.danger("Inputs not saved · /session inputs") : "",
         this.outcome === "failed" ? c.muted("/inspect raw") : "",
@@ -393,12 +426,13 @@ export class RuntimeStatus implements Component {
             inner,
           ).map((line) => ` ${line}`)
         : []),
-      ...(background.length || reports
+      ...(background.length || reports || processes
         ? wrapTextWithAnsi(
             c.muted(
               `Background: ${[
                 ...(background.length ? [`${background.length} active`] : []),
                 ...(reports ? [`${reports} reports pending`] : []),
+                ...(processes ? [processes === 1 ? "1 process" : `${processes} processes`] : []),
                 "/tasks to view or stop",
               ].join(" · ")}`,
             ),
@@ -474,26 +508,40 @@ export function treeSpend(ctx: TuiContext): ReturnType<typeof sessionSpend> {
   return sessionSpend(ctx.log, ctx.logs(), spendPrice(ctx));
 }
 
-/**
- * 子会话花费的合计:每个有用量的子会话都有读数才给,缺一个就不给,不猜;没有子会话花过钱时是 0。
- * 读数规则与主会话同一个 costReading。
- */
+/** 一段子会话用量的花费,读数规则与主会话同一个 costReading:没花过钱是 0,读不出是 undefined。 */
+export function childCost(totals: UsageTotals): number | undefined {
+  if (totals.costStatus === "no usage") return 0;
+  // 第一个请求还在路上时还没有已结算部分:记 0,读数不因此消失。
+  return totals.costStatus === "pending" ? (totals.knownCost ?? 0) : costReading(totals);
+}
+
+/** 子会话花费的合计:每个有用量的子会话都有读数才给,缺一个就不给,不猜;没有子会话花过钱时是 0。 */
 export function childSpend(rows: ReturnType<typeof sessionSpend>["rows"]): number | undefined {
   let sum = 0;
   for (const row of rows) {
-    if (!row.child || row.totals.costStatus === "no usage") continue;
-    // 第一个请求还在路上时还没有已结算部分:记 0,读数不因此消失。
-    const cost =
-      row.totals.costStatus === "pending" ? (row.totals.knownCost ?? 0) : costReading(row.totals);
+    if (!row.child) continue;
+    const cost = childCost(row.totals);
     if (cost === undefined) return undefined;
     sum += cost;
   }
   return sum;
 }
 
-/** 主会话花费加子会话花费的写法,状态栏与退出行共用。 */
-function costWithSub(cost: number, sub: number | undefined): string {
+/** 主会话花费加子会话花费的写法,状态栏、回合结束行与退出行共用。 */
+export function costWithSub(cost: number, sub: number | undefined): string {
   return `${fmtCostApprox(cost)}${sub ? ` + sub ${fmtCostApprox(sub).slice(1)}` : ""}`;
+}
+
+/** 后台进程那条命令的一行写法:换行与连续空白收成一个空格。 */
+export const processCommand = (command: string, max?: number): string =>
+  summaryLine(command.replace(/\s+/g, " "), max);
+
+/** 退出时每个还在跑的后台进程一行,带停掉它的命令。 */
+export function runningProcessLines(): string[] {
+  return backgroundProcesses(true).map(
+    (entry) =>
+      `Still running: ${processCommand(entry.command)} · ${fmtDuration(Date.now() - entry.startedAt)} · ${byHand(entry)}`,
+  );
 }
 
 /** 交互会话退出时打印的一行;没有发过请求时不打印。请求数与 token 是主会话的,花费与状态栏同一种写法。 */

@@ -55,7 +55,7 @@ const BUILTIN_COMMANDS = [
   { name: "tools", description: "Turn tools on or off for this session" },
   {
     name: "tasks",
-    description: "View task progress, results, logs and stop controls",
+    description: "View task progress, results and logs; stop tasks and background processes",
     readOnly: true,
   },
   {
