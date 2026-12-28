@@ -120,18 +120,33 @@ export function filteredIndices(events: readonly AgentEvent[], filter: EventFilt
 export const EVENT_SECTIONS = ["view", "json", "projection"] as const;
 export type EventSection = 1 | 2 | 3;
 
+/** 判断一条事件的状态要用的整份日志的读数;一帧里各行共用一份,不逐行重扫。 */
+export function projectionFacts(events: readonly AgentEvent[]): {
+  route: ReturnType<typeof history>;
+  edits: ReturnType<typeof editState>;
+  state: ReturnType<typeof compactionState>;
+  lastRequest: number;
+} {
+  return {
+    route: history(events),
+    edits: editState(events),
+    state: compactionState(events),
+    lastRequest: events.reduce((last, x, k) => (x.type === "request" ? k : last), -1),
+  };
+}
+
 /** 这条事件现在在模型眼里的状态。 */
 export function modelSees(
   events: readonly AgentEvent[],
   i: number,
+  facts?: ReturnType<typeof projectionFacts>,
 ): { text: string; changed: boolean } {
   const e = events[i];
   if (!e) return { text: "", changed: false };
   if (!isProjected(e, events)) return { text: "kernel", changed: false };
-  if (e.type !== "session/directory" && !history(events).has(i))
+  const { route, edits: ed, state, lastRequest } = facts ?? projectionFacts(events);
+  if (e.type !== "session/directory" && !route.has(i))
     return { text: "other route", changed: true };
-  const ed = editState(events);
-  const state = compactionState(events);
   if (ed.dropped.has(i)) return { text: "dropped", changed: true };
   if (e.type === "tool/unresolved" && !composeContext(events).provenance.some((p) => p.event === i))
     return { text: "not in context", changed: true };
@@ -143,7 +158,6 @@ export function modelSees(
   if (covered) return { text: "covered", changed: true };
   if (ed.edits.has(i))
     return { text: `edited ${Object.keys(ed.edits.get(i) ?? {}).join(" ")}`, changed: true };
-  const lastRequest = events.reduce((last, x, k) => (x.type === "request" ? k : last), -1);
   if (i > lastRequest && e.type !== "session/start")
     return { text: "not sent yet", changed: false };
   return { text: "sent", changed: false };
@@ -531,11 +545,17 @@ export function eventSummary(
 export function eventLine(
   events: readonly AgentEvent[],
   i: number,
-  opts: { selected: boolean; width: number; narrow?: boolean; records?: readonly RequestRecord[] },
+  opts: {
+    selected: boolean;
+    width: number;
+    narrow?: boolean;
+    records?: readonly RequestRecord[];
+    facts?: ReturnType<typeof projectionFacts>;
+  },
 ): string[] {
   const e = events[i] as AgentEvent;
   const s = eventSummary(events, i, opts.records);
-  const sees = modelSees(events, i);
+  const sees = modelSees(events, i, opts.facts);
   const cursor = opts.selected ? selectedText(G.cursor) : " ";
   // request 是章节:靠上面的空行与正文色区分,不靠缩进 —— 缩进会把右边每一列都错开。
   const isRequest = e.type === "request";

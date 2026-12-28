@@ -33,19 +33,22 @@ export function systemAt(
   events: readonly AgentEvent[],
   upTo = events.length,
 ): SystemPrompt | undefined {
+  const route = history(events, upTo);
   let target = -1;
   let prompt: SystemPrompt | undefined;
-  for (const [i, event] of history(events, upTo).entries()) {
-    if (event.type === "session/start" && target < 0) {
-      target = i;
-      prompt = event.system;
-    } else if (
-      event?.type === "context/edit" &&
+  for (const [i, event] of route.entries()) {
+    if (event.type !== "session/start") continue;
+    target = i;
+    prompt = event.system;
+    break;
+  }
+  for (const [i, event] of route.rewrites())
+    if (
+      i > target &&
+      event.type === "context/edit" &&
       event.target === target &&
       event.field === "system"
-    ) {
+    )
       prompt = event.value;
-    }
-  }
   return prompt;
 }

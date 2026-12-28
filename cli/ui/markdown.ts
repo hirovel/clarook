@@ -4,7 +4,7 @@ import { Marked, type Token, Tokenizer, type Tokens } from "marked";
 import { getCapabilities, hyperlink, isImageLine } from "./capabilities.js";
 import type { Component } from "./component.js";
 import { renderLatex } from "./latex.js";
-import { stylePrefix, visibleWidth, wrapTextWithAnsi } from "./text.js";
+import { stylePrefix, visibleFormatChars, visibleWidth, wrapTextWithAnsi } from "./text.js";
 
 type Style = (text: string) => string;
 
@@ -148,7 +148,10 @@ parser.use({
       name: "latexBlock",
       level: "block",
       start(source: string) {
-        const match = /(?:^|\n) {0,3}(?:\$\$|\\\[)/.exec(source);
+        // 只用来截断当前段落,段落到空行为止:不往后看,否则每一段都把剩下的全文扫一遍。
+        const end = source.indexOf("\n\n");
+        const paragraph = end < 0 ? source : source.slice(0, end);
+        const match = /(?:^|\n) {0,3}(?:\$\$|\\\[)/.exec(paragraph);
         return match ? match.index + (match[0].startsWith("\n") ? 1 : 0) : undefined;
       },
       tokenizer: blockLatex,
@@ -301,10 +304,12 @@ export class Markdown implements Component {
       }
       case "code": {
         const code = token as Tokens.Code;
+        // 代码会被复制去执行:藏着的字符写成编号。正文不动,阿拉伯文与希伯来文要用到其中几个。
+        const text = visibleFormatChars(code.text);
         const body =
-          theme.highlightCode?.(code.text, code.lang) ?? code.text.split("\n").map(theme.codeBlock);
+          theme.highlightCode?.(text, code.lang) ?? text.split("\n").map(theme.codeBlock);
         return [
-          theme.codeBlockBorder(`\`\`\`${code.lang || ""}`),
+          theme.codeBlockBorder(`\`\`\`${visibleFormatChars(code.lang || "")}`),
           ...body.map((line) => `  ${line}`),
           theme.codeBlockBorder("```"),
           ...gap,

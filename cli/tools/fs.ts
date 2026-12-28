@@ -13,6 +13,7 @@ import {
   readlinkSync,
   readSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -20,6 +21,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { Type } from "@sinclair/typebox";
 import { prepareImage } from "../../src/image-process.js";
 import { imageMimeType, isBmp } from "../../src/images.js";
+import { errorMessage } from "../../src/providers/errors.js";
 import { textResult } from "../../src/tool-result.js";
 import { defineTool, described } from "../../src/tools.js";
 import type { AfterWrite } from "./checks.js";
@@ -28,6 +30,50 @@ import { capLineLength, keepHead, type TruncationPolicy } from "./truncate.js";
 
 /** 整读上限;大文件走按行流式读取,不把整个文件拉进内存。 */
 export const MAX_READ_BYTES = 20 * 1024 * 1024;
+
+/** 不存在返回 null;超过读取上限返回 "too large",不把大文件整份读进内存。 */
+export function readCurrent(path: string): Buffer | null | "too large" {
+  const st = statSync(path, { throwIfNoEntry: false });
+  if (!st) return null;
+  if (!st.isFile()) throw new Error(`${path} is not a regular file`);
+  if (st.size > MAX_READ_BYTES) return "too large";
+  return readFileSync(path);
+}
+
+/**
+ * 整份改写文件。打开就会截掉旧内容,之后失败(磁盘满、配额、网络盘断开)只剩半份:用改前的字节 before 写回,
+ * 原本不存在(null)的删掉。没有改前字节(undefined)或写不回时照实说,并调用 lost。
+ * 不用临时文件改名:那样会换掉 inode,硬链接、属主与扩展属性跟着变,只读目录里的文件也改不了。
+ */
+export function overwrite(
+  path: string,
+  after: Buffer,
+  before: Buffer | null | undefined,
+  lost?: () => void,
+): void {
+  try {
+    writeFileSync(path, after);
+  } catch (error) {
+    // 没能打开:旧内容没动过。
+    if ((error as NodeJS.ErrnoException).syscall === "open") throw error;
+    let outcome = "The file may now be incomplete.";
+    try {
+      if (before) {
+        writeFileSync(path, before);
+        outcome = "The earlier contents were put back.";
+      } else if (before === null) {
+        // 经悬空的符号链接新建时,删的是链接指到的文件。
+        rmSync(realpathSync(path));
+        outcome = "No file was created.";
+      } else lost?.();
+    } catch (failure) {
+      if (before)
+        outcome = `The file is now incomplete: its earlier contents could not be put back (${errorMessage(failure)}).`;
+      lost?.();
+    }
+    throw new Error(`${errorMessage(error)}. ${outcome}`, { cause: error });
+  }
+}
 
 /** 同一份头部采样同时判断支持的图片与其他二进制,避免重复打开文件。 */
 function readFileHead(path: string): Buffer {
@@ -300,8 +346,8 @@ export const readTool = createReadTool();
 
 /**
  * 写盘前的回调:write 与 edit 在改动文件之前等它返回,文件历史据此先存改前内容。
- * before 是 edit 已读到的原字节;write 不读旧内容,由回调自己读。回调不得让写入失败。
- * 返回的 commit 只在写盘成功后调用:写入失败不留下改动记录。
+ * before 是工具已读到的原字节;文件不存在、太大或读不了时没有,由回调自己判断。回调不得让写入失败。
+ * 返回的 commit 在文件真的变了之后调用:写盘成功,或失败后旧内容写不回来。
  */
 export type BeforeWrite = (change: {
   tool: "write" | "edit";
@@ -463,16 +509,23 @@ export function createWriteTool(
           `${args.path} changed on disk after you last read or wrote it, so it was not overwritten: the change may be the user's. Read the file again, then write.`,
         );
       const after = Buffer.from(args.content, "utf8");
+      let before: Buffer | null | undefined;
+      try {
+        const current = readCurrent(path);
+        if (current !== "too large") before = current;
+      } catch {
+        // 不是普通文件或读不了:照样写,只是失败时没有内容可写回。
+      }
       const commit = await opts.beforeWrite?.({
         tool: "write",
         path,
         cwd: directory,
         after,
+        ...(before && { before }),
         ...(ctx.callId && { callId: ctx.callId }),
       });
       mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, after);
-      commit?.();
+      replace(path, after, before, commit, opts.views);
       const check = await opts.afterWrite?.(path, ctx);
       // 检查命令(格式化之类)改过的样子也算模型写下的:接着再写不该被当成别处的改动。
       opts.views?.note(path);
@@ -482,6 +535,23 @@ export function createWriteTool(
       );
     },
   });
+}
+
+/** write 与 edit 的写盘:成功,或失败又写不回时才记下改动;写回之后的样子算这里写的,不当成别处的改动。 */
+function replace(
+  path: string,
+  after: Buffer,
+  before: Buffer | null | undefined,
+  commit: (() => void) | undefined,
+  views: FileViews | undefined,
+): void {
+  try {
+    overwrite(path, after, before, commit);
+  } catch (error) {
+    if (before) views?.note(path);
+    throw error;
+  }
+  commit?.();
 }
 
 /** 写入已经成功:检查的输出附在结果后面,不把这次调用标成错误。 */
@@ -633,8 +703,7 @@ export function createEditTool(
         before: bytes,
         ...(ctx.callId && { callId: ctx.callId }),
       });
-      writeFileSync(path, after);
-      commit?.();
+      replace(path, after, bytes, commit, opts.views);
       const check = await opts.afterWrite?.(path, ctx);
       opts.views?.note(path);
       const diff = replacementsDiff(content, matches);

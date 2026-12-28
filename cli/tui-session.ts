@@ -49,8 +49,8 @@ import type { ExitState } from "./session-view.js";
 import { applyTheme, currentTheme, resolveTheme, type ThemeColors } from "./theme.js";
 import { createTuiApp, type TuiApp } from "./tui-app.js";
 import type { SessionTarget, SwitchedSession, SwitchHooks } from "./tui-context.js";
-import { visibleFormatChars, visibleSourceText } from "./tui-format.js";
-import { isViewportTUI, type Terminal } from "./ui/index.js";
+import { visibleSourceText } from "./tui-format.js";
+import { isViewportTUI, type Terminal, visibleFormatChars } from "./ui/index.js";
 
 type Session = ReturnType<typeof openSession> & { sessions: TaskSessions };
 type Runtime = NonNullable<Awaited<ReturnType<typeof prepareSessionRuntime>>>;

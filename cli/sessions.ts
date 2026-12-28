@@ -84,6 +84,18 @@ function subSessionPaths(file: string): string[] {
   }
 }
 
+/** 概括要读字段的事件;其余的只计数。 */
+const SUMMARIZED = new Set([
+  "session/start",
+  "session/identity",
+  "session/directory",
+  "session/name",
+  "session/model",
+  "user/message",
+  "user/shell",
+  "assistant/message",
+]);
+
 /** 读一份会话并概括;坏行跳过,不抛。 */
 export function summarizeSession(
   file: string,
@@ -106,6 +118,13 @@ export function summarizeSession(
   const messages: string[] | undefined = options.includeMessages ? [] : undefined;
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
+    // 概括用不到的事件占了大半字节(工具结果、录制引用),本程序写的行都以 type 开头:只数条数,不解析。
+    const type = line.endsWith("}") ? /^\{"type":"([^"\\]+)"/.exec(line)?.[1] : undefined;
+    if (type !== undefined && !SUMMARIZED.has(type)) {
+      events += 1;
+      if (type === "request") requests += 1;
+      continue;
+    }
     let e: {
       type?: string;
       at?: string;

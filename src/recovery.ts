@@ -16,9 +16,9 @@ type UnresolvedCall = {
 export function unresolvedCalls(
   events: readonly AgentEvent[],
   upTo = events.length,
+  route: ReturnType<typeof history> = history(events, upTo),
 ): UnresolvedCall[] {
   const pending = new Map<string, UnresolvedCall>();
-  const route = history(events, upTo);
   for (const [i, e] of route.entries()) {
     if (e.type === "assistant/message") {
       for (const call of e.toolCalls) {

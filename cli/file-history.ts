@@ -4,15 +4,7 @@
 // 恢复本身也按同样方式先存被覆盖的内容,所以可以撤销。bash、用户、子代理和其他工具的改动不在范围内。
 // 路径按真实路径记:经符号链接、".." 或大小写不同的写法改同一个文件,落在同一条历史上。
 import { createHash, randomUUID } from "node:crypto";
-import {
-  type BigIntStats,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { type BigIntStats, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { type AgentEvent, now } from "../src/events.js";
 import { history } from "../src/history.js";
@@ -21,7 +13,14 @@ import { errorMessage } from "../src/providers/errors.js";
 import type { ContentRef, Recording } from "../src/recording.js";
 import { pathKey } from "./resource-paths.js";
 import { type DiffLine, diffLines } from "./tools/diff.js";
-import { type BeforeWrite, inside, MAX_READ_BYTES, realPath } from "./tools/fs.js";
+import {
+  type BeforeWrite,
+  inside,
+  MAX_READ_BYTES,
+  overwrite,
+  readCurrent,
+  realPath,
+} from "./tools/fs.js";
 import { DEFAULT_BYTES } from "./tools/truncate.js";
 
 export const FILES_SOURCE = "files";
@@ -86,15 +85,6 @@ function fileKey(path: string): string {
   } catch {
     return path;
   }
-}
-
-/** 不存在返回 null;超过读取上限返回 "too large",不把大文件整份读进内存。 */
-export function readCurrent(path: string): Buffer | null | "too large" {
-  const st = statSync(path, { throwIfNoEntry: false });
-  if (!st) return null;
-  if (!st.isFile()) throw new Error(`${path} is not a regular file`);
-  if (st.size > MAX_READ_BYTES) return "too large";
-  return readFileSync(path);
 }
 
 /**
@@ -376,7 +366,7 @@ export async function restoreFiles(
       };
       if (data) {
         mkdirSync(dirname(file.path), { recursive: true });
-        writeFileSync(file.path, data);
+        overwrite(file.path, data, current);
       } else rmSync(file.path, { force: true });
       log.append({
         type: "ext/event",

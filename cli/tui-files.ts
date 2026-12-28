@@ -26,9 +26,9 @@ import { oneLine } from "./review.js";
 import { textReview } from "./session-view.js";
 import { c, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
-import { diffText, plainDisplayText, visibleFormatChars } from "./tui-format.js";
+import { diffText, plainDisplayText } from "./tui-format.js";
 import { choose, title } from "./tui-menu.js";
-import type { Component } from "./ui/index.js";
+import { type Component, visibleFormatChars } from "./ui/index.js";
 
 const COVERAGE =
   "Only write and edit changes are restored. Changes made by bash, by you, by sub-agents or by other tools stay.";

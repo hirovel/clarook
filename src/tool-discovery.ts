@@ -2,7 +2,7 @@
 import { Type } from "@sinclair/typebox";
 import { codemodeSettings, prepareCodemodeTool } from "./codemode.js";
 import { type AgentEvent, now } from "./events.js";
-import { history } from "./history.js";
+import { walkBack } from "./history.js";
 import type { EventLog } from "./log.js";
 import { textResult } from "./tool-result.js";
 import { rankToolSearch } from "./tool-search.js";
@@ -23,14 +23,22 @@ type SearchTool = Tool & { [CORE_SEARCH]?: true };
 
 /** 当前路线上声明给模型的工具名;还没有选择过时是 undefined。 */
 export function selection(events: readonly AgentEvent[]): readonly string[] | undefined {
-  for (const [, event] of history(events).entries(true))
-    if (event.type === "tools/selection") return event.names;
-  return undefined;
+  let names: readonly string[] | undefined;
+  walkBack(events, (event) => {
+    if (event.type !== "tools/selection") return false;
+    names = event.names;
+    return true;
+  });
+  return names;
 }
 
 /** 目录顺序沿宿主合同;选择事实只解释成员资格。读取不追加事实。 */
-export function declaredTools(tools: readonly Tool[], events: readonly AgentEvent[]): Tool[] {
-  const active = projectTools(tools, selection(events));
+export function declaredTools(
+  tools: readonly Tool[],
+  events: readonly AgentEvent[],
+  selected = selection(events),
+): Tool[] {
+  const active = projectTools(tools, selected);
   const code = active.find((tool) => codemodeSettings(tool));
   const settings = code && codemodeSettings(code);
   if (!settings) return active;
@@ -100,8 +108,11 @@ function selectedNames(tools: readonly Tool[], previous: readonly string[] | und
 }
 
 /** 请求才接纳当前有效目录;恢复缺失名至此失效,不保存第二份 pending 状态。 */
-export function reconcileToolSelection(log: EventLog, tools: readonly Tool[]): void {
-  const previous = selection(log.events);
+export function reconcileToolSelection(
+  log: EventLog,
+  tools: readonly Tool[],
+  previous = selection(log.events),
+): void {
   saveSelection(log, selectedNames(tools, previous), "reconcile", previous);
 }
 

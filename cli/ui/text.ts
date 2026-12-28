@@ -109,6 +109,21 @@ export function sequenceLength(text: string, at: number): number {
   return 0;
 }
 
+/**
+ * 改变显示顺序或不可见的字符(双向控制、零宽空格、BOM、软连字符、空白的谚文填充符、标签字符)写成 \\uXXXX:
+ * 看到的文字必须就是将要执行的文字。组合表情用的零宽连接符与变体选择符不动。
+ */
+export function visibleFormatChars(text: string): string {
+  return text.replace(
+    // biome-ignore lint/suspicious/noMisleadingCharacterClass: 逐个匹配不可见字符,不是组合字符。
+    /[\u00ad\u034f\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\u3164\ufeff\u{e0000}-\u{e007f}]/gu,
+    (char) => {
+      const code = (char.codePointAt(0) as number).toString(16);
+      return code.length > 4 ? `\\u{${code}}` : `\\u${code.padStart(4, "0")}`;
+    },
+  );
+}
+
 /** 去掉控制序列,留下可见文字。 */
 export function stripTerminalSequences(text: string): string {
   if (!text.includes("\x1b")) return text;
@@ -480,8 +495,13 @@ function breakWord(word: string, width: number, state: StyleState): string[] {
   return lines.length ? lines : [""];
 }
 
+/** 列数可能多于字符数的字符:制表符与全部非 ASCII。 */
+const WIDER_THAN_LENGTH = /[\t\x80-\uffff]/;
+
 function wrapLine(line: string, width: number): string[] {
   if (!line) return [""];
+  // 没有制表符与非 ASCII 的行,列数不会多于字符数:字符数放得下就不必去掉样式再量。
+  if (line.length <= width && !WIDER_THAN_LENGTH.test(line)) return [line];
   if (visibleWidth(line) <= width) return [line];
   const wrapped: string[] = [];
   const state = new StyleState();

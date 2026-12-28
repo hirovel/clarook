@@ -4,7 +4,7 @@
 // 三种事实:同一工具同样参数此前失败过几次;这次调用比本会话该工具的中位耗时慢得多;日期变了。
 // 每种都能在配置里关掉(defaults.facts)。
 import { type AgentEvent, isConversationRequest, type ToolCall } from "./events.js";
-import { history } from "./history.js";
+import { history, walkBack } from "./history.js";
 import type { ToolContent } from "./tool-result.js";
 
 export type FactsConfig = { repeats?: boolean; slow?: boolean; date?: boolean };
@@ -52,6 +52,7 @@ export function slowNote(
   name: string,
   durationMs: number,
 ): string | undefined {
+  if (durationMs < SLOW_FLOOR_MS) return undefined;
   const samples: number[] = [];
   for (const e of events)
     if (e.type === "tool/result" && e.name === name && e.durationMs !== undefined)
@@ -59,7 +60,7 @@ export function slowNote(
   if (samples.length < SLOW_MIN_SAMPLES) return undefined;
   const sorted = [...samples].sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)] as number;
-  if (durationMs < SLOW_FLOOR_MS || durationMs <= SLOW_FACTOR * median) return undefined;
+  if (durationMs <= SLOW_FACTOR * median) return undefined;
   return `this ${name} call took ${fmtSeconds(durationMs)}; the median for ${name} in this session is ${fmtSeconds(median)}`;
 }
 
@@ -89,9 +90,15 @@ export function annotateResult(
 
 /** 普通请求或已附入的日期提示才证明任务已见日期;摘要请求不改变这个锚。 */
 export function dateNote(events: readonly AgentEvent[], now = new Date()): string | undefined {
+  // 最近一次普通请求之前的都不影响结果:倒着走到它为止,再按原顺序看它之后的提示。
+  const recent: AgentEvent[] = [];
+  walkBack(events, (e) => {
+    recent.push(e);
+    return e.type === "request" && isConversationRequest(e);
+  });
   let last: string | undefined;
   let noticeDate: string | undefined;
-  for (const [, e] of history(events).entries()) {
+  for (const e of recent.reverse()) {
     if (e.type === "request" && isConversationRequest(e)) {
       last = e.at;
       noticeDate = undefined;

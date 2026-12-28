@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   closeSync,
   existsSync,
@@ -13,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
 import { buildTools } from "../cli/bootstrap.js";
@@ -678,6 +680,70 @@ describe("文件工具", () => {
     );
     expect(readFileSync(overlapping, "utf8")).toBe("xxa");
   });
+
+  // 用文件大小上限代替磁盘满;Windows 没有 ulimit。
+  it.skipIf(process.platform === "win32")(
+    "写到一半失败:改前内容写回,新文件不留半份,写不回时照实说并留下改动记录",
+    () => {
+      const root = realpathSync.native(testDirectory("write-fails-"));
+      const [small, large] = ["line\n".repeat(100_000), "line\n".repeat(300_000)];
+      for (const tool of ["write", "edit"]) writeFileSync(join(root, `${tool}.txt`), small);
+      writeFileSync(join(root, "large.txt"), large);
+      const code = `
+        import { fileHistoryHook } from ${JSON.stringify(pathToFileURL(resolve("cli/file-history.ts")).href)};
+        import * as fs from ${JSON.stringify(pathToFileURL(resolve("cli/tools/fs.ts")).href)};
+        import { EventLog } from ${JSON.stringify(pathToFileURL(resolve("src/log.ts")).href)};
+        const [root] = process.argv.slice(1);
+        const log = new EventLog(root + "/s.jsonl");
+        const views = fs.createFileViews();
+        const options = { beforeWrite: fileHistoryHook(log), views };
+        const ctx = { signal: new AbortController().signal };
+        const content = "n".repeat(3_000_000);
+        const said = {};
+        const attempt = async (path, work) => {
+          said[path] = await work.then(() => "ok", (error) => error.message);
+          said[path + " blocked"] = views.changed(root + "/" + path);
+        };
+        const write = (path) => attempt(path, fs.createWriteTool(root, options).execute({ path, content }, ctx));
+        await write("write.txt");
+        await write("fresh.txt");
+        await write("large.txt");
+        const edits = [{ oldText: "line", newText: "n".repeat(100), replaceAll: true }];
+        await attempt("edit.txt", fs.createEditTool(root, options).execute({ path: "edit.txt", edits }, ctx));
+        said.recorded = log.events.filter((e) => e.kind === "change").map((e) => e.payload.path);
+        console.log(JSON.stringify(said));`;
+      const child = spawnSync(
+        "bash",
+        [
+          "-c",
+          "trap '' XFSZ; ulimit -f 1000; exec \"$@\"",
+          "bash",
+          process.execPath,
+          "--import",
+          "tsx",
+          "--input-type=module",
+          "--eval",
+          code,
+          root,
+        ],
+        { encoding: "utf8", env: { ...process.env, TSX_DISABLE_CACHE: "1" } },
+      );
+      expect(child.stderr).toBe("");
+      const said = JSON.parse(child.stdout) as Record<string, unknown>;
+      for (const path of ["write.txt", "edit.txt"]) {
+        expect(said[path]).toMatch(/^EFBIG.* The earlier contents were put back\.$/);
+        // 是这里自己写回的,不当成别处的改动拦住下一次写入。
+        expect(said[`${path} blocked`]).toBe(false);
+        expect(readFileSync(join(root, path), "utf8") === small).toBe(true);
+      }
+      expect(said["fresh.txt"]).toMatch(/^EFBIG.* No file was created\.$/);
+      expect(existsSync(join(root, "fresh.txt"))).toBe(false);
+      expect(said["large.txt"]).toMatch(
+        /^EFBIG.* The file is now incomplete: its earlier contents could not be put back \(EFBIG/,
+      );
+      expect(said.recorded).toEqual([join(root, "large.txt")]);
+    },
+  );
 
   it("文件历史:改前字节先入库;恢复取最早版本、删新建文件、默认跳过外部改动,恢复可撤销,关闭后不记", async () => {
     // 记录里是真实路径;临时目录可能经过符号链接或 Windows 短文件名。

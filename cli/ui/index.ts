@@ -50,6 +50,7 @@ export {
   sliceByColumn,
   stripTerminalSequences,
   truncateToWidth,
+  visibleFormatChars,
   visibleWidth,
   wrapTextWithAnsi,
 } from "./text.js";

@@ -125,7 +125,7 @@ export function editState(
 function editsFor(events: readonly AgentEvent[], route: ReturnType<typeof history>) {
   const edits = new Map<number, Partial<EditValues>>();
   const dropped = new Set<number>();
-  for (const [, e] of route.entries()) {
+  for (const [, e] of route.rewrites()) {
     if (e.type === "context/edit") {
       if (events[e.target]?.type === "session/directory") continue;
       const cur = edits.get(e.target) ?? {};
@@ -182,7 +182,7 @@ function compactionFor(route: ReturnType<typeof history>) {
   let coversFrom = 1;
   let coversUpTo = 0;
   const cleared = new Set<number>();
-  for (const [, e] of route.entries()) {
+  for (const [, e] of route.rewrites()) {
     if (e.type !== "compaction") continue;
     if ((e.summary || e.native) && (e.coversUpTo ?? 0) >= coversUpTo) {
       native = e.native;
@@ -360,7 +360,9 @@ function baseComposition(events: readonly AgentEvent[], upTo: number, branch = f
   const provenance: Provenance[] = [];
   const omitted: Composition["omitted"] = [];
   const recovered = new Map<number, ReturnType<typeof unresolvedCalls>>();
-  for (const item of unresolvedCalls(events, upTo)) {
+  // 只有补记过未知结果的会话才需要逐条配对;多数会话一条也没有。
+  const unresolved = [...route.rewrites()].some(([, e]) => e.type === "tool/unresolved");
+  for (const item of unresolved ? unresolvedCalls(events, upTo, route) : []) {
     if (
       !item.recovery ||
       item.result ||

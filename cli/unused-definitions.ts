@@ -5,8 +5,9 @@ import { isAbsolute, resolve } from "node:path";
 import { estimateTokens, toolDefinitionTokens } from "../src/context.js";
 import type { Price } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest, type Usage } from "../src/events.js";
+import type { ToolDef } from "../src/provider.js";
 import { systemAt, systemParts } from "../src/system-prompt.js";
-import { createToolDefinitionQuery } from "../src/tool-definitions.js";
+import { matchingToolDefinitions } from "../src/tool-definitions.js";
 
 export type DefinitionKind = "built-in" | "extension" | "mcp" | "skill";
 
@@ -146,7 +147,18 @@ export function unusedDefinitions(
     else if (e.type === "context/edit" && e.field === "system") systemEdited = true;
   }
   const skillsUsed = usedSkills(events);
-  const query = createToolDefinitionQuery(events);
+  // 顺着日志走,最近一次目录快照就是这次请求的;逐请求倒查会随请求数平方增长。
+  let catalog: readonly ToolDef[] | undefined;
+  // 同一份声明随每次请求重复出现,正文只量一次。
+  const sizes = new Map<ToolDef, number>();
+  const sizeOf = (def: ToolDef): number => {
+    let size = sizes.get(def);
+    if (size === undefined) {
+      size = toolDefinitionTokens([def]);
+      sizes.set(def, size);
+    }
+    return size;
+  };
   const rows = new Map<string, UnusedDefinition & { priced: boolean }>();
   const skillPaths = new Map<string, string>();
   const declared = new Set<string>();
@@ -154,12 +166,13 @@ export function unusedDefinitions(
   let unreportedRequests = 0;
   let unknownCatalog = 0;
   // 系统提示词只在 context/edit 改它时变化;没改过就只投影一次。
-  const firstSystem = systemEdited ? undefined : systemAt(events);
+  const fixedSkills = systemEdited ? undefined : skillLines(systemAt(events));
   for (let index = 0; index < events.length; index++) {
     const request = events[index];
+    if (request?.type === "tools/snapshot") catalog = request.tools;
     if (request?.type !== "request") continue;
     if (!isConversationRequest(request) && request.reason !== "side") continue;
-    const definitions = query(index);
+    const definitions = matchingToolDefinitions(request, catalog);
     if (definitions === undefined) {
       unknownCatalog++;
       continue;
@@ -211,10 +224,8 @@ export function unusedDefinitions(
           (cached * (price.cacheRead ?? price.input) + (tokens - cached) * price.input) / 1e6;
     };
     for (const def of definitions)
-      add(`tool:${def.name}`, def.name, toolDefinitionTokens([def]), () =>
-        classify(def.name, opts.tools ?? []),
-      );
-    for (const skill of skillLines(firstSystem ?? systemAt(events, index))) {
+      add(`tool:${def.name}`, def.name, sizeOf(def), () => classify(def.name, opts.tools ?? []));
+    for (const skill of fixedSkills ?? skillLines(systemAt(events, index))) {
       skillPaths.set(skill.name, skill.path);
       add(`skill:${skill.name}`, skill.name, skill.tokens, () => ({
         kind: "skill",

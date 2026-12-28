@@ -79,6 +79,8 @@ class History {
   readonly head: number;
   private readonly parents: number[] | undefined;
   private readonly path: ReadonlySet<number> | undefined;
+  /** 建关系时顺手记下的下标:它们很少,每步的投影不必为各自的几条再扫整段历史。 */
+  private readonly rewriting: number[] = [];
   private readonly labelsByTarget = new Map<
     number,
     Extract<AgentEvent, { type: "context/label" }>
@@ -94,6 +96,13 @@ class History {
     for (let index = 0; index < this.before; index++) {
       const event = events[index];
       if (event?.type === "context/label") this.labelsByTarget.set(event.target, event);
+      else if (
+        event?.type === "context/edit" ||
+        event?.type === "context/drop" ||
+        event?.type === "compaction" ||
+        event?.type === "tool/unresolved"
+      )
+        this.rewriting.push(index);
       if (event && isNavigation(event)) {
         if (
           !Number.isInteger(event.target) ||
@@ -139,6 +148,12 @@ class History {
         if (event && (!this.path || this.path.has(index))) yield [index, event];
       }
     }
+  }
+
+  /** 路线上改写投影的事件,与 entries() 正向同序:编辑、丢弃、压缩与未知结果。 */
+  *rewrites(): IterableIterator<[number, AgentEvent]> {
+    for (const index of this.rewriting)
+      if (this.has(index)) yield [index, this.events[index] as AgentEvent];
   }
 
   private parent(index: number): number {
@@ -289,6 +304,32 @@ class History {
     }
     if (pending.size)
       throw new Error(`History position #${position} has an incomplete tool exchange`);
+  }
+}
+
+/**
+ * 沿当前路线从最新一条往回走,visit 返回 true 就停。父位置只看相邻一条就能定:
+ * 前一条是 context/select 时回到它的目标,context/branch 自己接在目标之后。
+ * 只要最近几条的查询用它,不必先为整段历史建关系。
+ */
+export function walkBack(
+  events: readonly AgentEvent[],
+  visit: (event: AgentEvent, index: number) => boolean,
+): void {
+  // 目标只能在自己之前;坏记录照 history() 报错,不能让往回走变成往前走。
+  const back = (target: number, index: number): number => {
+    if (!Number.isInteger(target) || target >= index)
+      throw new Error(`Invalid history selection #${target} at event #${index}`);
+    return target;
+  };
+  const headAt = (index: number): number => {
+    const event = events[index];
+    return event?.type === "context/select" ? back(event.target, index) : index;
+  };
+  for (let index = headAt(events.length - 1); index >= 0; ) {
+    const event = events[index];
+    if (event && visit(event, index)) return;
+    index = event?.type === "context/branch" ? back(event.target, index) : headAt(index - 1);
   }
 }
 

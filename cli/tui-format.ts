@@ -5,7 +5,7 @@ import { keyLabel } from "./keybindings.js";
 import { fileUrl, osc8 } from "./terminal-extras.js";
 import { c, G, selectedText } from "./theme.js";
 import { type DiffLine, diffLines, hunks, numberedDiff } from "./tools/diff.js";
-import { stripTerminalSequences } from "./ui/index.js";
+import { stripTerminalSequences, visibleFormatChars } from "./ui/index.js";
 
 /** 单行设置输入保留粘贴正文,过滤终端标记和控制字符。 */
 export function printableInput(data: string): string {
@@ -26,21 +26,6 @@ export function cleanPasteText(text: string): string {
 export function plainDisplayText(text: string): string {
   // CRLF 是换行,单独 CR 的进度片段分行保留,不模拟覆盖或把两段正文粘在一起。
   return cleanPasteText(text).replace(/\r\n?/g, "\n");
-}
-
-/**
- * 改变显示顺序或不可见的字符(双向控制、零宽空格、BOM、软连字符、空白的谚文填充符、标签字符)写成 \\uXXXX:
- * 看到的文字必须就是将要执行的文字。组合表情用的零宽连接符与变体选择符不动。
- */
-export function visibleFormatChars(text: string): string {
-  return text.replace(
-    // biome-ignore lint/suspicious/noMisleadingCharacterClass: 逐个匹配不可见字符,不是组合字符。
-    /[\u00ad\u034f\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\u3164\ufeff\u{e0000}-\u{e007f}]/gu,
-    (char) => {
-      const code = (char.codePointAt(0) as number).toString(16);
-      return code.length > 4 ? `\\u{${code}}` : `\\u${code.padStart(4, "0")}`;
-    },
-  );
 }
 
 /** 文件内容的一行:diff 与 write 预览共用。 */

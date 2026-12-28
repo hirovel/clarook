@@ -24,7 +24,7 @@ import {
 } from "./events.js";
 import { compactRecorded, completeRecorded, type RecordedFailure } from "./exchange.js";
 import { DEFAULT_FACTS, dateNote, type FactsConfig } from "./facts.js";
-import { history } from "./history.js";
+import { history, walkBack } from "./history.js";
 import { jsonSnapshot } from "./json-snapshot.js";
 import type { EventLog } from "./log.js";
 import {
@@ -56,7 +56,7 @@ import type {
 } from "./provider.js";
 import { errorMessage, isContextOverflow, ProviderError } from "./providers/errors.js";
 import { captureToolDefinitions } from "./tool-definitions.js";
-import { declaredTools, reconcileToolSelection } from "./tool-discovery.js";
+import { declaredTools, reconcileToolSelection, selection } from "./tool-discovery.js";
 import {
   type AfterToolCall,
   appendResult,
@@ -689,12 +689,13 @@ function injectDate(deps: TurnDeps): void {
 export function buildRequestContext(deps: TurnDeps, model?: ResolvedModel) {
   const { log } = deps;
   const allowed = typeof deps.tools === "function" ? deps.tools() : deps.tools;
-  const tools = declaredTools(allowed, log.events).map((tool) => ({
+  const selected = selection(log.events);
+  const tools = declaredTools(allowed, log.events, selected).map((tool) => ({
     ...tool,
     parameters: cloneToolValue(tool.parameters),
   }));
   // 选择事实的同步观察者也能改目录,先固定本请求版本再广播事实。
-  reconcileToolSelection(log, allowed);
+  reconcileToolSelection(log, allowed, selected);
   // 新目录先成为已观察事实，回传资格与实际发送采用相同版本。
   const defs = captureToolDefinitions(log, tools);
   const events = log.events;
@@ -822,23 +823,24 @@ function compactionStuck(log: EventLog, prepared: ReturnType<typeof buildRequest
 }
 
 function routeReason(events: readonly AgentEvent[]): "user" | "continuation" {
-  for (const [index, event] of history(events).entries(true)) {
+  let reason: "user" | "continuation" = "continuation";
+  walkBack(events, (event, index) => {
     if (event.type === "user/message") {
       const before = events[index - 1];
       if (before?.type === "decision" && (before.slot === "facts" || before.slot === "plan"))
-        continue;
-      return "user";
+        return false;
+      reason = "user";
+      return true;
     }
-    if (
+    return (
       event.type === "assistant/message" ||
       event.type === "custom/message" ||
       event.type === "tool/result" ||
       event.type === "task/report" ||
       (event.type === "request" && isConversationRequest(event))
-    )
-      return "continuation";
-  }
-  return "continuation";
+    );
+  });
+  return reason;
 }
 
 /** 算作首段输出的流更新;尝试的开始与结束不算。 */

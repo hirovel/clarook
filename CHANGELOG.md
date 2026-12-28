@@ -11,9 +11,12 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - `/pipeline` shows about how many tokens compacting now would replace, or why nothing can be compacted. `/compact` writes the same estimate before it starts.
 - A sub-agent in `/tasks` opens on its outcome: state, time, requests, cost, failure reason and result, or what it is doing now. IDs, paths and the full brief moved to **Details**. Its log is divided by request and drawn like the conversation; `Ctrl+O` shows every record.
 - `t` on a request opens it on the timeline, and `Enter` on a timeline row opens that request.
+- Long sessions are faster: the work between two requests is about halved at 1,000 to 3,000 steps, `/inspect usage` opens about five times faster, `/session resume` lists 300 sessions in half the time, and long replies and large `/diff` views redraw faster.
 
 ### Fixed
 
+- **A write that fails halfway no longer destroys the file.** When the disk is full or a quota is reached, `write`, `edit` and `/files` put the earlier contents back, and say so when they cannot.
+- Code blocks in replies show hidden and direction-changing characters as code points, so the code you read is the code you copy.
 - **A session no longer gets stuck on content a server rejects.** Half an emoji left by truncation, NUL bytes in command output or tool arguments, text blocks with only whitespace, and damaged PNG files stayed in the history, so every later request failed too. The first two are replaced in the request, blank blocks are left out, and a damaged PNG is re-encoded or reported instead of sent.
 - Compaction no longer runs at every step when the system prompt, tools and recent history alone exceed the threshold. It waits until the history has grown by 10% of the threshold and says why once.
 - Searching a directory that Clarook cannot enter ended the whole process; it is now a tool error. One unreadable subdirectory no longer empties `@` completion or fails `grep`: the results that were found are returned with the paths that were not read.

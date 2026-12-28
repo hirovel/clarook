@@ -851,10 +851,13 @@ export class TaskSessions {
   deliver(agent: Agent): number {
     if (this.attached?.agent !== agent || !agent.active || !this.ready || agent.storagePaused)
       return 0;
+    // 每个安全位置都会来问,通常没有要交的报告:先看有没有,再扫历史。
+    const candidates = this.reportCandidates();
+    if (!candidates.length) return 0;
     const route = history(this.log.events);
     const dropped = editState(this.log.events).dropped;
     let count = 0;
-    for (const run of this.reportCandidates()) {
+    for (const run of candidates) {
       if (!route.has(run.origin) || dropped.has(run.origin)) continue;
       const snapshot = run.snapshot;
       if (

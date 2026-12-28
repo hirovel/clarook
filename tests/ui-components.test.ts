@@ -404,6 +404,11 @@ it("renders Markdown at any width without losing text or styles, and draws formu
     const [border = ""] = new Markdown(document, 0, 0, theme).render(width);
     expect(border.trimEnd()).toHaveLength(width);
   }
+  // 代码块里不可见与改变显示顺序的字符写成编号:看到的就是会被复制去执行的。正文不动,阿拉伯文要用到它们。
+  const hidden = new Markdown("a\u202eb\n\n```sh\nrm\u202e x\u200b\n```", 0, 0, theme)
+    .render(40)
+    .map((line) => stripTerminalSequences(line).trimEnd());
+  expect(hidden).toEqual(["a\u202eb", "", "```sh", "  rm\\u202e x\\u200b", "```"]);
   // 终端能点链接时不写地址;没有去处的链接照样写出目标。
   setCapabilityOverrides({ hyperlinks: true });
   const linked = new Markdown("[a](https://e.test/x) [b](./c.md)", 0, 0, theme).render(40)[0] ?? "";

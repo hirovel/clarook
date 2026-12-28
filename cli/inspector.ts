@@ -55,6 +55,7 @@ import {
   eventSummary,
   eventViewLines,
   filteredIndices,
+  projectionFacts,
   projectionLines,
 } from "./inspector-events.js";
 import {
@@ -1303,6 +1304,7 @@ export class RequestInspector implements Component {
       if (entries.length === 0) body = [pad(c.subtle("no events match this filter"))];
       else {
         const records = this.records();
+        const facts = projectionFacts(events);
         const selPos = Math.max(0, entries.indexOf(this.eventSelected));
         const start = windowStart(selPos, entries.length, pageItems);
         body = entries
@@ -1315,6 +1317,7 @@ export class RequestInspector implements Component {
                   width: inner,
                   narrow,
                   records,
+                  facts,
                 }).map(pad),
           )
           .slice(0, viewport);

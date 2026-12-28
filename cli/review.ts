@@ -20,12 +20,11 @@ import {
   changesAfter,
   displayPath,
   type FileChange,
-  readCurrent,
   sessionDiff,
 } from "./file-history.js";
 import type { ReviewChanges, ReviewFile } from "./git-run.js";
 import { hunks } from "./tools/diff.js";
-import { realPath } from "./tools/fs.js";
+import { readCurrent, realPath } from "./tools/fs.js";
 import { DEFAULT_BYTES } from "./tools/truncate.js";
 
 export const REVIEW_SOURCE = "review";
