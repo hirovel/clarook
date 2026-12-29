@@ -167,6 +167,10 @@ const KITTY_QUERY = `${ESC}[>7u${ESC}[?u${ESC}[c`;
 const PROGRESS_ON = `${ESC}]9;4;3\x07`;
 const PROGRESS_OFF = `${ESC}]9;4;0\x07`;
 
+/** 界面已经失效时直接写出:退出备用屏,关掉鼠标与焦点报告,还原颜色与光标。 */
+export const RESTORE_SCREEN =
+  "\x1b[?2026l\x1b[?2031l\x1b[?1006l\x1b[?1004l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1049l\x1b[0m\x1b[?25h";
+
 /** 真实终端:进程的标准输入与标准输出。 */
 export class ProcessTerminal implements Terminal {
   /** 上一次写出的窗口标题。 */

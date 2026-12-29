@@ -28,7 +28,6 @@ import {
   pinned,
   readBlobs,
   rewrittenPaths,
-  runGit,
   treeStatus,
 } from "./git-run.js";
 import type { ProjectTrustChoice } from "./project-trust.js";
@@ -48,6 +47,9 @@ const NOT_READ = "not read";
 const LINK = "a symbolic link";
 const NOT_IN_GIT = "the exact bytes are not in git";
 const OVER_LIMIT = "over the limit for one command";
+const BEFORE = "it was there before the command";
+/** 文件系统与本机的时钟可能差一点,刻度也可能粗到一两秒。 */
+const CLOCK_MS = 2000;
 
 /** 一个文件某一刻的样子。stat 为空串表示不存在;bytes 缺省表示没有留下内容,skipped 说明原因。 */
 type Saved = {
@@ -56,6 +58,7 @@ type Saved = {
   hash?: string | null;
   skipped?: FileChange["skipped"];
   racy?: boolean;
+  mode?: number;
 };
 type IndexFile = { stat: string; mtimeNs: bigint; entries: () => Map<string, IndexEntry> };
 type Snapshot = {
@@ -65,6 +68,7 @@ type Snapshot = {
   index: IndexFile;
   /** 取这份快照之前的事件数:之后的 write 与 edit 可能不在快照里。 */
   since: number;
+  at: number;
 };
 export type ShellCall = { tool: string; callId?: string };
 export type ShellTracker = {
@@ -169,7 +173,7 @@ export function createShellTracker(opts: {
     const look = (rel: string): Saved => {
       const st = stat(rel);
       if (!st) return { stat: "", bytes: null };
-      const saved: Saved = { stat: statKey(st) };
+      const saved: Saved = { stat: statKey(st), mode: Number(st.mode & 0o777n) };
       if (st.isSymbolicLink()) saved.skipped = LINK;
       else if (!st.isFile()) saved.skipped = "read failed";
       else if (st.size > BigInt(MAX_READ_BYTES)) saved.skipped = "too large";
@@ -229,6 +233,7 @@ export function createShellTracker(opts: {
 
   const capture = async (repo: GitRepo, previous: Snapshot | undefined): Promise<Snapshot> => {
     const since = log.events.length;
+    const at = Date.now();
     const result = await treeStatus(repo, git);
     if (!result.ok) throw failed(result);
     const { files: listed, hidden } = result.status;
@@ -258,7 +263,7 @@ export function createShellTracker(opts: {
       if (seen.bytes === undefined && !seen.skipped) wanted.push([rel, seen]);
     }
     await fillAll(files, within(wanted, used));
-    return { files: saved, hidden: new Set(hidden), index, since };
+    return { files: saved, hidden: new Set(hidden), index, since, at };
   };
 
   /** 之前就在那里、只是 git 没说内容的路径:被忽略的、嵌套仓库与子模块里的、稀疏检出收起来的。 */
@@ -335,7 +340,8 @@ export function createShellTracker(opts: {
       const entry = before.index.entries().get(rel);
       if (!entry) out.set(rel, { stat: "", bytes: null });
       else {
-        const saved: Saved = { stat: "clean" };
+        // 索引只记可执行与否,其余由 umask 决定,与 git 检出时相同。
+        const saved: Saved = { stat: "clean", mode: entry.mode & 0o111 ? 0o777 : 0o666 };
         out.set(rel, saved);
         if (entry.mode === 0o120000) saved.skipped = LINK;
         else if (entry.size > MAX_READ_BYTES) saved.skipped = "too large";
@@ -371,6 +377,20 @@ export function createShellTracker(opts: {
       else saved.skipped = NOT_IN_GIT;
     }
     return out;
+  };
+
+  /**
+   * 第一次看到、却比命令早就有的文件:在读不到的目录里、命令挂载上来的、从仓库外移进来的。当成新建的话,恢复会删掉
+   * 唯一的一份。原来认识的文件换了名字不算(按 inode 认)。没有创建时间的文件系统上认不出,仍按新建记。
+   */
+  const older = (before: Snapshot, st: BigIntStats | undefined): boolean => {
+    if (!st || Number(st.birthtimeMs) <= 0 || Number(st.birthtimeMs) > before.at - CLOCK_MS)
+      return false;
+    const ino = `${st.dev}:${st.ino}:`;
+    for (const saved of before.files.values()) if (saved.stat.startsWith(ino)) return false;
+    const low = Number(st.ino & 0xffffffffn);
+    for (const entry of before.index.entries().values()) if (entry.ino === low) return false;
+    return true;
   };
 
   const append = (kind: string, payload: FileChange | ShellOverflow) =>
@@ -425,10 +445,13 @@ export function createShellTracker(opts: {
       // 新出现的链接不当成新建的文件:恢复不删链接。原来是文件的照存,链接还在时恢复会跳过它。
       if (is.skipped === LINK && !was.bytes) change.skipped = is.skipped;
       else if (was.bytes === undefined) change.skipped = was.skipped ?? "read failed";
+      else if (was.bytes === null && older(before, files.stat(rel))) change.skipped = BEFORE;
       else
         try {
           change.before = was.bytes && store.put(label(path), was.bytes, { bounded: true });
           change.beforeHash = old ?? null;
+          if (was.bytes && was.mode !== undefined) change.mode = was.mode;
+          if (was.bytes && !before.index.entries().has(rel)) change.untracked = true;
         } catch {
           change.skipped = "save failed";
         }
@@ -449,7 +472,7 @@ export function createShellTracker(opts: {
         if (!allowed?.ok) return undefined;
         const repo: GitRepo = { root: allowed.root, gitDir: allowed.gitDir, main: allowed.main };
         if (checked !== repo.gitDir) {
-          const wrong = await pinned((args) => runGit(repo, args, git), repo);
+          const wrong = await pinned(repo, git);
           if (wrong) throw failed(wrong);
           checked = repo.gitDir;
         }
@@ -461,6 +484,12 @@ export function createShellTracker(opts: {
             windows--;
             const before = baseline;
             if (!before || stopped.has(log)) return;
+            // 命令可以换掉 .git:指向别处的仓库要重过门槛。
+            const still = access();
+            if (!still?.ok || still.gitDir !== repo.gitDir) {
+              baseline = undefined;
+              return;
+            }
             const after = await capture(repo, before);
             await record(repo, before, after, call);
             baseline = after;

@@ -45,7 +45,7 @@ export { isKeyRelease, Key, type KeyId, matchesKey } from "./keys.js";
 export { ScrollView, VStack } from "./layout.js";
 export { Markdown, type MarkdownTheme, openableLink } from "./markdown.js";
 export type { SelectListTheme } from "./select-list.js";
-export { ProcessTerminal, type Terminal } from "./terminal.js";
+export { ProcessTerminal, RESTORE_SCREEN, type Terminal } from "./terminal.js";
 export {
   sliceByColumn,
   stripTerminalSequences,

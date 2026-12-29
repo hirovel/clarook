@@ -8,7 +8,7 @@ import { crashNotice, recordCrash, takeUnnotifiedCrash } from "./crash-log.js";
 import { resolveStartupArgs } from "./extension-options.js";
 import { useProxyFromEnv } from "./proxy.js";
 import { startTuiSession } from "./tui-session.js";
-import { ProcessTerminal } from "./ui/index.js";
+import { ProcessTerminal, RESTORE_SCREEN } from "./ui/index.js";
 import { checkForUpdate, UPDATE_COMMAND } from "./update-check.js";
 import {
   closeWorktree,
@@ -83,11 +83,7 @@ const emergency = (error: unknown) => {
   attempt("Input saving failed", () => controller?.app().flushInputs());
   attempt("Interface cleanup failed", () => controller?.app().stop());
   // 引擎或保存代码已经失效时,直接恢复终端模式,不再依赖一次 UI 渲染。
-  attempt("Terminal modes could not be restored", () =>
-    terminal?.write(
-      "\x1b[?2026l\x1b[?2031l\x1b[?1006l\x1b[?1004l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1049l\x1b[0m\x1b[?25h",
-    ),
-  );
+  attempt("Terminal modes could not be restored", () => terminal?.write(RESTORE_SCREEN));
   attempt("Terminal input could not be restored", () => terminal?.stop());
   console.error(
     `\n${errors.join("\n")}\nExternal work may continue. Missing results remain unknown.`,

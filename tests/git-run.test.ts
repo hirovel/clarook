@@ -8,6 +8,7 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -155,9 +156,13 @@ describe("/diff 工作树页", () => {
     expect(text).toMatch(/Unstaged · 1 file\n M b\.txt {2}\+1 −0 · this session\n/);
     expect(text).toMatch(/Untracked · 1 file\n c\.txt {2}\+1 −0 · outside this session\n \+ new/);
     expect(text).toContain("3 files · +3 −0 · git in");
-    // 每条命令都钉住仓库并带上固定参数。
-    expect(spawned.length).toBeGreaterThan(0);
-    for (const args of spawned)
+    // 第一条让 git 自己找仓库:指定了 git 目录它就不查属主。之后每条命令都钉住仓库并带上固定参数。
+    const looks = (args: string[]) => args.includes("--show-toplevel");
+    const rest = spawned.filter((args) => !looks(args));
+    expect(looks(spawned[0] ?? [])).toBe(true);
+    for (const args of spawned.filter(looks)) expect(args.join(" ")).not.toContain("--git-dir=");
+    expect(rest.length).toBeGreaterThan(0);
+    for (const args of rest)
       expect(args.slice(0, 6)).toEqual([
         "--no-pager",
         "--no-optional-locks",
@@ -199,7 +204,7 @@ describe("/diff 工作树页", () => {
     accepted.app.dialogInput("\t");
     await settle(accepted.page);
     expect(accepted.page()).toContain("[Working tree]");
-    expect(seen[0]).toContain(`--git-dir=${realPath(join(root, ".git", "worktrees", "lw"))}`);
+    expect(seen[1]).toContain(`--git-dir=${realPath(join(root, ".git", "worktrees", "lw"))}`);
     accepted.app.stop();
     await refused(linked, projectTrustKey(linked), "Trusting the worktree folder does not cover");
     const outside = testDirectory("git-gitdir-");
@@ -576,6 +581,40 @@ describe("shell 命令前后的改动", () => {
 
     await restore();
     asBefore();
+    s.log.recording?.dispose();
+  }, 20000);
+
+  it("恢复不写到仓库外、不删命令前就有的文件,被删的文件照原来的权限放回", async () => {
+    const s = shellScene({ "conf.txt": "old\n", "run.sh": "#!/bin/sh\n" });
+    const outside = testDirectory("shell-outside-");
+    writeFileSync(join(outside, "shared.txt"), "outside\n");
+    mkdirSync(join(outside, "photos"));
+    writeFileSync(join(outside, "photos", "only-copy"), "photo\n");
+    s.put("key", "KEY\n");
+    chmodSync(join(s.root, "key"), 0o600);
+    await new Promise((done) => setTimeout(done, 2100));
+    await s.sh(
+      `ln -f '${join(outside, "shared.txt")}' conf.txt; mv '${join(outside, "photos")}' .; rm key; echo new > made`,
+    );
+    const plan = planRestore(s.log.events, changesAfter(s.log.events, -1), s.root);
+    expect(plan.files.map((file) => [basename(file.path), file.state])).toEqual([
+      ["conf.txt", "changed"],
+      ["key", "ready"],
+      ["made", "ready"],
+      ["only-copy", "unsaved"],
+    ]);
+    await restoreFiles(s.log, plan.files, new Set(plan.files.map((file) => file.path)), {
+      cwd: s.root,
+      point: "start",
+    });
+    expect(readFileSync(join(outside, "shared.txt"), "utf8")).toBe("outside\n");
+    expect([s.text("photos/only-copy"), s.text("key"), s.text("made")]).toEqual([
+      "photo\n",
+      "KEY\n",
+      null,
+    ]);
+    if (process.platform !== "win32")
+      expect(statSync(join(s.root, "key")).mode & 0o777).toBe(0o600);
     s.log.recording?.dispose();
   }, 20000);
 

@@ -102,7 +102,7 @@ export async function openWorktree(
   }
   const run = (args: string[], timeoutMs?: number) =>
     runGit(repo, args, { ...opts, ...(timeoutMs && { timeoutMs }) });
-  const wrong = await pinned(run, repo);
+  const wrong = await pinned(repo, opts);
   if (wrong) return fail(wrong.message);
   const head = await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   if (!head.ok) return fail(`${root} has no commit yet; a worktree starts from HEAD.`);
@@ -367,7 +367,7 @@ export async function closeWorktree(run: WorktreeRun, opts: GitRunOptions = {}):
   const inTree = (args: string[]) => runGit(linked, args, opts);
   const inMain = (args: string[], timeoutMs?: number) =>
     runGit(main, args, { ...opts, ...(timeoutMs && { timeoutMs }) });
-  const wrong = await pinned(inTree, linked);
+  const wrong = await pinned(linked, opts);
   if (wrong) return kept(`it could not be checked: ${wrong.message}`);
   const head = await inTree(["symbolic-ref", "--quiet", "HEAD"]);
   if (!head.ok || text(head.stdout) !== `refs/heads/${run.branch}`)

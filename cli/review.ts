@@ -109,6 +109,11 @@ export function reviewInput(log: EventLog, start: number, cwd: string, paths: st
     const change = changeAt(events, index) as FileChange;
     if (change.by !== "restore" && !earliest.has(change.path)) earliest.set(change.path, change);
   }
+  const created = new Set<string>();
+  for (const index of changesAfter(events, -1)) {
+    const change = changeAt(events, index);
+    if (change?.before === null) created.add(change.path);
+  }
   const diffs: string[] = [];
   const whole: string[] = [];
   let budget = INPUT_CHARS;
@@ -121,6 +126,13 @@ export function reviewInput(log: EventLog, start: number, cwd: string, paths: st
   for (const path of paths) {
     const rel = displayPath(path, cwd);
     const change = earliest.get(path);
+    // 用户在命令运行期间存的 .env 也会记进来。模型没有新建过、git 也没有跟踪的,只告诉审查者有这个文件。
+    if (change?.untracked && !created.has(path)) {
+      diffs.push(
+        `${rel}: changed while a shell command ran. Git does not track it, so its contents are not included here.`,
+      );
+      continue;
+    }
     // 审查不套 /diff 的显示上限:大文件裁掉相同的首尾后改动通常很小,总量另由 INPUT_CHARS 管。
     const diff =
       change && log.recording

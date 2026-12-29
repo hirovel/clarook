@@ -108,6 +108,12 @@ it("只读跟随:只收整行,写坏的末行被裁掉后从头读,子会话中�
   rmSync(child);
   expect(session.refresh()).toBe(true);
   expect(session.children).toEqual([]);
+  // 读不了的子会话只被跳过并写明原因;目录(以及管道、设备)不去打开。
+  writeFileSync(join(tmp, "s-sub-bad.jsonl"), "not json\n");
+  mkdirSync(join(tmp, "s-sub-folder.jsonl"));
+  expect(session.refresh()).toBe(true);
+  expect([...session.unreadable.keys()].sort()).toEqual(["s-sub-bad.jsonl", "s-sub-folder.jsonl"]);
+  expect(session.refresh()).toBe(false);
 
   writeFileSync(file, line("one"));
   expect(session.refresh()).toBe(true);

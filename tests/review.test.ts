@@ -269,9 +269,11 @@ describe("完成时审查", () => {
     const repo = testDirectory("review-shell-");
     execFileSync("git", ["init", "-q"], { cwd: repo });
     writeFileSync(join(repo, "old.txt"), "old\n");
+    execFileSync("git", ["add", "old.txt"], { cwd: repo });
+    writeFileSync(join(repo, ".env"), "KEY=before\n");
     const shell = await scene(
       [
-        call("bash", { command: "echo new >> old.txt" }),
+        call("bash", { command: "echo new >> old.txt; echo KEY=after > .env" }),
         end("done"),
         call("bash", { command: "echo probe > probe.txt" }),
         verdict(true),
@@ -284,7 +286,10 @@ describe("完成时审查", () => {
     expect(shell.reviews().map((e) => e.payload.status)).toEqual([undefined, "passed"]);
     expect(shell.sent[2]?.messages).toContain("+++ b/old.txt\\n old\\n+new");
     const files = shell.log.events.filter((e) => e.type === "ext/event" && e.source === "files");
-    expect(files).toHaveLength(1);
+    expect(files).toHaveLength(2);
+    // 早就在、又没有跟踪的文件只说变了,内容不发。
+    expect(shell.sent[2]?.messages).toContain(".env: changed while a shell command ran");
+    expect(shell.sent[2]?.messages).not.toMatch(/KEY=(before|after)/);
     // 给主模型的请求里没有这件事。
     expect(shell.sent[1]?.messages).not.toContain("old.txt\\n");
     await shell.runtime.dispose();

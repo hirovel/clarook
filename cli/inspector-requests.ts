@@ -42,7 +42,7 @@ import {
 } from "./inspector-format.js";
 import type { RequestRecording } from "./session-records.js";
 import { c, G, selectedText } from "./theme.js";
-import { visibleSourceText } from "./tui-format.js";
+import { plainDisplayText, visibleSourceText } from "./tui-format.js";
 import { truncateToWidth } from "./ui/index.js";
 
 type RequestEvent = Extract<AgentEvent, { type: "request" }>;
@@ -366,7 +366,10 @@ function listParts(
 ): { head: string; tail: string } {
   const head = `#${rec.n}`.padEnd(4);
   // 界面里(有 compare)一行装不下供应商名,打开请求看全名;replay 逐行打印时写全。
-  const model = `${rec.request.selectedModel ? `${rec.request.selectedModel} → ` : ""}${rec.request.provider && !compare ? `${rec.request.provider}/` : ""}${rec.request.model}`;
+  // replay 直接打到终端:会话文件可能是别人给的。
+  const model = plainDisplayText(
+    `${rec.request.selectedModel ? `${rec.request.selectedModel} → ` : ""}${rec.request.provider && !compare ? `${rec.request.provider}/` : ""}${rec.request.model}`,
+  );
   const u = requestUsage(rec);
   // 有实测输入就不写发送前的估算:同一个量写两遍会把行尾的前缀状态挤出去;估算在详情页。
   const sent = `${plural(rec.request.messages, "msg")}${rec.request.estimatedTokens === null ? "  native context size unknown" : u ? "" : `  ≈${fmtTok(rec.request.estimatedTokens)}`}`;

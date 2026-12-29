@@ -16,13 +16,13 @@ import { FollowedSession } from "./session-follow.js";
 import { readRequestRecording } from "./session-records.js";
 import { legacySessionsHint, resolveSessionFile } from "./sessions.js";
 import { plainDisplayText } from "./tui-format.js";
-import { isKeyRelease, ProcessTerminal, TuiAltScreen } from "./ui/index.js";
+import { isKeyRelease, ProcessTerminal, RESTORE_SCREEN, TuiAltScreen } from "./ui/index.js";
 
 const USAGE_INSPECT = `Usage
   clarook inspect [FILE] [--dir D]   watch a session from another terminal, read-only
 
   FILE is a session file or a unique prefix of its name; without it, the newest session of this directory.
-  A reply appears once it is complete. Nothing is written and no request is sent.`;
+  A reply appears once it is complete. The session is not changed and no request is sent.`;
 
 /** 看文件有没有变长的间隔。 */
 const POLL_MS = 500;
@@ -102,6 +102,7 @@ async function run(argv: readonly string[]): Promise<void> {
     readOnlyReason: () => "Read-only here · edit in the session's own terminal",
     place: () =>
       problem ??
+      [...session.unreadable.values()].map((reason) => `Sub-session left out: ${reason}`).at(-1) ??
       `${open ? "Live session, read-only · updates after each reply" : "Closed session, read-only"} · Ctrl+C exits`,
     onClose: () => leave(0),
     requestRender: () => tui.requestRender(),
@@ -114,8 +115,14 @@ async function run(argv: readonly string[]): Promise<void> {
     if (left) return;
     left = true;
     clearInterval(timer);
-    tui.stop();
-    if (message) console.error(message);
+    try {
+      tui.stop();
+    } catch {
+      // 画不出来的内容在收尾时还会再抛一次。
+      terminal.write(RESTORE_SCREEN);
+      terminal.stop();
+    }
+    if (message) console.error(plainDisplayText(message));
     process.exitCode = code;
     process.stdin.pause();
   }
@@ -160,6 +167,6 @@ const argv = process.argv.slice(2);
 if (argv.includes("--help") || argv.includes("-h")) console.log(USAGE_INSPECT);
 else
   await run(argv).catch((error) => {
-    console.error(errorMessage(error));
+    console.error(plainDisplayText(errorMessage(error)));
     process.exitCode = 2;
   });

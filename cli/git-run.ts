@@ -136,14 +136,13 @@ const GIT_CONFIG = [
 ];
 
 /** 钉住仓库、关掉会改变输出或写文件的路径;子命令接在后面。 */
-function gitArgs({ root, gitDir }: GitRepo, args: readonly string[]): string[] {
+function gitArgs({ root, gitDir }: GitRepo, args: readonly string[], discover = false): string[] {
   return [
     "--no-pager",
     "--no-optional-locks",
     "-C",
     root,
-    `--git-dir=${gitDir}`,
-    `--work-tree=${root}`,
+    ...(discover ? [] : [`--git-dir=${gitDir}`, `--work-tree=${root}`]),
     // 路径按字面:改动文件所在目录名以 :( 或 :! 开头时,ls-tree 不把它当 pathspec 魔法。
     "--literal-pathspecs",
     ...GIT_CONFIG.flatMap((setting) => ["-c", setting]),
@@ -174,6 +173,8 @@ export type GitRunOptions = {
   signal?: AbortSignal;
   /** 写进标准输入后关闭(成批的路径或对象名);不给时标准输入不打开。 */
   input?: string;
+  /** 不指定 git 目录,让 git 自己找:只有这样它才按 safe.directory 核对仓库的属主。 */
+  discover?: boolean;
 };
 export type GitResult = { ok: true; stdout: Buffer } | { ok: false; message: string };
 
@@ -199,7 +200,7 @@ export function runGit(
   return new Promise((done) => {
     let child: ChildProcess;
     try {
-      child = (opts.spawn ?? nodeSpawn)(git, gitArgs(repo, args), {
+      child = (opts.spawn ?? nodeSpawn)(git, gitArgs(repo, args, opts.discover), {
         cwd: repo.root,
         env: gitEnv(env),
         stdio: [opts.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
@@ -517,9 +518,16 @@ function untrackedFiles(root: string, paths: string[]): TreeFile[] {
   });
 }
 
-/** 第一条命令:git 报告的工作树与 git 目录必须就是门槛找到的那一对,否则什么都不显示。 */
-export async function pinned(run: Run, { root, gitDir }: GitRepo): Promise<Failed | undefined> {
-  const where = await run(["rev-parse", "--show-toplevel", "--absolute-git-dir"]);
+/**
+ * 第一条命令:git 自己找到的工作树与 git 目录必须就是门槛找到的那一对,否则什么都不显示。
+ * 之后的命令都指定 git 目录,git 就不再查属主;别的用户放在上级目录里的仓库只在这里被拒绝。
+ */
+export async function pinned(repo: GitRepo, opts: GitRunOptions = {}): Promise<Failed | undefined> {
+  const { root, gitDir } = repo;
+  const where = await runGit(repo, ["rev-parse", "--show-toplevel", "--absolute-git-dir"], {
+    ...opts,
+    discover: true,
+  });
   if (!where.ok) return where;
   const [top, dir] = where.stdout.toString("utf8").trim().split(/\r?\n/);
   // 两边都取系统给的真实路径:Windows 上 git 报正斜杠与长文件名,根可能是 8.3 短名。
@@ -552,7 +560,7 @@ export async function workingTree(
 ): Promise<{ ok: true; tree: WorkingTree } | Failed> {
   const { root } = repo;
   const run: Run = (args) => runGit(repo, args, opts);
-  const wrong = await pinned(run, repo);
+  const wrong = await pinned(repo, opts);
   if (wrong) return wrong;
   const section = async (cached: boolean) => {
     const pair = await diffPair(run, cached ? ["--cached"] : [], "-U2");
@@ -879,7 +887,7 @@ export async function reviewChanges(
     if (!resolved.ok) return resolved;
     scope = resolved.paths;
   }
-  const wrong = await pinned(run, repo);
+  const wrong = await pinned(repo, opts);
   if (wrong) return wrong;
   let commit: string | undefined;
   if (base !== undefined) {

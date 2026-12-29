@@ -235,7 +235,7 @@ export function bodyMessage(raw: string): string {
   }
   // 网关与代理的出错页是 HTML:只取标题。
   const page = /^(?:<!doctype html|<html)/i.test(body)
-    ? /<title[^>]*>([^<]*)<\/title>/i.exec(body)?.[1]?.trim()
+    ? /<title[^>]*>([^<]{1,300})/i.exec(body.slice(0, 4096))?.[1]?.trim()
     : undefined;
   if (page) return page;
   return body.length > 300 ? `${body.slice(0, 300)}…` : body;

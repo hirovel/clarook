@@ -1,9 +1,10 @@
 // 只读地跟着一份正在写的会话文件:不拿锁、不修复、不写任何文件。
 // 每次只读新增的字节;写到一半的末行留到下次,等它的换行到了再解析。
 
-import { closeSync, fstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { AgentEvent } from "../src/events.js";
+import { errorMessage } from "../src/providers/errors.js";
 import { childDisplayOrder } from "../src/subagent.js";
 import { brief } from "./tui-format.js";
 
@@ -12,11 +13,15 @@ export class FollowedLog {
   events: readonly AgentEvent[] = Object.freeze([]);
   private offset = 0;
   private lines = 0;
+  /** 上次看到的文件大小:没有变就不重读写到一半的末行。 */
+  private seen = 0;
 
   constructor(readonly file: string) {}
 
   /** 读新增的整行;有新事件或从头重读过就返回 true。坏行抛错并写明位置。 */
   refresh(): boolean {
+    // 管道与设备打开时会一直等。
+    if (!statSync(this.file).isFile()) throw new Error(`${this.file} is not a regular file`);
     const fd = openSync(this.file, "r");
     try {
       const { size } = fstatSync(fd);
@@ -28,7 +33,7 @@ export class FollowedLog {
         this.events = Object.freeze([]);
         restarted = true;
       }
-      if (size === this.offset) return restarted;
+      if (size === this.offset || size === this.seen) return restarted;
       const bytes = Buffer.alloc(size - this.offset);
       let read = 0;
       while (read < bytes.length) {
@@ -37,7 +42,10 @@ export class FollowedLog {
         read += n;
       }
       const end = bytes.lastIndexOf(10, read - 1) + 1;
-      if (end === 0) return restarted;
+      if (end === 0) {
+        this.seen = size;
+        return restarted;
+      }
       const added: AgentEvent[] = [];
       // 位置与行数一起前进:坏行抛错后下次仍从同一处读,报的行号不变。
       let lines = this.lines;
@@ -54,6 +62,7 @@ export class FollowedLog {
       }
       this.offset += end;
       this.lines = lines;
+      this.seen = this.offset - end + read;
       this.events = Object.freeze([...this.events, ...added]);
       return restarted || added.length > 0;
     } finally {
@@ -66,6 +75,8 @@ export class FollowedLog {
 export class FollowedSession {
   readonly main: FollowedLog;
   private readonly found = new Map<string, FollowedLog>();
+  /** 读不了的子会话与原因;不挡住主会话。 */
+  readonly unreadable = new Map<string, string>();
   private readonly prefix: string;
 
   constructor(file: string) {
@@ -79,14 +90,16 @@ export class FollowedSession {
     for (const name of readdirSync(directory)) {
       if (!name.startsWith(this.prefix) || !name.endsWith(".jsonl")) continue;
       if (name.endsWith(".trace.jsonl") || this.found.has(name)) continue;
+      if (this.unreadable.has(name)) continue;
       this.found.set(name, new FollowedLog(join(directory, name)));
     }
     for (const [name, log] of this.found)
       try {
         changed = log.refresh() || changed;
       } catch (error) {
-        // 子会话文件可以被单独删掉;主会话照看。
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        // 子会话文件可以被单独删掉或写坏;主会话照看。
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+          this.unreadable.set(name, errorMessage(error));
         this.found.delete(name);
         changed = true;
       }

@@ -112,7 +112,7 @@ function summary(record: RestoreRecord, cwd: string, undo: boolean): string {
 export function offerNote(ctx: TuiContext, record: RestoreRecord, lead: string): void {
   const paths = record.files
     .filter((file) => file.action !== "skipped")
-    .map((file) => displayPath(file.path, ctx.cwd));
+    .map((file) => shownPath(file.path, ctx.cwd));
   if (!paths.length) return;
   const note = `${lead}: ${listPaths(paths)}. Re-read them before editing.`;
   if (!ctx.editor.getText().trim()) {

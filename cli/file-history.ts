@@ -5,7 +5,7 @@
 // 恢复本身也按同样方式先存被覆盖的内容,所以可以撤销。用户、子代理和其他工具的改动不在范围内。
 // 路径按真实路径记:经符号链接、".." 或大小写不同的写法改同一个文件,落在同一条历史上。
 import { createHash, randomUUID } from "node:crypto";
-import { type BigIntStats, lstatSync, mkdirSync, rmSync } from "node:fs";
+import { type BigIntStats, closeSync, lstatSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { type AgentEvent, now } from "../src/events.js";
 import { history } from "../src/history.js";
@@ -39,6 +39,10 @@ export type FileChange = {
   cwd: string;
   before?: ContentRef | null;
   beforeHash?: string | null;
+  /** shell 改动之前的权限位;恢复一个已经不在的文件时按它新建。 */
+  mode?: number;
+  /** shell 改动之前就在、而 git 没有跟踪:可能是密钥一类,内容不主动发给审查者。 */
+  untracked?: true;
   /** 写入后的内容;null 表示这次写入删除了文件。shell 改动没能读到之后的内容时是一句不等于任何摘要的文字。 */
   afterHash: string | null;
   skipped?:
@@ -47,7 +51,8 @@ export type FileChange = {
     | "save failed"
     | "over the limit for one command"
     | "the exact bytes are not in git"
-    | "a symbolic link";
+    | "a symbolic link"
+    | "it was there before the command";
 };
 
 /** 一次 shell 调用改动的文件太多,没有逐个记(kind: overflow)。 */
@@ -194,6 +199,7 @@ export type RestoreFile = {
   path: string;
   before: ContentRef | null;
   beforeHash: string | null;
+  mode?: number;
   /** 改动时的会话目录。 */
   cwd: string;
   /** 所选改动里有 shell 命令运行期间的:工具名。恢复会连同那时用户自己存的一起放回。 */
@@ -243,6 +249,14 @@ function misdirected(files: readonly RestoreFile[]): Map<string, string> {
     }
     // 恢复成“不存在”只去掉这个名字,不碰内容。有的文件系统不给 inode。
     if (!file.before || !st.ino) continue;
+    // 命令可以把它换成仓库外文件的硬链接:写进去改的是那个文件。
+    if (file.shell && st.nlink > 1n) {
+      reasons.set(
+        file.path,
+        "changed since Clarook wrote it: now has more than one name (hard link)",
+      );
+      continue;
+    }
     const key = `${st.dev}:${st.ino}`;
     shared.set(key, [...(shared.get(key) ?? []), file]);
   }
@@ -329,6 +343,7 @@ export function planRestore(
       path: change.path,
       cwd: change.cwd,
       ...(shell && { shell }),
+      ...(change.mode !== undefined && { mode: change.mode }),
       before,
       beforeHash,
       change:
@@ -381,7 +396,8 @@ export async function restoreFiles(
   };
   const blocked = misdirected(plan.filter((file) => include.has(file.path)));
   for (const file of plan) {
-    if (!include.has(file.path)) {
+    // 没有存下改前内容的,before 也是空:照“原来不存在”处理会删掉它。
+    if (!include.has(file.path) || (file.state !== "ready" && file.state !== "changed")) {
       record.files.push({
         path: file.path,
         action: "skipped",
@@ -414,6 +430,7 @@ export async function restoreFiles(
       };
       if (data) {
         mkdirSync(dirname(file.path), { recursive: true });
+        if (!current && file.mode !== undefined) closeSync(openSync(file.path, "wx", file.mode));
         overwrite(file.path, data, current);
       } else rmSync(file.path, { force: true });
       log.append({
