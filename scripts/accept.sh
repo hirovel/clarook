@@ -8,6 +8,11 @@ if [ -d .claude/worktrees ] && [ -n "$(ls -A .claude/worktrees 2>/dev/null)" ]; 
   echo "accept: leftover agent worktrees in .claude/worktrees. Save their patches, then: git worktree remove --force <path>" >&2
   exit 1
 fi
+# 给副本建 node_modules 链接时 ln -s 少了 -n,链接会落进这个目录里面;npm 打包随即漏掉随包依赖。
+if [ -L node_modules/node_modules ]; then
+  echo "accept: node_modules/node_modules is a stray link that breaks npm pack. Run: unlink node_modules/node_modules" >&2
+  exit 1
+fi
 if [ -n "$(git status --porcelain)" ]; then
   echo "accept: the working tree has uncommitted changes. Commit first; the stamp names a committed tree." >&2
   exit 1
