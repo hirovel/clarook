@@ -33,7 +33,7 @@ Clarook 是一个围绕“看得见”来做的终端 AI agent。每一次请求
             ↑                                                                       ↓
   ┌ Loop ─────────────┐ ←──────────────────────────────────────────────── ┌ Tools ────────────┐
   │ After each step · │                                                   │ One at a time     │
-  │ no cap            │ → idle: the turn ends                             │ approve built-in  │
+  │ no cap            │ → idle: the turn ends                             │ every call runs   │
   │ last turn 1 step  │                                                   │                   │
   └───────────────────┘                                                   └───────────────────┘
 ```

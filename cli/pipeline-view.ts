@@ -263,8 +263,10 @@ export class PipelineView implements Component {
       ],
       tools: [
         this.primary(stage("tools")),
-        // 与站下说明同一个函数:同一个槽只有一种说法。
-        `approve ${this.slotLabel("approve")}`,
+        // 内核不审批工具调用;写成 approve built-in 会让人以为有一道审批。
+        this.active("approve").kind === "builtin"
+          ? "every call runs"
+          : `approve ${this.slotLabel("approve")}`,
       ],
       loop: [
         `${this.primary(stage("loop"))} · ${limit ? `${limit} max` : "no cap"}`,

@@ -168,6 +168,8 @@ const elsewhere = (cmd: string): string | undefined =>
       cost: "/inspect usage",
       usage: "/inspect usage",
       status: "/inspect usage",
+      trust: "restart with --trust to trust this project",
+      theme: "/settings theme",
       context: `${keyLabel("app.context")} opens the context workbench`,
       config: "/settings",
       exit: "/quit",
@@ -262,11 +264,13 @@ async function submitMessage(
         if (result.status === "accepted" && result.queued) {
           ctx.note(
             c.subtle(
-              result.paused || agent.stopping
-                ? "· paused: continue manually after the turn ends"
-                : opts.deliverAs === "followUp"
-                  ? "· queued as follow-up: delivered after the current turn"
-                  : `· queued as steering: delivered ${ctx.slots.state.steering === "turn" ? "after the current turn" : "at the next step boundary"}`,
+              `· ${
+                result.paused || agent.stopping
+                  ? "Paused; send it with /session inputs"
+                  : opts.deliverAs === "followUp" || ctx.slots.state.steering === "turn"
+                    ? "Queued for after this turn"
+                    : "Queued for the next step"
+              }: ${summaryLine(plainDisplayText(text), 60) || "image"}`,
             ),
           );
           ctx.updateStatus();
@@ -559,8 +563,17 @@ function modelItems(
   pick: (name: string) => unknown,
 ): PaletteItem[] {
   const current = `${ctx.model.info.providerName}/${ctx.model.info.model}`;
+  const locked = new Set(
+    (ctx.deps.settings?.providers?.() ?? [])
+      .filter((p) => !p.keySource && p.requiresApiKey !== false)
+      .map((p) => p.name),
+  );
   return models.map(({ name, catalogue }) => {
-    const note = [name === current && "current", catalogue && FROM_CATALOGUE]
+    const note = [
+      name === current && "current",
+      catalogue && FROM_CATALOGUE,
+      locked.has(name.slice(0, name.indexOf("/"))) && "no key · /login",
+    ]
       .filter(Boolean)
       .join(" · ");
     return { kind: "model", label: name, ...(note && { note }), run: () => void pick(name) };
@@ -672,6 +685,24 @@ async function listRemoteModels(ctx: TuiContext): Promise<void> {
   useModel(ctx, name, save);
 }
 
+/**
+ * 存好 key 之后会话马上能用:适配器建好时拿不到这个 key,重新选一次当前模型。
+ * 当前模型发不出请求而 key 是另一家的,换到这家列在最前的模型,与启动时的规则相同。
+ */
+function applyNewKey(ctx: TuiContext, provider: string): void {
+  const { providerName, model, virtual } = ctx.model.info;
+  const first = ctx.deps.settings?.providers?.().find((p) => p.name === provider)?.models[0];
+  const own = !virtual && providerName === provider;
+  const next = own ? model : ctx.deps.unavailable && !virtual ? first : undefined;
+  if (next === undefined) return;
+  try {
+    switchModel(ctx, `${provider}/${next}`);
+    ctx.persistSetup();
+  } catch (error) {
+    ctx.note(c.danger(`✗ ${errorMessage(error)}`));
+  }
+}
+
 export function openLogin(ctx: TuiContext, opts: { intro?: string; provider?: string }): void {
   const s = ctx.deps.settings;
   if (!s?.providers || !s.verifyKey) {
@@ -711,6 +742,7 @@ export function openLogin(ctx: TuiContext, opts: { intro?: string; provider?: st
               `· ${source.env ?? "Environment key"} still takes precedence over the saved key.`,
             ),
           );
+        applyNewKey(ctx, p);
       },
       ...(settings.removeKey && {
         removeKey: (p: string) => {

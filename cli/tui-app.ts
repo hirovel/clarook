@@ -995,9 +995,10 @@ export function createTuiApp(
       };
       // 印章之后的部分每次完整更新时算一遍;动画帧只重画印章,不重读模型与会话信息。
       const named = `${c.bold(c.brand("clarook"))}  ${c.text(modelLabel)}  ${c.subtle(info.providerName)}`;
+      // 会话准备好之前的项目审核页也没有模型,那时不是缺 key,不提登录。
       const none = info.providerName === "none";
       headerRest = none
-        ? `${c.bold(c.brand("clarook"))}  ${c.danger("no model")}  ${c.subtle("/login to add an API key")}`
+        ? `${c.bold(c.brand("clarook"))}  ${deps.unavailable ? `${c.danger("no model")}  ${c.subtle("/login to add an API key")}` : ""}`
         : [named, windowLabel].filter(Boolean).join(c.subtle(" · "));
       headerRestShort = none || (!info.virtual && info.capabilitySource === "assumed") ? "" : named;
       drawHeader();
@@ -1392,6 +1393,8 @@ export function createTuiApp(
       }
       if (!text && !ctx.draftImages.length) return;
       editor.addToHistory(text);
+      // 翻着历史时提交:回到底部,命令的回执与消息都看得见。
+      ctx.scroll?.scrollToEnd();
       if (text.startsWith("/")) {
         void command(ctx, text);
       } else void submit(ctx, text);
@@ -1934,6 +1937,8 @@ export function createTuiApp(
       exitSummary: () =>
         [
           exitSummary(ctx.req.count, mainUsage(ctx), childSpend(treeSpend(ctx).rows)),
+          // 工作树会话退出后目录可能已删,那里另有自己的一行。
+          ctx.req.count > 0 && log.recording && !deps.worktree && "Continue it with: clarook -c",
           ...runningProcessLines(),
         ]
           .filter(Boolean)
@@ -2008,6 +2013,7 @@ export function createTuiApp(
             () => deps.terminal.rows,
             done,
             () => tui.requestRender(),
+            `${K.enter} continue`,
           ),
         ),
       submit: (text, opts) =>

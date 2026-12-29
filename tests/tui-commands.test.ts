@@ -1776,14 +1776,14 @@ describe("提交", () => {
     await tick();
     expect(doc(app)).toContain("Waiting for model");
     await app.submit("second");
-    expect(doc(app)).toContain("queued as steering");
+    expect(doc(app)).toContain("Queued for the next step: second");
     app.setDraft("/follow third");
     term.feed("\x1b\r");
     expect(app.agent.pending).toContainEqual(
       expect.objectContaining({ text: "Follow third", deliverAs: "followUp" }),
     );
     expect(app.draft()).toBe("");
-    expect(doc(app)).toContain("delivered after the current turn");
+    expect(doc(app)).toContain("Queued for after this turn: /follow third");
     app.tui.renderNow(true);
     const screen = await term.screen();
     expect(screen.length).toBeLessThanOrEqual(24);

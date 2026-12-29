@@ -512,11 +512,9 @@ describe("缓存", () => {
     writeFileSync(path, JSON.stringify({ fresh: { models: {} } }));
     expect(await fetchRegistry({ cachePath: path, fetchImpl })).toEqual(FRESH);
     expect(calls).toBe(3);
-    expect(catalogProviders({ fresh: { models: {} } })).toEqual({
-      usable: [],
-      unavailable: 0,
-      missing: true,
-    });
+    // 内置快照有协议,仍只是直连的三家:没下载到时报缺,不说成都已在配置里。
+    for (const partial of [{ fresh: { models: {} } }, SNAPSHOT])
+      expect(catalogProviders(partial)).toEqual({ usable: [], unavailable: 0, missing: true });
   });
 });
 

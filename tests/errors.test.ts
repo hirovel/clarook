@@ -14,6 +14,7 @@ import {
   errorMessage,
   hintFor,
   isContextOverflow,
+  isRetryable,
   ProviderError,
   providerMessage,
 } from "../src/providers/errors.js";
@@ -32,6 +33,12 @@ describe("classifyError", () => {
     expect(classifyError(new ProviderError("x", { status: 403 }))).toBe("auth");
     expect(classifyError(new ProviderError("x", { status: 404 }))).toBe("not_found");
     expect(classifyError(new ProviderError("x", { status: 429 }))).toBe("rate_limit");
+    // 没有余额:等待与重试都没有用,下一步是充值或换模型。
+    for (const spent of [
+      new ProviderError("x", { status: 402, body: "Insufficient Balance" }),
+      new ProviderError("x", { status: 429, body: '{"error":{"code":"insufficient_quota"}}' }),
+    ])
+      expect([classifyError(spent), isRetryable(spent)]).toEqual(["no_credit", false]);
     expect(classifyError(new ProviderError("x", { status: 500 }))).toBe("server");
     expect(classifyError(new ProviderError("x", { status: 400 }))).toBe("bad_request");
     expect(

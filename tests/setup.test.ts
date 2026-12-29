@@ -638,7 +638,7 @@ describe("setup data and persistence", () => {
       await vi.waitFor(() =>
         expect(host?.app().dialogLines().join("\n")).toContain("Project extensions"),
       );
-      host.app().dialogInput("\x1b");
+      host.app().dialogInput("\r");
       await vi.waitFor(() =>
         expect(host?.app().dialogLines().join("\n")).toContain("Load project extensions?"),
       );

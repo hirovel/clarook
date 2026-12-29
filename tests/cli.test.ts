@@ -1348,7 +1348,9 @@ export default async ({log})=>{log.append(${trigger});await new Promise(resolve=
     writeFileSync(cfg, "{ not json");
     const broken = await run(RUN, ["你好"], { cwd: tmp, env });
     expect(broken.code).toBe(2);
-    expect(broken.stderr.trim()).toBe(`failed to parse config ${cfg}: invalid JSON`);
+    expect(broken.stderr.trim()).toBe(
+      `failed to parse config ${cfg}: invalid JSON (line 1 column 3)`,
+    );
   }, 60000);
 
   // SIGHUP 在 Windows 上发不出去(child.kill 会直接结束进程),只在 POSIX 上跑。

@@ -241,7 +241,10 @@ export function installPackage(
 ): { root: string; changed: boolean; before?: string | undefined } {
   const home = options.home ?? clarookHome();
   if (source.kind === "local") {
-    if (!existsSync(source.path)) throw new Error(`Package path not found: ${source.path}`);
+    if (!existsSync(source.path))
+      throw new Error(
+        `Package path not found: ${source.path}. For a package from npm, write npm:NAME.`,
+      );
     return { root: source.path, changed: false };
   }
   const dir = join(packagesDir(home), source.kind, hash(source.identity));

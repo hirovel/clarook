@@ -220,7 +220,7 @@ describe("端到端(假服务器)", () => {
     expect(compaction && "latencyMs" in compaction && typeof compaction.latencyMs).toBe("number");
 
     // 屏幕视角
-    expect(doc).toContain("· retry 1: 429");
+    expect(doc).toMatch(/· retry 1 in \S+: 429/);
     expect(doc).toContain("✓ big");
     expect(doc).toContain("≈ compacted: summary replaces");
     expect(doc).toContain("完成:文件已看过[shown]");

@@ -33,7 +33,7 @@ Clarook is a terminal AI agent built around views. Each request, each piece of c
             ↑                                                                       ↓
   ┌ Loop ─────────────┐ ←──────────────────────────────────────────────── ┌ Tools ────────────┐
   │ After each step · │                                                   │ One at a time     │
-  │ no cap            │ → idle: the turn ends                             │ approve built-in  │
+  │ no cap            │ → idle: the turn ends                             │ every call runs   │
   │ last turn 1 step  │                                                   │                   │
   └───────────────────┘                                                   └───────────────────┘
 ```

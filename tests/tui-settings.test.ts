@@ -1120,7 +1120,7 @@ describe("Agent setup", () => {
     // 80 列的框装不下读数:换成列表,读数整行写全;工具站的审批与站下说明同一种说法。
     term.resize(80, 24);
     expect(menu()).toContain("┌→");
-    expect(menu()).toContain("approve built-in");
+    expect(menu()).toContain("every call runs");
     expect(menu()).not.toContain("approve none");
     expect(fits(80)).toBe(true);
     term.resize(100, 30);

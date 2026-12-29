@@ -81,7 +81,8 @@ export class ProviderError extends Error {
     super(message);
     this.name = "ProviderError";
     this.status = opts.status;
-    this.retryable = opts.retryable ?? (opts.status !== undefined && retryableStatus(opts.status));
+    this.retryable =
+      opts.retryable ?? (opts.status !== undefined && retryableStatus(opts.status, opts.body));
     this.retryAfterMs = opts.retryAfterMs;
     this.body = opts.body;
     this.kind = opts.kind;
@@ -89,8 +90,14 @@ export class ProviderError extends Error {
   }
 }
 
+/** 账户没有余额:402,或 OpenAI 用 429 加 insufficient_quota 表示的配额用尽。等多久都不会好。 */
+function outOfCredit(status: number | undefined, body: string | undefined): boolean {
+  return status === 402 || (status === 429 && /insufficient_quota/.test(body ?? ""));
+}
+
 /** 各家与两大 SDK 一致的可重试状态码集合。 */
-function retryableStatus(status: number): boolean {
+function retryableStatus(status: number, body: string | undefined): boolean {
+  if (outOfCredit(status, body)) return false;
   return status === 408 || status === 409 || status === 429 || status >= 500;
 }
 
@@ -177,6 +184,7 @@ export type ErrorKind =
   | "auth"
   | "not_found"
   | "rate_limit"
+  | "no_credit"
   | "overflow"
   | "bad_request"
   | "server"
@@ -194,6 +202,7 @@ export function classifyError(err: unknown): ErrorKind {
     const s = err.status;
     if (s === 401 || s === 403) return "auth";
     if (s === 404) return "not_found";
+    if (outOfCredit(s, err.body)) return "no_credit";
     if (s === 429) return "rate_limit";
     if (s !== undefined && s >= 500) return "server";
     if (s !== undefined && s >= 400) return "bad_request";
@@ -210,8 +219,12 @@ export function classifyError(err: unknown): ErrorKind {
  * 不是 JSON 就取正文前 300 字。给人看的是原话,不是我们的转述。
  */
 export function providerMessage(err: unknown): string | undefined {
-  if (!(err instanceof ProviderError) || !err.body) return undefined;
-  const body = err.body.trim();
+  return err instanceof ProviderError && err.body ? bodyMessage(err.body) : undefined;
+}
+
+/** 响应体里给人看的那一句。 */
+export function bodyMessage(raw: string): string {
+  const body = raw.trim();
   try {
     const j = JSON.parse(body) as { error?: { message?: string; type?: string; code?: string } };
     const m = j.error?.message;
@@ -220,6 +233,11 @@ export function providerMessage(err: unknown): string | undefined {
   } catch {
     // 非 JSON:落到下面
   }
+  // 网关与代理的出错页是 HTML:只取标题。
+  const page = /^(?:<!doctype html|<html)/i.test(body)
+    ? /<title[^>]*>([^<]*)<\/title>/i.exec(body)?.[1]?.trim()
+    : undefined;
+  if (page) return page;
   return body.length > 300 ? `${body.slice(0, 300)}…` : body;
 }
 
@@ -236,6 +254,8 @@ export function hintFor(
       return `Model ${ctx.model ?? ""} was not found. Open /model to choose an available model or query ${p}.`;
     case "rate_limit":
       return "Rate limited. Wait a moment and send again, or switch model.";
+    case "no_credit":
+      return `The account at ${p} has no credit or quota left. Add credit there, or switch model with /model.`;
     case "overflow":
       return "Context is too long. Open Alt+E to inspect or exclude messages; /compact can try another summary, or choose a larger model.";
     case "bad_request":

@@ -67,6 +67,8 @@ function effortLabel(effort: string | undefined): string {
 
 export class RuntimeStatus implements Component {
   private phase = "Ready";
+  /** 重试等待到什么时候:断流后已有半截回复,等待期间仍写重试,不写正在接收。 */
+  private retryUntil = 0;
   private working: {
     message?: string | undefined;
     visible?: boolean;
@@ -211,10 +213,11 @@ export class RuntimeStatus implements Component {
         else if (e.isError && this.outcome !== "interrupted") this.outcome = "local-failed";
         break;
       case "retry":
+        this.retryUntil = Date.now() + e.delayMs;
         this.phase = `Retry ${e.attempt} · waiting ${Math.ceil(e.delayMs / 1000)}s`;
         break;
       case "request/error":
-        this.outcome = "failed";
+        this.outcome = e.kind === "aborted" ? "interrupted" : "failed";
         break;
       case "session/interrupt":
         this.outcome = "interrupted";
@@ -255,11 +258,13 @@ export class RuntimeStatus implements Component {
         ? "Waiting for task result"
         : names.length
           ? `Tools · ${names.join(", ")} (${this.pending.size} pending)`
-          : view.streaming
-            ? "Receiving reply"
-            : view.reasoningView
-              ? "Receiving thinking"
-              : this.phase;
+          : Date.now() < this.retryUntil
+            ? this.phase
+            : view.streaming
+              ? "Receiving reply"
+              : view.reasoningView
+                ? "Receiving thinking"
+                : this.phase;
       const ran =
         this.waitingForTask || names.length ? Date.now() - Math.min(...this.started.values()) : 0;
       if (ran >= 1000) toolTime = fmtDuration(ran);
@@ -630,6 +635,8 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
           : ctx.agent.running
             ? `${K.submit} ${boundary}`
             : `${K.submit} send`;
+  // 取回键只撤用户自己排队或暂停的消息。
+  const queued = ctx.agent.queued > 0 && ctx.agent.pending.some((item) => !item.custom);
   let parts: string[];
   if (shell) {
     const selected = (label: string, excluded: boolean) =>
@@ -694,16 +701,20 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
         ? `${keyLabel("app.interrupt")} cancel wait`
         : `${keyLabel("app.interrupt")} interrupt`,
       send,
-      `${keyLabel("app.message.followUp")} follow-up`,
+      queued
+        ? `${keyLabel("app.message.dequeue")} edit queued`
+        : `${keyLabel("app.message.followUp")} follow-up`,
     ];
   } else
     parts = [
       send,
       `${keyLabel("app.inspector")} sent`,
       `${keyLabel("app.context")} next`,
-      ctx.agent.queued || ctx.deps.inputs?.error
-        ? "/session inputs"
-        : `${keyLabel("app.palette")} palette`,
+      queued
+        ? `${keyLabel("app.message.dequeue")} edit queued`
+        : ctx.deps.inputs?.error
+          ? "/session inputs"
+          : `${keyLabel("app.palette")} palette`,
       "/help",
     ];
   const attachments = ctx.inputReading

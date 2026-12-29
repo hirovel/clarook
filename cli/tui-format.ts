@@ -225,3 +225,11 @@ export function actionRow(actions: readonly { title: string }[], current: string
     )
     .join("  ");
 }
+
+/** 日志里的时刻(UTC)写成本机的“年-月-日 时:分”;读不出就原样。 */
+export function localMinute(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}

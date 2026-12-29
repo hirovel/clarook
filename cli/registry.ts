@@ -488,7 +488,9 @@ export type CatalogListing = {
 
 /** 目录里能直连的供应商,按显示名排序;unavailable 是推不出协议或地址的家数。 */
 export function catalogProviders(registry: Registry | undefined): CatalogListing {
-  if (!hasCatalogue(registry)) return { usable: [], unavailable: 0, missing: true };
+  // 内置快照只含直连的三家,不是目录:没下载到时不能说“都已在配置里”。
+  if (registry === SNAPSHOT || !hasCatalogue(registry))
+    return { usable: [], unavailable: 0, missing: true };
   const usable: CatalogProvider[] = [];
   let unavailable = 0;
   for (const [id, p] of Object.entries(registry ?? {})) {

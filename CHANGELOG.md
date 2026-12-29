@@ -23,12 +23,22 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- A queued message is quoted in its receipt, such as `Queued for the next step: also check the tests`, and the input hint names the key that brings queued messages back.
+- `/model` marks models whose provider has no key. The session list shows local time. Leaving a saved session prints `Continue it with: clarook -c`.
+- Restoring files says `will be deleted` for files that did not exist at that point.
 - `SYSTEM.md` and `--system-prompt` replace only the built-in role and rules. The instructions in `AGENTS.md` and `CLAUDE.md` used to be dropped with them; they are now sent, and memory too when it is on. `prompt.sections` applies to a replaced prompt as well: a list without `append` leaves out `APPEND_SYSTEM.md`. Set it to `env` to send your file alone.
 
 ### Fixed
 
 - Text you type right after sending a message no longer lands behind the text you just sent, which Enter would then have sent again. It was most likely while a large `@image` was being prepared.
 - `/diff` and `/files` say that changes made by shell commands are not listed there, also when they have nothing to show, and point to the working tree page.
+- After you saved a key in `/login`, closing the model list with Esc left the session without that key until a restart. The current model now uses it at once; when the current model has no key, the first model of that provider is selected.
+- An account without credit or quota (HTTP 402, or 429 with `insufficient_quota`) is reported as that, with adding credit or switching models as the next step, and is no longer retried.
+- Stopping a request with Esc during a retry wait is no longer shown as a failed request. The status line shows the wait instead of `Receiving reply` after a connection drops midway.
+- Retry lines show the provider's sentence instead of raw JSON, and the title of an HTML error page.
+- `/login` → **Other provider** says the catalogue could not be downloaded, instead of claiming that every provider is already in the config.
+- Submitting a command while reading history returns to the end, where its answer appears.
+- The page that lists project extensions before the trust question continues with Enter and says so.
 - Output with thousands of unfinished terminal control sequences no longer freezes the interface; 50,000 characters took two seconds to display.
 - A sub-agent whose request failed but went on with a waiting message and finished is reported as finished, not failed.
 - **A write that fails halfway no longer destroys the file.** When the disk is full or a quota is reached, `write`, `edit` and `/files` put the earlier contents back, and say so when they cannot.

@@ -437,6 +437,8 @@ export function textReview(
   rows: () => number,
   close: () => void,
   change: () => void,
+  /** 读完还有下一步的页:回车也往下走,提示写这句,不写 back。 */
+  next?: string,
 ): Component {
   const pager = new DetailPager();
   return {
@@ -450,11 +452,12 @@ export function textReview(
         ` ${truncateToWidth(c.bold(title), inner)}`,
         "",
         ...visible.map((line) => ` ${line}`),
-        ` ${c.subtle(`${K.page} scroll · ${K.esc} back · ${pager.position}`)}`,
+        ` ${c.subtle(`${next ?? `${K.esc} back`} · ${K.page} scroll · ${pager.position}`)}`,
       ];
     },
     handleInput(data) {
-      if (pressed(data, "tui.select.cancel")) close();
+      if (pressed(data, "tui.select.cancel") || (next && pressed(data, "tui.select.confirm")))
+        close();
       else pager.scroll(data) || pager.line(data);
       change();
     },

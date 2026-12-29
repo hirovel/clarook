@@ -472,7 +472,9 @@ function readConfig(path: string): KernelConfig {
     parsed = readJsonFile(path);
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
-    throw new Error(`failed to parse config ${path}: invalid JSON`);
+    // 只取位置:解析器的原文会带出文件片段,里面可能有 key。
+    const at = /\(line \d+ column \d+\)/.exec(error.message)?.[0];
+    throw new Error(`failed to parse config ${path}: invalid JSON${at ? ` ${at}` : ""}`);
   }
   return validate(parsed, path);
 }
@@ -1164,7 +1166,9 @@ export function resolveModel(config: KernelConfig, requested?: string): Resolved
     const pn = name.slice(0, slash);
     const p = config.providers[pn];
     if (!p)
-      throw new Error(`unknown provider "${pn}"; options: ${entries.map(([n]) => n).join(", ")}`);
+      throw new Error(
+        `unknown provider "${pn}" in model "${name}"; ${entries.length ? `options: ${entries.map(([n]) => n).join(", ")}` : 'the config has no entry under "providers"'}`,
+      );
     return finish(pn, p, name.slice(slash + 1));
   }
 

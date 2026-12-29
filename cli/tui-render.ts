@@ -12,7 +12,7 @@ import { type ImageInput, imageSummary } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
 import { compactionState, composeContext, type Message, requestMessages } from "../src/messages.js";
 import type { GenerationUpdate } from "../src/provider.js";
-import { classifyError, type ErrorKind, hintFor } from "../src/providers/errors.js";
+import { bodyMessage, classifyError, type ErrorKind, hintFor } from "../src/providers/errors.js";
 import { systemText } from "../src/system-prompt.js";
 import { sameReplayShape } from "../src/tool-replay.js";
 import { contentText } from "../src/tool-result.js";
@@ -35,6 +35,7 @@ import {
   predictedCache,
   resultLines,
   resultView,
+  summaryLine,
   thinkingReplayCounts,
   userLine,
 } from "./cards.js";
@@ -951,6 +952,12 @@ function once<T>(compute: () => T): () => T {
   };
 }
 
+/** “provider 状态码: 响应体”里取供应商原话,状态码留着;不是这个形状就原样。 */
+function retryReason(error: string): string {
+  const [, status, body] = /^provider (\d+): ([\s\S]+)$/.exec(error) ?? [];
+  return status && body ? `${status} ${bodyMessage(body)}` : error;
+}
+
 function renderRequestError(
   ctx: TuiContext,
   e: Extract<AgentEvent, { type: "request/error" }>,
@@ -966,6 +973,11 @@ function renderRequestError(
   const info = ctx.model.info;
   const request = log.events[req.lastIndex];
   const kind = (e.kind ?? classifyError(new Error(e.error))) as ErrorKind;
+  // 用户按 Esc 停下的不是失败:不画失败卡片。
+  if (kind === "aborted") {
+    ctx.note(c.muted(`· request #${req.count} interrupted by you before it finished`));
+    return;
+  }
   const lines = errorCardLines(e, {
     n: req.count,
     providerName: info.providerName,
@@ -1213,7 +1225,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       ctx.transcript.addChild(
         new Block(
           c.subtle(
-            `· retry ${e.attempt}: ${e.status ?? ""} ${plainDisplayText(e.error).split("\n")[0]}, next attempt in ${fmtMs(e.delayMs)}`,
+            `· retry ${e.attempt} in ${fmtMs(e.delayMs)}: ${summaryLine(plainDisplayText(retryReason(e.error)), 120)}`,
           ),
         ),
       );

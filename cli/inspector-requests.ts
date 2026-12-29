@@ -544,7 +544,8 @@ export function summaryLines(rec: RequestRecord, messages: Message[]): string[] 
     byRole.set(k, (byRole.get(k) ?? 0) + messageTokens(m));
   }
   for (const [k, v] of [...byRole.entries()].sort((a, b) => b[1] - a[1])) {
-    const bar = "█".repeat(Math.max(1, Math.round((v / Math.max(1, total)) * 24))).padEnd(24);
+    // 不到半格的留空:每项都至少画一格时,0% 与 4% 看上去一样长。
+    const bar = "█".repeat(Math.round((v / Math.max(1, total)) * 24)).padEnd(24);
     lines.push(`${c.subtle(bar)} ${pctOf(v, total).padStart(4)}  ${c.muted(`${v} tok · ${k}`)}`);
   }
   return lines;

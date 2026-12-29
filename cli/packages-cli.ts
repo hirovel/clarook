@@ -37,7 +37,10 @@ const declares = (declarations: readonly PackageDeclaration[] | undefined, text:
 try {
   if (command === "install" && rest.length === 1) {
     const text = rest[0] as string;
-    const { root } = installPackage(parsePackageSource(text, cwd));
+    const source = parsePackageSource(text, cwd);
+    // 网络不通时 npm 会自己重试一分多钟,期间没有别的输出。
+    if (source.kind !== "local") console.error(`Installing ${text} with ${source.kind} …`);
+    const { root } = installPackage(source);
     if (local) writeProjectPackages(cwd, withPackage(readProjectPackages(cwd), text, cwd, true));
     else
       updateConfig((config) => ({ ...config, packages: withPackage(config.packages, text, cwd) }));

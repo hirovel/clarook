@@ -376,13 +376,16 @@ describe("没有 key 的界面", () => {
     app.dialogInput("sk-live-key");
     app.dialogInput("\r");
     for (let i = 0; i < 20 && !plain(app.dialogLines()).includes("key saved"); i++) await tick();
+    // 存好 key 就换上能用的适配器:这一步按 Esc 不选模型,也发得出下一条消息。
+    expect(calls).toEqual(["set:deepseek:sk-live-key", "switch:deepseek/deepseek-v4-pro"]);
+    expect(app.agent.provider).toBe(real);
     failSwitch = true;
     app.dialogInput("\r");
     app.dialogInput("\r");
     expect(plain(app.dialogLines())).toContain("Model switch failed");
     failSwitch = false;
     app.dialogInput("\r");
-    expect(calls).toEqual(["set:deepseek:sk-live-key", "switch:deepseek/deepseek-v4-pro"]);
+    expect(calls.slice(2)).toEqual(["switch:deepseek/deepseek-v4-pro"]);
     expect(app.dialogLines()).toEqual([]);
     expect(doc(app)).toContain("key for deepseek saved to the credentials file");
     expect(doc(app)).toContain("deepseek-v4-pro");
@@ -421,7 +424,7 @@ describe("没有 key 的界面", () => {
     expect(plain(app.dialogLines())).toContain("Ctrl+S");
     term.feed("\x13");
     expect(plain(app.dialogLines())).toContain("not verified");
-    expect(calls.at(-1)).toBe("set:deepseek:local-unverified");
+    expect(calls).toContain("set:deepseek:local-unverified");
     term.feed("\r");
     term.feed("\r");
     expect(app.dialogLines()).toEqual([]);

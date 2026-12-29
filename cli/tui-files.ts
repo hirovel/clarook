@@ -103,7 +103,9 @@ export function offerNote(ctx: TuiContext, record: RestoreRecord, lead: string):
   if (!ctx.editor.getText().trim()) {
     ctx.editor.setText(note);
     ctx.note(
-      c.subtle("  A note for the model is in the input box. Edit or delete it before sending."),
+      c.subtle(
+        `  A note for the model is in the input box. Edit it before sending, or ${keyLabel("app.quit")} clears it.`,
+      ),
     );
   } else ctx.note(c.subtle(`  Draft kept. To tell the model, send: ${note}`));
 }
@@ -166,7 +168,7 @@ async function confirmRestore(
       body: [
         ...plan.files.map(
           (file) =>
-            `${shownPath(file.path, ctx.cwd)} · ${file.change}${file.reason ? ` · ${plainDisplayText(file.reason)}` : ""}`,
+            `${shownPath(file.path, ctx.cwd)} · ${file.change === "created" ? "created since · will be deleted" : file.change}${file.reason ? ` · ${plainDisplayText(file.reason)}` : ""}`,
         ),
         c.subtle(COVERAGE),
         ...(otherRoutes ? [c.subtle(OTHER_ROUTES)] : []),

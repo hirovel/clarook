@@ -4,7 +4,7 @@ import { K, keyLabel, pressed } from "./keybindings.js";
 import { pathKey } from "./resource-paths.js";
 import { parseSessionSearch, scoreSessionSearch } from "./session-search.js";
 import type { SessionSummary } from "./sessions.js";
-import { plainDisplayText } from "./tui-format.js";
+import { localMinute, plainDisplayText } from "./tui-format.js";
 import { ListPicker } from "./tui-list-picker.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
 import { Input, truncateToWidth } from "./ui/index.js";
@@ -63,7 +63,7 @@ function sessionItems(
       .trim(),
     note: plainDisplayText(
       [
-        `Last activity ${session.modifiedAt.slice(0, 16).replace("T", " ")} · ${session.model ?? "Unknown model"} · ${session.requests} requests${session.fork ? " · copy" : ""}`,
+        `Last activity ${localMinute(session.modifiedAt)} · ${session.model ?? "Unknown model"} · ${session.requests} requests${session.fork ? " · copy" : ""}`,
         `Directory: ${session.cwd ?? "Unknown"}`,
         session.displayName && session.lastUser,
         session.file,

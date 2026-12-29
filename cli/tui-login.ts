@@ -383,7 +383,7 @@ export class LoginDialog implements Component {
         kind: "notice",
         text: [
           why,
-          `To add a provider by hand, add an entry under "providers" in ${defaultConfigPath()} with protocol, baseUrl, apiKeyEnv and models, then run /login again.`,
+          `To add a provider by hand, add an entry under "providers" in ${defaultConfigPath()} with protocol, baseUrl, apiKeyEnv and models, then run /login again. The manual page models.md lists the fields.`,
         ].join("\n"),
       };
       this.deps.onChange();
