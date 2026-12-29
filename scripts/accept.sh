@@ -19,7 +19,12 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 node scripts/docs-index.mjs --check
 
-pnpm check
+# macOS 与 Windows 的临时目录路径有五十来个字符,界面会把它后面的文件名折到下一行。
+# 测试在同样长的路径下跑:断言跨了折行的,在这里就失败,不等到 CI。
+long_tmp="$(mktemp -d "${TMPDIR:-/tmp}/clarook-accept-XXXXXX")/as-long-as-the-macos-temp-folder"
+mkdir -p "$long_tmp"
+trap 'rm -rf "$(dirname "$long_tmp")"' EXIT
+TMPDIR="$long_tmp" pnpm check
 pnpm rehearsal
 npm run check:package
 

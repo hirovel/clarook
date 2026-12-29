@@ -55,7 +55,10 @@ it("/trust 在开着的会话里走同一份审核:批准前不执行,清单变�
     });
   const menu = () => host?.app().dialogLines().join("\n") ?? "";
   const doc = () => host?.app().lines(200).join("\n") ?? "";
-  const until = (text: string) => vi.waitFor(() => expect(menu()).toContain(text));
+  // 临时目录的路径在各系统上长短不同,长的会把文件名折到下一行:比较时两边都去掉空白。
+  const flat = (text: string) => text.replace(/\s+/g, "");
+  const listed = (text: string) => expect(flat(menu())).toContain(flat(text));
+  const until = (text: string) => vi.waitFor(() => listed(text));
   /** 看完清单,到选择那一步按第几项。 */
   const answer = async (moves: number) => {
     host?.app().dialogInput("\r");
@@ -79,9 +82,9 @@ it("/trust 在开着的会话里走同一份审核:批准前不执行,清单变�
     );
     void app.command("/trust");
     await until("Project extensions");
-    expect(menu()).toContain("one.mjs");
-    expect(menu()).toContain("command: ");
-    expect(menu()).toContain("settings.json");
+    listed("one.mjs");
+    listed("command: ");
+    listed("settings.json");
     await answer(1);
     await vi.waitFor(() => expect(doc()).toContain("Not trusted"));
     expect(host.app()).toBe(app);
@@ -172,10 +175,10 @@ it("/trust 在开着的会话里走同一份审核:批准前不执行,清单变�
     host = await start("--extension-discovery", "user", "--no-trust");
     void host.app().command("/trust");
     await until("Project extensions");
-    expect(menu()).toContain("found.mjs");
-    expect(menu()).toContain(join("docs", "named.mjs"));
-    expect(menu()).toContain("npm:x\\nMCP servers: none\\u202e");
-    expect(menu()).toContain("clientSecret: $" + "{SOME_SECRET}");
+    listed("found.mjs");
+    listed(join("docs", "named.mjs"));
+    listed("npm:x\\nMCP servers: none\\u202e");
+    listed("clientSecret: $" + "{SOME_SECRET}");
     await answer(0);
     await until("Some capabilities are unavailable");
     host.app().dialogInput("\x1b");
