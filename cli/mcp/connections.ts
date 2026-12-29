@@ -5,12 +5,14 @@ import { now } from "../../src/events.js";
 import type { EventLog } from "../../src/log.js";
 import type { McpEvent, McpServerStatus } from "./bridge.js";
 import {
+  type McpCallHooks,
   type McpCapabilities,
   McpClient,
   type McpClientOptions,
   type McpToolDef,
 } from "./client.js";
 import type { McpConfig, ResolvedServer } from "./config.js";
+import type { AskUser } from "./elicitation.js";
 import { isUnavailable } from "./errors.js";
 import { mcpBearer } from "./oauth.js";
 import { callFailure, connectionFailure } from "./redact.js";
@@ -20,6 +22,8 @@ export type ConnectionOptions = {
   mcp?: McpConfig;
   clientVersion?: string;
   createClient?: (server: ResolvedServer, opts: McpClientOptions) => McpClient;
+  /** 有界面时给:服务器向用户要输入时由它弹表单。没有就不向服务器声明这项能力。 */
+  askUser?: AskUser;
 };
 
 export class Connection {
@@ -59,6 +63,7 @@ export class Connection {
     const clientOpts: McpClientOptions = {
       ...(opts.clientVersion && { clientVersion: opts.clientVersion }),
       ...(opts.mcp?.protocolVersions && { protocolVersions: opts.mcp.protocolVersions }),
+      ...(opts.askUser && { elicitation: true }),
       requestTimeoutMs: server.config.toolTimeoutMs ?? 60000,
       onRpc: (direction, message) => {
         const id = message.id;
@@ -260,8 +265,13 @@ export class Connection {
     });
   }
 
-  call(log: EventLog, name: string, args: unknown, signal: AbortSignal, timeoutMs: number) {
-    return this.run(log, () => this.client.callTool(name, args, { signal, timeoutMs }));
+  call(
+    log: EventLog,
+    name: string,
+    args: unknown,
+    opts: { signal: AbortSignal; timeoutMs: number } & McpCallHooks,
+  ) {
+    return this.run(log, () => this.client.callTool(name, args, opts));
   }
 
   listResources(log: EventLog, cursor: string | undefined, signal: AbortSignal, timeoutMs: number) {
@@ -360,6 +370,8 @@ export class McpConnections {
         protocolVersions: opts.mcp?.protocolVersions,
         maxResultChars: opts.mcp?.maxResultChars,
         clientVersion: opts.clientVersion,
+        // 旧协议在握手时声明能不能弹表单,有界面与没有界面的会话不能共用一条连接。
+        asks: opts.askUser !== undefined,
       }),
     );
     const existing =

@@ -16,6 +16,7 @@ import {
   DEFAULT_SCOPES,
   fork,
   inProcessRunner,
+  isActiveTask,
   type SubagentRequest,
   TaskSessions,
   taskOnly,
@@ -751,6 +752,156 @@ describe("后台任务的执行与交付", () => {
       { signal: new AbortController().signal },
     );
     expect(contentText(result.content)).toContain("finished");
+  });
+
+  it("写给运行中子 agent 的话:读到了才写进父结果且带原文;没读到、正在收尾、已结束都说明没有送到;上次没读到的由续聊读到", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "clarook-task-note-"));
+    const file = join(dir, "parent.jsonl");
+    const log = new EventLog(file);
+    log.append({ type: "session/start", at: "t", model: "fake", system: "system" });
+    const tasks = new TaskSessions(log);
+    const signal = new AbortController().signal;
+    // 每次执行工具都停在这里,等用例写完话再放行。
+    let entered = deferred<void>();
+    let gate = deferred<void>();
+    const hold = defineTool({
+      name: "hold",
+      description: "",
+      parameters: Type.Object({}),
+      async execute() {
+        entered.resolve();
+        await gate.promise;
+        return textResult("held");
+      },
+    });
+    const seen: string[] = [];
+    let respond: () => Promise<AssistantTurn>;
+    const step: AssistantTurn = {
+      text: "working",
+      toolCalls: [{ id: "h", name: "hold", args: {} }],
+      stopReason: "tool",
+    };
+    const end: AssistantTurn = { text: "child done", toolCalls: [], stopReason: "end" };
+    const script = (...turns: (AssistantTurn | Error)[]) => {
+      entered = deferred<void>();
+      gate = deferred<void>();
+      respond = async () => {
+        const turn = turns.shift();
+        if (!turn || turn instanceof Error) throw turn ?? new Error("script exhausted");
+        return turn;
+      };
+    };
+    let cleanup = Promise.resolve();
+    const make = (maxSteps?: number) =>
+      tasks.tool({
+        onContinuationError() {},
+        model: testModel({
+          model: "fake",
+          async complete({ messages }) {
+            seen.push(JSON.stringify(messages.filter((m) => m.role === "user")));
+            return respond();
+          },
+        }),
+        tools: async () => ({ tools: [hold], dispose: () => cleanup }),
+        ...(maxSteps !== undefined && { maxSteps }),
+      });
+    let current = "";
+    /** 正在跑的那一次;都结束时是最近看过的那一次。 */
+    const open = () => {
+      const runs = tasks.runs();
+      current = runs.find(isActiveTask)?.run ?? current;
+      const run = runs.find((item) => item.run === current);
+      if (!run) throw new Error("missing run");
+      return run;
+    };
+    const SAID = "the user also told this sub-agent";
+    try {
+      // 两条都读到:逐条在请求前送达,父结果带两条原文;过长的截断并写明原长。
+      script(step, step, end);
+      const long = "长".repeat(5000);
+      const first = make().execute({ task: "investigate" }, { signal });
+      await entered.promise;
+      expect(open().accepting).toBe(true);
+      expect(tasks.send(open().run, '只看 "parser"\n不改文件')).toBeUndefined();
+      expect(tasks.send(open().run, long)).toBeUndefined();
+      expect(open().messages?.map((m) => m.state)).toEqual(["waiting", "waiting"]);
+      gate.resolve();
+      const told = contentText((await first).content);
+      expect(seen.at(-1)).toContain("不改文件");
+      expect(told).toContain("child done");
+      expect(told).toContain(`${SAID}: ${JSON.stringify('只看 "parser"\n不改文件')}; "长长`);
+      expect(told).toMatch(/of 5000 characters/);
+      expect(told.length).toBeLessThan(3000);
+      expect(open()).toMatchObject({ text: told, status: "completed" });
+      expect(open().messages?.map((m) => m.state)).toEqual(["read", "read"]);
+      // 已经结束:说明原因,不进日志。
+      expect(tasks.send(open().run, "too late")).toMatch(/already finished/);
+      // 重开之后读到的还是同一份结果。
+      await log.checkpoint();
+      const reopened = new TaskSessions(EventLog.load(file), undefined, undefined, file).runs();
+      expect(reopened.map((run) => run.text === told)).toEqual([true]);
+
+      // 步数上限:话进了日志,却没有下一次请求。
+      script(step);
+      const limited = make(1).execute({ task: "one step" }, { signal });
+      await entered.promise;
+      expect(tasks.send(open().run, "UNREAD")).toBeUndefined();
+      gate.resolve();
+      const stopped = contentText((await limited).content);
+      expect(stopped).toContain("stopped early");
+      expect(stopped).not.toContain(SAID);
+      expect(open().messages).toEqual([{ text: "UNREAD", state: "missed" }]);
+      // 续聊的第一次请求带着它:这一次的结果里才说。
+      script(end);
+      const again = await make(1).execute({ task: "go on", resume: open().id }, { signal });
+      expect(seen.at(-1)).toContain("UNREAD");
+      expect(contentText(again.content)).toContain(`${SAID}: "UNREAD".`);
+
+      // 正在收尾:资源还没释放完,不再接收。
+      script(end);
+      const closing = deferred<void>();
+      cleanup = closing.promise;
+      const last = make().execute({ task: "closing" }, { signal });
+      while (open().status !== "finalizing") await nextTick();
+      expect(open().accepting).toBeUndefined();
+      expect(tasks.send(open().run, "LATE")).toMatch(/finishing/);
+      closing.resolve();
+      expect(contentText((await last).content)).not.toContain("LATE");
+      expect(JSON.stringify(tasks.logFor(open().run)?.events)).not.toContain("LATE");
+
+      // 被停掉时还没读到:错误里也不说补充过。
+      script(step);
+      const cancelled = make().execute({ task: "stop me" }, { signal });
+      await entered.promise;
+      expect(tasks.send(open().run, "NEVER")).toBeUndefined();
+      tasks.cancel(open().run);
+      expect(tasks.send(open().run, "after stop")).toMatch(/stopping/);
+      gate.resolve();
+      await expect(cancelled).rejects.toThrow(/interrupted before finishing(?![\s\S]*NEVER)/);
+      expect(open().messages).toEqual([{ text: "NEVER", state: "missed" }]);
+
+      // 请求失败时话还排着:它带起下一次请求,那次跑完就算完成,不丢掉后来的工作。
+      const failing = deferred<void>();
+      script();
+      respond = async () => {
+        respond = async () => end;
+        entered.resolve();
+        await failing.promise;
+        throw new Error("socket closed");
+      };
+      const recovered = make().execute({ task: "flaky" }, { signal });
+      await entered.promise;
+      expect(tasks.send(open().run, "KEEP GOING")).toBeUndefined();
+      failing.resolve();
+      expect(contentText((await recovered).content)).toContain(`${SAID}: "KEEP GOING".`);
+      expect(open().status).toBe("completed");
+    } finally {
+      gate.resolve();
+      tasks.stopAll();
+      await tasks.waitForIdle();
+      for (const owned of tasks.logs()) owned.recording?.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("恢复历史只读查看终态和unknown,被另一writer持有的子日志不阻断父恢复", async () => {

@@ -8,7 +8,13 @@
 
 任务默认前台运行，模型显式设置 `background: true` 才转为后台。后台保留自己的上下文，主会话可以继续。用 `/tasks` 查看真实状态、结果与日志，停止某次运行，或停止当前会话前台工作及全部子任务。一次运行发过请求后，它那一行还显示 `N req · ≈$0.081 · cache 87%`：这次运行的请求数、估算花费，以及输入里从缓存读的比例。没有价格或用量时不写花费，供应商不报缓存读取时不写比例。主输入可用时，后台仍可能工作。界面区分执行完成与报告是否进入主会话，启动确认不代表完成。
 
-在任务上按 Enter 打开结果页。最上面是状态、用时、请求数与花费，失败或被停止时接着写原因，然后是结果。任务还在运行时，这一页写它此刻在做什么，例如 `waiting for the model's reply` 或 `running bash`，后面是最近一步。编号、路径、上下文范围、类型和完整简报在下面的 **Details** 里。`l` 切换到日志：按请求分段，回复、工具调用与结果的画法和对话里相同。长结果先折起，用量、HTTP 记录等例行回执先不列；Ctrl+O 显示完整日志，每条记录都在。
+打开 `/tasks` 时有任务在运行就先选中它。在任务上按 Enter 打开结果页。最上面是状态、用时、请求数与花费，失败或被停止时接着写原因，然后是结果。任务还在运行时，这一页写它此刻在做什么，例如 `waiting for the model's reply` 或 `running bash`，后面是最近一步。编号、路径、上下文范围、类型和完整简报在下面的 **Details** 里。`l` 切换到日志：按请求分段，回复、工具调用与结果的画法和对话里相同。长结果先折起，用量、HTTP 记录等例行回执先不列；Ctrl+O 显示完整日志，每条记录都在。
+
+**给运行中的子任务写话。** 运行中任务的详情页底部有一个输入行。打的字都进输入行，`x`、`l`、`S` 只是普通字母。Enter 发送，Shift+Enter（或先打 `\` 再按 Enter）换行，PgUp/PgDn 翻页。Tab 把按键交还给页面，这时 `l` 切换日志，`x` 停止任务；再按 Tab 回到输入行。Esc 回到列表，没发的字留着；关掉 `/tasks` 就丢弃。
+
+消息在子任务下一次请求前送到，时机遵循会话的 `steering` 设置，不打断正在运行的工具或回复。页面先显示 `Waiting to be read`，读到后显示 `Read by the sub-agent`。消息记在子任务自己的日志里，在它的卡片和日志页上写作 `From you:`。主会话拿到的结果末尾有一句话，引用每条读到的原文，每条最多 2,000 个字符：回复可能因此与原来的简报不同。
+
+正在启动、收尾、停止或已经结束的子任务不收消息：页面写明原因，你的字留在输入行里。消息已经发出、但运行在带着它的请求得到回答之前就结束时，页面和卡片写明没有送到并显示原文，结果里也不提它。这样的消息如果已经进了日志（例如停在步数上限），用 `resume` 续聊时会读到，由那一次的结果引用。审查者（`review`）不收消息。
 
 启动确认包含本次 run ID。模型用 `task({ action: "status", run: "run-…" })` 查询，将 action 改为 `"wait"` 导入最终结果，或用 `"cancel"` 取消该次运行。续聊仍使用 `resume` 中的子任务 ID，并创建新的 run。取消等待不会取消子任务。通过 `wait` 导入的结果使用该次正常工具应答，不再自动投递第二份。
 
@@ -20,7 +26,7 @@ Esc 只中断前台活动或当前等待，后台任务继续。后台共享项�
 
 嵌套任务在工具和 runtime 重准备后继续使用原活日志。保存状态、Ctrl+S、会话切换和退出覆盖整棵任务树；失败写入按现有退出规则保留供重试。内核集成使用 `new TaskSessions(log).tool(options)`；跨轮保留持有者，通过 `logs()` 统一保存和释放。task 工具与 `inProcessRunner` 都接收完整的 `model`，通过 `dist/src/model.js` 的 `prepareModel({ provider, modelLocator, contextWindow, price?, effortLevels? }, compaction?)` 准备。task 可传模型 getter 读取当前选择；显式子模型与恢复使用的 `modelFor(locator)` 也须返回同一完整结果。每次派发得到按实际模型窗口绑定的独立压缩配置。自动保留策略在压缩时读取实际窗口，切换模型与嵌套任务同样适用。`inProcessRunner` 还必须传已准备的 `log`。
 
-内核集成的后台回投需要把同一持有者作为 `tasks` 传给 `new Agent({ log, provider, tools, tasks, onContinuationError })`。用 `tasks.configure({ completion, maxConcurrent })` 调整策略，订阅 `runs()` 快照显示状态。退出时先 `stopAll()`，等待 `waitForIdle()`，再保存和释放 `logs()` 及工具资源。
+内核集成的后台回投需要把同一持有者作为 `tasks` 传给 `new Agent({ log, provider, tools, tasks, onContinuationError })`。用 `tasks.configure({ completion, maxConcurrent })` 调整策略，订阅 `runs()` 快照显示状态。`tasks.send(run, text)` 把用户的话放进运行中子任务的队列，不能送时返回原因；快照上的 `messages` 说明读到没有。退出时先 `stopAll()`，等待 `waitForIdle()`，再保存和释放 `logs()` 及工具资源。
 
 新子任务的历史逐事件捕获，一次安装，初始化不再反复复制中间数组。内核集成可用 `EventLog.create(events, { filePath, sourceRecording })` 获得同样行为。它在取得 writer 前拒绝非法 JSON，要求目标日志和录制路径未被使用，并在写入历史前复制引用的正文。实时 `append` 沿用原不可变快照规则。
 

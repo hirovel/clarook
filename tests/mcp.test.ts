@@ -44,6 +44,13 @@ import {
   resolveToolExposure,
 } from "../cli/mcp/config.js";
 import { McpConnections, mcpServerKey } from "../cli/mcp/connections.js";
+import {
+  checkField,
+  type InputAnswer,
+  type InputField,
+  type InputRequest,
+  parseInputForm,
+} from "../cli/mcp/elicitation.js";
 import { McpOutcomeUnknownError } from "../cli/mcp/errors.js";
 import { mcpLogin, mcpLogout } from "../cli/mcp/login.js";
 import { discover, loginMcp, McpAuthStore, mcpBearer, parseChallenge } from "../cli/mcp/oauth.js";
@@ -75,6 +82,7 @@ import {
 import { executeCalls } from "../src/tool-execution.js";
 import { contentText } from "../src/tool-result.js";
 import { type Tool, ToolOutcomeUnknownError } from "../src/tools.js";
+import { deferred, sleep } from "./helpers/async.js";
 import { clarookCli } from "./helpers/cli.js";
 import { createLogic } from "./helpers/mcp-server.mjs";
 
@@ -2169,6 +2177,334 @@ describe("Streamable HTTP · modern", () => {
   });
 });
 
+describe("MCP 工具的进度与向用户要输入", () => {
+  it("进度只走部分结果:编号不对、倒退、不合法、迟到的丢掉,刷屏时合并,不进记录与结果;没人看时不要进度", async () => {
+    for (const era of ["modern", "legacy"]) {
+      const log = new EventLog();
+      const tools: Tool[] = [];
+      const bridge = await prepareMcpBridge(
+        [stdioServer("docs", ["--era", era, "--interactive"], { exposure: "direct" })],
+        { log, tools },
+      );
+      try {
+        const crawl = find(tools, "mcp__docs__crawl");
+        const run = async (args: unknown) => {
+          const seen: string[] = [];
+          const result = await crawl.execute(
+            args as never,
+            {
+              ...(ctx as object),
+              onUpdate: ({ content }: { content: never }) => seen.push(contentText(content)),
+            } as never,
+          );
+          await sleep(150);
+          return { seen, text: contentText(result.content) };
+        };
+        const quiet = await run({});
+        expect(quiet.seen).toEqual(["34/120 · Fetching /guide/install", "119.5/120"]);
+        expect(quiet.text).toBe("crawled, token yes");
+        const flooded = await run({ flood: 2000 });
+        expect(flooded.seen.length).toBeLessThan(40);
+        expect(flooded.seen.at(-1)).toBe("119.5/120");
+        expect(contentText((await crawl.execute({}, ctx)).content)).toBe("crawled, token no");
+        const record = JSON.stringify(log.events);
+        expect(record).not.toContain("notifications/progress");
+        expect(record).not.toContain("guide");
+      } finally {
+        await bridge.close();
+      }
+    }
+  });
+
+  it("要输入:两种协议都把表单交给宿主再带回答案;等人不算超时,答案不进记录;取消后同一次调用不再问", async () => {
+    for (const era of ["modern", "legacy"]) {
+      const log = new EventLog();
+      const tools: Tool[] = [];
+      const asked: InputRequest[] = [];
+      let answer: (request: InputRequest) => InputAnswer | Promise<InputAnswer> = () => ({
+        action: "decline",
+      });
+      const bridge = await prepareMcpBridge(
+        [
+          stdioServer("desk", ["--era", era, "--interactive"], {
+            exposure: "direct",
+            toolTimeoutMs: 1000,
+          }),
+        ],
+        {
+          log,
+          tools,
+          askUser: async (request) => {
+            asked.push(request);
+            return answer(request);
+          },
+        },
+      );
+      const ask = async (args: unknown) =>
+        contentText((await find(tools, "mcp__desk__ask").execute(args as never, ctx)).content);
+      try {
+        expect(await ask({ state: true })).toMatch(/^decline /);
+        expect(asked).toMatchObject([
+          {
+            server: "desk",
+            tool: "ask",
+            form: {
+              message: "Question 1",
+              fields: [{ name: "project", kind: "text", required: true, minLength: 2 }],
+            },
+          },
+        ]);
+        // 回答花的时间超过工具超时:只有服务器自己用的时间算数。
+        answer = async () => {
+          await sleep(1400);
+          return { action: "accept", content: { project: "private-answer" } };
+        };
+        expect(await ask({})).toBe(
+          `accept ${[...'{"project":"private-answer"}'].reverse().join("")}`,
+        );
+        // 同时两份:都问到,各归各的键。
+        let n = 0;
+        answer = () => ({ action: "accept", content: { project: `private-answer-${++n}` } });
+        const both = await ask({ forms: 2 });
+        expect(both.split(" | ")).toEqual(
+          [1, 2].map(
+            (i) => `accept ${[...`{"project":"private-answer-${i}"}`].reverse().join("")}`,
+          ),
+        );
+        // 取消一份以后,同一次调用里剩下的不再问。
+        asked.length = 0;
+        answer = () => ({ action: "cancel" });
+        expect(await ask({ forms: 2 })).toBe('cancel "" | cancel ""');
+        expect(asked).toHaveLength(1);
+        if (era === "modern")
+          await expect(ask({ again: true })).rejects.toThrow(
+            /asked again after the form was cancelled/,
+          );
+        const record = JSON.stringify(log.events);
+        expect(record).toContain("elicitation");
+        expect(record).toContain("<not recorded>");
+        expect(record).not.toMatch(/private-answer|state:\d/);
+      } finally {
+        await bridge.close();
+      }
+    }
+  });
+
+  it("要输入时的异常都有确定结果:不支持的问法、无界面、打断、服务器退出或撤回", async () => {
+    for (const era of ["modern", "legacy"]) {
+      const start = async (askUser?: ConnectOptions["askUser"]) => {
+        const tools: Tool[] = [];
+        const log = new EventLog();
+        const bridge = await prepareMcpBridge(
+          [stdioServer("desk", ["--era", era, "--interactive"], { exposure: "direct" })],
+          { log, tools, ...(askUser && { askUser }) },
+        );
+        const ask = (args: unknown, signal = new AbortController().signal) =>
+          find(tools, "mcp__desk__ask")
+            .execute(args as never, { signal, callId: "c" } as never)
+            .then(({ content }) => contentText(content));
+        return { bridge, log, ask };
+      };
+      // 没有界面:不声明能力;服务器仍然来要,是错误而不是空的成功。
+      const headless = await start();
+      try {
+        if (era === "modern")
+          await expect(headless.ask({})).rejects.toThrow("unsupported additional interaction");
+        else expect(await headless.ask({})).toBe('error -32601 ""');
+        expect(JSON.stringify(headless.log.events)).not.toMatch(/capabilities[^}]*elicitation/i);
+      } finally {
+        await headless.bridge.close();
+      }
+
+      let opened = deferred<AbortSignal>();
+      const shown: AbortSignal[] = [];
+      const { bridge, ask } = await start((_request, signal) => {
+        shown.push(signal);
+        opened.resolve(signal);
+        return new Promise(() => {});
+      });
+      try {
+        for (const args of [
+          { mode: "url", url: "https://example.com/" },
+          { requestedSchema: { type: "object", properties: { nested: { type: "object" } } } },
+        ])
+          if (era === "modern")
+            await expect(ask(args)).rejects.toThrow(/open a web page|field "nested"/);
+          else expect(await ask(args)).toBe('error -32602 ""');
+        expect(shown).toHaveLength(0);
+
+        const turn = new AbortController();
+        const interrupted = expect(ask({}, turn.signal)).rejects.toThrow("aborted");
+        const form = await opened.promise;
+        turn.abort();
+        await interrupted;
+        expect(form.aborted).toBe(true);
+
+        if (era === "legacy") {
+          expect(await ask({ withdraw: true })).toBe('withdrawn ""');
+          expect(shown.at(-1)?.aborted).toBe(true);
+        }
+
+        opened = deferred<AbortSignal>();
+        const lost = expect(ask({ exit: true })).rejects.toThrow("process exited (code 3)");
+        const orphan = await opened.promise;
+        await lost;
+        expect(orphan.aborted).toBe(true);
+      } finally {
+        await bridge.close();
+      }
+    }
+  });
+
+  it("旧协议走 HTTP:表单随那次调用的事件流来,回答另发一条;服务器收下回答的状态不影响在途调用", async () => {
+    let answered: ((message: JsonRpcMessage) => void) | undefined;
+    const handle = createLogic({ era: "legacy" });
+    const posted: JsonRpcMessage[] = [];
+    const web = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        const message = JSON.parse(body) as JsonRpcMessage;
+        if (message.method === undefined) {
+          posted.push(message);
+          // 回答的编号与在途调用的编号相同,而且服务器回了错误状态。
+          res.writeHead(posted.length > 1 ? 500 : 202).end();
+          answered?.(message);
+          return;
+        }
+        if (message.method === "tools/call") {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          const send = (m: unknown) => res.write(`data: ${JSON.stringify(m)}\n\n`);
+          answered = (reply) => {
+            send({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: {
+                content: [{ type: "text", text: (reply.result as { action: string }).action }],
+              },
+            });
+            res.end();
+          };
+          send({
+            jsonrpc: "2.0",
+            id: message.id,
+            method: "elicitation/create",
+            params: { message: "Go on?", requestedSchema: { type: "object", properties: {} } },
+          });
+          return;
+        }
+        if (message.id === undefined) return void res.writeHead(202).end();
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(handle(message as never)[0]));
+      });
+    });
+    await new Promise<void>((done) => web.listen(0, "127.0.0.1", done));
+    const client = new McpClient(
+      "web",
+      { url: `http://127.0.0.1:${(web.address() as AddressInfo).port}/mcp` },
+      { elicitation: true },
+    );
+    try {
+      await client.connect();
+      const ask = async () => ({ action: "accept" as const, content: {} });
+      for (let i = 0; i < 2; i++)
+        expect((await client.callTool("echo", {}, { ask })).content).toEqual([
+          { type: "text", text: "accept" },
+        ]);
+      expect(posted.map(({ result }) => result)).toEqual([
+        { action: "accept", content: {} },
+        { action: "accept", content: {} },
+      ]);
+    } finally {
+      await client.close();
+      await new Promise((done) => web.close(done));
+    }
+  });
+
+  it("表单只认协议限定的字段;提交时逐项校验,缺省值先填好,没填的可选项不带", () => {
+    const { fields } = parseInputForm({
+      message: "Fill in",
+      requestedSchema: {
+        type: "object",
+        required: ["mail", "size", "kind", "ok"],
+        properties: {
+          mail: { type: "string", format: "email", title: "E-mail\u001b[2J" },
+          when: { type: "string", format: "date" },
+          at: { type: "string", format: "date-time" },
+          link: { type: "string", format: "uri" },
+          size: { type: "integer", minimum: 1, maximum: 9, default: 3 },
+          ratio: { type: "number" },
+          note: { type: "string", format: "constructor" },
+          ok: { type: "boolean" },
+          kind: { type: "string", enum: ["a", "b"], enumNames: ["First", "Second"], default: "b" },
+          level: { type: "string", oneOf: [{ const: "x", title: "Extra" }], default: "gone" },
+          tags: {
+            type: "array",
+            minItems: 1,
+            maxItems: 2,
+            items: { anyOf: ["p", "q", "r"].map((value) => ({ const: value, title: value })) },
+          },
+        },
+      },
+    });
+    const field = (name: string) => fields.find((f) => f.name === name) as InputField;
+    expect(field("mail").label).toBe("E-mail");
+    expect(field("kind")).toMatchObject({
+      initial: "b",
+      options: [
+        { value: "a", label: "First" },
+        { value: "b", label: "Second" },
+      ],
+    });
+    expect(field("size").initial).toBe(3);
+    // 不在选项里的缺省值不能替用户选上。
+    expect(field("level").initial).toBeUndefined();
+    const good: [string, string | boolean | string[] | undefined, unknown][] = [
+      ["mail", "a@example.com", "a@example.com"],
+      ["when", "2024-02-29", "2024-02-29"],
+      ["at", "2026-12-28T10:00:00+08:00", "2026-12-28T10:00:00+08:00"],
+      ["link", "https://example.com/x", "https://example.com/x"],
+      ["size", " 9 ", 9],
+      ["ratio", "-1.5e2", -150],
+      ["note", "anything", "anything"],
+      ["ok", false, false],
+      ["tags", ["p", "r"], ["p", "r"]],
+      ["when", "", undefined],
+      ["tags", [], undefined],
+    ];
+    for (const [name, raw, value] of good)
+      expect([name, checkField(field(name), raw)]).toEqual([name, { value }]);
+    const bad: [string, string | boolean | string[] | undefined][] = [
+      ["mail", ""],
+      ["mail", "nobody"],
+      ["when", "2023-02-29"],
+      ["at", "2026-12-28 10:00"],
+      ["link", "example.com"],
+      ["size", "2.5"],
+      ["size", "10"],
+      ["ratio", "0x10"],
+      ["ok", undefined],
+      ["tags", ["p", "q", "r"]],
+    ];
+    for (const [name, raw] of bad)
+      expect([name, checkField(field(name), raw)]).toEqual([name, { error: expect.any(String) }]);
+    for (const property of [
+      { type: "object" },
+      { type: "array", items: { type: "number" } },
+      { type: "string", enum: [] },
+      { type: "string", enum: [1] },
+    ])
+      expect(() =>
+        parseInputForm({
+          message: "m",
+          requestedSchema: { type: "object", properties: { odd: property } },
+        }),
+      ).toThrow('field "odd"');
+  });
+});
+
 describe("命名、白黑名单、内容转换、审批规则、配置", () => {
   it("OAuth:发现、注册、PKCE 换令牌后带令牌调用;被拒与到期时刷新,刷新不了提示登录;令牌不出现在报错里", async () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-mcp-oauth-"));
@@ -2733,7 +3069,15 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       { log },
     );
     const call = (name: string) =>
-      connection.call(log, name, {}, new AbortController().signal, 10_000);
+      connection.call(
+        log,
+        name,
+        {},
+        {
+          signal: new AbortController().signal,
+          timeoutMs: 10_000,
+        },
+      );
     try {
       await ready;
       await expect(call("deep")).rejects.toThrow(/mcp odd: unreadable response/);

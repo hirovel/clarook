@@ -1,4 +1,4 @@
-// 任务面板只读运行所有者与原日志;浏览不投递报告、不恢复任务、不调用模型。
+// 任务面板读运行所有者与原日志;浏览不投递报告、不恢复任务、不调用模型。唯一的写入是把用户的话交给运行中的子 agent。
 
 import type { AgentEvent } from "../src/events.js";
 import { isActiveTask, type TaskRun, unreadableChildNotice } from "../src/subagent.js";
@@ -14,15 +14,16 @@ import { fmtDuration, imageSlots, plural } from "./inspector-format.js";
 import { collectRequests } from "./inspector-requests.js";
 import { K, keyLabel, pressed } from "./keybindings.js";
 import { childName, runEvents, spanUsage } from "./task-view.js";
-import { c, G, selectedText } from "./theme.js";
+import { c, editorTheme, G, selectedText } from "./theme.js";
 import { hangLine } from "./tui-block.js";
 import { childEventLines } from "./tui-child.js";
 import type { TuiContext } from "./tui-context.js";
-import { plainDisplayText } from "./tui-format.js";
+import { cleanPasteText, plainDisplayText } from "./tui-format.js";
 import { DetailPager } from "./tui-palette.js";
 import { processCommand } from "./tui-status.js";
 import {
   type Component,
+  Editor,
   expandImageSlots,
   sliceImageLines,
   truncateToWidth,
@@ -123,6 +124,26 @@ function reportState(run: TaskRun): string {
   return run.reported ? "Reported" : "Report pending";
 }
 
+/** 写给子 agent 的话送到没有。没读到的写全文:运行已经结束,用户只能从这里取回它。 */
+function noteLines(run: TaskRun, width: number): string[] {
+  return (run.messages ?? []).flatMap(({ text, state }) =>
+    state === "missed"
+      ? [
+          c.danger("✗ Not delivered: the sub-agent ended before reading this message."),
+          ...plainDisplayText(text).split("\n").map(c.text),
+        ].flatMap((line) => hangLine(line, width))
+      : [
+          c.muted(
+            truncateToWidth(
+              `${state === "read" ? "Read by the sub-agent" : "Waiting to be read"} · ${plainDisplayText(text).replace(/\s+/g, " ")}`,
+              width,
+              "…",
+            ),
+          ),
+        ],
+  );
+}
+
 /** 步数与工具数(说明行),以及请求读数(放进标题行:60 列时说明行还要放报告状态)。 */
 function progress(ctx: TuiContext, run: TaskRun): { note: string; usage: string } {
   const span = runEvents(ctx, run);
@@ -163,12 +184,70 @@ export class TasksView implements Component {
   private readonly pager = new DetailPager();
   /** 日志里的工具结果与对话此刻的折叠状态相反;只在这一页切换,不动对话。 */
   private flipped = false;
+  /** 每次运行各自的输入行,键是运行编号。运行结束后留着:没送出去的字还在里面。 */
+  private readonly entries = new Map<string, Editor>();
+  /** 详情页的按键归输入行(缺省)还是归页面的单字母键;Tab 切换。 */
+  private typing = true;
+  /** 上一次发送没有送出去的原因;再输入就清掉。 */
+  private unsent: string | undefined;
+  private hasFocus = false;
 
   constructor(private readonly ctx: TuiContext) {}
 
-  invalidate(): void {}
+  invalidate(): void {
+    for (const entry of this.entries.values()) entry.invalidate();
+  }
 
-  /** 模型派的任务按开始时间在前,审查者其次,后台进程最后:打开时选中的是派出去的任务。 */
+  get focused(): boolean {
+    return this.hasFocus;
+  }
+
+  set focused(value: boolean) {
+    this.hasFocus = value;
+  }
+
+  /** 正在写话:应用快捷键先让给输入行,Ctrl+P 不会关掉面板、丢掉写了一半的字。 */
+  get editingText(): boolean {
+    return this.typing && this.entry(this.openRun()) !== undefined;
+  }
+
+  /** 详情页正打开着的运行。 */
+  private openRun(): TaskRun | undefined {
+    if (this.mode !== "result" && this.mode !== "log") return undefined;
+    const row = this.rows()[this.selected];
+    return row && "run" in row ? row.run : undefined;
+  }
+
+  /**
+   * 详情页底部的输入行。能接收时出现,之后一直留到离开这一页:中途结束就收走的话,
+   * 用户还在打的字会落到单字母键上。审查者不收:它的结论要独立于用户与主会话。
+   */
+  private entry(run: TaskRun | undefined): Editor | undefined {
+    if (!run) return undefined;
+    const known = this.entries.get(run.run);
+    if (known || !run.accepting || run.type === "review") return known;
+    const entry = new Editor(this.ctx.tui, editorTheme, { paddingX: 1 });
+    entry.onSubmit = (text) => {
+      if (!text) return;
+      this.unsent = this.ctx.deps.tasks?.send(run.run, text);
+      // 编辑器先清空再回调;没送出去就放回去。
+      if (this.unsent) entry.setText(text);
+      else this.pager.offset = 0;
+    };
+    this.entries.set(run.run, entry);
+    return entry;
+  }
+
+  private openDetail(run: TaskRun, mode: "result" | "log"): void {
+    // 已经结束又没留下字的,不再给输入行。
+    if (!isActiveTask(run) && !this.entries.get(run.run)?.getText()) this.entries.delete(run.run);
+    this.mode = mode;
+    this.typing = true;
+    this.unsent = undefined;
+    this.pager.offset = 0;
+  }
+
+  /** 模型派的任务按开始时间在前,审查者其次,后台进程最后。 */
   private rows(): Row[] {
     const all = this.ctx.deps.tasks?.runs() ?? [];
     const rows: Row[] = [
@@ -178,7 +257,12 @@ export class TasksView implements Component {
     for (const process of backgroundProcesses())
       rows.push({ key: `group ${process.group}`, process });
     const at = rows.findIndex((row) => row.key === this.selectedKey);
-    this.select(rows, at >= 0 ? at : this.selected);
+    // 刚打开:选正在运行的,用户多半是来看它、停它或给它写话;没有就选第一条。
+    const running =
+      this.selectedKey === undefined
+        ? rows.findIndex((row) => "run" in row && isActiveTask(row.run))
+        : -1;
+    this.select(rows, at >= 0 ? at : Math.max(running, this.selected));
     return rows;
   }
 
@@ -232,6 +316,7 @@ export class TasksView implements Component {
         c.muted(summaryLine(run.task, inner)),
         ...(state ? wrap(state) : []),
         ...(run.reason ? wrap(`Reason: ${run.reason}`) : []),
+        ...noteLines(run, inner),
         "",
       ];
       const details = [
@@ -261,10 +346,31 @@ export class TasksView implements Component {
           : isActiveTask(run)
             ? activity(this.ctx, run).flatMap((text) => hangLine(text, inner))
             : wrap("No output was recorded.");
+      const entry = this.entry(run);
+      const typing = entry !== undefined && this.typing;
+      if (entry) entry.focused = this.hasFocus && typing;
+      const input = entry
+        ? [
+            ...(this.unsent
+              ? wrap(`Not sent: ${this.unsent}. Your text is kept below.`).map(c.danger)
+              : [
+                  c.muted(
+                    line(
+                      run.accepting
+                        ? `Message to ${name} · read before its next request`
+                        : `${name} is not taking messages now`,
+                    ),
+                  ),
+                ]),
+            ...entry.render(inner),
+          ]
+        : [];
       const controls = wrap(
-        `${K.move} scroll${log ? ` · ${keyLabel("app.tools.expand")} ${folded ? "full log" : "short log"}` : ""} · ${keyLabel("app.tasks.log")} ${log ? "result" : "log"}${isActiveTask(run) ? ` · ${keyLabel("app.tasks.stop")} Stop task` : ""} · ${K.esc} list`,
+        typing
+          ? `${K.submit} send · ${keyLabel("tui.input.newLine")} newline · ${K.page} scroll · ${K.tab} page keys · ${K.esc} list`
+          : `${K.move} scroll${log ? ` · ${keyLabel("app.tools.expand")} ${folded ? "full log" : "short log"}` : ""} · ${keyLabel("app.tasks.log")} ${log ? "result" : "log"}${isActiveTask(run) ? ` · ${keyLabel("app.tasks.stop")} Stop task` : ""}${entry ? ` · ${K.tab} write` : ""} · ${K.esc} list`,
       );
-      const page = Math.max(1, height - heading.length - controls.length - 2);
+      const page = Math.max(1, height - heading.length - input.length - controls.length - 2);
       // 日志里带图片的记录:占位行换成图片,一张图最高占满这一页;没有占位行时原样返回。
       const body = expandImageSlots(
         [...summary, ...content, ...details],
@@ -279,6 +385,7 @@ export class TasksView implements Component {
         ...heading,
         "",
         ...sliceImageLines(body, offset, offset + page),
+        ...input,
         ...controls.map(c.subtle),
       ];
     }
@@ -337,7 +444,14 @@ export class TasksView implements Component {
               ? c.notice
               : c.text;
       const first = `${selected ? selectedText(G.cursor) : " "} ${selected ? selectedText(`${mark} ${title}`) : paint(`${mark} ${title}`)}`;
-      const note = [done, reportState(item)].filter(Boolean).join(" · ");
+      const missed = item.messages?.filter((message) => message.state === "missed").length ?? 0;
+      const note = [
+        ...(missed ? [`${plural(missed, "message")} not delivered`] : []),
+        done,
+        reportState(item),
+      ]
+        .filter(Boolean)
+        .join(" · ");
       return [
         line(first + (width >= 90 ? `  ${c.muted(plainDisplayText(item.task))}` : "")),
         ...(width < 90 ? [line(`  ${c.muted(plainDisplayText(item.task))}`)] : []),
@@ -375,10 +489,28 @@ export class TasksView implements Component {
     ];
   }
 
+  /** 按键归输入行时:翻页、展开与离开之外都是正文。 */
+  private type(entry: Editor, data: string): void {
+    if (pressed(data, "app.view.cycle")) this.typing = false;
+    else if (this.mode === "log" && pressed(data, "app.tools.expand")) this.flipped = !this.flipped;
+    else if (this.pager.scroll(data) || (!entry.getText() && this.pager.line(data))) return;
+    else {
+      this.unsent = undefined;
+      const paste = data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~");
+      entry.handleInput(paste ? `\x1b[200~${cleanPasteText(data.slice(6, -6))}\x1b[201~` : data);
+    }
+  }
+
   handleInput(data: string): void {
     const rows = this.rows();
     const current = rows[this.selected];
     const run = current && "run" in current ? current.run : undefined;
+    const entry = this.entry(this.openRun());
+    if (entry && this.typing && !pressed(data, "tui.select.cancel")) {
+      this.type(entry, data);
+      this.ctx.tui.requestRender();
+      return;
+    }
     this.refusal = undefined;
     const log = pressed(data, "app.tasks.log");
     if (pressed(data, "tui.select.cancel")) {
@@ -402,7 +534,8 @@ export class TasksView implements Component {
       this.ctx.deps.tasks?.cancel(run.run);
       this.ctx.updateStatus();
     } else if (this.mode !== "list") {
-      if (log) {
+      if (entry && pressed(data, "app.view.cycle")) this.typing = true;
+      else if (log) {
         this.mode = this.mode === "log" ? "result" : "log";
         this.pager.offset = 0;
       } else if (this.mode === "log" && pressed(data, "app.tools.expand"))
@@ -411,8 +544,7 @@ export class TasksView implements Component {
     } else if (pressed(data, "tui.select.up")) this.select(rows, this.selected - 1);
     else if (pressed(data, "tui.select.down")) this.select(rows, this.selected + 1);
     else if (run && (pressed(data, "tui.select.confirm") || log)) {
-      this.mode = log ? "log" : "result";
-      this.pager.offset = 0;
+      this.openDetail(run, log ? "log" : "result");
     }
     this.ctx.tui.requestRender();
   }

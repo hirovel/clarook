@@ -478,6 +478,9 @@ export async function startTuiSession(options: {
           tools: binding.view.agent.tools,
           agent: binding.view.agent,
         },
+      // 换走的会话里还在跑的子 agent 也可能要输入:它的界面已经停下,答取消。
+      askUser: async (request, signal) =>
+        (await binding.view?.askUser(request, signal)) ?? { action: "cancel" },
       ...(setup?.descriptions && { descriptions: setup.descriptions }),
       confirmProjectExtensions: async (review: ProjectExtensionReview) => {
         const view = reviewView();

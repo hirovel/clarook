@@ -372,6 +372,26 @@ steps() { # steps <列> <行>
   step "the log is divided by request" bash -c "for i in 1 2 3; do tmux -L $DRIVE_SOCKET capture-pane -p -t s | grep -q -- '── Request #1' && exit 0; tmux -L $DRIVE_SOCKET send-keys -t s PageDown; sleep 0.4; done; exit 1"
   shot 12b2-task-log-cards >/dev/null
   step "Esc leaves /tasks" back
+  # 运行中的子 agent:详情页有输入行,x、l、S 都是普通字母;话在它下一次请求前送到,父结果引用原文。
+  lit "(派慢) delegate"
+  keys Enter
+  step "the slow sub-agent starts" waitfor "sub #3" 10
+  lit "/tasks"
+  keys Enter
+  step "/tasks selects the running sub-agent" waitfor "› ● sub #3" 10
+  keys Enter
+  step "a running sub-agent has an input row" waitfor "Message to sub #3" 5
+  lit "fix x l S"
+  step "letters go to the row and stop nothing" waitfor "fix x l S" 5
+  keys Enter
+  step "the message waits for the next request" waitfor "Waiting to be read" 5
+  shot 12b3-task-message >/dev/null
+  step "the sub-agent reads the message" waitfor "Read by the sub-agent" 20
+  # 详情页底部也写着 Enter send,back 会误以为已回到主输入:先回列表。
+  keys Escape
+  step "Esc returns to the list" waitfor "Selected" 5
+  step "Esc leaves /tasks after writing" back
+  step "the slow sub-agent returns" waitfor "慢的子任务回来了" 20
   stop
 
   # 读不了的子会话文件不挡父会话:往一个子 agent 的会话文件中间插一行坏内容,续接照常打开,对话里和 /tasks 里各有一行说明。
@@ -415,7 +435,7 @@ steps() { # steps <列> <行>
   stop
 
   # MCP 服务器在后台连接:界面立刻可用,第一次请求等声明给模型的那台,状态栏写着在等谁。
-  printf '{"mcpServers":{"slow":{"command":"sh","args":["-c","sleep 5; exec node \\"$0\\" --era modern --tools 1","%s"],"exposure":"direct"}}}\n' "$REPO/tests/helpers/mcp-server.mjs" > "$wt/.mcp.json"
+  printf '{"mcpServers":{"slow":{"command":"sh","args":["-c","sleep 5; exec node \\"$0\\" --era modern --tools 1 --interactive","%s"],"exposure":"direct"}}}\n' "$REPO/tests/helpers/mcp-server.mjs" > "$wt/.mcp.json"
   start "$cols" "$rows" --trust
   step "the session opens while an MCP server connects" waitfor "○ Ready" 4
   lit "look around"
@@ -430,6 +450,18 @@ steps() { # steps <列> <行>
   keys Enter
   step "/mcp shows the server's declared tools" waitfor "declared ·" 5
   shot 16-mcp >/dev/null
+  step "Esc leaves /mcp" back
+  # 服务器向用户要输入:弹出表单并写明是谁在问;太短的留在表单里,补全后交给服务器。
+  lit "(问) ask the server"
+  keys Enter
+  step "a form names the server that asks" waitfor "MCP server slow asks for input" 15
+  shot 17-mcp-form >/dev/null
+  lit "w"
+  keys Enter Enter
+  step "a value that is too short stays in the form" waitfor "at least 2" 5
+  lit "eb"
+  keys Enter Enter
+  step "the answer reaches the server" waitfor "服务器拿到了回答" 15
   stop
 }
 

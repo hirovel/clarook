@@ -14,6 +14,7 @@ import {
   type JsonValue,
   type ToolContent,
   type ToolResult,
+  textResult,
 } from "../../src/tool-result.js";
 import { ownsTool, type ToolSource, waitForSources } from "../../src/tool-sources.js";
 import {
@@ -28,6 +29,7 @@ import type {
   McpClient,
   McpClient as McpClientType,
   McpContent,
+  McpProgress,
   McpReadResult,
   McpToolDef,
 } from "./client.js";
@@ -38,6 +40,7 @@ import {
   resolveToolExposure,
 } from "./config.js";
 import { type Connection, McpConnections, mcpServerKey } from "./connections.js";
+import { type AskUser, serverLine } from "./elicitation.js";
 import { McpOutcomeUnknownError } from "./errors.js";
 import { asksForSignIn, McpAuthStore, unlessAborted } from "./oauth.js";
 
@@ -413,6 +416,40 @@ function annotationHints({ annotations }: McpToolDef): { annotations?: ToolAnnot
   return Object.keys(hints).length ? { annotations: hints } : {};
 }
 
+/** 进度最快多久换一次显示;服务器刷得再快,中间的只留最后一条。 */
+const PROGRESS_MS = 100;
+const PROGRESS_MESSAGE_MAX = 200;
+
+/** `34/120 · Fetching /guide/install`:没有总数时只写当前值,小数最多两位。 */
+function progressText({ progress, total, message }: McpProgress): string {
+  const round = (value: number) => String(Math.round(value * 100) / 100);
+  const count = total === undefined ? round(progress) : `${round(progress)}/${round(total)}`;
+  const text = serverLine((message ?? "").slice(0, PROGRESS_MESSAGE_MAX));
+  return text ? `${count} · ${text}` : count;
+}
+
+/** 把服务器的进度变成工具的部分结果。stop 之后不再交出攒着的那一条。 */
+function progressReporter(onUpdate: NonNullable<ToolContext["onUpdate"]>) {
+  let latest: McpProgress | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let shownAt = 0;
+  const show = () => {
+    timer = undefined;
+    shownAt = Date.now();
+    if (latest) onUpdate(textResult(progressText(latest)));
+  };
+  return {
+    report(progress: McpProgress) {
+      latest = progress;
+      if (timer) return;
+      const wait = PROGRESS_MS - (Date.now() - shownAt);
+      if (wait <= 0) show();
+      else timer = setTimeout(show, wait);
+    },
+    stop: () => clearTimeout(timer),
+  };
+}
+
 /** 文字预算沿原调用结果口径,图片位置和字节不参与字符截断。 */
 function limitResult(converted: ToolResult, ctx: ToolContext, max: number): ToolResult {
   const length = contentText(converted.content).length;
@@ -461,6 +498,8 @@ export type ConnectOptions = {
     opts: ConstructorParameters<typeof McpClient>[2],
   ) => McpClientType;
   connections?: McpConnections;
+  /** 有界面时给:服务器向用户要输入时由它弹表单。没有就不向服务器声明这项能力。 */
+  askUser?: AskUser;
   reconnect?: string[];
   /** 比较登录状态用的凭据存储;缺省是用户目录下那一份。 */
   authStore?: McpAuthStore;
@@ -698,19 +737,24 @@ export function createMcpBridge(
             outputSchema: createMcpResultSchema(definition.outputSchema),
             concurrency: "sequential",
             async execute(args, ctx) {
+              const progress = ctx.onUpdate && progressReporter(ctx.onUpdate);
+              const { askUser } = opts;
               const result = await available()
-                .call(
-                  opts.log,
-                  definition.name,
-                  args,
-                  ctx.signal,
-                  server.config.toolTimeoutMs ?? 60000,
-                )
+                .call(opts.log, definition.name, args, {
+                  signal: ctx.signal,
+                  timeoutMs: server.config.toolTimeoutMs ?? 60000,
+                  ...(progress && { onProgress: progress.report }),
+                  ...(askUser && {
+                    ask: (form, signal) =>
+                      askUser({ server: server.name, tool: definition.name, form }, signal),
+                  }),
+                })
                 .catch((error: unknown) => {
                   if (error instanceof McpOutcomeUnknownError)
                     throw new ToolOutcomeUnknownError(error.message, { cause: error });
                   throw error;
-                });
+                })
+                .finally(progress?.stop);
               ctx.output?.write(JSON.stringify(result));
               const converted = contentToResult(result, {
                 ...(opts.artifactsDir && { dir: opts.artifactsDir }),

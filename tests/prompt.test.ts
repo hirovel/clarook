@@ -147,7 +147,7 @@ describe("系统提示词组装", () => {
     }
   });
 
-  it("环境块含 cwd、OS、shell、日期与 git 状态;整体拼装顺序 角色 → 环境 → 项目 → 追加;替换模式只剩替换与追加", () => {
+  it("环境块含 cwd、OS、shell、日期与 git 状态;整体拼装顺序 角色 → 环境 → 项目 → 追加;自定义正文只换角色", () => {
     const { deep, home } = tree();
     const env = environmentFacts(deep, {
       now: new Date("2026-09-02T10:00:00Z"),

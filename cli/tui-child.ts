@@ -8,6 +8,7 @@ import {
   type ChildInfo,
   childIdentity,
   isActiveTask,
+  isUserNote,
 } from "../src/subagent.js";
 import { contentText } from "../src/tool-result.js";
 import { callLine } from "./cards.js";
@@ -204,6 +205,10 @@ export class ChildView {
           : [];
       body = [...tail, ...more].join("\n") || guide() + c.subtle("(no output yet)");
     }
+    // 没送到的话在主对话里也说明:用户多半已经关掉任务面板。
+    for (const { text, state } of run?.messages ?? [])
+      if (state === "missed")
+        body += `\n${guide()}${c.danger("✗ Your message was not delivered:")} ${c.text(plainDisplayText(text).replace(/\s+/g, " "))}`;
     this.body.setText(body);
     this.ctx.tui.requestRender();
   }
@@ -230,7 +235,7 @@ export function childEventLines(
       return [c.muted(`· Session directory: ${plainDisplayText(e.cwd)}`)];
     case "user/message":
       return [
-        `${c.accent(G.you)} ${c.text(plainDisplayText([e.text, imageSummary(e.images)].filter(Boolean).join("\n")))}`,
+        `${c.accent(G.you)} ${isUserNote(e) ? c.muted("From you: ") : ""}${c.text(plainDisplayText([e.text, imageSummary(e.images)].filter(Boolean).join("\n")))}`,
       ];
     case "assistant/message": {
       const lines: string[] = [];

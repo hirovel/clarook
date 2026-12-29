@@ -11,7 +11,7 @@ import { type AgentEvent, now } from "./events.js";
 import { history } from "./history.js";
 import { jsonSnapshot } from "./json-snapshot.js";
 import { EventLog } from "./log.js";
-import { HOOK_CANCELLED, maxSteps, type TurnDeps, waitForHook } from "./loop.js";
+import { HOOK_CANCELLED, maxSteps, type TurnDeps, type TurnOutcome, waitForHook } from "./loop.js";
 import { composeContext, editState } from "./messages.js";
 import {
   assertNativeSource,
@@ -243,19 +243,31 @@ export const inProcessRunner: SubagentRunner = async (req) => {
   let failed = false;
   let primaryError: unknown;
   let result!: Omit<SubagentResult, "text">;
+  const settled = (outcome: TurnOutcome): typeof result => {
+    const path = log.path ? { sessionPath: log.path } : {};
+    return outcome === "idle"
+      ? { status: "completed", ...path }
+      : outcome === "aborted"
+        ? { status: "partial", ...path }
+        : { status: "stopped", reason: outcome.stopped, ...path };
+  };
   try {
     req.bindAgent?.(agent, req.resumed ?? false);
-    const outcome = await agent.prompt(req.task);
-    const path = log.path ? { sessionPath: log.path } : {};
-    result =
-      outcome === "idle"
-        ? { status: "completed", ...path }
-        : outcome === "aborted"
-          ? { status: "partial", ...path }
-          : { status: "stopped", reason: outcome.stopped, ...path };
+    result = settled(await agent.prompt(req.task));
   } catch (error) {
     failed = true;
     primaryError = error;
+    // 请求失败时还有留言排着:Agent 已带着它接着跑。以接着跑的结果为准,否则后来做的工作会被报成失败。
+    while (failed) {
+      const next = agent.activityReceipt;
+      if (next?.source !== "provider-continuation") break;
+      try {
+        result = settled(await next.completion);
+        failed = false;
+      } catch {
+        // 这次的错误已由 onContinuationError 收进 continuationFailures。
+      }
+    }
   }
   try {
     await agent.waitForIdle();
@@ -281,6 +293,51 @@ export const inProcessRunner: SubagentRunner = async (req) => {
   if (failed) throw primaryError;
   return { ...result, text: lastAssistantText(log.events) };
 };
+
+// ---------- 用户写给运行中子 agent 的话 ----------
+
+/** 用户在任务面板写的话按留言编号认:同在子日志里的简报、计划复述与扩展代发的消息不带这个前缀。 */
+const NOTE_ID = "task-user-";
+/** 父结果里每条原文最多带这么多字符;全文在子日志里。 */
+const NOTE_CHARS = 2000;
+
+export function isUserNote(event: AgentEvent): boolean {
+  return event.type === "user/message" && event.inputId?.startsWith(NOTE_ID) === true;
+}
+
+/** 日志 index 处的留言被哪次请求读到:之后第一条回答的那次请求(留言只在两次请求之间入日志)。没有就是没送到。 */
+function readBy(events: readonly AgentEvent[], index: number): number | undefined {
+  for (let i = index + 1; i < events.length; i++) {
+    const event = events[i];
+    if (event?.type === "assistant/message" && event.request !== undefined) return event.request;
+  }
+  return undefined;
+}
+
+/**
+ * 这次运行里子 agent 读到的用户原话,写成父结果末尾的一句;没有就是 undefined。
+ * 上一次运行停在步数上限、没来得及读的,算在读到它的这一次。只看子日志自己的部分:继承历史里的是别人的。
+ */
+function notesSentence(log: EventLog, run: string): string | undefined {
+  const { events } = log;
+  const start = events.findIndex((event) => event.type === "task/start" && event.run === run);
+  const quoted: string[] = [];
+  for (let i = ownEventsStart(log); i < events.length; i++) {
+    const event = events[i];
+    if (event?.type !== "user/message" || !isUserNote(event)) continue;
+    if ((readBy(events, i) ?? -1) <= start) continue;
+    // 引号与换行转义,边界明确,整句占一行。按码点切,不切开一个字。
+    const chars = Array.from(event.text);
+    quoted.push(
+      chars.length > NOTE_CHARS
+        ? `${JSON.stringify(chars.slice(0, NOTE_CHARS).join(""))} (first ${NOTE_CHARS} of ${chars.length} characters)`
+        : JSON.stringify(event.text),
+    );
+  }
+  return quoted.length
+    ? `While it ran, the user also told this sub-agent: ${quoted.join("; ")}.`
+    : undefined;
+}
 
 function lastAssistantText(events: readonly AgentEvent[]): string {
   for (let i = events.length - 1; i >= 0; i--) {
@@ -548,6 +605,10 @@ export type TaskRun = {
   text?: string;
   sessionPath?: string;
   parentPath?: string;
+  /** 此刻写给它的话能赶上下一次请求;不能时没有这个字段。 */
+  accepting?: true;
+  /** 用户在本进程里写给这次运行的话。waiting = 还没被一次请求读到;missed = 运行结束时仍没读到。 */
+  messages?: { text: string; state: "waiting" | "read" | "missed" }[];
 };
 
 /** 准备、执行和资源收尾都尚未交付终态;所有宿主共用这一分类。 */
@@ -564,6 +625,8 @@ type OwnedRun = {
   accepted: boolean;
   child?: TaskSessions;
   outcome?: SubagentResult["status"];
+  /** 已入队的用户原话,只供界面说明送到没有;内容与送达的事实在子日志里。 */
+  notes: { id: string; text: string }[];
 };
 
 /** 一份会话及其子孙日志的持有者,跨工具重建复用;最终保存和释放由宿主政策决定。 */
@@ -764,6 +827,8 @@ export class TaskSessions {
         runs.set(run.snapshot.run, {
           ...run.snapshot,
           reported: owner.wasDelivered(run.snapshot.run),
+          ...(this.receiver(run) && { accepting: true as const }),
+          ...(run.notes.length && { messages: this.noteStates(run) }),
         });
     return [...runs.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
   }
@@ -773,6 +838,48 @@ export class TaskSessions {
       const found = owner.runningTasks.get(run);
       if (found) return found;
     }
+  }
+
+  /** 这次运行里正在工作的 Agent:它的留言队列还会在下一次请求前排空。 */
+  private receiver(owned: OwnedRun): Agent | undefined {
+    if (owned.settled || owned.controller.signal.aborted) return undefined;
+    const agent = owned.child?.attached?.agent;
+    return agent?.activityReceipt?.phase === "working" && !agent.stopping ? agent : undefined;
+  }
+
+  private noteStates(owned: OwnedRun): NonNullable<TaskRun["messages"]> {
+    const events = owned.child?.log.events ?? [];
+    return owned.notes.map(({ id, text }) => {
+      const at = events.findIndex((event) => event.type === "user/message" && event.inputId === id);
+      const read = at >= 0 && readBy(events, at) !== undefined;
+      return { text, state: read ? "read" : owned.settled ? "missed" : "waiting" };
+    });
+  }
+
+  /**
+   * 把用户的话放进运行中子 agent 自己的留言队列,在它下一次请求前送到。
+   * 返回没有送的原因;undefined 是已入队,后来读到没有看 runs() 的 messages。
+   */
+  send(run: string, text: string): string | undefined {
+    const owned = this.find(run);
+    if (!owned || owned.settled) return "the sub-agent has already finished";
+    if (owned.controller.signal.aborted) return "the sub-agent is stopping";
+    if (owned.snapshot.status === "preparing") return "the sub-agent is still starting";
+    const agent = this.receiver(owned);
+    if (!agent) return "the sub-agent is finishing";
+    const id = `${NOTE_ID}${randomUUID()}`;
+    try {
+      const { paused } = agent.enqueue(text, { inputId: id });
+      if (paused) {
+        agent.removePending(id);
+        return "the sub-agent is finishing";
+      }
+    } catch (error) {
+      return errorMessage(error);
+    }
+    owned.notes.push({ id, text });
+    this.changed();
+    return undefined;
   }
 
   cancel(run: string): void {
@@ -1065,6 +1172,7 @@ export class TaskSessions {
           }),
           settled: false,
           accepted: false,
+          notes: [],
         };
         sessions.runningTasks.set(owned.snapshot.run, owned);
         sessions.changed();
@@ -1558,6 +1666,11 @@ export class TaskSessions {
             const snapshot = owned.snapshot;
             const terminal = owned.child?.log;
             const stopped = controller.signal.aborted;
+            // 子的回答可能照用户后来的话偏离了简报,父要知道原因。成功、停下与失败的结果都带。
+            const told = started && terminal && notesSentence(terminal, snapshot.run);
+            if (told && value) value = textResult(`${contentText(value.content)}\n\n${told}`);
+            else if (told)
+              failure = new Error(`${errorMessage(failure)}\n\n${told}`, { cause: failure });
             const text = value
               ? contentText(value.content)
               : terminal

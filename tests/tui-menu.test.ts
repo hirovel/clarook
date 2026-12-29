@@ -9,6 +9,7 @@ import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
 import { COMMANDS } from "../cli/command-catalogue.js";
 import { configureFileHistory, fileHistoryHook } from "../cli/file-history.js";
+import { type InputRequest, parseInputForm } from "../cli/mcp/elicitation.js";
 import { listSessions } from "../cli/sessions.js";
 import { diffLines } from "../cli/tools/diff.js";
 import { createEditTool, createWriteTool } from "../cli/tools/fs.js";
@@ -22,7 +23,7 @@ import { composeContext } from "../src/messages.js";
 import type { AssistantTurn, Provider, ToolDef } from "../src/provider.js";
 import { sessionName } from "../src/session-name.js";
 import { defineTool } from "../src/tools.js";
-import { tick } from "./helpers/async.js";
+import { tick, until } from "./helpers/async.js";
 import { testDirectory } from "./helpers/setup.js";
 import { inspectPage } from "./helpers/tui-app.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
@@ -1202,6 +1203,121 @@ describe("命令选单", () => {
     expect(app.dialogLines()).toEqual([]);
     expect(doc()).toContain("copied the last reply");
     app.stop();
+  });
+});
+
+describe("MCP 服务器要输入的表单", () => {
+  const request = (properties: object = {}, required: string[] = []): InputRequest => ({
+    server: "desk",
+    tool: "file_issue",
+    form: parseInputForm({
+      message: "Where should the issue go?",
+      requestedSchema: { type: "object", properties, required },
+    }),
+  });
+  const project = { project: { type: "string", title: "Project", minLength: 2 } };
+
+  it("逐项填写、校验不过留在表单里、回车只前进;拒绝与取消分开;60×20 与很小的终端都放得下", async () => {
+    const term = new VirtualTerminal(60, 20);
+    const { app, menu } = boot({ terminal: term });
+    const signal = new AbortController().signal;
+    const answer = app.askUser(
+      request(
+        {
+          ...project,
+          count: { type: "integer", minimum: 1, maximum: 5, default: 2 },
+          urgent: { type: "boolean" },
+          area: { type: "string", enum: ["web", "api"], default: "api" },
+          tags: { type: "array", items: { type: "string", enum: ["bug", "ui"] }, minItems: 1 },
+        },
+        ["project", "urgent"],
+      ),
+      signal,
+    );
+    expect(menu()).toContain("MCP server desk asks for input");
+    expect(menu()).toContain("file_issue");
+    expect(menu()).toContain("No passwords");
+    const keys = (...list: string[]) => {
+      for (const key of list) term.feed(key);
+    };
+    // 打字、中文与带控制字符的粘贴都进第一个字段;Ctrl+P 与字母键不触发别的。
+    keys("x", "\x10", "\x1b[200~项\x1b[31m目\n\x1b[201~");
+    expect(menu()).toContain("x项目");
+    keys("\x7f", "\x7f", "\r"); // 只剩一个字母,回车到下一项
+    expect(menu()).toMatch(/› count\s/);
+    keys("\x1b[A", "\x1b[A", "\x1b[A", "\r"); // 上移绕到 Submit
+    expect(menu()).toMatch(/› Project\*/);
+    expect(menu()).toContain("Enter at least 2 characters");
+    keys("y", "\x1b[B", "\x1b[B", "\x1b[C"); // urgent:没选 → yes
+    expect(menu()).toContain("‹ yes › 2/3");
+    keys("\t", "\t", " ", "\x1b[C", " "); // tags:两项都选
+    expect(menu()).toContain("2 chosen");
+    for (const [columns, rows] of [
+      [60, 20],
+      [40, 10],
+      [80, 24],
+    ] as const) {
+      term.resize(columns, rows);
+      const lines = app.dialogLines();
+      expect(lines.length).toBeLessThan(rows);
+      expect(Math.max(...lines.map(visibleWidth))).toBeLessThanOrEqual(columns);
+    }
+    keys("\r", "\r");
+    expect(await answer).toEqual({
+      action: "accept",
+      content: { project: "xy", count: 2, urgent: true, area: "api", tags: ["bug", "ui"] },
+    });
+    expect(menu()).toBe("");
+
+    const declined = app.askUser(request(), signal);
+    expect(menu()).toContain("› Submit");
+    keys("\x1b[C", "\r");
+    expect(await declined).toEqual({ action: "decline" });
+    const cancelled = app.askUser(request(project), signal);
+    keys("\x1b");
+    expect(await cancelled).toEqual({ action: "cancel" });
+    app.stop();
+  });
+
+  it("不抢别的界面与正在打的草稿:排队等着,被顶掉的回来时内容还在;打断或界面停下都有答复", async () => {
+    const { app, term, menu } = boot();
+    const live = new AbortController();
+    const form = () => menu().includes("asks for input");
+    await app.command("/tools");
+    const first = app.askUser(request(project), live.signal);
+    const stopped = new AbortController();
+    const second = app.askUser(request(project), stopped.signal);
+    expect(form()).toBe(false);
+    app.dialogInput("\x1b");
+    await until(form);
+    expect(menu()).toContain("1 more form waiting");
+    term.feed("web");
+    // 命令打开的界面顶掉表单;关上以后表单带着填了一半的字回来。
+    await app.command("/tools");
+    expect(form()).toBe(false);
+    app.dialogInput("\x1b");
+    await until(form);
+    expect(menu()).toContain("web");
+    term.feed("\r");
+    term.feed("\r");
+    expect(await first).toEqual({ action: "accept", content: { project: "web" } });
+    expect(form()).toBe(true);
+    stopped.abort();
+    expect(await second).toEqual({ action: "cancel" });
+    expect(form()).toBe(false);
+
+    // 草稿不空:停笔以后才弹出,草稿原样留着;打进草稿的字不进表单。
+    term.feed("half a sen");
+    const third = app.askUser(request(project), live.signal);
+    expect(form()).toBe(false);
+    term.feed("tence");
+    expect(app.draft()).toBe("half a sentence");
+    await until(form, 1000);
+    expect(menu()).not.toContain("sentence");
+    expect(app.draft()).toBe("half a sentence");
+    app.stop();
+    expect(await third).toEqual({ action: "cancel" });
+    expect(await app.askUser(request(project), live.signal)).toEqual({ action: "cancel" });
   });
 });
 

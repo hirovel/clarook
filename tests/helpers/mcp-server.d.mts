@@ -6,6 +6,7 @@ export type FakeMcpOptions = {
   slow?: number;
   listChanged?: boolean;
   crashAfter?: number;
+  interactive?: boolean;
 };
 export type JsonRpc = {
   jsonrpc: "2.0";

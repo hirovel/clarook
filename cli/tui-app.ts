@@ -68,6 +68,7 @@ import { extensionKeys, K, keyLabel, pressed } from "./keybindings.js";
 import { LateTools } from "./late-tools.js";
 import { LoopController, unfinishedLoops } from "./loop.js";
 import type { McpServerStatus } from "./mcp/bridge.js";
+import type { AskUser } from "./mcp/elicitation.js";
 import type { McpPolicyAccess } from "./mcp/policy.js";
 import { type ModelChoice, type ModelSettings, prepareChoice } from "./model-settings.js";
 import { BREATH_MS, breath, SETTLE_MS, sealTone, settleDimness } from "./motion.js";
@@ -131,6 +132,7 @@ import {
   type TuiContext,
 } from "./tui-context.js";
 import { contentBlockAction, contextAction, systemSectionAction } from "./tui-edit.js";
+import { InputForms, InputFormView } from "./tui-elicitation.js";
 import { brief, cleanPasteText, plainDisplayText } from "./tui-format.js";
 import { extensionSessionControl, openHistoryTree } from "./tui-history.js";
 import { inspectorPages } from "./tui-inspect.js";
@@ -376,6 +378,8 @@ export type TuiApp = {
   input(title: string, note: string, value: string): Promise<string | undefined>;
   reviewSetup(setup: SessionSetup, missing: string[]): Promise<SessionSetup | undefined>;
   showText(title: string, text: string): Promise<void>;
+  /** MCP 服务器向用户要输入:排队弹出表单。界面已停下时答取消。 */
+  askUser: AskUser;
   tui: TUI;
   agent: Agent;
   work: SessionWork;
@@ -1089,6 +1093,7 @@ export function createTuiApp(
       inspector.leavePage();
       ctx.goal?.stop();
       ctx.loops?.dispose();
+      inputForms.dispose();
       externalEdit?.abort();
       work.cancelPreparation();
       if (ctx.view.streamTimer) clearTimeout(ctx.view.streamTimer);
@@ -1129,6 +1134,16 @@ export function createTuiApp(
       }
     },
   };
+  const inputForms = new InputForms(
+    ctx,
+    () =>
+      !ctx.dialog.overlay &&
+      !ctx.inspector.overlay &&
+      !ctx.extensionUI?.hasDialog &&
+      !quitPrompt &&
+      !externalEdit &&
+      !editor.isShowingAutocomplete(),
+  );
   ctx.goal = new GoalController({
     log,
     agent,
@@ -1687,9 +1702,13 @@ export function createTuiApp(
       if (
         ctx.dialog.component instanceof TextEditor ||
         ctx.dialog.component instanceof Input ||
-        (ctx.dialog.component instanceof PendingInputsView && ctx.dialog.component.editingText)
+        ctx.dialog.component instanceof InputFormView ||
+        ((ctx.dialog.component instanceof PendingInputsView ||
+          ctx.dialog.component instanceof TasksView) &&
+          ctx.dialog.component.editingText)
       ) {
         ctx.dialog.component.handleInput(data);
+        tui.requestRender();
         return { consume: true };
       }
       if (pressed(data, "app.palette")) {
@@ -1967,6 +1986,7 @@ export function createTuiApp(
             ),
         ),
       input: (heading, note, value) => inputLine(ctx, heading, note, value),
+      askUser: inputForms.ask,
       reviewSetup: (setup, missing) =>
         openDialog<SessionSetup>(
           ctx,

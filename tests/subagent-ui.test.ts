@@ -18,6 +18,7 @@ import type { AssistantTurn, Provider } from "../src/provider.js";
 import { type ChildInfo, childIdentity, sessionSpend, TaskSessions } from "../src/subagent.js";
 import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
+import { deferred } from "./helpers/async.js";
 import { scripted as script, testModel } from "./helpers/model.js";
 import { testDirectory } from "./helpers/setup.js";
 import { bootB, doc, inspectPage } from "./helpers/tui-app.js";
@@ -716,7 +717,7 @@ describe("子 agent 视图", () => {
   });
 });
 
-it("/tasks:审查者排在派出的任务后面;后来的任务插在它前面时,光标跟着原来那一行", () => {
+it("/tasks:审查者排在派出的任务后面;后来的任务插在它前面时,光标跟着原来那一行;打开时先选正在跑的", () => {
   const run = (n: number, type: string) => ({
     run: `r${n}`,
     id: `sub-${n}`,
@@ -753,6 +754,9 @@ it("/tasks:审查者排在派出的任务后面;后来的任务插在它前面�
   view.handleInput("\x1b[B");
   runs.push(run(3, "default"));
   expect(names()).toEqual(["  ✓ sub #2", "  ✓ sub #3", "› ✓ review · sub #1"]);
+  // 重新打开时有任务在跑:先选中它。
+  runs.push({ ...run(4, "default"), status: "running" });
+  expect(new TasksView(ctx).render(80).map(stripAnsi).join("\n")).toMatch(/› . sub #4/);
 });
 
 // Windows 没有进程组,不登记,也就没有可列的。
@@ -973,4 +977,110 @@ it("/tasks 详情:四种状态的首屏都有结论与花费,编号、路径与�
   const unfolded = whole(view);
   expect(unfolded).toContain("out 20.");
   expect(unfolded).toContain("request/usage");
+});
+
+it("/tasks 里给运行中的子 agent 写话:打字不触发单字母键,读到后卡片与日志可见;没送到的留在输入行或写明", async () => {
+  const gates = [deferred<void>(), deferred<void>()];
+  const prompts: string[] = [];
+  const say = (text: string): AssistantTurn => ({ text, toolCalls: [], stopReason: "end" });
+  const provider: Provider = {
+    model: "fake",
+    async complete({ messages }, tools) {
+      const users = messages.filter((m) => m.role === "user").map((m) => String(m.content));
+      const answered = messages.filter((m) => m.role === "tool").length;
+      if (tools.some((tool) => tool.name === "task"))
+        return answered
+          ? say("parent done")
+          : {
+              text: "",
+              toolCalls: [{ id: "t", name: "task", args: { task: "Inspect", background: true } }],
+              stopReason: "tool",
+            };
+      prompts.push(users.join("|"));
+      await gates[prompts.length - 1]?.promise;
+      return prompts.length === 1
+        ? {
+            text: "",
+            toolCalls: [{ id: "e", name: "echo", args: { text: "a" } }],
+            stopReason: "tool",
+          }
+        : say("child done");
+    },
+  };
+  const log = new EventLog();
+  const sessions = new TaskSessions(log);
+  sessions.configure({ completion: "notify" });
+  const terminal = new VirtualTerminal(60, 20);
+  let app: ReturnType<typeof createTuiApp> | undefined;
+  const task = sessions.tool({
+    model: testModel(provider),
+    tools: [echo],
+    onContinuationError(error) {
+      throw error;
+    },
+    onChild: (child) => app?.attachChild(child),
+  });
+  app = createTuiApp({
+    terminal,
+    log,
+    tasks: sessions,
+    sessionLogs: () => sessions.logs(),
+    provider,
+    tools: [task, echo],
+    compaction: { strategy: async () => null, window: 100000 },
+    info: { model: "fake", providerName: "p", sessionFile: "parent.jsonl" },
+    systemPrompt: "sys",
+    onExit() {},
+  });
+  const page = () => app?.dialogLines().map(stripAnsi) ?? [];
+  const screen = () => page().join("\n");
+  try {
+    await app.submit("go");
+    await app.command("/tasks");
+    terminal.feed("\r");
+    expect(screen()).toContain("Message to sub #1");
+    // x、l、S 都是正文;粘贴、换行与退格走同一个编辑器。Ctrl+P 不关面板。
+    for (const key of "fix lSx") terminal.feed(key);
+    terminal.feed("\x7f");
+    terminal.feed("\x10");
+    terminal.feed("\x1b[200~只看解析器\x1b[31m\x1b[201~");
+    expect(sessions.runs()[0]?.status).toBe("running");
+    expect(screen()).toContain("fix lS只看解析器");
+    expect(page().length).toBeLessThanOrEqual(20);
+    // 回列表再进来,没发的字还在。
+    terminal.feed("\x1b");
+    expect(screen()).toContain("Selected 1/1");
+    terminal.feed("\r");
+    expect(screen()).toContain("fix lS只看解析器");
+    terminal.feed("\r");
+    expect(screen()).toContain("Waiting to be read · fix lS只看解析器");
+    gates[0]?.resolve();
+    await vi.waitFor(() => expect(prompts).toHaveLength(2));
+    expect(prompts[1]).toContain("fix lS只看解析器");
+    expect(app.lines(60).map(stripAnsi).join("\n")).toContain("From you: fix lS只看解析器");
+    // 这一次请求之后没有下一次了:结束时写明没有送到,原文留着。
+    const run = sessions.runs()[0]?.run ?? "";
+    const child = sessions.logFor(run);
+    for (const key of "second") terminal.feed(key);
+    sessions.cancel(run);
+    terminal.feed("\r");
+    expect(screen()).toMatch(/Not sent: the sub-agent is stopping/);
+    expect(screen()).toContain("second");
+    gates[1]?.resolve();
+    await sessions.waitForIdle();
+    terminal.feed("\r");
+    expect(screen()).toMatch(/Not sent: the sub-agent has already/);
+    expect(screen()).toContain("second");
+    expect(JSON.stringify(child?.events)).not.toContain("second");
+    // Tab 离开输入行后单字母键照旧。
+    terminal.feed("\t");
+    terminal.feed("l");
+    expect(screen()).toContain("l result");
+  } finally {
+    for (const gate of gates) gate.resolve();
+    sessions.stopAll();
+    app.agent.interrupt();
+    await sessions.waitForIdle();
+    app.stop();
+  }
 });

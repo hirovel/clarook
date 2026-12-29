@@ -7,6 +7,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- An MCP server can ask you for input during a tool call. A form names the server and what it wants to know; you submit, decline or cancel, and the time you take does not count toward the tool timeout. Answers go to that server only and are not saved in the session. `once`, RPC and the SDK do not offer this to servers. Asking to open a web page is not supported.
+- The progress an MCP server reports is shown while its tool runs, such as `34/120 · Fetching page 34`. It is not saved or sent to the model.
+- You can write to a running sub-agent: open it in `/tasks` and type in the row at the bottom. The message is delivered before its next request, kept in its own log, and quoted in the result the main conversation receives. If the run ends before reading it, the page and the card say so and show the text.
 - The status line shows how long the running tool has been running.
 - A turn of 10 seconds or more ends with one line: duration, clock time, requests and estimated cost, including the sub-agents it started. Reopening the session shows the same line.
 - On Linux and macOS, processes that a `bash` or `!` command leaves running are counted in the status line and listed in `/tasks`, where `x` stops the whole process group. On exit Clarook prints one line for each, with the command to stop it. It still stops none of them itself.

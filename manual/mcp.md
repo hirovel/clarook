@@ -79,6 +79,31 @@ When a server fails, the reason is one line of up to 300 characters. It is shown
 
 A project's `.mcp.json` loads under [project trust](tools.md#project-trust), the same decision as `.clarook` extensions: `--trust`, `--no-trust`, a remembered folder or the `projectTrust` setting. With `ask`, the **Project extensions** review lists each server's `command`, `args`, `cwd`, `url`, `env` and `headers` as written in the file, so a reference such as `${AWS_SECRET_ACCESS_KEY}` is visible before you approve: on connection it is replaced with the value from your environment and handed to the command or sent to the remote server. Control characters in the file are shown escaped. The session connects from the copy of the file that the review showed. One-shot, JSON and RPC runs skip the servers of an untrusted folder and continue. Trust is remembered per folder, not per file version: after you trust a folder, later edits to its `.mcp.json` connect without another review.
 
+## Progress and questions from a server
+
+While an MCP tool runs, Clarook shows the progress its server reports under the call, such as `34/120 · Fetching page 34`. Progress is only displayed: it is not saved in the session, not sent to the model, and does not extend `toolTimeoutMs`. Reports that go backwards, belong to another call or arrive after the result are dropped.
+
+A server can also ask you for input during a call. A form opens at the bottom of the screen, in place of the input line, and names the server and the tool that is running. It accepts text, numbers, dates, email addresses, URLs, yes/no and single or multiple choices; `*` marks a required field.
+
+| Key | Action |
+| --- | --- |
+| Enter | Go to the next field; on **Submit** or **Decline**, send that answer |
+| Up, Down, Tab | Move between fields |
+| Left, Right | Change a choice, or move between the options of a multiple choice |
+| Space | Select or clear an option of a multiple choice |
+| PgUp, PgDn | Scroll a long message |
+| Esc | Cancel the form |
+
+A value that does not fit stays in the form with the reason, and nothing is sent. **Decline** tells the server that you refuse; Esc tells it that you closed the form. The tool then decides how to go on. Esc in a form does not interrupt the turn: press it again on the main screen for that.
+
+- Time spent on a form does not count toward `toolTimeoutMs`.
+- Forms open one at a time. A form waits until other dialogs are closed and until you have stopped typing for a second, so it does not take keys meant for your draft. The draft is kept.
+- Interrupting the turn, losing the connection or switching sessions closes the form. Sub-agents can ask too, and the form says so; a session that is no longer on screen gets the cancel answer.
+- Do not enter passwords or API keys: the server receives what you type. Clarook does not save your answers in the session or its logs. If the server repeats an answer in its result, that result is saved and sent to the model like any other.
+- Only the terminal interface can show forms. `clarook once`, RPC and the SDK do not announce the ability to servers, and a server that asks anyway gets an error. Requests to open a web page (URL mode) are not supported.
+
+A form is not an approval step for tools: Clarook does not ask before it calls one.
+
 ## Register servers from an extension
 
 Extensions can register temporary MCP servers before startup or while the session runs:

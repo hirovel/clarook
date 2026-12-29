@@ -1,7 +1,8 @@
 // MCP 客户端:JSON-RPC 2.0 over stdio(一行一条)或 Streamable HTTP(一条消息一个 POST)。
 // 双时代:先按 2026-07-28 发 server/discover(每个请求自带 _meta 版本与能力,没有握手);
 // 服务器不认就回退 2025-06-18 的 initialize 握手。工具、资源和取消共用请求归属;不做 OAuth 或 prompts。
-// 每条收发的消息都交给 onRpc,检视器据此可见;stderr 逐行交给 onLog,不当错误。
+// 收发的消息都交给 onRpc,检视器据此可见;进度通知不交,用户在表单里的回答先遮掉。stderr 逐行交给 onLog,不当错误。
+// 服务器向用户要输入有两种送法:旧协议是它在调用途中发来 elicitation/create;新协议是调用先答 input_required,带上回答重发。
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type ChildProcess, spawn } from "node:child_process";
@@ -10,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { sendableHeaders } from "../../src/providers/http.js";
 import { sseData } from "../../src/providers/sse.js";
 import { stopProcessTree } from "../process-tree.js";
+import { type InputAnswer, type InputForm, parseInputForm } from "./elicitation.js";
 import {
   httpFailure,
   isUnavailable,
@@ -32,6 +34,36 @@ const MAX_LOG_LINE = 64 * 1024;
 const MAX_REDIRECTS = 5;
 /** 关闭时等正在做的令牌刷新,最多这么久。 */
 const REFRESH_SETTLE_MS = 2000;
+/** 服务器只给状态、不要输入时,隔这么久再问;每次加倍,到上限为止。 */
+const RESUME_BASE_MS = 250;
+const RESUME_MAX_MS = 5000;
+const NOT_RECORDED = "<not recorded>";
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+/** 记录用的副本:用户在表单里的回答不留下;服务器托我们保管的状态可能含着它们,也不留。 */
+function recorded(message: JsonRpcMessage): JsonRpcMessage {
+  const answer = (value: unknown) =>
+    isObject(value) && value.content !== undefined ? { ...value, content: NOT_RECORDED } : value;
+  const { params, result } = message;
+  if (isObject(params) && (params.inputResponses !== undefined || "requestState" in params))
+    return {
+      ...message,
+      params: {
+        ...params,
+        ...(isObject(params.inputResponses) && {
+          inputResponses: Object.fromEntries(
+            Object.entries(params.inputResponses).map(([key, value]) => [key, answer(value)]),
+          ),
+        }),
+        ...("requestState" in params && { requestState: NOT_RECORDED }),
+      },
+    };
+  if (isObject(result) && result.resultType === "input_required" && "requestState" in result)
+    return { ...message, result: { ...result, requestState: NOT_RECORDED } };
+  return message;
+}
 
 /** 错误正文是不是一条 JSON-RPC 消息;网关自己的错误页也常是带数字 code 的 JSON。 */
 function parseMessage(body: string): Partial<JsonRpcMessage> | undefined {
@@ -131,6 +163,13 @@ export type McpTemplatePage = { resourceTemplates: McpResourceTemplate[]; nextCu
 export type McpReadResult = { contents: McpResourceContent[] };
 type RequestOptions = { signal?: AbortSignal; timeoutMs?: number };
 
+export type McpProgress = { progress: number; total?: number; message?: string };
+/** 一次工具调用附带的回调。给了 onProgress 才向服务器要进度;给了 ask 才说自己能把表单交给用户。 */
+export type McpCallHooks = {
+  onProgress?: (progress: McpProgress) => void;
+  ask?: (form: InputForm, signal: AbortSignal) => Promise<InputAnswer>;
+};
+
 export type McpConnectInfo = {
   era: "modern" | "legacy";
   protocolVersion: string;
@@ -143,6 +182,8 @@ export type McpClientOptions = {
   clientVersion?: string;
   /** 我们愿意说的版本,优先级从前到后。 */
   protocolVersions?: string[];
+  /** 有界面能把表单交给用户。旧协议在握手时声明;新协议按每次调用给没给 ask 声明。 */
+  elicitation?: boolean;
   /** 单个请求的超时毫秒数(工具调用可另给)。 */
   requestTimeoutMs?: number;
   onRpc?: (direction: "send" | "receive", message: JsonRpcMessage) => void;
@@ -162,6 +203,13 @@ export type McpClientOptions = {
 type Pending = {
   resolve: (v: unknown) => void;
   reject: (e: Error) => void;
+  hooks: McpCallHooks;
+  /** 请求结束(任何原因)时中止。 */
+  done: AbortSignal;
+  /** 停住超时计时;返回的函数让它接着走。 */
+  hold(): () => void;
+  /** 上一次的进度;它只能变大。 */
+  progress: number;
 };
 
 const DEFAULT_ENV_WHITELIST = [
@@ -179,6 +227,16 @@ const DEFAULT_ENV_WHITELIST = [
   "LANG",
 ];
 
+/** 界面没有及时收走表单也不卡住:停下时按取消算,调用者自己看 signal。 */
+function unlessStopped(answer: Promise<InputAnswer>, stop: AbortSignal): Promise<InputAnswer> {
+  return new Promise((resolve, reject) => {
+    const cancel = () => resolve({ action: "cancel" });
+    if (stop.aborted) cancel();
+    stop.addEventListener("abort", cancel, { once: true });
+    answer.then(resolve, reject).finally(() => stop.removeEventListener("abort", cancel));
+  });
+}
+
 export class McpClient {
   private nextId = 1;
   private pending = new Map<number, Pending>();
@@ -193,6 +251,10 @@ export class McpClient {
   private startupTimeoutMs = 10000;
   private closed = false;
   private closing: Promise<void> | undefined;
+  /** 连接没了(进程退出或关闭)时中止,原因就是那个错误。 */
+  private readonly ended = new AbortController();
+  /** 旧协议:正在等用户回答的表单,键是服务器给这次请求的编号。 */
+  private readonly asking = new Map<number | string, AbortController>();
 
   constructor(
     readonly name: string,
@@ -252,7 +314,7 @@ export class McpClient {
       "initialize",
       {
         protocolVersion: LEGACY_VERSION,
-        capabilities: {},
+        capabilities: this.opts.elicitation ? { elicitation: {} } : {},
         clientInfo: { name: "clarook", version: this.opts.clientVersion ?? "0.1.0" },
       },
       timeoutMs,
@@ -293,22 +355,112 @@ export class McpClient {
     throw new Error(`mcp ${this.name}: tools/list exceeded 100 pages`);
   }
 
+  /** 超时只算服务器用掉的时间:等用户填表单的时间不算,重发几次合用同一份。 */
   async callTool(
     name: string,
     args: unknown,
-    opts: { signal?: AbortSignal; timeoutMs?: number } = {},
+    opts: RequestOptions & McpCallHooks = {},
   ): Promise<McpCallResult> {
-    const r = (await this.request(
-      "tools/call",
-      { name, arguments: args ?? {} },
-      opts.timeoutMs,
-      opts.signal,
-      name,
-    )) as McpCallResult & { resultType?: unknown };
-    // 服务器还要问用户才算完:这时没有结果,不能当成空的成功交给模型。
-    if (r.resultType !== undefined && r.resultType !== "complete")
-      throw new Error(`mcp ${this.name}: tools/call requires unsupported additional interaction`);
-    return { ...r, content: Array.isArray(r.content) ? r.content : [] };
+    const { signal, onProgress } = opts;
+    const limitMs = opts.timeoutMs ?? this.opts.requestTimeoutMs ?? 60000;
+    // 同一次调用的表单一份一份来。用户取消了一份,后面的不再弹出:服务器不能靠反复问来逼一个回答。
+    let dismissed = false;
+    let previous: Promise<unknown> = Promise.resolve();
+    const show = opts.ask;
+    const ask: McpCallHooks["ask"] =
+      show &&
+      ((form, stop) => {
+        const answer = previous.then(async (): Promise<InputAnswer> => {
+          if (dismissed || stop.aborted) return { action: "cancel" };
+          const given = await unlessStopped(show(form, stop), stop);
+          dismissed = given.action === "cancel" && !stop.aborted;
+          return given;
+        });
+        previous = answer.catch(() => {});
+        return answer;
+      });
+    const hooks = { ...(onProgress && { onProgress }), ...(ask && { ask }) };
+    let left = limitMs;
+    let pause = RESUME_BASE_MS;
+    let resume: Record<string, unknown> = {};
+    for (;;) {
+      const sent = Date.now();
+      const r = (await this.request(
+        "tools/call",
+        { name, arguments: args ?? {}, ...resume },
+        left,
+        signal,
+        name,
+        { ...hooks, limitMs },
+      )) as McpCallResult & { resultType?: unknown };
+      if (r.resultType === undefined || r.resultType === "complete")
+        return { ...r, content: Array.isArray(r.content) ? r.content : [] };
+      // 服务器还要问用户才算完:这时没有结果,不能当成空的成功交给模型。
+      if (r.resultType !== "input_required" || !ask || this.era === "legacy")
+        throw new Error(`mcp ${this.name}: tools/call requires unsupported additional interaction`);
+      if (dismissed)
+        throw new Error(`mcp ${this.name}: tools/call asked again after the form was cancelled`);
+      const { inputRequests, requestState } = r as {
+        inputRequests?: unknown;
+        requestState?: unknown;
+      };
+      const stop = AbortSignal.any([this.ended.signal, ...(signal ? [signal] : [])]);
+      left -= Date.now() - sent;
+      if (inputRequests !== undefined)
+        resume = { inputResponses: await this.collect(inputRequests, ask, stop) };
+      else if (typeof requestState === "string") {
+        // 只给状态:服务器想让我们过一会儿再来。
+        await delay(Math.min(pause, Math.max(0, left)), undefined, { signal: stop }).catch(
+          () => {},
+        );
+        left -= pause;
+        pause = Math.min(pause * 2, RESUME_MAX_MS);
+        resume = {};
+      } else throw new Error(`mcp ${this.name}: tools/call returned an invalid request for input`);
+      if (requestState !== undefined) resume.requestState = requestState;
+      if (stop.aborted) throw this.stopped();
+      if (left <= 0)
+        throw new McpUnavailableError(
+          `mcp ${this.name}: tools/call timed out after ${limitMs}ms; the server did not finish it`,
+        );
+    }
+  }
+
+  /** 等用户时被停下:连接没了就是那个原因,否则是这一次被打断。这时没有在途的请求。 */
+  private stopped(): Error {
+    return this.ended.signal.aborted
+      ? (this.ended.signal.reason as Error)
+      : new Error(`mcp ${this.name}: tools/call aborted while the server waited for input`);
+  }
+
+  /** 新协议:一次可以要几份输入。先全部看懂再逐份问;有一份做不了就整个不问。 */
+  private async collect(
+    requests: unknown,
+    ask: NonNullable<McpCallHooks["ask"]>,
+    stop: AbortSignal,
+  ): Promise<Record<string, InputAnswer>> {
+    const forms = Object.entries(isObject(requests) ? requests : {}).map(([key, value]) => {
+      const { method, params } = isObject(value) ? value : {};
+      if (method !== "elicitation/create")
+        throw new Error(
+          `mcp ${this.name}: tools/call requires unsupported additional interaction${typeof method === "string" ? ` (${method})` : ""}`,
+        );
+      try {
+        return [key, parseInputForm(params)] as const;
+      } catch (error) {
+        throw new Error(
+          `mcp ${this.name}: tools/call asked for input that cannot be shown: ${(error as Error).message}`,
+        );
+      }
+    });
+    if (!forms.length)
+      throw new Error(`mcp ${this.name}: tools/call returned an invalid request for input`);
+    const answers: [string, InputAnswer][] = [];
+    for (const [key, form] of forms) {
+      answers.push([key, await ask(form, stop)]);
+      if (stop.aborted) throw this.stopped();
+    }
+    return Object.fromEntries(answers);
   }
 
   async listResources(
@@ -375,13 +527,17 @@ export class McpClient {
     return value;
   }
 
-  private params(p: unknown): unknown {
-    if (this.era === "legacy") return p;
+  private params(p: unknown, hooks: McpCallHooks = {}, id?: number): unknown {
+    // 进度标记就用请求编号:它在这条连接上本来就不重复。
+    const progress = hooks.onProgress && { progressToken: id };
+    if (this.era === "legacy")
+      return progress ? { ...(p as Record<string, unknown>), _meta: progress } : p;
     return {
       ...(p as Record<string, unknown>),
       _meta: {
+        ...progress,
         [META_VERSION]: this.version,
-        [META_CAPS]: {},
+        [META_CAPS]: hooks.ask ? { elicitation: { form: {} } } : {},
         [META_INFO]: { name: "clarook", version: this.opts.clientVersion ?? "0.1.0" },
       },
     };
@@ -393,12 +549,19 @@ export class McpClient {
     timeoutMs = this.opts.requestTimeoutMs ?? 60000,
     signal?: AbortSignal,
     toolName?: string,
+    /** limitMs 是写进超时报错的数:重发时 timeoutMs 只剩余下的部分。 */
+    hooks: McpCallHooks & { limitMs?: number } = {},
   ): Promise<unknown> {
     if (signal?.aborted)
       throw new Error(`mcp ${this.name}: ${method} aborted before sending; not executed`);
     if (this.closed) throw new Error(`mcp ${this.name}: connection closed`);
     const id = this.nextId++;
-    const message: JsonRpcMessage = { jsonrpc: "2.0", id, method, params: this.params(params) };
+    const message: JsonRpcMessage = {
+      jsonrpc: "2.0",
+      id,
+      method,
+      params: this.params(params, hooks, id),
+    };
     return new Promise<unknown>((resolve, reject) => {
       let dispatched = false;
       const transport = new AbortController();
@@ -418,11 +581,31 @@ export class McpClient {
       };
       // 外部 signal 的触发位置可能已换会话;取消通知仍归创建请求时的异步作用域。
       const onAbort = AsyncLocalStorage.bind(() => cancel("aborted"));
-      const timer = setTimeout(
-        () => cancel(`timed out after ${timeoutMs}ms`, McpUnavailableError),
-        timeoutMs,
-      );
+      let left = timeoutMs;
+      let armed = Date.now();
+      let holds = 0;
+      // 填完表单后重新计时;到时发的取消通知仍归发起请求的那个会话。
+      const arm = AsyncLocalStorage.bind(() => {
+        armed = Date.now();
+        return setTimeout(
+          () => cancel(`timed out after ${hooks.limitMs ?? timeoutMs}ms`, McpUnavailableError),
+          left,
+        );
+      });
+      let timer = arm();
       this.pending.set(id, {
+        hooks,
+        done: transport.signal,
+        progress: Number.NEGATIVE_INFINITY,
+        hold: () => {
+          if (holds++ === 0) {
+            clearTimeout(timer);
+            left = Math.max(0, left - (Date.now() - armed));
+          }
+          return () => {
+            if (--holds === 0 && this.pending.has(id)) timer = arm();
+          };
+        },
         resolve: (v) => {
           if (!this.pending.has(id)) return;
           finish();
@@ -466,7 +649,13 @@ export class McpClient {
     if (!this.isHttp && !child?.stdin?.writable)
       throw (await this.exited) ?? new Error(`mcp ${this.name}: process is not running`);
     const body = JSON.stringify(message);
-    this.opts.onRpc?.("send", message);
+    this.opts.onRpc?.(
+      "send",
+      // 没有 method 的是对服务器的回答;我们回的结果只有表单那一种。
+      message.method === undefined && isObject(message.result) && "content" in message.result
+        ? { ...message, result: { ...message.result, content: NOT_RECORDED } }
+        : recorded(message),
+    );
     signal?.throwIfAborted();
     if (this.isHttp) return this.sendHttp(message, body, toolName, signal, onDispatch);
     onDispatch?.(true);
@@ -580,8 +769,11 @@ export class McpClient {
     // 会话号只在握手时发;旧会话里迟到的应答不能把它改回去。
     const sid = res.headers.get("mcp-session-id") ?? undefined;
     if (initialize ? res.ok : sid && this.era === "modern") this.sessionId = sid;
-    if (message.id === undefined) {
+    // 通知,以及我们对服务器的回答:都没有应答。回答的编号是服务器定的,不能拿去对我们自己的请求。
+    if (message.id === undefined || message.method === undefined) {
       await res.body?.cancel().catch(() => {});
+      if (message.id !== undefined && !res.ok)
+        throw httpFailure(res.status, `mcp ${this.name}: HTTP ${res.status}`);
       return;
     }
     if (!res.ok) return this.rejectHttp(message.id, res.status, text);
@@ -591,7 +783,7 @@ export class McpClient {
         for await (const data of sseData(res.body, { stallTimeoutMs: 0 })) {
           // 没有内容的事件只用来开流或给出续传位置。
           if (!data.trim()) continue;
-          this.receive(JSON.parse(data) as JsonRpcMessage);
+          this.receive(JSON.parse(data) as JsonRpcMessage, undefined, message.id as number);
           // 匹配结果已经完成请求并撤销传输;不等待服务器关闭长连接。
           if (!this.pending.has(message.id as number)) return;
         }
@@ -728,9 +920,15 @@ export class McpClient {
     }
   }
 
-  private receive(msg: JsonRpcMessage, status?: number): void {
+  /** via:这条消息是在哪个请求的事件流里来的;stdio 只有一条流,没有它。 */
+  private receive(msg: JsonRpcMessage, status?: number, via?: number): void {
     if (!msg || typeof msg !== "object") throw new Error("not a JSON-RPC message");
-    this.opts.onRpc?.("receive", msg);
+    // 进度可能一秒几百条,只给界面看,不进记录。
+    if (msg.method === "notifications/progress" && msg.id === undefined) {
+      this.progressed(msg.params);
+      return;
+    }
+    this.opts.onRpc?.("receive", recorded(msg));
     if (msg.id !== undefined && (msg.result !== undefined || msg.error !== undefined)) {
       const p = this.pending.get(Number(msg.id));
       if (!p) return;
@@ -747,8 +945,19 @@ export class McpClient {
       return;
     }
     if (msg.method) {
+      if (
+        msg.id !== undefined &&
+        msg.method === "elicitation/create" &&
+        this.era === "legacy" &&
+        this.opts.elicitation
+      ) {
+        void this.elicit(msg.id, msg.params, via).catch((error: unknown) =>
+          this.opts.onLog?.(`the answer to a form was not delivered: ${(error as Error).message}`),
+        );
+        return;
+      }
       if (msg.id !== undefined) {
-        // 服务器→客户端的请求(sampling、roots 之类)一律不支持。
+        // 服务器→客户端的其他请求(sampling、roots 之类)一律不支持。
         void this.send({
           jsonrpc: "2.0",
           id: msg.id,
@@ -756,11 +965,73 @@ export class McpClient {
         }).catch(() => {});
         return;
       }
+      // 服务器不等回答了:收走表单。
+      if (msg.method === "notifications/cancelled" && isObject(msg.params))
+        this.asking.get(msg.params.requestId as string)?.abort();
       this.opts.onNotification?.(msg.method, msg.params);
     }
   }
 
+  /** 编号对不上在途请求、数值不合法或没有变大的都丢掉(规范:进度必须逐次变大)。 */
+  private progressed(params: unknown): void {
+    if (!isObject(params)) return;
+    const { progressToken, progress, total, message } = params;
+    const call = this.pending.get(progressToken as number);
+    if (
+      !call?.hooks.onProgress ||
+      typeof progress !== "number" ||
+      !Number.isFinite(progress) ||
+      progress <= call.progress ||
+      (total !== undefined && (typeof total !== "number" || !Number.isFinite(total)))
+    )
+      return;
+    call.progress = progress;
+    call.hooks.onProgress({
+      progress,
+      ...(total !== undefined && { total }),
+      ...(typeof message === "string" && { message }),
+    });
+  }
+
+  /**
+   * 旧协议:服务器在调用途中来要输入。HTTP 从事件流知道是哪次调用;stdio 上可能有几次同时在跑,分不清是哪次,
+   * 就都停住计时,全部结束才收走表单,显示时算在最后发起的那次名下。没有调用在跑时没有人能回答,答取消。
+   */
+  private async elicit(id: number | string, params: unknown, via?: number): Promise<void> {
+    const reply = (body: Pick<JsonRpcMessage, "result" | "error">) =>
+      this.send({ jsonrpc: "2.0", id, ...body });
+    let form: InputForm;
+    try {
+      form = parseInputForm(params);
+    } catch (error) {
+      return reply({ error: { code: -32602, message: (error as Error).message } });
+    }
+    const calls = [...this.pending].flatMap(([own, call]) =>
+      call.hooks.ask && (via === undefined || via === own) ? [call] : [],
+    );
+    const ask = calls.at(-1)?.hooks.ask;
+    if (!ask) return reply({ result: { action: "cancel" } });
+    const withdrawn = new AbortController();
+    const over = new AbortController();
+    const check = () => calls.every((call) => call.done.aborted) && over.abort();
+    for (const call of calls) call.done.addEventListener("abort", check, { once: true });
+    const stop = AbortSignal.any([withdrawn.signal, over.signal]);
+    this.asking.set(id, withdrawn);
+    const release = calls.map((call) => call.hold());
+    try {
+      // 界面自己出错时也要答,服务器在等。
+      const answer = await ask(form, stop).catch((): InputAnswer => ({ action: "cancel" }));
+      // 服务器自己撤回的不用答;调用已经结束的仍答取消,服务器可能还在等。
+      if (!withdrawn.signal.aborted && !this.ended.signal.aborted)
+        await reply({ result: over.signal.aborted ? { action: "cancel" } : answer });
+    } finally {
+      this.asking.delete(id);
+      for (const resume of release) resume();
+    }
+  }
+
   private failAll(err: Error): void {
+    this.ended.abort(err);
     for (const p of this.pending.values()) p.reject(err);
     this.pending.clear();
   }

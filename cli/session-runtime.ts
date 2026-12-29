@@ -69,6 +69,7 @@ import {
   readProjectMcpFile,
 } from "./mcp/config.js";
 import { McpConnections } from "./mcp/connections.js";
+import type { AskUser } from "./mcp/elicitation.js";
 import { type McpPolicyAccess, saveProjectMcpSetting } from "./mcp/policy.js";
 import { McpServerRegistry, type RegisteredMcpServer } from "./mcp/registry.js";
 import { type ModelChoice, prepareChoice, selectableModels } from "./model-settings.js";
@@ -131,6 +132,8 @@ export async function prepareSessionRuntime(options: {
   directory?: string;
   chooseDirectory?: (issue: DirectoryIssue) => Promise<string | undefined>;
   connections?: McpConnections;
+  /** 有界面的宿主给:MCP 服务器向用户要输入时弹表单。没有就不向服务器声明这项能力。 */
+  askUser?: AskUser;
   onChild?: (child: ChildInfo) => void;
   onLog?: (log: EventLog) => void;
   slots?: () => TurnDeps["slots"];
@@ -709,6 +712,7 @@ export async function prepareSessionRuntime(options: {
     if (options.descriptions)
       toolPrompts.descriptions = { ...toolPrompts.descriptions, ...options.descriptions };
     const connections = options.connections ?? new McpConnections();
+    const { askUser } = options;
     const config = mcpConfig;
     rootExtensions.mcpInputs = {
       config: structuredClone(config),
@@ -1055,6 +1059,10 @@ export async function prepareSessionRuntime(options: {
           tools,
           connections,
           activate: false,
+          ...(askUser && {
+            askUser: (request, signal) =>
+              askUser({ ...request, ...(target !== log && { subagent: true }) }, signal),
+          }),
           onToolsRemoved: (names) => {
             if (state.activated && !state.closed) invalidateToolSelection(target, names);
           },
