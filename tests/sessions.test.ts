@@ -1500,10 +1500,11 @@ describe("listSessions / pruneSessions", () => {
     const preamble = join(tmp, "preamble.jsonl");
     writeFileSync(
       preamble,
-      ["Project instructions", "real question", "later"]
+      ["Project instructions", "\nreal question", "later"]
         .flatMap((text, index) => [
           { type: "user/message", at: "2026-09-05T10:00:00Z", text },
-          ...(index ? [{ type: "request", at: "2026-09-05T10:00:00Z", tools: [] }] : []),
+          // 旁问(/btw)不是主对话的请求:第一条消息还没来。
+          { type: "request", reason: index ? "turn" : "side", tools: [] },
         ])
         .map((event) => JSON.stringify(event))
         .join("\n"),

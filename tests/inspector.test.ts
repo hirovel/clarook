@@ -330,6 +330,10 @@ describe("请求检视器", () => {
       expect(row(4)).toContain("✗ 402 no credit");
       for (const line of screen) expect(line.length).toBeLessThanOrEqual(width);
     }
+    // 再窄就丢 out、输入条与停止原因,缓存比例不被行尾截掉。
+    const tight = insp.render(40).map(stripAnsi).join("\n");
+    expect(tight).toMatch(/#2 .*128k .*88%/);
+    expect(tight).toMatch(/#3 .*1\.0k .*75%/);
   });
 
   it("详情六分区:概要 / 决策 / 发送(折叠可切) / 工具定义 / 线路 JSON / 接收", async () => {

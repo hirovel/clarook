@@ -81,7 +81,6 @@ import {
 } from "./packages.js";
 import { builtinTermination, missingPartError, PartRegistry } from "./parts.js";
 import {
-  emptyProjectReview,
   type ProjectExtensionReview,
   projectReviewDecision,
   projectTrustDecision,
@@ -198,8 +197,7 @@ export async function prepareSessionRuntime(options: {
     if (decided === "trust" || (decided === "ask" && options.confirmProjectExtensions)) throw error;
     unreadableMcp = decided === "ask";
   }
-  const listed = () =>
-    scan.review(projectMcp) ?? (options.resolveTrusted ? emptyProjectReview(cwd) : undefined);
+  const listed = () => scan.review(projectMcp, options.resolveTrusted !== undefined);
   let extensionReview = listed();
   // 先看本次运行的选择与记住的许可;ask 才问人,没有界面时跳过并在 stderr 说一句怎么放行。
   // 这一个决定同时管项目扩展、设置与 .mcp.json 服务器。

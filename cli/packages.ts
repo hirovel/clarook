@@ -26,12 +26,14 @@ import {
 import { errorMessage } from "../src/providers/errors.js";
 import { discoverExtensions, type ExtensionCandidate } from "./extension-discovery.js";
 import {
+  emptyProjectReview,
   type ProjectExtensionReview,
   type ProjectTrustChoice,
   projectDirectoryTrusted,
   projectExtensionReview,
   projectFiles,
   projectReviewDecision,
+  projectSettingsExtensions,
   untrustedProjectNotice,
 } from "./project-trust.js";
 import { parseSkill } from "./prompt.js";
@@ -784,26 +786,41 @@ export function scanProjectExtensions(
   const extensions = discoverExtensions(cwd, options);
   // 项目的包声明与系统提示词文件只在自动发现全开时参与;写坏的声明只留诊断,不挡住调用方。
   const automatic = (options.mode ?? "all") === "all";
-  let projectPackages: PackageDeclaration[] = [];
-  let projectPackagesError: string | undefined;
-  if (automatic)
-    try {
-      projectPackages = readProjectPackages(cwd);
-    } catch (error) {
-      projectPackagesError = errorMessage(error);
-    }
+  let declared: PackageDeclaration[] = [];
+  let declaredError: string | undefined;
+  try {
+    declared = readProjectPackages(cwd);
+  } catch (error) {
+    declaredError = errorMessage(error);
+  }
+  const projectPackages = automatic ? declared : [];
+  const projectPackagesError = automatic ? declaredError : undefined;
   const projectPrompts = automatic ? projectFiles(cwd) : [];
-  // 项目 .mcp.json 的服务器由会话启动读出后传进来,一并进这份审核;导出不连 MCP,不传。
-  const review = (mcp?: ProjectExtensionReview["mcp"]) =>
-    projectExtensionReview(
-      cwd,
-      extensions.items,
-      projectPackages.map((declared) =>
-        typeof declared === "string" ? declared : declared.source,
-      ),
-      projectPrompts,
-      mcp,
+  /**
+   * 项目 .mcp.json 的服务器由会话启动读出后传进来,一并进这份审核;导出不连 MCP,不传。
+   * 自动发现没有全开、又没有服务器时不必问,/trust 除外(always)。
+   * 要问就写全受信之后这个项目能带来的东西,不看此刻的发现方式:受信之后项目设置可以把它改回全部,也可以点名别处的文件。
+   */
+  const review = (
+    mcp?: ProjectExtensionReview["mcp"],
+    always = false,
+  ): ProjectExtensionReview | undefined => {
+    if (!automatic && !always && !mcp?.servers.length) return undefined;
+    const named = projectSettingsExtensions(cwd, options.entryCwd ?? cwd);
+    const found = automatic
+      ? extensions
+      : discoverExtensions(cwd, { ...options, mode: "all", explicit: [] });
+    const paths = found.items.filter(({ source }) => source === "project").map(({ path }) => path);
+    return (
+      projectExtensionReview(
+        cwd,
+        [...new Set([...paths, ...named])].map((path) => ({ path, source: "project" })),
+        declared.map((each) => (typeof each === "string" ? each : each.source)),
+        projectFiles(cwd),
+        mcp,
+      ) ?? (always ? emptyProjectReview(cwd) : undefined)
     );
+  };
   return { extensions, projectPackages, projectPackagesError, projectPrompts, review };
 }
 

@@ -2,7 +2,7 @@
 // 许可是持久的,所以启动最早的阶段(选主题、解析设置)就能查到。
 // 没记住的目录按本次运行的选择决定:命令行 --trust / --no-trust,再看 projectTrust 设置。
 import { existsSync, realpathSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import {
   defaultConfigPath,
   loadConfig,
@@ -108,8 +108,13 @@ export const PROJECT_SETTINGS_FILE = "settings.json";
  * 登记为 userOnly 的键不从这里读:项目不能宣布自己受信(projectTrust),不能换掉用户选的件(parts),也不能改落盘同步的档位(sessionSync)。
  */
 export function projectSettings(cwd: string, choice?: ProjectTrustChoice): Preset | undefined {
+  return projectDirectoryTrusted(cwd, choice) ? readProjectSettings(cwd) : undefined;
+}
+
+/** 只读文件,不看许可:审核清单要写出设置里点名的扩展。 */
+function readProjectSettings(cwd: string): Preset | undefined {
   const file = join(cwd, ".clarook", PROJECT_SETTINGS_FILE);
-  if (!existsSync(file) || !projectDirectoryTrusted(cwd, choice)) return undefined;
+  if (!existsSync(file)) return undefined;
   let parsed: unknown;
   try {
     parsed = readJsonFile(file);
@@ -135,6 +140,16 @@ export function projectFiles(cwd: string): string[] {
 /** 本次运行是否载入这个目录的项目资源;不看目录里有什么。没给选择时只看记住的许可。 */
 export function projectDirectoryTrusted(cwd: string, choice?: ProjectTrustChoice): boolean {
   return projectTrustDecision(cwd, choice) === "trust";
+}
+
+/** 项目设置点名的扩展文件,相对路径从 base 算。读不懂的设置文件在这里不报:清单里有它的路径,套用设置时再报错。 */
+export function projectSettingsExtensions(cwd: string, base: string): string[] {
+  try {
+    const named: unknown = readProjectSettings(cwd)?.extensions;
+    return Array.isArray(named) ? named.map((path) => resolve(base, String(path))) : [];
+  } catch {
+    return [];
+  }
 }
 
 /** 没有任何要审核的东西时的清单:只有 /trust 用,启动时这样的目录不问。 */

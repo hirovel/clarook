@@ -277,6 +277,10 @@ it("renders Markdown at any width without losing text or styles, and draws formu
         "  ‹block›plain fence",
       ],
     ],
+    [
+      "```\n    const value = someFunction(argumentOne);\n```",
+      ["      ‹block›const value =", "      ‹block›someFunction(argumentOne);"],
+    ],
     ["```python\nprint('streaming')\n``", ["  ‹block›print('streaming')"]],
     ["- item\n  ```sh\n  echo hi\n  `", ["‹bullet›- ‹›item", "    ‹block›echo hi"]],
     ["> ```\n> quoted code\n> ``", ["‹bar›│   ‹block i›quoted code"]],

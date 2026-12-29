@@ -21,6 +21,16 @@ export function readSmall(file: string): string | undefined {
 export const gitdirLink = (text: string | undefined): string | undefined =>
   /^gitdir: (.+?)\r?\n?$/.exec(text ?? "")?.[1];
 
+/** 每次重画都会来取分支:文件最多两秒读一次,别处切换分支后两秒内跟上。 */
+export function branchReader(): (cwd: string) => string | undefined {
+  let last: { cwd: string; at: number; name: string | undefined } | undefined;
+  return (cwd) => {
+    const now = Date.now();
+    if (last?.cwd !== cwd || now - last.at > 2000) last = { cwd, at: now, name: headBranch(cwd) };
+    return last.name;
+  };
+}
+
 /**
  * 从 cwd 向上找 .git:目录就读它的 HEAD;文件(链接工作树)就按 gitdir: 指向的目录读 HEAD。
  * 指向分支时返回分支名,游离 HEAD 返回 "detached",不在仓库里或认不出返回 undefined。

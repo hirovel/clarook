@@ -13,6 +13,12 @@ const marked = (mark: string, text: string) => `${mark} ${text.replace(/\n/g, "\
 export const said = (text: string): string => c.muted(marked(G.note, text));
 export const failed = (text: string): string => c.danger(marked(G.err, text));
 
+/** 外来的一个值写成一行:换行、制表符、控制字符与改变显示顺序的字符都写成看得见的转义。 */
+export const oneLine = (text: string): string =>
+  visibleFormatChars(
+    visibleSourceText(text.replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t")),
+  );
+
 /** 单行设置输入保留粘贴正文,过滤终端标记和控制字符。 */
 export function printableInput(data: string): string {
   return cleanPasteText(data).replace(/\p{Cc}/gu, "");

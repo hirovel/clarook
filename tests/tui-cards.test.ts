@@ -81,6 +81,24 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     };
     step("one");
     step("two");
+    // 有的中转站给同一回复里的几个调用同一编号:结果按先后各归各的。
+    const callEvent = log.append({
+      type: "assistant/message",
+      at,
+      text: "",
+      toolCalls: ["first", "second"].map((path) => ({ id: "x", name: "read", args: { path } })),
+      stopReason: "tool",
+    });
+    for (const content of ["body first", "body second"])
+      log.append({
+        type: "tool/result",
+        at,
+        callId: "x",
+        callEvent,
+        name: "read",
+        content,
+        isError: false,
+      });
     const { app } = bootB(scriptedB([]), {}, log);
     try {
       app.toggleFold();
@@ -88,14 +106,15 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
         .split("\n")
         .map((line) => line.trim())
         .filter((line) => /read|body/.test(line));
-      expect(rows).toEqual(
-        ["one", "two"].flatMap((tag) => [
+      expect(rows).toEqual([
+        ...["one", "two"].flatMap((tag) => [
           `✓ read  ${tag}-a  1 line`,
           `body ${tag}-a`,
           `✗ read  ${tag}-b  1 line · error`,
           `body ${tag}-b`,
         ]),
-      );
+        ...["first", "second"].flatMap((name) => [`✓ read  ${name}  1 line`, `body ${name}`]),
+      ]);
     } finally {
       app.stop();
     }
@@ -704,7 +723,11 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
                 content: writeContent,
               },
             },
-            { id: "c3", name: "bash", args: { command: `echo before${control}after` } },
+            {
+              id: "c3",
+              name: "bash",
+              args: { command: `echo before${control}after\n✓ bash  fake` },
+            },
           ],
           stopReason: "tool",
         },
@@ -738,6 +761,8 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     const seen = "a\\u202eb\\u00ad\\u3164\\u{e0068}";
     expect(preview("write", { content: hidden })).toBe(`+ ${seen}`);
     expect(preview("edit", { edits: [{ oldText: "x", newText: hidden }] })).toContain(`+ ${seen}`);
+    // 参数里的换行缩到正文列,不能冒充另一次调用。
+    expect(doc).toMatch(/^ {3}✓ bash {2}fake/m);
     expect(doc).toContain("Reply beforeafter");
     expect(doc).toContain("Progress 10%");
     expect(doc).toContain("Progress 100%");
@@ -754,7 +779,7 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
       content: writeContent,
     });
     expect(assistant.toolCalls.find((call) => call.id === "c3")?.args).toEqual({
-      command: `echo before${control}after`,
+      command: `echo before${control}after\n✓ bash  fake`,
     });
     expect(log.events.filter((event) => event.type === "assistant/message").at(-1)?.text).toContain(
       control,

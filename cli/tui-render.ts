@@ -335,9 +335,7 @@ function toolProgress(ctx: TuiContext, callId: string, text: string): void {
   let tail = tails.get(callId);
   if (!tail) {
     // 挂在自己那次调用的下面,正式结果随后落在同一位置;几个调用并行时各归各的。
-    const parent = [...ctx.view.openCalls.values()]
-      .reverse()
-      .find((call) => call.callId === callId)?.box;
+    const parent = openCallOf(ctx, callId)?.box;
     tail = { node: new Block("", { truncate: true }), parent: parent ?? ctx.transcript };
     tails.set(callId, tail);
     tail.parent.addChild(tail.node);
@@ -537,11 +535,18 @@ function finishStream(
 
 const toolKey = (event: number, callId: string) => JSON.stringify([event, callId]);
 
+/** 还没有结果的那次调用。没写明是哪条回复的(旧日志、运行中的输出)取最近一条回复里的。 */
+function openCallOf(ctx: TuiContext, callId: string, event?: number): OpenCall | undefined {
+  const same = ctx.view.openCalls.filter((call) => call.callId === callId);
+  const from = event ?? same.at(-1)?.event;
+  return same.find((call) => call.event === from);
+}
+
 /** 画出一次调用。结果到了写回这一行,几个调用并行时每个结果都在自己的调用上。 */
 function openCall(
   ctx: TuiContext,
   parent: Container,
-  key: string,
+  event: number,
   callId: string,
   line: (outcome?: CallOutcome) => string,
 ): Container {
@@ -549,7 +554,12 @@ function openCall(
   const box = new Container();
   box.addChild(head);
   parent.addChild(box);
-  ctx.view.openCalls.set(key, { callId, box, settle: (outcome) => head.setText(line(outcome)) });
+  ctx.view.openCalls.push({
+    event,
+    callId,
+    box,
+    settle: (outcome) => head.setText(line(outcome)),
+  });
   return box;
 }
 
@@ -598,7 +608,8 @@ function renderAssistant(
   finishStream(ctx, e, cwd);
   const { view: v, transcript, req } = ctx;
   const step = ctx.steps.at(-1);
-  if (step && e.stopReason === "end") step.answer = true;
+  // 没有工具调用的回复就是这一轮的答复;被截断或打断的也算,不自动折起。
+  if (step && e.toolCalls.length === 0) step.answer = true;
   const previousUsage = v.lastUsage;
   v.lastUsage = e.usage;
   v.cacheCause = undefined;
@@ -640,7 +651,7 @@ function renderAssistant(
   }
   for (const tc of e.toolCalls) {
     const args = formatArgs(tc.args, { cwd });
-    const box = openCall(ctx, transcript, toolKey(index, tc.id), tc.id, (outcome) =>
+    const box = openCall(ctx, transcript, index, tc.id, (outcome) =>
       callLine(tc.name, args, outcome),
     );
     // edit/write 的改动内容直接可见:diff 从参数算出,不进日志。代码不折行,超宽截断。
@@ -706,7 +717,7 @@ function renderAssistant(
 
 /** 脚本里的调用与模型操作画在发起它的那次调用下面;那次调用已经不在了就接在末尾。 */
 const scriptBox = (ctx: TuiContext, from: { callEvent: number; callId: string }): Container =>
-  ctx.view.openCalls.get(toolKey(from.callEvent, from.callId))?.box ?? ctx.transcript;
+  openCallOf(ctx, from.callId, from.callEvent)?.box ?? ctx.transcript;
 
 /** 写进文件的改动替掉调用下面的参数预览;失败、结果不明或太长没记的,预览留着。 */
 function showAppliedEdit(ctx: TuiContext, e: Extract<AgentEvent, { type: "tool/result" }>): void {
@@ -728,13 +739,8 @@ function renderToolResult(
 ): void {
   clearToolTail(ctx, e.callId);
   showAppliedEdit(ctx, e);
-  // 旧日志的结果没有写明是哪次调用的,取同一编号里最近的一次。
-  const open = [...ctx.view.openCalls]
-    .reverse()
-    .find(([key, call]) =>
-      e.callEvent === undefined ? call.callId === e.callId : key === toolKey(e.callEvent, e.callId),
-    );
-  if (open) ctx.view.openCalls.delete(open[0]);
+  const open = openCallOf(ctx, e.callId, e.callEvent);
+  if (open) ctx.view.openCalls = ctx.view.openCalls.filter((call) => call !== open);
   // 可见度按工具定(配置 results);Ctrl+O 切换折叠,内容仍在节点里。工具输出不折行,超宽截断。
   const renderer =
     !e.isError && e.outcome !== "unknown" ? ctx.deps.toolRenderers?.[e.name] : undefined;
@@ -788,13 +794,13 @@ function renderToolResult(
           e.callId,
         )
       : undefined,
-    open?.[1],
+    open,
   );
   if (typeof e.content !== "string")
     addImages(
       ctx,
       e.content.filter((block) => block.type === "image"),
-      open?.[1].box,
+      open?.box,
     );
   const child = ctx.children.views.find((v) => v.info.callId === e.callId && v.running);
   if (child && !child.info.background) child.finish();
@@ -1227,7 +1233,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       openCall(
         ctx,
         scriptBox(ctx, e.parent),
-        toolKey(index, e.call.id),
+        index,
         e.call.id,
         (outcome) =>
           c.subtle("  ↳ ") +
@@ -1265,10 +1271,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
     }
     case "tool/arguments": {
       const line = preparedLine(ctx.log.events, e, cwd);
-      if (line)
-        (ctx.view.openCalls.get(toolKey(e.callEvent, e.callId))?.box ?? ctx.transcript).addChild(
-          new Block(line),
-        );
+      if (line) scriptBox(ctx, e).addChild(new Block(line));
       break;
     }
     case "tool/result":

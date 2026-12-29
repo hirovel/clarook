@@ -1,6 +1,8 @@
 import type { ExtensionCommand } from "./extensions.js";
 import { expandSkill, type Skill } from "./prompt.js";
 import { expandTemplate, type PromptTemplate } from "./templates.js";
+import { plainDisplayText } from "./tui-format.js";
+import { visibleFormatChars } from "./ui/index.js";
 
 export type Command = {
   name: string;
@@ -120,6 +122,10 @@ export type CommandEntry = Command &
     | { kind: "skill"; skill: Skill }
   );
 
+/** 说明来自扩展、模板与技能文件,目录没受信时也会读:换行并成空格,控制字符与隐藏字符不原样进界面。 */
+const shownDescription = (text: string): string =>
+  visibleFormatChars(plainDisplayText(text).replace(/\s+/g, " ").trim());
+
 /**
  * 展示与执行共用同一优先级:内置 → 扩展 → 模板 → 技能;这里只投影现有资源,不另存注册状态。
  * 模板与技能是目录里的文本(仓库也能带来),与内置或扩展命令同名时被盖过,/resources 写明被谁盖过,不让会话起不来;
@@ -152,11 +158,26 @@ export function commandCatalogue(resources: {
   };
   for (const command of BUILTIN_COMMANDS) add({ ...command, kind: "command" });
   for (const extension of resources.commands ?? [])
-    add({ name: extension.name, description: extension.description, kind: "extension", extension });
+    add({
+      name: extension.name,
+      description: shownDescription(extension.description),
+      kind: "extension",
+      extension,
+    });
   for (const template of resources.templates)
-    add({ name: template.name, description: template.description, kind: "template", template });
+    add({
+      name: template.name,
+      description: shownDescription(template.description),
+      kind: "template",
+      template,
+    });
   for (const skill of resources.skills)
-    add({ name: skill.name, description: skill.description, kind: "skill", skill });
+    add({
+      name: skill.name,
+      description: shownDescription(skill.description),
+      kind: "skill",
+      skill,
+    });
   return entries;
 }
 

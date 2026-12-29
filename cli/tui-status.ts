@@ -19,7 +19,7 @@ import { isActiveTask, sessionSpend } from "../src/subagent.js";
 import { backgroundProcesses, byHand } from "./background-processes.js";
 import { coldCacheHint } from "./cache-cold.js";
 import { shortcutLines, summaryLine } from "./cards.js";
-import { headBranch } from "./git-head.js";
+import { branchReader } from "./git-head.js";
 import { fmtDuration, fmtTok, pctOf, plural } from "./inspector-format.js";
 import { K, keyLabel, pairLabel, pressed } from "./keybindings.js";
 import { attention, runningMark, type WorkKind, workLabel } from "./motion.js";
@@ -95,14 +95,7 @@ export class RuntimeStatus implements Component {
   private unknown = 0;
   /** 状态行是否有连续动效;由界面按 animation 设置打开。 */
   sweeping = false;
-  /** 分支读数:状态行每帧都画,文件最多两秒读一次;切换分支两秒内跟上。 */
-  private branch: { cwd: string; at: number; name: string | undefined } | undefined;
-  private branchOf(cwd: string): string | undefined {
-    const now = Date.now();
-    if (this.branch?.cwd !== cwd || now - this.branch.at > 2000)
-      this.branch = { cwd, at: now, name: headBranch(cwd) };
-    return this.branch.name;
-  }
+  private readonly branchOf = branchReader();
   private shown: { label: string; at: number; kept: number } | undefined;
   /**
    * 每帧都要上下文估算,它随事件数线性增长。只依赖事件与模型可见工具声明:

@@ -139,6 +139,7 @@ export type ProjectMcpServerListing = {
   url?: string;
   env?: string[];
   headers?: string[];
+  oauth?: string[];
 };
 
 /** 项目 .mcp.json 的快照与其中实际会连接的服务器;审核展示与连接用同一份快照。 */
@@ -177,6 +178,7 @@ export function projectMcpReview(
       ...(config.url && { url: config.url }),
       ...(config.env && { env: written(config.env) }),
       ...(config.headers && { headers: written(config.headers) }),
+      ...(config.oauth && { oauth: written({ ...config.oauth }) }),
     }));
   return { file: snapshot.file, snapshot, servers };
 }

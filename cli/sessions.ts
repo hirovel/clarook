@@ -108,6 +108,8 @@ export function summarizeSession(
   let events = 0;
   let userMessages = 0;
   let requests = 0;
+  /** 主对话已经发过请求;旁问(/btw)也是请求,但第一条消息可能还没来。 */
+  let started = false;
   let sessionId: string | undefined;
   let parentSession: string | undefined;
   let startedAt: string | undefined;
@@ -125,7 +127,10 @@ export function summarizeSession(
     const type = line.endsWith("}") ? /^\{"type":"([^"\\]+)"/.exec(line)?.[1] : undefined;
     if (type !== undefined && !SUMMARIZED.has(type)) {
       events += 1;
-      if (type === "request") requests += 1;
+      if (type === "request") {
+        requests += 1;
+        started ||= !/"reason":"side"/.test(line);
+      }
       continue;
     }
     let e: {
@@ -133,6 +138,7 @@ export function summarizeSession(
       at?: string;
       model?: string;
       text?: string;
+      reason?: string;
       name?: string;
       sessionId?: string;
       parentSession?: string;
@@ -163,10 +169,17 @@ export function summarizeSession(
     else if (e.type === "session/model") model = e.model ?? model;
     else if (e.type === "user/message" || e.type === "user/shell") {
       userMessages += 1;
-      lastUser = (e.text ?? "").split("\n")[0]?.trim() || lastUser;
+      const said = (e.text ?? "")
+        .split("\n")
+        .find((part) => part.trim())
+        ?.trim();
+      lastUser = said ?? lastUser;
       // 与回合划分同一规则:请求之前连着几条时取最后一条,前面的是 --instructions-as user 的前言。
-      if (requests === 0) firstUser = lastUser;
-    } else if (e.type === "request") requests += 1;
+      if (!started) firstUser = said ?? "(image)";
+    } else if (e.type === "request") {
+      requests += 1;
+      started ||= e.reason !== "side";
+    }
     if (
       (e.type === "user/message" || e.type === "user/shell" || e.type === "assistant/message") &&
       e.at

@@ -392,7 +392,9 @@ function outcomeText(rec: RequestRecord): { text: string; measured: boolean } | 
       : `≈${fmtTok(rec.request.estimatedTokens)} sent`;
   const done = (text: string) => ({ text: u ? text : `${text} · ${sent}`, measured });
   if (rec.error) {
-    const what = [rec.error.status, firstLine(rec.error.error)].filter(Boolean).join(" ");
+    const what = [rec.error.status, plainDisplayText(firstLine(rec.error.error))]
+      .filter(Boolean)
+      .join(" ");
     const usage = u ? ` · ${fmtTok(u.inputTokens)} in · ${fmtTok(u.outputTokens)} out` : "";
     return done(`${c.danger(`✗ ${what}`)}${usage}`);
   }
@@ -427,8 +429,8 @@ const PREFIX_MIN = 13;
 
 /**
  * 请求列表:一行一请求,列宽按整个会话算,滚动时列不动。检视器与 replay 共用;replay 不给宽度,各列写全。
- * 编号、输入条、模型、in、out、stop、cache 总在。放不下时按固定次序丢:先丢 latency,再丢 time,再丢 msgs,
- * 最后丢前缀;丢了一列后还放得下的后一列照留。仍放不下就截短模型名。
+ * 放不下时按固定次序丢:先丢 latency,再丢 time,再丢 msgs,然后丢前缀;丢了一列后还放得下的后一列照留。
+ * 仍放不下就截短模型名,再依次丢 out、输入条、stop。编号、模型、in、cache 总在,缓存比例不会被行尾截掉。
  */
 export function requestTable(
   records: readonly RequestRecord[],
@@ -473,6 +475,7 @@ export function requestTable(
   for (const id of ["msgs", "time", "latency"] as const)
     if (used() + widths[id] + 2 <= room) shown.add(id);
   if (used() > width) widths.model = Math.max(MODEL_MIN, widths.model - (used() - width));
+  for (const id of ["out", "bar", "stop"] as const) if (used() > width) shown.delete(id);
   const columns = COLUMNS.filter(({ id }) => shown.has(id));
   const align = (text: string, { id, right }: (typeof COLUMNS)[number]) => {
     // 截断会带颜色复位:去掉它,后面的列才和这一行同色。
@@ -503,7 +506,7 @@ export function requestTable(
       case "latency":
         return fmtMs(rec.response?.latencyMs);
       case "stop":
-        return rec.response?.stopReason ?? "";
+        return plainDisplayText(rec.response?.stopReason ?? "");
       case "cache": {
         const share = cacheShare(rec);
         return share.endsWith("%") ? share : "—";
@@ -807,11 +810,13 @@ export function decisionLines(rec: RequestRecord): string[] {
   }
   for (const r of rec.retries) {
     lines.push(
-      `${c.danger("·")} retry ${r.attempt}: ${r.status ?? ""} ${firstLine(r.error)}, waited ${fmtMs(r.delayMs)}`,
+      `${c.danger("·")} retry ${r.attempt}: ${r.status ?? ""} ${plainDisplayText(firstLine(r.error))}, waited ${fmtMs(r.delayMs)}`,
     );
   }
   if (rec.error)
-    lines.push(`${c.danger("✗")} failed: ${rec.error.status ?? ""} ${rec.error.error}`);
+    lines.push(
+      `${c.danger("✗")} failed: ${rec.error.status ?? ""} ${plainDisplayText(rec.error.error)}`,
+    );
   if (rec.response?.stopReason === "length")
     lines.push(
       rec.response.toolCalls.length > 0

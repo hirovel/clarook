@@ -56,8 +56,8 @@ import type { ExitState } from "./session-view.js";
 import { applyTheme, c, currentTheme, resolveTheme, type ThemeColors } from "./theme.js";
 import { createTuiApp, type TuiApp } from "./tui-app.js";
 import type { SessionTarget, SwitchedSession, SwitchHooks } from "./tui-context.js";
-import { failed, plainDisplayText, said, visibleSourceText } from "./tui-format.js";
-import { isViewportTUI, type Terminal, visibleFormatChars } from "./ui/index.js";
+import { failed, oneLine, plainDisplayText, said } from "./tui-format.js";
+import { isViewportTUI, type Terminal } from "./ui/index.js";
 
 type Session = ReturnType<typeof openSession> & { sessions: TaskSessions };
 type Runtime = NonNullable<Awaited<ReturnType<typeof prepareSessionRuntime>>>;
@@ -413,7 +413,8 @@ export async function startTuiSession(options: {
         snapshot,
       );
       if (runtime?.choice.startNotice) view.note(said(runtime.choice.startNotice));
-      for (const { message } of runtime?.templates.diagnostics ?? []) view.note(said(message));
+      for (const { message } of runtime?.templates.diagnostics ?? [])
+        view.note(said(oneLine(message)));
       return view;
     };
   };
@@ -517,11 +518,11 @@ export async function startTuiSession(options: {
         await view.showText(
           "Project extensions",
           [
-            `Root: ${review.cwd}`,
+            `Root: ${oneLine(review.cwd)}`,
             "These modules run with Clarook process permissions, including while reading their flag definitions.",
             "Packages declared in .clarook/packages.json load under the same permission; they can carry extension code.",
             "So do .clarook/SYSTEM.md and APPEND_SYSTEM.md (system prompt), settings.json (setting defaults) and themes.",
-            "Trusting this directory also lets its .mcp.json start local commands or contact remote servers, and lets /diff and /review run git here.",
+            "Trusting this directory also lets its .mcp.json start local commands or contact remote servers. When it is the root of a git repository, /diff and /review may run git in it.",
             "Remembering this directory permits its future extension code versions, package declarations and .mcp.json edits. Parent directory trust is not inherited.",
             "",
             ...(review.paths.length || review.packages.length || review.files.length || review.mcp
@@ -529,15 +530,15 @@ export async function startTuiSession(options: {
               : [
                   "Nothing here needs trust now. What is added later loads without another review.",
                 ]),
-            ...review.paths.map((path) => `Path: ${path}`),
-            ...review.packages.map((source) => `Package: ${source}`),
-            ...review.files.map((path) => `Project file: ${path}`),
-            ...(review.mcp
-              ? [
-                  `MCP servers: ${review.mcp.file}`,
-                  // 文件内容来自项目:控制字符与改变显示顺序的格式字符写成转义,不交给终端。
-                  ...review.mcp.servers
-                    .flatMap((server) => [
+            // 路径与文件内容都来自项目:每个值占一行,换行、控制字符与改变显示顺序的字符写成转义,不能冒充别的条目。
+            ...[
+              ...review.paths.map((path) => `Path: ${path}`),
+              ...review.packages.map((source) => `Package: ${source}`),
+              ...review.files.map((path) => `Project file: ${path}`),
+              ...(review.mcp
+                ? [
+                    `MCP servers: ${review.mcp.file}`,
+                    ...review.mcp.servers.flatMap((server) => [
                       `  ${server.name}`,
                       ...(server.command ? [`    command: ${server.command}`] : []),
                       ...(server.args?.length
@@ -554,17 +555,13 @@ export async function startTuiSession(options: {
                       ...(server.headers?.length
                         ? ["    headers:", ...server.headers.map((h) => `      ${h}`)]
                         : []),
-                    ])
-                    // 每台服务器的每个值占一行:值里的换行与制表符也写成转义,不让它另起一行冒充别的条目。
-                    .map((line) =>
-                      visibleFormatChars(
-                        visibleSourceText(
-                          line.replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t"),
-                        ),
-                      ),
-                    ),
-                ]
-              : []),
+                      ...(server.oauth?.length
+                        ? ["    oauth:", ...server.oauth.map((o) => `      ${o}`)]
+                        : []),
+                    ]),
+                  ]
+                : []),
+            ].map(oneLine),
           ].join("\n"),
         );
         if (closed) return undefined;
@@ -744,8 +741,9 @@ export async function startTuiSession(options: {
                 ...(directory !== undefined && { directory }),
               };
     let prepared: Awaited<ReturnType<typeof prepare>> | undefined;
-    /** /trust 已经批准并记下;之后的准备失败时要说明许可已经存了。 */
+    /** /trust 已经批准并记下;之后不再审,没换成会话时要说明许可已经存了。 */
     let trusted = false;
+    let switched = false;
     try {
       const saved = defaults();
       let session =
@@ -809,13 +807,14 @@ export async function startTuiSession(options: {
             setup,
             boot: preparedBoot,
             ...(reloading && { reload: true, retainedChoice: old.view.modelChoice() }),
-            ...(trusting && {
-              resolveTrusted: () => {
-                trusted = true;
-                if (runTrust === false) runTrust = undefined;
-                return argsFor(values, preparedBoot);
-              },
-            }),
+            ...(trusting &&
+              !trusted && {
+                resolveTrusted: () => {
+                  trusted = true;
+                  if (runTrust === false) runTrust = undefined;
+                  return argsFor(values, preparedBoot);
+                },
+              }),
             ...(directory !== undefined && { directory }),
             ...(argv && {
               argv: { values: argv, mode: source === "history" ? "history" : "interactive" },
@@ -945,6 +944,7 @@ export async function startTuiSession(options: {
             const kept = source === "current" ? old.view.lateTools.names() : undefined;
             if (kept) view.lateTools.only(kept);
             boot = preparedBoot;
+            switched = true;
           } catch (error) {
             view?.stop();
             if (previousTheme) applyTheme(previousTheme);
@@ -1046,13 +1046,8 @@ export async function startTuiSession(options: {
             );
           }
           if (reloading) {
-            const failure = `Reload failed: ${plainDisplayText(errorMessage(preparationError))}`;
             old.view.note(
-              failed(
-                trusted
-                  ? `This folder is trusted now, but its resources are not in use. ${failure}\nFix the cause, then /reload.`
-                  : failure,
-              ),
+              failed(`Reload failed: ${plainDisplayText(errorMessage(preparationError))}`),
             );
             return;
           }
@@ -1086,6 +1081,12 @@ export async function startTuiSession(options: {
         }
       }
     } finally {
+      if (trusted && !switched && !closed)
+        old.view.note(
+          said(
+            "This folder is trusted now and remembered, but its resources are not in use yet. /reload loads them.",
+          ),
+        );
       // 资源、日志和切换标志各自收尾，一项失败不能跳过后面的释放。
       try {
         try {

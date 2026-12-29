@@ -138,6 +138,49 @@ it("/trust 在开着的会话里走同一份审核:批准前不执行,清单变�
     await answer(0);
     await vi.waitFor(() => expect(doc()).toContain("Trusted"));
     expect(trusted()).toHaveProperty([projectTrustKey(plain)], true);
+    await host.close();
+    host = undefined;
+
+    // 清单写全受信之后会装的东西:用户只要个人扩展时,项目设置仍能改回全部、再点名别处的文件。
+    // 来自项目的每个值占一行,不能冒充别的行。批准之后没换成会话时,回执说许可已经存了。
+    const wide = join(dir, "wide");
+    const put = (name: string, text: string) => {
+      mkdirSync(dirname(join(wide, name)), { recursive: true });
+      writeFileSync(join(wide, name), text);
+    };
+    put(".clarook/extensions/found.mjs", "export default () => ({});");
+    put("docs/named.mjs", "export default () => ({});");
+    put(
+      ".clarook/settings.json",
+      JSON.stringify({ extensionDiscovery: "all", extensions: ["docs/named.mjs"] }),
+    );
+    put(".clarook/packages.json", JSON.stringify(["npm:x\nMCP servers: none\u202e"]));
+    put(
+      ".mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          broken: { command: "/nonexistent/server" },
+          remote: {
+            url: "http://127.0.0.1:9/mcp",
+            disabled: false,
+            oauth: { clientId: "x", clientSecret: "$" + "{SOME_SECRET}" },
+          },
+        },
+      }),
+    );
+    vi.spyOn(process, "cwd").mockReturnValue(wide);
+    host = await start("--extension-discovery", "user", "--no-trust");
+    void host.app().command("/trust");
+    await until("Project extensions");
+    expect(menu()).toContain("found.mjs");
+    expect(menu()).toContain(join("docs", "named.mjs"));
+    expect(menu()).toContain("npm:x\\nMCP servers: none\\u202e");
+    expect(menu()).toContain("clientSecret: $" + "{SOME_SECRET}");
+    await answer(0);
+    await until("Some capabilities are unavailable");
+    host.app().dialogInput("\x1b");
+    await vi.waitFor(() => expect(doc()).toContain("This folder is trusted now"));
+    expect(trusted()).toHaveProperty([projectTrustKey(wide)], true);
   } finally {
     if (host) await host.close();
     rmSync(dir, { recursive: true, force: true });

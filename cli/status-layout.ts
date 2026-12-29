@@ -66,7 +66,8 @@ export function renderStatusLayout(
   const separator = style === "classic" ? c.subtle(" · ") : style === "rail" ? "   " : "  ";
   const row = (items: typeof widgets) =>
     items.map((widget) => decorate(widget.value)).join(separator);
-  const room = inner - (lead ? visibleWidth(lead) + APART : 0);
+  // 状态文字占到行尾时没有余地,是零不是负数:一项都不放也算放得下。
+  const room = Math.max(0, inner - (lead ? visibleWidth(lead) + APART : 0));
   const beside = (text: string) =>
     ` ${lead}${" ".repeat(Math.max(0, inner - visibleWidth(lead) - visibleWidth(text)))}${text}`;
   let kept = widgets;

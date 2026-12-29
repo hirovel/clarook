@@ -62,7 +62,7 @@ import {
   type MessageRenderer,
 } from "./extensions.js";
 import { editDraftExternally } from "./external-editor.js";
-import { headBranch } from "./git-head.js";
+import { branchReader } from "./git-head.js";
 import type { GitRunOptions } from "./git-run.js";
 import { GoalController, unfinishedGoal } from "./goal.js";
 import { RequestInspector, type SessionSource } from "./inspector.js";
@@ -136,7 +136,7 @@ import {
 } from "./tui-context.js";
 import { contentBlockAction, contextAction, systemSectionAction } from "./tui-edit.js";
 import { InputForms, InputFormView } from "./tui-elicitation.js";
-import { brief, cleanPasteText, failed, plainDisplayText, said } from "./tui-format.js";
+import { brief, cleanPasteText, failed, oneLine, plainDisplayText, said } from "./tui-format.js";
 import { extensionSessionControl, openHistoryTree } from "./tui-history.js";
 import { inspectorPages } from "./tui-inspect.js";
 import { ListPicker } from "./tui-list-picker.js";
@@ -145,7 +145,7 @@ import { inputLine, openDialog } from "./tui-menu.js";
 import { followHistory, render, streamUpdate, toggleFold, toggleReasoning } from "./tui-render.js";
 import { cancelCodeReviews, stopCodeReview } from "./tui-review.js";
 import { applyModelChoice, captureSessionSetup } from "./tui-settings.js";
-import { shellDraft, shellInput, toggleShellScope } from "./tui-shell.js";
+import { dropOfferedNote, shellDraft, shellInput, toggleShellScope } from "./tui-shell.js";
 import { cycleEffort, initialSlotState } from "./tui-slots.js";
 import {
   ColdCacheLine,
@@ -164,6 +164,7 @@ import { TasksView } from "./tui-tasks.js";
 import { TextEditor } from "./tui-text-editor.js";
 import { TurnLines } from "./turn-line.js";
 import {
+  type Component,
   Container,
   Editor,
   Input,
@@ -182,6 +183,7 @@ import {
   VStack,
   visibleWidth,
 } from "./ui/index.js";
+import { decodePrintableKey, PASTE_START } from "./ui/keys.js";
 import type { LoadedUserShellHandler } from "./user-shell.js";
 
 export type TuiAppDeps = {
@@ -512,9 +514,37 @@ export function createTuiApp(
   /** 空闲时上一次没有别的用途的 Esc 的时刻;双击判断用。 */
   let lastEscapeAt = 0;
   let headerLead = "";
-  const header = new Block((width) => headerLine(headerLead, headerPlace, width), {
-    truncate: true,
-  });
+  const headerBlock = new Block(
+    (width) =>
+      headerLine(
+        headerLead,
+        {
+          ...headerPlace,
+          extras: [...(headerBranch ? [headerBranch] : []), ...headerPlace.extras],
+        },
+        width,
+      ),
+    { truncate: true },
+  );
+  const branchOf = branchReader();
+  /** 工作树名与分支,或当前目录的分支;每次重画时核对,变了才重排首行。 */
+  let headerBranch: string | undefined;
+  const header: Component = {
+    invalidate: () => headerBlock.invalidate(),
+    render(width) {
+      const tree = deps.worktree;
+      const branch = oneLine(
+        (tree && inside(tree.dir, ctx.cwd)
+          ? `worktree ${tree.name} · ${tree.branch}`
+          : branchOf(ctx.cwd)) ?? "",
+      );
+      if (branch !== headerBranch) {
+        headerBranch = branch;
+        headerBlock.invalidate();
+      }
+      return headerBlock.render(width);
+    },
+  };
   // 终端深浅切换时,这几个根画出的行跟着换成当前色板的颜色。
   const stopFollowingTerminal = followTerminal(tui);
   const stopWatchingTheme = watchUserTheme(tui, (message) =>
@@ -865,7 +895,7 @@ export function createTuiApp(
       reasoningBuffer: "",
       loaderTimer: undefined,
       toolNodes: [],
-      openCalls: new Map(),
+      openCalls: [],
       pendingEdits: new Map(),
       reviewFeedback: undefined,
       reasoningNodes: [],
@@ -979,14 +1009,9 @@ export function createTuiApp(
           : c.subtle("target window unknown")
         : contextTag(info);
       const name = sessionName(log.events);
-      const tree = deps.worktree;
-      const inTree = tree !== undefined && inside(tree.dir, ctx.cwd);
       headerPlace = {
-        extras: [
-          inTree ? `worktree ${tree?.name} · ${tree?.branch}` : headBranch(ctx.cwd),
-          name,
-        ].flatMap((part) => (part ? [plainDisplayText(part)] : [])),
-        directory: plainDisplayText(homePath(ctx.cwd)),
+        extras: name ? [oneLine(name)] : [],
+        directory: oneLine(homePath(ctx.cwd)),
       };
       // 印章之后的部分每次完整更新时算一遍;动画帧只重画印章,不重读模型与会话信息。
       const named = `${c.bold(c.brand("clarook"))}  ${c.text(modelLabel)}`;
@@ -1612,11 +1637,10 @@ export function createTuiApp(
       // Kitty 协议也报告松开。应用动作只认按下,否则一次 Ctrl+C 先清草稿、松手又弹退出框。
       if (released) return data === originalData ? undefined : { data };
       if (!exiting && !quitPrompt && !ctx.inspector.overlay && !ctx.dialog.overlay) {
-        // 恢复文件后放进来的说明还没改过:这时敲命令是要运行命令,不是在说明后面接着写。
-        if (ctx.view.offeredNote !== undefined && (data === "/" || data === "!")) {
-          if (editor.getText() === ctx.view.offeredNote) editor.setText("");
-          ctx.view.offeredNote = undefined;
-        }
+        // Shift 组合键可能是转义序列;粘贴进来的命令同样算。
+        const typed = decodePrintableKey(data) ?? data;
+        if (/^[/!！]/.test(typed.startsWith(PASTE_START) ? typed.slice(PASTE_START.length) : typed))
+          dropOfferedNote(ctx);
         if (pressed(data, "app.suspend")) {
           suspend();
           return { consume: true };

@@ -31,7 +31,7 @@ import { PIPELINE_STAGES } from "../src/pipeline.js";
 import { planTool } from "../src/plan.js";
 import type { AssistantTurn, Provider } from "../src/provider.js";
 import { setSetting, settingDef } from "../src/settings.js";
-import { STATUS_WIDGETS } from "../src/status-bar.js";
+import { DEFAULT_STATUS_WIDGETS, STATUS_WIDGETS } from "../src/status-bar.js";
 import { createToolSearch } from "../src/tool-discovery.js";
 import { defineTool, type Tool } from "../src/tools.js";
 import { tick } from "./helpers/async.js";
@@ -397,6 +397,18 @@ describe("Agent setup", () => {
     expect(lines.join("\n")).toContain("effort provider default");
     expect(lines.join("\n")).toContain("compact manual");
     expect(lines.every((line) => line.length <= 28)).toBe(true);
+    // 缺省那组读数让位给状态文字:文字占到行尾时一项都不放,不另起几行。
+    for (const lead of [24, 25, 26])
+      expect(
+        renderStatusLayout(
+          "rail",
+          DEFAULT_STATUS_WIDGETS,
+          { context: "context 1k/32k", cache: "cache 73%" },
+          28,
+          undefined,
+          "x".repeat(lead),
+        ),
+      ).toHaveLength(1);
     const inputs = new SessionInputs(join(tmpdir(), `${randomUUID()}.jsonl`), false);
     const { app, term } = boot({ inputs, statusWidgets: [] }, [24, 24]);
     try {

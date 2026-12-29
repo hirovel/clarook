@@ -22,7 +22,7 @@ import { fmtMs, fmtTok, plural } from "./inspector-format.js";
 import { c, G } from "./theme.js";
 import { hangLine } from "./tui-block.js";
 import { plainDisplayText } from "./tui-format.js";
-import { sliceByColumn, visibleWidth } from "./ui/index.js";
+import { sliceByColumn, visibleFormatChars, visibleWidth } from "./ui/index.js";
 
 type RequestEvent = Extract<AgentEvent, { type: "request" }>;
 type Usage = NonNullable<Extract<AgentEvent, { type: "assistant/message" }>["usage"]>;
@@ -314,9 +314,9 @@ export function thinkingLines(
 /** 一次调用的结果写在调用行上的部分:换掉 » 的记号,与接在参数后面的行数、耗时。 */
 export type CallOutcome = { mark: string; meta: string };
 
-/** 调用行:» 是主色,名字加粗,参数次要色;有了结果,同一行换记号、行尾写行数与耗时。 */
+/** 调用行:» 是主色,名字加粗,参数次要色;有了结果,同一行换记号、行尾写行数与耗时。参数里的换行缩到正文列,不能冒充另一次调用。 */
 export function callLine(name: string, args: string, done?: CallOutcome): string {
-  return `${done?.mark ?? c.accent(G.call)} ${c.bold(c.text(plainDisplayText(name)))}  ${c.muted(args)}${done ? `  ${done.meta}` : ""}`;
+  return `${done?.mark ?? c.accent(G.call)} ${c.bold(c.text(visibleFormatChars(plainDisplayText(name))))}  ${c.muted(args.replace(/\n/g, "\n  "))}${done ? `  ${done.meta}` : ""}`;
 }
 
 /** 缺省的结果可见度:模型读过的原文不必再看(read/edit/write/glob/grep 只报行数),命令看尾部,其余看头部。 */

@@ -130,6 +130,32 @@ describe("账簿折叠", () => {
     for (const n of [2, 4, 5, 6]) expect(replay.doc()).toMatch(open(n));
     replay.app.stop();
 
+    // 撞上输出上限的答复也是答复,不自动折起。
+    const cut = new EventLog();
+    cut.append({ type: "session/start", at: "", model: "m", system: "sys" });
+    for (let i = 1; i <= 5; i++) {
+      cut.append({ type: "user/message", at: "", text: `ask ${i}` });
+      cut.append({
+        type: "request",
+        at: "",
+        model: "m",
+        messages: 1,
+        tools: [],
+        estimatedTokens: 10,
+        reason: "turn",
+      });
+      cut.append({
+        type: "assistant/message",
+        at: "",
+        text: `reply number ${i}`,
+        toolCalls: [],
+        stopReason: "length",
+      });
+    }
+    const limited = boot({ log: cut });
+    expect(limited.doc()).toMatch(open(1));
+    limited.app.stop();
+
     // 前置观察者与保存回调都可同步追加;实时摘要的输入规模和旁支顺序必须与重放一致。
     const observedLog = new EventLog();
     const off = observedLog.subscribe((event) => {
@@ -435,9 +461,11 @@ describe("账簿折叠", () => {
     writeFileSync(join(main, ".git", "worktrees", "wt", "HEAD"), `${"a".repeat(40)}\n`);
     const plain = join(root, "plain");
     mkdirSync(plain);
+    const header = (app: { lines(width: number): string[] }) =>
+      stripAnsi(app.lines(110)[0] ?? "").trimEnd();
     const status = (cwd: string) => {
       const { app } = boot({ cwd });
-      const text = stripAnsi(app.lines(110)[0] ?? "").trimEnd();
+      const text = header(app);
       app.stop();
       return text;
     };
@@ -446,6 +474,15 @@ describe("账簿折叠", () => {
     writeFileSync(join(main, ".git", "worktrees", "wt", "HEAD"), "ref: refs/heads/wt-1\n");
     expect(status(linked)).toMatch(/linked · wt-1$/);
     expect(status(plain)).toMatch(/plain$/);
+    // 空闲时在别处切换分支:下一次重画跟上,文件最多两秒读一次。
+    const now = vi.spyOn(Date, "now");
+    const { app } = boot({ cwd: linked });
+    expect(header(app)).toMatch(/· wt-1$/);
+    writeFileSync(join(main, ".git", "worktrees", "wt", "HEAD"), "ref: refs/heads/wt-2\n");
+    now.mockReturnValue(Date.now() + 3000);
+    expect(header(app)).toMatch(/· wt-2$/);
+    app.stop();
+    now.mockRestore();
   });
 });
 

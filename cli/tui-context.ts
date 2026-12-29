@@ -57,6 +57,7 @@ export type ResultRecord = Pick<
 
 /** 屏幕上一次还没有结果的工具调用:一个容器装着调用行、改动预览、子 agent 与将来的结果正文。 */
 export type OpenCall = {
+  event: number;
   callId: string;
   box: Container;
   settle(outcome: CallOutcome): void;
@@ -117,8 +118,8 @@ export type ViewState = {
   /** 工作行的用时刷新计时器。 */
   loaderTimer: ReturnType<typeof setInterval> | undefined;
   toolNodes: Block[];
-  /** 还没有结果的调用:结果到了就写回同一行,正文接在它下面。键与 toolRenderRows 相同。 */
-  openCalls: Map<string, OpenCall>;
+  /** 还没有结果的调用,按画出的先后:结果到了就写回同一行,正文接在它下面。有的供应商给同一回复里的几个调用同一编号,取最早的一个。 */
+  openCalls: OpenCall[];
   /** 恢复文件后放进输入框、还没改过的那段说明:这时输入 / 就换掉它。 */
   offeredNote?: string | undefined;
   /** 还没有结果的 edit 调用:成功后把参数预览换成实际改动。键与 toolRenderRows 相同。 */
@@ -201,7 +202,7 @@ export type TuiContext = {
   /** 循环提示的控制器;同样只活在这个视图里,停止时清掉计时器。 */
   loops: LoopController | undefined;
   tui: TUI;
-  header: Block;
+  header: Component;
   /** 对话流的根容器:步容器与用户消息都挂在它上面。 */
   root: Container;
   /** 新节点现在该进哪个容器:当前步的容器,或(用户消息、回合之外)根。 */

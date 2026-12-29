@@ -46,9 +46,11 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 ### Fixed
 
 - After `/files` restored something, typing a command replaces the suggested note in the input instead of being added to it.
+- The review of a project's resources lists everything the folder can load once it is trusted: extensions named in its `settings.json`, extensions and packages when your own `extensionDiscovery` is `user` or `off`, and the `oauth` values of its MCP servers. Every value takes one line and shows control characters as escapes, so a file name cannot imitate another entry.
+- Line breaks in a tool call's arguments are indented, so they cannot look like another call. Descriptions of skills and templates and folder names in the header no longer pass control characters to the terminal.
 - `/tools` no longer counts tools that are not sent, and says why they are not.
 - Clarook runs git only in repositories that git itself accepts as yours (`safe.directory`). With `projectTrust: always`, a repository that another user of the machine had placed in a parent folder was accepted.
-- `clarook replay` no longer passes terminal control sequences from a session file's model names to the terminal.
+- `clarook replay` no longer passes terminal control sequences from a session file's model names, errors and stop reasons to the terminal.
 - Text you type right after sending a message no longer lands behind the text you just sent, which Enter would then have sent again. It was most likely while a large `@image` was being prepared.
 - Where changes made by shell commands are not recorded, `/diff` and `/files` say so and why, and point to the working tree page.
 - After you saved a key in `/login`, closing the model list with Esc left the session without that key until a restart. The current model now uses it at once; when the current model has no key, the first model of that provider is selected.

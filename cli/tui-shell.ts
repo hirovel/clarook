@@ -34,12 +34,19 @@ export function toggleShellScope(ctx: TuiContext): void {
   ctx.tui.requestRender();
 }
 
+/** 恢复文件后放进来的说明还没改过:这时进命令或 Shell 是要运行命令,说明不能接在后面或变成命令的正文。 */
+export function dropOfferedNote(ctx: TuiContext): void {
+  if (ctx.view.offeredNote !== undefined && ctx.editor.getText() === ctx.view.offeredNote)
+    ctx.editor.setText("");
+}
+
 /** /shell 只准备输入,不执行;面板入口保留现有草稿,参数覆盖须明确确认。 */
 export async function enterShell(ctx: TuiContext, arg: string): Promise<void> {
   if (ctx.inputReading) {
     ctx.note(said("Still preparing your input; enter Shell after it is ready."));
     return;
   }
+  dropOfferedNote(ctx);
   const draft = ctx.editor.getExpandedText();
   const fromCommand = /^\s*\/shell(?:\s|$)/.test(draft);
   if (arg && draft && !fromCommand) {

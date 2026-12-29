@@ -673,9 +673,23 @@ describe("命令选单", () => {
       const offered = app.draft();
       term.feed("/");
       expect(app.draft()).toBe("/");
+      // 没有 Kitty 协议的终端把 Shift+1 发成转义序列;粘贴的命令也一样。
+      for (const [typed, draft] of [
+        ["\x1b[27;2;33~", "!"],
+        ["\x1b[200~/diff\x1b[201~", "/diff"],
+      ] as const) {
+        app.setDraft(offered);
+        term.feed(typed);
+        expect(app.draft()).toBe(draft);
+      }
       app.setDraft(`${offered} See a`);
       term.feed("/");
       expect(app.draft()).toBe(`${offered} See a/`);
+      app.setDraft("");
+      // 进 Shell 时也一样:说明不能变成命令的正文。
+      app.setDraft(offered);
+      await app.command("/shell");
+      expect(app.draft()).toBe("!");
       app.setDraft("");
       expect(doc()).toContain("Restored 2 files. /files → Undo last restore puts them back.");
 

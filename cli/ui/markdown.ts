@@ -201,9 +201,15 @@ const COLUMN_GAP = 2;
 
 /** 代码行折行后接着缩在自己的缩进里,不回到行首;缩得太深时留出一半宽度。 */
 function hangCode(line: string, width: number): string[] {
-  const lead = /^ +/.exec(line)?.[0] ?? "";
+  // 整行着色时颜色序列在缩进前面:数空格时跳过,再接回正文。
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: 匹配的就是颜色序列。
+  const head = /^(?: |\x1b\[[0-9;]*m)+/.exec(line)?.[0] ?? "";
+  const styles = head.replaceAll(" ", "");
+  const lead = " ".repeat(head.length - styles.length);
   if (!lead || line.includes("\n") || lead.length > width / 2) return wrapTextWithAnsi(line, width);
-  return wrapTextWithAnsi(line.slice(lead.length), width - lead.length).map((part) => lead + part);
+  return wrapTextWithAnsi(styles + line.slice(head.length), width - lead.length).map(
+    (part) => lead + part,
+  );
 }
 const sum = (values: number[]): number => values.reduce((a, b) => a + b, 0);
 
