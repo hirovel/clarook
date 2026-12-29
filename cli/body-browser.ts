@@ -86,7 +86,6 @@ export class BodyBrowser {
       truncateToWidth(
         group.compactTitle && visibleWidth(group.title) > width ? group.compactTitle : group.title,
         width,
-        "…",
       );
     let focus = 0;
     for (const [i, block] of this.blocks.entries()) {
@@ -94,7 +93,7 @@ export class BodyBrowser {
       const open = this.expanded.has(block.id);
       if (selected) focus = lines.length;
       if (block.group && block.group.id !== this.blocks[i - 1]?.group?.id)
-        lines.push(c.muted(truncateToWidth(`  ${groupTitle(block.group)}`, width, "…")));
+        lines.push(c.muted(truncateToWidth(`  ${groupTitle(block.group)}`, width)));
       if (block.divider)
         lines.push(
           c.subtle(truncateToWidth(`── ${block.divider} ${"─".repeat(width)}`, width, "")),
@@ -102,10 +101,10 @@ export class BodyBrowser {
       const title = `${selected ? G.cursor : " "} [${open ? "−" : "+"}] ${block.title}`;
       lines.push(
         selected
-          ? selectedText(truncateToWidth(title, width, "…"))
-          : c.text(truncateToWidth(title, width, "…")),
+          ? selectedText(truncateToWidth(title, width))
+          : c.text(truncateToWidth(title, width)),
       );
-      lines.push(c.muted(truncateToWidth(`    ${block.meta}`, width, "…")));
+      lines.push(c.muted(truncateToWidth(`    ${block.meta}`, width)));
       if (open) {
         let cached = this.formatted.get(block.id);
         if (!cached || cached.version !== block.version || cached.width !== width) {
@@ -119,7 +118,7 @@ export class BodyBrowser {
           this.formatted.set(block.id, cached);
         }
         for (const line of cached.lines) lines.push(line);
-      } else lines.push(c.subtle(truncateToWidth(`    ${block.preview || "(empty)"}`, width, "…")));
+      } else lines.push(c.subtle(truncateToWidth(`    ${block.preview || "(empty)"}`, width)));
       lines.push("");
     }
     const reveal = this.reveal;

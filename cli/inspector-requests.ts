@@ -30,20 +30,23 @@ import { prefixBreaks, unchangedTextPrefix } from "./input-comparison.js";
 import {
   cacheUsageLines,
   clock,
+  field,
   firstLine,
   fmtMs,
   fmtTok,
+  heading,
   imageSlots,
   indent,
   messageTokens,
   pctOf,
   plural,
   roleLabel,
+  shareLines,
 } from "./inspector-format.js";
 import type { RequestRecording } from "./session-records.js";
 import { c, G, selectedText } from "./theme.js";
 import { plainDisplayText, visibleSourceText } from "./tui-format.js";
-import { truncateToWidth } from "./ui/index.js";
+import { stripTerminalSequences, truncateToWidth, visibleWidth } from "./ui/index.js";
 
 type RequestEvent = Extract<AgentEvent, { type: "request" }>;
 type AssistantEvent = Extract<AgentEvent, { type: "assistant/message" }>;
@@ -320,23 +323,28 @@ export function requestPrefix(
   };
 }
 
-/** 列表与详情标题共用的一段:前缀状态加供应商报告的缓存命中;缺失写 not reported,不当作 0%。 */
+/** 供应商报告的缓存命中;缺失写 not reported,不当作 0%。 */
+function cacheShare(rec: RequestRecord): string {
+  const u = requestUsage(rec);
+  const hit = u?.cacheReadTokens;
+  if (hit === undefined || !u) return "not reported";
+  return Number.isFinite(hit) && hit >= 0 && u.inputTokens > 0 && hit <= u.inputTokens
+    ? pctOf(hit, u.inputTokens)
+    : "unavailable";
+}
+
+const changedPrefix = (state: Extract<PrefixState, { kind: "changed" }>, at: string): string =>
+  `changed at ${at}${state.at}${state.breaks.length ? ` (${state.breaks.join(", ")})` : ""}`;
+
+/** 详情标题的一段:前缀状态加缓存命中。 */
 export function prefixCacheLabel(state: PrefixState, rec: RequestRecord): string {
   const prefix =
     state.kind === "first"
       ? "first request"
       : state.kind === "kept"
         ? "prefix kept"
-        : `prefix changed at message ${state.at}${state.breaks.length ? ` (${state.breaks.join(", ")})` : ""}`;
-  const u = requestUsage(rec);
-  const hit = u?.cacheReadTokens;
-  const cache =
-    hit === undefined || !u
-      ? "cache not reported"
-      : Number.isFinite(hit) && hit >= 0 && u.inputTokens > 0 && hit <= u.inputTokens
-        ? `cache ${pctOf(hit, u.inputTokens)}`
-        : "cache unavailable";
-  return `${prefix} · ${cache}`;
+        : `prefix ${changedPrefix(state, "message ")}`;
+  return `${prefix} · cache ${cacheShare(rec)}`;
 }
 
 // ---------- 请求列表 ----------
@@ -351,156 +359,228 @@ export function largestInput(records: readonly RequestRecord[]): number {
 /** 一次请求的输入:实心是缓存命中,空心是这次重新读的。没有实测用量时留空,不拿估算冒充。 */
 function inputBar(rec: RequestRecord, largest: number): string {
   const u = requestUsage(rec);
-  if (!u || !(u.inputTokens > 0) || largest <= 0) return " ".repeat(INPUT_CELLS);
+  if (!u || !(u.inputTokens > 0) || largest <= 0) return "";
   const cells = Math.max(1, Math.round((u.inputTokens / largest) * INPUT_CELLS));
   const hit = Math.min(1, Math.max(0, (u.cacheReadTokens ?? 0) / u.inputTokens));
   const cached = Math.round(hit * cells);
-  return `${"█".repeat(cached)}${"░".repeat(cells - cached)}`.padEnd(INPUT_CELLS);
+  return `${"█".repeat(cached)}${"░".repeat(cells - cached)}`;
 }
 
-/** compare 是前缀与缓存段,放在行尾,窄屏不挤掉错误与停止原因;给出时缓存改由它以比例显示,不再在实测里重复 token 数。 */
-function listParts(
-  rec: RequestRecord,
-  largest: number,
-  compare?: string,
-): { head: string; tail: string } {
-  const head = `#${rec.n}`.padEnd(4);
-  // 界面里(有 compare)一行装不下供应商名,打开请求看全名;replay 逐行打印时写全。
-  // replay 直接打到终端:会话文件可能是别人给的。
-  const model = plainDisplayText(
-    `${rec.request.selectedModel ? `${rec.request.selectedModel} → ` : ""}${rec.request.provider && !compare ? `${rec.request.provider}/` : ""}${rec.request.model}`,
-  );
-  const u = requestUsage(rec);
-  // 有实测输入就不写发送前的估算:同一个量写两遍会把行尾的前缀状态挤出去;估算在详情页。
-  const sent = `${plural(rec.request.messages, "msg")}${rec.request.estimatedTokens === null ? "  native context size unknown" : u ? "" : `  ≈${fmtTok(rec.request.estimatedTokens)}`}`;
-  const measured = u
-    ? `→ ${fmtTok(u.inputTokens)}${!compare && u.cacheReadTokens !== undefined ? ` (cache ${fmtTok(u.cacheReadTokens)})` : ""}  +${fmtTok(u.outputTokens)}`
-    : "→ no usage";
-  let tail: string;
-  if (rec.error) {
-    tail = `${c.danger(`✗ ${rec.error.status ?? ""} ${firstLine(rec.error.error)}`.trim())}${rec.usage ? `  ${measured}` : ""}`;
-  } else if (rec.response) {
-    tail = `${measured}  ${fmtMs(rec.response.latencyMs)}  ${rec.response.stopReason}`;
-  } else if (rec.usage) {
-    tail = `${u ? measured : "→ usage not provided"}  returned${rec.ended ? ` · ${rec.ended}` : ""}`;
-  } else if (rec.compaction) {
-    tail = "→ operation completed · individual usage unavailable";
-  } else if (rec.ended) {
-    tail = rec.ended;
-  } else {
-    tail = rec.request.reason === "compaction" ? "… no result" : "… in progress";
+/** 请求种类写在模型前面:一眼分出正常步、压缩摘要、溢出重发;这一格被截断也不丢这个信息。 */
+function requestKind(rec: RequestRecord): string {
+  switch (rec.request.reason) {
+    case "overflow-retry":
+      return "overflow retry · ";
+    case "compaction":
+      return "compaction · ";
+    case "branch-summary":
+      return "branch summary · ";
+    case "side":
+      return rec.goal ? "goal check · " : "side · ";
+    default:
+      return "";
   }
-  const retry = rec.retries.length > 0 ? `  retries ${rec.retries.length}` : "";
-  // 请求种类放在前面:一眼分出正常步、压缩摘要、溢出重发;行尾被截断也不丢这个信息。
-  const kind =
-    rec.request.reason === "overflow-retry"
-      ? "overflow retry  "
-      : rec.request.reason === "compaction"
-        ? "compaction  "
-        : rec.request.reason === "branch-summary"
-          ? "branch summary  "
-          : rec.request.reason === "side"
-            ? rec.goal
-              ? "goal check  "
-              : "side  "
-            : "";
-  return {
-    head: `${head} ${clock(rec.request.at)}  ${inputBar(rec, largest)}  ${model}  ${kind}${sent}`,
-    tail: `${tail}${retry}${compare ? `  ${compare}` : ""}`,
+}
+
+/** 没有正常回复的请求:一句话占住数字列的位置。measured 表示用量已经写在 in 与 out 两列。 */
+function outcomeText(rec: RequestRecord): { text: string; measured: boolean } | undefined {
+  const u = requestUsage(rec);
+  const measured = u !== undefined && !rec.error;
+  const sent =
+    rec.request.estimatedTokens === null
+      ? "native context size unknown"
+      : `≈${fmtTok(rec.request.estimatedTokens)} sent`;
+  const done = (text: string) => ({ text: u ? text : `${text} · ${sent}`, measured });
+  if (rec.error) {
+    const what = [rec.error.status, firstLine(rec.error.error)].filter(Boolean).join(" ");
+    const usage = u ? ` · ${fmtTok(u.inputTokens)} in · ${fmtTok(u.outputTokens)} out` : "";
+    return done(`${c.danger(`✗ ${what}`)}${usage}`);
+  }
+  if (rec.response) return undefined;
+  if (rec.usage)
+    return done(`${u ? "returned" : "usage not provided"}${rec.ended ? ` · ${rec.ended}` : ""}`);
+  if (rec.compaction) return done("operation completed · individual usage unavailable");
+  if (rec.ended) return done(rec.ended);
+  return done(rec.request.reason === "compaction" ? "… no result" : "… in progress");
+}
+
+type Column = "n" | "time" | "bar" | "model" | "msgs" | "in" | "out" | "latency" | "stop" | "cache";
+
+/** 列的次序与列名;数字右对齐。前缀列在最后,长度不定,不在这里。 */
+const COLUMNS: readonly { id: Column; name: string; right?: true }[] = [
+  { id: "n", name: "#" },
+  { id: "time", name: "time" },
+  { id: "bar", name: "█ cached" },
+  { id: "model", name: "model" },
+  { id: "msgs", name: "msgs", right: true },
+  { id: "in", name: "in", right: true },
+  { id: "out", name: "out", right: true },
+  { id: "latency", name: "latency", right: true },
+  { id: "stop", name: "stop" },
+  { id: "cache", name: "cache", right: true },
+];
+
+const MODEL_MAX = 24;
+const MODEL_MIN = 12;
+/** 前缀列至少放得下 "changed at 12"。 */
+const PREFIX_MIN = 13;
+
+/**
+ * 请求列表:一行一请求,列宽按整个会话算,滚动时列不动。检视器与 replay 共用;replay 不给宽度,各列写全。
+ * 编号、输入条、模型、in、out、stop、cache 总在。放不下时按固定次序丢:先丢 latency,再丢 time,再丢 msgs,
+ * 最后丢前缀;丢了一列后还放得下的后一列照留。仍放不下就截短模型名。
+ */
+export function requestTable(
+  records: readonly RequestRecord[],
+  opts: {
+    width?: number;
+    /** 前缀与上一次对话请求的比较;replay 不算它。只对画出来的行调用。 */
+    prefix?: (rec: RequestRecord) => PrefixState;
+  } = {},
+): { header: string; row: (rec: RequestRecord, selected: boolean) => string } {
+  const width = opts.width ?? Number.POSITIVE_INFINITY;
+  const largest = largestInput(records);
+  // replay 直接打到终端:会话文件可能是别人给的。界面里供应商名在详情标题。
+  const model = (rec: RequestRecord) =>
+    plainDisplayText(
+      `${requestKind(rec)}${rec.request.selectedModel ? `${rec.request.selectedModel} → ` : ""}${rec.request.provider && !opts.prefix ? `${rec.request.provider}/` : ""}${rec.request.model}`,
+    );
+  const input = (rec: RequestRecord) => {
+    const u = requestUsage(rec);
+    return u ? fmtTok(u.inputTokens) : `≈${fmtTok(rec.request.estimatedTokens)}`;
   };
-}
-
-export function listRow(
-  rec: RequestRecord,
-  selected: boolean,
-  largest: number,
-  compare?: string,
-): string {
-  const { head, tail } = listParts(rec, largest, compare);
-  const body = `${head}  ${tail}`;
-  return `${selected ? selectedText(G.cursor) : " "} ${selected ? selectedText(body) : c.muted(body)}`;
-}
-
-/** 窄屏的第二行专门留给结果,避免缓存、输出和停止原因被右侧截断。 */
-export function narrowListRows(
-  rec: RequestRecord,
-  selected: boolean,
-  largest: number,
-  compare?: string,
-): string[] {
-  const { head, tail } = listParts(rec, largest, compare);
-  const tone = selected ? selectedText : c.muted;
-  return [`${selected ? selectedText(G.cursor) : " "} ${tone(head)}`, `  ${tone(tail)}`];
+  const widest = (least: number, text: (rec: RequestRecord) => string) =>
+    records.reduce((most, rec) => Math.max(most, visibleWidth(text(rec))), least);
+  const modelWidth = widest(5, model);
+  const widths: Record<Column, number> = {
+    n: Math.max(2, `#${records.length}`.length),
+    time: 8,
+    bar: INPUT_CELLS,
+    model: Number.isFinite(width) ? Math.min(MODEL_MAX, modelWidth) : modelWidth,
+    msgs: widest(4, (rec) => String(rec.request.messages)),
+    in: widest(4, (rec) => (outcomeText(rec) ? "" : input(rec))),
+    out: 4,
+    latency: 7,
+    stop: widest(4, (rec) => rec.response?.stopReason ?? ""),
+    cache: 5,
+  };
+  const shown = new Set<Column>(["n", "bar", "model", "in", "out", "stop", "cache"]);
+  // 光标两列,列与列之间两列。
+  const used = () =>
+    2 + COLUMNS.reduce((sum, { id }) => sum + (shown.has(id) ? widths[id] + 2 : 0), -2);
+  const prefixShown = opts.prefix !== undefined && used() + 2 + PREFIX_MIN <= width;
+  const room = width - (prefixShown ? 2 + PREFIX_MIN : 0);
+  for (const id of ["msgs", "time", "latency"] as const)
+    if (used() + widths[id] + 2 <= room) shown.add(id);
+  if (used() > width) widths.model = Math.max(MODEL_MIN, widths.model - (used() - width));
+  const columns = COLUMNS.filter(({ id }) => shown.has(id));
+  const align = (text: string, { id, right }: (typeof COLUMNS)[number]) => {
+    // 截断会带颜色复位:去掉它,后面的列才和这一行同色。
+    const cut =
+      visibleWidth(text) > widths[id]
+        ? stripTerminalSequences(truncateToWidth(text, widths[id]))
+        : text;
+    const space = " ".repeat(Math.max(0, widths[id] - visibleWidth(cut)));
+    return right ? space + cut : cut + space;
+  };
+  const cell = (rec: RequestRecord, id: Column): string => {
+    const u = requestUsage(rec);
+    switch (id) {
+      case "n":
+        return `#${rec.n}`;
+      case "time":
+        return clock(rec.request.at);
+      case "bar":
+        return inputBar(rec, largest);
+      case "model":
+        return model(rec);
+      case "msgs":
+        return String(rec.request.messages);
+      case "in":
+        return input(rec);
+      case "out":
+        return fmtTok(u?.outputTokens);
+      case "latency":
+        return fmtMs(rec.response?.latencyMs);
+      case "stop":
+        return rec.response?.stopReason ?? "";
+      case "cache": {
+        const share = cacheShare(rec);
+        return share.endsWith("%") ? share : "—";
+      }
+    }
+  };
+  const prefixText = (rec: RequestRecord) => {
+    const state = opts.prefix?.(rec);
+    return state?.kind === "changed" ? changedPrefix(state, "") : (state?.kind ?? "");
+  };
+  return {
+    header: `  ${columns.map((column) => align(column.name, column)).join("  ")}${prefixShown ? "  prefix" : ""}`,
+    row(rec, selected) {
+      const outcome = outcomeText(rec);
+      // 有用量的请求各列照填,说明写在最后;没有用量的从 in 列起写说明。
+      const from = outcome && !outcome.measured ? COLUMNS.findIndex(({ id }) => id === "in") : -1;
+      const cells = columns.filter((column) => from < 0 || COLUMNS.indexOf(column) < from);
+      const filled = cells.map((column) => align(cell(rec, column.id), column)).join("  ");
+      const over = (text: string) => visibleWidth(filled) + 2 + visibleWidth(text) > width - 2;
+      // 说明在列后面放不下时:没有用量的紧跟在最后一格的文字后面,窄屏上先看见失败原因;
+      // 有用量的,缓存比例更要紧,不够写前缀列那么宽就不写说明,详情第一页有。
+      const said = outcome?.measured && over(" ".repeat(PREFIX_MIN)) ? "" : (outcome?.text ?? "");
+      const tight = said && !outcome?.measured && over(said) ? filled.trimEnd() : filled;
+      const notes = [
+        ...(rec.retries.length > 0
+          ? [`${rec.retries.length} ${rec.retries.length === 1 ? "retry" : "retries"}`]
+          : []),
+        ...(prefixShown && !outcome ? [prefixText(rec)] : []),
+      ].join(" · ");
+      const body = [tight, ...(said ? [said] : []), ...(notes ? [notes] : [])].join("  ");
+      const line = Number.isFinite(width) ? truncateToWidth(body, width - 2) : body.trimEnd();
+      return `${selected ? selectedText(G.cursor) : " "} ${selected ? selectedText(line) : c.muted(line)}`;
+    },
+  };
 }
 
 // ---------- 请求详情的七个分区 ----------
 
-/** 只概括当前请求边界内的事实,不把工具结果冒充本次模型已经看到的内容。 */
-export function exchangeLines(
+const REASONS: Record<RequestEvent["reason"], string> = {
+  turn: "turn",
+  "overflow-retry": "resend after overflow compaction",
+  compaction:
+    "summary request from the compaction strategy (the context is sent in exchange for a summary)",
+  "branch-summary": "branch summary request (departing route only; explicit history navigation)",
+  side: "side question (/btw): the next request's messages plus the question; the answer is not added to the conversation",
+};
+
+/**
+ * 详情第一页:概要、用量、缓存、记录四节,每个数只写一处;已在标题里的模型不再写。
+ * 只概括当前请求边界内的事实,不把工具结果冒充本次模型已经看到的内容。
+ */
+export function summaryLines(
   events: readonly AgentEvent[],
   rec: RequestRecord,
   messages: Message[],
   previous: { n: number; messages: Message[] } | undefined,
   recording: RequestRecording | undefined,
+  width: number,
 ): string[] {
+  const r = rec.request;
+  const u = requestUsage(rec);
+  const native = r.operation === "compact";
+  const row = (k: string, v: string, paint?: (s: string) => string) => field(k, v, width, paint);
+  const note = (text: string) => `  ${c.subtle(text)}`;
   const next = events.findIndex((e, i) => i > rec.index && e.type === "request");
   const after = events.slice(rec.index + 1, next < 0 ? events.length : next);
   const unknown =
     rec.results.filter((e) => e.outcome === "unknown").length +
     after.filter((e) => e.type === "tool/unresolved").length;
   const keep = unchangedTextPrefix(previous?.messages, messages);
-  return [
-    c.bold(c.text("Round trip")),
-    c.text(
-      `Input: ${plural(messages.length, "message")} from the log · ${plural(rec.request.tools.length, "tool")}`,
-    ),
-    c.muted(
-      previous
-        ? `vs #${previous.n}: ${keep}/${previous.messages.length} previous message texts kept as prefix · ${messages.length - keep} following messages`
-        : "First request: no earlier input to compare",
-    ),
-    c.text(
-      `Response: ${rec.error ? "request failed" : rec.response ? `${rec.response.stopReason} · ${rec.response.toolCalls.length} tool calls` : (rec.ended ?? (rec.usage ? "request returned" : "no result recorded yet"))}`,
-    ),
-    c.muted(
-      `After response: ${rec.results.length} tool results · ${unknown} unknown · ${next < 0 ? "no next request recorded" : `next input is #${rec.n + 1}`}`,
-    ),
-    ...cacheUsageLines(requestUsage(rec)).map(c.muted),
-    c.subtle(
-      `HTTP body: ${recording?.attempts?.length ? `${plural(recording.attempts.length, "attempt")} recorded before dispatch; open 5 to read` : "not captured; 5 shows reconstruction when possible"}`,
-    ),
-    c.subtle(
-      `HTTP responses: ${recording?.attempts?.length ? `${plural(recording.attempts.length, "attempt")} recorded` : "not available here"}`,
-    ),
-    ...(recording?.error ? [c.danger(recording.error)] : []),
-    ...(recording?.attempts?.map((a) =>
-      c.muted(
-        `Attempt ${a.n}: ${a.status === undefined ? "no HTTP response" : `HTTP ${a.status}`} · capture ${a.state}`,
-      ),
-    ) ?? []),
-    c.muted("3 input · 4 tools · 5 HTTP body · 6 response · 7 recorded events"),
-  ];
-}
+  const calls = rec.response?.toolCalls.length ?? 0;
 
-export function summaryLines(rec: RequestRecord, messages: Message[]): string[] {
-  const r = rec.request;
-  const u = requestUsage(rec);
-  const total = messages.reduce((n, m) => n + messageTokens(m), 0);
-  const row = (k: string, v: string) => `${c.muted(k.padEnd(12))} ${c.text(v)}`;
-  const REASONS = {
-    turn: "turn",
-    "overflow-retry": "resend after overflow compaction",
-    compaction:
-      "summary request from the compaction strategy (the context is sent in exchange for a summary)",
-    "branch-summary": "branch summary request (departing route only; explicit history navigation)",
-    side: "side question (/btw): the next request's messages plus the question; the answer is not added to the conversation",
-  } as const;
-  const lines = [
-    row("time", `${r.at}`),
-    row("model", r.model),
+  const summary = [
+    row("time", r.at),
     row(
       "reason",
-      r.operation === "compact"
+      native
         ? "native compact request"
         : rec.goal
           ? "goal check (/goal): the next request's messages plus the condition; the verdict is not added to the conversation"
@@ -508,83 +588,124 @@ export function summaryLines(rec: RequestRecord, messages: Message[]): string[] 
     ),
     row(
       "effort",
-      r.operation === "compact"
-        ? "not applicable to native compact"
-        : (r.effort ?? "not sent (Model default)"),
+      native ? "not applicable to native compact" : (r.effort ?? "not sent (Model default)"),
     ),
     ...(r.maxTokens !== undefined
       ? [row("output limit", `${r.maxTokens} tokens (this request)`)]
       : []),
+    row("sent", `${plural(r.messages, "message")} · ${plural(r.tools.length, "tool")}`),
     row(
-      "sent",
-      `${plural(r.messages, "message")} · ${plural(r.tools.length, "tool")} · ${r.estimatedTokens === null ? "native context size unknown" : `estimated ${r.estimatedTokens} tok`}`,
+      "text prefix",
+      previous
+        ? `${keep} of ${previous.messages.length} messages of #${previous.n} kept · ${messages.length - keep} after them`
+        : "first request; no earlier input to compare",
     ),
-    row(
-      "estimate",
-      "Recorded local estimate: valid prior usage plus a text tail, or known message text and tool definitions (chars/4). Older recordings may omit tools. Images, opaque blocks and provider framing have no local estimate.",
-    ),
+    ...(rec.compaction?.strategy ? [row("strategy", rec.compaction.strategy)] : []),
+    ...(rec.error
+      ? [row("failed", `${rec.error.status ?? ""} ${rec.error.error}`.trim(), c.danger)]
+      : rec.response
+        ? [
+            row("stop reason", rec.response.stopReason),
+            row("latency", fmtMs(rec.response.latencyMs)),
+            row(
+              "tool calls",
+              calls || rec.results.length || unknown
+                ? `${calls} · ${plural(rec.results.length, "result")}${unknown ? ` · ${unknown} unknown` : ""}`
+                : "none",
+            ),
+          ]
+        : [
+            row("result", rec.ended ?? (rec.usage ? "request returned" : "no result recorded yet")),
+          ]),
+    row("retries", rec.retries.length === 0 ? "none" : `${rec.retries.length}`),
+    ...(next < 0 ? [] : [row("next input", `#${rec.n + 1}`)]),
   ];
-  if (rec.compaction?.strategy) lines.push(row("strategy", rec.compaction.strategy));
-  if (rec.usage && !rec.usage.usage) lines.push(row("usage", "not provided for this return"));
-  else if (!u && r.reason === "compaction")
-    lines.push(row("usage", "individual usage unavailable"));
-  if (rec.ended) lines.push(row("operation", rec.ended));
-  if (rec.compaction?.usage)
-    lines.push(
-      row(
-        "operation total (known usage)",
-        `${rec.compaction.usage.inputTokens} in · ${rec.compaction.usage.outputTokens} out · requests ${(rec.compactionRequests ?? []).map((index) => `#${index}`).join(", ")} (event indices)`,
-      ),
-    );
 
-  if (r.threshold !== undefined && r.estimatedTokens !== null) {
-    const room = r.threshold - r.estimatedTokens;
-    lines.push(
-      row(
-        "threshold",
-        room > 0
-          ? `${r.threshold} tok · ${pctOf(r.estimatedTokens, r.threshold)} used · ${room} tok left before compaction`
-          : `${r.threshold} tok · over by ${-room} tok; recorded compaction actions are in 2 decisions`,
-      ),
-    );
-  }
+  const usage: string[] = [];
   if (u) {
     const drift =
       r.estimatedTokens !== null && r.estimatedTokens > 0 ? u.inputTokens / r.estimatedTokens : 0;
-    lines.push(
+    usage.push(
       row(
         "measured in",
-        `${u.inputTokens} tok${r.estimatedTokens === null ? " (prior estimate unknown)" : ` (${Math.round(drift * 100)}% of estimate)`}${u.cacheReadTokens !== undefined ? ` · cache hit ${u.cacheReadTokens} tok (${pctOf(u.cacheReadTokens, u.inputTokens)})` : ""}`,
+        `${u.inputTokens} tok${r.estimatedTokens === null ? " (prior estimate unknown)" : ` (${Math.round(drift * 100)}% of estimate)`}`,
       ),
-    );
-    lines.push(
       row(
         "measured out",
         `${u.outputTokens} tok${u.reasoningTokens !== undefined ? ` · reasoning ${u.reasoningTokens}` : ""}`,
       ),
     );
+  } else if (rec.usage) usage.push(row("measured", "not provided for this return"));
+  else if (r.reason === "compaction") usage.push(row("measured", "individual usage unavailable"));
+  if (rec.compaction?.usage)
+    usage.push(
+      row(
+        "operation total",
+        `${rec.compaction.usage.inputTokens} in · ${rec.compaction.usage.outputTokens} out · known usage of requests ${(rec.compactionRequests ?? []).map((index) => `#${index}`).join(", ")} (event indices)`,
+      ),
+    );
+  usage.push(
+    row(
+      "estimated in",
+      r.estimatedTokens === null ? "native context size unknown" : `${r.estimatedTokens} tok`,
+    ),
+  );
+  if (r.threshold !== undefined && r.estimatedTokens !== null) {
+    const left = r.threshold - r.estimatedTokens;
+    usage.push(
+      row(
+        "threshold",
+        left > 0
+          ? `${r.threshold} tok · ${pctOf(r.estimatedTokens, r.threshold)} used · ${left} tok left before compaction`
+          : `${r.threshold} tok · over by ${-left} tok; recorded compaction actions are in 2 decisions`,
+      ),
+    );
   }
-  if (rec.response) {
-    lines.push(row("stop reason", rec.response.stopReason));
-    lines.push(row("latency", fmtMs(rec.response.latencyMs)));
-    lines.push(row("tool calls", `${rec.response.toolCalls.length}`));
-  }
-  if (rec.error)
-    lines.push(row("failed", c.danger(`${rec.error.status ?? ""} ${rec.error.error}`.trim())));
-  lines.push(row("retries", rec.retries.length === 0 ? "none" : `${rec.retries.length}`));
-  lines.push("");
-  lines.push(c.muted("share of known message text by role (estimated)"));
+  const total = messages.reduce((n, m) => n + messageTokens(m), 0);
   const byRole = new Map<string, number>();
   for (const m of messages) {
     const k = m.role === "tool" ? `tool result ${m.name}` : m.role;
     byRole.set(k, (byRole.get(k) ?? 0) + messageTokens(m));
   }
-  for (const [k, v] of [...byRole.entries()].sort((a, b) => b[1] - a[1])) {
-    // 不到半格的留空:每项都至少画一格时,0% 与 4% 看上去一样长。
-    const bar = "█".repeat(Math.round((v / Math.max(1, total)) * 24)).padEnd(24);
-    lines.push(`${c.subtle(bar)} ${pctOf(v, total).padStart(4)}  ${c.muted(`${v} tok · ${k}`)}`);
-  }
-  return lines;
+
+  const attempts = recording?.attempts;
+  const cache = cacheUsageLines(u, width);
+  return [
+    heading("Summary"),
+    ...summary,
+    "",
+    heading("Usage"),
+    ...usage,
+    ...shareLines(
+      [...byRole.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([name, tokens]) => ({ name, tokens, share: total > 0 ? tokens / total : 0 })),
+      width,
+    ),
+    note(
+      "Shares are known message text by role. The estimate is prior valid usage plus the text added since, or message text and tool definitions at chars/4. Older recordings may omit tools. Images, opaque blocks and provider framing have no estimate.",
+    ),
+    "",
+    heading("Cache"),
+    ...cache.map((line, i) => `  ${i < 2 ? c.text(line) : c.subtle(line)}`),
+    "",
+    heading("Recording"),
+    row(
+      "HTTP body",
+      attempts?.length
+        ? `${plural(attempts.length, "attempt")} recorded before dispatch; open 5 to read`
+        : "not captured; 5 shows reconstruction when possible",
+    ),
+    ...(attempts?.length
+      ? attempts.map((a) =>
+          row(
+            `attempt ${a.n}`,
+            `${a.status === undefined ? "no HTTP response" : `HTTP ${a.status}`} · capture ${a.state}`,
+          ),
+        )
+      : [row("HTTP response", "not available here")]),
+    ...(recording?.error ? [row("error", recording.error, c.danger)] : []),
+  ];
 }
 
 export function decisionLines(rec: RequestRecord): string[] {
@@ -785,7 +906,7 @@ export function messageBodyLines(m: Message, folded: boolean, prompt?: SystemPro
   if (m.content) {
     lines.push(
       ...(folded
-        ? [c.text(`    ${truncateToWidth(firstLine(content), 120, "…")}`)]
+        ? [c.text(`    ${truncateToWidth(firstLine(content), 120)}`)]
         : indent(content).map((l) => c.text(l))),
     );
   }
@@ -795,7 +916,7 @@ export function messageBodyLines(m: Message, folded: boolean, prompt?: SystemPro
       const args = visibleSourceText(JSON.stringify(tc.args));
       lines.push(
         c.muted(
-          `    » ${visibleSourceText(tc.name)} ${folded ? truncateToWidth(args, 100, "…") : args}  ${c.subtle(visibleSourceText(tc.id))}`,
+          `    » ${visibleSourceText(tc.name)} ${folded ? truncateToWidth(args, 100) : args}  ${c.subtle(visibleSourceText(tc.id))}`,
         ),
       );
     }

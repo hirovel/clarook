@@ -11,7 +11,7 @@ import { copySession, sessionsDir } from "./sessions.js";
 import { c } from "./theme.js";
 import type { SessionTarget, TuiContext } from "./tui-context.js";
 import { canRestoreAfter, restoreAfter, restorePoint } from "./tui-files.js";
-import { plainDisplayText } from "./tui-format.js";
+import { failed, plainDisplayText, said } from "./tui-format.js";
 import { choose, title } from "./tui-menu.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
 import { TextEditor } from "./tui-text-editor.js";
@@ -38,7 +38,7 @@ export async function selectRoute(ctx: TuiContext, position: number, stop = fals
       await ctx.work.waitForIdle();
     } catch (error) {
       // 回合可能因模型错误收尾;停止已发生,空闲后仍按同一规则核对目标。
-      ctx.note(c.danger(`Previous turn ended: ${errorMessage(error)}`));
+      ctx.note(failed(`Previous turn ended: ${errorMessage(error)}`));
     }
   }
   validate();
@@ -62,13 +62,13 @@ async function navigateRoute(
     direction,
   );
   if (result.status === "vetoed") {
-    ctx.note(c.muted(`Session operation vetoed by ${result.source}.`));
+    ctx.note(said(`Session operation vetoed by ${result.source}.`));
   } else if (result.status === "cancelled") {
-    if (action === "summarize") ctx.note(c.muted("Branch summary cancelled; current route kept."));
+    if (action === "summarize") ctx.note(said("Branch summary cancelled; current route kept."));
   } else {
     if (action === "select") await log.checkpoint();
     if (log.recording?.error)
-      ctx.note(c.danger(`History selected; saving failed: ${log.recording.error}`));
+      ctx.note(failed(`History selected; saving failed: ${log.recording.error}`));
   }
   return result.status;
 }
@@ -166,13 +166,13 @@ export async function saveSessionCopy(
   );
   if (checked.status !== "accepted") {
     if (checked.status === "vetoed")
-      ctx.note(c.muted(`Session operation vetoed by ${checked.source}.`));
+      ctx.note(said(`Session operation vetoed by ${checked.source}.`));
     return undefined;
   }
   const copied = await checked.value;
   ctx.note(
-    c.muted(
-      `· ${scope.kind === "tree" ? "duplicated" : "extracted"}: ${copied.events} events → ${copied.file}`,
+    said(
+      `${scope.kind === "tree" ? "duplicated" : "extracted"}: ${copied.events} events → ${copied.file}`,
     ),
   );
   ctx.note(c.subtle(`  Current session unchanged. Resume with: clarook --resume ${copied.file}`));
@@ -376,7 +376,7 @@ export function openHistoryTree(ctx: TuiContext, filter: HistoryFilter = "All no
         note: `${position.current ? "Current position" : position.onRoute ? "Current route" : "Other route"} · source event #${position.event}${label ? ` · Label: ${label}` : ""}`,
         run: () =>
           void positionActions(ctx, position.event).catch((error) =>
-            ctx.note(c.danger(errorMessage(error))),
+            ctx.note(failed(errorMessage(error))),
           ),
       });
     }

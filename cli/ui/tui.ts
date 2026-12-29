@@ -44,6 +44,8 @@ export interface OverlayOptions {
   visible?: (columns: number, rows: number) => boolean;
   /** 只显示,不抢焦点。 */
   nonCapturing?: boolean;
+  /** 停靠在底部的面板:顶上画一条线与正文分开,高度至少 cover 行,把下面的输入区整个盖住。 */
+  dock?: { rule: (width: number) => string; cover: (width: number) => number };
 }
 export interface OverlayHandle {
   hide(): void;
@@ -401,6 +403,13 @@ export abstract class TuiBase extends Container implements TUI {
         const maxHeight =
           limit === undefined ? undefined : Math.max(1, Math.min(limit, availableHeight));
         let lines = overlay.component.render(width);
+        if (options.dock) {
+          // 面板自己就占满了屏幕时不再加线。
+          if (lines.length < rows) lines = [options.dock.rule(width), ...lines];
+          const cover = Math.min(rows, options.dock.cover(width));
+          if (lines.length < cover)
+            lines = [...lines, ...Array<string>(cover - lines.length).fill("")];
+        }
         if (maxHeight !== undefined && lines.length > maxHeight) lines = lines.slice(0, maxHeight);
         const anchor = options.anchor ?? "center";
         // 位置:明确给了行列就用(百分比表示在可用范围里的位置),否则按锚点。

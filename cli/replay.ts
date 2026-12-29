@@ -18,13 +18,7 @@ import {
   compactionLines,
   compactionRow,
 } from "./inspector-compactions.js";
-import {
-  collectRequests,
-  decisionLines,
-  largestInput,
-  listRow,
-  sentLines,
-} from "./inspector-requests.js";
+import { collectRequests, decisionLines, requestTable, sentLines } from "./inspector-requests.js";
 import { readRequestRecording } from "./session-records.js";
 
 const USAGE_LINE =
@@ -69,9 +63,10 @@ if (listing) {
     `\n${log.events.length} events · ${records.length} requests · ${deriveMessages(log.events).length} messages visible to the model`,
   );
   console.log("─".repeat(72));
-  // 一行一请求,与 TUI 检视器列表同一份渲染。
-  const largest = largestInput(records);
-  for (const r of records) console.log(listRow(r, false, largest));
+  // 一行一请求,与 TUI 检视器列表同一份列与渲染。
+  const table = requestTable(records);
+  console.log(table.header);
+  for (const r of records) console.log(table.row(r, false));
 }
 if (listing && compactions.length > 0 && !flags.includes("--compaction")) {
   console.log(`\n${compactions.length} compactions (--compaction N to compare):`);

@@ -23,9 +23,11 @@ import { isGoalCheck } from "./goal.js";
 import { strategyLabel } from "./inspector-compactions.js";
 import {
   clock,
+  field,
   firstLine,
   fmtMs,
   fmtTok,
+  heading,
   imageSlots,
   indent,
   modelOperationLabel,
@@ -36,7 +38,7 @@ import { collectRequests, type RequestRecord } from "./inspector-requests.js";
 import { keyLabel } from "./keybindings.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
-import { truncateToWidth } from "./ui/index.js";
+import { stripTerminalSequences, truncateToWidth } from "./ui/index.js";
 
 export const EVENT_FILTERS = ["all", "conversation", "kernel", "changes", "extensions"] as const;
 export type EventFilter = 1 | 2 | 3 | 4 | 5;
@@ -538,6 +540,15 @@ export function eventSummary(
   }
 }
 
+const SEES_WIDTH = 13;
+/** 一句话那一列的宽度:去掉光标、编号、时刻、类型、token 数与右列。 */
+const eventTextWidth = (width: number) =>
+  Math.max(10, width - (2 + 6 + 10 + 18 + 1 + 5 + 2 + SEES_WIDTH));
+
+/** 事件页的列名,与 eventLine 的列对齐。 */
+export const eventHeader = (width: number, narrow: boolean): string =>
+  `  ${"#".padEnd(6)}${"time".padEnd(10)}${"type".padEnd(18)}${narrow ? "" : `${"what".padEnd(eventTextWidth(width))} `}${"≈tok".padStart(5)}  model sees`;
+
 /**
  * 事件列表的行:下标、时间、类型、一句话、token、模型眼里的状态。
  * 宽屏一行;narrow 时与请求页一样两行一条:第一行是短列,第二行整行给一句话。
@@ -570,16 +581,16 @@ export function eventLine(
   const seesText = sees.changed ? c.notice(sees.text) : c.subtle(sees.text);
   const tok = (s.tok === undefined ? "" : String(s.tok)).padStart(5);
   if (opts.narrow) {
-    const head = `${`#${i}`.padEnd(5)} ${clock(e.at)}  ${e.type.padEnd(16)} ${tok}`;
-    const what = truncateToWidth(`${s.sign} ${s.text}`, Math.max(10, opts.width - 6), "…");
-    return [`${cursor}   ${tone(head)}  ${seesText}`, `      ${tone(what)}`];
+    const head = `${`#${i}`.padEnd(5)} ${clock(e.at)}  ${e.type.padEnd(17)} ${tok}`;
+    const what = truncateToWidth(`${s.sign} ${s.text}`, Math.max(10, opts.width - 4));
+    return [`${cursor} ${tone(head)}  ${seesText}`, `    ${tone(what)}`];
   }
-  const fixed = 2 + 6 + 10 + 17 + 2 + 6 + 2 + 13;
-  const w = Math.max(10, opts.width - fixed);
+  const w = eventTextWidth(opts.width);
   // 第四个参数按显示宽度补齐:宽字符(中日韩)一个字占两列,按码元补会把右边的列顶歪。
-  const what = truncateToWidth(`${s.sign} ${s.text}`, w, "…", true);
-  const body = `${`#${i}`.padEnd(5)} ${clock(e.at)}  ${e.type.padEnd(16)} ${what} ${tok}`;
-  return [`${cursor}   ${tone(body)}  ${seesText}`];
+  // 截断会带颜色复位:去掉它,后面的列才和这一行同色。
+  const what = stripTerminalSequences(truncateToWidth(`${s.sign} ${s.text}`, w, "…", true));
+  const body = `${`#${i}`.padEnd(5)} ${clock(e.at)}  ${e.type.padEnd(17)} ${what} ${tok}`;
+  return [`${cursor} ${tone(body)}  ${seesText}`];
 }
 
 /** 详情第一页:按字段排版。 */
@@ -588,9 +599,10 @@ export function eventViewLines(
   i: number,
   recordingDirectory?: string,
   records?: readonly RequestRecord[],
+  width?: number,
 ): string[] {
   const e = events[i] as AgentEvent;
-  const row = (k: string, v: string) => `${c.muted(k.padEnd(12))} ${c.text(v)}`;
+  const row = (k: string, v: string) => field(k, v, width);
   // 请求编号给人读,事件下标给 Events 页定位;两个都写。
   const requestRow = (index: number) => {
     const n = requestNumber(events, index, records);
@@ -598,8 +610,8 @@ export function eventViewLines(
   };
   const block = (title: string, text: string, tone: (s: string) => string = c.muted) => [
     "",
-    c.bold(c.muted(title)),
-    ...indent(text).map(tone),
+    heading(title),
+    ...indent(text, "  ").map(tone),
   ];
   const out: string[] = [];
   switch (e.type) {
@@ -1025,7 +1037,7 @@ export function eventViewLines(
       out.push(...block("payload", JSON.stringify(e.payload, null, 2), c.subtle));
       break;
   }
-  out.unshift(`${c.muted("at".padEnd(12))} ${c.text(e.at)}`);
+  out.unshift(field("at", e.at, width));
   return out;
 }
 
@@ -1034,6 +1046,7 @@ export function projectionLines(
   events: readonly AgentEvent[],
   i: number,
   provider?: Provider,
+  width?: number,
 ): string[] {
   const e = events[i] as AgentEvent;
   const out: string[] = [];
@@ -1096,9 +1109,7 @@ export function projectionLines(
   }
   const comp = composeContext(events);
   const k = comp.provenance.findIndex((p) => p.event === i);
-  out.push(
-    `${c.muted("now".padEnd(12))} ${sees.changed ? c.notice(sees.text) : c.text(sees.text)}`,
-  );
+  out.push(field("now", sees.text, width, sees.changed ? c.notice : c.text));
   if (e.type === "context/branch")
     out.push(
       c.muted(
@@ -1113,11 +1124,15 @@ export function projectionLines(
       // 当前adapter不能解释旧窗口时保留原文,不伪造线路位置。
     }
     out.push(
-      `${c.muted("position".padEnd(12))} ${c.text(`${k + 1} of ${comp.messages.length}${wire === undefined ? "" : wire < 0 ? " · top-level field" : ` · messages[${wire}]`}`)}`,
+      field(
+        "position",
+        `${k + 1} of ${comp.messages.length}${wire === undefined ? "" : wire < 0 ? " · top-level field" : ` · messages[${wire}]`}`,
+        width,
+      ),
     );
     const stages = comp.provenance[k]?.stages ?? [];
     out.push(
-      `${c.muted("stages".padEnd(12))} ${c.text(stages.length > 0 ? stages.join(" → ") : "verbatim from the event")}`,
+      field("stages", stages.length > 0 ? stages.join(" → ") : "verbatim from the event", width),
     );
   } else {
     const ed = editState(events);
@@ -1125,20 +1140,26 @@ export function projectionLines(
     if (ed.dropped.has(i)) {
       const by = events.findIndex((x) => x.type === "context/drop" && x.target === i);
       out.push(
-        `${c.muted("since".padEnd(12))} ${c.text(`event #${by}${(events[by] as { note?: string } | undefined)?.note ? ` · ${(events[by] as { note?: string }).note}` : ""}`)}`,
+        field(
+          "since",
+          `event #${by}${(events[by] as { note?: string } | undefined)?.note ? ` · ${(events[by] as { note?: string }).note}` : ""}`,
+          width,
+        ),
       );
     } else if (state.summary && i >= state.coversFrom && i < state.coversUpTo) {
       const comp2 = events.findIndex(
         (x) => x.type === "compaction" && x.coversUpTo === state.coversUpTo,
       );
-      out.push(
-        `${c.muted("since".padEnd(12))} ${c.text(`compaction #${comp2} · replaced by its summary`)}`,
-      );
+      out.push(field("since", `compaction #${comp2} · replaced by its summary`, width));
     }
   }
   if (e.type === "tool/result" && compactionState(events).cleared.has(i))
     out.push(
-      `${c.muted("was".padEnd(12))} ${c.text(`≈${eventTokens(e)} tok · now a ${estimateTokens(CLEARED_PLACEHOLDER)}-token placeholder`)}`,
+      field(
+        "was",
+        `≈${eventTokens(e)} tok · now a ${estimateTokens(CLEARED_PLACEHOLDER)}-token placeholder`,
+        width,
+      ),
     );
   const edits = events
     .map((x, k2) => ({ x, k: k2 }))
@@ -1146,7 +1167,11 @@ export function projectionLines(
   for (const { x, k: k2 } of edits)
     if (x.type === "context/edit")
       out.push(
-        `${c.muted("edit".padEnd(12))} ${c.text(`#${k2} · ${x.field} · ${estimateTokens(x.field === "system" ? systemText(x.value) : x.value)} tok${x.note ? ` · ${x.note}` : ""}`)}`,
+        field(
+          "edit",
+          `#${k2} · ${x.field} · ${estimateTokens(x.field === "system" ? systemText(x.value) : x.value)} tok${x.note ? ` · ${x.note}` : ""}`,
+          width,
+        ),
       );
   out.push(
     "",

@@ -1218,8 +1218,8 @@ export class SetupView implements Component {
   render(width: number): string[] {
     const { ctx } = this.deps;
     const height = Math.max(8, ctx.deps.terminal.rows - 2);
-    const inner = Math.max(1, width - 4);
-    const pad = (line: string) => truncateToWidth(`  ${line}`, Math.max(1, width), "", true);
+    const inner = Math.max(1, width - 2);
+    const pad = (line: string) => truncateToWidth(` ${line}`, Math.max(1, width), "", true);
     const wrap = (lines: string[], w: number) =>
       lines.flatMap((line) => (line ? wrapTextWithAnsi(line, Math.max(1, w)) : [""]));
     const rows = this.rows();
@@ -1246,7 +1246,7 @@ export class SetupView implements Component {
             ? c.notice("Original server configuration · /settings mcp")
             : m.kind === "presets" || m.kind === "presetReview"
               ? c.notice("Saved defaults · preview only until you confirm")
-              : `${this.scope === "session" ? c.bold(c.notice("[This session]")) : c.muted("This session")}   ${this.scope === "defaults" ? c.bold(c.notice("[Saved defaults]")) : c.muted("Saved defaults")}  ${m.kind === "browse" ? c.subtle(`${K.tab} to switch`) : ""}`,
+              : `${this.scope === "session" ? selectedText("[This session]") : c.muted("This session")}   ${this.scope === "defaults" ? selectedText("[Saved defaults]") : c.muted("Saved defaults")}  ${m.kind === "browse" ? c.subtle(`${K.tab} to switch`) : ""}`,
         ],
         inner,
       ).map(pad),
@@ -1316,7 +1316,7 @@ export class SetupView implements Component {
     const wide = width >= 100 && m.kind !== "text";
     const home =
       m.kind === "browse" && !this.searching && !this.query && this.section === undefined;
-    // 首页每组三行(名字、读数、分隔线);矮终端里放不下全部时每组一行,说明栏只留几行,列表拿大部分高度。
+    // 首页每组三行(名字、读数、空行);矮终端里放不下全部时每组一行,说明栏只留几行,列表拿大部分高度。
     const tall = home && (wide || room >= rows.length * 3 + 6);
     const compactHome = home && !tall;
     const rowHeight = tall ? 3 : 1;
@@ -1370,9 +1370,14 @@ export class SetupView implements Component {
       if (tall) {
         const title = `${selected ? G.cursor : " "} ${row.title}`;
         return [
-          truncateToWidth(selected ? selectedText(title) : c.muted(title), listWidth, "…", true),
-          truncateToWidth(c.muted(`  ${row.value ?? ""}`), listWidth, "…", true),
-          c.subtle("─".repeat(listWidth)),
+          truncateToWidth(
+            selected ? selectedText(title) : c.muted(title),
+            listWidth,
+            undefined,
+            true,
+          ),
+          truncateToWidth(c.muted(`  ${row.value ?? ""}`), listWidth, undefined, true),
+          "",
         ];
       }
       // 首页每组一行时名字列只取最长的组名,读数多留些宽度。
@@ -1381,10 +1386,15 @@ export class SetupView implements Component {
         8,
         Math.min(29, Math.floor(listWidth * 0.58), compactHome ? longest : 29),
       );
-      const title = truncateToWidth(row.title, titleWidth, "…", true);
+      const title = truncateToWidth(row.title, titleWidth, undefined, true);
       const value = row.value ? ` ${row.value}` : "";
       const line = `${selected ? G.cursor : " "} ${title}${value}`;
-      return truncateToWidth(selected ? selectedText(line) : c.muted(line), listWidth, "…", true);
+      return truncateToWidth(
+        selected ? selectedText(line) : c.muted(line),
+        listWidth,
+        undefined,
+        true,
+      );
     });
     if (rows.length === 0 && m.kind !== "text")
       list.push(c.muted(`No matching settings. ${K.esc} clears the search.`));

@@ -13,6 +13,7 @@ import type { Message } from "../src/messages.js";
 import type { EffortLevel, Provider, ToolDef } from "../src/provider.js";
 import type { SessionWork } from "../src/session-work.js";
 import type { Tool } from "../src/tools.js";
+import type { CallOutcome } from "./cards.js";
 import type { ExtensionEditor } from "./extension-editor.js";
 import type { ExtensionUIHost } from "./extension-ui.js";
 import type {
@@ -54,6 +55,13 @@ export type ResultRecord = Pick<
   "name" | "content" | "isError" | "durationMs" | "outcome"
 >;
 
+/** 屏幕上一次还没有结果的工具调用:一个容器装着调用行、改动预览、子 agent 与将来的结果正文。 */
+export type OpenCall = {
+  callId: string;
+  box: Container;
+  settle(outcome: CallOutcome): void;
+};
+
 /** 账簿里的一步:一次请求的所有屏幕节点装在一个容器里,折起时换成一行账目。 */
 export type StepView = {
   n: number;
@@ -61,6 +69,8 @@ export type StepView = {
   block: Container;
   /** 展开时是请求标题,折叠时是摘要;复用同一节点,不另存标题状态。 */
   summary: Block;
+  /** 这一步是一轮的最后答复:用户要的结果,不自动折起。 */
+  answer?: boolean;
   folded: boolean;
   /** 用户手动展开过:之后不再自动折。 */
   pinned: boolean;
@@ -107,6 +117,10 @@ export type ViewState = {
   /** 工作行的用时刷新计时器。 */
   loaderTimer: ReturnType<typeof setInterval> | undefined;
   toolNodes: Block[];
+  /** 还没有结果的调用:结果到了就写回同一行,正文接在它下面。键与 toolRenderRows 相同。 */
+  openCalls: Map<string, OpenCall>;
+  /** 恢复文件后放进输入框、还没改过的那段说明:这时输入 / 就换掉它。 */
+  offeredNote?: string | undefined;
   /** 还没有结果的 edit 调用:成功后把参数预览换成实际改动。键与 toolRenderRows 相同。 */
   pendingEdits: Map<string, (diff: string) => void>;
   /** 刚画出的审查异议要注入给模型的那条消息;下一条正文相同的 user 消息按审查反馈画,不画成用户输入。 */
@@ -149,7 +163,8 @@ export type SlotState = {
 
 /** 会话准备的目标;目录变更复用入口的准备与激活,不在当前视图改根。 */
 export type SessionTarget =
-  | { kind: "reload" }
+  /** trust:先审核这个目录的项目资源,批准后按受信目录重载(/trust)。 */
+  | { kind: "reload"; trust?: true }
   | ((
       | { kind: "new" }
       | { kind: "resume"; file: string; directory?: string }

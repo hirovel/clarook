@@ -30,6 +30,8 @@ export class ChildView {
   private readonly progress = new Block("");
   private readonly body = new Block("");
   private readonly lines: string[] = [];
+  /** 最后一行是哪次调用;别的内容接上来就清掉。 */
+  private lastCall: { id: string; name: string; args: string } | undefined;
   /** 图片占位行,键是它接在第几行文字之后。单独存:尾窗与行数只算文字,只有展开时才插进正文。 */
   private readonly slots = new Map<number, string[]>();
   private steps = 0;
@@ -85,7 +87,18 @@ export class ChildView {
       if (e.usage) this.tokens = e.usage.inputTokens;
     }
     if (e.type === "tool/result") this.toolsUsed += 1;
-    this.lines.push(...childEventLines(e, cwd, this.info.log.events).map((l) => guide() + l));
+    const lines = childEventLines(e, cwd, this.info.log.events);
+    if (e.type === "tool/result" && this.lastCall?.id === e.callId) {
+      // 紧跟在自己调用后面的结果写回那一行;几个调用并行时照旧各写各的名字。
+      const { mark, meta } = childResult(e);
+      this.lines.pop();
+      lines[0] = callLine(this.lastCall.name, this.lastCall.args, { mark, meta: c.subtle(meta) });
+    }
+    if (lines.length > 0) this.lastCall = undefined;
+    const call = e.type === "assistant/message" ? e.toolCalls.at(-1) : undefined;
+    if (call && e.type === "assistant/message" && e.stopReason === "tool")
+      this.lastCall = { id: call.id, name: call.name, args: formatArgs(call.args, { cwd }) };
+    this.lines.push(...lines.map((l) => guide() + l));
     // 只有 Kitty 协议时才有占位行;其余终端这里为空,输出与只有文字时相同。
     const slots =
       e.type === "user/message"
@@ -221,6 +234,20 @@ export function attachChild(ctx: TuiContext, child: ChildInfo): void {
   ctx.updateStatus();
 }
 
+function childResult(e: Extract<AgentEvent, { type: "tool/result" }>) {
+  const body = plainDisplayText(contentText(e.content, { images: true }))
+    .trim()
+    .split("\n");
+  return {
+    mark: e.outcome === "unknown" ? c.notice("?") : e.isError ? c.danger(G.err) : c.muted(G.ok),
+    meta: [
+      ...(body.length > 1 ? [`${body.length} lines`] : []),
+      ...(e.durationMs !== undefined ? [fmtMs(e.durationMs)] : []),
+    ].join(" · "),
+    body,
+  };
+}
+
 /** 子 agent 事件的屏幕行(不含引导线),与主屏同一套记号:› » ✓ ✗ ·。 */
 export function childEventLines(
   e: AgentEvent,
@@ -268,17 +295,9 @@ export function childEventLines(
       return line ? [line] : [];
     }
     case "tool/result": {
-      const mark =
-        e.outcome === "unknown" ? c.notice("?") : e.isError ? c.danger(G.err) : c.muted(G.ok);
-      const body = plainDisplayText(contentText(e.content, { images: true }))
-        .trim()
-        .split("\n");
-      const meta = [
-        ...(body.length > 1 ? [`${body.length} lines`] : []),
-        ...(e.durationMs !== undefined ? [fmtMs(e.durationMs)] : []),
-      ];
+      const { mark, meta, body } = childResult(e);
       return [
-        `${mark} ${c.muted(plainDisplayText(e.name))}${meta.length ? c.subtle(`  ${meta.join(" · ")}`) : ""}`,
+        `${mark} ${c.muted(plainDisplayText(e.name))}${meta ? c.subtle(`  ${meta}`) : ""}`,
         ...body.map((l) => (e.isError ? c.muted(`  ${l}`) : c.subtle(`  ${l}`))),
       ];
     }

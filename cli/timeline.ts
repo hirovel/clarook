@@ -546,18 +546,29 @@ export function timelineSummary(t: Timeline): string {
   return parts.join(" · ");
 }
 
-/** 横条用的字符与颜色:没有颜色时也靠字符分得开。 */
-const GLYPH: Record<TimelineKind, { cell: string; paint: (s: string) => string }> = {
-  model: { cell: "█", paint: c.accent },
-  tool: { cell: "▓", paint: c.success },
-  retry: { cell: "▒", paint: c.notice },
-  compaction: { cell: "█", paint: c.muted },
-  side: { cell: "▒", paint: c.muted },
-  child: { cell: "▒", paint: c.muted },
-  prepare: { cell: "·", paint: c.subtle },
+/** 横条用的字符、颜色与图例里的名字:没有颜色时也靠字符分得开。图例与横条都从这张表取。 */
+const GLYPH: Record<TimelineKind, { cell: string; paint: (s: string) => string; name: string }> = {
+  model: { cell: "█", paint: c.accent, name: "model output" },
+  tool: { cell: "▓", paint: c.success, name: "tool" },
+  retry: { cell: "▒", paint: c.notice, name: "retry" },
+  compaction: { cell: "█", paint: c.muted, name: "compaction" },
+  side: { cell: "▒", paint: c.muted, name: "side question" },
+  child: { cell: "▒", paint: c.muted, name: "sub-agent" },
+  prepare: { cell: "·", paint: c.subtle, name: "prepare" },
 };
 
-export const TIMELINE_LEGEND = "░ wait  █ model output  ▓ tool  ▒ retry, side  · prepare";
+/** 图例:只列这个回合里画出来的几种,每种用它在条里的颜色;失败的条不论种类都是红的。 */
+export function timelineLegend(t: Timeline): string[] {
+  const kinds = (Object.keys(GLYPH) as TimelineKind[]).filter((kind) =>
+    t.rows.some((row) => row.kind === kind && !row.failed),
+  );
+  const failed = t.rows.find((row) => row.failed);
+  return [
+    ...(t.rows.some((row) => row.wait !== undefined) ? [`${GLYPH.model.paint("░")} wait`] : []),
+    ...kinds.map((kind) => `${GLYPH[kind].paint(GLYPH[kind].cell)} ${GLYPH[kind].name}`),
+    ...(failed ? [`${c.danger(GLYPH[failed.kind].cell)} failed`] : []),
+  ];
+}
 
 /** 横条画的那一段时间:相对回合开始的毫秒。 */
 export type TimelineWindow = { from: number; span: number };
@@ -616,7 +627,7 @@ function rowLine(
   ];
   if (start < 0) drawn[0] = "‹";
   const bar = " ".repeat(at) + paint(drawn.join("")) + " ".repeat(cells - stop);
-  const label = truncateToWidth(`${row.failed ? "✗ " : ""}${row.label}`, labelWidth, "…");
+  const label = truncateToWidth(`${row.failed ? "✗ " : ""}${row.label}`, labelWidth);
   const dur = fmtMs(Math.round(row.duration)).padStart(durWidth);
   const extra = (row.requests !== undefined ? ` ${row.requests} req` : "").padStart(reqWidth);
   const cost = costs ? (row.cost !== undefined ? fmtCost(row.cost) : "").padStart(costWidth) : "";

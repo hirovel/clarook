@@ -20,7 +20,7 @@ export type Picked = { row: PickRow };
 
 /** 每次打开菜单时按当前绑定生成,不在模块加载时定死;给出项数时数字键只写到实际有的那么多。 */
 export const menuHint = (count = 9): string =>
-  `${K.move} or ${count >= 9 ? "1–9" : count > 1 ? `1–${count}` : "1"} choose · ${K.enter} pick · ${K.esc} back`;
+  `${K.move} or ${count >= 9 ? "1–9" : count > 1 ? `1–${count}` : "1"} choose · ${K.enter} select · ${K.esc} back`;
 
 /** 一次对话框只关闭自己的组件;替换、退出和迟到回调共用同一结算。 */
 export function openDialog<T>(
@@ -46,7 +46,7 @@ export function openDialog<T>(
 
 /**
  * 弹一个列表,resolve 选中的行;Esc 取消 resolve undefined。wrap=false 用于破坏性确认。
- * body 是标题下的说明行:不编号、不能选、不计入 Selected,按宽度折行;太长时留够选项的高度,末行写还剩几行。
+ * body 是标题下的说明行:不编号、不能选、不计入位置,按宽度折行;太长时留够选项的高度,末行写还剩几行。
  */
 export function choose(
   ctx: TuiContext,
@@ -99,13 +99,13 @@ export function inputLine(
   value = "",
 ): Promise<string | undefined> {
   return openDialog<string>(ctx, (done) => {
-    const intro = new Text(`${c.bold(c.text(heading))}\n${c.subtle(note)}`, 0, 0);
+    const intro = new Text(`${c.bold(c.text(heading))}\n${c.subtle(note)}`, 1, 0);
     const input = new (class extends Input {
       override render(width: number): string[] {
         const height = Math.max(1, ctx.deps.terminal.rows);
         const controls = [
-          ...super.render(width),
-          truncateToWidth(c.subtle(`${K.submit} confirm · ${K.esc} cancel`), width),
+          ...super.render(Math.max(1, width - 1)).map((line) => ` ${line}`),
+          truncateToWidth(c.subtle(` ${K.submit} confirm · ${K.esc} back`), width),
         ].slice(0, height);
         return [
           ...intro.render(width).slice(0, Math.max(0, height - controls.length)),
@@ -130,7 +130,9 @@ export function waitingView(ctx: TuiContext, heading: string, label: string): Co
   return {
     invalidate() {},
     render: (width) =>
-      [heading, c.muted(`${label} · ${K.esc} cancel`)].map((line) => truncateToWidth(line, width)),
+      [heading, c.muted(`${label} · ${K.esc} cancel`)].map((line) =>
+        truncateToWidth(` ${line}`, width),
+      ),
     handleInput(data) {
       if (matchesKey(data, Key.escape)) ctx.dialog.close();
     },

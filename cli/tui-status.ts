@@ -24,7 +24,7 @@ import { fmtDuration, fmtTok, pctOf, plural } from "./inspector-format.js";
 import { K, keyLabel, pairLabel, pressed } from "./keybindings.js";
 import { attention, runningMark, type WorkKind, workLabel } from "./motion.js";
 import { renderStatusLayout } from "./status-layout.js";
-import { c, G } from "./theme.js";
+import { c, G, selectedText } from "./theme.js";
 import { currentDispatch, displayContextWindow, type TuiContext } from "./tui-context.js";
 import { goalStatusLine } from "./tui-goal.js";
 import { loopStatusLine } from "./tui-loop.js";
@@ -45,7 +45,7 @@ export function fitParts(parts: string[], width: number): string {
   for (const part of parts.filter((part) => visibleWidth(part) > 0)) {
     const next = out ? `${out} · ${part}` : part;
     if (visibleWidth(next) <= width) out = next;
-    else if (!out) out = truncateToWidth(part, width, "…");
+    else if (!out) out = truncateToWidth(part, width);
   }
   return out;
 }
@@ -355,10 +355,10 @@ export class RuntimeStatus implements Component {
     // 带用量基准仍是估算;窗口与压缩触发点是两件事,不把手动模式写成自动倒计时。
     let context =
       size.basis === "unknown"
-        ? "Native context size unknown"
+        ? "native context size unknown"
         : size.basis === "usage"
-          ? `Context ~${fmtTok(used)}/${fmtTok(window)}`
-          : `Text + tools ~${fmtTok(used)} (estimate)`;
+          ? `context ~${fmtTok(used)}/${fmtTok(window)}`
+          : `text + tools ~${fmtTok(used)}${window ? `/${fmtTok(window)}` : ""} (estimate)`;
     let compaction = !window
       ? "budget after model selection"
       : trigger === "threshold"
@@ -366,8 +366,8 @@ export class RuntimeStatus implements Component {
         : trigger === "manual"
           ? "compact manual"
           : `remind ~${fmtTok(threshold)}`;
-    if (window > 0 && used !== null && used >= threshold && trigger !== "threshold")
-      compaction = "/compact suggested";
+    const suggested = window > 0 && used !== null && used >= threshold && trigger !== "threshold";
+    if (suggested) compaction = "/compact suggested";
     const pulse =
       view.pulse.length > 1
         ? view.pulse
@@ -378,19 +378,18 @@ export class RuntimeStatus implements Component {
     const cause = view.cacheCause?.();
     const cache = usage
       ? usage.cacheReadTokens !== undefined && usage.inputTokens > 0
-        ? `last cache ${pctOf(usage.cacheReadTokens, usage.inputTokens)}${cause ? ` · ${cause}` : ""}`
-        : "last cache not reported"
+        ? `cache ${pctOf(usage.cacheReadTokens, usage.inputTokens)}${cause ? ` · ${cause}` : ""}`
+        : "cache not reported"
       : ctx.req.count > 0
-        ? "last cache not reported"
+        ? "cache not reported"
         : "";
     const style = preview?.style ?? ctx.deps.statusStyle ?? "rail";
     const widgets = preview?.widgets ?? ctx.deps.statusWidgets ?? DEFAULT_STATUS_WIDGETS;
-    // 用量与压缩线在同一根轴上:画成一条,刻度后面写它的数,不再另占一项。窄屏与还没有实测用量时照旧两项。
+    // 用量与压缩线在同一根轴上:画成一条,刻度 ╎ 就是压缩的位置,不再另写一项。窄屏与还没有实测用量时照旧两项。
     if (used !== null && size.basis === "usage" && inner >= 70 && window > 0) {
-      const joined =
-        trigger !== "manual" && threshold < window && widgets.includes("compaction") && compaction;
-      context = `${context} ${capacityMeter(used, window, joined ? threshold : undefined)}${joined ? ` ╎ ${joined}` : ""}`;
-      if (joined) compaction = "";
+      const marked = trigger !== "manual" && threshold < window && widgets.includes("compaction");
+      context = `${context} ${capacityMeter(used, window, marked ? threshold : undefined)}`;
+      if (marked && !suggested) compaction = "";
     }
     const values: Partial<Record<StatusWidget, string>> = {
       context,
@@ -398,9 +397,12 @@ export class RuntimeStatus implements Component {
         ? `model ${ctx.model.info.model} → ${actual.provider ? `${actual.provider}/` : ""}${actual.model}`
         : `model ${ctx.model.info.model}`,
       // 与 /settings 同一个取值函数:没设时同一种说法。
-      effort: actual
-        ? `effort ${effortLabel(agent.effort)} → ${effortLabel(actual.effort)}`
-        : `effort ${effortLabel(agent.effort)}`,
+      // 没设过强度又没有换成别的,就没有可说的。
+      ...((agent.effort !== undefined || actual?.effort !== undefined) && {
+        effort: actual
+          ? `effort ${effortLabel(agent.effort)} → ${effortLabel(actual.effort)}`
+          : `effort ${effortLabel(agent.effort)}`,
+      }),
       ...(cache && { cache }),
       ...(compaction && { compaction }),
       ...(total.requests && {
@@ -408,7 +410,7 @@ export class RuntimeStatus implements Component {
       }),
       // 有子会话花过钱时两段并列,前一个 ≈ 管整条;两段相加就是花费上限比较的数。
       ...(cost !== undefined && {
-        cost: `cost ${costWithSub(cost, sub)}`,
+        cost: costWithSub(cost, sub),
       }),
       ...(pulse && { trend: pulse }),
       ...(agent.queued && {
@@ -506,14 +508,18 @@ export class RuntimeStatus implements Component {
           ].slice(0, budget)
         : important.slice(0, budget);
     const remaining = Math.max(0, budget - required.length);
-    if (!remaining && !saving && widgets.some((id) => values[id as StatusWidget])) {
-      const last = required.length - 1;
-      required[last] = truncateToWidth(
-        `${required[last]}${c.subtle(" · status shortened")}`,
-        width,
-      );
-    }
-    return [...required, ...renderStatusLayout(style, widgets, values, width, remaining)];
+    // 工作状态只有一行时,读数与它同行;放在它下面的提醒(目标、后台进程等)次序不变。
+    const joins = first.length === 1 && required[0] === ` ${first[0]}`;
+    const [head = "", ...below] = renderStatusLayout(
+      style,
+      widgets,
+      values,
+      width,
+      remaining,
+      joins ? first[0] : "",
+    );
+    if (joins) return [head, ...required.slice(1), ...below];
+    return [...required, ...(head ? [head] : []), ...below];
   }
 }
 
@@ -652,7 +658,7 @@ function inputHintLines(ctx: TuiContext, width: number): string[] {
   let parts: string[];
   if (shell) {
     const selected = (label: string, excluded: boolean) =>
-      shell.excludeFromContext === excluded ? c.notice(c.bold(`[${label}]`)) : c.muted(label);
+      shell.excludeFromContext === excluded ? selectedText(`[${label}]`) : c.muted(label);
     // 按完整操作换行,窄屏不能把按键和作用拆开。
     const actions = ctx.work.busy
       ? [`Wait / ${keyLabel("app.interrupt")} interrupt`, "draft kept"]
@@ -746,17 +752,14 @@ export function openShortcutHelp(ctx: TuiContext): void {
   const help: Component = {
     invalidate() {},
     render(width) {
-      const inner = Math.max(1, width - 4);
-      const lines = shortcutLines()
-        .slice(1)
-        .flatMap((line) => wrapTextWithAnsi(line, inner));
+      const lines = shortcutLines(Math.max(1, width - 2));
       const visible = pager.fit(lines, Math.max(1, ctx.deps.terminal.rows - 5));
       return [
         c.bold(c.text(" Shortcuts")),
         "",
         ...visible.map((line) => ` ${line}`),
         "",
-        c.subtle(` ${K.move} scroll · ${K.esc} close · ${pager.position}`),
+        c.subtle(` ${K.move} scroll · ${K.esc} back · ${pager.position}`),
       ];
     },
     handleInput(data) {

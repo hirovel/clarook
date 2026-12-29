@@ -384,7 +384,7 @@ describe("Agent setup", () => {
       STATUS_WIDGETS.map((widget) => widget.id),
       {
         context: "Context ~24k/128k",
-        cache: "last cache 73%",
+        cache: "cache 73%",
         model: "model deepseek-flash",
         effort: "effort provider default",
         compaction: "compact manual",
@@ -392,7 +392,7 @@ describe("Agent setup", () => {
       28,
     ).map(stripAnsi);
     expect(lines.join("\n")).toContain("Context ~24k/128k");
-    expect(lines.join("\n")).toContain("last cache 73%");
+    expect(lines.join("\n")).toContain("cache 73%");
     expect(lines.join("\n")).toContain("model deepseek-flash");
     expect(lines.join("\n")).toContain("effort provider default");
     expect(lines.join("\n")).toContain("compact manual");
@@ -423,10 +423,10 @@ describe("Agent setup", () => {
     app.dialogInput(DOWN);
     expect(menu()).toContain("Live preview");
     expect(menu()).toContain("Instrument tiles");
-    expect(menu()).toContain("▏ model m");
+    expect(menu()).toContain("▏ text + tools");
     app.dialogInput(ENTER);
     await tick();
-    expect(doc()).toContain("▏ model m");
+    expect(doc()).toContain("▏ text + tools");
     app.dialogInput(ESC);
     app.dialogInput(ESC);
 
@@ -436,8 +436,8 @@ describe("Agent setup", () => {
     expect(menu()).toContain("Shown [x]");
     app.dialogInput(ENTER);
     await tick();
-    expect(doc()).not.toContain("Context · no requests yet");
-    expect(doc()).toContain("▏ model m");
+    expect(doc()).not.toContain("text + tools");
+    expect(doc()).toContain("▏ auto-compact");
     expect(saved).toEqual([]);
     app.dialogInput(ESC);
     app.dialogInput(ESC);
@@ -450,7 +450,7 @@ describe("Agent setup", () => {
     app.dialogInput(ENTER);
     await tick();
     expect(saved).toEqual([["statusStyle", "classic"]]);
-    expect(doc()).toContain("▏ model m");
+    expect(doc()).toContain("▏ auto-compact");
     app.stop();
   });
   it("同一模型入口区分当前切换与默认值保存,保存默认值不会创建供应商", async () => {
@@ -669,9 +669,9 @@ describe("Agent setup", () => {
     const cacheReading = () =>
       doc()
         .split("\n")
-        .find((line) => line.includes("last cache"));
+        .find((line) => line.includes("cache"));
     // 宿主目录变化不一定伴随新事件:状态栏的估算不能停在旧目录上。
-    const estimate = () => doc().match(/Text \+ tools ~(\S+)/)?.[1];
+    const estimate = () => doc().match(/text \+ tools ~(\S+)/)?.[1];
     const before = estimate();
     tools.push(
       defineTool({
@@ -688,8 +688,8 @@ describe("Agent setup", () => {
     expect(estimate()).toBe(before);
     await app.submit("one");
     await app.submit("two");
-    expect(cacheReading()).toContain("last cache 90%");
-    expect(cacheReading()).not.toMatch(/last cache 90% ·/);
+    expect(cacheReading()).toContain("cache 90%");
+    expect(cacheReading()).not.toMatch(/cache 90% ·/);
     await app.command("/settings tools.disable");
     app.dialogInput(ENTER);
     expect(menu()).toMatch(/echo\s+Enabled/);
@@ -704,9 +704,9 @@ describe("Agent setup", () => {
     expect(requests[2]).not.toContain("echo");
     expect(requests[2]).toContain("plan");
     // 命中率掉到上一次的一半以下:读数带上检视器同一套词汇的原因;下一次命中后原因消失。
-    expect(cacheReading()).toContain("last cache 3% · tools changed");
+    expect(cacheReading()).toContain("cache 3% · tools changed");
     await app.submit("again");
-    expect(cacheReading()).toContain("last cache 95%");
+    expect(cacheReading()).toContain("cache 95%");
     expect(cacheReading()).not.toContain("tools changed");
     expect(await inspectPage(app, "usage")).toMatch(
       /Large cache misses[^\n]*\n\s*#3 [^\n]*3% after 90% · tools changed/,

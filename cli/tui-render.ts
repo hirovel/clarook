@@ -27,6 +27,7 @@ import {
   sharpCacheDrop,
 } from "./cache-cold.js";
 import {
+  type CallOutcome,
   cacheNote,
   callLine,
   changeNote,
@@ -35,6 +36,7 @@ import {
   liveTail,
   predictedCache,
   resultLines,
+  resultParts,
   resultView,
   summaryLine,
   thinkingReplayCounts,
@@ -66,13 +68,14 @@ import {
 import { Block, hangLine } from "./tui-block.js";
 import {
   type ChildMode,
+  type OpenCall,
   type Prediction,
   PULSE_STEPS,
   type RequestState,
   type ResultRecord,
   type TuiContext,
 } from "./tui-context.js";
-import { appliedDiff, formatArgs, plainDisplayText, toolCallDetail } from "./tui-format.js";
+import { appliedDiff, formatArgs, plainDisplayText, said, toolCallDetail } from "./tui-format.js";
 import { shellScope } from "./tui-shell.js";
 import { cacheTtlMs } from "./tui-status.js";
 import { autoFold, beginStep, refreshStep } from "./tui-steps.js";
@@ -116,24 +119,13 @@ export function followHistory(
   return off;
 }
 
-/** 工具结果的屏幕文本。折叠只是显示状态,内容原封不动留在节点里。 */
-function resultText(
-  ctx: TuiContext,
-  r: ResultRecord,
-  customBody?: readonly string[],
-  written?: string,
-): string {
-  return resultLines(
-    r,
-    {
-      folded: ctx.view.foldResults,
-      head: ctx.view.foldLines,
-      view: resultView(ctx.view.results, r.name),
-      ...(written && { written }),
-    },
-    customBody,
-  ).join("\n");
-}
+/** 工具结果按什么折。折叠只是显示状态,内容原封不动留在节点里。 */
+const resultOptions = (ctx: TuiContext, r: ResultRecord, written?: string) => ({
+  folded: ctx.view.foldResults,
+  head: ctx.view.foldLines,
+  view: resultView(ctx.view.results, r.name),
+  ...(written && { written }),
+});
 
 /** 展开结果时超宽的行折下来读全;折起时仍截断。卡片节点用截断模式,所以展开态先按宽度折好。 */
 function resultBlock(ctx: TuiContext, text: (width: number) => string): Block {
@@ -342,8 +334,11 @@ function toolProgress(ctx: TuiContext, callId: string, text: string): void {
   }
   let tail = tails.get(callId);
   if (!tail) {
-    // 挂在当前步的末尾:执行期间它就在调用行下面,正式结果随后落在同一位置。
-    tail = { node: new Block("", { truncate: true }), parent: ctx.transcript };
+    // 挂在自己那次调用的下面,正式结果随后落在同一位置;几个调用并行时各归各的。
+    const parent = [...ctx.view.openCalls.values()]
+      .reverse()
+      .find((call) => call.callId === callId)?.box;
+    tail = { node: new Block("", { truncate: true }), parent: parent ?? ctx.transcript };
     tails.set(callId, tail);
     tail.parent.addChild(tail.node);
   }
@@ -453,10 +448,14 @@ export function preparedLine(
 // ---------- 主屏:一条事件一段屏幕 ----------
 
 /** 终端有图片协议时把图片画进正文;没有时不加组件,文字摘要已经说明了图片。 */
-function addImages(ctx: TuiContext, images: readonly ImageInput[] | undefined): void {
+function addImages(
+  ctx: TuiContext,
+  images: readonly ImageInput[] | undefined,
+  parent: Container = ctx.transcript,
+): void {
   if (!images?.length || !getCapabilities().images) return;
   for (const image of images)
-    ctx.transcript.addChild(
+    parent.addChild(
       new Image(
         image.data,
         image.mimeType,
@@ -538,6 +537,22 @@ function finishStream(
 
 const toolKey = (event: number, callId: string) => JSON.stringify([event, callId]);
 
+/** 画出一次调用。结果到了写回这一行,几个调用并行时每个结果都在自己的调用上。 */
+function openCall(
+  ctx: TuiContext,
+  parent: Container,
+  key: string,
+  callId: string,
+  line: (outcome?: CallOutcome) => string,
+): Container {
+  const head = new Block(line());
+  const box = new Container();
+  box.addChild(head);
+  parent.addChild(box);
+  ctx.view.openCalls.set(key, { callId, box, settle: (outcome) => head.setText(line(outcome)) });
+  return box;
+}
+
 function toolRenderRow(ctx: TuiContext, event: number, callId: string): ToolRenderRow {
   const key = toolKey(event, callId);
   let row = ctx.toolRenderRows.get(key);
@@ -582,6 +597,8 @@ function renderAssistant(
 ): void {
   finishStream(ctx, e, cwd);
   const { view: v, transcript, req } = ctx;
+  const step = ctx.steps.at(-1);
+  if (step && e.stopReason === "end") step.answer = true;
   const previousUsage = v.lastUsage;
   v.lastUsage = e.usage;
   v.cacheCause = undefined;
@@ -622,7 +639,10 @@ function renderAssistant(
     }
   }
   for (const tc of e.toolCalls) {
-    transcript.addChild(new Block(callLine(tc.name, formatArgs(tc.args, { cwd }))));
+    const args = formatArgs(tc.args, { cwd });
+    const box = openCall(ctx, transcript, toolKey(index, tc.id), tc.id, (outcome) =>
+      callLine(tc.name, args, outcome),
+    );
     // edit/write 的改动内容直接可见:diff 从参数算出,不进日志。代码不折行,超宽截断。
     let detail = toolCallDetail(tc.name, tc.args);
     const renderer = ctx.deps.toolRenderers?.[tc.name];
@@ -659,7 +679,7 @@ function renderAssistant(
         { truncate: true },
       );
       v.toolNodes.push(node);
-      transcript.addChild(node);
+      box.addChild(node);
       if (tc.name === "edit" && !renderer)
         v.pendingEdits.set(toolKey(index, tc.id), (diff) => {
           detail = appliedDiff(diff);
@@ -670,7 +690,7 @@ function renderAssistant(
     if (tc.name === "task") {
       const slot = new Container();
       ctx.children.slots.set(tc.id, slot);
-      transcript.addChild(slot);
+      box.addChild(slot);
     }
   }
   if (e.stopReason === "aborted") ctx.note(c.subtle("— interrupted —"));
@@ -683,6 +703,10 @@ function renderAssistant(
       ),
     );
 }
+
+/** 脚本里的调用与模型操作画在发起它的那次调用下面;那次调用已经不在了就接在末尾。 */
+const scriptBox = (ctx: TuiContext, from: { callEvent: number; callId: string }): Container =>
+  ctx.view.openCalls.get(toolKey(from.callEvent, from.callId))?.box ?? ctx.transcript;
 
 /** 写进文件的改动替掉调用下面的参数预览;失败、结果不明或太长没记的,预览留着。 */
 function showAppliedEdit(ctx: TuiContext, e: Extract<AgentEvent, { type: "tool/result" }>): void {
@@ -704,6 +728,13 @@ function renderToolResult(
 ): void {
   clearToolTail(ctx, e.callId);
   showAppliedEdit(ctx, e);
+  // 旧日志的结果没有写明是哪次调用的,取同一编号里最近的一次。
+  const open = [...ctx.view.openCalls]
+    .reverse()
+    .find(([key, call]) =>
+      e.callEvent === undefined ? call.callId === e.callId : key === toolKey(e.callEvent, e.callId),
+    );
+  if (open) ctx.view.openCalls.delete(open[0]);
   // 可见度按工具定(配置 results);Ctrl+O 切换折叠,内容仍在节点里。工具输出不折行,超宽截断。
   const renderer =
     !e.isError && e.outcome !== "unknown" ? ctx.deps.toolRenderers?.[e.name] : undefined;
@@ -757,11 +788,13 @@ function renderToolResult(
           e.callId,
         )
       : undefined,
+    open?.[1],
   );
   if (typeof e.content !== "string")
     addImages(
       ctx,
       e.content.filter((block) => block.type === "image"),
+      open?.[1].box,
     );
   const child = ctx.children.views.find((v) => v.info.callId === e.callId && v.running);
   if (child && !child.info.background) child.finish();
@@ -773,7 +806,10 @@ function addResult(
   custom?: { renderer: ToolRenderer; input: ToolRenderInput; row: ToolRenderRow },
   collapsedBody?: readonly string[],
   written?: string,
+  /** 这个结果的调用行还在屏幕上:记号与读数写回那一行,这里只画正文。 */
+  call?: OpenCall,
 ): void {
+  call?.settle(resultParts(rec, resultOptions(ctx, rec, written)));
   const node = resultBlock(ctx, (width) => {
     const body =
       custom && ctx.active()
@@ -788,20 +824,19 @@ function addResult(
             },
           )
         : {};
-    return (
-      resultText(
-        ctx,
-        rec,
-        body.lines ??
-          (ctx.view.foldResults && resultView(ctx.view.results, rec.name) !== "all"
-            ? collapsedBody
-            : undefined),
-        written,
-      ) + (body.failed ? `\n${CONTENT}${c.subtle(TOOL_DISPLAY_FALLBACK)}` : "")
-    );
+    const options = resultOptions(ctx, rec, written);
+    const shown =
+      body.lines ??
+      (ctx.view.foldResults && resultView(ctx.view.results, rec.name) !== "all"
+        ? collapsedBody
+        : undefined);
+    return [
+      ...(call ? resultParts(rec, options, shown).body : resultLines(rec, options, shown)),
+      ...(body.failed ? [`${CONTENT}${c.subtle(TOOL_DISPLAY_FALLBACK)}`] : []),
+    ].join("\n");
   });
   ctx.view.toolNodes.push(node);
-  ctx.transcript.addChild(node);
+  (call?.box ?? ctx.transcript).addChild(node);
 }
 
 /**
@@ -977,7 +1012,7 @@ function renderRequestError(
   const kind = (e.kind ?? classifyError(new Error(e.error))) as ErrorKind;
   // 用户按 Esc 停下的不是失败:不画失败卡片。
   if (kind === "aborted") {
-    ctx.note(c.muted(`· request #${req.count} interrupted by you before it finished`));
+    ctx.note(said(`request #${req.count} interrupted by you before it finished`));
     return;
   }
   const lines = errorCardLines(e, {
@@ -1114,14 +1149,16 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       ctx.updateHeader();
       break;
     case "session/directory":
-      ctx.note(c.muted(`· Session directory: ${plainDisplayText(e.cwd)}`));
+      // 目录一直写在页头;只有中途换了目录,才在对话里留一行说明从哪里开始换的。
+      if (ctx.log.events.slice(0, index).some((event) => event.type === "session/directory"))
+        ctx.note(said(`Session directory: ${plainDisplayText(e.cwd)}`));
       break;
     case "user/message":
       // 审查的反馈是注入给模型的,不是用户打的:全文已在上面的结论卡片里,这里只留一行说明去向。
       if (ctx.view.reviewFeedback !== undefined && e.text === ctx.view.reviewFeedback) {
         ctx.view.reviewFeedback = undefined;
         ctx.transcript = ctx.root;
-        ctx.note(c.muted("· sent to the model as a message · the turn continues"));
+        ctx.note(said("sent to the model as a message · the turn continues"));
         break;
       }
       // 循环到点发的消息:模型收到的是用户消息,屏幕上带编号画成一行自动消息,不画成用户输入。
@@ -1138,14 +1175,14 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       // 目标的续跑消息是评估之后自动发的,理由已在上面的评估行里:只留一行说明去向,不画成用户输入。
       if (e.source === GOAL_SOURCE) {
         ctx.transcript = ctx.root;
-        ctx.note(c.muted("· automated goal message sent to the model · the next round starts"));
+        ctx.note(said("automated goal message sent to the model · the next round starts"));
         break;
       }
       // /review 的发现:全文已在上面的卡片里,这里只留一行说明它进了对话、没有开新的一轮。
       if (e.source === REVIEW_SOURCE && e.customType === CODE_REVIEW_TYPE) {
         ctx.transcript = ctx.root;
         ctx.note(
-          c.muted("· findings added to the conversation as an automated message · no turn started"),
+          said("findings added to the conversation as an automated message · no turn started"),
         );
         break;
       }
@@ -1164,7 +1201,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
     }
     case "task/report":
       ctx.transcript = ctx.root;
-      ctx.note(c.muted(`Background result · ${plainDisplayText(e.id)} · ${e.status}`));
+      ctx.note(said(`Background result · ${plainDisplayText(e.id)} · ${e.status}`));
       addResult(ctx, {
         name: "Background report",
         content: e.text,
@@ -1186,17 +1223,21 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       renderAssistant(ctx, e, cwd, index);
       break;
     case "tool/call": {
-      ctx.transcript.addChild(
-        new Block(
+      const args = formatArgs(e.call.args, { cwd });
+      openCall(
+        ctx,
+        scriptBox(ctx, e.parent),
+        toolKey(index, e.call.id),
+        e.call.id,
+        (outcome) =>
           c.subtle("  ↳ ") +
-            callLine(e.call.name, formatArgs(e.call.args, { cwd })) +
-            c.subtle(` · nested · ${keyLabel("app.tools.expand")} output`),
-        ),
+          callLine(e.call.name, args, outcome) +
+          c.subtle(` · ${keyLabel("app.tools.expand")} output`),
       );
       break;
     }
     case "model/operation":
-      ctx.transcript.addChild(
+      scriptBox(ctx, e).addChild(
         new Block(
           c.subtle(
             `  ↳ ${modelOperationLabel(e.operation)} · ${plainDisplayText(`${e.provider}/${e.model}`)}`,
@@ -1214,7 +1255,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
           : e.status === "error"
             ? c.danger(G.err)
             : c.muted(G.ok);
-      ctx.transcript.addChild(
+      scriptBox(ctx, request).addChild(
         new Block(
           `  ${mark} ${c.muted(`${modelOperationLabel(request.operation)} ${e.status} · ${plainDisplayText(request.model)}`)}${e.durationMs === undefined ? "" : c.subtle(` · ${fmtMs(e.durationMs)}`)}`,
         ),
@@ -1224,7 +1265,10 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
     }
     case "tool/arguments": {
       const line = preparedLine(ctx.log.events, e, cwd);
-      if (line) ctx.note(line);
+      if (line)
+        (ctx.view.openCalls.get(toolKey(e.callEvent, e.callId))?.box ?? ctx.transcript).addChild(
+          new Block(line),
+        );
       break;
     }
     case "tool/result":
@@ -1252,8 +1296,8 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
         // 步数上限停下后再发一条就继续;花费上限(cli/parts.ts 的理由以 cost limit 开头)要先调高才发得出去,
         // 查不了用量的那种停止调高也没用,不给下一步。
         ctx.note(
-          c.muted(
-            `· stopped · ${plainDisplayText(e.reason)}${!e.reason.startsWith("cost limit") ? " · send to continue" : e.reason.includes("reached") ? " · raise maxCost to continue" : ""}`,
+          said(
+            `stopped · ${plainDisplayText(e.reason)}${!e.reason.startsWith("cost limit") ? " · send to continue" : e.reason.includes("reached") ? " · raise maxCost to continue" : ""}`,
           ),
         );
       if (e.slot === "steering")
@@ -1286,8 +1330,8 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       break;
     case "context/edit":
       ctx.note(
-        c.muted(
-          `· edited event #${e.target}.${e.field}${e.field === "content" && e.block !== undefined ? `[${e.block}]` : ""} (${(e.field === "system" ? systemText(e.value) : e.value).length} chars)`,
+        said(
+          `edited event #${e.target}.${e.field}${e.field === "content" && e.block !== undefined ? `[${e.block}]` : ""} (${(e.field === "system" ? systemText(e.value) : e.value).length} chars)`,
         ) + c.subtle(`\n  original kept · ${keyLabel("app.context")} current context`),
       );
       break;
@@ -1298,29 +1342,29 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
           ? ` with its ${target.toolCalls.length} tool results`
           : "";
       ctx.note(
-        c.muted(`· dropped event #${e.target}${results}`) +
+        said(`dropped event #${e.target}${results}`) +
           c.subtle(`\n  original kept · ${keyLabel("app.context")} current context`),
       );
       break;
     }
     case "context/select":
-      ctx.note(c.muted(`· history selected after #${e.target}`));
+      ctx.note(said(`history selected after #${e.target}`));
       break;
     case "context/branch":
       finishStream(ctx, { text: "", reasoning: "" });
-      ctx.note(c.muted("· Conversation branch summary · route selected"));
+      ctx.note(said("Conversation branch summary · route selected"));
       renderUser(ctx, e.summary);
       break;
     case "session/model":
-      ctx.note(c.muted(`· model switched to ${e.model}`));
+      ctx.note(said(`model switched to ${e.model}`));
       break;
     case "session/slot":
       // 配置由宿主恢复,切换由命令应用;回放历史不能覆盖当前选定的组合。
       break;
     case "session/recovered":
       ctx.note(
-        c.muted(
-          `· recovered: dropped ${e.droppedBytes} bytes of a half-written line at the end of the log (the process died mid-write)`,
+        said(
+          `recovered: dropped ${e.droppedBytes} bytes of a half-written line at the end of the log (the process died mid-write)`,
         ),
       );
       break;
@@ -1369,7 +1413,9 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
           isError: false,
         };
         const node = resultBlock(ctx, () =>
-          resultText(ctx, rec).replace(c.muted(G.ok), card.ok ? c.muted(G.ok) : c.danger(G.err)),
+          resultLines(rec, resultOptions(ctx, rec))
+            .join("\n")
+            .replace(c.muted(G.ok), card.ok ? c.muted(G.ok) : c.danger(G.err)),
         );
         ctx.view.toolNodes.push(node);
         // 结论挂在根上,不属于哪一步:那一步折起之后,审查的结果仍然看得见。

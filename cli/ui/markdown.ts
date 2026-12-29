@@ -14,7 +14,6 @@ export interface MarkdownTheme {
   linkUrl: Style;
   code: Style;
   codeBlock: Style;
-  codeBlockBorder: Style;
   quote: Style;
   quoteBorder: Style;
   hr: Style;
@@ -194,9 +193,18 @@ function dropHalfFence(tokens: Token[]): void {
   code.text = code.text.slice(0, -last.length).replace(/\n$/, "");
 }
 
-/** 表格单元格折行后,除最后一行外每行末尾收掉样式,免得染到右边的竖线。 */
+/** 表格单元格折行后,除最后一行外每行末尾收掉样式,免得染到右边的列。 */
 const CELL_RESET = "\x1b[22;23;24;25;27;28;29;39m";
 const LONGEST_UNBROKEN = 30;
+/** 表格两列之间空这么多格。 */
+const COLUMN_GAP = 2;
+
+/** 代码行折行后接着缩在自己的缩进里,不回到行首;缩得太深时留出一半宽度。 */
+function hangCode(line: string, width: number): string[] {
+  const lead = /^ +/.exec(line)?.[0] ?? "";
+  if (!lead || line.includes("\n") || lead.length > width / 2) return wrapTextWithAnsi(line, width);
+  return wrapTextWithAnsi(line.slice(lead.length), width - lead.length).map((part) => lead + part);
+}
 const sum = (values: number[]): number => values.reduce((a, b) => a + b, 0);
 
 const withoutComments = (html: string) => html.replace(/<!--[\s\S]*?-->/g, "");
@@ -255,7 +263,7 @@ export class Markdown implements Component {
         }
         let out = reused.get(line) ?? previous?.get(line);
         if (!out) {
-          out = wrapTextWithAnsi(line, inner).map((wrapped) => {
+          out = hangCode(line, inner).map((wrapped) => {
             const padded = margin + wrapped + margin;
             return padded + " ".repeat(Math.max(0, width - visibleWidth(padded)));
           });
@@ -308,12 +316,7 @@ export class Markdown implements Component {
         const text = visibleFormatChars(code.text);
         const body =
           theme.highlightCode?.(text, code.lang) ?? text.split("\n").map(theme.codeBlock);
-        return [
-          theme.codeBlockBorder(`\`\`\`${visibleFormatChars(code.lang || "")}`),
-          ...body.map((line) => `  ${line}`),
-          theme.codeBlockBorder("```"),
-          ...gap,
-        ];
+        return [...body.map((line) => `  ${line}`), ...gap];
       }
       case "list":
         return this.list(token as Tokens.List, 0, width, ink);
@@ -330,7 +333,7 @@ export class Markdown implements Component {
         while (quoted[quoted.length - 1] === "") quoted.pop();
         const lines = quoted.flatMap((line) =>
           // 行内的重置会把引用的颜色一起收掉,在每个重置之后接上。
-          wrapTextWithAnsi(
+          hangCode(
             style(prefix ? line.replaceAll("\x1b[0m", `\x1b[0m${prefix}`) : line),
             inner,
           ).map((wrapped) => theme.quoteBorder("│ ") + wrapped),
@@ -435,7 +438,7 @@ export class Markdown implements Component {
           continue;
         }
         for (const line of this.block(child, inner, undefined, ink))
-          for (const wrapped of wrapTextWithAnsi(line, inner)) {
+          for (const wrapped of hangCode(line, inner)) {
             lines.push((started ? rest : first) + wrapped);
             started = true;
           }
@@ -485,7 +488,7 @@ export class Markdown implements Component {
   private table(table: Tokens.Table, width: number, gap: string[], ink: Ink | undefined): string[] {
     const count = table.header.length;
     if (count === 0) return [];
-    const forCells = width - (3 * count + 1);
+    const forCells = width - COLUMN_GAP * (count - 1);
     // 窄到每列一格都不够:不画表格,原样显示源文。
     if (forCells < count) return [...(table.raw ? wrapTextWithAnsi(table.raw, width) : []), ...gap];
     const rows = [table.header, ...table.rows].map((row) =>
@@ -500,8 +503,7 @@ export class Markdown implements Component {
         longest[i] = Math.max(longest[i] ?? 1, Math.min(word, LONGEST_UNBROKEN));
       });
     const widths = this.columnWidths(natural, longest, forCells);
-    const rule = (left: string, middle: string, right: string) =>
-      `${left}─${widths.map((w) => "─".repeat(w)).join(`─${middle}─`)}─${right}`;
+    const rule = this.theme.hr("─".repeat(sum(widths) + COLUMN_GAP * (count - 1)));
     const prefix = ink?.prefix ?? "";
     const draw = (row: string[], style: Style): string[] => {
       const cells = row.map((text, i) => {
@@ -519,14 +521,19 @@ export class Markdown implements Component {
           const left = align === "right" ? room : align === "center" ? Math.floor(room / 2) : 0;
           return style(" ".repeat(left) + text + " ".repeat(room - left));
         });
-        return `│ ${parts.join(" │ ")} │`;
+        return parts.join(" ".repeat(COLUMN_GAP));
       });
     };
-    const lines = [rule("┌", "┬", "┐"), ...draw(rows[0] as string[], this.theme.bold)];
-    const separator = rule("├", "┼", "┤");
-    for (const row of rows.slice(1)) lines.push(separator, ...draw(row, (text) => text));
-    if (rows.length === 1) lines.push(separator);
-    lines.push(rule("└", "┴", "┘"), ...gap);
-    return lines;
+    const [header = [], ...body] = rows.map((row, i) =>
+      draw(row, i === 0 ? this.theme.bold : (text) => text),
+    );
+    // 每行都是一行高时靠列对齐就读得清;有单元格折行时行与行才需要一条线分开。
+    const tall = body.some((row) => row.length > 1);
+    return [
+      ...header,
+      rule,
+      ...body.flatMap((row, i) => (tall && i > 0 ? [rule, ...row] : row)),
+      ...gap,
+    ];
   }
 }

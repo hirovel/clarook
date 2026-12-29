@@ -120,7 +120,7 @@ describe("界面运行与回放", () => {
     const lines = (app as ReturnType<typeof createTuiApp>).lines(120).join("\n");
     expect(lines).toContain("resumed: 2102 events");
     // 折叠规则由 tui-steps 覆盖;这里只确认计时的回放画出了全部旧步,不是靠少画变快。
-    expect(stripAnsi(lines).match(/≡ Request #/g)?.length).toBe(697);
+    expect(stripAnsi(lines).match(/≡ #/g)?.length).toBe(697);
     (app as ReturnType<typeof createTuiApp>).stop();
   });
 

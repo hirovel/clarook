@@ -13,7 +13,7 @@ import {
 } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { isIdentity } from "../src/subagent.js";
-import { fmtTok, plural } from "./inspector-format.js";
+import { fmtTok, heading, plural } from "./inspector-format.js";
 import { isSessionFile, isSubagentFile, projectSessionsKey } from "./sessions.js";
 import { c } from "./theme.js";
 import { plainDisplayText } from "./tui-format.js";
@@ -478,7 +478,7 @@ function tableLines(head: string, rows: readonly UsageRow[], nameWidth: number):
   const cells = (requests: string, tokens: string, cached: string, cost: string) =>
     `${requests.padStart(6)}${tokens.padStart(7)}${cached.padStart(7)}${cost.padStart(14)}`;
   return [
-    `${c.muted(clip(head, nameWidth))}${c.subtle(cells("req", "tokens", "cached", "cost"))}`,
+    `${heading(clip(head, nameWidth))}${c.subtle(cells("req", "tokens", "cached", "cost"))}`,
     ...rows.map(
       (row) =>
         `  ${c.text(clip(row.name, nameWidth - 2))}${c.subtle(

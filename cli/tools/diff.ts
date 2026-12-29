@@ -160,7 +160,25 @@ export function replacementsDiff(
 }
 
 /** noNewline:文件在这一行结束,末尾没有换行。 */
-type NumberedLine = DiffLine & { line: number; noNewline?: true };
+export type NumberedLine = DiffLine & { line: number; noNewline?: true };
+
+/** 从两侧的第 1 行起给整份 diff 标行号,再只留改动段;段的取舍与 hunks 相同。 */
+export function numberedHunks(lines: DiffLine[]): NumberedLine[][] {
+  let was = 1;
+  let now = 1;
+  const numbered = lines.map((each): NumberedLine => {
+    const line = each.kind === "-" ? was : now;
+    if (each.kind !== "+") was++;
+    if (each.kind !== "-") now++;
+    return { ...each, line };
+  });
+  const parts: NumberedLine[][] = [[]];
+  // hunks 原样交回传入的行对象,行号还在上面;它的省略行就是段与段的分界。
+  for (const each of hunks(numbered, CONTEXT))
+    if (each.kind === "…") parts.push([]);
+    else parts.at(-1)?.push(each as NumberedLine);
+  return parts;
+}
 
 /** 读回 unified diff,每行带上行号:删掉的行用改前的,其余用改后的。 */
 export function numberedDiff(diff: string): NumberedLine[][] {

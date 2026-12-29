@@ -233,6 +233,11 @@ export const APP_KEYBINDINGS = {
     description: "Session picker: rename the selected session",
     scope: "session",
   },
+  "app.session.setup": {
+    defaultKeys: "alt+s",
+    description: "Session picker: choose which settings the selected session resumes with",
+    scope: "session",
+  },
   "app.settings.search": {
     defaultKeys: "/",
     description: "Settings: search settings",

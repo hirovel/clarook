@@ -30,6 +30,7 @@ import {
   parseAge,
   pruneSessions,
   sessionRows,
+  summarizeSession,
 } from "../cli/sessions.js";
 import { createEditTool, createReadTool, createWriteTool } from "../cli/tools/fs.js";
 import { codemodeStore, prepareCodemodeStore } from "../src/codemode-store.js";
@@ -1449,6 +1450,7 @@ describe("listSessions / pruneSessions", () => {
       events: 6,
       userMessages: 2,
       requests: 2,
+      firstUser: "first ask",
       lastUser: "second ask",
       fork: true,
     });
@@ -1488,8 +1490,28 @@ describe("listSessions / pruneSessions", () => {
     // 父会话不在的子会话:名字只写到 id 前八位,最后一条消息仍在 100 列以内;截短的名字是原名的前缀。
     const orphan = "2026-09-03T10-00-00-000Z-sub-7d1c0d52-9d5e-4a4b-8a41-0c3b7f9e2d11.jsonl";
     const [row = ""] = sessionRows(list.slice(0, 1).map((s) => ({ ...s, name: orphan })));
-    expect(row).toMatch(/^2026-09-03T10-00-00-000Z-sub-7d1c0d52 {2}p\/m .*sec/);
-    expect(rows[0]).toContain("second ask");
+    expect(row).toMatch(/^2026-09-03T10-00-00-000Z-sub-7d1c0d52 {2}p\/m .* fir/);
+    // 标题是第一条用户消息,最后一条不同时接在后面;只问过一次的不写两遍。
+    expect(sessionRows(list, 200)[0]).toMatch(/ {2}first ask · second ask$/);
+    expect(
+      sessionRows([{ ...(list[0] as (typeof list)[number]), lastUser: "first ask" }], 200)[0],
+    ).toMatch(/ {2}first ask$/);
+    // 用户消息形式的指令前言不是第一个问题:取第一次请求之前的最后一条。
+    const preamble = join(tmp, "preamble.jsonl");
+    writeFileSync(
+      preamble,
+      ["Project instructions", "real question", "later"]
+        .flatMap((text, index) => [
+          { type: "user/message", at: "2026-09-05T10:00:00Z", text },
+          ...(index ? [{ type: "request", at: "2026-09-05T10:00:00Z", tools: [] }] : []),
+        ])
+        .map((event) => JSON.stringify(event))
+        .join("\n"),
+    );
+    expect(summarizeSession(preamble)).toMatchObject({
+      firstUser: "real question",
+      lastUser: "later",
+    });
     const controlled = sessionRows(
       list.slice(0, 1).map((summary) => ({
         ...summary,

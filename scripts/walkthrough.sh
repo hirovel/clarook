@@ -87,7 +87,8 @@ steps() { # steps <列> <行>
   lit "look around"
   keys Enter
   step "tool calls run without a dialog" waitany "○ Ready" 30
-  step "status bar shows the estimated cost" waitfor "cost ≈" 5
+  step "status bar shows the estimated cost" waitfor "≈$" 5
+  step "a finished call shares one line with its result" waitany "✓ [a-z]+  .*[0-9]+ lines?" 5
   shot 03-done >/dev/null
 
   lit "a draft to keep"
@@ -99,13 +100,13 @@ steps() { # steps <列> <行>
   keys C-c
 
   keys C-p
-  step "Ctrl+P opens the palette" waitany "Selected 1/" 10
+  step "Ctrl+P opens the palette" waitany "1/" 10
   shot 04-palette >/dev/null
   step "Esc closes the palette" back
 
   lit "/settings"
   keys Enter
-  step "/settings opens" waitany "Selected 1/|settings" 10
+  step "/settings opens" waitany "1/|settings" 10
   shot 05-settings >/dev/null
   step "Esc leaves settings" back
 
@@ -292,13 +293,14 @@ steps() { # steps <列> <行>
 
   lit "/help"
   keys Enter
-  step "/help opens" waitany "Esc back|/help" 10
+  step "/help opens at its first line" waitfor "Messages, tool results and edits" 10
+  shot 06c-help >/dev/null
   back
 
   lit "/quit"
   keys Enter
   sleep 0.5
-  screen | grep -qF "Selected 1/" && keys Enter
+  screen | grep -qF "1/" && keys Enter
   step "leaving prints the session line" waitany "Session: [0-9]+ requests" 15
   step "leaving names the process still running" waitfor "Still running: sleep 20" 5
   shot 07-exit >/dev/null
@@ -320,6 +322,19 @@ steps() { # steps <列> <行>
   step "skipping continues to Ready" waitfor "○ Ready" 15
   sleep 1 # 服务器在后台连接,命令要稍后才会留下痕迹
   step "skipping starts no MCP server" test ! -e "$WORK/mcp-started-$cols"
+  # 会话里的 /trust 走同一页审核;受信之后服务器才启动,对话不用重开。
+  lit "/trust"
+  keys Enter
+  step "/trust opens the same review" waitfor "Project extensions" 15
+  shot 08b-trust-review >/dev/null
+  keys Escape
+  step "/trust asks before it loads anything" waitfor "Load project extensions?" 10
+  step "nothing started before the answer" test ! -e "$WORK/mcp-started-$cols"
+  keys Enter
+  step "after /trust the project's server starts" bash -c "for i in \$(seq 40); do test -e '$WORK/mcp-started-$cols' && exit 0; sleep 0.25; done; exit 1"
+  step "the session is ready again" waitfor "○ Ready" 15
+  # 后面的 --trust 要在没记住的目录里才说明问题。
+  node -e 'const fs = require("fs"), f = process.argv[1], c = JSON.parse(fs.readFileSync(f, "utf8")); delete c.projectExtensionTrust; fs.writeFileSync(f, JSON.stringify(c, null, 2));' "$home/.clarook/config.json"
   stop
   rm "$repo/.mcp.json"
   # --subagent 给模型 task 工具,后面 /tasks 才有一条子 agent 记录。
@@ -371,11 +386,11 @@ steps() { # steps <列> <行>
   shot 12-tasks >/dev/null
   step "the sub-agent is selected first" waitfor "› ✓ sub #2" 5
   keys Enter
-  step "Enter shows the task's result" waitfor "l log · Esc list" 5
+  step "Enter shows the task's result" waitfor "l log · Esc back" 5
   step "the result is on the first screen" waitfor "结论" 5
   shot 12a-task-result >/dev/null
   keys l
-  step "l shows the task's log" waitfor "l result · Esc list" 5
+  step "l shows the task's log" waitfor "l result · Esc back" 5
   step "the log starts with the sub-agent's session" waitfor "session/start ·" 5
   shot 12b-task-log >/dev/null
   # 60×20 上第一段请求在下一屏。
@@ -429,8 +444,7 @@ steps() { # steps <列> <行>
   start "$cols" "$rows" --trust --worktree wt-walk
   step "--worktree starts in a new worktree" waitfor "○ Ready" 20
   # 工作树说明之后还有上次退出与配置键两条提示,窄屏上把它顶出可见区:当前屏没有就往上翻一页再找,之后 Esc 回到底部。
-  # 头部的位置先让给会话文件名,工作树名不一定在;状态栏总有分支。
-  step "the status bar shows the worktree branch" waitfor "branch worktree-wt-walk" 5
+  step "the header shows the worktree and its branch" waitfor "worktree wt-walk · worktree-wt-walk" 5
   step "the start note says when the worktree is removed" bash -c "for i in 1 2 3; do tmux -L $DRIVE_SOCKET capture-pane -p -t s | grep -q 'On exit it is removed' && exit 0; tmux -L $DRIVE_SOCKET send-keys -t s PageUp; sleep 0.4; done; exit 1"
   shot 13-worktree >/dev/null
   step "Esc returns to the live view" back
@@ -438,7 +452,7 @@ steps() { # steps <列> <行>
   lit "/quit"
   keys Enter
   sleep 0.5
-  screen | grep -qF "Selected 1/" && keys Enter
+  screen | grep -qF "1/" && keys Enter
   step "leaving removes the unchanged worktree" waitfor "Worktree wt-walk removed" 15
   step "the worktree and its branch are gone" bash -c "test ! -e '$wt/.clarook/worktrees/wt-walk' && test -z \"\$(git -C '$wt' branch --list worktree-wt-walk)\""
   shot 14-worktree-exit >/dev/null
@@ -453,7 +467,7 @@ steps() { # steps <列> <行>
   step "the first request says which server it waits for" waitfor "Connecting MCP server slow" 3
   shot 15-mcp-connecting >/dev/null
   # 不看“ready”那一行:屏幕矮时它很快滚走;/mcp 那一步核对服务器已就绪。
-  step "the turn runs after the server is ready" waitfor "cost ≈" 30
+  step "the turn runs after the server is ready" waitfor "≈$" 30
   # 花费在第一次请求返回时就有了;等回合结束,后面的输出才不会把 /mcp 的列表顶出矮屏幕。
   step "the turn ends" waitfor "○ Ready" 20
   lit "/mcp"

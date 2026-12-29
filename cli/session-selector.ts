@@ -3,7 +3,8 @@ import { errorMessage } from "../src/providers/errors.js";
 import { K, keyLabel, pressed } from "./keybindings.js";
 import { pathKey } from "./resource-paths.js";
 import { parseSessionSearch, scoreSessionSearch } from "./session-search.js";
-import type { SessionSummary } from "./sessions.js";
+import { type SessionSummary, sessionTitle } from "./sessions.js";
+import { c } from "./theme.js";
 import { localMinute, plainDisplayText } from "./tui-format.js";
 import { ListPicker } from "./tui-list-picker.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
@@ -50,6 +51,14 @@ function threadedItems(recent: SessionItem[]): SessionItem[] {
   return result;
 }
 
+/** 说明里的用户消息:有显示名时写第一条;最后一条与第一条不同时写最后一条。 */
+function messageLines({ displayName, firstUser, lastUser }: SessionSummary): string[] {
+  return [
+    ...(displayName?.trim() && firstUser ? [`First message: ${firstUser}`] : []),
+    ...(lastUser && lastUser !== firstUser ? [`Last message: ${lastUser}`] : []),
+  ];
+}
+
 function sessionItems(
   sessions: readonly SessionSummary[],
   select: (file: string) => void,
@@ -58,14 +67,14 @@ function sessionItems(
   return sessions.map((session) => ({
     kind: "session",
     session,
-    label: plainDisplayText(session.displayName ?? session.lastUser ?? "No user message")
+    label: plainDisplayText(sessionTitle(session) ?? "No user message")
       .replace(/\s+/g, " ")
       .trim(),
     note: plainDisplayText(
       [
         `Last activity ${localMinute(session.modifiedAt)} · ${session.model ?? "Unknown model"} · ${session.requests} requests${session.fork ? " · copy" : ""}`,
         `Directory: ${session.cwd ?? "Unknown"}`,
-        session.displayName && session.lastUser,
+        ...messageLines(session),
         session.file,
       ]
         .filter(Boolean)
@@ -93,8 +102,9 @@ export class SessionSelector extends Palette {
   constructor(
     sessions: readonly SessionSummary[],
     private readonly cwd: string,
-    private readonly select: (file: string) => void,
-    close: () => void,
+    /** chooseSetup:先问用哪一份设置;缺省沿用会话记录里的。 */
+    private readonly select: (file: string, chooseSetup?: boolean) => void,
+    private readonly dismiss: () => void,
     private readonly changed: () => void,
     private readonly dialogHeight: () => number,
     private readonly remove?: (file: string) => void,
@@ -102,12 +112,12 @@ export class SessionSelector extends Palette {
     private readonly rename?: (file: string, name: string) => void,
   ) {
     const view = { current: false, named: false, order: 0 };
-    super(sessionItems(sessions, select), close, changed, dialogHeight, {
+    super(sessionItems(sessions, select), dismiss, changed, dialogHeight, {
       get heading() {
         return `Resume · ${view.current ? "Current folder" : "All folders"} · ${view.named ? "Named only" : "All names"} · ${ORDERS[view.order]}`;
       },
-      action: "choose setup",
-      hint: `${keyLabel("app.session.toggleCwdFilter")} folder · ${keyLabel("app.session.toggleNamedFilter")} named · ${keyLabel("app.session.toggleSort")} sort${rename ? ` · ${keyLabel("app.session.rename")} rename` : ""}${remove ? ` · ${keyLabel("app.session.delete")} delete` : ""}\nOriginal user/assistant text · "phrase" · re:<pattern>`,
+      action: "open",
+      hint: `${keyLabel("app.session.setup")} setup · ${keyLabel("app.session.toggleCwdFilter")} folder · ${keyLabel("app.session.toggleNamedFilter")} named · ${keyLabel("app.session.toggleSort")} sort${rename ? ` · ${keyLabel("app.session.rename")} rename` : ""}${remove ? ` · ${keyLabel("app.session.delete")} delete` : ""}\nOriginal user/assistant text · "phrase" · re:<pattern>`,
     });
     this.view = view;
   }
@@ -122,11 +132,11 @@ export class SessionSelector extends Palette {
     if (this.renaming) {
       const { file, input, error } = this.renaming;
       return [
-        truncateToWidth(` Rename session · ${plainDisplayText(file)}`, width),
-        ...input.render(width),
-        ...(error ? [truncateToWidth(` ✗ ${error}`, width)] : []),
+        truncateToWidth(` ${c.bold("Rename session")}  ${c.subtle(plainDisplayText(file))}`, width),
+        ...input.render(Math.max(1, width - 1)).map((line) => ` ${line}`),
+        ...(error ? [truncateToWidth(` ${c.danger(`✗ ${error}`)}`, width)] : []),
         truncateToWidth(
-          ` ${K.submit} save · ${K.esc} back · empty clears the name; the file stays in place`,
+          ` ${c.subtle(`${K.submit} save · ${K.esc} back · an empty name clears it`)}`,
           width,
         ),
       ];
@@ -171,7 +181,7 @@ export class SessionSelector extends Palette {
           note: `${path}\nDeletes this session's log, its trace, MCP, recording and input files, and the sessions of its sub-agents.\nProject files stay. This cannot be undone.`,
         },
       ],
-      `${K.move} choose · ${K.enter} confirm · ${K.esc} keep session`,
+      `${K.move} choose · ${K.enter} select · ${K.esc} back`,
       (row) => {
         if (row.label === "Keep session") {
           back();
@@ -235,6 +245,13 @@ export class SessionSelector extends Palette {
     if (this.rename && pressed(data, "app.session.rename")) {
       const selected = this.matches()[this.index] as SessionItem | undefined;
       if (selected) this.startRename(selected.session);
+      return;
+    }
+    if (pressed(data, "app.session.setup")) {
+      const selected = this.matches()[this.index] as SessionItem | undefined;
+      if (!selected) return;
+      this.dismiss();
+      this.select(selected.session.file, true);
       return;
     }
     if (this.remove && pressed(data, "app.session.delete")) {

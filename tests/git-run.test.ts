@@ -156,7 +156,9 @@ describe("/diff 工作树页", () => {
     expect(text).toContain("[Working tree]");
     expect(text).toMatch(/Staged · 1 file\n M a\.txt {2}\+1 −0 · outside this session\n/);
     expect(text).toMatch(/Unstaged · 1 file\n M b\.txt {2}\+1 −0 · this session\n/);
-    expect(text).toMatch(/Untracked · 1 file\n c\.txt {2}\+1 −0 · outside this session\n \+ new/);
+    expect(text).toMatch(
+      /Untracked · 1 file\n c\.txt {2}\+1 −0 · outside this session\n +1 \+ new/,
+    );
     expect(text).toContain("3 files · +3 −0 · git in");
     // 第一条让 git 自己找仓库:指定了 git 目录它就不查属主。之后每条命令都钉住仓库并带上固定参数。
     const looks = (args: string[]) => args.includes("--show-toplevel");

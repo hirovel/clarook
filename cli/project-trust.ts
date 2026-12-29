@@ -3,7 +3,13 @@
 // 没记住的目录按本次运行的选择决定:命令行 --trust / --no-trust,再看 projectTrust 设置。
 import { existsSync, realpathSync } from "node:fs";
 import { join, relative } from "node:path";
-import { loadConfig, type Preset, readJsonFile, updateConfig } from "../src/config.js";
+import {
+  defaultConfigPath,
+  loadConfig,
+  type Preset,
+  readJsonFile,
+  updateConfig,
+} from "../src/config.js";
 import { errorMessage as message } from "../src/providers/errors.js";
 import { settingDef } from "../src/settings.js";
 import type { ExtensionCandidate } from "./extension-discovery.js";
@@ -77,6 +83,20 @@ export function projectTrustDecision(
   return "ask";
 }
 
+/** 目录已经受信时 /trust 说的现状:凭什么受信、管多久;没有受信是 undefined。判断只走 projectTrustDecision。 */
+export function projectTrustStatus(
+  cwd: string,
+  choice: ProjectTrustChoice = {},
+): string | undefined {
+  if (projectTrustDecision(cwd, choice) !== "trust") return undefined;
+  const root = projectTrustKey(cwd);
+  if (loadConfig().config.projectExtensionTrust?.[root] === true)
+    return `${root} is trusted and remembered. To undo it, remove the folder from projectExtensionTrust in ${defaultConfigPath()}.`;
+  if (choice.trust)
+    return `${root} is trusted for this run by --trust; nothing is saved. Start without --trust and use /trust to remember it.`;
+  return `${root} is trusted because projectTrust is set to always.`;
+}
+
 /** 无界面运行(once、JSON、RPC、导出)遇到 ask 时打到 stderr 的那一行。 */
 export function untrustedProjectNotice(cwd: string): string {
   return `Project resources skipped: ${cwd} is not trusted. Run with --trust, set projectTrust to "always", or open the Clarook interface there once to review it.`;
@@ -115,6 +135,11 @@ export function projectFiles(cwd: string): string[] {
 /** 本次运行是否载入这个目录的项目资源;不看目录里有什么。没给选择时只看记住的许可。 */
 export function projectDirectoryTrusted(cwd: string, choice?: ProjectTrustChoice): boolean {
   return projectTrustDecision(cwd, choice) === "trust";
+}
+
+/** 没有任何要审核的东西时的清单:只有 /trust 用,启动时这样的目录不问。 */
+export function emptyProjectReview(cwd: string): ProjectExtensionReview {
+  return { cwd, root: projectTrustKey(cwd), paths: [], packages: [], files: [] };
 }
 
 export function projectExtensionReview(

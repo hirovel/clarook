@@ -28,6 +28,7 @@ import {
 } from "./tool-prompts.js";
 import type { TuiAppDeps } from "./tui-app.js";
 import { displayContextWindow, type TuiContext } from "./tui-context.js";
+import { failed } from "./tui-format.js";
 import type { PickRow } from "./tui-list-picker.js";
 import { choose, menuHint, title, valueRows } from "./tui-menu.js";
 import { applySettingNow } from "./tui-settings.js";
@@ -507,7 +508,7 @@ export async function setCommand(ctx: TuiContext, arg: string): Promise<void> {
   const [slot, value] = commandParts(arg);
   if (slot) {
     if (!isSlotName(slot)) {
-      ctx.note(c.danger(`unknown setting ${slot}`) + c.subtle(`  ${SLOTS.join(" ")}`));
+      ctx.note(failed(`unknown setting ${slot}`) + c.subtle(`  ${SLOTS.join(" ")}`));
       return;
     }
     if (value) {

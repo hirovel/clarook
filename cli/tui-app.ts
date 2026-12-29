@@ -9,6 +9,7 @@
 //   tui-slots     策略槽切换与审批提示
 // 本文件只做:建组件树、建 Agent、建 ctx、接检视器与按键、回放历史、返回 TuiApp 接口。
 
+import { homedir } from "node:os";
 import { basename, resolve, sep } from "node:path";
 import { Agent, type AgentOptions, type DeliverAs, type QueueMode } from "../src/agent.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
@@ -61,6 +62,7 @@ import {
   type MessageRenderer,
 } from "./extensions.js";
 import { editDraftExternally } from "./external-editor.js";
+import { headBranch } from "./git-head.js";
 import type { GitRunOptions } from "./git-run.js";
 import { GoalController, unfinishedGoal } from "./goal.js";
 import { RequestInspector, type SessionSource } from "./inspector.js";
@@ -134,7 +136,7 @@ import {
 } from "./tui-context.js";
 import { contentBlockAction, contextAction, systemSectionAction } from "./tui-edit.js";
 import { InputForms, InputFormView } from "./tui-elicitation.js";
-import { brief, cleanPasteText, plainDisplayText } from "./tui-format.js";
+import { brief, cleanPasteText, failed, plainDisplayText, said } from "./tui-format.js";
 import { extensionSessionControl, openHistoryTree } from "./tui-history.js";
 import { inspectorPages } from "./tui-inspect.js";
 import { ListPicker } from "./tui-list-picker.js";
@@ -168,9 +170,9 @@ import {
   isKeyRelease,
   isViewportTUI,
   matchesKey,
+  type OverlayOptions,
   ScrollView,
   Spacer,
-  sliceByColumn,
   type Terminal,
   Text,
   type TUI,
@@ -422,12 +424,11 @@ export type TuiApp = {
   stop(options?: { preserveScreen?: boolean }): void;
 };
 
-/** 头部的窗口标签:1M ctx (models.dev);假设值用朱色,提醒去配置里写。 */
+/** 头部的窗口提醒:窗口大小写在状态行的读数里,只有它是假设值时才在这里用红字提醒去配置里写。 */
 function contextTag(info: TuiAppDeps["info"]): string {
-  if (!info.contextWindow) return "";
-  const w = fmtTok(info.contextWindow);
-  const src = info.capabilitySource ?? "config";
-  return src === "assumed" ? c.danger(`${w} ctx assumed`) : c.subtle(`${w} ctx (${src})`);
+  return info.contextWindow && info.capabilitySource === "assumed"
+    ? c.danger(`${fmtTok(info.contextWindow)} ctx assumed`)
+    : "";
 }
 
 /**
@@ -446,42 +447,28 @@ function typedInputs(events: readonly AgentEvent[]): string[] {
   return out;
 }
 
+type HeaderPlace = { extras: string[]; directory: string };
+
+/** 家目录写成 ~,与 shell 提示符同一种写法。 */
+function homePath(path: string): string {
+  const home = homedir();
+  return path === home ? "~" : path.startsWith(home + sep) ? `~${path.slice(home.length)}` : path;
+}
+
 /**
- * 首行:模型信息之后写会话文件,带上 session 字样,说明这是哪个路径。放不下时先省目录、留文件名,
- * 文件名再从前面省,末尾总在;连这都放不下就不写位置。
+ * 首行:模型之后写会话在哪个目录、哪个分支或工作树,再写会话名。放不下时目录先只留最后一级,
+ * 再整个省掉;工作树与会话名留到最后,都放不下就从后面截断。会话文件在 /session 里看。
  */
-function headerLine(
-  lead: string,
-  place: { extras: string[]; file: string },
-  width: number,
-  /** 不带窗口大小的模型信息:带着它放不下会话文件时改用这份,窗口大小状态栏也写。 */
-  short?: string,
-): string {
-  if (short && place.file && width - visibleWidth(lead) - 3 < 16)
-    return headerLine(short, place, width);
-  const room = width - visibleWidth(lead) - 3;
-  const file = place.file;
-  if (!file) {
-    const extras = place.extras.join(" · ");
-    return extras ? `${lead}${c.subtle(` · ${extras}`)}` : lead;
-  }
-  const base = basename(file);
+function headerLine(lead: string, place: HeaderPlace, width: number): string {
+  const room = width - visibleWidth(lead) - 2;
+  const base = `…${sep}${basename(place.directory)}`;
   const candidates = [
-    [...place.extras, `session ${file}`],
-    [...place.extras, `session …${sep}${base}`],
-    [`session …${sep}${base}`],
+    [place.directory, ...place.extras],
+    [base, ...place.extras],
+    place.extras.length > 0 ? place.extras : [base],
   ].map((parts) => parts.join(" · "));
-  // 都放不下时,有工作树或会话名就只写它们:会话在哪个工作树里比一截文件名有用。
-  if (place.extras.length > 0) candidates.push(place.extras.join(" · "));
-  const fit = candidates.find((text) => visibleWidth(text) <= room);
-  // 按显示列从前面省:会话文件可以由用户起名,中文与表情不能按码元切。
-  const keep = room - "session …".length;
-  const tail =
-    fit ??
-    (room >= 16
-      ? `session …${sliceByColumn(base, visibleWidth(base) - keep, keep, true)}`
-      : undefined);
-  return tail ? `${lead}${c.subtle(` · ${tail}`)}` : lead;
+  const fit = candidates.find((text) => visibleWidth(text) <= room) ?? candidates.at(-1);
+  return room >= 6 && fit ? `${lead}  ${c.subtle(truncateToWidth(fit, room))}` : lead;
 }
 
 export function createTuiApp(
@@ -525,14 +512,13 @@ export function createTuiApp(
   /** 空闲时上一次没有别的用途的 Esc 的时刻;双击判断用。 */
   let lastEscapeAt = 0;
   let headerLead = "";
-  let headerShort: string | undefined;
-  const header = new Block((width) => headerLine(headerLead, headerPlace, width, headerShort), {
+  const header = new Block((width) => headerLine(headerLead, headerPlace, width), {
     truncate: true,
   });
   // 终端深浅切换时,这几个根画出的行跟着换成当前色板的颜色。
   const stopFollowingTerminal = followTerminal(tui);
   const stopWatchingTheme = watchUserTheme(tui, (message) =>
-    ctx.note(c.danger(`Colors unchanged · ${message}`)),
+    ctx.note(failed(`Colors unchanged · ${message}`)),
   );
   const transcript = new Retoned();
   const live = new Retoned();
@@ -543,10 +529,8 @@ export function createTuiApp(
   let settling: { from: number; at: number; index: number } | undefined;
   let settleTimer: ReturnType<typeof setInterval> | undefined;
   let headerRest = "";
-  /** headerRest 去掉窗口大小的写法;窗口是假设值时没有,提醒不能省。 */
-  let headerRestShort = "";
-  /** 首行末尾的位置:工作树、会话名,以及会话文件。按宽度排,见 headerLine。 */
-  let headerPlace: { extras: string[]; file: string } = { extras: [], file: "" };
+  /** 首行末尾的位置:目录、分支或工作树、会话名。按宽度排,见 headerLine。 */
+  let headerPlace: HeaderPlace = { extras: [], directory: homePath(cwd) };
   const stopSettling = () => {
     if (settleTimer) clearInterval(settleTimer);
     settleTimer = undefined;
@@ -572,13 +556,12 @@ export function createTuiApp(
                 )
             : c.accent;
     headerLead = `${tone(G.seal)} ${headerRest}`;
-    headerShort = headerRestShort && `${tone(G.seal)} ${headerRestShort}`;
     header.invalidate();
   };
   const inputHints = new InputHints(() => ctx);
   const originalEditor = new Editor(tui, editorTheme, { paddingX: 1 });
   const editor = new ExtensionEditor(originalEditor, (error) =>
-    ctx.note(c.danger(`Extension editor error: ${errorMessage(error)}`)),
+    ctx.note(failed(`Extension editor error: ${errorMessage(error)}`)),
   );
   const headerRoot = new Retoned();
   headerRoot.addChild(header);
@@ -650,6 +633,15 @@ export function createTuiApp(
   bottom.addChild(editorSlot);
   bottom.addChild(belowEditor);
   bottom.addChild(footer);
+  /** 对话框都停靠在底部:一条淡线与对话分开,盖住整个输入区(顶上那行空行除外)。 */
+  const docked: OverlayOptions = {
+    width: "100%",
+    anchor: "bottom-left",
+    dock: {
+      rule: (width) => c.subtle("─".repeat(width)),
+      cover: (width) => bottom.render(width).length - 1,
+    },
+  };
   let scroll: ScrollView | undefined;
   if (isViewportTUI(tui)) {
     const body = new Container();
@@ -693,7 +685,7 @@ export function createTuiApp(
     backgroundReady: () => !ctx.work.preparing,
     onContinuationError: (error) => {
       const message = `Continuation failed: ${errorMessage(error)}`;
-      if (ctx.active()) ctx.note(c.danger(message));
+      if (ctx.active()) ctx.note(failed(message));
       else console.error(message);
     },
     ...(savedInputs && { pending: savedInputs.pending }),
@@ -737,7 +729,7 @@ export function createTuiApp(
     ...(deps.lifecycleErrorPolicy && { lifecycleErrorPolicy: deps.lifecycleErrorPolicy }),
     ...(deps.beforeOperationHandlers && { beforeOperationHandlers: deps.beforeOperationHandlers }),
     active: () => ctx.active(),
-    report: (message) => ctx.note(c.danger(message)),
+    report: (message) => ctx.note(failed(message)),
     changed: () => {
       ctx.updateStatus();
       agent.backgroundChanged();
@@ -873,6 +865,7 @@ export function createTuiApp(
       reasoningBuffer: "",
       loaderTimer: undefined,
       toolNodes: [],
+      openCalls: new Map(),
       pendingEdits: new Map(),
       reviewFeedback: undefined,
       reasoningNodes: [],
@@ -915,7 +908,7 @@ export function createTuiApp(
         ctx.dialog.close();
         cancelDialog = onClose;
         ctx.dialog.component = component;
-        ctx.dialog.overlay = tui.showOverlay(component, { width: "100%", anchor: "bottom-left" });
+        ctx.dialog.overlay = tui.showOverlay(component, docked);
         quitPrompt?.overlay.focus();
         tui.requestRender();
         // 命令层在等"选单开了"这个信号,好把控制权交回去。
@@ -990,19 +983,18 @@ export function createTuiApp(
       const inTree = tree !== undefined && inside(tree.dir, ctx.cwd);
       headerPlace = {
         extras: [
-          inTree ? `worktree ${tree?.name} · ${tree?.branch}` : undefined,
-          name ? plainDisplayText(name) : undefined,
-        ].filter((part): part is string => Boolean(part)),
-        file: info.sessionFile,
+          inTree ? `worktree ${tree?.name} · ${tree?.branch}` : headBranch(ctx.cwd),
+          name,
+        ].flatMap((part) => (part ? [plainDisplayText(part)] : [])),
+        directory: plainDisplayText(homePath(ctx.cwd)),
       };
       // 印章之后的部分每次完整更新时算一遍;动画帧只重画印章,不重读模型与会话信息。
-      const named = `${c.bold(c.brand("clarook"))}  ${c.text(modelLabel)}  ${c.subtle(info.providerName)}`;
+      const named = `${c.bold(c.brand("clarook"))}  ${c.text(modelLabel)}`;
       // 会话准备好之前的项目审核页也没有模型,那时不是缺 key,不提登录。
       const none = info.providerName === "none";
       headerRest = none
         ? `${c.bold(c.brand("clarook"))}  ${deps.unavailable ? `${c.danger("no model")}  ${c.subtle("/login to add an API key")}` : ""}`
-        : [named, windowLabel].filter(Boolean).join(c.subtle(" · "));
-      headerRestShort = none || (!info.virtual && info.capabilitySource === "assumed") ? "" : named;
+        : [named, windowLabel].filter(Boolean).join("  ");
       drawHeader();
     },
     updateStatus,
@@ -1156,7 +1148,7 @@ export function createTuiApp(
       if (ctx.active()) ctx.updateStatus();
     },
     report: (message) => {
-      if (ctx.active()) ctx.note(c.danger(message));
+      if (ctx.active()) ctx.note(failed(message));
     },
     // 目标办完这次空闲、没有开新一轮:轮到欠着的循环。
     settled: () => ctx.loops?.drain(),
@@ -1172,7 +1164,7 @@ export function createTuiApp(
       if (ctx.active()) ctx.updateStatus();
     },
     report: (message) => {
-      if (ctx.active()) ctx.note(c.danger(message));
+      if (ctx.active()) ctx.note(failed(message));
     },
   });
   const extensionUIHost = new ExtensionUIHost(ctx, {
@@ -1202,7 +1194,7 @@ export function createTuiApp(
         ctx.agent.allowExtensionWork();
         return shortcut.handler(commandContext({ cwd, log }));
       })
-      .catch((error) => ctx.note(c.danger(`Extension shortcut error: ${errorMessage(error)}`)))
+      .catch((error) => ctx.note(failed(`Extension shortcut error: ${errorMessage(error)}`)))
       .finally(() => runningShortcuts.delete(shortcut.key));
   }
 
@@ -1281,7 +1273,7 @@ export function createTuiApp(
       const recording = source.recording;
       if (recording?.error && !recording.full && recording.error !== shownError)
         ctx.note(
-          c.danger(
+          failed(
             `Saving failed: ${recording.error}. Retrying; work continues until the buffer fills.`,
           ),
         );
@@ -1348,12 +1340,12 @@ export function createTuiApp(
       for (const text of typedInputs(log.events)) editor.addToHistory(text);
       if (deps.info.resumed) {
         ctx.note(
-          c.muted(`· resumed: ${log.events.length} events, appending to ${deps.info.sessionFile}`),
+          said(`resumed: ${log.events.length} events, appending to ${deps.info.sessionFile}`),
         );
       }
       // 读不了的子会话文件:会话照常打开,这里各说一行,/tasks 里也列着。
       for (const child of deps.tasks?.unreadable() ?? [])
-        ctx.note(c.danger(`· ${plainDisplayText(unreadableChildNotice(child))}`));
+        ctx.note(failed(plainDisplayText(unreadableChildNotice(child))));
       // 日志里还没结束的目标以暂停接回:不发请求,对话里那一行由它记下的 pause 事件画。
       const goal = unfinishedGoal(log.events);
       if (goal !== undefined) ctx.goal?.restore(goal);
@@ -1361,8 +1353,8 @@ export function createTuiApp(
       const loops = unfinishedLoops(log.events);
       if (loops.length)
         ctx.note(
-          c.muted(
-            `· ${loops.length === 1 ? `Loop #${loops[0]}` : `Loops ${loops.map((id) => `#${id}`).join(", ")}`} ended with the previous run · /loop INTERVAL PROMPT starts one again`,
+          said(
+            `${loops.length === 1 ? `Loop #${loops[0]}` : `Loops ${loops.map((id) => `#${id}`).join(", ")}`} ended with the previous run · /loop INTERVAL PROMPT starts one again`,
           ),
         );
     } else {
@@ -1390,7 +1382,7 @@ export function createTuiApp(
       editor.setText(raw);
       const text = raw.trim();
       if (ctx.inputReading) {
-        ctx.note(c.muted("Still preparing your input; send after it is ready."));
+        ctx.note(said("Still preparing your input; send after it is ready."));
         return;
       }
       if (!text && !ctx.draftImages.length) return;
@@ -1404,7 +1396,7 @@ export function createTuiApp(
     if (savedInputs) editor.setText(savedInputs.draft.text);
     deps.inputs?.bind((error) =>
       ctx.note(
-        c.danger(
+        failed(
           `Input saving failed: ${error.message}. Keep this session open and retry with /session inputs.`,
         ),
       ),
@@ -1455,7 +1447,7 @@ export function createTuiApp(
         // 等待期间会话或草稿可能被其他宿主操作更新。只替换仍对应原输入的文字。
         if (ctx.active() && editor.getExpandedText() === text) editor.setText(edited);
       } catch (error) {
-        if (!stopped) ctx.note(c.danger(`External editor: ${errorMessage(error)}`));
+        if (!stopped) ctx.note(failed(`External editor: ${errorMessage(error)}`));
       } finally {
         externalEdit = undefined;
         if (!stopped) {
@@ -1529,13 +1521,13 @@ export function createTuiApp(
       );
       quitPrompt = {
         picker,
-        overlay: tui.showOverlay(picker, { width: "100%", anchor: "bottom-left" }),
+        overlay: tui.showOverlay(picker, docked),
       };
     }
 
     const pasteInput = async (get: (signal: AbortSignal) => Promise<ClipboardInput>) => {
       if (ctx.inputReading) {
-        ctx.note(c.muted("Still preparing your input; paste again after it is ready."));
+        ctx.note(said("Still preparing your input; paste again after it is ready."));
         return;
       }
       const reading = new AbortController();
@@ -1557,13 +1549,13 @@ export function createTuiApp(
           if (fitted.note) ctx.note(c.subtle(`· image added. ${fitted.note}`));
         } else if (value.text) {
           editor.handleInput(`\x1b[200~${cleanPasteText(value.text)}\x1b[201~`);
-        } else ctx.note(c.muted("No image or text on the clipboard."));
+        } else ctx.note(said("No image or text on the clipboard."));
       } catch (error) {
         if (!stopped)
           ctx.note(
             reading.signal.aborted
-              ? c.muted("Paste cancelled. Draft unchanged.")
-              : c.danger(`Paste failed: ${(error as Error).message}. Draft unchanged.`),
+              ? said("Paste cancelled. Draft unchanged.")
+              : failed(`Paste failed: ${(error as Error).message}. Draft unchanged.`),
           );
       } finally {
         ctx.inputReading = undefined;
@@ -1574,7 +1566,7 @@ export function createTuiApp(
     /** app.message.dequeue:排队与暂停的用户消息(不含扩展消息)撤回,按先后接在草稿前面;图片一并回到草稿。 */
     const dequeueInputs = (items = agent.pending.filter((item) => !item.custom)) => {
       if (!items.length) {
-        ctx.note(c.muted("· no queued messages to bring back"));
+        ctx.note(said("no queued messages to bring back"));
         return;
       }
       for (const item of items) agent.removePending(item.id);
@@ -1620,6 +1612,11 @@ export function createTuiApp(
       // Kitty 协议也报告松开。应用动作只认按下,否则一次 Ctrl+C 先清草稿、松手又弹退出框。
       if (released) return data === originalData ? undefined : { data };
       if (!exiting && !quitPrompt && !ctx.inspector.overlay && !ctx.dialog.overlay) {
+        // 恢复文件后放进来的说明还没改过:这时敲命令是要运行命令,不是在说明后面接着写。
+        if (ctx.view.offeredNote !== undefined && (data === "/" || data === "!")) {
+          if (editor.getText() === ctx.view.offeredNote) editor.setText("");
+          ctx.view.offeredNote = undefined;
+        }
         if (pressed(data, "app.suspend")) {
           suspend();
           return { consume: true };
@@ -1778,7 +1775,7 @@ export function createTuiApp(
       }
       if (pressed(data, "app.message.followUp")) {
         if (ctx.inputReading) {
-          ctx.note(c.muted("Still preparing your input; send after it is ready."));
+          ctx.note(said("Still preparing your input; send after it is ready."));
           return { consume: true };
         }
         // 后续留言:不打断当前步,等模型不再调工具时才给它。空闲时与普通提交等价。
@@ -1974,7 +1971,7 @@ export function createTuiApp(
         if (!ctx.active()) return;
         applyModelChoice(ctx, choice);
         refreshAutocomplete();
-        if (choice.unavailable) ctx.note(c.danger(choice.unavailable));
+        if (choice.unavailable) ctx.note(failed(choice.unavailable));
       },
       setActiveTools(names) {
         if (!ctx.active()) return;

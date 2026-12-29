@@ -120,7 +120,7 @@ describe("LoginDialog", () => {
     const many = new LoginDialog(manyDeps);
     for (let i = 0; i < 30; i++) many.handleInput("\x1bOB");
     const providerLines = many.render(40);
-    expect(plain(providerLines)).toContain("Selected 31/35");
+    expect(plain(providerLines)).toContain("31/35");
     expect(plain(providerLines)).toContain("Esc close");
     expect(providerLines.length).toBeLessThanOrEqual(16);
     expect(providerLines.every((line) => visibleWidth(line) <= 40)).toBe(true);
@@ -130,7 +130,7 @@ describe("LoginDialog", () => {
     await tick();
     for (let i = 0; i < 30; i++) many.handleInput("\x1bOB");
     const modelLines = many.render(40);
-    expect(plain(modelLines)).toContain("Selected 31/35");
+    expect(plain(modelLines)).toContain("31/35");
     expect(modelLines.length).toBeLessThanOrEqual(16);
     expect(modelLines.every((line) => visibleWidth(line) <= 40)).toBe(true);
     many.handleInput("\r");

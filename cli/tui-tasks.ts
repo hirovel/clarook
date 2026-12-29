@@ -10,7 +10,15 @@ import {
 } from "./background-processes.js";
 import { resultLines, resultView, summaryLine } from "./cards.js";
 import { eventSummary } from "./inspector-events.js";
-import { fmtDuration, imageSlots, plural } from "./inspector-format.js";
+import {
+  field,
+  fmtDuration,
+  hintLines,
+  imageSlots,
+  packLines,
+  plural,
+  heading as sectionHeading,
+} from "./inspector-format.js";
 import { collectRequests } from "./inspector-requests.js";
 import { K, keyLabel, pressed } from "./keybindings.js";
 import { childName, runEvents, spanUsage } from "./task-view.js";
@@ -137,7 +145,6 @@ function noteLines(run: TaskRun, width: number): string[] {
             truncateToWidth(
               `${state === "read" ? "Read by the sub-agent" : "Waiting to be read"} · ${plainDisplayText(text).replace(/\s+/g, " ")}`,
               width,
-              "…",
             ),
           ),
         ],
@@ -263,14 +270,19 @@ export class TasksView implements Component {
     this.selectedKey = rows[this.selected]?.key;
   }
 
+  /** 每行左边空一列,与别的面板同一左边距;图片占位行也只加左边距。 */
   render(width: number): string[] {
+    return this.lines(width).map((line) => (line ? ` ${line}` : line));
+  }
+
+  private lines(width: number): string[] {
     const inner = Math.max(1, width - 2);
     const height = Math.max(4, this.ctx.deps.terminal.rows - 2);
     const wrap = (value: string) =>
       plainDisplayText(value)
         .split("\n")
         .flatMap((line) => wrapTextWithAnsi(line, inner));
-    const line = (value: string) => truncateToWidth(value, inner, "…");
+    const line = (value: string) => truncateToWidth(value, inner);
     const rows = this.rows();
     const current = rows[this.selected];
     const run = current && "run" in current ? current.run : undefined;
@@ -278,14 +290,16 @@ export class TasksView implements Component {
     const processes = rows.length - runs.length;
     const running = runs.filter((item) => isActiveTask(item)).length;
     const pending = runs.filter((item) => reportState(item) === "Report pending").length;
-    const heading = [
-      c.bold(c.text("Tasks · current session")),
-      c.subtle(
-        line(
+    const heading = packLines(
+      [
+        c.bold(c.text("Tasks · current session")),
+        c.subtle(
           `${running} active · ${pending} reports pending · ${runs.length} total${processes ? ` · ${processes === 1 ? "1 process" : `${processes} processes`}` : ""}`,
         ),
-      ),
-    ];
+      ],
+      "  ",
+      inner,
+    );
     if (this.mode === "stop-all")
       return [
         ...heading,
@@ -293,7 +307,7 @@ export class TasksView implements Component {
         ...wrap("Stop the foreground work and all child tasks in this session?"),
         ...wrap("Other sessions keep running. Task output already received is preserved."),
         "",
-        c.danger(`${K.enter} stop all · ${K.esc} back`),
+        c.subtle(`${K.enter} stop all · ${K.esc} back`),
       ].slice(0, height);
     if (this.mode !== "list" && run) {
       const state = reportState(run);
@@ -313,16 +327,16 @@ export class TasksView implements Component {
       ];
       const details = [
         "",
-        "Details",
-        `Task: ${run.id}`,
-        `Run: ${run.run}`,
-        `Source session: ${run.parentPath ?? this.ctx.deps.info.sessionFile}`,
-        `Context: ${run.scope} · type: ${run.type}`,
-        `Log: ${run.sessionPath ?? "In memory"}`,
+        sectionHeading("Details"),
+        field("task", run.id, inner),
+        field("run", run.run, inner),
+        field("source session", run.parentPath ?? this.ctx.deps.info.sessionFile, inner),
+        field("context", `${run.scope} · type: ${run.type}`, inner),
+        field("log", run.sessionPath ?? "In memory", inner),
         "",
-        "Brief",
-        run.task,
-      ].flatMap(wrap);
+        sectionHeading("Brief"),
+        ...wrap(run.task),
+      ].flatMap((text) => text.split("\n"));
       const log = this.mode === "log";
       const events = log ? this.ctx.deps.tasks?.logFor(run.run)?.events : undefined;
       const content = log
@@ -357,10 +371,11 @@ export class TasksView implements Component {
             ...entry.render(inner),
           ]
         : [];
-      const controls = wrap(
+      const controls = hintLines(
         typing
-          ? `${K.submit} send · ${keyLabel("tui.input.newLine")} newline · ${K.page} scroll · ${K.tab} page keys · ${K.esc} list`
-          : `${K.move} scroll${log ? ` · ${keyLabel("app.tools.expand")} ${folded ? "full log" : "short log"}` : ""} · ${keyLabel("app.tasks.log")} ${log ? "result" : "log"}${isActiveTask(run) ? ` · ${keyLabel("app.tasks.stop")} Stop task` : ""}${entry ? ` · ${K.tab} write` : ""} · ${K.esc} list`,
+          ? `${K.submit} send · ${keyLabel("tui.input.newLine")} newline · ${K.page} scroll · ${K.tab} page keys · ${K.esc} back`
+          : `${K.move} scroll${log ? ` · ${keyLabel("app.tools.expand")} ${folded ? "full log" : "short log"}` : ""} · ${keyLabel("app.tasks.log")} ${log ? "result" : "log"}${isActiveTask(run) ? ` · ${keyLabel("app.tasks.stop")} stop task` : ""}${entry ? ` · ${K.tab} write` : ""} · ${K.esc} back`,
+        inner,
       );
       const page = Math.max(1, height - heading.length - input.length - controls.length - 2);
       // 日志里带图片的记录:占位行换成图片,一张图最高占满这一页;没有占位行时原样返回。
@@ -377,26 +392,26 @@ export class TasksView implements Component {
         ...heading,
         "",
         ...sliceImageLines(body, offset, offset + page),
-        ...input,
+        ...(input.length ? input : [""]),
         ...controls.map(c.subtle),
       ];
     }
     // 停止只对还在跑的任务有意义:选中的任务已结束时不提示。后台进程没有结果与日志可看。
     const stop = run
-      ? isActiveTask(run) && "Stop task"
-      : current && "process" in current && "Stop process and its children";
-    const controls = [
-      ...wrap(
-        [
-          `${K.move} choose`,
-          ...(run || !current ? [`${K.enter} result`, `${keyLabel("app.tasks.log")} log`] : []),
-          ...(stop ? [`${keyLabel("app.tasks.stop")} ${stop}`] : []),
-        ].join(" · "),
-      ),
-      ...wrap(
-        `${runs.some(isActiveTask) ? `${keyLabel("app.tasks.stopAll")} Stop all tasks in this session · ` : ""}${K.esc} back`,
-      ),
-    ];
+      ? isActiveTask(run) && "stop task"
+      : current && "process" in current && "stop process and its children";
+    const controls = hintLines(
+      [
+        ...(rows.length
+          ? [`Selected ${this.selected + 1}/${rows.length}`, `${K.move} choose`]
+          : []),
+        ...(run ? [`${K.enter} open result`, `${keyLabel("app.tasks.log")} log`] : []),
+        ...(stop ? [`${keyLabel("app.tasks.stop")} ${stop}`] : []),
+        ...(runs.some(isActiveTask) ? [`${keyLabel("app.tasks.stopAll")} stop all tasks`] : []),
+        `${K.esc} back`,
+      ].join(" · "),
+      inner,
+    );
     // 打开会话时读不了的子会话文件:不是任务行,选不中;原因里有文件与行号,折行不截断。
     const notices = [
       ...(this.ctx.deps.tasks?.unreadable() ?? []).map(
@@ -416,7 +431,7 @@ export class TasksView implements Component {
       const item = row.run;
       const state = taskStatus(item);
       const { note: done, usage } = progress(this.ctx, item);
-      const title = `${runName(this.ctx, item)} · ${state} · ${item.background ? "background" : "foreground"} · ${elapsed(item)}${usage ? ` · ${usage}` : ""}`;
+      const title = `${runName(this.ctx, item)} · ${state} · ${item.background ? "background" : "foreground"} · ${elapsed(item)}${usage && width >= 90 ? ` · ${usage}` : ""}`;
       const mark =
         item.status === "completed"
           ? G.ok
@@ -439,6 +454,8 @@ export class TasksView implements Component {
       const missed = item.messages?.filter((message) => message.state === "missed").length ?? 0;
       const note = [
         ...(missed ? [`${plural(missed, "message")} not delivered`] : []),
+        // 窄屏的标题行放不下花费,写在这一行。
+        ...(width < 90 ? [usage] : []),
         done,
         reportState(item),
       ]
@@ -455,11 +472,7 @@ export class TasksView implements Component {
       "",
       ...(listed.length ? listed : [c.muted("No tasks in this session yet.")]),
       ...notices,
-      c.subtle(
-        line(
-          `Selected ${rows.length ? this.selected + 1 : 0}/${rows.length}${run ? ` · ${K.enter} shows full source and result` : ""}`,
-        ),
-      ),
+      "",
       ...controls.map(c.subtle),
     ].slice(0, height);
   }

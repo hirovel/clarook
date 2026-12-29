@@ -330,7 +330,7 @@ it("frames the visible part of the text", () => {
   expect(rows(22)).toEqual(["one two three four"]);
   expect(rows(12)).toEqual(["one two", "three four"]);
   // 比标签还窄时标签截短。
-  expect(stripTerminalSequences(editor.render(9)[0] ?? "")).toBe("─── ↑ ...");
+  expect(stripTerminalSequences(editor.render(9)[0] ?? "")).toBe("─── ↑ 3 …");
   // 行正好写满时,行尾的光标借用右边留白的一格;留白可以随时改。
   editor.setText("0123456789");
   expect(editor.render(14)[1]).toBe(`  0123456789${ESC}[7m ${ESC}[0m `);
@@ -391,7 +391,7 @@ it("completes commands and paths", async () => {
       const from = shown.map((line) => line.startsWith("─")).lastIndexOf(true) + 1;
       return [
         marked(press.editor),
-        ...shown.slice(from).map((line) => line.trim().replace("→ ", "").replace(/ {2,}/g, "  ")),
+        ...shown.slice(from).map((line) => line.trim().replace("› ", "").replace(/ {2,}/g, "  ")),
       ];
     };
     type Pressed = ReturnType<typeof open>;

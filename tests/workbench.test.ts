@@ -377,7 +377,7 @@ describe("工作台的界面", () => {
     app.inspector.openComposition(0);
     expect(ins()).toContain("text tok of 100k");
     expect(ins()).toContain("Image tokens unknown before next request");
-    expect(ins()).toContain("Last API #1: 1.2k input tok measured by provider");
+    expect(ins()).toContain("Last API #1: 1.2k input tok measured · cache not reported");
     app.stop();
   });
 
@@ -404,7 +404,7 @@ describe("工作台的界面", () => {
     expect(s).toMatch(/›\s+assistant\s+reply/);
     app.inspector.key("\x1b[A");
     s = ins();
-    expect(s).toContain("Enter inspect log");
+    expect(s).toContain("Enter open log");
     app.inspector.key("\r");
     expect(ins()).toContain("Not extra model messages");
     app.inspector.key("\r");
@@ -423,7 +423,7 @@ describe("工作台的界面", () => {
     app.inspector.key("\x1b");
     expect(ins()).toContain("Not extra model messages");
     app.inspector.key("\x1b");
-    expect(ins()).toContain("Enter inspect log");
+    expect(ins()).toContain("Enter open log");
     app.inspector.key("\x1b[A");
     s = ins();
     expect(s).toMatch(/› ›\s+user\s+same task/);
@@ -789,7 +789,8 @@ describe("工作台的界面", () => {
     expect(screen()).toContain("Applies: next message you send");
     inspector.handleInput("\x1b[6~");
     inspector.handleInput("\x1b[6~");
-    expect(screen()).toContain("hit impact unknown");
+    // 窄屏会在这句中间折行:比较前把空白并成一个空格。
+    expect(screen().replace(/\s+/g, " ")).toContain("hit impact unknown");
     // 选中编辑后任务才开始,Enter 不能继续使用原选项下标。
     running = true;
     inspector.handleInput("\r");

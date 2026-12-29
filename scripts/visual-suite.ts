@@ -701,9 +701,10 @@ scene = "9";
   const shots: string[] = [];
   await app.command("/help");
   shots.push(
-    ...divider("/help: thirteen commands in groups, then the keys"),
-    ...app.lines(W).slice(-22),
+    ...divider("/help: the commands in order of use, then the keys"),
+    ...app.dialogLines(),
   );
+  app.dialogInput("\x1b");
   await app.command("/inspect");
   shots.push(
     ...divider("/inspect: pick what to look at; each row says what it is and how many"),

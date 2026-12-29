@@ -1,10 +1,11 @@
 // 用户终端入口:只解释前缀,不展开技能、附件或 @路径。执行和原始输出沿既有管线。
+
 import { liveTail } from "./cards.js";
 import { keyLabel } from "./keybindings.js";
-import { c } from "./theme.js";
 import { DEFAULT_TIMEOUT_S } from "./tools/bash.js";
 import { Block } from "./tui-block.js";
 import type { TuiContext } from "./tui-context.js";
+import { failed, said } from "./tui-format.js";
 import { confirm } from "./tui-menu.js";
 import { runShellCommand } from "./user-shell.js";
 
@@ -36,7 +37,7 @@ export function toggleShellScope(ctx: TuiContext): void {
 /** /shell 只准备输入,不执行;面板入口保留现有草稿,参数覆盖须明确确认。 */
 export async function enterShell(ctx: TuiContext, arg: string): Promise<void> {
   if (ctx.inputReading) {
-    ctx.note(c.muted("Still preparing your input; enter Shell after it is ready."));
+    ctx.note(said("Still preparing your input; enter Shell after it is ready."));
     return;
   }
   const draft = ctx.editor.getExpandedText();
@@ -44,7 +45,7 @@ export async function enterShell(ctx: TuiContext, arg: string): Promise<void> {
   if (arg && draft && !fromCommand) {
     if (!(await confirm(ctx, "Replace the current draft?", "Prepare this shell command"))) return;
     if (ctx.editor.getExpandedText() !== draft || ctx.inputReading) {
-      ctx.note(c.muted("Draft changed while choosing. Kept it; choose Shell again."));
+      ctx.note(said("Draft changed while choosing. Kept it; choose Shell again."));
       return;
     }
   }
@@ -64,16 +65,14 @@ export async function runUserShell(
 ): Promise<void> {
   if (!input.command) {
     ctx.note(
-      c.muted(
+      said(
         "Type !command to include its result in context, or !!command for local only. No API request.",
       ),
     );
     return;
   }
   if (ctx.work.busy) {
-    ctx.note(
-      c.muted("Work is running. Wait or press Esc first; this command is kept, not queued."),
-    );
+    ctx.note(said("Work is running. Wait or press Esc first; this command is kept, not queued."));
     return;
   }
   const draft = shellInput(ctx.editor.getExpandedText());
@@ -105,12 +104,24 @@ export async function runUserShell(
     ctx.updateStatus();
     await pending;
   } catch (error) {
-    ctx.note(c.danger(`User shell: ${(error as Error).message}`));
+    ctx.note(failed(`User shell: ${(error as Error).message}`));
   } finally {
     ctx.hideLoader();
     ctx.updateStatus();
   }
 }
 
-export const shellHelp = () =>
-  `!command: include command and result in the next context; !!command: show and save without adding to context. /shell prepares Shell input. Halfwidth ! and fullwidth ！ prefixes both work, including pasted commands. ${keyLabel("app.shell.scope")} switches scope; idle ${keyLabel("app.interrupt")} keeps the text and returns to chat. ${keyLabel("tui.input.submit")} runs while idle, without an API request. ${keyLabel("app.interrupt")} interrupts running work; timeout ${DEFAULT_TIMEOUT_S}s. Each command starts fresh from the project directory; cd applies only to that command. Interactive programs requiring terminal input are not supported.`;
+/** /help 的 User shell 一节:每行一个输入或按键,加一句说明。 */
+export const shellHelp = (): [head: string, what: string][] => [
+  ["!command", "run it; the command and its output go into the next context"],
+  ["!!command", "run it; shown and saved, never sent to the model"],
+  ["/shell", "prepare shell input; the fullwidth ！ prefix works too, also in pasted text"],
+  [keyLabel("app.shell.scope"), "switch between ! and !!"],
+  [keyLabel("tui.input.submit"), "run while idle; no API request"],
+  [
+    keyLabel("app.interrupt"),
+    `while idle, keep the text and return to chat; while running, interrupt (timeout ${DEFAULT_TIMEOUT_S}s)`,
+  ],
+  ["cd", "applies to that command only; each one starts in the project directory"],
+  ["", "Programs that ask for terminal input are not supported."],
+];

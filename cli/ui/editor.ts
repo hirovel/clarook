@@ -169,8 +169,7 @@ function scrollBorder(arrow: string, hidden: number, width: number): string {
   const label = `─── ${arrow} ${hidden} more `;
   const rest = width - visibleWidth(label);
   if (rest >= 0) return label + "─".repeat(rest);
-  const dots = "...".slice(0, Math.max(0, width));
-  return sliceByColumn(label, 0, Math.max(0, width) - dots.length, true) + dots;
+  return width > 0 ? `${sliceByColumn(label, 0, width - 1, true)}…` : "";
 }
 
 export class Editor implements EditorComponent, Focusable {

@@ -47,7 +47,9 @@ export function scoreSessionSearch(
     if (session.displayName && regex.test(session.displayName)) return 0;
     const fields = [session.name, session.file, session.model, session.cwd, session.sessionId];
     if (fields.some((field) => field !== undefined && regex.test(field))) return 1_000_000;
-    const messages = session.messageTexts ?? (session.lastUser ? [session.lastUser] : []);
+    const messages =
+      session.messageTexts ??
+      [session.firstUser, session.lastUser].filter((text) => text !== undefined);
     return messages.some((message) => regex.test(message)) ? 1_000_000 : undefined;
   }
   const { terms } = query;
@@ -56,8 +58,9 @@ export function scoreSessionSearch(
   const cwd = normalizeSessionSearch(session.cwd ?? "");
   const literals = [session.name, session.file, session.model ?? ""];
   if (session.sessionId) literals.push(session.sessionId);
-  // 已有完整正文时不为可能很长的最后提问重复创建查找副本。
-  if (session.conversationText === undefined && session.lastUser) literals.push(session.lastUser);
+  // 已有完整正文时不为可能很长的提问重复创建查找副本。
+  if (session.conversationText === undefined)
+    literals.push(session.firstUser ?? "", session.lastUser ?? "");
   const fields = literals.map(normalizeSessionSearch);
   let score = 0;
   for (const term of terms) {

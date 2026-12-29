@@ -9,7 +9,7 @@
 //   三处底色都从底推:底带 = 底 +.06 L;diff 增/删 = 底 +.10 L 带色相。
 // 以上是 dark 色板;light 的规则写在色板旁。颜色函数在调用时读取当前色板。
 // 不用外框包正文;短连接线表达归属,层次主要靠明暗。
-// 选中项统一泥金加粗与 › 光标,不加反白或底带。说明与正文保留自己的明暗;操作提示放底部。
+// 选中项统一主色加粗与 › 光标,不加反白或底带。说明与正文保留自己的明暗;操作提示放底部。
 import {
   existsSync,
   type FSWatcher,
@@ -695,7 +695,7 @@ export const G = {
 
 /** 选择样式只标当前可操作目标,不覆盖错误、差异或正文颜色。 */
 export function selectedText(text: string): string {
-  return c.notice(c.bold(text));
+  return c.accent(c.bold(text));
 }
 
 export const selectListTheme: SelectListTheme = {
@@ -880,7 +880,6 @@ export const markdownTheme: MarkdownTheme = {
   // 行内代码用提示色区分,不铺底色。
   code: (t) => c.notice(t),
   codeBlock: (t) => c.muted(t),
-  codeBlockBorder: (t) => c.subtle(t),
   highlightCode,
   quote: (t) => c.italic(c.muted(t)),
   quoteBorder: (t) => c.subtle(t),

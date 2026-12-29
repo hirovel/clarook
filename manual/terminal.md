@@ -26,9 +26,19 @@ When a turn took 10 seconds or more, one quiet line follows it: `Done in 42s · 
 
 The requests are the main session's, including automatic compaction. The cost uses the same estimate as the status bar and adds a second part for the sub-agents started during the turn, such as `≈$0.031 + sub $0.081`, even when a background one finishes later. `/btw`, goal checks, cache warming and a manual `/compact` are not part of a turn. Without a price or complete usage, the cost is left out. A narrow terminal drops the parts that do not fit. The line is computed from the session file, so it is the same when you reopen the session.
 
+## Read the screen
+
+The top line names the model, the working directory, and the git branch or worktree. In a narrow terminal the directory is shortened from the left.
+
+`── #3` marks where the third request starts. A model name follows it only when that request used another model than the one before. A tool call is one line. `»` means it is running. When it finishes, the same line changes to `✓` or `✗` and gains the number of output lines and the time, with the output below it. Calls that run at the same time each keep their own line and output.
+
+Older steps fold to one line, such as `≡ #2  bash  grep -rn retry src   1 call · in 762 · out 30 · cache 86%`. The newest three stay open; `foldSteps` changes that number, and `0` never folds. The last answer of each turn is never folded by itself. Shift+PgUp selects a request, and Enter opens or folds it.
+
+Below the input, one line shows what Clarook is doing on the left and the readings on the right: context, cache share of the last request, and cost. Readings that do not fit are left out, the least urgent first. When you choose the readings yourself with `statusWidgets`, none are left out and they continue on more lines.
+
 ## Read the context bar
 
-In a terminal wide enough for it, the context figure in the status bar is followed by a bar: `Context ~48k/128k ███▊░░░╎░░ ╎ auto-compact ~98k`. The filled part is the context in use, and the mark `╎` in the bar is where automatic compaction starts. The bar appears once the provider has reported usage. After a compaction, its card draws the replaced history and the summary as two bars at the same scale.
+In a terminal wide enough for it, the context figure in the status bar is followed by a bar: `context ~48k/128k ███▊░░░╎░░`. The filled part is the context in use, and the mark `╎` in the bar is where automatic compaction starts. The bar appears once the provider has reported usage. `/pipeline` shows the compaction threshold as a number. After a compaction, its card draws the replaced history and the summary as two bars at the same scale.
 
 ## Choose how the screen is redrawn
 

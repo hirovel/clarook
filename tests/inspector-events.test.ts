@@ -88,8 +88,8 @@ describe("事件一句话", () => {
     expect(labelSummary.text).not.toContain(terminalControl);
     expect(labelSummary.tok).toBeUndefined();
     const labelView = eventViewLines(metadata, 1).map(stripAnsi).join("\n");
-    expect(labelView).toContain("target       #0 · session/name");
-    expect(labelView).toContain("label        Safe\\u001b");
+    expect(labelView).toContain("target           #0 · session/name");
+    expect(labelView).toContain("label            Safe\\u001b");
     expect(labelView).not.toContain(terminalControl);
     expect(modelSees(metadata, 1).text).toBe("kernel");
     expect(projectionLines(metadata, 1).map(stripAnsi).join("\n")).toContain(
@@ -97,7 +97,7 @@ describe("事件一句话", () => {
     );
     expect(eventSummary(metadata, 2).text).toContain("label #0 → (cleared)");
     expect(eventViewLines(metadata, 2).map(stripAnsi).join("\n")).toContain(
-      "label        (cleared)",
+      "label            (cleared)",
     );
     const e = events();
     const s = (i: number) => stripAnsi(eventSummary(e, i).text);
@@ -246,8 +246,8 @@ describe("事件一句话", () => {
   it("详情:view 按字段;projection 写它后来怎么了", () => {
     const e = events();
     const view = eventViewLines(e, 4).map(stripAnsi).join("\n");
-    expect(view).toContain("stop         tool");
-    expect(view).toContain("usage        in 1000 (cache 800) · out 20");
+    expect(view).toContain("stop             tool");
+    expect(view).toContain("usage            in 1000 (cache 800) · out 20");
     expect(view).toContain("thinking (full)");
     expect(view).toContain("» read");
     e.push({
@@ -292,8 +292,8 @@ describe("事件一句话", () => {
     expect(final).toContain("event #13");
     expect(final).toContain("normalized error");
     const dropped = projectionLines(e, 4).map(stripAnsi).join("\n");
-    expect(dropped).toContain("now          dropped");
-    expect(dropped).toContain("since        event #10 · retry");
+    expect(dropped).toContain("now              dropped");
+    expect(dropped).toContain("since            event #10 · retry");
     const comp = projectionLines(e, 8).map(stripAnsi).join("\n");
     expect(comp).toContain("never reaches the model");
     expect(comp).toContain("replaces events #1 to #4");
@@ -328,7 +328,7 @@ describe("事件一句话", () => {
     s = insp.render(130).map(stripAnsi).join("\n");
     expect(s).toContain("Event #2");
     expect(s).toContain("[1 view]");
-    expect(s).toContain("reason       turn");
+    expect(s).toContain("reason           turn");
     insp.handleInput("3");
     expect(insp.render(130).map(stripAnsi).join("\n")).toContain("Its body is the projection");
   });

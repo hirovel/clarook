@@ -81,9 +81,11 @@ import {
 } from "./packages.js";
 import { builtinTermination, missingPartError, PartRegistry } from "./parts.js";
 import {
+  emptyProjectReview,
   type ProjectExtensionReview,
   projectReviewDecision,
   projectTrustDecision,
+  projectTrustKey,
   trustProjectExtensions,
   untrustedProjectNotice,
 } from "./project-trust.js";
@@ -153,6 +155,11 @@ export async function prepareSessionRuntime(options: {
   confirmProjectExtensions?: (
     review: ProjectExtensionReview,
   ) => Promise<"trust" | "skip" | undefined>;
+  /**
+   * /trust:不看本次运行的选择与记住的许可,一定走上面这份审核;没有东西可审的目录给空清单。
+   * 批准并记下之后用它按受信目录重新解析参数,项目设置层从这次准备起生效。
+   */
+  resolveTrusted?: () => CommonArgs;
 }) {
   const { boot, sessions } = options;
   let args = options.args;
@@ -172,13 +179,14 @@ export async function prepareSessionRuntime(options: {
   const explicitCwd =
     options.argv && options.argv.mode !== "history" ? (options.entryCwd ?? process.cwd()) : cwd;
   // 项目声明的包能带扩展代码,与项目扩展同属一份按目录记住的许可。
-  const scan = scanProjectExtensions(cwd, {
-    mode: args.extensionDiscovery,
-    explicit: args.extensions,
-    entryCwd: explicitCwd,
-  });
-  const { extensions, projectPackages, projectPackagesError } = scan;
-  // 项目 .mcp.json 只读这一次:审核列出的服务器与之后连接的是同一份快照,审核后改文件不会启动没看过的命令。
+  const scanProject = () =>
+    scanProjectExtensions(cwd, {
+      mode: args.extensionDiscovery,
+      explicit: args.extensions,
+      entryCwd: explicitCwd,
+    });
+  let scan = scanProject();
+  // 审核列出的服务器与之后连接的是同一份快照,审核后改 .mcp.json 不会启动没看过的命令。
   const mcpConfig = mcpConfigOf(boot.config.mcp);
   let projectMcp: ReturnType<typeof projectMcpReview>;
   let unreadableMcp = false;
@@ -190,24 +198,44 @@ export async function prepareSessionRuntime(options: {
     if (decided === "trust" || (decided === "ask" && options.confirmProjectExtensions)) throw error;
     unreadableMcp = decided === "ask";
   }
-  const extensionReview = scan.review(projectMcp);
+  const listed = () =>
+    scan.review(projectMcp) ?? (options.resolveTrusted ? emptyProjectReview(cwd) : undefined);
+  let extensionReview = listed();
   // 先看本次运行的选择与记住的许可;ask 才问人,没有界面时跳过并在 stderr 说一句怎么放行。
   // 这一个决定同时管项目扩展、设置与 .mcp.json 服务器。
   let useProjectExtensions = true;
-  const decision = extensionReview && projectReviewDecision(extensionReview, args);
+  const decision =
+    extensionReview &&
+    (options.resolveTrusted ? "ask" : projectReviewDecision(extensionReview, args));
   if (decision === "skip") useProjectExtensions = false;
   else if (extensionReview && decision === "ask") {
     if (!options.confirmProjectExtensions) {
       useProjectExtensions = false;
       process.stderr.write(`${untrustedProjectNotice(cwd)}\n`);
     } else {
-      const answer = await options.confirmProjectExtensions(extensionReview);
-      if (answer === undefined) return undefined;
-      useProjectExtensions = answer === "trust";
-      if (useProjectExtensions) trustProjectExtensions(extensionReview);
+      for (let current = false; extensionReview && !current; ) {
+        const answer = await options.confirmProjectExtensions(extensionReview);
+        if (answer === undefined) return undefined;
+        useProjectExtensions = answer === "trust";
+        if (!useProjectExtensions) break;
+        // 审核开着时文件可能变了:重读一遍,清单与批准的不同就按新清单再审。
+        const approved: ProjectExtensionReview = extensionReview;
+        scan = scanProject();
+        projectMcp = projectMcpReview(cwd, mcpConfig, args.mcpOverrides);
+        extensionReview = listed();
+        current = isDeepStrictEqual(extensionReview, approved);
+      }
+      if (extensionReview && useProjectExtensions) {
+        trustProjectExtensions(extensionReview);
+        if (options.resolveTrusted) {
+          args = options.resolveTrusted();
+          scan = scanProject();
+        }
+      }
     }
   } else if (unreadableMcp && !extensionReview)
     process.stderr.write(`${untrustedProjectNotice(cwd)}\n`);
+  const { extensions, projectPackages, projectPackagesError } = scan;
   // 已安装的包来自用户声明或已受信项目的声明;它的扩展入口排在其余候选之后,同一文件不重复导入。
   const declaredPackages = resolvePackages(
     boot.config.packages,
@@ -229,11 +257,7 @@ export async function prepareSessionRuntime(options: {
     packaged.packages,
     useProjectExtensions,
   );
-  if (
-    extensionReview &&
-    useProjectExtensions &&
-    scan.review(projectMcp)?.root !== extensionReview.root
-  )
+  if (extensionReview && useProjectExtensions && projectTrustKey(cwd) !== extensionReview.root)
     throw new Error(
       "Project directory changed during preparation; inspect it again before loading extensions.",
     );

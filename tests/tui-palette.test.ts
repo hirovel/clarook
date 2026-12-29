@@ -52,7 +52,7 @@ describe("Palette 组件", () => {
         make("noise", "Elsewhere", "c a c h e and n o d e c v e", 2),
       ],
       "/projects/work",
-      (file) => selected.push(file),
+      (file, chooseSetup) => selected.push(chooseSetup ? `setup ${file}` : file),
       close,
       () => {},
       () => 30,
@@ -103,6 +103,13 @@ describe("Palette 组件", () => {
     selector.handleInput("\r");
     expect(selected).toEqual(["/sessions/older.jsonl"]);
     expect(close).toHaveBeenCalledOnce();
+    // 别的设置来源走动作键:同一行、同一条路,只多带一个标记;没有匹配时不动。
+    expect(plain(selector.render(110))).toContain("Alt+S setup");
+    selector.handleInput("\x1bs");
+    expect(selected.at(-1)).toBe("setup /sessions/older.jsonl");
+    search("zzycache");
+    selector.handleInput("\x1bs");
+    expect(selected).toHaveLength(2);
   });
 
   it("跨文件排序按后代的最近活动排列，父文件移走后仍可选择原副本", () => {
@@ -121,6 +128,26 @@ describe("Palette 组件", () => {
       sidecars: [],
       fork: Boolean(parent),
     });
+    // 没有显示名:标题是第一条用户消息,不同的最后一条进说明;有名字的仍写名字。两条都搜得到。
+    const titled = new SessionSelector(
+      [
+        { ...row("asked", 1), displayName: "", firstUser: "fix the parser", lastUser: "thanks" },
+        { ...row("named", 2), firstUser: "add a flag", lastUser: "add a flag" },
+      ].map(({ displayName, ...rest }) => ({ ...rest, ...(displayName && { displayName }) })),
+      ".",
+      () => {},
+      () => {},
+      () => {},
+      () => 32,
+    );
+    expect(titled.matches().map(({ label }) => label)).toEqual(["named", "fix the parser"]);
+    expect(titled.matches()[1]?.note).toContain("Last message: thanks");
+    expect(titled.matches()[0]?.note?.match(/add a flag/g)).toHaveLength(1);
+    for (const text of ["parser", "thanks"]) {
+      titled.handleInput(text);
+      expect(titled.matches()).toHaveLength(1);
+      titled.handleInput("\x15");
+    }
     const sessions = [
       row("root", 1),
       row("other", 7),
@@ -169,13 +196,13 @@ describe("Palette 组件", () => {
     p.handleInput("d");
     p.handleInput("s");
     out = plain(p.render());
-    expect(out).toContain("› ds");
+    expect(out).toContain("Filter  ds");
     expect(out).toContain("deepseek/deepseek-v4-pro");
     expect(out).not.toContain("/memory");
     p.handleInput("\x7f");
     p.handleInput("\x7f");
     p.handleInput("\x1b[200~ds\x1b[201~");
-    expect(plain(p.render())).toContain("› ds");
+    expect(plain(p.render())).toContain("Filter  ds");
     p.handleInput("\x7f");
     p.handleInput("\x7f");
     p.handleInput("🙂");
@@ -211,10 +238,10 @@ describe("Palette 组件", () => {
     );
     for (let i = 0; i < 30; i++) many.handleInput("\x1bOB");
     const screen = many.render(40);
-    expect(plain(screen)).toContain("Selected 31/35");
+    expect(plain(screen)).toContain("31/35");
     expect(screen.length).toBeLessThanOrEqual(16);
     expect(screen.every((line) => visibleWidth(line) <= 40)).toBe(true);
-    expect(plain(screen)).toContain("Esc close");
+    expect(plain(screen)).toContain("Esc back");
     for (let i = 0; i < 60; i++) {
       many.handleInput("\x1b[6~");
       many.render(40);
@@ -224,7 +251,7 @@ describe("Palette 组件", () => {
     const resized = many.render(24);
     expect(resized.length).toBeLessThanOrEqual(8);
     expect(resized.every((line) => visibleWidth(line) <= 24)).toBe(true);
-    expect(plain(resized)).toContain("Esc close");
+    expect(plain(resized)).toContain("Esc back");
     many.handleInput("\r");
     expect(chosen).toBe(30);
     // 完整文件名优先于较短字段的零散模糊命中,不能恢复错误会话。
@@ -307,7 +334,8 @@ describe("Ctrl+P", () => {
     term.feed("\x10");
     for (const ch of "/help") app.dialogInput(ch);
     app.dialogInput("\r");
-    expect(plain(app.lines(110))).toContain("/inspect");
+    expect(plain(app.dialogLines())).toContain("/inspect");
+    app.dialogInput("\x1b");
     term.feed("\x10");
     expect(app.dialogLines().length).toBeGreaterThan(0);
     term.feed("\x10"); // 再按一次关闭

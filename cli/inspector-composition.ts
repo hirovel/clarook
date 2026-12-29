@@ -8,8 +8,10 @@ import { errorMessage } from "../src/providers/errors.js";
 import { contentText } from "../src/tool-result.js";
 import { thinkingReplayCounts } from "./cards.js";
 import {
+  field,
   firstLine,
   fmtTok,
+  heading,
   indent,
   messageImageSlots,
   messageTokens,
@@ -58,40 +60,58 @@ export function compositionRows(
 }
 
 /** 组装视图里一条消息的全文与来历。 */
-export function compositionLines(events: readonly AgentEvent[], r: CompositionRow): string[] {
+export function compositionLines(
+  events: readonly AgentEvent[],
+  r: CompositionRow,
+  width?: number,
+): string[] {
   const m = r.message;
   const src = events[r.event];
   const view = contextView(events, r.event);
   const lines = [
-    `${c.muted("projection".padEnd(12))} ${c.text(`#${r.i} of ${view.composition.messages.length}`)}`,
-    `${c.muted("source".padEnd(12))} ${c.text(`event #${r.event} ${src?.type ?? ""}`)}`,
-    `${c.muted("wire".padEnd(12))} ${c.text(r.wire === undefined ? (r.wireError ?? "provider has no wireMap") : r.wire < 0 ? "top-level field (system)" : `messages[${r.wire}]`)}`,
-    `${c.muted("stages".padEnd(12))} ${c.text(r.stages.length > 0 ? r.stages.join(" → ") : "projection only (verbatim from the event)")}`,
-    `${c.muted("tokens".padEnd(12))} ${c.text(`≈${messageTokens(m)}`)}`,
+    field("projection", `#${r.i} of ${view.composition.messages.length}`, width),
+    field("source", `event #${r.event} ${src?.type ?? ""}`, width),
+    field(
+      "wire",
+      r.wire === undefined
+        ? (r.wireError ?? "provider has no wireMap")
+        : r.wire < 0
+          ? "top-level field (system)"
+          : `messages[${r.wire}]`,
+      width,
+    ),
+    field(
+      "stages",
+      r.stages.length > 0 ? r.stages.join(" → ") : "projection only (verbatim from the event)",
+      width,
+    ),
+    field("tokens", `≈${messageTokens(m)}`, width),
     "",
   ];
   if (src?.type === "session/directory") {
     lines.push(c.muted(view.fields[0]?.readOnlyReason ?? ""), "");
   }
   if (m.role === "assistant" && m.reasoning) {
-    lines.push(c.bold(c.muted(`reasoning (${m.reasoningKind ?? "?"})`)));
-    lines.push(...indent(visibleSourceText(m.reasoning)).map((l) => c.subtle(c.italic(l))));
+    lines.push(heading(`reasoning (${m.reasoningKind ?? "?"})`));
+    lines.push(...indent(visibleSourceText(m.reasoning), "  ").map((l) => c.subtle(c.italic(l))));
     lines.push("");
   }
-  lines.push(c.bold(c.muted("content")));
+  lines.push(heading("content"));
   lines.push(
     ...(m.content
-      ? indent(visibleSourceText(contentText(m.content, { images: true }))).map((l) => c.text(l))
-      : [c.subtle("    (empty)")]),
+      ? indent(visibleSourceText(contentText(m.content, { images: true })), "  ").map((l) =>
+          c.text(l),
+        )
+      : [c.subtle("  (empty)")]),
     ...messageImageSlots(m),
   );
   if (m.role === "assistant" && m.toolCalls.length > 0) {
     lines.push("");
-    lines.push(c.bold(c.muted(`tool calls ${m.toolCalls.length}`)));
+    lines.push(heading(`tool calls ${m.toolCalls.length}`));
     for (const tc of m.toolCalls)
       lines.push(
         c.muted(
-          `    » ${visibleSourceText(tc.name)} ${visibleSourceText(JSON.stringify(tc.args))}  ${c.subtle(visibleSourceText(tc.id))}`,
+          `  » ${visibleSourceText(tc.name)} ${visibleSourceText(JSON.stringify(tc.args))}  ${c.subtle(visibleSourceText(tc.id))}`,
         ),
       );
   }

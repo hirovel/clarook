@@ -3,7 +3,7 @@ export const STATUS_STYLES = [
   {
     label: "rail",
     name: "Signal rail",
-    note: "Thin separators; readings wrap to fit the terminal.",
+    note: "Plain spacing, readings at the right edge.",
   },
   { label: "capsules", name: "Capsules", note: "Compact groups with clear edges." },
   { label: "tiles", name: "Instrument tiles", note: "Each reading has its own label." },
@@ -23,7 +23,7 @@ export const STATUS_WIDGETS = [
     note: "Last API-reported cache hit rate; never guessed. After a sharp drop, also why.",
   },
   { id: "model", name: "Model", note: "The model used for the next request." },
-  { id: "effort", name: "Effort", note: "Auto means the request omits an effort level." },
+  { id: "effort", name: "Effort", note: "Shown once an effort level is set." },
   { id: "compaction", name: "Compaction", note: "Current trigger and its threshold." },
   { id: "tokens", name: "Session tokens", note: "API-reported input and output totals." },
   {
@@ -47,14 +47,13 @@ export const STATUS_WIDGETS = [
   },
 ] as const;
 export type StatusWidget = (typeof STATUS_WIDGETS)[number]["id"];
+/** 模型与分支写在页头,缺省的状态行不再写一遍;选上它们仍会显示。 */
 export const DEFAULT_STATUS_WIDGETS: StatusWidget[] = [
   "context",
   "cache",
-  "model",
   "effort",
   "compaction",
   "cost",
   "queue",
   "position",
-  "branch",
 ];

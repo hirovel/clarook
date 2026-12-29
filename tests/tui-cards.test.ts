@@ -47,6 +47,60 @@ const user = (content: string): Message => ({ role: "user", content });
 const assistant = (content: string): Message => ({ role: "assistant", content, toolCalls: [] });
 
 describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => {
+  it("几个调用并行时,每个结果写回自己的调用行,正文接在它下面;同一编号在下一步重复出现也不串", async () => {
+    const log = new EventLog();
+    const at = "";
+    log.append({ type: "session/start", at, model: "m", system: "s" });
+    const step = (tag: string) => {
+      log.append({
+        type: "request",
+        at,
+        model: "m",
+        messages: 1,
+        tools: ["read"],
+        estimatedTokens: 10,
+        reason: "turn",
+      });
+      const callEvent = log.append({
+        type: "assistant/message",
+        at,
+        text: "",
+        toolCalls: ["a", "b"].map((id) => ({ id, name: "read", args: { path: `${tag}-${id}` } })),
+        stopReason: "tool",
+      });
+      for (const id of ["b", "a"])
+        log.append({
+          type: "tool/result",
+          at,
+          callId: id,
+          callEvent,
+          name: "read",
+          content: `body ${tag}-${id}`,
+          isError: id === "b",
+        });
+    };
+    step("one");
+    step("two");
+    const { app } = bootB(scriptedB([]), {}, log);
+    try {
+      app.toggleFold();
+      const rows = doc(app)
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => /read|body/.test(line));
+      expect(rows).toEqual(
+        ["one", "two"].flatMap((tag) => [
+          `✓ read  ${tag}-a  1 line`,
+          `body ${tag}-a`,
+          `✗ read  ${tag}-b  1 line · error`,
+          `body ${tag}-b`,
+        ]),
+      );
+    } finally {
+      app.stop();
+    }
+  });
+
   it("脚本定义教模型调用能力,真实nested行可见而模型只收外层应答", async () => {
     const log = new EventLog();
     const tools: Tool[] = [echoB];
@@ -87,7 +141,7 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
       await app.submit("Format the result");
       const screen = doc(app);
       expect(screen).toContain("JavaScript");
-      expect(screen).toContain("nested");
+      expect(screen).toMatch(/↳ ✓ echo/);
       expect(screen).toContain("tools.echo");
       expect(log.events.filter((event) => event.type === "tool/call")).toHaveLength(1);
       expect(log.events.filter((event) => event.type === "tool/result")).toHaveLength(2);
@@ -110,12 +164,12 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     const { app } = bootB(replies(), { price: { input: 1, output: 1 } });
     expect(app.exitSummary()).toBeUndefined();
     await app.submit("first");
-    expect(doc(app)).toContain("cost ≈$0.001");
+    expect(doc(app)).toContain("≈$0.001");
     expect(app.exitSummary()).toBe(
       "Session: 1 request · 1.0k in · 10 out tokens · estimated ≈$0.001",
     );
     await app.submit("second");
-    expect(doc(app)).not.toContain("cost ≈$");
+    expect(doc(app)).not.toContain("≈$");
     expect(app.exitSummary()).toBe("Session: 2 requests · 1.0k in · 10 out tokens");
     await app.command("/settings showCostEstimate on");
     // 对话里记下改了什么,用设置页的名字,不露内部事件名。
@@ -132,7 +186,7 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
 
     const unpriced = bootB(replies()).app;
     await unpriced.submit("first");
-    expect(doc(unpriced)).not.toContain("cost ≈$");
+    expect(doc(unpriced)).not.toContain("≈$");
     expect(unpriced.exitSummary()).toBe("Session: 1 request · 1.0k in · 10 out tokens");
     unpriced.stop();
   });
@@ -159,13 +213,12 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     expect(doc).toContain("clarook");
     expect(doc).toContain("fake-model");
     expect(doc).toContain("› 读一下");
-    expect(doc).toContain("» echo");
     expect(doc).toContain("✓ echo");
     expect(doc).toContain("echo:hi");
     expect(doc).toContain("完成");
     expect(doc.match(/内容是 hi/g)?.length).toBe(1); // 流式组件被定稿替换,不重复
-    expect(doc).toContain("Context ~1.2k/100k");
-    expect(doc).toContain("auto-compact ~");
+    expect(doc).toContain("context ~1.2k/100k");
+    expect(doc).toMatch(/1\.2k\/100k [▏▎▍▌▋▊▉█░]*╎/);
 
     // 整条渲染管线:经差分渲染写入模拟终端后,屏幕上确实有内容
     app.tui.renderNow(true);
@@ -523,19 +576,19 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     let doc = text(app);
     // 直印:正文里只有请求编号,没有响应卡、用量与费用;正常追加不印变化说明。
     expect(doc).toContain("› 跑");
-    expect(doc).toContain("Request #1");
-    expect(doc).toContain("Request #2");
+    expect(doc).toContain("── #1");
+    expect(doc).toContain("── #2");
     expect(doc).not.toContain("Response #");
     expect(doc).not.toContain("estimated");
     expect(doc).not.toContain("recomputed");
-    expect(doc).toContain("» long");
+    expect(doc).not.toContain("» long");
     // 运行中调用行下面是输出的最后 5 行;结果到达后尾窗消失,折叠照常。
     expect(running).toMatch(/» long[^\n]*\n\s+live3\s*\n/);
     expect(running).toContain("live7");
     expect(running).not.toContain("live2");
     expect(doc).not.toContain("live");
-    // 未知工具按 head:头行(└ ✓ 名字 行数)加前 5 行,尾行说明还有多少与怎么展开。
-    expect(doc).toContain("└ ✓ long  10 lines");
+    // 未知工具按 head:调用行末尾的行数加前 5 行,尾行说明还有多少与怎么展开。
+    expect(doc).toContain("✓ long  {}  10 lines");
     expect(doc).toContain("行1");
     expect(doc).toContain("行5");
     expect(doc).not.toContain("行10");
@@ -570,8 +623,8 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
       app
         .lines(60)
         .map(stripAnsi)
-        .find((line) => line.includes("last cache")),
-    ).toContain("last cache 80%");
+        .find((line) => line.includes("cache ")),
+    ).toContain("cache 80%");
     app.agent.setProvider(
       scriptedStream([
         { text: "usage unavailable", toolCalls: [], stopReason: "end" },
@@ -584,9 +637,9 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
       ]),
     );
     await app.submit("one");
-    expect(text(app)).toContain("last cache not reported");
+    expect(text(app)).toContain("cache not reported");
     await app.submit("two");
-    expect(text(app)).toContain("last cache 0%");
+    expect(text(app)).toContain("cache 0%");
 
     const control = "\x1b]52;c;dGVzdA==\x07\x1b[2J\x1b[H";
     const unknown = Array.from({ length: 25 }, (_, i) => `Unknown detail ${i + 1}`)
@@ -1039,7 +1092,7 @@ describe("少见事件与流式思考的渲染", () => {
       });
     try {
       setCapabilityOverrides({ images: "kitty" });
-      const terminal = new VirtualTerminal(100, 24);
+      const terminal = new VirtualTerminal(100, 23);
       const shown = bootB(
         scriptedB([]),
         { imageWidthCells: 20, terminal, tasks: tasks() },
@@ -1333,7 +1386,7 @@ describe("少见事件与流式思考的渲染", () => {
     await running;
     let d = doc(app);
     expect(d).toContain("thinking");
-    expect(d).toContain("» task");
+    expect(d).toMatch(/[✓✗] task/);
     term.feed("\x14");
     term.feed("\x14");
     d = doc(app);
@@ -1344,7 +1397,7 @@ describe("少见事件与流式思考的渲染", () => {
     expect(d).not.toContain("LATE_DRAFT");
     expect(d).not.toContain("discarded thinking");
     expect(d).not.toContain("generating task");
-    expect(d.match(/» task/g)).toHaveLength(1);
+    expect(d.match(/[»✓✗] task/g)).toHaveLength(1);
     expect(log.events.find((event) => event.type === "assistant/message")).toMatchObject({
       reasoning: "thinking\nhard about it\nFINAL_REASONING",
       text: "first reply",
@@ -1771,7 +1824,7 @@ describe("变化说明与缓存说明", () => {
     const partly = (await run(turn(66_000, 40_000), turn(70_000, 0))).screen;
     expect(partly).toMatch(/Cache partly reused · hit 61% · re-read ~26k tokens/);
     expect(partly).not.toContain("Cache miss");
-    expect(partly).toContain("last cache 61%");
+    expect(partly).toContain("cache 61%");
     // 漏读不到门槛、没有缓存读取字段:没有这一行。
     expect((await run(turn(31_000, 15_000))).screen).not.toContain("Cache miss");
     expect((await run(turn(31_000))).screen).not.toContain("Cache miss");

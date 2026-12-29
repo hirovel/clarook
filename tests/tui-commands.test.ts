@@ -57,6 +57,7 @@ import { expectedSessionIdentity } from "./helpers/session-copy.js";
 import {
   boot,
   bootB,
+  dialogPages,
   doc,
   inspectPage,
   scriptedB,
@@ -892,14 +893,14 @@ export default () => ({ commands: [{
       // 检视器内部的换视图键也跟着绑定:原来的 Tab 不再换,新键换到事件视图,提示写新键。
       const view = () => app.inspector.lines(100).map(stripAnsi).join("\n");
       term.feed("\t");
-      expect(view()).toContain("v views");
+      expect(view()).toContain("v events");
       expect(view()).not.toContain("1–5 filter");
       term.feed("v");
       expect(view()).toContain("1–5 filter");
       term.feed("\x19");
       expect(app.inspector.isOpen()).toBe(false);
       await app.command("/help keys");
-      const keys = app.lines(140).map(stripAnsi).join("\n");
+      const keys = dialogPages(app);
       expect(keys).toMatch(/Ctrl\+Y\s+app\.inspector/);
       expect(keys).toMatch(/unbound\s+app\.images/);
       expect(await inspectPage(app, "tools", 140)).toMatch(/Ctrl\+Y → tool\s+definitions/);
@@ -1218,7 +1219,7 @@ describe("按键", () => {
     term.feed("\r");
     expect(stripAnsi(app.dialogLines().join("\n"))).toContain("Shortcuts");
     app.tui.renderNow(true);
-    expect((await term.screen()).join("\n")).toContain("Esc close");
+    expect((await term.screen()).join("\n")).toContain("Esc back");
     term.feed("\x1b[6~");
     expect(stripAnsi(app.dialogLines().join("\n"))).toContain("/help");
     // 帮助持有焦点,全局检视快捷键不能盖住它;查看帮助不改变会话记录。
@@ -1575,7 +1576,8 @@ describe("提交", () => {
     );
     try {
       await app.command("/help");
-      const help = doc(app);
+      const help = dialogPages(app);
+      app.dialogInput("\x1b");
       expect(help).toContain("List the commands, shell input and main keys");
       expect(help.match(/\/first\b/g)).toHaveLength(1);
       expect(help).toContain("First argument");
@@ -1901,7 +1903,7 @@ describe("命令的分支", () => {
     expect(d).toContain("✗ s2");
     expect(d).toContain("boom");
     const fields = await inspectPage(app, "fields");
-    expect(fields).toContain("known but ignored");
+    expect(fields).toContain("Known but ignored");
     expect(fields).toContain("logprobs");
     await app.submit("go");
     await app.command("/inspect raw 1");
@@ -2185,7 +2187,7 @@ describe("命令的分支", () => {
     term.resize(80, 24);
     const inspectMenu = app.command("/inspect");
     const menu = stripAnsi(app.dialogLines().join("\n"));
-    expect(menu).toContain("Selected 1/16");
+    expect(menu).toContain("1/16");
     expect(menu).toMatch(/\n +raw +one request/);
     expect(menu).not.toContain("...");
     term.feed("\x1b");

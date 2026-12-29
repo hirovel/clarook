@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { loadConfig, type Preset } from "../src/config.js";
 import { changeContext, contextView } from "../src/context-edit.js";
 import { now } from "../src/events.js";
@@ -33,7 +33,14 @@ import { applyKeybindings, resolveKeybindings } from "./keybindings.js";
 import { McpConnections } from "./mcp/connections.js";
 import { type ModelChoice, prepareChoice } from "./model-settings.js";
 import { themeSources } from "./packages.js";
-import { type ProjectExtensionReview, projectSettings, projectTrustKey } from "./project-trust.js";
+import {
+  APPEND_SYSTEM_FILE,
+  type ProjectExtensionReview,
+  projectFiles,
+  projectSettings,
+  projectTrustKey,
+  SYSTEM_FILE,
+} from "./project-trust.js";
 import { firstRunModel } from "./provider-registry.js";
 import type { DirectoryIssue } from "./session-directory.js";
 import { SessionInputs } from "./session-inputs.js";
@@ -46,14 +53,31 @@ import {
   withExplicitResumed,
 } from "./session-setup.js";
 import type { ExitState } from "./session-view.js";
-import { applyTheme, currentTheme, resolveTheme, type ThemeColors } from "./theme.js";
+import { applyTheme, c, currentTheme, resolveTheme, type ThemeColors } from "./theme.js";
 import { createTuiApp, type TuiApp } from "./tui-app.js";
 import type { SessionTarget, SwitchedSession, SwitchHooks } from "./tui-context.js";
-import { visibleSourceText } from "./tui-format.js";
+import { failed, plainDisplayText, said, visibleSourceText } from "./tui-format.js";
 import { isViewportTUI, type Terminal, visibleFormatChars } from "./ui/index.js";
 
 type Session = ReturnType<typeof openSession> & { sessions: TaskSessions };
 type Runtime = NonNullable<Awaited<ReturnType<typeof prepareSessionRuntime>>>;
+
+/** /trust 成功之后的回执:目录,以及哪一样没有跟着生效。会话的系统提示词是记下的事实,重载不改它。 */
+function trustedNote(cwd: string): string {
+  const prompts = projectFiles(cwd).filter((path) =>
+    [SYSTEM_FILE, APPEND_SYSTEM_FILE].includes(basename(path)),
+  );
+  return [
+    said(`Trusted ${plainDisplayText(cwd)}. Its project resources are in use now.`),
+    ...(prompts.length
+      ? [
+          c.subtle(
+            `  This session keeps its saved instructions; ${prompts.map((path) => basename(path)).join(" and ")} ${prompts.length > 1 ? "apply" : "applies"} to new sessions.`,
+          ),
+        ]
+      : []),
+  ].join("\n");
+}
 
 export async function startTuiSession(options: {
   boot: Bootstrap;
@@ -93,7 +117,7 @@ export async function startTuiSession(options: {
     const off = log.recording.subscribe(() => {
       const error = log.recording?.error;
       if (error && error !== previous)
-        current?.view.note(`Saving failed (${log.path ?? "in memory"}): ${error}`);
+        current?.view.note(failed(`Saving failed (${log.path ?? "in memory"}): ${error}`));
       previous = error;
     });
     savingObservers.set(log, off);
@@ -153,7 +177,9 @@ export async function startTuiSession(options: {
       (results) => {
         for (const result of results)
           if (result.status === "rejected")
-            current.view.note(`Background resource cleanup failed: ${errorMessage(result.reason)}`);
+            current.view.note(
+              failed(`Background resource cleanup failed: ${errorMessage(result.reason)}`),
+            );
         if (entry.session.sessions.busy || entry.session.sessions.pendingReports) return;
         if (retained.get(key) !== entry) return;
         retained.delete(key);
@@ -194,7 +220,8 @@ export async function startTuiSession(options: {
   let trustView: TuiApp | undefined;
   // --trust / --no-trust 管整次运行:换会话、重载时重新解析的参数也带上它。
   // --trust 只指启动的目录:换到别的目录时,那个目录走记住的许可、projectTrust 或询问。
-  const runTrust = options.args.trust;
+  // 会话中用 /trust 批准之后,--no-trust 不再管用:那是用户看过清单之后更晚的决定。
+  let runTrust = options.args.trust;
   const runTrustRoot = runTrust
     ? (options.args.trustRoot ?? projectTrustKey(process.cwd()))
     : undefined;
@@ -369,7 +396,7 @@ export async function startTuiSession(options: {
           sessionsDir: dir,
           switchSession: (target, hooks) =>
             switchSession(target, hooks).catch((error) => {
-              current.view.note(`Session operation failed: ${errorMessage(error)}`);
+              current.view.note(failed(`Session operation failed: ${errorMessage(error)}`));
               return undefined;
             }),
           onExit: () => {
@@ -379,14 +406,14 @@ export async function startTuiSession(options: {
               .then(exit)
               .catch((error) => {
                 exitRequested = false;
-                current.view.note(`Could not close: ${errorMessage(error)}`);
+                current.view.note(failed(`Could not close: ${errorMessage(error)}`));
               });
           },
         },
         snapshot,
       );
-      if (runtime?.choice.startNotice) view.note(runtime.choice.startNotice);
-      for (const { message } of runtime?.templates.diagnostics ?? []) view.note(message);
+      if (runtime?.choice.startNotice) view.note(said(runtime.choice.startNotice));
+      for (const { message } of runtime?.templates.diagnostics ?? []) view.note(said(message));
       return view;
     };
   };
@@ -401,6 +428,8 @@ export async function startTuiSession(options: {
       retainedChoice?: ModelChoice;
       directory?: string;
       argv?: { values: readonly string[]; mode: "interactive" | "history" };
+      /** /trust:一定审核;批准之后用它重新解析参数。 */
+      resolveTrusted?: () => CommonArgs;
     } = {},
   ) {
     const { setup, allowUnavailable = false, directory } = options;
@@ -429,12 +458,13 @@ export async function startTuiSession(options: {
       requestShutdown: () => binding.view?.requestExit(),
       onContinuationError: (error) => {
         const message = `Session ${session.sessionFile}: continuation failed: ${errorMessage(error)}`;
-        if (!closed && current?.view) current.view.note(message);
+        if (!closed && current?.view) current.view.note(failed(message));
         else console.error(message);
       },
       boot: preparedBoot,
       args,
       ...(options.reload && { reload: true }),
+      ...(options.resolveTrusted && { resolveTrusted: options.resolveTrusted }),
       ...(options.retainedChoice && { retainedChoice: options.retainedChoice }),
       ...(options.argv && { argv: options.argv }),
       ...(options.argv && preparedExtensions && { preparedExtensions }),
@@ -491,9 +521,14 @@ export async function startTuiSession(options: {
             "These modules run with Clarook process permissions, including while reading their flag definitions.",
             "Packages declared in .clarook/packages.json load under the same permission; they can carry extension code.",
             "So do .clarook/SYSTEM.md and APPEND_SYSTEM.md (system prompt), settings.json (setting defaults) and themes.",
-            "Trusting this directory also lets its .mcp.json start local commands or contact remote servers.",
+            "Trusting this directory also lets its .mcp.json start local commands or contact remote servers, and lets /diff and /review run git here.",
             "Remembering this directory permits its future extension code versions, package declarations and .mcp.json edits. Parent directory trust is not inherited.",
             "",
+            ...(review.paths.length || review.packages.length || review.files.length || review.mcp
+              ? []
+              : [
+                  "Nothing here needs trust now. What is added later loads without another review.",
+                ]),
             ...review.paths.map((path) => `Path: ${path}`),
             ...review.packages.map((source) => `Package: ${source}`),
             ...review.files.map((path) => `Project file: ${path}`),
@@ -541,11 +576,11 @@ export async function startTuiSession(options: {
           },
           { label: "Cancel", note: "keep the current session" },
         ]);
-        return chosen === "Trust and remember"
-          ? "trust"
-          : chosen === "Skip project extensions"
-            ? "skip"
-            : undefined;
+        if (chosen === "Trust and remember") return "trust";
+        // /trust 没有批准就什么都不变:跳过与取消一样,不必为此重载一遍。
+        if (options.resolveTrusted) view.note(said("Not trusted. Nothing changed."));
+        else if (chosen === "Skip project extensions") return "skip";
+        return undefined;
       },
     });
     if (!runtime) return;
@@ -560,6 +595,7 @@ export async function startTuiSession(options: {
     const old = current;
     const view = old.view;
     const reloading = target.kind === "reload";
+    const trusting = target.kind === "reload" && target.trust === true;
     if (
       switching ||
       view.work.busy ||
@@ -567,16 +603,18 @@ export async function startTuiSession(options: {
       (reloading && old.session.sessions.busy)
     ) {
       view.note(
-        reloading
-          ? "Reload requires the session and its task tree to be idle."
-          : view.inputReading
-            ? "Finish pasting input before switching sessions."
-            : "Interrupt the current turn before switching sessions.",
+        failed(
+          reloading
+            ? `${trusting ? "/trust reloads the session. " : ""}Reload requires the session and its task tree to be idle.`
+            : view.inputReading
+              ? "Finish pasting input before switching sessions."
+              : "Interrupt the current turn before switching sessions.",
+        ),
       );
       return;
     }
     if (reloading && !old.runtime) {
-      view.note("Resume this session before reloading resources.");
+      view.note(failed("Resume this session before reloading resources."));
       return;
     }
     const origin = old.runtime?.cwd ?? entryCwd;
@@ -604,7 +642,7 @@ export async function startTuiSession(options: {
       try {
         applyKeybindings(resolveKeybindings(loadConfig().config.keybindings));
       } catch (error) {
-        view.note(`Keybindings not reloaded: ${errorMessage(error)}`);
+        view.note(failed(`Keybindings not reloaded: ${errorMessage(error)}`));
       }
     const position = sessionHistory(old.session.log.events).position;
     const source = reloading
@@ -652,11 +690,12 @@ export async function startTuiSession(options: {
         // 与历史导航相同:明确接受导航即撤回旧父自动续跑许可,资源准备不是新工作。
         old.view.agent.pauseBackground();
         switching = true;
-        return prepareSwitch(old, selected, hooks);
+        return prepareSwitch(old, selected, hooks, trusting);
       },
     });
     if (checked.status === "accepted") return await checked.value;
-    if (checked.status === "vetoed") view.note(`Session operation vetoed by ${checked.source}.`);
+    if (checked.status === "vetoed")
+      view.note(said(`Session operation vetoed by ${checked.source}.`));
     return undefined;
   }
 
@@ -664,6 +703,7 @@ export async function startTuiSession(options: {
     old: typeof current,
     selected: Extract<BeforeOperationEvent, { action: "new" | "resume" | "directory" | "reload" }>,
     hooks?: SwitchHooks,
+    trusting = false,
   ): Promise<SwitchedSession | undefined> {
     // 扩展的 setup 先于基线运行:此时还没有候选日志,放弃时只需交还切换预约。
     if (hooks) {
@@ -704,6 +744,8 @@ export async function startTuiSession(options: {
                 ...(directory !== undefined && { directory }),
               };
     let prepared: Awaited<ReturnType<typeof prepare>> | undefined;
+    /** /trust 已经批准并记下;之后的准备失败时要说明许可已经存了。 */
+    let trusted = false;
     try {
       const saved = defaults();
       let session =
@@ -757,14 +799,23 @@ export async function startTuiSession(options: {
           }
           candidate = session;
           old.view.note(
-            reloading
-              ? "Reloading resources… Your current session remains available."
-              : "Preparing session… Your current session remains available.",
+            said(
+              reloading
+                ? "Reloading resources… Your current session remains available."
+                : "Preparing session… Your current session remains available.",
+            ),
           );
           prepared = await prepare(session, args, {
             setup,
             boot: preparedBoot,
             ...(reloading && { reload: true, retainedChoice: old.view.modelChoice() }),
+            ...(trusting && {
+              resolveTrusted: () => {
+                trusted = true;
+                if (runTrust === false) runTrust = undefined;
+                return argsFor(values, preparedBoot);
+              },
+            }),
             ...(directory !== undefined && { directory }),
             ...(argv && {
               argv: { values: argv, mode: source === "history" ? "history" : "interactive" },
@@ -791,12 +842,12 @@ export async function startTuiSession(options: {
               !connecting.some((source) => ownsTool(source, name)),
           );
           if (reloading && removedTools.length)
-            old.view.note(`Removed capabilities: ${removedTools.join(", ")}`);
+            old.view.note(said(`Removed capabilities: ${removedTools.join(", ")}`));
           const missingTools = reloading ? [] : removedTools;
-          const failed = prepared.runtime.mcp
+          const unavailable = prepared.runtime.mcp
             .statuses()
             .filter((status) => status.phase !== "ready" && status.phase !== "starting");
-          if (missingTools.length || failed.length) {
+          if (missingTools.length || unavailable.length) {
             let picked: string | undefined;
             do {
               picked = await old.view.choose("Some capabilities are unavailable", [
@@ -818,7 +869,7 @@ export async function startTuiSession(options: {
                   "Unavailable capabilities",
                   [
                     ...missingTools,
-                    ...failed.map((s) => `${s.name}: ${s.error ?? s.phase}`),
+                    ...unavailable.map((s) => `${s.name}: ${s.error ?? s.phase}`),
                     ...(search.length
                       ? [
                           `${search.join(" and ")} ${search.length > 1 ? "are" : "is"} offered only with searchTools on: turn it on in /settings or set "searchTools": true under defaults in the config, then start again.`,
@@ -853,7 +904,9 @@ export async function startTuiSession(options: {
                 sessionHistory(session.log.events).position !== position))
           ) {
             old.view.note(
-              "The current session changed during preparation. Keep working here and retry the switch when ready.",
+              failed(
+                "The current session changed during preparation. Keep working here and retry the switch when ready.",
+              ),
             );
             return;
           }
@@ -874,7 +927,7 @@ export async function startTuiSession(options: {
               previousTheme = currentTheme();
               applyTheme(next);
             } catch (error) {
-              old.view.note(`Theme not reloaded: ${errorMessage(error)}`);
+              old.view.note(failed(`Theme not reloaded: ${errorMessage(error)}`));
             }
           // 只读视图换成同一个会话准备好的视图(启动恢复):内容马上由新视图整屏重画,不再抄进终端回滚。
           // 全屏模式下同一会话重载也一样;换到别的会话时照旧抄一份。
@@ -938,7 +991,7 @@ export async function startTuiSession(options: {
             }
           } catch (error) {
             current.view.note(
-              `Session is active, but prompt regeneration failed: ${errorMessage(error)}`,
+              failed(`Session is active, but prompt regeneration failed: ${errorMessage(error)}`),
             );
           }
           // 初始事实(含界面写下的设置快照)已在日志里;同步落下,没有输入能先于这些写入。
@@ -946,24 +999,29 @@ export async function startTuiSession(options: {
             hooks?.seed(session.log);
           } catch (error) {
             current.view.note(
-              `Session is active, but its setup entries were not written: ${errorMessage(error)}`,
+              failed(
+                `Session is active, but its setup entries were not written: ${errorMessage(error)}`,
+              ),
             );
           }
           // 先撤回旧宿主入口,再等待新代通知;通知中的异步等待不能延长旧权限。
           const retirement = retire(old).catch((error) =>
-            current.view.note(`Previous session cleanup failed: ${errorMessage(error)}`),
+            current.view.note(failed(`Previous session cleanup failed: ${errorMessage(error)}`)),
           );
           retirements.add(retirement);
           void retirement.finally(() => retirements.delete(retirement));
           await activatedRuntime
             .onOperation(selected)
             .catch((error) =>
-              current.view.note(`Operation notification failed: ${errorMessage(error)}`),
+              current.view.note(failed(`Operation notification failed: ${errorMessage(error)}`)),
             );
           await retirement;
-          if (reloading)
+          if (trusted) current.view.note(trustedNote(activatedRuntime.cwd));
+          else if (reloading)
             current.view.note(
-              "Resources and local ESM extensions reloaded. CommonJS and package dependency changes require restart. Restart also releases old ESM records.",
+              said(
+                "Resources and local ESM extensions reloaded. CommonJS and package dependency changes require restart. Restart also releases old ESM records.",
+              ),
             );
           if (!hooks || closed || current.view !== view) return;
           // 回调接着在新会话里工作:与命令入口一样先放行扩展工作。
@@ -976,11 +1034,11 @@ export async function startTuiSession(options: {
             if (index !== undefined && index >= 0) initialPreambleTarget = index;
           }
           // 清理拒绝也要进入原错误界面，候选日志由外层 finally 释放。
-          const failed = prepared;
+          const broken = prepared;
           prepared = undefined;
           let preparationError = error;
           try {
-            await failed?.runtime.dispose();
+            await broken?.runtime.dispose();
           } catch (cleanupError) {
             preparationError = new AggregateError(
               [error, cleanupError],
@@ -988,7 +1046,14 @@ export async function startTuiSession(options: {
             );
           }
           if (reloading) {
-            old.view.note(`Reload failed: ${errorMessage(preparationError)}`);
+            const failure = `Reload failed: ${plainDisplayText(errorMessage(preparationError))}`;
+            old.view.note(
+              failed(
+                trusted
+                  ? `This folder is trusted now, but its resources are not in use. ${failure}\nFix the cause, then /reload.`
+                  : failure,
+              ),
+            );
             return;
           }
           let picked: string | undefined;
@@ -1203,7 +1268,7 @@ export async function startTuiSession(options: {
     ready = switchSession({ kind: "resume", file: session.sessionFile }).then(
       () => current.view !== readOnly,
       (error) => {
-        current.view.note(errorMessage(error));
+        current.view.note(failed(errorMessage(error)));
         return false;
       },
     );

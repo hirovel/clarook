@@ -14,16 +14,18 @@ import { testImage } from "./helpers/image.js";
 import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
-function counting(): Provider {
+/** 第 n 次请求答 reply number n;tools 里的那几次还要调一次工具,同一轮接着请求。 */
+function counting(tools: number[] = []): Provider {
   let n = 0;
   return {
     model: "m",
     async complete(): Promise<AssistantTurn> {
       n += 1;
+      const more = tools.includes(n);
       return {
         text: `reply number ${n}`,
-        toolCalls: [],
-        stopReason: "end",
+        toolCalls: more ? [{ id: `c${n}`, name: "noop", args: {} }] : [],
+        stopReason: more ? "tool" : "end",
         usage: { inputTokens: 100 * n, outputTokens: 10 },
       };
     },
@@ -36,7 +38,14 @@ function boot(extra: Record<string, unknown> = {}, columns = 110, rows = 30) {
     terminal: term,
     log: new EventLog(),
     provider: counting(),
-    tools: [],
+    tools: [
+      defineTool({
+        name: "noop",
+        description: "n",
+        parameters: Type.Object({}),
+        execute: async () => textResult("ok"),
+      }),
+    ],
     compaction: { strategy: async () => null, window: 10000, reserveTokens: 1000 },
     info: { model: "m", providerName: "p", sessionFile: "s" },
     systemPrompt: "sys",
@@ -89,8 +98,8 @@ describe("账簿折叠", () => {
       expect(
         doc()
           .split("\n")
-          .find((line) => line.includes("≡ Request #1")),
-      ).toContain("read C:/workspace/");
+          .find((line) => line.includes("≡ #1")),
+      ).toContain("read  C:/workspace/");
       app.tui.renderNow(true);
       const screen = (await term.screen()).join("\n");
       expect(screen).not.toContain("]8;");
@@ -100,27 +109,25 @@ describe("账簿折叠", () => {
     }
   });
 
-  it("最新三步展开,更早的折成一行账目;用户消息永远不折", async () => {
+  it("最新三步展开,更早的中间步骤折成一行账目;每轮的答复与用户消息永远不折", async () => {
     const log = new EventLog();
-    const { app, doc } = boot({ log });
-    for (let i = 1; i <= 5; i++) await app.submit(`question ${i}`);
+    const { app, doc } = boot({ log, provider: counting([1, 3, 5]) });
+    for (let i = 1; i <= 3; i++) await app.submit(`question ${i}`);
     const d = doc();
-    expect(d).toContain("≡ Request #1");
-    expect(d).toContain("≡ Request #2");
-    expect(d).not.toContain("≡ Request #3");
+    expect(d.match(/≡ #\d/g)).toEqual(["≡ #1", "≡ #3"]);
     expect(d).not.toMatch(open(1));
-    expect(d).not.toMatch(open(2));
-    expect(d).toMatch(open(3));
-    expect(d).toMatch(open(5));
-    // 账目里有停止原因、用量与回复首行;用户消息还在
-    expect(d).toMatch(/≡ Request #1 {2}replied · in 100 · out 10 tok · reply number 1/);
-    for (let i = 1; i <= 5; i++) expect(d).toContain(`› question ${i}`);
+    expect(d).toMatch(open(2));
+    expect(d).not.toMatch(open(3));
+    for (const n of [4, 5, 6]) expect(d).toMatch(open(n));
+    // 账目左边是回复首行,右边是调用数与用量;用户消息还在
+    expect(d).toMatch(/≡ #1 {2}reply number 1 {2,}1 call · in 100 · out 10 *$/m);
+    for (let i = 1; i <= 3; i++) expect(d).toContain(`› question ${i}`);
     app.stop();
 
     const replay = boot({ log });
-    expect(replay.doc()).toMatch(/≡ Request #1 {2}replied · in 100 · out 10 tok · reply number 1/);
-    expect(replay.doc()).toMatch(/≡ Request #2 {2}replied · in 200 · out 10 tok · reply number 2/);
-    expect(replay.doc()).toMatch(open(5));
+    const steps = (text: string) => text.slice(text.indexOf("› question 1"));
+    expect(steps(replay.doc()).match(/≡ #.*/g)).toEqual(steps(d).match(/≡ #.*/g));
+    for (const n of [2, 4, 5, 6]) expect(replay.doc()).toMatch(open(n));
     replay.app.stop();
 
     // 前置观察者与保存回调都可同步追加;实时摘要的输入规模和旁支顺序必须与重放一致。
@@ -221,7 +228,7 @@ describe("账簿折叠", () => {
       live.term.feed("\x1b[5;2~");
       resume();
       await run;
-      expect(live.doc()).toContain("replied");
+      expect(live.doc()).toContain("› #1  Late reply heading");
       expect(live.doc()).not.toContain("LATE_REPLY_BODY");
       live.term.feed("\r");
       expect(live.doc()).toContain("LATE_REPLY_BODY");
@@ -243,10 +250,11 @@ describe("账簿折叠", () => {
     // 工作目录不在仓库里:状态行不随所在检出的分支名多折一行,翻页高度固定。
     const { app, term, doc } = boot({
       log,
+      provider: counting([1, 2, 3]),
       cwd: testDirectory("pages-"),
       readClipboard: async () => ({ image: testImage }),
     });
-    await app.command("/help");
+    for (let i = 1; i <= 40; i++) await app.command(`/nosuch${i}`);
     app.setDraft("keep draft");
     app.tui.renderNow(true);
     const bottom = (await term.screen()).join("\n");
@@ -254,8 +262,7 @@ describe("账簿折叠", () => {
     app.tui.renderNow(true);
     const earlier = (await term.screen()).join("\n");
     expect(earlier).not.toBe(bottom);
-    // 命令表在帮助中段;表长随命令增减,不认第一行。
-    expect(earlier).toContain("/inspect ");
+    expect(earlier).not.toContain("/nosuch40");
     term.feed("\x1b[6~");
     app.tui.renderNow(true);
     const later = (await term.screen()).join("\n");
@@ -269,18 +276,18 @@ describe("账簿折叠", () => {
     expect(app.draft()).toBe("keep draft");
     expect(log.events.some((e) => e.type === "user/message")).toBe(false);
     app.setDraft("");
-    for (let i = 1; i <= 4; i++) await app.submit(`q ${i}`);
+    await app.submit("q 1");
     term.feed("\x1b[5;2~"); // Shift+PgUp:从最后一步起
     expect(doc()).toContain("request 4/4");
     term.feed("\x1b[5;2~");
     term.feed("\x1b[5;2~");
     term.feed("\x1b[5;2~");
     expect(doc()).toContain("request 1/4");
-    expect(doc()).toContain("› Request #1"); // 折起的账目行带光标
+    expect(doc()).toContain("› #1"); // 折起的账目行带光标
     term.feed("\r"); // 展开
     let d = doc();
     expect(d).toMatch(open(1));
-    expect(d).toContain("› Request #1");
+    expect(d).toContain("› #1");
     term.feed("\r"); // 再折起
     expect(doc()).not.toMatch(open(1));
     term.feed("\r"); // 展开并 pin
@@ -314,7 +321,7 @@ describe("账簿折叠", () => {
     // #1 手动展开过,不再自动折;#2 被折
     d = doc();
     expect(d).toMatch(open(1));
-    expect(d).toContain("≡ Request #2");
+    expect(d).toContain("≡ #2");
     term.feed("\x1b[5;2~");
     term.feed("\x1bv");
     await vi.waitFor(() => expect(doc()).toContain("1 image(s) attached"));
@@ -334,15 +341,15 @@ describe("账簿折叠", () => {
       narrow.app.tui.renderNow(true);
       narrow.term.feed("\x1b[5;2~");
       narrow.app.tui.renderNow(true);
-      expect((await narrow.term.screen()).join("\n")).toContain("› Request #6");
+      expect((await narrow.term.screen()).join("\n")).toContain("› #6");
       narrow.term.feed("\r");
       narrow.app.tui.renderNow(true);
-      expect((await narrow.term.screen()).join("\n")).toContain("› Request #6");
+      expect((await narrow.term.screen()).join("\n")).toContain("› #6");
       narrow.term.feed("\r");
       narrow.app.tui.renderNow(true);
-      expect((await narrow.term.screen()).join("\n")).toContain("› Request #6");
+      expect((await narrow.term.screen()).join("\n")).toContain("› #6");
       narrow.term.feed("\x1b");
-      expect(narrow.doc()).not.toContain("› Request #6");
+      expect(narrow.doc()).not.toContain("› #6");
     } finally {
       narrow.app.stop();
     }
@@ -405,17 +412,18 @@ describe("账簿折叠", () => {
   it("foldSteps 0 从不折;脉搏在两次请求后出现在状态行", async () => {
     const { app, doc } = boot({
       foldSteps: 0,
+      provider: counting([1, 2, 3, 4]),
       statusWidgets: [...DEFAULT_STATUS_WIDGETS, "trend"],
     });
-    for (let i = 1; i <= 5; i++) await app.submit(`q ${i}`);
+    await app.submit("q");
     const d = doc();
-    expect(d).not.toContain("≡ Request #");
+    expect(d).not.toContain("≡ #");
     expect(d).toMatch(open(1));
     expect(d).toMatch(/[▁▂▃▄▅▆▇█]{5}/);
     app.stop();
   });
 
-  it("分支读数缺省显示,只读文件:主检出、链接工作树的 gitdir、游离 HEAD;不在仓库里不显示", () => {
+  it("页头在目录后面写分支,只读文件:主检出、链接工作树的 gitdir、游离 HEAD;不在仓库里不显示", () => {
     const root = testDirectory("branch-");
     const main = join(root, "main");
     mkdirSync(join(main, ".git", "worktrees", "wt"), { recursive: true });
@@ -429,15 +437,15 @@ describe("账簿折叠", () => {
     mkdirSync(plain);
     const status = (cwd: string) => {
       const { app } = boot({ cwd });
-      const text = stripAnsi(app.lines(110).join("\n"));
+      const text = stripAnsi(app.lines(110)[0] ?? "").trimEnd();
       app.stop();
       return text;
     };
-    expect(status(join(main, "src"))).toContain("branch feature/x");
-    expect(status(linked)).toContain("branch detached");
+    expect(status(join(main, "src"))).toMatch(/src · feature\/x$/);
+    expect(status(linked)).toMatch(/linked · detached/);
     writeFileSync(join(main, ".git", "worktrees", "wt", "HEAD"), "ref: refs/heads/wt-1\n");
-    expect(status(linked)).toContain("branch wt-1");
-    expect(status(plain)).not.toContain("branch ");
+    expect(status(linked)).toMatch(/linked · wt-1$/);
+    expect(status(plain)).toMatch(/plain$/);
   });
 });
 
@@ -494,7 +502,7 @@ describe("回合结束行与工具用时", () => {
     await app.submit("ask slow");
     expect(during).toMatch(/Tools · wait \(1 pending\) · 42s/);
     for (const word of ["b", "c", "d", "e"]) await app.submit(`ask ${word}`);
-    expect(doc()).toContain("≡ Request #");
+    expect(doc()).toContain("≡ #");
     hang = true;
     during = "";
     const stopped = app.submit("ask slow");

@@ -51,6 +51,7 @@ import {
   EVENT_SECTIONS,
   type EventFilter,
   type EventSection,
+  eventHeader,
   eventLine,
   eventSummary,
   eventViewLines,
@@ -63,23 +64,25 @@ import {
   clock,
   fmtMs,
   fmtTok,
+  heading,
+  hintLines,
   messageTokens,
+  packLines,
   pctOf,
   plural,
+  spread,
+  wrapLines,
 } from "./inspector-format.js";
 import {
   collectRequests,
   decisionLines,
   eventLines,
-  exchangeLines,
-  largestInput,
-  listRow,
-  narrowListRows,
   type PrefixState,
   prefixCacheLabel,
   previousConversation,
   type RequestRecord,
   requestPrefix,
+  requestTable,
   requestUsage,
   SECTIONS,
   type Section,
@@ -104,8 +107,8 @@ import type { RecordingSection, RequestRecording } from "./session-records.js";
 import { c, G, selectedText } from "./theme.js";
 import {
   maxZoom,
-  TIMELINE_LEGEND,
   type Timeline,
+  timelineLegend,
   timelineLines,
   timelineSummary,
   timelineWindow,
@@ -198,6 +201,29 @@ type Mode =
 
 /** 工作台底部预览区的行数(来历一行加正文四行)。 */
 const PREVIEW_LINES = 5;
+
+/** 矮于这么多行时,省掉页脚的横线、要多占一行的位置与次要提示,把行留给正文。 */
+const SHORT = 14;
+
+/** 滚动页的页脚:横线、位置、按键。不给位置时按最长的写法算,只用来得出高度。 */
+function scrollFooter(
+  hint: string,
+  rows: number,
+  width: number,
+  total: number,
+  shown = { from: total, to: total },
+): string[] {
+  const position =
+    shown.from === 1 && shown.to === total
+      ? plural(total, "line")
+      : `lines ${shown.from}-${shown.to} of ${total}`;
+  const keys = hintLines(hint, width);
+  const placed = hintLines(`${position} · ${hint}`, width);
+  return [
+    ...(rows < SHORT ? [] : ["─".repeat(width)]),
+    ...(rows < SHORT && placed.length > keys.length ? keys : placed),
+  ].map((line) => c.subtle(line));
+}
 
 /** 数字键的写法:第十项是 0。 */
 const digitRange = (count: number): string => (count > 9 ? "0–9" : `1–${count}`);
@@ -542,7 +568,7 @@ export class RequestInspector implements Component {
   }
 
   /** 前缀与缓存段;只在行可见时才算,列表滚动到哪算到哪。 */
-  private prefixLabel(rec: RequestRecord): string {
+  private prefixState(rec: RequestRecord): PrefixState {
     const events = this.events();
     // 日志每追加一条事件就换一个数组对象,不能拿数组本身当键;已发出的请求不随后来的事件改变,
     // 所以只在换了会话(首条事件不同)或日志变短时清空。
@@ -572,7 +598,7 @@ export class RequestInspector implements Component {
       });
       cache.states.set(rec.index, state);
     }
-    return prefixCacheLabel(state, rec);
+    return state;
   }
 
   compactions(): CompactionRecord[] {
@@ -1118,7 +1144,7 @@ export class RequestInspector implements Component {
   }
 
   /** 当前分区的完整内容行(未按视口裁切),测试与预览用。 */
-  sectionLines(rec: RequestRecord, section: Section): string[] {
+  sectionLines(rec: RequestRecord, section: Section, width = 98): string[] {
     const events = this.events();
     const part = section === 4 || section === 5 ? "wire" : section === 1 ? "summary" : undefined;
     const recording = part
@@ -1132,17 +1158,14 @@ export class RequestInspector implements Component {
     const prior = previous ? requestMessages(events, previous.index) : undefined;
     switch (section) {
       case 1:
-        return [
-          ...exchangeLines(
-            events,
-            rec,
-            messages,
-            previous && prior && { n: previous.n, messages: prior },
-            recording,
-          ),
-          "",
-          ...summaryLines(rec, messages),
-        ];
+        return summaryLines(
+          events,
+          rec,
+          messages,
+          previous && prior && { n: previous.n, messages: prior },
+          recording,
+          width,
+        );
       case 2:
         return decisionLines(rec);
       case 3: {
@@ -1200,13 +1223,21 @@ export class RequestInspector implements Component {
   }
 
   /** 会话选择器:多于一个会话时显示在列表类视图的头部。 */
-  private sessionLine(): string | undefined {
+  private sessionLine(width: number): string | undefined {
     const list = this.sessions();
     if (list.length <= 1) return undefined;
     const items = list.map((s, i) =>
       i === this.sessionIndex ? selectedText(`${G.cursor} ${s.name}`) : c.subtle(`  ${s.name}`),
     );
-    return `${items.join("   ")}   ${c.subtle(`${pairLabel("app.view.previous", "app.view.next")} select session`)}`;
+    const line = items.join("   ");
+    // 换会话的按键页脚里也有,放不下就不在这里写半句。
+    return (
+      spread(
+        line,
+        c.subtle(`${pairLabel("app.view.previous", "app.view.next")} select session`),
+        width,
+      ) ?? line
+    );
   }
 
   /** 页签行:[1 name] 2 name 3 name。 */
@@ -1242,87 +1273,78 @@ export class RequestInspector implements Component {
     const rows = Math.max(8, this.deps.rows());
     const events = this.events();
     const rule = c.subtle("─".repeat(inner));
-    const pad = (s: string) => ` ${truncateToWidth(s, inner, "…", true)} `;
+    const pad = (s: string) => ` ${truncateToWidth(s, inner, undefined, true)} `;
     const fill = (body: string[], viewport: number) => {
       while (body.length < viewport) body.push(pad(""));
       return body;
     };
     const windowStart = (sel: number, total: number, viewport: number) =>
       Math.max(0, Math.min(sel - Math.floor(viewport / 2), total - viewport));
-    const sessionLine = this.sessionLine();
-    const place =
-      this.deps.place?.() ?? `Inspector · ${keyLabel("app.inspector")} returns to draft`;
-    const focusLine = pad(c.notice(place));
-    const withSession = (head: string[]) => [
-      head[0] as string,
-      focusLine,
+    const sessionLine = this.sessionLine(inner);
+    const place = c.subtle(
+      this.deps.place?.() ?? `Inspector · ${keyLabel("app.inspector")} returns to draft`,
+    );
+    // 怎样回去写在标题行的右边;放不下时自占一行。
+    const titled = (title: string): string[] => {
+      const line = spread(title, place, inner);
+      return (line === undefined ? [title, place] : [line]).map(pad);
+    };
+    const withSession = (title: string, rest: string[]) => [
+      ...titled(title),
       ...(sessionLine ? [pad(sessionLine)] : []),
-      ...head.slice(1),
+      ...rest,
     ];
+    const sessionHint =
+      this.sessions().length > 1
+        ? ` · ${pairLabel("app.view.previous", "app.view.next")} session`
+        : "";
     const cacheKey = (k: string) => `${this.sessionIndex}:${events.length}:${inner}:${k}`;
-    const controls = (hint: string) => wrapTextWithAnsi(c.subtle(hint), inner).map(pad);
+    const controls = (hint: string) => hintLines(hint, inner).map((line) => pad(c.subtle(line)));
 
     if (this.mode === "list") {
       const recs = this.records();
-      const narrow = w < 90;
-      const title = `${c.bold(c.text("Requests"))}  ${c.muted(plural(recs.length, "request"))}  ${c.subtle(narrow ? "two lines per request" : `input: █ from cache ░ read again · Tab: events · compactions · timeline · context${this.deps.pages?.length ? " · overview" : ""}`)}`;
-      const columns = c.subtle(
-        narrow
-          ? "  #    time      █ cached ░ read again · model · sent / result · stop · prefix"
-          : "  #    time      input     model  messages  → input  +output  latency  stop  prefix · cache",
-      );
-      const head = withSession([pad(title), pad(columns), pad(rule)]);
+      const table = requestTable(recs, { width: inner, prefix: (rec) => this.prefixState(rec) });
+      const count = `${c.bold(c.text("Requests"))}  ${c.muted(plural(recs.length, "request"))}`;
+      const legend = `${count}  ${c.subtle("█ cached ░ read again")}`;
+      const head = withSession(spread(legend, place, inner) ? legend : count, [
+        pad(c.subtle(table.header)),
+        pad(rule),
+      ]);
       const foot = [
         pad(rule),
         ...controls(
-          `${K.enter} details · ${keyLabel("app.inspector.timeline")} timeline · ${K.esc} close · ${K.move} select · ${K.page} page · ${K.tab} views · ${pairLabel("app.view.previous", "app.view.next")} session`,
+          `${K.move} choose · ${K.enter} open · ${keyLabel("app.inspector.timeline")} timeline · ${K.page} page · ${K.tab} events${sessionHint} · ${K.esc} back`,
         ),
       ];
       const viewport = rows - head.length - foot.length;
-      const pageItems = narrow ? Math.max(1, Math.floor(viewport / 2)) : viewport;
-      this.lastViewport = pageItems;
+      this.lastViewport = viewport;
       let body: string[];
       if (recs.length === 0) body = [pad(c.subtle("No requests yet. Send a message first."))];
       else {
-        const start = windowStart(this.selected, recs.length, pageItems);
-        const largest = largestInput(recs);
+        const start = windowStart(this.selected, recs.length, viewport);
         body = recs
-          .slice(start, start + pageItems)
-          .flatMap((r, i) =>
-            (narrow
-              ? narrowListRows(r, start + i === this.selected, largest, this.prefixLabel(r))
-              : [listRow(r, start + i === this.selected, largest, this.prefixLabel(r))]
-            ).map(pad),
-          );
+          .slice(start, start + viewport)
+          .map((rec, i) => pad(table.row(rec, start + i === this.selected)));
       }
       return [...head, ...fill(body, viewport), ...foot];
     }
 
     if (this.mode === "events") {
       const idx = filteredIndices(events, this.eventFilter);
-      // 窄屏与请求页同样处理:两行一条,筛选页签单独一行,一句话占满第二行。
+      // 窄屏两行一条:一句话占满第二行,不被短列挤成几个字。
       const narrow = w < 90;
       const count = c.muted(plural(events.length, "event"));
       // 事件页的 ←/→ 切会话,筛选只认数字键。
       const tabs = this.tabs(EVENT_FILTERS, this.eventFilter, inner, "1–5 filter");
-      const title = narrow
-        ? `${c.bold(c.text("Events"))}  ${count}  ${c.subtle("two lines per event")}`
-        : `${c.bold(c.text("Events"))}  ${count} ${c.muted("· recorded session history")}   ${tabs}`;
-      const columns = c.subtle(
-        narrow
-          ? "   #     time      type              ≈tok  model sees"
-          : "   #     time      type             what                                                   ≈tok  model sees",
-      );
-      const head = withSession([
-        pad(title),
-        ...(narrow ? [pad(tabs)] : []),
-        pad(columns),
+      const head = withSession(`${c.bold(c.text("Events"))}  ${count}`, [
+        pad(tabs),
+        pad(c.subtle(eventHeader(inner, narrow))),
         pad(rule),
       ]);
       const foot = [
         pad(rule),
         ...controls(
-          `${K.enter} details · ${K.esc} close · ${K.move} move · ${K.page} page · 1–5 filter · ${pairLabel("app.inspector.previousRequest", "app.inspector.nextRequest", "")} request · ${K.tab} compactions · ${pairLabel("app.view.previous", "app.view.next")} session`,
+          `${K.move} choose · ${K.enter} open · 1–5 filter · ${pairLabel("app.inspector.previousRequest", "app.inspector.nextRequest", "")} request · ${K.page} page · ${K.tab} compactions${sessionHint} · ${K.esc} back`,
         ),
       ];
       const viewport = rows - head.length - foot.length;
@@ -1369,12 +1391,12 @@ export class RequestInspector implements Component {
       this.eventSelected = Math.max(group.from, Math.min(group.upTo - 1, this.eventSelected));
       const head = [
         pad(c.bold(c.text(`Log records #${group.from}–#${group.upTo - 1}`))),
-        pad(c.muted(`Not extra model messages · ${K.enter} inspects one`)),
+        pad(c.subtle("Not extra model messages")),
         pad(rule),
       ];
       const foot = [
         pad(rule),
-        ...controls(`${K.enter} details · ${K.esc} context · ${K.move} select · ${K.page} page`),
+        ...controls(`${K.move} choose · ${K.enter} open · ${K.page} page · ${K.esc} back`),
       ];
       const viewport = rows - head.length - foot.length;
       this.lastViewport = viewport;
@@ -1418,10 +1440,11 @@ export class RequestInspector implements Component {
           ? `${this.eventSelected - group.from + 1}/${group.upTo - group.from}`
           : `${pos + 1}/${idx.length}`;
       const kind = e?.type === "ext/event" ? `${e.source}/${e.kind}` : (e?.type ?? "");
-      const title = `${c.bold(c.text(`Event #${this.eventSelected}`))}  ${c.text(kind)}  ${group ? "" : c.subtle(e ? clock(e.at) : "")}  ${c.subtle(`(${position})`)}`;
+      const title = `${c.bold(c.text(`Event #${this.eventSelected}`))}  ${c.text(kind)}  ${group || !e ? "" : `${c.subtle(clock(e.at))}  `}${c.subtle(`(${position})`)}`;
       const head = [
-        pad(title),
-        pad(group ? c.muted("Log record · not in current input") : c.notice(place)),
+        ...(group
+          ? [pad(title), pad(c.subtle("Log record · not in current input"))]
+          : titled(title)),
         pad(this.tabs(EVENT_SECTIONS, this.eventSection, inner)),
         pad(rule),
       ];
@@ -1435,17 +1458,18 @@ export class RequestInspector implements Component {
                   this.eventSelected,
                   this.sessions()[this.sessionIndex]?.recordingDirectory,
                   this.records(),
+                  inner,
                 )
               : this.eventSection === 2
                 ? eventLines(events, this.eventSelected)
-                : projectionLines(events, this.eventSelected, this.deps.currentProvider?.());
-          return lines.flatMap((l) => wrapTextWithAnsi(l, inner));
+                : projectionLines(events, this.eventSelected, this.deps.currentProvider?.(), inner);
+          return wrapLines(lines, inner);
         },
       );
       return this.scrollable(
         head,
         content,
-        `${K.move} scroll · ${K.page} page · 1–3 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} prev/next event · ${K.esc} back`,
+        `${K.move} scroll · ${K.page} page · 1–3 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} event · ${K.esc} back`,
         rows,
         pad,
         rule,
@@ -1454,28 +1478,29 @@ export class RequestInspector implements Component {
 
     if (this.mode === "compactions") {
       const comps = this.compactions();
-      const title = `${c.bold(c.text("Compactions"))}  ${c.muted(plural(comps.length, "compaction"))}  ${c.subtle("what became what; the original always stays in the array")}`;
-      const columns = c.subtle(
-        "  #    time      replaced → stored summary · ratio  cleared  strategy",
-      );
-      const head = withSession([pad(title), pad(columns), pad(rule)]);
+      const title = `${c.bold(c.text("Compactions"))}  ${c.muted(plural(comps.length, "compaction"))}`;
+      const head = withSession(title, [
+        pad(
+          c.subtle("  #    time      replaced → stored summary · ratio, cleared results, strategy"),
+        ),
+        pad(rule),
+      ]);
       const foot = [
         pad(rule),
         ...controls(
-          `${K.enter} details · ${K.esc} close · ${K.move} select · ${K.page} page · ${K.tab} timeline · ${pairLabel("app.view.previous", "app.view.next")} session`,
+          `${comps.length ? `${K.move} choose · ${K.enter} open · ${K.page} page · ` : ""}${K.tab} timeline${sessionHint} · ${K.esc} back`,
         ),
       ];
       const viewport = rows - head.length - foot.length;
       this.lastViewport = viewport;
       let body: string[];
       if (comps.length === 0)
-        body = [
-          pad(
-            c.subtle(
-              "No compactions yet. Come back after the context nears the threshold, or /compact.",
-            ),
+        body = wrapTextWithAnsi(
+          c.subtle(
+            "No compactions yet. Come back after the context nears the threshold, or /compact.",
           ),
-        ];
+          inner,
+        ).map(pad);
       else {
         const start = windowStart(this.compactionSelected, comps.length, viewport);
         body = comps
@@ -1523,16 +1548,19 @@ export class RequestInspector implements Component {
           : "";
       const running = newest && n > 0 && this.deps.running?.() === true;
       const title = `${c.bold(c.text("Timeline"))}  ${c.muted(n > 0 ? `turn ${at + 1} of ${n}${shown}` : "no turns")}${running ? c.notice(" · running, finished parts only") : ""}`;
-      const head = withSession([
-        pad(title),
-        ...(t ? [pad(c.text(timelineSummary(t)))] : []),
-        pad(c.subtle(TIMELINE_LEGEND)),
+      const head = withSession(title, [
+        ...(t
+          ? [
+              pad(c.text(timelineSummary(t))),
+              ...packLines(timelineLegend(t), "  ", inner).map((line) => pad(c.subtle(line))),
+            ]
+          : []),
         pad(rule),
       ]);
       const foot = [
         pad(rule),
         ...controls(
-          `${n > 0 ? `${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} turn · ${K.move} select · ${this.timelineRequest() ? `${K.enter} request · ` : ""}${pairLabel("app.inspector.zoomIn", "app.inspector.zoomOut", " ")} zoom · ` : ""}${K.esc} close · ${K.tab} context${this.sessions().length > 1 ? ` · ${pairLabel("app.view.previous", "app.view.next")} session` : ""}`,
+          `${n > 0 ? `${K.move} choose · ${this.timelineRequest() ? `${K.enter} open request · ` : ""}${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} turn · ${pairLabel("app.inspector.zoomIn", "app.inspector.zoomOut", " ")} zoom · ` : ""}${K.tab} context${sessionHint} · ${K.esc} back`,
         ),
       ];
       const viewport = Math.max(1, rows - head.length - foot.length);
@@ -1559,16 +1587,17 @@ export class RequestInspector implements Component {
     if (this.mode === "page") {
       const pages = this.deps.pages ?? [];
       const page = pages[this.pageSelected];
+      // 页名都放得下才列页签;否则标题写第几页,不另占一行。
+      const tabs = this.tabs(
+        pages.map((p) => p.name),
+        this.pageSelected + 1,
+      );
+      const listed = visibleWidth(tabs) <= inner;
       const head = [
-        pad(`${c.bold(c.text("Overview"))}  ${c.muted(page?.name ?? "")}`),
-        focusLine,
-        pad(
-          this.tabs(
-            pages.map((p) => p.name),
-            this.pageSelected + 1,
-            inner,
-          ),
+        ...titled(
+          `${c.bold(c.text("Overview"))}  ${c.muted(page?.name ?? "")}${listed ? "" : c.subtle(` · ${this.pageSelected + 1}/${pages.length}`)}`,
         ),
+        ...(listed ? [pad(tabs)] : []),
         pad(rule),
       ];
       // 正文读的不只是事件(服务器状态、开关、磁盘上的会话):打开与换页时现算,停留时最多每秒重算一次。
@@ -1577,16 +1606,14 @@ export class RequestInspector implements Component {
       const last = this.pageCache;
       const now = performance.now();
       if (last?.key !== key || now - last.at >= Math.max(1000, last.took * 20)) {
-        const lines = (page?.text(inner) ?? "")
-          .split("\n")
-          .flatMap((line) => wrapTextWithAnsi(line, inner));
+        const lines = wrapLines((page?.text(inner) ?? "").split("\n"), inner);
         const at = performance.now();
         this.pageCache = { key, at, took: at - now, lines };
       }
       return this.scrollable(
         head,
         this.pageCache?.lines ?? [],
-        `${K.move} scroll · ${K.page} page · ${pairLabel("app.view.previous", "app.view.next")} or ${digitRange(pages.length)} section · ${K.tab} requests · ${K.esc} close`,
+        `${K.move} scroll · ${pairLabel("app.view.previous", "app.view.next")} or ${digitRange(pages.length)} page · ${K.tab} requests · ${K.esc} back`,
         rows,
         pad,
         rule,
@@ -1618,29 +1645,29 @@ export class RequestInspector implements Component {
       const reason = this.busyNote ?? this.contextReadOnlyReason();
       let action =
         row?.kind === "message" && !reason
-          ? `${keyLabel("app.inspector.edit")} edit · ${K.enter} actions`
-          : `${K.enter} actions`;
+          ? `${keyLabel("app.inspector.edit")} edit · ${K.enter} open actions`
+          : `${K.enter} open actions`;
       switch (row?.kind) {
         case "system":
-          action = reason ? `${K.enter} view` : `${K.enter} sections`;
+          action = `${K.enter} open${reason ? "" : " sections"}`;
           break;
         case "tools":
-          action = reason ? "Read-only" : `${K.enter} tools`;
+          action = reason ? "Read-only" : `${K.enter} open tools`;
           break;
         case "covered":
-          action = `${K.enter} originals`;
+          action = `${K.enter} open originals`;
           break;
         case "dropped":
           action = "Original in Events";
           break;
         case "records":
-          action = `${K.enter} inspect log`;
+          action = `${K.enter} open log`;
           break;
       }
       const hints = controls(
         inner < 48
-          ? `${action} · ${K.esc} close`
-          : `${action} · ${K.esc} close · ${K.move} select · ${K.page} page · ${K.tab} ${this.deps.pages?.length ? "overview" : "requests"}${this.sessions().length > 1 ? ` · ${pairLabel("app.view.previous", "app.view.next")} session` : ""}`,
+          ? `${action} · ${K.esc} back`
+          : `${K.move} choose · ${action} · ${K.page} page · ${K.tab} ${this.deps.pages?.length ? "overview" : "requests"}${sessionHint} · ${K.esc} back`,
       );
       const comparison = wb.comparison;
       const difference = comparison?.text.first;
@@ -1670,8 +1697,36 @@ export class RequestInspector implements Component {
         : [];
       // 至少保留一个列表行、一个预览行和分隔线;短窗口先省略可在请求详情阅读的统计。
       const headLimit = Math.max(1, rows - hints.length - 3);
+      const name = c.bold(c.text(main ? "Context · Next request" : "Context · Sub-session"));
+      const total = c.muted(native ? size : `${size} (estimate)`);
+      const title = packLines([name, total], "  ", inner);
+      const last = this.records().at(-1);
+      const measured = last && requestUsage(last);
+      const share = measured && cacheUsageLines(measured)[0]?.match(/[\d.]+%/)?.[0];
+      const lastLine = !last
+        ? "No API request yet"
+        : measured
+          ? `Last API #${last.n}: ${fmtTok(measured.inputTokens)} input tok measured · ${share ? `cache ${share}` : "cache not reported"}`
+          : `Last API #${last.n}: input usage not reported`;
+      // 口径只留一行:放不下时用短的那句。
+      const scope = main
+        ? [
+            "Excludes images, opaque blocks, provider framing and your draft; sending may compact or add context",
+            "Excludes images, opaque blocks, provider framing and your draft",
+            "Excludes images, opaque blocks, framing and your draft",
+          ]
+        : [
+            "Message text only: no tool definitions, images, opaque blocks or provider framing",
+            "Text only: no tools, images, opaque blocks or framing",
+          ];
       const head = [
-        pad(c.bold(c.text(main ? "Context · Next request" : "Context · Sub-session"))),
+        ...title.map((line) => pad((title.length === 1 && spread(line, place, inner)) || line)),
+        ...(rows >= SHORT
+          ? [
+              pad(c.muted(lastLine)),
+              pad(c.subtle(scope.find((line) => line.length <= inner) ?? (scope.at(-1) as string))),
+            ]
+          : []),
         ...(reason
           ? [
               pad(
@@ -1686,39 +1741,9 @@ export class RequestInspector implements Component {
         ...(hasImages
           ? [pad(c.notice("Image tokens unknown before next request · text only"))]
           : []),
-        pad(
-          c.muted(
-            `${native ? size : `${size} (estimate)`} · your draft is not included; sending may compact or add context`,
-          ),
-        ),
-        ...changes.map((line) => pad(c.notice(line))),
-        pad(
-          c.subtle(
-            main
-              ? "Counts text and current tools, not images, opaque blocks or provider framing"
-              : "Counts message text only, not tool definitions, images, opaque blocks or provider framing",
-          ),
-        ),
-        ...(wb.rows.some((r) => r.kind === "records")
-          ? [pad(c.subtle("⋯ rows are log records, not part of the input"))]
-          : []),
+        ...packLines(changes, " · ", inner).map((line) => pad(c.notice(line))),
         ...(sessionLine ? [pad(sessionLine)] : []),
       ].slice(0, headLimit);
-      const last = this.records().at(-1);
-      const measured = last && requestUsage(last);
-      const stats = last
-        ? [
-            measured
-              ? `Last API #${last.n}: ${fmtTok(measured.inputTokens)} input tok measured by provider`
-              : `Last API #${last.n}: input usage not reported`,
-            ...cacheUsageLines(measured, inner),
-          ]
-            .flatMap((line) => wrapTextWithAnsi(c.muted(line), inner))
-            .map(pad)
-        : [pad(c.subtle("No API request yet"))];
-      if (rows >= 24 && head.length + stats.length + 2 <= headLimit) head.push(...stats);
-      else if (last && head.length + 3 <= headLimit)
-        head.push(pad(c.subtle(`Last API #${last.n} · ${K.tab} requests for measured usage`)));
       if (head.length < headLimit) head.push(pad(c.subtle(workbenchHeader(inner))));
       if (head.length < headLimit) head.push(pad(rule));
       const maxTok = wb.rows.reduce(
@@ -1777,19 +1802,16 @@ export class RequestInspector implements Component {
       this.actionSelected = items[sel]?.action ?? "view";
       const m = r.message;
       const edited = view.fields.some((field) => field.edited);
-      const title = `${c.bold(c.text(truncateToWidth(contextTitle(r), Math.max(12, inner - 30), "…")))}  ${c.muted(`≈${messageTokens(m)} tok${edited ? ` · ${c.notice("edited")}` : ""}${r.stages.includes("unknown-result") ? " · result unknown" : ""}`)}`;
-      const head = rows < 12 ? [pad(title), pad(rule)] : [pad(title), focusLine, pad(rule)];
+      const title = `${c.bold(c.text(truncateToWidth(contextTitle(r), Math.max(12, inner - 30))))}  ${c.muted(`≈${messageTokens(m)} tok${edited ? ` · ${c.notice("edited")}` : ""}${r.stages.includes("unknown-result") ? " · result unknown" : ""}`)}`;
+      const head = [...(rows < SHORT ? [pad(title)] : titled(title)), pad(rule)];
       const chosen = items[sel] as ActionItem;
       const foot = [
         pad(rule),
-        ...wrapTextWithAnsi(
-          c.subtle(
-            rows < 12
-              ? `${K.move} choose · ${K.enter} · ${K.esc}`
-              : `${K.move} or 1–9 choose · ${K.enter} do it · ${K.page} details · ${K.esc} back`,
-          ),
-          inner,
-        ).map(pad),
+        ...controls(
+          rows < 12
+            ? `${K.move} choose · ${K.enter} · ${K.esc}`
+            : `${K.move} or 1–9 choose · ${K.enter} run · ${K.page} details · ${K.esc} back`,
+        ),
       ];
       const available = Math.max(3, rows - head.length - foot.length);
       const listHeight = Math.min(items.length, Math.max(1, Math.floor(available / 2)));
@@ -1809,17 +1831,23 @@ export class RequestInspector implements Component {
           .split("\n")
           .map((line, i) => (i === 0 ? c.text(line) : c.muted(line))),
         c.subtle(chosen.hint),
-      ].flatMap((line) => wrapTextWithAnsi(line, inner));
-      const viewport = Math.max(1, available - listHeight - 1);
+      ].flatMap((line) => wrapTextWithAnsi(line, inner - 2).map((part) => `  ${part}`));
+      // 说明与选项隔一行;屏幕矮到放不全说明时不隔。
+      const gap = available - listHeight - 2 >= details.length ? 1 : 0;
+      const viewport = Math.max(1, available - listHeight - 1 - gap);
       this.lastViewport = viewport;
       this.scroll = Math.min(this.scroll, Math.max(0, details.length - viewport));
       return [
         ...head,
         ...list,
+        ...(gap ? [""] : []),
         pad(
-          c.muted(
-            `Details ${this.scroll + 1}-${Math.min(details.length, this.scroll + viewport)}/${details.length}`,
-          ),
+          heading("Details") +
+            (details.length > viewport
+              ? c.subtle(
+                  ` ${this.scroll + 1}-${Math.min(details.length, this.scroll + viewport)}/${details.length}`,
+                )
+              : ""),
         ),
         ...fill(details.slice(this.scroll, this.scroll + viewport).map(pad), viewport),
         ...foot,
@@ -1834,15 +1862,15 @@ export class RequestInspector implements Component {
         return this.render(width);
       }
       const crows = this.composition().rows;
-      const title = `${c.bold(c.text(truncateToWidth(contextTitle(r), Math.max(12, inner - 24), "…")))}  ${c.subtle(`message ${r.i} of ${crows.length}`)}`;
-      const head = [pad(title), focusLine, pad(rule)];
+      const title = `${c.bold(c.text(truncateToWidth(contextTitle(r), Math.max(12, inner - 24))))}  ${c.subtle(`message ${r.i} of ${crows.length}`)}`;
+      const head = [...titled(title), pad(rule)];
       const content = this.cached(cacheKey(`message:${r.event}:${r.i}`), () =>
-        compositionLines(events, r).flatMap((l) => wrapTextWithAnsi(l, inner)),
+        wrapLines(compositionLines(events, r, inner), inner),
       );
       return this.scrollable(
         head,
         content,
-        `${K.move} scroll · ${K.page} page · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} prev/next message · ${K.esc} back`,
+        `${K.move} scroll · ${K.page} page · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} message · ${K.esc} back`,
         rows,
         pad,
         rule,
@@ -1855,13 +1883,13 @@ export class RequestInspector implements Component {
       const title = this.contentBlocks
         ? `${c.bold(c.text("Content blocks"))}  ${c.muted(`event #${this.systemTarget} · ${plural(list.length, "block")}`)}`
         : `${c.bold(c.text("System prompt"))}  ${c.muted(`${plural(list.length, "section")} · ≈${estimateTokens(systemText(systemAt(events)))} text tok`)}`;
-      const head = [pad(title), focusLine, pad(rule)];
+      const head = [...titled(title), pad(rule)];
       const foot = [
         pad(rule),
         ...controls(
           this.contentBlocks
-            ? `${K.enter} / ${keyLabel("app.inspector.edit")} edit selected text block · images read-only · ${K.esc} back · ${K.move} choose`
-            : `${K.enter} toggle · ${keyLabel("app.inspector.edit")} edit text · ${keyLabel("app.inspector.addSection")} ${list.some((section) => section.section === "custom") ? "edit" : "add"} custom · ${K.esc} back · ${K.move} or 1–9 choose · ${K.page} page`,
+            ? `${K.move} choose · ${K.enter} edit text block · images read-only · ${K.esc} back`
+            : `${K.move} or 1–9 choose · ${K.enter} turn on or off · ${keyLabel("app.inspector.edit")} edit text · ${keyLabel("app.inspector.addSection")} ${list.some((section) => section.section === "custom") ? "edit" : "add"} custom · ${K.page} page · ${K.esc} back`,
         ),
       ];
       const reason = this.busyNote ?? this.contextReadOnlyReason();
@@ -1893,18 +1921,18 @@ export class RequestInspector implements Component {
           "";
         let line: string;
         if (this.contentBlocks) {
-          line = `${i + 1}  ${section.name} · ${section.readOnlyReason ? "read-only" : "editable"} · ${truncateToWidth(first, Math.max(1, inner - 29), "…")}`;
+          line = `${i + 1}  ${section.name} · ${section.readOnlyReason ? "read-only" : "editable"} · ${truncateToWidth(first, Math.max(1, inner - 29))}`;
         } else {
           const tok = estimateTokens(section.current);
           const state = section.enabled ? "on " : "off";
           const label = `${section.name ?? section.section} [${section.section}]`;
-          line = `${i + 1}  ${label.padEnd(28)} ${state}  ${`≈${tok}`.padStart(6)}   ${truncateToWidth(first, Math.max(10, inner - 50), "…")}`;
+          line = `${i + 1}  ${label.padEnd(28)} ${state}  ${`≈${tok}`.padStart(6)}   ${truncateToWidth(first, Math.max(10, inner - 50))}`;
         }
         body.push(
           pad(
             i === this.sectionSelected
-              ? `  ${selectedText(`${G.cursor} ${line}`)}`
-              : `    ${(this.contentBlocks ? !section.readOnlyReason : section.enabled) ? c.muted(line) : c.subtle(line)}`,
+              ? selectedText(`${G.cursor} ${line}`)
+              : `  ${(this.contentBlocks ? !section.readOnlyReason : section.enabled) ? c.muted(line) : c.subtle(line)}`,
           ),
         );
       });
@@ -1919,9 +1947,9 @@ export class RequestInspector implements Component {
         return this.render(width);
       }
       const title = `${c.bold(c.text("Earlier context"))}  ${c.muted(`${plural(row.count, "message")} · ≈${fmtTok(row.tok)} tok`)}  ${c.subtle("originals kept after compaction")}`;
-      const head = [pad(title), focusLine, pad(rule)];
+      const head = [...titled(title), pad(rule)];
       const content = this.cached(cacheKey(`covered:${row.from}:${row.upTo}`), () =>
-        coveredLines(events, row).flatMap((l) => wrapTextWithAnsi(l, inner)),
+        wrapLines(coveredLines(events, row), inner),
       );
       return this.scrollable(
         head,
@@ -1942,18 +1970,15 @@ export class RequestInspector implements Component {
       }
       const tabs = this.tabs(COMPACTION_SECTIONS, this.compactionSection);
       const title = `${c.bold(c.text(`Compaction #${rec.n}`))}  ${c.text(visibleSourceText(strategyLabel(rec.event.strategy)))}  ${c.subtle(visibleSourceText(clock(rec.event.at)))}  ${c.subtle(`(${this.compactionSelected + 1}/${comps.length})`)}`;
-      const head = [pad(title), focusLine, pad(tabs), pad(rule)];
+      const head = [...titled(title), pad(tabs), pad(rule)];
       const content = this.cached(
         cacheKey(`compaction:${rec.index}:${this.compactionSection}`),
-        () =>
-          compactionLines(events, rec, this.compactionSection).flatMap((l) =>
-            wrapTextWithAnsi(l, inner),
-          ),
+        () => wrapLines(compactionLines(events, rec, this.compactionSection, inner), inner),
       );
       return this.scrollable(
         head,
         content,
-        `${K.move} scroll · ${K.page} · ${K.sides} 1-4 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} compaction · ${K.esc} back`,
+        `${K.move} scroll · ${K.page} · ${K.sides} or 1–4 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} compaction · ${K.esc} back`,
         rows,
         pad,
         rule,
@@ -1967,18 +1992,32 @@ export class RequestInspector implements Component {
       return this.render(width);
     }
     const tabs = this.tabs(SECTIONS, this.section, inner);
-    const title = `${c.bold(c.text(`Request #${rec.n}`))}  ${c.text(`${rec.request.provider ? `${rec.request.provider}/` : ""}${rec.request.model}`)}  ${c.subtle(clock(rec.request.at))}  ${c.subtle(`(${this.selected + 1}/${recs.length})`)}  ${c.muted(this.prefixLabel(rec))}`;
-    const head = [pad(title), focusLine, pad(tabs), pad(rule)];
+    // 窄屏按次序去掉供应商名、总数、模型名;前缀与缓存总是写全,它们是这一行的结论。
+    const { model } = rec.request;
+    const named = (total: boolean, who: string) =>
+      [
+        c.bold(c.text(`Request #${rec.n}`)) + (total ? c.subtle(` of ${recs.length}`) : ""),
+        ...(who ? [c.text(who)] : []),
+        c.muted(prefixCacheLabel(this.prefixState(rec), rec)),
+      ].join("  ");
+    const titles = [
+      ...(rec.request.provider ? [named(true, `${rec.request.provider}/${model}`)] : []),
+      named(true, model),
+      named(false, model),
+      named(false, ""),
+    ];
+    const title = titles.find((text) => visibleWidth(text) <= inner) ?? named(false, "");
+    const headline = titled(title);
+    const head = [...headline, pad(tabs), pad(rule)];
     if ((this.section === 3 || this.section === 6) && this.prepareBodies(rec)) {
       const body = this.bodies.render(inner);
-      const action = `${K.move} block · ${K.enter} ${body.action} · ${K.page.replace("/Pg", "/")} read`;
+      const action = `${K.move} block · ${K.enter} ${body.action} · ${K.page.replace("/Pg", "/")} read${rows < SHORT ? "" : ` · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request`} · ${K.esc} back`;
       const context = body.context
         ? truncateToWidth(
             visibleWidth(`${body.position} · ${body.context}`) <= inner
               ? `${body.position} · ${body.context}`
               : body.context,
             inner,
-            "…",
           )
         : `${body.position} · ${this.bodyEvidence}`;
       const evidence = wrapTextWithAnsi(c.muted(context), inner);
@@ -1990,7 +2029,7 @@ export class RequestInspector implements Component {
           : [];
       // 先给身份、选中目标、块列表及真实换行后的操作提示留位置;块列表至少占屏幕的一半。
       // 次要信息按优先级整组加入,渲染时仍保持原来的阅读顺序;放不下的组移到块列表末尾,滚动可读。
-      const footerHeight = wrapTextWithAnsi(c.muted(action), inner).length + 1;
+      const footerHeight = scrollFooter(action, rows, inner, body.lines.length).length;
       let room = Math.max(0, rows - footerHeight - 2 - Math.max(2, Math.ceil(rows / 2)));
       // 说明行放不下就移到块列表末尾;页签、分隔线和焦点提示是界面框架,放不下就不画。
       const moved: string[] = [];
@@ -2008,10 +2047,9 @@ export class RequestInspector implements Component {
       const measured = takeRows(cache.slice(0, 1));
       const scale = takeRows(cache.slice(1));
       const separator = takeRows([rule], false);
-      const focus = room >= 1 ? [focusLine] : [];
       const bodyHead = [
-        pad(title),
-        ...focus,
+        // 怎样回去自占一行时,放得下才画。
+        ...(headline.length === 1 || room >= 1 ? headline : [pad(title)]),
         ...sectionHead,
         ...origin,
         ...definitions,
@@ -2027,10 +2065,9 @@ export class RequestInspector implements Component {
       const lines = moved.length
         ? [...body.lines, "", c.muted(`── Request notes (moved here for space) ──`), ...moved]
         : body.lines;
-      return this.scrollable(bodyHead, lines, action, rows, pad, rule, true, body.focus);
+      return this.scrollable(bodyHead, lines, action, rows, pad, rule, body.focus);
     }
-    const build = () =>
-      this.sectionLines(rec, this.section).flatMap((l) => wrapTextWithAnsi(l, inner));
+    const build = () => wrapLines(this.sectionLines(rec, this.section, inner), inner);
     // 旁路流在请求完成前持续变化,不一定追加内核事件。仅正在查看的实录分区跳过缓存。
     const streaming =
       !rec.response &&
@@ -2045,8 +2082,8 @@ export class RequestInspector implements Component {
       head,
       content,
       width < 90
-        ? `${K.move} read · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request · ${K.esc} back`
-        : `${K.move} scroll · ${K.page} · ${K.sides} 1-7 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request · ${keyLabel("app.inspector.timeline")} timeline · ${K.esc} back`,
+        ? `${K.move} scroll · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request · ${K.esc} back`
+        : `${K.move} scroll · ${K.page} · ${K.sides} or 1–7 section · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request · ${keyLabel("app.inspector.timeline")} timeline · ${K.esc} back`,
       rows,
       pad,
       rule,
@@ -2061,17 +2098,17 @@ export class RequestInspector implements Component {
     rows: number,
     pad: (s: string) => string,
     rule: string,
-    controlsFirst = false,
     /** 要露出来的行(展开图片之前的行号);不在视口里就滚到它。 */
     focus?: number,
   ): string[] {
-    const hints = hint.split(" · ");
-    const back = hints.find((part) => part.startsWith(K.esc)) ?? `${K.esc} back`;
-    const keys = wrapTextWithAnsi(
-      c.muted(hints.filter((part) => part !== back).join(" · ")),
-      visibleWidth(rule),
-    ).map(pad);
-    const viewport = Math.max(1, rows - head.length - keys.length - 1);
+    // 一屏放得下时按“n lines”那种短写法算高度,否则按最长的位置算,滚动时高度不变。
+    const total = content.length;
+    const whole = scrollFooter(hint, rows, visibleWidth(rule), total, { from: 1, to: total });
+    const footHeight =
+      total <= rows - head.length - whole.length
+        ? whole.length
+        : scrollFooter(hint, rows, visibleWidth(rule), total).length;
+    const viewport = Math.max(1, rows - head.length - footHeight);
     this.lastViewport = viewport;
     // 图片占位行在这里才知道宽高:换成记号行,一张图最高占满视口。展开后行号后移,焦点跟着换算。
     const width = visibleWidth(rule);
@@ -2083,31 +2120,23 @@ export class RequestInspector implements Component {
         content === plain
           ? focus
           : expandImageSlots(plain.slice(0, focus), width, viewport, cells).length;
-      const reach = Math.max(1, rows - head.length - 2);
-      if (at < this.scroll || at >= this.scroll + reach - 2) this.scroll = at;
+      if (at < this.scroll || at >= this.scroll + viewport - 2) this.scroll = at;
     }
     const maxScroll = Math.max(0, content.length - viewport);
     this.scroll = Math.min(this.scroll, maxScroll);
     const slice = sliceImageLines(content, this.scroll, this.scroll + viewport);
     while (slice.length < viewport) slice.push("");
-    const pos =
-      content.length <= viewport
-        ? plural(content.length, "line")
-        : `lines ${this.scroll + 1}-${Math.min(content.length, this.scroll + viewport)} of ${content.length}`;
-    // 返回入口常驻,其余按键换行,不让位置计数截掉操作说明。
-    const foot = [
-      pad(
-        c.subtle(
-          `${back}${controlsFirst ? ` · ${pairLabel("app.inspector.previousItem", "app.inspector.nextItem", " ")} request` : ""} · ${pos}`,
-        ),
-      ),
-      ...keys,
-    ];
+    const foot = scrollFooter(hint, rows, width, content.length, {
+      from: this.scroll + 1,
+      to: Math.min(content.length, this.scroll + viewport),
+    });
+    // 位置变短后提示可能少折一行:补齐,视口高度不跳。
+    while (foot.length < footHeight) foot.push("");
     // 图片行不能截断或补空格:只加左边距。
     return [
       ...head,
       ...slice.map((line) => (line.includes(IMAGE_MARK) ? ` ${line}` : pad(line))),
-      ...foot,
+      ...foot.map(pad),
     ];
   }
 }

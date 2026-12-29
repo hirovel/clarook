@@ -576,13 +576,13 @@ export class PipelineView implements Component {
   render(width: number): string[] {
     const { ctx } = this.deps;
     const height = Math.max(8, ctx.deps.terminal.rows - 2);
-    const inner = Math.max(1, width - 4);
-    const pad = (line: string) => truncateToWidth(`  ${line}`, Math.max(1, width), "", true);
+    const inner = Math.max(1, width - 2);
+    const pad = (line: string) => truncateToWidth(` ${line}`, Math.max(1, width), "", true);
     const wrap = (lines: string[]) =>
       lines.flatMap((line) => (line ? wrapTextWithAnsi(line, inner) : [""]));
     const stage = PIPELINE_STAGES[this.stage] as PipelineStage;
     const edited = this.edited(stage);
-    const scopes = `${this.scope === "session" ? c.bold(c.notice("[This session]")) : c.muted("This session")}  ${this.scope === "defaults" ? c.bold(c.notice("[Saved defaults]")) : c.muted("Saved defaults")}`;
+    const scopes = `${this.scope === "session" ? selectedText("[This session]") : c.muted("This session")}  ${this.scope === "defaults" ? selectedText("[Saved defaults]") : c.muted("Saved defaults")}`;
     const name = c.bold(c.text("Pipeline"));
     const where = this.detail
       ? c.muted(` / ${stage.title}${edited ? ` ${G.edited}` : ""}`)
@@ -630,7 +630,7 @@ export class PipelineView implements Component {
         `${K.move}${this.grid ? K.sides : ""} move`,
         `${K.enter} parts`,
         `${K.tab} scope`,
-        `${K.esc} close`,
+        `${K.esc} back`,
       ],
       inner,
     );
@@ -685,10 +685,10 @@ export class PipelineView implements Component {
   ): string[] {
     const selected = PIPELINE_STAGES[this.stage] === stage;
     const border = (s: string) => (selected ? selectedText(s) : c.subtle(s));
-    const title = truncateToWidth(this.boxTitle(stage, selected), w - 3, "…");
+    const title = truncateToWidth(this.boxTitle(stage, selected), w - 3);
     const top = `${border("┌")}${selected ? selectedText(title) : c.text(title)} ${border(`${"─".repeat(Math.max(0, w - 3 - visibleWidth(title)))}┐`)}`;
     const cell = (text: string) =>
-      `${border("│")} ${truncateToWidth(text, w - 4, "…", true)} ${border("│")}`;
+      `${border("│")} ${truncateToWidth(text, w - 4, undefined, true)} ${border("│")}`;
     const mid = Math.floor((w - 2) / 2);
     const bottom = joint
       ? `${border(`└${"─".repeat(mid)}┬${"─".repeat(w - 3 - mid)}┘`)}`
@@ -764,13 +764,13 @@ export class PipelineView implements Component {
             : stage.id === "loop"
               ? "└─"
               : "│ ";
-      const title = truncateToWidth(this.boxTitle(stage, selected), titleWidth, "…", true);
+      const title = truncateToWidth(this.boxTitle(stage, selected), titleWidth, undefined, true);
       const value = `${lines[stage.id].filter(Boolean).join(" · ")}${stage.once ? " · once" : stage.id === "loop" ? " · → idle" : ""}`;
       const room = Math.max(1, inner - visibleWidth(prefix) - titleWidth - 1);
       const missing = lines[stage.id][1].startsWith("missing ");
       const tone = missing ? c.danger : c.muted;
       // 读数整行写全:放不下时折到下一行,续行对齐读数列;矮终端才截断。
-      const parts = roomy ? wrapTextWithAnsi(value, room) : [truncateToWidth(value, room, "…")];
+      const parts = roomy ? wrapTextWithAnsi(value, room) : [truncateToWidth(value, room)];
       const rail = !roomy ? "" : loopIndex >= 0 && stage.id !== "loop" ? "│ " : "  ";
       out.push(
         `${c.subtle(prefix)}${selected ? selectedText(title) : c.text(title)} ${tone(parts[0] ?? "")}`,
@@ -834,14 +834,13 @@ export class PipelineView implements Component {
         truncateToWidth(
           `${c.text(group.title)}${group.edited ? ` ${G.edited}` : ""}${c.subtle(` · ${group.meta}`)}`,
           inner,
-          "…",
         ),
       );
       for (const option of group.options) {
         const selected = index === this.option && !this.action;
         const mark = option.current ? "●" : "○";
         const label = `${selected ? G.cursor : " "} ${mark} ${option.part ? "◇ " : ""}${option.label}`;
-        const shown = truncateToWidth(label, wide ? labelWidth : inner, "…", wide);
+        const shown = truncateToWidth(label, wide ? labelWidth : inner, undefined, wide);
         const color = option.missing
           ? c.danger
           : selected
@@ -854,7 +853,7 @@ export class PipelineView implements Component {
         const cut = wide && option.note ? visibleWidth(option.note) > noteRoom : true;
         const inline = wide && option.note && !(selected && cut);
         body.push(
-          `${color(shown)}${inline ? ` ${c.subtle(truncateToWidth(option.note ?? "", noteRoom, "…"))}` : ""}`,
+          `${color(shown)}${inline ? ` ${c.subtle(truncateToWidth(option.note ?? "", noteRoom))}` : ""}`,
         );
         // 选中项的说明写全:行里放不下的部分在下面按缩进折行。
         if (selected && option.note && cut) {
@@ -868,7 +867,7 @@ export class PipelineView implements Component {
         index++;
       }
       for (const text of group.text ?? [])
-        body.push(c.muted(`  ${truncateToWidth(text, Math.max(1, inner - 2), "…")}`));
+        body.push(c.muted(`  ${truncateToWidth(text, Math.max(1, inner - 2))}`));
     }
     const actions = this.actions();
     const hint = fitHint(
@@ -912,9 +911,9 @@ function fitHint(parts: string[], width: number): string {
   const rest = parts.slice(0, -1);
   while (rest.length > 0 && visibleWidth([...rest, exit].join(" · ")) > width) rest.pop();
   const head = rest.join(" · ");
-  if (!head) return truncateToWidth(exit, width, "…");
+  if (!head) return truncateToWidth(exit, width);
   const room = width - visibleWidth(exit) - 3;
-  return room > 0 ? `${truncateToWidth(head, room, "…")} · ${exit}` : truncateToWidth(exit, width);
+  return room > 0 ? `${truncateToWidth(head, room)} · ${exit}` : truncateToWidth(exit, width);
 }
 
 /**

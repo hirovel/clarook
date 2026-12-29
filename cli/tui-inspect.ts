@@ -25,7 +25,7 @@ import { summaryLine } from "./cards.js";
 import { commandCatalogue } from "./command-catalogue.js";
 import { isGoalCheck } from "./goal.js";
 import type { InspectorPage } from "./inspector.js";
-import { cutAtWord, fmtTok, plural } from "./inspector-format.js";
+import { cutAtWord, field, fmtTok, heading, plural, shareLines } from "./inspector-format.js";
 import {
   collectRequests,
   type RequestRecord,
@@ -39,9 +39,10 @@ import { scanUsage, type UsageReport, usageDirectories, usageText } from "./sess
 import { listSessions, sessionRows } from "./sessions.js";
 import { childName } from "./task-view.js";
 import { c } from "./theme.js";
+import { hangLine } from "./tui-block.js";
 import type { TuiContext } from "./tui-context.js";
 import { editsList } from "./tui-edit.js";
-import { formatArgs, pct, plainDisplayText } from "./tui-format.js";
+import { failed, formatArgs, pct, plainDisplayText, said } from "./tui-format.js";
 import type { PickRow } from "./tui-list-picker.js";
 import { choose, title } from "./tui-menu.js";
 import { effectiveSetting } from "./tui-settings.js";
@@ -51,51 +52,74 @@ import { unusedDefinitions } from "./unused-definitions.js";
 
 // ---------- 查看(/inspect) ----------
 
-function toolsList(ctx: TuiContext): string {
+/** 页内的一段说明:最淡色,缩到正文列。 */
+const aside = (text: string): string => `  ${c.subtle(text)}`;
+
+function toolsList(ctx: TuiContext, width: number): string {
   const off = ctx.slots.disabledTools;
   const declared = new Set(ctx.agent.declaredTools.map((tool) => tool.name));
   const total = toolDefinitionTokens(ctx.agent.declaredTools);
-  const rows = ctx.tools.map((t) => {
+  const names = Math.max(4, ...ctx.tools.map((tool) => tool.name.length));
+  const rows = ctx.tools.flatMap((t) => {
     const params = Object.keys(
       (t.parameters as { properties?: Record<string, unknown> }).properties ?? {},
     );
     const state = off.has(t.name)
-      ? c.danger("off       ")
+      ? c.subtle("off     ")
       : t.exposure === "hidden"
-        ? c.subtle("hidden    ")
+        ? c.subtle("hidden  ")
         : declared.has(t.name)
-          ? c.muted("declared  ")
-          : c.subtle("discover  ");
-    return `  ${c.text(t.name.padEnd(10))} ${c.muted(String(toolDefinitionTokens([t])).padStart(5))} ${c.subtle("tok")}  ${state} ${c.subtle((t.concurrency === "parallel" ? "parallel" : "sequential").padEnd(10))} ${c.text(cutAtWord(t.description.split("\n")[0] ?? "", 60))}\n${" ".repeat(13)}${c.subtle(`params: ${params.join(", ") || "(none)"}`)}`;
+          ? c.muted("declared")
+          : c.subtle("discover");
+    const line = `  ${c.text(t.name.padEnd(names))}  ${c.muted(`${String(toolDefinitionTokens([t])).padStart(5)} tok`)}  ${state}  ${c.subtle((t.concurrency === "parallel" ? "parallel" : "sequential").padEnd(10))}`;
+    const what = t.description.split("\n")[0] ?? "";
+    // 说明放得下就写在行尾,窄屏另起一行。
+    const room = width - names - 37;
+    return [
+      ...(room >= 30
+        ? [`${line}  ${c.text(cutAtWord(what, Math.min(60, room)))}`]
+        : [line, `    ${c.text(cutAtWord(what, width - 4))}`]),
+      `    ${c.subtle(`params: ${params.join(", ") || "(none)"}`)}`,
+    ];
   });
   return [
-    `${c.muted("Tools")} ${c.text(`${declared.size} declared / ${ctx.tools.length} registered`)}  ${c.subtle(`≈${total} tok of current definitions · level ${ctx.slots.state.toolPrompts} (/set) · /tools switches · full JSON in ${keyLabel("app.inspector")} → tool definitions`)}`,
+    `${heading("Tools")} ${c.text(`${declared.size} declared / ${ctx.tools.length} registered`)} ${c.subtle(`· ≈${total} tok of current definitions`)}`,
     ...rows,
+    "",
+    aside(
+      `Definition level ${ctx.slots.state.toolPrompts} (/set) · /tools switches · full JSON in ${keyLabel("app.inspector")} → tool definitions`,
+    ),
   ].join("\n");
 }
 
-function skillsList(ctx: TuiContext): string {
+function skillsList(ctx: TuiContext, width: number): string {
   const { skills } = ctx;
   const commands = commandCatalogue(ctx);
   const mode = effectiveSetting(ctx, settingDef("prompt.skills.mode") as SettingDef);
   const include = effectiveSetting(ctx, settingDef("prompt.skills.include") as SettingDef);
   const sources = [
-    c.subtle("Discovery order · first name wins · each branch stops at its first SKILL.md"),
+    heading("Discovery order"),
     ...skillSources(ctx.cwd, {
       sources: effectiveSetting(ctx, settingDef("prompt.skills.sources") as SettingDef) as Record<
         string,
         "on" | "off"
       >,
-    }).map((source, i) =>
-      c.subtle(`  ${i + 1}. ${source.enabled ? "[x]" : "[ ]"} ${source.name}: ${source.path}`),
+    }).flatMap((source, i) =>
+      hangLine(
+        c.muted(`  ${i + 1}. ${source.enabled ? "[x]" : "[ ]"} ${source.name}: ${source.path}`),
+        width,
+        5,
+      ),
     ),
+    aside("The first name wins; each branch stops at its first SKILL.md."),
   ];
   if (skills.length === 0) {
     return [
-      ...sources,
       c.subtle(
         "No skills found. Use /settings prompt.skills.sources to enable or add directories.",
       ),
+      "",
+      ...sources,
     ].join("\n");
   }
   const rows = skills.map((s) => {
@@ -114,27 +138,34 @@ function skillsList(ctx: TuiContext): string {
           ]
         : []),
     ].join(" · ");
-    return `  ${c.text(`/${s.name}`.padEnd(16))} ${c.text(s.description || "(no description)")}\n${" ".repeat(19)}${c.muted(skillSizeHint(s))}\n${" ".repeat(19)}${c.subtle(`${s.path} · ${flags}`)}`;
+    return [
+      field(`/${s.name}`, s.description || "(no description)", width),
+      field("", skillSizeHint(s), width, c.muted),
+      field("", `${s.path} · ${flags}`, width, c.subtle),
+    ].join("\n");
   });
   return [
-    `${c.muted("Skills")} ${c.text(`${skills.length}`)}  ${c.subtle(`Mode: ${mode} · /<name> args to run one now; /settings to change the automatic range`)}`,
-    c.subtle(
-      `Prepared text sizes; ~tok is a rough estimate. Current input is shown in ${keyLabel("app.context")}.`,
-    ),
-    c.subtle("Body sizes exclude invocation text, arguments and referenced files."),
-    ...sources,
-    "",
+    `${heading("Skills")} ${c.text(`${skills.length}`)}  ${c.subtle(`mode: ${mode}`)}`,
     ...rows,
+    aside(
+      `/<name> args runs one now; /settings changes the automatic range. Sizes are prepared text, ~tok is a rough estimate; they exclude invocation text, arguments and referenced files. Current input is shown in ${keyLabel("app.context")}.`,
+    ),
+    "",
+    ...sources,
   ].join("\n");
 }
 
-export function sessionsList(ctx: TuiContext): string {
+export function sessionsList(ctx: TuiContext, width = 100): string {
   const dir = ctx.deps.sessionsDir ?? sessionsDir();
   const list = listSessions(dir).slice(0, 15);
   if (list.length === 0) return c.subtle(`No sessions in ${dir}/.`);
   return [
-    `${c.muted("Sessions")} ${c.text(`${list.length} most recent in ${dir}/`)}  ${c.subtle("/session opens history and saved sessions; prune: clarook sessions prune --older-than 30d --yes")}`,
-    ...sessionRows(list).map((l) => `  ${c.text(l)}`),
+    `${heading("Sessions")} ${c.text(`${list.length} most recent in ${dir}/`)}`,
+    // 宽屏一行一个会话;窄屏照 100 列写再折行,不丢请求数与大小。
+    ...sessionRows(list, width >= 90 ? width - 2 : 100).map((l) => `  ${c.text(l)}`),
+    aside(
+      "/session opens history and saved sessions; prune: clarook sessions prune --older-than 30d --yes",
+    ),
   ].join("\n");
 }
 
@@ -146,7 +177,7 @@ export function mcpList(ctx: TuiContext): string {
   const policies = ctx.deps.mcpPolicy?.entries() ?? [];
   const declared = new Set(ctx.agent.declaredTools.map((tool) => tool.name));
   if (list.length + skipped.length === 0)
-    return c.subtle(
+    return said(
       "No MCP servers. Configure mcp.servers in ~/.clarook/config.json, mcpServers in ./.mcp.json, or register a server from an extension.",
     );
   return [
@@ -195,52 +226,60 @@ function renderFields(ctx: TuiContext): string {
   const f = ctx.agent.provider.fields;
   if (!f) return c.subtle("this provider has no field table");
   const block = (head: string, rows: string[]) => [
-    c.bold(c.text(head)),
-    ...rows.map((r) => `  ${c.muted("·")} ${c.text(r)}`),
+    "",
+    heading(head),
+    ...rows.map((r) => `  ${c.text(r)}`),
   ];
   return [
-    `${c.muted("protocol")} ${c.text(f.protocol)}  ${c.subtle(`model ${ctx.model.info.model} · byte-exact body in ${keyLabel("app.inspector")} → wire JSON`)}`,
-    ...block("sends", f.sends),
-    ...block("reads", f.reads),
-    ...block("known but ignored", f.ignores),
+    `${heading("Protocol")} ${c.text(f.protocol)}  ${c.subtle(`model ${ctx.model.info.model}`)}`,
+    aside(`Byte-exact body in ${keyLabel("app.inspector")} → wire JSON`),
+    ...block("Sends", f.sends),
+    ...block("Reads", f.reads),
+    ...block("Known but ignored", f.ignores),
   ].join("\n");
 }
 
 /** 当前系统提示词的明确段身份,与模型投影使用同一份事实。 */
-function renderPrompt(ctx: TuiContext): string {
+function renderPrompt(ctx: TuiContext, width: number): string {
   const { log } = ctx;
   const start = log.events.find((e) => e.type === "session/start");
-  if (start?.type !== "session/start") return c.subtle("no session yet");
+  if (start?.type !== "session/start") return c.subtle("No session yet.");
   const prompt = systemAt(log.events);
   const sections = systemParts(prompt);
-  const total = sections
-    .filter((section) => section.enabled)
-    .reduce((n, section) => n + section.text.length, 0);
-  const lines = [
-    `${c.muted("System prompt")}  ${c.text(`${sections.length} sections · ≈${estimateTokens(systemText(prompt))} tok`)}`,
-  ];
-  for (const s of sections) {
-    lines.push(
-      `  ${c.text(`${s.name} [${s.id}]`.padEnd(16))} ${c.muted(`${s.enabled ? "on" : "off"} · ${String(estimateTokens(s.text)).padStart(6)} tok · ${pct(total > 0 && s.enabled ? s.text.length / total : 0).padStart(4)}`)}${s.source ? c.subtle(`  ${s.source}`) : ""}`,
-    );
-  }
   const preamble = log.events[1];
-  if (
-    preamble?.type === "user/message" &&
+  return [
+    `${heading("System prompt")}  ${c.text(`${plural(sections.length, "section")} · ≈${estimateTokens(systemText(prompt))} tok`)}`,
+    ...sectionLines(sections, width, true),
+    ...(preamble?.type === "user/message" &&
     sections.every((section) => section.id !== "instructions")
-  ) {
-    lines.push(
-      c.subtle(
-        "  project instructions and memory are in the first user message (--instructions-as user); see the first › line above",
-      ),
-    );
-  }
-  lines.push(
-    c.subtle(
-      `  memory: ${ctx.deps.memory ? "on (remember tool available)" : "off (--memory enables it; the memory section of AGENTS.md is not injected)"}  · full text in ${keyLabel("app.inspector")} → sent`,
+      ? [
+          aside(
+            "Project instructions and memory are in the first user message (--instructions-as user).",
+          ),
+        ]
+      : []),
+    aside(
+      `memory: ${ctx.deps.memory ? "on (remember tool available)" : "off (--memory enables it; the memory section of AGENTS.md is not injected)"} · full text in ${keyLabel("app.inspector")} → sent`,
     ),
+  ].join("\n");
+}
+
+/** 系统提示词各段的占比;关掉的段不占比例。用量页与提示词页共用。 */
+function sectionLines(
+  sections: ReturnType<typeof systemParts>,
+  width: number,
+  ids = false,
+): string[] {
+  const total = sections.reduce((n, s) => n + (s.enabled ? s.text.length : 0), 0);
+  return shareLines(
+    sections.map((s) => ({
+      name: ids ? `${s.name} [${s.id}]` : s.name,
+      tokens: estimateTokens(s.text),
+      share: total > 0 && s.enabled ? s.text.length / total : 0,
+      note: [...(s.enabled ? [] : ["off"]), ...(s.source ? [s.source] : [])].join(" · "),
+    })),
+    width,
   );
-  return lines.join("\n");
 }
 
 /** 小于它的工具结果不值得列。 */
@@ -250,7 +289,7 @@ const LARGE_ADDITION = 1000;
  * 当前路线上把上下文撑大的几步:工具结果按文字估算,记到带上它的第一次请求。
  * 只扫一遍日志,不逐请求投影;后来被压缩掉的照列,它说明的是上下文怎样长大的。
  */
-function largestAdditions(events: readonly AgentEvent[]): string[] {
+function largestAdditions(events: readonly AgentEvent[], width: number): string[] {
   const calls = new Map<string, string>();
   const added: { request?: number; tokens: number; what: string }[] = [];
   const route = history(events);
@@ -276,87 +315,97 @@ function largestAdditions(events: readonly AgentEvent[]): string[] {
   }
   if (!added.length) return [];
   return [
-    c.muted("Largest additions") +
-      c.subtle("  tool results by estimated text, and the request that first carried them"),
+    "",
+    heading("Largest additions"),
     ...added
       .sort((a, b) => b.tokens - a.tokens)
       .slice(0, 5)
       .map(
         (each) =>
-          `  ${c.muted(`≈${fmtTok(each.tokens)}`.padStart(7))}  ${c.subtle((each.request ? `#${each.request}` : "next").padEnd(5))} ${c.text(summaryLine(each.what, 60))}`,
+          `  ${c.muted((each.request ? `#${each.request}` : "next").padEnd(5))} ${c.muted(`≈${fmtTok(each.tokens)}`.padStart(6))}  ${c.text(summaryLine(each.what, Math.max(20, Math.min(60, width - 17))))}`,
       ),
+    aside("Tool results by estimated text, with the request that first carried them."),
   ];
 }
 
-export function renderContext(ctx: TuiContext): string {
+/** /inspect usage:上下文、会话合计、各会话、未命中、最大的几次增量、提示词分段、没调用过的定义;说明在每节的数字之后。 */
+export function renderContext(ctx: TuiContext, width: number): string {
   const { log } = ctx;
   const b = contextBreakdown(log.events, ctx.model.contextWindow, ctx.agent.declaredTools);
   const lines = [
     b.size.basis === "unknown"
-      ? c.notice("Native context size unknown")
+      ? `${heading("Context")}  ${c.notice("Native context size unknown")}`
       : b.nativeItems !== undefined
-        ? `${c.muted("Context")} ${c.text(`~${b.size.tokens} tok`)} ${c.subtle(`/ window ${b.window}; usage-calibrated`)}`
-        : `${c.muted("Context")}  ${c.text(`estimated ${b.estimatedTokens} tok`)} ${c.subtle(`/ window ${b.window} · ${pct(b.usedShare)}`)}`,
-    c.subtle(
+        ? `${heading("Context")}  ${c.text(`~${b.size.tokens} tok`)} ${c.muted(`of ${b.window} · usage-calibrated`)}`
+        : `${heading("Context")}  ${c.text(`estimated ${b.estimatedTokens} tok`)} ${c.muted(`of ${b.window} · ${pct(b.usedShare)}`)}`,
+    ...shareLines(
+      b.parts.map((p) => ({
+        name: p.label,
+        tokens: p.tokens,
+        share: p.share,
+        note: plural(p.count, "item"),
+      })),
+      width,
+    ),
+    ...(b.measuredTokens !== undefined
+      ? [field("last request", `${b.measuredTokens} tok in, measured`, width)]
+      : []),
+    ...(b.nativeItems !== undefined
+      ? [
+          aside(
+            `Native window: ${plural(b.nativeItems, "item")}; the known text above excludes the opaque window.`,
+          ),
+        ]
+      : []),
+    aside(
       "Estimated from message text and tool definitions at about 4 characters per token; the provider reports the real total after each request. Images, opaque blocks and provider framing are not counted.",
     ),
   ];
-  if (b.nativeItems !== undefined)
-    lines.push(
-      c.subtle(
-        `Native window: ${b.nativeItems} items; known text below excludes the opaque window.`,
-      ),
-    );
-  if (b.measuredTokens !== undefined)
-    lines.push(c.subtle(`last request measured ${b.measuredTokens} tok in`));
-  const totals = mainUsage(ctx);
   if (ctx.req.count > 0) {
+    const totals = mainUsage(ctx);
+    const individual =
+      totals.requests === ctx.req.count ? "" : ` · ${totals.requests} with individual usage`;
     lines.push(
-      c.subtle(
-        `main session total: ${ctx.req.count} requests (${totals.requests} with individual usage) · in ${totals.inputTokens} · out ${totals.outputTokens} · cache read ${totals.cacheReadTokens} · cache write ${totals.cacheWriteTokens}`,
-      ),
+      "",
+      heading("Main session"),
+      field("requests", `${ctx.req.count}${individual}`, width),
+      field("input", `${totals.inputTokens} tok`, width),
+      field("cache", `${totals.cacheReadTokens} read · ${totals.cacheWriteTokens} written`, width),
+      field("output", `${totals.outputTokens} tok`, width),
     );
     if (ctx.deps.showCostEstimate)
       lines.push(
-        c.subtle(
+        field(
+          "cost",
           totals.cost !== undefined
-            ? `main session cost estimate ${fmtCost(totals.cost)} · child sessions in By session below · reported tokens × configured/catalog rates, not a bill`
+            ? `estimate ${fmtCost(totals.cost)}`
             : totals.knownCost !== undefined
-              ? `main session known cost subtotal ${fmtCost(totals.knownCost)} (${totals.costStatus}) · child sessions in By session below · missing amounts are not estimated`
-              : `main session cost estimate unavailable (${totals.costStatus}) · child sessions in By session below · see ${keyLabel("app.inspector")} for per-request usage`,
+              ? `known cost subtotal ${fmtCost(totals.knownCost)} (${totals.costStatus})`
+              : `estimate unavailable (${totals.costStatus})`,
+          width,
+        ),
+        aside(
+          totals.cost !== undefined
+            ? "Reported tokens × configured or catalog rates, not a bill."
+            : totals.knownCost !== undefined
+              ? "Missing amounts are not estimated."
+              : `See ${keyLabel("app.inspector")} for per-request usage.`,
+        ),
+      );
+    if (ctx.agent.cacheWarming !== "off")
+      lines.push(
+        field(
+          "cache warming",
+          `${ctx.agent.cacheWarming} · ${formatCacheWarmingStatus(ctx.agent.cacheWarmingStatus)}`,
+          width,
         ),
       );
     lines.push(...bySessionLines(ctx), ...cacheMissLines(ctx));
   }
-  lines.push(c.subtle("All saved sessions, by day, model and project: /inspect usage-all"));
-  if (ctx.agent.cacheWarming !== "off")
-    lines.push(
-      c.subtle(
-        `cache warming (${ctx.agent.cacheWarming}): ${formatCacheWarmingStatus(ctx.agent.cacheWarmingStatus)}`,
-      ),
-    );
-  for (const p of b.parts) {
-    const bar = "█".repeat(Math.round(p.share * 24)).padEnd(24);
-    lines.push(
-      `${c.subtle(bar)} ${pct(p.share).padStart(4)}  ${c.muted(`${p.tokens} tok · ${p.count} · ${p.label}`)}`,
-    );
-  }
-  lines.push(...largestAdditions(log.events));
+  lines.push(...largestAdditions(log.events, width));
   const sections = systemParts(systemAt(log.events));
-  if (sections.length > 0) {
-    const total = sections
-      .filter((section) => section.enabled)
-      .reduce((n, section) => n + section.text.length, 0);
-    lines.push(c.muted("System prompt sections"));
-    for (const s of sections) {
-      const tok = estimateTokens(s.text);
-      lines.push(
-        c.subtle(
-          `  ├ ${s.name.padEnd(8)} ${s.enabled ? "on" : "off"} · ${String(tok).padStart(6)} tok · ${pct(total > 0 && s.enabled ? s.text.length / total : 0).padStart(4)}${s.source ? `  ${s.source}` : ""}`,
-        ),
-      );
-    }
-  }
+  if (sections.length > 0)
+    lines.push("", heading("System prompt sections"), ...sectionLines(sections, width));
   lines.push(...unusedLines(ctx));
   return lines.join("\n");
 }
@@ -429,10 +478,11 @@ function bySessionLines(ctx: TuiContext): string[] {
   const sum = (pick: (t: UsageTotals) => number) =>
     rows.reduce((n, row) => n + pick(row.totals), 0);
   return [
-    c.muted("By session"),
+    "",
+    heading("By session"),
     c.subtle(line("", ["req", "input", "cached", "output"], "cost")),
     ...rows.map((row) =>
-      c.subtle(
+      c.muted(
         line(
           row.label,
           [
@@ -457,8 +507,8 @@ function bySessionLines(ctx: TuiContext): string[] {
         usd(spend.estimate),
       ),
     ),
-    c.subtle(
-      "Every row counts toward maxCost; the total is the number it compares. Child sessions are the ones run or resumed since this process opened the session, counting their own requests only: history copied in at dispatch is not counted again.",
+    aside(
+      "Every row counts toward maxCost; the total is the number it compares. Child sessions are the ones run or resumed since this process opened the session, counting their own requests only: history copied in at dispatch is not counted again. All saved sessions, by day, model and project: /inspect usage-all",
     ),
   ];
 }
@@ -494,9 +544,13 @@ function cacheMissLines(ctx: TuiContext): string[] {
   if (!rows.length) return [];
   const more = rows.length - MISS_ROWS;
   return [
-    `${c.muted("Large cache misses")} ${c.subtle(`· hit rate below half of the previous request's · ${keyLabel("app.inspector")} shows each request`)}`,
+    "",
+    heading("Large cache misses"),
     ...(more > 0 ? [c.subtle(`  +${more} earlier`)] : []),
-    ...rows.slice(-MISS_ROWS).map((row) => c.subtle(row)),
+    ...rows.slice(-MISS_ROWS).map((row) => c.muted(row)),
+    aside(
+      `Hit rate below half of the previous request's. ${keyLabel("app.inspector")} shows each request.`,
+    ),
   ];
 }
 
@@ -510,13 +564,15 @@ function unusedLines(ctx: TuiContext): string[] {
     tools: ctx.tools,
   });
   if (report.requests === 0) return [];
-  const head = c.muted("Declared, never called");
+  const head = heading("Declared, never called");
   if (report.rows.length === 0)
     return [
+      "",
       `${head} ${c.subtle(`· every one of the ${report.declared} declared definitions was called or loaded at least once`)}`,
     ];
   const largest = report.rows[0]?.tokens ?? 1;
   const tok = (n: number) => fmtTok(Math.round(n));
+  const names = Math.max(...report.rows.slice(0, UNUSED_ROWS).map((row) => row.name.length));
   const rows = report.rows.slice(0, UNUSED_ROWS).flatMap((row) => {
     const bar = "█".repeat(Math.max(1, Math.round((row.tokens / largest) * 12))).padEnd(12);
     const split = [
@@ -525,18 +581,17 @@ function unusedLines(ctx: TuiContext): string[] {
       ...(row.unreported > 0 ? [`${tok(row.unreported)} unreported`] : []),
     ].join(", ");
     return [
-      `${c.subtle(bar)} ${c.text(row.name)} ${c.subtle(`${row.kind} · ≈${tok(row.tokens)} tok over ${plural(row.requests, "request")} (${split})`)}`,
-      c.subtle(
-        `${" ".repeat(13)}${row.cost !== undefined ? `${fmtCostApprox(row.cost)} · ` : ""}remove: /settings ${row.setting}`,
-      ),
+      `  ${c.text(row.name.padEnd(names))}  ${c.subtle(bar)}  ${c.muted(`≈${tok(row.tokens)} tok over ${plural(row.requests, "request")} (${split})`)}`,
+      `    ${c.subtle(`${row.kind}${row.cost !== undefined ? ` · ${fmtCostApprox(row.cost)}` : ""} · remove: /settings ${row.setting}`)}`,
     ];
   });
   const more = report.rows.length - UNUSED_ROWS;
   return [
-    `${head} ${c.subtle(`· ${report.rows.length} of ${report.declared} declared definitions · ${report.requests} requests`)}`,
+    "",
+    `${head} ${c.muted(`· ${report.rows.length} of ${report.declared} declared definitions · ${report.requests} requests`)}`,
     ...rows,
-    ...(more > 0 ? [c.subtle(`+${more} more`)] : []),
-    c.subtle(
+    ...(more > 0 ? [c.subtle(`  +${more} more`)] : []),
+    aside(
       `Estimate: definition text at about 4 characters per token, summed over the requests that carried it. Cached part = each request's reported cache reads ÷ its input; cost = cached × cache-read rate + fresh × input rate.${report.unreportedRequests ? ` ${plural(report.unreportedRequests, "request")} without usage counted as unreported.` : ""}${report.unknownCatalog ? ` ${report.unknownCatalog} without a recorded tool list are not counted.` : ""} Cache-warming refreshes and child sessions are not included.`,
     ),
   ];
@@ -614,7 +669,7 @@ export function openView(
 /** 第 N 次请求的原始流,直接落到检视器接收分区。 */
 function showRaw(ctx: TuiContext, n: number): void {
   if (!ctx.inspector.view.showRequest(n, 6)) {
-    ctx.note(c.danger(`No request #${n} (${ctx.req.count} so far)`));
+    ctx.note(failed(`No request #${n} (${ctx.req.count} so far)`));
     return;
   }
   ctx.inspector.open({ keep: true });
@@ -630,7 +685,7 @@ async function pickRaw(ctx: TuiContext, arg: string): Promise<void> {
     return;
   }
   if (ctx.req.count === 0) {
-    ctx.note(c.subtle("no requests yet"));
+    ctx.note(said("There are no requests yet."));
     return;
   }
   const rows: PickRow[] = [];
@@ -655,7 +710,7 @@ async function pickRaw(ctx: TuiContext, arg: string): Promise<void> {
   }
   const picked = await choose(
     ctx,
-    title("Raw stream", "pick a request; session recording is always enabled"),
+    title("Raw stream", "choose a request; session recording is always enabled"),
     rows.reverse(),
   );
   if (picked) showRaw(ctx, Number(picked.row.label.slice(1)));
@@ -673,7 +728,7 @@ export const INSPECT_SECTIONS: ({
   name: string;
   note: (ctx: TuiContext) => string;
 } & (
-  | { text: (ctx: TuiContext) => string }
+  | { text: (ctx: TuiContext, width: number) => string }
   | { page: (ctx: () => TuiContext) => Omit<InspectorPage, "name"> }
   | { run: (ctx: TuiContext, arg: string) => void | Promise<void> }
 ))[] = [
@@ -721,7 +776,7 @@ export const INSPECT_SECTIONS: ({
   {
     name: "tools",
     note: (ctx) =>
-      `definitions and token cost · ${ctx.tools.length - ctx.slots.disabledTools.size} on`,
+      `definitions and token cost · ${ctx.agent.declaredTools.length} of ${ctx.tools.length} sent`,
     text: toolsList,
   },
   {
@@ -762,7 +817,7 @@ export const INSPECT_SECTIONS: ({
 export const inspectorPages = (ctx: () => TuiContext): InspectorPage[] =>
   INSPECT_SECTIONS.flatMap((s) =>
     "text" in s
-      ? [{ name: s.name, text: () => s.text(ctx()) }]
+      ? [{ name: s.name, text: (width) => s.text(ctx(), width) }]
       : "page" in s
         ? [{ name: s.name, ...s.page(ctx) }]
         : [],
@@ -790,7 +845,7 @@ export async function inspectCommand(ctx: TuiContext, arg: string): Promise<void
     if (named) await openSection(ctx, named, rest);
     else
       ctx.note(
-        c.danger(`unknown section ${section}`) +
+        failed(`unknown section ${section}`) +
           c.subtle(`  ${INSPECT_SECTIONS.map((s) => s.name).join(" ")}`),
       );
     return;

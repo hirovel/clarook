@@ -14,7 +14,7 @@ import {
 import { extensionKeys, K, keyLabel, pressed } from "./keybindings.js";
 import { c, editorTheme } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
-import { cleanPasteText, plainDisplayText } from "./tui-format.js";
+import { cleanPasteText, failed, plainDisplayText } from "./tui-format.js";
 import { ListPicker } from "./tui-list-picker.js";
 import { choose, confirmChoice, inputLine } from "./tui-menu.js";
 import {
@@ -92,7 +92,7 @@ export class ExtensionUIHost {
     return extensionView(this.ctx, () => this.alive && this.ctx.active());
   }
   private report(error: unknown): void {
-    this.ctx.note(c.danger(`Extension UI error: ${plainDisplayText(errorMessage(error))}`));
+    this.ctx.note(failed(`Extension UI error: ${plainDisplayText(errorMessage(error))}`));
   }
   private safe(component: unknown, failed?: () => void): GuardedComponent {
     if (!isExtensionComponent(component)) {
@@ -298,7 +298,7 @@ export class ExtensionUIHost {
           new ListPicker(
             plainDisplayText(title),
             rows,
-            `${K.move} select · ${K.enter} choose · ${K.esc} cancel`,
+            `${K.move} choose · ${K.enter} select · ${K.esc} back`,
             (row) => done(options[rows.indexOf(row)] ?? ""),
             controllerCancel,
             () => this.refresh(),

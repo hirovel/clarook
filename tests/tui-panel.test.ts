@@ -99,7 +99,7 @@ describe("上下文面板的动作与后果", () => {
     expect(doc).not.toContain("Ask anything");
     expect(doc).toContain("› second");
     // 正常追加显示请求边界,不误报上下文重算。
-    expect(doc).toContain("Request #2");
+    expect(doc).toContain("── #2");
     expect(doc).not.toContain("recomputed");
 
     // 按原事件位置编辑第一条用户消息，再验证恢复和回退。

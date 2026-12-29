@@ -15,7 +15,7 @@ export type PickRow = {
   current?: boolean;
 };
 
-/** 渲染一列可选行:› 标当前光标并泥金加粗,行前编号(1–9 直接按),disabled 淡显,current 泥金。 */
+/** 渲染一列可选行:› 标当前光标并加粗,行前编号(1–9 直接按),disabled 淡显。 */
 function renderRows(rows: PickRow[], index: number): string[] {
   const width = Math.max(0, ...rows.map((r) => visibleWidth(r.label)));
   const numWidth = String(rows.length).length;
@@ -26,7 +26,7 @@ function renderRows(rows: PickRow[], index: number): string[] {
     const num = (!r.disabled && ++n <= 9 ? `${n}.` : "").padStart(numWidth + 1);
     const label = r.label + " ".repeat(Math.max(0, width - visibleWidth(r.label)));
     const text = r.disabled ? c.subtle(label) : i === index ? selectedText(label) : c.text(label);
-    return `  ${mark} ${i === index ? selectedText(num) : c.subtle(num)} ${text}${r.note ? `  ${c.subtle(r.note)}` : ""}`;
+    return ` ${mark} ${i === index ? selectedText(num) : c.subtle(num)} ${text}${r.note ? `  ${c.subtle(r.note)}` : ""}`;
   });
 }
 
@@ -92,23 +92,25 @@ export class ListPicker implements Component {
     const wrap = (text: string) =>
       text.split("\n").flatMap((line) => wrapTextWithAnsi(line, inner));
     const lines = renderRows(this.rows, this.index);
-    // 行已经显示名称与说明;只有出错或有行被截断时,详情区才带来行里看不到的内容。
-    // 按全部行判断而不是只看选中行,移动光标时列表高度不跳。
-    const showDetails = Boolean(this.error) || lines.some((line) => visibleWidth(line) > width);
+    // 行已经显示名称与说明;详情区只写行里看不到的:出错,或这一行被截断时的全文。
+    // 有任何一行被截断就留出详情区,移动光标时列表高度不跳;光标在写得全的行上时它空着。
+    const cut = (line: string | undefined) => visibleWidth(line ?? "") > width;
+    const showDetails = Boolean(this.error) || lines.some(cut);
+    const full = (row: PickRow | undefined, i: number) =>
+      row && (this.error || cut(lines[i])) ? [row.label, row.note] : [];
     const details = showDetails
       ? wrap(
           // 有行被截断时名称可能就是被截的那部分,详情里写全。
           [
             this.error && c.danger(this.error),
-            selected?.label,
-            selected?.note ?? (selected ? "" : "No options"),
+            ...(selected ? full(selected, this.index) : ["No options"]),
           ]
             .filter(Boolean)
             .join("\n"),
         )
       : [];
     const enabled = this.rows.filter((r) => !r.disabled);
-    const position = `Selected ${selected ? enabled.indexOf(selected) + 1 : 0}/${enabled.length}`;
+    const position = `${selected ? enabled.indexOf(selected) + 1 : 0}/${enabled.length}`;
     const hints = wrap(
       `${position} · ${height < 10 ? `${K.move} choose · ${K.enter} select · ${K.esc} back` : this.hint}`,
     );
@@ -120,12 +122,19 @@ export class ListPicker implements Component {
         .slice(0, height)
         .map((line) => truncateToWidth(line, width));
     const bodyHeight = Math.max(2, height - 1 - hints.length);
+    // 详情区按最长的一份留行数,不多留;最多占一半。
+    const needed = showDetails
+      ? Math.max(
+          details.length,
+          ...this.rows.map((row, i) => wrap(full(row, i).filter(Boolean).join("\n")).length),
+        )
+      : 0;
     const listPage = Math.min(
       this.rows.length,
-      Math.max(1, showDetails ? Math.floor(bodyHeight / 2) : bodyHeight),
+      Math.max(1, bodyHeight - Math.min(needed, Math.ceil(bodyHeight / 2))),
     );
-    // 详情区放不下时才占一行翻页提示。
-    const detailRoom = Math.max(1, bodyHeight - listPage);
+    // 放不下时才占一行翻页提示。
+    const detailRoom = Math.max(1, Math.min(needed, bodyHeight - listPage));
     const paged = details.length > detailRoom;
     const start = Math.min(
       Math.max(0, this.index - Math.floor(listPage / 2)),
@@ -137,7 +146,7 @@ export class ListPicker implements Component {
     );
     // 列表只负责定位,原值在详情中完整换行;分页不改变选项或确认行为。
     return [
-      truncateToWidth(this.title, width),
+      truncateToWidth(` ${this.title}`, width),
       ...lines.slice(start, start + listPage).map((line) => truncateToWidth(line, width)),
       ...visible.map((line) => ` ${line}`),
       ...Array<string>(showDetails && !paged ? detailRoom - visible.length : 0).fill(""),

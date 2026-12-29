@@ -73,8 +73,18 @@ describe("备用屏", () => {
     expect(screen[0]).toContain("clarook");
     expect(joined).toContain("hello there");
     // 编辑器的横线在最后几行
-    const last = screen.slice(-3).join("\n");
+    const last = screen.slice(-5).join("\n");
     expect(last).toContain("─");
+    // 对话框停靠在底部:一条线与对话分开,输入区整个被盖住。
+    for (const key of ["\x10", "no such row"]) term.feed(key);
+    app.tui.renderNow(true);
+    const dialog = await term.screen();
+    expect(dialog.filter((line) => line.startsWith("─"))).toHaveLength(1);
+    expect(dialog[dialog.findIndex((line) => line.startsWith("─")) + 1]).toMatch(
+      /^ Command palette/,
+    );
+    expect(dialog.join("\n")).not.toContain("Enter send");
+    term.feed("\x1b");
     // 离线文档与主屏模式同形
     const doc = app.lines(100).map(stripAnsi).join("\n");
     expect(doc).toContain("› hi");
@@ -94,7 +104,6 @@ describe("备用屏", () => {
     app.tui.renderNow(true);
     const restored = (await term.screen()).join("\n");
     expect(restored).toContain("model deepseek-flash");
-    expect(restored).toContain("effort Model default");
     expect(restored).not.toContain("Not shown:");
     expect(app.draft()).toBe("keep after resize");
     expect(JSON.stringify(log.events)).toBe(beforeResize);

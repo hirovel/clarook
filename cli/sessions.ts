@@ -47,6 +47,8 @@ export type SessionSummary = {
   events: number;
   userMessages: number;
   requests: number;
+  /** 第一条用户消息的首行;列表拿它作标题。用户消息形式的指令前言在它前面,不算。 */
+  firstUser?: string;
   /** 最后一条用户消息的首行。 */
   lastUser?: string;
   /** 本次恢复列表的规范化原始正文;普通列表不保留这份派生值。 */
@@ -110,6 +112,7 @@ export function summarizeSession(
   let parentSession: string | undefined;
   let startedAt: string | undefined;
   let model: string | undefined;
+  let firstUser: string | undefined;
   let lastUser: string | undefined;
   let displayName: string | undefined;
   let modifiedAt: string | undefined;
@@ -161,6 +164,8 @@ export function summarizeSession(
     else if (e.type === "user/message" || e.type === "user/shell") {
       userMessages += 1;
       lastUser = (e.text ?? "").split("\n")[0]?.trim() || lastUser;
+      // 与回合划分同一规则:请求之前连着几条时取最后一条,前面的是 --instructions-as user 的前言。
+      if (requests === 0) firstUser = lastUser;
     } else if (e.type === "request") requests += 1;
     if (
       (e.type === "user/message" || e.type === "user/shell" || e.type === "assistant/message") &&
@@ -189,6 +194,7 @@ export function summarizeSession(
     events,
     userMessages,
     requests,
+    ...(firstUser && { firstUser }),
     ...(lastUser && { lastUser }),
     ...(displayName && { displayName }),
     ...(messages && {
@@ -223,8 +229,18 @@ function fmtBytes(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** 列表里的标题:显示名,没有就用第一条用户消息;都没有时是 undefined。续接列表与 clarook sessions 共用。 */
+export function sessionTitle(
+  session: Pick<SessionSummary, "displayName" | "firstUser" | "lastUser">,
+): string | undefined {
+  return session.displayName?.trim()
+    ? session.displayName
+    : (session.firstUser ?? session.lastUser);
+}
+
 /**
- * 一行一会话:不带 .jsonl 的文件名(可原样作 --resume 的前缀)、开始时间、模型、请求数、大小、旁车、最后一条用户消息。
+ * 一行一会话:不带 .jsonl 的文件名(可原样作 --resume 的前缀)、开始时间、模型、请求数、大小、旁车、
+ * 标题(显示名,没有就用第一条用户消息),最后一条用户消息与标题不同时接在后面。
  * 文件名以建立时间开头;与开始时间同一分钟时不再另列时间,复制件的开始时间不同,照列。
  */
 export function sessionRows(list: SessionSummary[], width = 100): string[] {
@@ -252,7 +268,8 @@ export function sessionRows(list: SessionSummary[], width = 100): string[] {
       .padEnd(24)
       .slice(0, 24);
     const head = `${when}  ${model} ${String(s.requests).padStart(4)} req ${fmtBytes(s.bytes).padStart(9)}${tags.length ? `  [${tags.join(" ")}]` : ""}`;
-    const tail = [s.displayName, s.lastUser]
+    const heading = sessionTitle(s);
+    const tail = [heading, s.lastUser !== heading && s.lastUser]
       .map((value) => (value ? text(value) : ""))
       .filter(Boolean)
       .join(" · ");

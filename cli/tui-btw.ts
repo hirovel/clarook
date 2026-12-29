@@ -9,7 +9,7 @@ import { fmtTok, pctOf } from "./inspector-format.js";
 import { textReview } from "./session-view.js";
 import { c, markdownTheme } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
-import { plainDisplayText } from "./tui-format.js";
+import { plainDisplayText, said } from "./tui-format.js";
 import { Markdown } from "./ui/index.js";
 
 /** 模型看到的固定前缀;问题接在后面。 */
@@ -102,12 +102,12 @@ export function btwCommand(ctx: TuiContext, question: string): void {
   if (!question) {
     const last = current ?? recorded(log);
     if (last) open(ctx, log, last);
-    else ctx.note(c.muted("No side question yet. Usage: /btw QUESTION"));
+    else ctx.note(said("No side question yet. Usage: /btw QUESTION"));
     return;
   }
   // 两个同时进行的旁问没有用处:拒绝第二个,第一个用 /btw 看。
   if (current) {
-    ctx.note(c.muted("A side question is still running; /btw shows it."));
+    ctx.note(said("A side question is still running; /btw shows it."));
     return;
   }
   const ex: Exchange = {

@@ -10,7 +10,7 @@ import { gitdirLink, readSmall } from "./git-head.js";
 import { stopProcessTree } from "./process-tree.js";
 import { type ProjectTrustChoice, projectTrustDecision } from "./project-trust.js";
 import { findGitRoot } from "./prompt.js";
-import type { DiffLine } from "./tools/diff.js";
+import type { NumberedLine } from "./tools/diff.js";
 import { inside, realPath } from "./tools/fs.js";
 import { DEFAULT_BYTES } from "./tools/truncate.js";
 
@@ -88,7 +88,7 @@ export function gitAccess(cwd: string, choice: ProjectTrustChoice | undefined): 
     return {
       ok: false,
       message: real
-        ? `Git runs only in trusted projects. ${root} is not trusted. Start Clarook in ${root} with --trust, or set projectTrust to always.${resolve(cwd) !== root ? " Trusting a subfolder does not cover the repository's own configuration." : ""}`
+        ? `Git runs only in trusted projects. ${root} is not trusted. ${resolve(cwd) === root ? "Use /trust, or start" : "Start"} Clarook in ${root} with --trust, or set projectTrust to always.${resolve(cwd) !== root ? " Trusting a subfolder does not cover the repository's own configuration." : ""}`
         : `Git runs only in trusted projects. ${root} is a linked worktree of ${repo.main}, which is not trusted. Start Clarook in ${repo.main} with --trust, or set projectTrust to always. Trusting the worktree folder does not cover the repository's own configuration.`,
     };
   return { ok: true, ...repo };
@@ -301,7 +301,7 @@ export type TreeFile = {
   added: number;
   removed: number;
   /** 改动段;二进制、过大或只改了权限时没有,note 说明原因。 */
-  hunks?: DiffLine[][];
+  hunks?: NumberedLine[][];
   note?: string;
 };
 
@@ -390,15 +390,21 @@ function patchFile(section: string, entry: Entry): TreeFile {
   const skip = withheld(section);
   if (skip) return { ...file, note: `Content not shown: ${skip}.` };
   const lines = section.split("\n");
-  const hunks: DiffLine[][] = [];
+  const hunks: NumberedLine[][] = [];
   // 合并冲突的 diff --cc 每行前面有每个父提交一列(@@@ 是两列):任一列是 + 记新增,是 - 记删除。
   let columns = 1;
-  let hunk: DiffLine[] | undefined;
+  let hunk: NumberedLine[] | undefined;
+  /** 段头给的行号:每个父提交各一个旧行号,加一个新行号。 */
+  let was: number[] = [];
+  let now = 0;
   for (const line of lines) {
     if (line.startsWith("@@")) {
       hunk = [];
       hunks.push(hunk);
       columns = (/^@+/.exec(line)?.[0].length ?? 2) - 1;
+      const head = line.slice(0, line.indexOf("@@", columns + 1));
+      was = [...head.matchAll(/ -(\d+)/g)].map((match) => Number(match[1]));
+      now = Number(/ \+(\d+)/.exec(head)?.[1] ?? 0);
       continue;
     }
     // 类型变更合成的段里,第二段的段头(---、+++)不属于上一段的改动。
@@ -407,7 +413,12 @@ function patchFile(section: string, entry: Entry): TreeFile {
     const prefix = line.slice(0, columns);
     if (prefix.length === columns && /^[-+ ]+$/.test(prefix)) {
       const kind = prefix.includes("+") ? "+" : prefix.includes("-") ? "-" : " ";
-      hunk.push({ kind, text: line.slice(columns) });
+      // 删行写它所在的那个父提交里的行号,其余写新行号。
+      const old = was[prefix.indexOf("-")] ?? 0;
+      hunk.push({ kind, text: line.slice(columns), line: kind === "-" ? old : now });
+      if (kind !== "-") now++;
+      // 某个父提交里有这一行:删行看 -,其余看不是 +。
+      was = was.map((at, i) => at + Number(kind === "-" ? prefix[i] === "-" : prefix[i] !== "+"));
       if (kind === "+") file.added++;
       if (kind === "-") file.removed++;
     }
@@ -509,7 +520,9 @@ function untrackedFiles(root: string, paths: string[]): TreeFile[] {
     const file: TreeFile = { path, status: "?", added: 0, removed: 0 };
     if (text === undefined) return { ...file, ...(note && { note }) };
     const body = text.replace(/\n$/, "");
-    const lines: DiffLine[] = body ? body.split("\n").map((t) => ({ kind: "+", text: t })) : [];
+    const lines: NumberedLine[] = body
+      ? body.split("\n").map((text, i) => ({ kind: "+", text, line: i + 1 }))
+      : [];
     return {
       ...file,
       added: lines.length,

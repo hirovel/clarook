@@ -95,6 +95,20 @@ export const text = (app: TuiApp) => app.lines(100).map(stripAnsi).join("\n");
 /** 120 列下的去色屏幕文本。 */
 export const doc = (app: TuiApp) => app.lines(120).map(stripAnsi).join("\n");
 
+/** 开着的文字页:从当前位置翻到底取全文,去掉标题与页脚;翻页重叠的行按页脚的行号去重。 */
+export function dialogPages(app: TuiApp): string {
+  const lines: string[] = [];
+  for (;;) {
+    const screen = app.dialogLines().map(stripAnsi);
+    const position = /^ (\d+)\/(\d+) · /.exec(screen.at(-1) ?? "");
+    const body = screen.slice(2, -1);
+    const end = position ? Number(position[1]) : body.length;
+    lines.splice(end - body.length, Number.POSITIVE_INFINITY, ...body);
+    if (!position || position[1] === position[2]) return lines.join("\n");
+    app.dialogInput("\x1b[6~");
+  }
+}
+
 /** /inspect 的一页概览:打开、从头翻到尾取全文、关上。 */
 export async function inspectPage(app: TuiApp, name: string, width = 120): Promise<string> {
   await app.command(`/inspect ${name}`);

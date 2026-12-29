@@ -241,23 +241,27 @@ describe("请求检视器", () => {
     expect(doc).toContain("Requests");
     expect(doc).toContain("2 requests");
     expect(doc).toContain("#1");
-    expect(doc).toContain("2 msgs");
-    expect(doc).toContain("→ 1.2k  +30");
-    expect(doc).toContain("first request · cache 67%");
-    // 条长按全场最大的输入,实心是命中缓存的部分:1.2k 里 800 命中。
-    expect(doc).toMatch(/#1 .*█+░+ .*2 msgs/);
-    expect(doc).toContain("tool");
-    expect(doc).toContain("#2");
-    expect(doc).toContain("4 msgs");
-    expect(doc).toContain("end");
+    // 条长按全场最大的输入,实心是命中缓存的部分:1.2k 里 800 命中。列名与值的右边对齐。
+    const lines = doc.split("\n");
+    const row = (mark: string) => lines.find((line) => line.includes(mark)) ?? "";
+    const [header, first, second] = [row(" # "), row("#1 "), row("#2 ")];
+    expect(first).toMatch(/#1 .*█+░+ +fake +2 +1\.2k +30 .* tool +67% +first/);
+    expect(second).toMatch(/#2 .* 4 +1\.5k +10 .* end +— +kept/);
+    for (const [name, value] of [
+      ["msgs", " 2 "],
+      ["in", "1.2k"],
+      ["out", " 30"],
+      ["cache", "67%"],
+    ] as const)
+      expect(first.indexOf(value) + value.trimEnd().length).toBe(
+        header.indexOf(` ${name} `) + name.length + 1,
+      );
     expect(doc).toContain("› #2"); // 打开时选中最新一条
     const narrow = text(60);
     expect(insp.render(60)).toHaveLength(30);
-    expect(narrow).toContain("cache 67%");
-    expect(narrow).toContain("+30");
-    expect(narrow).toContain("tool");
+    expect(narrow).toMatch(/#1 .* 1\.2k +30 +tool +67%/);
     insp.handleInput("\x1b[H");
-    text(60); // 窄屏每个请求占两行,分页使用实际可见的条目数。
+    text(60);
     insp.handleInput("\x1b[6~");
     expect(text(60)).toContain("› #2");
     insp.handleInput("\x1b[5~");
@@ -273,6 +277,61 @@ describe("请求检视器", () => {
     expect(text(60)).toMatch(/› #1\s/);
   });
 
+  it("列表:100 列下长模型名与三位数的消息数也看得见缓存比例;失败请求写原因", () => {
+    const log = new EventLog();
+    const at = "2026-09-01T09:00:00.000Z";
+    log.append({ type: "session/start", at, model: "m", system: "s" });
+    for (const [messages, cacheReadTokens] of [
+      [998, 0],
+      [1204, 112_000],
+    ] as const) {
+      log.append({
+        type: "request",
+        at,
+        model: "deepseek-v4-flash-preview-2026",
+        messages,
+        tools: [],
+        estimatedTokens: 1000,
+        reason: "turn",
+      });
+      log.append({
+        type: "assistant/message",
+        at,
+        text: "ok",
+        toolCalls: [],
+        stopReason: "aborted",
+        latencyMs: 123_400,
+        usage: { inputTokens: 128_000, outputTokens: 12_345, cacheReadTokens },
+      });
+    }
+    // 压缩请求没有普通回复,用量照样报了;失败的请求没有用量。
+    const request = { type: "request", at, model: "m", messages: 2 } as const;
+    const compaction = log.append({
+      ...request,
+      tools: [],
+      estimatedTokens: 1000,
+      reason: "compaction",
+    });
+    log.append({
+      type: "request/usage",
+      at,
+      request: compaction,
+      model: "m",
+      usage: { inputTokens: 1000, outputTokens: 60, cacheReadTokens: 750 },
+    });
+    const failed = log.append({ ...request, tools: [], estimatedTokens: 1000, reason: "turn" });
+    log.append({ type: "request/error", at, request: failed, status: 402, error: "no credit" });
+    const { insp } = build(log, scripted([]), 20);
+    for (const width of [100, 80, 60]) {
+      const screen = insp.render(width).map(stripAnsi);
+      const row = (n: number) => screen.find((line) => line.includes(`#${n} `));
+      expect(row(2)).toMatch(/128k +12k .*aborted +88%/);
+      expect(row(3)).toMatch(/1\.0k +60 .*75%/);
+      expect(row(4)).toContain("✗ 402 no credit");
+      for (const line of screen) expect(line.length).toBeLessThanOrEqual(width);
+    }
+  });
+
   it("详情六分区:概要 / 决策 / 发送(折叠可切) / 工具定义 / 线路 JSON / 接收", async () => {
     const { log, provider } = await session();
     const { insp, text } = build(log, provider, 40, [
@@ -284,13 +343,13 @@ describe("请求检视器", () => {
     expect(insp.isDetail).toBe(true);
     expect(doc).toContain("Request #1");
     expect(doc).toContain("[1 summary]");
-    expect(doc).toContain("HTTP body: 1 attempt recorded before dispatch");
-    expect(doc).not.toContain("HTTP body: not captured");
-    expect(doc).toContain("2 messages · 1 tool ·");
+    expect(doc).toMatch(/HTTP body +1 attempt recorded before dispatch/);
+    expect(doc).not.toContain("not captured");
+    expect(doc).toMatch(/sent +2 messages · 1 tool/);
     // 百分比是已用的份额,剩余写成 tok,不让 90% 读成两种意思。
     expect(doc).toMatch(/threshold +80000 tok · <?\d+% used · \d+ tok left before compaction/);
     expect(doc).toContain("measured in");
-    expect(doc).toContain("cache hit 800 tok");
+    expect(doc).toContain("66.7% · 800/1200 input tok");
     expect(doc).toContain("stop reason");
 
     insp.handleInput("2");
@@ -679,7 +738,7 @@ describe("请求检视器", () => {
     insp.handleInput("]");
     expect(text()).toContain("Request #2");
     insp.handleInput("5");
-    // 位置提示在页脚提示语之后;100 列下会被截断,用宽终端看它
+    // 矮屏幕上位置要多占一行时不写:用宽终端看它
     const before = text(160);
     expect(before).toMatch(/lines 1-\d+ of \d+/);
     insp.handleInput("\x1b[B"); // ↓

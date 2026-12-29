@@ -2,7 +2,7 @@ import { contentText } from "../src/tool-result.js";
 import { actionKeys, joinPair, K, keyLabel, pairLabel } from "./keybindings.js";
 // 主屏的文字:直印的对话流。原则是"安静的流,响的变化":用户消息、回复、调用、结果直接印,记账不进正文;
 // 只有上下文发生了别的工具看不见的事(前缀被重算、压缩、消息被编辑、缓存命中率掉、窗口是假设值)才多出一行说明。
-// 版式:两列标记列(› 用户,» 调用,└ 结果,· 思考与说明,≈ 上下文变化,✎ 编辑,✗ 失败,≡ 折起的步),
+// 版式:两列标记列(› 用户,» 正在跑的调用,✓ ✗ 跑完的调用,· 思考与说明,≈ 上下文变化,✎ 编辑,≡ 折起的步),
 // 正文从第 2 列起,续行缩到标记之后。不画框,不用竖线,没有标签词。
 // 全部是纯函数,输入就是事件与投影。
 
@@ -20,6 +20,7 @@ import {
 } from "./input-comparison.js";
 import { fmtMs, fmtTok, plural } from "./inspector-format.js";
 import { c, G } from "./theme.js";
+import { hangLine } from "./tui-block.js";
 import { plainDisplayText } from "./tui-format.js";
 import { sliceByColumn, visibleWidth } from "./ui/index.js";
 
@@ -310,9 +311,12 @@ export function thinkingLines(
   ];
 }
 
-/** 调用行:» 朱色(工具是朱的),名字加粗,参数次要色。 */
-export function callLine(name: string, args: string): string {
-  return `${c.accent(G.call)} ${c.bold(c.text(plainDisplayText(name)))}  ${c.muted(args)}`;
+/** 一次调用的结果写在调用行上的部分:换掉 » 的记号,与接在参数后面的行数、耗时。 */
+export type CallOutcome = { mark: string; meta: string };
+
+/** 调用行:» 是主色,名字加粗,参数次要色;有了结果,同一行换记号、行尾写行数与耗时。 */
+export function callLine(name: string, args: string, done?: CallOutcome): string {
+  return `${done?.mark ?? c.accent(G.call)} ${c.bold(c.text(plainDisplayText(name)))}  ${c.muted(args)}${done ? `  ${done.meta}` : ""}`;
 }
 
 /** 缺省的结果可见度:模型读过的原文不必再看(read/edit/write/glob/grep 只报行数),命令看尾部,其余看头部。 */
@@ -332,18 +336,30 @@ export function resultView(views: Record<string, ResultView>, name: string): Res
 /** 出错的结果至少给这么多行:错误必须看得见。 */
 const ERROR_LINES = 20;
 
-/**
- * 工具结果:状态、行数与耗时独立于正文折叠,未知结果也能展开完整原因。
- * 折叠按可见度:count 只有头;head 前 N 行;tail 后 N 行;all 全部。异常结果不按 count 折。
- */
+type ResultFacts = Pick<
+  Extract<AgentEvent, { type: "tool/result" }>,
+  "name" | "content" | "isError" | "durationMs" | "outcome"
+>;
+
+/** 没有调用行可以接的结果(审查结论、后台报告、用户 shell、任务日志):自己写一行记号与名字。 */
 export function resultLines(
-  r: Pick<
-    Extract<AgentEvent, { type: "tool/result" }>,
-    "name" | "content" | "isError" | "durationMs" | "outcome"
-  >,
+  r: ResultFacts,
   opts: { folded: boolean; head: number; view: ResultView; written?: string },
   customBody?: readonly string[],
 ): string[] {
+  const { mark, meta, body } = resultParts(r, opts, customBody);
+  return [`${mark} ${c.muted(plainDisplayText(r.name))}  ${meta}`, ...body];
+}
+
+/**
+ * 工具结果:状态、行数与耗时独立于正文折叠,未知结果也能展开完整原因。
+ * 折叠按可见度:count 没有正文;head 前 N 行;tail 后 N 行;all 全部。异常结果不按 count 折。
+ */
+export function resultParts(
+  r: ResultFacts,
+  opts: { folded: boolean; head: number; view: ResultView; written?: string },
+  customBody?: readonly string[],
+): CallOutcome & { body: string[] } {
   const unknown = r.outcome === "unknown";
   const abnormal = r.isError || unknown;
   // 静成功、响失败:✓ 是次要色,只有 ✗ 用朱。
@@ -351,20 +367,19 @@ export function resultLines(
   const trimmed = plainDisplayText(contentText(r.content, { images: true })).trim();
   const recorded = trimmed ? trimmed.split("\n") : [];
   const all = customBody ?? recorded;
-  const meta = [
+  const facts = [
     ...(unknown ? ["result unknown"] : []),
     // 写文件的结果正文是一句回执;头里写写下了什么,与 /diff 同一种量。
     opts.written ?? (recorded.length > 0 ? plural(recorded.length, "line") : "no output"),
     ...(r.durationMs !== undefined ? [fmtMs(r.durationMs)] : []),
     ...(r.isError && !unknown ? ["error"] : []),
   ];
-  const lines = [
-    `${c.subtle(G.body)} ${mark} ${c.muted(plainDisplayText(r.name))}${(unknown ? c.notice : c.subtle)(`  ${meta.join(" · ")}`)}`,
-    ...(unknown
-      ? [`  ${c.notice("/session recovery")} ${c.muted("· reason and original arguments")}`]
-      : []),
-  ];
-  if (all.length === 0) return lines;
+  const meta = (unknown ? c.notice : c.subtle)(facts.join(" · "));
+  const lines = unknown
+    ? [`  ${c.notice("/session recovery")} ${c.muted("· reason and original arguments")}`]
+    : [];
+  const done = { mark, meta, body: lines };
+  if (all.length === 0) return done;
   const tone = abnormal ? c.muted : c.subtle;
   const body = (l: string) => `  ${customBody ? l : tone(l)}`;
   const more = (n: number, where: string) =>
@@ -374,9 +389,9 @@ export function resultLines(
   const limit = view === "count" ? 0 : head;
   if (!opts.folded || view === "all" || all.length <= limit) {
     lines.push(...all.map(body));
-    return lines;
+    return done;
   }
-  if (view === "count") return lines;
+  if (view === "count") return done;
   if (view === "tail") {
     lines.push(more(all.length - head, " above"));
     lines.push(...all.slice(-head).map(body));
@@ -384,7 +399,7 @@ export function resultLines(
     lines.push(...all.slice(0, head).map(body));
     lines.push(more(all.length - head, ""));
   }
-  return lines;
+  return done;
 }
 
 type RequestErrorEvent = Extract<AgentEvent, { type: "request/error" }>;
@@ -442,10 +457,9 @@ function promptJumpLabel(): string {
 }
 
 /** 命令面板的快捷键说明。 */
-export function shortcutLines(): string[] {
-  const k = (key: string, what: string) => `  ${c.text(key.padEnd(12))} ${c.muted(what)}`;
-  return [
-    c.muted("Shortcuts"),
+export function shortcutLines(width = Number.POSITIVE_INFINITY): string[] {
+  const k = (key: string, what: string) => ({ key, what });
+  const rows = [
     k(K.submit, "send; while running, add to the current turn"),
     k(keyLabel("app.message.followUp"), "follow-up after the current turn"),
     k(keyLabel("tui.input.newLine"), "new line"),
@@ -489,4 +503,13 @@ export function shortcutLines(): string[] {
     k("@path", "attach a file to the message"),
     k("/help", "all commands"),
   ];
+  // 说明自成一列,折行回到这一列。
+  const column = Math.max(...rows.map(({ key }) => visibleWidth(key))) + 2;
+  return rows.flatMap(({ key, what }) =>
+    hangLine(
+      `${c.text(key)}${" ".repeat(column - visibleWidth(key))}${c.muted(what)}`,
+      width,
+      column,
+    ),
+  );
 }

@@ -18,7 +18,7 @@ import { c, G } from "./theme.js";
 import { diffLines } from "./tools/diff.js";
 import type { TuiContext } from "./tui-context.js";
 import { rewindFilesHint } from "./tui-files.js";
-import { plainDisplayText, textDiff } from "./tui-format.js";
+import { failed, plainDisplayText, said, textDiff } from "./tui-format.js";
 import { saveSessionCopy } from "./tui-history.js";
 import { TextEditor } from "./tui-text-editor.js";
 
@@ -294,7 +294,7 @@ export async function retryStep(ctx: TuiContext): Promise<void> {
   const { agent } = ctx;
   const reason = contextView(ctx.log.events, undefined, access(ctx)).restrictions.retry;
   if (reason) {
-    ctx.note(c.danger(reason));
+    ctx.note(failed(reason));
     return;
   }
   ctx.showLoader("retrying");
@@ -302,9 +302,9 @@ export async function retryStep(ctx: TuiContext): Promise<void> {
     const pending = agent.retry(access(ctx));
     ctx.updateStatus();
     const outcome = await pending;
-    if (typeof outcome === "object") ctx.note(c.muted(`· loop stopped: ${outcome.stopped}`));
+    if (typeof outcome === "object") ctx.note(said(`loop stopped: ${outcome.stopped}`));
   } catch (err) {
-    ctx.note(c.danger(`✗ ${errorMessage(err)}`));
+    ctx.note(failed(`${errorMessage(err)}`));
   } finally {
     ctx.hideLoader();
     ctx.updateStatus();
@@ -331,7 +331,7 @@ export function contentBlockAction(ctx: TuiContext, target: number, block: numbe
   try {
     editContext(ctx, target, "content", undefined, undefined, block);
   } catch (error) {
-    ctx.note(c.danger(errorMessage(error)));
+    ctx.note(failed(errorMessage(error)));
   }
 }
 
@@ -392,7 +392,7 @@ export function systemSectionAction(
       ].join("\n"),
     );
   } catch (error) {
-    ctx.note(c.danger(errorMessage(error)));
+    ctx.note(failed(errorMessage(error)));
   }
 }
 
@@ -436,6 +436,6 @@ export async function contextAction(
         break;
     }
   } catch (error) {
-    ctx.note(c.danger(errorMessage(error)));
+    ctx.note(failed(errorMessage(error)));
   }
 }

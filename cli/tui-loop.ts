@@ -8,7 +8,7 @@ import { textReview } from "./session-view.js";
 import { c } from "./theme.js";
 import { hangLine } from "./tui-block.js";
 import type { TuiContext } from "./tui-context.js";
-import { plainDisplayText } from "./tui-format.js";
+import { failed, plainDisplayText, said } from "./tui-format.js";
 
 const USAGE =
   "Usage: /loop INTERVAL PROMPT starts a loop (5m, 2h; 60s to 24h) · /loop lists them · /loop stop [N] stops one or all";
@@ -111,24 +111,24 @@ export function loopCommand(ctx: TuiContext, arg: string): void {
   if (stop) {
     const id = stop[1] === undefined ? undefined : Number(stop[1]);
     if (id !== undefined && !(Number.isInteger(id) && id > 0)) {
-      ctx.note(c.danger("Usage: /loop stop [N]"));
+      ctx.note(failed("Usage: /loop stop [N]"));
       return;
     }
     // 停止那一行由日志里的 stop 事件画。
     if (!loops.stop(id))
-      ctx.note(c.muted(id === undefined ? "No loop is running." : `No loop #${id}.`));
+      ctx.note(said(id === undefined ? "No loop is running." : `No loop #${id}.`));
     return;
   }
   const spec = parseLoop(arg);
   const slash = "error" in spec ? spec.error : slashPrompt(ctx, spec.prompt);
   if ("error" in spec || typeof slash === "string") {
-    ctx.note(c.danger(`✗ ${plainDisplayText(String(slash))}`));
+    ctx.note(failed(`${plainDisplayText(String(slash))}`));
     return;
   }
   try {
     loops.start({ ...spec, ...slash });
   } catch (error) {
-    ctx.note(c.danger(`✗ The loop was not started: ${errorMessage(error)}`));
+    ctx.note(failed(`The loop was not started: ${errorMessage(error)}`));
   }
   ctx.updateStatus();
 }

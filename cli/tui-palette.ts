@@ -137,34 +137,31 @@ export class Palette implements Component {
     const wrap = (text: string) =>
       text.split("\n").flatMap((part) => wrapTextWithAnsi(part, inner));
     const action = `${K.enter} ${this.options.action ?? "run"}`;
-    const position = `Selected ${rows.length ? this.index + 1 : 0}/${rows.length}${this.query ? ` · ${this.items.length} total` : ""}`;
-    const hint = `${position} · type to filter${this.query ? ` · ${keyLabel("tui.editor.deleteToLineStart")} clear` : ""} · ${K.move} choose · ${action} · ${K.esc} close${this.options.hint ? `\n${this.options.hint}` : ""}`;
+    const position = `${rows.length ? this.index + 1 : 0}/${rows.length}${this.query ? ` · ${this.items.length} total` : ""}`;
+    const hint = `${position} · type to filter${this.query ? ` · ${keyLabel("tui.editor.deleteToLineStart")} clear` : ""} · ${K.move} choose · ${action} · ${K.esc} back${this.options.hint ? `\n${this.options.hint}` : ""}`;
     const hints = wrap(
-      height < 12 ? `${position} · ${K.move} choose · ${action} · ${K.esc} close` : hint,
+      height < 12 ? `${position} · ${K.move} choose · ${action} · ${K.esc} back` : hint,
     );
     const allLabels = Math.max(0, ...rows.map((row) => visibleWidth(row.label)));
-    // 行已经显示名称与说明;只有带额外详情或有行被截断时才留详情区。
-    // 按全部匹配判断(标签按最宽者对齐估算),移动光标时列表高度不跳。
-    const showDetails = rows.some(
-      (r) =>
-        r.details ||
-        4 +
-          allLabels +
-          2 +
-          KIND_TAG[r.kind].length +
-          (r.note ? 2 + visibleWidth(r.note.replace(/\s+/g, " ")) : 0) >
-          width,
-    );
+    // 行已经显示名称与说明;详情区只写行里看不到的:额外详情,或这一行被截断时的全文。
+    // 按全部匹配判断(标签按最宽者对齐估算)要不要留出这一块,移动光标时列表高度不跳。
+    const cut = (r: PaletteItem) =>
+      3 +
+        allLabels +
+        2 +
+        KIND_TAG[r.kind].length +
+        (r.note ? 2 + visibleWidth(r.note.replace(/\s+/g, " ")) : 0) >
+      width;
+    const showDetails = rows.some((r) => r.details || cut(r));
     // 详情区至少要一行空行、一行内容和一行翻页提示,放不下就退成两行紧凑视图。
     if (height < 3 + hints.length + (showDetails ? 3 : 0))
-      return [line(selected?.label ?? this.emptyMessage), line(`${action} · ${K.esc} close`)].slice(
-        0,
-        height,
-      );
-    const details =
-      showDetails && selected
-        ? wrap([selected.label, selected.note, selected.details].filter(Boolean).join("\n"))
-        : [];
+      return [
+        line(` ${selected?.label ?? this.emptyMessage}`),
+        line(` ${action} · ${K.esc} back`),
+      ].slice(0, height);
+    const detailsOf = (r: PaletteItem) =>
+      wrap([...(cut(r) ? [r.label, r.note] : []), r.details].filter(Boolean).join("\n"));
+    const details = showDetails && selected ? detailsOf(selected) : [];
     const bodyHeight = Math.max(2, height - 2 - hints.length);
     const page = Math.min(
       PALETTE_ROWS,
@@ -179,24 +176,30 @@ export class Palette implements Component {
     const start = Math.max(0, Math.min(this.index - Math.floor(page / 2), rows.length - page));
     const visible = rows.slice(start, start + page);
     const labelWidth = Math.max(0, ...visible.map((row) => visibleWidth(row.label)));
+    // 在同一屏的几行之间移动时详情区一样高。
+    const reserved = showDetails
+      ? Math.min(detailRoom, Math.max(0, ...visible.map((row) => detailsOf(row).length)))
+      : 0;
     return [
-      line(c.bold(c.text(this.options.heading ?? "Command palette"))),
-      line(`  ${c.danger("›")} ${c.text(this.query)}${c.subtle("▏")}`),
+      line(` ${c.bold(c.text(this.options.heading ?? "Command palette"))}`),
+      line(` ${c.muted("Filter")}  ${c.text(this.query)}${c.accent("▏")}`),
       ...visible.map((r, offset) => {
         const i = start + offset;
         const cursor = i === this.index ? selectedText(G.cursor) : " ";
         const label = r.label + " ".repeat(Math.max(0, labelWidth - visibleWidth(r.label)));
         const text = i === this.index ? selectedText(label) : c.text(label);
         return line(
-          `  ${cursor} ${text}  ${c.subtle(KIND_TAG[r.kind])}${r.note ? `  ${c.subtle(r.note.replace(/\s+/g, " "))}` : ""}`,
+          ` ${cursor} ${text}  ${c.subtle(KIND_TAG[r.kind])}${r.note ? `  ${c.subtle(r.note.replace(/\s+/g, " "))}` : ""}`,
         );
       }),
-      ...(rows.length === 0 ? [line(c.subtle(`  ${this.emptyMessage}`))] : []),
+      ...(rows.length === 0 ? [line(c.subtle(`   ${this.emptyMessage}`))] : []),
       ...(showDetails
         ? [
             "",
             ...detailLines.map((part) => ` ${part}`),
-            ...(paged ? [line(c.subtle(` ${K.page} details · ${this.details.position}`))] : []),
+            ...(paged
+              ? [line(c.subtle(` ${K.page} details · ${this.details.position}`))]
+              : Array<string>(Math.max(0, reserved - detailLines.length)).fill("")),
           ]
         : []),
       ...hints.map((part) => ` ${c.subtle(part)}`),

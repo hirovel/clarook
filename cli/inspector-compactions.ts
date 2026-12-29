@@ -7,6 +7,7 @@ import { setupValue } from "../src/setup.js";
 import { contentText } from "../src/tool-result.js";
 import {
   clock,
+  field,
   fmtMs,
   fmtTok,
   indent,
@@ -175,13 +176,13 @@ export function compactionLines(
   events: readonly AgentEvent[],
   record: CompactionRecord,
   section: CompactionSection,
+  width?: number,
 ): string[] {
   const rec = { ...record, ...compactionChanges(events, record.index) };
   const e = rec.event;
   switch (section) {
     case 1: {
-      const row = (k: string, v: string) =>
-        `${c.muted(k.padEnd(12))} ${c.text(visibleSourceText(v))}`;
+      const row = (k: string, v: string) => field(k, visibleSourceText(v), width);
       const lines = [
         row("time", e.at),
         row("strategy", strategyLabel(e.strategy)),
@@ -236,10 +237,10 @@ export function compactionLines(
         const max = Math.max(rec.coveredTokens, rec.summaryTokens, 1);
         const bar = (n: number) => "█".repeat(Math.max(1, Math.round((n / max) * 30))).padEnd(30);
         lines.push(
-          `${c.muted("replaced")} ${c.subtle(bar(rec.coveredTokens))} ${c.subtle(`${rec.coveredTokens} tok`)}`,
+          `  ${c.muted("replaced")} ${c.subtle(bar(rec.coveredTokens))} ${c.subtle(`${rec.coveredTokens} tok`)}`,
         );
         lines.push(
-          `${c.muted("stored  ")} ${c.subtle(bar(rec.summaryTokens))} ${c.subtle(`${rec.summaryTokens} tok`)}`,
+          `  ${c.muted("stored  ")} ${c.subtle(bar(rec.summaryTokens))} ${c.subtle(`${rec.summaryTokens} tok`)}`,
         );
         lines.push("");
       }

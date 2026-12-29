@@ -216,8 +216,8 @@ it("truncates to a width with an ellipsis that does not take the color of the te
   const drawn = await ink([`${truncateToWidth(text, 8, "…")}x`]);
   expect(drawn.slice(0, -2)).toEqual((await ink([text])).slice(0, 6));
   expect(drawn.slice(-2)).toEqual(await ink(["…x"]));
-  expect(truncateToWidth(`${ESC}]8;;https://a.test\x07linked words`, 7)).toBe(
-    `${ESC}]8;;https://a.test\x07link${ESC}]8;;\x07${ESC}[0m...${ESC}[0m`,
+  expect(truncateToWidth(`${ESC}]8;;https://a.test\x07linked words`, 5)).toBe(
+    `${ESC}]8;;https://a.test\x07link${ESC}]8;;\x07${ESC}[0m${ESC}[2m…${ESC}[22m${ESC}[0m`,
   );
-  expect(truncateToWidth("plain", 4)).toBe(`p${ESC}[0m...${ESC}[0m`);
+  expect(truncateToWidth("plain", 2)).toBe(`p${ESC}[0m${ESC}[2m…${ESC}[22m${ESC}[0m`);
 });

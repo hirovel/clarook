@@ -55,7 +55,7 @@ export class Block implements Component {
     this.text = text;
   }
 
-  setText(text: string): void {
+  setText(text: Block["text"]): void {
     this.text = text;
   }
 
@@ -76,9 +76,7 @@ export class Block implements Component {
         // 提示标记(OSC 133;A)要在整行最前面,备用屏按它跳步;剥下来,折行后再贴回首行。
         const marked = raw.startsWith(PROMPT_MARK);
         const body = marked ? raw.slice(PROMPT_MARK.length) : raw;
-        const rows = this.opts.truncate
-          ? [truncateToWidth(body, inner, "…")]
-          : hangLine(body, inner);
+        const rows = this.opts.truncate ? [truncateToWidth(body, inner)] : hangLine(body, inner);
         rows.forEach((l, i) => {
           const line = margin + l;
           const pad = " ".repeat(Math.max(0, width - visibleWidth(line)));

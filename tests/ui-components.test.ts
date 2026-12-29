@@ -126,23 +126,25 @@ it("lists choices with the selected one in view", () => {
   const picked: string[] = [];
   list.onSelect = (item) => picked.push(item.value);
   list.onCancel = () => picked.push("cancel");
-  expect(list.render(60)).toEqual(["<→ item 0>", "  item 1", "  item 2", "  (1/7)"]);
+  expect(list.render(60)).toEqual(["<› item 0>", "  item 1", "  item 2", "  1/7"]);
   // 上键从第一项绕到最后一项,下键绕回来。
   list.handleInput(`${ESC}[A`);
-  expect(list.render(60)).toEqual(["  item 4", "  item 5", "<→ item 6>", "  (7/7)"]);
+  expect(list.render(60)).toEqual(["  item 4", "  item 5", "<› item 6>", "  7/7"]);
   for (const data of [`${ESC}[B`, `${ESC}[B`, `${ESC}[B`, `${ESC}[B`, "\r", ESC])
     list.handleInput(data);
   expect(picked).toEqual(["v3", "cancel"]);
   expect(list.render(60)).toEqual([
     "  item 2",
-    "<→ item 3      third of them, with a long tail>",
+    "<› item 3      third of them, with a long tail>",
     "  item 4",
-    "  (4/7)",
+    "  4/7",
   ]);
   // 窄了先截说明,再窄就不写说明。
-  expect(list.render(41)[1]).toBe(`<→ item 3      third of them, with a lon${ESC}[0m>`);
-  expect(list.render(40)[1]).toBe("<→ item 3>");
-  expect(list.render(9)[1]).toBe(`<→ item ${ESC}[0m>`);
+  expect(list.render(41)[1]).toBe(
+    `<› item 3      third of them, with a lo${ESC}[0m${ESC}[2m…${ESC}[22m${ESC}[0m>`,
+  );
+  expect(list.render(40)[1]).toBe("<› item 3>");
+  expect(list.render(9)[1]).toBe(`<› item${ESC}[0m${ESC}[2m…${ESC}[22m${ESC}[0m>`);
   list.setSelectedIndex(99);
   expect(list.getSelectedItem()?.value).toBe("v6");
   expect(new SelectList([], 3, theme).render(30)).toEqual(["  No matching commands"]);
@@ -210,7 +212,6 @@ it("renders Markdown at any width without losing text or styles, and draws formu
     linkUrl: paint("33", "39"),
     code: paint("34", "39"),
     codeBlock: paint("35", "39"),
-    codeBlockBorder: paint("36", "39"),
     quote: paint("91", "39"),
     quoteBorder: paint("92", "39"),
     hr: paint("93", "39"),
@@ -268,30 +269,17 @@ it("renders Markdown at any width without losing text or styles, and draws formu
     [
       "```ts\nconst a = 1;\n\tindented();\n```\nAfter code.\n\n~~~\nplain fence\n~~~",
       [
-        "‹fence›```ts",
         "  ‹block›const a = 1;",
         "     ‹block›indented();",
-        "‹fence›```",
         "",
         "After code.",
         "",
-        "‹fence›```",
         "  ‹block›plain fence",
-        "‹fence›```",
       ],
     ],
-    [
-      "```python\nprint('streaming')\n``",
-      ["‹fence›```python", "  ‹block›print('streaming')", "‹fence›```"],
-    ],
-    [
-      "- item\n  ```sh\n  echo hi\n  `",
-      ["‹bullet›- ‹›item", "  ‹fence›```sh", "    ‹block›echo hi", "  ‹fence›```"],
-    ],
-    [
-      "> ```\n> quoted code\n> ``",
-      ["‹bar›│ ‹fence i›```", "‹bar›│   ‹block i›quoted code", "‹bar›│ ‹fence i›```"],
-    ],
+    ["```python\nprint('streaming')\n``", ["  ‹block›print('streaming')"]],
+    ["- item\n  ```sh\n  echo hi\n  `", ["‹bullet›- ‹›item", "    ‹block›echo hi"]],
+    ["> ```\n> quoted code\n> ``", ["‹bar›│   ‹block i›quoted code"]],
     [
       "> quoted text with **bold** and `code` inside\n> second line\n>\n> - list in quote\n\nAfter quote.\n\n---\n\nEnd.",
       [
@@ -310,36 +298,24 @@ it("renders Markdown at any width without losing text or styles, and draws formu
     [
       "| Name | Description | N |\n|---|:---:|---:|\n| alpha | a long description that will not fit | 1 |\n| `beta` | **short** | 22 |\n\nAfter table.",
       [
-        "‹bare›┌───────┬─────────────────────────┬────┐",
-        "‹bare›│ ‹b›Name  ‹bare›│       ‹b›Description       ‹bare›│  ‹b›N ‹bare›│",
-        "‹bare›├───────┼─────────────────────────┼────┤",
-        "‹bare›│ ‹›alpha ‹bare›│ ‹›a long description that ‹bare›│  ‹›1 ‹bare›│",
-        "‹bare›│       │      ‹›will not fit       ‹bare›│    │",
-        "‹bare›├───────┼─────────────────────────┼────┤",
-        "‹bare›│ ‹code›beta  ‹bare›│          ‹b›short          ‹bare›│ ‹›22 ‹bare›│",
-        "‹bare›└───────┴─────────────────────────┴────┘",
+        "‹b›Name            Description            N",
+        "‹rule›────────────────────────────────────────",
+        "alpha  a long description that will    1",
+        "                  not fit",
+        "‹rule›────────────────────────────────────────",
+        "‹code›beta               ‹b›short              ‹›22",
         "",
         "After table.",
       ],
     ],
+    ["| a | b |\n|---|---|", ["‹b›a  b", "‹rule›────"]],
     [
-      "| a | b |\n|---|---|",
+      "| 列 | 中文内容比较长的一格需要折行才放得下的内容 |\n|---|---|\n| 值 | 😀 表情 |",
       [
-        "‹bare›┌───┬───┐",
-        "‹bare›│ ‹b›a ‹bare›│ ‹b›b ‹bare›│",
-        "‹bare›├───┼───┤",
-        "‹bare›└───┴───┘",
-      ],
-    ],
-    [
-      "| 列 | 中文内容比较长的一格需要折行才放得下 |\n|---|---|\n| 值 | 😀 表情 |",
-      [
-        "‹bare›┌────┬─────────────────────────────────┐",
-        "‹bare›│ ‹b›列 ‹bare›│ ‹b›中文内容比较长的一格需要折行才  ‹bare›│",
-        "‹bare›│    │ ‹b›放得下                          ‹bare›│",
-        "‹bare›├────┼─────────────────────────────────┤",
-        "‹bare›│ ‹›值 ‹bare›│ ‹›😀 表情                         ‹bare›│",
-        "‹bare›└────┴─────────────────────────────────┘",
+        "‹b›列  中文内容比较长的一格需要折行才放得下",
+        "    ‹b›的内容",
+        "‹rule›────────────────────────────────────────",
+        "值  😀 表情",
       ],
     ],
     [
@@ -380,7 +356,7 @@ it("renders Markdown at any width without losing text or styles, and draws formu
     const ink = async (lines: string[], width: number) =>
       (await draw(lines, width))
         .flat()
-        .filter((cell) => !/[\s│─┌┬┐├┼┤└┴┘]/.test(cell.chars) && cell.width > 0)
+        .filter((cell) => !/[\s│─]/.test(cell.chars) && cell.width > 0)
         .map((cell) => `${cell.chars}${cell.style}`)
         .sort();
     const whole = await ink(at40, 40);
@@ -401,14 +377,14 @@ it("renders Markdown at any width without losing text or styles, and draws formu
   // 放不下的表格用满给它的宽度,不浪费也不超出。
   for (const width of [17, 20, 31]) {
     const [document] = documents.find(([text]) => text.startsWith("| Name")) ?? [""];
-    const [border = ""] = new Markdown(document, 0, 0, theme).render(width);
-    expect(border.trimEnd()).toHaveLength(width);
+    const rule = new Markdown(document, 0, 0, theme).render(width).map(stripTerminalSequences);
+    expect(rule.find((line) => line.startsWith("─"))).toHaveLength(width);
   }
   // 代码块里不可见与改变显示顺序的字符写成编号:看到的就是会被复制去执行的。正文不动,阿拉伯文要用到它们。
   const hidden = new Markdown("a\u202eb\n\n```sh\nrm\u202e x\u200b\n```", 0, 0, theme)
     .render(40)
     .map((line) => stripTerminalSequences(line).trimEnd());
-  expect(hidden).toEqual(["a\u202eb", "", "```sh", "  rm\\u202e x\\u200b", "```"]);
+  expect(hidden).toEqual(["a\u202eb", "", "  rm\\u202e x\\u200b"]);
   // 终端能点链接时不写地址;没有去处的链接照样写出目标。
   setCapabilityOverrides({ hyperlinks: true });
   const linked = new Markdown("[a](https://e.test/x) [b](./c.md)", 0, 0, theme).render(40)[0] ?? "";

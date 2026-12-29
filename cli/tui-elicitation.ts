@@ -104,14 +104,11 @@ export class InputFormView implements Component {
     const { server, tool, subagent, form } = this.request;
     const more = this.waiting();
     const heading = [
-      c.bold(
-        c.text(truncateToWidth(`MCP server ${serverLine(server)} asks for input`, inner, "…")),
-      ),
+      c.bold(c.text(truncateToWidth(`MCP server ${serverLine(server)} asks for input`, inner))),
       c.subtle(
         truncateToWidth(
           `${more ? `${plural(more, "more form")} waiting · ` : ""}while running ${serverLine(tool)}${subagent ? " in a sub-agent" : ""}`,
           inner,
-          "…",
         ),
       ),
     ];
@@ -191,7 +188,7 @@ export class InputFormView implements Component {
 
   private row(entry: Entry, selected: boolean, labels: number, width: number): string {
     const { field, input } = entry;
-    const name = truncateToWidth(field.label, labels - 1, "…") + (field.required ? "*" : "");
+    const name = truncateToWidth(field.label, labels - 1) + (field.required ? "*" : "");
     const padded = name + " ".repeat(Math.max(0, labels - visibleWidth(name)));
     const head = `${selected ? selectedText(G.cursor) : entry.error ? c.danger("!") : " "} ${selected ? selectedText(padded) : c.text(padded)} `;
     const room = Math.max(4, width - visibleWidth(head));
@@ -215,7 +212,7 @@ export class InputFormView implements Component {
       const mark = chosen.some((o) => o.value === current?.value) ? "[x]" : "[ ]";
       value = `‹ ${mark} ${current?.label ?? ""} › ${position} · ${chosen.length} chosen`;
     } else value = chosen.map((o) => o.label).join(", ");
-    return head + (value ? c.text(truncateToWidth(value, room, "…")) : c.subtle("not set"));
+    return head + (value ? c.text(truncateToWidth(value, room)) : c.subtle("not set"));
   }
 
   handleInput(data: string): void {

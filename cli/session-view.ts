@@ -202,9 +202,7 @@ export class PendingInputsView implements Component {
         ...this.editing.editor.render(width),
         line(c.danger(this.message)),
         line(
-          c.subtle(
-            `${K.submit} save · ${keyLabel("tui.input.newLine")} newline · ${K.esc} cancel edit`,
-          ),
+          c.subtle(`${K.submit} save · ${keyLabel("tui.input.newLine")} newline · ${K.esc} back`),
         ),
       ];
     const page = Math.max(1, Math.floor((this.ctx.deps.terminal.rows - 10) / 2));
@@ -246,7 +244,7 @@ export class PendingInputsView implements Component {
       )
         .slice(0, 2)
         .map((s) => line(this.ctx.deps.inputs?.error ? c.danger(s) : c.muted(s))),
-      line(c.subtle(`${K.move} select · ${K.enter} actions · ${K.esc} back`)),
+      line(c.subtle(`${K.move} choose · ${K.enter} open · ${K.esc} back`)),
     ];
   }
   handleInput(data: string): void {
@@ -387,7 +385,7 @@ export class SessionSetupReview implements Component {
       ...lines,
       "",
       ` ${truncateToWidth(this.editing !== undefined ? editLine : (selected?.note ?? "Start using the reviewed configuration."), inner)}`,
-      ` ${truncateToWidth(this.error ? c.danger(this.error) : c.subtle(this.editing !== undefined ? `${K.submit} apply · ${K.esc} cancel edit` : `${K.move} select · ${K.enter} choose · ${keyLabel("app.list.last")} continue · ${K.esc} back`), inner)}`,
+      ` ${truncateToWidth(this.error ? c.danger(this.error) : c.subtle(this.editing !== undefined ? `${K.submit} apply · ${K.esc} back` : `${K.move} choose · ${K.enter} change · ${keyLabel("app.list.last")} continue · ${K.esc} back`), inner)}`,
     ];
   }
   handleInput(data: string): void {
@@ -451,7 +449,7 @@ export function textReview(
         ` ${truncateToWidth(c.bold(title), inner)}`,
         "",
         ...visible.map((line) => ` ${line}`),
-        ` ${c.subtle(`${next ?? `${K.esc} back`} · ${K.page} scroll · ${pager.position}`)}`,
+        ` ${c.subtle(`${pager.position} · ${K.page} scroll · ${next ?? `${K.esc} back`}`)}`,
       ];
     },
     handleInput(data) {

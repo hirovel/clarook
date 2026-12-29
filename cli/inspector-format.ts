@@ -4,9 +4,11 @@ import type { ImageInput } from "../src/images.js";
 import type { Message } from "../src/messages.js";
 import { SESSION_DIRECTORY_PREFIX } from "../src/session-directory.js";
 import type { RecordedToolContent } from "../src/tool-result.js";
+import { c } from "./theme.js";
+import { hangLine } from "./tui-block.js";
 import { getCapabilities } from "./ui/capabilities.js";
 import { imageSlot } from "./ui/image.js";
-import { sliceByColumn, visibleWidth } from "./ui/text.js";
+import { sliceByColumn, visibleWidth, wrapTextWithAnsi } from "./ui/text.js";
 
 // ---------- 纯格式化 ----------
 
@@ -139,4 +141,85 @@ export function cutAtWord(text: string, width: number): string {
   const space = head.lastIndexOf(" ");
   const cut = space > head.length / 2 ? head.slice(0, space) : head;
   return `${cut.replace(/[\s,;:·]+$/, "")}…`;
+}
+
+// ---------- 页面排版:节标题、标签列、折行、页脚 ----------
+
+/** 节标题:粗体正文色;节与节之间由调用方空一行。 */
+export const heading = (text: string): string => c.bold(c.text(text));
+
+/** 标签列的宽度;详情页的各节共用,值都从同一列开始。 */
+const LABEL_WIDTH = 16;
+
+/** 详情页的一行:标签在第 2 列,值折行后回到值的列。不给宽度就不折(replay 直接打到终端)。 */
+export function field(
+  label: string,
+  value: string,
+  width = Number.POSITIVE_INFINITY,
+  paint: (text: string) => string = c.text,
+): string {
+  const head = `  ${label.padEnd(LABEL_WIDTH)} `;
+  const lines = Number.isFinite(width)
+    ? wrapTextWithAnsi(paint(value), Math.max(10, width - visibleWidth(head)))
+    : paint(value).split("\n");
+  return `${c.muted(head)}${lines.join(`\n${" ".repeat(LABEL_WIDTH + 3)}`)}`;
+}
+
+/** 详情正文折行:续行回到这一行自己的缩进。 */
+export function wrapLines(lines: readonly string[], width: number): string[] {
+  return lines.flatMap((line) =>
+    line.includes("\n") ? wrapTextWithAnsi(line, width) : hangLine(line, width),
+  );
+}
+
+/** 几项依次排进一行,放不下就另起一行;一项不从中间拆开。 */
+export function packLines(items: readonly string[], separator: string, width: number): string[] {
+  const lines: string[] = [];
+  for (const item of items) {
+    const joined = lines.length ? `${lines.at(-1)}${separator}${item}` : item;
+    if (lines.length && visibleWidth(joined) <= width) lines[lines.length - 1] = joined;
+    else lines.push(item);
+  }
+  return lines.flatMap((line) => wrapTextWithAnsi(line, width));
+}
+
+/** 页脚提示:一项的键与动词不拆开。 */
+export const hintLines = (hint: string, width: number): string[] =>
+  packLines(hint.split(" · "), " · ", width);
+
+/** 左右两段放在同一行,右段靠右;放不下时返回 undefined,由调用方各占一行。 */
+export function spread(left: string, right: string, width: number): string | undefined {
+  const gap = width - visibleWidth(left) - visibleWidth(right);
+  return gap >= 2 ? left + " ".repeat(gap) + right : undefined;
+}
+
+const SHARE_CELLS = 24;
+
+/** 占比表的一行:名字、条、百分比、token 数,后面可带一段说明。数字右对齐;不到半格的条留空。 */
+export function shareLines(
+  rows: readonly { name: string; tokens: number; share: number; note?: string }[],
+  width: number,
+): string[] {
+  const digits = Math.max(3, ...rows.map((row) => String(row.tokens).length));
+  // 名字最多占到只剩百分比、token 数和 8 格的条。
+  const names = Math.min(
+    // 至少与标签列同宽:条与同一节里的值从同一列开始。
+    Math.max(LABEL_WIDTH - 1, ...rows.map((row) => visibleWidth(row.name))),
+    Math.max(10, width - 2 - 2 - 8 - 2 - 4 - 2 - digits - 4),
+  );
+  // 条先让出行尾说明的位置;让完不足 8 格就不让,说明另起一行。
+  const room = width - names - digits - 16;
+  const notes = Math.max(0, ...rows.map((row) => (row.note ? visibleWidth(row.note) + 2 : 0)));
+  const cells = Math.max(4, Math.min(SHARE_CELLS, room - notes >= 8 ? room - notes : room));
+  return rows.flatMap(({ name, tokens, share, note }) => {
+    const label = cutAtWord(name, names);
+    const bar = "█".repeat(Math.round(share * cells)).padEnd(cells);
+    const percent = pctOf(share, 1).padStart(4);
+    const line = `  ${c.text(label + " ".repeat(Math.max(0, names - visibleWidth(label))))}  ${c.subtle(bar)}  ${c.muted(percent)}  ${c.muted(`${String(tokens).padStart(digits)} tok`)}`;
+    if (!note) return [line];
+    // 说明放不下就另起一行,不把数字列挤断。
+    return visibleWidth(line) + 2 + visibleWidth(note) <= width
+      ? [`${line}  ${c.subtle(note)}`]
+      : [line, `    ${c.subtle(note)}`];
+  });
 }

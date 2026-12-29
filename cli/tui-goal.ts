@@ -9,7 +9,7 @@ import { textReview } from "./session-view.js";
 import { c } from "./theme.js";
 import { hangLine } from "./tui-block.js";
 import type { TuiContext } from "./tui-context.js";
-import { plainDisplayText } from "./tui-format.js";
+import { failed, plainDisplayText, said } from "./tui-format.js";
 
 /** 标签列宽:最长的标签 Last check 加一格。 */
 const LABEL = 11;
@@ -128,14 +128,14 @@ export async function goalCommand(
   }
   if (arg === "clear") {
     // 结束那一行由日志里的 end 事件画。
-    if (!goal.clear()) ctx.note(c.muted("No goal is active."));
+    if (!goal.clear()) ctx.note(said("No goal is active."));
     return;
   }
   if (refused()) return;
   try {
     goal.set(arg);
   } catch (error) {
-    ctx.note(c.danger(`✗ The goal was not set: ${errorMessage(error)}`));
+    ctx.note(failed(`The goal was not set: ${errorMessage(error)}`));
     return;
   }
   ctx.updateStatus();

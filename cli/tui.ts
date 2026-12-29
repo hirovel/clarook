@@ -7,6 +7,7 @@ import { bootstrap, defaultConfigPath, parseCommonArgs, sessionsDir, USAGE } fro
 import { crashNotice, recordCrash, takeUnnotifiedCrash } from "./crash-log.js";
 import { resolveStartupArgs } from "./extension-options.js";
 import { useProxyFromEnv } from "./proxy.js";
+import { failed, said } from "./tui-format.js";
 import { startTuiSession } from "./tui-session.js";
 import { ProcessTerminal, RESTORE_SCREEN } from "./ui/index.js";
 import { checkForUpdate, UPDATE_COMMAND } from "./update-check.js";
@@ -188,7 +189,7 @@ async function startupActions(args: ReturnType<typeof parseCommonArgs>): Promise
     return;
   }
   // 选择器等用户、第一条消息等整轮跑完:都不挡住启动,出错写进对话流。
-  const report = (error: unknown) => controller?.app().note(errorMessage(error));
+  const report = (error: unknown) => controller?.app().note(failed(errorMessage(error)));
   if (args.name !== undefined) await app.command(`/session name ${args.name}`).catch(report);
   if (args.resumePicker) void app.command("/session resume").catch(report);
   // 文字取会话准备好之后的那份:启动时的第一遍解析不认识扩展旗标,旗标的值会混在里面。
@@ -252,26 +253,28 @@ try {
     onExit: exit,
     ...(worktree && { worktree }),
   });
-  if (worktree) controller.app().note(worktreeStartNote(worktree));
+  if (worktree) controller.app().note(said(worktreeStartNote(worktree)));
   // 上次崩溃或终端丢失:说一次,标为已提示。只有界面显示,once 与 RPC 不读这份记录。
   const lastExit = interrupted ? undefined : takeUnnotifiedCrash();
   if (lastExit) {
     const sessions = resolve(launchCwd, sessionsDir(boot.config, launchCwd));
-    controller.app().note(crashNotice(lastExit, controller.file(), sessions));
+    controller.app().note(said(crashNotice(lastExit, controller.file(), sessions)));
   }
-  for (const line of boot.notices ?? []) controller.app().note(line);
+  for (const line of boot.notices ?? []) controller.app().note(said(line));
   if (interrupted) {
     await controller.close();
     exit();
   } else {
-    void startupActions(args).catch((error) => controller?.app().note(errorMessage(error)));
+    void startupActions(args).catch((error) => controller?.app().note(failed(errorMessage(error))));
     if ((args.checkUpdates ?? true) && !args.offline) {
       void checkForUpdate({ signal: leaving.signal }).then((release) => {
         if (release && !leaving.signal.aborted)
           controller
             ?.app()
             .note(
-              `Update available · ${release.current} → ${release.latest}\nExit Clarook, then run:\n${UPDATE_COMMAND}\n/settings checkUpdates to configure · /help update for instructions`,
+              said(
+                `Update available · ${release.current} → ${release.latest}\nExit Clarook, then run:\n${UPDATE_COMMAND}\n/settings checkUpdates to configure · /help update for instructions`,
+              ),
             );
       });
     }

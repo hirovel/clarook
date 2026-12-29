@@ -85,29 +85,29 @@ export class SelectList implements Component {
     if (start > 0 || end < this.items.length)
       lines.push(
         this.theme.scrollInfo(
-          truncateToWidth(`  (${this.selected + 1}/${this.items.length})`, width - 2, ""),
+          truncateToWidth(`  ${this.selected + 1}/${this.items.length}`, width - 2, ""),
         ),
       );
     return lines;
   }
 
   private row(item: SelectItem, selected: boolean, width: number, primary: number): string {
-    const prefix = selected ? "→ " : "  ";
+    const prefix = selected ? "› " : "  ";
     const name = item.label || item.value;
     const description = item.description?.replace(/[\r\n]+/g, " ").trim();
     if (description && width > 40) {
       const column = Math.max(1, Math.min(primary, width - prefix.length - 4));
-      const shown = truncateToWidth(name, Math.max(1, column - GAP), "");
+      const shown = truncateToWidth(name, Math.max(1, column - GAP));
       const spacing = " ".repeat(Math.max(1, column - visibleWidth(shown)));
       const room = width - prefix.length - visibleWidth(shown) - spacing.length - 2;
       if (room > MIN_DESCRIPTION) {
-        const text = truncateToWidth(description, room, "");
+        const text = truncateToWidth(description, room);
         return selected
           ? this.theme.selectedText(`${prefix}${shown}${spacing}${text}`)
           : prefix + shown + this.theme.description(spacing + text);
       }
     }
-    const shown = truncateToWidth(name, width - prefix.length - 2, "");
+    const shown = truncateToWidth(name, width - prefix.length - 2);
     return selected ? this.theme.selectedText(`${prefix}${shown}`) : prefix + shown;
   }
 }

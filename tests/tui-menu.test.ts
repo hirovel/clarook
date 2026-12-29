@@ -21,15 +21,18 @@ import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
 import type { SessionTarget } from "../cli/tui-context.js";
 import { ListPicker } from "../cli/tui-list-picker.js";
 import { visibleWidth } from "../cli/ui/index.js";
+import { createCodemode } from "../src/codemode.js";
+import { toolDefinitionTokens } from "../src/context.js";
 import { history, setHistoryLabel } from "../src/history.js";
 import { EventLog } from "../src/log.js";
 import { composeContext } from "../src/messages.js";
 import type { AssistantTurn, Provider, ToolDef } from "../src/provider.js";
 import { sessionName } from "../src/session-name.js";
-import { defineTool } from "../src/tools.js";
+import { createToolSearch } from "../src/tool-discovery.js";
+import { defineTool, type Tool } from "../src/tools.js";
 import { tick, until } from "./helpers/async.js";
 import { testDirectory } from "./helpers/setup.js";
-import { inspectPage } from "./helpers/tui-app.js";
+import { dialogPages, inspectPage } from "./helpers/tui-app.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 const echo = defineTool({
@@ -167,7 +170,7 @@ describe("命令选单", () => {
       // 长标签末尾也能查到旁路;两个同名结果仍操作各自原节点。
       await app.command("/session tree");
       app.dialogInput("FIND_LABEL_TAIL");
-      expect(menu()).toContain("Selected 1/2");
+      expect(menu()).toContain("1/2");
       expect(menu()).toContain("LEFT_ROUTE");
       app.dialogInput("\x1b");
       await routeAction(app, "Assistant LEFT_ROUTE", "Select route");
@@ -358,7 +361,7 @@ describe("命令选单", () => {
     try {
       await filterTree(filtered.app, "User messages");
       expect(filtered.menu()).toContain("Session tree · User messages");
-      expect(filtered.menu()).toContain("Selected 1/6");
+      expect(filtered.menu()).toContain("1/6");
       for (const text of ["BRANCH_USER", "AFTER_TOOL_USER", "AFTER_UNKNOWN_USER", "INCLUDED_SHELL"])
         expect(filtered.menu()).toContain(text);
       for (const text of [
@@ -401,7 +404,7 @@ describe("命令选单", () => {
       expect(filtered.menu()).toContain(`Source event #${descendant}`);
       filtered.app.dialogInput("\x1b");
       await filterTree(filtered.app, "Labeled nodes");
-      expect(filtered.menu()).toContain("Selected 1/4");
+      expect(filtered.menu()).toContain("1/4");
       expect(filtered.menu()).toContain("Pinned left");
       expect(filtered.menu()).toContain("Pinned result");
       expect(filtered.menu()).toContain("Pinned incomplete");
@@ -624,6 +627,15 @@ describe("命令选单", () => {
       expect(heads).toEqual(expected.map(([path, plus, minus]) => ` ${path}  +${plus} −${minus}`));
       const sum = (k: 1 | 2) => expected.reduce((total, row) => total + Number(row[k]), 0);
       expect(page[2]).toBe(` 3 files · +${sum(1)} −${sum(2)}`);
+      // 删行写旧行号,增行与上下文写新行号;文件之间空一行。
+      const change = page.findIndex((line) => /^ +251 - row 250$/.test(line));
+      expect(page.slice(change - 1, change + 3).map((line) => line.trim())).toEqual([
+        "250   row 249",
+        "251 - row 250",
+        "251 + ROW 250 changed",
+        "252   row 251",
+      ]);
+      expect(page[page.indexOf(heads[2] ?? "") - 1]?.trim()).toBe("");
       app.dialogInput("\x1b");
 
       // 改回原样的文件不列;60×20 下不超宽,PgDn 翻到最后一个文件,Esc 回到输入框。
@@ -650,13 +662,21 @@ describe("命令选单", () => {
       // 说明与文件清单是正文:只有两个选项编号、计数。
       expect(menu()).toContain("Only write and edit changes are restored.");
       expect(menu()).toContain("b.txt · created");
-      expect(menu()).toContain("Selected 1/2 · ↑↓ or 1–2 choose");
+      expect(menu()).toContain("1/2 · ↑↓ or 1–2 choose");
       await pick("1");
       expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("before");
       expect(existsSync(join(dir, "b.txt"))).toBe(false);
       expect(app.draft()).toBe(
         'Files were restored to before "change files": a.txt, b.txt. Re-read them before editing.',
       );
+      // 说明没改过时敲 / 是要运行命令:换掉说明,不接在后面当消息发出去;改过的草稿照旧接着写。
+      const offered = app.draft();
+      term.feed("/");
+      expect(app.draft()).toBe("/");
+      app.setDraft(`${offered} See a`);
+      term.feed("/");
+      expect(app.draft()).toBe(`${offered} See a/`);
+      app.setDraft("");
       expect(doc()).toContain("Restored 2 files. /files → Undo last restore puts them back.");
 
       // 撤销后从树菜单再恢复一次;草稿不空,说明只显示不覆盖。
@@ -769,19 +789,51 @@ describe("命令选单", () => {
   });
 
   it("帮助列出内置命令,按组;未知命令说去哪找", async () => {
-    const { app, doc } = boot();
+    const { app, term, doc, menu } = boot();
+    term.resize(80, 24);
+    const before = doc();
     await app.command("/help");
-    const d = doc();
+    // 独立的一页,停在第一屏:常用命令看得见,对话里不多东西。
+    expect(menu()).toContain("Esc back");
+    for (const name of ["settings", "model", "diff", "compact"])
+      expect(menu()).toContain(`/${name} `);
+    expect(menu()).not.toMatch(/\/(llama|resources|reload|mcp) /);
+    const d = dialogPages(app);
+    app.dialogInput("\x1b");
+    expect(doc()).toBe(before);
     for (const command of COMMANDS) expect(d).toContain(`/${command.name}`);
-    expect(d).toContain("Keys");
+    expect(d).toMatch(/\n\s*\n Keys\n/);
+    expect(d).toContain("!!command");
     expect(d).not.toContain("/toolprompts");
     expect(d).not.toContain("/approve");
     await app.command("/approve ask");
-    expect(doc()).toContain("unknown command /approve");
+    expect(doc()).toContain("✗ unknown command /approve");
     for (const name of ["usage", "cost"]) {
       await app.command(`/${name}`);
       expect(doc()).toContain(`unknown command /${name}  here: /inspect usage`);
     }
+    app.stop();
+  });
+
+  it("/trust 在模型运行时拒绝,停下后才去重载;未受信目录不再叫人退出重开", async () => {
+    const targets: SessionTarget[] = [];
+    const slow = deferredProvider();
+    const { app, doc } = boot({
+      provider: slow.provider,
+      cwd: testDirectory("trust-"),
+      switchSession: (target) => {
+        targets.push(target);
+      },
+    });
+    const running = app.submit("work");
+    await until(() => slow.calls() === 1);
+    await app.command("/trust");
+    expect(targets).toEqual([]);
+    expect(doc()).toContain("✗ cannot trust this folder while running");
+    slow.finish({ text: "ok", toolCalls: [], stopReason: "end" });
+    await running;
+    await app.command("/trust");
+    expect(targets).toEqual([{ kind: "reload", trust: true }]);
     app.stop();
   });
 
@@ -915,7 +967,7 @@ describe("命令选单", () => {
     const { app, doc, menu } = boot({ log }, seen);
     await app.command("/tools");
     const m = menu();
-    expect(m).toContain("2 of 2 on");
+    expect(m).toContain("2 of 2 sent");
     expect(m).toContain("echo");
     app.dialogInput("2"); // shout
     const selected = menu();
@@ -926,7 +978,7 @@ describe("命令选单", () => {
     expect(log.events).toHaveLength(eventCount);
     app.dialogInput("\r");
     await tick();
-    expect(menu()).toContain("1 of 2 on"); // 翻完重开
+    expect(menu()).toContain("1 of 2 sent"); // 翻完重开
     app.dialogInput("\x1b");
     await tick();
     expect(doc()).toContain("tools off: shout");
@@ -942,6 +994,24 @@ describe("命令选单", () => {
     await app.command("/tools off nope");
     expect(doc()).toContain("no tool named nope");
     app.stop();
+    // 登记了却没有声明给模型的:不进个数与 token,行里写原因;个数与管线图的 request 一格相同。
+    const catalogue = new EventLog();
+    const offered: Tool[] = [echo, { ...shout, exposure: "hidden" }];
+    offered.push(
+      createCodemode({ log: catalogue, tools: () => offered }),
+      createToolSearch({ log: catalogue, tools: () => offered }),
+    );
+    const wide = boot({ log: catalogue, tools: offered, terminal: new VirtualTerminal(160, 40) });
+    await wide.app.command("/tools");
+    expect(wide.menu()).toMatch(new RegExp(`1 of 4 sent · ≈${toolDefinitionTokens([echo])} tok`));
+    expect(wide.menu()).toMatch(/codemode +not sent · no tool here is set to run from codemode/);
+    expect(wide.menu()).toMatch(/tool_search +not sent · no tool here waits to be searched for/);
+    expect(wide.menu()).toMatch(/shout +not sent · hidden/);
+    wide.app.dialogInput("\x1b");
+    await tick();
+    await wide.app.command("/pipeline");
+    expect(wide.menu()).toMatch(/\b1 tool\b/);
+    wide.app.stop();
   });
 
   it("/session 选单:new 与历史来源正确;搜索能恢复第15项以外的会话,取消保留草稿", async () => {
@@ -1069,13 +1139,29 @@ describe("命令选单", () => {
       // 摘要相同也必须按路径选对文件,数字是搜索文字而非快捷操作。
       for (const _char of "checkout 404") narrow.feed("\x7f");
       narrow.feed("00-旧 session");
-      expect(next.menu()).toContain("› 00-旧 session");
+      expect(next.menu()).toContain("Filter  00-旧 session");
+      // Enter 直接续接,用会话记录里的设置,不多问一步。
       narrow.feed("\r");
+      await tick();
+      expect(next.menu()).toBe("");
+      expect(restored).toEqual([{ kind: "resume", file: older }]);
+      // 其余来源由动作键到达:取消不切换,选中的来源原样带上。
+      await next.app.command("/session resume");
+      narrow.feed("00-旧 session");
+      narrow.feed("\x1bs");
       await tick();
       expect(next.menu()).toContain("Session setup");
+      narrow.feed("\x1b");
+      await tick();
+      expect(restored).toHaveLength(1);
+      await next.app.command("/session resume");
+      narrow.feed("00-旧 session");
+      narrow.feed("\x1bs");
+      await tick();
+      narrow.feed("2");
       narrow.feed("\r");
       await tick();
-      expect(restored).toEqual([{ kind: "resume", file: older, source: "history" }]);
+      expect(restored.at(-1)).toEqual({ kind: "resume", file: older, source: "current" });
       expect(next.app.draft()).toBe("Keep my draft");
       // 同一套真实面板验证视图与选择接线,不另写纯筛选的重复测试。
       writeFileSync(
@@ -1108,45 +1194,35 @@ describe("命令选单", () => {
       );
       const unchanged = [...nextLog.events];
       await next.app.command("/session resume");
-      expect(next.menu()).toContain("Selected 1/23");
-      narrow.feed("\r");
-      await tick();
+      expect(next.menu()).toContain("1/23");
       narrow.feed("\r");
       await tick();
       // 老会话的新回答排最前;另一个会话更晚的改名不算对话活动。
-      expect(restored.at(-1)).toEqual({ kind: "resume", file: older, source: "history" });
+      expect(restored.at(-1)).toEqual({ kind: "resume", file: older });
       await next.app.command("/session resume");
       narrow.feed("\x0f"); // Created 不沿用 Recent,选择创建时间最新的非当前会话。
       narrow.feed("\r");
       await tick();
-      narrow.feed("\r");
-      await tick();
-      expect(restored.at(-1)).toEqual({
-        kind: "resume",
-        file: join(dir, "22.jsonl"),
-        source: "history",
-      });
+      expect(restored.at(-1)).toEqual({ kind: "resume", file: join(dir, "22.jsonl") });
       await next.app.command("/session resume");
       narrow.feed("checkout 404");
       narrow.feed("\x17"); // Ctrl+W: 只显示已明确绑定当前目录的两个会话。
-      expect(next.menu()).toContain("Selected 1/2");
+      expect(next.menu()).toContain("1/2");
       narrow.feed("\x0e"); // Ctrl+N: 排除已清空显示名的会话,保留搜索文字。
-      expect(next.menu()).toContain("Selected 1/1");
-      expect(next.menu()).toContain("› checkout 404");
+      expect(next.menu()).toContain("1/1");
+      expect(next.menu()).toContain("Filter  checkout 404");
       narrow.feed("\x0f");
       narrow.feed("\x0f");
       narrow.feed("\r");
       await tick();
-      narrow.feed("\r");
-      await tick();
-      expect(restored.at(-1)).toEqual({ kind: "resume", file: older, source: "history" });
+      expect(restored.at(-1)).toEqual({ kind: "resume", file: older });
       expect(nextLog.events).toEqual(unchanged);
       expect(seen).toEqual([]);
       expect(next.app.draft()).toBe("Keep my draft");
       const savedBytes = readFileSync(older);
       await next.app.command("/session resume");
       narrow.feed('"CACHE TTL"');
-      expect(next.menu()).toContain("Selected 1/1");
+      expect(next.menu()).toContain("1/1");
       narrow.feed("\x1b");
       await next.app.command("/session resume");
       narrow.feed("THINKING_ONLY");
@@ -1175,11 +1251,11 @@ describe("命令选单", () => {
       expect(next.menu()).toContain("Delete session permanently?");
       expect(next.menu()).toContain("Keep session");
       narrow.feed("\r");
-      expect(next.menu()).toContain("› 00-旧 session");
+      expect(next.menu()).toContain("Filter  00-旧 session");
       expect(readFileSync(older)).toEqual(savedBytes);
       narrow.feed("\x04");
       narrow.feed("\x1b");
-      expect(next.menu()).toContain("› 00-旧 session");
+      expect(next.menu()).toContain("Filter  00-旧 session");
       narrow.feed("\x04");
       filesInUse = [older];
       narrow.feed("\x1b[B");
@@ -1187,13 +1263,13 @@ describe("命令选单", () => {
       expect(next.menu()).toContain("held by this app");
       expect(readFileSync(older)).toEqual(savedBytes);
       narrow.feed("\x1b");
-      expect(next.menu()).toContain("› 00-旧 session");
+      expect(next.menu()).toContain("Filter  00-旧 session");
       filesInUse = [];
       narrow.feed("\x04");
       narrow.feed("\x1b[B");
       narrow.feed("\r");
       expect(existsSync(older)).toBe(false);
-      expect(next.menu()).toContain("› 00-旧 session");
+      expect(next.menu()).toContain("Filter  00-旧 session");
       expect(next.menu()).toContain("no match");
       expect(nextLog.events).toEqual(unchanged);
       expect(restored).toHaveLength(restoredCount);

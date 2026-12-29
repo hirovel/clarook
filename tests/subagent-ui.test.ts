@@ -145,7 +145,7 @@ describe("子 agent 视图", () => {
       expect(main).toContain("background · running");
       expect(main).toContain("Parent can continue");
       // 状态栏:主会话与子会话两段,相加就是花费上限比较的那个数(同一个 sessionSpend)。
-      expect(main).toContain("cost ≈$0.01 + sub $0.03");
+      expect(main).toContain("≈$0.01 + sub $0.03");
       // 退出行与状态栏同一种写法,子会话的花费不漏。
       expect(app.exitSummary()).toMatch(/estimated ≈\$0\.01 \+ sub \$0\.03$/);
       expect(sessionSpend(log, sessions.logs(), () => price).estimate).toBeCloseTo(0.04, 12);
@@ -162,7 +162,7 @@ describe("子 agent 视图", () => {
       expect(tasks).toContain("1 req · ≈$0.03 · cache 87%");
       // 与对话卡片同一个名字;前台后台是属性。运行中的任务才提示停止。
       expect(tasks).toMatch(/sub #1 · Running · background/);
-      expect(tasks).toContain("x Stop task");
+      expect(tasks).toContain("x stop task");
       app.dialogInput("\r");
       expect(app.dialogLines().map(stripAnsi).join("\n")).toContain("No final result yet");
       // 日志页是人读的行,不是原样 JSON。
@@ -195,7 +195,7 @@ describe("子 agent 视图", () => {
       ).toHaveLength(2);
       // 都结束了:不再提示停止单个任务。
       await app.command("/tasks");
-      expect(app.dialogLines().map(stripAnsi).join("\n")).not.toContain("Stop task");
+      expect(app.dialogLines().map(stripAnsi).join("\n")).not.toContain("stop task");
     } finally {
       sessions.stopAll();
       app.agent.interrupt();
@@ -316,7 +316,7 @@ describe("子 agent 视图", () => {
     expect(app.children()).toHaveLength(1);
 
     // 调用行、引导线、完成态进度、尾窗提示
-    expect(doc).toContain("» task  scope=fork  统计 echo 两次");
+    expect(doc).toContain("✓ task  scope=fork  统计 echo 两次");
     expect(doc).toContain("┆ ✓ sub #1 · done · 2 steps · 1 tool call ·");
     expect(doc).toContain("last input 420");
     expect(doc).toContain("┆ sub-session"); // 完成后收起为一行
@@ -960,14 +960,14 @@ it("/tasks 详情:四种状态的首屏都有结论与花费,编号、路径与�
   const done = states[0]?.[0] ?? {};
   const full = whole(open(done, events));
   for (const kept of [
-    "Task: sub-1",
-    "Run: r1",
-    "Source session: /logs/parent.jsonl",
-    "Context: taskOnly · type: default",
-    "Log: /logs/child.jsonl",
-    "brief line 39",
+    /task +sub-1\n/,
+    /run +r1\n/,
+    /source session +\/logs\/parent\.jsonl/,
+    /context +taskOnly · type: default/,
+    /log +\/logs\/child\.jsonl/,
+    /brief line 39/,
   ])
-    expect(full).toContain(kept);
+    expect(full).toMatch(kept);
 
   // 日志:请求标题下面是这一步的回复、调用与结果;长结果与回执先折起,展开后每条都在。
   const view = open(done, [
@@ -1064,7 +1064,7 @@ it("/tasks 里给运行中的子 agent 写话:打字不触发单字母键,读到
     expect(page().length).toBeLessThanOrEqual(20);
     // 回列表再进来,没发的字还在。
     terminal.feed("\x1b");
-    expect(screen()).toContain("Selected 1/1");
+    expect(screen()).toContain("1/1");
     terminal.feed("\r");
     expect(screen()).toContain("fix lS只看解析器");
     terminal.feed("\r");

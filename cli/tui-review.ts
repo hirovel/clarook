@@ -2,6 +2,7 @@
 // 只在会话空闲、仓库根受信、.git 是真实目录时运行;git 只经 git-run.ts。审查者是 review 类型的子会话,
 // 与完成时审查同一套派发(工具、模型、步数、花费上限)。结果记成卡片,发现再作为一条不开新一轮的自动消息进主对话。
 // 审查者被步数上限停下时,review.ts 对它旁问一次,交出已确认的发现,卡片与消息标明不完整。
+
 import { randomUUID } from "node:crypto";
 import { now } from "../src/events.js";
 import type { EventLog } from "../src/log.js";
@@ -17,6 +18,7 @@ import {
 import { splitArgs } from "./templates.js";
 import { c } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
+import { failed, said } from "./tui-format.js";
 
 /** 每个会话日志同一时间至多一次 /review;phase 给状态栏用。 */
 const running = new WeakMap<EventLog, { abort: AbortController; phase: "git" | "review" }>();
@@ -69,24 +71,22 @@ export async function reviewCommand(ctx: TuiContext, arg: string): Promise<void>
   const control = ctx.deps.review;
   const log = ctx.log;
   if (!control) {
-    ctx.note(c.muted("Code review is not available in this view."));
+    ctx.note(said("Code review is not available in this view."));
     return;
   }
   if (running.has(log)) {
-    ctx.note(c.muted("A code review is already running; Esc stops it."));
+    ctx.note(said("A code review is already running; Esc stops it."));
     return;
   }
   if (ctx.work.busy) {
     ctx.note(
-      c.danger(
-        "/review runs only while the session is idle; wait for the turn or press Esc first.",
-      ),
+      failed("/review runs only while the session is idle; wait for the turn or press Esc first."),
     );
     return;
   }
   const args = reviewArgs(arg);
   if (!args) {
-    ctx.note(c.danger(REVIEW_USAGE));
+    ctx.note(failed(REVIEW_USAGE));
     return;
   }
   // 门槛:不启动任何进程;不过时说原因。
@@ -97,7 +97,7 @@ export async function reviewCommand(ctx: TuiContext, arg: string): Promise<void>
   }
   const refused = control.refusal();
   if (refused) {
-    ctx.note(c.danger(`Code review not started: ${refused}.`));
+    ctx.note(failed(`Code review not started: ${refused}.`));
     return;
   }
   const entry = { abort: new AbortController(), phase: "git" as "git" | "review" };
@@ -114,11 +114,11 @@ export async function reviewCommand(ctx: TuiContext, arg: string): Promise<void>
       { ...ctx.deps.git, signal: entry.abort.signal },
     );
     if (entry.abort.signal.aborted) {
-      if (ctx.active()) ctx.note(c.muted("Code review stopped before the reviewer started."));
+      if (ctx.active()) ctx.note(said("Code review stopped before the reviewer started."));
       return;
     }
     if (!read.ok) {
-      ctx.note(c.danger(read.message));
+      ctx.note(failed(read.message));
       return;
     }
     const changes = read.changes;
@@ -129,9 +129,7 @@ export async function reviewCommand(ctx: TuiContext, arg: string): Promise<void>
       const within = changes.paths
         ? ` in the paths given after -- (${changes.paths.join(", ")})`
         : "";
-      ctx.note(
-        c.muted(`Nothing to review: no changes${within} against ${base}. Nothing was sent.`),
-      );
+      ctx.note(said(`Nothing to review: no changes${within} against ${base}. Nothing was sent.`));
       return;
     }
     entry.phase = "review";
@@ -151,7 +149,7 @@ export async function reviewCommand(ctx: TuiContext, arg: string): Promise<void>
     );
     if (!outcome.ok) {
       // 花费上限在 git 之后才到:没有开始,不留卡片,只说一行。其余失败已记成卡片。
-      if (!outcome.started) ctx.note(c.danger(`Code review not started: ${outcome.reason}.`));
+      if (!outcome.started) ctx.note(failed(`Code review not started: ${outcome.reason}.`));
       return;
     }
     const message = {
@@ -170,7 +168,7 @@ export async function reviewCommand(ctx: TuiContext, arg: string): Promise<void>
       } catch (error) {
         if (ctx.active())
           ctx.note(
-            c.danger(`The findings were not added to the conversation: ${errorMessage(error)}`),
+            failed(`The findings were not added to the conversation: ${errorMessage(error)}`),
           );
       }
     };

@@ -7,6 +7,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- `/trust` reviews the project resources of the current folder and trusts it without leaving the session. It opens the same page as at startup.
 - In a trusted git repository, files that change while the model runs a shell command are listed in `/diff` as `changed while bash ran`, `/files` can restore them byte for byte, and a turn that changed files only this way is reviewed too when `review` is on. For this, `git status` runs before and after each shell command. Ignored files, files a git filter rewrites and commands that change more than 500 files are not covered; the manual lists the limits. Nothing sent to the model changes, and `fileHistory` turns it off.
 - `clarook inspect` opens the inspector in a second terminal and follows a running session, or shows a closed one. It is read-only and updates after each reply, sub-agents included.
 - Each row of the request list has a bar for that request's input, drawn against the largest of the session: solid came from the cache, light was read again. `/inspect usage` lists the five tool results that added the most, and the request that first carried each.
@@ -27,6 +28,13 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- The area below the input is two lines. What Clarook is doing is on the left, the readings on the right; readings that do not fit are left out. The model and the git branch are written once, in the top line, together with the working directory. `statusWidgets` still chooses the readings, and a list of your own is never shortened.
+- A tool call and its result share one line. `»` marks a running call; the same line then changes to `✓` or `✗` and gains the line count and the time. Results of calls that run at the same time appear under their own call.
+- The last answer of each turn is no longer folded when newer steps arrive. Only the steps before it fold, to one line each, with the figures aligned on the right.
+- Replies draw tables without a frame and code blocks without the fence lines. A wrapped line of code keeps its indentation.
+- Dialogs, lists and inspector pages follow one layout: the same left margin, one faint line above a panel, one cursor and one color for the selected row, one ellipsis, and the same words for the same keys. `/diff` has line numbers, the columns of the request list line up, and the colors in the legend of the timeline match its bars. The cache hit of each request is visible at every width, compaction requests included.
+- `/help` opens as a page at its first line, with the everyday commands first. The command menu uses the same order.
+- The session lists use the first message you sent as the title and show the last one next to it. Enter continues the session with its recorded settings; `Alt+S` opens the other choices.
 - Ctrl+C on the exit question exits.
 - Esc during a turn puts messages that were waiting back into the input, in order and in front of a draft. They used to stay paused until `/session inputs`. The text comes back as you typed it, also with `Alt+↑`: `@file` and templates are no longer expanded, so sending it again does not attach a file twice.
 - `clarook resume`, `continue`, `login`, `logout`, `install` and `remove` print the command to use and exit when at most one more word follows, instead of being sent to the model as a task. `clarook once -p "..."` still sends such a word.
@@ -37,6 +45,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- After `/files` restored something, typing a command replaces the suggested note in the input instead of being added to it.
+- `/tools` no longer counts tools that are not sent, and says why they are not.
 - Clarook runs git only in repositories that git itself accepts as yours (`safe.directory`). With `projectTrust: always`, a repository that another user of the machine had placed in a parent folder was accepted.
 - `clarook replay` no longer passes terminal control sequences from a session file's model names to the terminal.
 - Text you type right after sending a message no longer lands behind the text you just sent, which Enter would then have sent again. It was most likely while a large `@image` was being prepared.

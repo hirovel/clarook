@@ -4,8 +4,14 @@ import { plural } from "./inspector-format.js";
 import { keyLabel } from "./keybindings.js";
 import { fileUrl, osc8 } from "./terminal-extras.js";
 import { c, G, selectedText } from "./theme.js";
-import { type DiffLine, diffLines, hunks, numberedDiff } from "./tools/diff.js";
+import { type DiffLine, diffLines, hunks, type NumberedLine, numberedDiff } from "./tools/diff.js";
+import { hangLine } from "./tui-block.js";
 import { stripTerminalSequences, visibleFormatChars } from "./ui/index.js";
+
+/** 回执的行首记号:说明用 ·,出错用 ✗。正文从第 3 列起,多行时后面的行也缩到这一列。 */
+const marked = (mark: string, text: string) => `${mark} ${text.replace(/\n/g, "\n  ")}`;
+export const said = (text: string): string => c.muted(marked(G.note, text));
+export const failed = (text: string): string => c.danger(marked(G.err, text));
 
 /** 单行设置输入保留粘贴正文,过滤终端标记和控制字符。 */
 export function printableInput(data: string): string {
@@ -99,8 +105,8 @@ export function textDiff(
   return detailLines(diffText(diffLines(oldText, newText)), view);
 }
 
-/** 已算好的行级 diff 按改动段排版;/diff 与工具详情共用同一种样子。 */
-export function diffText(lines: DiffLine[]): string[] {
+/** 只有片段、不知道行号的 diff 按改动段排版。 */
+function diffText(lines: DiffLine[]): string[] {
   return hunks(lines).map((line) => {
     const text = contentLine(line.text);
     return line.kind === "-"
@@ -111,18 +117,25 @@ export function diffText(lines: DiffLine[]): string[] {
   });
 }
 
-/** 已经写进文件的改动:带行号与上下文,段与段之间空一行标记。 */
-export function appliedDiff(diff: string): string {
-  const parts = numberedDiff(diff);
+/**
+ * 带行号的改动段,编辑卡片与 /diff 共用:行号右对齐、最淡色,增行与上下文写新行号,删行写旧行号;段与段之间一行 …。
+ * 给宽度时长行折行,续行回到正文的列。
+ */
+export function numberedText(parts: NumberedLine[][], wrapAt?: number): string[] {
   const width = String(parts.flat().reduce((most, { line }) => Math.max(most, line), 0)).length;
-  const lines = parts.flatMap((part, i) => [
+  return parts.flatMap((part, i) => [
     ...(i > 0 ? [c.subtle(`${" ".repeat(width)} …`)] : []),
-    ...part.map(({ kind, text, line, noNewline }) => {
-      const shown = `${String(line).padStart(width)} ${kind} ${contentLine(text)}${noNewline ? "  (no newline at end of file)" : ""}`;
-      return kind === "-" ? DEL(shown) : kind === "+" ? ADD(shown) : c.subtle(shown);
+    ...part.flatMap(({ kind, text, line, noNewline }) => {
+      const paint = kind === "-" ? DEL : kind === "+" ? ADD : c.subtle;
+      const shown = `${c.subtle(String(line).padStart(width))} ${paint(`${kind} ${contentLine(text)}${noNewline ? "  (no newline at end of file)" : ""}`)}`;
+      return wrapAt === undefined ? [shown] : hangLine(shown, wrapAt, width + 3);
     }),
   ]);
-  return detailLines(lines, "preview").join("\n");
+}
+
+/** 已经写进文件的改动:带行号与上下文。 */
+export function appliedDiff(diff: string): string {
+  return detailLines(numberedText(numberedDiff(diff)), "preview").join("\n");
 }
 
 type EditPreviewItem = { oldText: string; newText: string; replaceAll?: unknown };

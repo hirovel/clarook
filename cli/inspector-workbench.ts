@@ -33,7 +33,7 @@ import { K, keyLabel } from "./keybindings.js";
 import { SECTION_LABELS } from "./prompt.js";
 import { c, G, selectedText } from "./theme.js";
 import { visibleSourceText } from "./tui-format.js";
-import { truncateToWidth } from "./ui/index.js";
+import { stripTerminalSequences, truncateToWidth, visibleWidth } from "./ui/index.js";
 
 export type WorkbenchRow =
   | { kind: "system"; row: CompositionRow; tok: number; sections: string[]; edited: boolean }
@@ -312,7 +312,15 @@ function roleOf(m: Message): string {
 function describe(
   events: readonly AgentEvent[],
   r: WorkbenchRow,
-): { sign: string; role: string; text: string; faint: boolean; gold?: boolean } {
+): {
+  sign: string;
+  role: string;
+  text: string;
+  /** 截短正文时仍留在行尾的一段(调用名)。 */
+  tail?: string;
+  faint: boolean;
+  gold?: boolean;
+} {
   switch (r.kind) {
     case "system":
       return {
@@ -390,7 +398,7 @@ function describe(
           sign: edited ? G.edited : G.body,
           role: "result",
           text: m.isError
-            ? `${G.err} ${m.name} · ${summaryLine(contentText(m.content, { images: true }), 60)}`
+            ? `${G.err} ${m.name} · ${preview(contentText(m.content, { images: true }))}`
             : `${m.name} · ${plural(lines, "line")}`,
           faint: false,
           ...(edited && { gold: true }),
@@ -398,13 +406,13 @@ function describe(
       }
       if (m.role === "assistant") {
         const calls = m.toolCalls.map((t) => t.name).join(" ");
-        const text = m.content
-          ? `${summaryLine(contentText(m.content, { images: true }), 60)}${calls ? `  ${G.call} ${calls}` : ""}`
-          : `${G.call} ${calls}`;
         return {
           sign: edited ? G.edited : m.content ? " " : G.call,
           role: "assistant",
-          text,
+          text: m.content
+            ? preview(contentText(m.content, { images: true }))
+            : `${G.call} ${calls}`,
+          ...(m.content && calls && { tail: `  ${G.call} ${calls}` }),
           faint: false,
           ...(edited && { gold: true }),
         };
@@ -414,13 +422,16 @@ function describe(
       return {
         sign: edited ? G.edited : m.role === "user" && !environment ? G.you : "·",
         role: environment ? "environment" : roleOf(m),
-        text: summaryLine(m.content, 80),
+        text: preview(m.content),
         faint: false,
         ...(edited && { gold: true }),
       };
     }
   }
 }
+
+/** 首个非空行,不在这里截短:截短与省略号只由 workbenchLine 按列宽做一次。 */
+const preview = (content: string): string => summaryLine(content, Number.POSITIVE_INFINITY);
 
 const BAR = 10;
 const FIXED_WIDTH = 2 + 2 + 11 + 1 + 6 + 2 + BAR;
@@ -437,7 +448,7 @@ function summaryPreview(content: string): string {
     .split("\n")
     .map((l) => l.trim())
     .find((l) => l && !l.startsWith("["));
-  return line ? summaryLine(line, 80) : summaryLine(content, 80);
+  return preview(line ?? content);
 }
 
 /** 默认行展示内容与占用;事件引用只供操作定位和显式诊断。 */
@@ -449,14 +460,14 @@ export function workbenchLine(
   const { selected, width } = opts;
   if (r.kind === "records") {
     const count = r.upTo - r.from;
-    const text = `⋯ ${plural(count, "log record")} · ${K.enter} inspect`;
-    return `${selected ? selectedText(G.cursor) : " "}   ${(selected ? selectedText : c.subtle)(truncateToWidth(text, width - 4, "…"))}`;
+    const text = `⋯ ${plural(count, "log record")} · not in the input`;
+    return `${selected ? selectedText(G.cursor) : " "}   ${(selected ? selectedText : c.subtle)(truncateToWidth(text, width - 4))}`;
   }
   if (r.kind === "prefix") {
     const text = `${r.through === undefined ? "no unchanged text prefix" : "same text prefix above"} · ≈${fmtTok(r.tok)} text tok${r.broken && r.reason ? ` · ${r.reason} changes text below` : ""}`;
     const side = Math.max(2, Math.floor((width - text.length - 2) / 2));
     const line = `${"┈".repeat(side)} ${text} ${"┈".repeat(Math.max(2, width - side - text.length - 2))}`;
-    return (r.broken ? c.notice : c.subtle)(truncateToWidth(line, width, "…"));
+    return (r.broken ? c.notice : c.subtle)(truncateToWidth(line, width));
   }
   const d = describe(events, r);
   const cursor = selected ? selectedText(G.cursor) : " ";
@@ -468,7 +479,12 @@ export function workbenchLine(
           Math.min(BAR, Math.max(1, Math.round((r.tok / Math.max(1, opts.maxTok)) * BAR))),
         );
   const previewWidth = Math.max(10, width - FIXED_WIDTH);
-  const body = `${d.role.padEnd(10)} ${truncateToWidth(d.text, previewWidth, "…", true)} ${tok.padStart(5)}  ${bar}`;
+  // 调用名留在行尾:先截正文,名字太长时最多占一半。
+  const tail = truncateToWidth(d.tail ?? "", Math.floor(previewWidth / 2));
+  const text = truncateToWidth(d.text, previewWidth - visibleWidth(tail)) + tail;
+  // 截断会带颜色复位:去掉它,行尾的数字与条才和正文同色。
+  const shown = stripTerminalSequences(truncateToWidth(text, previewWidth, "…", true));
+  const body = `${d.role.padEnd(10)} ${shown} ${tok.padStart(5)}  ${bar}`;
   const sign = d.gold ? c.notice(d.sign) : d.faint ? c.subtle(d.sign) : c.muted(d.sign);
   const tone = selected ? selectedText(body) : d.faint ? c.subtle(body) : c.muted(body);
   return `${cursor} ${sign.padEnd(1)} ${tone}`;
@@ -487,7 +503,7 @@ export function previewLines(
       .split("\n")
       .filter((l) => l.trim())
       .slice(0, opts.lines)
-      .map((l) => c.muted(`  ${truncateToWidth(l, opts.width - 2, "…")}`));
+      .map((l) => c.muted(`  ${truncateToWidth(l, opts.width - 2)}`));
   const out: string[] = [];
   switch (r.kind) {
     case "records":
@@ -569,7 +585,7 @@ export function previewLines(
         out.push(
           ...m.toolCalls.map((t) =>
             c.muted(
-              `  ${G.call} ${t.name}  ${truncateToWidth(JSON.stringify(t.args), opts.width - 12, "…")}`,
+              `  ${G.call} ${t.name}  ${truncateToWidth(JSON.stringify(t.args), opts.width - 12)}`,
             ),
           ),
         );

@@ -1171,7 +1171,7 @@ export const SETTINGS: readonly SettingDef[] = [
       { label: "3", note: "the newest three open" },
       { label: "10", note: "the newest ten open" },
     ],
-    note: "newest steps stay open, older ones fold to a ledger line · 0 never",
+    note: "newest steps stay open, older ones fold to one line; the last answer of a turn stays open · 0 never",
     builtin: 3,
     scope: "now",
   },

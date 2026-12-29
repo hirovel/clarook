@@ -620,6 +620,9 @@ function scan(
   return { prefix, kept, seen, overflowed: false, exhausted: true };
 }
 
+/** 缺省的省略号自己用暗色:淡色的一行不会以一个亮点收尾。 */
+const FAINT_ELLIPSIS = "\x1b[2m…\x1b[22m";
+
 /**
  * 截到 maxWidth 列以内,放不下时以省略号结尾。pad 为真时用空格补到 maxWidth。
  * 截断处先关掉开着的超链接并重置样式,省略号不带原文的颜色。
@@ -627,7 +630,7 @@ function scan(
 export function truncateToWidth(
   text: string,
   maxWidth: number,
-  ellipsis = "...",
+  ellipsis = FAINT_ELLIPSIS,
   pad = false,
 ): string {
   if (maxWidth <= 0) return "";

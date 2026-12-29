@@ -9,10 +9,91 @@ export type Command = {
   readOnly?: true;
 };
 
+/**
+ * 书写次序就是显示次序:斜杠菜单、命令面板与 /help 都照这里排,不按字母。
+ * 每天用的在前,偶尔用的居中,接入与维护用的(mcp、resources、reload、llama)在最后。
+ * help 不放第一行:开场那一行已经写着 /help,第一行是空着按回车会执行的那一条,留给最常用的。
+ */
 const BUILTIN_COMMANDS = [
+  {
+    name: "settings",
+    description:
+      "Every setting, for this session or saved defaults, with recommended values and presets",
+  },
+  { name: "model", description: "Switch model; the list can ask the provider" },
+  {
+    name: "inspect",
+    description: "Look inside: requests, events, context, usage, prompt, tools, sessions",
+    readOnly: true,
+  },
+  { name: "diff", description: "What write and edit changed in files this session, as diffs" },
+  {
+    name: "files",
+    description: "Restore files changed by write and edit, or undo the last restore",
+  },
+  {
+    name: "pipeline",
+    description: "The session's pipeline as a diagram: see each stage and swap its parts",
+  },
+  {
+    name: "session",
+    description:
+      "Name a session, browse routes, extract, duplicate, export, resume or change directory",
+    readOnly: true,
+  },
+  { name: "compact", description: "Compact the context now; words after it are instructions" },
+  {
+    name: "review",
+    description:
+      "An independent reviewer checks the working tree's changes; base REF reviews since a branch, -- PATH limits it to paths",
+  },
+  {
+    name: "tasks",
+    description: "View task progress, results and logs; stop tasks and background processes",
+    readOnly: true,
+  },
+  {
+    name: "goal",
+    description: "Work toward a condition; after each turn a check decides whether to continue",
+  },
+  {
+    name: "loop",
+    description: "Run a prompt every few minutes or hours; /loop lists and stops loops",
+  },
+  {
+    name: "btw",
+    description: "Ask a side question about the conversation; the answer is not added to it",
+  },
+  {
+    name: "edit",
+    description:
+      "Edit the context: pick a message, then view, edit, compare, restore, drop, rewind",
+  },
+  {
+    name: "set",
+    description:
+      "Quick switch for this session: compaction, execution, steering, effort, tool prompts",
+  },
+  { name: "tools", description: "Turn tools on or off for this session" },
+  { name: "copy", description: "Copy the last reply or one of its code blocks", readOnly: true },
+  {
+    name: "shell",
+    description: "Prepare a shell command; choose whether its output enters context",
+  },
+  { name: "memory", description: "Cross-session memory: show, forget one, clear" },
+  {
+    name: "login",
+    description: "Add a provider key: pick the provider, paste, checked, saved",
+    readOnly: true,
+  },
+  {
+    name: "trust",
+    description: "Review this folder's project resources, then trust it without restarting",
+  },
   { name: "help", description: "List the commands, shell input and main keys", readOnly: true },
+  { name: "stop", description: "Interrupt the running turn", readOnly: true },
+  { name: "quit", description: "Quit", readOnly: true },
   { name: "mcp", description: "View MCP connection status, tools and sources" },
-  { name: "llama", description: "Load, unload and download llama.cpp router models" },
   {
     name: "resources",
     description: "View prepared resource sources, saved instructions and diagnostics",
@@ -22,79 +103,7 @@ const BUILTIN_COMMANDS = [
     name: "reload",
     description: "Reload resources and local ESM extensions while the session task tree is idle",
   },
-  {
-    name: "inspect",
-    description: "Look inside: requests, events, context, usage, prompt, tools, sessions",
-    readOnly: true,
-  },
-  {
-    name: "set",
-    description:
-      "Quick switch for this session: compaction, execution, steering, effort, tool prompts",
-  },
-  {
-    name: "settings",
-    description:
-      "Every setting, for this session or saved defaults, with recommended values and presets",
-  },
-  {
-    name: "pipeline",
-    description: "The session's pipeline as a diagram: see each stage and swap its parts",
-  },
-  {
-    name: "edit",
-    description:
-      "Edit the context: pick a message, then view, edit, compare, restore, drop, rewind",
-  },
-  { name: "model", description: "Switch model; the list can ask the provider" },
-  {
-    name: "login",
-    description: "Add a provider key: pick the provider, paste, checked, saved",
-    readOnly: true,
-  },
-  { name: "tools", description: "Turn tools on or off for this session" },
-  {
-    name: "tasks",
-    description: "View task progress, results and logs; stop tasks and background processes",
-    readOnly: true,
-  },
-  {
-    name: "session",
-    description:
-      "Name a session, browse routes, extract, duplicate, export, resume or change directory",
-    readOnly: true,
-  },
-  {
-    name: "files",
-    description: "Restore files changed by write and edit, or undo the last restore",
-  },
-  { name: "diff", description: "What write and edit changed in files this session, as diffs" },
-  {
-    name: "review",
-    description:
-      "An independent reviewer checks the working tree's changes; base REF reviews since a branch, -- PATH limits it to paths",
-  },
-  {
-    name: "btw",
-    description: "Ask a side question about the conversation; the answer is not added to it",
-  },
-  {
-    name: "loop",
-    description: "Run a prompt every few minutes or hours; /loop lists and stops loops",
-  },
-  {
-    name: "goal",
-    description: "Work toward a condition; after each turn a check decides whether to continue",
-  },
-  { name: "memory", description: "Cross-session memory: show, forget one, clear" },
-  { name: "compact", description: "Compact the context now; words after it are instructions" },
-  { name: "copy", description: "Copy the last reply or one of its code blocks", readOnly: true },
-  {
-    name: "shell",
-    description: "Prepare a shell command; choose whether its output enters context",
-  },
-  { name: "stop", description: "Interrupt the running turn", readOnly: true },
-  { name: "quit", description: "Quit", readOnly: true },
+  { name: "llama", description: "Load, unload and download llama.cpp router models" },
 ] as const satisfies readonly Command[];
 
 /** 内置命令的名字;分发处按它做穷尽检查,表里加了命令而分发漏了分支时编译报错。 */
