@@ -10,7 +10,7 @@ import {
 } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
 import { originalCall } from "../src/history.js";
-import { childDisplayOrder, isIdentity } from "../src/subagent.js";
+import { childDisplayOrder, isOwnIdentity } from "../src/subagent.js";
 import { isGoalCheck } from "./goal.js";
 import { fmtMs } from "./inspector-format.js";
 import { c } from "./theme.js";
@@ -77,6 +77,40 @@ export function claimedMessages(e: AgentEvent): number {
 /** 主线上相邻活动之间短于这个值的空隙不单列,算进汇总的 other。 */
 const GAP_MS = 50;
 
+/** 子日志里的一次运行:task/start 在 from,到 to 之前为止;正常结束时 to 是它的 task/end。 */
+export type ChildRun = {
+  start: Extract<AgentEvent, { type: "task/start" }>;
+  end?: Extract<AgentEvent, { type: "task/end" }>;
+  from: number;
+  to: number;
+};
+
+/** 事件数组冻结、追加即换新引用,所以按数组记住,回放与逐帧渲染不重扫。 */
+const runsMemo = new WeakMap<readonly AgentEvent[], ChildRun[]>();
+
+/** 一份子日志里的各次运行。一次接一次;没有结束事实的(进程被杀)到下一次开始为止。派发时抄进来的历史不算。 */
+export function childRuns(events: readonly AgentEvent[]): ChildRun[] {
+  const known = runsMemo.get(events);
+  if (known) return known;
+  const runs: ChildRun[] = [];
+  let open: ChildRun | undefined;
+  for (let i = Math.max(0, events.findIndex(isOwnIdentity)); i < events.length; i++) {
+    const e = events[i] as AgentEvent;
+    if (e.type !== "task/start" && e.type !== "task/end") continue;
+    if (open) Object.assign(open, { to: i, ...(e.type === "task/end" && { end: e }) });
+    open = undefined;
+    if (e.type === "task/end") continue;
+    open = { start: e, from: i, to: events.length };
+    runs.push(open);
+  }
+  runsMemo.set(events, runs);
+  return runs;
+}
+
+/** 派发这次运行的调用:origin 是父日志里调用所在的下标。 */
+export const startedBy = ({ start }: ChildRun): string[] =>
+  start.callId === undefined ? [] : [`${start.origin}:${start.callId}`];
+
 /**
  * 每个回合开始的那条消息的下标。一个回合从发出请求之前的那条消息算起:
  * - 插话、计划复述、事实附注由先落盘的决定认领,不另起回合;认领数在下一次请求时清零。
@@ -90,7 +124,7 @@ export function turnStarts(events: readonly AgentEvent[]): number[] {
   let claimed = 0;
   let pending: number | undefined;
   // 子会话日志开头是派发时复制的继承历史,不是它自己的回合:从它自己的身份事件数起。
-  const own = events.findIndex((e) => isIdentity(e) && e.payload.inherited !== true);
+  const own = events.findIndex(isOwnIdentity);
   events.forEach((e, i) => {
     if (i < own) return;
     claimed += claimedMessages(e);
@@ -145,7 +179,7 @@ type Span = Omit<TimelineRow, "start" | "duration"> & { from: number; to: number
 export type TimelineIndex = {
   starts: readonly number[];
   replies: ReadonlyMap<number, Reply>;
-  runs: { begin: number; events: readonly AgentEvent[]; from: number; number?: number }[];
+  runs: (ChildRun & { events: readonly AgentEvent[]; number?: number })[];
   started: ReadonlySet<string>;
 };
 
@@ -184,11 +218,10 @@ export function timelineIndex(
   const started = new Set<string>();
   children.forEach((list, child) => {
     const number = numbers[child];
-    list.forEach((e, from) => {
-      if (e.type !== "task/start") return;
-      if (e.callId !== undefined) started.add(`${e.origin}:${e.callId}`);
-      runs.push({ begin: time(e.at), events: list, from, ...(number !== undefined && { number }) });
-    });
+    for (const run of childRuns(list)) {
+      for (const call of startedBy(run)) started.add(call);
+      runs.push({ ...run, events: list, ...(number !== undefined && { number }) });
+    }
   });
   return { starts: turnStarts(events), replies, runs, started };
 }
@@ -227,19 +260,10 @@ function childSpans(
   priceFor: ((model: string) => Price | undefined) | undefined,
 ): Span[] {
   const spans: Span[] = [];
-  for (const { begin, events, from: i, number } of runs) {
-    if (!(begin >= from && begin < to)) continue;
-    const start = events[i];
-    if (start?.type !== "task/start") continue;
-    let requests = 0;
-    let j = i + 1;
-    for (; j < events.length; j++) {
-      const e = events[j] as AgentEvent;
-      if (e.type === "request") requests += 1;
-      if (e.type === "task/end" && e.run === start.run) break;
-    }
-    const end = events[j];
-    if (end?.type !== "task/end") continue;
+  for (const { start, end, events, from: i, to: j, number } of runs) {
+    const begin = time(start.at);
+    if (!(begin >= from && begin < to) || !end) continue;
+    const requests = events.slice(i, j).filter((e) => e.type === "request").length;
     const cost = partCost(events, i, j, () => true, priceFor);
     spans.push({
       kind: "child",

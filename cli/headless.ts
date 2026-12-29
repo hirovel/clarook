@@ -329,15 +329,8 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       if (errors.length) throw new AggregateError(errors, "Session cleanup failed");
     }));
 
-  const crash = (kind: string) => (error: unknown) => {
-    process.exitCode = 1;
-    const detail = `${kind}: ${detailOf(error)}`;
-    if (fatalDetail) {
-      console.error(detail);
-      return;
-    }
-    // 先失效普通输出,再取消;观察者重入不能恢复正常入口或覆盖原始fatal原因。
-    fatalDetail = detail;
+  /** 三样各自取消:一个抛错不拦住后面的。 */
+  const cancelWork = () => {
     for (const stop of [
       () => work?.cancelPreparation(),
       () => agent?.interrupt(),
@@ -349,6 +342,17 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
         console.error(`Cancellation failed: ${detailOf(error)}`);
       }
     }
+  };
+  const crash = (kind: string) => (error: unknown) => {
+    process.exitCode = 1;
+    const detail = `${kind}: ${detailOf(error)}`;
+    if (fatalDetail) {
+      console.error(detail);
+      return;
+    }
+    // 先失效普通输出,再取消;观察者重入不能恢复正常入口或覆盖原始fatal原因。
+    fatalDetail = detail;
+    cancelWork();
     void close().then(
       () => {
         console.error(fatalDetail);
@@ -372,17 +376,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
         shutdown.abort();
       } else interruption ??= { signal, code };
       failureCode = 1;
-      for (const stop of [
-        () => work?.cancelPreparation(),
-        () => agent?.interrupt(),
-        () => sessions.stopAll(),
-      ]) {
-        try {
-          stop();
-        } catch (error) {
-          console.error(`Cancellation failed: ${detailOf(error)}`);
-        }
-      }
+      cancelWork();
     });
 
   async function run(): Promise<void> {

@@ -292,15 +292,7 @@ async function positionActions(ctx: TuiContext, position: number): Promise<void>
   if (picked.row.label === "Preview input") {
     const { input, tools } = ctx.agent.previewHistory(position);
     const body = `Preview only. Sending may append context or compact history.\nCurrent runtime resources stay selected.\nSource event #${position}\n\n${JSON.stringify({ ...input, tools }, null, 2)}`;
-    ctx.dialog.open(
-      textReview(
-        "Route input preview",
-        body,
-        () => ctx.deps.terminal.rows,
-        () => ctx.dialog.close(),
-        () => ctx.tui.requestRender(),
-      ),
-    );
+    ctx.dialog.open(textReview(ctx, "Route input preview", body));
   } else if (picked.row.label === "Edit label") {
     ctx.dialog.open(
       new TextEditor(

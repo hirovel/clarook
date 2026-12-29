@@ -431,12 +431,11 @@ export class SessionSetupReview implements Component {
 }
 
 export function textReview(
+  ctx: TuiContext,
   title: string,
   /** 给函数时每次渲染按正文宽度重取,内容可以在打开期间变化(例如等待中的回答)。 */
   text: string | ((width: number) => string),
-  rows: () => number,
-  close: () => void,
-  change: () => void,
+  close = () => ctx.dialog.close(),
   /** 读完还有下一步的页:回车也往下走,提示写这句,不写 back。 */
   next?: string,
 ): Component {
@@ -447,7 +446,7 @@ export function textReview(
       const inner = Math.max(1, width - 4);
       const body = typeof text === "function" ? text(inner) : text;
       const lines = body.split("\n").flatMap((line) => wrapTextWithAnsi(line, inner));
-      const visible = pager.fit(lines, Math.max(1, rows() - 4));
+      const visible = pager.fit(lines, Math.max(1, ctx.deps.terminal.rows - 4));
       return [
         ` ${truncateToWidth(c.bold(title), inner)}`,
         "",
@@ -459,7 +458,7 @@ export function textReview(
       if (pressed(data, "tui.select.cancel") || (next && pressed(data, "tui.select.confirm")))
         close();
       else pager.scroll(data) || pager.line(data);
-      change();
+      ctx.tui.requestRender();
     },
   };
 }

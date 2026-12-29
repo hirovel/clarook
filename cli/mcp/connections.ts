@@ -298,20 +298,18 @@ export class Connection {
         await this.client.close();
         this.status.phase = "closed";
         delete this.status.error;
-        this.requests.clear();
-        this.active = undefined;
-        this.owners.clear();
-        this.listeners.clear();
       })
       .catch((error) => {
         this.status.phase = "failed";
         this.status.error = `cleanup failed: ${(error as Error).message}`;
+        this.closing = undefined;
+        throw error;
+      })
+      .finally(() => {
         this.requests.clear();
         this.active = undefined;
         this.owners.clear();
         this.listeners.clear();
-        this.closing = undefined;
-        throw error;
       });
     return this.closing;
   }

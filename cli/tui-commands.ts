@@ -1002,15 +1002,7 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
             `\n${call.name} · ${call.id} · event #${event}\n${contentText((result ?? recovery)?.content ?? "", { images: true })}\n\nArguments\n${JSON.stringify(call.args, null, 2)}`,
         ),
       ].join("\n\n");
-      ctx.dialog.open(
-        textReview(
-          "Recovery · results unknown",
-          body,
-          () => ctx.deps.terminal.rows,
-          () => ctx.dialog.close(),
-          () => ctx.tui.requestRender(),
-        ),
-      );
+      ctx.dialog.open(textReview(ctx, "Recovery · results unknown", body));
       return;
     }
     case "inputs": {
@@ -1121,13 +1113,7 @@ async function sessionCommand(ctx: TuiContext, arg: string, selectSource = false
           confirm: async (preview) => {
             ctx.hideLoader();
             await openDialog<void>(ctx, (done) =>
-              textReview(
-                "Share session",
-                sharePreviewText(preview),
-                () => ctx.deps.terminal.rows,
-                done,
-                () => ctx.tui.requestRender(),
-              ),
+              textReview(ctx, "Share session", sharePreviewText(preview), done),
             );
             const picked = await choose(ctx, title("Upload this session?", "secret GitHub gist"), [
               { label: "Do not upload", note: "nothing leaves this machine", current: true },
@@ -1908,6 +1894,7 @@ async function dispatch(
     case "resources":
       ctx.dialog.open(
         textReview(
+          ctx,
           "Session resources",
           resourcesText({
             events: ctx.log.events,
@@ -1917,9 +1904,6 @@ async function dispatch(
             ...(ctx.deps.resources && { prepared: ctx.deps.resources }),
             ...(ctx.deps.mcp && { statuses: ctx.deps.mcp.statuses() }),
           }),
-          () => ctx.deps.terminal.rows,
-          () => ctx.dialog.close(),
-          () => ctx.tui.requestRender(),
         ),
       );
       break;

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
+import { runEvents } from "../cli/task-view.js";
 import { createBashTool } from "../cli/tools/bash.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { childEventLines } from "../cli/tui-child.js";
@@ -649,6 +650,20 @@ describe("子 agent 视图", () => {
         owned.recording?.flush();
         owned.recording?.dispose();
       }
+
+      // 第一次运行的进程被杀、没有结束事实时,它的读数到续聊开始为止,不算进续聊的请求。
+      const child1 = EventLog.load(join(dir, `parent-${firstId}.jsonl`)).events;
+      const cut = child1.findIndex((e) => e.type === "task/end");
+      const killed = child1.filter((_, index) => index !== cut);
+      const context = { deps: { tasks: { logFor: () => ({ events: killed }) } } };
+      const requests = killed.flatMap((e) =>
+        e.type === "task/start"
+          ? runEvents(context as never, { run: e.run } as never).own.filter(
+              (own) => own.type === "request",
+            ).length
+          : [],
+      );
+      expect(requests).toEqual([1, 1]);
 
       // 第二个子会话的文件不在了:照常画剩下的那行,合计不完整就不写;第三个仍叫 #3,不前移。
       const second = readdirSync(dir)

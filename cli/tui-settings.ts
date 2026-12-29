@@ -566,6 +566,14 @@ export async function changeSetting(
   /** 恢复缺省:存进配置时清掉这个键(跟随内置缺省),value 仍是当前的内置值,用于回执与记录。 */
   follow = false,
 ): Promise<SettingChange> {
+  const record = (applied: SetupScope) =>
+    ctx.log.append({
+      type: "ext/event",
+      at: now(),
+      source: "setup",
+      kind: "setting",
+      payload: { key: def.key, value, scope: applied },
+    });
   try {
     validate(def, value);
     if (def.key === "compactionPrompt") await loadSummaryPrompt(String(value), ctx.cwd);
@@ -580,13 +588,7 @@ export async function changeSetting(
           "Saving is not available here. Use This session to make a temporary change.",
         );
       await save(def.key, follow ? undefined : value);
-      ctx.log.append({
-        type: "ext/event",
-        at: now(),
-        source: "setup",
-        kind: "setting",
-        payload: { key: def.key, value, scope: "defaults" },
-      });
+      record("defaults");
       const layers = ctx.deps.settings?.settingLayers?.();
       const overridden = getSetting(layers?.preset, def.key) !== undefined;
       return {
@@ -606,13 +608,7 @@ export async function changeSetting(
     if (ctx.work.busy && SLOT_SETTINGS.has(def.key))
       throw new Error(settingTiming(ctx, def, "session"));
     await applySettingNow(ctx, def, value ?? def.builtin);
-    ctx.log.append({
-      type: "ext/event",
-      at: now(),
-      source: "setup",
-      kind: "setting",
-      payload: { key: def.key, value, scope: "session" },
-    });
+    record("session");
     ctx.persistSetup();
     if (scope === "both" && save) {
       try {

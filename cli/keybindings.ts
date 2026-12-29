@@ -17,7 +17,7 @@ import {
  * 其余是单个界面。同范围互斥,always 与全部互斥,overlay 与 main 以外的全部互斥。
  */
 type Scope = "always" | "main" | "overlay" | "inspector" | "tasks" | "session" | "settings";
-type AppDefinition = KeybindingDefinitions[string] & { scope?: Scope };
+type AppDefinition = KeybindingDefinitions[string] & { description: string; scope?: Scope };
 
 export const APP_KEYBINDINGS = {
   "app.interrupt": {

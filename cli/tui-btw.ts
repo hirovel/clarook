@@ -93,15 +93,7 @@ function open(ctx: TuiContext, log: EventLog, ex: Exchange): void {
       ...(done ? ["", footer(ctx, log, ex)] : []),
     ].join("\n");
   };
-  ctx.dialog.open(
-    textReview(
-      "Side question",
-      body,
-      () => ctx.deps.terminal.rows,
-      () => ctx.dialog.close(),
-      () => ctx.tui.requestRender(),
-    ),
-  );
+  ctx.dialog.open(textReview(ctx, "Side question", body));
 }
 
 export function btwCommand(ctx: TuiContext, question: string): void {

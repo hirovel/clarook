@@ -2007,14 +2007,7 @@ export function createTuiApp(
         ),
       showText: (heading, text) =>
         openDialog<void>(ctx, (done) =>
-          textReview(
-            heading,
-            text,
-            () => deps.terminal.rows,
-            done,
-            () => tui.requestRender(),
-            `${K.enter} continue`,
-          ),
+          textReview(ctx, heading, text, done, `${K.enter} continue`),
         ),
       submit: (text, opts) =>
         !ctx.active()

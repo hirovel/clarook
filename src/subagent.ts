@@ -434,6 +434,13 @@ export function isIdentity(event: AgentEvent): event is Extract<AgentEvent, { ty
   return event.type === "ext/event" && event.source === "subagent" && event.kind === "identity";
 }
 
+/** 自己的身份事件;继承历史里抄来的不算。 */
+export function isOwnIdentity(
+  event: AgentEvent,
+): event is Extract<AgentEvent, { type: "ext/event" }> {
+  return isIdentity(event) && event.payload?.inherited !== true;
+}
+
 /**
  * 同一父会话下各直接子会话的显示序号(从 1 起),按下标对应 children;排不上的(既无身份事件也无运行)为 undefined。
  * 身份事件里记着序号的就用它,别的子会话文件不在了也不改号。没记的旧日志按各自第一条非继承身份事件的时间排,
@@ -444,7 +451,7 @@ export function childDisplayOrder(
   children: readonly (readonly AgentEvent[])[],
 ): (number | undefined)[] {
   const keys = children.flatMap((events, index) => {
-    const identity = events.find((e) => isIdentity(e) && e.payload?.inherited !== true);
+    const identity = events.find(isOwnIdentity);
     const start = events.find((e) => e.type === "task/start");
     const head = identity ?? start;
     if (!head) return [];
@@ -486,11 +493,11 @@ export function unreadableChildNotice(child: UnreadableChild): string {
 }
 
 export function isSubagentLog(log: EventLog): boolean {
-  return log.events.some((event) => isIdentity(event) && event.payload?.inherited !== true);
+  return log.events.some(isOwnIdentity);
 }
 
 export function childIdentity(log: EventLog, id: string): ChildIdentity {
-  const own = log.events.filter((event) => isIdentity(event) && event.payload?.inherited !== true);
+  const own = log.events.filter(isOwnIdentity);
   const event = own[0];
   if (own.length !== 1 || !event || !isIdentity(event))
     throw new Error(
@@ -515,9 +522,7 @@ const ownStarts = new WeakMap<EventLog, number>();
 export function ownEventsStart(log: EventLog): number {
   const known = ownStarts.get(log);
   if (known !== undefined) return known;
-  const index = log.events.findIndex(
-    (event) => isIdentity(event) && event.payload?.inherited !== true,
-  );
+  const index = log.events.findIndex(isOwnIdentity);
   if (index < 0) return log.events.length;
   ownStarts.set(log, index);
   return index;
@@ -780,9 +785,7 @@ export class TaskSessions {
       if (owner !== this) {
         let identity: ChildIdentity;
         try {
-          const event = owner.log.events.find(
-            (event) => isIdentity(event) && event.payload.inherited !== true,
-          );
+          const event = owner.log.events.find(isOwnIdentity);
           if (!event || !isIdentity(event)) continue;
           identity = childIdentity(owner.log, String(event.payload.id));
         } catch {

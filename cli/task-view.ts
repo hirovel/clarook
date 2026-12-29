@@ -4,6 +4,7 @@ import { costReading, fmtCostApprox, type UsageTotals, usageTotals } from "../sr
 import type { AgentEvent } from "../src/events.js";
 import type { TaskRun } from "../src/subagent.js";
 import { pctOf } from "./inspector-format.js";
+import { childRuns } from "./timeline.js";
 import type { TuiContext } from "./tui-context.js";
 import { spendPrice } from "./tui-status.js";
 
@@ -48,17 +49,9 @@ export function runEvents(
   run: TaskRun,
 ): { own: readonly AgentEvent[]; from: number } {
   const events = ctx.deps.tasks?.logFor(run.run)?.events ?? [];
-  let start = -1;
-  for (let index = events.length - 1; index >= 0; index--) {
-    const event = events[index];
-    if (event?.type === "task/start" && event.run === run.run) {
-      start = index;
-      break;
-    }
-  }
-  if (start < 0) return { own: [], from: 0 };
-  const end = events.findIndex((event) => event.type === "task/end" && event.run === run.run);
-  return { own: events.slice(start + 1, end >= 0 ? end : undefined), from: start + 1 };
+  const found = childRuns(events).find((each) => each.start.run === run.run);
+  if (!found) return { own: [], from: 0 };
+  return { own: events.slice(found.from + 1, found.to), from: found.from + 1 };
 }
 
 /** 一段用量的读数:请求数 · 花费 · 缓存命中率。花费按状态栏同一规则,缺价格或用量就不写;没报缓存读取就不写命中率。 */

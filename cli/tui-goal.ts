@@ -106,15 +106,7 @@ function open(ctx: TuiContext): void {
       ),
     ].join("\n");
   };
-  ctx.dialog.open(
-    textReview(
-      "Goal",
-      body,
-      () => ctx.deps.terminal.rows,
-      () => ctx.dialog.close(),
-      () => ctx.tui.requestRender(),
-    ),
-  );
+  ctx.dialog.open(textReview(ctx, "Goal", body));
 }
 
 /** submit 交给入口层:/goal CONDITION 以条件原文作为一条普通用户消息发出(运行中按插话投递)。 */

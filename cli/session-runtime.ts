@@ -799,11 +799,7 @@ export async function prepareSessionRuntime(options: {
       if (initial?.type !== "session/start" || !Array.isArray(initial.system)) return;
       const order = args.promptSections ?? DEFAULT_SECTION_ORDER;
       if (!order.includes("skills")) return;
-      const section = skillsSection(skills.items, {
-        ...(args.skillsMode && { mode: args.skillsMode }),
-        ...(args.skillsInclude !== undefined && { include: args.skillsInclude }),
-        ...(args.skillsLoad && { load: args.skillsLoad }),
-      });
+      const section = skillsSection(skills.items, skillsConfig(args));
       if (!section) return;
       const next = initial.system.filter((part) => part.id !== "skills");
       const position = initial.system.findIndex((part) => part.id === "skills");

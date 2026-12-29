@@ -190,20 +190,12 @@ export class TasksView implements Component {
   private typing = true;
   /** 上一次发送没有送出去的原因;再输入就清掉。 */
   private unsent: string | undefined;
-  private hasFocus = false;
+  focused = false;
 
   constructor(private readonly ctx: TuiContext) {}
 
   invalidate(): void {
     for (const entry of this.entries.values()) entry.invalidate();
-  }
-
-  get focused(): boolean {
-    return this.hasFocus;
-  }
-
-  set focused(value: boolean) {
-    this.hasFocus = value;
   }
 
   /** 正在写话:应用快捷键先让给输入行,Ctrl+P 不会关掉面板、丢掉写了一半的字。 */
@@ -348,7 +340,7 @@ export class TasksView implements Component {
             : wrap("No output was recorded.");
       const entry = this.entry(run);
       const typing = entry !== undefined && this.typing;
-      if (entry) entry.focused = this.hasFocus && typing;
+      if (entry) entry.focused = this.focused && typing;
       const input = entry
         ? [
             ...(this.unsent

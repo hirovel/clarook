@@ -119,6 +119,15 @@ export class ExtensionUIHost {
       this.layout.below.addChild(new Text([...this.statuses.values()].join(" · "), 1, 0));
     this.refresh();
   }
+  /** 页眉或页脚换成扩展的组件;不给就放回自带的。 */
+  private fill(slot: "header" | "footer", component?: GuardedComponent): void {
+    this.singleton.delete(slot);
+    this.layout[slot].clear();
+    this.layout[slot].addChild(
+      component ?? this.layout[slot === "header" ? "originalHeader" : "originalFooter"],
+    );
+  }
+
   private restoreDialog(): void {
     const inline = [...this.dialogs].reverse().find((dialog) => !dialog.overlay);
     this.layout.editorSlot.clear();
@@ -269,11 +278,7 @@ export class ExtensionUIHost {
             })),
             () => {
               if (this.singleton.get(slot)?.component !== component) return;
-              this.singleton.delete(slot);
-              this.layout[slot].clear();
-              this.layout[slot].addChild(
-                this.layout[slot === "header" ? "originalHeader" : "originalFooter"],
-              );
+              this.fill(slot);
               this.refresh();
             },
           );
@@ -282,11 +287,7 @@ export class ExtensionUIHost {
         return;
       }
       existing?.component.dispose();
-      this.singleton.delete(slot);
-      this.layout[slot].clear();
-      this.layout[slot].addChild(
-        component ?? this.layout[slot === "header" ? "originalHeader" : "originalFooter"],
-      );
+      this.fill(slot, component);
       if (component) this.singleton.set(slot, { source, component });
       this.refresh();
     };
@@ -534,11 +535,7 @@ export class ExtensionUIHost {
           if (this.singleton.get(slot)?.source === source) {
             const owned = this.singleton.get(slot);
             owned?.component.dispose();
-            this.singleton.delete(slot);
-            this.layout[slot].clear();
-            this.layout[slot].addChild(
-              this.layout[slot === "header" ? "originalHeader" : "originalFooter"],
-            );
+            this.fill(slot);
           }
         if (this.editorOwner === source) {
           this.layout.editor.replace(undefined, this.view());

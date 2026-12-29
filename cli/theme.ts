@@ -699,7 +699,6 @@ export function selectedText(text: string): string {
 }
 
 export const selectListTheme: SelectListTheme = {
-  selectedPrefix: selectedText,
   selectedText,
   description: (t) => c.muted(t),
   scrollInfo: (t) => c.subtle(t),

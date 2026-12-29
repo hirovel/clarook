@@ -107,11 +107,6 @@ export class McpServerRegistry {
     }));
   }
 
-  fork(onChange?: () => void): McpServerRegistry {
-    this.assertOpen();
-    return new McpServerRegistry(onChange, this.entries());
-  }
-
   dispose(): void {
     this.closed = true;
     this.servers.clear();

@@ -36,6 +36,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - An account without credit or quota (HTTP 402, or 429 with `insufficient_quota`) is reported as that, with adding credit or switching models as the next step, and is no longer retried.
 - Stopping a request with Esc during a retry wait is no longer shown as a failed request. The status line shows the wait instead of `Receiving reply` after a connection drops midway.
 - Retry lines show the provider's sentence instead of raw JSON, and the title of an HTML error page.
+- When a sub-agent's process was killed and the sub-agent was continued later, `/tasks` no longer counts the later run's requests and cost in the killed run.
 - `/login` → **Other provider** says the catalogue could not be downloaded, instead of claiming that every provider is already in the config.
 - Submitting a command while reading history returns to the end, where its answer appears.
 - The page that lists project extensions before the trust question continues with Enter and says so.

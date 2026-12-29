@@ -660,9 +660,8 @@ export function createMcpBridge(
     const { server, status } = binding;
     const started = Date.now();
     // 重启的服务器原来的工具还在表里,新的就地替换。
-    let installed = binding.installed;
     let installing = false;
-    const restarted = binding.connection !== undefined || installed.length > 0;
+    const restarted = binding.connection !== undefined || binding.installed.length > 0;
     delete binding.signIn;
     delete binding.retry;
     /** 这台服务器现在能接调用的连接;没有就说明原因,什么也不发。 */
@@ -703,7 +702,7 @@ export function createMcpBridge(
       if (!reused || active) connection.activate(owner, opts.log);
       const install = () => {
         if (!binding.live || closed) return;
-        const before = new Set(installed);
+        const before = new Set(binding.installed);
         const definitions = connection.definitions.filter((d) =>
           toolAllowed(d.name, server.config.enabledTools, server.config.disabledTools),
         );
@@ -858,7 +857,7 @@ export function createMcpBridge(
           : new Set(order.slice(order.indexOf(binding) + 1).flatMap((next) => next.installed));
         const at = opts.tools.findIndex((tool) => later?.has(tool.name));
         opts.tools.splice(at < 0 ? opts.tools.length : at, 0, ...remaining.values());
-        installed = fresh.map((t) => t.name);
+        const installed = fresh.map((t) => t.name);
         binding.installed = installed;
         status.phase = connection.status.phase;
         status.toolCount = fresh.length;
@@ -1016,6 +1015,12 @@ export function createMcpBridge(
       }
     }
   };
+  const assertReleased = () => {
+    const errors = [...bindings].flatMap((binding) =>
+      binding.cleanupError ? [binding.cleanupError] : [],
+    );
+    if (errors.length) throw new AggregateError(errors, "MCP session cleanup failed");
+  };
   const waitForPending = async (name?: string) => {
     if (name === undefined) await settle();
     else
@@ -1024,10 +1029,7 @@ export function createMcpBridge(
           .filter((binding) => binding.server.name === name)
           .flatMap((binding) => [binding.settled, binding.releasing]),
       );
-    const errors = [...bindings].flatMap((binding) =>
-      binding.cleanupError ? [binding.cleanupError] : [],
-    );
-    if (errors.length) throw new AggregateError(errors, "MCP session cleanup failed");
+    assertReleased();
   };
   const close = (): Promise<void> => {
     if (closing) return closing;
@@ -1039,10 +1041,7 @@ export function createMcpBridge(
       .then(async () => {
         await settle();
         await Promise.allSettled(retry.map(release));
-        const errors = [...bindings].flatMap((binding) =>
-          binding.cleanupError ? [binding.cleanupError] : [],
-        );
-        if (errors.length) throw new AggregateError(errors, "MCP session cleanup failed");
+        assertReleased();
       })
       .catch((error) => {
         closing = undefined;

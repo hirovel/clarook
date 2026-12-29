@@ -98,10 +98,7 @@ export class ChildView {
 
   finish(at = Date.now()): void {
     this.finishedAt ??= at;
-    this.unsubscribe?.();
-    this.unsubscribe = undefined;
-    if (this.timer) clearInterval(this.timer);
-    this.timer = undefined;
+    this.dispose();
     this.refresh();
   }
 

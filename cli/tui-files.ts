@@ -508,6 +508,7 @@ function pagedReview(
   let current = 0;
   const views = pages.map((page, index) =>
     textReview(
+      ctx,
       [
         ...pages.map((p, i) =>
           i === index ? selectedText(`[${p.name}]`) : c.muted(` ${p.name} `),
@@ -515,9 +516,6 @@ function pagedReview(
         c.subtle(`${keyLabel("tui.input.tab")} switches`),
       ].join(" "),
       () => page.text(),
-      () => ctx.deps.terminal.rows,
-      () => ctx.dialog.close(),
-      () => ctx.tui.requestRender(),
     ),
   );
   return {

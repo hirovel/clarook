@@ -104,7 +104,7 @@ describe("setup data and persistence", () => {
     );
     parent.unregister("other", "a-b");
     parent.register("owner", "a_b", { command: "distinct" });
-    const child = parent.fork();
+    const child = new McpServerRegistry(undefined, parent.entries());
     child.unregister("owner", "a-b");
     expect(parent.entries().map((entry) => entry.name)).toEqual(["a-b", "a_b"]);
     expect(child.entries().map((entry) => entry.name)).toEqual(["a_b"]);

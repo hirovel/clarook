@@ -79,15 +79,7 @@ function open(ctx: TuiContext): void {
       ),
     ].join("\n");
   };
-  ctx.dialog.open(
-    textReview(
-      "Loops",
-      body,
-      () => ctx.deps.terminal.rows,
-      () => ctx.dialog.close(),
-      () => ctx.tui.requestRender(),
-    ),
-  );
+  ctx.dialog.open(textReview(ctx, "Loops", body));
 }
 
 /**
