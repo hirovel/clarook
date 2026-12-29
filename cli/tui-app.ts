@@ -47,6 +47,7 @@ import {
   readClipboardInput,
 } from "./clipboard-input.js";
 import { commandCatalogue } from "./command-catalogue.js";
+import { shellArg } from "./crash-log.js";
 import { ExtensionEditor } from "./extension-editor.js";
 import { ExtensionUIHost } from "./extension-ui.js";
 import {
@@ -359,7 +360,7 @@ export type TuiApp = {
   readonly editingExternally: boolean;
   draft(): string;
   /** 退出时打印的内容:请求数、token 与估算金额一行(没有请求时没有),仍在跑的后台进程各一行。 */
-  exitSummary(): string | undefined;
+  exitSummary(launchedIn?: string): string | undefined;
   setDraft(text: string): void;
   setup(): SessionSetup;
   modelLocator(): string;
@@ -847,6 +848,7 @@ export function createTuiApp(
     skills: deps.skills ?? [],
     model: { info: deps.info, effortLevels: deps.effortLevels, contextWindow: compaction.window },
     draftImages: savedInputs?.draft.images ?? [],
+    typed: new Map(),
     inputReading: undefined,
     view: {
       foldResults: deps.fold ?? true,
@@ -1576,9 +1578,10 @@ export function createTuiApp(
         return;
       }
       for (const item of items) agent.removePending(item.id);
-      ctx.draftImages = [...items.flatMap((item) => item.images ?? []), ...ctx.draftImages];
+      const back = items.map((item) => ctx.typed.get(item.id) ?? item);
+      ctx.draftImages = [...back.flatMap((item) => item.images ?? []), ...ctx.draftImages];
       editor.setText(
-        [...items.map((item) => item.text), editor.getExpandedText()]
+        [...back.map((item) => item.text), editor.getExpandedText()]
           .filter((text) => text.trim())
           .join("\n\n"),
       );
@@ -1938,11 +1941,15 @@ export function createTuiApp(
         return externalEdit !== undefined;
       },
       draft: () => editor.getExpandedText(),
-      exitSummary: () =>
+      exitSummary: (launchedIn = cwd) =>
         [
           exitSummary(ctx.req.count, mainUsage(ctx), childSpend(treeSpend(ctx).rows)),
           // 工作树会话退出后目录可能已删,那里另有自己的一行。
-          ctx.req.count > 0 && log.recording && !deps.worktree && "Continue it with: clarook -c",
+          ctx.req.count > 0 &&
+            log.recording &&
+            !deps.worktree &&
+            // -c 找的是启动目录里最近的会话;从别处续接来的要写明是哪一份。
+            `Continue it with: clarook ${resolve(launchedIn) === cwd || !log.path ? "-c" : `--resume ${shellArg(log.path)}`}`,
           ...runningProcessLines(),
         ]
           .filter(Boolean)

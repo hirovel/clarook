@@ -93,7 +93,15 @@ export function shellTrackingOff(
 }
 
 const statKey = (st: BigIntStats) => `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
-const lstat = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
+/** 上级目录后来成了普通文件时,这个路径同样不存在。 */
+const lstat = (path: string): BigIntStats | undefined => {
+  try {
+    return lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOTDIR") return undefined;
+    throw error;
+  }
+};
 const failed = (result: { message: string }) => new Error(result.message);
 
 function hashOf(saved: Saved): string | null | undefined {
@@ -171,7 +179,13 @@ export function createShellTracker(opts: {
     };
     /** 只看 stat:能定下来的(不存在、不是普通文件、过大)直接给,其余由 fill 读内容。 */
     const look = (rel: string): Saved => {
-      const st = stat(rel);
+      let st: BigIntStats | undefined;
+      try {
+        st = stat(rel);
+      } catch {
+        // 命令收走了所在目录的权限:只有它读不到,别的照记。
+        return { stat: "unreadable", skipped: "read failed" };
+      }
       if (!st) return { stat: "", bytes: null };
       const saved: Saved = { stat: statKey(st), mode: Number(st.mode & 0o777n) };
       if (st.isSymbolicLink()) saved.skipped = LINK;
@@ -284,6 +298,8 @@ export function createShellTracker(opts: {
     const unsure = new Map<string, Saved>();
     const consider = (rel: string) => {
       if (changed.has(rel) || unsure.has(rel)) return;
+      // 名字不是 UTF-8 的文件:解码后的路径指不到它,会被当成已经删除。
+      if (rel.includes("\uFFFD")) return;
       const is = after.files.get(rel) ?? files.look(rel);
       const was = before.files.get(rel);
       if (was) {
@@ -294,7 +310,10 @@ export function createShellTracker(opts: {
       const entry = before.index.entries().get(rel);
       if (entry?.mode === 0o160000 || (!entry && concealed(before, rel))) return;
       // 与索引登记的 stat 一致,而且不是刚登记的:之后没有人写过它(git reset --soft、git rm --cached 之类)。
-      const st = entry?.size && entry.mtimeNs < before.index.mtimeNs ? files.stat(rel) : undefined;
+      const st =
+        is.stat !== "unreadable" && entry?.size && entry.mtimeNs < before.index.mtimeNs
+          ? files.stat(rel)
+          : undefined;
       if (
         entry &&
         st &&
@@ -432,11 +451,12 @@ export function createShellTracker(opts: {
     for (const [rel, is] of changed) {
       const was = before.files.get(rel) ?? (found.get(rel) as Saved);
       const [old, fresh] = [hashOf(was), hashOf(is)];
-      if (old !== undefined && old === fresh) continue;
       const full = join(files.root, rel);
       // 大小写不同的写法落在同一条历史上;链接本身与已经不在的文件按名字记。
       const path = is.stat && is.skipped !== LINK ? realPath(full) : full;
-      if (fresh !== undefined && recorded.get(path) === fresh) continue;
+      // 同时跑的 write 写过、命令又改回去的也要记:最后写下的不是 write 那份。
+      const written = recorded.get(path);
+      if (fresh !== undefined && fresh === (written === undefined ? old : written)) continue;
       const change: FileChange = {
         ...from,
         path,

@@ -31,24 +31,26 @@ const entries: Record<string, () => Promise<unknown>> = {
   themes: () => import("./themes-cli.js"),
 };
 /** 别家的子命令,这里写法不同。当成任务发出去是一次用户没想要的付费请求:后面最多再跟一个词时只说写法。 */
-const elsewhere: Record<string, string> = {
-  resume: rest[0] ? `clarook --resume ${rest[0]}` : "clarook --resume",
-  continue: "clarook --continue",
-  login: "start clarook, then type /login",
-  logout: "start clarook, then type /login and remove the key there",
-  install: `clarook packages install ${rest[0] ?? "SOURCE"}`,
-  remove: `clarook packages remove ${rest[0] ?? "SOURCE"}`,
-};
-const meant =
+const elsewhere = ["resume", "continue", "login", "logout", "install", "remove"];
+if (
   sub !== undefined &&
-  Object.hasOwn(elsewhere, sub) &&
+  elsewhere.includes(sub) &&
   rest.length <= 1 &&
-  !rest[0]?.startsWith("-")
-    ? elsewhere[sub]
-    : undefined;
-if (meant) {
+  !/^-|\s/.test(rest[0] ?? "")
+) {
+  // 打印出来就是给人粘贴的:参数按 shell 加引号。
+  const { shellArg } = await import("./crash-log.js");
+  const arg = rest[0] && shellArg(rest[0]);
+  const use: Record<string, string> = {
+    resume: `clarook --resume${arg ? ` ${arg}` : ""}`,
+    continue: "clarook --continue",
+    login: "start clarook, then type /login",
+    logout: "start clarook, then type /login and remove the key there",
+    install: `clarook packages install ${arg || "SOURCE"}`,
+    remove: `clarook packages remove ${arg || "SOURCE"}`,
+  };
   console.error(
-    `clarook has no "${sub}" command. Use: ${meant}\nTo send this text as a task: clarook once -p "${[sub, ...rest].join(" ")}"`,
+    `clarook has no "${sub}" command. Use: ${use[sub]}\nTo send this text as a task: clarook once -p ${shellArg([sub, ...rest].join(" "))}`,
   );
   process.exit(2);
 }

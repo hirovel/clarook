@@ -21,10 +21,12 @@ import {
   changeAt,
   changesAfter,
   configureFileHistory,
+  type FileChange,
   fileHistoryHook,
   lastRestore,
   planRestore,
   restoreFiles,
+  sessionDiff,
 } from "../cli/file-history.js";
 import {
   type GitSpawn,
@@ -585,7 +587,7 @@ describe("shell 命令前后的改动", () => {
   }, 20000);
 
   it("恢复不写到仓库外、不删命令前就有的文件,被删的文件照原来的权限放回", async () => {
-    const s = shellScene({ "conf.txt": "old\n", "run.sh": "#!/bin/sh\n" });
+    const s = shellScene({ "conf.txt": "old\n", "dir/x": "x\n", "to-dir": "file\n" });
     const outside = testDirectory("shell-outside-");
     writeFileSync(join(outside, "shared.txt"), "outside\n");
     mkdirSync(join(outside, "photos"));
@@ -615,6 +617,25 @@ describe("shell 命令前后的改动", () => {
     ]);
     if (process.platform !== "win32")
       expect(statSync(join(s.root, "key")).mode & 0o777).toBe(0o600);
+    // 目录换成同名文件、文件换成同名目录:照样记下,/diff 读得出来,也放得回去。
+    const from = s.log.events.length;
+    await s.sh("rm -r dir to-dir; echo file > dir; mkdir to-dir; echo y > to-dir/y");
+    expect(s.changes(from)).toEqual({
+      dir: null,
+      "dir/x": "x\n",
+      "to-dir": "file\n",
+      "to-dir/y": null,
+    });
+    const indices = changesAfter(s.log.events, from - 1);
+    const store = s.log.recording as NonNullable<typeof s.log.recording>;
+    for (const index of indices)
+      expect(() => sessionDiff(store, changeAt(s.log.events, index) as FileChange)).not.toThrow();
+    const swapped = planRestore(s.log.events, indices, s.root).files;
+    await restoreFiles(s.log, swapped, new Set(swapped.map((file) => file.path)), {
+      cwd: s.root,
+      point: "swap",
+    });
+    expect([s.text("dir/x"), s.text("to-dir")]).toEqual(["x\n", "file\n"]);
     s.log.recording?.dispose();
   }, 20000);
 
@@ -661,6 +682,20 @@ describe("shell 命令前后的改动", () => {
       ["shell", "b.txt"],
       ["write", "w.txt"],
     ]);
+    // 命令期间 write 写过、命令又改回原样:磁盘上最后那份仍是 Clarook 的,恢复时不当成用户改过。
+    const back = s.sh(
+      "touch started; until [ -e go ]; do sleep 0.05; done; rm go started; echo written > w.txt",
+    );
+    await vi.waitFor(() => expect(s.text("started")).toBe(""), 10_000);
+    await write.execute(
+      { path: "w.txt", content: "again\n" },
+      { signal: new AbortController().signal },
+    );
+    s.put("go", "");
+    await back;
+    expect(
+      planRestore(s.log.events, changesAfter(s.log.events, -1), s.root).files.map((f) => f.state),
+    ).toEqual(["ready", "ready", "ready"]);
     // 两次命令之间用户自己的改动不算下一条命令的。
     const from = s.log.events.length;
     s.put("b.txt", "user\n");

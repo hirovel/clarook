@@ -46,7 +46,7 @@ const exit = () => {
   if (!summarized) {
     summarized = true;
     try {
-      const line = controller?.app().exitSummary();
+      const line = controller?.app().exitSummary(launchCwd);
       if (line) console.log(line);
     } catch {}
   }
@@ -69,6 +69,7 @@ const finishWorktree = async () => {
     console.error(`Worktree kept: ${run.dir} on branch ${run.branch} (${errorMessage(error)})`);
   }
 };
+const launchCwd = process.cwd();
 const emergency = (error: unknown) => {
   leaving.abort();
   const errors = [`Shutdown failed: ${detailOf(error)}`];
@@ -205,7 +206,6 @@ try {
     process.exit(0);
   }
   await useProxyFromEnv();
-  const launchCwd = process.cwd();
   const boot = bootstrap();
   const explicit = args;
   const startup = await resolveStartupArgs(process.argv.slice(2), args, boot);

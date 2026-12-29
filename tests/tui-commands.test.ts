@@ -1799,7 +1799,7 @@ describe("提交", () => {
     // Alt+↑ 把排队的消息按先后撤回到草稿前面,队列清空。
     app.setDraft("mine");
     term.feed("\x1b[1;3A");
-    expect(app.draft()).toBe("second\n\nFollow third\n\nmine");
+    expect(app.draft()).toBe("second\n\n/follow third\n\nmine");
     expect(app.agent.pending).toEqual([]);
     expect(doc(app)).toContain("2 queued messages back in the editor");
     app.setDraft("");
@@ -1836,14 +1836,14 @@ describe("提交", () => {
     term.feed("\x1b");
     expect(app.dialogLines()).toEqual([]);
     expect(app.draft()).toBe("keep the main draft");
-    // Esc 打断时,还在等的消息回到输入框,接在草稿前面;不留在暂停里。
+    // Esc 打断时,还在等的消息回到输入框,接在草稿前面;不留在暂停里。放回当时打的字,不是展开后的模板。
     hold = true;
     void app.submit("fourth");
     await tick();
-    await app.submit("fifth");
+    await app.submit("/follow fifth");
     app.setDraft("rest");
     term.feed("\x1b");
-    expect(app.draft()).toBe("fifth\n\nrest");
+    expect(app.draft()).toBe("/follow fifth\n\nrest");
     expect(app.agent.pending).toEqual([]);
     app.stop();
   });

@@ -5,7 +5,15 @@
 // 恢复本身也按同样方式先存被覆盖的内容,所以可以撤销。用户、子代理和其他工具的改动不在范围内。
 // 路径按真实路径记:经符号链接、".." 或大小写不同的写法改同一个文件,落在同一条历史上。
 import { createHash, randomUUID } from "node:crypto";
-import { type BigIntStats, closeSync, lstatSync, mkdirSync, openSync, rmSync } from "node:fs";
+import {
+  type BigIntStats,
+  closeSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  rmdirSync,
+  rmSync,
+} from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { type AgentEvent, now } from "../src/events.js";
 import { history } from "../src/history.js";
@@ -219,8 +227,11 @@ export type RestorePlan = { files: RestoreFile[]; directory?: string };
 export function relinked(path: string, cwd: string): "file" | "folder" | undefined {
   // 与会话目录不在同一个盘时没有共同上级,到盘根为止。
   for (let at = path; !inside(at, cwd) && dirname(at) !== at; at = dirname(at))
-    if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink())
-      return at === path ? "file" : "folder";
+    try {
+      if (lstatSync(at).isSymbolicLink()) return at === path ? "file" : "folder";
+    } catch {
+      // 不存在、上级成了普通文件或读不到:往上一层看。
+    }
   return undefined;
 }
 
@@ -250,7 +261,7 @@ function misdirected(files: readonly RestoreFile[]): Map<string, string> {
     // 恢复成“不存在”只去掉这个名字,不碰内容。有的文件系统不给 inode。
     if (!file.before || !st.ino) continue;
     // 命令可以把它换成仓库外文件的硬链接:写进去改的是那个文件。
-    if (file.shell && st.nlink > 1n) {
+    if (file.shell && st.isFile() && st.nlink > 1n) {
       reasons.set(
         file.path,
         "changed since Clarook wrote it: now has more than one name (hard link)",
@@ -395,7 +406,9 @@ export async function restoreFiles(
     files: [],
   };
   const blocked = misdirected(plan.filter((file) => include.has(file.path)));
-  for (const file of plan) {
+  // 先删后写:文件与同名目录互换过时,要先把后来的那个拿走。
+  const order = [...plan].sort((a, b) => Number(Boolean(a.before)) - Number(Boolean(b.before)));
+  for (const file of order) {
     // 没有存下改前内容的,before 也是空:照“原来不存在”处理会删掉它。
     if (!include.has(file.path) || (file.state !== "ready" && file.state !== "changed")) {
       record.files.push({
@@ -413,6 +426,9 @@ export async function restoreFiles(
     try {
       const data = file.before ? Buffer.from(store.readBytes(file.before)) : null;
       if (hash(data) !== file.beforeHash) throw new Error("saved copy does not match its hash");
+      // 原来是文件、现在是目录:空的才拿走,里面有东西就停在这一项。
+      if (data && lstatSync(file.path, { throwIfNoEntry: false })?.isDirectory())
+        rmdirSync(file.path);
       const current = readCurrent(file.path);
       if (current === "too large") throw new Error("current file is too large to keep a copy");
       // 先存被覆盖的内容并让它落盘,改文件成功后再记事件:恢复本身可以撤销,失败的写入不留事件。
@@ -445,6 +461,8 @@ export async function restoreFiles(
       record.files.push({ path: file.path, action: "skipped", reason: errorMessage(error) });
     }
   }
+  const listed = new Map(plan.map((file, index) => [file.path, index]));
+  record.files.sort((a, b) => (listed.get(a.path) ?? 0) - (listed.get(b.path) ?? 0));
   log.append({
     type: "ext/event",
     at: now(),

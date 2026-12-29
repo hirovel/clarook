@@ -28,15 +28,17 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 ### Changed
 
 - Ctrl+C on the exit question exits.
-- Esc during a turn puts messages that were waiting back into the input, in order and in front of a draft. They used to stay paused until `/session inputs`.
-- `clarook resume`, `continue`, `login`, `logout`, `install` and `remove` print the command to use and exit, instead of being sent to the model as a task. `clarook once -p "..."` still sends such a word.
+- Esc during a turn puts messages that were waiting back into the input, in order and in front of a draft. They used to stay paused until `/session inputs`. The text comes back as you typed it, also with `Alt+↑`: `@file` and templates are no longer expanded, so sending it again does not attach a file twice.
+- `clarook resume`, `continue`, `login`, `logout`, `install` and `remove` print the command to use and exit when at most one more word follows, instead of being sent to the model as a task. `clarook once -p "..."` still sends such a word.
 - A queued message is quoted in its receipt, such as `Queued for the next step: also check the tests`, and the input hint names the key that brings queued messages back.
-- `/model` marks models whose provider has no key. The session list shows local time. Leaving a saved session prints `Continue it with: clarook -c`.
+- `/model` marks models whose provider has no key. The session list shows local time. Leaving a saved session prints the command that continues it, such as `Continue it with: clarook -c`.
 - Restoring files says `will be deleted` for files that did not exist at that point.
 - `SYSTEM.md` and `--system-prompt` replace only the built-in role and rules. The instructions in `AGENTS.md` and `CLAUDE.md` used to be dropped with them; they are now sent, and memory too when it is on. `prompt.sections` applies to a replaced prompt as well: a list without `append` leaves out `APPEND_SYSTEM.md`. Set it to `env` to send your file alone.
 
 ### Fixed
 
+- Clarook runs git only in repositories that git itself accepts as yours (`safe.directory`). With `projectTrust: always`, a repository that another user of the machine had placed in a parent folder was accepted.
+- `clarook replay` no longer passes terminal control sequences from a session file's model names to the terminal.
 - Text you type right after sending a message no longer lands behind the text you just sent, which Enter would then have sent again. It was most likely while a large `@image` was being prepared.
 - Where changes made by shell commands are not recorded, `/diff` and `/files` say so and why, and point to the working tree page.
 - After you saved a key in `/login`, closing the model list with Esc left the session without that key until a restart. The current model now uses it at once; when the current model has no key, the first model of that provider is selected.

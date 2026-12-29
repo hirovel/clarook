@@ -1265,7 +1265,7 @@ export class RequestInspector implements Component {
     if (this.mode === "list") {
       const recs = this.records();
       const narrow = w < 90;
-      const title = `${c.bold(c.text("Requests"))}  ${c.muted(plural(recs.length, "request"))}  ${c.subtle(narrow ? "two lines per request" : "input: █ from cache ░ read again · Tab: events · compactions · timeline · context · overview")}`;
+      const title = `${c.bold(c.text("Requests"))}  ${c.muted(plural(recs.length, "request"))}  ${c.subtle(narrow ? "two lines per request" : `input: █ from cache ░ read again · Tab: events · compactions · timeline · context${this.deps.pages?.length ? " · overview" : ""}`)}`;
       const columns = c.subtle(
         narrow
           ? "  #    time      █ cached ░ read again · model · sent / result · stop · prefix"

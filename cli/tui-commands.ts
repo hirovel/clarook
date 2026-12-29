@@ -262,6 +262,9 @@ async function submitMessage(
         ),
       accepted: (result) => {
         if (result.status === "accepted" && result.queued) {
+          for (const id of ctx.typed.keys())
+            if (!agent.pending.some((item) => item.id === id)) ctx.typed.delete(id);
+          ctx.typed.set(result.id, { text: source, images });
           ctx.note(
             c.subtle(
               `· ${
