@@ -27,6 +27,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- Text you type right after sending a message no longer lands behind the text you just sent, which Enter would then have sent again. It was most likely while a large `@image` was being prepared.
 - Output with thousands of unfinished terminal control sequences no longer freezes the interface; 50,000 characters took two seconds to display.
 - A sub-agent whose request failed but went on with a waiting message and finished is reported as finished, not failed.
 - **A write that fails halfway no longer destroys the file.** When the disk is full or a quota is reached, `write`, `edit` and `/files` put the earlier contents back, and say so when they cannot.

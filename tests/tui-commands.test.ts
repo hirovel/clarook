@@ -1402,9 +1402,9 @@ describe("提交", () => {
       restored.app.stop();
     }
   });
-  it("异步准备期间编辑文字或图片及第二Send保留草稿,晚输入的队列和事实不吞保存的B", async () => {
+  it("异步准备期间编辑文字或图片及第二Send保留草稿,晚输入的队列和事实不吞保存的B;末尾接着打的字留下,已发出的去掉", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-async-draft-"));
-    for (const edit of ["text", "images", "unchanged"] as const) {
+    for (const edit of ["text", "images", "typed on", "unchanged"] as const) {
       const file = join(tmp, `${edit}.jsonl`);
       const inputs = new SessionInputs(file, true);
       let releaseModel!: () => void;
@@ -1442,6 +1442,7 @@ describe("提交", () => {
         const sendA = app.submit("A");
         await vi.waitFor(() => expect(app.work.preparing).toBe(true));
         if (edit === "text") app.setDraft("B");
+        if (edit === "typed on") term.feed("nd then");
         if (edit === "images") {
           image = { ...testImage, name: "second.png" };
           term.feed("\x1bv");
@@ -1459,11 +1460,12 @@ describe("提交", () => {
         expect(app.agent.pending[0]?.id === id).toBe(edit === "unchanged");
         app.flushInputs();
         const saved = new SessionInputs(file, true).read(log.events);
-        expect(saved.draft.text).toBe(edit === "unchanged" ? "" : draft);
+        const left = edit === "unchanged" ? "" : edit === "typed on" ? "nd then" : draft;
+        expect(saved.draft.text).toBe(left);
         expect(saved.draft.images ?? []).toHaveLength(
           edit === "images" ? 2 : edit === "text" ? 1 : 0,
         );
-        expect(app.draft()).toBe(edit === "unchanged" ? "" : draft);
+        expect(app.draft()).toBe(left);
         releaseModel();
         await background;
         app.flushInputs();

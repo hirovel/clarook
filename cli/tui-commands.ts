@@ -231,10 +231,8 @@ async function submitMessage(
     return;
   }
   const inputId = ctx.deps.inputs?.draftId;
-  // 非空编辑沿用原draftId;晚A只有仍匹配快照时才可消费该身份,避免吞掉保存的B。
-  const sameDraft = () =>
+  const sameImages = () =>
     fromEditor &&
-    ctx.editor.getExpandedText() === draft &&
     ctx.draftImages.length === images.length &&
     images.every((image, index) => {
       const current = ctx.draftImages[index];
@@ -244,6 +242,8 @@ async function submitMessage(
         current.name === image.name
       );
     });
+  // 非空编辑沿用原draftId;晚A只有仍匹配快照时才可消费该身份,避免吞掉保存的B。
+  const sameDraft = () => ctx.editor.getExpandedText() === draft && sameImages();
   const send = async () => {
     const admission = await ctx.work.submit(text, {
       source: "interactive",
@@ -283,6 +283,15 @@ async function submitMessage(
           ctx.draftImages = [];
           ctx.editor.setText("");
           ctx.deps.inputs?.setDraft("", []);
+        } else if ((draft || images.length) && sameImages()) {
+          // 发出之后接着在末尾打的字:去掉已发出的那一段,剩下的是新草稿。改过前文的原样留着。
+          const now = ctx.editor.getExpandedText();
+          if (now.length > draft.length && now.startsWith(draft)) {
+            ctx.draftImages = [];
+            ctx.editor.setText("");
+            ctx.deps.inputs?.setDraft("", []);
+            ctx.editor.setText(now.slice(draft.length));
+          }
         }
       },
     });
