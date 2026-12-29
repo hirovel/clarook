@@ -1,7 +1,7 @@
 // 文件恢复与会话改动的界面:/files 列表、/diff 页、树菜单的两行、确认对话框和恢复后的输入框说明。
 // 恢复逻辑在 file-history.ts;这里只决定问什么、显示什么。对话不变时只预填一句说明,发不发由用户决定。
-import { closeSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { closeSync, lstatSync, openSync, readSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { AgentEvent } from "../src/events.js";
 import { history } from "../src/history.js";
 import { errorMessage } from "../src/providers/errors.js";
@@ -27,6 +27,7 @@ import { oneLine } from "./review.js";
 import { textReview } from "./session-view.js";
 import { SHELL_MAX_FILES, shellTrackingOff } from "./shell-changes.js";
 import { c, selectedText } from "./theme.js";
+import { realPath } from "./tools/fs.js";
 import type { TuiContext } from "./tui-context.js";
 import { diffText, plainDisplayText } from "./tui-format.js";
 import { choose, title } from "./tui-menu.js";
@@ -391,19 +392,6 @@ function sessionPage(ctx: TuiContext): string {
 const shownPath = (path: string, cwd: string) =>
   visibleFormatChars(plainDisplayText(displayPath(path, cwd)).replace(/\s/g, " "));
 
-/** 真实路径;文件已删时用所在目录的真实路径拼回文件名。 */
-function realish(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    try {
-      return join(realpathSync(dirname(path)), basename(path));
-    } catch {
-      return resolve(path);
-    }
-  }
-}
-
 /** 本会话改过的文件:文件历史的记录(含 shell 命令运行期间变了的),加上成功返回的 write/edit 调用(文件历史关着时也认得)。 */
 function sessionPaths(ctx: TuiContext): Set<string> {
   const events = ctx.log.events;
@@ -419,7 +407,7 @@ function sessionPaths(ctx: TuiContext): Set<string> {
     for (const call of e.toolCalls) {
       const path = (call.args as { path?: unknown } | null)?.path;
       if ((call.name === "write" || call.name === "edit") && typeof path === "string")
-        if (failed.get(call.id) === false) paths.add(realish(resolve(ctx.cwd, path)));
+        if (failed.get(call.id) === false) paths.add(realPath(resolve(ctx.cwd, path)));
     }
   }
   return paths;
@@ -470,7 +458,7 @@ function treeText(ctx: TuiContext, root: string, tree: WorkingTree): string {
       added += file.added;
       removed += file.removed;
       const full = join(root, file.path);
-      const marker = mine.has(realish(full))
+      const marker = mine.has(realPath(full))
         ? c.notice("this session")
         : c.subtle("outside this session");
       const status = key === "untracked" ? "" : `${file.status} `;
