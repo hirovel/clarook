@@ -612,7 +612,7 @@ describe("/review", () => {
     ) => {
       const s = await reviewApp([], { root: r.root, env: r.env, ...opts });
       await s.app.command(`/review${opts.arg ?? ""}`);
-      expect(s.screen().replace(/\s+/g, " ")).toContain(message);
+      expect(s.screen().replace(/\s+/g, "")).toContain(message.replace(/\s+/g, ""));
       expect(s.spawned).toEqual([]);
       expect(s.sent).toEqual([]);
       expect(s.sessions.runs()).toEqual([]);

@@ -183,8 +183,8 @@ describe("/diff 工作树页", () => {
       await view.app.command("/diff");
       view.app.dialogInput("\t");
       await settle(view.page);
-      // 临时目录的路径长,提示会折行:比较前把空白并成一个空格。
-      expect(view.page().replace(/\s+/g, " ")).toContain(message);
+      // 临时目录的路径长,提示会折行,也会从路径中间断开:比较时两边都去掉空白。
+      expect(view.page().replace(/\s+/g, "")).toContain(message.replace(/\s+/g, ""));
       expect(count).toEqual([]);
       view.app.stop();
     };

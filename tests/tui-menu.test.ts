@@ -647,7 +647,7 @@ describe("命令选单", () => {
       expect(menu()).not.toContain("restores a file.");
       for (let i = 0; i < 3; i++) app.dialogInput("\x1b[6~");
       expect(menu()).toContain("line 29");
-      expect(menu()).toContain("restores a file.");
+      expect(menu().replace(/\s+/g, " ")).toContain("restores a file.");
       for (const line of app.dialogLines()) expect(visibleWidth(line)).toBeLessThanOrEqual(60);
       app.dialogInput("\x1b");
       expect(app.dialogLines()).toEqual([]);
