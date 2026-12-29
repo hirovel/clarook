@@ -657,6 +657,7 @@ export function anthropic(opts: AnthropicOptions): Provider {
         maxTokens,
         purpose,
         maxRetries,
+        superseded,
         rewrite,
         onResponse,
       } = {},
@@ -719,7 +720,7 @@ export function anthropic(opts: AnthropicOptions): Provider {
               turn = finishAnthropicAcc(acc, true, opts.model, { mode });
             return turn;
           }),
-        mergeRetry(opts.retry, { signal, onRetry, maxRetries }),
+        mergeRetry(opts.retry, { signal, onRetry, maxRetries, superseded }),
       );
     },
   };

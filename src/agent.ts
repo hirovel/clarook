@@ -196,6 +196,8 @@ export class Agent {
   }
 
   private readonly warmer: CacheWarmer;
+  /** 换模型时触发并换新:正在等重试的请求据此让位给新模型。 */
+  private modelChange = new AbortController();
 
   /** 缓存保活的当前状态与下一次决定。 */
   get cacheWarmingStatus(): CacheWarmingStatus {
@@ -723,6 +725,9 @@ export class Agent {
       this.opts.provider = previous;
       throw error;
     }
+    const superseded = this.modelChange;
+    this.modelChange = new AbortController();
+    superseded.abort();
   }
 
   /** 同一模型的运行时登记可立即更新;已发请求仍持有自己的适配器。 */
@@ -951,6 +956,9 @@ export class Agent {
           log,
           get provider() {
             return agent.provider;
+          },
+          get superseded() {
+            return agent.modelChange.signal;
           },
           onTerminalFailure: (failure) => {
             if (this.activity?.controller.signal === signal)

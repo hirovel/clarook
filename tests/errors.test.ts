@@ -18,6 +18,7 @@ import {
   providerMessage,
 } from "../src/providers/errors.js";
 import { openaiCompat } from "../src/providers/openai-chat.js";
+import { openaiResponses } from "../src/providers/openai-responses.js";
 import { withRetry } from "../src/providers/retry.js";
 import { StreamStall } from "../src/providers/sse.js";
 import { textResult } from "../src/tool-result.js";
@@ -615,4 +616,81 @@ describe("request/error 事件与错误卡", () => {
       await new Promise<void>((r) => server.close(() => r()));
     }
   }, 30000);
+
+  it("换模型后剩下的重试不再发给原来的模型:正在等的立刻结束,用新模型重发", async () => {
+    let calls = 0;
+    let arrived = () => {};
+    let held: Promise<void> | undefined;
+    const server = http.createServer(async (_req, res) => {
+      calls++;
+      arrived();
+      await held;
+      // 照单等待会超过用例时限,只有提前结束等待才走得到下一步。
+      res.writeHead(503, { "retry-after": "50" });
+      res.end("busy");
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const { port } = server.address() as { port: number };
+    const opts = { baseUrl: `http://127.0.0.1:${port}`, apiKey: "k", model: "old" };
+    try {
+      for (const [name, provider, inFlight, autoRetry] of [
+        ["chat", openaiCompat(opts), false, true],
+        ["anthropic", anthropic(opts), false, true],
+        ["responses", openaiResponses(opts), false, true],
+        // 换的时候请求还在路上:让它答完;答的是失败才换。
+        ["in flight", openaiCompat(opts), true, true],
+        // 关掉自动重试的会话照旧停下。
+        ["no retry", openaiCompat(opts), true, false],
+      ] as const) {
+        calls = 0;
+        const log = new EventLog();
+        const app = createTuiApp({
+          terminal: new VirtualTerminal(80, 30),
+          log,
+          provider,
+          tools: [],
+          autoRetry,
+          compaction: { strategy: async () => null, window: 100000, reserveTokens: 1000 },
+          info: { model: "old", providerName: "local", sessionFile: "s" },
+          systemPrompt: "s",
+          onExit: () => {},
+        });
+        const next = {
+          model: "new",
+          complete: async () => ({ text: "From new.", toolCalls: [], stopReason: "end" as const }),
+        };
+        let release = () => {};
+        held = inFlight
+          ? new Promise((r) => {
+              release = r;
+            })
+          : undefined;
+        const ready = new Promise<void>((r) => {
+          if (inFlight) arrived = r;
+          else
+            log.subscribe((e) => {
+              if (e.type === "retry") r();
+            });
+        });
+        try {
+          const turn = app.submit("hi");
+          await ready;
+          app.agent.setProvider(next);
+          release();
+          await turn;
+          expect(calls, name).toBe(1);
+          const requests = log.events.flatMap((e) => (e.type === "request" ? [e.model] : []));
+          expect(requests, name).toEqual(autoRetry ? ["old", "new"] : ["old"]);
+          expect(log.events.filter((e) => e.type === "request/error")).toHaveLength(1);
+          expect(log.events.at(-1)?.type, name).toBe(
+            autoRetry ? "assistant/message" : "request/error",
+          );
+        } finally {
+          app.stop();
+        }
+      }
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 });

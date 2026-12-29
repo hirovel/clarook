@@ -219,7 +219,7 @@ describe("packages", () => {
       config,
       JSON.stringify({
         default: "m",
-        defaults: { prompt: { sections: [] } },
+        defaults: { prompt: { sections: ["append"] } },
         providers: {
           p: {
             protocol: "openai",

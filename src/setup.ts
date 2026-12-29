@@ -95,8 +95,8 @@ export const SETUP_GUIDE: Readonly<Record<string, Guide>> = {
   systemPromptFile: {
     title: "System prompt file",
     effect:
-      "Replaces the whole built-in system prompt with this file, including project instructions and skills. SYSTEM.md files are not read then. A relative path starts at the session folder.",
-    reason: "Leave it unset unless you maintain a complete prompt of your own.",
+      "Replaces the built-in role and rules with this file. AGENTS.md and CLAUDE.md instructions, memory and skills are still sent; Prompt sections chooses them. SYSTEM.md files are not read then. A relative path starts at the session folder.",
+    reason: "Leave it unset unless you maintain a role and rules of your own.",
     example: "/home/me/prompts/system.md",
   },
   appendSystemPromptFile: {

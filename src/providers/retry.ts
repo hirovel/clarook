@@ -7,6 +7,8 @@ export type RetryOptions = {
   baseDelayMs?: number;
   maxDelayMs?: number;
   signal?: AbortSignal;
+  /** 触发后不再重试:用户已换模型,剩下的次数没有意义。不打断已发出的尝试。 */
+  superseded?: AbortSignal;
   /** 测试注入;缺省真实等待。 */
   sleep?: (ms: number) => Promise<void>;
   onRetry?: (info: { attempt: number; delayMs: number; error: Error }) => void;
@@ -23,7 +25,9 @@ export async function withRetry<T>(fn: () => Promise<T>, opts: RetryOptions = {}
   const maxRetries = opts.maxRetries ?? DEFAULT_MAX_RETRIES;
   const base = opts.baseDelayMs ?? 2000;
   const cap = opts.maxDelayMs ?? 60_000;
-  const sleep = opts.sleep ?? ((ms: number) => delay(ms, undefined, { signal: opts.signal }));
+  const wake = [opts.signal, opts.superseded].filter((signal) => signal !== undefined);
+  const sleep =
+    opts.sleep ?? ((ms: number) => delay(ms, undefined, { signal: AbortSignal.any(wake) }));
 
   for (let attempt = 0; ; attempt++) {
     opts.signal?.throwIfAborted();
@@ -32,12 +36,19 @@ export async function withRetry<T>(fn: () => Promise<T>, opts: RetryOptions = {}
     } catch (err) {
       if (opts.signal?.aborted) throw err;
       if (attempt >= maxRetries || isContextOverflow(err) || !isRetryable(err)) throw err;
+      if (opts.superseded?.aborted) throw err;
       const serverWait = err instanceof ProviderError ? err.retryAfterMs : undefined;
       if (serverWait !== undefined && serverWait > cap) throw err;
       const backoff = Math.min(base * 2 ** attempt * (0.8 + Math.random() * 0.4), cap);
       const delayMs = Math.round(serverWait ?? backoff);
       opts.onRetry?.({ attempt: attempt + 1, delayMs, error: err as Error });
-      await sleep(delayMs);
+      try {
+        await sleep(delayMs);
+      } catch (interrupted) {
+        // 换模型结束的等待交出请求本身的失败;用户打断照旧交出打断。
+        if (!opts.signal?.aborted && opts.superseded?.aborted) throw err;
+        throw interrupted;
+      }
     }
   }
 }
@@ -49,6 +60,7 @@ export function mergeRetry(
     signal?: CompleteOptions["signal"] | undefined;
     onRetry?: CompleteOptions["onRetry"] | undefined;
     maxRetries?: number | undefined;
+    superseded?: AbortSignal | undefined;
   },
 ): RetryOptions {
   const onRetry: RetryOptions["onRetry"] = (info) => {
@@ -59,6 +71,7 @@ export function mergeRetry(
     ...base,
     onRetry,
     ...(opts.signal && { signal: opts.signal }),
+    ...(opts.superseded && { superseded: opts.superseded }),
     ...(opts.maxRetries !== undefined && {
       maxRetries: Math.min(base?.maxRetries ?? DEFAULT_MAX_RETRIES, opts.maxRetries),
     }),

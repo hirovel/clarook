@@ -133,6 +133,8 @@ export type CompleteOptions = WireOptions & {
   onRetry?: (info: { attempt: number; delayMs: number; error: Error }) => void;
   /** 本次调用的重试上限;只能把适配器配置调低,0 = 不重试。 */
   maxRetries?: number;
+  /** 触发后不再重试:正在等的立刻结束,以最近一次失败返回。不打断已发出的尝试。 */
+  superseded?: AbortSignal;
   /** 非空 SSE 行的实时诊断观察者;完整正文由 record 在解析前保存。 */
   onRaw?: (line: string) => void;
   /** 每次 HTTP 尝试前交出同一份序列化正文;不含 URL、鉴权头,不证明服务器已接收。 */

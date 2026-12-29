@@ -582,7 +582,7 @@ export type BuildPromptOptions = {
   /** 角色与规则(固定段)。 */
   base: string;
   cwd: string;
-  /** 整段替换:给了就只剩它(加追加段),不带环境与项目指令。 */
+  /** 换掉内置的角色与规则;项目指令、记忆、技能与追加段照常。 */
   replace?: string;
   /** 追加段,放在最后。 */
   append?: string;
@@ -618,29 +618,18 @@ export function buildSystemPrompt(opts: BuildPromptOptions): BuiltPrompt {
   const skills = order.includes("skills")
     ? skillsSection(opts.catalog ?? [], opts.skills)
     : undefined;
-  if (opts.replace !== undefined) {
-    return {
-      sections: [
-        part("custom", { name: "Custom", text: opts.replace }),
-        ...(skills ? [part("skills", skills)] : []),
-        ...(opts.append
-          ? [part("append", { name: SECTION_LABELS.append, text: opts.append })]
-          : []),
-      ],
-      preamble: [],
-      files: [],
-    };
-  }
   const project = discoverProjectInstructions(opts.cwd, opts.discover);
   const available: Partial<Record<PromptSectionName, PromptSection>> = {
-    role: { name: SECTION_LABELS.role, text: opts.base },
+    ...(opts.replace === undefined && { role: { name: SECTION_LABELS.role, text: opts.base } }),
     ...(project.section && { instructions: project.section }),
     ...(opts.memory && project.memory && { memory: project.memory }),
     ...(skills && { skills }),
     ...(opts.append && { append: { name: SECTION_LABELS.append, text: opts.append } }),
   };
   const toUser = opts.instructionsAs === "user";
-  const sections: SystemSection[] = [];
+  // 自定义正文总在最前:prompt.sections 里没有 role 时它也不会丢。
+  const sections: SystemSection[] =
+    opts.replace === undefined ? [] : [part("custom", { name: "Custom", text: opts.replace })];
   const preamble: PromptSection[] = [];
   for (const name of new Set(order)) {
     const s = available[name];

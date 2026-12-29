@@ -227,8 +227,22 @@ describe("系统提示词组装", () => {
       cwd: deep,
       replace: "完全自定义",
       append: "追加段",
+      discover: { home },
     });
-    expect(replaced.sections.map((s) => s.name)).toEqual(["Custom", "Appended"]);
-    expect(systemText(replaced.sections)).toBe("完全自定义\n\n追加段");
+    // 只换角色那一段:项目指令照常发送。
+    expect(replaced.sections.map((s) => s.name)).toEqual([
+      "Custom",
+      "Project instructions",
+      "Appended",
+    ]);
+    expect(systemText(replaced.sections).startsWith("完全自定义\n\n# Project instructions")).toBe(
+      true,
+    );
+    // prompt.sections 与 instructionsAs 对自定义正文同样有效,正文自己不会被它们去掉。
+    const only = { base: "x", cwd: deep, replace: "完全自定义", discover: { home } };
+    expect(systemText(buildSystemPrompt({ ...only, sections: ["env"] }).sections)).toBe(
+      "完全自定义",
+    );
+    expect(buildSystemPrompt({ ...only, instructionsAs: "user" }).preamble).toHaveLength(1);
   });
 });

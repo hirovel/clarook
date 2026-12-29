@@ -766,6 +766,7 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
         maxTokens,
         purpose,
         maxRetries,
+        superseded,
         rewrite,
         onResponse,
       } = {},
@@ -953,7 +954,7 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
                 : undefined;
             return turn;
           }),
-        mergeRetry(opts.retry, { signal, onRetry, maxRetries }),
+        mergeRetry(opts.retry, { signal, onRetry, maxRetries, superseded }),
       );
     },
   };

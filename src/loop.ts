@@ -54,7 +54,7 @@ import type {
   ProviderResponseInfo,
   ToolDef,
 } from "./provider.js";
-import { errorMessage, isContextOverflow, ProviderError } from "./providers/errors.js";
+import { errorMessage, isContextOverflow, isRetryable, ProviderError } from "./providers/errors.js";
 import { captureToolDefinitions } from "./tool-definitions.js";
 import { declaredTools, reconcileToolSelection, selection } from "./tool-discovery.js";
 import {
@@ -241,6 +241,8 @@ export type CompletedRequest = {
 export type TurnDeps = {
   log: EventLog;
   provider: Provider;
+  /** 用户换掉当前模型时触发;换过之后读到的是给新模型的那一个。 */
+  readonly superseded?: AbortSignal;
   resolveModel?: ModelResolver;
   /** 复用宿主原有request适配器证据表;不形成会话状态。 */
   onRequestModel?: (model: ResolvedModel, request: number) => void;
@@ -937,12 +939,13 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
     const model = await resolveFor(
       deps,
       prepared.input,
-      requestReason === "overflow-retry" ? "retry" : routeReason(log.events),
-      requestReason === "overflow-retry" ? failed : undefined,
+      failed ? "retry" : routeReason(log.events),
+      failed,
     );
     if (signal?.aborted) return "aborted";
     // 这一步用的模型;途中换过之后,不再按旧窗口压缩,下一次请求前的检查会按新模型判断。
     const selected = deps.provider;
+    const superseded = deps.superseded;
     const { cfg, threshold } = requestCompaction(deps, model);
     if (model) prepared = { ...prepared, threshold, effort: model.effort };
     // 预算与发送消费同一份准备。未执行压缩时不让异步空检查拆开这个边界。
@@ -1023,6 +1026,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
           ...(deps.onRequest && { onRequest: deps.onRequest }),
           ...(effort && { effort }),
           ...(deps.autoRetry === false && { maxRetries: 0 }),
+          ...(superseded && { superseded }),
           ...providerHooks(deps.slots),
         },
         (failure) => {
@@ -1046,15 +1050,22 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
       // 溢出恢复:压缩取得进展才许重试,且只重试一次。
       const overflow =
         cfg && (err === filled || (cfg.isOverflow ?? defaultIsOverflow)(err as Error));
-      if (!cfg || !overflow || overflowRecovered) return terminal(err);
-      if (deps.provider === selected) {
+      // 等重试时用户换了模型:剩下的重试不再发给原来的,用新模型重发这一次。每换一次最多接手一次。
+      const handedOver =
+        superseded?.aborted === true &&
+        deps.autoRetry !== false &&
+        requestFailure?.source === "provider" &&
+        !overflow &&
+        isRetryable(err);
+      if (!handedOver && (!cfg || !overflow || overflowRecovered)) return terminal(err);
+      if (!handedOver && cfg && deps.provider === selected) {
         overflowRecovered = true;
         const progressed = await compactContext(deps, cfg, "overflow", undefined, model);
         if (signal?.aborted) return "aborted";
         if (!progressed.retryable) terminal(err);
         restatePlan(log, "compacted", steps);
       }
-      requestReason = "overflow-retry";
+      if (!handedOver) requestReason = "overflow-retry";
       failed = {
         modelLocator: model?.modelLocator ?? provider.model,
         ...(effort && { effort }),

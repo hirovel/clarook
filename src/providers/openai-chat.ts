@@ -604,6 +604,7 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
         maxTokens,
         purpose,
         maxRetries,
+        superseded,
         rewrite,
         onResponse,
       } = {},
@@ -661,7 +662,7 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
             if (signal?.aborted && turn.stopReason !== "aborted") turn = finishAcc(acc, true);
             return turn;
           }),
-        mergeRetry(opts.retry, { signal, onRetry, maxRetries }),
+        mergeRetry(opts.retry, { signal, onRetry, maxRetries, superseded }),
       );
     },
   };

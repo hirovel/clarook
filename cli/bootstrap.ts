@@ -528,7 +528,7 @@ export function buildTools(opts: BuildToolsOptions = {}): Tool[] {
   return base;
 }
 
-/** 系统提示词:--system-prompt 整段替换,--append-system-prompt 追加;否则 角色 → 环境 → 项目指令。 */
+/** 系统提示词:--system-prompt 换掉角色与规则,--append-system-prompt 追加;其余各段照 prompt.sections。 */
 type PromptArgs = Pick<
   CommonArgs,
   | "systemPromptFile"

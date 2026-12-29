@@ -264,7 +264,7 @@ export const SETTINGS: readonly SettingDef[] = [
     key: "systemPromptFile",
     group: "instructions",
     type: "path",
-    note: "file that replaces the whole built-in system prompt · overrides SYSTEM.md",
+    note: "file that replaces the built-in role and rules · AGENTS.md and skills stay · overrides SYSTEM.md",
     builtin: undefined,
     scope: "next start",
   },
