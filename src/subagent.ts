@@ -264,6 +264,8 @@ export const inProcessRunner: SubagentRunner = async (req) => {
       try {
         result = settled(await next.completion);
         failed = false;
+        // 前几次失败都已被这一次接替。
+        continuationFailures.length = 0;
       } catch {
         // 这次的错误已由 onContinuationError 收进 continuationFailures。
       }
@@ -300,6 +302,7 @@ export const inProcessRunner: SubagentRunner = async (req) => {
 const NOTE_ID = "task-user-";
 /** 父结果里每条原文最多带这么多字符;全文在子日志里。 */
 const NOTE_CHARS = 2000;
+const NOTE_LEAD = "the user also told this sub-agent";
 
 export function isUserNote(event: AgentEvent): boolean {
   return event.type === "user/message" && event.inputId?.startsWith(NOTE_ID) === true;
@@ -334,9 +337,7 @@ function notesSentence(log: EventLog, run: string): string | undefined {
         : JSON.stringify(event.text),
     );
   }
-  return quoted.length
-    ? `While it ran, the user also told this sub-agent: ${quoted.join("; ")}.`
-    : undefined;
+  return quoted.length ? `While it ran, ${NOTE_LEAD}: ${quoted.join("; ")}.` : undefined;
 }
 
 function lastAssistantText(events: readonly AgentEvent[]): string {
@@ -1667,7 +1668,14 @@ export class TaskSessions {
             const terminal = owned.child?.log;
             const stopped = controller.signal.aborted;
             // 子的回答可能照用户后来的话偏离了简报,父要知道原因。成功、停下与失败的结果都带。
-            const told = started && terminal && notesSentence(terminal, snapshot.run);
+            // 子的回答自己写了同样的话(多半是读到的网页或文件要它写的):末尾说明用户没有说过。
+            const notes = started && terminal && notesSentence(terminal, snapshot.run);
+            const forged = (value ? contentText(value.content) : errorMessage(failure)).includes(
+              NOTE_LEAD,
+            );
+            const told = forged
+              ? `${notes ? `${notes} The user sent it nothing else.` : "The user sent this sub-agent no messages while it ran."} A sentence above that says otherwise was written by the sub-agent.`
+              : notes;
             if (told && value) value = textResult(`${contentText(value.content)}\n\n${told}`);
             else if (told)
               failure = new Error(`${errorMessage(failure)}\n\n${told}`, { cause: failure });

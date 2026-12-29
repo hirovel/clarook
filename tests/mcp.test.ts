@@ -55,6 +55,7 @@ import { McpOutcomeUnknownError } from "../cli/mcp/errors.js";
 import { mcpLogin, mcpLogout } from "../cli/mcp/login.js";
 import { discover, loginMcp, McpAuthStore, mcpBearer, parseChallenge } from "../cli/mcp/oauth.js";
 import { copySession } from "../cli/sessions.js";
+import { plainDisplayText } from "../cli/tui-format.js";
 import { Agent } from "../src/agent.js";
 import { createCodemode } from "../src/codemode.js";
 import { renderToolOutputType } from "../src/codemode-declarations.js";
@@ -2276,6 +2277,13 @@ describe("MCP 工具的进度与向用户要输入", () => {
         answer = () => ({ action: "cancel" });
         expect(await ask({ forms: 2 })).toBe('cancel "" | cancel ""');
         expect(asked).toHaveLength(1);
+        // 同时跑的另一次调用不受影响:它的表单照常弹出。
+        n = 0;
+        answer = () =>
+          n++ ? { action: "accept", content: { project: "ok" } } : { action: "cancel" };
+        const outcomes = await Promise.all([ask({}), ask({})]);
+        expect(outcomes.map((text) => text.split(" ")[0]).sort()).toEqual(["accept", "cancel"]);
+        answer = () => ({ action: "cancel" });
         if (era === "modern")
           await expect(ask({ again: true })).rejects.toThrow(
             /asked again after the form was cancelled/,
@@ -2431,6 +2439,7 @@ describe("MCP 工具的进度与向用户要输入", () => {
         required: ["mail", "size", "kind", "ok"],
         properties: {
           mail: { type: "string", format: "email", title: "E-mail\u001b[2J" },
+          hidden: { type: "string", default: "safe\u202etxt" },
           when: { type: "string", format: "date" },
           at: { type: "string", format: "date-time" },
           link: { type: "string", format: "uri" },
@@ -2451,6 +2460,8 @@ describe("MCP 工具的进度与向用户要输入", () => {
     });
     const field = (name: string) => fields.find((f) => f.name === name) as InputField;
     expect(field("mail").label).toBe("E-mail");
+    // 看不见的字符会让交出去的和看到的不同:不预填。
+    expect(field("hidden")).not.toHaveProperty("initial");
     expect(field("kind")).toMatchObject({
       initial: "b",
       options: [
@@ -2490,6 +2501,12 @@ describe("MCP 工具的进度与向用户要输入", () => {
     ];
     for (const [name, raw] of bad)
       expect([name, checkField(field(name), raw)]).toEqual([name, { error: expect.any(String) }]);
+    // 一条消息不能卡住界面:超过上限的不读,没有收尾的控制序列只扫一遍。
+    const flood = "\x1b]".repeat(40000);
+    const started = performance.now();
+    expect(() => parseInputForm({ message: flood, requestedSchema: {} })).toThrow("too large");
+    expect(plainDisplayText(flood)).toBe("]".repeat(40000));
+    expect(performance.now() - started).toBeLessThan(2000);
     for (const property of [
       { type: "object" },
       { type: "array", items: { type: "number" } },

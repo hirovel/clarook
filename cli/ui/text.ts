@@ -127,9 +127,11 @@ export function visibleFormatChars(text: string): string {
 /** 去掉控制序列,留下可见文字。 */
 export function stripTerminalSequences(text: string): string {
   if (!text.includes("\x1b")) return text;
+  // 字符串序列要扫到收尾。最后一个收尾之后的开头不必再扫:外部文字里一长串没有收尾的开头会让总量变成平方。
+  const lastEnd = Math.max(text.lastIndexOf("\x07"), text.lastIndexOf("\x1b\\"));
   let result = "";
   for (let at = 0; at < text.length; ) {
-    const length = sequenceLength(text, at);
+    const length = text[at + 1] === "[" || at < lastEnd ? sequenceLength(text, at) : 0;
     if (length) at += length;
     else result += text[at++];
   }

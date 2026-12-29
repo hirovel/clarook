@@ -27,6 +27,8 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- Output with thousands of unfinished terminal control sequences no longer freezes the interface; 50,000 characters took two seconds to display.
+- A sub-agent whose request failed but went on with a waiting message and finished is reported as finished, not failed.
 - **A write that fails halfway no longer destroys the file.** When the disk is full or a quota is reached, `write`, `edit` and `/files` put the earlier contents back, and say so when they cannot.
 - `clarook once` and `clarook rpc` attach images named with `@shot.png`, as the interface does, and say on stderr which files were not attached. Both used to drop them silently.
 - `clarook once` prints the reply of a provider that sends no partial text; it printed nothing.

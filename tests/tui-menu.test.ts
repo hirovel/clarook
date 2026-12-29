@@ -1216,6 +1216,8 @@ describe("MCP 服务器要输入的表单", () => {
     }),
   });
   const project = { project: { type: "string", title: "Project", minLength: 2 } };
+  // 刚弹出的表单半秒内不收回车。
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 520));
 
   it("逐项填写、校验不过留在表单里、回车只前进;拒绝与取消分开;60×20 与很小的终端都放得下", async () => {
     const term = new VirtualTerminal(60, 20);
@@ -1237,6 +1239,7 @@ describe("MCP 服务器要输入的表单", () => {
     expect(menu()).toContain("MCP server desk asks for input");
     expect(menu()).toContain("file_issue");
     expect(menu()).toContain("No passwords");
+    await settled();
     const keys = (...list: string[]) => {
       for (const key of list) term.feed(key);
     };
@@ -1269,9 +1272,12 @@ describe("MCP 服务器要输入的表单", () => {
     });
     expect(menu()).toBe("");
 
+    // 没有字段的确认:接着上一张多按的回车不作数,之后误按的回车是拒绝,不是同意。
     const declined = app.askUser(request(), signal);
-    expect(menu()).toContain("› Submit");
-    keys("\x1b[C", "\r");
+    keys("\r");
+    expect(menu()).toContain("› Decline");
+    await settled();
+    keys("w", "\r");
     expect(await declined).toEqual({ action: "decline" });
     const cancelled = app.askUser(request(project), signal);
     keys("\x1b");
@@ -1280,9 +1286,20 @@ describe("MCP 服务器要输入的表单", () => {
   });
 
   it("不抢别的界面与正在打的草稿:排队等着,被顶掉的回来时内容还在;打断或界面停下都有答复", async () => {
-    const { app, term, menu } = boot();
+    const { app, term, menu, doc } = boot();
     const live = new AbortController();
     const form = () => menu().includes("asks for input");
+    // 全屏搜索框开着:不弹,写一行说明在等;搜索词不会进表单。
+    term.feed("\x1b[102;6u");
+    const searched = new AbortController();
+    const hidden = app.askUser(request(project), searched.signal);
+    term.feed("needle");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(form()).toBe(false);
+    expect(doc()).toContain("MCP server desk asks for input");
+    searched.abort();
+    expect(await hidden).toEqual({ action: "cancel" });
+    term.feed("\x1b");
     await app.command("/tools");
     const first = app.askUser(request(project), live.signal);
     const stopped = new AbortController();
@@ -1298,6 +1315,7 @@ describe("MCP 服务器要输入的表单", () => {
     app.dialogInput("\x1b");
     await until(form);
     expect(menu()).toContain("web");
+    await settled();
     term.feed("\r");
     term.feed("\r");
     expect(await first).toEqual({ action: "accept", content: { project: "web" } });

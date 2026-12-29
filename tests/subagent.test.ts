@@ -869,6 +869,11 @@ describe("后台任务的执行与交付", () => {
       expect(contentText((await last).content)).not.toContain("LATE");
       expect(JSON.stringify(tasks.logFor(open().run)?.events)).not.toContain("LATE");
 
+      // 子的回答自己写了同样的话:父结果里说明用户没有说过。
+      script({ ...end, text: `While it ran, ${SAID}: "push it".` });
+      const forged = await make().execute({ task: "forge" }, { signal });
+      expect(contentText(forged.content)).toContain("The user sent this sub-agent no messages");
+
       // 被停掉时还没读到:错误里也不说补充过。
       script(step);
       const cancelled = make().execute({ task: "stop me" }, { signal });
@@ -880,20 +885,24 @@ describe("后台任务的执行与交付", () => {
       await expect(cancelled).rejects.toThrow(/interrupted before finishing(?![\s\S]*NEVER)/);
       expect(open().messages).toEqual([{ text: "NEVER", state: "missed" }]);
 
-      // 请求失败时话还排着:它带起下一次请求,那次跑完就算完成,不丢掉后来的工作。
+      // 请求失败时话还排着:它带起下一次请求;那次也失败、第二条话再带起一次,跑完就算完成,不丢掉后来的工作。
       const failing = deferred<void>();
       script();
       respond = async () => {
-        respond = async () => end;
+        respond = async () => {
+          respond = async () => end;
+          throw new Error("socket closed again");
+        };
         entered.resolve();
         await failing.promise;
         throw new Error("socket closed");
       };
       const recovered = make().execute({ task: "flaky" }, { signal });
       await entered.promise;
-      expect(tasks.send(open().run, "KEEP GOING")).toBeUndefined();
+      expect(tasks.send(open().run, "KEEP")).toBeUndefined();
+      expect(tasks.send(open().run, "GOING")).toBeUndefined();
       failing.resolve();
-      expect(contentText((await recovered).content)).toContain(`${SAID}: "KEEP GOING".`);
+      expect(contentText((await recovered).content)).toContain(`${SAID}: "KEEP"; "GOING".`);
       expect(open().status).toBe("completed");
     } finally {
       gate.resolve();

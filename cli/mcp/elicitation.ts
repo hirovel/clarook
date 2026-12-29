@@ -86,7 +86,10 @@ function kindOf(schema: Schema) {
       ...(isText(schema.pattern) && { pattern: serverLine(schema.pattern) }),
       ...(isNumber(schema.minLength) && { minLength: schema.minLength }),
       ...(isNumber(schema.maxLength) && { maxLength: schema.maxLength }),
-      ...(isText(initial) && { initial }),
+      // 缺省值会原样交回去。单行输入框显示不了的(换行、看不见的字符)不预填,免得交出的和看到的不同。
+      ...(isText(initial) &&
+        !/\p{Cc}/u.test(initial) &&
+        visibleFormatChars(initial) === initial && { initial }),
     };
   if (type === "number" || type === "integer")
     return {
@@ -114,12 +117,16 @@ function kindOf(schema: Schema) {
   return undefined;
 }
 
+/** 一张表单的参数最多这么大。人填不了更大的,而每一帧都要重排它。 */
+const FORM_MAX_CHARS = 64 * 1024;
+
 /** 读 elicitation/create 的参数。做不了的问法抛错并说明原因,不显示残缺的表单。 */
 export function parseInputForm(params: unknown): InputForm {
   if (!isObject(params) || !isText(params.message)) throw new Error("the form has no message");
   if (params.mode === "url") throw new Error("asking to open a web page is not supported");
   if (params.mode !== undefined && params.mode !== "form")
     throw new Error("the way of asking is not supported");
+  if (JSON.stringify(params).length > FORM_MAX_CHARS) throw new Error("the form is too large");
   const schema = params.requestedSchema;
   if (!isObject(schema) || schema.type !== "object" || !isObject(schema.properties))
     throw new Error("the form has no field list");

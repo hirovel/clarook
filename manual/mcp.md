@@ -83,7 +83,7 @@ A project's `.mcp.json` loads under [project trust](tools.md#project-trust), the
 
 While an MCP tool runs, Clarook shows the progress its server reports under the call, such as `34/120 · Fetching page 34`. Progress is only displayed: it is not saved in the session, not sent to the model, and does not extend `toolTimeoutMs`. Reports that go backwards, belong to another call or arrive after the result are dropped.
 
-A server can also ask you for input during a call. A form opens at the bottom of the screen, in place of the input line, and names the server and the tool that is running. It accepts text, numbers, dates, email addresses, URLs, yes/no and single or multiple choices; `*` marks a required field.
+A server can also ask you for input during a call. A form opens at the bottom of the screen, in place of the input line, and names the server and the tool that is running. It accepts text, numbers, dates, email addresses, URLs, yes/no and single or multiple choices; `*` marks a required field. A form without fields starts on **Decline**, and Enter does nothing for the first half second after a form opens. A default value with line breaks or invisible characters is not filled in, and a form larger than 64 KB is refused.
 
 | Key | Action |
 | --- | --- |
@@ -97,7 +97,7 @@ A server can also ask you for input during a call. A form opens at the bottom of
 A value that does not fit stays in the form with the reason, and nothing is sent. **Decline** tells the server that you refuse; Esc tells it that you closed the form. The tool then decides how to go on. Esc in a form does not interrupt the turn: press it again on the main screen for that.
 
 - Time spent on a form does not count toward `toolTimeoutMs`.
-- Forms open one at a time. A form waits until other dialogs are closed and until you have stopped typing for a second, so it does not take keys meant for your draft. The draft is kept.
+- Forms open one at a time. A form waits until other dialogs are closed and until you have stopped typing for a second, so it does not take keys meant for your draft. The draft is kept. While another screen is open, one line in the conversation says that a form is waiting.
 - Interrupting the turn, losing the connection or switching sessions closes the form. Sub-agents can ask too, and the form says so; a session that is no longer on screen gets the cancel answer.
 - Do not enter passwords or API keys: the server receives what you type. Clarook does not save your answers in the session or its logs. If the server repeats an answer in its result, that result is saved and sent to the model like any other.
 - Only the terminal interface can show forms. `clarook once`, RPC and the SDK do not announce the ability to servers, and a server that asks anyway gets an error. Requests to open a web page (URL mode) are not supported.

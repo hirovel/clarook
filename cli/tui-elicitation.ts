@@ -69,11 +69,15 @@ const rawValue = (entry: Entry) =>
       ? entry.chosen && [...entry.chosen]
       : entry.options[entry.index]?.value;
 
+/** 表单弹出后这么久才收回车。 */
+const ENTER_GUARD_MS = 500;
+
 export class InputFormView implements Component {
   focused = false;
   private readonly entries: Entry[];
-  /** 焦点:先是各字段,再是 Submit 与 Decline。 */
-  private at = 0;
+  /** 焦点:先是各字段,再是 Submit 与 Decline。没有字段时从 Decline 开始:误按的回车不能替用户同意。 */
+  private at: number;
+  private shownAt = 0;
   private readonly message = new DetailPager();
 
   constructor(
@@ -83,6 +87,12 @@ export class InputFormView implements Component {
     private readonly waiting: () => number,
   ) {
     this.entries = request.form.fields.map(entryOf);
+    this.at = this.entries.length ? 0 : 1;
+  }
+
+  /** 刚弹出来:短时间内不收回车,那一下多半是按给别处的。 */
+  shown(): void {
+    this.shownAt = Date.now();
   }
 
   invalidate(): void {}
@@ -225,6 +235,7 @@ export class InputFormView implements Component {
       pressed(data, "tui.input.submit") ||
       data === "\n"
     ) {
+      if (Date.now() - this.shownAt < ENTER_GUARD_MS) return;
       if (this.at < this.entries.length) this.at++;
       else if (this.at === last) this.done({ action: "decline" });
       else this.submit();
@@ -249,9 +260,9 @@ export class InputFormView implements Component {
   private edit(entry: Entry, data: string): void {
     delete entry.error;
     const paste = data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~");
-    entry.input?.handleInput(
-      paste ? `\x1b[200~${printableInput(data.slice(6, -6))}\x1b[201~` : data,
-    );
+    // 单行输入框:粘贴里的换行写成空格,前后的词不连在一起。
+    const line = (text: string) => printableInput(text.trimEnd().replace(/\s*[\r\n]+\s*/g, " "));
+    entry.input?.handleInput(paste ? `\x1b[200~${line(data.slice(6, -6))}\x1b[201~` : data);
   }
 
   /** 逐项核对;有不对的就停在第一个上,全部填好才交出去。 */
@@ -275,6 +286,8 @@ export class InputFormView implements Component {
 const POLL_MS = 200;
 /** 输入框里有字时,停笔这么久才弹出:用户可能正打到一半。 */
 const TYPING_PAUSE_MS = 1000;
+/** 两次桌面通知至少隔这么久:服务器可以一直要了又撤回。 */
+const NOTIFY_GAP_MS = 5000;
 
 type Waiting = { view: InputFormView; finish(answer: InputAnswer): void };
 
@@ -287,6 +300,7 @@ export class InputForms {
   private timer: NodeJS.Timeout | undefined;
   private draft = "";
   private draftAt = 0;
+  private notifiedAt = 0;
 
   constructor(
     private readonly ctx: TuiContext,
@@ -321,7 +335,14 @@ export class InputForms {
         this.draft = ctx.editor.getExpandedText();
         this.draftAt = this.draft ? Date.now() : 0;
       }
-      ctx.notify(`${serverLine(request.server)} asks for input`);
+      if (Date.now() - this.notifiedAt >= NOTIFY_GAP_MS) {
+        this.notifiedAt = Date.now();
+        const waiting = `${serverLine(request.server)} asks for input`;
+        ctx.notify(waiting);
+        // 别的界面开着时表单不弹,而工具在等:写一行,免得看起来像卡住。
+        if (!this.free())
+          ctx.note(c.notice(`· MCP server ${waiting} · the form opens when this screen closes`));
+      }
       this.advance();
     });
   };
@@ -351,6 +372,7 @@ export class InputForms {
       const { onOpen } = ctx.dialog;
       ctx.dialog.onOpen = undefined;
       ctx.dialog.open(next.view);
+      next.view.shown();
       ctx.dialog.onOpen = onOpen;
     }
     this.timer = setTimeout(() => this.advance(), POLL_MS);

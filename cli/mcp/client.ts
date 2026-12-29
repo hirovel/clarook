@@ -167,7 +167,8 @@ export type McpProgress = { progress: number; total?: number; message?: string }
 /** 一次工具调用附带的回调。给了 onProgress 才向服务器要进度;给了 ask 才说自己能把表单交给用户。 */
 export type McpCallHooks = {
   onProgress?: (progress: McpProgress) => void;
-  ask?: (form: InputForm, signal: AbortSignal) => Promise<InputAnswer>;
+  /** shared:分不清是哪次调用在问(旧协议 stdio 上几次同时在跑)。 */
+  ask?: (form: InputForm, signal: AbortSignal, shared?: boolean) => Promise<InputAnswer>;
 };
 
 export type McpConnectInfo = {
@@ -369,11 +370,12 @@ export class McpClient {
     const show = opts.ask;
     const ask: McpCallHooks["ask"] =
       show &&
-      ((form, stop) => {
+      ((form, stop, shared = false) => {
         const answer = previous.then(async (): Promise<InputAnswer> => {
-          if (dismissed || stop.aborted) return { action: "cancel" };
+          if ((dismissed && !shared) || stop.aborted) return { action: "cancel" };
           const given = await unlessStopped(show(form, stop), stop);
-          dismissed = given.action === "cancel" && !stop.aborted;
+          // 分不清是谁问的,取消一张不能连带别的调用。
+          if (!shared) dismissed = given.action === "cancel" && !stop.aborted;
           return given;
         });
         previous = answer.catch(() => {});
@@ -1000,6 +1002,9 @@ export class McpClient {
   private async elicit(id: number | string, params: unknown, via?: number): Promise<void> {
     const reply = (body: Pick<JsonRpcMessage, "result" | "error">) =>
       this.send({ jsonrpc: "2.0", id, ...body });
+    // 编号还在用:撤回时分不清是哪一张,第二张不显示。
+    if (this.asking.has(id))
+      return reply({ error: { code: -32600, message: "request id is already in use" } });
     let form: InputForm;
     try {
       form = parseInputForm(params);
@@ -1020,7 +1025,9 @@ export class McpClient {
     const release = calls.map((call) => call.hold());
     try {
       // 界面自己出错时也要答,服务器在等。
-      const answer = await ask(form, stop).catch((): InputAnswer => ({ action: "cancel" }));
+      const answer = await ask(form, stop, calls.length > 1).catch(
+        (): InputAnswer => ({ action: "cancel" }),
+      );
       // 服务器自己撤回的不用答;调用已经结束的仍答取消,服务器可能还在等。
       if (!withdrawn.signal.aborted && !this.ended.signal.aborted)
         await reply({ result: over.signal.aborted ? { action: "cancel" } : answer });

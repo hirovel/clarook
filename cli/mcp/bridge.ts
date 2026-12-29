@@ -432,17 +432,17 @@ function progressText({ progress, total, message }: McpProgress): string {
 function progressReporter(onUpdate: NonNullable<ToolContext["onUpdate"]>) {
   let latest: McpProgress | undefined;
   let timer: NodeJS.Timeout | undefined;
-  let shownAt = 0;
+  let shownAt = Number.NEGATIVE_INFINITY;
   const show = () => {
     timer = undefined;
-    shownAt = Date.now();
+    shownAt = performance.now();
     if (latest) onUpdate(textResult(progressText(latest)));
   };
   return {
     report(progress: McpProgress) {
       latest = progress;
       if (timer) return;
-      const wait = PROGRESS_MS - (Date.now() - shownAt);
+      const wait = PROGRESS_MS - (performance.now() - shownAt);
       if (wait <= 0) show();
       else timer = setTimeout(show, wait);
     },

@@ -1138,7 +1138,8 @@ export function createTuiApp(
     ctx,
     () =>
       !ctx.dialog.overlay &&
-      !ctx.inspector.overlay &&
+      // 检视器与全屏搜索框都是叠层。
+      !tui.hasOverlay() &&
       !ctx.extensionUI?.hasDialog &&
       !quitPrompt &&
       !externalEdit &&
