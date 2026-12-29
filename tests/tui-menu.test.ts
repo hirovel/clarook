@@ -722,6 +722,9 @@ describe("命令选单", () => {
       expect(off.menu()).toContain(
         "No file changes recorded in this session. File history is off; turn on fileHistory in /settings.",
       );
+      expect(off.menu().replace(/\s+/g, " ")).toContain(
+        "Changes made by shell commands are not included; Tab shows the working tree",
+      );
       off.app.stop();
       offLog.recording?.dispose();
     } finally {

@@ -248,7 +248,7 @@ export async function filesCommand(ctx: TuiContext): Promise<void> {
   if (!groups.length && !last) {
     ctx.note(
       c.muted(
-        `No write or edit changes on this route.${fileHistoryEnabled(ctx.log) ? "" : " File history is off; turn on fileHistory in /settings."}`,
+        `No write or edit changes on this route.${fileHistoryEnabled(ctx.log) ? "" : HISTORY_OFF} Changes made by shell commands are not listed; /diff, then Tab, shows the working tree from git.`,
       ),
     );
     return;
@@ -277,7 +277,7 @@ export async function filesCommand(ctx: TuiContext): Promise<void> {
     {
       body: [
         c.subtle(
-          `Only changes on the current route of this conversation; /session tree shows its routes.${last ? "" : " No restore to undo yet."}`,
+          `Only changes on the current route of this conversation; /session tree shows its routes. Changes made by shell commands are not listed.${last ? "" : " No restore to undo yet."}`,
         ),
       ],
     },
@@ -337,15 +337,14 @@ function sessionPage(ctx: TuiContext): string {
       );
     }
     const off = fileHistoryEnabled(ctx.log) ? "" : HISTORY_OFF;
-    if (!files) body.push(c.muted(`No file changes recorded in this session.${off}`));
+    // 模型常用 shell 改文件:空白页不说明,会被当成“什么都没改”。
+    const shell =
+      "Changes made by shell commands are not included; Tab shows the working tree from git.";
+    if (!files)
+      body.push(c.muted(`No file changes recorded in this session.${off}`), "", c.subtle(shell));
     else {
       body.unshift(c.text(`${plural(files, "file")} · +${added} −${removed}`));
-      body.push(
-        "",
-        c.subtle(
-          `Changes made by shell commands are not included; Tab shows the working tree from git. /files restores a file.${off}`,
-        ),
-      );
+      body.push("", c.subtle(`${shell} /files restores a file.${off}`));
     }
   }
   return body.join("\n");
