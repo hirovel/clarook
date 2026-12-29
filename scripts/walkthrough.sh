@@ -456,9 +456,10 @@ steps() { # steps <列> <行>
   keys Enter
   step "a form names the server that asks" waitfor "MCP server slow asks for input" 15
   shot 17-mcp-form >/dev/null
+  sleep 0.6 # 表单弹出后半秒内不收回车
   lit "w"
   keys Enter Enter
-  step "a value that is too short stays in the form" waitfor "at least 2" 5
+  step "a value that is too short stays in the form" waitfor "Enter at least 2" 5
   lit "eb"
   keys Enter Enter
   step "the answer reaches the server" waitfor "服务器拿到了回答" 15
