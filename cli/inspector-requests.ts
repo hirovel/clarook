@@ -341,12 +341,35 @@ export function prefixCacheLabel(state: PrefixState, rec: RequestRecord): string
 
 // ---------- 请求列表 ----------
 
-/** compare 是前缀与缓存段,放在行尾,窄屏不挤掉错误与停止原因;给出时缓存改由它以比例显示,不再在实测里重复 token 数。 */
-function listParts(rec: RequestRecord, compare?: string): { head: string; tail: string } {
-  const head = `#${rec.n}`.padEnd(4);
-  const model = `${rec.request.selectedModel ? `${rec.request.selectedModel} → ` : ""}${rec.request.provider ? `${rec.request.provider}/` : ""}${rec.request.model}`;
-  const sent = `${plural(rec.request.messages, "msg")}  ${rec.request.estimatedTokens === null ? "native context size unknown" : `≈${fmtTok(rec.request.estimatedTokens)}`}`;
+const INPUT_CELLS = 8;
+
+/** 各请求里最大的一次输入;列表的横条都按它画,一列看下来就是上下文怎样变大。 */
+export function largestInput(records: readonly RequestRecord[]): number {
+  return Math.max(0, ...records.map((rec) => requestUsage(rec)?.inputTokens ?? 0));
+}
+
+/** 一次请求的输入:实心是缓存命中,空心是这次重新读的。没有实测用量时留空,不拿估算冒充。 */
+function inputBar(rec: RequestRecord, largest: number): string {
   const u = requestUsage(rec);
+  if (!u || !(u.inputTokens > 0) || largest <= 0) return " ".repeat(INPUT_CELLS);
+  const cells = Math.max(1, Math.round((u.inputTokens / largest) * INPUT_CELLS));
+  const hit = Math.min(1, Math.max(0, (u.cacheReadTokens ?? 0) / u.inputTokens));
+  const cached = Math.round(hit * cells);
+  return `${"█".repeat(cached)}${"░".repeat(cells - cached)}`.padEnd(INPUT_CELLS);
+}
+
+/** compare 是前缀与缓存段,放在行尾,窄屏不挤掉错误与停止原因;给出时缓存改由它以比例显示,不再在实测里重复 token 数。 */
+function listParts(
+  rec: RequestRecord,
+  largest: number,
+  compare?: string,
+): { head: string; tail: string } {
+  const head = `#${rec.n}`.padEnd(4);
+  // 界面里(有 compare)一行装不下供应商名,打开请求看全名;replay 逐行打印时写全。
+  const model = `${rec.request.selectedModel ? `${rec.request.selectedModel} → ` : ""}${rec.request.provider && !compare ? `${rec.request.provider}/` : ""}${rec.request.model}`;
+  const u = requestUsage(rec);
+  // 有实测输入就不写发送前的估算:同一个量写两遍会把行尾的前缀状态挤出去;估算在详情页。
+  const sent = `${plural(rec.request.messages, "msg")}${rec.request.estimatedTokens === null ? "  native context size unknown" : u ? "" : `  ≈${fmtTok(rec.request.estimatedTokens)}`}`;
   const measured = u
     ? `→ ${fmtTok(u.inputTokens)}${!compare && u.cacheReadTokens !== undefined ? ` (cache ${fmtTok(u.cacheReadTokens)})` : ""}  +${fmtTok(u.outputTokens)}`
     : "→ no usage";
@@ -379,20 +402,30 @@ function listParts(rec: RequestRecord, compare?: string): { head: string; tail: 
               : "side  "
             : "";
   return {
-    head: `${head} ${clock(rec.request.at)}  ${model}  ${kind}${sent}`,
+    head: `${head} ${clock(rec.request.at)}  ${inputBar(rec, largest)}  ${model}  ${kind}${sent}`,
     tail: `${tail}${retry}${compare ? `  ${compare}` : ""}`,
   };
 }
 
-export function listRow(rec: RequestRecord, selected: boolean, compare?: string): string {
-  const { head, tail } = listParts(rec, compare);
+export function listRow(
+  rec: RequestRecord,
+  selected: boolean,
+  largest: number,
+  compare?: string,
+): string {
+  const { head, tail } = listParts(rec, largest, compare);
   const body = `${head}  ${tail}`;
   return `${selected ? selectedText(G.cursor) : " "} ${selected ? selectedText(body) : c.muted(body)}`;
 }
 
 /** 窄屏的第二行专门留给结果,避免缓存、输出和停止原因被右侧截断。 */
-export function narrowListRows(rec: RequestRecord, selected: boolean, compare?: string): string[] {
-  const { head, tail } = listParts(rec, compare);
+export function narrowListRows(
+  rec: RequestRecord,
+  selected: boolean,
+  largest: number,
+  compare?: string,
+): string[] {
+  const { head, tail } = listParts(rec, largest, compare);
   const tone = selected ? selectedText : c.muted;
   return [`${selected ? selectedText(G.cursor) : " "} ${tone(head)}`, `  ${tone(tail)}`];
 }

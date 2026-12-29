@@ -1,7 +1,8 @@
 // 文件历史:write 与 edit 改动文件之前,把原字节压缩存进本会话的 Recording,再记一条 files/change。
+// 主会话的 shell 命令运行期间变了的文件也记在这里(by: "shell"),由 shell-changes.ts 对照 git 状态得出。
 // 只给人用:事件是 ext/event,不投影给模型;系统提示词、工具描述与工具结果都不变。
 // 恢复把所选位置之后每个文件最早一份改前内容写回;当前内容与 Clarook 最后写下的不同就默认跳过。
-// 恢复本身也按同样方式先存被覆盖的内容,所以可以撤销。bash、用户、子代理和其他工具的改动不在范围内。
+// 恢复本身也按同样方式先存被覆盖的内容,所以可以撤销。用户、子代理和其他工具的改动不在范围内。
 // 路径按真实路径记:经符号链接、".." 或大小写不同的写法改同一个文件,落在同一条历史上。
 import { createHash, randomUUID } from "node:crypto";
 import { type BigIntStats, lstatSync, mkdirSync, rmSync } from "node:fs";
@@ -27,7 +28,9 @@ export const FILES_SOURCE = "files";
 
 /** 一次写入的事实。before 缺省表示改前内容没有保存(skipped 说明原因);null 表示文件原本不存在。 */
 export type FileChange = {
-  by: "write" | "edit" | "restore";
+  by: "write" | "edit" | "restore" | "shell";
+  /** by 是 shell 时的工具名(bash、powershell):文件在它运行期间变了,不断言是它改的。 */
+  tool?: string;
   callId?: string;
   /** 恢复或撤销写入时,所属 files/restore 的 id。 */
   restore?: string;
@@ -36,9 +39,21 @@ export type FileChange = {
   cwd: string;
   before?: ContentRef | null;
   beforeHash?: string | null;
-  /** 写入后的内容;null 表示这次写入删除了文件。 */
+  /** 写入后的内容;null 表示这次写入删除了文件。shell 改动没能读到之后的内容时是一句不等于任何摘要的文字。 */
   afterHash: string | null;
-  skipped?: "too large" | "read failed" | "save failed";
+  skipped?:
+    | "too large"
+    | "read failed"
+    | "save failed"
+    | "over the limit for one command"
+    | "the exact bytes are not in git"
+    | "a symbolic link";
+};
+
+/** 一次 shell 调用改动的文件太多,没有逐个记(kind: overflow)。 */
+export type ShellOverflow = Pick<FileChange, "tool" | "callId" | "cwd"> & {
+  by: "shell";
+  files: number;
 };
 
 export type RestoreRecord = {
@@ -69,7 +84,7 @@ export function fileHistoryEnabled(log: EventLog): boolean {
 
 const hash = (bytes: Buffer | null): string | null =>
   bytes ? createHash("sha256").update(bytes).digest("hex") : null;
-const label = (path: string) => `file before ${path}`;
+export const label = (path: string) => `file before ${path}`;
 
 /** 目录比较用的键:真实路径;Windows 路径不分大小写,统一小写(与 projectTrustKey 一致,但目录不存在时不报错)。 */
 const directoryKey = (path: string): string => pathKey(realPath(path));
@@ -160,6 +175,13 @@ const fileEvent = (event: AgentEvent | undefined, kind: string) =>
 export const changeAt = (events: readonly AgentEvent[], index: number) =>
   fileEvent(events[index], "change") as FileChange | undefined;
 
+/** 当前路线上改动太多而没有逐个记的 shell 调用。 */
+export function shellOverflows(events: readonly AgentEvent[]): ShellOverflow[] {
+  return [...history(events).entries()].flatMap(
+    ([, event]) => (fileEvent(event, "overflow") as ShellOverflow | undefined) ?? [],
+  );
+}
+
 /** 当前路线上位置之后的文件写入;position 为 -1 表示整条路线。 */
 export function changesAfter(events: readonly AgentEvent[], position: number): number[] {
   const out: number[] = [];
@@ -172,6 +194,10 @@ export type RestoreFile = {
   path: string;
   before: ContentRef | null;
   beforeHash: string | null;
+  /** 改动时的会话目录。 */
+  cwd: string;
+  /** 所选改动里有 shell 命令运行期间的:工具名。恢复会连同那时用户自己存的一起放回。 */
+  shell?: string;
   /** 显示用:恢复前这个文件相对改前状态的变化。 */
   change: "modified" | "created" | "deleted";
   /** ready 可直接恢复;changed 需用户明确包含;unsaved、incomplete 与 elsewhere(在别的会话目录里改的)无法恢复。 */
@@ -179,6 +205,18 @@ export type RestoreFile = {
   reason?: string;
 };
 export type RestorePlan = { files: RestoreFile[]; directory?: string };
+
+/**
+ * 记录里的真实路径现在是不是链接,或经过后来换成链接的目录。只看会话目录与它的共同上级之下的几层:
+ * 再往上是项目整个搬了家,记录仍然指向同一批文件。
+ */
+export function relinked(path: string, cwd: string): "file" | "folder" | undefined {
+  // 与会话目录不在同一个盘时没有共同上级,到盘根为止。
+  for (let at = path; !inside(at, cwd) && dirname(at) !== at; at = dirname(at))
+    if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink())
+      return at === path ? "file" : "folder";
+  return undefined;
+}
 
 /**
  * 写下去会落到别的文件上的项及原因;做计划与写入前用同一个判断。
@@ -189,6 +227,10 @@ function misdirected(files: readonly RestoreFile[]): Map<string, string> {
   const reasons = new Map<string, string>();
   const shared = new Map<string, RestoreFile[]>();
   for (const file of files) {
+    if (relinked(file.path, file.cwd) === "folder") {
+      reasons.set(file.path, "changed since Clarook wrote it: its folder is now a symbolic link");
+      continue;
+    }
     let st: BigIntStats;
     try {
       st = lstatSync(file.path, { bigint: true });
@@ -236,8 +278,10 @@ export function planRestore(
     return key;
   };
   const earliest = new Map<string, FileChange>();
+  const shells = new Map<string, string>();
   for (const index of [...indices].sort((a, b) => a - b)) {
     const change = changeAt(events, index);
+    if (change?.by === "shell") shells.set(fileOf(change.path), change.tool ?? "a command");
     if (change && !earliest.has(fileOf(change.path))) earliest.set(fileOf(change.path), change);
   }
   const root = directoryKey(cwd);
@@ -262,6 +306,7 @@ export function planRestore(
     if (!here(change)) {
       files.push({
         path: change.path,
+        cwd: change.cwd,
         before: change.before ?? null,
         beforeHash: change.beforeHash ?? null,
         change: change.before === null ? "created" : "modified",
@@ -279,8 +324,11 @@ export function planRestore(
     }
     const before = change.before ?? null;
     const beforeHash = change.beforeHash ?? null;
+    const shell = shells.get(fileOf(change.path));
     const shape = {
       path: change.path,
+      cwd: change.cwd,
+      ...(shell && { shell }),
       before,
       beforeHash,
       change:
@@ -480,6 +528,7 @@ export function sessionDiff(
 ): DiffLine[] | string | undefined {
   if (change.before === undefined)
     return `Earlier contents were not saved (${change.skipped ?? "unknown"}).`;
+  if (relinked(change.path, change.cwd)) return "Symbolic link; not followed.";
   if (change.before?.missingFrom !== undefined) return "The saved copy is incomplete.";
   let before: Buffer | null;
   let after: Buffer | null | "too large";

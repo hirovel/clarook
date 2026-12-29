@@ -1330,7 +1330,6 @@ describe("按键", () => {
       term.feed("\x03");
       expect(exits).toEqual([]);
       expect(stripAnsi(app.dialogLines().join("\n"))).toContain("Quit Clarook");
-      term.feed("\x03");
       term.feed("\x16");
       expect(exits).toEqual([]);
       expect(app.draft()).toBe("");
@@ -1363,6 +1362,12 @@ describe("按键", () => {
       expect(pendingPaste.app.draft()).toBe("/help");
       finishPaste({ text: " complete" });
       await vi.waitFor(() => expect(pendingPaste.app.draft()).toBe("/help complete"));
+      // 清空之后连按两次就退出:第一次弹确认,第二次就是确认。
+      pendingPaste.term.feed("\x03");
+      pendingPaste.term.feed("\x03");
+      expect(pendingPaste.exits).toEqual([]);
+      pendingPaste.term.feed("\x03");
+      expect(pendingPaste.exits).toEqual([1]);
     } finally {
       pendingPaste.app.stop();
     }
@@ -1750,13 +1755,14 @@ describe("提交", () => {
   });
 
   it("运行中提交:缺省排成插话,Alt+Enter 排成后续留言;状态栏计数", async () => {
+    let hold = false;
     let release: (() => void) | undefined;
     let calls = 0;
     const provider: Provider = {
       model: "m",
       async complete() {
         calls += 1;
-        if (calls === 1) await new Promise<void>((r) => (release = r));
+        if (calls === 1 || hold) await new Promise<void>((r) => (release = r));
         return { text: `r${calls}`, toolCalls: [], stopReason: "end" };
       },
     };
@@ -1830,6 +1836,15 @@ describe("提交", () => {
     term.feed("\x1b");
     expect(app.dialogLines()).toEqual([]);
     expect(app.draft()).toBe("keep the main draft");
+    // Esc 打断时,还在等的消息回到输入框,接在草稿前面;不留在暂停里。
+    hold = true;
+    void app.submit("fourth");
+    await tick();
+    await app.submit("fifth");
+    app.setDraft("rest");
+    term.feed("\x1b");
+    expect(app.draft()).toBe("fifth\n\nrest");
+    expect(app.agent.pending).toEqual([]);
     app.stop();
   });
 });

@@ -26,6 +26,10 @@ When a turn took 10 seconds or more, one quiet line follows it: `Done in 42s · 
 
 The requests are the main session's, including automatic compaction. The cost uses the same estimate as the status bar and adds a second part for the sub-agents started during the turn, such as `≈$0.031 + sub $0.081`, even when a background one finishes later. `/btw`, goal checks, cache warming and a manual `/compact` are not part of a turn. Without a price or complete usage, the cost is left out. A narrow terminal drops the parts that do not fit. The line is computed from the session file, so it is the same when you reopen the session.
 
+## Read the context bar
+
+In a terminal wide enough for it, the context figure in the status bar is followed by a bar: `Context ~48k/128k ███▊░░░╎░░ ╎ auto-compact ~98k`. The filled part is the context in use, and the mark `╎` in the bar is where automatic compaction starts. The bar appears once the provider has reported usage. After a compaction, its card draws the replaced history and the summary as two bars at the same scale.
+
 ## Choose how the screen is redrawn
 
 Clarook writes only the character cells that changed between two frames. A line that contains characters whose width terminals disagree on, such as emoji with a skin tone, is rewritten in full. If text still appears shifted or leaves stray characters, set `redraw` to `rows`: every changed line is rewritten in full, at the cost of more output.
@@ -70,7 +74,7 @@ Clarook checks the map at startup and exits with a message when an action id is 
 
 The command palette `app.palette` opens with Ctrl+P. In the main input, Ctrl+K deletes to the end of the line and Ctrl+E moves to the end of the line, as in other editors; the context workbench `app.context` opens with Alt+E. In fullscreen mode, Home and End move within the line while the input holds text, and scroll the conversation to its top or bottom when the input is empty. Keys you bind to `tui.altScreen.top` or `tui.altScreen.bottom` yourself always scroll. Ctrl+L opens the model picker (`app.model.select`). `app.model.cycleForward` and `app.model.cycleBackward` switch models without a list and have no default key (see [Models](models.md)). Alt+T cycles the effort level: auto, then each level the model declares, then auto again (`app.thinking.cycle`). Ctrl+X copies the last reply to the clipboard (`app.message.copy`). Alt+Up brings queued and paused messages back into the input, ahead of your draft (`app.message.dequeue`).
 
-Ctrl+C (`app.quit`) clears the input when it holds text or images, also while a turn runs; the turn goes on. Undo brings the text, pasted blocks and images back. While the transcript search is open, Ctrl+C closes the search and leaves the draft alone. With an empty input, Ctrl+C asks before exiting; choose **Exit** to leave. To exit and keep an unsent draft, open the palette with Ctrl+P and choose `/quit`; `clarook -c` brings the session and its draft back.
+Ctrl+C (`app.quit`) clears the input when it holds text or images, also while a turn runs; the turn goes on. Undo brings the text, pasted blocks and images back. While the transcript search is open, Ctrl+C closes the search and leaves the draft alone. With an empty input, Ctrl+C asks before exiting; press it again or choose **Exit** to leave. To exit and keep an unsent draft, open the palette with Ctrl+P and choose `/quit`; `clarook -c` brings the session and its draft back.
 
 Tab characters in pasted text become four spaces. To send text with its tabs, attach the file with `@path`.
 

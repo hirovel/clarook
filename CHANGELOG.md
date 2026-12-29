@@ -7,6 +7,10 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Added
 
+- In a trusted git repository, files that change while the model runs a shell command are listed in `/diff` as `changed while bash ran`, `/files` can restore them byte for byte, and a turn that changed files only this way is reviewed too when `review` is on. For this, `git status` runs before and after each shell command. Ignored files, files a git filter rewrites and commands that change more than 500 files are not covered; the manual lists the limits. Nothing sent to the model changes, and `fileHistory` turns it off.
+- `clarook inspect` opens the inspector in a second terminal and follows a running session, or shows a closed one. It is read-only and updates after each reply, sub-agents included.
+- Each row of the request list has a bar for that request's input, drawn against the largest of the session: solid came from the cache, light was read again. `/inspect usage` lists the five tool results that added the most, and the request that first carried each.
+- The context figure in the status bar has a bar with a mark where automatic compaction starts. A compaction's card draws the replaced history and the summary at the same scale.
 - An MCP server can ask you for input during a tool call. A form names the server and what it wants to know; you submit, decline or cancel, and the time you take does not count toward the tool timeout. Answers go to that server only and are not saved in the session. `once`, RPC and the SDK do not offer this to servers. Asking to open a web page is not supported.
 - The progress an MCP server reports is shown while its tool runs, such as `34/120 · Fetching page 34`. It is not saved or sent to the model.
 - You can write to a running sub-agent: open it in `/tasks` and type in the row at the bottom. The message is delivered before its next request, kept in its own log, and quoted in the result the main conversation receives. If the run ends before reading it, the page and the card say so and show the text.
@@ -23,6 +27,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Changed
 
+- Ctrl+C on the exit question exits.
+- Esc during a turn puts messages that were waiting back into the input, in order and in front of a draft. They used to stay paused until `/session inputs`.
+- `clarook resume`, `continue`, `login`, `logout`, `install` and `remove` print the command to use and exit, instead of being sent to the model as a task. `clarook once -p "..."` still sends such a word.
 - A queued message is quoted in its receipt, such as `Queued for the next step: also check the tests`, and the input hint names the key that brings queued messages back.
 - `/model` marks models whose provider has no key. The session list shows local time. Leaving a saved session prints `Continue it with: clarook -c`.
 - Restoring files says `will be deleted` for files that did not exist at that point.
@@ -31,7 +38,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 ### Fixed
 
 - Text you type right after sending a message no longer lands behind the text you just sent, which Enter would then have sent again. It was most likely while a large `@image` was being prepared.
-- `/diff` and `/files` say that changes made by shell commands are not listed there, also when they have nothing to show, and point to the working tree page.
+- Where changes made by shell commands are not recorded, `/diff` and `/files` say so and why, and point to the working tree page.
 - After you saved a key in `/login`, closing the model list with Esc left the session without that key until a restart. The current model now uses it at once; when the current model has no key, the first model of that provider is selected.
 - An account without credit or quota (HTTP 402, or 429 with `insufficient_quota`) is reported as that, with adding credit or switching models as the next step, and is no longer retried.
 - Stopping a request with Esc during a retry wait is no longer shown as a failed request. The status line shows the wait instead of `Receiving reply` after a connection drops midway.

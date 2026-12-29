@@ -12,10 +12,19 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseCommonArgs } from "../cli/args.js";
+import {
+  changeAt,
+  changesAfter,
+  configureFileHistory,
+  fileHistoryHook,
+  lastRestore,
+  planRestore,
+  restoreFiles,
+} from "../cli/file-history.js";
 import {
   type GitSpawn,
   gitAccess,
@@ -29,7 +38,9 @@ import {
   projectTrustDecision,
   projectTrustKey,
 } from "../cli/project-trust.js";
-import { realPath } from "../cli/tools/fs.js";
+import { createShellTracker, shellTrackingOff, trackShell } from "../cli/shell-changes.js";
+import { createBashTool } from "../cli/tools/bash.js";
+import { createWriteTool, realPath } from "../cli/tools/fs.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { closeWorktree, openWorktree } from "../cli/worktree.js";
 import { EventLog } from "../src/log.js";
@@ -428,6 +439,235 @@ describe("/diff 工作树页", () => {
     });
     expect(loud.kill).toHaveBeenCalledWith("SIGKILL");
   });
+});
+
+describe("shell 命令前后的改动", () => {
+  /** 真 git、真 bash:files 提交进一个受信仓库,会话文件在仓库外。 */
+  function shellScene(files: Record<string, string>, config: Record<string, string> = {}) {
+    const root = testDirectory("shell-");
+    const outside = testDirectory("shell-session-");
+    const env = gitEnv(outside);
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: root, env, stdio: "pipe" }).toString();
+    git("init", "-q", "-b", "main");
+    const settings = { "user.email": "t@example.invalid", "user.name": "t", ...config };
+    for (const [key, value] of Object.entries({ "core.autocrlf": "false", ...settings }))
+      git("config", key, value);
+    const put = (path: string, text: string) => {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    };
+    for (const [path, text] of Object.entries(files)) put(path, text);
+    git("add", ".");
+    git("commit", "-qm", "init");
+    const log = new EventLog(join(outside, "s.jsonl"));
+    const spawned: string[][] = [];
+    const spawnGit: GitSpawn = (file, args, options) => {
+      spawned.push(args);
+      return spawn(file, args, options);
+    };
+    const tracked = (trust = projectTrustKey(root), cwd = root, run: GitSpawn = spawnGit) =>
+      trackShell(
+        createBashTool({ cwd }),
+        createShellTracker({
+          log,
+          cwd,
+          trust: { trust: true, trustRoot: trust },
+          git: { env, spawn: run },
+        }),
+      );
+    const tool = tracked();
+    const sh = (command: string, signal = new AbortController().signal) =>
+      tool.execute({ command }, { signal, callId: command });
+    /** 从 from 起记下的改动:路径 → 改前内容;没有存的给原因。 */
+    const changes = (from = 0) =>
+      Object.fromEntries(
+        log.events.slice(from).flatMap((_, i) => {
+          const change = changeAt(log.events, from + i);
+          if (change?.by !== "shell") return [];
+          const before =
+            change.before === undefined
+              ? change.skipped
+              : change.before && Buffer.from(log.recording?.readBytes(change.before) ?? []);
+          return [
+            [
+              relative(realPath(root), change.path).replaceAll("\\", "/"),
+              Buffer.isBuffer(before) ? before.toString("latin1") : before,
+            ],
+          ];
+        }),
+      );
+    const text = (path: string) =>
+      existsSync(join(root, path)) ? readFileSync(join(root, path), "latin1") : null;
+    return { root, env, git, put, log, spawned, tracked, sh, changes, text };
+  }
+
+  it("改、删、改名、新建、提交与切分支都记下改前内容并能逐字节恢复;原来就脏的取命令前那份;被忽略的不记", async () => {
+    const committed = {
+      ".gitignore": "*.log\nsecret\n",
+      "a.txt": "one\ntwo\n",
+      "gone.txt": "gone\n",
+      "old name.txt": "moved\n",
+      "dirty.txt": "clean\n",
+      "c.txt": "c\n",
+    };
+    const s = shellScene(committed);
+    s.put("dirty.txt", "mine, not committed\n");
+    s.put("notes.md", "untracked\n");
+    s.put("secret", "KEY\n");
+    const start = Object.fromEntries(
+      [...Object.keys(committed), "notes.md", "secret", "new name.txt", "made.txt"].map((path) => [
+        path,
+        s.text(path),
+      ]),
+    );
+    const plain = await createBashTool({ cwd: s.root }).execute({ command: "ls; exit 3" }, {
+      signal: new AbortController().signal,
+    } as never);
+    const same = await s.sh("ls; exit 3");
+    expect(same.content).toEqual(plain.content);
+    expect(s.changes()).toEqual({});
+    await s.sh(
+      "sed -i.bak 's/two/TWO/' a.txt; rm a.txt.bak gone.txt; git mv 'old name.txt' 'new name.txt'; echo x >> dirty.txt; echo y >> notes.md; echo z > made.txt; echo l > run.log; touch c.txt",
+    );
+    expect(s.changes()).toEqual({
+      "a.txt": "one\ntwo\n",
+      "gone.txt": "gone\n",
+      "old name.txt": "moved\n",
+      "new name.txt": null,
+      "dirty.txt": "mine, not committed\n",
+      "notes.md": "untracked\n",
+      "made.txt": null,
+    });
+    const restore = async (undoes?: string) => {
+      const last = undoes ? lastRestore(s.log.events)?.changes : undefined;
+      const plan = planRestore(s.log.events, last ?? changesAfter(s.log.events, -1), s.root, {
+        undo: last !== undefined,
+      });
+      expect(plan.files.map((file) => file.reason)).toEqual(plan.files.map(() => undefined));
+      return restoreFiles(s.log, plan.files, new Set(plan.files.map((file) => file.path)), {
+        cwd: s.root,
+        point: "start",
+        ...(undoes && { undoes }),
+      });
+    };
+    const asBefore = () => {
+      for (const [path, text] of Object.entries(start))
+        expect([path, s.text(path)]).toEqual([path, text]);
+    };
+    const { id, files } = await restore();
+    expect(files).toHaveLength(7);
+    asBefore();
+    await restore(id);
+    expect(s.text("made.txt")).toBe("z\n");
+    // 改完就提交、切到另一个分支再回来:状态里是干净的,改动照样记下。只提交不算改动。
+    let from = s.log.events.length;
+    await s.sh("git add -A; git commit -qm all");
+    expect(s.changes(from)).toEqual({});
+    await s.sh("echo more >> c.txt; git commit -qam more");
+    expect(s.changes(from)).toEqual({ "c.txt": "c\n" });
+    from = s.log.events.length;
+    await s.sh("git checkout -q -b side HEAD~2");
+    expect(s.changes(from)).toMatchObject({ "c.txt": "c\nmore\n", "made.txt": "z\n" });
+    // 不再忽略的文件早就在那里:当成新建的话,恢复会把它删掉。
+    from = s.log.events.length;
+    await s.sh("echo '*.log' > .gitignore; git add -f run.log");
+    expect(s.changes(from)).toEqual({ ".gitignore": committed[".gitignore"] });
+
+    await restore();
+    asBefore();
+    s.log.recording?.dispose();
+  }, 20000);
+
+  it("换行转换:只在能证明与原来逐字节相同时才存;过滤器改写过的标成没有保存", async () => {
+    const s = shellScene(
+      { "crlf.txt": "a\r\nb\r\n", "lf.txt": "a\nb\n", "mixed.txt": "a\r\nb\n", "f.dat": "x\n" },
+      { "core.autocrlf": "true", "core.safecrlf": "false" },
+    );
+    s.put(".gitattributes", "*.dat filter=rot\n");
+    s.git("config", "filter.rot.clean", "tr x y");
+    s.git("config", "filter.rot.smudge", "tr y x");
+    s.git("add", ".");
+    s.git("add", "--renormalize", ".");
+    s.git("commit", "-qm", "filter");
+    await s.sh("for f in crlf.txt lf.txt mixed.txt f.dat; do echo more >> $f; done");
+    expect(s.changes()).toEqual({
+      "crlf.txt": "a\r\nb\r\n",
+      "lf.txt": "a\nb\n",
+      "mixed.txt": "the exact bytes are not in git",
+      "f.dat": "the exact bytes are not in git",
+    });
+    s.log.recording?.dispose();
+  }, 20000);
+
+  it("并行的两次命令与 write:同一处改动只记一次;打断与超时的命令也收尾", async () => {
+    const s = shellScene({ "a.txt": "a\n", "b.txt": "b\n", "w.txt": "w\n" });
+    const write = createWriteTool(s.root, { beforeWrite: fileHistoryHook(s.log) });
+    const both = Promise.all([
+      s.sh("echo 1 >> a.txt; sleep 0.8"),
+      s.sh("sleep 0.5; echo 2 >> b.txt"),
+    ]);
+    await vi.waitFor(() => expect(s.text("a.txt")).toBe("a\n1\n"), 10_000);
+    await write.execute(
+      { path: "w.txt", content: "written\n" },
+      { signal: new AbortController().signal },
+    );
+    await both;
+    const recorded = s.log.events.flatMap((_, i) => {
+      const change = changeAt(s.log.events, i);
+      return change ? [[change.by, basename(change.path)]] : [];
+    });
+    expect(recorded.sort()).toEqual([
+      ["shell", "a.txt"],
+      ["shell", "b.txt"],
+      ["write", "w.txt"],
+    ]);
+    // 两次命令之间用户自己的改动不算下一条命令的。
+    const from = s.log.events.length;
+    s.put("b.txt", "user\n");
+    await s.sh("true");
+    expect(s.changes(from)).toEqual({});
+    const stop = new AbortController();
+    const running = s.sh("echo late > stopped.txt; sleep 30", stop.signal);
+    await vi.waitFor(() => expect(s.text("stopped.txt")).toBe("late\n"), 10_000);
+    stop.abort();
+    await expect(running).rejects.toThrow("command interrupted");
+    expect(s.changes(from)).toEqual({ "stopped.txt": null });
+    s.log.recording?.dispose();
+  }, 20000);
+
+  it("未受信、不是仓库、fileHistory 关着时不启动 git;一次改动过多只记一条;git 失败后停用,命令照常", async () => {
+    const s = shellScene({ "a.txt": "a\n" });
+    const signal = new AbortController().signal;
+    const elsewhere = testDirectory("shell-plain-");
+    await s.tracked("/not/this").execute({ command: "echo 1 >> a.txt" }, { signal });
+    await s
+      .tracked(projectTrustKey(elsewhere), elsewhere)
+      .execute({ command: "echo 1 > n.txt" }, { signal });
+    configureFileHistory(s.log, false);
+    await s.sh("echo 1 >> a.txt");
+    configureFileHistory(s.log, true);
+    expect(s.spawned).toEqual([]);
+    expect(s.log.events).toEqual([]);
+
+    await s.sh("mkdir many; for i in $(seq 501); do : > many/$i; done");
+    expect(s.log.events.map((e) => e.type === "ext/event" && [e.kind, e.payload.files])).toEqual([
+      ["overflow", 501],
+    ]);
+    const trust = { trust: true, trustRoot: projectTrustKey(s.root) };
+    expect(shellTrackingOff(s.log, s.root, trust)).toBeUndefined();
+    const broken: GitSpawn = (_file, _args, options) =>
+      spawn(process.execPath, ["-e", "console.error('fatal: broken'); process.exit(1)"], options);
+    const out = await s
+      .tracked(undefined, s.root, broken)
+      .execute({ command: "echo still runs" }, { signal });
+    expect(out.content).toEqual([{ type: "text", text: "still runs" }]);
+    expect(shellTrackingOff(s.log, s.root, trust)).toContain("fatal: broken");
+    const before = s.spawned.length;
+    await s.sh("echo 2 >> a.txt");
+    expect(s.spawned).toHaveLength(before);
+    s.log.recording?.dispose();
+  }, 20000);
 });
 
 describe("--worktree", () => {

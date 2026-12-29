@@ -50,13 +50,22 @@ export function fitParts(parts: string[], width: number): string {
   return out;
 }
 
-/** 八格只画已取得 usage 基准的容量比例;半格以下用细块表示,不把 5% 画成空。 */
-function capacityMeter(used: number, window: number): string {
-  const units = Math.round(Math.min(1, Math.max(0, used / window)) * 64);
-  const full = Math.floor(units / 8);
-  const partial = units % 8;
-  const ink = "█".repeat(full) + (partial ? ("▏▎▍▌▋▊▉"[partial - 1] ?? "") : "");
-  return c.notice(ink) + c.subtle("░".repeat(8 - full - Number(partial > 0)));
+const METER_CELLS = 10;
+
+/**
+ * 十格画已取得 usage 基准的容量比例;半格以下用细块表示,不把 5% 画成空。
+ * mark 是压缩线:画在它所在的那一格,已经用到的格子不盖住它。
+ */
+function capacityMeter(used: number, window: number, mark?: number): string {
+  const share = (n: number) => Math.min(1, Math.max(0, n / window));
+  const units = Math.round(share(used) * METER_CELLS * 8);
+  const line =
+    mark === undefined ? -1 : Math.min(METER_CELLS - 1, Math.floor(share(mark) * METER_CELLS));
+  return Array.from({ length: METER_CELLS }, (_, cell) => {
+    if (cell === line) return c.text("╎");
+    const filled = Math.min(8, Math.max(0, units - cell * 8));
+    return filled ? c.notice("▏▎▍▌▋▊▉█"[filled - 1] ?? "") : c.subtle("░");
+  }).join("");
 }
 
 /** 推理强度的读数:设置页与状态栏共用 setupValue,没设时都写同一句。 */
@@ -344,16 +353,12 @@ export class RuntimeStatus implements Component {
     const threshold = Math.max(1, ctx.threshold());
     const trigger = ctx.compaction.trigger ?? "threshold";
     // 带用量基准仍是估算;窗口与压缩触发点是两件事,不把手动模式写成自动倒计时。
-    const context =
+    let context =
       size.basis === "unknown"
         ? "Native context size unknown"
         : size.basis === "usage"
           ? `Context ~${fmtTok(used)}/${fmtTok(window)}`
           : `Text + tools ~${fmtTok(used)} (estimate)`;
-    let contextMeter = "";
-    if (used !== null && size.basis === "usage" && inner >= 90 && window > 0) {
-      contextMeter = capacityMeter(used, window);
-    }
     let compaction = !window
       ? "budget after model selection"
       : trigger === "threshold"
@@ -380,8 +385,15 @@ export class RuntimeStatus implements Component {
         : "";
     const style = preview?.style ?? ctx.deps.statusStyle ?? "rail";
     const widgets = preview?.widgets ?? ctx.deps.statusWidgets ?? DEFAULT_STATUS_WIDGETS;
+    // 用量与压缩线在同一根轴上:画成一条,刻度后面写它的数,不再另占一项。窄屏与还没有实测用量时照旧两项。
+    if (used !== null && size.basis === "usage" && inner >= 70 && window > 0) {
+      const joined =
+        trigger !== "manual" && threshold < window && widgets.includes("compaction") && compaction;
+      context = `${context} ${capacityMeter(used, window, joined ? threshold : undefined)}${joined ? ` ╎ ${joined}` : ""}`;
+      if (joined) compaction = "";
+    }
     const values: Partial<Record<StatusWidget, string>> = {
-      context: `${context}${style === "classic" && contextMeter ? ` · ${contextMeter}` : ""}`,
+      context,
       model: actual
         ? `model ${ctx.model.info.model} → ${actual.provider ? `${actual.provider}/` : ""}${actual.model}`
         : `model ${ctx.model.info.model}`,

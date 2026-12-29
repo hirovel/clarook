@@ -1,4 +1,4 @@
-// 启动 git 的唯一入口。只在用户的命令要求、仓库根本身受信、根上的 .git 是真实目录时运行。
+// 启动 git 的唯一入口。只在用户的命令要求、或模型的 shell 命令前后要对照改动时,仓库根本身受信、根上的 .git 是真实目录时运行。
 // 受信项目已经能运行扩展代码,下面的参数不是安全边界:作用是不写索引、不跑钩子、不挂起、不联网,
 // 让屏幕上的补丁是 git 自己的输出,而不是外部 diff 工具或转换器的文本。仓库的过滤器照常运行(LFS 一类定义了内容是什么)。
 // 证据与实验见 docs/architecture.html 第二十代小节。
@@ -172,10 +172,12 @@ export type GitRunOptions = {
   maxBytes?: number;
   /** 中止时杀掉进程组,结果与超时同形。 */
   signal?: AbortSignal;
+  /** 写进标准输入后关闭(成批的路径或对象名);不给时标准输入不打开。 */
+  input?: string;
 };
 export type GitResult = { ok: true; stdout: Buffer } | { ok: false; message: string };
 
-/** stdin 关闭;超时、输出超限或中止时杀掉整个进程组并说明。 */
+/** stdin 不打开,或写完 input 就关闭;超时、输出超限或中止时杀掉整个进程组并说明。 */
 export function runGit(
   repo: GitRepo,
   args: readonly string[],
@@ -200,7 +202,7 @@ export function runGit(
       child = (opts.spawn ?? nodeSpawn)(git, gitArgs(repo, args), {
         cwd: repo.root,
         env: gitEnv(env),
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [opts.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
         windowsHide: true,
       });
@@ -243,6 +245,9 @@ export function runGit(
     signal?.addEventListener("abort", onAbort, { once: true });
     // git 自成进程组,不随 Clarook 结束:没等它就退出(崩溃、第二个信号)时一起停。
     process.once("exit", kill);
+    // git 没读完就退出时写会报 EPIPE:原因看它的退出码与报错。
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(opts.input);
     child.stdout?.on("data", (data: Buffer) => {
       size += data.length;
       if (size > maxBytes) {
@@ -577,6 +582,171 @@ export async function workingTree(
       untracked: untrackedFiles(root, others.paths),
     },
   };
+}
+
+// ---------- shell 命令前后的对照(shell-changes.ts) ----------
+
+export type TreeStatus = {
+  /** 与 HEAD 或索引不同的跟踪文件在前,未跟踪的在后;相对仓库根、用 / 分隔。 */
+  files: string[];
+  /** 里面有什么 git 不说的路径:被忽略的文件、被忽略的目录与嵌套仓库(以 / 结尾)。 */
+  hidden: string[];
+};
+
+/**
+ * 一次 git status。--ignored=matching 只列匹配到的那一层,不进被忽略的目录:命令改了忽略规则之后新露面的文件,
+ * 据此认出是早就有的,不当成新建(恢复会删掉新建的文件)。子模块不看,也就不在它里面启动 git。
+ */
+export async function treeStatus(
+  repo: GitRepo,
+  opts: GitRunOptions = {},
+): Promise<{ ok: true; status: TreeStatus } | Failed> {
+  const result = await runGit(
+    repo,
+    [
+      "status",
+      "--porcelain=v2",
+      "-z",
+      "--untracked-files=all",
+      "--ignored=matching",
+      "--no-renames",
+      "--ignore-submodules=all",
+    ],
+    opts,
+  );
+  if (!result.ok) return result;
+  const status: TreeStatus = { files: [], hidden: [] };
+  for (const line of result.stdout.toString("utf8").split("\0")) {
+    const kind = line[0];
+    if (kind === "!" || (kind === "?" && line.endsWith("/"))) status.hidden.push(line.slice(2));
+    else if (kind === "?") status.files.push(line.slice(2));
+    else if (kind === "1" || kind === "u") {
+      // 路径前的字段数固定:普通改动 8 个,未合并 10 个;路径自己可以有空格。
+      let at = 0;
+      for (let i = 0; i < (kind === "1" ? 8 : 10); i++) at = line.indexOf(" ", at) + 1;
+      status.files.push(line.slice(at));
+    }
+  }
+  return { ok: true, status };
+}
+
+export type IndexEntry = {
+  oid: string;
+  mode: number;
+  /** 登记时工作树文件的字节数(低 32 位)、修改时间与 inode;0 字节可能是“没有登记”。 */
+  size: number;
+  mtimeNs: bigint;
+  ino: number;
+  /** git 按约定不看工作树里的这个文件(assume-unchanged、skip-worktree、intent-to-add):状态里的“干净”不算数。 */
+  unchecked: boolean;
+};
+
+/**
+ * 索引文件(gitformat-index,版本 2 到 4)里没有冲突的条目。只取需要的字段,不启动进程。
+ * 对象名是 20 还是 32 字节文件里不写:哪一种能正好解析到末尾的校验和就是哪一种。
+ * 拆分索引的条目在另一个文件里,连同认不出的内容一起返回 undefined。
+ */
+export function parseIndex(data: Buffer): Map<string, IndexEntry> | undefined {
+  for (const oidBytes of [20, 32]) {
+    try {
+      const entries = parseIndexAs(data, oidBytes);
+      if (entries) return entries;
+    } catch {
+      // 按这个长度读出界了。
+    }
+  }
+  return undefined;
+}
+
+function parseIndexAs(data: Buffer, oidBytes: number): Map<string, IndexEntry> | undefined {
+  const version = data.readUInt32BE(4);
+  if (data.toString("latin1", 0, 4) !== "DIRC" || version < 2 || version > 4) return undefined;
+  const entries = new Map<string, IndexEntry>();
+  let at = 12;
+  let path = Buffer.alloc(0);
+  for (let left = data.readUInt32BE(8); left > 0; left--) {
+    const flagsAt = at + 40 + oidBytes;
+    const flags = data.readUInt16BE(flagsAt);
+    const extended = version >= 3 && (flags & 0x4000) !== 0;
+    let name = flagsAt + (extended ? 4 : 2);
+    let keep = 0;
+    if (version === 4) {
+      // 与上一条路径共用的开头:变长整数写的是要从上一条末尾去掉几个字节。
+      let byte = data.readUInt8(name++);
+      let strip = byte & 0x7f;
+      while (byte & 0x80) {
+        byte = data.readUInt8(name++);
+        strip = ((strip + 1) << 7) | (byte & 0x7f);
+      }
+      keep = path.length - strip;
+    }
+    const end = data.indexOf(0, name);
+    if (end < 0 || keep < 0) return undefined;
+    path = Buffer.concat([path.subarray(0, keep), data.subarray(name, end)]);
+    // 冲突的路径有 1 到 3 号阶段,状态里另有列出。
+    if (!(flags & 0x3000))
+      entries.set(path.toString("utf8"), {
+        oid: data.toString("hex", at + 40, flagsAt),
+        mode: data.readUInt32BE(at + 24),
+        size: data.readUInt32BE(at + 36),
+        mtimeNs:
+          BigInt(data.readUInt32BE(at + 8)) * 1_000_000_000n + BigInt(data.readUInt32BE(at + 12)),
+        ino: data.readUInt32BE(at + 20),
+        unchecked:
+          (flags & 0x8000) !== 0 || (extended && (data.readUInt16BE(flagsAt + 2) & 0x6000) !== 0),
+      });
+    at = version === 4 ? end + 1 : at + ((end - at + 8) & ~7);
+  }
+  while (at < data.length - oidBytes) {
+    if (data.toString("latin1", at, at + 4) === "link") return undefined;
+    at += 8 + data.readUInt32BE(at + 4);
+  }
+  return at === data.length - oidBytes ? entries : undefined;
+}
+
+/** 这些路径里检出时内容会被改写的(filter、ident、working-tree-encoding 任一属性在用);换行转换不算。 */
+export async function rewrittenPaths(
+  repo: GitRepo,
+  paths: readonly string[],
+  opts: GitRunOptions = {},
+): Promise<{ ok: true; paths: Set<string> } | Failed> {
+  const result = await runGit(
+    repo,
+    ["check-attr", "-z", "--stdin", "filter", "ident", "working-tree-encoding"],
+    { ...opts, input: paths.map((path) => `${path}\0`).join("") },
+  );
+  if (!result.ok) return result;
+  const found = new Set<string>();
+  const parts = result.stdout.toString("utf8").split("\0");
+  for (let i = 0; i + 2 < parts.length; i += 3)
+    if (parts[i + 2] !== "unspecified" && parts[i + 2] !== "unset") found.add(parts[i] as string);
+  return { ok: true, paths: found };
+}
+
+/** 按对象名成批取原样内容,不经过滤器;仓库里没有的对象不在结果里。 */
+export async function readBlobs(
+  repo: GitRepo,
+  oids: readonly string[],
+  opts: GitRunOptions = {},
+): Promise<{ ok: true; blobs: Map<string, Buffer> } | Failed> {
+  const result = await runGit(repo, ["cat-file", "--batch"], {
+    ...opts,
+    input: oids.map((oid) => `${oid}\n`).join(""),
+  });
+  if (!result.ok) return result;
+  const blobs = new Map<string, Buffer>();
+  const out = result.stdout;
+  for (let at = 0; at < out.length; ) {
+    const end = out.indexOf(10, at);
+    if (end < 0) break;
+    const [oid, type, size] = out.toString("utf8", at, end).split(" ");
+    at = end + 1;
+    if (size === undefined) continue;
+    const next = at + Number(size);
+    if (oid && type === "blob") blobs.set(oid, out.subarray(at, next));
+    at = next + 1;
+  }
+  return { ok: true, blobs };
 }
 
 // ---------- /review 的材料 ----------

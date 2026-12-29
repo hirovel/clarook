@@ -244,6 +244,8 @@ describe("请求检视器", () => {
     expect(doc).toContain("2 msgs");
     expect(doc).toContain("→ 1.2k  +30");
     expect(doc).toContain("first request · cache 67%");
+    // 条长按全场最大的输入,实心是命中缓存的部分:1.2k 里 800 命中。
+    expect(doc).toMatch(/#1 .*█+░+ .*2 msgs/);
     expect(doc).toContain("tool");
     expect(doc).toContain("#2");
     expect(doc).toContain("4 msgs");

@@ -1345,6 +1345,12 @@ export default async ({log})=>{log.append(${trigger});await new Promise(resolve=
       "m1",
     ]);
     await model.close();
+    // 别家的子命令只说写法,不当任务发出去。
+    const sent = model.bodies.length;
+    const word = await run(MAIN, ["install", "npm:x"], { cwd: tmp, env });
+    expect([word.code, word.stdout]).toEqual([2, ""]);
+    expect(word.stderr).toContain("Use: clarook packages install npm:x");
+    expect(model.bodies).toHaveLength(sent);
     writeFileSync(cfg, "{ not json");
     const broken = await run(RUN, ["你好"], { cwd: tmp, env });
     expect(broken.code).toBe(2);

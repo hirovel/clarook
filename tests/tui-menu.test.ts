@@ -2,6 +2,7 @@ import { textResult } from "../src/tool-result.js";
 // 命令的选单:次级选项不打字,选。每个命令无参数时弹选单,选中即落地;Esc 回去;
 // 打字形态仍然认;帮助只列十四个命令;未知命令给去处。/tools 的开关真的改随请求发出的工具集。
 
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -10,7 +11,10 @@ import { describe, expect, it, vi } from "vitest";
 import { COMMANDS } from "../cli/command-catalogue.js";
 import { configureFileHistory, fileHistoryHook } from "../cli/file-history.js";
 import { type InputRequest, parseInputForm } from "../cli/mcp/elicitation.js";
+import { projectTrustKey } from "../cli/project-trust.js";
 import { listSessions } from "../cli/sessions.js";
+import { createShellTracker, trackShell } from "../cli/shell-changes.js";
+import { createBashTool } from "../cli/tools/bash.js";
 import { diffLines } from "../cli/tools/diff.js";
 import { createEditTool, createWriteTool } from "../cli/tools/fs.js";
 import { createTuiApp, type TuiApp, type TuiAppDeps } from "../cli/tui-app.js";
@@ -727,6 +731,38 @@ describe("命令选单", () => {
       );
       off.app.stop();
       offLog.recording?.dispose();
+
+      // shell 命令运行期间变了的文件:在记时不写“不在这里”,行尾说明来源;没在记时写原因。
+      const repo = join(dir, "repo");
+      execFileSync("git", ["init", "-q", repo]);
+      const shellLog = new EventLog(join(dir, "shell.jsonl"));
+      const trust = { trust: true, trustRoot: projectTrustKey(repo) };
+      const tracker = createShellTracker({ log: shellLog, cwd: repo, trust });
+      const bash = trackShell(createBashTool({ cwd: repo }), tracker);
+      await bash.execute({ command: "echo one > e.txt" }, { signal });
+      const shell = boot({ log: shellLog, cwd: repo, projectTrust: trust });
+      await shell.app.command("/diff");
+      expect(shell.menu()).toContain("e.txt  +1 −0 · changed while bash ran");
+      expect(shell.menu()).not.toContain("not included");
+      shell.app.dialogInput("\t");
+      await vi.waitFor(() => expect(shell.menu()).toMatch(/e\.txt {2}\+1 −0 · this session/));
+      shell.app.dialogInput("\x1b");
+      await shell.app.command("/files");
+      shell.app.dialogInput("1");
+      shell.app.dialogInput("\r");
+      await tick();
+      expect(shell.menu()).toContain("will be deleted · changed while bash ran");
+      shell.app.dialogInput("\r");
+      await tick();
+      expect(existsSync(join(repo, "e.txt"))).toBe(false);
+      shell.app.stop();
+      const distrusted = boot({ log: shellLog, cwd: repo, projectTrust: { trust: false } });
+      await distrusted.app.command("/diff");
+      expect(distrusted.menu().replace(/\s+/g, " ")).toContain(
+        "Changes made by shell commands are not included; Tab shows the working tree from git. Git runs only in trusted projects.",
+      );
+      distrusted.app.stop();
+      shellLog.recording?.dispose();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

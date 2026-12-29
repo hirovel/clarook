@@ -1,4 +1,4 @@
-// 统一入口:`clarook` 开界面;`clarook once "任务"` 一次性模式;`clarook replay 文件`;`clarook sessions` 列表与清理;`clarook packages` 安装与管理包;`clarook update` 更新自身与包;其余参数原样交给对应入口。
+// 统一入口:`clarook` 开界面;`clarook once "任务"` 一次性模式;`clarook replay 文件`;`clarook inspect` 在另一个终端里跟着看;`clarook sessions` 列表与清理;`clarook packages` 安装与管理包;`clarook update` 更新自身与包;其余参数原样交给对应入口。
 // 子命令词从 argv 里摘掉,各入口仍按自己的方式解析剩下的参数。
 import { enableCompileCache } from "node:module";
 
@@ -22,6 +22,7 @@ const entries: Record<string, () => Promise<unknown>> = {
   rpc: () => import("./rpc.js"),
   run: () => import("./run.js"),
   replay: () => import("./replay.js"),
+  inspect: () => import("./inspect-cli.js"),
   sessions: () => import("./sessions-cli.js"),
   packages: () => import("./packages-cli.js"),
   update: () => import("./update-cli.js"),
@@ -29,6 +30,28 @@ const entries: Record<string, () => Promise<unknown>> = {
   llama: () => import("./llama-cli.js"),
   themes: () => import("./themes-cli.js"),
 };
+/** 别家的子命令,这里写法不同。当成任务发出去是一次用户没想要的付费请求:后面最多再跟一个词时只说写法。 */
+const elsewhere: Record<string, string> = {
+  resume: rest[0] ? `clarook --resume ${rest[0]}` : "clarook --resume",
+  continue: "clarook --continue",
+  login: "start clarook, then type /login",
+  logout: "start clarook, then type /login and remove the key there",
+  install: `clarook packages install ${rest[0] ?? "SOURCE"}`,
+  remove: `clarook packages remove ${rest[0] ?? "SOURCE"}`,
+};
+const meant =
+  sub !== undefined &&
+  Object.hasOwn(elsewhere, sub) &&
+  rest.length <= 1 &&
+  !rest[0]?.startsWith("-")
+    ? elsewhere[sub]
+    : undefined;
+if (meant) {
+  console.error(
+    `clarook has no "${sub}" command. Use: ${meant}\nTo send this text as a task: clarook once -p "${[sub, ...rest].join(" ")}"`,
+  );
+  process.exit(2);
+}
 const target = sub !== undefined && sub in entries ? entries[sub] : undefined;
 if (sub === "--version" || sub === "-v") {
   // 只读包元数据,不加载应用。

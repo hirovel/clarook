@@ -425,7 +425,7 @@ export const SETTINGS: readonly SettingDef[] = [
     group: "tools",
     type: "bool",
     values: onOff,
-    note: "save each file before write or edit changes it, so /files can restore it · the model sees nothing",
+    note: "save each file before write or edit changes it, or a shell command in a trusted git repository, so /files can restore it · the model sees nothing",
     builtin: true,
     scope: "now",
   },

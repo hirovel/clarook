@@ -222,6 +222,7 @@ steps() { # steps <列> <行>
   # 检视器:Ctrl+R 打开请求列表,页头一行写着怎么回去。
   keys C-r
   step "Ctrl+R opens the inspector on the request list" waitfor "Inspector · Ctrl+R" 10
+  step "each request row draws its input" waitany "#[0-9]+ .*[█░]" 5
   shot 06c-inspector >/dev/null
   step "Esc closes the inspector" back
 
@@ -345,10 +346,19 @@ steps() { # steps <列> <行>
   step "a turn writes and edits a file" waitfor "改好了" 30
   lit "/files"
   keys Enter
-  step "/files opens" waitfor "Files  write and edit" 10
+  step "/files opens" waitfor "Files  file changes" 10
   step "/files offers to restore before the message" waitfor "Restore files to here" 5
   shot 11-files >/dev/null
   step "Esc leaves /files" back
+  # 见到 "(改)" 用 bash 改 README.md:受信的 git 仓库里,/diff 第一页也列出它。
+  lit "(改) change it with a command"
+  keys Enter
+  step "a turn changes a file with bash" waitfor "用命令改好了" 30
+  lit "/diff"
+  keys Enter
+  step "/diff lists the file the command changed" waitfor "README.md  +1 −0 · changed while bash ran" 10
+  shot 11b-diff-shell >/dev/null
+  step "Esc leaves /diff with a shell change" back
   # 见到 "(派)" 调一次 task:/tasks 列出这个子 agent,Enter 看结果,l 看日志。
   lit "(派) delegate"
   keys Enter
@@ -463,6 +473,23 @@ steps() { # steps <列> <行>
   lit "eb"
   keys Enter Enter
   step "the answer reaches the server" waitfor "服务器拿到了回答" 15
+  step "the turn ends after the form" waitfor "○ Ready" 20
+  # 空输入时第二次 Ctrl+C 直接退出,并给出接着做的命令。
+  keys C-c
+  step "Ctrl+C on an empty input asks first" waitfor "Ctrl+C" 5
+  shot 18-exit-question >/dev/null
+  keys C-c
+  step "Ctrl+C again exits and says how to continue" waitfor "clarook -c" 10
+  step "that exit is a normal one" waitfor "EXITED-0" 10
+  stop
+
+  # 第二个终端里的检视器:打开这个目录最新的会话,只读,Ctrl+C 退出。
+  start "$cols" "$rows" inspect
+  step "clarook inspect opens the newest session read-only" waitfor "read-only" 15
+  step "it lists the requests of that session" waitany "#1 .*[█░]" 5
+  shot 19-inspect >/dev/null
+  keys C-c
+  step "Ctrl+C leaves clarook inspect" waitfor "EXITED-0" 10
   stop
 }
 

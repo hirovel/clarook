@@ -1515,7 +1515,7 @@ export function createTuiApp(
             ].join("\n"),
           },
         ],
-        `${K.move} choose · ${K.enter} select · ${K.esc} back`,
+        `${keyLabel("app.quit")} exit · ${K.move} choose · ${K.enter} select · ${K.esc} back`,
         (row) => {
           closeQuitPrompt();
           if (row.label === "Exit") ctx.exit();
@@ -1570,8 +1570,7 @@ export function createTuiApp(
     };
 
     /** app.message.dequeue:排队与暂停的用户消息(不含扩展消息)撤回,按先后接在草稿前面;图片一并回到草稿。 */
-    const dequeueInputs = () => {
-      const items = agent.pending.filter((item) => !item.custom);
+    const dequeueInputs = (items = agent.pending.filter((item) => !item.custom)) => {
       if (!items.length) {
         ctx.note(c.muted("· no queued messages to bring back"));
         return;
@@ -1691,6 +1690,8 @@ export function createTuiApp(
         // 已开始收尾时复用宿主的幂等关闭请求,不另开确认或强退。
         if (exiting) ctx.exit();
         // 搜索框开着时这一下是关它,不动草稿。
+        // 确认框开着时再按一次就是确认:连按两次退出。
+        else if (quitPrompt) ctx.exit();
         else if (!(isViewportTUI(tui) && tui.dismissSearch()) && !clearDraft()) askToQuit();
         return { consume: true };
       }
@@ -1845,7 +1846,10 @@ export function createTuiApp(
         return { consume: true };
       }
       if (pressed(data, "app.interrupt") && work.busy && !editor.isShowingAutocomplete()) {
+        // 等着送出的消息回到输入框,改完再发;更早就暂停着的不动,仍在 /session inputs 里。
+        const waiting = agent.pending.filter((item) => !item.custom && !item.paused);
         work.interrupt();
+        if (waiting.length) dequeueInputs(waiting);
         return { consume: true };
       }
       // /review 的审查者不占运行周期:空闲时的 Esc 停下它,没有发现进对话。

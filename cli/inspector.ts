@@ -72,6 +72,7 @@ import {
   decisionLines,
   eventLines,
   exchangeLines,
+  largestInput,
   listRow,
   narrowListRows,
   type PrefixState,
@@ -172,6 +173,8 @@ export type InspectorDeps = {
   onTools?: () => void;
   onClose: () => void;
   requestRender: () => void;
+  /** 标题下那一行。不给时写怎样回到草稿;独立检视器没有草稿,写它跟着的会话是什么状态。 */
+  place?: () => string;
 };
 
 // ---------- 组件 ----------
@@ -265,6 +268,14 @@ export class RequestInspector implements Component {
     this.section = 1;
     this.scroll = 0;
     this.selected = Math.max(0, this.records().length - 1);
+  }
+
+  /** 会话在别处变长:原来停在最新一条请求上就跟到新的最后一条,翻看旧的时候不动。 */
+  follow(update: () => boolean): boolean {
+    const newest = this.selected >= this.records().length - 1;
+    if (!update()) return false;
+    if (this.mode === "list" && newest) this.selected = Math.max(0, this.records().length - 1);
+    return true;
   }
 
   /** 直接进入事件视图(/inspect events)。 */
@@ -1239,7 +1250,9 @@ export class RequestInspector implements Component {
     const windowStart = (sel: number, total: number, viewport: number) =>
       Math.max(0, Math.min(sel - Math.floor(viewport / 2), total - viewport));
     const sessionLine = this.sessionLine();
-    const focusLine = pad(c.notice(`Inspector · ${keyLabel("app.inspector")} returns to draft`));
+    const place =
+      this.deps.place?.() ?? `Inspector · ${keyLabel("app.inspector")} returns to draft`;
+    const focusLine = pad(c.notice(place));
     const withSession = (head: string[]) => [
       head[0] as string,
       focusLine,
@@ -1252,11 +1265,11 @@ export class RequestInspector implements Component {
     if (this.mode === "list") {
       const recs = this.records();
       const narrow = w < 90;
-      const title = `${c.bold(c.text("Requests"))}  ${c.muted(plural(recs.length, "request"))}  ${c.subtle(narrow ? "two lines per request" : "one line per API request · Tab: events · compactions · timeline · context · overview")}`;
+      const title = `${c.bold(c.text("Requests"))}  ${c.muted(plural(recs.length, "request"))}  ${c.subtle(narrow ? "two lines per request" : "input: █ from cache ░ read again · Tab: events · compactions · timeline · context · overview")}`;
       const columns = c.subtle(
         narrow
-          ? "  #    time      model · sent / result · stop · prefix · cache"
-          : "  #    time      model  sent (msgs · est. tok)  → measured  +out  latency  stop  prefix · cache",
+          ? "  #    time      █ cached ░ read again · model · sent / result · stop · prefix"
+          : "  #    time      input     model  messages  → input  +output  latency  stop  prefix · cache",
       );
       const head = withSession([pad(title), pad(columns), pad(rule)]);
       const foot = [
@@ -1272,12 +1285,13 @@ export class RequestInspector implements Component {
       if (recs.length === 0) body = [pad(c.subtle("No requests yet. Send a message first."))];
       else {
         const start = windowStart(this.selected, recs.length, pageItems);
+        const largest = largestInput(recs);
         body = recs
           .slice(start, start + pageItems)
           .flatMap((r, i) =>
             (narrow
-              ? narrowListRows(r, start + i === this.selected, this.prefixLabel(r))
-              : [listRow(r, start + i === this.selected, this.prefixLabel(r))]
+              ? narrowListRows(r, start + i === this.selected, largest, this.prefixLabel(r))
+              : [listRow(r, start + i === this.selected, largest, this.prefixLabel(r))]
             ).map(pad),
           );
       }
@@ -1407,11 +1421,7 @@ export class RequestInspector implements Component {
       const title = `${c.bold(c.text(`Event #${this.eventSelected}`))}  ${c.text(kind)}  ${group ? "" : c.subtle(e ? clock(e.at) : "")}  ${c.subtle(`(${position})`)}`;
       const head = [
         pad(title),
-        pad(
-          group
-            ? c.muted("Log record · not in current input")
-            : c.notice(`Inspector · ${keyLabel("app.inspector")} returns to draft`),
-        ),
+        pad(group ? c.muted("Log record · not in current input") : c.notice(place)),
         pad(this.tabs(EVENT_SECTIONS, this.eventSection, inner)),
         pad(rule),
       ];
@@ -1957,7 +1967,7 @@ export class RequestInspector implements Component {
       return this.render(width);
     }
     const tabs = this.tabs(SECTIONS, this.section, inner);
-    const title = `${c.bold(c.text(`Request #${rec.n}`))}  ${c.text(rec.request.model)}  ${c.subtle(clock(rec.request.at))}  ${c.subtle(`(${this.selected + 1}/${recs.length})`)}  ${c.muted(this.prefixLabel(rec))}`;
+    const title = `${c.bold(c.text(`Request #${rec.n}`))}  ${c.text(`${rec.request.provider ? `${rec.request.provider}/` : ""}${rec.request.model}`)}  ${c.subtle(clock(rec.request.at))}  ${c.subtle(`(${this.selected + 1}/${recs.length})`)}  ${c.muted(this.prefixLabel(rec))}`;
     const head = [pad(title), focusLine, pad(tabs), pad(rule)];
     if ((this.section === 3 || this.section === 6) && this.prepareBodies(rec)) {
       const body = this.bodies.render(inner);

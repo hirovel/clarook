@@ -13,10 +13,12 @@ import {
   type UsageTotals,
 } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
+import { history } from "../src/history.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { type SettingDef, settingDef } from "../src/settings.js";
 import { ownEventsStart } from "../src/subagent.js";
 import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
+import { contentText } from "../src/tool-result.js";
 import { sessionsDir } from "./bootstrap.js";
 import { hitRate, missCause, missCauseText, sharpCacheDrop } from "./cache-cold.js";
 import { summaryLine } from "./cards.js";
@@ -39,7 +41,7 @@ import { childName } from "./task-view.js";
 import { c } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { editsList } from "./tui-edit.js";
-import { pct, plainDisplayText } from "./tui-format.js";
+import { formatArgs, pct, plainDisplayText } from "./tui-format.js";
 import type { PickRow } from "./tui-list-picker.js";
 import { choose, title } from "./tui-menu.js";
 import { effectiveSetting } from "./tui-settings.js";
@@ -241,6 +243,51 @@ function renderPrompt(ctx: TuiContext): string {
   return lines.join("\n");
 }
 
+/** 小于它的工具结果不值得列。 */
+const LARGE_ADDITION = 1000;
+
+/**
+ * 当前路线上把上下文撑大的几步:工具结果按文字估算,记到带上它的第一次请求。
+ * 只扫一遍日志,不逐请求投影;后来被压缩掉的照列,它说明的是上下文怎样长大的。
+ */
+function largestAdditions(events: readonly AgentEvent[]): string[] {
+  const calls = new Map<string, string>();
+  const added: { request?: number; tokens: number; what: string }[] = [];
+  const route = history(events);
+  let n = 0;
+  let waiting: (typeof added)[number][] = [];
+  for (const [index, e] of events.entries()) {
+    // 编号与检视器一致:别的路线上的请求也占号。
+    if (e.type === "request") n += 1;
+    if (!route.has(index)) continue;
+    if (e.type === "request" && isConversationRequest(e)) {
+      for (const each of waiting) each.request = n;
+      waiting = [];
+    } else if (e.type === "assistant/message")
+      for (const call of e.toolCalls)
+        calls.set(call.id, `${call.name}  ${plainDisplayText(formatArgs(call.args))}`);
+    else if (e.type === "tool/result") {
+      const tokens = estimateTokens(contentText(e.content));
+      if (tokens < LARGE_ADDITION) continue;
+      const each = { tokens, what: calls.get(e.callId) ?? e.name };
+      added.push(each);
+      waiting.push(each);
+    }
+  }
+  if (!added.length) return [];
+  return [
+    c.muted("Largest additions") +
+      c.subtle("  tool results by estimated text, and the request that first carried them"),
+    ...added
+      .sort((a, b) => b.tokens - a.tokens)
+      .slice(0, 5)
+      .map(
+        (each) =>
+          `  ${c.muted(`≈${fmtTok(each.tokens)}`.padStart(7))}  ${c.subtle((each.request ? `#${each.request}` : "next").padEnd(5))} ${c.text(summaryLine(each.what, 60))}`,
+      ),
+  ];
+}
+
 export function renderContext(ctx: TuiContext): string {
   const { log } = ctx;
   const b = contextBreakdown(log.events, ctx.model.contextWindow, ctx.agent.declaredTools);
@@ -289,11 +336,12 @@ export function renderContext(ctx: TuiContext): string {
       ),
     );
   for (const p of b.parts) {
-    const bar = "█".repeat(Math.max(1, Math.round(p.share * 24))).padEnd(24);
+    const bar = "█".repeat(Math.round(p.share * 24)).padEnd(24);
     lines.push(
       `${c.subtle(bar)} ${pct(p.share).padStart(4)}  ${c.muted(`${p.tokens} tok · ${p.count} · ${p.label}`)}`,
     );
   }
+  lines.push(...largestAdditions(log.events));
   const sections = systemParts(systemAt(log.events));
   if (sections.length > 0) {
     const total = sections

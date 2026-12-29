@@ -121,8 +121,13 @@ async function prepared(steps: Step[], defaults: Preset, price?: Price, cwd?: st
   return { log, sent, provider, sessions, runtime, reviews };
 }
 
-async function scene(steps: Step[], defaults: Preset = { review: "changes" }, price?: Price) {
-  const s = await prepared(steps, defaults, price);
+async function scene(
+  steps: Step[],
+  defaults: Preset = { review: "changes" },
+  price?: Price,
+  cwd?: string,
+) {
+  const s = await prepared(steps, defaults, price, cwd);
   const agent = new Agent({
     log: s.log,
     provider: s.provider,
@@ -250,7 +255,7 @@ describe("完成时审查", () => {
     expect(input).not.toContain("MAIN-TEXT");
   });
 
-  it("没有 write 或 edit 的一轮不审;关闭时也不审", async () => {
+  it("没有改动的一轮不审;关闭时也不审;受信仓库里只用 bash 改文件的一轮也审,审查者自己的命令不记", async () => {
     const quiet = await scene([call("read", { path: "s.jsonl" }), end("done")]);
     expect(await quiet.agent.prompt("Read the log")).toBe("idle");
     expect(quiet.sent).toHaveLength(2);
@@ -261,6 +266,28 @@ describe("完成时审查", () => {
     expect(off.sent).toHaveLength(2);
     expect(off.reviews()).toEqual([]);
     await off.runtime.dispose();
+    const repo = testDirectory("review-shell-");
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    writeFileSync(join(repo, "old.txt"), "old\n");
+    const shell = await scene(
+      [
+        call("bash", { command: "echo new >> old.txt" }),
+        end("done"),
+        call("bash", { command: "echo probe > probe.txt" }),
+        verdict(true),
+      ],
+      { review: "changes", projectTrust: "always" },
+      undefined,
+      repo,
+    );
+    expect(await shell.agent.prompt("Change old.txt")).toBe("idle");
+    expect(shell.reviews().map((e) => e.payload.status)).toEqual([undefined, "passed"]);
+    expect(shell.sent[2]?.messages).toContain("+++ b/old.txt\\n old\\n+new");
+    const files = shell.log.events.filter((e) => e.type === "ext/event" && e.source === "files");
+    expect(files).toHaveLength(1);
+    // 给主模型的请求里没有这件事。
+    expect(shell.sent[1]?.messages).not.toContain("old.txt\\n");
+    await shell.runtime.dispose();
   });
 
   it("结论读不出、审查出错、到步数上限:不注入,这一轮照常结束,显示没审完的原因", async () => {

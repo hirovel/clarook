@@ -3,6 +3,7 @@
 // 行为是脚本化的"像 agent":先 ls 看目录,再 read 一个文件,最后用工具结果写一段回答;
 // 用户消息含 "长" 时故意输出一段长文,方便看压缩;含 "错" 时先发一次 429 让重试可见。
 // 含 "(写)" 时先 write 新建 fake-notes.md、再 edit 改它一行,让 /diff 与 /files 有内容(只动这一个文件);
+// 含 "(改)" 时用 bash 改一个文件,让 /diff 有一行 shell 改动;
 // 含 "(派)" 时调一次子 agent 工具 task,让 /tasks 有一条记录。
 // 含 "(派慢)" 时派一个先等 8 秒的子 agent,够在 /tasks 里给它写一句话;
 // 含 "(问)" 时调 slow 服务器的 ask 工具,它会向用户要输入;
@@ -141,6 +142,10 @@ const server = createServer((req, res) => {
           edits: [{ oldText: "line two", newText: "line two, edited" }],
         });
       return say("改好了:新建 fake-notes.md,又改了其中一行。");
+    }
+    if (String(lastUser).includes("(改)")) {
+      if (afterUser === 0) return step("bash", { command: "echo more >> README.md" });
+      return say("用命令改好了。");
     }
     if (String(lastUser).includes("(派慢)")) {
       if (afterUser === 0) return step("task", { task: "(等) wait, then report" });

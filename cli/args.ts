@@ -82,7 +82,7 @@ export type CommonArgs = {
   searchTools?: boolean;
   /** powershell 工具(配置 powershell);只在原生 Windows 上生效。 */
   powershell?: boolean;
-  /** write 与 edit 改动前保存文件(配置 fileHistory)。 */
+  /** 保存 write、edit 与 shell 命令改动前的文件(配置 fileHistory)。 */
   fileHistory?: boolean;
   /** 关掉的工具(配置 tools.disable)。 */
   disabledTools?: string[];
@@ -802,6 +802,7 @@ export const USAGE = `Usage
   clarook rpc [options]                  bidirectional JSONL control over stdin/stdout
   clarook once "task" [options]          one-shot mode: run one turn and exit; stdout is the reply
   clarook replay <session.jsonl> [--request N] [--compaction N [--json]] [--messages]
+  clarook inspect [FILE] [--dir D]       watch a session from another terminal: its requests, events and timeline, read-only
   clarook llama connect|list|load|unload|search|quants|download   manage a llama.cpp router server; --help for details
   clarook themes [show [NAME] | --html FILE]   list themes, print a specimen, or write the specimens as a web page
 

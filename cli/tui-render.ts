@@ -5,6 +5,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { estimateTokens } from "../src/context.js";
 import { costOf, fmtCost, type Price } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest, isSideRequest } from "../src/events.js";
 import { history } from "../src/history.js";
@@ -45,6 +46,7 @@ import { extensionView } from "./extension-ui.js";
 import type { ExtensionComponent } from "./extension-ui-types.js";
 import { GOAL_SOURCE } from "./goal.js";
 import { compareInputs, requestSnapshot, unchangedTextPrefix } from "./input-comparison.js";
+import { compactionChanges } from "./inspector-compactions.js";
 import { fmtMs, fmtTok, modelOperationLabel, plural } from "./inspector-format.js";
 import { keyLabel } from "./keybindings.js";
 import { isLoopRun } from "./loop.js";
@@ -987,7 +989,11 @@ function renderRequestError(
   ctx.transcript.addChild(new Block(lines.join("\n")));
 }
 
-function renderCompaction(ctx: TuiContext, e: Extract<AgentEvent, { type: "compaction" }>): void {
+function renderCompaction(
+  ctx: TuiContext,
+  e: Extract<AgentEvent, { type: "compaction" }>,
+  index: number,
+): void {
   const parts: string[] = [];
   if (e.native) parts.push(`native window ${e.native.output.length} items; context size unknown`);
   // 卡片说用户关心的三件事:替换了多少、花了多少、去哪里对照。策略名与事件下标在检视器里。
@@ -998,8 +1004,18 @@ function renderCompaction(ctx: TuiContext, e: Extract<AgentEvent, { type: "compa
   const cost = e.usage
     ? `  summarizing used ${fmtTok(e.usage.inputTokens)}→${fmtTok(e.usage.outputTokens)} tok · ${fmtMs(e.latencyMs)}`
     : "";
+  // 两条按同一比例画,都按文字估算;整个上下文的大小要等下一次请求才有实测。
+  let bars = "";
+  if (e.summary !== undefined && !e.native) {
+    const before = compactionChanges(ctx.log.events, index).coveredTokens;
+    const after = estimateTokens(e.summary);
+    const cells = (n: number) =>
+      "█".repeat(Math.max(1, Math.round((n / Math.max(before, after)) * 24)));
+    if (before > 0)
+      bars = `\n  ${c.subtle(cells(before))} ${c.muted(`≈${fmtTok(before)} replaced`)}\n  ${c.notice(cells(after))} ${c.muted(`≈${fmtTok(after)} summary`)}`;
+  }
   ctx.note(
-    `${c.notice(`≈ compacted: ${parts.join(", ")}`)}${c.subtle(`${cost}  /inspect compactions shows input and replacement`)}`,
+    `${c.notice(`≈ compacted: ${parts.join(", ")}`)}${c.subtle(`${cost}  /inspect compactions shows input and replacement`)}${bars}`,
   );
 }
 
@@ -1266,7 +1282,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       renderRequestError(ctx, e);
       break;
     case "compaction":
-      renderCompaction(ctx, e);
+      renderCompaction(ctx, e, index);
       break;
     case "context/edit":
       ctx.note(

@@ -2,22 +2,13 @@
 
 import { resolve } from "node:path";
 import { errorMessage } from "../src/providers/errors.js";
+import { setupAppearance } from "./appearance.js";
 import { bootstrap, defaultConfigPath, parseCommonArgs, sessionsDir, USAGE } from "./bootstrap.js";
 import { crashNotice, recordCrash, takeUnnotifiedCrash } from "./crash-log.js";
 import { resolveStartupArgs } from "./extension-options.js";
-import { applyKeybindings, resolveKeybindings } from "./keybindings.js";
-import { themeSources } from "./packages.js";
 import { useProxyFromEnv } from "./proxy.js";
-import {
-  applyTheme,
-  queryTerminalBackground,
-  resolveTheme,
-  setColorDepth,
-  setTerminalLook,
-  terminalLook,
-} from "./theme.js";
 import { startTuiSession } from "./tui-session.js";
-import { getCapabilities, ProcessTerminal, setCapabilityOverrides } from "./ui/index.js";
+import { ProcessTerminal } from "./ui/index.js";
 import { checkForUpdate, UPDATE_COMMAND } from "./update-check.js";
 import {
   closeWorktree,
@@ -247,20 +238,7 @@ try {
   }
   // 色板与按键在画出第一行之前定下;配置有错时在进入界面前报错。
   try {
-    // 先问终端的底色:主题按它选深浅两组里的一组,并核对每个颜色的对比度。问不到就看环境变量。
-    setTerminalLook(terminalLook(await queryTerminalBackground()));
-    applyTheme(
-      resolveTheme(
-        args.theme ?? "eagle",
-        themeSources(boot.config.packages, undefined, process.cwd(), args),
-      ),
-    );
-    applyKeybindings(resolveKeybindings(boot.config.keybindings));
-    // auto 按环境探测;其余三种覆盖探测结果。
-    if (args.inlineImages && args.inlineImages !== "auto")
-      setCapabilityOverrides({ images: args.inlineImages === "off" ? null : args.inlineImages });
-    // 终端不认 24 位色(探测结果)时,颜色画成最近的 256 色序号。
-    setColorDepth(getCapabilities().trueColor);
+    await setupAppearance(boot, args);
   } catch (error) {
     console.error(errorMessage(error));
     await finishWorktree();

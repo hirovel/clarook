@@ -101,6 +101,7 @@ import { discoverExtensionResources, extendResourceDiscovery } from "./resource-
 import type { PreparedResourceInfo } from "./resources.js";
 import { createReview } from "./review.js";
 import { type DirectoryIssue, prepareSessionDirectory } from "./session-directory.js";
+import { createShellTracker, trackShell, untracked } from "./shell-changes.js";
 import { discoverTemplates } from "./templates.js";
 import { applyToolPrompts } from "./tool-prompts.js";
 import { createReadTool, isBuiltinRead } from "./tools/fs.js";
@@ -1021,6 +1022,14 @@ export async function prepareSessionRuntime(options: {
           }),
           ...(main && { beforeWrite: fileHistoryHook(target) }),
         });
+        if (main) {
+          // 代码模式从同一张工具表调用,所以它里面的 shell 命令也经过这里。
+          const tracker = createShellTracker({ log: target, cwd, trust: args });
+          base.forEach((tool, i) => {
+            if (tool.name === "bash" || tool.name === "powershell")
+              base[i] = trackShell(tool, tracker);
+          });
+        }
         // 两个入口共用同scope目录与MCP来源,不另外持有工具或会话状态。
         const scopeTools = () =>
           state.agent?.tools ?? tools.filter((tool) => !args.disabledTools?.includes(tool.name));
@@ -1303,7 +1312,7 @@ export async function prepareSessionRuntime(options: {
             t.name === "read"
               ? [isBuiltinRead(t) ? { ...t, execute: createReadTool({ cwd }).execute } : t]
               : t.name === "bash" || t.name === "powershell"
-                ? [t]
+                ? [untracked(t)]
                 : [],
           ),
         termination: (steps) =>

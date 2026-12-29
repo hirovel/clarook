@@ -18,12 +18,14 @@ import {
   type RestoreRecord,
   restoreFiles,
   sessionDiff,
+  shellOverflows,
 } from "./file-history.js";
 import { gitAccess, type WorkingTree, workingTree } from "./git-run.js";
 import { plural } from "./inspector-format.js";
 import { keyLabel, pressed } from "./keybindings.js";
 import { oneLine } from "./review.js";
 import { textReview } from "./session-view.js";
+import { SHELL_MAX_FILES, shellTrackingOff } from "./shell-changes.js";
 import { c, selectedText } from "./theme.js";
 import type { TuiContext } from "./tui-context.js";
 import { diffText, plainDisplayText } from "./tui-format.js";
@@ -32,6 +34,8 @@ import { type Component, visibleFormatChars } from "./ui/index.js";
 
 const COVERAGE =
   "Only write and edit changes are restored. Changes made by bash, by you, by sub-agents or by other tools stay.";
+const COVERAGE_SHELL =
+  "Only recorded changes are restored: by write and edit, and files that changed while a shell command ran, including edits you saved during it. Other changes by you, by sub-agents or by other tools stay.";
 const BUSY = "Work is running. Stop it before restoring files.";
 const OTHER_ROUTES =
   "Changes made on other routes of this conversation stay. Select that route in /session tree to restore them.";
@@ -42,6 +46,17 @@ function busy(ctx: TuiContext): boolean {
   ctx.note(c.danger(BUSY));
   return true;
 }
+
+/** shell 命令的改动没有在记的原因;在记时返回 undefined。 */
+const shellOff = (ctx: TuiContext) => shellTrackingOff(ctx.log, ctx.cwd, ctx.deps.projectTrust);
+const whileRan = (tool: string | undefined) => `changed while ${tool ?? "a command"} ran`;
+
+/** 改动太多而没有逐个记的 shell 调用,每次一句。 */
+const overflowNotes = (ctx: TuiContext): string[] =>
+  shellOverflows(ctx.log.events).map(
+    (event) =>
+      `${plural(event.files, "file")} ${whileRan(event.tool)}, more than the ${SHELL_MAX_FILES} recorded for one command; they are not listed and cannot be restored.`,
+  );
 
 const preview = (text: string) => oneLine(plainDisplayText(text), 60);
 const listPaths = (paths: string[]) =>
@@ -168,9 +183,11 @@ async function confirmRestore(
       body: [
         ...plan.files.map(
           (file) =>
-            `${shownPath(file.path, ctx.cwd)} · ${file.change === "created" ? "created since · will be deleted" : file.change}${file.reason ? ` · ${plainDisplayText(file.reason)}` : ""}`,
+            `${shownPath(file.path, ctx.cwd)} · ${file.change === "created" ? "created since · will be deleted" : file.change}${file.shell ? ` · ${whileRan(file.shell)}` : ""}${file.reason ? ` · ${plainDisplayText(file.reason)}` : ""}`,
         ),
-        c.subtle(COVERAGE),
+        c.subtle(
+          plan.files.some((file) => file.shell) || !shellOff(ctx) ? COVERAGE_SHELL : COVERAGE,
+        ),
         ...(otherRoutes ? [c.subtle(OTHER_ROUTES)] : []),
       ],
     },
@@ -238,6 +255,8 @@ async function undoLastRestore(ctx: TuiContext): Promise<void> {
     offerNote(ctx, record, "Files were put back as they were before the last file restore");
 }
 
+const NOT_LISTED = "Changes made by shell commands are not listed";
+
 /** /files:本路线的写入按用户消息分组,最新在前;选一组恢复到它之前,或撤销上一次恢复。 */
 export async function filesCommand(ctx: TuiContext): Promise<void> {
   if (!ctx.log.recording) {
@@ -247,10 +266,21 @@ export async function filesCommand(ctx: TuiContext): Promise<void> {
   const events = ctx.log.events;
   const groups = fileGroups(events);
   const last = lastRestore(events);
+  const off = shellOff(ctx);
+  const recording = fileHistoryEnabled(ctx.log);
+  const overflows = overflowNotes(ctx);
   if (!groups.length && !last) {
     ctx.note(
       c.muted(
-        `No write or edit changes on this route.${fileHistoryEnabled(ctx.log) ? "" : HISTORY_OFF} Changes made by shell commands are not listed; /diff, then Tab, shows the working tree from git.`,
+        [
+          `No ${off ? "write or edit" : "file"} changes on this route.${recording ? "" : HISTORY_OFF}`,
+          ...(off
+            ? [
+                `${NOT_LISTED}; /diff, then Tab, shows the working tree from git.${recording ? ` ${off}` : ""}`,
+              ]
+            : []),
+          ...overflows,
+        ].join(" "),
       ),
     );
     return;
@@ -271,19 +301,14 @@ export async function filesCommand(ctx: TuiContext): Promise<void> {
       note: `Restore files to here · ${plural(group.paths.length, "file")}: ${listPaths(group.paths.map((path) => shownPath(path, ctx.cwd)))}`,
     })),
   ];
-  const picked = await choose(
-    ctx,
-    title("Files", "write and edit changes, newest first"),
-    rows,
-    undefined,
-    {
-      body: [
-        c.subtle(
-          `Only changes on the current route of this conversation; /session tree shows its routes. Changes made by shell commands are not listed.${last ? "" : " No restore to undo yet."}`,
-        ),
-      ],
-    },
-  );
+  const picked = await choose(ctx, title("Files", "file changes, newest first"), rows, undefined, {
+    body: [
+      c.subtle(
+        `Only changes on the current route of this conversation; /session tree shows its routes.${off ? ` ${NOT_LISTED}. ${off}` : ""}${last ? "" : " No restore to undo yet."}`,
+      ),
+      ...overflows.map((line) => c.subtle(line)),
+    ],
+  });
   if (!picked || !ctx.active()) return;
   try {
     const index = rows.indexOf(picked.row as (typeof rows)[number]);
@@ -304,8 +329,8 @@ const NO_HISTORY = "This session is not saved to disk, so there is no file histo
 const HISTORY_OFF = " File history is off; turn on fileHistory in /settings.";
 
 /**
- * /diff 的第一页:当前路线上 write 与 edit 改过的文件,会话前对现在。只读,不启动 git,不进请求。
- * 范围与 /files 相同:当前路线、只算 write 与 edit;恢复写入不算来源,但恢复后的现状照实比较。
+ * /diff 的第一页:当前路线上 write 与 edit 改过的、和 shell 命令运行期间变了的文件,会话前对现在。
+ * 只读,不启动 git,不进请求。范围与 /files 相同;恢复写入不算来源,但恢复后的现状照实比较。
  */
 function sessionPage(ctx: TuiContext): string {
   const store = ctx.log.recording;
@@ -313,8 +338,11 @@ function sessionPage(ctx: TuiContext): string {
   if (!store) body.push(c.muted(NO_HISTORY));
   else {
     const earliest = new Map<string, FileChange>();
+    const shells = new Map<string, string>();
     for (const index of changesAfter(ctx.log.events, -1)) {
       const change = changeAt(ctx.log.events, index) as FileChange;
+      if (change.by === "shell")
+        shells.set(change.path, ` ${c.subtle("·")} ${c.muted(whileRan(change.tool))}`);
       if (change.by !== "restore" && !earliest.has(change.path)) earliest.set(change.path, change);
     }
     let files = 0;
@@ -325,8 +353,12 @@ function sessionPage(ctx: TuiContext): string {
       if (diff === undefined) continue;
       files++;
       body.push("");
+      const shell = shells.get(change.path) ?? "";
       if (typeof diff === "string") {
-        body.push(c.bold(c.text(shownPath(change.path, ctx.cwd))), c.subtle(`  ${diff}`));
+        body.push(
+          `${c.bold(c.text(shownPath(change.path, ctx.cwd)))}${shell}`,
+          c.subtle(`  ${diff}`),
+        );
         continue;
       }
       const plus = diff.filter((line) => line.kind === "+").length;
@@ -334,19 +366,23 @@ function sessionPage(ctx: TuiContext): string {
       added += plus;
       removed += minus;
       body.push(
-        `${c.bold(c.text(shownPath(change.path, ctx.cwd)))}  ${c.success(`+${plus}`)} ${c.danger(`−${minus}`)}`,
+        `${c.bold(c.text(shownPath(change.path, ctx.cwd)))}  ${c.success(`+${plus}`)} ${c.danger(`−${minus}`)}${shell}`,
         ...diffText(diff),
       );
     }
     const off = fileHistoryEnabled(ctx.log) ? "" : HISTORY_OFF;
     // 模型常用 shell 改文件:空白页不说明,会被当成“什么都没改”。
-    const shell =
-      "Changes made by shell commands are not included; Tab shows the working tree from git.";
-    if (!files)
-      body.push(c.muted(`No file changes recorded in this session.${off}`), "", c.subtle(shell));
-    else {
+    const reason = shellOff(ctx);
+    const shell = reason
+      ? `Changes made by shell commands are not included; Tab shows the working tree from git.${off ? "" : ` ${reason}`}`
+      : "";
+    const notes = overflowNotes(ctx).map((line) => c.subtle(line));
+    if (!files) {
+      body.push(c.muted(`No file changes recorded in this session.${off}`));
+      if (shell || notes.length) body.push("", ...(shell ? [c.subtle(shell)] : []), ...notes);
+    } else {
       body.unshift(c.text(`${plural(files, "file")} · +${added} −${removed}`));
-      body.push("", c.subtle(`${shell} /files restores a file.${off}`));
+      body.push("", ...notes, c.subtle(`${shell} /files restores a file.${off}`.trim()));
     }
   }
   return body.join("\n");
@@ -368,7 +404,7 @@ function realish(path: string): string {
   }
 }
 
-/** 本会话 write 与 edit 改过的文件:文件历史的记录,加上成功返回的 write/edit 调用(文件历史关着时也认得)。 */
+/** 本会话改过的文件:文件历史的记录(含 shell 命令运行期间变了的),加上成功返回的 write/edit 调用(文件历史关着时也认得)。 */
 function sessionPaths(ctx: TuiContext): Set<string> {
   const events = ctx.log.events;
   const paths = new Set<string>();

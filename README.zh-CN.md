@@ -72,7 +72,7 @@ clarook
 
 菜单用方向键选择、Enter 确认、Esc 返回。设置页的操作显示在列表下方，用 ←→ 选择。
 
-运行 `clarook --help` 查看启动参数，`clarook --version` 打印已安装的版本。
+运行 `clarook --help` 查看启动参数，`clarook --version` 打印已安装的版本。在第二个终端里运行 `clarook inspect`，跟着看正在运行的会话（见[执行任务与恢复会话](manual/zh-CN/sessions.md)）。
 
 输入或输出不是终端时，`clarook` 跑一轮就退出，与 `clarook once` 相同：`git diff | clarook "Review this change"`，或 `clarook "Summarize this repository" > summary.txt`。管道进来的内容排在任务文字之前，属于同一条消息；没有任务文字时，管道内容就是任务。只读管道和重定向的文件。Node 程序拉起 Clarook 时（`spawnSync` 带 `input`、execa、zx）给的是套接字，Clarook 不读它，因为调用方不关的套接字会一直等下去。从 Node 调用时用 `--prompt` 传文字，或先写进文件再重定向。`clarook tui` 强制打开终端界面。
 

@@ -14,6 +14,7 @@ import { join, relative, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { changesAfter, fileHistoryHook, planRestore, restoreFiles } from "../cli/file-history.js";
 import { type DirectoryIssue, prepareSessionDirectory } from "../cli/session-directory.js";
+import { FollowedSession } from "../cli/session-follow.js";
 import { readRequestRecording } from "../cli/session-records.js";
 import {
   localDay,
@@ -77,6 +78,44 @@ function session(
   }
   return file;
 }
+
+it("只读跟随:只收整行,写坏的末行被裁掉后从头读,子会话中途出现或被删,文件原样", () => {
+  tmp = mkdtempSync(join(tmpdir(), "clarook-follow-"));
+  const file = join(tmp, "s.jsonl");
+  const line = (text: string) =>
+    `${JSON.stringify({ type: "user/message", at: "", text } satisfies AgentEvent)}\n`;
+  const texts = (events: readonly AgentEvent[]) =>
+    events.map((event) => (event.type === "user/message" ? event.text : event.type));
+  writeFileSync(file, line("one") + line("二").slice(0, 30));
+  const session = new FollowedSession(file);
+  expect(session.refresh()).toBe(true);
+  expect(texts(session.main.events)).toEqual(["one"]);
+  expect(session.refresh()).toBe(false);
+  writeFileSync(file, line("one") + line("二"));
+  const before = session.main.events;
+  expect(session.refresh()).toBe(true);
+  expect(session.main.events).not.toBe(before);
+  expect(texts(session.main.events)).toEqual(["one", "二"]);
+
+  const child = join(tmp, "s-sub-abcde.jsonl");
+  writeFileSync(child, line("child"));
+  writeFileSync(join(tmp, "s-sub-abcde-sub-fghij.jsonl"), line("grandchild"));
+  writeFileSync(join(tmp, "s-sub-abcde.trace.jsonl"), "not json\n");
+  writeFileSync(join(tmp, "other-sub-abcde.jsonl"), "not json\n");
+  expect(session.refresh()).toBe(true);
+  expect(session.children.map((log) => texts(log.events))).toEqual([["child"]]);
+  expect(session.named).toHaveLength(2);
+  rmSync(child);
+  expect(session.refresh()).toBe(true);
+  expect(session.children).toEqual([]);
+
+  writeFileSync(file, line("one"));
+  expect(session.refresh()).toBe(true);
+  expect(texts(session.main.events)).toEqual(["one"]);
+  writeFileSync(file, `${line("one")}not json\n`);
+  for (let i = 0; i < 2; i++) expect(() => session.refresh()).toThrow(`${file}:2`);
+  expect(readFileSync(file, "utf8")).toBe(`${line("one")}not json\n`);
+});
 
 describe("listSessions / pruneSessions", () => {
   it("脚本数据按路线隔离,摘要与排除不撤销,复制和fork继承各自真实值", async () => {

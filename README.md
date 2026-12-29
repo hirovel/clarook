@@ -72,7 +72,7 @@ Inside Clarook, use `/help` for commands and keyboard shortcuts, and `/settings`
 
 Menus use arrow keys to select, Enter to confirm and Esc to go back. Settings show their actions below the list; use ←→ to select one.
 
-Run `clarook --help` for startup options and `clarook --version` for the installed version.
+Run `clarook --help` for startup options and `clarook --version` for the installed version. `clarook inspect` in a second terminal follows a running session (see [Work and resume](manual/sessions.md)).
 
 When input or output is not a terminal, `clarook` runs one turn and exits, the same as `clarook once`: `git diff | clarook "Review this change"` or `clarook "Summarize this repository" > summary.txt`. Piped input is placed before the task text in the same message; with no task text, the piped input is the task. Only a pipe or a redirected file is read. A Node program that starts Clarook (`spawnSync` with `input`, execa, zx) passes a socket, and Clarook does not read it, because a socket the caller never closes would wait forever. From Node, pass the text with `--prompt`, or write it to a file and redirect it. `clarook tui` forces the terminal UI.
 
