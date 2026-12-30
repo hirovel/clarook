@@ -291,7 +291,7 @@ export function childEventLines(
           c.subtle(" · nested"),
       ];
     case "tool/arguments": {
-      const line = preparedLine(events ?? [], e, cwd);
+      const line = preparedLine(events?.[e.callEvent], e, cwd);
       return line ? [line] : [];
     }
     case "tool/result": {

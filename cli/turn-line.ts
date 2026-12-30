@@ -93,7 +93,7 @@ export class TurnLines {
   }
 
   private near(turn: Turn, index: number): boolean {
-    return time(this.events[index]) - time(this.events[turn.last]) <= NEAR_MS;
+    return time(this.ctx.log.at(index)) - time(this.ctx.log.at(turn.last)) <= NEAR_MS;
   }
 
   /** 事件画完之后喂进来:此刻根容器的末尾就是它所在的那一块。 */
@@ -123,7 +123,7 @@ export class TurnLines {
       if (turn.line) this.draw(turn);
     }
     // 旁问与回合并行,它的用量与失败不属于回合。
-    if ("request" in e && isSideRequest(this.events, e.request)) return;
+    if ("request" in e && isSideRequest(this.ctx.log.at(e.request))) return;
     if (e.type === "ext/event") {
       // 独立审查由运行自己在结束前发起,/review 用的是另外两种 kind。
       if (e.source !== "review" || (e.kind !== "start" && e.kind !== "verdict")) return;
@@ -263,7 +263,7 @@ export class TurnLines {
       const e = events[index] as AgentEvent;
       if (e.type === "usage" || (e.type === "request" && e.reason === "side")) return false;
       const request = "request" in e ? e.request : undefined;
-      return request === undefined || (request >= start && !isSideRequest(events, request));
+      return request === undefined || (request >= start && !isSideRequest(events[request]));
     };
     let requests = 0;
     for (let i = start; i <= to; i++) if (events[i]?.type === "request" && owned(i)) requests += 1;

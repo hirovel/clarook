@@ -1389,7 +1389,7 @@ export function createTuiApp(
           if (
             !(
               (e.type === "retry" || e.type === "request/error") &&
-              isSideRequest(log.events, e.request)
+              isSideRequest(log.at(e.request))
             )
           )
             status.observe(e);

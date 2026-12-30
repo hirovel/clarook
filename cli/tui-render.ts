@@ -441,11 +441,10 @@ function streamReasoning(ctx: TuiContext, d: string): void {
 
 /** 变更准备值才补一行;原模型调用仍保留在前面,不把准备解释成执行。 */
 export function preparedLine(
-  events: readonly AgentEvent[],
+  owner: AgentEvent | undefined,
   e: Extract<AgentEvent, { type: "tool/arguments" }>,
   cwd?: string,
 ): string | undefined {
-  const owner = events[e.callEvent];
   const call =
     owner?.type === "assistant/message"
       ? owner.toolCalls.find((call) => call.id === e.callId && call.name === e.name)
@@ -667,15 +666,14 @@ function renderAssistant(
     // 缓存命中明显低于预计才说一句;正常命中不出声。前缀没变却漏读了一大段时,换成带金额与空闲时长的那一行。
     const usage = e.usage;
     const index = req.lastTurnIndex;
-    const events = ctx.log.events;
     // 要用到才查:重画长会话时绝大多数回复用不上。
     const ttlMs = () => cacheTtlMs(ctx);
     const note = (prediction: Prediction | undefined) => {
-      const request = events[index];
+      const request = ctx.log.at(index);
       const miss =
         prediction &&
         request?.type === "request" &&
-        cacheMissAt(events, index, {
+        cacheMissAt(ctx.log.events, index, {
           keptPrefix: prediction.kept,
           price: requestPrice(ctx, request),
           ttlMs: ttlMs(),
@@ -689,7 +687,7 @@ function renderAssistant(
       v.cacheCause = () => {
         const prediction = deferred ? deferred() : req.predictedAt.get(index);
         text ??= missCauseText(
-          missCause(events, index, {
+          missCause(ctx.log.events, index, {
             prefix: prediction && { kept: prediction.kept },
             ttlMs: ttlMs(),
           }),
@@ -778,7 +776,7 @@ function showAppliedEdit(ctx: TuiContext, e: Extract<AgentEvent, { type: "tool/r
   const key = toolKey(e.callEvent, e.callId);
   const show = ctx.view.pendingEdits.get(key);
   ctx.view.pendingEdits.delete(key);
-  const execution = e.executionEvent === undefined ? undefined : ctx.log.events[e.executionEvent];
+  const execution = ctx.log.at(e.executionEvent);
   if (!show || e.isError || execution?.type !== "tool/executed") return;
   const details = execution.details;
   if (!details || typeof details !== "object" || Array.isArray(details)) return;
@@ -835,7 +833,7 @@ function renderToolResult(
     backgroundAck
       ? ["Background task started · /tasks"]
       : e.callEvent !== undefined &&
-          ctx.log.events[e.callEvent]?.type === "tool/call" &&
+          ctx.log.at(e.callEvent)?.type === "tool/call" &&
           !e.isError &&
           e.outcome !== "unknown"
         ? []
@@ -1066,7 +1064,7 @@ function renderRequestError(
   }
   const { req, log } = ctx;
   const info = ctx.model.info;
-  const request = log.events[req.lastIndex];
+  const request = log.at(req.lastIndex);
   const kind = (e.kind ?? classifyError(new Error(e.error))) as ErrorKind;
   // 用户按 Esc 停下的不是失败:不画失败卡片。
   if (kind === "aborted") {
@@ -1309,7 +1307,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       ctx.tui.requestRender();
       break;
     case "model/operation-end": {
-      const request = ctx.log.events[e.request];
+      const request = ctx.log.at(e.request);
       if (request?.type !== "model/operation") break;
       const mark =
         e.status === "unknown"
@@ -1326,7 +1324,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       break;
     }
     case "tool/arguments": {
-      const line = preparedLine(ctx.log.events, e, cwd);
+      const line = preparedLine(ctx.log.at(e.callEvent), e, cwd);
       if (line) scriptBox(ctx, e).addChild(new Block(line));
       break;
     }
@@ -1340,7 +1338,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       break;
     case "retry":
       // 旁问的重试与失败只在它的浮层与检视器那一行里,不画进主回合。
-      if (isSideRequest(ctx.log.events, e.request)) break;
+      if (isSideRequest(ctx.log.at(e.request))) break;
       ctx.transcript.addChild(
         new Block(
           c.subtle(
@@ -1381,7 +1379,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       }
       break;
     case "request/error":
-      if (isSideRequest(ctx.log.events, e.request)) break;
+      if (isSideRequest(ctx.log.at(e.request))) break;
       renderRequestError(ctx, e);
       break;
     case "compaction":
@@ -1395,7 +1393,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       );
       break;
     case "context/drop": {
-      const target = ctx.log.events[e.target];
+      const target = ctx.log.at(e.target);
       const results =
         target?.type === "assistant/message" && target.toolCalls.length > 0
           ? ` with its ${target.toolCalls.length} tool results`

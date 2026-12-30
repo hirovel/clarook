@@ -79,7 +79,7 @@ async function recordedRequest<T extends { usage?: Usage }>(
       }
     };
   const returnedUsage = (usage?: Usage, aborted = false) => {
-    const requested = log.events[request];
+    const requested = log.at(request);
     if (requested?.type === "request")
       log.append({
         type: "request/usage",

@@ -70,8 +70,8 @@ function stepSummary(
   ctx: TuiContext,
   step: StepView,
 ): { did: string; marks: string[]; facts: string[] } {
-  const events = ctx.log.events;
-  const req = events[step.requestIndex];
+  const { log } = ctx;
+  const req = log.at(step.requestIndex);
   let stop: StopReason | undefined;
   let calls = 0;
   let failures = 0;
@@ -85,8 +85,9 @@ function stepSummary(
   let compacted = false;
   let branched = false;
   let returned = false;
-  for (let i = step.requestIndex + 1; i < events.length; i++) {
-    const e = events[i] as AgentEvent;
+  for (let i = step.requestIndex + 1; ; i++) {
+    const e = log.at(i);
+    if (!e) break;
     if (e.type === "request" && e.reason !== "side") break;
     if (e.type === "request/usage" && e.request === step.requestIndex) {
       returned = true;
@@ -121,7 +122,7 @@ function stepSummary(
       failed = e.kind ?? "error";
     else if (e.type === "tool/result") {
       // 脚本里的调用不算:左边的调用数也只数模型自己发起的。
-      if (e.callEvent !== undefined && events[e.callEvent]?.type === "tool/call") continue;
+      if (e.callEvent !== undefined && log.at(e.callEvent)?.type === "tool/call") continue;
       if (e.outcome === "unknown") unknown += 1;
       else if (e.isError) failures += 1;
     } else if (e.type === "session/interrupt") returned = true;
@@ -157,8 +158,8 @@ const modelName = (request: RequestEvent): string =>
 
 /** 模型写在页头,标题里只在与这条路线上的上一次请求不同时写;开步时定下,之后换路线也不变。 */
 function headingDetail(ctx: TuiContext, index: number): string {
-  const request = ctx.log.events[index];
-  const before = ctx.log.events[ctx.steps.at(-1)?.requestIndex ?? -1];
+  const request = ctx.log.at(index);
+  const before = ctx.log.at(ctx.steps.at(-1)?.requestIndex);
   return request?.type === "request"
     ? [
         ...(before?.type === "request" && modelName(before) !== modelName(request)

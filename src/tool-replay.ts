@@ -166,7 +166,7 @@ export function toolReplay(
         );
       }
     } else if (event.type === "request/error") {
-      if (isSideRequest(events, event.request)) continue;
+      if (event.request !== undefined && isSideRequest(events[event.request])) continue;
       dirty = false;
       producerKnown = false;
     } else if (event.type === "assistant/message") {

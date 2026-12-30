@@ -43,6 +43,11 @@ export class EventLog {
     return this.view;
   }
 
+  /** 只看一条时用它:events 在每次追加之后都要重新冻结出整份数组。 */
+  at(index: number | undefined): AgentEvent | undefined {
+    return index === undefined ? undefined : this.entries[index];
+  }
+
   get path(): string | undefined {
     return this.recording?.journal;
   }

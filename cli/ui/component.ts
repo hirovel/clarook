@@ -40,7 +40,10 @@ export class Container implements Component {
     for (const child of this.children) child.invalidate?.();
   }
   render(width: number): string[] {
-    return this.children.flatMap((child) => child.render(width));
+    // 长会话里对话流有几千个子组件,每帧走一遍;flatMap 在这里慢三四倍。
+    const lines: string[] = [];
+    for (const child of this.children) for (const line of child.render(width)) lines.push(line);
+    return lines;
   }
 }
 

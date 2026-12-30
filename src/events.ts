@@ -467,8 +467,7 @@ export function now(): string {
 }
 
 /** 这个下标是不是一次旁问请求;重试与失败事件据它的 request 字段判断归属。 */
-export function isSideRequest(events: readonly AgentEvent[], index: number | undefined): boolean {
-  const request = index === undefined ? undefined : events[index];
+export function isSideRequest(request: AgentEvent | undefined): boolean {
   return request?.type === "request" && request.reason === "side";
 }
 

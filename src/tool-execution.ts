@@ -455,10 +455,7 @@ async function executeGroup(
       name: call.name,
       args: checked.value,
     });
-    const prepared = ctx.log.events[argumentsEvent] as Extract<
-      AgentEvent,
-      { type: "tool/arguments" }
-    >;
+    const prepared = ctx.log.at(argumentsEvent) as Extract<AgentEvent, { type: "tool/arguments" }>;
     // 准备事实观察者可同步取消;审批只读该固定事实,不共享 hook 的返回对象。
     if (signal.aborted) return { call, immediate: interruptedNotice(signal) };
     const approve = () =>
@@ -535,7 +532,7 @@ async function executeGroup(
             call,
             parent: { callEvent: ctx.callEvent, callId: p.call.id },
           });
-          const recorded = ctx.log.events[callEvent] as Extract<AgentEvent, { type: "tool/call" }>;
+          const recorded = ctx.log.at(callEvent) as Extract<AgentEvent, { type: "tool/call" }>;
           const child = await executeGroup(
             [recorded.call],
             {
@@ -607,7 +604,7 @@ async function executeGroup(
       let result: ToolResult = r;
       let annotate = r.durationMs !== undefined && r.outcome !== "unknown";
       if (ctx.afterToolCall && r.executionEvent !== undefined && r.outcome !== "unknown") {
-        const executed = ctx.log.events[r.executionEvent] as Extract<
+        const executed = ctx.log.at(r.executionEvent) as Extract<
           AgentEvent,
           { type: "tool/executed" }
         >;

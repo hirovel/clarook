@@ -1111,7 +1111,7 @@ export async function runTurn(deps: TurnDeps): Promise<TurnOutcome> {
         return { stopped: reason };
       }
     } else if (turn.stopReason === "tool") {
-      const recorded = log.events[callEvent] as Extract<AgentEvent, { type: "assistant/message" }>;
+      const recorded = log.at(callEvent) as Extract<AgentEvent, { type: "assistant/message" }>;
       await executeCalls(recorded.toolCalls, {
         log,
         callEvent,
