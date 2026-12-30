@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { codemodeStore } from "./codemode-store.js";
+import { EventIndex, publishIndex } from "./event-index.js";
 import type { AgentEvent } from "./events.js";
 import { history, isNavigation } from "./history.js";
 import { jsonSnapshot } from "./json-snapshot.js";
@@ -354,6 +355,9 @@ export function copyHistory(events: readonly AgentEvent[], scope: SessionCopy): 
         return event;
     }
   });
+  // 下面每条请求都要在两份数组上重建输入;它们不再改动,各登记一份索引,不必每次从头扫。
+  publishIndex(Object.freeze(target), new EventIndex());
+  if (source !== events) publishIndex(Object.freeze(source), new EventIndex());
   const equivalent = (left: unknown, right: unknown, detail: string) => {
     if (!isDeepStrictEqual(left, right)) fail(detail);
   };

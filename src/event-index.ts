@@ -91,7 +91,10 @@ export function publishIndex(events: readonly AgentEvent[], index: EventIndex): 
   published.set(events, index);
 }
 
-/** 调用方自己拼的数组可能再改,每次现扫,不留下任何记录。 */
+/**
+ * 调用方自己拼的数组可能再改,每次现扫,不留下任何记录。
+ * 日志各个版本共用的那份可能比 events 新:查询的边界不能超过 events.length。
+ */
 export function eventIndex(events: readonly AgentEvent[]): EventIndex {
   return (published.get(events) ?? new EventIndex()).extend(events);
 }

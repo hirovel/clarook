@@ -7,7 +7,7 @@ export function directoryAt(
   events: readonly AgentEvent[],
   upTo = events.length,
 ): Extract<AgentEvent, { type: "session/directory" }> | undefined {
-  const event = events[eventIndex(events).last(upTo, "session/directory")];
+  const event = events[eventIndex(events).last(Math.min(upTo, events.length), "session/directory")];
   return event?.type === "session/directory" ? event : undefined;
 }
 

@@ -235,7 +235,9 @@ describe("会话恢复", () => {
         compaction: { strategy: async () => null, window: 100000, reserveTokens: 20000 },
         info: { model: "m1", providerName: "p", sessionFile: file, resumed: true },
         readOnlyReason: "Preparing the session.",
-        preview: true,
+        preview: (error) => {
+          throw error;
+        },
         onExit: () => {},
       });
       const screen = () => app.lines(100).map(stripAnsi).join("\n");

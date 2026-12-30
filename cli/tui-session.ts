@@ -87,7 +87,8 @@ export async function startTuiSession(options: {
   preparedExtensions?: readonly LoadedExtensionModule[];
   session?: ReturnType<typeof openSession>;
   terminal: () => Terminal;
-  onExit: () => void;
+  /** error:恢复的会话画不出来,启动没有完成。 */
+  onExit: (error?: string) => void;
   /** --worktree 的工作树:头部显示它的名字与分支。 */
   worktree?: { name: string; branch: string; dir: string };
 }) {
@@ -132,10 +133,10 @@ export async function startTuiSession(options: {
   let exitState: ExitState | undefined;
   let exitRequested = false;
   let exited = false;
-  const exit = () => {
+  const exit = (error?: string) => {
     if (exited) return;
     exited = true;
-    options.onExit();
+    options.onExit(error);
   };
   let current: {
     session: Session;
@@ -261,7 +262,7 @@ export async function startTuiSession(options: {
     args: CommonArgs,
     runtime?: Runtime,
     viewBoot = boot,
-    preview = false,
+    preview?: (error: unknown) => void,
   ): (() => TuiApp) => {
     const choice = runtime?.choice ?? first;
     const model = runtime?.model ?? prepareChoice(choice);
@@ -282,7 +283,7 @@ export async function startTuiSession(options: {
         {
           ...(savedInputs && { inputs: savedInputs }),
           saveInputs: args.saveInputs ?? true,
-          preview,
+          ...(preview && { preview }),
           terminal,
           ...(options.worktree && { worktree: options.worktree }),
           cwd: runtime?.cwd ?? directoryAt(session.log.events)?.cwd ?? entryCwd,
@@ -414,7 +415,7 @@ export async function startTuiSession(options: {
             if (exitRequested) return;
             exitRequested = true;
             void close()
-              .then(exit)
+              .then(() => exit())
               .catch((error) => {
                 exitRequested = false;
                 current.view.note(failed(`Could not close: ${errorMessage(error)}`));
@@ -1275,7 +1276,10 @@ export async function startTuiSession(options: {
       current = {
         session,
         args: options.args,
-        view: prepareView(session, options.args, undefined, boot, true)(),
+        view: prepareView(session, options.args, undefined, boot, (error) => {
+          const leave = () => exit(errorMessage(error));
+          void close().then(leave, leave);
+        })(),
       };
     } catch (error) {
       if (!options.session) session.log.recording?.dispose();

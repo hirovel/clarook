@@ -592,8 +592,8 @@ export class InputHints implements Component {
 }
 
 /** 当前模型声明的缓存寿命(毫秒);没声明就是未知。与缓存保活读同一份。 */
-export function cacheTtlMs(ctx: TuiContext): number | undefined {
-  const { providerName, model } = ctx.model.info;
+export function cacheTtlMs(ctx: TuiContext, info = ctx.model.info): number | undefined {
+  const { providerName, model } = info;
   const seconds = ctx.deps.settings?.cacheFor?.(`${providerName}/${model}`)?.ttlSeconds;
   return seconds === undefined ? undefined : seconds * 1000;
 }

@@ -82,11 +82,12 @@ export function toolReplay(
   const projected = (before: number) => applyToolOmissions(base(before), omittedAt, before);
   // 只有这几类事件影响资格;正文、工具执行与其余记录不必经过。
   const located = eventIndex(events);
+  const end = Math.min(upTo, events.length);
   // 没有签名回传物,也没有带来的限制事实,就没有可失效的来源。
-  if (located.last(upTo, "tools/replay") < 0 && located.last(upTo, "assistant/signed") < 0)
+  if (located.last(end, "tools/replay") < 0 && located.last(end, "assistant/signed") < 0)
     return { invalid, omittedAt, recorded };
   const relevant = located.positions(
-    upTo,
+    end,
     "tools/snapshot",
     "tools/replay",
     "request",

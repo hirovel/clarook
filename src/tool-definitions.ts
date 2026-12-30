@@ -101,5 +101,5 @@ export function createToolDefinitionQuery(events: readonly AgentEvent[]) {
 }
 
 function snapshotBefore(events: readonly AgentEvent[], before: number): number {
-  return eventIndex(events).last(before, "tools/snapshot");
+  return eventIndex(events).last(Math.min(before, events.length), "tools/snapshot");
 }

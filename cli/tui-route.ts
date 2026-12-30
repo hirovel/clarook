@@ -33,7 +33,10 @@ export class Transcript extends Retoned {
     super.addChild(node);
   }
 
-  /** 晚画的内容排到已有说明的前面:延后回放的历史仍在它之后写下的说明上面。 */
+  /**
+   * 晚画的内容排到已有说明的前面:延后回放的历史仍在它之后写下的说明上面。
+   * 画到一半出错就整段不要,留下的半截再画还会出错。
+   */
   drawBefore(run: () => void): void {
     const nodes = this.nodes;
     const children = this.children;
@@ -41,10 +44,13 @@ export class Transcript extends Retoned {
     this.children = [];
     try {
       run();
-    } finally {
-      this.nodes.push(...nodes);
-      this.children.push(...children);
+    } catch (error) {
+      this.nodes = nodes;
+      this.children = children;
+      throw error;
     }
+    this.nodes.push(...nodes);
+    this.children.push(...children);
   }
 
   override removeChild(node: Component): void {

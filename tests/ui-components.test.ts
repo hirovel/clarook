@@ -395,6 +395,12 @@ it("renders Markdown at any width without losing text or styles, and draws formu
       );
     }
   }
+  // 扩展改写正文时后面的块可能又被抽掉:前面的列表接着往下长,不能还按定稿的开头画。
+  const rewritten = new Markdown("", 0, 0, theme, { color });
+  for (const text of ["1. a\n\n<x>\n\none\n\ntwo", "1. a\n\n1. b\n\none\n\ntwo"]) {
+    rewritten.setText(text);
+    expect(rewritten.render(40)).toEqual(new Markdown(text, 0, 0, theme, { color }).render(40));
+  }
   // 放不下的表格用满给它的宽度,不浪费也不超出。
   for (const width of [17, 20, 31]) {
     const [document] = documents.find(([text]) => text.startsWith("| Name")) ?? [""];

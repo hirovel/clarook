@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -768,6 +769,20 @@ describe("setup data and persistence", () => {
       });
       expect(connected()).toBe(false);
       expect(existsSync(marker)).toBe(false);
+      const damaged = resolve(host.file());
+      await host.close();
+      host = undefined;
+
+      // 恢复的会话有一条画不出来的事件:历史是稍后才画的,照样以一行原因结束启动。
+      appendFileSync(damaged, '{"type":"retry","at":"t","attempt":1,"delayMs":5}\n');
+      const reasons: (string | undefined)[] = [];
+      await startTuiSession({
+        boot,
+        args: boot.resolve(parseCommonArgs(["--no-trust", "--resume", damaged])),
+        terminal: () => new VirtualTerminal(80, 24),
+        onExit: (error) => reasons.push(error),
+      });
+      await expect.poll(() => reasons).toEqual([expect.stringContaining("undefined")]);
     } finally {
       if (host) await host.close();
       rmSync(dir, { recursive: true, force: true });

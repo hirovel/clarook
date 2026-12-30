@@ -345,8 +345,8 @@ export type TuiAppDeps = {
   modelCycle?: string[];
   onSetupChange?: (setup: SessionSetup) => void;
   readOnlyReason?: string;
-  /** 正式界面马上会换上来:历史稍后再画,准备得快就不必画两遍。 */
-  preview?: boolean;
+  /** 正式界面马上会换上来:历史稍后再画,准备得快就不必画两遍。历史画不出来时交给它,由入口结束启动。 */
+  preview?: (error: unknown) => void;
   inputs?: SessionInputs;
   saveInputs?: boolean;
   /** 会话操作由入口准备并激活目标运行环境。 */
@@ -618,7 +618,23 @@ export function createTuiApp(
   const editorSlot = new Container();
   editorSlot.addChild(editor);
   const originalFooter = new Container();
-  originalFooter.addChild(status);
+  const { preview } = deps;
+  originalFooter.addChild(
+    preview
+      ? {
+          invalidate() {},
+          // 状态行估算上下文要读整份日志,可能比画历史更早碰到坏事件,与它走同一条路。
+          render(width) {
+            try {
+              return status.render(width);
+            } catch (error) {
+              preview(error);
+              return [];
+            }
+          },
+        }
+      : status,
+  );
   originalFooter.addChild(inputHints);
   const footer = new Container();
   footer.addChild(originalFooter);
@@ -1426,7 +1442,12 @@ export function createTuiApp(
     if (deps.preview && log.events.length > 0) {
       previewTimer = setTimeout(() => {
         previewTimer = undefined;
-        transcript.drawBefore(showHistory);
+        try {
+          transcript.drawBefore(showHistory);
+        } catch (error) {
+          deps.preview?.(error);
+          return;
+        }
         ctx.updateHeader();
         ctx.updateStatus();
         tui.requestRender();

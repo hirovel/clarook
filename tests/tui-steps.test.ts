@@ -550,7 +550,7 @@ describe("账簿折叠", () => {
     },
   );
 
-  it("foldSteps 0 从不折;脉搏在两次请求后出现在状态行", async () => {
+  it("foldSteps 0 从不折,调小后下一步开始时把更早的都折起;脉搏在两次请求后出现在状态行", async () => {
     const { app, doc } = boot({
       foldSteps: 0,
       provider: counting([1, 2, 3, 4]),
@@ -561,6 +561,9 @@ describe("账簿折叠", () => {
     expect(d).not.toContain("≡ #");
     expect(d).toMatch(open(1));
     expect(d).toMatch(/[▁▂▃▄▅▆▇█]{5}/);
+    await app.command("/settings foldSteps 1");
+    await app.submit("again");
+    for (const n of [1, 2, 3, 4]) expect(doc()).not.toMatch(open(n));
     app.stop();
   });
 

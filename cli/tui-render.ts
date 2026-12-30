@@ -666,8 +666,9 @@ function renderAssistant(
     // 缓存命中明显低于预计才说一句;正常命中不出声。前缀没变却漏读了一大段时,换成带金额与空闲时长的那一行。
     const usage = e.usage;
     const index = req.lastTurnIndex;
-    // 要用到才查:重画长会话时绝大多数回复用不上。
-    const ttlMs = () => cacheTtlMs(ctx);
+    // 模型在画这条回复时记下,之后换了模型也不改历史里的原因;寿命要用到才查,绝大多数回复用不上。
+    const { info } = ctx.model;
+    const ttlMs = () => cacheTtlMs(ctx, info);
     const note = (prediction: Prediction | undefined) => {
       const request = ctx.log.at(index);
       const miss =
@@ -911,7 +912,7 @@ function renderRequest(
   const actualProvider = req.providersAt.get(req.lastIndex) ?? agent.provider;
   // 账簿:这次请求是新的一步;更早的步按 foldSteps 折起。脉搏记下这次的占用比。
   const step = beginStep(ctx, req.count, req.lastIndex);
-  autoFold(ctx, "latest");
+  autoFold(ctx);
   const threshold = e.threshold ?? ctx.threshold();
   if (e.estimatedTokens !== null)
     ctx.view.pulse.push(threshold > 0 ? e.estimatedTokens / threshold : 0);

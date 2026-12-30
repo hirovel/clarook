@@ -244,9 +244,12 @@ export class Markdown implements Component {
   private wrapped: { width: number; lines: Map<string, string[]> } | undefined;
   /**
    * 已经定稿的开头:后面再到多少字都不会变,它的行直接沿用,每帧只分词和画后面的部分。
-   * 正文不再以它开头、宽度变了或 invalidate 时作废。
+   * 正文不是接着上一次往后长、宽度变了或 invalidate 时作废:它定稿靠的是后面已有的两块,
+   * 扩展的 markdownTransform 可能把那两块抽掉。
    */
   private settled: { source: string; width: number; rows: string[] } | undefined;
+  /** 上一次画的整篇正文。 */
+  private drawn = "";
   private readonly base: Ink;
 
   constructor(
@@ -280,8 +283,8 @@ export class Markdown implements Component {
   private draw(width: number): string[] {
     const inner = Math.max(1, width - this.paddingX * 2);
     const source = this.text.replace(/\t/g, "   ").replace(/\r\n?/g, "\n");
-    if (this.settled?.width !== width || !source.startsWith(this.settled.source))
-      this.settled = undefined;
+    if (this.settled?.width !== width || !source.startsWith(this.drawn)) this.settled = undefined;
+    this.drawn = source;
     let rest = source.slice(this.settled?.source.length ?? 0);
     const whole = REACHES_BACK.test(rest);
     if (whole) {

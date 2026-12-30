@@ -250,7 +250,15 @@ try {
       terminal = new ProcessTerminal();
       return terminal;
     },
-    onExit: exit,
+    onExit: (error) => {
+      if (error !== undefined) {
+        // 与启动时就打不开的会话一样:一行原因,退出码 2,不打退出摘要。
+        exitCode = 2;
+        summarized = true;
+        console.error(error);
+      }
+      exit();
+    },
     ...(worktree && { worktree }),
   });
   if (worktree) controller.app().note(said(worktreeStartNote(worktree)));

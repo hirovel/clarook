@@ -299,10 +299,12 @@ export function createReadTool(
       const seen = truncate.maxLines === undefined ? slice : slice.slice(0, truncate.maxLines);
       const numberedLines = seen.map((l, i) => `${start + i}\t${range ? l : capLine(l)}`);
       const numbered = numberedLines.join("\n");
-      const t = truncate(numbered, {
-        totalLines: slice.length,
+      const limits = {
+        ...(seen.length < slice.length && { totalLines: slice.length }),
         ...(args.maxOutputBytes && { maxBytes: args.maxOutputBytes }),
-      });
+      };
+      // 没有要另说的就不传:自定义策略会把传来的限制当成用户指定的。
+      const t = truncate(numbered, Object.keys(limits).length ? limits : undefined);
       const source = ctx.output?.path ? `; original selected text: ${ctx.output.path}` : "";
       const lineNote = lineClipped
         ? `\n[one or more lines shortened; raise maxOutputBytes to see more of each line${source}]`

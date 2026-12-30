@@ -229,13 +229,13 @@ export function unfoldStep(ctx: TuiContext, step: StepView): void {
 
 /**
  * 把最新 keep 步之外的自动折起;每轮最后的答复与用户手动展开过的(pinned)不折。
- * latest 是新的一步刚开始时用的:只有一步被挤出去,不必再看更早的。
+ * 每次都从头看:foldSteps 可能刚在 /settings 里调小,更早的几步也要折。
  */
-export function autoFold(ctx: TuiContext, scope: "all" | "latest" = "all"): void {
+export function autoFold(ctx: TuiContext): void {
   const keep = ctx.view.foldSteps;
   if (keep <= 0) return;
   const end = ctx.steps.length - keep;
-  for (let i = scope === "latest" ? Math.max(0, end - 1) : 0; i < end; i++) {
+  for (let i = 0; i < end; i++) {
     const s = ctx.steps[i];
     if (s && !s.folded && !s.pinned && !s.answer) foldStep(ctx, s);
   }
