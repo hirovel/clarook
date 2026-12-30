@@ -25,7 +25,7 @@ import {
 import { Input } from "./input.js";
 import { getKeybindings, type Keybinding } from "./keybindings.js";
 import { isKeyRelease } from "./keys.js";
-import { type Frame, layoutFrame, type ScrollRegion, ScrollView } from "./layout.js";
+import { clickAt, type Frame, layoutFrame, type ScrollRegion, ScrollView } from "./layout.js";
 import type { Terminal } from "./terminal.js";
 import {
   graphemesOf,
@@ -698,6 +698,18 @@ export class TuiAltScreen extends TuiBase {
     this.autoScroll.unref();
   }
 
+  /** 单击交给那一行的组件。有叠层时不交:点的可能是叠层盖住的内容。 */
+  private clickOn(x: number, y: number): boolean {
+    const source = this.hasOverlay() ? undefined : this.frameNow?.sources[y];
+    if (!source) return false;
+    const { component, index, region, lines } = source;
+    const width = this.terminal.columns;
+    if (!clickAt(component, index, x, width)) return false;
+    // 跟随末尾时内容变长会把点的那一行顶走:停在原处,让展开的内容出现在它下面。
+    if (region && component.render(width).length > lines.length)
+      region.view.scrollTo(region.view.scrollTop, { disableFollow: true });
+    return true;
+  }
   private press(event: { button: number; x: number; y: number; release: boolean }): void {
     const button = event.button & 3;
     // 只管左键;松开事件在一些终端里报成按钮 3。
@@ -725,6 +737,9 @@ export class TuiAltScreen extends TuiBase {
         } catch {
           // 打不开链接不影响界面。
         }
+      } else if (clicked && this.granularity === "character" && this.clickOn(event.x, event.y)) {
+        this.anchor = undefined;
+        this.focus = undefined;
       } else if (this.options.copyOnSelect ?? true) void this.copyActiveSelectionToClipboard();
       this.requestRender();
       return;
@@ -769,7 +784,8 @@ export class TuiAltScreen extends TuiBase {
 
   // ---------- 搜索 ----------
 
-  private openSearch(): void {
+  /** 打开对话搜索;已经开着就把焦点给它。缺省键在不传组合键的终端里按不出,命令面板也从这里开。 */
+  openSearch(): void {
     if (this.search) {
       this.search.overlay.focus();
       return;

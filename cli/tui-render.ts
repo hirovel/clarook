@@ -17,6 +17,7 @@ import { bodyMessage, classifyError, type ErrorKind, hintFor } from "../src/prov
 import { systemText } from "../src/system-prompt.js";
 import { sameReplayShape } from "../src/tool-replay.js";
 import { contentText } from "../src/tool-result.js";
+import { sentAttachments } from "./attachments.js";
 import {
   type CacheMiss,
   cacheMissAt,
@@ -75,7 +76,16 @@ import {
   type ResultRecord,
   type TuiContext,
 } from "./tui-context.js";
-import { appliedDiff, formatArgs, plainDisplayText, said, toolCallDetail } from "./tui-format.js";
+import { Fold } from "./tui-fold.js";
+import {
+  appliedDiff,
+  formatArgs,
+  oneLine,
+  plainDisplayText,
+  said,
+  toolCallDetail,
+} from "./tui-format.js";
+import { followRoute } from "./tui-route.js";
 import { shellScope } from "./tui-shell.js";
 import { cacheTtlMs } from "./tui-status.js";
 import { autoFold, beginStep, refreshStep } from "./tui-steps.js";
@@ -120,19 +130,19 @@ export function followHistory(
 }
 
 /** 工具结果按什么折。折叠只是显示状态,内容原封不动留在节点里。 */
-const resultOptions = (ctx: TuiContext, r: ResultRecord, written?: string) => ({
-  folded: ctx.view.foldResults,
+const resultOptions = (ctx: TuiContext, fold: Fold, r: ResultRecord, written?: string) => ({
+  folded: fold.folded,
   head: ctx.view.foldLines,
   view: resultView(ctx.view.results, r.name),
   ...(written && { written }),
 });
 
 /** 展开结果时超宽的行折下来读全;折起时仍截断。卡片节点用截断模式,所以展开态先按宽度折好。 */
-function resultBlock(ctx: TuiContext, text: (width: number) => string): Block {
+function resultBlock(fold: Fold, text: (width: number) => string): Block {
   return new Block(
     (width) => {
       const body = text(width);
-      return ctx.view.foldResults
+      return fold.folded
         ? body
         : body
             .split("\n")
@@ -259,7 +269,7 @@ export class ReplyMarkdown implements Component {
 export function toggleFold(ctx: TuiContext): void {
   const v = ctx.view;
   v.foldResults = !v.foldResults;
-  for (const node of v.toolNodes) node.invalidate();
+  for (const fold of v.folds) fold.reset();
   const order: ChildMode[] = ["tail", "all", "progress"];
   v.childMode = order[(order.indexOf(v.childMode) + 1) % order.length] as ChildMode;
   for (const view of ctx.children.views) view.refresh();
@@ -466,7 +476,25 @@ function addImages(
     );
 }
 
-function renderUser(ctx: TuiContext, text: string): void {
+/** 折起时文件附件各占一行:原话在上,路径与行数在下;展开就是发出去的全文。 */
+function foldedUser(text: string, sent: string): string | undefined {
+  const found = sentAttachments(sent);
+  if (!found) return undefined;
+  const files = found.files.map(({ name, content }) => {
+    const body = content.replace(/\r?\n$/, "");
+    const lines = body ? body.split("\n").length : 0;
+    return `  ${c.muted(oneLine(name))}${c.subtle(` · ${plural(lines, "line")} · ${keyLabel("app.tools.expand")}`)}`;
+  });
+  const after = [found.rest, text.slice(sent.length + 1)].filter(Boolean).join("\n");
+  return [
+    userLine(found.text),
+    ...files,
+    ...(after ? [c.bold(c.text(plainDisplayText(after)))] : []),
+  ].join("\n");
+}
+
+/** sent:用户消息发出去的正文,里面可能有文件附件;text 另带图片摘要。 */
+function renderUser(ctx: TuiContext, text: string, sent?: string): void {
   // 用户消息不属于任何一步:挂在根上,折叠永远不碰它。
   ctx.transcript = ctx.root;
   if (ctx.view.firstRun) {
@@ -475,7 +503,15 @@ function renderUser(ctx: TuiContext, text: string): void {
   }
   // 提示标记(OSC 133;A)贴在用户消息上:备用屏里 Ctrl+↑ / Ctrl+↓ 在提问之间跳。
   ctx.transcript.addChild(new Spacer(1));
-  ctx.transcript.addChild(new Block(PROMPT_MARK + userLine(text)));
+  const folded = sent === undefined ? undefined : foldedUser(text, sent);
+  const fold = folded === undefined ? undefined : new Fold(ctx);
+  const node = new Block(
+    fold && folded !== undefined
+      ? () => PROMPT_MARK + (fold.folded ? folded : userLine(text))
+      : PROMPT_MARK + userLine(text),
+  );
+  fold?.add(node, 1);
+  ctx.transcript.addChild(node);
   ctx.view.afterUser = true;
 }
 
@@ -549,18 +585,22 @@ function openCall(
   event: number,
   callId: string,
   line: (outcome?: CallOutcome) => string,
-): Container {
+): OpenCall {
   const head = new Block(line());
+  const fold = new Fold(ctx);
+  fold.add(head, Number.POSITIVE_INFINITY);
   const box = new Container();
   box.addChild(head);
   parent.addChild(box);
-  ctx.view.openCalls.push({
+  const call: OpenCall = {
     event,
     callId,
     box,
+    fold,
     settle: (outcome) => head.setText(line(outcome)),
-  });
-  return box;
+  };
+  ctx.view.openCalls.push(call);
+  return call;
 }
 
 function toolRenderRow(ctx: TuiContext, event: number, callId: string): ToolRenderRow {
@@ -651,7 +691,7 @@ function renderAssistant(
   }
   for (const tc of e.toolCalls) {
     const args = formatArgs(tc.args, { cwd });
-    const box = openCall(ctx, transcript, index, tc.id, (outcome) =>
+    const { box, fold } = openCall(ctx, transcript, index, tc.id, (outcome) =>
       callLine(tc.name, args, outcome),
     );
     // edit/write 的改动内容直接可见:diff 从参数算出,不进日志。代码不折行,超宽截断。
@@ -668,7 +708,7 @@ function renderAssistant(
                   renderer,
                   input,
                   Math.max(1, width - CONTENT.length),
-                  !v.foldResults || resultView(v.results, tc.name) === "all",
+                  !fold.folded || resultView(v.results, tc.name) === "all",
                   () => {
                     node.invalidate();
                     ctx.tui.requestRender();
@@ -678,7 +718,7 @@ function renderAssistant(
           return [
             ...(body.lines ??
               (tc.name === "codemode"
-                ? toolCallDetail(tc.name, tc.args, v.foldResults ? "preview" : "full").split("\n")
+                ? toolCallDetail(tc.name, tc.args, fold.folded ? "preview" : "full").split("\n")
                 : detail
                   ? detail.split("\n")
                   : [])),
@@ -689,7 +729,7 @@ function renderAssistant(
         },
         { truncate: true },
       );
-      v.toolNodes.push(node);
+      fold.add(node);
       box.addChild(node);
       if (tc.name === "edit" && !renderer)
         v.pendingEdits.set(toolKey(index, tc.id), (diff) => {
@@ -815,33 +855,32 @@ function addResult(
   /** 这个结果的调用行还在屏幕上:记号与读数写回那一行,这里只画正文。 */
   call?: OpenCall,
 ): void {
-  call?.settle(resultParts(rec, resultOptions(ctx, rec, written)));
-  const node = resultBlock(ctx, (width) => {
+  const fold = call?.fold ?? new Fold(ctx);
+  call?.settle(resultParts(rec, resultOptions(ctx, fold, rec, written)));
+  const node = resultBlock(fold, (width) => {
     const body =
       custom && ctx.active()
         ? custom.row.render(
             custom.renderer,
             custom.input,
             Math.max(1, width - CONTENT.length),
-            !ctx.view.foldResults || resultView(ctx.view.results, rec.name) === "all",
+            !fold.folded || resultView(ctx.view.results, rec.name) === "all",
             () => {
               node.invalidate();
               ctx.tui.requestRender();
             },
           )
         : {};
-    const options = resultOptions(ctx, rec, written);
+    const options = resultOptions(ctx, fold, rec, written);
     const shown =
       body.lines ??
-      (ctx.view.foldResults && resultView(ctx.view.results, rec.name) !== "all"
-        ? collapsedBody
-        : undefined);
+      (fold.folded && resultView(ctx.view.results, rec.name) !== "all" ? collapsedBody : undefined);
     return [
       ...(call ? resultParts(rec, options, shown).body : resultLines(rec, options, shown)),
       ...(body.failed ? [`${CONTENT}${c.subtle(TOOL_DISPLAY_FALLBACK)}`] : []),
     ].join("\n");
   });
-  ctx.view.toolNodes.push(node);
+  fold.add(node, call ? 0 : 1);
   (call?.box ?? ctx.transcript).addChild(node);
 }
 
@@ -1078,13 +1117,14 @@ function renderExtensionBody(
     },
   };
   ctx.extensionComponents.add(resource);
+  const fold = new Fold(ctx);
   const node = new Block((width) => {
     if (!alive || !ctx.active()) return fallback().join("\n");
     try {
       let owner: GuardedComponent | undefined;
       const value = renderer({
         ...extensionView(ctx),
-        expanded: !ctx.view.foldResults,
+        expanded: !fold.folded,
         state,
         lastComponent: current?.component,
         invalidate() {
@@ -1117,7 +1157,7 @@ function renderExtensionBody(
       return fallback().join("\n");
     }
   });
-  ctx.view.toolNodes.push(node);
+  fold.add(node);
   ctx.transcript.addChild(node);
 }
 
@@ -1173,7 +1213,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
         ctx.note(c.notice(`· automated loop message · ${plainDisplayText(e.text)}`));
         break;
       }
-      renderUser(ctx, [e.text, imageSummary(e.images)].filter(Boolean).join("\n"));
+      renderUser(ctx, [e.text, imageSummary(e.images)].filter(Boolean).join("\n"), e.text);
       addImages(ctx, e.images);
       break;
     case "custom/message": {
@@ -1219,6 +1259,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       ctx.view.afterUser = false;
       addResult(ctx, {
         name: `User shell · ${shellScope(e.excludeFromContext)}`,
+        shell: true,
         content: e.content,
         isError: e.isError,
         ...(e.outcome && { outcome: e.outcome }),
@@ -1351,10 +1392,11 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       break;
     }
     case "context/select":
-      ctx.note(said(`history selected after #${e.target}`));
+      followRoute(ctx, index);
       break;
     case "context/branch":
       finishStream(ctx, { text: "", reasoning: "" });
+      followRoute(ctx, index);
       ctx.note(said("Conversation branch summary · route selected"));
       renderUser(ctx, e.summary);
       break;
@@ -1415,12 +1457,13 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
           ],
           isError: false,
         };
-        const node = resultBlock(ctx, () =>
-          resultLines(rec, resultOptions(ctx, rec))
+        const fold = new Fold(ctx);
+        const node = resultBlock(fold, () =>
+          resultLines(rec, resultOptions(ctx, fold, rec))
             .join("\n")
             .replace(c.muted(G.ok), card.ok ? c.muted(G.ok) : c.danger(G.err)),
         );
-        ctx.view.toolNodes.push(node);
+        fold.add(node, 1);
         // 结论挂在根上,不属于哪一步:那一步折起之后,审查的结果仍然看得见。
         ctx.root.addChild(node);
         if (e.kind === "verdict" && e.payload.status === "objected" && !e.payload.held)
@@ -1462,6 +1505,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
       e.type === "request/error" ||
       e.type === "compaction" ||
       e.type === "context/branch" ||
+      e.type === "tool/result" ||
       e.type === "request/usage")
   )
     refreshStep(ctx, step);

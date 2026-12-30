@@ -11,7 +11,13 @@ import { c, G, selectedText } from "./theme.js";
 import { Block } from "./tui-block.js";
 import type { StepView, TuiContext } from "./tui-context.js";
 import { formatArgs } from "./tui-format.js";
-import { Container, stripTerminalSequences, truncateToWidth, visibleWidth } from "./ui/index.js";
+import {
+  Container,
+  clickChildren,
+  stripTerminalSequences,
+  truncateToWidth,
+  visibleWidth,
+} from "./ui/index.js";
 
 /** 缺省保持展开的最新步数;配置 foldSteps,0 = 从不自动折。 */
 export const FOLD_STEPS = 3;
@@ -29,18 +35,29 @@ class StepBlock extends Container {
     const summary = this.collapsed();
     return summary ? summary.render(width) : super.render(width);
   }
+
+  click(row: number, col: number, width: number): boolean {
+    const summary = this.collapsed();
+    return summary ? summary.click(row, col, width) : clickChildren(this.children, row, col, width);
+  }
 }
 
 /** 开一步:新容器挂到根上,之后的节点都进它。 */
 export function beginStep(ctx: TuiContext, n: number, requestIndex: number): StepView {
   const block = new StepBlock(() => (step.folded ? step.summary : undefined));
+  const detail = headingDetail(ctx, requestIndex);
   const step: StepView = {
     n,
     requestIndex,
+    detail,
     block,
-    summary: new Block(openHeading(ctx, n, requestIndex, false)),
+    summary: new Block(openHeading({ n, detail }, false)),
     folded: false,
     pinned: false,
+  };
+  step.summary.onClick = () => {
+    toggleStep(ctx, step);
+    return true;
   };
   ctx.steps.push(step);
   ctx.root.addChild(block);
@@ -49,11 +66,16 @@ export function beginStep(ctx: TuiContext, n: number, requestIndex: number): Ste
 }
 
 /** 一步的账目:从它的 request 事件读到下一次 request 之前。做了什么与读数分开给,由行宽决定怎么摆。 */
-function stepSummary(ctx: TuiContext, step: StepView): { did: string; facts: string } {
+function stepSummary(
+  ctx: TuiContext,
+  step: StepView,
+): { did: string; marks: string[]; facts: string[] } {
   const events = ctx.log.events;
   const req = events[step.requestIndex];
   let stop: StopReason | undefined;
   let calls = 0;
+  let failures = 0;
+  let unknown = 0;
   let firstCall = "";
   let input = 0;
   let output = 0;
@@ -92,10 +114,17 @@ function stepSummary(ctx: TuiContext, step: StepView): { did: string; facts: str
         if (e.usage.cacheReadTokens !== undefined)
           cacheRead = (cacheRead ?? 0) + e.usage.cacheReadTokens;
       }
-      if (e.text && !reply) reply = summaryLine(e.text, SUMMARY_COLUMNS);
+      // 折成一行时标题的井号没有意义。
+      if (e.text && !reply)
+        reply = summaryLine(e.text.replace(/^\s*#{1,6}\s+/, ""), SUMMARY_COLUMNS);
     } else if (e.type === "request/error" && (e.request ?? step.requestIndex) === step.requestIndex)
       failed = e.kind ?? "error";
-    else if (e.type === "session/interrupt") returned = true;
+    else if (e.type === "tool/result") {
+      // 脚本里的调用不算:左边的调用数也只数模型自己发起的。
+      if (e.callEvent !== undefined && events[e.callEvent]?.type === "tool/call") continue;
+      if (e.outcome === "unknown") unknown += 1;
+      else if (e.isError) failures += 1;
+    } else if (e.type === "session/interrupt") returned = true;
     else if (e.type === "compaction") compacted = true;
   }
   const kind =
@@ -107,39 +136,47 @@ function stepSummary(ctx: TuiContext, step: StepView): { did: string; facts: str
           ? // 正常答完与要了工具从内容就看得出来,只写不寻常的两种。
             { end: "", tool: "", aborted: "interrupted", length: "output limit" }[stop]
           : "waiting";
+  const marks = [
+    ...(failed ? [c.danger(`${G.err} ${failed}`)] : []),
+    ...(failures > 0 ? [c.danger(`${G.err} ${failures} failed`)] : []),
+    ...(unknown > 0 ? [c.notice(`${G.ask} ${unknown} unknown`)] : []),
+  ];
   const facts = [
-    ...(failed ? [c.danger(`${G.err} ${failed}`)] : kind ? [kind] : []),
+    ...(kind && !failed ? [kind] : []),
     ...(calls > 0 ? [`${plural(calls, "call")}`] : []),
     ...(input > 0 ? [`in ${fmtTok(input)} · out ${fmtTok(output)}`] : []),
     ...(cacheRead !== undefined && input > 0 ? [`cache ${pctOf(cacheRead, input)}`] : []),
     ...(compacted ? ["≈ compacted"] : []),
   ];
-  return { did: reply || firstCall, facts: facts.join(" · ") };
+  return { did: reply || firstCall, marks, facts: facts.map(c.subtle) };
 }
 
 type RequestEvent = Extract<AgentEvent, { type: "request" }>;
 const modelName = (request: RequestEvent): string =>
   `${request.selectedModel ? `${request.selectedModel} → ` : ""}${request.provider ? `${request.provider}/` : ""}${request.model}`;
 
-/** 编号标出一次请求从哪里开始;模型写在页头,这里只在与上一次请求不同时写。 */
-function openHeading(ctx: TuiContext, n: number, index: number, selected: boolean): string {
+/** 模型写在页头,标题里只在与这条路线上的上一次请求不同时写;开步时定下,之后换路线也不变。 */
+function headingDetail(ctx: TuiContext, index: number): string {
   const request = ctx.log.events[index];
-  const before = ctx.log.events[ctx.steps[n - 2]?.requestIndex ?? -1];
-  const detail =
-    request?.type === "request"
-      ? [
-          ...(before?.type === "request" && modelName(before) !== modelName(request)
-            ? [modelName(request)]
+  const before = ctx.log.events[ctx.steps.at(-1)?.requestIndex ?? -1];
+  return request?.type === "request"
+    ? [
+        ...(before?.type === "request" && modelName(before) !== modelName(request)
+          ? [modelName(request)]
+          : []),
+        ...(request.reason === "compaction"
+          ? ["compaction"]
+          : request.reason === "branch-summary"
+            ? ["branch summary"]
             : []),
-          ...(request.reason === "compaction"
-            ? ["compaction"]
-            : request.reason === "branch-summary"
-              ? ["branch summary"]
-              : []),
-        ]
-          .map((part) => ` · ${part}`)
-          .join("")
-      : "";
+      ]
+        .map((part) => ` · ${part}`)
+        .join("")
+    : "";
+}
+
+/** 编号标出一次请求从哪里开始。 */
+function openHeading({ n, detail }: Pick<StepView, "n" | "detail">, selected: boolean): string {
   const head = `#${n}`;
   return selected
     ? `${selectedText(`${G.cursor} ${head}`)}${c.subtle(detail)}`
@@ -151,17 +188,27 @@ function summaryText(
   step: StepView,
   selected: boolean,
 ): string | ((width: number) => string) {
-  if (!step.folded) return openHeading(ctx, step.n, step.requestIndex, selected);
-  const { did, facts } = stepSummary(ctx, step);
+  if (!step.folded) return openHeading(step, selected);
+  const { did, marks, facts: readings } = stepSummary(ctx, step);
   const head = selected
     ? selectedText(`${G.cursor} #${step.n}`)
     : `${c.subtle(G.fold)} ${c.muted(`#${step.n}`)}`;
   // 一步一行:读数靠右对齐,上下几步能直接比;窄屏先截短做了什么,读数保留。
+  // 失败记号排在读数前面,从右边截时最后才丢;有记号的行先丢读数,给“做了什么”留出地方。
   return (width) => {
-    const room = width - visibleWidth(head) - 2 - visibleWidth(facts) - (facts ? 2 : 0);
+    const measure = (count: number) => {
+      const facts = [...marks, ...readings.slice(0, count)].join(c.subtle(" · "));
+      return {
+        facts,
+        room: width - visibleWidth(head) - 2 - visibleWidth(facts) - (facts ? 2 : 0),
+      };
+    };
+    let count = readings.length;
+    while (marks.length > 0 && count > 0 && measure(count).room < 8) count -= 1;
+    const { facts, room } = measure(count);
     const left = `${head}  ${room >= 8 ? (selected ? c.text : c.muted)(truncateToWidth(did, room)) : ""}`;
     const gap = width - visibleWidth(left) - visibleWidth(facts);
-    return truncateToWidth(`${left}${" ".repeat(Math.max(0, gap))}${c.subtle(facts)}`, width);
+    return truncateToWidth(`${left}${" ".repeat(Math.max(0, gap))}${facts}`, width);
   };
 }
 
@@ -220,18 +267,19 @@ export function clearStepSelection(ctx: TuiContext): boolean {
   return true;
 }
 
-/** Enter:折起的展开(记为 pinned,之后不再自动折),展开的折起。 */
+/** 折起的展开(记为 pinned,之后不再自动折),展开的折起。 */
+function toggleStep(ctx: TuiContext, step: StepView): void {
+  step.pinned = step.folded;
+  if (step.folded) unfoldStep(ctx, step);
+  else foldStep(ctx, step);
+}
+
+/** Enter:折起或展开光标所在的那一步。 */
 export function toggleSelectedStep(ctx: TuiContext): boolean {
   const i = ctx.view.selectedStep;
   const step = i === undefined ? undefined : ctx.steps[i];
   if (!step) return false;
-  if (step.folded) {
-    unfoldStep(ctx, step);
-    step.pinned = true;
-  } else {
-    foldStep(ctx, step);
-    step.pinned = false;
-  }
+  toggleStep(ctx, step);
   scrollToStep(ctx, step);
   return true;
 }

@@ -129,6 +129,9 @@ export class ExtensionEditor implements EditorComponent {
     if (this.guarded) this.guarded.handleInput(data);
     else this.call((editor) => editor.handleInput(data));
   }
+  click(row: number, col: number, width: number): boolean {
+    return this.call((editor) => editor.click?.(row, col, width)) === true;
+  }
   render(width: number): string[] {
     const guarded = this.guarded;
     const lines = guarded?.render(width);

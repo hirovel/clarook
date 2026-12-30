@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
-import { expandFileRefs } from "../cli/attachments.js";
+import { expandFileRefs, sentAttachments } from "../cli/attachments.js";
 import { copySession, loadExtensions } from "../cli/bootstrap.js";
 import { commandCatalogue } from "../cli/command-catalogue.js";
 import { noUI } from "../cli/extension-ui-types.js";
@@ -786,6 +786,48 @@ describe("@文件引用", () => {
       ["bin", "binary file, not attached"],
       ["big.txt", expect.stringContaining("exceeds")],
     ]);
+    // 只附几行:块里写明是哪几行、全文多少行;超出末尾的收到末尾,全在末尾之后或次序不对的说明原因。
+    const code = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`);
+    writeFileSync(join(dir, "code.ts"), `${code.join("\n")}\n`);
+    writeFileSync(join(dir, "odd#1-2"), "whole");
+    writeFileSync(join(dir, "long.txt"), `${"y".repeat(99)}\n`.repeat(2000));
+    const typedLines = "@code.ts#3-4 @code.ts#11-90 @code.ts#7 @./code.ts#3-4 @odd#1-2 @long.txt#5";
+    const parts = expandFileRefs(typedLines, dir);
+    expect(parts.text).toBe(
+      `${typedLines}\n\n${[
+        '<file name="code.ts" lines="3-4 of 12">\nline 3\nline 4\n</file>',
+        '<file name="code.ts" lines="11-12 of 12">\nline 11\nline 12\n</file>',
+        '<file name="code.ts" lines="7-7 of 12">\nline 7\n</file>',
+        '<file name="odd#1-2">\nwhole\n</file>',
+        `<file name="long.txt" lines="5-5 of 2000">\n${"y".repeat(99)}\n</file>`,
+      ].join("\n\n")}`,
+    );
+    expect(parts.attachments[0]).toMatchObject({ ref: "code.ts#3-4", bytes: 13 });
+    expect(sentAttachments(parts.text)).toMatchObject({
+      text: typedLines,
+      files: [
+        { name: "code.ts#3-4", content: "line 3\nline 4" },
+        { name: "code.ts#11-90" },
+        { name: "code.ts#7", content: "line 7" },
+        { name: "odd#1-2", content: "whole" },
+        { name: "long.txt#5" },
+      ],
+    });
+    // 冒号写法附不上,说该怎么写;人名、包名与不存在的文件照旧不出声。
+    const missed = expandFileRefs(
+      "@code.ts#13 @code.ts#4-3 @code.ts#0 @long.txt#1-2000 @bin#1 @code.ts:2 @code.ts:2-3 @nope.txt#2 @nope.txt:2 @someone @scope/name:3 me@code.ts:2",
+      dir,
+    );
+    expect(missed.text).not.toContain("<file");
+    expect(missed.attachments.map((a) => `${a.ref} ${a.skipped}`)).toEqual([
+      "code.ts#13 the file has 12 lines, not attached",
+      "code.ts#4-3 line numbers go from low to high, starting at 1, not attached",
+      "code.ts#0 line numbers go from low to high, starting at 1, not attached",
+      "long.txt#1-2000 these lines exceed 51200 bytes, not attached",
+      "bin#1 binary file, not attached",
+      "code.ts:2 write @code.ts#2 to attach these lines, not attached",
+      "code.ts:2-3 write @code.ts#2-3 to attach these lines, not attached",
+    ]);
     const content = "\uFEFF第一行 🙂\r\n  第二行\n";
     writeFileSync(join(dir, "report & notes.txt"), content, "utf8");
     writeFileSync(join(dir, "invalid.txt"), Buffer.from([0xc3, 0x28]));
@@ -801,6 +843,35 @@ describe("@文件引用", () => {
       ["invalid.txt", "not valid UTF-8 text, not attached"],
     ]);
     expect(expandFileRefs('输入未完成 @"report & notes.txt', dir).attachments).toEqual([]);
+    // 从消息里认回附件:按引用逐个对;用户自己打的 <file> 文字留在原话里。
+    const typed =
+      'see @bin @a.txt\n\n<file name="mine">\nkeep\n</file>\n\nplease @"report & notes.txt"';
+    expect(sentAttachments(expandFileRefs(typed, dir).text)).toEqual({
+      text: typed,
+      files: [
+        { name: "a.txt", content: "hello" },
+        { name: "report & notes.txt", content },
+      ],
+      rest: "",
+    });
+    const note = "@pic.bmp: Converted from image/bmp and sent as image/png (70 bytes).";
+    expect(sentAttachments(`${quoted.text}\n\n${note}`)).toMatchObject({
+      files: [{ name: "report & notes.txt", content }],
+      rest: note,
+    });
+    // 照着附件的样子打出来、但没有对应引用的,后面还有话的,夹着一块认不出的,都不当附件。
+    for (const raw of [
+      'look @a.txt\n\n<file name="a.txt">\nhello\n</file>\n\n<file name="b.txt">\nb\n</file>',
+      'look\n\n<file name="a.txt">\nhello\n</file>',
+      'look @a.txt\n\n<file name="a.txt">\nhello\n</file>\n\nand more',
+    ])
+      expect(sentAttachments(raw)).toBeUndefined();
+    const pasted = 'look @a.txt\n\n<file name="a.txt">\nold copy\n</file>';
+    expect(sentAttachments(expandFileRefs(pasted, dir).text)).toEqual({
+      text: pasted,
+      files: [{ name: "a.txt", content: "hello" }],
+      rest: "",
+    });
     const unreadable = join(dir, "unreadable.txt");
     writeFileSync(unreadable, "Do not attach this content.");
     const vanished = join(dir, "vanished.txt");

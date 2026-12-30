@@ -58,6 +58,31 @@ In a terminal that supports hyperlinks, a link in a reply can be clicked when it
 
 In terminals with the Kitty graphics protocol or the iTerm2 inline image protocol, images from tool results and from your own messages are drawn in the transcript below their text summary. `inlineImages` chooses the protocol: `auto` (the default) follows what the terminal reports, `kitty` or `iterm2` forces one when a multiplexer hides it, and `off` keeps the text summary only. `imageWidthCells` (default 60) limits the width in terminal columns. Both apply at the next start. Terminals without either protocol show the same text as before. Sub-session views and the inspector show images as text. In terminals with the Kitty graphics protocol, images also appear in the request inspector (event, message and result views) and in the `/tasks` log view, under their text description. They are cropped while scrolling and removed when the viewer closes. iTerm2 keeps the text description in these two viewers. Images produced inside a sub-agent are drawn in the expanded sub-agent block; folded and tail views keep the one-line description.
 
+## Find earlier text
+
+**In the conversation.** Ctrl+Shift+F opens a search box in fullscreen mode. In a terminal that does not pass that key on, open the palette with Ctrl+P and choose **Find in conversation**.
+
+**In your earlier inputs.** Alt+R (`app.history.search`), or **Search earlier inputs** in the palette, lists what you typed in this folder: this session first, then earlier sessions, newest first, each text once. Every word you type must occur. Enter puts the chosen text into the input, where you can change it before sending. The list is read from the saved session files when you open it; nothing else is stored. The Up arrow goes through the inputs of the current session only.
+
+## Use the mouse
+
+In fullscreen mode the wheel scrolls, and dragging selects and copies. A double click selects a word, a triple click a line. A single click does four things:
+
+- On a folded step (`≡ #3 …`) it opens the step. A click on the heading of an open step (`── #3`) folds it.
+- On a line such as `… +42 lines · Ctrl+O` it opens that one result. A click on `… show less` at its end folds it again. Ctrl+O still folds or opens all results.
+- On text in the input it moves the cursor there.
+- On a link it opens the link.
+
+In most terminals, holding Shift while dragging uses the terminal's own selection instead.
+
+## Notifications
+
+Clarook sends a desktop notification when a turn ends, and when it waits for an answer from you. The text says what happened: `finished · 2m 10s`, `failed · 12s` or `interrupted`. The title names the project folder. The terminal's window title shows the same folder, with the running time during a turn.
+
+By default this happens only while the terminal is not focused (`notify`, `unfocused`). Some terminals, and tmux without `set -g focus-events on`, never report focus. Clarook then notifies you after turns longer than 30 seconds. `always` notifies after every turn and `off` never does.
+
+Inside tmux, notifications reach the outer terminal only when tmux lets them through: add `set -g allow-passthrough on` to `~/.tmux.conf`. Without it you still get the terminal bell.
+
 ## Suspend to the shell
 
 Press Ctrl+Z to return to the shell with Clarook stopped in the background; run `fg` to bring it back. Clarook restores the terminal before it stops and redraws the screen when it resumes. A `SIGTSTP` sent from outside, such as `kill -TSTP`, does the same. Not available on Windows, where the action has no key. The key is `app.suspend`.

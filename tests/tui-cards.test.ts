@@ -120,6 +120,81 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     }
   });
 
+  it("失败的命令折起时显示末尾并写退出码;结果不明的留着第一行的原因;别的工具失败仍从头显示", () => {
+    const log = new EventLog();
+    const at = "";
+    const numbered = (tag: string) => Array.from({ length: 60 }, (_, i) => `${tag} ${i + 1}`);
+    const results = [
+      {
+        name: "bash",
+        content: [...numbered("bash"), "command exited with code 3"].join("\n"),
+      },
+      {
+        name: "powershell",
+        content: ["command did not finish within 5 s. Output so far:", ...numbered("power")].join(
+          "\n",
+        ),
+        outcome: "unknown" as const,
+      },
+      { name: "fetch", content: numbered("fetch").join("\n") },
+    ];
+    log.append({ type: "session/start", at, model: "m", system: "s" });
+    const callEvent = log.append({
+      type: "assistant/message",
+      at,
+      text: "",
+      toolCalls: results.map(({ name }) => ({ id: name, name, args: {} })),
+      stopReason: "tool",
+    });
+    for (const result of results)
+      log.append({
+        type: "tool/result",
+        at,
+        callId: result.name,
+        callEvent,
+        isError: true,
+        ...result,
+      });
+    log.append({
+      type: "user/shell",
+      at,
+      id: "shell",
+      command: "check",
+      cwd: "/tmp",
+      content: [...numbered("mine"), "[Exit code: 7]"].join("\n"),
+      excludeFromContext: true,
+      isError: true,
+      status: "Exit code: 7",
+    });
+    const { app } = bootB(scriptedB([]), {}, log);
+    try {
+      const shown = doc(app)
+        .split("\n")
+        .map((line) => line.trim());
+      const card = (name: string) =>
+        shown.find((line) => line.includes(name) && /^[✗?]/.test(line));
+      expect(card("bash")).toMatch(/61 lines · exit 3$/);
+      expect(shown).toContain("bash 60");
+      expect(shown).toContain("command exited with code 3");
+      expect(shown).not.toContain("bash 1");
+      expect(card("powershell")).toContain("result unknown");
+      expect(shown).toContain("command did not finish within 5 s. Output so far:");
+      expect(shown).toContain("power 60");
+      expect(shown).not.toContain("power 1");
+      expect(card("fetch")).toMatch(/60 lines · error$/);
+      expect(shown).toContain("fetch 1");
+      expect(shown).not.toContain("fetch 60");
+      expect(card("User shell")).toMatch(/61 lines · exit 7$/);
+      expect(shown).toContain("mine 60");
+      expect(shown).not.toContain("mine 1");
+      // 折起的行数加上看得见的行数等于总行数。
+      app.toggleFold();
+      expect(doc(app).match(/^ +(?:bash|power|fetch|mine) \d+ *$/gm)).toHaveLength(240);
+    } finally {
+      app.stop();
+    }
+  });
+
   it("脚本定义教模型调用能力,真实nested行可见而模型只收外层应答", async () => {
     const log = new EventLog();
     const tools: Tool[] = [echoB];

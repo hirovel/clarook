@@ -23,11 +23,15 @@ export function copySequence(text: string): string {
   return `\x1b]52;c;${Buffer.from(text, "utf8").toString("base64")}${BEL}`;
 }
 
-/** 桌面通知:OSC 9(iTerm2、Windows Terminal 等)、OSC 777(rxvt、WezTerm 等),再加一声铃。 */
-export function notifySequence(title: string, body: string): string {
+/**
+ * 桌面通知:OSC 9(iTerm2、Windows Terminal 等)、OSC 777(rxvt、WezTerm 等),再加一声铃。
+ * tmux 自己不认这两种,要包成透传才到得了外面的终端(还要 allow-passthrough on);铃留在外面,tmux 自己会处理。
+ */
+export function notifySequence(title: string, body: string, tmux = !!process.env.TMUX): string {
   // biome-ignore lint/suspicious/noControlCharactersInRegex: 控制字符(含 C1 的 ST)与分号会截断 OSC 串,必须换掉
   const safe = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f;]/g, " ");
-  return `\x1b]9;${safe(`${title}: ${body}`)}${BEL}\x1b]777;notify;${safe(title)};${safe(body)}${BEL}${BEL}`;
+  const sequence = `\x1b]9;${safe(`${title}: ${body}`)}${BEL}\x1b]777;notify;${safe(title)};${safe(body)}${BEL}`;
+  return `${tmux ? `\x1bPtmux;${sequence.replaceAll("\x1b", "\x1b\x1b")}\x1b\\` : sequence}${BEL}`;
 }
 
 /** 焦点事件:开了之后终端在得焦/失焦时发 CSI I / CSI O。 */

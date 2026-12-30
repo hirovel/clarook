@@ -14,7 +14,7 @@ import { basename, resolve, sep } from "node:path";
 import { Agent, type AgentOptions, type DeliverAs, type QueueMode } from "../src/agent.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
 import type { Price } from "../src/cost.js";
-import { type AgentEvent, isSideRequest, now } from "../src/events.js";
+import { isSideRequest, now } from "../src/events.js";
 import { imageBytes } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
 import { type CompactionConfig, compactionThreshold, type TurnDeps } from "../src/loop.js";
@@ -35,7 +35,6 @@ import { mergeSetup } from "../src/setup.js";
 import { type ChildInfo, type TaskSessions, unreadableChildNotice } from "../src/subagent.js";
 import type { ToolSource } from "../src/tool-sources.js";
 import type { Tool } from "../src/tools.js";
-import { withoutAttachments } from "./attachments.js";
 import { createAutocompleteProvider } from "./autocomplete.js";
 import { watchBackgroundProcesses } from "./background-processes.js";
 import { coldCacheExpiry } from "./cache-cold.js";
@@ -65,8 +64,9 @@ import { editDraftExternally } from "./external-editor.js";
 import { branchReader } from "./git-head.js";
 import type { GitRunOptions } from "./git-run.js";
 import { GoalController, unfinishedGoal } from "./goal.js";
+import { typedInputs } from "./input-history.js";
 import { RequestInspector, type SessionSource } from "./inspector.js";
-import { fmtTok, plural } from "./inspector-format.js";
+import { fmtDuration, fmtTok, plural } from "./inspector-format.js";
 import { extensionKeys, K, keyLabel, pressed } from "./keybindings.js";
 import { LateTools } from "./late-tools.js";
 import { LoopController, unfinishedLoops } from "./loop.js";
@@ -121,6 +121,7 @@ import {
   command,
   copyLastReply,
   cycleModel,
+  openInputHistory,
   openLogin,
   openPalette,
   submit,
@@ -144,6 +145,7 @@ import { LoginDialog } from "./tui-login.js";
 import { inputLine, openDialog } from "./tui-menu.js";
 import { followHistory, render, streamUpdate, toggleFold, toggleReasoning } from "./tui-render.js";
 import { cancelCodeReviews, stopCodeReview } from "./tui-review.js";
+import { Transcript } from "./tui-route.js";
 import { applyModelChoice, captureSessionSetup } from "./tui-settings.js";
 import { dropOfferedNote, shellDraft, shellInput, toggleShellScope } from "./tui-shell.js";
 import { cycleEffort, initialSlotState } from "./tui-slots.js";
@@ -433,21 +435,8 @@ function contextTag(info: TuiAppDeps["info"]): string {
     : "";
 }
 
-/**
- * 会话里用户输入过的文字,由旧到新。消息去掉发送时拼上的 @文件 附件块,
- * 用户 shell 按 ! 或 !! 还原成打的样子。
- */
-function typedInputs(events: readonly AgentEvent[]): string[] {
-  const out: string[] = [];
-  for (const event of events) {
-    if (event.type === "user/message") {
-      const text = withoutAttachments(event.text);
-      if (text.trim()) out.push(text);
-    } else if (event.type === "user/shell")
-      out.push(`${event.excludeFromContext ? "!!" : "!"}${event.command}`);
-  }
-  return out;
-}
+/** 终端从不报告焦点时,回合至少这么长才通知(用户,2026-12-29)。 */
+const UNSURE_NOTIFY_MS = 30_000;
 
 type HeaderPlace = { extras: string[]; directory: string };
 
@@ -550,7 +539,7 @@ export function createTuiApp(
   const stopWatchingTheme = watchUserTheme(tui, (message) =>
     ctx.note(failed(`Colors unchanged · ${message}`)),
   );
-  const transcript = new Retoned();
+  const transcript = new Transcript();
   const live = new Retoned();
   const status = new RuntimeStatus(() => ctx);
   status.sweeping = (deps.animation ?? "smooth") === "smooth";
@@ -878,6 +867,8 @@ export function createTuiApp(
       results: { ...DEFAULT_RESULT_VIEWS, ...deps.results },
       afterUser: false,
       foldSteps: deps.foldSteps ?? FOLD_STEPS,
+      otherSteps: [],
+      routeLines: new Map(),
       selectedStep: undefined,
       pulse: [],
       sealFrame: 0,
@@ -889,12 +880,12 @@ export function createTuiApp(
       streamBuffer: "",
       toolStreams: new Map(),
       streamTimer: undefined,
-      focused: true,
+      focused: undefined,
       turnStartedAt: undefined,
       reasoningView: undefined,
       reasoningBuffer: "",
       loaderTimer: undefined,
-      toolNodes: [],
+      folds: [],
       openCalls: [],
       pendingEdits: new Map(),
       reviewFeedback: undefined,
@@ -982,15 +973,20 @@ export function createTuiApp(
       tui.requestRender();
     },
     redrawResults() {
-      for (const node of ctx.view.toolNodes) node.invalidate();
+      for (const fold of ctx.view.folds) fold.reset();
       tui.requestRender();
     },
     applyTools: () => applyTools(ctx),
     notify(text) {
       const mode = deps.notify ?? "unfocused";
       if (externalEdit || mode === "off") return;
-      if (mode === "unfocused" && ctx.view.focused) return;
-      deps.terminal.write(notifySequence("clarook", text));
+      if (mode === "unfocused") {
+        if (ctx.view.focused) return;
+        // 从没报告过焦点:不知道人在不在,只为等得久的回合出声。
+        const waited = runStartedAt === undefined ? 0 : Date.now() - runStartedAt;
+        if (ctx.view.focused === undefined && waited < UNSURE_NOTIFY_MS) return;
+      }
+      deps.terminal.write(notifySequence(`clarook · ${projectName()}`, text));
     },
     // 朱印呼吸:模型工作时印章按四个相位缓慢明暗,两秒一息;空闲时定在最亮。
     updateHeader() {
@@ -1223,17 +1219,23 @@ export function createTuiApp(
       .finally(() => runningShortcuts.delete(shortcut.key));
   }
 
+  /** 会话目录的最后一段,让几个窗口的标题与通知分得开。目录名来自磁盘,控制字符不能进终端序列。 */
+  const projectName = () => oneLine(basename(ctx.cwd) || ctx.cwd);
+
   /** 终端标题跟状态:运行中带用时,空闲带模型名。 */
   function updateTitle(): void {
     if (externalEdit) return;
     const started = ctx.view.turnStartedAt;
-    const title = agent.running
-      ? `clarook · running ${started ? `${Math.round((Date.now() - started) / 1000)}s` : ""}`.trim()
-      : `clarook · ${ctx.model.info.model}`;
+    const state = agent.running
+      ? `running ${started ? `${Math.round((Date.now() - started) / 1000)}s` : ""}`.trim()
+      : ctx.model.info.model;
+    const title = `clarook · ${projectName()} · ${state}`;
     deps.terminal.setTitle(ctx.extensionUI?.title ?? title);
   }
 
   let wasRunning = false;
+  let runStartedAt: number | undefined;
+  let runFrom = 0;
   let replaying = false;
   const turnLines = new TurnLines(ctx);
   let runTimer: NodeJS.Timeout | undefined;
@@ -1252,9 +1254,22 @@ export function createTuiApp(
     if (!agent.running) ctx.persistSetup();
     // 回合结束(运行 → 空闲)时通知一次。之后的说明行回到根上,不进最后一步。
     if (wasRunning && !agent.running) {
-      ctx.notify("turn finished");
       ctx.transcript = ctx.root;
-      turnLines.settle();
+      const outcome = turnLines.settle(runFrom);
+      const word =
+        outcome === "Failed after"
+          ? "failed"
+          : outcome === "Interrupted after"
+            ? "interrupted"
+            : outcome === "Stopped after"
+              ? "stopped"
+              : "finished";
+      ctx.notify(`${word} · ${fmtDuration(Date.now() - (runStartedAt ?? Date.now()))}`);
+    }
+    if (!agent.running) runStartedAt = undefined;
+    else if (!wasRunning) {
+      runStartedAt = Date.now();
+      runFrom = Math.max(0, ctx.log.events.length - 1);
     }
     // 后台报告、目标与循环自己开的一轮没有工作动效的计时器:每秒重画一次,工具的已跑时间才会走。
     if (agent.running && !ctx.view.loaderTimer) runTimer ??= setInterval(tickRun, 1000);
@@ -1353,7 +1368,7 @@ export function createTuiApp(
           )
         )
           status.observe(e);
-        render(ctx, e, index, directory);
+        transcript.draw(index, () => render(ctx, e, index, directory));
         turnLines.observe(e, index);
       });
       turnLines.settle();
@@ -1362,7 +1377,7 @@ export function createTuiApp(
     }
     if (log.events.length > 0) {
       // 打开或切换到已有会话:以前的输入按先后进编辑器历史,↑ 与本进程里提交过的一样取得到。
-      for (const text of typedInputs(log.events)) editor.addToHistory(text);
+      for (const { text } of typedInputs(log.events)) editor.addToHistory(text);
       if (deps.info.resumed) {
         ctx.note(
           said(`resumed: ${log.events.length} events, appending to ${deps.info.sessionFile}`),
@@ -1738,6 +1753,11 @@ export function createTuiApp(
       ) {
         ctx.dialog.component.handleInput(data);
         tui.requestRender();
+        return { consume: true };
+      }
+      if (pressed(data, "app.history.search")) {
+        if (ctx.inspector.overlay || ctx.dialog.overlay) return undefined;
+        openInputHistory(ctx);
         return { consume: true };
       }
       if (pressed(data, "app.palette")) {

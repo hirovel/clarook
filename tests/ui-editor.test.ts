@@ -344,6 +344,28 @@ it("frames the visible part of the text", () => {
   expect(editor.getAutocompleteMaxVisible()).toBe(5);
 });
 
+it("puts the cursor where a line is clicked", () => {
+  const { editor, press } = open(10, { paddingX: 2 });
+  // 第 0 行是上边线,正文从第 2 列起。
+  const at = (row: number, col: number, width = 12) => {
+    expect(editor.click(row, col, width)).toBe(true);
+    return marked(editor);
+  };
+  editor.setText("one two three\n中文ab");
+  expect(at(1, 4)).toBe("on|e two three\n中文ab");
+  // 折行后的第二段;点在字外时停在行尾,点在留白上时停在行首。
+  expect(at(2, 3)).toBe("one two t|hree\n中文ab");
+  expect(at(3, 11)).toBe("one two three\n中文ab|");
+  expect(at(3, 0)).toBe("one two three\n|中文ab");
+  // 宽字占两列,点哪一列都落在它前面。
+  expect([at(3, 4), at(3, 5)]).toEqual(["one two three\n中|文ab", "one two three\n中|文ab"]);
+  expect([editor.click(0, 3, 12), editor.click(4, 3, 12)]).toEqual([false, false]);
+  // 正文滚动过之后按露出来的行算。
+  editor.setText("");
+  press(...Array.from({ length: 8 }, (_, i) => [`${i}`, "\n"]).flat(), ..."end");
+  expect(at(1, 2, 20)).toBe("0\n1\n2\n3\n|4\n5\n6\n7\nend");
+});
+
 // 补全是异步的:等到没有挂着的去抖计时、排队的查询都已返回再看。
 // 读编辑器的私有字段只为同步,不作断言;字段改名时先在这里报错,而不是比较半途状态。
 async function settle(editor: Editor): Promise<void> {

@@ -40,8 +40,9 @@ import {
 } from "./command-catalogue.js";
 import { commandUI, extensionView } from "./extension-ui.js";
 import { commandContext, resolveExtensionOptions } from "./extensions.js";
+import { InputHistory, pastInputs, typedInputs } from "./input-history.js";
 import { plural } from "./inspector-format.js";
-import { appBindingRows, K, keyLabel, pairLabel } from "./keybindings.js";
+import { bindingGroups, K, keyLabel, keyLabels, pairLabel } from "./keybindings.js";
 import { mcpLogin, mcpLogout } from "./mcp/login.js";
 import { nextInCycle, selectableModels } from "./model-settings.js";
 import { PipelineView } from "./pipeline-view.js";
@@ -108,7 +109,13 @@ import {
 import { openShortcutHelp, spendPrice } from "./tui-status.js";
 import { TasksView } from "./tui-tasks.js";
 import { TextEditor } from "./tui-text-editor.js";
-import { type AutocompleteItem, fuzzyFilter, visibleWidth } from "./ui/index.js";
+import {
+  type AutocompleteItem,
+  fuzzyFilter,
+  isViewportTUI,
+  truncateToWidth,
+  visibleWidth,
+} from "./ui/index.js";
 import { installedVersion, UPDATE_COMMAND } from "./update-check.js";
 
 // ---------- 提交 ----------
@@ -397,7 +404,19 @@ function helpText(ctx: TuiContext, width: number): string {
       ),
       row(
         keyLabel("app.message.followUp"),
-        "queue a follow-up for after the current turn · @path attaches a file",
+        "queue a follow-up for after the current turn · @path attaches a file, @path#20-45 some lines",
+      ),
+      row(
+        keyLabels("tui.input.newLine"),
+        `new line · ${keyLabel("tui.editor.undo")} undo · ${K.submit} send`,
+      ),
+      row(
+        keyLabel("tui.altScreen.search"),
+        `find in the conversation; ${keyLabel("app.palette")} and "find" when the terminal does not send it`,
+      ),
+      row(
+        keyLabel("app.history.search"),
+        `search what you sent in this folder before · ${pairLabel("tui.editor.cursorUp", "tui.editor.cursorDown", "")} recalls this session's inputs`,
       ),
     ]),
   ].join("\n");
@@ -1401,29 +1420,88 @@ async function copyCommand(ctx: TuiContext, arg: string): Promise<void> {
 
 // ---------- 面板 ----------
 
-/** /help keys:每个应用动作、它当前的键和改法。续行缩到动作名下面。 */
+/** /help keys:每个动作、它当前的键和改法。续行缩到动作名下面。 */
 function keyActionsText(width: number): string {
-  const rows = appBindingRows();
-  const column = Math.max(...rows.map(({ keys }) => keys.length)) + 4;
+  const groups = bindingGroups();
+  // 键多的动作不把整列撑宽:过长的自己占满,后面照常隔两格。
+  const column = Math.min(
+    26,
+    Math.max(...groups.flatMap(({ rows }) => rows.map(({ keys }) => visibleWidth(keys)))),
+  );
   return [
     c.bold(c.text("Rebind")),
     ...[
       'Under "keybindings" in the config: { "app.inspector": "ctrl+y" }',
       "A list binds several keys; an empty list disables the action.",
-      "tui.* editor actions use the same map.",
       "Applied by /reload or at the next start.",
     ].flatMap((line) => hangLine(`  ${c.muted(line)}`, width)),
-    ...helpSection(
-      "Key actions",
-      rows.flatMap(({ id, keys, description }) =>
-        hangLine(
-          `  ${c.text(keys.padEnd(column - 4))}  ${c.muted(id)} ${c.subtle(`· ${description}`)}`,
-          width,
-          column,
+    ...groups.flatMap(({ heading, rows }) =>
+      helpSection(
+        heading,
+        rows.flatMap(({ id, keys, description }) =>
+          hangLine(
+            `  ${c.text(keys + " ".repeat(Math.max(0, column - visibleWidth(keys))))}  ${c.muted(description)} ${c.subtle(`· ${id}`)}`,
+            width,
+            column + 4,
+          ),
         ),
       ),
     ),
   ].join("\n");
+}
+
+/** 全屏才有自己的对话搜索;主屏模式用终端自带的。 */
+function findInConversation(ctx: TuiContext): void {
+  if (isViewportTUI(ctx.tui)) ctx.tui.openSearch();
+  else ctx.note(said("Use your terminal's own search here; Clarook's works in fullscreen mode."));
+}
+
+/** 把一段文字放进输入框;有草稿时先问。 */
+async function fillDraft(ctx: TuiContext, text: string): Promise<void> {
+  if (ctx.inputReading) {
+    ctx.note(said("Reading clipboard… Draft unchanged; choose again afterward."));
+    return;
+  }
+  const draft = ctx.editor.getExpandedText();
+  try {
+    const shown = truncateToWidth(plainDisplayText(text).trim().replace(/\s+/g, " "), 60);
+    if (draft && !(await confirm(ctx, "Replace the current draft?", `Fill ${shown}`))) return;
+    if (ctx.inputReading || ctx.editor.getExpandedText() !== draft) {
+      ctx.note(said("Draft changed while choosing. Kept it; choose again."));
+      return;
+    }
+    ctx.editor.setText(text);
+    ctx.tui.requestRender();
+  } catch (error) {
+    ctx.note(failed(`${errorMessage(error)}`));
+  }
+}
+
+/** 搜索以前的输入:先列本会话的,再在后台由新到旧读本目录的会话文件,边读边列。 */
+export async function openInputHistory(ctx: TuiContext): Promise<void> {
+  let open = true;
+  const list = new InputHistory(
+    (text) => void fillDraft(ctx, text),
+    () => {
+      open = false;
+      ctx.dialog.close();
+    },
+    () => ctx.tui.requestRender(),
+    () => ctx.deps.terminal.rows,
+  );
+  list.add(typedInputs(ctx.log.events).reverse());
+  ctx.dialog.open(list, () => {
+    open = false;
+  });
+  const { deps } = ctx;
+  const dir = deps.sessionsDir ?? sessionsDir(undefined, ctx.cwd);
+  for await (const inputs of pastInputs(dir, ctx.cwd, [deps.info.sessionFile])) {
+    if (!open) return;
+    list.add(inputs);
+    ctx.tui.requestRender();
+  }
+  list.done();
+  ctx.tui.requestRender();
 }
 
 /** Ctrl+P:命令面板。条目来自命令表、配置里的模型、技能、模板、每个供应商的登录。 */
@@ -1437,26 +1515,19 @@ export function openPalette(ctx: TuiContext): void {
         note: "Read keys without changing your draft",
         run: () => openShortcutHelp(ctx),
       },
+      {
+        kind: "command",
+        label: "Find in conversation",
+        note: `Search the text on screen and above · ${keyLabel("tui.altScreen.search")}`,
+        run: () => findInConversation(ctx),
+      },
+      {
+        kind: "command",
+        label: "Search earlier inputs",
+        note: `What you sent in this folder before · ${keyLabel("app.history.search")}`,
+        run: () => void openInputHistory(ctx),
+      },
     ];
-    const fill = async (text: string) => {
-      if (ctx.inputReading) {
-        ctx.note(said("Reading clipboard… Draft unchanged; choose the command again afterward."));
-        return;
-      }
-      const draft = ctx.editor.getExpandedText();
-      try {
-        if (draft && !(await confirm(ctx, "Replace the current draft?", `Fill ${text.trim()}`)))
-          return;
-        if (ctx.inputReading || ctx.editor.getExpandedText() !== draft) {
-          ctx.note(said("Draft changed while choosing. Kept it; choose the command again."));
-          return;
-        }
-        ctx.editor.setText(text);
-        ctx.tui.requestRender();
-      } catch (error) {
-        ctx.note(failed(`${errorMessage(error)}`));
-      }
-    };
     for (const cmd of commands.filter(
       (entry) => entry.kind === "command" || entry.kind === "extension",
     )) {
@@ -1465,7 +1536,7 @@ export function openPalette(ctx: TuiContext): void {
         label: `/${cmd.name}`,
         note: cmd.kind === "extension" ? `extension · ${cmd.description}` : cmd.description,
         run: () => {
-          if (cmd.name === "compact") void fill("/compact ");
+          if (cmd.name === "compact") void fillDraft(ctx, "/compact ");
           else void command(ctx, `/${cmd.name}`);
         },
       });
@@ -1531,7 +1602,7 @@ export function openPalette(ctx: TuiContext): void {
         kind: entry.kind,
         label: `/${entry.name}`,
         note: entry.description,
-        run: () => void fill(`/${entry.name} `),
+        run: () => void fillDraft(ctx, `/${entry.name} `),
       });
     }
     const palette = new Palette(

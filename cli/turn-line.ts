@@ -166,14 +166,15 @@ export class TurnLines {
     }
   }
 
-  /** 一次运行结束,或历史回放到了末尾:写最后一回合的行。 */
-  settle(): void {
+  /** 一次运行结束,或历史回放到了末尾:写最后一回合的行。返回它怎样结束的;它在 from 之前就结束了(这次运行只是手动压缩之类)时为空。 */
+  settle(from = 0): Turn["outcome"] {
     const today = new Date().toDateString();
     if (today !== this.day) {
       this.day = today;
       for (const line of this.lines) line.invalidate();
     }
     if (this.turn) this.draw(this.turn);
+    return this.turn && this.turn.last >= from ? (this.turn.outcome ?? "Stopped after") : undefined;
   }
 
   /** 后台任务有变化。 */
@@ -250,8 +251,7 @@ export class TurnLines {
     );
     turn.line = line;
     this.lines.add(line);
-    const at = turn.anchor ? root.children.lastIndexOf(turn.anchor) : -1;
-    root.children.splice(at < 0 ? root.children.length : at + 1, 0, line);
+    root.insertAfter(turn.anchor, line, turn.last);
   }
 
   /** 请求数是主会话自己的;花费分主会话与子 agent 两段,与状态栏、退出行同一种写法。 */

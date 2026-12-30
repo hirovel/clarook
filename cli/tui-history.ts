@@ -1,9 +1,11 @@
+import { basename } from "node:path";
 import type { BranchSummaryDirection } from "../src/branch-summary.js";
 import type { AgentEvent } from "../src/events.js";
 import { forkPoint, history, setHistoryLabel } from "../src/history.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { SessionCopy } from "../src/session-copy.js";
 import { contentText } from "../src/tool-result.js";
+import { fileRefs, withoutAttachments } from "./attachments.js";
 import { type HostSessionControl, navigationRequest, replacementCallbacks } from "./extensions.js";
 import { isLoopRun } from "./loop.js";
 import { textReview } from "./session-view.js";
@@ -12,7 +14,7 @@ import { c } from "./theme.js";
 import type { SessionTarget, TuiContext } from "./tui-context.js";
 import { canRestoreAfter, restoreAfter, restorePoint } from "./tui-files.js";
 import { failed, plainDisplayText, said } from "./tui-format.js";
-import { choose, title } from "./tui-menu.js";
+import { choose, confirm, title } from "./tui-menu.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
 import { TextEditor } from "./tui-text-editor.js";
 
@@ -29,7 +31,11 @@ function routeValidator(ctx: TuiContext): () => void {
 }
 
 /** 同会话选择复用当前运行资源;只有显式stop动作才中断,等待后重新核对宿主与目标。 */
-export async function selectRoute(ctx: TuiContext, position: number, stop = false): Promise<void> {
+export async function selectRoute(
+  ctx: TuiContext,
+  position: number,
+  stop = false,
+): Promise<"accepted" | "vetoed" | "cancelled"> {
   const validate = routeValidator(ctx);
   if (ctx.work.busy) {
     if (!stop) throw new Error("Work is running. Choose Stop and switch to change routes.");
@@ -42,7 +48,34 @@ export async function selectRoute(ctx: TuiContext, position: number, stop = fals
     }
   }
   validate();
-  await navigateRoute(ctx, "select", position, validate);
+  return navigateRoute(ctx, "select", position, validate);
+}
+
+/** 改一条发过的消息再发:先回到它之前,再把原话放回输入框。原来的路线留在会话树里。 */
+async function editAndResend(ctx: TuiContext, position: number): Promise<void> {
+  const { before, text } = forkPoint(ctx.log.events, position);
+  const event = ctx.log.events[position];
+  const typed = withoutAttachments(text);
+  const draft = ctx.editor.getExpandedText();
+  if (
+    (draft.trim() || ctx.draftImages.length) &&
+    !(await confirm(ctx, "Replace the current draft?", "The message you picked takes its place"))
+  )
+    return;
+  if (!ctx.active()) return;
+  if ((await selectRoute(ctx, before, ctx.work.busy)) !== "accepted" || !ctx.active()) return;
+  // 文字里用 @ 引用的图片发送时会重新读,只把另外附上的放回去。
+  const referenced = new Set(fileRefs(typed).map((ref) => basename(ref)));
+  const images = event?.type === "user/message" ? (event.images ?? []) : [];
+  ctx.draftImages = images.filter((image) => !image.name || !referenced.has(image.name));
+  ctx.editor.setText(typed);
+  ctx.deps.inputs?.setDraft(ctx.editor.getExpandedText(), ctx.draftImages);
+  ctx.note(
+    said(
+      "Edit the message and send it to continue from here. Files are not changed back; the earlier route stays in /session tree.",
+    ),
+  );
+  ctx.updateStatus();
 }
 
 async function navigateRoute(
@@ -232,7 +265,28 @@ async function positionActions(ctx: TuiContext, position: number): Promise<void>
   } catch (error) {
     restriction = errorMessage(error);
   }
+  let resend = false;
+  if (
+    source.type === "user/message" &&
+    !ctx.deps.readOnlyReason &&
+    !isLoopRun(ctx.log.events, position)
+  ) {
+    try {
+      route.assertPosition(forkPoint(ctx.log.events, position).before);
+      resend = true;
+    } catch {
+      // 这条消息之前没有能续接的位置:不给这一项。
+    }
+  }
   const rows = [
+    ...(resend
+      ? [
+          {
+            label: "Edit and resend",
+            note: `go back to before this message and put its text in the input${ctx.work.busy ? "; stops current work" : ""}`,
+          },
+        ]
+      : []),
     { label: "Preview input", note: "read only; no work is stopped and no request is sent" },
     ...(!ctx.deps.readOnlyReason
       ? [{ label: "Edit label", note: "shared across routes; display only; leave empty to clear" }]
@@ -293,7 +347,8 @@ async function positionActions(ctx: TuiContext, position: number): Promise<void>
     const { input, tools } = ctx.agent.previewHistory(position);
     const body = `Preview only. Sending may append context or compact history.\nCurrent runtime resources stay selected.\nSource event #${position}\n\n${JSON.stringify({ ...input, tools }, null, 2)}`;
     ctx.dialog.open(textReview(ctx, "Route input preview", body));
-  } else if (picked.row.label === "Edit label") {
+  } else if (picked.row.label === "Edit and resend") await editAndResend(ctx, position);
+  else if (picked.row.label === "Edit label") {
     ctx.dialog.open(
       new TextEditor(
         ctx,
@@ -320,7 +375,11 @@ async function positionActions(ctx: TuiContext, position: number): Promise<void>
       ctx,
       position,
       restorePoint(source, positionText(source, isLoopRun(ctx.log.events, position))),
-      picked.row.label === "Restore files" ? undefined : () => selectRoute(ctx, position),
+      picked.row.label === "Restore files"
+        ? undefined
+        : async () => {
+            await selectRoute(ctx, position);
+          },
     );
   else await selectRoute(ctx, position, picked.row.label === "Stop and switch");
 }

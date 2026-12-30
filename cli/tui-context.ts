@@ -33,7 +33,9 @@ import type { ToolRenderRow } from "./tool-renderers.js";
 import type { TuiAppDeps } from "./tui-app.js";
 import type { Block } from "./tui-block.js";
 import type { ChildView } from "./tui-child.js";
+import type { Fold } from "./tui-fold.js";
 import type { ReplyMarkdown } from "./tui-render.js";
+import type { Transcript } from "./tui-route.js";
 import type { RuntimeStatus } from "./tui-status.js";
 import type { Component, Container, OverlayHandle, ScrollView, Text, TUI } from "./ui/index.js";
 
@@ -53,13 +55,15 @@ export type ChildMode = "tail" | "all" | "progress";
 export type ResultRecord = Pick<
   Extract<AgentEvent, { type: "tool/result" }>,
   "name" | "content" | "isError" | "durationMs" | "outcome"
->;
+> & { shell?: true };
 
 /** 屏幕上一次还没有结果的工具调用:一个容器装着调用行、改动预览、子 agent 与将来的结果正文。 */
 export type OpenCall = {
   event: number;
   callId: string;
   box: Container;
+  /** 调用行、改动预览与结果同折同开。 */
+  fold: Fold;
   settle(outcome: CallOutcome): void;
 };
 
@@ -67,6 +71,8 @@ export type OpenCall = {
 export type StepView = {
   n: number;
   requestIndex: number;
+  /** 标题里编号之后的部分:换了的模型、压缩或分支摘要。 */
+  detail: string;
   block: Container;
   /** 展开时是请求标题,折叠时是摘要;复用同一节点,不另存标题状态。 */
   summary: Block;
@@ -90,6 +96,10 @@ export type ViewState = {
   afterUser: boolean;
   /** 保持展开的最新步数;0 = 从不自动折。 */
   foldSteps: number;
+  /** 不在当前路线上的步:换回去时原样接回 steps。 */
+  otherSteps: StepView[];
+  /** 每条导航事件的那一行说明,键是事件号。 */
+  routeLines: Map<number, Block>;
   /** 账簿光标:选中的步(steps 的下标);没有就是 undefined。 */
   selectedStep: number | undefined;
   /** 上下文脉搏:最近几次请求的估算占用 / 阈值。 */
@@ -109,15 +119,15 @@ export type ViewState = {
   toolStreams: Map<number, { node: Block; name: string; bytes: number }>;
   /** 流式合帧:增量先攒着,每 33ms 落一次屏。 */
   streamTimer: ReturnType<typeof setTimeout> | undefined;
-  /** 终端是否有焦点(CSI ?1004 焦点事件);通知只在失焦时发。 */
-  focused: boolean;
+  /** 终端是否有焦点(CSI ?1004 焦点事件);终端还没报告过时为空。 */
+  focused: boolean | undefined;
   /** 当前回合开始的时刻;标题栏的用时从它算。 */
   turnStartedAt: number | undefined;
   reasoningView: Block | undefined;
   reasoningBuffer: string;
   /** 工作行的用时刷新计时器。 */
   loaderTimer: ReturnType<typeof setInterval> | undefined;
-  toolNodes: Block[];
+  folds: Fold[];
   /** 还没有结果的调用,按画出的先后:结果到了就写回同一行,正文接在它下面。有的供应商给同一回复里的几个调用同一编号,取最早的一个。 */
   openCalls: OpenCall[];
   /** 恢复文件后放进输入框、还没改过的那段说明:这时输入 / 就换掉它。 */
@@ -203,12 +213,13 @@ export type TuiContext = {
   loops: LoopController | undefined;
   tui: TUI;
   header: Component;
-  /** 对话流的根容器:步容器与用户消息都挂在它上面。 */
-  root: Container;
+  /** 对话流的根容器:步容器与用户消息都挂在它上面,只露出当前路线上的。 */
+  root: Transcript;
   /** 新节点现在该进哪个容器:当前步的容器,或(用户消息、回合之外)根。 */
   transcript: Container;
   /** 备用屏的滚动视图;主屏没有。 */
   scroll: ScrollView | undefined;
+  /** 当前路线上的步;别的路线上的在 view.otherSteps。 */
   steps: StepView[];
   live: Container;
   status: RuntimeStatus;

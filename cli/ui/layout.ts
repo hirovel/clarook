@@ -109,6 +109,27 @@ function* leaves(
       }
   } else yield { leaf: component, lines: component.render(width), from };
 }
+/** 把单击交给第 row 行所在的组件;返回是否有组件处理。 */
+export function clickAt(component: Component, row: number, col: number, width: number): boolean {
+  if (component instanceof Container && component.stacks)
+    return clickChildren(component.children, row, col, width);
+  return component.click?.(row, col, width) ?? false;
+}
+/** 子组件的行依次接起来时,找到第 row 行属于哪一个。 */
+export function clickChildren(
+  children: readonly Component[],
+  row: number,
+  col: number,
+  width: number,
+): boolean {
+  let at = row;
+  for (const child of children) {
+    const height = child.render(width).length;
+    if (at < height) return clickAt(child, at, col, width);
+    at -= height;
+  }
+  return false;
+}
 /** 一行里看得见的字数。空白与框线不算:它们的个数随宽度变。 */
 const inked = (line: string): number =>
   stripTerminalSequences(line).replace(/[\s\u2500-\u257f]/g, "").length;
@@ -249,6 +270,8 @@ export interface RowSource {
   region?: ScrollRegion;
   /** 这一行在它所属那组行里的下标。 */
   index: number;
+  /** 画出这组行的组件。 */
+  component: Component;
   /** 它所属的那组行(滚动区的内容,或一个普通组件的输出)。 */
   lines: string[];
   /** 这组行在屏幕上还能往下画到哪一行(不含)。 */
@@ -294,6 +317,7 @@ export function layoutFrame(root: Component, width: number, height: number): Fra
         ).reduce((sum, size) => sum + size, 0)
       : (component instanceof ScrollView ? contentOf(component) : linesOf(component)).length;
   const paint = (
+    component: Component,
     lines: string[],
     offset: number,
     top: number,
@@ -306,7 +330,7 @@ export function layoutFrame(root: Component, width: number, height: number): Fra
       const line = lines[index];
       if (line === undefined) continue;
       frame.rows[row] = line;
-      frame.sources[row] = { ...(region && { region }), index, lines, bottom };
+      frame.sources[row] = { ...(region && { region }), component, index, lines, bottom };
     }
   };
   const place = (component: Component, top: number, rows: number | undefined): number => {
@@ -330,7 +354,7 @@ export function layoutFrame(root: Component, width: number, height: number): Fra
       const region: ScrollRegion = { view: component, top, height: viewport, lines };
       frame.regions.push(region);
       if (component.primary || !frame.primary) frame.primary = region;
-      paint(lines, component.scrollTop, top, viewport, region);
+      paint(component.child, lines, component.scrollTop, top, viewport, region);
       return viewport;
     }
     const lines = linesOf(component);
@@ -340,7 +364,7 @@ export function layoutFrame(root: Component, width: number, height: number): Fra
       lines.length > visible && visible > 0
         ? lines.findIndex((line) => line.includes(CURSOR_MARKER))
         : -1;
-    paint(lines, cursor >= visible ? cursor - visible + 1 : 0, top, visible);
+    paint(component, lines, cursor >= visible ? cursor - visible + 1 : 0, top, visible);
     return visible;
   };
   place(root, 0, height);

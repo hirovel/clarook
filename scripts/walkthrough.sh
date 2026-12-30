@@ -59,6 +59,13 @@ back() { # 连按 Esc 直到回到主输入(底部出现发送提示)
   screen | tail -3 | grep -qF "Enter send"
 }
 
+clickon() { # clickon <文字>:左键点屏幕上最后一处写着它的地方
+  local at
+  at=$(screen | grep -nF -- "$1" | tail -1 | cut -d: -f1)
+  [ -n "$at" ] || return 1
+  lit "$(printf '\033[<0;4;%dM\033[<0;4;%dm' "$at" "$at")"
+}
+
 steps() { # steps <列> <行>
   local cols=$1 rows=$2 home="$WORK/home-$1" repo="$WORK/repo-$1"
   mkdir -p "$home/.clarook" "$repo"
@@ -90,6 +97,11 @@ steps() { # steps <列> <行>
   step "status bar shows the estimated cost" waitfor "≈$" 5
   step "a finished call shares one line with its result" waitany "✓ [a-z]+  .*[0-9]+ lines?" 5
   shot 03-done >/dev/null
+  step "a step heading can be clicked" clickon "── #"
+  step "the clicked step folds to one line" waitfor "≡ #" 5
+  step "the folded step can be clicked" clickon "≡ #"
+  step "the clicked step opens again and stays in view" waitfor "Esc return live" 5
+  step "Esc returns to the newest lines" back
 
   lit "a draft to keep"
   step "the draft is in the input" waitfor "a draft to keep" 5
@@ -246,6 +258,19 @@ steps() { # steps <列> <行>
   step "double Esc on the empty input opens the tree" waitfor "Session tree ·" 10
   step "Esc leaves the tree again" back
 
+  lit "one line of @README.md#1 please"
+  keys Enter
+  step "a line range of a file is attached" waitfor "README.md#1 · 1 line" 15
+  step "the turn with the attachment ends" waitany "○ Ready" 30
+  keys M-r
+  step "Alt+R lists earlier inputs" waitfor "look around" 10
+  lit "look ARO"
+  step "every typed word must occur" waitfor "1/1" 5
+  shot 06f-earlier-inputs >/dev/null
+  keys Enter
+  step "the chosen input is back in the editor" bash -c "sleep 0.5; tmux -L $DRIVE_SOCKET capture-pane -p -t s | tail -6 | grep -qF 'look around'"
+  keys C-c
+
   # 这一段没有开 --subagent:列表是空的;有任务的列表、详情与日志在受信那一段看。
   lit "/tasks"
   keys Enter
@@ -296,6 +321,19 @@ steps() { # steps <列> <行>
   step "/help opens at its first line" waitfor "Messages, tool results and edits" 10
   shot 06c-help >/dev/null
   back
+
+  lit "/session tree"
+  keys Enter
+  waitfor "Session tree ·" 10
+  lit "User one line of"
+  sleep 0.3
+  keys Enter
+  step "a sent message offers to be edited" waitfor "Edit and resend" 10
+  keys Enter
+  step "its text is back in the input" bash -c "sleep 0.8; tmux -L $DRIVE_SOCKET capture-pane -p -t s | tail -6 | grep -qF 'one line of @README.md#1'"
+  step "the screen says where the later messages went" waitany "[0-9]+ messages? on other" 5
+  shot 06j-edit-resend >/dev/null
+  keys C-c
 
   lit "/quit"
   keys Enter

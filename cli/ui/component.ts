@@ -5,6 +5,8 @@ import { visibleWidth, wrapTextWithAnsi } from "./text.js";
 export interface Component {
   render(width: number): string[];
   handleInput?(data: string): void;
+  /** 左键单击(没有拖动)落在它画出的第 row 行第 col 列;返回是否处理了。容器自己排版时由它转给子组件。 */
+  click?(row: number, col: number, width: number): boolean;
   /** 为真时连按键松开的事件也收。 */
   wantsKeyRelease?: boolean;
   /** 丢掉缓存的渲染结果(主题或尺寸变了)。 */

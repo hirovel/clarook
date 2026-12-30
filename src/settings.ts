@@ -1213,7 +1213,10 @@ export const SETTINGS: readonly SettingDef[] = [
     group: "display",
     type: "enum",
     values: [
-      { label: "unfocused", note: "only while the terminal is not focused" },
+      {
+        label: "unfocused",
+        note: "only while the terminal is not focused; after 30 s when it never reports focus",
+      },
       { label: "always" },
       { label: "off" },
     ],

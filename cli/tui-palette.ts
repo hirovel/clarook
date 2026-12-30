@@ -19,7 +19,8 @@ export type PaletteKind =
   | "template"
   | "login"
   | "setting"
-  | "session";
+  | "session"
+  | "input";
 
 export type PaletteItem = {
   kind: PaletteKind;
@@ -39,6 +40,8 @@ const KIND_TAG: Record<PaletteKind, string> = {
   login: "login",
   setting: "set",
   session: "session",
+  // 整个列表都是同一种,不写标签。
+  input: "",
 };
 
 /** 只限制可见行,不能删掉用户仍可浏览的匹配结果。 */
@@ -189,7 +192,7 @@ export class Palette implements Component {
         const label = r.label + " ".repeat(Math.max(0, labelWidth - visibleWidth(r.label)));
         const text = i === this.index ? selectedText(label) : c.text(label);
         return line(
-          ` ${cursor} ${text}  ${c.subtle(KIND_TAG[r.kind])}${r.note ? `  ${c.subtle(r.note.replace(/\s+/g, " "))}` : ""}`,
+          ` ${cursor} ${text}${KIND_TAG[r.kind] && `  ${c.subtle(KIND_TAG[r.kind])}`}${r.note ? `  ${c.subtle(r.note.replace(/\s+/g, " "))}` : ""}`,
         );
       }),
       ...(rows.length === 0 ? [line(c.subtle(`   ${this.emptyMessage}`))] : []),

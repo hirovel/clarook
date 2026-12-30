@@ -336,10 +336,15 @@ export function resultView(views: Record<string, ResultView>, name: string): Res
 /** 出错的结果至少给这么多行:错误必须看得见。 */
 const ERROR_LINES = 20;
 
+/** shell:这是一条命令的结果。用户自己敲的命令没有工具名,由调用方写明。 */
 type ResultFacts = Pick<
   Extract<AgentEvent, { type: "tool/result" }>,
   "name" | "content" | "isError" | "durationMs" | "outcome"
->;
+> & { shell?: true };
+
+const SHELL_TOOLS = new Set(["bash", "powershell"]);
+/** 命令正文末尾的退出码:工具与用户命令各一种写法(cli/tools/bash.ts)。命令自己也可能打出同样的字,取最后一处。 */
+const EXIT_CODE = /^(?:command exited with code|\[Exit code:) (-?\d+(?: \(\w+\))?)/gm;
 
 /** 没有调用行可以接的结果(审查结论、后台报告、用户 shell、任务日志):自己写一行记号与名字。 */
 export function resultLines(
@@ -353,7 +358,8 @@ export function resultLines(
 
 /**
  * 工具结果:状态、行数与耗时独立于正文折叠,未知结果也能展开完整原因。
- * 折叠按可见度:count 没有正文;head 前 N 行;tail 后 N 行;all 全部。异常结果不按 count 折。
+ * 折叠按可见度:count 没有正文;head 前 N 行;tail 后 N 行;all 全部。异常结果不按 count 折:
+ * 命令的错误写在末尾,取尾;别的工具把错误写在开头,取头。
  */
 export function resultParts(
   r: ResultFacts,
@@ -367,12 +373,14 @@ export function resultParts(
   const trimmed = plainDisplayText(contentText(r.content, { images: true })).trim();
   const recorded = trimmed ? trimmed.split("\n") : [];
   const all = customBody ?? recorded;
+  const shell = r.shell || SHELL_TOOLS.has(r.name);
+  const exit = r.isError && shell ? [...trimmed.matchAll(EXIT_CODE)].at(-1)?.[1] : undefined;
   const facts = [
     ...(unknown ? ["result unknown"] : []),
     // 写文件的结果正文是一句回执;头里写写下了什么,与 /diff 同一种量。
     opts.written ?? (recorded.length > 0 ? plural(recorded.length, "line") : "no output"),
     ...(r.durationMs !== undefined ? [fmtMs(r.durationMs)] : []),
-    ...(r.isError && !unknown ? ["error"] : []),
+    ...(r.isError && !unknown ? [exit ? `exit ${exit}` : "error"] : []),
   ];
   const meta = (unknown ? c.notice : c.subtle)(facts.join(" · "));
   const lines = unknown
@@ -384,7 +392,7 @@ export function resultParts(
   const body = (l: string) => `  ${customBody ? l : tone(l)}`;
   const more = (n: number, where: string) =>
     `  ${c.muted(`… +${plural(n, "line")}${where} · ${keyLabel("app.tools.expand")}`)}`;
-  const view = abnormal ? "head" : opts.view;
+  const view = abnormal ? (shell ? "tail" : "head") : opts.view;
   const head = abnormal ? Math.max(opts.head, ERROR_LINES) : opts.head;
   const limit = view === "count" ? 0 : head;
   if (!opts.folded || view === "all" || all.length <= limit) {
@@ -393,8 +401,11 @@ export function resultParts(
   }
   if (view === "count") return done;
   if (view === "tail") {
-    lines.push(more(all.length - head, " above"));
-    lines.push(...all.slice(-head).map(body));
+    // 结果不明的命令,第一行写的是原因(超时、被中断),后面才是输出:只取尾会丢掉原因。
+    const reason = unknown ? 1 : 0;
+    lines.push(...all.slice(0, reason).map(body));
+    lines.push(more(all.length - head, reason ? "" : " above"));
+    lines.push(...all.slice(reason - head).map(body));
   } else {
     lines.push(...all.slice(0, head).map(body));
     lines.push(more(all.length - head, ""));

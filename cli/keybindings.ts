@@ -54,6 +54,11 @@ export const APP_KEYBINDINGS = {
     defaultKeys: ["ctrl+v", "alt+v"],
     description: "Paste an image or text from the clipboard",
   },
+  "app.history.search": {
+    // Ctrl+R 是检视器;Alt+R 在会话列表里是改名,那是另一个界面。
+    defaultKeys: "alt+r",
+    description: "Search what you sent in this folder before",
+  },
   "app.images": { defaultKeys: "alt+i", description: "Inspect or remove draft images" },
   "app.inspector": {
     defaultKeys: "ctrl+r",
@@ -245,6 +250,57 @@ export const APP_KEYBINDINGS = {
   },
 } as const satisfies Record<string, AppDefinition>;
 
+/** 编辑器、列表与对话滚动的动作说明,/help keys 列出。写成完整的表:新增动作不写说明编译不过。 */
+const TUI_DESCRIPTIONS: Record<keyof typeof TUI_KEYBINDINGS, string> = {
+  "tui.editor.cursorUp": "Cursor up; on the first line, the previous input",
+  "tui.editor.cursorDown": "Cursor down; on the last line, the next input",
+  "tui.editor.historyPrevious": "Previous input from any line",
+  "tui.editor.historyNext": "Next input from any line",
+  "tui.editor.cursorLeft": "Cursor left",
+  "tui.editor.cursorRight": "Cursor right",
+  "tui.editor.cursorWordLeft": "One word left",
+  "tui.editor.cursorWordRight": "One word right",
+  "tui.editor.cursorLineStart": "Start of the line",
+  "tui.editor.cursorLineEnd": "End of the line",
+  "tui.editor.jumpForward": "Jump forward to the next character you type",
+  "tui.editor.jumpBackward": "Jump back to the next character you type",
+  "tui.editor.pageUp": "One page up in a long draft",
+  "tui.editor.pageDown": "One page down in a long draft",
+  "tui.editor.deleteCharBackward": "Delete the character before the cursor",
+  "tui.editor.deleteCharForward": "Delete the character after the cursor",
+  "tui.editor.deleteWordBackward": "Delete the word before the cursor",
+  "tui.editor.deleteWordForward": "Delete the word after the cursor",
+  "tui.editor.deleteToLineStart": "Delete to the start of the line",
+  "tui.editor.deleteToLineEnd": "Delete to the end of the line",
+  "tui.editor.yank": "Insert the text deleted last",
+  "tui.editor.yankPop": "Replace it with the text deleted before that",
+  "tui.editor.undo": "Undo",
+  "tui.input.newLine": "New line",
+  "tui.input.submit": "Send the draft",
+  "tui.input.tab": "Complete a command or path",
+  "tui.input.copy": "Copy the selected text",
+  "tui.select.up": "Previous row",
+  "tui.select.down": "Next row",
+  "tui.select.pageUp": "One page up",
+  "tui.select.pageDown": "One page down",
+  "tui.select.confirm": "Choose the row",
+  "tui.select.cancel": "Close or go back",
+  "tui.altScreen.pageUp": "One page up",
+  "tui.altScreen.pageDown": "One page down",
+  "tui.altScreen.halfPageUp": "Half a page up",
+  "tui.altScreen.halfPageDown": "Half a page down",
+  "tui.altScreen.lineUp": "One line up",
+  "tui.altScreen.lineDown": "One line down",
+  "tui.altScreen.previousPrompt": "Previous message or request",
+  "tui.altScreen.nextPrompt": "Next message or request",
+  "tui.altScreen.search": "Find in the conversation",
+  "tui.altScreen.searchNext": "Find: next match",
+  "tui.altScreen.searchPrevious": "Find: previous match",
+  "tui.altScreen.searchClose": "Find: close",
+  "tui.altScreen.top": "Top, when the input is empty",
+  "tui.altScreen.bottom": "Bottom, when the input is empty",
+};
+
 export type AppAction = keyof typeof APP_KEYBINDINGS;
 export type AppBindings = { [A in AppAction]: true };
 
@@ -286,7 +342,7 @@ export function resolveKeybindings(
   const user: KeybindingsConfig = {};
   for (const [id, value] of Object.entries(config)) {
     if (!(id in DEFINITIONS))
-      throw new Error(`Unknown keybinding action ${id}; /help keys lists the application actions`);
+      throw new Error(`Unknown keybinding action ${id}; /help keys lists every action`);
     const keys = Array.isArray(value) ? value : [value];
     for (const key of keys)
       if (typeof key !== "string" || !validKey(key))
@@ -452,17 +508,34 @@ export function extensionKeys() {
         "app.request.previous",
         "app.request.next",
         "app.shell.scope",
+        "app.history.search",
       ),
       ...FIXED_NAVIGATION,
     ],
   } satisfies Record<string, readonly KeyId[]>;
 }
 
-/** /help 的按键段:每个应用动作与它当前的键。 */
-export function appBindingRows(): { keys: string; description: string; id: AppAction }[] {
-  return (Object.keys(APP_KEYBINDINGS) as AppAction[]).map((id) => ({
+type BindingRow = { keys: string; description: string; id: string };
+/** /help keys 的各组:每个动作与它当前的键。编辑键在前,每天都用。 */
+export function bindingGroups(): { heading: string; rows: BindingRow[] }[] {
+  const row = (id: Keybinding, description: string): BindingRow => ({
     id,
     keys: active.getKeys(id).map(labelOf).join(", ") || "unbound",
-    description: APP_KEYBINDINGS[id].description,
-  }));
+    description,
+  });
+  const tui = (prefix: string) =>
+    (Object.keys(TUI_DESCRIPTIONS) as (keyof typeof TUI_DESCRIPTIONS)[])
+      .filter((id) => id.startsWith(prefix))
+      .map((id) => row(id, TUI_DESCRIPTIONS[id]));
+  return [
+    { heading: "Input", rows: [...tui("tui.input."), ...tui("tui.editor.")] },
+    { heading: "Conversation in fullscreen", rows: tui("tui.altScreen.") },
+    {
+      heading: "Application",
+      rows: (Object.keys(APP_KEYBINDINGS) as AppAction[]).map((id) =>
+        row(id, APP_KEYBINDINGS[id].description),
+      ),
+    },
+    { heading: "Lists", rows: tui("tui.select.") },
+  ];
 }

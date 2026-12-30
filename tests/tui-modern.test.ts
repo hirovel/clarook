@@ -2,7 +2,7 @@
 // 路径的 OSC 8 链接;提示标记在整行最前。
 import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
@@ -59,6 +59,50 @@ function boot(term: VirtualTerminal, extra: Record<string, unknown> = {}) {
 }
 
 describe("备用屏", () => {
+  it("命令面板里能打开对话搜索;搜索以前的输入只列本目录的,由新到旧、去重,选中放进输入框", async () => {
+    const dir = testDirectory("inputs-");
+    const past = (name: string, cwd: string, ...texts: string[]) =>
+      writeFileSync(
+        join(dir, name),
+        [
+          { type: "session/directory", at: "2026-12-01T00:00:00Z", cwd },
+          ...texts.flatMap((text) => [
+            { type: "user/message", at: "2026-12-01T00:00:00Z", text },
+            { type: "request", at: "2026-12-01T00:00:00Z" },
+          ]),
+        ]
+          .map((event) => `${JSON.stringify(event)}\n`)
+          .join(""),
+      );
+    const here = process.cwd();
+    past("2026-12-01.jsonl", here, "fix the parser first\nsecond line", "same words");
+    past("2026-12-02.jsonl", here, "same words", "fix the parser again");
+    past("2026-12-03.jsonl", join(here, "elsewhere"), "fix the parser elsewhere");
+    past("2026-12-03-sub-1.jsonl", here, "fix the parser in a brief");
+    const term = new VirtualTerminal(100, 30);
+    const { app } = boot(term, { sessionsDir: dir });
+    await app.submit("hello from now");
+    const palette = (query: string) => {
+      for (const key of ["\x10", query, "\r"]) term.feed(key);
+    };
+    palette("find in conversation");
+    term.feed("hello");
+    app.tui.renderNow(true);
+    expect((await term.screen()).join("\n")).toMatch(/\d+\/\d+/);
+    term.feed("\x1b");
+    palette("search earlier inputs");
+    await vi.waitFor(() => expect(app.dialogLines().join("\n")).toContain("1/4"));
+    expect(stripAnsi(app.dialogLines().join("\n"))).toContain("› hello from now");
+    term.feed("PARSER fix");
+    const found = stripAnsi(app.dialogLines().join("\n"));
+    expect(found).toContain("1/2");
+    expect(found.indexOf("parser again")).toBeLessThan(found.indexOf("parser first"));
+    term.feed("\x1b[B");
+    term.feed("\r");
+    expect(app.draft()).toBe("fix the parser first\nsecond line");
+    app.stop();
+  });
+
   it("缺省进备用屏:头部在顶、编辑器在底、正文在中间;主屏模式仍是回滚文档", async () => {
     const term = new VirtualTerminal(100, 24);
     const { app, log } = boot(term, {
@@ -395,23 +439,52 @@ describe("通知、标题、剪贴板、链接", () => {
     expect(child.stdout).toBe("still running");
   });
 
-  it("失焦时回合结束发桌面通知加铃;有焦点不发;标题跟状态", async () => {
+  it("失焦时回合结束发桌面通知加铃,写明项目与结果;有焦点不发,没报告过焦点只在回合够长时发;标题跟状态", async () => {
+    vi.stubEnv("TMUX", "");
     const term = new VirtualTerminal(100, 24);
     const titles = term.titles;
     const { app } = boot(term);
+    const project = basename(process.cwd());
     expect(term.raw.join("")).toContain("\x1b[?1004h");
     await app.submit("one");
     expect(term.raw.join("")).not.toContain("\x1b]777;notify");
     term.feed("\x1b[O"); // 失焦
     await app.submit("two");
     const out = term.raw.join("");
-    expect(out).toContain("\x1b]777;notify;clarook;turn finished\x07");
-    expect(out).toContain("\x1b]9;clarook: turn finished\x07");
-    expect(titles.some((t) => t.startsWith("clarook · running"))).toBe(true);
-    expect(titles.at(-1)).toBe("clarook · m");
+    expect(out).toContain(`\x1b]777;notify;clarook · ${project};finished · 0s\x07`);
+    expect(out).toContain(`\x1b]9;clarook · ${project}: finished · 0s\x07`);
+    expect(titles.some((t) => t.startsWith(`clarook · ${project} · running`))).toBe(true);
+    expect(titles.at(-1)).toBe(`clarook · ${project} · m`);
     term.feed("\x1b[I");
     app.stop();
     expect(term.raw.join("")).toContain("\x1b[?1004l");
+
+    // 不报告焦点的终端:回合用了多久由假时钟决定。失败写 failed;tmux 里要包成透传,铃留在外面。
+    vi.stubEnv("TMUX", "/tmp/tmux-0/default,1,0");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let wait = 29_000;
+      const silent = new VirtualTerminal(100, 24);
+      const failing = boot(silent, {
+        provider: script([], {
+          model: "m",
+          onCall: () => vi.setSystemTime(Date.now() + wait),
+        }),
+      });
+      await failing.app.submit("short");
+      expect(silent.raw.join("")).not.toContain("777;notify");
+      wait = 130_000;
+      await failing.app.submit("long");
+      const title = `clarook · ${project}`;
+      const body = "failed · 2m 10s";
+      expect(silent.raw.join("")).toContain(
+        `\x1bPtmux;\x1b\x1b]9;${title}: ${body}\x07\x1b\x1b]777;notify;${title};${body}\x07\x1b\\\x07`,
+      );
+      failing.app.stop();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("notify off 不发;always 有焦点也发", async () => {

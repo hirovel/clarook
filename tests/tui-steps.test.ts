@@ -66,7 +66,7 @@ describe("账簿折叠", () => {
     const log = new EventLog();
     log.append({ type: "session/start", at: "", model: "m", system: "sys" });
     for (let i = 0; i < 4; i++) {
-      log.append({
+      const request = log.append({
         type: "request",
         at: "",
         model: "m",
@@ -90,11 +90,42 @@ describe("账簿折叠", () => {
         callId: `c${i}`,
         name: "read",
         content: "contents",
-        isError: false,
+        isError: i === 0,
+      });
+      // 供应商报过用量的步:折起的行右边有读数,失败记号要和它们一起排。
+      log.append({
+        type: "request/usage",
+        at: "",
+        request,
+        model: "m",
+        usage: { inputTokens: 1500, outputTokens: 120, cacheReadTokens: 900 },
       });
     }
+    // 第五步再调一次:前两步都折起,只有第一步的工具失败过。
+    log.append({
+      type: "request",
+      at: "",
+      model: "m",
+      messages: 1,
+      tools: ["read"],
+      estimatedTokens: 10,
+      reason: "turn",
+    });
     const { app, term, doc } = boot({ log });
     try {
+      const folded = (n: number, width = 110) =>
+        app
+          .lines(width)
+          .map(stripAnsi)
+          .find((line) => line.includes(`≡ #${n}`));
+      expect(folded(1)).toContain("✗ 1 failed");
+      expect(folded(2)).toContain("1 call");
+      expect(folded(2)).not.toContain("failed");
+      // 窄到放不下全部读数时,失败记号留到最后。
+      expect(folded(1, 24)).toContain("✗ 1 failed");
+      expect(folded(1, 24)).not.toContain("cache");
+      // 再宽一点就先丢读数,留出做了什么。
+      expect(folded(1, 60)).toMatch(/#1 {2}read .*✗ 1 failed/);
       expect(
         doc()
           .split("\n")
@@ -434,6 +465,75 @@ describe("账簿折叠", () => {
       long.app.stop();
     }
   });
+
+  it.each([
+    [100, 34],
+    [80, 24],
+  ])(
+    "单击折起的步、折起的结果与输入框各自生效,不碰双击选词与拖选(%i×%i)",
+    async (columns, rows) => {
+      const lines = Array.from({ length: 60 }, (_, i) => `output line ${i + 1}`).join("\n");
+      const { app, term } = boot(
+        {
+          provider: counting([1, 2]),
+          foldSteps: 1,
+          copySelection: undefined,
+          cwd: testDirectory("clicks-"),
+          tools: [
+            defineTool({
+              name: "noop",
+              description: "n",
+              parameters: Type.Object({}),
+              execute: async () => textResult(lines),
+            }),
+          ],
+        },
+        columns,
+        rows,
+      );
+      const screen = async () => {
+        app.tui.renderNow(true);
+        return term.screen();
+      };
+      /** 点屏幕上第一处写着 text 的地方;返回那一行的行号。 */
+      const click = async (text: string, times = 1, offset = 0) => {
+        const seen = await screen();
+        const y = seen.findIndex((line) => line.includes(text));
+        expect(y, `${text}\n${seen.join("\n")}`).toBeGreaterThanOrEqual(0);
+        const at = `${(seen[y] as string).indexOf(text) + 1 + offset};${y + 1}`;
+        for (let i = 0; i < times; i++) for (const end of "Mm") term.feed(`\x1b[<0;${at}${end}`);
+        return y;
+      };
+      await app.submit("q");
+      // 折起的步:点一下展开,标题就在点的地方(前面多一个空行)。
+      const summary = await click("≡ #2");
+      expect((await screen())[summary + 1]).toContain("── #2");
+      // 折起的结果:只展开点的这一个,另一步的仍折着;点调用行折回去。
+      await click("≡ #1");
+      const more = await click("… +");
+      expect((await screen())[more]).not.toContain("… +");
+      const folded = () => app.lines(columns).filter((line) => line.includes("… +")).length;
+      expect(folded()).toBe(1);
+      await click("noop");
+      expect(folded()).toBe(2);
+      // 正文里点一下不折;双击选中一个词。
+      const before = await screen();
+      await click("reply number 1", 2, 7);
+      expect(term.raw.join("")).toContain(`]52;c;${Buffer.from("number").toString("base64")}`);
+      expect(folded()).toBe(2);
+      expect((await screen()).filter((line) => line.includes("reply number 1"))).toHaveLength(
+        before.filter((line) => line.includes("reply number 1")).length,
+      );
+      await click("── #1");
+      expect(app.lines(columns).map(stripAnsi).join("\n")).toContain("≡ #1");
+      // 输入框:点到哪个字,接着打的字就插在哪里。
+      app.setDraft("one two");
+      await click("one two", 1, 4);
+      term.feed("X");
+      expect(app.draft()).toBe("one Xtwo");
+      app.stop();
+    },
+  );
 
   it("foldSteps 0 从不折;脉搏在两次请求后出现在状态行", async () => {
     const { app, doc } = boot({

@@ -463,9 +463,14 @@ export class Editor implements EditorComponent, Focusable {
 
   private moveToVisual(lines: VisualLine[], from: number, to: number): void {
     const source = lines[from];
-    const target = lines[to];
-    if (!source || !target || from === to) return;
+    if (!source || !lines[to] || from === to) return;
     this.goalCol ??= visibleWidth(this.current.slice(source.start, this.state.col));
+    this.landOn(lines, from, to, this.goalCol);
+  }
+  /** 把光标放到第 to 个视觉行上第 goal 列处的字之前;那一行没有这么宽时放在行尾。 */
+  private landOn(lines: VisualLine[], from: number, to: number, goal: number): void {
+    const target = lines[to];
+    if (!target) return;
     const text = this.state.lines[target.line] ?? "";
     const rowEnd = target.start + target.length;
     this.state.line = target.line;
@@ -478,7 +483,7 @@ export class Editor implements EditorComponent, Focusable {
       used += visibleWidth(text.slice(Math.max(index, target.start), Math.min(end, rowEnd)));
       // 折行处的那一列属于下一段,所以不是最后一段时停在末字之前。
       const beyond = end > rowEnd || (end === rowEnd && !this.lastOfLine(lines, to));
-      if (used <= this.goalCol && !beyond) {
+      if (used <= goal && !beyond) {
         this.state.col = end;
         continue;
       }
@@ -486,13 +491,25 @@ export class Editor implements EditorComponent, Focusable {
         // 一个粘贴记号折了好几行,落在它的后续行上:往下走时跳到记号之后的那一行,否则停在记号开头。
         let next = to + 1;
         while (lines[next]?.line === target.line && (lines[next] as VisualLine).start < end) next++;
-        if (to > from && next < lines.length) this.moveToVisual(lines, from, next);
+        if (to > from && next < lines.length) this.landOn(lines, from, next, goal);
         else this.state.col = index;
       }
       return;
     }
   }
 
+  /** 单击正文把光标移过去;上下两条线和候选列表不响应。 */
+  click(row: number, col: number, width: number): boolean {
+    this.render(width);
+    const lines = this.visualLines();
+    const index = this.scroll + row - 1;
+    if (row < 1 || row > this.pageSize() || index >= lines.length) return false;
+    this.lastAction = undefined;
+    this.goalCol = undefined;
+    this.landOn(lines, index, index, Math.max(0, col - this.margin(width)));
+    if (this.listMode) this.refreshList();
+    return true;
+  }
   private vertical(delta: number): void {
     this.lastAction = undefined;
     const lines = this.visualLines();
@@ -1096,8 +1113,12 @@ export class Editor implements EditorComponent, Focusable {
 
   // ---------- 渲染 ----------
 
+  /** 每侧留白的列数;很窄时让给正文。 */
+  private margin(width: number): number {
+    return Math.min(this.paddingX, Math.max(0, Math.floor((width - 1) / 2)));
+  }
   render(width: number): string[] {
-    const padding = Math.min(this.paddingX, Math.max(0, Math.floor((width - 1) / 2)));
+    const padding = this.margin(width);
     const contentWidth = Math.max(1, width - padding * 2);
     // 没有留白时让出一列给行尾的光标。
     this.layoutWidth = Math.max(1, contentWidth - (padding ? 0 : 1));

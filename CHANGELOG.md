@@ -25,6 +25,11 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - A sub-agent in `/tasks` opens on its outcome: state, time, requests, cost, failure reason and result, or what it is doing now. IDs, paths and the full brief moved to **Details**. Its log is divided by request and drawn like the conversation; `Ctrl+O` shows every record.
 - `t` on a request opens it on the timeline, and `Enter` on a timeline row opens that request.
 - Long sessions are faster: the work between two requests is about halved at 1,000 to 3,000 steps, `/inspect usage` opens about five times faster, `/session resume` lists 300 sessions in half the time, and long replies and large `/diff` views redraw faster.
+- **Edit and resend** in `/session tree` goes back to just before one of your messages and puts its text and images into the input. The earlier route stays in the tree.
+- Alt+R, or **Search earlier inputs** in the palette, searches what you typed in this folder in this and earlier sessions and puts the chosen text into the input.
+- The mouse works on more than links in fullscreen mode: a click opens a folded step, opens one shortened result, or moves the cursor in the input. Clicking the heading of an open step, or the line of the call, folds it again.
+- `@src/a.ts#20-45` attaches only those lines, and `#20` one line. The message says which lines it carries and how long the file is. This also works for files too large to attach whole.
+- The palette has **Find in conversation**, for terminals that do not send Ctrl+Shift+F.
 
 ### Changed
 
@@ -42,12 +47,19 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - `/model` marks models whose provider has no key. The session list shows local time. Leaving a saved session prints the command that continues it, such as `Continue it with: clarook -c`.
 - Restoring files says `will be deleted` for files that did not exist at that point.
 - `SYSTEM.md` and `--system-prompt` replace only the built-in role and rules. The instructions in `AGENTS.md` and `CLAUDE.md` used to be dropped with them; they are now sent, and memory too when it is on. `prompt.sections` applies to a replaced prompt as well: a list without `append` leaves out `APPEND_SYSTEM.md`. Set it to `env` to send your file alone.
+- After you select a route in `/session tree`, the screen shows only that route, and one line says how many messages are on other routes. Before, messages the model no longer sees stayed on screen.
+- An attached file takes one line in the conversation, with its path and length. Ctrl+O or a click shows it whole.
+- Notifications say how the turn ended and how long it took, such as `failed · 12s`, and name the project folder. So does the window title. When the terminal never reports focus, a turn longer than 30 seconds notifies you; before, nothing did.
+- `/help keys` lists every key by where it works, including the editor and scrolling keys.
 
 ### Fixed
 
 - Approving a project's resources when Clarook starts puts its settings and theme in use at once, also when you resume a session. Before, a resumed session used neither until the next start, and a new session kept the old theme.
 - Approving a project whose `settings.json` names extension files no longer ends the start with `was not prepared`.
 - When you resume a session in a trusted folder, `--model`, `--effort` and the other options you give on the command line win over the project's settings, as the manual says.
+- A failed command shows the end of its output, where the error is, and its exit code. Before, only the first 20 lines were shown. A folded step says how many of its calls failed.
+- Notifications reach the outer terminal from inside tmux when `allow-passthrough` is on.
+- `@src/a.ts:20` said nothing and attached nothing. It now says how to attach those lines.
 - After `/files` restored something, typing a command replaces the suggested note in the input instead of being added to it.
 - The review of a project's resources lists everything the folder can load once it is trusted: extensions named in its `settings.json`, extensions and packages when your own `extensionDiscovery` is `user` or `off`, and the `oauth` values of its MCP servers. Every value takes one line and shows control characters as escapes, so a file name cannot imitate another entry.
 - Line breaks in a tool call's arguments are indented, so they cannot look like another call. Descriptions of skills and templates and folder names in the header no longer pass control characters to the terminal.

@@ -31,6 +31,7 @@ import { sessionName } from "../src/session-name.js";
 import { createToolSearch } from "../src/tool-discovery.js";
 import { defineTool, type Tool } from "../src/tools.js";
 import { tick, until } from "./helpers/async.js";
+import { testImage } from "./helpers/image.js";
 import { testDirectory } from "./helpers/setup.js";
 import { dialogPages, inspectPage } from "./helpers/tui-app.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
@@ -398,7 +399,7 @@ describe("命令选单", () => {
       filtered.app.dialogInput("\r");
       await tick();
       expect(filtered.menu()).toContain("Select route");
-      filtered.app.dialogInput("1");
+      filtered.app.dialogInput("2");
       filtered.app.dialogInput("\r");
       await tick();
       expect(filtered.menu()).toContain(`Source event #${descendant}`);
@@ -427,6 +428,124 @@ describe("命令选单", () => {
       expect(filteredCalls).toEqual([]);
     } finally {
       filtered.app.stop();
+    }
+  });
+
+  it("选路后对话只剩当前路线,离开的收成一行;续写、换回、重开都一致,折叠与请求选择跟着走", async () => {
+    const log = new EventLog();
+    const { app, doc, term } = boot({ log });
+    const route = (view = doc()) =>
+      view
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => /^(› (one|two|three|four)|· \d+ messages? on )/.test(line));
+    /** 重开同一份日志,画面里的路线应当相同。 */
+    const reopened = () => {
+      const again = boot({ log: EventLog.create([...log.events]) });
+      try {
+        return route(again.doc());
+      } finally {
+        again.app.stop();
+      }
+    };
+    const answers = () =>
+      log.events.flatMap((event, index) => (event.type === "assistant/message" ? [index] : []));
+    try {
+      for (const text of ["one", "two", "three"]) await app.submit(text);
+      const [first, , third] = answers();
+      await app.command("/nosuch");
+      expect(doc()).toContain("/nosuch");
+      await app.command(`/session select ${first}`);
+      const away = "· 4 messages on other routes · Esc Esc to switch back";
+      expect(route()).toEqual(["› one", away]);
+      expect(reopened()).toEqual(route());
+      // 在离开的那段里敲过的命令,回执也不留下。
+      expect(doc()).not.toContain("/nosuch");
+      await app.submit("four");
+      expect(route()).toEqual(["› one", away, "› four"]);
+      expect(reopened()).toEqual(route());
+      // 请求选择只走当前路线:两步,编号仍是会话里的编号。
+      term.feed("\x1b[5;2~");
+      expect(doc()).toContain("request 2/2");
+      expect(doc()).toContain("› #4");
+      term.feed("\x1b[5;2~");
+      expect(doc()).toContain("› #1");
+      term.feed("\x1b");
+      // 换回去:离开前的内容都在,后来那段收成一行。
+      await app.command(`/session select ${third}`);
+      const back = "· 2 messages on other routes · Esc Esc to switch back";
+      expect(route()).toEqual(["› one", "› two", "› three", back]);
+      expect(doc()).toContain("/nosuch");
+      expect(reopened()).toEqual(route());
+      // 内核、扩展与 RPC 都只写这一条事实:界面从事实重画,不靠命令。
+      log.append({ type: "context/select", at: "t", target: first as number });
+      expect(route()).toEqual(["› one", "· 6 messages on other routes · Esc Esc to switch back"]);
+      // 带摘要换路线:摘要之前写明离开了几条。
+      await app.command(`/session select ${third}`);
+      await app.agent.summarizeHistory(first as number);
+      expect(doc()).toContain("Conversation branch summary");
+      expect(route()).toEqual(["› one", "· 6 messages on other routes · Esc Esc to switch back"]);
+      expect(reopened()).toEqual(route());
+    } finally {
+      app.stop();
+    }
+  });
+
+  it("改旧消息再发:退回到它之前,原话与图片回到输入框,有草稿先问;再发的请求里没有旧消息与它之后的内容", async () => {
+    const sent: string[] = [];
+    const root = testDirectory("resend-");
+    writeFileSync(join(root, "a.txt"), "ATTACHED");
+    const log = new EventLog();
+    const { app, doc, menu, term } = boot({
+      log,
+      cwd: root,
+      readClipboard: async () => ({ image: testImage }),
+      provider: {
+        model: "m",
+        async complete({ messages }) {
+          sent.push(JSON.stringify(messages));
+          return { text: "ok", toolCalls: [], stopReason: "end" };
+        },
+      },
+    });
+    try {
+      app.setDraft("FIRST @a.txt");
+      term.feed("\x16"); // Ctrl+V:粘贴一张图
+      await until(() => /1 image|\[image/i.test(doc()));
+      term.feed("\r");
+      await until(() => sent.length === 1 && !app.agent.running);
+      await app.submit("SECOND");
+      await app.submit("THIRD");
+      app.setDraft("half a thought");
+      await routeAction(app, "User SECOND", "Edit and resend");
+      expect(menu()).toContain("Replace the current draft?");
+      app.dialogInput("\x1b");
+      await tick();
+      expect(app.draft()).toBe("half a thought");
+      expect(log.events.some((event) => event.type === "context/select")).toBe(false);
+      app.setDraft("");
+      await routeAction(app, "User SECOND", "Edit and resend");
+      expect(app.draft()).toBe("SECOND");
+      expect(doc()).not.toContain("› THIRD");
+      app.setDraft("SECOND, changed");
+      term.feed("\r");
+      await until(() => sent.length === 4 && !app.agent.running);
+      expect(sent[3]).toContain("FIRST");
+      expect(sent[3]).toContain("SECOND, changed");
+      expect(sent[3]?.match(/SECOND/g)).toHaveLength(1);
+      expect(sent[3]).not.toContain("THIRD");
+      // 第一条消息也能改;附件去掉正文只留引用,图片跟着回来。
+      await routeAction(app, "User FIRST", "Edit and resend");
+      expect(app.draft()).toBe("FIRST @a.txt");
+      term.feed("\r");
+      await until(() => sent.length === 5 && !app.agent.running);
+      expect(sent[4]?.match(/ATTACHED/g)).toHaveLength(1);
+      expect(sent[4]).not.toContain("SECOND");
+      expect(
+        log.events.flatMap((e) => (e.type === "user/message" ? [e.images?.length ?? 0] : [])),
+      ).toEqual([1, 0, 0, 0, 1]);
+    } finally {
+      app.stop();
     }
   });
 

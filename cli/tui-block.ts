@@ -55,6 +55,12 @@ export class Block implements Component {
     this.text = text;
   }
 
+  /** 单击落在第 row 行时做什么;返回是否处理了。 */
+  onClick: ((row: number, width: number) => boolean) | undefined;
+  click(row: number, _col: number, width: number): boolean {
+    return this.onClick?.(row, width) ?? false;
+  }
+
   setText(text: Block["text"]): void {
     this.text = text;
   }
