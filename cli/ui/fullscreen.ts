@@ -25,7 +25,7 @@ import {
 import { Input } from "./input.js";
 import { getKeybindings, type Keybinding } from "./keybindings.js";
 import { isKeyRelease } from "./keys.js";
-import { clickAt, type Frame, layoutFrame, type ScrollRegion, ScrollView } from "./layout.js";
+import { clickAt, type Frame, layoutFrame, Rows, type ScrollRegion, ScrollView } from "./layout.js";
 import type { Terminal } from "./terminal.js";
 import {
   graphemesOf,
@@ -518,7 +518,7 @@ export class TuiAltScreen extends TuiBase {
       row >= 0 && row < region.lines.length;
       row += direction
     ) {
-      if (!PROMPT.test(region.lines[row] ?? "")) continue;
+      if (!PROMPT.test(region.lines.at(row) ?? "")) continue;
       region.view.scrollTo(row);
       this.requestRender();
       return;
@@ -544,7 +544,7 @@ export class TuiAltScreen extends TuiBase {
   /** 选择点所在那一行的格子。 */
   private cellsAt(point: Point): Cell[] {
     const region = this.regionOf(point.view);
-    if (region) return this.cells((region.lines[point.row] ?? "").replace(ZONE, ""));
+    if (region) return this.cells((region.lines.at(point.row) ?? "").replace(ZONE, ""));
     const row = this.previous[point.row];
     return Array.isArray(row) ? row : [];
   }
@@ -585,7 +585,7 @@ export class TuiAltScreen extends TuiBase {
   /** 选择点所在那一行有内容的宽度。行尾之外的空白不属于任何一行,选不中。 */
   private widthAt(point: Point): number {
     const region = this.regionOf(point.view);
-    if (region) return visibleWidth((region.lines[point.row] ?? "").replace(ZONE, ""));
+    if (region) return visibleWidth((region.lines.at(point.row) ?? "").replace(ZONE, ""));
     return this.widths[point.row] ?? 0;
   }
   private lineAt(point: Point): Range {
@@ -644,7 +644,7 @@ export class TuiAltScreen extends TuiBase {
       const cells = this.cellsAt(point);
       const [from, to] = this.columns(cells, row, range, this.widthAt(point));
       // 滚动区里的内容从源文本取,制表符这样的字符原样复制;其余从屏幕上的格子取。
-      const source = this.regionOf(point.view)?.lines[row];
+      const source = this.regionOf(point.view)?.lines.at(row);
       const text =
         source === undefined
           ? cells
@@ -711,7 +711,7 @@ export class TuiAltScreen extends TuiBase {
     const width = this.terminal.columns;
     if (!clickAt(component, index, at.col, width)) return false;
     // 跟随末尾时内容变长会把点的那一行顶走:停在原处,让展开的内容出现在它下面。
-    if (region && component.render(width).length > lines.length)
+    if (region && new Rows(component, width).length > lines.length)
       region.view.scrollTo(region.view.scrollTop, { disableFollow: true });
     return true;
   }
@@ -843,7 +843,7 @@ export class TuiAltScreen extends TuiBase {
     const search = this.search;
     const region = frame.primary;
     if (!search) return false;
-    const matches = region ? findMatches(region.lines, search.query) : [];
+    const matches = region ? findMatches(region.lines.all(), search.query) : [];
     const count = matches.length;
     const pending = search.pending;
     const kept = search.selectedKey
@@ -894,11 +894,11 @@ export class TuiAltScreen extends TuiBase {
   /** 这一帧里每张图片摆在哪、露出几行。图片的记号行可能已经滚出视口上沿,只露出下半截。 */
   private placements(frame: Frame): Placement[] {
     const out: Placement[] = [];
-    const seen = new Set<string[]>();
+    const seen = new Set<object>();
     frame.sources.forEach((source, row) => {
       if (!source) return;
       const add = (index: number) => {
-        const line = source.lines[index];
+        const line = source.lines.at(index);
         const mark = line === undefined ? undefined : imageMark(line);
         if (!mark) return;
         const hidden = source.index - index;
@@ -910,7 +910,7 @@ export class TuiAltScreen extends TuiBase {
       seen.add(source.lines);
       // 这组行露出来的第一行:往上找被裁掉了记号行的图片(它下面是预留的空行)。
       for (let index = source.index - 1; index >= 0; index--) {
-        const line = source.lines[index] ?? "";
+        const line = source.lines.at(index) ?? "";
         if (imageMark(line)) add(index);
         if (line !== "") break;
       }

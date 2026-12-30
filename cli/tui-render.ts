@@ -1081,6 +1081,9 @@ function renderRequestError(
   ctx.transcript.addChild(new Block(lines.join("\n")));
 }
 
+/** 压缩前后两条比例放得下、不会折行的宽度:缩进 2、条 24、读数。 */
+const BARS_WIDTH = 60;
+
 function renderCompaction(
   ctx: TuiContext,
   e: Extract<AgentEvent, { type: "compaction" }>,
@@ -1097,20 +1100,22 @@ function renderCompaction(
     ? `  summarizing used ${fmtTok(e.usage.inputTokens)}→${fmtTok(e.usage.outputTokens)} tok · ${fmtMs(e.latencyMs)}`
     : "";
   // 两条按同一比例画,都按文字估算;整个上下文的大小要等下一次请求才有实测。
-  // 被替换的那段要重建一次上下文才量得出来,画到这一行时才做。
-  const bars = (): string => {
-    if (e.summary === undefined || e.native) return "";
+  // 被替换的那段要重建一次上下文才量得出来,露出来时才做;所以行数固定。
+  const { summary } = e;
+  const bars = (summary: string) => (): string => {
     const before = compactionChanges(ctx.log.events, index).coveredTokens;
-    const after = estimateTokens(e.summary);
+    const after = estimateTokens(summary);
     const cells = (n: number) =>
-      "█".repeat(Math.max(1, Math.round((n / Math.max(before, after)) * 24)));
-    if (before <= 0) return "";
-    return `\n  ${c.subtle(cells(before))} ${c.muted(`≈${fmtTok(before)} replaced`)}\n  ${c.notice(cells(after))} ${c.muted(`≈${fmtTok(after)} summary`)}`;
+      "█".repeat(Math.max(1, Math.round((n / Math.max(before, after, 1)) * 24)));
+    return `  ${c.subtle(cells(before))} ${c.muted(`≈${fmtTok(before)} replaced`)}\n  ${c.notice(cells(after))} ${c.muted(`≈${fmtTok(after)} summary`)}`;
   };
   ctx.note(
-    () =>
-      `${c.notice(`≈ compacted: ${parts.join(", ")}`)}${c.subtle(`${cost}  /inspect compactions shows input and replacement`)}${bars()}`,
+    `${c.notice(`≈ compacted: ${parts.join(", ")}`)}${c.subtle(`${cost}  /inspect compactions shows input and replacement`)}`,
   );
+  if (summary !== undefined && !e.native)
+    ctx.root.addChild(
+      new Block(bars(summary), { rows: (width) => (width < BARS_WIDTH ? undefined : 2) }),
+    );
 }
 
 function renderExtensionBody(

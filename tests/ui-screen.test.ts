@@ -2,7 +2,7 @@
 // 渲染器增量画出来的屏幕必须与它逐格相同(字符、样式、光标)。选择、搜索、链接按写明的结果核对。
 import * as fc from "fast-check";
 import { afterEach, expect, it, vi } from "vitest";
-import { type Component, CURSOR_MARKER } from "../cli/ui/component.js";
+import { type Component, Container, CURSOR_MARKER } from "../cli/ui/component.js";
 import { TuiAltScreen } from "../cli/ui/fullscreen.js";
 import { TuiMainScreen } from "../cli/ui/inline.js";
 import { allocate, ScrollView, VStack } from "../cli/ui/layout.js";
@@ -667,4 +667,48 @@ it("places Kitty images once, crops them while scrolling and removes them when t
     setCapabilityOverrides({});
     setCellSize({ widthPx: 9, heightPx: 18 });
   }
+});
+
+it("滚动区只画露出来的行:报得出行数的组件看不见就不画,滚到时才画,单击仍落在对的那一个", async () => {
+  const drawn: number[] = [];
+  const clicked: number[] = [];
+  const content = new Container();
+  for (let n = 0; n < 50; n++)
+    content.addChild({
+      rowCount: (width) => (width < 20 ? undefined : 2),
+      render: () => {
+        drawn.push(n);
+        return [`item ${n}`, "second row"];
+      },
+      click: () => {
+        clicked.push(n);
+        return true;
+      },
+      invalidate() {},
+    });
+  const terminal = new VirtualTerminal(30, 6);
+  const tui = new TuiAltScreen(terminal, true);
+  const scroll = new ScrollView(content, { follow: "end", primary: true });
+  tui.setLayoutRoot(new VStack([{ component: scroll, basis: 0, grow: 1 }]));
+  tui.start();
+  const frame = async () => {
+    drawn.length = 0;
+    tui.renderNow();
+    const rows = (await terminal.screen()).map((row) => row.trimEnd());
+    return { rows, drawn: [...drawn] };
+  };
+  const end = await frame();
+  expect(end.rows.slice(0, 2)).toEqual(["item 47", "second row"]);
+  expect(end.drawn).toEqual([47, 48, 49]);
+  scroll.scrollTo(21);
+  const middle = await frame();
+  expect(middle.rows[1]).toBe("item 11");
+  expect(middle.drawn).toEqual([10, 11, 12, 13]);
+  terminal.feed("\x1b[<0;3;2M");
+  terminal.feed("\x1b[<0;3;2m");
+  expect(clicked).toEqual([11]);
+  // 说不准行数的宽度照旧全画,位置不受影响。
+  terminal.resize(18, 6);
+  expect((await frame()).rows).toContain("item 11");
+  tui.stop();
 });

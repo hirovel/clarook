@@ -4,6 +4,8 @@ import { visibleWidth, wrapTextWithAnsi } from "./text.js";
 /** 一个组件:给定宽度,返回若干行。行里可以带样式序列,每行不超过给定宽度。 */
 export interface Component {
   render(width: number): string[];
+  /** 不画也能确定会画出几行;说不准就不提供或返回 undefined。滚动区靠它跳过看不见的内容,所以必须与 render 的行数一致。 */
+  rowCount?(width: number): number | undefined;
   handleInput?(data: string): void;
   /** 左键单击(没有拖动)落在它画出的第 row 行第 col 列;返回是否处理了。容器自己排版时由它转给子组件。 */
   click?(row: number, col: number, width: number): boolean;
@@ -26,6 +28,10 @@ export class Container implements Component {
   /** 画出的行就是各子组件的行依次接起来。只给行换色的子类也可以声明为真。 */
   readonly stacks: boolean = this.render === Container.prototype.render;
 
+  /** 只给行换色的子类在这里换;滚动区逐个取子组件的行时也经过它。 */
+  dress(lines: string[]): string[] {
+    return lines;
+  }
   addChild(component: Component): void {
     this.children.push(component);
   }
@@ -54,6 +60,9 @@ export class Spacer implements Component {
     this.lines = lines;
   }
   invalidate(): void {}
+  rowCount(): number {
+    return this.lines;
+  }
   render(): string[] {
     return Array.from({ length: this.lines }, () => "");
   }

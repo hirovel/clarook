@@ -31,6 +31,11 @@ class StepBlock extends Container {
     super();
   }
 
+  /** 折起的一步固定一行。 */
+  rowCount(): number | undefined {
+    return this.collapsed() ? 1 : undefined;
+  }
+
   override render(width: number): string[] {
     const summary = this.collapsed();
     return summary ? summary.render(width) : super.render(width);
@@ -190,13 +195,16 @@ function summaryText(
   selected: boolean,
 ): string | ((width: number) => string) {
   if (!step.folded) return openHeading(step, selected);
-  const { did, marks, facts: readings } = stepSummary(ctx, step);
+  // 看不见的步不取内容:恢复长会话时绝大多数折起的步从来没有被画过。
+  let summary: ReturnType<typeof stepSummary> | undefined;
   const head = selected
     ? selectedText(`${G.cursor} #${step.n}`)
     : `${c.subtle(G.fold)} ${c.muted(`#${step.n}`)}`;
   // 一步一行:读数靠右对齐,上下几步能直接比;窄屏先截短做了什么,读数保留。
   // 失败记号排在读数前面,从右边截时最后才丢;有记号的行先丢读数,给“做了什么”留出地方。
   return (width) => {
+    summary ??= stepSummary(ctx, step);
+    const { did, marks, facts: readings } = summary;
     const own = visibleWidth(head) + 2;
     const measure = (count: number) => {
       const facts = [...marks, ...readings.slice(0, count)].join(c.subtle(" · "));

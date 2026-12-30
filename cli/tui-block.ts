@@ -50,7 +50,13 @@ export class Block implements Component {
 
   constructor(
     text: string | ((width: number) => string) = "",
-    private readonly opts: { bg?: (s: string) => string; padX?: number; truncate?: boolean } = {},
+    private readonly opts: {
+      bg?: (s: string) => string;
+      padX?: number;
+      truncate?: boolean;
+      /** 正文算起来贵、行数却固定时给出:看不见就不算。折行会改变行数的宽度返回 undefined。 */
+      rows?: (width: number) => number | undefined;
+    } = {},
   ) {
     this.text = text;
   }
@@ -59,6 +65,10 @@ export class Block implements Component {
   onClick: ((row: number, width: number) => boolean) | undefined;
   click(row: number, _col: number, width: number): boolean {
     return this.onClick?.(row, width) ?? false;
+  }
+
+  rowCount(width: number): number | undefined {
+    return this.opts.rows?.(Math.max(1, width - (this.opts.padX ?? 1) * 2));
   }
 
   setText(text: Block["text"]): void {

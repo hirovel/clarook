@@ -119,8 +119,10 @@ describe("readTool 截断行为", () => {
   });
 
   it("行数截断时给出具体的续读 offset", async () => {
-    const path = tempFile(Array.from({ length: 10 }, (_, i) => `L${i + 1}`).join("\n"));
-    const read = createReadTool({ truncate: keepHead({ maxLines: 3 }) });
+    // 第 8 行的字节数超过单行上限,字数没有:不算压扁过。
+    const lines = Array.from({ length: 10 }, (_, i) => (i === 7 ? "中".repeat(60) : `L${i + 1}`));
+    const path = tempFile(lines.join("\n"));
+    const read = createReadTool({ truncate: keepHead({ maxLines: 3 }), maxLineChars: 100 });
     const out = contentText((await read.execute({ path }, ctx)).content);
     expect(out).toContain("showing lines 1-3 of 10; file has 10 lines; continue with offset=4");
   });

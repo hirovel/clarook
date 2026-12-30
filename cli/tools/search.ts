@@ -46,6 +46,8 @@ async function searchLines(
   cwd: string,
   signal: AbortSignal,
   onLine: (line: string) => boolean,
+  /** 手头这一批交完了,下一批还没到。 */
+  onPause?: () => void,
 ): Promise<Unread> {
   if (signal.aborted) throw new Error("search interrupted before starting");
   const child = spawn(rgPath, [...SEARCH_ARGS, ...args, "--", root], {
@@ -92,6 +94,7 @@ async function searchLines(
         }
       }
       rest += chunk.slice(from);
+      onPause?.();
     }
     if (rest && !stoppedAtLimit && !take(rest)) stoppedAtLimit = true;
     const code = await closed;
@@ -130,14 +133,18 @@ function globToRegExp(pattern: string): RegExp {
 
 const capLine = capLineLength(500);
 
-/** 只列文件名;补全与 glob 共享忽略规则和 20000 个文件的扫描边界。 */
+/** 只列文件名,排好序;补全与 glob 共享忽略规则和 20000 个文件的扫描边界。limited 按扫描数算,不按 keep 留下的算。 */
 export async function listFiles(
   root: string,
   signal: AbortSignal,
+  keep: (path: string) => boolean = () => true,
 ): Promise<{ paths: string[]; limited: boolean; unread: Unread }> {
   if (!existsSync(root)) return { paths: [], limited: false, unread: { count: 0, examples: [] } };
   const rootIsFile = statSync(root).isFile();
-  const paths: string[] = [];
+  // rg 边走边给,等下一批的空当里先把手头的排好,全部到齐后只剩合并几段。
+  const sorted: string[][] = [];
+  let batch: string[] = [];
+  let scanned = 0;
   let limited = false;
   const unread = await searchLines(
     ["--files"],
@@ -145,15 +152,21 @@ export async function listFiles(
     rootIsFile ? dirname(root) : root,
     signal,
     (line) => {
-      if (paths.length >= 20000) {
+      if (scanned >= 20000) {
         limited = true;
         return false;
       }
-      paths.push(shownPath(line));
+      scanned++;
+      const path = shownPath(line);
+      if (keep(path)) batch.push(path);
       return true;
     },
+    () => {
+      sorted.push(batch.sort());
+      batch = [];
+    },
   );
-  return { paths, limited, unread };
+  return { paths: sorted.concat(batch).flat().sort(), limited, unread };
 }
 
 export function createGrepTool(opts: { maxResults?: number; cwd?: string } = {}) {
@@ -252,9 +265,11 @@ export function createGlobTool(cwd = process.cwd()) {
       // 目录不存在时与 grep、read 一样报错,不说成没有匹配。
       statSync(root);
       const re = globToRegExp(args.pattern);
-      const { paths, limited: scanLimited, unread } = await listFiles(root, ctx.signal);
-      const files = paths.filter((path) => re.test(path));
-      files.sort();
+      const {
+        paths: files,
+        limited: scanLimited,
+        unread,
+      } = await listFiles(root, ctx.signal, (path) => re.test(path));
       const note = unreadNote(unread, "listed");
       if (files.length === 0)
         return textResult(

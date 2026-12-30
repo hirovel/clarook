@@ -567,6 +567,60 @@ describe("账簿折叠", () => {
     app.stop();
   });
 
+  it("滚动区按报出的行数跳过看不见的步:整屏放得下时,与从头画出的整篇逐行相同", async () => {
+    const log = new EventLog();
+    log.append({ type: "session/start", at: "", model: "m", system: "sys" });
+    const ask = () => log.append({ type: "user/message", at: "", text: "question" });
+    ask();
+    for (let i = 0; i < 6; i++) {
+      const request = log.append({
+        type: "request",
+        at: "",
+        model: "m",
+        messages: 1,
+        tools: ["read"],
+        estimatedTokens: 10,
+        reason: "turn",
+      });
+      log.append({
+        type: "assistant/message",
+        at: "",
+        request,
+        text: `reply number ${i}`,
+        toolCalls: [{ id: `c${i}`, name: "read", args: { path: `f${i}.ts` } }],
+        stopReason: "tool",
+      });
+      log.append({
+        type: "tool/result",
+        at: "",
+        callEvent: request + 1,
+        callId: `c${i}`,
+        name: "read",
+        content: "body",
+        isError: false,
+      });
+      if (i === 2)
+        log.append({ type: "compaction", at: "", summary: "short", coversFrom: 1, coversUpTo: 5 });
+    }
+    const { app, term } = boot({ log, foldSteps: 2 });
+    const body = (lines: string[]) => {
+      const rows = lines.map((line) => stripAnsi(line).trimEnd());
+      return rows.slice(
+        rows.indexOf(" › question"),
+        rows.findIndex((row) => /number 5/.test(row)),
+      );
+    };
+    for (const columns of [24, 61, 100]) {
+      term.resize(columns, 120);
+      app.tui.requestRender(true);
+      await vi.waitFor(async () =>
+        expect(body(await term.screen())).toEqual(body(app.lines(columns))),
+      );
+      expect(body(app.lines(columns)).filter((row) => row.includes("≡ #"))).toHaveLength(4);
+    }
+    app.stop();
+  });
+
   it("页头在目录后面写分支,只读文件:主检出、链接工作树的 gitdir、游离 HEAD;不在仓库里不显示", () => {
     const root = testDirectory("branch-");
     const main = join(root, "main");

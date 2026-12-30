@@ -94,21 +94,81 @@ export interface ScrollViewOptions {
   overscroll?: "chain" | "contain";
 }
 
-/** 内容里不再细分的组件与它们的起始行。自己排版的容器算一个整体;只给行换色的(stacks)照样细分。 */
-function* leaves(
+const heightOf = (component: Component, width: number): number =>
+  component.rowCount?.(width) ?? component.render(width).length;
+
+/** 内容里不再细分的组件与它们占的行。自己排版的容器算一个整体;只给行换色的(stacks)照样细分。 */
+interface Leaf {
+  component: Component;
+  from: number;
+  count: number;
+  /** 从里到外套着它的容器,各自可能给行换色。 */
+  within: readonly Container[];
+}
+function collectLeaves(
   component: Component,
   width: number,
-  from = 0,
-): Generator<{ leaf: Component; lines: string[]; from: number }> {
+  found: Leaf[] = [],
+  within: readonly Container[] = [],
+): Leaf[] {
   if (component instanceof Container && component.stacks) {
-    let at = from;
-    for (const child of component.children)
-      for (const found of leaves(child, width, at)) {
-        yield found;
-        at = found.from + found.lines.length;
-      }
-  } else yield { leaf: component, lines: component.render(width), from };
+    const inner = [component, ...within];
+    for (const child of component.children) collectLeaves(child, width, found, inner);
+  } else {
+    const last = found.at(-1);
+    const from = last ? last.from + last.count : 0;
+    found.push({ component, from, count: heightOf(component, width), within });
+  }
+  return found;
 }
+
+/** 滚动区的全部内容行:一共几行当场就知道,每一行到有人看它才画。 */
+export class Rows {
+  readonly length: number;
+  private readonly leaves: Leaf[];
+  private readonly drawn = new Map<Leaf, string[]>();
+
+  constructor(
+    component: Component,
+    private readonly width: number,
+  ) {
+    this.leaves = collectLeaves(component, width);
+    const last = this.leaves.at(-1);
+    this.length = last ? last.from + last.count : 0;
+  }
+
+  private linesOf(leaf: Leaf): string[] {
+    let lines = this.drawn.get(leaf);
+    if (!lines) {
+      lines = leaf.within.reduce(
+        (all, container) => container.dress(all),
+        leaf.component.render(this.width),
+      );
+      this.drawn.set(leaf, lines);
+    }
+    return lines;
+  }
+  at(row: number): string | undefined {
+    if (row < 0 || row >= this.length) return undefined;
+    let low = 0;
+    let high = this.leaves.length - 1;
+    // 最后一个起点不超过 row 的;没有行的组件与后一个起点相同,取靠后的。
+    while (low < high) {
+      const middle = (low + high + 1) >>> 1;
+      if ((this.leaves[middle] as Leaf).from <= row) low = middle;
+      else high = middle - 1;
+    }
+    const leaf = this.leaves[low] as Leaf;
+    return this.linesOf(leaf)[row - leaf.from];
+  }
+  /** 搜索要看每一行。 */
+  all(): string[] {
+    const lines: string[] = [];
+    for (const leaf of this.leaves) for (const line of this.linesOf(leaf)) lines.push(line);
+    return lines;
+  }
+}
+
 /** 把单击交给第 row 行所在的组件;返回是否有组件处理。 */
 export function clickAt(component: Component, row: number, col: number, width: number): boolean {
   if (component instanceof Container && component.stacks)
@@ -124,7 +184,7 @@ export function clickChildren(
 ): boolean {
   let at = row;
   for (const child of children) {
-    const height = child.render(width).length;
+    const height = heightOf(child, width);
     if (at < height) return clickAt(child, at, col, width);
     at -= height;
   }
@@ -212,11 +272,11 @@ export class ScrollView implements Component {
     if (this.following || this.top === 0) this.mark = undefined;
     else if (this.width && this.mark?.top !== this.top) {
       this.mark = undefined;
-      for (const { leaf, lines, from } of leaves(this.child, this.width)) {
-        if (this.top >= from + lines.length) continue;
-        const above = lines.slice(0, this.top - from);
+      for (const { component, from, count } of collectLeaves(this.child, this.width)) {
+        if (this.top >= from + count) continue;
+        const above = component.render(this.width).slice(0, this.top - from);
         this.mark = {
-          leaf,
+          leaf: component,
           ink: above.reduce((sum, line) => sum + inked(line), 0),
           top: this.top,
         };
@@ -225,8 +285,9 @@ export class ScrollView implements Component {
     }
     this.width = width;
     if (!this.mark) return;
-    for (const { leaf, lines, from } of leaves(this.child, width)) {
-      if (leaf !== this.mark.leaf) continue;
+    for (const { component, from } of collectLeaves(this.child, width)) {
+      if (component !== this.mark.leaf) continue;
+      const lines = component.render(width);
       let ink = 0;
       const row = lines.findIndex((line) => {
         ink += inked(line);
@@ -263,7 +324,7 @@ export interface ScrollRegion {
   view: ScrollView;
   top: number;
   height: number;
-  lines: string[];
+  lines: Rows;
 }
 /** 屏幕上的一行来自哪里:哪个滚动区的第几行内容;不在滚动区里时 region 为空。 */
 export interface RowSource {
@@ -273,7 +334,7 @@ export interface RowSource {
   /** 画出这组行的组件。 */
   component: Component;
   /** 它所属的那组行(滚动区的内容,或一个普通组件的输出)。 */
-  lines: string[];
+  lines: string[] | Rows;
   /** 这组行在屏幕上还能往下画到哪一行(不含)。 */
   bottom: number;
 }
@@ -305,9 +366,15 @@ export function layoutFrame(root: Component, width: number, height: number): Fra
     }
     return lines;
   };
-  const contentOf = (view: ScrollView): string[] => {
-    view.rewrap(width);
-    return linesOf(view.child);
+  const contents = new Map<ScrollView, Rows>();
+  const contentOf = (view: ScrollView): Rows => {
+    let rows = contents.get(view);
+    if (!rows) {
+      view.rewrap(width);
+      rows = new Rows(view.child, width);
+      contents.set(view, rows);
+    }
+    return rows;
   };
   const natural = (component: Component): number =>
     component instanceof VStack
@@ -318,7 +385,7 @@ export function layoutFrame(root: Component, width: number, height: number): Fra
       : (component instanceof ScrollView ? contentOf(component) : linesOf(component)).length;
   const paint = (
     component: Component,
-    lines: string[],
+    lines: string[] | Rows,
     offset: number,
     top: number,
     rows: number,
@@ -327,7 +394,7 @@ export function layoutFrame(root: Component, width: number, height: number): Fra
     const bottom = Math.min(frame.height, top + rows);
     for (let row = Math.max(0, top); row < bottom; row++) {
       const index = offset + row - top;
-      const line = lines[index];
+      const line = lines.at(index);
       if (line === undefined) continue;
       frame.rows[row] = line;
       frame.sources[row] = { ...(region && { region }), component, index, lines, bottom };

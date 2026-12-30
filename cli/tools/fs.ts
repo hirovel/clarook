@@ -278,29 +278,21 @@ export function createReadTool(
               ctx.output?.write(text),
             )
           : undefined;
-      const whole = range ? undefined : readFileSync(path, "utf8");
-      const allLines = whole?.split("\n");
-      const slice =
-        range?.lines ??
-        allLines?.slice(start - 1, limit === undefined ? undefined : start - 1 + limit) ??
-        [];
-      if (slice.length === 0 && allLines && start > allLines.length) {
-        throw new Error(
-          `offset ${start} is beyond the end of the file (${allLines.length} lines).`,
-        );
-      }
-      if (slice.length === 0 && range?.total !== undefined && start > range.total) {
-        throw new Error(`offset ${start} is beyond the end of the file (${range.total} lines).`);
-      }
-      if (!range)
-        ctx.output?.write(slice.length === allLines?.length ? (whole ?? "") : slice.join("\n"));
-      const lineClipped = range?.clipped ?? slice.some((line) => line.length > maxLineChars);
+      const picked = range
+        ? undefined
+        : pickLines(readFileSync(path), start, limit, truncate.maxLines, maxLineChars);
+      const total = range?.total ?? picked?.total;
+      const count = range?.lines.length ?? picked?.count ?? 0;
+      if (count === 0 && total !== undefined && start > total)
+        throw new Error(`offset ${start} is beyond the end of the file (${total} lines).`);
+      if (picked) ctx.output?.write(picked.body);
+      const lineClipped = range?.clipped ?? picked?.clipped ?? false;
       // 只看开头几行的策略用不到后面的:几万行的文件不必逐行编号再丢掉。
-      const seen = truncate.maxLines === undefined ? slice : slice.slice(0, truncate.maxLines);
+      const seen = range ? range.lines.slice(0, truncate.maxLines) : (picked?.lines ?? []);
       const numberedLines = seen.map((l, i) => `${start + i}\t${range ? l : capLine(l)}`);
       const numbered = numberedLines.join("\n");
       const limits = {
-        ...(seen.length < slice.length && { totalLines: slice.length }),
+        ...(seen.length < count && { totalLines: count }),
         ...(args.maxOutputBytes && { maxBytes: args.maxOutputBytes }),
       };
       // 没有要另说的就不传:自定义策略会把传来的限制当成用户指定的。
@@ -309,16 +301,11 @@ export function createReadTool(
       const lineNote = lineClipped
         ? `\n[one or more lines shortened; raise maxOutputBytes to see more of each line${source}]`
         : "";
-      if (
-        !t.truncated &&
-        !range?.more &&
-        (allLines === undefined || start - 1 + slice.length >= allLines.length)
-      )
+      if (!t.truncated && !range?.more && (!picked || start - 1 + count >= picked.total))
         return readText(t.text + lineNote);
       const shownLines = t.text.split("\n");
       const completeLines =
         !lineClipped && shownLines.every((line, i) => line === numberedLines[i]);
-      const total = range?.total ?? allLines?.length;
       const next = completeLines
         ? `continue with offset=${start + shownLines.length}`
         : lineClipped
@@ -331,6 +318,42 @@ export function createReadTool(
   });
   builtinReads.add(tool.execute);
   return tool;
+}
+
+/**
+ * 一遍扫过全文:按字节数出总行数,只解码要显示的那几行(keep 不给就是选中的全部)。
+ * body 是选中范围的原文;clipped 表示范围里有超过 maxChars 的行。
+ */
+function pickLines(
+  bytes: Buffer,
+  start: number,
+  limit = Number.POSITIVE_INFINITY,
+  keep = Number.POSITIVE_INFINITY,
+  maxChars: number,
+) {
+  let total = 0;
+  let count = 0;
+  let clipped = false;
+  let first = 0;
+  let shown = 0;
+  let last = 0;
+  for (let at = 0; at >= 0; ) {
+    const newline = bytes.indexOf(10, at);
+    const end = newline < 0 ? bytes.length : newline;
+    total++;
+    if (total >= start && count < limit) {
+      if (count++ === 0) first = at;
+      last = end;
+      if (count <= keep) shown = end;
+      // 字数不会超过字节数:只有字节数超了的行才要解码来量。
+      else if (!clipped && end - at > maxChars)
+        clipped = bytes.toString("utf8", at, end).length > maxChars;
+    }
+    at = newline < 0 ? -1 : newline + 1;
+  }
+  const lines = count ? bytes.toString("utf8", first, shown).split("\n") : [];
+  clipped ||= lines.some((line) => line.length > maxChars);
+  return { lines, total, count, clipped, body: bytes.subarray(first, last) };
 }
 
 /** 目录列举:目录在前并以 / 结尾,文件带字节数;空目录说明。 */
