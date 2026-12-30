@@ -531,6 +531,21 @@ describe("账簿折叠", () => {
       await click("one two", 1, 4);
       term.feed("X");
       expect(app.draft()).toBe("one Xtwo");
+      // 按下与松开之间来了新内容,画面往上滚了:鼠标没动仍是单击,作用在按下的那一行。
+      app.setDraft("");
+      term.feed("\x1b");
+      for (let i = 0; i < 30; i++) await app.command(`/nosuch${i}`);
+      await app.submit("again");
+      const copied = term.raw.join("").split("]52;c;").length;
+      const seen = await screen();
+      const y = seen.findIndex((line) => line.includes("≡ #4"));
+      expect(y).toBeGreaterThan(0);
+      term.feed(`\x1b[<0;5;${y + 1}M`);
+      await app.command("/nosuch");
+      expect((await screen())[y]).not.toContain("≡ #4");
+      term.feed(`\x1b[<0;5;${y + 1}m`);
+      expect((await screen()).join("\n")).toContain("── #4");
+      expect(term.raw.join("").split("]52;c;")).toHaveLength(copied);
       app.stop();
     },
   );
