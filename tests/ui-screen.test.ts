@@ -672,13 +672,15 @@ it("places Kitty images once, crops them while scrolling and removes them when t
 it("滚动区只画露出来的行:报得出行数的组件看不见就不画,滚到时才画,单击仍落在对的那一个", async () => {
   const drawn: number[] = [];
   const clicked: number[] = [];
+  const copied: string[] = [];
+  let second = "second row";
   const content = new Container();
   for (let n = 0; n < 50; n++)
     content.addChild({
       rowCount: (width) => (width < 20 ? undefined : 2),
       render: () => {
         drawn.push(n);
-        return [`item ${n}`, "second row"];
+        return [`item ${n}`, second];
       },
       click: () => {
         clicked.push(n);
@@ -687,7 +689,9 @@ it("滚动区只画露出来的行:报得出行数的组件看不见就不画,�
       invalidate() {},
     });
   const terminal = new VirtualTerminal(30, 6);
-  const tui = new TuiAltScreen(terminal, true);
+  const tui = new TuiAltScreen(terminal, true, {
+    copySelection: async (text) => copied.push(text) > 0,
+  });
   const scroll = new ScrollView(content, { follow: "end", primary: true });
   tui.setLayoutRoot(new VStack([{ component: scroll, basis: 0, grow: 1 }]));
   tui.start();
@@ -707,6 +711,24 @@ it("滚动区只画露出来的行:报得出行数的组件看不见就不画,�
   terminal.feed("\x1b[<0;3;2M");
   terminal.feed("\x1b[<0;3;2m");
   expect(clicked).toEqual([11]);
+  // 拖选跨屏时,松手前内容刚变、还没重画:复制的是屏幕上那一帧的文字,滚出去的几行也一样。
+  terminal.feed("\x1b[<0;1;2M");
+  terminal.feed("\x1b[<32;3;3M");
+  await frame();
+  scroll.scrollTo(33);
+  await frame();
+  terminal.feed("\x1b[<32;30;2M");
+  await frame();
+  second = "changed";
+  terminal.feed("\x1b[<0;30;2m");
+  expect(copied[0]?.split("\n").slice(0, 4)).toEqual([
+    "item 11",
+    "second row",
+    "item 12",
+    "second row",
+  ]);
+  expect(copied[0]).not.toContain("changed");
+  scroll.scrollTo(21);
   // 说不准行数的宽度照旧全画,位置不受影响。
   terminal.resize(18, 6);
   expect((await frame()).rows).toContain("item 11");

@@ -945,7 +945,8 @@ export async function startTuiSession(options: {
           // 只读视图换成同一个会话准备好的视图(启动恢复):内容马上由新视图整屏重画,不再抄进终端回滚。
           // 全屏模式下同一会话重载也一样;换到别的会话时照旧抄一份。
           const sameHistory =
-            old.session.sessionFile === session.sessionFile &&
+            // --resume 给的可以是相对路径,准备好的那份总是绝对路径。
+            resolve(old.session.sessionFile) === resolve(session.sessionFile) &&
             (!old.runtime || (reloading && isViewportTUI(old.view.tui)));
           old.view.stop(sameHistory ? { preserveScreen: true } : undefined);
           let view: TuiApp | undefined;

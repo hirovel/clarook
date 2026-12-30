@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -47,7 +47,7 @@ import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
 import { contentText } from "../src/tool-result.js";
 import { testImage } from "./helpers/image.js";
 import { testDirectory } from "./helpers/setup.js";
-import { VirtualTerminal } from "./helpers/virtual-terminal.js";
+import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 vi.mock("node:fs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs")>()),
@@ -1717,7 +1717,9 @@ describe("setup data and persistence", () => {
       const beforeRestore = requests;
       const restoredTerminal = new VirtualTerminal(60, 24);
       // 命令行这一次明确给的强度盖过会话记录(与 once 的恢复相同);ready 在新视图接手时为 true。
-      const restartArgv = ["--resume", original, "--effort", "high"];
+      // 路径里多一段 ./,与准备好的那份写法不同:仍是同一个会话。
+      const spelled = `${dirname(original)}${sep}.${sep}${basename(original)}`;
+      const restartArgv = ["--resume", spelled, "--effort", "high"];
       const restarted = await startTuiSession({
         boot,
         args: boot.resolve(parseCommonArgs(restartArgv)),
@@ -1727,6 +1729,9 @@ describe("setup data and persistence", () => {
       });
       try {
         expect(await restarted.ready).toBe(true);
+        // 只读视图原地换成正式视图,不把整段对话抄进终端回滚。
+        const [, left = ""] = restoredTerminal.raw.join("").split("\x1b[?1049l");
+        expect(stripAnsi(left.split("\x1b[?1049h")[0] ?? "").trim()).toBe("");
         expect(restarted.app().setup().values.effort).toBe("high");
         await vi.waitFor(() => expect(restarted.app().draft()).toBe("a recovered draft"));
         expect(requests).toBe(beforeRestore);

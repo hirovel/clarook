@@ -161,6 +161,11 @@ export class Rows {
     const leaf = this.leaves[low] as Leaf;
     return this.linesOf(leaf)[row - leaf.from];
   }
+  /** 先画好第 from 到 to 行:之后内容变了,从这里取到的仍是此刻的样子。 */
+  hold(from: number, to: number): void {
+    for (const leaf of this.leaves)
+      if (leaf.count > 0 && leaf.from <= to && leaf.from + leaf.count > from) this.linesOf(leaf);
+  }
   /** 搜索要看每一行。 */
   all(): string[] {
     const lines: string[] = [];

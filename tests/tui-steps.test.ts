@@ -619,6 +619,16 @@ describe("账簿折叠", () => {
       expect(body(app.lines(columns)).filter((row) => row.includes("≡ #"))).toHaveLength(4);
     }
     app.stop();
+
+    // 折起的步看见时才读;记录坏了要在打开会话时就报,不能等滚到那里。
+    const damaged = new EventLog();
+    for (const event of log.events)
+      damaged.append(
+        event.type === "assistant/message" && event.text.endsWith("0")
+          ? ({ ...event, toolCalls: [{ id: "c0", name: 5, args: {} }] } as unknown as AgentEvent)
+          : event,
+      );
+    expect(() => boot({ log: damaged, foldSteps: 2 })).toThrow("Invalid tool call in event 3");
   });
 
   it("页头在目录后面写分支,只读文件:主检出、链接工作树的 gitdir、游离 HEAD;不在仓库里不显示", () => {

@@ -703,6 +703,8 @@ function renderAssistant(
     }
   }
   for (const tc of e.toolCalls) {
+    // 折起的步到看见时才读内容。名字不是文字的记录在这里就报,不留到滚动时才出错。
+    if (typeof tc?.name !== "string") throw new Error(`Invalid tool call in event ${index}`);
     const { box, fold } = openCall(ctx, transcript, index, tc.id, (outcome) =>
       callLine(tc.name, formatArgs(tc.args, { cwd }), outcome),
     );

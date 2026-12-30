@@ -1023,6 +1023,8 @@ export class TuiAltScreen extends TuiBase {
     const range = this.selection();
     if (range) {
       const region = frame.regions.find((each) => each.view === range.start.view);
+      // 复制的是这一帧的文字:选区滚出屏幕的部分也在这一帧画好,下一帧之前折起的步不影响它。
+      region?.lines.hold(range.start.row, range.end.row);
       const offset = region ? region.top - region.view.scrollTop : 0;
       const top = region ? region.top : 0;
       const bottom = region ? region.top + region.height : height;
