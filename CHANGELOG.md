@@ -24,7 +24,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - `/pipeline` shows about how many tokens compacting now would replace, or why nothing can be compacted. `/compact` writes the same estimate before it starts.
 - A sub-agent in `/tasks` opens on its outcome: state, time, requests, cost, failure reason and result, or what it is doing now. IDs, paths and the full brief moved to **Details**. Its log is divided by request and drawn like the conversation; `Ctrl+O` shows every record.
 - `t` on a request opens it on the timeline, and `Enter` on a timeline row opens that request.
-- Long sessions stay fast: at 3,000 steps the work between two requests takes less than a fifth of the time it did, and it hardly grows with the length of the session. Resuming a session of 830 steps takes about a third less time, a long reply is no longer drawn again from its start for every new piece, `/inspect usage` opens about five times faster, `/session resume` lists 300 sessions in half the time, and large `/diff` views, reads of large files and file lists are quicker.
+- Long sessions stay fast: at 3,000 steps the work between two requests takes less than a fifth of the time it did, and it hardly grows with the length of the session. Resuming a session of 830 steps takes about a third less time and draws only what is on screen, a long reply is no longer drawn again from its start for every new piece, `/inspect usage` opens about five times faster, `/session resume` lists 300 sessions in half the time, and large `/diff` views, reads of large files and file lists are quicker.
 - **Edit and resend** in `/session tree` goes back to just before one of your messages and puts its text and images into the input. The earlier route stays in the tree.
 - Alt+R, or **Search earlier inputs** in the palette, searches what you typed in this folder in this and earlier sessions and puts the chosen text into the input.
 - The mouse works on more than links in fullscreen mode: a click opens a folded step, opens one shortened result, or moves the cursor in the input. Clicking the heading of an open step, or the line of the call, folds it again.
@@ -54,6 +54,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- `--resume` with a relative path no longer copies the whole conversation into the terminal's scrollback when the session opens.
 - Approving a project's resources when Clarook starts puts its settings and theme in use at once, also when you resume a session. Before, a resumed session used neither until the next start, and a new session kept the old theme.
 - Approving a project whose `settings.json` names extension files no longer ends the start with `was not prepared`.
 - When you resume a session in a trusted folder, `--model`, `--effort` and the other options you give on the command line win over the project's settings, as the manual says.
