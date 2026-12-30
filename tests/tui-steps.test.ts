@@ -629,6 +629,12 @@ describe("账簿折叠", () => {
           : event,
       );
     expect(() => boot({ log: damaged, foldSteps: 2 })).toThrow("Invalid tool call in event 3");
+    const listless = new EventLog();
+    for (const event of log.events)
+      listless.append(
+        event.type === "request" ? ({ ...event, tools: null } as unknown as AgentEvent) : event,
+      );
+    expect(() => boot({ log: listless, foldSteps: 2 })).toThrow("Invalid tool list in event 2");
   });
 
   it("页头在目录后面写分支,只读文件:主检出、链接工作树的 gitdir、游离 HEAD;不在仓库里不显示", () => {

@@ -5,7 +5,7 @@ import { isWhitespace, KillRing, wordBackward, wordForward } from "./editing.js"
 import { getKeybindings, type Keybinding } from "./keybindings.js";
 import { decodePrintableKey, matchesKey, PASTE_END, PASTE_START } from "./keys.js";
 import { SelectList, type SelectListTheme } from "./select-list.js";
-import { CJK, graphemes, sliceByColumn, visibleWidth, words } from "./text.js";
+import { BEFORE_AT, CJK, graphemes, sliceByColumn, visibleWidth, words } from "./text.js";
 
 export interface EditorTheme {
   borderColor: (text: string) => string;
@@ -154,6 +154,7 @@ interface Snapshot {
   restored?: () => void;
 }
 
+const AT_START = new RegExp(`${BEFORE_AT}@$`, "u");
 const escapeClass = (value: string): string => value.replace(/[\\^$.*+?()[\]{}|-]/g, "\\$&");
 const clampCount = (
   value: number | undefined,
@@ -596,9 +597,9 @@ export class Editor implements EditorComponent, Focusable {
     const before = this.before;
     if (text === "/" && this.atMessageStart()) this.request(false, false);
     else if (this.triggers.includes(text)) {
-      // 触发字符要在行首或空白之后才算。
-      const previous = before[before.length - 2];
-      if (before.length === 1 || previous === " " || previous === "\t") this.request(false, false);
+      // 触发字符要在行首或空白之后才算;@ 见 BEFORE_AT。
+      if (text === "@" ? AT_START.test(before) : /(?:^|[ \t]).$/.test(before))
+        this.request(false, false);
     } else if (/[a-zA-Z0-9.\-_]/.test(text)) this.requestIfInContext();
   }
   private requestIfInContext(): void {
@@ -781,14 +782,16 @@ export class Editor implements EditorComponent, Focusable {
       if (char.length === 1 && char !== "/" && !isWhitespace(char) && !next.includes(char))
         next.push(char);
     this.triggers = next;
-    const all = next.map(escapeClass).join("");
     const others = next
       .filter((char) => char !== "@")
       .map(escapeClass)
       .join("");
-    this.triggerPattern = new RegExp(`(?:^|[\\s])[${all}][^\\s]*$`);
+    this.triggerPattern = new RegExp(`(?:^|\\s)[${others}]\\S*$|${BEFORE_AT}@\\S*$`, "u");
     // 文件引用每敲一个字都要查一次磁盘,稍等一下再查。
-    this.debouncePattern = new RegExp(`(?:^|[ \\t])(?:@(?:"[^"]*|[^\\s]*)|[${others}][^\\s]*)$`);
+    this.debouncePattern = new RegExp(
+      `${BEFORE_AT}@(?:"[^"]*|\\S*)$|(?:^|[ \\t])[${others}]\\S*$`,
+      "u",
+    );
   }
   /** 斜线命令只在第一行有效。 */
   private inCommand(before: string): boolean {

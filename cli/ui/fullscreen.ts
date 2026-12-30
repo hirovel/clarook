@@ -376,7 +376,15 @@ export class TuiAltScreen extends TuiBase {
     // 退出后把整篇内容留在终端的回滚里,关掉程序还能往上翻。
     const width = Math.max(1, this.terminal.columns);
     let out = `${SYNC_BEGIN}${ALT_OFF}${WRAP_OFF}`;
-    this.render(width).forEach((line, row) => {
+    let lines: string[];
+    try {
+      lines = this.render(width);
+    } catch (error) {
+      // 抄不成只说原因:退出和换会话都要走完,终端也要收回。
+      const reason = error instanceof Error ? error.message : String(error);
+      lines = [`The conversation could not be copied here: ${reason}`];
+    }
+    lines.forEach((line, row) => {
       const text = isImageLine(line) ? "" : cellsToLine(lineToCells(line.replace(ZONE, ""), width));
       out += `${row > 0 ? "\r\n" : ""}\r${ESC}[2K${text}`;
     });

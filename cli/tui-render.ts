@@ -907,6 +907,8 @@ function renderRequest(
   e: Extract<AgentEvent, { type: "request" }>,
   index: number,
 ): void {
+  // 说明行推迟到看见时才算;清单坏了在这里就报。
+  if (!Array.isArray(e.tools)) throw new Error(`Invalid tool list in event ${index}`);
   const { log, agent, req } = ctx;
   req.count += 1;
   req.lastIndex = index;

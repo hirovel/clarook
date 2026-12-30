@@ -54,6 +54,10 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- `@path` is attached when punctuation follows it, as in `see @src/a.ts, then` or `(@a.ts)`, and when it follows Chinese, Japanese or Korean text without a space. Before, the file was left out without a word. Completion opens in the same places.
+- Requests to a provider follow a redirect only within the same address. Before, a redirect to another host received the conversation, and with the Anthropic protocol the API key.
+- Opening a long session with folding turned off takes about half the time.
+- A damaged session file whose tool list or tool call cannot be read is reported when the session opens.
 - `--resume` with a relative path no longer copies the whole conversation into the terminal's scrollback when the session opens.
 - Approving a project's resources when Clarook starts puts its settings and theme in use at once, also when you resume a session. Before, a resumed session used neither until the next start, and a new session kept the old theme.
 - Approving a project whose `settings.json` names extension files no longer ends the start with `was not prepared`.

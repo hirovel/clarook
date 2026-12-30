@@ -24,6 +24,9 @@ describe("文件补全路径规则", () => {
     const relativeBase = [".", "docs", "deep", ""].join(sep);
     for (const [input, expected] of [
       [`@${relativeBase}no`, `@${relativeBase}notes.txt`],
+      // 中文与前括号后面不写空格也算,与附件认的一样。
+      [`看@${relativeBase}no`, `@${relativeBase}notes.txt`],
+      [`(@${relativeBase}no`, `@${relativeBase}notes.txt`],
       [`@${root}/docs/deep/no`, `@${root}/docs/deep/notes.txt`],
     ] as const) {
       const suggestions = await provider.getSuggestions([input], 0, input.length, options);

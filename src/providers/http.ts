@@ -1,4 +1,5 @@
 import { cancellable } from "../cancellable.js";
+import { fetchWithinOrigin } from "../origin-fetch.js";
 import type { ProviderRequestRewrite, ProviderResponseInfo } from "../provider.js";
 import {
   CREDENTIAL_HEADER,
@@ -32,6 +33,18 @@ export function sendableHeaders(headers: Record<string, string>): Record<string,
   return headers;
 }
 
+/** 密钥与对话内容只发给配置里的地址。 */
+const send = (url: string, init: RequestInit) =>
+  fetchWithinOrigin(
+    url,
+    init,
+    (target, status) =>
+      new ProviderError(
+        `The provider redirected to ${target} (HTTP ${status}), which was not followed. If you trust that address, set it as this provider's baseUrl.`,
+        { retryable: false },
+      ),
+  );
+
 export async function recordedFetch(
   url: string,
   init: RequestInit & { headers?: Record<string, string> },
@@ -40,7 +53,7 @@ export async function recordedFetch(
   sendableHeaders(init.headers ?? {});
   if (!record)
     return {
-      response: await withoutCredentials(await fetch(url, init), init),
+      response: await withoutCredentials(await send(url, init), init),
       saved: Promise.resolve(),
       done() {},
     };
@@ -70,7 +83,7 @@ export async function recordedFetch(
   };
   try {
     init.signal?.throwIfAborted();
-    const res = await withoutCredentials(await fetch(url, init), init);
+    const res = await withoutCredentials(await send(url, init), init);
     capture.response(res.status, res.headers.get("content-type") ?? "");
     if (!res.body) {
       end("complete");
@@ -289,7 +302,7 @@ export async function fetchModelIds(
   signal?: AbortSignal,
 ): Promise<string[]> {
   const init = { headers: sendableHeaders(headers), signal: signal ?? null };
-  const res = await withoutCredentials(await fetch(url, init), init);
+  const res = await withoutCredentials(await send(url, init), init);
   if (!res.ok) {
     throw new ProviderError(`provider ${res.status}: ${await res.text()}`, { status: res.status });
   }

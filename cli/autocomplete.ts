@@ -6,6 +6,7 @@ import {
   CombinedAutocompleteProvider,
   type SlashCommand,
 } from "./ui/index.js";
+import { BEFORE_AT } from "./ui/text.js";
 
 /** 名字与输入有多近:整名(可不写扩展名)、名字开头、名字中间,最后才是只有上级目录里有。 */
 function closeness(path: string, query: string): number | undefined {
@@ -14,6 +15,8 @@ function closeness(path: string, query: string): number | undefined {
   if (name === query || name.startsWith(`${query}.`)) return 0;
   return name.startsWith(query) ? 1 : name.includes(query) ? 2 : 3;
 }
+
+const FILE_PREFIX = new RegExp(`${BEFORE_AT}(@(?:"[^"]*|'[^']*|[^\\s@"'\`<>]*))$`, "u");
 
 /** @ 只查文件名;命令和普通路径仍使用编辑器的公开补全接口。 */
 export function createAutocompleteProvider(
@@ -24,7 +27,7 @@ export function createAutocompleteProvider(
   return {
     async getSuggestions(lines, cursorLine, cursorCol, options) {
       const beforeCursor = (lines[cursorLine] ?? "").slice(0, cursorCol);
-      const prefix = /(?:^|\s)(@(?:"[^"]*|'[^']*|[^\s@"'`<>]*))$/.exec(beforeCursor)?.[1];
+      const prefix = FILE_PREFIX.exec(beforeCursor)?.[1];
       if (!prefix) {
         const commandName = /^\/([^ ]+) /.exec(beforeCursor)?.[1];
         // 编辑器把参数Tab当作强制文件补全;提供回调的命令仍须遵守参数回调的空结果。

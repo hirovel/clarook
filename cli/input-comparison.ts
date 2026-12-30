@@ -166,7 +166,9 @@ export function compareInputs(
       ? isDeepStrictEqual(before.native, after.native) &&
         before.messages.every((message, i) => {
           const next = after.messages[i];
-          return next && isDeepStrictEqual(replayState(message), replayState(next));
+          return (
+            next && (message === next || isDeepStrictEqual(replayState(message), replayState(next)))
+          );
         })
         ? "same"
         : "changed"

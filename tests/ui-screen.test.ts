@@ -729,6 +729,28 @@ it("滚动区只画露出来的行:报得出行数的组件看不见就不画,�
   ]);
   expect(copied[0]).not.toContain("changed");
   scroll.scrollTo(21);
+  // 退出时抄进终端的整篇画不出来:说一行原因,终端照样收回。
+  const broken = new VirtualTerminal(60, 6);
+  const failing = new TuiAltScreen(broken, true);
+  let fails = false;
+  failing.setLayoutRoot(
+    new VStack([
+      {
+        component: {
+          render: () => {
+            if (fails) throw new Error("bad event");
+            return ["fine"];
+          },
+          invalidate() {},
+        },
+      },
+    ]),
+  );
+  failing.start();
+  failing.renderNow();
+  fails = true;
+  failing.stop();
+  expect(await broken.screen()).toContain("The conversation could not be copied here: bad event");
   // 说不准行数的宽度照旧全画,位置不受影响。
   terminal.resize(18, 6);
   expect((await frame()).rows).toContain("item 11");

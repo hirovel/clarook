@@ -465,6 +465,22 @@ it("completes commands and paths", async () => {
     ]);
     expect(await type(at, LEFT)).toHaveLength(1);
     expect(await type(start(), ..."/nothing", "\t")).toEqual(["/nothing|"]);
+    // @ 随敲随列:中文与前括号后面不用先敲空格,邮箱里的不算。
+    for (const [typed, shown] of [
+      ["看@", true],
+      ["(@", true],
+      ["see @", true],
+      ["me@", false],
+    ] as const) {
+      const { editor } = open();
+      editor.setAutocompleteProvider({
+        getSuggestions: async () => ({ items: [{ value: "@a.ts", label: "a.ts" }], prefix: "@" }),
+        applyCompletion: (lines, cursorLine, cursorCol) => ({ lines, cursorLine, cursorCol }),
+      });
+      for (const data of typed) editor.handleInput(data);
+      await settle(editor);
+      expect([typed, editor.isShowingAutocomplete()]).toEqual([typed, shown]);
+    }
     // 绝对路径与命令参数也以斜线开头:Enter 只接受补全,不提交。
     for (const typed of [`look at ${root}/src/al`, `/open ${root}/src/al`]) {
       const { editor, submitted } = open();

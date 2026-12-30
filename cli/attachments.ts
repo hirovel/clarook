@@ -2,6 +2,7 @@
 // 附上的内容就是用户消息的一部分:落盘、上屏、检视器里都完整可见,没有隐藏的注入。
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { BEFORE_AT } from "./ui/text.js";
 
 export const ATTACH_MAX_BYTES = 50 * 1024;
 
@@ -18,8 +19,13 @@ export type Attachment = {
 
 // 引号明确界定含空格的路径,不从后续自然语言猜测文件名。
 // 补全含空格的路径会加上引号,行号接在引号后面。
-const FILE_REF =
-  /(^|\s)@(?:"([^"\r\n]+)"(#\d+(?:-\d+)?)?|'([^'\r\n]+)'(#\d+(?:-\d+)?)?|([^\s@"'`<>]+))/g;
+const FILE_REF = new RegExp(
+  `${BEFORE_AT}@(?:"([^"\\r\\n]+)"(#\\d+(?:-\\d+)?)?|'([^'\\r\\n]+)'(#\\d+(?:-\\d+)?)?|([^\\s@"'\`<>]+))`,
+  "gu",
+);
+/** 没有引号的路径后面跟着的句子:从第一个全角标点起,或末尾的半角标点。 */
+const AFTER_REF =
+  /[\uff0c\u3002\u3001\uff1b\uff1a\uff01\uff1f\u2026\uff08\uff09\u3008-\u3011\u2018\u2019\u201c\u201d].*$|[,.;:!?)\]}]+$/u;
 
 /** 只附几行:a.ts#12-20,一行写 a.ts#12。名字本来就这样的文件优先,整份附上。 */
 const LINES = /#(\d+)(?:-(\d+))?$/;
@@ -126,9 +132,16 @@ export function typedPart(sent: string): { text: string; unnamed: boolean } {
   return { text: body.slice(0, first), unnamed: true };
 }
 
-/** source 里的 @引用,按出现顺序。 */
+/**
+ * source 里的 @引用,按出现顺序。没有引号又连着标点的给两个:照原样的,和去掉标点的;
+ * 文件名里可以有标点,哪一个指着文件由调用方看。
+ */
 export function fileRefs(source: string): string[] {
-  return [...source.matchAll(FILE_REF)].map((m) => `${m[2] ?? m[4] ?? m[6]}${m[3] ?? m[5] ?? ""}`);
+  return [...source.matchAll(FILE_REF)].flatMap(([, double, a, single, b, bare]) => {
+    if (bare === undefined) return [`${double ?? single}${a ?? b ?? ""}`];
+    const path = bare.replace(AFTER_REF, "").replace(AFTER_REF, "");
+    return path && path !== bare ? [bare, path] : [bare];
+  });
 }
 
 const isFile = (path: string): boolean => {

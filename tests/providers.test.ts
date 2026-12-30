@@ -71,6 +71,13 @@ describe("摘要请求隔离", () => {
     let fail = false;
     const headers: http.IncomingHttpHeaders[] = [];
     const server = http.createServer((req, res) => {
+      const [, moved, rest] = /^\/(here|elsewhere)(\/.*)$/.exec(req.url ?? "") ?? [];
+      if (moved) {
+        const host = moved === "here" ? "" : `http://localhost:${req.socket.localPort}`;
+        req.resume();
+        res.writeHead(307, { location: `${host}${rest}?token=secret` }).end();
+        return;
+      }
       headers.push(req.headers);
       let raw = "";
       req.on("data", (chunk) => {
@@ -151,6 +158,21 @@ describe("摘要请求隔离", () => {
         expect(turn.text).toBe("summary");
         expect(headers.at(-1)).not.toHaveProperty("authorization");
         expect(headers.at(-1)).not.toHaveProperty("x-api-key");
+        // 重定向只在同一来源内跟随:密钥与对话不到别处,报错写出目标地址,不带查询串。
+        const make = { chat: openaiCompat, responses: openaiResponses, anthropic }[protocol];
+        const via = (path: string) =>
+          make({
+            ...options,
+            apiKey: "fixture-key",
+            baseUrl: `http://127.0.0.1:${port}/${path}/${protocol}`,
+          }).complete({ messages: [{ role: "user", content: "history" }] }, []);
+        expect((await via("here")).text).toBe("summary");
+        bodies.pop();
+        const reached = headers.length;
+        await expect(via("elsewhere")).rejects.toThrow(
+          /redirected to http:\/\/localhost:\d+\/[\w/]+ \(HTTP 307\), which was not followed/,
+        );
+        expect(headers).toHaveLength(reached);
         // extraBody 在摘要请求里的剔除由下面逐协议的 wire 用例覆盖;complete 走同一个 wire。
         expect(bodies.at(-1)).toMatchObject({ model: "actual", stream: true });
         // 一次真实本机HTTP同时验证协议顺序、位置映射和实录正文接线。

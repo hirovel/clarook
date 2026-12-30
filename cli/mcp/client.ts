@@ -8,6 +8,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import { fetchWithinOrigin } from "../../src/origin-fetch.js";
 import { sendableHeaders } from "../../src/providers/http.js";
 import { sseData } from "../../src/providers/sse.js";
 import { stopProcessTree } from "../process-tree.js";
@@ -31,7 +32,6 @@ const UNSUPPORTED_VERSION = -32022;
 /** 进程退出后等它的 stderr 读完,最多这么久。 */
 const LAST_WORDS_MS = 200;
 const MAX_LOG_LINE = 64 * 1024;
-const MAX_REDIRECTS = 5;
 /** 关闭时等正在做的令牌刷新,最多这么久。 */
 const REFRESH_SETTLE_MS = 2000;
 /** 服务器只给状态、不要输入时,隔这么久再问;每次加倍,到上限为止。 */
@@ -87,15 +87,6 @@ const sessionRefused = (status: number, body: string, id: number | string): bool
     /(invalid|unknown|expired|no valid|not found)[^.]{0,40}\bsession|\bsession\b[^.]{0,40}(invalid|unknown|expired|not found|not exist|terminated)|not initialized/i.test(
       body,
     ));
-
-/** 同一来源,或同一主机从 http 换到 https(都用缺省端口)。照官方 TypeScript SDK 1.32.3 的 isWithinOrigin。 */
-const withinOrigin = (from: URL, to: URL) =>
-  from.origin === to.origin ||
-  (from.hostname === to.hostname &&
-    from.protocol === "http:" &&
-    to.protocol === "https:" &&
-    !from.port &&
-    !to.port);
 
 export type McpTransportConfig =
   | { command: string; args?: string[]; env?: Record<string, string>; cwd?: string }
@@ -667,31 +658,19 @@ export class McpClient {
   /** 服务器最近一次拒绝时给出的 WWW-Authenticate;登录流程从中取元数据地址与范围。 */
   authChallenge: string | null = null;
 
-  /**
-   * 重定向只在同一来源内跟随(官方 SDK 的缺省做法):交给 fetch 自己跟,配置里的头、会话号和工具参数会一起到别处。
-   * 301、302、303 会把 POST 变成没有正文的 GET,也不跟。
-   */
-  private async post(
+  /** 重定向只在同一来源内跟随:配置里的头、会话号和工具参数不到别处。 */
+  private post(
     address: string,
     init: { headers: Record<string, string>; body: string; signal?: AbortSignal },
   ): Promise<Response> {
-    let url = new URL(address);
-    for (let hop = 0; ; hop++) {
-      const res = await fetch(url, { ...init, method: "POST", redirect: "manual" });
-      const location = [301, 302, 303, 307, 308].includes(res.status)
-        ? res.headers.get("location")
-        : null;
-      if (!location || !URL.canParse(location, url)) return res;
-      await res.body?.cancel().catch(() => {});
-      const target = new URL(location, url);
-      if (res.status < 307 || hop === MAX_REDIRECTS || !withinOrigin(url, target)) {
-        target.username = target.password = target.search = target.hash = "";
-        throw new Error(
-          `mcp ${this.name}: redirect to ${target.href} was not followed (HTTP ${res.status}). If you trust that address, set it as this server's url.`,
-        );
-      }
-      url = target;
-    }
+    return fetchWithinOrigin(
+      address,
+      { ...init, method: "POST" },
+      (target, status) =>
+        new Error(
+          `mcp ${this.name}: redirect to ${target} was not followed (HTTP ${status}). If you trust that address, set it as this server's url.`,
+        ),
+    );
   }
 
   private async sendHttp(

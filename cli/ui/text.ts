@@ -669,3 +669,10 @@ export function truncateToWidth(
   if (!overflowed && exhausted) return pad ? text + " ".repeat(Math.max(0, maxWidth - seen)) : text;
   return finish(prefix, kept, ellipsis, ellipsisWidth);
 }
+
+/**
+ * 文件引用的 @ 前面可以是什么(正则片段,只看不占用,配 u 标志):行首、空白、前括号、中日韩等不写空格的文字与全角标点。
+ * 拉丁字母后面的 @ 多半是邮箱。补全与附件共用,看得到候选的写法一定附得上。
+ */
+export const BEFORE_AT =
+  "(?<=^|[\\s\\p{Lo}\\p{Ps}\\p{Pi}\\uff0c\\u3002\\u3001\\uff1b\\uff1a\\uff01\\uff1f])";
