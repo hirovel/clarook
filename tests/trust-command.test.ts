@@ -1,12 +1,14 @@
 // 单独一个文件:/trust 会重载会话,重载给整个进程的扩展模块换代号,同进程里按原地址导入扩展的用例会拿到另一份。
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseCommonArgs } from "../cli/args.js";
 import { bootstrap } from "../cli/bootstrap.js";
 import { projectTrustKey } from "../cli/project-trust.js";
 import * as registry from "../cli/registry.js";
+import { openSession } from "../cli/sessions.js";
+import { applyTheme, currentTheme, resolveTheme } from "../cli/theme.js";
 import { startTuiSession } from "../cli/tui-session.js";
 import { defaultConfigPath, type KernelConfig } from "../src/config.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
@@ -186,6 +188,104 @@ it("/trust 在开着的会话里走同一份审核:批准前不执行,清单变�
     expect(trusted()).toHaveProperty([projectTrustKey(wide)], true);
   } finally {
     if (host) await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("启动与续接时批准信任,项目的设置、点名的扩展和主题当场生效;命令行这一次给的值仍然优先", async () => {
+  vi.spyOn(registry, "fetchRegistry").mockResolvedValue(undefined);
+  vi.stubEnv("CLAROOK_CREDENTIALS", join(dirname(defaultConfigPath()), "no-credentials.json"));
+  mkdirSync(dirname(defaultConfigPath()), { recursive: true });
+  const dir = mkdtempSync(join(tmpdir(), "clarook-trust-start-"));
+  const sessionsDir = join(dir, "sessions");
+  const config: KernelConfig = {
+    default: "p/m",
+    providers: {
+      p: { protocol: "openai", baseUrl: "http://localhost", models: ["m", "n"], apiKey: "fixture" },
+    },
+    defaults: { maxSteps: 7, theme: "eagle", prompt: { sections: [] } },
+    sessionsDir,
+  };
+  const settings = join(dir, ".clarook", "settings.json");
+  const eagle = resolveTheme("eagle", []);
+  const raven = resolveTheme("raven", []);
+  vi.spyOn(process, "cwd").mockReturnValue(dir);
+  let host: Awaited<ReturnType<typeof startTuiSession>> | undefined;
+  const start = async (
+    argv: string[],
+    approve: boolean,
+    session?: ReturnType<typeof openSession>,
+  ) => {
+    const boot = bootstrap();
+    const screens: VirtualTerminal[] = [];
+    const starting = startTuiSession({
+      boot,
+      args: boot.resolve(parseCommonArgs(argv, { deferUnknown: true })),
+      argv,
+      ...(session && { session }),
+      terminal: () => {
+        const screen = new VirtualTerminal(100, 50);
+        screens.push(screen);
+        return screen;
+      },
+      onExit() {},
+    });
+    void starting.catch(() => {});
+    if (approve) {
+      const press = async (text: string, key: string) => {
+        await vi.waitFor(async () =>
+          expect((await screens.at(-1)?.screen())?.join("\n")).toContain(text),
+        );
+        screens.at(-1)?.feed(key);
+      };
+      await press("Project extensions", "\x1b");
+      await press("Load project extensions?", "\r");
+    }
+    host = await starting;
+    expect(await host.ready).toBe(true);
+    return host.app();
+  };
+  const stop = async () => {
+    await host?.close();
+    host = undefined;
+  };
+  try {
+    writeFileSync(defaultConfigPath(), JSON.stringify(config));
+    const saved = openSession({ continue: false }, sessionsDir);
+    await start([], false, saved);
+    saved.log.append({ type: "user/message", at: "t", text: "earlier" });
+    await stop();
+
+    mkdirSync(dirname(settings), { recursive: true });
+    writeFileSync(join(dir, "named.mjs"), "export default () => ({ slots: {} });");
+    writeFileSync(
+      settings,
+      JSON.stringify({
+        maxSteps: 3,
+        fold: false,
+        theme: "raven",
+        model: "p/n",
+        extensions: ["named.mjs"],
+      }),
+    );
+    for (const argv of [[], ["--resume", saved.sessionFile]]) {
+      writeFileSync(defaultConfigPath(), JSON.stringify(config));
+      applyTheme(eagle);
+      const app = await start(argv, true);
+      expect(app.agent.slots.termination?.maxSteps).toBe(3);
+      expect(app.modelChoice().model).toBe("n");
+      expect(currentTheme()).toEqual(raven);
+      expect(host?.args().extensions.map((path) => basename(path))).toEqual(["named.mjs"]);
+      await stop();
+    }
+    // 目录已经受信:续接时命令行给的模型与显示设置盖过项目设置。
+    const app = await start(["--resume", saved.sessionFile, "--model", "p/m", "--fold"], false);
+    expect(app.modelChoice().model).toBe("m");
+    expect(host?.args().fold).toBe(true);
+    expect(app.agent.slots.termination?.maxSteps).toBe(3);
+  } finally {
+    await stop();
+    applyTheme(eagle);
     rmSync(dir, { recursive: true, force: true });
   }
 });

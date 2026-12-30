@@ -57,7 +57,7 @@ podman run --rm -it --init \
 2. 以前信任过的目录直接加载。在界面里选 **Trust and remember** 会把目录的真实路径存进配置的 `projectExtensionTrust`。
 3. 其余由 `projectTrust` 设置决定：`ask`（默认）、`always` 或 `never`。
 
-`ask` 时，界面列出这个目录要加载的东西，问 **Load project extensions?**。之后要信任这个目录，用 `/trust`：不退出会话就打开同一份审核，批准后项目的扩展、设置和 MCP 服务器立即生效。你查看期间清单变了，会按新清单再审一次。模型运行时不能用。一次性、JSON 和 RPC 运行没有人可问，跳过项目资源，并在 stderr 打一行，写明目录和放行的办法。`projectTrust` 在你的配置、预设里设，或用 `--project-trust`；项目自己的 `settings.json` 设不了它。信任只覆盖目录本身，不延及子目录。受信项目 `settings.json` 里的值只在加载这个项目时生效，不随会话保存：用 `--no-trust` 恢复会话，或撤销信任之后再恢复，用的是你自己的设置。`.mcp.json` 由同一个决定管：审核列出每个服务器的命令和参数，跳过或不受信的目录一个也不启动。记住的信任按目录保存，不按文件版本，之后改 `.mcp.json` 或扩展不会再问（见 [MCP](mcp.md)）。仓库根受信时，`/diff` 的 **Working tree** 页、`/review` 和 `--worktree` 可以在那里运行 git（见[在工作树里开会话](sessions.md#在工作树里开会话)）。除了这几处，Clarook 自己不在项目里运行 git；模型通过 shell 工具运行的 git 命令是模型自己的（见[会话](sessions.md)）。
+`ask` 时，界面列出这个目录要加载的东西，问 **Load project extensions?**。批准后项目的扩展、设置、主题和 MCP 服务器立即生效，新会话和续接的会话都一样。之后要信任这个目录，用 `/trust`：不退出会话就打开同一份审核，效果相同。你查看期间清单变了，会按新清单再审一次。模型运行时不能用。一次性、JSON 和 RPC 运行没有人可问，跳过项目资源，并在 stderr 打一行，写明目录和放行的办法。`projectTrust` 在你的配置、预设里设，或用 `--project-trust`；项目自己的 `settings.json` 设不了它。信任只覆盖目录本身，不延及子目录。受信项目 `settings.json` 里的值只在加载这个项目时生效，不随会话保存：用 `--no-trust` 恢复会话，或撤销信任之后再恢复，用的是你自己的设置。`.mcp.json` 由同一个决定管：审核列出每个服务器的命令和参数，跳过或不受信的目录一个也不启动。记住的信任按目录保存，不按文件版本，之后改 `.mcp.json` 或扩展不会再问（见 [MCP](mcp.md)）。仓库根受信时，`/diff` 的 **Working tree** 页、`/review` 和 `--worktree` 可以在那里运行 git（见[在工作树里开会话](sessions.md#在工作树里开会话)）。除了这几处，Clarook 自己不在项目里运行 git；模型通过 shell 工具运行的 git 命令是模型自己的（见[会话](sessions.md)）。
 
 ### 用扩展拦下工具调用
 

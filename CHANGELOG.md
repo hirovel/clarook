@@ -45,6 +45,9 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- Approving a project's resources when Clarook starts puts its settings and theme in use at once, also when you resume a session. Before, a resumed session used neither until the next start, and a new session kept the old theme.
+- Approving a project whose `settings.json` names extension files no longer ends the start with `was not prepared`.
+- When you resume a session in a trusted folder, `--model`, `--effort` and the other options you give on the command line win over the project's settings, as the manual says.
 - After `/files` restored something, typing a command replaces the suggested note in the input instead of being added to it.
 - The review of a project's resources lists everything the folder can load once it is trusted: extensions named in its `settings.json`, extensions and packages when your own `extensionDiscovery` is `user` or `off`, and the `oauth` values of its MCP servers. Every value takes one line and shows control characters as escapes, so a file name cannot imitate another entry.
 - Line breaks in a tool call's arguments are indented, so they cannot look like another call. Descriptions of skills and templates and folder names in the header no longer pass control characters to the terminal.

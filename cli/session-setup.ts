@@ -11,6 +11,8 @@ import {
   PRESET_SETTINGS,
   setSetting,
 } from "../src/settings.js";
+import { sameSetting } from "../src/setup.js";
+import type { CommonArgs } from "./args.js";
 
 export const DISPLAY_KEYS = new Set([
   "saveInputs",
@@ -177,6 +179,36 @@ export function withExplicitResumed(
     missing = missing.filter((name) => name !== key);
   }
   return { setup: { ...restored.setup, values }, missing };
+}
+
+/**
+ * 界面恢复会话时,命令行这一次明确给出的恢复项与显示设置。它们要当作命令行参数再解析一遍:
+ * 只写进会话的方案里会排在受信项目的设置层之下。values 是将要使用的方案,准备途中改选过的恢复项不再算。
+ */
+export function explicitResumedArgs(
+  given: CommonArgs,
+  resolve: (args: CommonArgs) => CommonArgs,
+  presets: Record<string, Preset> | undefined,
+  values: Preset,
+): Partial<CommonArgs> {
+  const preset = given.preset ? presets?.[given.preset] : undefined;
+  const chosen = RESUMED_KEYS.filter((key) => {
+    const value = explicitResumed(given, presets, key);
+    return value !== undefined && sameSetting(getSetting(values, key), value);
+  });
+  const shown = [...DISPLAY_KEYS].filter(
+    (key) =>
+      (key === "fold" ? given.foldExplicit : given[key as keyof CommonArgs] !== undefined) ||
+      (preset && getSetting(preset, key) !== undefined),
+  );
+  if (!chosen.length && !shown.length) return {};
+  const resolved = resolve(given);
+  return {
+    ...Object.fromEntries(
+      [...chosen, ...shown].map((key) => [key, resolved[key as keyof CommonArgs]]),
+    ),
+    ...(shown.includes("fold") && { foldExplicit: true }),
+  };
 }
 
 /**

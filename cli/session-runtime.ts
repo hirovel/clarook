@@ -154,10 +154,9 @@ export async function prepareSessionRuntime(options: {
   confirmProjectExtensions?: (
     review: ProjectExtensionReview,
   ) => Promise<"trust" | "skip" | undefined>;
-  /**
-   * /trust:不看本次运行的选择与记住的许可,一定走上面这份审核;没有东西可审的目录给空清单。
-   * 批准并记下之后用它按受信目录重新解析参数,项目设置层从这次准备起生效。
-   */
+  /** /trust:不看本次运行的选择与记住的许可,一定走上面这份审核;没有东西可审的目录给空清单。 */
+  review?: boolean;
+  /** 批准并记下之后用它按受信目录重新解析参数,项目设置层从这次准备起生效。 */
   resolveTrusted?: () => CommonArgs;
 }) {
   const { boot, sessions } = options;
@@ -197,14 +196,13 @@ export async function prepareSessionRuntime(options: {
     if (decided === "trust" || (decided === "ask" && options.confirmProjectExtensions)) throw error;
     unreadableMcp = decided === "ask";
   }
-  const listed = () => scan.review(projectMcp, options.resolveTrusted !== undefined);
+  const listed = () => scan.review(projectMcp, options.review === true);
   let extensionReview = listed();
   // 先看本次运行的选择与记住的许可;ask 才问人,没有界面时跳过并在 stderr 说一句怎么放行。
   // 这一个决定同时管项目扩展、设置与 .mcp.json 服务器。
   let useProjectExtensions = true;
   const decision =
-    extensionReview &&
-    (options.resolveTrusted ? "ask" : projectReviewDecision(extensionReview, args));
+    extensionReview && (options.review ? "ask" : projectReviewDecision(extensionReview, args));
   if (decision === "skip") useProjectExtensions = false;
   else if (extensionReview && decision === "ask") {
     if (!options.confirmProjectExtensions) {

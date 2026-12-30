@@ -46,6 +46,7 @@ import type { DirectoryIssue } from "./session-directory.js";
 import { SessionInputs } from "./session-inputs.js";
 import { prepareSessionRuntime } from "./session-runtime.js";
 import {
+  explicitResumedArgs,
   recordSessionSetup,
   restoreSessionSetup,
   type SessionSetup,
@@ -230,13 +231,21 @@ export async function startTuiSession(options: {
     ...(runTrust !== undefined && { trust: runTrust }),
     ...(runTrustRoot !== undefined && { trustRoot: runTrustRoot }),
   });
-  const argsFor = (values: Preset, sourceBoot = boot) =>
-    applyPreset(runArgs(), {
-      ...sourceBoot.config,
-      defaults: values,
-      presets: {},
-      prompt: values.prompt ?? {},
-    });
+  const argsFor = (values: Preset, sourceBoot = boot, explicit: Partial<CommonArgs> = {}) =>
+    applyPreset(
+      { ...runArgs(), ...explicit },
+      {
+        ...sourceBoot.config,
+        defaults: values,
+        presets: {},
+        prompt: values.prompt ?? {},
+      },
+    );
+  const themeFor = (args: CommonArgs, cwd: string, sourceBoot = boot, name = args.theme) =>
+    resolveTheme(
+      name ?? args.theme ?? "eagle",
+      themeSources(sourceBoot.config.packages, undefined, cwd, args),
+    );
   const defaults = (): SessionSetup => {
     const args = boot.resolve(runArgs());
     // 新会话与换会话的起点是用户自己的设置;项目层只在目标目录受信时由那次准备再给。
@@ -429,7 +438,9 @@ export async function startTuiSession(options: {
       retainedChoice?: ModelChoice;
       directory?: string;
       argv?: { values: readonly string[]; mode: "interactive" | "history" };
-      /** /trust:一定审核;批准之后用它重新解析参数。 */
+      /** /trust:一定审核。 */
+      review?: boolean;
+      /** 批准之后用它重新解析参数。 */
       resolveTrusted?: () => CommonArgs;
     } = {},
   ) {
@@ -465,6 +476,7 @@ export async function startTuiSession(options: {
       boot: preparedBoot,
       args,
       ...(options.reload && { reload: true }),
+      ...(options.review && { review: true }),
       ...(options.resolveTrusted && { resolveTrusted: options.resolveTrusted }),
       ...(options.retainedChoice && { retainedChoice: options.retainedChoice }),
       ...(options.argv && { argv: options.argv }),
@@ -575,7 +587,7 @@ export async function startTuiSession(options: {
         ]);
         if (chosen === "Trust and remember") return "trust";
         // /trust 没有批准就什么都不变:跳过与取消一样,不必为此重载一遍。
-        if (options.resolveTrusted) view.note(said("Not trusted. Nothing changed."));
+        if (options.review) view.note(said("Not trusted. Nothing changed."));
         else if (chosen === "Skip project extensions") return "skip";
         return undefined;
       },
@@ -741,7 +753,7 @@ export async function startTuiSession(options: {
                 ...(directory !== undefined && { directory }),
               };
     let prepared: Awaited<ReturnType<typeof prepare>> | undefined;
-    /** /trust 已经批准并记下;之后不再审,没换成会话时要说明许可已经存了。 */
+    /** 这次准备里已经批准并记下;/trust 之后不再审,没换成会话时要说明许可已经存了。 */
     let trusted = false;
     let switched = false;
     try {
@@ -769,14 +781,10 @@ export async function startTuiSession(options: {
           ? restoreSessionSetup(session.log.events, saved.values)
           : undefined;
       // 启动时的恢复(-c、--resume FILE):命令行这一次明确给出的模型、强度等盖过会话记录,与 once 相同。
+      const given =
+        restored && argv ? parseCommonArgs([...argv], { deferUnknown: true }) : undefined;
       const history =
-        restored && argv
-          ? withExplicitResumed(
-              restored,
-              parseCommonArgs([...argv], { deferUnknown: true }),
-              boot.config.presets,
-            )
-          : restored;
+        restored && given ? withExplicitResumed(restored, given, boot.config.presets) : restored;
       let setup = history?.setup ?? (source === "defaults" ? saved : originalSetup);
       if (history?.missing.length) {
         const reviewed = await old.view.reviewSetup(setup, history.missing);
@@ -788,7 +796,14 @@ export async function startTuiSession(options: {
         const values = withCurrentDisplay(setup.values, originalSetup.values);
         try {
           const preparedBoot = reloading ? bootstrap() : boot;
-          let args = argsFor(values, preparedBoot);
+          const resolveArgs = () =>
+            argsFor(
+              values,
+              preparedBoot,
+              given &&
+                explicitResumedArgs(given, preparedBoot.resolve, boot.config.presets, setup.values),
+            );
+          let args = resolveArgs();
           if (reloading && !args.offline) preparedBoot.refreshCatalog();
           const creating = !session;
           if (!session) {
@@ -807,14 +822,12 @@ export async function startTuiSession(options: {
             setup,
             boot: preparedBoot,
             ...(reloading && { reload: true, retainedChoice: old.view.modelChoice() }),
-            ...(trusting &&
-              !trusted && {
-                resolveTrusted: () => {
-                  trusted = true;
-                  if (runTrust === false) runTrust = undefined;
-                  return argsFor(values, preparedBoot);
-                },
-              }),
+            ...(trusting && !trusted && { review: true }),
+            resolveTrusted: () => {
+              trusted = true;
+              if (runTrust === false) runTrust = undefined;
+              return resolveArgs();
+            },
             ...(directory !== undefined && { directory }),
             ...(argv && {
               argv: { values: argv, mode: source === "history" ? "history" : "interactive" },
@@ -914,15 +927,13 @@ export async function startTuiSession(options: {
           for (const log of [...old.session.sessions.logs(), session.log]) log.recording?.flush();
           // 重载会重画整段对话,所以色板可以在这里换:新界面从头用新色板画。名称或文件有错就保留原色板。
           let previousTheme: ThemeColors | undefined;
-          if (reloading)
+          // 换会话途中批准了信任也在这里换:项目设置可能选了另一个主题。
+          if (reloading || trusted)
             try {
               // 显示类设置在重载时沿用当前会话的值;主题例外,取重新读入的配置与预设。
               const { theme: _current, ...withoutTheme } = args;
-              const configured = preparedBoot.resolve(withoutTheme).theme;
-              const next = resolveTheme(
-                configured ?? args.theme ?? "eagle",
-                themeSources(preparedBoot.config.packages, undefined, prepared.runtime.cwd, args),
-              );
+              const configured = reloading ? preparedBoot.resolve(withoutTheme).theme : undefined;
+              const next = themeFor(args, prepared.runtime.cwd, preparedBoot, configured);
               previousTheme = currentTheme();
               applyTheme(next);
             } catch (error) {
@@ -1016,7 +1027,7 @@ export async function startTuiSession(options: {
               current.view.note(failed(`Operation notification failed: ${errorMessage(error)}`)),
             );
           await retirement;
-          if (trusted) current.view.note(trustedNote(activatedRuntime.cwd));
+          if (trusting && trusted) current.view.note(trustedNote(activatedRuntime.cwd));
           else if (reloading)
             current.view.note(
               said(
@@ -1081,7 +1092,7 @@ export async function startTuiSession(options: {
         }
       }
     } finally {
-      if (trusted && !switched && !closed)
+      if (trusting && trusted && !switched && !closed)
         old.view.note(
           said(
             "This folder is trusted now and remembered, but its resources are not in use yet. /reload loads them.",
@@ -1310,10 +1321,18 @@ export async function startTuiSession(options: {
       throw error;
     };
     let ready: Awaited<ReturnType<typeof prepare>>;
+    let trusted = false;
+    const given = startupArgv;
     try {
       ready = await prepare(session, options.args, {
         allowUnavailable: true,
-        ...(startupArgv && { argv: { values: startupArgv, mode: "interactive" } }),
+        ...(given && {
+          argv: { values: given, mode: "interactive" },
+          resolveTrusted: () => {
+            trusted = true;
+            return boot.resolve(parseCommonArgs([...given], { deferUnknown: true }));
+          },
+        }),
       });
       if (!ready) throw new Error("Session preparation cancelled.");
     } catch (error) {
@@ -1324,6 +1343,14 @@ export async function startTuiSession(options: {
       trustView?.stop();
       if (closed) throw new Error("Session closed during resource preparation");
       startupArgv = undefined;
+      // 主题在第一行画出之前就定了,那时项目还没有受信:批准之后按项目的设置换,新界面从头用它画。
+      let themeError: unknown;
+      if (trusted)
+        try {
+          applyTheme(themeFor(ready.runtime.args, ready.runtime.cwd));
+        } catch (error) {
+          themeError = error;
+        }
       view = prepareView(session, ready.runtime.args, ready.runtime)();
       ready.binding.view = view;
       current = {
@@ -1335,6 +1362,7 @@ export async function startTuiSession(options: {
       };
       ready.runtime.activate();
       adoptSession(session);
+      if (themeError) view.note(failed(`Theme not loaded: ${errorMessage(themeError)}`));
     } catch (error) {
       return failStartup(error, ready.runtime, view);
     }
