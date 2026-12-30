@@ -24,7 +24,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - `/pipeline` shows about how many tokens compacting now would replace, or why nothing can be compacted. `/compact` writes the same estimate before it starts.
 - A sub-agent in `/tasks` opens on its outcome: state, time, requests, cost, failure reason and result, or what it is doing now. IDs, paths and the full brief moved to **Details**. Its log is divided by request and drawn like the conversation; `Ctrl+O` shows every record.
 - `t` on a request opens it on the timeline, and `Enter` on a timeline row opens that request.
-- Long sessions are faster: the work between two requests is about halved at 1,000 to 3,000 steps, `/inspect usage` opens about five times faster, `/session resume` lists 300 sessions in half the time, and long replies and large `/diff` views redraw faster.
+- Long sessions stay fast: at 3,000 steps the work between two requests takes less than a fifth of the time it did, and it hardly grows with the length of the session. Resuming a session of 830 steps takes about a third less time, a long reply is no longer drawn again from its start for every new piece, `/inspect usage` opens about five times faster, `/session resume` lists 300 sessions in half the time, and large `/diff` views, reads of large files and file lists are quicker.
 - **Edit and resend** in `/session tree` goes back to just before one of your messages and puts its text and images into the input. The earlier route stays in the tree.
 - Alt+R, or **Search earlier inputs** in the palette, searches what you typed in this folder in this and earlier sessions and puts the chosen text into the input.
 - The mouse works on more than links in fullscreen mode: a click opens a folded step, opens one shortened result, or moves the cursor in the input. Clicking the heading of an open step, or the line of the call, folds it again.
@@ -59,6 +59,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - When you resume a session in a trusted folder, `--model`, `--effort` and the other options you give on the command line win over the project's settings, as the manual says.
 - A failed command shows the end of its output, where the error is, and its exit code. Before, only the first 20 lines were shown. A folded step says how many of its calls failed.
 - Notifications reach the outer terminal from inside tmux when `allow-passthrough` is on.
+- `grep` failed with `search returned a result without a file path` when a matching line contained a lone carriage return or the U+2028 separator.
 - `@src/a.ts:20` said nothing and attached nothing. It now says how to attach those lines.
 - After `/files` restored something, typing a command replaces the suggested note in the input instead of being added to it.
 - The review of a project's resources lists everything the folder can load once it is trusted: extensions named in its `settings.json`, extensions and packages when your own `extensionDiscovery` is `user` or `off`, and the `oauth` values of its MCP servers. Every value takes one line and shows control characters as escapes, so a file name cannot imitate another entry.
