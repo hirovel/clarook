@@ -1457,7 +1457,7 @@ function findInConversation(ctx: TuiContext): void {
 }
 
 /** 把一段文字放进输入框;有草稿时先问。 */
-async function fillDraft(ctx: TuiContext, text: string): Promise<void> {
+async function fillDraft(ctx: TuiContext, text: string, chat = false): Promise<void> {
   if (ctx.inputReading) {
     ctx.note(said("Reading clipboard… Draft unchanged; choose again afterward."));
     return;
@@ -1471,6 +1471,7 @@ async function fillDraft(ctx: TuiContext, text: string): Promise<void> {
       return;
     }
     ctx.editor.setText(text);
+    ctx.view.shellAsText = chat;
     ctx.tui.requestRender();
   } catch (error) {
     ctx.note(failed(`${errorMessage(error)}`));
@@ -1481,7 +1482,7 @@ async function fillDraft(ctx: TuiContext, text: string): Promise<void> {
 export async function openInputHistory(ctx: TuiContext): Promise<void> {
   let open = true;
   const list = new InputHistory(
-    (text) => void fillDraft(ctx, text),
+    ({ text, chat }) => void fillDraft(ctx, text, chat),
     () => {
       open = false;
       ctx.dialog.close();
@@ -1495,10 +1496,14 @@ export async function openInputHistory(ctx: TuiContext): Promise<void> {
   });
   const { deps } = ctx;
   const dir = deps.sessionsDir ?? sessionsDir(undefined, ctx.cwd);
-  for await (const inputs of pastInputs(dir, ctx.cwd, [deps.info.sessionFile])) {
-    if (!open) return;
-    list.add(inputs);
-    ctx.tui.requestRender();
+  try {
+    for await (const inputs of pastInputs(dir, ctx.cwd, [deps.info.sessionFile])) {
+      if (!open) return;
+      list.add(inputs);
+      ctx.tui.requestRender();
+    }
+  } catch (error) {
+    ctx.note(failed(`Earlier sessions could not be read: ${errorMessage(error)}`));
   }
   list.done();
   ctx.tui.requestRender();

@@ -79,6 +79,9 @@ describe("备用屏", () => {
     past("2026-12-02.jsonl", here, "same words", "fix the parser again");
     past("2026-12-03.jsonl", join(here, "elsewhere"), "fix the parser elsewhere");
     past("2026-12-03-sub-1.jsonl", here, "fix the parser in a brief");
+    // 别人给的会话文件:字段类型不对的跳过;藏着的终端序列不进输入框,改变显示次序的字符写成可见的。
+    writeFileSync(join(dir, "2026-12-04.jsonl"), '{"type":"user/message","at":"","text":5}\n');
+    past("2026-12-05.jsonl", here, "shown\x1b]0; hidden\x07 \u202eorder");
     const term = new VirtualTerminal(100, 30);
     const { app } = boot(term, { sessionsDir: dir });
     await app.submit("hello from now");
@@ -91,7 +94,7 @@ describe("备用屏", () => {
     expect((await term.screen()).join("\n")).toMatch(/\d+\/\d+/);
     term.feed("\x1b");
     palette("search earlier inputs");
-    await vi.waitFor(() => expect(app.dialogLines().join("\n")).toContain("1/4"));
+    await vi.waitFor(() => expect(app.dialogLines().join("\n")).toContain("1/5"));
     expect(stripAnsi(app.dialogLines().join("\n"))).toContain("› hello from now");
     term.feed("PARSER fix");
     const found = stripAnsi(app.dialogLines().join("\n"));
@@ -100,6 +103,13 @@ describe("备用屏", () => {
     term.feed("\x1b[B");
     term.feed("\r");
     expect(app.draft()).toBe("fix the parser first\nsecond line");
+    app.setDraft("");
+    palette("search earlier inputs");
+    term.feed("shown");
+    await vi.waitFor(() => expect(app.dialogLines().join("\n")).toContain("1/1"));
+    expect(app.dialogLines().join("\n")).not.toContain("\u202e");
+    term.feed("\r");
+    expect(app.draft()).toBe("shown \u202eorder");
     app.stop();
   });
 
@@ -495,9 +505,17 @@ describe("通知、标题、剪贴板、链接", () => {
     expect(off.raw.join("")).not.toContain("777;notify");
     a.app.stop();
     const always = new VirtualTerminal(100, 24);
-    const b = boot(always, { notify: "always" });
-    await b.app.submit("x");
-    expect(always.raw.join("")).toContain("777;notify");
+    const b = boot(always, { notify: "always", provider: script([], { model: "m" }) });
+    // 每次运行说自己的结果,不沿用上一轮的。
+    for (const [input, word] of [
+      ["x", "failed"],
+      ["!exit 0", "finished"],
+      ["!exit 3", "failed"],
+    ] as const) {
+      const from = always.raw.length;
+      await b.app.submit(input);
+      expect(always.raw.slice(from).join("")).toMatch(new RegExp(`777;notify;[^;]*;${word} `));
+    }
     b.app.stop();
   });
 

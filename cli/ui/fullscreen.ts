@@ -266,6 +266,7 @@ export class TuiAltScreen extends TuiBase {
   private pressedUrl: string | undefined;
   private lastClick: { at: number; count: number; key: string } | undefined;
   private pointer: { x: number; y: number } | undefined;
+  private pressedAt = { x: 0, y: 0 };
   private autoScroll: NodeJS.Timeout | undefined;
   private autoDirection = 0;
 
@@ -698,13 +699,17 @@ export class TuiAltScreen extends TuiBase {
     this.autoScroll.unref();
   }
 
-  /** 单击交给那一行的组件。有叠层时不交:点的可能是叠层盖住的内容。 */
-  private clickOn(x: number, y: number): boolean {
-    const source = this.hasOverlay() ? undefined : this.frameNow?.sources[y];
+  /** 单击交给按下时那一行的组件。有叠层时不交:点的可能是叠层盖住的内容。 */
+  private clickOn(at: Point): boolean {
+    if (this.hasOverlay()) return false;
+    const region = this.regionOf(at.view);
+    const source = region
+      ? { component: region.view.child, index: at.row, lines: region.lines }
+      : this.frameNow?.sources[at.row];
     if (!source) return false;
-    const { component, index, region, lines } = source;
+    const { component, index, lines } = source;
     const width = this.terminal.columns;
-    if (!clickAt(component, index, x, width)) return false;
+    if (!clickAt(component, index, at.col, width)) return false;
     // 跟随末尾时内容变长会把点的那一行顶走:停在原处,让展开的内容出现在它下面。
     if (region && component.render(width).length > lines.length)
       region.view.scrollTo(region.view.scrollTop, { disableFollow: true });
@@ -720,13 +725,9 @@ export class TuiAltScreen extends TuiBase {
       this.stopAutoScroll();
       const anchor = this.anchor;
       if (!anchor) return;
-      const point = this.pointAt(event.x, event.y, anchor.view);
-      this.extend(point);
-      const clicked =
-        !this.dragged &&
-        anchor.view === point.view &&
-        anchor.row === point.row &&
-        anchor.col === point.col;
+      // 鼠标没动就是单击:按下之后内容可能又滚了几行,不能按松开时那里的内容算成拖选。
+      const clicked = !this.dragged && event.x === this.pressedAt.x && event.y === this.pressedAt.y;
+      if (!clicked) this.extend(this.pointAt(event.x, event.y, anchor.view));
       const url = clicked ? this.pressedUrl : undefined;
       this.pressedUrl = undefined;
       if (url && this.options.openUrl) {
@@ -737,7 +738,7 @@ export class TuiAltScreen extends TuiBase {
         } catch {
           // 打不开链接不影响界面。
         }
-      } else if (clicked && this.granularity === "character" && this.clickOn(event.x, event.y)) {
+      } else if (clicked && this.granularity === "character" && this.clickOn(anchor)) {
         this.anchor = undefined;
         this.focus = undefined;
       } else if (this.options.copyOnSelect ?? true) void this.copyActiveSelectionToClipboard();
@@ -756,6 +757,7 @@ export class TuiAltScreen extends TuiBase {
     }
     this.stopAutoScroll();
     this.pressing = true;
+    this.pressedAt = { x: event.x, y: event.y };
     const point = this.pointAt(
       event.x,
       event.y,

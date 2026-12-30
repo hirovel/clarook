@@ -475,7 +475,7 @@ describe("账簿折叠", () => {
       const lines = Array.from({ length: 60 }, (_, i) => `output line ${i + 1}`).join("\n");
       const { app, term } = boot(
         {
-          provider: counting([1, 2]),
+          provider: counting([1, 2, 4]),
           foldSteps: 1,
           copySelection: undefined,
           cwd: testDirectory("clicks-"),

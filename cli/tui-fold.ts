@@ -20,13 +20,15 @@ export class Fold {
   }
 
   /**
-   * 收进一块。heads 是它开头几行作标题:点标题折起或展开。正文里只有写着“还有几行”的那一行能点,
+   * 收进一块。heads 是它开头几行作标题:点标题折起或展开;closes 时只用来折起。正文里只有写着“还有几行”的那一行能点,
    * 点别处不动,双击选词时内容不会跑掉。
    */
-  add(block: Block, heads = 0): void {
+  add(block: Block, heads = 0, closes = false): void {
     this.blocks.push(block);
     block.onClick = (row, width) =>
-      (row < heads || (this.folded && isFoldMark(block.render(width)[row]))) && this.flip(width);
+      ((row < heads && !(closes && this.folded)) ||
+        (this.folded && isFoldMark(block.render(width)[row]))) &&
+      this.flip(width);
   }
 
   /** 折与不折画出来一样时不算点到了什么。 */

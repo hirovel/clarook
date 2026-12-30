@@ -98,6 +98,8 @@ import {
   openableLink,
   Spacer,
   stripTerminalSequences,
+  truncateToWidth,
+  visibleWidth,
 } from "./ui/index.js";
 
 /** 散文的最大行宽(列):再宽的屏幕上一行也不超过它,读起来不累;代码与工具输出不受它管。 */
@@ -477,20 +479,25 @@ function addImages(
 }
 
 /** 折起时文件附件各占一行:原话在上,路径与行数在下;展开就是发出去的全文。 */
-function foldedUser(text: string, sent: string): string | undefined {
+function foldedUser(text: string, sent: string): ((width: number) => string) | undefined {
   const found = sentAttachments(sent);
   if (!found) return undefined;
-  const files = found.files.map(({ name, content }) => {
-    const body = content.replace(/\r?\n$/, "");
-    const lines = body ? body.split("\n").length : 0;
-    return `  ${c.muted(oneLine(name))}${c.subtle(` · ${plural(lines, "line")} · ${keyLabel("app.tools.expand")}`)}`;
-  });
-  const after = [found.rest, text.slice(sent.length + 1)].filter(Boolean).join("\n");
-  return [
-    userLine(found.text),
-    ...files,
-    ...(after ? [c.bold(c.text(plainDisplayText(after)))] : []),
-  ].join("\n");
+  return (width) => {
+    // 每个文件占一行:放不下时截短路径,行数与按键留着。
+    const files = found.files.map(({ name, content }) => {
+      const body = content.replace(/\r?\n$/, "");
+      const lines = body ? body.split("\n").length : 0;
+      const facts = ` · ${plural(lines, "line")} · ${keyLabel("app.tools.expand")}`;
+      const room = Math.max(1, width - 2 - visibleWidth(facts));
+      return `  ${c.muted(truncateToWidth(oneLine(name), room))}${c.subtle(facts)}`;
+    });
+    const after = [found.rest, text.slice(sent.length + 1)].filter(Boolean).join("\n");
+    return [
+      userLine(found.text),
+      ...files,
+      ...(after ? [c.bold(c.text(plainDisplayText(after)))] : []),
+    ].join("\n");
+  };
 }
 
 /** sent:用户消息发出去的正文,里面可能有文件附件;text 另带图片摘要。 */
@@ -507,10 +514,10 @@ function renderUser(ctx: TuiContext, text: string, sent?: string): void {
   const fold = folded === undefined ? undefined : new Fold(ctx);
   const node = new Block(
     fold && folded !== undefined
-      ? () => PROMPT_MARK + (fold.folded ? folded : userLine(text))
+      ? (width) => PROMPT_MARK + (fold.folded ? folded(width) : userLine(text))
       : PROMPT_MARK + userLine(text),
   );
-  fold?.add(node, 1);
+  fold?.add(node, 1, true);
   ctx.transcript.addChild(node);
   ctx.view.afterUser = true;
 }
@@ -1241,6 +1248,8 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
           .split("\n")
           .map(plainDisplayText),
       ];
+      // 它是路线上单独的一条,不属于哪一步:选路时要能单独收起。
+      ctx.transcript = ctx.root;
       if (renderer) renderExtensionBody(ctx, (view) => renderer(e, view), fallback);
       else ctx.transcript.addChild(new Block(fallback().join("\n")));
       break;

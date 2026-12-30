@@ -14,7 +14,7 @@ import { basename, resolve, sep } from "node:path";
 import { Agent, type AgentOptions, type DeliverAs, type QueueMode } from "../src/agent.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
 import type { Price } from "../src/cost.js";
-import { isSideRequest, now } from "../src/events.js";
+import { type AgentEvent, isSideRequest, now } from "../src/events.js";
 import { imageBytes } from "../src/images.js";
 import type { EventLog } from "../src/log.js";
 import { type CompactionConfig, compactionThreshold, type TurnDeps } from "../src/loop.js";
@@ -433,6 +433,29 @@ function contextTag(info: TuiAppDeps["info"]): string {
   return info.contextWindow && info.capabilitySource === "assumed"
     ? c.danger(`${fmtTok(info.contextWindow)} ctx assumed`)
     : "";
+}
+
+const OUTCOME_WORDS = {
+  "Done in": "finished",
+  "Failed after": "failed",
+  "Interrupted after": "interrupted",
+  "Stopped after": "stopped",
+} as const;
+
+/** 没有对话回合的运行(手动压缩、用户命令、分支摘要)怎样结束的;没有留下成果的只说停了。 */
+function runEnded(events: readonly AgentEvent[]): string {
+  const last = [...events]
+    .reverse()
+    .find((event) =>
+      ["compaction", "context/branch", "user/shell", "session/interrupt", "request/error"].includes(
+        event.type,
+      ),
+    );
+  if (last?.type === "session/interrupt") return "interrupted";
+  if (last?.type === "user/shell")
+    return last.outcome === "unknown" ? "interrupted" : last.isError ? "failed" : "finished";
+  if (last?.type === "request/error") return "failed";
+  return last ? "finished" : "stopped";
 }
 
 /** 终端从不报告焦点时,回合至少这么长才通知(用户,2026-12-29)。 */
@@ -1256,20 +1279,14 @@ export function createTuiApp(
     if (wasRunning && !agent.running) {
       ctx.transcript = ctx.root;
       const outcome = turnLines.settle(runFrom);
-      const word =
-        outcome === "Failed after"
-          ? "failed"
-          : outcome === "Interrupted after"
-            ? "interrupted"
-            : outcome === "Stopped after"
-              ? "stopped"
-              : "finished";
+      const word = outcome ? OUTCOME_WORDS[outcome] : runEnded(ctx.log.events.slice(runFrom));
       ctx.notify(`${word} · ${fmtDuration(Date.now() - (runStartedAt ?? Date.now()))}`);
     }
     if (!agent.running) runStartedAt = undefined;
     else if (!wasRunning) {
       runStartedAt = Date.now();
-      runFrom = Math.max(0, ctx.log.events.length - 1);
+      // 状态先更新,事件后写。
+      runFrom = ctx.log.events.length;
     }
     // 后台报告、目标与循环自己开的一轮没有工作动效的计时器:每秒重画一次,工具的已跑时间才会走。
     if (agent.running && !ctx.view.loaderTimer) runTimer ??= setInterval(tickRun, 1000);

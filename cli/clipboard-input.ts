@@ -89,7 +89,11 @@ export function attachRefs(
     if (note) notes.push(`@${a.ref}: ${note}`);
     if (a.skipped) report(`@${a.ref}: ${read.errors.get(a.path) ?? a.skipped}`, true);
     else if (a.image) report(`attached @${a.ref} as an image${note ? `. ${note}` : ""}`, false);
-    else report(`attached @${a.ref} (${a.bytes} bytes)`, false);
+    else
+      report(
+        `attached ${a.named ? `the file named ${a.ref}` : `@${a.ref}`} (${a.bytes} bytes)`,
+        false,
+      );
   }
   return notes.length ? `${expanded.text}\n\n${notes.join("\n")}` : expanded.text;
 }

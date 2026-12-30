@@ -69,9 +69,9 @@ In terminals with the Kitty graphics protocol or the iTerm2 inline image protoco
 In fullscreen mode the wheel scrolls, and dragging selects and copies. A double click selects a word, a triple click a line. A single click does four things:
 
 - On a folded step (`≡ #3 …`) it opens the step. A click on the heading of an open step (`── #3`) folds it.
-- On a line such as `… +42 lines · Ctrl+O` it opens that one result. A click on `… show less` at its end folds it again. Ctrl+O still folds or opens all results.
+- On a line such as `… +42 lines · Ctrl+O` it opens that one result or attached file. A click on the line of the call, or on the first line of your message, folds it again. Ctrl+O still folds or opens everything.
 - On text in the input it moves the cursor there.
-- On a link it opens the link.
+- On a link, also on the path in the line of a call, it opens the link.
 
 In most terminals, holding Shift while dragging uses the terminal's own selection instead.
 

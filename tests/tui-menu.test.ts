@@ -456,7 +456,7 @@ describe("命令选单", () => {
       await app.command("/nosuch");
       expect(doc()).toContain("/nosuch");
       await app.command(`/session select ${first}`);
-      const away = "· 4 messages on other routes · Esc Esc to switch back";
+      const away = "· 4 messages on other routes · /session tree to switch back";
       expect(route()).toEqual(["› one", away]);
       expect(reopened()).toEqual(route());
       // 在离开的那段里敲过的命令,回执也不留下。
@@ -473,18 +473,41 @@ describe("命令选单", () => {
       term.feed("\x1b");
       // 换回去:离开前的内容都在,后来那段收成一行。
       await app.command(`/session select ${third}`);
-      const back = "· 2 messages on other routes · Esc Esc to switch back";
+      const back = "· 2 messages on other routes · /session tree to switch back";
       expect(route()).toEqual(["› one", "› two", "› three", back]);
       expect(doc()).toContain("/nosuch");
       expect(reopened()).toEqual(route());
       // 内核、扩展与 RPC 都只写这一条事实:界面从事实重画,不靠命令。
       log.append({ type: "context/select", at: "t", target: first as number });
-      expect(route()).toEqual(["› one", "· 6 messages on other routes · Esc Esc to switch back"]);
+      expect(route()).toEqual([
+        "› one",
+        "· 6 messages on other routes · /session tree to switch back",
+      ]);
+      // 扩展插进来的消息也是单独的一条,离开它就不再显示。
+      await app.command(`/session select ${third}`);
+      log.append({
+        type: "custom/message",
+        at: "t",
+        inputId: "i",
+        source: "ext",
+        customType: "note",
+        text: "EXTENSION_NOTE",
+        display: true,
+      });
+      expect(doc()).toContain("EXTENSION_NOTE");
+      await app.command(`/session select ${third}`);
+      expect(doc()).not.toContain("EXTENSION_NOTE");
+      const again = boot({ log: EventLog.create([...log.events]) });
+      expect(again.doc()).not.toContain("EXTENSION_NOTE");
+      again.app.stop();
       // 带摘要换路线:摘要之前写明离开了几条。
       await app.command(`/session select ${third}`);
       await app.agent.summarizeHistory(first as number);
       expect(doc()).toContain("Conversation branch summary");
-      expect(route()).toEqual(["› one", "· 6 messages on other routes · Esc Esc to switch back"]);
+      expect(route()).toEqual([
+        "› one",
+        "· 7 messages on other routes · /session tree to switch back",
+      ]);
       expect(reopened()).toEqual(route());
     } finally {
       app.stop();
@@ -495,6 +518,7 @@ describe("命令选单", () => {
     const sent: string[] = [];
     const root = testDirectory("resend-");
     writeFileSync(join(root, "a.txt"), "ATTACHED");
+    writeFileSync(join(root, "pic.png"), Buffer.from(testImage.data, "base64"));
     const log = new EventLog();
     const { app, doc, menu, term } = boot({
       log,
@@ -509,7 +533,7 @@ describe("命令选单", () => {
       },
     });
     try {
-      app.setDraft("FIRST @a.txt");
+      app.setDraft("FIRST @a.txt @pic.png");
       term.feed("\x16"); // Ctrl+V:粘贴一张图
       await until(() => /1 image|\[image/i.test(doc()));
       term.feed("\r");
@@ -534,16 +558,25 @@ describe("命令选单", () => {
       expect(sent[3]).toContain("SECOND, changed");
       expect(sent[3]?.match(/SECOND/g)).toHaveLength(1);
       expect(sent[3]).not.toContain("THIRD");
-      // 第一条消息也能改;附件去掉正文只留引用,图片跟着回来。
-      await routeAction(app, "User FIRST", "Edit and resend");
-      expect(app.draft()).toBe("FIRST @a.txt");
+      // 当时按文字发的 ! 消息,再发仍是文字,不执行。
+      await app.submit("!touch ran", { asText: true });
+      await routeAction(app, "User !touch ran", "Edit and resend");
+      expect(app.draft()).toBe("!touch ran");
       term.feed("\r");
-      await until(() => sent.length === 5 && !app.agent.running);
-      expect(sent[4]?.match(/ATTACHED/g)).toHaveLength(1);
-      expect(sent[4]).not.toContain("SECOND");
+      await until(() => sent.length === 6 && !app.agent.running);
+      expect(sent[5]).toContain("!touch ran");
+      expect(existsSync(join(root, "ran"))).toBe(false);
+      // 第一条消息也能改;附件去掉正文只留引用,图片跟着回来;引用的图片文件没了,用消息里的那张。
+      rmSync(join(root, "pic.png"));
+      await routeAction(app, "User FIRST", "Edit and resend");
+      expect(app.draft()).toBe("FIRST @a.txt @pic.png");
+      term.feed("\r");
+      await until(() => sent.length === 7 && !app.agent.running);
+      expect(sent[6]?.match(/ATTACHED/g)).toHaveLength(1);
+      expect(sent[6]).not.toContain("SECOND");
       expect(
         log.events.flatMap((e) => (e.type === "user/message" ? [e.images?.length ?? 0] : [])),
-      ).toEqual([1, 0, 0, 0, 1]);
+      ).toEqual([2, 0, 0, 0, 0, 0, 2]);
     } finally {
       app.stop();
     }

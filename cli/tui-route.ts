@@ -4,7 +4,6 @@
 import type { AgentEvent } from "../src/events.js";
 import { history } from "../src/history.js";
 import { plural } from "./inspector-format.js";
-import { keyLabel } from "./keybindings.js";
 import { Retoned } from "./theme.js";
 import { Block } from "./tui-block.js";
 import type { TuiContext } from "./tui-context.js";
@@ -79,7 +78,6 @@ const isMessage = (event: AgentEvent | undefined): boolean =>
 
 /** 导航事件前面那一段不在路线上的内容,写成一行;那一段什么也没有就不写。 */
 function departedLine(
-  ctx: TuiContext,
   events: readonly AgentEvent[],
   has: (index: number) => boolean,
   index: number,
@@ -91,9 +89,7 @@ function departedLine(
     else if (events[i]?.type !== "context/select") others += 1;
   }
   if (messages === 0) return others > 0 ? said("route selected") : "";
-  const esc = keyLabel("app.interrupt");
-  const back = (ctx.deps.doubleEscape ?? "tree") === "tree" ? `${esc} ${esc}` : "/session tree";
-  return said(`${plural(messages, "message")} on other routes · ${back} to switch back`);
+  return said(`${plural(messages, "message")} on other routes · /session tree to switch back`);
 }
 
 /** 画一条导航事件:留一行说明,再让整个对话区改按这条事件之后的路线显示。 */
@@ -115,7 +111,7 @@ export function followRoute(ctx: TuiContext, index: number): void {
   };
   const on = (at: number) => (events[at]?.type === "context/select" ? ends(at) : has(at));
   for (const [at, block] of ctx.view.routeLines)
-    if (on(at)) block.setText(departedLine(ctx, events, has, at));
+    if (on(at)) block.setText(departedLine(events, has, at));
   ctx.root.show(on, (at) => ctx.view.routeLines.has(at));
 
   const latest = () => (ctx.view.foldSteps > 0 ? ctx.steps.slice(-ctx.view.foldSteps) : []);

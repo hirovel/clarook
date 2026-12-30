@@ -1,21 +1,24 @@
-import { basename } from "node:path";
+import { existsSync } from "node:fs";
+import { basename, resolve } from "node:path";
 import type { BranchSummaryDirection } from "../src/branch-summary.js";
 import type { AgentEvent } from "../src/events.js";
 import { forkPoint, history, setHistoryLabel } from "../src/history.js";
 import { errorMessage } from "../src/providers/errors.js";
 import type { SessionCopy } from "../src/session-copy.js";
 import { contentText } from "../src/tool-result.js";
-import { fileRefs, withoutAttachments } from "./attachments.js";
+import { fileRefs, typedPart } from "./attachments.js";
 import { type HostSessionControl, navigationRequest, replacementCallbacks } from "./extensions.js";
+import { isTyped } from "./input-history.js";
 import { isLoopRun } from "./loop.js";
 import { textReview } from "./session-view.js";
 import { copySession, sessionsDir } from "./sessions.js";
 import { c } from "./theme.js";
 import type { SessionTarget, TuiContext } from "./tui-context.js";
 import { canRestoreAfter, restoreAfter, restorePoint } from "./tui-files.js";
-import { failed, plainDisplayText, said } from "./tui-format.js";
+import { cleanPasteText, failed, plainDisplayText, said } from "./tui-format.js";
 import { choose, confirm, title } from "./tui-menu.js";
 import { Palette, type PaletteItem } from "./tui-palette.js";
+import { shellInput } from "./tui-shell.js";
 import { TextEditor } from "./tui-text-editor.js";
 
 /** 前置扩展运行前检查宿主及目标；提交时内核再验证实际路线输入。 */
@@ -52,10 +55,14 @@ export async function selectRoute(
 }
 
 /** 改一条发过的消息再发:先回到它之前,再把原话放回输入框。原来的路线留在会话树里。 */
-async function editAndResend(ctx: TuiContext, position: number): Promise<void> {
+async function editAndResend(ctx: TuiContext, position: number, stop: boolean): Promise<void> {
+  if (ctx.inputReading) {
+    ctx.note(said("Reading an image… Draft unchanged; choose again afterward."));
+    return;
+  }
   const { before, text } = forkPoint(ctx.log.events, position);
   const event = ctx.log.events[position];
-  const typed = withoutAttachments(text);
+  const typed = typedPart(text);
   const draft = ctx.editor.getExpandedText();
   if (
     (draft.trim() || ctx.draftImages.length) &&
@@ -63,13 +70,22 @@ async function editAndResend(ctx: TuiContext, position: number): Promise<void> {
   )
     return;
   if (!ctx.active()) return;
-  if ((await selectRoute(ctx, before, ctx.work.busy)) !== "accepted" || !ctx.active()) return;
-  // 文字里用 @ 引用的图片发送时会重新读,只把另外附上的放回去。
-  const referenced = new Set(fileRefs(typed).map((ref) => basename(ref)));
-  const images = event?.type === "user/message" ? (event.images ?? []) : [];
-  ctx.draftImages = images.filter((image) => !image.name || !referenced.has(image.name));
-  ctx.editor.setText(typed);
+  if ((await selectRoute(ctx, before, stop)) !== "accepted" || !ctx.active()) return;
+  const images = event?.type === "user/message" ? [...(event.images ?? [])] : [];
+  // 文字里用 @ 引用的图片排在最后,发送时会重新读,从末尾去掉;文件已经不在的留下消息里的那张。
+  for (const ref of [...new Set(fileRefs(typed.text))].reverse())
+    if (images.at(-1)?.name === basename(ref) && existsSync(resolve(ctx.cwd, ref))) images.pop();
+  ctx.draftImages = images;
+  ctx.editor.setText(cleanPasteText(typed.text));
+  // 当时是按文字发的,再发仍是文字,不变成命令。
+  ctx.view.shellAsText = shellInput(typed.text) !== undefined;
   ctx.deps.inputs?.setDraft(ctx.editor.getExpandedText(), ctx.draftImages);
+  if (typed.unnamed)
+    ctx.note(
+      c.notice(
+        "· The files attached to this message are not named in its text and were not put back. Attach them again with @path.",
+      ),
+    );
   ctx.note(
     said(
       "Edit the message and send it to continue from here. Files are not changed back; the earlier route stays in /session tree.",
@@ -269,7 +285,7 @@ async function positionActions(ctx: TuiContext, position: number): Promise<void>
   if (
     source.type === "user/message" &&
     !ctx.deps.readOnlyReason &&
-    !isLoopRun(ctx.log.events, position)
+    isTyped(ctx.log.events, position)
   ) {
     try {
       route.assertPosition(forkPoint(ctx.log.events, position).before);
@@ -278,12 +294,14 @@ async function positionActions(ctx: TuiContext, position: number): Promise<void>
       // 这条消息之前没有能续接的位置:不给这一项。
     }
   }
+  // 菜单开着时可能有一轮自己开始:只有说明里写了会停的才停。
+  const stops = ctx.work.busy;
   const rows = [
     ...(resend
       ? [
           {
             label: "Edit and resend",
-            note: `go back to before this message and put its text in the input${ctx.work.busy ? "; stops current work" : ""}`,
+            note: `go back to before this message and put its text in the input${stops ? "; stops current work" : ""}`,
           },
         ]
       : []),
@@ -347,7 +365,7 @@ async function positionActions(ctx: TuiContext, position: number): Promise<void>
     const { input, tools } = ctx.agent.previewHistory(position);
     const body = `Preview only. Sending may append context or compact history.\nCurrent runtime resources stay selected.\nSource event #${position}\n\n${JSON.stringify({ ...input, tools }, null, 2)}`;
     ctx.dialog.open(textReview(ctx, "Route input preview", body));
-  } else if (picked.row.label === "Edit and resend") await editAndResend(ctx, position);
+  } else if (picked.row.label === "Edit and resend") await editAndResend(ctx, position, stops);
   else if (picked.row.label === "Edit label") {
     ctx.dialog.open(
       new TextEditor(

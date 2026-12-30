@@ -212,7 +212,7 @@ describe("会话恢复", () => {
       type: "user/message",
       at: "t",
       // 附件块后面还可能跟着缩放过的图片的说明句。
-      text: 'see @a.txt @b.png\n\n<file name="a.txt">\nA\n</file>\n\n@b.png: Resized from 4000x3000 to 2000x1500.',
+      text: 'see @a.txt @b.png\n\n<file name="a.txt">\nA\n</file>\n\n@b.png: Resized from 4000x3000 to 2000x1500 and sent as image/png (4096 bytes); multiply coordinates by 2.00 to map to the original.',
     });
     // 只附了一张缩放过的图片时没有附件块,说明句直接跟在正文后。
     firstLog.append({

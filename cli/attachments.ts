@@ -12,15 +12,19 @@ export type Attachment = {
   skipped?: string;
   /** 调用方已把这个文件作为图片附上;正文里不再放内容。 */
   image?: true;
+  /** 附的是名字里就带 #行号 的文件,不是另一个文件的那几行。 */
+  named?: true;
 };
 
 // 引号明确界定含空格的路径,不从后续自然语言猜测文件名。
-const FILE_REF = /(^|\s)@(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s@"'`<>]+))/g;
+// 补全含空格的路径会加上引号,行号接在引号后面。
+const FILE_REF =
+  /(^|\s)@(?:"([^"\r\n]+)"(#\d+(?:-\d+)?)?|'([^'\r\n]+)'(#\d+(?:-\d+)?)?|([^\s@"'`<>]+))/g;
 
 /** 只附几行:a.ts#12-20,一行写 a.ts#12。名字本来就这样的文件优先,整份附上。 */
 const LINES = /#(\d+)(?:-(\d+))?$/;
-/** 编译器与搜索结果里的行号写法。不当成只附几行(冒号后面也可能是别的),只说该怎么写。 */
-const COLON_LINES = /:(\d+)(?:-(\d+))?(?::\d+)?$/;
+/** 编译器、搜索结果与网页链接里的行号写法。不当成只附几行(冒号后面也可能是别的),只说该怎么写。 */
+const OTHER_LINES = /(?::|#L)(\d+)(?:-L?(\d+))?(?::\d+)?$/;
 /** 只附几行时,整份文件要读进来数行。 */
 const RANGE_FILE_MAX_BYTES = 20 * 1024 * 1024;
 
@@ -39,11 +43,14 @@ const blockHead = (name: string, lines?: string): string =>
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")}"${lines ? ` lines="${lines}"` : ""}>\n`;
 
-/** 这一块若是引用 ref 的附件,给出它的头。 */
+/** 块头不会比这更长。 */
+const HEAD_MAX = 16_384;
+
+/** 这一块若是引用 ref 的附件,给出它的头。末行可能收到了文件末尾,只核对起始行。 */
 function headOf(block: string, ref: string): string | undefined {
-  const lines = LINES.test(ref)
-    ? /^[^\n]* lines="(\d+-\d+ of \d+)">\n/.exec(block)?.[1]
-    : undefined;
+  const asked = LINES.exec(ref);
+  const found = asked ? /^[^\n]* lines="((\d+)-\d+ of \d+)">\n/.exec(block) : undefined;
+  const lines = found && Number(found[2]) === Number(asked?.[1]) ? found[1] : undefined;
   const head = lines ? blockHead(ref.replace(LINES, ""), lines) : blockHead(ref);
   return block.startsWith(head) ? head : undefined;
 }
@@ -99,20 +106,29 @@ function blocksOf(blocks: string, refs: readonly string[]): SentAttachments["fil
   return files;
 }
 
-/** 一条消息里用户打的那部分:去掉发送时拼在后面的附件块,以及块后面的图片说明句。 */
-export function withoutAttachments(text: string): string {
-  const sent = sentAttachments(text);
-  if (sent) return sent.text;
-  const cut = text.indexOf(`\n\n${BLOCK_OPEN}`);
-  if (cut >= 0 && text.includes(BLOCK_CLOSE, cut)) return text.slice(0, cut);
-  // 只附了图片时没有附件块:末段每一行都是图片说明句(@引用: … and sent as image/…)就去掉这一段。
-  const tail = text.lastIndexOf("\n\n");
-  return tail >= 0 && isImageNotes(text.slice(tail + 2)) ? text.slice(0, tail) : text;
+/**
+ * 一条消息里用户打的那部分:去掉发送时拼在后面的附件块与图片说明句。
+ * 附件从第一个对得上引用的块算起,引用只认第一块之前写的:文件内容里仿造的块与 @引用不会算成用户的话。
+ * unnamed:附件在正文里没有引用(模板改写过),或那几块是用户自己打的,分不清;重新发送时带不上,要说明。
+ */
+export function typedPart(sent: string): { text: string; unnamed: boolean } {
+  const tail = sent.lastIndexOf("\n\n");
+  const body = tail >= 0 && isImageNotes(sent.slice(tail + 2)) ? sent.slice(0, tail) : sent;
+  const first = body.indexOf(`\n\n${BLOCK_OPEN}`);
+  // 附件总在末尾:后面还有话的,是用户自己写的标记。
+  if (first < 0 || !body.endsWith(`\n${BLOCK_CLOSE}`)) return { text: body, unnamed: false };
+  const refs = fileRefs(body.slice(0, first));
+  for (let cut = first; cut >= 0; cut = body.indexOf(`\n\n${BLOCK_OPEN}`, cut + 1)) {
+    const block = body.slice(cut + 2, cut + 2 + HEAD_MAX);
+    if (refs.some((ref) => headOf(block, ref) !== undefined))
+      return { text: body.slice(0, cut), unnamed: false };
+  }
+  return { text: body.slice(0, first), unnamed: true };
 }
 
 /** source 里的 @引用,按出现顺序。 */
 export function fileRefs(source: string): string[] {
-  return [...source.matchAll(FILE_REF)].map((m) => (m[2] ?? m[3] ?? m[4]) as string);
+  return [...source.matchAll(FILE_REF)].map((m) => `${m[2] ?? m[4] ?? m[6]}${m[3] ?? m[5] ?? ""}`);
 }
 
 const isFile = (path: string): boolean => {
@@ -183,7 +199,7 @@ export function expandFileRefs(
       }
       let head = blockHead(ref);
       if (range) {
-        const lines = content.replace(/\n$/, "").split("\n");
+        const lines = content ? content.replace(/\n$/, "").split("\n") : [];
         if (from < 1 || to < from) {
           skip("line numbers go from low to high, starting at 1");
           continue;
@@ -202,13 +218,14 @@ export function expandFileRefs(
         head = blockHead(ref.slice(0, range.index), `${from}-${last} of ${lines.length}`);
       }
       seen.add(key);
-      attachments.push({ ref, path, bytes: size });
+      const named = asked && !range && isFile(resolve(cwd, ref.slice(0, asked.index)));
+      attachments.push({ ref, path, bytes: size, ...(named && { named }) });
       blocks.push(`${head}${content}\n${BLOCK_CLOSE}`);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (size === undefined && (code === "ENOENT" || code === "ENOTDIR")) {
         // 去掉行号才找得到文件:用户以为附上了那几行,要说一声。别的找不到多半是人名或包名,不出声。
-        const colon = COLON_LINES.exec(ref);
+        const colon = OTHER_LINES.exec(ref);
         const whole = colon ? ref.slice(0, colon.index) : ref;
         if (colon && isFile(resolve(cwd, whole)))
           skip(
