@@ -397,9 +397,13 @@ it("renders Markdown at any width without losing text or styles, and draws formu
   }
   // 扩展改写正文时后面的块可能又被抽掉:前面的列表接着往下长,不能还按定稿的开头画。
   const rewritten = new Markdown("", 0, 0, theme, { color });
-  for (const text of ["1. a\n\n<x>\n\none\n\ntwo", "1. a\n\n1. b\n\none\n\ntwo"]) {
+  const planned = "1. first\n\n[plan]\n# Step one\n# Step two\n[/plan]\n1. second\n\nafter\n";
+  for (let at = 1; at <= planned.length; at++) {
+    const text = planned.slice(0, at).replace(/\[plan\][\s\S]*?\[\/plan\]\n*/, "");
     rewritten.setText(text);
-    expect(rewritten.render(40)).toEqual(new Markdown(text, 0, 0, theme, { color }).render(40));
+    expect(rewritten.render(40), text).toEqual(
+      new Markdown(text, 0, 0, theme, { color }).render(40),
+    );
   }
   // 放不下的表格用满给它的宽度,不浪费也不超出。
   for (const width of [17, 20, 31]) {
