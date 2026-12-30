@@ -39,6 +39,7 @@ import type { AssistantTurn, Provider } from "../src/provider.js";
 import { TaskSessions } from "../src/subagent.js";
 import { systemText } from "../src/system-prompt.js";
 import { contentText } from "../src/tool-result.js";
+import { until } from "./helpers/async.js";
 import { scripted as script } from "./helpers/model.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
@@ -223,6 +224,31 @@ describe("会话恢复", () => {
     app1.stop();
     firstLog.recording?.dispose();
     const before = readFileSync(file, "utf8").trim().split("\n").length;
+
+    // 启动时的只读画面:准备得久才画历史;画出来排在已有说明的上面,每条只画一次。先停下的不再画。
+    const waiting = [true, false].map((stop) => {
+      const app = createTuiApp({
+        terminal: new VirtualTerminal(100, 40),
+        log: EventLog.load(file),
+        provider: scripted("m1", []),
+        tools: [],
+        compaction: { strategy: async () => null, window: 100000, reserveTokens: 20000 },
+        info: { model: "m1", providerName: "p", sessionFile: file, resumed: true },
+        readOnlyReason: "Preparing the session.",
+        preview: true,
+        onExit: () => {},
+      });
+      const screen = () => app.lines(100).map(stripAnsi).join("\n");
+      app.note("NOTE BEFORE HISTORY");
+      expect(screen()).not.toContain("第一轮回复");
+      if (stop) app.stop();
+      return { app, screen };
+    });
+    await until(() => waiting[1]?.screen().includes("第一轮回复") ?? false);
+    expect(waiting[1]?.screen()).toMatch(/第一轮回复[\s\S]*resumed:[\s\S]*NOTE BEFORE HISTORY/);
+    expect(waiting[1]?.screen().split("第一轮回复")).toHaveLength(2);
+    expect(waiting[0]?.screen()).not.toContain("第一轮回复");
+    waiting[1]?.app.stop();
 
     const log = EventLog.load(file, { attach: true });
     const term2 = new VirtualTerminal(100, 40);

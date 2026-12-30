@@ -914,8 +914,10 @@ describe("EventLog", () => {
       expect(EventLog.load(file).events).toEqual(log.events);
       store.dispose();
       const closed = log.events;
+      const messages = deriveMessages(closed);
       expect(() => log.append(ASK)).toThrow("Recording is closed");
       expect(log.events).toBe(closed);
+      expect(deriveMessages(log.events)).toEqual(messages);
     } finally {
       log.recording?.dispose();
       rmSync(dir, { recursive: true, force: true });

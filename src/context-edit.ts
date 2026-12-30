@@ -9,6 +9,7 @@ import {
   composeContext,
   editState,
   type Message,
+  omittedEvents,
   userShellText,
 } from "./messages.js";
 import { type SystemPrompt, type SystemSection, systemParts } from "./system-prompt.js";
@@ -254,7 +255,7 @@ function evaluate(
     target === undefined || !Number.isInteger(target) || !event
       ? `no event #${target ?? "?"} (${events.length} events; Alt+E shows event numbers)`
       : undefined;
-  const omitted = composition.omitted.find((item) => item.event === target);
+  const omitted = omittedEvents(events).find((item) => item.event === target);
   const projected = composition.provenance.some((item) => item.event === target);
   const otherRoute =
     target !== undefined && event?.type !== "session/directory" && !history(events).has(target)

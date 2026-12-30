@@ -278,7 +278,8 @@ export function createReadTool(
               ctx.output?.write(text),
             )
           : undefined;
-      const allLines = range ? undefined : readFileSync(path, "utf8").split("\n");
+      const whole = range ? undefined : readFileSync(path, "utf8");
+      const allLines = whole?.split("\n");
       const slice =
         range?.lines ??
         allLines?.slice(start - 1, limit === undefined ? undefined : start - 1 + limit) ??
@@ -291,14 +292,17 @@ export function createReadTool(
       if (slice.length === 0 && range?.total !== undefined && start > range.total) {
         throw new Error(`offset ${start} is beyond the end of the file (${range.total} lines).`);
       }
-      if (!range) ctx.output?.write(slice.join("\n"));
+      if (!range)
+        ctx.output?.write(slice.length === allLines?.length ? (whole ?? "") : slice.join("\n"));
       const lineClipped = range?.clipped ?? slice.some((line) => line.length > maxLineChars);
-      const numberedLines = slice.map((l, i) => `${start + i}\t${range ? l : capLine(l)}`);
+      // 只看开头几行的策略用不到后面的:几万行的文件不必逐行编号再丢掉。
+      const seen = truncate.maxLines === undefined ? slice : slice.slice(0, truncate.maxLines);
+      const numberedLines = seen.map((l, i) => `${start + i}\t${range ? l : capLine(l)}`);
       const numbered = numberedLines.join("\n");
-      const t = truncate(
-        numbered,
-        args.maxOutputBytes ? { maxBytes: args.maxOutputBytes } : undefined,
-      );
+      const t = truncate(numbered, {
+        totalLines: slice.length,
+        ...(args.maxOutputBytes && { maxBytes: args.maxOutputBytes }),
+      });
       const source = ctx.output?.path ? `; original selected text: ${ctx.output.path}` : "";
       const lineNote = lineClipped
         ? `\n[one or more lines shortened; raise maxOutputBytes to see more of each line${source}]`

@@ -196,19 +196,19 @@ function summaryText(
   // 一步一行:读数靠右对齐,上下几步能直接比;窄屏先截短做了什么,读数保留。
   // 失败记号排在读数前面,从右边截时最后才丢;有记号的行先丢读数,给“做了什么”留出地方。
   return (width) => {
+    const own = visibleWidth(head) + 2;
     const measure = (count: number) => {
       const facts = [...marks, ...readings.slice(0, count)].join(c.subtle(" · "));
-      return {
-        facts,
-        room: width - visibleWidth(head) - 2 - visibleWidth(facts) - (facts ? 2 : 0),
-      };
+      const taken = visibleWidth(facts);
+      return { facts, taken, room: width - own - taken - (facts ? 2 : 0) };
     };
     let count = readings.length;
     while (marks.length > 0 && count > 0 && measure(count).room < 8) count -= 1;
-    const { facts, room } = measure(count);
-    const left = `${head}  ${room >= 8 ? (selected ? c.text : c.muted)(truncateToWidth(did, room)) : ""}`;
-    const gap = width - visibleWidth(left) - visibleWidth(facts);
-    return truncateToWidth(`${left}${" ".repeat(Math.max(0, gap))}${facts}`, width);
+    const { facts, taken, room } = measure(count);
+    const said = room >= 8 ? truncateToWidth(did, room) : "";
+    const gap = width - own - visibleWidth(said) - taken;
+    const line = `${head}  ${said && (selected ? c.text : c.muted)(said)}${" ".repeat(Math.max(0, gap))}${facts}`;
+    return gap >= 0 ? line : truncateToWidth(line, width);
   };
 }
 
@@ -226,12 +226,18 @@ export function unfoldStep(ctx: TuiContext, step: StepView): void {
   ctx.tui.requestRender();
 }
 
-/** 新的一步开始时,把最新 keep 步之外的自动折起;每轮最后的答复与用户手动展开过的(pinned)不折。 */
-export function autoFold(ctx: TuiContext): void {
+/**
+ * 把最新 keep 步之外的自动折起;每轮最后的答复与用户手动展开过的(pinned)不折。
+ * latest 是新的一步刚开始时用的:只有一步被挤出去,不必再看更早的。
+ */
+export function autoFold(ctx: TuiContext, scope: "all" | "latest" = "all"): void {
   const keep = ctx.view.foldSteps;
   if (keep <= 0) return;
-  const older = ctx.steps.slice(0, Math.max(0, ctx.steps.length - keep));
-  for (const s of older) if (!s.folded && !s.pinned && !s.answer) foldStep(ctx, s);
+  const end = ctx.steps.length - keep;
+  for (let i = scope === "latest" ? Math.max(0, end - 1) : 0; i < end; i++) {
+    const s = ctx.steps[i];
+    if (s && !s.folded && !s.pinned && !s.answer) foldStep(ctx, s);
+  }
 }
 
 /** 同一标题节点在展开与折叠间复用;选择变化时两种状态都更新。 */

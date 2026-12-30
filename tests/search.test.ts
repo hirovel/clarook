@@ -142,6 +142,15 @@ describe("只读工具", () => {
     await expect(
       grep.execute({ pattern: "(", path: root }, { signal: new AbortController().signal }),
     ).rejects.toThrow(/search failed/);
+    // 匹配行里单独的回车与 U+2028 属于这一行的内容,不另起一行;行尾的 CRLF 去掉。
+    writeFileSync(join(root, "odd.txt"), "gamma one\u2028two\ngamma a\rb\ngamma end\r\n");
+    const odd = await grep.execute(
+      { pattern: "gamma", path: "odd.txt" },
+      { signal: new AbortController().signal },
+    );
+    expect(contentText(odd.content)).toBe(
+      "odd.txt:1:gamma one\u2028two\nodd.txt:2:gamma a\rb\nodd.txt:3:gamma end",
+    );
     // 仓库里名为 --pre=sh 的文件与以 - 开头的模式都不能被 rg 读成选项;否则 rg 对每个文件执行 sh。
     writeFileSync(join(root, "--pre=sh"), "decoy -x\n");
     writeFileSync(join(root, "notes.txt"), `touch ${join(root, "PWNED")}\n`);

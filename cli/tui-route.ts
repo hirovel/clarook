@@ -33,6 +33,20 @@ export class Transcript extends Retoned {
     super.addChild(node);
   }
 
+  /** 晚画的内容排到已有说明的前面:延后回放的历史仍在它之后写下的说明上面。 */
+  drawBefore(run: () => void): void {
+    const nodes = this.nodes;
+    const children = this.children;
+    this.nodes = [];
+    this.children = [];
+    try {
+      run();
+    } finally {
+      this.nodes.push(...nodes);
+      this.children.push(...children);
+    }
+  }
+
   override removeChild(node: Component): void {
     const at = this.nodes.findIndex((entry) => entry.node === node);
     if (at >= 0) this.nodes.splice(at, 1);

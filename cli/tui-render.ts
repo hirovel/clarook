@@ -114,14 +114,15 @@ export function followHistory(
   observe: (event: AgentEvent, index: number) => void,
 ): () => void {
   let next = from;
-  const draw = (through: number) => {
+  const draw = (through: number, latest?: AgentEvent) => {
     while (next <= through) {
       // 绘制中也可能追加;先推进位置,重入时不再绘制同一事实。
       const index = next++;
-      observe(log.events[index] as AgentEvent, index);
+      // 平时只差通知带来的这一条,不为它再借一份事件数组。
+      observe(index === through && latest ? latest : (log.events[index] as AgentEvent), index);
     }
   };
-  const off = log.subscribe((_event, index) => draw(index));
+  const off = log.subscribe((event, index) => draw(index, event));
   try {
     draw(log.events.length - 1);
   } catch (error) {
@@ -243,6 +244,8 @@ export class ReplyMarkdown implements Component {
     this.arrivedAt = Date.now();
     this.source = plainDisplayText(this.transform(text));
     this.drawn = undefined;
+    // 到齐后整篇重画一次:流式途中接着算的着色不留在定稿的行里。
+    if (!this.arriving) this.md.invalidate();
     this.md.setText(this.source);
   }
 
@@ -593,7 +596,7 @@ function openCall(
   callId: string,
   line: (outcome?: CallOutcome) => string,
 ): OpenCall {
-  const head = new Block(line());
+  const head = new Block(() => line());
   const fold = new Fold(ctx);
   fold.add(head, Number.POSITIVE_INFINITY);
   const box = new Container();
@@ -604,7 +607,7 @@ function openCall(
     callId,
     box,
     fold,
-    settle: (outcome) => head.setText(line(outcome)),
+    settle: (outcome) => head.setText(() => line(outcome())),
   };
   ctx.view.openCalls.push(call);
   return call;
@@ -665,7 +668,8 @@ function renderAssistant(
     const usage = e.usage;
     const index = req.lastTurnIndex;
     const events = ctx.log.events;
-    const ttlMs = cacheTtlMs(ctx);
+    // 要用到才查:重画长会话时绝大多数回复用不上。
+    const ttlMs = () => cacheTtlMs(ctx);
     const note = (prediction: Prediction | undefined) => {
       const request = events[index];
       const miss =
@@ -674,7 +678,7 @@ function renderAssistant(
         cacheMissAt(events, index, {
           keptPrefix: prediction.kept,
           price: requestPrice(ctx, request),
-          ttlMs,
+          ttlMs: ttlMs(),
         });
       return miss ? cacheMissLine(miss) : cacheNote(usage, prediction?.tokens);
     };
@@ -685,7 +689,10 @@ function renderAssistant(
       v.cacheCause = () => {
         const prediction = deferred ? deferred() : req.predictedAt.get(index);
         text ??= missCauseText(
-          missCause(events, index, { prefix: prediction && { kept: prediction.kept }, ttlMs }),
+          missCause(events, index, {
+            prefix: prediction && { kept: prediction.kept },
+            ttlMs: ttlMs(),
+          }),
         );
         return text;
       };
@@ -697,9 +704,8 @@ function renderAssistant(
     }
   }
   for (const tc of e.toolCalls) {
-    const args = formatArgs(tc.args, { cwd });
     const { box, fold } = openCall(ctx, transcript, index, tc.id, (outcome) =>
-      callLine(tc.name, args, outcome),
+      callLine(tc.name, formatArgs(tc.args, { cwd }), outcome),
     );
     // edit/write 的改动内容直接可见:diff 从参数算出,不进日志。代码不折行,超宽截断。
     let detail = toolCallDetail(tc.name, tc.args);
@@ -863,7 +869,7 @@ function addResult(
   call?: OpenCall,
 ): void {
   const fold = call?.fold ?? new Fold(ctx);
-  call?.settle(resultParts(rec, resultOptions(ctx, fold, rec, written)));
+  call?.settle(() => resultParts(rec, resultOptions(ctx, fold, rec, written)));
   const node = resultBlock(fold, (width) => {
     const body =
       custom && ctx.active()
@@ -907,7 +913,7 @@ function renderRequest(
   const actualProvider = req.providersAt.get(req.lastIndex) ?? agent.provider;
   // 账簿:这次请求是新的一步;更早的步按 foldSteps 折起。脉搏记下这次的占用比。
   const step = beginStep(ctx, req.count, req.lastIndex);
-  autoFold(ctx);
+  autoFold(ctx, "latest");
   const threshold = e.threshold ?? ctx.threshold();
   if (e.estimatedTokens !== null)
     ctx.view.pulse.push(threshold > 0 ? e.estimatedTokens / threshold : 0);
@@ -1092,17 +1098,19 @@ function renderCompaction(
     ? `  summarizing used ${fmtTok(e.usage.inputTokens)}→${fmtTok(e.usage.outputTokens)} tok · ${fmtMs(e.latencyMs)}`
     : "";
   // 两条按同一比例画,都按文字估算;整个上下文的大小要等下一次请求才有实测。
-  let bars = "";
-  if (e.summary !== undefined && !e.native) {
+  // 被替换的那段要重建一次上下文才量得出来,画到这一行时才做。
+  const bars = (): string => {
+    if (e.summary === undefined || e.native) return "";
     const before = compactionChanges(ctx.log.events, index).coveredTokens;
     const after = estimateTokens(e.summary);
     const cells = (n: number) =>
       "█".repeat(Math.max(1, Math.round((n / Math.max(before, after)) * 24)));
-    if (before > 0)
-      bars = `\n  ${c.subtle(cells(before))} ${c.muted(`≈${fmtTok(before)} replaced`)}\n  ${c.notice(cells(after))} ${c.muted(`≈${fmtTok(after)} summary`)}`;
-  }
+    if (before <= 0) return "";
+    return `\n  ${c.subtle(cells(before))} ${c.muted(`≈${fmtTok(before)} replaced`)}\n  ${c.notice(cells(after))} ${c.muted(`≈${fmtTok(after)} summary`)}`;
+  };
   ctx.note(
-    `${c.notice(`≈ compacted: ${parts.join(", ")}`)}${c.subtle(`${cost}  /inspect compactions shows input and replacement`)}${bars}`,
+    () =>
+      `${c.notice(`≈ compacted: ${parts.join(", ")}`)}${c.subtle(`${cost}  /inspect compactions shows input and replacement`)}${bars()}`,
   );
 }
 
@@ -1278,8 +1286,7 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
     case "assistant/message":
       renderAssistant(ctx, e, cwd, index);
       break;
-    case "tool/call": {
-      const args = formatArgs(e.call.args, { cwd });
+    case "tool/call":
       openCall(
         ctx,
         scriptBox(ctx, e.parent),
@@ -1287,11 +1294,10 @@ export function render(ctx: TuiContext, e: AgentEvent, index: number, cwd?: stri
         e.call.id,
         (outcome) =>
           c.subtle("  ↳ ") +
-          callLine(e.call.name, args, outcome) +
+          callLine(e.call.name, formatArgs(e.call.args, { cwd }), outcome) +
           c.subtle(` · ${keyLabel("app.tools.expand")} output`),
       );
       break;
-    }
     case "model/operation":
       scriptBox(ctx, e).addChild(
         new Block(

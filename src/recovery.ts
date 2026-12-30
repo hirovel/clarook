@@ -1,4 +1,5 @@
 import { codemodeStore } from "./codemode-store.js";
+import { eventIndex } from "./event-index.js";
 import { type AgentEvent, now, type ToolCall } from "./events.js";
 import { history } from "./history.js";
 import type { EventLog } from "./log.js";
@@ -49,10 +50,11 @@ export function unresolvedCalls(
 /** 用户命令的未完成记录,从原有开始/结果配对派生。 */
 export function pendingUserShells(events: readonly AgentEvent[]) {
   const shells = new Map<string, Extract<AgentEvent, { type: "ext/event" }>>();
-  for (const event of events) {
-    if (event.type === "ext/event" && event.source === "shell" && event.kind === "start")
+  for (const at of eventIndex(events).positions(events.length, "ext/event", "user/shell")) {
+    const event = events[at];
+    if (event?.type === "ext/event" && event.source === "shell" && event.kind === "start")
       shells.set(String(event.payload.id), event);
-    else if (event.type === "user/shell") shells.delete(event.id);
+    else if (event?.type === "user/shell") shells.delete(event.id);
   }
   return shells;
 }
@@ -79,10 +81,16 @@ export function recordUnresolvedCalls(log: EventLog, reason: "restore" | "exit" 
   if (reason === "exit") return;
   // 恢复时停止显示为运行中;原请求仍可关联已有用量,不会重新派发。
   const operations = new Set<number>();
-  log.events.forEach((event, index) => {
-    if (event.type === "model/operation") operations.add(index);
-    else if (event.type === "model/operation-end") operations.delete(event.request);
-  });
+  const before = log.events;
+  for (const index of eventIndex(before).positions(
+    before.length,
+    "model/operation",
+    "model/operation-end",
+  )) {
+    const event = before[index];
+    if (event?.type === "model/operation") operations.add(index);
+    else if (event?.type === "model/operation-end") operations.delete(event.request);
+  }
   for (const request of operations) {
     log.append({
       type: "model/operation-end",

@@ -47,8 +47,7 @@ function foldStore(
   route: ReturnType<typeof history>,
 ): Record<string, JsonValue> {
   const values = new Map<string, JsonValue>();
-  for (const [index, event] of route.entries()) {
-    if (event.type !== "codemode/store") continue;
+  for (const [index, event] of route.only("codemode/store")) {
     const owner = route.callOwner(index);
     if (
       !event.set ||

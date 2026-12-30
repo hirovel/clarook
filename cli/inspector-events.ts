@@ -12,6 +12,7 @@ import {
   composeContext,
   editState,
   isProjected,
+  omittedEvents,
 } from "../src/messages.js";
 import type { Provider } from "../src/provider.js";
 import { directoryAt } from "../src/session-directory.js";
@@ -155,7 +156,7 @@ export function modelSees(
   if (e.type === "tool/result" && state.cleared.has(i)) return { text: "cleared", changed: true };
   const covered =
     e.type === "session/directory"
-      ? composeContext(events).omitted.some((item) => item.event === i && item.reason === "covered")
+      ? omittedEvents(events).some((item) => item.event === i && item.reason === "covered")
       : state.summary && i >= state.coversFrom && i < state.coversUpTo;
   if (covered) return { text: "covered", changed: true };
   if (ed.edits.has(i))

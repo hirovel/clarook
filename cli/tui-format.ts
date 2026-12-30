@@ -24,8 +24,13 @@ export function printableInput(data: string): string {
   return cleanPasteText(data).replace(/\p{Cc}/gu, "");
 }
 
+/** 除换行、回车、制表符以外的控制字符。 */
+const REMOVED_CONTROL = /[^\P{Cc}\n\r\t]/u;
+
 /** 多行粘贴保留正文;完整移除终端协议序列,不让它们进入编辑器的按键解析。 */
 export function cleanPasteText(text: string): string {
+  // 绝大多数文字里没有要去掉的字符;查一遍比照着换三遍便宜得多。
+  if (!REMOVED_CONTROL.test(text)) return text;
   // 宽度工具只识别显示协议;编辑前还需移除按键和粘贴边界等 CSI 序列。
   // biome-ignore lint/suspicious/noControlCharactersInRegex: 清除完整 CSI 控制序列。
   const csi = /\x1b\[[0-?]*[ -/]*[@-~]/g;

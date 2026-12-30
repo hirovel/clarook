@@ -82,10 +82,19 @@ export class Block implements Component {
         // 提示标记(OSC 133;A)要在整行最前面,备用屏按它跳步;剥下来,折行后再贴回首行。
         const marked = raw.startsWith(PROMPT_MARK);
         const body = marked ? raw.slice(PROMPT_MARK.length) : raw;
-        const rows = this.opts.truncate ? [truncateToWidth(body, inner)] : hangLine(body, inner);
+        // 放得下的行只量一次。
+        const own = visibleWidth(body);
+        const rows =
+          own <= inner
+            ? [body]
+            : this.opts.truncate
+              ? [truncateToWidth(body, inner)]
+              : hangLine(body, inner);
         rows.forEach((l, i) => {
           const line = margin + l;
-          const pad = " ".repeat(Math.max(0, width - visibleWidth(line)));
+          const pad = " ".repeat(
+            Math.max(0, width - padX - (own <= inner ? own : visibleWidth(l))),
+          );
           const full = this.opts.bg ? this.opts.bg(line + pad) : line + pad;
           out.push(marked && i === 0 ? PROMPT_MARK + full : full);
         });

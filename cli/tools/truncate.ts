@@ -12,9 +12,11 @@ export type Truncation = {
 export type TruncationPolicy = ((output: string, override?: TruncationLimits) => Truncation) & {
   /** 保头的策略标出来:采集方只在内存里留一个窗口,要知道该留开头还是结尾。 */
   readonly side?: "head";
+  /** 只看开头这么多行:调用方可以只备好这一段,用 totalLines 说明全文有几行,结果与给全文相同。 */
+  readonly maxLines?: number;
 };
 
-export type TruncationLimits = { maxLines?: number; maxBytes?: number };
+export type TruncationLimits = { maxLines?: number; maxBytes?: number; totalLines?: number };
 
 const DEFAULT_LINES = 2000;
 export const DEFAULT_BYTES = 50 * 1024;
@@ -62,14 +64,15 @@ export function keepTail(limits: TruncationLimits = {}): TruncationPolicy {
 /** 保头:适合文件内容与列表 —— 开头是结构所在。read 工具的默认。 */
 export function keepHead(limits: TruncationLimits = {}): TruncationPolicy {
   const { maxLines = DEFAULT_LINES, maxBytes = DEFAULT_BYTES } = limits;
-  return Object.assign(keepHeadOf(maxLines, maxBytes), { side: "head" as const });
+  return Object.assign(keepHeadOf(maxLines, maxBytes), { side: "head" as const, maxLines });
 }
 
 function keepHeadOf(maxLines: number, maxBytes: number): TruncationPolicy {
   return (output, override) => {
     const byteLimit = override?.maxBytes ?? maxBytes;
     const lines = output.split("\n");
-    if (fits(output, lines.length, maxLines, byteLimit)) return { text: output, truncated: false };
+    const total = override?.totalLines ?? lines.length;
+    if (fits(output, total, maxLines, byteLimit)) return { text: output, truncated: false };
     const within = lines.slice(0, maxLines);
     const kept = within.slice(0, linesWithin(within, byteLimit, false));
     if (kept.length === 1 && bytes(kept[0] ?? "") > byteLimit) {
@@ -84,7 +87,7 @@ function keepHeadOf(maxLines: number, maxBytes: number): TruncationPolicy {
     return {
       text: kept.join("\n"),
       truncated: true,
-      note: `showing lines 1-${kept.length} of ${lines.length}`,
+      note: `showing lines 1-${kept.length} of ${total}`,
     };
   };
 }

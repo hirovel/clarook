@@ -6,6 +6,7 @@ import { jsonSnapshot } from "./json-snapshot.js";
 import {
   composeContext,
   isProjected,
+  omittedEvents,
   prepareToolReplay,
   requestInput,
   toolReplayEvidence,
@@ -367,8 +368,8 @@ export function copyHistory(events: readonly AgentEvent[], scope: SessionCopy): 
     "message provenance would change",
   );
   equivalent(
-    original.omitted.map((item) => ({ ...item, event: I(item.event) })),
-    copied.omitted,
+    omittedEvents(source).map((item) => ({ ...item, event: I(item.event) })),
+    omittedEvents(target),
     "context omissions would change",
   );
   const replayBefore = prepareToolReplay(source);

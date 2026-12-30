@@ -201,25 +201,35 @@ function measureGrapheme(segment: string): number {
 const CACHE_SIZE = 512;
 const widths = new Map<string, number>();
 
+/**
+ * 只由自成字素的码元、制表符与颜色序列组成的文字,走一遍就数完;遇到别的返回 -1。
+ * 界面里几乎每一行都是这种,而且各不相同,记结果的表对它们没有用。
+ */
+function plainWidth(text: string): number {
+  let width = 0;
+  for (let at = 0; at < text.length; at++) {
+    const code = text.charCodeAt(at);
+    if (code >= 0x20 && code <= 0x7e) width += 1;
+    else if (code === 0x1b) {
+      const length = text[at + 1] === "[" ? sequenceLength(text, at) : 0;
+      if (!length) return -1;
+      at += length - 1;
+    } else if (code === 0x09) width += 3;
+    else if (standalone(code)) width += graphemeWidth(text[at] as string);
+    else return -1;
+  }
+  return width;
+}
+
 /** 一段文字在终端里占的列数;控制序列不占列。 */
 export function visibleWidth(text: string): number {
-  if (!text) return 0;
-  let ascii = true;
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    if (code < 0x20 || code > 0x7e) {
-      ascii = false;
-      break;
-    }
-  }
-  if (ascii) return text.length;
+  const plain = plainWidth(text);
+  if (plain >= 0) return plain;
   const cached = widths.get(text);
   if (cached !== undefined) return cached;
   const clean = stripTerminalSequences(text.includes("\t") ? text.replace(/\t/g, "   ") : text);
   let width = 0;
-  // 带样式的英文行很常见:去掉序列后全是可见 ASCII 就直接数长度,不走分词器。
-  if (PRINTABLE_ASCII.test(clean)) width = clean.length;
-  else for (const segment of graphemesOf(clean)) width += graphemeWidth(segment);
+  for (const segment of graphemesOf(clean)) width += graphemeWidth(segment);
   if (widths.size >= CACHE_SIZE) {
     const oldest = widths.keys().next().value;
     if (oldest !== undefined) widths.delete(oldest);
@@ -635,6 +645,9 @@ export function truncateToWidth(
 ): string {
   if (maxWidth <= 0) return "";
   if (!text) return pad ? " ".repeat(maxWidth) : "";
+  // 放得下的行占绝大多数,数一遍宽度就能原样交回。
+  const plain = plainWidth(text);
+  if (plain >= 0 && plain <= maxWidth) return pad ? text + " ".repeat(maxWidth - plain) : text;
   const finish = (prefix: string, prefixWidth: number, tail: string, tailWidth: number) => {
     const body = `${prefix}${openLinkClose(prefix)}${RESET}${tail ? tail + RESET : ""}`;
     return pad ? body + " ".repeat(Math.max(0, maxWidth - prefixWidth - tailWidth)) : body;

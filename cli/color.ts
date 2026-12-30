@@ -106,6 +106,18 @@ const distance = (a: Rgb, b: Rgb): number =>
  * 近乎无彩(最大最小分量差小于 10)且灰阶更近时取 24 级灰阶。
  */
 export function ansi256(color: Rgb): number {
+  // 每次上色都要问一遍,而界面用到的颜色就那么几种;动效的中间色会多一些,到上限就从头记。
+  const key = color.join();
+  const known = nearest.get(key);
+  if (known !== undefined) return known;
+  if (nearest.size >= 512) nearest.clear();
+  const index = nearestAnsi256(color);
+  nearest.set(key, index);
+  return index;
+}
+const nearest = new Map<string, number>();
+
+function nearestAnsi256(color: Rgb): number {
   const [r, g, b] = color.map((value) => closest(CUBE, value)) as [number, number, number];
   const cube = [r, g, b].map((index) => CUBE[index] as number) as unknown as Rgb;
   const grayOffset = closest(

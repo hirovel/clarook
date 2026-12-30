@@ -64,7 +64,8 @@ export type OpenCall = {
   box: Container;
   /** 调用行、改动预览与结果同折同开。 */
   fold: Fold;
-  settle(outcome: CallOutcome): void;
+  /** 结果到了:记号与读数到这一行要画时才算,折起的步里多数永远不画。 */
+  settle(outcome: () => CallOutcome): void;
 };
 
 /** 账簿里的一步:一次请求的所有屏幕节点装在一个容器里,折起时换成一行账目。 */
@@ -257,7 +258,7 @@ export type TuiContext = {
     close(): void;
   };
   /** 往对话流追加一行说明。 */
-  note(text: string): void;
+  note(text: string | (() => string)): void;
   /** 折叠设置变了:按新设置重画已有的工具结果。 */
   redrawResults?: () => void;
   /** 工具开关变了:换随请求发出的工具集。 */

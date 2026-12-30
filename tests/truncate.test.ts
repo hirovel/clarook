@@ -122,7 +122,7 @@ describe("readTool 截断行为", () => {
     const path = tempFile(Array.from({ length: 10 }, (_, i) => `L${i + 1}`).join("\n"));
     const read = createReadTool({ truncate: keepHead({ maxLines: 3 }) });
     const out = contentText((await read.execute({ path }, ctx)).content);
-    expect(out).toContain("continue with offset=4");
+    expect(out).toContain("showing lines 1-3 of 10; file has 10 lines; continue with offset=4");
   });
 
   it("目录列表也受输出预算约束,原文仍可记录", async () => {

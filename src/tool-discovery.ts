@@ -2,7 +2,7 @@
 import { Type } from "@sinclair/typebox";
 import { codemodeSettings, prepareCodemodeTool } from "./codemode.js";
 import { type AgentEvent, now } from "./events.js";
-import { walkBack } from "./history.js";
+import { history } from "./history.js";
 import type { EventLog } from "./log.js";
 import { textResult } from "./tool-result.js";
 import { rankToolSearch } from "./tool-search.js";
@@ -23,13 +23,8 @@ type SearchTool = Tool & { [CORE_SEARCH]?: true };
 
 /** 当前路线上声明给模型的工具名;还没有选择过时是 undefined。 */
 export function selection(events: readonly AgentEvent[]): readonly string[] | undefined {
-  let names: readonly string[] | undefined;
-  walkBack(events, (event) => {
-    if (event.type !== "tools/selection") return false;
-    names = event.names;
-    return true;
-  });
-  return names;
+  const event = history(events).only("tools/selection").at(-1)?.[1];
+  return event?.type === "tools/selection" ? event.names : undefined;
 }
 
 /** 目录顺序沿宿主合同;选择事实只解释成员资格。读取不追加事实。 */

@@ -345,6 +345,8 @@ export type TuiAppDeps = {
   modelCycle?: string[];
   onSetupChange?: (setup: SessionSetup) => void;
   readOnlyReason?: string;
+  /** 正式界面马上会换上来:历史稍后再画,准备得快就不必画两遍。 */
+  preview?: boolean;
   inputs?: SessionInputs;
   saveInputs?: boolean;
   /** 会话操作由入口准备并激活目标运行环境。 */
@@ -458,6 +460,9 @@ function runEnded(events: readonly AgentEvent[]): string {
   return last ? "finished" : "stopped";
 }
 
+/** 启动恢复时,准备会话超过这么久才先画出只读的历史。 */
+const PREVIEW_DELAY_MS = 100;
+
 /** 终端从不报告焦点时,回合至少这么长才通知(用户,2026-12-29)。 */
 const UNSURE_NOTIFY_MS = 30_000;
 
@@ -496,6 +501,7 @@ export function createTuiApp(
   let onSuspendSignal: (() => void) | undefined;
   let externalEdit: AbortController | undefined;
   let unsubscribeLog: (() => void) | undefined;
+  let previewTimer: ReturnType<typeof setTimeout> | undefined;
   let unsubscribeTasks: (() => void) | undefined;
   let unwatchProcesses: (() => void) | undefined;
   let detachExtensions: (() => void) | undefined;
@@ -1125,6 +1131,7 @@ export function createTuiApp(
       if (onSuspendSignal) process.removeListener("SIGTSTP", onSuspendSignal);
       // 停止的界面不再为这个会话发保活请求,也不再等它的旁问。
       agent.stopCacheWarming();
+      clearTimeout(previewTimer);
       coldTimer?.clear();
       coldTimer = undefined;
       cancelSideQuestions(ctx);
@@ -1373,26 +1380,27 @@ export function createTuiApp(
 
     // ---------- 历史回放与订阅:屏幕即历史,历史与新事件长得一样 ----------
     let directory: string | undefined;
-    replaying = true;
-    try {
-      unsubscribeLog = followHistory(log, 0, (e, index) => {
-        if (e.type === "session/directory") directory = e.cwd;
-        // 旁问的重试与失败不改主回合的状态。
-        if (
-          !(
-            (e.type === "retry" || e.type === "request/error") &&
-            isSideRequest(log.events, e.request)
+    const showHistory = () => {
+      replaying = true;
+      try {
+        unsubscribeLog = followHistory(log, 0, (e, index) => {
+          if (e.type === "session/directory") directory = e.cwd;
+          // 旁问的重试与失败不改主回合的状态。
+          if (
+            !(
+              (e.type === "retry" || e.type === "request/error") &&
+              isSideRequest(log.events, e.request)
+            )
           )
-        )
-          status.observe(e);
-        transcript.draw(index, () => render(ctx, e, index, directory));
-        turnLines.observe(e, index);
-      });
-      turnLines.settle();
-    } finally {
-      replaying = false;
-    }
-    if (log.events.length > 0) {
+            status.observe(e);
+          transcript.draw(index, () => render(ctx, e, index, directory));
+          turnLines.observe(e, index);
+        });
+        turnLines.settle();
+      } finally {
+        replaying = false;
+      }
+      if (log.events.length === 0) return;
       // 打开或切换到已有会话:以前的输入按先后进编辑器历史,↑ 与本进程里提交过的一样取得到。
       for (const { text } of typedInputs(log.events)) editor.addToHistory(text);
       if (deps.info.resumed) {
@@ -1414,7 +1422,17 @@ export function createTuiApp(
             `${loops.length === 1 ? `Loop #${loops[0]}` : `Loops ${loops.map((id) => `#${id}`).join(", ")}`} ended with the previous run · /loop INTERVAL PROMPT starts one again`,
           ),
         );
-    } else {
+    };
+    if (deps.preview && log.events.length > 0) {
+      previewTimer = setTimeout(() => {
+        previewTimer = undefined;
+        transcript.drawBefore(showHistory);
+        ctx.updateHeader();
+        ctx.updateStatus();
+        tui.requestRender();
+      }, PREVIEW_DELAY_MS);
+    } else showHistory();
+    if (log.events.length === 0) {
       log.append({
         type: "session/start",
         at: now(),

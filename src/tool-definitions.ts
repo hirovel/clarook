@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { type EventIndex, eventIndex } from "./event-index.js";
 import { type AgentEvent, isConversationRequest, now } from "./events.js";
 import type { EventLog } from "./log.js";
 import type { ToolDef } from "./provider.js";
@@ -15,21 +16,44 @@ export function modelToolDefinitions(tools: readonly ToolDef[]): ToolDef[] {
 /** 保存模型可见声明,交给 adapter 的对象与历史事实独立。 */
 export function captureToolDefinitions(log: EventLog, tools: readonly ToolDef[]): ToolDef[] {
   const definitions = modelToolDefinitions(tools);
-  const snapshotIndex = snapshotBefore(log.events, log.events.length);
-  const snapshot = log.events[snapshotIndex];
-  let previous: readonly ToolDef[] | undefined =
-    snapshot?.type === "tools/snapshot" ? snapshot.tools : undefined;
-  // 旧快照后的普通请求可能失去目录证据,也可能明确切到空目录;真实新观测不能被 raw 值去重丢掉。
-  for (let index = snapshotIndex + 1; index < log.events.length; index++) {
-    const event = log.events[index];
-    if (event?.type === "request" && isConversationRequest(event))
-      previous = matchingToolDefinitions(event, previous);
-  }
+  const { snapshotIndex, tools: previous } = evidencedDefinitions(log.events);
   // 对象键序不改变声明,目录及 schema 中的数组顺序仍是实际请求的一部分。
   if (snapshotIndex < 0 || previous === undefined || !isDeepStrictEqual(previous, definitions))
     log.append({ type: "tools/snapshot", at: now(), tools: definitions });
   // append 自己隔离并冻结事实;交给 adapter 的对象独立且仍可修改。
   return definitions;
+}
+
+/** 走到某处为止的目录证据。挂在日志的索引上:追加不改已走过的部分,下一步只接着看新增的请求。 */
+type Evidence = {
+  snapshotIndex: number;
+  through: number;
+  tools: readonly ToolDef[] | undefined;
+};
+const evidence = new WeakMap<EventIndex, Evidence>();
+
+/** 旧快照后的普通请求可能失去目录证据,也可能明确切到空目录;真实新观测不能被 raw 值去重丢掉。 */
+function evidencedDefinitions(events: readonly AgentEvent[]): Evidence {
+  const index = eventIndex(events);
+  const snapshotIndex = index.last(events.length, "tools/snapshot");
+  const snapshot = events[snapshotIndex];
+  const known = evidence.get(index);
+  const state: Evidence =
+    known?.snapshotIndex === snapshotIndex && known.through <= events.length
+      ? { ...known }
+      : {
+          snapshotIndex,
+          through: snapshotIndex + 1,
+          tools: snapshot?.type === "tools/snapshot" ? snapshot.tools : undefined,
+        };
+  for (const at of index.between(state.through, events.length, "request")) {
+    const event = events[at];
+    if (event?.type === "request" && isConversationRequest(event))
+      state.tools = matchingToolDefinitions(event, state.tools);
+  }
+  state.through = events.length;
+  evidence.set(index, state);
+  return state;
 }
 
 /** 只查询该请求之前的事实;缺少历史证据时不借用后来的目录。 */
@@ -77,9 +101,5 @@ export function createToolDefinitionQuery(events: readonly AgentEvent[]) {
 }
 
 function snapshotBefore(events: readonly AgentEvent[], before: number): number {
-  for (let index = before - 1; index >= 0; index--) {
-    const event = events[index];
-    if (event?.type === "tools/snapshot") return index;
-  }
-  return -1;
+  return eventIndex(events).last(before, "tools/snapshot");
 }

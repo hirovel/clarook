@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { eventIndex, signedOpaque } from "./event-index.js";
 import { type AgentEvent, isConversationRequest, isSideRequest } from "./events.js";
 import type { Composition, Message } from "./messages.js";
 import type { ToolDef } from "./provider.js";
@@ -11,15 +12,6 @@ type Replay = {
   omittedAt: Map<number, number>;
   recorded: { invalid: Set<number>; omitted: Set<number> };
 };
-
-/** 这里只识别回传物的种类;签名、模型与块编码仍归供应商。 */
-function signedOpaque(opaque: unknown): boolean {
-  return (
-    typeof opaque === "object" &&
-    opaque !== null &&
-    (opaque as { kind?: unknown }).kind === "anthropic-thinking"
-  );
-}
 
 function signed(message: Message): boolean {
   return message.role === "assistant" && signedOpaque(message.opaque);
@@ -88,7 +80,20 @@ export function toolReplay(
     lastKnown = next;
   };
   const projected = (before: number) => applyToolOmissions(base(before), omittedAt, before);
-  for (let index = 0; index < upTo; index++) {
+  // 只有这几类事件影响资格;正文、工具执行与其余记录不必经过。
+  const located = eventIndex(events);
+  // 没有签名回传物,也没有带来的限制事实,就没有可失效的来源。
+  if (located.last(upTo, "tools/replay") < 0 && located.last(upTo, "assistant/signed") < 0)
+    return { invalid, omittedAt, recorded };
+  const relevant = located.positions(
+    upTo,
+    "tools/snapshot",
+    "tools/replay",
+    "request",
+    "request/error",
+    "assistant/message",
+  );
+  for (const index of relevant) {
     const event = events[index];
     if (!event) continue;
     if (event.type === "tools/snapshot") {

@@ -211,6 +211,25 @@ function hangCode(line: string, width: number): string[] {
     (part) => lead + part,
   );
 }
+/**
+ * 正文里有这些写法时,后面到的字可能改变前面已经画好的块,只能整篇重画:引用式链接的定义对全文生效;
+ * 没闭合的块级公式等着后面的收尾;分词器把 a、pre、code、kbd、script 标签的开合状态带到后面的块。
+ */
+const REACHES_BACK = /<\/?(?:a|pre|code|kbd|script)\b|\]:|^ {0,3}(?:\$\$|\\\[)/im;
+
+/**
+ * 从头数起有多少个词元已经定稿:停在一个空行上,而且空行后面至少还有两个块。
+ * 块延伸到哪里由它后面第一行决定(列表看下一行是不是又一项),后面有两个块时那一行必定已经写完。
+ */
+function settledTokens(tokens: readonly Token[]): number {
+  let after = 0;
+  for (let at = tokens.length - 1; at >= 0; at--) {
+    if (tokens[at]?.type !== "space") after++;
+    else if (after >= 2) return at + 1;
+  }
+  return 0;
+}
+
 const sum = (values: number[]): number => values.reduce((a, b) => a + b, 0);
 
 const withoutComments = (html: string) => html.replace(/<!--[\s\S]*?-->/g, "");
@@ -223,6 +242,11 @@ export class Markdown implements Component {
   private cache: { text: string; width: number; lines: string[] } | undefined;
   /** 上一次画出的每个逻辑行折行补齐后的结果。流式回复每帧整篇重画,没变的行(包括着色过的代码行)直接取用。 */
   private wrapped: { width: number; lines: Map<string, string[]> } | undefined;
+  /**
+   * 已经定稿的开头:后面再到多少字都不会变,它的行直接沿用,每帧只分词和画后面的部分。
+   * 正文不再以它开头、宽度变了或 invalidate 时作废。
+   */
+  private settled: { source: string; width: number; rows: string[] } | undefined;
   private readonly base: Ink;
 
   constructor(
@@ -243,6 +267,7 @@ export class Markdown implements Component {
   invalidate(): void {
     this.cache = undefined;
     this.wrapped = undefined;
+    this.settled = undefined;
   }
 
   render(width: number): string[] {
@@ -254,14 +279,25 @@ export class Markdown implements Component {
 
   private draw(width: number): string[] {
     const inner = Math.max(1, width - this.paddingX * 2);
-    const tokens = parser.lexer(this.text.replace(/\t/g, "   "));
+    const source = this.text.replace(/\t/g, "   ").replace(/\r\n?/g, "\n");
+    if (this.settled?.width !== width || !source.startsWith(this.settled.source))
+      this.settled = undefined;
+    let rest = source.slice(this.settled?.source.length ?? 0);
+    const whole = REACHES_BACK.test(rest);
+    if (whole) {
+      this.settled = undefined;
+      rest = source;
+    }
+    const tokens = parser.lexer(rest);
     dropHalfFence(tokens);
     const margin = " ".repeat(this.paddingX);
     const blank = Array.from({ length: this.paddingY }, () => " ".repeat(width));
-    const body: string[] = [];
+    const body = this.settled?.rows.slice() ?? [];
+    const settling = whole ? 0 : settledTokens(tokens);
     const previous = this.wrapped?.width === width ? this.wrapped.lines : undefined;
     const reused = new Map<string, string[]>();
     tokens.forEach((token, i) => {
+      if (i === settling && i > 0) this.settle(source, tokens.slice(0, i), width, body);
       for (const line of this.block(token, inner, tokens[i + 1]?.type, undefined)) {
         if (isImageLine(line)) {
           body.push(line);
@@ -281,6 +317,12 @@ export class Markdown implements Component {
     this.wrapped = { width, lines: reused };
     const lines = [...blank, ...body, ...blank];
     return lines.length ? lines : [""];
+  }
+
+  /** 把刚画完的开头记成定稿;词元的原文拼不回正文时(分词器改写过)不记。 */
+  private settle(source: string, tokens: readonly Token[], width: number, rows: string[]): void {
+    const text = (this.settled?.source ?? "") + tokens.map((token) => token.raw).join("");
+    if (source.startsWith(text)) this.settled = { source: text, width, rows: rows.slice() };
   }
 
   /** 一个块级词元画成若干行(还没按宽度折行)。next 是下一个词元的类型,决定块后要不要空一行。 */

@@ -10,6 +10,7 @@ import {
   type Price,
   type UsageTotals,
 } from "../src/cost.js";
+import { eventIndex } from "../src/event-index.js";
 import type { AgentEvent } from "../src/events.js";
 import type { ToolDef } from "../src/provider.js";
 import { settingDef } from "../src/settings.js";
@@ -423,11 +424,7 @@ export class RuntimeStatus implements Component {
       if (branch) values.branch = `branch ${branch}`;
     }
     const gaps = logs.reduce(
-      (n, log) =>
-        n +
-        log.events.filter(
-          (e) => e.type === "ext/event" && e.source === "recording" && e.kind === "body/gap",
-        ).length,
+      (n, log) => n + eventIndex(log.events).positions(log.events.length, "recording/gap").length,
       0,
     );
     const saving = unsaved

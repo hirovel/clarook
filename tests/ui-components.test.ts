@@ -378,6 +378,23 @@ it("renders Markdown at any width without losing text or styles, and draws formu
       expect([padded[0]?.trim(), padded.at(-1)?.trim()]).toEqual(["", ""]);
     }
   }
+  // 一段段到达时只重画没定稿的结尾:每一步都与从头画的相同,包括后到的字改变前面的块。
+  for (const document of [
+    documents.map(([text]) => text).join("\n\n"),
+    "see [ref] here\n\none\n\ntwo\n\nthree\n\n[ref]: https://e.test/x\n\nend",
+    "$$\n\none\n\ntwo\n\nthree\n\nx^2 $$\n\nend",
+    "open <code>\n\none\n\ntwo\n\n**three**\n\n</code> **four**\n\nend",
+    "1. one\n\n2. two\n\n   more\n\n1\n\n    code\n\r\n> quote\n\n<!-- open\n\none\n\n-->\n\nend",
+  ]) {
+    const arriving = new Markdown("", 0, 0, theme, { color });
+    for (let at = 7; at < document.length + 7; at += 7) {
+      const text = document.slice(0, at);
+      arriving.setText(text);
+      expect(arriving.render(40), text).toEqual(
+        new Markdown(text, 0, 0, theme, { color }).render(40),
+      );
+    }
+  }
   // 放不下的表格用满给它的宽度,不浪费也不超出。
   for (const width of [17, 20, 31]) {
     const [document] = documents.find(([text]) => text.startsWith("| Name")) ?? [""];

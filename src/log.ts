@@ -1,3 +1,4 @@
+import { EventIndex, publishIndex } from "./event-index.js";
 import type { AgentEvent } from "./events.js";
 import { freezeJson, jsonSnapshot } from "./json-snapshot.js";
 import { errorMessage } from "./providers/errors.js";
@@ -5,7 +6,10 @@ import { Recording } from "./recording.js";
 
 /** 一份追加式事实数组。编辑通过事件改变投影;文件格式与恢复完全归 Recording。 */
 export class EventLog {
-  private entries: readonly AgentEvent[] = Object.freeze([]);
+  private entries: AgentEvent[] = [];
+  /** 上次借出的冻结版本;追加后作废,下一次读取才复制。连着几次追加之间没人读就不复制。 */
+  private view: readonly AgentEvent[] | undefined;
+  private index = new EventIndex();
   private listeners = new Set<(e: AgentEvent, index: number) => void>();
   readonly recording?: Recording;
   private loaded = false;
@@ -32,7 +36,11 @@ export class EventLog {
 
   /** 借出的数组固定在读取时的版本;后续事实通过重新读取获得。 */
   get events(): readonly AgentEvent[] {
-    return this.entries;
+    if (!this.view) {
+      this.view = Object.freeze(this.entries.slice());
+      publishIndex(this.view, this.index);
+    }
+    return this.view;
   }
 
   get path(): string | undefined {
@@ -42,16 +50,19 @@ export class EventLog {
   append(e: AgentEvent): number {
     // 内存与磁盘使用同一份 JSON 内容,原始对象的后续变化不会改写已捕获事实。
     const { json, value: snapshot } = jsonSnapshot(e);
-    const previous = this.entries;
-    const index = previous.length;
+    const index = this.entries.length;
+    const view = this.view;
     // 保存状态观察者也能追加事实,观察前必须已提交当前事件及其固定身份。
-    // concat 整块复制;长会话里比逐项展开快约一半。
-    this.entries = Object.freeze(previous.concat([snapshot]));
+    this.entries.push(snapshot);
+    this.view = undefined;
     try {
       this.recording?.appendEvent(json);
     } catch (error) {
       // Recording 仅在入队前同步拒收;I/O 失败保持为积压状态,不走回退。
-      this.entries = previous;
+      // 撤回的位置会被下一条事件占用,已经登记过它的索引不能再用。
+      this.index = new EventIndex();
+      this.entries.length = index;
+      this.view = view;
       throw error;
     }
     for (const fn of this.listeners) {
@@ -89,7 +100,7 @@ export class EventLog {
     log.recording?.claimNew();
     try {
       log.recording?.copyAttachments(events, opts.sourceRecording);
-      log.entries = Object.freeze(events);
+      log.entries = events;
       for (const snapshot of captured) log.recording?.appendEvent(snapshot.json);
       return log;
     } catch (error) {
@@ -109,7 +120,7 @@ export class EventLog {
     const log = new EventLog(opts.attach ? filePath : undefined);
     try {
       const events = (log.recording ?? new Recording(filePath)).loadEvents(opts.attach);
-      log.entries = Object.freeze(events.map((event) => freezeJson(event)));
+      log.entries = events.map((event) => freezeJson(event));
       log.loaded = true;
       return log;
     } catch (error) {

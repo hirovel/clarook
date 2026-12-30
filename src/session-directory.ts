@@ -1,3 +1,4 @@
+import { eventIndex } from "./event-index.js";
 import { type AgentEvent, now } from "./events.js";
 import type { EventLog } from "./log.js";
 
@@ -6,11 +7,8 @@ export function directoryAt(
   events: readonly AgentEvent[],
   upTo = events.length,
 ): Extract<AgentEvent, { type: "session/directory" }> | undefined {
-  for (let i = Math.min(upTo, events.length) - 1; i >= 0; i--) {
-    const event = events[i];
-    if (event?.type === "session/directory") return event;
-  }
-  return undefined;
+  const event = events[eventIndex(events).last(upTo, "session/directory")];
+  return event?.type === "session/directory" ? event : undefined;
 }
 
 /** 目录消息的固定开头。它以 user 角色发给模型,显示时凭这个开头把它与用户自己输入的消息区分开。 */

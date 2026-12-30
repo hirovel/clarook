@@ -18,6 +18,7 @@ import {
   deriveMessages,
   isProjected,
   type Message,
+  omittedEvents,
   serializeMessages,
 } from "./messages.js";
 import type { AssistantTurn, Provider } from "./provider.js";
@@ -480,7 +481,7 @@ function checkpointCut(
   let cut = point?.event ?? 1;
   // 只推进真正闭合的恢复遗漏尾段;普通metadata和外部正文修订不能吞掉未发送输入。
   const omitted = new Set(
-    current.omitted
+    omittedEvents(events)
       .filter((entry) => entry.reason === "dropped" && entry.event > cut)
       .map((entry) => entry.event),
   );

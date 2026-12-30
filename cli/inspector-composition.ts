@@ -2,7 +2,7 @@
 // 选中一条消息能做什么,每项带后果。
 import { type ContextAction as ChangeAction, contextView } from "../src/context-edit.js";
 import type { AgentEvent } from "../src/events.js";
-import type { Composition, Message } from "../src/messages.js";
+import { type Message, type Omitted, omittedEvents } from "../src/messages.js";
 import type { NativeWindow, Provider } from "../src/provider.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { contentText } from "../src/tool-result.js";
@@ -38,7 +38,7 @@ export type CompositionRow = {
 export function compositionRows(
   events: readonly AgentEvent[],
   provider?: Provider,
-): { rows: CompositionRow[]; omitted: Composition["omitted"]; native?: NativeWindow } {
+): { rows: CompositionRow[]; omitted: Omitted[]; native?: NativeWindow } {
   const comp = contextView(events).composition;
   let map: number[] | undefined;
   let wireError: string | undefined;
@@ -56,7 +56,7 @@ export function compositionRows(
     message,
     stages: comp.provenance[k]?.stages ?? [],
   }));
-  return { rows, omitted: comp.omitted, ...(comp.native && { native: comp.native }) };
+  return { rows, omitted: omittedEvents(events), ...(comp.native && { native: comp.native }) };
 }
 
 /** 组装视图里一条消息的全文与来历。 */

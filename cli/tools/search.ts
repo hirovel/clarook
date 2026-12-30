@@ -18,6 +18,12 @@ const SEARCH_ARGS = [
   ...SKIP_DIRS.flatMap((dir) => ["--glob", `!${dir}`]),
 ];
 
+/** rg 给的路径写成相对起点、用 / 分隔的样子。 */
+function shownPath(path: string): string {
+  const unified = sep === "/" ? path : path.split(sep).join("/");
+  return unified.startsWith("./") ? unified.slice(2) : unified;
+}
+
 /** 搜索范围里读不了的路径:总数与前几条原因。 */
 type Unread = { count: number; examples: string[] };
 
@@ -54,8 +60,7 @@ async function searchLines(
   createInterface({ input: child.stderr, crlfDelay: Infinity }).on("line", (line) => {
     const [, path, reason] = UNREAD_PATH.exec(line) ?? [];
     if (!path || path === root) stderr = `${stderr}${line}\n`.slice(-4000);
-    else if (unread.count++ < 3)
-      unread.examples.push(`${path.split(sep).join("/").replace(/^\.\//, "")} (${reason})`);
+    else if (unread.count++ < 3) unread.examples.push(`${shownPath(path)} (${reason})`);
   });
   const closed = new Promise<number>((done, fail) => {
     child.once("error", fail);
@@ -69,15 +74,26 @@ async function searchLines(
   };
   signal.addEventListener("abort", onAbort, { once: true });
   if (signal.aborted) onAbort();
-  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   try {
-    for await (const line of lines) {
-      if (!onLine(line)) {
-        stoppedAtLimit = true;
-        child.kill();
-        break;
+    // rg 只用换行分隔结果。readline 还会在单独的回车和 U+2028 处断开,匹配行里有它们时后半截就成了没有路径的一行。
+    child.stdout.setEncoding("utf8");
+    let rest = "";
+    const take = (line: string) => onLine(line.endsWith("\r") ? line.slice(0, -1) : line);
+    reading: for await (const chunk of child.stdout as AsyncIterable<string>) {
+      let from = 0;
+      for (let at = chunk.indexOf("\n"); at >= 0; at = chunk.indexOf("\n", from)) {
+        const line = rest + chunk.slice(from, at);
+        rest = "";
+        from = at + 1;
+        if (!take(line)) {
+          stoppedAtLimit = true;
+          child.kill();
+          break reading;
+        }
       }
+      rest += chunk.slice(from);
     }
+    if (rest && !stoppedAtLimit && !take(rest)) stoppedAtLimit = true;
     const code = await closed;
     if (interrupted) throw new Error("search interrupted");
     if (!stoppedAtLimit && code > 1 && (stderr || !unread.count))
@@ -89,7 +105,6 @@ async function searchLines(
     throw error;
   } finally {
     signal.removeEventListener("abort", onAbort);
-    lines.close();
   }
 }
 
@@ -134,7 +149,7 @@ export async function listFiles(
         limited = true;
         return false;
       }
-      paths.push(line.split(sep).join("/").replace(/^\.\//, ""));
+      paths.push(shownPath(line));
       return true;
     },
   );
@@ -191,7 +206,7 @@ export function createGrepTool(opts: { maxResults?: number; cwd?: string } = {})
         (line) => {
           const boundary = line.indexOf("\0");
           if (boundary < 0) throw new Error("search returned a result without a file path");
-          const file = line.slice(0, boundary).split(sep).join("/").replace(/^\.\//, "");
+          const file = shownPath(line.slice(0, boundary));
           const path = rootIsFile ? given : base ? `${base}/${file}` : file;
           const result = `${path}:${line.slice(boundary + 1)}`;
           ctx.output?.write(`${result}\n`);

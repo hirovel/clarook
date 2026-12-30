@@ -1,10 +1,10 @@
+import { eventIndex } from "./event-index.js";
 import { type AgentEvent, isConversationRequest, type ToolCall } from "./events.js";
 import { history } from "./history.js";
 import type { ImageInput } from "./images.js";
 import { freezeJson } from "./json-snapshot.js";
 import type { NativeWindow, PreparedInput } from "./provider.js";
 import { unresolvedCalls } from "./recovery.js";
-import { directoryAt } from "./session-directory.js";
 import { type SystemPrompt, systemText } from "./system-prompt.js";
 import { applyToolOmissions, prepareReplay, sameReplayShape, toolReplay } from "./tool-replay.js";
 import {
@@ -147,14 +147,8 @@ function editsFor(events: readonly AgentEvent[], route: ReturnType<typeof histor
   }
   // 结果归属于最近一次同 ID 调用。丢弃旧调用时不能删掉后续轮次复用 ID 的结果。
   if ([...dropped].some((i) => events[i]?.type === "assistant/message")) {
-    for (const [i, e] of route.entries()) {
-      if (
-        (e.type === "tool/result" || e.type === "tool/unresolved") &&
-        dropped.has(route.callRoot(i) ?? -1)
-      ) {
-        dropped.add(i);
-      }
-    }
+    for (const [i] of route.only("tool/result", "tool/unresolved"))
+      if (dropped.has(route.callRoot(i) ?? -1)) dropped.add(i);
   }
   return { edits, dropped };
 }
@@ -229,9 +223,10 @@ export type Composition = {
   native?: NativeWindow;
   /** 与 messages 一一对应。 */
   provenance: Provenance[];
-  /** 没进投影的事件下标与原因(covered / dropped),给组装视图列"少了什么"。 */
-  omitted: { event: number; reason: "covered" | "dropped" }[];
 };
+
+/** 没进投影的事件下标与原因。 */
+export type Omitted = { event: number; reason: "covered" | "dropped" };
 
 /**
  * 原样投影的消息按事件对象缓存:同一事件在两次投影里给出同一个消息对象。
@@ -351,17 +346,50 @@ export function prepareToolReplay(
   };
 }
 
-function baseComposition(events: readonly AgentEvent[], upTo: number, branch = false): Composition {
+/** 投影与“少了什么”共用的范围:路线、生效的压缩、编辑,以及覆盖区里唯一留下的目录绑定。 */
+function projectionScope(events: readonly AgentEvent[], upTo: number, branch = false) {
   const route = history(events, upTo);
   const current = compactionFor(route);
   const c = branch ? { ...current, summary: undefined, native: undefined, coversUpTo: 0 } : current;
-  const ed = editsFor(events, route);
+  let summaryEvent = -1;
+  if (c.summary !== undefined)
+    for (const [i, e] of route.rewrites())
+      if (
+        e.type === "compaction" &&
+        !e.native &&
+        e.summary === c.summary &&
+        e.coversUpTo === c.coversUpTo
+      )
+        summaryEvent = i;
+  // 豁免固定在摘要发生时的目录;后续绑定只能追加,不能撤走已保留前缀。
+  const summaryDirectory = c.summary
+    ? eventIndex(events).last(summaryEvent, "session/directory")
+    : -1;
+  return { route, c, ed: editsFor(events, route), summaryEvent, summaryDirectory };
+}
+
+/** 组装视图列的“少了什么”:被摘要覆盖的与被丢弃的。它随会话变长,所以只在要看时才算。 */
+export function omittedEvents(events: readonly AgentEvent[], upTo = events.length): Omitted[] {
+  const { route, c, ed, summaryDirectory } = projectionScope(events, upTo);
+  const omitted: Omitted[] = [];
+  for (let i = 0; i < upTo; i++) {
+    const e = events[i];
+    if (!e || !isProjected(e, events)) continue;
+    if (!route.has(i) && e.type !== "session/directory") continue;
+    if ((c.summary || c.native) && i >= c.coversFrom && i < c.coversUpTo) {
+      if (i !== summaryDirectory) omitted.push({ event: i, reason: "covered" });
+    } else if (ed.dropped.has(i)) omitted.push({ event: i, reason: "dropped" });
+  }
+  return omitted;
+}
+
+function baseComposition(events: readonly AgentEvent[], upTo: number, branch = false): Composition {
+  const { route, c, ed, summaryEvent, summaryDirectory } = projectionScope(events, upTo, branch);
   const messages: Message[] = [];
   const provenance: Provenance[] = [];
-  const omitted: Composition["omitted"] = [];
   const recovered = new Map<number, ReturnType<typeof unresolvedCalls>>();
   // 只有补记过未知结果的会话才需要逐条配对;多数会话一条也没有。
-  const unresolved = [...route.rewrites()].some(([, e]) => e.type === "tool/unresolved");
+  const unresolved = route.only("tool/unresolved").length > 0;
   for (const item of unresolved ? unresolvedCalls(events, upTo, route) : []) {
     if (
       !item.recovery ||
@@ -395,21 +423,6 @@ function baseComposition(events: readonly AgentEvent[], upTo: number, branch = f
     }
     unknown = [];
   };
-  let summaryEvent = -1;
-  for (const [i, e] of route.entries(true)) {
-    if (
-      c.summary !== undefined &&
-      e?.type === "compaction" &&
-      !e.native &&
-      e.summary === c.summary &&
-      e.coversUpTo === c.coversUpTo
-    ) {
-      summaryEvent = i;
-      break;
-    }
-  }
-  // 豁免固定在摘要发生时的目录;后续绑定只能追加,不能撤走已保留前缀。
-  const summaryDirectory = c.summary ? directoryAt(events, summaryEvent) : undefined;
   let prefixChanged = false;
   const push = (m: Message, event: number, stages: string[]) => {
     if (m.role !== "tool") flushUnknown();
@@ -432,24 +445,22 @@ function baseComposition(events: readonly AgentEvent[], upTo: number, branch = f
         [`summary(covers #${c.coversFrom}–#${c.coversUpTo - 1})`],
       );
     }
-    const e = events[i];
-    if (!e) continue;
-    // 执行根属于全会话控制;导航恢复旧正文时仍保留当时已存在的目录绑定。
-    if (!route.has(i) && e.type !== "session/directory") continue;
+    // 覆盖区整段不出现,只有摘要当时的目录绑定留下;直接跳过,开销不随压缩过的历史变长。
     if (
       (c.summary || c.native) &&
       i >= c.coversFrom &&
       i < c.coversUpTo &&
-      e !== summaryDirectory
+      i !== summaryDirectory
     ) {
-      if (isProjected(e, events)) omitted.push({ event: i, reason: "covered" });
+      i = (summaryDirectory > i ? Math.min(summaryDirectory, c.coversUpTo) : c.coversUpTo) - 1;
       continue;
     }
+    const e = events[i];
+    if (!e) continue;
+    // 执行根属于全会话控制;导航恢复旧正文时仍保留当时已存在的目录绑定。
+    if (!route.has(i) && e.type !== "session/directory") continue;
     if (ed.dropped.has(i)) {
-      if (isProjected(e, events)) {
-        omitted.push({ event: i, reason: "dropped" });
-        prefixChanged = true;
-      }
+      if (isProjected(e, events)) prefixChanged = true;
       continue;
     }
     const edit = ed.edits.get(i);
@@ -634,7 +645,7 @@ function baseComposition(events: readonly AgentEvent[], upTo: number, branch = f
     }
   }
   flushUnknown();
-  return { messages, ...(c.native && { native: c.native }), provenance, omitted };
+  return { messages, ...(c.native && { native: c.native }), provenance };
 }
 
 /** 模型可见的事件类型;其他事件只给人看或间接改变投影。 */

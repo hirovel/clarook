@@ -16,6 +16,7 @@ import {
   compactionState,
   composeContext,
   deriveMessages,
+  omittedEvents,
   prepareToolReplay,
   requestInput,
   requestMessages,
@@ -104,7 +105,7 @@ describe("composeContext", () => {
         values: ["中", { opaque: true }],
       });
       expect(composeContext(log.events).messages).toEqual([{ role: "system", content: "S" }]);
-      expect(composeContext(log.events).omitted).toContainEqual({
+      expect(omittedEvents(log.events)).toContainEqual({
         event: oldDirectory,
         reason: "covered",
       });
@@ -302,8 +303,11 @@ describe("composeContext", () => {
       expect.stringContaining("Earlier work in the previous project location."),
       current.environment,
     ]);
-    expect(compacted.omitted).toContainEqual({ event: firstIndex, reason: "covered" });
-    expect(compacted.omitted).not.toContainEqual({ event: currentIndex, reason: "covered" });
+    expect(omittedEvents(log.events)).toContainEqual({ event: firstIndex, reason: "covered" });
+    expect(omittedEvents(log.events)).not.toContainEqual({
+      event: currentIndex,
+      reason: "covered",
+    });
     expect(requestMessages(log.events, oldRequest)).toEqual(original);
     expect(modelSees(log.events, firstIndex).text).toBe("covered");
     expect(modelSees(log.events, currentIndex).text).toBe("not sent yet");
@@ -557,9 +561,9 @@ describe("composeContext", () => {
     expect(
       comp.messages.filter((m) => m.role === "tool").map((m) => contentText(m.content)),
     ).toEqual(["new"]);
-    expect(comp.omitted).toContainEqual({ event: 3, reason: "dropped" });
-    expect(comp.omitted).toContainEqual({ event: 7, reason: "dropped" });
-    expect(comp.omitted).not.toContainEqual({ event: 6, reason: "dropped" });
+    expect(omittedEvents(log.events)).toContainEqual({ event: 3, reason: "dropped" });
+    expect(omittedEvents(log.events)).toContainEqual({ event: 7, reason: "dropped" });
+    expect(omittedEvents(log.events)).not.toContainEqual({ event: 6, reason: "dropped" });
   });
   it("每条消息带来源事件与阶段;摘要、清除、编辑、丢弃各有名字;省略列出原因;deriveMessages 只是它的一列", () => {
     const events: AgentEvent[] = [
@@ -573,7 +577,7 @@ describe("composeContext", () => {
     const tags = comp.provenance.map((p) => `${p.event}:${p.stages.join("+")}`);
     // system, u1, summary(compaction event #9), u2(edited), u3;a2 被丢弃,#2-#5 被摘要覆盖
     expect(tags).toEqual(["0:", "1:", "9:summary(covers #2–#5)", "6:edited:content", "8:"]);
-    expect(comp.omitted).toEqual([
+    expect(omittedEvents(events)).toEqual([
       { event: 2, reason: "covered" },
       { event: 3, reason: "covered" },
       { event: 4, reason: "covered" },

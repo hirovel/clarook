@@ -1,3 +1,4 @@
+import { countBefore, type EventIndex, eventIndex } from "./event-index.js";
 import type { AgentEvent, ToolCall } from "./events.js";
 import { now } from "./events.js";
 import type { EventLog } from "./log.js";
@@ -72,15 +73,16 @@ export function originalCall(
 
 /**
  * 固定事件版本上的只读关系。事件号始终是原数组位置;导航不成为内容祖先。
- * 旧线性日志不分配关系表;有选择时才派生父链与当前路线,不持久化第二份历史。
+ * 两次导航之间的事件首尾相接,所以路线是几段连续的区间:只看导航事件就能定出来,不逐条建父链,
+ * 也不持久化第二份历史。
  */
 class History {
   readonly before: number;
   readonly head: number;
-  private readonly parents: number[] | undefined;
-  private readonly path: ReadonlySet<number> | undefined;
-  /** 建关系时顺手记下的下标:它们很少,每步的投影不必为各自的几条再扫整段历史。 */
-  private readonly rewriting: number[] = [];
+  private readonly index: EventIndex;
+  /** 路线的各段,含两端,按位置升序。 */
+  private readonly segments: [from: number, to: number][] = [];
+  private readonly navigated: boolean;
   private readonly labelsByTarget = new Map<
     number,
     Extract<AgentEvent, { type: "context/label" }>
@@ -91,73 +93,91 @@ class History {
     before: number,
   ) {
     this.before = Math.min(before, events.length);
-    let head = -1;
-    let parents: number[] | undefined;
-    for (let index = 0; index < this.before; index++) {
+    this.index = eventIndex(events);
+    for (const index of this.index.positions(this.before, "context/label")) {
       const event = events[index];
       if (event?.type === "context/label") this.labelsByTarget.set(event.target, event);
-      else if (
-        event?.type === "context/edit" ||
-        event?.type === "context/drop" ||
-        event?.type === "compaction" ||
-        event?.type === "tool/unresolved"
-      )
-        this.rewriting.push(index);
-      if (event && isNavigation(event)) {
-        if (
-          !Number.isInteger(event.target) ||
-          event.target >= index ||
-          !isPosition(events[event.target], events)
-        )
-          throw new Error(`Invalid history selection #${event.target} at event #${index}`);
-        parents ??= Array.from({ length: index }, (_, position) => position - 1);
-        if (event.type === "context/branch") parents[index] = event.target;
-        head = event.type === "context/branch" ? index : event.target;
-      } else {
-        if (parents) parents[index] = head;
-        head = index;
+    }
+    const navigations = this.index.positions(this.before, "context/select", "context/branch");
+    for (const index of navigations) {
+      const target = this.target(index);
+      if (!Number.isInteger(target) || target >= index || !isPosition(events[target], events))
+        throw new Error(`Invalid history selection #${target} at event #${index}`);
+    }
+    this.navigated = navigations.length > 0;
+    const last = Math.max(0, Math.ceil(this.before) || 0) - 1;
+    this.head = events[last]?.type === "context/select" ? this.target(last) : last;
+    for (let to = this.head; to >= 0; ) {
+      const from = navigations[countBefore(navigations, to + 1) - 1];
+      if (from === undefined) {
+        this.segments.push([0, to]);
+        break;
       }
+      // 带摘要的分支自己在路线上;单纯的选择不在。
+      const start = events[from]?.type === "context/branch" ? from : from + 1;
+      this.segments.push([start, to]);
+      to = this.target(from);
     }
-    this.head = head;
-    this.parents = parents;
-    if (parents) {
-      const path = new Set<number>();
-      for (let index = head; index >= 0; index = parents[index] ?? -1) path.add(index);
-      this.path = path;
-    }
+    this.segments.reverse();
+  }
+
+  /** 导航事件指向的位置。 */
+  private target(index: number): number {
+    const event = this.events[index];
+    return event && isNavigation(event) ? event.target : -1;
   }
 
   has(index: number): boolean {
-    return (
-      Number.isInteger(index) &&
-      index >= 0 &&
-      index < this.before &&
-      (this.path?.has(index) ?? true)
-    );
+    if (!Number.isInteger(index)) return false;
+    let low = 0;
+    let high = this.segments.length - 1;
+    while (low <= high) {
+      const middle = (low + high) >>> 1;
+      const [from, to] = this.segments[middle] as [number, number];
+      if (index < from) high = middle - 1;
+      else if (index > to) low = middle + 1;
+      else return true;
+    }
+    return false;
   }
 
   *entries(reverse = false): IterableIterator<[number, AgentEvent]> {
     if (reverse) {
-      for (let index = this.head; index >= 0; index = this.parent(index)) {
-        const event = this.events[index];
-        if (event) yield [index, event];
+      for (let at = this.segments.length - 1; at >= 0; at--) {
+        const [from, to] = this.segments[at] as [number, number];
+        for (let index = to; index >= from; index--) {
+          const event = this.events[index];
+          if (event) yield [index, event];
+        }
       }
     } else {
-      for (let index = 0; index < this.before; index++) {
-        const event = this.events[index];
-        if (event && (!this.path || this.path.has(index))) yield [index, event];
-      }
+      for (const [from, to] of this.segments)
+        for (let index = from; index <= to; index++) {
+          const event = this.events[index];
+          if (event) yield [index, event];
+        }
     }
   }
 
-  /** 路线上改写投影的事件,与 entries() 正向同序:编辑、丢弃、压缩与未知结果。 */
-  *rewrites(): IterableIterator<[number, AgentEvent]> {
-    for (const index of this.rewriting)
-      if (this.has(index)) yield [index, this.events[index] as AgentEvent];
+  /** 路线上这些类型的事件,与 entries() 正向同序;不走过其余的事件。 */
+  only<T extends AgentEvent["type"]>(...types: T[]): [number, Extract<AgentEvent, { type: T }>][] {
+    return this.index
+      .positions(this.before, ...types)
+      .filter((index) => this.has(index))
+      .map((index) => [index, this.events[index] as Extract<AgentEvent, { type: T }>]);
+  }
+
+  /** 路线上改写投影的事件:编辑、丢弃、压缩与未知结果。 */
+  rewrites(): [number, AgentEvent][] {
+    return this.only("context/edit", "context/drop", "compaction", "tool/unresolved");
   }
 
   private parent(index: number): number {
-    return this.parents ? (this.parents[index] ?? -1) : index - 1;
+    if (!this.navigated) return index - 1;
+    const own = this.events[index]?.type;
+    if (own === "context/select") return -1;
+    if (own === "context/branch") return this.target(index);
+    return this.events[index - 1]?.type === "context/select" ? this.target(index - 1) : index - 1;
   }
 
   /** 标签读当前事件版本内全树最新值,不受当前路线影响;clear事实仍供复制收尾解释。 */

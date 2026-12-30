@@ -261,6 +261,7 @@ export async function startTuiSession(options: {
     args: CommonArgs,
     runtime?: Runtime,
     viewBoot = boot,
+    preview = false,
   ): (() => TuiApp) => {
     const choice = runtime?.choice ?? first;
     const model = runtime?.model ?? prepareChoice(choice);
@@ -281,6 +282,7 @@ export async function startTuiSession(options: {
         {
           ...(savedInputs && { inputs: savedInputs }),
           saveInputs: args.saveInputs ?? true,
+          preview,
           terminal,
           ...(options.worktree && { worktree: options.worktree }),
           cwd: runtime?.cwd ?? directoryAt(session.log.events)?.cwd ?? entryCwd,
@@ -1270,7 +1272,11 @@ export async function startTuiSession(options: {
   let ready: Promise<boolean> = Promise.resolve(true);
   if (session.resumed) {
     try {
-      current = { session, args: options.args, view: prepareView(session, options.args)() };
+      current = {
+        session,
+        args: options.args,
+        view: prepareView(session, options.args, undefined, boot, true)(),
+      };
     } catch (error) {
       if (!options.session) session.log.recording?.dispose();
       throw error;
