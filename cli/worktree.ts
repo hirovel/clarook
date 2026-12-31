@@ -1,16 +1,21 @@
 // --worktree [NAME]:在受信仓库里建一个 git 工作树,会话在里面跑;退出时没有改动就删掉。
 // git 只经 git-run 的加固运行器启动(钩子与 fsmonitor 关掉,过滤器照常)。门槛不过时一个进程都不启动。
+import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   rmdirSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { cp, mkdir } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { errorMessage } from "../src/providers/errors.js";
 import { shellArg } from "./crash-log.js";
 import {
@@ -175,15 +180,34 @@ export async function openWorktree(
     }
     const branchList = ["for-each-ref", "--format=%(refname)", `refs/heads/${branch}`];
     const before = await run(branchList);
+    const registry = join(root, ".git", "worktrees");
+    const registered = () => (existsSync(registry) ? readdirSync(registry) : []);
+    const others = new Set(registered());
+    let adding: ChildProcess | undefined;
     // 没建成(出错、超时或 Ctrl+C):被杀掉的 git 不自己清理。分支是这次建出来的,就连同半成的工作树一起撤掉。
     undo = async () => {
       const { signal: _, ...rest } = opts;
+      // 杀掉的 git 真正退出之后再清理,否则它可能还在往里写。
+      if (adding && adding.exitCode === null && adding.signalCode === null)
+        await Promise.race([once(adding, "exit"), delay(2_000, undefined, { ref: false })]);
       const now = await runGit(repo, branchList, rest);
       if (before.ok && !text(before.stdout) && now.ok && text(now.stdout)) {
         await runGit(repo, ["worktree", "remove", "--force", "--force", dir], {
           ...rest,
           timeoutMs: CHECKOUT_TIMEOUT_MS,
         });
+        // 登记写到一半的工作树 git 不肯删。目录是这次占下的,登记是这次多出来的,直接删。
+        for (const id of registered()) {
+          if (others.has(id) || !id.startsWith(name) || !/^\d*$/.test(id.slice(name.length)))
+            continue;
+          const link = join(registry, id, "gitdir");
+          const target = existsSync(link) ? readFileSync(link, "utf8").trim() : "";
+          // 写着别的目录的是别人的;还没写到这一步的只能是这次的。
+          if (target && realPath(dirname(resolve(registry, id, target))) !== realPath(dir))
+            continue;
+          rmSync(join(registry, id), { recursive: true, force: true, maxRetries: 3 });
+        }
+        rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
         await runGit(repo, ["branch", "-D", branch], rest);
       }
       try {
@@ -193,7 +217,14 @@ export async function openWorktree(
         // 已经随工作树删掉,或里面有东西。
       }
     };
-    const added = await run(["worktree", "add", "-b", branch, dir, base], CHECKOUT_TIMEOUT_MS);
+    const added = await runGit(repo, ["worktree", "add", "-b", branch, dir, base], {
+      ...opts,
+      timeoutMs: CHECKOUT_TIMEOUT_MS,
+      spawn: (...args) => {
+        adding = (opts.spawn ?? spawn)(...args);
+        return adding;
+      },
+    });
     if (!added.ok) {
       await undo();
       return fail(added.message);

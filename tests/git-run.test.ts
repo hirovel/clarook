@@ -6,6 +6,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -1071,6 +1072,26 @@ describe("--worktree", () => {
         expect((await slow).ok).toBe(false);
         expect(existsSync(dir)).toBe(false);
       }
+      // git 在登记写到一半时被杀(.git 已有,登记里还缺 HEAD 与 commondir):它自己不肯删这样的工作树。
+      const registry = join(root, ".git", "worktrees");
+      const stop = new AbortController();
+      let adding: ChildProcess | undefined;
+      const cut = openWorktree(root, "cut", choice, {
+        env,
+        signal: stop.signal,
+        spawn: (file, args, options) => {
+          const child = spawn(file, args, options);
+          if (args.includes("add")) adding = child;
+          return child;
+        },
+      });
+      await vi.waitUntil(() => existsSync(join(registry, "cut", "index.lock")), 5000);
+      adding?.kill("SIGSTOP");
+      for (const part of ["HEAD", "commondir"]) rmSync(join(registry, "cut", part));
+      stop.abort();
+      expect((await cut).ok).toBe(false);
+      expect(existsSync(join(root, ".clarook", "worktrees", "cut"))).toBe(false);
+      expect(existsSync(registry) ? readdirSync(registry) : []).toEqual([]);
       expect(git("branch", "--list", "worktree-*")).toBe("worktree-mine");
       git("config", "--remove-section", "filter.slow");
     }

@@ -134,6 +134,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - Moving the mouse after using the wheel no longer scrolls in rxvt-unicode.
 - `/diff` no longer shows a blank line after each changed line of a file with Windows line endings.
 - `/diff` and the `edit` and `write` previews mark only the lines that changed when the changes in a file are more than 400 lines apart. Everything between them used to be shown as removed and added again.
+- Ctrl+C while `--worktree` creates a worktree no longer leaves a half-made folder and a registration that git refuses to remove.
 - When a check after an edit fails with long output, the model is told again where the full output is saved.
 - `/diff` says so when the bytes that changed are not UTF-8 text, instead of naming the line ending.
 
