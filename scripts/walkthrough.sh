@@ -526,6 +526,14 @@ steps() { # steps <列> <行>
   keys Enter Enter
   step "the answer reaches the server" waitfor "服务器拿到了回答" 15
   step "the turn ends after the form" waitfor "○ Ready" 20
+  # 界面开着时从另一个终端看:列出这个会话;再打开同一个文件会被拒绝,并给出只读查看的命令。
+  local live
+  # shellcheck disable=SC2086
+  live="$(env $DRIVE_ENV node "$REPO/bin/clarook.js" sessions --open --json | node -pe 'JSON.parse(require("fs").readFileSync(0, "utf8"))[0].file')"
+  # shellcheck disable=SC2086
+  step "sessions --open lists the open session" bash -c "env $DRIVE_ENV node '$REPO/bin/clarook.js' sessions --open | grep -q '1 open session'"
+  # shellcheck disable=SC2086
+  step "opening it twice names clarook inspect" bash -c "cd '$repo' && env $DRIVE_ENV node '$REPO/bin/clarook.js' --trust --resume '$live' -p hi 2>&1 | grep -q 'clarook inspect'"
   # 空输入时第二次 Ctrl+C 直接退出,并给出接着做的命令。
   keys C-c
   step "Ctrl+C on an empty input asks first" waitfor "Ctrl+C" 5
@@ -533,6 +541,7 @@ steps() { # steps <列> <行>
   keys C-c
   step "Ctrl+C again exits and says how to continue" waitfor "clarook -c" 10
   step "that exit is a normal one" waitfor "EXITED-0" 10
+  step "no session is open after the exit" bash -c "env $DRIVE_ENV node '$REPO/bin/clarook.js' sessions --open | grep -q 'No session is open'"
   stop
 
   # 第二个终端里的检视器:打开这个目录最新的会话,只读,Ctrl+C 退出。

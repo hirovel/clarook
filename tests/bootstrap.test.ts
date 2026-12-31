@@ -140,7 +140,10 @@ describe("入口参数与会话文件", () => {
     const file = join(tmp, "s.jsonl");
     const first = new EventLog(file);
     first.append({ type: "session/start", at: "t", model: "m", system: "sys" });
-    expect(() => openSession({ resume: file, continue: false })).toThrow("File is in use");
+    // 别处开着:写明还能只读地看,命令可以直接粘贴。
+    expect(() => openSession({ resume: file, continue: false })).toThrow(
+      /File is in use[\s\S]*clarook inspect .*s\.jsonl/,
+    );
     first.recording?.flush();
     first.recording?.dispose();
     const opened = openSession({ resume: file, continue: false });

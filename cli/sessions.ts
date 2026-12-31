@@ -24,6 +24,7 @@ import { recordUnresolvedCalls } from "../src/recovery.js";
 import { copyHistory, type SessionCopy } from "../src/session-copy.js";
 import { identifyNewSession } from "../src/session-identity.js";
 import type { CommonArgs } from "./args.js";
+import { shellArg } from "./crash-log.js";
 import { hasSavedInputs } from "./session-inputs.js";
 import { normalizeSessionSearch } from "./session-search.js";
 import { plainDisplayText } from "./tui-format.js";
@@ -534,6 +535,22 @@ export function resolveSessionFile(reference: string, dir: string, cwd = process
   throw withLegacyHint(`session file not found: ${plainDisplayText(reference)}`, dir, cwd);
 }
 
+/** 打开已有会话来继续写。别处正开着它时,除了等还可以只读地看。 */
+export function loadForWriting(file: string): EventLog {
+  try {
+    return EventLog.load(file, { attach: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ELOCKED") throw error;
+    throw Object.assign(
+      new Error(
+        `${errorMessage(error)}\nTo look at it without changing it: clarook inspect ${shellArg(resolve(file))}`,
+        { cause: error },
+      ),
+      { code: "ELOCKED" },
+    );
+  }
+}
+
 /**
  * 打开会话:新建,或恢复并沿用同一文件继续追加。
  * 恢复时不重算系统提示词,日志里那份是唯一真相。
@@ -556,7 +573,7 @@ export function openSession(
         : undefined;
   if (target) {
     if (!existsSync(target)) throw new Error(`session file not found: ${target}`);
-    const log = EventLog.load(target, { attach: true });
+    const log = loadForWriting(target);
     recordUnresolvedCalls(log);
     return { log, sessionFile: target, resumed: true };
   }

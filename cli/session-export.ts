@@ -92,7 +92,6 @@ const inertTerminal: Terminal = {
   clearFromCursor() {},
   clearScreen() {},
   setTitle() {},
-  setProgress() {},
 };
 
 /**

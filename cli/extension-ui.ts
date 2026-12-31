@@ -50,8 +50,11 @@ type Layout = {
   originalFooter: Component;
 };
 type Owned = { source: string; component: GuardedComponent };
+type CustomUI = Parameters<ExtensionUI["custom"]>;
 type Dialog = {
   source: string;
+  /** 自带的几种提问才有;扩展自己画的界面不知道是不是在等回答。 */
+  title: string | undefined;
   component: GuardedComponent;
   overlay?: OverlayHandle;
   finish(value?: unknown): void;
@@ -135,9 +138,15 @@ export class ExtensionUIHost {
     if (!this.ctx.dialog.overlay && !this.ctx.inspector.overlay)
       this.ctx.tui.setFocus(this.dialogs.at(-1)?.component ?? this.layout.editor);
     this.refresh();
+    // 开着的提问变了:报给终端的状态跟着变。
+    this.ctx.updateStatus();
   }
   get hasDialog(): boolean {
     return this.dialogs.length > 0;
+  }
+  /** 最上面那个提问的标题;没有在问就没有。 */
+  get question(): string | undefined {
+    return this.dialogs.at(-1)?.title;
   }
   input(data: string): boolean | { data: string } {
     if (!this.alive) return false;
@@ -192,7 +201,11 @@ export class ExtensionUIHost {
     const sourceKey = (key: string) => JSON.stringify([source, key]);
     const pending = new Set<() => void>();
     this.pending.set(source, pending);
-    const custom: ExtensionUI["custom"] = (factory, options = {}) => {
+    const show = (
+      factory: CustomUI[0],
+      options: NonNullable<CustomUI[1]> = {},
+      title?: string,
+    ): Promise<unknown> => {
       if (!usable() || options.signal?.aborted) return Promise.resolve(undefined);
       return new Promise((resolve) => {
         let closed = false;
@@ -228,7 +241,7 @@ export class ExtensionUIHost {
               return;
             }
             component = this.safe(created, cancel);
-            dialog = { source, component, finish };
+            dialog = { source, title, component, finish };
             if (options.overlay) {
               dialog.overlay = this.ctx.tui.showOverlay(component, options.overlayOptions);
               options.onHandle?.(dialog.overlay);
@@ -242,7 +255,10 @@ export class ExtensionUIHost {
           });
       });
     };
+    const custom: ExtensionUI["custom"] = (factory, options) =>
+      show(factory, options) as Promise<never>;
     const prompt = <T>(
+      title: string,
       factory: (done: (value: T) => void) => ExtensionComponent,
       opts?: DialogOptions,
     ): Promise<T | undefined> => {
@@ -252,12 +268,11 @@ export class ExtensionUIHost {
       if (opts?.signal?.aborted) controller.abort();
       const timer =
         opts?.timeout === undefined ? undefined : setTimeout(abort, Math.max(0, opts.timeout));
-      return custom<T>((_view, done) => factory(done), { signal: controller.signal }).finally(
-        () => {
-          if (timer) clearTimeout(timer);
-          opts?.signal?.removeEventListener("abort", abort);
-        },
-      );
+      const answer = show((_view, done) => factory(done), { signal: controller.signal }, title);
+      return (answer as Promise<T | undefined>).finally(() => {
+        if (timer) clearTimeout(timer);
+        opts?.signal?.removeEventListener("abort", abort);
+      });
     };
     const replace = (
       slot: "header" | "footer",
@@ -291,12 +306,19 @@ export class ExtensionUIHost {
       if (component) this.singleton.set(slot, { source, component });
       this.refresh();
     };
-    const pick = (title: string, options: readonly string[], opts?: DialogOptions, wrap = true) => {
+    const pick = (
+      title: string,
+      options: readonly string[],
+      opts?: DialogOptions,
+      wrap = true,
+      heading = title,
+    ) => {
       const rows = options.map((label) => ({ label: plainDisplayText(label) }));
       return prompt<string>(
+        title,
         (done) =>
           new ListPicker(
-            plainDisplayText(title),
+            plainDisplayText(heading),
             rows,
             `${K.move} choose · ${K.enter} select · ${K.esc} back`,
             (row) => done(options[rows.indexOf(row)] ?? ""),
@@ -312,32 +334,36 @@ export class ExtensionUIHost {
       custom,
       select: (title, options, opts) => pick(title, options, opts),
       confirm: async (title, message, opts) =>
-        (await pick(`${title} · ${message}`, ["No", "Yes"], opts, false)) === "Yes",
+        (await pick(title, ["No", "Yes"], opts, false, `${title} · ${message}`)) === "Yes",
       input: (title, placeholder, opts) =>
-        prompt<string>((done) => {
-          const input = new Input();
-          input.onSubmit = done;
-          return {
-            render: (width) => [
-              ...new Text(
-                `${plainDisplayText(title)}\n${plainDisplayText(placeholder ?? "")}`,
-                0,
-                0,
-              ).render(width),
-              ...input.render(width),
-            ],
-            invalidate: () => input.invalidate(),
-            handleInput: (data) => input.handleInput(data),
-            get focused() {
-              return input.focused;
-            },
-            set focused(value: boolean) {
-              input.focused = value;
-            },
-          };
-        }, opts),
+        prompt<string>(
+          title,
+          (done) => {
+            const input = new Input();
+            input.onSubmit = done;
+            return {
+              render: (width) => [
+                ...new Text(
+                  `${plainDisplayText(title)}\n${plainDisplayText(placeholder ?? "")}`,
+                  0,
+                  0,
+                ).render(width),
+                ...input.render(width),
+              ],
+              invalidate: () => input.invalidate(),
+              handleInput: (data) => input.handleInput(data),
+              get focused() {
+                return input.focused;
+              },
+              set focused(value: boolean) {
+                input.focused = value;
+              },
+            };
+          },
+          opts,
+        ),
       editor: (title, prefill = "") =>
-        prompt<string>((done) => {
+        prompt<string>(title, (done) => {
           const editor = new Editor(this.ctx.tui, editorTheme, { paddingX: 1 });
           editor.setText(prefill);
           editor.onSubmit = done;

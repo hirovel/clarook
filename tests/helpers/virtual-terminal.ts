@@ -2,6 +2,7 @@
 // 让 TUI 的整条渲染管线(组件 → 差分渲染 → ANSI → 终端状态)在没有 TTY 的环境里可验证。
 
 import * as headless from "@xterm/headless";
+import type { ProgramStatus } from "../../cli/program-status.js";
 import type { Terminal } from "../../cli/ui/index.js";
 
 // 该包是 CJS/UMD 发行,ESM 下具名导出可能挂在 default 上,两种形态都接住。
@@ -13,6 +14,8 @@ export class VirtualTerminal implements Terminal {
   private xterm: headless.Terminal;
   private onInput: ((data: string) => void) | undefined;
   private pending: Promise<void>[] = [];
+  /** 给了就与真终端一样:启动时发查询,应答不往下传。 */
+  program?: ProgramStatus;
   /** 原始 ANSI 输出,供 HTML 预览。 */
   readonly raw: string[] = [];
 
@@ -25,6 +28,8 @@ export class VirtualTerminal implements Terminal {
 
   start(onInput: (data: string) => void): void {
     this.onInput = onInput;
+    const query = this.program?.query();
+    if (query) this.write(query);
   }
   stop(): void {}
   drainInput(): Promise<void> {
@@ -73,10 +78,10 @@ export class VirtualTerminal implements Terminal {
   setTitle(title: string): void {
     this.titles.push(title);
   }
-  setProgress(): void {}
 
   /** 模拟按键输入。 */
   feed(data: string): void {
+    if (this.program?.answer(data)) return;
     this.onInput?.(data);
   }
 

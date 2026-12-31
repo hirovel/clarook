@@ -41,6 +41,45 @@ function returned(
   return undefined;
 }
 
+/** 最近一次正常请求的用量,与它或之后保活刷新的时刻。之后有意改了前缀、还没返回或没有用量时没有。 */
+function lastCached(events: readonly AgentEvent[]): { usage: Usage; at: number } | undefined {
+  let warmed: number | undefined;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i] as AgentEvent;
+    if (prefixReset(e)) return undefined;
+    if (e.type === "usage" && e.kind === "cache-warm" && warmed === undefined) warmed = time(e.at);
+    if (e.type === "request" && isConversationRequest(e)) {
+      const usage = returned(events, i)?.usage;
+      const sent = time(e.at);
+      return usage && sent !== undefined
+        ? { usage, at: Math.max(warmed ?? sent, sent) }
+        : undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 现在换模型,下一次请求要按新模型的价格从头读多少。
+ * 缓存已经过期、供应商不报缓存,或之后已经有意改过前缀时没有:不换也要重读。
+ */
+export function switchReread(opts: {
+  events: readonly AgentEvent[];
+  now: number;
+  /** 当前模型的缓存寿命;未知时不判断过期。 */
+  ttlMs: number | undefined;
+  /** 新模型的价格。 */
+  price: Price | undefined;
+}): { tokens: number; cost?: number } | undefined {
+  const last = lastCached(opts.events);
+  if (!last || (opts.ttlMs !== undefined && opts.now - last.at > opts.ttlMs)) return undefined;
+  const { usage } = last;
+  if (usage.cacheReadTokens === undefined && usage.cacheWriteTokens === undefined) return undefined;
+  const tokens = usage.inputTokens + usage.outputTokens;
+  const cost = rereadCost(opts.price, tokens);
+  return worth(tokens, cost) ? { tokens, ...(cost !== undefined && { cost }) } : undefined;
+}
+
 export type ColdCacheHint = { tokens: number; cost?: number; idleMs: number };
 
 /**
@@ -56,27 +95,11 @@ export function coldCacheHint(opts: {
   /** 保活正排着或正在刷新时缓存是温的。 */
   warming: boolean;
 }): ColdCacheHint | undefined {
-  const { events } = opts;
   if (opts.ttlMs === undefined || opts.warming) return undefined;
-  let lastUse: number | undefined;
-  let usage: Usage | undefined;
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i] as AgentEvent;
-    if (prefixReset(e)) return undefined;
-    if (e.type === "usage" && e.kind === "cache-warm" && lastUse === undefined)
-      lastUse = time(e.at);
-    if (e.type === "request" && isConversationRequest(e)) {
-      // 最近一次正常请求还没返回或没有用量:不推断。
-      usage = returned(events, i)?.usage;
-      if (!usage) return undefined;
-      const sent = time(e.at);
-      if (sent === undefined) return undefined;
-      lastUse = Math.max(lastUse ?? sent, sent);
-      break;
-    }
-  }
-  if (!usage || lastUse === undefined) return undefined;
-  const idleMs = opts.now - lastUse;
+  const last = lastCached(opts.events);
+  if (!last) return undefined;
+  const { usage } = last;
+  const idleMs = opts.now - last.at;
   if (idleMs <= opts.ttlMs) return undefined;
   const tokens = usage.inputTokens + usage.outputTokens;
   const cost = rereadCost(opts.price, tokens);

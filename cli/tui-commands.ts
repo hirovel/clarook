@@ -11,6 +11,7 @@ import { codemodeSettings } from "../src/codemode.js";
 import type { ModelConfig, ProviderConfig } from "../src/config.js";
 import { loadConfig } from "../src/config.js";
 import { toolDefinitionTokens } from "../src/context.js";
+import { fmtCost } from "../src/cost.js";
 import { now } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
@@ -30,6 +31,7 @@ import { setupGuide } from "../src/setup.js";
 import { contentText } from "../src/tool-result.js";
 import type { Tool } from "../src/tools.js";
 import { sessionsDir } from "./bootstrap.js";
+import { switchReread } from "./cache-cold.js";
 import { summaryLine, thesisLines } from "./cards.js";
 import { attachRefs, type RefImages, readRefImages } from "./clipboard-input.js";
 import {
@@ -41,7 +43,7 @@ import {
 import { commandUI, extensionView } from "./extension-ui.js";
 import { commandContext, resolveExtensionOptions } from "./extensions.js";
 import { InputHistory, pastInputs, typedInputs } from "./input-history.js";
-import { plural } from "./inspector-format.js";
+import { fmtTok, plural } from "./inspector-format.js";
 import { bindingGroups, K, keyLabel, keyLabels, pairLabel } from "./keybindings.js";
 import { mcpLogin, mcpLogout } from "./mcp/login.js";
 import { nextInCycle, selectableModels } from "./model-settings.js";
@@ -106,7 +108,7 @@ import {
   slotNote,
   slotValues,
 } from "./tui-slots.js";
-import { openShortcutHelp, spendPrice } from "./tui-status.js";
+import { cacheTtlMs, openShortcutHelp, spendPrice } from "./tui-status.js";
 import { TasksView } from "./tui-tasks.js";
 import { TextEditor } from "./tui-text-editor.js";
 import {
@@ -523,11 +525,26 @@ const ASK_PROVIDER = "ask the provider";
 const FROM_CATALOGUE = "from the catalogue";
 
 async function modelUse(ctx: TuiContext, name: string): Promise<boolean | undefined> {
+  const current = name === `${ctx.model.info.providerName}/${ctx.model.info.model}`;
+  const reread = current
+    ? undefined
+    : switchReread({
+        events: ctx.log.events,
+        now: ctx.deps.clock?.now() ?? Date.now(),
+        ttlMs: cacheTtlMs(ctx),
+        price: ctx.deps.settings?.priceFor?.(name),
+      });
+  const cost = reread?.cost === undefined ? "" : ` ≈ ${fmtCost(reread.cost)}`;
   const picked = await choose(
     ctx,
     title("Use model", name),
     modelUseRows(),
     `${K.move} choose · ${K.enter} select · ${K.esc} back`,
+    reread && {
+      body: [
+        `The next request re-reads ~${fmtTok(reread.tokens)} tokens${cost}. The new model cannot use this cache.`,
+      ],
+    },
   );
   return picked ? picked.row.label === SAVE_MODEL_DEFAULT : undefined;
 }

@@ -891,7 +891,7 @@ Config
   CLAROOK_CONFIG overrides the path; keys come from the env var named by apiKeyEnv, or /login in the UI
   preset settings use defaults.<name> and presets.<name>.<option>; flags > preset > defaults > built-in
   MCP exposure settings use mcp.servers.<server>.exposure and toolExposure; flags override the merged server declaration
-  clarook sessions [--dir D]        list session files; clarook sessions prune --older-than 30d | --keep N [--yes]
+  clarook sessions [--dir D]        list session files; --open shows what the open ones are doing; clarook sessions prune --older-than 30d | --keep N [--yes]
   session files are kept per project under ~/.clarook/sessions/; override with sessionsDir in config or CLAROOK_SESSIONS
   clarook packages install|remove|list|update    extensions, skills and prompts as packages; --help for details
   clarook update [--packages | --all | SOURCE]   update Clarook itself, declared packages, or both

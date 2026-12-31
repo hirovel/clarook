@@ -63,6 +63,8 @@
 
 `clarook sessions` 列出会话目录里的会话文件，新的在前。每行开头是不带 `.jsonl` 的文件名，原样或取唯一前缀交给 `--resume` 即可。行尾是显示名或第一条消息，最后一条不同时接在后面。`clarook sessions prune --older-than 30d` 删除 30 天前开始的会话（`12h` 按小时算）。`clarook sessions prune --keep 20` 只留最新的 20 份。两个条件都给时，满足任一条就删。不加 `--yes` 时只打印将要删除的会话。删掉的会话连同它的 trace、MCP、录制与待发输入文件一起删，它的子 agent 的会话文件也一起删；这些文件属于父会话，不单独列出，也不单独占名额。`--dir D` 换一个目录列出或清理；这样列出的会话按路径恢复：`clarook --resume D/NAME.jsonl`。`clarook sessions` 不认识的选项会报错并以 2 退出，什么都不删。
 
+`clarook sessions --open` 列出正开着的会话，不论在哪个终端里：名字、在做什么（`waiting for the model`、`running` 加工具名、`compacting`、`idle`、`failed` 或 `interrupted`）、多久了、估算花费和目录。在忙的排在前面。它看所有项目；`--dir D` 只看一个会话目录。`--json` 用 JSON 打印同样的内容，另有文件路径；其中 `waiting` 是等模型。它只读开着的那几份文件，不改也不锁。工具在等你回答时显示为 `running`，因为会话文件里没有记录这段等待。花费不含子 agent。被强杀的会话最多再列 60 秒。打开一份已经开着的会话会被拒绝，报错里写着用来只读查看它的 `clarook inspect` 命令。
+
 `clarook replay 文件` 按请求逐个打印一份保存的会话，再打印模型现在看到的内容。它不发送任何东西，也不改文件。`--request N` 加印第 N 次请求的完整输入，`--compaction N` 把第 N 次压缩覆盖的原文与摘要并排显示（`--json` 给脚本用），`--messages` 加印当前的消息列表。界面里的 `/inspect` 显示同样的内容。
 
 `clarook inspect` 在第二个终端里打开检视器，旁边的会话正在运行或已经关闭都可以。在同一个目录里运行，跟着这个目录最新一份有消息的会话；也可以指定一份：`clarook inspect 文件`，写路径或文件名的唯一前缀，`--dir D` 换一个会话目录。每次回复结束后，请求、事件、压缩、时间线和上下文都会更新，子 agent 的也在内。还在逐字输出的文字没有写进文件，所以看不到。它是只读的：不改也不锁会话，不发请求。Ctrl+C 退出。

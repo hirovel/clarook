@@ -9,7 +9,7 @@
 //   tui-slots     策略槽切换与审批提示
 // 本文件只做:建组件树、建 Agent、建 ctx、接检视器与按键、回放历史、返回 TuiApp 接口。
 
-import { homedir } from "node:os";
+import { existsSync } from "node:fs";
 import { basename, resolve, sep } from "node:path";
 import { Agent, type AgentOptions, type DeliverAs, type QueueMode } from "../src/agent.js";
 import type { Preset, ResultView, ToolPromptsConfig } from "../src/config.js";
@@ -47,7 +47,7 @@ import {
   readClipboardInput,
 } from "./clipboard-input.js";
 import { commandCatalogue } from "./command-catalogue.js";
-import { shellArg } from "./crash-log.js";
+import { crashReason, shellArg } from "./crash-log.js";
 import { ExtensionEditor } from "./extension-editor.js";
 import { ExtensionUIHost } from "./extension-ui.js";
 import {
@@ -76,6 +76,7 @@ import type { McpPolicyAccess } from "./mcp/policy.js";
 import { type ModelChoice, type ModelSettings, prepareChoice } from "./model-settings.js";
 import { BREATH_MS, breath, SETTLE_MS, sealTone, settleDimness } from "./motion.js";
 import type { PartRegistry } from "./parts.js";
+import type { BlockedKind, ProgramState } from "./program-status.js";
 import type { ProjectTrustChoice } from "./project-trust.js";
 import type { Skill } from "./prompt.js";
 import type { CapabilitySource } from "./registry.js";
@@ -137,7 +138,15 @@ import {
 } from "./tui-context.js";
 import { contentBlockAction, contextAction, systemSectionAction } from "./tui-edit.js";
 import { InputForms, InputFormView } from "./tui-elicitation.js";
-import { brief, cleanPasteText, failed, oneLine, plainDisplayText, said } from "./tui-format.js";
+import {
+  brief,
+  cleanPasteText,
+  failed,
+  homePath,
+  oneLine,
+  plainDisplayText,
+  said,
+} from "./tui-format.js";
 import { extensionSessionControl, openHistoryTree } from "./tui-history.js";
 import { inspectorPages } from "./tui-inspect.js";
 import { ListPicker } from "./tui-list-picker.js";
@@ -383,10 +392,15 @@ export type TuiApp = {
   requestExit(): void;
   /** 这个视图的扩展会话控制;替换后的 withSession 上下文用它。 */
   sessionControl(): HostSessionControl;
-  choose(title: string, rows: { label: string; note?: string }[]): Promise<string | undefined>;
+  /** 宿主停下来问用户的几种页;asks 是报给终端的在等什么,缺省是回答一个问题。 */
+  choose(
+    title: string,
+    rows: { label: string; note?: string }[],
+    asks?: BlockedKind,
+  ): Promise<string | undefined>;
   input(title: string, note: string, value: string): Promise<string | undefined>;
   reviewSetup(setup: SessionSetup, missing: string[]): Promise<SessionSetup | undefined>;
-  showText(title: string, text: string): Promise<void>;
+  showText(title: string, text: string, asks?: BlockedKind): Promise<void>;
   /** MCP 服务器向用户要输入:排队弹出表单。界面已停下时答取消。 */
   askUser: AskUser;
   tui: TUI;
@@ -460,6 +474,12 @@ function runEnded(events: readonly AgentEvent[]): string {
   return last ? "finished" : "stopped";
 }
 
+/** 失败的首行;凭据形状的部分遮掉。用户命令只说失败,不带命令原文。 */
+function runFailure(events: readonly AgentEvent[]): string {
+  const error = [...events].reverse().find((event) => event.type === "request/error");
+  return error ? crashReason(error.error) : "Command failed";
+}
+
 /** 启动恢复时,准备会话超过这么久才先画出只读的历史。 */
 const PREVIEW_DELAY_MS = 100;
 
@@ -467,12 +487,6 @@ const PREVIEW_DELAY_MS = 100;
 const UNSURE_NOTIFY_MS = 30_000;
 
 type HeaderPlace = { extras: string[]; directory: string };
-
-/** 家目录写成 ~,与 shell 提示符同一种写法。 */
-function homePath(path: string): string {
-  const home = homedir();
-  return path === home ? "~" : path.startsWith(home + sep) ? `~${path.slice(home.length)}` : path;
-}
 
 /**
  * 首行:模型之后写会话在哪个目录、哪个分支或工作树,再写会话名。放不下时目录先只留最后一级,
@@ -977,6 +991,7 @@ export function createTuiApp(
         ctx.dialog.overlay = tui.showOverlay(component, docked);
         quitPrompt?.overlay.focus();
         tui.requestRender();
+        reportProgram();
         // 命令层在等"选单开了"这个信号,好把控制权交回去。
         ctx.dialog.onOpen?.();
       },
@@ -989,6 +1004,7 @@ export function createTuiApp(
         ctx.dialog.overlay = undefined;
         ctx.dialog.component = undefined;
         tui.requestRender();
+        reportProgram();
       },
     },
     inspector: {
@@ -1279,6 +1295,63 @@ export function createTuiApp(
     deps.terminal.setTitle(ctx.extensionUI?.title ?? title);
   }
 
+  /** 宿主替用户停下来问的(信任页、换会话时的选择);用户自己打开的菜单不算在等他。 */
+  let hostAsk: { kind: BlockedKind; message: string } | undefined;
+  const asking = <T>(kind: BlockedKind, message: string, open: () => Promise<T>): Promise<T> => {
+    const ask = { kind, message };
+    hostAsk = ask;
+    return open().finally(() => {
+      if (hostAsk === ask) hostAsk = undefined;
+      reportProgram();
+    });
+  };
+  function waitingOnUser(busy: boolean): { kind: BlockedKind; message: string } | undefined {
+    const { component } = ctx.dialog;
+    // 一轮正跑着时用户自己打开登录页,工作没有停。
+    if (component instanceof LoginDialog && !busy) return { kind: "auth", message: "Log in" };
+    if (component instanceof InputFormView) return { kind: "question", message: component.title };
+    if (hostAsk && component) return hostAsk;
+    const question = ctx.extensionUI?.question;
+    return question === undefined ? undefined : { kind: "question", message: question };
+  }
+
+  /** 停着时报给终端的结局:上一次运行怎样结束的。用户答过问题或打开新会话后就只是空闲。 */
+  let resting: ProgramState = { state: "idle" };
+  let reporting: NodeJS.Immediate | undefined;
+  let named = 0;
+  let shownName: string | undefined;
+  let saved = false;
+  /** 状态变了就来叫一声;同一拍里的几次变化(一轮接一轮、一页接一页的提问)只报最后的样子。 */
+  function reportProgram(): void {
+    if (!deps.terminal.program || reporting) return;
+    reporting = setImmediate(() => {
+      reporting = undefined;
+      const { program } = deps.terminal;
+      if (!program || stopped || replaying || externalEdit) return;
+      const { events } = log;
+      for (; named < events.length; named++) {
+        const event = events[named];
+        if (event?.type === "session/name") shownName = event.name || undefined;
+      }
+      const busy = work.busy || ctx.goal?.busy === true;
+      const waiting = waitingOnUser(busy);
+      if (waiting && !busy) resting = { state: "idle" };
+      const status: ProgramState = waiting
+        ? { state: "blocked", ...waiting }
+        : busy
+          ? { state: "working" }
+          : resting;
+      program.report({ ...status, message: status.message ?? shownName });
+      // 文件还没写出来时报了也接不回去。
+      saved ||= log.path !== undefined && existsSync(log.path);
+      program.resumable(
+        saved && log.path
+          ? { argv: ["clarook", "--resume", resolve(log.path)], cwd: resolve(ctx.cwd) }
+          : undefined,
+      );
+    });
+  }
+
   let wasRunning = false;
   let runStartedAt: number | undefined;
   let runFrom = 0;
@@ -1304,6 +1377,10 @@ export function createTuiApp(
       const outcome = turnLines.settle(runFrom);
       const word = outcome ? OUTCOME_WORDS[outcome] : runEnded(ctx.log.events.slice(runFrom));
       ctx.notify(`${word} · ${fmtDuration(Date.now() - (runStartedAt ?? Date.now()))}`);
+      resting =
+        word === "failed"
+          ? { state: "error", message: runFailure(ctx.log.events.slice(runFrom)) }
+          : { state: word === "interrupted" ? "idle" : "done" };
     }
     if (!agent.running) runStartedAt = undefined;
     else if (!wasRunning) {
@@ -1316,6 +1393,7 @@ export function createTuiApp(
     else stopRunTimer();
     wasRunning = agent.running;
     updateTitle();
+    reportProgram();
     scheduleColdCache();
     tui.requestRender();
   }
@@ -1508,6 +1586,7 @@ export function createTuiApp(
     function suspend(): void {
       if (process.platform === "win32" || stopped || externalEdit) return;
       terminal.write(FOCUS_OFF);
+      deps.terminal.program?.away();
       // 只是暂时离开:全屏模式不把整段对话抄进回滚,否则每离开一次多一份。
       tui.stop({ preserveScreen: isViewportTUI(tui) });
       try {
@@ -1517,6 +1596,7 @@ export function createTuiApp(
           tui.start();
           terminal.write(FOCUS_ON);
           updateTitle();
+          reportProgram();
           tui.requestRender(true);
         }
       }
@@ -1532,6 +1612,7 @@ export function createTuiApp(
       const text = editor.getExpandedText();
       try {
         terminal.write(FOCUS_OFF);
+        deps.terminal.program?.away();
         // 与挂起一样只是暂时离开,不抄进回滚。
         tui.stop({ preserveScreen: isViewportTUI(tui) });
         const edited = await editDraftExternally(
@@ -1550,6 +1631,7 @@ export function createTuiApp(
           tui.start();
           terminal.write(FOCUS_ON);
           updateTitle();
+          reportProgram();
           tui.requestRender(true);
         }
       }
@@ -2085,37 +2167,44 @@ export function createTuiApp(
       lateTools: ctx.slots.lateTools,
       requestExit: () => ctx.exit(),
       modelLocator: () => `${ctx.model.info.providerName}/${ctx.model.info.model}`,
-      choose: (heading, rows) =>
-        openDialog<string>(
-          ctx,
-          (done) =>
-            new ListPicker(
-              heading,
-              rows,
-              `${K.move} choose · ${K.enter} select · ${K.esc} back`,
-              (row) => done(row.label),
-              () => done(),
-              () => tui.requestRender(),
-              () => deps.terminal.rows,
-            ),
+      choose: (heading, rows, asks = "question") =>
+        asking(asks, heading, () =>
+          openDialog<string>(
+            ctx,
+            (done) =>
+              new ListPicker(
+                heading,
+                rows,
+                `${K.move} choose · ${K.enter} select · ${K.esc} back`,
+                (row) => done(row.label),
+                () => done(),
+                () => tui.requestRender(),
+                () => deps.terminal.rows,
+              ),
+          ),
         ),
-      input: (heading, note, value) => inputLine(ctx, heading, note, value),
+      input: (heading, note, value) =>
+        asking("question", heading, () => inputLine(ctx, heading, note, value)),
       askUser: inputForms.ask,
       reviewSetup: (setup, missing) =>
-        openDialog<SessionSetup>(
-          ctx,
-          (done) =>
-            new SessionSetupReview(
-              setup,
-              missing,
-              () => deps.terminal.rows,
-              done,
-              () => tui.requestRender(),
-            ),
+        asking("question", "Review session setup", () =>
+          openDialog<SessionSetup>(
+            ctx,
+            (done) =>
+              new SessionSetupReview(
+                setup,
+                missing,
+                () => deps.terminal.rows,
+                done,
+                () => tui.requestRender(),
+              ),
+          ),
         ),
-      showText: (heading, text) =>
-        openDialog<void>(ctx, (done) =>
-          textReview(ctx, heading, text, done, `${K.enter} continue`),
+      showText: (heading, text, asks = "question") =>
+        asking(asks, heading, () =>
+          openDialog<void>(ctx, (done) =>
+            textReview(ctx, heading, text, done, `${K.enter} continue`),
+          ),
         ),
       submit: (text, opts) =>
         !ctx.active()

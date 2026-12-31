@@ -4,8 +4,9 @@ import { resolve } from "node:path";
 import { errorMessage } from "../src/providers/errors.js";
 import { setupAppearance } from "./appearance.js";
 import { bootstrap, defaultConfigPath, parseCommonArgs, sessionsDir, USAGE } from "./bootstrap.js";
-import { crashNotice, recordCrash, takeUnnotifiedCrash } from "./crash-log.js";
+import { crashNotice, crashReason, recordCrash, takeUnnotifiedCrash } from "./crash-log.js";
 import { resolveStartupArgs } from "./extension-options.js";
+import { ProgramStatus } from "./program-status.js";
 import { useProxyFromEnv } from "./proxy.js";
 import { failed, said } from "./tui-format.js";
 import { startTuiSession } from "./tui-session.js";
@@ -19,12 +20,18 @@ import {
   worktreeStartNote,
 } from "./worktree.js";
 
+// 先于一切子进程:从环境里取走恢复命令的 token。
+const program = new ProgramStatus((data) => {
+  process.stdout.write(data);
+});
 let controller: Awaited<ReturnType<typeof startTuiSession>> | undefined;
 let terminal: ProcessTerminal | undefined;
 let exitCode = 0;
 let fatalDetail: string | undefined;
 let interrupted = false;
 let summarized = false;
+/** SIGHUP、SIGTERM 或终端没了:终端留着的恢复命令正是这时要用的。 */
+let terminalEnding = false;
 /** --worktree 建好或复用的工作树;退出时检查一次。 */
 let worktree: WorktreeRun | undefined;
 /** 开始退出时中止:还在建的工作树与更新检查。 */
@@ -43,6 +50,10 @@ const flushOutput = () =>
   });
 const exit = () => {
   leaving.abort();
+  program.leave({
+    ...(fatalDetail && { error: crashReason(fatalDetail) }),
+    terminalEnding,
+  });
   // 退出行只打一次;界面已经失效时不让它挡住退出。
   if (!summarized) {
     summarized = true;
@@ -144,6 +155,7 @@ for (const [signal, code] of [
     if (signal === "SIGINT" && controller?.app().editingExternally) return;
     // pi 只在终端读写报错时记;关窗口与 kill -HUP 常常在报错之前就退完了,所以 SIGHUP 也记。
     if (signal === "SIGHUP" && !interrupted && !fatalDetail) recordExit("terminal_lost", "SIGHUP");
+    if (signal !== "SIGINT") terminalEnding = true;
     shutdown(code);
   });
 /**
@@ -156,6 +168,7 @@ let terminalLost = false;
 const terminalGone = (reason: unknown) => {
   if (terminalLost) return;
   terminalLost = true;
+  terminalEnding = true;
   // 已经在关(信号、崩溃)时照 pi 不另记,记录留给第一个原因。
   if (!interrupted && !fatalDetail) recordExit("terminal_lost", reason);
   // 输入流结束后可能没有别的句柄撑着事件循环:收尾没走完就自然退出时也要是 129。
@@ -247,7 +260,7 @@ try {
     argv: process.argv.slice(2),
     ...(preparedExtensions && { preparedExtensions }),
     terminal: () => {
-      terminal = new ProcessTerminal();
+      terminal = new ProcessTerminal(program);
       return terminal;
     },
     onExit: (error) => {
@@ -288,7 +301,10 @@ try {
     }
   }
 } catch (error) {
+  // 信任页上选了取消也走到这里:在等用户的状态不能留在标签上。
+  program.leave({ terminalEnding });
   console.error(errorMessage(error));
   await finishWorktree();
+  await flushOutput();
   process.exit(2);
 }

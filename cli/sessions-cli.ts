@@ -1,5 +1,6 @@
 // `clarook sessions`:列出会话目录,或按时间 / 条数清理。不加 --yes 只打印将要删什么。
 // 用法:clarook sessions [--dir D]
+//       clarook sessions --open [--json] [--dir D]
 //       clarook sessions usage [--dir D]
 //       clarook sessions prune (--older-than 30d | --keep 20) [--dir D] [--yes]
 
@@ -15,21 +16,24 @@ import { bootstrap, sessionsDir } from "./bootstrap.js";
 import { environmentFor } from "./prompt.js";
 import { prepareSessionDirectory } from "./session-directory.js";
 import { defaultSessionHtmlPath, exportSessionFile } from "./session-export.js";
+import { openSessionRows, openSessions } from "./session-follow.js";
 import { scanUsage, usageDirectories, usageText } from "./session-usage.js";
 import {
   copySession,
   legacySessionsHint,
   listSessions,
+  loadForWriting,
   parseAge,
   pruneSessions,
   sessionRows,
 } from "./sessions.js";
-import { plainDisplayText } from "./tui-format.js";
+import { homePath, plainDisplayText } from "./tui-format.js";
 import { wrapTextWithAnsi } from "./ui/index.js";
 
 const argv = process.argv.slice(2);
 const USAGE_SESSIONS = `Usage
   clarook sessions [--dir D]                                 list session files, newest first
+  clarook sessions --open [--json] [--dir D]                 what the sessions open now are doing, in all projects or in D
   clarook sessions usage [--dir D]                           tokens and cost of all saved sessions by day, model and project
   clarook sessions prune --older-than 30d [--dir D] [--yes]  delete sessions started more than 30 days ago (12h = hours)
   clarook sessions prune --keep 20 [--dir D] [--yes]         keep only the 20 most recent
@@ -43,7 +47,7 @@ const USAGE_SESSIONS = `Usage
 /** 子命令读会话文件:文件不在时与 --resume 同一句话。 */
 function loadSession(file: string, attach = false): EventLog {
   if (!existsSync(file)) throw new Error(`session file not found: ${plainDisplayText(file)}`);
-  return EventLog.load(file, { attach });
+  return attach ? loadForWriting(file) : EventLog.load(file);
 }
 
 function flag(name: string): string | undefined {
@@ -183,6 +187,15 @@ try {
       return sessionsDir();
     }
   };
+  /** 按配置算花费;配置读不了时只是没有花费。 */
+  const prices = (): ((model: string) => Price | undefined) | undefined => {
+    try {
+      return bootstrap().settings.priceFor;
+    } catch (error) {
+      console.error(`Prices are not available: ${(error as Error).message}`);
+      return undefined;
+    }
+  };
   const sub = argv[0];
   if (sub === "prune")
     checkOptions(1, {
@@ -192,7 +205,11 @@ try {
       "--yes": "switch",
     });
   else if (sub === undefined || sub === "list" || sub === "usage" || sub.startsWith("--"))
-    checkOptions(sub === "list" || sub === "usage" ? 1 : 0, { "--dir": "value" });
+    checkOptions(sub === "list" || sub === "usage" ? 1 : 0, {
+      "--dir": "value",
+      ...(sub !== "usage" && { "--open": "switch" }),
+      ...(argv.includes("--open") && { "--json": "switch" }),
+    });
   const dir: string = flag("--dir") ?? configuredDir();
   if (sub === "prune") {
     const older = flag("--older-than");
@@ -216,13 +233,22 @@ try {
           : `would delete ${r.removed.length} sessions (${mb} MB) from ${dir}/; ${r.kept} kept. Add --yes to delete.`,
       );
     }
-  } else if (sub === "usage") {
-    let priceFor: ((model: string) => Price | undefined) | undefined;
-    try {
-      priceFor = bootstrap().settings.priceFor;
-    } catch (error) {
-      console.error(`Prices are not available: ${(error as Error).message}`);
+  } else if (sub !== "usage" && argv.includes("--open")) {
+    const priceFor = prices();
+    // 几个工作树各有自己的会话目录:缺省看全部项目,明写的目录只看那一个。
+    const open = openSessions(
+      flag("--dir") === undefined ? await usageDirectories(dir) : [dir],
+      priceFor && { priceFor },
+    );
+    if (argv.includes("--json")) console.log(JSON.stringify(open, null, 2));
+    else if (!open.length) console.log("No session is open.");
+    else {
+      console.log(`${open.length} open session${open.length === 1 ? "" : "s"}`);
+      for (const line of openSessionRows(open, process.stdout.columns || 120, homePath))
+        console.log(line);
     }
+  } else if (sub === "usage") {
+    const priceFor = prices();
     // 明写的目录只读那一个;缺省的会话目录按项目分开,读全部项目。
     const report = await scanUsage(
       flag("--dir") === undefined ? await usageDirectories(dir) : [dir],

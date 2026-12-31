@@ -1,5 +1,6 @@
 // 屏幕文本的小工具:工具参数的人读形态、edit/write 的改动详情、任务简报、百分比。渲染、审批提示、编辑命令共用。
-import { isAbsolute } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, sep } from "node:path";
 import { plural } from "./inspector-format.js";
 import { keyLabel } from "./keybindings.js";
 import { fileUrl, osc8 } from "./terminal-extras.js";
@@ -256,4 +257,10 @@ export function localMinute(iso: string): string {
   if (Number.isNaN(d.getTime())) return iso;
   const two = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+/** 家目录写成 ~,与 shell 提示符同一种写法。 */
+export function homePath(path: string): string {
+  const home = homedir();
+  return path === home ? "~" : path.startsWith(home + sep) ? `~${path.slice(home.length)}` : path;
 }

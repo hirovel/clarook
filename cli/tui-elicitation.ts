@@ -90,6 +90,11 @@ export class InputFormView implements Component {
     this.at = this.entries.length ? 0 : 1;
   }
 
+  /** 谁在等什么;不带服务器给的说明正文。 */
+  get title(): string {
+    return `${serverLine(this.request.server)} asks for input`;
+  }
+
   /** 刚弹出来:短时间内不收回车,那一下多半是按给别处的。 */
   shown(): void {
     this.shownAt = Date.now();
@@ -101,10 +106,10 @@ export class InputFormView implements Component {
     const inner = Math.max(1, width - 1);
     const wrap = (text: string, columns = inner) =>
       text.split("\n").flatMap((line) => wrapTextWithAnsi(line, Math.max(1, columns)));
-    const { server, tool, subagent, form } = this.request;
+    const { tool, subagent, form } = this.request;
     const more = this.waiting();
     const heading = [
-      c.bold(c.text(truncateToWidth(`MCP server ${serverLine(server)} asks for input`, inner))),
+      c.bold(c.text(truncateToWidth(`MCP server ${this.title}`, inner))),
       c.subtle(
         truncateToWidth(
           `${more ? `${plural(more, "more form")} waiting · ` : ""}while running ${serverLine(tool)}${subagent ? " in a sub-agent" : ""}`,
@@ -334,7 +339,7 @@ export class InputForms {
       }
       if (Date.now() - this.notifiedAt >= NOTIFY_GAP_MS) {
         this.notifiedAt = Date.now();
-        const waiting = `${serverLine(request.server)} asks for input`;
+        const waiting = view.title;
         ctx.notify(waiting);
         // 别的界面开着时表单不弹,而工具在等:写一行,免得看起来像卡住。
         if (!this.free())

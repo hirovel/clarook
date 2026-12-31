@@ -30,6 +30,11 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - The mouse works on more than links in fullscreen mode: a click opens a folded step, opens one shortened result, or moves the cursor in the input. Clicking the heading of an open step, or the line of the call, folds it again.
 - `@src/a.ts#20-45` attaches only those lines, and `#20` one line. The message says which lines it carries and how long the file is. This also works for files too large to attach whole.
 - The palette has **Find in conversation**, for terminals that do not send Ctrl+Shift+F.
+- Terminals that support the Program Status Protocol (OSC 7501) show whether a session is idle, working, waiting for you, done or failed. Only the session name, the title of the page that waits, or the first line of an error is sent. Nothing is reported to a terminal that does not answer the query, or inside tmux and screen.
+- Terminals that support the Program Resume Protocol (OSC 7577) receive the command that reopens the session, so they can offer it after a restart. The interface removes `OSC7577_TOKEN` from its environment, so commands, MCP servers and extensions do not inherit it.
+- `clarook sessions --open` lists the sessions open now in any project: what each is doing, for how long, the estimated cost and the directory. `--json` prints the same for scripts.
+- Opening a session that is already open names the `clarook inspect` command that shows it read-only.
+- The page that asks how to use a new model says how many tokens the next request re-reads and what they cost.
 
 ### Changed
 

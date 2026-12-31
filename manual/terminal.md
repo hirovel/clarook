@@ -93,6 +93,24 @@ Closing the terminal window sends `SIGHUP`. Clarook then shuts down as it does o
 
 After a lost terminal or a crash (exit code 70), the next start of the interface shows one line with the time, the reason and the `clarook --resume` command for that session. It is shown once. The record is `crashes.json` in the Clarook home directory: the last five exits within seven days, each with the time, the kind, the first line of the error message, the session file path and the version. It holds no prompts, replies or file contents, and the parts of the reason that look like a key, a token or a password in a URL are masked. `clarook once` and RPC mode neither record nor show it; their exit code and stderr already go to the caller.
 
+## Report status to the terminal
+
+A terminal that supports the Program Status Protocol (OSC 7501) can show what each tab is doing. Clarook asks once at startup and reports only if the terminal answers:
+
+| State | When | Text |
+|---|---|---|
+| `idle` | nothing is running, or you stopped the turn | session name |
+| `working` | a turn, a `!` command or a compaction is running | session name |
+| `blocked` | a page or form waits for you: `permission` for project trust, `auth` for a login, `question` for the rest | title of the page |
+| `done` | the turn ended | session name |
+| `error` | the turn failed, or Clarook crashed | first line of the error |
+
+Your prompts and the replies are not reported. An unnamed session reports no text. The status is removed while Clarook is suspended or an external editor is open, and when you quit; after a crash `error` stays.
+
+A terminal that supports the Program Resume Protocol (OSC 7577) sets `OSC7577_TOKEN`. Clarook then gives it the command that reopens the session, `clarook --resume` with the absolute path of the session file, and the working directory. The terminal can run it after a restart. The command follows the session you switch to and is withdrawn when you quit. It stays when the terminal window is closed or Clarook gets `SIGTERM`. A session kept only in memory is not reported. Other startup flags are not part of the command. The interface removes the token from its environment at startup, so commands, MCP servers and extensions cannot read it there.
+
+Inside tmux and screen neither is sent, because all panes share one outer terminal.
+
 ## Rebind keys
 
 Application keys are named actions. `/help keys` lists every action with its current keys. To change one, add a `keybindings` map to your config:

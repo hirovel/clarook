@@ -1,7 +1,10 @@
 // 终端:原始模式、括号粘贴、按键协议协商、尺寸变化,以及把标准输入切成一段一段完整的序列。
+import type { ProgramStatus } from "../program-status.js";
 import { PASTE_END, PASTE_START, setKittyProtocolActive } from "./keys.js";
 
 const ESC = "\x1b";
+/** 终端对状态查询的应答以它开头。 */
+const ANSWER = `${ESC}]7501;`;
 const ST = `${ESC}\\`;
 
 /** 渲染器与组件对终端的全部要求。测试里用虚拟终端实现同一个接口。 */
@@ -21,7 +24,8 @@ export interface Terminal {
   clearFromCursor(): void;
   clearScreen(): void;
   setTitle(title: string): void;
-  setProgress(active: boolean): void;
+  /** 报给终端的状态与恢复命令;不报的宿主没有。 */
+  readonly program?: ProgramStatus | undefined;
 }
 
 /** 从 start 处量出一段转义序列的长度;数据还没到齐时返回 0。 */
@@ -113,10 +117,13 @@ export class InputSplitter {
       this.deliver(sequence);
     }
     if (!this.buffer) return;
+    // 状态查询的应答拆成两截到达时多等一会:后一截按文字交出去会进输入框。没有按键以它开头。
     const wait =
       this.buffer === ESC
         ? (this.options.escapeTimeoutMs ?? 10)
-        : (this.options.sequenceTimeoutMs ?? 50);
+        : this.partialAnswer()
+          ? 1000
+          : (this.options.sequenceTimeoutMs ?? 50);
     this.timer = setTimeout(() => this.flush(), wait);
   }
 
@@ -144,6 +151,14 @@ export class InputSplitter {
     this.emit(rest);
   }
 
+  /** 到了一半的状态查询应答;没有就是空。 */
+  partialAnswer(): string {
+    const { buffer } = this;
+    return buffer.startsWith(ANSWER) || (buffer.length > 2 && ANSWER.startsWith(buffer))
+      ? buffer
+      : "";
+  }
+
   clear(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
@@ -164,8 +179,6 @@ const KITTY_FLAGS = new RegExp(`^${ESC}\\[\\?(\\d+)u$`);
 const DEVICE_ATTRIBUTES = new RegExp(`^${ESC}\\[\\?[\\d;]*c$`);
 /** 申请 Kitty 协议的 1、2、4 三项(消歧义、事件类型、替代键),查询结果,再用设备属性查询兜底。 */
 const KITTY_QUERY = `${ESC}[>7u${ESC}[?u${ESC}[c`;
-const PROGRESS_ON = `${ESC}]9;4;3\x07`;
-const PROGRESS_OFF = `${ESC}]9;4;0\x07`;
 
 /** 界面已经失效时直接写出:退出备用屏,关掉鼠标与焦点报告,还原颜色与光标。 */
 export const RESTORE_SCREEN =
@@ -183,7 +196,8 @@ export class ProcessTerminal implements Terminal {
   private protocolPushed = false;
   private splitter: InputSplitter | undefined;
   private readonly onData = (data: string | Buffer) => this.splitter?.push(data.toString());
-  private progressTimer: NodeJS.Timeout | undefined;
+
+  constructor(readonly program?: ProgramStatus) {}
 
   get kittyProtocolActive(): boolean {
     return this.kitty;
@@ -203,9 +217,13 @@ export class ProcessTerminal implements Terminal {
     this.splitter = new InputSplitter((sequence) => this.receive(sequence), {
       escapeTimeoutMs: escapeTimeoutMs(),
     });
+    // 上一个界面只收到应答的前一半:后一半会到这里来,接在一起才认得出。
+    if (this.program?.partialAnswer) this.splitter.push(this.program.partialAnswer);
+    if (this.program) this.program.partialAnswer = "";
     process.stdin.on("data", this.onData);
     this.protocolPushed = true;
-    process.stdout.write(KITTY_QUERY);
+    // 状态查询在前,设备属性查询在后:不认它的终端也只答后面这些。
+    process.stdout.write(`${this.program?.query() ?? ""}${KITTY_QUERY}`);
   }
 
   private receive(sequence: string): void {
@@ -222,6 +240,7 @@ export class ProcessTerminal implements Terminal {
       if (!this.kitty) this.setModifyOtherKeys(true);
       return;
     }
+    if (this.program?.answer(sequence)) return;
     this.onInput?.(sequence);
   }
 
@@ -265,13 +284,9 @@ export class ProcessTerminal implements Terminal {
 
   stop(): void {
     this.title = undefined;
-    if (this.progressTimer) {
-      clearInterval(this.progressTimer);
-      this.progressTimer = undefined;
-      process.stdout.write(PROGRESS_OFF);
-    }
     process.stdout.write(`${ESC}[?2004l`);
     this.restoreKeyboard();
+    if (this.program) this.program.partialAnswer = this.splitter?.partialAnswer() ?? "";
     this.splitter?.clear();
     this.splitter = undefined;
     process.stdin.removeListener("data", this.onData);
@@ -315,16 +330,5 @@ export class ProcessTerminal implements Terminal {
     if (title === this.title) return;
     this.title = title;
     this.write(`${ESC}]0;${title}\x07`);
-  }
-  /** 终端标签上的进度指示(OSC 9;4)。终端会自行让它过期,所以每秒续一次。 */
-  setProgress(active: boolean): void {
-    if (active) {
-      this.write(PROGRESS_ON);
-      this.progressTimer ??= setInterval(() => this.write(PROGRESS_ON), 1000);
-      return;
-    }
-    clearInterval(this.progressTimer);
-    this.progressTimer = undefined;
-    this.write(PROGRESS_OFF);
   }
 }

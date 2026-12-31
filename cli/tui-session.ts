@@ -578,16 +578,21 @@ export async function startTuiSession(options: {
                 : []),
             ].map(oneLine),
           ].join("\n"),
+          "permission",
         );
         if (closed) return undefined;
-        const chosen = await view.choose("Load project extensions?", [
-          { label: "Trust and remember", note: "allow this directory and future versions" },
-          {
-            label: "Skip project extensions",
-            note: "skip project modules, settings and MCP servers this time",
-          },
-          { label: "Cancel", note: "keep the current session" },
-        ]);
+        const chosen = await view.choose(
+          "Load project extensions?",
+          [
+            { label: "Trust and remember", note: "allow this directory and future versions" },
+            {
+              label: "Skip project extensions",
+              note: "skip project modules, settings and MCP servers this time",
+            },
+            { label: "Cancel", note: "keep the current session" },
+          ],
+          "permission",
+        );
         if (chosen === "Trust and remember") return "trust";
         // /trust 没有批准就什么都不变:跳过与取消一样,不必为此重载一遍。
         if (options.review) view.note(said("Not trusted. Nothing changed."));

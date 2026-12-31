@@ -1837,8 +1837,10 @@ describe("变化说明与缓存说明", () => {
       over: Partial<TuiAppDeps> = {},
     ) => {
       const settings = {
+        listModels: () => ["p/m", "p/new", "p/unpriced"],
         cacheFor: () => (ttlSeconds === undefined ? {} : { ttlSeconds }),
-        priceFor: () => price,
+        priceFor: (name: string) =>
+          name === "p/new" ? { input: 4, output: 0 } : name === "p/unpriced" ? undefined : price,
       } as unknown as ModelSettings;
       const { app, log } = bootB(scriptedB([turn(inputTokens), turn(inputTokens)]), {
         settings,
@@ -1856,13 +1858,28 @@ describe("变化说明与缓存说明", () => {
     }
     const HINT = "Cache likely expired · next request re-reads ~30k tokens ≈ $0.060";
 
+    // 换模型的确认页:缓存还热时写按新模型的价格要重读多少;价格未知只写 token,已冷或选回当前模型不写。
+    const confirmPage = async (view: TuiApp, name: string) => {
+      await view.command("/model");
+      view.dialogInput(name);
+      view.dialogInput("\r");
+      const page = view.dialogLines().map(stripAnsi).join("\n");
+      view.dialogInput("\x1b");
+      return page;
+    };
+
     const { app, log, sentAt } = await start(300);
     // 只排一个定时器,在“发出时刻 + 寿命”之后一毫秒。
     expect(timers.map((timer) => timer.at)).toEqual([sentAt + 300_000 + 1]);
     clock = sentAt + 299_000;
     expect(doc(app)).not.toContain("Cache likely expired");
+    expect(await confirmPage(app, "new")).toContain("re-reads ~30k tokens ≈ $0.120.");
+    expect(await confirmPage(app, "unpriced")).toContain("re-reads ~30k tokens. ");
     clock = sentAt + 301_000;
     expect(doc(app)).toContain(HINT);
+    const cold = await confirmPage(app, "new");
+    expect(cold).toContain("Use model  p/new");
+    expect(cold).not.toContain("re-reads");
     // 提示在输入框上方。
     const lines = doc(app).split("\n");
     const hint = lines.findIndex((line) => line.includes("Cache likely expired"));

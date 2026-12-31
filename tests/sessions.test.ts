@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +15,12 @@ import { join, relative, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { changesAfter, fileHistoryHook, planRestore, restoreFiles } from "../cli/file-history.js";
 import { type DirectoryIssue, prepareSessionDirectory } from "../cli/session-directory.js";
-import { FollowedSession } from "../cli/session-follow.js";
+import {
+  FollowedSession,
+  openSessionRows,
+  openSessions,
+  sessionActivity,
+} from "../cli/session-follow.js";
 import { readRequestRecording } from "../cli/session-records.js";
 import {
   localDay,
@@ -37,6 +43,7 @@ import { codemodeStore, prepareCodemodeStore } from "../src/codemode-store.js";
 import { type Price, usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { exchangeRecorder } from "../src/exchange.js";
+import { lockFile } from "../src/file-lock.js";
 import { history, setHistoryLabel } from "../src/history.js";
 import { EventLog } from "../src/log.js";
 import { composeContext, prepareToolReplay, requestInput } from "../src/messages.js";
@@ -1918,6 +1925,116 @@ describe("listSessions / pruneSessions", () => {
     }
   });
 
+  it("开着的会话:从日志推出在做什么,只列拿着锁的,不改任何文件;窄屏留住状态与时间", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "clarook-open-"));
+    const start = Date.now();
+    const at = (second: number) => new Date(start + second * 1000).toISOString();
+    const request = (second: number, reason = "turn") => ({
+      type: "request",
+      at: at(second),
+      model: "m",
+      messages: 1,
+      tools: [],
+      estimatedTokens: 1,
+      reason,
+    });
+    const answer = (second: number, calls: string[] = [], stopReason = "end") => ({
+      type: "assistant/message",
+      at: at(second),
+      text: "",
+      stopReason,
+      toolCalls: calls.map((id) => ({ id, name: "bash", args: { command: `pnpm ${id}` } })),
+    });
+    const result = (second: number, callId: string) => ({
+      type: "tool/result",
+      at: at(second),
+      callId,
+      name: "bash",
+      content: "",
+      isError: false,
+    });
+    const activity = (...events: object[]) => {
+      const { state, tool, detail, at: since } = sessionActivity(events as AgentEvent[]);
+      return [state, tool, detail, (Date.parse(since) - start) / 1000].filter(
+        (part) => part !== undefined,
+      );
+    };
+    const calls = [request(1), answer(2, ["one", "two"], "tool")];
+    expect(activity(request(1))).toEqual(["waiting", 1]);
+    expect(activity(...calls)).toEqual(["running", "bash", "pnpm one", 2]);
+    expect(activity(...calls, result(5, "two"))).toEqual(["running", "bash", "pnpm one", 2]);
+    expect(activity(...calls, result(5, "one"))).toEqual(["running", "bash", "pnpm two", 5]);
+    expect(activity(...calls, result(5, "one"), result(6, "two"))).toEqual(["waiting", 6]);
+    expect(activity(request(1), answer(3))).toEqual(["idle", 3]);
+    expect(activity(request(1), answer(3), request(4, "compaction"))).toEqual(["compacting", 4]);
+    // 旁问在主对话空闲时发出、失败,主对话仍是空闲。
+    const side = { type: "request/error", at: at(9), request: 2, error: "side failed" };
+    expect(activity(request(1), answer(3), request(8, "side"), side)).toEqual(["idle", 3]);
+    // 打断先落盘,迟到的结果不算又开工。
+    const stop = { type: "session/interrupt", at: at(4) };
+    expect(activity(...calls, stop, result(5, "one"))).toEqual(["interrupted", 4]);
+    const error = { type: "request/error", at: at(4), request: 0, error: "503 busy\nbody" };
+    expect(activity(request(1), error)).toEqual(["failed", "503 busy", 4]);
+
+    const file = (name: string) => join(tmp as string, `${name}.jsonl`);
+    const write = (name: string, title: string, ...events: object[]) =>
+      writeFileSync(
+        file(name),
+        [
+          { type: "session/start", at: at(0), model: "m", system: "" },
+          {
+            type: "session/directory",
+            at: at(0),
+            cwd: join(tmp as string, "work"),
+            environment: "",
+          },
+          { type: "session/name", at: at(0), name: title },
+          ...events,
+        ]
+          .map((event) => `${JSON.stringify(event)}\n`)
+          .join(""),
+      );
+    write("a", "Busy \u001b[31mbuild", ...calls);
+    write("b", "Resting", request(1), answer(3));
+    write("c", "Closed", request(1));
+    write("a-sub-1", "Child", request(1));
+    // 上一个进程在等模型时被杀,现在又被打开:没有人在等。
+    write("d", "Reopened", request(-3600));
+    const bytes = () =>
+      readdirSync(tmp as string).map((name) => [name, statSync(join(tmp as string, name)).mtimeMs]);
+    const held = ["a", "b", "d", "a-sub-1"].map((name) => lockFile(file(name)));
+    const before = bytes();
+    try {
+      const list = openSessions([tmp, join(tmp, "missing")], { now: start + 62_000 });
+      expect(bytes()).toEqual(before);
+      expect(list.map(({ name, state, seconds }) => [name, state, seconds])).toEqual([
+        ["Busy build", "running", 60],
+        ["Resting", "idle", 59],
+        ["Reopened", "interrupted", 3662],
+      ]);
+      const busy = {
+        file: file("a"),
+        name: "Busy build",
+        state: "running" as const,
+        tool: "bash",
+        detail: `pnpm ${"long ".repeat(30)}`,
+        seconds: 60,
+        cost: 0.12,
+        directory: "/home/me/work",
+      };
+      const wide = openSessionRows([busy], 120).join("\n");
+      expect(wide).toMatch(
+        /Busy build .*running bash · pnpm long.*1m .*≈\$0\.12 .*\/home\/me\/work/,
+      );
+      const [narrow = ""] = openSessionRows([busy], 40);
+      expect(narrow).toMatch(/running bash.* 1m/);
+      expect(narrow.length).toBeLessThanOrEqual(40);
+    } finally {
+      for (const lock of held) lock.release();
+    }
+    expect(openSessions([tmp])).toEqual([]);
+  });
+
   it("子进程入口:clarook sessions 列表;prune 不带 --yes 只打印计划", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clarook-sessions-"));
     const now = Date.now();
@@ -1953,6 +2070,9 @@ describe("listSessions / pruneSessions", () => {
     expect(list.code, list.out).toBe(0);
     expect(list.out).toContain("2 sessions in");
     expect(list.out).toContain("clarook --resume");
+    expect((await run(["--open", "--dir", tmp])).out.trim()).toBe("No session is open.");
+    expect(JSON.parse((await run(["--open", "--json", "--dir", tmp])).out)).toEqual([]);
+    expect((await run(["--json", "--dir", tmp])).code).toBe(2);
     // 用量:同一份统计打印出来;没有价格的模型写明,多出来的词与选项照旧报错。
     const usage = await run(["usage", "--dir", tmp]);
     expect(usage.code, usage.out).toBe(0);
