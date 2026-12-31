@@ -788,6 +788,7 @@ describe("@文件引用", () => {
     ]);
     // 句子里的标点不算文件名,先看照原样有没有这个文件;中日韩文字与前括号后面的 @ 也算,邮箱不算。
     writeFileSync(join(dir, "odd,"), "odd");
+    writeFileSync(join(dir, "odd"), "without the comma");
     const sentence = expandFileRefs(
       "看@a.txt\u3002(see @odd, \uff08@big.txt\uff09\u3001@a.txt#1-2, @bin\uff0c\u7136\u540e me@a.txt @nope.txt.",
       dir,
@@ -804,6 +805,9 @@ describe("@文件引用", () => {
       "odd,",
       "a.txt#1-2",
     ]);
+    // 中文句子不带空格,照原样的那个比文件名的上限还长:不算找不到之外的错误。
+    const long = expandFileRefs(`@a.txt\uff0c${"\u5b57".repeat(300)}`, dir);
+    expect(long.attachments.map((a) => a.skipped ?? a.ref)).toEqual(["a.txt"]);
     // 只附几行:块里写明是哪几行、全文多少行;超出末尾的收到末尾,全在末尾之后或次序不对的说明原因。
     const code = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`);
     writeFileSync(join(dir, "code.ts"), `${code.join("\n")}\n`);

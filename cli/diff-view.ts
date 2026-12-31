@@ -38,10 +38,10 @@ export type DiffComment = {
   /** 写下之后文件又变了。 */
   older: boolean;
 };
-/** 一份会话的批注。half 是写到一半离开的那句,回到同一行接着写。 */
+/** 一份会话的批注。halves 是写到一半离开的那几句,按位置记;回到同一行接着写。 */
 export type DiffComments = {
   list: DiffComment[];
-  half?: { at: string; text: string } | undefined;
+  halves: Map<string, string>;
 };
 
 export type DiffPage = {
@@ -195,6 +195,24 @@ export class DiffView implements Component {
   private rowsOf(parts: readonly DiffPart[], width: number): Row[] {
     const rows: Row[] = [];
     const left = new Set(this.comments.list);
+    const files = parts.filter((part) => typeof part !== "string");
+    const codeOf = new Map(
+      files.map((file) => [
+        file,
+        file.body.flatMap((each) => (typeof each === "string" ? [] : each.flat())),
+      ]),
+    );
+    // 同一个文件可以在这一页上出现几次(暂存的与没暂存的):批注画在写它的那一处;
+    // 那一处重读过就画在第一处有那几行的地方,都没有才放到第一处的文件名下面。
+    const home = new Map<DiffComment, DiffFile>();
+    for (const comment of left) {
+      const same = files.filter(({ path }) => path === comment.path);
+      const at =
+        same.find((file) => codeOf.get(file)?.includes(comment.lines[0] as NumberedLine)) ??
+        same.find((file) => findLines(codeOf.get(file) ?? [], comment.lines)) ??
+        same[0];
+      if (at) home.set(comment, at);
+    }
     // 说明与改动行缩两格,给光标留位置;折行回到正文的列。
     const inner = Math.max(1, width - 2);
     const note = (comment: DiffComment, indent: number, where: string): Row => {
@@ -215,9 +233,9 @@ export class DiffView implements Component {
       }
       rows.push({ lines: hangLine(part.head, width), file: part });
       const placed = new Map<NumberedLine, DiffComment[]>();
-      const mine = [...left].filter(({ path }) => path === part.path);
+      const mine = [...left].filter((comment) => home.get(comment) === part);
       if (mine.length) {
-        const code = part.body.flatMap((each) => (typeof each === "string" ? [] : each.flat()));
+        const code = codeOf.get(part) ?? [];
         for (const comment of mine) {
           const at = findLines(code, comment.lines);
           if (at) placed.set(at, [...(placed.get(at) ?? []), comment]);
@@ -475,8 +493,9 @@ export class DiffView implements Component {
     const at = `${file.name}:${lineRange(lines)}`;
     const field = new Input();
     field.focused = this.hasFocus;
-    if (this.comments.half?.at === at) {
-      field.setValue(this.comments.half.text);
+    const half = this.comments.halves.get(at);
+    if (half) {
+      field.setValue(half);
       field.handleInput("\x05");
     }
     this.input = {
@@ -498,7 +517,7 @@ export class DiffView implements Component {
     field.onSubmit = (value) => {
       const text = value.trim();
       if (text) this.input?.save(text);
-      this.comments.half = undefined;
+      this.comments.halves.delete(at);
       this.input = undefined;
       this.state.anchor = undefined;
       this.commented();
@@ -516,7 +535,8 @@ export class DiffView implements Component {
       field.setValue(clean);
       field.handleInput("\x05");
     }
-    this.comments.half = clean ? { at: input.at, text: clean } : undefined;
+    if (clean) this.comments.halves.set(input.at, clean);
+    else this.comments.halves.delete(input.at);
   }
 
   handleInput(data: string): void {

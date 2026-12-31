@@ -39,6 +39,7 @@ import {
   summarizeSession,
 } from "../cli/sessions.js";
 import { createEditTool, createReadTool, createWriteTool } from "../cli/tools/fs.js";
+import { visibleWidth } from "../cli/ui/index.js";
 import { codemodeStore, prepareCodemodeStore } from "../src/codemode-store.js";
 import { type Price, usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
@@ -2027,6 +2028,10 @@ describe("listSessions / pruneSessions", () => {
         /Busy build .*running bash · pnpm long.*1m .*≈\$0\.12 .*\/home\/me\/work/,
       );
       const [narrow = ""] = openSessionRows([busy], 40);
+      const { tool: _tool, ...quiet } = busy;
+      const long = { ...quiet, state: "waiting" as const, seconds: 7_500 };
+      for (const line of openSessionRows([busy, long], 40))
+        expect(visibleWidth(line)).toBeLessThanOrEqual(40);
       expect(narrow).toMatch(/running bash.* 1m/);
       expect(narrow.length).toBeLessThanOrEqual(40);
     } finally {

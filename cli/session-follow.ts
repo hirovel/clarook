@@ -345,13 +345,15 @@ export function openSessionRows(
   }));
   const widest = (value: (row: (typeof rows)[number]) => string) =>
     Math.max(0, ...rows.map((row) => visibleWidth(value(row))));
+  const time = widest((row) => row.time);
+  const words = widest((row) => row.state);
+  // 名字让给状态与时间,至少留 4 列。
   const name = Math.min(
     widest((row) => row.name),
     24,
     Math.max(8, Math.floor(width / 4)),
+    Math.max(4, width - (3 + 2 + words + 2 + time)),
   );
-  const time = widest((row) => row.time);
-  const words = widest((row) => row.state);
   const full = (row: (typeof rows)[number]) =>
     row.detail ? `${row.state} · ${row.detail}` : row.state;
   let room = width - (3 + name + 2 + words + 2 + time);

@@ -31,6 +31,8 @@ const META_SERVER_INFO = "io.modelcontextprotocol/serverInfo";
 const UNSUPPORTED_VERSION = -32022;
 /** 进程退出后等它的 stderr 读完,最多这么久。 */
 const LAST_WORDS_MS = 200;
+/** 前面混了文字的应答先留这么久,等单独一行的那条。 */
+const HELD_REPLY_MS = 1_000;
 const MAX_LOG_LINE = 64 * 1024;
 /** 关闭时等正在做的令牌刷新,最多这么久。 */
 const REFRESH_SETTLE_MS = 2000;
@@ -875,6 +877,7 @@ export class McpClient {
       ).unref(),
     );
     let lastLine = "";
+    const held = new Map<Partial<JsonRpcMessage>, () => void>();
     child.on("exit", (code, signal) => {
       // 退出时 stderr 可能还没读完;等管道关上再报,后代占着管道时只等一小会儿。
       this.exited = Promise.race([
@@ -887,6 +890,7 @@ export class McpClient {
         );
       });
       void this.exited.then((error) => {
+        for (const settle of held.values()) settle();
         this.failAll(error);
         this.opts.onExit?.(code, signal);
       });
@@ -899,6 +903,16 @@ export class McpClient {
         this.pending
           .get(Number(id))
           ?.reject(new Error(`mcp ${this.name}: unreadable response: ${(error as Error).message}`));
+      const accept = (msg: Partial<JsonRpcMessage> | undefined, line: string) => {
+        try {
+          this.receive(msg as JsonRpcMessage);
+        } catch (error) {
+          // 这里在流的回调里,抛出去就是整个进程的未捕获异常(嵌套太深的 JSON 写不进记录)。
+          stray(line);
+          // 服务器自己发来的请求也有编号,与我们的无关。
+          if (msg?.method === undefined) unreadable(msg?.id, error);
+        }
+      };
       rl.on("line", (line) => {
         if (!line.trim()) return;
         let msg: Partial<JsonRpcMessage> | undefined;
@@ -915,16 +929,16 @@ export class McpClient {
             return;
           }
           stray(line.slice(0, start));
-          msg = late;
+          // 也可能是打印出来的上游应答,编号恰好相同:先等单独一行的应答,没有再用它。
+          const settle = () => {
+            // 那次调用已经有了结果:这一条不是给它的。
+            if (held.delete(late) && this.pending.has(Number(late.id))) accept(late, line);
+          };
+          held.set(late, settle);
+          setTimeout(settle, HELD_REPLY_MS).unref();
+          return;
         }
-        try {
-          this.receive(msg as JsonRpcMessage);
-        } catch (error) {
-          // 这里在流的回调里,抛出去就是整个进程的未捕获异常(嵌套太深的 JSON 写不进记录)。
-          stray(line);
-          // 服务器自己发来的请求也有编号,与我们的无关。
-          if (msg?.method === undefined) unreadable(msg?.id, error);
-        }
+        accept(msg, line);
       });
     }
     if (child.stderr) {

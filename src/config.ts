@@ -1287,6 +1287,7 @@ export function createProvider(r: Resolved, apiKey: string): Provider {
   const thinkingMode = r.thinkingMode ?? r.provider.thinkingMode;
   const shared = {
     apiKey,
+    providerName: r.providerName,
     model: r.model,
     ...(effortLevels && { effortLevels }),
     ...(extraBody && { extraBody }),
@@ -1307,7 +1308,6 @@ export function createProvider(r: Resolved, apiKey: string): Provider {
   }
   if (r.provider.protocol === "openai-responses") {
     return openaiResponses({
-      providerName: r.providerName,
       baseUrl: r.provider.baseUrl,
       ...shared,
       ...(r.provider.reasoningSummary && { reasoningSummary: r.provider.reasoningSummary }),

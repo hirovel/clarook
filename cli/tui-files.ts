@@ -727,7 +727,7 @@ export function diffCommand(ctx: TuiContext, turn?: number): void {
       return result.ok ? { ok: true, parts: branchText(ctx, repo.root, result.changes) } : result;
     }),
   ];
-  const comments = commentsOf.get(ctx.log) ?? { list: [] };
+  const comments = commentsOf.get(ctx.log) ?? { list: [], halves: new Map() };
   commentsOf.set(ctx.log, comments);
   const check = () => {
     const now = new Map(comments.list.map(({ path }) => [path, diskHash(path)]));
@@ -744,6 +744,13 @@ export function diffCommand(ctx: TuiContext, turn?: number): void {
         check();
         insertComments(ctx, comments);
         ctx.dialog.close();
+        const { halves } = comments;
+        if (halves.size)
+          ctx.note(
+            c.notice(
+              `· ${plural(halves.size, "unfinished comment")} not put in the input: ${[...halves.keys()].join(", ")}. Press ${keyLabel("app.diff.comment")} on the same line in /diff to finish.`,
+            ),
+          );
       },
     }),
     // 对话框关闭(含界面停止时的关闭)中止还在跑的 git。

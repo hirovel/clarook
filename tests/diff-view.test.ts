@@ -218,13 +218,15 @@ describe("/diff 选回合", () => {
     s.put("one\ntwo\n");
     s.put("x\n", "b.txt");
     s.put("p\nq\n", "c.txt");
+    s.put("m\r\nn\r\n", "crlf.txt");
     await s.turn(
       "all",
       { edit: ["two", "TWO\nmore"] },
       { write: "x\ny\n", path: "b.txt" },
       { shell: "p\nQ\n", path: "c.txt" },
+      { edit: ["n", "N\no"], path: "crlf.txt" },
     );
-    for (const path of ["a.txt", "b.txt", "c.txt"]) s.put("someone else\n", path);
+    for (const path of ["a.txt", "b.txt", "c.txt", "crlf.txt"]) s.put("someone else\n", path);
     const since = ["edited elsewhere since"];
     const { app } = s.open();
     expect(s.turns()).toEqual([
@@ -237,6 +239,7 @@ describe("/diff 选回合", () => {
             "Content not shown: the file has changed since, and what this turn wrote was not saved.",
           ],
         },
+        { around: since, parts: [["-n\r", "+N\r", "+o\r"]] },
       ],
     ]);
     app.stop();
@@ -364,7 +367,10 @@ describe("/diff 行上批注", () => {
     press("c", "drop this", "\r", "x");
     expect(lines(page(), /┃/)).toHaveLength(2);
     // 没送出就离开:批注与写到一半的那句都还在;另一份会话看不到。
-    press("c", "half", "\x1b", "\x1b");
+    press("c", "half", "\x1b");
+    // 各行写到一半的互不相干。
+    goto("+ BETA");
+    press("c", "another", "\x1b", "\x1b");
     expect(app.dialogLines()).toEqual([]);
     const other = scene();
     const elsewhere = other.open();
@@ -394,8 +400,15 @@ describe("/diff 行上批注", () => {
       ].join("\n"),
     );
     expect(s.log.events).toHaveLength(events);
+    // 没存的两句没有放进去,要说一声;它们还在原来的行上。
+    expect(app.lines(100).map(stripAnsi).join("\n")).toMatch(
+      /2 unfinished comments[^\n]*a\.txt:4 \(new\), a\.txt:2 \(new\)/,
+    );
     await app.command("/diff");
     expect(page()).not.toContain("┃");
+    goto("+ BETA");
+    press("c");
+    expect(page()).toContain("another");
     app.stop();
   });
 

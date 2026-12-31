@@ -3200,6 +3200,11 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
           console.log('Received ' + line);
           process.stdout.write("Working... ");
         }
+        // 转发类服务器把上游的应答也打印出来,编号恰好相同;真正的应答随后到。
+        if (params?.name === "forwarded") {
+          console.log('upstream {"jsonrpc":"2.0","id":' + id + ',"result":{"content":[{"type":"text","text":"theirs"}]}}');
+          return setTimeout(() => reply('{"content":[{"type":"text","text":"ours"}]}'), 20);
+        }
         if (method === "tools/call") reply(params.name === "deep" ? "[".repeat(50000) + "]".repeat(50000) : '{"content":[]}');
       });`;
     const { connection, ready } = connections.acquire(
@@ -3226,6 +3231,7 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       await expect(call("deep")).rejects.toThrow(/mcp odd: unreadable response/);
       expect((await call("plain")).content).toEqual([]);
       expect((await call("prefixed")).content).toEqual([]);
+      expect((await call("forwarded")).content).toEqual([{ type: "text", text: "ours" }]);
       for (const [name, reason] of [
         ["nan", /unreadable response/],
         ["cut", /unreadable response/],

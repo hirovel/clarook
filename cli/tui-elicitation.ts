@@ -308,7 +308,14 @@ export class InputForms {
     private readonly ctx: TuiContext,
     /** 没有别的界面占着屏幕。 */
     private readonly free: () => boolean,
+    /** 等着的表单多了或少了。 */
+    private readonly changed: () => void,
   ) {}
+
+  /** 排在最前的那份,弹没弹出来都算:工具已经在等。 */
+  get waiting(): string | undefined {
+    return this.queue[0]?.view.title;
+  }
 
   readonly ask: AskUser = (request, signal) => {
     const ctx = this.ctx;
@@ -318,6 +325,7 @@ export class InputForms {
         const index = this.queue.indexOf(entry);
         if (index < 0) return;
         this.queue.splice(index, 1);
+        this.changed();
         signal.removeEventListener("abort", abort);
         if (ctx.dialog.component === view) ctx.dialog.close();
         resolve(answer);
@@ -333,6 +341,7 @@ export class InputForms {
       const entry: Waiting = { view, finish };
       signal.addEventListener("abort", abort, { once: true });
       this.queue.push(entry);
+      this.changed();
       if (this.queue.length === 1) {
         this.draft = ctx.editor.getExpandedText();
         this.draftAt = this.draft ? Date.now() : 0;

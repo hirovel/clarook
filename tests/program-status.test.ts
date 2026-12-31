@@ -131,11 +131,15 @@ describe("报告", () => {
       mode = "wait";
       const waiting = app.submit("QUESTION-TEXT");
       await vi.waitFor(() => expect(release).toBeDefined());
+      // 检视器开着时表单还没弹出,也是在等人。
+      app.inspector.open();
       const answer = app.askUser(
         { server: "web", tool: "pick", form: { message: "FORM-BODY", fields: [] } } as never,
         new AbortController().signal,
       );
       await vi.waitFor(() => expect(last()).toBe("blocked question web asks for input"));
+      app.inspector.close();
+      await vi.waitFor(() => expect(app.dialogLines().join("\n")).toContain("FORM-BODY"));
       app.dialogInput("\x1b");
       await answer;
       await vi.waitFor(() => expect(last()).toBe("working Checkout"));

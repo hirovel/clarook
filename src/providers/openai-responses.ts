@@ -22,7 +22,7 @@ import {
 } from "../provider.js";
 import { contentText } from "../tool-result.js";
 import { parseToolArgs } from "../tools.js";
-import { RESPONSES_CALL_ID, wireCallId } from "./call-id.js";
+import { madeBy, RESPONSES_CALL_ID, wireCallId } from "./call-id.js";
 import { ProviderError } from "./errors.js";
 import {
   fetchModelIds,
@@ -387,7 +387,7 @@ type InputItem =
  */
 export function toResponsesInput(
   messages: Message[],
-  opts: { model?: string } = {},
+  opts: { model?: string; provider?: string } = {},
 ): { instructions: string | undefined; input: InputItem[]; map: number[] } {
   let instructions: string | undefined;
   const input: InputItem[] = [];
@@ -399,7 +399,7 @@ export function toResponsesInput(
   let own = false;
   const wireId = (id: string) => wireCallId(id, RESPONSES_CALL_ID, own);
   for (const m of messages) {
-    if (m.role === "assistant") own = m.model !== undefined && m.model === opts.model;
+    if (m.role === "assistant") own = madeBy(m, opts.model, opts.provider);
     if (m.role === "system") map.push(-1);
     else map.push(input.length);
     switch (m.role) {
@@ -474,7 +474,7 @@ export type OpenAIResponsesOptions = {
   /** false:模型不收图片,每次请求把图片换成占位文字;缺省照发。 */
   imageInput?: boolean;
   baseUrl?: string;
-  /** 配置身份只用于原生窗口绑定,不写入线路正文。 */
+  /** 配置里的名字:绑定原生窗口,认出自己给的调用 id。不写入线路正文。 */
   providerName?: string;
   apiKey: string;
   model: string;
@@ -588,7 +588,7 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
       );
     const body = toResponsesInput(
       opts.imageInput === false ? withoutImages(input.messages) : input.messages,
-      { model: opts.model },
+      { model: opts.model, ...(opts.providerName && { provider: opts.providerName }) },
     );
     return native
       ? {
@@ -952,10 +952,14 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
                           content: turn.text,
                           toolCalls: turn.toolCalls,
                           model: opts.model,
+                          ...(opts.providerName && { provider: opts.providerName }),
                           ...(turn.opaque !== undefined && { opaque: turn.opaque }),
                         },
                       ],
-                      { model: opts.model },
+                      {
+                        model: opts.model,
+                        ...(opts.providerName && { provider: opts.providerName }),
+                      },
                     ).input,
                   }
                 : undefined;

@@ -16,7 +16,7 @@ import {
 } from "../provider.js";
 import { contentText } from "../tool-result.js";
 import { parseToolArgs } from "../tools.js";
-import { CHAT_CALL_ID, wireCallId } from "./call-id.js";
+import { CHAT_CALL_ID, madeBy, wireCallId } from "./call-id.js";
 import { ProviderError } from "./errors.js";
 import { fetchModelIds, postEvents, requestBody } from "./http.js";
 import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
@@ -441,6 +441,7 @@ export function toWire(
   messages: Message[],
   reasoningField?: string,
   model?: string,
+  provider?: string,
 ): { messages: Record<string, unknown>[]; map: number[] } {
   const out: Record<string, unknown>[] = [];
   const map: number[] = [];
@@ -453,7 +454,7 @@ export function toWire(
   let own = false;
   const wireId = (id: string) => wireCallId(id, CHAT_CALL_ID, own);
   for (const m of messages) {
-    if (m.role === "assistant") own = m.model !== undefined && m.model === model;
+    if (m.role === "assistant") own = madeBy(m, model, provider);
     if (m.role !== "tool") {
       flush();
       map.push(out.length);
@@ -496,6 +497,8 @@ export type OpenAICompatOptions = {
   imageInput?: boolean;
   baseUrl: string;
   apiKey: string;
+  /** 配置里的名字:据此认出自己给的调用 id。不写入线路正文。 */
+  providerName?: string;
   model: string;
   reasoningField?: string;
   retry?: RetryOptions;
@@ -545,7 +548,12 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
       throw new Error(
         "This Chat model always searches and cannot provide a tool-free summary. Select a general-purpose model or use Responses.",
       );
-    const { messages } = toWire(messagesOf(input), opts.reasoningField, opts.model);
+    const { messages } = toWire(
+      messagesOf(input),
+      opts.reasoningField,
+      opts.model,
+      opts.providerName,
+    );
     const body: Record<string, unknown> = {
       model: opts.model,
       messages,
@@ -606,7 +614,7 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
     wireMap: (input) => {
       if (input.native)
         throw new Error("Chat Completions cannot replay a native Responses window.");
-      return toWire(messagesOf(input), opts.reasoningField, opts.model).map;
+      return toWire(messagesOf(input), opts.reasoningField, opts.model, opts.providerName).map;
     },
     listModels: (signal) => fetchModelIds(`${baseUrl}/models`, headers, signal),
     async complete(
@@ -650,8 +658,10 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
               stallTimeoutMs: opts.stallTimeoutMs,
               rewrite,
               onResponse,
-              // 结束理由之后只剩用量与 [DONE]。用量没到就不记,不编造。
-              complete: () => acc.finishReason !== undefined && !cutArguments(acc),
+              // 结束理由之后只剩用量与 [DONE]。用量没到就不记,不编造。停在输出上限的调用本来就是半截。
+              complete: () =>
+                acc.finishReason === "length" ||
+                (acc.finishReason !== undefined && !cutArguments(acc)),
             });
             let turn: AssistantTurn;
             try {

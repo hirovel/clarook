@@ -276,13 +276,15 @@ function editedText(
 }
 
 function applyDiff(before: string, diff: string): string {
+  // 执行记录里的行以 LF 结尾;原文是 CRLF 时,新增的行也写成 CRLF。
+  const ending = before.includes("\r\n") ? "\r" : "";
   const old = before.split("\n");
   const out: string[] = [];
   let at = 0;
   for (const row of diff.split("\n")) {
     const head = /^@@ -(\d+),/.exec(row);
     if (head) while (at < Number(head[1]) - 1) out.push(old[at++] as string);
-    else if (row[0] === "+") out.push(row.slice(1));
+    else if (row[0] === "+") out.push(row.slice(1) + ending);
     else if (row[0] === "-") at++;
     else if (row[0] === " ") out.push(old[at++] as string);
   }

@@ -633,7 +633,7 @@ it("回答收全之后连接停住或被重置:按完成交付,不重试;没收�
   const attempt = async (
     make: (o: typeof options) => ReturnType<typeof anthropic>,
     events: object[],
-    ending: "stall" | "reset",
+    ending: "stall" | "reset" | "heartbeat",
   ) => {
     let requests = 0;
     vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
@@ -648,6 +648,14 @@ it("回答收全之后连接停住或被重置:按完成交付,不重试;没收�
               controller.enqueue(new TextEncoder().encode(frames));
               return;
             }
+            // 中转站一直发注释行,从不关连接。
+            if (ending === "heartbeat" && !init.signal?.aborted)
+              return new Promise<void>((next) =>
+                setTimeout(() => {
+                  controller.enqueue(new TextEncoder().encode(": keep-alive\n\n"));
+                  next();
+                }, 5),
+              );
             // 停住的连接只在请求被撤销时结束,与真实 fetch 相同。
             if (ending === "stall")
               return new Promise<void>((_, reject) => {
@@ -672,7 +680,7 @@ it("回答收全之后连接停住或被重置:按完成交付,不重试;没收�
       vi.unstubAllGlobals();
     }
   };
-  for (const ending of ["stall", "reset"] as const) {
+  for (const ending of ["stall", "reset", "heartbeat"] as const) {
     const full = [...message, { type: "message_stop" }];
     expect(await attempt(anthropic, full, ending)).toEqual(["done", 0, 5, 1]);
     const completed = { type: "response.completed", response: { id: "r", output: [], usage } };
@@ -687,6 +695,9 @@ it("回答收全之后连接停住或被重置:按完成交付,不重试;没收�
       undefined,
       1,
     ]);
+    // 停在输出上限的调用本来就是半截:已经收全,不重来。
+    const cut = [call('{"pa'), { choices: [{ delta: {}, finish_reason: "length" }] }];
+    expect(await attempt(openaiCompat, cut, ending)).toEqual(["", 1, undefined, 1]);
   }
   const failed = [expect.any(String), 2];
   expect(await attempt(anthropic, message, "reset")).toEqual(failed);
@@ -698,11 +709,12 @@ it("回答收全之后连接停住或被重置:按完成交付,不重试;没收�
 it("别的模型给的工具调用 id:不合规的在线路上换成稳定的短 id,调用与结果同改;合规的与自己的不动", () => {
   const long = `call_${"s".repeat(1200)}`;
   const ids = [long, `${long}2`, "functions.read:0", "toolu_ok-1"];
-  const history = (model: string): Message[] => [
+  const history = (model: string, provider = "here"): Message[] => [
     {
       role: "assistant",
       content: "",
       model,
+      provider,
       toolCalls: ids.map((id) => ({ id, name: "read", args: {} })),
     },
     ...ids.map(
@@ -717,21 +729,23 @@ it("别的模型给的工具调用 id:不合规的在线路上换成稳定的短
   ];
   const sent = {
     anthropic(messages: Message[]) {
-      const blocks = toAnthropicWire(messages, { model: "now" }).messages.flatMap((m) => m.content);
+      const blocks = toAnthropicWire(messages, { model: "now", provider: "here" }).messages.flatMap(
+        (m) => m.content,
+      );
       return [
         blocks.flatMap((b) => (b.type === "tool_use" ? [b.id] : [])),
         blocks.flatMap((b) => (b.type === "tool_result" ? [b.tool_use_id] : [])),
       ];
     },
     chat(messages: Message[]) {
-      const [head, ...results] = toWire(messages, undefined, "now").messages;
+      const [head, ...results] = toWire(messages, undefined, "now", "here").messages;
       return [
         ((head?.tool_calls ?? []) as { id: string }[]).map((call) => call.id),
         results.map((m) => m.tool_call_id as string),
       ];
     },
     responses(messages: Message[]) {
-      const { input } = toResponsesInput(messages, { model: "now" });
+      const { input } = toResponsesInput(messages, { model: "now", provider: "here" });
       return [
         input.flatMap((item) => (item.type === "function_call" ? [item.call_id] : [])),
         input.flatMap((item) => (item.type === "function_call_output" ? [item.call_id] : [])),
@@ -748,6 +762,8 @@ it("别的模型给的工具调用 id:不合规的在线路上换成稳定的短
     expect(calls[3]).toBe(ids[3]);
     expect(read(history("before"))).toEqual([calls, results]);
     expect(read(history("now"))).toEqual([ids, ids]);
+    // 同名模型在另一家供应商下:编号不是自己的。
+    expect(read(history("now", "elsewhere"))).toEqual([calls, results]);
   }
 });
 

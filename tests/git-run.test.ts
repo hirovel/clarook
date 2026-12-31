@@ -175,6 +175,17 @@ describe("/diff 工作树页", () => {
         `--git-dir=${join(root, ".git")}`,
         `--work-tree=${root}`,
       ]);
+    // 同一个文件既有暂存的又有没暂存的改动:批注跟着写它的那一行,在那里删得掉。
+    writeFileSync(join(root, "a.txt"), "one\nstaged\nlater\n");
+    app.dialogInput("\x1b");
+    await app.command("/diff");
+    app.dialogInput("\t");
+    await settle(page);
+    for (let i = 0; i < 40 && !/›.*\+ later/.test(page()); i++) app.dialogInput("\x1b[B");
+    for (const key of ["c", "my comment", "\r"]) app.dialogInput(key);
+    expect(page()).toMatch(/\+ later\n +┃ my comment/);
+    app.dialogInput("x");
+    expect(page()).not.toContain("my comment");
     app.stop();
 
     const refused = async (cwd: string, trust: string | undefined, message: string) => {

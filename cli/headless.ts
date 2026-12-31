@@ -1013,6 +1013,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       process.exitCode = interruption.code;
     }
     if (finalFailure !== undefined) {
+      endLine();
       if (!rpc && failureCode === 1 && args.json)
         printSummary({
           ok: false,

@@ -136,13 +136,14 @@ export function typedPart(sent: string): { text: string; unnamed: boolean } {
  * source 里的 @引用,按出现顺序。没有引号又连着标点的给两个:照原样的,和去掉标点的;
  * 文件名里可以有标点,哪一个指着文件由调用方看。
  */
-export function fileRefs(source: string): string[] {
-  return [...source.matchAll(FILE_REF)].flatMap(([, double, a, single, b, bare]) => {
+export const fileRefs = (source: string): string[] => refGroups(source).flat();
+
+const refGroups = (source: string): string[][] =>
+  [...source.matchAll(FILE_REF)].map(([, double, a, single, b, bare]) => {
     if (bare === undefined) return [`${double ?? single}${a ?? b ?? ""}`];
     const path = bare.replace(AFTER_REF, "").replace(AFTER_REF, "");
     return path && path !== bare ? [bare, path] : [bare];
   });
-}
 
 const isFile = (path: string): boolean => {
   try {
@@ -165,7 +166,11 @@ export function expandFileRefs(
   const attachments: Attachment[] = [];
   const blocks: string[] = [];
   const seen = new Set<string>();
-  for (const ref of fileRefs(source)) {
+  // 照原样的那个是文件,就不再看去掉标点的。
+  const refs = refGroups(source).flatMap((group) =>
+    isFile(resolve(cwd, group[0] as string)) ? group.slice(0, 1) : group,
+  );
+  for (const ref of refs) {
     let path = resolve(cwd, ref);
     const asked = LINES.exec(ref);
     const range = asked && !existsSync(path) ? asked : undefined;
@@ -236,7 +241,8 @@ export function expandFileRefs(
       blocks.push(`${head}${content}\n${BLOCK_CLOSE}`);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (size === undefined && (code === "ENOENT" || code === "ENOTDIR")) {
+      // 不带空格的长句会整句当成文件名,超过系统的上限。
+      if (size === undefined && ["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes(code ?? "")) {
         // 去掉行号才找得到文件:用户以为附上了那几行,要说一声。别的找不到多半是人名或包名,不出声。
         const colon = OTHER_LINES.exec(ref);
         const whole = colon ? ref.slice(0, colon.index) : ref;

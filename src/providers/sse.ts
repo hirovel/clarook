@@ -11,7 +11,7 @@ import {
 } from "./errors.js";
 
 const DEFAULT_STALL_MS = 90_000;
-/** 回答已收全、只等连接收尾时,最多再等这么久:用量可能晚一点到,连接一直不关就不等了。 */
+/** 回答已收全、只等连接收尾时,一共最多再等这么久:用量可能晚一点到。期间来的心跳不延长它。 */
 const SETTLED_STALL_MS = 5_000;
 
 export class StreamStall extends ProviderError {
@@ -41,9 +41,12 @@ async function* bodyChunks(
 ): AsyncGenerator<Uint8Array> {
   const it = body[Symbol.asyncIterator]();
   const limit = opts.stallTimeoutMs ?? DEFAULT_STALL_MS;
+  const last = Math.min(limit || SETTLED_STALL_MS, SETTLED_STALL_MS);
+  let until: number | undefined;
   try {
     while (true) {
-      const wait = opts.settled?.() ? Math.min(limit || SETTLED_STALL_MS, SETTLED_STALL_MS) : limit;
+      if (opts.settled?.()) until ??= Date.now() + last;
+      const wait = until === undefined ? limit : Math.max(1, until - Date.now());
       const step = await nextChunk(it, wait, opts.onStall);
       if (step.done) return;
       yield step.value;

@@ -1222,6 +1222,7 @@ export function createTuiApp(
       !quitPrompt &&
       !externalEdit &&
       !editor.isShowingAutocomplete(),
+    reportProgram,
   );
   ctx.goal = new GoalController({
     log,
@@ -1309,7 +1310,7 @@ export function createTuiApp(
     const { component } = ctx.dialog;
     // 一轮正跑着时用户自己打开登录页,工作没有停。
     if (component instanceof LoginDialog && !busy) return { kind: "auth", message: "Log in" };
-    if (component instanceof InputFormView) return { kind: "question", message: component.title };
+    if (inputForms.waiting) return { kind: "question", message: inputForms.waiting };
     if (hostAsk && component) return hostAsk;
     const question = ctx.extensionUI?.question;
     return question === undefined ? undefined : { kind: "question", message: question };

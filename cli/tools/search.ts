@@ -122,6 +122,14 @@ function fromRoot(pattern: string, root: string): string {
   return path.startsWith(base) ? path.slice(base.length) : path;
 }
 
+/** rg 的模式里不含 / 的在任意层匹配:去掉过起点的要以 / 开头,仍只看写明的那一层。! 开头的是排除。 */
+function rgGlob(pattern: string, root: string): string {
+  const not = pattern.startsWith("!") ? "!" : "";
+  const given = pattern.slice(not.length);
+  const path = fromRoot(given, root);
+  return `${not}${path.length < given.length && !path.startsWith("/") ? "/" : ""}${path}`;
+}
+
 const outsidePattern = (pattern: string, root: string): Error =>
   new Error(
     `the glob pattern ${pattern} is outside ${root}. Write it relative to that directory, or set path to the directory to search.`,
@@ -255,9 +263,7 @@ export function createGrepTool(opts: { maxResults?: number; cwd?: string } = {})
           "never",
           ...(args.ignoreCase ? ["--ignore-case"] : []),
           // 模型给的值都不能被 rg 读成选项:值用 = 连在选项上。
-          ...(args.glob
-            ? [`--glob=${fromRoot(args.glob, rootIsFile ? dirname(root) : root)}`]
-            : []),
+          ...(args.glob ? [`--glob=${rgGlob(args.glob, rootIsFile ? dirname(root) : root)}`] : []),
           `--regexp=${args.pattern}`,
         ],
         rootIsFile ? basename(root) : ".",

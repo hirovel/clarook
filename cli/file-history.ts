@@ -594,8 +594,7 @@ export function contentDiff(
   // 空文件没有行,和没有文件一样按整份增删。
   if (!before?.length) return whole("+", after?.toString("utf8") ?? "");
   if (!after?.length) return whole("-", before.toString("utf8"));
-  // 先去掉两侧相同的开头与结尾行,只比较中间:diffLines 超过 400 行就按整份替换,
-  // 这个上限应当落在真正改动的部分,而不是整个文件。
+  // 先去掉两侧相同的开头与结尾行,只比较中间。
   const a = before.toString("utf8").replace(/\n$/, "").split("\n");
   const b = after.toString("utf8").replace(/\n$/, "").split("\n");
   let head = 0;
@@ -605,7 +604,10 @@ export function contentDiff(
     tail++;
   const same = (lines: string[]): DiffLine[] => lines.map((text) => ({ kind: " ", text }));
   const [was, now] = [a.slice(head, a.length - tail), b.slice(head, b.length - tail)];
-  if (!was.length && !now.length) return "Only the line ending at the end of the file differs.";
+  if (!was.length && !now.length)
+    return before.toString("utf8") === after.toString("utf8")
+      ? "Content not shown: the bytes that changed are not UTF-8 text."
+      : "Only the line ending at the end of the file differs.";
   return [
     ...same(a.slice(0, head)),
     // 中间这段已经是行数组:一侧为空时逐行标增删。空行也是一行,不走 whole 的整段文本规则。

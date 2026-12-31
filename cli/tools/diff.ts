@@ -1,19 +1,74 @@
 // 行级 diff:给屏幕展示"模型改了什么"。edit 把实际改动记进执行记录,不给模型。
-// 最长公共子序列的经典算法,片段很小;超过上限退化为整段删除加整段新增。
+// 最长公共子序列的经典算法只用在小片段上;长的先按两侧都只有一处的相同行切成小段。
 
 export type DiffLine = { kind: "+" | "-" | " "; text: string };
 
 const MAX_LINES = 400;
 
+const marked = (kind: DiffLine["kind"], lines: readonly string[]): DiffLine[] =>
+  lines.map((text) => ({ kind, text }));
+
 export function diffLines(oldText: string, newText: string): DiffLine[] {
-  const a = oldText.split("\n");
-  const b = newText.split("\n");
-  if (a.length > MAX_LINES || b.length > MAX_LINES) {
-    return [
-      ...a.map((text) => ({ kind: "-" as const, text })),
-      ...b.map((text) => ({ kind: "+" as const, text })),
-    ];
+  return compare(oldText.split("\n"), newText.split("\n"));
+}
+
+function compare(a: string[], b: string[]): DiffLine[] {
+  if (a.length <= MAX_LINES && b.length <= MAX_LINES) return compareShort(a, b);
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a.at(-1 - tail) === b.at(-1 - tail))
+    tail++;
+  const was = a.slice(head, a.length - tail);
+  const now = b.slice(head, b.length - tail);
+  const parts = [marked(" ", a.slice(0, head))];
+  const shared = was.length && now.length ? sharedOnce(was, now) : [];
+  // 切不开的长片段整段删除再整段新增,不做二次方计算。
+  if (!shared.length && Math.max(was.length, now.length) > MAX_LINES)
+    parts.push(marked("-", was), marked("+", now));
+  else {
+    let [i, j] = [0, 0];
+    for (const [x, y] of shared) {
+      parts.push(compare(was.slice(i, x), now.slice(j, y)), marked(" ", [was[x] as string]));
+      [i, j] = [x + 1, y + 1];
+    }
+    parts.push(compare(was.slice(i), now.slice(j)));
   }
+  parts.push(marked(" ", a.slice(a.length - tail)));
+  return parts.flat();
+}
+
+/** 两侧各只出现一次的相同行在两侧的位置,取次序一致的最长一串。 */
+function sharedOnce(a: readonly string[], b: readonly string[]): [number, number][] {
+  const once = (lines: readonly string[]) => {
+    const at = new Map<string, number>();
+    lines.forEach((text, i) => {
+      at.set(text, at.has(text) ? -1 : i);
+    });
+    return at;
+  };
+  const there = once(b);
+  type Link = { x: number; y: number; before: Link | undefined };
+  // ends[k]:长度为 k + 1 的串里,末尾在 b 中最靠前的那一串。
+  const ends: Link[] = [];
+  for (const [text, x] of once(a)) {
+    const y = there.get(text) ?? -1;
+    if (x < 0 || y < 0) continue;
+    let low = 0;
+    let high = ends.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if ((ends[middle] as Link).y < y) low = middle + 1;
+      else high = middle;
+    }
+    ends[low] = { x, y, before: ends[low - 1] };
+  }
+  const found: [number, number][] = [];
+  for (let link = ends.at(-1); link; link = link.before) found.push([link.x, link.y]);
+  return found.reverse();
+}
+
+function compareShort(a: string[], b: string[]): DiffLine[] {
   // dp[i][j] = a[i..] 与 b[j..] 的 LCS 长度
   const dp: number[][] = Array.from({ length: a.length + 1 }, () =>
     new Array(b.length + 1).fill(0),

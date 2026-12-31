@@ -110,6 +110,11 @@ describe("只读工具", () => {
     }
     for (const pattern of ["./src/*.{ts,tsx}", join(root, "src", "*.{ts,tsx}")])
       expect(await grep(pattern)).toEqual(["src/a.ts", "src/c.tsx"]);
+    // 只看起点这一层,不能变成任意层;排除的写法也认 ./。
+    writeFileSync(join(root, "top.ts"), "alpha\n");
+    for (const pattern of ["./*.ts", join(root, "*.ts")])
+      expect(await grep(pattern)).toEqual(["top.ts"]);
+    expect(await grep("!./src/**")).toEqual(["README.md", "top.ts"]);
     expect(await glob(deep, "src")).toEqual(["deep/b.ts"]);
     expect(await glob("{src/{a,c}.*,*.md}")).toEqual(["README.md", "src/a.ts", "src/c.tsx"]);
     // 没有逗号的花括号是文件名里的字符。
@@ -290,10 +295,24 @@ describe("行级 diff", () => {
     ]);
   });
 
-  it("超长片段退化为整删整增,不做二次方计算", () => {
-    const big = Array.from({ length: 500 }, (_, i) => `l${i}`).join("\n");
-    const d = diffLines(big, `${big}\nmore`);
-    expect(d.filter((l) => l.kind === "-")).toHaveLength(500);
-    expect(d.filter((l) => l.kind === "+")).toHaveLength(501);
+  it("超长片段不做二次方计算:按两侧都只有一处的相同行切开,只标出改了的行;切不开才整删整增", () => {
+    const big = Array.from({ length: 5000 }, (_, i) => `l${i}`);
+    // 改头、改尾,中间一段换了位置。
+    const next = [
+      "first",
+      ...big.slice(1, 2000),
+      ...big.slice(2010, 2020),
+      ...big.slice(2000, 2010),
+    ];
+    next.push(...big.slice(2020, -1), "last");
+    const changed = (a: string[], b: string[]) => {
+      const d = diffLines(a.join("\n"), b.join("\n"));
+      expect(d.filter((l) => l.kind !== "+").map((l) => l.text)).toEqual(a);
+      expect(d.filter((l) => l.kind !== "-").map((l) => l.text)).toEqual(b);
+      return d.filter((l) => l.kind !== " ").length;
+    };
+    expect(changed(big, next)).toBe(24);
+    const same = Array.from({ length: 500 }, () => "}");
+    expect(changed(["a", ...same, "b"], ["c", ...same, "}", "d"])).toBe(1005);
   });
 });

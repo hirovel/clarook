@@ -109,6 +109,8 @@ async function fakeModel(): Promise<{
       const user = [...body.messages].reverse().find((m) => m.role === "user")?.content ?? "";
       const results = body.messages.filter((m) => m.role === "tool");
       // 审批探针:先要一次读和一次改,拿到结果后把工具结果原样说出来。
+      // 工具跑完之后的那次请求被拒。
+      if (String(user).includes("REJECTED") && results.length) return res.end("data: broken\n\n");
       const probe = String(user).includes("APPROVAL PROBE")
         ? [
             ["read", { path: "AGENTS.md" }],
@@ -2215,6 +2217,13 @@ globalThis.fetch = (input, init) => {
     // 标准输出是管道:断流那次的半截不写出去,只有重试后的完整回答。
     const broken = await run(RUN, ["BROKEN PROBE"], { cwd: launch, env: { CLAROOK_CONFIG: cfg } });
     expect(broken.stdout, broken.stderr).toBe("收到:BROKEN PROBE\n");
+    // 说过一段话之后失败:已写出的那段以换行收尾,后面的报错不接在它后面。
+    const failed = await run(RUN, ["NARRATED PROBE REJECTED"], {
+      cwd: launch,
+      env: { CLAROOK_CONFIG: cfg },
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.stdout, failed.stderr).toBe("Reading first.\n");
     await model.close();
   }, 120000);
 });

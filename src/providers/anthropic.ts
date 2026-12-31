@@ -17,7 +17,7 @@ import {
 } from "../provider.js";
 import { contentText } from "../tool-result.js";
 import { parseToolArgs } from "../tools.js";
-import { ANTHROPIC_CALL_ID, wireCallId } from "./call-id.js";
+import { ANTHROPIC_CALL_ID, madeBy, wireCallId } from "./call-id.js";
 import { ProviderError } from "./errors.js";
 import { fetchModelIds, postEvents, requestBody } from "./http.js";
 import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
@@ -378,7 +378,12 @@ function toolInput(args: unknown): unknown {
  */
 export function toAnthropicWire(
   messages: Message[],
-  opts: { model?: string; cache?: boolean; cacheRetention?: "short" | "long" } = {},
+  opts: {
+    model?: string;
+    provider?: string;
+    cache?: boolean;
+    cacheRetention?: "short" | "long";
+  } = {},
 ): {
   system: WireSystem | undefined;
   messages: { role: "user" | "assistant"; content: WireBlock[] }[];
@@ -402,7 +407,7 @@ export function toAnthropicWire(
   let own = false;
   const wireId = (id: string) => wireCallId(id, ANTHROPIC_CALL_ID, own);
   for (const m of messages) {
-    if (m.role === "assistant") own = m.model !== undefined && m.model === opts.model;
+    if (m.role === "assistant") own = madeBy(m, opts.model, opts.provider);
     if (m.role !== "tool") flushErrorImages();
     if ((m.edited || m.prefixChanged) && !prefixChanged) {
       editBoundary = out.length - 1;
@@ -565,6 +570,8 @@ export type AnthropicOptions = {
   imageInput?: boolean;
   baseUrl?: string;
   apiKey: string;
+  /** 配置里的名字:据此认出自己给的调用 id。不写入线路正文。 */
+  providerName?: string;
   model: string;
   maxTokens?: number;
   retry?: RetryOptions;
@@ -596,6 +603,7 @@ export function anthropic(opts: AnthropicOptions): Provider {
     if (input.native) throw new Error("Anthropic cannot replay a native Responses window.");
     const body = toAnthropicWire(messagesOf(input), {
       model: opts.model,
+      ...(opts.providerName && { provider: opts.providerName }),
       cache: w.purpose === "summary" ? false : cache,
       ...(opts.cacheRetention && { cacheRetention: opts.cacheRetention }),
     });
