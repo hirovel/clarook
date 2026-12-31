@@ -46,9 +46,11 @@ export type StoredAuth = {
   tokens?: Tokens;
 };
 
-/** 刷新请求自己的时限,与 pi 相同:服务器换发后没读到答复,旧的刷新令牌多半已经作废,所以不随调用方放弃。 */
-const REFRESH_TIMEOUT_MS = 15_000;
-/** 等别的进程刷新完,最多这么久:比一次刷新的时限长,占着锁的那次一定已经有了结果。 */
+/** 一次调用等令牌端点答复,最多这么久。到时只是调用不等了,请求照样在后台做完。 */
+const REFRESH_WAIT_MS = 15_000;
+/** 刷新请求自己的上限:服务器换发后没读到答复,旧的刷新令牌多半已经作废,所以给慢的端点留足时间。 */
+const REFRESH_LIMIT_MS = 5 * 60_000;
+/** 等别处的刷新放开锁,最多这么久。比一次调用等答复的时间长;遇上更慢的端点就报错,登录留着。 */
 const REFRESH_LOCK_WAIT_MS = 20_000;
 const REFRESH_LOCK_RETRY_MS = 100;
 /** 写凭据文件的锁只占几毫秒。 */
@@ -171,11 +173,27 @@ export class McpAuthStore {
     }, lock);
     return this.get(name, url)?.tokens?.accessToken;
   }
-  /** 刷新期间占着的锁,每台服务器一把,放开后不留文件。别的进程占着就等,到时报错。 */
+  /**
+   * 授权服务器不认这个客户端了:去掉动态登记的标记,下一次登录重新注册。令牌留着,只有 invalid_grant 才删登录。
+   * 配置里写死的客户端没有这个标记,期间换过的登记也不动。返回有没有去掉。
+   */
+  forgetClient(name: string, { url, client }: Pick<StoredAuth, "url" | "client">): boolean {
+    let forgotten = false;
+    this.change((data) => {
+      const auth = data[this.key(name, url)];
+      if (!auth?.client.registered || auth.client.id !== client.id) return false;
+      const { registered: _registered, ...rest } = auth.client;
+      data[this.key(name, url)] = { ...auth, client: rest };
+      forgotten = true;
+      return true;
+    });
+    return forgotten;
+  }
+  /** 刷新期间占着的锁,每台服务器一把,放开后不留文件。别处占着就等,到时报错。 */
   async refreshLock(name: string, url: string): Promise<{ release(): void }> {
     const id = createHash("sha256").update(this.key(name, url)).digest("hex").slice(0, 16);
     const lock = await waitForLock(`${this.path}.${id}`, REFRESH_LOCK_WAIT_MS);
-    if (!lock) throw new McpUnavailableError("another Clarook process is still refreshing it");
+    if (!lock) throw new McpUnavailableError("another refresh of it is still running");
     return lock;
   }
 }
@@ -408,6 +426,8 @@ function tokensFrom(data: Record<string, unknown>, previous?: Tokens): Tokens {
 
 /** 令牌端点明确说这个刷新令牌(或授权码)不能再用。 */
 class InvalidGrantError extends Error {}
+/** 令牌端点不认这个客户端。 */
+class InvalidClientError extends Error {}
 
 async function tokenRequest(
   auth: Pick<StoredAuth, "server" | "client">,
@@ -440,9 +460,21 @@ async function tokenRequest(
   );
   const message = `Token request failed: HTTP ${response.status}${code && `: ${code}`}`;
   const failure = httpFailure(response.status, message);
-  throw code === "invalid_grant" && !isUnavailable(failure)
-    ? new InvalidGrantError(message)
-    : failure;
+  if (isUnavailable(failure)) throw failure;
+  if (code === "invalid_grant") throw new InvalidGrantError(message);
+  throw code === "invalid_client" ? new InvalidClientError(message) : failure;
+}
+
+/** 不认动态登记的客户端时把登记作废:回调端口固定时,否则每次登录都会再用它。 */
+function dropRefusedClient(
+  store: McpAuthStore,
+  name: string,
+  auth: Pick<StoredAuth, "url" | "client">,
+  error: unknown,
+): never {
+  if (error instanceof InvalidClientError && store.forgetClient(name, auth))
+    throw new Error(`${error.message}. The next sign-in registers a new client`);
+  throw error;
 }
 
 export type LoginOptions = {
@@ -576,7 +608,10 @@ export async function loginMcp(
     void options.pasted?.then((text) => {
       if (!text) return;
       try {
-        if (!accept(new URL(text.trim())))
+        const address = text.trim();
+        // 有的浏览器复制地址时不带 http://。
+        const bare = /^[^\s/?#]+\/(?!\/)[^\s?#]*\?/.test(address);
+        if (!accept(new URL(bare ? `http://${address}` : address)))
           fail(new Error("The pasted URL has no authorization code."));
       } catch {
         fail(new Error("The pasted text is not a URL."));
@@ -600,7 +635,7 @@ export async function loginMcp(
         },
         fetchImpl,
         options.signal,
-      ),
+      ).catch((error: unknown) => dropRefusedClient(store, name, auth, error)),
     );
     store.set(name, { ...auth, tokens });
     return { ...(tokens.scope && { scope: tokens.scope }) };
@@ -647,10 +682,13 @@ export function mcpBearer(
     store?: McpAuthStore;
     fetchImpl?: typeof fetch;
     headers?: Record<string, string>;
+    /** 程序在收尾:调用方已经不等的刷新到此为止,否则没有显式退出的入口要被它拖住几分钟。 */
+    ending?: AbortSignal;
   } = {},
 ): McpBearer {
   const store = options.store ?? new McpAuthStore();
-  let refreshing: Promise<string | undefined> | undefined;
+  /** 正在做的刷新:asked 在请求发出时兑现,调用方从那时起算自己等了多久。 */
+  let refreshing: { result: Promise<string | undefined>; asked: Promise<void> } | undefined;
   /** 存储里此刻的情形:已有能用的令牌(或只能重新登录)就给 token,否则给要拿去刷新的那份。 */
   const look = (
     rejected: string | undefined,
@@ -663,26 +701,61 @@ export function mcpBearer(
       ? { auth, tokens, used: tokens.refreshToken }
       : { token: undefined };
   };
-  const renew = async (rejected: string | undefined): Promise<string | undefined> => {
+  const noAnswer = (ms: number) =>
+    new McpUnavailableError(`the token endpoint did not answer within ${ms / 1000} seconds`);
+  const explained = (error: unknown): Error => {
+    const reason = `mcp ${name}: could not refresh the sign-in: ${errorMessage(error)}. The stored sign-in is kept.`;
+    return isUnavailable(error)
+      ? new McpUnavailableError(reason)
+      : new Error(`${reason} If this continues, sign in again. ${loginCommands(name)}`);
+  };
+  /** 刷新请求的期限:缺省等到上限;程序收尾时只保到一次调用肯等的时间。两个计时都不拦住退出。 */
+  const refreshLimit = () => {
+    const limit = new AbortController();
+    let overdue = false;
+    const check = () => {
+      if (overdue && options.ending?.aborted) limit.abort(noAnswer(REFRESH_WAIT_MS));
+    };
+    const timers = [
+      setTimeout(() => {
+        overdue = true;
+        check();
+      }, REFRESH_WAIT_MS),
+      setTimeout(() => limit.abort(noAnswer(REFRESH_LIMIT_MS)), REFRESH_LIMIT_MS),
+    ];
+    for (const timer of timers) timer.unref();
+    options.ending?.addEventListener("abort", check);
+    return {
+      signal: limit.signal,
+      clear() {
+        for (const timer of timers) clearTimeout(timer);
+        options.ending?.removeEventListener("abort", check);
+      },
+    };
+  };
+  const renew = async (
+    rejected: string | undefined,
+    asked: () => void,
+  ): Promise<string | undefined> => {
     const lock = await store.refreshLock(name, serverUrl);
     try {
       // 等锁的时候别的进程可能已经换好了。
       const found = look(rejected);
       if ("token" in found) return found.token;
       const { auth, tokens, used } = found;
+      const limit = refreshLimit();
+      asked();
       const answer = await tokenRequest(
         auth,
         { grant_type: "refresh_token", refresh_token: used, resource: auth.resource },
         serverFetch(serverUrl, options.headers, options.fetchImpl),
-        AbortSignal.timeout(REFRESH_TIMEOUT_MS),
-      ).catch((error: unknown) => {
-        if (error instanceof InvalidGrantError) return undefined;
-        if (error instanceof DOMException && error.name === "TimeoutError")
-          throw new McpUnavailableError(
-            `the token endpoint did not answer within ${REFRESH_TIMEOUT_MS / 1000} seconds`,
-          );
-        throw error;
-      });
+        limit.signal,
+      )
+        .catch((error: unknown) => {
+          if (error instanceof InvalidGrantError) return undefined;
+          return dropRefusedClient(store, name, auth, error);
+        })
+        .finally(limit.clear);
       return await store.settle(name, serverUrl, used, answer && tokensFrom(answer, tokens));
     } finally {
       try {
@@ -692,24 +765,44 @@ export function mcpBearer(
       }
     }
   };
+  /** 一次调用的等待。刷新还没有结果时,从请求发出(或这次调用到来)起等满时限就报错。 */
+  const patient = async ({ result, asked }: NonNullable<typeof refreshing>) => {
+    let timer: NodeJS.Timeout | undefined;
+    const late = asked.then(
+      () =>
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(explained(noAnswer(REFRESH_WAIT_MS))), REFRESH_WAIT_MS);
+          timer.unref();
+        }),
+    );
+    try {
+      return await Promise.race([result, late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   const refresh = async (signal?: AbortSignal, rejected?: string) => {
     if (!refreshing) {
       const found = look(rejected);
       if ("token" in found) return found.token;
-      refreshing = renew(rejected)
+      let sent = () => {};
+      const asked = new Promise<void>((resolve) => {
+        sent = resolve;
+      });
+      const result = renew(rejected, sent)
         .catch((error: unknown) => {
-          const reason = `mcp ${name}: could not refresh the sign-in: ${errorMessage(error)}. The stored sign-in is kept.`;
-          throw isUnavailable(error)
-            ? new McpUnavailableError(reason)
-            : new Error(`${reason} If this continues, sign in again. ${loginCommands(name)}`);
+          throw explained(error);
         })
         .finally(() => {
           refreshing = undefined;
         });
       // 等它的调用可能都已取消。
-      refreshing.catch(() => {});
+      result.catch(() => {});
+      refreshing = { result, asked };
     }
-    return unlessAborted(refreshing, signal);
+    const answer = patient(refreshing);
+    answer.catch(() => {});
+    return unlessAborted(answer, signal);
   };
   return {
     async token(signal) {
@@ -718,7 +811,7 @@ export function mcpBearer(
     },
     refresh,
     settled: async () => {
-      await refreshing?.catch(() => {});
+      await refreshing?.result.catch(() => {});
     },
   };
 }

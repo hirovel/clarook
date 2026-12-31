@@ -487,6 +487,13 @@ function limitResult(converted: ToolResult, ctx: ToolContext, max: number): Tool
   return converted;
 }
 
+/** 有的服务器(LM Studio)见到没有 properties 的 object 就拒绝整个请求;补一个空的,含义不变。照 pi 的 normalizeMcpInputSchema。 */
+function declaredInput(schema: Record<string, unknown> = { type: "object" }): TSchema {
+  return (schema.type === "object" && schema.properties === undefined
+    ? { ...schema, properties: {} }
+    : schema) as unknown as TSchema;
+}
+
 export type ConnectOptions = {
   log: EventLog;
   artifactsDir?: string;
@@ -732,7 +739,7 @@ export function createMcpBridge(
             namespace,
             description: definition.description ?? definition.title ?? "",
             ...annotationHints(definition),
-            parameters: (definition.inputSchema ?? { type: "object" }) as unknown as TSchema,
+            parameters: declaredInput(definition.inputSchema),
             outputSchema: createMcpResultSchema(definition.outputSchema),
             concurrency: "sequential",
             async execute(args, ctx) {

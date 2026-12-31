@@ -30,8 +30,8 @@ export type Message = {
       toolCalls: ToolCall[];
       reasoning?: string;
       reasoningKind?: "full" | "summary";
-      /** 产生这段推理的模型(取自 request 事件);换了模型的适配器据此不回传别家的推理。 */
-      reasoningModel?: string;
+      /** 产生这条回答的模型(取自 request 事件);适配器据此不回传别家的推理,并改写别家的调用 id。 */
+      model?: string;
       /** 适配器私有回传物,原样透传。 */
       opaque?: unknown;
       /** 这条消息被 context/edit 改过:回传物已丢弃;适配器据此决定之后的思考块要不要丢。 */
@@ -559,7 +559,7 @@ function baseComposition(events: readonly AgentEvent[], upTo: number, branch = f
           toolCalls: e.toolCalls,
           ...(reasoning && { reasoning }),
           ...(e.reasoningKind && { reasoningKind: e.reasoningKind }),
-          ...(reasoning && request?.type === "request" && { reasoningModel: request.model }),
+          ...(request?.type === "request" && { model: request.model }),
           // 改过的消息不带回传物:签名或密文与改后的内容不再对应,发回去只会被拒。
           ...(!edited && e.opaque !== undefined && { opaque: e.opaque }),
           ...(edited && { edited: true }),

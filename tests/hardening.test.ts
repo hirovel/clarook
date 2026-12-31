@@ -8,7 +8,7 @@ import {
   finishAnthropicAcc,
   newAnthropicAcc,
 } from "../src/providers/anthropic.js";
-import { isRetryable, ProviderError } from "../src/providers/errors.js";
+import { isRetryable, ProviderError, parseRetryAfter } from "../src/providers/errors.js";
 import { linkedAbort, withoutCredentials } from "../src/providers/http.js";
 import {
   feedChunk,
@@ -381,6 +381,16 @@ describe("withRetry", () => {
       }, noSleep),
     ).rejects.toThrow("429");
     expect(calls).toBe(1);
+
+    // 响应头里的数字可带小数;Date.parse 会把 "1.5" 与 "-1" 当成过去的日期,变成不等待。
+    const wait = (headers: Record<string, string>) => parseRetryAfter(new Headers(headers));
+    expect([wait({ "retry-after": "1.5" }), wait({ "retry-after": "20.0" })]).toEqual([
+      1500, 20_000,
+    ]);
+    expect(wait({ "retry-after": "-1" })).toBeUndefined();
+    expect(wait({ "retry-after-ms": "1500.5", "retry-after": "9" })).toBe(1500.5);
+    expect(wait({ "retry-after-ms": "-5", "retry-after": "20" })).toBe(20_000);
+    expect(wait({ "retry-after": "Wed, 21 Oct 2015 07:28:00 GMT" })).toBe(0);
   });
 
   it("用尽 maxRetries 后抛出最后一次错误", async () => {

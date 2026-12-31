@@ -33,7 +33,16 @@ export async function useProxyFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
         }),
       ),
     );
-  } catch {
+  } catch (error) {
+    // 只有地址本身的问题这样说;别的错误照原样报。
+    const code = (error as { code?: unknown }).code;
+    // 账号口令里的坏百分号编码是 URIError。
+    if (
+      code !== "ERR_INVALID_URL" &&
+      code !== "UND_ERR_INVALID_ARG" &&
+      !(error instanceof URIError)
+    )
+      throw error;
     throw new Error("HTTP_PROXY or HTTPS_PROXY is not a valid proxy URL");
   }
   undici.install();

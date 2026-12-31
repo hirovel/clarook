@@ -17,6 +17,7 @@ import {
 } from "../provider.js";
 import { contentText } from "../tool-result.js";
 import { parseToolArgs } from "../tools.js";
+import { ANTHROPIC_CALL_ID, wireCallId } from "./call-id.js";
 import { ProviderError } from "./errors.js";
 import { fetchModelIds, postEvents, requestBody } from "./http.js";
 import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
@@ -96,6 +97,8 @@ export type AnthropicAcc = {
   blocks: Map<number, { id: string; name: string; argsJson: string }>;
   thinking: Map<number, ThinkingBlock>;
   stopReason?: string;
+  /** 读到了 message_stop:回答已收全。 */
+  stopped?: boolean;
   inputTokens?: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
@@ -209,6 +212,9 @@ export function feedAnthropicEvent(
       if (ev.delta.stop_sequence) acc.extras.stop_sequence = ev.delta.stop_sequence;
       if (ev.usage?.output_tokens !== undefined) acc.outputTokens = ev.usage.output_tokens;
       return "";
+    case "message_stop":
+      acc.stopped = true;
+      return "";
     case "error":
       // 代理与兼容服务器发来的 error 事件可能不带错误对象。
       acc.error = `${ev.error?.type ?? "error"}: ${ev.error?.message ?? "no error details provided"}`;
@@ -310,6 +316,7 @@ export const ANTHROPIC_FIELDS: FieldTable = {
     "system[{type: text, text, cache_control?}]: system messages from the projection move to the top level with a cache breakpoint by default; the breakpoint carries ttl: 1h when cacheRetention is long",
     "messages[].content blocks: thinking{thinking, signature} / redacted_thinking{data} (from the event's opaque data, sent back only to the same model)",
     "messages[].content blocks: text / tool_use{id, name, input} / tool_result{tool_use_id, content, is_error}; the last block carries cache_control",
+    "tool_use.id / tool_use_id: an id from another model outside [a-zA-Z0-9_-] or over 64 characters is replaced with a stable short one; an input that is not an object is sent as {__unparsed: the JSON text}",
     "tools[{name, description, input_schema}]",
     "thinking{type: adaptive|enabled+budget_tokens|disabled} + output_config.effort: from the effort level and thinkingMode",
     "extraBody passes through for ordinary requests; explicit effort and maxTokens take priority, thinking budget uses the final output limit",
@@ -320,11 +327,12 @@ export const ANTHROPIC_FIELDS: FieldTable = {
     "content_block_start: text / tool_use{id, name} / thinking / redacted_thinking{data}",
     "content_block_delta: text_delta → text; input_json_delta → tool arguments; thinking_delta → reasoning; signature_delta → signature",
     "message_delta.delta.stop_reason → stopReason (end_turn / stop_sequence → end; tool_use → tool; max_tokens / model_context_window_exceeded → length; anything else → ProviderError); message_delta.usage.output_tokens → outputTokens",
+    "message_stop → the reply is complete; a stall or reset after it is ignored",
     "error → in-stream error",
     "message.id · message.model · raw stop_reason · stop_sequence → extras (stored as is, not interpreted)",
   ],
   ignores: [
-    "message_stop, ping",
+    "ping",
     "stop_details (refusal category), citations, server tool result blocks, container",
     "from 4.7 on, thinking text is only a summary or an empty string (set by the display parameter); the real reasoning is inside the signed block and the client cannot read it",
   ],
@@ -350,6 +358,17 @@ type WireBlock = (
   Partial<CacheControl>;
 
 type WireSystem = ({ type: "text"; text: string } & Partial<CacheControl>)[];
+
+/**
+ * 协议要求 tool_use.input 是对象。模型给的参数是数组、字符串或数字时包一层,原文留在里面;
+ * 键名与参数不是合法 JSON 时用的相同,模型看到的是同一种写法。
+ */
+function toolInput(args: unknown): unknown {
+  if (args === undefined || args === null) return {};
+  return typeof args === "object" && !Array.isArray(args)
+    ? args
+    : { __unparsed: JSON.stringify(args) };
+}
 
 /**
  * 内部消息 → Anthropic wire。结构差异:system 抽到顶层;连续的工具结果合并进同一条 user 消息
@@ -379,7 +398,11 @@ export function toAnthropicWire(
     if (errorImages.length) out.at(-1)?.content.push(...errorImages);
     errorImages = [];
   };
+  // 工具结果跟在发起它的助手消息后面,与那条消息用同一判断。
+  let own = false;
+  const wireId = (id: string) => wireCallId(id, ANTHROPIC_CALL_ID, own);
   for (const m of messages) {
+    if (m.role === "assistant") own = m.model !== undefined && m.model === opts.model;
     if (m.role !== "tool") flushErrorImages();
     if ((m.edited || m.prefixChanged) && !prefixChanged) {
       editBoundary = out.length - 1;
@@ -418,7 +441,12 @@ export function toAnthropicWire(
         // 只有空白的文字块会被拒收(模型常在调用前只写两个换行)。
         if (m.content.trim()) content.push({ type: "text", text: m.content });
         for (const tc of m.toolCalls) {
-          content.push({ type: "tool_use", id: tc.id, name: tc.name, input: tc.args ?? {} });
+          content.push({
+            type: "tool_use",
+            id: wireId(tc.id),
+            name: tc.name,
+            input: toolInput(tc.args),
+          });
         }
         if (!m.content.trim() && m.toolCalls.length === 0)
           content.push({ type: "text", text: "(empty)" });
@@ -454,7 +482,7 @@ export function toAnthropicWire(
             errorImages.push(
               {
                 type: "text",
-                text: `Image from tool ${m.name} (${m.callId}), content block ${index + 1}:`,
+                text: `Image from tool ${m.name} (${wireId(m.callId)}), content block ${index + 1}:`,
               },
               {
                 type: "image",
@@ -464,7 +492,7 @@ export function toAnthropicWire(
           });
         const block: WireBlock = {
           type: "tool_result",
-          tool_use_id: m.callId,
+          tool_use_id: wireId(m.callId),
           content,
           ...(m.isError && { is_error: true }),
         };
@@ -684,6 +712,7 @@ export function anthropic(opts: AnthropicOptions): Provider {
               stallTimeoutMs: opts.stallTimeoutMs,
               rewrite,
               onResponse,
+              complete: () => acc.stopped === true,
             });
             let turn: AssistantTurn;
             try {

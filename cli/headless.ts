@@ -202,6 +202,11 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   } catch (err) {
     return quit(err);
   }
+  /**
+   * 标准输出接管道或文件时,一次回复收完整了才写。断流会重试,半截写出去就收不回来,
+   * 读结果的程序会把它当成答案的一部分。终端上照旧边收边写。
+   */
+  const whole = !rpc && !args.json && !args.events && !process.stdout.isTTY;
   // 事件流输出(--events):每条事件一行 JSON,与会话文件逐字节相同;给外部程序订阅内核的全部状态变化。
   if (!rpc && args.events) log.subscribe((e) => process.stdout.write(`${JSON.stringify(e)}\n`));
   // 没连上的 MCP 服务器不拦住运行,但要说一声:少了它的工具,答案可能不一样。
@@ -209,6 +214,10 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
     log.subscribe((e) => {
       // 有的供应商不发任何流更新:换请求时就清掉,不指望它报开始。
       if (e.type === "request") printed = false;
+      if (whole && e.type === "assistant/message" && e.stopReason !== "aborted" && !fatalDetail) {
+        endLine();
+        writeReply(e.text);
+      }
       const change = mcpEvent(e);
       if (change?.kind === "server" && change.phase === "failed")
         console.error(plainDisplayText(renderMcpEvent(e)?.text ?? ""));
@@ -220,6 +229,12 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
   const endLine = () => {
     if (lineOpen) process.stdout.write("\n");
     lineOpen = false;
+  };
+  const writeReply = (text: string) => {
+    if (!text) return;
+    process.stdout.write(text);
+    lineOpen = !text.endsWith("\n");
+    printed = true;
   };
   const reportSkillError = (e: AgentEvent) => {
     if (e.type === "ext/event" && e.source === "skills" && e.kind === "load-error")
@@ -536,19 +551,15 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
         ...(rpc
           ? { onStream: (update) => emitRpc?.({ type: "stream", update }) }
           : !args.json &&
-            !args.events && {
+            !args.events &&
+            !whole && {
               onStream: (update) => {
                 // 上一段回答没有以换行结尾:下一次请求的文字另起一行。
                 if (update.type === "attempt/start") {
-                  if (lineOpen) process.stdout.write("\n");
-                  lineOpen = false;
+                  endLine();
                   printed = false;
                 }
-                if (!fatalDetail && update.type === "text/delta" && update.delta) {
-                  process.stdout.write(update.delta);
-                  lineOpen = !update.delta.endsWith("\n");
-                  printed = true;
-                }
+                if (!fatalDetail && update.type === "text/delta") writeReply(update.delta);
               },
             }),
       });
@@ -907,8 +918,7 @@ export async function runHeadless(mode: "once" | "rpc"): Promise<void> {
       emitResult = () => printSummary({ ...summary, ok: !truncated });
     } else if (!args.events) {
       // 有的供应商只在结束时给出整段回答,没有逐段的文字可写:这里补上。
-      if (text && !printed) process.stdout.write(text);
-      lineOpen ||= !!text && !printed && !text.endsWith("\n");
+      if (!whole && !printed) writeReply(text);
       endLine();
     }
     // 答案是在没有这些服务器的情况下给出的。

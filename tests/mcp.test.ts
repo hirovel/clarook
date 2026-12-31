@@ -51,7 +51,7 @@ import {
   type InputRequest,
   parseInputForm,
 } from "../cli/mcp/elicitation.js";
-import { McpOutcomeUnknownError } from "../cli/mcp/errors.js";
+import { McpOutcomeUnknownError, McpUnavailableError } from "../cli/mcp/errors.js";
 import { mcpLogin, mcpLogout } from "../cli/mcp/login.js";
 import { discover, loginMcp, McpAuthStore, mcpBearer, parseChallenge } from "../cli/mcp/oauth.js";
 import { copySession } from "../cli/sessions.js";
@@ -2542,6 +2542,8 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       /** 令牌端点此刻:正常、回 503,还是直接断开。 */
       tokenDown: "" as "" | "503" | "drop",
       tokenDelay: 0,
+      /** 授权服务器忘掉的客户端。 */
+      forgotten: "",
       /** 前面有网关:没有配置里那个头的请求一律挡下。 */
       gateway: false,
       blocked: 0,
@@ -2632,7 +2634,7 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
           });
         else if (url.pathname === "/register") {
           state.registrations.push(JSON.parse(raw));
-          send(201, { client_id: "dyn-1" });
+          send(201, { client_id: `dyn-${state.registrations.length}` });
         } else if (url.pathname === "/authorize") {
           state.authorize.push(url.searchParams);
           state.challenge = url.searchParams.get("code_challenge") ?? "";
@@ -2650,6 +2652,8 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
               .digest("base64url") === state.challenge;
           if (state.tokenDown === "drop") res.destroy();
           else if (state.tokenDown) send(503, { error: "temporarily_unavailable" });
+          else if (form.get("client_id") === state.forgotten)
+            send(401, { error: "invalid_client" });
           else if (grant === "authorization_code" && form.get("code") === "code-1" && pkce)
             send(200, {
               access_token: "at-1",
@@ -2908,6 +2912,54 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
         ),
       ).rejects.toThrow("The pasted text is not a URL.");
 
+      // 回调端口固定,授权服务器忘掉了客户端:动态登记的作废,下一次登录重新注册,登录本身留着;配置里写死的不动。
+      const stored = () => {
+        const found = store.get("docs", server);
+        if (!found) throw new Error("credentials missing");
+        return found;
+      };
+      const callbackPort = Number(new URL(stored().client.redirectUri).port);
+      const signIn = (config: { clientId?: string } = {}) =>
+        loginMcp(
+          "docs",
+          server,
+          { callbackPort, ...config },
+          {
+            store,
+            challenge,
+            pasted: new Promise<string>((resolve) => {
+              paste = resolve;
+            }),
+            // 粘贴的地址没有协议头也认。
+            open: async (url) => {
+              const redirect = await fetch(url, { redirect: "manual" });
+              paste((redirect.headers.get("location") ?? "").replace("http://", ""));
+            },
+          },
+        );
+      const refused = /invalid_client\. The next sign-in registers a new client/;
+      state.forgotten = stored().client.id;
+      const { tokens } = stored();
+      await expect(mcpBearer("docs", server, { store }).refresh(undefined, "at-1")).rejects.toThrow(
+        refused,
+      );
+      expect(stored().tokens).toEqual(tokens);
+      const registered = state.registrations.length;
+      await signIn();
+      await signIn();
+      expect(state.registrations).toHaveLength(registered + 1);
+      state.forgotten = stored().client.id;
+      const own = stored();
+      store.set("docs", { ...own, client: { id: own.client.id, redirectUri: "configured" } });
+      const configured = stored();
+      await expect(signIn({ clientId: own.client.id })).rejects.toThrow(/invalid_client$/);
+      expect(stored()).toEqual(configured);
+      store.set("docs", own);
+      await expect(signIn()).rejects.toThrow(refused);
+      await signIn();
+      expect(state.registrations).toHaveLength(registered + 2);
+      state.forgotten = "";
+
       // 元数据自称别的签发者,或端点不是 HTTPS(回环除外):登录在发任何凭据之前停下。
       state.wrongIssuer = true;
       await expect(discover(server)).rejects.toThrow(/names issuer https:\/\/elsewhere\.example/);
@@ -3024,6 +3076,67 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
     }
   });
 
+  it("令牌端点很慢:调用等 15 秒就报错,刷新在后台做完并存下新令牌,期间占着锁;程序收尾后不再多等", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "clarook-mcp-slow-"));
+    tempDirs.push(dir);
+    const url = "https://mcp.example/mcp";
+    const store = new McpAuthStore(join(dir, "mcp-auth.json"));
+    store.set("docs", {
+      url,
+      resource: url,
+      server: {
+        issuer: "https://as.example",
+        authorizationEndpoint: "https://as.example/authorize",
+        tokenEndpoint: "https://as.example/token",
+      },
+      client: { id: "c", redirectUri: "http://127.0.0.1:1/callback" },
+      tokens: { accessToken: "at-1", refreshToken: "rt-1" },
+    });
+    const requests: { answer(response: Response): void; signal: AbortSignal }[] = [];
+    const ending = new AbortController();
+    const bearer = mcpBearer("docs", url, {
+      store,
+      ending: ending.signal,
+      fetchImpl: (_url, init) =>
+        new Promise((answer, reject) => {
+          const signal = init?.signal as AbortSignal;
+          signal.addEventListener("abort", () => reject(signal.reason));
+          requests.push({ answer, signal });
+        }),
+    });
+    const locked = () => readdirSync(dir).some((file) => file.endsWith(".lock"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const gaveUp = async (rejected: string) => {
+        const failure = bearer.refresh(undefined, rejected).catch((error: Error) => error);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(await failure).toBeInstanceOf(McpUnavailableError);
+        expect(await failure).toMatchObject({
+          message: expect.stringContaining("the token endpoint did not answer within 15 seconds"),
+        });
+      };
+      await gaveUp("at-1");
+      expect(locked()).toBe(true);
+      // 之后来的调用接着等同一次刷新。
+      const next = bearer.refresh(undefined, "at-1");
+      requests[0]?.answer(Response.json({ access_token: "at-2", refresh_token: "rt-2" }));
+      expect(await next).toBe("at-2");
+      expect(store.get("docs", url)?.tokens).toEqual({ accessToken: "at-2", refreshToken: "rt-2" });
+      expect(requests).toHaveLength(1);
+      expect(locked()).toBe(false);
+
+      await gaveUp("at-2");
+      expect(requests[1]?.signal.aborted).toBe(false);
+      ending.abort();
+      expect(requests[1]?.signal.aborted).toBe(true);
+      await bearer.settled();
+      expect(locked()).toBe(false);
+      expect(store.get("docs", url)?.tokens?.refreshToken).toBe("rt-2");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("登录不联系未受信项目的服务器:名字只在项目 .mcp.json 里时拒绝并说明", async () => {
     const dir = mkdtempSync(join(tmpdir(), "clarook-mcp-login-"));
     tempDirs.push(dir);
@@ -3061,7 +3174,7 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
     }
   });
 
-  it("stdio 服务器的坏行:多写的 null 记一行日志照常工作;嵌套太深的应答让那次调用失败,进程与连接都在", async () => {
+  it("stdio 服务器的坏行:多写的 null 与带编号的日志照常工作;读不了的应答马上让那次调用以结果未知失败,前面混了文字的完整应答照收", async () => {
     const log = new EventLog();
     const connections = new McpConnections();
     const script = `
@@ -3074,6 +3187,19 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
         // 服务器自己的请求恰好用了同一个编号:读不了也不算这次调用失败。
         if (params?.name === "plain")
           console.log('{"id":' + id + ',"method":"x","params":' + "[".repeat(50000) + "]".repeat(50000) + "}");
+        const bad = {
+          nan: ',"result":{"content":[],"structuredContent":{"score":NaN}}}',
+          cut: ',"result":{"content":[{"type":"text","text":"method',
+          none: "}",
+          null: ',"result":null}',
+        }[params?.name];
+        if (bad) return console.log('{"jsonrpc":"2.0","id":' + id + bad);
+        if (params?.name === "prefixed") {
+          console.log('{"id":' + id + ',"level":"info"}');
+          console.log('{"id":' + id + ',"level":"info","score":NaN}');
+          console.log('Received ' + line);
+          process.stdout.write("Working... ");
+        }
         if (method === "tools/call") reply(params.name === "deep" ? "[".repeat(50000) + "]".repeat(50000) : '{"content":[]}');
       });`;
     const { connection, ready } = connections.acquire(
@@ -3099,6 +3225,18 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
       await ready;
       await expect(call("deep")).rejects.toThrow(/mcp odd: unreadable response/);
       expect((await call("plain")).content).toEqual([]);
+      expect((await call("prefixed")).content).toEqual([]);
+      for (const [name, reason] of [
+        ["nan", /unreadable response/],
+        ["cut", /unreadable response/],
+        ["none", /the response has no result object/],
+        ["null", /the response has no result object/],
+      ] as const) {
+        const failure = await call(name).catch((error: Error) => error);
+        // 服务器已经执行过:不能说成没有执行。
+        expect(failure).toBeInstanceOf(McpOutcomeUnknownError);
+        expect((failure as Error).message).toMatch(reason);
+      }
       expect(mcpEvents(log.events)).toContainEqual(
         expect.objectContaining({ kind: "log", line: "[stdout, not JSON-RPC] null" }),
       );
@@ -3437,6 +3575,8 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
               { name: "find", inputSchema: object({ $vectorSearch: { type: "string" } }) },
               { name: "nested", inputSchema: object({ q: object({ "a<b": { type: "string" } }) }) },
               { name: "plain", inputSchema: object({ q: { type: "string", enum: ["$x"] } }) },
+              { name: "bare", inputSchema: { type: "object", additionalProperties: false } },
+              { name: "either", inputSchema: { anyOf: [object({})] } },
             ];
           },
           async callTool(name: string) {
@@ -3450,6 +3590,14 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
         ["mcp__db__find", "codemode"],
         ["mcp__db__nested", "codemode"],
         ["mcp__db__plain", "direct"],
+        ["mcp__db__bare", "direct"],
+        ["mcp__db__either", "direct"],
+      ]);
+      // 只有顶层是 object 又没有 properties 的补一个空的:有的服务器见到缺它就拒绝整个请求。别的形状原样声明。
+      expect(mixedTools.slice(2).map((tool) => tool.parameters)).toEqual([
+        { type: "object", properties: { q: { type: "string", enum: ["$x"] } } },
+        { type: "object", additionalProperties: false, properties: {} },
+        { anyOf: [{ type: "object", properties: {} }] },
       ]);
       expect(describeStatus(mixed.statuses()[0] as McpServerStatus)).toContain(
         "not declared, parameter names a provider rejects; call from codemode scripts: find, nested",

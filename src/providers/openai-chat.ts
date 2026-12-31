@@ -16,6 +16,7 @@ import {
 } from "../provider.js";
 import { contentText } from "../tool-result.js";
 import { parseToolArgs } from "../tools.js";
+import { CHAT_CALL_ID, wireCallId } from "./call-id.js";
 import { ProviderError } from "./errors.js";
 import { fetchModelIds, postEvents, requestBody } from "./http.js";
 import { mergeRetry, type RetryOptions, withRetry } from "./retry.js";
@@ -293,6 +294,11 @@ export function chatCompletionUsage(u: NonNullable<SseChunk["usage"]>): Usage {
   };
 }
 
+/** 有调用的参数是半截 JSON。没有参数的调用不算。 */
+function cutArguments(acc: StreamAcc): boolean {
+  return acc.toolCalls.some((tc) => tc.argsJson.trim() && !isJson(tc.argsJson));
+}
+
 export function finishAcc(acc: StreamAcc, aborted: boolean): AssistantTurn {
   if (!aborted) {
     // 流里带了 error 块:前面给过结束理由、后面照常发 [DONE],这也是一次失败的回答(官方 SDK 读到这种块就抛错)。
@@ -303,13 +309,21 @@ export function finishAcc(acc: StreamAcc, aborted: boolean): AssistantTurn {
         body: acc.error,
       });
     // 推断结束理由只在调用参数完整时成立:参数是半截 JSON 说明流在中途断了,[DONE] 是中转站补的。
-    const cut = acc.toolCalls.some((tc) => tc.argsJson.trim() && !isJson(tc.argsJson));
-    if (!acc.finishReason && (!acc.done || cut)) {
+    if (!acc.finishReason && (!acc.done || cutArguments(acc))) {
       // 没有 [DONE] 也没有结束理由:半截断开。不生成完整助手消息;整次重来,半截输出作废。
       throw new ProviderError("stream ended without finish_reason", { retryable: true });
     }
     // 有的本地服务器与代理从不发 finish_reason;收到 [DONE] 就按有无工具调用推断(照 pi)。
     acc.finishReason ??= acc.toolCalls.length > 0 ? "tool_calls" : "stop";
+    // 说要调用工具却没有给出调用,也没有文字:调用在路上丢了。当成正常完成会以空回答结束这一轮。
+    if (acc.finishReason === "tool_calls" && acc.toolCalls.length === 0 && !acc.text.trim())
+      throw new ProviderError(
+        "provider stream ended with finish_reason=tool_calls but no tool call",
+        {
+          retryable: true,
+          body: acc.finishReason,
+        },
+      );
     if (!["stop", "length", "tool_calls"].includes(acc.finishReason)) {
       // 完整参数不代表调用获准执行;异常或未知结束理由必须留在错误路径。
       // error 是服务端的临时故障,还没有开始工具调用时可以整次重来;开始了就不重试。
@@ -352,6 +366,7 @@ export const OPENAI_COMPAT_FIELDS: FieldTable = {
     "messages[].reasoning_content: sent on every assistant message when reasoningField is set, taken from the event's reasoning; an empty string when there is none or another model produced it",
     "messages[].tool_calls[{id, type: function, function{name, arguments}}]",
     "tool_call_id + content on role: tool messages",
+    "tool_calls[].id / tool_call_id: an id from another model over 40 characters is replaced with a stable short one",
     "tools[{type: function, function{name, description, parameters}}]",
     "reasoning_effort (openai dialect; off → none) / thinking{type} + reasoning_effort (deepseek dialect) / reasoning.effort (openrouter; off → none) / chat_template_kwargs{enable_thinking, preserve_thinking} (qwen) / thinking{type, clear_thinking} (zai) / reasoning.enabled (together) / thinking: level (string-thinking; off → none) / enable_thinking (enable-thinking) / chat_template_kwargs from chatTemplateArgs (chat-template) / chat_template_args from chatTemplateArgs, plus reasoning_effort when effortLevels is known (baseten); when effort is not set, only constant chatTemplateArgs are sent",
     "max_completion_tokens (openai dialect) / max_tokens (other dialects): sent only when maxTokens is set",
@@ -363,7 +378,7 @@ export const OPENAI_COMPAT_FIELDS: FieldTable = {
     "choices[0].delta.content / refusal → text",
     "the first non-empty of reasoningField, reasoning_content, reasoning, reasoning_text in choices[0].delta → reasoning (full text, editable)",
     "choices[0].delta.tool_calls[{index, id, function{name, arguments}}] → toolCalls",
-    "choices[0].finish_reason → stopReason (length → cut off; error before any tool call started → retryable; other abnormal or unknown values → ProviderError; missing when [DONE] arrives → inferred from whether there are tool calls)",
+    "choices[0].finish_reason → stopReason (length → cut off; error before any tool call started, or tool_calls with no call and no text → retryable; other abnormal or unknown values → ProviderError; missing when [DONE] arrives → inferred from whether there are tool calls)",
     "usage.prompt_tokens / completion_tokens → inputTokens / outputTokens",
     "usage.prompt_cache_hit_tokens or prompt_tokens_details.cached_tokens → cacheReadTokens",
     "usage.completion_tokens_details.reasoning_tokens → reasoningTokens",
@@ -381,6 +396,7 @@ export const OPENAI_COMPAT_FIELDS: FieldTable = {
  */
 function messageToWire(
   m: Exclude<Message, { role: "tool" }>,
+  callId: (id: string) => string,
   reasoningField?: string,
   model?: string,
 ): Record<string, unknown> {
@@ -407,12 +423,11 @@ function messageToWire(
         content: m.content || m.toolCalls.length > 0 ? m.content : "(empty)",
         // 别的模型产生的推理不回传:新模型会把它当成回答的一部分(照 pi);字段照发空串。
         ...(reasoningField && {
-          [reasoningField]:
-            m.reasoningModel === undefined || m.reasoningModel === model ? (m.reasoning ?? "") : "",
+          [reasoningField]: m.model === undefined || m.model === model ? (m.reasoning ?? "") : "",
         }),
         ...(m.toolCalls.length > 0 && {
           tool_calls: m.toolCalls.map((tc) => ({
-            id: tc.id,
+            id: callId(tc.id),
             type: "function",
             function: { name: tc.name, arguments: requestBody(tc.args ?? {}) },
           })),
@@ -434,11 +449,15 @@ export function toWire(
     if (attachments.length) out.push({ role: "user", content: attachments });
     attachments = [];
   };
+  // 工具结果跟在发起它的助手消息后面,与那条消息用同一判断。
+  let own = false;
+  const wireId = (id: string) => wireCallId(id, CHAT_CALL_ID, own);
   for (const m of messages) {
+    if (m.role === "assistant") own = m.model !== undefined && m.model === model;
     if (m.role !== "tool") {
       flush();
       map.push(out.length);
-      out.push(messageToWire(m, reasoningField, model));
+      out.push(messageToWire(m, wireId, reasoningField, model));
       continue;
     }
     map.push(out.length);
@@ -454,7 +473,7 @@ export function toWire(
       : contentText(m.content);
     out.push({
       role: "tool",
-      tool_call_id: m.callId,
+      tool_call_id: wireId(m.callId),
       content: text.trim() ? text : "(no tool output)",
     });
     m.content.forEach((block, index) => {
@@ -462,7 +481,7 @@ export function toWire(
       attachments.push(
         {
           type: "text",
-          text: `Image from tool ${m.name} (${m.callId}), content block ${index + 1}:`,
+          text: `Image from tool ${m.name} (${wireId(m.callId)}), content block ${index + 1}:`,
         },
         { type: "image_url", image_url: { url: imageDataUrl(block) } },
       );
@@ -631,6 +650,8 @@ export function openaiCompat(opts: OpenAICompatOptions): Provider {
               stallTimeoutMs: opts.stallTimeoutMs,
               rewrite,
               onResponse,
+              // 结束理由之后只剩用量与 [DONE]。用量没到就不记,不编造。
+              complete: () => acc.finishReason !== undefined && !cutArguments(acc),
             });
             let turn: AssistantTurn;
             try {

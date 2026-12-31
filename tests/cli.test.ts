@@ -91,7 +91,7 @@ async function fakeModel(): Promise<{
   bodies: readonly string[];
   close(): Promise<void>;
 }> {
-  const state = { calls: 0, bodies: [] as string[] };
+  const state = { calls: 0, bodies: [] as string[], broken: false };
   const server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (c) => {
@@ -141,6 +141,13 @@ async function fakeModel(): Promise<{
           `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 42, completion_tokens: 7 } })}\n\n`,
         );
         res.end("data: [DONE]\n\n");
+        return;
+      }
+      // 断流探针:第一次说到一半就断开,重试时给出完整回答。
+      if (String(user).includes("BROKEN PROBE") && !state.broken) {
+        state.broken = true;
+        const half = { choices: [{ delta: { content: "HALF" }, finish_reason: null }] };
+        res.end(`data: ${JSON.stringify(half)}\n\n`);
         return;
       }
       const text = results.length
@@ -1636,6 +1643,7 @@ globalThis.fetch = (input, init) => {
             protocol: "openai",
             baseUrl: model.url,
             apiKey: "k",
+            retry: { baseDelayMs: 1 },
             models: [{ name: "m", price: { input: 2, output: 4 } }],
           },
         },
@@ -2204,6 +2212,9 @@ globalThis.fetch = (input, init) => {
       env: { CLAROOK_CONFIG: cfg },
     });
     expect(narrated.stdout.split("\n")[0], narrated.stderr).toBe("Reading first.");
+    // 标准输出是管道:断流那次的半截不写出去,只有重试后的完整回答。
+    const broken = await run(RUN, ["BROKEN PROBE"], { cwd: launch, env: { CLAROOK_CONFIG: cfg } });
+    expect(broken.stdout, broken.stderr).toBe("收到:BROKEN PROBE\n");
     await model.close();
   }, 120000);
 });

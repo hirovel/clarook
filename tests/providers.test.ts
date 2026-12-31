@@ -1,5 +1,5 @@
 import http from "node:http";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CONFIG_TEMPLATE, modelNames, type ProviderConfig, resolveModel } from "../src/config.js";
 import type { AgentEvent } from "../src/events.js";
 import { EventLog } from "../src/log.js";
@@ -604,6 +604,153 @@ describe("字段表", () => {
   });
 });
 
+it("回答收全之后连接停住或被重置:按完成交付,不重试;没收全的照旧重来", async () => {
+  const usage = { input_tokens: 10, output_tokens: 5 };
+  const text = { choices: [{ delta: { content: "done" } }] };
+  const call = (args: string) => ({
+    choices: [
+      {
+        delta: { tool_calls: [{ index: 0, id: "c", function: { name: "read", arguments: args } }] },
+        finish_reason: "tool_calls",
+      },
+    ],
+  });
+  const message = [
+    { type: "message_start", message: { id: "x", usage } },
+    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "done" } },
+    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage },
+  ];
+  const item = { type: "message", id: "m", content: [{ type: "output_text", text: "done" }] };
+  const output = { type: "response.output_item.done", output_index: 0, item };
+  const options = {
+    baseUrl: "http://fixture",
+    apiKey: "k",
+    model: "m",
+    stallTimeoutMs: 20,
+    retry: { maxRetries: 1, baseDelayMs: 1 },
+  };
+  /** 发完事件之后连接停住或报错;返回结果与请求数。 */
+  const attempt = async (
+    make: (o: typeof options) => ReturnType<typeof anthropic>,
+    events: object[],
+    ending: "stall" | "reset",
+  ) => {
+    let requests = 0;
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      requests++;
+      let sent = false;
+      return new Response(
+        new ReadableStream({
+          pull(controller) {
+            if (!sent) {
+              sent = true;
+              const frames = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+              controller.enqueue(new TextEncoder().encode(frames));
+              return;
+            }
+            // 停住的连接只在请求被撤销时结束,与真实 fetch 相同。
+            if (ending === "stall")
+              return new Promise<void>((_, reject) => {
+                init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+              });
+            controller.error(
+              new TypeError("terminated", { cause: { code: "UND_ERR_SOCKET" } as unknown }),
+            );
+          },
+        }),
+      );
+    });
+    try {
+      const turn = await make(options).complete(
+        { messages: [{ role: "user", content: "hi" }] },
+        [],
+      );
+      return [turn.text, turn.toolCalls.length, turn.usage?.outputTokens, requests];
+    } catch (error) {
+      return [(error as Error).name, requests];
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  };
+  for (const ending of ["stall", "reset"] as const) {
+    const full = [...message, { type: "message_stop" }];
+    expect(await attempt(anthropic, full, ending)).toEqual(["done", 0, 5, 1]);
+    const completed = { type: "response.completed", response: { id: "r", output: [], usage } };
+    expect(await attempt(openaiResponses, [output, completed], ending)).toEqual(["done", 0, 5, 1]);
+    // Chat 的用量在结束理由之后才到:没到就不记。
+    const stop = { choices: [{ delta: {}, finish_reason: "stop" }] };
+    const chat = await attempt(openaiCompat, [text, stop], ending);
+    expect(chat).toEqual(["done", 0, undefined, 1]);
+    expect(await attempt(openaiCompat, [call('{"path":"a"}')], ending)).toEqual([
+      "",
+      1,
+      undefined,
+      1,
+    ]);
+  }
+  const failed = [expect.any(String), 2];
+  expect(await attempt(anthropic, message, "reset")).toEqual(failed);
+  expect(await attempt(openaiResponses, [output], "reset")).toEqual(failed);
+  expect(await attempt(openaiCompat, [text], "reset")).toEqual(failed);
+  expect(await attempt(openaiCompat, [call('{"pa')], "reset")).toEqual(failed);
+});
+
+it("别的模型给的工具调用 id:不合规的在线路上换成稳定的短 id,调用与结果同改;合规的与自己的不动", () => {
+  const long = `call_${"s".repeat(1200)}`;
+  const ids = [long, `${long}2`, "functions.read:0", "toolu_ok-1"];
+  const history = (model: string): Message[] => [
+    {
+      role: "assistant",
+      content: "",
+      model,
+      toolCalls: ids.map((id) => ({ id, name: "read", args: {} })),
+    },
+    ...ids.map(
+      (callId): Message => ({
+        role: "tool",
+        callId,
+        name: "read",
+        content: textResult("ok").content,
+        isError: false,
+      }),
+    ),
+  ];
+  const sent = {
+    anthropic(messages: Message[]) {
+      const blocks = toAnthropicWire(messages, { model: "now" }).messages.flatMap((m) => m.content);
+      return [
+        blocks.flatMap((b) => (b.type === "tool_use" ? [b.id] : [])),
+        blocks.flatMap((b) => (b.type === "tool_result" ? [b.tool_use_id] : [])),
+      ];
+    },
+    chat(messages: Message[]) {
+      const [head, ...results] = toWire(messages, undefined, "now").messages;
+      return [
+        ((head?.tool_calls ?? []) as { id: string }[]).map((call) => call.id),
+        results.map((m) => m.tool_call_id as string),
+      ];
+    },
+    responses(messages: Message[]) {
+      const { input } = toResponsesInput(messages, { model: "now" });
+      return [
+        input.flatMap((item) => (item.type === "function_call" ? [item.call_id] : [])),
+        input.flatMap((item) => (item.type === "function_call_output" ? [item.call_id] : [])),
+      ];
+    },
+  };
+  for (const [protocol, read] of Object.entries(sent)) {
+    const [calls = [], results] = read(history("before"));
+    expect(results).toEqual(calls);
+    expect(new Set(calls).size).toBe(ids.length);
+    expect(calls.every((id) => /^[\w.:-]{1,40}$/.test(id))).toBe(true);
+    // 点与冒号只有 Anthropic 不收。
+    expect(calls[2] === ids[2]).toBe(protocol !== "anthropic");
+    expect(calls[3]).toBe(ids[3]);
+    expect(read(history("before"))).toEqual([calls, results]);
+    expect(read(history("now"))).toEqual([ids, ids]);
+  }
+});
+
 describe("toAnthropicWire", () => {
   it("system 抽顶层;连续工具结果合并进一条 user 消息;空 assistant 补占位", () => {
     const wire = toAnthropicWire([
@@ -630,6 +777,19 @@ describe("toAnthropicWire", () => {
       { type: "tool_result", tool_use_id: "b", content: "E", is_error: true },
     ]);
     expect(wire.messages[3]?.content).toEqual([{ type: "text", text: "(empty)" }]);
+    // tool_use.input 只能是对象:别的 JSON 包一层,原文留着。
+    const inputs = [[1], "ls", 5, null, { path: "x" }].map((args) => {
+      const calls = [{ id: "a", name: "read", args }];
+      const sent = toAnthropicWire([{ role: "assistant", content: "", toolCalls: calls }]);
+      return (sent.messages[0]?.content[0] as { input?: unknown } | undefined)?.input;
+    });
+    expect(inputs).toEqual([
+      { __unparsed: "[1]" },
+      { __unparsed: '"ls"' },
+      { __unparsed: "5" },
+      {},
+      { path: "x" },
+    ]);
     // 只有空白的文字块会被拒收:系统提示词与调用前的空白不发,别处换成占位。
     const blank: Message[] = [
       { role: "system", content: " \n" },

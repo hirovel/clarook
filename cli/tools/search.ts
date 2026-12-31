@@ -1,7 +1,7 @@
 // 搜索工具与文件补全共用可取消的 rg 遍历;只在此处决定范围与忽略目录。
 import { spawn } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
-import { basename, dirname, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { Type } from "@sinclair/typebox";
 import { rgPath } from "@vscode/ripgrep";
@@ -111,11 +111,56 @@ async function searchLines(
   }
 }
 
-/** 只匹配整个相对路径:** 跨层级,* 留在单层,? 匹配一个字符。 */
+/**
+ * 模型给的模式改成相对搜索起点、用 / 分隔:去掉开头的 ./,落在起点之内的绝对路径去掉起点那一段。
+ * 起点上一级的路径不在范围里,报错;返回“没有匹配”会让模型以为没有这样的文件。
+ */
+function fromRoot(pattern: string, root: string): string {
+  const base = `${shownPath(root).replace(/\/$/, "")}/`;
+  const path = shownPath(pattern);
+  if (path.startsWith("../")) throw outsidePattern(pattern, root);
+  return path.startsWith(base) ? path.slice(base.length) : path;
+}
+
+const outsidePattern = (pattern: string, root: string): Error =>
+  new Error(
+    `the glob pattern ${pattern} is outside ${root}. Write it relative to that directory, or set path to the directory to search.`,
+  );
+
+/** 从 { 开始的一组在哪里收尾;没有收尾或组里没有逗号时返回 -1,这样的花括号就是文件名里的字符。 */
+function groupEnd(pattern: string, start: number): number {
+  let depth = 0;
+  let choice = false;
+  for (let i = start; i < pattern.length; i++) {
+    if (pattern[i] === "{") depth++;
+    else if (pattern[i] === "," && depth === 1) choice = true;
+    else if (pattern[i] === "}" && --depth === 0) return choice ? i : -1;
+  }
+  return -1;
+}
+
+/** 只匹配整个相对路径:** 跨层级,* 留在单层,? 匹配一个字符,{a,b} 任选其一。 */
 function globToRegExp(pattern: string): RegExp {
   let re = "";
+  /** 还没收尾的几组各在哪里结束。 */
+  const ends: number[] = [];
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i] as string;
+    const end = ch === "{" ? groupEnd(pattern, i) : -1;
+    if (end > 0) {
+      ends.push(end);
+      re += "(?:";
+      continue;
+    }
+    if (i === ends.at(-1)) {
+      ends.pop();
+      re += ")";
+      continue;
+    }
+    if (ch === "," && ends.length) {
+      re += "|";
+      continue;
+    }
     if (ch === "*") {
       if (pattern[i + 1] === "*") {
         i++;
@@ -210,7 +255,9 @@ export function createGrepTool(opts: { maxResults?: number; cwd?: string } = {})
           "never",
           ...(args.ignoreCase ? ["--ignore-case"] : []),
           // 模型给的值都不能被 rg 读成选项:值用 = 连在选项上。
-          ...(args.glob ? [`--glob=${args.glob}`] : []),
+          ...(args.glob
+            ? [`--glob=${fromRoot(args.glob, rootIsFile ? dirname(root) : root)}`]
+            : []),
           `--regexp=${args.pattern}`,
         ],
         rootIsFile ? basename(root) : ".",
@@ -263,8 +310,10 @@ export function createGlobTool(cwd = process.cwd()) {
     async execute(args, ctx) {
       const root = resolve(directory, args.path ?? ".");
       // 目录不存在时与 grep、read 一样报错,不说成没有匹配。
-      statSync(root);
-      const re = globToRegExp(args.pattern);
+      const base = statSync(root).isFile() ? dirname(root) : root;
+      const pattern = fromRoot(args.pattern, base);
+      if (isAbsolute(pattern)) throw outsidePattern(args.pattern, base);
+      const re = globToRegExp(pattern);
       const {
         paths: files,
         limited: scanLimited,

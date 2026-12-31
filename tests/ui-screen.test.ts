@@ -464,6 +464,13 @@ it("searches, selects by character, word and line, copies and opens links", asyn
   await send(`${ESC}[F`);
   expect(await send(...click(9, 11))).toEqual([19]);
   expect(log.splice(0)).toEqual(["open https://example.test"]);
+  // 有的终端在按下的那一格里也报移动:仍是单击与双击。
+  vi.setSystemTime(Date.now() + 501);
+  expect(await send(press(9, 11), drag(9, 11), release(9, 11))).toEqual([19]);
+  expect(log.splice(0)).toEqual(["open https://example.test"]);
+  const jitter = [press(5, 11), drag(5, 11), release(5, 11)];
+  expect(await send(...jitter, ...jitter)).toEqual([19, "11 see"]);
+  expect(log.splice(0)).toEqual(["copy see"]);
   await send(press(9, 11), drag(10, 11), release(9, 11));
   expect(log.filter((entry) => entry.startsWith("open"))).toEqual([]);
   // 往上滚过一行之后,内容缩短到又停在末尾:重新跟着末尾走。

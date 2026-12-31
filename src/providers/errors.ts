@@ -101,13 +101,15 @@ function retryableStatus(status: number, body: string | undefined): boolean {
   return status === 408 || status === 409 || status === 429 || status >= 500;
 }
 
-/** 从响应头解析 retry-after(毫秒优先,其次秒或 HTTP 日期)。 */
+/** 从响应头解析 retry-after(毫秒优先,其次秒或 HTTP 日期)。数字可带小数;负数没有意义,当作没给。 */
 export function parseRetryAfter(headers: Headers): number | undefined {
+  const number = /^-?\d+(?:\.\d+)?$/;
   const ms = headers.get("retry-after-ms");
-  if (ms && /^\d+$/.test(ms)) return Number(ms);
+  if (ms && number.test(ms) && Number(ms) >= 0) return Number(ms);
   const ra = headers.get("retry-after");
   if (!ra) return undefined;
-  if (/^\d+$/.test(ra)) return Number(ra) * 1000;
+  // 先认数字再认日期:Date.parse 会把 "1.5" 与 "-1" 读成过去的某一天,等于不等待。
+  if (number.test(ra)) return Number(ra) >= 0 ? Number(ra) * 1000 : undefined;
   const date = Date.parse(ra);
   return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
 }
@@ -137,10 +139,10 @@ const OVERFLOW = [
   /prompt exceeds max length/i, // z.ai 国内端点
   /(?<![a-z0-9_])request_too_large(?![a-z0-9_])/i, // Anthropic 请求体超限的错误码;更长标识符里的不算
   /decoded body exceeds \d+ bytes/i, // OpenCode Go 请求体超限,以 400 返回
-  /input is too long/i, // Amazon Bedrock 等
+  /input (?:is )?too long/i, // Amazon Bedrock 等;不带 is 的是 "Input too long: model context limit …"
   /context window/i, // OpenAI "exceeds the context window"、LiteLLM "Context Window exceeded"、MiniMax
   /maximum context length/i, // OpenAI 与兼容代理、LiteLLM、OpenRouter、Mistral
-  /exceeds? the (?:model'?s )?(?:maximum )?context/i, // OpenAI 兼容服务的其他写法
+  /exceeds? the (?:model(?:'?s)? )?(?:maximum )?context/i, // OpenAI 兼容服务的其他写法,如 "exceed the model context limit"
   /input token count.*exceeds the maximum/i, // Gemini
   /maximum prompt length is \d+/i, // xAI
   /reduce the length of the messages/i, // Groq

@@ -50,6 +50,7 @@ export class Connection {
     readonly key: string,
     readonly server: ResolvedServer,
     opts: ConnectionOptions,
+    ending: AbortSignal,
   ) {
     this.active = { log: opts.log, owner: this };
     this.status = {
@@ -143,7 +144,10 @@ export class Connection {
       ? {
           url: c.url,
           ...(c.headers && { headers: c.headers }),
-          auth: mcpBearer(server.name, c.url, { ...(c.headers && { headers: c.headers }) }),
+          auth: mcpBearer(server.name, c.url, {
+            ...(c.headers && { headers: c.headers }),
+            ending,
+          }),
         }
       : {
           command: c.command ?? "",
@@ -344,6 +348,8 @@ export class McpConnections {
   private readonly entries = new Set<Connection>();
   private readonly opening = new Set<Promise<unknown>>();
   private closed = false;
+  /** 池关完时中止。只释放一台(重连、/reload)不算:那台还在做的令牌刷新要做完。 */
+  private readonly ending = new AbortController();
 
   acquire(
     server: ResolvedServer,
@@ -384,7 +390,7 @@ export class McpConnections {
       existing.references++;
       return { connection: existing, reused: true, ready: Promise.resolve() };
     }
-    const connection = new Connection(key, server, opts);
+    const connection = new Connection(key, server, opts, this.ending.signal);
     connection.references = 1;
     this.entries.add(connection);
     // holder先拿到lease再开始准备;失败与取消的清理仍归这个holder释放。
@@ -426,6 +432,7 @@ export class McpConnections {
       if (connection.status.phase === "starting") connection.cancelPreparation();
     const results = await Promise.allSettled(entries.map((connection) => connection.close()));
     await Promise.allSettled([...this.opening]);
+    this.ending.abort();
     results.forEach((result, index) => {
       if (result.status === "fulfilled") this.entries.delete(entries[index] as Connection);
     });

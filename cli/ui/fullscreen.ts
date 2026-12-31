@@ -755,6 +755,8 @@ export class TuiAltScreen extends TuiBase {
     }
     if (event.button & 32) {
       if (!this.pressing || !this.anchor) return;
+      // 有的终端在同一格里也报移动:还没拖开就不算拖,单击与连击照旧。
+      if (!this.dragged && event.x === this.pressedAt.x && event.y === this.pressedAt.y) return;
       this.dragged = true;
       this.lastClick = undefined;
       this.pressedUrl = undefined;

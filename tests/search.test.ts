@@ -85,6 +85,40 @@ describe("只读工具", () => {
     ).toBe("a.ts\ndeep/b.ts");
   });
 
+  it("glob 与 grep 认模型常写的几种模式:./ 开头、花括号、起点之内的绝对路径;在起点之外时报错,不说没有匹配", async () => {
+    const root = project();
+    const signal = new AbortController().signal;
+    writeFileSync(join(root, "src", "c.tsx"), "alpha\n");
+    writeFileSync(join(root, "src", "{x}.ts"), "none\n");
+    const glob = async (pattern: string, path?: string) =>
+      contentText(
+        (await createGlobTool(root).execute({ pattern, ...(path && { path }) }, { signal }))
+          .content,
+      ).split("\n");
+    const grep = async (glob: string) =>
+      contentText(
+        (await createGrepTool({ cwd: root }).execute({ pattern: "alpha", glob }, { signal }))
+          .content,
+      )
+        .split("\n")
+        .map((line) => line.split(":")[0])
+        .sort();
+    const deep = join(root, "src", "deep", "*.ts");
+    for (const pattern of ["./src/deep/*.ts", deep]) {
+      expect(await glob(pattern)).toEqual(["src/deep/b.ts"]);
+      expect(await grep(pattern)).toEqual(["(no matches)"]);
+    }
+    for (const pattern of ["./src/*.{ts,tsx}", join(root, "src", "*.{ts,tsx}")])
+      expect(await grep(pattern)).toEqual(["src/a.ts", "src/c.tsx"]);
+    expect(await glob(deep, "src")).toEqual(["deep/b.ts"]);
+    expect(await glob("{src/{a,c}.*,*.md}")).toEqual(["README.md", "src/a.ts", "src/c.tsx"]);
+    // 没有逗号的花括号是文件名里的字符。
+    expect(await glob("src/{x}.ts")).toEqual(["src/{x}.ts"]);
+    for (const pattern of [join(tmpdir(), "elsewhere", "*.ts"), "../*.ts"])
+      await expect(glob(pattern)).rejects.toThrow(/is outside .* or set path/);
+    await expect(grep("../*.ts")).rejects.toThrow(/is outside/);
+  });
+
   it("grep 返回可交给 read 的路径,支持文件过滤和大小写选项", async () => {
     const root = project();
     const grep = createGrepTool({ cwd: root });

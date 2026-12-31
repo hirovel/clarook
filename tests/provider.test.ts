@@ -205,6 +205,16 @@ describe("stream accumulation", () => {
       choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "now" } }] } }],
     });
     expect(() => finishAcc(failed, false)).toThrow(expect.objectContaining({ retryable: false }));
+
+    // 说要调用工具却没有调用:没有文字时重来,有文字时照常结束;空的 stop 不算失败。
+    const lost = newAcc();
+    feedChunk(lost, { choices: [{ delta: { content: "" }, finish_reason: "tool_calls" }] });
+    expect(() => finishAcc(lost, false)).toThrow(expect.objectContaining({ retryable: true }));
+    feedChunk(lost, { choices: [{ delta: { content: "hi" } }] });
+    expect(finishAcc(lost, false)).toMatchObject({ text: "hi", stopReason: "end" });
+    const empty = newAcc();
+    feedChunk(empty, { choices: [{ delta: {}, finish_reason: "stop" }] });
+    expect(finishAcc(empty, false)).toMatchObject({ text: "", stopReason: "end" });
   });
 
   it("推理字段:先读配置的字段再读常见写法;别的模型产生的推理不回传", () => {

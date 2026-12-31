@@ -67,7 +67,7 @@ Answer `confirm` with `confirmed: true` or `false`, and dismiss any dialog with 
 
 `clarook once "task"` runs one turn and exits. Stdout carries only the result, in one of three forms. Notes, warnings and errors go to stderr, so `> file` captures the result alone.
 
-- Without options, the reply text streams to stdout; a provider that sends no partial text has its reply printed at the end. Stderr ends with `[session: FILE]`, also when a request fails.
+- Without options, the reply text goes to stdout. On a terminal it streams as it arrives. In a pipe or a file each reply is written once it is complete, so text from a broken attempt that was retried never appears; a run with several replies writes each on its own line. Stderr ends with `[session: FILE]`, also when a request fails.
 - `--json` prints one JSON object when the run ends.
 - `--events` writes every session event to stdout as one JSON line, as it is recorded. With `--json` as well, the last line is the summary with `"type": "summary"`.
 
@@ -91,6 +91,6 @@ Exit codes:
 | Code | Meaning |
 |---|---|
 | 0 | The turn finished. A stop at `--max-steps` or `--max-cost` also exits 0; check `outcome` |
-| 1 | The run failed after it started, or the reply was cut at the output limit. Stdout still has the text received; stderr has the reason |
+| 1 | The run failed after it started, or the reply was cut at the output limit. Stdout has the replies that completed, including one that was cut (on a terminal, also partial text); stderr has the reason |
 | 2 | The run did not start: invalid config, missing key, unknown option, missing session file. One line on stderr |
 | 129, 130, 143 | Stopped by SIGHUP, SIGINT or SIGTERM. The session records the interruption |

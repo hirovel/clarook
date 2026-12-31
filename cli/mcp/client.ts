@@ -65,6 +65,37 @@ function recorded(message: JsonRpcMessage): JsonRpcMessage {
   return message;
 }
 
+/** 一行里第一个像 JSON-RPC 消息开头的位置。 */
+const ENVELOPE = /\{\s*"(?:jsonrpc|id|result|error|method)"\s*:/;
+
+/**
+ * 解析不了的一行(混进 NaN、被截断)是对哪个请求的应答:顶层要有 jsonrpc、id 和 result 或 error。
+ * 服务器也会往 stdout 打带 id 的日志,三样不齐的不算。
+ */
+function brokenReplyId(text: string): number | undefined {
+  const key = /"(jsonrpc|id|result|error|method)"\s*:\s*(?:"?(\d+)"?(?=[\s,}]))?/y;
+  const seen = new Set<string>();
+  let id: number | undefined;
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "{" || ch === "[") depth++;
+    else if (ch === "}" || ch === "]") depth--;
+    else if (ch === '"') {
+      key.lastIndex = i;
+      const [, name, value] = (depth === 1 && key.exec(text)) || [];
+      if (name === "method") return undefined;
+      if (name) seen.add(name);
+      if (name === "id" && value !== undefined) id ??= Number(value);
+      // 齐了就停:坏掉的正文里引号可能不成对,往后数的层数靠不住。
+      if (id !== undefined && seen.has("jsonrpc") && (seen.has("result") || seen.has("error")))
+        return id;
+      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === "\\") i++;
+    }
+  }
+  return undefined;
+}
+
 /** 错误正文是不是一条 JSON-RPC 消息;网关自己的错误页也常是带数字 code 的 JSON。 */
 function parseMessage(body: string): Partial<JsonRpcMessage> | undefined {
   try {
@@ -862,22 +893,37 @@ export class McpClient {
     });
     if (child.stdout) {
       const rl = createInterface({ input: child.stdout });
+      const stray = (text: string) => this.opts.onLog?.(`[stdout, not JSON-RPC] ${text}`);
+      // 等不到别的应答了,马上结束那次调用。
+      const unreadable = (id: unknown, error: unknown) =>
+        this.pending
+          .get(Number(id))
+          ?.reject(new Error(`mcp ${this.name}: unreadable response: ${(error as Error).message}`));
       rl.on("line", (line) => {
         if (!line.trim()) return;
-        let msg: JsonRpcMessage | undefined;
+        let msg: Partial<JsonRpcMessage> | undefined;
         try {
-          msg = JSON.parse(line) as JsonRpcMessage;
-          this.receive(msg);
+          msg = JSON.parse(line);
+        } catch (error) {
+          // 行前混了别的文字、后面是完整的应答:照收。只认应答:服务器也会把收到的请求打印出来。
+          const start = line.search(ENVELOPE);
+          const late = start > 0 ? parseMessage(line.slice(start)) : undefined;
+          if (!late || late.method !== undefined || !this.pending.has(Number(late.id))) {
+            stray(line);
+            // 前面有文字的多半是日志,真正的应答可能还在后面。
+            if (start >= 0 && !line.slice(0, start).trim()) unreadable(brokenReplyId(line), error);
+            return;
+          }
+          stray(line.slice(0, start));
+          msg = late;
+        }
+        try {
+          this.receive(msg as JsonRpcMessage);
         } catch (error) {
           // 这里在流的回调里,抛出去就是整个进程的未捕获异常(嵌套太深的 JSON 写不进记录)。
-          this.opts.onLog?.(`[stdout, not JSON-RPC] ${line}`);
+          stray(line);
           // 服务器自己发来的请求也有编号,与我们的无关。
-          if (msg?.method === undefined)
-            this.pending
-              .get(Number(msg?.id))
-              ?.reject(
-                new Error(`mcp ${this.name}: unreadable response: ${(error as Error).message}`),
-              );
+          if (msg?.method === undefined) unreadable(msg?.id, error);
         }
       });
     }
@@ -910,7 +956,9 @@ export class McpClient {
       return;
     }
     this.opts.onRpc?.("receive", recorded(msg));
-    if (msg.id !== undefined && (msg.result !== undefined || msg.error !== undefined)) {
+    // 协议消息没有 method 就是应答,哪怕它连 result 也没有:不当场结束的话,那次调用要等满超时。
+    const bare = msg.jsonrpc === "2.0" && msg.method === undefined;
+    if (msg.id !== undefined && (msg.result !== undefined || msg.error !== undefined || bare)) {
       const p = this.pending.get(Number(msg.id));
       if (!p) return;
       if (msg.error)
@@ -922,7 +970,8 @@ export class McpClient {
             status,
           ),
         );
-      else p.resolve(msg.result);
+      else if (isObject(msg.result)) p.resolve(msg.result);
+      else p.reject(new Error(`mcp ${this.name}: the response has no result object`));
       return;
     }
     if (msg.method) {

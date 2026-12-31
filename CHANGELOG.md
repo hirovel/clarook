@@ -54,6 +54,14 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ### Fixed
 
+- A reply that arrived in full is kept when the connection then stalls or breaks. Before, the whole request was sent again up to three times, and the reply was lost if each attempt ended the same way.
+- An MCP sign-in is no longer lost when the authorization server takes longer than 15 seconds to renew it: the renewal finishes in the background and its token is kept. When the server has forgotten the registered client, the next sign-in registers a new one. A pasted callback address works without `http://`.
+- An unreadable reply from an MCP command server ends the call at once with an unknown outcome instead of waiting for the timeout. MCP tools without parameters are declared with an empty `properties`, which some model servers require.
+- `glob` and `grep` accept patterns that start with `./` and absolute patterns inside the search directory, and `glob` accepts `{a,b}`. Before, they answered that nothing matched.
+- `clarook once` writes a reply to a pipe or a file only when it is complete, so text from a broken attempt that was retried no longer mixes with the answer. On a terminal it still streams.
+- After a switch to another model, tool call IDs that the new provider would reject are shortened in the request. The session file keeps the original.
+- Three more ways providers report a full context window lead to compaction instead of a failed turn. `Retry-After` with decimals is respected. A reply that announces a tool call but contains none is retried.
+- Clicks on links and double clicks work in terminals that report mouse movement inside the pressed cell.
 - `@path` is attached when punctuation follows it, as in `see @src/a.ts, then` or `(@a.ts)`, and when it follows Chinese, Japanese or Korean text without a space. Before, the file was left out without a word. Completion opens in the same places.
 - Requests to a provider follow a redirect only within the same address. Before, a redirect to another host received the conversation, and with the Anthropic protocol the API key.
 - Opening a long session with folding turned off takes about half the time.

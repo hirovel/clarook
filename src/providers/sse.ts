@@ -11,6 +11,8 @@ import {
 } from "./errors.js";
 
 const DEFAULT_STALL_MS = 90_000;
+/** 回答已收全、只等连接收尾时,最多再等这么久:用量可能晚一点到,连接一直不关就不等了。 */
+const SETTLED_STALL_MS = 5_000;
 
 export class StreamStall extends ProviderError {
   constructor(ms: number) {
@@ -26,6 +28,8 @@ export type SseOptions = {
   stallTimeoutMs?: number;
   /** 停滞时调用,用来撤销底层请求。 */
   onStall?: () => void;
+  /** 回答是否已经收全。 */
+  settled?: (() => boolean) | undefined;
   /** 读到 [DONE] 时调用:协议已收全,随后的取消读取是正常结束。 */
   onDone?: () => void;
 };
@@ -33,12 +37,14 @@ export type SseOptions = {
 /** JSON与SSE共用字节停滞及释放逻辑,不把录制落盘等待计入网络停滞。 */
 async function* bodyChunks(
   body: AsyncIterable<Uint8Array>,
-  opts: Pick<SseOptions, "stallTimeoutMs" | "onStall"> = {},
+  opts: Pick<SseOptions, "stallTimeoutMs" | "onStall" | "settled"> = {},
 ): AsyncGenerator<Uint8Array> {
   const it = body[Symbol.asyncIterator]();
+  const limit = opts.stallTimeoutMs ?? DEFAULT_STALL_MS;
   try {
     while (true) {
-      const step = await nextChunk(it, opts.stallTimeoutMs ?? DEFAULT_STALL_MS, opts.onStall);
+      const wait = opts.settled?.() ? Math.min(limit || SETTLED_STALL_MS, SETTLED_STALL_MS) : limit;
+      const step = await nextChunk(it, wait, opts.onStall);
       if (step.done) return;
       yield step.value;
     }

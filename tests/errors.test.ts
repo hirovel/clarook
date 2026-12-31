@@ -87,6 +87,10 @@ describe("classifyError", () => {
       '400 {"code":"context_length_exceeded"}', // OpenAI 错误码
       "prompt is too long: 210000 tokens > 200000", // Anthropic
       "This model's maximum context length is 131072 tokens", // OpenAI 旧文案
+      // 同一网关的三种写法(opencode #75907)
+      "[400001] Input tokens (210000) exceed the model context limit 200000.",
+      "[400001] Input tokens (190000) plus max_tokens (32000) total 222000, which exceeds the model context limit 200000.",
+      "[BadRequestError] Input too long: model context limit 200000 tokens exceeded",
     ];
     const ordinary = [
       "Throttling error: Too many tokens, please wait before trying again.", // Bedrock 限流
@@ -99,6 +103,7 @@ describe("classifyError", () => {
       "500 `model runner crashed unexpectedly`",
       "file size exceeds the limit of 20 MB",
       "Rate limit reached for tokens per minute", // OpenAI 限流
+      "Input tokens per minute exceed the model rate limit 200000.", // 句式相近的限流
       "fetch failed",
     ];
     expect(overflow.filter((text) => !isContextOverflow(new Error(text)))).toEqual([]);

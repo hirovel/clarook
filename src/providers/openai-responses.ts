@@ -22,6 +22,7 @@ import {
 } from "../provider.js";
 import { contentText } from "../tool-result.js";
 import { parseToolArgs } from "../tools.js";
+import { RESPONSES_CALL_ID, wireCallId } from "./call-id.js";
 import { ProviderError } from "./errors.js";
 import {
   fetchModelIds,
@@ -394,7 +395,11 @@ export function toResponsesInput(
   const map: number[] = [];
   // 模型族 = 名字里的主版本:gpt-5.5 与 gpt-5.6 同族,gpt-6 不同族。
   const family = (m: string) => m.match(/^[a-z]+-?\d+/i)?.[0].toLowerCase() ?? m;
+  // 工具结果跟在发起它的助手消息后面,与那条消息用同一判断。
+  let own = false;
+  const wireId = (id: string) => wireCallId(id, RESPONSES_CALL_ID, own);
   for (const m of messages) {
+    if (m.role === "assistant") own = m.model !== undefined && m.model === opts.model;
     if (m.role === "system") map.push(-1);
     else map.push(input.length);
     switch (m.role) {
@@ -434,7 +439,7 @@ export function toResponsesInput(
         for (const tc of m.toolCalls) {
           input.push({
             type: "function_call",
-            call_id: tc.id,
+            call_id: wireId(tc.id),
             name: tc.name,
             arguments: requestBody(tc.args ?? {}),
           });
@@ -444,7 +449,7 @@ export function toResponsesInput(
       case "tool":
         input.push({
           type: "function_call_output",
-          call_id: m.callId,
+          call_id: wireId(m.callId),
           output: m.content.some((block) => block.type === "image")
             ? m.content.map((block) =>
                 block.type === "text"
@@ -525,7 +530,7 @@ export const OPENAI_RESPONSES_FIELDS: FieldTable = {
     "instructions: system messages from the projection",
     "input[]: message{role: user, content} / message{role: assistant, content[{type: output_text, text}]}",
     "input[]: reasoning{id, summary, encrypted_content} (from the event's opaque data, sent back only within the same model family, placed before that turn's text and calls)",
-    "input[]: function_call{call_id, name, arguments} / function_call_output{call_id, output}",
+    "input[]: function_call{call_id, name, arguments} / function_call_output{call_id, output}; a call_id from another model over 64 characters is replaced with a stable short one",
     "tools[{type: function, name, description, parameters}] (flat, no nested function object)",
     "reasoning{effort, summary}: effort level (off → none) and summary setting; by default only summary is sent",
     "max_output_tokens: sent only when maxTokens is set",
@@ -793,6 +798,7 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
                 stallTimeoutMs: opts.stallTimeoutMs,
                 rewrite,
                 onResponse,
+                complete: () => acc.status !== undefined,
               });
             // 摘要与带原生窗口的请求不是会话的下一步,不参与续接。
             const chained = continues && !purpose && !input.native;
@@ -945,6 +951,7 @@ export function openaiResponses(opts: OpenAIResponsesOptions): Provider {
                           role: "assistant",
                           content: turn.text,
                           toolCalls: turn.toolCalls,
+                          model: opts.model,
                           ...(turn.opaque !== undefined && { opaque: turn.opaque }),
                         },
                       ],

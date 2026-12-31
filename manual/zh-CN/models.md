@@ -4,9 +4,9 @@
 
 支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages。兼容端点可参考[中转配置示例](../../examples/config.relay.json)。
 
-瞬时失败自动重试，最多三次，退避从 2 秒起，每次等待不超过 60 秒（`autoRetry`，缺省开）：限流、服务端错误、连接断开、回复还没结束就断开的流，以及还没开始工具调用就以 `finish_reason: "error"` 结束的 Chat Completions 流。服务端要求等待（`Retry-After`）时最多等 60 秒，要求更久的直接失败。供应商的 `retry` 字段可以改这些数字。断开的流不论已经流出什么都会重试：半截的文字、思考和没收完的工具调用一并作废，其中的内容不会被执行，对话里显示一行重试记录。
+瞬时失败自动重试，最多三次，退避从 2 秒起，每次等待不超过 60 秒（`autoRetry`，缺省开）：限流、服务端错误、连接断开、回复还没结束就断开的流，以及还没开始工具调用就以 `finish_reason: "error"` 结束的 Chat Completions 流。服务端要求等待（`Retry-After`）时最多等 60 秒，要求更久的直接失败。供应商的 `retry` 字段可以改这些数字。断开的流不论已经流出什么都会重试：半截的文字、思考和没收完的工具调用一并作废，其中的内容不会被执行，对话里显示一行重试记录。服务端已经标明回复结束之后，连接再停住或断开不会重试，回复照常保留；在 Chat Completions 上，这时可能没有用量数字。
 
-有些本地服务器与代理从不发 `finish_reason`。这样的流以 `[DONE]` 结束时按正常结束处理：收到了工具调用就执行，没有就结束回答。没有 `[DONE]` 就断开的流照旧重试。在 Chat Completions 上，思考从供应商配置的 `reasoningField` 读取，也认 `reasoning_content`、`reasoning`、`reasoning_text`，取第一个非空的。换模型之后，别的模型写的思考不再发给新模型。要经代理访问供应商，设 `HTTPS_PROXY` 或 `HTTP_PROXY`（见[环境变量](settings.md#环境变量)）。
+有些本地服务器与代理从不发 `finish_reason`。这样的流以 `[DONE]` 结束时按正常结束处理：收到了工具调用就执行，没有就结束回答。没有 `[DONE]` 就断开的流照旧重试。以 `finish_reason: "tool_calls"` 结束却既没有工具调用也没有文字的回复，同样重试。在 Chat Completions 上，思考从供应商配置的 `reasoningField` 读取，也认 `reasoning_content`、`reasoning`、`reasoning_text`，取第一个非空的。换模型之后，别的模型写的思考不再发给新模型；新协议不收的工具调用 id 在请求里换成短的，会话文件保留原样。要经代理访问供应商，设 `HTTPS_PROXY` 或 `HTTP_PROXY`（见[环境变量](settings.md#环境变量)）。
 
 `assemble` 在每个准备边界生成一次可读 system 和后续消息，包括已开启的回合后检查。等待压缩后会再次准备，因此该函数只应生成消息，不应执行有副作用的操作。原生窗口独立携带。
 

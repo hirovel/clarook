@@ -252,6 +252,8 @@ export function postEvents(
     stallTimeoutMs?: number | undefined;
     rewrite?: ProviderRequestRewrite | undefined;
     onResponse?: ((response: ProviderResponseInfo) => void) | undefined;
+    /** 已读到的事件够不够一次完整回答。够了之后读流再停滞或出错,按读完处理。 */
+    complete?: (() => boolean) | undefined;
   },
 ): { events: AsyncGenerator<unknown>; saved(): Promise<void>; done(): boolean } {
   let saved: Promise<void> = Promise.resolve();
@@ -283,14 +285,20 @@ export function postEvents(
         res,
         res.body ? await readTextBody(res.body as AsyncIterable<Uint8Array>, stall) : "",
       );
-    yield* sseEvents(res.body as AsyncIterable<Uint8Array>, {
-      ...stall,
-      ...(request.onRaw && { onRaw: request.onRaw }),
-      onDone: () => {
-        finished = true;
-        captured.done();
-      },
-    });
+    try {
+      yield* sseEvents(res.body as AsyncIterable<Uint8Array>, {
+        ...stall,
+        settled: request.complete,
+        ...(request.onRaw && { onRaw: request.onRaw }),
+        onDone: () => {
+          finished = true;
+          captured.done();
+        },
+      });
+    } catch (error) {
+      // 回答已经收全并计费,重来只会再付一次。仍读到流结束才交付:提前断开会断掉 keep-alive 连接。
+      if (!request.complete?.()) throw error;
+    }
   }
   return { events: events(), saved: () => saved, done: () => finished };
 }
