@@ -31,8 +31,9 @@ export function createEditCheck(command: string, cwd: string): AfterWrite {
       return `Check did not run (${(error as Error).message}): ${command}`;
     }
     if (!result.isError) return undefined;
-    // 末尾方括号里那一行说全文在哪:只取开头一段时把它带上。
-    const where = result.content.match(/\n\[[^\n]*\]$/)?.[0] ?? "";
+    // 末尾方括号里那一行说全文在哪,退出码另占一行跟在它后面:只取开头一段时把它带上。
+    const where =
+      result.content.match(/(\n\[(?!Exit code: )[^\n]*\])(?:\n\[Exit code: [^\n]*\])?$/)?.[1] ?? "";
     const output =
       result.content.length > CHECK_OUTPUT_MAX
         ? `${result.content.slice(0, CHECK_OUTPUT_MAX)}\n… (${result.content.length - CHECK_OUTPUT_MAX} more characters not shown)${where}`
