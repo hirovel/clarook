@@ -504,6 +504,10 @@ describe("文件工具", () => {
     const head = (await run(long, "write", good)).text;
     expect(head).toContain("\nerror 1\n");
     expect(head).toMatch(/more characters not shown/);
+    // 没有会话记录时全文写在系统的临时目录里,用完删掉。
+    const kept = /(\S*kernel-bash-[^\s\]]+)output\.txt/.exec(head)?.[1];
+    expect(kept).toBeDefined();
+    rmSync(kept as string, { recursive: true, force: true });
   });
 
   it("整文件写入前核对文件自上次读过后有没有被别处改动:改过就不覆盖,重读之后才写", async () => {

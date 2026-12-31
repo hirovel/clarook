@@ -229,7 +229,10 @@ export type OpenSession = Omit<SessionActivity, "at" | "state"> & {
 function lockedSince(file: string): number | undefined {
   try {
     const lock = statSync(`${realpathSync(file)}.lock`);
-    return lock.birthtimeMs !== lock.ctimeMs ? lock.birthtimeMs : undefined;
+    // Windows 总记建立时间,锁刚建好时两个时刻相同。
+    return process.platform === "win32" || lock.birthtimeMs !== lock.ctimeMs
+      ? lock.birthtimeMs
+      : undefined;
   } catch {
     return undefined;
   }

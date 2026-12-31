@@ -1,7 +1,6 @@
 // 目标模式 /goal:每轮自然结束后用同一前缀评估一次,未达成就以一条自动消息开下一轮;
 // 暂停、恢复、中断、花费上限、审查与后台子任务各自怎样与它相处;目标不随会话重新打开而续跑。
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it } from "vitest";
@@ -24,6 +23,7 @@ import { textResult } from "../src/tool-result.js";
 import { defineTool } from "../src/tools.js";
 import { tick, until } from "./helpers/async.js";
 import { testModel } from "./helpers/model.js";
+import { testDirectory } from "./helpers/setup.js";
 import { stripAnsi, VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 let tmp: string | undefined;
@@ -263,7 +263,7 @@ describe("目标模式", () => {
   });
 
   it("评估中用户开新一轮:评估作废,不出结论不续跑;界面停止取消评估;重新打开以暂停接回,下一条消息之后评估;清除后不再接回", async () => {
-    tmp = mkdtempSync(join(tmpdir(), "clarook-goal-"));
+    tmp = testDirectory("goal-");
     const file = join(tmp, "s.jsonl");
     const signals: AbortSignal[] = [];
     const s = boot([say("b1"), hang(signals), say("hey back"), hang(signals)], new EventLog(file));
@@ -368,7 +368,7 @@ describe("目标模式", () => {
 
   /** 真实会话运行环境:花费上限与完成时审查都由它装配;控制器直接接在 Agent 上。 */
   async function runtimeScene(replies: Reply[], defaults: Preset, price?: Price) {
-    tmp = mkdtempSync(join(tmpdir(), "clarook-goal-"));
+    tmp = testDirectory("goal-");
     const dir = tmp;
     const { provider, sent } = scripted(replies);
     const choice = {
