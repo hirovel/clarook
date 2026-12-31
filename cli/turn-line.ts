@@ -8,7 +8,9 @@ import { c } from "./theme.js";
 import { childRuns, claimedMessages, missingChild, partCost, startedBy } from "./timeline.js";
 import { Block } from "./tui-block.js";
 import type { TuiContext } from "./tui-context.js";
+import { diffCommand } from "./tui-files.js";
 import { childCost, costWithSub, fitParts, spendPrice } from "./tui-status.js";
+import { turnsSeen, turnTotals } from "./turn-changes.js";
 import type { Component } from "./ui/index.js";
 
 /** 短于这个时长的回合不留行:人一直看着,多一行只是占地方。 */
@@ -26,6 +28,8 @@ type Turn = {
   last: number;
   /** 晚到的用量也归它,但不延长用时。 */
   to: number;
+  /** 下一回合开始处;最后一个回合没有。 */
+  end?: number;
   outcome?: "Done in" | "Interrupted after" | "Failed after" | "Stopped after";
   /** 回答之后还在做这一回合的收尾(自动压缩、独立审查)。 */
   tail: boolean;
@@ -84,9 +88,12 @@ export class TurnLines {
   /** 后台子 agent 还在跑的回合:它们的花费归派出它们的回合,结束后重写那一行。 */
   private readonly unsettled = new Set<Turn>();
   private readonly lines = new Set<Block>();
+  private readonly starts: number[] = [];
   private day = new Date().toDateString();
 
-  constructor(private readonly ctx: TuiContext) {}
+  constructor(private readonly ctx: TuiContext) {
+    turnsSeen.set(ctx.log, this.starts);
+  }
 
   private get events(): readonly AgentEvent[] {
     return this.ctx.log.events;
@@ -200,8 +207,13 @@ export class TurnLines {
       if (conversation) delete turn.outcome;
     } else if (conversation) {
       // 同一次运行里接着开始的下一回合:上一行在这里补上。
-      if (turn) this.draw(turn);
-      this.turn = { start: this.next ?? index, last: index, to: index, tail: false };
+      const start = this.next ?? index;
+      if (turn) {
+        turn.end = start;
+        this.draw(turn);
+      }
+      this.turn = { start, last: index, to: index, tail: false };
+      this.starts.push(start);
       this.next = undefined;
       this.place(this.turn);
     } else if (turn) turn.tail = false;
@@ -236,22 +248,42 @@ export class TurnLines {
     const duration = ended - time(this.events[turn.start]);
     if (!(duration >= SHOWN_FROM_MS)) return;
     const { requests, cost } = this.account(turn, ended);
-    const line = new Block((width) =>
-      c.subtle(
-        fitParts(
-          [
-            `${turn.outcome ?? "Stopped after"} ${fmtDuration(duration)}`,
-            endedAt(ended, new Date()),
-            plural(requests, "request"),
-            cost ?? "",
-          ],
-          width,
+    const files = this.files(turn);
+    const line = new Block(
+      (width) =>
+        c.subtle(
+          fitParts(
+            [
+              `${turn.outcome ?? "Stopped after"} ${fmtDuration(duration)}`,
+              endedAt(ended, new Date()),
+              plural(requests, "request"),
+              cost ?? "",
+              files(),
+            ],
+            width,
+          ),
         ),
-      ),
+      // 改了几行要读副本再比较:这一行没露出来就不算。
+      { rows: () => 1 },
     );
+    line.onClick = () => {
+      if (!files()) return false;
+      diffCommand(this.ctx, turn.start);
+      return true;
+    };
     turn.line = line;
     this.lines.add(line);
     root.insertAfter(turn.anchor, line, turn.last);
+  }
+
+  /** 这一回合改了几个文件、几行。算过就记着,折行与重画不再读盘。 */
+  private files(turn: Turn): () => string {
+    let known: string | undefined;
+    return () => {
+      const { log } = this.ctx;
+      known ??= turnTotals(log, { from: turn.start, to: turn.end ?? log.events.length });
+      return known;
+    };
   }
 
   /** 请求数是主会话自己的;花费分主会话与子 agent 两段,与状态栏、退出行同一种写法。 */

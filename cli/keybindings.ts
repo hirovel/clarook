@@ -16,7 +16,15 @@ import {
  * always:任何界面打开时都先被应用拦下;main(缺省):只在主屏;overlay:检视器与各对话框共用;
  * 其余是单个界面。同范围互斥,always 与全部互斥,overlay 与 main 以外的全部互斥。
  */
-type Scope = "always" | "main" | "overlay" | "inspector" | "tasks" | "session" | "settings";
+type Scope =
+  | "always"
+  | "main"
+  | "overlay"
+  | "inspector"
+  | "tasks"
+  | "session"
+  | "settings"
+  | "diff";
 type AppDefinition = KeybindingDefinitions[string] & { description: string; scope?: Scope };
 
 export const APP_KEYBINDINGS = {
@@ -242,6 +250,51 @@ export const APP_KEYBINDINGS = {
     defaultKeys: "alt+s",
     description: "Session picker: choose which settings the selected session resumes with",
     scope: "session",
+  },
+  "app.diff.previousTurn": {
+    defaultKeys: "[",
+    description: "Changes: show the previous turn that changed files",
+    scope: "diff",
+  },
+  "app.diff.nextTurn": {
+    defaultKeys: "]",
+    description: "Changes: show the next turn that changed files; after the last, all turns",
+    scope: "diff",
+  },
+  "app.diff.allTurns": {
+    defaultKeys: "a",
+    description: "Changes: show all turns together",
+    scope: "diff",
+  },
+  "app.diff.nextFile": {
+    defaultKeys: "n",
+    description: "Changes: jump to the next file",
+    scope: "diff",
+  },
+  "app.diff.previousFile": {
+    defaultKeys: "p",
+    description: "Changes: jump to the previous file",
+    scope: "diff",
+  },
+  "app.diff.comment": {
+    defaultKeys: "c",
+    description: "Changes: comment on the selected line or lines",
+    scope: "diff",
+  },
+  "app.diff.range": {
+    defaultKeys: "v",
+    description: "Changes: start or stop selecting several lines",
+    scope: "diff",
+  },
+  "app.diff.removeComment": {
+    defaultKeys: "x",
+    description: "Changes: delete the selected comment, or the last one on the selected line",
+    scope: "diff",
+  },
+  "app.diff.insertComments": {
+    defaultKeys: "s",
+    description: "Changes: put all comments in the input, after your draft",
+    scope: "diff",
   },
   "app.settings.search": {
     defaultKeys: "/",

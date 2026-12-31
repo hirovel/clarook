@@ -566,6 +566,21 @@ const untrackedPaths = async (
   return { ok: true, paths: others.stdout.toString("utf8").split("\0").filter(Boolean) };
 };
 
+/** 一组 diff 里的每个文件配上自己的补丁段。 */
+const treeFiles = ({
+  entries,
+  sections,
+}: {
+  entries: Entry[];
+  sections: (string | undefined)[];
+}): TreeFile[] =>
+  entries.map((entry, i) => {
+    const patch = sections[i];
+    return patch === undefined
+      ? { ...entry, added: 0, removed: 0, note: UNMATCHED }
+      : patchFile(patch, entry);
+  });
+
 /** 已暂存(索引对 HEAD)、未暂存(工作树对索引)、未跟踪。调用方先过 gitAccess。 */
 export async function workingTree(
   repo: GitRepo,
@@ -578,16 +593,7 @@ export async function workingTree(
   const section = async (cached: boolean) => {
     const pair = await diffPair(run, cached ? ["--cached"] : [], "-U2");
     if (!pair.ok) return pair;
-    const { entries, sections } = pair;
-    return {
-      ok: true as const,
-      files: entries.map((entry, i) => {
-        const patch = sections[i];
-        return patch === undefined
-          ? { ...entry, added: 0, removed: 0, note: UNMATCHED }
-          : patchFile(patch, entry);
-      }),
-    };
+    return { ok: true as const, files: treeFiles(pair) };
   };
   const staged = await section(true);
   if (!staged.ok) return staged;
@@ -601,6 +607,90 @@ export async function workingTree(
       staged: staged.files,
       unstaged: unstaged.files,
       untracked: untrackedFiles(root, others.paths),
+    },
+  };
+}
+
+/** HEAD 与 refs 的合并基准;给了几个时取离 HEAD 最近的那个。/review base 与 /diff 的分支页共用。 */
+async function mergeBase(
+  run: Run,
+  refs: readonly string[],
+  name: string,
+): Promise<{ ok: true; commit: string } | Failed> {
+  const merged = await run(["merge-base", "HEAD", ...refs]);
+  if (!merged.ok)
+    return { ok: false, message: `${name} and HEAD have no common ancestor to compare from.` };
+  return { ok: true, commit: merged.stdout.toString("utf8").trim() };
+}
+
+export type BranchChanges = {
+  /** 基准分支的名字与合并基准的提交。 */
+  base: string;
+  commit: string;
+  files: TreeFile[];
+  /** 不在补丁里的未跟踪文件有几个。 */
+  untracked: number;
+};
+
+/**
+ * 整个分支的改动:合并基准到工作树,已暂存与未暂存一起,和 git diff $(git merge-base HEAD main) 相同。
+ * 基准分支是 origin/HEAD 指着的那个,没有就是 main、master。本地与 origin 上都有时一起给 merge-base,
+ * 取离 HEAD 近的:本地的那份常常很久没更新,只看它会把别人的提交算进来。当前就在基准分支上时只和 origin 上的比。
+ */
+export async function branchChanges(
+  repo: GitRepo,
+  opts: GitRunOptions = {},
+): Promise<{ ok: true; changes: BranchChanges } | Failed> {
+  const run: Run = (args) => runGit(repo, args, opts);
+  const wrong = await pinned(repo, opts);
+  if (wrong) return wrong;
+  const prefix = "refs/remotes/origin/";
+  const remote = await run(["symbolic-ref", "--quiet", `${prefix}HEAD`]);
+  const names = remote.ok ? [remote.stdout.toString("utf8").trim().slice(prefix.length)] : [];
+  names.push("main", "master");
+  const listed = await run([
+    "for-each-ref",
+    "--format=%(HEAD)%(refname)",
+    ...names.flatMap((name) => [`refs/heads/${name}`, prefix + name]),
+  ]);
+  if (!listed.ok) return listed;
+  // %(HEAD) 是一个字符:当前分支是 *,其余是空格。
+  const found = new Map(
+    listed.stdout
+      .toString("utf8")
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => [line.slice(1), line[0] === "*"]),
+  );
+  const base = names.find((name) => found.has(`refs/heads/${name}`) || found.has(prefix + name));
+  if (!base) {
+    const head = await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+    return {
+      ok: false,
+      message: !head.ok
+        ? "This repository has no commits yet."
+        : "No base branch found: origin/HEAD is not set and there is no main or master. /review base REF compares with any commit.",
+    };
+  }
+  const refs = [`refs/heads/${base}`, prefix + base].filter((ref) => found.get(ref) === false);
+  if (!refs.length)
+    return {
+      ok: false,
+      message: `You are on ${base}, the base branch, and origin has no ${base} to compare with.`,
+    };
+  const merged = await mergeBase(run, refs, base);
+  if (!merged.ok) return merged;
+  const pair = await diffPair(run, [], "-U3", [merged.commit, "--"]);
+  if (!pair.ok) return pair;
+  const others = await untrackedPaths(run);
+  if (!others.ok) return others;
+  return {
+    ok: true,
+    changes: {
+      base,
+      commit: merged.commit,
+      files: treeFiles(pair),
+      untracked: others.paths.length,
     },
   };
 }
@@ -912,10 +1002,9 @@ export async function reviewChanges(
       `${base}^{commit}`,
     ]);
     if (!target.ok) return { ok: false, message: `${base} is not a commit in this repository.` };
-    const merged = await run(["merge-base", "HEAD", target.stdout.toString("utf8").trim()]);
-    if (!merged.ok)
-      return { ok: false, message: `${base} and HEAD have no common ancestor to compare from.` };
-    commit = merged.stdout.toString("utf8").trim();
+    const merged = await mergeBase(run, [target.stdout.toString("utf8").trim()], base);
+    if (!merged.ok) return merged;
+    commit = merged.commit;
   } else {
     const head = await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
     if (head.ok) commit = head.stdout.toString("utf8").trim();

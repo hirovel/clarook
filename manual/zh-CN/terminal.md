@@ -22,7 +22,7 @@ Clarook 工作时，头部的印章会呼吸，状态行的文字上有一道光
 
 工具运行时，状态行末尾写它已经运行多久，例如 `Tools · bash (1 pending) · 18s`。同时运行几个工具时写最久的那个。
 
-用时 10 秒及以上的回合结束后留一行淡字：`Done in 42s · 14:05 · 6 requests · ≈$0.031`。时刻是回合结束的时间，不是当天就带上日期。被你打断的写 `Interrupted after`，请求失败的写 `Failed after`，到上限或进程中途退出而停下的写 `Stopped after`。更短的回合没有这一行。回合运行中排队的消息算在同一行里；之后唤醒 agent 的后台报告另有一行。
+用时 10 秒及以上的回合结束后留一行淡字：`Done in 42s · 14:05 · 6 requests · ≈$0.031 · 2 files +3 −1`。时刻是回合结束的时间，不是当天就带上日期。被你打断的写 `Interrupted after`，请求失败的写 `Failed after`，到上限或进程中途退出而停下的写 `Stopped after`。最后一段是这个回合改了几个文件、增删几行；单击这一行在 `/diff` 里打开那个回合。没有改文件的回合不写这一段。更短的回合没有这一行。回合运行中排队的消息算在同一行里；之后唤醒 agent 的后台报告另有一行。
 
 请求数是主会话的，包含自动压缩。花费与状态栏同一种估算，这一回合里派出的子 agent 另写一段，例如 `≈$0.031 + sub $0.081`，后台的那些晚些才结束也算。`/btw`、目标评估、缓存保活和手动 `/compact` 不属于回合。没有价格或用量不全时不写花费。窄终端放不下的项不显示。这一行由会话文件算出，重开会话时相同。
 
@@ -119,7 +119,7 @@ Clarook 只把两帧之间变了的字符格写给终端。一行里若有各终
 { "keybindings": { "app.inspector": "ctrl+y", "app.clipboard.pasteImage": ["alt+v"], "app.images": [] } }
 ```
 
-检视器、上下文工作台、任务面板、会话选择器、设置和其他对话框内部的按键也是具名动作（`app.inspector.*`、`app.tasks.*`、`app.session.*`、`app.settings.search`、`app.list.*`、`app.view.*`），列表移动跟随 `tui.select.*`。只在某个界面内生效的动作可以和主屏动作共用一个键，但不能占用退出、保存、面板、检视器、上下文这五个键。
+检视器、上下文工作台、任务面板、会话选择器、设置和其他对话框内部的按键也是具名动作（`app.inspector.*`、`app.tasks.*`、`app.session.*`、`app.settings.search`、`app.list.*`、`app.view.*`、`app.diff.*`），列表移动跟随 `tui.select.*`。只在某个界面内生效的动作可以和主屏动作共用一个键，但不能占用退出、保存、面板、检视器、上下文这五个键。
 
 写了的值整体替换该动作的默认键。列表可以绑多个键，空列表停用这个动作。键写成 `修饰键+键`，修饰键有 `ctrl`、`shift`、`alt`、`super`，例如 `ctrl+shift+x`、`alt+enter`、`shift+pageUp`、`f5`。编辑器自己的 `tui.*` 动作（如 `tui.editor.undo`、`tui.input.newLine`）用同一张表。界面上的按键提示跟随你的绑定；设置项说明和 `--help` 文字写的是默认键。
 

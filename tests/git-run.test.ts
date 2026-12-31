@@ -185,6 +185,10 @@ describe("/diff 工作树页", () => {
       await settle(view.page);
       // 临时目录的路径长,提示会折行,也会从路径中间断开:比较时两边都去掉空白。
       expect(view.page().replace(/\s+/g, "")).toContain(message.replace(/\s+/g, ""));
+      // 分支页同一道门槛。
+      view.app.dialogInput("\t");
+      expect(view.page()).toContain("[Branch]");
+      expect(view.page().replace(/\s+/g, "")).toContain(message.replace(/\s+/g, ""));
       expect(count).toEqual([]);
       view.app.stop();
     };
@@ -227,6 +231,57 @@ describe("/diff 工作树页", () => {
     mkdirSync(join(forged, "evil", ".git"), { recursive: true });
     writeFileSync(join(forged, ".git"), `gitdir: ${fakeDir}\n`);
     await refused(forged, projectTrustKey(root), "does not lead back to");
+  });
+
+  it("分支页等于 git diff $(git merge-base HEAD main):提交过与没提交的都在,未跟踪的只报数;本地与 origin 取近的;没有基准时说一行", async () => {
+    const { root, env } = makeRepo("git-branch-");
+    const git = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: root,
+        env: { ...env, GIT_CONFIG_NOSYSTEM: "1" },
+        stdio: "pipe",
+      }).toString();
+    git("commit", "-qam", "main work");
+    git("checkout", "-qb", "topic");
+    writeFileSync(join(root, "a.txt"), "one\ntopic\n");
+    git("commit", "-qam", "topic work");
+    writeFileSync(join(root, "b.txt"), "two\nunstaged\nnot committed\n");
+    // main 之后又走了一步:那一步不在分支的改动里。
+    git(
+      "update-ref",
+      "refs/heads/main",
+      git("commit-tree", "-p", "main", "-m", "later", "main^{tree}").trim(),
+    );
+    const spawned: string[][] = [];
+    const show = async () => {
+      const { app, page } = boot(root, { trust: projectTrustKey(root), env, spawned });
+      await app.command("/diff");
+      app.dialogInput("\t");
+      app.dialogInput("\t");
+      await settle(page);
+      const shown = page();
+      app.stop();
+      return shown;
+    };
+    const base = git("merge-base", "HEAD", "main").trim();
+    const counts = (from: string) =>
+      git("diff", "--numstat", from)
+        .trim()
+        .split("\n")
+        .map((line) => line.split("\t"))
+        .map(([added, removed, path]) => `M ${path}  +${added} −${removed}`);
+    const heads = (page: string) => page.match(/^ M \S+ {2}\+\d+ −\d+/gm)?.map((row) => row.trim());
+    const text = await show();
+    expect(heads(text)).toEqual(counts(base));
+    expect(heads(text)).toHaveLength(2);
+    expect(text).toContain(`since main at ${base.slice(0, 8)}`);
+    expect(text.replace(/\s+/g, " ")).toContain("1 untracked file not included");
+    // origin/main 停在分支已有的提交上:离得更近,用它。
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    expect(heads(await show())).toEqual(counts("HEAD"));
+    git("update-ref", "-d", "refs/remotes/origin/main");
+    git("branch", "-m", "main", "other");
+    expect((await show()).replace(/\s+/g, " ")).toContain("No base branch found");
   });
 
   it("仓库配置里的 fsmonitor、外部 diff、pager 与钩子不运行", async () => {
@@ -398,7 +453,7 @@ describe("/diff 工作树页", () => {
     await app.command("/diff");
     app.dialogInput("\t");
     const first = await slow();
-    app.dialogInput("\t");
+    app.dialogInput("\x1b[Z");
     await killed(first);
     expect(page()).toContain("[This session]");
     spawned.length = 0;

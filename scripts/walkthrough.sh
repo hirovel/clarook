@@ -411,7 +411,27 @@ steps() { # steps <列> <行>
   keys Enter
   step "/diff lists the file the command changed" waitfor "README.md  +1 −0 · changed while bash ran" 10
   shot 11b-diff-shell >/dev/null
-  step "Esc leaves /diff with a shell change" back
+  # 逐个回合看,在行上写批注,分支页,再把批注放进输入框。
+  keys "["
+  step "[ shows only the last turn that changed files" waitfor "Turn " 5
+  shot 11c-diff-turn >/dev/null
+  keys a
+  step "a shows all turns again" waitfor "All turns" 5
+  keys c
+  lit "check this"
+  keys Enter
+  step "c comments on the selected line" waitfor "1 comment" 5
+  keys Tab
+  sleep 0.3
+  keys Tab
+  step "the third page of /diff is the branch" waitfor "[Branch]" 5
+  step "the branch page ends reading" waitfor "This repository has no commits yet" 10
+  shot 11d-diff-branch >/dev/null
+  keys s
+  step "s puts the comment in the input" waitfor "check this" 5
+  shot 11e-diff-comment >/dev/null
+  keys C-c
+  step "Ctrl+C clears the comment" bash -c "sleep 0.5; ! tmux -L $DRIVE_SOCKET capture-pane -p -t s | grep -qF 'check this'"
   # 见到 "(派)" 调一次 task:/tasks 列出这个子 agent,Enter 看结果,l 看日志。
   lit "(派) delegate"
   keys Enter

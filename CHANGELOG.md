@@ -35,6 +35,12 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - `clarook sessions --open` lists the sessions open now in any project: what each is doing, for how long, the estimated cost and the directory. `--json` prints the same for scripts.
 - Opening a session that is already open names the `clarook inspect` command that shows it read-only.
 - The page that asks how to use a new model says how many tokens the next request re-reads and what they cost.
+- `/diff` can show one turn at a time: `[` and `]` step through the turns that changed files, and `a` shows all turns. Edits made elsewhere between the turn's own changes are left out and marked.
+- `/diff` has a third page, **Branch**: everything changed since the last commit shared with the base branch, committed or not. Git runs only in a trusted repository.
+- Comment on lines in `/diff` with `c`, select several lines with `v`, and put all comments in the input with `s`. Nothing is sent until you send it.
+- `n` and `p` jump between files in `/diff`. Scrolling a diff of 5,000 lines no longer slows down with its length.
+- The line after a turn of 10 seconds or more says how many files and lines the turn changed; click it to open that turn in `/diff`.
+- New key actions `app.diff.*`. If your key bindings put another dialog action on `[ ] a n p c v x s`, Clarook reports the conflict at startup; choose another key for one of them.
 
 ### Changed
 
@@ -126,6 +132,7 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 - Pasting a screenshot works in WSL when the image is a bitmap, when it is only on the Windows clipboard, or when `xclip` is missing. An empty Wayland clipboard is no longer an error, and pasting the path of a `.bmp` file attaches it.
 - The `write` preview and `/diff` no longer count one line too many for a trailing newline or a previously empty file. File contents show invisible characters as code points, as command lines already did.
 - Moving the mouse after using the wheel no longer scrolls in rxvt-unicode.
+- `/diff` no longer shows a blank line after each changed line of a file with Windows line endings.
 
 ## [0.2.0] - 2026-12-26
 

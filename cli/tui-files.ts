@@ -4,7 +4,16 @@ import { closeSync, lstatSync, openSync, readSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { AgentEvent } from "../src/events.js";
 import { history } from "../src/history.js";
+import type { EventLog } from "../src/log.js";
 import { errorMessage } from "../src/providers/errors.js";
+import {
+  commentsText,
+  type DiffComments,
+  type DiffFile,
+  type DiffPage,
+  type DiffPart,
+  DiffView,
+} from "./diff-view.js";
 import {
   changeAt,
   changesAfter,
@@ -17,23 +26,40 @@ import {
   type RestorePlan,
   type RestoreRecord,
   restoreFiles,
+  type ShellOverflow,
   sessionDiff,
   shellOverflows,
 } from "./file-history.js";
-import { gitAccess, type WorkingTree, workingTree } from "./git-run.js";
+import {
+  type BranchChanges,
+  branchChanges,
+  type GitRepo,
+  type GitRunOptions,
+  gitAccess,
+  type TreeFile,
+  type WorkingTree,
+  workingTree,
+} from "./git-run.js";
 import { plural } from "./inspector-format.js";
-import { keyLabel, pressed } from "./keybindings.js";
+import { keyLabel, pairLabel, pressed } from "./keybindings.js";
 import { oneLine } from "./review.js";
-import { textReview } from "./session-view.js";
 import { SHELL_MAX_FILES, shellTrackingOff } from "./shell-changes.js";
-import { c, selectedText } from "./theme.js";
-import { type NumberedLine, numberedHunks } from "./tools/diff.js";
+import { c } from "./theme.js";
+import { type DiffLine, numberedHunks } from "./tools/diff.js";
 import { realPath } from "./tools/fs.js";
-import { hangLine } from "./tui-block.js";
 import type { TuiContext } from "./tui-context.js";
-import { failed, numberedText, plainDisplayText, said } from "./tui-format.js";
+import { failed, plainDisplayText, said } from "./tui-format.js";
 import { choose, title } from "./tui-menu.js";
-import { type Component, visibleFormatChars } from "./ui/index.js";
+import { shellInput } from "./tui-shell.js";
+import {
+  changedTurns,
+  diskHash,
+  overflowsIn,
+  type Turn,
+  tally,
+  turnFiles,
+} from "./turn-changes.js";
+import { truncateToWidth, visibleFormatChars, visibleWidth } from "./ui/index.js";
 
 const COVERAGE =
   "Only write and edit changes are restored. Changes made by bash, by you, by sub-agents or by other tools stay.";
@@ -55,11 +81,8 @@ const shellOff = (ctx: TuiContext) => shellTrackingOff(ctx.log, ctx.cwd, ctx.dep
 const whileRan = (tool: string | undefined) => `changed while ${tool ?? "a command"} ran`;
 
 /** 改动太多而没有逐个记的 shell 调用,每次一句。 */
-const overflowNotes = (ctx: TuiContext): string[] =>
-  shellOverflows(ctx.log.events).map(
-    (event) =>
-      `${plural(event.files, "file")} ${whileRan(event.tool)}, more than the ${SHELL_MAX_FILES} recorded for one command; they are not listed and cannot be restored.`,
-  );
+const overflowNote = (event: ShellOverflow): string =>
+  `${plural(event.files, "file")} ${whileRan(event.tool)}, more than the ${SHELL_MAX_FILES} recorded for one command; they are not listed and cannot be restored.`;
 
 const preview = (text: string) => oneLine(plainDisplayText(text), 60);
 const listPaths = (paths: string[]) =>
@@ -270,7 +293,7 @@ export async function filesCommand(ctx: TuiContext): Promise<void> {
   const last = lastRestore(events);
   const off = shellOff(ctx);
   const recording = fileHistoryEnabled(ctx.log);
-  const overflows = overflowNotes(ctx);
+  const overflows = shellOverflows(events).map(overflowNote);
   if (!groups.length && !last) {
     ctx.note(
       said(
@@ -330,81 +353,181 @@ export async function filesCommand(ctx: TuiContext): Promise<void> {
 const NO_HISTORY = "This session is not saved to disk, so there is no file history.";
 const HISTORY_OFF = " File history is off; turn on fileHistory in /settings.";
 
-/** /diff 一页的正文:文字行,或一个文件的改动段。改动段要按当时的宽度折行,画的时候才排版。 */
-type PagePart = string | NumberedLine[][];
-
-/** 改动段缩两格,与文件名错开;长行折到正文的列。 */
-const pageText = (parts: readonly PagePart[], width: number): string =>
-  parts
-    .flatMap((part) =>
-      typeof part === "string"
-        ? hangLine(part, width)
-        : numberedText(part, width - 2).map((line) => `  ${line}`),
-    )
-    .join("\n");
-
-/**
- * /diff 的第一页:当前路线上 write 与 edit 改过的、和 shell 命令运行期间变了的文件,会话前对现在。
- * 只读,不启动 git,不进请求。范围与 /files 相同;恢复写入不算来源,但恢复后的现状照实比较。
- */
-function sessionPage(ctx: TuiContext): PagePart[] {
-  const store = ctx.log.recording;
-  if (!store) return [c.muted(NO_HISTORY)];
-  const body: PagePart[] = [];
-  const earliest = new Map<string, FileChange>();
-  const shells = new Map<string, string>();
-  for (const index of changesAfter(ctx.log.events, -1)) {
-    const change = changeAt(ctx.log.events, index) as FileChange;
-    if (change.by === "shell")
-      shells.set(change.path, ` ${c.subtle("·")} ${c.muted(whileRan(change.tool))}`);
-    if (change.by !== "restore" && !earliest.has(change.path)) earliest.set(change.path, change);
-  }
-  let files = 0;
-  let added = 0;
-  let removed = 0;
-  for (const change of earliest.values()) {
-    const diff = sessionDiff(store, change);
-    if (diff === undefined) continue;
-    files++;
-    body.push("");
-    const name = c.bold(c.text(shownPath(change.path, ctx.cwd)));
-    const shell = shells.get(change.path) ?? "";
-    if (typeof diff === "string") {
-      body.push(`${name}${shell}`, c.subtle(`  ${diff}`));
-      continue;
+/** 文件此刻的样子:之后没动过才给出内容的摘要,动过就给一个对不上任何内容的值。 */
+function asLoaded(path: string): DiffFile["version"] {
+  const stamp = () => {
+    const st = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    return st && `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  };
+  const read = () => {
+    try {
+      return stamp();
+    } catch {
+      return "unreadable";
     }
-    const plus = diff.filter((line) => line.kind === "+").length;
-    const minus = diff.filter((line) => line.kind === "-").length;
-    added += plus;
-    removed += minus;
-    body.push(
-      `${name}  ${c.success(`+${plus}`)} ${c.danger(`−${minus}`)}${shell}`,
-      numberedHunks(diff),
-    );
-  }
+  };
+  const loaded = read();
+  return () => (read() === loaded ? diskHash(path) : "changed while the page was open");
+}
+
+/** 一个文件和它的改动:文件名、增删行数、来源说明,下面是各段改动或原因。 */
+function diffFile(
+  ctx: TuiContext,
+  path: string,
+  parts: (DiffLine[] | string)[],
+  notes: string[],
+  version: DiffFile["version"],
+): DiffFile {
+  const { added, removed } = tally([{ parts }]);
+  const name = shownPath(path, ctx.cwd);
+  const counts = parts.some((part) => typeof part !== "string")
+    ? `  ${c.success(`+${added}`)} ${c.danger(`−${removed}`)}`
+    : "";
+  return {
+    path,
+    name,
+    head: `${c.bold(c.text(name))}${counts}${notes.map((note) => ` ${c.subtle("·")} ${c.muted(note)}`).join("")}`,
+    body: parts.map((part) => (typeof part === "string" ? part : numberedHunks(part))),
+    version,
+  };
+}
+
+/** 整个会话或一个回合的一页:合计、各文件,末尾写明哪些改动不在内。 */
+function changesText(
+  ctx: TuiContext,
+  files: { file: DiffFile; parts: (DiffLine[] | string)[] }[],
+  overflows: ShellOverflow[],
+  none: string,
+): DiffPart[] {
   const off = fileHistoryEnabled(ctx.log) ? "" : HISTORY_OFF;
   // 模型常用 shell 改文件:空白页不说明,会被当成“什么都没改”。
   const reason = shellOff(ctx);
   const shell = reason
     ? `Changes made by shell commands are not included; Tab shows the working tree from git.${off ? "" : ` ${reason}`}`
     : "";
-  const notes = overflowNotes(ctx).map((line) => c.subtle(line));
-  if (!files)
+  const notes = overflows.map((event) => c.subtle(overflowNote(event)));
+  if (!files.length)
     return [
-      c.muted(`No file changes recorded in this session.${off}`),
+      c.muted(`${none}${off}`),
       ...(shell || notes.length ? ["", ...(shell ? [c.subtle(shell)] : []), ...notes] : []),
     ];
+  const { added, removed, uncounted } = tally(files);
   return [
-    c.text(`${plural(files, "file")} · +${added} −${removed}`),
-    ...body,
+    c.text(
+      `${plural(files.length, "file")} · ${uncounted === files.length ? "" : `+${added} −${removed}${uncounted ? " · " : ""}`}${uncounted ? `lines of ${uncounted} not counted` : ""}`,
+    ),
+    ...files.flatMap(({ file }) => ["", file]),
     "",
     ...notes,
     c.subtle(`${shell} /files restores a file.${off}`.trim()),
   ];
 }
 
+/**
+ * /diff 的第一页:当前路线上 write 与 edit 改过的、和 shell 命令运行期间变了的文件,会话前对现在。
+ * 只读,不启动 git,不进请求。范围与 /files 相同;恢复写入不算来源,但恢复后的现状照实比较。
+ */
+function sessionPage(ctx: TuiContext): DiffPart[] {
+  const store = ctx.log.recording;
+  if (!store) return [c.muted(NO_HISTORY)];
+  const earliest = new Map<string, FileChange>();
+  const shells = new Map<string, string[]>();
+  for (const index of changesAfter(ctx.log.events, -1)) {
+    const change = changeAt(ctx.log.events, index) as FileChange;
+    if (change.by === "shell") shells.set(change.path, [whileRan(change.tool)]);
+    if (change.by !== "restore" && !earliest.has(change.path)) earliest.set(change.path, change);
+  }
+  const files = [...earliest.values()].flatMap((change) => {
+    const version = asLoaded(change.path);
+    const diff = sessionDiff(store, change);
+    if (diff === undefined) return [];
+    const parts = [diff];
+    const notes = shells.get(change.path) ?? [];
+    return { file: diffFile(ctx, change.path, parts, notes, version), parts };
+  });
+  return changesText(
+    ctx,
+    files,
+    shellOverflows(ctx.log.events),
+    "No file changes recorded in this session.",
+  );
+}
+
+/** 只看一个回合:它第一次改之前对它最后写下的内容。 */
+function turnPage(ctx: TuiContext, turn: Turn): DiffPart[] {
+  const files = turnFiles(ctx.log, turn).map(({ path, shell, parts, around, version }) => ({
+    file: diffFile(
+      ctx,
+      path,
+      parts,
+      [...(shell === undefined ? [] : [whileRan(shell)]), ...around],
+      () => version,
+    ),
+    parts,
+  }));
+  return changesText(
+    ctx,
+    files,
+    overflowsIn(ctx.log, turn),
+    "This turn changed files and put them back; nothing differs.",
+  );
+}
+
+/** 回合由什么开始。 */
+function turnTitle(event: AgentEvent | undefined, room: number): string {
+  switch (event?.type) {
+    case "user/message":
+      return `“${truncateToWidth(oneLine(shownText(event.text), 200), Math.max(1, room - 2))}”`;
+    case "task/report":
+      return "background report";
+    case "context/drop":
+      return "retry";
+    default:
+      return "automatic message";
+  }
+}
+
+/** 会话页:缺省是整个会话;[ 与 ] 在改过文件的回合之间走,走过最后一个回到整个会话。 */
+function sessionPages(ctx: TuiContext, start: number | undefined): DiffPage {
+  const { turns, total } = changedTurns(ctx.log);
+  let at = turns.findIndex(({ from }) => from === start);
+  if (at < 0) at = turns.length;
+  const loaded = new Map<number, DiffPart[]>();
+  const keys = () => pairLabel("app.diff.previousTurn", "app.diff.nextTurn");
+  return {
+    name: "This session",
+    parts() {
+      const turn = turns[at];
+      const parts = loaded.get(at) ?? (turn ? turnPage(ctx, turn) : sessionPage(ctx));
+      loaded.set(at, parts);
+      return parts;
+    },
+    line(width) {
+      const turn = turns[at];
+      if (!turns.length) return "";
+      if (!turn)
+        return truncateToWidth(
+          `${c.text("All turns")}${c.subtle(` · ${keys()} one turn at a time`)}`,
+          width,
+        );
+      const head = `Turn ${turn.n} of ${total} · `;
+      const tail = ` · ${keys()} turn · ${keyLabel("app.diff.allTurns")} all`;
+      const name = turnTitle(ctx.log.at(turn.from), width - visibleWidth(head + tail));
+      return truncateToWidth(`${c.text(head + name)}${c.subtle(tail)}`, width);
+    },
+    key(data) {
+      if (pressed(data, "app.diff.previousTurn")) at = Math.max(0, at - 1);
+      else if (pressed(data, "app.diff.nextTurn")) at = Math.min(turns.length, at + 1);
+      else if (pressed(data, "app.diff.allTurns")) at = turns.length;
+      else return false;
+      return true;
+    },
+  };
+}
+
+const shownText = (text: string) => visibleFormatChars(plainDisplayText(text));
 const shownPath = (path: string, cwd: string) =>
-  visibleFormatChars(plainDisplayText(displayPath(path, cwd)).replace(/\s/g, " "));
+  shownText(displayPath(path, cwd)).replace(/\s/g, " ");
 
 /** 本会话改过的文件:文件历史的记录(含 shell 命令运行期间变了的),加上成功返回的 write/edit 调用(文件历史关着时也认得)。 */
 function sessionPaths(ctx: TuiContext): Set<string> {
@@ -456,59 +579,93 @@ function fileSize(full: string): string | undefined {
   }
 }
 
-/** 工作树页的正文:三组文件,每个文件标出是不是本会话改的。 */
-function treeText(ctx: TuiContext, root: string, tree: WorkingTree): PagePart[] {
+/** git 读出来的几组文件,每个标出是不是本会话改的;where 写在合计后面。 */
+function gitFiles(
+  ctx: TuiContext,
+  root: string,
+  groups: { name?: string; files: TreeFile[] }[],
+  where: string,
+): DiffPart[] {
   const mine = sessionPaths(ctx);
-  const body: PagePart[] = [];
-  let files = 0;
-  let added = 0;
-  let removed = 0;
-  for (const key of ["staged", "unstaged", "untracked"] as const) {
-    const list = tree[key];
-    if (!list.length) continue;
-    body.push("", c.bold(c.text(`${SECTION_NAMES[key]} · ${plural(list.length, "file")}`)));
-    for (const [i, file] of list.entries()) {
+  const body: DiffPart[] = [];
+  for (const { name, files } of groups) {
+    if (!files.length) continue;
+    body.push("");
+    if (name) body.push(c.bold(c.text(`${name} · ${plural(files.length, "file")}`)));
+    for (const [i, file] of files.entries()) {
       if (i > 0) body.push("");
-      files++;
-      added += file.added;
-      removed += file.removed;
       const full = join(root, file.path);
-      const marker = mine.has(realPath(full))
-        ? c.notice("this session")
-        : c.subtle("outside this session");
-      const status = key === "untracked" ? "" : `${file.status} `;
+      const path = realPath(full);
+      const marker = mine.has(path) ? c.notice("this session") : c.subtle("outside this session");
+      const status = file.status === "?" ? "" : `${file.status} `;
       const size = file.hunks || file.added || file.removed ? undefined : fileSize(full);
-      body.push(
-        `${c.text(`${status}${shownPath(full, ctx.cwd)}`)}  ${size ? c.muted(size) : `${c.success(`+${file.added}`)} ${c.danger(`−${file.removed}`)}`} ${c.subtle("·")} ${marker}`,
-      );
-      if (file.note) body.push(c.subtle(`  ${visibleFormatChars(plainDisplayText(file.note))}`));
-      if (file.hunks) body.push(file.hunks);
+      const shown = shownPath(full, ctx.cwd);
+      body.push({
+        path,
+        name: shown,
+        head: `${c.text(`${status}${shown}`)}  ${size ? c.muted(size) : `${c.success(`+${file.added}`)} ${c.danger(`−${file.removed}`)}`} ${c.subtle("·")} ${marker}`,
+        body: [...(file.note ? [shownText(file.note)] : []), ...(file.hunks ? [file.hunks] : [])],
+        version: asLoaded(full),
+      });
     }
   }
-  if (!files) return [c.muted("Working tree clean: nothing staged, unstaged or untracked.")];
+  const all = groups.flatMap(({ files }) => files);
+  const sum = (key: "added" | "removed") => all.reduce((total, file) => total + file[key], 0);
   return [
-    c.text(`${plural(files, "file")} · +${added} −${removed} · git in ${root}`),
+    c.text(`${plural(all.length, "file")} · +${sum("added")} −${sum("removed")} · ${where}`),
     ...body,
     "",
+  ];
+}
+
+/** 工作树页的正文:已暂存、未暂存与未跟踪三组。 */
+function treeText(ctx: TuiContext, root: string, tree: WorkingTree): DiffPart[] {
+  const groups = (["staged", "unstaged", "untracked"] as const).map((key) => ({
+    name: SECTION_NAMES[key],
+    files: tree[key],
+  }));
+  if (!groups.some(({ files }) => files.length))
+    return [c.muted("Working tree clean: nothing staged, unstaged or untracked.")];
+  return [
+    ...gitFiles(ctx, root, groups, `git in ${root}`),
     c.subtle(
       "Read with git diff --cached, git diff and git ls-files when you opened this page. Nothing is sent to the model.",
     ),
   ];
 }
 
+/** 分支页的正文:合并基准到工作树。 */
+function branchText(ctx: TuiContext, root: string, changes: BranchChanges): DiffPart[] {
+  const since = `since ${shownText(changes.base)} at ${changes.commit.slice(0, 8)}`;
+  const untracked = changes.untracked
+    ? ` ${plural(changes.untracked, "untracked file")} not included; see Working tree.`
+    : "";
+  if (!changes.files.length) return [c.muted(`No changes ${since}, committed or not.${untracked}`)];
+  return [
+    ...gitFiles(ctx, root, [{ files: changes.files }], since),
+    c.subtle(
+      `From the last commit shared with ${shownText(changes.base)} to the working tree, committed or not.${untracked} /review base REF reviews against any commit.`,
+    ),
+  ];
+}
+
 /**
- * 工作树页:切到它时才过门槛并运行 git;门槛不过时一个进程都不启动,只说原因。
+ * 由 git 读出的一页:切到它时才过门槛并运行 git;门槛不过时一个进程都不启动,只说原因。
  * 读完之前离开这一页或关掉对话框,git 被中止,下次切回来重读。
  */
-function workingTreePage(ctx: TuiContext): {
-  parts: () => readonly PagePart[];
-  open: () => void;
-  leave: () => void;
-} {
-  let parts: PagePart[] = [c.muted("Reading git…")];
+function gitPage(
+  ctx: TuiContext,
+  name: string,
+  read: (
+    repo: GitRepo,
+    git: GitRunOptions,
+  ) => Promise<{ ok: true; parts: DiffPart[] } | { ok: false; message: string }>,
+): DiffPage & { leave: () => void } {
+  let parts: DiffPart[] = [c.muted("Reading git…")];
   let opened = false;
   let reading: AbortController | undefined;
   return {
+    name,
     parts: () => parts,
     open() {
       if (opened) return;
@@ -520,10 +677,10 @@ function workingTreePage(ctx: TuiContext): {
       }
       const control = new AbortController();
       reading = control;
-      void workingTree(access, { ...ctx.deps.git, signal: control.signal }).then((result) => {
+      void read(access, { ...ctx.deps.git, signal: control.signal }).then((result) => {
         if (control.signal.aborted) return;
         reading = undefined;
-        parts = result.ok ? treeText(ctx, access.root, result.tree) : [c.danger(result.message)];
+        parts = result.ok ? result.parts : [c.danger(result.message)];
         if (ctx.active()) ctx.tui.requestRender();
       });
     },
@@ -536,65 +693,62 @@ function workingTreePage(ctx: TuiContext): {
   };
 }
 
-/** 两页并列,Tab 切换;每页各自滚动。 */
-function pagedReview(
-  ctx: TuiContext,
-  pages: {
-    name: string;
-    parts: () => readonly PagePart[];
-    open?: () => void;
-    leave?: () => void;
-  }[],
-): Component {
-  let current = 0;
-  // 每次重画都会来取正文:内容与宽度没变就用上次排好的,长 diff 滚动时不重排。
-  const laidOut = (page: (typeof pages)[number]) => {
-    let last: { parts: readonly PagePart[]; width: number; text: string } | undefined;
-    return (width: number) => {
-      const parts = page.parts();
-      if (last?.parts !== parts || last.width !== width)
-        last = { parts, width, text: pageText(parts, width) };
-      return last.text;
-    };
-  };
-  const views = pages.map((page, index) =>
-    textReview(
-      ctx,
-      [
-        ...pages.map((p, i) =>
-          i === index ? selectedText(`[${p.name}]`) : c.muted(` ${p.name} `),
-        ),
-        c.subtle(` ${keyLabel("tui.input.tab")} switches`),
-      ].join(" "),
-      laidOut(page),
-    ),
-  );
-  return {
-    invalidate() {},
-    render: (width) => (views[current] as Component).render(width),
-    handleInput(data) {
-      if (pressed(data, "tui.input.tab")) {
-        pages[current]?.leave?.();
-        current = (current + 1) % views.length;
-        pages[current]?.open?.();
-        ctx.tui.requestRender();
-        return;
-      }
-      (views[current] as Component).handleInput?.(data);
-    },
-  };
+/** 每份会话自己的批注,只在内存里:关掉 /diff 还在,换会话不串,退出就没有。 */
+const commentsOf = new WeakMap<EventLog, DiffComments>();
+
+/** 批注接在草稿后面。以 ! 开头的草稿改按聊天发:引用的代码行不能当命令跑。 */
+function insertComments(ctx: TuiContext, comments: DiffComments): void {
+  const draft = ctx.editor.getExpandedText();
+  const text = commentsText(comments.list);
+  // 目录外的文件是绝对路径,放在最前面会被读成命令。
+  const lead = draft.trim()
+    ? `${draft}${draft.endsWith("\n") ? "\n" : "\n\n"}`
+    : text.startsWith("/")
+      ? "Comments on the changes:\n\n"
+      : "";
+  ctx.editor.setText(lead + text);
+  if (shellInput(ctx.editor.getExpandedText())) ctx.view.shellAsText = true;
+  comments.list = [];
 }
 
-/** /diff:第一页是本会话的改动(不启动 git);Tab 切到工作树页,受信项目里才运行 git。 */
-export function diffCommand(ctx: TuiContext): void {
-  const session = sessionPage(ctx);
-  const tree = workingTreePage(ctx);
-  // 对话框关闭(含界面停止时的关闭)中止还在跑的 git。
+/**
+ * /diff:第一页是本会话的改动(不启动 git);Tab 切到工作树页与分支页,受信项目里才运行 git。
+ * turn 是回合开始的事件:从回合结束行点进来时直接看那一回合。
+ */
+export function diffCommand(ctx: TuiContext, turn?: number): void {
+  const pages = [
+    sessionPages(ctx, turn),
+    gitPage(ctx, "Working tree", async (repo, git) => {
+      const result = await workingTree(repo, git);
+      return result.ok ? { ok: true, parts: treeText(ctx, repo.root, result.tree) } : result;
+    }),
+    gitPage(ctx, "Branch", async (repo, git) => {
+      const result = await branchChanges(repo, git);
+      return result.ok ? { ok: true, parts: branchText(ctx, repo.root, result.changes) } : result;
+    }),
+  ];
+  const comments = commentsOf.get(ctx.log) ?? { list: [] };
+  commentsOf.set(ctx.log, comments);
+  const check = () => {
+    const now = new Map(comments.list.map(({ path }) => [path, diskHash(path)]));
+    for (const comment of comments.list) comment.older = now.get(comment.path) !== comment.version;
+  };
+  check();
   ctx.dialog.open(
-    pagedReview(ctx, [
-      { name: "This session", parts: () => session },
-      { name: "Working tree", ...tree },
-    ]),
-    tree.leave,
+    new DiffView(pages, comments, {
+      rows: () => ctx.deps.terminal.rows,
+      changed: () => ctx.tui.requestRender(),
+      close: () => ctx.dialog.close(),
+      check,
+      insert() {
+        check();
+        insertComments(ctx, comments);
+        ctx.dialog.close();
+      },
+    }),
+    // 对话框关闭(含界面停止时的关闭)中止还在跑的 git。
+    () => {
+      for (const page of pages) page.leave?.();
+    },
   );
 }

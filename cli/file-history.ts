@@ -95,7 +95,7 @@ export function fileHistoryEnabled(log: EventLog): boolean {
   return enabled.get(log)?.on ?? true;
 }
 
-const hash = (bytes: Buffer | null): string | null =>
+export const hash = (bytes: Buffer | null): string | null =>
   bytes ? createHash("sha256").update(bytes).digest("hex") : null;
 export const label = (path: string) => `file before ${path}`;
 
@@ -188,11 +188,12 @@ const fileEvent = (event: AgentEvent | undefined, kind: string) =>
 export const changeAt = (events: readonly AgentEvent[], index: number) =>
   fileEvent(events[index], "change") as FileChange | undefined;
 
+export const overflowAt = (events: readonly AgentEvent[], index: number) =>
+  fileEvent(events[index], "overflow") as ShellOverflow | undefined;
+
 /** 当前路线上改动太多而没有逐个记的 shell 调用。 */
 export function shellOverflows(events: readonly AgentEvent[]): ShellOverflow[] {
-  return [...history(events).entries()].flatMap(
-    ([, event]) => (fileEvent(event, "overflow") as ShellOverflow | undefined) ?? [],
-  );
+  return [...history(events).entries()].flatMap(([index]) => overflowAt(events, index) ?? []);
 }
 
 /** 当前路线上位置之后的文件写入;position 为 -1 表示整条路线。 */
@@ -573,11 +574,21 @@ export function sessionDiff(
   } catch (error) {
     return `Cannot read it: ${errorMessage(error)}`;
   }
+  return contentDiff(before, after, limit);
+}
+
+export const tooLarge = (limit: number) => `Content not shown: over ${limit / 1024} KiB.`;
+
+/** 两段内容的逐行改动;相同返回 undefined,不能逐行比较的给一句说明。null 表示文件不存在。 */
+export function contentDiff(
+  before: Buffer | null,
+  after: Buffer | null | "too large",
+  limit = DEFAULT_BYTES,
+): DiffLine[] | string | undefined {
   if (after !== "too large" && (after === before || (after && before?.equals(after))))
     return undefined;
   const sides = [before, after].filter((side): side is Buffer => Buffer.isBuffer(side));
-  if (after === "too large" || sides.some((side) => side.length > limit))
-    return `Content not shown: over ${limit / 1024} KiB.`;
+  if (after === "too large" || sides.some((side) => side.length > limit)) return tooLarge(limit);
   if (sides.some((side) => side.subarray(0, 8192).includes(0)))
     return "Content not shown: binary file.";
   // 空文件没有行,和没有文件一样按整份增删。

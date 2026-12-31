@@ -22,7 +22,7 @@ While Clarook works, the mark in the header breathes and a light sweeps across t
 
 While a tool runs, the status line ends with how long it has been running, such as `Tools · bash (1 pending) · 18s`. With several tools at once, it shows the longest.
 
-When a turn took 10 seconds or more, one quiet line follows it: `Done in 42s · 14:05 · 6 requests · ≈$0.031`. The clock time is when the turn ended, with the date if that was not today. A turn you interrupted says `Interrupted after`, a failed request says `Failed after`, and a turn stopped by a limit or by the end of the process says `Stopped after`. Shorter turns get no line. Messages you queue while the turn runs belong to the same line; a background report that wakes the agent later gets its own.
+When a turn took 10 seconds or more, one quiet line follows it: `Done in 42s · 14:05 · 6 requests · ≈$0.031 · 2 files +3 −1`. The clock time is when the turn ended, with the date if that was not today. A turn you interrupted says `Interrupted after`, a failed request says `Failed after`, and a turn stopped by a limit or by the end of the process says `Stopped after`. The last part says how many files the turn changed and how many lines it added and removed; click the line to open that turn in `/diff`. A turn that changed no files leaves it out. Shorter turns get no line. Messages you queue while the turn runs belong to the same line; a background report that wakes the agent later gets its own.
 
 The requests are the main session's, including automatic compaction. The cost uses the same estimate as the status bar and adds a second part for the sub-agents started during the turn, such as `≈$0.031 + sub $0.081`, even when a background one finishes later. `/btw`, goal checks, cache warming and a manual `/compact` are not part of a turn. Without a price or complete usage, the cost is left out. A narrow terminal drops the parts that do not fit. The line is computed from the session file, so it is the same when you reopen the session.
 
@@ -119,7 +119,7 @@ Application keys are named actions. `/help keys` lists every action with its cur
 { "keybindings": { "app.inspector": "ctrl+y", "app.clipboard.pasteImage": ["alt+v"], "app.images": [] } }
 ```
 
-Keys inside the inspector, the context workbench, the task panel, the session picker, settings and other dialogs are named actions too (`app.inspector.*`, `app.tasks.*`, `app.session.*`, `app.settings.search`, `app.list.*`, `app.view.*`); list navigation follows `tui.select.*`. An action that only works inside one screen may share a key with a main-screen action, but not with quit, save, palette, inspector or context.
+Keys inside the inspector, the context workbench, the task panel, the session picker, settings and other dialogs are named actions too (`app.inspector.*`, `app.tasks.*`, `app.session.*`, `app.settings.search`, `app.list.*`, `app.view.*`, `app.diff.*`); list navigation follows `tui.select.*`. An action that only works inside one screen may share a key with a main-screen action, but not with quit, save, palette, inspector or context.
 
 A value replaces the default for that action. A list binds several keys and an empty list disables the action. Write keys as `modifier+key` with `ctrl`, `shift`, `alt` or `super`, for example `ctrl+shift+x`, `alt+enter`, `shift+pageUp` or `f5`. The editor's own `tui.*` actions, such as `tui.editor.undo` or `tui.input.newLine`, use the same map. Hints on screen follow your bindings; setting notes and `--help` text name the default keys.
 

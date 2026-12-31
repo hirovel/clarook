@@ -860,7 +860,7 @@ export default () => ({ commands: [{
         resolveKeybindings({
           "app.inspector": "ctrl+y",
           "app.images": [],
-          "app.view.cycle": "v",
+          "app.view.cycle": "w",
           "app.tools.expand": "alt+o",
           "app.thinking.toggle": "alt+j",
           "tui.altScreen.previousPrompt": "alt+up",
@@ -893,9 +893,9 @@ export default () => ({ commands: [{
       // 检视器内部的换视图键也跟着绑定:原来的 Tab 不再换,新键换到事件视图,提示写新键。
       const view = () => app.inspector.lines(100).map(stripAnsi).join("\n");
       term.feed("\t");
-      expect(view()).toContain("v events");
+      expect(view()).toContain("w events");
       expect(view()).not.toContain("1–5 filter");
-      term.feed("v");
+      term.feed("w");
       expect(view()).toContain("1–5 filter");
       term.feed("\x19");
       expect(app.inspector.isOpen()).toBe(false);

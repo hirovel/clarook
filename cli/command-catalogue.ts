@@ -28,7 +28,10 @@ const BUILTIN_COMMANDS = [
     description: "Look inside: requests, events, context, usage, prompt, tools, sessions",
     readOnly: true,
   },
-  { name: "diff", description: "What write and edit changed in files this session, as diffs" },
+  {
+    name: "diff",
+    description: "What changed in files: this session, one turn, the working tree or the branch",
+  },
   {
     name: "files",
     description: "Restore files changed by write and edit, or undo the last restore",

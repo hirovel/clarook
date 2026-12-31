@@ -6,7 +6,6 @@ import { keyLabel } from "./keybindings.js";
 import { fileUrl, osc8 } from "./terminal-extras.js";
 import { c, G, selectedText } from "./theme.js";
 import { type DiffLine, diffLines, hunks, type NumberedLine, numberedDiff } from "./tools/diff.js";
-import { hangLine } from "./tui-block.js";
 import { stripTerminalSequences, visibleFormatChars } from "./ui/index.js";
 
 /** 回执的行首记号:说明用 ·,出错用 ✗。正文从第 3 列起,多行时后面的行也缩到这一列。 */
@@ -46,8 +45,9 @@ export function plainDisplayText(text: string): string {
   return cleanPasteText(text).replace(/\r\n?/g, "\n");
 }
 
-/** 文件内容的一行:diff 与 write 预览共用。 */
-const contentLine = (text: string) => visibleFormatChars(plainDisplayText(text));
+/** 文件内容的一行:diff 与 write 预览共用。CRLF 文件的行尾不另起一行。 */
+export const contentLine = (text: string) =>
+  visibleFormatChars(plainDisplayText(text.replace(/\r$/, "")));
 
 /** 原文阅读保留控制字符的可见表示;LF/Tab 留给排版,精确核对仍用 JSON 或原文复制。 */
 export function visibleSourceText(text: string): string {
@@ -131,18 +131,23 @@ function diffText(lines: DiffLine[]): string[] {
 
 /**
  * 带行号的改动段,编辑卡片与 /diff 共用:行号右对齐、最淡色,增行与上下文写新行号,删行写旧行号;段与段之间一行 …。
- * 给宽度时长行折行,续行回到正文的列。
  */
-export function numberedText(parts: NumberedLine[][], wrapAt?: number): string[] {
-  const width = String(parts.flat().reduce((most, { line }) => Math.max(most, line), 0)).length;
+export function numberedText(parts: NumberedLine[][]): string[] {
+  const digits = lineDigits(parts);
   return parts.flatMap((part, i) => [
-    ...(i > 0 ? [c.subtle(`${" ".repeat(width)} …`)] : []),
-    ...part.flatMap(({ kind, text, line, noNewline }) => {
-      const paint = kind === "-" ? DEL : kind === "+" ? ADD : c.subtle;
-      const shown = `${c.subtle(String(line).padStart(width))} ${paint(`${kind} ${contentLine(text)}${noNewline ? "  (no newline at end of file)" : ""}`)}`;
-      return wrapAt === undefined ? [shown] : hangLine(shown, wrapAt, width + 3);
-    }),
+    ...(i > 0 ? [hunkGap(digits)] : []),
+    ...part.map((line) => numberedRow(line, digits)),
   ]);
+}
+
+/** 行号那一列要几位。 */
+export const lineDigits = (parts: NumberedLine[][]): number =>
+  String(parts.flat().reduce((most, { line }) => Math.max(most, line), 0)).length;
+export const hunkGap = (digits: number): string => c.subtle(`${" ".repeat(digits)} …`);
+/** 改动段里的一行;正文从第 digits + 3 列起。 */
+export function numberedRow({ kind, text, line, noNewline }: NumberedLine, digits: number): string {
+  const paint = kind === "-" ? DEL : kind === "+" ? ADD : c.subtle;
+  return `${c.subtle(String(line).padStart(digits))} ${paint(`${kind} ${contentLine(text)}${noNewline ? "  (no newline at end of file)" : ""}`)}`;
 }
 
 /** 已经写进文件的改动:带行号与上下文。 */
