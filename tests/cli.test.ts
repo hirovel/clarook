@@ -1122,7 +1122,8 @@ describe("真实入口(子进程)", () => {
     const planted = "\x1b]52;c;QQ==\x07\u009d2;x";
     const foreign = join(tmp, "foreign.jsonl");
     const call = { id: "c", name: `read${planted}`, args: {} };
-    const at = "2026-12-01T00:00:00.000Z";
+    // 晚于下面建锁的时刻:Windows 总记建立时间,锁比事件新就算上一个进程留下的,不写在跑的工具。
+    const at = new Date(Date.now() + 3_600_000).toISOString();
     writeFileSync(
       foreign,
       `${[

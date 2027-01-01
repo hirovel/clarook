@@ -3107,6 +3107,9 @@ describe("命名、白黑名单、内容转换、审批规则、配置", () => {
     try {
       const gaveUp = async (rejected: string) => {
         const failure = bearer.refresh(undefined, rejected).catch((error: Error) => error);
+        // 锁的心跳随假时钟触发。与建锁在同一毫秒时,macOS 会把目录的建立时间改早,锁就认不出是自己的。
+        const locking = Date.now();
+        while (Date.now() <= locking) await new Promise((next) => setImmediate(next));
         await vi.advanceTimersByTimeAsync(15_000);
         expect(await failure).toBeInstanceOf(McpUnavailableError);
         expect(await failure).toMatchObject({
