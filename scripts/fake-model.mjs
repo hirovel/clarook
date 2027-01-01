@@ -7,7 +7,7 @@
 // 含 "(派)" 时调一次子 agent 工具 task,让 /tasks 有一条记录。
 // 含 "(派慢)" 时派一个先等 8 秒的子 agent,够在 /tasks 里给它写一句话;
 // 含 "(问)" 时调 slow 服务器的 ask 工具,它会向用户要输入;
-// 含 "(久)" 时用 bash 起一个留在后台的进程再等 11 秒,让工具用时、回合结束行与 /tasks 的进程行有内容。
+// 含 "(久)" 时先写 long-turn.md,再用 bash 起一个留在后台的进程再等 11 秒,让工具用时、回合结束行与 /tasks 的进程行有内容。
 // 用法:node scripts/fake-model.mjs [端口]   缺省 4111
 // FAKE_FIRST_MS=300 让每个回答的第一块晚 300 毫秒出来,用来对照时间线页的等首字一段。
 import { createServer } from "node:http";
@@ -165,7 +165,8 @@ const server = createServer((req, res) => {
       return say("子任务已经交出去了,结果见上。");
     }
     if (String(lastUser).includes("(久)")) {
-      if (afterUser === 0)
+      if (afterUser === 0) return step("write", { path: "long-turn.md", content: "one\n" });
+      if (afterUser === 1)
         return step("bash", { command: "sleep 600 > /dev/null 2>&1 & sleep 11" });
       return say("服务已经在后台运行。");
     }

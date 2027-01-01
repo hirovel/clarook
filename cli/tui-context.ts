@@ -226,7 +226,9 @@ export type TuiContext = {
   extensionComponents: Set<{ dispose(): void }>;
   draftImages: ImageInput[];
   /** 排队中的消息当时打的字与附的图:队列里存的是展开了 @文件 与模板的正文,放回输入框要用原来的。 */
-  typed: Map<string, { text: string; images: ImageInput[] }>;
+  typed: Map<string, { text: string; images: ImageInput[]; calls: readonly string[] }>;
+  /** 草稿是几条一起取回拼成的:其中的模板与技能调用。命令只认开头,发送时靠它逐条展开;草稿清空就没有了。 */
+  recalled: readonly string[];
   /** 正在读剪贴板,或在读取、缩放附上的图片;abort 停下它。 */
   inputReading: AbortController | undefined;
   templates: PromptTemplate[];

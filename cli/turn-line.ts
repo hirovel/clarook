@@ -4,14 +4,14 @@ import { usageTotals } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest, isSideRequest } from "../src/events.js";
 import type { TaskSessions } from "../src/subagent.js";
 import { fmtDuration, plural } from "./inspector-format.js";
-import { c } from "./theme.js";
+import { c, G } from "./theme.js";
 import { childRuns, claimedMessages, missingChild, partCost, startedBy } from "./timeline.js";
 import { Block } from "./tui-block.js";
 import type { TuiContext } from "./tui-context.js";
 import { diffCommand } from "./tui-files.js";
 import { childCost, costWithSub, fitParts, spendPrice } from "./tui-status.js";
-import { turnsSeen, turnTotals } from "./turn-changes.js";
-import type { Component } from "./ui/index.js";
+import { type CommandEnd, ranAfterChange, turnsSeen, turnTotals } from "./turn-changes.js";
+import { type Component, visibleWidth } from "./ui/index.js";
 
 /** 短于这个时长的回合不留行:人一直看着,多一行只是占地方。 */
 const SHOWN_FROM_MS = 10_000;
@@ -78,6 +78,23 @@ function endedAt(at: number, today: Date): string {
   const month = d.toLocaleString("en-US", { month: "short" });
   const year = d.getFullYear() === today.getFullYear() ? "" : ` ${d.getFullYear()}`;
   return `${month} ${d.getDate()}${year}, ${clock}`;
+}
+
+/** 与工具卡同一套记号:成功淡色,失败用朱,结果不明用副色的问号。 */
+const ENDS: Record<CommandEnd, () => string> = {
+  ok: () => G.ok,
+  failed: () => c.danger(G.err),
+  unknown: () => c.notice("?"),
+  running: () => "left running",
+};
+
+/** 改完文件之后跑了几条命令、最后一条怎样。只说跑了什么,不说改对了没有。 */
+function ranAfter(ran: ReturnType<typeof ranAfterChange>): string {
+  if (!ran) return "";
+  if (!ran.last) return "then no commands";
+  const end = ENDS[ran.last]();
+  if (ran.commands > 1) return `then ${ran.commands} commands, last ${end}`;
+  return `then 1 command${ran.last === "running" ? "," : ""} ${end}`;
 }
 
 export class TurnLines {
@@ -248,26 +265,29 @@ export class TurnLines {
     const duration = ended - time(this.events[turn.start]);
     if (!(duration >= SHOWN_FROM_MS)) return;
     const { requests, cost } = this.account(turn, ended);
-    const files = this.files(turn);
+    const changes = this.changes(turn);
     const line = new Block(
-      (width) =>
-        c.subtle(
-          fitParts(
-            [
-              `${turn.outcome ?? "Stopped after"} ${fmtDuration(duration)}`,
-              endedAt(ended, new Date()),
-              plural(requests, "request"),
-              cost ?? "",
-              files(),
-            ],
-            width,
-          ),
-        ),
+      (width) => {
+        const { files, ran } = changes();
+        const head = `${turn.outcome ?? "Stopped after"} ${fmtDuration(duration)}`;
+        const at = endedAt(ended, new Date());
+        const sent = plural(requests, "request");
+        const spent = cost ?? "";
+        // 放不下时先省请求数,再省时刻:改完之后跑没跑过更要紧。还放不下就省这一段,它不脱离文件段单独出现。
+        const full = [
+          [head, at, sent, spent, files, ran],
+          [head, at, spent, files, ran],
+          [head, spent, files, ran],
+        ]
+          .map((parts) => parts.filter(Boolean).join(" · "))
+          .find((line) => ran && visibleWidth(line) <= width);
+        return c.subtle(full ?? fitParts([head, at, sent, spent, files], width));
+      },
       // 改了几行要读副本再比较:这一行没露出来就不算。
       { rows: () => 1 },
     );
     line.onClick = () => {
-      if (!files()) return false;
+      if (!changes().files) return false;
       diffCommand(this.ctx, turn.start);
       return true;
     };
@@ -276,12 +296,15 @@ export class TurnLines {
     root.insertAfter(turn.anchor, line, turn.last);
   }
 
-  /** 这一回合改了几个文件、几行。算过就记着,折行与重画不再读盘。 */
-  private files(turn: Turn): () => string {
-    let known: string | undefined;
+  /** 这一回合改了几个文件、几行,改完之后跑了什么。算过就记着,折行与重画不再读盘。 */
+  private changes(turn: Turn): () => { files: string; ran: string } {
+    let known: { files: string; ran: string } | undefined;
     return () => {
+      if (known) return known;
       const { log } = this.ctx;
-      known ??= turnTotals(log, { from: turn.start, to: turn.end ?? log.events.length });
+      const span = { from: turn.start, to: turn.end ?? log.events.length };
+      const files = turnTotals(log, span);
+      known = { files, ran: files && ranAfter(ranAfterChange(log, span)) };
       return known;
     };
   }

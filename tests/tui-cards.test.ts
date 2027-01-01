@@ -283,6 +283,54 @@ describe("屏幕:完整 turn、卡片、折叠、diff、错误、打断", () => 
     expect(doc(unpriced)).not.toContain("≈$");
     expect(unpriced.exitSummary()).toBe("Session: 1 request · 1.0k in · 10 out tokens");
     unpriced.stop();
+
+    // 输入的构成与最贵的结果:花费跟着开关走,没有价格只写 token,估算超过报数时不写占比。
+    const at = "";
+    const carried = (inputTokens: number) => {
+      const log = new EventLog();
+      log.append({ type: "session/start", at, model: "m", system: "s" });
+      for (const id of ["one", "two"]) {
+        const toolCalls = [{ id, name: "echo", args: { command: `run ${id}` } }];
+        const callEvent = log.append({
+          type: "assistant/message",
+          at,
+          text: "",
+          toolCalls,
+          stopReason: "tool",
+        });
+        const fields = { at, callEvent, callId: id, name: "echo", isError: false };
+        log.append({ type: "tool/result", ...fields, content: "x".repeat(8000) });
+        if (id === "two") break;
+        for (let n = 0; n < 2; n++) {
+          const sent = { messages: 1, tools: [], estimatedTokens: 1, reason: "turn" as const };
+          const request = log.append({ type: "request", at, model: "m", ...sent });
+          const usage = { inputTokens, outputTokens: 1 };
+          log.append({ type: "request/usage", at, request, model: "m", usage });
+        }
+      }
+      return log;
+    };
+    const costPage = async (log: EventLog, over: Partial<TuiAppDeps>, width = 120) => {
+      const shown = bootB(scriptedB([]), over, log).app;
+      const page = await inspectPage(shown, "usage", width);
+      shown.stop();
+      const from = page.indexOf("Where the input went");
+      expect(from).toBeGreaterThan(-1);
+      return page.slice(from, page.indexOf("System prompt sections"));
+    };
+    const priced = { price: { input: 1, output: 1 }, showCostEstimate: true };
+    const costly = await costPage(carried(5000), priced);
+    expect(costly).toMatch(/tool results .* 40% +4000 tok/);
+    expect(costly).toMatch(/#1 +≈2\.0k × 2 requests +≈4\.0k tok +≈\$0\.004 +echo +run one/);
+    expect(costly).toMatch(/next +≈2\.0k not sent yet +echo +run two/);
+    expect(await costPage(carried(5000), { ...priced, showCostEstimate: false })).not.toContain(
+      "$",
+    );
+    expect(await costPage(carried(5000), { showCostEstimate: true })).not.toContain("$");
+    const narrow = await costPage(carried(1000), priced, 60);
+    expect(narrow).toContain("≈4.0k tok estimated");
+    expect(narrow).not.toContain("%");
+    expect(narrow.split("\n").filter((line) => visibleWidth(line) > 60)).toEqual([]);
   });
 
   it("记了供应商的用量按它自己的供应商查价:当前模型退回启动时的价格,同名的别家模型不借它的", async () => {

@@ -5,6 +5,7 @@ import type { AgentEvent } from "../src/events.js";
 import { history } from "../src/history.js";
 import type { EventLog } from "../src/log.js";
 import type { ContentRef } from "../src/recording.js";
+import { contentText } from "../src/tool-result.js";
 import {
   changeAt,
   contentDiff,
@@ -15,6 +16,7 @@ import {
   tooLarge,
 } from "./file-history.js";
 import { plural } from "./inspector-format.js";
+import { BACKGROUND_NOTE } from "./tools/bash.js";
 import type { DiffLine } from "./tools/diff.js";
 import { readCurrent } from "./tools/fs.js";
 import { DEFAULT_BYTES } from "./tools/truncate.js";
@@ -310,6 +312,85 @@ export function tally(files: readonly { parts: readonly (DiffLine[] | string)[] 
         }
   }
   return { added, removed, uncounted };
+}
+
+/** 界面里叫命令的那两个工具。用户自己的 ! 命令记成 user/shell,不在内。 */
+const SHELL_TOOLS = new Set(["bash", "powershell"]);
+/** 结果里说明“还有后台进程占着输出”的那一行,两个工具开头相同(cli/tools/bash.ts)。 */
+const STILL_RUNNING = BACKGROUND_NOTE.slice(0, BACKGROUND_NOTE.indexOf("."));
+/** 放到后台的那个 &;2>&1、&> 与 && 不是。 */
+const BACKGROUND = /(?<![&>\\])&(?![&>\d])/g;
+/**
+ * 命令最后一件事是把进程放到后台,之后至多 disown 或打印进程号。输出重定向了的,结果里没有说明,
+ * shell 的成功只说明它启动过。
+ */
+function startsOnly(command: string): boolean {
+  const last = [...command.matchAll(BACKGROUND)].at(-1);
+  return (
+    last !== undefined &&
+    command
+      .slice(last.index + 1)
+      .split(/[;\n|]|&&/)
+      .every((part) => /^\s*(?:$|#|(?:disown|echo)\b)/.test(part))
+  );
+}
+
+/** 最后一条命令怎样:unknown 是被打断、超时或没有结果;running 是它启动的进程留在后台。 */
+export type CommandEnd = "ok" | "failed" | "unknown" | "running";
+
+/**
+ * 这一段里最后一次改动文件之后,模型跑了几条命令、最后一条怎样。代码模式脚本里调用的也算。
+ * 没有改动时是 undefined;最后一次改动就是命令做出、之后没有别的命令时也是:那条命令可能正是测试,不能说没有跑。
+ * 命令从开始执行算起:改动之前开始的不算。没有执行的调用(被拒、参数不对、没轮到就被打断)不算跑过。
+ */
+export function ranAfterChange(
+  log: EventLog,
+  span: Span,
+): { commands: number; last?: CommandEnd } | undefined {
+  const { events } = log;
+  const { changes, overflows } = own(events, span);
+  const change = changes.at(-1);
+  const at = Math.max(change?.index ?? -1, overflows.at(-1)?.index ?? -1);
+  if (at < 0) return undefined;
+  const route = history(events);
+  const index = eventIndex(events);
+  const key = (e: { callEvent?: number; callId: string }) => `${e.callEvent}:${e.callId}`;
+  const results = new Map<string, Extract<AgentEvent, { type: "tool/result" }>>();
+  for (const i of index.between(at, span.to, "tool/result")) {
+    const e = events[i];
+    if (e?.type === "tool/result") results.set(key(e), e);
+  }
+  let commands = 0;
+  let last: CommandEnd | undefined;
+  for (const i of index.between(at, span.to, "tool/arguments")) {
+    const e = events[i];
+    if (e?.type !== "tool/arguments" || !SHELL_TOOLS.has(e.name) || !route.has(i)) continue;
+    const result = results.get(key(e));
+    if (result && result.durationMs === undefined && result.executionEvent === undefined) continue;
+    commands++;
+    const done = result?.executionEvent === undefined ? undefined : events[result.executionEvent];
+    last = commandEnd(
+      result,
+      // 原结果的末行才是说明:给模型的那份后面可能接着附注,或被扩展改写。
+      done?.type === "tool/executed" ? done.content : result?.content,
+      (e.args as { command?: unknown } | null)?.command,
+    );
+  }
+  if (last) return { commands, last };
+  return change?.index === at && change.change.by !== "shell" ? { commands } : undefined;
+}
+
+function commandEnd(
+  result: Extract<AgentEvent, { type: "tool/result" }> | undefined,
+  content: Extract<AgentEvent, { type: "tool/result" }>["content"] = [],
+  command?: unknown,
+): CommandEnd {
+  if (!result || result.outcome === "unknown") return "unknown";
+  if (result.isError) return "failed";
+  const note = contentText(content, { images: true }).trimEnd().split("\n").at(-1);
+  return note?.startsWith(STILL_RUNNING) || (typeof command === "string" && startsOnly(command))
+    ? "running"
+    : "ok";
 }
 
 /** 超过这么多文件只写个数:那一行画的时候才算,不能让一屏卡住。 */

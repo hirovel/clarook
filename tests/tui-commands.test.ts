@@ -1792,6 +1792,7 @@ describe("提交", () => {
       readClipboard: async () => ({ image: testImage }),
       templates: [
         { name: "follow", description: "Follow up", body: "Follow $ARGUMENTS", path: "follow.md" },
+        { name: "pick", description: "Pick one", body: "Pick $1", path: "pick.md" },
       ],
       info: {
         model: "m",
@@ -1861,11 +1862,33 @@ describe("提交", () => {
     hold = true;
     void app.submit("fourth");
     await tick();
-    await app.submit("/follow fifth");
+    await app.submit("/pick fifth");
     app.setDraft("rest");
     term.feed("\x1b");
-    expect(app.draft()).toBe("/follow fifth\n\nrest");
+    expect(app.draft()).toBe("/pick fifth\n\nrest");
     expect(app.agent.pending).toEqual([]);
+    // 一起取回的几条里,每条模板照排队时那样展开:在开头的不吞掉后面的话,再排队取回一次、改了参数也一样。
+    const sent = () => app.agent.pending.map((item) => item.text);
+    release?.();
+    await vi.waitFor(() => expect(app.agent.running).toBe(false));
+    void app.submit("sixth");
+    await tick();
+    term.feed("\r");
+    expect(app.draft()).toBe("");
+    expect(sent()).toEqual(["Pick fifth\n\nrest"]);
+    await app.submit("check the log");
+    await app.command("/follow two\n\nparagraphs");
+    term.feed("\x1b[1;3A");
+    expect(app.draft()).toBe("/pick fifth\n\nrest\n\ncheck the log\n\n/follow two\n\nparagraphs");
+    app.setDraft(app.draft().replace("fifth", "5th"));
+    term.feed("\r");
+    expect(sent()).toEqual(["Pick 5th\n\nrest\n\ncheck the log\n\nFollow two\n\nparagraphs"]);
+    // 清空之后是新草稿:自己打在中间的 /名 照旧是文字。
+    term.feed("\x1b[1;3A");
+    app.setDraft("");
+    app.setDraft("see\n\n/follow me");
+    term.feed("\r");
+    expect(sent()).toEqual(["see\n\n/follow me"]);
     app.stop();
   });
 });

@@ -2122,6 +2122,40 @@ describe("setup data and persistence", () => {
         await reader.app().command("/compact");
         await reader.app().submit("must not run before preparation");
         expect(EventLog.load(reviewFile).events).toEqual(before);
+        // 取消准备后仍是只读:说明怎样接着写,恢复列表里有这份会话自己,选它重新准备就能写。
+        const history = reader.app();
+        const screen = () => reader.app().lines(200).join("\n");
+        const menu = () => reader.app().dialogLines().join("\n");
+        await vi.waitFor(() => expect(menu()).toContain("Review session setup"));
+        const hints = () => screen().split("Choose /session resume").length;
+        const refused = hints();
+        history.dialogInput("\x1b");
+        expect(await reader.ready).toBe(false);
+        expect(reader.app()).toBe(history);
+        const told = hints() - refused;
+        await history.command("/session resume");
+        for (const char of "review-only") history.dialogInput(char);
+        expect(menu()).toContain("1/1");
+        expect(told).toBe(1);
+        history.dialogInput("\r");
+        await vi.waitFor(() => expect(menu()).toContain("Review session setup"));
+        history.dialogInput("\x1b[F");
+        history.dialogInput("\r");
+        await vi.waitFor(() => expect(menu()).toContain("Choose session directory"));
+        history.dialogInput("\x15");
+        history.dialogInput(dir);
+        history.dialogInput("\r");
+        await vi.waitFor(() => expect(reader.app()).not.toBe(history));
+        await vi.waitFor(() => expect(reader.app().agent.active).toBe(true));
+        await reader.app().submit("now it runs");
+        expect(EventLog.load(reviewFile).events).toContainEqual(
+          expect.objectContaining({ type: "user/message", text: "now it runs" }),
+        );
+        // 能写的会话照旧不列自己。
+        await reader.app().command("/session resume");
+        for (const char of "review-only") reader.app().dialogInput(char);
+        expect(menu()).toContain("no match");
+        reader.app().dialogInput("\x1b");
       } finally {
         await reader.close();
       }

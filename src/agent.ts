@@ -39,8 +39,7 @@ import {
   type TurnDeps,
   type TurnOutcome,
 } from "./loop.js";
-import type { Message } from "./messages.js";
-import { compactionState } from "./messages.js";
+import { compactionState, sideMessages } from "./messages.js";
 import { assertNativeSource, type ModelResolver, modelRequestFacts } from "./model.js";
 import type { AssistantTurn, CompleteOptions, EffortLevel, Provider } from "./provider.js";
 import { errorMessage } from "./providers/errors.js";
@@ -288,20 +287,7 @@ export class Agent {
     signal?.throwIfAborted();
     const provider = model?.provider ?? this.provider;
     const effort = model ? model.effort : prepared.effort;
-    // 工具正在执行时,末尾那条带调用的 assistant 还没有结果,协议不允许其后直接跟 user:
-    // 旁问只带到它之前为止,前缀仍与主请求一致。
-    const sofar = prepared.input.messages;
-    let end = sofar.length;
-    for (let i = sofar.length - 1; i >= 0; i--) {
-      const m = sofar[i];
-      if (m?.role !== "assistant" || !m.toolCalls.length) continue;
-      const answered = new Set(
-        sofar.slice(i + 1).flatMap((x) => (x.role === "tool" ? [x.callId] : [])),
-      );
-      if (!m.toolCalls.every((call) => answered.has(call.id))) end = i;
-      break;
-    }
-    const messages: Message[] = [...sofar.slice(0, end), { role: "user", content }];
+    const messages = sideMessages(prepared.input.messages, content);
     const { input, images } = fitImages(
       log.events,
       provider,

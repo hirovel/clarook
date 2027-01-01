@@ -21,12 +21,14 @@ import {
   messageBodyLines,
   requestUsage,
 } from "../cli/inspector-requests.js";
+import { resultCosts } from "../cli/result-costs.js";
 import { type RequestRecording, readRequestRecording } from "../cli/session-records.js";
 import { timelineLines, timelineSummary, turnStarts, turnTimeline } from "../cli/timeline.js";
 import { unusedDefinitions } from "../cli/unused-definitions.js";
 import { analyze } from "../scripts/checkup-report.js";
 import { toolDefinitionTokens } from "../src/context.js";
-import type { AgentEvent } from "../src/events.js";
+import { usageTotals } from "../src/cost.js";
+import type { AgentEvent, Usage } from "../src/events.js";
 import { EventLog } from "../src/log.js";
 import { runTurn } from "../src/loop.js";
 import { CLEARED_PLACEHOLDER, deriveMessages, requestMessages } from "../src/messages.js";
@@ -1317,6 +1319,128 @@ describe("请求检视器", () => {
     // 排序按累计 token。
     const totals = report.rows.map((row) => row.tokens);
     expect(totals).toEqual([...totals].sort((a, b) => b - a));
+  });
+
+  it("工具结果的累计代价:次数与人工数出的相同,压缩、清除、编辑、回退之后按实际带着的算", () => {
+    const at = "";
+    const price = { input: 1, output: 0, cacheRead: 0.1 };
+    const start = () => {
+      const events: AgentEvent[] = [
+        { type: "session/start", at, model: "m", system: "s" },
+        { type: "user/message", at, text: "go" },
+      ];
+      const push = (event: AgentEvent) => events.push(event) - 1;
+      return {
+        events,
+        push,
+        /** 不给用量就是没有返回的请求。 */
+        request: (usage?: Omit<Usage, "outputTokens">, reason: "turn" | "side" = "turn") => {
+          const estimatedTokens = 1;
+          const fields = { at, model: "m", messages: 1, tools: [], estimatedTokens, reason };
+          const request = push({ type: "request", ...fields });
+          if (usage)
+            push({
+              type: "request/usage",
+              at,
+              request,
+              model: "m",
+              usage: { outputTokens: 0, ...usage },
+            });
+          else push({ type: "request/error", at, request, error: "offline" });
+        },
+        /** 一次调用与它的结果;tokens 按 4 字符 1 token。 */
+        result: (id: string, tokens: number) => {
+          const callEvent = push({
+            type: "assistant/message",
+            at,
+            text: "",
+            toolCalls: [{ id, name: "bash", args: { command: id } }],
+            stopReason: "tool",
+          });
+          const fields = { at, callEvent, callId: id, name: "bash", isError: false };
+          return push({ type: "tool/result", ...fields, content: "x".repeat(tokens * 4) });
+        },
+      };
+    };
+    const report = (events: AgentEvent[], priced = true) => {
+      const costs = resultCosts(events, collectRequests(events), () =>
+        priced ? price : undefined,
+      );
+      expect(costs.results + costs.rest - costs.over).toBe(costs.input);
+      // 与逐请求重建的正文核对:同一批请求里工具结果的字数相同;占位文字不算。
+      const sent = collectRequests(events).filter((r) => r.usage && r.request.reason === "turn");
+      const texts = sent.flatMap((r) =>
+        requestMessages(events, r.index).flatMap((m) =>
+          m.role === "tool" ? [contentText(m.content)] : [],
+        ),
+      );
+      const tokens = texts.filter((text) => text !== CLEARED_PLACEHOLDER).map((t) => t.length / 4);
+      expect(costs.results).toBe(tokens.reduce((a, b) => a + b, 0));
+      return {
+        ...costs,
+        table: costs.rows.map((r) => [r.call?.id, r.first, r.size, r.requests, r.tokens]),
+      };
+    };
+
+    const plain = start();
+    plain.request({ inputTokens: 500 }); // #1
+    plain.result("a", 1000);
+    plain.request({ inputTokens: 2000 }); // #2
+    plain.result("b", 2000);
+    plain.request({ inputTokens: 9000 }, "side"); // #3 旁问不算
+    plain.request(); // #4 没有返回:带过,不计价
+    plain.request({ inputTokens: 4000, cacheReadTokens: 3000 }); // #5
+    plain.result("c", 1500);
+    const first = report(plain.events);
+    expect(first.table).toEqual([
+      ["b", 4, 2000, 2, 4000],
+      ["a", 2, 1000, 3, 3000],
+      ["c", undefined, 1500, 0, 0],
+    ]);
+    expect(first).toMatchObject({ requests: 3, unreported: 1, input: 6500, results: 4000 });
+    // b 第一次有用量的请求按未缓存;a 第二次按那次请求四分之三的缓存比例。
+    expect(first.rows[0]?.cost).toBeCloseTo(2000 / 1e6, 12);
+    expect(first.rows[1]?.cost).toBeCloseTo((1000 + 250 + 75) / 1e6, 12);
+    expect(report(plain.events, false).rows.every((row) => row.cost === undefined)).toBe(true);
+
+    const compacted = start();
+    const old = compacted.result("old", 3000);
+    const kept = compacted.result("kept", 1000);
+    compacted.request({ inputTokens: 5000 }); // #1
+    compacted.push({ type: "compaction", at, summary: "s", coversFrom: 2, coversUpTo: old + 1 });
+    compacted.request({ inputTokens: 1500 }); // #2
+    const value = "y".repeat(800);
+    compacted.push({ type: "context/edit", at, target: kept, field: "content", value });
+    compacted.request({ inputTokens: 100 }); // #3 估算 200,比报的多
+    compacted.push({ type: "compaction", at, cleared: [kept] });
+    compacted.request({ inputTokens: 100 }); // #4
+    expect(report(compacted.events).table).toEqual([
+      ["old", 1, 3000, 1, 3000],
+      ["kept", 1, 1000, 3, 2200],
+    ]);
+
+    const routed = start();
+    const branch = routed.result("left", 1000);
+    routed.request({ inputTokens: 1200 }); // #1
+    routed.request({ inputTokens: 1200 }); // #2
+    routed.push({ type: "context/select", at, target: 1 });
+    routed.result("new", 1000);
+    routed.request({ inputTokens: 1100 }); // #3 只带新路线上的
+    const moved = report(routed.events);
+    expect(moved.table).toEqual([
+      ["left", 1, 1000, 2, 2000],
+      ["new", 3, 1000, 1, 1000],
+    ]);
+    // 两条路线的请求都在分母里,与会话总量同一口径。
+    expect(moved.input).toBe(usageTotals(routed.events).inputTokens);
+    routed.push({ type: "context/select", at, target: branch });
+    routed.request({ inputTokens: 800 }); // #4 走回来,接着累计
+    expect(report(routed.events).table[0]).toEqual(["left", 1, 1000, 3, 3000]);
+
+    const overrun = start();
+    overrun.result("big", 1000);
+    overrun.request({ inputTokens: 600 });
+    expect(report(overrun.events)).toMatchObject({ input: 600, results: 1000, rest: 0, over: 400 });
   });
 
   it("没有请求时给出提示而不崩", () => {

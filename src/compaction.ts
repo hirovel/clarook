@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   CHECKPOINT_PROMPTS,
   type CompactionAcceptance,
@@ -251,6 +252,98 @@ export function estimateAfter(
   return estimateInput(deriveMessages(view));
 }
 
+// ---------- 摘要请求的正文:策略发送与提取路线时的核对用同一组函数 ----------
+
+const INSTRUCTIONS_HEAD = "\n\nAdditional instructions from the user for this compaction: ";
+const FOCUS_HEAD = "\n\nAdditional focus: ";
+const STANDALONE_SYSTEM = "You are a conversation compaction assistant.";
+
+/** 摘要要读的消息与各自的位置。旧摘要消息带着旧范围的指针;去掉后再交给摘要模型,新摘要的指针由循环追加。 */
+function summaryRows(events: readonly AgentEvent[], current: Composition) {
+  return current.messages.flatMap((projected, index) => {
+    const source = current.provenance[index]?.event;
+    if (source === undefined) return [];
+    const compacted = events[source]?.type === "compaction";
+    const message =
+      compacted && projected.role === "user"
+        ? { ...projected, content: stripLogPointer(projected.content) }
+        : projected;
+    return [{ message, position: contextPosition(events, source), compacted }];
+  });
+}
+
+/** checkpoint 的转写不含系统提示词与上一份摘要;摘要另放一段。 */
+const checkpointRows = (rows: ReturnType<typeof summaryRows>) =>
+  rows.filter((row) => row.message.role !== "system" && !row.compacted);
+
+/** 一段摘要正文分两半:随消息增长的转写,和它之后的固定文字。说明接在最后。 */
+type SummaryText = (messages: readonly Message[]) => [transcript: string, rest: string];
+const standaloneText: SummaryText = (messages) => [serializeMessages(messages), "\n\n---\n"];
+const turnText: SummaryText = (messages) => [
+  `# Conversation\n${checkpointTranscript(messages)}`,
+  "\n\n# Instructions\n",
+];
+const checkpointText = (summary: string | undefined): SummaryText => {
+  const previous = summary ? `<previous-summary>\n${summary}\n</previous-summary>\n\n` : "";
+  const rest = `\n</conversation>\n\n${previous}`;
+  return (messages) => [`<conversation>\n${checkpointTranscript(messages)}`, rest];
+};
+
+/** 内置摘要模板的全文;都是常量,不含会话内容。 */
+const SUMMARY_PROMPTS: readonly string[] = [
+  ...Object.values(CHECKPOINT_PROMPTS),
+  ...Object.keys(SUMMARY_TEMPLATES).map((id) => summaryPrompt(id as SummaryTemplateId)),
+];
+
+/**
+ * 这份摘要输入能不能由这段事件重算出来:按内置策略的几种调用方式重新组装,逐字相同才算。
+ * 切点不在事件里,由正文反推;模板只认内置的。模板后面可以接用户附加的说明:它是用户打的字,不在事件里,不核对。
+ */
+export function rebuildsSummary(events: readonly AgentEvent[], sent: readonly Message[]): boolean {
+  const last = sent.at(-1);
+  if (last?.role !== "user" || Object.keys(last).length !== 2) return false;
+  const instructed = (text: string) =>
+    SUMMARY_PROMPTS.some((prompt) => {
+      if (!text.startsWith(prompt)) return false;
+      const added = text.slice(prompt.length);
+      return !added || [INSTRUCTIONS_HEAD, FOCUS_HEAD].some((head) => added.startsWith(head));
+    });
+  const assembled = (system: string, text: SummaryText, messages: readonly Message[]) => {
+    if (sent.length !== 2 || !isDeepStrictEqual(sent[0], { role: "system", content: system }))
+      return false;
+    // 多一条消息,转写只在末尾变长:二分出还对得上的最多条数。
+    let low = 0;
+    let high = messages.length;
+    while (low < high) {
+      const middle = (low + high + 1) >>> 1;
+      if (last.content.startsWith(text(messages.slice(0, middle))[0])) low = middle;
+      else high = middle - 1;
+    }
+    const fixed = text(messages.slice(0, low)).join("");
+    return last.content.startsWith(fixed) && instructed(last.content.slice(fixed.length));
+  };
+  const cleared = clearableResults(events);
+  // pipeline 先清除旧工具结果再摘要,清除当时还没有写进日志。
+  const views = cleared ? [[...events, { type: "compaction", at: "", cleared } as AgentEvent]] : [];
+  return [events, ...views].some((view) => {
+    const rows = summaryRows(view, composeContext(view));
+    const all = rows.map((row) => row.message);
+    const spoken = checkpointRows(rows).map((row) => row.message);
+    const turns = spoken.flatMap((message, index) => (message.role === "user" ? [index] : []));
+    const { summary } = compactionState(view);
+    const previous = checkpointText(summary && stripLogPointer(summary));
+    return (
+      (isDeepStrictEqual(all.slice(0, sent.length - 1), sent.slice(0, -1)) &&
+        instructed(last.content)) ||
+      assembled(STANDALONE_SYSTEM, standaloneText, all) ||
+      assembled(CHECKPOINT_PROMPTS.system, previous, spoken) ||
+      turns.some((start, turn) =>
+        assembled(CHECKPOINT_PROMPTS.system, turnText, spoken.slice(start, turns[turn + 1])),
+      )
+    );
+  });
+}
+
 // ---------- 策略一:清除旧工具结果(请求内容有损,本地原文保留,零 LLM 调用) ----------
 
 /**
@@ -262,24 +355,34 @@ export function clearToolResults(
 ): CompactionStrategy {
   const { keepRecent = 3, clearAtLeast = 2000 } = opts;
   const strategy: CompactionStrategy = async ({ events }) => {
-    const state = compactionState(events);
-    const current = composeContext(events);
-    const candidates: { idx: number; tokens: number }[] = [];
-    for (const [i, message] of current.messages.entries()) {
-      const source = current.provenance[i]?.event;
-      if (source === undefined || events[source]?.type !== "tool/result") continue;
-      if (state.cleared.has(source)) continue;
-      candidates.push({ idx: source, tokens: messageTokens(message) });
-    }
-    const toClear = candidates.slice(0, Math.max(0, candidates.length - keepRecent));
-    const saved = toClear.reduce((n, c) => n + c.tokens, 0);
-    if (saved < clearAtLeast) return null;
+    const cleared = clearableResults(events, keepRecent, clearAtLeast);
+    if (!cleared) return null;
     return {
-      cleared: toClear.map((c) => c.idx),
+      cleared,
       strategy: `clearToolResults(keepRecent=${keepRecent}, clearAtLeast=${clearAtLeast})`,
     };
   };
   return Object.assign(strategy, { usesModel: false as const });
+}
+
+/** 这次会清除的工具结果;清除量不足 clearAtLeast 时没有。 */
+function clearableResults(
+  events: readonly AgentEvent[],
+  keepRecent = 3,
+  clearAtLeast = 2000,
+): number[] | undefined {
+  const state = compactionState(events);
+  const current = composeContext(events);
+  const candidates: { idx: number; tokens: number }[] = [];
+  for (const [i, message] of current.messages.entries()) {
+    const source = current.provenance[i]?.event;
+    if (source === undefined || events[source]?.type !== "tool/result") continue;
+    if (state.cleared.has(source)) continue;
+    candidates.push({ idx: source, tokens: messageTokens(message) });
+  }
+  const toClear = candidates.slice(0, Math.max(0, candidates.length - keepRecent));
+  const saved = toClear.reduce((n, c) => n + c.tokens, 0);
+  return saved < clearAtLeast ? undefined : toClear.map((c) => c.idx);
 }
 
 // ---------- 策略二:LLM 滚动摘要(有损,默认策略) ----------
@@ -339,33 +442,21 @@ export function llmSummarize(
     if (cut <= state.coversUpTo) return null; // 相比上次压缩无进展
 
     const instruction = input.instructions
-      ? `${prompt}\n\nAdditional instructions from the user for this compaction: ${input.instructions}`
+      ? `${prompt}${INSTRUCTIONS_HEAD}${input.instructions}`
       : prompt;
     // 先解释截至现在的修改,再选较早的内容;截事件前缀会丢掉后置的编辑与排除。
     const current = composeContext(events);
-    const prefix: Message[] = [];
-    const covered: Message[] = [];
-    for (const [i, projected] of current.messages.entries()) {
-      const source = current.provenance[i]?.event;
-      if (source === undefined) continue;
-      const position = contextPosition(events, source);
-      if (position >= cut) continue;
-      // 旧摘要消息带着旧范围的指针;去掉后再交给摘要模型,新摘要的指针由循环追加。
-      const message =
-        events[source]?.type === "compaction" && typeof projected.content === "string"
-          ? ({ ...projected, content: stripLogPointer(projected.content) } as Message)
-          : projected;
-      prefix.push(message);
-      if (position >= from) covered.push(message);
-    }
+    const rows = summaryRows(events, current).filter((row) => row.position < cut);
+    const prefix = rows.map((row) => row.message);
+    const covered = rows.filter((row) => row.position >= from).map((row) => row.message);
     const coveredTokens = covered.reduce((n, m) => n + messageTokens(m), 0);
     if (coveredTokens === 0) return null;
     const messages: Message[] =
       callStyle === "replay"
         ? [...prefix, { role: "user", content: instruction }]
         : [
-            { role: "system", content: "You are a conversation compaction assistant." },
-            { role: "user", content: `${serializeMessages(prefix)}\n\n---\n${instruction}` },
+            { role: "system", content: STANDALONE_SYSTEM },
+            { role: "user", content: `${standaloneText(prefix).join("")}${instruction}` },
           ];
 
     const startedAt = Date.now();
@@ -586,14 +677,7 @@ export function checkpointSummary(
     );
     if (cut <= state.coversUpTo) return null;
     const current = composeContext(events);
-    const rows = current.messages.flatMap((message, index) => {
-      const source = current.provenance[index]?.event;
-      return source === undefined ||
-        message.role === "system" ||
-        events[source]?.type === "compaction"
-        ? []
-        : [{ message, position: contextPosition(events, source) }];
-    });
+    const rows = checkpointRows(summaryRows(events, current));
     const firstKept = rows.findIndex((row) => row.position >= cut);
     const kept = firstKept < 0 ? rows.length : firstKept;
     if (kept <= 0) return null;
@@ -642,21 +726,18 @@ export function checkpointSummary(
       usages.push(turn.usage);
       return result;
     };
-    const focus = input.instructions ? `\n\nAdditional focus: ${input.instructions}` : "";
+    const focus = input.instructions ? `${FOCUS_HEAD}${input.instructions}` : "";
     // 旧指针指向旧覆盖范围;不交给摘要模型,也不随原文沿用,新行由循环按新范围追加。
     const prior = state.summary && stripLogPointer(state.summary);
     let summary = prior || "No prior history.";
     if (priorMessages.length || !prefix.length) {
-      const previous = prior ? `<previous-summary>\n${prior}\n</previous-summary>\n\n` : "";
       const prompt =
         opts.prompt ?? (prior ? CHECKPOINT_PROMPTS.update : CHECKPOINT_PROMPTS.initial);
-      summary = await generate(
-        `<conversation>\n${checkpointTranscript(priorMessages)}\n</conversation>\n\n${previous}${prompt}${focus}`,
-      );
+      summary = await generate(`${checkpointText(prior)(priorMessages).join("")}${prompt}${focus}`);
     }
     if (prefix.length) {
       const text = await generate(
-        `# Conversation\n${checkpointTranscript(prefix)}\n\n# Instructions\n${opts.prompt ?? CHECKPOINT_PROMPTS.turnPrefix}${focus}`,
+        `${turnText(prefix).join("")}${opts.prompt ?? CHECKPOINT_PROMPTS.turnPrefix}${focus}`,
       );
       summary = `${summary}\n\n---\n\n**Turn Context (split turn):**\n\n${text}`;
     }

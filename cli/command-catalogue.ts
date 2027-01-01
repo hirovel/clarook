@@ -199,17 +199,21 @@ export function expandEntry(
     : expandSkill(entry.skill, arg);
 }
 
-/** 无界面入口认模板或技能的斜杠调用;其他输入返回 undefined。优先级与界面相同。 */
+/** 认出模板或技能的斜杠调用;其他输入返回 undefined。优先级与界面相同。 */
+export function invocationOf(text: string, resources: Parameters<typeof commandCatalogue>[0]) {
+  if (!text.startsWith("/")) return undefined;
+  const [name, arg] = commandParts(text.slice(1));
+  const entry = commandCatalogue(resources).find((candidate) => candidate.name === name);
+  return entry?.kind === "template" || entry?.kind === "skill" ? { entry, arg } : undefined;
+}
+
+/** 无界面入口展开模板或技能的斜杠调用。 */
 export function expandInvocation(
   text: string,
   resources: Parameters<typeof commandCatalogue>[0],
 ): string | undefined {
-  if (!text.startsWith("/")) return undefined;
-  const [name, arg] = commandParts(text.slice(1));
-  const entry = commandCatalogue(resources).find((candidate) => candidate.name === name);
-  return entry?.kind === "template" || entry?.kind === "skill"
-    ? expandEntry(entry, arg)
-    : undefined;
+  const call = invocationOf(text, resources);
+  return call && expandEntry(call.entry, call.arg);
 }
 
 export type Invocation = {

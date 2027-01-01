@@ -5,6 +5,17 @@ Design decisions behind each entry are recorded, with reasons and alternatives, 
 
 ## [Unreleased]
 
+### Added
+
+- `/inspect usage` shows how much of the input was tool results, and lists the results that used the most: how many requests carried each one, the total tokens and the estimated cost. This replaces **Largest additions**.
+- The line after a long turn says what ran after the last file change: `then 5 commands, last ✓`, `last ✗` or `then no commands`. When the line does not fit, it drops the number of requests first, then the clock time.
+
+### Fixed
+
+- Extracting, cloning or forking a route works after you went back in the session tree and then asked a `/btw` question or compacted with a built-in strategy.
+- A session that is open read-only appears in its own `/session resume` list, so you can prepare it again and continue. Cancelling its preparation says so.
+- Prompt templates and skills that come back into the input with other queued messages are expanded when you send them again. Before, text after a template could be lost.
+
 ## [0.2.0] - 2027-01-01
 
 ### Highlights

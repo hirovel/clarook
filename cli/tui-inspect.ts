@@ -13,12 +13,10 @@ import {
   type UsageTotals,
 } from "../src/cost.js";
 import { type AgentEvent, isConversationRequest } from "../src/events.js";
-import { history } from "../src/history.js";
 import { errorMessage } from "../src/providers/errors.js";
 import { type SettingDef, settingDef } from "../src/settings.js";
 import { ownEventsStart } from "../src/subagent.js";
 import { systemAt, systemParts, systemText } from "../src/system-prompt.js";
-import { contentText } from "../src/tool-result.js";
 import { sessionsDir } from "./bootstrap.js";
 import { hitRate, missCause, missCauseText, sharpCacheDrop } from "./cache-cold.js";
 import { summaryLine } from "./cards.js";
@@ -35,6 +33,7 @@ import {
 import { keyLabel } from "./keybindings.js";
 import { describeStatus } from "./mcp/bridge.js";
 import { skillSizeHint, skillSources } from "./prompt.js";
+import { resultCosts } from "./result-costs.js";
 import { scanUsage, type UsageReport, usageDirectories, usageText } from "./session-usage.js";
 import { listSessions, sessionRows } from "./sessions.js";
 import { childName } from "./task-view.js";
@@ -48,6 +47,7 @@ import { choose, title } from "./tui-menu.js";
 import { effectiveSetting } from "./tui-settings.js";
 import { slotsList } from "./tui-slots.js";
 import { cacheTtlMs, mainUsage, spendPrice, treeSpend } from "./tui-status.js";
+import { visibleWidth } from "./ui/index.js";
 import { unusedDefinitions } from "./unused-definitions.js";
 
 // ---------- 查看(/inspect) ----------
@@ -282,53 +282,95 @@ function sectionLines(
   );
 }
 
-/** 小于它的工具结果不值得列。 */
-const LARGE_ADDITION = 1000;
+/** 累计不到这么多 token 的结果不值得列;还没发出的按大小比。 */
+const LARGE_RESULT = 1000;
+/** 列几条发出过的,几条还没发出的:两类分开,新结果不会被旧的挤掉。 */
+const RESULT_ROWS = 5;
+const WAITING_ROWS = 3;
 
-/**
- * 当前路线上把上下文撑大的几步:工具结果按文字估算,记到带上它的第一次请求。
- * 只扫一遍日志,不逐请求投影;后来被压缩掉的照列,它说明的是上下文怎样长大的。
- */
-function largestAdditions(events: readonly AgentEvent[], width: number): string[] {
-  const calls = new Map<string, string>();
-  const added: { request?: number; tokens: number; what: string }[] = [];
-  const route = history(events);
-  let n = 0;
-  let waiting: (typeof added)[number][] = [];
-  for (const [index, e] of events.entries()) {
-    // 编号与检视器一致:别的路线上的请求也占号。
-    if (e.type === "request") n += 1;
-    if (!route.has(index)) continue;
-    if (e.type === "request" && isConversationRequest(e)) {
-      for (const each of waiting) each.request = n;
-      waiting = [];
-    } else if (e.type === "assistant/message")
-      for (const call of e.toolCalls)
-        calls.set(call.id, `${call.name}  ${plainDisplayText(formatArgs(call.args))}`);
-    else if (e.type === "tool/result") {
-      const tokens = estimateTokens(contentText(e.content));
-      if (tokens < LARGE_ADDITION) continue;
-      const each = { tokens, what: calls.get(e.callId) ?? e.name };
-      added.push(each);
-      waiting.push(each);
-    }
+/** /inspect usage 的两节:对话输入里工具结果占多少,以及累计最贵的几条结果。数字来自 resultCosts。 */
+function resultCostLines(
+  ctx: TuiContext,
+  records: readonly RequestRecord[],
+  width: number,
+): string[] {
+  const report = resultCosts(ctx.log.events, records, spendPrice(ctx));
+  const lines: string[] = [];
+  const left = "Side questions, goal checks, cache warming and summary requests are left out.";
+  if (report.input > 0) {
+    lines.push(
+      "",
+      `${heading("Where the input went")}  ${c.text(`${fmtTok(report.input)} tok`)} ${c.muted(`reported · ${plural(report.requests, "request")}`)}`,
+    );
+    if (report.over > 0)
+      lines.push(
+        field(
+          "tool results",
+          `≈${fmtTok(report.results)} tok estimated, ${fmtTok(report.over)} more than reported; no share shown`,
+          width,
+        ),
+        aside(`Estimated at about 4 characters per token; images are not counted. ${left}`),
+      );
+    else
+      lines.push(
+        ...shareLines(
+          [
+            { name: "tool results", tokens: report.results, share: report.results / report.input },
+            { name: "everything else", tokens: report.rest, share: report.rest / report.input },
+          ],
+          width,
+        ),
+        aside(
+          `Tool results are estimated at about 4 characters per token, images not counted; the rest is what remains of the reported input. ${left}`,
+        ),
+      );
   }
-  if (!added.length) return [];
-  return [
-    "",
-    heading("Largest additions"),
-    ...added
-      .sort((a, b) => b.tokens - a.tokens)
-      .slice(0, 5)
-      .map(
-        (each) =>
-          `  ${c.muted((each.request ? `#${each.request}` : "next").padEnd(5))} ${c.muted(`≈${fmtTok(each.tokens)}`.padStart(6))}  ${c.text(summaryLine(each.what, Math.max(20, Math.min(60, width - 17))))}`,
-      ),
-    aside("Tool results by estimated text, with the request that first carried them."),
+  const shown = [
+    ...report.rows
+      .filter((row) => row.requests > 0 && row.tokens >= LARGE_RESULT)
+      .slice(0, RESULT_ROWS),
+    ...report.rows
+      .filter((row) => row.requests === 0 && row.size >= LARGE_RESULT)
+      .slice(0, WAITING_ROWS),
   ];
+  if (!shown.length) return lines;
+  const sent = shown.filter((row) => row.requests > 0);
+  const counts = Math.max(0, ...sent.map((row) => String(row.requests).length));
+  const totals = Math.max(0, ...sent.map((row) => fmtTok(row.tokens).length));
+  const numbers = shown.map((row) => {
+    const head = `${(row.first ? `#${row.first}` : "next").padEnd(5)} ${`≈${fmtTok(row.size)}`.padStart(5)}`;
+    if (row.requests === 0) return `${head} not sent yet`;
+    const times = `× ${String(row.requests).padStart(counts)} ${row.requests === 1 ? "request " : "requests"}`;
+    const cost =
+      ctx.deps.showCostEstimate && row.cost !== undefined ? `  ${fmtCostApprox(row.cost)}` : "";
+    return `${head} ${times}  ${`≈${fmtTok(row.tokens)}`.padStart(totals + 1)} tok${cost}`;
+  });
+  const column = Math.max(...numbers.map((text) => visibleWidth(text)));
+  // 调用放得下就写在行尾,窄屏另起一行。
+  const room = width - column - 5;
+  lines.push("", heading("Most expensive results"));
+  shown.forEach((row, i) => {
+    const what = row.call ? `${row.call.name}  ${formatArgs(row.call.args)}` : row.name;
+    const text = numbers[i] as string;
+    if (room >= 24)
+      lines.push(
+        `  ${c.muted(text.padEnd(column))}  ${c.text(summaryLine(what, Math.min(60, room)))}`,
+      );
+    else lines.push(`  ${c.muted(text)}`, `        ${c.text(summaryLine(what, width - 10))}`);
+  });
+  lines.push(
+    aside(
+      `Size × the requests that carried it, on every route; counting stops when it is compacted, cleared, dropped or left behind.${
+        ctx.deps.showCostEstimate && sent.some((row) => row.cost !== undefined)
+          ? " Cost: first time at the input rate, then by each request's cached share."
+          : ""
+      }${report.unreported ? ` ${plural(report.unreported, "request")} without reported usage counted here, but not in the share or the cost.` : ""}`,
+    ),
+  );
+  return lines;
 }
 
-/** /inspect usage:上下文、会话合计、各会话、未命中、最大的几次增量、提示词分段、没调用过的定义;说明在每节的数字之后。 */
+/** /inspect usage:上下文、会话合计、各会话、未命中、输入的构成与最贵的结果、提示词分段、没调用过的定义;说明在每节的数字之后。 */
 function renderContext(ctx: TuiContext, width: number): string {
   const { log } = ctx;
   const b = contextBreakdown(log.events, ctx.model.contextWindow, ctx.agent.declaredTools);
@@ -361,6 +403,7 @@ function renderContext(ctx: TuiContext, width: number): string {
       "Estimated from message text and tool definitions at about 4 characters per token; the provider reports the real total after each request. Images, opaque blocks and provider framing are not counted.",
     ),
   ];
+  const records = collectRequests(log.events);
   if (ctx.req.count > 0) {
     const totals = mainUsage(ctx);
     const individual =
@@ -400,9 +443,9 @@ function renderContext(ctx: TuiContext, width: number): string {
           width,
         ),
       );
-    lines.push(...bySessionLines(ctx), ...cacheMissLines(ctx));
+    lines.push(...bySessionLines(ctx), ...cacheMissLines(ctx, records));
   }
-  lines.push(...largestAdditions(log.events, width));
+  lines.push(...resultCostLines(ctx, records, width));
   const sections = systemParts(systemAt(log.events));
   if (sections.length > 0)
     lines.push("", heading("System prompt sections"), ...sectionLines(sections, width));
@@ -517,9 +560,8 @@ function bySessionLines(ctx: TuiContext): string[] {
 const MISS_ROWS = 8;
 
 /** /inspect usage 的一节:命中率掉到上一次正常请求一半以下的请求与原因;门槛与原因函数和状态栏、Cache miss 行同一份。 */
-function cacheMissLines(ctx: TuiContext): string[] {
+function cacheMissLines(ctx: TuiContext, records: readonly RequestRecord[]): string[] {
   const events = ctx.log.events;
-  const records = collectRequests(events);
   const ttlMs = cacheTtlMs(ctx);
   const rate = (u: ReturnType<typeof requestUsage>) => pct(hitRate(u) ?? 0);
   const rows: string[] = [];

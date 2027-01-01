@@ -64,6 +64,9 @@ import { isViewportTUI, type Terminal } from "./ui/index.js";
 type Session = ReturnType<typeof openSession> & { sessions: TaskSessions };
 type Runtime = NonNullable<Awaited<ReturnType<typeof prepareSessionRuntime>>>;
 
+const READ_ONLY =
+  "History is open for review. Choose /session resume to prepare its setup before running.";
+
 /** /trust 成功之后的回执:目录,以及哪一样没有跟着生效。会话的系统提示词是记下的事实,重载不改它。 */
 function trustedNote(cwd: string): string {
   const prompts = projectFiles(cwd).filter((path) =>
@@ -511,8 +514,7 @@ export async function startTuiSession(options: {
                 onSetupChange: (setup: SessionSetup) => recordSessionSetup(session.log, setup),
               }
             : {
-                readOnlyReason:
-                  "History is open for review. Choose /session resume to prepare its setup before running.",
+                readOnlyReason: READ_ONLY,
               }),
           templates,
           sessionsDir: dir,
@@ -1341,7 +1343,12 @@ export async function startTuiSession(options: {
     adoptSession(session);
     const readOnly = current.view;
     ready = switchSession({ kind: "resume", file: session.sessionFile }).then(
-      () => current.view !== readOnly,
+      () => {
+        if (current.view !== readOnly) return true;
+        // 准备被取消:状态行与平时一样,要说明这里还不能写、怎样接着写。
+        if (!closed) readOnly.note(said(READ_ONLY));
+        return false;
+      },
       (error) => {
         current.view.note(failed(errorMessage(error)));
         return false;

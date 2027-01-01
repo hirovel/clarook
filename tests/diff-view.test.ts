@@ -11,6 +11,7 @@ import {
   planRestore,
   restoreFiles,
 } from "../cli/file-history.js";
+import { BACKGROUND_NOTE } from "../cli/tools/bash.js";
 import { createEditTool, createWriteTool, realPath } from "../cli/tools/fs.js";
 import { createTuiApp } from "../cli/tui-app.js";
 import { changedTurns, turnFiles } from "../cli/turn-changes.js";
@@ -32,7 +33,16 @@ type Step =
   | { write: string; path?: string }
   | { edit: [string, string]; path?: string }
   /** shell 命令运行期间变的文件;content 为 null 是删掉。形状与 shell-changes.ts 记的相同。 */
-  | { shell: string | null; path?: string };
+  | { shell: string | null; path?: string }
+  /** 没有改文件的命令。script:由代码模式的脚本调用;refused:没有执行;lost:没有结果。 */
+  | {
+      run: string;
+      tool?: string;
+      script?: true;
+      output?: string;
+      end?: "failed" | "unknown" | "refused" | "lost";
+      path?: string;
+    };
 
 /** 会话文件与项目分开放;每个回合 20 秒,够长,会有结束行。 */
 function scene() {
@@ -89,28 +99,50 @@ function scene() {
           ? ["write", { path, content: step.write }]
           : "edit" in step
             ? ["edit", { path, edits: [{ oldText: step.edit[0], newText: step.edit[1] }] }]
-            : ["bash", { command: "change" }];
-      const callEvent = add({
+            : "run" in step
+              ? [step.tool ?? "bash", { command: step.run }]
+              : ["bash", { command: "change" }];
+      const call = { id, name, args };
+      const ran = "run" in step ? step : undefined;
+      const outer = { id: `s${calls}`, name: "codemode", args: {} };
+      const message = add({
         type: "assistant/message",
         text: "",
-        toolCalls: [{ id, name, args }],
+        toolCalls: [ran?.script ? outer : call],
         stopReason: "tool",
         request: request(),
       });
+      const callEvent = ran?.script
+        ? add({ type: "tool/call", call, parent: { callEvent: message, callId: outer.id } })
+        : message;
+      add({ type: "tool/arguments", callEvent, callId: id, name, args });
+      if (ran?.end === "lost") continue;
       let details: unknown;
       if ("shell" in step) await shell(path, step.shell, id);
-      else {
+      else if (!ran) {
         const tool = name === "write" ? write : edit;
         const done = await tool.execute(args as never, { signal, callId: id });
         details = (done as { details?: unknown }).details;
       }
-      const result = { callEvent, callId: id, name, content: "ok", isError: false, durationMs: 1 };
+      const result = {
+        callEvent,
+        callId: id,
+        name,
+        content: ran?.output ?? "ok",
+        isError: ran?.end !== undefined,
+        ...(ran?.end === "unknown" && { outcome: "unknown" }),
+      };
+      if (ran?.end === "refused") {
+        add({ type: "tool/result", ...result });
+        continue;
+      }
       const executionEvent = add({
         type: "tool/executed",
         ...result,
+        durationMs: 1,
         ...(details !== undefined && { details }),
       });
-      add({ type: "tool/result", ...result, executionEvent });
+      add({ type: "tool/result", ...result, durationMs: 1, executionEvent });
     }
     const last = request();
     clock += 20_000;
@@ -325,10 +357,10 @@ describe("/diff 选回合", () => {
         .filter((line) => line.startsWith("Done in"));
     const live = ends(app);
     expect(live.map((line) => line.split(/ requests?/)[1])).toEqual([
-      " · 2 files +3 −1",
+      " · 2 files +3 −1 · then no commands",
       "",
       "",
-      " · 1 file +1 −1",
+      " · 1 file +1 −1 · then no commands",
     ]);
     app.tui.renderNow(true);
     const seen = await term.screen();
@@ -345,6 +377,70 @@ describe("/diff 选回合", () => {
     expect(ends(again.app)).toEqual(live);
     again.app.stop();
     loaded.recording?.dispose();
+  });
+
+  it("结束行写最后一次改动之后跑了几条命令、最后一条的成败:结果不明与留在后台的不写 ✓,命令自己改的不说没跑", async () => {
+    const s = scene();
+    s.put("0\n");
+    let n = 0;
+    const edit = (): Step => ({ edit: [`${n}`, `${++n}`] });
+    const ok: Step = { run: "pnpm test" };
+    const cases: [Step[], string][] = [
+      [[edit(), ok], "then 1 command ✓"],
+      [[ok, edit(), ok, { ...ok, script: true, end: "failed" }], "then 2 commands, last ✗"],
+      [
+        [edit(), { ...ok, end: "failed" }, { run: "x", tool: "powershell" }],
+        "then 2 commands, last ✓",
+      ],
+      // 命令之后又改了文件:之后没有跑。没有执行的调用不算跑过。
+      [[edit(), ok, edit()], "then no commands"],
+      [[edit(), { ...ok, end: "refused" }], "then no commands"],
+      [[edit(), ok, { ...ok, end: "unknown" }], "then 2 commands, last ?"],
+      [[edit(), { ...ok, end: "lost" }], "then 1 command ?"],
+      // 留在后台的进程:没有重定向时结果里有一句说明,重定向了的只有命令本身看得出。
+      [
+        [edit(), { run: "serve &", output: `up\n${BACKGROUND_NOTE}` }],
+        "then 1 command, left running",
+      ],
+      [
+        [edit(), ok, { run: "nohup serve > log 2>&1 &\necho $!" }],
+        "then 2 commands, last left running",
+      ],
+      [[edit(), { run: "serve > log 2>&1 & sleep 1; curl :80 2>&1" }], "then 1 command ✓"],
+      [[edit(), ok, { shell: "9\n" }], ""],
+      [[{ shell: "0\n" }, ok], "then 1 command ✓"],
+      // 没有改文件的回合不写。
+      [[ok], ""],
+    ];
+    for (const [i, [steps]] of cases.entries()) {
+      if (i === 11) n = 0;
+      await s.turn(`turn ${i}`, ...steps);
+    }
+    // 用户自己的 ! 命令与恢复不是回合里跑的、改的。
+    s.add({ type: "user/shell", command: "ls", content: "", isError: false, status: "exit 0" });
+    const { app } = s.open();
+    const ends = (width: number) =>
+      app
+        .lines(width)
+        .map((line) => stripAnsi(line).trim())
+        .filter((line) => line.startsWith("Done in"));
+    expect(ends(120).map((line) => /(?:^|· )(then .*)$/.exec(line)?.[1] ?? "")).toEqual(
+      cases.map(([, text]) => text),
+    );
+    // 放不下时先省请求数,再省时刻,然后才是这一段与文件段,都不折行。
+    const [first = ""] = ends(120);
+    const [noCount = ""] = ends(first.length - 1);
+    expect(noCount).toBe(first.replace(/ · \d+ requests?/, ""));
+    const [noClock = ""] = ends(noCount.length - 1);
+    expect(noClock).toMatch(/^Done in \d+s · 1 file \+1 −1 · then 1 command ✓$/);
+    expect(ends(noClock.length - 1)[0]).not.toMatch(/then/);
+    for (const width of [60, 40]) {
+      expect(ends(width).every((line) => visibleWidth(line) <= width)).toBe(true);
+      const rest = app.lines(width).map((line) => stripAnsi(line).trim());
+      expect(rest.filter((line) => /^(then|last|left|commands?)\b/.test(line))).toEqual([]);
+    }
+    expect(ends(40)[0]).not.toMatch(/file|then/);
+    app.stop();
   });
 });
 

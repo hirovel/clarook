@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { Type } from "@sinclair/typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { changesAfter, fileHistoryHook, planRestore, restoreFiles } from "../cli/file-history.js";
 import { type DirectoryIssue, prepareSessionDirectory } from "../cli/session-directory.js";
@@ -40,14 +41,25 @@ import {
 } from "../cli/sessions.js";
 import { createEditTool, createReadTool, createWriteTool } from "../cli/tools/fs.js";
 import { visibleWidth } from "../cli/ui/index.js";
+import { Agent } from "../src/agent.js";
 import { codemodeStore, prepareCodemodeStore } from "../src/codemode-store.js";
+import {
+  type CompactionStrategy,
+  checkpointSummary,
+  clearToolResults,
+  keepRecentTokens,
+  llmSummarize,
+  pipeline,
+} from "../src/compaction.js";
+import { summaryPrompt } from "../src/compaction-presets.js";
 import { type Price, usageTotals } from "../src/cost.js";
 import type { AgentEvent } from "../src/events.js";
 import { exchangeRecorder } from "../src/exchange.js";
 import { lockFile } from "../src/file-lock.js";
 import { history, setHistoryLabel } from "../src/history.js";
 import { EventLog } from "../src/log.js";
-import { composeContext, prepareToolReplay, requestInput } from "../src/messages.js";
+import { composeContext, type Message, prepareToolReplay, requestInput } from "../src/messages.js";
+import type { Provider } from "../src/provider.js";
 import { Recording } from "../src/recording.js";
 import { recordUnresolvedCalls, unresolvedCalls } from "../src/recovery.js";
 import { copyHistory } from "../src/session-copy.js";
@@ -55,7 +67,9 @@ import { directoryAt, recordSessionDirectory } from "../src/session-directory.js
 import { sessionName, setSessionName } from "../src/session-name.js";
 import { fork, ownEventsStart, taskOnly, userMessagesOnly } from "../src/subagent.js";
 import { toolDefinitionsForRequest } from "../src/tool-definitions.js";
-import type { JsonValue } from "../src/tool-result.js";
+import { type JsonValue, textResult } from "../src/tool-result.js";
+import { defineTool } from "../src/tools.js";
+import { deferred, until } from "./helpers/async.js";
 import { testImage } from "./helpers/image.js";
 import { expectedSessionIdentity } from "./helpers/session-copy.js";
 
@@ -1218,6 +1232,155 @@ describe("listSessions / pruneSessions", () => {
       invalid: [4],
       omitted: [4],
     });
+  });
+
+  it("回退后旁问与内置压缩都能提取,副本重建的请求不变;带着离开路线文字的自定义请求照旧拒绝", async () => {
+    /** 两次回退之后,在当前路线上旁问或压缩;工具途中也问一句。provider 可以换掉策略发出的消息。 */
+    const rewound = async (
+      strategy: CompactionStrategy,
+      act: (agent: Agent, log: EventLog) => Promise<unknown>,
+      options: Partial<ConstructorParameters<typeof Agent>[0]> = {},
+      window = 100000,
+    ) => {
+      const log = new EventLog();
+      log.append({ type: "session/start", at: "", model: "m", system: "s" });
+      let called = 0;
+      const wentBack = deferred();
+      const provider: Provider = {
+        model: "m",
+        async complete(input, tools) {
+          const last = input.messages.at(-1);
+          if (last?.role === "user" && last.content === "btw before going back?")
+            await wentBack.promise;
+          const read = tools.length > 0 && last?.role === "user" && last.content.startsWith("read");
+          return {
+            text: "word ".repeat(200),
+            toolCalls: read ? [{ id: `c${++called}`, name: "look", args: { path: "a.ts" } }] : [],
+            stopReason: read ? "tool" : "end",
+            usage: { inputTokens: 5, outputTokens: 1 },
+          };
+        },
+      };
+      const look = defineTool({
+        name: "look",
+        description: "Look",
+        parameters: Type.Object({ path: Type.String() }),
+        async execute() {
+          await agent.ask("btw during the tool?");
+          return textResult("result ".repeat(1200));
+        },
+      });
+      const agent: Agent = new Agent({
+        log,
+        provider,
+        tools: [look],
+        compaction: { strategy, window, preservation: keepRecentTokens(300), trigger: "manual" },
+        onContinuationError() {},
+        ...options,
+      });
+      await agent.prompt("one", { images: [testImage] });
+      const kept = history(log.events).position;
+      await agent.prompt("abandoned codename Zanzibar");
+      // 旁问还没答完就回退:它的用量落在新路线上,不能把离开路线的请求带进来。
+      const late = agent.ask("btw before going back?");
+      await until(() => log.events.some((e) => e.type === "request" && e.reason === "side"));
+      agent.selectHistory(kept);
+      wentBack.resolve();
+      await late;
+      await agent.prompt("two");
+      agent.selectHistory(kept);
+      for (let turn = 0; turn < 5; turn++) await agent.prompt(`read ${turn}`);
+      await act(agent, log);
+      await agent.prompt("last");
+      return log.events;
+    };
+    const compact = (agent: Agent) => agent.compact();
+    const builtin = summaryPrompt("codex");
+    const cases: [
+      CompactionStrategy,
+      (agent: Agent, log: EventLog) => Promise<unknown>,
+      number?,
+    ][] = [
+      [llmSummarize(), (agent) => agent.compact("keep the numbers")],
+      [llmSummarize({ callStyle: "standalone", prompt: builtin }), compact],
+      [checkpointSummary({ prompt: builtin }), (agent) => agent.compact("keep the numbers")],
+      // 窗口小到清除之后还不够,才会接着摘要。
+      [pipeline(clearToolResults(), llmSummarize()), compact, 4000],
+      [
+        // 压缩、旁问、再回退到压缩之前、旁问、再压缩;切在一轮中间时分两次请求。
+        checkpointSummary(),
+        async (agent, log) => {
+          const before = history(log.events).position;
+          await agent.compact();
+          await agent.ask("btw after compaction?");
+          await agent.prompt("read more");
+          await agent.compact();
+          const after = history(log.events).position;
+          agent.selectHistory(before);
+          await agent.ask("btw again?");
+          agent.selectHistory(after);
+        },
+      ],
+    ];
+    for (const [strategy, act, window] of cases) {
+      const events = await rewound(strategy, act, {}, window);
+      const copied = copyHistory(events, { kind: "route" });
+      const requests = (log: readonly AgentEvent[]) =>
+        history(log)
+          .only("request")
+          .map(([at]) => [requestInput(log, at), toolDefinitionsForRequest(log, at)]);
+      expect(requests(copied)).toEqual(requests(events));
+      const reasons = copied.flatMap((event) => (event.type === "request" ? [event.reason] : []));
+      expect(reasons).toContain("side");
+      expect(reasons).toContain("compaction");
+      expect(JSON.stringify(copied)).not.toMatch(/Zanzibar|before going back/);
+      expect(copyHistory(copied, { kind: "route" })).toEqual(copied);
+    }
+
+    // 自定义策略照内置的样子发请求,只在一处夹带离开路线的文字;组装函数给旁问夹带也一样。
+    const smuggled =
+      (change: (messages: Message[]) => void): CompactionStrategy =>
+      (input) =>
+        llmSummarize({ callStyle: "standalone" })({
+          ...input,
+          provider: {
+            model: "m",
+            complete(sent, tools, options) {
+              const messages = structuredClone(sent.messages) as Message[];
+              change(messages);
+              return (input.provider as Provider).complete({ messages }, tools, options);
+            },
+          },
+        });
+    const append = (text: string) => (messages: Message[]) => {
+      const last = messages.at(-1);
+      if (last?.role === "user") last.content += text;
+    };
+    for (const change of [
+      append("Zanzibar"),
+      (messages: Message[]) => void messages.splice(1, 0, { role: "user", content: "Zanzibar" }),
+    ]) {
+      const events = await rewound(smuggled(change), compact);
+      expect(() => copyHistory(events, { kind: "route" })).toThrow("nonstandard input");
+    }
+    let quoting = false;
+    const assembled = await rewound(
+      llmSummarize(),
+      async (agent) => {
+        quoting = true;
+        await agent.ask("btw?");
+        quoting = false;
+      },
+      {
+        slots: {
+          assemble: (events) => [
+            ...composeContext(events).messages,
+            ...(quoting ? [{ role: "user" as const, content: "codename Zanzibar" }] : []),
+          ],
+        },
+      },
+    );
+    expect(() => copyHistory(assembled, { kind: "route" })).toThrow("nonstandard input");
   });
 
   it("旧日志与搬迁共用目录选择,取消不写,提交后恢复记住新根且保留历史", async () => {

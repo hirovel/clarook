@@ -1,10 +1,11 @@
 // 草稿:输入框里的文字与随它一起发的图片。发送、粘贴、清空、把排队的消息收回来,都只动这两样。
 import { imageBytes } from "../src/images.js";
 import { type ClipboardInput, imageFromPath } from "./clipboard-input.js";
+import { invocationOf } from "./command-catalogue.js";
 import { plural } from "./inspector-format.js";
 import { K, keyLabel, pressed } from "./keybindings.js";
 import { c, G, selectedText } from "./theme.js";
-import { command, submit } from "./tui-commands.js";
+import { command, recalledCalls, submit } from "./tui-commands.js";
 import type { TuiContext } from "./tui-context.js";
 import { cleanPasteText, failed, said } from "./tui-format.js";
 import { truncateToWidth } from "./ui/index.js";
@@ -21,7 +22,8 @@ export function sendDraft(ctx: TuiContext, raw: string, deliverAs?: "followUp"):
   // 翻着历史时提交:回到底部,命令的回执与消息都看得见。
   if (!deliverAs) ctx.scroll?.scrollToEnd();
   const opts = deliverAs && { deliverAs };
-  void (text.startsWith("/") ? command(ctx, text, opts) : submit(ctx, text, opts));
+  const isCommand = text.startsWith("/") && recalledCalls(ctx, text)[0]?.from !== 0;
+  void (isCommand ? command(ctx, text, opts) : submit(ctx, text, opts));
 }
 
 /** 清掉文字与图片,一次撤销全部找回。返回 false 时没有动草稿。 */
@@ -29,12 +31,14 @@ export function clearDraft(ctx: TuiContext): boolean {
   const { editor } = ctx;
   if (!editor.getText() && !ctx.draftImages.length) return false;
   const images = ctx.draftImages;
+  const { recalled } = ctx;
   const { shellAsText } = ctx.view;
   ctx.draftImages = [];
   const cleared = editor.clear(() => {
     ctx.draftImages = [...images, ...ctx.draftImages];
     // 标成聊天文字的 "!…" 找回来仍是聊天文字,不变成 shell 命令。
     ctx.view.shellAsText = shellAsText;
+    ctx.recalled = recalled;
   });
   if (!cleared) ctx.draftImages = images;
   else {
@@ -99,12 +103,15 @@ export function dequeueInputs(
     return;
   }
   for (const item of items) ctx.agent.removePending(item.id);
-  const back = items.map((item) => ctx.typed.get(item.id) ?? item);
+  const back = items.map((item) => ctx.typed.get(item.id) ?? { ...item, calls: [] });
   ctx.draftImages = [...back.flatMap((item) => item.images ?? []), ...ctx.draftImages];
-  editor.setText(
-    [...back.map((item) => item.text), editor.getExpandedText()]
-      .filter((text) => text.trim())
-      .join("\n\n"),
+  const parts = [...back, { text: editor.getExpandedText(), calls: ctx.recalled }].filter(
+    ({ text }) => text.trim(),
+  );
+  editor.setText(parts.map(({ text }) => text).join("\n\n"));
+  // 单独一条仍在开头,照普通命令发送;拼成一段的要记下哪几段是调用。
+  ctx.recalled = parts.flatMap(({ text, calls }) =>
+    calls.length || parts.length === 1 || !invocationOf(text, ctx) ? calls : [text.trim()],
   );
   saveDraft(ctx);
   ctx.note(c.subtle(`· ${plural(items.length, "queued message")} back in the editor`));

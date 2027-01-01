@@ -277,17 +277,23 @@ export function toolReplayEvidence(events: readonly AgentEvent[]): {
   return { invalid: replay.invalid, omittedAt: replay.omittedAt };
 }
 
+/** 请求正文的紧凑描述展开成全部消息;因总量超限没带的图片这里还在。 */
+export function bodyMessages(
+  events: readonly AgentEvent[],
+  body: { prefixEvents: number; tail: readonly Message[] },
+): Message[] {
+  return [
+    ...composeContext(events, body.prefixEvents).messages,
+    ...body.tail.map(recordedToolMessage),
+  ];
+}
+
 /** 实际输入在 request 自己的历史边界重建,不受后来的清理事实影响。 */
 export function requestInput(events: readonly AgentEvent[], requestIndex: number): PreparedInput {
   const request = events[requestIndex];
   if (request?.type !== "request") return { messages: [] };
   const current = composeContext(events, requestIndex);
-  const messages = request.body
-    ? [
-        ...composeContext(events, request.body.prefixEvents).messages,
-        ...request.body.tail.map(recordedToolMessage),
-      ]
-    : current.messages;
+  const messages = request.body ? bodyMessages(events, request.body) : current.messages;
   return {
     messages: request.images?.omitted
       ? omitOldestImages(messages, request.images.omitted)
@@ -349,6 +355,24 @@ export function prepareToolReplay(
     ...(invalid.length > 0 && { replay: { invalid, omitted: newlyOmitted } }),
     standard,
   };
+}
+
+/**
+ * 旁问的消息列:当前输入后面接一条提问。工具正在执行时,末尾那条带调用的 assistant 还没有结果,
+ * 协议不允许其后直接跟 user:只带到它之前为止,前缀仍与主请求一致。
+ */
+export function sideMessages(sofar: readonly Message[], content: string): Message[] {
+  let end = sofar.length;
+  for (let i = sofar.length - 1; i >= 0; i--) {
+    const m = sofar[i];
+    if (m?.role !== "assistant" || !m.toolCalls.length) continue;
+    const answered = new Set(
+      sofar.slice(i + 1).flatMap((x) => (x.role === "tool" ? [x.callId] : [])),
+    );
+    if (!m.toolCalls.every((call) => answered.has(call.id))) end = i;
+    break;
+  }
+  return [...sofar.slice(0, end), { role: "user", content }];
 }
 
 /** 投影与“少了什么”共用的范围:路线、生效的压缩、编辑,以及覆盖区里唯一留下的目录绑定。 */

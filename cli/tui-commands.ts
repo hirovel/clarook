@@ -39,6 +39,7 @@ import {
   commandCatalogue,
   commandParts,
   expandEntry,
+  invocationOf,
 } from "./command-catalogue.js";
 import { commandUI, extensionView } from "./extension-ui.js";
 import { commandContext, resolveExtensionOptions } from "./extensions.js";
@@ -208,7 +209,49 @@ export async function submit(
     await runUserShell(ctx, shell);
     return;
   }
-  await submitMessage(ctx, raw, raw, opts);
+  const calls = recalledCalls(ctx, raw);
+  for (const { entry } of calls) ctx.note(expanding(entry));
+  const expand = () => {
+    let text = "";
+    let at = 0;
+    for (const { from, to, entry, arg } of calls) {
+      text += raw.slice(at, from) + expandEntry(entry, arg);
+      at = to;
+    }
+    return text + raw.slice(at);
+  };
+  await submitMessage(ctx, raw, raw, opts, calls.length ? expand : undefined);
+}
+
+type Invocation = NonNullable<ReturnType<typeof invocationOf>>;
+const expanding = (entry: Invocation["entry"]): string =>
+  c.subtle(
+    `· ${entry.kind} /${entry.name}  ${entry.kind === "template" ? entry.template.path : entry.skill.path}`,
+  );
+
+/**
+ * 一起取回的几条拼成的草稿里,模板与技能调用各占哪一段。没改过的按原来那条的全文认,参数里可以有空行;
+ * 改过参数的按名字认,到这一段为止。用户自己打在中间的 /名 不在取回的里面,仍是文字。
+ */
+export function recalledCalls(
+  ctx: TuiContext,
+  text: string,
+): (Invocation & { from: number; to: number })[] {
+  const { recalled } = ctx;
+  const found: (Invocation & { from: number; to: number })[] = [];
+  if (!recalled.length || ctx.editor.getExpandedText().trim() !== text.trim()) return found;
+  for (const { 0: name, index: from } of text.matchAll(/(?<=^|\n\n)\/\S+/g)) {
+    if (from < (found.at(-1)?.to ?? 0)) continue;
+    const named = recalled.filter((call) => /^\S+/.exec(call)?.[0] === name);
+    if (!named.length) continue;
+    const unchanged = named
+      .filter((call) => `${text}\n\n`.startsWith(`${call}\n\n`, from))
+      .map((call) => from + call.length);
+    const to = unchanged.length ? Math.max(...unchanged) : `${text}\n\n`.indexOf("\n\n", from);
+    const call = invocationOf(text.slice(from, to), ctx);
+    if (call) found.push({ ...call, from, to });
+  }
+  return found;
 }
 
 /** source 决定附件与草稿身份;延迟展开只负责原命令,变换不重新选路。 */
@@ -224,6 +267,7 @@ async function submitMessage(
   const draft = ctx.editor.getExpandedText();
   const fromEditor = draft.trim() === source.trim();
   const images = fromEditor ? ctx.draftImages.map((image) => ({ ...image })) : [];
+  const calls = fromEditor ? ctx.recalled : [];
   // @引用指向图片文件时作为图片附上;读不了的留给下面按文件报告。
   // 大图要缩放几秒,界面照常收按键:期间不接第二次发送,Esc 停下并留着草稿。没有图片引用时不等,当场提交。
   const reading = new AbortController();
@@ -275,7 +319,7 @@ async function submitMessage(
         if (result.status === "accepted" && result.queued) {
           for (const id of ctx.typed.keys())
             if (!agent.pending.some((item) => item.id === id)) ctx.typed.delete(id);
-          ctx.typed.set(result.id, { text: source, images });
+          ctx.typed.set(result.id, { text: source, images, calls });
           ctx.note(
             c.subtle(
               `· ${
@@ -1219,9 +1263,12 @@ async function sessionCommand(ctx: TuiContext, arg: string, ask = false): Promis
       }
       const dir = ctx.deps.sessionsDir ?? sessionsDir();
       const currentFile = ctx.log.path ?? ctx.deps.info.sessionFile;
+      const isCurrent = (file: string) =>
+        currentFile !== undefined && resolve(file) === resolve(currentFile);
+      // 只读打开的这份也列出来:选它就是重新准备,准备好才能接着写。
       const sessions = () =>
         listSessions(dir, { includeMessages: true }).filter(
-          (s) => !currentFile || resolve(s.file) !== resolve(currentFile),
+          (s) => ctx.deps.readOnlyReason || !isCurrent(s.file),
         );
       const list = sessions();
       if (list.length === 0) {
@@ -1256,6 +1303,7 @@ async function sessionCommand(ctx: TuiContext, arg: string, ask = false): Promis
         (file, name) => {
           if (!ctx.active() || ctx.dialog.component !== selector)
             throw new Error("This session list is no longer active.");
+          if (isCurrent(file) && ctx.deps.readOnlyReason) throw new Error(ctx.deps.readOnlyReason);
           // 取写锁后追加一条 session/name;别的进程或本界面正在写的会话拿不到锁,原样报错。
           const log = EventLog.load(file, { attach: true });
           try {
@@ -1946,8 +1994,7 @@ async function dispatch(
     return;
   }
   if (entry?.kind === "template" || entry?.kind === "skill") {
-    const path = entry.kind === "template" ? entry.template.path : entry.skill.path;
-    ctx.note(c.subtle(`· ${entry.kind} /${cmd}  ${path}`));
+    ctx.note(expanding(entry));
     await submitMessage(ctx, text, text, opts, () => expandEntry(entry, arg));
     return;
   }

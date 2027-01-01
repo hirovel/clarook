@@ -1,16 +1,19 @@
 import { isDeepStrictEqual } from "node:util";
 import { codemodeStore } from "./codemode-store.js";
+import { rebuildsSummary } from "./compaction.js";
 import { EventIndex, publishIndex } from "./event-index.js";
 import type { AgentEvent } from "./events.js";
 import { history, isNavigation, nestedCall } from "./history.js";
 import { omitOldestImages } from "./image-limit.js";
 import { jsonSnapshot } from "./json-snapshot.js";
 import {
+  bodyMessages,
   composeContext,
   isProjected,
   omittedEvents,
   prepareToolReplay,
   requestInput,
+  sideMessages,
   toolReplayEvidence,
 } from "./messages.js";
 import { bodyRefs } from "./recording.js";
@@ -150,6 +153,7 @@ export function copyHistory(events: readonly AgentEvent[], scope: SessionCopy): 
     return boundaries[boundary] as number;
   };
   const target = slots.map((event) => remapped(event, keep, I, B));
+  proveInputs(source, target, keep, I);
   // 下面每条请求都要在两份数组上重建输入;它们不再改动,各登记一份索引,不必每次从头扫。
   publishIndex(Object.freeze(target), new EventIndex());
   if (source !== events) publishIndex(Object.freeze(source), new EventIndex());
@@ -166,14 +170,20 @@ function routeEvents(
 ): Set<number> {
   const keep = new Set<number>();
   for (const [index, event] of route.entries()) {
-    // 迟到分类收尾可能追加在另一条路线;保留范围由发起调用决定。
-    if (
-      (event.type === "request/usage" || event.type === "model/operation-end") &&
-      source[event.request]?.type === "model/operation"
-    ) {
-      const owner = route.callOwner(event.request);
-      if (owner !== undefined && !route.has(owner)) continue;
-    }
+    // 迟到的收尾可能追加在另一条路线(旁问没答完就回退);保留范围由发起它的请求或调用决定。
+    const request =
+      "request" in event && !isNavigation(event)
+        ? event.request
+        : event.type === "ext/event" &&
+            event.source === "recording" &&
+            requestRecords.has(event.kind)
+          ? (event.payload.request as number)
+          : undefined;
+    const owner =
+      request !== undefined && source[request]?.type === "model/operation"
+        ? route.callOwner(request)
+        : request;
+    if (owner !== undefined && !route.has(owner)) continue;
     keep.add(index);
   }
   source.forEach((event, index) => {
@@ -192,6 +202,8 @@ function routeEvents(
 function mapCauses(event: AgentEvent, I: (index: number) => number): AgentEvent {
   switch (event.type) {
     case "assistant/message":
+    case "request/error":
+    case "retry":
       return event.request === undefined ? event : { ...event, request: I(event.request) };
     case "model/operation-end":
     case "request/usage":
@@ -416,6 +428,61 @@ function assertSameContext(
   );
 }
 
+/**
+ * 副本去掉了别的路线的正文时,带正文的请求要逐条证明来源:等于标准投影,或者能由副本的事件重算。
+ * 旁问的提问与压缩的附加说明是用户打的字,没有独立事件,与用户消息同等看待,不核对。
+ * 重算过的请求改写前缀坐标后若对不上(前缀停在两次回退之间),在 target 里改存全文。
+ */
+function proveInputs(
+  source: readonly AgentEvent[],
+  target: AgentEvent[],
+  keep: ReadonlySet<number>,
+  I: (index: number) => number,
+): void {
+  const elsewhere = source.findIndex((event, at) => !keep.has(at) && isProjected(event, source));
+  if (elsewhere < 0) return;
+  for (let index = elsewhere + 1; index < source.length; index++) {
+    const event = source[index];
+    if (event?.type !== "request" || !event.body || !keep.has(index)) continue;
+    // 分支摘要完整保存独立输入。
+    if (event.reason === "branch-summary" && event.body.prefixEvents === 0) continue;
+    const actual = requestInput(source, index);
+    // 因总量超限没带的图片由请求自己记着数目:标准投影少带同样几张再比。
+    const omitted = event.images?.omitted;
+    const input = (value: Pick<ReturnType<typeof composeContext>, "messages" | "native">) => ({
+      messages: omitted ? omitOldestImages(value.messages, omitted) : value.messages,
+      ...(value.native && (event.reason !== "compaction" || event.operation === "compact")
+        ? { native: value.native }
+        : {}),
+    });
+    if (
+      isDeepStrictEqual(actual, input(composeContext(source, index))) ||
+      isDeepStrictEqual(actual, input(prepareToolReplay(source.slice(0, index))))
+    )
+      continue;
+    const sent = bodyMessages(source, event.body);
+    const at = I(index);
+    const moved = target[at] as typeof event;
+    const same = isDeepStrictEqual(sent, bodyMessages(target, moved.body ?? event.body));
+    const question = sent.at(-1);
+    const before = target.slice(0, at);
+    const proven =
+      event.reason === "compaction"
+        ? rebuildsSummary(before, sent)
+        : event.reason === "side" &&
+          question?.role === "user" &&
+          // 解析模型期间工具答完时,前缀是更早一处的标准投影,后面只有那句提问。
+          ((same && event.body.tail.length === 1) ||
+            isDeepStrictEqual(
+              sent,
+              sideMessages(prepareToolReplay(before).messages, question.content),
+            ));
+    if (!proven)
+      fail(`nonstandard input for request #${index} has no independent route provenance`);
+    if (!same) target[at] = { ...moved, body: { prefixEvents: 0, tail: sent } };
+  }
+}
+
 /** 每条保留的请求与工具事实:输入、工具声明与归属在副本里推得出同一结果。 */
 function assertSameFacts(
   source: readonly AgentEvent[],
@@ -429,30 +496,6 @@ function assertSameFacts(
     const event = source[index];
     if (event?.type === "request") {
       const actual = requestInput(source, index);
-      // 分支摘要完整保存独立输入;其他异形tail仍须由原路线标准投影证明。
-      if (
-        event.body &&
-        !(event.reason === "branch-summary" && event.body.prefixEvents === 0) &&
-        source.some(
-          (item, before) => before < index && isProjected(item, source) && !keep.has(before),
-        )
-      ) {
-        const standard = composeContext(source, index);
-        const prepared = prepareToolReplay(source.slice(0, index));
-        // 因总量超限没带的图片由请求自己记着数目:标准投影少带同样几张再比。
-        const omitted = event.images?.omitted;
-        const input = (value: Pick<typeof standard, "messages" | "native">) => ({
-          messages: omitted ? omitOldestImages(value.messages, omitted) : value.messages,
-          ...(value.native && (event.reason !== "compaction" || event.operation === "compact")
-            ? { native: value.native }
-            : {}),
-        });
-        if (
-          !isDeepStrictEqual(actual, input(standard)) &&
-          !isDeepStrictEqual(actual, input(prepared))
-        )
-          fail(`nonstandard input for request #${index} has no independent route provenance`);
-      }
       equivalent(
         actual,
         requestInput(target, I(index)),

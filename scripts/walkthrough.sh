@@ -291,7 +291,7 @@ steps() { # steps <列> <行>
   shot 06g-login >/dev/null
   step "Esc leaves /login" back
 
-  # 见到 "(久)" 起一个后台进程再等 11 秒:状态行写工具已跑多久,够长的回合结束时留一行。
+  # 见到 "(久)" 先写一个文件,再起一个后台进程再等 11 秒:状态行写工具已跑多久,够长的回合结束时留一行。
   lit "(久) start a server"
   keys Enter
   step "the status line counts how long the tool has run" waitany "Tools · bash \(1 pending\) · [0-9]+s" 10
@@ -299,7 +299,8 @@ steps() { # steps <列> <行>
   lit "/model local-fake/fake-agent-mini"
   keys Enter
   step "a running turn can switch models" waitfor "from the next request" 5
-  step "a long turn ends with its duration" waitany "Done in 1[0-9]s · [0-9][0-9]:[0-9][0-9] · 2 requests" 30
+  # 两种宽度都要看得到改完之后跑了什么:放不下时先省请求数与时刻。
+  step "a long turn ends with its duration and what ran after the change" waitany "Done in 1[0-9]s · .*1 file \+1 −0 · then 1 command ✓" 30
   shot 06h-turn-line >/dev/null
   lit "/model local-fake/fake-agent"
   keys Enter
